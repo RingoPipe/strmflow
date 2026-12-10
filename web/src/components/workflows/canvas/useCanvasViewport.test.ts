@@ -1,5 +1,5 @@
-import type React from 'react';
-import { act, renderHook } from '@testing-library/react';
+import React from 'react';
+import { act, render, renderHook } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
 import type { WorkflowNode } from '../../../types';
 import { useCanvasViewport } from './useCanvasViewport';
@@ -124,55 +124,92 @@ describe('useCanvasViewport', () => {
     expect(announce).toHaveBeenLastCalledWith('向右平移，当前偏移 (88, 28)');
   });
 
-  it('handles Ctrl/Meta wheel zoom anchored at cursor and ignores plain wheel events', () => {
-    const { result } = renderHook(() =>
-      useCanvasViewport({ nodes: makeNodes(), onMoveNode: vi.fn(), announce: vi.fn() })
-    );
-    attachMockContainer(result.current.containerRef);
+  it('handles Ctrl/Meta wheel zoom anchored at cursor via native non-passive listener and ignores plain wheel events', () => {
+    let viewport!: ReturnType<typeof useCanvasViewport>;
+    function ViewportHost() {
+      viewport = useCanvasViewport({ nodes: makeNodes(), onMoveNode: vi.fn(), announce: vi.fn() });
+      return React.createElement('div', { ref: viewport.containerRef, 'data-testid': 'vp-host' });
+    }
 
-    // Plain wheel without ctrl/meta is ignored
-    const plainPrevent = vi.fn();
-    act(() => {
-      result.current.handleWheel({
-        ctrlKey: false,
-        metaKey: false,
-        deltaY: -100,
-        clientX: 400,
-        clientY: 250,
-        preventDefault: plainPrevent,
-      } as unknown as React.WheelEvent<HTMLDivElement>);
+    const addListenerSpy = vi.spyOn(HTMLDivElement.prototype, 'addEventListener');
+    const { getByTestId, unmount } = render(React.createElement(ViewportHost));
+    const host = getByTestId('vp-host') as HTMLDivElement;
+
+    expect(addListenerSpy).toHaveBeenCalledWith('wheel', expect.any(Function), { passive: false });
+    addListenerSpy.mockRestore();
+
+    vi.spyOn(host, 'getBoundingClientRect').mockReturnValue({
+      x: 100,
+      y: 50,
+      left: 100,
+      top: 50,
+      right: 1100,
+      bottom: 650,
+      width: 1000,
+      height: 600,
+      toJSON: () => ({}),
     });
-    expect(plainPrevent).not.toHaveBeenCalled();
-    expect(result.current.zoom).toBe(1);
+
+    // Plain wheel without ctrl/meta is ignored and does not prevent default
+    const plainEvent = new WheelEvent('wheel', {
+      bubbles: true,
+      cancelable: true,
+      ctrlKey: false,
+      metaKey: false,
+      deltaY: -100,
+      clientX: 400,
+      clientY: 250,
+    });
+    act(() => {
+      host.dispatchEvent(plainEvent);
+    });
+    expect(plainEvent.defaultPrevented).toBe(false);
+    expect(viewport.zoom).toBe(1);
 
     // Ctrl+Wheel zooms in while keeping world point under cursor stable
     const clientX = 400;
     const clientY = 250;
     const px = clientX - 100;
     const py = clientY - 50;
-    const worldXBefore = (px - result.current.pan.x) / result.current.zoom;
-    const worldYBefore = (py - result.current.pan.y) / result.current.zoom;
+    const worldXBefore = (px - viewport.pan.x) / viewport.zoom;
+    const worldYBefore = (py - viewport.pan.y) / viewport.zoom;
 
-    const ctrlPrevent = vi.fn();
+    const ctrlEvent = new WheelEvent('wheel', {
+      bubbles: true,
+      cancelable: true,
+      ctrlKey: true,
+      metaKey: false,
+      deltaY: -120,
+      clientX,
+      clientY,
+    });
     act(() => {
-      result.current.handleWheel({
-        ctrlKey: true,
-        metaKey: false,
-        deltaY: -120,
-        clientX,
-        clientY,
-        preventDefault: ctrlPrevent,
-      } as unknown as React.WheelEvent<HTMLDivElement>);
+      host.dispatchEvent(ctrlEvent);
     });
 
-    expect(ctrlPrevent).toHaveBeenCalledTimes(1);
-    expect(result.current.zoom).toBe(1.08);
-    expect(Math.abs(worldXBefore * result.current.zoom + result.current.pan.x - px)).toBeLessThan(
-      0.01
-    );
-    expect(Math.abs(worldYBefore * result.current.zoom + result.current.pan.y - py)).toBeLessThan(
-      0.01
-    );
+    expect(ctrlEvent.defaultPrevented).toBe(true);
+    expect(viewport.zoom).toBe(1.08);
+    expect(Math.abs(worldXBefore * viewport.zoom + viewport.pan.x - px)).toBeLessThan(0.01);
+    expect(Math.abs(worldYBefore * viewport.zoom + viewport.pan.y - py)).toBeLessThan(0.01);
+
+    // Meta+Wheel zooms out and prevents default
+    const metaEvent = new WheelEvent('wheel', {
+      bubbles: true,
+      cancelable: true,
+      ctrlKey: false,
+      metaKey: true,
+      deltaY: 120,
+      clientX,
+      clientY,
+    });
+    act(() => {
+      host.dispatchEvent(metaEvent);
+    });
+
+    expect(metaEvent.defaultPrevented).toBe(true);
+    expect(viewport.zoom).toBe(0.99);
+
+    unmount();
   });
 
   it('snaps dragged nodes to 10px grid, commits on pointerup, cancels on pointercancel, and pans canvas', () => {

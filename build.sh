@@ -2,21 +2,30 @@
 set -euo pipefail
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
-echo "==> [1/3] Checking, Testing & Building StrmFlow SaaS Web UI..."
+echo "==> [1/4] Checking, Testing & Building StrmFlow SaaS Web UI..."
 cd "$ROOT_DIR/web"
-corepack enable >/dev/null 2>&1 || true
+if command -v corepack >/dev/null 2>&1; then
+  corepack enable >/dev/null 2>&1 || true
+  corepack prepare pnpm@10.12.1 --activate >/dev/null 2>&1 || true
+fi
 pnpm install --frozen-lockfile
 pnpm run lint
 pnpm run format:check
+pnpm run build
 pnpm run typecheck:test
 pnpm test
-pnpm run build
 
-echo "==> [2/3] Running Rust Unit Tests..."
+echo "==> [2/4] Running Documentation & Script Self-Tests..."
 cd "$ROOT_DIR"
+sh scripts/check-docs-drift.sh
+sh scripts/check-conventional-commit.sh --self-test
+
+echo "==> [3/4] Running Rust Formatting, Clippy & Unit Tests..."
+cargo fmt --all -- --check
+cargo clippy --all-targets --locked -- -D warnings
 cargo test --locked
 
-echo "==> [3/3] Building Single-File Embedded Release Binary..."
+echo "==> [4/4] Building Single-File Embedded Release Binary..."
 cargo build --release --locked
 
 echo "Build Complete! Binary: $ROOT_DIR/target/release/strmflow"
