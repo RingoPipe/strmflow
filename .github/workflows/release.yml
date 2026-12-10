@@ -88,17 +88,7 @@ jobs:
         with:
           key: ${{ matrix.target }}
 
-      - name: Build release binary (Linux)
-        if: runner.os == 'Linux'
-        run: cargo build --release --locked --target ${{ matrix.target }}
-
-      - name: Build release binary (Windows)
-        if: runner.os == 'Windows'
-        env:
-          SQLITE3_LIB_DIR: ${{ github.workspace }}\vendor\sqlite3_win64
-          SQLITE3_INCLUDE_DIR: ${{ github.workspace }}\vendor\sqlite3_win64
-          SQLITE3_STATIC: '1'
-          SQLITE3_NO_PKG_CONFIG: '1'
+      - name: Build release binary
         run: cargo build --release --locked --target ${{ matrix.target }}
 
       - name: Package release archive (Linux)
