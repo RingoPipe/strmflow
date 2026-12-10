@@ -6,7 +6,7 @@ import type {
   DriveRecord,
   GoogleAccount,
 } from '../../types';
-import { api } from '../../api';
+import { accountsApi } from '../../api/accounts';
 import type { EditingPoolDraft } from '../accounts/modals/PoolEditorModal';
 import { getErrorMessage } from '../../utils/error';
 
@@ -115,7 +115,7 @@ export function useAccountPools({
   const handleOpenCopyEmails = async (pool: AccountPool) => {
     setLoadingCopyPoolId(pool.id);
     try {
-      const res = await api.getPoolSaEmails(pool.id);
+      const res = await accountsApi.getPoolSaEmails(pool.id);
       if (res.emails.length === 0) {
         notify('info', `号池「${pool.name}」内没有 Service Account 成员`);
         return;
@@ -132,7 +132,7 @@ export function useAccountPools({
     if (!deletingPool) return;
     setDeletingPoolBusy(true);
     try {
-      const res = await api.deletePool(deletingPool.id, deletePoolIncludeLocalSas);
+      const res = await accountsApi.deletePool(deletingPool.id, deletePoolIncludeLocalSas);
       const extra = deletePoolIncludeLocalSas
         ? `，已同步删除 ${res.deleted_sa_count ?? 0} 个本地 SA 记录`
         : '（池内账号记录已保留）';
@@ -180,7 +180,7 @@ export function useAccountPools({
     }
     setSaving(true);
     try {
-      await api.savePool({
+      await accountsApi.savePool({
         ...editingPool,
         name: editingPool.name.trim(),
         description: editingPool.description.trim(),
@@ -198,7 +198,7 @@ export function useAccountPools({
   const handleTestPool = async (poolId: string) => {
     setTestingPoolId(poolId);
     try {
-      const res = await api.testPoolAccounts(poolId);
+      const res = await accountsApi.testPoolAccounts(poolId);
       setTestReports((prev) => ({ ...prev, [poolId]: res }));
       updateCollapsedPools((prev) => (prev[poolId] ? { ...prev, [poolId]: false } : prev));
       if (res.ok_count === res.total) {
@@ -216,7 +216,7 @@ export function useAccountPools({
 
   const handleResetPoolHealth = async (pool: AccountPool) => {
     try {
-      await api.resetPoolHealth(pool.id);
+      await accountsApi.resetPoolHealth(pool.id);
       notify('info', `已重置「${pool.name}」内全部账号的冷却与异常状态`);
       await onRefreshAll();
     } catch (e: unknown) {
@@ -227,7 +227,7 @@ export function useAccountPools({
   const handleProbePoolRoles = async (pool: AccountPool, targetDriveId = '') => {
     setProbingRolesPoolId(pool.id);
     try {
-      const res = await api.probePoolRoles(pool.id, targetDriveId);
+      const res = await accountsApi.probePoolRoles(pool.id, targetDriveId);
       const firstSum = res.summary_by_drive[0];
       const desc = firstSum
         ? `${firstSum.drive_name}：管理员 ${firstSum.manager} · 内容管理员 ${firstSum.content_manager} · 查看者 ${firstSum.viewer}${

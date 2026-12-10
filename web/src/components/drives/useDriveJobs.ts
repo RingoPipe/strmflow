@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import type { ActiveJob } from '../../types';
-import { api } from '../../api';
+import { authApi } from '../../api/auth';
 import { useConfirm } from '../UiPrimitives';
 import { getErrorMessage } from '../../utils/error';
 
@@ -62,13 +62,13 @@ export function useDriveJobs({
     }
     try {
       if (action === 'pause') {
-        await api.pauseJob(job.id);
+        await authApi.pauseJob(job.id);
         notify('info', `已暂停「${job.target_name}」`);
       } else if (action === 'resume') {
-        await api.resumeJob(job.id);
+        await authApi.resumeJob(job.id);
         notify('info', `已继续「${job.target_name}」`);
       } else {
-        await api.cancelJob(job.id);
+        await authApi.cancelJob(job.id);
         notify('info', `正在安全停止「${job.target_name}」...`);
       }
       triggerJobPoll();

@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { Plus, Save, Send } from 'lucide-react';
 import type { OutboundWebhookConfig } from '../../types';
-import { api } from '../../api';
+import { integrationsApi } from '../../api/integrations';
 import { useConfigArrayModal } from '../../hooks/useConfigArrayModal';
 import { useConfigDraft } from '../../hooks/useConfigDraft';
 import { useUnsavedChangesGuard } from '../../hooks/useUnsavedChangesGuard';
@@ -51,7 +51,7 @@ export function NotifyPipelinesPanel({ config, onSaveConfig, notify }: NotifyPip
   const testChannel = async (ch: NotifyChannel) => {
     setTesting(ch);
     try {
-      const res = await api.testMessageNotify(ch, draft);
+      const res = await integrationsApi.testMessageNotify(ch, draft);
       notify('success', res.message);
     } catch (e: unknown) {
       notify('error', getErrorMessage(e));

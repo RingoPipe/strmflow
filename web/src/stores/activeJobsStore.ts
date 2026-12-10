@@ -1,5 +1,6 @@
 import { useSyncExternalStore } from 'react';
-import { api, isAbortError } from '../api';
+import { authApi } from '../api/auth';
+import { isAbortError } from '../api/client';
 import type { ActiveJob } from '../types';
 
 interface TrackedJobSnapshot {
@@ -122,7 +123,7 @@ export async function pollActiveJobs(options: {
 }): Promise<void> {
   const seq = ++reqSeq;
   try {
-    const jobs = await api.listActiveJobs({ signal: options.signal });
+    const jobs = await authApi.listActiveJobs({ signal: options.signal });
     if (seq < reqSeq || options.signal?.aborted) {
       return;
     }

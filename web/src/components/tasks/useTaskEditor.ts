@@ -8,7 +8,7 @@ import type {
   SyncTriggerMode,
   TaskFolderMapping,
 } from '../../types';
-import { api } from '../../api';
+import { tasksApi } from '../../api/tasks';
 import { useJobPollTrigger } from '../../hooks/useJobPollTrigger';
 import { createEmptyTask } from '../../utils/taskHelpers';
 import { getErrorMessage } from '../../utils/error';
@@ -94,7 +94,7 @@ export function useTaskEditor({
     notify('info', `已启动「${task.name}」${label}，可在顶部状态栏或日志中心查看实时进度`);
     scheduleJobPoll(250);
     try {
-      const rep = await api.runTask(task.id, mode, false, dryRun, duplicatePolicy);
+      const rep = await tasksApi.runTask(task.id, mode, false, dryRun, duplicatePolicy);
       setReport(rep);
       setReportCtx({ task, mode, dryRun });
       const skipSuffix =
@@ -122,8 +122,8 @@ export function useTaskEditor({
       return;
     }
     try {
-      if (editing.id) await api.updateTask(editing.id, editing);
-      else await api.createTask(editing);
+      if (editing.id) await tasksApi.updateTask(editing.id, editing);
+      else await tasksApi.createTask(editing);
       setEditing(null);
       notify('success', '同步任务已保存');
       await onRefreshAll();

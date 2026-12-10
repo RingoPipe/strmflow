@@ -1,6 +1,6 @@
 import { act, renderHook } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { api } from '../../../api';
+import { fileManagerApi } from '../../../api/filemanager';
 import { makeFmEntry, makeTask } from '../../../test/fixtures';
 import type { FmSyncSelectedResp } from '../../../types';
 import { useSyncCloudModal } from './useSyncCloudModal';
@@ -194,7 +194,7 @@ describe('useSyncCloudModal', () => {
 
   it('executes dry-run, live sync success, partial failure, and API error handling', async () => {
     const syncSpy = vi
-      .spyOn(api, 'fmSync')
+      .spyOn(fileManagerApi, 'fmSync')
       .mockResolvedValueOnce(
         makeSyncResp({
           dry_run: true,

@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
-import { api } from '../../../api';
+import { accountsApi } from '../../../api/accounts';
 import type { DriveAdminCheckItem, OrgGroupBrief } from '../../../types';
 import { getErrorMessage } from '../../../utils/error';
 import {
@@ -71,7 +71,7 @@ export function useSaAuthModeState({
     }
     setLoadingOrgGroups(true);
     try {
-      const list = await api.listOrgGroups(accId);
+      const list = await accountsApi.listOrgGroups(accId);
       setOrgGroups(list);
       if (list.length === 0) {
         notify('info', '该域名下暂未查询到现有群组（可在批量授权模式一中直接自动创建）');
@@ -88,7 +88,7 @@ export function useSaAuthModeState({
   const handleLoadFreeGroups = async (adminAccId = '', showToast = false) => {
     setLoadingFreeGroups(true);
     try {
-      const list = await api.listFreeGroups(adminAccId);
+      const list = await accountsApi.listFreeGroups(adminAccId);
       setFreeGroups(list);
       if (showToast) {
         notify(
@@ -120,7 +120,7 @@ export function useSaAuthModeState({
     }
     setCheckingDrives(true);
     try {
-      const items = await api.checkSaProvisionDrives(
+      const items = await accountsApi.checkSaProvisionDrives(
         buildDriveCheckPayload({
           driveAdminAccountId,
           selectedDriveIds,

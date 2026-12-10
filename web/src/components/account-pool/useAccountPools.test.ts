@@ -1,6 +1,6 @@
 import { act, renderHook } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { api } from '../../api';
+import { accountsApi } from '../../api/accounts';
 import { makeAccount, makeDrive, makePool } from '../../test/fixtures';
 import type { AccountDriveRole, AccountHealthSnapshot } from '../../types';
 import { useAccountPools, type UseAccountPoolsParams } from './useAccountPools';
@@ -113,7 +113,7 @@ describe('useAccountPools', () => {
   it('opens new pool draft with enabled accounts only, toggles members, validates and saves pool', async () => {
     const notify = vi.fn();
     const onRefreshAll = vi.fn().mockResolvedValue(undefined);
-    const saveSpy = vi.spyOn(api, 'savePool').mockResolvedValueOnce(pool1);
+    const saveSpy = vi.spyOn(accountsApi, 'savePool').mockResolvedValueOnce(pool1);
 
     const { result } = renderHook(() => useAccountPools(makeParams({ notify, onRefreshAll })));
 
@@ -180,7 +180,7 @@ describe('useAccountPools', () => {
 
   it('handles savePool API error and resets saving flag', async () => {
     const notify = vi.fn();
-    vi.spyOn(api, 'savePool').mockRejectedValueOnce(new Error('重名冲突'));
+    vi.spyOn(accountsApi, 'savePool').mockRejectedValueOnce(new Error('重名冲突'));
 
     const { result } = renderHook(() => useAccountPools(makeParams({ notify })));
     act(() => {
@@ -206,7 +206,7 @@ describe('useAccountPools', () => {
     const notify = vi.fn();
     const onRefreshAll = vi.fn().mockResolvedValue(undefined);
     const deleteSpy = vi
-      .spyOn(api, 'deletePool')
+      .spyOn(accountsApi, 'deletePool')
       .mockResolvedValueOnce({ ok: true, deleted_sa_count: 0 })
       .mockResolvedValueOnce({ ok: true, deleted_sa_count: 3 })
       .mockRejectedValueOnce(new Error('删除被拒绝'));
@@ -262,7 +262,7 @@ describe('useAccountPools', () => {
     const notify = vi.fn();
     const onRefreshAll = vi.fn().mockResolvedValue(undefined);
     const testSpy = vi
-      .spyOn(api, 'testPoolAccounts')
+      .spyOn(accountsApi, 'testPoolAccounts')
       .mockResolvedValueOnce({
         pool_id: 'pool-1',
         total: 2,
@@ -322,11 +322,11 @@ describe('useAccountPools', () => {
     const notify = vi.fn();
     const onRefreshAll = vi.fn().mockResolvedValue(undefined);
 
-    vi.spyOn(api, 'resetPoolHealth')
+    vi.spyOn(accountsApi, 'resetPoolHealth')
       .mockResolvedValueOnce({ ok: true, reset_count: 1 })
       .mockRejectedValueOnce(new Error('Reset failed'));
 
-    vi.spyOn(api, 'probePoolRoles')
+    vi.spyOn(accountsApi, 'probePoolRoles')
       .mockResolvedValueOnce({
         pool_id: 'pool-1',
         drives_probed: 1,
@@ -353,7 +353,7 @@ describe('useAccountPools', () => {
       })
       .mockRejectedValueOnce(new Error('Probe timeout'));
 
-    vi.spyOn(api, 'getPoolSaEmails')
+    vi.spyOn(accountsApi, 'getPoolSaEmails')
       .mockResolvedValueOnce({
         pool_id: 'pool-1',
         pool_name: '主力并发池',

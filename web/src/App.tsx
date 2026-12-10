@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { AppConfig, ModuleTabKey, SyncTask, TaskFolderMapping } from './types';
-import { api } from './api';
+import { authApi } from './api/auth';
 import { createEmptyTask } from './utils/taskHelpers';
 import { getInitialTab, navigateToTab, subscribeToNavigation } from './utils/router';
 import { syncSseConnection } from './stores/sseLogStore';
@@ -232,7 +232,7 @@ function AppShell() {
 
   const handleSaveConfig = useCallback(
     async (next: AppConfig) => {
-      const saved = await api.saveConfig(next);
+      const saved = await authApi.saveConfig(next);
       setConfig(saved);
       await refreshOverview();
     },
@@ -247,7 +247,7 @@ function AppShell() {
   const handleLogout = useCallback(() => {
     void (async () => {
       try {
-        await api.logout();
+        await authApi.logout();
       } catch {
         // Clear client auth state even if the session was already invalidated
       } finally {

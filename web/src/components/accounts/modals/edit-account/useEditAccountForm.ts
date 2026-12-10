@@ -1,5 +1,5 @@
 import { useMemo, useState } from 'react';
-import { api } from '../../../../api';
+import { accountsApi } from '../../../../api/accounts';
 import { getErrorMessage } from '../../../../utils/error';
 import {
   filterOAuthAccounts,
@@ -93,7 +93,7 @@ export function useEditAccountForm({
     }
     setBusy('edit');
     try {
-      await api.saveAccount(buildSaveAccountPayload(editingAcc));
+      await accountsApi.saveAccount(buildSaveAccountPayload(editingAcc));
       onClose();
       notify('success', '账号凭证已更新');
       await onRefreshAll();
@@ -121,8 +121,8 @@ export function useEditAccountForm({
     }
     setBusy('edit_reauth');
     try {
-      await api.saveAccount(buildSaveAccountPayload(editingAcc));
-      const res = await api.generateOAuthUrl(
+      await accountsApi.saveAccount(buildSaveAccountPayload(editingAcc));
+      const res = await accountsApi.generateOAuthUrl(
         buildEditReauthDraft(editingAcc, window.location.origin)
       );
       setEditingAcc((prev) => ({ ...prev, reauthUrl: res.url }));
@@ -142,7 +142,7 @@ export function useEditAccountForm({
     }
     setBusy('edit_exchange');
     try {
-      const updated = await api.exchangeOAuthCode(
+      const updated = await accountsApi.exchangeOAuthCode(
         editingAcc.reauthCallbackInput.trim(),
         buildEditReauthDraft(editingAcc, window.location.origin)
       );
@@ -167,7 +167,7 @@ export function useEditAccountForm({
     }
     setBusy('edit_drive_roles');
     try {
-      const res = await api.updateAccountDriveRoles(
+      const res = await accountsApi.updateAccountDriveRoles(
         editingAcc.id,
         editingAcc.roleAdminId,
         editingAcc.roleSelectedDriveIds,

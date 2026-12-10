@@ -2,7 +2,7 @@ import { fireEvent, render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import axe from 'axe-core';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { api } from '../../../api';
+import { accountsApi } from '../../../api/accounts';
 import { makeAccount, makeDrive, makePool } from '../../../test/fixtures';
 import { TooltipProvider } from '../../UiPrimitives';
 import { ExistingPoolSourceSection } from './ExistingPoolSourceSection';
@@ -331,7 +331,7 @@ describe('SaProvisionSections', () => {
   describe('SaAuthExecutionPanel & accessibility', () => {
     it('invokes handleRun on click, disables run button when running, and passes axe-core', async () => {
       const user = userEvent.setup();
-      vi.spyOn(api, 'listFreeGroups').mockResolvedValue([]);
+      vi.spyOn(accountsApi, 'listFreeGroups').mockResolvedValue([]);
 
       const ctrl = makeController({ running: false });
       const { container, rerender } = render(
