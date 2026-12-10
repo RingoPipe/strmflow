@@ -1,0 +1,148 @@
+import { fireEvent, render, screen, within } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import { describe, expect, it, vi } from 'vitest';
+import { AddNodePopover } from './AddNodePopover';
+import { WORKFLOW_NODE_CATALOG } from './canvas/nodeCatalog';
+
+describe('AddNodePopover', () => {
+  it('toggles menu with ARIA attributes, lists all 4 categories, and filters by label, kind, and category', async () => {
+    const user = userEvent.setup();
+    const onAddNode = vi.fn();
+
+    render(<AddNodePopover onAddNode={onAddNode} />);
+
+    const trigger = screen.getByRole('button', { name: /添加节点/ });
+    expect(trigger).toHaveAttribute('aria-haspopup', 'menu');
+    expect(trigger).toHaveAttribute('aria-expanded', 'false');
+    expect(trigger).not.toHaveAttribute('aria-controls');
+
+    await user.click(trigger);
+
+    const menu = screen.getByRole('menu', { name: '添加节点菜单' });
+    expect(trigger).toHaveAttribute('aria-expanded', 'true');
+    expect(trigger).toHaveAttribute('aria-controls', menu.id);
+
+    // All 4 category groups rendered
+    expect(within(menu).getByRole('group', { name: '触发器' })).toBeInTheDocument();
+    expect(within(menu).getByRole('group', { name: '流程控制' })).toBeInTheDocument();
+    expect(within(menu).getByRole('group', { name: '核心同步' })).toBeInTheDocument();
+    expect(within(menu).getByRole('group', { name: '联动服务' })).toBeInTheDocument();
+    expect(within(menu).getAllByRole('menuitem')).toHaveLength(WORKFLOW_NODE_CATALOG.length);
+
+    // Filter by kind
+    const searchInput = screen.getByLabelText('搜索节点');
+    await user.type(searchInput, 'http_request');
+    const itemsByKind = within(menu).getAllByRole('menuitem');
+    expect(itemsByKind).toHaveLength(1);
+    expect(itemsByKind[0]).toHaveTextContent('自定义 HTTP 请求');
+
+    // Filter by categoryLabel
+    await user.clear(searchInput);
+    await user.type(searchInput, '触发器');
+    expect(within(menu).getAllByRole('menuitem')).toHaveLength(4);
+
+    // Filter with no matches shows empty state
+    await user.clear(searchInput);
+    await user.type(searchInput, 'nonexistent_node_xyz');
+    expect(within(menu).queryAllByRole('menuitem')).toHaveLength(0);
+    expect(within(menu).getByText('未找到匹配的节点')).toBeInTheDocument();
+  });
+
+  it('calls onAddNode and closes menu (clearing search query) when a node item is selected', async () => {
+    const user = userEvent.setup();
+    const onAddNode = vi.fn();
+
+    render(<AddNodePopover onAddNode={onAddNode} />);
+
+    await user.click(screen.getByRole('button', { name: /添加节点/ }));
+    await user.type(screen.getByLabelText('搜索节点'), 'Cron');
+    await user.click(screen.getByRole('menuitem', { name: /定时触发/ }));
+
+    expect(onAddNode).toHaveBeenCalledWith('trigger_cron');
+    expect(screen.queryByRole('menu')).not.toBeInTheDocument();
+
+    // Reopening starts with empty query
+    await user.click(screen.getByRole('button', { name: /添加节点/ }));
+    expect(screen.getByLabelText('搜索节点')).toHaveValue('');
+  });
+
+  it('supports keyboard navigation (ArrowDown/Up/Right/Left/Home/End) and Escape dismissal', async () => {
+    const user = userEvent.setup();
+    render(<AddNodePopover onAddNode={vi.fn()} />);
+
+    const trigger = screen.getByRole('button', { name: /添加节点/ });
+    await user.click(trigger);
+
+    const menu = screen.getByRole('menu', { name: '添加节点菜单' });
+    const searchInput = screen.getByLabelText('搜索节点');
+    const items = within(menu).getAllByRole('menuitem');
+
+    searchInput.focus();
+    fireEvent.keyDown(menu, { key: 'ArrowDown' });
+    expect(document.activeElement).toBe(items[0]);
+
+    // ArrowRight moves to next item (index 1)
+    fireEvent.keyDown(menu, { key: 'ArrowRight' });
+    expect(document.activeElement).toBe(items[1]);
+
+    // ArrowLeft moves back to index 0
+    fireEvent.keyDown(menu, { key: 'ArrowLeft' });
+    expect(document.activeElement).toBe(items[0]);
+
+    // ArrowDown moves down 2 columns (index 2)
+    fireEvent.keyDown(menu, { key: 'ArrowDown' });
+    expect(document.activeElement).toBe(items[2]);
+
+    // ArrowUp moves back up 2 columns (index 0)
+    fireEvent.keyDown(menu, { key: 'ArrowUp' });
+    expect(document.activeElement).toBe(items[0]);
+
+    // ArrowUp from index 0 returns focus to search input
+    fireEvent.keyDown(menu, { key: 'ArrowUp' });
+    expect(document.activeElement).toBe(searchInput);
+
+    // Move to item then test End and Home
+    fireEvent.keyDown(menu, { key: 'ArrowDown' });
+    fireEvent.keyDown(menu, { key: 'End' });
+    expect(document.activeElement).toBe(items[items.length - 1]);
+
+    fireEvent.keyDown(menu, { key: 'Home' });
+    expect(document.activeElement).toBe(items[0]);
+
+    // Escape closes the menu
+    fireEvent.keyDown(document, { key: 'Escape' });
+    expect(screen.queryByRole('menu')).not.toBeInTheDocument();
+  });
+
+  it('dismisses popover on outside pointerdown and aligns left when near left viewport edge', async () => {
+    const user = userEvent.setup();
+    render(
+      <div>
+        <AddNodePopover onAddNode={vi.fn()} />
+        <button type="button">Outside Button</button>
+      </div>
+    );
+
+    const trigger = screen.getByRole('button', { name: /添加节点/ });
+    vi.spyOn(trigger, 'getBoundingClientRect').mockReturnValue({
+      x: 10,
+      y: 10,
+      left: 10,
+      top: 10,
+      right: 120,
+      bottom: 42,
+      width: 110,
+      height: 32,
+      toJSON: () => ({}),
+    });
+
+    await user.click(trigger);
+    const menu = screen.getByRole('menu', { name: '添加节点菜单' });
+    expect(menu.className).toContain('left-0');
+
+    // Outside pointerdown closes menu
+    const outsideBtn = screen.getByRole('button', { name: 'Outside Button' });
+    fireEvent.pointerDown(outsideBtn);
+    expect(screen.queryByRole('menu')).not.toBeInTheDocument();
+  });
+});

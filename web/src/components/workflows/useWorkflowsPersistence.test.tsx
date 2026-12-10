@@ -1,0 +1,388 @@
+import React from 'react';
+import { act, renderHook, screen, waitFor } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import { describe, expect, it, vi } from 'vitest';
+import { installFetchRouter, jsonResponse, makeWorkflow } from '../../test/fixtures';
+import type { WorkflowDefinition, WorkflowRunRecord } from '../../types';
+import { ConfirmProvider } from '../UiPrimitives';
+import { useWorkflowsPersistence } from './useWorkflowsPersistence';
+
+function makeRun(overrides: Partial<WorkflowRunRecord> = {}): WorkflowRunRecord {
+  return {
+    id: 'run-1',
+    workflow_id: 'wf-1',
+    workflow_name: 'Nightly Pipeline',
+    trigger_source: 'manual',
+    status: 'success',
+    started_at: '2026-01-01T03:00:00Z',
+    duration_ms: 2000,
+    summary: 'All 2 nodes succeeded',
+    node_runs: [
+      {
+        node_id: 'n1',
+        kind: 'trigger_cron',
+        label: '每晚定时',
+        status: 'success',
+        duration_ms: 5,
+        summary: 'Triggered',
+        strm_created: 0,
+        strm_deleted: 0,
+        changed_count: 0,
+      },
+      {
+        node_id: 'n2',
+        kind: 'task_sync',
+        label: '同步电影',
+        status: 'success',
+        duration_ms: 1995,
+        summary: 'Synced 12 files',
+        strm_created: 12,
+        strm_deleted: 0,
+        changed_count: 12,
+      },
+    ],
+    ...overrides,
+  };
+}
+
+function wrapper({ children }: { children: React.ReactNode }) {
+  return <ConfirmProvider>{children}</ConfirmProvider>;
+}
+
+describe('useWorkflowsPersistence', () => {
+  it('loads workflows and runs on mount and computes activeRun and nodeRunMap', async () => {
+    const wf1 = makeWorkflow({ id: 'wf-1', name: 'Pipeline A' });
+    const wf2 = makeWorkflow({ id: 'wf-2', name: 'Pipeline B' });
+    const run1 = makeRun({ id: 'run-1', workflow_id: 'wf-1' });
+    const notify = vi.fn();
+
+    installFetchRouter({
+      'GET /api/workflows': () => [wf1, wf2],
+      'GET /api/workflows/wf-1/runs': () => [run1],
+    });
+
+    const { result } = renderHook(
+      () =>
+        useWorkflowsPersistence({
+          onTriggerJobPoll: vi.fn(),
+          notify,
+          onResetSelection: vi.fn(),
+          onWorkflowCreated: vi.fn(),
+          onShowRuns: vi.fn(),
+        }),
+      { wrapper }
+    );
+
+    await waitFor(() => {
+      expect(result.current.workflows).toHaveLength(2);
+      expect(result.current.activeId).toBe('wf-1');
+      expect(result.current.draft?.id).toBe('wf-1');
+      expect(result.current.runs).toHaveLength(1);
+    });
+
+    expect(result.current.dirty).toBe(false);
+    expect(result.current.activeRun?.id).toBe('run-1');
+    expect(result.current.nodeRunMap.n1?.status).toBe('success');
+    expect(result.current.nodeRunMap.n2?.summary).toBe('Synced 12 files');
+    expect(notify).not.toHaveBeenCalled();
+  });
+
+  it('handles empty workflow list and API errors during initial load', async () => {
+    const notify = vi.fn();
+    installFetchRouter({
+      'GET /api/workflows': () => [],
+    });
+
+    const { result } = renderHook(
+      () =>
+        useWorkflowsPersistence({
+          onTriggerJobPoll: vi.fn(),
+          notify,
+          onResetSelection: vi.fn(),
+          onWorkflowCreated: vi.fn(),
+          onShowRuns: vi.fn(),
+        }),
+      { wrapper }
+    );
+
+    await waitFor(() => {
+      expect(result.current.workflows).toEqual([]);
+    });
+    expect(result.current.activeId).toBe('');
+    expect(result.current.draft).toBeNull();
+    expect(result.current.runs).toEqual([]);
+
+    // Now simulate server error on load
+    const errNotify = vi.fn();
+    installFetchRouter({
+      'GET /api/workflows': () => jsonResponse({ error: 'database unavailable' }, 500),
+    });
+
+    renderHook(
+      () =>
+        useWorkflowsPersistence({
+          onTriggerJobPoll: vi.fn(),
+          notify: errNotify,
+          onResetSelection: vi.fn(),
+          onWorkflowCreated: vi.fn(),
+          onShowRuns: vi.fn(),
+        }),
+      { wrapper }
+    );
+
+    await waitFor(() => {
+      expect(errNotify).toHaveBeenCalledWith(
+        'error',
+        expect.stringContaining('database unavailable')
+      );
+    });
+  });
+
+  it('guards workflow switching when dirty via confirm dialog and resets selection on switch', async () => {
+    const user = userEvent.setup();
+    const wf1 = makeWorkflow({ id: 'wf-1', name: 'WF One' });
+    const wf2 = makeWorkflow({ id: 'wf-2', name: 'WF Two' });
+    const onResetSelection = vi.fn();
+
+    installFetchRouter({
+      'GET /api/workflows': () => [wf1, wf2],
+      'GET /api/workflows/wf-1/runs': () => [],
+      'GET /api/workflows/wf-2/runs': () => [makeRun({ id: 'run-2', workflow_id: 'wf-2' })],
+    });
+
+    const { result } = renderHook(
+      () =>
+        useWorkflowsPersistence({
+          onTriggerJobPoll: vi.fn(),
+          notify: vi.fn(),
+          onResetSelection,
+          onWorkflowCreated: vi.fn(),
+          onShowRuns: vi.fn(),
+        }),
+      { wrapper }
+    );
+
+    await waitFor(() => {
+      expect(result.current.activeId).toBe('wf-1');
+    });
+
+    // Make draft dirty
+    act(() => {
+      result.current.commitHistory((prev) => ({ ...prev, name: 'Modified WF One' }));
+    });
+    expect(result.current.dirty).toBe(true);
+
+    // Attempt to switch -> cancel confirmation
+    let switchPromise: Promise<void>;
+    act(() => {
+      switchPromise = result.current.selectWorkflow(wf2);
+    });
+    const cancelBtn = await screen.findByRole('button', { name: '取消' });
+    await user.click(cancelBtn);
+    await act(async () => {
+      await switchPromise!;
+    });
+
+    expect(result.current.activeId).toBe('wf-1');
+    expect(result.current.draft?.name).toBe('Modified WF One');
+    expect(onResetSelection).not.toHaveBeenCalled();
+
+    // Attempt to switch again -> confirm
+    act(() => {
+      switchPromise = result.current.selectWorkflow(wf2);
+    });
+    const confirmBtn = await screen.findByRole('button', { name: '放弃修改并切换' });
+    await user.click(confirmBtn);
+    await act(async () => {
+      await switchPromise!;
+    });
+
+    await waitFor(() => {
+      expect(result.current.activeId).toBe('wf-2');
+      expect(result.current.runs).toHaveLength(1);
+    });
+    expect(result.current.dirty).toBe(false);
+    expect(onResetSelection).toHaveBeenCalledTimes(1);
+  });
+
+  it('creates workflow, reveals one-time webhook token, saves draft, and handles save errors', async () => {
+    const notify = vi.fn();
+    const onWorkflowCreated = vi.fn();
+    let stored: WorkflowDefinition[] = [makeWorkflow({ id: 'wf-1', name: 'Initial WF' })];
+
+    const calls = installFetchRouter({
+      'GET /api/workflows': () => stored,
+      'GET /api/workflows/wf-1/runs': () => [],
+      'GET /api/workflows/wf-new/runs': () => [],
+      'POST /api/workflows': (req) => {
+        const created = makeWorkflow({
+          ...req.body,
+          id: 'wf-new',
+          webhook_token: 'one-time-tok-123',
+        });
+        stored = [...stored, created];
+        return created;
+      },
+      'PUT /api/workflows/wf-new': (req) => {
+        if (req.body.name === 'FAIL_SAVE') {
+          return jsonResponse({ error: 'save rejected' }, 400);
+        }
+        stored = stored.map((w) => (w.id === 'wf-new' ? req.body : w));
+        return req.body;
+      },
+    });
+
+    const { result } = renderHook(
+      () =>
+        useWorkflowsPersistence({
+          onTriggerJobPoll: vi.fn(),
+          notify,
+          onResetSelection: vi.fn(),
+          onWorkflowCreated,
+          onShowRuns: vi.fn(),
+        }),
+      { wrapper }
+    );
+
+    await waitFor(() => {
+      expect(result.current.activeId).toBe('wf-1');
+    });
+
+    await act(async () => {
+      await result.current.createNewWorkflow({ name: 'Created WF' });
+    });
+
+    await waitFor(() => {
+      expect(result.current.activeId).toBe('wf-new');
+    });
+    expect(onWorkflowCreated).toHaveBeenCalledTimes(1);
+    expect(result.current.revealedTokens['wf-new']).toBe('one-time-tok-123');
+    expect(notify).toHaveBeenCalledWith(
+      'success',
+      expect.stringContaining('Webhook 密钥仅展示一次')
+    );
+
+    // Edit & save successfully
+    act(() => {
+      result.current.commitHistory((prev) => ({ ...prev, name: 'Saved WF' }));
+    });
+    expect(result.current.dirty).toBe(true);
+
+    await act(async () => {
+      await result.current.saveDraft();
+    });
+    expect(result.current.dirty).toBe(false);
+    expect(calls.some((c) => c.method === 'PUT' && c.url === '/api/workflows/wf-new')).toBe(true);
+    expect(notify).toHaveBeenCalledWith('success', '工作流已保存');
+
+    // Edit & fail save -> dirty stays true and error is notified
+    act(() => {
+      result.current.commitHistory((prev) => ({ ...prev, name: 'FAIL_SAVE' }));
+    });
+    await act(async () => {
+      await result.current.saveDraft();
+    });
+    expect(result.current.dirty).toBe(true);
+    expect(notify).toHaveBeenCalledWith('error', expect.stringContaining('save rejected'));
+  });
+
+  it('auto-saves dirty draft before running, polls jobs, shows runs, rotates token, and deletes workflow', async () => {
+    const user = userEvent.setup();
+    const notify = vi.fn();
+    const onTriggerJobPoll = vi.fn();
+    const onShowRuns = vi.fn();
+    let stored: WorkflowDefinition[] = [makeWorkflow({ id: 'wf-1', name: 'Runnable WF' })];
+    let runRecords: WorkflowRunRecord[] = [];
+
+    const calls = installFetchRouter({
+      'GET /api/workflows': () => stored,
+      'GET /api/workflows/wf-1/runs': () => runRecords,
+      'PUT /api/workflows/wf-1': (req) => {
+        stored = [req.body];
+        return req.body;
+      },
+      'POST /api/workflows/wf-1/run': () => {
+        const rec = makeRun({ id: 'run-99', status: 'success', summary: 'Completed cleanly' });
+        runRecords = [rec];
+        return rec;
+      },
+      'POST /api/workflows/wf-1/rotate-token': () => ({
+        ...stored[0],
+        webhook_token: 'rotated-tok-789',
+      }),
+      'DELETE /api/workflows/wf-1': () => {
+        stored = [];
+        return { ok: true };
+      },
+    });
+
+    const { result } = renderHook(
+      () =>
+        useWorkflowsPersistence({
+          onTriggerJobPoll,
+          notify,
+          onResetSelection: vi.fn(),
+          onWorkflowCreated: vi.fn(),
+          onShowRuns,
+        }),
+      { wrapper }
+    );
+
+    await waitFor(() => {
+      expect(result.current.activeId).toBe('wf-1');
+    });
+
+    // Make dirty and run -> should auto-save before running
+    act(() => {
+      result.current.commitHistory((prev) => ({ ...prev, description: 'Updated before run' }));
+    });
+    await act(async () => {
+      await result.current.runCurrentWorkflow();
+    });
+
+    expect(calls.some((c) => c.method === 'PUT' && c.url === '/api/workflows/wf-1')).toBe(true);
+    expect(calls.some((c) => c.method === 'POST' && c.url === '/api/workflows/wf-1/run')).toBe(
+      true
+    );
+    expect(result.current.dirty).toBe(false);
+    expect(result.current.activeRun?.id).toBe('run-99');
+    expect(onShowRuns).toHaveBeenCalledTimes(1);
+    expect(onTriggerJobPoll).toHaveBeenCalled();
+    expect(notify).toHaveBeenCalledWith(
+      'success',
+      '工作流「Runnable WF」运行完成：Completed cleanly'
+    );
+
+    // Rotate webhook token with confirmation
+    let rotatePromise: Promise<void>;
+    act(() => {
+      rotatePromise = result.current.rotateWebhookToken();
+    });
+    await user.click(await screen.findByRole('button', { name: '确认重置' }));
+    await act(async () => {
+      await rotatePromise!;
+    });
+
+    expect(result.current.revealedTokens['wf-1']).toBe('rotated-tok-789');
+    expect(notify).toHaveBeenCalledWith(
+      'success',
+      '已重置 Webhook 密钥，新密钥仅展示一次，请立即复制保存'
+    );
+
+    // Delete workflow with confirmation
+    let deletePromise: Promise<void>;
+    act(() => {
+      deletePromise = result.current.deleteCurrentWorkflow();
+    });
+    await user.click(await screen.findByRole('button', { name: '确认删除' }));
+    await act(async () => {
+      await deletePromise!;
+    });
+
+    await waitFor(() => {
+      expect(result.current.workflows).toEqual([]);
+      expect(result.current.draft).toBeNull();
+    });
+    expect(notify).toHaveBeenCalledWith('info', '已删除工作流');
+  });
+});
