@@ -210,7 +210,11 @@ fn lexical_normalize_path(p: &Path) -> PathBuf {
 }
 
 #[cfg(any(test, windows, target_os = "macos"))]
-fn component_eq_case_insensitive(a: Component<'_>, b: Component<'_>) -> bool {
+fn component_eq_case_insensitive(
+    a: Component<'_>,
+    b: Component<'_>,
+    strip_trailing_dots_spaces: bool,
+) -> bool {
     match (a, b) {
         (Component::RootDir, Component::RootDir)
         | (Component::CurDir, Component::CurDir)
@@ -220,14 +224,28 @@ fn component_eq_case_insensitive(a: Component<'_>, b: Component<'_>) -> bool {
                 == pb.as_os_str().to_string_lossy().to_lowercase()
         }
         (Component::Normal(na), Component::Normal(nb)) => {
-            na.to_string_lossy().to_lowercase() == nb.to_string_lossy().to_lowercase()
+            let sa = na.to_string_lossy();
+            let sb = nb.to_string_lossy();
+            let (ta, tb) = if strip_trailing_dots_spaces {
+                (
+                    sa.trim_end_matches(['.', ' ']),
+                    sb.trim_end_matches(['.', ' ']),
+                )
+            } else {
+                (sa.as_ref(), sb.as_ref())
+            };
+            ta.to_lowercase() == tb.to_lowercase()
         }
         _ => false,
     }
 }
 
 #[cfg(any(test, windows, target_os = "macos"))]
-fn path_eq_or_starts_with_case_insensitive(candidate: &Path, prefix: &Path) -> bool {
+fn path_eq_or_starts_with_case_insensitive(
+    candidate: &Path,
+    prefix: &Path,
+    strip_trailing_dots_spaces: bool,
+) -> bool {
     if prefix.as_os_str().is_empty() {
         return candidate.as_os_str().is_empty();
     }
@@ -236,7 +254,7 @@ fn path_eq_or_starts_with_case_insensitive(candidate: &Path, prefix: &Path) -> b
         let Some(cand_comp) = cand_comps.next() else {
             return false;
         };
-        if !component_eq_case_insensitive(cand_comp, pref_comp) {
+        if !component_eq_case_insensitive(cand_comp, pref_comp, strip_trailing_dots_spaces) {
             return false;
         }
     }
@@ -244,9 +262,13 @@ fn path_eq_or_starts_with_case_insensitive(candidate: &Path, prefix: &Path) -> b
 }
 
 fn path_eq_or_starts_with(candidate: &Path, prefix: &Path) -> bool {
-    #[cfg(any(windows, target_os = "macos"))]
+    #[cfg(windows)]
     {
-        path_eq_or_starts_with_case_insensitive(candidate, prefix)
+        path_eq_or_starts_with_case_insensitive(candidate, prefix, true)
+    }
+    #[cfg(target_os = "macos")]
+    {
+        path_eq_or_starts_with_case_insensitive(candidate, prefix, false)
     }
     #[cfg(not(any(windows, target_os = "macos")))]
     {
@@ -374,6 +396,13 @@ impl ScopedRootValidator {
         data_dir: Option<PathBuf>,
     ) -> Result<Self> {
         let raw_clean_base = strip_windows_verbatim_prefix(base);
+        if allowed_roots.is_some() && is_protected_system_path(&raw_clean_base) {
+            bail!(
+                "{}禁止访问受保护的系统路径 '{}'",
+                ACCESS_DENIED_PREFIX,
+                base.display()
+            );
+        }
         let resolved_base = resolve_with_existing_ancestor(&raw_clean_base)?;
         let clean_base = lexical_normalize_path(&raw_clean_base);
         let normalized_allowed_roots = allowed_roots.map(|roots| {
@@ -396,13 +425,6 @@ impl ScopedRootValidator {
             resolved_data_dir,
             verified_dirs: HashSet::new(),
         };
-        if validator.allowed_roots.is_some() && is_protected_system_path(&raw_clean_base) {
-            bail!(
-                "{}禁止访问受保护的系统路径 '{}'",
-                ACCESS_DENIED_PREFIX,
-                base.display()
-            );
-        }
         validator.check_guards(&validator.resolved_base, &validator.base, true)?;
         Ok(validator)
     }
@@ -539,6 +561,17 @@ impl ScopedRootValidator {
                                     }
                                     self.check_guards(&canon, &cur, true)?;
                                     cur_resolved = canon;
+                                } else if cfg!(windows) && self.data_dir.is_some() {
+                                    let canon = canonicalize_clean(&cur)?;
+                                    self.check_guards(&canon, &cur, false)?;
+                                    let expected = cur_resolved.join(seg);
+                                    let matches_expected =
+                                        path_eq_or_starts_with(&canon, &expected)
+                                            && path_eq_or_starts_with(&expected, &canon);
+                                    cur_resolved = canon;
+                                    if matches_expected {
+                                        self.verified_dirs.insert(cur.clone());
+                                    }
                                 } else {
                                     cur_resolved.push(seg);
                                     self.check_guards(&cur_resolved, &cur, false)?;
@@ -631,6 +664,9 @@ impl ScopedRootValidator {
                         );
                     }
                     self.check_guards(&canon, &candidate, true)?;
+                } else if cfg!(windows) && self.data_dir.is_some() && meta.is_dir() {
+                    let canon = canonicalize_clean(&candidate)?;
+                    self.check_guards(&canon, &candidate, false)?;
                 }
             }
             Err(e) if e.kind() == std::io::ErrorKind::NotADirectory => {

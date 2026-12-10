@@ -440,15 +440,44 @@ fn test_scoped_root_validator_does_not_pollute_verified_dirs_for_data_dir_and_ca
     assert!(path_eq_or_starts_with_case_insensitive(
         Path::new("/Media/app_data/strmflow.db"),
         Path::new("/Media/App_Data"),
+        false,
     ));
     assert!(path_eq_or_starts_with_case_insensitive(
         Path::new("/Media/app_data"),
         Path::new("/Media/App_Data"),
+        false,
     ));
     assert!(!path_eq_or_starts_with_case_insensitive(
         Path::new("/Media/app_data_other/file.mkv"),
         Path::new("/Media/App_Data"),
+        true,
     ));
+
+    // Windows trailing dots and spaces alias the underlying segment; macOS treats them as distinct.
+    for win_alias in [
+        "/Media/app_data./strmflow.db",
+        "/Media/app_data /strmflow.db",
+        "/Media/APP_DATA. ./strmflow.db",
+    ] {
+        assert!(
+            path_eq_or_starts_with_case_insensitive(
+                Path::new(win_alias),
+                Path::new("/Media/App_Data"),
+                true,
+            ),
+            "Windows comparator must match trailing dot/space alias '{}'",
+            win_alias
+        );
+        assert!(
+            !path_eq_or_starts_with_case_insensitive(
+                Path::new(win_alias),
+                Path::new("/Media/App_Data"),
+                false,
+            ),
+            "macOS comparator must not strip trailing dot/space on '{}'",
+            win_alias
+        );
+    }
 }
 
 #[cfg(unix)]
