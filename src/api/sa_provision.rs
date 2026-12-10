@@ -186,7 +186,7 @@ async fn sa_provision_cleanup(
 ) -> ApiResult<SaCleanupReport> {
     let report = st.coord.run_sa_cleanup(&req).await.map_err(|e| {
         st.coord
-            .emit_log("ERROR", "AutoSA", format!("全链路清理 SA 失败: {}", e));
+            .emit_log("ERROR", "AutoSA", format!("完整清理 SA 失败: {}", e));
         internal_err(e)
     })?;
     Ok(Json(report))

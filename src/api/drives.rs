@@ -523,9 +523,9 @@ async fn start_drive_dedupe(
     Ok(Json(serde_json::json!({
         "started": started,
         "message": if started {
-            "已启动后台一键整合去重任务，可在顶部进度条查看实时进度或随时停止"
+            "已启动后台批量整合去重任务，可在顶部进度条查看实时进度或随时停止"
         } else {
-            "该网盘已有正在运行的一键整合去重任务"
+            "该网盘已有正在运行的批量整合去重任务"
         }
     })))
 }
