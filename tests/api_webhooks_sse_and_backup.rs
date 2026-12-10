@@ -28,15 +28,30 @@ use strmflow::models::{
 };
 use tempfile::TempDir;
 
+struct AbortOnDrop(tokio::task::JoinHandle<()>);
+
+impl Drop for AbortOnDrop {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}
+
 struct ApiTestServer {
-    harness: TestHarness,
-    base_url: String,
+    server_handle: tokio::task::JoinHandle<()>,
     client: Client,
-    webhook_debouncer: Arc<Mutex<HashMap<String, DriveDebounceState>>>,
     shutdown_tx: tokio::sync::watch::Sender<bool>,
-    _media_dir: TempDir,
+    webhook_debouncer: Arc<Mutex<HashMap<String, DriveDebounceState>>>,
+    base_url: String,
     media_root: PathBuf,
-    _server_handle: tokio::task::JoinHandle<()>,
+    harness: TestHarness,
+    _media_dir: TempDir,
+}
+
+impl Drop for ApiTestServer {
+    fn drop(&mut self) {
+        let _ = self.shutdown_tx.send(true);
+        self.server_handle.abort();
+    }
 }
 
 impl ApiTestServer {
@@ -47,6 +62,7 @@ impl ApiTestServer {
 
         let webhook_debouncer = Arc::new(Mutex::new(HashMap::new()));
         let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
+        let mut server_shutdown_rx = shutdown_rx.clone();
         let api_state = ApiState {
             coord: harness.coord.clone(),
             webhook_debouncer: Arc::clone(&webhook_debouncer),
@@ -80,18 +96,21 @@ impl ApiTestServer {
                 listener,
                 app.into_make_service_with_connect_info::<SocketAddr>(),
             )
+            .with_graceful_shutdown(async move {
+                let _ = server_shutdown_rx.wait_for(|v| *v).await;
+            })
             .await;
         });
 
         Self {
-            harness,
-            base_url: format!("http://{}", addr),
+            server_handle,
             client: Client::new(),
-            webhook_debouncer,
             shutdown_tx,
-            _media_dir: media_dir,
+            webhook_debouncer,
+            base_url: format!("http://{}", addr),
             media_root,
-            _server_handle: server_handle,
+            harness,
+            _media_dir: media_dir,
         }
     }
 
@@ -374,7 +393,7 @@ async fn test_config_redaction_origin_binding_and_path_confinement() {
     assert_eq!(stored.rclone_targets[0].password, "rclone-pass-secret-1");
 
     // 3. Changing target URL origins clears/drops previously stored secrets instead of leaking them.
-    let mut retargeted = exported.clone();
+    let mut retargeted = exported;
     retargeted.wechat.proxy_url = "https://wechat-evil.example.net".to_string();
     retargeted.custom_notify.url = "https://notify-b.example.net/send".to_string();
     retargeted.alist_targets[0].host = "http://alist-b.internal:5244".to_string();
@@ -503,7 +522,7 @@ async fn test_config_redaction_origin_binding_and_path_confinement() {
     // 4e. Confined log_dir inside media_root -> 200 OK.
     let confined_log_dir = srv.media_root.join("app_logs");
     std::fs::create_dir_all(&confined_log_dir).unwrap();
-    let mut good_log_cfg = baseline.clone();
+    let mut good_log_cfg = baseline;
     good_log_cfg.logging.log_dir = confined_log_dir.to_string_lossy().to_string();
     let resp = srv
         .client
@@ -616,7 +635,7 @@ async fn test_config_redaction_origin_binding_and_path_confinement() {
     // 5f. Confined sign_file inside media_root -> 200 OK.
     let valid_sign = srv.media_root.join("mounted.sign");
     std::fs::write(&valid_sign, b"ready").unwrap();
-    let mut good_mc = good_log_cfg.clone();
+    let mut good_mc = good_log_cfg;
     good_mc.mount_checks = vec![make_rule(
         valid_sign.to_string_lossy().to_string(),
         String::new(),
@@ -663,9 +682,9 @@ async fn test_workflow_webhook_async_and_http_request_header_redaction() {
         .await
         .expect("bind workflow stub server");
     let stub_addr = stub_listener.local_addr().unwrap();
-    let stub_handle = tokio::spawn(async move {
+    let _stub_handle = AbortOnDrop(tokio::spawn(async move {
         let _ = axum::serve(stub_listener, stub_app).await;
-    });
+    }));
     let stub_url = format!("http://{}/hook", stub_addr);
 
     // 1. Create workflow with http_request node containing sensitive & non-sensitive headers.
@@ -798,7 +817,7 @@ async fn test_workflow_webhook_async_and_http_request_header_redaction() {
     );
 
     // 4. PUT /api/workflows/:id changing http_request URL origin must NOT carry over old secret headers.
-    let mut cross_origin_update = updated_resp.clone();
+    let mut cross_origin_update = updated_resp;
     cross_origin_update.nodes[1].config["url"] = json!("http://other-host.example:9999/hook");
     let put_cross_resp = srv
         .client
@@ -954,8 +973,6 @@ async fn test_workflow_webhook_async_and_http_request_header_redaction() {
         );
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
-
-    stub_handle.abort();
 }
 
 #[tokio::test]
@@ -1171,9 +1188,9 @@ async fn test_gd_webhook_change_dispatch_and_emby_webhook_poster_guardrails() {
         .await
         .expect("bind emby stub");
     let emby_addr = emby_listener.local_addr().unwrap();
-    let emby_stub_handle = tokio::spawn(async move {
+    let _emby_stub_handle = AbortOnDrop(tokio::spawn(async move {
         let _ = axum::serve(emby_listener, emby_stub_app).await;
-    });
+    }));
 
     // Save Emby server via PUT /api/config so dispatcher outbound policy stays in sync.
     let mut cfg_for_put: AppConfig = srv
@@ -1306,9 +1323,6 @@ async fn test_gd_webhook_change_dispatch_and_emby_webhook_poster_guardrails() {
         hits_before_ssrf,
         "SSRF guardrail must block loopback Emby poster fetch before contacting upstream"
     );
-
-    let _ = srv.shutdown_tx.send(true);
-    emby_stub_handle.abort();
 }
 
 #[tokio::test]
