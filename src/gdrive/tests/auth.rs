@@ -82,7 +82,7 @@ async fn test_single_flight_token_refresh_dedup_and_signing_key_cache() {
         "concurrent cache misses should trigger only 1 token POST"
     );
     assert!(
-        hub.state.lock().sa_signing_keys.contains_key(&acc.id),
+        hub.inner.sa_signing_keys.read().contains_key(&acc.id),
         "RSA signing key should be cached after first SA refresh"
     );
 
@@ -106,21 +106,15 @@ async fn test_single_flight_token_refresh_dedup_and_signing_key_cache() {
 
     // 3. Cache invalidation and health reset clear both tokens and cached signing keys
     hub.invalidate_account_cache(&acc.id);
-    {
-        let guard = hub.state.lock();
-        assert!(!guard.tokens.contains_key(&acc.id));
-        assert!(!guard.sa_signing_keys.contains_key(&acc.id));
-    }
+    assert!(!hub.inner.tokens.read().contains_key(&acc.id));
+    assert!(!hub.inner.sa_signing_keys.read().contains_key(&acc.id));
 
     assert_eq!(hub.get_access_token(&acc, false).await.unwrap(), "tok_3");
-    assert!(hub.state.lock().sa_signing_keys.contains_key(&acc.id));
+    assert!(hub.inner.sa_signing_keys.read().contains_key(&acc.id));
 
     hub.reset_accounts_health(&[acc.id.clone()]);
-    {
-        let guard = hub.state.lock();
-        assert!(!guard.tokens.contains_key(&acc.id));
-        assert!(!guard.sa_signing_keys.contains_key(&acc.id));
-    }
+    assert!(!hub.inner.tokens.read().contains_key(&acc.id));
+    assert!(!hub.inner.sa_signing_keys.read().contains_key(&acc.id));
 }
 
 #[tokio::test]

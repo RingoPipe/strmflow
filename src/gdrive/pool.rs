@@ -1,4 +1,4 @@
-use super::{GoogleDriveHub, HubInner};
+use super::{GoogleDriveHub, PoolState};
 use crate::models::{CloudNode, GoogleAccount, PoolScheduleStrategy};
 use anyhow::{anyhow, bail, Result};
 use parking_lot::Mutex;
@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 
 /// RAII guard tracking inflight count & latency for a single account call.
 pub struct AccountCallGuard {
-    pub(in crate::gdrive) state: Arc<Mutex<HubInner>>,
+    pub(in crate::gdrive) pool: Arc<Mutex<PoolState>>,
     pub(in crate::gdrive) account_id: String,
     pub(in crate::gdrive) started_at: Instant,
     pub(in crate::gdrive) completed: bool,
@@ -21,8 +21,8 @@ impl AccountCallGuard {
         let elapsed = self.started_at.elapsed();
         let ms = elapsed.as_secs_f64() * 1000.0;
         crate::metrics::record_gdrive_api_call("success", elapsed);
-        let mut guard = self.state.lock();
-        let st = guard.health.entry(self.account_id.clone()).or_default();
+        let mut pool = self.pool.lock();
+        let st = pool.health.entry(self.account_id.clone()).or_default();
         st.inflight = st.inflight.saturating_sub(1);
         st.total_requests += 1;
         st.consecutive_failures = 0;
@@ -38,8 +38,8 @@ impl AccountCallGuard {
         self.completed = true;
         let elapsed = self.started_at.elapsed();
         crate::metrics::record_gdrive_api_call("error", elapsed);
-        let mut guard = self.state.lock();
-        let st = guard.health.entry(self.account_id.clone()).or_default();
+        let mut pool = self.pool.lock();
+        let st = pool.health.entry(self.account_id.clone()).or_default();
         st.inflight = st.inflight.saturating_sub(1);
         st.total_requests += 1;
         st.total_errors += 1;
@@ -51,8 +51,8 @@ impl Drop for AccountCallGuard {
     fn drop(&mut self) {
         if !self.completed {
             crate::metrics::record_gdrive_api_call("aborted", self.started_at.elapsed());
-            let mut guard = self.state.lock();
-            if let Some(st) = guard.health.get_mut(&self.account_id) {
+            let mut pool = self.pool.lock();
+            if let Some(st) = pool.health.get_mut(&self.account_id) {
                 st.inflight = st.inflight.saturating_sub(1);
             }
         }
@@ -158,37 +158,127 @@ impl GoogleDriveHub {
         raw_err: &str,
     ) {
         crate::metrics::record_gdrive_pool_error(kind);
-        let mut guard = self.state.lock();
-        let st = guard.health.entry(account_id.to_string()).or_default();
-        let base = cooldown_base_secs.max(5);
-        match kind {
-            PoolErrorKind::RateLimited => {
-                let shift = st.consecutive_failures.saturating_sub(1).min(2);
-                let secs = (base * (1u64 << (shift * 2))).min(300);
-                st.cooldown_until = Some(Instant::now() + Duration::from_secs(secs));
-            }
-            PoolErrorKind::DailyQuota => {
-                st.cooldown_until = Some(Instant::now() + Duration::from_secs(3600));
-            }
-            PoolErrorKind::DownloadQuota => {
-                st.cooldown_until = Some(Instant::now() + Duration::from_secs(base * 2));
-            }
-            PoolErrorKind::AuthDead => {
-                st.dead_reason = Some(raw_err.chars().take(180).collect());
-                guard.tokens.remove(account_id);
-            }
-            PoolErrorKind::DriveDenied => {
-                if !drive_id.is_empty() {
-                    st.denied_drives.insert(drive_id.to_string());
+        {
+            let mut pool = self.inner.pool.lock();
+            let st = pool.health.entry(account_id.to_string()).or_default();
+            let base = cooldown_base_secs.max(5);
+            match kind {
+                PoolErrorKind::RateLimited => {
+                    let shift = st.consecutive_failures.saturating_sub(1).min(2);
+                    let secs = (base * (1u64 << (shift * 2))).min(300);
+                    st.cooldown_until = Some(Instant::now() + Duration::from_secs(secs));
                 }
-            }
-            PoolErrorKind::Transient => {
-                if st.consecutive_failures >= 3 {
-                    st.cooldown_until = Some(Instant::now() + Duration::from_secs(30));
+                PoolErrorKind::DailyQuota => {
+                    st.cooldown_until = Some(Instant::now() + Duration::from_secs(3600));
                 }
+                PoolErrorKind::DownloadQuota => {
+                    st.cooldown_until = Some(Instant::now() + Duration::from_secs(base * 2));
+                }
+                PoolErrorKind::AuthDead => {
+                    st.dead_reason = Some(raw_err.chars().take(180).collect());
+                }
+                PoolErrorKind::DriveDenied => {
+                    if !drive_id.is_empty() {
+                        st.denied_drives.insert(drive_id.to_string());
+                    }
+                }
+                PoolErrorKind::Transient => {
+                    if st.consecutive_failures >= 3 {
+                        st.cooldown_until = Some(Instant::now() + Duration::from_secs(30));
+                    }
+                }
+                PoolErrorKind::Fatal => {}
             }
-            PoolErrorKind::Fatal => {}
         }
+        if kind == PoolErrorKind::AuthDead {
+            self.inner.tokens.write().remove(account_id);
+        }
+    }
+
+    fn select_candidate_index_locked(
+        pool: &mut PoolState,
+        pool_key: &str,
+        strategy: PoolScheduleStrategy,
+        candidates: &[GoogleAccount],
+        drive_id: &str,
+        exclude_ids: &HashSet<String>,
+        require_write: bool,
+    ) -> Option<usize> {
+        let now = Instant::now();
+
+        let eligible: Vec<usize> = candidates
+            .iter()
+            .enumerate()
+            .filter(|(_, a)| a.enabled && (!require_write || !a.read_only_lock))
+            .filter(|(_, a)| !exclude_ids.contains(&a.id))
+            .filter(|(_, a)| {
+                let st = pool.health.get(&a.id);
+                let is_dead = st.and_then(|s| s.dead_reason.as_ref()).is_some();
+                let is_denied = !drive_id.is_empty()
+                    && st
+                        .map(|s| s.denied_drives.contains(drive_id))
+                        .unwrap_or(false);
+                !is_dead && !is_denied
+            })
+            .map(|(idx, _)| idx)
+            .collect();
+
+        if eligible.is_empty() {
+            return None;
+        }
+
+        let healthy: Vec<usize> = eligible
+            .iter()
+            .copied()
+            .filter(|&idx| {
+                pool.health
+                    .get(&candidates[idx].id)
+                    .and_then(|s| s.cooldown_until)
+                    .map(|u| u <= now)
+                    .unwrap_or(true)
+            })
+            .collect();
+
+        if healthy.is_empty() {
+            // All eligible accounts are temporarily cooling: pick the one whose cooldown expires soonest
+            return eligible.into_iter().min_by_key(|&idx| {
+                pool.health
+                    .get(&candidates[idx].id)
+                    .and_then(|s| s.cooldown_until)
+                    .unwrap_or(now)
+            });
+        }
+
+        let chosen_idx = match strategy {
+            PoolScheduleStrategy::Failover => healthy[0],
+            PoolScheduleStrategy::RoundRobin => {
+                let cursor = pool.rr_cursors.entry(pool_key.to_string()).or_insert(0);
+                let pos = *cursor % healthy.len();
+                *cursor = (*cursor + 1) % healthy.len();
+                healthy[pos]
+            }
+            PoolScheduleStrategy::LeastInflight => {
+                let cursor = pool.rr_cursors.entry(pool_key.to_string()).or_insert(0);
+                let start_off = *cursor % healthy.len();
+                *cursor = (*cursor + 1) % healthy.len();
+                let mut best_idx = healthy[start_off];
+                let mut best_score = (usize::MAX, u64::MAX);
+                for i in 0..healthy.len() {
+                    let idx = healthy[(start_off + i) % healthy.len()];
+                    let st = pool.health.get(&candidates[idx].id);
+                    let inflight = st.map(|s| s.inflight).unwrap_or(0);
+                    let lat = st.map(|s| s.avg_latency_ms as u64).unwrap_or(0);
+                    let score = (inflight, lat);
+                    if score < best_score {
+                        best_score = score;
+                        best_idx = idx;
+                    }
+                }
+                best_idx
+            }
+        };
+
+        Some(chosen_idx)
     }
 
     /// Selects the best healthy account from `candidates` using the pool's scheduling strategy.
@@ -202,85 +292,54 @@ impl GoogleDriveHub {
         exclude_ids: &HashSet<String>,
         require_write: bool,
     ) -> Option<GoogleAccount> {
-        let mut guard = self.state.lock();
-        let now = Instant::now();
+        let idx = {
+            let mut pool = self.inner.pool.lock();
+            Self::select_candidate_index_locked(
+                &mut pool,
+                pool_key,
+                strategy,
+                candidates,
+                drive_id,
+                exclude_ids,
+                require_write,
+            )
+        }?;
+        Some(candidates[idx].clone())
+    }
 
-        let eligible: Vec<&GoogleAccount> = candidates
-            .iter()
-            .filter(|a| a.enabled && (!require_write || !a.read_only_lock))
-            .filter(|a| !exclude_ids.contains(&a.id))
-            .filter(|a| {
-                let st = guard.health.get(&a.id);
-                let is_dead = st.and_then(|s| s.dead_reason.as_ref()).is_some();
-                let is_denied = !drive_id.is_empty()
-                    && st
-                        .map(|s| s.denied_drives.contains(drive_id))
-                        .unwrap_or(false);
-                !is_dead && !is_denied
-            })
-            .collect();
-
-        if eligible.is_empty() {
-            return None;
-        }
-
-        let healthy: Vec<&GoogleAccount> = eligible
-            .iter()
-            .copied()
-            .filter(|a| {
-                guard
-                    .health
-                    .get(&a.id)
-                    .and_then(|s| s.cooldown_until)
-                    .map(|u| u <= now)
-                    .unwrap_or(true)
-            })
-            .collect();
-
-        if healthy.is_empty() {
-            // All eligible accounts are temporarily cooling: pick the one whose cooldown expires soonest
-            return eligible
-                .into_iter()
-                .min_by_key(|a| {
-                    guard
-                        .health
-                        .get(&a.id)
-                        .and_then(|s| s.cooldown_until)
-                        .unwrap_or(now)
-                })
-                .cloned();
-        }
-
-        let chosen = match strategy {
-            PoolScheduleStrategy::Failover => healthy[0].clone(),
-            PoolScheduleStrategy::RoundRobin => {
-                let cursor = guard.rr_cursors.entry(pool_key.to_string()).or_insert(0);
-                let idx = *cursor % healthy.len();
-                *cursor = (*cursor + 1) % healthy.len();
-                healthy[idx].clone()
-            }
-            PoolScheduleStrategy::LeastInflight => {
-                let cursor = guard.rr_cursors.entry(pool_key.to_string()).or_insert(0);
-                let start_off = *cursor % healthy.len();
-                *cursor = (*cursor + 1) % healthy.len();
-                let mut best_acc = healthy[start_off];
-                let mut best_score = (usize::MAX, u64::MAX);
-                for i in 0..healthy.len() {
-                    let acc = healthy[(start_off + i) % healthy.len()];
-                    let st = guard.health.get(&acc.id);
-                    let inflight = st.map(|s| s.inflight).unwrap_or(0);
-                    let lat = st.map(|s| s.avg_latency_ms as u64).unwrap_or(0);
-                    let score = (inflight, lat);
-                    if score < best_score {
-                        best_score = score;
-                        best_acc = acc;
-                    }
-                }
-                best_acc.clone()
-            }
+    /// Selects the best candidate index and increments its `inflight` counter in one lock
+    /// acquisition without cloning `GoogleAccount` inside the critical section.
+    pub(in crate::gdrive) fn select_and_begin_from_pool(
+        &self,
+        pool_key: &str,
+        strategy: PoolScheduleStrategy,
+        candidates: &[GoogleAccount],
+        drive_id: &str,
+        exclude_ids: &HashSet<String>,
+        require_write: bool,
+    ) -> Option<(usize, AccountCallGuard)> {
+        let idx = {
+            let mut pool = self.inner.pool.lock();
+            let idx = Self::select_candidate_index_locked(
+                &mut pool,
+                pool_key,
+                strategy,
+                candidates,
+                drive_id,
+                exclude_ids,
+                require_write,
+            )?;
+            let st = pool.health.entry(candidates[idx].id.clone()).or_default();
+            st.inflight += 1;
+            idx
         };
-
-        Some(chosen)
+        let guard = AccountCallGuard {
+            pool: self.inner.pool.clone(),
+            account_id: candidates[idx].id.clone(),
+            started_at: Instant::now(),
+            completed: false,
+        };
+        Some((idx, guard))
     }
 
     pub(in crate::gdrive) async fn execute_pooled<T, F, Fut>(
@@ -299,7 +358,7 @@ impl GoogleDriveHub {
         let mut last_err = anyhow!("{}", opts.empty_pool_msg);
 
         for _ in 0..max_attempts {
-            let Some(acc) = self.select_from_pool(
+            let Some((idx, guard)) = self.select_and_begin_from_pool(
                 opts.pool_key,
                 opts.strategy,
                 candidates,
@@ -309,9 +368,9 @@ impl GoogleDriveHub {
             ) else {
                 break;
             };
-            tried.insert(acc.id.clone());
-            let guard = self.begin_account_call(&acc.id);
-            match op(acc.clone()).await {
+            let acc_id = &candidates[idx].id;
+            tried.insert(acc_id.clone());
+            match op(candidates[idx].clone()).await {
                 Ok(val) => {
                     guard.mark_success();
                     return Ok(val);
@@ -326,7 +385,7 @@ impl GoogleDriveHub {
                         ""
                     };
                     self.record_pool_error(
-                        &acc.id,
+                        acc_id,
                         error_drive_id,
                         kind,
                         opts.cooldown_base_secs,
