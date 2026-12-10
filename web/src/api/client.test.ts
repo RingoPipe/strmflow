@@ -1,7 +1,15 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { jsonResponse } from '../test/fixtures';
 import { fetchMock } from '../test/setup';
-import { ApiError, isAbortError, purgeLegacyStoredToken, req } from './client';
+import { authApi } from './auth';
+import {
+  ApiError,
+  isAbortError,
+  isUnauthorizedError,
+  purgeLegacyStoredToken,
+  req,
+  subscribeUnauthorized,
+} from './client';
 
 describe('api/client helpers', () => {
   afterEach(() => {
@@ -98,5 +106,83 @@ describe('api/client helpers', () => {
       'Content-Type': 'application/json',
       'X-Trace-Id': 'trace-123',
     });
+  });
+
+  it('identifies unauthorized errors from ApiError(401), status 401 objects, and UNAUTHORIZED messages', () => {
+    expect(isUnauthorizedError(new ApiError('UNAUTHORIZED', 401))).toBe(true);
+    expect(isUnauthorizedError(new ApiError('Forbidden', 403))).toBe(false);
+    expect(isUnauthorizedError({ status: 401 })).toBe(true);
+    expect(isUnauthorizedError(new Error('UNAUTHORIZED'))).toBe(true);
+    expect(isUnauthorizedError(new Error('Server error'))).toBe(false);
+    expect(isUnauthorizedError(null)).toBe(false);
+    expect(isUnauthorizedError('UNAUTHORIZED')).toBe(false);
+  });
+
+  it('notifies registered unauthorized listeners on HTTP 401, deduplicates concurrent 401s, and still rejects', async () => {
+    const listener = vi.fn();
+    const throwingListener = vi.fn(() => {
+      throw new Error('listener boom');
+    });
+    const unsub1 = subscribeUnauthorized(throwingListener);
+    const unsub2 = subscribeUnauthorized(listener);
+
+    try {
+      fetchMock.mockResolvedValueOnce(jsonResponse({ error: 'expired' }, 401));
+      await expect(req('/api/config')).rejects.toSatisfy((err: unknown) => {
+        expect(err).toBeInstanceOf(ApiError);
+        expect((err as ApiError).status).toBe(401);
+        expect((err as ApiError).message).toBe('UNAUTHORIZED');
+        return true;
+      });
+      expect(throwingListener).toHaveBeenCalledTimes(1);
+      expect(listener).toHaveBeenCalledTimes(1);
+
+      // Concurrent 401s in the same microtask batch deduplicate to one notification
+      fetchMock.mockImplementation(async () => jsonResponse({ error: 'expired' }, 401));
+      const results = await Promise.allSettled([
+        req('/api/overview'),
+        req('/api/tasks'),
+        req('/api/drives'),
+      ]);
+      expect(results.every((r) => r.status === 'rejected')).toBe(true);
+      expect(listener).toHaveBeenCalledTimes(2);
+    } finally {
+      unsub1();
+      unsub2();
+    }
+
+    // Unsubscribed listeners are no longer notified
+    fetchMock.mockResolvedValueOnce(jsonResponse({ error: 'expired' }, 401));
+    await expect(req('/api/overview')).rejects.toBeInstanceOf(ApiError);
+    expect(listener).toHaveBeenCalledTimes(2);
+  });
+
+  it('skips unauthorized listeners when skipUnauthorizedHandler is true and for authApi.login/logout', async () => {
+    const listener = vi.fn();
+    const unsub = subscribeUnauthorized(listener);
+
+    try {
+      fetchMock.mockResolvedValueOnce(jsonResponse({ error: 'bad credentials' }, 401));
+      await expect(
+        req('/api/auth/login', { method: 'POST', skipUnauthorizedHandler: true })
+      ).rejects.toSatisfy((err: unknown) => {
+        expect(err).toBeInstanceOf(ApiError);
+        expect((err as ApiError).status).toBe(401);
+        expect((err as ApiError).message).toBe('UNAUTHORIZED');
+        return true;
+      });
+      expect(listener).not.toHaveBeenCalled();
+      expect(fetchMock.mock.calls[0][1]).not.toHaveProperty('skipUnauthorizedHandler');
+
+      fetchMock.mockResolvedValueOnce(jsonResponse({ error: 'invalid' }, 401));
+      await expect(authApi.login('admin', 'wrong')).rejects.toBeInstanceOf(ApiError);
+      expect(listener).not.toHaveBeenCalled();
+
+      fetchMock.mockResolvedValueOnce(jsonResponse({ error: 'expired' }, 401));
+      await expect(authApi.logout()).rejects.toBeInstanceOf(ApiError);
+      expect(listener).not.toHaveBeenCalled();
+    } finally {
+      unsub();
+    }
   });
 });

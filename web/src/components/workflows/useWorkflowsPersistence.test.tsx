@@ -385,4 +385,44 @@ describe('useWorkflowsPersistence', () => {
     });
     expect(notify).toHaveBeenCalledWith('info', '已删除工作流');
   });
+
+  it('catches deleteCurrentWorkflow errors and reports an error toast', async () => {
+    const user = userEvent.setup();
+    const notify = vi.fn();
+    const wf = makeWorkflow({ id: 'wf-err', name: 'Locked WF' });
+
+    installFetchRouter({
+      'GET /api/workflows': () => [wf],
+      'GET /api/workflows/wf-err/runs': () => [],
+      'DELETE /api/workflows/wf-err': () =>
+        jsonResponse({ error: '工作流正在运行，无法删除' }, 409),
+    });
+
+    const { result } = renderHook(
+      () =>
+        useWorkflowsPersistence({
+          onTriggerJobPoll: vi.fn(),
+          notify,
+          onResetSelection: vi.fn(),
+          onWorkflowCreated: vi.fn(),
+          onShowRuns: vi.fn(),
+        }),
+      { wrapper }
+    );
+
+    await waitFor(() => {
+      expect(result.current.activeId).toBe('wf-err');
+    });
+
+    let deletePromise: Promise<void>;
+    act(() => {
+      deletePromise = result.current.deleteCurrentWorkflow();
+    });
+    await user.click(await screen.findByRole('button', { name: '确认删除' }));
+    await act(async () => {
+      await deletePromise!;
+    });
+
+    expect(notify).toHaveBeenCalledWith('error', '工作流正在运行，无法删除');
+  });
 });
