@@ -146,13 +146,13 @@ describe('DirectSaCleanupView', () => {
     expect(ctrl.setSelectedDriveIds).toHaveBeenCalledWith([]);
 
     // Toggle stage 1 off
-    await user.click(screen.getByLabelText('阶段 1 · 收回共享盘直加权限'));
+    await user.click(screen.getByLabelText('收回共享盘直加权限'));
     expect(ctrl.setRevokeDrive).toHaveBeenCalledWith(false);
 
     // Toggle stage 3 & 4
-    await user.click(screen.getByLabelText('阶段 3 · 删除 GCP 云端 SA（保留项目）'));
+    await user.click(screen.getByLabelText('删除 GCP 云端 SA（保留项目）'));
     expect(ctrl.setDeleteGcpSas).toHaveBeenCalledWith(false);
-    await user.click(screen.getByLabelText('阶段 4 · 删除本地 SA 并自动移出所有所属号池'));
+    await user.click(screen.getByLabelText('删除本地 SA 并自动移出所有所属号池'));
     expect(ctrl.setDeleteLocalSas).toHaveBeenCalledWith(false);
   });
 

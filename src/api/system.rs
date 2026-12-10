@@ -380,7 +380,6 @@ async fn get_system_status(State(st): State<ApiState>) -> ApiResult<serde_json::
     }
 }
 
-// ---------------- Logs & History ----------------
 async fn get_logs(State(st): State<ApiState>) -> ApiResult<Vec<RealtimeLogEvent>> {
     Ok(Json(st.coord.get_buffered_logs()))
 }

@@ -185,7 +185,7 @@ describe('SaProvisionSections', () => {
         </TooltipProvider>
       );
 
-      expect(screen.getByText('步骤 1 · SA 来源配置')).toBeInTheDocument();
+      expect(screen.getByText('SA 来源配置')).toBeInTheDocument();
       expect(screen.getByText('GCP 建号账号 (A)')).toBeInTheDocument();
 
       await user.click(screen.getByRole('button', { name: '使用已有号池 (2)' }));

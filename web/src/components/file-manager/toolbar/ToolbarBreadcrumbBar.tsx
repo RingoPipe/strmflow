@@ -3,7 +3,7 @@ import { ChevronRight, CornerLeftUp, RefreshCw } from 'lucide-react';
 import type { FmListResp } from '../../../types';
 import { buildBreadcrumbTargetKey } from './toolbarHelpers';
 
-export interface ToolbarBreadcrumbBarProps {
+interface ToolbarBreadcrumbBarProps {
   isGdrive: boolean;
   listing: FmListResp | null;
   loading: boolean;

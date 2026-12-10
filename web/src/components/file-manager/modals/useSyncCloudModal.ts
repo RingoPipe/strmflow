@@ -264,7 +264,7 @@ export function useSyncCloudModal({
       if (dryRun) {
         notify(
           'info',
-          `预演完成：预计 STRM +${res.strm_created}/~${res.strm_updated}，元数据 ↓${res.meta_downloaded}/↑${res.meta_uploaded}`
+          `预演完成：预计 STRM +${res.strm_created}/~${res.strm_updated}，元数据下载 ${res.meta_downloaded}/上传 ${res.meta_uploaded}`
         );
       } else {
         if (res.failed > 0) {
@@ -272,7 +272,7 @@ export function useSyncCloudModal({
         } else {
           notify(
             'success',
-            `同步完成：STRM +${res.strm_created}/~${res.strm_updated}，元数据 ↓${res.meta_downloaded}/↑${res.meta_uploaded}`
+            `同步完成：STRM +${res.strm_created}/~${res.strm_updated}，元数据下载 ${res.meta_downloaded}/上传 ${res.meta_uploaded}`
           );
         }
         onDone?.();

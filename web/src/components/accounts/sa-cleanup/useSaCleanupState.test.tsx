@@ -310,7 +310,7 @@ describe('useSaCleanupState', () => {
     await act(async () => {
       await result.current.handlePreview();
     });
-    expect(notify).toHaveBeenLastCalledWith('error', '阶段 1（共享盘收回）请选择共享盘管理员账号');
+    expect(notify).toHaveBeenLastCalledWith('error', '共享盘收回：请选择共享盘管理员账号');
 
     // 3. Stage 1 enabled without selectedDriveIds
     act(() => {
@@ -320,10 +320,7 @@ describe('useSaCleanupState', () => {
     await act(async () => {
       await result.current.handlePreview();
     });
-    expect(notify).toHaveBeenLastCalledWith(
-      'error',
-      '阶段 1（共享盘收回）请至少勾选 1 个目标共享盘'
-    );
+    expect(notify).toHaveBeenLastCalledWith('error', '共享盘收回：请至少勾选 1 个目标共享盘');
 
     // 4. Stage 2 org group enabled without groupEmail
     act(() => {
@@ -336,7 +333,7 @@ describe('useSaCleanupState', () => {
     });
     expect(notify).toHaveBeenLastCalledWith(
       'error',
-      '阶段 2（域名群组清理）请选择域名群组管理员账号并填写群组邮箱'
+      '域名群组清理：请选择域名群组管理员账号并填写群组邮箱'
     );
 
     // 5. Stage 3 GCP enabled without gcpAccountId
@@ -348,10 +345,7 @@ describe('useSaCleanupState', () => {
     await act(async () => {
       await result.current.handlePreview();
     });
-    expect(notify).toHaveBeenLastCalledWith(
-      'error',
-      '阶段 3（GCP 云端 SA 清理）请选择 GCP 建号账号'
-    );
+    expect(notify).toHaveBeenLastCalledWith('error', 'GCP 云端 SA 清理：请选择 GCP 建号账号');
 
     // 6. Execute without prior dry-run preview
     act(() => {

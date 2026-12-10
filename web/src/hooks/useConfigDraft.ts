@@ -22,7 +22,7 @@ export function serializeNormalized(value: unknown): string {
   return JSON.stringify(canonicalize(value));
 }
 
-export interface UseConfigDraftOptions<TSource, TDraft> {
+interface UseConfigDraftOptions<TSource, TDraft> {
   /** Select or normalize the source value into the draft shape. Defaults to identity. */
   select?: (source: TSource) => TDraft;
   /** Optional normalizer applied before dirty comparison. */
@@ -31,7 +31,7 @@ export interface UseConfigDraftOptions<TSource, TDraft> {
   onSync?: (syncedDraft: TDraft) => void;
 }
 
-export interface UseConfigDraftResult<TDraft> {
+interface UseConfigDraftResult<TDraft> {
   draft: TDraft;
   setDraft: React.Dispatch<React.SetStateAction<TDraft>>;
   isDirty: boolean;

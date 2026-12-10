@@ -1,7 +1,7 @@
 import type { FmListResp, FmStorageMedium } from '../../../types';
 import { resolveGdriveAccountSummary } from './toolbarHelpers';
 
-export interface ToolbarGdriveAccountBarProps {
+interface ToolbarGdriveAccountBarProps {
   activeMedium: FmStorageMedium;
   listing: FmListResp | null;
   readOnly: boolean;

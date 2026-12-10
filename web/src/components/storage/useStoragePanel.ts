@@ -16,7 +16,7 @@ import {
   type StorageTabKey,
 } from './storageHelpers';
 
-export interface UseStoragePanelArgs {
+interface UseStoragePanelArgs {
   config: AppConfig;
   onSaveConfig: (next: AppConfig) => Promise<void>;
   notify: StorageNotify;

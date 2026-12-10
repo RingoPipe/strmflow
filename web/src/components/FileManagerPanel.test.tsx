@@ -3,7 +3,9 @@ import { fireEvent, render, screen, waitFor, within } from '@testing-library/rea
 import userEvent from '@testing-library/user-event';
 import { describe, expect, it, vi } from 'vitest';
 import { FileManagerPanel } from './FileManagerPanel';
-import { BatchRenameModal, CompareStrmModal, LocalOrganizeModal } from './FileManagerModals';
+import { BatchRenameModal } from './file-manager/modals/BatchRenameModal';
+import { CompareStrmModal } from './file-manager/modals/CompareStrmModal';
+import { LocalOrganizeModal } from './file-manager/modals/LocalOrganizeModal';
 import { FilePaneRow } from './file-manager/FilePaneRow';
 import {
   compareFmEntries,

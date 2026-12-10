@@ -27,7 +27,7 @@ const FileManagerPanel = lazy(() =>
 );
 const TasksPanel = lazy(() => import('../TasksPanel').then((m) => ({ default: m.TasksPanel })));
 const WorkflowsPanel = lazy(() =>
-  import('../WorkflowsPanel').then((m) => ({ default: m.WorkflowsPanel }))
+  import('../workflows').then((m) => ({ default: m.WorkflowsPanel }))
 );
 const StoragePanel = lazy(() =>
   import('../StoragePanel').then((m) => ({ default: m.StoragePanel }))
@@ -36,13 +36,13 @@ const EmbyPluginPanel = lazy(() =>
   import('../EmbyPluginPanel').then((m) => ({ default: m.EmbyPluginPanel }))
 );
 const NotifyPipelinesPanel = lazy(() =>
-  import('../NotifyPipelinesPanel').then((m) => ({ default: m.NotifyPipelinesPanel }))
+  import('../notify-pipelines').then((m) => ({ default: m.NotifyPipelinesPanel }))
 );
 const LogsCenterPanel = lazy(() =>
   import('../LogsCenterPanel').then((m) => ({ default: m.LogsCenterPanel }))
 );
 const SystemSettingsPanel = lazy(() =>
-  import('../SystemSettingsPanel').then((m) => ({ default: m.SystemSettingsPanel }))
+  import('../system-settings').then((m) => ({ default: m.SystemSettingsPanel }))
 );
 
 export function ViewSkeleton() {
@@ -80,14 +80,14 @@ export function ViewSkeleton() {
   );
 }
 
-export interface WorkspaceBootstrapState {
+interface WorkspaceBootstrapState {
   config: AppConfig | null;
   error: string | null;
   loading: boolean;
   onRetry: () => void;
 }
 
-export interface WorkspaceDomainData {
+interface WorkspaceDomainData {
   accounts: GoogleAccount[];
   pools: AccountPool[];
   accountHealth: AccountHealthSnapshot[];
@@ -96,12 +96,12 @@ export interface WorkspaceDomainData {
   tasks: SyncTask[];
 }
 
-export interface WorkspacePresets {
+interface WorkspacePresets {
   taskDraft: SyncTask | null;
   dupDriveId: string;
 }
 
-export interface WorkspaceRouterActions {
+interface WorkspaceRouterActions {
   onNavigate: (tab: ModuleTabKey) => void;
   onUnauthorized: () => void;
   onSaveConfig: (next: AppConfig) => Promise<void>;
@@ -117,7 +117,7 @@ export interface WorkspaceRouterActions {
   onOpenDriveDuplicates: (driveId: string) => void;
 }
 
-export interface WorkspacePanelRouterProps {
+interface WorkspacePanelRouterProps {
   activeTab: ModuleTabKey;
   bootstrap: WorkspaceBootstrapState;
   domainData: WorkspaceDomainData;

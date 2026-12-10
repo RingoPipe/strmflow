@@ -12,7 +12,7 @@ import {
 import { formatOAuthAccountOptionLabel } from './saAuthHelpers';
 import type { SaAuthModeVariant } from './types';
 
-export interface OrgGroupAuthSectionProps {
+interface OrgGroupAuthSectionProps {
   variant: SaAuthModeVariant;
   oauthAccounts: GoogleAccount[];
   orgGroupAccountId: string;
@@ -121,11 +121,7 @@ export function OrgGroupAuthSection({
 
   return (
     <div className="rounded-lg border border-slate-200/80 dark:border-zinc-800 p-3.5 space-y-1 bg-slate-50/40 dark:bg-zinc-900/40">
-      <FormRow
-        label="域名群组管理员 (C)"
-        required
-        tip="具备 Cloud Identity / Workspace 群组管理权限的 OAuth 账号"
-      >
+      <FormRow label="域名群组管理员 (C)" required tip="需含 Workspace 群组管理权限">
         <FieldSelect
           value={orgGroupAccountId}
           onChange={(e) => onOrgGroupAccountIdChange(e.target.value)}
@@ -142,7 +138,8 @@ export function OrgGroupAuthSection({
       <FormRow
         label="目标组织群组邮箱"
         required
-        tip="如 sa-pool@your-domain.com，需在后台允许外部成员"
+        tip="需在后台允许外部成员加入"
+        extra="示例：sa-pool@your-domain.com，需在后台允许外部成员。"
         group
       >
         <div className="grid grid-cols-1 md:grid-cols-2 gap-2">

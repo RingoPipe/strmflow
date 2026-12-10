@@ -23,7 +23,9 @@ const DiscoveredDrivesModal = lazy(() =>
   }))
 );
 const InvalidAccountAuditModal = lazy(() =>
-  import('../AccountMaintenanceModals').then((m) => ({ default: m.InvalidAccountAuditModal }))
+  import('../accounts/maintenance/InvalidAccountAuditModal').then((m) => ({
+    default: m.InvalidAccountAuditModal,
+  }))
 );
 const DirectSaCleanupModal = lazy(() =>
   import('../accounts/modals/DirectSaCleanupModal').then((m) => ({
@@ -31,7 +33,7 @@ const DirectSaCleanupModal = lazy(() =>
   }))
 );
 
-export interface OAuthStudioModalsDomain {
+interface OAuthStudioModalsDomain {
   config: AppConfig;
   accounts: GoogleAccount[];
   pools: AccountPool[];
@@ -40,7 +42,7 @@ export interface OAuthStudioModalsDomain {
   activeJobs: ActiveJob[];
 }
 
-export interface OAuthStudioModalsState {
+interface OAuthStudioModalsState {
   discovered: DiscoveredDrivesData | null;
   editingAccount: GoogleAccount | null;
   showAddModal: boolean;
@@ -49,7 +51,7 @@ export interface OAuthStudioModalsState {
   directCleanupSas: GoogleAccount[] | null;
 }
 
-export interface OAuthStudioModalsActions {
+interface OAuthStudioModalsActions {
   onTriggerJobPoll?: () => void;
   onCloseDiscovered: () => void;
   onCloseEdit: () => void;
@@ -61,7 +63,7 @@ export interface OAuthStudioModalsActions {
   notify: NotifyFn;
 }
 
-export interface OAuthStudioModalsProps {
+interface OAuthStudioModalsProps {
   domain: OAuthStudioModalsDomain;
   modalState: OAuthStudioModalsState;
   actions: OAuthStudioModalsActions;

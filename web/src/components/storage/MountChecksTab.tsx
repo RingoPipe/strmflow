@@ -2,7 +2,7 @@ import { Trash2 } from 'lucide-react';
 import type { CloudStatusRule } from '../../types';
 import { Panel, Switch, btnDangerCls, btnGhostCls, tableTdCls, tableThCls } from '../UiPrimitives';
 
-export interface MountChecksTabProps {
+interface MountChecksTabProps {
   checks: CloudStatusRule[];
   onToggle: (idx: number, enabled: boolean) => Promise<void>;
   onTest: (check: CloudStatusRule) => Promise<void>;

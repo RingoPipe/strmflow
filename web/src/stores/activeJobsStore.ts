@@ -10,7 +10,7 @@ interface TrackedJobSnapshot {
   state: ActiveJob['state'];
 }
 
-export interface ActiveJobsState {
+interface ActiveJobsState {
   activeJobs: ActiveJob[];
   jobsFetchedAt: number;
 }
@@ -29,17 +29,10 @@ let prevActiveJobsMap = new Map<string, TrackedJobSnapshot>();
 let prevJobsSig = '';
 
 const jobsListeners = new Set<() => void>();
-const hasActiveJobsListeners = new Set<() => void>();
 const announcementListeners = new Set<() => void>();
 
 function emitJobs() {
   for (const listener of jobsListeners) {
-    listener();
-  }
-}
-
-function emitHasActiveJobs() {
-  for (const listener of hasActiveJobsListeners) {
     listener();
   }
 }
@@ -118,11 +111,7 @@ function applyJobsSnapshot(jobs: ActiveJob[]): string[] {
     emitJobs();
   }
 
-  const nextHasActive = jobs.length > 0;
-  if (nextHasActive !== hasActiveJobsSnapshot) {
-    hasActiveJobsSnapshot = nextHasActive;
-    emitHasActiveJobs();
-  }
+  hasActiveJobsSnapshot = jobs.length > 0;
 
   return completedKinds;
 }
@@ -160,7 +149,6 @@ export function getHasActiveJobs(): boolean {
 
 export function resetActiveJobsStore(): void {
   const hadJobs = activeJobsSnapshot.length > 0 || prevJobsSig !== '';
-  const hadActiveFlag = hasActiveJobsSnapshot;
   const hadAnnouncement = jobAnnouncementSnapshot !== '';
 
   reqSeq += 1;
@@ -176,7 +164,6 @@ export function resetActiveJobsStore(): void {
   jobAnnouncementSnapshot = '';
 
   if (hadJobs) emitJobs();
-  if (hadActiveFlag) emitHasActiveJobs();
   if (hadAnnouncement) emitAnnouncement();
 }
 
@@ -184,13 +171,6 @@ function subscribeJobs(listener: () => void) {
   jobsListeners.add(listener);
   return () => {
     jobsListeners.delete(listener);
-  };
-}
-
-function subscribeHasActiveJobs(listener: () => void) {
-  hasActiveJobsListeners.add(listener);
-  return () => {
-    hasActiveJobsListeners.delete(listener);
   };
 }
 
@@ -223,10 +203,6 @@ export function useActiveJobsState(): ActiveJobsState {
     getActiveJobsStateSnapshot,
     getActiveJobsStateSnapshot
   );
-}
-
-export function useHasActiveJobs(): boolean {
-  return useSyncExternalStore(subscribeHasActiveJobs, getHasActiveJobs, getHasActiveJobs);
 }
 
 export function useJobAnnouncement(): string {

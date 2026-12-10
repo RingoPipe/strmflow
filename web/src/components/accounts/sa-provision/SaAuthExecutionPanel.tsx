@@ -1,4 +1,4 @@
-import { Layers, Loader2, Play } from 'lucide-react';
+import { Loader2, Play } from 'lucide-react';
 import { Panel, btnPrimaryCls } from '../../UiPrimitives';
 import { SaAuthModeConfigurator } from '../SaAuthModeConfigurator';
 import type { SaAutoProvisionController } from './useSaAutoProvision';
@@ -10,7 +10,7 @@ interface SaAuthExecutionPanelProps {
 
 export function SaAuthExecutionPanel({ ctrl, notify }: SaAuthExecutionPanelProps) {
   return (
-    <Panel title="步骤 2 · 共享盘授权方式">
+    <Panel title="共享盘授权方式">
       <div className="space-y-4">
         <SaAuthModeConfigurator
           variant="wizard"
@@ -42,10 +42,9 @@ export function SaAuthExecutionPanel({ ctrl, notify }: SaAuthExecutionPanelProps
         />
 
         <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
-          <div className="text-xs text-ink-muted flex items-center gap-1.5">
-            <Layers className="h-3.5 w-3.5" />
-            全流程采用官方 REST API + 随机节流抖动；进行中可随时在右上角任务抽屉暂停或安全停止。
-          </div>
+          <span className="text-xs text-ink-muted">
+            采用官方 API 节流执行，可在右上角任务抽屉随时暂停或停止。
+          </span>
           <button
             type="button"
             disabled={ctrl.running}

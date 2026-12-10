@@ -7,7 +7,7 @@ import type {
 import { tableTdCls, tableThCls } from '../../UiPrimitives';
 import { DriveRoleBadge, HealthBadge } from '../poolScalePresets';
 
-export interface PoolMemberTableProps {
+interface PoolMemberTableProps {
   members: GoogleAccount[];
   activeRoleDriveId: string;
   activeRoleDrive: DriveRecord | undefined;

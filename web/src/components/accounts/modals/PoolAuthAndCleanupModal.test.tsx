@@ -242,21 +242,21 @@ describe('PoolAuthAndCleanupModal', () => {
       'true'
     );
 
-    const executeBtn = screen.getByRole('button', { name: /步骤 2 · 确认执行清理/ });
+    const executeBtn = screen.getByRole('button', { name: /确认执行清理/ });
     expect(executeBtn).toBeDisabled();
 
     // Step 1: Dry-Run preview
-    await user.click(screen.getByRole('button', { name: /步骤 1 · Dry-Run 预览全部待清理项/ }));
+    await user.click(screen.getByRole('button', { name: /演练预览 \(Dry-Run\)/ }));
     await waitFor(() => {
       expect(notify).toHaveBeenCalledWith(
         'info',
         'Dry-Run 预览完成：共匹配 3 项待清理（尚未改动任何数据）'
       );
     });
-    expect(screen.getByRole('button', { name: /步骤 2 · 确认执行清理 \(3\)/ })).toBeEnabled();
+    expect(screen.getByRole('button', { name: /确认执行清理 \(3\)/ })).toBeEnabled();
 
     // Step 2: Confirm execute -> pool_deleted: true triggers onClose
-    await user.click(screen.getByRole('button', { name: /步骤 2 · 确认执行清理 \(3\)/ }));
+    await user.click(screen.getByRole('button', { name: /确认执行清理 \(3\)/ }));
     expect(screen.getByText(/确认执行号池清理操作/)).toBeInTheDocument();
     await user.click(screen.getByRole('button', { name: '确认清理' }));
 

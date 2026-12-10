@@ -1,8 +1,8 @@
 import { AlertTriangle } from 'lucide-react';
 import { drivesApi } from '../../api/drives';
-import { formatNodeScale } from '../../utils/formatters';
+import { formatNodeScale } from '../../utils/format';
 import { resolveCarrierSummary } from '../../utils/streamCalibration';
-import { StreamPolicyField } from '../StreamPolicyField';
+import { StreamPolicyField } from '../stream-policy/StreamPolicyFieldView';
 import {
   FieldInput,
   FieldSelect,

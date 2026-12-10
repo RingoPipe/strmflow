@@ -21,7 +21,7 @@ import {
 import type { ContextMenuState } from './fileManagerTypes';
 import type { FilePaneController } from './hooks/useFilePaneState';
 
-export interface FilePaneContextMenuProps {
+interface FilePaneContextMenuProps {
   ctrl: FilePaneController;
 }
 

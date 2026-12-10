@@ -110,7 +110,7 @@ describe('SaAuthModeConfigurator', () => {
       const radioGroup = screen.getByRole('radiogroup', { name: '共享盘授权方式' });
       expect(radioGroup).toBeInTheDocument();
       expect(screen.getByPlaceholderText('sa-pool@your-domain.com')).toBeInTheDocument();
-      expect(screen.getByText(/当前未填写共享盘管理员账号/)).toBeInTheDocument();
+      expect(screen.getByText(/未选共享盘管理员时跳过自动授权/)).toBeInTheDocument();
 
       // Switch to free_group: triggers auto-fetch and shows free group UI
       await user.click(screen.getByRole('radio', { name: '免费 Google 群组' }));

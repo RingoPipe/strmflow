@@ -93,11 +93,7 @@ export function ServiceAccountImportTab({
       }
     >
       <div className="space-y-2">
-        <FormRow
-          label="选择 JSON 文件"
-          tip="可按住 Ctrl/Shift 一次多选整个 SA 目录下的所有 .json 文件，前端在本地合并后一次性提交"
-          group
-        >
+        <FormRow label="选择 JSON 文件" tip="支持多选 .json 文件本地合并导入" group>
           <div className="flex flex-wrap items-center gap-2.5">
             <label className={`${btnSecondaryCls} cursor-pointer`}>
               <FolderUp className="h-3.5 w-3.5" />
@@ -121,7 +117,8 @@ export function ServiceAccountImportTab({
         <FormRow
           label="SA JSON 内容"
           required
-          tip="支持单个对象、JSON 数组或多段拼接，导入前自动校验私钥格式"
+          tip="支持单对象、数组或多段 JSON"
+          extra="导入前自动校验私钥格式。"
         >
           <FieldTextarea
             rows={7}
@@ -141,10 +138,7 @@ export function ServiceAccountImportTab({
           />
         </FormRow>
 
-        <FormRow
-          label="单号 QPS 上限"
-          tip="每个账号拥有独立令牌桶；留空则继承「系统设置」中的全局 Google QPS"
-        >
+        <FormRow label="单号 QPS 上限" tip="每号独立限流，留空继承全局 QPS">
           <FieldInput
             type="number"
             step="0.5"

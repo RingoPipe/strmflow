@@ -167,7 +167,7 @@ export function AccountsListTab({
               disabled={accounts.length === 0}
               onClick={onOpenAuditModal}
               className={btnSecondaryCls}
-              title="并发实测全部账号令牌状态，识别失效/空壳账号并安全清理"
+              title="并发检测全部账号令牌状态并清理"
             >
               <ShieldOff className="h-3.5 w-3.5 text-amber-600" /> 检测无效账号
             </button>

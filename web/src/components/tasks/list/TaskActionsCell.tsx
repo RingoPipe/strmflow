@@ -33,7 +33,7 @@ export function TaskActionsCell({
           <>
             <button
               type="button"
-              title="按本地 SQLite 目录树快照对账同步，不重新拉取 Google Drive"
+              title="按本地目录树快照对账同步"
               disabled={isTaskBusy}
               onClick={() => onRunTask(task, 'full_tree', false)}
               className={btnGhostCls}

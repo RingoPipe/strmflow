@@ -1,0 +1,390 @@
+mod runtime;
+mod shard;
+
+pub(in crate::gdrive) use runtime::ShardedPullRuntime;
+#[cfg(test)]
+pub(in crate::gdrive) use shard::ShardPullOutcome;
+pub use shard::{PooledPullPlan, PooledPullResult, TimeShard};
+
+use super::{
+    count_distinct_projects, hard_tree_stream_cap, recommended_tree_stream_cap,
+    ControlledJsonOutcome, GoogleDriveHub, RampUpCalibrator, RequestAbortCtx,
+};
+use crate::models::{CloudNode, GoogleAccount, PoolScheduleStrategy};
+use anyhow::{anyhow, bail, Result};
+use parking_lot::Mutex;
+use std::collections::HashSet;
+use std::sync::Arc;
+use std::time::Instant;
+
+impl GoogleDriveHub {
+    /// Returns `Ok(None)` when cancelled by user (caller leaves existing SQLite tree untouched).
+    pub async fn pull_full_drive_tree_controlled<F>(
+        &self,
+        acc: &GoogleAccount,
+        drive_id: &str,
+        is_team_drive: bool,
+        control: Option<&crate::job_control::JobControl>,
+        mut on_progress: F,
+    ) -> Result<Option<(String, Vec<CloudNode>)>>
+    where
+        F: FnMut(usize, usize),
+    {
+        if let Some(ctrl) = control {
+            if ctrl.wait_if_paused_or_cancelled().await {
+                return Ok(None);
+            }
+        }
+        let start_token = self
+            .get_start_page_token(acc, drive_id, is_team_drive)
+            .await?;
+        let mut nodes = Vec::new();
+        let mut page_token = String::new();
+        let mut page_num = 0usize;
+
+        loop {
+            if let Some(ctrl) = control {
+                if ctrl.wait_if_paused_or_cancelled().await {
+                    return Ok(None);
+                }
+            }
+            let mut q = vec![
+                ("pageSize", "1000".to_string()),
+                ("q", "trashed = false".to_string()),
+                ("supportsAllDrives", "true".to_string()),
+                ("includeItemsFromAllDrives", "true".to_string()),
+                (
+                    "fields",
+                    "incompleteSearch,nextPageToken,files(id,name,parents,mimeType,size,md5Checksum,modifiedTime,shortcutDetails(targetId,targetMimeType))"
+                        .to_string(),
+                ),
+            ];
+            if is_team_drive && drive_id != "root" {
+                q.push(("corpora", "drive".to_string()));
+                q.push(("driveId", drive_id.to_string()));
+            } else {
+                q.push(("corpora", "user".to_string()));
+            }
+            if !page_token.is_empty() {
+                q.push(("pageToken", page_token.clone()));
+            }
+
+            let files_url = self.drive_v3_url("/files");
+            let val = match self
+                .get_json_with_retry_controlled(
+                    acc,
+                    &files_url,
+                    &q,
+                    Some(RequestAbortCtx::from_control(control)),
+                )
+                .await
+            {
+                Ok(ControlledJsonOutcome::Value(v)) => v,
+                Ok(ControlledJsonOutcome::Aborted(_)) => return Ok(None),
+                Err(e) => {
+                    let es = e.to_string();
+                    if page_num > 0
+                        && (es.contains("HTTP 400")
+                            || es.contains("pageToken")
+                            || es.contains("Invalid Value"))
+                    {
+                        bail!("分页游标已过期（暂停时间过长），请重新点击全量拉取: {}", es);
+                    }
+                    return Err(e);
+                }
+            };
+            page_num += 1;
+            Self::check_incomplete_search(&val, "单流全量拉树", page_num)?;
+            if let Some(files) = val.get("files").and_then(|v| v.as_array()) {
+                for f in files {
+                    if let Some(node) = Self::parse_file_json(f, drive_id) {
+                        nodes.push(node);
+                    }
+                }
+            }
+            on_progress(page_num, nodes.len());
+            page_token = val
+                .get("nextPageToken")
+                .and_then(|v| v.as_str())
+                .unwrap_or_default()
+                .to_string();
+            if page_token.is_empty() {
+                break;
+            }
+        }
+        if control.map(|c| c.is_cancelled()).unwrap_or(false) {
+            return Ok(None);
+        }
+        Ok(Some((start_token, nodes)))
+    }
+
+    /// Returns the empirical sweet-spot stream cap for a warm drive with `known_nodes > 0`.
+    /// Cold drives (`known_nodes <= 0`) return `None` so full carrier stream cap is used.
+    /// Empirically calibrated from Group D end-to-end pulls across 16k / 44k / 415k drives.
+    pub fn recommended_workers_for_nodes(known_nodes: i64) -> Option<usize> {
+        if known_nodes <= 0 {
+            return None;
+        }
+        let n = known_nodes as usize;
+        let cap = match n {
+            1..=19_999 => 8,
+            20_000..=99_999 => n.div_ceil(3_000).clamp(12, 32),
+            100_000..=299_999 => n.div_ceil(5_000).clamp(32, 64),
+            300_000..=599_999 => 120,
+            600_000..=1_199_999 => 160,
+            _ => 200,
+        };
+        Some(cap)
+    }
+
+    /// Stream-oriented concurrent time-sharded full-tree pull.
+    /// Decouples stream count from carrier size: even a single-account Shared Drive carrier
+    /// can execute multi-stream sharded pulls (recommended cap 16 streams, override up to 36),
+    /// while multi-account pools scale cleanly up to `min(N*8, P*200, 512)` streams.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn pull_full_drive_tree_pooled<F, L>(
+        &self,
+        primary_acc: &GoogleAccount,
+        pool_accounts: &[GoogleAccount],
+        pool_key: &str,
+        strategy: PoolScheduleStrategy,
+        plan: PooledPullPlan,
+        cooldown_base_secs: u64,
+        drive_id: &str,
+        is_team_drive: bool,
+        control: Option<Arc<crate::job_control::JobControl>>,
+        on_progress: F,
+        on_calibration_log: L,
+    ) -> Result<Option<PooledPullResult>>
+    where
+        F: Fn(usize, usize, usize, bool) + Send + Sync + 'static,
+        L: Fn(String) + Send + Sync + 'static,
+    {
+        let active_pool: Vec<GoogleAccount> = pool_accounts
+            .iter()
+            .filter(|a| a.enabled)
+            .cloned()
+            .collect();
+        let n_accounts = active_pool.len();
+        let n_projects = count_distinct_projects(&active_pool);
+        let stream_cap = if plan.max_streams > 0 {
+            plan.max_streams.clamp(1, hard_tree_stream_cap(n_accounts))
+        } else {
+            recommended_tree_stream_cap(n_accounts, n_projects)
+        };
+        let effective_initial = if plan.calibrate {
+            plan.fixed_workers.max(2).min(stream_cap).max(1)
+        } else {
+            plan.fixed_workers.max(1).min(stream_cap)
+        };
+
+        // Fallback to single stream only for personal My Drive, empty pool, or explicit 1-stream manual mode
+        if active_pool.is_empty()
+            || (!plan.calibrate && effective_initial <= 1)
+            || !is_team_drive
+            || drive_id == "root"
+        {
+            let acc = active_pool.first().unwrap_or(primary_acc);
+            return self
+                .pull_single_stream_fallback(
+                    acc,
+                    drive_id,
+                    is_team_drive,
+                    control.as_deref(),
+                    plan.calibrate,
+                    on_progress,
+                )
+                .await;
+        }
+
+        if let Some(ref ctrl) = control {
+            if ctrl.wait_if_paused_or_cancelled().await {
+                return Ok(None);
+            }
+        }
+
+        let (start_token, probe_acc) = self
+            .probe_start_page_token_pooled(
+                primary_acc,
+                &active_pool,
+                pool_key,
+                strategy,
+                cooldown_base_secs,
+                drive_id,
+                is_team_drive,
+            )
+            .await?;
+
+        let Some((lo, shards)) = self
+            .init_sharded_pull_shards(
+                &probe_acc,
+                drive_id,
+                is_team_drive,
+                plan.calibrate,
+                effective_initial,
+            )
+            .await
+        else {
+            return self
+                .pull_single_stream_fallback(
+                    &probe_acc,
+                    drive_id,
+                    is_team_drive,
+                    control.as_deref(),
+                    plan.calibrate,
+                    on_progress,
+                )
+                .await;
+        };
+
+        let runtime = Arc::new(ShardedPullRuntime::new(
+            self.clone(),
+            active_pool,
+            shards,
+            effective_initial,
+            plan.calibrate,
+            pool_key.to_string(),
+            drive_id.to_string(),
+            is_team_drive,
+            strategy,
+            cooldown_base_secs,
+            lo,
+            control,
+            Arc::new(on_progress),
+            Arc::new(on_calibration_log),
+        ));
+
+        let pull_started = Instant::now();
+        for idx in 0..effective_initial {
+            runtime.spawn_worker(idx);
+        }
+
+        let calibrator_state = Arc::new(Mutex::new(RampUpCalibrator::new_with_start(
+            effective_initial,
+            stream_cap,
+        )));
+        let supervisor_handle = if plan.calibrate && stream_cap > effective_initial {
+            Some(runtime.spawn_calibration_supervisor(calibrator_state.clone(), effective_initial))
+        } else {
+            None
+        };
+
+        runtime.drain_workers(supervisor_handle).await;
+        runtime.finalize_pull_result(start_token, &calibrator_state, plan.calibrate, pull_started)
+    }
+
+    async fn pull_single_stream_fallback<F>(
+        &self,
+        acc: &GoogleAccount,
+        drive_id: &str,
+        is_team_drive: bool,
+        control: Option<&crate::job_control::JobControl>,
+        calibrate: bool,
+        on_progress: F,
+    ) -> Result<Option<PooledPullResult>>
+    where
+        F: Fn(usize, usize, usize, bool) + Send + Sync + 'static,
+    {
+        let res = self
+            .pull_full_drive_tree_controlled(acc, drive_id, is_team_drive, control, |p, n| {
+                on_progress(p, n, 1, false);
+            })
+            .await?;
+        Ok(res.map(|(tok, nodes)| PooledPullResult {
+            start_token: tok,
+            nodes,
+            used_workers: 1,
+            calibrated_workers: if calibrate { Some(1) } else { None },
+            calibration_finalized: true,
+        }))
+    }
+
+    /// Captures `startPageToken` via a healthy carrier account, preferring the active pool with failover
+    /// so an expired primary OAuth token never blocks a drive backed by healthy SA pool accounts.
+    #[allow(clippy::too_many_arguments)]
+    async fn probe_start_page_token_pooled(
+        &self,
+        primary_acc: &GoogleAccount,
+        active_pool: &[GoogleAccount],
+        pool_key: &str,
+        strategy: PoolScheduleStrategy,
+        cooldown_base_secs: u64,
+        drive_id: &str,
+        is_team_drive: bool,
+    ) -> Result<(String, GoogleAccount)> {
+        let mut tried_probe_ids = HashSet::new();
+        let mut last_probe_err: Option<anyhow::Error> = None;
+        let max_probe_attempts = active_pool.len().clamp(1, 8);
+
+        for _ in 0..max_probe_attempts {
+            let Some(cand) = self.select_from_pool(
+                pool_key,
+                strategy,
+                active_pool,
+                drive_id,
+                &tried_probe_ids,
+                false,
+            ) else {
+                break;
+            };
+            tried_probe_ids.insert(cand.id.clone());
+            let call_guard = self.begin_account_call(&cand.id);
+            match self
+                .get_start_page_token(&cand, drive_id, is_team_drive)
+                .await
+            {
+                Ok(tok) => {
+                    call_guard.mark_success();
+                    return Ok((tok, cand));
+                }
+                Err(e) => {
+                    let msg = e.to_string();
+                    let kind = Self::classify_error(&msg);
+                    call_guard.mark_error();
+                    self.record_pool_error(&cand.id, drive_id, kind, cooldown_base_secs, &msg);
+                    last_probe_err = Some(e);
+                }
+            }
+        }
+
+        if !tried_probe_ids.contains(&primary_acc.id) {
+            let tok = self
+                .get_start_page_token(primary_acc, drive_id, is_team_drive)
+                .await?;
+            return Ok((tok, primary_acc.clone()));
+        }
+        Err(last_probe_err.unwrap_or_else(|| {
+            anyhow!("号池内暂无可用账号获取 startPageToken，请检查账号授权状态")
+        }))
+    }
+
+    async fn init_sharded_pull_shards(
+        &self,
+        probe_acc: &GoogleAccount,
+        drive_id: &str,
+        is_team_drive: bool,
+        calibrate: bool,
+        effective_initial: usize,
+    ) -> Option<(i64, Vec<TimeShard>)> {
+        let min_ts = self
+            .probe_drive_modified_time(probe_acc, drive_id, is_team_drive, true)
+            .await
+            .ok()
+            .flatten()?;
+        let max_ts = self
+            .probe_drive_modified_time(probe_acc, drive_id, is_team_drive, false)
+            .await
+            .ok()
+            .flatten()?;
+        let init_shard_count = if calibrate {
+            (effective_initial * 3).clamp(6, 64)
+        } else {
+            (effective_initial * 2).clamp(2, 512)
+        };
+        let shards = Self::build_time_shards(min_ts, max_ts, init_shard_count);
+        if shards.len() <= 1 {
+            return None;
+        }
+        Some((min_ts, shards))
+    }
+}

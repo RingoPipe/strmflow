@@ -2,7 +2,7 @@ import React from 'react';
 import { Loader2 } from 'lucide-react';
 import { Modal, btnPrimaryCls, btnSecondaryCls, inputCls } from '../../UiPrimitives';
 
-export interface SingleRenameModalProps {
+interface SingleRenameModalProps {
   originalName: string;
   draft: string;
   busy: boolean;

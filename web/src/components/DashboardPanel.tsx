@@ -11,7 +11,7 @@ import { ServiceHealthTasksPanel } from './dashboard/ServiceHealthTasksPanel';
 import { computeMediaMetrics, countActiveIntegrations } from './dashboard/dashboardHelpers';
 import { useDashboardMedia } from './dashboard/useDashboardMedia';
 
-export interface DashboardPanelProps {
+interface DashboardPanelProps {
   overview?: OverviewResp | null;
   config: AppConfig;
   drives: DriveRecord[];

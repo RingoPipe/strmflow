@@ -2,7 +2,7 @@ import type { AppConfig, EmbyServerConfig, SyncTask } from '../../types';
 
 export type EmbyPluginTab = 'servers' | 'refresh' | 'webhook';
 
-export type EmbyNotifyFn = (type: 'success' | 'error' | 'info', msg: string) => void;
+type EmbyNotifyFn = (type: 'success' | 'error' | 'info', msg: string) => void;
 
 export interface EmbyPluginPanelProps {
   config: AppConfig;

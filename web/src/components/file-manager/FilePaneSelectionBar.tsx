@@ -22,9 +22,9 @@ export function FilePaneSelectionBar({ ctrl }: { ctrl: FilePaneController }) {
     canTransferToPeer,
   } = ctrl;
 
+  // Anchored below table so clicking/double-clicking never shifts rows.
   return (
     <>
-      {/* Anchored below table so clicking/double-clicking never shifts rows */}
       {selectedItems.length > 0 && (
         <div className="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2 border-t border-blue-200/80 dark:border-blue-900/60 bg-blue-50/75 dark:bg-blue-950/35">
           <div className="flex items-center gap-2 text-xs font-medium text-blue-700 dark:text-blue-300">
