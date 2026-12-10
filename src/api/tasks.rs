@@ -47,6 +47,11 @@ fn validate_task_local_roots(
         {
             filemanager::validate_configured_local_root(coord, sub, false).map_err(fm_err)?;
         }
+        let mount_path = m.local_mount_path.trim();
+        if !mount_path.is_empty() {
+            filemanager::validate_configured_local_root(coord, mount_path, false)
+                .map_err(fm_err)?;
+        }
     }
     Ok(())
 }

@@ -22,3 +22,8 @@ web/eslint.config.js
 web/.prettierrc
 web/.prettierignore
 web/scripts
+web/e2e
+web/playwright.config.ts
+web/coverage
+web/playwright-report
+web/test-results

@@ -16,8 +16,9 @@ fn make_test_coord(prefix: &str) -> (PathBuf, SyncCoordinator) {
         prefix,
         Uuid::new_v4().simple()
     ));
-    std::fs::create_dir_all(&tmp_dir).unwrap();
-    let db = Database::open(&tmp_dir.join("test.db")).unwrap();
+    let data_dir = tmp_dir.join("data");
+    std::fs::create_dir_all(&data_dir).unwrap();
+    let db = Database::open(&data_dir.join("test.db")).unwrap();
     let gdrive = GoogleDriveHub::new("", 10.0).unwrap();
     let dispatcher = IntegrationDispatcher::new().unwrap();
     let coord = SyncCoordinator::new(db, gdrive, dispatcher);

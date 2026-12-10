@@ -266,3 +266,62 @@ async fn test_http_trace_layer_emits_json_and_redacts_secrets() {
     assert_eq!(last["span"]["method"].as_str(), Some("GET"));
     assert_eq!(last["span"]["path"].as_str(), Some("/api/test"));
 }
+
+#[tokio::test]
+async fn test_async_log_writer_shutdown_bounds_blocked_worker_join() {
+    let (tx, mut rx) = mpsc::channel(4);
+    let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+
+    // Simulate a worker that acknowledges Shutdown (or stalls on final flush) and blocks before exit.
+    let worker_handle = std::thread::Builder::new()
+        .name("test-stalled-log-writer".into())
+        .spawn(move || {
+            if let Some(LogWriterCommand::Shutdown(ack)) = rx.blocking_recv() {
+                let _ = ack.send(());
+            }
+            let _ = release_rx.recv();
+        })
+        .unwrap();
+
+    let writer = AsyncLogWriter {
+        tx,
+        handle: Arc::new(Mutex::new(Some(worker_handle))),
+        dropped_events: Arc::new(AtomicU64::new(0)),
+    };
+
+    let buf = SharedBuf::default();
+    let subscriber = tracing_subscriber::registry()
+        .with(EnvFilter::new("warn"))
+        .with(tracing_subscriber::fmt::layer().with_writer(buf.clone()));
+    let _guard = tracing::subscriber::set_default(subscriber);
+
+    let started = std::time::Instant::now();
+    let clean = writer
+        .shutdown_with_timeout(Duration::from_millis(150))
+        .await;
+    let elapsed = started.elapsed();
+
+    assert!(
+        !clean,
+        "shutdown_with_timeout must return false when worker thread join stalls"
+    );
+    assert!(
+        elapsed < Duration::from_secs(1),
+        "shutdown_with_timeout must not hang on stalled worker join, took {:?}",
+        elapsed
+    );
+    assert!(
+        writer.is_stopped(),
+        "worker handle should be taken/detached"
+    );
+
+    let logs = String::from_utf8(buf.0.lock().clone()).unwrap();
+    assert!(
+        logs.contains("Timed out joining AsyncLogWriter worker thread"),
+        "expected warning log on stalled worker join, got: {}",
+        logs
+    );
+
+    // Unblock worker thread so the test exits cleanly.
+    let _ = release_tx.send(());
+}
