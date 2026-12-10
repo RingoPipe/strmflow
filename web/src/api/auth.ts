@@ -1,4 +1,5 @@
-import type { ActiveJob, DashboardMediaResp, OverviewResp } from '../types/common';
+import type { ActiveJob } from '../types/common';
+import type { DashboardMediaResp, OverviewResp } from '../types/dashboard';
 import type { AppConfig } from '../types/config';
 import { type ApiRequestOptions, purgeLegacyStoredToken, req } from './client';
 
