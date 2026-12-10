@@ -213,6 +213,19 @@ async fn plan_cloud_download_jobs(
     .map_err(|e| anyhow!("下载目标准备任务异常: {}", e))?
 }
 
+pub(super) fn effective_download_streams(
+    base_dl_streams: usize,
+    has_large: bool,
+    job_count: usize,
+) -> usize {
+    let capped = if has_large {
+        base_dl_streams.min(4)
+    } else {
+        base_dl_streams
+    };
+    capped.min(job_count).max(1)
+}
+
 async fn execute_cloud_download_jobs(
     coord: &SyncCoordinator,
     src_drive: &DriveRecord,
@@ -227,13 +240,7 @@ async fn execute_cloud_download_jobs(
     }
     // Keep large-file batches (any file > 20 MB) gentle at <= 4 streams to avoid bandwidth saturation
     let has_large = jobs.iter().any(|j| j.size > 20 * 1024 * 1024);
-    let eff_streams = if has_large {
-        base_dl_streams.min(4)
-    } else {
-        base_dl_streams
-    }
-    .min(jobs.len())
-    .max(1);
+    let eff_streams = effective_download_streams(base_dl_streams, has_large, jobs.len());
     let sem = Arc::new(Semaphore::new(eff_streams));
     let mut handles = Vec::with_capacity(jobs.len());
     for job in jobs {
