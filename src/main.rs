@@ -294,6 +294,22 @@ async fn drain_join_set(
     true
 }
 
+fn resolve_startup_log_level_override(
+    rust_log: Option<&str>,
+    cli_log_level: Option<&str>,
+) -> (Option<String>, EnvFilter) {
+    if let Some(raw) = rust_log.map(str::trim).filter(|v| !v.is_empty()) {
+        if let Ok(filter) = EnvFilter::try_new(raw) {
+            return (Some(raw.to_string()), filter);
+        }
+    }
+    if let Some(level) = cli_log_level.map(str::trim).filter(|v| !v.is_empty()) {
+        let filter = strmflow::logging::env_filter_from_log_level(level);
+        return (Some(level.to_string()), filter);
+    }
+    (None, EnvFilter::new("info"))
+}
+
 #[tokio::main]
 async fn main() -> Result<()> {
     let args = CliArgs::parse();
@@ -306,14 +322,9 @@ async fn main() -> Result<()> {
         return Ok(());
     }
 
-    let rust_log_env = EnvFilter::try_from_default_env().ok();
-    let has_explicit_log_level = rust_log_env.is_some() || args.log_level.is_some();
-    let initial_filter = rust_log_env.unwrap_or_else(|| {
-        args.log_level
-            .as_deref()
-            .map(strmflow::logging::env_filter_from_log_level)
-            .unwrap_or_else(|| EnvFilter::new("info"))
-    });
+    let rust_log_env = std::env::var(EnvFilter::DEFAULT_ENV).ok();
+    let (startup_log_level_override, initial_filter) =
+        resolve_startup_log_level_override(rust_log_env.as_deref(), args.log_level.as_deref());
     let log_filter_reloader = strmflow::logging::init_tracing(args.log_format, initial_filter);
 
     let metrics_handle = strmflow::metrics::install_prometheus_recorder()?;
@@ -324,7 +335,7 @@ async fn main() -> Result<()> {
     let db = Database::open(&db_path)?;
     let cfg = db.load_config()?;
 
-    if !has_explicit_log_level {
+    if startup_log_level_override.is_none() {
         let _ = log_filter_reloader(strmflow::logging::env_filter_from_log_level(
             &cfg.logging.log_level,
         ));
@@ -343,11 +354,15 @@ async fn main() -> Result<()> {
     let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
     let budgets = ShutdownBudgets::default();
 
-    let coord = SyncCoordinator::new(db.clone(), gdrive, dispatcher)
+    let mut coord = SyncCoordinator::new(db.clone(), gdrive, dispatcher)
         .with_allowed_local_roots(args.allowed_local_roots.clone())
-        .with_log_filter_reloader(log_filter_reloader)
         .with_internal_event_sink(strmflow::workflow_internal_event_sink())
         .with_shutdown_rx(shutdown_rx.clone());
+    if let Some(level_override) = startup_log_level_override {
+        coord = coord.with_log_level_override(level_override);
+    } else {
+        coord = coord.with_log_filter_reloader(log_filter_reloader);
+    }
 
     // Spawn Background Scheduler (Interval Incremental Polling, Full Sync Schedule & 6-Day Watch Channel Auto-Renewal)
     let scheduler_handle = spawn_background_schedulers(
@@ -741,3 +756,33 @@ async fn shutdown_signal() {
 #[cfg(test)]
 #[path = "unit_tests/main.rs"]
 mod tests;
+
+#[cfg(test)]
+mod startup_log_level_tests {
+    use super::resolve_startup_log_level_override;
+
+    #[test]
+    fn test_resolve_startup_log_level_override_precedence_and_trimming() {
+        // RUST_LOG takes precedence over STRMFLOW_LOG_LEVEL=quiet
+        let (override_lvl, filter) =
+            resolve_startup_log_level_override(Some(" info "), Some("quiet"));
+        assert_eq!(override_lvl.as_deref(), Some("info"));
+        assert_eq!(filter.to_string(), "info");
+
+        // STRMFLOW_LOG_LEVEL / --log-level applies when RUST_LOG is unset or blank
+        let (override_lvl, filter) =
+            resolve_startup_log_level_override(Some("   "), Some(" quiet "));
+        assert_eq!(override_lvl.as_deref(), Some("quiet"));
+        assert_eq!(filter.to_string(), "warn");
+
+        // Blank --log-level is treated as unset so SQLite config takes effect
+        let (override_lvl, filter) = resolve_startup_log_level_override(None, Some("  \t "));
+        assert_eq!(override_lvl, None);
+        assert_eq!(filter.to_string(), "info");
+
+        // Unset env and CLI yields no override
+        let (override_lvl, filter) = resolve_startup_log_level_override(None, None);
+        assert_eq!(override_lvl, None);
+        assert_eq!(filter.to_string(), "info");
+    }
+}
