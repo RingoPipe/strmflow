@@ -1,6 +1,5 @@
 use super::config::validate_sync_task;
 use super::{err_resp, fm_err, internal_err, ApiResult, ApiState};
-use crate::engine::SyncCoordinator;
 use crate::filemanager;
 use crate::models::*;
 use axum::{
@@ -28,32 +27,67 @@ async fn list_tasks(State(st): State<ApiState>) -> ApiResult<Vec<SyncTask>> {
     Ok(Json(st.coord.db.list_tasks().await.map_err(internal_err)?))
 }
 
-fn validate_task_local_roots(
-    coord: &SyncCoordinator,
+async fn validate_task_local_roots(
+    st: &ApiState,
     task: &SyncTask,
 ) -> Result<(), (StatusCode, Json<serde_json::Value>)> {
+    let mut paths_to_validate: Vec<String> = Vec::new();
     if !task.strm_output_dir.trim().is_empty() {
-        filemanager::validate_configured_local_root(coord, &task.strm_output_dir, false)
-            .map_err(fm_err)?;
+        paths_to_validate.push(task.strm_output_dir.clone());
     }
     if !task.local_mount_root.trim().is_empty() {
-        filemanager::validate_configured_local_root(coord, &task.local_mount_root, false)
-            .map_err(fm_err)?;
+        paths_to_validate.push(task.local_mount_root.clone());
     }
     for m in &task.folder_mappings {
         let sub = m.strm_sub_dir.trim();
         if !sub.is_empty()
             && (Path::new(sub).is_absolute() || Path::new(sub).has_root() || sub.contains(':'))
         {
-            filemanager::validate_configured_local_root(coord, sub, false).map_err(fm_err)?;
+            paths_to_validate.push(sub.to_string());
         }
         let mount_path = m.local_mount_path.trim();
         if !mount_path.is_empty() {
-            filemanager::validate_configured_local_root(coord, mount_path, false)
-                .map_err(fm_err)?;
+            paths_to_validate.push(mount_path.to_string());
         }
     }
-    Ok(())
+    if paths_to_validate.is_empty() {
+        return Ok(());
+    }
+
+    let fs_permit = std::sync::Arc::clone(&st.blocking_fs_semaphore)
+        .acquire_owned()
+        .await
+        .map_err(|_| {
+            err_resp(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "blocking fs semaphore closed",
+            )
+        })?;
+    let coord_bg = st.coord.clone();
+    let validation_res = tokio::time::timeout(
+        std::time::Duration::from_secs(12),
+        tokio::task::spawn_blocking(move || -> anyhow::Result<()> {
+            let _permit = fs_permit;
+            for path in &paths_to_validate {
+                filemanager::validate_configured_local_root(&coord_bg, path, false)?;
+            }
+            Ok(())
+        }),
+    )
+    .await;
+
+    match validation_res {
+        Ok(Ok(Ok(()))) => Ok(()),
+        Ok(Ok(Err(e))) => Err(fm_err(e)),
+        Ok(Err(join_err)) => Err(internal_err(anyhow::anyhow!(
+            "任务目录校验任务异常: {}",
+            join_err
+        ))),
+        Err(_) => Err(err_resp(
+            StatusCode::BAD_REQUEST,
+            "任务目录校验超时（12s，疑似挂载卡死）",
+        )),
+    }
 }
 
 async fn create_task(
@@ -61,7 +95,7 @@ async fn create_task(
     Json(mut task): Json<SyncTask>,
 ) -> ApiResult<SyncTask> {
     validate_sync_task(&task).map_err(|msg| err_resp(StatusCode::BAD_REQUEST, msg))?;
-    validate_task_local_roots(&st.coord, &task)?;
+    validate_task_local_roots(&st, &task).await?;
     if task.id.trim().is_empty() {
         task.id = Uuid::new_v4().to_string();
     }
@@ -77,7 +111,7 @@ async fn update_task(
     Json(mut task): Json<SyncTask>,
 ) -> ApiResult<SyncTask> {
     validate_sync_task(&task).map_err(|msg| err_resp(StatusCode::BAD_REQUEST, msg))?;
-    validate_task_local_roots(&st.coord, &task)?;
+    validate_task_local_roots(&st, &task).await?;
     task.id = id;
     st.coord.db.upsert_task(&task).await.map_err(internal_err)?;
     st.coord
