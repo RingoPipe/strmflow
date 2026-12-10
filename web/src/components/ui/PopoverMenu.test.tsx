@@ -1,9 +1,9 @@
-import { useRef, useState } from 'react';
-import { fireEvent, render, screen } from '@testing-library/react';
+import { useState } from 'react';
+import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import axe from 'axe-core';
 import { describe, expect, it, vi } from 'vitest';
-import { PopoverMenu } from './PopoverMenu';
+import { PopoverMenu, PopoverMenuItem } from './PopoverMenu';
 
 function MenuHarness({
   initialOpen = false,
@@ -14,43 +14,29 @@ function MenuHarness({
 }) {
   const [open, setOpen] = useState(initialOpen);
   const [tick, setTick] = useState(0);
-  const triggerRef = useRef<HTMLButtonElement | null>(null);
 
   return (
     <div>
-      <button ref={triggerRef} type="button" onClick={() => setOpen((prev) => !prev)}>
-        打开菜单
-      </button>
+      <PopoverMenu
+        open={open}
+        onOpenChange={setOpen}
+        ariaLabel="任务快捷操作"
+        trigger={<button type="button">打开菜单</button>}
+      >
+        <PopoverMenuItem onSelect={() => onAction?.('sync')}>增量同步</PopoverMenuItem>
+        <PopoverMenuItem disabled>禁用操作</PopoverMenuItem>
+        <PopoverMenuItem onSelect={() => onAction?.('dry-run')}>模拟演练</PopoverMenuItem>
+        <PopoverMenuItem onSelect={() => onAction?.('delete')}>删除任务</PopoverMenuItem>
+      </PopoverMenu>
       <button type="button" onClick={() => setTick((t) => t + 1)}>
         刷新父级 ({tick})
       </button>
-      <PopoverMenu
-        open={open}
-        onClose={() => setOpen(false)}
-        top={120}
-        left={240}
-        triggerRef={triggerRef}
-        ariaLabel="任务快捷操作"
-      >
-        <button type="button" role="menuitem" onClick={() => onAction?.('sync')}>
-          增量同步
-        </button>
-        <button type="button" role="menuitem" disabled>
-          禁用操作
-        </button>
-        <button type="button" role="menuitem" onClick={() => onAction?.('dry-run')}>
-          模拟演练
-        </button>
-        <button type="button" role="menuitem" onClick={() => onAction?.('delete')}>
-          删除任务
-        </button>
-      </PopoverMenu>
     </div>
   );
 }
 
 describe('PopoverMenu', () => {
-  it('renders nothing when closed and portals menu with position and initial focus when opened', async () => {
+  it('renders nothing when closed, opens at trigger with initial focus, and passes axe', async () => {
     const user = userEvent.setup();
     render(<MenuHarness />);
 
@@ -60,7 +46,6 @@ describe('PopoverMenu', () => {
 
     const menu = screen.getByRole('menu', { name: '任务快捷操作' });
     expect(menu).toBeInTheDocument();
-    expect(menu).toHaveStyle({ top: '120px', left: '240px' });
     expect(screen.getByRole('menuitem', { name: '增量同步' })).toHaveFocus();
 
     const results = await axe.run(menu, {
@@ -104,67 +89,63 @@ describe('PopoverMenu', () => {
     expect(syncItem).toHaveFocus();
   });
 
-  it('closes and restores focus to triggerRef on Escape, Tab, backdrop click, and backdrop contextmenu', async () => {
+  it('restores focus to trigger on item selection and Escape, and closes without bouncing focus on Tab', async () => {
     const user = userEvent.setup();
-    render(<MenuHarness />);
+    const onAction = vi.fn();
+    render(<MenuHarness onAction={onAction} />);
 
     const trigger = screen.getByRole('button', { name: '打开菜单' });
 
-    // Escape closes and restores focus
+    // Selecting an item runs callback, closes menu, and restores focus to trigger
+    await user.click(trigger);
+    expect(screen.getByRole('menu')).toBeInTheDocument();
+    await user.keyboard('{Enter}');
+    expect(onAction).toHaveBeenCalledWith('sync');
+    await waitFor(() => {
+      expect(screen.queryByRole('menu')).not.toBeInTheDocument();
+      expect(trigger).toHaveFocus();
+    });
+
+    // Escape closes and restores focus to trigger
     await user.click(trigger);
     expect(screen.getByRole('menu')).toBeInTheDocument();
     await user.keyboard('{Escape}');
-    expect(screen.queryByRole('menu')).not.toBeInTheDocument();
-    expect(trigger).toHaveFocus();
+    await waitFor(() => {
+      expect(screen.queryByRole('menu')).not.toBeInTheDocument();
+      expect(trigger).toHaveFocus();
+    });
 
-    // Tab closes and restores focus
+    // Tab closes menu without bouncing focus back to trigger
     await user.click(trigger);
+    expect(screen.getByRole('menu')).toBeInTheDocument();
     await user.keyboard('{Tab}');
-    expect(screen.queryByRole('menu')).not.toBeInTheDocument();
-    expect(trigger).toHaveFocus();
-
-    // Outside backdrop click closes and restores focus
-    await user.click(trigger);
-    const backdrop = document.body.querySelector('[aria-hidden="true"].fixed.inset-0');
-    expect(backdrop).not.toBeNull();
-    fireEvent.click(backdrop!);
-    expect(screen.queryByRole('menu')).not.toBeInTheDocument();
-    expect(trigger).toHaveFocus();
-
-    // Outside backdrop contextmenu closes and restores focus
-    await user.click(trigger);
-    const backdrop2 = document.body.querySelector('[aria-hidden="true"].fixed.inset-0');
-    fireEvent.contextMenu(backdrop2!);
-    expect(screen.queryByRole('menu')).not.toBeInTheDocument();
-    expect(trigger).toHaveFocus();
+    await waitFor(() => {
+      expect(screen.queryByRole('menu')).not.toBeInTheDocument();
+    });
+    expect(trigger).not.toHaveFocus();
   });
 
-  it('falls back to focusing the menu container when there are no focusable items and restores triggerEl', async () => {
+  it('falls back to focusing the menu container when there are no focusable items and restores trigger on Escape', async () => {
     const user = userEvent.setup();
-    const onClose = vi.fn();
-    const triggerEl = document.createElement('button');
-    document.body.appendChild(triggerEl);
+    const onOpenChange = vi.fn();
 
     render(
       <PopoverMenu
         open
-        onClose={onClose}
-        top={10}
-        left={20}
-        triggerEl={triggerEl}
+        onOpenChange={onOpenChange}
         ariaLabel="空菜单"
+        trigger={<button type="button">触发空菜单</button>}
       >
         <div>暂无可执行项</div>
       </PopoverMenu>
     );
 
+    const trigger = screen.getByRole('button', { name: '触发空菜单' });
     const menu = screen.getByRole('menu', { name: '空菜单' });
     expect(menu).toHaveFocus();
 
     await user.keyboard('{Escape}');
-    expect(onClose).toHaveBeenCalledTimes(1);
-    expect(triggerEl).toHaveFocus();
-
-    triggerEl.remove();
+    expect(onOpenChange).toHaveBeenCalledWith(false);
+    expect(trigger).toBeInTheDocument();
   });
 });

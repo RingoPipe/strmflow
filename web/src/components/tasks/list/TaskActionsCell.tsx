@@ -1,25 +1,20 @@
-import { ChevronDown, Copy, Edit3, Trash2 } from 'lucide-react';
+import { Copy, Edit3, Trash2 } from 'lucide-react';
 import type { SyncTask, SyncTriggerMode } from '../../../types';
 import { tasksApi } from '../../../api/tasks';
 import { btnDangerCls, btnGhostCls, stickyActionTdCls, useConfirm } from '../../UiPrimitives';
-import type { DryRunMenuState } from '../DryRunMenu';
-import { computeDryRunMenuPosition } from './tasksListHelpers';
+import { DryRunMenu } from '../DryRunMenu';
 
 export function TaskActionsCell({
   task,
   isTaskBusy,
-  dryRunMenu,
   onRunTask,
-  onToggleDryRunMenu,
   onEditTask,
   onCloneTask,
   onRefreshAll,
 }: {
   task: SyncTask;
   isTaskBusy: boolean;
-  dryRunMenu: DryRunMenuState | null;
   onRunTask: (task: SyncTask, mode: SyncTriggerMode, dryRun: boolean) => void;
-  onToggleDryRunMenu: (next: DryRunMenuState | null) => void;
   onEditTask: (task: SyncTask) => void;
   onCloneTask: (task: SyncTask) => void;
   onRefreshAll: () => Promise<void>;
@@ -62,27 +57,11 @@ export function TaskActionsCell({
             扫本地
           </button>
         )}
-        <button
-          type="button"
+        <DryRunMenu
+          task={task}
           disabled={isTaskBusy}
-          aria-haspopup="menu"
-          aria-expanded={dryRunMenu?.task.id === task.id}
-          onClick={(e) => {
-            if (dryRunMenu?.task.id === task.id) {
-              onToggleDryRunMenu(null);
-              return;
-            }
-            const triggerEl = e.currentTarget;
-            const { top, left } = computeDryRunMenuPosition(
-              triggerEl.getBoundingClientRect(),
-              window
-            );
-            onToggleDryRunMenu({ task, top, left, triggerEl });
-          }}
-          className={btnGhostCls}
-        >
-          演练 <ChevronDown className="h-3 w-3" aria-hidden="true" />
-        </button>
+          onRunDryRun={(t, mode) => onRunTask(t, mode, true)}
+        />
         <button type="button" onClick={() => onEditTask(task)} className={btnGhostCls}>
           <Edit3 className="h-3 w-3" /> 编辑
         </button>

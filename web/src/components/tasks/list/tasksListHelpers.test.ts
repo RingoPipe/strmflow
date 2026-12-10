@@ -5,7 +5,6 @@ import {
   buildStatusFilterOptions,
   buildTaskListJobIndexes,
   buildTaskListLookupIndexes,
-  computeDryRunMenuPosition,
   deriveTaskRowState,
   findActiveJobForTask,
   formatMetaDownloadTooltip,
@@ -197,33 +196,6 @@ describe('tasksListHelpers', () => {
           accountCount: 2,
         })
       ).toBe('元数据下载流手动指定为 10 流（推荐上限 12 流）');
-    });
-  });
-
-  describe('computeDryRunMenuPosition', () => {
-    it('positions menu below trigger aligned to right edge within viewport bounds', () => {
-      expect(
-        computeDryRunMenuPosition(
-          { right: 500, bottom: 200 },
-          { innerWidth: 1280, innerHeight: 800 }
-        )
-      ).toEqual({ top: 204, left: 336 });
-    });
-
-    it('clamps left and top within safe viewport margins', () => {
-      expect(
-        computeDryRunMenuPosition(
-          { right: 50, bottom: 750 },
-          { innerWidth: 1000, innerHeight: 800 }
-        )
-      ).toEqual({ top: 670, left: 8 });
-
-      expect(
-        computeDryRunMenuPosition(
-          { right: 1200, bottom: 100 },
-          { innerWidth: 1000, innerHeight: 800 }
-        )
-      ).toEqual({ top: 104, left: 828 });
     });
   });
 

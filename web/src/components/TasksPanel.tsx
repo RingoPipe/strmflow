@@ -7,7 +7,6 @@ import type {
   SyncTask,
 } from '../types';
 import { useActiveJobs } from '../stores/activeJobsStore';
-import { DryRunMenu } from './tasks/DryRunMenu';
 import { TaskConfiguratorModal } from './tasks/TaskConfiguratorModal';
 import { TaskDirPickerModal } from './tasks/TaskDirPickerModal';
 import { TaskReportModal } from './tasks/TaskReportModal';
@@ -70,7 +69,6 @@ export function TasksPanel({
         driveFilter={editor.driveFilter}
         runningTaskId={editor.runningTaskId}
         runningLabel={editor.runningLabel}
-        dryRunMenu={editor.dryRunMenu}
         onKwChange={editor.setKw}
         onStatusFilterChange={editor.setStatusFilter}
         onDriveFilterChange={editor.setDriveFilter}
@@ -78,7 +76,6 @@ export function TasksPanel({
         onEditTask={editor.openEditTask}
         onCloneTask={editor.openCloneTask}
         onRunTask={(task, mode, dryRun) => void editor.runTask(task, mode, dryRun)}
-        onToggleDryRunMenu={editor.setDryRunMenu}
         onRefreshAll={onRefreshAll}
         onTriggerJobPoll={editor.triggerJobPoll}
         notify={notify}
@@ -119,12 +116,6 @@ export function TasksPanel({
           notify={notify}
         />
       )}
-
-      <DryRunMenu
-        menu={editor.dryRunMenu}
-        onClose={() => editor.setDryRunMenu(null)}
-        onRunDryRun={(task, mode) => void editor.runTask(task, mode, true)}
-      />
     </div>
   );
 }

@@ -28,7 +28,6 @@ function renderTable(overrides: Partial<TasksListTableProps> = {}) {
     driveFilter: '',
     runningTaskId: '',
     runningLabel: '',
-    dryRunMenu: null,
     onKwChange: vi.fn(),
     onStatusFilterChange: vi.fn(),
     onDriveFilterChange: vi.fn(),
@@ -36,7 +35,6 @@ function renderTable(overrides: Partial<TasksListTableProps> = {}) {
     onEditTask: vi.fn(),
     onCloneTask: vi.fn(),
     onRunTask: vi.fn(),
-    onToggleDryRunMenu: vi.fn(),
     onRefreshAll: vi.fn().mockResolvedValue(undefined),
     onTriggerJobPoll: vi.fn(),
     notify: vi.fn(),
@@ -149,13 +147,16 @@ describe('TasksListTable', () => {
     await user.click(screen.getByRole('button', { name: '扫本地' }));
     expect(props.onRunTask).toHaveBeenCalledWith(task, 'full_local', false);
 
-    // Open dry-run menu
+    // Open dry-run menu and trigger a dry-run mode
     const dryRunBtn = screen.getByRole('button', { name: /演练/ });
     expect(dryRunBtn).toHaveAttribute('aria-expanded', 'false');
     await user.click(dryRunBtn);
-    expect(props.onToggleDryRunMenu).toHaveBeenCalledWith(
-      expect.objectContaining({ task, triggerEl: dryRunBtn })
-    );
+    expect(dryRunBtn).toHaveAttribute('aria-expanded', 'true');
+    await user.click(screen.getByRole('menuitem', { name: '演练 · 树同步' }));
+    expect(props.onRunTask).toHaveBeenCalledWith(task, 'full_tree', true);
+    await waitFor(() => {
+      expect(dryRunBtn).toHaveFocus();
+    });
 
     // Edit and clone buttons
     await user.click(screen.getByRole('button', { name: /编辑/ }));
@@ -177,19 +178,15 @@ describe('TasksListTable', () => {
     expect(props.onRefreshAll).toHaveBeenCalledTimes(2);
   });
 
-  it('closes dry-run menu when clicking trigger while menu is already open for the task', async () => {
-    const user = userEvent.setup();
-    const task = makeTask({ id: 'task-9', name: 'Open Menu Task' });
-    const { props } = renderTable({
+  it('applies responsive scroll-padding-right on the table scroll wrapper for sticky actions', () => {
+    const task = makeTask({ id: 'task-9', name: 'Scroll Padding Task' });
+    renderTable({
       tasks: [task],
       filtered: [task],
-      dryRunMenu: { task, top: 100, left: 100 },
     });
 
-    const dryRunBtn = screen.getByRole('button', { name: /演练/ });
-    expect(dryRunBtn).toHaveAttribute('aria-expanded', 'true');
-    await user.click(dryRunBtn);
-    expect(props.onToggleDryRunMenu).toHaveBeenCalledWith(null);
+    const scrollWrapper = screen.getByRole('table').parentElement;
+    expect(scrollWrapper).toHaveClass('overflow-x-auto', 'md:scroll-pr-96');
   });
 
   it('disables run controls during an active job and supports cancelling with confirmation', async () => {
