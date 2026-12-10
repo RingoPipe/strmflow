@@ -211,6 +211,59 @@ describe('App auth gate, SSE connection, logout, and circuit-breaker approvals',
     });
     expect(await screen.findByText('暂无待确认的删除批次')).toBeInTheDocument();
   });
+
+  it('transitions to LoginGate and closes SSE when a panel saveConfig request returns HTTP 401', async () => {
+    const user = userEvent.setup();
+    window.history.replaceState({}, '', '/');
+
+    installFetchRouter(
+      buildBootstrapRoutes({
+        'GET /api/config': () =>
+          makeConfig({
+            auth: { enabled: true, username: 'admin', password: '', api_token: '' },
+            rclone_targets: [
+              {
+                id: 'rc-1',
+                name: 'Primary Rclone',
+                enabled: true,
+                host: 'http://127.0.0.1:5572',
+                endpoint: '/vfs/refresh',
+                username: 'admin',
+                password: '',
+                timeout_seconds: 60,
+                wait_sync: true,
+                mappings: [],
+                regex_mappings: [],
+              },
+            ],
+          }),
+        'PUT /api/config': () => jsonResponse({ error: 'session expired' }, 401),
+      })
+    );
+
+    render(
+      <ConfirmProvider>
+        <App />
+      </ConfirmProvider>
+    );
+
+    await screen.findByRole('heading', { level: 1, name: '仪表盘' });
+
+    await waitFor(() => {
+      const activeEs = MockEventSource.instances.find((es) => !es.closed);
+      expect(activeEs).toBeDefined();
+    });
+
+    await user.click(screen.getByRole('button', { name: /挂载与缓存/ }));
+    const toggle = await screen.findByRole('switch', { name: '启用 Rclone Primary Rclone' });
+    await user.click(toggle);
+
+    expect(
+      await screen.findByRole('heading', { level: 1, name: 'StrmFlow 登录' })
+    ).toBeInTheDocument();
+    const lastEs = MockEventSource.instances[MockEventSource.instances.length - 1];
+    expect(lastEs.closed).toBe(true);
+  });
 });
 
 describe('App shell ARIA landmarks, skip link, headings, and persistent live regions', () => {

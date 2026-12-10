@@ -135,16 +135,229 @@ MOCK_CONFIG = {
 }
 
 MOCK_OVERVIEW = {
-    "uptime_seconds": 26,
-    "uptime_display": "26秒",
-    "total_accounts": 0,
-    "total_drives": 0,
+    "uptime_seconds": 911,
+    "uptime_display": "15分 11秒",
+    "total_accounts": 1,
+    "total_drives": 1,
     "active_watches": 0,
-    "total_indexed_nodes": 0,
-    "total_tasks": 0,
-    "enabled_tasks": 0,
-    "pending_approvals": 0,
+    "total_indexed_nodes": 120,
+    "total_tasks": 2,
+    "enabled_tasks": 1,
+    "pending_approvals": 2,
 }
+
+MOCK_ACTIVE_JOBS = [
+    {
+        "id": "job-run",
+        "kind": "sync",
+        "target_id": "task-1",
+        "target_name": "Movies Sync",
+        "action_label": "增量同步",
+        "phase": "扫描目录中",
+        "processed": 42,
+        "total": 100,
+        "state": "running",
+        "can_pause": True,
+        "can_cancel": True,
+        "started_at": "2026-01-01T00:00:00Z",
+        "elapsed_seconds": 18,
+    },
+    {
+        "id": "job-pause",
+        "kind": "drive_dedupe",
+        "target_id": "drv-1",
+        "target_name": "Media Team Drive",
+        "action_label": "一键整合",
+        "phase": "等待恢复",
+        "processed": 10,
+        "total": 50,
+        "state": "paused",
+        "can_pause": True,
+        "can_cancel": True,
+        "started_at": "2026-01-01T00:00:00Z",
+        "elapsed_seconds": 45,
+    },
+]
+
+MOCK_APPROVALS = [
+    {
+        "id": "batch-1",
+        "task_id": "task-1",
+        "task_name": "Movies Sync",
+        "created_at": "2026-01-01T00:00:00Z",
+        "reason": "净删除数量超过阈值 (250 > 200)",
+        "delete_strm_paths": ["/data/strm/Movies/OldFilm.strm"],
+        "delete_folder_paths": ["/data/strm/Movies/OldDir"],
+    },
+    {
+        "id": "batch-2",
+        "task_id": "task-1",
+        "task_name": "Movies Sync",
+        "created_at": "2026-01-01T00:05:00Z",
+        "reason": "净删除比例超过阈值 (20% > 15%)",
+        "delete_strm_paths": ["/data/strm/Movies/Legacy.strm"],
+        "delete_folder_paths": [],
+    },
+]
+
+MOCK_ACCOUNTS = [
+    {
+        "id": "acc-1",
+        "name": "Primary OAuth",
+        "email": "admin@example.com",
+        "auth_type": "oauth",
+        "client_id": "client-1.apps.googleusercontent.com",
+        "client_secret": "secret-1",
+        "refresh_token": "refresh-1",
+        "oauth_scopes": "https://www.googleapis.com/auth/drive",
+        "qps_limit": None,
+        "enabled": True,
+        "read_only_lock": False,
+        "created_at": "2026-01-01T00:00:00Z",
+    }
+]
+
+MOCK_DRIVES = [
+    {
+        "drive_id": "drv-1",
+        "drive_name": "Media Team Drive",
+        "remark": "",
+        "account_id": "acc-1",
+        "is_team_drive": True,
+        "start_page_token": "tok-1",
+        "watch_channel_id": "",
+        "watch_resource_id": "",
+        "watch_expiration": None,
+        "total_nodes": 120,
+        "last_full_sync_at": "2026-01-01T00:00:00Z",
+        "last_inc_sync_at": None,
+    }
+]
+
+MOCK_DRIVE_DUPLICATES = {
+    "total_duplicate_groups": 1,
+    "duplicate_dir_groups": 1,
+    "duplicate_file_identical_groups": 0,
+    "duplicate_file_mismatch_groups": 0,
+    "duplicate_file_zero_groups": 0,
+    "standalone_zero_byte_files": 2,
+    "empty_dirs": 1,
+    "account_read_only": False,
+    "groups": [
+        {
+            "drive_id": "drv-1",
+            "parent_id": "root",
+            "parent_path": "/Movies",
+            "name": "Sci-Fi",
+            "is_dir": True,
+            "count": 2,
+            "node_ids": ["n-1", "n-2"],
+            "conflict_kind": "dir_duplicate",
+            "nodes": [
+                {
+                    "id": "n-1",
+                    "size": 0,
+                    "md5_checksum": "",
+                    "modified_time": 1735689600,
+                    "mime_type": "application/vnd.google-apps.folder",
+                    "child_count": 3,
+                },
+                {
+                    "id": "n-2",
+                    "size": 0,
+                    "md5_checksum": "",
+                    "modified_time": 1735689660,
+                    "mime_type": "application/vnd.google-apps.folder",
+                    "child_count": 1,
+                },
+            ],
+        }
+    ],
+}
+
+MOCK_DEDUPE_REPORT = {
+    "drive_id": "drv-1",
+    "drive_name": "Media Team Drive",
+    "dry_run": True,
+    "duration_ms": 420,
+    "dirs_merged": 3,
+    "children_moved": 12,
+    "duplicate_dirs_trashed": 3,
+    "identical_files_trashed": 5,
+    "mismatch_files_trashed": 2,
+    "mismatch_files_renamed": 1,
+    "mismatch_groups_skipped": 4,
+    "zero_byte_files_trashed": 6,
+    "empty_dirs_trashed": 7,
+    "remaining_duplicate_groups": 2,
+    "actions": [
+        {
+            "kind": "merge_dir",
+            "path": "/Movies/Sci-Fi",
+            "node_id": "n-1",
+            "detail": "合并 2 个同名目录",
+        },
+        {
+            "kind": "trash_identical_file",
+            "path": "/Movies/Sci-Fi/Dune.mkv",
+            "node_id": "n-2",
+            "detail": "MD5 一致去重",
+        },
+        {
+            "kind": "trash_older_file",
+            "path": "/Movies/Sci-Fi/Arrival.mkv",
+            "node_id": "n-3",
+            "detail": "回收旧版本",
+        },
+        {
+            "kind": "skip_mismatch",
+            "path": "/Movies/Sci-Fi/BladeRunner.mkv",
+            "node_id": "n-4",
+            "detail": "体积差异跳过",
+        },
+    ],
+    "errors": ["403 Forbidden: readonly file"],
+}
+
+MOCK_HISTORY = [
+    [
+        "2026-01-02T12:00:00Z",
+        {
+            "task_id": "task-1",
+            "task_name": "Movies Sync",
+            "mode": "full_local",
+            "dry_run": True,
+            "duration_ms": 4200,
+            "strm_created": 5,
+            "strm_updated": 2,
+            "strm_deleted": 1,
+            "folders_fast_deleted": 0,
+            "meta_downloaded": 3,
+            "meta_uploaded": 1,
+            "meta_deleted_or_gc": 2,
+            "duplicate_siblings_spared": 0,
+            "wash_upgrades_refreshed": 0,
+            "circuit_breaker_triggered": False,
+            "pending_approval_id": None,
+            "sample_actions": [
+                "[+STRM] Movies/Dune.strm",
+                "[-STRM] Movies/Old.strm",
+                "[同名保护] Movies/Dup.strm",
+            ],
+            "errors": ["network timeout: upstream 504"],
+        },
+    ]
+]
+
+MOCK_FM_ROOTS = [
+    {
+        "id": "root-local-1",
+        "name": "STRM 输出目录",
+        "path": "/data/strm",
+        "source": "strm",
+        "read_only": False,
+    }
+]
 
 MOCK_DASHBOARD_MEDIA = {
     "emby_connected": False,
@@ -172,23 +385,56 @@ def wait_for_server(url: str, timeout: float = 15.0) -> None:
 def mock_api_route(route):
     url = route.request.url
     path = url.split("?")[0]
+    method = route.request.method
     if path.endswith("/api/overview"):
         payload = MOCK_OVERVIEW
     elif path.endswith("/api/config"):
         payload = MOCK_CONFIG
     elif path.endswith("/api/dashboard/media"):
         payload = MOCK_DASHBOARD_MEDIA
+    elif path.endswith("/api/jobs/active"):
+        payload = MOCK_ACTIVE_JOBS
+    elif path.endswith("/api/approvals"):
+        payload = MOCK_APPROVALS
+    elif path.endswith("/api/accounts"):
+        payload = MOCK_ACCOUNTS
+    elif path.endswith("/api/drives"):
+        payload = MOCK_DRIVES
+    elif "/api/drives/" in path and path.endswith("/duplicates"):
+        payload = MOCK_DRIVE_DUPLICATES
+    elif "/api/drives/" in path and path.endswith("/dedupe") and method == "POST":
+        payload = MOCK_DEDUPE_REPORT
     elif path.endswith("/api/pools"):
-        payload = {"pools": [], "health": [], "drive_roles": []}
+        payload = {
+            "pools": [],
+            "health": [],
+            "drive_roles": [
+                {
+                    "account_id": "acc-1",
+                    "drive_id": "drv-1",
+                    "role": "no_access",
+                    "can_trash_move": False,
+                    "checked_at": "2026-01-01T00:00:00Z",
+                    "error": "无访问权限",
+                }
+            ],
+        }
     elif path.endswith("/api/logs/stream"):
         route.fulfill(status=200, content_type="text/event-stream", body=": ok\n\n")
         return
     elif path.endswith("/api/logs/files"):
         payload = []
+    elif path.endswith("/api/history"):
+        payload = MOCK_HISTORY
     elif path.endswith("/api/fm/roots"):
-        payload = []
+        payload = MOCK_FM_ROOTS
     elif path.endswith("/api/fm/list"):
-        payload = {"entries": [], "path": "/", "total": 0}
+        route.fulfill(
+            status=500,
+            content_type="application/json",
+            body=json.dumps({"error": "目录读取失败：目标路径不可访问"}),
+        )
+        return
     elif path.endswith("/api/workflows"):
         payload = []
     elif path.endswith("/api/workflow-runs"):
@@ -204,6 +450,69 @@ def mock_api_route(route):
     )
 
 
+def run_axe_contrast(page, axe_source: str) -> list[dict]:
+    page.add_script_tag(content=axe_source)
+    result = page.evaluate(
+        """async () => {
+            const res = await axe.run(document, {
+                runOnly: { type: 'rule', values: ['color-contrast'] }
+            });
+            return res.violations;
+        }"""
+    )
+    nodes = []
+    for v in result:
+        for n in v.get("nodes", []):
+            nodes.append(
+                {
+                    "target": n.get("target", []),
+                    "html": n.get("html", "")[:180],
+                    "summary": n.get("failureSummary", ""),
+                }
+            )
+    return nodes
+
+
+def audit_extra_states(page, axe_source: str, theme: str, tab_key: str, screenshot_dir: str) -> list[dict]:
+    extra_nodes = []
+    if tab_key == "drives":
+        dup_tab = page.get_by_role("tab", name="重名检测与整合").first
+        if dup_tab.count() > 0:
+            dup_tab.click()
+            page.wait_for_timeout(350)
+            open_btn = page.get_by_role("button", name="一键整合（合并与去重）").first
+            if open_btn.count() > 0:
+                open_btn.click()
+                page.wait_for_timeout(250)
+                dry_btn = page.get_by_role("button", name="生成预览 (Dry-Run)").first
+                if dry_btn.count() > 0:
+                    dry_btn.click()
+                    page.wait_for_timeout(350)
+                if screenshot_dir:
+                    out_path = Path(screenshot_dir) / f"dedupe-report-{theme}.png"
+                    page.screenshot(path=str(out_path), full_page=True)
+                extra_nodes.extend(run_axe_contrast(page, axe_source))
+                close_btn = page.locator("[role='dialog'] button", has_text="关闭").first
+                if close_btn.count() > 0:
+                    close_btn.click()
+                else:
+                    page.keyboard.press("Escape")
+                page.wait_for_timeout(250)
+    elif tab_key == "records":
+        detail_btn = page.get_by_role("button", name="Movies Sync").first
+        if detail_btn.count() > 0:
+            detail_btn.click()
+            page.wait_for_timeout(250)
+            extra_nodes.extend(run_axe_contrast(page, axe_source))
+            close_btn = page.locator("[role='dialog'] button[aria-label='关闭']").first
+            if close_btn.count() > 0:
+                close_btn.click()
+            else:
+                page.keyboard.press("Escape")
+            page.wait_for_timeout(250)
+    return extra_nodes
+
+
 def main() -> int:
     if not AXE_JS_PATH.exists():
         print(f"ERROR: axe-core not found at {AXE_JS_PATH}", file=sys.stderr)
@@ -211,6 +520,8 @@ def main() -> int:
 
     axe_source = AXE_JS_PATH.read_text(encoding="utf-8")
     screenshot_dir = os.environ.get("AUDIT_SCREENSHOT_DIR", "")
+    if screenshot_dir:
+        Path(screenshot_dir).mkdir(parents=True, exist_ok=True)
 
     proc = subprocess.Popen(
         ["node", "node_modules/vite/bin/vite.js", "preview", "--port", str(PORT), "--host", "127.0.0.1"],
@@ -241,30 +552,12 @@ def main() -> int:
                     btn.click()
                     page.wait_for_timeout(350)
 
-                    if screenshot_dir and tab_key == "dashboard":
-                        out_path = Path(screenshot_dir) / f"dashboard-{theme}.png"
+                    if screenshot_dir and tab_key in ("dashboard", "logs"):
+                        out_path = Path(screenshot_dir) / f"{tab_key}-{theme}.png"
                         page.screenshot(path=str(out_path), full_page=True)
 
-                    page.add_script_tag(content=axe_source)
-                    result = page.evaluate(
-                        """async () => {
-                            const res = await axe.run(document, {
-                                runOnly: { type: 'rule', values: ['color-contrast'] }
-                            });
-                            return res.violations;
-                        }"""
-                    )
-
-                    nodes = []
-                    for v in result:
-                        for n in v.get("nodes", []):
-                            nodes.append(
-                                {
-                                    "target": n.get("target", []),
-                                    "html": n.get("html", "")[:180],
-                                    "summary": n.get("failureSummary", ""),
-                                }
-                            )
+                    nodes = run_axe_contrast(page, axe_source)
+                    nodes.extend(audit_extra_states(page, axe_source, theme, tab_key, screenshot_dir))
                     report[theme][tab_key] = nodes
                     total_violations += len(nodes)
                     status = "PASS" if len(nodes) == 0 else f"FAIL ({len(nodes)})"

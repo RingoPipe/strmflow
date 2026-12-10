@@ -75,6 +75,7 @@ pub struct SyncCoordinator {
     drive_incremental_locks: Arc<Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>>,
     strm_dir_locks: StrmDirLockManager,
     active_jobs: Arc<Mutex<ActiveJobsState>>,
+    in_flight_approvals: Arc<Mutex<HashSet<String>>>,
     running_workflows: Arc<Mutex<HashSet<String>>>,
     workflow_semaphore: Arc<Semaphore>,
     drain_notify: Arc<tokio::sync::Notify>,
@@ -124,6 +125,7 @@ impl SyncCoordinator {
             drive_incremental_locks: Arc::new(Mutex::new(HashMap::new())),
             strm_dir_locks: StrmDirLockManager::new(),
             active_jobs: Arc::new(Mutex::new(ActiveJobsState::default())),
+            in_flight_approvals: Arc::new(Mutex::new(HashSet::new())),
             running_workflows: Arc::new(Mutex::new(HashSet::new())),
             workflow_semaphore: Arc::new(Semaphore::new(DEFAULT_WORKFLOW_EXECUTION_CONCURRENCY)),
             drain_notify: Arc::new(tokio::sync::Notify::new()),
@@ -210,5 +212,31 @@ impl SyncCoordinator {
     pub fn unmark_workflow_running(&self, wf_id: &str) {
         self.running_workflows.lock().remove(wf_id);
         self.drain_notify.notify_waiters();
+    }
+
+    pub(super) fn try_claim_pending_approval(
+        &self,
+        batch_id: &str,
+    ) -> Option<InFlightApprovalGuard> {
+        let mut active = self.in_flight_approvals.lock();
+        if active.insert(batch_id.to_string()) {
+            Some(InFlightApprovalGuard {
+                set: Arc::clone(&self.in_flight_approvals),
+                batch_id: batch_id.to_string(),
+            })
+        } else {
+            None
+        }
+    }
+}
+
+pub(super) struct InFlightApprovalGuard {
+    set: Arc<Mutex<HashSet<String>>>,
+    batch_id: String,
+}
+
+impl Drop for InFlightApprovalGuard {
+    fn drop(&mut self) {
+        self.set.lock().remove(&self.batch_id);
     }
 }

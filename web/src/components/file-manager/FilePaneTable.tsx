@@ -151,7 +151,9 @@ export function FilePaneTable({ ctrl }: { ctrl: FilePaneController }) {
         {dropHighlight && (
           <div
             className={`pointer-events-none absolute top-0 inset-x-0 z-20 px-3.5 py-1.5 text-xs font-medium shadow-sm flex items-center justify-between gap-2 ${
-              dropHighlight.forbidden ? 'bg-amber-500/95 text-white' : 'bg-blue-600/95 text-white'
+              dropHighlight.forbidden
+                ? 'bg-surface-warning-solid text-white'
+                : 'bg-surface-info-solid text-white'
             }`}
           >
             <span className="truncate">{dropHighlight.label}</span>

@@ -523,25 +523,8 @@ impl SyncCoordinator {
     /// and stage/commit window changes without ever regressing `start_page_token` backwards.
     /// When `maintenance_lock_held` is false, acquires `maintenance_lock_for_drive(drive_id)`
     /// so heavy maintenance jobs cannot overlap on the same drive.
-    pub(super) async fn pull_drive_full_tree_two_phase(
-        &self,
-        drive_id: &str,
-        existing_job_id: Option<&str>,
-        continue_calibrate: bool,
-        defer_window_token: bool,
-        maintenance_lock_held: bool,
-    ) -> Result<Option<TreeRebuildOutcome>> {
-        self.pull_drive_full_tree_two_phase_with_control(
-            drive_id,
-            existing_job_id,
-            continue_calibrate,
-            defer_window_token,
-            maintenance_lock_held,
-            None,
-        )
-        .await
-    }
-
+    /// Callers must pass `parent_ctrl` explicitly so cooperative cancellation reaches the
+    /// maintenance lock wait and page fetch loops.
     pub(super) async fn pull_drive_full_tree_two_phase_with_control(
         &self,
         drive_id: &str,

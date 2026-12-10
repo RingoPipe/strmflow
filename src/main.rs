@@ -101,14 +101,16 @@ impl ShutdownBudgets {
 }
 
 struct ShutdownTeardownContext {
+    shutdown_tx: tokio::sync::watch::Sender<bool>,
     coord: SyncCoordinator,
     db: Database,
     scheduler_handle: tokio::task::JoinHandle<()>,
     webhook_tasks: Arc<Mutex<tokio::task::JoinSet<()>>>,
-    shutdown_started_at: Instant,
+    shutdown_started_at: Option<Instant>,
     budgets: ShutdownBudgets,
 }
 
+#[cfg_attr(not(test), allow(dead_code))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct ShutdownTeardownReport {
     scheduler_drained: bool,
@@ -117,6 +119,7 @@ struct ShutdownTeardownReport {
     coord_drained: bool,
     log_writer_drained: bool,
     wal_checkpoint_ok: bool,
+    wal_checkpoint: Option<(i64, i64, i64)>,
 }
 
 async fn serve_with_bounded_shutdown<F>(
@@ -152,7 +155,10 @@ where
     }
 }
 
-async fn checkpoint_wal_for_shutdown(db: &Database, timeout: Duration) -> bool {
+async fn checkpoint_wal_for_shutdown(
+    db: &Database,
+    timeout: Duration,
+) -> (bool, Option<(i64, i64, i64)>) {
     match db.checkpoint_wal_with_timeout(timeout).await {
         Ok((busy, log_frames, checkpointed_frames)) => {
             if busy != 0 {
@@ -162,7 +168,7 @@ async fn checkpoint_wal_for_shutdown(db: &Database, timeout: Duration) -> bool {
                     log_frames,
                     checkpointed_frames
                 );
-                false
+                (false, Some((busy, log_frames, checkpointed_frames)))
             } else {
                 tracing::info!(
                     "SQLite WAL checkpoint complete (busy={}, log_frames={}, checkpointed_frames={})",
@@ -170,21 +176,24 @@ async fn checkpoint_wal_for_shutdown(db: &Database, timeout: Duration) -> bool {
                     log_frames,
                     checkpointed_frames
                 );
-                true
+                (true, Some((busy, log_frames, checkpointed_frames)))
             }
         }
         Err(err) => {
             tracing::warn!("SQLite WAL checkpoint failed during shutdown: {}", err);
-            false
+            (false, None)
         }
     }
 }
 
 async fn run_shutdown_teardown(ctx: ShutdownTeardownContext) -> ShutdownTeardownReport {
-    let drain_deadline = ctx.shutdown_started_at + ctx.budgets.total;
+    // Ensure shutdown is broadcast even if the HTTP server exited without a signal.
+    let _ = ctx.shutdown_tx.send(true);
+    let started_at = ctx.shutdown_started_at.unwrap_or_else(Instant::now);
+    let drain_deadline = started_at + ctx.budgets.total;
     let bg_deadline = drain_deadline
         .checked_sub(ctx.budgets.finalization_reserve())
-        .unwrap_or(ctx.shutdown_started_at);
+        .unwrap_or(started_at);
     let bg_budget = bg_deadline.saturating_duration_since(Instant::now());
 
     let mut scheduler_handle = ctx.scheduler_handle;
@@ -225,7 +234,8 @@ async fn run_shutdown_teardown(ctx: ShutdownTeardownContext) -> ShutdownTeardown
     let log_writer_drained = ctx.coord.shutdown_log_writer_with_timeout(log_budget).await;
 
     let wal_budget = ctx.budgets.wal_checkpoint_timeout.min(remaining());
-    let wal_checkpoint_ok = checkpoint_wal_for_shutdown(&ctx.db, wal_budget).await;
+    let (wal_checkpoint_ok, wal_checkpoint) =
+        checkpoint_wal_for_shutdown(&ctx.db, wal_budget).await;
 
     ShutdownTeardownReport {
         scheduler_drained,
@@ -234,6 +244,7 @@ async fn run_shutdown_teardown(ctx: ShutdownTeardownContext) -> ShutdownTeardown
         coord_drained,
         log_writer_drained,
         wal_checkpoint_ok,
+        wal_checkpoint,
     }
 }
 
@@ -289,9 +300,8 @@ async fn drain_join_set(
         );
         tasks.abort_all();
         while tasks.join_next().await.is_some() {}
-        return false;
     }
-    true
+    drained
 }
 
 fn resolve_startup_log_level_override(
@@ -440,11 +450,9 @@ async fn main() -> Result<()> {
     // Bound HTTP graceful drain so stalled clients cannot starve background teardown.
     serve_with_bounded_shutdown(server_fut, signal_fired_rx, budgets.http_drain_cap).await?;
 
-    // Ensure shutdown is broadcast even if the HTTP server exited without a signal.
-    let _ = shutdown_tx.send(true);
-    let started_at = shutdown_started_at.lock().unwrap_or_else(Instant::now);
-
+    let started_at = *shutdown_started_at.lock();
     let _ = run_shutdown_teardown(ShutdownTeardownContext {
+        shutdown_tx,
         coord,
         db,
         scheduler_handle,
