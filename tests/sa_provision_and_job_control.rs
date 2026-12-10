@@ -634,14 +634,26 @@ async fn test_coordinator_job_registration_capabilities_transitions_and_raii_cle
     assert!(!task_job.can_pause && task_job.can_cancel);
 
     let clean_job = jobs.iter().find(|j| j.id == clean_guard.id()).unwrap();
-    assert!(!clean_job.can_pause && !clean_job.can_cancel);
+    assert!(clean_job.can_pause && clean_job.can_cancel);
+
+    let non_cancellable_guard =
+        h.coord
+            .begin_job("custom_readonly", "item_1", "Item1", "Inspect", "running");
+    let non_cancellable_job = h
+        .coord
+        .list_active_jobs()
+        .into_iter()
+        .find(|j| j.id == non_cancellable_guard.id())
+        .unwrap();
+    assert!(!non_cancellable_job.can_pause && !non_cancellable_job.can_cancel);
 
     // Invalid operations must fail cleanly with descriptive errors.
     assert!(h.coord.pause_job("nonexistent-job").is_err());
     assert!(h.coord.resume_job("nonexistent-job").is_err());
     assert!(h.coord.cancel_job("nonexistent-job").is_err());
     assert!(h.coord.pause_job(task_guard.id()).is_err());
-    assert!(h.coord.cancel_job(clean_guard.id()).is_err());
+    assert!(h.coord.cancel_job(non_cancellable_guard.id()).is_err());
+    drop(non_cancellable_guard);
 
     // Progress updates reflect in list_active_jobs.
     h.coord
