@@ -21,7 +21,8 @@ export type { UnderlineTabItem } from './ui/UnderlineTabs';
 
 export { Tooltip, TooltipProvider } from './ui/Tooltip';
 
-export { PopoverMenu } from './ui/PopoverMenu';
+export { PopoverMenu, PopoverMenuItem, PopoverMenuSeparator } from './ui/PopoverMenu';
+export type { PopoverMenuProps, PopoverMenuItemProps } from './ui/PopoverMenu';
 
 export {
   FormFieldContext,
