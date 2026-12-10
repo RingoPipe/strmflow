@@ -272,7 +272,11 @@ pub(super) async fn send_custom_notify(
             .body(body)
     };
     let req = attach_custom_headers(req, &cm.headers);
-    let r = req.timeout(Duration::from_secs(15)).send().await?;
+    let r = req
+        .timeout(Duration::from_secs(15))
+        .send()
+        .await
+        .map_err(|e| e.without_url())?;
     let status = r.status();
     if !status.is_success() {
         let body = r.text().await.unwrap_or_default();

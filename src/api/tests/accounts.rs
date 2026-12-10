@@ -447,3 +447,130 @@ async fn test_cleanup_invalid_accounts_atomic_rollback_and_cache_invalidation() 
     assert!(!state.coord.gdrive.has_cached_access_token("sa-del-2"));
     assert!(state.coord.gdrive.has_cached_access_token("sa-bound"));
 }
+
+#[tokio::test]
+async fn test_http_import_rclone_auth_csrf_and_handler() {
+    use tower::ServiceExt;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let mut cfg = AppConfig::default();
+    cfg.auth.enabled = true;
+    cfg.auth.password = hash_password("RcloneImportPass-001!");
+    cfg.auth.api_token = "rclone-import-token-001".to_string();
+
+    // Point Google OAuth/Drive endpoints at a closed local port so fetch_account_email stays offline.
+    let closed_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let closed_port = closed_listener.local_addr().unwrap().port();
+    drop(closed_listener);
+    let closed_base = format!("http://127.0.0.1:{}", closed_port);
+
+    let state = build_test_api_state(tmp.path(), &cfg);
+    state
+        .coord
+        .gdrive
+        .set_test_token_uri_override(format!("{}/token", closed_base));
+    state.coord.gdrive.set_test_drive_api_base(closed_base);
+    let app = build_router(state);
+
+    let payload = json!({
+        "rclone_conf": "[gd_demo]\ntype = drive\nclient_id = cid-demo\nclient_secret = csec-demo\ntoken = {\"refresh_token\":\"1//demo-refresh\"}\nteam_drive = 0ADemoDriveId\n",
+        "read_only_lock": true,
+        "auto_add_team_drives": true
+    })
+    .to_string();
+
+    // Unauthenticated -> 401
+    let unauth = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/accounts/import-rclone")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(payload.clone()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(unauth.status(), StatusCode::UNAUTHORIZED);
+
+    // Cookie-authenticated cross-origin -> 403 CSRF
+    let login_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/auth/login")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    r#"{"username":"admin","password":"RcloneImportPass-001!"}"#,
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(login_resp.status(), StatusCode::OK);
+    let cookie_pair = login_resp
+        .headers()
+        .get(header::SET_COOKIE)
+        .and_then(|v| v.to_str().ok())
+        .unwrap()
+        .split(';')
+        .next()
+        .unwrap()
+        .to_string();
+
+    let csrf_fail = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/accounts/import-rclone")
+                .header(header::HOST, "127.0.0.1:8686")
+                .header(header::ORIGIN, "https://evil.example")
+                .header(header::COOKIE, &cookie_pair)
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(payload.clone()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(csrf_fail.status(), StatusCode::FORBIDDEN);
+
+    // Authenticated with empty/invalid rclone_conf -> 400
+    let invalid_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/accounts/import-rclone")
+                .header(header::AUTHORIZATION, "Bearer rclone-import-token-001")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(r#"{"rclone_conf":"   "}"#))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(invalid_resp.status(), StatusCode::BAD_REQUEST);
+
+    // Authenticated with valid rclone_conf (same-origin cookie) -> 200 OK
+    let ok_resp = app
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/accounts/import-rclone")
+                .header(header::HOST, "127.0.0.1:8686")
+                .header(header::ORIGIN, "http://127.0.0.1:8686")
+                .header("sec-fetch-site", "same-origin")
+                .header(header::COOKIE, &cookie_pair)
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(payload))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(ok_resp.status(), StatusCode::OK);
+    let body = read_json_body(ok_resp).await;
+    assert_eq!(body["accounts_added"], 1);
+    assert_eq!(body["drives_added"], 1);
+}
