@@ -82,13 +82,13 @@ export function driveRoleMeta(role?: AccountDriveRole): {
     case 'no_access':
       return {
         label: '无权限',
-        cls: 'bg-red-50 dark:bg-red-950/50 border-red-200/80 dark:border-red-800/70 text-red-700 dark:text-red-300',
+        cls: 'bg-surface-danger border-border-danger text-ink-danger',
         title: role.error || '该账号未加入此共享盘或无访问权限',
       };
     default:
       return {
         label: '检测失败',
-        cls: 'bg-amber-50 dark:bg-amber-950/50 border-amber-200/80 dark:border-amber-800/70 text-amber-700 dark:text-amber-300',
+        cls: 'bg-surface-warning border-border-warning text-ink-warning',
         title: role.error || '权限探测请求异常',
       };
   }
@@ -119,17 +119,17 @@ export function formatDriveRoleBadge(role?: string): { label: string; cls: strin
     case 'viewer':
       return {
         label: '查看者',
-        cls: 'bg-emerald-50 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300',
+        cls: 'bg-surface-success text-ink-success',
       };
     case 'no_access':
       return {
         label: '无权限',
-        cls: 'bg-red-50 text-red-600 dark:bg-red-950/50 dark:text-red-300',
+        cls: 'bg-surface-danger text-ink-danger',
       };
     case 'error':
       return {
         label: '探测异常',
-        cls: 'bg-amber-50 text-amber-700 dark:bg-amber-950/50 dark:text-amber-300',
+        cls: 'bg-surface-warning text-ink-warning',
       };
     default:
       return {
@@ -173,12 +173,12 @@ export function DriveRoleBadge({
       {cloudWritable && readOnlyLock ? (
         <span
           title="已开启本地只读锁，需写入请在账号管理关闭"
-          className="inline-flex items-center rounded border border-amber-200 dark:border-amber-800/70 bg-amber-50/80 dark:bg-amber-950/40 px-1.5 py-0.5 text-[10px] font-medium text-amber-700 dark:text-amber-300"
+          className="inline-flex items-center rounded border border-border-warning bg-surface-warning px-1.5 py-0.5 text-[10px] font-medium text-ink-warning"
         >
           本地只读锁
         </span>
       ) : cloudWritable && !readOnlyLock ? (
-        <span className="inline-flex items-center rounded border border-emerald-200/80 dark:border-emerald-800/70 bg-emerald-50/60 dark:bg-emerald-950/30 px-1.5 py-0.5 text-[10px] font-medium text-emerald-700 dark:text-emerald-300">
+        <span className="inline-flex items-center rounded border border-border-success bg-surface-success px-1.5 py-0.5 text-[10px] font-medium text-ink-success">
           可写入
         </span>
       ) : readOnlyLock ? (

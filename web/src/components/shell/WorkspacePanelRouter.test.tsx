@@ -122,7 +122,6 @@ function makeRouterProps(
     },
     actions: {
       onNavigate: vi.fn(),
-      onUnauthorized: vi.fn(),
       onSaveConfig: vi.fn().mockResolvedValue(undefined),
       onTriggerJobPoll: vi.fn(),
       onRefreshDashboard: vi.fn().mockResolvedValue(undefined),
@@ -228,7 +227,6 @@ describe('WorkspacePanelRouter', () => {
           tasks: baseProps.domainData.tasks,
           onNavigate: baseProps.actions.onNavigate,
           onRefreshAll: baseProps.actions.onRefreshDashboard,
-          onUnauthorized: baseProps.actions.onUnauthorized,
           notify,
         },
       },

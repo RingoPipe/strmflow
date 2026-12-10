@@ -16,6 +16,10 @@ export interface ApiRequestOptions {
   signal?: AbortSignal;
 }
 
+export interface ReqInit extends RequestInit {
+  skipUnauthorizedHandler?: boolean;
+}
+
 export class ApiError extends Error {
   readonly status: number;
   readonly body?: unknown;
@@ -33,6 +37,38 @@ export function isAbortError(err: unknown): boolean {
   return (err as { name?: string }).name === 'AbortError';
 }
 
+export function isUnauthorizedError(err: unknown): boolean {
+  if (!err || typeof err !== 'object') return false;
+  if (err instanceof ApiError) return err.status === 401;
+  const record = err as { status?: unknown; message?: unknown };
+  return record.status === 401 || record.message === 'UNAUTHORIZED';
+}
+
+const unauthorizedListeners = new Set<() => void>();
+let unauthorizedNotified = false;
+
+export function subscribeUnauthorized(listener: () => void): () => void {
+  unauthorizedListeners.add(listener);
+  return () => {
+    unauthorizedListeners.delete(listener);
+  };
+}
+
+function notifyUnauthorized(): void {
+  if (unauthorizedNotified) return;
+  unauthorizedNotified = true;
+  queueMicrotask(() => {
+    unauthorizedNotified = false;
+  });
+  for (const listener of Array.from(unauthorizedListeners)) {
+    try {
+      listener();
+    } catch {
+      // Isolate listener errors so req() still rejects with ApiError(401)
+    }
+  }
+}
+
 function summarizeNonJsonBody(text: string): string {
   const titleMatch = text.match(/<title[^>]*>([^<]+)<\/title>/i);
   const raw = titleMatch ? titleMatch[1] : text.replace(/<[^>]+>/g, ' ');
@@ -41,18 +77,22 @@ function summarizeNonJsonBody(text: string): string {
   return compact.length > 160 ? `${compact.slice(0, 160)}...` : compact;
 }
 
-export async function req<T>(path: string, init?: RequestInit): Promise<T> {
+export async function req<T>(path: string, init?: ReqInit): Promise<T> {
+  const { skipUnauthorizedHandler, ...fetchInit } = init ?? {};
   const headers: Record<string, string> = {
     'Content-Type': 'application/json',
-    ...(init?.headers as Record<string, string>),
+    ...(fetchInit.headers as Record<string, string>),
   };
   const res = await fetch(path, {
     cache: 'no-store',
     credentials: 'same-origin',
-    ...init,
+    ...fetchInit,
     headers,
   });
   if (res.status === 401) {
+    if (!skipUnauthorizedHandler) {
+      notifyUnauthorized();
+    }
     throw new ApiError('UNAUTHORIZED', 401);
   }
   const text = await res.text();

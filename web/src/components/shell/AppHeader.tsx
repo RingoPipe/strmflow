@@ -106,11 +106,11 @@ export const AppHeader = memo(function AppHeader({
             type="button"
             aria-label={`待确认删除 (${approvalCount})`}
             onClick={onOpenApprovalsModal}
-            className="inline-flex items-center justify-center gap-1.5 min-h-[44px] min-w-[44px] lg:min-h-0 lg:min-w-0 lg:h-8 rounded-full border border-amber-300/90 dark:border-amber-700/80 bg-amber-50/90 dark:bg-amber-950/60 px-2.5 sm:px-3 text-xs leading-none font-medium text-amber-700 dark:text-amber-300 hover:bg-amber-100 dark:hover:bg-amber-900/60 active:scale-[0.98] transition-all duration-150"
+            className="inline-flex items-center justify-center gap-1.5 min-h-[44px] min-w-[44px] lg:min-h-0 lg:min-w-0 lg:h-8 rounded-full border border-border-warning bg-surface-warning px-2.5 sm:px-3 text-xs leading-none font-medium text-ink-warning hover:bg-surface-warning-hover active:scale-[0.98] transition-all duration-150"
           >
             <ShieldAlert className="h-3.5 w-3.5 shrink-0" />
             <span className="hidden sm:inline">待确认删除</span>
-            <span className="rounded-full bg-amber-600 text-white px-1.5 py-0.5 font-mono text-[10px] leading-none tabular-nums">
+            <span className="rounded-full bg-surface-warning-solid text-white px-1.5 py-0.5 font-mono text-[10px] leading-none tabular-nums">
               {approvalCount}
             </span>
           </button>
