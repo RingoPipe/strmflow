@@ -1,4 +1,4 @@
-import { useEffect, useRef, type ReactNode, type RefObject } from 'react';
+import { useEffect, useRef, type ReactNode } from 'react';
 import * as DropdownMenu from '@radix-ui/react-dropdown-menu';
 import {
   ArrowLeftRight,
@@ -18,36 +18,11 @@ import {
   Wand2,
   Wrench,
 } from 'lucide-react';
-import type { FmEntry } from '../../types';
-import type { ContextMenuState, PaneLocation } from './fileManagerTypes';
+import type { ContextMenuState } from './fileManagerTypes';
+import type { FilePaneController } from './hooks/useFilePaneState';
 
 export interface FilePaneContextMenuProps {
-  ctxMenu: ContextMenuState | null;
-  menuRef: RefObject<HTMLDivElement>;
-  selectedItems: FmEntry[];
-  selectedCount: number;
-  displayedCount: number;
-  readOnly: boolean;
-  isGdrive: boolean;
-  canTransferToPeer: boolean;
-  peerLocation: PaneLocation | null;
-  onClose: (restoreFocus?: boolean) => void;
-  // Item menu actions
-  onOpenEntry: (entry: FmEntry) => void;
-  onOpenSyncModal: () => void;
-  onOpenTransferPicker: (action: 'copy' | 'move') => void;
-  onTransferToPeer: (action: 'copy' | 'move', peer: PaneLocation) => void;
-  onStartRename: (entry: FmEntry) => void;
-  onOpenBatchRename: () => void;
-  onNotifyRefresh: (refreshRclone: boolean, refreshEmby: boolean, paths: string[]) => void;
-  onCopyPath: (path: string) => void;
-  onDelete: (items: FmEntry[]) => void;
-  // Blank menu actions
-  onRefresh: (live: boolean) => void;
-  onOpenMkdir: () => void;
-  onToggleSelectAll: () => void;
-  onOpenCompareStrm: () => void;
-  onOpenLocalOrganize: () => void;
+  ctrl: FilePaneController;
 }
 
 const defaultItemCls =
@@ -74,32 +49,37 @@ function MenuItem({
   );
 }
 
-export function FilePaneContextMenu({
-  ctxMenu,
-  menuRef,
-  selectedItems,
-  selectedCount,
-  displayedCount,
-  readOnly,
-  isGdrive,
-  canTransferToPeer,
-  peerLocation,
-  onClose,
-  onOpenEntry,
-  onOpenSyncModal,
-  onOpenTransferPicker,
-  onTransferToPeer,
-  onStartRename,
-  onOpenBatchRename,
-  onNotifyRefresh,
-  onCopyPath,
-  onDelete,
-  onRefresh,
-  onOpenMkdir,
-  onToggleSelectAll,
-  onOpenCompareStrm,
-  onOpenLocalOrganize,
-}: FilePaneContextMenuProps) {
+export function FilePaneContextMenu({ ctrl }: FilePaneContextMenuProps) {
+  const {
+    ctxMenu,
+    ctxMenuRef: menuRef,
+    selectedItems,
+    selectedIds,
+    displayedEntries,
+    readOnly,
+    isGdrive,
+    canTransferToPeer,
+    peerLocation,
+    closeContextMenu: onClose,
+    handleOpenEntry,
+    setShowSyncModal,
+    setTransferAction,
+    handleTransferSelectedTo,
+    handleStartRename,
+    setShowBatchRename,
+    handleNotifyRefresh,
+    handleCopyPath,
+    handleDelete,
+    refreshCurrent,
+    setMkdirName,
+    setShowMkdir,
+    toggleSelectAll,
+    setShowCompareStrm,
+    setShowLocalOrganize,
+  } = ctrl;
+  const selectedCount = selectedIds.size;
+  const displayedCount = displayedEntries.length;
+
   const lastMenuRef = useRef<ContextMenuState | null>(null);
   if (ctxMenu) {
     lastMenuRef.current = ctxMenu;
@@ -187,7 +167,7 @@ export function FilePaneContextMenu({
                   onSelect={() => {
                     const entry = activeMenu.targetEntry!;
                     onClose(false);
-                    onOpenEntry(entry);
+                    handleOpenEntry(entry);
                   }}
                   className="w-full flex items-center gap-2 px-3 py-1.5 cursor-pointer hover:bg-blue-50 dark:hover:bg-blue-950/50 hover:text-blue-600 dark:hover:text-blue-400 focus:bg-blue-50 dark:focus:bg-blue-950/50 focus:text-blue-600 dark:focus:text-blue-400 data-[highlighted]:bg-blue-50 dark:data-[highlighted]:bg-blue-950/50 data-[highlighted]:text-blue-600 dark:data-[highlighted]:text-blue-400 focus:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-blue-500 text-left"
                 >
@@ -213,7 +193,7 @@ export function FilePaneContextMenu({
                 <MenuItem
                   onSelect={() => {
                     onClose(false);
-                    onOpenSyncModal();
+                    setShowSyncModal(true);
                   }}
                   className="w-full flex items-center gap-2 px-3 py-1.5 cursor-pointer hover:bg-emerald-50 dark:hover:bg-emerald-950/40 focus:bg-emerald-50 dark:focus:bg-emerald-950/40 data-[highlighted]:bg-emerald-50 dark:data-[highlighted]:bg-emerald-950/40 focus:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-emerald-500 text-emerald-700 dark:text-emerald-300 text-left font-medium"
                 >
@@ -226,7 +206,7 @@ export function FilePaneContextMenu({
               <MenuItem
                 onSelect={() => {
                   onClose(false);
-                  onOpenTransferPicker('copy');
+                  setTransferAction('copy');
                 }}
                 className={defaultItemCls}
               >
@@ -236,7 +216,7 @@ export function FilePaneContextMenu({
                 <MenuItem
                   onSelect={() => {
                     onClose(false);
-                    onOpenTransferPicker('move');
+                    setTransferAction('move');
                   }}
                   className={defaultItemCls}
                 >
@@ -249,7 +229,12 @@ export function FilePaneContextMenu({
                   <MenuItem
                     onSelect={() => {
                       onClose(true);
-                      onTransferToPeer('copy', peerLocation);
+                      void handleTransferSelectedTo('copy', {
+                        medium: peerLocation.medium,
+                        drive_id: peerLocation.driveId,
+                        path: peerLocation.path,
+                        folder_id: peerLocation.folderId,
+                      });
                     }}
                     className={defaultItemCls}
                   >
@@ -260,7 +245,12 @@ export function FilePaneContextMenu({
                     <MenuItem
                       onSelect={() => {
                         onClose(true);
-                        onTransferToPeer('move', peerLocation);
+                        void handleTransferSelectedTo('move', {
+                          medium: peerLocation.medium,
+                          drive_id: peerLocation.driveId,
+                          path: peerLocation.path,
+                          folder_id: peerLocation.folderId,
+                        });
                       }}
                       className={defaultItemCls}
                     >
@@ -279,7 +269,7 @@ export function FilePaneContextMenu({
                       onSelect={() => {
                         const entry = activeMenu.targetEntry!;
                         onClose(false);
-                        onStartRename(entry);
+                        handleStartRename(entry);
                       }}
                       className={defaultItemBetweenCls}
                     >
@@ -292,7 +282,7 @@ export function FilePaneContextMenu({
                   <MenuItem
                     onSelect={() => {
                       onClose(false);
-                      onOpenBatchRename();
+                      setShowBatchRename(true);
                     }}
                     className={defaultItemCls}
                   >
@@ -312,7 +302,7 @@ export function FilePaneContextMenu({
                   onSelect={() => {
                     const paths = selectedItems.map((i) => i.path);
                     onClose(true);
-                    onNotifyRefresh(true, false, paths);
+                    void handleNotifyRefresh(true, false, paths);
                   }}
                   className={defaultItemCls}
                 >
@@ -323,7 +313,7 @@ export function FilePaneContextMenu({
                   onSelect={() => {
                     const paths = selectedItems.map((i) => i.path);
                     onClose(true);
-                    onNotifyRefresh(false, true, paths);
+                    void handleNotifyRefresh(false, true, paths);
                   }}
                   className={defaultItemCls}
                 >
@@ -335,7 +325,7 @@ export function FilePaneContextMenu({
                 onSelect={() => {
                   const p = activeMenu.targetEntry!.path;
                   onClose(true);
-                  onCopyPath(p);
+                  void handleCopyPath(p);
                 }}
                 className={defaultItemCls}
               >
@@ -349,7 +339,7 @@ export function FilePaneContextMenu({
                     onSelect={() => {
                       const batch = [...selectedItems];
                       onClose(false);
-                      onDelete(batch);
+                      void handleDelete(batch);
                     }}
                     className="w-full flex items-center justify-between gap-2 px-3 py-1.5 cursor-pointer hover:bg-red-50 dark:hover:bg-red-950/50 focus:bg-red-50 dark:focus:bg-red-950/50 data-[highlighted]:bg-red-50 dark:data-[highlighted]:bg-red-950/50 focus:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-red-500 text-red-600 dark:text-red-400 text-left"
                   >
@@ -368,7 +358,7 @@ export function FilePaneContextMenu({
               <MenuItem
                 onSelect={() => {
                   onClose(true);
-                  onRefresh(false);
+                  void refreshCurrent(false);
                 }}
                 className={defaultItemCls}
               >
@@ -378,7 +368,7 @@ export function FilePaneContextMenu({
                 <MenuItem
                   onSelect={() => {
                     onClose(true);
-                    onRefresh(true);
+                    void refreshCurrent(true);
                   }}
                   className={defaultItemCls}
                 >
@@ -389,7 +379,8 @@ export function FilePaneContextMenu({
                 <MenuItem
                   onSelect={() => {
                     onClose(false);
-                    onOpenMkdir();
+                    setMkdirName('');
+                    setShowMkdir(true);
                   }}
                   className={defaultItemCls}
                 >
@@ -400,7 +391,7 @@ export function FilePaneContextMenu({
               <MenuItem
                 onSelect={() => {
                   onClose(true);
-                  onToggleSelectAll();
+                  toggleSelectAll();
                 }}
                 className={defaultItemBetweenCls}
               >
@@ -417,7 +408,7 @@ export function FilePaneContextMenu({
                 <MenuItem
                   onSelect={() => {
                     onClose(false);
-                    onOpenCompareStrm();
+                    setShowCompareStrm(true);
                   }}
                   className={defaultItemCls}
                 >
@@ -428,7 +419,7 @@ export function FilePaneContextMenu({
                 <MenuItem
                   onSelect={() => {
                     onClose(false);
-                    onOpenLocalOrganize();
+                    setShowLocalOrganize(true);
                   }}
                   className={defaultItemCls}
                 >
