@@ -408,6 +408,188 @@ async fn test_async_path_validation_wrappers_and_batch() {
 }
 
 #[test]
+fn test_scoped_root_validator_does_not_pollute_verified_dirs_for_data_dir_and_case_insensitive_match(
+) {
+    let tmp = tempfile::tempdir().unwrap();
+    let allowed = tmp.path().join("media");
+    let data_dir = allowed.join("app_data");
+    std::fs::create_dir_all(&data_dir).unwrap();
+    let canon_allowed = crate::path_utils::canonicalize_clean(&allowed).unwrap();
+
+    let mut validator =
+        ScopedRootValidator::with_guards(&allowed, Some(vec![canon_allowed]), Some(data_dir))
+            .unwrap();
+    assert_eq!(validator.verified_dir_count(), 0);
+
+    let err = validator
+        .safe_join("app_data/strmflow.db")
+        .unwrap_err()
+        .to_string();
+    assert!(
+        err.starts_with(ACCESS_DENIED_PREFIX),
+        "expected access denied for data_dir, got: {}",
+        err
+    );
+    assert_eq!(
+        validator.verified_dir_count(),
+        0,
+        "rejected data_dir parent must never pollute verified_dirs"
+    );
+
+    // Case-insensitive prefix helper matches differing case and rejects sibling prefix.
+    assert!(path_eq_or_starts_with_case_insensitive(
+        Path::new("/Media/app_data/strmflow.db"),
+        Path::new("/Media/App_Data"),
+    ));
+    assert!(path_eq_or_starts_with_case_insensitive(
+        Path::new("/Media/app_data"),
+        Path::new("/Media/App_Data"),
+    ));
+    assert!(!path_eq_or_starts_with_case_insensitive(
+        Path::new("/Media/app_data_other/file.mkv"),
+        Path::new("/Media/App_Data"),
+    ));
+}
+
+#[cfg(unix)]
+#[test]
+fn test_scoped_root_validator_blocks_data_dir_via_in_root_symlink_and_nonexistent_subpath() {
+    use std::os::unix::fs::symlink;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let allowed = tmp.path().join("allowed");
+    let sub = allowed.join("sub");
+    std::fs::create_dir_all(&sub).unwrap();
+
+    // data_dir does not yet exist on disk under /allowed/sub/app_data
+    let data_dir = sub.join("app_data");
+    let alias = allowed.join("alias");
+    symlink(&sub, &alias).unwrap();
+
+    let canon_allowed = crate::path_utils::canonicalize_clean(&allowed).unwrap();
+    let mut validator =
+        ScopedRootValidator::with_guards(&allowed, Some(vec![canon_allowed]), Some(data_dir))
+            .unwrap();
+
+    let err_nested = validator
+        .safe_join("alias/app_data/strmflow.db")
+        .unwrap_err()
+        .to_string();
+    assert!(
+        err_nested.starts_with(ACCESS_DENIED_PREFIX),
+        "in-root symlink + nonexistent data_dir subpath must be denied, got: {}",
+        err_nested
+    );
+
+    let err_direct = validator
+        .safe_join("alias/app_data")
+        .unwrap_err()
+        .to_string();
+    assert!(
+        err_direct.starts_with(ACCESS_DENIED_PREFIX),
+        "in-root symlink + nonexistent data_dir leaf must be denied, got: {}",
+        err_direct
+    );
+
+    // Non-data_dir subpath through the same in-root symlink remains allowed.
+    let ok = validator.safe_join("alias/safe_dir/ok.mkv").unwrap();
+    assert_eq!(ok, alias.join("safe_dir").join("ok.mkv"));
+}
+
+#[test]
+fn test_scoped_root_validator_with_guards_blocks_protected_system_paths_and_dotdot_traversal() {
+    let tmp = tempfile::tempdir().unwrap();
+    let allowed = tmp.path().join("allowed");
+    std::fs::create_dir_all(&allowed).unwrap();
+    let canon_allowed = crate::path_utils::canonicalize_clean(&allowed).unwrap();
+
+    // 1) Protected system paths must be rejected even if passed in allowed_roots.
+    for protected in ["/etc", "C:/Windows/System32", "C:/", "//server/share"] {
+        let p = PathBuf::from(protected);
+        let err = ScopedRootValidator::with_guards(&p, Some(vec![p.clone()]), None)
+            .unwrap_err()
+            .to_string();
+        assert!(
+            err.starts_with(ACCESS_DENIED_PREFIX),
+            "protected system path '{}' must be denied, got: {}",
+            protected,
+            err
+        );
+    }
+
+    // 2) `..` traversal in nonexistent base must normalize and fail allowed_roots containment.
+    let traversal_base = allowed
+        .join("nonexistent")
+        .join("..")
+        .join("..")
+        .join("outside");
+    let err = ScopedRootValidator::with_guards(&traversal_base, Some(vec![canon_allowed]), None)
+        .unwrap_err()
+        .to_string();
+    assert!(
+        err.starts_with(ACCESS_DENIED_PREFIX),
+        "base with '..' traversal outside allowed_roots must be denied, got: {}",
+        err
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn test_scoped_root_validator_with_guards_rejects_dangling_symlink_base() {
+    use std::os::unix::fs::symlink;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let allowed = tmp.path().join("allowed");
+    let outside = tmp.path().join("outside");
+    std::fs::create_dir_all(&allowed).unwrap();
+    std::fs::create_dir_all(&outside).unwrap();
+    let canon_allowed = crate::path_utils::canonicalize_clean(&allowed).unwrap();
+
+    let dangling = allowed.join("dangling");
+    symlink(outside.join("missing"), &dangling).unwrap();
+
+    assert!(
+        ScopedRootValidator::with_guards(&dangling, Some(vec![canon_allowed.clone()]), None)
+            .is_err(),
+        "dangling symlink base must be rejected"
+    );
+    assert!(
+        ScopedRootValidator::with_guards(&dangling.join("sub"), Some(vec![canon_allowed]), None)
+            .is_err(),
+        "descendant of dangling symlink base must be rejected"
+    );
+}
+
+#[test]
+fn test_scoped_root_validator_with_guards_rejects_regular_file_parent() {
+    let tmp = tempfile::tempdir().unwrap();
+    let allowed = tmp.path().join("allowed");
+    std::fs::create_dir_all(&allowed).unwrap();
+    let blocker = allowed.join("blocker");
+    std::fs::write(&blocker, "not a directory").unwrap();
+
+    let canon_allowed = crate::path_utils::canonicalize_clean(&allowed).unwrap();
+    let mut validator =
+        ScopedRootValidator::with_guards(&allowed, Some(vec![canon_allowed]), None).unwrap();
+
+    assert!(
+        validator.safe_join("blocker/child.mkv").is_err(),
+        "guarded validator must reject existing regular-file parent"
+    );
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::symlink;
+        let file_link = allowed.join("file_link");
+        symlink(&blocker, &file_link).unwrap();
+        assert!(
+            validator.safe_join("file_link/child.mkv").is_err(),
+            "guarded validator must reject symlink-to-file parent"
+        );
+    }
+}
+
+#[test]
 #[ignore = "Performance benchmark for 10,000 3-segment paths across 200 directories"]
 fn bench_scoped_root_validator_10k_paths() {
     let tmp = tempfile::tempdir().unwrap();

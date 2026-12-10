@@ -612,47 +612,46 @@ impl SyncCoordinator {
         staged_meta_dsts: &mut HashSet<PathBuf>,
         deferred_uploaded_nodes: &mut Vec<CloudNode>,
     ) -> Option<usize> {
-        let dst = match Self::join_rel(strm_root, rel_path) {
-            Ok(p) => p,
-            Err(e) => {
-                tracing::warn!(
-                    rel = %rel_path,
-                    error = %e,
-                    "Skipping unsafe metadata path in incremental sync"
-                );
-                stats.errors.push(format!("{}: {}", rel_path, e));
-                return None;
-            }
-        };
-        let dst_probe = dst.clone();
+        let strm_root_owned = strm_root.to_path_buf();
+        let rel_path_owned = rel_path.to_string();
         let expected_md5 = node.md5_checksum.clone();
         let expected_size = node.size;
-        let (local_exists, same_content, local_mtime) =
-            match tokio::task::spawn_blocking(move || {
-                let local_exists = dst_probe.exists();
+        let (dst, local_exists, same_content, local_mtime) =
+            match tokio::task::spawn_blocking(move || -> Result<(PathBuf, bool, bool, i64)> {
+                let dst = Self::join_rel(&strm_root_owned, &rel_path_owned)?;
+                let local_exists = dst.exists();
                 let same_content = if local_exists {
                     if !expected_md5.is_empty() {
-                        compute_file_md5(&dst_probe)
+                        compute_file_md5(&dst)
                             .map(|m| m.eq_ignore_ascii_case(&expected_md5))
                             .unwrap_or(false)
                     } else {
-                        dst_probe.metadata().map(|m| m.len() as i64).unwrap_or(-1) == expected_size
+                        dst.metadata().map(|m| m.len() as i64).unwrap_or(-1) == expected_size
                     }
                 } else {
                     false
                 };
-                let local_mtime = dst_probe
+                let local_mtime = dst
                     .metadata()
                     .and_then(|m| m.modified())
                     .ok()
                     .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
                     .map(|d| d.as_secs() as i64)
                     .unwrap_or(0);
-                (local_exists, same_content, local_mtime)
+                Ok((dst, local_exists, same_content, local_mtime))
             })
             .await
             {
-                Ok(tuple) => tuple,
+                Ok(Ok(tuple)) => tuple,
+                Ok(Err(e)) => {
+                    tracing::warn!(
+                        rel = %rel_path,
+                        error = %e,
+                        "Skipping unsafe metadata path in incremental sync"
+                    );
+                    stats.errors.push(format!("{}: {}", rel_path, e));
+                    return None;
+                }
                 Err(e) => {
                     stats.errors.push(format!("{}: {}", rel_path, e));
                     return None;

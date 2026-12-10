@@ -1,4 +1,7 @@
-use crate::filemanager::ACCESS_DENIED_PREFIX;
+use crate::filemanager::{
+    is_protected_system_path, is_protected_system_path_lexical, strip_trailing_separators,
+    ACCESS_DENIED_PREFIX,
+};
 use crate::models::{CloudLinkType, StrmMode, SyncTask};
 use crate::path_utils::{canonicalize_clean, strip_windows_verbatim_prefix};
 use anyhow::{anyhow, bail, Result};
@@ -206,29 +209,91 @@ fn lexical_normalize_path(p: &Path) -> PathBuf {
     out
 }
 
+#[cfg(any(test, windows, target_os = "macos"))]
+fn component_eq_case_insensitive(a: Component<'_>, b: Component<'_>) -> bool {
+    match (a, b) {
+        (Component::RootDir, Component::RootDir)
+        | (Component::CurDir, Component::CurDir)
+        | (Component::ParentDir, Component::ParentDir) => true,
+        (Component::Prefix(pa), Component::Prefix(pb)) => {
+            pa.as_os_str().to_string_lossy().to_lowercase()
+                == pb.as_os_str().to_string_lossy().to_lowercase()
+        }
+        (Component::Normal(na), Component::Normal(nb)) => {
+            na.to_string_lossy().to_lowercase() == nb.to_string_lossy().to_lowercase()
+        }
+        _ => false,
+    }
+}
+
+#[cfg(any(test, windows, target_os = "macos"))]
+fn path_eq_or_starts_with_case_insensitive(candidate: &Path, prefix: &Path) -> bool {
+    if prefix.as_os_str().is_empty() {
+        return candidate.as_os_str().is_empty();
+    }
+    let mut cand_comps = candidate.components();
+    for pref_comp in prefix.components() {
+        let Some(cand_comp) = cand_comps.next() else {
+            return false;
+        };
+        if !component_eq_case_insensitive(cand_comp, pref_comp) {
+            return false;
+        }
+    }
+    true
+}
+
+fn path_eq_or_starts_with(candidate: &Path, prefix: &Path) -> bool {
+    #[cfg(any(windows, target_os = "macos"))]
+    {
+        path_eq_or_starts_with_case_insensitive(candidate, prefix)
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
+    {
+        candidate == prefix || candidate.starts_with(prefix)
+    }
+}
+
 fn resolve_with_existing_ancestor(path: &Path) -> Result<PathBuf> {
     let clean = strip_windows_verbatim_prefix(path);
-    let abs = if clean.is_absolute() {
+    let abs_raw = if clean.is_absolute() {
         clean
     } else {
         strip_windows_verbatim_prefix(&std::env::current_dir()?).join(clean)
     };
+    let stripped_raw = strip_trailing_separators(&abs_raw);
+    if std::fs::symlink_metadata(&stripped_raw).is_ok() {
+        return canonicalize_clean(&stripped_raw).map_err(|e| {
+            anyhow!(
+                "{}符号链接或路径 '{}' 无法解析: {}",
+                ACCESS_DENIED_PREFIX,
+                path.display(),
+                e
+            )
+        });
+    }
+
+    let abs = lexical_normalize_path(&stripped_raw);
     let mut suffix = Vec::new();
     let mut cur = abs.as_path();
     loop {
-        match canonicalize_clean(cur) {
-            Ok(mut resolved) => {
-                for comp in suffix.into_iter().rev() {
-                    resolved.push(comp);
-                }
-                return Ok(resolved);
+        let cur_stripped = strip_trailing_separators(cur);
+        if std::fs::symlink_metadata(&cur_stripped).is_ok() {
+            let mut resolved = canonicalize_clean(&cur_stripped).map_err(|e| {
+                anyhow!(
+                    "{}祖先路径或符号链接 '{}' 无法解析: {}",
+                    ACCESS_DENIED_PREFIX,
+                    cur_stripped.display(),
+                    e
+                )
+            })?;
+            for comp in suffix.into_iter().rev() {
+                resolved.push(comp);
             }
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-            Err(_) if !cur.exists() => {}
-            Err(e) => return Err(e.into()),
+            return Ok(resolved);
         }
         match (cur.parent(), cur.file_name()) {
-            (Some(parent), Some(name)) => {
+            (Some(parent), Some(name)) if parent != cur => {
                 suffix.push(name.to_os_string());
                 cur = parent;
             }
@@ -308,8 +373,9 @@ impl ScopedRootValidator {
         allowed_roots: Option<Vec<PathBuf>>,
         data_dir: Option<PathBuf>,
     ) -> Result<Self> {
-        let clean_base = strip_windows_verbatim_prefix(base);
-        let resolved_base = resolve_with_existing_ancestor(&clean_base)?;
+        let raw_clean_base = strip_windows_verbatim_prefix(base);
+        let resolved_base = resolve_with_existing_ancestor(&raw_clean_base)?;
+        let clean_base = lexical_normalize_path(&raw_clean_base);
         let normalized_allowed_roots = allowed_roots.map(|roots| {
             roots
                 .into_iter()
@@ -320,7 +386,7 @@ impl ScopedRootValidator {
             data_dir.map(|dd| lexical_normalize_path(&strip_windows_verbatim_prefix(&dd)));
         let resolved_data_dir = clean_data_dir
             .as_deref()
-            .and_then(|dd| canonicalize_clean(dd).ok());
+            .and_then(|dd| resolve_with_existing_ancestor(dd).ok());
 
         let validator = Self {
             base: clean_base,
@@ -330,7 +396,14 @@ impl ScopedRootValidator {
             resolved_data_dir,
             verified_dirs: HashSet::new(),
         };
-        validator.check_guards(&validator.resolved_base, &validator.base)?;
+        if validator.allowed_roots.is_some() && is_protected_system_path(&raw_clean_base) {
+            bail!(
+                "{}禁止访问受保护的系统路径 '{}'",
+                ACCESS_DENIED_PREFIX,
+                base.display()
+            );
+        }
+        validator.check_guards(&validator.resolved_base, &validator.base, true)?;
         Ok(validator)
     }
 
@@ -350,19 +423,38 @@ impl ScopedRootValidator {
     fn is_in_data_dir(&self, resolved: &Path) -> bool {
         let clean_p = lexical_normalize_path(&strip_windows_verbatim_prefix(resolved));
         if let Some(ref dd) = self.data_dir {
-            if clean_p == *dd || clean_p.starts_with(dd) {
+            if path_eq_or_starts_with(&clean_p, dd) {
                 return true;
             }
         }
         if let Some(ref canon_dd) = self.resolved_data_dir {
-            if clean_p == *canon_dd || clean_p.starts_with(canon_dd) {
+            if path_eq_or_starts_with(&clean_p, canon_dd) {
                 return true;
             }
         }
         false
     }
 
-    fn check_guards(&self, resolved: &Path, display_path: &Path) -> Result<()> {
+    fn check_guards(
+        &self,
+        resolved: &Path,
+        display_path: &Path,
+        check_fs_protected: bool,
+    ) -> Result<()> {
+        if self.allowed_roots.is_some() {
+            let protected = if check_fs_protected {
+                is_protected_system_path(resolved)
+            } else {
+                is_protected_system_path_lexical(resolved)
+            };
+            if protected {
+                bail!(
+                    "{}禁止访问受保护的系统路径 '{}'",
+                    ACCESS_DENIED_PREFIX,
+                    display_path.display()
+                );
+            }
+        }
         if self.is_in_data_dir(resolved) {
             bail!(
                 "{}禁止访问应用数据目录 '{}'",
@@ -371,7 +463,10 @@ impl ScopedRootValidator {
             );
         }
         if let Some(ref roots) = self.allowed_roots {
-            if !roots.iter().any(|root| resolved.starts_with(root)) {
+            if !roots
+                .iter()
+                .any(|root| path_eq_or_starts_with(resolved, root))
+            {
                 bail!(
                     "{}路径 '{}' 不在允许的本地根目录范围内",
                     ACCESS_DENIED_PREFIX,
@@ -385,6 +480,7 @@ impl ScopedRootValidator {
     fn validate_segments(&mut self, parent_segments: &[&str], leaf: &OsStr) -> Result<PathBuf> {
         let mut parent_path = self.base.clone();
         let mut traversed_symlink = false;
+        let mut resolved_parent: Option<PathBuf> = None;
 
         if !parent_segments.is_empty() {
             for seg in parent_segments {
@@ -392,13 +488,16 @@ impl ScopedRootValidator {
             }
             if !self.verified_dirs.contains(&parent_path) {
                 let mut cur = self.base.clone();
+                let mut cur_resolved = self.resolved_base.clone();
                 let mut missing = false;
                 for seg in parent_segments {
                     cur.push(seg);
                     if missing {
+                        cur_resolved.push(seg);
                         continue;
                     }
                     if !traversed_symlink && self.verified_dirs.contains(&cur) {
+                        cur_resolved.push(seg);
                         continue;
                     }
                     match std::fs::symlink_metadata(&cur) {
@@ -421,7 +520,11 @@ impl ScopedRootValidator {
                                         self.base.display()
                                     );
                                 }
-                                self.check_guards(&canon, &cur)?;
+                                self.check_guards(&canon, &cur, true)?;
+                                if self.allowed_roots.is_some() && !canon.is_dir() {
+                                    bail!("父路径 '{}' 不是目录", canon.display());
+                                }
+                                cur_resolved = canon;
                             } else if meta.is_dir() {
                                 if traversed_symlink {
                                     let canon = canonicalize_clean(&cur)?;
@@ -434,8 +537,11 @@ impl ScopedRootValidator {
                                             self.base.display()
                                         );
                                     }
-                                    self.check_guards(&canon, &cur)?;
+                                    self.check_guards(&canon, &cur, true)?;
+                                    cur_resolved = canon;
                                 } else {
+                                    cur_resolved.push(seg);
+                                    self.check_guards(&cur_resolved, &cur, false)?;
                                     self.verified_dirs.insert(cur.clone());
                                 }
                             } else {
@@ -450,17 +556,27 @@ impl ScopedRootValidator {
                                             self.base.display()
                                         );
                                     }
-                                    self.check_guards(&canon, &cur)?;
+                                    self.check_guards(&canon, &cur, true)?;
+                                    cur_resolved = canon;
+                                } else {
+                                    cur_resolved.push(seg);
+                                    self.check_guards(&cur_resolved, &cur, false)?;
+                                }
+                                if self.allowed_roots.is_some() {
+                                    bail!("父路径 '{}' 不是目录", cur_resolved.display());
                                 }
                                 missing = true;
                             }
                         }
-                        Err(e)
-                            if matches!(
-                                e.kind(),
-                                std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
-                            ) =>
-                        {
+                        Err(e) if e.kind() == std::io::ErrorKind::NotADirectory => {
+                            if self.allowed_roots.is_some() {
+                                bail!("父路径 '{}' 不是目录", cur.display());
+                            }
+                            cur_resolved.push(seg);
+                            missing = true;
+                        }
+                        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                            cur_resolved.push(seg);
                             missing = true;
                         }
                         Err(e) => {
@@ -472,6 +588,7 @@ impl ScopedRootValidator {
                         }
                     }
                 }
+                resolved_parent = Some(cur_resolved);
             }
         }
 
@@ -503,7 +620,7 @@ impl ScopedRootValidator {
                             self.base.display()
                         );
                     }
-                    self.check_guards(&canon, &candidate)?;
+                    self.check_guards(&canon, &candidate, true)?;
                 } else if traversed_symlink {
                     let canon = canonicalize_clean(&candidate)?;
                     if !canon.starts_with(&self.resolved_base) || canon == self.resolved_base {
@@ -513,14 +630,15 @@ impl ScopedRootValidator {
                             self.base.display()
                         );
                     }
-                    self.check_guards(&canon, &candidate)?;
+                    self.check_guards(&canon, &candidate, true)?;
                 }
             }
-            Err(e)
-                if matches!(
-                    e.kind(),
-                    std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
-                ) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotADirectory => {
+                if self.allowed_roots.is_some() {
+                    bail!("父路径 '{}' 不是目录", candidate.display());
+                }
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
             Err(e) => {
                 return Err(anyhow!(
                     "failed to inspect path '{}': {}",
@@ -530,13 +648,19 @@ impl ScopedRootValidator {
             }
         }
 
-        if self.data_dir.is_some() {
-            let mut resolved_candidate = self.resolved_base.clone();
-            for seg in parent_segments {
-                resolved_candidate.push(seg);
-            }
+        if self.data_dir.is_some() || traversed_symlink {
+            let mut resolved_candidate = match resolved_parent {
+                Some(rp) => rp,
+                None => {
+                    let mut rp = self.resolved_base.clone();
+                    for seg in parent_segments {
+                        rp.push(seg);
+                    }
+                    rp
+                }
+            };
             resolved_candidate.push(leaf);
-            self.check_guards(&resolved_candidate, &candidate)?;
+            self.check_guards(&resolved_candidate, &candidate, false)?;
         }
 
         Ok(candidate)
