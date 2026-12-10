@@ -73,7 +73,7 @@ impl<'a> EmbyClient<'a> {
         if let Some(t) = timeout {
             req = req.timeout(t);
         }
-        Ok(req.send().await?)
+        Ok(req.send().await.map_err(|e| e.without_url())?)
     }
 
     pub(super) async fn get_json_opt<T: serde::de::DeserializeOwned>(
@@ -104,7 +104,8 @@ impl<'a> EmbyClient<'a> {
             .query(&[("api_key", self.api_key)])
             .json(body)
             .send()
-            .await?)
+            .await
+            .map_err(|e| e.without_url())?)
     }
 
     pub(super) async fn post_empty(
@@ -121,7 +122,7 @@ impl<'a> EmbyClient<'a> {
         if !extra_query.is_empty() {
             req = req.query(extra_query);
         }
-        Ok(req.send().await?)
+        Ok(req.send().await.map_err(|e| e.without_url())?)
     }
 }
 

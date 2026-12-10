@@ -179,7 +179,12 @@ async fn deliver_webhook_batch(
             r.status(),
             batch_suffix
         ),
-        Err(e) => format!("下游管道 [{}] 异常{}: {}", hook.name, batch_suffix, e),
+        Err(e) => format!(
+            "下游管道 [{}] 异常{}: {}",
+            hook.name,
+            batch_suffix,
+            e.without_url()
+        ),
     };
     (batch_idx, msg)
 }

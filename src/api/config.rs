@@ -496,7 +496,39 @@ fn validate_strm_base_url_optional(field: &str, raw: &str) -> Result<(), String>
     Ok(())
 }
 
+fn validate_gd_webhook_path(raw: &str) -> Result<(), String> {
+    if !raw.starts_with('/') {
+        return Err("server.gd_webhook_path must start with '/'".to_string());
+    }
+    if raw.contains('\0') || raw.chars().any(|c| c.is_control()) {
+        return Err("server.gd_webhook_path contains invalid control characters".to_string());
+    }
+    if raw.chars().any(|c| c.is_whitespace()) {
+        return Err("server.gd_webhook_path must not contain whitespace".to_string());
+    }
+    if raw.contains('?') || raw.contains('#') {
+        return Err("server.gd_webhook_path must not contain '?' or '#'".to_string());
+    }
+    if raw.split(['/', '\\']).any(|seg| seg == "..") {
+        return Err("server.gd_webhook_path must not contain '..' segments".to_string());
+    }
+    const RESERVED_PREFIXES: &[&str] = &["api", "healthz", "readyz", "metrics", "oauth", "webhooks"];
+    if let Some(first_seg) = raw.split('/').find(|seg| !seg.is_empty()) {
+        if RESERVED_PREFIXES
+            .iter()
+            .any(|prefix| first_seg.eq_ignore_ascii_case(prefix))
+        {
+            return Err(format!(
+                "server.gd_webhook_path must not use reserved prefix '/{}'",
+                first_seg.to_ascii_lowercase()
+            ));
+        }
+    }
+    Ok(())
+}
+
 pub(super) fn validate_app_config(cfg: &AppConfig) -> Result<(), String> {
+    validate_gd_webhook_path(&cfg.server.gd_webhook_path)?;
     if !cfg.google.qps_limit.is_finite()
         || cfg.google.qps_limit < 0.1
         || cfg.google.qps_limit > 1000.0
