@@ -280,7 +280,7 @@ impl SyncCoordinator {
         }
         if total_existing_strms >= 20 && net_deletes >= total_existing_strms {
             return Some(format!(
-                "单次净删除 {} 个 STRM（拟清空全部 {} 个存量），已触发防炸库熔断等待确认",
+                "单次净删除 {} 个 STRM（拟清空全部 {} 个存量），已触发删除保护熔断等待确认",
                 net_deletes, total_existing_strms
             ));
         }
