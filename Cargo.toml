@@ -53,6 +53,33 @@ rustversion = { path = "vendor/rustversion" }
 libc = { path = "vendor/libc" }
 autocfg = { path = "vendor/autocfg" }
 
+[profile.dev.package.sha2]
+opt-level = 3
+
+[profile.dev.package.hmac]
+opt-level = 3
+
+[profile.dev.package.digest]
+opt-level = 3
+
+[profile.dev.package.block-buffer]
+opt-level = 3
+
+[profile.dev.package.rsa]
+opt-level = 3
+
+[profile.dev.package.num-bigint-dig]
+opt-level = 3
+
+[profile.dev.package.num-traits]
+opt-level = 3
+
+[profile.dev.package.num-integer]
+opt-level = 3
+
+[profile.dev.package.subtle]
+opt-level = 3
+
 [profile.release]
 opt-level = 3
 lto = "thin"

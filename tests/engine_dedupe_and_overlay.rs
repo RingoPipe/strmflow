@@ -1259,7 +1259,7 @@ async fn test_dedupe_live_execution_empty_vs_non_empty_folder_guardrail() {
             "drive_dedupe",
             "drv_live",
             "MediaDrive",
-            "一键整合去重",
+            "批量整合去重",
             "testing",
         );
         let started = h

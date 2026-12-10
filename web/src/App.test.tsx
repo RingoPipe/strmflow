@@ -1,6 +1,6 @@
 import { render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { describe, expect, it } from 'vitest';
+import { beforeAll, describe, expect, it } from 'vitest';
 import { App } from './App';
 import { ConfirmProvider } from './components/UiPrimitives';
 import type { ActiveJob } from './types';
@@ -214,6 +214,10 @@ describe('App auth gate, SSE connection, logout, and circuit-breaker approvals',
 });
 
 describe('App shell ARIA landmarks, skip link, headings, and persistent live regions', () => {
+  beforeAll(async () => {
+    await import('./components/workflows');
+  }, 30_000);
+
   it('focuses the skip link on first Tab, moves focus to main, and updates landmarks/headings/document.title on navigation', async () => {
     const user = userEvent.setup();
     window.history.replaceState({}, '', '/');
@@ -390,7 +394,7 @@ describe('App shell ARIA landmarks, skip link, headings, and persistent live reg
     await user.click(workflowsNavBtn);
 
     // Make workflow dirty by editing its name
-    const nameInput = await screen.findByLabelText('工作流名称');
+    const nameInput = await screen.findByLabelText('工作流名称', {}, { timeout: 5000 });
     await user.type(nameInput, ' v2');
     expect(screen.getByText('未保存')).toBeInTheDocument();
 

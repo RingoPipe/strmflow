@@ -1177,8 +1177,6 @@ async fn test_system_status_reports_degraded_on_db_error() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn test_readyz_stays_responsive_during_heavy_sqlite_hot_paths() {
-    use rsa::pkcs8::EncodePrivateKey;
-    use rsa::RsaPrivateKey;
     use tempfile::TempDir;
     use tower::ServiceExt;
 
@@ -1238,12 +1236,7 @@ async fn test_readyz_stays_responsive_during_heavy_sqlite_hot_paths() {
             .unwrap();
     }
 
-    let mut rng = rand::thread_rng();
-    let pk = RsaPrivateKey::new(&mut rng, 2048).expect("generate RSA key");
-    let valid_pem = pk
-        .to_pkcs8_pem(rsa::pkcs8::LineEnding::LF)
-        .expect("encode PKCS#8 PEM")
-        .to_string();
+    let valid_pem = crate::gdrive::test_sa_private_key_pem();
     let bulk_sas: Vec<serde_json::Value> = (0..8)
         .map(|i| {
             serde_json::json!({
