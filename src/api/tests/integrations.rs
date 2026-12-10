@@ -1557,3 +1557,83 @@ async fn test_integration_test_handlers_bind_secrets_to_target_origin() {
         );
     }
 }
+
+#[tokio::test]
+async fn test_notification_titles_emit_plain_text_without_emojis() {
+    use tower::ServiceExt;
+
+    let captured: Arc<Mutex<Vec<serde_json::Value>>> = Arc::new(Mutex::new(Vec::new()));
+    let cap_clone = Arc::clone(&captured);
+    let mock_app = axum::Router::new().route(
+        "/notify",
+        axum::routing::post(move |Json(payload): Json<serde_json::Value>| {
+            let cap = Arc::clone(&cap_clone);
+            async move {
+                cap.lock().push(payload);
+                StatusCode::OK
+            }
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        let _ = axum::serve(listener, mock_app).await;
+    });
+
+    let tmp = tempfile::TempDir::new().unwrap();
+    let mut cfg = AppConfig::default();
+    cfg.auth.enabled = false;
+    cfg.server.outbound_allowlist = vec!["127.0.0.1".to_string()];
+    cfg.emby_webhook.callback_secret = "notify-title-secret".into();
+    cfg.emby_webhook.push_library_new_to_notify = true;
+    cfg.custom_notify.enabled = true;
+    cfg.custom_notify.url = format!("http://{}/notify", addr);
+    cfg.custom_notify.method = "POST".into();
+    cfg.custom_notify.body_template = r#"{"title":"{{title}}","content":"{{content}}"}"#.into();
+
+    let state = build_test_api_state(tmp.path(), &cfg);
+
+    // 1. Emby library.new notification title must be plain text without emojis
+    let status = send_emby_webhook_request(
+        state.clone(),
+        "/api/webhook/emby?token=notify-title-secret",
+        json!({
+            "Event": "library.new",
+            "Item": { "Name": "Frieren E01", "Path": "/Media/Frieren/E01.strm" }
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+
+    // 2. Test message notify title must be plain text without emojis
+    let app = build_router(state);
+    let resp = app
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/test/notify")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    serde_json::to_vec(&json!({
+                        "channel": "custom",
+                        "config": cfg
+                    }))
+                    .unwrap(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+
+    let payloads = captured.lock();
+    assert_eq!(payloads.len(), 2);
+
+    let emby_title = payloads[0]["title"].as_str().unwrap_or_default();
+    assert_eq!(emby_title, "Emby 新媒体入库通知");
+    assert!(!emby_title.contains('✨'));
+
+    let test_title = payloads[1]["title"].as_str().unwrap_or_default();
+    assert_eq!(test_title, "StrmFlow 通知管道连通性测试");
+    assert!(!test_title.contains('🔔'));
+}

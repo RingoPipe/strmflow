@@ -233,7 +233,7 @@ async fn handle_emby_inbound_webhook(
                 &cfg,
                 &st.coord.gdrive.get_client(),
                 "emby_event",
-                "✨ Emby 新媒体入库通知",
+                "Emby 新媒体入库通知",
                 &msg,
             )
             .await;
@@ -473,7 +473,7 @@ async fn test_message_notify(
             );
         }
     }
-    let title = "🔔 StrmFlow 通知管道连通性测试";
+    let title = "StrmFlow 通知管道连通性测试";
     let content = format!(
         "这是一条来自 StrmFlow 控制台的测试通知。\n时间：{}",
         Utc::now().to_rfc3339()

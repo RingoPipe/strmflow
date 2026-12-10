@@ -67,6 +67,12 @@ pub struct ApiState {
     pub shutdown_rx: tokio::sync::watch::Receiver<bool>,
 }
 
+impl ApiState {
+    pub fn sa_provision(&self) -> crate::sa_provision::SaProvisionService {
+        crate::sa_provision::SaProvisionService::from_coordinator(&self.coord)
+    }
+}
+
 pub(super) type ApiResult<T> = Result<Json<T>, (StatusCode, Json<serde_json::Value>)>;
 
 pub(super) fn err_resp(
