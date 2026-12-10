@@ -1446,13 +1446,13 @@ impl SyncCoordinator {
             )
         };
 
-        if let Some(reason) = cb_reason {
+        if let Some(trigger) = cb_reason {
             let batch = PendingApprovalBatch {
                 id: Uuid::new_v4().to_string(),
                 task_id: task.id.clone(),
                 task_name: task.name.clone(),
                 created_at: Utc::now(),
-                reason,
+                reason: trigger.message,
                 delete_strm_paths: stale_strms
                     .iter()
                     .map(|(p, _)| p.to_string_lossy().to_string())
@@ -1467,6 +1467,7 @@ impl SyncCoordinator {
                 self.db.save_pending_approval(&batch).await?;
             }
             state.stats.circuit_breaker_triggered = true;
+            crate::metrics::record_circuit_breaker_trigger("full_sync", trigger.reason.as_str());
             state.stats.pending_approval_id = Some(batch.id);
             self.emit_log("WARN", "DeleteGuard", &batch.reason);
             state.extra_broadcasts.push(PendingBroadcast {

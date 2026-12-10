@@ -11,7 +11,9 @@ use std::time::Duration;
 
 use super::emby_dashboard::parse_virtual_folders;
 use super::events::{optimize_deep_refresh_paths, optimize_downstream_events};
-use super::http::{join_url, normalize_base_url};
+use super::http::{
+    join_url, normalize_base_url, send_measured, validate_target_url, IntegrationTarget,
+};
 use super::mapping::apply_prefix_rules;
 use super::IntegrationDispatcher;
 
@@ -51,7 +53,7 @@ impl<'a> EmbyClient<'a> {
 
     pub(super) fn validated_url(&self, path: &str) -> Result<String> {
         let url = join_url(self.base, path);
-        self.dispatcher.validate_outbound_url(&url)?;
+        validate_target_url(self.dispatcher, IntegrationTarget::Emby, &url)?;
         Ok(url)
     }
 
@@ -73,7 +75,9 @@ impl<'a> EmbyClient<'a> {
         if let Some(t) = timeout {
             req = req.timeout(t);
         }
-        Ok(req.send().await.map_err(|e| e.without_url())?)
+        Ok(send_measured(IntegrationTarget::Emby, req)
+            .await
+            .map_err(|e| e.without_url())?)
     }
 
     pub(super) async fn get_json_opt<T: serde::de::DeserializeOwned>(
@@ -97,13 +101,13 @@ impl<'a> EmbyClient<'a> {
         body: &serde_json::Value,
     ) -> Result<reqwest::Response> {
         let url = self.validated_url(path)?;
-        Ok(self
+        let req = self
             .dispatcher
             .lan_client
             .post(&url)
             .query(&[("api_key", self.api_key)])
-            .json(body)
-            .send()
+            .json(body);
+        Ok(send_measured(IntegrationTarget::Emby, req)
             .await
             .map_err(|e| e.without_url())?)
     }
@@ -122,7 +126,9 @@ impl<'a> EmbyClient<'a> {
         if !extra_query.is_empty() {
             req = req.query(extra_query);
         }
-        Ok(req.send().await.map_err(|e| e.without_url())?)
+        Ok(send_measured(IntegrationTarget::Emby, req)
+            .await
+            .map_err(|e| e.without_url())?)
     }
 }
 

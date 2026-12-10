@@ -1461,3 +1461,146 @@ async fn test_http_jobs_routes_auth_csrf_and_handler() {
         );
     }
 }
+
+#[tokio::test]
+async fn test_sse_events_active_clients_gauge_and_lagged_dropped_events_counter() {
+    use tower::ServiceExt as _;
+
+    let tmp = tempfile::TempDir::new().unwrap();
+    let mut cfg = AppConfig::default();
+    cfg.auth.enabled = true;
+    cfg.auth.api_token = "sse-metrics-token".to_string();
+    cfg.server.metrics_enabled = true;
+    cfg.server.metrics_token = "sse-prom-token".to_string();
+    cfg.server.metrics_loopback_only = false;
+
+    let mut state = build_test_api_state(tmp.path(), &cfg);
+    let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
+    state.shutdown_rx = shutdown_rx;
+    let app = build_router(state.clone());
+
+    let scrape_metric = |metric_name: &'static str| {
+        let state = state.clone();
+        async move {
+            let req = Request::builder()
+                .method("GET")
+                .uri("/metrics")
+                .header(header::AUTHORIZATION, "Bearer sse-prom-token")
+                .body(Body::empty())
+                .unwrap();
+            let (st, _, body) = call_router(state, req).await;
+            assert_eq!(st, StatusCode::OK);
+            let value = body
+                .lines()
+                .find_map(|line| {
+                    let (head, val) = line.rsplit_once(' ')?;
+                    if head == metric_name {
+                        val.parse::<f64>().ok()
+                    } else {
+                        None
+                    }
+                })
+                .unwrap_or(0.0);
+            (body, value)
+        }
+    };
+
+    let (_, clients_before) = scrape_metric("strmflow_sse_active_clients").await;
+    let (_, dropped_before) = scrape_metric("strmflow_sse_dropped_events_total").await;
+
+    // Open SSE stream to /api/events
+    let sse_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("GET")
+                .uri("/api/events")
+                .header(header::AUTHORIZATION, "Bearer sse-metrics-token")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(sse_resp.status(), StatusCode::OK);
+
+    let (body_open, clients_open) = scrape_metric("strmflow_sse_active_clients").await;
+    assert!(body_open.contains("# TYPE strmflow_sse_active_clients gauge"));
+    assert_eq!(
+        clients_open,
+        clients_before + 1.0,
+        "strmflow_sse_active_clients must increment while /api/events is open"
+    );
+
+    // Overflow the 512-slot broadcast channel by sending 525 events without polling the SSE body.
+    // The receiver lags by 525 - 512 = 13 events.
+    let overflow_total: u64 = 525;
+    let expected_skipped: u64 = overflow_total - 512;
+    for i in 0..overflow_total {
+        let _ = state.coord.log_tx.send(RealtimeLogEvent {
+            id: i + 1,
+            timestamp: Utc::now(),
+            level: "INFO".into(),
+            scope: "SseTest".into(),
+            message: format!("msg-{}", i),
+        });
+    }
+
+    // Poll one chunk from the SSE body so BroadcastStream observes RecvError::Lagged(13)
+    // and then yields the next live event.
+    let mut sse_stream = sse_resp.into_body().into_data_stream();
+    let chunk = tokio::time::timeout(Duration::from_secs(2), sse_stream.next())
+        .await
+        .expect("timed out waiting for SSE chunk after broadcast lag")
+        .expect("SSE stream ended unexpectedly")
+        .expect("SSE chunk error");
+    assert!(!chunk.is_empty());
+
+    let (body_lagged, dropped_after) = scrape_metric("strmflow_sse_dropped_events_total").await;
+    assert!(body_lagged.contains("# TYPE strmflow_sse_dropped_events_total counter"));
+    assert!(
+        dropped_after - dropped_before >= expected_skipped as f64,
+        "expected strmflow_sse_dropped_events_total to increase by at least {} (before={}, after={})",
+        expected_skipped,
+        dropped_before,
+        dropped_after
+    );
+
+    // Drop the SSE response stream to simulate client disconnect -> RAII guard must decrement gauge.
+    drop(sse_stream);
+
+    let (_, clients_after) = scrape_metric("strmflow_sse_active_clients").await;
+    assert_eq!(
+        clients_after, clients_before,
+        "strmflow_sse_active_clients must return to baseline after disconnect"
+    );
+
+    // Also verify server shutdown (take_until) ends the SSE stream and decrements the gauge.
+    let sse_resp2 = app
+        .oneshot(
+            Request::builder()
+                .method("GET")
+                .uri("/api/events")
+                .header(header::AUTHORIZATION, "Bearer sse-metrics-token")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(sse_resp2.status(), StatusCode::OK);
+    let (_, clients_open2) = scrape_metric("strmflow_sse_active_clients").await;
+    assert_eq!(clients_open2, clients_before + 1.0);
+
+    let _ = shutdown_tx.send(true);
+    let mut sse_stream2 = sse_resp2.into_body().into_data_stream();
+    let ended = tokio::time::timeout(Duration::from_secs(2), sse_stream2.next())
+        .await
+        .expect("SSE stream should terminate promptly on shutdown");
+    assert!(ended.is_none());
+    drop(sse_stream2);
+
+    let (_, clients_after_shutdown) = scrape_metric("strmflow_sse_active_clients").await;
+    assert_eq!(
+        clients_after_shutdown, clients_before,
+        "strmflow_sse_active_clients must return to baseline after shutdown"
+    );
+}

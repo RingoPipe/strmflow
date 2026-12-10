@@ -913,13 +913,13 @@ impl SyncCoordinator {
             )
         };
 
-        if let Some(reason) = trigger_reason {
+        if let Some(trigger) = trigger_reason {
             let batch = PendingApprovalBatch {
                 id: Uuid::new_v4().to_string(),
                 task_id: task.id.clone(),
                 task_name: task.name.clone(),
                 created_at: Utc::now(),
-                reason,
+                reason: trigger.message,
                 delete_strm_paths: plan
                     .pending_strm_deletes
                     .iter()
@@ -932,6 +932,7 @@ impl SyncCoordinator {
                     .collect(),
             };
             stats.circuit_breaker_triggered = true;
+            crate::metrics::record_circuit_breaker_trigger("incremental", trigger.reason.as_str());
             stats.pending_approval_id = Some(batch.id.clone());
             self.emit_log("WARN", "DeleteGuard", &batch.reason);
             plan.extra_broadcasts.push(PendingBroadcast {

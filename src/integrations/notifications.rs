@@ -11,9 +11,9 @@ use std::collections::BTreeMap;
 use std::path::Path;
 use std::time::Duration;
 
-use super::http::attach_custom_headers;
 #[cfg(test)]
 use super::http::normalize_base_url;
+use super::http::{attach_custom_headers, send_measured, validate_target_url, IntegrationTarget};
 use super::wechat::send_wechat;
 use super::IntegrationDispatcher;
 
@@ -209,15 +209,15 @@ pub(super) async fn send_telegram(
     };
 
     let url = format!("{}/bot{}/sendMessage", api_base, tg.bot_token.trim());
-    let resp = client
+    let req = client
         .post(&url)
         .timeout(Duration::from_secs(20))
         .json(&json!({
             "chat_id": tg.chat_id.trim(),
             "text": text,
             "disable_web_page_preview": true
-        }))
-        .send()
+        }));
+    let resp = send_measured(IntegrationTarget::Telegram, req)
         .await
         .map_err(|e| anyhow!("Telegram 请求失败: {}", e.without_url()))?;
     let status = resp.status();
@@ -253,7 +253,7 @@ pub(super) async fn send_custom_notify(
             "{{content}}",
             &url::form_urlencoded::byte_serialize(content.as_bytes()).collect::<String>(),
         );
-    dispatcher.validate_outbound_url(&escaped_url)?;
+    validate_target_url(dispatcher, IntegrationTarget::CustomNotify, &escaped_url)?;
 
     let req = if cm.method.eq_ignore_ascii_case("GET") {
         dispatcher.lan_client.get(&escaped_url)
@@ -271,10 +271,8 @@ pub(super) async fn send_custom_notify(
             .header("Content-Type", "application/json")
             .body(body)
     };
-    let req = attach_custom_headers(req, &cm.headers);
-    let r = req
-        .timeout(Duration::from_secs(15))
-        .send()
+    let req = attach_custom_headers(req, &cm.headers).timeout(Duration::from_secs(15));
+    let r = send_measured(IntegrationTarget::CustomNotify, req)
         .await
         .map_err(|e| e.without_url())?;
     let status = r.status();

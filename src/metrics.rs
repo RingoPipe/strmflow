@@ -154,6 +154,37 @@ fn register_metric_descriptions() {
         Unit::Seconds,
         "Elapsed uptime of the StrmFlow server process in seconds"
     );
+
+    // Downstream integration metrics
+    describe_counter!(
+        "strmflow_integration_requests_total",
+        Unit::Count,
+        "Total outbound integration HTTP requests grouped by target and outcome"
+    );
+    describe_histogram!(
+        "strmflow_integration_request_duration_seconds",
+        Unit::Seconds,
+        "Outbound integration HTTP request duration in seconds grouped by target and outcome"
+    );
+
+    // Deletion circuit breaker metrics
+    describe_counter!(
+        "strmflow_circuit_breaker_triggers_total",
+        Unit::Count,
+        "Total deletion circuit breaker trips grouped by sync mode and trigger reason"
+    );
+
+    // SSE log stream metrics
+    describe_gauge!(
+        "strmflow_sse_active_clients",
+        Unit::Count,
+        "Number of currently connected SSE log stream clients"
+    );
+    describe_counter!(
+        "strmflow_sse_dropped_events_total",
+        Unit::Count,
+        "Total SSE log events dropped due to broadcast channel lag"
+    );
 }
 
 /// Normalizes an HTTP method string to a strictly bounded label set.
@@ -305,4 +336,42 @@ pub fn record_sqlite_writer_wait(wait: Duration) {
 pub fn refresh_scrape_gauges(started_at: Instant, wal_size_bytes: u64) {
     gauge!("strmflow_process_uptime_seconds").set(started_at.elapsed().as_secs_f64());
     gauge!("strmflow_sqlite_wal_size_bytes").set(wal_size_bytes as f64);
+}
+
+pub fn record_integration_request(target: &'static str, outcome: &'static str, duration: Duration) {
+    counter!(
+        "strmflow_integration_requests_total",
+        "target" => target,
+        "outcome" => outcome
+    )
+    .increment(1);
+    histogram!(
+        "strmflow_integration_request_duration_seconds",
+        "target" => target,
+        "outcome" => outcome
+    )
+    .record(duration.as_secs_f64());
+}
+
+pub fn record_circuit_breaker_trigger(mode: &'static str, reason: &'static str) {
+    counter!(
+        "strmflow_circuit_breaker_triggers_total",
+        "mode" => mode,
+        "reason" => reason
+    )
+    .increment(1);
+}
+
+pub fn inc_sse_active_clients() {
+    gauge!("strmflow_sse_active_clients").increment(1.0);
+}
+
+pub fn dec_sse_active_clients() {
+    gauge!("strmflow_sse_active_clients").decrement(1.0);
+}
+
+pub fn record_sse_dropped_events(skipped: u64) {
+    if skipped > 0 {
+        counter!("strmflow_sse_dropped_events_total").increment(skipped);
+    }
 }
