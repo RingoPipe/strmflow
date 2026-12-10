@@ -1,2 +1,4 @@
 # Keep function arity bounded; matches Clippy's default threshold so local runs and CI agree.
 too-many-arguments-threshold = 7
+# Enforce a 150-line upper bound on modules that opt in to clippy::too_many_lines.
+too-many-lines-threshold = 150

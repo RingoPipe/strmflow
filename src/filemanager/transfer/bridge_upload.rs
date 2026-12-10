@@ -20,6 +20,54 @@ struct CloudWritePool {
     cd: u64,
 }
 
+struct LocalUploadTarget {
+    accts: Vec<GoogleAccount>,
+    pkey: String,
+    strat: PoolScheduleStrategy,
+    cd: u64,
+    dst_drive_id: String,
+    dst_fid: String,
+    is_move: bool,
+}
+
+async fn upload_one_local_file(
+    coord: SyncCoordinator,
+    target: Arc<LocalUploadTarget>,
+    src: PathBuf,
+    fname: String,
+) -> std::result::Result<(String, Option<String>), String> {
+    let uploaded = coord
+        .gdrive
+        .upload_file_resumable_pooled(
+            &target.accts,
+            &target.pkey,
+            target.strat,
+            target.cd,
+            &target.dst_drive_id,
+            &target.dst_fid,
+            None,
+            &fname,
+            &src,
+        )
+        .await
+        .map_err(|e| format!("上传 '{}' 失败: {}", fname, e))?;
+
+    let np = coord
+        .db
+        .run_blocking_write(move |db| {
+            let _ = db.record_self_upload(&uploaded.id, &uploaded.md5_checksum);
+            let _ = db.upsert_node(&uploaded);
+            Ok(db.resolve_node_path(&uploaded.id).ok().flatten())
+        })
+        .await
+        .ok()
+        .flatten();
+    if target.is_move {
+        let _ = tokio::fs::remove_file(&src).await;
+    }
+    Ok((fname, np))
+}
+
 async fn plan_local_upload_jobs(
     coord: &SyncCoordinator,
     item_ids: &[String],
@@ -71,43 +119,23 @@ async fn execute_local_upload_jobs(
         .min(upload_jobs.len())
         .max(1);
     let sem = Arc::new(Semaphore::new(eff_streams));
-    let w_accts = Arc::new(pool.accts);
+    let target = Arc::new(LocalUploadTarget {
+        accts: pool.accts,
+        pkey: pool.pkey,
+        strat: pool.strat,
+        cd: pool.cd,
+        dst_drive_id: dst_drive_id.to_string(),
+        dst_fid: dst_fid.to_string(),
+        is_move,
+    });
     let mut handles = Vec::with_capacity(upload_jobs.len());
     for (src, fname) in upload_jobs {
         let permit = sem.clone().acquire_owned().await?;
-        let hub = coord.gdrive.clone();
-        let db = coord.db.clone();
-        let accts = w_accts.clone();
-        let pkey = pool.pkey.clone();
-        let w_strat = pool.strat;
-        let w_cd = pool.cd;
-        let did = dst_drive_id.to_string();
-        let pfid = dst_fid.to_string();
+        let coord_c = coord.clone();
+        let target_c = Arc::clone(&target);
         handles.push(tokio::spawn(async move {
             let _permit = permit;
-            match hub
-                .upload_file_resumable_pooled(
-                    &accts, &pkey, w_strat, w_cd, &did, &pfid, None, &fname, &src,
-                )
-                .await
-            {
-                Ok(uploaded) => {
-                    let np = db
-                        .run_blocking_write(move |db| {
-                            let _ = db.record_self_upload(&uploaded.id, &uploaded.md5_checksum);
-                            let _ = db.upsert_node(&uploaded);
-                            Ok(db.resolve_node_path(&uploaded.id).ok().flatten())
-                        })
-                        .await
-                        .ok()
-                        .flatten();
-                    if is_move {
-                        let _ = tokio::fs::remove_file(&src).await;
-                    }
-                    Ok((fname, np))
-                }
-                Err(e) => Err(format!("上传 '{}' 失败: {}", fname, e)),
-            }
+            upload_one_local_file(coord_c, target_c, src, fname).await
         }));
     }
     for h in handles {

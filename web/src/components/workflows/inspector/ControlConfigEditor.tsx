@@ -1,5 +1,5 @@
 import type { WorkflowNode } from '../../../types';
-import { inputCls, selectCls } from '../../UiPrimitives';
+import { FieldInput, FieldSelect, FormField, inputCls, selectCls } from '../../UiPrimitives';
 import {
   conditionRuleRequiresKeyword,
   conditionRuleRequiresThreshold,
@@ -7,6 +7,8 @@ import {
   normalizeThresholdInput,
   resolveConditionRule,
 } from './inspectorHelpers';
+
+const INSPECTOR_LABEL_CLS = 'block text-[11px] font-medium text-ink-muted mb-1';
 
 interface ControlConfigEditorProps {
   selectedNode: WorkflowNode;
@@ -19,11 +21,11 @@ export function ControlConfigEditor({ selectedNode, onUpdateConfig }: ControlCon
       const rule = resolveConditionRule(selectedNode.config);
       return (
         <div className="space-y-2.5">
-          <div>
-            <label className="block text-[11px] font-medium text-ink-muted mb-1">
-              分支条件规则（满足走绿 T，不满足走橙 F）
-            </label>
-            <select
+          <FormField
+            label="分支条件规则（满足走绿 T，不满足走橙 F）"
+            labelClassName={INSPECTOR_LABEL_CLS}
+          >
+            <FieldSelect
               value={rule}
               onChange={(e) => onUpdateConfig({ rule: e.target.value })}
               className={selectCls}
@@ -34,12 +36,11 @@ export function ControlConfigEditor({ selectedNode, onUpdateConfig }: ControlCon
               <option value="prev_errors_empty">上游全部执行成功（无报错）</option>
               <option value="payload_contains">Webhook 入参包含关键词</option>
               <option value="always_true">恒为 True（调试）</option>
-            </select>
-          </div>
+            </FieldSelect>
+          </FormField>
           {conditionRuleRequiresThreshold(selectedNode.config.rule) && (
-            <div>
-              <label className="block text-[11px] font-medium text-ink-muted mb-1">数量阈值</label>
-              <input
+            <FormField label="数量阈值" labelClassName={INSPECTOR_LABEL_CLS}>
+              <FieldInput
                 type="number"
                 min={1}
                 value={selectedNode.config.threshold ?? 1}
@@ -48,20 +49,17 @@ export function ControlConfigEditor({ selectedNode, onUpdateConfig }: ControlCon
                 }
                 className={inputCls}
               />
-            </div>
+            </FormField>
           )}
           {conditionRuleRequiresKeyword(selectedNode.config.rule) && (
-            <div>
-              <label className="block text-[11px] font-medium text-ink-muted mb-1">
-                匹配关键词
-              </label>
-              <input
+            <FormField label="匹配关键词" labelClassName={INSPECTOR_LABEL_CLS}>
+              <FieldInput
                 value={selectedNode.config.keyword || ''}
                 onChange={(e) => onUpdateConfig({ keyword: e.target.value })}
                 placeholder="例如 anime"
                 className={inputCls}
               />
-            </div>
+            </FormField>
           )}
         </div>
       );
@@ -69,11 +67,8 @@ export function ControlConfigEditor({ selectedNode, onUpdateConfig }: ControlCon
 
     case 'delay':
       return (
-        <div>
-          <label className="block text-[11px] font-medium text-ink-muted mb-1">
-            等待秒数（0 ~ 3600）
-          </label>
-          <input
+        <FormField label="等待秒数（0 ~ 3600）" labelClassName={INSPECTOR_LABEL_CLS}>
+          <FieldInput
             type="number"
             min={0}
             max={3600}
@@ -83,7 +78,7 @@ export function ControlConfigEditor({ selectedNode, onUpdateConfig }: ControlCon
             }
             className={inputCls}
           />
-        </div>
+        </FormField>
       );
 
     default:

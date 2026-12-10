@@ -59,6 +59,7 @@ export function AuditResultsTable({
                   <td className={tableTdCls}>
                     <input
                       type="checkbox"
+                      aria-label={`选择账号 ${it.name}`}
                       disabled={lockedPrimary}
                       checked={checked && !lockedPrimary}
                       title={

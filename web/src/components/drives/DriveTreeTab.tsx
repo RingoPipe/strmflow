@@ -39,6 +39,7 @@ export function DriveTreeTab({ ctrl }: { ctrl: DriveTreeController }) {
         left={
           <div className="flex flex-wrap items-center gap-2">
             <select
+              aria-label="选择浏览网盘"
               value={browserDriveId}
               onChange={(e) => {
                 const drv = drives.find((x) => x.drive_id === e.target.value);

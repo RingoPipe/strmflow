@@ -1,6 +1,49 @@
 use anyhow::Result;
 use std::path::{Path, PathBuf};
 
+/// Strips Windows extended-length verbatim and Win32 device prefixes
+/// (`\\?\`, `\\?\UNC\`, `//?/`, `//?/UNC/`, `\\.\`, `\\.\UNC\`, `//./`, `//./UNC/`)
+/// so canonicalized paths work consistently in containment checks, breadcrumbs, and JSON output.
+pub fn strip_windows_verbatim_prefix_str(raw: &str) -> String {
+    if raw
+        .get(..8)
+        .is_some_and(|p| p.eq_ignore_ascii_case(r"\\?\UNC\") || p.eq_ignore_ascii_case(r"\\.\UNC\"))
+    {
+        return format!(r"\\{}", &raw[8..]);
+    }
+    if raw
+        .get(..8)
+        .is_some_and(|p| p.eq_ignore_ascii_case("//?/UNC/") || p.eq_ignore_ascii_case("//./UNC/"))
+    {
+        return format!("//{}", &raw[8..]);
+    }
+    if let Some(rest) = raw
+        .strip_prefix(r"\\?\")
+        .or_else(|| raw.strip_prefix("//?/"))
+        .or_else(|| raw.strip_prefix(r"\\.\"))
+        .or_else(|| raw.strip_prefix("//./"))
+    {
+        return rest.to_string();
+    }
+    raw.to_string()
+}
+
+/// Strips Windows extended-length verbatim and Win32 device prefixes from a `Path`.
+pub fn strip_windows_verbatim_prefix(p: &Path) -> PathBuf {
+    let s = p.to_string_lossy();
+    let stripped = strip_windows_verbatim_prefix_str(&s);
+    if stripped.len() == s.len() {
+        p.to_path_buf()
+    } else {
+        PathBuf::from(stripped)
+    }
+}
+
+/// Canonicalizes `p` and strips any Windows verbatim or device prefix from the result.
+pub fn canonicalize_clean(p: &Path) -> std::io::Result<PathBuf> {
+    std::fs::canonicalize(p).map(|c| strip_windows_verbatim_prefix(&c))
+}
+
 /// Safely joins a relative path under `base`, rejecting traversal (`..`), current-dir (`.`),
 /// absolute/root/prefix components, NUL bytes, and symlink escapes.
 pub fn join_rel_path(base: &Path, rel: &str) -> Result<PathBuf> {
@@ -108,5 +151,47 @@ mod tests {
                 bad
             );
         }
+    }
+
+    #[test]
+    fn test_strip_windows_verbatim_prefix_and_canonicalize_clean() {
+        assert_eq!(
+            strip_windows_verbatim_prefix_str(r"\\?\C:\Media\strm"),
+            r"C:\Media\strm"
+        );
+        assert_eq!(
+            strip_windows_verbatim_prefix_str("//?/C:/Media/strm"),
+            "C:/Media/strm"
+        );
+        assert_eq!(
+            strip_windows_verbatim_prefix_str(r"\\.\C:\Media\strm"),
+            r"C:\Media\strm"
+        );
+        assert_eq!(
+            strip_windows_verbatim_prefix_str("//./C:/Media/strm"),
+            "C:/Media/strm"
+        );
+        assert_eq!(
+            strip_windows_verbatim_prefix_str(r"\\?\UNC\nas\media\strm"),
+            r"\\nas\media\strm"
+        );
+        assert_eq!(
+            strip_windows_verbatim_prefix_str("//?/UNC/nas/media/strm"),
+            "//nas/media/strm"
+        );
+
+        let tmp = tempfile::TempDir::new().unwrap();
+        let canon = canonicalize_clean(tmp.path()).unwrap();
+        let canon_str = canon.to_string_lossy();
+        assert!(!canon_str.starts_with(r"\\?\"));
+        assert!(!canon_str.starts_with("//?/"));
+        assert_eq!(
+            strip_windows_verbatim_prefix(Path::new(&format!(r"\\?\{}", canon_str))),
+            canon
+        );
+        assert_eq!(
+            strip_windows_verbatim_prefix(Path::new(&format!("//?/{}", canon_str))),
+            canon
+        );
     }
 }
