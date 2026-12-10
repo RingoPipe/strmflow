@@ -12,7 +12,6 @@ import { tasksApi } from '../../api/tasks';
 import { useJobPollTrigger } from '../../hooks/useJobPollTrigger';
 import { createEmptyTask } from '../../utils/taskHelpers';
 import { getErrorMessage } from '../../utils/error';
-import type { DryRunMenuState } from './DryRunMenu';
 import { type TaskEditTab, getEffectiveMappings } from './taskFormHelpers';
 
 export interface UseTaskEditorParams {
@@ -46,7 +45,6 @@ export function useTaskEditor({
   const [editTab, setEditTab] = useState<TaskEditTab>('dirs');
   const [runningTaskId, setRunningTaskId] = useState('');
   const [runningLabel, setRunningLabel] = useState('');
-  const [dryRunMenu, setDryRunMenu] = useState<DryRunMenuState | null>(null);
   const [report, setReport] = useState<SyncExecutionStats | null>(null);
   const [reportCtx, setReportCtx] = useState<{
     task: SyncTask;
@@ -88,7 +86,6 @@ export function useTaskEditor({
             ? '树同步（强制生成重名项）'
             : '按目录树同步';
     const label = dryRun ? `演练 · ${modeName}` : modeName;
-    setDryRunMenu(null);
     setRunningTaskId(task.id);
     setRunningLabel(label);
     notify('info', `已启动「${task.name}」${label}，可在顶部状态栏或日志中心查看实时进度`);
@@ -197,8 +194,6 @@ export function useTaskEditor({
     setEditTab,
     runningTaskId,
     runningLabel,
-    dryRunMenu,
-    setDryRunMenu,
     report,
     setReport,
     taskForReport,

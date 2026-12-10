@@ -1,5 +1,6 @@
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
+import axe from 'axe-core';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { fileManagerApi } from '../../../api/filemanager';
 import { installFetchRouter, makeFmEntry } from '../../../test/fixtures';
@@ -294,5 +295,39 @@ describe('BatchRenameModal', () => {
     expect(previewSpy).toHaveBeenCalledTimes(2);
     expect(screen.getByText('Updated S01E01.mkv')).toBeInTheDocument();
     expect(screen.getByRole('button', { name: /执行重命名 \(1\)/ })).toBeEnabled();
+  });
+
+  it('associates form controls with labels and passes axe-core', async () => {
+    installFetchRouter({
+      'POST /api/fm/batch-rename/preview': () => [
+        {
+          id: 'f1',
+          old_name: 'ep01.mkv',
+          new_name: 'Show S01E01.mkv',
+          changed: true,
+          conflict: null,
+        },
+      ],
+    });
+
+    render(
+      <BatchRenameModal
+        medium="gdrive"
+        driveId="drv-1"
+        items={[makeFmEntry({ id: 'f1', name: 'ep01.mkv' })]}
+        onClose={vi.fn()}
+        onDone={vi.fn()}
+        notify={vi.fn()}
+      />
+    );
+
+    expect(await screen.findByText('Show S01E01.mkv')).toBeInTheDocument();
+    expect(screen.getByLabelText('剧名（留空自动提取）')).toBeInTheDocument();
+    expect(screen.getByLabelText('季号 (S)')).toBeInTheDocument();
+
+    const results = await axe.run(screen.getByRole('dialog'), {
+      rules: { 'color-contrast': { enabled: false } },
+    });
+    expect(results.violations).toEqual([]);
   });
 });

@@ -8,7 +8,6 @@ import type {
   TaskFolderMapping,
 } from '../../../types';
 import type { CarrierSummary } from '../../../utils/streamCalibration';
-import type { DryRunMenuState } from '../DryRunMenu';
 
 export type TaskStatusFilter = 'all' | 'on' | 'off';
 
@@ -29,7 +28,6 @@ export interface TasksListTableProps {
   driveFilter: string;
   runningTaskId: string;
   runningLabel: string;
-  dryRunMenu: DryRunMenuState | null;
   onKwChange: (value: string) => void;
   onStatusFilterChange: (value: TaskStatusFilter) => void;
   onDriveFilterChange: (value: string) => void;
@@ -37,7 +35,6 @@ export interface TasksListTableProps {
   onEditTask: (task: SyncTask) => void;
   onCloneTask: (task: SyncTask) => void;
   onRunTask: (task: SyncTask, mode: SyncTriggerMode, dryRun: boolean) => void;
-  onToggleDryRunMenu: (next: DryRunMenuState | null) => void;
   onRefreshAll: () => Promise<void>;
   onTriggerJobPoll: () => void;
   notify: (type: 'success' | 'error' | 'info', msg: string) => void;

@@ -10,11 +10,6 @@ import {
 import { getEffectiveMappings } from '../taskFormHelpers';
 import type { StatusFilterOption, TaskRowDerivedState } from './tasksListTypes';
 
-const DRY_RUN_MENU_WIDTH = 164;
-const DRY_RUN_MENU_MARGIN = 8;
-const DRY_RUN_MENU_BOTTOM_RESERVE = 130;
-const DRY_RUN_MENU_TOP_OFFSET = 4;
-
 export function buildStatusFilterOptions(tasks: SyncTask[]): StatusFilterOption[] {
   const enabledCount = tasks.filter((x) => x.enabled).length;
   return [
@@ -154,24 +149,6 @@ export function formatMetaDownloadTooltip({
     }`;
   }
   return `元数据下载流手动指定为 ${effMetaConc} 流（推荐上限 ${dlRecCap} 流）`;
-}
-
-export function computeDryRunMenuPosition(
-  rect: Pick<DOMRect, 'right' | 'bottom'>,
-  viewport: { innerWidth: number; innerHeight: number }
-): { top: number; left: number } {
-  const left = Math.max(
-    DRY_RUN_MENU_MARGIN,
-    Math.min(
-      viewport.innerWidth - DRY_RUN_MENU_WIDTH - DRY_RUN_MENU_MARGIN,
-      rect.right - DRY_RUN_MENU_WIDTH
-    )
-  );
-  const top = Math.min(
-    viewport.innerHeight - DRY_RUN_MENU_BOTTOM_RESERVE,
-    rect.bottom + DRY_RUN_MENU_TOP_OFFSET
-  );
-  return { top, left };
 }
 
 export function deriveTaskRowState({

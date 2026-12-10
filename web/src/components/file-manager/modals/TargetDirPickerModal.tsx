@@ -2,7 +2,14 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { ChevronRight, Folder, Loader2 } from 'lucide-react';
 import type { FmListResp, FmStorageMedium } from '../../../types';
 import { fileManagerApi } from '../../../api/filemanager';
-import { Modal, btnPrimaryCls, btnSecondaryCls, selectCls } from '../../UiPrimitives';
+import {
+  FieldSelect,
+  FormField,
+  Modal,
+  btnPrimaryCls,
+  btnSecondaryCls,
+  selectCls,
+} from '../../UiPrimitives';
 import { getErrorMessage } from '../../../utils/error';
 
 export function TargetDirPickerModal({
@@ -123,11 +130,8 @@ export function TargetDirPickerModal({
       }
     >
       <div className="space-y-3">
-        <div>
-          <label className="block text-xs font-medium text-slate-600 dark:text-zinc-400 mb-1">
-            目标存储介质
-          </label>
-          <select
+        <FormField label="目标存储介质">
+          <FieldSelect
             value={selectedMediumId}
             onChange={(e) => setSelectedMediumId(e.target.value)}
             className={selectCls}
@@ -138,8 +142,8 @@ export function TargetDirPickerModal({
                 {m.label} ({m.subtitle}){m.read_only ? ' [只读]' : ''}
               </option>
             ))}
-          </select>
-        </div>
+          </FieldSelect>
+        </FormField>
 
         {listing && (
           <div className="flex flex-wrap items-center gap-1 rounded-md bg-slate-50 dark:bg-zinc-900/70 border border-slate-200 dark:border-zinc-800 px-2.5 py-1.5 text-xs">

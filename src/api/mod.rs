@@ -168,9 +168,12 @@ async fn fallback_router(
             }
         };
         if path == cfg.server.gd_webhook_path {
-            return drives::handle_gd_webhook(State(st), headers)
-                .await
-                .into_response();
+            return system::record_http_metrics_for_future(
+                req.method(),
+                "/gd-webhook",
+                drives::handle_gd_webhook(State(st), headers),
+            )
+            .await;
         }
     }
 

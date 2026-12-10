@@ -91,6 +91,12 @@ if [ "$CAN_DROP" -eq 1 ]; then
     done
 fi
 
+if [ "$CAN_DROP" -eq 1 ] && [ -d /app/logs ]; then
+    if ! can_write_as "$DEFAULT_UID" "$DEFAULT_GID" /app/logs; then
+        CAN_DROP=0
+    fi
+fi
+
 if [ "$CAN_DROP" -eq 1 ] && [ -d /Media ]; then
     if ! can_write_as "$DEFAULT_UID" "$DEFAULT_GID" /Media; then
         CAN_DROP=0
@@ -102,5 +108,5 @@ if [ "$CAN_DROP" -eq 1 ]; then
     exec setpriv --reuid="$DEFAULT_UID" --regid="$DEFAULT_GID" --clear-groups -- "$@"
 fi
 
-echo "[entrypoint] Notice: mount(s) under ${DATA_DIR} or /Media are not writable by default non-root user (${DEFAULT_UID}:${DEFAULT_GID}); running as root for backwards compatibility. Set PUID/PGID (or adjust host mount ownership) to run non-root." >&2
+echo "[entrypoint] Notice: mount(s) under ${DATA_DIR}, /app/logs, or /Media are not writable by default non-root user (${DEFAULT_UID}:${DEFAULT_GID}); running as root for backwards compatibility. Set PUID/PGID (or adjust host mount ownership) to run non-root." >&2
 exec "$@"
