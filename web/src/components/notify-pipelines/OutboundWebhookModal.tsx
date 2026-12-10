@@ -29,12 +29,14 @@ import {
 import type { NotifyToastFn } from './types';
 
 export function OutboundWebhookModal({
+  open = true,
   editing,
   onChange,
   onSave,
   onClose,
   notify,
 }: {
+  open?: boolean;
   editing: ConfigArrayModalState<OutboundWebhookConfig>;
   onChange: (next: ConfigArrayModalState<OutboundWebhookConfig>) => void;
   onSave: () => void;
@@ -50,6 +52,7 @@ export function OutboundWebhookModal({
 
   return (
     <Modal
+      open={open}
       title={isEditing ? '编辑下游 Webhook' : '添加下游 Webhook'}
       widthCls="max-w-2xl"
       onClose={onClose}

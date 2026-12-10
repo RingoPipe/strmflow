@@ -3,7 +3,7 @@ import * as Dialog from '@radix-ui/react-dialog';
 import { X } from 'lucide-react';
 
 export function Modal({
-  open = true,
+  open,
   title,
   widthCls = 'max-w-3xl',
   onClose,
@@ -11,7 +11,7 @@ export function Modal({
   footer,
   children,
 }: {
-  open?: boolean;
+  open: boolean;
   title: string;
   widthCls?: string;
   onClose: () => void;

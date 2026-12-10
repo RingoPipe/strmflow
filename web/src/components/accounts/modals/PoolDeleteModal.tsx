@@ -3,6 +3,7 @@ import type { AccountPool } from '../../../types';
 import { Modal, btnDangerCls, btnSecondaryCls } from '../../UiPrimitives';
 
 export function PoolDeleteModal({
+  open = true,
   pool,
   includeLocalSas,
   busy,
@@ -11,6 +12,7 @@ export function PoolDeleteModal({
   onOpenFullCleanup,
   onClose,
 }: {
+  open?: boolean;
   pool: AccountPool;
   includeLocalSas: boolean;
   busy: boolean;
@@ -21,6 +23,7 @@ export function PoolDeleteModal({
 }) {
   return (
     <Modal
+      open={open}
       title={`删除号池 · ${pool.name}`}
       widthCls="max-w-lg"
       onClose={() => !busy && onClose()}

@@ -5,6 +5,7 @@ import { SyncCloudAdvancedSection } from './SyncCloudAdvancedSection';
 import { type SyncPresetKey, useSyncCloudModal } from './useSyncCloudModal';
 
 export function SyncCloudModal({
+  open = true,
   driveId,
   selectedItems,
   tasks,
@@ -13,6 +14,7 @@ export function SyncCloudModal({
   onDone,
   notify,
 }: {
+  open?: boolean;
   driveId: string;
   selectedItems: FmEntry[];
   tasks: SyncTask[];
@@ -57,6 +59,7 @@ export function SyncCloudModal({
 
   return (
     <Modal
+      open={open}
       title={`同步到本地（已选 ${selectedItems.length} 项）`}
       widthCls="max-w-3xl"
       onClose={onClose}

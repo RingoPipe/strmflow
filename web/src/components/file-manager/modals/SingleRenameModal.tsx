@@ -3,6 +3,7 @@ import { Loader2 } from 'lucide-react';
 import { Modal, btnPrimaryCls, btnSecondaryCls, inputCls } from '../../UiPrimitives';
 
 interface SingleRenameModalProps {
+  open?: boolean;
   originalName: string;
   draft: string;
   busy: boolean;
@@ -12,6 +13,7 @@ interface SingleRenameModalProps {
 }
 
 export function SingleRenameModal({
+  open = true,
   originalName,
   draft,
   busy,
@@ -21,6 +23,7 @@ export function SingleRenameModal({
 }: SingleRenameModalProps) {
   return (
     <Modal
+      open={open}
       title="重命名"
       widthCls="max-w-md"
       onClose={() => !busy && onClose()}

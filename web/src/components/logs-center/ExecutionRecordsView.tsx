@@ -4,7 +4,7 @@ import type { DashboardMediaResp, SyncExecutionStats } from '../../types';
 import { authApi } from '../../api/auth';
 import { logsApi } from '../../api/logs';
 import { getErrorMessage } from '../../utils/error';
-import { UnderlineTabs, btnSecondaryCls } from '../UiPrimitives';
+import { LazyModalPresence, UnderlineTabs, btnSecondaryCls } from '../UiPrimitives';
 import { ExecutionBatchesTab } from './ExecutionBatchesTab';
 import { ExecutionDetailModal } from './ExecutionDetailModal';
 import { ExecutionSummaryCards } from './ExecutionSummaryCards';
@@ -139,7 +139,11 @@ export function ExecutionRecordsView({ notify }: { notify: LogsNotifyFn }) {
         />
       )}
 
-      {detail && <ExecutionDetailModal detail={detail} onClose={() => setDetail(null)} />}
+      <LazyModalPresence data={detail}>
+        {(activeDetail, open) => (
+          <ExecutionDetailModal open={open} detail={activeDetail} onClose={() => setDetail(null)} />
+        )}
+      </LazyModalPresence>
     </div>
   );
 }
