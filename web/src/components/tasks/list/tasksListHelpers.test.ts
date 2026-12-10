@@ -3,6 +3,8 @@ import type { ActiveJob } from '../../../types';
 import { makeAccount, makeDrive, makePool, makeTask } from '../../../test/fixtures';
 import {
   buildStatusFilterOptions,
+  buildTaskListJobIndexes,
+  buildTaskListLookupIndexes,
   computeDryRunMenuPosition,
   deriveTaskRowState,
   findActiveJobForTask,
@@ -67,6 +69,54 @@ describe('tasksListHelpers', () => {
       const job = makeActiveJob({ id: 'j-inc', kind: 'drive_incremental', target_id: '' });
 
       expect(findActiveJobForTask(task, [job])).toBeUndefined();
+    });
+
+    it('preserves activeJobs.find order precedence when both task_sync and drive_incremental match', () => {
+      const task = makeTask({ id: 'task-42', drive_id: 'drv-9' });
+      const syncJobFirst = makeActiveJob({
+        id: 'j-sync-1',
+        kind: 'task_sync',
+        target_id: 'task-42',
+      });
+      const syncJobSecond = makeActiveJob({
+        id: 'j-sync-2',
+        kind: 'task_sync',
+        target_id: 'task-42',
+      });
+      const incJobFirst = makeActiveJob({
+        id: 'j-inc-1',
+        kind: 'drive_incremental',
+        target_id: 'drv-9',
+      });
+      const incJobSecond = makeActiveJob({
+        id: 'j-inc-2',
+        kind: 'drive_incremental',
+        target_id: 'drv-9',
+      });
+
+      const syncBeforeInc = [syncJobFirst, incJobFirst, syncJobSecond, incJobSecond];
+      expect(
+        findActiveJobForTask(task, syncBeforeInc, buildTaskListJobIndexes(syncBeforeInc))
+      ).toEqual(findActiveJobForTask(task, syncBeforeInc));
+      expect(
+        findActiveJobForTask(task, syncBeforeInc, buildTaskListJobIndexes(syncBeforeInc))
+      ).toBe(syncJobFirst);
+
+      const incBeforeSync = [incJobFirst, syncJobFirst, incJobSecond, syncJobSecond];
+      expect(
+        findActiveJobForTask(task, incBeforeSync, buildTaskListJobIndexes(incBeforeSync))
+      ).toEqual(findActiveJobForTask(task, incBeforeSync));
+      expect(
+        findActiveJobForTask(task, incBeforeSync, buildTaskListJobIndexes(incBeforeSync))
+      ).toBe(incJobFirst);
+
+      const localTask = makeTask({ id: 'task-local', drive_id: '' });
+      const emptyTargetInc = [
+        makeActiveJob({ id: 'j-inc-empty', kind: 'drive_incremental', target_id: '' }),
+      ];
+      expect(
+        findActiveJobForTask(localTask, emptyTargetInc, buildTaskListJobIndexes(emptyTargetInc))
+      ).toBeUndefined();
     });
   });
 
@@ -219,6 +269,78 @@ describe('tasksListHelpers', () => {
       expect(derived.effMetaConc).toBe(9);
       expect(derived.isTaskBusy).toBe(false);
       expect(derived.shortStatus).toBe('完成');
+    });
+
+    it('matches unindexed deriveTaskRowState across 200 drives and 200 tasks faster than unindexed scans', () => {
+      const accounts = Array.from({ length: 500 }, (_, i) =>
+        makeAccount({
+          id: `sa-${i}`,
+          auth_type: 'service_account',
+          sa_project_id: `proj-${i % 25}`,
+          enabled: i % 10 !== 0,
+        })
+      );
+      const pools = Array.from({ length: 50 }, (_, p) =>
+        makePool({
+          id: `pool-${p}`,
+          name: `Pool ${p}`,
+          account_ids: Array.from({ length: 30 }, (_, m) => `sa-${(p * 10 + m) % 500}`),
+        })
+      );
+      const drives = Array.from({ length: 200 }, (_, d) =>
+        makeDrive({
+          drive_id: `drv-${d}`,
+          drive_name: `Drive ${d}`,
+          account_id: `sa-${d % 500}`,
+          pool_id: d % 4 === 0 ? '' : `pool-${d % 50}`,
+        })
+      );
+      const tasks = Array.from({ length: 200 }, (_, t) =>
+        makeTask({
+          id: `task-${t}`,
+          name: `Task ${t}`,
+          drive_id: t % 10 === 0 ? '' : `drv-${t % 200}`,
+          num_threads: t % 3 === 0 ? 0 : 8,
+        })
+      );
+      const activeJobs: ActiveJob[] = Array.from({ length: 120 }, (_, i) =>
+        makeActiveJob({
+          id: `job-${i}`,
+          kind: i % 2 === 0 ? 'task_sync' : 'drive_incremental',
+          target_id: i % 2 === 0 ? `task-${i}` : `drv-${i}`,
+        })
+      );
+
+      const t0Unindexed = performance.now();
+      const unindexed = tasks.map((task) =>
+        deriveTaskRowState({
+          task,
+          drives,
+          pools,
+          accounts,
+          activeJobs,
+          runningTaskId: 'task-5',
+        })
+      );
+      const unindexedMs = performance.now() - t0Unindexed;
+
+      const t0Indexed = performance.now();
+      const indexes = buildTaskListLookupIndexes(drives, pools, accounts, activeJobs);
+      const indexed = tasks.map((task) =>
+        deriveTaskRowState({
+          task,
+          drives,
+          pools,
+          accounts,
+          activeJobs,
+          runningTaskId: 'task-5',
+          indexes,
+        })
+      );
+      const indexedMs = performance.now() - t0Indexed;
+
+      expect(indexed).toEqual(unindexed);
+      expect(indexedMs).toBeLessThan(unindexedMs);
     });
   });
 });

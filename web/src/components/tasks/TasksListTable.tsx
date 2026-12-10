@@ -1,7 +1,13 @@
+import { useMemo } from 'react';
 import { Panel, stickyActionThCls, tableThCls } from '../UiPrimitives';
 import { TaskTableRow } from './list/TaskTableRow';
 import { TasksListToolbar } from './list/TasksListToolbar';
 import { TasksTableEmptyRow } from './list/TasksTableEmptyRow';
+import {
+  buildTaskListJobIndexes,
+  buildTaskListStaticIndexes,
+  type TaskListLookupIndexes,
+} from './list/tasksListHelpers';
 import type { TasksListTableProps } from './list/tasksListTypes';
 
 export function TasksListTable({
@@ -29,6 +35,19 @@ export function TasksListTable({
   onTriggerJobPoll,
   notify,
 }: TasksListTableProps) {
+  const staticIndexes = useMemo(
+    () => buildTaskListStaticIndexes(drives, pools, accounts),
+    [drives, pools, accounts]
+  );
+  const jobIndexes = useMemo(() => buildTaskListJobIndexes(activeJobs), [activeJobs]);
+  const lookupIndexes = useMemo<TaskListLookupIndexes>(
+    () => ({
+      ...staticIndexes,
+      ...jobIndexes,
+    }),
+    [staticIndexes, jobIndexes]
+  );
+
   return (
     <>
       <TasksListToolbar
@@ -68,6 +87,7 @@ export function TasksListTable({
                     pools={pools}
                     accounts={accounts}
                     activeJobs={activeJobs}
+                    lookupIndexes={lookupIndexes}
                     runningTaskId={runningTaskId}
                     runningLabel={runningLabel}
                     dryRunMenu={dryRunMenu}

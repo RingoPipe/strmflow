@@ -309,4 +309,111 @@ describe('resolveDedupeWriteAccess', () => {
     expect(viewerRes.dedupeWriteBlocked).toBe(true);
     expect(viewerRes.writeSourceDesc).toBe('当前所选通道无可用内容管理员/读写账号');
   });
+
+  it('preserves first-match semantics for duplicate accounts, pools, and roles and caches summarizePool', () => {
+    const accounts = [
+      makeAccount({ id: 'sa-1', name: 'First SA', enabled: true, read_only_lock: false }),
+      makeAccount({ id: 'sa-1', name: 'Shadow SA', enabled: false, read_only_lock: true }),
+    ];
+    const poolFirst = makePool({ id: 'pool-1', name: 'First Pool', account_ids: ['sa-1'] });
+    const poolShadow = makePool({ id: 'pool-1', name: 'Shadow Pool', account_ids: [] });
+    const roles: AccountDriveRole[] = [
+      makeRole({
+        account_id: 'sa-1',
+        drive_id: 'drv-1',
+        role: 'content_manager',
+        can_trash_move: true,
+      }),
+      makeRole({
+        account_id: 'sa-1',
+        drive_id: 'drv-1',
+        role: 'viewer',
+        can_trash_move: false,
+      }),
+    ];
+
+    const res = resolveDedupeWriteAccess({
+      dupDriveId: 'drv-1',
+      dupDrv: makeDrive({ drive_id: 'drv-1', account_id: 'sa-1', pool_id: 'pool-1' }),
+      writePoolId: 'pool-1',
+      accounts,
+      pools: [poolFirst, poolShadow],
+      accountDriveRoles: roles,
+    });
+
+    expect(res.effectiveWritableCount).toBe(1);
+    expect(res.writeSourceDesc).toBe(
+      '指定号池「First Pool」：1 个可写账号（内容管理员 1 / 查看者 0）'
+    );
+
+    const firstSummary = res.summarizePool(poolFirst);
+    const secondSummary = res.summarizePool(poolFirst);
+    expect(secondSummary).toBe(firstSummary);
+  });
+
+  it('summarizes 50 pools across 500 accounts and 10,000 roles faster than unindexed scans', () => {
+    const accounts = Array.from({ length: 500 }, (_, i) =>
+      makeAccount({
+        id: `sa-${i}`,
+        name: `SA ${i}`,
+        enabled: i % 10 !== 0,
+        read_only_lock: i % 15 === 0,
+      })
+    );
+    const pools = Array.from({ length: 50 }, (_, p) =>
+      makePool({
+        id: `pool-${p}`,
+        name: `Pool ${p}`,
+        account_ids: Array.from({ length: 30 }, (_, m) => `sa-${(p * 10 + m) % 500}`),
+      })
+    );
+    const roles: AccountDriveRole[] = [];
+    for (let d = 0; d < 20; d++) {
+      for (let a = 0; a < 500; a++) {
+        roles.push(
+          makeRole({
+            account_id: `sa-${a}`,
+            drive_id: `drv-${d}`,
+            role: a % 3 === 0 ? 'content_manager' : 'viewer',
+            can_trash_move: a % 3 === 0,
+          })
+        );
+      }
+    }
+    const targetDrive = makeDrive({ drive_id: 'drv-19', account_id: 'sa-0', pool_id: 'pool-49' });
+
+    const t0Baseline = performance.now();
+    const baselineSummaries = pools.map((pool) => {
+      let writableReady = 0;
+      let contentMgrs = 0;
+      let viewers = 0;
+      for (const aid of pool.account_ids) {
+        const acc = accounts.find((a) => a.id === aid);
+        const r = roles.find((item) => item.account_id === aid && item.drive_id === 'drv-19');
+        const writable =
+          Boolean(acc && acc.enabled !== false && !acc.read_only_lock) &&
+          (r && r.role !== 'error' ? r.can_trash_move : true);
+        if (writable) writableReady++;
+        if (r && (r.role === 'manager' || r.role === 'content_manager')) contentMgrs++;
+        else if (r && (r.role === 'viewer' || r.role === 'commenter')) viewers++;
+      }
+      return { writableReady, contentMgrs, viewers, total: pool.account_ids.length };
+    });
+    const baselineMs = performance.now() - t0Baseline;
+
+    const t0Indexed = performance.now();
+    const res = resolveDedupeWriteAccess({
+      dupDriveId: 'drv-19',
+      dupDrv: targetDrive,
+      writePoolId: 'pool-49',
+      accounts,
+      pools,
+      accountDriveRoles: roles,
+    });
+    const indexedSummaries = pools.map((pool) => res.summarizePool(pool));
+    const indexedMs = performance.now() - t0Indexed;
+
+    expect(indexedSummaries).toEqual(baselineSummaries);
+    expect(indexedMs).toBeLessThan(baselineMs);
+  });
 });
