@@ -826,12 +826,14 @@ async fn test_copy_cloud_folder_recursive_pooled_level_parallel_and_bounded() {
         "pooled parallel copy should finish much faster than serial (~1.48s), took {:?}",
         elapsed
     );
-    let tokens = seen_tokens.lock();
-    assert!(
-        tokens.contains("Bearer tok_w1") && tokens.contains("Bearer tok_w2"),
-        "writes must be distributed across both write-pool accounts, saw: {:?}",
-        *tokens
-    );
+    {
+        let tokens = seen_tokens.lock();
+        assert!(
+            tokens.contains("Bearer tok_w1") && tokens.contains("Bearer tok_w2"),
+            "writes must be distributed across both write-pool accounts, saw: {:?}",
+            *tokens
+        );
+    }
 
     let persisted = coord
         .db
@@ -1421,7 +1423,7 @@ async fn test_copy_cloud_folder_recursive_403_404_does_not_poison_dst_drive_pool
     let follow_up = coord
         .gdrive
         .create_folder_pooled(
-            &[acc_w1.clone()],
+            std::slice::from_ref(&acc_w1),
             "write:pool_no_poison",
             PoolScheduleStrategy::Failover,
             5,

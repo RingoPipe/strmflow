@@ -3,6 +3,7 @@ use super::super::types::FmSyncSelectedResp;
 use crate::engine::SyncCoordinator;
 use crate::metadata::{
     compute_file_md5, evaluate_alive_metadata, is_stream_tech_cache, AliveMetaDecision,
+    AliveMetaInput,
 };
 use crate::metadata_transfer::{MetaDownloadItem, MetaUploadItem};
 use crate::models::{CloudNode, DownstreamChangeEvent, MetaDownloadSource, SyncTask};
@@ -187,13 +188,15 @@ fn process_meta_candidate(
 
     let dec = evaluate_alive_metadata(
         &input.base_task,
-        true,
-        local_exists,
-        same_content,
-        node.modified_time,
-        local_mtime,
-        false,
-        can_upload,
+        AliveMetaInput {
+            cloud_exists: true,
+            local_exists,
+            same_content,
+            cloud_mtime: node.modified_time,
+            local_mtime,
+            cloud_explicitly_deleted_event: false,
+            allowed_for_upload: can_upload,
+        },
     );
 
     match dec {

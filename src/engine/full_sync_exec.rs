@@ -31,8 +31,9 @@ impl SyncCoordinator {
     /// - Acquires `drive_locks` ONLY for:
     ///   1) a short initial SQLite snapshot read (drive, account, and subtree nodes — optionally
     ///      applying an in-memory `window_overlay` when `start_page_token` matches), and
-    ///   2) short SQLite commits (uploaded nodes, pending approval batch, task status/history),
-    ///   keeping `drive_locks` completely free during `FullLocal` disk scans, `FullTree`
+    ///   2) short SQLite commits (uploaded nodes, pending approval batch, task status/history).
+    ///
+    ///   This keeps `drive_locks` completely free during `FullLocal` disk scans, `FullTree`
     ///   reconciliation, pooled metadata transfers, and orphan cleanups.
     #[allow(clippy::too_many_arguments)]
     pub(super) async fn run_task_full_sync_body_inner(
@@ -167,7 +168,8 @@ impl SyncCoordinator {
                     } else {
                         None
                     };
-                    let mut subtrees: Vec<Option<(String, Vec<(CloudNode, String)>)>> =
+                    type SubtreeSnapshot = Option<(String, Vec<(CloudNode, String)>)>;
+                    let mut subtrees: Vec<SubtreeSnapshot> =
                         Vec::with_capacity(mappings_for_snap.len());
                     if !is_full_local {
                         let drive = maybe_drive
@@ -325,7 +327,7 @@ impl SyncCoordinator {
                                 break;
                             }
                             cur_scanned += 1;
-                            if cur_scanned % 250 == 0
+                            if cur_scanned.is_multiple_of(250)
                                 || cur_last_report.elapsed() >= Duration::from_secs(3)
                             {
                                 cur_last_report = Instant::now();
@@ -450,13 +452,15 @@ impl SyncCoordinator {
 
                                 let dec = evaluate_alive_metadata(
                                     &scoped_task_bg,
-                                    true,
-                                    dst_exists,
-                                    same,
-                                    src_mtime,
-                                    dst_mtime,
-                                    false,
-                                    false,
+                                    AliveMetaInput {
+                                        cloud_exists: true,
+                                        local_exists: dst_exists,
+                                        same_content: same,
+                                        cloud_mtime: src_mtime,
+                                        local_mtime: dst_mtime,
+                                        cloud_explicitly_deleted_event: false,
+                                        allowed_for_upload: false,
+                                    },
                                 );
                                 if matches!(
                                     dec,
@@ -780,13 +784,15 @@ impl SyncCoordinator {
                                     && !is_stream_tech_cache(&node.name);
                                 let dec = evaluate_alive_metadata(
                                     &scoped_task_bg,
-                                    true,
-                                    local_exists,
-                                    same_content,
-                                    node.modified_time,
-                                    local_mtime,
-                                    false,
-                                    can_upload,
+                                    AliveMetaInput {
+                                        cloud_exists: true,
+                                        local_exists,
+                                        same_content,
+                                        cloud_mtime: node.modified_time,
+                                        local_mtime,
+                                        cloud_explicitly_deleted_event: false,
+                                        allowed_for_upload: can_upload,
+                                    },
                                 );
                                 match dec {
                                     AliveMetaDecision::DownloadFromCloud
@@ -1168,7 +1174,18 @@ impl SyncCoordinator {
 
         for (lp, rel_s, ext, m_cloud_path) in existing_local_only_metas {
             let can_upload = upload_exts.contains(&ext) && !is_stream_tech_cache(&rel_s);
-            let dec = evaluate_alive_metadata(&task, false, true, false, 0, 0, false, can_upload);
+            let dec = evaluate_alive_metadata(
+                &task,
+                AliveMetaInput {
+                    cloud_exists: false,
+                    local_exists: true,
+                    same_content: false,
+                    cloud_mtime: 0,
+                    local_mtime: 0,
+                    cloud_explicitly_deleted_event: false,
+                    allowed_for_upload: can_upload,
+                },
+            );
             match dec {
                 AliveMetaDecision::DeleteLocal => {
                     local_metas_to_delete.push((lp, rel_s));

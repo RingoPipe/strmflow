@@ -338,13 +338,15 @@ impl SyncCoordinator {
                                     tokio::fs::try_exists(&local_meta).await.unwrap_or(false);
                                 let dec = evaluate_alive_metadata(
                                     &scoped_task,
-                                    false,
-                                    local_meta_exists,
-                                    false,
-                                    0,
-                                    0,
-                                    true,
-                                    false,
+                                    AliveMetaInput {
+                                        cloud_exists: false,
+                                        local_exists: local_meta_exists,
+                                        same_content: false,
+                                        cloud_mtime: 0,
+                                        local_mtime: 0,
+                                        cloud_explicitly_deleted_event: true,
+                                        allowed_for_upload: false,
+                                    },
                                 );
                                 if dec == AliveMetaDecision::DeleteLocal && local_meta_exists {
                                     if !dry_run {
@@ -716,7 +718,9 @@ impl SyncCoordinator {
             let direct_fastpath = task.direct_folder_delete_fastpath;
             let enable_gc = task.enable_paired_orphan_gc;
             let clean_empty = task.clean_empty_folders;
-            let del_res = tokio::task::spawn_blocking(move || -> Result<(usize, usize, usize, Vec<String>, Vec<DownstreamChangeEvent>)> {
+            type DeleteBatchOutcome =
+                (usize, usize, usize, Vec<String>, Vec<DownstreamChangeEvent>);
+            let del_res = tokio::task::spawn_blocking(move || -> Result<DeleteBatchOutcome> {
                 let mut folders_fast_deleted = 0usize;
                 let mut strm_deleted = 0usize;
                 let mut meta_deleted_or_gc = 0usize;

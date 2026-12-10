@@ -9,9 +9,7 @@ use std::sync::Arc;
 use std::time::Duration;
 use strmflow::api::{build_router, ApiState};
 use strmflow::db::Database;
-use strmflow::engine::{
-    renew_drive_watch_channel, should_renew_watch_channel, SyncCoordinator,
-};
+use strmflow::engine::{renew_drive_watch_channel, should_renew_watch_channel, SyncCoordinator};
 use strmflow::gdrive::GoogleDriveHub;
 use strmflow::integrations::IntegrationDispatcher;
 use strmflow::logging::LogFormat;
@@ -242,10 +240,8 @@ async fn main() -> Result<()> {
 
     // Ensure shutdown is broadcast even if the HTTP server exited without a signal.
     let _ = shutdown_tx.send(true);
-    let drain_deadline = shutdown_started_at
-        .lock()
-        .unwrap_or_else(Instant::now)
-        + SHUTDOWN_DRAIN_TIMEOUT;
+    let drain_deadline =
+        shutdown_started_at.lock().unwrap_or_else(Instant::now) + SHUTDOWN_DRAIN_TIMEOUT;
 
     let remaining = || drain_deadline.saturating_duration_since(Instant::now());
 
@@ -265,7 +261,9 @@ async fn main() -> Result<()> {
 
     // 3. Cancel any jobs started during HTTP drain and wait for active jobs/workflows to clear.
     if !coord.shutdown_drain(remaining()).await {
-        tracing::warn!("Shutdown drain timeout reached while some jobs/workflows were still active");
+        tracing::warn!(
+            "Shutdown drain timeout reached while some jobs/workflows were still active"
+        );
     }
 
     // 4. Flush and close buffered log writer before checkpointing SQLite.
@@ -402,9 +400,7 @@ fn spawn_background_schedulers(
                     "log_retention_cleanup",
                     &mut scheduled_tasks,
                     async move {
-                        let removed = coord_bg
-                            .cleanup_expired_logs(log_dir, retention_days)
-                            .await;
+                        let removed = coord_bg.cleanup_expired_logs(log_dir, retention_days).await;
                         if removed > 0 {
                             coord_bg.emit_log(
                                 "INFO",
