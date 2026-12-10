@@ -310,3 +310,39 @@ async fn test_get_access_token_rejects_disallowed_token_uri_and_redacts_upstream
     );
     assert_eq!(hits.load(Ordering::SeqCst), 1);
 }
+
+#[tokio::test]
+async fn test_oauth_refresh_without_test_token_uri_override_does_not_deadlock() {
+    use axum::routing::post;
+    use axum::Router;
+
+    let token_app = Router::new().route(
+        "/token",
+        post(|| async {
+            axum::Json(serde_json::json!({
+                "access_token": "oauth-base-token",
+                "expires_in": 3600
+            }))
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        let _ = axum::serve(listener, token_app).await;
+    });
+
+    // Do NOT call set_test_token_uri_override so test_token_uri_override remains None
+    // and the fallback path calls self.oauth_url("/token") after releasing self.state.lock().
+    let hub =
+        GoogleDriveHub::new_with_base_urls("", 10.0, "", &format!("http://{}", addr)).unwrap();
+    let mut acc = make_acc("oauth-no-override", true);
+    acc.client_id = "test-client-id".to_string();
+    acc.client_secret = "test-client-secret".to_string();
+    acc.refresh_token = "test-refresh-token".to_string();
+
+    let token = tokio::time::timeout(Duration::from_secs(5), hub.get_access_token(&acc, true))
+        .await
+        .expect("OAuth token refresh must not self-deadlock when test_token_uri_override is None")
+        .expect("OAuth token refresh against injected oauth_base_url should succeed");
+    assert_eq!(token, "oauth-base-token");
+}

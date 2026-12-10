@@ -364,12 +364,10 @@ impl GoogleDriveHub {
         acc: &GoogleAccount,
     ) -> Result<reqwest::Response> {
         #[cfg(test)]
-        let oauth_token_uri = self
-            .state
-            .lock()
-            .test_token_uri_override
-            .clone()
-            .unwrap_or_else(|| self.oauth_url("/token"));
+        let oauth_token_uri = {
+            let override_uri = self.state.lock().test_token_uri_override.clone();
+            override_uri.unwrap_or_else(|| self.oauth_url("/token"))
+        };
         #[cfg(not(test))]
         let oauth_token_uri = self.oauth_url("/token");
 
