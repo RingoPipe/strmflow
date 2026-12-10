@@ -24,7 +24,7 @@ use strmflow::gdrive::{GoogleDriveHub, PoolErrorKind};
 use strmflow::integrations::IntegrationDispatcher;
 use strmflow::models::{
     AccountDriveRole, AccountPool, CloudNode, DriveRecord, GoogleAccount, GoogleAuthType,
-    MetaDownloadSource, PoolScheduleStrategy, SyncTriggerMode,
+    MetaDownloadSource, MetaLocalOnlyPolicy, PoolScheduleStrategy, SyncTriggerMode,
 };
 use tempfile::TempDir;
 
@@ -1311,4 +1311,323 @@ async fn test_watch_channel_expiration_boundary_and_renewal_order() {
     let preserved_fail = h.db.get_drive("drv_fail").await.unwrap().unwrap();
     assert_eq!(preserved_fail.watch_channel_id, "ch_old_fail");
     assert_eq!(preserved_fail.watch_resource_id, "res_old_fail");
+}
+
+fn parse_prom_metric_value(snapshot: &str, metric: &str) -> Option<f64> {
+    for line in snapshot.lines() {
+        if line.starts_with('#') {
+            continue;
+        }
+        if let Some(rest) = line.strip_prefix(metric) {
+            if rest.starts_with(' ') || rest.starts_with('\t') {
+                return rest.trim().parse::<f64>().ok();
+            }
+        }
+    }
+    None
+}
+
+#[tokio::test]
+async fn test_local_only_meta_upload_staging_full_tree_and_full_local() {
+    let h = TestHarness::new().await;
+
+    // Spin up a local mock upload server so non-dry-run uploads verify parent folder IDs.
+    let uploaded_requests: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+    let uploaded_state = uploaded_requests.clone();
+    let upload_app = Router::new().route(
+        "/upload/drive/v3/files",
+        axum::routing::post(
+            move |State(log): State<Arc<Mutex<Vec<String>>>>, body: axum::body::Bytes| async move {
+                let text = String::from_utf8_lossy(&body).to_string();
+                let idx = {
+                    let mut guard = log.lock();
+                    guard.push(text);
+                    guard.len()
+                };
+                (
+                    StatusCode::OK,
+                    axum::Json(json!({
+                        "id": format!("uploaded_{}", idx),
+                        "name": format!("file_{}.nfo", idx),
+                        "parents": ["fld_show_a"],
+                        "mimeType": "application/octet-stream",
+                        "size": "12",
+                        "md5Checksum": "d41d8cd98f00b204e9800998ecf8427e",
+                        "modifiedTime": "2026-01-01T00:00:00Z"
+                    })),
+                )
+            },
+        ),
+    )
+    .with_state(uploaded_state);
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let upload_addr = listener.local_addr().unwrap();
+    let _upload_srv = tokio::spawn(async move {
+        let _ = axum::serve(listener, upload_app).await;
+    });
+
+    let upload_base = format!("http://{}", upload_addr);
+    let hub = GoogleDriveHub::new_with_base_urls("", 100.0, &upload_base, &upload_base)
+        .expect("create upload GoogleDriveHub");
+    let dispatcher = IntegrationDispatcher::new().expect("create IntegrationDispatcher");
+    let coord = SyncCoordinator::new(h.db.clone(), hub.clone(), dispatcher);
+
+    let mut acc = h.seed_account("acc_up").await;
+    acc.read_only_lock = false;
+    h.db.upsert_account(&acc).await.unwrap();
+    hub.seed_access_token("acc_up", "mock_access_token_acc_up");
+
+    let drv = h.seed_drive("drv_up", "acc_up", "tok_up").await;
+    let nodes = [
+        make_folder_node("fld_movies", "drv_up", "drv_up", "Movies"),
+        make_folder_node("fld_show_a", "drv_up", "fld_movies", "ShowA"),
+        make_folder_node("fld_show_b", "drv_up", "fld_movies", "Action/Adventure"),
+        make_folder_node("fld_dup_1", "drv_up", "fld_movies", "DupDir"),
+        make_folder_node("fld_dup_2", "drv_up", "fld_movies", "DupDir"),
+        make_file_node(
+            "vid_a",
+            "drv_up",
+            "fld_show_a",
+            "ep1.mkv",
+            "video/x-matroska",
+            100 * 1024 * 1024,
+            "md5_a",
+        ),
+    ];
+    h.db.replace_drive_tree(&drv, &nodes).await.unwrap();
+
+    let mount_dir = h.temp_dir.path().join("mount_up");
+    std::fs::create_dir_all(mount_dir.join("ShowA")).unwrap();
+    std::fs::write(
+        mount_dir.join("ShowA").join("ep1.mkv"),
+        vec![0u8; 2 * 1024 * 1024],
+    )
+    .unwrap();
+
+    // Seed local-only metadata files:
+    // - root-level .nfo (resolves to mapping root fld_movies)
+    // - sibling .nfo and .srt in ShowA (resolves to fld_show_a)
+    // - sanitized slash directory Action／Adventure (resolves to fld_show_b)
+    // - duplicate sibling directory DupDir (must keep first ID fld_dup_1)
+    // - missing cloud folder GhostDir (must be skipped without failing sync)
+    std::fs::create_dir_all(h.strm_dir.join("ShowA")).unwrap();
+    std::fs::create_dir_all(h.strm_dir.join("Action\u{FF0F}Adventure")).unwrap();
+    std::fs::create_dir_all(h.strm_dir.join("DupDir")).unwrap();
+    std::fs::create_dir_all(h.strm_dir.join("GhostDir")).unwrap();
+    std::fs::write(h.strm_dir.join("root.nfo"), "<root/>").unwrap();
+    std::fs::write(h.strm_dir.join("ShowA").join("ep1.nfo"), "<ep1/>").unwrap();
+    std::fs::write(
+        h.strm_dir.join("ShowA").join("ep1.srt"),
+        "1\n00:00:01,000 --> 00:00:02,000\nhi\n",
+    )
+    .unwrap();
+    std::fs::write(
+        h.strm_dir.join("Action\u{FF0F}Adventure").join("movie.nfo"),
+        "<slash/>",
+    )
+    .unwrap();
+    std::fs::write(h.strm_dir.join("DupDir").join("dup.nfo"), "<dup/>").unwrap();
+    std::fs::write(h.strm_dir.join("GhostDir").join("ghost.nfo"), "<ghost/>").unwrap();
+
+    let mut task = h.seed_task("task_up", "drv_up", "/MediaDrive/Movies").await;
+    task.local_mount_root = mount_dir.to_string_lossy().to_string();
+    task.min_video_size_mb = 1;
+    task.meta_exts = ".nfo,.srt".to_string();
+    task.upload_meta_whitelist = ".nfo,.srt".to_string();
+    task.local_only_policy = MetaLocalOnlyPolicy::UploadToCloud;
+    task.circuit_breaker_enabled = false;
+    h.db.upsert_task(&task).await.unwrap();
+
+    let dry_tree = coord
+        .run_task_full_sync("task_up", SyncTriggerMode::FullTree, false, true)
+        .await
+        .expect("FullTree dry_run should succeed");
+    assert_eq!(dry_tree.meta_uploaded, 5);
+    assert!(dry_tree.errors.is_empty());
+    let tree_upload_samples: Vec<String> = dry_tree
+        .sample_actions
+        .iter()
+        .filter(|s| s.starts_with("[拟上传] "))
+        .cloned()
+        .collect();
+    assert_eq!(tree_upload_samples.len(), 5);
+    assert!(
+        !tree_upload_samples.iter().any(|s| s.contains("GhostDir")),
+        "missing cloud folder must be skipped"
+    );
+
+    let dry_local = coord
+        .run_task_full_sync("task_up", SyncTriggerMode::FullLocal, false, true)
+        .await
+        .expect("FullLocal dry_run should succeed");
+    assert_eq!(dry_local.meta_uploaded, 5);
+    assert!(dry_local.errors.is_empty());
+    let local_upload_samples: Vec<String> = dry_local
+        .sample_actions
+        .iter()
+        .filter(|s| s.starts_with("[拟上传] "))
+        .cloned()
+        .collect();
+    assert_eq!(
+        local_upload_samples, tree_upload_samples,
+        "FullLocal and FullTree dry_run upload sample ordering must match"
+    );
+
+    // Real FullTree upload must send all 5 resolved items with expected parent IDs.
+    let real_tree = coord
+        .run_task_full_sync("task_up", SyncTriggerMode::FullTree, false, false)
+        .await
+        .expect("FullTree real upload should succeed");
+    assert_eq!(real_tree.meta_uploaded, 5);
+    assert!(real_tree.errors.is_empty());
+    let reqs = uploaded_requests.lock().clone();
+    assert_eq!(reqs.len(), 5);
+    assert!(reqs.iter().any(|r| r.contains("\"fld_movies\"")));
+    assert!(reqs.iter().filter(|r| r.contains("\"fld_show_a\"")).count() == 2);
+    assert!(reqs.iter().any(|r| r.contains("\"fld_show_b\"")));
+    assert!(
+        reqs.iter().any(|r| r.contains("\"fld_dup_1\"")),
+        "duplicate sibling directory must keep first ID"
+    );
+    assert!(
+        !reqs.iter().any(|r| r.contains("\"fld_dup_2\"")),
+        "duplicate sibling directory must not pick second ID"
+    );
+}
+
+#[tokio::test]
+async fn test_local_only_meta_staging_eliminates_per_file_sqlite_round_trips() {
+    let handle = strmflow::metrics::install_prometheus_recorder().unwrap();
+    let h = TestHarness::new().await;
+    h.seed_account("acc_perf").await;
+    let drv = h.seed_drive("drv_perf", "acc_perf", "tok_perf").await;
+
+    let mount_dir = h.temp_dir.path().join("mount_perf");
+    let mut nodes = vec![make_folder_node(
+        "fld_root", "drv_perf", "drv_perf", "Library",
+    )];
+    let show_count = 8usize;
+    let season_count = 5usize;
+    let files_per_dir = 8usize; // 8 * 5 * 8 = 320 local-only metadata files across 40 nested dirs
+    let expected_uploads = show_count * season_count * files_per_dir;
+
+    for s in 0..show_count {
+        let show_id = format!("fld_show_{}", s);
+        let show_name = format!("Show_{:02}", s);
+        nodes.push(make_folder_node(
+            &show_id, "drv_perf", "fld_root", &show_name,
+        ));
+        for k in 0..season_count {
+            let season_id = format!("fld_s_{}_{}", s, k);
+            let season_name = format!("Season_{:02}", k);
+            nodes.push(make_folder_node(
+                &season_id,
+                "drv_perf",
+                &show_id,
+                &season_name,
+            ));
+            nodes.push(make_file_node(
+                &format!("vid_{}_{}", s, k),
+                "drv_perf",
+                &season_id,
+                "episode.mkv",
+                "video/x-matroska",
+                100 * 1024 * 1024,
+                "md5_ep",
+            ));
+
+            let rel_dir = std::path::PathBuf::from(&show_name).join(&season_name);
+            let strm_sub = h.strm_dir.join(&rel_dir);
+            let mount_sub = mount_dir.join(&rel_dir);
+            std::fs::create_dir_all(&strm_sub).unwrap();
+            std::fs::create_dir_all(&mount_sub).unwrap();
+            std::fs::write(mount_sub.join("episode.mkv"), vec![0u8; 2 * 1024 * 1024]).unwrap();
+
+            for f in 0..files_per_dir {
+                let ext = if f % 2 == 0 { "nfo" } else { "srt" };
+                std::fs::write(strm_sub.join(format!("meta_{:02}.{}", f, ext)), "data").unwrap();
+            }
+        }
+    }
+    h.db.replace_drive_tree(&drv, &nodes).await.unwrap();
+
+    let mut task = h
+        .seed_task("task_perf", "drv_perf", "/MediaDrive/Library")
+        .await;
+    task.local_mount_root = mount_dir.to_string_lossy().to_string();
+    task.min_video_size_mb = 1;
+    task.meta_exts = ".nfo,.srt".to_string();
+    task.upload_meta_whitelist = ".nfo,.srt".to_string();
+    task.local_only_policy = MetaLocalOnlyPolicy::UploadToCloud;
+    task.circuit_breaker_enabled = false;
+    h.db.upsert_task(&task).await.unwrap();
+
+    // Measure FullTree dry-run staging.
+    let before_tree = parse_prom_metric_value(
+        &handle.render(),
+        "strmflow_sqlite_reader_wait_seconds_count",
+    )
+    .unwrap_or(0.0);
+    let t_tree = std::time::Instant::now();
+    let tree_stats = h
+        .coord
+        .run_task_full_sync("task_perf", SyncTriggerMode::FullTree, false, true)
+        .await
+        .expect("FullTree staging run should succeed");
+    let tree_elapsed = t_tree.elapsed();
+    let after_tree = parse_prom_metric_value(
+        &handle.render(),
+        "strmflow_sqlite_reader_wait_seconds_count",
+    )
+    .unwrap_or(0.0);
+    let tree_reader_waits = (after_tree - before_tree) as u64;
+    assert_eq!(tree_stats.meta_uploaded, expected_uploads);
+
+    // Measure FullLocal dry-run staging.
+    let before_local = parse_prom_metric_value(
+        &handle.render(),
+        "strmflow_sqlite_reader_wait_seconds_count",
+    )
+    .unwrap_or(0.0);
+    let t_local = std::time::Instant::now();
+    let local_stats = h
+        .coord
+        .run_task_full_sync("task_perf", SyncTriggerMode::FullLocal, false, true)
+        .await
+        .expect("FullLocal staging run should succeed");
+    let local_elapsed = t_local.elapsed();
+    let after_local = parse_prom_metric_value(
+        &handle.render(),
+        "strmflow_sqlite_reader_wait_seconds_count",
+    )
+    .unwrap_or(0.0);
+    let local_reader_waits = (after_local - before_local) as u64;
+    assert_eq!(local_stats.meta_uploaded, expected_uploads);
+
+    eprintln!(
+        "STAGING_BENCH files={} dirs={} FullTree(waits={}, elapsed={:?}) FullLocal(waits={}, elapsed={:?})",
+        expected_uploads,
+        show_count * season_count,
+        tree_reader_waits,
+        tree_elapsed,
+        local_reader_waits,
+        local_elapsed
+    );
+
+    // FullTree uses preloaded folder_id_cache (0 extra staging DB calls: only get_task + snapshot).
+    // FullLocal batches all unique parent paths into 1 run_blocking call (get_task + snapshot + 1).
+    // Use generous upper bounds well below the unoptimized per-file N (320) to stay flake-free
+    // even when other integration tests run in parallel in the same binary.
+    assert!(
+        tree_reader_waits < 40,
+        "FullTree staging must not perform per-file or per-dir SQLite lookups (got {} waits for {} files)",
+        tree_reader_waits,
+        expected_uploads
+    );
+    assert!(
+        local_reader_waits < 40,
+        "FullLocal staging must batch folder lookups into one run_blocking call (got {} waits for {} files)",
+        local_reader_waits,
+        expected_uploads
+    );
 }
