@@ -8,7 +8,7 @@ import {
   createNodeForDraft,
 } from './workflowEditorHelpers';
 
-export interface UseWorkflowGraphActionsOptions {
+interface UseWorkflowGraphActionsOptions {
   draft: WorkflowDefinition | null;
   drives: DriveRecord[];
   tasks: SyncTask[];

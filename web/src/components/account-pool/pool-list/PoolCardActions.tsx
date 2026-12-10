@@ -14,7 +14,7 @@ import { btnDangerCls, btnGhostCls } from '../../UiPrimitives';
 import { buildEditingPoolDraft } from './poolListHelpers';
 import type { EditingPoolDraft } from '../../accounts/modals/PoolEditorModal';
 
-export interface PoolCardActionsProps {
+interface PoolCardActionsProps {
   pool: AccountPool;
   memberCount: number;
   drivesCount: number;

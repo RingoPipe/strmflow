@@ -6,7 +6,7 @@ export interface ConfigArrayModalState<T> {
   item: T;
 }
 
-export interface UseConfigArrayModalOptions<T> {
+interface UseConfigArrayModalOptions<T> {
   items: T[];
   onSaveList: (nextList: T[]) => Promise<void>;
   validate?: (item: T, isEditing: boolean) => string | null | undefined;

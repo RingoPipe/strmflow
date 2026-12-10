@@ -4,7 +4,7 @@ import { formatNodeScale } from '../../../utils/formatters';
 import { strategyLabel } from '../poolScalePresets';
 import type { PoolDriveSelection } from './poolListHelpers';
 
-export interface PoolCardTitleProps {
+interface PoolCardTitleProps {
   pool: AccountPool;
   isCollapsed: boolean;
   healthyCount: number;

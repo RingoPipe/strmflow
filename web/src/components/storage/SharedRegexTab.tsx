@@ -2,7 +2,7 @@ import type { RegexMappingRule } from '../../types';
 import { Panel } from '../UiPrimitives';
 import { RegexRulesEditor } from '../editors/RuleEditors';
 
-export interface SharedRegexTabProps {
+interface SharedRegexTabProps {
   rules: RegexMappingRule[];
   onChange: (next: RegexMappingRule[]) => void;
 }

@@ -3,7 +3,7 @@ import type { RcloneTarget } from '../../types';
 import { Panel, Switch, btnDangerCls, btnGhostCls, tableTdCls, tableThCls } from '../UiPrimitives';
 import { countRcloneRules } from './storageHelpers';
 
-export interface RcloneTargetsTabProps {
+interface RcloneTargetsTabProps {
   targets: RcloneTarget[];
   onToggle: (idx: number, enabled: boolean) => Promise<void>;
   onTest: (target: RcloneTarget) => Promise<void>;

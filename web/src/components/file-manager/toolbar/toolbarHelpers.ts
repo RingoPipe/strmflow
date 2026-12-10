@@ -1,6 +1,6 @@
 import type { FmListResp, FmStorageMedium } from '../../../types';
 
-export interface KindFilterOption {
+interface KindFilterOption {
   value: string;
   label: string;
 }
@@ -43,7 +43,7 @@ export function getSearchFieldConfig(
   };
 }
 
-export interface GdriveAccountSummary {
+interface GdriveAccountSummary {
   accountEmail: string;
   accountName: string;
   readStreamSummary: string;

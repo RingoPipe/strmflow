@@ -4,7 +4,7 @@ import type { FmEntry } from '../../types';
 import { formatBytes } from './formatBytes';
 import { EntryIcon, formatUnixTime } from './fileManagerTypes';
 
-export interface FilePaneRowViewFlags {
+interface FilePaneRowViewFlags {
   compact: boolean;
   readOnly: boolean;
   isGdrive: boolean;
@@ -12,7 +12,7 @@ export interface FilePaneRowViewFlags {
   showGlobalPath: boolean;
 }
 
-export interface FilePaneRowHandlers {
+interface FilePaneRowHandlers {
   measureElement: (node: HTMLTableRowElement | null) => void;
   onRowSelect: (
     idx: number,
@@ -38,7 +38,7 @@ export interface FilePaneRowHandlers {
   onDropOnTarget: (e: React.DragEvent, targetPath: string, targetFolderId: string) => void;
 }
 
-export interface FilePaneRowProps {
+interface FilePaneRowProps {
   idx: number;
   entry: FmEntry;
   checked: boolean;

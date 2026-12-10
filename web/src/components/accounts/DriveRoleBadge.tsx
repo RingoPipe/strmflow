@@ -1,6 +1,6 @@
 import type { AccountDriveRole } from '../../types';
 
-export type CanonicalDriveRole =
+type CanonicalDriveRole =
   | 'manager'
   | 'content_manager'
   | 'contributor'

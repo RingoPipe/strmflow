@@ -3,7 +3,7 @@ import type { FmListResp, FmStorageMedium } from '../../../types';
 import { FilterSelect, btnGhostCls, selectInlineCls } from '../../UiPrimitives';
 import { formatMediumOptionLabel } from './toolbarHelpers';
 
-export interface ToolbarRootSelectorProps {
+interface ToolbarRootSelectorProps {
   paneLabel?: string;
   isActivePane: boolean;
   isGdrive: boolean;

@@ -20,7 +20,7 @@ import {
 import { useActiveJobPolling } from '../useActiveJobPolling';
 import { getErrorMessage } from '../../../utils/error';
 
-export interface FreeGroupItem {
+interface FreeGroupItem {
   email: string;
   drive_names: string[];
   source: string;

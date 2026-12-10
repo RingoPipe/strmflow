@@ -8,7 +8,7 @@ import type { WorkflowNotifyFn } from './types';
 import { useWorkflowHistory } from './useWorkflowHistory';
 import { buildBlankWorkflowPayload } from './workflowEditorHelpers';
 
-export interface UseWorkflowsPersistenceOptions {
+interface UseWorkflowsPersistenceOptions {
   onTriggerJobPoll: () => void;
   notify: WorkflowNotifyFn;
   onResetSelection: () => void;

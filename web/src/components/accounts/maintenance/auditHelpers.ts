@@ -6,12 +6,12 @@ export type AuditFilterMode = 'abnormal' | 'dead' | 'no_drive' | 'all';
 
 export type AuditCleanupMode = 'remove_from_pool' | 'delete_accounts';
 
-export interface AuditStatusBadge {
+interface AuditStatusBadge {
   label: string;
   cls: string;
 }
 
-export interface AuditFilterTab {
+interface AuditFilterTab {
   key: AuditFilterMode;
   label: string;
   cnt: number;
