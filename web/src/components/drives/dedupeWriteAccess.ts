@@ -1,6 +1,6 @@
 import type { AccountDriveRole, AccountPool, DriveRecord, GoogleAccount } from '../../types';
 
-export interface PoolWriteSummary {
+interface PoolWriteSummary {
   writableReady: number;
   contentMgrs: number;
   viewers: number;

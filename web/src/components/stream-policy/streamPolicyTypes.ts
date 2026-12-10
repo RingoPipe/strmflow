@@ -1,7 +1,7 @@
 import type React from 'react';
 import type { CarrierSummary } from '../../utils/streamCalibration';
 
-export interface BaseStreamPolicyProps {
+interface BaseStreamPolicyProps {
   label: string;
   tip?: string;
 }

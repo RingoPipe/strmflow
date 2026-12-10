@@ -24,7 +24,6 @@ pub(super) fn router() -> Router<ApiState> {
         .route("/approvals/:id", delete(reject_batch))
 }
 
-// ---------------- Sync Tasks ----------------
 async fn list_tasks(State(st): State<ApiState>) -> ApiResult<Vec<SyncTask>> {
     Ok(Json(st.coord.db.list_tasks().await.map_err(internal_err)?))
 }
@@ -150,7 +149,6 @@ async fn run_task_now(
     }
 }
 
-// ---------------- Approvals, Emby Plugin & Testers ----------------
 async fn list_approvals(State(st): State<ApiState>) -> ApiResult<Vec<PendingApprovalBatch>> {
     Ok(Json(
         st.coord

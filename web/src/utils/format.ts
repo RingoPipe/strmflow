@@ -1,6 +1,6 @@
 import type { ActiveJob } from '../types/common';
 
-export interface FormatBytesOptions {
+interface FormatBytesOptions {
   /** Label returned when bytes <= 0 or falsy. Defaults to `'0 B'`. */
   emptyLabel?: string;
   /**

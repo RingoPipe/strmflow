@@ -82,13 +82,7 @@ pub(super) fn make_test_meta_task(drive_id: &str, strm_dir: &Path, mount_dir: &P
 }
 
 pub(super) fn make_test_sa_account_with_token_uri(id: &str, token_uri: String) -> GoogleAccount {
-    use rsa::pkcs8::EncodePrivateKey;
-    let mut rng = rand::thread_rng();
-    let priv_key = rsa::RsaPrivateKey::new(&mut rng, 2048).expect("generate test RSA key");
-    let pem = priv_key
-        .to_pkcs8_pem(rsa::pkcs8::LineEnding::LF)
-        .expect("encode PKCS8 PEM")
-        .to_string();
+    let pem = crate::gdrive::test_sa_private_key_pem().to_string();
     GoogleAccount {
         id: id.into(),
         name: id.into(),

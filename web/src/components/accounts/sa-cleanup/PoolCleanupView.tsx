@@ -56,16 +56,15 @@ export function PoolCleanupView({ ctrl }: { ctrl: SaCleanupController }) {
 
   return (
     <div className="space-y-3">
-      <div className="text-xs text-ink-muted">
-        按共享盘、域名群组、GCP 云端 SA、本地记录顺序清理；需先执行 Dry-Run
-        预览核对清单，不删个人管理员或 GCP 项目。
-      </div>
+      <p className="text-xs text-ink-muted">
+        需先执行 Dry-Run 预览核对清单，不删个人管理员或 GCP 项目。
+      </p>
 
       <CleanupStageList
         stages={[
           {
             id: 'stage-1',
-            title: '阶段 1 · 收回共享盘权限（直加 SA、域名群组与免费群组）',
+            title: '收回共享盘权限（直加 SA、域名群组与免费群组）',
             badge: 'Drive API · 免人机',
             checked: revokeDrive,
             onToggle: (checked) => {
@@ -123,13 +122,10 @@ export function PoolCleanupView({ ctrl }: { ctrl: SaCleanupController }) {
           },
           {
             id: 'stage-2',
-            title: '阶段 2 · 群组清理（可选填关联群组邮箱）',
+            title: '群组清理（可选填关联群组邮箱）',
             children: (
               <div className="space-y-2.5">
-                <FormRow
-                  label="域名群组管理员"
-                  tip="读取域名群组列表或清理域名群组时必填；免费群组可不选"
-                >
+                <FormRow label="域名群组管理员" tip="清理域名群组时必填，免费群组可不选">
                   <div className="flex gap-2">
                     <FieldSelect
                       value={orgGroupAdminId}
@@ -165,7 +161,8 @@ export function PoolCleanupView({ ctrl }: { ctrl: SaCleanupController }) {
 
                 <FormRow
                   label="群组邮箱 (选填)"
-                  tip="阶段 1 会一并从共享盘踢出该群组；若是自有域名群组，下方可勾选移出成员或删除群组"
+                  tip="将从共享盘移出该群组，域名群可删成员"
+                  extra="收回共享盘权限时会一并移出该群组；自有域名群组可在下方勾选移出成员或删除群组。"
                 >
                   <div className="space-y-1.5">
                     <FieldInput
@@ -205,7 +202,7 @@ export function PoolCleanupView({ ctrl }: { ctrl: SaCleanupController }) {
                 {isFreeGroupEmailInput ? (
                   <div className="rounded-md border border-slate-200 dark:border-zinc-800 bg-slate-50/70 dark:bg-zinc-900/50 px-3 py-2 text-xs text-slate-700 dark:text-zinc-300 flex flex-wrap items-center justify-between gap-2">
                     <span>
-                      免费 <code>@googlegroups.com</code> 群组可通过阶段 1
+                      免费 <code>@googlegroups.com</code> 群组可通过上方「收回共享盘权限」
                       从共享盘移出；如需删除群成员请前往网页端。
                     </span>
                     <a
@@ -248,7 +245,7 @@ export function PoolCleanupView({ ctrl }: { ctrl: SaCleanupController }) {
           },
           {
             id: 'stage-3',
-            title: '阶段 3 · 删除 GCP 云端 Service Account（保留 GCP 项目本身）',
+            title: '删除 GCP 云端 Service Account（保留 GCP 项目本身）',
             badge: 'IAM API · 仅删用户自建 SA',
             checked: deleteGcpSas,
             onToggle: (checked) => {
@@ -258,7 +255,7 @@ export function PoolCleanupView({ ctrl }: { ctrl: SaCleanupController }) {
             children: deleteGcpSas ? (
               <div className="space-y-2">
                 <div className="text-[11px] text-ink-muted">
-                  云端 SA 删除后本地私钥立即失效，建议同时勾选阶段 4 清理本地记录。
+                  云端 SA 删除后本地私钥立即失效，建议同时勾选本地记录清理。
                 </div>
                 <FormRow label="GCP 建号账号" required>
                   <FieldSelect
@@ -282,7 +279,7 @@ export function PoolCleanupView({ ctrl }: { ctrl: SaCleanupController }) {
           },
           {
             id: 'stage-4',
-            title: '阶段 4 · StrmFlow 本地记录清理（可选）',
+            title: 'StrmFlow 本地记录清理（可选）',
             children: (
               <div className="flex flex-wrap gap-4 text-xs">
                 <label className="inline-flex items-center gap-2 cursor-pointer text-slate-700 dark:text-zinc-300">
@@ -321,9 +318,7 @@ export function PoolCleanupView({ ctrl }: { ctrl: SaCleanupController }) {
           className={btnSecondaryCls}
         >
           {busy === 'preview' ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : null}
-          {busy === 'preview'
-            ? `正在 Dry-Run 预览 (${elapsedSec}s)...`
-            : '步骤 1 · Dry-Run 预览全部待清理项'}
+          {busy === 'preview' ? `正在 Dry-Run 预览 (${elapsedSec}s)...` : '演练预览 (Dry-Run)'}
         </button>
         {report && !report.dry_run && report.errors.length === 0 ? (
           <span className="inline-flex items-center gap-1.5 h-7 rounded-md border border-emerald-300 dark:border-emerald-700 bg-emerald-50 dark:bg-emerald-950/50 px-3 text-xs font-semibold text-emerald-700 dark:text-emerald-300">
@@ -344,7 +339,7 @@ export function PoolCleanupView({ ctrl }: { ctrl: SaCleanupController }) {
             )}
             {busy === 'execute'
               ? `正在执行云端清理 (${elapsedSec}s)...`
-              : `步骤 2 · 确认执行清理 (${report?.dry_run ? report.total_matched : 0})`}
+              : `确认执行清理 (${report?.dry_run ? report.total_matched : 0})`}
           </button>
         )}
       </div>

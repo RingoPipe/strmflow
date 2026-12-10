@@ -3,6 +3,7 @@ import userEvent from '@testing-library/user-event';
 import axe from 'axe-core';
 import { describe, expect, it, vi } from 'vitest';
 import { makeConfig } from '../../test/fixtures';
+import { TooltipProvider } from '../UiPrimitives';
 import { BackupRestoreSection } from './BackupRestoreSection';
 
 describe('BackupRestoreSection', () => {
@@ -36,10 +37,17 @@ describe('BackupRestoreSection', () => {
 
     try {
       const { container } = render(
-        <BackupRestoreSection draft={draft} onRestoreConfig={onRestoreConfig} notify={notify} />
+        <TooltipProvider>
+          <BackupRestoreSection draft={draft} onRestoreConfig={onRestoreConfig} notify={notify} />
+        </TooltipProvider>
       );
 
-      expect(screen.getByText('安全提示：导出配置不包含敏感密钥')).toBeInTheDocument();
+      expect(
+        screen.getByText('导出自动移除密码、API Key、Bot Token、Webhook 密钥及敏感请求头。')
+      ).toBeInTheDocument();
+      expect(
+        screen.getByText('当前实例恢复时留空密钥自动保留；新实例导入后需补填凭证。')
+      ).toBeInTheDocument();
 
       await user.click(screen.getByRole('button', { name: /导出 JSON 配置文件/ }));
       expect(createMock).toHaveBeenCalledTimes(1);
@@ -78,11 +86,13 @@ describe('BackupRestoreSection', () => {
     });
 
     render(
-      <BackupRestoreSection
-        draft={makeConfig()}
-        onRestoreConfig={onRestoreConfig}
-        notify={notify}
-      />
+      <TooltipProvider>
+        <BackupRestoreSection
+          draft={makeConfig()}
+          onRestoreConfig={onRestoreConfig}
+          notify={notify}
+        />
+      </TooltipProvider>
     );
 
     const fileInput = document.querySelector('input[type="file"]') as HTMLInputElement;

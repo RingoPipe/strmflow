@@ -166,7 +166,7 @@ pub struct SaCleanupReq {
     pub pool_id: String,
     #[serde(default)]
     pub account_ids: Vec<String>,
-    // Stage 1: Shared Drive Permission Revoke
+    // Shared Drive permission revoke
     #[serde(default)]
     pub revoke_drive_permissions: bool,
     #[serde(default)]
@@ -175,19 +175,19 @@ pub struct SaCleanupReq {
     pub drive_ids: Vec<String>,
     #[serde(default)]
     pub group_email: String,
-    // Stage 2: Org Group Cleanup (Mode 1)
+    // Org group cleanup (Mode 1)
     #[serde(default)]
     pub remove_from_org_group: bool,
     #[serde(default)]
     pub delete_org_group: bool,
     #[serde(default)]
     pub org_group_account_id: String,
-    // Stage 3: Cloud GCP SA Deletion (keeps GCP project intact)
+    // Cloud GCP SA deletion (keeps GCP project intact)
     #[serde(default)]
     pub delete_gcp_sas: bool,
     #[serde(default)]
     pub gcp_account_id: String,
-    // Stage 4: Local StrmFlow Record Cleanup
+    // Local StrmFlow record cleanup
     #[serde(default)]
     pub delete_local_sas: bool,
     #[serde(default)]
@@ -231,11 +231,9 @@ pub struct SaCleanupReport {
     pub duration_ms: u128,
     pub total_matched: usize,
     pub total_executed: usize,
-    // Stage 1
     pub drive_matched: usize,
     pub drive_revoked: usize,
     pub drive_items: Vec<SaRevokeItem>,
-    // Stage 2
     pub is_free_google_group: bool,
     pub free_group_manage_url: String,
     pub org_group_email: String,
@@ -244,11 +242,9 @@ pub struct SaCleanupReport {
     pub org_group_members: Vec<OrgGroupCleanupMemberItem>,
     pub org_group_will_delete: bool,
     pub org_group_deleted: bool,
-    // Stage 3
     pub gcp_sas_matched: usize,
     pub gcp_sas_deleted: usize,
     pub gcp_sas: Vec<GcpSaCleanupItem>,
-    // Stage 4
     pub local_sas_matched: usize,
     pub local_sas_deleted: usize,
     pub local_sas: Vec<LocalSaCleanupItem>,

@@ -36,10 +36,6 @@ pub(super) fn router() -> Router<ApiState> {
         .route("/fm/local-organize", post(fm_local_organize))
 }
 
-// ============================================================================
-// Multi-Medium File Manager Handlers (`/api/fm/*`)
-// ============================================================================
-
 async fn fm_list_media(State(st): State<ApiState>) -> ApiResult<Vec<filemanager::FmStorageMedium>> {
     let list = filemanager::list_storage_media(&st.coord)
         .await

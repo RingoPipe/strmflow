@@ -1,7 +1,7 @@
 import type { AppConfig, WorkflowNode } from '../../../types';
 import { Switch, inputCls, selectCls, textareaCls } from '../../UiPrimitives';
 
-export interface IntegrationConfigEditorProps {
+interface IntegrationConfigEditorProps {
   selectedNode: WorkflowNode;
   config: AppConfig;
   onUpdateConfig: (patch: Record<string, unknown>) => void;

@@ -31,7 +31,7 @@ export const defaultCloudTreeLoader: CloudTreeNodeLoader<CloudNode> = async ({
   };
 };
 
-export interface UseCloudTreeBrowserOptions<TNode = CloudNode> {
+interface UseCloudTreeBrowserOptions<TNode = CloudNode> {
   initialRootId?: string;
   loader?: CloudTreeNodeLoader<TNode>;
   onError?: (err: Error) => void;

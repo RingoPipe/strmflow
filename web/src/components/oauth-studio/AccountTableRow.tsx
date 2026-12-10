@@ -156,7 +156,7 @@ export function AccountTableRow({
               type="button"
               onClick={() => onDirectCleanup(account)}
               className={btnGhostCls}
-              title="无需建号池，直接联动清理此 SA 的共享盘权限 / 群组 / GCP 云端 / 号池与本地记录"
+              title="联动清理共享盘、群组与云端 SA"
             >
               <ShieldOff className="h-3.5 w-3.5 text-amber-600" /> 清理流
             </button>

@@ -149,8 +149,8 @@ describe('WorkflowCanvas', () => {
 
     // Resolved task name summary and node run status badges
     expect(screen.getByText(/Movies Sync/)).toBeInTheDocument();
-    expect(screen.getByText('✓ 42ms')).toBeInTheDocument();
-    expect(screen.getByText('✗ 失败')).toBeInTheDocument();
+    expect(screen.getByText('42ms')).toBeInTheDocument();
+    expect(screen.getByText('失败')).toBeInTheDocument();
     expect(screen.getByText('跳过')).toBeInTheDocument();
 
     // Existing edges have accessible labels

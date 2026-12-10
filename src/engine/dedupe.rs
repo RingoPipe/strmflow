@@ -73,7 +73,7 @@ impl SyncCoordinator {
             "drive_dedupe",
             &drive.drive_id,
             &drive.drive_name,
-            "一键整合去重",
+            "批量整合去重",
             &init_phase,
         );
         let coord = self.clone();
@@ -90,7 +90,7 @@ impl SyncCoordinator {
                 coord.emit_log(
                     "ERROR",
                     "Dedupe",
-                    format!("网盘 '{}' 一键整合失败: {}", dname, e),
+                    format!("网盘 '{}' 批量整合失败: {}", dname, e),
                 );
             }
         });
@@ -185,7 +185,7 @@ impl SyncCoordinator {
                     "drive_dedupe",
                     &drive.drive_id,
                     &drive.drive_name,
-                    "一键整合去重",
+                    "批量整合去重",
                     &init_phase,
                 );
                 let jid = g.id().to_string();
@@ -245,7 +245,7 @@ impl SyncCoordinator {
                 },
                 "Dedupe",
                 format!(
-                    "网盘 '{}' 一键整合完成：合并目录 {}（移动子项 {}，回收空壳 {}），去重一致文件 {}，冲突处理(回收 {}/改名 {}/跳过 {})，回收0B文件 {}，回收空目录 {}，错误 {}，耗时 {}ms",
+                    "网盘 '{}' 批量整合完成：合并目录 {}（移动子项 {}，回收空壳 {}），去重一致文件 {}，冲突处理(回收 {}/改名 {}/跳过 {})，回收0B文件 {}，回收空目录 {}，错误 {}，耗时 {}ms",
                     drive.drive_name,
                     report.dirs_merged,
                     report.children_moved,

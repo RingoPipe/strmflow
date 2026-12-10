@@ -9,8 +9,6 @@ use std::time::Duration;
 
 #[tokio::test]
 async fn test_pool_accounts_bounds_probe_concurrency() {
-    use rsa::pkcs8::EncodePrivateKey;
-    use rsa::RsaPrivateKey;
     use std::sync::atomic::{AtomicUsize, Ordering};
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
@@ -64,14 +62,9 @@ async fn test_pool_accounts_bounds_probe_concurrency() {
     cfg.auth.api_token = "pool-probe-admin-token".into();
     let state = build_test_api_state(tmp.path(), &cfg);
 
-    // Generate one RSA key and reuse it across 24 distinct Service Account records
+    // Reuse the shared 2048-bit RSA key fixture across 24 distinct Service Account records
     // (> POOL_ACCOUNT_TEST_CONCURRENCY = 16) to trigger queueing under the semaphore.
-    let mut rng = rand::thread_rng();
-    let pk = RsaPrivateKey::new(&mut rng, 2048).expect("generate test RSA key");
-    let pem = pk
-        .to_pkcs8_pem(rsa::pkcs8::LineEnding::LF)
-        .expect("encode PKCS#8 PEM")
-        .to_string();
+    let pem = crate::gdrive::test_sa_private_key_pem().to_string();
 
     state
         .coord
@@ -164,8 +157,6 @@ async fn test_pool_accounts_bounds_probe_concurrency() {
 #[tokio::test]
 async fn test_pool_probe_api_omits_upstream_token_error_body() {
     use axum::routing::post;
-    use rsa::pkcs8::EncodePrivateKey;
-    use rsa::RsaPrivateKey;
     use tower::ServiceExt;
 
     let mock_router = Router::new().route(
@@ -195,12 +186,7 @@ async fn test_pool_probe_api_omits_upstream_token_error_body() {
         .gdrive
         .set_test_token_uri_override(format!("http://{}/token", addr));
 
-    let mut rng = rand::thread_rng();
-    let pk = RsaPrivateKey::new(&mut rng, 2048).expect("generate RSA key");
-    let pem = pk
-        .to_pkcs8_pem(rsa::pkcs8::LineEnding::LF)
-        .expect("encode PKCS#8 PEM")
-        .to_string();
+    let pem = crate::gdrive::test_sa_private_key_pem().to_string();
 
     let acc = GoogleAccount {
         id: "sa-redact-api".to_string(),
