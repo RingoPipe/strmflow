@@ -221,3 +221,323 @@ async fn test_write_strm_if_changed_async_matches_sync_behavior() {
         "http://example.com/e01-v2.mkv"
     );
 }
+
+#[test]
+fn test_scoped_root_validator_rejects_traversal_and_caches_verified_parents() {
+    let tmp = tempfile::tempdir().unwrap();
+    let base = tmp.path().join("strm_out").join("sub");
+    let season_dir = base.join("ShowA").join("Season 1");
+    std::fs::create_dir_all(&season_dir).unwrap();
+
+    let mut validator = ScopedRootValidator::new(&base).unwrap();
+    assert_eq!(validator.verified_dir_count(), 0);
+
+    let bad_inputs = [
+        r"..\canary.mkv",
+        "../canary.mkv",
+        "..",
+        ".",
+        "a/../../b.mkv",
+        "a/./b.mkv",
+        "/etc/passwd",
+        r"\windows\system32",
+        "good/bad\0name.mkv",
+        "",
+    ];
+    for bad in bad_inputs {
+        assert!(
+            validator.safe_join(bad).is_err(),
+            "ScopedRootValidator::safe_join must reject '{}'",
+            bad
+        );
+        assert!(
+            validator.target_strm_path(bad).is_err(),
+            "ScopedRootValidator::target_strm_path must reject '{}'",
+            bad
+        );
+    }
+
+    let first = validator
+        .target_strm_path("ShowA/Season 1/S01E01.mkv")
+        .unwrap();
+    assert_eq!(first, season_dir.join("S01E01.strm"));
+    // Both ShowA and ShowA/Season 1 are verified non-symlink directories.
+    assert_eq!(validator.verified_dir_count(), 2);
+
+    // Subsequent files in the same directory reuse the cached parent without growing cache.
+    let second = validator
+        .target_strm_path("ShowA/Season 1/S01E02.mkv")
+        .unwrap();
+    assert_eq!(second, season_dir.join("S01E02.strm"));
+    assert_eq!(validator.verified_dir_count(), 2);
+
+    // Nonexistent parent directories stop at NotFound and are never cached.
+    let missing = validator
+        .target_strm_path("ShowB/Season 2/S02E01.mkv")
+        .unwrap();
+    assert_eq!(
+        missing,
+        base.join("ShowB").join("Season 2").join("S02E01.strm")
+    );
+    assert_eq!(validator.verified_dir_count(), 2);
+}
+
+#[cfg(unix)]
+#[test]
+fn test_scoped_root_validator_blocks_symlink_escapes_and_never_caches_symlinks() {
+    use std::os::unix::fs::symlink;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let base = tmp.path().join("strm_out").join("sub");
+    let outside = tmp.path().join("outside");
+    let real_inside = base.join("real_inside");
+    std::fs::create_dir_all(&real_inside).unwrap();
+    std::fs::create_dir_all(&outside).unwrap();
+
+    // Directory symlink pointing outside root must be rejected.
+    let evil_dir = base.join("escape_dir");
+    symlink(&outside, &evil_dir).unwrap();
+
+    // Dangling symlink pointing outside root must be rejected.
+    let dangling = base.join("dangling_link");
+    symlink(outside.join("nonexistent"), &dangling).unwrap();
+
+    // Pre-existing .strm file symlink pointing outside root must be rejected even when cached parent exists.
+    let outside_file = outside.join("target.strm");
+    std::fs::write(&outside_file, "secret").unwrap();
+    let evil_strm = real_inside.join("movie.strm");
+    symlink(&outside_file, &evil_strm).unwrap();
+
+    // In-root directory symlink is allowed but must never be cached as a regular directory.
+    let in_root_link = base.join("alias_inside");
+    symlink(&real_inside, &in_root_link).unwrap();
+
+    let mut validator = ScopedRootValidator::new(&base).unwrap();
+    assert!(validator.safe_join("escape_dir/canary.mkv").is_err());
+    assert!(validator.target_strm_path("escape_dir/canary.mkv").is_err());
+    assert!(validator.safe_join("dangling_link/canary.mkv").is_err());
+    assert!(validator
+        .target_strm_path("dangling_link/canary.mkv")
+        .is_err());
+
+    // Prime cache with a valid sibling in real_inside, then verify leaf symlink is still caught.
+    let ok = validator.target_strm_path("real_inside/legit.mkv").unwrap();
+    assert_eq!(ok, real_inside.join("legit.strm"));
+    assert_eq!(validator.verified_dir_count(), 1);
+    assert!(validator.target_strm_path("real_inside/movie.mkv").is_err());
+
+    // Traversing through an in-root symlink must succeed for valid leaves and not cache the symlink.
+    let aliased_ok = validator
+        .target_strm_path("alias_inside/legit.mkv")
+        .unwrap();
+    assert_eq!(aliased_ok, in_root_link.join("legit.strm"));
+    assert_eq!(validator.verified_dir_count(), 1);
+    assert!(validator
+        .target_strm_path("alias_inside/movie.mkv")
+        .is_err());
+}
+
+#[test]
+fn test_windows_verbatim_prefix_matches_filemanager_security_containment() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("media_root");
+    std::fs::create_dir_all(&root).unwrap();
+
+    let canon_root = crate::path_utils::canonicalize_clean(&root).unwrap();
+    let sec_canon_root = crate::filemanager::canonicalize_clean(&root).unwrap();
+    assert_eq!(canon_root, sec_canon_root);
+
+    let verbatim_backslash = PathBuf::from(format!(r"\\?\{}", canon_root.to_string_lossy()));
+    let verbatim_slash = PathBuf::from(format!("//?/{}", canon_root.to_string_lossy()));
+
+    let mut v_bs = ScopedRootValidator::with_guards(
+        &verbatim_backslash,
+        Some(vec![verbatim_slash.clone()]),
+        None,
+    )
+    .unwrap();
+    let mut v_sl = ScopedRootValidator::with_guards(
+        &verbatim_slash,
+        Some(vec![verbatim_backslash.clone()]),
+        None,
+    )
+    .unwrap();
+
+    assert_eq!(v_bs.resolved_base(), canon_root.as_path());
+    assert_eq!(v_sl.resolved_base(), canon_root.as_path());
+
+    let p_bs = v_bs.target_strm_path("Anime/S01E01.mkv").unwrap();
+    let p_sl = v_sl.target_strm_path("Anime/S01E01.mkv").unwrap();
+    assert_eq!(p_bs, canon_root.join("Anime").join("S01E01.strm"));
+    assert_eq!(p_bs, p_sl);
+}
+
+#[tokio::test]
+async fn test_async_path_validation_wrappers_and_batch() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("strm_async");
+    std::fs::create_dir_all(root.join("ShowA").join("Season 1")).unwrap();
+
+    let joined = safe_join_under_root_async(root.clone(), "ShowA/Season 1/poster.jpg".into())
+        .await
+        .unwrap();
+    assert_eq!(
+        joined,
+        root.join("ShowA").join("Season 1").join("poster.jpg")
+    );
+
+    let strm = target_strm_file_path_async(root.clone(), "ShowA/Season 1/S01E01.mkv".into())
+        .await
+        .unwrap();
+    assert_eq!(
+        strm,
+        root.join("ShowA").join("Season 1").join("S01E01.strm")
+    );
+
+    let batch = validate_target_strm_paths_batch_async(vec![
+        (root.clone(), "ShowA/Season 1/S01E01.mkv".into()),
+        (root.clone(), "../escape.mkv".into()),
+        (root.clone(), "ShowA/Season 1/S01E02.mkv".into()),
+    ])
+    .await
+    .unwrap();
+    assert_eq!(batch.len(), 3);
+    assert!(batch[0].is_ok());
+    assert!(batch[1].is_err());
+    assert!(batch[2].is_ok());
+}
+
+#[test]
+#[ignore = "Performance benchmark for 10,000 3-segment paths across 200 directories"]
+fn bench_scoped_root_validator_10k_paths() {
+    let tmp = tempfile::tempdir().unwrap();
+    let base = tmp.path().join("strm_bench");
+    std::fs::create_dir_all(&base).unwrap();
+
+    let mut rel_paths = Vec::with_capacity(10_000);
+    for dir_idx in 0..200 {
+        let dir_rel = format!("Show_{:03}/Season_01", dir_idx);
+        std::fs::create_dir_all(base.join(&dir_rel)).unwrap();
+        for ep_idx in 0..50 {
+            rel_paths.push(format!("{}/S01E{:02}.mkv", dir_rel, ep_idx + 1));
+        }
+    }
+
+    let t0 = std::time::Instant::now();
+    let mut validator = ScopedRootValidator::new(&base).unwrap();
+    let mut ok_count = 0usize;
+    for rel in &rel_paths {
+        let p = validator.target_strm_path(rel).unwrap();
+        if p.extension().and_then(|e| e.to_str()) == Some("strm") {
+            ok_count += 1;
+        }
+    }
+    let elapsed = t0.elapsed();
+    assert_eq!(ok_count, 10_000);
+    assert_eq!(validator.verified_dir_count(), 400);
+    println!(
+        "[bench_scoped_root_validator_10k_paths] validated {} paths in {:?} ({:.2} us/path)",
+        ok_count,
+        elapsed,
+        elapsed.as_secs_f64() * 1_000_000.0 / ok_count as f64
+    );
+}
+
+#[test]
+#[ignore = "Legacy double-pass baseline benchmark for 10,000 3-segment paths across 200 directories"]
+fn bench_legacy_double_pass_10k_paths() {
+    fn legacy_resolve(path: &Path) -> Result<PathBuf> {
+        let abs = if path.is_absolute() {
+            path.to_path_buf()
+        } else {
+            std::env::current_dir()?.join(path)
+        };
+        let mut suffix = Vec::new();
+        let mut cur = abs.as_path();
+        loop {
+            if cur.exists() {
+                let mut resolved = std::fs::canonicalize(cur)?;
+                for comp in suffix.into_iter().rev() {
+                    resolved.push(comp);
+                }
+                return Ok(resolved);
+            }
+            match (cur.parent(), cur.file_name()) {
+                (Some(parent), Some(name)) => {
+                    suffix.push(name.to_os_string());
+                    cur = parent;
+                }
+                _ => return Ok(abs),
+            }
+        }
+    }
+
+    fn legacy_verify(base: &Path, resolved_base: &Path, candidate: &Path) -> Result<()> {
+        if !candidate.starts_with(base) || candidate == base {
+            bail!("escapes root");
+        }
+        if let Ok(meta) = std::fs::symlink_metadata(candidate) {
+            if meta.file_type().is_symlink() {
+                let canon = std::fs::canonicalize(candidate)?;
+                if !canon.starts_with(resolved_base) || canon == resolved_base {
+                    bail!("symlink escapes root");
+                }
+            }
+        }
+        let resolved_candidate = legacy_resolve(candidate)?;
+        if !resolved_candidate.starts_with(resolved_base) || resolved_candidate == resolved_base {
+            bail!("resolved escapes root");
+        }
+        Ok(())
+    }
+
+    fn legacy_target_strm(base: &Path, rel: &str) -> Result<PathBuf> {
+        let resolved_base = legacy_resolve(base)?;
+        let mut out = base.to_path_buf();
+        for seg in rel.split('/').filter(|s| !s.is_empty()) {
+            out.push(seg);
+            if let Ok(meta) = std::fs::symlink_metadata(&out) {
+                let canon = std::fs::canonicalize(&out)?;
+                if !canon.starts_with(&resolved_base) || canon == resolved_base {
+                    bail!("escapes root");
+                }
+                let _ = meta;
+            }
+        }
+        legacy_verify(base, &resolved_base, &out)?;
+        out.set_extension("strm");
+        let resolved_base2 = legacy_resolve(base)?;
+        legacy_verify(base, &resolved_base2, &out)?;
+        Ok(out)
+    }
+
+    let tmp = tempfile::tempdir().unwrap();
+    let base = tmp.path().join("strm_bench_legacy");
+    std::fs::create_dir_all(&base).unwrap();
+
+    let mut rel_paths = Vec::with_capacity(10_000);
+    for dir_idx in 0..200 {
+        let dir_rel = format!("Show_{:03}/Season_01", dir_idx);
+        std::fs::create_dir_all(base.join(&dir_rel)).unwrap();
+        for ep_idx in 0..50 {
+            rel_paths.push(format!("{}/S01E{:02}.mkv", dir_rel, ep_idx + 1));
+        }
+    }
+
+    let t0 = std::time::Instant::now();
+    let mut ok_count = 0usize;
+    for rel in &rel_paths {
+        let p = legacy_target_strm(&base, rel).unwrap();
+        if p.extension().and_then(|e| e.to_str()) == Some("strm") {
+            ok_count += 1;
+        }
+    }
+    let elapsed = t0.elapsed();
+    assert_eq!(ok_count, 10_000);
+    println!(
+        "[bench_legacy_double_pass_10k_paths] validated {} paths in {:?} ({:.2} us/path)",
+        ok_count,
+        elapsed,
+        elapsed.as_secs_f64() * 1_000_000.0 / ok_count as f64
+    );
+}

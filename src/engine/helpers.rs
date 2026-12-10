@@ -121,6 +121,30 @@ impl SyncCoordinator {
         })
     }
 
+    pub(super) async fn resolve_mapping_strm_root_async(
+        base_strm_dir: &Path,
+        strm_sub_dir: &str,
+    ) -> PathBuf {
+        let sub = strm_sub_dir.trim();
+        if sub.is_empty() {
+            return base_strm_dir.to_path_buf();
+        }
+        let sub_path = Path::new(sub);
+        if sub_path.is_absolute() || sub.contains(':') {
+            return sub_path.to_path_buf();
+        }
+        Self::join_rel_async(base_strm_dir.to_path_buf(), sub.to_string())
+            .await
+            .unwrap_or_else(|e| {
+                tracing::warn!(
+                    sub = %sub,
+                    error = %e,
+                    "Unsafe strm_sub_dir rejected; falling back to base_strm_dir"
+                );
+                base_strm_dir.to_path_buf()
+            })
+    }
+
     pub fn resolve_mapping_mount_root(
         task: &SyncTask,
         drive_name: &str,
@@ -307,6 +331,10 @@ impl SyncCoordinator {
 
     pub(super) fn join_rel(base: &Path, rel: &str) -> Result<PathBuf> {
         join_rel_path(base, rel)
+    }
+
+    pub(super) async fn join_rel_async(base: PathBuf, rel: String) -> Result<PathBuf> {
+        safe_join_under_root_async(base, rel).await
     }
 
     pub(super) fn format_human_bytes(bytes: i64) -> String {

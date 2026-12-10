@@ -520,3 +520,134 @@ async fn test_fm_sync_and_transfer_items_contain_traversal_drive_nodes() {
         assert!(!dl_parent.join("canary_escape_dd.mkv").exists());
     }
 }
+
+#[tokio::test]
+async fn test_compare_cloud_vs_local_strm_preserves_allowed_roots_and_data_dir_guards() {
+    let tmp = tempfile::tempdir().unwrap();
+    let data_dir = tmp.path().join("app_data");
+    let allowed_root = tmp.path().join("allowed_strm");
+    let outside_root = tmp.path().join("outside_strm");
+    std::fs::create_dir_all(&data_dir).unwrap();
+    std::fs::create_dir_all(allowed_root.join("ShowA")).unwrap();
+    std::fs::create_dir_all(&outside_root).unwrap();
+    std::fs::write(
+        allowed_root.join("ShowA").join("S01E01.strm"),
+        "/mnt/ShowA/S01E01.mkv",
+    )
+    .unwrap();
+
+    let db = Database::open(&data_dir.join("test.db")).unwrap();
+    let mut cfg = db.load_config().unwrap();
+    cfg.file_manager_roots.push(FileManagerRoot {
+        id: "root-allowed".into(),
+        name: "Allowed".into(),
+        path: allowed_root.to_string_lossy().to_string(),
+    });
+    db.save_config(&cfg).await.unwrap();
+
+    let drive = DriveRecord {
+        drive_id: "drv-cmp".into(),
+        account_id: "acc-cmp".into(),
+        watch_account_id: String::new(),
+        pool_id: String::new(),
+        pull_concurrency_mode: "auto".into(),
+        pull_concurrency: 0,
+        pull_stream_cap: 0,
+        pull_calibrated_at: None,
+        drive_name: "MediaDrive".into(),
+        remark: String::new(),
+        is_team_drive: false,
+        start_page_token: "1".into(),
+        watch_channel_id: String::new(),
+        watch_resource_id: String::new(),
+        watch_expiration: None,
+        total_nodes: 2,
+        last_full_sync_at: None,
+        last_inc_sync_at: None,
+    };
+    db.upsert_drive(&drive).await.unwrap();
+    db.replace_drive_tree(
+        &drive,
+        &[
+            CloudNode {
+                id: "dir-show".into(),
+                drive_id: "drv-cmp".into(),
+                parent_id: "drv-cmp".into(),
+                name: "ShowA".into(),
+                mime_type: "application/vnd.google-apps.folder".into(),
+                is_dir: true,
+                size: 0,
+                md5_checksum: String::new(),
+                modified_time: 100,
+                shortcut_target_id: String::new(),
+                shortcut_target_mime: String::new(),
+                trashed: false,
+            },
+            CloudNode {
+                id: "vid-1".into(),
+                drive_id: "drv-cmp".into(),
+                parent_id: "dir-show".into(),
+                name: "S01E01.mkv".into(),
+                mime_type: "video/x-matroska".into(),
+                is_dir: false,
+                size: 50 * 1024 * 1024,
+                md5_checksum: "m1".into(),
+                modified_time: 100,
+                shortcut_target_id: String::new(),
+                shortcut_target_mime: String::new(),
+                trashed: false,
+            },
+        ],
+    )
+    .await
+    .unwrap();
+
+    let coord = SyncCoordinator::new(
+        db,
+        crate::gdrive::GoogleDriveHub::new("", 4.0).unwrap(),
+        crate::integrations::IntegrationDispatcher::new().unwrap(),
+    );
+
+    // Allowed root succeeds and matches the existing .strm file.
+    let ok_resp = compare_cloud_vs_local_strm(
+        &coord,
+        &FmCompareStrmReq {
+            drive_id: "drv-cmp".into(),
+            folder_id: "drv-cmp".into(),
+            task_id: String::new(),
+            local_strm_dir: allowed_root.to_string_lossy().to_string(),
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(ok_resp.matched_count, 1);
+    assert!(ok_resp.missing_local.is_empty());
+
+    // Outside root must be denied.
+    let err_outside = compare_cloud_vs_local_strm(
+        &coord,
+        &FmCompareStrmReq {
+            drive_id: "drv-cmp".into(),
+            folder_id: "drv-cmp".into(),
+            task_id: String::new(),
+            local_strm_dir: outside_root.to_string_lossy().to_string(),
+        },
+    )
+    .await
+    .unwrap_err();
+    assert!(is_access_denied_error(&err_outside.to_string()));
+
+    // Application data_dir must be denied.
+    let err_data = compare_cloud_vs_local_strm(
+        &coord,
+        &FmCompareStrmReq {
+            drive_id: "drv-cmp".into(),
+            folder_id: "drv-cmp".into(),
+            task_id: String::new(),
+            local_strm_dir: data_dir.to_string_lossy().to_string(),
+        },
+    )
+    .await
+    .unwrap_err();
+    assert!(is_access_denied_error(&err_data.to_string()));
+}

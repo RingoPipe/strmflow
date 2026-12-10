@@ -1,7 +1,11 @@
+use crate::filemanager::ACCESS_DENIED_PREFIX;
 use crate::models::{CloudLinkType, StrmMode, SyncTask};
+use crate::path_utils::{canonicalize_clean, strip_windows_verbatim_prefix};
 use anyhow::{anyhow, bail, Result};
 use percent_encoding::{utf8_percent_encode, AsciiSet, CONTROLS};
-use std::collections::HashSet;
+use std::borrow::Cow;
+use std::collections::{HashMap, HashSet};
+use std::ffi::OsStr;
 use std::path::{Component, Path, PathBuf};
 
 /// Characters to percent-encode inside each URL path segment (`#`, `?`, `%`, space, etc.)
@@ -184,21 +188,44 @@ pub fn build_strm_content(
     }
 }
 
+fn lexical_normalize_path(p: &Path) -> PathBuf {
+    let mut out = PathBuf::new();
+    for comp in p.components() {
+        match comp {
+            Component::Prefix(pref) => out.push(pref.as_os_str()),
+            Component::RootDir => out.push(comp.as_os_str()),
+            Component::CurDir => {}
+            Component::ParentDir => {
+                if !out.pop() && !p.is_absolute() {
+                    out.push("..");
+                }
+            }
+            Component::Normal(seg) => out.push(seg),
+        }
+    }
+    out
+}
+
 fn resolve_with_existing_ancestor(path: &Path) -> Result<PathBuf> {
-    let abs = if path.is_absolute() {
-        path.to_path_buf()
+    let clean = strip_windows_verbatim_prefix(path);
+    let abs = if clean.is_absolute() {
+        clean
     } else {
-        std::env::current_dir()?.join(path)
+        strip_windows_verbatim_prefix(&std::env::current_dir()?).join(clean)
     };
     let mut suffix = Vec::new();
     let mut cur = abs.as_path();
     loop {
-        if cur.exists() {
-            let mut resolved = std::fs::canonicalize(cur)?;
-            for comp in suffix.into_iter().rev() {
-                resolved.push(comp);
+        match canonicalize_clean(cur) {
+            Ok(mut resolved) => {
+                for comp in suffix.into_iter().rev() {
+                    resolved.push(comp);
+                }
+                return Ok(resolved);
             }
-            return Ok(resolved);
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(_) if !cur.exists() => {}
+            Err(e) => return Err(e.into()),
         }
         match (cur.parent(), cur.file_name()) {
             (Some(parent), Some(name)) => {
@@ -210,75 +237,29 @@ fn resolve_with_existing_ancestor(path: &Path) -> Result<PathBuf> {
     }
 }
 
-fn verify_path_contained_in_root(
-    base: &Path,
-    resolved_base: &Path,
-    candidate: &Path,
-) -> Result<()> {
-    if !candidate.starts_with(base) || candidate == base {
-        bail!(
-            "path '{}' escapes root '{}'",
-            candidate.display(),
-            base.display()
-        );
-    }
-
-    if let Ok(meta) = std::fs::symlink_metadata(candidate) {
-        if meta.file_type().is_symlink() {
-            let canon = std::fs::canonicalize(candidate).map_err(|e| {
-                anyhow!(
-                    "path '{}' traverses unresolvable symlink: {}",
-                    candidate.display(),
-                    e
-                )
-            })?;
-            if !canon.starts_with(resolved_base) || canon == resolved_base {
-                bail!(
-                    "symlink '{}' escapes root '{}'",
-                    candidate.display(),
-                    base.display()
-                );
-            }
-        }
-    }
-
-    let resolved_candidate = resolve_with_existing_ancestor(candidate)?;
-    if !resolved_candidate.starts_with(resolved_base) || resolved_candidate == resolved_base {
-        bail!(
-            "resolved path '{}' escapes root '{}'",
-            candidate.display(),
-            base.display()
-        );
-    }
-    Ok(())
-}
-
-/// Safely joins a relative path under `base`, rejecting traversal (`..`), current-dir (`.`),
-/// absolute/root/prefix components, NUL bytes, and symlink escapes.
-pub fn safe_join_under_root(base: &Path, rel: &str) -> Result<PathBuf> {
-    if rel.contains('\0') {
+fn validate_and_split_rel<'a>(raw: &'a str, normalized: &'a str) -> Result<Vec<&'a str>> {
+    if raw.contains('\0') {
         bail!("relative path contains NUL byte");
     }
-    if rel.starts_with('/') || rel.starts_with('\\') {
-        bail!("relative path must not be absolute: '{}'", rel);
+    if raw.starts_with('/') || raw.starts_with('\\') {
+        bail!("relative path must not be absolute: '{}'", raw);
     }
-    for comp in Path::new(rel).components() {
+    for comp in Path::new(raw).components() {
         match comp {
-            Component::Prefix(_) => bail!("relative path contains prefix component: '{}'", rel),
-            Component::RootDir => bail!("relative path contains root component: '{}'", rel),
+            Component::Prefix(_) => bail!("relative path contains prefix component: '{}'", raw),
+            Component::RootDir => bail!("relative path contains root component: '{}'", raw),
             Component::ParentDir => {
-                bail!("relative path contains parent traversal '..': '{}'", rel)
+                bail!("relative path contains parent traversal '..': '{}'", raw)
             }
-            Component::CurDir => bail!("relative path contains current-dir '.': '{}'", rel),
+            Component::CurDir => bail!("relative path contains current-dir '.': '{}'", raw),
             Component::Normal(_) => {}
         }
     }
 
-    let normalized = rel.replace('\\', "/");
-    let mut segments: Vec<&str> = Vec::new();
+    let mut segments: Vec<&'a str> = Vec::new();
     for seg in normalized.split('/').filter(|s| !s.is_empty()) {
         if seg == "." || seg == ".." {
-            bail!("relative path contains unsafe segment '{}': '{}'", seg, rel);
+            bail!("relative path contains unsafe segment '{}': '{}'", seg, raw);
         }
         for comp in Path::new(seg).components() {
             match comp {
@@ -286,7 +267,7 @@ pub fn safe_join_under_root(base: &Path, rel: &str) -> Result<PathBuf> {
                 _ => bail!(
                     "relative path contains invalid component '{}': '{}'",
                     seg,
-                    rel
+                    raw
                 ),
             }
         }
@@ -296,51 +277,355 @@ pub fn safe_join_under_root(base: &Path, rel: &str) -> Result<PathBuf> {
     if segments.is_empty() {
         bail!("relative path is empty");
     }
+    Ok(segments)
+}
 
-    let resolved_base = resolve_with_existing_ancestor(base)?;
-    let mut out = base.to_path_buf();
-    for seg in segments {
-        out.push(seg);
-        if let Ok(meta) = std::fs::symlink_metadata(&out) {
-            if meta.file_type().is_symlink() {
-                let canon = std::fs::canonicalize(&out).map_err(|e| {
-                    anyhow!(
-                        "path '{}' traverses unresolvable symlink: {}",
-                        out.display(),
-                        e
-                    )
-                })?;
-                if !canon.starts_with(&resolved_base) || canon == resolved_base {
-                    bail!(
-                        "symlink '{}' escapes root '{}'",
-                        out.display(),
-                        base.display()
-                    );
-                }
-            } else {
-                let canon = std::fs::canonicalize(&out)?;
-                if !canon.starts_with(&resolved_base) || canon == resolved_base {
-                    bail!(
-                        "resolved path '{}' escapes root '{}'",
-                        out.display(),
-                        base.display()
-                    );
+/// Batch-scoped path validator anchored to a single root directory.
+///
+/// Resolves `base` once at creation via `canonicalize_clean`, caches verified non-symlink
+/// parent directories for the lifetime of a single sync or transfer batch, and performs
+/// single-pass lexical + symlink-confinement checks on each candidate path.
+#[derive(Debug, Clone)]
+pub struct ScopedRootValidator {
+    base: PathBuf,
+    resolved_base: PathBuf,
+    allowed_roots: Option<Vec<PathBuf>>,
+    data_dir: Option<PathBuf>,
+    resolved_data_dir: Option<PathBuf>,
+    verified_dirs: HashSet<PathBuf>,
+}
+
+impl ScopedRootValidator {
+    /// Creates a validator rooted at `base` without `allowed_roots` or `data_dir` guards.
+    pub fn new(base: &Path) -> Result<Self> {
+        Self::with_guards(base, None, None)
+    }
+
+    /// Creates a validator rooted at `base` with optional `allowed_roots` and `data_dir` guards,
+    /// verifying root containment once at creation time.
+    pub fn with_guards(
+        base: &Path,
+        allowed_roots: Option<Vec<PathBuf>>,
+        data_dir: Option<PathBuf>,
+    ) -> Result<Self> {
+        let clean_base = strip_windows_verbatim_prefix(base);
+        let resolved_base = resolve_with_existing_ancestor(&clean_base)?;
+        let normalized_allowed_roots = allowed_roots.map(|roots| {
+            roots
+                .into_iter()
+                .map(|r| lexical_normalize_path(&strip_windows_verbatim_prefix(&r)))
+                .collect::<Vec<_>>()
+        });
+        let clean_data_dir =
+            data_dir.map(|dd| lexical_normalize_path(&strip_windows_verbatim_prefix(&dd)));
+        let resolved_data_dir = clean_data_dir
+            .as_deref()
+            .and_then(|dd| canonicalize_clean(dd).ok());
+
+        let validator = Self {
+            base: clean_base,
+            resolved_base,
+            allowed_roots: normalized_allowed_roots,
+            data_dir: clean_data_dir,
+            resolved_data_dir,
+            verified_dirs: HashSet::new(),
+        };
+        validator.check_guards(&validator.resolved_base, &validator.base)?;
+        Ok(validator)
+    }
+
+    pub fn base(&self) -> &Path {
+        &self.base
+    }
+
+    pub fn resolved_base(&self) -> &Path {
+        &self.resolved_base
+    }
+
+    /// Returns the number of verified non-symlink parent directories currently cached.
+    pub fn verified_dir_count(&self) -> usize {
+        self.verified_dirs.len()
+    }
+
+    fn is_in_data_dir(&self, resolved: &Path) -> bool {
+        let clean_p = lexical_normalize_path(&strip_windows_verbatim_prefix(resolved));
+        if let Some(ref dd) = self.data_dir {
+            if clean_p == *dd || clean_p.starts_with(dd) {
+                return true;
+            }
+        }
+        if let Some(ref canon_dd) = self.resolved_data_dir {
+            if clean_p == *canon_dd || clean_p.starts_with(canon_dd) {
+                return true;
+            }
+        }
+        false
+    }
+
+    fn check_guards(&self, resolved: &Path, display_path: &Path) -> Result<()> {
+        if self.is_in_data_dir(resolved) {
+            bail!(
+                "{}禁止访问应用数据目录 '{}'",
+                ACCESS_DENIED_PREFIX,
+                display_path.display()
+            );
+        }
+        if let Some(ref roots) = self.allowed_roots {
+            if !roots.iter().any(|root| resolved.starts_with(root)) {
+                bail!(
+                    "{}路径 '{}' 不在允许的本地根目录范围内",
+                    ACCESS_DENIED_PREFIX,
+                    display_path.display()
+                );
+            }
+        }
+        Ok(())
+    }
+
+    fn validate_segments(&mut self, parent_segments: &[&str], leaf: &OsStr) -> Result<PathBuf> {
+        let mut parent_path = self.base.clone();
+        let mut traversed_symlink = false;
+
+        if !parent_segments.is_empty() {
+            for seg in parent_segments {
+                parent_path.push(seg);
+            }
+            if !self.verified_dirs.contains(&parent_path) {
+                let mut cur = self.base.clone();
+                let mut missing = false;
+                for seg in parent_segments {
+                    cur.push(seg);
+                    if missing {
+                        continue;
+                    }
+                    if !traversed_symlink && self.verified_dirs.contains(&cur) {
+                        continue;
+                    }
+                    match std::fs::symlink_metadata(&cur) {
+                        Ok(meta) => {
+                            if meta.file_type().is_symlink() {
+                                traversed_symlink = true;
+                                let canon = canonicalize_clean(&cur).map_err(|e| {
+                                    anyhow!(
+                                        "path '{}' traverses unresolvable symlink: {}",
+                                        cur.display(),
+                                        e
+                                    )
+                                })?;
+                                if !canon.starts_with(&self.resolved_base)
+                                    || canon == self.resolved_base
+                                {
+                                    bail!(
+                                        "symlink '{}' escapes root '{}'",
+                                        cur.display(),
+                                        self.base.display()
+                                    );
+                                }
+                                self.check_guards(&canon, &cur)?;
+                            } else if meta.is_dir() {
+                                if traversed_symlink {
+                                    let canon = canonicalize_clean(&cur)?;
+                                    if !canon.starts_with(&self.resolved_base)
+                                        || canon == self.resolved_base
+                                    {
+                                        bail!(
+                                            "resolved path '{}' escapes root '{}'",
+                                            cur.display(),
+                                            self.base.display()
+                                        );
+                                    }
+                                    self.check_guards(&canon, &cur)?;
+                                } else {
+                                    self.verified_dirs.insert(cur.clone());
+                                }
+                            } else {
+                                if traversed_symlink {
+                                    let canon = canonicalize_clean(&cur)?;
+                                    if !canon.starts_with(&self.resolved_base)
+                                        || canon == self.resolved_base
+                                    {
+                                        bail!(
+                                            "resolved path '{}' escapes root '{}'",
+                                            cur.display(),
+                                            self.base.display()
+                                        );
+                                    }
+                                    self.check_guards(&canon, &cur)?;
+                                }
+                                missing = true;
+                            }
+                        }
+                        Err(e)
+                            if matches!(
+                                e.kind(),
+                                std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+                            ) =>
+                        {
+                            missing = true;
+                        }
+                        Err(e) => {
+                            return Err(anyhow!(
+                                "failed to inspect path '{}': {}",
+                                cur.display(),
+                                e
+                            ));
+                        }
+                    }
                 }
             }
         }
+
+        let mut candidate = parent_path;
+        candidate.push(leaf);
+        if !candidate.starts_with(&self.base) || candidate == self.base {
+            bail!(
+                "path '{}' escapes root '{}'",
+                candidate.display(),
+                self.base.display()
+            );
+        }
+
+        // Always inspect the final leaf path and never cache leaf files or symlinks.
+        match std::fs::symlink_metadata(&candidate) {
+            Ok(meta) => {
+                if meta.file_type().is_symlink() {
+                    let canon = canonicalize_clean(&candidate).map_err(|e| {
+                        anyhow!(
+                            "path '{}' traverses unresolvable symlink: {}",
+                            candidate.display(),
+                            e
+                        )
+                    })?;
+                    if !canon.starts_with(&self.resolved_base) || canon == self.resolved_base {
+                        bail!(
+                            "symlink '{}' escapes root '{}'",
+                            candidate.display(),
+                            self.base.display()
+                        );
+                    }
+                    self.check_guards(&canon, &candidate)?;
+                } else if traversed_symlink {
+                    let canon = canonicalize_clean(&candidate)?;
+                    if !canon.starts_with(&self.resolved_base) || canon == self.resolved_base {
+                        bail!(
+                            "resolved path '{}' escapes root '{}'",
+                            candidate.display(),
+                            self.base.display()
+                        );
+                    }
+                    self.check_guards(&canon, &candidate)?;
+                }
+            }
+            Err(e)
+                if matches!(
+                    e.kind(),
+                    std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+                ) => {}
+            Err(e) => {
+                return Err(anyhow!(
+                    "failed to inspect path '{}': {}",
+                    candidate.display(),
+                    e
+                ));
+            }
+        }
+
+        if self.data_dir.is_some() {
+            let mut resolved_candidate = self.resolved_base.clone();
+            for seg in parent_segments {
+                resolved_candidate.push(seg);
+            }
+            resolved_candidate.push(leaf);
+            self.check_guards(&resolved_candidate, &candidate)?;
+        }
+
+        Ok(candidate)
     }
 
-    verify_path_contained_in_root(base, &resolved_base, &out)?;
-    Ok(out)
+    /// Safely joins a relative path under `base`, rejecting traversal, root/prefix components,
+    /// NUL bytes, symlink escapes, and any configured `allowed_roots`/`data_dir` violations.
+    pub fn safe_join(&mut self, rel: &str) -> Result<PathBuf> {
+        let normalized: Cow<'_, str> = if rel.contains('\\') {
+            Cow::Owned(rel.replace('\\', "/"))
+        } else {
+            Cow::Borrowed(rel)
+        };
+        let segments = validate_and_split_rel(rel, &normalized)?;
+        let (leaf, parent_segments) = segments
+            .split_last()
+            .ok_or_else(|| anyhow!("relative path is empty"))?;
+        self.validate_segments(parent_segments, OsStr::new(leaf))
+    }
+
+    /// Computes the target `.strm` filename lexically before touching the filesystem, then
+    /// validates parent directories and the final `.strm` leaf in a single pass.
+    pub fn target_strm_path(&mut self, rel_path: &str) -> Result<PathBuf> {
+        let normalized: Cow<'_, str> = if rel_path.contains('\\') {
+            Cow::Owned(rel_path.replace('\\', "/"))
+        } else {
+            Cow::Borrowed(rel_path)
+        };
+        let segments = validate_and_split_rel(rel_path, &normalized)?;
+        let (last_seg, parent_segments) = segments
+            .split_last()
+            .ok_or_else(|| anyhow!("relative path is empty"))?;
+        let mut strm_leaf = PathBuf::from(last_seg);
+        strm_leaf.set_extension("strm");
+        self.validate_segments(parent_segments, strm_leaf.as_os_str())
+    }
+}
+
+/// Safely joins a relative path under `base`, rejecting traversal (`..`), current-dir (`.`),
+/// absolute/root/prefix components, NUL bytes, and symlink escapes.
+pub fn safe_join_under_root(base: &Path, rel: &str) -> Result<PathBuf> {
+    ScopedRootValidator::new(base)?.safe_join(rel)
 }
 
 /// Maps `rel_path` (`孤独摇滚/Season 1/S01E01.mkv`) -> `<strm_output_dir>/孤独摇滚/Season 1/S01E01.strm`
 pub fn target_strm_file_path(strm_output_dir: &Path, rel_path: &str) -> Result<PathBuf> {
-    let mut out = safe_join_under_root(strm_output_dir, rel_path)?;
-    out.set_extension("strm");
-    let resolved_base = resolve_with_existing_ancestor(strm_output_dir)?;
-    verify_path_contained_in_root(strm_output_dir, &resolved_base, &out)?;
-    Ok(out)
+    ScopedRootValidator::new(strm_output_dir)?.target_strm_path(rel_path)
+}
+
+/// Async wrapper around [`safe_join_under_root`] that offloads filesystem checks onto
+/// Tokio's blocking thread pool.
+pub async fn safe_join_under_root_async(base: PathBuf, rel: String) -> Result<PathBuf> {
+    tokio::task::spawn_blocking(move || safe_join_under_root(&base, &rel))
+        .await
+        .map_err(|e| anyhow!("安全路径拼接任务异常: {}", e))?
+}
+
+/// Async wrapper around [`target_strm_file_path`] that offloads filesystem checks onto
+/// Tokio's blocking thread pool.
+pub async fn target_strm_file_path_async(
+    strm_output_dir: PathBuf,
+    rel_path: String,
+) -> Result<PathBuf> {
+    tokio::task::spawn_blocking(move || target_strm_file_path(&strm_output_dir, &rel_path))
+        .await
+        .map_err(|e| anyhow!("STRM 目标路径校验任务异常: {}", e))?
+}
+
+/// Batch-validates `(strm_output_dir, rel_path)` pairs on Tokio's blocking thread pool,
+/// reusing one [`ScopedRootValidator`] per distinct root directory within the batch.
+pub async fn validate_target_strm_paths_batch_async(
+    items: Vec<(PathBuf, String)>,
+) -> Result<Vec<Result<PathBuf>>> {
+    tokio::task::spawn_blocking(move || {
+        let mut validators: HashMap<PathBuf, Result<ScopedRootValidator, String>> = HashMap::new();
+        let mut results = Vec::with_capacity(items.len());
+        for (root, rel) in items {
+            let entry = validators
+                .entry(root.clone())
+                .or_insert_with(|| ScopedRootValidator::new(&root).map_err(|e| e.to_string()));
+            match entry {
+                Ok(validator) => results.push(validator.target_strm_path(&rel)),
+                Err(msg) => results.push(Err(anyhow!("{}", msg))),
+            }
+        }
+        results
+    })
+    .await
+    .map_err(|e| anyhow!("批量 STRM 路径校验任务异常: {}", e))
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

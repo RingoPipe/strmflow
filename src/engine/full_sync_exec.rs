@@ -631,6 +631,7 @@ impl SyncCoordinator {
                 ctx.scoped_task.local_mount_root
             );
         }
+        let mut strm_validator = ScopedRootValidator::new(&ctx.m_strm_root)?;
         let mut local_cancelled = false;
         let mut local_strm_created = 0usize;
         let mut local_strm_updated = 0usize;
@@ -691,7 +692,7 @@ impl SyncCoordinator {
                 if fsize > 0 && fsize < ctx.rules.min_bytes {
                     continue;
                 }
-                let sp = match target_strm_file_path(&ctx.m_strm_root, &rel_path) {
+                let sp = match strm_validator.target_strm_path(&rel_path) {
                     Ok(p) => p,
                     Err(e) => {
                         tracing::warn!(rel = %rel_path, error = %e, "Skipping unsafe STRM path in local full sync");
@@ -990,6 +991,7 @@ impl SyncCoordinator {
         exp_metas: HashSet<PathBuf>,
     ) -> Result<FullTreeReconcileOutcome> {
         let subtree_total = subtree_items.len();
+        let mut strm_validator = ScopedRootValidator::new(&ctx.m_strm_root)?;
         let mut out = FullTreeReconcileOutcome {
             was_cancelled: false,
             strm_created: 0,
@@ -1037,7 +1039,7 @@ impl SyncCoordinator {
                 if node.size > 0 && node.size < ctx.rules.min_bytes {
                     continue;
                 }
-                let sp = match target_strm_file_path(&ctx.m_strm_root, &rel_path) {
+                let sp = match strm_validator.target_strm_path(&rel_path) {
                     Ok(p) => p,
                     Err(e) => {
                         tracing::warn!(rel = %rel_path, error = %e, "Skipping unsafe STRM path in cloud full sync");
