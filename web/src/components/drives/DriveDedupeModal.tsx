@@ -1,3 +1,4 @@
+import { useMemo } from 'react';
 import { AlertTriangle, Eye, Loader2, Play, Square } from 'lucide-react';
 import type { SizeMismatchPolicy } from '../../types';
 import { StreamPolicyField } from '../stream-policy/StreamPolicyFieldView';
@@ -67,18 +68,48 @@ export function DriveDedupeModal({ ctrl }: { ctrl: DriveTreeController }) {
     runDedupeAction,
   } = ctrl;
 
-  if (!showDedupeModal) return null;
+  const dupDrv = useMemo(
+    () => (showDedupeModal ? drives.find((d) => d.drive_id === dupDriveId) : undefined),
+    [showDedupeModal, drives, dupDriveId]
+  );
 
-  const dupDrv = drives.find((d) => d.drive_id === dupDriveId);
-  const { effectiveWritableCount, writeSourceDesc, dedupeWriteBlocked, summarizePool } =
-    resolveDedupeWriteAccess({
+  const writeAccess = useMemo(
+    () =>
+      showDedupeModal
+        ? resolveDedupeWriteAccess({
+            dupDriveId,
+            dupDrv,
+            writePoolId: dedupeOpts.write_pool_id,
+            accounts,
+            pools,
+            accountDriveRoles,
+          })
+        : null,
+    [
+      showDedupeModal,
       dupDriveId,
       dupDrv,
-      writePoolId: dedupeOpts.write_pool_id,
+      dedupeOpts.write_pool_id,
       accounts,
       pools,
       accountDriveRoles,
-    });
+    ]
+  );
+
+  const poolOptionSummaries = useMemo(
+    () =>
+      showDedupeModal && writeAccess
+        ? pools.map((pool) => ({
+            pool,
+            summary: writeAccess.summarizePool(pool),
+          }))
+        : [],
+    [showDedupeModal, pools, writeAccess]
+  );
+
+  if (!showDedupeModal || !writeAccess) return null;
+
+  const { effectiveWritableCount, writeSourceDesc, dedupeWriteBlocked } = writeAccess;
 
   const activeDedupeJob = activeJobs.find(
     (j) => j.kind === 'drive_dedupe' && j.target_id === dupDriveId
@@ -344,15 +375,12 @@ export function DriveDedupeModal({ ctrl }: { ctrl: DriveTreeController }) {
               className={selectCls}
             >
               <option value="">自动选择（优先绑定池内可写内容管理员，否则主账号）</option>
-              {pools.map((p) => {
-                const s = summarizePool(p);
-                return (
-                  <option key={p.id} value={p.id}>
-                    {p.name}（可写 {s.writableReady} / 内容管理员 {s.contentMgrs} / 查看者{' '}
-                    {s.viewers} / 共 {s.total} 号）
-                  </option>
-                );
-              })}
+              {poolOptionSummaries.map(({ pool: p, summary: s }) => (
+                <option key={p.id} value={p.id}>
+                  {p.name}（可写 {s.writableReady} / 内容管理员 {s.contentMgrs} / 查看者 {s.viewers}{' '}
+                  / 共 {s.total} 号）
+                </option>
+              ))}
             </select>
           }
           onConcurrencyChange={(next) =>

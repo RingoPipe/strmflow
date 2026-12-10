@@ -1,5 +1,9 @@
 import type { AccountPool, ActiveJob, DriveRecord, GoogleAccount } from '../../../types';
-import { recommendedTreeStreamCap, resolveCarrierSummary } from '../../../utils/streamCalibration';
+import {
+  recommendedTreeStreamCap,
+  resolveCarrierSummary,
+  type CarrierLookupIndex,
+} from '../../../utils/streamCalibration';
 import type {
   DriveCarrierBadge,
   DriveCarrierMeta,
@@ -52,15 +56,30 @@ export function formatPullConcurrencyLabel(drive: DriveRecord, effectiveCap: num
 export function resolveDriveCarrierMeta(
   drive: DriveRecord,
   accounts: GoogleAccount[],
-  pools: AccountPool[]
+  pools: AccountPool[],
+  carrierIndex?: CarrierLookupIndex
 ): DriveCarrierMeta {
-  const account = accounts.find((a) => a.id === drive.account_id);
+  const account = carrierIndex
+    ? carrierIndex.accountsById.get(drive.account_id)
+    : accounts.find((a) => a.id === drive.account_id);
   const watchAccount =
     drive.watch_account_id && drive.watch_account_id !== drive.account_id
-      ? accounts.find((a) => a.id === drive.watch_account_id)
+      ? carrierIndex
+        ? carrierIndex.accountsById.get(drive.watch_account_id)
+        : accounts.find((a) => a.id === drive.watch_account_id)
       : undefined;
-  const boundPool = drive.pool_id ? pools.find((p) => p.id === drive.pool_id) : undefined;
-  const carrier = resolveCarrierSummary(drive.pool_id, drive.account_id, pools, accounts);
+  const boundPool = drive.pool_id
+    ? carrierIndex
+      ? carrierIndex.poolsById.get(drive.pool_id)
+      : pools.find((p) => p.id === drive.pool_id)
+    : undefined;
+  const carrier = resolveCarrierSummary(
+    drive.pool_id,
+    drive.account_id,
+    pools,
+    accounts,
+    carrierIndex
+  );
   const recommendedCap = recommendedTreeStreamCap(carrier.accountCount, carrier.projectCount);
   const effectiveCap =
     drive.pull_stream_cap && drive.pull_stream_cap > 0 ? drive.pull_stream_cap : recommendedCap;
@@ -96,7 +115,8 @@ export function buildDriveRowViewModel(
   accounts: GoogleAccount[],
   pools: AccountPool[],
   driveJobById: Map<string, ActiveJob>,
-  pendingJobs: Record<string, PendingDriveJob>
+  pendingJobs: Record<string, PendingDriveJob>,
+  precomputedCarrierMeta?: DriveCarrierMeta
 ): DriveRowViewModel {
   const activeJob = driveJobById.get(drive.drive_id);
   const pendingJob = pendingJobs[drive.drive_id];
@@ -110,6 +130,6 @@ export function buildDriveRowViewModel(
     isBusy,
     busyLabel: activeJob?.action_label || pendingJob?.label || '',
     progress: computeDriveJobProgress(activeJob),
-    carrierMeta: resolveDriveCarrierMeta(drive, accounts, pools),
+    carrierMeta: precomputedCarrierMeta ?? resolveDriveCarrierMeta(drive, accounts, pools),
   };
 }
