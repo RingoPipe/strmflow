@@ -625,12 +625,8 @@ impl SyncCoordinator {
     }
 
     fn scan_full_local_blocking(mut ctx: LocalScanCtx) -> Result<FullLocalScanOutcome> {
-        if !ctx.mount_root.exists() {
-            bail!(
-                "本地扫描模式要求有效的挂载源目录，当前 '{}' 不存在",
-                ctx.scoped_task.local_mount_root
-            );
-        }
+        let mount_root_str = ctx.scoped_task.local_mount_root.trim();
+        crate::filemanager::validate_configured_local_root(&ctx.coord, mount_root_str, true)?;
         let mut local_cancelled = false;
         let mut local_strm_created = 0usize;
         let mut local_strm_updated = 0usize;

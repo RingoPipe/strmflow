@@ -154,3 +154,227 @@ async fn test_http_task_create_and_update_validation() {
     let tasks = read_json_body(list_resp).await;
     assert_eq!(tasks[0]["name"], "Movies Sync Updated");
 }
+
+#[tokio::test]
+async fn test_http_task_folder_mapping_local_mount_path_confinement() {
+    use tower::ServiceExt;
+
+    let data_tmp = tempfile::TempDir::new().unwrap();
+    let allowed_tmp = tempfile::TempDir::new().unwrap();
+    let outside_tmp = tempfile::TempDir::new().unwrap();
+
+    let allowed_root = allowed_tmp.path().join("allowed");
+    let strm_dir = allowed_root.join("strm_out");
+    let valid_mount_dir = allowed_root.join("mounts").join("movies");
+    let nonexistent_mount_dir = allowed_root.join("mounts").join("future_mount");
+    let outside_dir = outside_tmp.path().join("outside_secret");
+    std::fs::create_dir_all(&strm_dir).unwrap();
+    std::fs::create_dir_all(&valid_mount_dir).unwrap();
+    std::fs::create_dir_all(&outside_dir).unwrap();
+    std::fs::write(outside_dir.join("canary.txt"), b"secret-canary").unwrap();
+
+    let cfg = AppConfig::default();
+    let token = cfg.auth.api_token.clone();
+    let mut state = build_test_api_state(data_tmp.path(), &cfg);
+    state.allowed_local_roots = vec![allowed_root.clone()];
+    state.coord.allowed_local_roots = vec![allowed_root.clone()];
+    let coord = state.coord.clone();
+    let app = crate::api::build_router(state);
+
+    let mut base_task = sample_valid_sync_task(&strm_dir);
+    base_task.strm_mode = StrmMode::Local;
+    base_task.meta_download_source = MetaDownloadSource::LocalMount;
+    base_task.meta_exts = ".txt;.nfo".into();
+
+    // Seed a valid task so PUT /api/tasks/:id tests update an existing record.
+    let seed_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/tasks")
+                .header(header::CONTENT_TYPE, "application/json")
+                .header(header::AUTHORIZATION, format!("Bearer {}", token))
+                .body(Body::from(serde_json::to_string(&base_task).unwrap()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(seed_resp.status(), StatusCode::OK);
+
+    let mut disallowed_paths: Vec<(&str, String)> = vec![
+        ("protected system directory", "/etc".into()),
+        (
+            "application data-dir",
+            data_tmp.path().to_string_lossy().to_string(),
+        ),
+        (
+            "directory outside allowed-local-roots",
+            outside_dir.to_string_lossy().to_string(),
+        ),
+    ];
+
+    #[cfg(unix)]
+    {
+        let escape_link = allowed_root.join("mounts").join("symlink_escape");
+        std::os::unix::fs::symlink(&outside_dir, &escape_link).unwrap();
+        disallowed_paths.push((
+            "symlink escaping allowed-local-roots",
+            escape_link.to_string_lossy().to_string(),
+        ));
+    }
+
+    for (label, bad_mount_path) in &disallowed_paths {
+        let mut candidate = base_task.clone();
+        candidate.id = format!("task-bad-{}", label.replace(' ', "-"));
+        candidate.folder_mappings[0].local_mount_path = bad_mount_path.clone();
+        let body = serde_json::to_string(&candidate).unwrap();
+
+        let create_resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/tasks")
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .header(header::AUTHORIZATION, format!("Bearer {}", token))
+                    .body(Body::from(body.clone()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            create_resp.status(),
+            StatusCode::FORBIDDEN,
+            "POST /api/tasks must reject local_mount_path ({}) with 403",
+            label
+        );
+
+        let update_resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("PUT")
+                    .uri("/api/tasks/task-valid-1")
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .header(header::AUTHORIZATION, format!("Bearer {}", token))
+                    .body(Body::from(body))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            update_resp.status(),
+            StatusCode::FORBIDDEN,
+            "PUT /api/tasks/:id must reject local_mount_path ({}) with 403",
+            label
+        );
+    }
+
+    // Valid existing and non-existent local_mount_path inside --allowed-local-roots succeed on POST and PUT.
+    for (label, good_mount_path) in [
+        ("existing inside allowed-local-roots", &valid_mount_dir),
+        (
+            "non-existent inside allowed-local-roots",
+            &nonexistent_mount_dir,
+        ),
+    ] {
+        let mut create_task = base_task.clone();
+        create_task.id = format!("task-good-{}", label.replace(' ', "-"));
+        create_task.folder_mappings[0].local_mount_path =
+            good_mount_path.to_string_lossy().to_string();
+        let create_resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/tasks")
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .header(header::AUTHORIZATION, format!("Bearer {}", token))
+                    .body(Body::from(serde_json::to_string(&create_task).unwrap()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            create_resp.status(),
+            StatusCode::OK,
+            "POST /api/tasks must allow local_mount_path ({})",
+            label
+        );
+
+        let update_resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("PUT")
+                    .uri("/api/tasks/task-valid-1")
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .header(header::AUTHORIZATION, format!("Bearer {}", token))
+                    .body(Body::from(serde_json::to_string(&create_task).unwrap()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            update_resp.status(),
+            StatusCode::OK,
+            "PUT /api/tasks/:id must allow local_mount_path ({})",
+            label
+        );
+    }
+
+    // Defense-in-depth: a task persisted directly in SQLite with a disallowed local_mount_path
+    // must still be blocked at FullLocal sync execution time before WalkDir reads outside files.
+    let mut persisted_bad_task = base_task.clone();
+    persisted_bad_task.id = "task-persisted-outside".into();
+    persisted_bad_task.drive_id.clear();
+    persisted_bad_task.folder_mappings[0].strm_sub_dir = "escaped".into();
+    persisted_bad_task.folder_mappings[0].local_mount_path =
+        outside_dir.to_string_lossy().to_string();
+    coord.db.upsert_task(&persisted_bad_task).await.unwrap();
+
+    let sync_err = coord
+        .run_task_full_sync(
+            &persisted_bad_task.id,
+            SyncTriggerMode::FullLocal,
+            false,
+            false,
+        )
+        .await
+        .expect_err("FullLocal sync must reject persisted local_mount_path outside allowlist");
+    assert!(
+        crate::filemanager::is_access_denied_error(&sync_err.to_string()),
+        "expected access-denied error, got: {}",
+        sync_err
+    );
+    assert!(
+        !strm_dir.join("escaped").join("canary.txt").exists(),
+        "canary.txt from disallowed mount path must not be copied into strm_output_dir"
+    );
+
+    // Defense-in-depth: a valid local_mount_path inside --allowed-local-roots succeeds in FullLocal sync.
+    std::fs::write(valid_mount_dir.join("allowed.txt"), b"ok-meta").unwrap();
+    let mut persisted_good_task = base_task;
+    persisted_good_task.id = "task-persisted-inside".into();
+    persisted_good_task.drive_id.clear();
+    persisted_good_task.folder_mappings[0].strm_sub_dir = "inside".into();
+    persisted_good_task.folder_mappings[0].local_mount_path =
+        valid_mount_dir.to_string_lossy().to_string();
+    coord.db.upsert_task(&persisted_good_task).await.unwrap();
+
+    let stats = coord
+        .run_task_full_sync(
+            &persisted_good_task.id,
+            SyncTriggerMode::FullLocal,
+            false,
+            false,
+        )
+        .await
+        .expect("FullLocal sync must succeed for local_mount_path inside allowlist");
+    assert_eq!(stats.meta_downloaded, 1);
+    assert_eq!(
+        std::fs::read_to_string(strm_dir.join("inside").join("allowed.txt")).unwrap(),
+        "ok-meta"
+    );
+}

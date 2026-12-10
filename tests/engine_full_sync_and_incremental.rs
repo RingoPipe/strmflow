@@ -295,7 +295,8 @@ async fn test_full_tree_sync_filtering_stale_cleanup_and_dry_run_isolation() {
 #[tokio::test]
 async fn test_full_local_sync_filtering_stale_cleanup_and_dry_run_isolation() {
     let h = TestHarness::new().await;
-    let mount_dir = h.temp_dir.path().join("local_mount");
+    let mount_tmp = tempfile::TempDir::new().unwrap();
+    let mount_dir = mount_tmp.path().join("local_mount");
     std::fs::create_dir_all(mount_dir.join("Drama")).unwrap();
 
     // Create source files on local mount:
