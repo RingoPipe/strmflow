@@ -979,25 +979,26 @@ fn test_inspect_duplicate_siblings_summary_query_plans_use_covering_indexes() {
             .collect()
     };
 
-    // 1. Duplicate group aggregation must use covering partial index without table scan or temp B-tree
-    let dup_plan = explain(
-        "SELECT parent_id, name, is_dir
-         FROM gd_nodes
-         WHERE drive_id = ?1 AND trashed = 0 AND id != ?1
-         GROUP BY parent_id, name, is_dir
-         HAVING COUNT(*) > 1",
+    // Single ordered covering-index scan must use idx_nodes_drive_active_parent_name_dir
+    // with no full table scan and no temporary B-tree.
+    let single_scan_plan = explain(
+        "SELECT parent_id, name, is_dir, id
+         FROM gd_nodes INDEXED BY idx_nodes_drive_active_parent_name_dir
+         WHERE drive_id = ?1 AND trashed = 0
+         ORDER BY parent_id, name, is_dir",
     );
-    let dup_plan_joined = dup_plan.join(" | ");
+    let single_scan_plan_joined = single_scan_plan.join(" | ");
     assert!(
-        dup_plan_joined.contains("USING COVERING INDEX idx_nodes_drive_active_parent_name_dir"),
-        "duplicate aggregation should use covering partial index; plan was: {}",
-        dup_plan_joined
+        single_scan_plan_joined
+            .contains("USING COVERING INDEX idx_nodes_drive_active_parent_name_dir"),
+        "single dedupe scan should use covering partial index; plan was: {}",
+        single_scan_plan_joined
     );
     assert!(
-        !dup_plan_joined.contains("SCAN gd_nodes")
-            && !dup_plan_joined.contains("USE TEMP B-TREE FOR GROUP BY"),
-        "duplicate aggregation must avoid full table scan and temp B-tree; plan was: {}",
-        dup_plan_joined
+        !single_scan_plan_joined.contains("SCAN gd_nodes")
+            && !single_scan_plan_joined.contains("USE TEMP B-TREE"),
+        "single dedupe scan must avoid full table scan and temp B-tree; plan was: {}",
+        single_scan_plan_joined
     );
 
     // 2. Standalone zero-byte count must use partial zero-byte index
@@ -1019,99 +1020,31 @@ fn test_inspect_duplicate_siblings_summary_query_plans_use_covering_indexes() {
         zb_plan_joined
     );
 
-    // 3. Direct child count for matched duplicate dir IDs must use covering partial index
-    let mut child_stmt = conn
+    // Batched duplicate member fetch must use primary-key index lookups without table scans
+    let mut member_stmt = conn
         .prepare(
             "EXPLAIN QUERY PLAN
-             SELECT COUNT(*)
+             SELECT id, parent_id, name, mime_type, is_dir,
+                    size, md5_checksum, modified_time, shortcut_target_id
              FROM gd_nodes
-             WHERE drive_id = ?1 AND parent_id = ?2 AND trashed = 0 AND id != ?1",
+             WHERE id IN (?1, ?2)",
         )
         .unwrap();
-    let child_plan: Vec<String> = child_stmt
-        .query_map(params!["drv_eqp", "p1"], |r| r.get::<_, String>(3))
+    let member_plan: Vec<String> = member_stmt
+        .query_map(params!["f1", "f2"], |r| r.get::<_, String>(3))
         .unwrap()
         .map(|r| r.unwrap())
         .collect();
-    let child_plan_joined = child_plan.join(" | ");
+    let member_plan_joined = member_plan.join(" | ");
     assert!(
-        child_plan_joined.contains("USING COVERING INDEX idx_nodes_drive_active_parent_name_dir"),
-        "direct child count should use covering partial index; plan was: {}",
-        child_plan_joined
-    );
-
-    // 4. Full recursive non_empty CTE query must drive from `ne` and seek `gd_nodes` by primary key
-    let non_empty_plan = explain(
-        "WITH RECURSIVE non_empty(id) AS (
-            SELECT DISTINCT parent_id
-            FROM gd_nodes
-            WHERE drive_id = ?1
-              AND trashed = 0
-              AND id != ?1
-              AND is_dir = 0
-              AND parent_id != ''
-            UNION
-            SELECT g.parent_id
-            FROM non_empty ne
-            CROSS JOIN gd_nodes g ON g.id = ne.id
-            WHERE g.drive_id = ?1
-              AND g.trashed = 0
-              AND g.is_dir = 1
-              AND g.id != ?1
-              AND g.parent_id != ''
-         )
-         SELECT COUNT(*)
-         FROM gd_nodes d
-         LEFT JOIN non_empty ne ON ne.id = d.id
-         WHERE d.drive_id = ?1
-           AND d.trashed = 0
-           AND d.is_dir = 1
-           AND d.id != ?1
-           AND ne.id IS NULL",
-    );
-    let non_empty_plan_joined = non_empty_plan.join(" | ");
-    let scan_ne_pos = non_empty_plan_joined.find("SCAN ne");
-    let search_g_pk_pos =
-        non_empty_plan_joined.find("SEARCH g USING INDEX sqlite_autoindex_gd_nodes_1 (id=?)");
-    assert!(
-        matches!((scan_ne_pos, search_g_pk_pos), (Some(a), Some(b)) if a < b),
-        "recursive non_empty CTE must SCAN ne before seeking g by primary key; plan was: {}",
-        non_empty_plan_joined
-    );
-
-    // 5. Full dup_groups member join must drive from `d` and seek `g` via idx_nodes_drive_active_parent_name_dir
-    let dup_join_plan = explain(
-        "WITH dup_groups AS (
-            SELECT parent_id, name, is_dir
-            FROM gd_nodes
-            WHERE drive_id = ?1 AND trashed = 0 AND id != ?1
-            GROUP BY parent_id, name, is_dir
-            HAVING COUNT(*) > 1
-         )
-         SELECT g.id, g.parent_id, g.name, g.mime_type, g.is_dir,
-                g.size, g.md5_checksum, g.modified_time, g.shortcut_target_id
-         FROM dup_groups d
-         CROSS JOIN gd_nodes g INDEXED BY idx_nodes_drive_active_parent_name_dir
-           ON g.drive_id = ?1
-          AND g.trashed = 0
-          AND g.id != ?1
-          AND g.parent_id = d.parent_id
-          AND g.name = d.name
-          AND g.is_dir = d.is_dir",
-    );
-    let dup_join_plan_joined = dup_join_plan.join(" | ");
-    let scan_d_pos = dup_join_plan_joined.find("SCAN d");
-    let search_g_idx_pos =
-        dup_join_plan_joined.find("SEARCH g USING INDEX idx_nodes_drive_active_parent_name_dir");
-    assert!(
-        matches!((scan_d_pos, search_g_idx_pos), (Some(a), Some(b)) if a < b),
-        "dup_groups join must SCAN d before seeking g via idx_nodes_drive_active_parent_name_dir; plan was: {}",
-        dup_join_plan_joined
+        member_plan_joined.contains("USING INDEX sqlite_autoindex_gd_nodes_1"),
+        "duplicate member batch fetch should seek by primary key; plan was: {}",
+        member_plan_joined
     );
     assert!(
-        !dup_join_plan_joined.contains("AUTOMATIC COVERING INDEX"),
-        "dup_groups join must not create an automatic covering index; plan was: {}",
-        dup_join_plan_joined
+        !member_plan_joined.contains("SCAN gd_nodes"),
+        "duplicate member batch fetch must avoid full table scan; plan was: {}",
+        member_plan_joined
     );
 
     // 6. browse_children must use parent-scoped partial index with no temporary B-tree
@@ -1253,4 +1186,306 @@ async fn test_inspect_duplicate_siblings_summary_concurrent_run_blocking() {
     while let Some(res) = join_set.join_next().await {
         res.expect("concurrent duplicate inspection task must succeed");
     }
+}
+
+#[test]
+fn test_inspect_duplicate_siblings_summary_50k_parity_and_latency() {
+    let tmp = TempDir::new().unwrap();
+    let db = Database::open(&tmp.path().join("dup_50k.db"))
+        .unwrap()
+        .blocking();
+
+    let drive = sample_drive("bench_drive", "BenchDrive");
+    db.upsert_drive(&drive).unwrap();
+
+    // Build a 50,801-row drive in gd_nodes (1 root row created by replace_drive_tree + 50,800 nodes)
+    // covering all duplicate categories, empty directories, zero-byte edge cases, and trashed rows.
+    let mut nodes: Vec<CloudNode> = Vec::with_capacity(50_800);
+
+    // 50 shows x 5 seasons = 300 active folders
+    for s in 0..50usize {
+        let show_id = format!("show_{:03}", s);
+        nodes.push(sample_node(
+            &show_id,
+            "bench_drive",
+            "bench_drive",
+            &format!("Series {:03}", s),
+            true,
+        ));
+        for sea in 0..5usize {
+            let sea_id = format!("show_{:03}_s{:02}", s, sea);
+            nodes.push(sample_node(
+                &sea_id,
+                "bench_drive",
+                &show_id,
+                &format!("Season {:02}", sea + 1),
+                true,
+            ));
+        }
+    }
+
+    // 10 empty dirs (5 parent-child empty chains)
+    for e in 0..5usize {
+        let ep = format!("empty_parent_{:02}", e);
+        let ec = format!("empty_child_{:02}", e);
+        nodes.push(sample_node(
+            &ep,
+            "bench_drive",
+            "bench_drive",
+            &format!("EmptyParent {:02}", e),
+            true,
+        ));
+        nodes.push(sample_node(
+            &ec,
+            "bench_drive",
+            &ep,
+            &format!("EmptyChild {:02}", e),
+            true,
+        ));
+    }
+
+    // 2 dir_duplicate groups (4 dirs total; one of each pair has 2 children, the other is empty -> +2 empty dirs)
+    for d in 0..2usize {
+        let parent = format!("show_{:03}", d);
+        let a_id = format!("dup_dir_{}_a", d);
+        let b_id = format!("dup_dir_{}_b", d);
+        let mut da = sample_node(&a_id, "bench_drive", &parent, "Specials", true);
+        da.modified_time = 200;
+        let mut db_node = sample_node(&b_id, "bench_drive", &parent, "Specials", true);
+        db_node.modified_time = 100;
+        nodes.push(da);
+        nodes.push(db_node);
+        nodes.push(sample_node(
+            &format!("dup_dir_{}_child1", d),
+            "bench_drive",
+            &a_id,
+            "OVA1.mkv",
+            false,
+        ));
+        nodes.push(sample_node(
+            &format!("dup_dir_{}_child2", d),
+            "bench_drive",
+            &a_id,
+            "OVA2.mkv",
+            false,
+        ));
+    }
+
+    // 3 file_size_mismatch groups (2 size mismatches + 1 MD5 mismatch)
+    for m in 0..2usize {
+        let parent = format!("show_{:03}_s00", m);
+        let mut f1 = sample_node(
+            &format!("mm_{}_1", m),
+            "bench_drive",
+            &parent,
+            "Mismatch.mkv",
+            false,
+        );
+        f1.size = 1_000;
+        let mut f2 = sample_node(
+            &format!("mm_{}_2", m),
+            "bench_drive",
+            &parent,
+            "Mismatch.mkv",
+            false,
+        );
+        f2.size = 5_000;
+        nodes.push(f1);
+        nodes.push(f2);
+    }
+    let mut md5_1 = sample_node(
+        "mm_md5_1",
+        "bench_drive",
+        "show_002_s00",
+        "Md5Diff.mkv",
+        false,
+    );
+    md5_1.size = 4_096;
+    md5_1.md5_checksum = "aaa111".to_string();
+    let mut md5_2 = sample_node(
+        "mm_md5_2",
+        "bench_drive",
+        "show_002_s00",
+        "Md5Diff.mkv",
+        false,
+    );
+    md5_2.size = 4_096;
+    md5_2.md5_checksum = "bbb222".to_string();
+    nodes.push(md5_1);
+    nodes.push(md5_2);
+
+    // 2 file_has_zero_byte groups (contributes 2 to standalone_zero_byte_files)
+    for z in 0..2usize {
+        let parent = format!("show_{:03}_s01", z);
+        let mut z1 = sample_node(
+            &format!("zb_grp_{}_1", z),
+            "bench_drive",
+            &parent,
+            "ZeroBroken.mkv",
+            false,
+        );
+        z1.size = 0;
+        let mut z2 = sample_node(
+            &format!("zb_grp_{}_2", z),
+            "bench_drive",
+            &parent,
+            "ZeroBroken.mkv",
+            false,
+        );
+        z2.size = 2_048;
+        nodes.push(z1);
+        nodes.push(z2);
+    }
+
+    // 3 file_identical groups (2 regular files + 1 Google Doc pair which is NOT zero-byte)
+    for k in 0..2usize {
+        let parent = format!("show_{:03}_s02", k);
+        let mut i1 = sample_node(
+            &format!("ident_{}_1", k),
+            "bench_drive",
+            &parent,
+            "Clone.mkv",
+            false,
+        );
+        i1.size = 8_192;
+        i1.md5_checksum = "same_md5".to_string();
+        i1.modified_time = 100;
+        let mut i2 = sample_node(
+            &format!("ident_{}_2", k),
+            "bench_drive",
+            &parent,
+            "Clone.mkv",
+            false,
+        );
+        i2.size = 8_192;
+        i2.md5_checksum = "same_md5".to_string();
+        i2.modified_time = 200;
+        nodes.push(i1);
+        nodes.push(i2);
+    }
+    let mut gdoc1 = sample_node("gdoc_dup_1", "bench_drive", "show_002_s02", "Notes", false);
+    gdoc1.size = 0;
+    gdoc1.mime_type = "application/vnd.google-apps.document".to_string();
+    let mut gdoc2 = sample_node("gdoc_dup_2", "bench_drive", "show_002_s02", "Notes", false);
+    gdoc2.size = 0;
+    gdoc2.mime_type = "application/vnd.google-apps.document".to_string();
+    nodes.push(gdoc1);
+    nodes.push(gdoc2);
+
+    // 2 standalone 0-byte files + 1 0-byte shortcut (excluded) + 2 trashed files (excluded)
+    for s in 0..2usize {
+        let mut solo = sample_node(
+            &format!("zb_solo_{}", s),
+            "bench_drive",
+            "show_003_s00",
+            &format!("SoloZero_{}.bin", s),
+            false,
+        );
+        solo.size = 0;
+        nodes.push(solo);
+    }
+    let mut sc = sample_node(
+        "sc_zero",
+        "bench_drive",
+        "show_003_s00",
+        "ZeroShortcut.lnk",
+        false,
+    );
+    sc.size = 0;
+    sc.shortcut_target_id = "show_000_s00".to_string();
+    nodes.push(sc);
+
+    for t in 0..2usize {
+        let mut tr = sample_node(
+            &format!("trashed_{}", t),
+            "bench_drive",
+            "show_003_s01",
+            "TrashedDup.mkv",
+            false,
+        );
+        tr.size = 0;
+        tr.trashed = true;
+        nodes.push(tr);
+    }
+
+    // Fill remaining nodes up to 50,800 (50,801 total rows in gd_nodes including root)
+    let mut seq = 0usize;
+    while nodes.len() < 50_800 {
+        let s = seq % 50;
+        let sea = (seq / 50) % 5;
+        let parent = format!("show_{:03}_s{:02}", s, sea);
+        nodes.push(sample_node(
+            &format!("uniq_{:05}", seq),
+            "bench_drive",
+            &parent,
+            &format!("Episode_{:05}.mkv", seq),
+            false,
+        ));
+        seq += 1;
+    }
+    assert_eq!(nodes.len(), 50_800);
+    db.replace_drive_tree(&drive, &nodes).unwrap();
+
+    // Confirm exact 50,801 rows in gd_nodes (50,800 nodes + 1 drive root)
+    let row_count: i64 = db
+        .read_conn()
+        .query_row(
+            "SELECT COUNT(*) FROM gd_nodes WHERE drive_id = 'bench_drive'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(row_count, 50_801);
+
+    // Warmup + parity assertions
+    let summary = db
+        .inspect_duplicate_siblings_summary("bench_drive", false)
+        .unwrap();
+    assert_eq!(summary.total_duplicate_groups, 10);
+    assert_eq!(summary.duplicate_dir_groups, 2);
+    assert_eq!(summary.duplicate_file_mismatch_groups, 3);
+    assert_eq!(summary.duplicate_file_zero_groups, 2);
+    assert_eq!(summary.duplicate_file_identical_groups, 3);
+    assert_eq!(summary.standalone_zero_byte_files, 4);
+    assert_eq!(summary.empty_dirs, 12);
+    assert_eq!(summary.groups.len(), 10);
+
+    // Verify priority ordering, paths, and direct child counts on dir_duplicate groups
+    assert_eq!(summary.groups[0].conflict_kind, "dir_duplicate");
+    assert_eq!(summary.groups[0].parent_path, "/BenchDrive/Series 000");
+    assert_eq!(
+        summary.groups[0].node_ids,
+        vec!["dup_dir_0_a", "dup_dir_0_b"]
+    );
+    assert_eq!(summary.groups[0].nodes[0].child_count, 2);
+    assert_eq!(summary.groups[0].nodes[1].child_count, 0);
+    assert_eq!(summary.groups[1].conflict_kind, "dir_duplicate");
+    assert_eq!(summary.groups[1].parent_path, "/BenchDrive/Series 001");
+    assert_eq!(summary.groups[1].nodes[0].child_count, 2);
+    assert_eq!(summary.groups[1].nodes[1].child_count, 0);
+
+    let rounds = 11usize;
+    let mut elapsed_us = Vec::with_capacity(rounds);
+    for _ in 0..rounds {
+        let t0 = std::time::Instant::now();
+        let s = db
+            .inspect_duplicate_siblings_summary("bench_drive", false)
+            .unwrap();
+        assert_eq!(s.total_duplicate_groups, 10);
+        assert_eq!(s.empty_dirs, 12);
+        elapsed_us.push(t0.elapsed().as_micros());
+    }
+    elapsed_us.sort_unstable();
+    let median_ms = elapsed_us[rounds / 2] as f64 / 1000.0;
+    eprintln!(
+        "[50,801-node dedupe bench] median = {:.2} ms (min = {:.2} ms, max = {:.2} ms)",
+        median_ms,
+        elapsed_us[0] as f64 / 1000.0,
+        elapsed_us[rounds - 1] as f64 / 1000.0
+    );
+    assert!(
+        median_ms < 100.0,
+        "50,801-node inspect_duplicate_siblings_summary median ({:.2} ms) should stay below 100 ms",
+        median_ms
+    );
 }

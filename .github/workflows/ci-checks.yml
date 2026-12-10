@@ -79,6 +79,9 @@ jobs:
       - name: Check documentation and deployment parity
         run: sh scripts/check-docs-drift.sh
 
+      - name: Validate docker-compose.yml
+        run: docker compose -f docker-compose.yml config -q
+
       - name: Run conventional commit validator self-test
         run: sh scripts/check-conventional-commit.sh --self-test
 

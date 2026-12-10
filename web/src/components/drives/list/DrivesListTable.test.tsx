@@ -2,7 +2,10 @@ import { render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import axe from 'axe-core';
 import { describe, expect, it, vi } from 'vitest';
+import type { ActiveJob } from '../../../types';
 import { makeAccount, makeDrive, makePool } from '../../../test/fixtures';
+import * as streamCalibration from '../../../utils/streamCalibration';
+import * as driveListHelpers from './driveListHelpers';
 import { DrivesListTable } from './DrivesListTable';
 import type { DriveRowActionHandlers } from './driveListTypes';
 
@@ -83,5 +86,70 @@ describe('DrivesListTable', () => {
       rules: { 'color-contrast': { enabled: false } },
     });
     expect(results.violations).toEqual([]);
+  });
+
+  it('memoizes drive carrier metadata across active job poll ticks', () => {
+    const drives = [
+      makeDrive({ drive_id: 'drv-a', drive_name: 'Movies Drive', pool_id: 'pool-1' }),
+      makeDrive({ drive_id: 'drv-b', drive_name: 'TV Drive', pool_id: 'pool-1' }),
+    ];
+    const accounts = [makeAccount({ id: 'acc-1', name: 'SA 1' })];
+    const pools = [makePool({ id: 'pool-1', name: 'SA Pool 1', account_ids: ['acc-1'] })];
+    const actions = makeActions();
+
+    const indexSpy = vi.spyOn(streamCalibration, 'buildCarrierLookupIndex');
+    const metaSpy = vi.spyOn(driveListHelpers, 'resolveDriveCarrierMeta');
+
+    try {
+      const firstJob: ActiveJob = {
+        id: 'job-1',
+        kind: 'tree_pull',
+        target_id: 'drv-a',
+        target_name: 'Movies Drive',
+        action_label: '全量拉取',
+        phase: '扫描目录',
+        processed: 20,
+        total: 100,
+        started_at: '2026-01-01T00:00:00Z',
+        state: 'running',
+        can_pause: true,
+        can_cancel: true,
+      };
+      const secondJob: ActiveJob = { ...firstJob, processed: 65, phase: '写入索引中' };
+
+      const { rerender } = render(
+        <DrivesListTable
+          drives={drives}
+          accounts={accounts}
+          pools={pools}
+          driveJobById={new Map([['drv-a', firstJob]])}
+          pendingJobs={{}}
+          jobsFetchedAt={1000}
+          actions={actions}
+        />
+      );
+
+      expect(indexSpy).toHaveBeenCalledTimes(1);
+      expect(metaSpy).toHaveBeenCalledTimes(drives.length);
+      expect(screen.getByText('扫描目录')).toBeInTheDocument();
+
+      rerender(
+        <DrivesListTable
+          drives={drives}
+          accounts={accounts}
+          pools={pools}
+          driveJobById={new Map([['drv-a', secondJob]])}
+          pendingJobs={{}}
+          jobsFetchedAt={3000}
+          actions={actions}
+        />
+      );
+
+      expect(indexSpy).toHaveBeenCalledTimes(1);
+      expect(metaSpy).toHaveBeenCalledTimes(drives.length);
+      expect(screen.getByText('写入索引中')).toBeInTheDocument();
+    } finally {
+      vi.restoreAllMocks();
+    }
   });
 });
