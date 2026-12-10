@@ -99,4 +99,35 @@ describe('api/client helpers', () => {
       'X-Trace-Id': 'trace-123',
     });
   });
+
+  it('throws ApiError(UNAUTHORIZED, 401) on HTTP 401 responses', async () => {
+    fetchMock.mockResolvedValueOnce(jsonResponse({ error: 'session expired' }, 401));
+    await expect(req('/api/overview')).rejects.toSatisfy((err: unknown) => {
+      expect(err).toBeInstanceOf(ApiError);
+      const apiErr = err as ApiError;
+      expect(apiErr.status).toBe(401);
+      expect(apiErr.message).toBe('UNAUTHORIZED');
+      return true;
+    });
+  });
+
+  it('throws ApiError(403) for CSRF validation failed and allows subsequent valid requests to succeed', async () => {
+    fetchMock
+      .mockResolvedValueOnce(jsonResponse({ error: 'CSRF validation failed' }, 403))
+      .mockResolvedValueOnce(jsonResponse({ ok: true }, 200));
+
+    await expect(req('/api/tasks', { method: 'POST', body: '{}' })).rejects.toSatisfy(
+      (err: unknown) => {
+        expect(err).toBeInstanceOf(ApiError);
+        const apiErr = err as ApiError;
+        expect(apiErr.status).toBe(403);
+        expect(apiErr.message).toBe('CSRF validation failed');
+        expect(apiErr.body).toEqual({ error: 'CSRF validation failed' });
+        return true;
+      }
+    );
+
+    const recovered = await req<{ ok: boolean }>('/api/tasks', { method: 'POST', body: '{}' });
+    expect(recovered).toEqual({ ok: true });
+  });
 });
