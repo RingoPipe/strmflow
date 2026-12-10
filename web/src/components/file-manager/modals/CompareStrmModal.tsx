@@ -3,6 +3,9 @@ import { Loader2, RefreshCw, Sparkles, Trash2 } from 'lucide-react';
 import type { FmCompareStrmResp, SyncTask } from '../../../types';
 import { api } from '../../../api';
 import {
+  FieldInput,
+  FieldSelect,
+  FormField,
   Modal,
   UnderlineTabs,
   btnDangerCls,
@@ -129,11 +132,8 @@ export function CompareStrmModal({
     >
       <div className="space-y-4">
         <div className="grid grid-cols-1 sm:grid-cols-[1fr_1fr_auto] gap-2.5 items-end">
-          <div>
-            <label className="block text-xs font-medium text-slate-600 dark:text-zinc-400 mb-1">
-              关联同步任务
-            </label>
-            <select
+          <FormField label="关联同步任务">
+            <FieldSelect
               value={taskId}
               onChange={(e) => {
                 const nextId = e.target.value;
@@ -149,19 +149,16 @@ export function CompareStrmModal({
                   {t.name}
                 </option>
               ))}
-            </select>
-          </div>
-          <div>
-            <label className="block text-xs font-medium text-slate-600 dark:text-zinc-400 mb-1">
-              本地 STRM 目录
-            </label>
-            <input
+            </FieldSelect>
+          </FormField>
+          <FormField label="本地 STRM 目录">
+            <FieldInput
               value={localDir}
               onChange={(e) => setLocalDir(e.target.value)}
               placeholder="/Media/strm/..."
               className={inputCls}
             />
-          </div>
+          </FormField>
           <button
             type="button"
             disabled={loading || (!taskId && !localDir.trim())}

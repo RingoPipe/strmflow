@@ -1,7 +1,7 @@
 import { Pencil, RotateCcw, Search, ShieldOff, Trash2 } from 'lucide-react';
 import type { AccountHealthSnapshot, DriveRecord, GoogleAccount } from '../../types';
 import { HealthBadge } from '../account-pool/poolScalePresets';
-import { btnDangerCls, btnGhostCls, tableTdCls } from '../UiPrimitives';
+import { IconButton, btnDangerCls, btnGhostCls, tableTdCls } from '../UiPrimitives';
 import { hasGcpScope, hasOrgGroupScope, isServiceAccount } from '../accounts/accountFilters';
 
 interface AccountTableRowProps {
@@ -48,6 +48,7 @@ export function AccountTableRow({
         {isSa ? (
           <input
             type="checkbox"
+            aria-label={`选择 Service Account ${account.name}`}
             checked={saChecked}
             title="勾选此 SA 参与联动清理流"
             onChange={(e) => onToggleSa(account.id, e.target.checked)}
@@ -107,14 +108,13 @@ export function AccountTableRow({
         <div className="inline-flex items-center gap-1.5">
           <HealthBadge health={health} />
           {needReset && (
-            <button
-              type="button"
-              title="重置冷却/异常状态"
+            <IconButton
+              label="重置冷却/异常状态"
               onClick={() => onResetHealth(account)}
               className="text-ink-muted hover:text-blue-600"
             >
               <RotateCcw className="h-3.5 w-3.5" />
-            </button>
+            </IconButton>
           )}
         </div>
       </td>

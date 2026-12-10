@@ -1,5 +1,16 @@
 import type { AppConfig, WorkflowNode } from '../../../types';
-import { Switch, inputCls, selectCls, textareaCls } from '../../UiPrimitives';
+import {
+  FieldInput,
+  FieldSelect,
+  FieldTextarea,
+  FormField,
+  Switch,
+  inputCls,
+  selectCls,
+  textareaCls,
+} from '../../UiPrimitives';
+
+const INSPECTOR_LABEL_CLS = 'block text-[11px] font-medium text-ink-muted mb-1';
 
 export interface IntegrationConfigEditorProps {
   selectedNode: WorkflowNode;
@@ -15,25 +26,21 @@ export function IntegrationConfigEditor({
   switch (selectedNode.kind) {
     case 'rclone_refresh':
       return (
-        <div>
-          <label className="block text-[11px] font-medium text-ink-muted mb-1">
-            刷新目录路径（留空全盘刷新）
-          </label>
-          <input
+        <FormField label="刷新目录路径（留空全盘刷新）" labelClassName={INSPECTOR_LABEL_CLS}>
+          <FieldInput
             value={selectedNode.config.path || ''}
             onChange={(e) => onUpdateConfig({ path: e.target.value })}
             placeholder="留空 = 全盘刷新，或填 /pilipili2/pilipili/动漫"
             className={`${inputCls} font-mono text-xs`}
           />
-        </div>
+        </FormField>
       );
 
     case 'emby_refresh':
       return (
         <div className="space-y-2.5">
-          <div>
-            <label className="block text-[11px] font-medium text-ink-muted mb-1">Emby 服务器</label>
-            <select
+          <FormField label="Emby 服务器" labelClassName={INSPECTOR_LABEL_CLS}>
+            <FieldSelect
               value={selectedNode.config.server_id || ''}
               onChange={(e) => onUpdateConfig({ server_id: e.target.value })}
               className={selectCls}
@@ -44,19 +51,16 @@ export function IntegrationConfigEditor({
                   {s.name}
                 </option>
               ))}
-            </select>
-          </div>
-          <div>
-            <label className="block text-[11px] font-medium text-ink-muted mb-1">
-              刷新目录或文件路径
-            </label>
-            <input
+            </FieldSelect>
+          </FormField>
+          <FormField label="刷新目录或文件路径" labelClassName={INSPECTOR_LABEL_CLS}>
+            <FieldInput
               value={selectedNode.config.target_path || ''}
               onChange={(e) => onUpdateConfig({ target_path: e.target.value })}
               placeholder="/Media/strm/日本动画新番"
               className={`${inputCls} font-mono text-xs`}
             />
-          </div>
+          </FormField>
           <Switch
             checked={Boolean(selectedNode.config.replace_all_metadata)}
             onChange={(v) => onUpdateConfig({ replace_all_metadata: v })}
@@ -73,26 +77,24 @@ export function IntegrationConfigEditor({
     case 'notify_message':
       return (
         <div className="space-y-2.5">
-          <div>
-            <label className="block text-[11px] font-medium text-ink-muted mb-1">通知标题</label>
-            <input
+          <FormField label="通知标题" labelClassName={INSPECTOR_LABEL_CLS}>
+            <FieldInput
               value={selectedNode.config.title || ''}
               onChange={(e) => onUpdateConfig({ title: e.target.value })}
               className={inputCls}
             />
-          </div>
-          <div>
-            <label className="block text-[11px] font-medium text-ink-muted mb-1">
-              通知正文（可用变量：
-              {'{{workflow_name}} {{summary}} {{strm_created}} {{strm_deleted}}'}）
-            </label>
-            <textarea
+          </FormField>
+          <FormField
+            label={`通知正文（可用变量：{{workflow_name}} {{summary}} {{strm_created}} {{strm_deleted}}）`}
+            labelClassName={INSPECTOR_LABEL_CLS}
+          >
+            <FieldTextarea
               rows={4}
               value={selectedNode.config.body || ''}
               onChange={(e) => onUpdateConfig({ body: e.target.value })}
               className={`${textareaCls} py-1.5 text-xs`}
             />
-          </div>
+          </FormField>
         </div>
       );
 
@@ -101,6 +103,7 @@ export function IntegrationConfigEditor({
         <div className="space-y-2.5">
           <div className="grid grid-cols-[90px_1fr] gap-1.5">
             <select
+              aria-label="HTTP 请求方法"
               value={selectedNode.config.method || 'POST'}
               onChange={(e) => onUpdateConfig({ method: e.target.value })}
               className={selectCls}
@@ -110,23 +113,21 @@ export function IntegrationConfigEditor({
               <option value="PUT">PUT</option>
             </select>
             <input
+              aria-label="请求 URL"
               value={selectedNode.config.url || ''}
               onChange={(e) => onUpdateConfig({ url: e.target.value })}
               placeholder="https://example.com/hook"
               className={`${inputCls} font-mono text-xs`}
             />
           </div>
-          <div>
-            <label className="block text-[11px] font-medium text-ink-muted mb-1">
-              JSON 请求体（支持模板变量）
-            </label>
-            <textarea
+          <FormField label="JSON 请求体（支持模板变量）" labelClassName={INSPECTOR_LABEL_CLS}>
+            <FieldTextarea
               rows={4}
               value={selectedNode.config.body || ''}
               onChange={(e) => onUpdateConfig({ body: e.target.value })}
               className={`${textareaCls} py-1.5 font-mono text-[11px]`}
             />
-          </div>
+          </FormField>
         </div>
       );
 

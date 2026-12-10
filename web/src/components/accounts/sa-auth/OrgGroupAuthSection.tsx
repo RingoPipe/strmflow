@@ -147,12 +147,14 @@ export function OrgGroupAuthSection({
       >
         <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
           <input
+            aria-label="目标组织群组邮箱"
             value={groupEmail}
             onChange={(e) => onGroupEmailChange(e.target.value)}
             placeholder="sa-pool@your-domain.com"
             className={`${inputCls} font-mono text-xs`}
           />
           <input
+            aria-label="群组显示名"
             value={groupName}
             onChange={(e) => onGroupNameChange?.(e.target.value)}
             placeholder="群组显示名（新建时使用）"

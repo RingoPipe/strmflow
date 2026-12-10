@@ -1,5 +1,6 @@
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
+import axe from 'axe-core';
 import { describe, expect, it, vi } from 'vitest';
 import { openMock } from '../../../../test/setup';
 import {
@@ -251,5 +252,20 @@ describe('AddAccountModal', () => {
     expect(onClose).toHaveBeenCalledTimes(1);
     expect(notify).toHaveBeenCalledWith('success', '账号已保存');
     expect(onRefreshAll).toHaveBeenCalledTimes(1);
+  });
+
+  it('exposes accessible names and descriptions for OAuthScopeSelector switches and passes axe', async () => {
+    const { container } = renderModal();
+
+    const gcpSwitch = screen.getByRole('switch', { name: /GCP 自动建 SA 权限/ });
+    expect(gcpSwitch).toHaveAccessibleDescription(/自动创建 GCP 项目/);
+
+    const groupSwitch = screen.getByRole('switch', { name: /域名组织群组管理/ });
+    expect(groupSwitch).toHaveAccessibleDescription(/仅 Cloud Identity \/ Workspace/);
+
+    const results = await axe.run(container, {
+      rules: { 'color-contrast': { enabled: false } },
+    });
+    expect(results.violations).toEqual([]);
   });
 });

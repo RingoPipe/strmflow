@@ -1,6 +1,14 @@
 import { ArrowRight, Loader2, Wand2 } from 'lucide-react';
 import type { FmEntry } from '../../../types';
-import { Modal, UnderlineTabs, btnPrimaryCls, btnSecondaryCls, inputCls } from '../../UiPrimitives';
+import {
+  FieldInput,
+  FormField,
+  Modal,
+  UnderlineTabs,
+  btnPrimaryCls,
+  btnSecondaryCls,
+  inputCls,
+} from '../../UiPrimitives';
 import { useBatchRename } from './useBatchRename';
 
 export function BatchRenameModal({
@@ -90,22 +98,16 @@ export function BatchRenameModal({
 
         {ruleState.mode === 'episode' && (
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 rounded-lg bg-slate-50 dark:bg-zinc-900/60 border border-slate-200/80 dark:border-zinc-800 p-3.5">
-            <div className="sm:col-span-2">
-              <label className="block text-xs font-medium text-slate-600 dark:text-zinc-400 mb-1">
-                剧名（留空自动提取）
-              </label>
-              <input
+            <FormField label="剧名（留空自动提取）" className="sm:col-span-2">
+              <FieldInput
                 value={ruleState.title}
                 onChange={(e) => setRuleField('title', e.target.value)}
                 placeholder="例如：葬送的芙莉莲"
                 className={inputCls}
               />
-            </div>
-            <div>
-              <label className="block text-xs font-medium text-slate-600 dark:text-zinc-400 mb-1">
-                季号 (S)
-              </label>
-              <input
+            </FormField>
+            <FormField label="季号 (S)">
+              <FieldInput
                 type="number"
                 min={0}
                 value={ruleState.season}
@@ -113,24 +115,18 @@ export function BatchRenameModal({
                 placeholder="自动"
                 className={inputCls}
               />
-            </div>
+            </FormField>
             <div className="grid grid-cols-2 gap-2">
-              <div>
-                <label className="block text-xs font-medium text-slate-600 dark:text-zinc-400 mb-1">
-                  集数偏移
-                </label>
-                <input
+              <FormField label="集数偏移">
+                <FieldInput
                   type="number"
                   value={ruleState.epOffset}
                   onChange={(e) => setRuleField('epOffset', Number(e.target.value))}
                   className={inputCls}
                 />
-              </div>
-              <div>
-                <label className="block text-xs font-medium text-slate-600 dark:text-zinc-400 mb-1">
-                  补零位数
-                </label>
-                <input
+              </FormField>
+              <FormField label="补零位数">
+                <FieldInput
                   type="number"
                   min={1}
                   max={4}
@@ -138,18 +134,18 @@ export function BatchRenameModal({
                   onChange={(e) => setRuleField('epPad', Number(e.target.value))}
                   className={inputCls}
                 />
-              </div>
+              </FormField>
             </div>
-            <div className="sm:col-span-3">
-              <label className="block text-xs font-medium text-slate-600 dark:text-zinc-400 mb-1">
-                输出模板（支持 {'{title}'} {'{season}'} {'{ep}'} {'{tags}'} {'{ext}'}）
-              </label>
-              <input
+            <FormField
+              label="输出模板（支持 {title} {season} {ep} {tags} {ext}）"
+              className="sm:col-span-3"
+            >
+              <FieldInput
                 value={ruleState.episodeTpl}
                 onChange={(e) => setRuleField('episodeTpl', e.target.value)}
                 className={inputCls}
               />
-            </div>
+            </FormField>
             <div className="flex items-end pb-1.5">
               <label className="inline-flex items-center gap-2 text-xs text-slate-700 dark:text-zinc-300 cursor-pointer">
                 <input
@@ -166,28 +162,22 @@ export function BatchRenameModal({
 
         {ruleState.mode === 'replace' && (
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 rounded-lg bg-slate-50 dark:bg-zinc-900/60 border border-slate-200/80 dark:border-zinc-800 p-3.5">
-            <div>
-              <label className="block text-xs font-medium text-slate-600 dark:text-zinc-400 mb-1">
-                查找内容
-              </label>
-              <input
+            <FormField label="查找内容">
+              <FieldInput
                 value={ruleState.find}
                 onChange={(e) => setRuleField('find', e.target.value)}
                 placeholder={ruleState.useRegex ? '正则表达式，如 \\[.*?\\]' : '需要替换的文本'}
                 className={inputCls}
               />
-            </div>
-            <div>
-              <label className="block text-xs font-medium text-slate-600 dark:text-zinc-400 mb-1">
-                替换为
-              </label>
-              <input
+            </FormField>
+            <FormField label="替换为">
+              <FieldInput
                 value={ruleState.replace}
                 onChange={(e) => setRuleField('replace', e.target.value)}
                 placeholder={ruleState.useRegex ? '支持 $1 $2 分组引用' : '留空表示删除'}
                 className={inputCls}
               />
-            </div>
+            </FormField>
             <div className="sm:col-span-2 flex flex-wrap items-center gap-5 pt-1">
               <label className="inline-flex items-center gap-2 text-xs text-slate-700 dark:text-zinc-300 cursor-pointer">
                 <input
@@ -222,96 +212,72 @@ export function BatchRenameModal({
 
         {ruleState.mode === 'affix' && (
           <div className="grid grid-cols-1 sm:grid-cols-4 gap-3 rounded-lg bg-slate-50 dark:bg-zinc-900/60 border border-slate-200/80 dark:border-zinc-800 p-3.5">
-            <div>
-              <label className="block text-xs font-medium text-slate-600 dark:text-zinc-400 mb-1">
-                添加前缀
-              </label>
-              <input
+            <FormField label="添加前缀">
+              <FieldInput
                 value={ruleState.prefix}
                 onChange={(e) => setRuleField('prefix', e.target.value)}
                 className={inputCls}
               />
-            </div>
-            <div>
-              <label className="block text-xs font-medium text-slate-600 dark:text-zinc-400 mb-1">
-                添加后缀（扩展名前）
-              </label>
-              <input
+            </FormField>
+            <FormField label="添加后缀（扩展名前）">
+              <FieldInput
                 value={ruleState.suffix}
                 onChange={(e) => setRuleField('suffix', e.target.value)}
                 className={inputCls}
               />
-            </div>
-            <div>
-              <label className="block text-xs font-medium text-slate-600 dark:text-zinc-400 mb-1">
-                裁去开头字符数
-              </label>
-              <input
+            </FormField>
+            <FormField label="裁去开头字符数">
+              <FieldInput
                 type="number"
                 min={0}
                 value={ruleState.trimStart}
                 onChange={(e) => setRuleField('trimStart', Number(e.target.value))}
                 className={inputCls}
               />
-            </div>
-            <div>
-              <label className="block text-xs font-medium text-slate-600 dark:text-zinc-400 mb-1">
-                裁去末尾字符数
-              </label>
-              <input
+            </FormField>
+            <FormField label="裁去末尾字符数">
+              <FieldInput
                 type="number"
                 min={0}
                 value={ruleState.trimEnd}
                 onChange={(e) => setRuleField('trimEnd', Number(e.target.value))}
                 className={inputCls}
               />
-            </div>
+            </FormField>
           </div>
         )}
 
         {ruleState.mode === 'sequence' && (
           <div className="grid grid-cols-1 sm:grid-cols-4 gap-3 rounded-lg bg-slate-50 dark:bg-zinc-900/60 border border-slate-200/80 dark:border-zinc-800 p-3.5">
-            <div>
-              <label className="block text-xs font-medium text-slate-600 dark:text-zinc-400 mb-1">
-                名称前缀 ({'{title}'})
-              </label>
-              <input
+            <FormField label="名称前缀 ({title})">
+              <FieldInput
                 value={ruleState.title}
                 onChange={(e) => setRuleField('title', e.target.value)}
                 placeholder="留空保留原名"
                 className={inputCls}
               />
-            </div>
-            <div>
-              <label className="block text-xs font-medium text-slate-600 dark:text-zinc-400 mb-1">
-                起始序号
-              </label>
-              <input
+            </FormField>
+            <FormField label="起始序号">
+              <FieldInput
                 type="number"
                 min={0}
                 value={ruleState.startNum}
                 onChange={(e) => setRuleField('startNum', Number(e.target.value))}
                 className={inputCls}
               />
-            </div>
+            </FormField>
             <div className="grid grid-cols-2 gap-2">
-              <div>
-                <label className="block text-xs font-medium text-slate-600 dark:text-zinc-400 mb-1">
-                  步长
-                </label>
-                <input
+              <FormField label="步长">
+                <FieldInput
                   type="number"
                   min={1}
                   value={ruleState.step}
                   onChange={(e) => setRuleField('step', Number(e.target.value))}
                   className={inputCls}
                 />
-              </div>
-              <div>
-                <label className="block text-xs font-medium text-slate-600 dark:text-zinc-400 mb-1">
-                  补零
-                </label>
-                <input
+              </FormField>
+              <FormField label="补零">
+                <FieldInput
                   type="number"
                   min={1}
                   max={5}
@@ -319,18 +285,15 @@ export function BatchRenameModal({
                   onChange={(e) => setRuleField('epPad', Number(e.target.value))}
                   className={inputCls}
                 />
-              </div>
+              </FormField>
             </div>
-            <div>
-              <label className="block text-xs font-medium text-slate-600 dark:text-zinc-400 mb-1">
-                模板
-              </label>
-              <input
+            <FormField label="模板">
+              <FieldInput
                 value={ruleState.seqTpl}
                 onChange={(e) => setRuleField('seqTpl', e.target.value)}
                 className={inputCls}
               />
-            </div>
+            </FormField>
           </div>
         )}
 

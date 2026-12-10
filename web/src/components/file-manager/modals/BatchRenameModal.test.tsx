@@ -1,5 +1,6 @@
 import { render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
+import axe from 'axe-core';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { api } from '../../../api';
 import { installFetchRouter, makeFmEntry } from '../../../test/fixtures';
@@ -224,5 +225,39 @@ describe('BatchRenameModal', () => {
       expect(onDone).toHaveBeenCalledTimes(1);
       expect(onClose).toHaveBeenCalledTimes(1);
     });
+  });
+
+  it('associates form controls with labels and passes axe-core', async () => {
+    installFetchRouter({
+      'POST /api/fm/batch-rename/preview': () => [
+        {
+          id: 'f1',
+          old_name: 'ep01.mkv',
+          new_name: 'Show S01E01.mkv',
+          changed: true,
+          conflict: null,
+        },
+      ],
+    });
+
+    const { container } = render(
+      <BatchRenameModal
+        medium="gdrive"
+        driveId="drv-1"
+        items={[makeFmEntry({ id: 'f1', name: 'ep01.mkv' })]}
+        onClose={vi.fn()}
+        onDone={vi.fn()}
+        notify={vi.fn()}
+      />
+    );
+
+    expect(await screen.findByText('Show S01E01.mkv')).toBeInTheDocument();
+    expect(screen.getByLabelText('剧名（留空自动提取）')).toBeInTheDocument();
+    expect(screen.getByLabelText('季号 (S)')).toBeInTheDocument();
+
+    const results = await axe.run(container, {
+      rules: { 'color-contrast': { enabled: false } },
+    });
+    expect(results.violations).toEqual([]);
   });
 });

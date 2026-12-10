@@ -4,14 +4,17 @@ import userEvent from '@testing-library/user-event';
 import axe from 'axe-core';
 import { describe, expect, it, vi } from 'vitest';
 import {
+  FieldGroup,
   FieldInput,
   FieldSelect,
   FieldTextarea,
   FilterSelect,
+  FormField,
   FormRow,
   SearchField,
   Switch,
 } from './FormControls';
+import { IconButton } from './IconButton';
 
 describe('FormControls', () => {
   it('binds FormRow label, hint, and required state to FieldInput, FieldSelect, and FieldTextarea', async () => {
@@ -147,5 +150,142 @@ describe('FormControls', () => {
 
     await user.click(sw);
     expect(onChange).toHaveBeenCalledWith(true);
+  });
+
+  it('binds stacked FormField label, hint, required state, and tooltip to child controls', async () => {
+    const inputRef = createRef<HTMLInputElement>();
+    const selectRef = createRef<HTMLSelectElement>();
+    const textareaRef = createRef<HTMLTextAreaElement>();
+
+    const { container } = render(
+      <form>
+        <FormField label="剧集名称" required tip="用于批量重命名的前缀" extra="留空时保留原始名称">
+          <FieldInput ref={inputRef} defaultValue="Frieren" />
+        </FormField>
+        <FormField label="处理策略" extra="选择冲突处理模式">
+          <FieldSelect ref={selectRef} defaultValue="skip">
+            <option value="skip">跳过</option>
+            <option value="overwrite">覆盖</option>
+          </FieldSelect>
+        </FormField>
+        <FormField label="备注说明">
+          <FieldTextarea ref={textareaRef} defaultValue="test" />
+        </FormField>
+      </form>
+    );
+
+    const nameInput = screen.getByLabelText(/^剧集名称/, { selector: 'input' });
+    expect(nameInput).toBe(inputRef.current);
+    expect(nameInput).toHaveAttribute('aria-required', 'true');
+    expect(nameInput).toHaveAccessibleDescription('留空时保留原始名称');
+    expect(screen.getByRole('button', { name: '剧集名称说明' })).toBeInTheDocument();
+
+    const policySelect = screen.getByLabelText('处理策略');
+    expect(policySelect).toBe(selectRef.current);
+    expect(policySelect).toHaveAccessibleDescription('选择冲突处理模式');
+
+    const noteArea = screen.getByLabelText('备注说明');
+    expect(noteArea).toBe(textareaRef.current);
+
+    const results = await axe.run(container, {
+      rules: { 'color-contrast': { enabled: false } },
+    });
+    expect(results.violations).toEqual([]);
+  });
+
+  it('renders FieldGroup with semantic fieldset/legend and isolates child control ids', async () => {
+    const { container } = render(
+      <FieldGroup legend="删除范围" extra="此操作不可撤销">
+        <label>
+          <input type="radio" name="scope" defaultChecked />
+          仅删除号池
+        </label>
+        <label>
+          <input type="radio" name="scope" />
+          同时删除本地 SA
+        </label>
+      </FieldGroup>
+    );
+
+    const group = screen.getByRole('group', { name: '删除范围' });
+    expect(group.tagName).toBe('FIELDSET');
+    expect(group).toHaveAccessibleDescription('此操作不可撤销');
+
+    const radios = screen.getAllByRole('radio');
+    expect(radios).toHaveLength(2);
+
+    const results = await axe.run(container, {
+      rules: { 'color-contrast': { enabled: false } },
+    });
+    expect(results.violations).toEqual([]);
+  });
+
+  it('supports Switch ariaLabelledBy and ariaDescribedBy and warns in dev when unnamed', async () => {
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+
+    const { container } = render(
+      <div>
+        <div>
+          <span id="sw-title">启用 GCP SA 建号</span>
+          <span id="sw-desc">用于批量创建服务账号并签发密钥</span>
+          <Switch
+            checked={false}
+            onChange={vi.fn()}
+            ariaLabelledBy="sw-title"
+            ariaDescribedBy="sw-desc"
+          />
+        </div>
+      </div>
+    );
+
+    const namedSwitch = screen.getByRole('switch', { name: '启用 GCP SA 建号' });
+    expect(namedSwitch).toHaveAccessibleDescription('用于批量创建服务账号并签发密钥');
+    expect(warnSpy).not.toHaveBeenCalled();
+
+    const results = await axe.run(container, {
+      rules: { 'color-contrast': { enabled: false } },
+    });
+    expect(results.violations).toEqual([]);
+
+    render(<Switch checked={false} onChange={vi.fn()} />);
+    expect(warnSpy).toHaveBeenCalledWith(
+      expect.stringContaining('Switch rendered without an accessible name')
+    );
+
+    warnSpy.mockRestore();
+  });
+
+  it('renders IconButton with required aria-label, default title, and aria-hidden child icon', async () => {
+    const user = userEvent.setup();
+    const onClick = vi.fn();
+    const btnRef = createRef<HTMLButtonElement>();
+
+    const { container } = render(
+      <div>
+        <IconButton ref={btnRef} label="刷新运行记录" onClick={onClick}>
+          <svg data-testid="refresh-svg" />
+        </IconButton>
+        <IconButton label="重置密钥" title="重置并生成新密钥">
+          <svg data-testid="rotate-svg" />
+        </IconButton>
+      </div>
+    );
+
+    const refreshBtn = screen.getByRole('button', { name: '刷新运行记录' });
+    expect(refreshBtn).toBe(btnRef.current);
+    expect(refreshBtn).toHaveAttribute('title', '刷新运行记录');
+    expect(screen.getByTestId('refresh-svg')).toHaveAttribute('aria-hidden', 'true');
+
+    await user.click(refreshBtn);
+    expect(onClick).toHaveBeenCalledTimes(1);
+
+    const rotateBtn = screen.getByRole('button', { name: '重置密钥' });
+    expect(rotateBtn).toHaveAttribute('title', '重置并生成新密钥');
+    expect(screen.getByTestId('rotate-svg')).toHaveAttribute('aria-hidden', 'true');
+
+    const results = await axe.run(container, {
+      rules: { 'color-contrast': { enabled: false } },
+    });
+    expect(results.violations).toEqual([]);
   });
 });

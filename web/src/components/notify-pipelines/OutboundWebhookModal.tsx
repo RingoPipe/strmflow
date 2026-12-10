@@ -202,6 +202,7 @@ export function OutboundWebhookModal({
       <FormRow label="模拟推送测试" group>
         <div className="flex gap-1.5">
           <select
+            aria-label="模拟测试事件动作"
             value={testAction}
             onChange={(e) => setTestAction(e.target.value)}
             className={`${selectCls} w-28`}
@@ -210,6 +211,7 @@ export function OutboundWebhookModal({
             <option value="delete">delete</option>
           </select>
           <input
+            aria-label="模拟测试文件路径"
             value={testPath}
             onChange={(e) => setTestPath(e.target.value)}
             className={`${inputCls} font-mono text-xs flex-1`}

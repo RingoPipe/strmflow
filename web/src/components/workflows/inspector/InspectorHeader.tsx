@@ -1,4 +1,5 @@
 import { RefreshCw } from 'lucide-react';
+import { IconButton } from '../../UiPrimitives';
 
 export interface InspectorHeaderProps {
   rightMode: 'inspector' | 'runs';
@@ -43,14 +44,13 @@ export function InspectorHeader({
         </button>
       </div>
       {rightMode === 'runs' && (
-        <button
-          type="button"
+        <IconButton
+          label="刷新运行记录"
           onClick={onRefreshRuns}
           className="p-1 text-ink-muted hover:text-slate-600"
-          title="刷新运行记录"
         >
           <RefreshCw className="h-3.5 w-3.5" />
-        </button>
+        </IconButton>
       )}
     </div>
   );

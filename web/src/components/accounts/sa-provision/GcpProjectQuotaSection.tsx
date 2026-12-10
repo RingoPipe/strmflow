@@ -121,12 +121,14 @@ export function GcpProjectQuotaSection({
           {ctrl.createNewProject ? (
             <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
               <input
+                aria-label="新项目显示名"
                 value={ctrl.newProjectName}
                 onChange={(e) => ctrl.setNewProjectName(e.target.value)}
                 placeholder="新项目显示名，如 StrmFlow Pool 2"
                 className={inputCls}
               />
               <input
+                aria-label="自定义 Project ID"
                 value={ctrl.projectId}
                 onChange={(e) => ctrl.setProjectId(e.target.value)}
                 placeholder="自定义 Project ID（留空自动生成全局唯一 ID）"
@@ -137,6 +139,7 @@ export function GcpProjectQuotaSection({
             <div className="flex flex-wrap gap-2">
               {ctrl.projects.length > 0 ? (
                 <select
+                  aria-label="选择 GCP 项目"
                   value={ctrl.projectId}
                   onChange={(e) => ctrl.handleProjectSelect(e.target.value)}
                   className={`${selectCls} flex-1 font-mono text-xs`}
@@ -151,6 +154,7 @@ export function GcpProjectQuotaSection({
                 </select>
               ) : (
                 <input
+                  aria-label="GCP Project ID"
                   value={ctrl.projectId}
                   onChange={(e) => ctrl.setProjectId(e.target.value)}
                   placeholder="点击上方「读取 GCP 项目」自动拉取，或直接手填 Project ID"
@@ -239,12 +243,14 @@ export function GcpProjectQuotaSection({
       <FormRow label="前缀与归属号池" group>
         <div className="grid grid-cols-1 md:grid-cols-3 gap-2">
           <input
+            aria-label="SA ID 前缀"
             value={ctrl.saPrefix}
             onChange={(e) => ctrl.setSaPrefix(e.target.value)}
             placeholder="SA ID 前缀，如 sf-sa"
             className={`${inputCls} font-mono text-xs`}
           />
           <select
+            aria-label="归属号池"
             value={ctrl.targetPoolId}
             onChange={(e) => ctrl.setTargetPoolId(e.target.value)}
             className={selectCls}
@@ -258,6 +264,7 @@ export function GcpProjectQuotaSection({
           </select>
           {!ctrl.targetPoolId && (
             <input
+              aria-label="新号池名称"
               value={ctrl.newPoolName}
               onChange={(e) => ctrl.setNewPoolName(e.target.value)}
               placeholder="新号池名称（留空自动命名）"

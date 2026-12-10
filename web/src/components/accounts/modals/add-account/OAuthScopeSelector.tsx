@@ -1,3 +1,4 @@
+import { useId } from 'react';
 import { FormRow, Switch } from '../../../UiPrimitives';
 import { buildCustomOAuthScopes, type OAuthPermSelection } from '../../oauthScopeHelpers';
 import { DRIVE_SCOPE_OPTIONS } from './addAccountHelpers';
@@ -8,6 +9,12 @@ interface OAuthScopeSelectorProps {
 }
 
 export function OAuthScopeSelector({ perms, onChange }: OAuthScopeSelectorProps) {
+  const baseId = useId();
+  const gcpLabelId = `${baseId}-gcp-sa-label`;
+  const gcpDescId = `${baseId}-gcp-sa-desc`;
+  const orgLabelId = `${baseId}-org-group-label`;
+  const orgDescId = `${baseId}-org-group-desc`;
+
   return (
     <FormRow
       label="授权范围"
@@ -42,33 +49,37 @@ export function OAuthScopeSelector({ perms, onChange }: OAuthScopeSelectorProps)
 
         <div className="flex items-center justify-between gap-2 border-t border-slate-200/70 dark:border-zinc-800 pt-2">
           <div>
-            <div className="text-xs font-medium text-slate-700 dark:text-zinc-300">
+            <div id={gcpLabelId} className="text-xs font-medium text-slate-700 dark:text-zinc-300">
               GCP 自动建 SA 权限{' '}
               <code className="text-[11px] text-ink-muted">(cloud-platform)</code>
             </div>
-            <div className="text-[11px] text-ink-muted">
+            <div id={gcpDescId} className="text-[11px] text-ink-muted">
               自动创建 GCP 项目、批量签发与清理 Service Account 私钥
             </div>
           </div>
           <Switch
             checked={perms.gcpSaBuilder}
             onChange={(v) => onChange({ ...perms, gcpSaBuilder: v })}
+            ariaLabelledBy={gcpLabelId}
+            ariaDescribedBy={gcpDescId}
           />
         </div>
 
         <div className="flex items-center justify-between gap-2 border-t border-slate-200/70 dark:border-zinc-800 pt-2">
           <div>
-            <div className="text-xs font-medium text-slate-700 dark:text-zinc-300">
+            <div id={orgLabelId} className="text-xs font-medium text-slate-700 dark:text-zinc-300">
               域名组织群组管理{' '}
               <code className="text-[11px] text-ink-muted">(Cloud Identity / Directory)</code>
             </div>
-            <div className="text-[11px] text-ink-muted">
+            <div id={orgDescId} className="text-[11px] text-ink-muted">
               仅 Cloud Identity / Workspace 域名管理员账号需要开启
             </div>
           </div>
           <Switch
             checked={perms.orgGroupAdmin}
             onChange={(v) => onChange({ ...perms, orgGroupAdmin: v })}
+            ariaLabelledBy={orgLabelId}
+            ariaDescribedBy={orgDescId}
           />
         </div>
 

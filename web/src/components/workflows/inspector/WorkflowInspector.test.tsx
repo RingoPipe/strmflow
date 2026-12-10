@@ -1,5 +1,6 @@
 import { fireEvent, render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
+import axe from 'axe-core';
 import { describe, expect, it, vi } from 'vitest';
 import { makeConfig, makeDrive, makeTask, makeWorkflow } from '../../../test/fixtures';
 import type { WorkflowNode } from '../../../types';
@@ -165,5 +166,41 @@ describe('WorkflowInspector', () => {
     // Trigger node hides error policy selector
     rerender(<WorkflowInspector {...props} selectedNode={triggerNode} />);
     expect(screen.queryByText('节点出错时策略')).not.toBeInTheDocument();
+  });
+
+  it('exposes accessible names on inspector icon-only buttons and passes axe in overview and node views', async () => {
+    const { container, props, rerender } = renderInspector();
+
+    const copyBtn = screen.getByRole('button', { name: '复制 URL' });
+    expect(copyBtn.querySelector('svg')).toHaveAttribute('aria-hidden', 'true');
+    const rotateBtn = screen.getByRole('button', { name: '重置 Webhook 密钥' });
+    expect(rotateBtn.querySelector('svg')).toHaveAttribute('aria-hidden', 'true');
+
+    const overviewResults = await axe.run(container, {
+      rules: { 'color-contrast': { enabled: false } },
+    });
+    expect(overviewResults.violations).toEqual([]);
+
+    rerender(<WorkflowInspector {...props} rightMode="runs" />);
+    const refreshBtn = screen.getByRole('button', { name: '刷新运行记录' });
+    expect(refreshBtn.querySelector('svg')).toHaveAttribute('aria-hidden', 'true');
+
+    const selectedNode: WorkflowNode = {
+      id: 'n-a11y',
+      kind: 'task_sync',
+      label: '同步电影',
+      x: 100,
+      y: 100,
+      config: { task_id: 'task-1', mode: 'full_tree', dry_run: false },
+      on_error: 'stop',
+    };
+    rerender(<WorkflowInspector {...props} rightMode="inspector" selectedNode={selectedNode} />);
+    expect(screen.getByLabelText('节点显示名称')).toHaveValue('同步电影');
+    expect(screen.getByLabelText('节点出错时策略')).toHaveValue('stop');
+
+    const nodeResults = await axe.run(container, {
+      rules: { 'color-contrast': { enabled: false } },
+    });
+    expect(nodeResults.violations).toEqual([]);
   });
 });
