@@ -136,7 +136,11 @@ export function SharedDriveRolesSection({
       </div>
 
       {editingAcc.roleResults.length > 0 && (
-        <div className="space-y-1 rounded-md border border-slate-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 p-2 text-[11px]">
+        <div
+          role="status"
+          aria-live="polite"
+          className="space-y-1 rounded-md border border-slate-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 p-2 text-[11px]"
+        >
           {editingAcc.roleResults.map((r) => (
             <div key={r.drive_id} className="space-y-0.5">
               <div className="flex flex-wrap items-center justify-between gap-2">
@@ -164,7 +168,9 @@ export function SharedDriveRolesSection({
                 </div>
               )}
               {r.error && (
-                <div className="text-[10.5px] text-red-600 dark:text-red-400">{r.error}</div>
+                <div role="alert" className="text-[10.5px] text-red-600 dark:text-red-400">
+                  {r.error}
+                </div>
               )}
             </div>
           ))}

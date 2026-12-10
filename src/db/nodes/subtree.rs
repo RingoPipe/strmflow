@@ -180,6 +180,81 @@ impl BlockingReadDb {
         Ok(Some(cur_id))
     }
 
+    pub fn find_folder_ids_by_paths(
+        &self,
+        drive_id: &str,
+        cloud_paths: &[String],
+    ) -> Result<HashMap<String, Option<String>>> {
+        let mut out: HashMap<String, Option<String>> = HashMap::with_capacity(cloud_paths.len());
+        if cloud_paths.is_empty() {
+            return Ok(out);
+        }
+
+        let mut non_empty_paths: Vec<&String> = Vec::with_capacity(cloud_paths.len());
+        for cloud_path in cloud_paths {
+            if out.contains_key(cloud_path) {
+                continue;
+            }
+            if cloud_path.trim().trim_matches('/').is_empty() {
+                out.insert(cloud_path.clone(), Some(drive_id.to_string()));
+            } else {
+                non_empty_paths.push(cloud_path);
+            }
+        }
+        if non_empty_paths.is_empty() {
+            return Ok(out);
+        }
+
+        let conn = self.read_conn();
+        let Some(root_node) = Self::get_node_on_conn(&conn, drive_id)? else {
+            for cloud_path in non_empty_paths {
+                out.insert(cloud_path.clone(), None);
+            }
+            return Ok(out);
+        };
+
+        let mut stmt = conn.prepare(
+            "SELECT id FROM gd_nodes
+             WHERE drive_id = ?1 AND parent_id = ?2
+               AND (name = ?3 OR REPLACE(name, '/', '／') = ?3)
+               AND is_dir = 1 AND trashed = 0
+             LIMIT 1",
+        )?;
+        let mut child_cache: HashMap<(String, String), Option<String>> = HashMap::new();
+
+        for cloud_path in non_empty_paths {
+            if out.contains_key(cloud_path) {
+                continue;
+            }
+            let trimmed = cloud_path.trim().trim_matches('/');
+            let segments: Vec<&str> = trimmed.split('/').filter(|s| !s.is_empty()).collect();
+            let idx = usize::from(!segments.is_empty() && segments[0] == root_node.name);
+            let mut cur_id = drive_id.to_string();
+            let mut found = true;
+            for seg in &segments[idx..] {
+                let key = (cur_id.clone(), (*seg).to_string());
+                let next = if let Some(cached) = child_cache.get(&key) {
+                    cached.clone()
+                } else {
+                    let queried: Option<String> = stmt
+                        .query_row(params![drive_id, cur_id, seg], |r| r.get(0))
+                        .optional()?;
+                    child_cache.insert(key, queried.clone());
+                    queried
+                };
+                match next {
+                    Some(nid) => cur_id = nid,
+                    None => {
+                        found = false;
+                        break;
+                    }
+                }
+            }
+            out.insert(cloud_path.clone(), if found { Some(cur_id) } else { None });
+        }
+        Ok(out)
+    }
+
     pub fn browse_children(&self, drive_id: &str, parent_id: &str) -> Result<Vec<CloudNode>> {
         let pid = if parent_id.is_empty() {
             drive_id

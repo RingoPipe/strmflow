@@ -276,3 +276,249 @@ async fn test_notify_outbound_webhooks_bounded_concurrent_deterministic_order_an
     assert!(mixed_logs[0].contains("FailHook") && mixed_logs[0].contains("HTTP 500"));
     assert!(mixed_logs[1].contains("Hook-0") && mixed_logs[1].contains("投递成功"));
 }
+
+#[test]
+fn test_filter_webhook_events_compiled_mappings_edge_cases_and_raw_rule_gating() {
+    use super::super::webhooks::filter_webhook_events;
+
+    let make_hook = |regex_mappings, path_mappings, notify_unmatched| OutboundWebhookConfig {
+        id: "wh-filter".into(),
+        name: "FilterHook".into(),
+        enabled: true,
+        url: "http://127.0.0.1:9999/hook".into(),
+        format: WebhookFormat::NativeJson,
+        custom_body_template: String::new(),
+        secret: String::new(),
+        clear_secret: false,
+        headers: HashMap::new(),
+        timeout_seconds: 10,
+        notify_unmatched,
+        expand_folder_delete: false,
+        regex_mappings,
+        path_mappings,
+    };
+
+    let events = vec![
+        DownstreamChangeEvent {
+            action: "create".into(),
+            media_kind: "strm".into(),
+            is_dir: false,
+            cloud_rel_path: r"\Drive\Anime\Show\E01.mkv".into(),
+            local_path: "/strm/Anime/Show/E01.strm".into(),
+            file_size: 100,
+        },
+        DownstreamChangeEvent {
+            action: "create".into(),
+            media_kind: "strm".into(),
+            is_dir: false,
+            cloud_rel_path: "/Keep/Movie/A.mkv".into(),
+            local_path: "/strm/Movie/A.strm".into(),
+            file_size: 200,
+        },
+        DownstreamChangeEvent {
+            action: "create".into(),
+            media_kind: "strm".into(),
+            is_dir: false,
+            cloud_rel_path: "/Other/Ignore/B.mkv".into(),
+            local_path: "/strm/Ignore/B.strm".into(),
+            file_size: 300,
+        },
+    ];
+
+    // Rule order, invalid/blank skipping, identity regex match, and regex-emitted backslash normalization.
+    let hook = make_hook(
+        vec![
+            RegexMappingRule {
+                regex: "[invalid".into(),
+                replacement: "/bad".into(),
+            },
+            RegexMappingRule {
+                regex: "   ".into(),
+                replacement: "/blank".into(),
+            },
+            RegexMappingRule {
+                regex: "^/Drive/(.*)$".into(),
+                replacement: r"\stage\$1".into(),
+            },
+            RegexMappingRule {
+                regex: "^/Keep/(.*)$".into(),
+                replacement: "/Keep/$1".into(),
+            },
+        ],
+        vec![PathRule {
+            from_prefix: "/stage".into(),
+            to_prefix: "/mapped/".into(),
+        }],
+        false,
+    );
+
+    let filtered = filter_webhook_events(&hook, &events);
+    assert_eq!(filtered.len(), 2);
+    assert_eq!(filtered[0].cloud_rel_path, "/mapped/Anime/Show/E01.mkv");
+    assert_eq!(filtered[1].cloud_rel_path, "/Keep/Movie/A.mkv");
+
+    // Raw-rule gating: only invalid/blank regex rules with notify_unmatched=false skips all events.
+    let invalid_only_skip = make_hook(
+        vec![
+            RegexMappingRule {
+                regex: "[invalid".into(),
+                replacement: "/x".into(),
+            },
+            RegexMappingRule {
+                regex: "  ".into(),
+                replacement: "/y".into(),
+            },
+        ],
+        vec![],
+        false,
+    );
+    assert!(filter_webhook_events(&invalid_only_skip, &events).is_empty());
+
+    // With notify_unmatched=true, unmatched events are preserved with normalized slashes.
+    let invalid_only_keep = make_hook(
+        vec![RegexMappingRule {
+            regex: "[invalid".into(),
+            replacement: "/x".into(),
+        }],
+        vec![],
+        true,
+    );
+    let kept = filter_webhook_events(&invalid_only_keep, &events);
+    assert_eq!(kept.len(), 3);
+    assert_eq!(kept[0].cloud_rel_path, "/Drive/Anime/Show/E01.mkv");
+
+    // Blank prefix rule still counts as raw rule present and skips unmatched when notify_unmatched=false.
+    let blank_prefix_skip = make_hook(
+        vec![],
+        vec![PathRule {
+            from_prefix: "   ".into(),
+            to_prefix: "/dst".into(),
+        }],
+        false,
+    );
+    assert!(filter_webhook_events(&blank_prefix_skip, &events).is_empty());
+}
+
+#[test]
+fn test_filter_webhook_events_batch_latency_and_equivalence() {
+    use super::super::webhooks::filter_webhook_events;
+
+    let hooks: Vec<OutboundWebhookConfig> = (0..4)
+        .map(|i| OutboundWebhookConfig {
+            id: format!("wh-bench-{}", i),
+            name: format!("WH-Bench-{}", i),
+            enabled: true,
+            url: "http://127.0.0.1:9999/hook".into(),
+            format: WebhookFormat::NativeJson,
+            custom_body_template: String::new(),
+            secret: String::new(),
+            clear_secret: false,
+            headers: HashMap::new(),
+            timeout_seconds: 10,
+            notify_unmatched: false,
+            expand_folder_delete: false,
+            regex_mappings: vec![
+                RegexMappingRule {
+                    regex: "[broken".into(),
+                    replacement: "/skip".into(),
+                },
+                RegexMappingRule {
+                    regex: format!("^/drive/Hook{}/([0-9]{{4}})/(.*)$", i),
+                    replacement: format!("/mapped-{}/$1/$2", i),
+                },
+                RegexMappingRule {
+                    regex: "^/shared/(Anime|Movies)/(.*)$".into(),
+                    replacement: "/common/$1/$2".into(),
+                },
+            ],
+            path_mappings: vec![PathRule {
+                from_prefix: "/common".into(),
+                to_prefix: "/out/".into(),
+            }],
+        })
+        .collect();
+
+    let events: Vec<DownstreamChangeEvent> = (0..2000)
+        .map(|i| DownstreamChangeEvent {
+            action: "create".into(),
+            media_kind: "strm".into(),
+            is_dir: false,
+            cloud_rel_path: match i % 3 {
+                0 => format!("/drive/Hook{}/2026/Show{}/E{:02}.mkv", i % 4, i % 20, i),
+                1 => format!("/shared/Anime/Series{}/E{:02}.mkv", i % 20, i),
+                _ => format!("/other/Skip{}/E{:02}.mkv", i % 10, i),
+            },
+            local_path: format!("/strm/Item{}.strm", i),
+            file_size: 1024,
+        })
+        .collect();
+    let baseline_sample_len = 200usize;
+
+    // Uncompiled per-event baseline on a representative prefix to keep debug test time bounded.
+    let t_base = Instant::now();
+    let mut baseline_outputs = Vec::with_capacity(hooks.len());
+    for hook in &hooks {
+        let has_rules = !hook.regex_mappings.is_empty() || !hook.path_mappings.is_empty();
+        let mut filtered = Vec::new();
+        for ev in &events[..baseline_sample_len] {
+            let (mapped_cp, matched) = IntegrationDispatcher::apply_combined_mappings(
+                &ev.cloud_rel_path,
+                &[],
+                &hook.regex_mappings,
+                &hook.path_mappings,
+            );
+            if has_rules && !matched && !hook.notify_unmatched {
+                continue;
+            }
+            let mut cloned = ev.clone();
+            cloned.cloud_rel_path = mapped_cp;
+            filtered.push(cloned);
+        }
+        baseline_outputs.push(filtered);
+    }
+    let baseline_elapsed = t_base.elapsed();
+
+    // Precompiled filter_webhook_events batch path across all 2,000 events.
+    let t_comp = Instant::now();
+    let compiled_outputs: Vec<_> = hooks
+        .iter()
+        .map(|hook| filter_webhook_events(hook, &events))
+        .collect();
+    let compiled_elapsed = t_comp.elapsed();
+
+    // Verify exact equivalence on the baseline sample.
+    for (idx, (hook, baseline)) in hooks.iter().zip(baseline_outputs.iter()).enumerate() {
+        let compiled_sample = filter_webhook_events(hook, &events[..baseline_sample_len]);
+        assert_eq!(
+            compiled_sample.len(),
+            baseline.len(),
+            "hook {} count mismatch",
+            idx
+        );
+        for (c, b) in compiled_sample.iter().zip(baseline.iter()) {
+            assert_eq!(c.cloud_rel_path, b.cloud_rel_path);
+        }
+        assert!(compiled_outputs[idx].len() > baseline.len());
+    }
+
+    let baseline_per_ev_us = baseline_elapsed.as_secs_f64() * 1e6 / baseline_sample_len as f64;
+    let compiled_per_ev_us = compiled_elapsed.as_secs_f64() * 1e6 / events.len() as f64;
+    eprintln!(
+        "[bench] webhooks 4 hooks: baseline({} events)={:?} ({:.1}us/ev), compiled({} events)={:?} ({:.1}us/ev), speedup={:.2}x",
+        baseline_sample_len,
+        baseline_elapsed,
+        baseline_per_ev_us,
+        events.len(),
+        compiled_elapsed,
+        compiled_per_ev_us,
+        baseline_per_ev_us / compiled_per_ev_us.max(1e-9)
+    );
+    assert!(
+        compiled_elapsed < baseline_elapsed,
+        "expected precompiled webhook filtering for {} events ({:?}) to beat per-event recompilation for {} events ({:?})",
+        events.len(),
+        compiled_elapsed,
+        baseline_sample_len,
+        baseline_elapsed
+    );
+}

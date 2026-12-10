@@ -1,9 +1,11 @@
 #!/bin/sh
 # Zero-dependency POSIX shell verification script for documentation & deployment parity.
 # Checks:
-#   1. Every STRMFLOW_* CLI env var in src/main.rs appears in USAGE.md, docker-compose.yml, and Dockerfile.
+#   1. Every runtime STRMFLOW_* env var across src/ (excluding compile-time STRMFLOW_UI_DIST)
+#      plus PUID/PGID from docker-entrypoint.sh appears in USAGE.md, docker-compose.yml, and Dockerfile.
 #   2. Container volume mount /Media matches across README.md, USAGE.md, docker-compose.yml, and Dockerfile.
 #   3. Dockerfile uses pnpm (with web/pnpm-lock.yaml and --frozen-lockfile) instead of npm install.
+#   4. README.md does not hardcode -e STRMFLOW_LOG_LEVEL= in docker run.
 
 set -eu
 
@@ -14,7 +16,9 @@ else
   ROOT_DIR="$(CDPATH= cd -- "$SCRIPT_DIR/.." && pwd)"
 fi
 
+SRC_DIR="$ROOT_DIR/src"
 MAIN_RS="$ROOT_DIR/src/main.rs"
+ENTRYPOINT_SH="$ROOT_DIR/docker-entrypoint.sh"
 README_MD="$ROOT_DIR/README.md"
 USAGE_MD="$ROOT_DIR/USAGE.md"
 COMPOSE_YML="$ROOT_DIR/docker-compose.yml"
@@ -31,7 +35,11 @@ pass() {
   printf '[OK]   %s\n' "$1"
 }
 
-for f in "$MAIN_RS" "$README_MD" "$USAGE_MD" "$COMPOSE_YML" "$DOCKERFILE"; do
+if [ ! -d "$SRC_DIR" ]; then
+  fail "Required directory not found: $SRC_DIR"
+fi
+
+for f in "$MAIN_RS" "$ENTRYPOINT_SH" "$README_MD" "$USAGE_MD" "$COMPOSE_YML" "$DOCKERFILE"; do
   if [ ! -f "$f" ]; then
     fail "Required file not found: $f"
   fi
@@ -42,29 +50,48 @@ if [ "$FAILURES" -gt 0 ]; then
 fi
 
 # -----------------------------------------------------------------------------
-# Check 1: CLI env vars from src/main.rs appear in USAGE.md, docker-compose.yml, Dockerfile
+# Check 1: Runtime STRMFLOW_* env vars across src/ (excluding compile-time
+#          STRMFLOW_UI_DIST) and PUID/PGID from docker-entrypoint.sh appear in
+#          USAGE.md, docker-compose.yml, and Dockerfile
 # -----------------------------------------------------------------------------
-CLI_ENV_VARS="$(
-  awk '
-    /env[[:space:]]*=[[:space:]]*"STRMFLOW_[A-Z0-9_]+"/ {
-      line = $0
-      sub(/.*env[[:space:]]*=[[:space:]]*"/, "", line)
-      sub(/".*/, "", line)
-      print line
-    }
-  ' "$MAIN_RS" | sort -u
+RUNTIME_ENV_VARS="$(
+  {
+    find "$SRC_DIR" -type f -name '*.rs' -exec awk '
+      {
+        line = $0
+        while (match(line, /"STRMFLOW_[A-Z0-9_]+"/)) {
+          var = substr(line, RSTART + 1, RLENGTH - 2)
+          if (var != "STRMFLOW_UI_DIST") {
+            print var
+          }
+          line = substr(line, RSTART + RLENGTH)
+        }
+      }
+    ' {} +
+    awk '
+      {
+        line = $0
+        while (match(line, /\$\{(PUID|PGID)(:-|})/)) {
+          token = substr(line, RSTART + 2, RLENGTH - 2)
+          sub(/[^A-Z].*/, "", token)
+          print token
+          line = substr(line, RSTART + RLENGTH)
+        }
+      }
+    ' "$ENTRYPOINT_SH"
+  } | sort -u
 )"
 
-if [ -z "$CLI_ENV_VARS" ]; then
-  fail "No STRMFLOW_* CLI env vars found in $MAIN_RS"
+if [ -z "$RUNTIME_ENV_VARS" ]; then
+  fail "No runtime STRMFLOW_* or PUID/PGID env vars found in $SRC_DIR / $ENTRYPOINT_SH"
 else
-  for var in $CLI_ENV_VARS; do
+  for var in $RUNTIME_ENV_VARS; do
     for target in "$USAGE_MD" "$COMPOSE_YML" "$DOCKERFILE"; do
       rel_target="${target#"$ROOT_DIR/"}"
       if grep -q -- "$var" "$target"; then
-        pass "CLI env var $var documented/configured in $rel_target"
+        pass "Runtime env var $var documented/configured in $rel_target"
       else
-        fail "CLI env var $var (from src/main.rs) is missing in $rel_target"
+        fail "Runtime env var $var is missing in $rel_target"
       fi
     done
   done
@@ -118,6 +145,15 @@ if grep -q -- 'web/pnpm-lock.yaml' "$DOCKERFILE" && grep -q -- 'pnpm install --f
   pass "Dockerfile copies web/pnpm-lock.yaml and runs pnpm install --frozen-lockfile"
 else
   fail "Dockerfile must copy web/pnpm-lock.yaml and run pnpm install --frozen-lockfile"
+fi
+
+# -----------------------------------------------------------------------------
+# Check 4: README.md must not hardcode -e STRMFLOW_LOG_LEVEL= in docker run
+# -----------------------------------------------------------------------------
+if grep -Eq -- '-e[[:space:]]+STRMFLOW_LOG_LEVEL=' "$README_MD"; then
+  fail "README.md hardcodes -e STRMFLOW_LOG_LEVEL= in docker run (overrides persisted SQLite log settings)"
+else
+  pass "README.md does not hardcode -e STRMFLOW_LOG_LEVEL= in docker run"
 fi
 
 if [ "$FAILURES" -gt 0 ]; then

@@ -17,6 +17,7 @@ use tracing_subscriber::util::SubscriberInitExt;
 use tracing_subscriber::EnvFilter;
 
 pub const LOG_WRITER_CHANNEL_CAPACITY: usize = 2048;
+pub const DEFAULT_LOG_WRITER_SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(5);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
 pub enum LogFormat {
@@ -26,24 +27,75 @@ pub enum LogFormat {
 
 pub type LogFilterReloader = Arc<dyn Fn(EnvFilter) -> Result<(), String> + Send + Sync>;
 
-/// Maps a StrmFlow `LoggingConfig.log_level` (e.g. `quiet`, `info`, `debug`, or a full
-/// `EnvFilter` directive) to a `tracing_subscriber::EnvFilter`.
-pub fn env_filter_from_log_level(level: &str) -> EnvFilter {
+fn is_standard_env_filter_level(token: &str) -> bool {
+    matches!(
+        token.to_ascii_lowercase().as_str(),
+        "trace" | "debug" | "info" | "warn" | "error" | "off"
+    )
+}
+
+/// Parses a StrmFlow `LoggingConfig.log_level` (a named level such as `quiet`, `trace`,
+/// `debug`, `info`, `warn`, `warning`, `error`, `off`, or valid `EnvFilter` directives with
+/// `target=level` entries) into a `tracing_subscriber::EnvFilter`.
+pub fn try_env_filter_from_log_level(level: &str) -> Result<EnvFilter, String> {
     let trimmed = level.trim();
     if trimmed.is_empty() {
-        return EnvFilter::new("info");
+        return Err("logging.log_level cannot be empty".to_string());
     }
     let normalized = match trimmed.to_ascii_lowercase().as_str() {
-        "quiet" => "warn",
-        "trace" => "trace",
-        "debug" => "debug",
-        "info" => "info",
-        "warn" | "warning" => "warn",
-        "error" => "error",
-        "off" => "off",
-        _ => trimmed,
+        "quiet" => Some("warn"),
+        "trace" => Some("trace"),
+        "debug" => Some("debug"),
+        "info" => Some("info"),
+        "warn" | "warning" => Some("warn"),
+        "error" => Some("error"),
+        "off" => Some("off"),
+        _ => None,
     };
-    EnvFilter::try_new(normalized).unwrap_or_else(|_| EnvFilter::new("info"))
+    if let Some(named) = normalized {
+        return EnvFilter::try_new(named)
+            .map_err(|e| format!("invalid logging.log_level '{}': {}", trimmed, e));
+    }
+
+    if !trimmed.contains('=') {
+        return Err(format!(
+            "invalid logging.log_level '{}': expected one of quiet, trace, debug, info, warn, warning, error, off, or an EnvFilter directive (e.g. strmflow=debug)",
+            trimmed
+        ));
+    }
+
+    for directive in trimmed.split(',') {
+        let part = directive.trim();
+        if part.is_empty() {
+            return Err(format!(
+                "invalid logging.log_level '{}': empty directive segment",
+                trimmed
+            ));
+        }
+        if let Some((target, value)) = part.split_once('=') {
+            if target.trim().is_empty() || value.trim().is_empty() {
+                return Err(format!(
+                    "invalid logging.log_level '{}': malformed directive '{}'",
+                    trimmed, part
+                ));
+            }
+        } else if !is_standard_env_filter_level(part) {
+            return Err(format!(
+                "invalid logging.log_level '{}': unknown bare directive '{}'",
+                trimmed, part
+            ));
+        }
+    }
+
+    EnvFilter::try_new(trimmed)
+        .map_err(|e| format!("invalid logging.log_level '{}': {}", trimmed, e))
+}
+
+/// Maps a StrmFlow `LoggingConfig.log_level` (e.g. `quiet`, `info`, `debug`, or a full
+/// `EnvFilter` directive) to a `tracing_subscriber::EnvFilter`, falling back to `info`
+/// if a legacy database row contains an invalid value.
+pub fn env_filter_from_log_level(level: &str) -> EnvFilter {
+    try_env_filter_from_log_level(level).unwrap_or_else(|_| EnvFilter::new("info"))
 }
 
 /// Initializes the global `tracing` subscriber in either plain text or JSON format,
@@ -570,23 +622,68 @@ impl AsyncLogWriter {
     }
 
     pub async fn shutdown(&self) {
+        let _ = self
+            .shutdown_with_timeout(DEFAULT_LOG_WRITER_SHUTDOWN_TIMEOUT)
+            .await;
+    }
+
+    pub async fn shutdown_with_timeout(&self, timeout: Duration) -> bool {
+        let deadline = tokio::time::Instant::now() + timeout;
+        let remaining = || deadline.saturating_duration_since(tokio::time::Instant::now());
+        let mut timed_out = false;
+
         let (tx, rx) = oneshot::channel();
-        if tokio::time::timeout(
-            Duration::from_secs(5),
-            self.tx.send(LogWriterCommand::Shutdown(tx)),
-        )
-        .await
-        .is_ok_and(|res| res.is_ok())
+        match tokio::time::timeout(remaining(), self.tx.send(LogWriterCommand::Shutdown(tx))).await
         {
-            let _ = tokio::time::timeout(Duration::from_secs(5), rx).await;
+            Ok(Ok(())) => {
+                if tokio::time::timeout(remaining(), rx).await.is_err() {
+                    timed_out = true;
+                    tracing::warn!(
+                        "Timed out waiting for AsyncLogWriter shutdown acknowledgment after {:?}",
+                        timeout
+                    );
+                }
+            }
+            Ok(Err(_)) => {}
+            Err(_) => {
+                timed_out = true;
+                tracing::warn!(
+                    "Timed out sending shutdown command to AsyncLogWriter after {:?}",
+                    timeout
+                );
+            }
         }
+
         let handle = self.handle.lock().take();
         if let Some(handle) = handle {
-            let _ = tokio::task::spawn_blocking(move || {
+            let join_budget = remaining();
+            if join_budget.is_zero() {
+                tracing::warn!(
+                    "AsyncLogWriter shutdown budget ({:?}) exhausted before joining worker thread; detaching stalled worker thread",
+                    timeout
+                );
+                return false;
+            }
+            let join_task = tokio::task::spawn_blocking(move || {
                 let _ = handle.join();
-            })
-            .await;
+            });
+            match tokio::time::timeout(join_budget, join_task).await {
+                Ok(Ok(())) => {}
+                Ok(Err(err)) => {
+                    tracing::warn!("AsyncLogWriter worker thread join task failed: {}", err);
+                    return false;
+                }
+                Err(_) => {
+                    tracing::warn!(
+                        "Timed out joining AsyncLogWriter worker thread after {:?}; detaching stalled worker thread",
+                        timeout
+                    );
+                    return false;
+                }
+            }
         }
+
+        !timed_out
     }
 
     #[cfg(test)]
@@ -598,3 +695,93 @@ impl AsyncLogWriter {
 #[cfg(test)]
 #[path = "unit_tests/logging.rs"]
 mod tests;
+
+#[cfg(test)]
+mod log_level_tests {
+    use super::*;
+
+    #[test]
+    fn test_try_env_filter_from_log_level_accepts_named_levels_and_directives() {
+        assert_eq!(
+            try_env_filter_from_log_level("quiet").unwrap().to_string(),
+            "warn"
+        );
+        assert_eq!(
+            try_env_filter_from_log_level(" QUIET ")
+                .unwrap()
+                .to_string(),
+            "warn"
+        );
+        assert_eq!(
+            try_env_filter_from_log_level("trace").unwrap().to_string(),
+            "trace"
+        );
+        assert_eq!(
+            try_env_filter_from_log_level("debug").unwrap().to_string(),
+            "debug"
+        );
+        assert_eq!(
+            try_env_filter_from_log_level("info").unwrap().to_string(),
+            "info"
+        );
+        assert_eq!(
+            try_env_filter_from_log_level("warn").unwrap().to_string(),
+            "warn"
+        );
+        assert_eq!(
+            try_env_filter_from_log_level("WARNING")
+                .unwrap()
+                .to_string(),
+            "warn"
+        );
+        assert_eq!(
+            try_env_filter_from_log_level("error").unwrap().to_string(),
+            "error"
+        );
+        assert_eq!(
+            try_env_filter_from_log_level("off").unwrap().to_string(),
+            "off"
+        );
+
+        let multi = try_env_filter_from_log_level("strmflow=debug,tower_http=warn")
+            .unwrap()
+            .to_string();
+        assert!(multi.contains("strmflow=debug"), "got {}", multi);
+        assert!(multi.contains("tower_http=warn"), "got {}", multi);
+
+        let mixed = try_env_filter_from_log_level("info,strmflow=debug")
+            .unwrap()
+            .to_string();
+        assert!(mixed.contains("info"), "got {}", mixed);
+        assert!(mixed.contains("strmflow=debug"), "got {}", mixed);
+    }
+
+    #[test]
+    fn test_try_env_filter_from_log_level_rejects_empty_bare_and_malformed_values() {
+        for invalid in [
+            "",
+            "   ",
+            "verbose",
+            "invalid_level",
+            "[[[invalid",
+            "strmflow=notalevel",
+            "strmflow=",
+            "=debug",
+            "strmflow=debug,",
+            ",strmflow=debug",
+            "strmflow=debug,unknown_bare",
+        ] {
+            assert!(
+                try_env_filter_from_log_level(invalid).is_err(),
+                "expected '{}' to be rejected",
+                invalid
+            );
+            assert_eq!(
+                env_filter_from_log_level(invalid).to_string(),
+                "info",
+                "legacy fallback for '{}' should be info",
+                invalid
+            );
+        }
+    }
+}

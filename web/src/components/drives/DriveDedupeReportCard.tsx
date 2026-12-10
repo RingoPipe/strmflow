@@ -1,16 +1,16 @@
 import type { DriveDedupeReport } from '../../types';
 
 const DEDUPE_ACTION_TAGS: Record<string, { label: string; cls: string }> = {
-  merge_dir: { label: '合并目录', cls: 'bg-blue-50 text-blue-700' },
-  move_child: { label: '移动子项', cls: 'bg-sky-50 text-sky-700' },
-  trash_dup_dir: { label: '回收空壳', cls: 'bg-indigo-50 text-indigo-700' },
-  trash_identical_file: { label: '去重文件', cls: 'bg-emerald-50 text-emerald-700' },
-  trash_older_file: { label: '回收旧份', cls: 'bg-rose-50 text-rose-700' },
-  trash_smaller_file: { label: '回收小份', cls: 'bg-rose-50 text-rose-700' },
-  rename_conflict_file: { label: '改名共存', cls: 'bg-purple-50 text-purple-700' },
-  skip_mismatch: { label: '冲突跳过', cls: 'bg-amber-50 text-amber-700' },
-  trash_zero_file: { label: '清理0B', cls: 'bg-orange-50 text-orange-700' },
-  trash_empty_dir: { label: '清理空目录', cls: 'bg-slate-100 text-slate-700' },
+  merge_dir: { label: '合并目录', cls: 'bg-surface-info text-ink-info' },
+  move_child: { label: '移动子项', cls: 'bg-surface-info text-ink-info' },
+  trash_dup_dir: { label: '回收空壳', cls: 'bg-surface-info text-ink-info' },
+  trash_identical_file: { label: '去重文件', cls: 'bg-surface-success text-ink-success' },
+  trash_older_file: { label: '回收旧份', cls: 'bg-surface-danger text-ink-danger' },
+  trash_smaller_file: { label: '回收小份', cls: 'bg-surface-danger text-ink-danger' },
+  rename_conflict_file: { label: '改名共存', cls: 'bg-surface-warning text-ink-warning' },
+  skip_mismatch: { label: '冲突跳过', cls: 'bg-surface-warning text-ink-warning' },
+  trash_zero_file: { label: '清理0B', cls: 'bg-surface-warning text-ink-warning' },
+  trash_empty_dir: { label: '清理空目录', cls: 'bg-surface-badge text-ink-badge' },
 };
 
 export function DriveDedupeReportCard({ report }: { report: DriveDedupeReport }) {
@@ -28,33 +28,33 @@ export function DriveDedupeReportCard({ report }: { report: DriveDedupeReport })
       <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-xs">
         <div className="rounded bg-slate-50 dark:bg-zinc-800/70 px-2.5 py-1.5">
           <div className="text-[11px] text-ink-muted">合并目录 / 移子项</div>
-          <div className="font-mono font-semibold text-blue-600">
+          <div className="font-mono font-semibold text-ink-info">
             {report.dirs_merged} / {report.children_moved}
           </div>
         </div>
         <div className="rounded bg-slate-50 dark:bg-zinc-800/70 px-2.5 py-1.5">
           <div className="text-[11px] text-ink-muted">回收重复目录 / 一致文件</div>
-          <div className="font-mono font-semibold text-emerald-600">
+          <div className="font-mono font-semibold text-ink-success">
             {report.duplicate_dirs_trashed} / {report.identical_files_trashed}
           </div>
         </div>
         <div className="rounded bg-slate-50 dark:bg-zinc-800/70 px-2.5 py-1.5">
           <div className="text-[11px] text-ink-muted">差异冲突 (回收/改名/跳过)</div>
-          <div className="font-mono font-semibold text-rose-600">
+          <div className="font-mono font-semibold text-ink-danger">
             {report.mismatch_files_trashed} / {report.mismatch_files_renamed} /{' '}
             {report.mismatch_groups_skipped}
           </div>
         </div>
         <div className="rounded bg-slate-50 dark:bg-zinc-800/70 px-2.5 py-1.5">
           <div className="text-[11px] text-ink-muted">回收 0B文件 / 空目录</div>
-          <div className="font-mono font-semibold text-amber-600">
+          <div className="font-mono font-semibold text-ink-warning">
             {report.zero_byte_files_trashed} / {report.empty_dirs_trashed}
           </div>
         </div>
       </div>
 
       {report.errors.length > 0 && (
-        <div className="rounded border border-rose-200 dark:border-rose-900 bg-rose-50 dark:bg-rose-950/40 p-2 text-[11px] text-rose-700 dark:text-rose-300 space-y-1 max-h-28 overflow-y-auto">
+        <div className="rounded border border-border-danger bg-surface-danger p-2 text-[11px] text-ink-danger space-y-1 max-h-28 overflow-y-auto">
           {report.errors.map((err, idx) => (
             <div key={idx}>• {err}</div>
           ))}
@@ -72,7 +72,7 @@ export function DriveDedupeReportCard({ report }: { report: DriveDedupeReport })
               {report.actions.map((act, idx) => {
                 const t = DEDUPE_ACTION_TAGS[act.kind] || {
                   label: act.kind,
-                  cls: 'bg-slate-100 text-slate-700',
+                  cls: 'bg-surface-badge text-ink-badge',
                 };
                 return (
                   <tr

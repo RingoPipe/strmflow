@@ -76,4 +76,34 @@ describe('CopyButton', () => {
     expect(clearTimeoutSpy).toHaveBeenCalled();
     clearTimeoutSpy.mockRestore();
   });
+
+  it('announces copy success via persistent role=status and failure via role=alert without shifting focus', async () => {
+    const originalExecCommand = document.execCommand;
+    document.execCommand = vi.fn().mockReturnValue(false);
+
+    render(<CopyButton text="https://strm.example.com" />);
+
+    const liveStatus = screen.getByRole('status');
+    expect(liveStatus).toHaveClass('sr-only');
+    expect(liveStatus).toHaveTextContent('');
+
+    const btn = screen.getByRole('button', { name: '复制' });
+    btn.focus();
+    expect(btn).toHaveFocus();
+
+    await act(async () => {
+      fireEvent.click(btn);
+    });
+    expect(screen.getByRole('status')).toHaveTextContent('已复制到剪贴板');
+    expect(btn).toHaveFocus();
+
+    clipboardWriteTextMock.mockRejectedValueOnce(new Error('denied'));
+    await act(async () => {
+      fireEvent.click(btn);
+    });
+    expect(screen.getByRole('alert')).toHaveTextContent('复制失败，请手动复制');
+    expect(btn).toHaveFocus();
+
+    document.execCommand = originalExecCommand;
+  });
 });

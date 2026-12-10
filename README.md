@@ -2,7 +2,7 @@
 
 **StrmFlow** 是使用 **Rust + React** 构建的 **云盘目录树增量监控与 `.strm` 生成引擎**，单文件内嵌前后端与 SQLite WAL 目录树存储，无需外部运行时依赖。
 
-> **版本说明**：以 `Cargo.toml` 中的 `version`（当前为 `0.1.0`）作为权威版本号来源；前端侧边栏徽章（`web/src/App.tsx`）当前显示 `v0.2.0` 仅作界面标识。
+> **版本说明**：以 `Cargo.toml` 中的 `version`（当前为 `0.1.0`）作为权威版本号来源；前端侧边栏徽章（`web/src/components/shell/AppNavigation.tsx`）当前显示 `v0.2.0` 仅作界面标识。
 
 ---
 
@@ -26,7 +26,7 @@
 6. **多介质文件管理（`文件管理`）**
    - 统一浏览与管理本地媒体根目录、挂载目录与已接入的 Google Drive，支持预览/在线编辑、批量重命名（预览后执行）、**网盘 ↔ 本地 STRM 对照**（补齐缺失与清理孤儿）、**本地目录整理**及单目录快捷同步/刷新。
 7. **可视化 DAG 与定时工作流编排（`工作流编排`）**
-   - 提供拖拽式 DAG 画布与内置模板，支持 **手动触发、5 段 Cron 定时触发、外部 Webhook 触发与内部事件触发**，自由串联全量拉树、任务同步、重名体检、条件分支、延时、分支汇合、Rclone 刷新与消息通知。
+   - 提供拖拽式 DAG 画布与内置模板，支持 **手动触发、5 段 Cron 定时触发、外部 Webhook 触发（支持 `?token=` / `X-Workflow-Token` 鉴权与 `?async=true` 异步执行）与内部事件触发**，自由串联全量拉树、增量拉取（`drive_incremental`）、任务同步、重名体检、条件分支、延时、分支汇合、Rclone 刷新、Emby 刷新（`emby_refresh`）、消息通知与自定义 HTTP 请求（`http_request`）。
 8. **账号池与多账号并发调度（`号池与调度`）**
    - 将多个 OAuth / Service Account 账号编组为号池，支持 **最小并发 + 健康度优先 / 轮询分发 / 主备故障转移** 调度，内置号池测试、健康状态重置、共享盘角色探测与本地只读保护锁。
 9. **服务账号导入与 GCP 全自动 SA 签发（`批量导入 SA` / `全自动 SA 向导`）**
@@ -44,8 +44,10 @@
 cd web && corepack enable && pnpm install --frozen-lockfile && pnpm run build && cd ..
 
 # 2) 编译 Rust Release 单文件（已开启 LTO 与符号裁剪）
-cargo build --release
+cargo build --release --locked
 ```
+也可直接运行内置构建脚本：Linux / macOS 使用 `./build.sh`，Windows（PowerShell）使用 `.\build.ps1`（自动检测 Visual Studio MSVC 环境并执行前端构建、测试与 `cargo build --release --locked`）。全平台（含 Windows）均通过 `rusqlite` 的 `bundled` 特性内嵌编译并静态链接 SQLite，无需外部 SQLite 库或额外环境变量。
+
 编译产物：
 - Windows：`target\release\strmflow.exe`
 - Linux：`target/release/strmflow`
@@ -98,7 +100,6 @@ docker run -d \
   -e TZ=Asia/Shanghai \
   -e STRMFLOW_LISTEN=0.0.0.0:8686 \
   -e STRMFLOW_DATA_DIR=/app/data \
-  -e STRMFLOW_LOG_LEVEL=info \
   -v $(pwd)/data:/app/data \
   -v /Media:/Media \
   strmflow:latest
@@ -118,7 +119,7 @@ docker run -d \
 
 ## 安全加固特性
 
-- **鉴权与会话保护**：二进制默认仅监听 `127.0.0.1:8686`；开启鉴权后支持密码登录（HttpOnly 会话 Cookie + 状态变更请求 Same-Origin CSRF 校验 + 登录速率与并发限制）与 `Authorization: Bearer <token>` API 访问；首次初始化未设置 `STRMFLOW_ADMIN_PASSWORD` 时自动生成随机密码并在启动日志中打印一次。
+- **鉴权与会话保护**：二进制默认仅监听 `127.0.0.1:8686`，且面板鉴权**默认开启**，支持密码登录（HttpOnly 会话 Cookie + 状态变更请求 Same-Origin CSRF 校验 + 登录速率与并发限制）与 `Authorization: Bearer <token>` API 访问；首次初始化未设置 `STRMFLOW_ADMIN_PASSWORD` 时自动生成随机密码并在启动日志中打印一次。
 - **敏感凭据脱敏**：配置与工作流读取接口及 HTTP/运行日志均自动脱敏密码、API/Webhook 密钥、OAuth 凭据、代理账密与敏感请求头；表单留空提交时保留已存储密钥。
 - **出站 URL 与 SSRF 防护**：默认仅放行 `http`/`https`（代理支持 `socks5`/`socks5h`），拒绝常规 URL 内嵌凭据与云元数据地址（如 `169.254.169.254`、`metadata.google.internal`），并限制重定向最多 5 跳；可通过 `STRMFLOW_BLOCK_PRIVATE_OUTBOUND=true` 开启私网/回环严格拦截，并配合 `STRMFLOW_OUTBOUND_ALLOWLIST` 放行受信任内网主机或 CIDR。
 - **本地路径与日志目录隔离**：全局拒绝 `..` 路径穿越与符号链接逃逸，默认拦截受保护系统目录及 `--data-dir`；可通过 `--allowed-local-roots` / `STRMFLOW_ALLOWED_LOCAL_ROOTS` 显式收紧文件管理、同步任务、挂载检测（`sign_file`）与自定义日志目录（默认 `./logs` 始终允许）的可访问范围。

@@ -1,4 +1,5 @@
 import { useCallback, useState } from 'react';
+import { isAbortError, isUnauthorizedError } from '../api/client';
 import { getErrorMessage } from '../utils/error';
 
 export interface ConfigArrayModalState<T> {
@@ -72,6 +73,9 @@ export function useConfigArrayModal<T>({
       }
       return true;
     } catch (e: unknown) {
+      if (isAbortError(e) || isUnauthorizedError(e)) {
+        return false;
+      }
       if (onError) {
         onError(getErrorMessage(e));
         return false;
@@ -87,6 +91,9 @@ export function useConfigArrayModal<T>({
         await onSaveList(nextList);
         return true;
       } catch (e: unknown) {
+        if (isAbortError(e) || isUnauthorizedError(e)) {
+          return false;
+        }
         if (onError) {
           onError(getErrorMessage(e));
           return false;

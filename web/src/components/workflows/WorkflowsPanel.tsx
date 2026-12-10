@@ -52,7 +52,6 @@ export function WorkflowsPanel({
     nodeRunMap,
     setActiveRunId,
     commitHistory,
-    updatePresent,
     undo,
     redo,
     loadRuns,
@@ -91,7 +90,6 @@ export function WorkflowsPanel({
     setSelectedEdgeId,
     setRightMode,
     commitHistory,
-    updatePresent,
   });
 
   const driveNameById = useMemo(
@@ -135,8 +133,10 @@ export function WorkflowsPanel({
             running={running}
             canUndo={canUndo}
             canRedo={canRedo}
-            onNameChange={(name) => updatePresent((prev) => ({ ...prev, name }))}
-            onEnabledChange={(enabled) => updatePresent((prev) => ({ ...prev, enabled }))}
+            onNameChange={(name) =>
+              commitHistory((prev) => ({ ...prev, name }), { coalesceKey: 'workflow:name' })
+            }
+            onEnabledChange={(enabled) => commitHistory((prev) => ({ ...prev, enabled }))}
             onUndo={undo}
             onRedo={redo}
             onAddNode={addNodeToDraft}
@@ -148,6 +148,7 @@ export function WorkflowsPanel({
           <div className="flex-1 min-h-0 flex flex-col xl:flex-row overflow-hidden rounded-b-xl">
             <div className="flex-1 min-h-[380px] relative">
               <WorkflowCanvas
+                key={draft.id}
                 nodes={draft.nodes}
                 edges={draft.edges}
                 selectedNodeId={selectedNodeId}
@@ -185,7 +186,9 @@ export function WorkflowsPanel({
               onSelectRun={setActiveRunId}
               onSelectNode={(id) => setSelectedNodeId(id)}
               onDescriptionChange={(description) =>
-                updatePresent((prev) => ({ ...prev, description }))
+                commitHistory((prev) => ({ ...prev, description }), {
+                  coalesceKey: 'workflow:description',
+                })
               }
               onCopyWebhook={(msg) => {
                 void copyToClipboard(webhookUrl).then((ok) => {

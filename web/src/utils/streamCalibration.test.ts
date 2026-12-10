@@ -3,6 +3,7 @@ import { makeAccount, makePool } from '../test/fixtures';
 import {
   autoCloudWriteStreams,
   autoMetaDownloadStreams,
+  buildCarrierLookupIndex,
   countDistinctProjects,
   extractGcpProjectFromSaEmail,
   formatPerAccountLoad,
@@ -139,6 +140,101 @@ describe('resolveCarrierSummary', () => {
       isPool: false,
       poolName: '',
     });
+  });
+
+  it('matches unindexed behavior with CarrierLookupIndex including duplicates and empty pools', () => {
+    const accounts = [
+      makeAccount({ id: 'sa-1', auth_type: 'service_account', sa_project_id: 'p1', enabled: true }),
+      // Duplicate account ID with different project and enabled state must be ignored (first-match)
+      makeAccount({
+        id: 'sa-1',
+        auth_type: 'service_account',
+        sa_project_id: 'p-shadow',
+        enabled: false,
+      }),
+      makeAccount({ id: 'sa-2', auth_type: 'service_account', sa_project_id: 'p2', enabled: true }),
+      makeAccount({ id: 'acc-primary', auth_type: 'oauth', client_id: 'cid-1', enabled: true }),
+    ];
+    const pools = [
+      makePool({
+        id: 'pool-dup-members',
+        name: 'First Pool',
+        account_ids: ['sa-1', 'sa-1', 'sa-2'],
+      }),
+      // Duplicate pool ID must be ignored (first-match)
+      makePool({
+        id: 'pool-dup-members',
+        name: 'Shadow Pool',
+        account_ids: ['sa-2'],
+      }),
+      // Duplicate pool ID where first match is empty must fall back to primary account
+      makePool({ id: 'pool-empty-first', name: 'Empty First', account_ids: [] }),
+      makePool({ id: 'pool-empty-first', name: 'Non-Empty Shadow', account_ids: ['sa-1', 'sa-2'] }),
+    ];
+
+    const index = buildCarrierLookupIndex(pools, accounts);
+
+    const cases: Array<[string | undefined, string | undefined]> = [
+      ['pool-dup-members', 'acc-primary'],
+      ['pool-empty-first', 'acc-primary'],
+      ['missing-pool', 'acc-primary'],
+      [undefined, 'sa-1'],
+      [undefined, 'missing-acc'],
+    ];
+
+    for (const [poolId, primaryId] of cases) {
+      expect(resolveCarrierSummary(poolId, primaryId, pools, accounts, index)).toEqual(
+        resolveCarrierSummary(poolId, primaryId, pools, accounts)
+      );
+    }
+
+    // Duplicate pool.account_ids entries preserve counting semantics (3 members, 2 distinct projects)
+    expect(
+      resolveCarrierSummary('pool-dup-members', 'acc-primary', pools, accounts, index)
+    ).toEqual({
+      accountCount: 3,
+      projectCount: 2,
+      isPool: true,
+      poolName: 'First Pool',
+    });
+  });
+
+  it('resolves large synthetic workloads faster with CarrierLookupIndex than unindexed scans', () => {
+    const accounts = Array.from({ length: 500 }, (_, i) =>
+      makeAccount({
+        id: `sa-${i}`,
+        auth_type: 'service_account',
+        sa_project_id: `proj-${i % 25}`,
+        enabled: i % 10 !== 0,
+      })
+    );
+    const pools = Array.from({ length: 50 }, (_, p) =>
+      makePool({
+        id: `pool-${p}`,
+        name: `Pool ${p}`,
+        account_ids: Array.from({ length: 40 }, (_, m) => `sa-${(p * 10 + m) % 500}`),
+      })
+    );
+    const queries = Array.from({ length: 200 }, (_, i) => ({
+      poolId: i % 5 === 0 ? undefined : `pool-${i % 50}`,
+      primaryId: `sa-${i % 500}`,
+    }));
+
+    const t0Unindexed = performance.now();
+    const unindexedResults = queries.map((q) =>
+      resolveCarrierSummary(q.poolId, q.primaryId, pools, accounts)
+    );
+    const unindexedMs = performance.now() - t0Unindexed;
+
+    const t0Indexed = performance.now();
+    const index = buildCarrierLookupIndex(pools, accounts);
+    const indexedResults = queries.map((q) =>
+      resolveCarrierSummary(q.poolId, q.primaryId, pools, accounts, index)
+    );
+    const indexedMs = performance.now() - t0Indexed;
+
+    expect(indexedResults).toEqual(unindexedResults);
+    expect(indexedMs).toBeLessThan(unindexedMs);
   });
 });
 

@@ -335,7 +335,10 @@ export function BatchRenameModal({
         )}
 
         {previewErr && (
-          <div className="rounded-md border border-red-200 dark:border-red-900/60 bg-red-50 dark:bg-red-950/40 px-3 py-2 text-xs text-red-600 dark:text-red-300">
+          <div
+            role="alert"
+            className="rounded-md border border-border-danger bg-surface-danger px-3 py-2 text-xs text-ink-danger"
+          >
             {previewErr}
           </div>
         )}
@@ -343,18 +346,19 @@ export function BatchRenameModal({
         <div className="rounded-lg border border-slate-200 dark:border-zinc-800 overflow-hidden">
           <div className="flex items-center justify-between bg-slate-50 dark:bg-zinc-900/90 px-3.5 py-2 border-b border-slate-200 dark:border-zinc-800 text-xs font-medium text-slate-600 dark:text-zinc-400">
             <span>重命名预览</span>
-            {loading && <Loader2 className="h-3.5 w-3.5 animate-spin text-blue-500" />}
+            {loading && (
+              <span role="status" aria-live="polite" className="inline-flex items-center">
+                <Loader2 className="h-3.5 w-3.5 animate-spin text-blue-500" aria-hidden="true" />
+                <span className="sr-only">正在生成重命名预览</span>
+              </span>
+            )}
           </div>
           <div className="max-h-72 overflow-y-auto divide-y divide-slate-100 dark:divide-zinc-800/80">
             {rows.map((r) => (
               <div
                 key={r.id}
                 className={`grid grid-cols-[1fr_20px_1fr] items-center gap-2 px-3.5 py-2 text-xs ${
-                  r.conflict
-                    ? 'bg-red-50/70 dark:bg-red-950/30'
-                    : r.changed
-                      ? 'bg-blue-50/30 dark:bg-blue-950/15'
-                      : ''
+                  r.conflict ? 'bg-surface-danger' : r.changed ? 'bg-surface-info' : ''
                 }`}
               >
                 <div
@@ -368,9 +372,9 @@ export function BatchRenameModal({
                   <div
                     className={`truncate font-mono ${
                       r.conflict
-                        ? 'text-red-600 dark:text-red-400 font-semibold'
+                        ? 'text-ink-danger font-semibold'
                         : r.changed
-                          ? 'text-blue-700 dark:text-blue-300 font-medium'
+                          ? 'text-ink-info font-medium'
                           : 'text-ink-muted'
                     }`}
                     title={r.new_name}
@@ -378,9 +382,7 @@ export function BatchRenameModal({
                     {r.new_name}
                   </div>
                   {r.conflict && (
-                    <div className="text-[11px] text-red-600 dark:text-red-400 mt-0.5">
-                      {r.conflict}
-                    </div>
+                    <div className="text-[11px] text-ink-danger mt-0.5">{r.conflict}</div>
                   )}
                 </div>
               </div>
