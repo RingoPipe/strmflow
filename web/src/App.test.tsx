@@ -215,7 +215,7 @@ describe('App auth gate, SSE connection, logout, and circuit-breaker approvals',
 
 describe('App shell ARIA landmarks, skip link, headings, and persistent live regions', () => {
   beforeAll(async () => {
-    await import('./components/WorkflowsPanel');
+    await import('./components/workflows');
   }, 30_000);
 
   it('focuses the skip link on first Tab, moves focus to main, and updates landmarks/headings/document.title on navigation', async () => {
