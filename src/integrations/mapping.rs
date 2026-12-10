@@ -232,13 +232,10 @@ pub(super) async fn check_mount_rule_with_policy_and_timeout(
             .get(sign_url)
             .timeout(Duration::from_secs(12))
             .send()
-            .await?;
+            .await
+            .map_err(|e| e.without_url())?;
         if !resp.status().is_success() && !resp.status().is_redirection() {
-            bail!(
-                "远程标志 URL 探活失败 HTTP {} ({})",
-                resp.status(),
-                rule.sign_file_url
-            );
+            bail!("远程标志 URL 探活失败 HTTP {}", resp.status());
         }
         checks.push(format!("远程标志 URL 正常 (HTTP {})", resp.status()));
     }

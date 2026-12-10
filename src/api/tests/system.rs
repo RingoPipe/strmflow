@@ -1367,7 +1367,7 @@ async fn test_http_jobs_routes_auth_csrf_and_handler() {
         .unwrap()
         .to_string();
 
-    // 1. Unauthenticated requests -> 401
+    // Unauthenticated requests -> 401
     for (method, uri) in [
         ("GET", "/api/jobs/active"),
         ("POST", "/api/jobs/job-1/pause"),
@@ -1394,7 +1394,7 @@ async fn test_http_jobs_routes_auth_csrf_and_handler() {
         );
     }
 
-    // 2. Cookie-authenticated mutations without valid CSRF -> 403
+    // Cookie-authenticated mutations without valid CSRF -> 403
     for uri in [
         "/api/jobs/job-1/pause",
         "/api/jobs/job-1/resume",
@@ -1422,7 +1422,7 @@ async fn test_http_jobs_routes_auth_csrf_and_handler() {
         );
     }
 
-    // 3. Authenticated GET /api/jobs/active -> 200 empty array
+    // Authenticated GET /api/jobs/active -> 200 empty array
     let list_resp = app
         .clone()
         .oneshot(
@@ -1439,7 +1439,7 @@ async fn test_http_jobs_routes_auth_csrf_and_handler() {
     let list_body = read_json_body(list_resp).await;
     assert_eq!(list_body.as_array().unwrap().len(), 0);
 
-    // 4. Authenticated POST pause/resume/cancel on nonexistent job -> 400 from handler
+    // Authenticated POST pause/resume/cancel on nonexistent job -> 400 from handler
     for uri in [
         "/api/jobs/nonexistent-job/pause",
         "/api/jobs/nonexistent-job/resume",

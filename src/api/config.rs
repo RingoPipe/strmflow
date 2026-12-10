@@ -509,18 +509,42 @@ fn validate_gd_webhook_path(raw: &str) -> Result<(), String> {
     if raw.contains('?') || raw.contains('#') {
         return Err("server.gd_webhook_path must not contain '?' or '#'".to_string());
     }
-    if raw.split(['/', '\\']).any(|seg| seg == "..") {
-        return Err("server.gd_webhook_path must not contain '..' segments".to_string());
+    if raw.contains('\\') {
+        return Err("server.gd_webhook_path must not contain backslashes".to_string());
     }
-    const RESERVED_PREFIXES: &[&str] = &["api", "healthz", "readyz", "metrics", "oauth", "webhooks"];
-    if let Some(first_seg) = raw.split('/').find(|seg| !seg.is_empty()) {
+    if raw.contains('%') {
+        return Err(
+            "server.gd_webhook_path must not contain percent-encoded sequences".to_string(),
+        );
+    }
+    let rest = &raw[1..];
+    if rest.is_empty() {
+        return Err("server.gd_webhook_path must contain at least one path segment".to_string());
+    }
+    let mut first_seg = None;
+    for seg in rest.split('/') {
+        if seg.is_empty() {
+            return Err("server.gd_webhook_path must not contain empty path segments".to_string());
+        }
+        if seg == "." || seg == ".." {
+            return Err(
+                "server.gd_webhook_path must not contain '.' or '..' path segments".to_string(),
+            );
+        }
+        if first_seg.is_none() {
+            first_seg = Some(seg);
+        }
+    }
+    const RESERVED_PREFIXES: &[&str] =
+        &["api", "healthz", "readyz", "metrics", "oauth", "webhooks"];
+    if let Some(first) = first_seg {
         if RESERVED_PREFIXES
             .iter()
-            .any(|prefix| first_seg.eq_ignore_ascii_case(prefix))
+            .any(|prefix| first.eq_ignore_ascii_case(prefix))
         {
             return Err(format!(
                 "server.gd_webhook_path must not use reserved prefix '/{}'",
-                first_seg.to_ascii_lowercase()
+                first.to_ascii_lowercase()
             ));
         }
     }

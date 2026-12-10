@@ -458,7 +458,7 @@ async fn test_outbound_transport_errors_redact_urls_and_secret_query_params() {
     drop(listener);
     let closed_base = format!("http://127.0.0.1:{}", unused_port);
 
-    // 1. Emby: api_key query param must never appear in transport error string
+    // Emby: api_key query param must never appear in transport error string
     let emby_secret = "EMBY_SUPER_SECRET_KEY_98765";
     let emby_srv = EmbyServerConfig {
         id: "emby-redact".into(),
@@ -484,7 +484,7 @@ async fn test_outbound_transport_errors_redact_urls_and_secret_query_params() {
         emby_err
     );
 
-    // 2. Rclone: secret query param in endpoint/host must never appear in error or logs
+    // Rclone: secret query param in endpoint/host must never appear in error or logs
     let rclone_secret = "RCLONE_URL_SECRET_54321";
     let rclone_target = RcloneTarget {
         id: "rc-redact".into(),
@@ -531,7 +531,7 @@ async fn test_outbound_transport_errors_redact_urls_and_secret_query_params() {
         );
     }
 
-    // 3. Alist: secret query param in host/URL must never appear in error or logs
+    // Alist: secret query param in host/URL must never appear in error or logs
     let alist_secret = "ALIST_URL_SECRET_24680";
     let alist_target = AlistTarget {
         id: "al-redact".into(),
@@ -565,7 +565,7 @@ async fn test_outbound_transport_errors_redact_urls_and_secret_query_params() {
         );
     }
 
-    // 4. Outbound webhooks: secret query param in webhook URL must never appear in logs
+    // Outbound webhooks: secret query param in webhook URL must never appear in logs
     let webhook_secret = "WEBHOOK_QUERY_SECRET_13579";
     let hook = OutboundWebhookConfig {
         id: "wh-redact".into(),
@@ -603,7 +603,7 @@ async fn test_outbound_transport_errors_redact_urls_and_secret_query_params() {
         );
     }
 
-    // 5. Custom notify: secret query param in URL must never appear in returned error
+    // Custom notify: secret query param in URL must never appear in returned error
     let notify_secret = "CUSTOM_NOTIFY_SECRET_11223";
     let custom = CustomMessageNotifyConfig {
         enabled: true,
@@ -624,7 +624,7 @@ async fn test_outbound_transport_errors_redact_urls_and_secret_query_params() {
         notify_err
     );
 
-    // 6. Workflow HTTP: secret query param in URL must never appear in returned error
+    // Workflow HTTP: secret query param in URL must never appear in returned error
     let workflow_secret = "WORKFLOW_HTTP_SECRET_99887";
     let wf_err = dispatcher
         .send_workflow_http_request(
@@ -646,39 +646,55 @@ async fn test_outbound_transport_errors_redact_urls_and_secret_query_params() {
 #[tokio::test]
 async fn test_cross_origin_redirect_strips_sensitive_headers() {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
-    use tokio::net::TcpListener;
+    use tokio::net::{TcpListener, TcpStream};
+
+    struct AbortOnDrop(tokio::task::JoinHandle<()>);
+    impl Drop for AbortOnDrop {
+        fn drop(&mut self) {
+            self.0.abort();
+        }
+    }
+
+    async fn read_http_headers(sock: &mut TcpStream) -> String {
+        let mut raw = Vec::new();
+        let mut chunk = [0u8; 1024];
+        while !raw.windows(4).any(|w| w == b"\r\n\r\n") && raw.len() < 16 * 1024 {
+            match sock.read(&mut chunk).await {
+                Ok(0) | Err(_) => break,
+                Ok(n) => raw.extend_from_slice(&chunk[..n]),
+            }
+        }
+        String::from_utf8_lossy(&raw).into_owned()
+    }
 
     // Destination server on a different local port (different origin).
     let dest_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let dest_addr = dest_listener.local_addr().unwrap();
     let captured_req = Arc::new(parking_lot::Mutex::new(String::new()));
     let captured_req_clone = Arc::clone(&captured_req);
-    let dest_server = tokio::spawn(async move {
+    let _dest_server = AbortOnDrop(tokio::spawn(async move {
         if let Ok((mut sock, _)) = dest_listener.accept().await {
-            let mut buf = [0u8; 4096];
-            let n = sock.read(&mut buf).await.unwrap_or(0);
-            *captured_req_clone.lock() = String::from_utf8_lossy(&buf[..n]).into_owned();
+            *captured_req_clone.lock() = read_http_headers(&mut sock).await;
             let _ = sock
                 .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nOK")
                 .await;
         }
-    });
+    }));
 
     // Redirector server on another local port returning 302 to dest_addr.
     let redir_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let redir_addr = redir_listener.local_addr().unwrap();
     let location = format!("http://127.0.0.1:{}/landing", dest_addr.port());
-    let redir_server = tokio::spawn(async move {
+    let _redir_server = AbortOnDrop(tokio::spawn(async move {
         if let Ok((mut sock, _)) = redir_listener.accept().await {
-            let mut buf = [0u8; 4096];
-            let _ = sock.read(&mut buf).await;
+            let _ = read_http_headers(&mut sock).await;
             let resp = format!(
                 "HTTP/1.1 302 Found\r\nLocation: {}\r\nContent-Length: 0\r\n\r\n",
                 location
             );
             let _ = sock.write_all(resp.as_bytes()).await;
         }
-    });
+    }));
 
     let dispatcher = IntegrationDispatcher::new().unwrap();
     let (status, body) = dispatcher
@@ -716,7 +732,4 @@ async fn test_cross_origin_redirect_strips_sensitive_headers() {
         "Cookie header leaked across cross-origin redirect:\n{}",
         raw_dest_req
     );
-
-    redir_server.abort();
-    dest_server.abort();
 }

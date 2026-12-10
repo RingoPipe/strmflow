@@ -132,7 +132,7 @@ async fn test_http_sa_provision_routes_auth_csrf_and_offline_responses() {
     for (uri, payload) in post_cases {
         let body_str = payload.to_string();
 
-        // 1. Unauthenticated -> 401
+        // Unauthenticated -> 401
         let unauth = app
             .clone()
             .oneshot(
@@ -152,7 +152,7 @@ async fn test_http_sa_provision_routes_auth_csrf_and_offline_responses() {
             uri
         );
 
-        // 2. Cookie-authenticated cross-origin -> 403 CSRF
+        // Cookie-authenticated cross-origin -> 403 CSRF
         let csrf_fail = app
             .clone()
             .oneshot(
@@ -175,7 +175,7 @@ async fn test_http_sa_provision_routes_auth_csrf_and_offline_responses() {
             uri
         );
 
-        // 3. Authenticated (same-origin cookie) -> reaches handler offline (200 or 400, not 401/403/404)
+        // Authenticated (same-origin cookie) -> reaches handler offline (200 or 400, not 401/403/404)
         let authed = app
             .clone()
             .oneshot(

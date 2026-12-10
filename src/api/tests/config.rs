@@ -1850,9 +1850,21 @@ fn test_validate_app_config_gd_webhook_path_unit() {
         );
     }
 
-    // Invalid paths: missing leading slash, control chars, whitespace, ?, #, .., reserved prefixes
+    // Invalid paths: missing leading slash, root, empty segments, backslashes, %, control chars,
+    // whitespace, ?, #, dot segments, reserved prefixes
     for invalid in [
         "",
+        "/",
+        "///",
+        "//gd-webhook",
+        "/gd-webhook/",
+        "/a//b",
+        "/\\api/config",
+        "/gd\\webhook",
+        "/.",
+        "/a/./b",
+        "/%2e%2e/api",
+        "/%61pi",
         "gd-webhook",
         " /gd-webhook",
         "/gd-webhook ",
@@ -1898,6 +1910,11 @@ async fn test_http_put_config_validates_gd_webhook_path() {
 
     for invalid in [
         "no-slash",
+        "/",
+        "///",
+        "/\\api/config",
+        "/a/./b",
+        "/%2e%2e/api",
         "/gd webhook",
         "/gd?x=1",
         "/gd#h",

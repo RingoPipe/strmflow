@@ -191,7 +191,7 @@ async fn test_http_approvals_routes_auth_csrf_and_handler() {
         .unwrap()
         .to_string();
 
-    // 1. Unauthenticated requests -> 401
+    // Unauthenticated requests -> 401
     for (method, uri) in [
         ("GET", "/api/approvals"),
         ("POST", "/api/approvals/batch-1/approve"),
@@ -217,7 +217,7 @@ async fn test_http_approvals_routes_auth_csrf_and_handler() {
         );
     }
 
-    // 2. Cookie-authenticated mutations without valid CSRF -> 403
+    // Cookie-authenticated mutations without valid CSRF -> 403
     for (method, uri) in [
         ("POST", "/api/approvals/batch-1/approve"),
         ("DELETE", "/api/approvals/batch-1"),
@@ -245,7 +245,7 @@ async fn test_http_approvals_routes_auth_csrf_and_handler() {
         );
     }
 
-    // 3. Authenticated GET /api/approvals -> 200 empty array
+    // Authenticated GET /api/approvals -> 200 empty array
     let list_resp = app
         .clone()
         .oneshot(
@@ -262,7 +262,7 @@ async fn test_http_approvals_routes_auth_csrf_and_handler() {
     let list_body = read_json_body(list_resp).await;
     assert_eq!(list_body.as_array().unwrap().len(), 0);
 
-    // 4. Authenticated POST /api/approvals/:id/approve (nonexistent batch) -> 400 from handler
+    // Authenticated POST /api/approvals/:id/approve (nonexistent batch) -> 400 from handler
     let approve_resp = app
         .clone()
         .oneshot(
@@ -280,7 +280,7 @@ async fn test_http_approvals_routes_auth_csrf_and_handler() {
         .unwrap();
     assert_eq!(approve_resp.status(), StatusCode::BAD_REQUEST);
 
-    // 5. Authenticated DELETE /api/approvals/:id -> 200 { ok: true }
+    // Authenticated DELETE /api/approvals/:id -> 200 { ok: true }
     let reject_resp = app
         .oneshot(
             Request::builder()

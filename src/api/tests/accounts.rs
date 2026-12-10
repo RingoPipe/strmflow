@@ -466,12 +466,25 @@ async fn test_cleanup_invalid_accounts_atomic_rollback_and_cache_invalidation() 
 async fn test_http_import_rclone_auth_csrf_and_handler() {
     use tower::ServiceExt;
 
-    let (_tmp, db, app) = build_test_app();
-    let mut cfg = db.load_config().unwrap();
+    let tmp = tempfile::tempdir().unwrap();
+    let mut cfg = AppConfig::default();
     cfg.auth.enabled = true;
     cfg.auth.password = hash_password("RcloneImportPass-001!");
     cfg.auth.api_token = "rclone-import-token-001".to_string();
-    db.save_config(&cfg).await.unwrap();
+
+    // Point Google OAuth/Drive endpoints at a closed local port so fetch_account_email stays offline.
+    let closed_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let closed_port = closed_listener.local_addr().unwrap().port();
+    drop(closed_listener);
+    let closed_base = format!("http://127.0.0.1:{}", closed_port);
+
+    let state = build_test_api_state(tmp.path(), &cfg);
+    state
+        .coord
+        .gdrive
+        .set_test_token_uri_override(format!("{}/token", closed_base));
+    state.coord.gdrive.set_test_drive_api_base(closed_base);
+    let app = build_router(state);
 
     let payload = json!({
         "rclone_conf": "[gd_demo]\ntype = drive\nclient_id = cid-demo\nclient_secret = csec-demo\ntoken = {\"refresh_token\":\"1//demo-refresh\"}\nteam_drive = 0ADemoDriveId\n",
@@ -480,7 +493,7 @@ async fn test_http_import_rclone_auth_csrf_and_handler() {
     })
     .to_string();
 
-    // 1. Unauthenticated -> 401
+    // Unauthenticated -> 401
     let unauth = app
         .clone()
         .oneshot(
@@ -495,7 +508,7 @@ async fn test_http_import_rclone_auth_csrf_and_handler() {
         .unwrap();
     assert_eq!(unauth.status(), StatusCode::UNAUTHORIZED);
 
-    // 2. Cookie-authenticated cross-origin -> 403 CSRF
+    // Cookie-authenticated cross-origin -> 403 CSRF
     let login_resp = app
         .clone()
         .oneshot(
@@ -538,7 +551,7 @@ async fn test_http_import_rclone_auth_csrf_and_handler() {
         .unwrap();
     assert_eq!(csrf_fail.status(), StatusCode::FORBIDDEN);
 
-    // 3. Authenticated with empty/invalid rclone_conf -> 400
+    // Authenticated with empty/invalid rclone_conf -> 400
     let invalid_resp = app
         .clone()
         .oneshot(
@@ -554,7 +567,7 @@ async fn test_http_import_rclone_auth_csrf_and_handler() {
         .unwrap();
     assert_eq!(invalid_resp.status(), StatusCode::BAD_REQUEST);
 
-    // 4. Authenticated with valid rclone_conf (same-origin cookie) -> 200 OK
+    // Authenticated with valid rclone_conf (same-origin cookie) -> 200 OK
     let ok_resp = app
         .oneshot(
             Request::builder()

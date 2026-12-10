@@ -148,7 +148,7 @@ pub(super) async fn test_emby_server(
         );
         bail!("连接 Emby 失败 (HTTP {})", info_status.as_u16());
     }
-    let info: serde_json::Value = info_resp.json().await?;
+    let info: serde_json::Value = info_resp.json().await.map_err(|e| e.without_url())?;
     let server_name = info
         .get("ServerName")
         .and_then(|v| v.as_str())
