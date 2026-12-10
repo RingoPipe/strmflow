@@ -36,7 +36,11 @@ async fn test_mid_sync_cancellation_during_tree_pull_preserves_existing_state() 
         .await
         .unwrap();
     let existing_strm = h.strm_dir.join("Existing.strm");
-    std::fs::write(&existing_strm, "http://127.0.0.1:5244/d/MediaDrive/Existing.mkv").unwrap();
+    std::fs::write(
+        &existing_strm,
+        "http://127.0.0.1:5244/d/MediaDrive/Existing.mkv",
+    )
+    .unwrap();
 
     // Page 1 returns a nextPageToken; page 2 parks on a gate so we can deterministically cancel.
     h.mock.push_start_page_token(MockResponse::ok(json!({
@@ -59,7 +63,10 @@ async fn test_mid_sync_cancellation_during_tree_pull_preserves_existing_state() 
         .expect("page 2 request should arrive at mock server");
 
     let active = h.coord.list_active_jobs();
-    assert!(!active.is_empty(), "tree pull job must be registered in active jobs");
+    assert!(
+        !active.is_empty(),
+        "tree pull job must be registered in active jobs"
+    );
     h.coord
         .cancel_job(&active[0].id)
         .expect("cancel_job should succeed");
@@ -84,7 +91,9 @@ async fn test_mid_sync_cancellation_during_tree_pull_preserves_existing_state() 
         "existing node must be preserved"
     );
     assert!(
-        !nodes.iter().any(|n| n.id == "fld_movies" || n.id == "vid_new"),
+        !nodes
+            .iter()
+            .any(|n| n.id == "fld_movies" || n.id == "vid_new"),
         "cancelled pull must not commit partial or new nodes"
     );
     assert!(existing_strm.exists(), "Existing.strm must remain intact");
@@ -95,7 +104,8 @@ async fn test_mid_sync_cancellation_skips_orphan_cleanup_and_preserves_existing_
     let h = TestHarness::new().await;
     h.seed_account("acc1").await;
     let drv_orph = h.seed_drive("drv_orph", "acc1", "tok_1").await;
-    h.seed_task("task_orph", "drv_orph", "/MediaDrive/Movies").await;
+    h.seed_task("task_orph", "drv_orph", "/MediaDrive/Movies")
+        .await;
 
     h.db.replace_drive_tree(
         &drv_orph,
@@ -140,9 +150,16 @@ async fn test_mid_sync_cancellation_skips_orphan_cleanup_and_preserves_existing_
     // Because the sync will be cancelled mid-flight, orphan cleanup MUST be skipped.
     let keep_strm = h.strm_dir.join("KeepMe.strm");
     let orphan_strm = h.strm_dir.join("UnscannedOrphan.strm");
-    std::fs::write(&keep_strm, "http://127.0.0.1:5244/d/MediaDrive/Movies/KeepMe.mkv").unwrap();
-    std::fs::write(&orphan_strm, "http://127.0.0.1:5244/d/MediaDrive/Movies/UnscannedOrphan.mkv")
-        .unwrap();
+    std::fs::write(
+        &keep_strm,
+        "http://127.0.0.1:5244/d/MediaDrive/Movies/KeepMe.mkv",
+    )
+    .unwrap();
+    std::fs::write(
+        &orphan_strm,
+        "http://127.0.0.1:5244/d/MediaDrive/Movies/UnscannedOrphan.mkv",
+    )
+    .unwrap();
 
     // Park PreTreeSyncCatchup on GET /drive/v3/changes so we can cancel the task job cleanly.
     h.mock.push_changes(MockResponse::ok(json!({
@@ -209,7 +226,8 @@ async fn test_approve_pending_batch_happy_path_and_partial_failure_retains_row()
     let h = TestHarness::new().await;
     h.seed_account("acc1").await;
     h.seed_drive("drv_app", "acc1", "tok_1").await;
-    h.seed_task("task_app", "drv_app", "/MediaDrive/Movies").await;
+    h.seed_task("task_app", "drv_app", "/MediaDrive/Movies")
+        .await;
 
     // 1. Happy path: deletes both individual STRM and folder subtree, removes approval row.
     let movie_strm = h.strm_dir.join("MovieA.strm");

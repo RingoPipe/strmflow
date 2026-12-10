@@ -12,9 +12,9 @@ mod wechat;
 #[cfg(test)]
 mod tests;
 
-pub use emby::{EmbyLibraryBrief, EmbyTestResult};
 #[allow(unused_imports)]
 pub use crate::path_utils::{is_strict_descendant_path, norm_slash_path, parent_slash_path};
+pub use emby::{EmbyLibraryBrief, EmbyTestResult};
 #[allow(unused_imports)]
 pub use events::{optimize_deep_refresh_paths, optimize_downstream_events};
 pub use rclone::RcloneRefreshHint;

@@ -397,7 +397,11 @@ async fn test_metrics_exposition_covers_all_subsystems_and_naming() {
     assert_eq!(st, StatusCode::OK);
 
     // Clean up pending approval batch
-    let _ = state.coord.db.take_pending_approval("batch-metrics-test");
+    let _ = state
+        .coord
+        .db
+        .take_pending_approval("batch-metrics-test")
+        .await;
 
     // Verify all expected metric families appear in Prometheus output
     for expected in [
@@ -437,7 +441,7 @@ async fn test_metrics_exposition_covers_all_subsystems_and_naming() {
         if line.is_empty() || line.starts_with('#') {
             continue;
         }
-        let metric_name = line.split(|c| c == '{' || c == ' ').next().unwrap_or("");
+        let metric_name = line.split(['{', ' ']).next().unwrap_or("");
         assert!(
             metric_name.starts_with("strmflow_"),
             "metric `{}` must start with strmflow_",
@@ -702,6 +706,7 @@ async fn test_incremental_overflow_counter_monotonic_beyond_500_history_cap() {
 }
 
 #[tokio::test]
+#[allow(clippy::await_holding_lock)]
 async fn test_metrics_scrape_does_not_block_on_sqlite_writer_mutex() {
     let tmp = tempfile::TempDir::new().unwrap();
     let cfg = AppConfig::default();

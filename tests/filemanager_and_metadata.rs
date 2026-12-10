@@ -24,6 +24,7 @@ use strmflow::metadata::{
     extract_shared_episode_or_base_prefix, gc_after_strm_deleted,
     gc_after_strms_deleted_batch_async, has_surviving_main_strm, is_paired_to_stem,
     is_stream_tech_cache, smart_delete_local_folder_subtree_async, AliveMetaDecision,
+    AliveMetaInput,
 };
 use strmflow::metadata_transfer::{
     MetaDownloadItem, MetaDownloadOptions, MetaReadPool, MetadataTransferPipeline,
@@ -1362,107 +1363,128 @@ fn metadata_extension_keyword_and_bdmv_rule_evaluation() {
 #[test]
 fn metadata_alive_truth_table_exhaustive_policies() {
     let mut task = sample_sync_task();
+    let eval = |task: &SyncTask,
+                cloud_exists,
+                local_exists,
+                same_content,
+                cloud_mtime,
+                local_mtime,
+                cloud_explicitly_deleted_event,
+                allowed_for_upload| {
+        evaluate_alive_metadata(
+            task,
+            AliveMetaInput {
+                cloud_exists,
+                local_exists,
+                same_content,
+                cloud_mtime,
+                local_mtime,
+                cloud_explicitly_deleted_event,
+                allowed_for_upload,
+            },
+        )
+    };
 
     // State 1: Cloud=No, Local=No -> NoOp
     assert_eq!(
-        evaluate_alive_metadata(&task, false, false, false, 0, 0, false, true),
+        eval(&task, false, false, false, 0, 0, false, true),
         AliveMetaDecision::NoOp
     );
 
     // State 2: Cloud=Yes, Local=No -> depends on download_missing_meta
     task.download_missing_meta = true;
     assert_eq!(
-        evaluate_alive_metadata(&task, true, false, false, 100, 0, false, true),
+        eval(&task, true, false, false, 100, 0, false, true),
         AliveMetaDecision::DownloadFromCloud
     );
     task.download_missing_meta = false;
     assert_eq!(
-        evaluate_alive_metadata(&task, true, false, false, 100, 0, false, true),
+        eval(&task, true, false, false, 100, 0, false, true),
         AliveMetaDecision::NoOp
     );
 
     // State 3: Cloud=Yes, Local=Yes, same_content=true -> always NoOp
     task.conflict_policy = MetaConflictPolicy::CloudOverwrite;
     assert_eq!(
-        evaluate_alive_metadata(&task, true, true, true, 200, 100, false, true),
+        eval(&task, true, true, true, 200, 100, false, true),
         AliveMetaDecision::NoOp
     );
 
     // State 4: Cloud=Yes, Local=Yes, different content -> Conflict Policies
     task.conflict_policy = MetaConflictPolicy::CloudOverwrite;
     assert_eq!(
-        evaluate_alive_metadata(&task, true, true, false, 100, 200, false, true),
+        eval(&task, true, true, false, 100, 200, false, true),
         AliveMetaDecision::OverwriteLocalFromCloud
     );
 
     task.conflict_policy = MetaConflictPolicy::KeepLocal;
     assert_eq!(
-        evaluate_alive_metadata(&task, true, true, false, 200, 100, false, true),
+        eval(&task, true, true, false, 200, 100, false, true),
         AliveMetaDecision::NoOp
     );
 
     task.conflict_policy = MetaConflictPolicy::LocalUpload;
     assert_eq!(
-        evaluate_alive_metadata(&task, true, true, false, 200, 100, false, true),
+        eval(&task, true, true, false, 200, 100, false, true),
         AliveMetaDecision::UploadOverwriteToCloud
     );
     assert_eq!(
-        evaluate_alive_metadata(&task, true, true, false, 200, 100, false, false),
+        eval(&task, true, true, false, 200, 100, false, false),
         AliveMetaDecision::NoOp
     );
 
     task.conflict_policy = MetaConflictPolicy::NewerWins;
     assert_eq!(
-        evaluate_alive_metadata(&task, true, true, false, 100, 200, false, true),
+        eval(&task, true, true, false, 100, 200, false, true),
         AliveMetaDecision::UploadOverwriteToCloud
     );
     assert_eq!(
-        evaluate_alive_metadata(&task, true, true, false, 100, 200, false, false),
+        eval(&task, true, true, false, 100, 200, false, false),
         AliveMetaDecision::NoOp
     );
     assert_eq!(
-        evaluate_alive_metadata(&task, true, true, false, 200, 100, false, true),
+        eval(&task, true, true, false, 200, 100, false, true),
         AliveMetaDecision::OverwriteLocalFromCloud
     );
     assert_eq!(
-        evaluate_alive_metadata(&task, true, true, false, 150, 150, false, true),
+        eval(&task, true, true, false, 150, 150, false, true),
         AliveMetaDecision::NoOp
     );
 
     // State 5: Cloud=No, Local=Yes -> Local-Only Policies
     task.local_only_policy = MetaLocalOnlyPolicy::DeleteLocal;
     assert_eq!(
-        evaluate_alive_metadata(&task, false, true, false, 0, 100, false, true),
+        eval(&task, false, true, false, 0, 100, false, true),
         AliveMetaDecision::DeleteLocal
     );
 
     task.local_only_policy = MetaLocalOnlyPolicy::KeepLocal;
     assert_eq!(
-        evaluate_alive_metadata(&task, false, true, false, 0, 100, true, true),
+        eval(&task, false, true, false, 0, 100, true, true),
         AliveMetaDecision::NoOp
     );
 
     task.local_only_policy = MetaLocalOnlyPolicy::KeepUnlessCloudDeleted;
     assert_eq!(
-        evaluate_alive_metadata(&task, false, true, false, 0, 100, false, true),
+        eval(&task, false, true, false, 0, 100, false, true),
         AliveMetaDecision::NoOp
     );
     assert_eq!(
-        evaluate_alive_metadata(&task, false, true, false, 0, 100, true, true),
+        eval(&task, false, true, false, 0, 100, true, true),
         AliveMetaDecision::DeleteLocal
     );
 
     task.local_only_policy = MetaLocalOnlyPolicy::UploadToCloud;
     assert_eq!(
-        evaluate_alive_metadata(&task, false, true, false, 0, 100, true, true),
+        eval(&task, false, true, false, 0, 100, true, true),
         AliveMetaDecision::DeleteLocal
     );
     assert_eq!(
-        evaluate_alive_metadata(&task, false, true, false, 0, 100, false, true),
+        eval(&task, false, true, false, 0, 100, false, true),
         AliveMetaDecision::UploadNewToCloud
     );
     assert_eq!(
-        evaluate_alive_metadata(&task, false, true, false, 0, 100, false, false),
+        eval(&task, false, true, false, 0, 100, false, false),
         AliveMetaDecision::NoOp
     );
 }
