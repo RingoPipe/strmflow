@@ -1439,3 +1439,118 @@ async fn test_get_drive_and_account_pool_lookup_and_cleanup() {
     assert_eq!(db.get_drive("drv_1").await.unwrap().unwrap().pool_id, "");
     assert_eq!(db.get_drive("drv_2").await.unwrap().unwrap().pool_id, "");
 }
+
+#[tokio::test]
+async fn test_find_folder_ids_by_paths_matches_single_path_lookup() {
+    let (_tmp, _db_path, db) = open_temp_db();
+    let drive = make_drive("drv_batch_1", "acc_batch_1", "BatchDrive");
+    let nodes = vec![
+        make_dir("d_alpha", "drv_batch_1", "drv_batch_1", "Alpha"),
+        make_dir("d_s1", "drv_batch_1", "d_alpha", "Season 01"),
+        make_dir("d_s2", "drv_batch_1", "d_alpha", "Season 02"),
+        make_dir("d_slash", "drv_batch_1", "drv_batch_1", "Action/Adventure"),
+        make_file(
+            "f_root",
+            "drv_batch_1",
+            "drv_batch_1",
+            "root.mkv",
+            "video/x-matroska",
+            1024,
+            "md5_root",
+        ),
+        CloudNode {
+            trashed: true,
+            ..make_dir("d_trashed", "drv_batch_1", "drv_batch_1", "TrashedDir")
+        },
+    ];
+    db.replace_drive_tree(&drive, &nodes)
+        .await
+        .expect("replace_drive_tree");
+
+    let paths: Vec<String> = vec![
+        "".to_string(),
+        "/".to_string(),
+        "  /  ".to_string(),
+        "/BatchDrive".to_string(),
+        "/BatchDrive/Alpha".to_string(),
+        "/BatchDrive/Alpha/Season 01".to_string(),
+        "/BatchDrive/Alpha/Season 02".to_string(),
+        "Alpha/Season 01".to_string(),
+        "/BatchDrive/Alpha/Season 01".to_string(), // duplicate input
+        "/BatchDrive/Action\u{FF0F}Adventure".to_string(),
+        "/BatchDrive/DoesNotExist".to_string(),
+        "/BatchDrive/DoesNotExist/Child".to_string(),
+        "/BatchDrive/root.mkv".to_string(),
+        "/BatchDrive/TrashedDir".to_string(),
+    ];
+
+    let paths_for_batch = paths.clone();
+    let batch = db
+        .run_blocking(move |bdb| bdb.find_folder_ids_by_paths("drv_batch_1", &paths_for_batch))
+        .await
+        .expect("find_folder_ids_by_paths");
+
+    for path in &paths {
+        let single = db
+            .find_folder_id_by_path("drv_batch_1", path)
+            .await
+            .expect("find_folder_id_by_path");
+        assert_eq!(
+            batch.get(path).cloned().flatten(),
+            single,
+            "batch result must match single lookup for path {:?}",
+            path
+        );
+    }
+
+    assert_eq!(
+        batch
+            .get("/BatchDrive/Alpha/Season 01")
+            .and_then(|v| v.as_deref()),
+        Some("d_s1")
+    );
+    assert_eq!(
+        batch
+            .get("/BatchDrive/Alpha/Season 02")
+            .and_then(|v| v.as_deref()),
+        Some("d_s2")
+    );
+    assert_eq!(
+        batch
+            .get("/BatchDrive/Action\u{FF0F}Adventure")
+            .and_then(|v| v.as_deref()),
+        Some("d_slash")
+    );
+    assert_eq!(batch.get("/BatchDrive/DoesNotExist"), Some(&None));
+    assert_eq!(batch.get("/BatchDrive/root.mkv"), Some(&None));
+    assert_eq!(batch.get("/BatchDrive/TrashedDir"), Some(&None));
+
+    // Empty slice returns empty map.
+    let empty = db
+        .run_blocking(|bdb| bdb.find_folder_ids_by_paths("drv_batch_1", &[]))
+        .await
+        .expect("empty batch");
+    assert!(empty.is_empty());
+
+    // Unknown drive root still resolves "" and "/" to drive_id, while non-empty paths return None.
+    let missing_drive_paths = vec![
+        "".to_string(),
+        "/".to_string(),
+        "/GhostDrive/Sub".to_string(),
+    ];
+    let missing_drive_batch = db
+        .run_blocking(move |bdb| {
+            bdb.find_folder_ids_by_paths("drv_nonexistent", &missing_drive_paths)
+        })
+        .await
+        .expect("missing drive batch");
+    assert_eq!(
+        missing_drive_batch.get("").and_then(|v| v.as_deref()),
+        Some("drv_nonexistent")
+    );
+    assert_eq!(
+        missing_drive_batch.get("/").and_then(|v| v.as_deref()),
+        Some("drv_nonexistent")
+    );
+    assert_eq!(missing_drive_batch.get("/GhostDrive/Sub"), Some(&None));
+}

@@ -1,5 +1,6 @@
 import { act, renderHook } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
+import { subscribeUnauthorized } from '../api/client';
 import { getOverviewSnapshot } from '../stores/overviewStore';
 import { useSseLogs } from '../stores/sseLogStore';
 import {
@@ -111,63 +112,73 @@ describe('useAppDomains', () => {
     });
 
     const onUnauthorized = vi.fn();
-    const { result } = renderHook(() => useAppDomains(onUnauthorized));
+    const unsubscribe = subscribeUnauthorized(onUnauthorized);
+    try {
+      const { result } = renderHook(() => useAppDomains());
 
-    let ok = false;
-    await act(async () => {
-      ok = await result.current.bootstrapAll();
-    });
+      let ok = false;
+      await act(async () => {
+        ok = await result.current.bootstrapAll();
+      });
 
-    expect(ok).toBe(true);
-    expect(result.current.bootstrapping).toBe(false);
-    expect(result.current.bootstrapError).toBeNull();
-    expect(result.current.config).toEqual(config);
-    expect(result.current.accounts).toEqual([account]);
-    expect(result.current.pools).toEqual([pool]);
-    expect(result.current.accountHealth).toHaveLength(1);
-    expect(result.current.accountDriveRoles).toHaveLength(1);
-    expect(result.current.drives).toEqual([drive]);
-    expect(result.current.tasks).toEqual([task]);
-    expect(result.current.approvals).toEqual([approval]);
-    expect(getOverviewSnapshot()).toEqual(overview);
-    const { result: logsResult } = renderHook(() => useSseLogs());
-    expect(logsResult.current).toHaveLength(1);
-    expect(logsResult.current[0]).toMatchObject(initLogs[0]);
-    expect(logsResult.current[0].formattedTime).toMatch(/^\d{2}:\d{2}:\d{2}$/);
-    expect(onUnauthorized).not.toHaveBeenCalled();
+      expect(ok).toBe(true);
+      expect(result.current.bootstrapping).toBe(false);
+      expect(result.current.bootstrapError).toBeNull();
+      expect(result.current.config).toEqual(config);
+      expect(result.current.accounts).toEqual([account]);
+      expect(result.current.pools).toEqual([pool]);
+      expect(result.current.accountHealth).toHaveLength(1);
+      expect(result.current.accountDriveRoles).toHaveLength(1);
+      expect(result.current.drives).toEqual([drive]);
+      expect(result.current.tasks).toEqual([task]);
+      expect(result.current.approvals).toEqual([approval]);
+      expect(getOverviewSnapshot()).toEqual(overview);
+      const { result: logsResult } = renderHook(() => useSseLogs());
+      expect(logsResult.current).toHaveLength(1);
+      expect(logsResult.current[0]).toMatchObject(initLogs[0]);
+      expect(logsResult.current[0].formattedTime).toMatch(/^\d{2}:\d{2}:\d{2}$/);
+      expect(onUnauthorized).not.toHaveBeenCalled();
+    } finally {
+      unsubscribe();
+    }
   });
 
   it('handles AbortError, 401 UNAUTHORIZED, and network errors in bootstrapAll', async () => {
     const onUnauthorized = vi.fn();
-    const { result } = renderHook(() => useAppDomains(onUnauthorized));
+    const unsubscribe = subscribeUnauthorized(onUnauthorized);
+    try {
+      const { result } = renderHook(() => useAppDomains());
 
-    // 1. AbortError returns false without setting bootstrapError or calling onUnauthorized
-    fetchMock.mockRejectedValue(new DOMException('Aborted', 'AbortError'));
-    let ok = true;
-    await act(async () => {
-      ok = await result.current.bootstrapAll();
-    });
-    expect(ok).toBe(false);
-    expect(result.current.bootstrapError).toBeNull();
-    expect(onUnauthorized).not.toHaveBeenCalled();
+      // AbortError returns false without setting bootstrapError or calling onUnauthorized
+      fetchMock.mockRejectedValue(new DOMException('Aborted', 'AbortError'));
+      let ok = true;
+      await act(async () => {
+        ok = await result.current.bootstrapAll();
+      });
+      expect(ok).toBe(false);
+      expect(result.current.bootstrapError).toBeNull();
+      expect(onUnauthorized).not.toHaveBeenCalled();
 
-    // 2. HTTP 401 clears bootstrapError and invokes onUnauthorized
-    fetchMock.mockImplementation(async () => jsonResponse({ error: 'expired' }, 401));
-    await act(async () => {
-      ok = await result.current.bootstrapAll();
-    });
-    expect(ok).toBe(false);
-    expect(result.current.bootstrapError).toBeNull();
-    expect(onUnauthorized).toHaveBeenCalledTimes(1);
+      // HTTP 401 clears bootstrapError and invokes centralized listener once despite parallel calls
+      fetchMock.mockImplementation(async () => jsonResponse({ error: 'expired' }, 401));
+      await act(async () => {
+        ok = await result.current.bootstrapAll();
+      });
+      expect(ok).toBe(false);
+      expect(result.current.bootstrapError).toBeNull();
+      expect(onUnauthorized).toHaveBeenCalledTimes(1);
 
-    // 3. Server error sets bootstrapError message
-    fetchMock.mockImplementation(async () => jsonResponse({ error: '后端维护中' }, 503));
-    await act(async () => {
-      ok = await result.current.bootstrapAll();
-    });
-    expect(ok).toBe(false);
-    expect(result.current.bootstrapError).toBe('后端维护中');
-    expect(result.current.bootstrapping).toBe(false);
+      // Server error sets bootstrapError message
+      fetchMock.mockImplementation(async () => jsonResponse({ error: '后端维护中' }, 503));
+      await act(async () => {
+        ok = await result.current.bootstrapAll();
+      });
+      expect(ok).toBe(false);
+      expect(result.current.bootstrapError).toBe('后端维护中');
+      expect(result.current.bootstrapping).toBe(false);
+    } finally {
+      unsubscribe();
+    }
   });
 
   it('deduplicates refreshDomains calls and forwards 401 errors while ignoring aborts', async () => {
@@ -178,23 +189,28 @@ describe('useAppDomains', () => {
     });
 
     const onUnauthorized = vi.fn();
-    const { result } = renderHook(() => useAppDomains(onUnauthorized));
+    const unsubscribe = subscribeUnauthorized(onUnauthorized);
+    try {
+      const { result } = renderHook(() => useAppDomains());
 
-    await act(async () => {
-      await result.current.refreshDomains(['drives', 'drives', 'tasks', 'approvals']);
-    });
+      await act(async () => {
+        await result.current.refreshDomains(['drives', 'drives', 'tasks', 'approvals']);
+      });
 
-    const urls = calls.map((c) => c.url);
-    expect(urls).toEqual(['/api/drives', '/api/tasks', '/api/approvals']);
-    expect(result.current.drives.map((d) => d.drive_id)).toEqual(['drv-new']);
-    expect(result.current.tasks.map((t) => t.id)).toEqual(['task-new']);
-    expect(onUnauthorized).toHaveBeenCalledTimes(1);
+      const urls = calls.map((c) => c.url);
+      expect(urls).toEqual(['/api/drives', '/api/tasks', '/api/approvals']);
+      expect(result.current.drives.map((d) => d.drive_id)).toEqual(['drv-new']);
+      expect(result.current.tasks.map((t) => t.id)).toEqual(['task-new']);
+      expect(onUnauthorized).toHaveBeenCalledTimes(1);
 
-    // AbortError in refreshOverview is ignored silently
-    fetchMock.mockRejectedValueOnce(new DOMException('Aborted', 'AbortError'));
-    await act(async () => {
-      await result.current.refreshOverview();
-    });
-    expect(onUnauthorized).toHaveBeenCalledTimes(1);
+      // AbortError in refreshOverview is ignored silently
+      fetchMock.mockRejectedValueOnce(new DOMException('Aborted', 'AbortError'));
+      await act(async () => {
+        await result.current.refreshOverview();
+      });
+      expect(onUnauthorized).toHaveBeenCalledTimes(1);
+    } finally {
+      unsubscribe();
+    }
   });
 });

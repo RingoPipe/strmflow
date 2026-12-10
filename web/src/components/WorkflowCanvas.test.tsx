@@ -353,4 +353,55 @@ describe('WorkflowCanvas', () => {
     );
     expect(onConnect).toHaveBeenCalledWith('n1', 'out', 'n4');
   });
+
+  it('prevents default and zooms canvas on Ctrl/Meta+Wheel while ignoring plain wheel events', () => {
+    renderCanvas();
+    const region = screen.getByRole('region', { name: '工作流画布' });
+    vi.spyOn(region, 'getBoundingClientRect').mockReturnValue({
+      x: 0,
+      y: 0,
+      left: 0,
+      top: 0,
+      right: 1000,
+      bottom: 600,
+      width: 1000,
+      height: 600,
+      toJSON: () => ({}),
+    });
+
+    const plainWheel = new WheelEvent('wheel', {
+      bubbles: true,
+      cancelable: true,
+      deltaY: -120,
+      clientX: 300,
+      clientY: 200,
+    });
+    fireEvent(region, plainWheel);
+    expect(plainWheel.defaultPrevented).toBe(false);
+    expect(screen.getByText('100%')).toBeInTheDocument();
+
+    const ctrlWheel = new WheelEvent('wheel', {
+      bubbles: true,
+      cancelable: true,
+      ctrlKey: true,
+      deltaY: -120,
+      clientX: 300,
+      clientY: 200,
+    });
+    fireEvent(region, ctrlWheel);
+    expect(ctrlWheel.defaultPrevented).toBe(true);
+    expect(screen.getByText('108%')).toBeInTheDocument();
+
+    const metaWheel = new WheelEvent('wheel', {
+      bubbles: true,
+      cancelable: true,
+      metaKey: true,
+      deltaY: 120,
+      clientX: 300,
+      clientY: 200,
+    });
+    fireEvent(region, metaWheel);
+    expect(metaWheel.defaultPrevented).toBe(true);
+    expect(screen.getByText('99%')).toBeInTheDocument();
+  });
 });

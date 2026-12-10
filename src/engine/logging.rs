@@ -30,6 +30,16 @@ impl SyncCoordinator {
         self
     }
 
+    pub fn with_log_level_override(mut self, level: impl Into<String>) -> Self {
+        let trimmed = level.into().trim().to_string();
+        self.log_level_override = if trimmed.is_empty() {
+            None
+        } else {
+            Some(trimmed)
+        };
+        self
+    }
+
     pub fn logging_config(&self) -> LoggingConfig {
         self.logging_state.read().config.clone()
     }
@@ -46,12 +56,15 @@ impl SyncCoordinator {
             prev
         };
         self.log_dir_warning_emitted.store(false, Ordering::Relaxed);
-        if new_level != prev_level {
+        if self.log_level_override.is_none() && new_level != prev_level {
             self.reload_log_level(&new_level);
         }
     }
 
     pub fn reload_log_level(&self, level: &str) {
+        if self.log_level_override.is_some() {
+            return;
+        }
         if let Some(reloader) = self.log_filter_reloader.lock().as_ref().cloned() {
             let filter = crate::logging::env_filter_from_log_level(level);
             if let Err(err) = reloader(filter) {
@@ -75,10 +88,14 @@ impl SyncCoordinator {
             let guard = self.logging_state.read();
             (guard.config.clone(), guard.validated_log_dir.clone())
         };
+        let effective_log_level = self
+            .log_level_override
+            .as_deref()
+            .unwrap_or(logging_cfg.log_level.as_str())
+            .trim();
         let level_upper = level.to_ascii_uppercase();
-        if logging_cfg.log_level.eq_ignore_ascii_case("quiet")
-            && level_upper != "ERROR"
-            && level_upper != "WARN"
+        if effective_log_level.eq_ignore_ascii_case("quiet")
+            && !matches!(level_upper.as_str(), "ERROR" | "WARN" | "WARNING")
         {
             return;
         }
@@ -184,6 +201,10 @@ impl SyncCoordinator {
 
     pub async fn shutdown_log_writer(&self) {
         self.log_writer.shutdown().await;
+    }
+
+    pub async fn shutdown_log_writer_with_timeout(&self, timeout: std::time::Duration) -> bool {
+        self.log_writer.shutdown_with_timeout(timeout).await
     }
 
     pub fn get_buffered_logs(&self) -> Vec<RealtimeLogEvent> {

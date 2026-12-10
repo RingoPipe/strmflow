@@ -2,7 +2,7 @@
 
 `StrmFlow` 是一款用于 **Google Drive 目录树变更监控** 与 **STRM / 元数据同步** 的单体工具软件。采用 `Rust + SQLite + Web 管理面板` 编译为独立单文件二进制，无需外部运行时依赖。
 
-> **版本说明**：以 `Cargo.toml` 中的 `version`（当前为 `0.1.0`）作为权威版本号来源；Web 侧边栏徽章（`web/src/App.tsx`）当前显示 `v0.2.0` 仅作前端标识。
+> **版本说明**：以 `Cargo.toml` 中的 `version`（当前为 `0.1.0`）作为权威版本号来源；Web 侧边栏徽章（`web/src/components/shell/AppNavigation.tsx`）当前显示 `v0.2.0` 仅作前端标识。
 
 ---
 
@@ -51,6 +51,9 @@ chmod +x ./strmflow
 | `--allowed-local-roots` | `STRMFLOW_ALLOWED_LOCAL_ROOTS` | *(留空)* | 逗号分隔的本地允许根目录白名单；配置后文件管理、同步任务、挂载检测（`sign_file`）及自定义日志目录（默认 `./logs` 始终允许）仅允许访问白名单内路径，未配置时默认拦截受保护系统目录与 `--data-dir` |
 | *(无)* | `STRMFLOW_BLOCK_PRIVATE_OUTBOUND` | `false`（未设置时跟随配置） | 设为 `true` 时严格拦截出站请求访问私网/LAN/Docker/CGNAT/回环地址（优先级高于配置文件 `server.block_private_outbound`） |
 | *(无)* | `STRMFLOW_OUTBOUND_ALLOWLIST` | *(留空)* | 逗号或分号分隔的受信任出站主机名、域名后缀或 CIDR 列表（与 `server.outbound_allowlist` 合并生效） |
+| *(无)* | `STRMFLOW_ADMIN_PASSWORD` | *(留空，首次启动自动生成随机密码)* | 首次初始化数据库时指定管理员 `admin` 的初始密码；未设置时自动生成高强度随机初始密码并在启动日志中打印一次 |
+| *(无)* | `PUID` | `1000`（仅 Docker 容器） | 容器内运行进程的 UID（非负整数）；与 `PGID` 均未设置时，挂载目录可写则自动降权为 `1000:1000`，否则保持 `root` 以兼容现有权限挂载 |
+| *(无)* | `PGID` | `1000`（仅 Docker 容器，若仅设 `PUID` 则跟随 `PUID`） | 容器内运行进程的 GID（非负整数）；用于配合 `PUID` 控制容器内文件读写权限 |
 
 > **首次启动管理员密码**：首次初始化数据库时，可通过环境变量 `STRMFLOW_ADMIN_PASSWORD` 指定管理员 `admin` 的初始密码；若未设置，程序会自动生成高强度随机初始密码并在首次启动日志中输出一次。
 
@@ -218,9 +221,9 @@ services:
 - **触发方式**：
   1. **手动触发**：在控制台随时点击立即运行。
   2. **Cron 定时触发**：在定时触发节点配置 5 段 Cron 表达式（`分 时 日 月 周`，按容器/宿主机本地时区执行，如 `0 3 * * *`）。
-  3. **外部 Webhook 触发**：通过 `POST /api/workflows/<工作流ID>/trigger?token=<密钥>` 触发执行；创建工作流或点击 **「重置 Webhook 密钥」** 时密钥仅展示一次，请及时复制保存（重置后旧地址立即失效）。
+  3. **外部 Webhook 触发**：通过 `POST /api/workflows/<工作流ID>/trigger` 触发执行，支持查询参数 `?token=<密钥>` 或请求头 `X-Workflow-Token: <密钥>` 鉴权，并支持附加 `?async=true` 立即返回并转入后台异步执行；创建工作流或点击 **「重置 Webhook 密钥」** 时密钥仅展示一次，请及时复制保存（重置后旧地址立即失效）。
   4. **内部事件触发**：监听系统内部事件（如 `drive_push_completed`）自动串联后续联动作业。
-- **动作、条件与执行历史**：画布支持全量拉树、按目录树同步、重名与空项预览/整合、延时等待、条件分支（如判断是否存在变更、是否发现重名、Webhook 入参包含关键词）、分支汇合、刷新 Rclone 缓存与消息通知节点；每次运行结果与摘要均可在工作流执行记录中回溯。
+- **动作、条件与执行历史**：画布支持全量拉树（`drive_pull_tree`）、增量拉取变更（`drive_incremental`）、按目录树同步（`task_sync`）、重名与空项预览/整合（`drive_dedupe`）、延时等待（`delay`）、条件分支（`condition`，如判断是否存在变更、是否发现重名、Webhook 入参包含关键词）、分支汇合（`merge`）、刷新 Rclone 缓存（`rclone_refresh`）、Emby 刷新（`emby_refresh`）、消息通知（`notify_message`）与自定义 HTTP 请求（`http_request`）节点；每次运行结果与摘要均可在工作流执行记录中回溯。
 
 ---
 
@@ -246,7 +249,7 @@ services:
 通过左侧六大子项分别管理：
 - **常规与访问鉴权**：开启面板登录密码保护、修改管理员密码与重置外部调用 `API Bearer Token`。
   - **安全加固与 HTTPS 运维说明**：
-    - **鉴权与会话**：受保护 API 由 `auth_guard_middleware` 保护，支持 `Authorization: Bearer <token>` 请求头或登录后签发的 `HttpOnly` 会话 Cookie（Cookie 鉴权下的状态变更请求强制执行 Same-Origin CSRF 校验，登录接口内置速率限制与并发控制）；外部触发工作流 Webhook 单独通过 `/api/workflows/:id/trigger?token=<密钥>` 校验。
+    - **鉴权与会话**：受保护 API 由 `auth_guard_middleware` 保护，支持 `Authorization: Bearer <token>` 请求头或登录后签发的 `HttpOnly` 会话 Cookie（Cookie 鉴权下的状态变更请求强制执行 Same-Origin CSRF 校验，登录接口内置速率限制与并发控制）；外部触发工作流 Webhook 单独通过 `/api/workflows/:id/trigger` 的 `?token=<密钥>` 或 `X-Workflow-Token` 请求头校验。
     - **敏感凭据脱敏**：配置查询（`GET /api/config`）、工作流查询及 HTTP/运行日志均自动脱敏密码、API/Webhook 密钥、OAuth 凭据、代理账密与敏感自定义请求头；更新配置时留空对应字段将保留已存密钥。
     - **出站 URL 与 SSRF 防护**：所有出站请求默认仅允许 `http`/`https`（代理支持 `socks5`/`socks5h`），拒绝常规 URL 内嵌凭据及云元数据地址（如 `169.254.169.254`、`metadata.google.internal`），并限制最多跟随 5 次重定向；开启 `block_private_outbound`（或 `STRMFLOW_BLOCK_PRIVATE_OUTBOUND=true`）后将进一步阻止私网/回环目标，可通过 `outbound_allowlist` / `STRMFLOW_OUTBOUND_ALLOWLIST` 放行受信任内网主机或 CIDR。
     - **本地路径边界隔离**：文件管理、同步任务、挂载检测（`sign_file`）及日志目录（`logging.log_dir`）均拒绝 `..` 路径穿越与符号链接逃逸，默认拦截受保护系统目录与 `--data-dir`；配置 `--allowed-local-roots` / `STRMFLOW_ALLOWED_LOCAL_ROOTS` 后仅允许访问白名单内路径（默认日志目录 `./logs` 始终允许）。
@@ -254,8 +257,8 @@ services:
 - **网络代理与限流**：配置 HTTP/SOCKS5 代理、Google API QPS 令牌桶速率（推荐 `4.0` QPS）与分页延迟。
 - **Google Push 监听**：配置公网回调域名、防抖聚批窗口秒数与兜底轮询周期。
 - **默认同步规则**：配置新建同步任务默认继承的输出根目录、直链地址、视频/元数据后缀与过滤规则。
-- **日志文件策略**：设置日志级别、按天落盘目录与单文件上限，并支持点击 **「立即清理日志文件」** 手动删除历史日志。
-  - **日志清理说明**：界面中的 **「过期日志清理」**、**「保留天数」** 与 **「清理 Cron」** 为**预留配置项（仅保存配置，当前运行时未启用后台定时日志清理调度器）**。控制日志磁盘占用请使用面板中的 **「立即清理日志文件」** 按钮，或结合宿主机 `logrotate` / 定时清理脚本进行轮转。
+- **日志文件策略**：设置日志级别、按天落盘目录与单文件上限，并支持后台定时过期日志清理与点击 **「立即清理日志文件」** 手动删除历史日志。
+  - **定时日志清理说明**：后台定时日志清理调度器默认启用，默认配置为 `cleanup_enabled: true`、`retention_days: 7`、`cleanup_cron: "0 3 * * *"`（按本地时区依据 5 段 Cron 表达式每日凌晨 03:00 自动清理超过保留天数的历史日志文件）；也可随时使用面板中的 **「立即清理日志文件」** 按钮手动清理。
 - **配置备份与恢复**：导出或恢复全量 JSON 配置文件。
 
 ---

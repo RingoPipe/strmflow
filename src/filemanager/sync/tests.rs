@@ -651,3 +651,226 @@ async fn test_compare_cloud_vs_local_strm_preserves_allowed_roots_and_data_dir_g
     .unwrap_err();
     assert!(is_access_denied_error(&err_data.to_string()));
 }
+
+#[test]
+fn test_resolve_sync_task_and_paths_selects_matching_mapping_and_applies_overrides() {
+    use super::cloud_sync::{build_adhoc_sync_task, resolve_sync_task_and_paths};
+    use crate::models::{
+        AppConfig, CloudLinkType, DriveRecord, MetaConflictPolicy, StrmMode, TaskFolderMapping,
+    };
+    use std::path::PathBuf;
+
+    let drive = DriveRecord {
+        drive_id: "drv-1".into(),
+        account_id: "acc-1".into(),
+        watch_account_id: String::new(),
+        pool_id: String::new(),
+        pull_concurrency_mode: "auto".into(),
+        pull_concurrency: 0,
+        pull_stream_cap: 0,
+        pull_calibrated_at: None,
+        drive_name: "MediaDrive".into(),
+        remark: String::new(),
+        is_team_drive: true,
+        start_page_token: String::new(),
+        last_full_sync_at: None,
+        last_inc_sync_at: None,
+        watch_channel_id: String::new(),
+        watch_resource_id: String::new(),
+        watch_expiration: None,
+        total_nodes: 0,
+    };
+    let cfg = AppConfig::default();
+    let mut task = build_adhoc_sync_task(&drive, &cfg, "/strm_root");
+    task.id = "t-1".into();
+    task.folder_mappings = vec![
+        TaskFolderMapping {
+            cloud_path: "/Movies".into(),
+            cloud_folder_id: String::new(),
+            local_mount_path: "/mnt/movies".into(),
+            strm_sub_dir: "Movies".into(),
+        },
+        TaskFolderMapping {
+            cloud_path: "/TV".into(),
+            cloud_folder_id: String::new(),
+            local_mount_path: "/mnt/tv".into(),
+            strm_sub_dir: "TV".into(),
+        },
+    ];
+
+    let req = FmSyncSelectedReq {
+        drive_id: "drv-1".into(),
+        item_ids: vec!["node-tv".into()],
+        task_id: "t-1".into(),
+        output_dir: String::new(),
+        dry_run: true,
+        local_mount_root: Some("  /mnt/override  ".into()),
+        strm_mode: Some(StrmMode::Cloud),
+        cloud_link_type: Some(CloudLinkType::Alist),
+        cloud_base_url: Some("  https://cdn.example.com/  ".into()),
+        cloud_url_suffix: Some("  ?raw=1  ".into()),
+        strm_strip_prefix: Some("  /MediaDrive  ".into()),
+        strm_exts: Some("  .mkv,.mp4  ".into()),
+        min_video_size_mb: Some(50),
+        exclude_keywords: Some("  sample,trailer  ".into()),
+        skip_bdmv_fragments: Some(false),
+        force_overwrite_strm: Some(true),
+        download_missing_meta: Some(false),
+        meta_download_source: None,
+        meta_exts: Some("  .nfo,.jpg  ".into()),
+        conflict_policy: Some(MetaConflictPolicy::CloudOverwrite),
+        upload_meta_whitelist: Some("  .nfo  ".into()),
+        concurrency: None,
+        notify_rclone: false,
+        notify_emby: false,
+    };
+
+    let (resolved_task, out_root, monitor_prefix) = resolve_sync_task_and_paths(
+        &drive,
+        &cfg,
+        Some(task),
+        "/MediaDrive/TV/ShowA/S01E01.mkv",
+        &req,
+    )
+    .unwrap();
+
+    assert_eq!(out_root, PathBuf::from("/strm_root/TV"));
+    assert_eq!(monitor_prefix, "/MediaDrive/TV");
+    assert_eq!(resolved_task.local_mount_root, "/mnt/override");
+    assert_eq!(resolved_task.strm_mode, StrmMode::Cloud);
+    assert_eq!(resolved_task.cloud_link_type, CloudLinkType::Alist);
+    assert_eq!(resolved_task.cloud_base_url, "https://cdn.example.com/");
+    assert_eq!(resolved_task.cloud_url_suffix, "?raw=1");
+    assert_eq!(resolved_task.strm_strip_prefix, "/MediaDrive");
+    assert_eq!(resolved_task.strm_exts, ".mkv,.mp4");
+    assert_eq!(resolved_task.min_video_size_mb, 50);
+    assert_eq!(resolved_task.exclude_keywords, "sample,trailer");
+    assert!(!resolved_task.skip_bdmv_fragments);
+    assert!(resolved_task.force_overwrite_strm);
+    assert!(!resolved_task.download_missing_meta);
+    assert_eq!(resolved_task.meta_exts, ".nfo,.jpg");
+    assert_eq!(
+        resolved_task.conflict_policy,
+        MetaConflictPolicy::CloudOverwrite
+    );
+    assert_eq!(resolved_task.upload_meta_whitelist, ".nfo");
+}
+
+#[test]
+fn test_resolve_sync_task_and_paths_adhoc_requires_output_dir() {
+    use super::cloud_sync::resolve_sync_task_and_paths;
+    use crate::models::{AppConfig, DriveRecord};
+    use std::path::PathBuf;
+
+    let drive = DriveRecord {
+        drive_id: "drv-1".into(),
+        account_id: "acc-1".into(),
+        watch_account_id: String::new(),
+        pool_id: String::new(),
+        pull_concurrency_mode: "auto".into(),
+        pull_concurrency: 0,
+        pull_stream_cap: 0,
+        pull_calibrated_at: None,
+        drive_name: "MediaDrive".into(),
+        remark: String::new(),
+        is_team_drive: false,
+        start_page_token: String::new(),
+        last_full_sync_at: None,
+        last_inc_sync_at: None,
+        watch_channel_id: String::new(),
+        watch_resource_id: String::new(),
+        watch_expiration: None,
+        total_nodes: 0,
+    };
+    let cfg = AppConfig::default();
+    let mut req = FmSyncSelectedReq {
+        drive_id: "drv-1".into(),
+        item_ids: vec![],
+        task_id: String::new(),
+        output_dir: "   ".into(),
+        dry_run: true,
+        local_mount_root: None,
+        strm_mode: None,
+        cloud_link_type: None,
+        cloud_base_url: None,
+        cloud_url_suffix: None,
+        strm_strip_prefix: None,
+        strm_exts: None,
+        min_video_size_mb: None,
+        exclude_keywords: None,
+        skip_bdmv_fragments: None,
+        force_overwrite_strm: None,
+        download_missing_meta: None,
+        meta_download_source: None,
+        meta_exts: None,
+        conflict_policy: None,
+        upload_meta_whitelist: None,
+        concurrency: None,
+        notify_rclone: false,
+        notify_emby: false,
+    };
+    assert!(resolve_sync_task_and_paths(&drive, &cfg, None, "", &req).is_err());
+
+    req.output_dir = " /tmp/adhoc_out ".into();
+    let (adhoc_task, out_root, monitor_prefix) =
+        resolve_sync_task_and_paths(&drive, &cfg, None, "", &req).unwrap();
+    assert_eq!(adhoc_task.id, "fm-adhoc");
+    assert_eq!(out_root, PathBuf::from("/tmp/adhoc_out"));
+    assert_eq!(monitor_prefix, "/MediaDrive");
+}
+
+#[test]
+fn test_resolve_candidate_rel_path_and_check_local_meta_same_content() {
+    use super::cloud_plan::{check_local_meta_same_content, resolve_candidate_rel_path};
+    use crate::models::CloudNode;
+
+    assert_eq!(
+        resolve_candidate_rel_path(
+            "/MediaDrive/TV/Show/ep1.mkv",
+            "/MediaDrive/TV",
+            "MediaDrive"
+        ),
+        "Show/ep1.mkv"
+    );
+    assert_eq!(
+        resolve_candidate_rel_path("/MediaDrive/Other/ep2.mkv", "/MediaDrive/TV", "MediaDrive"),
+        "Other/ep2.mkv"
+    );
+
+    let tmp = tempfile::TempDir::new().unwrap();
+    let file_path = tmp.path().join("movie.nfo");
+    let content = b"<movie><title>Test</title></movie>";
+    std::fs::write(&file_path, content).unwrap();
+    let expected_md5 = crate::metadata::compute_file_md5(&file_path).unwrap();
+
+    let mut node = CloudNode {
+        id: "n-1".into(),
+        drive_id: "drv-1".into(),
+        parent_id: "root".into(),
+        name: "movie.nfo".into(),
+        mime_type: "text/xml".into(),
+        is_dir: false,
+        size: content.len() as i64,
+        md5_checksum: expected_md5.to_uppercase(),
+        modified_time: 1000,
+        trashed: false,
+        shortcut_target_id: String::new(),
+        shortcut_target_mime: String::new(),
+    };
+    assert!(check_local_meta_same_content(&file_path, &node));
+
+    node.md5_checksum = "00000000000000000000000000000000".into();
+    assert!(!check_local_meta_same_content(&file_path, &node));
+
+    // When MD5 is empty, falls back to exact byte length comparison
+    node.md5_checksum.clear();
+    assert!(check_local_meta_same_content(&file_path, &node));
+    node.size += 1;
+    assert!(!check_local_meta_same_content(&file_path, &node));
+
+    // Missing file returns false
+    assert!(!check_local_meta_same_content(
+        &tmp.path().join("missing.nfo"),
+        &node
+    ));
+}

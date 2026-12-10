@@ -37,7 +37,19 @@ export function DriveSyncProgressCell({
               className="font-mono text-[10px] text-ink-muted"
             />
           </div>
-          <div className="h-1.5 w-full overflow-hidden rounded-full bg-blue-100 dark:bg-zinc-800">
+          <div
+            role="progressbar"
+            aria-label={activeJob.action_label || activeJob.phase || '同步进度'}
+            aria-valuemin={progress.percent !== null ? 0 : undefined}
+            aria-valuemax={progress.percent !== null ? 100 : undefined}
+            aria-valuenow={progress.percent !== null ? Math.round(progress.percent) : undefined}
+            aria-valuetext={
+              progress.percent !== null
+                ? `${Math.round(progress.percent)}% - ${activeJob.phase}`
+                : activeJob.phase || undefined
+            }
+            className="h-1.5 w-full overflow-hidden rounded-full bg-blue-100 dark:bg-zinc-800"
+          >
             {progress.percent !== null ? (
               <div
                 className="h-full rounded-full bg-blue-600 dark:bg-blue-500 transition-all duration-500"
@@ -55,8 +67,12 @@ export function DriveSyncProgressCell({
           </div>
         </div>
       ) : pendingJob ? (
-        <div className="flex items-center gap-1.5 text-blue-600 dark:text-blue-400">
-          <Loader2 className="h-3.5 w-3.5 animate-spin" />
+        <div
+          role="status"
+          aria-live="polite"
+          className="flex items-center gap-1.5 text-blue-600 dark:text-blue-400"
+        >
+          <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
           <span>正在启动{pendingJob.label}...</span>
         </div>
       ) : (

@@ -268,22 +268,156 @@ describe('useWorkflowsPersistence', () => {
     });
     expect(result.current.dirty).toBe(true);
 
+    let saveOk = false;
     await act(async () => {
-      await result.current.saveDraft();
+      saveOk = await result.current.saveDraft();
     });
+    expect(saveOk).toBe(true);
     expect(result.current.dirty).toBe(false);
     expect(calls.some((c) => c.method === 'PUT' && c.url === '/api/workflows/wf-new')).toBe(true);
     expect(notify).toHaveBeenCalledWith('success', '工作流已保存');
 
-    // Edit & fail save -> dirty stays true and error is notified
+    // Edit & fail save -> dirty stays true, returns false, and error is notified
     act(() => {
       result.current.commitHistory((prev) => ({ ...prev, name: 'FAIL_SAVE' }));
     });
     await act(async () => {
-      await result.current.saveDraft();
+      saveOk = await result.current.saveDraft();
     });
+    expect(saveOk).toBe(false);
     expect(result.current.dirty).toBe(true);
     expect(notify).toHaveBeenCalledWith('error', expect.stringContaining('save rejected'));
+  });
+
+  it('guards createNewWorkflow when dirty and resets selection on confirmation', async () => {
+    const user = userEvent.setup();
+    const onResetSelection = vi.fn();
+    const onWorkflowCreated = vi.fn();
+    let stored: WorkflowDefinition[] = [makeWorkflow({ id: 'wf-1', name: 'Dirty WF' })];
+
+    const calls = installFetchRouter({
+      'GET /api/workflows': () => stored,
+      'GET /api/workflows/wf-1/runs': () => [],
+      'GET /api/workflows/wf-created/runs': () => [],
+      'POST /api/workflows': (req) => {
+        const created = makeWorkflow({
+          ...req.body,
+          id: 'wf-created',
+        });
+        stored = [...stored, created];
+        return created;
+      },
+    });
+
+    const { result } = renderHook(
+      () =>
+        useWorkflowsPersistence({
+          onTriggerJobPoll: vi.fn(),
+          notify: vi.fn(),
+          onResetSelection,
+          onWorkflowCreated,
+          onShowRuns: vi.fn(),
+        }),
+      { wrapper }
+    );
+
+    await waitFor(() => {
+      expect(result.current.activeId).toBe('wf-1');
+    });
+
+    act(() => {
+      result.current.commitHistory((prev) => ({ ...prev, name: 'Unsaved Edit' }));
+    });
+    expect(result.current.dirty).toBe(true);
+
+    // Cancel confirmation -> zero POST calls and draft stays intact
+    let createPromise: Promise<void>;
+    act(() => {
+      createPromise = result.current.createNewWorkflow({ name: 'Should Not Create' });
+    });
+    await user.click(await screen.findByRole('button', { name: '取消' }));
+    await act(async () => {
+      await createPromise!;
+    });
+
+    expect(calls.filter((c) => c.method === 'POST' && c.url === '/api/workflows')).toHaveLength(0);
+    expect(result.current.draft?.name).toBe('Unsaved Edit');
+    expect(onResetSelection).not.toHaveBeenCalled();
+
+    // Confirm creation -> creates workflow, resets selection, and loads new draft
+    act(() => {
+      createPromise = result.current.createNewWorkflow({ name: 'Fresh WF' });
+    });
+    await user.click(await screen.findByRole('button', { name: '放弃修改并新建' }));
+    await act(async () => {
+      await createPromise!;
+    });
+
+    await waitFor(() => {
+      expect(result.current.activeId).toBe('wf-created');
+    });
+    expect(calls.filter((c) => c.method === 'POST' && c.url === '/api/workflows')).toHaveLength(1);
+    expect(onWorkflowCreated).toHaveBeenCalledTimes(1);
+    expect(onResetSelection).toHaveBeenCalledTimes(1);
+    expect(result.current.dirty).toBe(false);
+  });
+
+  it('aborts runCurrentWorkflow when auto-save fails with HTTP 400 or 500', async () => {
+    const notify = vi.fn();
+    const onShowRuns = vi.fn();
+    let failStatus = 400;
+    const stored: WorkflowDefinition[] = [makeWorkflow({ id: 'wf-1', name: 'Guarded Run WF' })];
+
+    const calls = installFetchRouter({
+      'GET /api/workflows': () => stored,
+      'GET /api/workflows/wf-1/runs': () => [],
+      'PUT /api/workflows/wf-1': () =>
+        jsonResponse({ error: `save failed ${failStatus}` }, failStatus),
+      'POST /api/workflows/wf-1/run': () => makeRun({ id: 'should-not-run' }),
+    });
+
+    const { result } = renderHook(
+      () =>
+        useWorkflowsPersistence({
+          onTriggerJobPoll: vi.fn(),
+          notify,
+          onResetSelection: vi.fn(),
+          onWorkflowCreated: vi.fn(),
+          onShowRuns,
+        }),
+      { wrapper }
+    );
+
+    await waitFor(() => {
+      expect(result.current.activeId).toBe('wf-1');
+    });
+
+    act(() => {
+      result.current.commitHistory((prev) => ({ ...prev, name: 'Invalid Edit' }));
+    });
+    expect(result.current.dirty).toBe(true);
+
+    // HTTP 400 save failure aborts run
+    await act(async () => {
+      await result.current.runCurrentWorkflow();
+    });
+    expect(calls.some((c) => c.method === 'POST' && c.url === '/api/workflows/wf-1/run')).toBe(
+      false
+    );
+    expect(result.current.dirty).toBe(true);
+    expect(onShowRuns).not.toHaveBeenCalled();
+    expect(notify).toHaveBeenCalledWith('error', expect.stringContaining('save failed 400'));
+
+    // HTTP 500 save failure also aborts run
+    failStatus = 500;
+    await act(async () => {
+      await result.current.runCurrentWorkflow();
+    });
+    expect(calls.some((c) => c.method === 'POST' && c.url === '/api/workflows/wf-1/run')).toBe(
+      false
+    );
+    expect(result.current.dirty).toBe(true);
+    expect(notify).toHaveBeenCalledWith('error', expect.stringContaining('save failed 500'));
   });
 
   it('auto-saves dirty draft before running, polls jobs, shows runs, rotates token, and deletes workflow', async () => {
@@ -384,5 +518,45 @@ describe('useWorkflowsPersistence', () => {
       expect(result.current.draft).toBeNull();
     });
     expect(notify).toHaveBeenCalledWith('info', '已删除工作流');
+  });
+
+  it('catches deleteCurrentWorkflow errors and reports an error toast', async () => {
+    const user = userEvent.setup();
+    const notify = vi.fn();
+    const wf = makeWorkflow({ id: 'wf-err', name: 'Locked WF' });
+
+    installFetchRouter({
+      'GET /api/workflows': () => [wf],
+      'GET /api/workflows/wf-err/runs': () => [],
+      'DELETE /api/workflows/wf-err': () =>
+        jsonResponse({ error: '工作流正在运行，无法删除' }, 409),
+    });
+
+    const { result } = renderHook(
+      () =>
+        useWorkflowsPersistence({
+          onTriggerJobPoll: vi.fn(),
+          notify,
+          onResetSelection: vi.fn(),
+          onWorkflowCreated: vi.fn(),
+          onShowRuns: vi.fn(),
+        }),
+      { wrapper }
+    );
+
+    await waitFor(() => {
+      expect(result.current.activeId).toBe('wf-err');
+    });
+
+    let deletePromise: Promise<void>;
+    act(() => {
+      deletePromise = result.current.deleteCurrentWorkflow();
+    });
+    await user.click(await screen.findByRole('button', { name: '确认删除' }));
+    await act(async () => {
+      await deletePromise!;
+    });
+
+    expect(notify).toHaveBeenCalledWith('error', '工作流正在运行，无法删除');
   });
 });

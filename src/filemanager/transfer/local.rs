@@ -309,6 +309,25 @@ fn execute_local_move_item(
     }
 }
 
+fn execute_local_copy_item(
+    coord: &SyncCoordinator,
+    item: &LocalTransferItem,
+    allowed_roots: &[PathBuf],
+    out: &mut FmOpResult,
+) {
+    match copy_local_recursive(coord, &item.src, &item.dst, allowed_roots) {
+        Ok(_) => {
+            out.succeeded += 1;
+            out.messages
+                .push(format!("已复制 {}", item.fname.to_string_lossy()));
+        }
+        Err(e) => {
+            out.failed += 1;
+            out.errors.push(format!("复制 '{}' 失败: {}", item.raw, e));
+        }
+    }
+}
+
 pub(super) async fn transfer_local_to_local(
     coord: &SyncCoordinator,
     req: &FmTransferReq,
@@ -346,17 +365,7 @@ pub(super) async fn transfer_local_to_local(
             if is_move {
                 execute_local_move_item(&coord_c, &item, src_is_dir, &allowed_roots, &mut out);
             } else {
-                match copy_local_recursive(&coord_c, &item.src, &item.dst, &allowed_roots) {
-                    Ok(_) => {
-                        out.succeeded += 1;
-                        out.messages
-                            .push(format!("已复制 {}", item.fname.to_string_lossy()));
-                    }
-                    Err(e) => {
-                        out.failed += 1;
-                        out.errors.push(format!("复制 '{}' 失败: {}", item.raw, e));
-                    }
-                }
+                execute_local_copy_item(&coord_c, &item, &allowed_roots, &mut out);
             }
         }
         Ok(out)

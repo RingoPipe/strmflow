@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { AppConfig, ModuleTabKey, SyncTask, TaskFolderMapping } from './types';
 import { authApi } from './api/auth';
+import { subscribeUnauthorized } from './api/client';
 import { createEmptyTask } from './utils/taskHelpers';
 import { getInitialTab, navigateToTab, subscribeToNavigation } from './utils/router';
 import { syncSseConnection } from './stores/sseLogStore';
@@ -40,6 +41,8 @@ function AppShell() {
 
   const [activeTab, setActiveTab] = useState<ModuleTabKey>(() => getInitialTab());
   const [authRequired, setAuthRequired] = useState(false);
+  const authRequiredRef = useRef(authRequired);
+  authRequiredRef.current = authRequired;
   const [presetTaskDraft, setPresetTaskDraft] = useState<SyncTask | null>(null);
   const [presetDupDriveId, setPresetDupDriveId] = useState<string>('');
   const [showApprovalsModal, setShowApprovalsModal] = useState(false);
@@ -91,10 +94,16 @@ function AppShell() {
   }, [confirmLeave]);
 
   const handleUnauthorized = useCallback(() => {
+    if (authRequiredRef.current) return;
+    authRequiredRef.current = true;
     resetOverviewStore();
     resetActiveJobsStore();
     setAuthRequired(true);
   }, []);
+
+  useEffect(() => {
+    return subscribeUnauthorized(handleUnauthorized);
+  }, [handleUnauthorized]);
 
   const {
     config,
@@ -111,7 +120,7 @@ function AppShell() {
     refreshOverview,
     refreshDomains,
     bootstrapAll,
-  } = useAppDomains(handleUnauthorized);
+  } = useAppDomains();
 
   const configRef = useRef(config);
   configRef.current = config;
@@ -146,6 +155,7 @@ function AppShell() {
   const loadBootstrap = useCallback(async () => {
     const ok = await bootstrapAll();
     if (ok) {
+      authRequiredRef.current = false;
       setAuthRequired(false);
     }
   }, [bootstrapAll]);
@@ -197,10 +207,9 @@ function AppShell() {
     (signal: AbortSignal) =>
       pollActiveJobs({
         signal,
-        onUnauthorized: handleUnauthorized,
         onCompletedJobs: handleCompletedJobs,
       }),
-    [handleUnauthorized, handleCompletedJobs]
+    [handleCompletedJobs]
   );
 
   useVisibilityPolling({
@@ -240,6 +249,7 @@ function AppShell() {
   );
 
   const handleLoginSuccess = useCallback(async () => {
+    authRequiredRef.current = false;
     setAuthRequired(false);
     await loadBootstrap();
   }, [loadBootstrap]);
@@ -251,6 +261,7 @@ function AppShell() {
       } catch {
         // Clear client auth state even if the session was already invalidated
       } finally {
+        authRequiredRef.current = true;
         syncSseConnection(false);
         resetOverviewStore();
         resetActiveJobsStore();
@@ -329,7 +340,6 @@ function AppShell() {
   const routerActions = useMemo(
     () => ({
       onNavigate: navigateTab,
-      onUnauthorized: handleUnauthorized,
       onSaveConfig: handleSaveConfig,
       onTriggerJobPoll: triggerJobPoll,
       onRefreshDashboard: refreshDashboard,
@@ -344,7 +354,6 @@ function AppShell() {
     }),
     [
       navigateTab,
-      handleUnauthorized,
       handleSaveConfig,
       triggerJobPoll,
       refreshDashboard,

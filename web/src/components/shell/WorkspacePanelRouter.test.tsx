@@ -122,7 +122,6 @@ function makeRouterProps(
     },
     actions: {
       onNavigate: vi.fn(),
-      onUnauthorized: vi.fn(),
       onSaveConfig: vi.fn().mockResolvedValue(undefined),
       onTriggerJobPoll: vi.fn(),
       onRefreshDashboard: vi.fn().mockResolvedValue(undefined),
@@ -228,7 +227,6 @@ describe('WorkspacePanelRouter', () => {
           tasks: baseProps.domainData.tasks,
           onNavigate: baseProps.actions.onNavigate,
           onRefreshAll: baseProps.actions.onRefreshDashboard,
-          onUnauthorized: baseProps.actions.onUnauthorized,
           notify,
         },
       },
@@ -376,6 +374,119 @@ describe('WorkspacePanelRouter', () => {
       expect(await screen.findByTestId(c.testId)).toBeInTheDocument();
       expect(c.spy).toHaveBeenCalledTimes(1);
       expect(c.spy.mock.calls[0][0]).toEqual(c.expectedProps);
+    }
+  });
+
+  it('isolates a panel render exception with panel-scoped ErrorBoundary, supports retry, and clears on tab switch', async () => {
+    const user = userEvent.setup();
+    const consoleErrorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+
+    try {
+      let shouldThrow = true;
+      panelCalls.tasks.mockImplementation(() => {
+        if (shouldThrow) {
+          throw new Error('同步任务面板渲染崩溃');
+        }
+      });
+
+      const baseProps = makeRouterProps();
+      const { rerender } = render(
+        <div>
+          <nav aria-label="主导航">壳层导航</nav>
+          <WorkspacePanelRouter {...baseProps} activeTab="tasks" />
+        </div>
+      );
+
+      expect(
+        await screen.findByRole('heading', { level: 2, name: '当前面板加载或渲染失败' })
+      ).toBeInTheDocument();
+      expect(screen.getByText('同步任务面板渲染崩溃')).toBeInTheDocument();
+      expect(screen.getByRole('navigation', { name: '主导航' })).toBeInTheDocument();
+
+      // Retry recovers the same panel once the error condition clears
+      shouldThrow = false;
+      await user.click(screen.getByRole('button', { name: '重试渲染' }));
+      expect(await screen.findByTestId('panel-tasks')).toBeInTheDocument();
+
+      // Throwing again then switching activeTab clears the boundary automatically
+      shouldThrow = true;
+      rerender(
+        <div>
+          <nav aria-label="主导航">壳层导航</nav>
+          <WorkspacePanelRouter {...baseProps} activeTab="dashboard" />
+        </div>
+      );
+      expect(await screen.findByTestId('panel-dashboard')).toBeInTheDocument();
+
+      rerender(
+        <div>
+          <nav aria-label="主导航">壳层导航</nav>
+          <WorkspacePanelRouter {...baseProps} activeTab="tasks" />
+        </div>
+      );
+      expect(
+        await screen.findByRole('heading', { level: 2, name: '当前面板加载或渲染失败' })
+      ).toBeInTheDocument();
+
+      rerender(
+        <div>
+          <nav aria-label="主导航">壳层导航</nav>
+          <WorkspacePanelRouter {...baseProps} activeTab="dashboard" />
+        </div>
+      );
+      expect(await screen.findByTestId('panel-dashboard')).toBeInTheDocument();
+      expect(screen.queryByText('当前面板加载或渲染失败')).not.toBeInTheDocument();
+    } finally {
+      panelCalls.tasks.mockReset();
+      consoleErrorSpy.mockRestore();
+    }
+  });
+
+  it('catches lazy-chunk load rejections in panel-scoped ErrorBoundary and recovers when switching tabs', async () => {
+    const consoleErrorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+
+    try {
+      vi.resetModules();
+      vi.doMock('../StoragePanel', () => ({
+        get StoragePanel() {
+          throw new TypeError('Failed to fetch dynamically imported module: StoragePanel-chunk.js');
+        },
+      }));
+      vi.doMock('../DashboardPanel', () => ({
+        DashboardPanel: () => <div data-testid="isolated-dashboard">DashboardOK</div>,
+      }));
+
+      const { WorkspacePanelRouter: FreshRouter } = await import('./WorkspacePanelRouter');
+      const baseProps = makeRouterProps();
+
+      const { rerender } = render(
+        <div>
+          <header>顶部导航</header>
+          <FreshRouter {...baseProps} activeTab="storage" />
+        </div>
+      );
+
+      expect(
+        await screen.findByRole('heading', { level: 2, name: '当前面板加载或渲染失败' })
+      ).toBeInTheDocument();
+      expect(
+        screen.getByText(/Failed to fetch dynamically imported module: StoragePanel-chunk\.js/)
+      ).toBeInTheDocument();
+      expect(screen.getByText('顶部导航')).toBeInTheDocument();
+
+      rerender(
+        <div>
+          <header>顶部导航</header>
+          <FreshRouter {...baseProps} activeTab="dashboard" />
+        </div>
+      );
+      expect(await screen.findByTestId('isolated-dashboard')).toBeInTheDocument();
+      expect(screen.queryByText('当前面板加载或渲染失败')).not.toBeInTheDocument();
+    } finally {
+      vi.doUnmock('../StoragePanel');
+      vi.doUnmock('../DashboardPanel');
+      vi.resetModules();
+      consoleErrorSpy.mockRestore();
     }
   });
 });

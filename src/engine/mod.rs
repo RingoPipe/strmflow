@@ -68,17 +68,34 @@ pub struct SyncCoordinator {
     logging_state: Arc<RwLock<LoggingRuntimeState>>,
     log_dir_warning_emitted: Arc<AtomicBool>,
     log_filter_reloader: Arc<Mutex<Option<LogFilterReloader>>>,
+    log_level_override: Option<String>,
     pub started_at: Instant,
     drive_locks: Arc<Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>>,
     drive_maintenance_locks: Arc<Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>>,
     drive_incremental_locks: Arc<Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>>,
     strm_dir_locks: StrmDirLockManager,
     active_jobs: Arc<Mutex<ActiveJobsState>>,
+    in_flight_approvals: Arc<Mutex<HashSet<String>>>,
     running_workflows: Arc<Mutex<HashSet<String>>>,
     workflow_semaphore: Arc<Semaphore>,
     drain_notify: Arc<tokio::sync::Notify>,
+    _default_shutdown_tx: Option<Arc<tokio::sync::watch::Sender<bool>>>,
+    shutdown_rx: tokio::sync::watch::Receiver<bool>,
+    background_tasks: Arc<Mutex<tokio::task::JoinSet<()>>>,
     internal_event_sink: Option<InternalEventSink>,
     pub allowed_local_roots: Vec<PathBuf>,
+}
+
+/// Waits until `rx` observes `true`. If all senders are dropped without sending `true`,
+/// this pends indefinitely so test harnesses that drop `_shutdown_tx` do not spuriously
+/// trigger shutdown.
+pub async fn wait_for_shutdown(rx: &mut tokio::sync::watch::Receiver<bool>) {
+    if *rx.borrow() {
+        return;
+    }
+    if rx.wait_for(|&shutting_down| shutting_down).await.is_err() && !*rx.borrow() {
+        std::future::pending::<()>().await;
+    }
 }
 
 impl SyncCoordinator {
@@ -86,6 +103,7 @@ impl SyncCoordinator {
         let (log_tx, _) = broadcast::channel(512);
         let initial_logging = db.load_config().map(|c| c.logging).unwrap_or_default();
         let log_writer = AsyncLogWriter::spawn(LOG_WRITER_CHANNEL_CAPACITY);
+        let (default_shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
         let coord = Self {
             db,
             gdrive,
@@ -100,20 +118,52 @@ impl SyncCoordinator {
             })),
             log_dir_warning_emitted: Arc::new(AtomicBool::new(false)),
             log_filter_reloader: Arc::new(Mutex::new(None)),
+            log_level_override: None,
             started_at: Instant::now(),
             drive_locks: Arc::new(Mutex::new(HashMap::new())),
             drive_maintenance_locks: Arc::new(Mutex::new(HashMap::new())),
             drive_incremental_locks: Arc::new(Mutex::new(HashMap::new())),
             strm_dir_locks: StrmDirLockManager::new(),
             active_jobs: Arc::new(Mutex::new(ActiveJobsState::default())),
+            in_flight_approvals: Arc::new(Mutex::new(HashSet::new())),
             running_workflows: Arc::new(Mutex::new(HashSet::new())),
             workflow_semaphore: Arc::new(Semaphore::new(DEFAULT_WORKFLOW_EXECUTION_CONCURRENCY)),
             drain_notify: Arc::new(tokio::sync::Notify::new()),
+            _default_shutdown_tx: Some(Arc::new(default_shutdown_tx)),
+            shutdown_rx,
+            background_tasks: Arc::new(Mutex::new(tokio::task::JoinSet::new())),
             internal_event_sink: None,
             allowed_local_roots: Vec::new(),
         };
         coord.refresh_validated_log_dir();
         coord
+    }
+
+    pub fn with_shutdown_rx(mut self, shutdown_rx: tokio::sync::watch::Receiver<bool>) -> Self {
+        self._default_shutdown_tx = None;
+        self.shutdown_rx = shutdown_rx;
+        self
+    }
+
+    pub fn shutdown_rx(&self) -> tokio::sync::watch::Receiver<bool> {
+        self.shutdown_rx.clone()
+    }
+
+    pub fn is_shutting_down(&self) -> bool {
+        *self.shutdown_rx.borrow()
+    }
+
+    pub fn spawn_background_task<F>(&self, fut: F) -> bool
+    where
+        F: std::future::Future<Output = ()> + Send + 'static,
+    {
+        let mut tasks = self.background_tasks.lock();
+        if self.is_shutting_down() {
+            return false;
+        }
+        while tasks.try_join_next().is_some() {}
+        tasks.spawn(fut);
+        true
     }
 
     pub fn with_internal_event_sink(mut self, sink: InternalEventSink) -> Self {
@@ -162,5 +212,31 @@ impl SyncCoordinator {
     pub fn unmark_workflow_running(&self, wf_id: &str) {
         self.running_workflows.lock().remove(wf_id);
         self.drain_notify.notify_waiters();
+    }
+
+    pub(super) fn try_claim_pending_approval(
+        &self,
+        batch_id: &str,
+    ) -> Option<InFlightApprovalGuard> {
+        let mut active = self.in_flight_approvals.lock();
+        if active.insert(batch_id.to_string()) {
+            Some(InFlightApprovalGuard {
+                set: Arc::clone(&self.in_flight_approvals),
+                batch_id: batch_id.to_string(),
+            })
+        } else {
+            None
+        }
+    }
+}
+
+pub(super) struct InFlightApprovalGuard {
+    set: Arc<Mutex<HashSet<String>>>,
+    batch_id: String,
+}
+
+impl Drop for InFlightApprovalGuard {
+    fn drop(&mut self) {
+        self.set.lock().remove(&self.batch_id);
     }
 }

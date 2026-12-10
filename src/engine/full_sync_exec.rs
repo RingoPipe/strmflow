@@ -64,6 +64,7 @@ struct FullSyncRunState {
     downstream_events: Vec<DownstreamChangeEvent>,
     extra_broadcasts: Vec<PendingBroadcast>,
     scanned_roots: Vec<(PathBuf, String)>,
+    folder_id_cache: HashMap<String, Option<String>>,
     cached_read_pool: Option<ResolvedReadPool>,
 }
 
@@ -233,6 +234,7 @@ impl SyncCoordinator {
             downstream_events: Vec::new(),
             extra_broadcasts: Vec::new(),
             scanned_roots: Vec::new(),
+            folder_id_cache: HashMap::new(),
             cached_read_pool: None,
         };
         if let Some(notice) = pre_sync_tree_notice {
@@ -625,12 +627,8 @@ impl SyncCoordinator {
     }
 
     fn scan_full_local_blocking(mut ctx: LocalScanCtx) -> Result<FullLocalScanOutcome> {
-        if !ctx.mount_root.exists() {
-            bail!(
-                "本地扫描模式要求有效的挂载源目录，当前 '{}' 不存在",
-                ctx.scoped_task.local_mount_root
-            );
-        }
+        let mount_root_str = ctx.scoped_task.local_mount_root.trim();
+        crate::filemanager::validate_configured_local_root(&ctx.coord, mount_root_str, true)?;
         let mut strm_validator = ScopedRootValidator::new(&ctx.m_strm_root)?;
         let mut local_cancelled = false;
         let mut local_strm_created = 0usize;
@@ -887,6 +885,11 @@ impl SyncCoordinator {
         );
 
         let dup_index = Self::build_subtree_duplicate_index(&preloaded.items);
+        Self::populate_folder_id_cache(
+            &mut state.folder_id_cache,
+            &target.mapping.cloud_path,
+            &preloaded,
+        );
         let tree_ctx = TreeReconcileCtx {
             coord: self.clone(),
             ctrl: ctx.task_ctrl.clone(),
@@ -1533,6 +1536,26 @@ impl SyncCoordinator {
         Ok(())
     }
 
+    fn populate_folder_id_cache(
+        folder_id_cache: &mut HashMap<String, Option<String>>,
+        mapping_cloud_path: &str,
+        preloaded: &PreloadedSubtree,
+    ) {
+        folder_id_cache
+            .entry(mapping_cloud_path.to_string())
+            .or_insert_with(|| Some(preloaded.root_folder_id.clone()));
+        let trimmed_root = mapping_cloud_path.trim_end_matches('/');
+        for (node, rel_path) in &preloaded.items {
+            if node.is_dir {
+                let full_dir_cp = format!("{}/{}", trimmed_root, rel_path);
+                // Keep the first ID for duplicate sibling directories to match SQLite LIMIT 1.
+                folder_id_cache
+                    .entry(full_dir_cp)
+                    .or_insert_with(|| Some(node.id.clone()));
+            }
+        }
+    }
+
     async fn reconcile_local_only_metadata(
         &self,
         task: &SyncTask,
@@ -1543,6 +1566,7 @@ impl SyncCoordinator {
     ) -> Result<()> {
         let mut pending_local_uploads: Vec<MetaUploadItem> = Vec::new();
         let mut local_metas_to_delete: Vec<(PathBuf, String)> = Vec::new();
+        let mut upload_candidates: Vec<(LocalOnlyMetaItem, String)> = Vec::new();
 
         let existing_local_only_metas = if local_only_metas.is_empty() {
             Vec::new()
@@ -1557,6 +1581,7 @@ impl SyncCoordinator {
             .map_err(|e| anyhow!("检查本地多余元数据状态任务异常: {}", e))?
         };
 
+        let has_drive_and_acc = snapshot.maybe_drive.is_some() && snapshot.maybe_acc.is_some();
         for item in existing_local_only_metas {
             let can_upload =
                 ctx.rules.upload_exts.contains(&item.ext) && !is_stream_tech_cache(&item.rel_path);
@@ -1577,16 +1602,76 @@ impl SyncCoordinator {
                     local_metas_to_delete.push((item.local_path, item.rel_path));
                 }
                 AliveMetaDecision::UploadNewToCloud => {
-                    self.stage_local_only_meta_upload(
-                        snapshot,
-                        item,
-                        ctx.dry_run,
-                        &mut state.stats,
-                        &mut pending_local_uploads,
-                    )
-                    .await;
+                    if !has_drive_and_acc {
+                        continue;
+                    }
+                    let parent_rel = Path::new(&item.rel_path)
+                        .parent()
+                        .map(|p| p.to_string_lossy().replace('\\', "/"))
+                        .unwrap_or_default();
+                    let full_parent_cp = if parent_rel.is_empty() {
+                        item.cloud_path.clone()
+                    } else {
+                        format!("{}/{}", item.cloud_path.trim_end_matches('/'), parent_rel)
+                    };
+                    upload_candidates.push((item, full_parent_cp));
                 }
                 _ => {}
+            }
+        }
+
+        if let (Some(ref drive), Some(_)) = (&snapshot.maybe_drive, &snapshot.maybe_acc) {
+            if !upload_candidates.is_empty() {
+                let mut missing_seen: HashSet<&str> = HashSet::new();
+                let mut missing_paths: Vec<String> = Vec::new();
+                for (_, full_parent_cp) in &upload_candidates {
+                    if !state.folder_id_cache.contains_key(full_parent_cp)
+                        && missing_seen.insert(full_parent_cp.as_str())
+                    {
+                        missing_paths.push(full_parent_cp.clone());
+                    }
+                }
+                if !missing_paths.is_empty() {
+                    let drive_id = drive.drive_id.clone();
+                    if let Ok(resolved) = self
+                        .db
+                        .run_blocking(move |db| {
+                            db.find_folder_ids_by_paths(&drive_id, &missing_paths)
+                        })
+                        .await
+                    {
+                        state.folder_id_cache.extend(resolved);
+                    }
+                }
+
+                for (item, full_parent_cp) in upload_candidates {
+                    let Some(Some(parent_fid)) = state.folder_id_cache.get(&full_parent_cp) else {
+                        continue;
+                    };
+                    if ctx.dry_run {
+                        state.stats.meta_uploaded += 1;
+                        if state.stats.sample_actions.len() < 40 {
+                            state
+                                .stats
+                                .sample_actions
+                                .push(format!("[拟上传] {}", item.rel_path));
+                        }
+                    } else {
+                        let fname = item
+                            .local_path
+                            .file_name()
+                            .map(|n| n.to_string_lossy().to_string())
+                            .unwrap_or_default();
+                        pending_local_uploads.push(MetaUploadItem {
+                            drive_id: drive.drive_id.clone(),
+                            parent_id: parent_fid.clone(),
+                            existing_file_id: None,
+                            file_name: fname,
+                            rel_path: item.rel_path,
+                            src: item.local_path,
+                        });
+                    }
+                }
             }
         }
 
@@ -1636,57 +1721,6 @@ impl SyncCoordinator {
             }
         }
         Ok(())
-    }
-
-    async fn stage_local_only_meta_upload(
-        &self,
-        snapshot: &FullSyncSnapshot,
-        item: LocalOnlyMetaItem,
-        dry_run: bool,
-        stats: &mut SyncExecutionStats,
-        pending_local_uploads: &mut Vec<MetaUploadItem>,
-    ) {
-        let (Some(ref drive), Some(_)) = (&snapshot.maybe_drive, &snapshot.maybe_acc) else {
-            return;
-        };
-        let parent_rel = Path::new(&item.rel_path)
-            .parent()
-            .map(|p| p.to_string_lossy().replace('\\', "/"))
-            .unwrap_or_default();
-        let full_parent_cp = if parent_rel.is_empty() {
-            item.cloud_path
-        } else {
-            format!("{}/{}", item.cloud_path.trim_end_matches('/'), parent_rel)
-        };
-        let Ok(Some(parent_fid)) = self
-            .db
-            .find_folder_id_by_path(&drive.drive_id, &full_parent_cp)
-            .await
-        else {
-            return;
-        };
-        if dry_run {
-            stats.meta_uploaded += 1;
-            if stats.sample_actions.len() < 40 {
-                stats
-                    .sample_actions
-                    .push(format!("[拟上传] {}", item.rel_path));
-            }
-        } else {
-            let fname = item
-                .local_path
-                .file_name()
-                .map(|n| n.to_string_lossy().to_string())
-                .unwrap_or_default();
-            pending_local_uploads.push(MetaUploadItem {
-                drive_id: drive.drive_id.clone(),
-                parent_id: parent_fid,
-                existing_file_id: None,
-                file_name: fname,
-                rel_path: item.rel_path,
-                src: item.local_path,
-            });
-        }
     }
 
     async fn finalize_full_sync_run(

@@ -24,17 +24,19 @@ export function ExecutionDetailModal({
         <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 text-center font-mono">
           <div className="rounded-lg border border-slate-200 dark:border-zinc-800 p-2.5">
             <div className="text-[11px] text-ink-muted">新增 STRM</div>
-            <div className="mt-1 text-base font-bold text-emerald-600">
+            <div className="mt-1 text-base font-bold text-ink-success">
               +{detail.st.strm_created}
             </div>
           </div>
           <div className="rounded-lg border border-slate-200 dark:border-zinc-800 p-2.5">
             <div className="text-[11px] text-ink-muted">改写 STRM</div>
-            <div className="mt-1 text-base font-bold text-blue-600">~{detail.st.strm_updated}</div>
+            <div className="mt-1 text-base font-bold text-ink-info">~{detail.st.strm_updated}</div>
           </div>
           <div className="rounded-lg border border-slate-200 dark:border-zinc-800 p-2.5">
             <div className="text-[11px] text-ink-muted">删除 STRM</div>
-            <div className="mt-1 text-base font-bold text-rose-600">-{detail.st.strm_deleted}</div>
+            <div className="mt-1 text-base font-bold text-ink-danger">
+              -{detail.st.strm_deleted}
+            </div>
           </div>
           <div className="rounded-lg border border-slate-200 dark:border-zinc-800 p-2.5">
             <div className="text-[11px] text-ink-muted">元数据 下/传/GC</div>
@@ -46,7 +48,7 @@ export function ExecutionDetailModal({
         </div>
 
         {detail.st.errors?.length > 0 && (
-          <div className="rounded-lg border border-red-200 dark:border-red-900 bg-red-50 dark:bg-red-950/40 p-3 text-xs text-red-700 dark:text-red-300 space-y-1">
+          <div className="rounded-lg border border-border-danger bg-surface-danger p-3 text-xs text-ink-danger space-y-1">
             {detail.st.errors.map((err, i) => (
               <div key={i}>{err}</div>
             ))}

@@ -6,6 +6,7 @@ import { useConfigDraft } from '../../hooks/useConfigDraft';
 import { useUnsavedChangesGuard } from '../../hooks/useUnsavedChangesGuard';
 import { useConfirm } from '../UiPrimitives';
 import { getErrorMessage } from '../../utils/error';
+import { runMutation } from '../../utils/runMutation';
 import type { EmbyPluginPanelProps, EmbyPluginTab } from './embyPluginTypes';
 import {
   buildEmbyWebhookUrl,
@@ -87,7 +88,7 @@ export function useEmbyPluginState({
   const toggleServerEnabled = async (idx: number, srv: EmbyServerConfig, enabled: boolean) => {
     const list = [...config.emby_servers];
     list[idx] = { ...srv, enabled };
-    await onSaveConfig({ ...config, emby_servers: list });
+    await runMutation(() => onSaveConfig({ ...config, emby_servers: list }), notify);
   };
 
   const testServerInline = async (srv: EmbyServerConfig) => {
@@ -120,10 +121,14 @@ export function useEmbyPluginState({
     ) {
       return;
     }
-    await onSaveConfig({
-      ...config,
-      emby_servers: config.emby_servers.filter((_, i) => i !== idx),
-    });
+    await runMutation(
+      () =>
+        onSaveConfig({
+          ...config,
+          emby_servers: config.emby_servers.filter((_, i) => i !== idx),
+        }),
+      notify
+    );
   };
 
   const jumpToForceRefresh = (serverId: string, location: string) => {

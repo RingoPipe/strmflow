@@ -592,3 +592,370 @@ async fn test_full_refresh_rclone_targets_concurrent_bounded_and_ordered() {
         }
     }
 }
+
+#[test]
+fn test_compiled_path_mappings_equivalence_and_edge_cases() {
+    use super::super::mapping::{compile_regex_rules, CompiledPathMappings};
+
+    let shared = vec![
+        RegexMappingRule {
+            regex: "   ".into(),
+            replacement: "/ignored".into(),
+        },
+        RegexMappingRule {
+            regex: "[unclosed".into(),
+            replacement: "/broken".into(),
+        },
+        RegexMappingRule {
+            regex: " ^/drive1/(.*)$ ".into(),
+            replacement: r"\stage1\$1".into(),
+        },
+        RegexMappingRule {
+            regex: "^/keep/(.*)$".into(),
+            replacement: "/keep/$1".into(),
+        },
+    ];
+    let own = vec![
+        RegexMappingRule {
+            regex: "[still-invalid".into(),
+            replacement: "/nope".into(),
+        },
+        RegexMappingRule {
+            regex: "^/stage1/(.*)$".into(),
+            replacement: r"\stage2\$1".into(),
+        },
+        RegexMappingRule {
+            regex: "^/identity/(.*)$".into(),
+            replacement: "/identity/$1".into(),
+        },
+    ];
+    let prefixes = vec![
+        PathRule {
+            from_prefix: "   ".into(),
+            to_prefix: "/blank".into(),
+        },
+        PathRule {
+            from_prefix: r" \stage2 ".into(),
+            to_prefix: r" \final\ ".into(),
+        },
+        PathRule {
+            from_prefix: "/same".into(),
+            to_prefix: "/same/".into(),
+        },
+        PathRule {
+            from_prefix: "/same/sub".into(),
+            to_prefix: "/shadowed".into(),
+        },
+    ];
+
+    let compiled_shared = compile_regex_rules(&shared);
+    let compiled = CompiledPathMappings::compile(&own, &prefixes);
+
+    let cases = [
+        (
+            r"\drive1\Anime\Show\E01.mkv",
+            "/final/Anime/Show/E01.mkv",
+            true,
+        ),
+        ("/keep/Movie/A.mkv", "/keep/Movie/A.mkv", true),
+        ("/identity/Docs/B.mkv", "/identity/Docs/B.mkv", true),
+        // Identity prefix rule matches first, does not change string, and stops later prefix rules.
+        ("/same/sub/File.mkv", "/same/sub/File.mkv", false),
+        (r"\unmatched\Path\C.mkv", "/unmatched/Path/C.mkv", false),
+    ];
+
+    for (input, expected_path, expected_matched) in cases {
+        let baseline =
+            IntegrationDispatcher::apply_combined_mappings(input, &shared, &own, &prefixes);
+        let actual = compiled.apply(input, &compiled_shared);
+        assert_eq!(actual, baseline, "compiled mismatch for input: {}", input);
+        assert_eq!(
+            actual,
+            (expected_path.to_string(), expected_matched),
+            "unexpected result for input: {}",
+            input
+        );
+    }
+}
+
+#[test]
+fn test_rclone_and_alist_raw_rule_gating_with_invalid_or_blank_rules() {
+    let invalid_shared = vec![
+        RegexMappingRule {
+            regex: "[invalid".into(),
+            replacement: "/x".into(),
+        },
+        RegexMappingRule {
+            regex: "   ".into(),
+            replacement: "/y".into(),
+        },
+    ];
+    let base_rc = RcloneTarget {
+        id: "rc-gate".into(),
+        name: "rc-gate".into(),
+        enabled: true,
+        host: "http://127.0.0.1:5572".into(),
+        endpoint: "/vfs/refresh".into(),
+        username: String::new(),
+        password: String::new(),
+        clear_password: false,
+        timeout_seconds: 30,
+        wait_sync: true,
+        regex_mappings: vec![],
+        mappings: vec![],
+    };
+    let hints = vec![RcloneRefreshHint {
+        path: "/Media/Anime/Show/E01.mkv".into(),
+        is_dir: false,
+        is_deleted: false,
+    }];
+
+    // Non-empty raw shared_regex with only invalid/blank rules must still skip unmatched paths.
+    let skipped_shared =
+        IntegrationDispatcher::plan_rclone_refreshes(&invalid_shared, &base_rc, &hints);
+    assert!(skipped_shared.is_empty());
+
+    // Non-empty raw target mappings with only blank from_prefix must still skip unmatched paths.
+    let mut rc_blank_prefix = base_rc.clone();
+    rc_blank_prefix.mappings = vec![PathRule {
+        from_prefix: "   ".into(),
+        to_prefix: "/dst".into(),
+    }];
+    assert!(IntegrationDispatcher::plan_rclone_refreshes(&[], &rc_blank_prefix, &hints).is_empty());
+
+    // Identity regex match sets matched=true so the path is retained.
+    let mut rc_identity = base_rc.clone();
+    rc_identity.regex_mappings = vec![RegexMappingRule {
+        regex: "^/Media/(.*)$".into(),
+        replacement: "/Media/$1".into(),
+    }];
+    assert_eq!(
+        IntegrationDispatcher::plan_rclone_refreshes(&[], &rc_identity, &hints),
+        vec![("Media/Anime/Show".to_string(), false)]
+    );
+
+    // Alist skips unmatched paths when only invalid/blank raw rules are configured.
+    let alist_invalid = AlistTarget {
+        id: "al-invalid".into(),
+        name: "al-invalid".into(),
+        enabled: true,
+        host: "http://127.0.0.1:5244".into(),
+        token: String::new(),
+        timeout_seconds: 30,
+        regex_mappings: invalid_shared,
+        mappings: vec![],
+    };
+    let cloud_paths = vec![("/Media/Anime/Show/E01.mkv".to_string(), false)];
+    assert!(IntegrationDispatcher::plan_alist_refreshes(&alist_invalid, &cloud_paths).is_empty());
+
+    // Alist handles regex-emitted backslash normalization before prefix matching.
+    let alist_backslash = AlistTarget {
+        id: "al-bs".into(),
+        name: "al-bs".into(),
+        enabled: true,
+        host: "http://127.0.0.1:5244".into(),
+        token: String::new(),
+        timeout_seconds: 30,
+        regex_mappings: vec![RegexMappingRule {
+            regex: "^/Media/(.*)$".into(),
+            replacement: r"\mapped\$1".into(),
+        }],
+        mappings: vec![PathRule {
+            from_prefix: "/mapped".into(),
+            to_prefix: "/alist/".into(),
+        }],
+    };
+    assert_eq!(
+        IntegrationDispatcher::plan_alist_refreshes(&alist_backslash, &cloud_paths),
+        vec!["/alist/Anime/Show".to_string()]
+    );
+}
+
+#[test]
+fn test_batch_planning_precompiled_latency_and_equivalence() {
+    use super::super::mapping::{compile_regex_rules, CompiledPathMappings};
+    use std::time::Instant;
+
+    let shared_regex = vec![
+        RegexMappingRule {
+            regex: "[bad-pattern".into(),
+            replacement: "/ignored".into(),
+        },
+        RegexMappingRule {
+            regex: "^/drive-a/library/([0-9]{4})/(.*)$".into(),
+            replacement: "/lib/$1/$2".into(),
+        },
+        RegexMappingRule {
+            regex: "^/drive-b/media/(.*)$".into(),
+            replacement: "/media/$1".into(),
+        },
+    ];
+
+    let rclone_targets: Vec<RcloneTarget> = (0..4)
+        .map(|i| RcloneTarget {
+            id: format!("rc-bench-{}", i),
+            name: format!("RC-Bench-{}", i),
+            enabled: true,
+            host: "http://127.0.0.1:5572".into(),
+            endpoint: "/vfs/refresh".into(),
+            username: String::new(),
+            password: String::new(),
+            clear_password: false,
+            timeout_seconds: 30,
+            wait_sync: true,
+            regex_mappings: vec![
+                RegexMappingRule {
+                    regex: format!("^/lib/2026/Target{}/(.*)$", i),
+                    replacement: format!("/t{}/$1", i),
+                },
+                RegexMappingRule {
+                    regex: "^/media/(Shows|Movies)/(.*)$".into(),
+                    replacement: "/mnt/$1/$2".into(),
+                },
+            ],
+            mappings: vec![PathRule {
+                from_prefix: "/mnt".into(),
+                to_prefix: "/vfs/".into(),
+            }],
+        })
+        .collect();
+
+    let alist_targets: Vec<AlistTarget> = (0..4)
+        .map(|i| AlistTarget {
+            id: format!("al-bench-{}", i),
+            name: format!("AL-Bench-{}", i),
+            enabled: true,
+            host: "http://127.0.0.1:5244".into(),
+            token: String::new(),
+            timeout_seconds: 30,
+            regex_mappings: vec![
+                RegexMappingRule {
+                    regex: "[invalid".into(),
+                    replacement: "/skip".into(),
+                },
+                RegexMappingRule {
+                    regex: format!("^/drive-a/library/2026/Target{}/(.*)$", i),
+                    replacement: format!("/alist-{}/$1", i),
+                },
+                RegexMappingRule {
+                    regex: "^/drive-b/media/(Shows|Movies)/(.*)$".into(),
+                    replacement: "/alist-media/$1/$2".into(),
+                },
+            ],
+            mappings: vec![PathRule {
+                from_prefix: "/alist-media".into(),
+                to_prefix: "/public/".into(),
+            }],
+        })
+        .collect();
+
+    let hints: Vec<RcloneRefreshHint> = (0..2000)
+        .map(|i| {
+            let path = match i % 3 {
+                0 => format!(
+                    "/drive-a/library/2026/Target{}/Show{}/E{:02}.mkv",
+                    i % 4,
+                    i % 15,
+                    i
+                ),
+                1 => format!("/drive-b/media/Shows/Series{}/E{:02}.mkv", i % 15, i),
+                _ => format!("/foreign/Other{}/E{:02}.mkv", i % 10, i),
+            };
+            RcloneRefreshHint {
+                path,
+                is_dir: false,
+                is_deleted: false,
+            }
+        })
+        .collect();
+
+    let cloud_paths: Vec<(String, bool)> =
+        hints.iter().map(|h| (h.path.clone(), h.is_dir)).collect();
+    let baseline_sample_len = 150usize;
+
+    // Uncompiled baseline on a representative prefix of the batch to keep debug test time bounded.
+    let t_base = Instant::now();
+    let mut baseline_rclone_matched = 0usize;
+    for target in &rclone_targets {
+        for h in &hints[..baseline_sample_len] {
+            let (_, matched) = IntegrationDispatcher::apply_combined_mappings(
+                &h.path,
+                &shared_regex,
+                &target.regex_mappings,
+                &target.mappings,
+            );
+            if matched {
+                baseline_rclone_matched += 1;
+            }
+        }
+    }
+    let mut baseline_alist_matched = 0usize;
+    for target in &alist_targets {
+        for (cp, _) in &cloud_paths[..baseline_sample_len] {
+            let (_, matched) = IntegrationDispatcher::apply_combined_mappings(
+                cp,
+                &[],
+                &target.regex_mappings,
+                &target.mappings,
+            );
+            if matched {
+                baseline_alist_matched += 1;
+            }
+        }
+    }
+    let baseline_elapsed = t_base.elapsed();
+
+    // Compiled batch path across all 2,000 paths per target.
+    let t_comp = Instant::now();
+    let compiled_shared = compile_regex_rules(&shared_regex);
+    let mut compiled_rclone_sample_matched = 0usize;
+    for target in &rclone_targets {
+        let compiled_target =
+            CompiledPathMappings::compile(&target.regex_mappings, &target.mappings);
+        for (idx, h) in hints.iter().enumerate() {
+            let (_, matched) = compiled_target.apply(&h.path, &compiled_shared);
+            if idx < baseline_sample_len && matched {
+                compiled_rclone_sample_matched += 1;
+            }
+        }
+        let plan = IntegrationDispatcher::plan_rclone_refreshes(&shared_regex, target, &hints);
+        assert!(!plan.is_empty());
+    }
+    let mut compiled_alist_sample_matched = 0usize;
+    for target in &alist_targets {
+        let compiled_target =
+            CompiledPathMappings::compile(&target.regex_mappings, &target.mappings);
+        for (idx, (cp, _)) in cloud_paths.iter().enumerate() {
+            let (_, matched) = compiled_target.apply(cp, &[]);
+            if idx < baseline_sample_len && matched {
+                compiled_alist_sample_matched += 1;
+            }
+        }
+        let plan = IntegrationDispatcher::plan_alist_refreshes(target, &cloud_paths);
+        assert!(!plan.is_empty());
+    }
+    let compiled_elapsed = t_comp.elapsed();
+
+    assert_eq!(compiled_rclone_sample_matched, baseline_rclone_matched);
+    assert_eq!(compiled_alist_sample_matched, baseline_alist_matched);
+    let baseline_per_path_us = baseline_elapsed.as_secs_f64() * 1e6 / baseline_sample_len as f64;
+    let compiled_per_path_us = compiled_elapsed.as_secs_f64() * 1e6 / hints.len() as f64;
+    eprintln!(
+        "[bench] rclone+alist 4x2 targets: baseline({} paths)={:?} ({:.1}us/path), compiled({} paths)={:?} ({:.1}us/path), speedup={:.2}x",
+        baseline_sample_len,
+        baseline_elapsed,
+        baseline_per_path_us,
+        hints.len(),
+        compiled_elapsed,
+        compiled_per_path_us,
+        baseline_per_path_us / compiled_per_path_us.max(1e-9)
+    );
+    assert!(
+        compiled_elapsed < baseline_elapsed,
+        "expected precompiled batch planning for {} paths ({:?}) to beat per-path recompilation for {} paths ({:?})",
+        hints.len(),
+        compiled_elapsed,
+        baseline_sample_len,
+        baseline_elapsed
+    );
+}

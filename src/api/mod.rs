@@ -71,6 +71,20 @@ impl ApiState {
     pub fn sa_provision(&self) -> crate::sa_provision::SaProvisionService {
         crate::sa_provision::SaProvisionService::from_coordinator(&self.coord)
     }
+
+    pub fn is_shutting_down(&self) -> bool {
+        *self.shutdown_rx.borrow() || self.coord.is_shutting_down()
+    }
+
+    pub fn spawn_background_task<F>(&self, fut: F) -> bool
+    where
+        F: std::future::Future<Output = ()> + Send + 'static,
+    {
+        if self.is_shutting_down() {
+            return false;
+        }
+        self.coord.spawn_background_task(fut)
+    }
 }
 
 pub(super) type ApiResult<T> = Result<Json<T>, (StatusCode, Json<serde_json::Value>)>;
