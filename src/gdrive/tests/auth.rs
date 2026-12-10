@@ -3,19 +3,12 @@ use crate::gdrive::*;
 use crate::models::GoogleAuthType;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine as _;
-use rsa::pkcs8::EncodePrivateKey;
-use rsa::RsaPrivateKey;
 use serde_json::json;
 use std::sync::atomic::AtomicUsize;
 
 #[test]
 fn test_service_account_json_parse_and_rs256_jwt_signing() {
-    let mut rng = rand::thread_rng();
-    let pk = RsaPrivateKey::new(&mut rng, 2048).unwrap();
-    let pem = pk
-        .to_pkcs8_pem(rsa::pkcs8::LineEnding::LF)
-        .unwrap()
-        .to_string();
+    let pem = test_sa_private_key_pem();
 
     let raw_json = serde_json::to_string(&json!([
         {
@@ -61,12 +54,7 @@ async fn test_single_flight_token_refresh_dedup_and_signing_key_cache() {
     })
     .await;
 
-    let mut rng = rand::thread_rng();
-    let pk1 = RsaPrivateKey::new(&mut rng, 2048).unwrap();
-    let pem1 = pk1
-        .to_pkcs8_pem(rsa::pkcs8::LineEnding::LF)
-        .unwrap()
-        .to_string();
+    let pem1 = test_sa_private_key_pem().to_string();
 
     let mut acc = make_acc("sa-sf-1", true);
     acc.auth_type = GoogleAuthType::ServiceAccount;
@@ -177,12 +165,7 @@ async fn test_get_access_token_spawn_blocking_error_and_retry_releases_lock() {
     );
 
     // 2. Replace with a valid RSA key; first HTTP call returns 500 and releases lock cleanly.
-    let mut rng = rand::thread_rng();
-    let pk = RsaPrivateKey::new(&mut rng, 2048).unwrap();
-    acc.sa_private_key = pk
-        .to_pkcs8_pem(rsa::pkcs8::LineEnding::LF)
-        .unwrap()
-        .to_string();
+    acc.sa_private_key = test_sa_private_key_pem().to_string();
 
     let http_err = hub
         .get_access_token(&acc, false)

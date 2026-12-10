@@ -620,3 +620,20 @@ pub fn drive_video_json(id: &str, parent_id: &str, name: &str, size: i64) -> Val
         "trashed": false
     })
 }
+
+pub fn test_sa_private_key_pem() -> &'static str {
+    use rsa::pkcs8::EncodePrivateKey;
+    use rsa::RsaPrivateKey;
+    use std::sync::OnceLock;
+
+    static TEST_RSA_PKCS8_PEM: OnceLock<String> = OnceLock::new();
+    TEST_RSA_PKCS8_PEM
+        .get_or_init(|| {
+            let mut rng = rand::thread_rng();
+            let pk = RsaPrivateKey::new(&mut rng, 2048).expect("generate 2048-bit test RSA key");
+            pk.to_pkcs8_pem(rsa::pkcs8::LineEnding::LF)
+                .expect("encode test RSA key as PKCS#8 PEM")
+                .to_string()
+        })
+        .as_str()
+}

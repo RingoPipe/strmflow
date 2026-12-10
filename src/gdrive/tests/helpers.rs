@@ -1,8 +1,6 @@
 use super::super::*;
 use crate::models::{GoogleAccount, GoogleAuthType};
 use chrono::Utc;
-use rsa::pkcs8::EncodePrivateKey;
-use rsa::RsaPrivateKey;
 use std::sync::atomic::AtomicUsize;
 
 pub(super) fn make_acc(id: &str, read_only: bool) -> GoogleAccount {
@@ -80,16 +78,10 @@ pub(super) fn make_sa_account_with_token_uri(
     read_only: bool,
     token_uri: String,
 ) -> GoogleAccount {
-    let mut rng = rand::thread_rng();
-    let pk = RsaPrivateKey::new(&mut rng, 2048).unwrap();
-    let pem = pk
-        .to_pkcs8_pem(rsa::pkcs8::LineEnding::LF)
-        .unwrap()
-        .to_string();
     let mut acc = make_acc(id, read_only);
     acc.auth_type = GoogleAuthType::ServiceAccount;
     acc.email = format!("{}@demo.iam.gserviceaccount.com", id);
-    acc.sa_private_key = pem;
+    acc.sa_private_key = test_sa_private_key_pem().to_string();
     acc.sa_token_uri = token_uri;
     acc.qps_limit = Some(100.0);
     acc

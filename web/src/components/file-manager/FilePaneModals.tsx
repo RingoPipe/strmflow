@@ -57,7 +57,6 @@ export function FilePaneModals({ ctrl }: { ctrl: FilePaneController }) {
     readOnly,
     isGdrive,
     handleTransferSelectedTo,
-    refreshCurrent,
     handleMkdir,
     handleSingleRename,
     suggestedLocalOutputDir,
@@ -94,7 +93,7 @@ export function FilePaneModals({ ctrl }: { ctrl: FilePaneController }) {
             item={previewTarget}
             readOnly={readOnly}
             onClose={() => setPreviewTarget(null)}
-            onSaved={() => void refreshCurrent(false)}
+            onSaved={onAnyPaneShouldReload}
             notify={notify}
           />
         )}
@@ -105,7 +104,7 @@ export function FilePaneModals({ ctrl }: { ctrl: FilePaneController }) {
             driveId={activeMedium.drive_id}
             items={selectedItems}
             onClose={() => setShowBatchRename(false)}
-            onDone={() => void refreshCurrent(false)}
+            onDone={onAnyPaneShouldReload}
             notify={notify}
           />
         )}
@@ -148,7 +147,7 @@ export function FilePaneModals({ ctrl }: { ctrl: FilePaneController }) {
           <LocalOrganizeModal
             rootPath={listing.current_path}
             onClose={() => setShowLocalOrganize(false)}
-            onDone={() => void refreshCurrent(false)}
+            onDone={onAnyPaneShouldReload}
             notify={notify}
           />
         )}
