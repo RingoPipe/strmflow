@@ -40,6 +40,12 @@ jobs:
       - name: Install frontend dependencies
         run: pnpm install --frozen-lockfile
 
+      - name: Lint frontend
+        run: pnpm run lint
+
+      - name: Check frontend formatting
+        run: pnpm run format:check
+
       - name: Build frontend
         run: pnpm run build
 
