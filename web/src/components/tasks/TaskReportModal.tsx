@@ -150,8 +150,8 @@ export function TaskReportModal({
         </div>
 
         {dupConflicts.length > 0 && (
-          <div className="rounded-md border border-slate-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 overflow-hidden">
-            <div className="flex items-center justify-between gap-2 px-3 py-2 border-b border-slate-200 dark:border-zinc-800 bg-slate-50 dark:bg-zinc-900 text-xs">
+          <div className="rounded-md border border-slate-200 dark:border-zinc-800 bg-surface-card overflow-hidden">
+            <div className="flex items-center justify-between gap-2 px-3 py-2 border-b border-slate-200 dark:border-zinc-800 bg-surface-subtle text-xs">
               <div className="flex items-center gap-1.5 min-w-0 font-medium text-amber-700 dark:text-amber-400">
                 <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
                 <span className="truncate">

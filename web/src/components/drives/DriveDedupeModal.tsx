@@ -247,7 +247,7 @@ export function DriveDedupeModal({ ctrl }: { ctrl: DriveTreeController }) {
           />
         </FormRow>
 
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 rounded-lg border border-slate-200 dark:border-zinc-800 bg-slate-50/60 dark:bg-zinc-900/50 p-3">
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 rounded-lg border border-slate-200 dark:border-zinc-800 bg-surface-subtle/60 p-3">
           <div className="flex items-center justify-between gap-2">
             <div>
               <div className="text-xs font-medium text-slate-800 dark:text-zinc-200">

@@ -104,7 +104,7 @@ export function OrgGroupAuthSection({
                     className={`rounded-full border px-2 py-0.5 text-[11px] font-mono transition-colors ${
                       trimmedGroupEmail.toLowerCase() === g.email.toLowerCase()
                         ? 'border-indigo-500 bg-indigo-50 text-indigo-700 dark:bg-indigo-950/60 dark:text-indigo-300'
-                        : 'border-slate-200 dark:border-zinc-700 bg-slate-50 dark:bg-zinc-900 text-slate-600 dark:text-zinc-300 hover:border-indigo-400'
+                        : 'border-slate-200 dark:border-zinc-700 bg-surface-subtle text-slate-600 dark:text-zinc-300 hover:border-indigo-400'
                     }`}
                   >
                     {g.email}
@@ -120,7 +120,7 @@ export function OrgGroupAuthSection({
   }
 
   return (
-    <div className="rounded-lg border border-slate-200/80 dark:border-zinc-800 p-3.5 space-y-1 bg-slate-50/40 dark:bg-zinc-900/40">
+    <div className="rounded-lg border border-slate-200/80 dark:border-zinc-800 p-3.5 space-y-1 bg-surface-subtle/40">
       <FormRow label="域名群组管理员 (C)" required tip="需含 Workspace 群组管理权限">
         <FieldSelect
           value={orgGroupAccountId}

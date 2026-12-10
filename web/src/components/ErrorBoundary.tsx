@@ -61,7 +61,7 @@ export class ErrorBoundary extends React.Component<
             <button
               type="button"
               onClick={this.handleRetry}
-              className="inline-flex items-center gap-1.5 h-8 rounded-lg border border-slate-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 px-3 text-xs font-medium text-slate-700 dark:text-zinc-200 hover:bg-slate-50 dark:hover:bg-zinc-800"
+              className="inline-flex items-center gap-1.5 h-8 rounded-lg border border-slate-200 dark:border-zinc-700 bg-surface-card px-3 text-xs font-medium text-slate-700 dark:text-zinc-200 hover:bg-slate-50 dark:hover:bg-zinc-800"
             >
               重试渲染
             </button>

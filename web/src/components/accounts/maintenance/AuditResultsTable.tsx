@@ -24,7 +24,7 @@ export function AuditResultsTable({
   return (
     <div className="max-h-[44vh] overflow-y-auto rounded-lg border border-slate-200 dark:border-zinc-800">
       <table className="w-full border-collapse">
-        <thead className="sticky top-0 z-10 bg-slate-50 dark:bg-zinc-900 shadow-xs">
+        <thead className="sticky top-0 z-10 bg-surface-subtle shadow-xs">
           <tr>
             <th className={`${tableThCls} w-9`}>选</th>
             <th className={tableThCls}>账号</th>

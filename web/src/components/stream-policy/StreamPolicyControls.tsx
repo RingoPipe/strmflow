@@ -3,13 +3,13 @@ import { inputCls } from '../UiPrimitives';
 import { clampCustomStreamCap, parsePositiveStreamInput } from './streamPolicyHelpers';
 
 const segmentWrapCls =
-  'inline-flex items-center rounded-md border border-slate-200 dark:border-zinc-700 bg-slate-50 dark:bg-zinc-900 p-0.5';
+  'inline-flex items-center rounded-md border border-slate-200 dark:border-zinc-700 bg-surface-subtle p-0.5';
 
 const segmentBtnCls = (active: boolean) =>
   `px-2.5 py-1 rounded text-xs font-medium transition-colors ${
     active
       ? 'bg-blue-50 dark:bg-blue-950/70 text-blue-600 dark:text-blue-400'
-      : 'text-slate-600 dark:text-zinc-400 hover:text-slate-900 dark:hover:text-zinc-200'
+      : 'text-ink-muted hover:text-slate-900 dark:hover:text-zinc-200'
   }`;
 
 interface StreamModeHeaderProps {

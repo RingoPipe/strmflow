@@ -130,9 +130,7 @@ export function CompareStrmModal({
       <div className="space-y-4">
         <div className="grid grid-cols-1 sm:grid-cols-[1fr_1fr_auto] gap-2.5 items-end">
           <div>
-            <label className="block text-xs font-medium text-slate-600 dark:text-zinc-400 mb-1">
-              关联同步任务
-            </label>
+            <label className="block text-xs font-medium text-ink-muted mb-1">关联同步任务</label>
             <select
               value={taskId}
               onChange={(e) => {
@@ -152,9 +150,7 @@ export function CompareStrmModal({
             </select>
           </div>
           <div>
-            <label className="block text-xs font-medium text-slate-600 dark:text-zinc-400 mb-1">
-              本地 STRM 目录
-            </label>
+            <label className="block text-xs font-medium text-ink-muted mb-1">本地 STRM 目录</label>
             <input
               value={localDir}
               onChange={(e) => setLocalDir(e.target.value)}

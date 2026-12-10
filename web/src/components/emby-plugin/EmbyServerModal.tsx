@@ -180,7 +180,7 @@ export function EmbyServerModal({
                   key={`${lib.item_id}-${idx}`}
                   type="button"
                   onClick={() => onSelectLibraryLocation(item.id, loc)}
-                  className="rounded border border-slate-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 px-2 py-0.5 font-mono text-[11px] hover:border-blue-500"
+                  className="rounded border border-slate-200 dark:border-zinc-700 bg-surface-card px-2 py-0.5 font-mono text-[11px] hover:border-blue-500"
                 >
                   {lib.name}: {loc}
                 </button>

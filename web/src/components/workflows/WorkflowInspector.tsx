@@ -70,7 +70,7 @@ export function WorkflowInspector({
   onDeleteEdge: (id: string) => void;
 }) {
   return (
-    <div className="w-full xl:w-80 shrink-0 border-t xl:border-t-0 xl:border-l border-slate-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 flex flex-col overflow-hidden">
+    <div className="w-full xl:w-80 shrink-0 border-t xl:border-t-0 xl:border-l border-slate-200 dark:border-zinc-800 bg-surface-sidebar flex flex-col overflow-hidden">
       <InspectorHeader
         rightMode={rightMode}
         runCount={runs.length}

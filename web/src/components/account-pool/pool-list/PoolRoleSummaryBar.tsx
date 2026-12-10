@@ -29,13 +29,13 @@ export function PoolRoleSummaryBar({
   } = roleBreakdown;
 
   return (
-    <div className="px-4 py-2.5 bg-slate-50/70 dark:bg-zinc-900/50 border-b border-slate-200/80 dark:border-zinc-800 flex flex-wrap items-center justify-between gap-2 text-xs">
+    <div className="px-4 py-2.5 bg-surface-subtle/70 border-b border-slate-200/80 dark:border-zinc-800 flex flex-wrap items-center justify-between gap-2 text-xs">
       <div className="flex flex-wrap items-center gap-2">
         <span className="text-[11px] font-medium text-ink-muted">权限视图：</span>
         <select
           value={activeRoleDriveId}
           onChange={(e) => onSelectDrive(e.target.value)}
-          className="rounded border border-slate-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 px-2 py-0.5 text-[11px] text-slate-700 dark:text-zinc-200"
+          className="rounded border border-slate-200 dark:border-zinc-700 bg-surface-card px-2 py-0.5 text-[11px] text-slate-700 dark:text-zinc-200"
         >
           {selectableDrives.map((d) => (
             <option key={d.drive_id} value={d.drive_id}>
@@ -52,7 +52,7 @@ export function PoolRoleSummaryBar({
           className={`rounded-full border px-2 py-0.5 text-[11px] font-medium ${
             roleCm > 0
               ? 'border-emerald-200 dark:border-emerald-800/70 bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300'
-              : 'border-slate-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 text-ink-muted'
+              : 'border-slate-200 dark:border-zinc-700 bg-surface-card text-ink-muted'
           }`}
         >
           内容管理员 {roleCm}
@@ -66,7 +66,7 @@ export function PoolRoleSummaryBar({
           className={`rounded-full border px-2 py-0.5 text-[11px] font-medium ${
             roleViewer > 0
               ? 'border-indigo-200 dark:border-indigo-800/70 bg-indigo-50 dark:bg-indigo-950/50 text-indigo-700 dark:text-indigo-300'
-              : 'border-slate-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 text-ink-muted'
+              : 'border-slate-200 dark:border-zinc-700 bg-surface-card text-ink-muted'
           }`}
         >
           查看者 {roleViewer}

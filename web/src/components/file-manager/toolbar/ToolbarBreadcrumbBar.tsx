@@ -46,7 +46,7 @@ export function ToolbarBreadcrumbBar({
   onRefresh,
 }: ToolbarBreadcrumbBarProps) {
   return (
-    <div className="flex items-center justify-between gap-2 px-3.5 py-2 border-b border-slate-100 dark:border-zinc-800/80 bg-white dark:bg-zinc-900">
+    <div className="flex items-center justify-between gap-2 px-3.5 py-2 border-b border-slate-100 dark:border-zinc-800/80 bg-surface-card">
       <div className="flex items-center gap-1.5 min-w-0 flex-1">
         <button
           type="button"

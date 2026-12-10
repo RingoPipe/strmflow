@@ -29,9 +29,9 @@ export function AccountListFilters({
   onSearchChange,
 }: AccountListFiltersProps) {
   return (
-    <div className="flex flex-wrap items-center justify-between gap-2.5 border-b border-slate-100 dark:border-zinc-800 px-4 py-2.5 bg-slate-50/50 dark:bg-zinc-900/40">
+    <div className="flex flex-wrap items-center justify-between gap-2.5 border-b border-slate-100 dark:border-zinc-800 px-4 py-2.5 bg-surface-subtle/50">
       <div className="flex flex-wrap items-center gap-2">
-        <div className="inline-flex items-center rounded-lg border border-slate-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 p-0.5 text-xs">
+        <div className="inline-flex items-center rounded-lg border border-slate-200 dark:border-zinc-700 bg-surface-card p-0.5 text-xs">
           {(
             [
               { key: 'all', label: '全部', count: totalAccountsCount },
@@ -68,7 +68,7 @@ export function AccountListFilters({
           <select
             value={poolFilter}
             onChange={(e) => onPoolFilterChange(e.target.value)}
-            className="h-11 lg:h-8 max-w-[220px] shrink-0 rounded-md border border-slate-300 dark:border-zinc-700 bg-white dark:bg-zinc-900 px-2.5 text-xs text-slate-700 dark:text-zinc-200 focus:border-blue-600 focus:outline-none"
+            className="h-11 lg:h-8 max-w-[220px] shrink-0 rounded-md border border-slate-300 dark:border-zinc-700 bg-surface-card px-2.5 text-xs text-slate-700 dark:text-zinc-200 focus:border-blue-600 focus:outline-none"
             aria-label="按号池筛选"
           >
             <option value="all">全部号池归属</option>

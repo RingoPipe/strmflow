@@ -77,7 +77,7 @@ export function ExecutionBatchesTab({
               <option value="full_local">本地全量</option>
               <option value="ScheduledIncremental">定时增量</option>
             </FilterSelect>
-            <label className="inline-flex items-center gap-2 rounded-md border border-slate-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 px-3 h-9 text-xs text-slate-700 dark:text-zinc-300 cursor-pointer select-none">
+            <label className="inline-flex items-center gap-2 rounded-md border border-slate-200 dark:border-zinc-700 bg-surface-card px-3 h-9 text-xs text-slate-700 dark:text-zinc-300 cursor-pointer select-none">
               <input
                 type="checkbox"
                 checked={onlyEffective}

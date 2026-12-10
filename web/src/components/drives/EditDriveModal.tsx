@@ -82,7 +82,7 @@ export function EditDriveModal({ ctrl }: { ctrl: DriveTreeController }) {
       }
     >
       <FormRow label="Drive ID / 类型" tip="唯一标识与盘类型不可直接修改，换盘请删除重加" group>
-        <div className="flex items-center gap-2 rounded-md border border-slate-200 dark:border-zinc-800 bg-slate-50 dark:bg-zinc-900 px-3 py-2 text-xs">
+        <div className="flex items-center gap-2 rounded-md border border-slate-200 dark:border-zinc-800 bg-surface-subtle px-3 py-2 text-xs">
           <span className="font-mono text-slate-600 dark:text-zinc-300 break-all">
             {editDrive.original.drive_id}
           </span>

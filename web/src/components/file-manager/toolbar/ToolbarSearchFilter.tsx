@@ -42,9 +42,7 @@ export function ToolbarSearchFilter({
           type="button"
           onClick={onSelectLocalMode}
           className={`px-2.5 lg:px-2 h-11 lg:h-7 text-xs lg:text-[11px] font-medium transition-colors ${
-            searchMode === 'local'
-              ? 'bg-blue-600 text-white'
-              : 'bg-white dark:bg-zinc-900 text-slate-600 dark:text-zinc-400'
+            searchMode === 'local' ? 'bg-blue-600 text-white' : 'bg-surface-card text-ink-muted'
           }`}
         >
           当前筛选
@@ -53,9 +51,7 @@ export function ToolbarSearchFilter({
           type="button"
           onClick={onSelectGlobalMode}
           className={`px-2.5 lg:px-2 h-11 lg:h-7 text-xs lg:text-[11px] font-medium transition-colors ${
-            searchMode === 'global'
-              ? 'bg-blue-600 text-white'
-              : 'bg-white dark:bg-zinc-900 text-slate-600 dark:text-zinc-400'
+            searchMode === 'global' ? 'bg-blue-600 text-white' : 'bg-surface-card text-ink-muted'
           }`}
         >
           全局搜索
@@ -69,7 +65,7 @@ export function ToolbarSearchFilter({
         label={label}
         placeholder={placeholder}
         className="flex-1 min-w-[140px]"
-        inputClassName="w-full h-11 lg:h-7 rounded-md border border-slate-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 pl-7 pr-9 lg:pr-8 text-xs text-slate-800 dark:text-zinc-100 placeholder:text-ink-subtle focus:border-blue-500 focus:outline-none"
+        inputClassName="w-full h-11 lg:h-7 rounded-md border border-slate-200 dark:border-zinc-700 bg-surface-card pl-7 pr-9 lg:pr-8 text-xs text-slate-800 dark:text-zinc-100 placeholder:text-ink-subtle focus:border-blue-500 focus:outline-none"
       />
 
       {searchMode === 'global' && (
@@ -86,7 +82,7 @@ export function ToolbarSearchFilter({
         label="按文件类型筛选"
         value={kindFilter}
         onChange={(e) => onKindFilterChange(e.target.value)}
-        className="h-11 lg:h-7 rounded-md border border-slate-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 px-2 text-xs text-slate-700 dark:text-zinc-300"
+        className="h-11 lg:h-7 rounded-md border border-slate-200 dark:border-zinc-700 bg-surface-card px-2 text-xs text-slate-700 dark:text-zinc-300"
       >
         {KIND_FILTER_OPTIONS.map((opt) => (
           <option key={opt.value} value={opt.value}>

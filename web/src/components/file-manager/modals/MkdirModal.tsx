@@ -34,9 +34,7 @@ export function MkdirModal({ name, busy, onNameChange, onSubmit, onClose }: Mkdi
       }
     >
       <form onSubmit={(e) => void onSubmit(e)}>
-        <label className="block text-xs font-medium text-slate-600 dark:text-zinc-400 mb-1.5">
-          文件夹名称
-        </label>
+        <label className="block text-xs font-medium text-ink-muted mb-1.5">文件夹名称</label>
         <input
           value={name}
           onChange={(e) => onNameChange(e.target.value)}

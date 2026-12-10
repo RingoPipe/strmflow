@@ -101,7 +101,7 @@ export function SyncCloudModal({
     >
       <div className="space-y-4">
         <div>
-          <div className="text-xs font-medium text-slate-600 dark:text-zinc-400 mb-2">
+          <div className="text-xs font-medium text-ink-muted mb-2">
             快速选择同步预设（下方所有参数均可继续微调）
           </div>
           <div className="grid grid-cols-2 lg:grid-cols-4 gap-2">
@@ -116,7 +116,7 @@ export function SyncCloudModal({
                   className={`rounded-lg border p-2.5 text-left transition-all disabled:opacity-40 disabled:cursor-not-allowed ${
                     active
                       ? 'border-blue-500 bg-blue-50/70 dark:bg-blue-950/35 ring-1 ring-blue-500/30'
-                      : 'border-slate-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 hover:border-slate-300 dark:hover:border-zinc-700'
+                      : 'border-slate-200 dark:border-zinc-800 bg-surface-card hover:border-slate-300 dark:hover:border-zinc-700'
                   }`}
                 >
                   <div
@@ -135,11 +135,9 @@ export function SyncCloudModal({
           </div>
         </div>
 
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 rounded-lg border border-slate-200/80 dark:border-zinc-800 bg-slate-50/70 dark:bg-zinc-900/60 p-3.5">
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 rounded-lg border border-slate-200/80 dark:border-zinc-800 bg-surface-subtle/70 p-3.5">
           <div>
-            <label className="block text-xs font-medium text-slate-600 dark:text-zinc-400 mb-1">
-              关联同步任务
-            </label>
+            <label className="block text-xs font-medium text-ink-muted mb-1">关联同步任务</label>
             <select
               value={state.taskId}
               onChange={(e) => handleTaskSelect(e.target.value)}
@@ -154,7 +152,7 @@ export function SyncCloudModal({
             </select>
           </div>
           <div>
-            <label className="block text-xs font-medium text-slate-600 dark:text-zinc-400 mb-1">
+            <label className="block text-xs font-medium text-ink-muted mb-1">
               生成到哪个本地目录{state.taskId ? '（留空沿用任务输出目录）' : '（必填）'}
             </label>
             <input
@@ -169,7 +167,7 @@ export function SyncCloudModal({
             />
           </div>
           <div>
-            <label className="block text-xs font-medium text-slate-600 dark:text-zinc-400 mb-1">
+            <label className="block text-xs font-medium text-ink-muted mb-1">
               写入 .strm 内的挂载路径前缀{state.taskId ? '（留空自动按任务映射计算）' : ''}
             </label>
             <input
@@ -224,7 +222,7 @@ export function SyncCloudModal({
           {state.downloadMeta && (
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
               <div>
-                <label className="block text-xs font-medium text-slate-600 dark:text-zinc-400 mb-1">
+                <label className="block text-xs font-medium text-ink-muted mb-1">
                   本地与云端冲突策略
                 </label>
                 <select
@@ -239,7 +237,7 @@ export function SyncCloudModal({
                 </select>
               </div>
               <div>
-                <label className="block text-xs font-medium text-slate-600 dark:text-zinc-400 mb-1">
+                <label className="block text-xs font-medium text-ink-muted mb-1">
                   元数据下载来源
                 </label>
                 <select
@@ -253,7 +251,7 @@ export function SyncCloudModal({
               </div>
               {state.metaSource === 'drive_api' && (
                 <div className="sm:col-span-2">
-                  <label className="block text-xs font-medium text-slate-600 dark:text-zinc-400 mb-1">
+                  <label className="block text-xs font-medium text-ink-muted mb-1">
                     元数据 API 并发数
                   </label>
                   <div className="flex flex-wrap items-center gap-2.5">
@@ -277,7 +275,7 @@ export function SyncCloudModal({
                     : 'sm:col-span-2'
                 }
               >
-                <label className="block text-xs font-medium text-slate-600 dark:text-zinc-400 mb-1">
+                <label className="block text-xs font-medium text-ink-muted mb-1">
                   元数据扩展名
                 </label>
                 <input
@@ -289,7 +287,7 @@ export function SyncCloudModal({
               {(state.conflictPolicy === 'local_upload' ||
                 state.conflictPolicy === 'newer_wins') && (
                 <div>
-                  <label className="block text-xs font-medium text-slate-600 dark:text-zinc-400 mb-1">
+                  <label className="block text-xs font-medium text-ink-muted mb-1">
                     允许回传云端白名单
                   </label>
                   <input

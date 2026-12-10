@@ -61,9 +61,7 @@ export function AddCustomRootModal({
     >
       <form onSubmit={(e) => void handleAdd(e)} className="space-y-3.5">
         <div>
-          <label className="block text-xs font-medium text-slate-600 dark:text-zinc-400 mb-1">
-            显示名称（选填）
-          </label>
+          <label className="block text-xs font-medium text-ink-muted mb-1">显示名称（选填）</label>
           <input
             value={name}
             onChange={(e) => setName(e.target.value)}
@@ -72,9 +70,7 @@ export function AddCustomRootModal({
           />
         </div>
         <div>
-          <label className="block text-xs font-medium text-slate-600 dark:text-zinc-400 mb-1">
-            容器内绝对路径
-          </label>
+          <label className="block text-xs font-medium text-ink-muted mb-1">容器内绝对路径</label>
           <input
             value={path}
             onChange={(e) => setPath(e.target.value)}

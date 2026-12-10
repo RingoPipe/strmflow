@@ -67,7 +67,7 @@ export function WorkflowRunsPanel({
                       ? 'bg-emerald-50 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300'
                       : nr.status === 'failed'
                         ? 'bg-rose-50 text-rose-700 dark:bg-rose-950/60 dark:text-rose-300'
-                        : 'bg-slate-200/70 text-ink-muted dark:bg-zinc-800 dark:text-zinc-400'
+                        : 'bg-slate-200/70 text-ink-muted dark:bg-zinc-800'
                   }`}
                 >
                   {nr.status} · {nr.duration_ms}ms

@@ -18,7 +18,7 @@ export function SyncCloudAdvancedSection({
         <button
           type="button"
           onClick={toggleAdvanced}
-          className="w-full flex items-center justify-between px-3.5 py-2.5 bg-slate-50/70 dark:bg-zinc-900/70 text-xs font-medium text-slate-700 dark:text-zinc-300 hover:bg-slate-100/70 dark:hover:bg-zinc-800/70 transition-colors"
+          className="w-full flex items-center justify-between px-3.5 py-2.5 bg-surface-subtle/70 text-xs font-medium text-slate-700 dark:text-zinc-300 hover:bg-slate-100/70 dark:hover:bg-zinc-800/70 transition-colors"
         >
           <span className="inline-flex items-center gap-1.5">
             <SlidersHorizontal className="h-3.5 w-3.5 text-ink-muted" />
@@ -34,9 +34,7 @@ export function SyncCloudAdvancedSection({
         {state.showAdvanced && (
           <div className="p-3.5 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3 border-t border-slate-200/80 dark:border-zinc-800">
             <div>
-              <label className="block text-xs font-medium text-slate-600 dark:text-zinc-400 mb-1">
-                STRM 模式
-              </label>
+              <label className="block text-xs font-medium text-ink-muted mb-1">STRM 模式</label>
               <select
                 value={state.strmMode}
                 onChange={(e) => setField('strmMode', e.target.value as StrmMode)}
@@ -49,9 +47,7 @@ export function SyncCloudAdvancedSection({
             {state.strmMode === 'cloud' && (
               <>
                 <div>
-                  <label className="block text-xs font-medium text-slate-600 dark:text-zinc-400 mb-1">
-                    直链格式
-                  </label>
+                  <label className="block text-xs font-medium text-ink-muted mb-1">直链格式</label>
                   <select
                     value={state.cloudLinkType}
                     onChange={(e) => setField('cloudLinkType', e.target.value as CloudLinkType)}
@@ -64,7 +60,7 @@ export function SyncCloudAdvancedSection({
                   </select>
                 </div>
                 <div>
-                  <label className="block text-xs font-medium text-slate-600 dark:text-zinc-400 mb-1">
+                  <label className="block text-xs font-medium text-ink-muted mb-1">
                     直链基础 URL
                   </label>
                   <input
@@ -75,7 +71,7 @@ export function SyncCloudAdvancedSection({
                   />
                 </div>
                 <div>
-                  <label className="block text-xs font-medium text-slate-600 dark:text-zinc-400 mb-1">
+                  <label className="block text-xs font-medium text-ink-muted mb-1">
                     URL 后缀参数
                   </label>
                   <input
@@ -87,7 +83,7 @@ export function SyncCloudAdvancedSection({
               </>
             )}
             <div>
-              <label className="block text-xs font-medium text-slate-600 dark:text-zinc-400 mb-1">
+              <label className="block text-xs font-medium text-ink-muted mb-1">
                 最小视频体积 (MB)
               </label>
               <input
@@ -99,9 +95,7 @@ export function SyncCloudAdvancedSection({
               />
             </div>
             <div>
-              <label className="block text-xs font-medium text-slate-600 dark:text-zinc-400 mb-1">
-                路径剥离前缀
-              </label>
+              <label className="block text-xs font-medium text-ink-muted mb-1">路径剥离前缀</label>
               <input
                 value={state.strmStripPrefix}
                 onChange={(e) => setField('strmStripPrefix', e.target.value)}
@@ -110,9 +104,7 @@ export function SyncCloudAdvancedSection({
               />
             </div>
             <div className="sm:col-span-2">
-              <label className="block text-xs font-medium text-slate-600 dark:text-zinc-400 mb-1">
-                视频扩展名
-              </label>
+              <label className="block text-xs font-medium text-ink-muted mb-1">视频扩展名</label>
               <input
                 value={state.strmExts}
                 onChange={(e) => setField('strmExts', e.target.value)}
@@ -120,7 +112,7 @@ export function SyncCloudAdvancedSection({
               />
             </div>
             <div>
-              <label className="block text-xs font-medium text-slate-600 dark:text-zinc-400 mb-1">
+              <label className="block text-xs font-medium text-ink-muted mb-1">
                 排除关键词（逗号分隔）
               </label>
               <input

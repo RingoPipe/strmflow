@@ -103,7 +103,7 @@ export function LocalOrganizeModal({
       }
     >
       <div className="space-y-4">
-        <div className="flex flex-wrap items-center gap-5 rounded-lg border border-slate-200/80 dark:border-zinc-800 bg-slate-50 dark:bg-zinc-900/60 px-4 py-3">
+        <div className="flex flex-wrap items-center gap-5 rounded-lg border border-slate-200/80 dark:border-zinc-800 bg-surface-subtle/60 px-4 py-3">
           <label className="inline-flex items-center gap-2 text-xs text-slate-700 dark:text-zinc-300 cursor-pointer">
             <input
               type="checkbox"
