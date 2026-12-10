@@ -12,7 +12,9 @@ pub(crate) fn exec_trigger(node: &WorkflowNode) -> Result<NodeExecOutput> {
         "trigger_webhook" => "外部 Webhook 接口触发".to_string(),
         "trigger_event" => format!(
             "内部事件触发 ({})",
-            cfg.get("event_type").and_then(|v| v.as_str()).unwrap_or("-")
+            cfg.get("event_type")
+                .and_then(|v| v.as_str())
+                .unwrap_or("-")
         ),
         _ => "手动触发".to_string(),
     };

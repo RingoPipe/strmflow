@@ -401,10 +401,8 @@ impl StagedTreeOverlay {
                 } else {
                     format!("{}/{}", prefix, seg)
                 };
-                if child.is_dir {
-                    if visited_dirs.insert(child.id.clone()) {
-                        queue.push((child.id.clone(), rel.clone()));
-                    }
+                if child.is_dir && visited_dirs.insert(child.id.clone()) {
+                    queue.push((child.id.clone(), rel.clone()));
                 }
                 out.push((child, rel));
             }

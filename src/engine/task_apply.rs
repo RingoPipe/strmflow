@@ -463,13 +463,15 @@ impl SyncCoordinator {
             let local_meta_exists = tokio::fs::try_exists(&local_meta).await.unwrap_or(false);
             let dec = evaluate_alive_metadata(
                 scoped_task,
-                false,
-                local_meta_exists,
-                false,
-                0,
-                0,
-                true,
-                false,
+                AliveMetaInput {
+                    cloud_exists: false,
+                    local_exists: local_meta_exists,
+                    same_content: false,
+                    cloud_mtime: 0,
+                    local_mtime: 0,
+                    cloud_explicitly_deleted_event: true,
+                    allowed_for_upload: false,
+                },
             );
             if dec == AliveMetaDecision::DeleteLocal && local_meta_exists {
                 if !dry_run {

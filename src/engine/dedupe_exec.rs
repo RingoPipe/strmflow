@@ -1,4 +1,5 @@
 use super::SyncCoordinator;
+use crate::gdrive::PoolCallCtx;
 use crate::integrations::RcloneRefreshHint;
 use crate::job_control::JobControl;
 use crate::models::*;
@@ -647,7 +648,16 @@ impl SyncCoordinator {
                 let child_path = format!("{}/{}", gp, child_name);
                 let res = hub
                     .move_file_parent_pooled(
-                        &w_accts, &w_pk, w_strat, w_cd, &did, &child.id, &s_id, &p_id,
+                        PoolCallCtx {
+                            candidates: &w_accts,
+                            pool_key: &w_pk,
+                            strategy: w_strat,
+                            cooldown_base_secs: w_cd,
+                        },
+                        &did,
+                        &child.id,
+                        &s_id,
+                        &p_id,
                     )
                     .await;
                 (child.id, child_name, child_is_dir, child_path, res)
@@ -693,10 +703,12 @@ impl SyncCoordinator {
         match self
             .gdrive
             .has_any_live_child_pooled(
-                &pool.read_accts,
-                &pool.read_pkey,
-                pool.read_strat,
-                pool.read_cd,
+                PoolCallCtx {
+                    candidates: &pool.read_accts,
+                    pool_key: &pool.read_pkey,
+                    strategy: pool.read_strat,
+                    cooldown_base_secs: pool.read_cd,
+                },
                 &drive.drive_id,
                 drive.is_team_drive,
                 sec_id,
@@ -1167,7 +1179,15 @@ impl SyncCoordinator {
                         node_id, new_name, ..
                     } => {
                         hub.rename_file_pooled(
-                            &w_accts, &w_pk, w_strat, w_cd, &did, node_id, new_name,
+                            PoolCallCtx {
+                                candidates: &w_accts,
+                                pool_key: &w_pk,
+                                strategy: w_strat,
+                                cooldown_base_secs: w_cd,
+                            },
+                            &did,
+                            node_id,
+                            new_name,
                         )
                         .await
                     }
@@ -1322,7 +1342,17 @@ impl SyncCoordinator {
             handles.push(tokio::spawn(async move {
                 let _permit = permit;
                 let res = match hub
-                    .has_any_live_child_pooled(&r_accts, &r_pk, r_strat, r_cd, &drv_id, is_td, &did)
+                    .has_any_live_child_pooled(
+                        PoolCallCtx {
+                            candidates: &r_accts,
+                            pool_key: &r_pk,
+                            strategy: r_strat,
+                            cooldown_base_secs: r_cd,
+                        },
+                        &drv_id,
+                        is_td,
+                        &did,
+                    )
                     .await
                 {
                     Ok(true) => Err("云端实查存在未同步子项".to_string()),

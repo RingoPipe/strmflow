@@ -787,13 +787,15 @@ impl SyncCoordinator {
 
         let dec = evaluate_alive_metadata(
             scoped_task,
-            true,
-            dst_exists,
-            same,
-            src_mtime,
-            dst_mtime,
-            false,
-            false,
+            AliveMetaInput {
+                cloud_exists: true,
+                local_exists: dst_exists,
+                same_content: same,
+                cloud_mtime: src_mtime,
+                local_mtime: dst_mtime,
+                cloud_explicitly_deleted_event: false,
+                allowed_for_upload: false,
+            },
         );
         if matches!(
             dec,
@@ -1249,13 +1251,15 @@ impl SyncCoordinator {
         let can_upload = upload_exts.contains(ext) && !is_stream_tech_cache(&node.name);
         let dec = evaluate_alive_metadata(
             scoped_task,
-            true,
-            local_exists,
-            same_content,
-            node.modified_time,
-            local_mtime,
-            false,
-            can_upload,
+            AliveMetaInput {
+                cloud_exists: true,
+                local_exists,
+                same_content,
+                cloud_mtime: node.modified_time,
+                local_mtime,
+                cloud_explicitly_deleted_event: false,
+                allowed_for_upload: can_upload,
+            },
         );
         match dec {
             AliveMetaDecision::DownloadFromCloud | AliveMetaDecision::OverwriteLocalFromCloud => {
@@ -1634,7 +1638,18 @@ impl SyncCoordinator {
 
         for (lp, rel_s, ext, m_cloud_path) in existing_local_only_metas {
             let can_upload = rules.upload_exts.contains(&ext) && !is_stream_tech_cache(&rel_s);
-            let dec = evaluate_alive_metadata(task, false, true, false, 0, 0, false, can_upload);
+            let dec = evaluate_alive_metadata(
+                task,
+                AliveMetaInput {
+                    cloud_exists: false,
+                    local_exists: true,
+                    same_content: false,
+                    cloud_mtime: 0,
+                    local_mtime: 0,
+                    cloud_explicitly_deleted_event: false,
+                    allowed_for_upload: can_upload,
+                },
+            );
             match dec {
                 AliveMetaDecision::DeleteLocal => {
                     local_metas_to_delete.push((lp, rel_s));

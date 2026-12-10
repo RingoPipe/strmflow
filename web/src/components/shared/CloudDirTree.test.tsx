@@ -1,0 +1,176 @@
+import { render, screen } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import axe from 'axe-core';
+import { describe, expect, it, vi } from 'vitest';
+import { CloudDirTree, CloudTreeBreadcrumbs, type CloudDirTreeNode } from './CloudDirTree';
+
+const BREADCRUMBS = [
+  { id: 'drv-1', name: 'Media Drive' },
+  { id: 'dir-movies', name: 'Movies' },
+];
+
+const DIRS: CloudDirTreeNode[] = [
+  { id: 'dir-4k', name: '4K Remux', is_dir: true },
+  { id: 'dir-anime', name: 'Anime', is_dir: true },
+];
+
+describe('CloudTreeBreadcrumbs and CloudDirTree', () => {
+  it('renders breadcrumbs and invokes onNavigate when clicked', async () => {
+    const user = userEvent.setup();
+    const onNavigate = vi.fn();
+
+    render(<CloudTreeBreadcrumbs breadcrumbs={BREADCRUMBS} onNavigate={onNavigate} />);
+
+    await user.click(screen.getByRole('button', { name: 'Media Drive' }));
+    expect(onNavigate).toHaveBeenCalledWith(BREADCRUMBS[0]);
+
+    await user.click(screen.getByRole('button', { name: 'Movies' }));
+    expect(onNavigate).toHaveBeenCalledWith(BREADCRUMBS[1]);
+  });
+
+  it('renders list variant with selection checkboxes, enter actions, loading/empty states, and passes axe', async () => {
+    const user = userEvent.setup();
+    const onNavigateBreadcrumb = vi.fn();
+    const onToggleSelect = vi.fn();
+    const onEnterDir = vi.fn();
+
+    const { container, rerender } = render(
+      <CloudDirTree
+        breadcrumbs={BREADCRUMBS}
+        onNavigateBreadcrumb={onNavigateBreadcrumb}
+        items={DIRS}
+        isItemSelected={(item) => item.id === 'dir-4k'}
+        onToggleSelect={onToggleSelect}
+        onEnterDir={onEnterDir}
+        enterLabel="打开目录"
+      />
+    );
+
+    const checkboxes = screen.getAllByRole('checkbox');
+    expect(checkboxes).toHaveLength(2);
+    expect(checkboxes[0]).toBeChecked();
+    expect(checkboxes[1]).not.toBeChecked();
+
+    await user.click(checkboxes[1]);
+    expect(onToggleSelect).toHaveBeenCalledWith(DIRS[1]);
+
+    const enterButtons = screen.getAllByRole('button', { name: '打开目录' });
+    await user.click(enterButtons[0]);
+    expect(onEnterDir).toHaveBeenCalledWith(DIRS[0]);
+
+    const results = await axe.run(container, {
+      rules: { 'color-contrast': { enabled: false } },
+    });
+    expect(results.violations).toEqual([]);
+
+    // Without onToggleSelect, checkboxes are omitted
+    rerender(
+      <CloudDirTree
+        breadcrumbs={BREADCRUMBS}
+        onNavigateBreadcrumb={onNavigateBreadcrumb}
+        items={DIRS}
+        onEnterDir={onEnterDir}
+        hideBreadcrumbs
+      />
+    );
+    expect(screen.queryByRole('checkbox')).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Media Drive' })).not.toBeInTheDocument();
+
+    // Loading state
+    rerender(
+      <CloudDirTree
+        breadcrumbs={BREADCRUMBS}
+        onNavigateBreadcrumb={onNavigateBreadcrumb}
+        items={[]}
+        loading
+        loadingText="正在读取目录..."
+        onEnterDir={onEnterDir}
+      />
+    );
+    expect(screen.getByText('正在读取目录...')).toBeInTheDocument();
+
+    // Empty state
+    rerender(
+      <CloudDirTree
+        breadcrumbs={BREADCRUMBS}
+        onNavigateBreadcrumb={onNavigateBreadcrumb}
+        items={[]}
+        emptyText="此目录为空"
+        onEnterDir={onEnterDir}
+      />
+    );
+    expect(screen.getByText('此目录为空')).toBeInTheDocument();
+  });
+
+  it('renders table variant with rows, loading colSpan, and empty colSpan', async () => {
+    const user = userEvent.setup();
+    const onNavigateBreadcrumb = vi.fn();
+
+    const { rerender } = render(
+      <CloudDirTree
+        variant="table"
+        colSpan={2}
+        breadcrumbs={BREADCRUMBS}
+        onNavigateBreadcrumb={onNavigateBreadcrumb}
+        items={DIRS}
+        tableHead={
+          <tr>
+            <th>名称</th>
+            <th>ID</th>
+          </tr>
+        }
+        renderRow={(item) => (
+          <tr key={item.id}>
+            <td>{item.name}</td>
+            <td>{item.id}</td>
+          </tr>
+        )}
+      />
+    );
+
+    expect(screen.getByText('4K Remux')).toBeInTheDocument();
+    expect(screen.getByText('dir-anime')).toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: 'Media Drive' }));
+    expect(onNavigateBreadcrumb).toHaveBeenCalledWith(BREADCRUMBS[0]);
+
+    rerender(
+      <CloudDirTree<CloudDirTreeNode>
+        variant="table"
+        colSpan={2}
+        breadcrumbs={BREADCRUMBS}
+        onNavigateBreadcrumb={onNavigateBreadcrumb}
+        items={[]}
+        loading
+        tableHead={
+          <tr>
+            <th>名称</th>
+            <th>ID</th>
+          </tr>
+        }
+        renderRow={(item) => <tr key={item.id} />}
+      />
+    );
+    const loadingCell = screen.getByText('加载中...');
+    expect(loadingCell).toHaveAttribute('colspan', '2');
+
+    rerender(
+      <CloudDirTree<CloudDirTreeNode>
+        variant="table"
+        colSpan={2}
+        breadcrumbs={BREADCRUMBS}
+        onNavigateBreadcrumb={onNavigateBreadcrumb}
+        items={[]}
+        tableHead={
+          <tr>
+            <th>名称</th>
+            <th>ID</th>
+          </tr>
+        }
+        renderRow={(item) => <tr key={item.id} />}
+      />
+    );
+    const emptyCell = screen.getByText('当前目录无子文件夹');
+    expect(emptyCell).toHaveAttribute('colspan', '2');
+  });
+});
