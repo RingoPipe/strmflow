@@ -210,4 +210,94 @@ describe('PopoverMenu', () => {
     expect(onOpenChange).toHaveBeenCalledWith(false);
     expect(trigger).toBeInTheDocument();
   });
+
+  it('focuses the first enabled menuitem via onOpenAutoFocus with preventScroll: true', async () => {
+    const user = userEvent.setup();
+    const focusSpy = vi.spyOn(HTMLElement.prototype, 'focus');
+
+    try {
+      render(<MenuHarness />);
+      await user.click(screen.getByRole('button', { name: '打开菜单' }));
+
+      const firstItem = screen.getByRole('menuitem', { name: '增量同步' });
+      expect(firstItem).toHaveFocus();
+
+      const itemFocusCall = focusSpy.mock.calls.find(
+        (_args, idx) => focusSpy.mock.contexts[idx] === firstItem
+      );
+      expect(itemFocusCall).toEqual([{ preventScroll: true }]);
+    } finally {
+      focusSpy.mockRestore();
+    }
+  });
+
+  it('skips buttons inside display:none, hidden, inert, aria-hidden, and disabled ancestors on Tab/Shift+Tab', async () => {
+    const user = userEvent.setup();
+    render(
+      <div>
+        <button type="button">可见前置</button>
+        <aside style={{ display: 'none' }}>
+          <button type="button">隐藏侧栏前置</button>
+        </aside>
+        <div hidden>
+          <button type="button">hidden前置</button>
+        </div>
+        <PopoverMenu trigger={<button type="button">触发器</button>}>
+          <PopoverMenuItem>操作一</PopoverMenuItem>
+        </PopoverMenu>
+        <div style={{ display: 'none' }}>
+          <button type="button">隐藏容器后置</button>
+        </div>
+        <div aria-hidden="true">
+          <button type="button">aria隐藏后置</button>
+        </div>
+        <fieldset disabled>
+          <button type="button" tabIndex={0}>
+            禁用分组后置
+          </button>
+        </fieldset>
+        <button type="button">可见后置</button>
+      </div>
+    );
+
+    const trigger = screen.getByRole('button', { name: '触发器' });
+    const visiblePrev = screen.getByRole('button', { name: '可见前置' });
+    const visibleNext = screen.getByRole('button', { name: '可见后置' });
+
+    await user.click(trigger);
+    await user.keyboard('{Tab}');
+    await waitFor(() => {
+      expect(screen.queryByRole('menu')).not.toBeInTheDocument();
+      expect(visibleNext).toHaveFocus();
+    });
+
+    await user.click(trigger);
+    await user.keyboard('{Shift>}{Tab}{/Shift}');
+    await waitFor(() => {
+      expect(screen.queryByRole('menu')).not.toBeInTheDocument();
+      expect(visiblePrev).toHaveFocus();
+    });
+  });
+
+  it('restores focus to trigger on Tab when target.focus() is a no-op', async () => {
+    const user = userEvent.setup();
+    render(<MenuHarness />);
+
+    const trigger = screen.getByRole('button', { name: '打开菜单' });
+    const nextButton = screen.getByRole('button', { name: /刷新父级/ });
+    const noopFocus = vi.spyOn(nextButton, 'focus').mockImplementation(() => {});
+
+    try {
+      await user.click(trigger);
+      expect(screen.getByRole('menu')).toBeInTheDocument();
+
+      await user.keyboard('{Tab}');
+      await waitFor(() => {
+        expect(screen.queryByRole('menu')).not.toBeInTheDocument();
+        expect(trigger).toHaveFocus();
+      });
+    } finally {
+      noopFocus.mockRestore();
+    }
+  });
 });

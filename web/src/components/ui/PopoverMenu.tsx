@@ -28,12 +28,29 @@ const TABBABLE_SELECTOR = [
   '[contenteditable]:not([contenteditable="false"])',
 ].join(', ');
 
+type DropdownMenuContentPropsWithOpenAutoFocus = DropdownMenu.DropdownMenuContentProps & {
+  onOpenAutoFocus?: (event: Event) => void;
+};
+
+const DropdownMenuContent = DropdownMenu.Content as React.ForwardRefExoticComponent<
+  DropdownMenuContentPropsWithOpenAutoFocus & React.RefAttributes<HTMLDivElement>
+>;
+
 function isTabbable(el: HTMLElement, excludeRoot: HTMLElement | null): boolean {
   if (excludeRoot?.contains(el)) return false;
   if (el.tabIndex < 0) return false;
-  if (el.hidden || el.closest('[hidden], [inert], [aria-hidden="true"]')) return false;
-  const style = window.getComputedStyle(el);
-  if (style.display === 'none' || style.visibility === 'hidden') return false;
+  if (el.matches(':disabled')) return false;
+  if (window.getComputedStyle(el).visibility === 'hidden') return false;
+  for (let cur: HTMLElement | null = el; cur; cur = cur.parentElement) {
+    if (
+      cur.hidden ||
+      cur.hasAttribute('inert') ||
+      cur.getAttribute('aria-hidden') === 'true' ||
+      window.getComputedStyle(cur).display === 'none'
+    ) {
+      return false;
+    }
+  }
   return true;
 }
 
@@ -84,27 +101,29 @@ export function PopoverMenu({
     [isControlled, onOpenChange]
   );
 
-  const handleContentRef = useCallback((node: HTMLDivElement | null) => {
-    contentRef.current = node;
-    if (!node) return;
-    const firstItem = node.querySelector<HTMLElement>('[role="menuitem"]:not([data-disabled])');
-    firstItem?.focus();
-  }, []);
-
   return (
     <DropdownMenu.Root open={resolvedOpen} onOpenChange={handleOpenChange} modal={false}>
       <DropdownMenu.Trigger ref={triggerRef} disabled={disabled} asChild>
         {trigger}
       </DropdownMenu.Trigger>
       <DropdownMenu.Portal>
-        <DropdownMenu.Content
-          ref={handleContentRef}
+        <DropdownMenuContent
+          ref={contentRef}
           side={side}
           align={align}
           sideOffset={sideOffset}
           collisionPadding={collisionPadding}
           loop
           {...(ariaLabel ? { 'aria-label': ariaLabel, 'aria-labelledby': undefined } : {})}
+          onOpenAutoFocus={(e) => {
+            const firstItem = contentRef.current?.querySelector<HTMLElement>(
+              '[role="menuitem"]:not([data-disabled]):not([aria-disabled="true"]):not(:disabled)'
+            );
+            if (firstItem) {
+              e.preventDefault();
+              firstItem.focus({ preventScroll: true });
+            }
+          }}
           onCloseAutoFocus={(e) => {
             const direction = tabDirectionRef.current;
             tabDirectionRef.current = null;
@@ -115,8 +134,10 @@ export function PopoverMenu({
                 contentRef.current
               );
               if (target) {
-                e.preventDefault();
                 target.focus();
+                if (document.activeElement === target) {
+                  e.preventDefault();
+                }
               }
             }
           }}
@@ -129,7 +150,7 @@ export function PopoverMenu({
           className={`z-[80] focus:outline-none data-[state=open]:animate-popover-in data-[state=closed]:animate-popover-out ${className}`}
         >
           {children}
-        </DropdownMenu.Content>
+        </DropdownMenuContent>
       </DropdownMenu.Portal>
     </DropdownMenu.Root>
   );
