@@ -187,4 +187,111 @@ describe('App shell resilience: panel error boundary, scroll reset, and history 
       replaceSpy.mockRestore();
     }
   });
+
+  it('does not prematurely roll back on hash-mode popstate + hashchange pair while confirmLeave is open', async () => {
+    const user = userEvent.setup();
+    const wf = makeWorkflow({ id: 'wf-hash', name: 'Hash Flow' });
+    window.history.replaceState(null, '', '/sub/#/');
+
+    installFetchRouter(
+      buildRoutes({
+        'GET /api/workflows': () => [wf],
+        'GET /api/workflows/wf-hash/runs': () => [],
+      })
+    );
+
+    render(
+      <ConfirmProvider>
+        <App />
+      </ConfirmProvider>
+    );
+
+    expect(await screen.findByRole('heading', { level: 1, name: '仪表盘' })).toBeInTheDocument();
+    expect(window.history.state).toEqual({ tab: 'dashboard', historyIdx: 0 });
+
+    const nav = screen.getByRole('navigation', { name: '主导航' });
+    await user.click(within(nav).getByRole('button', { name: /工作流编排/ }));
+
+    const nameInput = await screen.findByLabelText('工作流名称', {}, { timeout: 5000 });
+    expect(window.location.hash).toBe('#/workflows');
+    expect(window.history.state).toEqual({ tab: 'workflows', historyIdx: 1 });
+
+    await user.type(nameInput, ' dirty');
+    expect(screen.getByText('未保存')).toBeInTheDocument();
+
+    const goSpy = vi.spyOn(window.history, 'go').mockImplementation(() => {});
+    try {
+      // Simulate hash-mode Back: popstate followed immediately by hashchange
+      window.history.replaceState({ tab: 'dashboard', historyIdx: 0 }, '', '/sub/#/');
+      act(() => {
+        window.dispatchEvent(new PopStateEvent('popstate'));
+        window.dispatchEvent(new HashChangeEvent('hashchange'));
+      });
+
+      expect(await screen.findByText('离开工作流编排')).toBeInTheDocument();
+      // Must NOT roll back while modal is still open
+      expect(goSpy).not.toHaveBeenCalled();
+
+      // Confirm leaving -> switches UI to dashboard and stays at #/ (historyIdx: 0)
+      await user.click(screen.getByRole('button', { name: '放弃修改并离开' }));
+      expect(await screen.findByRole('heading', { level: 1, name: '仪表盘' })).toBeInTheDocument();
+      expect(window.location.hash).toBe('#/');
+      expect(window.history.state).toEqual({ tab: 'dashboard', historyIdx: 0 });
+      expect(goSpy).not.toHaveBeenCalled();
+    } finally {
+      goSpy.mockRestore();
+    }
+  });
+
+  it('reconciles URL and rolls back re-entrant Back/Forward hops while confirmLeave is open', async () => {
+    const user = userEvent.setup();
+    const wf = makeWorkflow({ id: 'wf-reentrant', name: 'Reentrant Flow' });
+    window.history.replaceState(null, '', '/');
+
+    installFetchRouter(
+      buildRoutes({
+        'GET /api/workflows': () => [wf],
+        'GET /api/workflows/wf-reentrant/runs': () => [],
+      })
+    );
+
+    render(
+      <ConfirmProvider>
+        <App />
+      </ConfirmProvider>
+    );
+
+    expect(await screen.findByRole('heading', { level: 1, name: '仪表盘' })).toBeInTheDocument();
+    const nav = screen.getByRole('navigation', { name: '主导航' });
+    await user.click(within(nav).getByRole('button', { name: /工作流编排/ }));
+
+    const nameInput = await screen.findByLabelText('工作流名称', {}, { timeout: 5000 });
+    await user.type(nameInput, ' dirty');
+    expect(screen.getByText('未保存')).toBeInTheDocument();
+
+    const goSpy = vi.spyOn(window.history, 'go').mockImplementation(() => {});
+    try {
+      // Initial Back from workflows (idx 1) to dashboard (idx 0) opens confirmLeave
+      window.history.replaceState({ tab: 'dashboard', historyIdx: 0 }, '', '/');
+      act(() => {
+        window.dispatchEvent(new PopStateEvent('popstate'));
+      });
+      expect(await screen.findByText('离开工作流编排')).toBeInTheDocument();
+
+      // Re-entrant Forward back to workflows (idx 1) while confirmLeave is still open
+      window.history.replaceState({ tab: 'workflows', historyIdx: 1 }, '', '/workflows');
+      act(() => {
+        window.dispatchEvent(new PopStateEvent('popstate'));
+      });
+      // Rolls back re-entrant hop toward pending target (idx 0), NOT old tab (idx 1)
+      expect(goSpy).toHaveBeenCalledWith(-1);
+
+      // Even if history.go was a no-op (URL still /workflows), confirming reconciles URL to /
+      await user.click(screen.getByRole('button', { name: '放弃修改并离开' }));
+      expect(await screen.findByRole('heading', { level: 1, name: '仪表盘' })).toBeInTheDocument();
+      expect(window.location.pathname).toBe('/');
+    } finally {
+      goSpy.mockRestore();
+    }
+  });
 });

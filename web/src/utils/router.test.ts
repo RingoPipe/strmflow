@@ -139,17 +139,19 @@ describe('router helpers', () => {
   it('subscribes to popstate and hashchange events and cleans up listeners', () => {
     const onTabChange = vi.fn();
     const unsubscribe = subscribeToNavigation(onTabChange);
+    try {
+      window.history.replaceState(null, '', '/records');
+      window.dispatchEvent(new PopStateEvent('popstate'));
+      expect(onTabChange).toHaveBeenLastCalledWith('records');
 
-    window.history.replaceState(null, '', '/records');
-    window.dispatchEvent(new PopStateEvent('popstate'));
-    expect(onTabChange).toHaveBeenLastCalledWith('records');
+      window.history.replaceState(null, '', '/#/workflows');
+      window.dispatchEvent(new HashChangeEvent('hashchange'));
+      expect(onTabChange).toHaveBeenLastCalledWith('workflows');
+      expect(onTabChange).toHaveBeenCalledTimes(2);
+    } finally {
+      unsubscribe();
+    }
 
-    window.history.replaceState(null, '', '/#/workflows');
-    window.dispatchEvent(new HashChangeEvent('hashchange'));
-    expect(onTabChange).toHaveBeenLastCalledWith('workflows');
-    expect(onTabChange).toHaveBeenCalledTimes(2);
-
-    unsubscribe();
     window.dispatchEvent(new PopStateEvent('popstate'));
     window.dispatchEvent(new HashChangeEvent('hashchange'));
     expect(onTabChange).toHaveBeenCalledTimes(2);
@@ -158,43 +160,124 @@ describe('router helpers', () => {
   it('rolls back canceled Back and Forward popstate via history.go with one-shot suppression', () => {
     const onTabChange = vi.fn();
     const unsubscribe = subscribeToNavigation(onTabChange);
-    const goSpy = vi.spyOn(window.history, 'go').mockImplementation(() => {});
+    try {
+      const goSpy = vi.spyOn(window.history, 'go').mockImplementation(() => {});
 
-    navigateToTab('tasks');
-    navigateToTab('settings');
-    expect(window.history.state).toEqual({ tab: 'settings', historyIdx: 2 });
+      navigateToTab('tasks');
+      navigateToTab('settings');
+      expect(window.history.state).toEqual({ tab: 'settings', historyIdx: 2 });
 
-    // Simulate browser Back from settings (idx 2) to tasks (idx 1)
-    window.history.replaceState({ tab: 'tasks', historyIdx: 1 }, '', '/tasks');
-    window.dispatchEvent(new PopStateEvent('popstate'));
-    expect(onTabChange).toHaveBeenCalledTimes(1);
-    expect(onTabChange).toHaveBeenLastCalledWith('tasks');
+      // Simulate browser Back from settings (idx 2) to tasks (idx 1)
+      window.history.replaceState({ tab: 'tasks', historyIdx: 1 }, '', '/tasks');
+      window.dispatchEvent(new PopStateEvent('popstate'));
+      expect(onTabChange).toHaveBeenCalledTimes(1);
+      expect(onTabChange).toHaveBeenLastCalledWith('tasks');
 
-    // Cancel navigation -> rolls forward by +1 without replaceState
-    const replaceSpy = vi.spyOn(window.history, 'replaceState');
-    rollbackHistoryNavigation('settings');
-    expect(goSpy).toHaveBeenCalledWith(1);
-    expect(replaceSpy).not.toHaveBeenCalled();
+      // Cancel navigation -> rolls forward by +1 without replaceState
+      const replaceSpy = vi.spyOn(window.history, 'replaceState');
+      rollbackHistoryNavigation('settings');
+      expect(goSpy).toHaveBeenCalledWith(1);
+      expect(replaceSpy).not.toHaveBeenCalled();
 
-    // The resulting rollback popstate is suppressed once
-    window.dispatchEvent(new PopStateEvent('popstate'));
-    expect(onTabChange).toHaveBeenCalledTimes(1);
+      // The resulting rollback popstate is suppressed once
+      window.dispatchEvent(new PopStateEvent('popstate'));
+      expect(onTabChange).toHaveBeenCalledTimes(1);
 
-    // Next genuine popstate is delivered normally
-    window.history.replaceState({ tab: 'tasks', historyIdx: 1 }, '', '/tasks');
-    window.dispatchEvent(new PopStateEvent('popstate'));
-    expect(onTabChange).toHaveBeenCalledTimes(2);
-    commitHistoryNavigation();
+      // Next genuine popstate is delivered normally
+      window.history.replaceState({ tab: 'tasks', historyIdx: 1 }, '', '/tasks');
+      window.dispatchEvent(new PopStateEvent('popstate'));
+      expect(onTabChange).toHaveBeenCalledTimes(2);
+      commitHistoryNavigation();
 
-    // Simulate browser Forward from tasks (idx 1) to settings (idx 2) and cancel
-    window.history.replaceState({ tab: 'settings', historyIdx: 2 }, '', '/settings');
-    window.dispatchEvent(new PopStateEvent('popstate'));
-    expect(onTabChange).toHaveBeenCalledTimes(3);
+      // Simulate browser Forward from tasks (idx 1) to settings (idx 2) and cancel
+      window.history.replaceState({ tab: 'settings', historyIdx: 2 }, '', '/settings');
+      window.dispatchEvent(new PopStateEvent('popstate'));
+      expect(onTabChange).toHaveBeenCalledTimes(3);
 
-    rollbackHistoryNavigation('tasks');
-    expect(goSpy).toHaveBeenLastCalledWith(-1);
+      rollbackHistoryNavigation('tasks');
+      expect(goSpy).toHaveBeenLastCalledWith(-1);
+    } finally {
+      unsubscribe();
+    }
+  });
 
-    unsubscribe();
+  it('deduplicates hash-mode popstate + hashchange pairs while navigation is uncommitted', () => {
+    window.history.replaceState(null, '', '/sub/#/');
+    getInitialTab();
+    navigateToTab('workflows');
+    expect(window.history.state).toEqual({ tab: 'workflows', historyIdx: 1 });
+
+    const onTabChange = vi.fn();
+    const unsubscribe = subscribeToNavigation(onTabChange);
+    try {
+      // Simulate browser Back in hash mode: popstate fires immediately followed by hashchange
+      window.history.replaceState({ tab: 'dashboard', historyIdx: 0 }, '', '/sub/#/');
+      window.dispatchEvent(new PopStateEvent('popstate'));
+      window.dispatchEvent(new HashChangeEvent('hashchange'));
+
+      expect(onTabChange).toHaveBeenCalledTimes(1);
+      expect(onTabChange).toHaveBeenLastCalledWith('dashboard');
+    } finally {
+      unsubscribe();
+    }
+  });
+
+  it('clears suppressNextPop when history.go is a silent no-op and across lifecycle resets', () => {
+    vi.useFakeTimers();
+    try {
+      const goSpy = vi.spyOn(window.history, 'go').mockImplementation(() => {});
+      const onTabChange = vi.fn();
+      const unsubscribe = subscribeToNavigation(onTabChange);
+      try {
+        navigateToTab('tasks');
+        window.history.replaceState({ tab: 'dashboard', historyIdx: 0 }, '', '/');
+        rollbackHistoryNavigation('tasks');
+        expect(goSpy).toHaveBeenCalledWith(1);
+
+        // Silent no-op: no popstate arrives, fallback timer clears suppression
+        vi.advanceTimersByTime(200);
+
+        window.dispatchEvent(new PopStateEvent('popstate'));
+        expect(onTabChange).toHaveBeenCalledTimes(1);
+        expect(onTabChange).toHaveBeenLastCalledWith('dashboard');
+
+        // navigateToTab also clears any armed suppression immediately
+        rollbackHistoryNavigation('tasks');
+        navigateToTab('settings');
+        window.history.replaceState({ tab: 'drives', historyIdx: 1 }, '', '/drives');
+        window.dispatchEvent(new PopStateEvent('popstate'));
+        expect(onTabChange).toHaveBeenCalledTimes(2);
+        expect(onTabChange).toHaveBeenLastCalledWith('drives');
+      } finally {
+        unsubscribe();
+      }
+
+      // getInitialTab clears any armed suppression before subscribing again
+      window.history.replaceState({ tab: 'tasks', historyIdx: 1 }, '', '/tasks');
+      getInitialTab();
+      const onTabChangeAfterReset = vi.fn();
+      const unsubscribeAfterReset = subscribeToNavigation(onTabChangeAfterReset);
+      try {
+        window.history.replaceState({ tab: 'logs', historyIdx: 0 }, '', '/logs');
+        window.dispatchEvent(new PopStateEvent('popstate'));
+        expect(onTabChangeAfterReset).toHaveBeenCalledTimes(1);
+        expect(onTabChangeAfterReset).toHaveBeenLastCalledWith('logs');
+      } finally {
+        unsubscribeAfterReset();
+      }
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('reconciles browser URL on commitHistoryNavigation when re-entrant hops left URL mismatched', () => {
+    navigateToTab('workflows');
+    expect(window.location.pathname).toBe('/workflows');
+
+    // Simulate confirm after a re-entrant hop left URL on /workflows while confirming dashboard
+    commitHistoryNavigation('dashboard');
+    expect(window.location.pathname).toBe('/');
+    expect(window.history.state).toEqual({ tab: 'dashboard', historyIdx: 2 });
   });
 
   it('falls back safely to replaceState when history.state has no numeric historyIdx', () => {

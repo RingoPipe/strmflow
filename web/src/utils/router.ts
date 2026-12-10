@@ -71,8 +71,29 @@ interface RouterHistoryState {
   historyIdx: number;
 }
 
+const SUPPRESS_POP_TIMEOUT_MS = 150;
+
 let committedHistoryIdx = 0;
 let suppressNextPop = false;
+let suppressPopTimer: ReturnType<typeof setTimeout> | null = null;
+let lastHandledPop: { href: string; stateIdx: number | null } | null = null;
+
+function clearSuppressNextPop(): void {
+  suppressNextPop = false;
+  if (suppressPopTimer !== null) {
+    clearTimeout(suppressPopTimer);
+    suppressPopTimer = null;
+  }
+}
+
+function armSuppressNextPop(): void {
+  clearSuppressNextPop();
+  suppressNextPop = true;
+  suppressPopTimer = setTimeout(() => {
+    suppressNextPop = false;
+    suppressPopTimer = null;
+  }, SUPPRESS_POP_TIMEOUT_MS);
+}
 
 function readHistoryIdx(state: unknown): number | null {
   if (typeof state === 'object' && state !== null && 'historyIdx' in state) {
@@ -82,6 +103,11 @@ function readHistoryIdx(state: unknown): number | null {
     }
   }
   return null;
+}
+
+export function getCurrentHistoryIdx(): number | null {
+  if (typeof window === 'undefined') return null;
+  return readHistoryIdx(window.history.state);
 }
 
 function readHistoryTab(state: unknown): ModuleTabKey | null {
@@ -114,6 +140,8 @@ function stampInitialHistoryState(tab: ModuleTabKey): void {
 
 export function getInitialTab(): ModuleTabKey {
   if (typeof window === 'undefined') return 'dashboard';
+  clearSuppressNextPop();
+  lastHandledPop = null;
   const initialTab = parseTabFromLocation(window.location);
   stampInitialHistoryState(initialTab);
   return initialTab;
@@ -121,6 +149,8 @@ export function getInitialTab(): ModuleTabKey {
 
 export function navigateToTab(tab: ModuleTabKey, options?: { replace?: boolean }): void {
   if (typeof window === 'undefined') return;
+  clearSuppressNextPop();
+  lastHandledPop = null;
   const replace = Boolean(options?.replace);
   const useHash = shouldUseHashRouting(window.location);
   const existingIdx = readHistoryIdx(window.history.state);
@@ -161,27 +191,43 @@ export function navigateToTab(tab: ModuleTabKey, options?: { replace?: boolean }
   }
 }
 
-export function commitHistoryNavigation(): void {
+export function commitHistoryNavigation(expectedTab?: ModuleTabKey): void {
   if (typeof window === 'undefined') return;
+  clearSuppressNextPop();
+  if (expectedTab && parseTabFromLocation(window.location) !== expectedTab) {
+    navigateToTab(expectedTab);
+    return;
+  }
   const stateIdx = readHistoryIdx(window.history.state);
   if (stateIdx !== null) {
     committedHistoryIdx = stateIdx;
   }
 }
 
-export function rollbackHistoryNavigation(fallbackTab: ModuleTabKey): void {
+export function rollbackHistoryNavigation(
+  fallbackTab: ModuleTabKey,
+  options?: { targetHistoryIdx?: number | null; preserveCommittedIdx?: boolean }
+): void {
   if (typeof window === 'undefined') return;
   const currentStateIdx = readHistoryIdx(window.history.state);
-  if (currentStateIdx !== null) {
-    const delta = committedHistoryIdx - currentStateIdx;
-    if (delta === 0) return;
-    suppressNextPop = true;
+  const targetIdx =
+    options && 'targetHistoryIdx' in options ? options.targetHistoryIdx : committedHistoryIdx;
+  if (currentStateIdx !== null && targetIdx !== null && targetIdx !== undefined) {
+    const delta = targetIdx - currentStateIdx;
+    if (delta === 0) {
+      clearSuppressNextPop();
+      return;
+    }
+    armSuppressNextPop();
     try {
       window.history.go(delta);
       return;
     } catch {
-      suppressNextPop = false;
+      clearSuppressNextPop();
     }
+  }
+  if (options?.preserveCommittedIdx) {
+    return;
   }
   navigateToTab(fallbackTab, { replace: true });
 }
@@ -189,22 +235,29 @@ export function rollbackHistoryNavigation(fallbackTab: ModuleTabKey): void {
 export function subscribeToNavigation(onTabChange: (tab: ModuleTabKey) => void): () => void {
   if (typeof window === 'undefined') return () => {};
   const handlePopState = () => {
+    const stateIdx = readHistoryIdx(window.history.state);
+    lastHandledPop = { href: window.location.href, stateIdx };
     if (suppressNextPop) {
-      suppressNextPop = false;
-      const stateIdx = readHistoryIdx(window.history.state);
-      if (stateIdx !== null) {
-        committedHistoryIdx = stateIdx;
-      }
+      clearSuppressNextPop();
       return;
     }
     onTabChange(parseTabFromLocation(window.location));
   };
   const handleHashChange = () => {
-    const nextTab = parseTabFromLocation(window.location);
+    const stateIdx = readHistoryIdx(window.history.state);
+    if (
+      lastHandledPop !== null &&
+      lastHandledPop.href === window.location.href &&
+      lastHandledPop.stateIdx === stateIdx
+    ) {
+      lastHandledPop = null;
+      return;
+    }
+    lastHandledPop = null;
     if (suppressNextPop) {
       return;
     }
-    const stateIdx = readHistoryIdx(window.history.state);
+    const nextTab = parseTabFromLocation(window.location);
     if (
       stateIdx !== null &&
       stateIdx === committedHistoryIdx &&
@@ -217,6 +270,8 @@ export function subscribeToNavigation(onTabChange: (tab: ModuleTabKey) => void):
   window.addEventListener('popstate', handlePopState);
   window.addEventListener('hashchange', handleHashChange);
   return () => {
+    clearSuppressNextPop();
+    lastHandledPop = null;
     window.removeEventListener('popstate', handlePopState);
     window.removeEventListener('hashchange', handleHashChange);
   };

@@ -5,6 +5,7 @@ import { subscribeUnauthorized } from './api/client';
 import { createEmptyTask } from './utils/taskHelpers';
 import {
   commitHistoryNavigation,
+  getCurrentHistoryIdx,
   getInitialTab,
   navigateToTab,
   rollbackHistoryNavigation,
@@ -59,6 +60,9 @@ function AppShell() {
   const activeTabRef = useRef<ModuleTabKey>(activeTab);
   activeTabRef.current = activeTab;
   const pendingNavigationRef = useRef(false);
+  const pendingHistoryTargetRef = useRef<{ tab: ModuleTabKey; historyIdx: number | null } | null>(
+    null
+  );
 
   const navigateTab = useCallback(
     async (nextTab: ModuleTabKey) => {
@@ -84,15 +88,27 @@ function AppShell() {
 
   useEffect(() => {
     return subscribeToNavigation((nextTab) => {
+      if (pendingNavigationRef.current) {
+        const pendingTarget = pendingHistoryTargetRef.current;
+        if (pendingTarget) {
+          rollbackHistoryNavigation(pendingTarget.tab, {
+            targetHistoryIdx: pendingTarget.historyIdx,
+            preserveCommittedIdx: true,
+          });
+        } else {
+          rollbackHistoryNavigation(activeTabRef.current);
+        }
+        return;
+      }
       if (nextTab === activeTabRef.current) {
         commitHistoryNavigation();
         return;
       }
-      if (pendingNavigationRef.current) {
-        rollbackHistoryNavigation(activeTabRef.current);
-        return;
-      }
       pendingNavigationRef.current = true;
+      pendingHistoryTargetRef.current = {
+        tab: nextTab,
+        historyIdx: getCurrentHistoryIdx(),
+      };
       void (async () => {
         try {
           const allowed = await confirmLeave();
@@ -100,9 +116,10 @@ function AppShell() {
             rollbackHistoryNavigation(activeTabRef.current);
             return;
           }
-          commitHistoryNavigation();
+          commitHistoryNavigation(nextTab);
           setActiveTab(nextTab);
         } finally {
+          pendingHistoryTargetRef.current = null;
           pendingNavigationRef.current = false;
         }
       })();
