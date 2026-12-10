@@ -77,7 +77,7 @@ export function ToolbarBreadcrumbBar({
               aria-label="输入目录路径"
               autoFocus
               onBlur={() => onEditingPathChange(false)}
-              className="flex-1 h-11 lg:h-7 rounded border border-blue-400 bg-white dark:bg-zinc-950 px-2 text-xs font-mono text-slate-800 dark:text-zinc-100 focus-visible:outline-none focus-visible:border-blue-600 dark:focus-visible:border-blue-500 focus-visible:ring-2 focus-visible:ring-blue-500/40"
+              className="flex-1 h-11 lg:h-7 rounded border border-blue-400 bg-white dark:bg-zinc-950 px-2 text-xs font-mono text-slate-800 dark:text-zinc-100 focus-visible:border-blue-600 dark:focus-visible:border-blue-500"
             />
           </form>
         ) : (

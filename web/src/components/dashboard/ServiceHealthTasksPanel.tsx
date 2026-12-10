@@ -114,7 +114,7 @@ export function ServiceHealthTasksPanel({
                           e.stopPropagation();
                           onNavigate('tasks');
                         }}
-                        className="inline-flex items-center gap-2 text-left font-medium text-slate-900 dark:text-zinc-100 hover:text-blue-600 dark:hover:text-blue-400 rounded focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500/50 transition-colors"
+                        className="inline-flex items-center gap-2 text-left font-medium text-slate-900 dark:text-zinc-100 hover:text-blue-600 dark:hover:text-blue-400 rounded transition-colors"
                       >
                         <StatusDot on={t.enabled} />
                         <span>{t.name}</span>

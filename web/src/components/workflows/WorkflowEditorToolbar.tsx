@@ -41,7 +41,7 @@ export function WorkflowEditorToolbar({
           aria-label="工作流名称"
           value={draft.name}
           onChange={(e) => onNameChange(e.target.value)}
-          className="h-11 lg:h-8 w-56 rounded-md border border-slate-200 dark:border-zinc-700 bg-slate-50 dark:bg-zinc-800 px-2.5 text-xs font-semibold text-slate-900 dark:text-zinc-100 focus:border-blue-500 focus:outline-none"
+          className="h-11 lg:h-8 w-56 rounded-md border border-control-border hover:border-control-border-hover bg-slate-50 dark:bg-zinc-800 px-2.5 text-xs font-semibold text-slate-900 dark:text-zinc-100 focus:border-blue-500"
         />
         <Switch
           checked={draft.enabled}
@@ -63,7 +63,7 @@ export function WorkflowEditorToolbar({
             onClick={onUndo}
             aria-label="撤销"
             title="撤销 (Ctrl+Z)"
-            className="inline-flex h-11 w-11 lg:h-8 lg:w-8 items-center justify-center rounded-md border border-slate-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 text-slate-600 dark:text-zinc-300 hover:bg-slate-50 dark:hover:bg-zinc-800 disabled:opacity-40 disabled:cursor-not-allowed focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500"
+            className="inline-flex h-11 w-11 lg:h-8 lg:w-8 items-center justify-center rounded-md border border-control-border bg-white dark:bg-zinc-900 text-slate-600 dark:text-zinc-300 hover:bg-slate-50 dark:hover:bg-zinc-800 hover:border-control-border-hover disabled:opacity-40 disabled:cursor-not-allowed"
           >
             <Undo2 className="h-3.5 w-3.5" />
           </button>
@@ -73,7 +73,7 @@ export function WorkflowEditorToolbar({
             onClick={onRedo}
             aria-label="重做"
             title="重做 (Ctrl+Shift+Z)"
-            className="inline-flex h-11 w-11 lg:h-8 lg:w-8 items-center justify-center rounded-md border border-slate-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 text-slate-600 dark:text-zinc-300 hover:bg-slate-50 dark:hover:bg-zinc-800 disabled:opacity-40 disabled:cursor-not-allowed focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500"
+            className="inline-flex h-11 w-11 lg:h-8 lg:w-8 items-center justify-center rounded-md border border-control-border bg-white dark:bg-zinc-900 text-slate-600 dark:text-zinc-300 hover:bg-slate-50 dark:hover:bg-zinc-800 hover:border-control-border-hover disabled:opacity-40 disabled:cursor-not-allowed"
           >
             <Redo2 className="h-3.5 w-3.5" />
           </button>

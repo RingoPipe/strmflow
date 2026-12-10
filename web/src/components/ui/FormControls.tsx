@@ -154,7 +154,7 @@ export function SearchField({
               onChange('');
             }
           }}
-          className="absolute right-0 lg:right-1.5 top-1/2 -translate-y-1/2 inline-flex items-center justify-center min-h-[44px] min-w-[44px] lg:min-h-6 lg:min-w-6 rounded lg:p-0.5 text-ink-muted hover:text-ink-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500/50"
+          className="absolute right-0 lg:right-1.5 top-1/2 -translate-y-1/2 inline-flex items-center justify-center min-h-[44px] min-w-[44px] lg:min-h-6 lg:min-w-6 rounded lg:p-0.5 text-ink-muted hover:text-ink-primary"
         >
           <X className="h-3.5 w-3.5 lg:h-3 lg:w-3" />
         </button>
@@ -284,11 +284,11 @@ export function Switch({
         aria-labelledby={labelledBy}
         aria-describedby={bindRowControl ? field!.hintId : undefined}
         onClick={() => onChange(!checked)}
-        className="inline-flex items-center justify-center min-h-[44px] min-w-[44px] lg:min-h-6 lg:min-w-9 shrink-0 rounded-full focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500/50 focus-visible:ring-offset-1 dark:focus-visible:ring-offset-zinc-900"
+        className="inline-flex items-center justify-center min-h-[44px] min-w-[44px] lg:min-h-6 lg:min-w-9 shrink-0 rounded-full"
       >
         <span
           className={`relative inline-flex h-5 w-9 shrink-0 rounded-full border-2 border-transparent transition-colors duration-200 ${
-            checked ? 'bg-blue-600' : 'bg-slate-300 dark:bg-zinc-700'
+            checked ? 'bg-blue-600' : 'bg-control-track-off'
           }`}
         >
           <span

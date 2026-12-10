@@ -72,7 +72,7 @@ export const CanvasEdgesLayer = React.memo(function CanvasEdgesLayer({
         const focused = focusedEdgeId === e.id;
         const highlighted = selected || focused;
         const stroke = highlighted
-          ? '#2563eb'
+          ? 'var(--focus-ring-color)'
           : e.source_port === 'true'
             ? '#10b981'
             : e.source_port === 'false'
@@ -116,15 +116,15 @@ export const CanvasEdgesLayer = React.memo(function CanvasEdgesLayer({
                 onDeleteEdge(e.id);
               }
             }}
-            className="pointer-events-auto cursor-pointer focus:outline-none"
+            className="pointer-events-auto cursor-pointer"
           >
             {highlighted && (
               <path
                 d={d}
                 fill="none"
-                stroke="#3b82f6"
-                strokeOpacity={0.28}
-                strokeWidth={8}
+                stroke="var(--focus-ring-color)"
+                strokeWidth={4.5}
+                strokeLinecap="round"
                 className="pointer-events-none"
               />
             )}
@@ -192,7 +192,7 @@ export const CanvasEdgesLayer = React.memo(function CanvasEdgesLayer({
             refY="4"
             orient="auto"
           >
-            <path d="M0,1 L7,4 L0,7 Z" fill="#2563eb" />
+            <path d="M0,1 L7,4 L0,7 Z" fill="var(--focus-ring-color)" />
           </marker>
           <marker
             id="wf-arrow-green"
@@ -249,7 +249,7 @@ export const CanvasEdgesLayer = React.memo(function CanvasEdgesLayer({
             e.stopPropagation();
             onDeleteEdge(selectedEdgeMeta.edge.id);
           }}
-          className="absolute z-10 -translate-x-1/2 -translate-y-1/2 h-6 w-6 rounded-full bg-rose-500 hover:bg-rose-600 text-white shadow-sm flex items-center justify-center focus:outline-none focus-visible:ring-2 focus-visible:ring-rose-500 focus-visible:ring-offset-1 dark:focus-visible:ring-offset-zinc-950"
+          className="absolute z-10 -translate-x-1/2 -translate-y-1/2 h-6 w-6 rounded-full bg-rose-500 hover:bg-rose-600 text-white shadow-sm flex items-center justify-center focus-visible:outline-focus-ring-danger"
         >
           <X className="h-3.5 w-3.5" />
         </button>

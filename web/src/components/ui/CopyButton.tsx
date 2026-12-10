@@ -41,13 +41,13 @@ export function CopyButton({ text, label = '复制' }: { text: string; label?: s
       ? 'border-border-success bg-surface-success text-ink-success'
       : status === 'error'
         ? 'border-border-danger bg-surface-danger text-ink-danger'
-        : 'border-slate-300 dark:border-zinc-700 bg-slate-50 dark:bg-zinc-800 hover:bg-slate-100 dark:hover:bg-zinc-700 text-slate-600 dark:text-zinc-300';
+        : 'border-control-border bg-slate-50 dark:bg-zinc-800 hover:bg-slate-100 dark:hover:bg-zinc-700 hover:border-control-border-hover text-slate-600 dark:text-zinc-300';
 
   return (
     <button
       type="button"
       onClick={() => void handleCopy()}
-      className={`inline-flex items-center justify-center gap-1 min-h-[44px] min-w-[44px] lg:min-h-0 lg:min-w-0 lg:h-8 rounded-md border px-2.5 text-xs transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500/50 shrink-0 ${stateCls}`}
+      className={`inline-flex items-center justify-center gap-1 min-h-[44px] min-w-[44px] lg:min-h-0 lg:min-w-0 lg:h-8 rounded-md border px-2.5 text-xs transition-colors duration-150 shrink-0 ${stateCls}`}
     >
       {status === 'copied' ? (
         <Check className="h-3.5 w-3.5 text-ink-success" aria-hidden="true" />

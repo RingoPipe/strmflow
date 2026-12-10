@@ -165,7 +165,7 @@ export const CanvasNodeCard = React.memo(function CanvasNodeCard({
           onClearWiring();
         }
       }}
-      className={`group absolute rounded-xl border bg-white dark:bg-zinc-900 shadow-sm transition-shadow cursor-move focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 focus-visible:ring-offset-1 dark:focus-visible:ring-offset-zinc-950 ${
+      className={`group absolute rounded-xl border bg-white dark:bg-zinc-900 shadow-sm transition-shadow cursor-move ${
         isSelected
           ? 'border-blue-500 ring-2 ring-blue-500/30 shadow-md'
           : 'border-slate-200 dark:border-zinc-700 hover:border-blue-400'
@@ -192,7 +192,7 @@ export const CanvasNodeCard = React.memo(function CanvasNodeCard({
               onCompleteConnection(pendingConnection.sourceId, pendingConnection.sourcePort, node);
             }
           }}
-          className="absolute -left-3 top-1/2 -translate-y-1/2 h-6 w-6 min-h-6 min-w-6 inline-flex items-center justify-center rounded-full cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 focus-visible:ring-offset-1"
+          className="absolute -left-3 top-1/2 -translate-y-1/2 h-6 w-6 min-h-6 min-w-6 inline-flex items-center justify-center rounded-full cursor-pointer"
         >
           <span
             aria-hidden="true"
@@ -228,7 +228,7 @@ export const CanvasNodeCard = React.memo(function CanvasNodeCard({
             }}
             className={`${
               isSelected ? 'opacity-100' : 'opacity-0 group-hover:opacity-100'
-            } group-focus-within:opacity-100 focus:opacity-100 h-6 w-6 min-h-6 min-w-6 inline-flex items-center justify-center shrink-0 rounded text-ink-muted hover:bg-rose-50 hover:text-rose-600 dark:hover:bg-rose-950/60 dark:hover:text-rose-400 focus:outline-none focus-visible:ring-2 focus-visible:ring-rose-500 transition-opacity`}
+            } group-focus-within:opacity-100 focus:opacity-100 h-6 w-6 min-h-6 min-w-6 inline-flex items-center justify-center shrink-0 rounded text-ink-muted hover:bg-rose-50 hover:text-rose-600 dark:hover:bg-rose-950/60 dark:hover:text-rose-400 focus-visible:outline-focus-ring-danger transition-opacity`}
           >
             <X className="h-3 w-3" />
           </button>
@@ -277,7 +277,7 @@ export const CanvasNodeCard = React.memo(function CanvasNodeCard({
             onPointerDown={(e) => beginWireFromPort(e, 'true')}
             onClick={(e) => handlePortClick(e, 'true')}
             style={{ top: '30%' }}
-            className="group/port absolute -right-3 -translate-y-1/2 h-6 w-6 min-h-6 min-w-6 inline-flex items-center justify-center rounded-full cursor-crosshair focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 focus-visible:ring-offset-1"
+            className="group/port absolute -right-3 -translate-y-1/2 h-6 w-6 min-h-6 min-w-6 inline-flex items-center justify-center rounded-full cursor-crosshair"
           >
             <span
               aria-hidden="true"
@@ -296,7 +296,7 @@ export const CanvasNodeCard = React.memo(function CanvasNodeCard({
             onPointerDown={(e) => beginWireFromPort(e, 'false')}
             onClick={(e) => handlePortClick(e, 'false')}
             style={{ top: '72%' }}
-            className="group/port absolute -right-3 -translate-y-1/2 h-6 w-6 min-h-6 min-w-6 inline-flex items-center justify-center rounded-full cursor-crosshair focus:outline-none focus-visible:ring-2 focus-visible:ring-amber-500 focus-visible:ring-offset-1"
+            className="group/port absolute -right-3 -translate-y-1/2 h-6 w-6 min-h-6 min-w-6 inline-flex items-center justify-center rounded-full cursor-crosshair"
           >
             <span
               aria-hidden="true"
@@ -316,7 +316,7 @@ export const CanvasNodeCard = React.memo(function CanvasNodeCard({
           aria-pressed={isPendingOut}
           onPointerDown={(e) => beginWireFromPort(e, 'out')}
           onClick={(e) => handlePortClick(e, 'out')}
-          className="group/port absolute -right-3 top-1/2 -translate-y-1/2 h-6 w-6 min-h-6 min-w-6 inline-flex items-center justify-center rounded-full cursor-crosshair focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 focus-visible:ring-offset-1"
+          className="group/port absolute -right-3 top-1/2 -translate-y-1/2 h-6 w-6 min-h-6 min-w-6 inline-flex items-center justify-center rounded-full cursor-crosshair"
         >
           <span
             aria-hidden="true"

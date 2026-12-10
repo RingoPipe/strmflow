@@ -65,7 +65,7 @@ export function SharedDriveRolesSection({
         <select
           value={editingAcc.roleAdminId}
           onChange={(e) => onPatch({ roleAdminId: e.target.value })}
-          className="h-8 flex-1 min-w-[200px] rounded-md border border-slate-300 dark:border-zinc-700 bg-white dark:bg-zinc-900 px-2.5 text-xs text-slate-800 dark:text-zinc-100 focus:border-blue-600 focus:outline-none"
+          className="h-8 flex-1 min-w-[200px] rounded-md border border-control-border hover:border-control-border-hover bg-white dark:bg-zinc-900 px-2.5 text-xs text-slate-800 dark:text-zinc-100 focus:border-blue-600"
         >
           <option value="">-- 请选择具备读写权限的共享盘管理员 --</option>
           {oauthAccounts.map((a) => (
@@ -111,7 +111,7 @@ export function SharedDriveRolesSection({
         <select
           value={editingAcc.roleTarget}
           onChange={(e) => onPatch({ roleTarget: e.target.value })}
-          className="h-8 flex-1 min-w-[180px] rounded-md border border-slate-300 dark:border-zinc-700 bg-white dark:bg-zinc-900 px-2.5 text-xs text-slate-800 dark:text-zinc-100 focus:border-blue-600 focus:outline-none"
+          className="h-8 flex-1 min-w-[180px] rounded-md border border-control-border hover:border-control-border-hover bg-white dark:bg-zinc-900 px-2.5 text-xs text-slate-800 dark:text-zinc-100 focus:border-blue-600"
         >
           {DRIVE_ROLE_TARGET_OPTIONS.map((opt) => (
             <option key={opt.value} value={opt.value}>

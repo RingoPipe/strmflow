@@ -104,7 +104,7 @@ export function DriveTreeTab({ ctrl }: { ctrl: DriveTreeController }) {
                       aria-label={`选择文件夹 ${item.name}`}
                       checked={checked}
                       onChange={() => toggleSelectFolder(item)}
-                      className="h-3.5 w-3.5 rounded border-slate-300 text-blue-600 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500/50"
+                      className="h-3.5 w-3.5 rounded border-slate-300 text-blue-600 cursor-pointer"
                     />
                   )}
                 </td>
@@ -113,7 +113,7 @@ export function DriveTreeTab({ ctrl }: { ctrl: DriveTreeController }) {
                     <button
                       type="button"
                       onClick={() => currentDrive && browseDrive(currentDrive, item.id, item.name)}
-                      className="inline-flex items-center gap-2 text-left cursor-pointer hover:text-blue-600 dark:hover:text-blue-400 font-medium rounded focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500/50 transition-colors"
+                      className="inline-flex items-center gap-2 text-left cursor-pointer hover:text-blue-600 dark:hover:text-blue-400 font-medium rounded transition-colors"
                     >
                       <Folder className="h-4 w-4 text-amber-500 shrink-0" aria-hidden="true" />
                       <span>{item.name}</span>

@@ -42,7 +42,7 @@ export function AccountListPagination({
         <select
           value={pageSize}
           onChange={(e) => onPageSizeChange(Number(e.target.value))}
-          className="h-7 shrink-0 rounded-md border border-slate-300 dark:border-zinc-700 bg-white dark:bg-zinc-900 px-2 text-xs text-slate-700 dark:text-zinc-200 focus:border-blue-600 focus:outline-none"
+          className="h-7 shrink-0 rounded-md border border-control-border hover:border-control-border-hover bg-white dark:bg-zinc-900 px-2 text-xs text-slate-700 dark:text-zinc-200 focus:border-blue-600"
           aria-label="每页条数"
         >
           {ACCOUNT_PAGE_SIZE_OPTIONS.map((n) => (

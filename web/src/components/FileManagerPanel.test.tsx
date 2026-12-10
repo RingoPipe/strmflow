@@ -496,13 +496,14 @@ describe('FilePaneContextMenu keyboard accessibility and ARIA semantics', () => 
     await user.click(screen.getByRole('button', { name: '跳转路径' }));
     const pathInput = screen.getByRole('textbox', { name: '输入目录路径' });
     expect(pathInput).toHaveClass(
-      'focus-visible:outline-none',
       'focus-visible:border-blue-600',
-      'dark:focus-visible:border-blue-500',
-      'focus-visible:ring-2',
+      'dark:focus-visible:border-blue-500'
+    );
+    expect(pathInput).not.toHaveClass(
+      'focus:outline-none',
+      'focus-visible:outline-none',
       'focus-visible:ring-blue-500/40'
     );
-    expect(pathInput).not.toHaveClass('focus:outline-none');
   });
 
   it('lazy-loads AddCustomRootModal and BatchRenameModal on demand', async () => {

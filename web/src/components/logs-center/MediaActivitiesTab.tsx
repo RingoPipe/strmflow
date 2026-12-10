@@ -30,7 +30,7 @@ export function MediaActivitiesTab({
   onMediaSearchChange,
 }: MediaActivitiesTabProps) {
   return (
-    <TabPanel id={panelId} labelledBy={labelledBy} className="space-y-4 focus:outline-none">
+    <TabPanel id={panelId} labelledBy={labelledBy} className="space-y-4">
       <Toolbar
         left={
           <div className="flex flex-wrap items-center gap-2.5">

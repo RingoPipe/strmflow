@@ -33,7 +33,7 @@ export function DryRunMenu({
             type="button"
             role="menuitem"
             onClick={() => onRunDryRun(menu.task, 'full_tree')}
-            className="w-full text-left px-3 py-1.5 hover:bg-slate-100/90 dark:hover:bg-zinc-800 text-slate-700 dark:text-zinc-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-blue-500/50 transition-colors duration-150"
+            className="w-full text-left px-3 py-1.5 hover:bg-slate-100/90 dark:hover:bg-zinc-800 text-slate-700 dark:text-zinc-200 focus-visible:outline-offset-[-2px] transition-colors duration-150"
           >
             演练 · 树同步
           </button>
@@ -41,7 +41,7 @@ export function DryRunMenu({
             type="button"
             role="menuitem"
             onClick={() => onRunDryRun(menu.task, 'incremental_api')}
-            className="w-full text-left px-3 py-1.5 hover:bg-slate-100/90 dark:hover:bg-zinc-800 text-slate-700 dark:text-zinc-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-blue-500/50 transition-colors duration-150"
+            className="w-full text-left px-3 py-1.5 hover:bg-slate-100/90 dark:hover:bg-zinc-800 text-slate-700 dark:text-zinc-200 focus-visible:outline-offset-[-2px] transition-colors duration-150"
           >
             演练 · 增量变更
           </button>
@@ -52,7 +52,7 @@ export function DryRunMenu({
           type="button"
           role="menuitem"
           onClick={() => onRunDryRun(menu.task, 'full_local')}
-          className="w-full text-left px-3 py-1.5 hover:bg-slate-100/90 dark:hover:bg-zinc-800 text-slate-700 dark:text-zinc-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-blue-500/50 transition-colors duration-150"
+          className="w-full text-left px-3 py-1.5 hover:bg-slate-100/90 dark:hover:bg-zinc-800 text-slate-700 dark:text-zinc-200 focus-visible:outline-offset-[-2px] transition-colors duration-150"
         >
           演练 · 扫本地挂载
         </button>

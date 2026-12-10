@@ -79,8 +79,14 @@
     --skeleton-base: #e9eef5;
     --skeleton-highlight: #f5f7fb;
 
+    /* Semantic control contrast tokens (WCAG 2.2 SC 1.4.11 >= 3:1) */
+    --control-border: #64748b;
+    --control-border-hover: #475569;
+    --control-track-off: #64748b;
+
     /* Global focus indicator (WCAG 2.2 SC 2.4.7 / 1.4.11 >= 3:1) */
     --focus-ring-color: #2563eb;
+    --focus-ring-danger: #dc2626;
   }
 
   .dark {
@@ -144,8 +150,14 @@
     --skeleton-base: #1d1d23;
     --skeleton-highlight: #272730;
 
+    /* Semantic control contrast tokens (WCAG 2.2 SC 1.4.11 >= 3:1) */
+    --control-border: #71717a;
+    --control-border-hover: #a1a1aa;
+    --control-track-off: #71717a;
+
     /* Global focus indicator (WCAG 2.2 SC 2.4.7 / 1.4.11 >= 3:1) */
     --focus-ring-color: #60a5fa;
+    --focus-ring-danger: #f87171;
   }
 
   html,
@@ -180,6 +192,12 @@
   select,
   textarea {
     font-family: inherit;
+  }
+
+  input[type='checkbox'],
+  input[type='radio'] {
+    border-color: var(--control-border);
+    accent-color: var(--focus-ring-color);
   }
 
   :where(

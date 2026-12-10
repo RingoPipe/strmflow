@@ -102,7 +102,7 @@ export function WorkflowListSidebar({
                 type="button"
                 aria-current={active ? 'true' : undefined}
                 onClick={() => onSelectWorkflow(w)}
-                className={`w-full text-left rounded-lg border px-2.5 py-2 transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 ${
+                className={`w-full text-left rounded-lg border px-2.5 py-2 transition-colors ${
                   active
                     ? 'border-blue-500 bg-blue-50/70 dark:bg-blue-950/40'
                     : 'border-transparent hover:bg-slate-50 dark:hover:bg-zinc-800/70'

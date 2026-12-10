@@ -47,7 +47,7 @@ export function ExecutionBatchesTab({
   onSelectDetail,
 }: ExecutionBatchesTabProps) {
   return (
-    <TabPanel id={panelId} labelledBy={labelledBy} className="space-y-4 focus:outline-none">
+    <TabPanel id={panelId} labelledBy={labelledBy} className="space-y-4">
       <Toolbar
         left={
           <div className="flex flex-wrap items-center gap-2.5">
@@ -143,7 +143,7 @@ export function ExecutionBatchesTab({
                             e.stopPropagation();
                             onSelectDetail({ ts, st });
                           }}
-                          className="font-semibold text-left text-slate-900 dark:text-zinc-100 hover:text-blue-600 dark:hover:text-blue-400 rounded focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500/50 transition-colors"
+                          className="font-semibold text-left text-slate-900 dark:text-zinc-100 hover:text-blue-600 dark:hover:text-blue-400 rounded transition-colors"
                         >
                           {st.task_name}
                         </button>
