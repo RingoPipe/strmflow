@@ -18,7 +18,6 @@ export function useFilePaneActions({
   setRenameTarget,
   setRenameBusy,
   setBusyAction,
-  refreshCurrent,
   onAnyPaneShouldReload,
   onMediaChanged,
   notify,
@@ -35,7 +34,6 @@ export function useFilePaneActions({
   setRenameTarget: React.Dispatch<React.SetStateAction<FmEntry | null>>;
   setRenameBusy: React.Dispatch<React.SetStateAction<boolean>>;
   setBusyAction: React.Dispatch<React.SetStateAction<boolean>>;
-  refreshCurrent: (live?: boolean) => Promise<void>;
   onAnyPaneShouldReload: () => void;
   onMediaChanged: () => Promise<void>;
   notify: (type: 'success' | 'error' | 'info', text: string) => void;
@@ -57,7 +55,7 @@ export function useFilePaneActions({
       notify('success', `已新建文件夹「${mkdirName.trim()}」`);
       setMkdirName('');
       setShowMkdir(false);
-      await refreshCurrent(false);
+      onAnyPaneShouldReload();
     } catch (err: unknown) {
       notify('error', getErrorMessage(err, '新建文件夹失败'));
     } finally {
@@ -78,7 +76,7 @@ export function useFilePaneActions({
       });
       notify('success', `已重命名为「${renameDraft.trim()}」`);
       setRenameTarget(null);
-      await refreshCurrent(false);
+      onAnyPaneShouldReload();
     } catch (err: unknown) {
       notify('error', getErrorMessage(err, '重命名失败'));
     } finally {
@@ -121,14 +119,14 @@ export function useFilePaneActions({
         } else {
           notify('success', `已${gd ? '移入回收站' : '删除'} ${res.succeeded} 个项目`);
         }
-        await refreshCurrent(false);
+        onAnyPaneShouldReload();
       } catch (err: unknown) {
         notify('error', getErrorMessage(err, '删除失败'));
       } finally {
         setBusyAction(false);
       }
     },
-    [activeMedium, confirmDialog, notify, refreshCurrent, setBusyAction]
+    [activeMedium, confirmDialog, notify, onAnyPaneShouldReload, setBusyAction]
   );
 
   const executeTransfer = useCallback(

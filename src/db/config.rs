@@ -16,10 +16,7 @@ impl Database {
                 .context("Failed to deserialize persisted AppConfig from app_kv"),
             None => {
                 let (auth, generated_password) = AuthConfig::new_initial_from_env();
-                let cfg = AppConfig {
-                    auth,
-                    ..Default::default()
-                };
+                let cfg = AppConfig::with_auth(auth);
                 let s = serde_json::to_string(&cfg)?;
                 conn.execute(
                     "INSERT OR REPLACE INTO app_kv (key, val) VALUES ('config', ?1)",

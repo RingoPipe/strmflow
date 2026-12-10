@@ -1,0 +1,13 @@
+# cargo-audit configuration (auto-loaded from .cargo/audit.toml).
+# Only explicitly triaged advisories with documented justification should be listed here.
+
+[advisories]
+ignore = [
+  # rsa 0.9.10 - Marvin Attack: potential key recovery through timing sidechannels
+  # https://rustsec.org/advisories/RUSTSEC-2023-0071
+  # Justification: StrmFlow only uses `rsa` for RS256 JWT signing (`pkcs1v15::SigningKey<Sha256>`
+  # in `src/gdrive/auth.rs`) and test key generation; it never performs PKCS#1 v1.5 decryption.
+  # Upgrading to `rsa 0.10` requires breaking major upgrades across `sha2`, `rand`, and `signature`
+  # traits and is deferred to a dedicated dependency migration.
+  "RUSTSEC-2023-0071",
+]

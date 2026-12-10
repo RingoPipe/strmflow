@@ -22,6 +22,7 @@ percent-encoding = "2.3"
 rand = "0.8"
 regex = "1.11"
 rsa = { version = "0.9", features = ["sha2"] }
+rusqlite = { version = "0.43", features = ["bundled"] }
 rust-embed = { version = "8.5", features = ["interpolate-folder-path"] }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
@@ -38,11 +39,9 @@ walkdir = "2.5"
 
 [target.'cfg(windows)'.dependencies]
 reqwest = { version = "0.12", default-features = false, features = ["json", "gzip", "native-tls", "socks", "stream"] }
-rusqlite = { version = "0.32", features = ["modern_sqlite"] }
 
 [target.'cfg(not(windows))'.dependencies]
 reqwest = { version = "0.12", default-features = false, features = ["json", "gzip", "rustls-tls", "socks", "stream"] }
-rusqlite = { version = "0.32", features = ["bundled"] }
 
 [dev-dependencies]
 tempfile = "3.14"
@@ -52,6 +51,33 @@ zerocopy = { path = "vendor/zerocopy" }
 rustversion = { path = "vendor/rustversion" }
 libc = { path = "vendor/libc" }
 autocfg = { path = "vendor/autocfg" }
+
+[profile.dev.package.sha2]
+opt-level = 3
+
+[profile.dev.package.hmac]
+opt-level = 3
+
+[profile.dev.package.digest]
+opt-level = 3
+
+[profile.dev.package.block-buffer]
+opt-level = 3
+
+[profile.dev.package.rsa]
+opt-level = 3
+
+[profile.dev.package.num-bigint-dig]
+opt-level = 3
+
+[profile.dev.package.num-traits]
+opt-level = 3
+
+[profile.dev.package.num-integer]
+opt-level = 3
+
+[profile.dev.package.subtle]
+opt-level = 3
 
 [profile.release]
 opt-level = 3

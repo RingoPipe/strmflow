@@ -1,3 +1,5 @@
+mod common;
+
 use axum::{
     extract::{Path as AxumPath, Query, State},
     http::{HeaderMap, StatusCode},
@@ -9,8 +11,6 @@ use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine as _;
 use chrono::{DateTime, Utc};
 use parking_lot::Mutex;
-use rsa::pkcs8::EncodePrivateKey;
-use rsa::RsaPrivateKey;
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -263,12 +263,7 @@ async fn test_oauth_single_flight_token_caching_coalescing_and_invalidation() {
 
 #[tokio::test]
 async fn test_service_account_parsing_jwt_signing_token_uri_validation_and_cache() {
-    let mut rng = rand::thread_rng();
-    let private_key = RsaPrivateKey::new(&mut rng, 2048).expect("generate 2048-bit RSA key");
-    let pem = private_key
-        .to_pkcs8_pem(rsa::pkcs8::LineEnding::LF)
-        .expect("encode PKCS#8 PEM")
-        .to_string();
+    let pem = common::test_sa_private_key_pem();
 
     // 1. Parse concatenated JSON objects and JSON array formats.
     let single_a = json!({

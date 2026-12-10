@@ -5,7 +5,6 @@ web/node_modules
 web/dist
 *.tsbuildinfo
 **/*.tsbuildinfo
-vendor/sqlite3_win64
 data
 *.db
 *.db-wal

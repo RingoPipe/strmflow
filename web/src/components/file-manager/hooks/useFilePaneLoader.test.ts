@@ -361,4 +361,80 @@ describe('useFilePaneLoader', () => {
     expect(notify).toHaveBeenCalledWith('error', 'search timeout');
     expect(result.current.searchingGlobal).toBe(false);
   });
+
+  it('preserves liveMode on reloadSignal for Google Drive panes without triggering extra loads on toggle', async () => {
+    const gdListing = makeListing({
+      medium: 'gdrive',
+      drive_id: 'drv-1',
+      current_path: '/Movies',
+      current_id: 'folder-1',
+      source: 'live',
+    });
+    const fmListSpy = vi.spyOn(api, 'fmList').mockResolvedValue(gdListing);
+
+    const { result, rerender } = renderHook(
+      ({ medium, reloadSignal }: { medium: FmStorageMedium | null; reloadSignal: number }) =>
+        useFilePaneLoader({
+          activeMedium: medium,
+          reloadSignal,
+          kindFilter: 'all',
+          onLocationChange: vi.fn(),
+          onMediaChanged: vi.fn().mockResolvedValue(undefined),
+          notify: vi.fn(),
+          onResetSelection: vi.fn(),
+        }),
+      { initialProps: { medium: gdriveMedium as FmStorageMedium | null, reloadSignal: 0 } }
+    );
+
+    await waitFor(() => {
+      expect(result.current.listing).toEqual(gdListing);
+    });
+    expect(fmListSpy).toHaveBeenCalledTimes(1);
+    expect(fmListSpy).toHaveBeenLastCalledWith(
+      expect.objectContaining({ medium: 'gdrive', live: false }),
+      expect.objectContaining({ signal: expect.any(AbortSignal) })
+    );
+
+    // Enable liveMode: should not spuriously reload by itself
+    act(() => {
+      result.current.setLiveMode(true);
+    });
+    expect(fmListSpy).toHaveBeenCalledTimes(1);
+
+    // Increment reloadSignal while liveMode is true -> sends live: true
+    rerender({ medium: gdriveMedium, reloadSignal: 1 });
+    await waitFor(() => {
+      expect(fmListSpy).toHaveBeenCalledTimes(2);
+    });
+    expect(fmListSpy).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        medium: 'gdrive',
+        drive_id: 'drv-1',
+        folder_id: 'folder-1',
+        live: true,
+      }),
+      expect.objectContaining({ signal: expect.any(AbortSignal) })
+    );
+
+    // Disable liveMode: should not trigger reloadSignal effect even when reloadSignal > 0
+    act(() => {
+      result.current.setLiveMode(false);
+    });
+    expect(fmListSpy).toHaveBeenCalledTimes(2);
+
+    // Increment reloadSignal while liveMode is false -> sends live: false
+    rerender({ medium: gdriveMedium, reloadSignal: 2 });
+    await waitFor(() => {
+      expect(fmListSpy).toHaveBeenCalledTimes(3);
+    });
+    expect(fmListSpy).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        medium: 'gdrive',
+        drive_id: 'drv-1',
+        folder_id: 'folder-1',
+        live: false,
+      }),
+      expect.objectContaining({ signal: expect.any(AbortSignal) })
+    );
+  });
 });

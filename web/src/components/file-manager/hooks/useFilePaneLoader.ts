@@ -114,6 +114,8 @@ export function useFilePaneLoader({
   activeMediumRef.current = activeMedium;
   const listingRef = useRef(listing);
   listingRef.current = listing;
+  const liveModeRef = useRef(liveMode);
+  liveModeRef.current = liveMode;
   const loadDirectoryRef = useRef(loadDirectory);
   loadDirectoryRef.current = loadDirectory;
 
@@ -146,7 +148,7 @@ export function useFilePaneLoader({
       void loadDirectoryRef.current(medium, {
         path: currentListing.current_path,
         folderId: currentListing.current_id,
-        live: false,
+        live: liveModeRef.current,
       });
     }
   }, [reloadSignal]);

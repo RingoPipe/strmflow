@@ -240,7 +240,6 @@ export function useFilePaneState(props: FilePaneProps) {
     setRenameTarget,
     setRenameBusy,
     setBusyAction,
-    refreshCurrent: loader.refreshCurrent,
     onAnyPaneShouldReload,
     onMediaChanged,
     notify,

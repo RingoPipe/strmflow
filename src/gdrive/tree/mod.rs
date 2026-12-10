@@ -317,7 +317,7 @@ impl GoogleDriveHub {
         let max_probe_attempts = active_pool.len().clamp(1, 8);
 
         for _ in 0..max_probe_attempts {
-            let Some(cand) = self.select_from_pool(
+            let Some((idx, call_guard)) = self.select_and_begin_from_pool(
                 pool_key,
                 strategy,
                 active_pool,
@@ -327,15 +327,15 @@ impl GoogleDriveHub {
             ) else {
                 break;
             };
+            let cand = &active_pool[idx];
             tried_probe_ids.insert(cand.id.clone());
-            let call_guard = self.begin_account_call(&cand.id);
             match self
-                .get_start_page_token(&cand, drive_id, is_team_drive)
+                .get_start_page_token(cand, drive_id, is_team_drive)
                 .await
             {
                 Ok(tok) => {
                     call_guard.mark_success();
-                    return Ok((tok, cand));
+                    return Ok((tok, cand.clone()));
                 }
                 Err(e) => {
                     let msg = e.to_string();
