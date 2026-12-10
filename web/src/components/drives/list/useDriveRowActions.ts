@@ -1,6 +1,7 @@
 import { drivesApi } from '../../../api/drives';
 import type { DriveRecord } from '../../../types';
 import { getErrorMessage } from '../../../utils/error';
+import { runMutation } from '../../../utils/runMutation';
 import { useConfirm } from '../../UiPrimitives';
 import type { DriveTreeController } from '../useDriveTree';
 import type { DriveRowActionHandlers } from './driveListTypes';
@@ -101,8 +102,10 @@ export function useDriveRowActions(ctrl: DriveTreeController): DriveRowActionHan
     ) {
       return;
     }
-    await drivesApi.deleteDrive(drive.drive_id);
-    await onRefreshAll(['accounts']);
+    await runMutation(async () => {
+      await drivesApi.deleteDrive(drive.drive_id);
+      await onRefreshAll(['accounts']);
+    }, notify);
   };
 
   return {

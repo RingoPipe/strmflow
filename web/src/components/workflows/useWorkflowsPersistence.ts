@@ -4,6 +4,7 @@ import { isAbortError } from '../../api/client';
 import { workflowsApi } from '../../api/workflows';
 import { useUnsavedChangesGuard } from '../../hooks/useUnsavedChangesGuard';
 import { getErrorMessage } from '../../utils/error';
+import { runMutation } from '../../utils/runMutation';
 import { useConfirm } from '../UiPrimitives';
 import type { WorkflowNotifyFn } from './types';
 import { useWorkflowHistory } from './useWorkflowHistory';
@@ -149,6 +150,16 @@ export function useWorkflowsPersistence({
   };
 
   const createNewWorkflow = async (template?: Partial<WorkflowDefinition>) => {
+    if (
+      dirty &&
+      !(await confirmDialog({
+        title: '新建工作流',
+        message: '当前工作流有未保存修改，确认放弃修改并新建吗？',
+        confirmLabel: '放弃修改并新建',
+      }))
+    ) {
+      return;
+    }
     const payload = template || buildBlankWorkflowPayload(workflows.length);
     try {
       const created = await workflowsApi.createWorkflow({
@@ -161,6 +172,7 @@ export function useWorkflowsPersistence({
         ...payload,
       });
       onWorkflowCreated();
+      onResetSelection();
       if (created.webhook_token) {
         setRevealedTokens((prev) => ({ ...prev, [created.id]: created.webhook_token }));
         notify(
@@ -176,16 +188,18 @@ export function useWorkflowsPersistence({
     }
   };
 
-  const saveDraft = async () => {
-    if (!draft) return;
+  const saveDraft = async (): Promise<boolean> => {
+    if (!draft) return false;
     setSaving(true);
     try {
       const saved = await workflowsApi.updateWorkflow(draft.id, draft);
       markSaved(saved);
       setWorkflows((prev) => prev.map((w) => (w.id === saved.id ? saved : w)));
       notify('success', '工作流已保存');
+      return true;
     } catch (e: unknown) {
       notify('error', getErrorMessage(e));
+      return false;
     } finally {
       setSaving(false);
     }
@@ -194,7 +208,8 @@ export function useWorkflowsPersistence({
   const runCurrentWorkflow = async () => {
     if (!draft) return;
     if (dirty) {
-      await saveDraft();
+      const ok = await saveDraft();
+      if (!ok) return;
     }
     setRunning(true);
     setTimeout(onTriggerJobPoll, 250);
@@ -253,9 +268,11 @@ export function useWorkflowsPersistence({
     ) {
       return;
     }
-    await workflowsApi.deleteWorkflow(draft.id);
-    notify('info', '已删除工作流');
-    await loadWorkflows();
+    await runMutation(async () => {
+      await workflowsApi.deleteWorkflow(draft.id);
+      notify('info', '已删除工作流');
+      await loadWorkflows();
+    }, notify);
   };
 
   return {

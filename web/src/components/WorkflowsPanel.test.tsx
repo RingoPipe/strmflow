@@ -395,4 +395,139 @@ describe('WorkflowsPanel DAG interactions and trigger editors', () => {
       screen.getByRole('button', { name: /连线：条件判断 \(True 分支\) 到 推送消息/ })
     ).toBeInTheDocument();
   });
+
+  it('resets canvas pan, zoom, and pendingConnection when switching workflows', async () => {
+    const user = userEvent.setup();
+    const wfA = makeWorkflow({ id: 'wf-a', name: 'Workflow A' });
+    const wfB = makeWorkflow({ id: 'wf-b', name: 'Workflow B' });
+
+    installFetchRouter({
+      'GET /api/workflows': () => [wfA, wfB],
+      'GET /api/workflows/wf-a/runs': () => [],
+      'GET /api/workflows/wf-b/runs': () => [],
+    });
+
+    render(
+      <ConfirmProvider>
+        <WorkflowsPanel
+          config={makeConfig()}
+          drives={[makeDrive()]}
+          tasks={[makeTask()]}
+          onTriggerJobPoll={vi.fn()}
+          notify={vi.fn()}
+        />
+      </ConfirmProvider>
+    );
+
+    await screen.findByDisplayValue('Workflow A');
+
+    // Zoom, pan, and start a pending connection on Workflow A
+    await user.click(screen.getByRole('button', { name: '放大画布' }));
+    await user.click(screen.getByRole('button', { name: '向上平移画布' }));
+    const triggerOutPort = screen.getByRole('button', { name: '从 每晚定时 输出端口连线' });
+    await user.click(triggerOutPort);
+
+    expect(screen.getByTestId('workflow-canvas-transform').style.transform).toBe(
+      'translate(48px, 88px) scale(1.1)'
+    );
+    expect(screen.getByText(/正在从「每晚定时」连线/)).toBeInTheDocument();
+
+    // Switch to Workflow B -> canvas remounts with clean viewport and no pending connection
+    await user.click(screen.getByRole('button', { name: /Workflow B/ }));
+    await screen.findByDisplayValue('Workflow B');
+
+    expect(screen.getByTestId('workflow-canvas-transform').style.transform).toBe(
+      'translate(48px, 48px) scale(1)'
+    );
+    expect(screen.getByText('100%')).toBeInTheDocument();
+    expect(screen.queryAllByText(/正在从「每晚定时」/)).toHaveLength(0);
+  });
+
+  it('tracks undo/redo for toolbar and inspector edits and clears dirty badge when undone to baseline', async () => {
+    const user = userEvent.setup();
+    const wf = makeWorkflow({
+      id: 'wf-meta',
+      name: 'Alpha Flow',
+      description: 'Initial desc',
+      enabled: true,
+    });
+
+    installFetchRouter({
+      'GET /api/workflows': () => [wf],
+      'GET /api/workflows/wf-meta/runs': () => [],
+    });
+
+    render(
+      <ConfirmProvider>
+        <WorkflowsPanel
+          config={makeConfig()}
+          drives={[makeDrive()]}
+          tasks={[makeTask()]}
+          onTriggerJobPoll={vi.fn()}
+          notify={vi.fn()}
+        />
+      </ConfirmProvider>
+    );
+
+    const nameInput = await screen.findByLabelText('工作流名称');
+    const undoBtn = screen.getByRole('button', { name: '撤销' });
+    const redoBtn = screen.getByRole('button', { name: '重做' });
+    expect(screen.queryByText('未保存')).not.toBeInTheDocument();
+
+    // Edit workflow name, toggle enabled, and edit description
+    fireEvent.change(nameInput, { target: { value: 'Beta Flow' } });
+    expect(screen.getByText('未保存')).toBeInTheDocument();
+    expect(undoBtn).toBeEnabled();
+
+    await user.click(screen.getByRole('switch'));
+    expect(screen.getByText('已停用')).toBeInTheDocument();
+
+    const descInput = screen.getByPlaceholderText('记录此工作流的用途...');
+    fireEvent.change(descInput, { target: { value: 'Updated desc' } });
+    expect(descInput).toHaveValue('Updated desc');
+
+    // Select non-trigger node n2 and edit label, on_error, and config
+    await user.click(screen.getByRole('button', { name: /节点：同步电影/ }));
+    const labelInput = screen.getByDisplayValue('同步电影');
+    fireEvent.change(labelInput, { target: { value: '同步剧集' } });
+    expect(labelInput).toHaveValue('同步剧集');
+
+    const errorSelect = screen.getByDisplayValue('中止下游分支（默认）');
+    await user.selectOptions(errorSelect, 'continue');
+    expect(errorSelect).toHaveValue('continue');
+
+    const dryRunToggle = screen.getByRole('switch', { name: '演练模式 (Dry-Run)' });
+    await user.click(dryRunToggle);
+    expect(dryRunToggle).toHaveAttribute('aria-checked', 'true');
+
+    // Undo all 6 discrete/distinct edits in reverse order
+    await user.click(undoBtn);
+    expect(dryRunToggle).toHaveAttribute('aria-checked', 'false');
+
+    await user.click(undoBtn);
+    expect(errorSelect).toHaveValue('stop');
+
+    await user.click(undoBtn);
+    expect(screen.getByDisplayValue('同步电影')).toBeInTheDocument();
+
+    // Deselect node to inspect description
+    fireEvent.pointerDown(screen.getByTestId('workflow-canvas-transform'), {
+      clientX: 10,
+      clientY: 10,
+    });
+    await user.click(undoBtn);
+    expect(screen.getByPlaceholderText('记录此工作流的用途...')).toHaveValue('Initial desc');
+
+    await user.click(undoBtn);
+    expect(screen.getByText('已启用')).toBeInTheDocument();
+
+    await user.click(undoBtn);
+    expect(nameInput).toHaveValue('Alpha Flow');
+    expect(screen.queryByText('未保存')).not.toBeInTheDocument();
+
+    // Redo restores dirty badge
+    await user.click(redoBtn);
+    expect(nameInput).toHaveValue('Beta Flow');
+    expect(screen.getByText('未保存')).toBeInTheDocument();
+  });
 });

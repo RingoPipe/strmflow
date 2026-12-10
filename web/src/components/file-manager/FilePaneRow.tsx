@@ -183,7 +183,7 @@ export const FilePaneRow = memo(function FilePaneRow({
             )}
             {!showGlobalPath && entry.strm_target && (
               <span
-                className="block truncate text-[11px] font-mono text-emerald-600/80 dark:text-emerald-400/75"
+                className="block truncate text-[11px] font-mono text-ink-success"
                 title={entry.strm_target}
               >
                 → {entry.strm_target}

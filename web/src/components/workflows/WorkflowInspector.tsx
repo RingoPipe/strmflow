@@ -15,6 +15,7 @@ import { NodeConnectionsSection } from './inspector/NodeConnectionsSection';
 import { NodePositionSection } from './inspector/NodePositionSection';
 import { WorkflowOverviewSection } from './inspector/WorkflowOverviewSection';
 import { NodeKindConfigEditor } from './NodeKindConfigEditor';
+import type { CommitHistoryOptions } from './useWorkflowHistory';
 import { WorkflowRunsPanel } from './WorkflowRunsPanel';
 
 export function WorkflowInspector({
@@ -60,7 +61,10 @@ export function WorkflowInspector({
   onDescriptionChange: (description: string) => void;
   onCopyWebhook: (message: string) => void;
   onRotateWebhookToken: () => void;
-  onUpdateSelectedNode: (patch: Partial<WorkflowNode>, commitHistory?: boolean) => void;
+  onUpdateSelectedNode: (
+    patch: Partial<WorkflowNode>,
+    options?: boolean | CommitHistoryOptions
+  ) => void;
   onUpdateSelectedNodeConfig: (patch: Record<string, unknown>) => void;
   onConnectNodes: (source: string, sourcePort: string, target: string) => void;
   onDeleteNode: (id: string) => void;
@@ -135,7 +139,7 @@ export function WorkflowInspector({
                 <select
                   value={selectedNode.on_error || 'stop'}
                   onChange={(e) =>
-                    onUpdateSelectedNode({ on_error: e.target.value as 'stop' | 'continue' })
+                    onUpdateSelectedNode({ on_error: e.target.value as 'stop' | 'continue' }, true)
                   }
                   className={selectCls}
                 >

@@ -258,7 +258,7 @@ describe('StreamPolicySections', () => {
       );
 
       expect(screen.getByText(/超过硬上限 8 流/)).toBeInTheDocument();
-      expect(screen.getByText(/写池：只读锁定/)).toHaveClass('text-amber-600');
+      expect(screen.getByText(/写池：只读锁定/)).toHaveClass('text-ink-warning');
     });
   });
 

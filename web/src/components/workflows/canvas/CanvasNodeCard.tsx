@@ -255,10 +255,10 @@ export const CanvasNodeCard = React.memo(function CanvasNodeCard({
               title={run.summary}
               className={`inline-flex items-center gap-0.5 shrink-0 rounded px-1 py-0.5 font-mono text-[10px] font-medium ${
                 run.status === 'success'
-                  ? 'bg-emerald-50 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300'
+                  ? 'bg-surface-success text-ink-success'
                   : run.status === 'failed'
-                    ? 'bg-rose-50 text-rose-700 dark:bg-rose-950/60 dark:text-rose-300'
-                    : 'bg-slate-100 text-ink-muted dark:bg-zinc-800 dark:text-zinc-400'
+                    ? 'bg-surface-danger text-ink-danger'
+                    : 'bg-surface-badge text-ink-badge'
               }`}
             >
               {run.status === 'success' ? (
@@ -293,7 +293,7 @@ export const CanvasNodeCard = React.memo(function CanvasNodeCard({
           >
             <span
               aria-hidden="true"
-              className={`h-5 w-5 rounded-full border-2 border-white dark:border-zinc-900 bg-emerald-500 text-[9px] font-bold text-white flex items-center justify-center group-hover/port:scale-125 transition-transform ${
+              className={`h-5 w-5 rounded-full border-2 border-white dark:border-zinc-900 bg-surface-success-solid text-[9px] font-bold text-white flex items-center justify-center group-hover/port:scale-125 transition-transform ${
                 isPendingTrue ? 'scale-125 ring-4 ring-emerald-400/50 animate-pulse' : ''
               }`}
             >
@@ -312,7 +312,7 @@ export const CanvasNodeCard = React.memo(function CanvasNodeCard({
           >
             <span
               aria-hidden="true"
-              className={`h-5 w-5 rounded-full border-2 border-white dark:border-zinc-900 bg-amber-500 text-[9px] font-bold text-white flex items-center justify-center group-hover/port:scale-125 transition-transform ${
+              className={`h-5 w-5 rounded-full border-2 border-white dark:border-zinc-900 bg-surface-warning-solid text-[9px] font-bold text-white flex items-center justify-center group-hover/port:scale-125 transition-transform ${
                 isPendingFalse ? 'scale-125 ring-4 ring-amber-400/50 animate-pulse' : ''
               }`}
             >

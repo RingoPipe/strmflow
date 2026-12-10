@@ -37,6 +37,7 @@ jobs:
   rust-audit:
     name: rust-audit
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
@@ -55,6 +56,7 @@ jobs:
   frontend-audit:
     name: frontend-audit
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     defaults:
       run:
         working-directory: web

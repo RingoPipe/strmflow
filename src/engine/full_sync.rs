@@ -1,4 +1,5 @@
 use super::incremental::PendingTaskDownstream;
+use super::locks::lock_mutex_owned_cancellable;
 use super::pool::ResolvedReadPool;
 use super::SyncCoordinator;
 use crate::job_control::JobControl;
@@ -221,12 +222,13 @@ impl SyncCoordinator {
                 None,
             );
             let outcome = self
-                .pull_drive_full_tree_two_phase(
+                .pull_drive_full_tree_two_phase_with_control(
                     &task.drive_id,
                     Some(&task_job_id),
                     false,
                     false,
                     false,
+                    Some(&task_ctrl),
                 )
                 .await?
                 .ok_or_else(|| anyhow!("全量拉取目录树已手动停止"))?;
@@ -277,12 +279,13 @@ impl SyncCoordinator {
                             None,
                         );
                         let _ = self
-                            .pull_drive_full_tree_two_phase(
+                            .pull_drive_full_tree_two_phase_with_control(
                                 &task.drive_id,
                                 Some(&task_job_id),
                                 false,
                                 false,
                                 false,
+                                Some(&task_ctrl),
                             )
                             .await?
                             .ok_or_else(|| anyhow!("全量拉取目录树已手动停止"))?;
@@ -313,12 +316,13 @@ impl SyncCoordinator {
                                 None,
                             );
                             let _ = self
-                                .pull_drive_full_tree_two_phase(
+                                .pull_drive_full_tree_two_phase_with_control(
                                     &task.drive_id,
                                     Some(&task_job_id),
                                     false,
                                     false,
                                     false,
+                                    Some(&task_ctrl),
                                 )
                                 .await?
                                 .ok_or_else(|| anyhow!("全量拉取目录树已手动停止"))?;
@@ -341,12 +345,13 @@ impl SyncCoordinator {
                                 None,
                             );
                             let _ = self
-                                .pull_drive_full_tree_two_phase(
+                                .pull_drive_full_tree_two_phase_with_control(
                                     &task.drive_id,
                                     Some(&task_job_id),
                                     false,
                                     false,
                                     false,
+                                    Some(&task_ctrl),
                                 )
                                 .await?
                                 .ok_or_else(|| anyhow!("全量拉取目录树已手动停止"))?;
@@ -736,6 +741,12 @@ impl SyncCoordinator {
     }
 
     pub async fn approve_pending_batch(&self, batch_id: &str) -> Result<SyncExecutionStats> {
+        let _claim_guard = self.try_claim_pending_approval(batch_id).ok_or_else(|| {
+            anyhow!(
+                "Pending approval batch '{}' is already being executed",
+                batch_id
+            )
+        })?;
         let t0 = Instant::now();
         let batch = self
             .db
@@ -743,6 +754,15 @@ impl SyncCoordinator {
             .await?
             .ok_or_else(|| anyhow!("Pending approval batch '{}' not found", batch_id))?;
         let task = self.db.get_task(&batch.task_id).await?;
+        let job_guard = self.begin_job(
+            "approval_execute",
+            &batch.task_id,
+            &batch.task_name,
+            "放行挂起删除批次",
+            "正在等待目录锁...",
+        );
+        let job_id = job_guard.id().to_string();
+        let job_ctrl = job_guard.control();
         let strm_root = task
             .as_ref()
             .map(|t| PathBuf::from(&t.strm_output_dir))
@@ -771,7 +791,7 @@ impl SyncCoordinator {
             .unwrap_or_default();
         let _fs_guard = if !task_strm_roots.is_empty() {
             Some(
-                self.lock_for_strm_dirs_cancellable(&task_strm_roots, None)
+                self.lock_for_strm_dirs_cancellable(&task_strm_roots, Some(&job_ctrl))
                     .await?,
             )
         } else {
@@ -781,16 +801,22 @@ impl SyncCoordinator {
         // commit on this drive finishes before local deletions begin, without holding `drive_locks` across disk I/O.
         if !drive_id.is_empty() {
             let lock = self.lock_for_drive(&drive_id);
-            let _drive_guard = lock.lock_owned().await;
+            let _drive_guard = lock_mutex_owned_cancellable(lock, Some(&job_ctrl)).await?;
+        }
+        if job_ctrl.is_cancelled() {
+            bail!("任务已取消");
         }
 
-        // Re-verify the batch is still present after acquiring the drive lock so concurrent
-        // approvals cannot double-execute.
+        // Re-verify the batch is still present after acquiring locks in case it was rejected while waiting.
         let batch = self
             .db
             .get_pending_approval(batch_id)
             .await?
             .ok_or_else(|| anyhow!("Pending approval batch '{}' not found", batch_id))?;
+        if job_ctrl.is_cancelled() {
+            bail!("任务已取消");
+        }
+        self.update_job_progress(&job_id, "正在执行挂起删除...", 0, None);
 
         let mut stats = SyncExecutionStats {
             task_id: batch.task_id.clone(),

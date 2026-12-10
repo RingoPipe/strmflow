@@ -115,7 +115,7 @@ export const DuplicatesTable = memo(function DuplicatesTable({
                       {badge.label}
                     </span>
                   </td>
-                  <td className={`${tableTdCls} font-mono text-xs text-amber-600 font-semibold`}>
+                  <td className={`${tableTdCls} font-mono text-xs text-ink-warning font-semibold`}>
                     {g.count}
                   </td>
                   <td className={`${tableTdCls} text-xs`}>

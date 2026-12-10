@@ -3,6 +3,7 @@ import { act, renderHook, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { describe, expect, it, vi } from 'vitest';
 import type { AlistTarget, AppConfig, CloudStatusRule, RcloneTarget } from '../../types';
+import { ApiError } from '../../api/client';
 import { installFetchRouter, jsonResponse, makeConfig } from '../../test/fixtures';
 import { ConfirmProvider } from '../UiPrimitives';
 import { useStoragePanel } from './useStoragePanel';
@@ -196,9 +197,30 @@ describe('useStoragePanel', () => {
     await act(async () => {
       await result.current.toggleMount(0, false);
       await result.current.testMount(mount);
-      await result.current.deleteMount(0);
     });
     expect(notify).toHaveBeenCalledWith('error', '标志文件不存在');
+
+    // Mount check delete: cancel first -> no save call
+    const saveCallsBeforeDelete = onSaveConfig.mock.calls.length;
+    let deleteMountPromise: Promise<void>;
+    act(() => {
+      deleteMountPromise = result.current.deleteMount(0);
+    });
+    expect(await screen.findByText('删除掉盘检测「GD Mount」？')).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: '取消' }));
+    await act(async () => {
+      await deleteMountPromise!;
+    });
+    expect(onSaveConfig).toHaveBeenCalledTimes(saveCallsBeforeDelete);
+
+    // Mount check delete: confirm
+    act(() => {
+      deleteMountPromise = result.current.deleteMount(0);
+    });
+    await user.click(await screen.findByRole('button', { name: '确认删除' }));
+    await act(async () => {
+      await deleteMountPromise!;
+    });
     expect(onSaveConfig.mock.calls[onSaveConfig.mock.calls.length - 1][0].mount_checks).toEqual([]);
   });
 
@@ -248,5 +270,81 @@ describe('useStoragePanel', () => {
       expect(notify).toHaveBeenCalledWith('success', '共享正则已保存');
     });
     expect(result.current.saving).toBe(false);
+  });
+
+  it('catches non-401 errors across all toggle/delete mutations and suppresses 401 toasts', async () => {
+    const user = userEvent.setup();
+    const rclone = makeRclone();
+    const alist = makeAlist();
+    const mount = makeMount();
+    const config = makeConfig({
+      rclone_targets: [rclone],
+      alist_targets: [alist],
+      mount_checks: [mount],
+    });
+    const onSaveConfig = vi
+      .fn<(next: AppConfig) => Promise<void>>()
+      .mockRejectedValueOnce(new Error('rclone toggle failed'))
+      .mockRejectedValueOnce(new Error('rclone delete failed'))
+      .mockRejectedValueOnce(new Error('alist toggle failed'))
+      .mockRejectedValueOnce(new Error('alist delete failed'))
+      .mockRejectedValueOnce(new Error('mount toggle failed'))
+      .mockRejectedValueOnce(new Error('mount delete failed'))
+      .mockRejectedValueOnce(new ApiError('UNAUTHORIZED', 401));
+    const notify = vi.fn();
+
+    const { result } = renderHook(() => useStoragePanel({ config, onSaveConfig, notify }), {
+      wrapper,
+    });
+
+    await act(async () => {
+      await result.current.toggleRclone(0, false);
+    });
+    expect(notify).toHaveBeenCalledWith('error', 'rclone toggle failed');
+
+    let pending: Promise<void>;
+    act(() => {
+      pending = result.current.deleteRclone(0, rclone);
+    });
+    await user.click(await screen.findByRole('button', { name: '确认删除' }));
+    await act(async () => {
+      await pending!;
+    });
+    expect(notify).toHaveBeenCalledWith('error', 'rclone delete failed');
+
+    await act(async () => {
+      await result.current.toggleAlist(0, false);
+    });
+    expect(notify).toHaveBeenCalledWith('error', 'alist toggle failed');
+
+    act(() => {
+      pending = result.current.deleteAlist(0, alist);
+    });
+    await user.click(await screen.findByRole('button', { name: '确认删除' }));
+    await act(async () => {
+      await pending!;
+    });
+    expect(notify).toHaveBeenCalledWith('error', 'alist delete failed');
+
+    await act(async () => {
+      await result.current.toggleMount(0, false);
+    });
+    expect(notify).toHaveBeenCalledWith('error', 'mount toggle failed');
+
+    act(() => {
+      pending = result.current.deleteMount(0);
+    });
+    await user.click(await screen.findByRole('button', { name: '确认删除' }));
+    await act(async () => {
+      await pending!;
+    });
+    expect(notify).toHaveBeenCalledWith('error', 'mount delete failed');
+
+    // 401 error is suppressed without flashing a toast
+    notify.mockClear();
+    await act(async () => {
+      await result.current.toggleRclone(0, false);
+    });
+    expect(notify).not.toHaveBeenCalled();
   });
 });
