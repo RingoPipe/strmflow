@@ -10,7 +10,7 @@ import { buildNavGroups, type NavGroup } from './navConfig';
 const SidebarIndexedNodes = memo(function SidebarIndexedNodes() {
   const overview = useOverview();
   return (
-    <div className="flex items-center gap-1.5 text-[11px] leading-none text-ink-muted font-mono tabular-nums">
+    <div className="flex items-center gap-1.5 text-[11px] leading-normal text-ink-muted font-mono tabular-nums">
       <Database className="h-3.5 w-3.5 shrink-0 text-ink-muted" />
       <span className="truncate">
         已索引 {(overview?.total_indexed_nodes ?? 0).toLocaleString()} 节点
@@ -91,7 +91,7 @@ const SidebarBody = memo(function SidebarBody({
                           onNavigate(item.key);
                           onSelectTab?.();
                         }}
-                        className={`group relative w-full flex items-center justify-between rounded-lg px-3 min-h-[44px] lg:min-h-0 py-2.5 lg:py-2 text-[13.5px] leading-none transition-all duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500/40 active:scale-[0.99] ${
+                        className={`group relative w-full flex items-center justify-between rounded-lg px-3 min-h-[44px] lg:min-h-0 py-2.5 lg:py-2 text-[13.5px] leading-snug transition-all duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500/40 active:scale-[0.99] ${
                           active
                             ? 'bg-blue-50/95 dark:bg-blue-500/15 text-blue-600 dark:text-blue-400 font-semibold shadow-[inset_0_0_0_1px_rgba(37,99,235,0.12)] dark:shadow-[inset_0_0_0_1px_rgba(59,130,246,0.22)]'
                             : 'text-ink-secondary hover:bg-slate-100/80 dark:hover:bg-zinc-800/70 hover:text-ink-primary font-medium'
