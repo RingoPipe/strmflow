@@ -36,7 +36,7 @@ export function TaskSourceCell({
               className={`inline-flex items-center rounded border px-1.5 py-0.5 text-[10px] font-medium ${
                 isAutoConc
                   ? 'bg-emerald-50 dark:bg-emerald-950/50 border-emerald-200/80 dark:border-emerald-800/70 text-emerald-700 dark:text-emerald-300'
-                  : 'bg-slate-50 dark:bg-zinc-900 border-slate-200 dark:border-zinc-700 text-slate-600 dark:text-zinc-300'
+                  : 'bg-surface-subtle border-slate-200 dark:border-zinc-700 text-slate-600 dark:text-zinc-300'
               }`}
             >
               下载 {isAutoConc ? `自动 ${effMetaConc}流` : `手动 ${effMetaConc}流`}

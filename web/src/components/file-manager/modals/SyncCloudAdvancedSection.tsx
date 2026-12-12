@@ -18,7 +18,7 @@ export function SyncCloudAdvancedSection({
         <button
           type="button"
           onClick={toggleAdvanced}
-          className="w-full flex items-center justify-between px-3.5 py-2.5 bg-slate-50/70 dark:bg-zinc-900/70 text-xs font-medium text-slate-700 dark:text-zinc-300 hover:bg-slate-100/70 dark:hover:bg-zinc-800/70 transition-colors"
+          className="w-full flex items-center justify-between px-3.5 py-2.5 bg-surface-subtle/70 text-xs font-medium text-slate-700 dark:text-zinc-300 hover:bg-slate-100/70 dark:hover:bg-zinc-800/70 transition-colors"
         >
           <span className="inline-flex items-center gap-1.5">
             <SlidersHorizontal className="h-3.5 w-3.5 text-ink-muted" />

@@ -22,12 +22,12 @@ export function OAuthScopeSelector({ perms, onChange }: OAuthScopeSelectorProps)
       extra="拉树选只读，加人或去重选读写，建号开启 GCP 权限。"
       group
     >
-      <div className="rounded-lg border border-slate-200 dark:border-zinc-800 bg-slate-50/70 dark:bg-zinc-900/50 p-3 space-y-2.5">
+      <div className="rounded-lg border border-slate-200 dark:border-zinc-800 bg-surface-subtle/70 p-3 space-y-2.5">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <span className="text-xs font-medium text-slate-700 dark:text-zinc-300">
             Google Drive 访问
           </span>
-          <div className="inline-flex items-center rounded-lg border border-slate-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 p-0.5 text-xs">
+          <div className="inline-flex items-center rounded-lg border border-slate-200 dark:border-zinc-700 bg-surface-card p-0.5 text-xs">
             {DRIVE_SCOPE_OPTIONS.map((opt) => {
               const active = perms.driveScope === opt.key;
               return (

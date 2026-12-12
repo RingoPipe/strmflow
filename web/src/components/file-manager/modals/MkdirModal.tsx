@@ -52,7 +52,7 @@ export function MkdirModal({
       <form onSubmit={(e) => void onSubmit(e)}>
         <FormField
           label="文件夹名称"
-          labelClassName="block text-xs font-medium text-slate-600 dark:text-zinc-400 mb-1.5"
+          labelClassName="block text-xs font-medium text-ink-muted mb-1.5"
         >
           <FieldInput
             value={name}
