@@ -169,7 +169,7 @@ function ActivityFeedPanel({
         <button
           type="button"
           onClick={onNavigateRecords}
-          className="inline-flex items-center justify-center gap-1 min-h-[44px] min-w-[44px] lg:min-h-0 lg:min-w-0 text-xs font-medium text-blue-600 dark:text-blue-400 hover:underline"
+          className="inline-flex items-center justify-center gap-1 min-h-[44px] min-w-[44px] lg:min-h-6 lg:min-w-6 text-xs font-medium text-blue-600 dark:text-blue-400 hover:underline"
         >
           <span>{actionLabel}</span>
           <ArrowRight className="h-3.5 w-3.5" />
