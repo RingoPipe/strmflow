@@ -1,7 +1,7 @@
 import { Pencil, RotateCcw, Search, ShieldOff, Trash2 } from 'lucide-react';
 import type { AccountHealthSnapshot, DriveRecord, GoogleAccount } from '../../types';
 import { HealthBadge } from '../account-pool/poolScalePresets';
-import { IconButton, btnDangerCls, btnGhostCls, tableTdCls } from '../UiPrimitives';
+import { Checkbox, IconButton, btnDangerCls, btnGhostCls, tableTdCls } from '../UiPrimitives';
 import { hasGcpScope, hasOrgGroupScope, isServiceAccount } from '../accounts/accountFilters';
 
 interface AccountTableRowProps {
@@ -44,15 +44,14 @@ export function AccountTableRow({
         saChecked ? 'bg-indigo-50/40 dark:bg-indigo-950/20' : ''
       }`}
     >
-      <td className={tableTdCls}>
+      <td className={`${tableTdCls} !px-0 lg:!px-2 !py-0 lg:!py-1.5 text-center`}>
         {isSa ? (
-          <input
-            type="checkbox"
+          <Checkbox
             aria-label={`选择 Service Account ${account.name}`}
             checked={saChecked}
             title="勾选此 SA 参与联动清理流"
             onChange={(e) => onToggleSa(account.id, e.target.checked)}
-            className="rounded border-slate-300 text-indigo-600 focus:ring-indigo-500"
+            className="text-indigo-600 focus-visible:ring-indigo-500"
           />
         ) : (
           <span className="text-[10px] text-ink-subtle select-none">—</span>

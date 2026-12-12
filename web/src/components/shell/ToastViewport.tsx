@@ -36,7 +36,7 @@ function ToastItem({ toast }: { toast: ToastMsg }) {
         type="button"
         aria-label="关闭通知"
         onClick={() => dismissToast(toast.id)}
-        className="shrink-0 inline-flex items-center justify-center min-h-[44px] min-w-[44px] -my-2 -mr-2 lg:min-h-0 lg:min-w-0 lg:my-0 lg:mr-0 rounded lg:p-0.5 opacity-60 hover:opacity-100 transition-opacity"
+        className="shrink-0 inline-flex items-center justify-center min-h-[44px] min-w-[44px] -my-2 -mr-2 lg:min-h-6 lg:min-w-6 lg:-my-0.5 lg:-mr-0.5 rounded lg:p-0.5 opacity-60 hover:opacity-100 transition-opacity"
       >
         <X className="h-3.5 w-3.5" aria-hidden="true" />
       </button>

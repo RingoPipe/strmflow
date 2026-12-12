@@ -43,7 +43,7 @@ export function MediaPosterWall({
               <button
                 type="button"
                 onClick={() => setSelectedLib('ALL')}
-                className={`inline-flex items-center justify-center min-h-[44px] min-w-[44px] lg:min-h-0 lg:min-w-0 rounded-md px-2.5 py-1 text-xs font-medium transition-colors ${
+                className={`inline-flex items-center justify-center min-h-[44px] min-w-[44px] lg:min-h-6 lg:min-w-6 rounded-md px-2.5 py-1 text-xs font-medium transition-colors ${
                   selectedLib === 'ALL'
                     ? 'bg-blue-600 text-white'
                     : 'bg-slate-100 dark:bg-zinc-800 text-slate-600 dark:text-zinc-300 hover:bg-slate-200 dark:hover:bg-zinc-700'
@@ -56,7 +56,7 @@ export function MediaPosterWall({
                   key={lib}
                   type="button"
                   onClick={() => setSelectedLib(lib)}
-                  className={`inline-flex items-center justify-center min-h-[44px] min-w-[44px] lg:min-h-0 lg:min-w-0 rounded-md px-2.5 py-1 text-xs font-medium transition-colors ${
+                  className={`inline-flex items-center justify-center min-h-[44px] min-w-[44px] lg:min-h-6 lg:min-w-6 rounded-md px-2.5 py-1 text-xs font-medium transition-colors ${
                     selectedLib === lib
                       ? 'bg-blue-600 text-white'
                       : 'bg-slate-100 dark:bg-zinc-800 text-slate-600 dark:text-zinc-300 hover:bg-slate-200 dark:hover:bg-zinc-700'
@@ -71,7 +71,7 @@ export function MediaPosterWall({
             <button
               type="button"
               onClick={() => setWallExpanded((v) => !v)}
-              className="inline-flex items-center justify-center min-h-[44px] min-w-[44px] lg:min-h-0 lg:min-w-0 rounded-md border border-slate-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 px-2.5 py-1 text-xs font-medium text-slate-600 dark:text-zinc-300 hover:bg-slate-50 dark:hover:bg-zinc-800 transition-colors"
+              className="inline-flex items-center justify-center min-h-[44px] min-w-[44px] lg:min-h-6 lg:min-w-6 rounded-md border border-slate-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 px-2.5 py-1 text-xs font-medium text-slate-600 dark:text-zinc-300 hover:bg-slate-50 dark:hover:bg-zinc-800 transition-colors"
             >
               {wallExpanded ? '收起为单行' : `展开全部 (${visibleWall.length})`}
             </button>

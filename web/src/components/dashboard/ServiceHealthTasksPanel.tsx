@@ -36,7 +36,7 @@ export function ServiceHealthTasksPanel({
           <button
             type="button"
             onClick={() => onNavigate('accounts')}
-            className="inline-flex items-center justify-center min-h-[44px] min-w-[44px] lg:min-h-0 lg:min-w-0 rounded-md bg-surface-badge border border-border-badge px-2.5 py-1 hover:border-blue-400 transition-colors"
+            className="inline-flex items-center justify-center min-h-[44px] min-w-[44px] lg:min-h-6 lg:min-w-6 rounded-md bg-surface-badge border border-border-badge px-2.5 py-1 hover:border-blue-400 transition-colors"
           >
             <StatusDot
               on={(overview?.total_accounts ?? 0) > 0}
@@ -47,7 +47,7 @@ export function ServiceHealthTasksPanel({
           <button
             type="button"
             onClick={() => onNavigate('storage')}
-            className="inline-flex items-center justify-center min-h-[44px] min-w-[44px] lg:min-h-0 lg:min-w-0 rounded-md bg-surface-badge border border-border-badge px-2.5 py-1 hover:border-blue-400 transition-colors"
+            className="inline-flex items-center justify-center min-h-[44px] min-w-[44px] lg:min-h-6 lg:min-w-6 rounded-md bg-surface-badge border border-border-badge px-2.5 py-1 hover:border-blue-400 transition-colors"
           >
             <StatusDot
               on={config.mount_checks.some((m) => m.enabled)}
@@ -58,7 +58,7 @@ export function ServiceHealthTasksPanel({
           <button
             type="button"
             onClick={() => onNavigate('storage')}
-            className="inline-flex items-center justify-center min-h-[44px] min-w-[44px] lg:min-h-0 lg:min-w-0 rounded-md bg-surface-badge border border-border-badge px-2.5 py-1 hover:border-blue-400 transition-colors"
+            className="inline-flex items-center justify-center min-h-[44px] min-w-[44px] lg:min-h-6 lg:min-w-6 rounded-md bg-surface-badge border border-border-badge px-2.5 py-1 hover:border-blue-400 transition-colors"
           >
             <StatusDot
               on={config.rclone_targets.some((r) => r.enabled)}
@@ -69,7 +69,7 @@ export function ServiceHealthTasksPanel({
           <button
             type="button"
             onClick={() => onNavigate('emby')}
-            className="inline-flex items-center justify-center min-h-[44px] min-w-[44px] lg:min-h-0 lg:min-w-0 rounded-md bg-surface-badge border border-border-badge px-2.5 py-1 hover:border-blue-400 transition-colors"
+            className="inline-flex items-center justify-center min-h-[44px] min-w-[44px] lg:min-h-6 lg:min-w-6 rounded-md bg-surface-badge border border-border-badge px-2.5 py-1 hover:border-blue-400 transition-colors"
           >
             <StatusDot
               on={!!mediaData?.emby_connected}

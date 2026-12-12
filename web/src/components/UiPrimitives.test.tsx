@@ -3,7 +3,10 @@ import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event';
 import axe from 'axe-core';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { clearAllToasts, notify } from '../stores/toastStore';
+import { ToastViewport } from './shell/ToastViewport';
 import {
+  Checkbox,
   CopyButton,
   FormRow,
   Panel,
@@ -268,6 +271,75 @@ describe('UiPrimitives desktop target-size and focus-visible classes', () => {
 
     await user.click(clearBtn);
     expect(onChange).toHaveBeenCalledWith('');
+  });
+
+  it('enforces 44px mobile and 24px desktop minimums with negative margin compensation on Tooltip trigger', () => {
+    render(
+      <TooltipProvider>
+        <Tooltip text="目标尺寸说明" label="帮助" />
+      </TooltipProvider>
+    );
+
+    const trigger = screen.getByRole('button', { name: '帮助说明' });
+    expect(trigger).toHaveClass('min-h-[44px]', 'min-w-[44px]', 'lg:min-h-6', 'lg:min-w-6');
+    expect(trigger).not.toHaveClass(
+      'lg:min-h-0',
+      'lg:min-w-0',
+      'focus-visible:outline-none',
+      'focus:outline-none',
+      'focus-visible:ring-blue-500/50'
+    );
+  });
+
+  it('enforces 44px mobile and 24px desktop minimums on ToastViewport dismiss button', async () => {
+    const user = userEvent.setup();
+    render(<ToastViewport />);
+
+    act(() => {
+      notify('info', '保存成功');
+    });
+
+    const closeBtn = await screen.findByRole('button', { name: '关闭通知' });
+    expect(closeBtn).toHaveClass('min-h-[44px]', 'min-w-[44px]', 'lg:min-h-6', 'lg:min-w-6');
+    expect(closeBtn).not.toHaveClass(
+      'lg:min-h-0',
+      'lg:min-w-0',
+      'focus-visible:outline-none',
+      'focus:outline-none',
+      'focus-visible:ring-blue-500/50'
+    );
+
+    await user.click(closeBtn);
+    act(() => {
+      clearAllToasts();
+    });
+  });
+
+  it('enforces 44px mobile and 24px desktop hit area on Checkbox while preserving native input semantics', async () => {
+    const user = userEvent.setup();
+    const onChange = vi.fn();
+    const { container } = render(
+      <Checkbox aria-label="全选项目" checked={false} onChange={onChange} />
+    );
+
+    const input = screen.getByRole('checkbox', { name: '全选项目' });
+    expect(input.tagName).toBe('INPUT');
+    expect(input).toHaveAttribute('type', 'checkbox');
+    expect(input).not.toBeChecked();
+
+    const wrapper = input.closest('label');
+    expect(wrapper).not.toBeNull();
+    expect(wrapper).toHaveClass('min-h-[44px]', 'min-w-[44px]', 'lg:min-h-6', 'lg:min-w-6');
+    expect(wrapper).not.toHaveClass('lg:min-h-0');
+    expect(wrapper).not.toHaveClass('lg:min-w-0');
+
+    await user.click(wrapper!);
+    expect(onChange).toHaveBeenCalledTimes(1);
+
+    const results = await axe.run(container, {
+      rules: { 'color-contrast': { enabled: false } },
+    });
+    expect(results.violations).toEqual([]);
   });
 });
 
