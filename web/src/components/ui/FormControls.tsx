@@ -443,6 +443,37 @@ export function FieldGroup({
   );
 }
 
+export interface CheckboxProps extends Omit<React.InputHTMLAttributes<HTMLInputElement>, 'type'> {
+  label?: React.ReactNode;
+  wrapperClassName?: string;
+  onWrapperClick?: React.MouseEventHandler<HTMLLabelElement>;
+}
+
+export const Checkbox = forwardRef<HTMLInputElement, CheckboxProps>(function Checkbox(
+  { label, className, wrapperClassName, onWrapperClick, disabled, ...rest },
+  ref
+) {
+  return (
+    <label
+      onClick={onWrapperClick}
+      className={`inline-flex items-center justify-center min-h-[44px] min-w-[44px] lg:min-h-6 lg:min-w-6 shrink-0 select-none ${
+        disabled ? 'cursor-not-allowed' : 'cursor-pointer'
+      }${wrapperClassName ? ` ${wrapperClassName}` : ''}`}
+    >
+      <input
+        ref={ref}
+        type="checkbox"
+        disabled={disabled}
+        className={`h-4 w-4 rounded border-slate-300 text-blue-600 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500/50 disabled:opacity-30${
+          className ? ` ${className}` : ''
+        }`}
+        {...rest}
+      />
+      {label !== undefined && <span>{label}</span>}
+    </label>
+  );
+});
+
 export function Switch({
   checked,
   onChange,

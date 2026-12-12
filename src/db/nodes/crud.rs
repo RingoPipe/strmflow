@@ -33,7 +33,7 @@ impl BlockingWriteDb {
         let file_count: i64 = conn.query_row(
             "WITH RECURSIVE sub(id, is_dir) AS (
                 SELECT id, is_dir FROM gd_nodes WHERE id = ?1
-                UNION ALL
+                UNION
                 SELECT g.id, g.is_dir FROM gd_nodes g JOIN sub s ON g.parent_id = s.id
              )
              SELECT COUNT(*) FROM sub WHERE is_dir = 0",
@@ -43,7 +43,7 @@ impl BlockingWriteDb {
         conn.execute(
             "WITH RECURSIVE sub(id) AS (
                 SELECT id FROM gd_nodes WHERE id = ?1
-                UNION ALL
+                UNION
                 SELECT g.id FROM gd_nodes g JOIN sub s ON g.parent_id = s.id
              )
              DELETE FROM gd_nodes WHERE id IN (SELECT id FROM sub)",
@@ -164,7 +164,7 @@ impl BlockingWriteDb {
             tx.execute(
                 "WITH RECURSIVE sub(id) AS (
                     SELECT id FROM gd_nodes WHERE id = ?1
-                    UNION ALL
+                    UNION
                     SELECT g.id FROM gd_nodes g JOIN sub s ON g.parent_id = s.id
                  )
                  DELETE FROM gd_nodes WHERE id IN (SELECT id FROM sub)",

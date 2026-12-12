@@ -23,7 +23,7 @@ impl BlockingReadDb {
         let file_count: i64 = conn.query_row(
             "WITH RECURSIVE sub(id, is_dir) AS (
                 SELECT id, is_dir FROM gd_nodes WHERE id = ?1
-                UNION ALL
+                UNION
                 SELECT g.id, g.is_dir FROM gd_nodes g JOIN sub s ON g.parent_id = s.id
              )
              SELECT COUNT(*) FROM sub WHERE is_dir = 0",
@@ -109,7 +109,7 @@ impl BlockingReadDb {
                        g.md5_checksum, g.modified_time, g.shortcut_target_id, g.shortcut_target_mime, g.trashed
                 FROM gd_nodes g
                 WHERE g.drive_id = ?1 AND g.parent_id = ?2 AND g.trashed = 0
-                UNION ALL
+                UNION
                 SELECT c.id, c.drive_id, c.parent_id, c.name, c.mime_type, c.is_dir, c.size,
                        c.md5_checksum, c.modified_time, c.shortcut_target_id, c.shortcut_target_mime, c.trashed
                 FROM gd_nodes c
