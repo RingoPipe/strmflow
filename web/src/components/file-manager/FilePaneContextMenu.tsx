@@ -43,7 +43,7 @@ function MenuItem({
   children: ReactNode;
 }) {
   return (
-    <DropdownMenu.Item tabIndex={-1} onSelect={onSelect} className={className}>
+    <DropdownMenu.Item onSelect={onSelect} className={className}>
       {children}
     </DropdownMenu.Item>
   );

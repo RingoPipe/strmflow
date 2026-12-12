@@ -394,7 +394,8 @@ describe('FilePaneContextMenu keyboard accessibility and ARIA semantics', () => 
 
     const items = within(menu).getAllByRole('menuitem');
     expect(items.length).toBeGreaterThanOrEqual(6);
-    items.forEach((item) => {
+    expect(items[0]).toHaveAttribute('tabindex', '0');
+    items.slice(1).forEach((item) => {
       expect(item).toHaveAttribute('tabindex', '-1');
     });
     expect(within(menu).getAllByRole('separator').length).toBeGreaterThanOrEqual(2);
@@ -405,6 +406,8 @@ describe('FilePaneContextMenu keyboard accessibility and ARIA semantics', () => 
     // ArrowDown moves to second item
     await user.keyboard('{ArrowDown}');
     expect(items[1]).toHaveFocus();
+    expect(items[1]).toHaveAttribute('tabindex', '0');
+    expect(items[0]).toHaveAttribute('tabindex', '-1');
 
     // End moves to last item
     await user.keyboard('{End}');

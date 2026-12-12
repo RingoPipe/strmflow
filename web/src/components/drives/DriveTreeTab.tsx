@@ -107,7 +107,7 @@ export function DriveTreeTab({ ctrl }: { ctrl: DriveTreeController }) {
                       aria-label={`选择文件夹 ${item.name}`}
                       checked={checked}
                       onChange={() => toggleSelectFolder(item)}
-                      className="h-3.5 w-3.5 rounded border-slate-300 text-blue-600 cursor-pointer"
+                      className="h-3.5 w-3.5 rounded border-control-border text-blue-600 cursor-pointer"
                     />
                   )}
                 </td>
