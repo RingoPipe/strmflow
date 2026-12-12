@@ -12,6 +12,37 @@ use tokio::sync::Semaphore;
 
 const MAX_REPORT_ACTIONS: usize = 300;
 
+/// Acquires an owned semaphore permit while honoring pause/cancel controls.
+/// Parks permit-free while paused, races cancellation against permit acquisition,
+/// and drops the permit to re-park if a pause arrives during acquisition.
+pub(super) async fn acquire_permit_cancellable(
+    sem: &Arc<Semaphore>,
+    control: Option<&JobControl>,
+) -> Result<Option<tokio::sync::OwnedSemaphorePermit>> {
+    let Some(ctrl) = control else {
+        return Ok(Some(sem.clone().acquire_owned().await?));
+    };
+    loop {
+        if ctrl.wait_if_paused_or_cancelled().await {
+            return Ok(None);
+        }
+        let permit = tokio::select! {
+            biased;
+            _ = ctrl.cancelled() => return Ok(None),
+            res = sem.clone().acquire_owned() => res?,
+        };
+        if ctrl.is_cancelled() {
+            drop(permit);
+            return Ok(None);
+        }
+        if ctrl.is_paused() {
+            drop(permit);
+            continue;
+        }
+        return Ok(Some(permit));
+    }
+}
+
 #[derive(Clone, Copy)]
 enum FileOpCounter {
     ZeroByte,
@@ -682,14 +713,10 @@ impl SyncCoordinator {
         let sem = Arc::new(Semaphore::new(ctx.pool.eff_conc.min(sec_children.len())));
         let mut handles = Vec::with_capacity(sec_children.len());
         for child in sec_children {
-            let permit = sem.clone().acquire_owned().await?;
-            if let Some(ctrl) = ctx.control {
-                if ctrl.wait_if_paused_or_cancelled().await {
-                    drop(permit);
-                    all_moved_ok = false;
-                    break;
-                }
-            }
+            let Some(permit) = acquire_permit_cancellable(&sem, ctx.control).await? else {
+                all_moved_ok = false;
+                break;
+            };
             let hub = self.gdrive.clone();
             let w_accts = ctx.pool.write_accts.clone();
             let w_pk = ctx.pool.write_pkey.clone();
@@ -1202,13 +1229,9 @@ impl SyncCoordinator {
         let mut handles = Vec::with_capacity(total_ops);
 
         for op in planned_file_ops {
-            let permit = sem.clone().acquire_owned().await?;
-            if let Some(ctrl) = ctx.control {
-                if ctrl.wait_if_paused_or_cancelled().await {
-                    drop(permit);
-                    break;
-                }
-            }
+            let Some(permit) = acquire_permit_cancellable(&sem, ctx.control).await? else {
+                break;
+            };
             let hub = self.gdrive.clone();
             let w_accts = ctx.pool.write_accts.clone();
             let w_pk = ctx.pool.write_pkey.clone();
@@ -1372,13 +1395,9 @@ impl SyncCoordinator {
         let sem = Arc::new(Semaphore::new(pool.eff_conc.min(layer.len())));
         let mut handles = Vec::with_capacity(layer.len());
         for (dpath, did) in layer {
-            let permit = sem.clone().acquire_owned().await?;
-            if let Some(ctrl) = control {
-                if ctrl.wait_if_paused_or_cancelled().await {
-                    drop(permit);
-                    break;
-                }
-            }
+            let Some(permit) = acquire_permit_cancellable(&sem, control).await? else {
+                break;
+            };
             let hub = self.gdrive.clone();
             let r_accts = pool.read_accts.clone();
             let r_pk = pool.read_pkey.clone();

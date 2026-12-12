@@ -39,6 +39,7 @@ export interface EditingAccountState {
 }
 
 export interface EditAccountModalProps {
+  open?: boolean;
   account: GoogleAccount;
   accounts: GoogleAccount[];
   drives: DriveRecord[];

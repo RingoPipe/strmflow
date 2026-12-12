@@ -134,7 +134,7 @@ export function formatDriveRoleBadge(role?: string): { label: string; cls: strin
     default:
       return {
         label: '未探测',
-        cls: 'bg-slate-100 text-ink-muted dark:bg-zinc-800 dark:text-zinc-400',
+        cls: 'bg-slate-100 text-ink-muted dark:bg-zinc-800',
       };
   }
 }

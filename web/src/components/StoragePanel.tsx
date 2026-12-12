@@ -1,7 +1,7 @@
 import { Plus, Save } from 'lucide-react';
 import type { AppConfig } from '../types';
 import { UnsavedChangesBar } from './shared/UnsavedChangesBar';
-import { UnderlineTabs, btnPrimaryCls } from './UiPrimitives';
+import { LazyModalPresence, UnderlineTabs, btnPrimaryCls } from './UiPrimitives';
 import { AlistTargetModal } from './storage/AlistTargetModal';
 import { AlistTargetsTab } from './storage/AlistTargetsTab';
 import { MountCheckModal } from './storage/MountCheckModal';
@@ -105,35 +105,44 @@ export function StoragePanel({
         saveLabel="保存规则"
       />
 
-      {ctrl.editRc && (
-        <RcloneTargetModal
-          editing={ctrl.editRc}
-          sharedRegexMappings={config.rclone_shared_mappings}
-          onChange={ctrl.setEditRc}
-          onClose={() => ctrl.setEditRc(null)}
-          onTest={ctrl.testRclone}
-          onSave={ctrl.saveRcloneItem}
-        />
-      )}
+      <LazyModalPresence data={ctrl.editRc}>
+        {(editRc, open) => (
+          <RcloneTargetModal
+            open={open}
+            editing={editRc}
+            sharedRegexMappings={config.rclone_shared_mappings}
+            onChange={ctrl.setEditRc}
+            onClose={() => ctrl.setEditRc(null)}
+            onTest={ctrl.testRclone}
+            onSave={ctrl.saveRcloneItem}
+          />
+        )}
+      </LazyModalPresence>
 
-      {ctrl.editAl && (
-        <AlistTargetModal
-          editing={ctrl.editAl}
-          onChange={ctrl.setEditAl}
-          onClose={() => ctrl.setEditAl(null)}
-          onTest={ctrl.testAlist}
-          onSave={ctrl.saveAlistItem}
-        />
-      )}
+      <LazyModalPresence data={ctrl.editAl}>
+        {(editAl, open) => (
+          <AlistTargetModal
+            open={open}
+            editing={editAl}
+            onChange={ctrl.setEditAl}
+            onClose={() => ctrl.setEditAl(null)}
+            onTest={ctrl.testAlist}
+            onSave={ctrl.saveAlistItem}
+          />
+        )}
+      </LazyModalPresence>
 
-      {ctrl.editMount && (
-        <MountCheckModal
-          editing={ctrl.editMount}
-          onChange={ctrl.setEditMount}
-          onClose={() => ctrl.setEditMount(null)}
-          onSave={ctrl.saveMountItem}
-        />
-      )}
+      <LazyModalPresence data={ctrl.editMount}>
+        {(editMount, open) => (
+          <MountCheckModal
+            open={open}
+            editing={editMount}
+            onChange={ctrl.setEditMount}
+            onClose={() => ctrl.setEditMount(null)}
+            onSave={ctrl.saveMountItem}
+          />
+        )}
+      </LazyModalPresence>
     </div>
   );
 }

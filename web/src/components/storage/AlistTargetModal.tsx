@@ -13,6 +13,7 @@ import { PathRulesEditor } from '../editors/RuleEditors';
 import { getAlistTokenPlaceholder, getAlistTokenTip } from './storageHelpers';
 
 interface AlistTargetModalProps {
+  open?: boolean;
   editing: ConfigArrayModalState<AlistTarget>;
   onChange: (next: ConfigArrayModalState<AlistTarget>) => void;
   onClose: () => void;
@@ -21,6 +22,7 @@ interface AlistTargetModalProps {
 }
 
 export function AlistTargetModal({
+  open = true,
   editing,
   onChange,
   onClose,
@@ -35,6 +37,7 @@ export function AlistTargetModal({
 
   return (
     <Modal
+      open={open}
       title={isEditing ? '编辑 Alist 实例' : '添加 Alist 实例'}
       widthCls="max-w-xl"
       onClose={onClose}

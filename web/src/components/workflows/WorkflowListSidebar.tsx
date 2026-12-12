@@ -23,7 +23,7 @@ export function WorkflowListSidebar({
   onCreateWorkflow: (template?: Partial<WorkflowDefinition>) => void;
 }) {
   return (
-    <div className="w-full lg:w-64 shrink-0 flex flex-col rounded-xl border border-slate-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 overflow-hidden">
+    <div className="w-full lg:w-64 shrink-0 flex flex-col rounded-xl border border-slate-200 dark:border-zinc-800 bg-surface-sidebar overflow-hidden">
       <div className="p-3 border-b border-slate-200 dark:border-zinc-800 flex items-center justify-between gap-2">
         <span className="text-xs font-semibold text-slate-900 dark:text-zinc-100">
           工作流列表 ({workflows.length})
@@ -33,7 +33,7 @@ export function WorkflowListSidebar({
             type="button"
             title="从模板创建"
             onClick={onToggleTemplates}
-            className="inline-flex items-center justify-center gap-1 rounded-md border border-slate-200 dark:border-zinc-700 px-2.5 lg:px-2 py-2.5 lg:py-1 min-h-[44px] min-w-[44px] lg:min-h-0 lg:min-w-0 text-xs lg:text-[11px] text-slate-600 dark:text-zinc-300 hover:bg-slate-100 dark:hover:bg-zinc-800"
+            className="inline-flex items-center justify-center gap-1 rounded-md border border-slate-200 dark:border-zinc-700 px-2.5 lg:px-2 py-2.5 lg:py-1 min-h-[44px] min-w-[44px] lg:min-h-6 lg:min-w-6 text-xs lg:text-[11px] text-slate-600 dark:text-zinc-300 hover:bg-slate-100 dark:hover:bg-zinc-800"
           >
             <LayoutTemplate className="h-3 w-3 text-blue-600" /> 模板
           </button>
@@ -42,7 +42,7 @@ export function WorkflowListSidebar({
             title="新建空白工作流"
             aria-label="新建空白工作流"
             onClick={() => onCreateWorkflow()}
-            className="inline-flex items-center justify-center rounded-md bg-blue-600 h-11 w-11 lg:h-auto lg:w-auto lg:p-1 text-white hover:bg-blue-700"
+            className="inline-flex items-center justify-center rounded-md bg-blue-600 min-h-[44px] min-w-[44px] h-11 w-11 lg:min-h-6 lg:min-w-6 lg:h-6 lg:w-6 lg:p-1 text-white hover:bg-blue-700"
           >
             <Plus className="h-4 w-4 lg:h-3.5 lg:w-3.5" />
           </button>
@@ -57,7 +57,7 @@ export function WorkflowListSidebar({
           <button
             type="button"
             onClick={() => onCreateWorkflow(buildStarterTemplate('nightly_tree', drives, tasks))}
-            className="w-full text-left rounded-md border border-slate-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 px-2.5 py-1.5 hover:border-blue-400"
+            className="w-full text-left rounded-md border border-slate-200 dark:border-zinc-700 bg-surface-card px-2.5 py-1.5 hover:border-blue-400"
           >
             <div className="font-medium">每晚定时拉树 → 树同步 → 通知</div>
             <div className="text-[10px] text-ink-muted">Cron 03:00 + 条件分支判断变更</div>
@@ -65,7 +65,7 @@ export function WorkflowListSidebar({
           <button
             type="button"
             onClick={() => onCreateWorkflow(buildStarterTemplate('webhook_dedupe', drives, tasks))}
-            className="w-full text-left rounded-md border border-slate-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 px-2.5 py-1.5 hover:border-blue-400"
+            className="w-full text-left rounded-md border border-slate-200 dark:border-zinc-700 bg-surface-card px-2.5 py-1.5 hover:border-blue-400"
           >
             <div className="font-medium">Webhook 触发重名体检</div>
             <div className="text-[10px] text-ink-muted">接口触发 + 整合预览 + 告警通知</div>
@@ -73,7 +73,7 @@ export function WorkflowListSidebar({
           <button
             type="button"
             onClick={() => onCreateWorkflow(buildStarterTemplate('push_chain', drives, tasks))}
-            className="w-full text-left rounded-md border border-slate-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 px-2.5 py-1.5 hover:border-blue-400"
+            className="w-full text-left rounded-md border border-slate-200 dark:border-zinc-700 bg-surface-card px-2.5 py-1.5 hover:border-blue-400"
           >
             <div className="font-medium">Push 后并行刷缓存 + 通知</div>
             <div className="text-[10px] text-ink-muted">内部事件 + 延时 + 并行分支 + 汇合</div>

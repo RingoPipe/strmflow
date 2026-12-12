@@ -109,7 +109,7 @@ export const ActiveJobsBanner = memo(function ActiveJobsBanner({
                 <button
                   type="button"
                   onClick={() => void handleJobControl(job, isPaused ? 'resume' : 'pause')}
-                  className="inline-flex items-center justify-center gap-1 min-h-[44px] min-w-[44px] lg:min-h-0 lg:min-w-0 rounded-md border border-border-info bg-white dark:bg-zinc-900 px-2 lg:px-1.5 py-0.5 text-[11px] font-medium text-ink-info hover:bg-surface-info-hover active:scale-[0.97] transition-all duration-150"
+                  className="inline-flex items-center justify-center gap-1 min-h-[44px] min-w-[44px] lg:min-h-6 lg:min-w-6 rounded-md border border-border-info bg-surface-card px-2 lg:px-1.5 py-0.5 text-[11px] font-medium text-ink-info hover:bg-surface-info-hover active:scale-[0.97] transition-all duration-150"
                 >
                   {isPaused ? (
                     <>
@@ -126,7 +126,7 @@ export const ActiveJobsBanner = memo(function ActiveJobsBanner({
                 <button
                   type="button"
                   onClick={() => void handleJobControl(job, 'cancel')}
-                  className="inline-flex items-center justify-center gap-1 min-h-[44px] min-w-[44px] lg:min-h-0 lg:min-w-0 rounded-md border border-border-danger bg-surface-danger px-2 lg:px-1.5 py-0.5 text-[11px] font-medium text-ink-danger hover:bg-surface-danger-hover active:scale-[0.97] transition-all duration-150"
+                  className="inline-flex items-center justify-center gap-1 min-h-[44px] min-w-[44px] lg:min-h-6 lg:min-w-6 rounded-md border border-border-danger bg-surface-danger px-2 lg:px-1.5 py-0.5 text-[11px] font-medium text-ink-danger hover:bg-surface-danger-hover active:scale-[0.97] transition-all duration-150"
                 >
                   <Square className="h-2.5 w-2.5" aria-hidden="true" /> 停止
                 </button>

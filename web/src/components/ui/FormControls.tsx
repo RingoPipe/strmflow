@@ -339,7 +339,7 @@ export function FormField({
   tip,
   extra,
   className,
-  labelClassName = 'block text-xs font-medium text-slate-600 dark:text-zinc-400 mb-1',
+  labelClassName = 'block text-xs font-medium text-ink-muted mb-1',
   extraClassName = 'mt-1.5 text-[11px] text-ink-muted',
   children,
 }: FormFieldProps) {
@@ -406,7 +406,7 @@ export interface FieldGroupProps {
 
 export function FieldGroup({
   legend,
-  legendClassName = 'block w-full p-0 text-xs font-medium text-slate-600 dark:text-zinc-400 mb-2',
+  legendClassName = 'block w-full p-0 text-xs font-medium text-ink-muted mb-2',
   className,
   extra,
   extraClassName = 'mt-1.5 text-[11px] text-ink-muted',
@@ -442,6 +442,37 @@ export function FieldGroup({
     </FormFieldContext.Provider>
   );
 }
+
+export interface CheckboxProps extends Omit<React.InputHTMLAttributes<HTMLInputElement>, 'type'> {
+  label?: React.ReactNode;
+  wrapperClassName?: string;
+  onWrapperClick?: React.MouseEventHandler<HTMLLabelElement>;
+}
+
+export const Checkbox = forwardRef<HTMLInputElement, CheckboxProps>(function Checkbox(
+  { label, className, wrapperClassName, onWrapperClick, disabled, ...rest },
+  ref
+) {
+  return (
+    <label
+      onClick={onWrapperClick}
+      className={`inline-flex items-center justify-center min-h-[44px] min-w-[44px] lg:min-h-6 lg:min-w-6 shrink-0 select-none ${
+        disabled ? 'cursor-not-allowed' : 'cursor-pointer'
+      }${wrapperClassName ? ` ${wrapperClassName}` : ''}`}
+    >
+      <input
+        ref={ref}
+        type="checkbox"
+        disabled={disabled}
+        className={`h-4 w-4 rounded border-slate-300 text-blue-600 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500/50 disabled:opacity-30${
+          className ? ` ${className}` : ''
+        }`}
+        {...rest}
+      />
+      {label !== undefined && <span>{label}</span>}
+    </label>
+  );
+});
 
 export function Switch({
   checked,

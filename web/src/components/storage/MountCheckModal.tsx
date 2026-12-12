@@ -3,13 +3,20 @@ import type { ConfigArrayModalState } from '../../hooks/useConfigArrayModal';
 import { FieldInput, FormRow, Modal, btnPrimaryCls, inputCls } from '../UiPrimitives';
 
 interface MountCheckModalProps {
+  open?: boolean;
   editing: ConfigArrayModalState<CloudStatusRule>;
   onChange: (next: ConfigArrayModalState<CloudStatusRule>) => void;
   onClose: () => void;
   onSave: () => Promise<boolean>;
 }
 
-export function MountCheckModal({ editing, onChange, onClose, onSave }: MountCheckModalProps) {
+export function MountCheckModal({
+  open = true,
+  editing,
+  onChange,
+  onClose,
+  onSave,
+}: MountCheckModalProps) {
   const isEditing = editing.idx >= 0;
   const { item } = editing;
   const updateItem = (patch: Partial<CloudStatusRule>) => {
@@ -18,6 +25,7 @@ export function MountCheckModal({ editing, onChange, onClose, onSave }: MountChe
 
   return (
     <Modal
+      open={open}
       title={isEditing ? '编辑掉盘检测组' : '添加掉盘检测组'}
       widthCls="max-w-lg"
       onClose={onClose}

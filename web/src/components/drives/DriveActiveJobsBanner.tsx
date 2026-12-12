@@ -152,7 +152,7 @@ export function DriveActiveJobsBanner({
             return (
               <div
                 key={`pending-${did}`}
-                className="rounded-md border border-blue-200/80 dark:border-blue-800/70 bg-white dark:bg-zinc-900/90 p-2.5 space-y-1.5"
+                className="rounded-md border border-blue-200/80 dark:border-blue-800/70 bg-surface-card/95 p-2.5 space-y-1.5"
               >
                 <div className="flex items-center justify-between gap-2 text-xs">
                   <div className="flex items-center gap-1.5">

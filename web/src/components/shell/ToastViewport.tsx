@@ -12,7 +12,7 @@ function ToastItem({ toast }: { toast: ToastMsg }) {
           ? 'bg-red-50/95 dark:bg-red-950/90 border-red-200/90 dark:border-red-800/80 text-red-700 dark:text-red-200'
           : toast.type === 'success'
             ? 'bg-emerald-50/95 dark:bg-emerald-950/90 border-emerald-200/90 dark:border-emerald-800/80 text-emerald-700 dark:text-emerald-200'
-            : 'bg-white/95 dark:bg-zinc-900/95 border-slate-200/90 dark:border-zinc-700/90 text-slate-800 dark:text-zinc-100'
+            : 'bg-surface-elevated/95 border-slate-200/90 dark:border-zinc-700/90 text-slate-800 dark:text-zinc-100'
       }`}
     >
       {toast.type === 'error' ? (
@@ -36,7 +36,7 @@ function ToastItem({ toast }: { toast: ToastMsg }) {
         type="button"
         aria-label="关闭通知"
         onClick={() => dismissToast(toast.id)}
-        className="shrink-0 inline-flex items-center justify-center min-h-[44px] min-w-[44px] -my-2 -mr-2 lg:min-h-0 lg:min-w-0 lg:my-0 lg:mr-0 rounded lg:p-0.5 opacity-60 hover:opacity-100 transition-opacity"
+        className="shrink-0 inline-flex items-center justify-center min-h-[44px] min-w-[44px] -my-2 -mr-2 lg:min-h-6 lg:min-w-6 lg:-my-0.5 lg:-mr-0.5 rounded lg:p-0.5 opacity-60 hover:opacity-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500/50 transition-opacity"
       >
         <X className="h-3.5 w-3.5" aria-hidden="true" />
       </button>

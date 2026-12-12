@@ -73,7 +73,7 @@ export function GcpProjectQuotaSection({
             </button>
           </div>
           {(!ctrl.gcpAccountId || !ctrl.selectedGcpHasScope) && (
-            <div className="rounded-lg border border-slate-200 dark:border-zinc-800 bg-slate-50/70 dark:bg-zinc-900/60 px-3 py-2 text-xs text-slate-700 dark:text-zinc-300 flex flex-wrap items-center justify-between gap-2">
+            <div className="rounded-lg border border-slate-200 dark:border-zinc-800 bg-surface-subtle/70 px-3 py-2 text-xs text-slate-700 dark:text-zinc-300 flex flex-wrap items-center justify-between gap-2">
               <div className="flex items-start gap-2">
                 <AlertTriangle className="h-3.5 w-3.5 shrink-0 mt-0.5 text-amber-500" />
                 <span>
@@ -184,7 +184,7 @@ export function GcpProjectQuotaSection({
                 className={`rounded-md border px-2.5 py-1 text-xs font-medium transition-colors ${
                   ctrl.saCount === n
                     ? 'border-indigo-500 bg-indigo-50 text-indigo-700 dark:bg-indigo-950/60 dark:text-indigo-300'
-                    : 'border-slate-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 text-slate-600 dark:text-zinc-300 hover:border-slate-300'
+                    : 'border-slate-200 dark:border-zinc-700 bg-surface-card text-slate-600 dark:text-zinc-300 hover:border-slate-300'
                 }`}
               >
                 {n} 个

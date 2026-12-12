@@ -12,6 +12,7 @@ import { drivesApi } from '../../api/drives';
 import { getErrorMessage } from '../../utils/error';
 import { runMutation } from '../../utils/runMutation';
 import {
+  Checkbox,
   Panel,
   Toolbar,
   btnGhostCls,
@@ -207,9 +208,10 @@ export function AccountsListTab({
           <table className="w-full border-collapse">
             <thead>
               <tr>
-                <th className={`${tableThCls} w-9`}>
-                  <input
-                    type="checkbox"
+                <th
+                  className={`${tableThCls} w-11 lg:w-10 !px-0 lg:!px-2 !py-0 lg:!py-1.5 text-center`}
+                >
+                  <Checkbox
                     aria-label="全选本页 SA"
                     disabled={listState.pagedSaIds.length === 0}
                     checked={listState.allPagedSasChecked}
@@ -219,7 +221,7 @@ export function AccountsListTab({
                         : '本页无 SA 账号'
                     }
                     onChange={(e) => listState.toggleAllPagedSas(e.target.checked)}
-                    className="rounded border-slate-300 text-indigo-600 focus:ring-indigo-500 disabled:opacity-30"
+                    className="text-indigo-600 focus-visible:ring-indigo-500"
                   />
                 </th>
                 <th className={tableThCls}>备注名称</th>

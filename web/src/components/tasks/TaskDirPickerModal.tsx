@@ -5,12 +5,14 @@ import { CloudDirTree } from '../shared/CloudDirTree';
 import { useCloudTreeBrowser } from '../shared/useCloudTreeBrowser';
 
 export function TaskDirPickerModal({
+  open = true,
   driveId,
   driveName,
   onConfirm,
   onClose,
   notify,
 }: {
+  open?: boolean;
   driveId: string;
   driveName: string;
   onConfirm: (picked: TaskFolderMapping[]) => void;
@@ -50,6 +52,7 @@ export function TaskDirPickerModal({
 
   return (
     <Modal
+      open={open}
       title="选择网盘监控文件夹 (支持多选)"
       widthCls="max-w-xl"
       onClose={onClose}

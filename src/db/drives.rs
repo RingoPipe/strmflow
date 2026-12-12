@@ -1,8 +1,9 @@
+use super::nodes::UPSERT_GD_NODE_SQL;
 use super::schema::{
     should_use_bulk_fts5_rebuild_for_delete, should_use_bulk_fts5_rebuild_for_replace,
     DROP_GD_NODES_FTS5_TRIGGERS_SQL, GD_NODES_FTS5_TRIGGERS_SQL,
 };
-use super::{BlockingReadDb, BlockingWriteDb, Database};
+use super::{BlockingReadDb, BlockingWriteDb, Database, BULK_WAL_CHECKPOINT_TIMEOUT};
 use crate::models::*;
 use anyhow::Result;
 use chrono::{DateTime, Utc};
@@ -149,11 +150,21 @@ impl BlockingWriteDb {
             ],
         )?;
         conn.execute(
-            "INSERT OR REPLACE INTO gd_nodes (
-                id, drive_id, parent_id, name, mime_type, is_dir, size,
-                md5_checksum, modified_time, shortcut_target_id, shortcut_target_mime, trashed
-            ) VALUES (?1, ?1, '', ?2, 'application/vnd.google-apps.folder', 1, 0, '', 0, '', '', 0)",
-            params![d.drive_id, d.drive_name],
+            UPSERT_GD_NODE_SQL,
+            params![
+                d.drive_id,
+                d.drive_id,
+                "",
+                d.drive_name,
+                "application/vnd.google-apps.folder",
+                1i64,
+                0i64,
+                "",
+                0i64,
+                "",
+                "",
+                0i64
+            ],
         )?;
         Ok(())
     }
@@ -295,12 +306,7 @@ impl BlockingWriteDb {
             params![drive.drive_id, drive.drive_name],
         )?;
         {
-            let mut stmt = tx.prepare_cached(
-                "INSERT OR REPLACE INTO gd_nodes (
-                    id, drive_id, parent_id, name, mime_type, is_dir, size,
-                    md5_checksum, modified_time, shortcut_target_id, shortcut_target_mime, trashed
-                ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
-            )?;
+            let mut stmt = tx.prepare_cached(UPSERT_GD_NODE_SQL)?;
             for n in nodes {
                 stmt.execute(params![
                     n.id,
@@ -410,7 +416,10 @@ impl Database {
     pub async fn delete_drive(&self, drive_id: &str) -> Result<()> {
         let drive_id = drive_id.to_string();
         self.run_blocking_write(move |db| db.delete_drive(&drive_id))
-            .await
+            .await?;
+        self.checkpoint_wal_best_effort("delete_drive", BULK_WAL_CHECKPOINT_TIMEOUT)
+            .await;
+        Ok(())
     }
 
     #[allow(dead_code)]
@@ -418,7 +427,10 @@ impl Database {
         let drive = drive.clone();
         let nodes = nodes.to_vec();
         self.run_blocking_write(move |db| db.replace_drive_tree(&drive, &nodes))
-            .await
+            .await?;
+        self.checkpoint_wal_best_effort("replace_drive_tree", BULK_WAL_CHECKPOINT_TIMEOUT)
+            .await;
+        Ok(())
     }
 }
 
