@@ -310,11 +310,11 @@ impl SyncCoordinator {
         )
         .await?;
 
-        // Release `strm_dir_locks` BEFORE slow metadata downloads and overwrite uploads.
-        // Safe lock re-acquisition for staged download placement occurs only when `!drive_lock_held`.
+        // Release `strm_dir_locks` before slow mapping metadata transfers, and execute them
+        // before orphan cleanup so cancelling mid-transfer skips orphan deletion and circuit breaker.
         drop(fs_guard.take());
 
-        self.execute_deferred_full_sync_meta_downloads_and_overwrites(
+        self.execute_deferred_full_sync_mapping_meta_transfers(
             &task,
             &run_ctx,
             &base_strm_root,
@@ -324,56 +324,63 @@ impl SyncCoordinator {
         )
         .await?;
 
-        if state.was_cancelled || task_ctrl.is_cancelled() {
+        if task_ctrl.is_cancelled() {
             state.was_cancelled = true;
-            self.record_cancelled_orphan_skip(&task, &mut state.stats);
-        } else {
-            let mut orphan_fs_guard = if !dry_run && !drive_lock_held && !task_strm_roots.is_empty()
-            {
-                Some(
-                    self.lock_for_strm_dirs_cancellable(&task_strm_roots, Some(&task_ctrl))
-                        .await?,
-                )
-            } else {
-                None
-            };
-
-            let orphans = self
-                .scan_orphan_files(&task, &rules, &task_ctrl, &mut state)
-                .await?;
-            self.execute_or_guard_orphan_strms(
-                &task,
-                dry_run,
-                drive_lock_held,
-                orphans.stale_strms,
-                &task_ctrl,
-                &mut state,
-            )
-            .await?;
-            self.reconcile_local_only_metadata(
-                &task,
-                &run_ctx,
-                &snapshot,
-                orphans.local_only_metas,
-                &mut state,
-            )
-            .await?;
-
-            // Release `strm_dir_locks` BEFORE local-only metadata uploads.
-            drop(orphan_fs_guard.take());
-
-            self.execute_deferred_full_sync_local_meta_uploads(
-                &task, &run_ctx, &snapshot, &mut state,
-            )
-            .await?;
         }
+
+        let mut fs_guard = if !dry_run
+            && !drive_lock_held
+            && !state.was_cancelled
+            && !task_strm_roots.is_empty()
+        {
+            match self
+                .lock_for_strm_dirs_cancellable(&task_strm_roots, Some(&task_ctrl))
+                .await
+            {
+                Ok(guard) => Some(guard),
+                Err(_) if task_ctrl.is_cancelled() => {
+                    state.was_cancelled = true;
+                    None
+                }
+                Err(e) => return Err(e),
+            }
+        } else {
+            None
+        };
+
+        let orphans = self
+            .scan_orphan_files(&task, &rules, &task_ctrl, &mut state)
+            .await?;
+        self.execute_or_guard_orphan_strms(
+            &task,
+            dry_run,
+            drive_lock_held,
+            orphans.stale_strms,
+            &task_ctrl,
+            &mut state,
+        )
+        .await?;
+        self.reconcile_local_only_metadata(
+            &task,
+            &run_ctx,
+            &snapshot,
+            orphans.local_only_metas,
+            &mut state,
+        )
+        .await?;
+
+        // Release `strm_dir_locks` before uploading local-only metadata.
+        drop(fs_guard.take());
+
+        self.execute_deferred_full_sync_local_meta_uploads(&task, &run_ctx, &snapshot, &mut state)
+            .await?;
 
         state.stats.duration_ms = t0.elapsed().as_millis();
         self.finalize_full_sync_run(&mut task, cfg, &run_ctx, state)
             .await
     }
 
-    async fn execute_deferred_full_sync_meta_downloads_and_overwrites(
+    async fn execute_deferred_full_sync_mapping_meta_transfers(
         &self,
         task: &SyncTask,
         ctx: &FullSyncRunCtx<'_>,
@@ -416,7 +423,7 @@ impl SyncCoordinator {
                     },
                 )
                 .await;
-            state.was_cancelled = dl_outcome.was_cancelled;
+            state.was_cancelled |= dl_outcome.was_cancelled;
             state.stats.meta_downloaded += dl_outcome.downloaded;
             state.stats.errors.extend(dl_outcome.errors);
             state
@@ -445,6 +452,7 @@ impl SyncCoordinator {
             )
             .await?;
         }
+
         Ok(())
     }
 
