@@ -5,6 +5,11 @@ export default {
   theme: {
     extend: {
       colors: {
+        'surface-canvas': 'rgb(var(--surface-canvas) / <alpha-value>)',
+        'surface-sidebar': 'rgb(var(--surface-sidebar) / <alpha-value>)',
+        'surface-card': 'rgb(var(--surface-card) / <alpha-value>)',
+        'surface-subtle': 'rgb(var(--surface-subtle) / <alpha-value>)',
+        'surface-elevated': 'rgb(var(--surface-elevated) / <alpha-value>)',
         'ink-primary': 'rgb(var(--ink-primary) / <alpha-value>)',
         'ink-secondary': 'rgb(var(--ink-secondary) / <alpha-value>)',
         'ink-muted': 'rgb(var(--ink-muted) / <alpha-value>)',

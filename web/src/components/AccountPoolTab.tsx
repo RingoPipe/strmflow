@@ -8,7 +8,7 @@ import type {
   DriveRecord,
   GoogleAccount,
 } from '../types';
-import { Toolbar, btnPrimaryCls, btnSecondaryCls } from './UiPrimitives';
+import { LazyModalPresence, Toolbar, btnPrimaryCls, btnSecondaryCls } from './UiPrimitives';
 import { PoolListSection } from './account-pool/PoolListSection';
 import { useAccountPools } from './account-pool/useAccountPools';
 import { PoolDeleteModal } from './accounts/modals/PoolDeleteModal';
@@ -108,64 +108,79 @@ export function AccountPoolTab({
 
       <PoolListSection ctrl={ctrl} />
 
-      {ctrl.editingPool && (
-        <PoolEditorModal
-          editingPool={ctrl.editingPool}
-          accounts={accounts}
-          saving={ctrl.saving}
-          onChange={ctrl.setEditingPool}
-          onToggleMember={ctrl.toggleMember}
-          onSave={ctrl.handleSavePool}
-          onClose={() => ctrl.setEditingPool(null)}
-        />
-      )}
+      <LazyModalPresence data={ctrl.editingPool}>
+        {(editingPool, open) => (
+          <PoolEditorModal
+            open={open}
+            editingPool={editingPool}
+            accounts={accounts}
+            saving={ctrl.saving}
+            onChange={ctrl.setEditingPool}
+            onToggleMember={ctrl.toggleMember}
+            onSave={ctrl.handleSavePool}
+            onClose={() => ctrl.setEditingPool(null)}
+          />
+        )}
+      </LazyModalPresence>
 
-      {ctrl.copyEmailsModal && (
-        <PoolCopySaEmailsModal
-          poolName={ctrl.copyEmailsModal.poolName}
-          emails={ctrl.copyEmailsModal.emails}
-          onClose={() => ctrl.setCopyEmailsModal(null)}
-          notify={notify}
-        />
-      )}
+      <LazyModalPresence data={ctrl.copyEmailsModal}>
+        {(copyEmailsModal, open) => (
+          <PoolCopySaEmailsModal
+            open={open}
+            poolName={copyEmailsModal.poolName}
+            emails={copyEmailsModal.emails}
+            onClose={() => ctrl.setCopyEmailsModal(null)}
+            notify={notify}
+          />
+        )}
+      </LazyModalPresence>
 
-      {ctrl.deletingPool && (
-        <PoolDeleteModal
-          pool={ctrl.deletingPool}
-          includeLocalSas={ctrl.deletePoolIncludeLocalSas}
-          busy={ctrl.deletingPoolBusy}
-          onIncludeLocalSasChange={ctrl.setDeletePoolIncludeLocalSas}
-          onConfirm={ctrl.handleConfirmDeletePool}
-          onOpenFullCleanup={(pool) => ctrl.handleOpenAuthModal(pool, 'cleanup')}
-          onClose={() => ctrl.setDeletingPool(null)}
-        />
-      )}
+      <LazyModalPresence data={ctrl.deletingPool}>
+        {(deletingPool, open) => (
+          <PoolDeleteModal
+            open={open}
+            pool={deletingPool}
+            includeLocalSas={ctrl.deletePoolIncludeLocalSas}
+            busy={ctrl.deletingPoolBusy}
+            onIncludeLocalSasChange={ctrl.setDeletePoolIncludeLocalSas}
+            onConfirm={ctrl.handleConfirmDeletePool}
+            onOpenFullCleanup={(pool) => ctrl.handleOpenAuthModal(pool, 'cleanup')}
+            onClose={() => ctrl.setDeletingPool(null)}
+          />
+        )}
+      </LazyModalPresence>
 
       <Suspense fallback={null}>
-        {ctrl.authModalState && (
-          <PoolAuthAndCleanupModal
-            key={`${ctrl.authModalState.pool.id}-${ctrl.authModalState.initialTab}`}
-            pool={ctrl.authModalState.pool}
-            initialTab={ctrl.authModalState.initialTab}
-            accounts={accounts}
-            drives={drives}
-            activeJobs={activeJobs}
-            onTriggerJobPoll={onTriggerJobPoll}
-            onClose={() => ctrl.setAuthModalState(null)}
-            onRefreshAll={onRefreshAll}
-            notify={notify}
-          />
-        )}
+        <LazyModalPresence data={ctrl.authModalState}>
+          {(authModalState, open) => (
+            <PoolAuthAndCleanupModal
+              key={`${authModalState.pool.id}-${authModalState.initialTab}`}
+              open={open}
+              pool={authModalState.pool}
+              initialTab={authModalState.initialTab}
+              accounts={accounts}
+              drives={drives}
+              activeJobs={activeJobs}
+              onTriggerJobPoll={onTriggerJobPoll}
+              onClose={() => ctrl.setAuthModalState(null)}
+              onRefreshAll={onRefreshAll}
+              notify={notify}
+            />
+          )}
+        </LazyModalPresence>
 
-        {ctrl.auditingPool && (
-          <InvalidAccountAuditModal
-            poolId={ctrl.auditingPool.id}
-            poolName={ctrl.auditingPool.name}
-            onClose={() => ctrl.setAuditingPool(null)}
-            onCleaned={onRefreshAll}
-            notify={notify}
-          />
-        )}
+        <LazyModalPresence data={ctrl.auditingPool}>
+          {(auditingPool, open) => (
+            <InvalidAccountAuditModal
+              open={open}
+              poolId={auditingPool.id}
+              poolName={auditingPool.name}
+              onClose={() => ctrl.setAuditingPool(null)}
+              onCleaned={onRefreshAll}
+              notify={notify}
+            />
+          )}
+        </LazyModalPresence>
       </Suspense>
     </div>
   );

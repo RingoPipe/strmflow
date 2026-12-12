@@ -1,3 +1,4 @@
+import { useRef } from 'react';
 import { AlertTriangle } from 'lucide-react';
 import { drivesApi } from '../../api/drives';
 import { formatNodeScale } from '../../utils/format';
@@ -23,16 +24,29 @@ export function EditDriveModal({ ctrl }: { ctrl: DriveTreeController }) {
     onRefreshAll,
     scheduleJobPoll,
     notify,
-    editDrive,
+    editDrive: liveEditDrive,
     setEditDrive,
     savingEdit,
     setSavingEdit,
   } = ctrl;
 
+  const lastEditDriveRef = useRef(liveEditDrive);
+  if (liveEditDrive) {
+    lastEditDriveRef.current = liveEditDrive;
+  }
+  const editDrive = liveEditDrive ?? lastEditDriveRef.current;
+
   if (!editDrive) return null;
+
+  const updateDraft = (next: NonNullable<typeof liveEditDrive>) => {
+    if (liveEditDrive) {
+      setEditDrive(next);
+    }
+  };
 
   return (
     <Modal
+      open={Boolean(liveEditDrive)}
       title={`编辑网盘 - ${editDrive.original.drive_name}`}
       widthCls="max-w-lg"
       onClose={() => !savingEdit && setEditDrive(null)}
@@ -50,6 +64,7 @@ export function EditDriveModal({ ctrl }: { ctrl: DriveTreeController }) {
             type="button"
             disabled={savingEdit || !editDrive.drive_name.trim() || !editDrive.account_id}
             onClick={async () => {
+              if (!liveEditDrive) return;
               setSavingEdit(true);
               try {
                 const res = await drivesApi.updateDrive(editDrive.original.drive_id, {
@@ -82,7 +97,7 @@ export function EditDriveModal({ ctrl }: { ctrl: DriveTreeController }) {
       }
     >
       <FormRow label="Drive ID / 类型" tip="唯一标识与盘类型不可直接修改，换盘请删除重加" group>
-        <div className="flex items-center gap-2 rounded-md border border-slate-200 dark:border-zinc-800 bg-slate-50 dark:bg-zinc-900 px-3 py-2 text-xs">
+        <div className="flex items-center gap-2 rounded-md border border-slate-200 dark:border-zinc-800 bg-surface-subtle px-3 py-2 text-xs">
           <span className="font-mono text-slate-600 dark:text-zinc-300 break-all">
             {editDrive.original.drive_id}
           </span>
@@ -94,7 +109,7 @@ export function EditDriveModal({ ctrl }: { ctrl: DriveTreeController }) {
       <FormRow label="所属授权账号" required tip="切换账号保留目录树；写入操作需可写账号">
         <FieldSelect
           value={editDrive.account_id}
-          onChange={(e) => setEditDrive({ ...editDrive, account_id: e.target.value })}
+          onChange={(e) => updateDraft({ ...editDrive, account_id: e.target.value })}
           className={selectCls}
         >
           {accounts.map((a) => (
@@ -108,7 +123,7 @@ export function EditDriveModal({ ctrl }: { ctrl: DriveTreeController }) {
       <FormRow label="Webhook / 增量通知账号" tip="可选，指定推送监听与增量拉取专用账号">
         <FieldSelect
           value={editDrive.watch_account_id}
-          onChange={(e) => setEditDrive({ ...editDrive, watch_account_id: e.target.value })}
+          onChange={(e) => updateDraft({ ...editDrive, watch_account_id: e.target.value })}
           className={selectCls}
         >
           <option value="">-- 跟随主账号（默认） --</option>
@@ -136,7 +151,7 @@ export function EditDriveModal({ ctrl }: { ctrl: DriveTreeController }) {
       <FormRow label="绑定并发读号池" tip="可选，绑定号池用于并发拉树与多号分摊">
         <FieldSelect
           value={editDrive.pool_id}
-          onChange={(e) => setEditDrive({ ...editDrive, pool_id: e.target.value })}
+          onChange={(e) => updateDraft({ ...editDrive, pool_id: e.target.value })}
           className={selectCls}
         >
           <option value="">-- 不绑定（仅使用主账号） --</option>
@@ -166,7 +181,7 @@ export function EditDriveModal({ ctrl }: { ctrl: DriveTreeController }) {
           busy={savingEdit}
           onModeChange={(nextMode, recommendedManual) => {
             if (nextMode === 'auto') {
-              setEditDrive({
+              updateDraft({
                 ...editDrive,
                 pull_concurrency_mode: 'auto',
                 pull_concurrency:
@@ -175,7 +190,7 @@ export function EditDriveModal({ ctrl }: { ctrl: DriveTreeController }) {
                     : editDrive.original.pull_concurrency || 0,
               });
             } else {
-              setEditDrive({
+              updateDraft({
                 ...editDrive,
                 pull_concurrency_mode: 'manual',
                 pull_concurrency: recommendedManual,
@@ -183,24 +198,25 @@ export function EditDriveModal({ ctrl }: { ctrl: DriveTreeController }) {
             }
           }}
           onConcurrencyChange={(next) =>
-            setEditDrive({
+            updateDraft({
               ...editDrive,
               pull_concurrency: next,
             })
           }
           onStreamCapChange={(next) =>
-            setEditDrive({
+            updateDraft({
               ...editDrive,
               pull_stream_cap: next,
             })
           }
           onResetLock={() =>
-            setEditDrive({
+            updateDraft({
               ...editDrive,
               pull_concurrency: 0,
             })
           }
           onContinueCalibrate={async () => {
+            if (!liveEditDrive) return;
             setSavingEdit(true);
             try {
               await drivesApi.updateDrive(editDrive.original.drive_id, {
@@ -227,6 +243,7 @@ export function EditDriveModal({ ctrl }: { ctrl: DriveTreeController }) {
             }
           }}
           onRecalibrate={async () => {
+            if (!liveEditDrive) return;
             setSavingEdit(true);
             try {
               await drivesApi.updateDrive(editDrive.original.drive_id, {
@@ -257,7 +274,7 @@ export function EditDriveModal({ ctrl }: { ctrl: DriveTreeController }) {
       <FormRow label="网盘名称" required tip="作目录树根节点名，修改后请核对任务路径">
         <FieldInput
           value={editDrive.drive_name}
-          onChange={(e) => setEditDrive({ ...editDrive, drive_name: e.target.value })}
+          onChange={(e) => updateDraft({ ...editDrive, drive_name: e.target.value })}
           className={inputCls}
         />
         {editDrive.drive_name.trim() !== editDrive.original.drive_name && (
@@ -270,7 +287,7 @@ export function EditDriveModal({ ctrl }: { ctrl: DriveTreeController }) {
       <FormRow label="备注说明">
         <FieldInput
           value={editDrive.remark}
-          onChange={(e) => setEditDrive({ ...editDrive, remark: e.target.value })}
+          onChange={(e) => updateDraft({ ...editDrive, remark: e.target.value })}
           className={inputCls}
         />
       </FormRow>

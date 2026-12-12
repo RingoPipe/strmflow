@@ -168,7 +168,7 @@ export const CanvasNodeCard = React.memo(function CanvasNodeCard({
           onClearWiring();
         }
       }}
-      className={`group absolute rounded-xl border bg-white dark:bg-zinc-900 shadow-sm transition-shadow cursor-move ${
+      className={`group absolute rounded-xl border bg-surface-card shadow-card transition-shadow cursor-move ${
         isSelected
           ? 'border-blue-500 ring-2 ring-blue-500/30 shadow-md'
           : 'border-slate-200 dark:border-zinc-700 hover:border-blue-400'

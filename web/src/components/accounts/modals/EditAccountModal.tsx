@@ -31,6 +31,7 @@ export function EditAccountModal(props: EditAccountModalProps) {
 
   return (
     <Modal
+      open={props.open ?? true}
       title={`编辑账号 - ${editingAcc.name}`}
       widthCls="max-w-2xl"
       onClose={() => !isBusy && props.onClose()}

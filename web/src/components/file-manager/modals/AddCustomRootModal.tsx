@@ -12,10 +12,12 @@ import {
 import { getErrorMessage } from '../../../utils/error';
 
 export function AddCustomRootModal({
+  open = true,
   onClose,
   onAdded,
   notify,
 }: {
+  open?: boolean;
   onClose: () => void;
   onAdded: () => void;
   notify: (type: 'success' | 'error' | 'info', text: string) => void;
@@ -42,6 +44,7 @@ export function AddCustomRootModal({
 
   return (
     <Modal
+      open={open}
       title="添加本地常用目录"
       widthCls="max-w-md"
       onClose={() => !saving && onClose()}

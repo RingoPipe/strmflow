@@ -6,11 +6,13 @@ import { Modal, btnDangerCls, btnSecondaryCls } from '../../UiPrimitives';
 import { getErrorMessage } from '../../../utils/error';
 
 export function LocalOrganizeModal({
+  open = true,
   rootPath,
   onClose,
   onDone,
   notify,
 }: {
+  open?: boolean;
   rootPath: string;
   onClose: () => void;
   onDone: () => void;
@@ -62,6 +64,7 @@ export function LocalOrganizeModal({
 
   return (
     <Modal
+      open={open}
       title="本地目录整理（先预演 · 再清理）"
       widthCls="max-w-3xl"
       onClose={onClose}
@@ -103,7 +106,7 @@ export function LocalOrganizeModal({
       }
     >
       <div className="space-y-4">
-        <div className="flex flex-wrap items-center gap-5 rounded-lg border border-slate-200/80 dark:border-zinc-800 bg-slate-50 dark:bg-zinc-900/60 px-4 py-3">
+        <div className="flex flex-wrap items-center gap-5 rounded-lg border border-slate-200/80 dark:border-zinc-800 bg-surface-subtle/60 px-4 py-3">
           <label className="inline-flex items-center gap-2 text-xs text-slate-700 dark:text-zinc-300 cursor-pointer">
             <input
               type="checkbox"

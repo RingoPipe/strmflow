@@ -4,6 +4,7 @@ import { Modal, btnDangerCls, btnPrimaryCls, btnSecondaryCls } from '../../UiPri
 import { SaCleanupFlow } from '../SaCleanupFlow';
 
 export function DirectSaCleanupModal({
+  open = true,
   selectedSas,
   accounts,
   pools,
@@ -14,6 +15,7 @@ export function DirectSaCleanupModal({
   onCleaned,
   notify,
 }: {
+  open?: boolean;
   selectedSas: GoogleAccount[];
   accounts: GoogleAccount[];
   pools: AccountPool[];
@@ -37,6 +39,7 @@ export function DirectSaCleanupModal({
       notify={notify}
       renderLayout={({ content, busy, report, handlePreview, handleExecute }) => (
         <Modal
+          open={open}
           title={`SA 单/多选联动清理流（已选 ${selectedSas.length} 个 SA · 无需建号池）`}
           widthCls="max-w-4xl"
           onClose={() => !busy && onClose()}

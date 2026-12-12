@@ -195,7 +195,7 @@ export function AddNodePopover({ onAddNode }: { onAddNode: (kind: string) => voi
         <div
           ref={popoverRef}
           onKeyDown={handleMenuKeyDown}
-          className={`absolute top-full mt-1.5 z-40 w-[308px] max-w-[calc(100vw-1rem)] max-h-[70vh] overflow-y-auto rounded-xl border border-slate-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 p-3 shadow-xl ring-1 ring-slate-900/5 dark:ring-white/10 space-y-2.5 ${
+          className={`absolute top-full mt-1.5 z-40 w-[308px] max-w-[calc(100vw-1rem)] max-h-[70vh] overflow-y-auto rounded-xl border border-slate-200 dark:border-zinc-700 bg-surface-elevated shadow-popover p-3 ring-1 ring-slate-900/5 dark:ring-white/10 space-y-2.5 ${
             alignLeft ? 'left-0' : 'right-0'
           }`}
         >
@@ -211,9 +211,9 @@ export function AddNodePopover({ onAddNode }: { onAddNode: (kind: string) => voi
               value={query}
               onChange={(e) => setQuery(e.target.value)}
               placeholder="搜索节点..."
-              className="w-full rounded-lg border border-control-border hover:border-control-border-hover bg-slate-50 dark:bg-zinc-800/80 py-1.5 pl-8 pr-11 text-xs text-slate-700 dark:text-zinc-200 placeholder:text-ink-muted focus:border-blue-400 focus:bg-white dark:focus:bg-zinc-900"
+              className="w-full rounded-lg border border-control-border hover:border-control-border-hover bg-surface-subtle py-1.5 pl-8 pr-11 text-xs text-slate-700 dark:text-zinc-200 placeholder:text-ink-muted focus:border-blue-400 focus:bg-surface-card"
             />
-            <kbd className="pointer-events-none absolute right-2 top-1.5 rounded border border-slate-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 px-1.5 py-0.5 text-[10px] font-medium text-ink-muted">
+            <kbd className="pointer-events-none absolute right-2 top-1.5 rounded border border-slate-200 dark:border-zinc-700 bg-surface-card px-1.5 py-0.5 text-[10px] font-medium text-ink-muted">
               Esc
             </kbd>
           </div>
@@ -239,7 +239,7 @@ export function AddNodePopover({ onAddNode }: { onAddNode: (kind: string) => voi
                             onAddNode(m.kind);
                             closeAndReturnFocus(true);
                           }}
-                          className="flex items-center gap-1.5 rounded-lg border border-slate-200/90 dark:border-zinc-800 bg-white dark:bg-zinc-900 px-2 py-1.5 text-left text-xs hover:border-blue-400 hover:bg-blue-50/50 dark:hover:bg-blue-950/40 focus-visible:border-blue-500 focus-visible:bg-blue-50/60 dark:focus-visible:bg-blue-950/50"
+                          className="flex items-center gap-1.5 rounded-lg border border-slate-200/90 dark:border-zinc-800 bg-surface-card px-2 py-1.5 text-left text-xs hover:border-blue-400 hover:bg-blue-50/50 dark:hover:bg-blue-950/40 focus-visible:border-blue-500 focus-visible:bg-blue-50/60 dark:focus-visible:bg-blue-950/50"
                         >
                           <span
                             className={`inline-flex h-5 w-5 shrink-0 items-center justify-center rounded ${m.badgeCls}`}

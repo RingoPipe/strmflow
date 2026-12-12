@@ -7,6 +7,7 @@ import { formatBytes } from '../../../utils/format';
 import { getErrorMessage } from '../../../utils/error';
 
 export function PreviewEditModal({
+  open = true,
   medium,
   driveId,
   item,
@@ -15,6 +16,7 @@ export function PreviewEditModal({
   onSaved,
   notify,
 }: {
+  open?: boolean;
   medium: string;
   driveId: string;
   item: FmEntry;
@@ -76,6 +78,7 @@ export function PreviewEditModal({
 
   return (
     <Modal
+      open={open}
       title={`文件预览 · ${item.name}`}
       widthCls="max-w-3xl"
       onClose={() => !saving && onClose()}
@@ -140,7 +143,7 @@ export function PreviewEditModal({
                   ? 'border-emerald-200 dark:border-emerald-900/60 bg-emerald-50/70 dark:bg-emerald-950/30 text-emerald-700 dark:text-emerald-300'
                   : data.strm_target_exists === false
                     ? 'border-amber-200 dark:border-amber-900/60 bg-amber-50/70 dark:bg-amber-950/30 text-amber-700 dark:text-amber-300'
-                    : 'border-slate-200 dark:border-zinc-800 bg-slate-50 dark:bg-zinc-900 text-slate-600 dark:text-zinc-300'
+                    : 'border-slate-200 dark:border-zinc-800 bg-surface-subtle text-slate-600 dark:text-zinc-300'
               }`}
             >
               <div className="flex items-center gap-2 min-w-0">
@@ -170,7 +173,7 @@ export function PreviewEditModal({
           )}
         </div>
       ) : (
-        <div className="rounded-lg border border-slate-200 dark:border-zinc-800 bg-slate-50 dark:bg-zinc-900/50 p-6 text-center space-y-2">
+        <div className="rounded-lg border border-slate-200 dark:border-zinc-800 bg-surface-subtle/50 p-6 text-center space-y-2">
           <FileText className="h-8 w-8 mx-auto text-ink-muted" />
           <div className="text-sm font-medium text-slate-800 dark:text-zinc-200">{data?.name}</div>
           <div className="text-xs text-ink-muted">

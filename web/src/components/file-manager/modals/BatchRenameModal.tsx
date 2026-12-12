@@ -12,6 +12,7 @@ import {
 import { useBatchRename } from './useBatchRename';
 
 export function BatchRenameModal({
+  open = true,
   medium,
   driveId,
   items,
@@ -19,6 +20,7 @@ export function BatchRenameModal({
   onDone,
   notify,
 }: {
+  open?: boolean;
   medium: string;
   driveId: string;
   items: FmEntry[];
@@ -40,6 +42,7 @@ export function BatchRenameModal({
 
   return (
     <Modal
+      open={open}
       title={`智能批量重命名（已选 ${items.length} 项 · ${medium === 'gdrive' ? 'Google Drive' : '本地文件'}）`}
       widthCls="max-w-4xl"
       onClose={onClose}
@@ -97,7 +100,7 @@ export function BatchRenameModal({
         />
 
         {ruleState.mode === 'episode' && (
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 rounded-lg bg-slate-50 dark:bg-zinc-900/60 border border-slate-200/80 dark:border-zinc-800 p-3.5">
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 rounded-lg bg-surface-subtle/60 border border-slate-200/80 dark:border-zinc-800 p-3.5">
             <FormField label="剧名（留空自动提取）" className="sm:col-span-2">
               <FieldInput
                 value={ruleState.title}
@@ -161,7 +164,7 @@ export function BatchRenameModal({
         )}
 
         {ruleState.mode === 'replace' && (
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 rounded-lg bg-slate-50 dark:bg-zinc-900/60 border border-slate-200/80 dark:border-zinc-800 p-3.5">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 rounded-lg bg-surface-subtle/60 border border-slate-200/80 dark:border-zinc-800 p-3.5">
             <FormField label="查找内容">
               <FieldInput
                 value={ruleState.find}
@@ -211,7 +214,7 @@ export function BatchRenameModal({
         )}
 
         {ruleState.mode === 'affix' && (
-          <div className="grid grid-cols-1 sm:grid-cols-4 gap-3 rounded-lg bg-slate-50 dark:bg-zinc-900/60 border border-slate-200/80 dark:border-zinc-800 p-3.5">
+          <div className="grid grid-cols-1 sm:grid-cols-4 gap-3 rounded-lg bg-surface-subtle/60 border border-slate-200/80 dark:border-zinc-800 p-3.5">
             <FormField label="添加前缀">
               <FieldInput
                 value={ruleState.prefix}
@@ -248,7 +251,7 @@ export function BatchRenameModal({
         )}
 
         {ruleState.mode === 'sequence' && (
-          <div className="grid grid-cols-1 sm:grid-cols-4 gap-3 rounded-lg bg-slate-50 dark:bg-zinc-900/60 border border-slate-200/80 dark:border-zinc-800 p-3.5">
+          <div className="grid grid-cols-1 sm:grid-cols-4 gap-3 rounded-lg bg-surface-subtle/60 border border-slate-200/80 dark:border-zinc-800 p-3.5">
             <FormField label="名称前缀 ({title})">
               <FieldInput
                 value={ruleState.title}
@@ -307,7 +310,7 @@ export function BatchRenameModal({
         )}
 
         <div className="rounded-lg border border-slate-200 dark:border-zinc-800 overflow-hidden">
-          <div className="flex items-center justify-between bg-slate-50 dark:bg-zinc-900/90 px-3.5 py-2 border-b border-slate-200 dark:border-zinc-800 text-xs font-medium text-slate-600 dark:text-zinc-400">
+          <div className="flex items-center justify-between bg-surface-subtle/90 px-3.5 py-2 border-b border-slate-200 dark:border-zinc-800 text-xs font-medium text-ink-muted">
             <span>重命名预览</span>
             {loading && (
               <span role="status" aria-live="polite" className="inline-flex items-center">
@@ -324,10 +327,7 @@ export function BatchRenameModal({
                   r.conflict ? 'bg-surface-danger' : r.changed ? 'bg-surface-info' : ''
                 }`}
               >
-                <div
-                  className="truncate font-mono text-slate-600 dark:text-zinc-400"
-                  title={r.old_name}
-                >
+                <div className="truncate font-mono text-ink-muted" title={r.old_name}>
                   {r.old_name}
                 </div>
                 <ArrowRight className="h-3.5 w-3.5 text-ink-muted shrink-0" />

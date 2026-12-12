@@ -107,7 +107,7 @@ export function DriveDuplicatesTab({ ctrl }: { ctrl: DriveTreeController }) {
           <button
             type="button"
             onClick={() => setDupFilter('dir_duplicate')}
-            className="text-left rounded-lg border border-slate-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 px-3 py-2 hover:border-blue-400 transition-colors"
+            className="text-left rounded-lg border border-slate-200 dark:border-zinc-800 bg-surface-card px-3 py-2 hover:border-blue-400 transition-colors"
           >
             <div className="text-[11px] text-ink-muted">同名目录（优先合并）</div>
             <div className="mt-0.5 font-mono text-lg font-semibold text-blue-600 dark:text-blue-400">
@@ -117,7 +117,7 @@ export function DriveDuplicatesTab({ ctrl }: { ctrl: DriveTreeController }) {
           <button
             type="button"
             onClick={() => setDupFilter('file_identical')}
-            className="text-left rounded-lg border border-slate-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 px-3 py-2 hover:border-emerald-400 transition-colors"
+            className="text-left rounded-lg border border-slate-200 dark:border-zinc-800 bg-surface-card px-3 py-2 hover:border-emerald-400 transition-colors"
           >
             <div className="text-[11px] text-ink-muted">同名同大小文件</div>
             <div className="mt-0.5 font-mono text-lg font-semibold text-emerald-600 dark:text-emerald-400">
@@ -127,7 +127,7 @@ export function DriveDuplicatesTab({ ctrl }: { ctrl: DriveTreeController }) {
           <button
             type="button"
             onClick={() => setDupFilter('file_size_mismatch')}
-            className="text-left rounded-lg border border-slate-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 px-3 py-2 hover:border-rose-400 transition-colors"
+            className="text-left rounded-lg border border-slate-200 dark:border-zinc-800 bg-surface-card px-3 py-2 hover:border-rose-400 transition-colors"
           >
             <div className="text-[11px] text-ink-muted">同名但大小不同</div>
             <div className="mt-0.5 font-mono text-lg font-semibold text-rose-600 dark:text-rose-400">
@@ -137,20 +137,20 @@ export function DriveDuplicatesTab({ ctrl }: { ctrl: DriveTreeController }) {
           <button
             type="button"
             onClick={() => setDupFilter('file_has_zero_byte')}
-            className="text-left rounded-lg border border-slate-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 px-3 py-2 hover:border-amber-400 transition-colors"
+            className="text-left rounded-lg border border-slate-200 dark:border-zinc-800 bg-surface-card px-3 py-2 hover:border-amber-400 transition-colors"
           >
             <div className="text-[11px] text-ink-muted">重名含 0B 空文件</div>
             <div className="mt-0.5 font-mono text-lg font-semibold text-amber-600 dark:text-amber-400">
               {dupSummary.duplicate_file_zero_groups}
             </div>
           </button>
-          <div className="rounded-lg border border-slate-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 px-3 py-2">
+          <div className="rounded-lg border border-slate-200 dark:border-zinc-800 bg-surface-card px-3 py-2">
             <div className="text-[11px] text-ink-muted">全盘 0B 空文件</div>
             <div className="mt-0.5 font-mono text-lg font-semibold text-slate-700 dark:text-zinc-200">
               {dupSummary.standalone_zero_byte_files}
             </div>
           </div>
-          <div className="rounded-lg border border-slate-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 px-3 py-2">
+          <div className="rounded-lg border border-slate-200 dark:border-zinc-800 bg-surface-card px-3 py-2">
             <div className="text-[11px] text-ink-muted">全盘空目录</div>
             <div className="mt-0.5 font-mono text-lg font-semibold text-slate-700 dark:text-zinc-200">
               {dupSummary.empty_dirs}

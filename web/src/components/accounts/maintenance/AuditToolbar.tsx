@@ -27,7 +27,7 @@ export function AuditToolbar({
   return (
     <div className="flex flex-wrap items-center justify-between gap-2">
       <div className="flex flex-wrap items-center gap-2">
-        <div className="inline-flex items-center rounded-lg border border-slate-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 p-0.5">
+        <div className="inline-flex items-center rounded-lg border border-slate-200 dark:border-zinc-700 bg-surface-card p-0.5">
           {tabs.map((tab) => (
             <button
               key={tab.key}
@@ -52,11 +52,7 @@ export function AuditToolbar({
           全选确定失效
         </button>
         <span className="text-ink-subtle">|</span>
-        <button
-          type="button"
-          onClick={onClearSelection}
-          className="text-ink-muted hover:underline dark:text-zinc-400"
-        >
+        <button type="button" onClick={onClearSelection} className="text-ink-muted hover:underline">
           清空勾选
         </button>
       </div>
@@ -68,7 +64,7 @@ export function AuditToolbar({
             aria-label="清理方式"
             value={cleanupMode}
             onChange={(e) => onCleanupModeChange(e.target.value as AuditCleanupMode)}
-            className="h-7 rounded-md border border-control-border hover:border-control-border-hover bg-white dark:bg-zinc-900 px-2 text-xs text-slate-700 dark:text-zinc-200 focus:border-blue-600"
+            className="h-7 rounded-md border border-control-border hover:border-control-border-hover bg-surface-card px-2 text-xs text-slate-700 dark:text-zinc-200 focus:border-blue-600"
           >
             <option value="remove_from_pool">仅从本号池移出（保留本地账号）</option>
             <option value="delete_accounts">从号池移出并彻底删除本地账号</option>

@@ -709,3 +709,384 @@ async fn test_multi_operation_overlapping_strm_roots_stress_under_pause_resume_c
     assert!(coord.try_lock_strm_dir(&parent_strm).is_some());
     assert!(coord.lock_for_drive("drv_stress").try_lock().is_ok());
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn test_try_lock_for_strm_dirs_ready_first_disjoint_tasks() {
+    let tmp_dir = tempfile::tempdir().unwrap();
+    let db = Database::open(&tmp_dir.path().join("disjoint_locks.db")).unwrap();
+    let coord = SyncCoordinator::new(
+        db,
+        GoogleDriveHub::new("", 20.0).unwrap(),
+        IntegrationDispatcher::new().unwrap(),
+    );
+
+    let root_a = tmp_dir.path().join("strm_a");
+    let root_b = tmp_dir.path().join("strm_b");
+    let task_a = make_test_meta_task("drv_disjoint", &root_a, tmp_dir.path());
+    let task_b = make_test_meta_task("drv_disjoint", &root_b, tmp_dir.path());
+    let roots_a = SyncCoordinator::collect_task_strm_roots(&task_a);
+    let roots_b = SyncCoordinator::collect_task_strm_roots(&task_b);
+
+    // Hold Task A's directory lock.
+    let guard_a = coord
+        .try_lock_for_strm_dirs(&roots_a)
+        .expect("initial lock for Task A must succeed");
+
+    // Task A is contended, while disjoint Task B is immediately ready.
+    assert!(
+        coord.try_lock_for_strm_dirs(&roots_a).is_none(),
+        "locked Task A roots must report contended"
+    );
+    let guard_b = coord
+        .try_lock_for_strm_dirs(&roots_b)
+        .expect("disjoint Task B roots must acquire immediately without blocking on Task A");
+    assert!(
+        coord.try_lock_for_strm_dirs(&roots_b).is_none(),
+        "Task B roots must be mutually exclusive while held"
+    );
+
+    // Dropping Task B releases only Task B; Task A stays locked until guard_a drops.
+    drop(guard_b);
+    assert!(coord.try_lock_for_strm_dirs(&roots_b).is_some());
+    assert!(coord.try_lock_for_strm_dirs(&roots_a).is_none());
+
+    drop(guard_a);
+    assert!(coord.try_lock_for_strm_dirs(&roots_a).is_some());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn test_lock_ordering_stress_overlapping_and_disjoint_dirs() {
+    use axum::{routing::get, routing::post, Json, Router};
+    use serde_json::json;
+
+    let tmp_dir = tempfile::tempdir().unwrap();
+    let db = Database::open(&tmp_dir.path().join("stress_ord.db")).unwrap();
+    let parent_strm = tmp_dir.path().join("strm_parent");
+    let child_strm = parent_strm.join("movies").join("4k");
+    let disjoint_strm = tmp_dir.path().join("strm_disjoint_tv");
+    let mount_dir = tmp_dir.path().join("mount");
+    std::fs::create_dir_all(&child_strm).unwrap();
+    std::fs::create_dir_all(&disjoint_strm).unwrap();
+    std::fs::create_dir_all(&mount_dir).unwrap();
+
+    let app = Router::new()
+        .route(
+            "/token",
+            post(|| async { Json(json!({ "access_token": "tok_ord", "expires_in": 3600 })) }),
+        )
+        .route(
+            "/drive/v3/changes/startPageToken",
+            get(|| async { Json(json!({ "startPageToken": "tok_300" })) }),
+        )
+        .route(
+            "/drive/v3/files",
+            get(|| async {
+                tokio::time::sleep(Duration::from_millis(4)).await;
+                Json(json!({
+                    "files": [
+                        {
+                            "id": "dir_movies",
+                            "name": "Movies",
+                            "mimeType": "application/vnd.google-apps.folder",
+                            "parents": ["drv_ord"],
+                            "trashed": false
+                        },
+                        {
+                            "id": "dir_4k",
+                            "name": "4K",
+                            "mimeType": "application/vnd.google-apps.folder",
+                            "parents": ["dir_movies"],
+                            "trashed": false
+                        },
+                        {
+                            "id": "dir_tv",
+                            "name": "TV",
+                            "mimeType": "application/vnd.google-apps.folder",
+                            "parents": ["drv_ord"],
+                            "trashed": false
+                        },
+                        {
+                            "id": "vid_m1",
+                            "name": "Movie1.mkv",
+                            "mimeType": "video/x-matroska",
+                            "parents": ["dir_4k"],
+                            "size": "1048576",
+                            "md5Checksum": "md5_m1",
+                            "modifiedTime": "2026-01-01T00:00:00Z",
+                            "trashed": false
+                        },
+                        {
+                            "id": "vid_tv1",
+                            "name": "Episode1.mkv",
+                            "mimeType": "video/x-matroska",
+                            "parents": ["dir_tv"],
+                            "size": "1048576",
+                            "md5Checksum": "md5_tv1",
+                            "modifiedTime": "2026-01-01T00:00:00Z",
+                            "trashed": false
+                        }
+                    ]
+                }))
+            }),
+        )
+        .route(
+            "/drive/v3/changes",
+            get(|| async {
+                tokio::time::sleep(Duration::from_millis(4)).await;
+                Json(json!({
+                    "newStartPageToken": "tok_301",
+                    "changes": []
+                }))
+            }),
+        );
+
+    struct AbortOnDrop(tokio::task::JoinHandle<()>);
+    impl Drop for AbortOnDrop {
+        fn drop(&mut self) {
+            self.0.abort();
+        }
+    }
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base_url = format!("http://{}", listener.local_addr().unwrap());
+    let srv = AbortOnDrop(tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    }));
+
+    let coord = SyncCoordinator::new(
+        db.clone(),
+        GoogleDriveHub::new_with_base_urls("", 200.0, &base_url, &base_url).unwrap(),
+        IntegrationDispatcher::new().unwrap(),
+    );
+    coord
+        .gdrive
+        .set_test_token_uri_override(format!("{}/token", base_url));
+
+    let acc = make_test_sa_account_with_token_uri("acc_ord", format!("{}/token", base_url));
+    db.upsert_account(&acc).await.unwrap();
+
+    let drive = DriveRecord {
+        drive_id: "drv_ord".into(),
+        account_id: acc.id.clone(),
+        watch_account_id: String::new(),
+        pool_id: String::new(),
+        pull_concurrency_mode: "fixed".into(),
+        pull_concurrency: 1,
+        pull_stream_cap: 1,
+        pull_calibrated_at: None,
+        drive_name: "OrdDrive".into(),
+        remark: String::new(),
+        is_team_drive: true,
+        start_page_token: "tok_300".into(),
+        watch_channel_id: String::new(),
+        watch_resource_id: String::new(),
+        watch_expiration: None,
+        total_nodes: 5,
+        last_full_sync_at: None,
+        last_inc_sync_at: None,
+    };
+    db.upsert_drive(&drive).await.unwrap();
+    let seed_nodes = vec![
+        CloudNode {
+            id: "dir_movies".into(),
+            drive_id: "drv_ord".into(),
+            parent_id: "drv_ord".into(),
+            name: "Movies".into(),
+            mime_type: "application/vnd.google-apps.folder".into(),
+            is_dir: true,
+            size: 0,
+            md5_checksum: String::new(),
+            modified_time: 10,
+            shortcut_target_id: String::new(),
+            shortcut_target_mime: String::new(),
+            trashed: false,
+        },
+        CloudNode {
+            id: "dir_4k".into(),
+            drive_id: "drv_ord".into(),
+            parent_id: "dir_movies".into(),
+            name: "4K".into(),
+            mime_type: "application/vnd.google-apps.folder".into(),
+            is_dir: true,
+            size: 0,
+            md5_checksum: String::new(),
+            modified_time: 10,
+            shortcut_target_id: String::new(),
+            shortcut_target_mime: String::new(),
+            trashed: false,
+        },
+        CloudNode {
+            id: "dir_tv".into(),
+            drive_id: "drv_ord".into(),
+            parent_id: "drv_ord".into(),
+            name: "TV".into(),
+            mime_type: "application/vnd.google-apps.folder".into(),
+            is_dir: true,
+            size: 0,
+            md5_checksum: String::new(),
+            modified_time: 10,
+            shortcut_target_id: String::new(),
+            shortcut_target_mime: String::new(),
+            trashed: false,
+        },
+        CloudNode {
+            id: "vid_m1".into(),
+            drive_id: "drv_ord".into(),
+            parent_id: "dir_4k".into(),
+            name: "Movie1.mkv".into(),
+            mime_type: "video/x-matroska".into(),
+            is_dir: false,
+            size: 1048576,
+            md5_checksum: "md5_m1".into(),
+            modified_time: 10,
+            shortcut_target_id: String::new(),
+            shortcut_target_mime: String::new(),
+            trashed: false,
+        },
+        CloudNode {
+            id: "vid_tv1".into(),
+            drive_id: "drv_ord".into(),
+            parent_id: "dir_tv".into(),
+            name: "Episode1.mkv".into(),
+            mime_type: "video/x-matroska".into(),
+            is_dir: false,
+            size: 1048576,
+            md5_checksum: "md5_tv1".into(),
+            modified_time: 10,
+            shortcut_target_id: String::new(),
+            shortcut_target_mime: String::new(),
+            trashed: false,
+        },
+    ];
+    db.replace_drive_tree(&drive, &seed_nodes).await.unwrap();
+
+    let mut parent_task = make_test_meta_task("drv_ord", &parent_strm, &mount_dir);
+    parent_task.id = "task_ord_parent".into();
+    parent_task.cloud_monitor_path = "/OrdDrive/Movies".into();
+    parent_task.cloud_monitor_folder_id = "dir_movies".into();
+    parent_task.download_missing_meta = false;
+    db.upsert_task(&parent_task).await.unwrap();
+
+    let mut child_task = make_test_meta_task("drv_ord", &child_strm, &mount_dir);
+    child_task.id = "task_ord_child".into();
+    child_task.cloud_monitor_path = "/OrdDrive/Movies/4K".into();
+    child_task.cloud_monitor_folder_id = "dir_4k".into();
+    child_task.download_missing_meta = false;
+    db.upsert_task(&child_task).await.unwrap();
+
+    let mut disjoint_task = make_test_meta_task("drv_ord", &disjoint_strm, &mount_dir);
+    disjoint_task.id = "task_ord_disjoint".into();
+    disjoint_task.cloud_monitor_path = "/OrdDrive/TV".into();
+    disjoint_task.cloud_monitor_folder_id = "dir_tv".into();
+    disjoint_task.download_missing_meta = false;
+    db.upsert_task(&disjoint_task).await.unwrap();
+
+    let barrier = Arc::new(tokio::sync::Barrier::new(6));
+    let mut workers = Vec::new();
+
+    // Maintenance: full tree pulls
+    {
+        let c = coord.clone();
+        let b = barrier.clone();
+        workers.push(tokio::spawn(async move {
+            b.wait().await;
+            for _ in 0..3 {
+                let _ = c.pull_drive_full_tree("drv_ord").await;
+            }
+        }));
+    }
+    // Live incremental syncs
+    {
+        let c = coord.clone();
+        let b = barrier.clone();
+        workers.push(tokio::spawn(async move {
+            b.wait().await;
+            for _ in 0..4 {
+                let _ = c
+                    .run_drive_incremental_sync("drv_ord", "OrdInc", false)
+                    .await;
+            }
+        }));
+    }
+    // Dry-run incremental syncs
+    {
+        let c = coord.clone();
+        let b = barrier.clone();
+        workers.push(tokio::spawn(async move {
+            b.wait().await;
+            for _ in 0..4 {
+                let _ = c
+                    .run_drive_incremental_sync("drv_ord", "OrdDry", true)
+                    .await;
+            }
+        }));
+    }
+    // Overlapping parent full syncs
+    {
+        let c = coord.clone();
+        let b = barrier.clone();
+        workers.push(tokio::spawn(async move {
+            b.wait().await;
+            for _ in 0..3 {
+                let _ = c
+                    .run_task_full_sync("task_ord_parent", SyncTriggerMode::FullTree, false, false)
+                    .await;
+            }
+        }));
+    }
+    // Overlapping child full syncs
+    {
+        let c = coord.clone();
+        let b = barrier.clone();
+        workers.push(tokio::spawn(async move {
+            b.wait().await;
+            for _ in 0..3 {
+                let _ = c
+                    .run_task_full_sync("task_ord_child", SyncTriggerMode::FullTree, false, false)
+                    .await;
+            }
+        }));
+    }
+    // Disjoint TV full syncs (live + dry run)
+    {
+        let c = coord.clone();
+        let b = barrier.clone();
+        workers.push(tokio::spawn(async move {
+            b.wait().await;
+            for i in 0..4 {
+                let _ = c
+                    .run_task_full_sync(
+                        "task_ord_disjoint",
+                        SyncTriggerMode::FullTree,
+                        false,
+                        i % 2 == 1,
+                    )
+                    .await;
+            }
+        }));
+    }
+
+    tokio::time::timeout(Duration::from_secs(15), async {
+        for w in workers {
+            w.await.expect("lock-ordering stress worker must not panic");
+        }
+    })
+    .await
+    .expect(
+        "concurrent overlapping & disjoint full/incremental/maintenance stress must not deadlock",
+    );
+
+    drop(srv);
+    assert!(!coord.has_active_work());
+    assert!(coord
+        .maintenance_lock_for_drive("drv_ord")
+        .try_lock()
+        .is_ok());
+    assert!(coord
+        .incremental_lock_for_drive("drv_ord")
+        .try_lock()
+        .is_ok());
+    assert!(coord.try_lock_strm_dir(&parent_strm).is_some());
+    assert!(coord.try_lock_strm_dir(&disjoint_strm).is_some());
+    assert!(coord.lock_for_drive("drv_ord").try_lock().is_ok());
+}

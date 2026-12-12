@@ -3,7 +3,7 @@ import * as Dialog from '@radix-ui/react-dialog';
 import { X } from 'lucide-react';
 
 export function Modal({
-  open = true,
+  open,
   title,
   widthCls = 'max-w-3xl',
   onClose,
@@ -11,7 +11,7 @@ export function Modal({
   footer,
   children,
 }: {
-  open?: boolean;
+  open: boolean;
   title: string;
   widthCls?: string;
   onClose: () => void;
@@ -67,7 +67,7 @@ export function Modal({
             </div>
             <div className="flex-1 overflow-y-auto p-5">{children}</div>
             {footer && (
-              <div className="flex items-center justify-end gap-2 px-5 py-3 border-t border-slate-200/80 dark:border-zinc-800/90 bg-slate-50/75 dark:bg-zinc-900/85">
+              <div className="flex items-center justify-end gap-2 px-5 py-3 border-t border-slate-200/80 dark:border-zinc-800/90 bg-surface-subtle/75">
                 {footer}
               </div>
             )}

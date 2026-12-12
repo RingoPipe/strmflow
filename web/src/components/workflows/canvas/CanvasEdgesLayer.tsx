@@ -74,10 +74,10 @@ export const CanvasEdgesLayer = React.memo(function CanvasEdgesLayer({
         const stroke = highlighted
           ? 'var(--focus-ring-color)'
           : e.source_port === 'true'
-            ? '#10b981'
+            ? 'var(--edge-true)'
             : e.source_port === 'false'
-              ? '#f59e0b'
-              : '#94a3b8';
+              ? 'var(--edge-false)'
+              : 'var(--edge-default)';
         const marker = highlighted
           ? 'url(#wf-arrow-blue)'
           : e.source_port === 'true'
@@ -182,7 +182,7 @@ export const CanvasEdgesLayer = React.memo(function CanvasEdgesLayer({
             refY="4"
             orient="auto"
           >
-            <path d="M0,1 L7,4 L0,7 Z" fill="#94a3b8" />
+            <path d="M0,1 L7,4 L0,7 Z" fill="var(--edge-default)" />
           </marker>
           <marker
             id="wf-arrow-blue"
@@ -202,7 +202,7 @@ export const CanvasEdgesLayer = React.memo(function CanvasEdgesLayer({
             refY="4"
             orient="auto"
           >
-            <path d="M0,1 L7,4 L0,7 Z" fill="#10b981" />
+            <path d="M0,1 L7,4 L0,7 Z" fill="var(--edge-true)" />
           </marker>
           <marker
             id="wf-arrow-amber"
@@ -212,7 +212,7 @@ export const CanvasEdgesLayer = React.memo(function CanvasEdgesLayer({
             refY="4"
             orient="auto"
           >
-            <path d="M0,1 L7,4 L0,7 Z" fill="#f59e0b" />
+            <path d="M0,1 L7,4 L0,7 Z" fill="var(--edge-false)" />
           </marker>
         </defs>
 
@@ -224,10 +224,10 @@ export const CanvasEdgesLayer = React.memo(function CanvasEdgesLayer({
             fill="none"
             stroke={
               wiring.sourcePort === 'true'
-                ? '#10b981'
+                ? 'var(--edge-true)'
                 : wiring.sourcePort === 'false'
-                  ? '#f59e0b'
-                  : '#2563eb'
+                  ? 'var(--edge-false)'
+                  : 'var(--edge-active)'
             }
             strokeWidth={2}
             strokeDasharray="6 4"

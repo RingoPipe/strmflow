@@ -58,7 +58,7 @@ export function DriveTreeTab({ ctrl }: { ctrl: DriveTreeController }) {
             <CloudTreeBreadcrumbs
               breadcrumbs={breadcrumbs}
               onNavigate={(b) => currentDrive && browseDrive(currentDrive, b.id, b.name)}
-              className="flex flex-wrap items-center gap-1 text-xs bg-white dark:bg-zinc-900 border border-slate-200 dark:border-zinc-800 rounded-md px-3 h-8"
+              className="flex flex-wrap items-center gap-1 text-xs bg-surface-card border border-slate-200 dark:border-zinc-800 rounded-md px-3 h-8"
             />
           </div>
         }

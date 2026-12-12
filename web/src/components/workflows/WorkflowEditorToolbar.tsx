@@ -35,7 +35,7 @@ export function WorkflowEditorToolbar({
   onDeleteWorkflow: () => void;
 }) {
   return (
-    <div className="relative z-30 shrink-0 px-3.5 py-2.5 border-b border-slate-200 dark:border-zinc-800 flex flex-wrap items-center justify-between gap-2 bg-white dark:bg-zinc-900 rounded-t-xl">
+    <div className="relative z-30 shrink-0 px-3.5 py-2.5 border-b border-slate-200 dark:border-zinc-800 flex flex-wrap items-center justify-between gap-2 bg-surface-card rounded-t-xl">
       <div className="flex items-center gap-2.5 min-w-0">
         <input
           aria-label="工作流名称"
@@ -63,7 +63,7 @@ export function WorkflowEditorToolbar({
             onClick={onUndo}
             aria-label="撤销"
             title="撤销 (Ctrl+Z)"
-            className="inline-flex h-11 w-11 lg:h-8 lg:w-8 items-center justify-center rounded-md border border-control-border bg-white dark:bg-zinc-900 text-slate-600 dark:text-zinc-300 hover:bg-slate-50 dark:hover:bg-zinc-800 hover:border-control-border-hover disabled:opacity-40 disabled:cursor-not-allowed"
+            className="inline-flex h-11 w-11 lg:h-8 lg:w-8 items-center justify-center rounded-md border border-control-border bg-surface-card text-slate-600 dark:text-zinc-300 hover:bg-slate-50 dark:hover:bg-zinc-800 hover:border-control-border-hover disabled:opacity-40 disabled:cursor-not-allowed"
           >
             <Undo2 className="h-3.5 w-3.5" />
           </button>
@@ -73,7 +73,7 @@ export function WorkflowEditorToolbar({
             onClick={onRedo}
             aria-label="重做"
             title="重做 (Ctrl+Shift+Z)"
-            className="inline-flex h-11 w-11 lg:h-8 lg:w-8 items-center justify-center rounded-md border border-control-border bg-white dark:bg-zinc-900 text-slate-600 dark:text-zinc-300 hover:bg-slate-50 dark:hover:bg-zinc-800 hover:border-control-border-hover disabled:opacity-40 disabled:cursor-not-allowed"
+            className="inline-flex h-11 w-11 lg:h-8 lg:w-8 items-center justify-center rounded-md border border-control-border bg-surface-card text-slate-600 dark:text-zinc-300 hover:bg-slate-50 dark:hover:bg-zinc-800 hover:border-control-border-hover disabled:opacity-40 disabled:cursor-not-allowed"
           >
             <Redo2 className="h-3.5 w-3.5" />
           </button>
