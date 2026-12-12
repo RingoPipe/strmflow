@@ -594,6 +594,101 @@ async fn test_upsert_nodes_batch_and_update_resolve_paths_batch_atomicity() {
     assert_eq!(db.get_node("f1").await.unwrap().unwrap().parent_id, "dir_b");
 }
 
+#[tokio::test]
+async fn test_upsert_nodes_batch_preserves_rowid_and_skips_fts5_rewrites_on_unchanged_name() {
+    let tmp = TempDir::new().unwrap();
+    let db = Database::open(&tmp.path().join("batch_upsert_rowid.db")).unwrap();
+    let drive = sample_drive("drv_rid", "RowidRoot");
+    db.upsert_drive(&drive).await.unwrap();
+    db.replace_drive_tree(&drive, &[]).await.unwrap();
+
+    let mut node = sample_node("n1", "drv_rid", "drv_rid", "StableMovie.mkv", false);
+    db.upsert_nodes_batch(std::slice::from_ref(&node))
+        .await
+        .unwrap();
+
+    let rowid_before: i64 = {
+        let conn = db.lock_writer_raw();
+        let rid: i64 = conn
+            .query_row("SELECT rowid FROM gd_nodes WHERE id = 'n1'", [], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        conn.execute_batch(
+            "CREATE TABLE test_batch_fts_counts (event TEXT PRIMARY KEY, cnt INTEGER NOT NULL);
+             INSERT INTO test_batch_fts_counts VALUES ('ai', 0), ('ad', 0), ('au', 0);
+
+             CREATE TRIGGER test_batch_count_ai AFTER INSERT ON gd_nodes BEGIN
+                 UPDATE test_batch_fts_counts SET cnt = cnt + 1 WHERE event = 'ai';
+             END;
+             CREATE TRIGGER test_batch_count_ad AFTER DELETE ON gd_nodes BEGIN
+                 UPDATE test_batch_fts_counts SET cnt = cnt + 1 WHERE event = 'ad';
+             END;
+             CREATE TRIGGER test_batch_count_au AFTER UPDATE OF name ON gd_nodes
+             WHEN old.name != new.name BEGIN
+                 UPDATE test_batch_fts_counts SET cnt = cnt + 1 WHERE event = 'au';
+             END;",
+        )
+        .unwrap();
+        rid
+    };
+
+    let read_counts = || -> (i64, i64, i64) {
+        let conn = db.lock_writer_raw();
+        let ai: i64 = conn
+            .query_row(
+                "SELECT cnt FROM test_batch_fts_counts WHERE event = 'ai'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        let ad: i64 = conn
+            .query_row(
+                "SELECT cnt FROM test_batch_fts_counts WHERE event = 'ad'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        let au: i64 = conn
+            .query_row(
+                "SELECT cnt FROM test_batch_fts_counts WHERE event = 'au'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        (ai, ad, au)
+    };
+
+    node.size = 8192;
+    node.modified_time = 2_000;
+    db.upsert_nodes_batch(std::slice::from_ref(&node))
+        .await
+        .unwrap();
+    assert_eq!(read_counts(), (0, 0, 0));
+    let rowid_after_metadata: i64 = {
+        let conn = db.lock_writer_raw();
+        conn.query_row("SELECT rowid FROM gd_nodes WHERE id = 'n1'", [], |r| {
+            r.get(0)
+        })
+        .unwrap()
+    };
+    assert_eq!(rowid_before, rowid_after_metadata);
+
+    node.name = "RenamedMovie.mkv".to_string();
+    db.upsert_nodes_batch(std::slice::from_ref(&node))
+        .await
+        .unwrap();
+    assert_eq!(read_counts(), (0, 0, 1));
+    let rowid_after_rename: i64 = {
+        let conn = db.lock_writer_raw();
+        conn.query_row("SELECT rowid FROM gd_nodes WHERE id = 'n1'", [], |r| {
+            r.get(0)
+        })
+        .unwrap()
+    };
+    assert_eq!(rowid_before, rowid_after_rename);
+}
+
 #[test]
 fn test_find_folder_lookup_uses_four_column_seek_and_slash_fallback_parity() {
     let tmp = TempDir::new().unwrap();

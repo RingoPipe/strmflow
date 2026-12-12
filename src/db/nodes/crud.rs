@@ -36,12 +36,7 @@ impl BlockingWriteDb {
         let mut conn = self.lock_writer();
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         {
-            let mut stmt = tx.prepare_cached(
-                "INSERT OR REPLACE INTO gd_nodes (
-                    id, drive_id, parent_id, name, mime_type, is_dir, size,
-                    md5_checksum, modified_time, shortcut_target_id, shortcut_target_mime, trashed
-                ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
-            )?;
+            let mut stmt = tx.prepare_cached(UPSERT_GD_NODE_SQL)?;
             for n in nodes {
                 stmt.execute(params![
                     n.id,
