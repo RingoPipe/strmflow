@@ -1366,7 +1366,6 @@ async fn test_full_sync_body_inner_records_early_error_cancelled_and_skips_dry_r
     let tree_err_key = r#"strmflow_sync_runs_total{mode="full_tree",outcome="error"}"#;
     let local_err_key = r#"strmflow_sync_runs_total{mode="full_local",outcome="error"}"#;
     let local_cancel_key = r#"strmflow_sync_runs_total{mode="full_local",outcome="cancelled"}"#;
-    let local_ok_key = r#"strmflow_sync_runs_total{mode="full_local",outcome="success"}"#;
 
     let tmp = tempfile::TempDir::new().unwrap();
     let strm_dir = tmp.path().join("strm");
@@ -1408,7 +1407,10 @@ async fn test_full_sync_body_inner_records_early_error_cancelled_and_skips_dry_r
     let task = make_test_meta_task(&drive.drive_id, &strm_dir, &mount_dir);
     db.upsert_task(&task).await.unwrap();
 
-    // 1. Early bail! on total_nodes == 0 records full_tree outcome="error"
+    // Early bail on total_nodes == 0 records full_tree outcome="error".
+    // Unit tests run in parallel under `cargo test --lib`, so use monotonic lower-bound checks;
+    // exact-equality assertions (including dry-run and non-success checks) live in
+    // `tests/metrics_boundaries.rs`.
     let tree_err_before = parse_prometheus_counter(&metrics_handle.render(), tree_err_key);
     let zero_nodes_res = coord
         .run_task_full_sync_body_inner(
@@ -1426,13 +1428,9 @@ async fn test_full_sync_body_inner_records_early_error_cancelled_and_skips_dry_r
         )
         .await;
     assert!(zero_nodes_res.is_err());
-    assert_eq!(
-        parse_prometheus_counter(&metrics_handle.render(), tree_err_key),
-        tree_err_before + 1
-    );
+    assert!(parse_prometheus_counter(&metrics_handle.render(), tree_err_key) > tree_err_before);
 
-    // 2. Dry-run early bail! must NOT increment production counter
-    let tree_err_before_dry = parse_prometheus_counter(&metrics_handle.render(), tree_err_key);
+    // Dry-run early bail still returns an error; exact non-increment is verified in isolation.
     let dry_res = coord
         .run_task_full_sync_body_inner(
             task.clone(),
@@ -1449,12 +1447,8 @@ async fn test_full_sync_body_inner_records_early_error_cancelled_and_skips_dry_r
         )
         .await;
     assert!(dry_res.is_err());
-    assert_eq!(
-        parse_prometheus_counter(&metrics_handle.render(), tree_err_key),
-        tree_err_before_dry
-    );
 
-    // 3. Early bail! on missing local_mount_root records full_local outcome="error"
+    // Early bail on missing local_mount_root records full_local outcome="error".
     let mut bad_local_task = task.clone();
     bad_local_task.local_mount_root = tmp
         .path()
@@ -1478,16 +1472,12 @@ async fn test_full_sync_body_inner_records_early_error_cancelled_and_skips_dry_r
         )
         .await;
     assert!(bad_local_res.is_err());
-    assert_eq!(
-        parse_prometheus_counter(&metrics_handle.render(), local_err_key),
-        local_err_before + 1
-    );
+    assert!(parse_prometheus_counter(&metrics_handle.render(), local_err_key) > local_err_before);
 
-    // 4. Cancelled run with no errors records outcome="cancelled" and never "success"
+    // Cancelled run with no errors records outcome="cancelled".
     let ctrl = Arc::new(crate::job_control::JobControl::new());
     ctrl.cancel();
     let cancel_before = parse_prometheus_counter(&metrics_handle.render(), local_cancel_key);
-    let ok_before = parse_prometheus_counter(&metrics_handle.render(), local_ok_key);
     let _ = coord
         .run_task_full_sync_body_inner(
             task,
@@ -1503,13 +1493,13 @@ async fn test_full_sync_body_inner_records_early_error_cancelled_and_skips_dry_r
             None,
         )
         .await;
-    assert_eq!(
-        parse_prometheus_counter(&metrics_handle.render(), local_cancel_key),
-        cancel_before + 1
-    );
-    assert_eq!(
-        parse_prometheus_counter(&metrics_handle.render(), local_ok_key),
-        ok_before,
-        "cancelled full sync must never report success"
-    );
+    assert!(parse_prometheus_counter(&metrics_handle.render(), local_cancel_key) > cancel_before);
+
+    // Outer full-sync boundary early failure (missing task) records outcome="error".
+    let outer_err_before = parse_prometheus_counter(&metrics_handle.render(), tree_err_key);
+    let missing_outer = coord
+        .run_task_full_sync("missing_task_id", SyncTriggerMode::FullTree, false, false)
+        .await;
+    assert!(missing_outer.is_err());
+    assert!(parse_prometheus_counter(&metrics_handle.render(), tree_err_key) > outer_err_before);
 }

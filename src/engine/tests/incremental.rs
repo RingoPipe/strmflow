@@ -1644,7 +1644,7 @@ async fn test_watch_renewal_logs_and_records_metrics_on_db_error_api_error_and_s
     };
     db.upsert_drive(&drive).await.unwrap();
 
-    // 1. Missing drive record -> error metric + ERROR log
+    // Missing drive record -> error metric + ERROR log.
     let err_before = parse_prometheus_counter(&metrics_handle.render(), err_key);
     assert!(
         !crate::engine::watch::renew_drive_watch_channel(
@@ -1656,15 +1656,12 @@ async fn test_watch_renewal_logs_and_records_metrics_on_db_error_api_error_and_s
         )
         .await
     );
-    assert_eq!(
-        parse_prometheus_counter(&metrics_handle.render(), err_key),
-        err_before + 1
-    );
+    assert!(parse_prometheus_counter(&metrics_handle.render(), err_key) > err_before);
     assert!(coord.log_ring.lock().iter().any(|e| e.level == "ERROR"
         && e.scope == "WatchRenew"
         && e.message.contains("drv_missing_u")));
 
-    // 2. Google Drive API error -> error metric + ERROR log
+    // Google Drive API error -> error metric + ERROR log.
     let err_before_api = parse_prometheus_counter(&metrics_handle.render(), err_key);
     assert!(
         !crate::engine::watch::renew_drive_watch_channel(
@@ -1676,15 +1673,12 @@ async fn test_watch_renewal_logs_and_records_metrics_on_db_error_api_error_and_s
         )
         .await
     );
-    assert_eq!(
-        parse_prometheus_counter(&metrics_handle.render(), err_key),
-        err_before_api + 1
-    );
+    assert!(parse_prometheus_counter(&metrics_handle.render(), err_key) > err_before_api);
     assert!(coord.log_ring.lock().iter().any(|e| e.level == "ERROR"
         && e.scope == "WatchRenew"
         && e.message.contains("续期注册失败")));
 
-    // 3. Successful renewal -> renewed metric + SUCCESS log
+    // Successful renewal -> renewed metric + SUCCESS log.
     fail_watch.store(false, Ordering::SeqCst);
     let ok_before = parse_prometheus_counter(&metrics_handle.render(), ok_key);
     assert!(
@@ -1697,12 +1691,9 @@ async fn test_watch_renewal_logs_and_records_metrics_on_db_error_api_error_and_s
         )
         .await
     );
-    assert_eq!(
-        parse_prometheus_counter(&metrics_handle.render(), ok_key),
-        ok_before + 1
-    );
+    assert!(parse_prometheus_counter(&metrics_handle.render(), ok_key) > ok_before);
 
-    // 4. DB read error (dropped gd_drives table on isolated DB) -> error metric + ERROR log
+    // DB read error (dropped gd_drives table on isolated DB) -> error metric + ERROR log.
     let bad_tmp = tempfile::TempDir::new().unwrap();
     let bad_db_path = bad_tmp.path().join("watch_bad_read.db");
     let bad_db = Database::open(&bad_db_path).unwrap();
@@ -1726,10 +1717,7 @@ async fn test_watch_renewal_logs_and_records_metrics_on_db_error_api_error_and_s
         )
         .await
     );
-    assert_eq!(
-        parse_prometheus_counter(&metrics_handle.render(), err_key),
-        err_before_db + 1
-    );
+    assert!(parse_prometheus_counter(&metrics_handle.render(), err_key) > err_before_db);
     assert!(bad_coord
         .log_ring
         .lock()
@@ -1757,7 +1745,8 @@ async fn test_incremental_sync_wrapper_records_early_error_cancelled_and_skips_d
         IntegrationDispatcher::new().unwrap(),
     );
 
-    // 1. Early DB error (missing drive) records outcome="error"
+    // Early DB error (missing drive) records outcome="error".
+    // Exact-equality and dry-run non-increment checks live in `tests/metrics_boundaries.rs`.
     let err_before = parse_prometheus_counter(&metrics_handle.render(), err_key);
     let missing_res = coord
         .run_drive_incremental_sync_with_job(
@@ -1769,13 +1758,8 @@ async fn test_incremental_sync_wrapper_records_early_error_cancelled_and_skips_d
         )
         .await;
     assert!(missing_res.is_err());
-    assert_eq!(
-        parse_prometheus_counter(&metrics_handle.render(), err_key),
-        err_before + 1
-    );
-
-    // 2. Dry-run early error must NOT increment production sync counter
-    let err_before_dry = parse_prometheus_counter(&metrics_handle.render(), err_key);
+    assert!(parse_prometheus_counter(&metrics_handle.render(), err_key) > err_before);
+    // Dry-run early error still returns an error; exact non-increment is verified in isolation.
     let dry_res = coord
         .run_drive_incremental_sync_with_job(
             "missing_drive_id",
@@ -1786,12 +1770,8 @@ async fn test_incremental_sync_wrapper_records_early_error_cancelled_and_skips_d
         )
         .await;
     assert!(dry_res.is_err());
-    assert_eq!(
-        parse_prometheus_counter(&metrics_handle.render(), err_key),
-        err_before_dry
-    );
 
-    // 3. Cancelled before start records outcome="cancelled"
+    // Cancelled before start records outcome="cancelled".
     let ctrl = crate::job_control::JobControl::new();
     ctrl.cancel();
     let cancel_before = parse_prometheus_counter(&metrics_handle.render(), cancel_key);
@@ -1805,12 +1785,9 @@ async fn test_incremental_sync_wrapper_records_early_error_cancelled_and_skips_d
         )
         .await;
     assert!(cancel_res.is_err());
-    assert_eq!(
-        parse_prometheus_counter(&metrics_handle.render(), cancel_key),
-        cancel_before + 1
-    );
+    assert!(parse_prometheus_counter(&metrics_handle.render(), cancel_key) > cancel_before);
 
-    // 4. Mount guard early return (Ok with non-empty errors) records outcome="error"
+    // Mount guard early return (Ok with non-empty errors) records outcome="error".
     let mut cfg = db.load_config().unwrap();
     cfg.mount_checks.push(CloudStatusRule {
         id: "mg_missing".into(),
@@ -1858,10 +1835,7 @@ async fn test_incremental_sync_wrapper_records_early_error_cancelled_and_skips_d
         .await
         .expect("mount guard returns Ok with error report");
     assert!(!mg_reports.is_empty() && !mg_reports[0].errors.is_empty());
-    assert_eq!(
-        parse_prometheus_counter(&metrics_handle.render(), err_key),
-        err_before_mg + 1
-    );
+    assert!(parse_prometheus_counter(&metrics_handle.render(), err_key) > err_before_mg);
 }
 
 #[tokio::test(flavor = "current_thread")]

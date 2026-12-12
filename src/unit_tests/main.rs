@@ -777,7 +777,7 @@ async fn test_join_set_reaping_and_draining_log_and_count_panics() {
     let sched_key = r#"strmflow_background_task_panics_total{pool="scheduled"}"#;
     let webhook_key = r#"strmflow_background_task_panics_total{pool="webhook"}"#;
 
-    // 1. Non-blocking try_join_next reaping catches panics, logs them, and increments counter.
+    // Non-blocking try_join_next reaping catches panics, logs them, and increments counter.
     let before_sched = parse_prometheus_counter(&metrics_handle.render(), sched_key);
     let mut sched_tasks = tokio::task::JoinSet::new();
     let ok_done = Arc::new(Notify::new());
@@ -816,7 +816,7 @@ async fn test_join_set_reaping_and_draining_log_and_count_panics() {
         "reaped panic must be emitted to realtime log ring"
     );
 
-    // 2. drain_join_set catches panics, logs them, and increments counter.
+    // drain_join_set catches panics, logs them, and increments counter.
     let before_webhook = parse_prometheus_counter(&metrics_handle.render(), webhook_key);
     let mut webhook_tasks = tokio::task::JoinSet::new();
     webhook_tasks.spawn(async {
@@ -841,7 +841,7 @@ async fn test_join_set_reaping_and_draining_log_and_count_panics() {
         "drained panic must be emitted to realtime log ring"
     );
 
-    // 3. Aborted/cancelled tasks on drain timeout must NOT increment the panic counter.
+    // Aborted/cancelled tasks on drain timeout must NOT increment the panic counter.
     let mut stalled_tasks = tokio::task::JoinSet::new();
     stalled_tasks.spawn(async {
         std::future::pending::<()>().await;

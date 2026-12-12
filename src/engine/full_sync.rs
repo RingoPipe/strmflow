@@ -1,3 +1,4 @@
+use super::full_sync_exec::{record_full_sync_metrics, FullSyncBodyArgs};
 use super::incremental::PendingTaskDownstream;
 use super::locks::lock_mutex_owned_cancellable;
 use super::pool::ResolvedReadPool;
@@ -24,6 +25,17 @@ pub(super) struct FullSyncLockedReq<'a> {
     pub(super) duplicate_policy: DuplicateStrmPolicy,
     pub(super) mode_override: Option<&'a str>,
     pub(super) skip_empty_history: bool,
+}
+
+struct FullSyncCoreArgs<'a> {
+    task_id: &'a str,
+    mode: SyncTriggerMode,
+    refresh_cloud_tree_first: bool,
+    dry_run: bool,
+    duplicate_policy: DuplicateStrmPolicy,
+    mode_override: Option<&'a str>,
+    skip_empty_history: bool,
+    existing_job: Option<(String, Arc<JobControl>)>,
 }
 
 pub(super) struct PendingMetaDl {
@@ -89,52 +101,75 @@ impl SyncCoordinator {
         duplicate_policy: DuplicateStrmPolicy,
         parent_ctrl: Option<&JobControl>,
     ) -> Result<SyncExecutionStats> {
-        if parent_ctrl.map(|c| c.is_cancelled()).unwrap_or(false) {
-            bail!("任务已取消");
-        }
-        let task_meta = self
-            .db
-            .get_task(task_id)
-            .await?
-            .ok_or_else(|| anyhow!("Task '{}' not found", task_id))?;
-        let drive_id = task_meta.drive_id.clone();
+        let t0 = Instant::now();
+        let mut task_job_guard = None;
+        let run_result: Result<(SyncExecutionStats, bool)> = async {
+            if parent_ctrl.map(|c| c.is_cancelled()).unwrap_or(false) {
+                bail!("任务已取消");
+            }
+            let task_meta = self
+                .db
+                .get_task(task_id)
+                .await?
+                .ok_or_else(|| anyhow!("Task '{}' not found", task_id))?;
+            let drive_id = task_meta.drive_id.clone();
 
-        let friendly_action = if dry_run {
-            "全量演练 (Dry-Run)"
-        } else if mode == SyncTriggerMode::FullLocal {
-            "本地挂载扫描"
-        } else {
-            "全量目录树同步"
-        };
-        let initial_phase = if !drive_id.is_empty() {
-            "正在等待网盘操作队列释放..."
-        } else {
-            "正在准备扫描..."
-        };
-        let task_job = self.begin_job(
-            "task_sync",
-            &task_meta.id,
-            &task_meta.name,
-            friendly_action,
-            initial_phase,
-        );
-        let ctrl = task_job.control();
-        if let Some(p) = parent_ctrl {
-            p.link_child(&ctrl);
-        }
-        let job_ctx = (task_job.id().to_string(), ctrl);
+            let friendly_action = if dry_run {
+                "全量演练 (Dry-Run)"
+            } else if mode == SyncTriggerMode::FullLocal {
+                "本地挂载扫描"
+            } else {
+                "全量目录树同步"
+            };
+            let initial_phase = if !drive_id.is_empty() {
+                "正在等待网盘操作队列释放..."
+            } else {
+                "正在准备扫描..."
+            };
+            let task_job = self.begin_job(
+                "task_sync",
+                &task_meta.id,
+                &task_meta.name,
+                friendly_action,
+                initial_phase,
+            );
+            let ctrl = task_job.control();
+            if let Some(p) = parent_ctrl {
+                p.link_child(&ctrl);
+            }
+            let job_ctx = (task_job.id().to_string(), ctrl);
+            // Keep the guard alive across metric recording because Drop cancels its JobControl.
+            task_job_guard = Some(task_job);
 
-        self.run_task_full_sync_core(
-            task_id,
+            self.run_task_full_sync_core_unmetered(FullSyncCoreArgs {
+                task_id,
+                mode,
+                refresh_cloud_tree_first,
+                dry_run,
+                duplicate_policy,
+                mode_override: None,
+                skip_empty_history: false,
+                existing_job: Some(job_ctx),
+            })
+            .await
+        }
+        .await;
+
+        let child_ctrl = task_job_guard.as_ref().map(|g| g.control());
+        let effective_ctrl = child_ctrl.as_deref().or(parent_ctrl);
+        record_full_sync_metrics(
             mode,
-            refresh_cloud_tree_first,
             dry_run,
-            duplicate_policy,
-            None,
-            false,
-            Some(job_ctx),
-        )
-        .await
+            match &run_result {
+                Ok((stats, was_cancelled)) => Ok((stats, *was_cancelled)),
+                Err(err) => Err(err),
+            },
+            effective_ctrl,
+            t0.elapsed().as_secs_f64(),
+        );
+        drop(task_job_guard);
+
+        run_result.map(|(stats, _)| stats)
     }
 
     /// Kept for compatibility with unit tests.
@@ -174,6 +209,49 @@ impl SyncCoordinator {
         skip_empty_history: bool,
         existing_job: Option<(String, Arc<JobControl>)>,
     ) -> Result<SyncExecutionStats> {
+        let t0 = Instant::now();
+        let existing_ctrl = existing_job.as_ref().map(|(_, ctrl)| Arc::clone(ctrl));
+        let run_result = self
+            .run_task_full_sync_core_unmetered(FullSyncCoreArgs {
+                task_id,
+                mode,
+                refresh_cloud_tree_first,
+                dry_run,
+                duplicate_policy,
+                mode_override,
+                skip_empty_history,
+                existing_job,
+            })
+            .await;
+
+        record_full_sync_metrics(
+            mode,
+            dry_run,
+            match &run_result {
+                Ok((stats, was_cancelled)) => Ok((stats, *was_cancelled)),
+                Err(err) => Err(err),
+            },
+            existing_ctrl.as_deref(),
+            t0.elapsed().as_secs_f64(),
+        );
+
+        run_result.map(|(stats, _)| stats)
+    }
+
+    async fn run_task_full_sync_core_unmetered(
+        &self,
+        args: FullSyncCoreArgs<'_>,
+    ) -> Result<(SyncExecutionStats, bool)> {
+        let FullSyncCoreArgs {
+            task_id,
+            mode,
+            refresh_cloud_tree_first,
+            dry_run,
+            duplicate_policy,
+            mode_override,
+            skip_empty_history,
+            existing_job,
+        } = args;
         let task = self
             .db
             .get_task(task_id)
@@ -413,8 +491,8 @@ impl SyncCoordinator {
             }
         }
 
-        let (stats, pending_downstream) = self
-            .run_task_full_sync_body_inner(
+        let (stats, pending_downstream, was_cancelled) = self
+            .run_task_full_sync_body_unmetered(FullSyncBodyArgs {
                 task,
                 cfg,
                 mode,
@@ -422,18 +500,18 @@ impl SyncCoordinator {
                 duplicate_policy,
                 mode_override,
                 skip_empty_history,
-                Some((task_job_id, task_ctrl)),
+                existing_job: Some((task_job_id, task_ctrl)),
                 pre_sync_tree_notice,
-                false,
-                None,
-            )
+                drive_lock_held: false,
+                window_overlay: None,
+            })
             .await?;
 
         if let Some(pd) = pending_downstream {
             self.dispatch_pending_downstream(vec![pd]).await;
         }
 
-        Ok(stats)
+        Ok((stats, was_cancelled))
     }
 
     /// Caller MUST hold `self.lock_for_drive(&task.drive_id)` whenever `task.drive_id` is non-empty!

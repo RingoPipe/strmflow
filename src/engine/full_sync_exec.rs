@@ -22,9 +22,60 @@ use std::time::{Duration, Instant};
 use uuid::Uuid;
 use walkdir::WalkDir;
 
-fn is_cancelled_error(err: &anyhow::Error) -> bool {
+pub(super) fn is_cancelled_error(err: &anyhow::Error) -> bool {
     let msg = err.to_string();
     msg.contains("任务已取消") || msg.contains("已手动停止")
+}
+
+pub(super) fn record_full_sync_metrics(
+    mode: SyncTriggerMode,
+    dry_run: bool,
+    stats_and_cancel: Result<(&SyncExecutionStats, bool), &anyhow::Error>,
+    ctrl: Option<&JobControl>,
+    elapsed_secs: f64,
+) {
+    if dry_run {
+        return;
+    }
+    let sync_mode = match mode {
+        SyncTriggerMode::FullTree => "full_tree",
+        SyncTriggerMode::FullLocal => "full_local",
+        SyncTriggerMode::IncrementalApi => "incremental",
+        SyncTriggerMode::RealtimeWebhook => "realtime_webhook",
+    };
+    let outcome = match stats_and_cancel {
+        Ok((stats, was_cancelled)) => {
+            if !stats.errors.is_empty() {
+                "error"
+            } else if was_cancelled {
+                "cancelled"
+            } else {
+                "success"
+            }
+        }
+        Err(err) => {
+            if ctrl.is_some_and(|c| c.is_cancelled()) || is_cancelled_error(err) {
+                "cancelled"
+            } else {
+                "error"
+            }
+        }
+    };
+    crate::metrics::record_sync_run(sync_mode, outcome, elapsed_secs);
+}
+
+pub(super) struct FullSyncBodyArgs<'a> {
+    pub(super) task: SyncTask,
+    pub(super) cfg: AppConfig,
+    pub(super) mode: SyncTriggerMode,
+    pub(super) dry_run: bool,
+    pub(super) duplicate_policy: DuplicateStrmPolicy,
+    pub(super) mode_override: Option<&'a str>,
+    pub(super) skip_empty_history: bool,
+    pub(super) existing_job: Option<(String, Arc<JobControl>)>,
+    pub(super) pre_sync_tree_notice: Option<String>,
+    pub(super) drive_lock_held: bool,
+    pub(super) window_overlay: Option<(&'a str, &'a StagedTreeOverlay)>,
 }
 
 #[derive(Clone)]
@@ -202,7 +253,7 @@ impl SyncCoordinator {
     #[allow(clippy::too_many_arguments)]
     pub(super) async fn run_task_full_sync_body_inner(
         &self,
-        mut task: SyncTask,
+        task: SyncTask,
         cfg: AppConfig,
         mode: SyncTriggerMode,
         dry_run: bool,
@@ -214,161 +265,177 @@ impl SyncCoordinator {
         drive_lock_held: bool,
         window_overlay: Option<(&str, &StagedTreeOverlay)>,
     ) -> Result<(SyncExecutionStats, Option<PendingTaskDownstream>)> {
+        let t0 = Instant::now();
+        let existing_ctrl = existing_job.as_ref().map(|(_, ctrl)| Arc::clone(ctrl));
+        let run_result = self
+            .run_task_full_sync_body_unmetered(FullSyncBodyArgs {
+                task,
+                cfg,
+                mode,
+                dry_run,
+                duplicate_policy,
+                mode_override,
+                skip_empty_history,
+                existing_job,
+                pre_sync_tree_notice,
+                drive_lock_held,
+                window_overlay,
+            })
+            .await;
+
+        record_full_sync_metrics(
+            mode,
+            dry_run,
+            match &run_result {
+                Ok((stats, _, was_cancelled)) => Ok((stats, *was_cancelled)),
+                Err(err) => Err(err),
+            },
+            existing_ctrl.as_deref(),
+            t0.elapsed().as_secs_f64(),
+        );
+
+        run_result.map(|(stats, pending_downstream, _)| (stats, pending_downstream))
+    }
+
+    pub(super) async fn run_task_full_sync_body_unmetered(
+        &self,
+        args: FullSyncBodyArgs<'_>,
+    ) -> Result<(SyncExecutionStats, Option<PendingTaskDownstream>, bool)> {
+        let FullSyncBodyArgs {
+            mut task,
+            cfg,
+            mode,
+            dry_run,
+            duplicate_policy,
+            mode_override,
+            skip_empty_history,
+            existing_job,
+            pre_sync_tree_notice,
+            drive_lock_held,
+            window_overlay,
+        } = args;
         let friendly_action = Self::full_sync_friendly_action(mode, dry_run, mode_override);
         let (_owned_task_job, task_job_id, task_ctrl) =
             self.setup_full_sync_job(&task, friendly_action, existing_job);
 
         let t0 = Instant::now();
-        let run_result: Result<(SyncExecutionStats, Option<PendingTaskDownstream>, bool)> = async {
-            let mode_label = mode_override.unwrap_or(match mode {
-                SyncTriggerMode::FullLocal => "full_local",
-                _ => "full_tree",
-            });
-            let mut state = FullSyncRunState {
-                stats: SyncExecutionStats {
-                    task_id: task.id.clone(),
-                    task_name: task.name.clone(),
-                    mode: mode_label.to_string(),
-                    dry_run,
-                    ..Default::default()
-                },
-                was_cancelled: false,
-                scanned_entries_total: 0,
-                last_progress_report: Instant::now(),
-                expected_strm_paths: HashSet::new(),
-                expected_meta_paths: HashSet::new(),
-                downstream_events: Vec::new(),
-                extra_broadcasts: Vec::new(),
-                scanned_roots: Vec::new(),
-                folder_id_cache: HashMap::new(),
-                cached_read_pool: None,
-            };
-            if let Some(notice) = pre_sync_tree_notice {
-                state.stats.sample_actions.push(notice);
-            }
-            self.update_job_progress(
-                &task_job_id,
-                "正在扫描目录树并对账 STRM...".to_string(),
-                0,
-                None,
+        let mode_label = mode_override.unwrap_or(match mode {
+            SyncTriggerMode::FullLocal => "full_local",
+            _ => "full_tree",
+        });
+        let mut state = FullSyncRunState {
+            stats: SyncExecutionStats {
+                task_id: task.id.clone(),
+                task_name: task.name.clone(),
+                mode: mode_label.to_string(),
+                dry_run,
+                ..Default::default()
+            },
+            was_cancelled: false,
+            scanned_entries_total: 0,
+            last_progress_report: Instant::now(),
+            expected_strm_paths: HashSet::new(),
+            expected_meta_paths: HashSet::new(),
+            downstream_events: Vec::new(),
+            extra_broadcasts: Vec::new(),
+            scanned_roots: Vec::new(),
+            folder_id_cache: HashMap::new(),
+            cached_read_pool: None,
+        };
+        if let Some(notice) = pre_sync_tree_notice {
+            state.stats.sample_actions.push(notice);
+        }
+        self.update_job_progress(
+            &task_job_id,
+            "正在扫描目录树并对账 STRM...".to_string(),
+            0,
+            None,
+        );
+        if !skip_empty_history {
+            self.emit_log(
+                "INFO",
+                "TaskSync",
+                format!("任务 '{}' 开始执行「{}」...", task.name, friendly_action),
             );
-            if !skip_empty_history {
-                self.emit_log(
-                    "INFO",
-                    "TaskSync",
-                    format!("任务 '{}' 开始执行「{}」...", task.name, friendly_action),
-                );
-            }
-
-            let base_strm_root = PathBuf::from(&task.strm_output_dir);
-            let task_strm_roots = Self::collect_task_strm_roots(&task);
-            // Strict lock ordering: `strm_dir_locks` -> `drive_locks`.
-            let _fs_guard = if !drive_lock_held && !task_strm_roots.is_empty() {
-                Some(
-                    self.lock_for_strm_dirs_cancellable(&task_strm_roots, Some(&task_ctrl))
-                        .await?,
-                )
-            } else {
-                None
-            };
-            if !dry_run {
-                tokio::fs::create_dir_all(&base_strm_root).await?;
-            }
-
-            let rules = FullSyncRules::from_task(&task);
-            let run_ctx = FullSyncRunCtx {
-                mode,
-                mode_label,
-                friendly_action,
-                dry_run,
-                duplicate_policy,
-                skip_empty_history,
-                drive_lock_held,
-                rules: &rules,
-                task_job_id: &task_job_id,
-                task_ctrl: &task_ctrl,
-            };
-            let mappings = task.effective_mappings();
-            let mut snapshot = self
-                .load_full_sync_snapshot(
-                    &task,
-                    mode,
-                    &mappings,
-                    drive_lock_held,
-                    window_overlay,
-                    &task_ctrl,
-                )
-                .await?;
-
-            self.reconcile_full_sync_mappings(
-                &task,
-                &run_ctx,
-                &base_strm_root,
-                &mappings,
-                &mut snapshot,
-                &mut state,
-            )
-            .await?;
-
-            let orphans = self
-                .scan_orphan_files(&task, &rules, &task_ctrl, &mut state)
-                .await?;
-            self.execute_or_guard_orphan_strms(
-                &task,
-                dry_run,
-                drive_lock_held,
-                orphans.stale_strms,
-                &task_ctrl,
-                &mut state,
-            )
-            .await?;
-            self.reconcile_local_only_metadata(
-                &task,
-                &run_ctx,
-                &snapshot,
-                orphans.local_only_metas,
-                &mut state,
-            )
-            .await?;
-
-            state.stats.duration_ms = t0.elapsed().as_millis();
-            let was_cancelled = state.was_cancelled;
-            let (stats, pending_downstream) = self
-                .finalize_full_sync_run(&mut task, cfg, &run_ctx, state)
-                .await?;
-            Ok((stats, pending_downstream, was_cancelled))
         }
-        .await;
 
+        let base_strm_root = PathBuf::from(&task.strm_output_dir);
+        let task_strm_roots = Self::collect_task_strm_roots(&task);
+        // Strict lock ordering: `strm_dir_locks` -> `drive_locks`.
+        let _fs_guard = if !drive_lock_held && !task_strm_roots.is_empty() {
+            Some(
+                self.lock_for_strm_dirs_cancellable(&task_strm_roots, Some(&task_ctrl))
+                    .await?,
+            )
+        } else {
+            None
+        };
         if !dry_run {
-            let sync_mode = match mode {
-                SyncTriggerMode::FullTree => "full_tree",
-                SyncTriggerMode::FullLocal => "full_local",
-                SyncTriggerMode::IncrementalApi => "incremental",
-                SyncTriggerMode::RealtimeWebhook => "realtime_webhook",
-            };
-            let outcome = match &run_result {
-                Ok((stats, _, was_cancelled)) => {
-                    if !stats.errors.is_empty() {
-                        "error"
-                    } else if *was_cancelled {
-                        "cancelled"
-                    } else {
-                        "success"
-                    }
-                }
-                Err(err) => {
-                    if task_ctrl.is_cancelled() || is_cancelled_error(err) {
-                        "cancelled"
-                    } else {
-                        "error"
-                    }
-                }
-            };
-            crate::metrics::record_sync_run(sync_mode, outcome, t0.elapsed().as_secs_f64());
+            tokio::fs::create_dir_all(&base_strm_root).await?;
         }
 
-        run_result.map(|(stats, pending_downstream, _)| (stats, pending_downstream))
+        let rules = FullSyncRules::from_task(&task);
+        let run_ctx = FullSyncRunCtx {
+            mode,
+            mode_label,
+            friendly_action,
+            dry_run,
+            duplicate_policy,
+            skip_empty_history,
+            drive_lock_held,
+            rules: &rules,
+            task_job_id: &task_job_id,
+            task_ctrl: &task_ctrl,
+        };
+        let mappings = task.effective_mappings();
+        let mut snapshot = self
+            .load_full_sync_snapshot(
+                &task,
+                mode,
+                &mappings,
+                drive_lock_held,
+                window_overlay,
+                &task_ctrl,
+            )
+            .await?;
+
+        self.reconcile_full_sync_mappings(
+            &task,
+            &run_ctx,
+            &base_strm_root,
+            &mappings,
+            &mut snapshot,
+            &mut state,
+        )
+        .await?;
+
+        let orphans = self
+            .scan_orphan_files(&task, &rules, &task_ctrl, &mut state)
+            .await?;
+        self.execute_or_guard_orphan_strms(
+            &task,
+            dry_run,
+            drive_lock_held,
+            orphans.stale_strms,
+            &task_ctrl,
+            &mut state,
+        )
+        .await?;
+        self.reconcile_local_only_metadata(
+            &task,
+            &run_ctx,
+            &snapshot,
+            orphans.local_only_metas,
+            &mut state,
+        )
+        .await?;
+
+        state.stats.duration_ms = t0.elapsed().as_millis();
+        let was_cancelled = state.was_cancelled;
+        let (stats, pending_downstream) = self
+            .finalize_full_sync_run(&mut task, cfg, &run_ctx, state)
+            .await?;
+        Ok((stats, pending_downstream, was_cancelled))
     }
 
     fn full_sync_friendly_action(
