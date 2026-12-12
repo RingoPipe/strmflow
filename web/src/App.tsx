@@ -1,9 +1,16 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { AppConfig, ModuleTabKey, SyncTask, TaskFolderMapping } from './types';
 import { authApi } from './api/auth';
 import { subscribeUnauthorized } from './api/client';
 import { createEmptyTask } from './utils/taskHelpers';
-import { getInitialTab, navigateToTab, subscribeToNavigation } from './utils/router';
+import {
+  commitHistoryNavigation,
+  getCurrentHistoryIdx,
+  getInitialTab,
+  navigateToTab,
+  rollbackHistoryNavigation,
+  subscribeToNavigation,
+} from './utils/router';
 import { syncSseConnection } from './stores/sseLogStore';
 import { getHasActiveJobs, pollActiveJobs, resetActiveJobsStore } from './stores/activeJobsStore';
 import { resetOverviewStore } from './stores/overviewStore';
@@ -53,6 +60,9 @@ function AppShell() {
   const activeTabRef = useRef<ModuleTabKey>(activeTab);
   activeTabRef.current = activeTab;
   const pendingNavigationRef = useRef(false);
+  const pendingHistoryTargetRef = useRef<{ tab: ModuleTabKey; historyIdx: number | null } | null>(
+    null
+  );
 
   const navigateTab = useCallback(
     async (nextTab: ModuleTabKey) => {
@@ -70,23 +80,46 @@ function AppShell() {
     [confirmLeave]
   );
 
+  useLayoutEffect(() => {
+    if (mainRef.current) {
+      mainRef.current.scrollTop = 0;
+    }
+  }, [activeTab]);
+
   useEffect(() => {
     return subscribeToNavigation((nextTab) => {
-      if (nextTab === activeTabRef.current) return;
       if (pendingNavigationRef.current) {
-        navigateToTab(activeTabRef.current, { replace: true });
+        const pendingTarget = pendingHistoryTargetRef.current;
+        if (pendingTarget) {
+          rollbackHistoryNavigation(pendingTarget.tab, {
+            targetHistoryIdx: pendingTarget.historyIdx,
+            preserveCommittedIdx: true,
+          });
+        } else {
+          rollbackHistoryNavigation(activeTabRef.current);
+        }
+        return;
+      }
+      if (nextTab === activeTabRef.current) {
+        commitHistoryNavigation();
         return;
       }
       pendingNavigationRef.current = true;
+      pendingHistoryTargetRef.current = {
+        tab: nextTab,
+        historyIdx: getCurrentHistoryIdx(),
+      };
       void (async () => {
         try {
           const allowed = await confirmLeave();
           if (!allowed) {
-            navigateToTab(activeTabRef.current, { replace: true });
+            rollbackHistoryNavigation(activeTabRef.current);
             return;
           }
+          commitHistoryNavigation(nextTab);
           setActiveTab(nextTab);
         } finally {
+          pendingHistoryTargetRef.current = null;
           pendingNavigationRef.current = false;
         }
       })();
