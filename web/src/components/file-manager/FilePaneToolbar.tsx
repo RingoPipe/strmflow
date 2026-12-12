@@ -112,7 +112,7 @@ export function FilePaneToolbar({ ctrl }: { ctrl: FilePaneController }) {
         onRefresh={() => void refreshCurrent(false)}
       />
 
-      <div className="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2 border-b border-slate-100 dark:border-zinc-800/80 bg-slate-50/40 dark:bg-zinc-950/30">
+      <div className="flex flex-col items-stretch lg:flex-row lg:flex-wrap lg:items-center lg:justify-between gap-2 px-3.5 py-2 border-b border-slate-100 dark:border-zinc-800/80 bg-slate-50/40 dark:bg-zinc-950/30">
         <ToolbarSearchFilter
           isGdrive={isGdrive}
           searchMode={searchMode}

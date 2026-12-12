@@ -35,6 +35,7 @@ export {
   FormField,
   FieldGroup,
   FormRow,
+  Checkbox,
   Switch,
 } from './ui/FormControls';
 export type {
@@ -43,6 +44,7 @@ export type {
   SearchFieldProps,
   FormFieldProps,
   FieldGroupProps,
+  CheckboxProps,
 } from './ui/FormControls';
 
 export { IconButton } from './ui/IconButton';

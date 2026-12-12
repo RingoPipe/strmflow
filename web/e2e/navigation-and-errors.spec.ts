@@ -19,10 +19,10 @@ test.describe('Lazy tab navigation and panel ErrorBoundary isolation', () => {
     await sidebar.locator('button', { hasText: '同步任务' }).first().click();
     await expect(page.getByRole('heading', { level: 1, name: '同步任务' })).toBeVisible();
 
-    // Navigate to StoragePanel whose chunk request aborts -> caught by panel-scoped ErrorBoundary
+    // Navigate to StoragePanel whose chunk request aborts -> caught by PanelErrorBoundary
     await sidebar.locator('button', { hasText: '挂载与缓存' }).first().click();
     await expect(
-      page.getByRole('heading', { level: 2, name: '当前面板加载或渲染失败' })
+      page.getByRole('heading', { level: 2, name: '挂载与缓存 加载失败' })
     ).toBeVisible();
 
     // Sidebar and top header remain mounted and interactive
@@ -33,7 +33,7 @@ test.describe('Lazy tab navigation and panel ErrorBoundary isolation', () => {
     await sidebar.locator('button', { hasText: '仪表盘' }).first().click();
     await expect(page.getByRole('heading', { level: 1, name: '仪表盘' })).toBeVisible();
     await expect(
-      page.getByRole('heading', { level: 2, name: '当前面板加载或渲染失败' })
+      page.getByRole('heading', { level: 2, name: '挂载与缓存 加载失败' })
     ).toHaveCount(0);
   });
 });

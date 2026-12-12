@@ -74,7 +74,10 @@ impl SyncCoordinator {
         phase: &str,
     ) -> (String, ActiveJob, Arc<JobControl>) {
         let id = Uuid::new_v4().to_string();
-        let can_pause = matches!(kind, "tree_pull" | "sa_provision" | "workflow");
+        let can_pause = matches!(
+            kind,
+            "tree_pull" | "sa_provision" | "sa_cleanup" | "workflow"
+        );
         let can_cancel = matches!(
             kind,
             "tree_pull"
@@ -82,6 +85,7 @@ impl SyncCoordinator {
                 | "drive_dedupe"
                 | "drive_inc"
                 | "sa_provision"
+                | "sa_cleanup"
                 | "workflow"
                 | "approval_execute"
         );
