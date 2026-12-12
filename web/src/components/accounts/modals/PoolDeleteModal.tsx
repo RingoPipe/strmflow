@@ -71,7 +71,7 @@ export function PoolDeleteModal({
                 </div>
               </div>
             </label>
-            <label className="flex items-start gap-2.5 rounded-lg border border-slate-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 p-2.5 cursor-pointer">
+            <label className="flex items-start gap-2.5 rounded-lg border border-slate-200 dark:border-zinc-800 bg-surface-card p-2.5 cursor-pointer">
               <input
                 type="radio"
                 name="deletePoolScope"
@@ -91,8 +91,8 @@ export function PoolDeleteModal({
             </label>
           </div>
         </FieldGroup>
-        <div className="rounded-lg border border-slate-200 dark:border-zinc-800 bg-slate-50/70 dark:bg-zinc-900/50 p-2.5 flex flex-wrap items-center justify-between gap-2">
-          <span className="text-[11px] text-slate-600 dark:text-zinc-400">
+        <div className="rounded-lg border border-slate-200 dark:border-zinc-800 bg-surface-subtle/70 p-2.5 flex flex-wrap items-center justify-between gap-2">
+          <span className="text-[11px] text-ink-muted">
             需要连同共享盘权限、域名群组或 GCP 云端 SA 一起彻底清理？
           </span>
           <button
@@ -101,7 +101,7 @@ export function PoolDeleteModal({
               onClose();
               onOpenFullCleanup(pool);
             }}
-            className="inline-flex items-center gap-1 rounded border border-slate-300 dark:border-zinc-700 bg-white dark:bg-zinc-900 px-2.5 py-1 text-[11px] font-medium text-slate-700 dark:text-zinc-200 hover:bg-slate-50 dark:hover:bg-zinc-800"
+            className="inline-flex items-center gap-1 rounded border border-slate-300 dark:border-zinc-700 bg-surface-card px-2.5 py-1 text-[11px] font-medium text-slate-700 dark:text-zinc-200 hover:bg-slate-50 dark:hover:bg-zinc-800"
           >
             <span>打开全链路清理</span>
             <ArrowRight className="h-3.5 w-3.5 shrink-0" />

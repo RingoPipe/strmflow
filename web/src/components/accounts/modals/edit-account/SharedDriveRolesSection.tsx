@@ -29,7 +29,7 @@ export function SharedDriveRolesSection({
   onApplyDriveRoles,
 }: SharedDriveRolesSectionProps) {
   return (
-    <div className="mt-3 rounded-lg border border-slate-200 dark:border-zinc-800 bg-slate-50/70 dark:bg-zinc-900/50 p-3.5 space-y-2.5">
+    <div className="mt-3 rounded-lg border border-slate-200 dark:border-zinc-800 bg-surface-subtle/70 p-3.5 space-y-2.5">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div>
           <div className="text-xs font-semibold text-slate-800 dark:text-zinc-100">
@@ -53,7 +53,7 @@ export function SharedDriveRolesSection({
           <button
             type="button"
             onClick={onClearSelectedDrives}
-            className="text-ink-muted hover:underline dark:text-zinc-400"
+            className="text-ink-muted hover:underline"
           >
             清空
           </button>
@@ -61,12 +61,12 @@ export function SharedDriveRolesSection({
       </div>
 
       <div className="flex flex-wrap items-center gap-2">
-        <span className="text-xs text-slate-600 dark:text-zinc-400 shrink-0">执行管理员：</span>
+        <span className="text-xs text-ink-muted shrink-0">执行管理员：</span>
         <select
           aria-label="执行管理员"
           value={editingAcc.roleAdminId}
           onChange={(e) => onPatch({ roleAdminId: e.target.value })}
-          className="h-8 flex-1 min-w-[200px] rounded-md border border-slate-300 dark:border-zinc-700 bg-white dark:bg-zinc-900 px-2.5 text-xs text-slate-800 dark:text-zinc-100 focus:border-blue-600 focus:outline-none"
+          className="h-8 flex-1 min-w-[200px] rounded-md border border-slate-300 dark:border-zinc-700 bg-surface-card px-2.5 text-xs text-slate-800 dark:text-zinc-100 focus:border-blue-600 focus:outline-none"
         >
           <option value="">-- 请选择具备读写权限的共享盘管理员 --</option>
           {oauthAccounts.map((a) => (
@@ -87,7 +87,7 @@ export function SharedDriveRolesSection({
               className={`flex items-center justify-between gap-2 rounded-md border px-2.5 py-1.5 text-xs cursor-pointer transition-colors ${
                 checked
                   ? 'border-blue-400 bg-blue-50/70 dark:border-blue-700 dark:bg-blue-950/40'
-                  : 'border-slate-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 hover:border-slate-300 dark:hover:border-zinc-700'
+                  : 'border-slate-200 dark:border-zinc-800 bg-surface-card hover:border-slate-300 dark:hover:border-zinc-700'
               }`}
             >
               <span className="flex items-center gap-2 min-w-0">
@@ -108,12 +108,12 @@ export function SharedDriveRolesSection({
       </div>
 
       <div className="flex flex-wrap items-center gap-2 pt-0.5">
-        <span className="text-xs text-slate-600 dark:text-zinc-400 shrink-0">设为角色：</span>
+        <span className="text-xs text-ink-muted shrink-0">设为角色：</span>
         <select
           aria-label="设为角色"
           value={editingAcc.roleTarget}
           onChange={(e) => onPatch({ roleTarget: e.target.value })}
-          className="h-8 flex-1 min-w-[180px] rounded-md border border-slate-300 dark:border-zinc-700 bg-white dark:bg-zinc-900 px-2.5 text-xs text-slate-800 dark:text-zinc-100 focus:border-blue-600 focus:outline-none"
+          className="h-8 flex-1 min-w-[180px] rounded-md border border-slate-300 dark:border-zinc-700 bg-surface-card px-2.5 text-xs text-slate-800 dark:text-zinc-100 focus:border-blue-600 focus:outline-none"
         >
           {DRIVE_ROLE_TARGET_OPTIONS.map((opt) => (
             <option key={opt.value} value={opt.value}>
@@ -141,7 +141,7 @@ export function SharedDriveRolesSection({
         <div
           role="status"
           aria-live="polite"
-          className="space-y-1 rounded-md border border-slate-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 p-2 text-[11px]"
+          className="space-y-1 rounded-md border border-slate-200 dark:border-zinc-800 bg-surface-card p-2 text-[11px]"
         >
           {editingAcc.roleResults.map((r) => (
             <div key={r.drive_id} className="space-y-0.5">

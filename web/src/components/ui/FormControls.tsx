@@ -339,7 +339,7 @@ export function FormField({
   tip,
   extra,
   className,
-  labelClassName = 'block text-xs font-medium text-slate-600 dark:text-zinc-400 mb-1',
+  labelClassName = 'block text-xs font-medium text-ink-muted mb-1',
   extraClassName = 'mt-1.5 text-[11px] text-ink-muted',
   children,
 }: FormFieldProps) {
@@ -406,7 +406,7 @@ export interface FieldGroupProps {
 
 export function FieldGroup({
   legend,
-  legendClassName = 'block w-full p-0 text-xs font-medium text-slate-600 dark:text-zinc-400 mb-2',
+  legendClassName = 'block w-full p-0 text-xs font-medium text-ink-muted mb-2',
   className,
   extra,
   extraClassName = 'mt-1.5 text-[11px] text-ink-muted',

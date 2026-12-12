@@ -125,7 +125,7 @@ export function WorkflowsPanel({
       {!draft ? (
         <WorkflowEmptyState drives={drives} tasks={tasks} onCreateWorkflow={createNewWorkflow} />
       ) : (
-        <div className="flex-1 min-w-0 flex flex-col rounded-xl border border-slate-200 dark:border-zinc-800 bg-white dark:bg-zinc-900">
+        <div className="flex-1 min-w-0 flex flex-col rounded-xl border border-slate-200 dark:border-zinc-800 surface-card">
           <WorkflowEditorToolbar
             draft={draft}
             dirty={dirty}
