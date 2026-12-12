@@ -1,4 +1,5 @@
 import { Suspense, lazy } from 'react';
+import { LazyModalPresence } from '../UiPrimitives';
 import type {
   AccountDriveRole,
   AccountPool,
@@ -92,57 +93,78 @@ export function OAuthStudioModals({ domain, modalState, actions }: OAuthStudioMo
   } = actions;
   return (
     <Suspense fallback={null}>
-      {discovered && (
-        <DiscoveredDrivesModal
-          discovered={discovered}
-          drives={drives}
-          onClose={onCloseDiscovered}
-          onRefreshAll={onRefreshAll}
-          notify={notify}
-        />
-      )}
+      <LazyModalPresence data={discovered}>
+        {(activeDiscovered, open) => (
+          <DiscoveredDrivesModal
+            open={open}
+            discovered={activeDiscovered}
+            drives={drives}
+            onClose={onCloseDiscovered}
+            onRefreshAll={onRefreshAll}
+            notify={notify}
+          />
+        )}
+      </LazyModalPresence>
 
-      {editingAccount && (
-        <EditAccountModal
-          key={editingAccount.id}
-          account={editingAccount}
-          accounts={accounts}
-          drives={drives}
-          accountDriveRoles={accountDriveRoles}
-          onClose={onCloseEdit}
-          onRefreshAll={onRefreshAll}
-          notify={notify}
-        />
-      )}
+      <LazyModalPresence data={editingAccount}>
+        {(activeAccount, open) => (
+          <EditAccountModal
+            key={activeAccount.id}
+            open={open}
+            account={activeAccount}
+            accounts={accounts}
+            drives={drives}
+            accountDriveRoles={accountDriveRoles}
+            onClose={onCloseEdit}
+            onRefreshAll={onRefreshAll}
+            notify={notify}
+          />
+        )}
+      </LazyModalPresence>
 
-      {showAddModal && (
-        <AddAccountModal
-          config={config}
-          accounts={accounts}
-          initialScopeMode={addInitialScopeMode}
-          onClose={onCloseAdd}
-          onRefreshAll={onRefreshAll}
-          notify={notify}
-        />
-      )}
+      <LazyModalPresence open={showAddModal}>
+        {(open) => (
+          <AddAccountModal
+            open={open}
+            config={config}
+            accounts={accounts}
+            initialScopeMode={addInitialScopeMode}
+            onClose={onCloseAdd}
+            onRefreshAll={onRefreshAll}
+            notify={notify}
+          />
+        )}
+      </LazyModalPresence>
 
-      {showAuditModal && (
-        <InvalidAccountAuditModal onClose={onCloseAudit} onCleaned={onRefreshAll} notify={notify} />
-      )}
+      <LazyModalPresence open={showAuditModal}>
+        {(open) => (
+          <InvalidAccountAuditModal
+            open={open}
+            onClose={onCloseAudit}
+            onCleaned={onRefreshAll}
+            notify={notify}
+          />
+        )}
+      </LazyModalPresence>
 
-      {directCleanupSas && directCleanupSas.length > 0 && (
-        <DirectSaCleanupModal
-          selectedSas={directCleanupSas}
-          accounts={accounts}
-          pools={pools}
-          drives={drives}
-          activeJobs={activeJobs}
-          onTriggerJobPoll={onTriggerJobPoll}
-          onClose={onCloseDirectCleanup}
-          onCleaned={onDirectCleanupCompleted}
-          notify={notify}
-        />
-      )}
+      <LazyModalPresence
+        data={directCleanupSas && directCleanupSas.length > 0 ? directCleanupSas : null}
+      >
+        {(selectedSas, open) => (
+          <DirectSaCleanupModal
+            open={open}
+            selectedSas={selectedSas}
+            accounts={accounts}
+            pools={pools}
+            drives={drives}
+            activeJobs={activeJobs}
+            onTriggerJobPoll={onTriggerJobPoll}
+            onClose={onCloseDirectCleanup}
+            onCleaned={onDirectCleanupCompleted}
+            notify={notify}
+          />
+        )}
+      </LazyModalPresence>
     </Suspense>
   );
 }

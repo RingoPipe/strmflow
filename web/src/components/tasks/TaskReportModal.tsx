@@ -9,12 +9,14 @@ import type {
 import { Modal, btnPrimaryCls, btnSecondaryCls, useConfirm } from '../UiPrimitives';
 
 export function TaskReportModal({
+  open = true,
   report,
   taskForReport,
   onClose,
   onOpenDriveDuplicates,
   onRunTask,
 }: {
+  open?: boolean;
   report: SyncExecutionStats;
   taskForReport: SyncTask | null;
   onClose: () => void;
@@ -59,6 +61,7 @@ export function TaskReportModal({
 
   return (
     <Modal
+      open={open}
       title={`运行结果 - ${report.task_name} (${report.dry_run ? '演练' : report.mode})`}
       widthCls={dupConflicts.length > 0 ? 'max-w-3xl' : 'max-w-2xl'}
       onClose={onClose}

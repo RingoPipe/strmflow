@@ -8,7 +8,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 use strmflow::api::{build_router, ApiState};
-use strmflow::db::Database;
+use strmflow::db::{Database, DEFAULT_SELF_UPLOAD_TTL_SECS};
 use strmflow::engine::{renew_drive_watch_channel, should_renew_watch_channel, SyncCoordinator};
 use strmflow::gdrive::GoogleDriveHub;
 use strmflow::integrations::IntegrationDispatcher;
@@ -67,6 +67,10 @@ const SHUTDOWN_DRAIN_TIMEOUT: Duration = Duration::from_secs(25);
 const SHUTDOWN_HTTP_DRAIN_CAP: Duration = Duration::from_secs(5);
 const SHUTDOWN_LOG_FLUSH_TIMEOUT: Duration = Duration::from_secs(3);
 const SHUTDOWN_WAL_CHECKPOINT_TIMEOUT: Duration = Duration::from_secs(3);
+const WAL_MAINTENANCE_THRESHOLD_BYTES: u64 = 32 * 1024 * 1024;
+const WAL_MAINTENANCE_INTERVAL: Duration = Duration::from_secs(30 * 60);
+const WAL_MAINTENANCE_TIMEOUT: Duration = Duration::from_secs(5);
+const SELF_UPLOADS_PRUNE_INTERVAL: Duration = Duration::from_secs(6 * 3600);
 const HEALTHCHECK_TIMEOUT: Duration = Duration::from_secs(5);
 
 #[derive(Debug, Clone, Copy)]
@@ -518,6 +522,88 @@ impl InFlightJobTracker {
     }
 }
 
+fn should_run_wal_maintenance(
+    wal_bytes: u64,
+    last_run: Option<Instant>,
+    now: Instant,
+    threshold_bytes: u64,
+    interval: Duration,
+) -> bool {
+    if wal_bytes >= threshold_bytes {
+        return true;
+    }
+    last_run
+        .map(|ts| now.saturating_duration_since(ts) >= interval)
+        .unwrap_or(false)
+}
+
+fn should_run_self_uploads_prune(
+    last_run: Option<Instant>,
+    now: Instant,
+    interval: Duration,
+) -> bool {
+    last_run
+        .map(|ts| now.saturating_duration_since(ts) >= interval)
+        .unwrap_or(true)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn schedule_sqlite_maintenance(
+    db: &Database,
+    in_flight: &InFlightJobTracker,
+    scheduled_tasks: &mut tokio::task::JoinSet<()>,
+    now: Instant,
+    last_wal_checkpoint: &mut Option<Instant>,
+    last_self_uploads_prune: &mut Option<Instant>,
+    wal_threshold_bytes: u64,
+    wal_interval: Duration,
+    wal_timeout: Duration,
+    self_uploads_prune_interval: Duration,
+    self_uploads_ttl_secs: i64,
+) {
+    let wal_bytes = db.wal_size_bytes();
+    if should_run_wal_maintenance(
+        wal_bytes,
+        *last_wal_checkpoint,
+        now,
+        wal_threshold_bytes,
+        wal_interval,
+    ) {
+        let db_bg = db.clone();
+        if in_flight.spawn_if_idle_on("sqlite_wal_checkpoint", scheduled_tasks, async move {
+            let _ = db_bg
+                .checkpoint_wal_best_effort("scheduled_maintenance", wal_timeout)
+                .await;
+        }) {
+            *last_wal_checkpoint = Some(now);
+        }
+    }
+
+    if should_run_self_uploads_prune(*last_self_uploads_prune, now, self_uploads_prune_interval) {
+        let db_bg = db.clone();
+        if in_flight.spawn_if_idle_on("sqlite_self_uploads_prune", scheduled_tasks, async move {
+            match db_bg
+                .prune_expired_self_uploads(self_uploads_ttl_secs)
+                .await
+            {
+                Ok(pruned) if pruned > 0 => {
+                    tracing::debug!(
+                        "Pruned {} expired self_uploads row(s) older than {}s",
+                        pruned,
+                        self_uploads_ttl_secs
+                    );
+                }
+                Ok(_) => {}
+                Err(err) => {
+                    tracing::warn!("Failed to prune expired self_uploads rows: {}", err);
+                }
+            }
+        }) {
+            *last_self_uploads_prune = Some(now);
+        }
+    }
+}
+
 fn spawn_background_schedulers(
     coord: SyncCoordinator,
     mut shutdown_rx: tokio::sync::watch::Receiver<bool>,
@@ -529,6 +615,8 @@ fn spawn_background_schedulers(
         let mut last_drive_fallback: HashMap<String, Instant> = HashMap::new();
         let mut fired_cron_minutes: HashMap<String, String> = HashMap::new();
         let mut last_log_cleanup_minute: Option<String> = None;
+        let mut last_wal_checkpoint: Option<Instant> = Some(Instant::now());
+        let mut last_self_uploads_prune: Option<Instant> = None;
         let in_flight = InFlightJobTracker::default();
         let mut scheduled_tasks: tokio::task::JoinSet<()> = tokio::task::JoinSet::new();
 
@@ -640,6 +728,20 @@ fn spawn_background_schedulers(
             );
 
             let now = Instant::now();
+
+            schedule_sqlite_maintenance(
+                &coord.db,
+                &in_flight,
+                &mut scheduled_tasks,
+                now,
+                &mut last_wal_checkpoint,
+                &mut last_self_uploads_prune,
+                WAL_MAINTENANCE_THRESHOLD_BYTES,
+                WAL_MAINTENANCE_INTERVAL,
+                WAL_MAINTENANCE_TIMEOUT,
+                SELF_UPLOADS_PRUNE_INTERVAL,
+                DEFAULT_SELF_UPLOAD_TTL_SECS,
+            );
 
             // Per-task interval incremental polling and periodic full tree sync
             let mut drives_to_poll_now = Vec::new();

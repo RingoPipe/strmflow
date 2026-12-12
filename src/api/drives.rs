@@ -753,6 +753,13 @@ async fn import_existing_sqlite_tree(
             })
             .await
             .map_err(internal_err)?;
+        st.coord
+            .db
+            .checkpoint_wal_best_effort(
+                "replace_drive_tree",
+                crate::db::BULK_WAL_CHECKPOINT_TIMEOUT,
+            )
+            .await;
     }
     st.coord.emit_log(
         "SUCCESS",

@@ -447,3 +447,204 @@ fn test_fts5_triggers_consistency_across_mutations_and_backfill() {
         .is_empty());
     assert_fts5_integrity(&db);
 }
+
+#[test]
+fn test_gd_nodes_upserts_preserve_rowid_and_skip_fts5_rewrites_on_unchanged_name() {
+    let tmp = TempDir::new().unwrap();
+    let db = Database::open(&tmp.path().join("fts5_upsert_counts.db"))
+        .unwrap()
+        .blocking();
+    assert!(db.inner.fts5_trigram_enabled);
+
+    let mut drive = sample_drive("drv_cnt", "CountDrive");
+    db.upsert_drive(&drive).unwrap();
+    let mut node = sample_node("n1", "drv_cnt", "drv_cnt", "StableTitle.mkv", false);
+    db.upsert_node(&node).unwrap();
+
+    let (root_rowid_before, node_rowid_before): (i64, i64) = {
+        let conn = db.inner.writer.lock();
+        let root_rid: i64 = conn
+            .query_row("SELECT rowid FROM gd_nodes WHERE id = 'drv_cnt'", [], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        let node_rid: i64 = conn
+            .query_row("SELECT rowid FROM gd_nodes WHERE id = 'n1'", [], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        conn.execute_batch(
+            "CREATE TABLE test_fts_trigger_counts (event TEXT PRIMARY KEY, cnt INTEGER NOT NULL);
+             INSERT INTO test_fts_trigger_counts VALUES ('ai', 0), ('ad', 0), ('au', 0);
+
+             CREATE TRIGGER test_count_gd_nodes_ai AFTER INSERT ON gd_nodes BEGIN
+                 UPDATE test_fts_trigger_counts SET cnt = cnt + 1 WHERE event = 'ai';
+             END;
+             CREATE TRIGGER test_count_gd_nodes_ad AFTER DELETE ON gd_nodes BEGIN
+                 UPDATE test_fts_trigger_counts SET cnt = cnt + 1 WHERE event = 'ad';
+             END;
+             CREATE TRIGGER test_count_gd_nodes_au AFTER UPDATE OF name ON gd_nodes
+             WHEN old.name != new.name BEGIN
+                 UPDATE test_fts_trigger_counts SET cnt = cnt + 1 WHERE event = 'au';
+             END;",
+        )
+        .unwrap();
+        (root_rid, node_rid)
+    };
+
+    let read_counts = || -> (i64, i64, i64) {
+        let conn = db.inner.writer.lock();
+        let ai: i64 = conn
+            .query_row(
+                "SELECT cnt FROM test_fts_trigger_counts WHERE event = 'ai'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        let ad: i64 = conn
+            .query_row(
+                "SELECT cnt FROM test_fts_trigger_counts WHERE event = 'ad'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        let au: i64 = conn
+            .query_row(
+                "SELECT cnt FROM test_fts_trigger_counts WHERE event = 'au'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        (ai, ad, au)
+    };
+
+    // Unchanged-name updates across upsert_node, commit_incremental_batch,
+    // record_self_uploads_and_upsert_nodes, and upsert_drive must not fire ai/ad/au.
+    node.size = 4096;
+    db.upsert_node(&node).unwrap();
+
+    node.modified_time = 2_000;
+    db.commit_incremental_batch("drv_cnt", std::slice::from_ref(&node), &[], &[], Some("t2"))
+        .unwrap();
+
+    node.md5_checksum = "md5_updated".to_string();
+    db.record_self_uploads_and_upsert_nodes(std::slice::from_ref(&node))
+        .unwrap();
+
+    drive.start_page_token = "tok_updated".to_string();
+    db.upsert_drive(&drive).unwrap();
+
+    assert_eq!(
+        read_counts(),
+        (0, 0, 0),
+        "unchanged-name upserts must not trigger INSERT, DELETE, or rename UPDATE FTS5 writes"
+    );
+
+    let (root_rowid_after, node_rowid_after): (i64, i64) = {
+        let conn = db.inner.writer.lock();
+        let root_rid: i64 = conn
+            .query_row("SELECT rowid FROM gd_nodes WHERE id = 'drv_cnt'", [], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        let node_rid: i64 = conn
+            .query_row("SELECT rowid FROM gd_nodes WHERE id = 'n1'", [], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        (root_rid, node_rid)
+    };
+    assert_eq!(root_rowid_before, root_rowid_after);
+    assert_eq!(node_rowid_before, node_rowid_after);
+
+    // Renaming via upsert_node must fire only the UPDATE trigger while keeping rowid stable.
+    node.name = "RenamedTitle.mkv".to_string();
+    db.upsert_node(&node).unwrap();
+    assert_eq!(read_counts(), (0, 0, 1));
+    let node_rowid_renamed: i64 = {
+        let conn = db.inner.writer.lock();
+        conn.query_row("SELECT rowid FROM gd_nodes WHERE id = 'n1'", [], |r| {
+            r.get(0)
+        })
+        .unwrap()
+    };
+    assert_eq!(node_rowid_before, node_rowid_renamed);
+    assert!(db
+        .search_drive_nodes("drv_cnt", "StableTitle", "all", 10)
+        .unwrap()
+        .is_empty());
+    assert_eq!(
+        db.search_drive_nodes("drv_cnt", "RenamedTitle", "all", 10)
+            .unwrap()
+            .len(),
+        1
+    );
+    assert_fts5_integrity(&db);
+}
+
+#[test]
+fn test_redundant_drive_parent_name_index_dropped_on_fresh_and_upgraded_dbs() {
+    let tmp = TempDir::new().unwrap();
+
+    let has_index = |db: &BlockingWriteDb, name: &str| -> bool {
+        let conn = db.inner.writer.lock();
+        conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'index' AND name = ?1)",
+            rusqlite::params![name],
+            |r| r.get::<_, i64>(0),
+        )
+        .unwrap()
+            != 0
+    };
+
+    // Fresh database must omit idx_nodes_drive_parent_name and create idx_self_uploads_uploaded_at.
+    let fresh_db = Database::open(&tmp.path().join("fresh_indexes.db"))
+        .unwrap()
+        .blocking();
+    assert!(
+        !has_index(&fresh_db, "idx_nodes_drive_parent_name"),
+        "fresh database must not create redundant idx_nodes_drive_parent_name"
+    );
+    assert!(
+        has_index(&fresh_db, "idx_nodes_drive_active_parent_name_dir"),
+        "active partial index must remain present"
+    );
+    assert!(
+        has_index(&fresh_db, "idx_self_uploads_uploaded_at"),
+        "self_uploads uploaded_at index must be created"
+    );
+
+    // Upgraded database that previously had idx_nodes_drive_parent_name must drop it on open.
+    let upgraded_path = tmp.path().join("upgraded_indexes.db");
+    {
+        let raw = Connection::open(&upgraded_path).unwrap();
+        raw.execute_batch(
+            "CREATE TABLE gd_nodes (
+                id TEXT PRIMARY KEY,
+                drive_id TEXT NOT NULL,
+                parent_id TEXT NOT NULL,
+                name TEXT NOT NULL,
+                mime_type TEXT NOT NULL,
+                is_dir INTEGER NOT NULL,
+                size INTEGER NOT NULL DEFAULT 0,
+                md5_checksum TEXT NOT NULL DEFAULT '',
+                modified_time INTEGER NOT NULL DEFAULT 0,
+                shortcut_target_id TEXT NOT NULL DEFAULT '',
+                shortcut_target_mime TEXT NOT NULL DEFAULT '',
+                trashed INTEGER NOT NULL DEFAULT 0
+            );
+            CREATE INDEX idx_nodes_drive_parent_name ON gd_nodes(drive_id, parent_id, name);",
+        )
+        .unwrap();
+    }
+
+    let upgraded_db = Database::open(&upgraded_path).unwrap().blocking();
+    assert!(
+        !has_index(&upgraded_db, "idx_nodes_drive_parent_name"),
+        "startup migration must drop legacy idx_nodes_drive_parent_name"
+    );
+    assert!(
+        has_index(&upgraded_db, "idx_self_uploads_uploaded_at"),
+        "startup migration must ensure idx_self_uploads_uploaded_at exists"
+    );
+}

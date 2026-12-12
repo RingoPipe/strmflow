@@ -2,6 +2,7 @@ import React, { memo } from 'react';
 import { Edit3, Eye, FolderOpen, MoreVertical, Trash2 } from 'lucide-react';
 import type { FmEntry } from '../../types';
 import { formatBytes } from '../../utils/format';
+import { Checkbox } from '../UiPrimitives';
 import { EntryIcon, formatUnixTime } from './fileManagerTypes';
 
 interface FilePaneRowViewFlags {
@@ -128,7 +129,7 @@ export const FilePaneRow = memo(function FilePaneRow({
       }`}
     >
       <td
-        className="px-3 py-2 align-middle"
+        className="px-0 lg:px-2 py-0 lg:py-1.5 align-middle text-center"
         onClick={(e) => {
           e.stopPropagation();
           if (e.target === e.currentTarget) {
@@ -137,10 +138,10 @@ export const FilePaneRow = memo(function FilePaneRow({
         }}
         onDoubleClick={(e) => e.stopPropagation()}
       >
-        <input
-          type="checkbox"
+        <Checkbox
           aria-label={`选择 ${entry.name}`}
           checked={checked}
+          onWrapperClick={(e) => e.stopPropagation()}
           onClick={(e) => e.stopPropagation()}
           onChange={(e) => {
             const nativeEv = e.nativeEvent as MouseEvent | KeyboardEvent;
@@ -155,7 +156,7 @@ export const FilePaneRow = memo(function FilePaneRow({
               true
             );
           }}
-          className="rounded border-slate-300 text-blue-600 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500/50"
+          className="cursor-pointer"
         />
       </td>
       <td className="px-2 py-2 align-middle min-w-0 overflow-hidden">

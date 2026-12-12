@@ -55,6 +55,7 @@ pub(super) fn should_use_bulk_fts5_rebuild_for_delete(
 impl Database {
     pub(super) fn migrate_on_conn(conn: &Connection) -> Result<bool> {
         Self::apply_base_schema_ddl(conn)?;
+        conn.execute("DROP INDEX IF EXISTS idx_nodes_drive_parent_name", [])?;
         Self::apply_incremental_column_migrations(conn);
         Self::backfill_media_activity_if_empty(conn)?;
         let fts5_trigram_enabled = Self::init_gd_nodes_fts5(conn);
@@ -111,8 +112,6 @@ impl Database {
                 shortcut_target_mime TEXT NOT NULL DEFAULT '',
                 trashed INTEGER NOT NULL DEFAULT 0
             );
-            CREATE INDEX IF NOT EXISTS idx_nodes_drive_parent_name
-                ON gd_nodes(drive_id, parent_id, name);
             CREATE INDEX IF NOT EXISTS idx_nodes_drive_active_parent_name_dir
                 ON gd_nodes(drive_id, parent_id, name, is_dir, id)
                 WHERE trashed = 0;
@@ -137,6 +136,8 @@ impl Database {
                 md5_checksum TEXT NOT NULL,
                 uploaded_at INTEGER NOT NULL
             );
+            CREATE INDEX IF NOT EXISTS idx_self_uploads_uploaded_at
+                ON self_uploads(uploaded_at);
 
             CREATE TABLE IF NOT EXISTS pending_approvals (
                 id TEXT PRIMARY KEY,

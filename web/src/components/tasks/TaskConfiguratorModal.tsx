@@ -16,6 +16,7 @@ import { TaskStrmTab } from './TaskStrmTab';
 import { type TaskEditTab, getEffectiveMappings } from './taskFormHelpers';
 
 export function TaskConfiguratorModal({
+  open = true,
   editing,
   editTab,
   drives,
@@ -29,6 +30,7 @@ export function TaskConfiguratorModal({
   onSave,
   onClose,
 }: {
+  open?: boolean;
   editing: SyncTask;
   editTab: TaskEditTab;
   drives: DriveRecord[];
@@ -44,6 +46,7 @@ export function TaskConfiguratorModal({
 }) {
   return (
     <Modal
+      open={open}
       title={editing.id ? `编辑任务 - ${editing.name}` : '新建同步任务'}
       widthCls="max-w-4xl"
       onClose={onClose}

@@ -316,10 +316,13 @@ export function WorkflowCanvas({
       <div
         data-canvas-bg="1"
         data-testid="workflow-canvas-transform"
-        style={{
-          transform: `translate(${pan.x}px, ${pan.y}px) scale(${zoom})`,
-          transformOrigin: '0 0',
-        }}
+        style={
+          {
+            transform: `translate(${pan.x}px, ${pan.y}px) scale(${zoom})`,
+            transformOrigin: '0 0',
+            '--canvas-zoom': zoom,
+          } as React.CSSProperties
+        }
         className="absolute inset-0"
       >
         <CanvasEdgesLayer

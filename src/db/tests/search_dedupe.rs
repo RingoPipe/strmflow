@@ -1086,7 +1086,7 @@ fn test_inspect_duplicate_siblings_summary_query_plans_use_covering_indexes() {
                         g.md5_checksum, g.modified_time, g.shortcut_target_id, g.shortcut_target_mime, g.trashed
                  FROM gd_nodes g
                  WHERE g.drive_id = ?1 AND g.parent_id = ?2 AND g.trashed = 0
-                 UNION ALL
+                 UNION
                  SELECT c.id, c.drive_id, c.parent_id, c.name, c.mime_type, c.is_dir, c.size,
                         c.md5_checksum, c.modified_time, c.shortcut_target_id, c.shortcut_target_mime, c.trashed
                  FROM gd_nodes c

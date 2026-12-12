@@ -7,6 +7,7 @@ import { formatBytes } from '../../../utils/format';
 import { getErrorMessage } from '../../../utils/error';
 
 export function PreviewEditModal({
+  open = true,
   medium,
   driveId,
   item,
@@ -15,6 +16,7 @@ export function PreviewEditModal({
   onSaved,
   notify,
 }: {
+  open?: boolean;
   medium: string;
   driveId: string;
   item: FmEntry;
@@ -76,6 +78,7 @@ export function PreviewEditModal({
 
   return (
     <Modal
+      open={open}
       title={`文件预览 · ${item.name}`}
       widthCls="max-w-3xl"
       onClose={() => !saving && onClose()}

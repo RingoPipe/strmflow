@@ -18,6 +18,7 @@ interface AuditFilterTab {
 }
 
 export interface InvalidAccountAuditModalProps {
+  open?: boolean;
   poolId?: string;
   poolName?: string;
   onClose: () => void;

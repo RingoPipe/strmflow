@@ -10,6 +10,7 @@ import {
 } from '../../UiPrimitives';
 
 interface MkdirModalProps {
+  open?: boolean;
   name: string;
   busy: boolean;
   onNameChange: (value: string) => void;
@@ -17,9 +18,17 @@ interface MkdirModalProps {
   onClose: () => void;
 }
 
-export function MkdirModal({ name, busy, onNameChange, onSubmit, onClose }: MkdirModalProps) {
+export function MkdirModal({
+  open = true,
+  name,
+  busy,
+  onNameChange,
+  onSubmit,
+  onClose,
+}: MkdirModalProps) {
   return (
     <Modal
+      open={open}
       title="新建文件夹"
       widthCls="max-w-sm"
       onClose={() => !busy && onClose()}

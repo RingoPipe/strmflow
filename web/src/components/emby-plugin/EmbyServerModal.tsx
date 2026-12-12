@@ -16,6 +16,7 @@ import { PathRulesEditor } from '../editors/RuleEditors';
 import { buildTaskPathMapping } from './embyPluginHelpers';
 
 interface EmbyServerModalProps {
+  open?: boolean;
   editing: ConfigArrayModalState<EmbyServerConfig>;
   tasks: SyncTask[];
   testInfo: EmbyTestResult | null;
@@ -27,6 +28,7 @@ interface EmbyServerModalProps {
 }
 
 export function EmbyServerModal({
+  open = true,
   editing,
   tasks,
   testInfo,
@@ -53,6 +55,7 @@ export function EmbyServerModal({
 
   return (
     <Modal
+      open={open}
       title={isEditing ? '编辑 Emby 服务器' : '添加 Emby 服务器'}
       widthCls="max-w-2xl"
       onClose={onClose}

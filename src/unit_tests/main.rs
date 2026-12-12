@@ -860,3 +860,138 @@ async fn test_join_set_reaping_and_draining_log_and_count_panics() {
         "aborted task must not be counted as a panic"
     );
 }
+
+#[tokio::test]
+async fn test_sqlite_maintenance_scheduler_checkpoints_wal_and_prunes_self_uploads() {
+    let now = Instant::now();
+    let threshold = 32 * 1024 * 1024;
+    let interval = Duration::from_secs(1800);
+
+    assert!(!should_run_wal_maintenance(
+        1024,
+        Some(now),
+        now + Duration::from_secs(60),
+        threshold,
+        interval,
+    ));
+    assert!(should_run_wal_maintenance(
+        threshold,
+        Some(now),
+        now + Duration::from_secs(15),
+        threshold,
+        interval,
+    ));
+    assert!(should_run_wal_maintenance(
+        0,
+        Some(now),
+        now + interval,
+        threshold,
+        interval,
+    ));
+
+    let prune_interval = Duration::from_secs(3600);
+    assert!(should_run_self_uploads_prune(None, now, prune_interval));
+    assert!(!should_run_self_uploads_prune(
+        Some(now),
+        now + Duration::from_secs(60),
+        prune_interval,
+    ));
+    assert!(should_run_self_uploads_prune(
+        Some(now),
+        now + prune_interval,
+        prune_interval,
+    ));
+
+    let tmp = tempfile::TempDir::new().unwrap();
+    let db_path = tmp.path().join("sched_maintenance.db");
+    let db = Database::open(&db_path).unwrap();
+    db.set_kv("wal_seed_key", "wal_seed_payload").await.unwrap();
+    assert!(db.wal_size_bytes() > 0);
+
+    db.record_self_upload("fresh_sched", "md5_fresh")
+        .await
+        .unwrap();
+    let now_ts = chrono::Utc::now().timestamp();
+    {
+        let conn = rusqlite::Connection::open(&db_path).unwrap();
+        conn.execute(
+            "INSERT INTO self_uploads (file_id, md5_checksum, uploaded_at) VALUES (?1, ?2, ?3)",
+            rusqlite::params![
+                "expired_sched",
+                "md5_exp",
+                now_ts - DEFAULT_SELF_UPLOAD_TTL_SECS - 60
+            ],
+        )
+        .unwrap();
+    }
+
+    let in_flight = InFlightJobTracker::default();
+    let mut scheduled_tasks = tokio::task::JoinSet::new();
+    let mut last_wal_checkpoint = Some(now);
+    let mut last_self_uploads_prune = None;
+
+    // Initial tick below WAL threshold prunes expired self_uploads without checkpointing WAL.
+    schedule_sqlite_maintenance(
+        &db,
+        &in_flight,
+        &mut scheduled_tasks,
+        now,
+        &mut last_wal_checkpoint,
+        &mut last_self_uploads_prune,
+        threshold,
+        interval,
+        Duration::from_secs(2),
+        prune_interval,
+        DEFAULT_SELF_UPLOAD_TTL_SECS,
+    );
+
+    assert_eq!(scheduled_tasks.len(), 1);
+    assert_eq!(last_self_uploads_prune, Some(now));
+    while scheduled_tasks.join_next().await.is_some() {}
+
+    assert!(!db.is_self_upload("expired_sched", "md5_exp").await.unwrap());
+    assert!(db.is_self_upload("fresh_sched", "md5_fresh").await.unwrap());
+    assert!(db.wal_size_bytes() > 0);
+
+    // Tick meeting WAL threshold spawns WAL checkpoint and truncates WAL to 0 bytes.
+    let wal_tick = now + Duration::from_secs(15);
+    schedule_sqlite_maintenance(
+        &db,
+        &in_flight,
+        &mut scheduled_tasks,
+        wal_tick,
+        &mut last_wal_checkpoint,
+        &mut last_self_uploads_prune,
+        1,
+        interval,
+        Duration::from_secs(2),
+        prune_interval,
+        DEFAULT_SELF_UPLOAD_TTL_SECS,
+    );
+
+    assert_eq!(scheduled_tasks.len(), 1);
+    assert_eq!(last_wal_checkpoint, Some(wal_tick));
+    while scheduled_tasks.join_next().await.is_some() {}
+
+    assert_eq!(
+        db.wal_size_bytes(),
+        0,
+        "scheduled maintenance must truncate WAL when threshold is reached"
+    );
+
+    // Immediate subsequent tick below threshold and before interval must spawn nothing.
+    schedule_sqlite_maintenance(
+        &db,
+        &in_flight,
+        &mut scheduled_tasks,
+        wal_tick + Duration::from_secs(15),
+        &mut last_wal_checkpoint,
+        &mut last_self_uploads_prune,
+        threshold,
+        interval,
+        Duration::from_secs(2),
+        prune_interval,
+        DEFAULT_SELF_UPLOAD_TTL_SECS,
+    );
+    assert!(scheduled_tasks.is_empty());
+}
