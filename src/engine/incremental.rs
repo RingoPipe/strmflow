@@ -1,7 +1,10 @@
 use super::helpers::{is_pure_attribute_touch, should_use_sync_rclone_barrier};
-use super::locks::{lock_mutex_cancellable, sleep_cancellable};
+use super::locks::{
+    lock_mutex_cancellable, lock_mutex_owned_cancellable, sleep_cancellable, StrmDirLockGuard,
+};
 use super::overlay::{IncrementalApplySnapshot, ResolvedCloudChange, StagedTreeOverlay};
 use super::pool::ResolvedReadPool;
+use super::task_apply::TaskDeferredTransferCtx;
 use super::SyncCoordinator;
 use crate::db::BlockingReadDb;
 use crate::gdrive::DriveChangeEntry;
@@ -103,6 +106,12 @@ impl<'a> IncrementalRunCtx<'a> {
     fn ctrl_ref(&self) -> Option<&JobControl> {
         self.effective_ctrl.map(|c| c.as_ref())
     }
+}
+
+struct IncrementalTaskTarget {
+    task: SyncTask,
+    fs_guard: Option<StrmDirLockGuard>,
+    task_roots: Vec<PathBuf>,
 }
 
 impl SyncCoordinator {
@@ -265,12 +274,13 @@ impl SyncCoordinator {
         );
         let effective_ctrl_ref = effective_ctrl.as_deref();
 
-        let task_strm_dirs: Vec<PathBuf> = tasks
-            .iter()
-            .flat_map(Self::collect_task_strm_roots)
-            .collect();
-        let inc_lock = self.incremental_lock_for_drive(drive_id);
-        let mut inc_guard = Some(lock_mutex_cancellable(&inc_lock, effective_ctrl_ref).await?);
+        // Dry runs never mutate local files or SQLite state and must not acquire exclusive locks.
+        let mut inc_guard = if !dry_run {
+            let inc_lock = self.incremental_lock_for_drive(drive_id);
+            Some(lock_mutex_owned_cancellable(inc_lock, effective_ctrl_ref).await?)
+        } else {
+            None
+        };
         let lock = self.lock_for_drive(drive_id);
 
         let run_ctx = IncrementalRunCtx {
@@ -301,11 +311,7 @@ impl SyncCoordinator {
                 IncrementalWindowOutcome::Ready(w) => *w,
             };
 
-            // Strict lock ordering: `drive_incremental_locks` -> `strm_dir_locks` -> `drive_locks`.
-            let _fs_guards = self
-                .lock_for_strm_dirs_cancellable(&task_strm_dirs, effective_ctrl_ref)
-                .await?;
-
+            // Strict lock ordering: acquire `drive_locks` briefly for snapshot without holding `strm_dir_locks`.
             let Some(apply_snapshot) = ({
                 let _drive_guard = lock_mutex_cancellable(&lock, effective_ctrl_ref).await?;
                 self.build_cas_apply_snapshot(
@@ -316,10 +322,11 @@ impl SyncCoordinator {
                 )
                 .await?
             }) else {
-                drop(_fs_guards);
                 continue;
             };
 
+            // Apply per-task under ready-first `strm_dir_locks`; every task releases its guard
+            // before network transfers and before the next task acquires its lock.
             let agg = self
                 .apply_changes_to_all_tasks(&run_ctx, &window, &apply_snapshot)
                 .await?;
@@ -337,7 +344,6 @@ impl SyncCoordinator {
                     .await?
                 };
                 if !committed {
-                    drop(_fs_guards);
                     continue;
                 }
                 self.emit_incremental_completion_events(
@@ -348,8 +354,7 @@ impl SyncCoordinator {
                 );
             }
 
-            // Release `_fs_guards` and `drive_incremental_locks` before deferred Rclone/Alist and downstream dispatch.
-            drop(_fs_guards);
+            // Release `drive_incremental_locks` before deferred Rclone/Alist and downstream dispatch.
             drop(inc_guard.take());
 
             self.dispatch_post_commit_incremental_notifications(
@@ -1321,68 +1326,179 @@ impl SyncCoordinator {
         window: &StagedIncrementalWindow,
         apply_snapshot: &IncrementalApplySnapshot,
     ) -> Result<TaskApplyAggregate> {
-        let mut all_reports = Vec::new();
-        let mut task_updates: Vec<(SyncTask, SyncExecutionStats)> = Vec::new();
-        let mut pending_downstream: Vec<PendingTaskDownstream> = Vec::new();
-        let mut pending_approval_batches: Vec<PendingApprovalBatch> = Vec::new();
-        let mut uploaded_meta_nodes: Vec<CloudNode> = Vec::new();
+        let mut agg = TaskApplyAggregate {
+            all_reports: Vec::new(),
+            task_updates: Vec::new(),
+            pending_downstream: Vec::new(),
+            pending_approval_batches: Vec::new(),
+            uploaded_meta_nodes: Vec::new(),
+        };
         let mut cached_read_pool: Option<ResolvedReadPool> = None;
+        let mut contended_tasks: Vec<(SyncTask, Vec<PathBuf>)> = Vec::new();
 
-        for mut task in ctx.tasks.iter().cloned() {
-            if ctx.ctrl_ref().is_some_and(|c| c.is_cancelled()) {
+        // Ready-first pass: apply immediately available tasks without waiting on contended tasks.
+        // Never hold one task's `strm_dir_locks` while acquiring another task's lock.
+        let effective_ctrl = ctx.ctrl_ref();
+        for task in ctx.tasks.iter().cloned() {
+            if effective_ctrl.map(|c| c.is_cancelled()).unwrap_or(false) {
                 bail!("任务已取消");
             }
-            let (rep, pd, maybe_batch, mut up_nodes) = self
-                .apply_changes_to_task_with_pool_snapshot(
-                    &task,
-                    &window.acc,
-                    &window.drive,
-                    &window.resolved_changes,
+            if ctx.dry_run {
+                self.apply_single_incremental_task(
+                    ctx,
+                    window,
                     apply_snapshot,
-                    ctx.cfg,
-                    ctx.trigger_source,
-                    ctx.dry_run,
+                    IncrementalTaskTarget {
+                        task,
+                        fs_guard: None,
+                        task_roots: Vec::new(),
+                    },
                     &mut cached_read_pool,
-                    ctx.inc_job_id,
-                    ctx.effective_ctrl,
+                    &mut agg,
                 )
                 .await?;
-            if let Some(pd) = pd {
-                pending_downstream.push(pd);
+                continue;
             }
-            if let Some(batch) = maybe_batch {
-                pending_approval_batches.push(batch);
+            let task_roots = Self::collect_task_strm_roots(&task);
+            if task_roots.is_empty() {
+                self.apply_single_incremental_task(
+                    ctx,
+                    window,
+                    apply_snapshot,
+                    IncrementalTaskTarget {
+                        task,
+                        fs_guard: None,
+                        task_roots,
+                    },
+                    &mut cached_read_pool,
+                    &mut agg,
+                )
+                .await?;
+                continue;
             }
-            uploaded_meta_nodes.append(&mut up_nodes);
-            let has_effective_activity = rep.strm_created > 0
-                || rep.strm_updated > 0
-                || rep.strm_deleted > 0
-                || rep.folders_fast_deleted > 0
-                || rep.meta_downloaded > 0
-                || rep.meta_uploaded > 0
-                || rep.meta_deleted_or_gc > 0
-                || rep.duplicate_siblings_spared > 0
-                || rep.wash_upgrades_refreshed > 0
-                || rep.circuit_breaker_triggered
-                || !rep.errors.is_empty();
-            if !ctx.dry_run && has_effective_activity {
-                task.last_run_at = Some(Utc::now());
-                task.last_status = format!(
-                    "{}: +{} / ~{} / -{} STRM",
-                    ctx.trigger_source, rep.strm_created, rep.strm_updated, rep.strm_deleted
-                );
-                task_updates.push((task, rep.clone()));
+            if let Some(fs_guard) = self.try_lock_for_strm_dirs(&task_roots) {
+                self.apply_single_incremental_task(
+                    ctx,
+                    window,
+                    apply_snapshot,
+                    IncrementalTaskTarget {
+                        task,
+                        fs_guard: Some(fs_guard),
+                        task_roots,
+                    },
+                    &mut cached_read_pool,
+                    &mut agg,
+                )
+                .await?;
+            } else {
+                contended_tasks.push((task, task_roots));
             }
-            all_reports.push(rep);
         }
 
-        Ok(TaskApplyAggregate {
-            all_reports,
-            task_updates,
-            pending_downstream,
-            pending_approval_batches,
-            uploaded_meta_nodes,
-        })
+        // Contended pass: await per-task `strm_dir_locks` for remaining tasks one at a time.
+        for (task, task_roots) in contended_tasks {
+            if effective_ctrl.map(|c| c.is_cancelled()).unwrap_or(false) {
+                bail!("任务已取消");
+            }
+            let fs_guard = self
+                .lock_for_strm_dirs_cancellable(&task_roots, effective_ctrl)
+                .await?;
+            self.apply_single_incremental_task(
+                ctx,
+                window,
+                apply_snapshot,
+                IncrementalTaskTarget {
+                    task,
+                    fs_guard: Some(fs_guard),
+                    task_roots,
+                },
+                &mut cached_read_pool,
+                &mut agg,
+            )
+            .await?;
+        }
+
+        Ok(agg)
+    }
+
+    async fn apply_single_incremental_task(
+        &self,
+        ctx: &IncrementalRunCtx<'_>,
+        window: &StagedIncrementalWindow,
+        apply_snapshot: &IncrementalApplySnapshot,
+        target: IncrementalTaskTarget,
+        cached_read_pool: &mut Option<ResolvedReadPool>,
+        agg: &mut TaskApplyAggregate,
+    ) -> Result<()> {
+        let IncrementalTaskTarget {
+            mut task,
+            fs_guard,
+            task_roots,
+        } = target;
+        let local_out = self
+            .apply_task_local_changes_snapshot(
+                &task,
+                &window.drive,
+                &window.resolved_changes,
+                apply_snapshot,
+                ctx.trigger_source,
+                ctx.dry_run,
+            )
+            .await?;
+
+        // Drop per-task `strm_dir_locks` BEFORE metadata downloads and uploads.
+        drop(fs_guard);
+
+        let lock_roots = if !ctx.dry_run && !task_roots.is_empty() {
+            Some(task_roots.as_slice())
+        } else {
+            None
+        };
+        let (rep, pd, maybe_batch, mut up_nodes) = self
+            .finish_task_deferred_transfers(
+                TaskDeferredTransferCtx {
+                    task: &task,
+                    acc: &window.acc,
+                    drive: &window.drive,
+                    cfg: ctx.cfg,
+                    dry_run: ctx.dry_run,
+                    lock_roots,
+                    job_id: ctx.inc_job_id,
+                    task_ctrl: ctx.effective_ctrl,
+                },
+                local_out,
+                cached_read_pool,
+            )
+            .await?;
+
+        if let Some(pd) = pd {
+            agg.pending_downstream.push(pd);
+        }
+        if let Some(batch) = maybe_batch {
+            agg.pending_approval_batches.push(batch);
+        }
+        agg.uploaded_meta_nodes.append(&mut up_nodes);
+        let has_effective_activity = rep.strm_created > 0
+            || rep.strm_updated > 0
+            || rep.strm_deleted > 0
+            || rep.folders_fast_deleted > 0
+            || rep.meta_downloaded > 0
+            || rep.meta_uploaded > 0
+            || rep.meta_deleted_or_gc > 0
+            || rep.duplicate_siblings_spared > 0
+            || rep.wash_upgrades_refreshed > 0
+            || rep.circuit_breaker_triggered
+            || !rep.errors.is_empty();
+        if !ctx.dry_run && has_effective_activity {
+            task.last_run_at = Some(Utc::now());
+            task.last_status = format!(
+                "{}: +{} / ~{} / -{} STRM",
+                ctx.trigger_source, rep.strm_created, rep.strm_updated, rep.strm_deleted
+            );
+            agg.task_updates.push((task, rep.clone()));
+        }
+        agg.all_reports.push(rep);
+        Ok(())
     }
 
     async fn commit_incremental_batch_cas(

@@ -39,7 +39,7 @@ export function ToolbarRootSelector({
   onLiveModeChange,
 }: ToolbarRootSelectorProps) {
   return (
-    <div className="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2.5 border-b border-slate-200/80 dark:border-zinc-800 bg-slate-50/70 dark:bg-zinc-900/80">
+    <div className="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2.5 border-b border-slate-200/80 dark:border-zinc-800 bg-surface-subtle/70">
       <div className="flex items-center gap-2 min-w-0 flex-1">
         {paneLabel && (
           <span
@@ -134,7 +134,7 @@ export function ToolbarRootSelector({
               实时刷新
             </button>
             <label
-              className="inline-flex items-center gap-1 text-[11px] text-slate-600 dark:text-zinc-400 cursor-pointer select-none pl-1"
+              className="inline-flex items-center gap-1 text-[11px] text-ink-muted cursor-pointer select-none pl-1"
               title="进入云端目录时实时查询 API"
             >
               <input

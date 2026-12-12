@@ -149,7 +149,7 @@ export function TargetDirPickerModal({
         </FormField>
 
         {listing && (
-          <div className="flex flex-wrap items-center gap-1 rounded-md bg-slate-50 dark:bg-zinc-900/70 border border-slate-200 dark:border-zinc-800 px-2.5 py-1.5 text-xs">
+          <div className="flex flex-wrap items-center gap-1 rounded-md bg-surface-subtle/70 border border-slate-200 dark:border-zinc-800 px-2.5 py-1.5 text-xs">
             {listing.breadcrumbs.map((b, i) => (
               <React.Fragment key={`${b.id}-${i}`}>
                 {i > 0 && <ChevronRight className="h-3 w-3 text-ink-muted" />}

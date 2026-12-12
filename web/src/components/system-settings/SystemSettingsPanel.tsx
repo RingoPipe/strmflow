@@ -76,7 +76,7 @@ export function SystemSettingsPanel({ config, onSaveConfig, notify }: SystemSett
   return (
     <div className="space-y-4">
       <div className="grid grid-cols-1 lg:grid-cols-[210px_1fr] gap-5 items-start">
-        <div className="rounded-lg border border-slate-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 p-2 space-y-1 shadow-sm">
+        <div className="rounded-lg border border-slate-200 dark:border-zinc-800 bg-surface-sidebar p-2 space-y-1 shadow-sm">
           {SETTINGS_SECTIONS.map((s) => (
             <button
               key={s.key}
@@ -85,7 +85,7 @@ export function SystemSettingsPanel({ config, onSaveConfig, notify }: SystemSett
               className={`w-full flex items-center justify-between text-left rounded-md px-3 py-2.5 lg:py-2 min-h-[44px] lg:min-h-0 text-[13px] font-medium transition-colors ${
                 sec === s.key
                   ? 'bg-blue-50 dark:bg-blue-950/60 text-blue-600 dark:text-blue-400 font-semibold'
-                  : 'text-slate-600 dark:text-zinc-400 hover:bg-slate-50 dark:hover:bg-zinc-800'
+                  : 'text-ink-muted hover:bg-slate-50 dark:hover:bg-zinc-800'
               }`}
             >
               <span>{s.label}</span>

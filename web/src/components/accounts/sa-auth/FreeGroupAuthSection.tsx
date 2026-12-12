@@ -38,7 +38,7 @@ export function FreeGroupAuthSection({
   }
 
   return (
-    <div className="rounded-lg border border-slate-200/80 dark:border-zinc-800 p-3.5 space-y-2 bg-slate-50/40 dark:bg-zinc-900/40">
+    <div className="rounded-lg border border-slate-200/80 dark:border-zinc-800 p-3.5 space-y-2 bg-surface-subtle/40">
       <FormRow label="已有 / 新建免费群邮箱 (选填)" tip="填免费群邮箱，或点右侧反查">
         <div className="space-y-2">
           <div className="flex flex-wrap gap-2">
@@ -89,7 +89,7 @@ export function FreeGroupAuthSection({
                     className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-[11px] transition-colors ${
                       active
                         ? 'border-indigo-500 bg-indigo-50 dark:bg-indigo-950/60 text-indigo-700 dark:text-indigo-200 font-medium'
-                        : 'border-slate-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 text-slate-700 dark:text-zinc-300 hover:border-indigo-300'
+                        : 'border-slate-200 dark:border-zinc-700 bg-surface-card text-slate-700 dark:text-zinc-300 hover:border-indigo-300'
                     }`}
                   >
                     <span className="font-mono">{fg.email}</span>
