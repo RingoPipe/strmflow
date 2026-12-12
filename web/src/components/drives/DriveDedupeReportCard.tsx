@@ -62,7 +62,7 @@ export function DriveDedupeReportCard({ report }: { report: DriveDedupeReport })
         </div>
       )}
 
-      <div className="max-h-56 overflow-y-auto rounded border border-slate-200 dark:border-zinc-800">
+      <div className="rounded border border-slate-200 dark:border-zinc-800">
         {report.actions.length === 0 ? (
           <div className="py-6 text-center text-xs text-ink-muted">
             当前范围和选项下无需执行任何整合操作
@@ -70,6 +70,7 @@ export function DriveDedupeReportCard({ report }: { report: DriveDedupeReport })
         ) : (
           <ScrollableTable
             label={report.dry_run ? '演练预览整合操作明细' : '整合执行操作明细'}
+            className="max-h-56 overflow-y-auto"
             tableClassName="w-full border-collapse text-xs"
           >
             <thead className="sr-only">

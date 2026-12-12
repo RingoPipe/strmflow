@@ -267,7 +267,7 @@ export const CanvasNodeCard = React.memo(function CanvasNodeCard({
           {run && (
             <span
               title={run.summary}
-              className={`inline-flex items-center gap-0.5 shrink-0 rounded px-1 py-0.5 font-mono text-[10px] font-medium ${
+              className={`pointer-events-auto inline-flex items-center gap-0.5 shrink-0 rounded px-1 py-0.5 font-mono text-[10px] font-medium ${
                 run.status === 'success'
                   ? 'bg-surface-success text-ink-success'
                   : run.status === 'failed'
