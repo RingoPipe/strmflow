@@ -79,6 +79,12 @@ opt-level = 3
 [profile.dev.package.subtle]
 opt-level = 3
 
+[profile.dev.package.rusqlite]
+opt-level = 3
+
+[profile.dev.package.libsqlite3-sys]
+opt-level = 3
+
 [profile.release]
 opt-level = 3
 lto = "thin"

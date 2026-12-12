@@ -28,6 +28,11 @@ use strmflow::models::{
 };
 use tempfile::TempDir;
 
+/// Shared gate so tests run in parallel by default (`.read()`) while tests that
+/// measure process-wide Prometheus SQLite reader-wait deltas acquire `.write()`
+/// to avoid cross-test metric noise.
+static SQLITE_METRICS_TEST_GATE: tokio::sync::RwLock<()> = tokio::sync::RwLock::const_new(());
+
 fn make_folder_node(id: &str, drive_id: &str, parent_id: &str, name: &str) -> CloudNode {
     CloudNode {
         id: id.to_string(),
@@ -77,6 +82,7 @@ fn make_file_node(
 
 #[tokio::test]
 async fn test_full_tree_sync_filtering_stale_cleanup_and_dry_run_isolation() {
+    let _metrics_gate = SQLITE_METRICS_TEST_GATE.read().await;
     let h = TestHarness::new().await;
     h.seed_account("acc1").await;
     let drv = h.seed_drive("drv_full", "acc1", "tok_full_1").await;
@@ -294,6 +300,7 @@ async fn test_full_tree_sync_filtering_stale_cleanup_and_dry_run_isolation() {
 
 #[tokio::test]
 async fn test_full_local_sync_filtering_stale_cleanup_and_dry_run_isolation() {
+    let _metrics_gate = SQLITE_METRICS_TEST_GATE.read().await;
     let h = TestHarness::new().await;
     let mount_tmp = tempfile::TempDir::new().unwrap();
     let mount_dir = mount_tmp.path().join("local_mount");
@@ -369,6 +376,7 @@ async fn test_full_local_sync_filtering_stale_cleanup_and_dry_run_isolation() {
 
 #[tokio::test]
 async fn test_incremental_create_rename_cross_folder_move_and_delete() {
+    let _metrics_gate = SQLITE_METRICS_TEST_GATE.read().await;
     let h = TestHarness::new().await;
     h.seed_account("acc1").await;
     let drv = h.seed_drive("drv_inc", "acc1", "tok_0").await;
@@ -518,6 +526,7 @@ async fn test_incremental_create_rename_cross_folder_move_and_delete() {
 
 #[tokio::test]
 async fn test_incremental_guarded_delete_approval_threshold_and_execution() {
+    let _metrics_gate = SQLITE_METRICS_TEST_GATE.read().await;
     let h = TestHarness::new().await;
     h.seed_account("acc1").await;
     let drv = h.seed_drive("drv_guard", "acc1", "tok_g0").await;
@@ -670,6 +679,7 @@ async fn test_incremental_guarded_delete_approval_threshold_and_execution() {
 
 #[tokio::test]
 async fn test_tree_pull_multipage_pagination_and_error_recovery() {
+    let _metrics_gate = SQLITE_METRICS_TEST_GATE.read().await;
     let h = TestHarness::new().await;
     h.seed_account("acc1").await;
     h.seed_drive("drv_pull", "acc1", "").await;
@@ -807,6 +817,7 @@ async fn handle_pool_media_download(
 
 #[tokio::test]
 async fn test_account_pool_resolution_healthy_cooled_down_disabled_and_write_roles() {
+    let _metrics_gate = SQLITE_METRICS_TEST_GATE.read().await;
     let mock_state = Arc::new(PoolAuthMockState::default());
     let app = Router::new()
         .route("/drive/v3/files/:id", get(handle_pool_media_download))
@@ -1047,6 +1058,7 @@ async fn test_account_pool_resolution_healthy_cooled_down_disabled_and_write_rol
 
 #[tokio::test]
 async fn test_job_lifecycle_state_transitions_and_shutdown_drain() {
+    let _metrics_gate = SQLITE_METRICS_TEST_GATE.read().await;
     let h = TestHarness::new().await;
     assert!(!h.coord.has_active_work());
 
@@ -1188,6 +1200,7 @@ async fn test_job_lifecycle_state_transitions_and_shutdown_drain() {
 
 #[tokio::test]
 async fn test_watch_channel_expiration_boundary_and_renewal_order() {
+    let _metrics_gate = SQLITE_METRICS_TEST_GATE.read().await;
     let h = TestHarness::new().await;
     h.seed_account("acc1").await;
 
@@ -1330,6 +1343,7 @@ fn parse_prom_metric_value(snapshot: &str, metric: &str) -> Option<f64> {
 
 #[tokio::test]
 async fn test_local_only_meta_upload_staging_full_tree_and_full_local() {
+    let _metrics_gate = SQLITE_METRICS_TEST_GATE.read().await;
     let h = TestHarness::new().await;
 
     // Spin up a local mock upload server so non-dry-run uploads verify parent folder IDs.
@@ -1499,6 +1513,7 @@ async fn test_local_only_meta_upload_staging_full_tree_and_full_local() {
 
 #[tokio::test]
 async fn test_local_only_meta_staging_eliminates_per_file_sqlite_round_trips() {
+    let _metrics_gate = SQLITE_METRICS_TEST_GATE.write().await;
     let handle = strmflow::metrics::install_prometheus_recorder().unwrap();
     let h = TestHarness::new().await;
     h.seed_account("acc_perf").await;
