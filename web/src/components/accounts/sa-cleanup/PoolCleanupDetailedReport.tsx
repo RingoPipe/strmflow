@@ -15,7 +15,7 @@ export function PoolCleanupDetailedReport({
   const isDone = !report.dry_run;
   const allCleanOk = isDone && report.errors.length === 0;
   const cleanupThCls =
-    'sticky top-0 z-10 px-3 py-2 text-left text-[11px] font-semibold text-slate-600 dark:text-zinc-300 bg-slate-100 dark:bg-zinc-900 border-b border-slate-200 dark:border-zinc-800 whitespace-nowrap';
+    'sticky top-0 z-10 px-3 py-2 text-left text-[11px] font-semibold text-slate-600 dark:text-zinc-300 bg-surface-subtle border-b border-slate-200 dark:border-zinc-800 whitespace-nowrap';
   const cleanupTdCls =
     'px-3 py-2 text-xs text-slate-800 dark:text-zinc-200 border-b border-slate-100 dark:border-zinc-800/70 align-middle';
   const summaryBadgeCls = allCleanOk
@@ -36,7 +36,7 @@ export function PoolCleanupDetailedReport({
           ? 'border-emerald-300 dark:border-emerald-700/80 bg-emerald-50/70 dark:bg-emerald-950/20'
           : isDone
             ? 'border-amber-300 dark:border-amber-700/80 bg-amber-50/60 dark:bg-amber-950/20'
-            : 'border-slate-200 dark:border-zinc-800 bg-slate-50/60 dark:bg-zinc-900/40'
+            : 'border-slate-200 dark:border-zinc-800 bg-surface-subtle/60'
       }`}
     >
       <div className="flex flex-wrap items-center justify-between gap-2">
@@ -111,7 +111,7 @@ export function PoolCleanupDetailedReport({
         report.gcp_sas_deleted > 0 &&
         report.local_sas_deleted === 0 &&
         !report.pool_deleted && (
-          <div className="rounded-md border border-slate-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 px-3 py-2 text-[11px] text-slate-600 dark:text-zinc-400 leading-relaxed">
+          <div className="rounded-md border border-slate-200 dark:border-zinc-800 bg-surface-card px-3 py-2 text-[11px] text-ink-muted leading-relaxed">
             云端 SA 已删除，本地记录尚未清理；可勾选上方「StrmFlow 本地记录清理」
             继续清理，或在号池删除弹窗中同步清理本地 SA。
           </div>
@@ -150,7 +150,7 @@ export function PoolCleanupDetailedReport({
             {report.drive_items.map((it, i) => (
               <tr
                 key={`${it.drive_id}-${it.permission_id}-${i}`}
-                className="hover:bg-slate-50/80 dark:hover:bg-zinc-900/60"
+                className="hover:bg-surface-subtle/80"
               >
                 <td className={`${cleanupTdCls} whitespace-nowrap font-medium`}>{it.drive_name}</td>
                 <td className={`${cleanupTdCls} whitespace-nowrap text-ink-muted`}>
@@ -196,10 +196,7 @@ export function PoolCleanupDetailedReport({
           </thead>
           <tbody>
             {report.org_group_members.map((m, i) => (
-              <tr
-                key={`${m.member_email}-${i}`}
-                className="hover:bg-slate-50/80 dark:hover:bg-zinc-900/60"
-              >
+              <tr key={`${m.member_email}-${i}`} className="hover:bg-surface-subtle/80">
                 <td className={`${cleanupTdCls} font-mono text-[11px] whitespace-nowrap`}>
                   {m.group_email}
                 </td>
@@ -245,10 +242,7 @@ export function PoolCleanupDetailedReport({
           </thead>
           <tbody>
             {report.gcp_sas.map((g, i) => (
-              <tr
-                key={`${g.project_id}-${g.sa_email}-${i}`}
-                className="hover:bg-slate-50/80 dark:hover:bg-zinc-900/60"
-              >
+              <tr key={`${g.project_id}-${g.sa_email}-${i}`} className="hover:bg-surface-subtle/80">
                 <td className={`${cleanupTdCls} font-mono text-[11px] whitespace-nowrap`}>
                   {g.project_id}
                 </td>
@@ -296,7 +290,7 @@ export function PoolCleanupDetailedReport({
           </thead>
           <tbody>
             {report.local_sas.map((ls) => (
-              <tr key={ls.account_id} className="hover:bg-slate-50/80 dark:hover:bg-zinc-900/60">
+              <tr key={ls.account_id} className="hover:bg-surface-subtle/80">
                 <td className={`${cleanupTdCls} whitespace-nowrap`}>{ls.name}</td>
                 <td className={`${cleanupTdCls} font-mono text-[11px] break-all`}>{ls.email}</td>
                 <td className={`${cleanupTdCls} whitespace-nowrap`}>

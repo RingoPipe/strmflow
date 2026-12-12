@@ -23,7 +23,7 @@ export function SaSourceConfigPanel({
       right={
         <ToggleButtonGroup
           ariaLabel="SA 来源模式"
-          className="inline-flex rounded-lg border border-slate-200 dark:border-zinc-700 bg-slate-100/80 dark:bg-zinc-900 p-0.5 text-xs"
+          className="inline-flex rounded-lg border border-slate-200 dark:border-zinc-700 bg-surface-subtle/80 p-0.5 text-xs"
         >
           <ToggleButton
             pressed={ctrl.sourceMode === 'generate'}
@@ -31,7 +31,7 @@ export function SaSourceConfigPanel({
             className={`rounded-md px-2.5 py-1 font-medium transition-colors ${
               ctrl.sourceMode === 'generate'
                 ? 'bg-white dark:bg-zinc-800 text-indigo-600 dark:text-indigo-400 shadow-xs'
-                : 'text-slate-600 dark:text-zinc-400'
+                : 'text-ink-muted'
             }`}
           >
             自动新建 SA
@@ -42,7 +42,7 @@ export function SaSourceConfigPanel({
             className={`rounded-md px-2.5 py-1 font-medium transition-colors ${
               ctrl.sourceMode === 'existing_pool'
                 ? 'bg-white dark:bg-zinc-800 text-indigo-600 dark:text-indigo-400 shadow-xs'
-                : 'text-slate-600 dark:text-zinc-400'
+                : 'text-ink-muted'
             }`}
           >
             使用已有号池 ({pools.length})

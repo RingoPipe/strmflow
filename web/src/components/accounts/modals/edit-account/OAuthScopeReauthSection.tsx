@@ -57,7 +57,7 @@ export function OAuthScopeReauthSection({
         </span>
         <ToggleButtonGroup
           ariaLabel="Google Drive 访问权限"
-          className="inline-flex items-center rounded-lg border border-slate-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 p-0.5 text-xs"
+          className="inline-flex items-center rounded-lg border border-slate-200 dark:border-zinc-700 bg-surface-card p-0.5 text-xs"
         >
           {DRIVE_SCOPE_OPTIONS.map((opt) => {
             const active = editingAcc.driveScope === opt.key;
@@ -119,7 +119,7 @@ export function OAuthScopeReauthSection({
       )}
 
       {editingAcc.reauthUrl && (
-        <div className="rounded-lg border border-slate-200 dark:border-zinc-800 bg-slate-50/70 dark:bg-zinc-900/60 p-3 space-y-2.5">
+        <div className="rounded-lg border border-slate-200 dark:border-zinc-800 bg-surface-subtle/70 p-3 space-y-2.5">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <span className="text-xs font-semibold text-slate-800 dark:text-zinc-100">
               重新授权链接已生成（完成后将自动原位更新当前账号）
@@ -137,7 +137,7 @@ export function OAuthScopeReauthSection({
               <CopyButton text={editingAcc.reauthUrl} label="复制链接" />
             </div>
           </div>
-          <div className="truncate rounded bg-white dark:bg-zinc-900 border border-slate-200 dark:border-zinc-800 px-2 py-1 font-mono text-[11px] text-slate-600 dark:text-zinc-300">
+          <div className="truncate rounded bg-surface-card border border-slate-200 dark:border-zinc-800 px-2 py-1 font-mono text-[11px] text-slate-600 dark:text-zinc-300">
             {editingAcc.reauthUrl}
           </div>
           <div className="text-[11px] text-ink-muted">
@@ -152,7 +152,7 @@ export function OAuthScopeReauthSection({
           expanded={editingAcc.showAdvancedReauth}
           controlsId={advancedReauthId}
           onClick={() => onPatch({ showAdvancedReauth: !editingAcc.showAdvancedReauth })}
-          className="inline-flex items-center gap-1 rounded text-[11px] font-medium text-ink-muted hover:text-blue-600 dark:text-zinc-400 dark:hover:text-blue-400"
+          className="inline-flex items-center gap-1 rounded text-[11px] font-medium text-ink-muted hover:text-blue-600 dark:hover:text-blue-400"
         >
           {editingAcc.showAdvancedReauth ? (
             <>
@@ -169,7 +169,7 @@ export function OAuthScopeReauthSection({
         {editingAcc.showAdvancedReauth && (
           <div
             id={advancedReauthId}
-            className="mt-2 space-y-2 rounded-md border border-slate-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 p-2.5"
+            className="mt-2 space-y-2 rounded-md border border-slate-200 dark:border-zinc-700 bg-surface-card p-2.5"
           >
             <div className="flex flex-wrap items-center gap-1.5">
               <span className="text-[11px] text-ink-muted">回调 URI：</span>

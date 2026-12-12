@@ -168,7 +168,7 @@ export const DuplicatesTable = memo(function DuplicatesTable({
               aria-label="每页显示组数"
               value={pageSize}
               onChange={(e) => setPageSize(Number(e.target.value) || 50)}
-              className="rounded border border-slate-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 px-1.5 py-0.5 text-xs text-slate-700 dark:text-zinc-200"
+              className="rounded border border-slate-200 dark:border-zinc-700 bg-surface-card px-1.5 py-0.5 text-xs text-slate-700 dark:text-zinc-200"
             >
               <option value={50}>50 组/页</option>
               <option value={100}>100 组/页</option>

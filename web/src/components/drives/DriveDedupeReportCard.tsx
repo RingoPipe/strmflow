@@ -16,7 +16,7 @@ const DEDUPE_ACTION_TAGS: Record<string, { label: string; cls: string }> = {
 
 export function DriveDedupeReportCard({ report }: { report: DriveDedupeReport }) {
   return (
-    <div className="space-y-2.5 rounded-lg border border-slate-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 p-3">
+    <div className="space-y-2.5 rounded-lg border border-slate-200 dark:border-zinc-800 bg-surface-card p-3">
       <div className="flex items-center justify-between text-xs">
         <span className="font-semibold text-slate-900 dark:text-zinc-100">
           {report.dry_run ? '演练预览 (Dry-Run) 报告' : '真实执行结果报告'}

@@ -43,7 +43,7 @@ export function MediaActivitiesTab({
           <div className="flex flex-wrap items-center gap-2.5">
             <ToggleButtonGroup
               ariaLabel="按媒体动态类型筛选"
-              className="inline-flex rounded-lg border border-slate-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 p-0.5"
+              className="inline-flex rounded-lg border border-slate-200 dark:border-zinc-700 bg-surface-card p-0.5"
             >
               {MEDIA_KIND_OPTIONS.map(([k, lbl]) => (
                 <ToggleButton

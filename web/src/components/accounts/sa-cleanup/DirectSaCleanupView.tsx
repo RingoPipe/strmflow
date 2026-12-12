@@ -39,7 +39,7 @@ export function DirectSaCleanupView({ ctrl }: { ctrl: SaCleanupController }) {
 
   return (
     <div className="space-y-3 text-xs">
-      <div className="rounded-lg border border-slate-200 dark:border-zinc-800 bg-slate-50/70 dark:bg-zinc-900/50 p-3 space-y-1.5">
+      <div className="rounded-lg border border-slate-200 dark:border-zinc-800 bg-surface-subtle/70 p-3 space-y-1.5">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="font-semibold text-slate-800 dark:text-zinc-100">
             待清理目标：{selectedSas.length} 个 Service Account
@@ -55,7 +55,7 @@ export function DirectSaCleanupView({ ctrl }: { ctrl: SaCleanupController }) {
           {selectedSas.map((sa) => (
             <span
               key={sa.id}
-              className="rounded border border-indigo-200/70 dark:border-indigo-900/60 bg-white dark:bg-zinc-900 px-2 py-0.5 font-mono text-[11px] text-slate-700 dark:text-zinc-300"
+              className="rounded border border-indigo-200/70 dark:border-indigo-900/60 bg-surface-card px-2 py-0.5 font-mono text-[11px] text-slate-700 dark:text-zinc-300"
             >
               {sa.name}
             </span>
@@ -157,7 +157,7 @@ export function DirectSaCleanupView({ ctrl }: { ctrl: SaCleanupController }) {
                           setGroupEmail(g.email);
                           setReport(null);
                         }}
-                        className="rounded border border-slate-200 dark:border-zinc-700 bg-slate-50 dark:bg-zinc-900 px-2 py-0.5 text-[10.5px] text-slate-600 dark:text-zinc-300 hover:border-blue-400"
+                        className="rounded border border-slate-200 dark:border-zinc-700 bg-surface-subtle px-2 py-0.5 text-[10.5px] text-slate-600 dark:text-zinc-300 hover:border-blue-400"
                       >
                         {g.email}
                       </button>
@@ -228,7 +228,7 @@ export function DirectSaCleanupView({ ctrl }: { ctrl: SaCleanupController }) {
       />
 
       {busy === 'execute' && (
-        <div className="rounded-lg border border-slate-200 dark:border-zinc-800 bg-slate-50/70 dark:bg-zinc-900/60 p-3 space-y-1.5">
+        <div className="rounded-lg border border-slate-200 dark:border-zinc-800 bg-surface-subtle/70 p-3 space-y-1.5">
           <div className="flex items-center justify-between text-slate-800 dark:text-zinc-100">
             <span className="inline-flex items-center gap-1.5 font-medium">
               <Loader2 className="h-3.5 w-3.5 animate-spin text-blue-600 dark:text-blue-400" />
@@ -260,7 +260,7 @@ export function DirectSaCleanupView({ ctrl }: { ctrl: SaCleanupController }) {
       )}
 
       {report && (
-        <div className="rounded-lg border border-slate-200 dark:border-zinc-800 bg-slate-50/70 dark:bg-zinc-900/50 p-3 space-y-2">
+        <div className="rounded-lg border border-slate-200 dark:border-zinc-800 bg-surface-subtle/70 p-3 space-y-2">
           <div className="flex flex-wrap items-center justify-between gap-2 font-semibold text-slate-800 dark:text-zinc-100">
             <span className="inline-flex items-center gap-1.5">
               {report.dry_run ? (
@@ -278,7 +278,7 @@ export function DirectSaCleanupView({ ctrl }: { ctrl: SaCleanupController }) {
           </div>
 
           <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-[11px]">
-            <div className="rounded bg-white dark:bg-zinc-900 px-2.5 py-1.5 border border-slate-200/70 dark:border-zinc-800">
+            <div className="rounded bg-surface-card px-2.5 py-1.5 border border-slate-200/70 dark:border-zinc-800">
               共享盘直加：
               <b>
                 {report.dry_run
@@ -286,7 +286,7 @@ export function DirectSaCleanupView({ ctrl }: { ctrl: SaCleanupController }) {
                   : `${report.drive_revoked}/${report.drive_matched}`}
               </b>
             </div>
-            <div className="rounded bg-white dark:bg-zinc-900 px-2.5 py-1.5 border border-slate-200/70 dark:border-zinc-800">
+            <div className="rounded bg-surface-card px-2.5 py-1.5 border border-slate-200/70 dark:border-zinc-800">
               域名群成员：
               <b>
                 {report.dry_run
@@ -294,7 +294,7 @@ export function DirectSaCleanupView({ ctrl }: { ctrl: SaCleanupController }) {
                   : `${report.org_group_members_removed}/${report.org_group_members_matched}`}
               </b>
             </div>
-            <div className="rounded bg-white dark:bg-zinc-900 px-2.5 py-1.5 border border-slate-200/70 dark:border-zinc-800">
+            <div className="rounded bg-surface-card px-2.5 py-1.5 border border-slate-200/70 dark:border-zinc-800">
               GCP 云端 SA：
               <b>
                 {report.dry_run
@@ -302,7 +302,7 @@ export function DirectSaCleanupView({ ctrl }: { ctrl: SaCleanupController }) {
                   : `${report.gcp_sas_deleted}/${report.gcp_sas_matched}`}
               </b>
             </div>
-            <div className="rounded bg-white dark:bg-zinc-900 px-2.5 py-1.5 border border-slate-200/70 dark:border-zinc-800">
+            <div className="rounded bg-surface-card px-2.5 py-1.5 border border-slate-200/70 dark:border-zinc-800">
               本地 SA + 号池移出：
               <b>
                 {report.dry_run
@@ -313,7 +313,7 @@ export function DirectSaCleanupView({ ctrl }: { ctrl: SaCleanupController }) {
           </div>
 
           {report.is_free_google_group && report.free_group_manage_url && (
-            <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-slate-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 px-2.5 py-2 text-[11px] text-slate-700 dark:text-zinc-300">
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-slate-200 dark:border-zinc-800 bg-surface-card px-2.5 py-2 text-[11px] text-slate-700 dark:text-zinc-300">
               <span>
                 免费群组 <b>{report.org_group_email}</b> 需在 Google Groups 网页手动移出所选
                 SA（已自动保留群组本身不动）：

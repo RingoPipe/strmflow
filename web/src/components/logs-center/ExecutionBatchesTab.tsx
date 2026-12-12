@@ -84,7 +84,7 @@ export function ExecutionBatchesTab({
               checked={onlyEffective}
               onChange={(e) => onOnlyEffectiveChange(e.target.checked)}
               label="隐藏无变更空跑（+0 / -0）"
-              wrapperClassName="gap-2 rounded-md border border-slate-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 px-3 lg:h-9 text-xs text-slate-700 dark:text-zinc-300"
+              wrapperClassName="gap-2 rounded-md border border-slate-200 dark:border-zinc-700 bg-surface-card px-3 lg:h-9 text-xs text-slate-700 dark:text-zinc-300"
             />
           </div>
         }

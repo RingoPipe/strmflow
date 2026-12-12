@@ -87,7 +87,7 @@ export function EmbyServersTable({
                   {srv.public_host || '-'}
                 </td>
                 <td className={`${tableTdCls} font-mono text-xs`}>{srv.time_delay}s</td>
-                <td className={`${tableTdCls} text-xs text-slate-600 dark:text-zinc-400`}>
+                <td className={`${tableTdCls} text-xs text-ink-muted`}>
                   {formatRefreshTriggers(srv)}
                 </td>
                 <td className={`${tableTdCls} font-mono text-xs`}>{srv.path_mappings.length} 条</td>

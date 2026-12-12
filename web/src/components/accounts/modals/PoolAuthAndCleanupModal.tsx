@@ -187,7 +187,7 @@ export function PoolAuthAndCleanupModal({
               </div>
 
               {authRunReport && (
-                <div className="space-y-3 rounded-lg border border-slate-200 dark:border-zinc-800 p-3 bg-slate-50/50 dark:bg-zinc-900/40 text-xs">
+                <div className="space-y-3 rounded-lg border border-slate-200 dark:border-zinc-800 p-3 bg-surface-subtle/50 text-xs">
                   <div className="font-medium text-slate-800 dark:text-zinc-200">
                     执行结果：群组 +{authRunReport.group_members_added} · 网盘权限 +
                     {authRunReport.drive_perms_created} / 更新 {authRunReport.drive_perms_updated} /
@@ -201,10 +201,7 @@ export function PoolAuthAndCleanupModal({
                     />
                   )}
                   {authRunReport.steps.map((s, idx) => (
-                    <div
-                      key={idx}
-                      className="flex items-start gap-1.5 text-[11px] text-slate-600 dark:text-zinc-400"
-                    >
+                    <div key={idx} className="flex items-start gap-1.5 text-[11px] text-ink-muted">
                       {s.ok ? (
                         <Check className="h-3.5 w-3.5 shrink-0 mt-0.5 text-emerald-600 dark:text-emerald-400" />
                       ) : (
