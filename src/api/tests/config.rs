@@ -2039,9 +2039,11 @@ async fn test_put_config_respects_blocking_fs_semaphore() {
 
     let tmp = tempfile::TempDir::new().unwrap();
     let work_tmp = tempfile::TempDir::new().unwrap();
-    let cfg = AppConfig::default();
+    let mut cfg = AppConfig::default();
+    cfg.logging.log_save_enabled = false;
     let token = cfg.auth.api_token.clone();
     let mut state = build_test_api_state(tmp.path(), &cfg);
+    let coord = state.coord.clone();
     let bounded_sem = Arc::new(tokio::sync::Semaphore::new(1));
     state.blocking_fs_semaphore = Arc::clone(&bounded_sem);
 
@@ -2085,6 +2087,7 @@ async fn test_put_config_respects_blocking_fs_semaphore() {
         .expect("put_config must complete once blocking_fs_semaphore permit is released")
         .unwrap();
     assert_eq!(resp.status(), StatusCode::OK);
+    coord.shutdown_log_writer().await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -2094,11 +2097,13 @@ async fn test_put_config_respects_login_verify_semaphore_only_when_hashing_new_p
 
     let tmp = tempfile::TempDir::new().unwrap();
     let mut cfg = AppConfig::default();
+    cfg.logging.log_save_enabled = false;
     cfg.auth.enabled = true;
     cfg.auth.username = "admin".to_string();
     cfg.auth.password = hash_password("InitialSecret-001!");
     cfg.auth.api_token = "cfg-sem-token-001".to_string();
     let state = build_test_api_state(tmp.path(), &cfg);
+    let coord = state.coord.clone();
     let sem = Arc::clone(&state.login_verify_semaphore);
     let app = build_router(state);
 
@@ -2164,4 +2169,5 @@ async fn test_put_config_respects_login_verify_semaphore_only_when_hashing_new_p
     .expect("put_config must complete once login_verify_semaphore permits are released")
     .unwrap();
     assert_eq!(ok_resp.status(), StatusCode::OK);
+    coord.shutdown_log_writer().await;
 }

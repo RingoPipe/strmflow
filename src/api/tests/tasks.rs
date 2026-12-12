@@ -535,9 +535,11 @@ async fn test_create_and_update_task_respect_blocking_fs_semaphore() {
     let work_tmp = tempfile::TempDir::new().unwrap();
     let strm_dir = work_tmp.path().join("strm_out");
     std::fs::create_dir_all(&strm_dir).unwrap();
-    let cfg = AppConfig::default();
+    let mut cfg = AppConfig::default();
+    cfg.logging.log_save_enabled = false;
     let token = cfg.auth.api_token.clone();
     let mut state = build_test_api_state(tmp.path(), &cfg);
+    let coord = state.coord.clone();
     let bounded_sem = Arc::new(tokio::sync::Semaphore::new(1));
     state.blocking_fs_semaphore = Arc::clone(&bounded_sem);
 
@@ -604,4 +606,5 @@ async fn test_create_and_update_task_respect_blocking_fs_semaphore() {
         .expect("update_task must complete once permit is released")
         .unwrap();
     assert_eq!(update_resp.status(), StatusCode::OK);
+    coord.shutdown_log_writer().await;
 }

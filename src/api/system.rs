@@ -411,33 +411,33 @@ async fn clear_mem_logs(State(st): State<ApiState>) -> ApiResult<serde_json::Val
 
 async fn clear_file_logs(State(st): State<ApiState>) -> ApiResult<serde_json::Value> {
     let raw_log_dir = st.coord.logging_config().log_dir;
-    let fs_permit = std::sync::Arc::clone(&st.blocking_fs_semaphore)
-        .acquire_owned()
-        .await
-        .map_err(|_| {
+    let sem = std::sync::Arc::clone(&st.blocking_fs_semaphore);
+    let coord_bg = st.coord.clone();
+    let validated_dir = match tokio::time::timeout(Duration::from_secs(12), async move {
+        let fs_permit = sem.acquire_owned().await.map_err(|_| {
             err_resp(
                 StatusCode::SERVICE_UNAVAILABLE,
                 "blocking fs semaphore closed",
             )
         })?;
-    let coord_bg = st.coord.clone();
-    let validated_dir = match tokio::time::timeout(
-        Duration::from_secs(12),
-        tokio::task::spawn_blocking(move || {
+        match tokio::task::spawn_blocking(move || {
             let _permit = fs_permit;
             filemanager::validate_log_dir(&coord_bg, &raw_log_dir)
-        }),
-    )
-    .await
-    {
-        Ok(Ok(Ok(dir))) => dir,
-        Ok(Ok(Err(e))) => return Err(fm_err(e)),
-        Ok(Err(join_err)) => {
-            return Err(internal_err(anyhow::anyhow!(
+        })
+        .await
+        {
+            Ok(Ok(dir)) => Ok(dir),
+            Ok(Err(e)) => Err(fm_err(e)),
+            Err(join_err) => Err(internal_err(anyhow::anyhow!(
                 "日志目录校验任务异常: {}",
                 join_err
-            )));
+            ))),
         }
+    })
+    .await
+    {
+        Ok(Ok(dir)) => dir,
+        Ok(Err(err)) => return Err(err),
         Err(_) => {
             return Err(err_resp(
                 StatusCode::BAD_REQUEST,

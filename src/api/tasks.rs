@@ -54,35 +54,37 @@ async fn validate_task_local_roots(
         return Ok(());
     }
 
-    let fs_permit = std::sync::Arc::clone(&st.blocking_fs_semaphore)
-        .acquire_owned()
-        .await
-        .map_err(|_| {
+    let sem = std::sync::Arc::clone(&st.blocking_fs_semaphore);
+    let coord_bg = st.coord.clone();
+    let validation_res = tokio::time::timeout(std::time::Duration::from_secs(12), async move {
+        let fs_permit = sem.acquire_owned().await.map_err(|_| {
             err_resp(
                 StatusCode::SERVICE_UNAVAILABLE,
                 "blocking fs semaphore closed",
             )
         })?;
-    let coord_bg = st.coord.clone();
-    let validation_res = tokio::time::timeout(
-        std::time::Duration::from_secs(12),
-        tokio::task::spawn_blocking(move || -> anyhow::Result<()> {
+        match tokio::task::spawn_blocking(move || -> anyhow::Result<()> {
             let _permit = fs_permit;
             for path in &paths_to_validate {
                 filemanager::validate_configured_local_root(&coord_bg, path, false)?;
             }
             Ok(())
-        }),
-    )
+        })
+        .await
+        {
+            Ok(Ok(())) => Ok(()),
+            Ok(Err(e)) => Err(fm_err(e)),
+            Err(join_err) => Err(internal_err(anyhow::anyhow!(
+                "任务目录校验任务异常: {}",
+                join_err
+            ))),
+        }
+    })
     .await;
 
     match validation_res {
-        Ok(Ok(Ok(()))) => Ok(()),
-        Ok(Ok(Err(e))) => Err(fm_err(e)),
-        Ok(Err(join_err)) => Err(internal_err(anyhow::anyhow!(
-            "任务目录校验任务异常: {}",
-            join_err
-        ))),
+        Ok(Ok(())) => Ok(()),
+        Ok(Err(err)) => Err(err),
         Err(_) => Err(err_resp(
             StatusCode::BAD_REQUEST,
             "任务目录校验超时（12s，疑似挂载卡死）",

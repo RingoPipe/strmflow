@@ -808,20 +808,17 @@ async fn put_config(
         || !mount_sign_files_to_probe.is_empty();
 
     let validated_log_dir: Result<std::path::PathBuf, String> = if needs_blocking_fs {
-        let fs_permit = std::sync::Arc::clone(&st.blocking_fs_semaphore)
-            .acquire_owned()
-            .await
-            .map_err(|_| {
+        let sem = std::sync::Arc::clone(&st.blocking_fs_semaphore);
+        let coord_bg = st.coord.clone();
+        let policy_bg = mount_policy.clone();
+        let validation_res = tokio::time::timeout(std::time::Duration::from_secs(12), async move {
+            let fs_permit = sem.acquire_owned().await.map_err(|_| {
                 err_resp(
                     StatusCode::SERVICE_UNAVAILABLE,
                     "blocking fs semaphore closed",
                 )
             })?;
-        let coord_bg = st.coord.clone();
-        let policy_bg = mount_policy.clone();
-        let validation_res = tokio::time::timeout(
-            std::time::Duration::from_secs(12),
-            tokio::task::spawn_blocking(
+            match tokio::task::spawn_blocking(
                 move || -> anyhow::Result<Result<std::path::PathBuf, String>> {
                     let _permit = fs_permit;
                     for root_path in &fm_roots {
@@ -874,18 +871,21 @@ async fn put_config(
                     }
                     Ok(validated_log)
                 },
-            ),
-        )
-        .await;
-        match validation_res {
-            Ok(Ok(Ok(validated_log))) => validated_log,
-            Ok(Ok(Err(e))) => return Err(fm_err(e)),
-            Ok(Err(join_err)) => {
-                return Err(internal_err(anyhow::anyhow!(
+            )
+            .await
+            {
+                Ok(Ok(validated_log)) => Ok(validated_log),
+                Ok(Err(e)) => Err(fm_err(e)),
+                Err(join_err) => Err(internal_err(anyhow::anyhow!(
                     "系统路径与挂载标志文件校验任务异常: {}",
                     join_err
-                )));
+                ))),
             }
+        })
+        .await;
+        match validation_res {
+            Ok(Ok(validated_log)) => validated_log,
+            Ok(Err(err)) => return Err(err),
             Err(_) => {
                 return Err(err_resp(
                     StatusCode::BAD_REQUEST,
