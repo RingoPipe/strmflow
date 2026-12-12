@@ -1763,11 +1763,24 @@ async fn test_spawn_pull_drive_full_tree_cancels_maint_lock_wait_and_rclone_slee
     drop(maint_guard);
 
     // Allow tree pull to reach the 30s rclone_wait_seconds sleep and cancel it promptly.
+    let mut log_rx = coord.log_tx.subscribe();
     assert!(coord.spawn_pull_drive_full_tree(drive_id).await.unwrap());
     tokio::time::timeout(Duration::from_secs(3), rclone_hit.notified())
         .await
         .expect("tree pull should reach rclone notify before sleep");
-    tokio::time::sleep(Duration::from_millis(20)).await;
+    tokio::time::timeout(Duration::from_secs(3), async {
+        loop {
+            match log_rx.recv().await {
+                Ok(ev) if ev.scope == "Rclone" => break,
+                Ok(_) | Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
+                Err(tokio::sync::broadcast::error::RecvError::Closed) => {
+                    panic!("log channel closed before Rclone barrier log was emitted")
+                }
+            }
+        }
+    })
+    .await
+    .expect("tree pull should emit Rclone log immediately before sleep_cancellable");
     let sleep_job_id = coord
         .list_active_jobs()
         .into_iter()

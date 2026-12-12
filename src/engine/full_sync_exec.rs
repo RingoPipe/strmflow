@@ -310,32 +310,11 @@ impl SyncCoordinator {
         )
         .await?;
 
-        let orphans = self
-            .scan_orphan_files(&task, &rules, &task_ctrl, &mut state)
-            .await?;
-        self.execute_or_guard_orphan_strms(
-            &task,
-            dry_run,
-            drive_lock_held,
-            orphans.stale_strms,
-            &task_ctrl,
-            &mut state,
-        )
-        .await?;
-        self.reconcile_local_only_metadata(
-            &task,
-            &run_ctx,
-            &snapshot,
-            orphans.local_only_metas,
-            &mut state,
-        )
-        .await?;
-
-        // Release `strm_dir_locks` BEFORE slow metadata network transfers.
+        // Release `strm_dir_locks` BEFORE slow metadata downloads and overwrite uploads.
         // Safe lock re-acquisition for staged download placement occurs only when `!drive_lock_held`.
         drop(fs_guard.take());
 
-        self.execute_deferred_full_sync_meta_transfers(
+        self.execute_deferred_full_sync_meta_downloads_and_overwrites(
             &task,
             &run_ctx,
             &base_strm_root,
@@ -345,12 +324,56 @@ impl SyncCoordinator {
         )
         .await?;
 
+        if state.was_cancelled || task_ctrl.is_cancelled() {
+            state.was_cancelled = true;
+            self.record_cancelled_orphan_skip(&task, &mut state.stats);
+        } else {
+            let mut orphan_fs_guard = if !dry_run && !drive_lock_held && !task_strm_roots.is_empty()
+            {
+                Some(
+                    self.lock_for_strm_dirs_cancellable(&task_strm_roots, Some(&task_ctrl))
+                        .await?,
+                )
+            } else {
+                None
+            };
+
+            let orphans = self
+                .scan_orphan_files(&task, &rules, &task_ctrl, &mut state)
+                .await?;
+            self.execute_or_guard_orphan_strms(
+                &task,
+                dry_run,
+                drive_lock_held,
+                orphans.stale_strms,
+                &task_ctrl,
+                &mut state,
+            )
+            .await?;
+            self.reconcile_local_only_metadata(
+                &task,
+                &run_ctx,
+                &snapshot,
+                orphans.local_only_metas,
+                &mut state,
+            )
+            .await?;
+
+            // Release `strm_dir_locks` BEFORE local-only metadata uploads.
+            drop(orphan_fs_guard.take());
+
+            self.execute_deferred_full_sync_local_meta_uploads(
+                &task, &run_ctx, &snapshot, &mut state,
+            )
+            .await?;
+        }
+
         state.stats.duration_ms = t0.elapsed().as_millis();
         self.finalize_full_sync_run(&mut task, cfg, &run_ctx, state)
             .await
     }
 
-    async fn execute_deferred_full_sync_meta_transfers(
+    async fn execute_deferred_full_sync_meta_downloads_and_overwrites(
         &self,
         task: &SyncTask,
         ctx: &FullSyncRunCtx<'_>,
@@ -422,6 +445,22 @@ impl SyncCoordinator {
             )
             .await?;
         }
+        Ok(())
+    }
+
+    async fn execute_deferred_full_sync_local_meta_uploads(
+        &self,
+        task: &SyncTask,
+        ctx: &FullSyncRunCtx<'_>,
+        snapshot: &FullSyncSnapshot,
+        state: &mut FullSyncRunState,
+    ) -> Result<()> {
+        if ctx.dry_run || state.was_cancelled {
+            return Ok(());
+        }
+        let (Some(ref drive), Some(ref acc)) = (&snapshot.maybe_drive, &snapshot.maybe_acc) else {
+            return Ok(());
+        };
 
         let pending_local_meta_ups = std::mem::take(&mut state.pending_local_meta_ups);
         if !state.was_cancelled && !pending_local_meta_ups.is_empty() {
