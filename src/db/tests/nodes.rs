@@ -595,6 +595,158 @@ async fn test_upsert_nodes_batch_and_update_resolve_paths_batch_atomicity() {
 }
 
 #[test]
+fn test_find_folder_lookup_uses_four_column_seek_and_slash_fallback_parity() {
+    let tmp = TempDir::new().unwrap();
+    let db = Database::open(&tmp.path().join("folder_lookup_plan.db"))
+        .unwrap()
+        .blocking();
+    let drive = sample_drive("drv_path", "MediaRoot");
+    db.upsert_drive(&drive).unwrap();
+    db.replace_drive_tree(
+        &drive,
+        &[
+            sample_node("dir_music", "drv_path", "drv_path", "Music", true),
+            sample_node("dir_acdc", "drv_path", "dir_music", "AC/DC", true),
+            sample_node("dir_live", "drv_path", "dir_acdc", "Live", true),
+            sample_node("dir_fw", "drv_path", "dir_music", "Sci\u{FF0F}Fi", true),
+            sample_node("file_same", "drv_path", "dir_music", "OnlyFile", false),
+        ],
+    )
+    .unwrap();
+
+    // Verify exact lookup fast path seeks all four leading index columns.
+    {
+        let conn = db.read_conn();
+        let plan: String = conn
+            .query_row(
+                "EXPLAIN QUERY PLAN
+                 SELECT id FROM gd_nodes
+                 WHERE drive_id = ?1 AND parent_id = ?2
+                   AND name = ?3
+                   AND is_dir = 1 AND trashed = 0
+                 LIMIT 1",
+                params!["drv_path", "drv_path", "Music"],
+                |r| r.get::<_, String>(3),
+            )
+            .unwrap();
+        assert!(
+            plan.contains("idx_nodes_drive_active_parent_name_dir")
+                && plan.contains("drive_id=? AND parent_id=? AND name=? AND is_dir=?"),
+            "exact folder lookup must seek all four columns on idx_nodes_drive_active_parent_name_dir; plan was: {}",
+            plan
+        );
+    }
+
+    assert_eq!(
+        db.find_folder_id_by_path("drv_path", "/MediaRoot/Music")
+            .unwrap()
+            .as_deref(),
+        Some("dir_music")
+    );
+    assert_eq!(
+        db.find_folder_id_by_path("drv_path", "/MediaRoot/Music/AC\u{FF0F}DC/Live")
+            .unwrap()
+            .as_deref(),
+        Some("dir_live")
+    );
+    assert_eq!(
+        db.find_folder_id_by_path("drv_path", "/MediaRoot/Music/Sci\u{FF0F}Fi")
+            .unwrap()
+            .as_deref(),
+        Some("dir_fw")
+    );
+    assert_eq!(
+        db.find_folder_id_by_path("drv_path", "/MediaRoot/Music/OnlyFile")
+            .unwrap(),
+        None
+    );
+
+    let batch_paths = vec![
+        "/MediaRoot/Music".to_string(),
+        "/MediaRoot/Music/AC\u{FF0F}DC/Live".to_string(),
+        "/MediaRoot/Music/Sci\u{FF0F}Fi".to_string(),
+        "/MediaRoot/Music/Missing".to_string(),
+    ];
+    let resolved = db
+        .find_folder_ids_by_paths("drv_path", &batch_paths)
+        .unwrap();
+    assert_eq!(
+        resolved.get("/MediaRoot/Music").and_then(|v| v.as_deref()),
+        Some("dir_music")
+    );
+    assert_eq!(
+        resolved
+            .get("/MediaRoot/Music/AC\u{FF0F}DC/Live")
+            .and_then(|v| v.as_deref()),
+        Some("dir_live")
+    );
+    assert_eq!(
+        resolved
+            .get("/MediaRoot/Music/Sci\u{FF0F}Fi")
+            .and_then(|v| v.as_deref()),
+        Some("dir_fw")
+    );
+    assert_eq!(
+        resolved
+            .get("/MediaRoot/Music/Missing")
+            .and_then(|v| v.as_deref()),
+        None
+    );
+}
+
+#[test]
+fn test_prune_expired_self_uploads_cutoff_and_index_plan() {
+    let tmp = TempDir::new().unwrap();
+    let db = Database::open(&tmp.path().join("prune_self_uploads.db"))
+        .unwrap()
+        .blocking();
+
+    let now = chrono::Utc::now().timestamp();
+    let expired_ts = now - DEFAULT_SELF_UPLOAD_TTL_SECS - 120;
+    let boundary_kept_ts = now - DEFAULT_SELF_UPLOAD_TTL_SECS + 120;
+
+    {
+        let conn = db.inner.writer.lock();
+        conn.execute(
+            "INSERT INTO self_uploads (file_id, md5_checksum, uploaded_at) VALUES (?1, ?2, ?3)",
+            params!["old_upload", "md5_old", expired_ts],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO self_uploads (file_id, md5_checksum, uploaded_at) VALUES (?1, ?2, ?3)",
+            params!["recent_upload", "md5_recent", boundary_kept_ts],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO self_uploads (file_id, md5_checksum, uploaded_at) VALUES (?1, ?2, ?3)",
+            params!["fresh_upload", "md5_fresh", now],
+        )
+        .unwrap();
+
+        let plan: String = conn
+            .query_row(
+                "EXPLAIN QUERY PLAN DELETE FROM self_uploads WHERE uploaded_at < ?1",
+                params![now - DEFAULT_SELF_UPLOAD_TTL_SECS],
+                |r| r.get::<_, String>(3),
+            )
+            .unwrap();
+        assert!(
+            plan.contains("idx_self_uploads_uploaded_at"),
+            "self_uploads TTL prune must use idx_self_uploads_uploaded_at; plan was: {}",
+            plan
+        );
+    }
+
+    let pruned = db
+        .prune_expired_self_uploads(DEFAULT_SELF_UPLOAD_TTL_SECS)
+        .unwrap();
+    assert_eq!(pruned, 1);
+    assert!(!db.is_self_upload("old_upload", "md5_old").unwrap());
+    assert!(db.is_self_upload("recent_upload", "md5_recent").unwrap());
+    assert!(db.is_self_upload("fresh_upload", "md5_fresh").unwrap());
+}
+
+#[test]
 fn test_recursive_subtree_ctes_terminate_on_cycles_and_self_parent() {
     let tmp = TempDir::new().unwrap();
     let db = Database::open(&tmp.path().join("subtree_cycles.db"))

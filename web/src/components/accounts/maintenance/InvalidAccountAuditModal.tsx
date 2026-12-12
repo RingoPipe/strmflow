@@ -8,6 +8,7 @@ import type { InvalidAccountAuditModalProps } from './auditHelpers';
 import { useInvalidAccountAudit } from './useInvalidAccountAudit';
 
 export function InvalidAccountAuditModal({
+  open = true,
   poolId = '',
   poolName = '',
   onClose,
@@ -37,6 +38,7 @@ export function InvalidAccountAuditModal({
 
   return (
     <Modal
+      open={open}
       title={poolId ? `无效账号巡检与清理 · 号池「${poolName}」` : '全部账号 · 无效账号巡检与清理'}
       widthCls="max-w-5xl"
       onClose={() => !cleaning && onClose()}

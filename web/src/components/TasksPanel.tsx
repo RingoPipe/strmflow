@@ -7,6 +7,7 @@ import type {
   SyncTask,
 } from '../types';
 import { useActiveJobs } from '../stores/activeJobsStore';
+import { LazyModalPresence } from './UiPrimitives';
 import { TaskConfiguratorModal } from './tasks/TaskConfiguratorModal';
 import { TaskDirPickerModal } from './tasks/TaskDirPickerModal';
 import { TaskReportModal } from './tasks/TaskReportModal';
@@ -81,41 +82,60 @@ export function TasksPanel({
         notify={notify}
       />
 
-      {editor.report && (
-        <TaskReportModal
-          report={editor.report}
-          taskForReport={editor.taskForReport}
-          onClose={() => editor.setReport(null)}
-          onOpenDriveDuplicates={onOpenDriveDuplicates}
-          onRunTask={editor.runTask}
-        />
-      )}
-      {editor.editing && (
-        <TaskConfiguratorModal
-          editing={editor.editing}
-          editTab={editor.editTab}
-          drives={drives}
-          pools={pools}
-          accounts={accounts}
-          config={config}
-          onTabChange={editor.setEditTab}
-          onChange={editor.setEditing}
-          onSetMappings={editor.setMappingsOnEditing}
-          onOpenDirPicker={(driveId) => editor.setPickerDriveId(driveId)}
-          onSave={editor.saveEditing}
-          onClose={() => editor.setEditing(null)}
-        />
-      )}
+      <LazyModalPresence data={editor.report}>
+        {(report, open) => (
+          <TaskReportModal
+            open={open}
+            report={report}
+            taskForReport={editor.taskForReport}
+            onClose={() => editor.setReport(null)}
+            onOpenDriveDuplicates={onOpenDriveDuplicates}
+            onRunTask={editor.runTask}
+          />
+        )}
+      </LazyModalPresence>
 
-      {editor.pickerDriveId && editor.editing && (
-        <TaskDirPickerModal
-          driveId={editor.pickerDriveId}
-          driveName={editor.pickerDrive?.drive_name || editor.pickerDriveId}
-          onConfirm={editor.confirmPickedDirs}
-          onClose={() => editor.setPickerDriveId(null)}
-          notify={notify}
-        />
-      )}
+      <LazyModalPresence data={editor.editing}>
+        {(editing, open) => (
+          <TaskConfiguratorModal
+            open={open}
+            editing={editing}
+            editTab={editor.editTab}
+            drives={drives}
+            pools={pools}
+            accounts={accounts}
+            config={config}
+            onTabChange={editor.setEditTab}
+            onChange={editor.setEditing}
+            onSetMappings={editor.setMappingsOnEditing}
+            onOpenDirPicker={(driveId) => editor.setPickerDriveId(driveId)}
+            onSave={editor.saveEditing}
+            onClose={() => editor.setEditing(null)}
+          />
+        )}
+      </LazyModalPresence>
+
+      <LazyModalPresence
+        data={
+          editor.pickerDriveId && editor.editing
+            ? {
+                driveId: editor.pickerDriveId,
+                driveName: editor.pickerDrive?.drive_name || editor.pickerDriveId,
+              }
+            : null
+        }
+      >
+        {(picker, open) => (
+          <TaskDirPickerModal
+            open={open}
+            driveId={picker.driveId}
+            driveName={picker.driveName}
+            onConfirm={editor.confirmPickedDirs}
+            onClose={() => editor.setPickerDriveId(null)}
+            notify={notify}
+          />
+        )}
+      </LazyModalPresence>
     </div>
   );
 }

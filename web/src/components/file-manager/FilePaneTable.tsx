@@ -188,7 +188,7 @@ export function FilePaneTable({ ctrl }: { ctrl: FilePaneController }) {
           className={`overflow-x-auto max-h-[62vh] min-h-[260px] overflow-y-auto select-none ${stickyHeaderScrollCls}`}
         >
           <table className="w-full min-w-[520px] table-fixed border-collapse text-left">
-            <thead className="sticky top-0 z-10 bg-slate-50/95 dark:bg-zinc-900/95 border-b border-slate-200 dark:border-zinc-800">
+            <thead className="sticky top-0 z-10 bg-surface-subtle/95 border-b border-slate-200 dark:border-zinc-800">
               <tr className="text-[11px] font-semibold text-ink-muted">
                 <th className="w-11 lg:w-10 px-0 lg:px-2 py-0 lg:py-1.5 text-center">
                   <Checkbox

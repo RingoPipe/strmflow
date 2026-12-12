@@ -235,4 +235,9 @@ impl Database {
         self.run_blocking(move |db| db.is_self_upload(&file_id, &md5_checksum))
             .await
     }
+
+    pub async fn prune_expired_self_uploads(&self, ttl_secs: i64) -> Result<usize> {
+        self.run_blocking_write(move |db| db.prune_expired_self_uploads(ttl_secs))
+            .await
+    }
 }

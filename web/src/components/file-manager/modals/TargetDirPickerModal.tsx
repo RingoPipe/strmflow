@@ -13,6 +13,7 @@ import {
 import { getErrorMessage } from '../../../utils/error';
 
 export function TargetDirPickerModal({
+  open = true,
   action,
   itemCount,
   media,
@@ -20,6 +21,7 @@ export function TargetDirPickerModal({
   onClose,
   onConfirm,
 }: {
+  open?: boolean;
   action: 'copy' | 'move';
   itemCount: number;
   media: FmStorageMedium[];
@@ -99,6 +101,7 @@ export function TargetDirPickerModal({
 
   return (
     <Modal
+      open={open}
       title={`${action === 'move' ? '移动' : '复制'} ${itemCount} 个项目到目标位置`}
       widthCls="max-w-2xl"
       onClose={() => !submitting && onClose()}
@@ -146,7 +149,7 @@ export function TargetDirPickerModal({
         </FormField>
 
         {listing && (
-          <div className="flex flex-wrap items-center gap-1 rounded-md bg-slate-50 dark:bg-zinc-900/70 border border-slate-200 dark:border-zinc-800 px-2.5 py-1.5 text-xs">
+          <div className="flex flex-wrap items-center gap-1 rounded-md bg-surface-subtle/70 border border-slate-200 dark:border-zinc-800 px-2.5 py-1.5 text-xs">
             {listing.breadcrumbs.map((b, i) => (
               <React.Fragment key={`${b.id}-${i}`}>
                 {i > 0 && <ChevronRight className="h-3 w-3 text-ink-muted" />}

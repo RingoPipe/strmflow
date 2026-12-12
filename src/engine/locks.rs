@@ -122,7 +122,6 @@ impl StrmDirLockManager {
         minimal
     }
 
-    #[cfg(test)]
     pub(super) fn try_lock_dirs(&self, dirs: &[PathBuf]) -> Option<StrmDirLockGuard> {
         let keys = Self::canonical_lock_keys(dirs);
         if keys.is_empty() {
@@ -336,6 +335,13 @@ impl SyncCoordinator {
     #[cfg(test)]
     pub(super) fn try_lock_strm_dir(&self, dir: &Path) -> Option<StrmDirLockGuard> {
         self.strm_dir_locks.try_lock_dirs(&[dir.to_path_buf()])
+    }
+
+    /// Non-blocking attempt to atomically acquire `strm_dir_locks` for a set of output directories.
+    /// Used by ready-first incremental scheduling to apply uncontended tasks immediately without
+    /// waiting on unrelated locked tasks.
+    pub(super) fn try_lock_for_strm_dirs(&self, dirs: &[PathBuf]) -> Option<StrmDirLockGuard> {
+        self.strm_dir_locks.try_lock_dirs(dirs)
     }
 
     /// Atomically acquires `strm_dir_locks` for a set of output directories (deduplicated,

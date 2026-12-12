@@ -10,6 +10,7 @@ import {
 } from '../../UiPrimitives';
 
 interface MkdirModalProps {
+  open?: boolean;
   name: string;
   busy: boolean;
   onNameChange: (value: string) => void;
@@ -17,9 +18,17 @@ interface MkdirModalProps {
   onClose: () => void;
 }
 
-export function MkdirModal({ name, busy, onNameChange, onSubmit, onClose }: MkdirModalProps) {
+export function MkdirModal({
+  open = true,
+  name,
+  busy,
+  onNameChange,
+  onSubmit,
+  onClose,
+}: MkdirModalProps) {
   return (
     <Modal
+      open={open}
       title="新建文件夹"
       widthCls="max-w-sm"
       onClose={() => !busy && onClose()}
@@ -43,7 +52,7 @@ export function MkdirModal({ name, busy, onNameChange, onSubmit, onClose }: Mkdi
       <form onSubmit={(e) => void onSubmit(e)}>
         <FormField
           label="文件夹名称"
-          labelClassName="block text-xs font-medium text-slate-600 dark:text-zinc-400 mb-1.5"
+          labelClassName="block text-xs font-medium text-ink-muted mb-1.5"
         >
           <FieldInput
             value={name}

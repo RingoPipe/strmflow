@@ -1,4 +1,4 @@
-use super::map_cloud_node_row;
+use super::{map_cloud_node_row, UPSERT_GD_NODE_SQL};
 use crate::db::{BlockingReadDb, BlockingWriteDb};
 use crate::models::CloudNode;
 use anyhow::Result;
@@ -10,10 +10,7 @@ impl BlockingWriteDb {
     pub fn upsert_node(&self, n: &CloudNode) -> Result<()> {
         let conn = self.lock_writer();
         conn.execute(
-            "INSERT OR REPLACE INTO gd_nodes (
-                id, drive_id, parent_id, name, mime_type, is_dir, size,
-                md5_checksum, modified_time, shortcut_target_id, shortcut_target_mime, trashed
-            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
+            UPSERT_GD_NODE_SQL,
             params![
                 n.id,
                 n.drive_id,
@@ -223,12 +220,7 @@ impl BlockingWriteDb {
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
 
         if !upserts.is_empty() {
-            let mut stmt = tx.prepare_cached(
-                "INSERT OR REPLACE INTO gd_nodes (
-                    id, drive_id, parent_id, name, mime_type, is_dir, size,
-                    md5_checksum, modified_time, shortcut_target_id, shortcut_target_mime, trashed
-                ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
-            )?;
+            let mut stmt = tx.prepare_cached(UPSERT_GD_NODE_SQL)?;
             for n in upserts {
                 stmt.execute(params![
                     n.id,

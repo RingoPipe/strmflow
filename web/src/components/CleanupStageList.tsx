@@ -16,7 +16,7 @@ interface CleanupStageItem {
  */
 export function CleanupStageList({ stages }: { stages: CleanupStageItem[] }) {
   return (
-    <div className="rounded-lg border border-slate-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 divide-y divide-slate-200/80 dark:divide-zinc-800">
+    <div className="rounded-lg border border-slate-200 dark:border-zinc-800 bg-surface-card divide-y divide-slate-200/80 dark:divide-zinc-800">
       {stages.map((stage) => {
         const hasToggle =
           typeof stage.checked === 'boolean' && typeof stage.onToggle === 'function';
@@ -72,7 +72,7 @@ export function CleanupStepRows({
         <div
           key={idx}
           className={`flex items-start gap-1.5 text-[11px] ${
-            s.ok ? 'text-slate-600 dark:text-zinc-400' : 'text-red-600 dark:text-red-400'
+            s.ok ? 'text-ink-muted' : 'text-red-600 dark:text-red-400'
           }`}
         >
           {s.ok ? (

@@ -123,7 +123,7 @@ export function DriveAuthorizationSection({
   }
 
   return (
-    <div className="rounded-lg border border-slate-200/80 dark:border-zinc-800 p-3.5 space-y-2 bg-white dark:bg-zinc-900/30">
+    <div className="rounded-lg border border-slate-200/80 dark:border-zinc-800 p-3.5 space-y-2 bg-surface-card">
       <FormRow
         label={isDirectSa ? '共享盘管理员账号 (B)' : '共享盘管理员 (B · 选填)'}
         required={isDirectSa}
@@ -183,7 +183,7 @@ export function DriveAuthorizationSection({
                   className={`rounded-md border px-2.5 py-1 text-xs font-medium transition-colors ${
                     driveRole === r.key
                       ? 'border-indigo-500 bg-indigo-50 text-indigo-700 dark:bg-indigo-950/60 dark:text-indigo-300'
-                      : 'border-slate-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 text-slate-600 dark:text-zinc-300'
+                      : 'border-slate-200 dark:border-zinc-700 bg-surface-card text-slate-600 dark:text-zinc-300'
                   }`}
                 >
                   {r.label}
@@ -208,7 +208,7 @@ export function DriveAuthorizationSection({
                       className={`flex items-start gap-2.5 rounded-lg border px-3 py-2 cursor-pointer transition-colors ${
                         checked
                           ? 'border-indigo-400 bg-indigo-50/40 dark:border-indigo-700 dark:bg-indigo-950/25'
-                          : 'border-slate-200 dark:border-zinc-800 hover:bg-slate-50 dark:hover:bg-zinc-900/50'
+                          : 'border-slate-200 dark:border-zinc-800 hover:bg-surface-subtle/50'
                       }`}
                     >
                       <input
