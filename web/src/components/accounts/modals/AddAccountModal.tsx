@@ -33,7 +33,12 @@ export function AddAccountModal(props: AddAccountModalProps) {
   } = useAddAccountModal(props);
 
   return (
-    <Modal title="添加 Google 账号凭证" widthCls="max-w-2xl" onClose={props.onClose}>
+    <Modal
+      open={props.open ?? true}
+      title="添加 Google 账号凭证"
+      widthCls="max-w-2xl"
+      onClose={props.onClose}
+    >
       <UnderlineTabs tabs={ADD_ACCOUNT_TABS} active={addTab} onChange={setAddTab} />
 
       {addTab === 'oauth' && (

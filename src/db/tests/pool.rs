@@ -688,3 +688,39 @@ fn test_checkpoint_wal_reports_busy_under_active_reader_pool_snapshot_then_trunc
         );
     }
 }
+
+#[tokio::test]
+async fn test_journal_size_limit_pragma_and_bulk_drive_ops_truncate_wal() {
+    let tmp = TempDir::new().unwrap();
+    let db_path = tmp.path().join("wal_limit_bulk.db");
+    let db = Database::open(&db_path).unwrap();
+
+    let limit: i64 = {
+        let writer = db.lock_writer_raw();
+        writer
+            .query_row("PRAGMA journal_size_limit", [], |r| r.get(0))
+            .unwrap()
+    };
+    assert_eq!(
+        limit, SQLITE_JOURNAL_SIZE_LIMIT_BYTES,
+        "writer connection must configure PRAGMA journal_size_limit to 64 MiB"
+    );
+
+    let drive = sample_drive("drv_wal_bulk", "WalBulkDrive");
+    db.upsert_drive(&drive).await.unwrap();
+    let nodes = make_bulk_nodes("drv_wal_bulk", "BulkWal", 64);
+
+    db.replace_drive_tree(&drive, &nodes).await.unwrap();
+    assert_eq!(
+        db.wal_size_bytes(),
+        0,
+        "replace_drive_tree must trigger best-effort WAL truncation"
+    );
+
+    db.delete_drive("drv_wal_bulk").await.unwrap();
+    assert_eq!(
+        db.wal_size_bytes(),
+        0,
+        "delete_drive must trigger best-effort WAL truncation"
+    );
+}

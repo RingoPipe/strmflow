@@ -22,10 +22,9 @@ export function ImportBenchDbModal({ ctrl }: { ctrl: DriveTreeController }) {
     setImportForm,
   } = ctrl;
 
-  if (!showImportModal) return null;
-
   return (
     <Modal
+      open={showImportModal}
       title="导入外部 SQLite 目录树快照"
       widthCls="max-w-lg"
       onClose={() => setShowImportModal(false)}

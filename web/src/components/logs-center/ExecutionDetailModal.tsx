@@ -4,14 +4,21 @@ import { ExecutionModeBadge } from './ExecutionModeBadge';
 import type { ExecutionDetailItem } from './logsCenterTypes';
 
 export function ExecutionDetailModal({
+  open = true,
   detail,
   onClose,
 }: {
+  open?: boolean;
   detail: ExecutionDetailItem;
   onClose: () => void;
 }) {
   return (
-    <Modal title={`执行明细 · ${detail.st.task_name}`} widthCls="max-w-3xl" onClose={onClose}>
+    <Modal
+      open={open}
+      title={`执行明细 · ${detail.st.task_name}`}
+      widthCls="max-w-3xl"
+      onClose={onClose}
+    >
       <div className="space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-ink-muted">
           <div className="flex items-center gap-2">

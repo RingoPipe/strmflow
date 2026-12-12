@@ -12,6 +12,7 @@ import {
 import { useBatchRename } from './useBatchRename';
 
 export function BatchRenameModal({
+  open = true,
   medium,
   driveId,
   items,
@@ -19,6 +20,7 @@ export function BatchRenameModal({
   onDone,
   notify,
 }: {
+  open?: boolean;
   medium: string;
   driveId: string;
   items: FmEntry[];
@@ -40,6 +42,7 @@ export function BatchRenameModal({
 
   return (
     <Modal
+      open={open}
       title={`智能批量重命名（已选 ${items.length} 项 · ${medium === 'gdrive' ? 'Google Drive' : '本地文件'}）`}
       widthCls="max-w-4xl"
       onClose={onClose}

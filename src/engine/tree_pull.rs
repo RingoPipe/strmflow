@@ -742,6 +742,12 @@ impl SyncCoordinator {
                 self.db
                     .run_blocking_write(move |db| db.replace_drive_tree(&drive_for_write, &nodes))
                     .await?;
+                self.db
+                    .checkpoint_wal_best_effort(
+                        "replace_drive_tree",
+                        crate::db::BULK_WAL_CHECKPOINT_TIMEOUT,
+                    )
+                    .await;
 
                 let mut outcome = self
                     .commit_tree_pull_window_locked(
@@ -773,6 +779,12 @@ impl SyncCoordinator {
             self.db
                 .run_blocking_write(move |db| db.replace_drive_tree(&drive_for_write, &nodes))
                 .await?;
+            self.db
+                .checkpoint_wal_best_effort(
+                    "replace_drive_tree",
+                    crate::db::BULK_WAL_CHECKPOINT_TIMEOUT,
+                )
+                .await;
 
             let outcome = self
                 .commit_tree_pull_window_locked(

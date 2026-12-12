@@ -22,6 +22,7 @@ export interface EditingPoolDraft {
 }
 
 export function PoolEditorModal({
+  open = true,
   editingPool,
   accounts,
   saving,
@@ -30,6 +31,7 @@ export function PoolEditorModal({
   onSave,
   onClose,
 }: {
+  open?: boolean;
   editingPool: EditingPoolDraft;
   accounts: GoogleAccount[];
   saving: boolean;
@@ -40,6 +42,7 @@ export function PoolEditorModal({
 }) {
   return (
     <Modal
+      open={open}
       title={editingPool.id ? `编辑号池 - ${editingPool.name}` : '新建 Google 号池'}
       widthCls="max-w-2xl"
       onClose={() => !saving && onClose()}
@@ -168,11 +171,13 @@ export function PoolEditorModal({
 }
 
 export function PoolCopySaEmailsModal({
+  open = true,
   poolName,
   emails,
   onClose,
   notify,
 }: {
+  open?: boolean;
   poolName: string;
   emails: string[];
   onClose: () => void;
@@ -180,6 +185,7 @@ export function PoolCopySaEmailsModal({
 }) {
   return (
     <Modal
+      open={open}
       title={`复制 SA 邮箱（每批 10 个） - ${poolName}`}
       widthCls="max-w-3xl"
       onClose={onClose}

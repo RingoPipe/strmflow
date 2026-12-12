@@ -6,11 +6,13 @@ import { Modal, btnDangerCls, btnSecondaryCls } from '../../UiPrimitives';
 import { getErrorMessage } from '../../../utils/error';
 
 export function LocalOrganizeModal({
+  open = true,
   rootPath,
   onClose,
   onDone,
   notify,
 }: {
+  open?: boolean;
   rootPath: string;
   onClose: () => void;
   onDone: () => void;
@@ -62,6 +64,7 @@ export function LocalOrganizeModal({
 
   return (
     <Modal
+      open={open}
       title="本地目录整理（先预演 · 再清理）"
       widthCls="max-w-3xl"
       onClose={onClose}

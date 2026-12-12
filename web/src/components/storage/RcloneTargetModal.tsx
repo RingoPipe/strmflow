@@ -23,6 +23,7 @@ import {
 } from './storageHelpers';
 
 interface RcloneTargetModalProps {
+  open?: boolean;
   editing: ConfigArrayModalState<RcloneTarget>;
   sharedRegexMappings: RegexMappingRule[];
   onChange: (next: ConfigArrayModalState<RcloneTarget>) => void;
@@ -32,6 +33,7 @@ interface RcloneTargetModalProps {
 }
 
 export function RcloneTargetModal({
+  open = true,
   editing,
   sharedRegexMappings,
   onChange,
@@ -47,6 +49,7 @@ export function RcloneTargetModal({
 
   return (
     <Modal
+      open={open}
       title={isEditing ? '编辑 Rclone 实例' : '添加 Rclone 实例'}
       widthCls="max-w-2xl"
       onClose={onClose}

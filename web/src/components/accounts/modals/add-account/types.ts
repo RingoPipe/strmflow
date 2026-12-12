@@ -13,6 +13,7 @@ export interface ManualAccountForm {
 }
 
 export interface AddAccountModalProps {
+  open?: boolean;
   config: AppConfig;
   accounts: GoogleAccount[];
   initialScopeMode?: OAuthAppDraft['scope_mode'];

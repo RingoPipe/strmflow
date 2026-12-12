@@ -4,7 +4,26 @@ mod paths;
 mod self_uploads;
 mod subtree;
 
+pub use self_uploads::DEFAULT_SELF_UPLOAD_TTL_SECS;
+
 use crate::models::CloudNode;
+
+pub(in crate::db) const UPSERT_GD_NODE_SQL: &str = "INSERT INTO gd_nodes
+ (id, drive_id, parent_id, name, mime_type, is_dir, size, md5_checksum,
+  modified_time, shortcut_target_id, shortcut_target_mime, trashed)
+ VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)
+ ON CONFLICT(id) DO UPDATE SET
+   drive_id=excluded.drive_id,
+   parent_id=excluded.parent_id,
+   name=excluded.name,
+   mime_type=excluded.mime_type,
+   is_dir=excluded.is_dir,
+   size=excluded.size,
+   md5_checksum=excluded.md5_checksum,
+   modified_time=excluded.modified_time,
+   shortcut_target_id=excluded.shortcut_target_id,
+   shortcut_target_mime=excluded.shortcut_target_mime,
+   trashed=excluded.trashed";
 
 pub(super) type AncestorRow = (String, String, String, String, bool);
 
