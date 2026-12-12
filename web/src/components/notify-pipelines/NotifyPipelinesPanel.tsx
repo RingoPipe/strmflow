@@ -8,6 +8,7 @@ import { useUnsavedChangesGuard } from '../../hooks/useUnsavedChangesGuard';
 import { runMutation } from '../../utils/runMutation';
 import { UnsavedChangesBar } from '../shared/UnsavedChangesBar';
 import {
+  LazyModalPresence,
   TabPanel,
   UnderlineTabs,
   btnPrimaryCls,
@@ -223,15 +224,18 @@ export function NotifyPipelinesPanel({ config, onSaveConfig, notify }: NotifyPip
         saveLabel="保存配置"
       />
 
-      {editWh && (
-        <OutboundWebhookModal
-          editing={editWh}
-          onChange={setEditWh}
-          onSave={saveWebhookModal}
-          onClose={() => setEditWh(null)}
-          notify={notify}
-        />
-      )}
+      <LazyModalPresence data={editWh}>
+        {(editing, open) => (
+          <OutboundWebhookModal
+            open={open}
+            editing={editing}
+            onChange={setEditWh}
+            onSave={saveWebhookModal}
+            onClose={() => setEditWh(null)}
+            notify={notify}
+          />
+        )}
+      </LazyModalPresence>
     </div>
   );
 }

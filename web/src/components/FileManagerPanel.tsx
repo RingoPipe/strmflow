@@ -3,7 +3,13 @@ import { Columns2, FolderPlus, RefreshCw, PanelTop } from 'lucide-react';
 import type { DriveRecord, FmStorageMedium, SyncTask } from '../types';
 import { isAbortError } from '../api/client';
 import { fileManagerApi } from '../api/filemanager';
-import { Skeleton, ToggleButton, ToggleButtonGroup, btnSecondaryCls } from './UiPrimitives';
+import {
+  LazyModalPresence,
+  Skeleton,
+  ToggleButton,
+  ToggleButtonGroup,
+  btnSecondaryCls,
+} from './UiPrimitives';
 import { FilePaneView } from './file-manager/FilePaneView';
 import type { FmDragPayload, PaneLocation } from './file-manager/fileManagerTypes';
 import { getErrorMessage } from '../utils/error';
@@ -225,15 +231,18 @@ export const FileManagerPanel = memo(function FileManagerPanel({
         </div>
       )}
 
-      {showAddRoot && (
-        <Suspense fallback={null}>
-          <AddCustomRootModal
-            onClose={handleCloseAddRoot}
-            onAdded={handleRootAdded}
-            notify={notify}
-          />
-        </Suspense>
-      )}
+      <LazyModalPresence open={showAddRoot}>
+        {(open) => (
+          <Suspense fallback={null}>
+            <AddCustomRootModal
+              open={open}
+              onClose={handleCloseAddRoot}
+              onAdded={handleRootAdded}
+              notify={notify}
+            />
+          </Suspense>
+        )}
+      </LazyModalPresence>
     </div>
   );
 });

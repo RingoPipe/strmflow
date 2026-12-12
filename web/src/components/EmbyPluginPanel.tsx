@@ -1,7 +1,7 @@
 import { useId } from 'react';
 import { Plus, Save } from 'lucide-react';
 import { UnsavedChangesBar } from './shared/UnsavedChangesBar';
-import { TabPanel, UnderlineTabs, btnPrimaryCls } from './UiPrimitives';
+import { LazyModalPresence, TabPanel, UnderlineTabs, btnPrimaryCls } from './UiPrimitives';
 import { EmbyForceRefreshTab } from './emby-plugin/EmbyForceRefreshTab';
 import { EmbyServerModal } from './emby-plugin/EmbyServerModal';
 import { EmbyServersTable } from './emby-plugin/EmbyServersTable';
@@ -93,18 +93,21 @@ export function EmbyPluginPanel({ config, tasks, onSaveConfig, notify }: EmbyPlu
         saveLabel="保存配置"
       />
 
-      {state.editSrv && (
-        <EmbyServerModal
-          editing={state.editSrv}
-          tasks={tasks}
-          testInfo={state.testInfo}
-          onChangeItem={state.updateEditingServer}
-          onTestConnection={state.testEditingServer}
-          onSave={state.saveServer}
-          onClose={state.closeServerModal}
-          onSelectLibraryLocation={state.jumpToForceRefresh}
-        />
-      )}
+      <LazyModalPresence data={state.editSrv}>
+        {(editSrv, open) => (
+          <EmbyServerModal
+            open={open}
+            editing={editSrv}
+            tasks={tasks}
+            testInfo={state.testInfo}
+            onChangeItem={state.updateEditingServer}
+            onTestConnection={state.testEditingServer}
+            onSave={state.saveServer}
+            onClose={state.closeServerModal}
+            onSelectLibraryLocation={state.jumpToForceRefresh}
+          />
+        )}
+      </LazyModalPresence>
     </div>
   );
 }

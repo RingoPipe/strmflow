@@ -22,6 +22,7 @@ import {
 import { getErrorMessage } from '../../../utils/error';
 
 export function PoolAuthAndCleanupModal({
+  open = true,
   pool,
   initialTab = 'grant',
   accounts,
@@ -32,6 +33,7 @@ export function PoolAuthAndCleanupModal({
   onRefreshAll,
   notify,
 }: {
+  open?: boolean;
   pool: AccountPool;
   initialTab?: 'grant' | 'cleanup';
   accounts: GoogleAccount[];
@@ -118,6 +120,7 @@ export function PoolAuthAndCleanupModal({
 
   return (
     <Modal
+      open={open}
       title={`号池授权与全链路清理 · ${pool.name}`}
       widthCls="max-w-5xl"
       onClose={() => !busy && onClose()}

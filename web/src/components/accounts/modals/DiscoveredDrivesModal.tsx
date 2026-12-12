@@ -19,12 +19,14 @@ export interface DiscoveredDrivesData {
 }
 
 export function DiscoveredDrivesModal({
+  open = true,
   discovered,
   drives,
   onClose,
   onRefreshAll,
   notify,
 }: {
+  open?: boolean;
   discovered: DiscoveredDrivesData;
   drives: DriveRecord[];
   onClose: () => void;
@@ -36,6 +38,7 @@ export function DiscoveredDrivesModal({
 
   return (
     <Modal
+      open={open}
       title={`可访问共享盘 - ${discovered.email} (${discovered.shared_drives.length})`}
       widthCls="max-w-2xl"
       onClose={onClose}

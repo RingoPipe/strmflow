@@ -35,7 +35,12 @@ export function AddAccountModal(props: AddAccountModalProps) {
   const tabsPrefix = useId();
 
   return (
-    <Modal title="添加 Google 账号凭证" widthCls="max-w-2xl" onClose={props.onClose}>
+    <Modal
+      open={props.open ?? true}
+      title="添加 Google 账号凭证"
+      widthCls="max-w-2xl"
+      onClose={props.onClose}
+    >
       <UnderlineTabs
         ariaLabel="添加 Google 账号方式"
         idPrefix={tabsPrefix}

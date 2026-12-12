@@ -20,6 +20,7 @@ import { formatBytes } from '../../../utils/format';
 import { getErrorMessage } from '../../../utils/error';
 
 export function CompareStrmModal({
+  open = true,
   driveId,
   folderId,
   cloudPath,
@@ -27,6 +28,7 @@ export function CompareStrmModal({
   onClose,
   notify,
 }: {
+  open?: boolean;
   driveId: string;
   folderId: string;
   cloudPath: string;
@@ -123,6 +125,7 @@ export function CompareStrmModal({
 
   return (
     <Modal
+      open={open}
       title={`网盘 ↔ 本地 STRM 对照 · ${cloudPath}`}
       widthCls="max-w-4xl"
       onClose={onClose}

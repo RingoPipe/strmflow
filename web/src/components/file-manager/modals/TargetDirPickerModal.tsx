@@ -13,6 +13,7 @@ import {
 import { getErrorMessage } from '../../../utils/error';
 
 export function TargetDirPickerModal({
+  open = true,
   action,
   itemCount,
   media,
@@ -20,6 +21,7 @@ export function TargetDirPickerModal({
   onClose,
   onConfirm,
 }: {
+  open?: boolean;
   action: 'copy' | 'move';
   itemCount: number;
   media: FmStorageMedium[];
@@ -99,6 +101,7 @@ export function TargetDirPickerModal({
 
   return (
     <Modal
+      open={open}
       title={`${action === 'move' ? '移动' : '复制'} ${itemCount} 个项目到目标位置`}
       widthCls="max-w-2xl"
       onClose={() => !submitting && onClose()}
