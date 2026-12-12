@@ -148,15 +148,21 @@ impl SyncCoordinator {
                 // Run Rclone barrier OUTSIDE `drive_locks` while still completing before local mount reads.
                 let need_sync_rclone = should_use_sync_rclone_barrier(&affected_tasks, &cfg);
                 if !outcome.rclone_hints.is_empty() {
-                    let rc_logs = self
-                        .dispatcher
-                        .notify_rclone(
-                            &cfg.rclone_shared_mappings,
-                            &cfg.rclone_targets,
-                            &outcome.rclone_hints,
-                            need_sync_rclone,
-                        )
-                        .await;
+                    let notify_fut = self.dispatcher.notify_rclone(
+                        &cfg.rclone_shared_mappings,
+                        &cfg.rclone_targets,
+                        &outcome.rclone_hints,
+                        need_sync_rclone,
+                    );
+                    let rc_logs = if let Some(c) = effective_ctrl {
+                        tokio::select! {
+                            biased;
+                            _ = c.cancelled() => bail!("任务已取消"),
+                            logs = notify_fut => logs,
+                        }
+                    } else {
+                        notify_fut.await
+                    };
                     let did_rclone = !rc_logs.is_empty();
                     for msg in rc_logs {
                         self.emit_log("INFO", "Rclone", msg);
@@ -587,11 +593,9 @@ impl SyncCoordinator {
         let lock = self.lock_for_drive(drive_id);
         const MAX_WINDOW_ATTEMPTS: usize = 3;
         for attempt in 0..MAX_WINDOW_ATTEMPTS {
-            if self
-                .get_job_control(&job_id)
-                .map(|c| c.is_cancelled())
-                .unwrap_or(false)
-            {
+            let job_ctrl = self.get_job_control(&job_id);
+            let active_ctrl = job_ctrl.as_deref().or(parent_ctrl);
+            if active_ctrl.is_some_and(|c| c.is_cancelled()) {
                 self.emit_log(
                     "WARN",
                     "TreeSync",
@@ -625,25 +629,35 @@ impl SyncCoordinator {
             let token_before_1b = cur_drive_pre.start_page_token.clone();
 
             // Phase 1b: Catch up any changes that occurred during the full-tree listing window OUTSIDE `drive_locks`.
-            let window_fetch_res = self
-                .gdrive
-                .fetch_incremental_changes(
-                    &watch_acc,
-                    &cur_drive_pre.drive_id,
-                    cur_drive_pre.is_team_drive,
-                    &token_before,
-                )
-                .await;
+            let window_fetch_fut = self.gdrive.fetch_incremental_changes(
+                &watch_acc,
+                &cur_drive_pre.drive_id,
+                cur_drive_pre.is_team_drive,
+                &token_before,
+            );
+            let window_fetch_res = if let Some(c) = active_ctrl {
+                tokio::select! {
+                    biased;
+                    _ = c.cancelled() => {
+                        self.emit_log(
+                            "WARN",
+                            "TreeSync",
+                            format!(
+                                "网盘 '{}' 全量拉取已手动停止，原有目录树与游标保持不变",
+                                drive.drive_name
+                            ),
+                        );
+                        return Ok(None);
+                    }
+                    res = window_fetch_fut => res,
+                }
+            } else {
+                window_fetch_fut.await
+            };
 
             // Phase 2: Acquire `drive_locks` ONCE for atomic base tree + window staging/commit.
-            let job_ctrl = self.get_job_control(&job_id);
-            let active_ctrl = job_ctrl.as_deref().or(parent_ctrl);
             let _guard = lock_mutex_cancellable(&lock, active_ctrl).await?;
-            if self
-                .get_job_control(&job_id)
-                .map(|c| c.is_cancelled())
-                .unwrap_or(false)
-            {
+            if active_ctrl.is_some_and(|c| c.is_cancelled()) {
                 self.emit_log(
                     "WARN",
                     "TreeSync",

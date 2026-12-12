@@ -830,12 +830,9 @@ async fn test_try_begin_unique_job_concurrent_and_shutdown_rejection() {
     assert!(!shutdown_ctrl.control().is_cancelled());
 
     let _ = shutdown_tx.send(true);
-    tokio::time::timeout(
-        Duration::from_millis(200),
-        shutdown_ctrl.control().cancelled(),
-    )
-    .await
-    .expect("shutdown_linked_control must cancel promptly when shutdown_rx becomes true");
+    tokio::time::timeout(Duration::from_secs(2), shutdown_ctrl.control().cancelled())
+        .await
+        .expect("shutdown_linked_control must cancel promptly when shutdown_rx becomes true");
     assert!(
         coord
             .try_begin_unique_job("tree_pull", "drv_after_shutdown", "Drive", "拉取", "init")

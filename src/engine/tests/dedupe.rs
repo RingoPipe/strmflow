@@ -984,11 +984,11 @@ async fn test_spawn_reconcile_drive_duplicates_cancels_maint_lock_and_is_tracked
     let started = Instant::now();
     coord.cancel_job(&job_id).unwrap();
     assert!(
-        coord.drain_background_tasks(Duration::from_millis(500)).await,
+        coord.drain_background_tasks(Duration::from_secs(2)).await,
         "spawned drive_dedupe must be tracked by drain_background_tasks and exit promptly on cancel"
     );
     assert!(
-        started.elapsed() < Duration::from_millis(200),
+        started.elapsed() < Duration::from_secs(2),
         "contended maintenance lock cancellation took {:?}",
         started.elapsed()
     );

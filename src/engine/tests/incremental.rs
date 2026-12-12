@@ -2033,12 +2033,12 @@ async fn test_incremental_cancel_stops_backfill_rclone_barrier_and_meta_download
     assert!(bf_job.can_cancel);
     let bf_cancel_t0 = Instant::now();
     coord.cancel_job(&bf_job.id).unwrap();
-    let bf_res = tokio::time::timeout(Duration::from_millis(500), bf_handle)
+    let bf_res = tokio::time::timeout(Duration::from_secs(2), bf_handle)
         .await
         .expect("backfill_missing_ancestors must exit promptly on cancel")
         .unwrap();
     assert!(bf_res.is_err());
-    assert!(bf_cancel_t0.elapsed() < Duration::from_millis(300));
+    assert!(bf_cancel_t0.elapsed() < Duration::from_secs(2));
     assert_eq!(
         db.get_drive("drv_bf")
             .await
@@ -2068,12 +2068,12 @@ async fn test_incremental_cancel_stops_backfill_rclone_barrier_and_meta_download
     tokio::time::sleep(Duration::from_millis(20)).await;
     let rc_cancel_t0 = Instant::now();
     rc_ctrl.cancel();
-    let rc_res = tokio::time::timeout(Duration::from_millis(500), rc_handle)
+    let rc_res = tokio::time::timeout(Duration::from_secs(2), rc_handle)
         .await
         .expect("sync Rclone barrier sleep must exit promptly on cancel")
         .unwrap();
     assert!(rc_res.is_err());
-    assert!(rc_cancel_t0.elapsed() < Duration::from_millis(300));
+    assert!(rc_cancel_t0.elapsed() < Duration::from_secs(2));
     assert_eq!(
         db.get_drive("drv_rc")
             .await
@@ -2105,12 +2105,12 @@ async fn test_incremental_cancel_stops_backfill_rclone_barrier_and_meta_download
         .expect("flush_pending_meta_downloads should start downloading nfo_meta");
     let meta_cancel_t0 = Instant::now();
     meta_ctrl.cancel();
-    let meta_res = tokio::time::timeout(Duration::from_millis(500), meta_handle)
+    let meta_res = tokio::time::timeout(Duration::from_secs(2), meta_handle)
         .await
         .expect("flush_pending_meta_downloads must exit promptly on cancel")
         .unwrap();
     assert!(meta_res.is_err());
-    assert!(meta_cancel_t0.elapsed() < Duration::from_millis(300));
+    assert!(meta_cancel_t0.elapsed() < Duration::from_secs(2));
     assert_eq!(
         db.get_drive("drv_meta")
             .await

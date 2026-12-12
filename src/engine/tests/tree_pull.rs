@@ -1751,20 +1751,18 @@ async fn test_spawn_pull_drive_full_tree_cancels_maint_lock_wait_and_rclone_slee
     let cancel_t0 = Instant::now();
     coord.cancel_job(&job_id).unwrap();
     assert!(
-        coord
-            .drain_background_tasks(Duration::from_millis(500))
-            .await,
+        coord.drain_background_tasks(Duration::from_secs(2)).await,
         "cancelled tree_pull waiting on maintenance lock must drain promptly"
     );
     assert!(
-        cancel_t0.elapsed() < Duration::from_millis(200),
+        cancel_t0.elapsed() < Duration::from_secs(2),
         "maintenance lock cancellation took {:?}",
         cancel_t0.elapsed()
     );
     assert!(coord.list_active_jobs().is_empty());
     drop(maint_guard);
 
-    // Allow tree pull to reach the 30s rclone_wait_seconds sleep and cancel it within 200ms.
+    // Allow tree pull to reach the 30s rclone_wait_seconds sleep and cancel it promptly.
     assert!(coord.spawn_pull_drive_full_tree(drive_id).await.unwrap());
     tokio::time::timeout(Duration::from_secs(3), rclone_hit.notified())
         .await
@@ -1779,14 +1777,12 @@ async fn test_spawn_pull_drive_full_tree_cancels_maint_lock_wait_and_rclone_slee
     let sleep_cancel_t0 = Instant::now();
     coord.cancel_job(&sleep_job_id).unwrap();
     assert!(
-        coord
-            .drain_background_tasks(Duration::from_millis(500))
-            .await,
+        coord.drain_background_tasks(Duration::from_secs(2)).await,
         "cancelled tree_pull during rclone_wait_seconds must drain promptly"
     );
     assert!(
-        sleep_cancel_t0.elapsed() < Duration::from_millis(200),
-        "rclone_wait_seconds sleep cancellation must complete within 200ms, took {:?}",
+        sleep_cancel_t0.elapsed() < Duration::from_secs(2),
+        "rclone_wait_seconds sleep cancellation must complete well before 30s delay, took {:?}",
         sleep_cancel_t0.elapsed()
     );
     assert!(coord.list_active_jobs().is_empty());

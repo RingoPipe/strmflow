@@ -791,19 +791,14 @@ async fn test_shutdown_cancels_scheduled_and_fallback_incremental_polls_within_b
     d_fallback.start_page_token = "tok_fb_1".into();
     db.upsert_drive(&d_fallback).await.unwrap();
 
-    let changes_entered = Arc::new(AtomicUsize::new(0));
-    let all_entered = Arc::new(Notify::new());
-    let ce_srv = Arc::clone(&changes_entered);
-    let ae_srv = Arc::clone(&all_entered);
+    let (changes_entered_tx, mut changes_entered_rx) = tokio::sync::watch::channel(0usize);
+    let ce_srv = Arc::new(changes_entered_tx);
     let gd_app = axum::Router::new().route(
         "/drive/v3/changes",
         axum::routing::get(move || {
             let ce = Arc::clone(&ce_srv);
-            let ae = Arc::clone(&ae_srv);
             async move {
-                if ce.fetch_add(1, Ordering::SeqCst) + 1 >= 2 {
-                    ae.notify_waiters();
-                }
+                ce.send_modify(|n| *n += 1);
                 tokio::time::sleep(Duration::from_secs(10)).await;
                 axum::Json(serde_json::json!({
                     "newStartPageToken": "tok_should_not_advance",
@@ -861,9 +856,10 @@ async fn test_shutdown_cancels_scheduled_and_fallback_incremental_polls_within_b
     });
 
     tokio::time::timeout(Duration::from_secs(3), async {
-        while changes_entered.load(Ordering::SeqCst) < 2 {
-            all_entered.notified().await;
-        }
+        changes_entered_rx
+            .wait_for(|&n| n >= 2)
+            .await
+            .expect("changes_entered watch channel should stay open");
     })
     .await
     .expect("both ScheduledIncremental and WebhookFallbackPoll should reach /changes");
