@@ -118,12 +118,15 @@ export const CanvasNodeCard = React.memo(function CanvasNodeCard({
     <div
       role="group"
       aria-label={nodeLabel}
-      style={{
-        left: node.x,
-        top: node.y,
-        width: NODE_W,
-        height: NODE_H,
-      }}
+      style={
+        {
+          left: node.x,
+          top: node.y,
+          width: NODE_W,
+          height: NODE_H,
+          '--port-hit-size': 'max(24px, calc(24px / var(--canvas-zoom, 1)))',
+        } as React.CSSProperties
+      }
       onPointerDown={(e) => {
         e.stopPropagation();
         onSelectEdge(null);
@@ -204,7 +207,12 @@ export const CanvasNodeCard = React.memo(function CanvasNodeCard({
               onCompleteConnection(pendingConnection.sourceId, pendingConnection.sourcePort, node);
             }
           }}
-          className="absolute -left-3 top-1/2 z-10 -translate-y-1/2 h-6 w-6 min-h-6 min-w-6 inline-flex items-center justify-center rounded-full cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 focus-visible:ring-offset-1"
+          style={{
+            left: 0,
+            width: 'var(--port-hit-size)',
+            height: 'var(--port-hit-size)',
+          }}
+          className="absolute -left-3 top-1/2 z-10 -translate-x-1/2 -translate-y-1/2 h-6 w-6 min-h-6 min-w-6 inline-flex items-center justify-center rounded-full cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 focus-visible:ring-offset-1"
         >
           <span
             aria-hidden="true"
@@ -229,21 +237,27 @@ export const CanvasNodeCard = React.memo(function CanvasNodeCard({
               {node.label}
             </span>
           </div>
-          <button
-            type="button"
-            title="删除节点"
-            aria-label={`删除节点 ${node.label}`}
-            onPointerDown={(e) => e.stopPropagation()}
-            onClick={(e) => {
-              e.stopPropagation();
-              onDeleteNode(node.id);
-            }}
-            className={`pointer-events-auto ${
-              isSelected ? 'opacity-100' : 'opacity-0 group-hover:opacity-100'
-            } group-focus-within:opacity-100 focus:opacity-100 h-6 w-6 min-h-6 min-w-6 inline-flex items-center justify-center shrink-0 rounded text-ink-muted hover:bg-rose-50 hover:text-rose-600 dark:hover:bg-rose-950/60 dark:hover:text-rose-400 focus:outline-none focus-visible:ring-2 focus-visible:ring-rose-500 transition-opacity`}
-          >
-            <X className="h-3 w-3" />
-          </button>
+          <div className="relative h-6 w-6 shrink-0">
+            <button
+              type="button"
+              title="删除节点"
+              aria-label={`删除节点 ${node.label}`}
+              onPointerDown={(e) => e.stopPropagation()}
+              onClick={(e) => {
+                e.stopPropagation();
+                onDeleteNode(node.id);
+              }}
+              style={{
+                width: 'var(--port-hit-size)',
+                height: 'var(--port-hit-size)',
+              }}
+              className={`pointer-events-auto ${
+                isSelected ? 'opacity-100' : 'opacity-0 group-hover:opacity-100'
+              } group-focus-within:opacity-100 focus:opacity-100 absolute right-0 top-1/2 -translate-y-1/2 h-6 w-6 min-h-6 min-w-6 inline-flex items-center justify-end pr-1.5 rounded text-ink-muted hover:bg-rose-50 hover:text-rose-600 dark:hover:bg-rose-950/60 dark:hover:text-rose-400 focus:outline-none focus-visible:ring-2 focus-visible:ring-rose-500 transition-opacity`}
+            >
+              <X className="h-3 w-3 shrink-0" />
+            </button>
+          </div>
         </div>
 
         <div className="flex items-center justify-between gap-2">
@@ -288,12 +302,19 @@ export const CanvasNodeCard = React.memo(function CanvasNodeCard({
             aria-pressed={isPendingTrue}
             onPointerDown={(e) => beginWireFromPort(e, 'true')}
             onClick={(e) => handlePortClick(e, 'true')}
-            style={{ top: '30%' }}
-            className="group/port absolute -right-3 z-10 -translate-y-1/2 h-6 w-6 min-h-6 min-w-6 inline-flex items-center justify-center rounded-full cursor-crosshair focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 focus-visible:ring-offset-1"
+            style={{
+              width: 'var(--port-hit-size)',
+              height: 'var(--port-hit-size)',
+              right: 'auto',
+              left: 'calc(100% - 12px)',
+              top: 'min(30%, calc(50% - 1px - var(--port-hit-size) / 2))',
+            }}
+            className="group/port absolute -right-3 z-10 -translate-y-1/2 h-6 w-6 min-h-6 min-w-6 inline-flex items-center justify-start pl-0.5 rounded-full cursor-crosshair focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500 focus-visible:ring-offset-1"
           >
             <span
               aria-hidden="true"
-              className={`h-5 w-5 rounded-full border-2 border-white dark:border-zinc-900 bg-surface-success-solid text-[9px] font-bold text-white flex items-center justify-center group-hover/port:scale-125 transition-transform ${
+              style={{ top: 'max(0px, calc(var(--port-hit-size) / 2 - 14.2px))' }}
+              className={`relative h-5 w-5 shrink-0 rounded-full border-2 border-white dark:border-zinc-900 bg-surface-success-solid text-[9px] font-bold text-white flex items-center justify-center group-hover/port:scale-125 transition-transform ${
                 isPendingTrue ? 'scale-125 ring-4 ring-emerald-400/50 animate-pulse' : ''
               }`}
             >
@@ -307,12 +328,19 @@ export const CanvasNodeCard = React.memo(function CanvasNodeCard({
             aria-pressed={isPendingFalse}
             onPointerDown={(e) => beginWireFromPort(e, 'false')}
             onClick={(e) => handlePortClick(e, 'false')}
-            style={{ top: '72%' }}
-            className="group/port absolute -right-3 z-10 -translate-y-1/2 h-6 w-6 min-h-6 min-w-6 inline-flex items-center justify-center rounded-full cursor-crosshair focus:outline-none focus-visible:ring-2 focus-visible:ring-amber-500 focus-visible:ring-offset-1"
+            style={{
+              width: 'var(--port-hit-size)',
+              height: 'var(--port-hit-size)',
+              right: 'auto',
+              left: 'calc(100% - 12px)',
+              top: 'max(72%, calc(50% + 1px + var(--port-hit-size) / 2))',
+            }}
+            className="group/port absolute -right-3 z-10 -translate-y-1/2 h-6 w-6 min-h-6 min-w-6 inline-flex items-center justify-start pl-0.5 rounded-full cursor-crosshair focus:outline-none focus-visible:ring-2 focus-visible:ring-amber-500 focus-visible:ring-offset-1"
           >
             <span
               aria-hidden="true"
-              className={`h-5 w-5 rounded-full border-2 border-white dark:border-zinc-900 bg-surface-warning-solid text-[9px] font-bold text-white flex items-center justify-center group-hover/port:scale-125 transition-transform ${
+              style={{ top: 'min(0px, calc(15.72px - var(--port-hit-size) / 2))' }}
+              className={`relative h-5 w-5 shrink-0 rounded-full border-2 border-white dark:border-zinc-900 bg-surface-warning-solid text-[9px] font-bold text-white flex items-center justify-center group-hover/port:scale-125 transition-transform ${
                 isPendingFalse ? 'scale-125 ring-4 ring-amber-400/50 animate-pulse' : ''
               }`}
             >
@@ -328,11 +356,17 @@ export const CanvasNodeCard = React.memo(function CanvasNodeCard({
           aria-pressed={isPendingOut}
           onPointerDown={(e) => beginWireFromPort(e, 'out')}
           onClick={(e) => handlePortClick(e, 'out')}
-          className="group/port absolute -right-3 top-1/2 z-10 -translate-y-1/2 h-6 w-6 min-h-6 min-w-6 inline-flex items-center justify-center rounded-full cursor-crosshair focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 focus-visible:ring-offset-1"
+          style={{
+            width: 'var(--port-hit-size)',
+            height: 'var(--port-hit-size)',
+            right: 'auto',
+            left: 'calc(100% - 12px)',
+          }}
+          className="group/port absolute -right-3 top-1/2 z-10 -translate-y-1/2 h-6 w-6 min-h-6 min-w-6 inline-flex items-center justify-start pl-1 rounded-full cursor-crosshair focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 focus-visible:ring-offset-1"
         >
           <span
             aria-hidden="true"
-            className={`h-4 w-4 rounded-full border-2 border-white dark:border-zinc-900 bg-blue-600 group-hover/port:scale-125 transition-transform ${
+            className={`h-4 w-4 shrink-0 rounded-full border-2 border-white dark:border-zinc-900 bg-blue-600 group-hover/port:scale-125 transition-transform ${
               isPendingOut ? 'scale-125 ring-4 ring-blue-400/50 animate-pulse' : ''
             }`}
           />

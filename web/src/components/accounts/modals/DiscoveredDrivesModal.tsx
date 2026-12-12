@@ -109,7 +109,7 @@ export function DiscoveredDrivesModal({
                             notify('error', getErrorMessage(e));
                           }
                         }}
-                        className="inline-flex items-center justify-center min-h-[44px] min-w-[44px] lg:min-h-0 lg:min-w-0 text-xs text-ink-muted hover:text-red-600 dark:hover:text-red-400 transition-colors"
+                        className="inline-flex items-center justify-center min-h-[44px] min-w-[44px] lg:min-h-6 lg:min-w-6 text-xs text-ink-muted hover:text-red-600 dark:hover:text-red-400 transition-colors"
                       >
                         移除
                       </button>

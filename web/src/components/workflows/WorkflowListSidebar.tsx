@@ -33,7 +33,7 @@ export function WorkflowListSidebar({
             type="button"
             title="从模板创建"
             onClick={onToggleTemplates}
-            className="inline-flex items-center justify-center gap-1 rounded-md border border-slate-200 dark:border-zinc-700 px-2.5 lg:px-2 py-2.5 lg:py-1 min-h-[44px] min-w-[44px] lg:min-h-0 lg:min-w-0 text-xs lg:text-[11px] text-slate-600 dark:text-zinc-300 hover:bg-slate-100 dark:hover:bg-zinc-800"
+            className="inline-flex items-center justify-center gap-1 rounded-md border border-slate-200 dark:border-zinc-700 px-2.5 lg:px-2 py-2.5 lg:py-1 min-h-[44px] min-w-[44px] lg:min-h-6 lg:min-w-6 text-xs lg:text-[11px] text-slate-600 dark:text-zinc-300 hover:bg-slate-100 dark:hover:bg-zinc-800"
           >
             <LayoutTemplate className="h-3 w-3 text-blue-600" /> 模板
           </button>
@@ -42,7 +42,7 @@ export function WorkflowListSidebar({
             title="新建空白工作流"
             aria-label="新建空白工作流"
             onClick={() => onCreateWorkflow()}
-            className="inline-flex items-center justify-center rounded-md bg-blue-600 h-11 w-11 lg:h-auto lg:w-auto lg:p-1 text-white hover:bg-blue-700"
+            className="inline-flex items-center justify-center rounded-md bg-blue-600 min-h-[44px] min-w-[44px] h-11 w-11 lg:min-h-6 lg:min-w-6 lg:h-6 lg:w-6 lg:p-1 text-white hover:bg-blue-700"
           >
             <Plus className="h-4 w-4 lg:h-3.5 lg:w-3.5" />
           </button>

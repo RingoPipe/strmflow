@@ -764,3 +764,67 @@ async fn test_log_level_override_blocks_reloads_and_controls_emit_log_quiet_mode
     coord_sqlite_quiet.shutdown_log_writer().await;
     let _ = std::fs::remove_dir_all(&tmp_dir);
 }
+
+#[tokio::test]
+async fn test_sa_cleanup_job_supports_pause_resume_and_cancel() {
+    let tmp_dir = std::env::temp_dir().join(format!(
+        "strmflow_sa_cleanup_lifecycle_{}",
+        Uuid::new_v4().simple()
+    ));
+    std::fs::create_dir_all(&tmp_dir).unwrap();
+    let db = Database::open(&tmp_dir.join("test.db")).unwrap();
+    let coord = SyncCoordinator::new(
+        db,
+        GoogleDriveHub::new("", 4.0).unwrap(),
+        IntegrationDispatcher::new().unwrap(),
+    );
+
+    let guard = coord.begin_job(
+        "sa_cleanup",
+        "pool_1",
+        "SA Cleanup Test",
+        "SA Cleanup",
+        "running",
+    );
+    let ctrl = guard.control();
+
+    let jobs = coord.list_active_jobs();
+    let job = jobs.iter().find(|j| j.id == guard.id()).unwrap();
+    assert_eq!(job.kind, "sa_cleanup");
+    assert!(job.can_pause, "sa_cleanup should allow pause");
+    assert!(job.can_cancel, "sa_cleanup should allow cancel");
+    assert_eq!(job.state, "running");
+
+    coord.pause_job(guard.id()).unwrap();
+    assert!(ctrl.is_paused());
+    assert!(!ctrl.is_cancelled());
+    let paused_job = coord
+        .list_active_jobs()
+        .into_iter()
+        .find(|j| j.id == guard.id())
+        .unwrap();
+    assert_eq!(paused_job.state, "paused");
+
+    coord.resume_job(guard.id()).unwrap();
+    assert!(!ctrl.is_paused());
+    assert!(!ctrl.is_cancelled());
+    let resumed_job = coord
+        .list_active_jobs()
+        .into_iter()
+        .find(|j| j.id == guard.id())
+        .unwrap();
+    assert_eq!(resumed_job.state, "running");
+
+    coord.cancel_job(guard.id()).unwrap();
+    assert!(ctrl.is_cancelled());
+    let cancelling_job = coord
+        .list_active_jobs()
+        .into_iter()
+        .find(|j| j.id == guard.id())
+        .unwrap();
+    assert_eq!(cancelling_job.state, "cancelling");
+
+    drop(guard);
+    coord.shutdown_log_writer().await;
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+}

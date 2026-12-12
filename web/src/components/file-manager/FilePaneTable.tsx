@@ -9,7 +9,13 @@ import {
   Loader2,
   RefreshCw,
 } from 'lucide-react';
-import { ScrollableTable, Skeleton, btnPrimaryCls, btnSecondaryCls } from '../UiPrimitives';
+import {
+  Checkbox,
+  ScrollableTable,
+  Skeleton,
+  btnPrimaryCls,
+  btnSecondaryCls,
+} from '../UiPrimitives';
 import { stickyHeaderScrollCls } from '../ui/styles';
 import { FilePaneRow } from './FilePaneRow';
 import { FilePaneSelectionBar } from './FilePaneSelectionBar';
@@ -163,7 +169,7 @@ export function FilePaneTable({ ctrl }: { ctrl: FilePaneController }) {
         <ScrollableTable
           ref={scrollContainerRef}
           label="文件列表"
-          tableClassName="w-full table-fixed border-collapse text-left"
+          tableClassName="w-full min-w-[520px] table-fixed border-collapse text-left"
           onContextMenu={openBlankContextMenu}
           onKeyDown={(e) => {
             if ((e.shiftKey && e.key === 'F10') || e.key === 'ContextMenu') {
@@ -191,22 +197,20 @@ export function FilePaneTable({ ctrl }: { ctrl: FilePaneController }) {
         >
           <thead className="sticky top-0 z-10 bg-slate-50/95 dark:bg-zinc-900/95 border-b border-slate-200 dark:border-zinc-800">
             <tr className="text-[11px] font-semibold text-ink-muted">
-              <th scope="col" className="w-9 px-3 py-2.5">
-                <input
-                  type="checkbox"
+              <th scope="col" className="w-11 lg:w-10 px-0 lg:px-2 py-0 lg:py-1.5 text-center">
+                <Checkbox
                   aria-label="全选当前目录"
                   checked={
                     displayedEntries.length > 0 && selectedIds.size === displayedEntries.length
                   }
                   onChange={toggleSelectAll}
-                  className="rounded border-slate-300 text-blue-600"
                 />
               </th>
-              <th scope="col" className="w-auto px-2 py-1 lg:py-2.5">
+              <th scope="col" className="w-auto px-2 py-1 lg:py-1.5">
                 <button
                   type="button"
                   onClick={() => toggleSort('name')}
-                  className="inline-flex items-center gap-1 min-h-[44px] min-w-[44px] lg:min-h-0 lg:min-w-0 hover:text-slate-800 dark:hover:text-zinc-200"
+                  className="inline-flex items-center gap-1 min-h-[44px] min-w-[44px] lg:min-h-6 lg:min-w-6 hover:text-slate-800 dark:hover:text-zinc-200"
                 >
                   名称
                   {sortKey === 'name' ? (
@@ -220,11 +224,11 @@ export function FilePaneTable({ ctrl }: { ctrl: FilePaneController }) {
                   )}
                 </button>
               </th>
-              <th scope="col" className="w-20 px-2 py-1 lg:py-2.5 text-right whitespace-nowrap">
+              <th scope="col" className="w-20 px-2 py-1 lg:py-1.5 text-right whitespace-nowrap">
                 <button
                   type="button"
                   onClick={() => toggleSort('size')}
-                  className="inline-flex items-center justify-end gap-1 min-h-[44px] min-w-[44px] lg:min-h-0 lg:min-w-0 hover:text-slate-800 dark:hover:text-zinc-200"
+                  className="inline-flex items-center justify-end gap-1 min-h-[44px] min-w-[44px] lg:min-h-6 lg:min-w-6 hover:text-slate-800 dark:hover:text-zinc-200"
                 >
                   大小
                   {sortKey === 'size' &&
@@ -232,11 +236,11 @@ export function FilePaneTable({ ctrl }: { ctrl: FilePaneController }) {
                 </button>
               </th>
               {!compact && (
-                <th scope="col" className="w-36 px-2 py-1 lg:py-2.5 whitespace-nowrap">
+                <th scope="col" className="w-36 px-2 py-1 lg:py-1.5 whitespace-nowrap">
                   <button
                     type="button"
                     onClick={() => toggleSort('modified_time')}
-                    className="inline-flex items-center gap-1 min-h-[44px] min-w-[44px] lg:min-h-0 lg:min-w-0 hover:text-slate-800 dark:hover:text-zinc-200"
+                    className="inline-flex items-center gap-1 min-h-[44px] min-w-[44px] lg:min-h-6 lg:min-w-6 hover:text-slate-800 dark:hover:text-zinc-200"
                   >
                     修改时间
                     {sortKey === 'modified_time' &&
