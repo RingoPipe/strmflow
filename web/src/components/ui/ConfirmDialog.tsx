@@ -87,7 +87,7 @@ export function ConfirmDialog({
                 {message}
               </Dialog.Description>
             </div>
-            <div className="flex items-center justify-end gap-2 px-5 py-3 border-t border-slate-200/80 dark:border-zinc-800/90 bg-slate-50/75 dark:bg-zinc-900/85">
+            <div className="flex items-center justify-end gap-2 px-5 py-3 border-t border-slate-200/80 dark:border-zinc-800/90 bg-surface-subtle/75">
               <button type="button" onClick={onCancel} className={btnSecondaryCls}>
                 {cancelLabel}
               </button>

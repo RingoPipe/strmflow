@@ -1,4 +1,4 @@
-import { useMemo } from 'react';
+import { useMemo, useRef } from 'react';
 import { AlertTriangle, Eye, Loader2, Play, Square } from 'lucide-react';
 import type { SizeMismatchPolicy } from '../../types';
 import { StreamPolicyField } from '../stream-policy/StreamPolicyFieldView';
@@ -107,9 +107,27 @@ export function DriveDedupeModal({ ctrl }: { ctrl: DriveTreeController }) {
     [showDedupeModal, pools, writeAccess]
   );
 
-  if (!showDedupeModal || !writeAccess) return null;
+  const lastSnapshotRef = useRef<{
+    dupDrv: typeof dupDrv;
+    writeAccess: NonNullable<typeof writeAccess>;
+    poolOptionSummaries: typeof poolOptionSummaries;
+  } | null>(null);
+  if (showDedupeModal && writeAccess) {
+    lastSnapshotRef.current = { dupDrv, writeAccess, poolOptionSummaries };
+  }
+  const snapshot =
+    showDedupeModal && writeAccess
+      ? { dupDrv, writeAccess, poolOptionSummaries }
+      : lastSnapshotRef.current;
 
-  const { effectiveWritableCount, writeSourceDesc, dedupeWriteBlocked } = writeAccess;
+  if (!snapshot) return null;
+
+  const {
+    dupDrv: activeDupDrv,
+    writeAccess: activeWriteAccess,
+    poolOptionSummaries: activePoolOptionSummaries,
+  } = snapshot;
+  const { effectiveWritableCount, writeSourceDesc, dedupeWriteBlocked } = activeWriteAccess;
 
   const activeDedupeJob = activeJobs.find(
     (j) => j.kind === 'drive_dedupe' && j.target_id === dupDriveId
@@ -121,6 +139,7 @@ export function DriveDedupeModal({ ctrl }: { ctrl: DriveTreeController }) {
 
   return (
     <Modal
+      open={showDedupeModal && Boolean(writeAccess)}
       title="一键整合（合并同名目录 / 去重 / 清理空项）"
       widthCls="max-w-3xl"
       onClose={() => setShowDedupeModal(false)}
@@ -146,7 +165,7 @@ export function DriveDedupeModal({ ctrl }: { ctrl: DriveTreeController }) {
                   type="button"
                   onClick={() => {
                     setShowDedupeModal(false);
-                    if (dupDrv) openEditDriveModal(dupDrv);
+                    if (activeDupDrv) openEditDriveModal(activeDupDrv);
                   }}
                   className="text-blue-600 dark:text-blue-400 hover:underline font-medium"
                 >
@@ -247,7 +266,7 @@ export function DriveDedupeModal({ ctrl }: { ctrl: DriveTreeController }) {
           />
         </FormRow>
 
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 rounded-lg border border-slate-200 dark:border-zinc-800 bg-slate-50/60 dark:bg-zinc-900/50 p-3">
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 rounded-lg border border-slate-200 dark:border-zinc-800 bg-surface-subtle/60 p-3">
           <div className="flex items-center justify-between gap-2">
             <div>
               <div className="text-xs font-medium text-slate-800 dark:text-zinc-200">
@@ -375,7 +394,7 @@ export function DriveDedupeModal({ ctrl }: { ctrl: DriveTreeController }) {
               className={selectCls}
             >
               <option value="">自动选择（优先绑定池内可写内容管理员，否则主账号）</option>
-              {poolOptionSummaries.map(({ pool: p, summary: s }) => (
+              {activePoolOptionSummaries.map(({ pool: p, summary: s }) => (
                 <option key={p.id} value={p.id}>
                   {p.name}（可写 {s.writableReady} / 内容管理员 {s.contentMgrs} / 查看者 {s.viewers}{' '}
                   / 共 {s.total} 号）

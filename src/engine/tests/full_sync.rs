@@ -870,10 +870,11 @@ async fn test_full_sync_releases_drive_lock_for_dedupe_snapshot_and_emby_webhook
         .expect("full sync must reach metadata transfer network call");
 
     // 1. Dedupe-style snapshot under `drive_locks` MUST complete promptly while full sync is mid-transfer,
-    //    while `strm_dir_locks` MUST be held to serialize concurrent local disk writers on `strm_dir`.
+    //    and `strm_dir_locks` MUST be released during staged metadata downloads so unrelated/concurrent
+    //    local operations are not stalled across network round trips.
     assert!(
-        coord.try_lock_strm_dir(&strm_dir).is_none(),
-        "strm_dir_locks must be held during full sync to prevent concurrent local FS races"
+        coord.try_lock_strm_dir(&strm_dir).is_some(),
+        "strm_dir_locks must be released during full sync metadata download transfers"
     );
     let dedupe_nodes = tokio::time::timeout(Duration::from_millis(200), async {
         let lock = coord.lock_for_drive("drv_full_conc");
@@ -1347,6 +1348,345 @@ async fn test_approve_pending_batch_cancels_cleanly_on_strm_and_drive_locks() {
         .await
         .unwrap()
         .is_none());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn test_full_sync_dry_run_skips_strm_dir_locks() {
+    let tmp_dir = tempfile::tempdir().unwrap();
+    let db = Database::open(&tmp_dir.path().join("full_dry.db")).unwrap();
+    let strm_dir = tmp_dir.path().join("strm_full_dry");
+    let mount_dir = tmp_dir.path().join("mount");
+    std::fs::create_dir_all(&strm_dir).unwrap();
+    std::fs::create_dir_all(&mount_dir).unwrap();
+
+    let acc = make_test_sa_account("acc_full_dry", "proj-dry", true);
+    db.upsert_account(&acc).await.unwrap();
+
+    let drive = DriveRecord {
+        drive_id: "drv_full_dry".into(),
+        account_id: acc.id.clone(),
+        watch_account_id: String::new(),
+        pool_id: String::new(),
+        pull_concurrency_mode: "auto".into(),
+        pull_concurrency: 0,
+        pull_stream_cap: 0,
+        pull_calibrated_at: None,
+        drive_name: "FullDryDrive".into(),
+        remark: String::new(),
+        is_team_drive: true,
+        start_page_token: "tok_1".into(),
+        watch_channel_id: String::new(),
+        watch_resource_id: String::new(),
+        watch_expiration: None,
+        total_nodes: 2,
+        last_full_sync_at: None,
+        last_inc_sync_at: None,
+    };
+    db.upsert_drive(&drive).await.unwrap();
+    db.replace_drive_tree(
+        &drive,
+        &[
+            CloudNode {
+                id: "dir_movies".into(),
+                drive_id: "drv_full_dry".into(),
+                parent_id: "drv_full_dry".into(),
+                name: "Movies".into(),
+                mime_type: "application/vnd.google-apps.folder".into(),
+                is_dir: true,
+                size: 0,
+                md5_checksum: String::new(),
+                modified_time: 100,
+                shortcut_target_id: String::new(),
+                shortcut_target_mime: String::new(),
+                trashed: false,
+            },
+            CloudNode {
+                id: "vid_1".into(),
+                drive_id: "drv_full_dry".into(),
+                parent_id: "dir_movies".into(),
+                name: "Preview.mkv".into(),
+                mime_type: "video/x-matroska".into(),
+                is_dir: false,
+                size: 1048576,
+                md5_checksum: "md5_prev".into(),
+                modified_time: 100,
+                shortcut_target_id: String::new(),
+                shortcut_target_mime: String::new(),
+                trashed: false,
+            },
+        ],
+    )
+    .await
+    .unwrap();
+
+    let mut task = make_test_meta_task("drv_full_dry", &strm_dir, &mount_dir);
+    task.id = "task_full_dry".into();
+    task.cloud_monitor_path = "/FullDryDrive/Movies".into();
+    task.cloud_monitor_folder_id = "dir_movies".into();
+    task.download_missing_meta = false;
+    db.upsert_task(&task).await.unwrap();
+
+    let coord = SyncCoordinator::new(
+        db,
+        GoogleDriveHub::new("", 20.0).unwrap(),
+        IntegrationDispatcher::new().unwrap(),
+    );
+
+    // Hold `strm_dir_locks` for the task's output directory.
+    let _fs_guard = coord
+        .try_lock_strm_dir(&strm_dir)
+        .expect("must lock strm_dir");
+
+    let stats = tokio::time::timeout(
+        Duration::from_secs(3),
+        coord.run_task_full_sync("task_full_dry", SyncTriggerMode::FullTree, false, true),
+    )
+    .await
+    .expect("full sync dry_run must complete immediately while strm_dir_locks is held")
+    .unwrap();
+
+    assert!(stats.dry_run);
+    assert_eq!(stats.strm_created, 1);
+    assert!(!strm_dir.join("Preview.strm").exists());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn test_full_sync_unlocked_staged_download_and_upload_phases() {
+    use axum::{
+        extract::State,
+        routing::{get, patch, post},
+        Json, Router,
+    };
+    use serde_json::json;
+
+    #[derive(Clone)]
+    struct TransferBarrierState {
+        dl_entered_tx: tokio::sync::watch::Sender<bool>,
+        dl_release_rx: tokio::sync::watch::Receiver<bool>,
+        up_entered_tx: tokio::sync::watch::Sender<bool>,
+        up_release_rx: tokio::sync::watch::Receiver<bool>,
+    }
+
+    let (dl_entered_tx, mut dl_entered_rx) = tokio::sync::watch::channel(false);
+    let (dl_release_tx, dl_release_rx) = tokio::sync::watch::channel(false);
+    let (up_entered_tx, mut up_entered_rx) = tokio::sync::watch::channel(false);
+    let (up_release_tx, up_release_rx) = tokio::sync::watch::channel(false);
+
+    let state = TransferBarrierState {
+        dl_entered_tx,
+        dl_release_rx,
+        up_entered_tx,
+        up_release_rx,
+    };
+
+    let tmp_dir = tempfile::tempdir().unwrap();
+    let db = Database::open(&tmp_dir.path().join("full_unlocked.db")).unwrap();
+    let strm_dir = tmp_dir.path().join("strm_unlocked");
+    let mount_dir = tmp_dir.path().join("mount");
+    std::fs::create_dir_all(&strm_dir).unwrap();
+    std::fs::create_dir_all(&mount_dir).unwrap();
+
+    // Seed MovieB.nfo locally with newer mtime so full sync queues an overwrite upload.
+    std::fs::write(strm_dir.join("MovieB.nfo"), "<local_newer/>").unwrap();
+
+    let app = Router::new()
+        .route(
+            "/token",
+            post(|| async { Json(json!({ "access_token": "tok_ul", "expires_in": 3600 })) }),
+        )
+        .route(
+            "/drive/v3/files/file_dl_nfo",
+            get(|State(st): State<TransferBarrierState>| async move {
+                let _ = st.dl_entered_tx.send(true);
+                let mut release_rx = st.dl_release_rx.clone();
+                let _ = release_rx.wait_for(|&released| released).await;
+                "<downloaded_nfo/>"
+            }),
+        )
+        .route(
+            "/upload/drive/v3/files/file_up_nfo",
+            patch(|State(st): State<TransferBarrierState>| async move {
+                let _ = st.up_entered_tx.send(true);
+                let mut release_rx = st.up_release_rx.clone();
+                let _ = release_rx.wait_for(|&released| released).await;
+                Json(json!({
+                    "id": "file_up_nfo",
+                    "name": "MovieB.nfo",
+                    "parents": ["dir_movies"],
+                    "mimeType": "text/xml",
+                    "size": "14",
+                    "md5Checksum": "uploaded_md5_b",
+                    "modifiedTime": "2026-01-03T00:00:00Z"
+                }))
+            }),
+        )
+        .with_state(state.clone());
+
+    struct AbortOnDrop(tokio::task::JoinHandle<()>);
+    impl Drop for AbortOnDrop {
+        fn drop(&mut self) {
+            self.0.abort();
+        }
+    }
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base_url = format!("http://{}", listener.local_addr().unwrap());
+    let _srv = AbortOnDrop(tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    }));
+
+    let coord = SyncCoordinator::new(
+        db.clone(),
+        GoogleDriveHub::new_with_base_urls("", 100.0, &base_url, &base_url).unwrap(),
+        IntegrationDispatcher::new().unwrap(),
+    );
+    coord
+        .gdrive
+        .set_test_token_uri_override(format!("{}/token", base_url));
+
+    let acc = make_test_sa_account_with_token_uri("acc_ul", format!("{}/token", base_url));
+    db.upsert_account(&acc).await.unwrap();
+
+    let drive = DriveRecord {
+        drive_id: "drv_full_ul".into(),
+        account_id: acc.id.clone(),
+        watch_account_id: String::new(),
+        pool_id: String::new(),
+        pull_concurrency_mode: "auto".into(),
+        pull_concurrency: 0,
+        pull_stream_cap: 0,
+        pull_calibrated_at: None,
+        drive_name: "UlDrive".into(),
+        remark: String::new(),
+        is_team_drive: true,
+        start_page_token: "tok_1".into(),
+        watch_channel_id: String::new(),
+        watch_resource_id: String::new(),
+        watch_expiration: None,
+        total_nodes: 3,
+        last_full_sync_at: None,
+        last_inc_sync_at: None,
+    };
+    db.upsert_drive(&drive).await.unwrap();
+    db.replace_drive_tree(
+        &drive,
+        &[
+            CloudNode {
+                id: "dir_movies".into(),
+                drive_id: "drv_full_ul".into(),
+                parent_id: "drv_full_ul".into(),
+                name: "Movies".into(),
+                mime_type: "application/vnd.google-apps.folder".into(),
+                is_dir: true,
+                size: 0,
+                md5_checksum: String::new(),
+                modified_time: 100,
+                shortcut_target_id: String::new(),
+                shortcut_target_mime: String::new(),
+                trashed: false,
+            },
+            CloudNode {
+                id: "file_dl_nfo".into(),
+                drive_id: "drv_full_ul".into(),
+                parent_id: "dir_movies".into(),
+                name: "MovieA.nfo".into(),
+                mime_type: "text/xml".into(),
+                is_dir: false,
+                size: 17,
+                md5_checksum: "md5_dl_a".into(),
+                modified_time: 100,
+                shortcut_target_id: String::new(),
+                shortcut_target_mime: String::new(),
+                trashed: false,
+            },
+            CloudNode {
+                id: "file_up_nfo".into(),
+                drive_id: "drv_full_ul".into(),
+                parent_id: "dir_movies".into(),
+                name: "MovieB.nfo".into(),
+                mime_type: "text/xml".into(),
+                is_dir: false,
+                size: 10,
+                md5_checksum: "old_cloud_md5_b".into(),
+                modified_time: 100,
+                shortcut_target_id: String::new(),
+                shortcut_target_mime: String::new(),
+                trashed: false,
+            },
+        ],
+    )
+    .await
+    .unwrap();
+
+    let mut task = make_test_meta_task("drv_full_ul", &strm_dir, &mount_dir);
+    task.id = "task_full_ul".into();
+    task.cloud_monitor_path = "/UlDrive/Movies".into();
+    task.cloud_monitor_folder_id = "dir_movies".into();
+    task.download_missing_meta = true;
+    task.conflict_policy = MetaConflictPolicy::NewerWins;
+    task.upload_meta_whitelist = ".nfo".into();
+    task.num_threads = 1;
+    task.meta_upload_streams = 1;
+    db.upsert_task(&task).await.unwrap();
+
+    let coord_bg = coord.clone();
+    let full_handle = tokio::spawn(async move {
+        coord_bg
+            .run_task_full_sync("task_full_ul", SyncTriggerMode::FullTree, false, false)
+            .await
+    });
+
+    // During deferred metadata download phase, `strm_dir_locks` must be released.
+    tokio::time::timeout(Duration::from_secs(5), dl_entered_rx.wait_for(|&v| v))
+        .await
+        .expect("full sync must reach deferred metadata download phase")
+        .unwrap();
+    assert!(
+        coord.try_lock_strm_dir(&strm_dir).is_some(),
+        "try_lock_strm_dir must succeed during full sync deferred metadata download"
+    );
+    let _ = dl_release_tx.send(true);
+
+    // During deferred metadata upload phase, `strm_dir_locks` must also be released.
+    tokio::time::timeout(Duration::from_secs(5), up_entered_rx.wait_for(|&v| v))
+        .await
+        .expect("full sync must reach deferred metadata upload phase")
+        .unwrap();
+    assert!(
+        coord.try_lock_strm_dir(&strm_dir).is_some(),
+        "try_lock_strm_dir must succeed during full sync deferred metadata upload"
+    );
+    let _ = up_release_tx.send(true);
+
+    let stats = tokio::time::timeout(Duration::from_secs(5), full_handle)
+        .await
+        .expect("full sync must finish after transfer barriers release")
+        .unwrap()
+        .unwrap();
+
+    assert_eq!(stats.meta_downloaded, 1);
+    assert_eq!(stats.meta_uploaded, 1);
+    assert!(stats.errors.is_empty(), "errors: {:?}", stats.errors);
+    assert_eq!(
+        std::fs::read_to_string(strm_dir.join("MovieA.nfo")).unwrap(),
+        "<downloaded_nfo/>"
+    );
+
+    // Staging directory must be completely cleaned up.
+    let leftover_stage = std::fs::read_dir(&strm_dir).unwrap().flatten().any(|e| {
+        e.file_name()
+            .to_string_lossy()
+            .starts_with(".strmflow_stage_")
+    });
+    assert!(
+        !leftover_stage,
+        "per-run metadata staging directory must be removed after full sync"
+    );
+
+    // Uploaded metadata node must be committed to SQLite.
+    let nodes = db.list_all_drive_nodes("drv_full_ul").await.unwrap();
+    let up_node = nodes.iter().find(|n| n.id == "file_up_nfo").unwrap();
+    assert_eq!(up_node.md5_checksum, "uploaded_md5_b");
 }
 
 #[tokio::test]

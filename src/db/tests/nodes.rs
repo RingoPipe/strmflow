@@ -465,3 +465,288 @@ fn test_batched_self_uploads_and_nodes_with_paths_over_500_chunking() {
     assert_eq!(no.parent_id, "missing_parent");
     assert!(po.is_none(), "orphan node must resolve to None path");
 }
+
+#[test]
+fn test_find_folder_lookup_uses_four_column_seek_and_slash_fallback_parity() {
+    let tmp = TempDir::new().unwrap();
+    let db = Database::open(&tmp.path().join("folder_lookup_plan.db"))
+        .unwrap()
+        .blocking();
+    let drive = sample_drive("drv_path", "MediaRoot");
+    db.upsert_drive(&drive).unwrap();
+    db.replace_drive_tree(
+        &drive,
+        &[
+            sample_node("dir_music", "drv_path", "drv_path", "Music", true),
+            sample_node("dir_acdc", "drv_path", "dir_music", "AC/DC", true),
+            sample_node("dir_live", "drv_path", "dir_acdc", "Live", true),
+            sample_node("dir_fw", "drv_path", "dir_music", "Sci\u{FF0F}Fi", true),
+            sample_node("file_same", "drv_path", "dir_music", "OnlyFile", false),
+        ],
+    )
+    .unwrap();
+
+    // Verify exact lookup fast path seeks all four leading index columns.
+    {
+        let conn = db.read_conn();
+        let plan: String = conn
+            .query_row(
+                "EXPLAIN QUERY PLAN
+                 SELECT id FROM gd_nodes
+                 WHERE drive_id = ?1 AND parent_id = ?2
+                   AND name = ?3
+                   AND is_dir = 1 AND trashed = 0
+                 LIMIT 1",
+                params!["drv_path", "drv_path", "Music"],
+                |r| r.get::<_, String>(3),
+            )
+            .unwrap();
+        assert!(
+            plan.contains("idx_nodes_drive_active_parent_name_dir")
+                && plan.contains("drive_id=? AND parent_id=? AND name=? AND is_dir=?"),
+            "exact folder lookup must seek all four columns on idx_nodes_drive_active_parent_name_dir; plan was: {}",
+            plan
+        );
+    }
+
+    assert_eq!(
+        db.find_folder_id_by_path("drv_path", "/MediaRoot/Music")
+            .unwrap()
+            .as_deref(),
+        Some("dir_music")
+    );
+    assert_eq!(
+        db.find_folder_id_by_path("drv_path", "/MediaRoot/Music/AC\u{FF0F}DC/Live")
+            .unwrap()
+            .as_deref(),
+        Some("dir_live")
+    );
+    assert_eq!(
+        db.find_folder_id_by_path("drv_path", "/MediaRoot/Music/Sci\u{FF0F}Fi")
+            .unwrap()
+            .as_deref(),
+        Some("dir_fw")
+    );
+    assert_eq!(
+        db.find_folder_id_by_path("drv_path", "/MediaRoot/Music/OnlyFile")
+            .unwrap(),
+        None
+    );
+
+    let batch_paths = vec![
+        "/MediaRoot/Music".to_string(),
+        "/MediaRoot/Music/AC\u{FF0F}DC/Live".to_string(),
+        "/MediaRoot/Music/Sci\u{FF0F}Fi".to_string(),
+        "/MediaRoot/Music/Missing".to_string(),
+    ];
+    let resolved = db
+        .find_folder_ids_by_paths("drv_path", &batch_paths)
+        .unwrap();
+    assert_eq!(
+        resolved.get("/MediaRoot/Music").and_then(|v| v.as_deref()),
+        Some("dir_music")
+    );
+    assert_eq!(
+        resolved
+            .get("/MediaRoot/Music/AC\u{FF0F}DC/Live")
+            .and_then(|v| v.as_deref()),
+        Some("dir_live")
+    );
+    assert_eq!(
+        resolved
+            .get("/MediaRoot/Music/Sci\u{FF0F}Fi")
+            .and_then(|v| v.as_deref()),
+        Some("dir_fw")
+    );
+    assert_eq!(
+        resolved
+            .get("/MediaRoot/Music/Missing")
+            .and_then(|v| v.as_deref()),
+        None
+    );
+}
+
+#[test]
+fn test_prune_expired_self_uploads_cutoff_and_index_plan() {
+    let tmp = TempDir::new().unwrap();
+    let db = Database::open(&tmp.path().join("prune_self_uploads.db"))
+        .unwrap()
+        .blocking();
+
+    let now = chrono::Utc::now().timestamp();
+    let expired_ts = now - DEFAULT_SELF_UPLOAD_TTL_SECS - 120;
+    let boundary_kept_ts = now - DEFAULT_SELF_UPLOAD_TTL_SECS + 120;
+
+    {
+        let conn = db.inner.writer.lock();
+        conn.execute(
+            "INSERT INTO self_uploads (file_id, md5_checksum, uploaded_at) VALUES (?1, ?2, ?3)",
+            params!["old_upload", "md5_old", expired_ts],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO self_uploads (file_id, md5_checksum, uploaded_at) VALUES (?1, ?2, ?3)",
+            params!["recent_upload", "md5_recent", boundary_kept_ts],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO self_uploads (file_id, md5_checksum, uploaded_at) VALUES (?1, ?2, ?3)",
+            params!["fresh_upload", "md5_fresh", now],
+        )
+        .unwrap();
+
+        let plan: String = conn
+            .query_row(
+                "EXPLAIN QUERY PLAN DELETE FROM self_uploads WHERE uploaded_at < ?1",
+                params![now - DEFAULT_SELF_UPLOAD_TTL_SECS],
+                |r| r.get::<_, String>(3),
+            )
+            .unwrap();
+        assert!(
+            plan.contains("idx_self_uploads_uploaded_at"),
+            "self_uploads TTL prune must use idx_self_uploads_uploaded_at; plan was: {}",
+            plan
+        );
+    }
+
+    let pruned = db
+        .prune_expired_self_uploads(DEFAULT_SELF_UPLOAD_TTL_SECS)
+        .unwrap();
+    assert_eq!(pruned, 1);
+    assert!(!db.is_self_upload("old_upload", "md5_old").unwrap());
+    assert!(db.is_self_upload("recent_upload", "md5_recent").unwrap());
+    assert!(db.is_self_upload("fresh_upload", "md5_fresh").unwrap());
+}
+
+#[test]
+fn test_recursive_subtree_ctes_terminate_on_cycles_and_self_parent() {
+    let tmp = TempDir::new().unwrap();
+    let db = Database::open(&tmp.path().join("subtree_cycles.db"))
+        .unwrap()
+        .blocking();
+    let drive = sample_drive("drv_cyc", "CycleDrive");
+    db.upsert_drive(&drive).unwrap();
+
+    // Seed:
+    // - A 2-node directory cycle: dir_a <-> dir_b with attached files
+    // - A self-parented directory: dir_self -> dir_self with an attached file
+    // - A second 2-node cycle for commit_incremental_batch deletion: dir_c <-> dir_d
+    // - A healthy sibling file that must survive all cyclic deletions
+    let nodes = vec![
+        sample_node("dir_a", "drv_cyc", "dir_b", "DirA", true),
+        sample_node("dir_b", "drv_cyc", "dir_a", "DirB", true),
+        sample_node("file_a", "drv_cyc", "dir_a", "a.mkv", false),
+        sample_node("file_b", "drv_cyc", "dir_b", "b.mkv", false),
+        sample_node("dir_self", "drv_cyc", "dir_self", "SelfDir", true),
+        sample_node("file_self", "drv_cyc", "dir_self", "self.mkv", false),
+        sample_node("dir_c", "drv_cyc", "dir_d", "DirC", true),
+        sample_node("dir_d", "drv_cyc", "dir_c", "DirD", true),
+        sample_node("file_c", "drv_cyc", "dir_c", "c.mkv", false),
+        sample_node("file_d", "drv_cyc", "dir_d", "d.mkv", false),
+        sample_node("file_keep", "drv_cyc", "drv_cyc", "keep.mkv", false),
+    ];
+    db.replace_drive_tree(&drive, &nodes).unwrap();
+
+    // count_subtree_files must terminate with exact deduplicated file counts
+    assert_eq!(db.count_subtree_files("dir_a").unwrap(), 2);
+    assert_eq!(db.count_subtree_files("dir_b").unwrap(), 2);
+    assert_eq!(db.count_subtree_files("dir_self").unwrap(), 1);
+
+    // list_subtree_files_with_rel_path must terminate and return exact files once
+    let pair_entries = db
+        .list_subtree_files_with_rel_path("drv_cyc", "dir_a")
+        .unwrap();
+    let pair_files: HashMap<String, String> = pair_entries
+        .iter()
+        .filter(|(n, _)| !n.is_dir)
+        .map(|(n, rel)| (n.id.clone(), rel.clone()))
+        .collect();
+    assert_eq!(pair_files.len(), 2);
+    assert_eq!(pair_files.get("file_a").map(String::as_str), Some("a.mkv"));
+    assert_eq!(
+        pair_files.get("file_b").map(String::as_str),
+        Some("DirB/b.mkv")
+    );
+
+    let self_entries = db
+        .list_subtree_files_with_rel_path("drv_cyc", "dir_self")
+        .unwrap();
+    let self_files: HashMap<String, String> = self_entries
+        .iter()
+        .filter(|(n, _)| !n.is_dir)
+        .map(|(n, rel)| (n.id.clone(), rel.clone()))
+        .collect();
+    assert_eq!(self_files.len(), 1);
+    assert_eq!(
+        self_files.get("file_self").map(String::as_str),
+        Some("self.mkv")
+    );
+
+    // delete_node_subtree must terminate on both a cyclic pair and a self-parented dir
+    assert_eq!(db.delete_node_subtree("dir_a").unwrap(), 2);
+    for deleted_id in ["dir_a", "dir_b", "file_a", "file_b"] {
+        assert!(
+            db.get_node(deleted_id).unwrap().is_none(),
+            "cyclic pair node {} should be deleted",
+            deleted_id
+        );
+    }
+    assert!(db.get_node("dir_self").unwrap().is_some());
+    assert!(db.get_node("file_keep").unwrap().is_some());
+
+    assert_eq!(db.delete_node_subtree("dir_self").unwrap(), 1);
+    for deleted_id in ["dir_self", "file_self"] {
+        assert!(
+            db.get_node(deleted_id).unwrap().is_none(),
+            "self-parented node {} should be deleted",
+            deleted_id
+        );
+    }
+    assert!(db.get_node("file_keep").unwrap().is_some());
+
+    // commit_incremental_batch must terminate when deleting cyclic and self-parented dirs
+    db.upsert_node(&sample_node(
+        "dir_self_inc",
+        "drv_cyc",
+        "dir_self_inc",
+        "SelfInc",
+        true,
+    ))
+    .unwrap();
+    db.upsert_node(&sample_node(
+        "file_self_inc",
+        "drv_cyc",
+        "dir_self_inc",
+        "self_inc.mkv",
+        false,
+    ))
+    .unwrap();
+
+    db.commit_incremental_batch(
+        "drv_cyc",
+        &[],
+        &["dir_c".to_string(), "dir_self_inc".to_string()],
+        &[],
+        Some("tok_after_cycle"),
+    )
+    .unwrap();
+
+    for deleted_id in [
+        "dir_c",
+        "dir_d",
+        "file_c",
+        "file_d",
+        "dir_self_inc",
+        "file_self_inc",
+    ] {
+        assert!(
+            db.get_node(deleted_id).unwrap().is_none(),
+            "incremental batch should delete cyclic node {}",
+            deleted_id
+        );
+    }
+    assert!(
+        db.get_node("file_keep").unwrap().is_some(),
+        "unrelated healthy node must survive cyclic deletions"
+    );
+}

@@ -1,4 +1,4 @@
-use super::full_sync::PendingMetaDl;
+use super::full_sync::{PendingMetaDl, StagedMetaDownloadReq, META_STAGE_DIR_PREFIX};
 use super::incremental::{PendingBroadcast, PendingTaskDownstream};
 use super::locks::{lock_mutex_cancellable, lock_mutex_owned_cancellable};
 use super::overlay::StagedTreeOverlay;
@@ -66,6 +66,9 @@ struct FullSyncRunState {
     scanned_roots: Vec<(PathBuf, String)>,
     folder_id_cache: HashMap<String, Option<String>>,
     cached_read_pool: Option<ResolvedReadPool>,
+    pending_meta_dls: Vec<PendingMetaDl>,
+    pending_overwrite_meta_ups: Vec<MetaUploadItem>,
+    pending_local_meta_ups: Vec<MetaUploadItem>,
 }
 
 struct FullLocalScanOutcome {
@@ -132,7 +135,6 @@ struct FullSyncRunCtx<'a> {
 
 struct TreeMappingTarget<'a> {
     drive: &'a DriveRecord,
-    acc: &'a GoogleAccount,
     mapping: &'a TaskFolderMapping,
     m_strm_root: &'a Path,
 }
@@ -236,6 +238,9 @@ impl SyncCoordinator {
             scanned_roots: Vec::new(),
             folder_id_cache: HashMap::new(),
             cached_read_pool: None,
+            pending_meta_dls: Vec::new(),
+            pending_overwrite_meta_ups: Vec::new(),
+            pending_local_meta_ups: Vec::new(),
         };
         if let Some(notice) = pre_sync_tree_notice {
             state.stats.sample_actions.push(notice);
@@ -257,7 +262,8 @@ impl SyncCoordinator {
         let base_strm_root = PathBuf::from(&task.strm_output_dir);
         let task_strm_roots = Self::collect_task_strm_roots(&task);
         // Strict lock ordering: `strm_dir_locks` -> `drive_locks`.
-        let _fs_guard = if !drive_lock_held && !task_strm_roots.is_empty() {
+        // Dry runs never mutate local files and must not acquire exclusive directory locks.
+        let mut fs_guard = if !dry_run && !drive_lock_held && !task_strm_roots.is_empty() {
             Some(
                 self.lock_for_strm_dirs_cancellable(&task_strm_roots, Some(&task_ctrl))
                     .await?,
@@ -325,9 +331,121 @@ impl SyncCoordinator {
         )
         .await?;
 
+        // Release `strm_dir_locks` BEFORE slow metadata network transfers.
+        // Safe lock re-acquisition for staged download placement occurs only when `!drive_lock_held`.
+        drop(fs_guard.take());
+
+        self.execute_deferred_full_sync_meta_transfers(
+            &task,
+            &run_ctx,
+            &base_strm_root,
+            &task_strm_roots,
+            &snapshot,
+            &mut state,
+        )
+        .await?;
+
         state.stats.duration_ms = t0.elapsed().as_millis();
         self.finalize_full_sync_run(&mut task, cfg, &run_ctx, state)
             .await
+    }
+
+    async fn execute_deferred_full_sync_meta_transfers(
+        &self,
+        task: &SyncTask,
+        ctx: &FullSyncRunCtx<'_>,
+        base_strm_root: &Path,
+        task_strm_roots: &[PathBuf],
+        snapshot: &FullSyncSnapshot,
+        state: &mut FullSyncRunState,
+    ) -> Result<()> {
+        if ctx.dry_run || state.was_cancelled {
+            return Ok(());
+        }
+        let (Some(ref drive), Some(ref acc)) = (&snapshot.maybe_drive, &snapshot.maybe_acc) else {
+            return Ok(());
+        };
+
+        let pending_meta_dls = std::mem::take(&mut state.pending_meta_dls);
+        if !pending_meta_dls.is_empty() {
+            if state.cached_read_pool.is_none() {
+                state.cached_read_pool =
+                    Some(self.resolve_drive_read_pool_cached(drive, acc).await);
+            }
+            let read_pool = state.cached_read_pool.as_ref().expect("cached read pool");
+            let lock_roots = if !ctx.drive_lock_held && !task_strm_roots.is_empty() {
+                Some(task_strm_roots)
+            } else {
+                None
+            };
+            let dl_outcome = self
+                .run_staged_meta_downloads(
+                    pending_meta_dls,
+                    StagedMetaDownloadReq {
+                        stage_parent: base_strm_root,
+                        lock_roots,
+                        drive_id: &drive.drive_id,
+                        read_pool,
+                        num_threads: task.num_threads,
+                        meta_download_cap: task.meta_download_cap,
+                        job_id: Some(ctx.task_job_id),
+                        task_ctrl: Some(ctx.task_ctrl),
+                    },
+                )
+                .await;
+            state.was_cancelled = dl_outcome.was_cancelled;
+            state.stats.meta_downloaded += dl_outcome.downloaded;
+            state.stats.errors.extend(dl_outcome.errors);
+            state
+                .downstream_events
+                .extend(dl_outcome.events.into_iter().flatten());
+        }
+
+        let pending_overwrite_meta_ups = std::mem::take(&mut state.pending_overwrite_meta_ups);
+        if !state.was_cancelled && !pending_overwrite_meta_ups.is_empty() {
+            self.upload_pending_metadata_batch(
+                task,
+                MetaUploadBatchCfg {
+                    drive,
+                    acc,
+                    meta_upload_streams: task.meta_upload_streams,
+                    meta_upload_cap: task.meta_upload_cap,
+                    drive_lock_held: ctx.drive_lock_held,
+                    task_ctrl: ctx.task_ctrl,
+                    empty_pool_error:
+                        "元数据回传跳过：当前网盘没有可用的可写账号（均开启只读锁或仅为查看者）",
+                    record_sample_actions: false,
+                },
+                pending_overwrite_meta_ups,
+                &mut state.stats,
+                Some(&mut state.was_cancelled),
+            )
+            .await?;
+        }
+
+        let pending_local_meta_ups = std::mem::take(&mut state.pending_local_meta_ups);
+        if !state.was_cancelled && !pending_local_meta_ups.is_empty() {
+            self.upload_pending_metadata_batch(
+                task,
+                MetaUploadBatchCfg {
+                    drive,
+                    acc,
+                    meta_upload_streams: task.meta_upload_streams,
+                    meta_upload_cap: task.meta_upload_cap,
+                    drive_lock_held: ctx.drive_lock_held,
+                    task_ctrl: ctx.task_ctrl,
+                    empty_pool_error:
+                        "本地新增元数据回传跳过：当前网盘没有可用的可写账号（均开启只读锁或仅为查看者）",
+                    record_sample_actions: true,
+                },
+                pending_local_meta_ups,
+                &mut state.stats,
+                Some(&mut state.was_cancelled),
+            )
+            .await?;
+        }
+
+        Ok(())
     }
 
     fn full_sync_friendly_action(
@@ -534,7 +652,7 @@ impl SyncCoordinator {
                     .maybe_drive
                     .as_ref()
                     .ok_or_else(|| anyhow!("该任务未绑定 Google 网盘"))?;
-                let acc = snapshot
+                let _acc = snapshot
                     .maybe_acc
                     .as_ref()
                     .ok_or_else(|| anyhow!("该网盘绑定的 Google 账号不存在"))?;
@@ -545,19 +663,11 @@ impl SyncCoordinator {
                     .ok_or_else(|| anyhow!("目录树快照缺失"))?;
                 let target = TreeMappingTarget {
                     drive,
-                    acc,
                     mapping: m,
                     m_strm_root: &m_strm_root,
                 };
-                self.run_full_tree_mapping_reconcile(
-                    task,
-                    &scoped_task,
-                    &target,
-                    preloaded,
-                    ctx,
-                    state,
-                )
-                .await?;
+                self.run_full_tree_mapping_reconcile(&scoped_task, &target, preloaded, ctx, state)
+                    .await?;
             }
         }
         Ok(())
@@ -867,7 +977,6 @@ impl SyncCoordinator {
 
     async fn run_full_tree_mapping_reconcile(
         &self,
-        task: &SyncTask,
         scoped_task: &SyncTask,
         target: &TreeMappingTarget<'_>,
         preloaded: PreloadedSubtree,
@@ -935,54 +1044,10 @@ impl SyncCoordinator {
         state.downstream_events.extend(reconcile.downstream_events);
         state.expected_strm_paths = reconcile.expected_strm_paths;
         state.expected_meta_paths = reconcile.expected_meta_paths;
-
-        if !state.was_cancelled && !reconcile.pending_meta_dls.is_empty() {
-            if state.cached_read_pool.is_none() {
-                state.cached_read_pool = Some(
-                    self.resolve_drive_read_pool_cached(target.drive, target.acc)
-                        .await,
-                );
-            }
-            let read_pool = state.cached_read_pool.as_ref().expect("cached read pool");
-            let dl_outcome = self
-                .run_concurrent_meta_downloads(
-                    reconcile.pending_meta_dls,
-                    &target.drive.drive_id,
-                    read_pool,
-                    scoped_task.num_threads,
-                    scoped_task.meta_download_cap,
-                    Some(ctx.task_job_id),
-                    Some(ctx.task_ctrl),
-                )
-                .await;
-            state.was_cancelled = dl_outcome.was_cancelled;
-            state.stats.meta_downloaded += dl_outcome.downloaded;
-            state.stats.errors.extend(dl_outcome.errors);
-            state
-                .downstream_events
-                .extend(dl_outcome.events.into_iter().flatten());
-        }
-
-        if !state.was_cancelled && !reconcile.pending_meta_ups.is_empty() {
-            self.upload_pending_metadata_batch(
-                task,
-                MetaUploadBatchCfg {
-                    drive: target.drive,
-                    acc: target.acc,
-                    meta_upload_streams: scoped_task.meta_upload_streams,
-                    meta_upload_cap: scoped_task.meta_upload_cap,
-                    drive_lock_held: ctx.drive_lock_held,
-                    task_ctrl: ctx.task_ctrl,
-                    empty_pool_error:
-                        "元数据回传跳过：当前网盘没有可用的可写账号（均开启只读锁或仅为查看者）",
-                    record_sample_actions: false,
-                },
-                reconcile.pending_meta_ups,
-                &mut state.stats,
-                Some(&mut state.was_cancelled),
-            )
-            .await?;
-        }
+        state.pending_meta_dls.extend(reconcile.pending_meta_dls);
+        state
+            .pending_overwrite_meta_ups
+            .extend(reconcile.pending_meta_ups);
         Ok(())
     }
 
@@ -1367,7 +1432,16 @@ impl SyncCoordinator {
             if !m_strm_root.exists() {
                 continue;
             }
-            for entry in WalkDir::new(m_strm_root).into_iter().flatten() {
+            for entry in WalkDir::new(m_strm_root)
+                .into_iter()
+                .filter_entry(|e| {
+                    !(e.file_type().is_dir()
+                        && e.file_name()
+                            .to_string_lossy()
+                            .starts_with(META_STAGE_DIR_PREFIX))
+                })
+                .flatten()
+            {
                 if ctrl.is_cancelled() {
                     cancelled = true;
                     break;
@@ -1700,26 +1774,7 @@ impl SyncCoordinator {
         }
 
         if !state.was_cancelled && !pending_local_uploads.is_empty() {
-            if let (Some(ref drive), Some(ref acc)) = (&snapshot.maybe_drive, &snapshot.maybe_acc) {
-                self.upload_pending_metadata_batch(
-                    task,
-                    MetaUploadBatchCfg {
-                        drive,
-                        acc,
-                        meta_upload_streams: task.meta_upload_streams,
-                        meta_upload_cap: task.meta_upload_cap,
-                        drive_lock_held: ctx.drive_lock_held,
-                        task_ctrl: ctx.task_ctrl,
-                        empty_pool_error:
-                            "本地新增元数据回传跳过：当前网盘没有可用的可写账号（均开启只读锁或仅为查看者）",
-                        record_sample_actions: true,
-                    },
-                    pending_local_uploads,
-                    &mut state.stats,
-                    None,
-                )
-                .await?;
-            }
+            state.pending_local_meta_ups.extend(pending_local_uploads);
         }
         Ok(())
     }

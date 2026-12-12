@@ -9,12 +9,14 @@ import type {
 import { Modal, btnPrimaryCls, btnSecondaryCls, useConfirm } from '../UiPrimitives';
 
 export function TaskReportModal({
+  open = true,
   report,
   taskForReport,
   onClose,
   onOpenDriveDuplicates,
   onRunTask,
 }: {
+  open?: boolean;
   report: SyncExecutionStats;
   taskForReport: SyncTask | null;
   onClose: () => void;
@@ -59,6 +61,7 @@ export function TaskReportModal({
 
   return (
     <Modal
+      open={open}
       title={`运行结果 - ${report.task_name} (${report.dry_run ? '演练' : report.mode})`}
       widthCls={dupConflicts.length > 0 ? 'max-w-3xl' : 'max-w-2xl'}
       onClose={onClose}
@@ -150,8 +153,8 @@ export function TaskReportModal({
         </div>
 
         {dupConflicts.length > 0 && (
-          <div className="rounded-md border border-slate-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 overflow-hidden">
-            <div className="flex items-center justify-between gap-2 px-3 py-2 border-b border-slate-200 dark:border-zinc-800 bg-slate-50 dark:bg-zinc-900 text-xs">
+          <div className="rounded-md border border-slate-200 dark:border-zinc-800 bg-surface-card overflow-hidden">
+            <div className="flex items-center justify-between gap-2 px-3 py-2 border-b border-slate-200 dark:border-zinc-800 bg-surface-subtle text-xs">
               <div className="flex items-center gap-1.5 min-w-0 font-medium text-amber-700 dark:text-amber-400">
                 <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
                 <span className="truncate">

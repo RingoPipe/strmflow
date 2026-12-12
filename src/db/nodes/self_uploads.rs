@@ -1,9 +1,12 @@
+use super::UPSERT_GD_NODE_SQL;
 use crate::db::{BlockingReadDb, BlockingWriteDb, SQLITE_IN_CHUNK_SIZE};
 use crate::models::CloudNode;
 use anyhow::Result;
 use chrono::Utc;
 use rusqlite::{params, OptionalExtension, TransactionBehavior};
 use std::collections::{HashMap, HashSet};
+
+pub const DEFAULT_SELF_UPLOAD_TTL_SECS: i64 = 7 * 24 * 3600;
 
 impl BlockingWriteDb {
     pub fn record_self_upload(&self, file_id: &str, md5_checksum: &str) -> Result<()> {
@@ -28,12 +31,7 @@ impl BlockingWriteDb {
                 "INSERT OR REPLACE INTO self_uploads (file_id, md5_checksum, uploaded_at)
                  VALUES (?1, ?2, ?3)",
             )?;
-            let mut upsert_stmt = tx.prepare(
-                "INSERT OR REPLACE INTO gd_nodes (
-                    id, drive_id, parent_id, name, mime_type, is_dir, size,
-                    md5_checksum, modified_time, shortcut_target_id, shortcut_target_mime, trashed
-                ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
-            )?;
+            let mut upsert_stmt = tx.prepare(UPSERT_GD_NODE_SQL)?;
             for n in nodes {
                 self_up_stmt.execute(params![n.id, n.md5_checksum, uploaded_at])?;
                 upsert_stmt.execute(params![
@@ -54,6 +52,16 @@ impl BlockingWriteDb {
         }
         tx.commit()?;
         Ok(())
+    }
+
+    pub fn prune_expired_self_uploads(&self, ttl_secs: i64) -> Result<usize> {
+        let cutoff_ts = Utc::now().timestamp().saturating_sub(ttl_secs.max(0));
+        let conn = self.lock_writer();
+        let deleted = conn.execute(
+            "DELETE FROM self_uploads WHERE uploaded_at < ?1",
+            params![cutoff_ts],
+        )?;
+        Ok(deleted)
     }
 }
 

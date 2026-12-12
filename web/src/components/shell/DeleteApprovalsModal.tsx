@@ -80,7 +80,7 @@ export const DeleteApprovalsModal = memo(function DeleteApprovalsModal({
             return (
               <div
                 key={b.id}
-                className="rounded-lg border border-slate-200 dark:border-zinc-800 bg-slate-50/70 dark:bg-zinc-900/60 p-3 space-y-2"
+                className="rounded-lg border border-slate-200 dark:border-zinc-800 bg-surface-subtle/70 p-3 space-y-2"
               >
                 <div className="flex flex-wrap items-start justify-between gap-2">
                   <div>

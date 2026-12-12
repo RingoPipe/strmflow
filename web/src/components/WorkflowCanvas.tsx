@@ -302,24 +302,27 @@ export function WorkflowCanvas({
               setPendingConnection(null);
               announce('已取消连线');
             }}
-            className="rounded border border-blue-200 dark:border-blue-700 bg-white dark:bg-zinc-900 px-2 py-0.5 text-[11px] font-medium text-blue-700 dark:text-blue-300 hover:bg-blue-100 dark:hover:bg-blue-900/50 focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500"
+            className="rounded border border-blue-200 dark:border-blue-700 bg-surface-card px-2 py-0.5 text-[11px] font-medium text-blue-700 dark:text-blue-300 hover:bg-blue-100 dark:hover:bg-blue-900/50 focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500"
           >
             取消
           </button>
         </div>
       )}
 
-      <div className="pointer-events-none absolute bottom-3 left-3 z-20 rounded-md bg-white/90 dark:bg-zinc-900/90 border border-slate-200/80 dark:border-zinc-800 px-2.5 py-1 text-[11px] text-ink-muted shadow-sm backdrop-blur-sm">
+      <div className="pointer-events-none absolute bottom-3 left-3 z-20 rounded-md bg-surface-elevated/90 border border-slate-200/80 dark:border-zinc-800 px-2.5 py-1 text-[11px] text-ink-muted shadow-sm backdrop-blur-sm">
         方向键平移画布或微调节点 · 点击或拖拽端口连线 · Delete 删除选中项
       </div>
 
       <div
         data-canvas-bg="1"
         data-testid="workflow-canvas-transform"
-        style={{
-          transform: `translate(${pan.x}px, ${pan.y}px) scale(${zoom})`,
-          transformOrigin: '0 0',
-        }}
+        style={
+          {
+            transform: `translate(${pan.x}px, ${pan.y}px) scale(${zoom})`,
+            transformOrigin: '0 0',
+            '--canvas-zoom': zoom,
+          } as React.CSSProperties
+        }
         className="absolute inset-0"
       >
         <CanvasEdgesLayer

@@ -1,9 +1,21 @@
-use super::map_cloud_node_row;
+use super::{map_cloud_node_row, UPSERT_GD_NODE_SQL};
 use crate::db::{BlockingReadDb, BlockingWriteDb, Database};
 use crate::models::CloudNode;
 use anyhow::Result;
 use rusqlite::{params, OptionalExtension};
 use std::collections::{HashMap, HashSet, VecDeque};
+
+const FIND_FOLDER_CHILD_EXACT_SQL: &str = "SELECT id FROM gd_nodes
+     WHERE drive_id = ?1 AND parent_id = ?2
+       AND name = ?3
+       AND is_dir = 1 AND trashed = 0
+     LIMIT 1";
+
+const FIND_FOLDER_CHILD_WITH_SLASH_FALLBACK_SQL: &str = "SELECT id FROM gd_nodes
+     WHERE drive_id = ?1 AND parent_id = ?2
+       AND (name = ?3 OR REPLACE(name, '/', '／') = ?3)
+       AND is_dir = 1 AND trashed = 0
+     LIMIT 1";
 
 impl BlockingReadDb {
     pub fn count_subtree_files(&self, folder_id: &str) -> Result<usize> {
@@ -11,7 +23,7 @@ impl BlockingReadDb {
         let file_count: i64 = conn.query_row(
             "WITH RECURSIVE sub(id, is_dir) AS (
                 SELECT id, is_dir FROM gd_nodes WHERE id = ?1
-                UNION ALL
+                UNION
                 SELECT g.id, g.is_dir FROM gd_nodes g JOIN sub s ON g.parent_id = s.id
              )
              SELECT COUNT(*) FROM sub WHERE is_dir = 0",
@@ -97,7 +109,7 @@ impl BlockingReadDb {
                        g.md5_checksum, g.modified_time, g.shortcut_target_id, g.shortcut_target_mime, g.trashed
                 FROM gd_nodes g
                 WHERE g.drive_id = ?1 AND g.parent_id = ?2 AND g.trashed = 0
-                UNION ALL
+                UNION
                 SELECT c.id, c.drive_id, c.parent_id, c.name, c.mime_type, c.is_dir, c.size,
                        c.md5_checksum, c.modified_time, c.shortcut_target_id, c.shortcut_target_mime, c.trashed
                 FROM gd_nodes c
@@ -161,16 +173,13 @@ impl BlockingReadDb {
         }
         let mut cur_id = drive_id.to_string();
         for seg in &segments[idx..] {
+            let sql = if seg.contains('\u{FF0F}') {
+                FIND_FOLDER_CHILD_WITH_SLASH_FALLBACK_SQL
+            } else {
+                FIND_FOLDER_CHILD_EXACT_SQL
+            };
             let next: Option<String> = conn
-                .query_row(
-                    "SELECT id FROM gd_nodes
-                     WHERE drive_id = ?1 AND parent_id = ?2
-                       AND (name = ?3 OR REPLACE(name, '/', '／') = ?3)
-                       AND is_dir = 1 AND trashed = 0
-                     LIMIT 1",
-                    params![drive_id, cur_id, seg],
-                    |r| r.get(0),
-                )
+                .query_row(sql, params![drive_id, cur_id, seg], |r| r.get(0))
                 .optional()?;
             match next {
                 Some(nid) => cur_id = nid,
@@ -213,13 +222,8 @@ impl BlockingReadDb {
             return Ok(out);
         };
 
-        let mut stmt = conn.prepare(
-            "SELECT id FROM gd_nodes
-             WHERE drive_id = ?1 AND parent_id = ?2
-               AND (name = ?3 OR REPLACE(name, '/', '／') = ?3)
-               AND is_dir = 1 AND trashed = 0
-             LIMIT 1",
-        )?;
+        let mut exact_stmt = conn.prepare(FIND_FOLDER_CHILD_EXACT_SQL)?;
+        let mut fallback_stmt: Option<rusqlite::Statement<'_>> = None;
         let mut child_cache: HashMap<(String, String), Option<String>> = HashMap::new();
 
         for cloud_path in non_empty_paths {
@@ -236,9 +240,19 @@ impl BlockingReadDb {
                 let next = if let Some(cached) = child_cache.get(&key) {
                     cached.clone()
                 } else {
-                    let queried: Option<String> = stmt
-                        .query_row(params![drive_id, cur_id, seg], |r| r.get(0))
-                        .optional()?;
+                    let queried: Option<String> = if seg.contains('\u{FF0F}') {
+                        let stmt = match fallback_stmt.as_mut() {
+                            Some(s) => s,
+                            None => fallback_stmt
+                                .insert(conn.prepare(FIND_FOLDER_CHILD_WITH_SLASH_FALLBACK_SQL)?),
+                        };
+                        stmt.query_row(params![drive_id, cur_id, seg], |r| r.get(0))
+                            .optional()?
+                    } else {
+                        exact_stmt
+                            .query_row(params![drive_id, cur_id, seg], |r| r.get(0))
+                            .optional()?
+                    };
                     child_cache.insert(key, queried.clone());
                     queried
                 };
@@ -320,24 +334,7 @@ impl BlockingWriteDb {
             }
         }
         {
-            let mut stmt = tx.prepare_cached(
-                "INSERT INTO gd_nodes
-                 (id, drive_id, parent_id, name, mime_type, is_dir, size, md5_checksum,
-                  modified_time, shortcut_target_id, shortcut_target_mime, trashed)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)
-                 ON CONFLICT(id) DO UPDATE SET
-                   drive_id=excluded.drive_id,
-                   parent_id=excluded.parent_id,
-                   name=excluded.name,
-                   mime_type=excluded.mime_type,
-                   is_dir=excluded.is_dir,
-                   size=excluded.size,
-                   md5_checksum=excluded.md5_checksum,
-                   modified_time=excluded.modified_time,
-                   shortcut_target_id=excluded.shortcut_target_id,
-                   shortcut_target_mime=excluded.shortcut_target_mime,
-                   trashed=excluded.trashed",
-            )?;
+            let mut stmt = tx.prepare_cached(UPSERT_GD_NODE_SQL)?;
             for n in live_children {
                 stmt.execute(params![
                     n.id,

@@ -46,7 +46,7 @@ export function ToolbarBreadcrumbBar({
   onRefresh,
 }: ToolbarBreadcrumbBarProps) {
   return (
-    <div className="flex items-center justify-between gap-2 px-3.5 py-2 border-b border-slate-100 dark:border-zinc-800/80 bg-white dark:bg-zinc-900">
+    <div className="flex items-center justify-between gap-2 px-3.5 py-2 border-b border-slate-100 dark:border-zinc-800/80 bg-surface-card">
       <div className="flex items-center gap-1.5 min-w-0 flex-1">
         <button
           type="button"
@@ -94,7 +94,7 @@ export function ToolbarBreadcrumbBar({
                     onDragOver={(e) => onDragOverBreadcrumb(e, bcKey, b.path, b.id)}
                     onDragLeave={() => onDragLeaveBreadcrumb(bcKey)}
                     onDrop={(e) => onDropBreadcrumb(e, b.path, b.id)}
-                    className={`inline-flex items-center justify-center rounded px-2 lg:px-1.5 py-2.5 lg:py-0.5 min-h-[44px] min-w-[44px] lg:min-h-0 lg:min-w-0 truncate max-w-[180px] transition-all ${
+                    className={`inline-flex items-center justify-center rounded px-2 lg:px-1.5 py-2.5 lg:py-0.5 min-h-[44px] min-w-[44px] lg:min-h-6 lg:min-w-6 truncate max-w-[180px] transition-all ${
                       isDropOver
                         ? 'ring-2 ring-blue-500 bg-blue-50 dark:bg-blue-950/60 text-blue-700 dark:text-blue-300 font-semibold'
                         : idx === arr.length - 1

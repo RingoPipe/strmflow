@@ -29,9 +29,9 @@ export function AccountListFilters({
   onSearchChange,
 }: AccountListFiltersProps) {
   return (
-    <div className="flex flex-wrap items-center justify-between gap-2.5 border-b border-slate-100 dark:border-zinc-800 px-4 py-2.5 bg-slate-50/50 dark:bg-zinc-900/40">
+    <div className="flex flex-wrap items-center justify-between gap-2.5 border-b border-slate-100 dark:border-zinc-800 px-4 py-2.5 bg-surface-subtle/50">
       <div className="flex flex-wrap items-center gap-2">
-        <div className="inline-flex items-center rounded-lg border border-slate-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 p-0.5 text-xs">
+        <div className="inline-flex items-center rounded-lg border border-slate-200 dark:border-zinc-700 bg-surface-card p-0.5 text-xs">
           {(
             [
               { key: 'all', label: '全部', count: totalAccountsCount },
@@ -45,7 +45,7 @@ export function AccountListFilters({
                 key={item.key}
                 type="button"
                 onClick={() => onTypeFilterChange(item.key)}
-                className={`inline-flex items-center justify-center gap-1 rounded-md px-2.5 py-2.5 lg:py-1 min-h-[44px] min-w-[44px] lg:min-h-0 lg:min-w-0 font-medium transition-colors ${
+                className={`inline-flex items-center justify-center gap-1 rounded-md px-2.5 py-2.5 lg:py-1 min-h-[44px] min-w-[44px] lg:min-h-6 lg:min-w-6 font-medium transition-colors ${
                   active
                     ? 'bg-blue-600 text-white shadow-xs'
                     : 'text-slate-600 dark:text-zinc-300 hover:bg-slate-100 dark:hover:bg-zinc-800'
@@ -68,7 +68,7 @@ export function AccountListFilters({
           <select
             value={poolFilter}
             onChange={(e) => onPoolFilterChange(e.target.value)}
-            className="h-11 lg:h-8 max-w-[220px] shrink-0 rounded-md border border-slate-300 dark:border-zinc-700 bg-white dark:bg-zinc-900 px-2.5 text-xs text-slate-700 dark:text-zinc-200 focus:border-blue-600 focus:outline-none"
+            className="h-11 lg:h-8 max-w-[220px] shrink-0 rounded-md border border-slate-300 dark:border-zinc-700 bg-surface-card px-2.5 text-xs text-slate-700 dark:text-zinc-200 focus:border-blue-600 focus:outline-none"
             aria-label="按号池筛选"
           >
             <option value="all">全部号池归属</option>
@@ -90,7 +90,7 @@ export function AccountListFilters({
           value={search}
           onChange={(e) => onSearchChange(e.target.value)}
           placeholder="搜索备注 / 邮箱 / GCP 项目..."
-          className={`${inputCls} lg:h-8 pl-8 ${search ? 'pr-11 lg:pr-7' : 'pr-3'} py-1 text-xs`}
+          className={`${inputCls} lg:h-8 pl-8 ${search ? 'pr-11 lg:pr-8' : 'pr-3'} py-1 text-xs`}
         />
         {search && (
           <button
@@ -98,7 +98,7 @@ export function AccountListFilters({
             aria-label="清空搜索"
             onClick={() => onSearchChange('')}
             title="清空搜索"
-            className="absolute right-0 lg:right-2 top-1/2 -translate-y-1/2 inline-flex items-center justify-center min-h-[44px] min-w-[44px] lg:min-h-0 lg:min-w-0 text-ink-muted hover:text-ink-primary"
+            className="absolute right-0 lg:right-1 top-1/2 -translate-y-1/2 inline-flex items-center justify-center min-h-[44px] min-w-[44px] lg:min-h-6 lg:min-w-6 text-ink-muted hover:text-ink-primary"
           >
             <X className="h-3.5 w-3.5" />
           </button>

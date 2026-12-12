@@ -14,6 +14,7 @@ import { SyncCloudAdvancedSection } from './SyncCloudAdvancedSection';
 import { type SyncPresetKey, useSyncCloudModal } from './useSyncCloudModal';
 
 export function SyncCloudModal({
+  open = true,
   driveId,
   selectedItems,
   tasks,
@@ -22,6 +23,7 @@ export function SyncCloudModal({
   onDone,
   notify,
 }: {
+  open?: boolean;
   driveId: string;
   selectedItems: FmEntry[];
   tasks: SyncTask[];
@@ -66,6 +68,7 @@ export function SyncCloudModal({
 
   return (
     <Modal
+      open={open}
       title={`同步到本地（已选 ${selectedItems.length} 项）`}
       widthCls="max-w-3xl"
       onClose={onClose}
@@ -110,7 +113,7 @@ export function SyncCloudModal({
     >
       <div className="space-y-4">
         <div>
-          <div className="text-xs font-medium text-slate-600 dark:text-zinc-400 mb-2">
+          <div className="text-xs font-medium text-ink-muted mb-2">
             快速选择同步预设（下方所有参数均可继续微调）
           </div>
           <div className="grid grid-cols-2 lg:grid-cols-4 gap-2">
@@ -125,7 +128,7 @@ export function SyncCloudModal({
                   className={`rounded-lg border p-2.5 text-left transition-all disabled:opacity-40 disabled:cursor-not-allowed ${
                     active
                       ? 'border-blue-500 bg-blue-50/70 dark:bg-blue-950/35 ring-1 ring-blue-500/30'
-                      : 'border-slate-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 hover:border-slate-300 dark:hover:border-zinc-700'
+                      : 'border-slate-200 dark:border-zinc-800 bg-surface-card hover:border-slate-300 dark:hover:border-zinc-700'
                   }`}
                 >
                   <div
@@ -144,7 +147,7 @@ export function SyncCloudModal({
           </div>
         </div>
 
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 rounded-lg border border-slate-200/80 dark:border-zinc-800 bg-slate-50/70 dark:bg-zinc-900/60 p-3.5">
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 rounded-lg border border-slate-200/80 dark:border-zinc-800 bg-surface-subtle/70 p-3.5">
           <FormField label="关联同步任务">
             <FieldSelect
               value={state.taskId}
