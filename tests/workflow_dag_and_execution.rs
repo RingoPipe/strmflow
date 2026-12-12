@@ -13,6 +13,7 @@ use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
+use strmflow::engine::SyncCoordinator;
 use strmflow::models::{
     WorkflowDefinition, WorkflowEdge, WorkflowErrorPolicy, WorkflowNode, WorkflowNodeRun,
     WorkflowRunRecord,
@@ -21,6 +22,7 @@ use strmflow::workflow::{
     cron_matches_local, dispatch_internal_event, execute_workflow, tick_cron_workflows,
     tick_cron_workflows_with_loaded, validate_cron_expr, validate_workflow_dag,
 };
+use tokio::sync::Notify;
 
 struct AbortOnDrop(tokio::task::JoinHandle<()>);
 
@@ -36,22 +38,31 @@ struct CapturedHttpCall {
     body: String,
 }
 
+#[derive(Clone)]
+struct StubHttpState {
+    captured: Arc<Mutex<Vec<CapturedHttpCall>>>,
+    gate_entered: Arc<Notify>,
+    gate_release: Arc<Notify>,
+}
+
 struct StubHttpServer {
     base_url: String,
-    captured: Arc<Mutex<Vec<CapturedHttpCall>>>,
+    state: StubHttpState,
     _guard: AbortOnDrop,
 }
 
 impl StubHttpServer {
     async fn start() -> Self {
-        let captured: Arc<Mutex<Vec<CapturedHttpCall>>> = Arc::new(Mutex::new(Vec::new()));
+        let state = StubHttpState {
+            captured: Arc::new(Mutex::new(Vec::new())),
+            gate_entered: Arc::new(Notify::new()),
+            gate_release: Arc::new(Notify::new()),
+        };
         let app = Router::new()
             .route(
                 "/capture",
                 post(
-                    |State(store): State<Arc<Mutex<Vec<CapturedHttpCall>>>>,
-                     headers: HeaderMap,
-                     body: String| async move {
+                    |State(state): State<StubHttpState>, headers: HeaderMap, body: String| async move {
                         let hdr_map = headers
                             .iter()
                             .filter_map(|(k, v)| {
@@ -60,7 +71,7 @@ impl StubHttpServer {
                                     .map(|vs| (k.as_str().to_lowercase(), vs.to_string()))
                             })
                             .collect();
-                        store.lock().push(CapturedHttpCall {
+                        state.captured.lock().push(CapturedHttpCall {
                             headers: hdr_map,
                             body,
                         });
@@ -69,12 +80,20 @@ impl StubHttpServer {
                 ),
             )
             .route(
+                "/gate",
+                get(|State(state): State<StubHttpState>| async move {
+                    state.gate_entered.notify_one();
+                    state.gate_release.notified().await;
+                    (StatusCode::OK, "gate-released")
+                }),
+            )
+            .route(
                 "/fail-502",
                 post(|| async { (StatusCode::BAD_GATEWAY, "upstream unavailable") })
                     .get(|| async { (StatusCode::BAD_GATEWAY, "upstream unavailable") }),
             )
             .route("/ok", get(|| async { (StatusCode::OK, "ok") }))
-            .with_state(captured.clone());
+            .with_state(state.clone());
 
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
             .await
@@ -86,7 +105,7 @@ impl StubHttpServer {
 
         Self {
             base_url: format!("http://{}", addr),
-            captured,
+            state,
             _guard: AbortOnDrop(handle),
         }
     }
@@ -95,13 +114,48 @@ impl StubHttpServer {
         format!("{}/capture", self.base_url)
     }
 
+    fn gate_url(&self) -> String {
+        format!("{}/gate", self.base_url)
+    }
+
     fn fail_502_url(&self) -> String {
         format!("{}/fail-502", self.base_url)
     }
 
     fn calls(&self) -> Vec<CapturedHttpCall> {
-        self.captured.lock().clone()
+        self.state.captured.lock().clone()
     }
+
+    async fn wait_for_gate_entry(&self) {
+        self.state.gate_entered.notified().await;
+    }
+
+    fn release_gate(&self) {
+        self.state.gate_release.notify_one();
+    }
+}
+
+async fn wait_for_workflow_job_phase<F>(
+    coord: &SyncCoordinator,
+    target_id: &str,
+    phase_matches: F,
+    description: &str,
+) -> String
+where
+    F: Fn(&str) -> bool,
+{
+    tokio::time::timeout(Duration::from_secs(3), async {
+        loop {
+            if let Some(job) = coord.list_active_jobs().into_iter().find(|j| {
+                j.kind == "workflow" && j.target_id == target_id && phase_matches(&j.phase)
+            }) {
+                return job.id;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap_or_else(|_| panic!("timed out waiting for workflow job ({})", description))
 }
 
 fn make_node(id: &str, kind: &str, config: Value, on_error: WorkflowErrorPolicy) -> WorkflowNode {
@@ -1195,25 +1249,14 @@ async fn test_cancellation_and_pause_resume_boundaries() {
         execute_workflow(&coord_clone, &wf_clone, "Manual", vec![], json!({})).await
     });
 
-    // Wait for the workflow job to register as active, then cancel it.
-    let job_id = tokio::time::timeout(Duration::from_secs(3), async {
-        loop {
-            if let Some(job) = h
-                .coord
-                .list_active_jobs()
-                .into_iter()
-                .find(|j| j.kind == "workflow" && j.target_id == "wf_cancel_test")
-            {
-                return job.id;
-            }
-            tokio::time::sleep(Duration::from_millis(15)).await;
-        }
-    })
-    .await
-    .expect("workflow job should appear in active jobs");
-
-    // Allow the workflow to enter `long_wait` before cancelling.
-    tokio::time::sleep(Duration::from_millis(80)).await;
+    // Wait until `long_wait` is actively executing before cancelling the workflow job.
+    let job_id = wait_for_workflow_job_phase(
+        &h.coord,
+        "wf_cancel_test",
+        |phase| phase.contains("Node-long_wait"),
+        "wf_cancel_test entering Node-long_wait",
+    )
+    .await;
     h.coord
         .cancel_job(&job_id)
         .expect("cancel active workflow job");
@@ -1235,15 +1278,16 @@ async fn test_cancellation_and_pause_resume_boundaries() {
     assert!(h.coord.try_mark_workflow_running("wf_cancel_test"));
     h.coord.unmark_workflow_running("wf_cancel_test");
 
-    // Pause/resume boundary: pausing while step1 runs holds step2 until resumed.
+    // Pause/resume boundary: gate step1 deterministically, pause, release, and wait for paused phase.
+    let stub = StubHttpServer::start().await;
     let pause_wf = make_workflow(
         "wf_pause_test",
         "PauseBoundary",
         vec![
             make_node(
                 "step1",
-                "delay",
-                json!({ "seconds": 0.15 }),
+                "http_request",
+                json!({ "url": stub.gate_url(), "method": "GET" }),
                 WorkflowErrorPolicy::Stop,
             ),
             make_node(
@@ -1262,28 +1306,31 @@ async fn test_cancellation_and_pause_resume_boundaries() {
         execute_workflow(&coord_p, &wf_p, "Manual", vec![], json!({})).await
     });
 
-    let pause_job_id = tokio::time::timeout(Duration::from_secs(3), async {
-        loop {
-            if let Some(job) = h
-                .coord
-                .list_active_jobs()
-                .into_iter()
-                .find(|j| j.kind == "workflow" && j.target_id == "wf_pause_test")
-            {
-                return job.id;
-            }
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-    })
-    .await
-    .expect("pause workflow job should appear in active jobs");
+    tokio::time::timeout(Duration::from_secs(3), stub.wait_for_gate_entry())
+        .await
+        .expect("step1 should enter gated HTTP endpoint");
+
+    let pause_job_id = wait_for_workflow_job_phase(
+        &h.coord,
+        "wf_pause_test",
+        |_| true,
+        "wf_pause_test appearing in active jobs",
+    )
+    .await;
 
     h.coord
         .pause_job(&pause_job_id)
         .expect("pause active workflow job");
+    stub.release_gate();
 
-    // Wait past step1's 150ms duration; workflow must remain paused before executing step2.
-    tokio::time::sleep(Duration::from_millis(300)).await;
+    // After step1 completes, the executor must transition to the paused phase before step2 runs.
+    wait_for_workflow_job_phase(
+        &h.coord,
+        "wf_pause_test",
+        |phase| phase == "工作流已暂停",
+        "wf_pause_test reaching paused phase",
+    )
+    .await;
     assert!(
         !pause_handle.is_finished(),
         "paused workflow must not finish before resume_job is called"
