@@ -111,7 +111,7 @@ async fn test_integration_requests_record_outcomes_and_duration_metrics() {
         .unwrap()
         .with_telegram_api_base(base_url.clone());
 
-    // 1. Emby success (2 GET calls: System/Info + Library/VirtualFolders)
+    // Emby success (2 GET calls: System/Info + Library/VirtualFolders)
     let emby_srv: EmbyServerConfig = serde_json::from_value(json!({
         "id": "e1",
         "name": "MockEmby",
@@ -122,7 +122,7 @@ async fn test_integration_requests_record_outcomes_and_duration_metrics() {
     .unwrap();
     dispatcher.test_emby_server(&emby_srv).await.unwrap();
 
-    // 2. Rclone 4xx
+    // Rclone 4xx
     let rc_target: RcloneTarget = serde_json::from_value(json!({
         "id": "r1",
         "name": "MockRclone",
@@ -135,7 +135,7 @@ async fn test_integration_requests_record_outcomes_and_duration_metrics() {
         .await
         .is_err());
 
-    // 3. Alist 5xx
+    // Alist 5xx
     let alist_target: AlistTarget = serde_json::from_value(json!({
         "id": "a1",
         "name": "MockAlist",
@@ -145,7 +145,7 @@ async fn test_integration_requests_record_outcomes_and_duration_metrics() {
     .unwrap();
     assert!(dispatcher.test_alist(&alist_target).await.is_err());
 
-    // 4. Webhook success
+    // Webhook success
     let hook: OutboundWebhookConfig = serde_json::from_value(json!({
         "id": "w1",
         "name": "MockHook",
@@ -167,14 +167,14 @@ async fn test_integration_requests_record_outcomes_and_duration_metrics() {
         .await;
     assert_eq!(wh_logs.len(), 1);
 
-    // 5. Policy blocked (private outbound blocked)
+    // Policy blocked (private outbound blocked)
     let strict_dispatcher = IntegrationDispatcher::new_with_policy(true, &[]).unwrap();
     let blocked_logs = strict_dispatcher
         .notify_outbound_webhooks(&[hook], "t1", "d1", &evs, &[])
         .await;
     assert!(blocked_logs[0].contains("URL 校验失败"));
 
-    // 6. Telegram success
+    // Telegram success
     let tg = TelegramChannelConfig {
         enabled: true,
         bot_token: "TOK".into(),
@@ -186,7 +186,7 @@ async fn test_integration_requests_record_outcomes_and_duration_metrics() {
         .await
         .unwrap();
 
-    // 7. Custom notify success
+    // Custom notify success
     let cm = CustomMessageNotifyConfig {
         enabled: true,
         name: "Custom".into(),
@@ -197,7 +197,7 @@ async fn test_integration_requests_record_outcomes_and_duration_metrics() {
     };
     dispatcher.send_custom_notify(&cm, "t", "c").await.unwrap();
 
-    // 8. Timeout via send_measured
+    // Timeout via send_measured
     let timeout_req = dispatcher
         .lan_client
         .get(format!("{}/slow", base_url))
@@ -207,7 +207,7 @@ async fn test_integration_requests_record_outcomes_and_duration_metrics() {
         .unwrap_err();
     assert!(timeout_err.is_timeout());
 
-    // 9. WeChat HTTP 200 with errcode != 0 -> app_error (must NOT increment success)
+    // WeChat HTTP 200 with errcode != 0 -> app_error (must NOT increment success)
     let wc = WeChatChannelConfig {
         enabled: true,
         mode: "webhook_bot".into(),
