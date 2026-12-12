@@ -1461,17 +1461,22 @@ async fn test_full_sync_unlocked_staged_download_and_upload_phases() {
 
     #[derive(Clone)]
     struct TransferBarrierState {
-        dl_entered: Arc<tokio::sync::Notify>,
-        dl_release: Arc<tokio::sync::Notify>,
-        up_entered: Arc<tokio::sync::Notify>,
-        up_release: Arc<tokio::sync::Notify>,
+        dl_entered_tx: tokio::sync::watch::Sender<bool>,
+        dl_release_rx: tokio::sync::watch::Receiver<bool>,
+        up_entered_tx: tokio::sync::watch::Sender<bool>,
+        up_release_rx: tokio::sync::watch::Receiver<bool>,
     }
 
+    let (dl_entered_tx, mut dl_entered_rx) = tokio::sync::watch::channel(false);
+    let (dl_release_tx, dl_release_rx) = tokio::sync::watch::channel(false);
+    let (up_entered_tx, mut up_entered_rx) = tokio::sync::watch::channel(false);
+    let (up_release_tx, up_release_rx) = tokio::sync::watch::channel(false);
+
     let state = TransferBarrierState {
-        dl_entered: Arc::new(tokio::sync::Notify::new()),
-        dl_release: Arc::new(tokio::sync::Notify::new()),
-        up_entered: Arc::new(tokio::sync::Notify::new()),
-        up_release: Arc::new(tokio::sync::Notify::new()),
+        dl_entered_tx,
+        dl_release_rx,
+        up_entered_tx,
+        up_release_rx,
     };
 
     let tmp_dir = tempfile::tempdir().unwrap();
@@ -1492,16 +1497,18 @@ async fn test_full_sync_unlocked_staged_download_and_upload_phases() {
         .route(
             "/drive/v3/files/file_dl_nfo",
             get(|State(st): State<TransferBarrierState>| async move {
-                st.dl_entered.notify_waiters();
-                st.dl_release.notified().await;
+                let _ = st.dl_entered_tx.send(true);
+                let mut release_rx = st.dl_release_rx.clone();
+                let _ = release_rx.wait_for(|&released| released).await;
                 "<downloaded_nfo/>"
             }),
         )
         .route(
             "/upload/drive/v3/files/file_up_nfo",
             patch(|State(st): State<TransferBarrierState>| async move {
-                st.up_entered.notify_waiters();
-                st.up_release.notified().await;
+                let _ = st.up_entered_tx.send(true);
+                let mut release_rx = st.up_release_rx.clone();
+                let _ = release_rx.wait_for(|&released| released).await;
                 Json(json!({
                     "id": "file_up_nfo",
                     "name": "MovieB.nfo",
@@ -1622,8 +1629,6 @@ async fn test_full_sync_unlocked_staged_download_and_upload_phases() {
     task.meta_upload_streams = 1;
     db.upsert_task(&task).await.unwrap();
 
-    let dl_wait = state.dl_entered.notified();
-    let up_wait = state.up_entered.notified();
     let coord_bg = coord.clone();
     let full_handle = tokio::spawn(async move {
         coord_bg
@@ -1631,25 +1636,27 @@ async fn test_full_sync_unlocked_staged_download_and_upload_phases() {
             .await
     });
 
-    // 1. During deferred metadata download phase, `strm_dir_locks` MUST be released.
-    tokio::time::timeout(Duration::from_secs(5), dl_wait)
+    // During deferred metadata download phase, `strm_dir_locks` must be released.
+    tokio::time::timeout(Duration::from_secs(5), dl_entered_rx.wait_for(|&v| v))
         .await
-        .expect("full sync must reach deferred metadata download phase");
+        .expect("full sync must reach deferred metadata download phase")
+        .unwrap();
     assert!(
         coord.try_lock_strm_dir(&strm_dir).is_some(),
         "try_lock_strm_dir must succeed during full sync deferred metadata download"
     );
-    state.dl_release.notify_waiters();
+    let _ = dl_release_tx.send(true);
 
-    // 2. During deferred metadata upload phase, `strm_dir_locks` MUST also be released.
-    tokio::time::timeout(Duration::from_secs(5), up_wait)
+    // During deferred metadata upload phase, `strm_dir_locks` must also be released.
+    tokio::time::timeout(Duration::from_secs(5), up_entered_rx.wait_for(|&v| v))
         .await
-        .expect("full sync must reach deferred metadata upload phase");
+        .expect("full sync must reach deferred metadata upload phase")
+        .unwrap();
     assert!(
         coord.try_lock_strm_dir(&strm_dir).is_some(),
         "try_lock_strm_dir must succeed during full sync deferred metadata upload"
     );
-    state.up_release.notify_waiters();
+    let _ = up_release_tx.send(true);
 
     let stats = tokio::time::timeout(Duration::from_secs(5), full_handle)
         .await

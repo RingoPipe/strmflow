@@ -73,16 +73,7 @@ fn move_staged_file(src: &Path, dst: &Path) -> Result<()> {
     match std::fs::rename(src, dst) {
         Ok(()) => Ok(()),
         Err(_) => {
-            #[cfg(windows)]
-            {
-                if dst.exists() {
-                    let _ = std::fs::remove_file(dst);
-                    if std::fs::rename(src, dst).is_ok() {
-                        return Ok(());
-                    }
-                }
-            }
-            std::fs::copy(src, dst)?;
+            crate::metadata_transfer::atomic_copy_file(src, dst)?;
             let _ = std::fs::remove_file(src);
             Ok(())
         }

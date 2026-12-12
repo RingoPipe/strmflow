@@ -101,6 +101,12 @@ struct IncrementalRunCtx<'a> {
     transfer_ctrl: Option<Arc<JobControl>>,
 }
 
+impl IncrementalRunCtx<'_> {
+    fn effective_ctrl(&self) -> Option<&JobControl> {
+        self.transfer_ctrl.as_deref().or(self.parent_ctrl)
+    }
+}
+
 struct IncrementalTaskTarget {
     task: SyncTask,
     fs_guard: Option<StrmDirLockGuard>,
@@ -315,7 +321,7 @@ impl SyncCoordinator {
 
             // Strict lock ordering: acquire `drive_locks` briefly for snapshot without holding `strm_dir_locks`.
             let Some(apply_snapshot) = ({
-                let _drive_guard = lock_mutex_cancellable(&lock, parent_ctrl).await?;
+                let _drive_guard = lock_mutex_cancellable(&lock, run_ctx.effective_ctrl()).await?;
                 self.build_cas_apply_snapshot(
                     drive_id,
                     &window.base_token,
@@ -335,7 +341,8 @@ impl SyncCoordinator {
 
             if !dry_run {
                 let committed = {
-                    let _drive_guard = lock_mutex_cancellable(&lock, parent_ctrl).await?;
+                    let _drive_guard =
+                        lock_mutex_cancellable(&lock, run_ctx.effective_ctrl()).await?;
                     self.commit_incremental_batch_cas(
                         drive_id,
                         &mut window,
@@ -356,7 +363,7 @@ impl SyncCoordinator {
                 );
             }
 
-            // Release `drive_incremental_locks` BEFORE deferred Rclone/Alist and downstream dispatch!
+            // Release `drive_incremental_locks` before deferred Rclone/Alist and downstream dispatch.
             drop(inc_guard.take());
 
             self.dispatch_post_commit_incremental_notifications(
@@ -1280,7 +1287,11 @@ impl SyncCoordinator {
 
         // Ready-first pass: apply immediately available tasks without waiting on contended tasks.
         // Never hold one task's `strm_dir_locks` while acquiring another task's lock.
+        let effective_ctrl = ctx.effective_ctrl();
         for task in ctx.tasks.iter().cloned() {
+            if effective_ctrl.map(|c| c.is_cancelled()).unwrap_or(false) {
+                bail!("任务已取消");
+            }
             if ctx.dry_run {
                 self.apply_single_incremental_task(
                     ctx,
@@ -1335,8 +1346,11 @@ impl SyncCoordinator {
 
         // Contended pass: await per-task `strm_dir_locks` for remaining tasks one at a time.
         for (task, task_roots) in contended_tasks {
+            if effective_ctrl.map(|c| c.is_cancelled()).unwrap_or(false) {
+                bail!("任务已取消");
+            }
             let fs_guard = self
-                .lock_for_strm_dirs_cancellable(&task_roots, ctx.parent_ctrl)
+                .lock_for_strm_dirs_cancellable(&task_roots, effective_ctrl)
                 .await?;
             self.apply_single_incremental_task(
                 ctx,

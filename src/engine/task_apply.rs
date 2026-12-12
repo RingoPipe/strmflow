@@ -13,7 +13,7 @@ use crate::metadata_transfer::{
 use crate::models::*;
 use crate::path_utils::norm_slash_path;
 use crate::strm::*;
-use anyhow::{anyhow, Result};
+use anyhow::{anyhow, bail, Result};
 use chrono::Utc;
 use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -357,13 +357,13 @@ impl SyncCoordinator {
             &mut local_out.stats,
             &mut local_out.plan.downstream_events,
         )
-        .await;
+        .await?;
 
         Self::append_created_or_moved_dir_events(&mut local_out.plan).await?;
 
         let deferred_uploaded_nodes = self
             .flush_pending_meta_uploads(&ctx, local_out.pending_meta_ups, &mut local_out.stats)
-            .await;
+            .await?;
 
         local_out.stats.duration_ms = local_out.t0.elapsed().as_millis();
 
@@ -1341,14 +1341,17 @@ impl SyncCoordinator {
         cached_read_pool: &mut Option<ResolvedReadPool>,
         stats: &mut SyncExecutionStats,
         downstream_events: &mut Vec<DownstreamChangeEvent>,
-    ) {
+    ) -> Result<()> {
+        if ctx.task_ctrl.map(|c| c.is_cancelled()).unwrap_or(false) {
+            bail!("任务已取消");
+        }
         if pending_meta_dls.is_empty() {
             for slot in candidate_events {
                 if let CandidateEventSlot::Ready(ev) = slot {
                     downstream_events.push(ev);
                 }
             }
-            return;
+            return Ok(());
         }
 
         if cached_read_pool.is_none() {
@@ -1376,6 +1379,9 @@ impl SyncCoordinator {
             .await;
         stats.meta_downloaded += dl_outcome.downloaded;
         stats.errors.extend(dl_outcome.errors);
+        if dl_outcome.was_cancelled {
+            bail!("任务已取消");
+        }
         for slot in candidate_events {
             match slot {
                 CandidateEventSlot::Ready(ev) => downstream_events.push(ev),
@@ -1386,6 +1392,7 @@ impl SyncCoordinator {
                 }
             }
         }
+        Ok(())
     }
 
     async fn flush_pending_meta_uploads(
@@ -1393,9 +1400,12 @@ impl SyncCoordinator {
         ctx: &TaskDeferredTransferCtx<'_>,
         pending_meta_ups: Vec<MetaUploadItem>,
         stats: &mut SyncExecutionStats,
-    ) -> Vec<CloudNode> {
+    ) -> Result<Vec<CloudNode>> {
+        if ctx.task_ctrl.map(|c| c.is_cancelled()).unwrap_or(false) {
+            bail!("任务已取消");
+        }
         if pending_meta_ups.is_empty() {
-            return Vec::new();
+            return Ok(Vec::new());
         }
         let (w_accts, w_pkey, w_strat, w_cd) = self
             .resolve_drive_write_pool(ctx.drive, ctx.acc, None, false)
@@ -1405,7 +1415,7 @@ impl SyncCoordinator {
                 "元数据回传跳过：当前网盘没有可用的可写账号（均开启只读锁或仅为查看者）"
                     .to_string(),
             );
-            return Vec::new();
+            return Ok(Vec::new());
         }
         let up_conc = Self::resolve_meta_upload_streams(
             ctx.task.meta_upload_streams,
@@ -1455,7 +1465,10 @@ impl SyncCoordinator {
                 })
                 .await;
         }
-        uploaded_nodes
+        if up_outcome.was_cancelled {
+            bail!("任务已取消");
+        }
+        Ok(uploaded_nodes)
     }
 
     async fn append_created_or_moved_dir_events(plan: &mut TaskApplyPlan) -> Result<()> {
