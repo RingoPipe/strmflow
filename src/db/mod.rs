@@ -9,6 +9,10 @@ mod tasks_logs;
 mod workflows;
 
 pub use accounts::ServiceAccountImportItem;
+pub use nodes::DEFAULT_SELF_UPLOAD_TTL_SECS;
+
+pub const SQLITE_JOURNAL_SIZE_LIMIT_BYTES: i64 = 64 * 1024 * 1024;
+pub const BULK_WAL_CHECKPOINT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(3);
 
 use crate::models::*;
 use anyhow::{Context, Result};
@@ -229,6 +233,7 @@ impl Database {
             .with_context(|| format!("Failed to open SQLite DB at {}", path.display()))?;
         writer.execute_batch(
             "PRAGMA journal_mode = WAL;
+             PRAGMA journal_size_limit = 67108864;
              PRAGMA synchronous = NORMAL;
              PRAGMA foreign_keys = ON;
              PRAGMA recursive_triggers = ON;
@@ -484,6 +489,39 @@ impl Database {
         tokio::time::timeout(timeout, self.checkpoint_wal())
             .await
             .map_err(|_| anyhow::anyhow!("SQLite WAL checkpoint timed out after {:?}", timeout))?
+    }
+
+    pub async fn checkpoint_wal_best_effort(
+        &self,
+        reason: &str,
+        timeout: std::time::Duration,
+    ) -> bool {
+        match self.checkpoint_wal_with_timeout(timeout).await {
+            Ok((busy, log_frames, checkpointed_frames)) => {
+                if busy != 0 {
+                    tracing::debug!(
+                        "SQLite WAL checkpoint ({}) busy={} (log_frames={}, checkpointed_frames={}); will retry later",
+                        reason,
+                        busy,
+                        log_frames,
+                        checkpointed_frames
+                    );
+                    false
+                } else {
+                    tracing::debug!(
+                        "SQLite WAL checkpoint ({}) complete (log_frames={}, checkpointed_frames={})",
+                        reason,
+                        log_frames,
+                        checkpointed_frames
+                    );
+                    true
+                }
+            }
+            Err(err) => {
+                tracing::warn!("SQLite WAL checkpoint ({}) failed: {}", reason, err);
+                false
+            }
+        }
     }
 }
 
