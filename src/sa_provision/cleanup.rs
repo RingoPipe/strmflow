@@ -326,8 +326,15 @@ impl SaProvisionService {
             && !req.delete_local_sas
             && !target_sa_accounts.is_empty()
         {
-            self.refresh_sa_drive_role_cache(&target_drives, target_sa_accounts)
-                .await?;
+            self.refresh_sa_drive_role_cache(
+                &target_drives,
+                target_sa_accounts,
+                ctx.ctrl.map(|c| c.as_ref()),
+            )
+            .await?;
+            if ctx.ctrl.is_some_and(|c| c.is_cancelled()) {
+                report.cancelled = true;
+            }
         }
         Ok(())
     }

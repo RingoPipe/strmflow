@@ -1,4 +1,5 @@
 use crate::gdrive::GoogleDriveHub;
+use crate::job_control::JobControl;
 use crate::models::{
     DriveAdminCheckItem, DrivePermissionBrief, DriveRecord, GoogleAccount, SaProvisionRevokeReport,
     SaProvisionRevokeReq, SaProvisionRunReport, SaProvisionStepLog, SaRevokeItem,
@@ -9,6 +10,34 @@ use anyhow::{anyhow, bail, Result};
 use std::collections::HashSet;
 use std::sync::Arc;
 use tokio::sync::Semaphore;
+
+async fn acquire_probe_permit_cancellable(
+    sem: &Arc<Semaphore>,
+    control: Option<&JobControl>,
+) -> Result<Option<tokio::sync::OwnedSemaphorePermit>> {
+    let Some(ctrl) = control else {
+        return Ok(Some(sem.clone().acquire_owned().await?));
+    };
+    loop {
+        if ctrl.wait_if_paused_or_cancelled().await {
+            return Ok(None);
+        }
+        let permit = tokio::select! {
+            biased;
+            _ = ctrl.cancelled() => return Ok(None),
+            res = sem.clone().acquire_owned() => res?,
+        };
+        if ctrl.is_cancelled() {
+            drop(permit);
+            return Ok(None);
+        }
+        if ctrl.is_paused() {
+            drop(permit);
+            continue;
+        }
+        return Ok(Some(permit));
+    }
+}
 
 impl SaProvisionService {
     /// Pre-checks Shared Drives with `admin_account_id`: verifies `canManageMembers`, `domainUsersOnly`,
@@ -187,12 +216,17 @@ impl SaProvisionService {
         &self,
         target_drives: &[DriveRecord],
         target_accounts: &[GoogleAccount],
+        control: Option<&JobControl>,
     ) -> Result<()> {
         let sem = Arc::new(Semaphore::new(12));
         let mut handles = Vec::new();
-        for drv in target_drives {
+        let mut cancelled = false;
+        'outer: for drv in target_drives {
             for acc in target_accounts {
-                let permit = sem.clone().acquire_owned().await?;
+                let Some(permit) = acquire_probe_permit_cancellable(&sem, control).await? else {
+                    cancelled = true;
+                    break 'outer;
+                };
                 let hub = self.gdrive.clone();
                 let acc_c = acc.clone();
                 let did = drv.drive_id.clone();
@@ -203,10 +237,37 @@ impl SaProvisionService {
                 }));
             }
         }
+        if cancelled {
+            for h in handles {
+                h.abort();
+            }
+            return Ok(());
+        }
         let mut roles = Vec::with_capacity(handles.len());
-        for h in handles {
-            if let Ok(role) = h.await {
-                roles.push(role);
+        if let Some(ctrl) = control {
+            let mut idx = 0;
+            while idx < handles.len() {
+                tokio::select! {
+                    biased;
+                    _ = ctrl.cancelled() => {
+                        for remaining in &handles[idx..] {
+                            remaining.abort();
+                        }
+                        return Ok(());
+                    }
+                    res = &mut handles[idx] => {
+                        if let Ok(role) = res {
+                            roles.push(role);
+                        }
+                        idx += 1;
+                    }
+                }
+            }
+        } else {
+            for h in handles {
+                if let Ok(role) = h.await {
+                    roles.push(role);
+                }
             }
         }
         if !roles.is_empty() {
@@ -265,7 +326,7 @@ impl SaProvisionService {
 
         // Refresh cached drive roles after live revocation
         if !req.dry_run && report.revoked > 0 && !target_sa_accounts.is_empty() {
-            self.refresh_sa_drive_role_cache(&target_drives, &target_sa_accounts)
+            self.refresh_sa_drive_role_cache(&target_drives, &target_sa_accounts, None)
                 .await?;
         }
 

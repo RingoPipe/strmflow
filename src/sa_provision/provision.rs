@@ -1267,7 +1267,7 @@ impl SaProvisionService {
             Some(target_accounts.len() * target_drives.len()),
         );
         tokio::time::sleep(Duration::from_millis(1500)).await;
-        self.refresh_sa_drive_role_cache(target_drives, target_accounts)
+        self.refresh_sa_drive_role_cache(target_drives, target_accounts, Some(ctx.ctrl))
             .await?;
         report.steps.push(SaProvisionStepLog {
             stage: "role_probe".into(),
