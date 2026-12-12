@@ -1,4 +1,5 @@
 import { Suspense, lazy } from 'react';
+import { LazyModalPresence } from '../UiPrimitives';
 import { MkdirModal } from './modals/MkdirModal';
 import { SingleRenameModal } from './modals/SingleRenameModal';
 import type { FilePaneController } from './hooks/useFilePaneState';
@@ -64,93 +65,147 @@ export function FilePaneModals({ ctrl }: { ctrl: FilePaneController }) {
 
   return (
     <>
-      {showMkdir && (
-        <MkdirModal
-          name={mkdirName}
-          busy={mkdirBusy}
-          onNameChange={setMkdirName}
-          onSubmit={handleMkdir}
-          onClose={() => setShowMkdir(false)}
-        />
-      )}
+      <LazyModalPresence open={showMkdir}>
+        {(open) => (
+          <MkdirModal
+            open={open}
+            name={mkdirName}
+            busy={mkdirBusy}
+            onNameChange={setMkdirName}
+            onSubmit={handleMkdir}
+            onClose={() => setShowMkdir(false)}
+          />
+        )}
+      </LazyModalPresence>
 
-      {renameTarget && (
-        <SingleRenameModal
-          originalName={renameTarget.name}
-          draft={renameDraft}
-          busy={renameBusy}
-          onDraftChange={setRenameDraft}
-          onSubmit={handleSingleRename}
-          onClose={() => setRenameTarget(null)}
-        />
-      )}
+      <LazyModalPresence data={renameTarget}>
+        {(target, open) => (
+          <SingleRenameModal
+            open={open}
+            originalName={target.name}
+            draft={renameDraft}
+            busy={renameBusy}
+            onDraftChange={setRenameDraft}
+            onSubmit={handleSingleRename}
+            onClose={() => setRenameTarget(null)}
+          />
+        )}
+      </LazyModalPresence>
 
       <Suspense fallback={null}>
-        {previewTarget && activeMedium && (
-          <PreviewEditModal
-            medium={activeMedium.medium}
-            driveId={activeMedium.drive_id}
-            item={previewTarget}
-            readOnly={readOnly}
-            onClose={() => setPreviewTarget(null)}
-            onSaved={onAnyPaneShouldReload}
-            notify={notify}
-          />
-        )}
+        <LazyModalPresence
+          data={
+            previewTarget && activeMedium ? { item: previewTarget, medium: activeMedium } : null
+          }
+        >
+          {(active, open) => (
+            <PreviewEditModal
+              open={open}
+              medium={active.medium.medium}
+              driveId={active.medium.drive_id}
+              item={active.item}
+              readOnly={readOnly}
+              onClose={() => setPreviewTarget(null)}
+              onSaved={onAnyPaneShouldReload}
+              notify={notify}
+            />
+          )}
+        </LazyModalPresence>
 
-        {showBatchRename && activeMedium && selectedItems.length > 0 && (
-          <BatchRenameModal
-            medium={activeMedium.medium}
-            driveId={activeMedium.drive_id}
-            items={selectedItems}
-            onClose={() => setShowBatchRename(false)}
-            onDone={onAnyPaneShouldReload}
-            notify={notify}
-          />
-        )}
+        <LazyModalPresence
+          data={
+            showBatchRename && activeMedium && selectedItems.length > 0
+              ? { medium: activeMedium, items: selectedItems }
+              : null
+          }
+        >
+          {(active, open) => (
+            <BatchRenameModal
+              open={open}
+              medium={active.medium.medium}
+              driveId={active.medium.drive_id}
+              items={active.items}
+              onClose={() => setShowBatchRename(false)}
+              onDone={onAnyPaneShouldReload}
+              notify={notify}
+            />
+          )}
+        </LazyModalPresence>
 
-        {transferAction && activeMedium && selectedItems.length > 0 && (
-          <TargetDirPickerModal
-            action={transferAction}
-            itemCount={selectedItems.length}
-            media={media}
-            initialMediumId={peerLocation?.mediumId || activeMedium.id}
-            onClose={() => setTransferAction(null)}
-            onConfirm={(target) => handleTransferSelectedTo(transferAction, target)}
-          />
-        )}
+        <LazyModalPresence
+          data={
+            transferAction && activeMedium && selectedItems.length > 0
+              ? { action: transferAction, medium: activeMedium, itemCount: selectedItems.length }
+              : null
+          }
+        >
+          {(active, open) => (
+            <TargetDirPickerModal
+              open={open}
+              action={active.action}
+              itemCount={active.itemCount}
+              media={media}
+              initialMediumId={peerLocation?.mediumId || active.medium.id}
+              onClose={() => setTransferAction(null)}
+              onConfirm={(target) => handleTransferSelectedTo(active.action, target)}
+            />
+          )}
+        </LazyModalPresence>
 
-        {showSyncModal && activeMedium && isGdrive && selectedItems.length > 0 && (
-          <SyncCloudModal
-            driveId={activeMedium.drive_id}
-            selectedItems={selectedItems}
-            tasks={tasks}
-            defaultOutputDir={suggestedLocalOutputDir}
-            onClose={() => setShowSyncModal(false)}
-            onDone={onAnyPaneShouldReload}
-            notify={notify}
-          />
-        )}
+        <LazyModalPresence
+          data={
+            showSyncModal && activeMedium && isGdrive && selectedItems.length > 0
+              ? { medium: activeMedium, items: selectedItems }
+              : null
+          }
+        >
+          {(active, open) => (
+            <SyncCloudModal
+              open={open}
+              driveId={active.medium.drive_id}
+              selectedItems={active.items}
+              tasks={tasks}
+              defaultOutputDir={suggestedLocalOutputDir}
+              onClose={() => setShowSyncModal(false)}
+              onDone={onAnyPaneShouldReload}
+              notify={notify}
+            />
+          )}
+        </LazyModalPresence>
 
-        {showCompareStrm && activeMedium && isGdrive && listing && (
-          <CompareStrmModal
-            driveId={activeMedium.drive_id}
-            folderId={listing.current_id}
-            cloudPath={listing.current_path}
-            tasks={tasks}
-            onClose={() => setShowCompareStrm(false)}
-            notify={notify}
-          />
-        )}
+        <LazyModalPresence
+          data={
+            showCompareStrm && activeMedium && isGdrive && listing
+              ? { medium: activeMedium, listing }
+              : null
+          }
+        >
+          {(active, open) => (
+            <CompareStrmModal
+              open={open}
+              driveId={active.medium.drive_id}
+              folderId={active.listing.current_id}
+              cloudPath={active.listing.current_path}
+              tasks={tasks}
+              onClose={() => setShowCompareStrm(false)}
+              notify={notify}
+            />
+          )}
+        </LazyModalPresence>
 
-        {showLocalOrganize && activeMedium && !isGdrive && listing && (
-          <LocalOrganizeModal
-            rootPath={listing.current_path}
-            onClose={() => setShowLocalOrganize(false)}
-            onDone={onAnyPaneShouldReload}
-            notify={notify}
-          />
-        )}
+        <LazyModalPresence
+          data={showLocalOrganize && activeMedium && !isGdrive && listing ? { listing } : null}
+        >
+          {(active, open) => (
+            <LocalOrganizeModal
+              open={open}
+              rootPath={active.listing.current_path}
+              onClose={() => setShowLocalOrganize(false)}
+              onDone={onAnyPaneShouldReload}
+              notify={notify}
+            />
+          )}
+        </LazyModalPresence>
       </Suspense>
     </>
   );

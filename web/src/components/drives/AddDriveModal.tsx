@@ -17,10 +17,9 @@ export function AddDriveModal({ ctrl }: { ctrl: DriveTreeController }) {
   const { accounts, onRefreshAll, notify, showAddModal, setShowAddModal, newDrive, setNewDrive } =
     ctrl;
 
-  if (!showAddModal) return null;
-
   return (
     <Modal
+      open={showAddModal}
       title="手动添加网盘"
       widthCls="max-w-lg"
       onClose={() => setShowAddModal(false)}
