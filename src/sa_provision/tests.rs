@@ -729,3 +729,59 @@ async fn test_sa_provision_service_from_coordinator_shares_job_tracking_and_logs
 
     let _ = std::fs::remove_dir_all(&tmp_dir);
 }
+
+#[tokio::test]
+async fn test_refresh_sa_drive_role_cache_exits_early_when_cancelled_or_paused() {
+    let (tmp_dir, db, svc, _runtime) = new_test_service("strmflow_role_cache_cancel");
+
+    let drives = vec![
+        make_test_drive("drv1", "Drive 1", "oauth_1", "", "pool_1"),
+        make_test_drive("drv2", "Drive 2", "oauth_1", "", "pool_1"),
+    ];
+    let accounts = vec![
+        make_test_account("sa_1", "sa_1@demo.iam.gserviceaccount.com", true, "demo"),
+        make_test_account("sa_2", "sa_2@demo.iam.gserviceaccount.com", true, "demo"),
+    ];
+
+    // Pre-cancelled control returns immediately without probing or writing role rows
+    let cancelled_ctrl = JobControl::new();
+    cancelled_ctrl.cancel();
+    tokio::time::timeout(
+        std::time::Duration::from_millis(200),
+        svc.refresh_sa_drive_role_cache(&drives, &accounts, Some(&cancelled_ctrl)),
+    )
+    .await
+    .expect("pre-cancelled refresh_sa_drive_role_cache should exit immediately")
+    .unwrap();
+    assert!(db.list_account_drive_roles().unwrap().is_empty());
+
+    // Paused control parks before spawning probes and exits promptly once cancelled
+    let paused_ctrl = Arc::new(JobControl::new());
+    paused_ctrl.pause();
+    let svc_c = svc.clone();
+    let drives_c = drives.clone();
+    let accounts_c = accounts.clone();
+    let ctrl_c = Arc::clone(&paused_ctrl);
+    let task = tokio::spawn(async move {
+        svc_c
+            .refresh_sa_drive_role_cache(&drives_c, &accounts_c, Some(ctrl_c.as_ref()))
+            .await
+    });
+
+    tokio::time::sleep(std::time::Duration::from_millis(30)).await;
+    assert!(
+        !task.is_finished(),
+        "paused refresh_sa_drive_role_cache should park before spawning probes"
+    );
+    assert!(db.list_account_drive_roles().unwrap().is_empty());
+
+    paused_ctrl.cancel();
+    tokio::time::timeout(std::time::Duration::from_millis(200), task)
+        .await
+        .expect("cancelling paused refresh_sa_drive_role_cache should exit promptly")
+        .unwrap()
+        .unwrap();
+    assert!(db.list_account_drive_roles().unwrap().is_empty());
+
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+}

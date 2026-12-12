@@ -63,7 +63,7 @@ export function Tooltip({ text, label }: { text: string; label?: string }) {
                 setOpen(true);
               }
             }}
-            className="inline-flex items-center justify-center rounded-full text-ink-muted hover:text-ink-primary cursor-help focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500/50 transition-colors duration-150"
+            className="inline-flex items-center justify-center min-h-[44px] min-w-[44px] -my-3.5 -mx-3 lg:min-h-6 lg:min-w-6 lg:-my-1 lg:-mx-1 rounded-full text-ink-muted hover:text-ink-primary cursor-help focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500/50 transition-colors duration-150"
           >
             <HelpCircle className="h-3.5 w-3.5" aria-hidden="true" />
           </button>

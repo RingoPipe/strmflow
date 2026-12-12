@@ -56,13 +56,17 @@ impl SyncCoordinator {
         phase: &str,
     ) -> ActiveJobGuard {
         let id = Uuid::new_v4().to_string();
-        let can_pause = matches!(kind, "tree_pull" | "sa_provision" | "workflow");
+        let can_pause = matches!(
+            kind,
+            "tree_pull" | "sa_provision" | "sa_cleanup" | "workflow"
+        );
         let can_cancel = matches!(
             kind,
             "tree_pull"
                 | "task_sync"
                 | "drive_dedupe"
                 | "sa_provision"
+                | "sa_cleanup"
                 | "workflow"
                 | "approval_execute"
         );

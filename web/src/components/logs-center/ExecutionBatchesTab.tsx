@@ -2,6 +2,7 @@ import { Clock, Filter } from 'lucide-react';
 import type { SyncExecutionStats } from '../../types';
 import { formatCompactTime, formatDuration } from '../../utils/format';
 import {
+  Checkbox,
   FilterSelect,
   Panel,
   TabPanel,
@@ -78,15 +79,12 @@ export function ExecutionBatchesTab({
               <option value="full_local">本地全量</option>
               <option value="ScheduledIncremental">定时增量</option>
             </FilterSelect>
-            <label className="inline-flex items-center gap-2 rounded-md border border-slate-200 dark:border-zinc-700 bg-surface-card px-3 h-9 text-xs text-slate-700 dark:text-zinc-300 cursor-pointer select-none">
-              <input
-                type="checkbox"
-                checked={onlyEffective}
-                onChange={(e) => onOnlyEffectiveChange(e.target.checked)}
-                className="rounded border-slate-300 text-blue-600 focus:ring-blue-500"
-              />
-              <span>隐藏无变更空跑（+0 / -0）</span>
-            </label>
+            <Checkbox
+              checked={onlyEffective}
+              onChange={(e) => onOnlyEffectiveChange(e.target.checked)}
+              label="隐藏无变更空跑（+0 / -0）"
+              wrapperClassName="gap-2 rounded-md border border-slate-200 dark:border-zinc-700 bg-surface-card px-3 lg:h-9 text-xs text-slate-700 dark:text-zinc-300"
+            />
           </div>
         }
       />
