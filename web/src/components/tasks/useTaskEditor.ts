@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type {
   ActiveJob,
   AppConfig,
@@ -10,6 +10,7 @@ import type {
   TaskFolderMapping,
 } from '../../types';
 import { tasksApi } from '../../api/tasks';
+import { serializeNormalized } from '../../hooks/useConfigDraft';
 import { useJobPollTrigger } from '../../hooks/useJobPollTrigger';
 import { createEmptyTask } from '../../utils/taskHelpers';
 import { getErrorMessage } from '../../utils/error';
@@ -36,6 +37,24 @@ export interface UseTaskEditorParams {
   notify: (type: 'success' | 'error' | 'info', msg: string) => void;
 }
 
+export type TaskFieldErrors = Partial<Record<'name' | 'strm_output_dir', string>>;
+
+const TASK_FIELD_TAB_MAP: Record<keyof TaskFieldErrors, TaskEditTab> = {
+  name: 'dirs',
+  strm_output_dir: 'dirs',
+};
+
+function validateTaskFields(task: SyncTask): TaskFieldErrors {
+  const errors: TaskFieldErrors = {};
+  if (!task.name.trim()) {
+    errors.name = '请填写任务名称';
+  }
+  if (!task.strm_output_dir.trim()) {
+    errors.strm_output_dir = '请填写 STRM 输出根目录';
+  }
+  return errors;
+}
+
 export function useTaskEditor({
   tasks,
   drives,
@@ -53,7 +72,10 @@ export function useTaskEditor({
   const [kw, setKw] = useState('');
   const [statusFilter, setStatusFilter] = useState<'all' | 'on' | 'off'>('all');
   const [driveFilter, setDriveFilter] = useState('');
-  const [editing, setEditing] = useState<SyncTask | null>(null);
+  const [editing, setEditingState] = useState<SyncTask | null>(null);
+  const [baselineKey, setBaselineKey] = useState<string | null>(null);
+  const [fieldErrors, setFieldErrors] = useState<TaskFieldErrors>({});
+  const [saving, setSaving] = useState(false);
   const [editTab, setEditTab] = useState<TaskEditTab>('dirs');
   const [runningTaskId, setRunningTaskId] = useState('');
   const [runningLabel, setRunningLabel] = useState('');
@@ -161,13 +183,61 @@ export function useTaskEditor({
     }
   }, [activeJobs, checkTrackedRun]);
 
+  const editingRef = useRef<SyncTask | null>(editing);
+  editingRef.current = editing;
+  const savingRef = useRef(false);
+
+  const openDraft = useCallback((draft: SyncTask) => {
+    editingRef.current = draft;
+    setEditingState(draft);
+    setBaselineKey(serializeNormalized(draft));
+    setFieldErrors({});
+    setEditTab('dirs');
+  }, []);
+
+  const setEditing = useCallback((next: SyncTask | null) => {
+    if (!next) {
+      if (savingRef.current) return;
+      editingRef.current = null;
+      setEditingState(null);
+      setBaselineKey(null);
+      setFieldErrors({});
+      return;
+    }
+    const prev = editingRef.current;
+    editingRef.current = next;
+    if (!prev) {
+      setBaselineKey(serializeNormalized(next));
+      setFieldErrors({});
+    } else {
+      setFieldErrors((curr) => {
+        const nextErrors: TaskFieldErrors = { ...curr };
+        let changed = false;
+        if (nextErrors.name && prev.name !== next.name) {
+          delete nextErrors.name;
+          changed = true;
+        }
+        if (nextErrors.strm_output_dir && prev.strm_output_dir !== next.strm_output_dir) {
+          delete nextErrors.strm_output_dir;
+          changed = true;
+        }
+        return changed ? nextErrors : curr;
+      });
+    }
+    setEditingState(next);
+  }, []);
+
   useEffect(() => {
     if (presetDraft) {
-      setEditing(presetDraft);
-      setEditTab('dirs');
+      openDraft(presetDraft);
       onClearPresetDraft();
     }
-  }, [presetDraft, onClearPresetDraft]);
+  }, [presetDraft, onClearPresetDraft, openDraft]);
+
+  const isDirty = useMemo(() => {
+    if (!editing || baselineKey === null) return false;
+    return serializeNormalized(editing) !== baselineKey;
+  }, [baselineKey, editing]);
 
   const setMappingsOnEditing = (next: TaskFolderMapping[]) => {
     if (!editing) return;
@@ -229,25 +299,38 @@ export function useTaskEditor({
   };
 
   const saveEditing = async () => {
-    if (!editing) return;
-    if (!editing.name.trim() || !editing.strm_output_dir.trim()) {
+    const current = editingRef.current;
+    if (!current || savingRef.current) return;
+    const nextErrors = validateTaskFields(current);
+    const errorKeys = Object.keys(nextErrors) as (keyof TaskFieldErrors)[];
+    if (errorKeys.length > 0) {
+      setFieldErrors(nextErrors);
+      setEditTab(TASK_FIELD_TAB_MAP[errorKeys[0]]);
       notify('error', '请填写任务名称与输出根目录');
       return;
     }
+    setFieldErrors({});
+    savingRef.current = true;
+    setSaving(true);
     try {
-      if (editing.id) await tasksApi.updateTask(editing.id, editing);
-      else await tasksApi.createTask(editing);
-      setEditing(null);
+      if (current.id) await tasksApi.updateTask(current.id, current);
+      else await tasksApi.createTask(current);
+      editingRef.current = null;
+      setEditingState(null);
+      setBaselineKey(null);
+      setFieldErrors({});
       notify('success', '同步任务已保存');
       await onRefreshAll();
     } catch (e: unknown) {
       notify('error', getErrorMessage(e));
+    } finally {
+      savingRef.current = false;
+      setSaving(false);
     }
   };
 
   const openCreateTask = () => {
-    setEditing(createEmptyTask(config, drives[0]?.drive_id || ''));
-    setEditTab('dirs');
+    openDraft(createEmptyTask(config, drives[0]?.drive_id || ''));
   };
 
   const openEditTask = (t: SyncTask) => {
@@ -255,16 +338,14 @@ export function useTaskEditor({
     if (!cloned.folder_mappings || cloned.folder_mappings.length === 0) {
       cloned.folder_mappings = getEffectiveMappings(cloned);
     }
-    setEditing(cloned);
-    setEditTab('dirs');
+    openDraft(cloned);
   };
 
   const openCloneTask = (t: SyncTask) => {
     const cloned = structuredClone(t);
     cloned.id = '';
     cloned.name = `${t.name}_copy`;
-    setEditing(cloned);
-    setEditTab('dirs');
+    openDraft(cloned);
   };
 
   const confirmPickedDirs = (picked: TaskFolderMapping[]) => {
@@ -306,6 +387,9 @@ export function useTaskEditor({
     filtered,
     editing,
     setEditing,
+    isDirty,
+    saving,
+    fieldErrors,
     editTab,
     setEditTab,
     runningTaskId,

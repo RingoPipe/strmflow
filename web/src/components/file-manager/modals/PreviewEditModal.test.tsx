@@ -4,6 +4,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { fileManagerApi } from '../../../api/filemanager';
 import { makeFmEntry } from '../../../test/fixtures';
 import type { FmPreviewResp } from '../../../types';
+import { ConfirmProvider } from '../../UiPrimitives';
 import { PreviewEditModal } from './PreviewEditModal';
 
 function makePreviewResp(overrides: Partial<FmPreviewResp> = {}): FmPreviewResp {
@@ -260,5 +261,38 @@ describe('PreviewEditModal', () => {
     expect(await screen.findByText('archive.bin')).toBeInTheDocument();
     expect(screen.getByText('类型：.bin · 大小：4.0 KB')).toBeInTheDocument();
     expect(screen.getByText('该文件为二进制格式，暂不支持在线文本编辑。')).toBeInTheDocument();
+  });
+
+  it('confirms before discarding unsaved text edits inside ConfirmProvider', async () => {
+    const user = userEvent.setup();
+    const onClose = vi.fn();
+    vi.spyOn(fileManagerApi, 'fmPreview').mockResolvedValueOnce(makePreviewResp());
+
+    render(
+      <ConfirmProvider>
+        <PreviewEditModal
+          medium="local"
+          driveId=""
+          item={makeFmEntry({ id: '/data/strm/movie.nfo', name: 'movie.nfo', ext: '.nfo' })}
+          readOnly={false}
+          onClose={onClose}
+          onSaved={vi.fn()}
+          notify={vi.fn()}
+        />
+      </ConfirmProvider>
+    );
+
+    const textarea = await screen.findByRole('textbox');
+    await user.type(textarea, ' edited');
+
+    await user.click(screen.getByRole('button', { name: '关闭' }));
+    expect(await screen.findByRole('heading', { name: '放弃未保存的修改？' })).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: '继续编辑' }));
+    expect(onClose).not.toHaveBeenCalled();
+
+    await user.keyboard('{Escape}');
+    expect(await screen.findByRole('heading', { name: '放弃未保存的修改？' })).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: '放弃修改' }));
+    expect(onClose).toHaveBeenCalledTimes(1);
   });
 });

@@ -403,4 +403,93 @@ describe('useTaskEditor', () => {
     });
     expect(params.notify).toHaveBeenCalledWith('error', expect.stringContaining('mount offline'));
   });
+
+  it('tracks isDirty, switches to dirs tab on field validation errors, clears errors on edit, and locks duplicate saves', async () => {
+    const params = makeParams();
+    let resolveCreate!: () => void;
+    let postCount = 0;
+    installFetchRouter({
+      'POST /api/tasks': (req) => {
+        postCount += 1;
+        return new Promise((resolve) => {
+          resolveCreate = () => resolve({ ...req.body, id: 'task-locked' });
+        });
+      },
+    });
+
+    const { result } = renderHook(() => useTaskEditor(params));
+
+    act(() => {
+      result.current.openCreateTask();
+    });
+    expect(result.current.isDirty).toBe(false);
+    expect(result.current.fieldErrors).toEqual({});
+
+    // Clear required fields and switch to schedule tab
+    act(() => {
+      result.current.setEditing({
+        ...result.current.editing!,
+        name: '',
+        strm_output_dir: '',
+      });
+      result.current.setEditTab('schedule');
+    });
+    expect(result.current.isDirty).toBe(true);
+    expect(result.current.editTab).toBe('schedule');
+
+    // Save switches back to dirs tab and sets inline fieldErrors
+    await act(async () => {
+      await result.current.saveEditing();
+    });
+    expect(result.current.editTab).toBe('dirs');
+    expect(result.current.fieldErrors).toEqual({
+      name: '请填写任务名称',
+      strm_output_dir: '请填写 STRM 输出根目录',
+    });
+    expect(postCount).toBe(0);
+
+    // Editing name clears only name error
+    act(() => {
+      result.current.setEditing({
+        ...result.current.editing!,
+        name: 'Anime Sync',
+      });
+    });
+    expect(result.current.fieldErrors).toEqual({
+      strm_output_dir: '请填写 STRM 输出根目录',
+    });
+
+    // Editing strm_output_dir clears remaining error
+    act(() => {
+      result.current.setEditing({
+        ...result.current.editing!,
+        strm_output_dir: '/data/strm/Anime',
+      });
+    });
+    expect(result.current.fieldErrors).toEqual({});
+
+    // Double-click saveEditing only issues a single POST and locks closing while saving
+    let p1!: Promise<void>;
+    let p2!: Promise<void>;
+    act(() => {
+      p1 = result.current.saveEditing();
+      p2 = result.current.saveEditing();
+    });
+    expect(result.current.saving).toBe(true);
+    expect(postCount).toBe(1);
+
+    act(() => {
+      result.current.setEditing(null);
+    });
+    expect(result.current.editing).not.toBeNull();
+
+    await act(async () => {
+      resolveCreate();
+      await Promise.all([p1, p2]);
+    });
+
+    expect(result.current.saving).toBe(false);
+    expect(result.current.editing).toBeNull();
+    expect(result.current.isDirty).toBe(false);
+  });
 });

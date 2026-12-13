@@ -15,6 +15,9 @@ import { getAlistTokenPlaceholder, getAlistTokenTip } from './storageHelpers';
 interface AlistTargetModalProps {
   open?: boolean;
   editing: ConfigArrayModalState<AlistTarget>;
+  dirty?: boolean;
+  saving?: boolean;
+  fieldErrors?: Record<string, string>;
   onChange: (next: ConfigArrayModalState<AlistTarget>) => void;
   onClose: () => void;
   onTest: (target: AlistTarget) => Promise<void>;
@@ -24,6 +27,9 @@ interface AlistTargetModalProps {
 export function AlistTargetModal({
   open = true,
   editing,
+  dirty = false,
+  saving = false,
+  fieldErrors = {},
   onChange,
   onClose,
   onTest,
@@ -40,26 +46,41 @@ export function AlistTargetModal({
       open={open}
       title={isEditing ? '编辑 Alist 实例' : '添加 Alist 实例'}
       widthCls="max-w-xl"
+      dirty={dirty}
+      busy={saving}
       onClose={onClose}
-      footer={
+      footer={({ requestClose }) => (
         <>
-          <button type="button" onClick={() => onTest(item)} className={btnSecondaryCls}>
+          <button
+            type="button"
+            disabled={saving}
+            onClick={requestClose}
+            className={btnSecondaryCls}
+          >
+            取消
+          </button>
+          <button
+            type="button"
+            disabled={saving}
+            onClick={() => onTest(item)}
+            className={btnSecondaryCls}
+          >
             测试连接
           </button>
-          <button type="button" onClick={onSave} className={btnPrimaryCls}>
-            保存
+          <button type="button" disabled={saving} onClick={onSave} className={btnPrimaryCls}>
+            {saving ? '保存中...' : '保存'}
           </button>
         </>
-      }
+      )}
     >
-      <FormRow label="名称" required>
+      <FormRow label="名称" required error={fieldErrors.name}>
         <FieldInput
           value={item.name}
           onChange={(e) => updateItem({ name: e.target.value })}
           className={inputCls}
         />
       </FormRow>
-      <FormRow label="Alist 地址" required>
+      <FormRow label="Alist 地址" required error={fieldErrors.host}>
         <FieldInput
           value={item.host}
           onChange={(e) => updateItem({ host: e.target.value })}
@@ -67,7 +88,12 @@ export function AlistTargetModal({
           className={`${inputCls} font-mono text-xs`}
         />
       </FormRow>
-      <FormRow label="管理 Token" required={!isEditing} tip={getAlistTokenTip(isEditing)}>
+      <FormRow
+        label="管理 Token"
+        required={!isEditing}
+        error={fieldErrors.token}
+        tip={getAlistTokenTip(isEditing)}
+      >
         <SecretInput
           value={item.token}
           onChange={(v) => updateItem({ token: v })}

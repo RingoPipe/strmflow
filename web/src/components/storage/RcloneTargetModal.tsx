@@ -25,6 +25,9 @@ import {
 interface RcloneTargetModalProps {
   open?: boolean;
   editing: ConfigArrayModalState<RcloneTarget>;
+  dirty?: boolean;
+  saving?: boolean;
+  fieldErrors?: Record<string, string>;
   sharedRegexMappings: RegexMappingRule[];
   onChange: (next: ConfigArrayModalState<RcloneTarget>) => void;
   onClose: () => void;
@@ -35,6 +38,9 @@ interface RcloneTargetModalProps {
 export function RcloneTargetModal({
   open = true,
   editing,
+  dirty = false,
+  saving = false,
+  fieldErrors = {},
   sharedRegexMappings,
   onChange,
   onClose,
@@ -52,26 +58,41 @@ export function RcloneTargetModal({
       open={open}
       title={isEditing ? '编辑 Rclone 实例' : '添加 Rclone 实例'}
       widthCls="max-w-2xl"
+      dirty={dirty}
+      busy={saving}
       onClose={onClose}
-      footer={
+      footer={({ requestClose }) => (
         <>
-          <button type="button" onClick={() => onTest(item)} className={btnSecondaryCls}>
+          <button
+            type="button"
+            disabled={saving}
+            onClick={requestClose}
+            className={btnSecondaryCls}
+          >
+            取消
+          </button>
+          <button
+            type="button"
+            disabled={saving}
+            onClick={() => onTest(item)}
+            className={btnSecondaryCls}
+          >
             测试连接
           </button>
-          <button type="button" onClick={onSave} className={btnPrimaryCls}>
-            保存
+          <button type="button" disabled={saving} onClick={onSave} className={btnPrimaryCls}>
+            {saving ? '保存中...' : '保存'}
           </button>
         </>
-      }
+      )}
     >
-      <FormRow label="实例名称" required>
+      <FormRow label="实例名称" required error={fieldErrors.name}>
         <FieldInput
           value={item.name}
           onChange={(e) => updateItem({ name: e.target.value })}
           className={inputCls}
         />
       </FormRow>
-      <FormRow label="RC 地址" required>
+      <FormRow label="RC 地址" required error={fieldErrors.host}>
         <FieldInput
           value={item.host}
           onChange={(e) => updateItem({ host: e.target.value })}

@@ -4,6 +4,8 @@ import axe from 'axe-core';
 import { useEffect, useState } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { MODAL_EXIT_DURATION_MS } from '../../hooks/useAnimatedPresence';
+import { UnsavedChangesProvider, useUnsavedChanges } from '../../hooks/useUnsavedChangesGuard';
+import { ConfirmProvider } from './ConfirmDialog';
 import { LazyModalPresence } from './LazyModalPresence';
 import { Modal } from './Modal';
 
@@ -133,6 +135,163 @@ describe('Modal', () => {
       'data-[state=open]:animate-modal-overlay-in',
       'data-[state=closed]:animate-modal-overlay-out'
     );
+  });
+
+  it('blocks dismissal while busy is true across Escape, backdrop, header close, and footer requestClose', async () => {
+    const user = userEvent.setup();
+    const onClose = vi.fn();
+
+    render(
+      <ConfirmProvider>
+        <div data-testid="outside-busy">外部</div>
+        <Modal
+          open
+          title="保存中弹窗"
+          dirty
+          busy
+          onClose={onClose}
+          footer={({ requestClose }) => (
+            <button type="button" onClick={requestClose}>
+              取消
+            </button>
+          )}
+        >
+          <p>正在保存</p>
+        </Modal>
+      </ConfirmProvider>
+    );
+
+    await new Promise((resolve) => setTimeout(resolve, 0));
+
+    expect(screen.getByRole('button', { name: '关闭弹窗' })).toBeDisabled();
+    await user.keyboard('{Escape}');
+    fireEvent.pointerDown(screen.getByTestId('outside-busy'), {
+      button: 0,
+      ctrlKey: false,
+      pointerType: 'mouse',
+    });
+    await user.click(screen.getByRole('button', { name: '取消' }));
+
+    expect(onClose).not.toHaveBeenCalled();
+    expect(screen.queryByText('放弃未保存的修改？')).not.toBeInTheDocument();
+  });
+
+  it('confirms dismissal via ConfirmDialog when dirty, preserves edits on cancel, and closes on confirm', async () => {
+    const user = userEvent.setup();
+    const onClose = vi.fn();
+
+    render(
+      <ConfirmProvider>
+        <div data-testid="outside-dirty">外部</div>
+        <Modal
+          open
+          title="编辑配置"
+          dirty
+          onClose={onClose}
+          footer={({ requestClose }) => (
+            <button type="button" onClick={requestClose}>
+              取消
+            </button>
+          )}
+        >
+          <input aria-label="配置名称" defaultValue="已修改" />
+        </Modal>
+      </ConfirmProvider>
+    );
+
+    await new Promise((resolve) => setTimeout(resolve, 0));
+
+    // Escape opens ConfirmDialog; clicking keep editing preserves modal
+    await user.keyboard('{Escape}');
+    const confirmHeading = await screen.findByRole('heading', { name: '放弃未保存的修改？' });
+    expect(confirmHeading).toBeInTheDocument();
+
+    const confirmDialogs = screen.getAllByRole('dialog');
+    const results = await axe.run(confirmDialogs[confirmDialogs.length - 1], {
+      rules: { 'color-contrast': { enabled: false } },
+    });
+    expect(results.violations).toEqual([]);
+
+    await user.click(screen.getByRole('button', { name: '继续编辑' }));
+    expect(onClose).not.toHaveBeenCalled();
+    expect(screen.getByLabelText('配置名称')).toHaveValue('已修改');
+
+    // Backdrop click also opens ConfirmDialog
+    fireEvent.pointerDown(screen.getByTestId('outside-dirty'), {
+      button: 0,
+      ctrlKey: false,
+      pointerType: 'mouse',
+    });
+    expect(await screen.findByRole('heading', { name: '放弃未保存的修改？' })).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: '继续编辑' }));
+    expect(onClose).not.toHaveBeenCalled();
+
+    // Footer Cancel button opens ConfirmDialog; confirming closes modal
+    await user.click(screen.getByRole('button', { name: '取消' }));
+    expect(await screen.findByRole('heading', { name: '放弃未保存的修改？' })).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: '放弃修改' }));
+    expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
+  it('closes immediately when clean even inside ConfirmProvider, and falls back safely without ConfirmProvider', async () => {
+    const user = userEvent.setup();
+    const onCloseClean = vi.fn();
+
+    const { unmount } = render(
+      <ConfirmProvider>
+        <Modal open title="干净弹窗" dirty={false} onClose={onCloseClean}>
+          <p>无修改</p>
+        </Modal>
+      </ConfirmProvider>
+    );
+
+    await user.keyboard('{Escape}');
+    expect(onCloseClean).toHaveBeenCalledTimes(1);
+    expect(screen.queryByText('放弃未保存的修改？')).not.toBeInTheDocument();
+    unmount();
+
+    const onCloseNoProvider = vi.fn();
+    render(
+      <Modal open title="无 Provider 脏弹窗" dirty onClose={onCloseNoProvider}>
+        <p>有修改</p>
+      </Modal>
+    );
+
+    await user.keyboard('{Escape}');
+    expect(onCloseNoProvider).toHaveBeenCalledTimes(1);
+  });
+
+  it('registers with UnsavedChangesProvider while open and dirty', () => {
+    function GuardStatus() {
+      const { hasUnsavedChanges } = useUnsavedChanges();
+      return <span data-testid="unsaved-flag">{String(hasUnsavedChanges)}</span>;
+    }
+
+    const { rerender } = render(
+      <ConfirmProvider>
+        <UnsavedChangesProvider>
+          <GuardStatus />
+          <Modal open dirty title="脏表单" onClose={vi.fn()}>
+            <p>内容</p>
+          </Modal>
+        </UnsavedChangesProvider>
+      </ConfirmProvider>
+    );
+
+    expect(screen.getByTestId('unsaved-flag')).toHaveTextContent('true');
+
+    rerender(
+      <ConfirmProvider>
+        <UnsavedChangesProvider>
+          <GuardStatus />
+          <Modal open={false} dirty title="脏表单" onClose={vi.fn()}>
+            <p>内容</p>
+          </Modal>
+        </UnsavedChangesProvider>
+      </ConfirmProvider>
+    );
+
+    expect(screen.getByTestId('unsaved-flag')).toHaveTextContent('false');
   });
 });
 

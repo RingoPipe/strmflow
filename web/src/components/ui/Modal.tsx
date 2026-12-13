@@ -1,6 +1,20 @@
-import React from 'react';
+import React, { useCallback, useEffect, useRef } from 'react';
 import * as Dialog from '@radix-ui/react-dialog';
 import { X } from 'lucide-react';
+import { useUnsavedChangesGuard } from '../../hooks/useUnsavedChangesGuard';
+import { type ConfirmOptions, useOptionalConfirm } from './ConfirmDialog';
+
+export interface ModalFooterActions {
+  requestClose: () => void;
+}
+
+const DEFAULT_DIRTY_CONFIRM: Required<ConfirmOptions> = {
+  title: '放弃未保存的修改？',
+  message: '当前表单有未保存的修改，关闭后这些修改将会丢失。',
+  confirmLabel: '放弃修改',
+  cancelLabel: '继续编辑',
+  danger: true,
+};
 
 export function Modal({
   open,
@@ -8,6 +22,9 @@ export function Modal({
   widthCls = 'max-w-3xl',
   onClose,
   closeLabel = '关闭弹窗',
+  dirty = false,
+  busy = false,
+  dirtyConfirm,
   footer,
   children,
 }: {
@@ -16,24 +33,80 @@ export function Modal({
   widthCls?: string;
   onClose: () => void;
   closeLabel?: string;
-  footer?: React.ReactNode;
+  dirty?: boolean;
+  busy?: boolean;
+  dirtyConfirm?: Partial<ConfirmOptions>;
+  footer?: React.ReactNode | ((actions: ModalFooterActions) => React.ReactNode);
   children: React.ReactNode;
 }) {
+  const confirmDialog = useOptionalConfirm();
+  const confirmingRef = useRef(false);
+  const mountedRef = useRef(true);
+  const contentRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  useUnsavedChangesGuard(Boolean(open && dirty), {
+    label: title,
+    title: dirtyConfirm?.title,
+    message: dirtyConfirm?.message,
+    confirmLabel: dirtyConfirm?.confirmLabel,
+    cancelLabel: dirtyConfirm?.cancelLabel,
+    danger: dirtyConfirm?.danger,
+  });
+
+  const requestClose = useCallback(() => {
+    if (busy || confirmingRef.current) return;
+    if (!dirty || !confirmDialog) {
+      onClose();
+      return;
+    }
+    confirmingRef.current = true;
+    void confirmDialog({
+      title: dirtyConfirm?.title ?? DEFAULT_DIRTY_CONFIRM.title,
+      message: dirtyConfirm?.message ?? DEFAULT_DIRTY_CONFIRM.message,
+      confirmLabel: dirtyConfirm?.confirmLabel ?? DEFAULT_DIRTY_CONFIRM.confirmLabel,
+      cancelLabel: dirtyConfirm?.cancelLabel ?? DEFAULT_DIRTY_CONFIRM.cancelLabel,
+      danger: dirtyConfirm?.danger ?? DEFAULT_DIRTY_CONFIRM.danger,
+    }).then(
+      (confirmed) => {
+        confirmingRef.current = false;
+        if (!mountedRef.current) return;
+        if (confirmed) {
+          onClose();
+        } else if (contentRef.current && !contentRef.current.contains(document.activeElement)) {
+          contentRef.current.focus();
+        }
+      },
+      () => {
+        confirmingRef.current = false;
+      }
+    );
+  }, [busy, confirmDialog, dirty, dirtyConfirm, onClose]);
+
+  const resolvedFooter = typeof footer === 'function' ? footer({ requestClose }) : footer;
+
   return (
     <Dialog.Root
       open={open}
       onOpenChange={(nextOpen) => {
-        if (!nextOpen) onClose();
+        if (!nextOpen) requestClose();
       }}
     >
       <Dialog.Portal>
         <Dialog.Overlay className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/45 dark:bg-black/65 backdrop-blur-[2px] p-4 data-[state=open]:animate-modal-overlay-in data-[state=closed]:animate-modal-overlay-out">
           <Dialog.Content
+            ref={contentRef}
             aria-modal="true"
             aria-describedby={undefined}
             onEscapeKeyDown={(event) => {
               event.preventDefault();
-              onClose();
+              requestClose();
             }}
             onPointerDownOutside={(event) => {
               const target = event.target as HTMLElement | null;
@@ -45,7 +118,7 @@ export function Modal({
                 return;
               }
               event.preventDefault();
-              onClose();
+              requestClose();
             }}
             className={`w-full ${widthCls} max-h-[90vh] flex flex-col rounded-xl border border-slate-200/90 dark:border-zinc-800 surface-elevated text-slate-900 dark:text-zinc-100 shadow-modal overflow-hidden focus:outline-none data-[state=open]:animate-modal-content-in data-[state=closed]:animate-modal-content-out`}
           >
@@ -55,20 +128,20 @@ export function Modal({
                   {title}
                 </h3>
               </Dialog.Title>
-              <Dialog.Close asChild>
-                <button
-                  type="button"
-                  aria-label={closeLabel}
-                  className="inline-flex items-center justify-center min-h-[44px] min-w-[44px] lg:min-h-0 lg:min-w-0 lg:p-1.5 rounded-lg text-ink-muted hover:bg-slate-100 dark:hover:bg-zinc-800 hover:text-ink-primary active:scale-95 transition-all duration-150"
-                >
-                  <X className="h-4 w-4" aria-hidden="true" />
-                </button>
-              </Dialog.Close>
+              <button
+                type="button"
+                disabled={busy}
+                aria-label={closeLabel}
+                onClick={requestClose}
+                className="inline-flex items-center justify-center min-h-[44px] min-w-[44px] lg:min-h-0 lg:min-w-0 lg:p-1.5 rounded-lg text-ink-muted hover:bg-slate-100 dark:hover:bg-zinc-800 hover:text-ink-primary active:scale-95 disabled:opacity-40 disabled:pointer-events-none transition-all duration-150"
+              >
+                <X className="h-4 w-4" aria-hidden="true" />
+              </button>
             </div>
             <div className="flex-1 overflow-y-auto p-5">{children}</div>
-            {footer && (
+            {resolvedFooter && (
               <div className="flex items-center justify-end gap-2 px-5 py-3 border-t border-slate-200/80 dark:border-zinc-800/90 bg-surface-subtle/75">
-                {footer}
+                {resolvedFooter}
               </div>
             )}
           </Dialog.Content>

@@ -1,10 +1,20 @@
 import type { CloudStatusRule } from '../../types';
 import type { ConfigArrayModalState } from '../../hooks/useConfigArrayModal';
-import { FieldInput, FormRow, Modal, btnPrimaryCls, inputCls } from '../UiPrimitives';
+import {
+  FieldInput,
+  FormRow,
+  Modal,
+  btnPrimaryCls,
+  btnSecondaryCls,
+  inputCls,
+} from '../UiPrimitives';
 
 interface MountCheckModalProps {
   open?: boolean;
   editing: ConfigArrayModalState<CloudStatusRule>;
+  dirty?: boolean;
+  saving?: boolean;
+  fieldErrors?: Record<string, string>;
   onChange: (next: ConfigArrayModalState<CloudStatusRule>) => void;
   onClose: () => void;
   onSave: () => Promise<boolean>;
@@ -13,6 +23,9 @@ interface MountCheckModalProps {
 export function MountCheckModal({
   open = true,
   editing,
+  dirty = false,
+  saving = false,
+  fieldErrors = {},
   onChange,
   onClose,
   onSave,
@@ -28,14 +41,26 @@ export function MountCheckModal({
       open={open}
       title={isEditing ? '编辑掉盘检测组' : '添加掉盘检测组'}
       widthCls="max-w-lg"
+      dirty={dirty}
+      busy={saving}
       onClose={onClose}
-      footer={
-        <button type="button" onClick={onSave} className={btnPrimaryCls}>
-          保存
-        </button>
-      }
+      footer={({ requestClose }) => (
+        <>
+          <button
+            type="button"
+            disabled={saving}
+            onClick={requestClose}
+            className={btnSecondaryCls}
+          >
+            取消
+          </button>
+          <button type="button" disabled={saving} onClick={onSave} className={btnPrimaryCls}>
+            {saving ? '保存中...' : '保存'}
+          </button>
+        </>
+      )}
     >
-      <FormRow label="配置组名称" required>
+      <FormRow label="配置组名称" required error={fieldErrors.name}>
         <FieldInput
           value={item.name}
           onChange={(e) => updateItem({ name: e.target.value })}
