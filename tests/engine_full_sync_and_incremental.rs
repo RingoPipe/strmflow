@@ -1620,6 +1620,7 @@ async fn test_local_only_meta_staging_eliminates_per_file_sqlite_round_trips() {
 
 #[tokio::test]
 async fn test_full_tree_upload_overwrite_to_cloud_policies_and_errors() {
+    let _metrics_gate = SQLITE_METRICS_TEST_GATE.read().await;
     let h = TestHarness::new().await;
     let mut acc = h.seed_account("acc_ovw").await;
     acc.read_only_lock = false;
@@ -1748,6 +1749,7 @@ async fn test_full_tree_upload_overwrite_to_cloud_policies_and_errors() {
 
 #[tokio::test]
 async fn test_incremental_upload_overwrite_to_cloud_and_http_failure() {
+    let _metrics_gate = SQLITE_METRICS_TEST_GATE.read().await;
     let h = TestHarness::new().await;
     let mut acc = h.seed_account("acc_inc_ovw").await;
     acc.read_only_lock = false;
@@ -1905,6 +1907,7 @@ async fn test_incremental_upload_overwrite_to_cloud_and_http_failure() {
 
 #[tokio::test]
 async fn test_full_tree_upload_batch_cancellation_skips_orphan_strm_deletion() {
+    let _metrics_gate = SQLITE_METRICS_TEST_GATE.read().await;
     let h = TestHarness::new().await;
     let mut acc = h.seed_account("acc_can_up").await;
     acc.read_only_lock = false;
@@ -2026,6 +2029,7 @@ async fn test_full_tree_upload_batch_cancellation_skips_orphan_strm_deletion() {
 
 #[tokio::test]
 async fn test_incremental_self_upload_echo_suppression_end_to_end() {
+    let _metrics_gate = SQLITE_METRICS_TEST_GATE.read().await;
     let h = TestHarness::new().await;
     let mut acc = h.seed_account("acc_echo").await;
     acc.read_only_lock = false;

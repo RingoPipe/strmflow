@@ -1512,7 +1512,7 @@ async fn test_incremental_rclone_and_alist_overlap_in_barrier_and_deferred_paths
         "barrier path must run notify_rclone and notify_alist concurrently"
     );
 
-    // 2. Deferred path: verify Rclone and AList overlap without rclone_wait_seconds.
+    // Deferred path: verify Rclone and AList overlap without rclone_wait_seconds.
     max_combined_in_flight.store(0, Ordering::SeqCst);
     tokio::time::timeout(
         Duration::from_secs(10),
