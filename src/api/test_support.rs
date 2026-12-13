@@ -47,13 +47,24 @@ pub(in crate::api) async fn read_json_body(resp: Response) -> serde_json::Value 
 }
 
 pub(in crate::api) fn build_test_api_state(temp_dir: &Path, cfg: &AppConfig) -> ApiState {
+    build_test_api_state_with_gdrive_urls(temp_dir, cfg, "", "")
+}
+
+pub(in crate::api) fn build_test_api_state_with_gdrive_urls(
+    temp_dir: &Path,
+    cfg: &AppConfig,
+    api_base_url: &str,
+    oauth_base_url: &str,
+) -> ApiState {
     let db = crate::db::Database::open(&temp_dir.join("test.db")).expect("open test db");
     db.blocking().save_config(cfg).expect("save test config");
-    let gdrive = GoogleDriveHub::new_with_policy(
+    let gdrive = GoogleDriveHub::new_with_policy_and_base_urls(
         &cfg.google.proxy_url,
         10.0,
         cfg.server.block_private_outbound,
         &cfg.server.outbound_allowlist,
+        api_base_url,
+        oauth_base_url,
     )
     .expect("init gdrive hub");
     let dispatcher = IntegrationDispatcher::new_with_policy(
