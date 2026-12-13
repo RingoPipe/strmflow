@@ -216,7 +216,12 @@ async fn run_shutdown_teardown(ctx: ShutdownTeardownContext) -> ShutdownTeardown
             true
         }
     };
-    let webhook_fut = drain_join_set(&mut pending_webhook_tasks, bg_budget, "webhook debouncer");
+    let webhook_fut = strmflow::metrics::drain_join_set(
+        &mut pending_webhook_tasks,
+        bg_budget,
+        "webhook",
+        Some(&ctx.coord),
+    );
     let bg_tasks_fut = ctx.coord.drain_background_tasks(bg_budget);
     let coord_drain_fut = async {
         let ok = ctx.coord.shutdown_drain(bg_budget).await;
@@ -285,27 +290,10 @@ async fn run_healthcheck(listen: &str) -> Result<()> {
 async fn drain_join_set(
     tasks: &mut tokio::task::JoinSet<()>,
     timeout: Duration,
-    label: &str,
+    pool: &'static str,
+    coord: Option<&SyncCoordinator>,
 ) -> bool {
-    if tasks.is_empty() {
-        return true;
-    }
-    let drained = tokio::time::timeout(timeout, async {
-        while tasks.join_next().await.is_some() {}
-    })
-    .await
-    .is_ok();
-    if !drained {
-        let remaining = tasks.len();
-        tracing::warn!(
-            "Timed out waiting for {} {} task(s) to exit; aborting remaining tasks",
-            remaining,
-            label
-        );
-        tasks.abort_all();
-        while tasks.join_next().await.is_some() {}
-    }
-    drained
+    strmflow::metrics::drain_join_set(tasks, timeout, pool, coord).await
 }
 
 fn resolve_startup_log_level_override(
@@ -650,7 +638,11 @@ fn spawn_background_schedulers(
             if *shutdown_rx.borrow() {
                 break;
             }
-            while scheduled_tasks.try_join_next().is_some() {}
+            strmflow::metrics::reap_join_set_finished(
+                &mut scheduled_tasks,
+                "scheduled",
+                Some(&coord),
+            );
 
             // Scheduled log retention cleanup based on LoggingConfig.cleanup_cron
             let logging_cfg = coord.logging_config();
@@ -682,10 +674,25 @@ fn spawn_background_schedulers(
                 );
             }
 
-            let Ok(cfg) = coord.db.load_config() else {
-                continue;
+            let cfg = match coord.db.load_config() {
+                Ok(cfg) => cfg,
+                Err(err) => {
+                    tracing::error!(
+                        component = "scheduler",
+                        kind = "load_config",
+                        error = %err,
+                        "Background scheduler failed to load config"
+                    );
+                    strmflow::metrics::record_background_error("scheduler", "load_config");
+                    coord.emit_log(
+                        "ERROR",
+                        "Scheduler",
+                        format!("定时调度器加载配置失败: {}", err),
+                    );
+                    continue;
+                }
             };
-            let Ok((workflows, tasks, drives)) = coord
+            let (workflows, tasks, drives) = match coord
                 .db
                 .run_blocking(|db| {
                     let workflows = db.list_workflows()?;
@@ -694,8 +701,23 @@ fn spawn_background_schedulers(
                     Ok((workflows, tasks, drives))
                 })
                 .await
-            else {
-                continue;
+            {
+                Ok(data) => data,
+                Err(err) => {
+                    tracing::error!(
+                        component = "scheduler",
+                        kind = "load_state",
+                        error = %err,
+                        "Background scheduler failed to load workflows/tasks/drives"
+                    );
+                    strmflow::metrics::record_background_error("scheduler", "load_state");
+                    coord.emit_log(
+                        "ERROR",
+                        "Scheduler",
+                        format!("定时调度器读取任务/网盘状态失败: {}", err),
+                    );
+                    continue;
+                }
             };
             strmflow::workflow::tick_cron_workflows_with_loaded(
                 &coord,
@@ -754,9 +776,27 @@ fn spawn_background_schedulers(
                         let task_id = t.id.clone();
                         let key = format!("full_sync:{}", task_id);
                         if in_flight.spawn_if_idle_on(key, &mut scheduled_tasks, async move {
-                            let _ = coord_bg
+                            if let Err(err) = coord_bg
                                 .run_task_full_sync(&task_id, mode, false, false)
-                                .await;
+                                .await
+                            {
+                                tracing::error!(
+                                    component = "scheduler",
+                                    kind = "full_sync",
+                                    task_id = %task_id,
+                                    error = %err,
+                                    "Scheduled full sync failed"
+                                );
+                                strmflow::metrics::record_background_error(
+                                    "scheduler",
+                                    "full_sync",
+                                );
+                                coord_bg.emit_log(
+                                    "ERROR",
+                                    "ScheduledFullSync",
+                                    format!("定时全量同步异常 ({}): {}", task_id, err),
+                                );
+                            }
                         }) {
                             last_task_full.insert(t.id.clone(), now);
                         }
@@ -769,14 +809,34 @@ fn spawn_background_schedulers(
                 let key = format!("inc_poll:{}", did);
                 in_flight.spawn_if_idle_on(key, &mut scheduled_tasks, async move {
                     let shutdown_ctrl = coord_bg.shutdown_linked_control();
-                    let _ = coord_bg
+                    if let Err(err) = coord_bg
                         .run_drive_incremental_sync_with_control(
                             &did,
                             "ScheduledIncremental",
                             false,
                             Some(shutdown_ctrl.control()),
                         )
-                        .await;
+                        .await
+                    {
+                        if !shutdown_ctrl.control().is_cancelled() {
+                            tracing::error!(
+                                component = "scheduler",
+                                kind = "incremental_poll",
+                                drive_id = %did,
+                                error = %err,
+                                "Scheduled incremental sync failed"
+                            );
+                            strmflow::metrics::record_background_error(
+                                "scheduler",
+                                "incremental_poll",
+                            );
+                            coord_bg.emit_log(
+                                "ERROR",
+                                "ScheduledIncremental",
+                                format!("定时增量同步异常 ({}): {}", did, err),
+                            );
+                        }
+                    }
                 });
             }
 
@@ -799,14 +859,37 @@ fn spawn_background_schedulers(
                             let key = format!("fallback_poll:{}", drive_id);
                             if in_flight.spawn_if_idle_on(key, &mut scheduled_tasks, async move {
                                 let shutdown_ctrl = coord_bg.shutdown_linked_control();
-                                let _ = coord_bg
+                                if let Err(err) = coord_bg
                                     .run_drive_incremental_sync_with_control(
                                         &drive_id,
                                         "WebhookFallbackPoll",
                                         false,
                                         Some(shutdown_ctrl.control()),
                                     )
-                                    .await;
+                                    .await
+                                {
+                                    if !shutdown_ctrl.control().is_cancelled() {
+                                        tracing::error!(
+                                            component = "scheduler",
+                                            kind = "fallback_poll",
+                                            drive_id = %drive_id,
+                                            error = %err,
+                                            "Webhook fallback incremental sync failed"
+                                        );
+                                        strmflow::metrics::record_background_error(
+                                            "scheduler",
+                                            "fallback_poll",
+                                        );
+                                        coord_bg.emit_log(
+                                            "ERROR",
+                                            "WebhookFallbackPoll",
+                                            format!(
+                                                "Webhook 兜底增量同步异常 ({}): {}",
+                                                drive_id, err
+                                            ),
+                                        );
+                                    }
+                                }
                             }) {
                                 last_drive_fallback.insert(d.drive_id.clone(), now);
                             }
@@ -838,7 +921,13 @@ fn spawn_background_schedulers(
             }
         }
 
-        let _ = drain_join_set(&mut scheduled_tasks, drain_budget, "scheduled").await;
+        let _ = drain_join_set(
+            &mut scheduled_tasks,
+            drain_budget,
+            "scheduled",
+            Some(&coord),
+        )
+        .await;
     })
 }
 

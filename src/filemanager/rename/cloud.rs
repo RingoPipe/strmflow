@@ -14,7 +14,7 @@ use tokio::task::JoinHandle;
 
 type CloudRenameItem = (usize, String, String, String, bool, Option<String>);
 type CloudRenameOutcome =
-    std::result::Result<(String, String, bool, Option<String>, Option<String>), String>;
+    std::result::Result<(String, String, String, bool, Option<String>), String>;
 
 pub(super) async fn rename_cloud_item(
     coord: &SyncCoordinator,
@@ -158,24 +158,11 @@ async fn spawn_cloud_rename_tasks(
     for (idx, id, old_name, clean_new, is_dir, old_p) in prepared {
         let permit = sem.clone().acquire_owned().await?;
         let gdrive = coord.gdrive.clone();
-        let db = coord.db.clone();
         let w_acc = write_pool[idx % write_pool.len()].clone();
         handles.push(tokio::spawn(async move {
             let _permit = permit;
             match gdrive.rename_file(&w_acc, &id, &clean_new).await {
-                Ok(_) => {
-                    let id_w = id.clone();
-                    let name_w = clean_new.clone();
-                    let new_p = db
-                        .run_blocking_write(move |db| {
-                            let _ = db.update_node_name(&id_w, &name_w);
-                            Ok(db.resolve_node_path(&id_w).ok().flatten())
-                        })
-                        .await
-                        .ok()
-                        .flatten();
-                    Ok((old_name, clean_new, is_dir, old_p, new_p))
-                }
+                Ok(_) => Ok((id, old_name, clean_new, is_dir, old_p)),
                 Err(e) => Err(format!("{} -> {}: {}", old_name, clean_new, e)),
             }
         }));
@@ -184,17 +171,14 @@ async fn spawn_cloud_rename_tasks(
 }
 
 async fn collect_cloud_rename_results(
+    coord: &SyncCoordinator,
     handles: Vec<JoinHandle<CloudRenameOutcome>>,
     out: &mut FmOpResult,
 ) -> Vec<RcloneRefreshHint> {
-    let mut hints = Vec::new();
+    let mut succeeded_items = Vec::new();
     for h in handles {
         match h.await {
-            Ok(Ok((old_name, clean_new, is_dir, old_p, new_p))) => {
-                push_rename_hints(&mut hints, old_p, new_p, is_dir);
-                out.succeeded += 1;
-                out.messages.push(format!("{} -> {}", old_name, clean_new));
-            }
+            Ok(Ok(item)) => succeeded_items.push(item),
             Ok(Err(e)) => {
                 out.failed += 1;
                 out.errors.push(e);
@@ -204,6 +188,28 @@ async fn collect_cloud_rename_results(
                 out.errors.push(format!("重命名任务异常: {}", e));
             }
         }
+    }
+
+    let mut new_paths = if succeeded_items.is_empty() {
+        HashMap::new()
+    } else {
+        let updates: Vec<(String, String)> = succeeded_items
+            .iter()
+            .map(|(id, _, clean_new, _, _)| (id.clone(), clean_new.clone()))
+            .collect();
+        coord
+            .db
+            .update_nodes_name_and_resolve_paths_batch(&updates)
+            .await
+            .unwrap_or_default()
+    };
+
+    let mut hints = Vec::new();
+    for (id, old_name, clean_new, is_dir, old_p) in succeeded_items {
+        let new_p = new_paths.remove(&id).flatten();
+        push_rename_hints(&mut hints, old_p, new_p, is_dir);
+        out.succeeded += 1;
+        out.messages.push(format!("{} -> {}", old_name, clean_new));
     }
     hints
 }
@@ -237,7 +243,7 @@ pub(super) async fn execute_cloud_batch_rename(
         crate::gdrive::auto_cloud_write_streams(write_pool.len(), 0).min(active.len().max(1));
     let prepared = prepare_cloud_batch_items(coord, active, &mut out).await?;
     let handles = spawn_cloud_rename_tasks(coord, Arc::new(write_pool), prepared, streams).await?;
-    let hints = collect_cloud_rename_results(handles, &mut out).await;
+    let hints = collect_cloud_rename_results(coord, handles, &mut out).await;
     notify_rclone_paths(coord, hints).await;
     Ok(out)
 }

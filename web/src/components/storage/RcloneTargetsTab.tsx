@@ -1,6 +1,14 @@
 import { Trash2 } from 'lucide-react';
 import type { RcloneTarget } from '../../types';
-import { Panel, Switch, btnDangerCls, btnGhostCls, tableTdCls, tableThCls } from '../UiPrimitives';
+import {
+  Panel,
+  ScrollableTable,
+  Switch,
+  btnDangerCls,
+  btnGhostCls,
+  tableTdCls,
+  tableThCls,
+} from '../UiPrimitives';
 import { countRcloneRules } from './storageHelpers';
 
 interface RcloneTargetsTabProps {
@@ -20,16 +28,30 @@ export function RcloneTargetsTab({
 }: RcloneTargetsTabProps) {
   return (
     <Panel noPad>
-      <table className="w-full border-collapse">
+      <ScrollableTable label="Rclone RC 实例列表">
         <thead>
           <tr>
-            <th className={tableThCls}>启用</th>
-            <th className={tableThCls}>名称</th>
-            <th className={tableThCls}>RC 地址</th>
-            <th className={tableThCls}>接口路径</th>
-            <th className={tableThCls}>等待同步</th>
-            <th className={tableThCls}>映射规则数</th>
-            <th className={`${tableThCls} text-right`}>操作</th>
+            <th scope="col" className={tableThCls}>
+              启用
+            </th>
+            <th scope="col" className={tableThCls}>
+              名称
+            </th>
+            <th scope="col" className={tableThCls}>
+              RC 地址
+            </th>
+            <th scope="col" className={tableThCls}>
+              接口路径
+            </th>
+            <th scope="col" className={tableThCls}>
+              等待同步
+            </th>
+            <th scope="col" className={tableThCls}>
+              映射规则数
+            </th>
+            <th scope="col" className={`${tableThCls} text-right`}>
+              操作
+            </th>
           </tr>
         </thead>
         <tbody>
@@ -76,7 +98,7 @@ export function RcloneTargetsTab({
             ))
           )}
         </tbody>
-      </table>
+      </ScrollableTable>
     </Panel>
   );
 }

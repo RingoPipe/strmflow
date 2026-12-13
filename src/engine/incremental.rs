@@ -17,7 +17,12 @@ use chrono::Utc;
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
+
+fn is_cancelled_error(err: &anyhow::Error) -> bool {
+    let msg = err.to_string();
+    msg.contains("任务已取消") || msg.contains("已手动停止")
+}
 
 #[derive(Debug, Clone)]
 pub(super) struct PendingBroadcast {
@@ -246,6 +251,48 @@ impl SyncCoordinator {
     /// or downstream Emby/webhook/broadcast dispatch).
     /// Caller MUST NOT hold `self.lock_for_drive(drive_id)`.
     pub(super) async fn run_drive_incremental_sync_with_job(
+        &self,
+        drive_id: &str,
+        trigger_source: &str,
+        dry_run: bool,
+        existing_job_id: Option<&str>,
+        parent_ctrl: Option<&JobControl>,
+    ) -> Result<Vec<SyncExecutionStats>> {
+        let t0 = Instant::now();
+        let result = self
+            .run_drive_incremental_sync_with_job_inner(
+                drive_id,
+                trigger_source,
+                dry_run,
+                existing_job_id,
+                parent_ctrl,
+            )
+            .await;
+
+        if !dry_run {
+            let outcome = match &result {
+                Ok(reports) => {
+                    if reports.iter().any(|r| !r.errors.is_empty()) {
+                        "error"
+                    } else {
+                        "success"
+                    }
+                }
+                Err(err) => {
+                    if parent_ctrl.is_some_and(|c| c.is_cancelled()) || is_cancelled_error(err) {
+                        "cancelled"
+                    } else {
+                        "error"
+                    }
+                }
+            };
+            crate::metrics::record_sync_run("incremental", outcome, t0.elapsed().as_secs_f64());
+        }
+
+        result
+    }
+
+    async fn run_drive_incremental_sync_with_job_inner(
         &self,
         drive_id: &str,
         trigger_source: &str,
@@ -1531,10 +1578,6 @@ impl SyncCoordinator {
         } else {
             Some(window.new_token.clone())
         };
-        let metrics_info: Vec<(bool, u128)> = task_updates
-            .iter()
-            .map(|(_, rep)| (!rep.errors.is_empty(), rep.duration_ms))
-            .collect();
         self.db
             .run_blocking_write(move |db| {
                 db.commit_incremental_batch(
@@ -1554,10 +1597,6 @@ impl SyncCoordinator {
                 Ok(())
             })
             .await?;
-        for (has_err, dur_ms) in metrics_info {
-            let outcome = if has_err { "error" } else { "success" };
-            crate::metrics::record_sync_run("incremental", outcome, dur_ms as f64 / 1000.0);
-        }
         Ok(true)
     }
 

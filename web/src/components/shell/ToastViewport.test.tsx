@@ -4,6 +4,9 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   TOAST_AUTO_DISMISS_MS,
   TOAST_CLOSE_ANIMATION_MS,
+  TOAST_ERROR_AUTO_DISMISS_MS,
+  TOAST_RESUME_MIN_MS,
+  clearAllToasts,
   getPendingToastTimerCount,
   notify,
 } from '../../stores/toastStore';
@@ -125,5 +128,126 @@ describe('ToastViewport', () => {
 
     unmount();
     expect(getPendingToastTimerCount()).toBe(0);
+  });
+
+  it('pauses countdown on hover and resumes on leave with visual indicator', () => {
+    vi.useFakeTimers();
+    render(<ToastViewport />);
+
+    act(() => {
+      notify('error', '生成重新授权链接失败');
+    });
+
+    const toastEl = screen.getByText('生成重新授权链接失败').parentElement as HTMLElement;
+    const bar = within(toastEl).getByTestId('toast-countdown-bar');
+    const track = within(toastEl).getByTestId('toast-countdown-track');
+
+    expect(track.className).toContain('motion-reduce:hidden');
+    expect(bar.style.animationDuration).toBe(`${TOAST_ERROR_AUTO_DISMISS_MS}ms`);
+    expect(bar.style.animationPlayState).toBe('running');
+    expect(screen.queryByText('已暂停')).not.toBeInTheDocument();
+
+    act(() => {
+      vi.advanceTimersByTime(7500);
+    });
+
+    fireEvent.mouseEnter(toastEl);
+    expect(toastEl).toHaveAttribute('data-toast-paused', 'true');
+    expect(screen.getByText('已暂停')).toBeInTheDocument();
+    expect(bar.style.animationPlayState).toBe('paused');
+    expect(getPendingToastTimerCount()).toBe(0);
+
+    act(() => {
+      vi.advanceTimersByTime(15000);
+    });
+    expect(screen.getByText('生成重新授权链接失败')).toBeInTheDocument();
+
+    fireEvent.mouseLeave(toastEl);
+    expect(toastEl).toHaveAttribute('data-toast-paused', 'false');
+    expect(screen.queryByText('已暂停')).not.toBeInTheDocument();
+
+    const resumedBar = within(toastEl).getByTestId('toast-countdown-bar');
+    expect(resumedBar.style.animationPlayState).toBe('running');
+    expect(resumedBar.style.animationDuration).toBe(`${TOAST_RESUME_MIN_MS}ms`);
+
+    act(() => {
+      vi.advanceTimersByTime(TOAST_RESUME_MIN_MS - 1);
+    });
+    expect(toastEl.className).not.toContain('animate-toast-out');
+
+    act(() => {
+      vi.advanceTimersByTime(1 + TOAST_CLOSE_ANIMATION_MS);
+    });
+    expect(screen.queryByText('生成重新授权链接失败')).not.toBeInTheDocument();
+    expect(getPendingToastTimerCount()).toBe(0);
+  });
+
+  it('pauses on keyboard focus inside toast and ignores internal blur transitions', () => {
+    vi.useFakeTimers();
+    render(<ToastViewport />);
+
+    act(() => {
+      notify('info', '正在刷新目录树');
+    });
+
+    const toastEl = screen.getByText('正在刷新目录树').parentElement as HTMLElement;
+    const closeBtn = within(toastEl).getByRole('button', { name: '关闭通知' });
+
+    fireEvent.focus(closeBtn);
+    expect(toastEl).toHaveAttribute('data-toast-paused', 'true');
+    expect(getPendingToastTimerCount()).toBe(0);
+
+    // Moving focus to another element within the same toast must not resume the timer
+    fireEvent.blur(closeBtn, { relatedTarget: toastEl });
+    expect(toastEl).toHaveAttribute('data-toast-paused', 'true');
+    expect(getPendingToastTimerCount()).toBe(0);
+
+    // Hovering while focused and then leaving pointer must keep toast paused until blur
+    fireEvent.mouseEnter(toastEl);
+    fireEvent.mouseLeave(toastEl);
+    expect(toastEl).toHaveAttribute('data-toast-paused', 'true');
+    expect(getPendingToastTimerCount()).toBe(0);
+
+    // Blurring outside the toast resumes the timer
+    fireEvent.blur(closeBtn, { relatedTarget: document.body });
+    expect(toastEl).toHaveAttribute('data-toast-paused', 'false');
+    expect(getPendingToastTimerCount()).toBe(1);
+
+    act(() => {
+      clearAllToasts();
+    });
+    expect(getPendingToastTimerCount()).toBe(0);
+  });
+
+  it('avoids phantom top offset on status region when no error toasts exist and passes axe-core', async () => {
+    const { container } = render(<ToastViewport />);
+
+    act(() => {
+      notify('success', '已读取 12 个域名群组');
+    });
+
+    const viewport = screen.getByTestId('toast-viewport');
+    const alertRegion = screen.getByTestId('toast-alert-region');
+    const statusRegion = screen.getByTestId('toast-status-region');
+
+    expect(viewport.className).not.toContain('gap-2');
+    expect(alertRegion).toBeInTheDocument();
+    expect(statusRegion.className).not.toContain('mt-2');
+
+    act(() => {
+      notify('error', 'Google OAuth 客户端凭证已过期');
+    });
+    expect(statusRegion.className).toContain('mt-2');
+
+    // Pause error toast and run axe-core across both active regions
+    const errorToast = screen.getByText('Google OAuth 客户端凭证已过期')
+      .parentElement as HTMLElement;
+    fireEvent.mouseEnter(errorToast);
+    expect(screen.getByText('已暂停')).toBeInTheDocument();
+
+    const results = await axe.run(container, {
+      rules: { 'color-contrast': { enabled: false } },
+    });
+    expect(results.violations).toEqual([]);
   });
 });

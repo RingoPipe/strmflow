@@ -865,15 +865,35 @@ pub(super) async fn handle_gd_webhook(
             let mut shutdown_rx = st.shutdown_rx.clone();
             let guard = DebounceWorkerGuard::new(Arc::clone(&st.webhook_debouncer), did.clone());
             let mut tasks = st.webhook_tasks.lock();
-            while tasks.try_join_next().is_some() {}
+            crate::metrics::reap_join_set_finished(&mut tasks, "webhook", Some(&st.coord));
             tasks.spawn(async move {
                 let mut guard = guard;
                 loop {
                     if *shutdown_rx.borrow() {
                         break;
                     }
-                    let cfg_now = st_clone.coord.db.load_config().unwrap_or_default();
-                    let idle_secs = cfg_now.server.debounce_seconds.max(1);
+                    let idle_secs = match st_clone.coord.db.load_config() {
+                        Ok(cfg_now) => cfg_now.server.debounce_seconds.max(1),
+                        Err(err) => {
+                            tracing::error!(
+                                component = "webhook",
+                                kind = "load_config",
+                                drive_id = %did,
+                                error = %err,
+                                "Webhook worker failed to load config; falling back to default debounce settings"
+                            );
+                            crate::metrics::record_background_error("webhook", "load_config");
+                            st_clone.coord.emit_log(
+                                "ERROR",
+                                "GDWebhook",
+                                format!(
+                                    "Webhook 防抖器加载配置失败 ({})，将使用默认防抖参数: {}",
+                                    did, err
+                                ),
+                            );
+                            ServerConfig::default().debounce_seconds.max(1)
+                        }
+                    };
                     let idle_target = Duration::from_secs(idle_secs);
                     let max_wait = Duration::from_secs(idle_secs.saturating_mul(3).clamp(30, 180));
 

@@ -26,7 +26,7 @@ pub use lifecycle::{ActiveJobGuard, ShutdownControlGuard};
 pub(crate) use overlay::StagedTreeOverlay;
 pub use watch::{
     renew_drive_watch_channel, renew_expiring_watch_channels, should_renew_watch_channel,
-    WATCH_RENEW_WINDOW_MS,
+    try_renew_drive_watch_channel, WatchRenewalOutcome, WATCH_RENEW_WINDOW_MS,
 };
 
 use crate::db::Database;

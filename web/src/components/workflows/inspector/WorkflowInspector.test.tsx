@@ -42,7 +42,7 @@ describe('WorkflowInspector', () => {
     const user = userEvent.setup();
     const { props, rerender } = renderInspector();
 
-    await user.click(screen.getByRole('button', { name: '运行记录 (0)' }));
+    await user.click(screen.getByRole('tab', { name: '运行记录 (0)' }));
     expect(props.onSetRightMode).toHaveBeenCalledWith('runs');
     expect(props.onRefreshRuns).toHaveBeenCalledTimes(1);
 
@@ -50,7 +50,7 @@ describe('WorkflowInspector', () => {
     await user.click(screen.getByTitle('刷新运行记录'));
     expect(props.onRefreshRuns).toHaveBeenCalledTimes(2);
 
-    await user.click(screen.getByRole('button', { name: '节点配置' }));
+    await user.click(screen.getByRole('tab', { name: '节点配置' }));
     expect(props.onSetRightMode).toHaveBeenCalledWith('inspector');
   });
 

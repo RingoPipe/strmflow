@@ -250,6 +250,69 @@ fn is_in_data_dir_path(data_dir: Option<&Path>, p: &Path) -> bool {
     false
 }
 
+fn is_ancestor_of_data_dir_path(data_dir: Option<&Path>, p: &Path) -> bool {
+    let Some(data_dir) = data_dir else {
+        return false;
+    };
+    let clean_p = lexical_normalize(&strip_trailing_separators(&strip_windows_verbatim_prefix(
+        p,
+    )));
+    if clean_p.as_os_str().is_empty() {
+        return false;
+    }
+    let clean_dd = lexical_normalize(&strip_trailing_separators(&strip_windows_verbatim_prefix(
+        data_dir,
+    )));
+    if clean_dd.as_os_str().is_empty() {
+        return false;
+    }
+    let canon_p = resolve_best_effort_canonical(&clean_p);
+    let canon_dd = resolve_best_effort_canonical(&clean_dd);
+
+    for dd_cand in [&clean_dd, &canon_dd] {
+        for p_cand in [&clean_p, &canon_p] {
+            if !p_cand.as_os_str().is_empty() && dd_cand != p_cand && dd_cand.starts_with(p_cand) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+fn overlaps_data_dir_path(data_dir: Option<&Path>, p: &Path) -> bool {
+    if is_in_data_dir_path(data_dir, p) || is_ancestor_of_data_dir_path(data_dir, p) {
+        return true;
+    }
+    let Some(data_dir) = data_dir else {
+        return false;
+    };
+    let clean_p = lexical_normalize(&strip_trailing_separators(&strip_windows_verbatim_prefix(
+        p,
+    )));
+    if clean_p.as_os_str().is_empty() {
+        return false;
+    }
+    let clean_dd = lexical_normalize(&strip_trailing_separators(&strip_windows_verbatim_prefix(
+        data_dir,
+    )));
+    if clean_dd.as_os_str().is_empty() {
+        return false;
+    }
+    let canon_p = resolve_best_effort_canonical(&clean_p);
+    let canon_dd = resolve_best_effort_canonical(&clean_dd);
+
+    for dd_cand in [&clean_dd, &canon_dd] {
+        if canon_p == *dd_cand || canon_p.starts_with(dd_cand) {
+            return true;
+        }
+    }
+    false
+}
+
+fn overlaps_data_dir(coord: &SyncCoordinator, p: &Path) -> bool {
+    overlaps_data_dir_path(coord.db.data_dir(), p)
+}
+
 pub fn is_in_data_dir(coord: &SyncCoordinator, p: &Path) -> bool {
     is_in_data_dir_path(coord.db.data_dir(), p)
 }
@@ -278,7 +341,7 @@ fn resolve_operator_allowed_local_bases_for_policy(
         if !canon.is_dir() {
             continue;
         }
-        if is_protected_system_path(&canon) || is_in_data_dir_path(data_dir, &canon) {
+        if is_protected_system_path(&canon) || overlaps_data_dir_path(data_dir, &canon) {
             continue;
         }
         if !bases.contains(&canon) {
@@ -516,9 +579,9 @@ fn validate_local_root_inner(
                 trimmed
             );
         }
-        if is_in_data_dir(coord, &canon) {
+        if overlaps_data_dir(coord, path) || overlaps_data_dir(coord, &canon) {
             bail!(
-                "{}禁止将应用数据目录 '{}' 配置为本地根目录",
+                "{}禁止将应用数据目录或其祖先目录 '{}' 配置为本地根目录",
                 ACCESS_DENIED_PREFIX,
                 trimmed
             );
@@ -550,9 +613,12 @@ fn validate_local_root_inner(
             trimmed
         );
     }
-    if is_in_data_dir(coord, &canon_ancestor) || is_in_data_dir(coord, &resolved) {
+    if is_in_data_dir(coord, &canon_ancestor)
+        || overlaps_data_dir(coord, path)
+        || overlaps_data_dir(coord, &resolved)
+    {
         bail!(
-            "{}禁止将应用数据目录 '{}' 配置为本地根目录",
+            "{}禁止将应用数据目录或其祖先目录 '{}' 配置为本地根目录",
             ACCESS_DENIED_PREFIX,
             trimmed
         );
@@ -928,13 +994,23 @@ pub(super) fn resolve_allowed_existing_strict_descendant_with_roots_for_data_dir
     raw_path: &str,
     allowed_roots: &[PathBuf],
 ) -> Result<PathBuf> {
+    let trimmed = raw_path.trim();
     let canon =
-        resolve_allowed_existing_path_with_roots_for_data_dir(data_dir, raw_path, allowed_roots)?;
+        resolve_allowed_existing_path_with_roots_for_data_dir(data_dir, trimmed, allowed_roots)?;
     if allowed_roots.iter().any(|root| root.starts_with(&canon)) {
         bail!(
             "{}禁止删除、重命名或移动已配置的本地根目录或其祖先目录 '{}'",
             ACCESS_DENIED_PREFIX,
-            raw_path.trim()
+            trimmed
+        );
+    }
+    if overlaps_data_dir_path(data_dir, Path::new(trimmed))
+        || overlaps_data_dir_path(data_dir, &canon)
+    {
+        bail!(
+            "{}禁止删除、重命名或移动应用数据目录或其祖先目录 '{}'",
+            ACCESS_DENIED_PREFIX,
+            trimmed
         );
     }
     Ok(canon)
@@ -1901,6 +1977,219 @@ mod tests {
                 .safe_join("sneaky_data_link/strmflow.db")
                 .unwrap_err();
             assert!(is_access_denied_error(&err_symlink_data.to_string()));
+        }
+    }
+
+    #[test]
+    fn test_data_dir_ancestor_helpers_lexical_canonical_and_symlinks() {
+        let tmp = tempfile::tempdir().unwrap();
+        let app_dir = tmp.path().join("app");
+        let data_dir = app_dir.join("data");
+        let disjoint_dir = tmp.path().join("media");
+        let sibling_prefix = app_dir.join("data_backup");
+        std::fs::create_dir_all(&data_dir).unwrap();
+        std::fs::create_dir_all(&disjoint_dir).unwrap();
+        std::fs::create_dir_all(&sibling_prefix).unwrap();
+
+        // Direct parent, grandparent, trailing separators, and dot/parent segments
+        let app_with_slash = PathBuf::from(format!("{}/", app_dir.display()));
+        let app_with_dot = PathBuf::from(format!("{}/.", app_dir.display()));
+        let unnorm_app = app_dir.join("data_backup").join("..");
+        for anc in [
+            tmp.path(),
+            app_dir.as_path(),
+            app_with_slash.as_path(),
+            app_with_dot.as_path(),
+            unnorm_app.as_path(),
+        ] {
+            assert!(
+                is_ancestor_of_data_dir_path(Some(&data_dir), anc),
+                "expected strict ancestor for '{}'",
+                anc.display()
+            );
+            assert!(
+                overlaps_data_dir_path(Some(&data_dir), anc),
+                "expected overlap for '{}'",
+                anc.display()
+            );
+        }
+
+        // data_dir itself and its children overlap, but are not strict ancestors
+        let inside = data_dir.join("strmflow.db");
+        assert!(!is_ancestor_of_data_dir_path(Some(&data_dir), &data_dir));
+        assert!(!is_ancestor_of_data_dir_path(Some(&data_dir), &inside));
+        assert!(overlaps_data_dir_path(Some(&data_dir), &data_dir));
+        assert!(overlaps_data_dir_path(Some(&data_dir), &inside));
+
+        // Disjoint directories and sibling prefixes remain unaffected
+        for ok in [disjoint_dir.as_path(), sibling_prefix.as_path()] {
+            assert!(!is_ancestor_of_data_dir_path(Some(&data_dir), ok));
+            assert!(!overlaps_data_dir_path(Some(&data_dir), ok));
+        }
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::symlink;
+            let link_to_app = tmp.path().join("app_link");
+            symlink(&app_dir, &link_to_app).unwrap();
+            let link_with_slash = PathBuf::from(format!("{}/", link_to_app.display()));
+            let link_to_data = tmp.path().join("data_link");
+            symlink(&data_dir, &link_to_data).unwrap();
+
+            assert!(is_ancestor_of_data_dir_path(Some(&data_dir), &link_to_app));
+            assert!(is_ancestor_of_data_dir_path(
+                Some(&data_dir),
+                &link_with_slash
+            ));
+            assert!(overlaps_data_dir_path(Some(&data_dir), &link_to_app));
+            assert!(overlaps_data_dir_path(Some(&data_dir), &link_with_slash));
+            assert!(overlaps_data_dir_path(Some(&data_dir), &link_to_data));
+
+            // Also verify when data_dir itself is referenced through a symlinked ancestor
+            let symlinked_data_dir = link_to_app.join("data");
+            assert!(is_ancestor_of_data_dir_path(
+                Some(&symlinked_data_dir),
+                &app_dir
+            ));
+            assert!(is_ancestor_of_data_dir_path(
+                Some(&symlinked_data_dir),
+                &link_to_app
+            ));
+        }
+    }
+
+    #[tokio::test]
+    async fn test_data_dir_ancestors_blocked_in_root_validation_operator_bases_and_mutations() {
+        let tmp = tempfile::tempdir().unwrap();
+        let app_dir = tmp.path().join("app");
+        let data_dir = app_dir.join("data");
+        let disjoint_dir = tmp.path().join("media");
+        let disjoint_sub = disjoint_dir.join("movies");
+        let non_existent_sibling = tmp.path().join("new_media");
+        std::fs::create_dir_all(&data_dir).unwrap();
+        std::fs::create_dir_all(&disjoint_sub).unwrap();
+
+        let db = Database::open(&data_dir.join("strmflow.db")).unwrap();
+        let gdrive = crate::gdrive::GoogleDriveHub::new("", 4.0).unwrap();
+        let dispatcher = crate::integrations::IntegrationDispatcher::new().unwrap();
+        let coord = SyncCoordinator::new(db, gdrive, dispatcher);
+
+        // Root validation rejects grandparent, parent, trailing separators, and data_dir itself
+        let parent_slash = format!("{}/", app_dir.display());
+        let parent_dot = format!("{}/.", app_dir.display());
+        for bad in [
+            tmp.path().to_string_lossy().to_string(),
+            app_dir.to_string_lossy().to_string(),
+            parent_slash.clone(),
+            parent_dot.clone(),
+            data_dir.to_string_lossy().to_string(),
+        ] {
+            let err_existing = validate_configured_local_root(&coord, &bad, true).unwrap_err();
+            assert!(
+                is_access_denied_error(&err_existing.to_string()),
+                "expected ACCESS_DENIED for existing root '{}', got: {}",
+                bad,
+                err_existing
+            );
+            let err_any = validate_configured_local_root(&coord, &bad, false).unwrap_err();
+            assert!(
+                is_access_denied_error(&err_any.to_string()),
+                "expected ACCESS_DENIED for root '{}', got: {}",
+                bad,
+                err_any
+            );
+        }
+
+        // Disjoint existing and non-existent sibling roots continue to work
+        assert!(
+            validate_configured_local_root(&coord, &disjoint_dir.to_string_lossy(), true).is_ok()
+        );
+        assert!(validate_configured_local_root(
+            &coord,
+            &non_existent_sibling.to_string_lossy(),
+            false
+        )
+        .is_ok());
+
+        // Operator allowlist skips ancestors of data_dir while keeping disjoint bases
+        let bases = resolve_operator_allowed_local_bases_for_policy(
+            Some(&data_dir),
+            &[
+                tmp.path().to_path_buf(),
+                app_dir.clone(),
+                data_dir.clone(),
+                disjoint_dir.clone(),
+            ],
+        );
+        let canon_disjoint = canonicalize_clean(&disjoint_dir).unwrap();
+        assert_eq!(bases, vec![canon_disjoint.clone()]);
+
+        // Defense in depth: even if legacy config includes an enclosing ancestor root,
+        // strict-descendant mutation checks reject ancestors of data_dir with ACCESS_DENIED
+        let canon_run = canonicalize_clean(tmp.path()).unwrap();
+        let legacy_roots = vec![canon_run];
+        for bad in [
+            app_dir.to_string_lossy().to_string(),
+            parent_slash.clone(),
+            parent_dot.clone(),
+        ] {
+            let err = resolve_allowed_existing_strict_descendant_with_roots_for_data_dir(
+                Some(&data_dir),
+                &bad,
+                &legacy_roots,
+            )
+            .unwrap_err();
+            assert!(
+                is_access_denied_error(&err.to_string()),
+                "expected ACCESS_DENIED for strict descendant '{}', got: {}",
+                bad,
+                err
+            );
+        }
+
+        // Disjoint child under the same enclosing root remains mutable
+        let ok_child = resolve_allowed_existing_strict_descendant_with_roots_for_data_dir(
+            Some(&data_dir),
+            &disjoint_sub.to_string_lossy(),
+            &legacy_roots,
+        )
+        .unwrap();
+        assert_eq!(ok_child, canonicalize_clean(&disjoint_sub).unwrap());
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::symlink;
+            let app_link = tmp.path().join("app_symlink");
+            symlink(&app_dir, &app_link).unwrap();
+            let app_link_slash = format!("{}/", app_link.display());
+
+            for bad in [app_link.to_string_lossy().to_string(), app_link_slash] {
+                let err_root = validate_configured_local_root(&coord, &bad, true).unwrap_err();
+                assert!(
+                    is_access_denied_error(&err_root.to_string()),
+                    "expected ACCESS_DENIED for symlinked ancestor root '{}', got: {}",
+                    bad,
+                    err_root
+                );
+                let err_mut = resolve_allowed_existing_strict_descendant_with_roots_for_data_dir(
+                    Some(&data_dir),
+                    &bad,
+                    &legacy_roots,
+                )
+                .unwrap_err();
+                assert!(
+                    is_access_denied_error(&err_mut.to_string()),
+                    "expected ACCESS_DENIED for symlinked ancestor mutation '{}', got: {}",
+                    bad,
+                    err_mut
+                );
+            }
+
+            let bases_with_symlink = resolve_operator_allowed_local_bases_for_policy(
+                Some(&data_dir),
+                &[app_link, disjoint_dir],
+            );
+            assert_eq!(bases_with_symlink, vec![canon_disjoint]);
         }
     }
 }
