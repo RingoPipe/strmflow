@@ -765,6 +765,85 @@ async fn test_log_level_override_blocks_reloads_and_controls_emit_log_quiet_mode
     let _ = std::fs::remove_dir_all(&tmp_dir);
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn test_try_begin_unique_job_concurrent_and_shutdown_rejection() {
+    let tmp_dir = std::env::temp_dir().join(format!("strmflow_unique_job_{}", Uuid::new_v4()));
+    std::fs::create_dir_all(&tmp_dir).unwrap();
+    let db = Database::open(&tmp_dir.join("unique.db")).unwrap();
+    let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
+    let coord = SyncCoordinator::new(
+        db,
+        GoogleDriveHub::new("", 4.0).unwrap(),
+        IntegrationDispatcher::new().unwrap(),
+    )
+    .with_shutdown_rx(shutdown_rx);
+
+    let inc_guard = coord.begin_job("drive_inc", "drv_inc", "Drive Inc", "增量同步", "running");
+    let active_inc = coord
+        .list_active_jobs()
+        .into_iter()
+        .find(|j| j.id == inc_guard.id())
+        .expect("drive_inc job should be listed");
+    assert!(
+        active_inc.can_cancel,
+        "drive_inc active jobs must support manual cancellation"
+    );
+    coord.cancel_job(inc_guard.id()).unwrap();
+    assert!(inc_guard.control().is_cancelled());
+    drop(inc_guard);
+
+    let barrier = Arc::new(tokio::sync::Barrier::new(16));
+    let mut handles = Vec::with_capacity(16);
+    for _ in 0..16 {
+        let c = coord.clone();
+        let b = Arc::clone(&barrier);
+        handles.push(tokio::spawn(async move {
+            b.wait().await;
+            c.try_begin_unique_job("tree_pull", "drv_atomic", "Drive Atomic", "拉取", "init")
+        }));
+    }
+
+    let mut guards = Vec::new();
+    for h in handles {
+        if let Some(g) = h.await.unwrap() {
+            guards.push(g);
+        }
+    }
+    assert_eq!(
+        guards.len(),
+        1,
+        "only one concurrent caller may reserve a unique (kind, target_id) job"
+    );
+    assert_eq!(coord.list_active_jobs().len(), 1);
+    assert!(coord
+        .try_begin_unique_job("tree_pull", "drv_atomic", "Drive Atomic", "拉取", "init")
+        .is_none());
+
+    drop(guards);
+    assert!(coord.list_active_jobs().is_empty());
+
+    let shutdown_ctrl = coord.shutdown_linked_control();
+    assert!(
+        coord.list_active_jobs().is_empty(),
+        "shutdown-linked control must not register an ActiveJob banner"
+    );
+    assert!(!shutdown_ctrl.control().is_cancelled());
+
+    let _ = shutdown_tx.send(true);
+    tokio::time::timeout(Duration::from_secs(2), shutdown_ctrl.control().cancelled())
+        .await
+        .expect("shutdown_linked_control must cancel promptly when shutdown_rx becomes true");
+    assert!(
+        coord
+            .try_begin_unique_job("tree_pull", "drv_after_shutdown", "Drive", "拉取", "init")
+            .is_none(),
+        "try_begin_unique_job must reject new jobs during shutdown"
+    );
+
+    coord.shutdown_log_writer().await;
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+}
+
 #[tokio::test]
 async fn test_sa_cleanup_job_supports_pause_resume_and_cancel() {
     let tmp_dir = std::env::temp_dir().join(format!(

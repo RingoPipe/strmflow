@@ -144,11 +144,7 @@ export function PoolAuthAndCleanupModal({
           ]}
         />
 
-        <TabPanel
-          id={`${tabsPrefix}-panel-${tab}`}
-          labelledBy={`${tabsPrefix}-tab-${tab}`}
-          className="focus:outline-none"
-        >
+        <TabPanel id={`${tabsPrefix}-panel-${tab}`} labelledBy={`${tabsPrefix}-tab-${tab}`}>
           {tab === 'grant' ? (
             <div className="space-y-3">
               <SaAuthModeConfigurator

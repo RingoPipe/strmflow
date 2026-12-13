@@ -2031,3 +2031,143 @@ async fn test_http_put_config_validates_gd_webhook_path() {
         );
     }
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn test_put_config_respects_blocking_fs_semaphore() {
+    use std::time::Duration;
+    use tower::ServiceExt;
+
+    let tmp = tempfile::TempDir::new().unwrap();
+    let work_tmp = tempfile::TempDir::new().unwrap();
+    let mut cfg = AppConfig::default();
+    cfg.logging.log_save_enabled = false;
+    let token = cfg.auth.api_token.clone();
+    let mut state = build_test_api_state(tmp.path(), &cfg);
+    let coord = state.coord.clone();
+    let bounded_sem = Arc::new(tokio::sync::Semaphore::new(1));
+    state.blocking_fs_semaphore = Arc::clone(&bounded_sem);
+
+    let held_permit = bounded_sem.clone().acquire_owned().await.unwrap();
+    let app = build_router(state);
+
+    let valid_root = work_tmp.path().join("media_root");
+    std::fs::create_dir_all(&valid_root).unwrap();
+    let mut candidate = redact_config(cfg);
+    candidate.file_manager_roots.push(FileManagerRoot {
+        id: "r1".into(),
+        name: "Media".into(),
+        path: valid_root.to_string_lossy().to_string(),
+    });
+    let body = serde_json::to_string(&candidate).unwrap();
+
+    let mut handle = tokio::spawn(async move {
+        app.oneshot(
+            Request::builder()
+                .method("PUT")
+                .uri("/api/config")
+                .header(header::CONTENT_TYPE, "application/json")
+                .header(header::AUTHORIZATION, format!("Bearer {}", token))
+                .body(Body::from(body))
+                .unwrap(),
+        )
+        .await
+        .unwrap()
+    });
+
+    assert!(
+        tokio::time::timeout(Duration::from_millis(80), &mut handle)
+            .await
+            .is_err(),
+        "put_config must wait when blocking_fs_semaphore is exhausted"
+    );
+
+    drop(held_permit);
+    let resp = tokio::time::timeout(Duration::from_secs(2), handle)
+        .await
+        .expect("put_config must complete once blocking_fs_semaphore permit is released")
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    coord.shutdown_log_writer().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn test_put_config_respects_login_verify_semaphore_only_when_hashing_new_password() {
+    use std::time::Duration;
+    use tower::ServiceExt;
+
+    let tmp = tempfile::TempDir::new().unwrap();
+    let mut cfg = AppConfig::default();
+    cfg.logging.log_save_enabled = false;
+    cfg.auth.enabled = true;
+    cfg.auth.username = "admin".to_string();
+    cfg.auth.password = hash_password("InitialSecret-001!");
+    cfg.auth.api_token = "cfg-sem-token-001".to_string();
+    let state = build_test_api_state(tmp.path(), &cfg);
+    let coord = state.coord.clone();
+    let sem = Arc::clone(&state.login_verify_semaphore);
+    let app = build_router(state);
+
+    let held_permits = sem
+        .acquire_many_owned(LOGIN_VERIFY_CONCURRENCY as u32)
+        .await
+        .expect("acquire all login_verify_semaphore permits");
+
+    // Unchanged password must succeed even while login_verify_semaphore is saturated.
+    let unchanged = redact_config(cfg.clone());
+    let unchanged_resp = tokio::time::timeout(
+        Duration::from_secs(2),
+        app.clone().oneshot(
+            Request::builder()
+                .method("PUT")
+                .uri("/api/config")
+                .header(header::CONTENT_TYPE, "application/json")
+                .header(header::AUTHORIZATION, "Bearer cfg-sem-token-001")
+                .body(Body::from(serde_json::to_string(&unchanged).unwrap()))
+                .unwrap(),
+        ),
+    )
+    .await
+    .expect("put_config with unchanged password must not block on login_verify_semaphore")
+    .unwrap();
+    assert_eq!(unchanged_resp.status(), StatusCode::OK);
+
+    // New plaintext password must fail fast with 429 while login_verify_semaphore is saturated.
+    let mut new_pw_cfg = redact_config(cfg.clone());
+    new_pw_cfg.auth.password = "RotatedSecret-002!".to_string();
+    let saturated_resp = tokio::time::timeout(
+        Duration::from_secs(2),
+        app.clone().oneshot(
+            Request::builder()
+                .method("PUT")
+                .uri("/api/config")
+                .header(header::CONTENT_TYPE, "application/json")
+                .header(header::AUTHORIZATION, "Bearer cfg-sem-token-001")
+                .body(Body::from(serde_json::to_string(&new_pw_cfg).unwrap()))
+                .unwrap(),
+        ),
+    )
+    .await
+    .expect("put_config with saturated login_verify_semaphore must return 429 immediately")
+    .unwrap();
+    assert_eq!(saturated_resp.status(), StatusCode::TOO_MANY_REQUESTS);
+
+    // Releasing permits allows plaintext password update to succeed.
+    drop(held_permits);
+    let ok_resp = tokio::time::timeout(
+        Duration::from_secs(5),
+        app.oneshot(
+            Request::builder()
+                .method("PUT")
+                .uri("/api/config")
+                .header(header::CONTENT_TYPE, "application/json")
+                .header(header::AUTHORIZATION, "Bearer cfg-sem-token-001")
+                .body(Body::from(serde_json::to_string(&new_pw_cfg).unwrap()))
+                .unwrap(),
+        ),
+    )
+    .await
+    .expect("put_config must complete once login_verify_semaphore permits are released")
+    .unwrap();
+    assert_eq!(ok_resp.status(), StatusCode::OK);
+    coord.shutdown_log_writer().await;
+}

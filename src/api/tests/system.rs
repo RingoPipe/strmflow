@@ -1625,6 +1625,93 @@ async fn test_system_status_and_metrics_expose_log_writer_drops_and_errors() {
     state.coord.shutdown_log_writer().await;
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn test_clear_file_logs_respects_blocking_fs_semaphore() {
+    use tower::ServiceExt;
+
+    let tmp = tempfile::TempDir::new().unwrap();
+    let work_tmp = tempfile::TempDir::new().unwrap();
+    let log_dir = work_tmp.path().join("logs");
+    std::fs::create_dir_all(&log_dir).unwrap();
+    std::fs::write(log_dir.join("strmflow-2026-01-01.log"), "old log\n").unwrap();
+
+    let mut cfg = AppConfig::default();
+    cfg.logging.log_save_enabled = false;
+    cfg.logging.log_dir = log_dir.to_string_lossy().to_string();
+    let token = cfg.auth.api_token.clone();
+    let mut state = build_test_api_state(tmp.path(), &cfg);
+    let coord = state.coord.clone();
+    let bounded_sem = Arc::new(tokio::sync::Semaphore::new(1));
+    state.blocking_fs_semaphore = Arc::clone(&bounded_sem);
+
+    let held_permit = bounded_sem.clone().acquire_owned().await.unwrap();
+    let app = build_router(state);
+
+    let mut handle = tokio::spawn(async move {
+        app.oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/logs/clear-files")
+                .header(header::AUTHORIZATION, format!("Bearer {}", token))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap()
+    });
+
+    assert!(
+        tokio::time::timeout(Duration::from_millis(80), &mut handle)
+            .await
+            .is_err(),
+        "clear_file_logs must wait when blocking_fs_semaphore is exhausted"
+    );
+
+    drop(held_permit);
+    let resp = tokio::time::timeout(Duration::from_secs(2), handle)
+        .await
+        .expect("clear_file_logs must complete once permit is released")
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    coord.shutdown_log_writer().await;
+}
+
+#[tokio::test]
+async fn test_get_metrics_reports_wal_size_bytes_async() {
+    let tmp = tempfile::TempDir::new().unwrap();
+    let mut cfg = AppConfig::default();
+    cfg.logging.log_save_enabled = false;
+    cfg.server.metrics_enabled = true;
+    cfg.server.metrics_token = "wal-metrics-token".to_string();
+    cfg.server.metrics_loopback_only = false;
+
+    let state = build_test_api_state(tmp.path(), &cfg);
+    state.coord.db.save_config(&cfg).await.unwrap();
+
+    let expected_wal = state.coord.db.wal_size_bytes_async().await;
+    assert!(
+        expected_wal > 0,
+        "WAL file should be non-empty after writes"
+    );
+    assert_eq!(expected_wal, state.coord.db.wal_size_bytes());
+
+    let req = Request::builder()
+        .method("GET")
+        .uri("/metrics")
+        .header(header::AUTHORIZATION, "Bearer wal-metrics-token")
+        .body(Body::empty())
+        .unwrap();
+    let (status, _, body) = call_router(state, req).await;
+    assert_eq!(status, StatusCode::OK);
+    let reported = parse_prom_metric_value(&body, "strmflow_sqlite_wal_size_bytes")
+        .expect("strmflow_sqlite_wal_size_bytes must be present in /metrics");
+    assert!(
+        reported >= 0.0,
+        "strmflow_sqlite_wal_size_bytes must be non-negative, got {}",
+        reported
+    );
+}
+
 #[tokio::test]
 async fn test_dashboard_media_include_emby_false_skips_emby_fanout() {
     use std::sync::atomic::{AtomicUsize, Ordering};

@@ -1,4 +1,4 @@
-use super::{fm_err, internal_err, ApiResult, ApiState};
+use super::{err_resp, fm_err, internal_err, ApiResult, ApiState};
 use crate::filemanager;
 use crate::integrations::IntegrationDispatcher;
 use crate::models::*;
@@ -180,7 +180,8 @@ async fn get_metrics(
         }
     }
 
-    crate::metrics::refresh_scrape_gauges(st.coord.started_at, st.coord.db.wal_size_bytes());
+    let wal_size = st.coord.db.wal_size_bytes_async().await;
+    crate::metrics::refresh_scrape_gauges(st.coord.started_at, wal_size);
     let body = st.metrics_handle.render();
     (
         StatusCode::OK,
@@ -447,7 +448,40 @@ async fn clear_mem_logs(State(st): State<ApiState>) -> ApiResult<serde_json::Val
 
 async fn clear_file_logs(State(st): State<ApiState>) -> ApiResult<serde_json::Value> {
     let raw_log_dir = st.coord.logging_config().log_dir;
-    let validated_dir = filemanager::validate_log_dir(&st.coord, &raw_log_dir).map_err(fm_err)?;
+    let sem = std::sync::Arc::clone(&st.blocking_fs_semaphore);
+    let coord_bg = st.coord.clone();
+    let validated_dir = match tokio::time::timeout(Duration::from_secs(12), async move {
+        let fs_permit = sem.acquire_owned().await.map_err(|_| {
+            err_resp(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "blocking fs semaphore closed",
+            )
+        })?;
+        match tokio::task::spawn_blocking(move || {
+            let _permit = fs_permit;
+            filemanager::validate_log_dir(&coord_bg, &raw_log_dir)
+        })
+        .await
+        {
+            Ok(Ok(dir)) => Ok(dir),
+            Ok(Err(e)) => Err(fm_err(e)),
+            Err(join_err) => Err(internal_err(anyhow::anyhow!(
+                "日志目录校验任务异常: {}",
+                join_err
+            ))),
+        }
+    })
+    .await
+    {
+        Ok(Ok(dir)) => dir,
+        Ok(Err(err)) => return Err(err),
+        Err(_) => {
+            return Err(err_resp(
+                StatusCode::BAD_REQUEST,
+                "日志目录校验超时（12s，疑似挂载卡死）",
+            ));
+        }
+    };
     let removed = st.coord.clear_file_logs(validated_dir).await;
     st.coord.emit_log(
         "INFO",

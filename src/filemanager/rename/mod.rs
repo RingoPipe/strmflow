@@ -35,7 +35,13 @@ pub async fn preview_batch_rename(
     } else {
         cloud::collect_cloud_siblings(coord, &req.drive_id, parent_ids).await?
     };
-    compute_batch_rename_preview(&req.items, &req.rule, &siblings_by_parent)
+    let items = req.items.clone();
+    let rule = req.rule.clone();
+    tokio::task::spawn_blocking(move || {
+        compute_batch_rename_preview(&items, &rule, &siblings_by_parent)
+    })
+    .await
+    .map_err(|e| anyhow::anyhow!("批量重命名预览任务异常: {}", e))?
 }
 
 pub async fn execute_batch_rename(

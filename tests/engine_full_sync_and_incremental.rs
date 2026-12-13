@@ -1093,7 +1093,7 @@ async fn test_job_lifecycle_state_transitions_and_shutdown_drain() {
     assert!(!task_job.can_pause && task_job.can_cancel);
 
     let inc_job = jobs.iter().find(|j| j.id == inc_id).unwrap();
-    assert!(!inc_job.can_pause && !inc_job.can_cancel);
+    assert!(!inc_job.can_pause && inc_job.can_cancel);
 
     // 2. Progress updates while running.
     h.coord
@@ -1142,10 +1142,18 @@ async fn test_job_lifecycle_state_transitions_and_shutdown_drain() {
     );
 
     // 4. Cancel transitions & guards.
+    let non_cancel_guard =
+        h.coord
+            .begin_job("readonly_probe", "drv_1", "MediaDrive", "检查", "运行中");
     assert!(
-        h.coord.cancel_job(&inc_id).is_err(),
-        "drive_inc must reject cancel_job"
+        h.coord.cancel_job(non_cancel_guard.id()).is_err(),
+        "non-cancellable job kind must reject cancel_job"
     );
+    drop(non_cancel_guard);
+    h.coord
+        .cancel_job(&inc_id)
+        .expect("drive_inc must support cancel_job");
+    assert!(inc_guard.control().is_cancelled());
     h.coord
         .cancel_job(&tree_id)
         .expect("tree_pull must support cancel_job");

@@ -76,7 +76,7 @@ export function ConfirmDialog({
                 <button
                   type="button"
                   aria-label="关闭确认弹窗"
-                  className="inline-flex items-center justify-center min-h-[44px] min-w-[44px] lg:min-h-0 lg:min-w-0 lg:p-1.5 rounded-lg text-ink-muted hover:bg-slate-100 dark:hover:bg-zinc-800 hover:text-ink-primary active:scale-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 focus-visible:ring-offset-1 dark:focus-visible:ring-offset-zinc-900 transition-all duration-150"
+                  className="inline-flex items-center justify-center min-h-[44px] min-w-[44px] lg:min-h-0 lg:min-w-0 lg:p-1.5 rounded-lg text-ink-muted hover:bg-slate-100 dark:hover:bg-zinc-800 hover:text-ink-primary active:scale-95 transition-all duration-150"
                 >
                   <X className="h-4 w-4" aria-hidden="true" />
                 </button>
@@ -96,7 +96,7 @@ export function ConfirmDialog({
                 onClick={onConfirm}
                 className={
                   danger
-                    ? 'inline-flex items-center justify-center gap-1.5 min-h-[44px] min-w-[44px] lg:min-h-0 lg:min-w-0 lg:h-9 rounded-lg bg-red-600 hover:bg-red-700 active:scale-[0.98] px-3.5 text-[13px] leading-none font-medium text-white shadow-sm shadow-red-600/15 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-red-500/50 focus-visible:ring-offset-1 dark:focus-visible:ring-offset-zinc-900 transition-all duration-150 shrink-0'
+                    ? 'inline-flex items-center justify-center gap-1.5 min-h-[44px] min-w-[44px] lg:min-h-0 lg:min-w-0 lg:h-9 rounded-lg bg-red-600 hover:bg-red-700 active:scale-[0.98] px-3.5 text-[13px] leading-none font-medium text-white shadow-sm shadow-red-600/15 focus-visible:outline-focus-ring-danger transition-all duration-150 shrink-0'
                     : btnPrimaryCls
                 }
               >
