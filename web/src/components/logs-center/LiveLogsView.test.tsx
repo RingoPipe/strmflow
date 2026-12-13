@@ -203,7 +203,10 @@ describe('LiveLogsView', () => {
     expect(screen.getByRole('status')).toHaveTextContent('SSE 已断开');
     expect(screen.getByRole('alert')).toHaveTextContent('实时日志流已断开，新日志暂不会自动推送。');
     expect(screen.getByRole('button', { name: /重新连接/ })).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: '立即重连' })).toBeInTheDocument();
+    const bannerReconnectBtn = screen.getByRole('button', { name: '立即重连' });
+    expect(bannerReconnectBtn).toBeInTheDocument();
+    expect(bannerReconnectBtn).toHaveClass('max-lg:min-h-[44px]', 'max-lg:min-w-[44px]');
+    expect(bannerReconnectBtn).not.toHaveClass('focus-visible:outline-none');
 
     const disconnectedAxe = await axe.run(container, {
       rules: { 'color-contrast': { enabled: false } },

@@ -101,8 +101,23 @@ function flushPendingLogs() {
   if (pendingLogs.length === 0) return;
   const batch = pendingLogs;
   pendingLogs = [];
-  arrivalCountSnapshot += batch.length;
-  const combined = logsSnapshot.concat(batch);
+
+  const seen = new Set<string>();
+  for (const entry of logsSnapshot) {
+    seen.add(logCompositeKey(entry));
+  }
+
+  const additions: DisplayLogEvent[] = [];
+  for (const entry of batch) {
+    const key = logCompositeKey(entry);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    additions.push(entry);
+  }
+  if (additions.length === 0) return;
+
+  arrivalCountSnapshot += additions.length;
+  const combined = logsSnapshot.concat(additions);
   logsSnapshot = combined.length > MAX_LOG_ENTRIES ? combined.slice(-MAX_LOG_ENTRIES) : combined;
   notifyLogListeners();
 }
@@ -129,10 +144,12 @@ function mergeBackfilledLogs(entries: RealtimeLogEvent[]) {
   }
 
   const additions: DisplayLogEvent[] = [];
+  const additionKeys = new Set<string>();
   for (const entry of entries) {
     const key = logCompositeKey(entry);
     if (seen.has(key)) continue;
     seen.add(key);
+    additionKeys.add(key);
     additions.push(toDisplayLogEvent(entry));
   }
   if (additions.length === 0) return;
@@ -141,12 +158,21 @@ function mergeBackfilledLogs(entries: RealtimeLogEvent[]) {
   combined.sort((a, b) => {
     const ta = parseTimestampMs(a.timestamp);
     const tb = parseTimestampMs(b.timestamp);
-    if (ta === tb) return 0;
-    return ta - tb;
+    if (ta !== tb) return ta - tb;
+    return a.timestamp.localeCompare(b.timestamp) || a.id - b.id;
   });
 
-  arrivalCountSnapshot += additions.length;
-  logsSnapshot = combined.length > MAX_LOG_ENTRIES ? combined.slice(-MAX_LOG_ENTRIES) : combined;
+  const nextLogs = combined.length > MAX_LOG_ENTRIES ? combined.slice(-MAX_LOG_ENTRIES) : combined;
+  let survivingAdditions = 0;
+  for (const entry of nextLogs) {
+    if (additionKeys.has(logCompositeKey(entry))) {
+      survivingAdditions += 1;
+    }
+  }
+  if (survivingAdditions === 0) return;
+
+  arrivalCountSnapshot += survivingAdditions;
+  logsSnapshot = nextLogs;
   notifyLogListeners();
 }
 

@@ -73,7 +73,7 @@ export function LiveLogsView({ notify }: { notify: LogsNotifyFn }) {
     measureElement: measureVirtualElement,
     getItemKey: (index) => {
       const item = filteredLogs[index];
-      return item ? `${item.id}:${item.timestamp}:${index}` : index;
+      return item ? `${item.id}:${item.timestamp}:${item.scope}` : index;
     },
   });
 
@@ -240,7 +240,7 @@ export function LiveLogsView({ notify }: { notify: LogsNotifyFn }) {
           <button
             type="button"
             onClick={reconnectSse}
-            className="inline-flex items-center justify-center rounded-md border border-border-warning bg-surface-card hover:bg-surface-warning-hover px-2.5 py-1 max-lg:min-h-[36px] text-xs font-semibold text-ink-warning transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-500/40 shrink-0"
+            className="inline-flex items-center justify-center rounded-md border border-border-warning bg-surface-card hover:bg-surface-warning-hover px-2.5 py-1 max-lg:min-h-[44px] max-lg:min-w-[44px] text-xs font-semibold text-ink-warning transition-colors duration-150 shrink-0"
           >
             立即重连
           </button>

@@ -472,4 +472,153 @@ describe('sseLogStore batching, pre-formatted timestamps, and monotonic arrival 
     ]);
     expect(result.current.arrivalCount - initialArrivals).toBe(2);
   });
+
+  it('deduplicates SSE frames that arrive after backfill already merged them and within a batch', async () => {
+    const rafCallbacks: FrameRequestCallback[] = [];
+    vi.spyOn(globalThis, 'requestAnimationFrame').mockImplementation((cb) => {
+      rafCallbacks.push(cb);
+      return rafCallbacks.length;
+    });
+
+    const raceEvent = {
+      id: 10,
+      timestamp: '2026-01-01T12:00:10Z',
+      level: 'INFO',
+      scope: 'sync',
+      message: 'emitted-during-reconnect',
+    };
+    const nextEvent = {
+      id: 11,
+      timestamp: '2026-01-01T12:00:11Z',
+      level: 'INFO',
+      scope: 'sync',
+      message: 'subsequent-live-event',
+    };
+
+    installFetchRouter({
+      'GET /api/logs': () => [raceEvent],
+    });
+
+    const { result } = renderHook(() => ({
+      logs: useSseLogs(),
+      arrivalCount: useSseLogArrivalCount(),
+    }));
+    const initialArrivals = result.current.arrivalCount;
+
+    act(() => {
+      syncSseConnection(true);
+      MockEventSource.instances[0].emitOpen();
+      MockEventSource.instances[0].close();
+      MockEventSource.instances[0].emitError();
+      reconnectSse();
+    });
+
+    // Backfill resolves with raceEvent before the SSE frame for raceEvent arrives
+    await act(async () => {
+      MockEventSource.instances[1].emitOpen();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    expect(result.current.logs).toHaveLength(1);
+    expect(result.current.arrivalCount - initialArrivals).toBe(1);
+
+    // Live SSE delivers duplicate raceEvent plus duplicate nextEvent in one rAF batch
+    act(() => {
+      MockEventSource.instances[1].emitMessage(raceEvent);
+      MockEventSource.instances[1].emitMessage(nextEvent);
+      MockEventSource.instances[1].emitMessage(nextEvent);
+    });
+    act(() => {
+      const cb = rafCallbacks.shift();
+      cb?.(16);
+    });
+
+    expect(result.current.logs.map((entry) => entry.message)).toEqual([
+      'emitted-during-reconnect',
+      'subsequent-live-event',
+    ]);
+    expect(result.current.arrivalCount - initialArrivals).toBe(2);
+  });
+
+  it('counts only surviving backfill entries at the 500-entry cap and tie-breaks same-ms timestamps', async () => {
+    vi.spyOn(globalThis, 'requestAnimationFrame').mockImplementation((cb) => {
+      cb(16);
+      return 1;
+    });
+
+    const baseMs = Date.parse('2026-01-01T12:01:00.000Z');
+    const seeded = Array.from({ length: 500 }, (_, idx) => ({
+      id: idx + 100,
+      timestamp: new Date(baseMs + idx * 1000).toISOString(),
+      level: 'INFO',
+      scope: 'sync',
+      message: `seeded-${idx}`,
+    }));
+    seedSseLogs(seeded);
+
+    const newerIso = '2026-01-01T12:20:00.123456000Z';
+    const newerIsoLaterNs = '2026-01-01T12:20:00.123999000Z';
+    installFetchRouter({
+      'GET /api/logs': () => [
+        {
+          id: 1,
+          timestamp: '2026-01-01T11:00:00.000000000Z',
+          level: 'INFO',
+          scope: 'sync',
+          message: 'evicted-older-backfill',
+        },
+        {
+          id: 702,
+          timestamp: newerIsoLaterNs,
+          level: 'INFO',
+          scope: 'sync',
+          message: 'later-nanosecond',
+        },
+        {
+          id: 701,
+          timestamp: newerIso,
+          level: 'INFO',
+          scope: 'sync',
+          message: 'same-ns-higher-id',
+        },
+        {
+          id: 700,
+          timestamp: newerIso,
+          level: 'INFO',
+          scope: 'sync',
+          message: 'same-ns-lower-id',
+        },
+      ],
+    });
+
+    const { result } = renderHook(() => ({
+      logs: useSseLogs(),
+      arrivalCount: useSseLogArrivalCount(),
+    }));
+    const initialArrivals = result.current.arrivalCount;
+
+    act(() => {
+      syncSseConnection(true);
+      MockEventSource.instances[0].emitOpen();
+      MockEventSource.instances[0].close();
+      MockEventSource.instances[0].emitError();
+      reconnectSse();
+    });
+
+    await act(async () => {
+      MockEventSource.instances[1].emitOpen();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    expect(result.current.logs).toHaveLength(500);
+    // Only the 3 newer entries survived the 500-entry slice (evicted-older-backfill was dropped)
+    expect(result.current.arrivalCount - initialArrivals).toBe(3);
+    expect(result.current.logs.slice(-3).map((entry) => entry.message)).toEqual([
+      'same-ns-lower-id',
+      'same-ns-higher-id',
+      'later-nanosecond',
+    ]);
+  });
 });
