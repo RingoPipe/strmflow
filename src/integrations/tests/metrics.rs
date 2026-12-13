@@ -105,7 +105,6 @@ async fn test_integration_requests_record_outcomes_and_duration_metrics() {
     let custom_timeout_hist_before = hist_before("custom_notify", "timeout");
     let wechat_app_err_before = req_before("wechat", "app_error");
     let wechat_app_err_hist_before = hist_before("wechat", "app_error");
-    let wechat_ok_before = req_before("wechat", "success");
 
     let dispatcher = IntegrationDispatcher::new()
         .unwrap()
@@ -207,7 +206,7 @@ async fn test_integration_requests_record_outcomes_and_duration_metrics() {
         .unwrap_err();
     assert!(timeout_err.is_timeout());
 
-    // WeChat HTTP 200 with errcode != 0 -> app_error (must NOT increment success)
+    // WeChat HTTP 200 with errcode != 0 -> app_error (exact non-increment of success is verified in tests/metrics_boundaries.rs)
     let wc = WeChatChannelConfig {
         enabled: true,
         mode: "webhook_bot".into(),
@@ -256,9 +255,4 @@ async fn test_integration_requests_record_outcomes_and_duration_metrics() {
 
     assert!(req_after("wechat", "app_error") - wechat_app_err_before >= 1.0);
     assert!(hist_after("wechat", "app_error") - wechat_app_err_hist_before >= 1.0);
-    assert_eq!(
-        req_after("wechat", "success"),
-        wechat_ok_before,
-        "WeChat HTTP 200 with errcode != 0 must not be double-counted as success"
-    );
 }

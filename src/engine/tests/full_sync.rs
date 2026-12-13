@@ -1993,4 +1993,6 @@ async fn test_full_sync_circuit_breaker_records_prometheus_metric() {
         before,
         after
     );
+
+    coord.shutdown_log_writer().await;
 }
