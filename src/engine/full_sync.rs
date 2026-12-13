@@ -909,35 +909,30 @@ impl SyncCoordinator {
         let dry_run = req.dry_run;
         let strm_root_owned = strm_root.to_path_buf();
         let rel_path_owned = rel_path.to_string();
+        let task_owned = task.clone();
         let expected_md5 = node.md5_checksum.clone();
         let expected_size = node.size;
-        let (dst, local_exists, same_content, local_mtime) =
-            match tokio::task::spawn_blocking(move || -> Result<(PathBuf, bool, bool, i64)> {
+        let cloud_mtime = node.modified_time;
+        let ext = file_ext_lower(&node.name);
+        let can_upload = upload_exts.contains(&ext) && !is_stream_tech_cache(&node.name);
+        let (dst, dec) =
+            match tokio::task::spawn_blocking(move || -> Result<(PathBuf, AliveMetaDecision)> {
                 let dst = Self::join_rel(&strm_root_owned, &rel_path_owned)?;
-                let local_exists = dst.exists();
-                let same_content = if local_exists {
-                    if !expected_md5.is_empty() {
-                        compute_file_md5(&dst)
-                            .map(|m| m.eq_ignore_ascii_case(&expected_md5))
-                            .unwrap_or(false)
-                    } else {
-                        dst.metadata().map(|m| m.len() as i64).unwrap_or(-1) == expected_size
-                    }
-                } else {
-                    false
-                };
-                let local_mtime = dst
-                    .metadata()
-                    .and_then(|m| m.modified())
-                    .ok()
-                    .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-                    .map(|d| d.as_secs() as i64)
-                    .unwrap_or(0);
-                Ok((dst, local_exists, same_content, local_mtime))
+                let dec = evaluate_cloud_alive_metadata(
+                    &task_owned,
+                    CloudAliveMetaInput {
+                        local_path: &dst,
+                        cloud_size: expected_size,
+                        cloud_md5: &expected_md5,
+                        cloud_mtime,
+                        allowed_for_upload: can_upload,
+                    },
+                );
+                Ok((dst, dec))
             })
             .await
             {
-                Ok(Ok(tuple)) => tuple,
+                Ok(Ok(pair)) => pair,
                 Ok(Err(e)) => {
                     tracing::warn!(
                         rel = %rel_path,
@@ -952,21 +947,6 @@ impl SyncCoordinator {
                     return None;
                 }
             };
-        let ext = file_ext_lower(&node.name);
-        let can_upload = upload_exts.contains(&ext) && !is_stream_tech_cache(&node.name);
-
-        let dec = evaluate_alive_metadata(
-            task,
-            AliveMetaInput {
-                cloud_exists: true,
-                local_exists,
-                same_content,
-                cloud_mtime: node.modified_time,
-                local_mtime,
-                cloud_explicitly_deleted_event: false,
-                allowed_for_upload: can_upload,
-            },
-        );
 
         match dec {
             AliveMetaDecision::DownloadFromCloud | AliveMetaDecision::OverwriteLocalFromCloud => {
