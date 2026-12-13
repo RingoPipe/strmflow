@@ -1,6 +1,6 @@
 import { CheckCircle2, ExternalLink, Loader2, ShieldAlert } from 'lucide-react';
 import { CleanupStageList, CleanupStepRows } from '../../CleanupStageList';
-import { CopyButton, inputCls, selectCls } from '../../UiPrimitives';
+import { CopyButton, ProgressBar, inputCls, selectCls } from '../../UiPrimitives';
 import type { SaCleanupController } from './useSaCleanupState';
 
 export function DirectSaCleanupView({ ctrl }: { ctrl: SaCleanupController }) {
@@ -240,17 +240,22 @@ export function DirectSaCleanupView({ ctrl }: { ctrl: SaCleanupController }) {
               </span>
             )}
           </div>
-          <div className="h-1.5 w-full overflow-hidden rounded-full bg-slate-200 dark:bg-zinc-800">
-            <div
-              className="h-full bg-blue-600 transition-all"
-              style={{
-                width:
-                  activeJob && activeJob.total && activeJob.total > 0
-                    ? `${Math.min(100, Math.round((activeJob.processed / activeJob.total) * 100))}%`
-                    : '45%',
-              }}
-            />
-          </div>
+          <ProgressBar
+            label={activeJob?.phase || 'SA 联动清理进度'}
+            value={
+              activeJob && activeJob.total && activeJob.total > 0
+                ? Math.min(100, Math.round((activeJob.processed / activeJob.total) * 100))
+                : null
+            }
+            valueText={
+              activeJob && activeJob.total && activeJob.total > 0
+                ? `${activeJob.processed} / ${activeJob.total}`
+                : activeJob?.phase || '正在执行 SA 联动清理流'
+            }
+            trackClassName="h-1.5 w-full overflow-hidden rounded-full bg-slate-200 dark:bg-zinc-800"
+            fillClassName="h-full bg-blue-600 transition-all"
+            indeterminateClassName="h-full w-[45%] bg-blue-600 animate-pulse"
+          />
         </div>
       )}
 

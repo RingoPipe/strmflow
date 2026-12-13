@@ -185,14 +185,67 @@ async fn fallback_router(
             .first_or_octet_stream()
             .essence_str()
             .to_string();
-        return ([(header::CONTENT_TYPE, mime)], content.data.into_owned()).into_response();
+        let cache_control = if asset_key == "index.html" {
+            "no-cache, no-store, must-revalidate"
+        } else if asset_key.starts_with("assets/") {
+            "public, max-age=31536000, immutable"
+        } else {
+            "no-cache"
+        };
+        return (
+            [
+                (header::CONTENT_TYPE, mime),
+                (header::CACHE_CONTROL, cache_control.to_string()),
+            ],
+            content.data.into_owned(),
+        )
+            .into_response();
+    }
+    if is_static_asset_path(rel) {
+        return (
+            StatusCode::NOT_FOUND,
+            [(header::CACHE_CONTROL, "no-store")],
+            "Not Found",
+        )
+            .into_response();
     }
     if let Some(index) = EmbeddedUiAssets::get("index.html") {
         return (
-            [(header::CONTENT_TYPE, "text/html; charset=utf-8")],
+            [
+                (header::CONTENT_TYPE, "text/html; charset=utf-8"),
+                (header::CACHE_CONTROL, "no-cache, no-store, must-revalidate"),
+            ],
             index.data.into_owned(),
         )
             .into_response();
     }
     (StatusCode::NOT_FOUND, "Not Found").into_response()
+}
+
+fn is_static_asset_path(rel: &str) -> bool {
+    if rel.starts_with("assets/") {
+        return true;
+    }
+    let last_segment = rel.rsplit('/').next().unwrap_or("");
+    let Some((_, ext)) = last_segment.rsplit_once('.') else {
+        return false;
+    };
+    matches!(
+        ext.to_ascii_lowercase().as_str(),
+        "js" | "mjs"
+            | "css"
+            | "map"
+            | "svg"
+            | "png"
+            | "jpg"
+            | "jpeg"
+            | "webp"
+            | "gif"
+            | "ico"
+            | "woff"
+            | "woff2"
+            | "ttf"
+            | "json"
+            | "wasm"
+    )
 }

@@ -2,6 +2,7 @@ import React from 'react';
 import { Check, CheckCircle2 } from 'lucide-react';
 import type { SaCleanupReport } from '../../../types';
 import { CleanupStepRows } from '../../CleanupStageList';
+import { ScrollableTable } from '../../UiPrimitives';
 import { stickyHeaderScrollCls } from '../../ui/styles';
 
 export function PoolCleanupDetailedReport({
@@ -124,177 +125,196 @@ export function PoolCleanupDetailedReport({
       )}
 
       {report.drive_items.length > 0 && (
-        <div
-          className={`rounded-md border border-slate-200 dark:border-zinc-800 bg-white dark:bg-zinc-950 max-h-56 overflow-auto ${stickyHeaderScrollCls}`}
+        <ScrollableTable
+          label="共享盘权限回收清单"
+          tableClassName="w-full border-collapse text-xs"
+          className={`rounded-md border border-slate-200 dark:border-zinc-800 bg-white dark:bg-zinc-950 max-h-56 overflow-y-auto ${stickyHeaderScrollCls}`}
         >
-          <table className="w-full border-collapse text-xs">
-            <thead>
-              <tr>
-                <th className={cleanupThCls}>共享盘</th>
-                <th className={cleanupThCls}>类型</th>
-                <th className={cleanupThCls}>匹配邮箱</th>
-                <th className={cleanupThCls}>角色 / 状态</th>
+          <thead>
+            <tr>
+              <th scope="col" className={cleanupThCls}>
+                共享盘
+              </th>
+              <th scope="col" className={cleanupThCls}>
+                类型
+              </th>
+              <th scope="col" className={cleanupThCls}>
+                匹配邮箱
+              </th>
+              <th scope="col" className={cleanupThCls}>
+                角色 / 状态
+              </th>
+            </tr>
+          </thead>
+          <tbody>
+            {report.drive_items.map((it, i) => (
+              <tr
+                key={`${it.drive_id}-${it.permission_id}-${i}`}
+                className="hover:bg-surface-subtle/80"
+              >
+                <td className={`${cleanupTdCls} whitespace-nowrap font-medium`}>{it.drive_name}</td>
+                <td className={`${cleanupTdCls} whitespace-nowrap text-ink-muted`}>
+                  {it.perm_type}
+                </td>
+                <td className={`${cleanupTdCls} font-mono text-[11px] break-all`}>{it.email}</td>
+                <td className={`${cleanupTdCls} whitespace-nowrap`}>
+                  {it.revoked ? (
+                    <span className={okPillCls}>
+                      <Check className="h-3.5 w-3.5 shrink-0" />
+                      <span>{it.role} · 已收回</span>
+                    </span>
+                  ) : it.error ? (
+                    <span className={errPillCls}>{it.error}</span>
+                  ) : (
+                    <span className={waitPillCls}>{it.role} · 待收回</span>
+                  )}
+                </td>
               </tr>
-            </thead>
-            <tbody>
-              {report.drive_items.map((it, i) => (
-                <tr
-                  key={`${it.drive_id}-${it.permission_id}-${i}`}
-                  className="hover:bg-surface-subtle/80"
-                >
-                  <td className={`${cleanupTdCls} whitespace-nowrap font-medium`}>
-                    {it.drive_name}
-                  </td>
-                  <td className={`${cleanupTdCls} whitespace-nowrap text-ink-muted`}>
-                    {it.perm_type}
-                  </td>
-                  <td className={`${cleanupTdCls} font-mono text-[11px] break-all`}>{it.email}</td>
-                  <td className={`${cleanupTdCls} whitespace-nowrap`}>
-                    {it.revoked ? (
-                      <span className={okPillCls}>
-                        <Check className="h-3.5 w-3.5 shrink-0" />
-                        <span>{it.role} · 已收回</span>
-                      </span>
-                    ) : it.error ? (
-                      <span className={errPillCls}>{it.error}</span>
-                    ) : (
-                      <span className={waitPillCls}>{it.role} · 待收回</span>
-                    )}
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
+            ))}
+          </tbody>
+        </ScrollableTable>
       )}
 
       {report.org_group_members.length > 0 && (
-        <div
-          className={`rounded-md border border-slate-200 dark:border-zinc-800 bg-white dark:bg-zinc-950 max-h-56 overflow-auto ${stickyHeaderScrollCls}`}
+        <ScrollableTable
+          label="域名群组待移出成员清单"
+          tableClassName="w-full border-collapse text-xs"
+          className={`rounded-md border border-slate-200 dark:border-zinc-800 bg-white dark:bg-zinc-950 max-h-56 overflow-y-auto ${stickyHeaderScrollCls}`}
         >
-          <table className="w-full border-collapse text-xs">
-            <thead>
-              <tr>
-                <th className={cleanupThCls}>域名群组</th>
-                <th className={cleanupThCls}>待移出 SA</th>
-                <th className={cleanupThCls}>状态</th>
+          <thead>
+            <tr>
+              <th scope="col" className={cleanupThCls}>
+                域名群组
+              </th>
+              <th scope="col" className={cleanupThCls}>
+                待移出 SA
+              </th>
+              <th scope="col" className={cleanupThCls}>
+                状态
+              </th>
+            </tr>
+          </thead>
+          <tbody>
+            {report.org_group_members.map((m, i) => (
+              <tr key={`${m.member_email}-${i}`} className="hover:bg-surface-subtle/80">
+                <td className={`${cleanupTdCls} font-mono text-[11px] whitespace-nowrap`}>
+                  {m.group_email}
+                </td>
+                <td className={`${cleanupTdCls} font-mono text-[11px] break-all`}>
+                  {m.member_email}
+                </td>
+                <td className={`${cleanupTdCls} whitespace-nowrap`}>
+                  {m.removed ? (
+                    <span className={okPillCls}>
+                      <Check className="h-3.5 w-3.5 shrink-0" />
+                      <span>已移出</span>
+                    </span>
+                  ) : m.error ? (
+                    <span className={errPillCls}>{m.error}</span>
+                  ) : (
+                    <span className={waitPillCls}>待移出</span>
+                  )}
+                </td>
               </tr>
-            </thead>
-            <tbody>
-              {report.org_group_members.map((m, i) => (
-                <tr key={`${m.member_email}-${i}`} className="hover:bg-surface-subtle/80">
-                  <td className={`${cleanupTdCls} font-mono text-[11px] whitespace-nowrap`}>
-                    {m.group_email}
-                  </td>
-                  <td className={`${cleanupTdCls} font-mono text-[11px] break-all`}>
-                    {m.member_email}
-                  </td>
-                  <td className={`${cleanupTdCls} whitespace-nowrap`}>
-                    {m.removed ? (
-                      <span className={okPillCls}>
-                        <Check className="h-3.5 w-3.5 shrink-0" />
-                        <span>已移出</span>
-                      </span>
-                    ) : m.error ? (
-                      <span className={errPillCls}>{m.error}</span>
-                    ) : (
-                      <span className={waitPillCls}>待移出</span>
-                    )}
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
+            ))}
+          </tbody>
+        </ScrollableTable>
       )}
 
       {report.gcp_sas.length > 0 && (
-        <div
-          className={`rounded-md border border-slate-200 dark:border-zinc-800 bg-white dark:bg-zinc-950 max-h-56 overflow-auto ${stickyHeaderScrollCls}`}
+        <ScrollableTable
+          label="GCP 云端 SA 清理清单"
+          tableClassName="w-full border-collapse text-xs"
+          className={`rounded-md border border-slate-200 dark:border-zinc-800 bg-white dark:bg-zinc-950 max-h-56 overflow-y-auto ${stickyHeaderScrollCls}`}
         >
-          <table className="w-full border-collapse text-xs">
-            <thead>
-              <tr>
-                <th className={cleanupThCls}>GCP 项目</th>
-                <th className={cleanupThCls}>云端 SA 邮箱</th>
-                <th className={cleanupThCls}>云端状态</th>
+          <thead>
+            <tr>
+              <th scope="col" className={cleanupThCls}>
+                GCP 项目
+              </th>
+              <th scope="col" className={cleanupThCls}>
+                云端 SA 邮箱
+              </th>
+              <th scope="col" className={cleanupThCls}>
+                云端状态
+              </th>
+            </tr>
+          </thead>
+          <tbody>
+            {report.gcp_sas.map((g, i) => (
+              <tr key={`${g.project_id}-${g.sa_email}-${i}`} className="hover:bg-surface-subtle/80">
+                <td className={`${cleanupTdCls} font-mono text-[11px] whitespace-nowrap`}>
+                  {g.project_id}
+                </td>
+                <td className={`${cleanupTdCls} font-mono text-[11px] break-all`}>{g.sa_email}</td>
+                <td className={`${cleanupTdCls} whitespace-nowrap`}>
+                  {g.deleted ? (
+                    <span className={okPillCls}>
+                      <Check className="h-3.5 w-3.5 shrink-0" />
+                      <span>已删除</span>
+                    </span>
+                  ) : !g.exists_in_gcp ? (
+                    <span className="inline-flex items-center whitespace-nowrap rounded-full bg-slate-100 dark:bg-zinc-800 px-2 py-0.5 text-[11px] text-ink-muted">
+                      云端已不存在
+                    </span>
+                  ) : g.error ? (
+                    <span className={errPillCls}>{g.error}</span>
+                  ) : (
+                    <span className={waitPillCls}>云端存在 · 待删除</span>
+                  )}
+                </td>
               </tr>
-            </thead>
-            <tbody>
-              {report.gcp_sas.map((g, i) => (
-                <tr
-                  key={`${g.project_id}-${g.sa_email}-${i}`}
-                  className="hover:bg-surface-subtle/80"
-                >
-                  <td className={`${cleanupTdCls} font-mono text-[11px] whitespace-nowrap`}>
-                    {g.project_id}
-                  </td>
-                  <td className={`${cleanupTdCls} font-mono text-[11px] break-all`}>
-                    {g.sa_email}
-                  </td>
-                  <td className={`${cleanupTdCls} whitespace-nowrap`}>
-                    {g.deleted ? (
-                      <span className={okPillCls}>
-                        <Check className="h-3.5 w-3.5 shrink-0" />
-                        <span>已删除</span>
-                      </span>
-                    ) : !g.exists_in_gcp ? (
-                      <span className="inline-flex items-center whitespace-nowrap rounded-full bg-slate-100 dark:bg-zinc-800 px-2 py-0.5 text-[11px] text-ink-muted">
-                        云端已不存在
-                      </span>
-                    ) : g.error ? (
-                      <span className={errPillCls}>{g.error}</span>
-                    ) : (
-                      <span className={waitPillCls}>云端存在 · 待删除</span>
-                    )}
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
+            ))}
+          </tbody>
+        </ScrollableTable>
       )}
 
       {report.local_sas.length > 0 && (
-        <div
-          className={`rounded-md border border-slate-200 dark:border-zinc-800 bg-white dark:bg-zinc-950 max-h-56 overflow-auto ${stickyHeaderScrollCls}`}
+        <ScrollableTable
+          label="本地 SA 清理清单"
+          tableClassName="w-full border-collapse text-xs"
+          className={`rounded-md border border-slate-200 dark:border-zinc-800 bg-white dark:bg-zinc-950 max-h-56 overflow-y-auto ${stickyHeaderScrollCls}`}
         >
-          <table className="w-full border-collapse text-xs">
-            <thead>
-              <tr>
-                <th className={cleanupThCls}>本地 SA</th>
-                <th className={cleanupThCls}>邮箱</th>
-                <th className={cleanupThCls}>处理</th>
+          <thead>
+            <tr>
+              <th scope="col" className={cleanupThCls}>
+                本地 SA
+              </th>
+              <th scope="col" className={cleanupThCls}>
+                邮箱
+              </th>
+              <th scope="col" className={cleanupThCls}>
+                处理
+              </th>
+            </tr>
+          </thead>
+          <tbody>
+            {report.local_sas.map((ls) => (
+              <tr key={ls.account_id} className="hover:bg-surface-subtle/80">
+                <td className={`${cleanupTdCls} whitespace-nowrap`}>{ls.name}</td>
+                <td className={`${cleanupTdCls} font-mono text-[11px] break-all`}>{ls.email}</td>
+                <td className={`${cleanupTdCls} whitespace-nowrap`}>
+                  {ls.deleted ? (
+                    <span className={okPillCls}>
+                      <Check className="h-3.5 w-3.5 shrink-0" />
+                      <span>已删除</span>
+                    </span>
+                  ) : ls.will_delete ? (
+                    <span className={waitPillCls}>待删除</span>
+                  ) : ls.used_as_drive_primary ? (
+                    <span className="inline-flex items-center whitespace-nowrap rounded-full bg-blue-50 dark:bg-blue-950/60 px-2 py-0.5 text-[11px] text-blue-700 dark:text-blue-300">
+                      保护跳过（网盘主号/Push号）
+                    </span>
+                  ) : (
+                    <span className="inline-flex items-center whitespace-nowrap rounded-full bg-slate-100 dark:bg-zinc-800 px-2 py-0.5 text-[11px] text-slate-600 dark:text-zinc-300">
+                      保护跳过（其他号池仍引用）
+                    </span>
+                  )}
+                </td>
               </tr>
-            </thead>
-            <tbody>
-              {report.local_sas.map((ls) => (
-                <tr key={ls.account_id} className="hover:bg-surface-subtle/80">
-                  <td className={`${cleanupTdCls} whitespace-nowrap`}>{ls.name}</td>
-                  <td className={`${cleanupTdCls} font-mono text-[11px] break-all`}>{ls.email}</td>
-                  <td className={`${cleanupTdCls} whitespace-nowrap`}>
-                    {ls.deleted ? (
-                      <span className={okPillCls}>
-                        <Check className="h-3.5 w-3.5 shrink-0" />
-                        <span>已删除</span>
-                      </span>
-                    ) : ls.will_delete ? (
-                      <span className={waitPillCls}>待删除</span>
-                    ) : ls.used_as_drive_primary ? (
-                      <span className="inline-flex items-center whitespace-nowrap rounded-full bg-blue-50 dark:bg-blue-950/60 px-2 py-0.5 text-[11px] text-blue-700 dark:text-blue-300">
-                        保护跳过（网盘主号/Push号）
-                      </span>
-                    ) : (
-                      <span className="inline-flex items-center whitespace-nowrap rounded-full bg-slate-100 dark:bg-zinc-800 px-2 py-0.5 text-[11px] text-slate-600 dark:text-zinc-300">
-                        保护跳过（其他号池仍引用）
-                      </span>
-                    )}
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
+            ))}
+          </tbody>
+        </ScrollableTable>
       )}
 
       <CleanupStepRows steps={report.steps} errors={report.errors} />

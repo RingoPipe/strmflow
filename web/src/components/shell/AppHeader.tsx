@@ -83,7 +83,7 @@ export const AppHeader = memo(function AppHeader({
         >
           <Menu className="h-5 w-5" aria-hidden="true" />
         </button>
-        <div className="flex items-center gap-2 text-sm leading-none min-w-0">
+        <div className="flex items-center gap-2 text-sm leading-snug min-w-0">
           <div
             aria-hidden="true"
             className="lg:hidden flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-gradient-to-b from-blue-500 to-blue-600 text-white shadow-sm shadow-blue-600/20"

@@ -946,40 +946,55 @@ impl SaProvisionService {
             })
             .collect();
 
+        let mut targets: HashSet<String> = HashSet::new();
+        let mut items: Vec<LocalSaCleanupItem> = Vec::with_capacity(target_sa_accounts.len());
         for acc in target_sa_accounts {
             // When cleaning a whole pool, skip SAs shared with OTHER pools.
             // When the user explicitly selected individual SA account_ids (no pool_id),
-            // delete them and cascade-unlink from all pools via db.delete_account().
+            // delete them and cascade-unlink from all pools via cleanup_delete_accounts_tx.
             let shared = !is_individual_sa_mode && other_pool_members.contains(&acc.id);
             let is_primary = primary_drive_accounts.contains(&acc.id);
             let will_delete = !shared && !is_primary;
             if will_delete {
                 report.local_sas_matched += 1;
+                targets.insert(acc.id.clone());
             }
-            let mut deleted = false;
-            if !dry_run && will_delete {
-                match self.db.delete_account(&acc.id).await {
-                    Ok(()) => {
-                        self.gdrive.invalidate_account_cache(&acc.id);
-                        report.local_sas_deleted += 1;
-                        deleted = true;
-                    }
-                    Err(e) => {
-                        report
-                            .errors
-                            .push(format!("删除本地 SA {} 失败: {}", acc.email, e));
-                    }
-                }
-            }
-            report.local_sas.push(LocalSaCleanupItem {
+            items.push(LocalSaCleanupItem {
                 account_id: acc.id.clone(),
                 name: acc.name.clone(),
                 email: acc.email.clone(),
                 shared_with_other_pools: shared,
                 used_as_drive_primary: is_primary,
                 will_delete,
-                deleted,
+                deleted: false,
             });
         }
+
+        if !dry_run && !targets.is_empty() {
+            match self
+                .db
+                .cleanup_delete_accounts_tx(&targets, false, false, "")
+                .await
+            {
+                Ok((deleted_ids, _, _)) => {
+                    let deleted_set: HashSet<&str> =
+                        deleted_ids.iter().map(String::as_str).collect();
+                    for aid in &deleted_ids {
+                        self.gdrive.invalidate_account_cache(aid);
+                    }
+                    report.local_sas_deleted += deleted_ids.len();
+                    for item in &mut items {
+                        if deleted_set.contains(item.account_id.as_str()) {
+                            item.deleted = true;
+                        }
+                    }
+                }
+                Err(e) => {
+                    report.errors.push(format!("批量删除本地 SA 失败: {}", e));
+                }
+            }
+        }
+
+        report.local_sas.extend(items);
     }
 }

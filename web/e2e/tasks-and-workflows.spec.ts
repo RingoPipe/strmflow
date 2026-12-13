@@ -517,7 +517,7 @@ test.describe('Workflows panel E2E flows', () => {
     await expect(page.getByTestId('toast-status-region')).toContainText(
       '工作流「每晚全量拉树同步」运行完成：手动执行全部成功'
     );
-    await expect(page.getByRole('button', { name: '运行记录 (2)' })).toBeVisible();
+    await expect(page.getByRole('tab', { name: '运行记录 (2)' })).toBeVisible();
     await expect(page.getByRole('button', { name: /手动执行全部成功/ })).toBeVisible();
 
     expect(pageErrors).toEqual([]);

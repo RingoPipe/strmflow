@@ -3,7 +3,8 @@ use crate::db::{BlockingReadDb, BlockingWriteDb};
 use crate::models::CloudNode;
 use anyhow::Result;
 use chrono::Utc;
-use rusqlite::params;
+use rusqlite::{params, TransactionBehavior};
+use std::collections::HashMap;
 
 impl BlockingWriteDb {
     pub fn upsert_node(&self, n: &CloudNode) -> Result<()> {
@@ -25,6 +26,35 @@ impl BlockingWriteDb {
                 if n.trashed { 1 } else { 0 },
             ],
         )?;
+        Ok(())
+    }
+
+    pub fn upsert_nodes_batch(&self, nodes: &[CloudNode]) -> Result<()> {
+        if nodes.is_empty() {
+            return Ok(());
+        }
+        let mut conn = self.lock_writer();
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        {
+            let mut stmt = tx.prepare_cached(UPSERT_GD_NODE_SQL)?;
+            for n in nodes {
+                stmt.execute(params![
+                    n.id,
+                    n.drive_id,
+                    n.parent_id,
+                    n.name,
+                    n.mime_type,
+                    if n.is_dir { 1 } else { 0 },
+                    n.size,
+                    n.md5_checksum,
+                    n.modified_time,
+                    n.shortcut_target_id,
+                    n.shortcut_target_mime,
+                    if n.trashed { 1 } else { 0 },
+                ])?;
+            }
+        }
+        tx.commit()?;
         Ok(())
     }
 
@@ -74,6 +104,50 @@ impl BlockingWriteDb {
             params![file_id, new_name],
         )?;
         Ok(())
+    }
+
+    pub fn update_nodes_name_and_resolve_paths_batch(
+        &self,
+        updates: &[(String, String)],
+    ) -> Result<HashMap<String, Option<String>>> {
+        if updates.is_empty() {
+            return Ok(HashMap::new());
+        }
+        let mut conn = self.lock_writer();
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let mut ids = Vec::with_capacity(updates.len());
+        {
+            let mut stmt = tx.prepare_cached("UPDATE gd_nodes SET name = ?2 WHERE id = ?1")?;
+            for (file_id, new_name) in updates {
+                stmt.execute(params![file_id, new_name])?;
+                ids.push(file_id.clone());
+            }
+        }
+        let paths = BlockingReadDb::resolve_node_paths_by_ids_on_conn(&tx, &ids)?;
+        tx.commit()?;
+        Ok(paths)
+    }
+
+    pub fn update_nodes_parent_and_resolve_paths_batch(
+        &self,
+        updates: &[(String, String)],
+    ) -> Result<HashMap<String, Option<String>>> {
+        if updates.is_empty() {
+            return Ok(HashMap::new());
+        }
+        let mut conn = self.lock_writer();
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let mut ids = Vec::with_capacity(updates.len());
+        {
+            let mut stmt = tx.prepare_cached("UPDATE gd_nodes SET parent_id = ?2 WHERE id = ?1")?;
+            for (file_id, new_parent_id) in updates {
+                stmt.execute(params![file_id, new_parent_id])?;
+                ids.push(file_id.clone());
+            }
+        }
+        let paths = BlockingReadDb::resolve_node_paths_by_ids_on_conn(&tx, &ids)?;
+        tx.commit()?;
+        Ok(paths)
     }
 
     pub fn refresh_drive_node_count(&self, drive_id: &str) -> Result<()> {
@@ -138,7 +212,7 @@ impl BlockingWriteDb {
         new_token: Option<&str>,
     ) -> Result<()> {
         let mut conn = self.lock_writer();
-        let tx = conn.transaction()?;
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
 
         if !upserts.is_empty() {
             let mut stmt = tx.prepare_cached(UPSERT_GD_NODE_SQL)?;

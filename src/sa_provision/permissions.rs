@@ -228,14 +228,12 @@ impl SaProvisionService {
                     break 'outer;
                 };
                 let hub = self.gdrive.clone();
-                let db = self.db.clone();
                 let acc_c = acc.clone();
                 let did = drv.drive_id.clone();
                 let is_td = drv.is_team_drive;
                 handles.push(tokio::spawn(async move {
                     let _p = permit;
-                    let role = hub.probe_account_drive_role(&acc_c, &did, is_td).await;
-                    let _ = db.upsert_account_drive_role(&role).await;
+                    hub.probe_account_drive_role(&acc_c, &did, is_td).await
                 }));
             }
         }
@@ -245,6 +243,7 @@ impl SaProvisionService {
             }
             return Ok(());
         }
+        let mut roles = Vec::with_capacity(handles.len());
         if let Some(ctrl) = control {
             let mut idx = 0;
             while idx < handles.len() {
@@ -256,15 +255,23 @@ impl SaProvisionService {
                         }
                         return Ok(());
                     }
-                    _ = &mut handles[idx] => {
+                    res = &mut handles[idx] => {
+                        if let Ok(role) = res {
+                            roles.push(role);
+                        }
                         idx += 1;
                     }
                 }
             }
         } else {
             for h in handles {
-                let _ = h.await;
+                if let Ok(role) = h.await {
+                    roles.push(role);
+                }
             }
+        }
+        if !roles.is_empty() {
+            let _ = self.db.upsert_account_drive_roles_batch(&roles).await;
         }
         Ok(())
     }

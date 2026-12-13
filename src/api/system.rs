@@ -4,7 +4,7 @@ use crate::integrations::IntegrationDispatcher;
 use crate::models::*;
 use axum::{
     body::Body,
-    extract::{ConnectInfo, MatchedPath, Path as AxumPath, State},
+    extract::{ConnectInfo, MatchedPath, Path as AxumPath, Query, State},
     http::{header, HeaderMap, Request, StatusCode},
     middleware::Next,
     response::{
@@ -14,7 +14,7 @@ use axum::{
     routing::{get, post},
     Json, Router,
 };
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::convert::Infallible;
 use std::net::SocketAddr;
@@ -292,7 +292,44 @@ async fn get_overview(State(st): State<ApiState>) -> ApiResult<OverviewResp> {
     }))
 }
 
-async fn get_dashboard_media(State(st): State<ApiState>) -> ApiResult<DashboardMediaResp> {
+fn default_true() -> bool {
+    true
+}
+
+#[derive(Deserialize)]
+struct DashboardMediaQuery {
+    #[serde(default = "default_true")]
+    include_emby: bool,
+}
+
+async fn get_dashboard_media(
+    State(st): State<ApiState>,
+    Query(query): Query<DashboardMediaQuery>,
+) -> ApiResult<DashboardMediaResp> {
+    if !query.include_emby {
+        let (recent_added, recent_deleted) = st
+            .coord
+            .db
+            .run_blocking(|db| {
+                let recent_added = db.list_media_activities(&["added", "updated"], 20)?;
+                let recent_deleted =
+                    db.list_media_activities(&["deleted", "folder_deleted", "spared"], 20)?;
+                Ok((recent_added, recent_deleted))
+            })
+            .await
+            .map_err(internal_err)?;
+
+        return Ok(Json(DashboardMediaResp {
+            emby_connected: false,
+            emby_summaries: Vec::new(),
+            latest_items: Vec::new(),
+            recent_added,
+            recent_deleted,
+            today_added_count: 0,
+            today_deleted_count: 0,
+        }));
+    }
+
     let cfg = st.coord.db.load_config().map_err(internal_err)?;
     let (emby_summaries, latest_items, title_poster_map) = st
         .coord

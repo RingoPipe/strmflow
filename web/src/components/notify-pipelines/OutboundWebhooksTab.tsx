@@ -1,6 +1,14 @@
 import { Trash2 } from 'lucide-react';
 import type { OutboundWebhookConfig } from '../../types';
-import { Panel, Switch, btnDangerCls, btnGhostCls, tableTdCls, tableThCls } from '../UiPrimitives';
+import {
+  Panel,
+  ScrollableTable,
+  Switch,
+  btnDangerCls,
+  btnGhostCls,
+  tableTdCls,
+  tableThCls,
+} from '../UiPrimitives';
 
 export function OutboundWebhooksTab({
   webhooks,
@@ -15,15 +23,27 @@ export function OutboundWebhooksTab({
 }) {
   return (
     <Panel noPad>
-      <table className="w-full border-collapse">
+      <ScrollableTable label="下游 Webhook 列表">
         <thead>
           <tr>
-            <th className={tableThCls}>启用</th>
-            <th className={tableThCls}>名称</th>
-            <th className={tableThCls}>接收 URL</th>
-            <th className={tableThCls}>报文格式</th>
-            <th className={tableThCls}>超时</th>
-            <th className={`${tableThCls} text-right`}>操作</th>
+            <th scope="col" className={tableThCls}>
+              启用
+            </th>
+            <th scope="col" className={tableThCls}>
+              名称
+            </th>
+            <th scope="col" className={tableThCls}>
+              接收 URL
+            </th>
+            <th scope="col" className={tableThCls}>
+              报文格式
+            </th>
+            <th scope="col" className={tableThCls}>
+              超时
+            </th>
+            <th scope="col" className={`${tableThCls} text-right`}>
+              操作
+            </th>
           </tr>
         </thead>
         <tbody>
@@ -70,7 +90,7 @@ export function OutboundWebhooksTab({
             ))
           )}
         </tbody>
-      </table>
+      </ScrollableTable>
     </Panel>
   );
 }

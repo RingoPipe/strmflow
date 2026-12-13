@@ -22,6 +22,62 @@ use std::time::{Duration, Instant};
 use uuid::Uuid;
 use walkdir::WalkDir;
 
+pub(super) fn is_cancelled_error(err: &anyhow::Error) -> bool {
+    let msg = err.to_string();
+    msg.contains("任务已取消") || msg.contains("已手动停止")
+}
+
+pub(super) fn record_full_sync_metrics(
+    mode: SyncTriggerMode,
+    dry_run: bool,
+    stats_and_cancel: Result<(&SyncExecutionStats, bool), &anyhow::Error>,
+    ctrl: Option<&JobControl>,
+    elapsed_secs: f64,
+) {
+    if dry_run {
+        return;
+    }
+    let sync_mode = match mode {
+        SyncTriggerMode::FullTree => "full_tree",
+        SyncTriggerMode::FullLocal => "full_local",
+        SyncTriggerMode::IncrementalApi => "incremental",
+        SyncTriggerMode::RealtimeWebhook => "realtime_webhook",
+    };
+    let outcome = match stats_and_cancel {
+        Ok((stats, was_cancelled)) => {
+            if !stats.errors.is_empty() {
+                "error"
+            } else if was_cancelled {
+                "cancelled"
+            } else {
+                "success"
+            }
+        }
+        Err(err) => {
+            if ctrl.is_some_and(|c| c.is_cancelled()) || is_cancelled_error(err) {
+                "cancelled"
+            } else {
+                "error"
+            }
+        }
+    };
+    crate::metrics::record_sync_run(sync_mode, outcome, elapsed_secs);
+}
+
+pub(super) struct FullSyncBodyArgs<'a> {
+    pub(super) task: SyncTask,
+    pub(super) cfg: AppConfig,
+    pub(super) mode: SyncTriggerMode,
+    pub(super) dry_run: bool,
+    pub(super) duplicate_policy: DuplicateStrmPolicy,
+    pub(super) mode_override: Option<&'a str>,
+    pub(super) skip_empty_history: bool,
+    pub(super) existing_job: Option<(String, Arc<JobControl>)>,
+    pub(super) pre_sync_tree_notice: Option<String>,
+    pub(super) drive_lock_held: bool,
+    pub(super) window_overlay: Option<(&'a str, &'a StagedTreeOverlay)>,
+}
+
 #[derive(Clone)]
 struct FullSyncRules {
     strm_exts: HashSet<String>,
@@ -199,7 +255,7 @@ impl SyncCoordinator {
     #[allow(clippy::too_many_arguments)]
     pub(super) async fn run_task_full_sync_body_inner(
         &self,
-        mut task: SyncTask,
+        task: SyncTask,
         cfg: AppConfig,
         mode: SyncTriggerMode,
         dry_run: bool,
@@ -211,6 +267,55 @@ impl SyncCoordinator {
         drive_lock_held: bool,
         window_overlay: Option<(&str, &StagedTreeOverlay)>,
     ) -> Result<(SyncExecutionStats, Option<PendingTaskDownstream>)> {
+        let t0 = Instant::now();
+        let existing_ctrl = existing_job.as_ref().map(|(_, ctrl)| Arc::clone(ctrl));
+        let run_result = self
+            .run_task_full_sync_body_unmetered(FullSyncBodyArgs {
+                task,
+                cfg,
+                mode,
+                dry_run,
+                duplicate_policy,
+                mode_override,
+                skip_empty_history,
+                existing_job,
+                pre_sync_tree_notice,
+                drive_lock_held,
+                window_overlay,
+            })
+            .await;
+
+        record_full_sync_metrics(
+            mode,
+            dry_run,
+            match &run_result {
+                Ok((stats, _, was_cancelled)) => Ok((stats, *was_cancelled)),
+                Err(err) => Err(err),
+            },
+            existing_ctrl.as_deref(),
+            t0.elapsed().as_secs_f64(),
+        );
+
+        run_result.map(|(stats, pending_downstream, _)| (stats, pending_downstream))
+    }
+
+    pub(super) async fn run_task_full_sync_body_unmetered(
+        &self,
+        args: FullSyncBodyArgs<'_>,
+    ) -> Result<(SyncExecutionStats, Option<PendingTaskDownstream>, bool)> {
+        let FullSyncBodyArgs {
+            mut task,
+            cfg,
+            mode,
+            dry_run,
+            duplicate_policy,
+            mode_override,
+            skip_empty_history,
+            existing_job,
+            pre_sync_tree_notice,
+            drive_lock_held,
+            window_overlay,
+        } = args;
         let friendly_action = Self::full_sync_friendly_action(mode, dry_run, mode_override);
         let (_owned_task_job, task_job_id, task_ctrl) =
             self.setup_full_sync_job(&task, friendly_action, existing_job);
@@ -310,6 +415,44 @@ impl SyncCoordinator {
         )
         .await?;
 
+        // Release `strm_dir_locks` before slow mapping metadata transfers, and execute them
+        // before orphan cleanup so cancelling mid-transfer skips orphan deletion and circuit breaker.
+        drop(fs_guard.take());
+
+        self.execute_deferred_full_sync_mapping_meta_transfers(
+            &task,
+            &run_ctx,
+            &base_strm_root,
+            &task_strm_roots,
+            &snapshot,
+            &mut state,
+        )
+        .await?;
+
+        if task_ctrl.is_cancelled() {
+            state.was_cancelled = true;
+        }
+
+        let mut fs_guard = if !dry_run
+            && !drive_lock_held
+            && !state.was_cancelled
+            && !task_strm_roots.is_empty()
+        {
+            match self
+                .lock_for_strm_dirs_cancellable(&task_strm_roots, Some(&task_ctrl))
+                .await
+            {
+                Ok(guard) => Some(guard),
+                Err(_) if task_ctrl.is_cancelled() => {
+                    state.was_cancelled = true;
+                    None
+                }
+                Err(e) => return Err(e),
+            }
+        } else {
+            None
+        };
+
         let orphans = self
             .scan_orphan_files(&task, &rules, &task_ctrl, &mut state)
             .await?;
@@ -331,26 +474,21 @@ impl SyncCoordinator {
         )
         .await?;
 
-        // Release `strm_dir_locks` BEFORE slow metadata network transfers.
-        // Safe lock re-acquisition for staged download placement occurs only when `!drive_lock_held`.
+        // Release `strm_dir_locks` before uploading local-only metadata.
         drop(fs_guard.take());
 
-        self.execute_deferred_full_sync_meta_transfers(
-            &task,
-            &run_ctx,
-            &base_strm_root,
-            &task_strm_roots,
-            &snapshot,
-            &mut state,
-        )
-        .await?;
+        self.execute_deferred_full_sync_local_meta_uploads(&task, &run_ctx, &snapshot, &mut state)
+            .await?;
 
         state.stats.duration_ms = t0.elapsed().as_millis();
-        self.finalize_full_sync_run(&mut task, cfg, &run_ctx, state)
-            .await
+        let was_cancelled = state.was_cancelled;
+        let (stats, pending_downstream) = self
+            .finalize_full_sync_run(&mut task, cfg, &run_ctx, state)
+            .await?;
+        Ok((stats, pending_downstream, was_cancelled))
     }
 
-    async fn execute_deferred_full_sync_meta_transfers(
+    async fn execute_deferred_full_sync_mapping_meta_transfers(
         &self,
         task: &SyncTask,
         ctx: &FullSyncRunCtx<'_>,
@@ -393,7 +531,7 @@ impl SyncCoordinator {
                     },
                 )
                 .await;
-            state.was_cancelled = dl_outcome.was_cancelled;
+            state.was_cancelled |= dl_outcome.was_cancelled;
             state.stats.meta_downloaded += dl_outcome.downloaded;
             state.stats.errors.extend(dl_outcome.errors);
             state
@@ -422,6 +560,23 @@ impl SyncCoordinator {
             )
             .await?;
         }
+
+        Ok(())
+    }
+
+    async fn execute_deferred_full_sync_local_meta_uploads(
+        &self,
+        task: &SyncTask,
+        ctx: &FullSyncRunCtx<'_>,
+        snapshot: &FullSyncSnapshot,
+        state: &mut FullSyncRunState,
+    ) -> Result<()> {
+        if ctx.dry_run || state.was_cancelled {
+            return Ok(());
+        }
+        let (Some(ref drive), Some(ref acc)) = (&snapshot.maybe_drive, &snapshot.maybe_acc) else {
+            return Ok(());
+        };
 
         let pending_local_meta_ups = std::mem::take(&mut state.pending_local_meta_ups);
         if !state.was_cancelled && !pending_local_meta_ups.is_empty() {
@@ -1886,18 +2041,6 @@ impl SyncCoordinator {
                 .await;
         }
 
-        let sync_mode = match ctx.mode {
-            SyncTriggerMode::FullTree => "full_tree",
-            SyncTriggerMode::FullLocal => "full_local",
-            SyncTriggerMode::IncrementalApi => "incremental",
-            SyncTriggerMode::RealtimeWebhook => "realtime_webhook",
-        };
-        let outcome = if !stats.errors.is_empty() {
-            "error"
-        } else {
-            "success"
-        };
-        crate::metrics::record_sync_run(sync_mode, outcome, stats.duration_ms as f64 / 1000.0);
         self.emit_log(
             "SUCCESS",
             "TaskSync",
