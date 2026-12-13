@@ -1,4 +1,3 @@
-import { Suspense, lazy } from 'react';
 import { LazyModalPresence } from '../UiPrimitives';
 import type {
   AccountDriveRole,
@@ -10,25 +9,27 @@ import type {
   OAuthAppDraft,
 } from '../../types';
 import type { DiscoveredDrivesData } from '../accounts/modals/DiscoveredDrivesModal';
+import { createRetryableLazy } from '../shell/retryableLazy';
+import { LazyModalSlot } from '../ui/LazyModalSlot';
 import type { NotifyFn } from './types';
 
-const AddAccountModal = lazy(() =>
+const addAccountModalLoader = createRetryableLazy(() =>
   import('../accounts/modals/AddAccountModal').then((m) => ({ default: m.AddAccountModal }))
 );
-const EditAccountModal = lazy(() =>
+const editAccountModalLoader = createRetryableLazy(() =>
   import('../accounts/modals/EditAccountModal').then((m) => ({ default: m.EditAccountModal }))
 );
-const DiscoveredDrivesModal = lazy(() =>
+const discoveredDrivesModalLoader = createRetryableLazy(() =>
   import('../accounts/modals/DiscoveredDrivesModal').then((m) => ({
     default: m.DiscoveredDrivesModal,
   }))
 );
-const InvalidAccountAuditModal = lazy(() =>
+const invalidAccountAuditModalLoader = createRetryableLazy(() =>
   import('../accounts/maintenance/InvalidAccountAuditModal').then((m) => ({
     default: m.InvalidAccountAuditModal,
   }))
 );
-const DirectSaCleanupModal = lazy(() =>
+const directSaCleanupModalLoader = createRetryableLazy(() =>
   import('../accounts/modals/DirectSaCleanupModal').then((m) => ({
     default: m.DirectSaCleanupModal,
   }))
@@ -92,57 +93,93 @@ export function OAuthStudioModals({ domain, modalState, actions }: OAuthStudioMo
     notify,
   } = actions;
   return (
-    <Suspense fallback={null}>
+    <>
       <LazyModalPresence data={discovered}>
         {(activeDiscovered, open) => (
-          <DiscoveredDrivesModal
+          <LazyModalSlot
+            loader={discoveredDrivesModalLoader}
             open={open}
-            discovered={activeDiscovered}
-            drives={drives}
+            label="可访问共享盘"
+            contextDescription="当前账号列表与筛选状态已保留"
             onClose={onCloseDiscovered}
-            onRefreshAll={onRefreshAll}
-            notify={notify}
+            render={(DiscoveredDrivesModal) => (
+              <DiscoveredDrivesModal
+                open={open}
+                discovered={activeDiscovered}
+                drives={drives}
+                onClose={onCloseDiscovered}
+                onRefreshAll={onRefreshAll}
+                notify={notify}
+              />
+            )}
           />
         )}
       </LazyModalPresence>
 
       <LazyModalPresence data={editingAccount}>
         {(activeAccount, open) => (
-          <EditAccountModal
-            key={activeAccount.id}
+          <LazyModalSlot
+            loader={editAccountModalLoader}
             open={open}
-            account={activeAccount}
-            accounts={accounts}
-            drives={drives}
-            accountDriveRoles={accountDriveRoles}
+            label="编辑账号"
+            contextDescription="当前账号列表与筛选状态已保留"
             onClose={onCloseEdit}
-            onRefreshAll={onRefreshAll}
-            notify={notify}
+            render={(EditAccountModal) => (
+              <EditAccountModal
+                key={activeAccount.id}
+                open={open}
+                account={activeAccount}
+                accounts={accounts}
+                drives={drives}
+                accountDriveRoles={accountDriveRoles}
+                onClose={onCloseEdit}
+                onRefreshAll={onRefreshAll}
+                notify={notify}
+              />
+            )}
           />
         )}
       </LazyModalPresence>
 
       <LazyModalPresence open={showAddModal}>
         {(open) => (
-          <AddAccountModal
+          <LazyModalSlot
+            loader={addAccountModalLoader}
             open={open}
-            config={config}
-            accounts={accounts}
-            initialScopeMode={addInitialScopeMode}
+            label="添加 Google 账号凭证"
+            contextDescription="当前账号列表与筛选状态已保留"
             onClose={onCloseAdd}
-            onRefreshAll={onRefreshAll}
-            notify={notify}
+            render={(AddAccountModal) => (
+              <AddAccountModal
+                open={open}
+                config={config}
+                accounts={accounts}
+                initialScopeMode={addInitialScopeMode}
+                onClose={onCloseAdd}
+                onRefreshAll={onRefreshAll}
+                notify={notify}
+              />
+            )}
           />
         )}
       </LazyModalPresence>
 
       <LazyModalPresence open={showAuditModal}>
         {(open) => (
-          <InvalidAccountAuditModal
+          <LazyModalSlot
+            loader={invalidAccountAuditModalLoader}
             open={open}
+            label="无效账号巡检与清理"
+            contextDescription="当前账号列表与筛选状态已保留"
             onClose={onCloseAudit}
-            onCleaned={onRefreshAll}
-            notify={notify}
+            render={(InvalidAccountAuditModal) => (
+              <InvalidAccountAuditModal
+                open={open}
+                onClose={onCloseAudit}
+                onCleaned={onRefreshAll}
+                notify={notify}
+              />
+            )}
           />
         )}
       </LazyModalPresence>
@@ -151,20 +188,29 @@ export function OAuthStudioModals({ domain, modalState, actions }: OAuthStudioMo
         data={directCleanupSas && directCleanupSas.length > 0 ? directCleanupSas : null}
       >
         {(selectedSas, open) => (
-          <DirectSaCleanupModal
+          <LazyModalSlot
+            loader={directSaCleanupModalLoader}
             open={open}
-            selectedSas={selectedSas}
-            accounts={accounts}
-            pools={pools}
-            drives={drives}
-            activeJobs={activeJobs}
-            onTriggerJobPoll={onTriggerJobPoll}
+            label="SA 联动清理"
+            contextDescription="当前账号列表与筛选状态已保留"
             onClose={onCloseDirectCleanup}
-            onCleaned={onDirectCleanupCompleted}
-            notify={notify}
+            render={(DirectSaCleanupModal) => (
+              <DirectSaCleanupModal
+                open={open}
+                selectedSas={selectedSas}
+                accounts={accounts}
+                pools={pools}
+                drives={drives}
+                activeJobs={activeJobs}
+                onTriggerJobPoll={onTriggerJobPoll}
+                onClose={onCloseDirectCleanup}
+                onCleaned={onDirectCleanupCompleted}
+                notify={notify}
+              />
+            )}
           />
         )}
       </LazyModalPresence>
-    </Suspense>
+    </>
   );
 }
