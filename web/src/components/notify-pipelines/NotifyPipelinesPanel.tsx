@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useId, useState } from 'react';
 import { Plus, Save, Send } from 'lucide-react';
 import type { OutboundWebhookConfig } from '../../types';
 import { integrationsApi } from '../../api/integrations';
@@ -9,6 +9,7 @@ import { runMutation } from '../../utils/runMutation';
 import { UnsavedChangesBar } from '../shared/UnsavedChangesBar';
 import {
   LazyModalPresence,
+  TabPanel,
   UnderlineTabs,
   btnPrimaryCls,
   btnSecondaryCls,
@@ -40,6 +41,7 @@ export function NotifyPipelinesPanel({ config, onSaveConfig, notify }: NotifyPip
   });
   const [saving, setSaving] = useState(false);
   const [testing, setTesting] = useState('');
+  const tabsPrefix = useId();
 
   useUnsavedChangesGuard(isDirty, { label: '消息与 Webhook' });
 
@@ -94,6 +96,8 @@ export function NotifyPipelinesPanel({ config, onSaveConfig, notify }: NotifyPip
   return (
     <div className="space-y-4">
       <UnderlineTabs
+        ariaLabel="消息与 Webhook 通道视图"
+        idPrefix={tabsPrefix}
         tabs={[
           { key: 'telegram', label: 'Telegram' },
           { key: 'wechat', label: '企业微信' },
@@ -143,64 +147,70 @@ export function NotifyPipelinesPanel({ config, onSaveConfig, notify }: NotifyPip
         }
       />
 
-      {tab === 'telegram' && (
-        <TelegramChannelTab
-          value={channelDraft.telegram}
-          onChange={(telegram) => setChannelDraft((prev) => ({ ...prev, telegram }))}
-        />
-      )}
+      <TabPanel id={`${tabsPrefix}-panel-${tab}`} labelledBy={`${tabsPrefix}-tab-${tab}`}>
+        {tab === 'telegram' && (
+          <TelegramChannelTab
+            value={channelDraft.telegram}
+            onChange={(telegram) => setChannelDraft((prev) => ({ ...prev, telegram }))}
+          />
+        )}
 
-      {tab === 'wechat' && (
-        <WeChatChannelTab
-          value={channelDraft.wechat}
-          onChange={(wechat) => setChannelDraft((prev) => ({ ...prev, wechat }))}
-        />
-      )}
+        {tab === 'wechat' && (
+          <WeChatChannelTab
+            value={channelDraft.wechat}
+            onChange={(wechat) => setChannelDraft((prev) => ({ ...prev, wechat }))}
+          />
+        )}
 
-      {tab === 'custom' && (
-        <CustomNotifyTab
-          value={channelDraft.custom_notify}
-          onChange={(custom_notify) => setChannelDraft((prev) => ({ ...prev, custom_notify }))}
-        />
-      )}
+        {tab === 'custom' && (
+          <CustomNotifyTab
+            value={channelDraft.custom_notify}
+            onChange={(custom_notify) => setChannelDraft((prev) => ({ ...prev, custom_notify }))}
+          />
+        )}
 
-      {tab === 'webhook' && (
-        <OutboundWebhooksTab
-          webhooks={config.outbound_webhooks}
-          onToggleEnabled={async (idx, enabled) => {
-            await runMutation(
-              () =>
-                onSaveConfig({
-                  ...config,
-                  outbound_webhooks: toggleWebhookEnabledAt(config.outbound_webhooks, idx, enabled),
-                }),
-              notify
-            );
-          }}
-          onEdit={(idx, item) => setEditWh({ idx, item })}
-          onDelete={async (idx) => {
-            const target = config.outbound_webhooks[idx];
-            const label = target?.name ? `「${target.name}」` : '';
-            if (
-              !(await confirmDialog({
-                title: '删除下游 Webhook',
-                message: `删除下游 Webhook${label}？`,
-                confirmLabel: '确认删除',
-              }))
-            ) {
-              return;
-            }
-            await runMutation(
-              () =>
-                onSaveConfig({
-                  ...config,
-                  outbound_webhooks: removeWebhookAt(config.outbound_webhooks, idx),
-                }),
-              notify
-            );
-          }}
-        />
-      )}
+        {tab === 'webhook' && (
+          <OutboundWebhooksTab
+            webhooks={config.outbound_webhooks}
+            onToggleEnabled={async (idx, enabled) => {
+              await runMutation(
+                () =>
+                  onSaveConfig({
+                    ...config,
+                    outbound_webhooks: toggleWebhookEnabledAt(
+                      config.outbound_webhooks,
+                      idx,
+                      enabled
+                    ),
+                  }),
+                notify
+              );
+            }}
+            onEdit={(idx, item) => setEditWh({ idx, item })}
+            onDelete={async (idx) => {
+              const target = config.outbound_webhooks[idx];
+              const label = target?.name ? `「${target.name}」` : '';
+              if (
+                !(await confirmDialog({
+                  title: '删除下游 Webhook',
+                  message: `删除下游 Webhook${label}？`,
+                  confirmLabel: '确认删除',
+                }))
+              ) {
+                return;
+              }
+              await runMutation(
+                () =>
+                  onSaveConfig({
+                    ...config,
+                    outbound_webhooks: removeWebhookAt(config.outbound_webhooks, idx),
+                  }),
+                notify
+              );
+            }}
+          />
+        )}
+      </TabPanel>
 
       <UnsavedChangesBar
         dirty={isDirty}

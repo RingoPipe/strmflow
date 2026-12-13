@@ -81,7 +81,6 @@ export const FilePaneRow = memo(function FilePaneRow({
       data-index={idx}
       ref={measureElement}
       tabIndex={0}
-      aria-selected={checked}
       draggable={!busyAction}
       onClick={(e) => onRowSelect(idx, entry, e, false)}
       onDoubleClick={() => onOpenEntry(entry)}

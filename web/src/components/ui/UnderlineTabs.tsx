@@ -20,7 +20,7 @@ export function UnderlineTabs<T extends string>({
   active: T;
   onChange: (k: T) => void;
   right?: React.ReactNode;
-  ariaLabel?: string;
+  ariaLabel: string;
   idPrefix?: string;
 }) {
   const autoPrefix = useId();
@@ -37,13 +37,14 @@ export function UnderlineTabs<T extends string>({
         {tabs.map((t) => {
           const isAct = active === t.key;
           const tabId = `${resolvedPrefix}-tab-${t.key}`;
+          const panelId = t.panelId ?? `${resolvedPrefix}-panel-${t.key}`;
           return (
             <Tabs.Trigger
               key={t.key}
               value={t.key}
               id={tabId}
               tabIndex={isAct ? 0 : -1}
-              aria-controls={isAct ? t.panelId : undefined}
+              aria-controls={isAct ? panelId : undefined}
               className={`relative min-h-[44px] lg:min-h-0 pb-2.5 pt-1 text-[13px] font-medium transition-colors duration-150 flex items-center gap-1.5 rounded-t ${
                 isAct
                   ? 'text-blue-600 dark:text-blue-400 font-semibold'

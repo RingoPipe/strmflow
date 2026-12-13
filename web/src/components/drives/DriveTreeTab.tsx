@@ -86,13 +86,24 @@ export function DriveTreeTab({ ctrl }: { ctrl: DriveTreeController }) {
           loading={loadingTree}
           emptyText="空目录"
           colSpan={5}
+          tableLabel="网盘目录树列表"
           tableHead={
             <tr>
-              <th className={`${tableThCls} w-12`}>选择</th>
-              <th className={tableThCls}>名称</th>
-              <th className={`${tableThCls} w-32`}>大小</th>
-              <th className={`${tableThCls} w-64`}>Node ID</th>
-              <th className={stickyActionThCls}>操作</th>
+              <th scope="col" className={`${tableThCls} w-12`}>
+                选择
+              </th>
+              <th scope="col" className={tableThCls}>
+                名称
+              </th>
+              <th scope="col" className={`${tableThCls} w-32`}>
+                大小
+              </th>
+              <th scope="col" className={`${tableThCls} w-64`}>
+                Node ID
+              </th>
+              <th scope="col" className={stickyActionThCls}>
+                操作
+              </th>
             </tr>
           }
           renderRow={(item) => {

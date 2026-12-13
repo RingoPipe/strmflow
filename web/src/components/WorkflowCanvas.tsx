@@ -47,7 +47,7 @@ export function WorkflowCanvas({
   onDeleteEdge: (id: string) => void;
   onAutoLayout: () => void;
 }) {
-  const nodeRefs = useRef<Record<string, HTMLDivElement | null>>({});
+  const nodeRefs = useRef<Record<string, HTMLElement | null>>({});
   const edgeRefs = useRef<Record<string, SVGGElement | null>>({});
 
   const [liveMessage, setLiveMessage] = useState('');
@@ -88,7 +88,7 @@ export function WorkflowCanvas({
   const displayNodeByIdRef = useRef(displayNodeById);
   displayNodeByIdRef.current = displayNodeById;
 
-  const registerNodeRef = useCallback((id: string, el: HTMLDivElement | null) => {
+  const registerNodeRef = useCallback((id: string, el: HTMLElement | null) => {
     nodeRefs.current[id] = el;
   }, []);
 

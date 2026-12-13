@@ -1,6 +1,6 @@
-import { Suspense, lazy, useState } from 'react';
+import { Suspense, lazy, useId, useState } from 'react';
 import type { GoogleAccount, OAuthAppDraft } from '../types';
-import { Skeleton, UnderlineTabs } from './UiPrimitives';
+import { Skeleton, TabPanel, UnderlineTabs } from './UiPrimitives';
 import type { DiscoveredDrivesData } from './accounts/modals/DiscoveredDrivesModal';
 import { useActiveJobs } from '../stores/activeJobsStore';
 import { AccountsListTab } from './oauth-studio/AccountsListTab';
@@ -57,10 +57,13 @@ export function OAuthStudioPanel({
   const [discovered, setDiscovered] = useState<DiscoveredDrivesData | null>(null);
 
   const listState = useAccountListState(accounts, pools);
+  const tabsPrefix = useId();
 
   return (
     <div className="space-y-4">
       <UnderlineTabs
+        ariaLabel="账号与号池管理视图"
+        idPrefix={tabsPrefix}
         active={sectionTab}
         onChange={setSectionTab}
         tabs={[
@@ -71,71 +74,76 @@ export function OAuthStudioPanel({
         ]}
       />
 
-      {sectionTab === 'pools' && (
-        <Suspense fallback={<TabLoadingFallback />}>
-          <AccountPoolTab
-            accounts={accounts}
-            pools={pools}
-            healthList={accountHealth}
-            driveRoles={accountDriveRoles}
-            drives={drives}
-            activeJobs={activeJobs}
-            onTriggerJobPoll={onTriggerJobPoll}
-            onRefreshAll={onRefreshAll}
-            notify={notify}
-          />
-        </Suspense>
-      )}
+      <TabPanel
+        id={`${tabsPrefix}-panel-${sectionTab}`}
+        labelledBy={`${tabsPrefix}-tab-${sectionTab}`}
+      >
+        {sectionTab === 'pools' && (
+          <Suspense fallback={<TabLoadingFallback />}>
+            <AccountPoolTab
+              accounts={accounts}
+              pools={pools}
+              healthList={accountHealth}
+              driveRoles={accountDriveRoles}
+              drives={drives}
+              activeJobs={activeJobs}
+              onTriggerJobPoll={onTriggerJobPoll}
+              onRefreshAll={onRefreshAll}
+              notify={notify}
+            />
+          </Suspense>
+        )}
 
-      {sectionTab === 'auto_sa' && (
-        <Suspense fallback={<TabLoadingFallback />}>
-          <SaAutoProvisionTab
+        {sectionTab === 'auto_sa' && (
+          <Suspense fallback={<TabLoadingFallback />}>
+            <SaAutoProvisionTab
+              accounts={accounts}
+              pools={pools}
+              drives={drives}
+              onOpenAddOAuth={(scopeMode) => {
+                setAddInitialScopeMode(scopeMode);
+                setShowAddModal(true);
+              }}
+              onRefreshAll={onRefreshAll}
+              notify={notify}
+            />
+          </Suspense>
+        )}
+
+        {sectionTab === 'import_sa' && (
+          <Suspense fallback={<TabLoadingFallback />}>
+            <ServiceAccountImportTab
+              pools={pools}
+              onImported={async () => {
+                await onRefreshAll();
+                setSectionTab('pools');
+              }}
+              notify={notify}
+            />
+          </Suspense>
+        )}
+
+        {sectionTab === 'accounts' && (
+          <AccountsListTab
+            config={config}
             accounts={accounts}
             pools={pools}
+            accountHealth={accountHealth}
             drives={drives}
-            onOpenAddOAuth={(scopeMode) => {
-              setAddInitialScopeMode(scopeMode);
+            listState={listState}
+            onOpenAddModal={() => {
+              setAddInitialScopeMode(undefined);
               setShowAddModal(true);
             }}
+            onOpenAuditModal={() => setShowAuditModal(true)}
+            onEditAccount={setEditingAccount}
+            onOpenDirectCleanup={setDirectCleanupSas}
+            onDiscoveredDrives={setDiscovered}
             onRefreshAll={onRefreshAll}
             notify={notify}
           />
-        </Suspense>
-      )}
-
-      {sectionTab === 'import_sa' && (
-        <Suspense fallback={<TabLoadingFallback />}>
-          <ServiceAccountImportTab
-            pools={pools}
-            onImported={async () => {
-              await onRefreshAll();
-              setSectionTab('pools');
-            }}
-            notify={notify}
-          />
-        </Suspense>
-      )}
-
-      {sectionTab === 'accounts' && (
-        <AccountsListTab
-          config={config}
-          accounts={accounts}
-          pools={pools}
-          accountHealth={accountHealth}
-          drives={drives}
-          listState={listState}
-          onOpenAddModal={() => {
-            setAddInitialScopeMode(undefined);
-            setShowAddModal(true);
-          }}
-          onOpenAuditModal={() => setShowAuditModal(true)}
-          onEditAccount={setEditingAccount}
-          onOpenDirectCleanup={setDirectCleanupSas}
-          onDiscoveredDrives={setDiscovered}
-          onRefreshAll={onRefreshAll}
-          notify={notify}
-        />
-      )}
+        )}
+      </TabPanel>
 
       <OAuthStudioModals
         domain={{

@@ -1,3 +1,4 @@
+import { useId } from 'react';
 import { Plus, Upload } from 'lucide-react';
 import type {
   AccountDriveRole,
@@ -7,7 +8,7 @@ import type {
   GoogleAccount,
   TaskFolderMapping,
 } from '../types';
-import { UnderlineTabs, btnPrimaryCls, btnSecondaryCls } from './UiPrimitives';
+import { TabPanel, UnderlineTabs, btnPrimaryCls, btnSecondaryCls } from './UiPrimitives';
 import type { AppDomainKey } from '../hooks/useAppDomains';
 import { useActiveJobsState } from '../stores/activeJobsStore';
 import { AddDriveModal } from './drives/AddDriveModal';
@@ -64,9 +65,13 @@ export function DrivesPanel({
     notify,
   });
 
+  const tabsPrefix = useId();
+
   return (
     <div className="space-y-4">
       <UnderlineTabs
+        ariaLabel="网盘管理视图"
+        idPrefix={tabsPrefix}
         tabs={[
           { key: 'list', label: '网盘列表', count: drives.length },
           { key: 'tree', label: '目录树浏览与选目录' },
@@ -120,11 +125,16 @@ export function DrivesPanel({
         }
       />
 
-      <div key={ctrl.subTab} className="animate-tab-enter">
+      <TabPanel
+        key={ctrl.subTab}
+        id={`${tabsPrefix}-panel-${ctrl.subTab}`}
+        labelledBy={`${tabsPrefix}-tab-${ctrl.subTab}`}
+        className="animate-tab-enter"
+      >
         {ctrl.subTab === 'list' && <DrivesListTab ctrl={ctrl} />}
         {ctrl.subTab === 'tree' && <DriveTreeTab ctrl={ctrl} />}
         {ctrl.subTab === 'duplicates' && <DriveDuplicatesTab ctrl={ctrl} />}
-      </div>
+      </TabPanel>
 
       <AddDriveModal ctrl={ctrl} />
       <ImportBenchDbModal ctrl={ctrl} />

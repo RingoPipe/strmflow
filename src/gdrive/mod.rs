@@ -93,7 +93,7 @@ struct HubInner {
     sa_signing_keys: RwLock<HashMap<String, CachedSigningKey>>,
     token_locks: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
     // Rate pacing subsystem
-    account_slots: Mutex<HashMap<String, Instant>>,
+    account_slots: Mutex<HashMap<String, Arc<tokio::sync::Mutex<Instant>>>>,
     // Pool scheduling and health subsystem
     pool: Arc<Mutex<PoolState>>,
     #[cfg(test)]
@@ -473,12 +473,41 @@ impl GoogleDriveHub {
         self.inner
             .qps_limit
             .store(qps_limit.max(0.5).to_bits(), Ordering::Release);
+        self.reset_all_account_slots();
         Ok(())
+    }
+
+    fn reset_all_account_slots(&self) {
+        let mut slots = self.inner.account_slots.lock();
+        let now = Instant::now();
+        for pacer in slots.values() {
+            if let Ok(mut next_slot) = pacer.try_lock() {
+                if *next_slot > now {
+                    *next_slot = now;
+                }
+            }
+        }
+        slots.clear();
+    }
+
+    fn reset_account_slots(&self, account_ids: &[&str]) {
+        let mut slots = self.inner.account_slots.lock();
+        let now = Instant::now();
+        for id in account_ids {
+            if let Some(pacer) = slots.remove(*id) {
+                if let Ok(mut next_slot) = pacer.try_lock() {
+                    if *next_slot > now {
+                        *next_slot = now;
+                    }
+                }
+            }
+        }
     }
 
     pub fn invalidate_account_cache(&self, account_id: &str) {
         self.inner.tokens.write().remove(account_id);
         self.inner.sa_signing_keys.write().remove(account_id);
+        self.reset_account_slots(&[account_id]);
         let mut pool = self.inner.pool.lock();
         if let Some(st) = pool.health.get_mut(account_id) {
             st.cooldown_until = None;
@@ -500,6 +529,10 @@ impl GoogleDriveHub {
             for id in account_ids {
                 keys.remove(id);
             }
+        }
+        {
+            let id_refs: Vec<&str> = account_ids.iter().map(String::as_str).collect();
+            self.reset_account_slots(&id_refs);
         }
         {
             let mut pool = self.inner.pool.lock();

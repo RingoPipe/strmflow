@@ -1,4 +1,5 @@
 import type { DriveDedupeReport } from '../../types';
+import { ScrollableTable } from '../UiPrimitives';
 
 const DEDUPE_ACTION_TAGS: Record<string, { label: string; cls: string }> = {
   merge_dir: { label: '合并目录', cls: 'bg-surface-info text-ink-info' },
@@ -61,13 +62,24 @@ export function DriveDedupeReportCard({ report }: { report: DriveDedupeReport })
         </div>
       )}
 
-      <div className="max-h-56 overflow-y-auto rounded border border-slate-200 dark:border-zinc-800">
+      <div className="rounded border border-slate-200 dark:border-zinc-800">
         {report.actions.length === 0 ? (
           <div className="py-6 text-center text-xs text-ink-muted">
             当前范围和选项下无需执行任何整合操作
           </div>
         ) : (
-          <table className="w-full border-collapse text-xs">
+          <ScrollableTable
+            label={report.dry_run ? '演练预览整合操作明细' : '整合执行操作明细'}
+            className="max-h-56 overflow-y-auto"
+            tableClassName="w-full border-collapse text-xs"
+          >
+            <thead className="sr-only">
+              <tr>
+                <th scope="col">操作类型</th>
+                <th scope="col">路径</th>
+                <th scope="col">详情</th>
+              </tr>
+            </thead>
             <tbody>
               {report.actions.map((act, idx) => {
                 const t = DEDUPE_ACTION_TAGS[act.kind] || {
@@ -92,7 +104,7 @@ export function DriveDedupeReportCard({ report }: { report: DriveDedupeReport })
                 );
               })}
             </tbody>
-          </table>
+          </ScrollableTable>
         )}
       </div>
     </div>

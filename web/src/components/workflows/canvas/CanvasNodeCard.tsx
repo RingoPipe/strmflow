@@ -39,7 +39,7 @@ export const CanvasNodeCard = React.memo(function CanvasNodeCard({
   pendingConnection: { sourceId: string; sourcePort: string } | null;
   activeWire: ActiveWire | null;
   suppressNextPortClickRef: React.MutableRefObject<boolean>;
-  nodeRef: (id: string, el: HTMLDivElement | null) => void;
+  nodeRef: (id: string, el: HTMLElement | null) => void;
   onSelectNode: (id: string | null) => void;
   onSelectEdge: (id: string | null) => void;
   onStartDrag: (node: WorkflowNode, clientX: number, clientY: number) => void;
@@ -52,7 +52,7 @@ export const CanvasNodeCard = React.memo(function CanvasNodeCard({
   announce: (msg: string) => void;
 }) {
   const setCardRef = useCallback(
-    (el: HTMLDivElement | null) => {
+    (el: HTMLElement | null) => {
       nodeRef(node.id, el);
     },
     [nodeRef, node.id]
@@ -112,13 +112,12 @@ export const CanvasNodeCard = React.memo(function CanvasNodeCard({
     onTogglePendingConnection(node, port);
   };
 
+  const nodeLabel = `节点：${node.label}，${meta.label}，坐标 (${node.x}, ${node.y})`;
+
   return (
     <div
-      ref={setCardRef}
-      tabIndex={0}
-      role="button"
-      aria-pressed={isSelected}
-      aria-label={`节点：${node.label}，${meta.label}，坐标 (${node.x}, ${node.y})`}
+      role="group"
+      aria-label={nodeLabel}
       style={
         {
           left: node.x,
@@ -128,33 +127,6 @@ export const CanvasNodeCard = React.memo(function CanvasNodeCard({
           '--port-hit-size': 'max(24px, calc(24px / var(--canvas-zoom, 1)))',
         } as React.CSSProperties
       }
-      onKeyDown={(e) => {
-        if (e.target !== e.currentTarget) return;
-        if (e.key === 'Enter' || e.key === ' ') {
-          e.preventDefault();
-          e.stopPropagation();
-          onSelectEdge(null);
-          onSelectNode(node.id);
-          announce(`已选中节点「${node.label}」`);
-        } else if (
-          e.key === 'ArrowUp' ||
-          e.key === 'ArrowDown' ||
-          e.key === 'ArrowLeft' ||
-          e.key === 'ArrowRight'
-        ) {
-          e.preventDefault();
-          e.stopPropagation();
-          const step = e.shiftKey ? 50 : 10;
-          const nx = node.x + (e.key === 'ArrowRight' ? step : e.key === 'ArrowLeft' ? -step : 0);
-          const ny = node.y + (e.key === 'ArrowDown' ? step : e.key === 'ArrowUp' ? -step : 0);
-          onMoveNode(node.id, nx, ny);
-          announce(`已移动节点「${node.label}」至 (${nx}, ${ny})`);
-        } else if (e.key === 'Delete' || e.key === 'Backspace') {
-          e.preventDefault();
-          e.stopPropagation();
-          onDeleteNode(node.id);
-        }
-      }}
       onPointerDown={(e) => {
         e.stopPropagation();
         onSelectEdge(null);
@@ -174,7 +146,47 @@ export const CanvasNodeCard = React.memo(function CanvasNodeCard({
           : 'border-slate-200 dark:border-zinc-700 hover:border-blue-400'
       } ${runRing}`}
     >
-      <div className={`absolute left-0 top-2 bottom-2 w-1 rounded-r ${meta.accent}`} />
+      <button
+        ref={setCardRef}
+        type="button"
+        aria-pressed={isSelected}
+        aria-label={nodeLabel}
+        onClick={(e) => {
+          e.stopPropagation();
+          onSelectEdge(null);
+          onSelectNode(node.id);
+        }}
+        onKeyDown={(e) => {
+          if (e.key === 'Enter' || e.key === ' ') {
+            e.preventDefault();
+            e.stopPropagation();
+            onSelectEdge(null);
+            onSelectNode(node.id);
+            announce(`已选中节点「${node.label}」`);
+          } else if (
+            e.key === 'ArrowUp' ||
+            e.key === 'ArrowDown' ||
+            e.key === 'ArrowLeft' ||
+            e.key === 'ArrowRight'
+          ) {
+            e.preventDefault();
+            e.stopPropagation();
+            const step = e.shiftKey ? 50 : 10;
+            const nx = node.x + (e.key === 'ArrowRight' ? step : e.key === 'ArrowLeft' ? -step : 0);
+            const ny = node.y + (e.key === 'ArrowDown' ? step : e.key === 'ArrowUp' ? -step : 0);
+            onMoveNode(node.id, nx, ny);
+            announce(`已移动节点「${node.label}」至 (${nx}, ${ny})`);
+          } else if (e.key === 'Delete' || e.key === 'Backspace') {
+            e.preventDefault();
+            e.stopPropagation();
+            onDeleteNode(node.id);
+          }
+        }}
+        className="absolute inset-0 z-0 rounded-xl cursor-move"
+      />
+      <div
+        className={`pointer-events-none absolute left-0 top-2 bottom-2 z-10 w-1 rounded-r ${meta.accent}`}
+      />
 
       {!isTrigger && (
         <button
@@ -200,7 +212,7 @@ export const CanvasNodeCard = React.memo(function CanvasNodeCard({
             width: 'var(--port-hit-size)',
             height: 'var(--port-hit-size)',
           }}
-          className="absolute -left-3 top-1/2 -translate-x-1/2 -translate-y-1/2 h-6 w-6 min-h-6 min-w-6 inline-flex items-center justify-center rounded-full cursor-pointer"
+          className="absolute -left-3 top-1/2 z-10 -translate-x-1/2 -translate-y-1/2 h-6 w-6 min-h-6 min-w-6 inline-flex items-center justify-center rounded-full cursor-pointer"
         >
           <span
             aria-hidden="true"
@@ -213,7 +225,7 @@ export const CanvasNodeCard = React.memo(function CanvasNodeCard({
         </button>
       )}
 
-      <div className="h-full flex flex-col justify-between pl-3.5 pr-4 py-2.5">
+      <div className="pointer-events-none relative z-10 h-full flex flex-col justify-between pl-3.5 pr-4 py-2.5">
         <div className="flex items-center justify-between gap-1.5">
           <div className="flex items-center gap-1.5 min-w-0">
             <span
@@ -239,7 +251,7 @@ export const CanvasNodeCard = React.memo(function CanvasNodeCard({
                 width: 'var(--port-hit-size)',
                 height: 'var(--port-hit-size)',
               }}
-              className={`${
+              className={`pointer-events-auto ${
                 isSelected ? 'opacity-100' : 'opacity-0 group-hover:opacity-100'
               } group-focus-within:opacity-100 focus:opacity-100 absolute right-0 top-1/2 -translate-y-1/2 h-6 w-6 min-h-6 min-w-6 inline-flex items-center justify-end pr-1.5 rounded text-ink-muted hover:bg-rose-50 hover:text-rose-600 dark:hover:bg-rose-950/60 dark:hover:text-rose-400 focus-visible:outline-focus-ring-danger transition-opacity`}
             >
@@ -255,7 +267,7 @@ export const CanvasNodeCard = React.memo(function CanvasNodeCard({
           {run && (
             <span
               title={run.summary}
-              className={`inline-flex items-center gap-0.5 shrink-0 rounded px-1 py-0.5 font-mono text-[10px] font-medium ${
+              className={`pointer-events-auto inline-flex items-center gap-0.5 shrink-0 rounded px-1 py-0.5 font-mono text-[10px] font-medium ${
                 run.status === 'success'
                   ? 'bg-surface-success text-ink-success'
                   : run.status === 'failed'
@@ -297,7 +309,7 @@ export const CanvasNodeCard = React.memo(function CanvasNodeCard({
               left: 'calc(100% - 12px)',
               top: 'min(30%, calc(50% - 1px - var(--port-hit-size) / 2))',
             }}
-            className="group/port absolute -right-3 -translate-y-1/2 h-6 w-6 min-h-6 min-w-6 inline-flex items-center justify-start pl-0.5 rounded-full cursor-crosshair"
+            className="group/port absolute -right-3 z-10 -translate-y-1/2 h-6 w-6 min-h-6 min-w-6 inline-flex items-center justify-start pl-0.5 rounded-full cursor-crosshair"
           >
             <span
               aria-hidden="true"
@@ -323,7 +335,7 @@ export const CanvasNodeCard = React.memo(function CanvasNodeCard({
               left: 'calc(100% - 12px)',
               top: 'max(72%, calc(50% + 1px + var(--port-hit-size) / 2))',
             }}
-            className="group/port absolute -right-3 -translate-y-1/2 h-6 w-6 min-h-6 min-w-6 inline-flex items-center justify-start pl-0.5 rounded-full cursor-crosshair"
+            className="group/port absolute -right-3 z-10 -translate-y-1/2 h-6 w-6 min-h-6 min-w-6 inline-flex items-center justify-start pl-0.5 rounded-full cursor-crosshair"
           >
             <span
               aria-hidden="true"
@@ -350,7 +362,7 @@ export const CanvasNodeCard = React.memo(function CanvasNodeCard({
             right: 'auto',
             left: 'calc(100% - 12px)',
           }}
-          className="group/port absolute -right-3 top-1/2 -translate-y-1/2 h-6 w-6 min-h-6 min-w-6 inline-flex items-center justify-start pl-1 rounded-full cursor-crosshair"
+          className="group/port absolute -right-3 top-1/2 z-10 -translate-y-1/2 h-6 w-6 min-h-6 min-w-6 inline-flex items-center justify-start pl-1 rounded-full cursor-crosshair"
         >
           <span
             aria-hidden="true"
