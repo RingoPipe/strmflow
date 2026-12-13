@@ -5,8 +5,9 @@ use crate::integrations::{EmbyTestResult, IntegrationDispatcher};
 use crate::metadata::gc_after_strm_deleted;
 use crate::models::*;
 use axum::{
-    extract::{Query, State},
-    http::StatusCode,
+    body::to_bytes,
+    extract::{FromRequest, Multipart, Query, Request, State},
+    http::{header, StatusCode},
     response::IntoResponse,
     routing::post,
     Json, Router,
@@ -169,11 +170,86 @@ fn resolve_confined_strm_path(
     Some((matched_root, canonical_target))
 }
 
+const MAX_EMBY_WEBHOOK_JSON_BYTES: usize = 2 * 1024 * 1024;
+
+fn normalize_uploaded_image_content_type(raw: Option<&str>) -> Option<&'static str> {
+    let media = raw?.split(';').next()?.trim().to_ascii_lowercase();
+    match media.as_str() {
+        "image/jpeg" | "image/jpg" => Some("image/jpeg"),
+        "image/png" => Some("image/png"),
+        "image/webp" => Some("image/webp"),
+        "image/gif" => Some("image/gif"),
+        _ => None,
+    }
+}
+
+async fn extract_emby_webhook_payload(
+    st: &ApiState,
+    req: Request,
+) -> std::result::Result<(serde_json::Value, Option<(Vec<u8>, &'static str)>), StatusCode> {
+    let is_multipart = req
+        .headers()
+        .get(header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|ct| {
+            ct.trim_start()
+                .to_ascii_lowercase()
+                .starts_with("multipart/form-data")
+        });
+
+    if !is_multipart {
+        let bytes = to_bytes(req.into_body(), MAX_EMBY_WEBHOOK_JSON_BYTES)
+            .await
+            .map_err(|_| StatusCode::PAYLOAD_TOO_LARGE)?;
+        let payload = serde_json::from_slice::<serde_json::Value>(&bytes)
+            .map_err(|_| StatusCode::BAD_REQUEST)?;
+        return Ok((payload, None));
+    }
+
+    let mut multipart = Multipart::from_request(req, st)
+        .await
+        .map_err(|_| StatusCode::BAD_REQUEST)?;
+    let mut payload: Option<serde_json::Value> = None;
+    let mut uploaded_image: Option<(Vec<u8>, &'static str)> = None;
+
+    while let Some(field) = multipart
+        .next_field()
+        .await
+        .map_err(|_| StatusCode::BAD_REQUEST)?
+    {
+        let field_name = field.name().unwrap_or_default().to_string();
+        let field_ct = field.content_type().map(String::from);
+        if field_name.eq_ignore_ascii_case("data") || field_name.eq_ignore_ascii_case("payload") {
+            let bytes = field.bytes().await.map_err(|_| StatusCode::BAD_REQUEST)?;
+            if bytes.len() > MAX_EMBY_WEBHOOK_JSON_BYTES {
+                return Err(StatusCode::PAYLOAD_TOO_LARGE);
+            }
+            payload = Some(
+                serde_json::from_slice::<serde_json::Value>(&bytes)
+                    .map_err(|_| StatusCode::BAD_REQUEST)?,
+            );
+        } else if uploaded_image.is_none()
+            && (field_name.eq_ignore_ascii_case("image")
+                || normalize_uploaded_image_content_type(field_ct.as_deref()).is_some())
+        {
+            let bytes = field.bytes().await.map_err(|_| StatusCode::BAD_REQUEST)?;
+            if !bytes.is_empty() && bytes.len() <= IntegrationDispatcher::MAX_EMBY_POSTER_BYTES {
+                let ctype = normalize_uploaded_image_content_type(field_ct.as_deref())
+                    .unwrap_or("image/jpeg");
+                uploaded_image = Some((bytes.to_vec(), ctype));
+            }
+        }
+    }
+
+    let payload = payload.ok_or(StatusCode::BAD_REQUEST)?;
+    Ok((payload, uploaded_image))
+}
+
 /// Symedia-style Inbound Emby Webhook Callback (`library.new` & `library.deleted`)
 async fn handle_emby_inbound_webhook(
     State(st): State<ApiState>,
     Query(q): Query<EmbyWebhookQuery>,
-    Json(payload): Json<serde_json::Value>,
+    req: Request,
 ) -> impl IntoResponse {
     let cfg = match st.coord.db.load_config() {
         Ok(cfg) => cfg,
@@ -188,6 +264,11 @@ async fn handle_emby_inbound_webhook(
     if !verify_emby_webhook_secret(&cfg.emby_webhook.callback_secret, &q.token) {
         return StatusCode::FORBIDDEN;
     }
+
+    let (payload, uploaded_image) = match extract_emby_webhook_payload(&st, req).await {
+        Ok(extracted) => extracted,
+        Err(status) => return status,
+    };
 
     let event_name = payload
         .get("Event")
@@ -212,31 +293,23 @@ async fn handle_emby_inbound_webhook(
     );
 
     if event_name == "library.new" && cfg.emby_webhook.push_library_new_to_notify {
-        let public_link = cfg
-            .emby_servers
-            .first()
-            .map(|s| s.public_host.trim())
-            .filter(|s| !s.is_empty())
-            .unwrap_or("");
-        let msg = if public_link.is_empty() {
-            format!("名称：{}\n路径：{}", item_name, item_path)
-        } else {
-            format!(
-                "名称：{}\n路径：{}\n播放入口：{}",
-                item_name, item_path, public_link
-            )
-        };
-        let _ = st
+        let card = st
             .coord
             .dispatcher
-            .broadcast_notification(
-                &cfg,
-                &st.coord.gdrive.get_client(),
-                "emby_event",
-                "Emby 新媒体入库通知",
-                &msg,
-            )
+            .enrich_emby_media_card(&cfg.emby_servers, &payload, uploaded_image)
             .await;
+        let results = st
+            .coord
+            .dispatcher
+            .broadcast_emby_media_notification(&cfg, &st.coord.gdrive.get_client(), &card)
+            .await;
+        if !results.is_empty() {
+            st.coord.emit_log(
+                "INFO",
+                "EmbyWebhook",
+                format!("Emby 入库通知派发结果：{}", results.join(" | ")),
+            );
+        }
     } else if event_name.contains("deleted")
         && cfg.emby_webhook.sync_delete_enabled
         && !item_path.is_empty()

@@ -140,7 +140,10 @@ impl Default for StrmDefaultsConfig {
 }
 
 pub const PASSWORD_HASH_PREFIX: &str = "pbkdf2_sha256$";
+#[cfg(not(test))]
 const PBKDF2_ITERATIONS: u32 = 100_000;
+#[cfg(test)]
+const PBKDF2_ITERATIONS: u32 = 1_000;
 const INITIAL_PASSWORD_LEN: usize = 24;
 const INITIAL_PASSWORD_ALPHABET: &[u8] =
     b"ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789";
