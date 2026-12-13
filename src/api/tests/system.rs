@@ -1620,3 +1620,195 @@ async fn test_system_status_and_metrics_expose_log_writer_drops_and_errors() {
 
     state.coord.shutdown_log_writer().await;
 }
+
+#[tokio::test]
+async fn test_dashboard_media_include_emby_false_skips_emby_fanout() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let emby_hits = Arc::new(AtomicUsize::new(0));
+    let hits_info = emby_hits.clone();
+    let hits_counts = emby_hits.clone();
+    let hits_vfolders = emby_hits.clone();
+    let hits_items = emby_hits.clone();
+
+    let mock_emby = Router::new()
+        .route(
+            "/emby/System/Info",
+            get(move || {
+                let hits = hits_info.clone();
+                async move {
+                    hits.fetch_add(1, Ordering::SeqCst);
+                    Json(json!({
+                        "Id": "emby-uid-1",
+                        "ServerName": "Mock Emby"
+                    }))
+                }
+            }),
+        )
+        .route(
+            "/emby/Items/Counts",
+            get(move || {
+                let hits = hits_counts.clone();
+                async move {
+                    hits.fetch_add(1, Ordering::SeqCst);
+                    Json(json!({
+                        "MovieCount": 12,
+                        "SeriesCount": 4,
+                        "EpisodeCount": 48
+                    }))
+                }
+            }),
+        )
+        .route(
+            "/emby/Library/VirtualFolders",
+            get(move || {
+                let hits = hits_vfolders.clone();
+                async move {
+                    hits.fetch_add(1, Ordering::SeqCst);
+                    Json(json!([{
+                        "Name": "Movies",
+                        "ItemId": "lib-1",
+                        "Locations": ["/media/movies"]
+                    }]))
+                }
+            }),
+        )
+        .route(
+            "/emby/Items",
+            get(move || {
+                let hits = hits_items.clone();
+                async move {
+                    hits.fetch_add(1, Ordering::SeqCst);
+                    Json(json!({
+                        "Items": [{
+                            "Id": "item-1",
+                            "Name": "Dune",
+                            "Type": "Movie",
+                            "ProductionYear": 2021,
+                            "DateCreated": "2026-01-02T12:00:00Z",
+                            "ImageTags": { "Primary": "tag1" },
+                            "Path": "/media/movies/Dune/Dune.strm"
+                        }]
+                    }))
+                }
+            }),
+        );
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        let _ = axum::serve(listener, mock_emby).await;
+    });
+
+    let tmp = tempfile::TempDir::new().unwrap();
+    let mut cfg = AppConfig::default();
+    cfg.auth.enabled = true;
+    cfg.auth.api_token = "dashboard-media-token".into();
+    cfg.emby_servers = vec![EmbyServerConfig {
+        id: "emby-test".into(),
+        name: "Mock Emby".into(),
+        enabled: true,
+        host: format!("http://{}", addr),
+        public_host: String::new(),
+        api_key: "stub-key".into(),
+        time_delay: 1,
+        refresh_on_strm: true,
+        refresh_on_metadata: true,
+        refresh_on_wash: true,
+        path_mappings: vec![],
+    }];
+    let state = build_test_api_state(tmp.path(), &cfg);
+
+    let now = Utc::now().to_rfc3339();
+    state
+        .coord
+        .db
+        .blocking()
+        .append_media_activities(&[
+            MediaActivityRecord {
+                id: 0,
+                created_at: now.clone(),
+                task_id: "task-1".into(),
+                task_name: "Movies Sync".into(),
+                action: "added".into(),
+                media_title: "Dune".into(),
+                episode_label: String::new(),
+                file_name: "Dune.mkv".into(),
+                rel_path: "Movies/Dune.strm".into(),
+                file_size: 2048,
+                meta_gc_count: 0,
+                poster_url: None,
+                emby_web_url: None,
+            },
+            MediaActivityRecord {
+                id: 0,
+                created_at: now,
+                task_id: "task-2".into(),
+                task_name: "Shows Sync".into(),
+                action: "deleted".into(),
+                media_title: "Severance".into(),
+                episode_label: "S01E01".into(),
+                file_name: "Severance.S01E01.mkv".into(),
+                rel_path: "Shows/Severance/S01E01.strm".into(),
+                file_size: 1024,
+                meta_gc_count: 1,
+                poster_url: None,
+                emby_web_url: None,
+            },
+        ])
+        .unwrap();
+
+    // Verify include_emby=false makes zero Emby HTTP requests and returns SQLite activities only
+    let req_skip = Request::builder()
+        .method("GET")
+        .uri("/api/dashboard/media?include_emby=false")
+        .header(header::AUTHORIZATION, "Bearer dashboard-media-token")
+        .body(Body::empty())
+        .unwrap();
+    let (st_skip, _, body_skip) = call_router(state.clone(), req_skip).await;
+    assert_eq!(st_skip, StatusCode::OK);
+    assert_eq!(
+        emby_hits.load(Ordering::SeqCst),
+        0,
+        "include_emby=false must not send any HTTP requests to Emby"
+    );
+    let resp_skip: DashboardMediaResp = serde_json::from_str(&body_skip).unwrap();
+    assert!(!resp_skip.emby_connected);
+    assert!(resp_skip.emby_summaries.is_empty());
+    assert!(resp_skip.latest_items.is_empty());
+    assert_eq!(resp_skip.today_added_count, 0);
+    assert_eq!(resp_skip.today_deleted_count, 0);
+    assert_eq!(resp_skip.recent_added.len(), 1);
+    assert_eq!(resp_skip.recent_added[0].media_title, "Dune");
+    assert!(resp_skip.recent_added[0].poster_url.is_none());
+    assert!(resp_skip.recent_added[0].emby_web_url.is_none());
+    assert_eq!(resp_skip.recent_deleted.len(), 1);
+    assert_eq!(resp_skip.recent_deleted[0].media_title, "Severance");
+
+    // Verify default GET /api/dashboard/media preserves full Emby snapshot and poster enrichment
+    let req_default = Request::builder()
+        .method("GET")
+        .uri("/api/dashboard/media")
+        .header(header::AUTHORIZATION, "Bearer dashboard-media-token")
+        .body(Body::empty())
+        .unwrap();
+    let (st_default, _, body_default) = call_router(state, req_default).await;
+    assert_eq!(st_default, StatusCode::OK);
+    assert_eq!(
+        emby_hits.load(Ordering::SeqCst),
+        4,
+        "default /api/dashboard/media must query all 4 Emby dashboard endpoints"
+    );
+    let resp_default: DashboardMediaResp = serde_json::from_str(&body_default).unwrap();
+    assert!(resp_default.emby_connected);
+    assert_eq!(resp_default.emby_summaries.len(), 1);
+    assert_eq!(resp_default.latest_items.len(), 1);
+    assert_eq!(resp_default.today_added_count, 1);
+    assert_eq!(resp_default.today_deleted_count, 1);
+    assert_eq!(resp_default.recent_added.len(), 1);
+    assert_eq!(
+        resp_default.recent_added[0].poster_url.as_deref(),
+        Some("/api/emby/poster/emby-test/item-1")
+    );
+    assert!(resp_default.recent_added[0].emby_web_url.is_some());
+}

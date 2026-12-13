@@ -31,6 +31,11 @@ export const authApi = {
   getConfig: (opts?: ApiRequestOptions) => req<AppConfig>('/api/config', { signal: opts?.signal }),
   saveConfig: (cfg: AppConfig) =>
     req<AppConfig>('/api/config', { method: 'PUT', body: JSON.stringify(cfg) }),
-  getDashboardMedia: (opts?: ApiRequestOptions) =>
-    req<DashboardMediaResp>('/api/dashboard/media', { signal: opts?.signal }),
+  getDashboardMedia: (opts?: ApiRequestOptions & { includeEmby?: boolean }) =>
+    req<DashboardMediaResp>(
+      opts?.includeEmby === false
+        ? '/api/dashboard/media?include_emby=false'
+        : '/api/dashboard/media',
+      { signal: opts?.signal }
+    ),
 };
