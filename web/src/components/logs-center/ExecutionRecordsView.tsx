@@ -1,7 +1,8 @@
-import { useCallback, useEffect, useId, useMemo, useState } from 'react';
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { RefreshCw } from 'lucide-react';
 import type { DashboardMediaResp, SyncExecutionStats } from '../../types';
 import { authApi } from '../../api/auth';
+import { isAbortError } from '../../api/client';
 import { logsApi } from '../../api/logs';
 import { getErrorMessage } from '../../utils/error';
 import { LazyModalPresence, UnderlineTabs, btnSecondaryCls } from '../UiPrimitives';
@@ -36,25 +37,51 @@ export function ExecutionRecordsView({ notify }: { notify: LogsNotifyFn }) {
   const [mediaKindFilter, setMediaKindFilter] = useState<MediaKindFilter>('ALL');
   const [detail, setDetail] = useState<ExecutionDetailItem | null>(null);
   const [loading, setLoading] = useState(false);
+  const abortControllerRef = useRef<AbortController | null>(null);
+  const requestSeqRef = useRef(0);
 
-  const loadRecords = useCallback(async () => {
+  const loadRecords = useCallback(() => {
+    abortControllerRef.current?.abort();
+    const controller = new AbortController();
+    abortControllerRef.current = controller;
+    const requestId = ++requestSeqRef.current;
+
     setLoading(true);
-    try {
-      const [hist, media] = await Promise.all([
-        logsApi.listHistory(),
-        authApi.getDashboardMedia().catch(() => null),
-      ]);
-      setHistory(hist);
-      if (media) setMediaData(media);
-    } catch (e: unknown) {
-      notify('error', getErrorMessage(e));
-    } finally {
-      setLoading(false);
-    }
+
+    void logsApi
+      .listHistory({ signal: controller.signal })
+      .then((hist) => {
+        if (controller.signal.aborted || requestSeqRef.current !== requestId) return;
+        setHistory(hist);
+      })
+      .catch((e: unknown) => {
+        if (controller.signal.aborted || requestSeqRef.current !== requestId || isAbortError(e)) {
+          return;
+        }
+        notify('error', getErrorMessage(e));
+      })
+      .finally(() => {
+        if (controller.signal.aborted || requestSeqRef.current !== requestId) return;
+        setLoading(false);
+      });
+
+    void authApi
+      .getDashboardMedia({ includeEmby: false, signal: controller.signal })
+      .then((media) => {
+        if (controller.signal.aborted || requestSeqRef.current !== requestId) return;
+        setMediaData(media);
+      })
+      .catch(() => {
+        // Tolerate media endpoint failure gracefully; keep previous snapshot
+      });
   }, [notify]);
 
   useEffect(() => {
     loadRecords();
+    return () => {
+      abortControllerRef.current?.abort();
+      abortControllerRef.current = null;
+    };
   }, [loadRecords]);
 
   const taskNames = useMemo(

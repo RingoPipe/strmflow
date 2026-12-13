@@ -315,6 +315,22 @@
   animation: status-ring-pulse 2.2s cubic-bezier(0.2, 0, 0, 1) infinite;
 }
 
+@keyframes toast-countdown {
+  from {
+    transform: scaleX(var(--toast-progress-from, 1));
+  }
+  to {
+    transform: scaleX(0);
+  }
+}
+
+.toast-countdown-bar {
+  transform-origin: left center;
+  animation-name: toast-countdown;
+  animation-timing-function: linear;
+  animation-fill-mode: forwards;
+}
+
 ::-webkit-scrollbar {
   width: 6px;
   height: 6px;
@@ -352,6 +368,12 @@
   }
 
   .status-pulse-ring {
+    animation: none !important;
+    display: none !important;
+  }
+
+  .toast-countdown-track,
+  .toast-countdown-bar {
     animation: none !important;
     display: none !important;
   }
