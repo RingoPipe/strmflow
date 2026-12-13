@@ -150,4 +150,32 @@ describe('UnderlineTabs and TabPanel', () => {
     expect(screen.getByText('定时调度面板')).toBeInTheDocument();
     expect(screen.queryByText('基础配置面板')).not.toBeInTheDocument();
   });
+
+  it('derives deterministic aria-controls panelId from idPrefix when panelId is omitted', () => {
+    render(
+      <div>
+        <UnderlineTabs
+          ariaLabel="默认面板测试"
+          idPrefix="auto-tabs"
+          active="first"
+          onChange={vi.fn()}
+          tabs={[
+            { key: 'first', label: '第一项' },
+            { key: 'second', label: '第二项' },
+          ]}
+        />
+        <TabPanel id="auto-tabs-panel-first" labelledBy="auto-tabs-tab-first">
+          内容一
+        </TabPanel>
+      </div>
+    );
+
+    const firstTab = screen.getByRole('tab', { name: '第一项' });
+    expect(firstTab).toHaveAttribute('id', 'auto-tabs-tab-first');
+    expect(firstTab).toHaveAttribute('aria-controls', 'auto-tabs-panel-first');
+    expect(screen.getByRole('tabpanel', { name: '第一项' })).toHaveAttribute(
+      'id',
+      'auto-tabs-panel-first'
+    );
+  });
 });

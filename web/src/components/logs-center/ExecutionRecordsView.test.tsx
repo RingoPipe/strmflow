@@ -183,4 +183,128 @@ describe('ExecutionRecordsView', () => {
     expect(await screen.findByRole('button', { name: 'Movies Sync' })).toBeInTheDocument();
     expect(notify).not.toHaveBeenCalled();
   });
+
+  it('renders batch history immediately while media request is pending and requests include_emby=false', async () => {
+    const user = userEvent.setup();
+    const notify = vi.fn();
+    let resolveMedia!: (value: DashboardMediaResp) => void;
+    const mediaPromise = new Promise<DashboardMediaResp>((resolve) => {
+      resolveMedia = resolve;
+    });
+
+    const calls = installFetchRouter({
+      'GET /api/history': () => [
+        [
+          '2026-01-02T12:00:00Z',
+          makeStats({
+            task_name: 'Movies Sync',
+            strm_created: 3,
+            sample_actions: ['[+STRM] Movies/Arrival.strm'],
+          }),
+        ],
+      ],
+      'GET /api/dashboard/media?include_emby=false': () => mediaPromise,
+    });
+
+    const { container } = render(<ExecutionRecordsView notify={notify} />);
+
+    // Batch history renders and loading spinner stops while media request is still unresolved
+    expect(await screen.findByText('Movies/Arrival.strm')).toBeInTheDocument();
+    await waitFor(() => {
+      expect(container.querySelector('.animate-spin')).toBeNull();
+    });
+    expect(calls.some((c) => c.url === '/api/dashboard/media?include_emby=false')).toBe(true);
+    expect(calls.some((c) => c.url === '/api/dashboard/media')).toBe(false);
+    expect(notify).not.toHaveBeenCalled();
+
+    // Media tab populates independently once the media request resolves
+    resolveMedia(makeMediaResp());
+    await user.click(screen.getByRole('tab', { name: /媒体增删明细/ }));
+    expect(await screen.findByText('Dune')).toBeInTheDocument();
+    expect(screen.getByText('Severance')).toBeInTheDocument();
+  });
+
+  it('ignores stale out-of-order responses on rapid refresh and does not notify after unmount', async () => {
+    const user = userEvent.setup();
+    const notify = vi.fn();
+
+    const historyResolvers: Array<(value: [string, SyncExecutionStats][]) => void> = [];
+    const historyRejecters: Array<(err: unknown) => void> = [];
+    const mediaResolvers: Array<(value: DashboardMediaResp) => void> = [];
+
+    installFetchRouter({
+      'GET /api/history': () =>
+        new Promise<[string, SyncExecutionStats][]>((resolve, reject) => {
+          historyResolvers.push(resolve);
+          historyRejecters.push(reject);
+        }),
+      'GET /api/dashboard/media?include_emby=false': () =>
+        new Promise<DashboardMediaResp>((resolve) => {
+          mediaResolvers.push(resolve);
+        }),
+    });
+
+    const { unmount } = render(<ExecutionRecordsView notify={notify} />);
+    await waitFor(() => {
+      expect(historyResolvers).toHaveLength(1);
+      expect(mediaResolvers).toHaveLength(1);
+    });
+
+    // Trigger rapid second refresh before first completes
+    await user.click(screen.getByRole('button', { name: /刷新/ }));
+    await waitFor(() => {
+      expect(historyResolvers).toHaveLength(2);
+      expect(mediaResolvers).toHaveLength(2);
+    });
+
+    // Resolve newer request (#2) first
+    historyResolvers[1]([
+      [
+        '2026-01-02T13:00:00Z',
+        makeStats({
+          task_name: 'Newer Task',
+          strm_created: 2,
+          sample_actions: ['[+STRM] Movies/Newer.strm'],
+        }),
+      ],
+    ]);
+    const newerMedia = makeMediaResp();
+    newerMedia.recent_added[0].media_title = 'Newer Movie';
+    mediaResolvers[1](newerMedia);
+
+    expect(await screen.findByRole('button', { name: 'Newer Task' })).toBeInTheDocument();
+
+    // Now resolve stale request (#1) out of order; state must ignore it
+    historyResolvers[0]([
+      [
+        '2026-01-02T10:00:00Z',
+        makeStats({
+          task_name: 'Stale Task',
+          strm_created: 1,
+          sample_actions: ['[+STRM] Movies/Stale.strm'],
+        }),
+      ],
+    ]);
+    const staleMedia = makeMediaResp();
+    staleMedia.recent_added[0].media_title = 'Stale Movie';
+    mediaResolvers[0](staleMedia);
+
+    await user.click(screen.getByRole('tab', { name: /媒体增删明细/ }));
+    expect(await screen.findByText('Newer Movie')).toBeInTheDocument();
+    expect(screen.queryByText('Stale Movie')).not.toBeInTheDocument();
+
+    await user.click(screen.getByRole('tab', { name: /执行批次记录/ }));
+    expect(screen.getByRole('button', { name: 'Newer Task' })).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Stale Task' })).not.toBeInTheDocument();
+
+    // Start a third refresh, unmount immediately, then reject it; notify must not fire
+    await user.click(screen.getByRole('button', { name: /刷新/ }));
+    await waitFor(() => {
+      expect(historyRejecters).toHaveLength(3);
+    });
+    unmount();
+    historyRejecters[2](new Error('post-unmount failure'));
+    await Promise.resolve();
+    expect(notify).not.toHaveBeenCalled();
+  });
 });

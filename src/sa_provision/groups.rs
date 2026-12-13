@@ -266,19 +266,34 @@ impl SaProvisionService {
             })
             .collect();
 
-        let mut deleted_sas = 0usize;
-        for aid in account_ids {
-            if other_pool_members.contains(aid) || primary_drive_accounts.contains(aid) {
-                continue;
-            }
-            if let Some(acc) = self.db.get_account(aid).await? {
-                if acc.is_service_account() {
-                    self.db.delete_account(aid).await?;
-                    self.gdrive.invalidate_account_cache(aid);
-                    deleted_sas += 1;
-                }
-            }
+        let candidate_ids: Vec<String> = account_ids
+            .iter()
+            .filter(|aid| {
+                !other_pool_members.contains(*aid) && !primary_drive_accounts.contains(*aid)
+            })
+            .cloned()
+            .collect();
+        if candidate_ids.is_empty() {
+            return Ok(0);
         }
-        Ok(deleted_sas)
+
+        let acc_map = self.db.get_accounts_by_ids(&candidate_ids).await?;
+        let targets: HashSet<String> = acc_map
+            .into_iter()
+            .filter(|(_, acc)| acc.is_service_account())
+            .map(|(id, _)| id)
+            .collect();
+        if targets.is_empty() {
+            return Ok(0);
+        }
+
+        let (deleted_ids, _, _) = self
+            .db
+            .cleanup_delete_accounts_tx(&targets, false, false, "")
+            .await?;
+        for aid in &deleted_ids {
+            self.gdrive.invalidate_account_cache(aid);
+        }
+        Ok(deleted_ids.len())
     }
 }

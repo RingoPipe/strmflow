@@ -103,17 +103,25 @@ async fn create_cloud_folder_levels(
             })
             .buffer_unordered(level_concurrency);
 
+        let mut level_created: Vec<(String, CloudNode)> = Vec::new();
         let mut first_err: Option<anyhow::Error> = None;
         while let Some(res) = level_stream.next().await {
             match res {
-                Ok((src_id, created)) => match coord.db.upsert_node(&created).await {
-                    Ok(_) => {
+                Ok(pair) => level_created.push(pair),
+                Err(e) if first_err.is_none() => first_err = Some(e),
+                Err(_) => {}
+            }
+        }
+        if !level_created.is_empty() {
+            let nodes_to_upsert: Vec<CloudNode> =
+                level_created.iter().map(|(_, n)| n.clone()).collect();
+            match coord.db.upsert_nodes_batch(&nodes_to_upsert).await {
+                Ok(()) => {
+                    created_count += level_created.len();
+                    for (src_id, created) in level_created {
                         id_map.insert(src_id, created.id);
-                        created_count += 1;
                     }
-                    Err(e) if first_err.is_none() => first_err = Some(e),
-                    Err(_) => {}
-                },
+                }
                 Err(e) if first_err.is_none() => first_err = Some(e),
                 Err(_) => {}
             }
@@ -154,15 +162,19 @@ async fn copy_cloud_folder_files(
         })
         .buffer_unordered(file_concurrency);
 
-    let mut copied = 0usize;
+    let mut copied_nodes: Vec<CloudNode> = Vec::new();
     let mut first_err: Option<anyhow::Error> = None;
     while let Some(res) = file_stream.next().await {
         match res {
-            Ok(cf) => match coord.db.upsert_node(&cf).await {
-                Ok(_) => copied += 1,
-                Err(e) if first_err.is_none() => first_err = Some(e),
-                Err(_) => {}
-            },
+            Ok(cf) => copied_nodes.push(cf),
+            Err(e) if first_err.is_none() => first_err = Some(e),
+            Err(_) => {}
+        }
+    }
+    let mut copied = 0usize;
+    if !copied_nodes.is_empty() {
+        match coord.db.upsert_nodes_batch(&copied_nodes).await {
+            Ok(()) => copied = copied_nodes.len(),
             Err(e) if first_err.is_none() => first_err = Some(e),
             Err(_) => {}
         }

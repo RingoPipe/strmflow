@@ -3,10 +3,11 @@ use strmflow::gdrive::PoolErrorKind;
 use strmflow::metrics::{
     dec_active_job, dec_sqlite_active_readers, http_status_class, inc_active_job,
     inc_sqlite_active_readers, install_prometheus_recorder, normalize_http_method,
-    pool_error_kind_label, record_gdrive_api_call, record_gdrive_pool_error,
-    record_gdrive_rate_slot_wait, record_gdrive_retry, record_http_request,
-    record_sqlite_reader_wait, record_sqlite_writer_wait, record_sync_incremental_overflow,
-    record_sync_run, record_workflow_run, refresh_scrape_gauges, set_pending_approval_batches,
+    pool_error_kind_label, record_background_error, record_background_task_panic,
+    record_gdrive_api_call, record_gdrive_pool_error, record_gdrive_rate_slot_wait,
+    record_gdrive_retry, record_http_request, record_sqlite_reader_wait, record_sqlite_writer_wait,
+    record_sync_incremental_overflow, record_sync_run, record_watch_renewal, record_workflow_run,
+    refresh_scrape_gauges, set_pending_approval_batches,
 };
 
 #[test]
@@ -78,6 +79,11 @@ fn test_metrics_updates_and_prometheus_snapshot_serialization() {
     record_workflow_run("success", 0.5);
     record_workflow_run("unexpected_state", -2.0);
 
+    record_background_task_panic("scheduled");
+    record_background_error("scheduler", "load_config");
+    record_watch_renewal("renewed");
+    record_watch_renewal("error");
+
     inc_active_job("metrics_suite_job");
     inc_active_job("metrics_suite_job");
     dec_active_job("metrics_suite_job");
@@ -123,6 +129,16 @@ fn test_metrics_updates_and_prometheus_snapshot_serialization() {
 
     assert!(snapshot.contains(r#"strmflow_workflow_runs_total{status="success"} 1"#));
     assert!(snapshot.contains(r#"strmflow_workflow_runs_total{status="other"} 1"#));
+
+    assert!(snapshot.contains("# TYPE strmflow_background_task_panics_total counter"));
+    assert!(snapshot.contains(r#"strmflow_background_task_panics_total{pool="scheduled"} 1"#));
+    assert!(snapshot.contains("# TYPE strmflow_background_errors_total counter"));
+    assert!(snapshot.contains(
+        r#"strmflow_background_errors_total{component="scheduler",kind="load_config"} 1"#
+    ));
+    assert!(snapshot.contains("# TYPE strmflow_watch_renewals_total counter"));
+    assert!(snapshot.contains(r#"strmflow_watch_renewals_total{outcome="renewed"} 1"#));
+    assert!(snapshot.contains(r#"strmflow_watch_renewals_total{outcome="error"} 1"#));
 
     assert!(snapshot.contains(r#"strmflow_active_jobs{kind="metrics_suite_job"} 1"#));
     assert!(snapshot.contains("strmflow_pending_approval_batches 3"));

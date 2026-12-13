@@ -751,6 +751,116 @@ async fn test_run_shutdown_teardown_flushes_logs_before_wal_checkpoint_truncates
     }
 }
 
+fn parse_prometheus_counter(snapshot: &str, metric_prefix: &str) -> u64 {
+    snapshot
+        .lines()
+        .find_map(|line| {
+            line.strip_prefix(metric_prefix)
+                .and_then(|rest| rest.trim().parse::<u64>().ok())
+        })
+        .unwrap_or(0)
+}
+
+#[tokio::test]
+async fn test_join_set_reaping_and_draining_log_and_count_panics() {
+    let metrics_handle =
+        strmflow::metrics::install_prometheus_recorder().expect("install prometheus recorder");
+
+    let tmp = tempfile::TempDir::new().unwrap();
+    let db = Database::open(&tmp.path().join("joinset_panic.db")).unwrap();
+    let coord = SyncCoordinator::new(
+        db,
+        GoogleDriveHub::new("", 4.0).unwrap(),
+        IntegrationDispatcher::new().unwrap(),
+    );
+
+    let sched_key = r#"strmflow_background_task_panics_total{pool="scheduled"}"#;
+    let webhook_key = r#"strmflow_background_task_panics_total{pool="webhook"}"#;
+
+    // Non-blocking try_join_next reaping catches panics, logs them, and increments counter.
+    let before_sched = parse_prometheus_counter(&metrics_handle.render(), sched_key);
+    let mut sched_tasks = tokio::task::JoinSet::new();
+    let ok_done = Arc::new(Notify::new());
+    let ok_done_c = Arc::clone(&ok_done);
+    sched_tasks.spawn(async move {
+        ok_done_c.notify_one();
+    });
+    sched_tasks.spawn(async {
+        panic!("simulated scheduled reap panic");
+    });
+    ok_done.notified().await;
+
+    let mut reaped_panics = 0usize;
+    tokio::time::timeout(Duration::from_secs(2), async {
+        while !sched_tasks.is_empty() {
+            reaped_panics += strmflow::metrics::reap_join_set_finished(
+                &mut sched_tasks,
+                "scheduled",
+                Some(&coord),
+            );
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("scheduled tasks should finish and be reaped");
+
+    assert_eq!(reaped_panics, 1);
+    let after_sched = parse_prometheus_counter(&metrics_handle.render(), sched_key);
+    assert_eq!(after_sched, before_sched + 1);
+    assert!(
+        coord
+            .log_ring
+            .lock()
+            .iter()
+            .any(|e| e.level == "ERROR" && e.message.contains("simulated scheduled reap panic")),
+        "reaped panic must be emitted to realtime log ring"
+    );
+
+    // drain_join_set catches panics, logs them, and increments counter.
+    let before_webhook = parse_prometheus_counter(&metrics_handle.render(), webhook_key);
+    let mut webhook_tasks = tokio::task::JoinSet::new();
+    webhook_tasks.spawn(async {
+        panic!("simulated webhook drain panic");
+    });
+    let drained = drain_join_set(
+        &mut webhook_tasks,
+        Duration::from_secs(2),
+        "webhook",
+        Some(&coord),
+    )
+    .await;
+    assert!(drained);
+    let after_webhook = parse_prometheus_counter(&metrics_handle.render(), webhook_key);
+    assert_eq!(after_webhook, before_webhook + 1);
+    assert!(
+        coord
+            .log_ring
+            .lock()
+            .iter()
+            .any(|e| e.level == "ERROR" && e.message.contains("simulated webhook drain panic")),
+        "drained panic must be emitted to realtime log ring"
+    );
+
+    // Aborted/cancelled tasks on drain timeout must NOT increment the panic counter.
+    let mut stalled_tasks = tokio::task::JoinSet::new();
+    stalled_tasks.spawn(async {
+        std::future::pending::<()>().await;
+    });
+    let drained_stalled = drain_join_set(
+        &mut stalled_tasks,
+        Duration::from_millis(50),
+        "webhook",
+        Some(&coord),
+    )
+    .await;
+    assert!(!drained_stalled);
+    let after_abort = parse_prometheus_counter(&metrics_handle.render(), webhook_key);
+    assert_eq!(
+        after_abort, after_webhook,
+        "aborted task must not be counted as a panic"
+    );
+}
+
 #[tokio::test]
 async fn test_sqlite_maintenance_scheduler_checkpoints_wal_and_prunes_self_uploads() {
     let now = Instant::now();

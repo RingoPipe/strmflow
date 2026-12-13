@@ -3,6 +3,7 @@ import type { DriveRecord } from '../../../types';
 import { drivesApi } from '../../../api/drives';
 import {
   Modal,
+  ScrollableTable,
   btnPrimaryCls,
   btnSecondaryCls,
   tableTdCls,
@@ -66,12 +67,18 @@ export function DiscoveredDrivesModal({
         </button>
       }
     >
-      <table className="w-full border-collapse">
+      <ScrollableTable label="可访问共享盘列表">
         <thead>
           <tr>
-            <th className={tableThCls}>共享盘名称</th>
-            <th className={tableThCls}>Drive ID</th>
-            <th className={`${tableThCls} text-right`}>状态</th>
+            <th scope="col" className={tableThCls}>
+              共享盘名称
+            </th>
+            <th scope="col" className={tableThCls}>
+              Drive ID
+            </th>
+            <th scope="col" className={`${tableThCls} text-right`}>
+              状态
+            </th>
           </tr>
         </thead>
         <tbody>
@@ -132,7 +139,7 @@ export function DiscoveredDrivesModal({
             );
           })}
         </tbody>
-      </table>
+      </ScrollableTable>
     </Modal>
   );
 }

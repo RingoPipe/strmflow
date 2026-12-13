@@ -2161,3 +2161,61 @@ async fn test_fallback_router_returns_503_on_post_when_config_load_fails() {
         .unwrap();
     assert_ne!(get_resp.status(), StatusCode::SERVICE_UNAVAILABLE);
 }
+
+#[tokio::test]
+async fn test_fallback_router_static_asset_404_and_cache_control() {
+    use tower::ServiceExt;
+
+    let (_tmp, _db, app) = build_test_app();
+
+    // Missing hashed JS chunks and static asset files must return 404 with no-store
+    // instead of falling back to 200 OK index.html.
+    for uri in ["/assets/FileManagerPanel-stale.js", "/missing.css"] {
+        let resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("GET")
+                    .uri(uri)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::NOT_FOUND, "uri={}", uri);
+        assert_eq!(
+            resp.headers()
+                .get(header::CACHE_CONTROL)
+                .and_then(|v| v.to_str().ok()),
+            Some("no-store"),
+            "uri={}",
+            uri
+        );
+    }
+
+    // SPA routes and root index.html must never be cached across deployments.
+    if EmbeddedUiAssets::get("index.html").is_some() {
+        for uri in ["/", "/files"] {
+            let resp = app
+                .clone()
+                .oneshot(
+                    Request::builder()
+                        .method("GET")
+                        .uri(uri)
+                        .body(Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(resp.status(), StatusCode::OK, "uri={}", uri);
+            assert_eq!(
+                resp.headers()
+                    .get(header::CACHE_CONTROL)
+                    .and_then(|v| v.to_str().ok()),
+                Some("no-cache, no-store, must-revalidate"),
+                "uri={}",
+                uri
+            );
+        }
+    }
+}

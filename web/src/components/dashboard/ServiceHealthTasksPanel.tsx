@@ -7,7 +7,14 @@ import type {
   OverviewResp,
   SyncTask,
 } from '../../types';
-import { Panel, StatusDot, btnGhostCls, tableTdCls, tableThCls } from '../UiPrimitives';
+import {
+  Panel,
+  ScrollableTable,
+  StatusDot,
+  btnGhostCls,
+  tableTdCls,
+  tableThCls,
+} from '../UiPrimitives';
 import { resolveTaskPaths } from './dashboardHelpers';
 
 interface ServiceHealthTasksPanelProps {
@@ -83,75 +90,83 @@ export function ServiceHealthTasksPanel({
         </div>
       }
     >
-      <div className="overflow-x-auto">
-        <table className="w-full border-collapse">
-          <thead>
+      <ScrollableTable label="同步任务与服务健康状态列表">
+        <thead>
+          <tr>
+            <th scope="col" className={tableThCls}>
+              任务名称
+            </th>
+            <th scope="col" className={tableThCls}>
+              模式
+            </th>
+            <th scope="col" className={tableThCls}>
+              网盘目录 → 本地输出
+            </th>
+            <th scope="col" className={tableThCls}>
+              源网盘 / 节点
+            </th>
+            <th scope="col" className={tableThCls}>
+              最近状态
+            </th>
+          </tr>
+        </thead>
+        <tbody>
+          {tasks.length === 0 ? (
             <tr>
-              <th className={tableThCls}>任务名称</th>
-              <th className={tableThCls}>模式</th>
-              <th className={tableThCls}>网盘目录 → 本地输出</th>
-              <th className={tableThCls}>源网盘 / 节点</th>
-              <th className={tableThCls}>最近状态</th>
+              <td colSpan={5} className="py-8 text-center text-sm text-ink-muted">
+                暂未配置同步任务
+              </td>
             </tr>
-          </thead>
-          <tbody>
-            {tasks.length === 0 ? (
-              <tr>
-                <td colSpan={5} className="py-8 text-center text-sm text-ink-muted">
-                  暂未配置同步任务
-                </td>
-              </tr>
-            ) : (
-              tasks.map((t) => {
-                const drv = drives.find((d) => d.drive_id === t.drive_id);
-                const { srcPath, dstPath } = resolveTaskPaths(t);
-                return (
-                  <tr
-                    key={t.id}
-                    onClick={() => onNavigate('tasks')}
-                    className="cursor-pointer hover:bg-slate-50/90 dark:hover:bg-zinc-800/50 transition-colors duration-150"
+          ) : (
+            tasks.map((t) => {
+              const drv = drives.find((d) => d.drive_id === t.drive_id);
+              const { srcPath, dstPath } = resolveTaskPaths(t);
+              return (
+                <tr
+                  key={t.id}
+                  onClick={() => onNavigate('tasks')}
+                  className="cursor-pointer hover:bg-slate-50/90 dark:hover:bg-zinc-800/50 transition-colors duration-150"
+                >
+                  <td className={`${tableTdCls} font-medium whitespace-nowrap`}>
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onNavigate('tasks');
+                      }}
+                      className="inline-flex items-center gap-2 text-left font-medium text-slate-900 dark:text-zinc-100 hover:text-blue-600 dark:hover:text-blue-400 rounded focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500/50 transition-colors"
+                    >
+                      <StatusDot
+                        on={t.enabled}
+                        label={t.name}
+                        statusText={t.enabled ? '已启用' : '已停用'}
+                      />
+                    </button>
+                  </td>
+                  <td className={`${tableTdCls} whitespace-nowrap`}>
+                    <span className="rounded-md bg-blue-50 dark:bg-blue-950/60 px-2 py-0.5 font-mono text-xs font-medium text-blue-600 dark:text-blue-400 uppercase">
+                      {t.strm_mode === 'local' ? 'LOCAL 挂载' : t.cloud_link_type}
+                    </span>
+                  </td>
+                  <td className={`${tableTdCls} font-mono text-xs text-ink-muted`}>
+                    {srcPath} → {dstPath}
+                  </td>
+                  <td
+                    className={`${tableTdCls} font-mono text-xs text-ink-muted whitespace-nowrap`}
                   >
-                    <td className={`${tableTdCls} font-medium whitespace-nowrap`}>
-                      <button
-                        type="button"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          onNavigate('tasks');
-                        }}
-                        className="inline-flex items-center gap-2 text-left font-medium text-slate-900 dark:text-zinc-100 hover:text-blue-600 dark:hover:text-blue-400 rounded focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500/50 transition-colors"
-                      >
-                        <StatusDot
-                          on={t.enabled}
-                          label={t.name}
-                          statusText={t.enabled ? '已启用' : '已停用'}
-                        />
-                      </button>
-                    </td>
-                    <td className={`${tableTdCls} whitespace-nowrap`}>
-                      <span className="rounded-md bg-blue-50 dark:bg-blue-950/60 px-2 py-0.5 font-mono text-xs font-medium text-blue-600 dark:text-blue-400 uppercase">
-                        {t.strm_mode === 'local' ? 'LOCAL 挂载' : t.cloud_link_type}
-                      </span>
-                    </td>
-                    <td className={`${tableTdCls} font-mono text-xs text-ink-muted`}>
-                      {srcPath} → {dstPath}
-                    </td>
-                    <td
-                      className={`${tableTdCls} font-mono text-xs text-ink-muted whitespace-nowrap`}
-                    >
-                      {drv ? `${drv.drive_name} · ${drv.total_nodes.toLocaleString()}` : t.drive_id}
-                    </td>
-                    <td
-                      className={`${tableTdCls} font-mono text-xs text-ink-muted whitespace-nowrap`}
-                    >
-                      {t.last_status || '就绪'}
-                    </td>
-                  </tr>
-                );
-              })
-            )}
-          </tbody>
-        </table>
-      </div>
+                    {drv ? `${drv.drive_name} · ${drv.total_nodes.toLocaleString()}` : t.drive_id}
+                  </td>
+                  <td
+                    className={`${tableTdCls} font-mono text-xs text-ink-muted whitespace-nowrap`}
+                  >
+                    {t.last_status || '就绪'}
+                  </td>
+                </tr>
+              );
+            })
+          )}
+        </tbody>
+      </ScrollableTable>
     </Panel>
   );
 }

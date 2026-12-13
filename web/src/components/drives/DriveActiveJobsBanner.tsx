@@ -1,5 +1,6 @@
 import { Loader2, Pause, Play, Square } from 'lucide-react';
 import type { ActiveJob, DriveRecord } from '../../types';
+import { ProgressBar } from '../UiPrimitives';
 import { DriveJobClock } from './driveHelpers';
 
 export function DriveActiveJobsBanner({
@@ -122,26 +123,21 @@ export function DriveActiveJobsBanner({
                   </span>
                 )}
               </div>
-              <div
-                className={`h-1.5 w-full overflow-hidden rounded-full ${
+              <ProgressBar
+                label={`${job.target_name} ${job.action_label}进度`}
+                value={pct}
+                valueText={pct !== null ? `${pct}% · ${job.phase}` : job.phase}
+                minFillPercent={4}
+                trackClassName={`h-1.5 w-full overflow-hidden rounded-full ${
                   isPaused ? 'bg-amber-100 dark:bg-zinc-800' : 'bg-blue-100 dark:bg-zinc-800'
                 }`}
-              >
-                {pct !== null ? (
-                  <div
-                    className={`h-full rounded-full transition-all duration-500 ${
-                      isPaused ? 'bg-amber-500 dark:bg-amber-400' : 'bg-blue-600 dark:bg-blue-500'
-                    }`}
-                    style={{ width: `${Math.max(4, pct)}%` }}
-                  />
-                ) : (
-                  <div
-                    className={`h-full w-2/5 rounded-full ${
-                      isPaused ? 'bg-amber-500/90' : 'bg-blue-500/90 animate-pulse'
-                    }`}
-                  />
-                )}
-              </div>
+                fillClassName={`h-full rounded-full transition-all duration-500 ${
+                  isPaused ? 'bg-amber-500 dark:bg-amber-400' : 'bg-blue-600 dark:bg-blue-500'
+                }`}
+                indeterminateClassName={`h-full w-2/5 rounded-full ${
+                  isPaused ? 'bg-amber-500/90' : 'bg-blue-500/90 animate-pulse'
+                }`}
+              />
             </div>
           );
         })}
@@ -166,9 +162,12 @@ export function DriveActiveJobsBanner({
                   </div>
                   <span className="font-mono text-[11px] text-ink-muted">启动中...</span>
                 </div>
-                <div className="h-1.5 w-full overflow-hidden rounded-full bg-blue-100 dark:bg-zinc-800">
-                  <div className="h-full w-1/4 rounded-full bg-blue-500/80 animate-pulse" />
-                </div>
+                <ProgressBar
+                  label={`${drv?.drive_name || did} ${info.label}进度`}
+                  value={null}
+                  valueText="启动中"
+                  indeterminateClassName="h-full w-1/4 rounded-full bg-blue-500/80 animate-pulse"
+                />
               </div>
             );
           })}

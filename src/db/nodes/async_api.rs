@@ -1,6 +1,7 @@
 use crate::db::Database;
 use crate::models::CloudNode;
 use anyhow::Result;
+use std::collections::HashMap;
 
 #[allow(dead_code)]
 impl Database {
@@ -17,6 +18,15 @@ impl Database {
     pub async fn upsert_node(&self, n: &CloudNode) -> Result<()> {
         let n = n.clone();
         self.run_blocking_write(move |db| db.upsert_node(&n)).await
+    }
+
+    pub async fn upsert_nodes_batch(&self, nodes: &[CloudNode]) -> Result<()> {
+        if nodes.is_empty() {
+            return Ok(());
+        }
+        let nodes = nodes.to_vec();
+        self.run_blocking_write(move |db| db.upsert_nodes_batch(&nodes))
+            .await
     }
 
     pub async fn delete_node_subtree(&self, folder_id: &str) -> Result<usize> {
@@ -42,6 +52,30 @@ impl Database {
         let file_id = file_id.to_string();
         let new_name = new_name.to_string();
         self.run_blocking_write(move |db| db.update_node_name(&file_id, &new_name))
+            .await
+    }
+
+    pub async fn update_nodes_name_and_resolve_paths_batch(
+        &self,
+        updates: &[(String, String)],
+    ) -> Result<HashMap<String, Option<String>>> {
+        if updates.is_empty() {
+            return Ok(HashMap::new());
+        }
+        let updates = updates.to_vec();
+        self.run_blocking_write(move |db| db.update_nodes_name_and_resolve_paths_batch(&updates))
+            .await
+    }
+
+    pub async fn update_nodes_parent_and_resolve_paths_batch(
+        &self,
+        updates: &[(String, String)],
+    ) -> Result<HashMap<String, Option<String>>> {
+        if updates.is_empty() {
+            return Ok(HashMap::new());
+        }
+        let updates = updates.to_vec();
+        self.run_blocking_write(move |db| db.update_nodes_parent_and_resolve_paths_batch(&updates))
             .await
     }
 

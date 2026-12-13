@@ -1,6 +1,14 @@
 import { Trash2 } from 'lucide-react';
 import type { EmbyServerConfig } from '../../types';
-import { Panel, Switch, btnDangerCls, btnGhostCls, tableTdCls, tableThCls } from '../UiPrimitives';
+import {
+  Panel,
+  ScrollableTable,
+  Switch,
+  btnDangerCls,
+  btnGhostCls,
+  tableTdCls,
+  tableThCls,
+} from '../UiPrimitives';
 import { formatRefreshTriggers } from './embyPluginHelpers';
 
 interface EmbyServersTableProps {
@@ -20,17 +28,33 @@ export function EmbyServersTable({
 }: EmbyServersTableProps) {
   return (
     <Panel noPad>
-      <table className="w-full border-collapse">
+      <ScrollableTable label="Emby 与 Jellyfin 服务器列表">
         <thead>
           <tr>
-            <th className={tableThCls}>启用</th>
-            <th className={tableThCls}>名称</th>
-            <th className={tableThCls}>内网地址</th>
-            <th className={tableThCls}>公网地址</th>
-            <th className={tableThCls}>延迟</th>
-            <th className={tableThCls}>触发范围</th>
-            <th className={tableThCls}>路径映射</th>
-            <th className={`${tableThCls} text-right`}>操作</th>
+            <th scope="col" className={tableThCls}>
+              启用
+            </th>
+            <th scope="col" className={tableThCls}>
+              名称
+            </th>
+            <th scope="col" className={tableThCls}>
+              内网地址
+            </th>
+            <th scope="col" className={tableThCls}>
+              公网地址
+            </th>
+            <th scope="col" className={tableThCls}>
+              延迟
+            </th>
+            <th scope="col" className={tableThCls}>
+              触发范围
+            </th>
+            <th scope="col" className={tableThCls}>
+              路径映射
+            </th>
+            <th scope="col" className={`${tableThCls} text-right`}>
+              操作
+            </th>
           </tr>
         </thead>
         <tbody>
@@ -93,7 +117,7 @@ export function EmbyServersTable({
             ))
           )}
         </tbody>
-      </table>
+      </ScrollableTable>
     </Panel>
   );
 }

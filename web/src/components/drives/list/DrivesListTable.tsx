@@ -1,7 +1,7 @@
 import { useMemo } from 'react';
 import type { AccountPool, ActiveJob, DriveRecord, GoogleAccount } from '../../../types';
 import { buildCarrierLookupIndex } from '../../../utils/streamCalibration';
-import { Panel, stickyActionThCls, tableThCls } from '../../UiPrimitives';
+import { Panel, ScrollableTable, stickyActionThCls, tableThCls } from '../../UiPrimitives';
 import { stickyActionScrollCls } from '../../ui/styles';
 import { DriveListRow } from './DriveListRow';
 import { buildDriveRowViewModel, resolveDriveCarrierMeta } from './driveListHelpers';
@@ -37,48 +37,58 @@ export function DrivesListTable({
 
   return (
     <Panel noPad>
-      <div className={stickyActionScrollCls}>
-        <table className="w-full border-collapse">
-          <thead>
+      <ScrollableTable label="网盘列表" className={stickyActionScrollCls}>
+        <thead>
+          <tr>
+            <th scope="col" className={tableThCls}>
+              网盘名称 / Drive ID
+            </th>
+            <th scope="col" className={tableThCls}>
+              所属账号
+            </th>
+            <th scope="col" className={tableThCls}>
+              索引节点数 / 同步进度
+            </th>
+            <th scope="col" className={tableThCls}>
+              游标 / Push 状态
+            </th>
+            <th scope="col" className={tableThCls}>
+              备注
+            </th>
+            <th scope="col" className={stickyActionThCls}>
+              操作
+            </th>
+          </tr>
+        </thead>
+        <tbody>
+          {drives.length === 0 ? (
             <tr>
-              <th className={tableThCls}>网盘名称 / Drive ID</th>
-              <th className={tableThCls}>所属账号</th>
-              <th className={tableThCls}>索引节点数 / 同步进度</th>
-              <th className={tableThCls}>游标 / Push 状态</th>
-              <th className={tableThCls}>备注</th>
-              <th className={stickyActionThCls}>操作</th>
+              <td colSpan={6} className="py-12 text-center text-xs text-ink-muted">
+                暂未添加网盘
+              </td>
             </tr>
-          </thead>
-          <tbody>
-            {drives.length === 0 ? (
-              <tr>
-                <td colSpan={6} className="py-12 text-center text-xs text-ink-muted">
-                  暂未添加网盘
-                </td>
-              </tr>
-            ) : (
-              drives.map((drive) => {
-                const row = buildDriveRowViewModel(
-                  drive,
-                  accounts,
-                  pools,
-                  driveJobById,
-                  pendingJobs,
-                  carrierMetaByDriveId.get(drive.drive_id)
-                );
-                return (
-                  <DriveListRow
-                    key={drive.drive_id}
-                    row={row}
-                    jobsFetchedAt={jobsFetchedAt}
-                    actions={actions}
-                  />
-                );
-              })
-            )}
-          </tbody>
-        </table>
-      </div>
+          ) : (
+            drives.map((drive) => {
+              const row = buildDriveRowViewModel(
+                drive,
+                accounts,
+                pools,
+                driveJobById,
+                pendingJobs,
+                carrierMetaByDriveId.get(drive.drive_id)
+              );
+              return (
+                <DriveListRow
+                  key={drive.drive_id}
+                  row={row}
+                  jobsFetchedAt={jobsFetchedAt}
+                  actions={actions}
+                />
+              );
+            })
+          )}
+        </tbody>
+      </ScrollableTable>
     </Panel>
   );
 }
