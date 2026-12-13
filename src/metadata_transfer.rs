@@ -334,7 +334,7 @@ impl MetadataTransferPipeline {
                         .await
                         .map_err(|e| anyhow!("元数据本地复制任务异常: {}", e))??;
                     } else if stream_to_path {
-                        hub.download_file_to_path_pooled(
+                        let dl_fut = hub.download_file_to_path_pooled(
                             &accts,
                             &pkey,
                             read_strat,
@@ -342,19 +342,37 @@ impl MetadataTransferPipeline {
                             &did,
                             &item.node.id,
                             &item.dst,
-                        )
-                        .await?;
+                        );
+                        if let Some(ref c) = ctrl_opt {
+                            tokio::select! {
+                                biased;
+                                _ = c.cancelled() => return Err(anyhow!("任务已取消")),
+                                r = dl_fut => { r?; }
+                            }
+                        } else {
+                            dl_fut.await?;
+                        }
                     } else {
-                        let bytes = hub
-                            .download_file_bytes_pooled(
-                                &accts,
-                                &pkey,
-                                read_strat,
-                                read_cd,
-                                &did,
-                                &item.node.id,
-                            )
-                            .await?;
+                        let dl_fut = hub.download_file_bytes_pooled(
+                            &accts,
+                            &pkey,
+                            read_strat,
+                            read_cd,
+                            &did,
+                            &item.node.id,
+                        );
+                        let bytes = if let Some(ref c) = ctrl_opt {
+                            tokio::select! {
+                                biased;
+                                _ = c.cancelled() => return Err(anyhow!("任务已取消")),
+                                r = dl_fut => r?,
+                            }
+                        } else {
+                            dl_fut.await?
+                        };
+                        if ctrl_opt.as_ref().is_some_and(|c| c.is_cancelled()) {
+                            return Err(anyhow!("任务已取消"));
+                        }
                         let dst = item.dst.clone();
                         tokio::task::spawn_blocking(move || -> Result<()> {
                             atomic_write_file(&dst, &bytes)
@@ -365,6 +383,10 @@ impl MetadataTransferPipeline {
                     Ok(())
                 }
                 .await;
+
+                if ctrl_opt.as_ref().is_some_and(|c| c.is_cancelled()) && res.is_err() {
+                    return None;
+                }
 
                 match &res {
                     Ok(()) => {
@@ -414,6 +436,10 @@ impl MetadataTransferPipeline {
                     Err(e) => errors.push((item.rel_path, e.to_string())),
                 }
             }
+        }
+
+        if effective_ctrl.is_cancelled() {
+            was_cancelled = true;
         }
 
         MetaDownloadOutcome {
