@@ -139,7 +139,7 @@ export function EditDriveModal({ ctrl }: { ctrl: DriveTreeController }) {
           const newEff = editDrive.watch_account_id || editDrive.account_id;
           if (oldEff !== newEff && Boolean(editDrive.original.watch_channel_id)) {
             return (
-              <p className="mt-1.5 text-[11px] text-amber-600 dark:text-amber-400">
+              <p className="mt-1.5 text-[11px] text-ink-warning">
                 提示：实际 Push
                 通知账号发生变更，保存后会自动停用旧通道，请重新点击「注册Push」以新通知账号开启。
               </p>
@@ -278,7 +278,7 @@ export function EditDriveModal({ ctrl }: { ctrl: DriveTreeController }) {
           className={inputCls}
         />
         {editDrive.drive_name.trim() !== editDrive.original.drive_name && (
-          <p className="mt-1.5 flex items-center gap-1 text-[11px] text-amber-600 dark:text-amber-400">
+          <p className="mt-1.5 flex items-center gap-1 text-[11px] text-ink-warning">
             <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
             即将更改网盘根节点名：请同步确认同步任务和 Rclone 映射前缀是否受影响。
           </p>

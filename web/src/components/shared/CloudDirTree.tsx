@@ -26,7 +26,7 @@ export function CloudTreeBreadcrumbs({
           <button
             type="button"
             onClick={() => onNavigate(b)}
-            className="text-blue-600 dark:text-blue-400 hover:underline font-medium"
+            className="text-ink-info hover:underline font-medium"
           >
             {b.name}
           </button>

@@ -147,7 +147,7 @@ export function DriveDedupeModal({ ctrl }: { ctrl: DriveTreeController }) {
         <div className="flex w-full flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-2 text-[11px] text-ink-muted">
             {activeDedupeJob ? (
-              <span className="inline-flex items-center gap-1.5 text-blue-600 dark:text-blue-400 font-medium">
+              <span className="inline-flex items-center gap-1.5 text-ink-info font-medium">
                 <Loader2 className="h-3 w-3 animate-spin shrink-0" />
                 后台整合执行中{dedupeJobPct !== null ? `（${dedupeJobPct}%）` : ''}
                 ，可随时关闭本弹窗
@@ -167,13 +167,13 @@ export function DriveDedupeModal({ ctrl }: { ctrl: DriveTreeController }) {
                     setShowDedupeModal(false);
                     if (activeDupDrv) openEditDriveModal(activeDupDrv);
                   }}
-                  className="text-blue-600 dark:text-blue-400 hover:underline font-medium"
+                  className="text-ink-info hover:underline font-medium"
                 >
                   换绑读写账号
                 </button>
               </>
             ) : !dedupeReport || !dedupeReport.dry_run ? (
-              <span className="text-blue-600 dark:text-blue-400">
+              <span className="text-ink-info">
                 请先点击「生成预览 (Dry-Run)」确认方案后再执行整合（移入回收站 30 天可恢复）
               </span>
             ) : (

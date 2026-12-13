@@ -35,7 +35,7 @@ export function AuditModalFooter({
           <>
             已勾选 <b className="text-slate-800 dark:text-zinc-100">{selectedCount}</b> 个账号
             {hasDangling && (
-              <span className="ml-2 text-amber-600 dark:text-amber-400">
+              <span className="ml-2 text-ink-warning">
                 + {audit.dangling_account_ids.length} 条悬空池引用将自动修剪
               </span>
             )}

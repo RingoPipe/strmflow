@@ -184,7 +184,7 @@ export function FilePaneContextMenu({ ctrl }: FilePaneContextMenuProps) {
               )}
 
               {selectedItems.length > 1 && (
-                <div className="px-3 py-1 text-[11px] font-semibold text-blue-600 dark:text-blue-400">
+                <div className="px-3 py-1 text-[11px] font-semibold text-ink-info">
                   已选 {selectedItems.length} 项批量操作
                 </div>
               )}
@@ -341,7 +341,7 @@ export function FilePaneContextMenu({ ctrl }: FilePaneContextMenuProps) {
                       onClose(false);
                       void handleDelete(batch);
                     }}
-                    className="w-full flex items-center justify-between gap-2 px-3 py-1.5 cursor-pointer hover:bg-red-50 dark:hover:bg-red-950/50 focus:bg-red-50 dark:focus:bg-red-950/50 data-[highlighted]:bg-red-50 dark:data-[highlighted]:bg-red-950/50 focus-visible:outline-focus-ring-danger focus-visible:outline-offset-[-2px] text-red-600 dark:text-red-400 text-left"
+                    className="w-full flex items-center justify-between gap-2 px-3 py-1.5 cursor-pointer hover:bg-surface-danger focus:bg-surface-danger data-[highlighted]:bg-surface-danger focus-visible:outline-focus-ring-danger focus-visible:outline-offset-[-2px] text-ink-danger text-left"
                   >
                     <span className="flex items-center gap-2">
                       <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />{' '}

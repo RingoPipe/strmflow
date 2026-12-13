@@ -33,8 +33,8 @@ describe('StreamPolicyControls', () => {
       const manualBtn = screen.getByRole('button', { name: '自定义并发' });
       const capBtn = screen.getByRole('button', { name: /高级上限/ });
 
-      expect(autoBtn).toHaveClass('text-blue-600');
-      expect(manualBtn).not.toHaveClass('text-blue-600');
+      expect(autoBtn).toHaveClass('text-ink-info');
+      expect(manualBtn).not.toHaveClass('text-ink-info');
       expect(capBtn).toHaveTextContent('高级上限');
       expect(capBtn.querySelector('svg.lucide-chevron-right')).toBeInTheDocument();
 
@@ -59,7 +59,7 @@ describe('StreamPolicyControls', () => {
         />
       );
 
-      expect(screen.getByRole('button', { name: '手动指定' })).toHaveClass('text-blue-600');
+      expect(screen.getByRole('button', { name: '手动指定' })).toHaveClass('text-ink-info');
       expect(screen.queryByRole('button', { name: /高级上限/ })).not.toBeInTheDocument();
     });
 

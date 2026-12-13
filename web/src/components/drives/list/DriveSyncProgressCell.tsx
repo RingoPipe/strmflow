@@ -55,11 +55,7 @@ export function DriveSyncProgressCell({
           </div>
         </div>
       ) : pendingJob ? (
-        <div
-          role="status"
-          aria-live="polite"
-          className="flex items-center gap-1.5 text-blue-600 dark:text-blue-400"
-        >
+        <div role="status" aria-live="polite" className="flex items-center gap-1.5 text-ink-info">
           <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
           <span>正在启动{pendingJob.label}...</span>
         </div>

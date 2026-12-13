@@ -86,7 +86,7 @@ describe('CleanupStepRows', () => {
     const errText = screen.getByText('403 Forbidden: insufficient permissions');
 
     expect(okText.parentElement?.className).toContain('text-ink-muted');
-    expect(failText.parentElement?.className).toContain('text-red-600');
+    expect(failText.parentElement?.className).toContain('text-ink-danger');
     expect(errText).toBeInTheDocument();
   });
 

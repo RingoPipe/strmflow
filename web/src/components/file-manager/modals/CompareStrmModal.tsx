@@ -182,21 +182,21 @@ export function CompareStrmModal({
         {result && (
           <>
             <div className="grid grid-cols-3 gap-3">
-              <div className="rounded-lg border border-emerald-200/80 dark:border-emerald-900/50 bg-emerald-50/50 dark:bg-emerald-950/20 px-4 py-3">
+              <div className="rounded-lg border border-border-success bg-surface-success px-4 py-3">
                 <div className="text-xs text-ink-muted">已匹配正常</div>
-                <div className="text-xl font-bold text-emerald-600 dark:text-emerald-400 mt-0.5">
+                <div className="text-xl font-bold text-ink-success mt-0.5">
                   {result.matched_count}
                 </div>
               </div>
-              <div className="rounded-lg border border-amber-200/80 dark:border-amber-900/50 bg-amber-50/50 dark:bg-amber-950/20 px-4 py-3">
+              <div className="rounded-lg border border-border-warning bg-surface-warning px-4 py-3">
                 <div className="text-xs text-ink-muted">云端有 · 本地缺失</div>
-                <div className="text-xl font-bold text-amber-600 dark:text-amber-400 mt-0.5">
+                <div className="text-xl font-bold text-ink-warning mt-0.5">
                   {result.missing_local.length}
                 </div>
               </div>
-              <div className="rounded-lg border border-red-200/80 dark:border-red-900/50 bg-red-50/50 dark:bg-red-950/20 px-4 py-3">
+              <div className="rounded-lg border border-border-danger bg-surface-danger px-4 py-3">
                 <div className="text-xs text-ink-muted">本地多余 · 孤儿 STRM</div>
-                <div className="text-xl font-bold text-red-600 dark:text-red-400 mt-0.5">
+                <div className="text-xl font-bold text-ink-danger mt-0.5">
                   {result.orphan_local.length}
                 </div>
               </div>
@@ -278,7 +278,7 @@ export function CompareStrmModal({
                     <span className="truncate font-mono text-slate-700 dark:text-zinc-300">
                       {o.rel_path}
                     </span>
-                    <span className="text-[11px] text-red-500 shrink-0">仅本地存在</span>
+                    <span className="text-[11px] text-ink-danger shrink-0">仅本地存在</span>
                   </div>
                 ))
               )}

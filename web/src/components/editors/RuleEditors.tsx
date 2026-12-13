@@ -161,7 +161,7 @@ export function RegexRulesEditor({
               <Play className="h-3.5 w-3.5" /> 测试匹配
             </button>
           </div>
-          {previewErr && <div className="text-xs text-red-600 dark:text-red-400">{previewErr}</div>}
+          {previewErr && <div className="text-xs text-ink-danger">{previewErr}</div>}
           {previewOut && (
             <div className="text-xs font-mono flex items-center gap-2">
               <span

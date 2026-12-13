@@ -72,7 +72,7 @@ export function CleanupStepRows({
         <div
           key={idx}
           className={`flex items-start gap-1.5 text-[11px] ${
-            s.ok ? 'text-ink-muted' : 'text-red-600 dark:text-red-400'
+            s.ok ? 'text-ink-muted' : 'text-ink-danger'
           }`}
         >
           {s.ok ? (

@@ -48,11 +48,7 @@ export function AuditToolbar({
           ))}
         </ToggleButtonGroup>
 
-        <button
-          type="button"
-          onClick={onSelectAllDead}
-          className="text-blue-600 hover:underline dark:text-blue-400"
-        >
+        <button type="button" onClick={onSelectAllDead} className="text-ink-info hover:underline">
           全选确定失效
         </button>
         <span className="text-ink-subtle">|</span>

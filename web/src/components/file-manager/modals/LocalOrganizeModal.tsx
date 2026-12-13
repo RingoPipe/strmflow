@@ -147,15 +147,11 @@ export function LocalOrganizeModal({
               </div>
               <div className="rounded-lg border border-slate-200 dark:border-zinc-800 py-2.5">
                 <div className="text-[11px] text-ink-muted">孤儿元数据</div>
-                <div className="text-lg font-bold text-amber-600 dark:text-amber-400">
-                  {report.orphan_metas}
-                </div>
+                <div className="text-lg font-bold text-ink-warning">{report.orphan_metas}</div>
               </div>
               <div className="rounded-lg border border-slate-200 dark:border-zinc-800 py-2.5">
                 <div className="text-[11px] text-ink-muted">0 字节文件</div>
-                <div className="text-lg font-bold text-red-600 dark:text-red-400">
-                  {report.zero_files}
-                </div>
+                <div className="text-lg font-bold text-ink-danger">{report.zero_files}</div>
               </div>
             </div>
 

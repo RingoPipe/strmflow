@@ -113,7 +113,7 @@ export function OAuthScopeReauthSection({
       </div>
 
       {hasNoOAuthScopes && (
-        <div className="rounded-md bg-red-50 dark:bg-red-950/40 px-2.5 py-1.5 text-[11px] text-red-600 dark:text-red-300">
+        <div className="rounded-md bg-surface-danger px-2.5 py-1.5 text-[11px] text-ink-danger">
           请至少保留一项授权权限，否则无法生成有效的 Google OAuth 链接。
         </div>
       )}

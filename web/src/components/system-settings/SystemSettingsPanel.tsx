@@ -84,7 +84,7 @@ export function SystemSettingsPanel({ config, onSaveConfig, notify }: SystemSett
               onClick={() => setSec(s.key)}
               className={`w-full flex items-center justify-between text-left rounded-md px-3 py-2.5 lg:py-2 min-h-[44px] lg:min-h-0 text-[13px] font-medium transition-colors ${
                 sec === s.key
-                  ? 'bg-blue-50 dark:bg-blue-950/60 text-blue-600 dark:text-blue-400 font-semibold'
+                  ? 'bg-surface-info text-ink-info font-semibold'
                   : 'text-ink-muted hover:bg-slate-50 dark:hover:bg-zinc-800'
               }`}
             >

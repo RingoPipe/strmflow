@@ -190,7 +190,7 @@ export function GcpApiEnableCard({
                     </div>
                     <div className="text-[10px] text-ink-muted truncate">{item.desc}</div>
                   </div>
-                  <span className="inline-flex items-center gap-1 shrink-0 text-[11px] font-medium text-blue-600 dark:text-blue-400 group-hover:underline">
+                  <span className="inline-flex items-center gap-1 shrink-0 text-[11px] font-medium text-ink-info group-hover:underline">
                     去启用 <ExternalLink className="h-3 w-3" />
                   </span>
                 </a>
