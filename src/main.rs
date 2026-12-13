@@ -8,60 +8,16 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 use strmflow::api::{build_router, ApiState};
+use strmflow::cli::CliArgs;
 use strmflow::db::{Database, DEFAULT_SELF_UPLOAD_TTL_SECS};
 use strmflow::engine::{renew_drive_watch_channel, should_renew_watch_channel, SyncCoordinator};
 use strmflow::gdrive::GoogleDriveHub;
 use strmflow::integrations::IntegrationDispatcher;
-use strmflow::logging::LogFormat;
 use strmflow::metrics::MetricsRuntimeOverrides;
 use strmflow::models::SyncTriggerMode;
 use tokio::time::{Instant, MissedTickBehavior};
 use tower_http::compression::CompressionLayer;
 use tracing_subscriber::EnvFilter;
-
-#[derive(Parser, Debug)]
-#[command(
-    name = "strmflow",
-    version,
-    about = "Cloud Drive Tree Monitor & STRM Sync Engine"
-)]
-struct CliArgs {
-    /// HTTP listen address (Web UI + REST API + GD Webhook)
-    #[arg(long, env = "STRMFLOW_LISTEN", default_value = "127.0.0.1:8686")]
-    listen: String,
-
-    /// Data directory storing SQLite database (`strmflow.db`)
-    #[arg(long, env = "STRMFLOW_DATA_DIR", default_value = "./data")]
-    data_dir: PathBuf,
-
-    /// Log level (`quiet`, `debug`, `info`, `warn`, `error`); overrides SQLite `LoggingConfig.log_level` when set
-    #[arg(long, env = "STRMFLOW_LOG_LEVEL")]
-    log_level: Option<String>,
-
-    /// Log output format (`text` or `json`)
-    #[arg(long, env = "STRMFLOW_LOG_FORMAT", value_enum, default_value_t = LogFormat::Text)]
-    log_format: LogFormat,
-
-    /// Probe the local /readyz endpoint and exit 0 if healthy or 1 otherwise
-    #[arg(long, default_value_t = false)]
-    healthcheck: bool,
-
-    /// Enable or disable the Prometheus `/metrics` endpoint (overrides ServerConfig)
-    #[arg(long, env = "STRMFLOW_METRICS_ENABLED")]
-    metrics_enabled: Option<bool>,
-
-    /// Dedicated bearer token required to scrape `/metrics` (overrides ServerConfig; falls back to auth.api_token when auth is enabled)
-    #[arg(long, env = "STRMFLOW_METRICS_TOKEN")]
-    metrics_token: Option<String>,
-
-    /// Restrict `/metrics` scrapes to loopback peer addresses only (defaults to true in ServerConfig)
-    #[arg(long, env = "STRMFLOW_METRICS_LOOPBACK_ONLY")]
-    metrics_loopback_only: Option<bool>,
-
-    /// Comma-separated base directories allowed to be added as local file manager roots
-    #[arg(long, env = "STRMFLOW_ALLOWED_LOCAL_ROOTS", value_delimiter = ',')]
-    allowed_local_roots: Vec<PathBuf>,
-}
 
 const SHUTDOWN_DRAIN_TIMEOUT: Duration = Duration::from_secs(25);
 const SHUTDOWN_HTTP_DRAIN_CAP: Duration = Duration::from_secs(5);

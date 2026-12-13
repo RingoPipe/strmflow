@@ -996,66 +996,71 @@ async fn test_sqlite_maintenance_scheduler_checkpoints_wal_and_prunes_self_uploa
     assert!(scheduled_tasks.is_empty());
 }
 
-const CLI_ENV_VARS: &[&str] = &[
-    "STRMFLOW_LISTEN",
-    "STRMFLOW_DATA_DIR",
-    "STRMFLOW_LOG_LEVEL",
-    "STRMFLOW_LOG_FORMAT",
-    "STRMFLOW_METRICS_ENABLED",
-    "STRMFLOW_METRICS_TOKEN",
-    "STRMFLOW_METRICS_LOOPBACK_ONLY",
-    "STRMFLOW_ALLOWED_LOCAL_ROOTS",
-];
+/// Parses `CliArgs` from explicit argv without reading process environment variables,
+/// keeping multi-threaded unit tests completely free of `std::env::set_var` / `remove_var`.
+fn parse_cli_args_without_env<I, T>(argv: I) -> Result<CliArgs, clap::Error>
+where
+    I: IntoIterator<Item = T>,
+    T: Into<std::ffi::OsString> + Clone,
+{
+    use clap::{builder::Resettable, CommandFactory, FromArgMatches};
 
-static CLI_ENV_LOCK: Mutex<()> = Mutex::new(());
-
-struct CliEnvGuard {
-    _lock: parking_lot::MutexGuard<'static, ()>,
-    saved: Vec<(&'static str, Option<std::ffi::OsString>)>,
+    let cmd = CliArgs::command().mut_args(|arg| arg.env(Resettable::Reset));
+    let matches = cmd.try_get_matches_from(argv)?;
+    CliArgs::from_arg_matches(&matches)
 }
 
-impl CliEnvGuard {
-    fn new(overrides: &[(&'static str, &str)]) -> Self {
-        let lock = CLI_ENV_LOCK.lock();
-        let saved = CLI_ENV_VARS
-            .iter()
-            .map(|&key| (key, std::env::var_os(key)))
-            .collect();
-        for &key in CLI_ENV_VARS {
-            std::env::remove_var(key);
-        }
-        for &(key, val) in overrides {
-            assert!(
-                CLI_ENV_VARS.contains(&key),
-                "untracked CLI env var in test guard: {}",
-                key
-            );
-            std::env::set_var(key, val);
-        }
-        Self { _lock: lock, saved }
-    }
-}
+#[test]
+fn test_cli_args_command_env_bindings_and_delimiters() {
+    use clap::CommandFactory;
+    use std::ffi::OsStr;
 
-impl Drop for CliEnvGuard {
-    fn drop(&mut self) {
-        for (key, prev) in &self.saved {
-            match prev {
-                Some(val) => std::env::set_var(key, val),
-                None => std::env::remove_var(key),
-            }
-        }
+    let cmd = CliArgs::command();
+    cmd.clone().debug_assert();
+
+    let expected_envs = [
+        ("listen", Some("STRMFLOW_LISTEN")),
+        ("data_dir", Some("STRMFLOW_DATA_DIR")),
+        ("log_level", Some("STRMFLOW_LOG_LEVEL")),
+        ("log_format", Some("STRMFLOW_LOG_FORMAT")),
+        ("healthcheck", None),
+        ("metrics_enabled", Some("STRMFLOW_METRICS_ENABLED")),
+        ("metrics_token", Some("STRMFLOW_METRICS_TOKEN")),
+        (
+            "metrics_loopback_only",
+            Some("STRMFLOW_METRICS_LOOPBACK_ONLY"),
+        ),
+        ("allowed_local_roots", Some("STRMFLOW_ALLOWED_LOCAL_ROOTS")),
+    ];
+
+    for (arg_id, expected_env) in expected_envs {
+        let arg = cmd
+            .get_arguments()
+            .find(|a| a.get_id() == arg_id)
+            .unwrap_or_else(|| panic!("missing CLI arg definition: {}", arg_id));
+        assert_eq!(
+            arg.get_env(),
+            expected_env.map(OsStr::new),
+            "unexpected env binding for CLI arg {}",
+            arg_id
+        );
     }
+
+    let allowed_roots_arg = cmd
+        .get_arguments()
+        .find(|a| a.get_id() == "allowed_local_roots")
+        .expect("allowed_local_roots arg must exist");
+    assert_eq!(allowed_roots_arg.get_value_delimiter(), Some(','));
 }
 
 #[test]
 fn test_cli_args_defaults() {
-    let _guard = CliEnvGuard::new(&[]);
-    let args = CliArgs::try_parse_from(["strmflow"]).expect("parse default CLI args");
+    let args = parse_cli_args_without_env(["strmflow"]).expect("parse default CLI args");
 
     assert_eq!(args.listen, "127.0.0.1:8686");
     assert_eq!(args.data_dir, PathBuf::from("./data"));
     assert_eq!(args.log_level, None);
-    assert_eq!(args.log_format, LogFormat::Text);
+    assert_eq!(args.log_format, strmflow::logging::LogFormat::Text);
     assert!(!args.healthcheck);
     assert_eq!(args.metrics_enabled, None);
     assert_eq!(args.metrics_token, None);
@@ -1065,8 +1070,7 @@ fn test_cli_args_defaults() {
 
 #[test]
 fn test_cli_args_flags_parse_all_security_options() {
-    let _guard = CliEnvGuard::new(&[]);
-    let args = CliArgs::try_parse_from([
+    let args = parse_cli_args_without_env([
         "strmflow",
         "--listen",
         "0.0.0.0:9090",
@@ -1091,7 +1095,7 @@ fn test_cli_args_flags_parse_all_security_options() {
     assert_eq!(args.listen, "0.0.0.0:9090");
     assert_eq!(args.data_dir, PathBuf::from("/var/lib/strmflow"));
     assert_eq!(args.log_level.as_deref(), Some("debug"));
-    assert_eq!(args.log_format, LogFormat::Json);
+    assert_eq!(args.log_format, strmflow::logging::LogFormat::Json);
     assert!(args.healthcheck);
     assert_eq!(args.metrics_enabled, Some(true));
     assert_eq!(args.metrics_token.as_deref(), Some("cli-metrics-secret"));
@@ -1101,7 +1105,7 @@ fn test_cli_args_flags_parse_all_security_options() {
         vec![PathBuf::from("/srv/media"), PathBuf::from("/mnt/nas")]
     );
 
-    let toggled = CliArgs::try_parse_from([
+    let toggled = parse_cli_args_without_env([
         "strmflow",
         "--metrics-enabled=false",
         "--metrics-loopback-only=true",
@@ -1112,134 +1116,13 @@ fn test_cli_args_flags_parse_all_security_options() {
 }
 
 #[test]
-fn test_cli_args_env_vars_and_comma_delimited_local_roots() {
-    let _guard = CliEnvGuard::new(&[
-        ("STRMFLOW_LISTEN", "0.0.0.0:8787"),
-        ("STRMFLOW_DATA_DIR", "/tmp/strmflow-data"),
-        ("STRMFLOW_LOG_LEVEL", "warn"),
-        ("STRMFLOW_LOG_FORMAT", "json"),
-        ("STRMFLOW_METRICS_ENABLED", "true"),
-        ("STRMFLOW_METRICS_TOKEN", "env-metrics-secret"),
-        ("STRMFLOW_METRICS_LOOPBACK_ONLY", "false"),
-        (
-            "STRMFLOW_ALLOWED_LOCAL_ROOTS",
-            "/data/one,/data/two,/data/three",
-        ),
-    ]);
-
-    let args = CliArgs::try_parse_from(["strmflow"]).expect("parse CLI args from env");
-
-    assert_eq!(args.listen, "0.0.0.0:8787");
-    assert_eq!(args.data_dir, PathBuf::from("/tmp/strmflow-data"));
-    assert_eq!(args.log_level.as_deref(), Some("warn"));
-    assert_eq!(args.log_format, LogFormat::Json);
-    assert!(!args.healthcheck);
-    assert_eq!(args.metrics_enabled, Some(true));
-    assert_eq!(args.metrics_token.as_deref(), Some("env-metrics-secret"));
-    assert_eq!(args.metrics_loopback_only, Some(false));
-    assert_eq!(
-        args.allowed_local_roots,
-        vec![
-            PathBuf::from("/data/one"),
-            PathBuf::from("/data/two"),
-            PathBuf::from("/data/three"),
-        ]
+fn test_cli_args_rejects_invalid_boolean_flags() {
+    assert!(
+        parse_cli_args_without_env(["strmflow", "--metrics-enabled", "maybe"]).is_err(),
+        "invalid --metrics-enabled value must be rejected"
     );
-}
-
-#[test]
-fn test_cli_args_flags_take_precedence_over_env_vars() {
-    let _guard = CliEnvGuard::new(&[
-        ("STRMFLOW_LISTEN", "0.0.0.0:8787"),
-        ("STRMFLOW_DATA_DIR", "/env/data"),
-        ("STRMFLOW_LOG_LEVEL", "error"),
-        ("STRMFLOW_LOG_FORMAT", "json"),
-        ("STRMFLOW_METRICS_ENABLED", "true"),
-        ("STRMFLOW_METRICS_TOKEN", "env-token"),
-        ("STRMFLOW_METRICS_LOOPBACK_ONLY", "false"),
-        ("STRMFLOW_ALLOWED_LOCAL_ROOTS", "/env/root1,/env/root2"),
-    ]);
-
-    let args = CliArgs::try_parse_from([
-        "strmflow",
-        "--listen",
-        "127.0.0.1:9999",
-        "--data-dir",
-        "/cli/data",
-        "--log-level",
-        "info",
-        "--log-format",
-        "text",
-        "--metrics-enabled",
-        "false",
-        "--metrics-token",
-        "cli-token",
-        "--metrics-loopback-only",
-        "true",
-        "--allowed-local-roots",
-        "/cli/root",
-    ])
-    .expect("parse CLI args with flag-over-env precedence");
-
-    assert_eq!(args.listen, "127.0.0.1:9999");
-    assert_eq!(args.data_dir, PathBuf::from("/cli/data"));
-    assert_eq!(args.log_level.as_deref(), Some("info"));
-    assert_eq!(args.log_format, LogFormat::Text);
-    assert_eq!(args.metrics_enabled, Some(false));
-    assert_eq!(args.metrics_token.as_deref(), Some("cli-token"));
-    assert_eq!(args.metrics_loopback_only, Some(true));
-    assert_eq!(args.allowed_local_roots, vec![PathBuf::from("/cli/root")]);
-}
-
-#[test]
-fn test_cli_args_rejects_invalid_boolean_overrides() {
-    {
-        let _guard = CliEnvGuard::new(&[("STRMFLOW_METRICS_ENABLED", "notabool")]);
-        assert!(
-            CliArgs::try_parse_from(["strmflow"]).is_err(),
-            "invalid STRMFLOW_METRICS_ENABLED must be rejected"
-        );
-    }
-
-    {
-        let _guard = CliEnvGuard::new(&[("STRMFLOW_METRICS_LOOPBACK_ONLY", "2")]);
-        assert!(
-            CliArgs::try_parse_from(["strmflow"]).is_err(),
-            "invalid STRMFLOW_METRICS_LOOPBACK_ONLY must be rejected"
-        );
-    }
-
-    {
-        let _guard = CliEnvGuard::new(&[]);
-        assert!(
-            CliArgs::try_parse_from(["strmflow", "--metrics-enabled", "maybe"]).is_err(),
-            "invalid --metrics-enabled value must be rejected"
-        );
-        assert!(
-            CliArgs::try_parse_from(["strmflow", "--metrics-loopback-only", "yesno"]).is_err(),
-            "invalid --metrics-loopback-only value must be rejected"
-        );
-    }
-}
-
-#[test]
-fn test_cli_env_guard_restores_env_on_panic() {
-    let panic_result = std::panic::catch_unwind(|| {
-        let _guard = CliEnvGuard::new(&[
-            ("STRMFLOW_METRICS_TOKEN", "panicked-secret"),
-            ("STRMFLOW_LISTEN", "0.0.0.0:1234"),
-        ]);
-        assert_eq!(
-            std::env::var("STRMFLOW_METRICS_TOKEN").ok().as_deref(),
-            Some("panicked-secret")
-        );
-        panic!("simulated test panic inside CliEnvGuard");
-    });
-    assert!(panic_result.is_err());
-
-    // Subsequent guard acquisition succeeds without lock poisoning and sees restored env
-    let _guard = CliEnvGuard::new(&[]);
-    let args = CliArgs::try_parse_from(["strmflow"]).expect("parse defaults after panic");
-    assert_eq!(args.listen, "127.0.0.1:8686");
-    assert_eq!(args.metrics_token, None);
+    assert!(
+        parse_cli_args_without_env(["strmflow", "--metrics-loopback-only", "yesno"]).is_err(),
+        "invalid --metrics-loopback-only value must be rejected"
+    );
 }
