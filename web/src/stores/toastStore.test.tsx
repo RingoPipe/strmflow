@@ -3,11 +3,15 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   TOAST_AUTO_DISMISS_MS,
   TOAST_CLOSE_ANIMATION_MS,
+  TOAST_ERROR_AUTO_DISMISS_MS,
+  TOAST_RESUME_MIN_MS,
   clearAllToasts,
   dismissToast,
   getPendingToastTimerCount,
   notify,
+  pauseToast,
   resetToastStore,
+  resumeToast,
 } from './toastStore';
 import { ToastViewport } from '../components/shell/ToastViewport';
 
@@ -117,6 +121,195 @@ describe('toastStore timer tracking and cleanup', () => {
     expect(screen.queryByText('消息 1')).not.toBeInTheDocument();
     expect(screen.queryByText('消息 2')).not.toBeInTheDocument();
     expect(screen.getByText('消息 6')).toBeInTheDocument();
+
+    act(() => {
+      clearAllToasts();
+    });
+    expect(getPendingToastTimerCount()).toBe(0);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('uses 8000ms default duration for error toasts and honors explicit duration overrides', () => {
+    render(<ToastViewport />);
+
+    act(() => {
+      notify('error', '授权链接生成失败');
+      notify('info', '常规提示');
+      notify('error', '自定义短错误', { durationMs: 2000 });
+    });
+
+    expect(getPendingToastTimerCount()).toBe(3);
+
+    act(() => {
+      vi.advanceTimersByTime(2000);
+    });
+    expect(screen.getByText('自定义短错误').parentElement?.className).toContain(
+      'animate-toast-out'
+    );
+    expect(screen.getByText('授权链接生成失败').parentElement?.className).not.toContain(
+      'animate-toast-out'
+    );
+
+    act(() => {
+      vi.advanceTimersByTime(TOAST_CLOSE_ANIMATION_MS);
+    });
+    expect(screen.queryByText('自定义短错误')).not.toBeInTheDocument();
+
+    act(() => {
+      vi.advanceTimersByTime(TOAST_AUTO_DISMISS_MS - 2000 - TOAST_CLOSE_ANIMATION_MS);
+    });
+    expect(screen.getByText('常规提示').parentElement?.className).toContain('animate-toast-out');
+    expect(screen.getByText('授权链接生成失败').parentElement?.className).not.toContain(
+      'animate-toast-out'
+    );
+
+    act(() => {
+      vi.advanceTimersByTime(TOAST_ERROR_AUTO_DISMISS_MS - TOAST_AUTO_DISMISS_MS - 1);
+    });
+    expect(screen.getByText('授权链接生成失败').parentElement?.className).not.toContain(
+      'animate-toast-out'
+    );
+
+    act(() => {
+      vi.advanceTimersByTime(1);
+    });
+    expect(screen.getByText('授权链接生成失败').parentElement?.className).toContain(
+      'animate-toast-out'
+    );
+
+    act(() => {
+      vi.advanceTimersByTime(TOAST_CLOSE_ANIMATION_MS);
+    });
+    expect(screen.queryByText('授权链接生成失败')).not.toBeInTheDocument();
+    expect(getPendingToastTimerCount()).toBe(0);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('pauses and resumes countdown with remaining time and enforces 1200ms minimum floor', () => {
+    render(<ToastViewport />);
+
+    let id = 0;
+    act(() => {
+      id = notify('error', 'OAuth 凭证已过期');
+    });
+
+    act(() => {
+      vi.advanceTimersByTime(3000);
+      pauseToast(id);
+    });
+
+    expect(getPendingToastTimerCount()).toBe(0);
+    expect(vi.getTimerCount()).toBe(0);
+
+    // Calling pauseToast twice is idempotent and keeps toast alive indefinitely
+    act(() => {
+      pauseToast(id);
+      vi.advanceTimersByTime(20000);
+    });
+    expect(screen.getByText('OAuth 凭证已过期')).toBeInTheDocument();
+    expect(getPendingToastTimerCount()).toBe(0);
+
+    // Resuming with 5000ms remaining schedules the remaining 5000ms
+    act(() => {
+      resumeToast(id);
+      resumeToast(id);
+    });
+    expect(getPendingToastTimerCount()).toBe(1);
+
+    // Advance 4600ms so only 400ms remains, then pause and resume to trigger the 1200ms floor
+    act(() => {
+      vi.advanceTimersByTime(4600);
+      pauseToast(id);
+    });
+    expect(getPendingToastTimerCount()).toBe(0);
+
+    act(() => {
+      resumeToast(id);
+    });
+    expect(getPendingToastTimerCount()).toBe(1);
+
+    act(() => {
+      vi.advanceTimersByTime(TOAST_RESUME_MIN_MS - 1);
+    });
+    expect(screen.getByText('OAuth 凭证已过期').parentElement?.className).not.toContain(
+      'animate-toast-out'
+    );
+
+    act(() => {
+      vi.advanceTimersByTime(1);
+    });
+    expect(screen.getByText('OAuth 凭证已过期').parentElement?.className).toContain(
+      'animate-toast-out'
+    );
+
+    act(() => {
+      vi.advanceTimersByTime(TOAST_CLOSE_ANIMATION_MS);
+    });
+    expect(screen.queryByText('OAuth 凭证已过期')).not.toBeInTheDocument();
+    expect(getPendingToastTimerCount()).toBe(0);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('cleans up cleanly when manually dismissing a paused toast', () => {
+    render(<ToastViewport />);
+
+    let id = 0;
+    act(() => {
+      id = notify('error', '暂停后关闭');
+      pauseToast(id);
+    });
+    expect(getPendingToastTimerCount()).toBe(0);
+
+    act(() => {
+      dismissToast(id);
+      resumeToast(id);
+    });
+    expect(getPendingToastTimerCount()).toBe(1);
+
+    act(() => {
+      vi.advanceTimersByTime(TOAST_CLOSE_ANIMATION_MS);
+    });
+    expect(screen.queryByText('暂停后关闭')).not.toBeInTheDocument();
+    expect(getPendingToastTimerCount()).toBe(0);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('evicts oldest non-error toasts before falling back to FIFO error eviction', () => {
+    render(<ToastViewport />);
+
+    act(() => {
+      notify('error', '关键错误 1');
+      notify('info', '常规消息 1');
+      notify('success', '常规消息 2');
+      notify('info', '常规消息 3');
+      notify('success', '常规消息 4');
+    });
+
+    expect(screen.getByText('关键错误 1')).toBeInTheDocument();
+    expect(screen.queryByText('常规消息 1')).not.toBeInTheDocument();
+    expect(screen.getByText('常规消息 2')).toBeInTheDocument();
+    expect(screen.getByText('常规消息 3')).toBeInTheDocument();
+    expect(screen.getByText('常规消息 4')).toBeInTheDocument();
+    expect(getPendingToastTimerCount()).toBe(4);
+    expect(vi.getTimerCount()).toBe(4);
+
+    // Fill all 4 slots with errors and emit a 5th error to trigger FIFO error eviction
+    act(() => {
+      clearAllToasts();
+      notify('error', '错误 A');
+      notify('error', '错误 B');
+      notify('error', '错误 C');
+      notify('error', '错误 D');
+      notify('error', '错误 E');
+    });
+
+    expect(screen.queryByText('错误 A')).not.toBeInTheDocument();
+    expect(screen.getByText('错误 B')).toBeInTheDocument();
+    expect(screen.getByText('错误 C')).toBeInTheDocument();
+    expect(screen.getByText('错误 D')).toBeInTheDocument();
+    expect(screen.getByText('错误 E')).toBeInTheDocument();
+    expect(getPendingToastTimerCount()).toBe(4);
+    expect(vi.getTimerCount()).toBe(4);
 
     act(() => {
       clearAllToasts();
