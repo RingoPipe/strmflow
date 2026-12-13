@@ -2214,3 +2214,144 @@ fn test_partition_ready_folder_level_separates_ready_from_deferred() {
     assert_eq!(next_round.len(), 1);
     assert_eq!(next_round[0].id, "level2_a");
 }
+
+#[tokio::test]
+async fn test_execute_local_move_item_cross_fs_fallback_file_dir_and_symlink() {
+    use super::super::security::collect_allowed_local_roots;
+    use super::local::{execute_local_move_item_with_rename, LocalTransferItem};
+    use std::ffi::OsString;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let data_dir = tmp.path().join("data");
+    let root = tmp.path().join("media");
+    let src_dir = root.join("src");
+    let dst_dir = root.join("dst");
+    std::fs::create_dir_all(&data_dir).unwrap();
+    std::fs::create_dir_all(&src_dir).unwrap();
+    std::fs::create_dir_all(&dst_dir).unwrap();
+
+    let db = Database::open(&data_dir.join("cross_fs_move.db")).unwrap();
+    let mut cfg = db.load_config().unwrap();
+    cfg.logging.log_save_enabled = false;
+    cfg.file_manager_roots.push(FileManagerRoot {
+        id: "r-media".into(),
+        name: "Media".into(),
+        path: root.to_string_lossy().to_string(),
+    });
+    db.save_config(&cfg).await.unwrap();
+    let gdrive = crate::gdrive::GoogleDriveHub::new("", 4.0).unwrap();
+    let dispatcher = crate::integrations::IntegrationDispatcher::new().unwrap();
+    let coord = SyncCoordinator::new(db, gdrive, dispatcher);
+    coord.update_logging_config(cfg.logging.clone());
+    let allowed_roots = collect_allowed_local_roots(&coord).await.unwrap();
+
+    // Regular file fallback when std::fs::rename returns a cross-device error
+    let src_file = src_dir.join("movie.strm");
+    let dst_file = dst_dir.join("movie.strm");
+    std::fs::write(&src_file, "http://127.0.0.1/movie.mkv").unwrap();
+    let file_item = LocalTransferItem {
+        raw: src_file.to_string_lossy().to_string(),
+        src: src_file.clone(),
+        dst: dst_file.clone(),
+        fname: OsString::from("movie.strm"),
+    };
+    let mut out = FmOpResult {
+        succeeded: 0,
+        failed: 0,
+        messages: Vec::new(),
+        errors: Vec::new(),
+    };
+    execute_local_move_item_with_rename(
+        &coord,
+        &file_item,
+        false,
+        &allowed_roots,
+        &mut out,
+        |_, _| Err(std::io::Error::other("simulated EXDEV")),
+    );
+    assert_eq!(out.succeeded, 1, "errors: {:?}", out.errors);
+    assert_eq!(out.failed, 0);
+    assert!(
+        !src_file.exists(),
+        "source file must be removed after fallback copy"
+    );
+    assert_eq!(
+        std::fs::read_to_string(&dst_file).unwrap(),
+        "http://127.0.0.1/movie.mkv"
+    );
+
+    // Nested directory fallback
+    let src_nested = src_dir.join("Season01");
+    std::fs::create_dir_all(src_nested.join("extras")).unwrap();
+    std::fs::write(src_nested.join("ep01.nfo"), "<episodedetails/>").unwrap();
+    std::fs::write(src_nested.join("extras").join("note.txt"), "bonus").unwrap();
+    let dst_nested = dst_dir.join("Season01");
+    let dir_item = LocalTransferItem {
+        raw: src_nested.to_string_lossy().to_string(),
+        src: src_nested.clone(),
+        dst: dst_nested.clone(),
+        fname: OsString::from("Season01"),
+    };
+    execute_local_move_item_with_rename(
+        &coord,
+        &dir_item,
+        true,
+        &allowed_roots,
+        &mut out,
+        |_, _| Err(std::io::Error::other("simulated EXDEV")),
+    );
+    assert_eq!(out.succeeded, 2, "errors: {:?}", out.errors);
+    assert_eq!(out.failed, 0);
+    assert!(
+        !src_nested.exists(),
+        "source directory must be removed after fallback copy"
+    );
+    assert_eq!(
+        std::fs::read_to_string(dst_nested.join("ep01.nfo")).unwrap(),
+        "<episodedetails/>"
+    );
+    assert_eq!(
+        std::fs::read_to_string(dst_nested.join("extras").join("note.txt")).unwrap(),
+        "bonus"
+    );
+
+    // Confined symlink fallback must unlink only the symlink and preserve its target
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::symlink;
+        let target_file = root.join("real_target.txt");
+        std::fs::write(&target_file, "KEEP_ME_INTACT").unwrap();
+        let src_link = src_dir.join("linked_copy.txt");
+        symlink(&target_file, &src_link).unwrap();
+        let dst_link = dst_dir.join("linked_copy.txt");
+        let link_item = LocalTransferItem {
+            raw: src_link.to_string_lossy().to_string(),
+            src: src_link.clone(),
+            dst: dst_link.clone(),
+            fname: OsString::from("linked_copy.txt"),
+        };
+        execute_local_move_item_with_rename(
+            &coord,
+            &link_item,
+            false,
+            &allowed_roots,
+            &mut out,
+            |_, _| Err(std::io::Error::other("simulated EXDEV")),
+        );
+        assert_eq!(out.succeeded, 3, "errors: {:?}", out.errors);
+        assert_eq!(out.failed, 0);
+        assert!(
+            std::fs::symlink_metadata(&src_link).is_err(),
+            "symlink entry must be removed after fallback move"
+        );
+        assert_eq!(
+            std::fs::read_to_string(&target_file).unwrap(),
+            "KEEP_ME_INTACT",
+            "underlying target file must remain intact"
+        );
+        assert_eq!(
+            std::fs::read_to_string(&dst_link).unwrap(),
+            "KEEP_ME_INTACT"
+        );
+    }
+}

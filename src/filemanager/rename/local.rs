@@ -1,8 +1,7 @@
 use super::super::security::{
     collect_allowed_local_roots, is_protected_system_path,
-    resolve_allowed_existing_path_with_roots,
-    resolve_allowed_existing_strict_descendant_with_roots, resolve_allowed_target_path_with_roots,
-    validate_single_name, ACCESS_DENIED_PREFIX,
+    resolve_allowed_existing_mutation_path_with_roots, resolve_allowed_existing_path_with_roots,
+    resolve_allowed_target_path_with_roots, validate_single_name, ACCESS_DENIED_PREFIX,
 };
 use super::super::types::{FmBatchRenameItemInput, FmBatchRenamePreviewRow, FmOpResult};
 use crate::engine::SyncCoordinator;
@@ -27,11 +26,12 @@ pub(super) async fn rename_local_item(
     let coord_c = coord.clone();
     let item_id = item_id.to_string();
     tokio::task::spawn_blocking(move || -> Result<()> {
-        let src = resolve_allowed_existing_strict_descendant_with_roots(
+        let src = resolve_allowed_existing_mutation_path_with_roots(
             &coord_c,
             item_id.trim(),
             &allowed_roots,
-        )?;
+        )?
+        .entry_path;
         if is_protected_system_path(&src) {
             bail!("{}禁止重命名受保护的系统路径", ACCESS_DENIED_PREFIX);
         }
@@ -103,8 +103,8 @@ fn validate_local_batch_items(
         .iter()
         .filter(|r| r.changed && r.conflict.is_none())
     {
-        let src =
-            resolve_allowed_existing_strict_descendant_with_roots(coord, &row.id, allowed_roots)?;
+        let src = resolve_allowed_existing_mutation_path_with_roots(coord, &row.id, allowed_roots)?
+            .entry_path;
         if is_protected_system_path(&src) {
             bail!(
                 "{}禁止重命名受保护的系统路径 '{}'",
