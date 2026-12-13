@@ -13,12 +13,15 @@ export const LoginGate = memo(function LoginGate({ onLoginSuccess }: LoginGatePr
   const [loginUser, setLoginUser] = useState('admin');
   const [loginPass, setLoginPass] = useState('');
   const [loginErr, setLoginErr] = useState('');
+  const [submitting, setSubmitting] = useState(false);
   const loginUserId = useId();
   const loginPassId = useId();
   const loginErrId = useId();
 
   const handleLogin = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (submitting) return;
+    setSubmitting(true);
     setLoginErr('');
     try {
       await authApi.login(loginUser, loginPass);
@@ -26,6 +29,8 @@ export const LoginGate = memo(function LoginGate({ onLoginSuccess }: LoginGatePr
       await onLoginSuccess();
     } catch (err: unknown) {
       setLoginErr(getErrorMessage(err, '登录失败'));
+    } finally {
+      setSubmitting(false);
     }
   };
 
@@ -94,8 +99,8 @@ export const LoginGate = memo(function LoginGate({ onLoginSuccess }: LoginGatePr
             />
           </div>
         </div>
-        <button type="submit" className={`${btnPrimaryCls} w-full`}>
-          登录
+        <button type="submit" disabled={submitting} className={`${btnPrimaryCls} w-full`}>
+          {submitting ? '登录中...' : '登录'}
         </button>
       </form>
     </main>

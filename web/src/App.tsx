@@ -11,7 +11,7 @@ import {
   rollbackHistoryNavigation,
   subscribeToNavigation,
 } from './utils/router';
-import { syncSseConnection } from './stores/sseLogStore';
+import { clearSseLogs, syncSseConnection } from './stores/sseLogStore';
 import { getHasActiveJobs, pollActiveJobs, resetActiveJobsStore } from './stores/activeJobsStore';
 import { resetOverviewStore } from './stores/overviewStore';
 import { clearAllToasts } from './stores/toastStore';
@@ -126,18 +126,6 @@ function AppShell() {
     });
   }, [confirmLeave]);
 
-  const handleUnauthorized = useCallback(() => {
-    if (authRequiredRef.current) return;
-    authRequiredRef.current = true;
-    resetOverviewStore();
-    resetActiveJobsStore();
-    setAuthRequired(true);
-  }, []);
-
-  useEffect(() => {
-    return subscribeUnauthorized(handleUnauthorized);
-  }, [handleUnauthorized]);
-
   const {
     config,
     setConfig,
@@ -153,7 +141,32 @@ function AppShell() {
     refreshOverview,
     refreshDomains,
     bootstrapAll,
+    resetDomains,
   } = useAppDomains();
+
+  const resetSessionState = useCallback(() => {
+    syncSseConnection(false);
+    clearSseLogs();
+    clearAllToasts();
+    resetDomains();
+    resetOverviewStore();
+    resetActiveJobsStore();
+    setPresetTaskDraft(null);
+    setPresetDupDriveId('');
+    setShowApprovalsModal(false);
+    setMobileNavOpen(false);
+  }, [resetDomains]);
+
+  const handleUnauthorized = useCallback(() => {
+    if (authRequiredRef.current) return;
+    authRequiredRef.current = true;
+    resetSessionState();
+    setAuthRequired(true);
+  }, [resetSessionState]);
+
+  useEffect(() => {
+    return subscribeUnauthorized(handleUnauthorized);
+  }, [handleUnauthorized]);
 
   const configRef = useRef(config);
   configRef.current = config;
@@ -282,8 +295,6 @@ function AppShell() {
   );
 
   const handleLoginSuccess = useCallback(async () => {
-    authRequiredRef.current = false;
-    setAuthRequired(false);
     await loadBootstrap();
   }, [loadBootstrap]);
 
@@ -295,13 +306,11 @@ function AppShell() {
         // Clear client auth state even if the session was already invalidated
       } finally {
         authRequiredRef.current = true;
-        syncSseConnection(false);
-        resetOverviewStore();
-        resetActiveJobsStore();
+        resetSessionState();
         setAuthRequired(true);
       }
     })();
-  }, []);
+  }, [resetSessionState]);
 
   const handleOpenMobileNav = useCallback(() => {
     setMobileNavOpen(true);
