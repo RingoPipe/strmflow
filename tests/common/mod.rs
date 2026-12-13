@@ -74,8 +74,10 @@ struct MockStateInner {
     files_call_count: usize,
     changes_call_count: usize,
     file_by_id_call_count: usize,
+    watch_call_count: usize,
     files_gate: Option<RequestGate>,
     changes_gates: Vec<RequestGate>,
+    watch_gates: Vec<RequestGate>,
     file_by_id_gate: Option<RequestGate>,
     sign_probe_status: Option<StatusCode>,
     on_stop_hook: Option<StopHook>,
@@ -188,6 +190,17 @@ impl MockDriveServer {
         let arrived = Arc::new(Notify::new());
         let proceed = Arc::new(Notify::new());
         self.state.lock().changes_gates.push(RequestGate {
+            trigger_on_call,
+            arrived: arrived.clone(),
+            proceed: proceed.clone(),
+        });
+        (arrived, proceed)
+    }
+
+    pub fn add_watch_gate(&self, trigger_on_call: usize) -> (Arc<Notify>, Arc<Notify>) {
+        let arrived = Arc::new(Notify::new());
+        let proceed = Arc::new(Notify::new());
+        self.state.lock().watch_gates.push(RequestGate {
             trigger_on_call,
             arrived: arrived.clone(),
             proceed: proceed.clone(),
@@ -396,13 +409,25 @@ async fn handle_watch(
     Query(query): Query<HashMap<String, String>>,
     Json(body): Json<Value>,
 ) -> impl IntoResponse {
-    record_req(
-        &state,
-        Method::POST,
-        "/drive/v3/changes/watch",
-        query,
-        Some(body),
-    );
+    let gate = {
+        let mut s = state.lock();
+        s.watch_call_count += 1;
+        let call_num = s.watch_call_count;
+        s.requests.push(RecordedRequest {
+            method: "POST".to_string(),
+            path: "/drive/v3/changes/watch".to_string(),
+            query,
+            body: Some(body),
+        });
+        s.watch_gates
+            .iter()
+            .find(|g| g.trigger_on_call == call_num)
+            .cloned()
+    };
+    if let Some(g) = gate {
+        g.arrived.notify_one();
+        g.proceed.notified().await;
+    }
     let resp = {
         let mut s = state.lock();
         s.watch_queue.pop_front().unwrap_or_else(|| {

@@ -1,5 +1,6 @@
 use super::services::{update_drive_remark_service, DriveUpdateInput};
 use super::{default_true_fn, err_resp, internal_err, ApiResult, ApiState};
+use crate::db::{DriveMetadataUpsert, WatchChannelCas};
 use crate::models::*;
 use axum::{
     extract::{Path as AxumPath, Query, State},
@@ -102,59 +103,20 @@ async fn upsert_drive(
     State(st): State<ApiState>,
     Json(req): Json<CreateDriveReq>,
 ) -> ApiResult<DriveRecord> {
-    let existing = st
+    let rec = st
         .coord
         .db
-        .get_drive(req.drive_id.trim())
+        .upsert_drive_metadata(DriveMetadataUpsert {
+            drive_id: req.drive_id.trim().to_string(),
+            account_id: req.account_id.trim().to_string(),
+            watch_account_id: req.watch_account_id.trim().to_string(),
+            pool_id: req.pool_id.trim().to_string(),
+            drive_name: req.drive_name.trim().to_string(),
+            remark: req.remark.trim().to_string(),
+            is_team_drive: req.is_team_drive,
+        })
         .await
         .map_err(internal_err)?;
-    let rec = DriveRecord {
-        drive_id: req.drive_id.trim().to_string(),
-        account_id: req.account_id.trim().to_string(),
-        watch_account_id: if !req.watch_account_id.trim().is_empty() {
-            req.watch_account_id.trim().to_string()
-        } else {
-            existing
-                .as_ref()
-                .map(|e| e.watch_account_id.clone())
-                .unwrap_or_default()
-        },
-        pool_id: if !req.pool_id.trim().is_empty() {
-            req.pool_id.trim().to_string()
-        } else {
-            existing
-                .as_ref()
-                .map(|e| e.pool_id.clone())
-                .unwrap_or_default()
-        },
-        pull_concurrency_mode: existing
-            .as_ref()
-            .map(|e| e.pull_concurrency_mode.clone())
-            .unwrap_or_else(|| "auto".to_string()),
-        pull_concurrency: existing.as_ref().map(|e| e.pull_concurrency).unwrap_or(0),
-        pull_stream_cap: existing.as_ref().map(|e| e.pull_stream_cap).unwrap_or(0),
-        pull_calibrated_at: existing.as_ref().and_then(|e| e.pull_calibrated_at),
-        drive_name: req.drive_name.trim().to_string(),
-        remark: req.remark.trim().to_string(),
-        is_team_drive: req.is_team_drive,
-        start_page_token: existing
-            .as_ref()
-            .map(|e| e.start_page_token.clone())
-            .unwrap_or_default(),
-        watch_channel_id: existing
-            .as_ref()
-            .map(|e| e.watch_channel_id.clone())
-            .unwrap_or_default(),
-        watch_resource_id: existing
-            .as_ref()
-            .map(|e| e.watch_resource_id.clone())
-            .unwrap_or_default(),
-        watch_expiration: existing.as_ref().and_then(|e| e.watch_expiration),
-        total_nodes: existing.as_ref().map(|e| e.total_nodes).unwrap_or(0),
-        last_full_sync_at: existing.as_ref().and_then(|e| e.last_full_sync_at),
-        last_inc_sync_at: existing.as_ref().and_then(|e| e.last_inc_sync_at),
-    };
-    st.coord.db.upsert_drive(&rec).await.map_err(internal_err)?;
     Ok(Json(rec))
 }
 
@@ -330,6 +292,7 @@ async fn register_drive_watch(
     }
     let old_channel_id = drive.watch_channel_id.clone();
     let old_resource_id = drive.watch_resource_id.clone();
+    let expected_watch_account_id = drive.effective_watch_account_id().to_string();
     let callback = format!(
         "{}/{}",
         cfg.server.public_url.trim_end_matches('/'),
@@ -349,19 +312,50 @@ async fn register_drive_watch(
         .await
         .map_err(internal_err)?;
 
-    drive.watch_channel_id = reg.channel_id;
-    drive.watch_resource_id = reg.resource_id;
-    drive.watch_expiration = Some(reg.expiration_ms);
-    st.coord
+    let cas_result = st
+        .coord
         .db
-        .update_drive_watch_channel(
-            &drive.drive_id,
-            &drive.watch_channel_id,
-            &drive.watch_resource_id,
-            drive.watch_expiration,
-        )
-        .await
-        .map_err(internal_err)?;
+        .compare_and_swap_watch_channel(WatchChannelCas {
+            drive_id: drive.drive_id.clone(),
+            expected_channel_id: old_channel_id.clone(),
+            expected_resource_id: old_resource_id.clone(),
+            expected_watch_account_id,
+            new_channel_id: reg.channel_id.clone(),
+            new_resource_id: reg.resource_id.clone(),
+            new_expiration: Some(reg.expiration_ms),
+        })
+        .await;
+
+    match cas_result {
+        Ok(true) => {
+            drive.watch_channel_id = reg.channel_id;
+            drive.watch_resource_id = reg.resource_id;
+            drive.watch_expiration = Some(reg.expiration_ms);
+        }
+        Ok(false) => {
+            if !reg.channel_id.is_empty() && !reg.resource_id.is_empty() {
+                let _ = st
+                    .coord
+                    .gdrive
+                    .stop_watch_channel(&acc, &reg.channel_id, &reg.resource_id)
+                    .await;
+            }
+            return Err(err_resp(
+                StatusCode::CONFLICT,
+                "网盘 Push 通道状态已被并发操作变更，请刷新后重试",
+            ));
+        }
+        Err(err) => {
+            if !reg.channel_id.is_empty() && !reg.resource_id.is_empty() {
+                let _ = st
+                    .coord
+                    .gdrive
+                    .stop_watch_channel(&acc, &reg.channel_id, &reg.resource_id)
+                    .await;
+            }
+            return Err(internal_err(err));
+        }
+    }
 
     // Stop previous watch channel ONLY AFTER the new channel is registered and persisted
     if !old_channel_id.is_empty()
@@ -398,42 +392,33 @@ async fn stop_drive_watch(
     AxumPath(id): AxumPath<String>,
 ) -> ApiResult<DriveRecord> {
     let id_for_db = id.clone();
-    let (drive_opt, acc_opt) = st
-        .coord
-        .db
-        .run_blocking(move |db| {
-            let Some(drive) = db.get_drive(&id_for_db)? else {
-                return Ok((None, None));
-            };
-            let watch_acc_id = drive.effective_watch_account_id().to_string();
-            let acc = db.get_account(&watch_acc_id).ok().flatten();
-            Ok((Some(drive), acc))
-        })
-        .await
-        .map_err(internal_err)?;
-    let mut drive = drive_opt.ok_or_else(|| err_resp(StatusCode::NOT_FOUND, "Drive not found"))?;
-    if let Some(acc) = acc_opt {
-        let _ = st
-            .coord
-            .gdrive
-            .stop_watch_channel(&acc, &drive.watch_channel_id, &drive.watch_resource_id)
-            .await;
-    }
-    drive.watch_channel_id.clear();
-    drive.watch_resource_id.clear();
-    drive.watch_expiration = None;
-    let drive_id_for_write = drive.drive_id.clone();
-    let id_for_read = id.clone();
-    let drive = st
+    let cleared_opt = st
         .coord
         .db
         .run_blocking_write(move |db| {
-            db.update_drive_watch_channel(&drive_id_for_write, "", "", None)?;
-            db.get_drive(&id_for_read)
+            let Some(outcome) = db.clear_drive_watch_channel(&id_for_db)? else {
+                return Ok(None);
+            };
+            let acc = outcome
+                .cleared_watch
+                .as_ref()
+                .and_then(|c| db.get_account(&c.account_id).ok().flatten());
+            Ok(Some((outcome.drive, outcome.cleared_watch, acc)))
         })
         .await
-        .map_err(internal_err)?
-        .unwrap_or(drive);
+        .map_err(internal_err)?;
+
+    let (drive, cleared_watch, acc_opt) =
+        cleared_opt.ok_or_else(|| err_resp(StatusCode::NOT_FOUND, "Drive not found"))?;
+    if let (Some(cleared), Some(acc)) = (cleared_watch, acc_opt) {
+        if !cleared.channel_id.is_empty() && !cleared.resource_id.is_empty() {
+            let _ = st
+                .coord
+                .gdrive
+                .stop_watch_channel(&acc, &cleared.channel_id, &cleared.resource_id)
+                .await;
+        }
+    }
     Ok(Json(drive))
 }
 
