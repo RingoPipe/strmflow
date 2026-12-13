@@ -3,14 +3,15 @@
 use axum::{
     extract::{Path as AxumPath, Query, State},
     http::{Method, StatusCode},
-    response::IntoResponse,
-    routing::{get, post},
+    response::{IntoResponse, Response},
+    routing::{get, patch, post},
     Json, Router,
 };
 use chrono::Utc;
+use md5::{Digest, Md5};
 use parking_lot::Mutex;
 use serde_json::{json, Value};
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
 use std::sync::Arc;
 use strmflow::db::Database;
@@ -49,6 +50,7 @@ pub struct RecordedRequest {
     pub path: String,
     pub query: HashMap<String, String>,
     pub body: Option<Value>,
+    pub raw_body: Option<String>,
 }
 
 #[derive(Clone)]
@@ -67,6 +69,15 @@ struct MockStateInner {
     changes_queue: VecDeque<MockResponse>,
     files_queue: VecDeque<MockResponse>,
     file_by_id: HashMap<String, MockResponse>,
+    file_media_by_id: HashMap<String, (StatusCode, Vec<u8>)>,
+    non_empty_cloud_folders: HashSet<String>,
+    files_faults: HashMap<String, MockResponse>,
+    patch_faults: HashMap<String, MockResponse>,
+    patch_queue: VecDeque<MockResponse>,
+    upload_faults: HashMap<String, MockResponse>,
+    upload_queue: VecDeque<MockResponse>,
+    upload_parents: HashMap<String, String>,
+    upload_id_seq: usize,
     start_page_token_queue: VecDeque<MockResponse>,
     watch_queue: VecDeque<MockResponse>,
     stop_queue: VecDeque<MockResponse>,
@@ -75,10 +86,14 @@ struct MockStateInner {
     changes_call_count: usize,
     file_by_id_call_count: usize,
     watch_call_count: usize,
-    files_gate: Option<RequestGate>,
+    patch_call_count: usize,
+    upload_call_count: usize,
+    files_gates: Vec<RequestGate>,
     changes_gates: Vec<RequestGate>,
     watch_gates: Vec<RequestGate>,
     file_by_id_gate: Option<RequestGate>,
+    patch_gates: Vec<RequestGate>,
+    upload_gates: Vec<RequestGate>,
     sign_probe_status: Option<StatusCode>,
     on_stop_hook: Option<StopHook>,
 }
@@ -111,7 +126,12 @@ impl MockDriveServer {
             .route("/drive/v3/changes/watch", post(handle_watch))
             .route("/drive/v3/channels/stop", post(handle_stop))
             .route("/drive/v3/files", get(handle_files))
-            .route("/drive/v3/files/:id", get(handle_file_by_id))
+            .route(
+                "/drive/v3/files/:id",
+                get(handle_file_by_id).patch(handle_patch_file),
+            )
+            .route("/upload/drive/v3/files", post(handle_upload_create))
+            .route("/upload/drive/v3/files/:id", patch(handle_upload_update))
             .route("/emby/Library/Media/Updated", post(handle_emby_updated))
             .route("/vfs/refresh", post(handle_rclone_refresh))
             .route("/probe/sign", get(handle_sign_probe))
@@ -152,6 +172,64 @@ impl MockDriveServer {
             .insert(file_id.to_string(), resp);
     }
 
+    pub fn set_file_media(&self, file_id: &str, status: StatusCode, bytes: Vec<u8>) {
+        self.state
+            .lock()
+            .file_media_by_id
+            .insert(file_id.to_string(), (status, bytes));
+    }
+
+    pub fn mark_cloud_folder_non_empty(&self, folder_id: &str) {
+        self.state
+            .lock()
+            .non_empty_cloud_folders
+            .insert(folder_id.to_string());
+    }
+
+    pub fn set_live_child_fault(&self, folder_id: &str, resp: MockResponse) {
+        self.state
+            .lock()
+            .files_faults
+            .insert(folder_id.to_string(), resp);
+    }
+
+    pub fn set_patch_fault(&self, file_id: &str, resp: MockResponse) {
+        self.state
+            .lock()
+            .patch_faults
+            .insert(file_id.to_string(), resp);
+    }
+
+    pub fn clear_patch_fault(&self, file_id: &str) {
+        self.state.lock().patch_faults.remove(file_id);
+    }
+
+    pub fn push_patch_response(&self, resp: MockResponse) {
+        self.state.lock().patch_queue.push_back(resp);
+    }
+
+    pub fn set_upload_fault(&self, key: &str, resp: MockResponse) {
+        self.state
+            .lock()
+            .upload_faults
+            .insert(key.to_string(), resp);
+    }
+
+    pub fn clear_upload_fault(&self, key: &str) {
+        self.state.lock().upload_faults.remove(key);
+    }
+
+    pub fn push_upload_response(&self, resp: MockResponse) {
+        self.state.lock().upload_queue.push_back(resp);
+    }
+
+    pub fn set_upload_parent(&self, file_id: &str, parent_id: &str) {
+        self.state
+            .lock()
+            .upload_parents
+            .insert(file_id.to_string(), parent_id.to_string());
+    }
+
     pub fn push_start_page_token(&self, resp: MockResponse) {
         self.state.lock().start_page_token_queue.push_back(resp);
     }
@@ -167,7 +245,20 @@ impl MockDriveServer {
     pub fn set_files_gate(&self, trigger_on_call: usize) -> (Arc<Notify>, Arc<Notify>) {
         let arrived = Arc::new(Notify::new());
         let proceed = Arc::new(Notify::new());
-        self.state.lock().files_gate = Some(RequestGate {
+        let mut s = self.state.lock();
+        s.files_call_count = 0;
+        s.files_gates = vec![RequestGate {
+            trigger_on_call,
+            arrived: arrived.clone(),
+            proceed: proceed.clone(),
+        }];
+        (arrived, proceed)
+    }
+
+    pub fn add_files_gate(&self, trigger_on_call: usize) -> (Arc<Notify>, Arc<Notify>) {
+        let arrived = Arc::new(Notify::new());
+        let proceed = Arc::new(Notify::new());
+        self.state.lock().files_gates.push(RequestGate {
             trigger_on_call,
             arrived: arrived.clone(),
             proceed: proceed.clone(),
@@ -221,6 +312,54 @@ impl MockDriveServer {
         (arrived, proceed)
     }
 
+    pub fn set_patch_gate(&self, trigger_on_call: usize) -> (Arc<Notify>, Arc<Notify>) {
+        let arrived = Arc::new(Notify::new());
+        let proceed = Arc::new(Notify::new());
+        let mut s = self.state.lock();
+        s.patch_call_count = 0;
+        s.patch_gates = vec![RequestGate {
+            trigger_on_call,
+            arrived: arrived.clone(),
+            proceed: proceed.clone(),
+        }];
+        (arrived, proceed)
+    }
+
+    pub fn add_patch_gate(&self, trigger_on_call: usize) -> (Arc<Notify>, Arc<Notify>) {
+        let arrived = Arc::new(Notify::new());
+        let proceed = Arc::new(Notify::new());
+        self.state.lock().patch_gates.push(RequestGate {
+            trigger_on_call,
+            arrived: arrived.clone(),
+            proceed: proceed.clone(),
+        });
+        (arrived, proceed)
+    }
+
+    pub fn set_upload_gate(&self, trigger_on_call: usize) -> (Arc<Notify>, Arc<Notify>) {
+        let arrived = Arc::new(Notify::new());
+        let proceed = Arc::new(Notify::new());
+        let mut s = self.state.lock();
+        s.upload_call_count = 0;
+        s.upload_gates = vec![RequestGate {
+            trigger_on_call,
+            arrived: arrived.clone(),
+            proceed: proceed.clone(),
+        }];
+        (arrived, proceed)
+    }
+
+    pub fn add_upload_gate(&self, trigger_on_call: usize) -> (Arc<Notify>, Arc<Notify>) {
+        let arrived = Arc::new(Notify::new());
+        let proceed = Arc::new(Notify::new());
+        self.state.lock().upload_gates.push(RequestGate {
+            trigger_on_call,
+            arrived: arrived.clone(),
+            proceed: proceed.clone(),
+        });
+        (arrived, proceed)
+    }
+
     pub fn set_sign_probe_status(&self, status: StatusCode) {
         self.state.lock().sign_probe_status = Some(status);
     }
@@ -243,6 +382,26 @@ impl MockDriveServer {
 
     pub fn recorded_requests(&self) -> Vec<RecordedRequest> {
         self.state.lock().requests.clone()
+    }
+
+    pub fn patch_requests(&self) -> Vec<RecordedRequest> {
+        self.state
+            .lock()
+            .requests
+            .iter()
+            .filter(|r| r.method == "PATCH" && r.path.starts_with("/drive/v3/files/"))
+            .cloned()
+            .collect()
+    }
+
+    pub fn upload_requests(&self) -> Vec<RecordedRequest> {
+        self.state
+            .lock()
+            .requests
+            .iter()
+            .filter(|r| r.path.starts_with("/upload/drive/v3/files"))
+            .cloned()
+            .collect()
     }
 
     pub fn count_requests(&self, path: &str) -> usize {
@@ -271,7 +430,46 @@ fn record_req(
         path: path.to_string(),
         query,
         body,
+        raw_body: None,
     });
+}
+
+fn find_subslice(haystack: &[u8], needle: &[u8]) -> Option<usize> {
+    if needle.is_empty() || needle.len() > haystack.len() {
+        return None;
+    }
+    haystack.windows(needle.len()).position(|w| w == needle)
+}
+
+fn parse_multipart_related(body: &[u8]) -> (Option<Value>, Vec<u8>) {
+    let Some(first_crlf) = find_subslice(body, b"\r\n") else {
+        return (None, body.to_vec());
+    };
+    let delimiter = &body[..first_crlf];
+    if !delimiter.starts_with(b"--") {
+        return (None, body.to_vec());
+    }
+    let part_sep = [b"\r\n".as_slice(), delimiter].concat();
+    let after_first = &body[first_crlf + 2..];
+    let Some(second_delim_pos) = find_subslice(after_first, &part_sep) else {
+        return (None, Vec::new());
+    };
+    let meta_part = &after_first[..second_delim_pos];
+    let meta_json = find_subslice(meta_part, b"\r\n\r\n")
+        .and_then(|pos| serde_json::from_slice::<Value>(&meta_part[pos + 4..]).ok());
+
+    let rest = &after_first[second_delim_pos + part_sep.len()..];
+    let rest = rest.strip_prefix(b"\r\n").unwrap_or(rest);
+    let end_sep = [b"\r\n".as_slice(), delimiter, b"--"].concat();
+    let content_part = match find_subslice(rest, &end_sep) {
+        Some(pos) => &rest[..pos],
+        None => rest,
+    };
+    let content_bytes = match find_subslice(content_part, b"\r\n\r\n") {
+        Some(pos) => content_part[pos + 4..].to_vec(),
+        None => Vec::new(),
+    };
+    (meta_json, content_bytes)
 }
 
 async fn handle_changes(
@@ -287,6 +485,7 @@ async fn handle_changes(
             path: "/drive/v3/changes".to_string(),
             query,
             body: None,
+            raw_body: None,
         });
         s.changes_gates
             .iter()
@@ -337,6 +536,7 @@ async fn handle_files(
     State(state): State<Arc<Mutex<MockStateInner>>>,
     Query(query): Query<HashMap<String, String>>,
 ) -> impl IntoResponse {
+    let q_str = query.get("q").cloned().unwrap_or_default();
     let gate = {
         let mut s = state.lock();
         s.files_call_count += 1;
@@ -346,10 +546,11 @@ async fn handle_files(
             path: "/drive/v3/files".to_string(),
             query,
             body: None,
+            raw_body: None,
         });
-        s.files_gate
-            .as_ref()
-            .filter(|g| g.trigger_on_call == call_num)
+        s.files_gates
+            .iter()
+            .find(|g| g.trigger_on_call == call_num)
             .cloned()
     };
 
@@ -360,9 +561,24 @@ async fn handle_files(
 
     let resp = {
         let mut s = state.lock();
-        s.files_queue
-            .pop_front()
-            .unwrap_or_else(|| MockResponse::ok(json!({ "files": [] })))
+        let fault = s.files_faults.iter().find_map(|(fid, r)| {
+            q_str
+                .contains(&format!("'{}' in parents", fid))
+                .then(|| r.clone())
+        });
+        if let Some(f) = fault {
+            f
+        } else if let Some(queued) = s.files_queue.pop_front() {
+            queued
+        } else if s
+            .non_empty_cloud_folders
+            .iter()
+            .any(|fid| q_str.contains(&format!("'{}' in parents", fid)))
+        {
+            MockResponse::ok(json!({ "files": [{ "id": "unsynced_live_child" }] }))
+        } else {
+            MockResponse::ok(json!({ "files": [] }))
+        }
     };
     (resp.status, Json(resp.body))
 }
@@ -371,8 +587,9 @@ async fn handle_file_by_id(
     State(state): State<Arc<Mutex<MockStateInner>>>,
     AxumPath(id): AxumPath<String>,
     Query(query): Query<HashMap<String, String>>,
-) -> impl IntoResponse {
+) -> Response {
     let path = format!("/drive/v3/files/{}", id);
+    let is_media = query.get("alt").map(String::as_str) == Some("media");
     let gate = {
         let mut s = state.lock();
         s.file_by_id_call_count += 1;
@@ -382,6 +599,7 @@ async fn handle_file_by_id(
             path,
             query,
             body: None,
+            raw_body: None,
         });
         s.file_by_id_gate
             .as_ref()
@@ -392,6 +610,11 @@ async fn handle_file_by_id(
         g.arrived.notify_one();
         g.proceed.notified().await;
     }
+    if is_media {
+        if let Some((status, bytes)) = state.lock().file_media_by_id.get(&id).cloned() {
+            return (status, bytes).into_response();
+        }
+    }
     let resp = {
         let s = state.lock();
         s.file_by_id.get(&id).cloned().unwrap_or_else(|| {
@@ -400,6 +623,151 @@ async fn handle_file_by_id(
                 json!({ "error": { "code": 404, "message": "File not found" } }),
             )
         })
+    };
+    (resp.status, Json(resp.body)).into_response()
+}
+
+async fn handle_patch_file(
+    State(state): State<Arc<Mutex<MockStateInner>>>,
+    AxumPath(id): AxumPath<String>,
+    Query(query): Query<HashMap<String, String>>,
+    Json(body): Json<Value>,
+) -> impl IntoResponse {
+    let path = format!("/drive/v3/files/{}", id);
+    let gate = {
+        let mut s = state.lock();
+        s.patch_call_count += 1;
+        let call_num = s.patch_call_count;
+        s.requests.push(RecordedRequest {
+            method: "PATCH".to_string(),
+            path,
+            query,
+            body: Some(body.clone()),
+            raw_body: None,
+        });
+        s.patch_gates
+            .iter()
+            .find(|g| g.trigger_on_call == call_num)
+            .cloned()
+    };
+
+    if let Some(g) = gate {
+        g.arrived.notify_one();
+        g.proceed.notified().await;
+    }
+
+    let resp = {
+        let mut s = state.lock();
+        if let Some(fault) = s.patch_faults.get(&id).cloned() {
+            fault
+        } else if let Some(queued) = s.patch_queue.pop_front() {
+            queued
+        } else {
+            MockResponse::ok(json!({ "id": id, "body": body }))
+        }
+    };
+    (resp.status, Json(resp.body))
+}
+
+async fn handle_upload_create(
+    State(state): State<Arc<Mutex<MockStateInner>>>,
+    Query(query): Query<HashMap<String, String>>,
+    body: axum::body::Bytes,
+) -> impl IntoResponse {
+    handle_upload_common(state, Method::POST, None, query, body).await
+}
+
+async fn handle_upload_update(
+    State(state): State<Arc<Mutex<MockStateInner>>>,
+    AxumPath(id): AxumPath<String>,
+    Query(query): Query<HashMap<String, String>>,
+    body: axum::body::Bytes,
+) -> impl IntoResponse {
+    handle_upload_common(state, Method::PATCH, Some(id), query, body).await
+}
+
+async fn handle_upload_common(
+    state: Arc<Mutex<MockStateInner>>,
+    method: Method,
+    existing_id: Option<String>,
+    query: HashMap<String, String>,
+    body: axum::body::Bytes,
+) -> (StatusCode, Json<Value>) {
+    let path = match &existing_id {
+        Some(id) => format!("/upload/drive/v3/files/{}", id),
+        None => "/upload/drive/v3/files".to_string(),
+    };
+    let raw_text = String::from_utf8_lossy(&body).to_string();
+    let (meta_json, content_bytes) = parse_multipart_related(&body);
+    let file_name = meta_json
+        .as_ref()
+        .and_then(|v| v.get("name"))
+        .and_then(|v| v.as_str())
+        .map(String::from);
+
+    let gate = {
+        let mut s = state.lock();
+        s.upload_call_count += 1;
+        let call_num = s.upload_call_count;
+        s.requests.push(RecordedRequest {
+            method: method.to_string(),
+            path,
+            query,
+            body: meta_json.clone(),
+            raw_body: Some(raw_text),
+        });
+        s.upload_gates
+            .iter()
+            .find(|g| g.trigger_on_call == call_num)
+            .cloned()
+    };
+
+    if let Some(g) = gate {
+        g.arrived.notify_one();
+        g.proceed.notified().await;
+    }
+
+    let resp = {
+        let mut s = state.lock();
+        let fault = existing_id
+            .as_deref()
+            .and_then(|id| s.upload_faults.get(id).cloned())
+            .or_else(|| {
+                file_name
+                    .as_deref()
+                    .and_then(|name| s.upload_faults.get(name).cloned())
+            });
+        if let Some(f) = fault {
+            f
+        } else if let Some(queued) = s.upload_queue.pop_front() {
+            queued
+        } else {
+            s.upload_id_seq += 1;
+            let seq = s.upload_id_seq;
+            let id = existing_id.unwrap_or_else(|| format!("uploaded_{}", seq));
+            let name = file_name.unwrap_or_else(|| format!("file_{}.nfo", seq));
+            let parents = meta_json
+                .as_ref()
+                .and_then(|v| v.get("parents"))
+                .cloned()
+                .unwrap_or_else(|| {
+                    if let Some(pid) = s.upload_parents.get(&id) {
+                        json!([pid])
+                    } else {
+                        json!(["root"])
+                    }
+                });
+            let md5_hex = format!("{:x}", Md5::digest(&content_bytes));
+            MockResponse::ok(json!({
+                "id": id,
+                "name": name,
+                "parents": parents,
+                "mimeType": "application/octet-stream",
+                "size": content_bytes.len().to_string(),
+                "md5Checksum": md5_hex,
+                "modifiedTime": Utc::now().to_rfc3339()
+            }))
+        }
     };
     (resp.status, Json(resp.body))
 }
@@ -418,6 +786,7 @@ async fn handle_watch(
             path: "/drive/v3/changes/watch".to_string(),
             query,
             body: Some(body),
+            raw_body: None,
         });
         s.watch_gates
             .iter()
