@@ -244,6 +244,23 @@ impl IntegrationDispatcher {
         emby::notify_emby_changes(self, servers, events, protected_roots).await
     }
 
+    pub(crate) async fn notify_emby_changes_preoptimized(
+        &self,
+        servers: &[EmbyServerConfig],
+        optimized: &[DownstreamChangeEvent],
+        raw_event_count: usize,
+        protected_roots: &[String],
+    ) -> Vec<String> {
+        emby::notify_emby_changes_preoptimized(
+            self,
+            servers,
+            optimized,
+            raw_event_count,
+            protected_roots,
+        )
+        .await
+    }
+
     pub async fn manual_force_refresh_emby(
         &self,
         servers: &[EmbyServerConfig],
@@ -316,6 +333,17 @@ impl IntegrationDispatcher {
             protected_roots,
         )
         .await
+    }
+
+    pub(crate) async fn notify_outbound_webhooks_preoptimized(
+        &self,
+        hooks: &[OutboundWebhookConfig],
+        task_name: &str,
+        drive_id: &str,
+        optimized: &[DownstreamChangeEvent],
+    ) -> Vec<String> {
+        webhooks::notify_outbound_webhooks_preoptimized(self, hooks, task_name, drive_id, optimized)
+            .await
     }
 
     pub fn format_tree_summary(

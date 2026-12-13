@@ -252,6 +252,23 @@ pub(super) async fn notify_emby_changes(
         return Vec::new();
     }
     let optimized = optimize_downstream_events(events, protected_roots);
+    notify_emby_changes_preoptimized(
+        dispatcher,
+        servers,
+        &optimized,
+        events.len(),
+        protected_roots,
+    )
+    .await
+}
+
+pub(super) async fn notify_emby_changes_preoptimized(
+    dispatcher: &IntegrationDispatcher,
+    servers: &[EmbyServerConfig],
+    optimized: &[DownstreamChangeEvent],
+    raw_event_count: usize,
+    protected_roots: &[String],
+) -> Vec<String> {
     if optimized.is_empty() {
         return Vec::new();
     }
@@ -259,10 +276,8 @@ pub(super) async fn notify_emby_changes(
     let server_jobs: Vec<_> = servers
         .iter()
         .filter(|s| s.enabled && !s.host.trim().is_empty() && !s.api_key.trim().is_empty())
-        .filter_map(|srv| build_server_change_job(srv, &optimized, protected_roots))
+        .filter_map(|srv| build_server_change_job(srv, optimized, protected_roots))
         .collect();
-
-    let raw_event_count = events.len();
     let mut per_server_logs: Vec<(usize, Vec<String>)> =
         stream::iter(server_jobs.into_iter().enumerate())
             .map(|(srv_idx, (srv, updates, optimized_deep))| async move {

@@ -1,5 +1,6 @@
 use crate::models::{RcloneTarget, RegexMappingRule};
 use crate::outbound::truncate_body_for_log;
+use crate::path_utils::AncestorPrefixSet;
 use anyhow::{bail, Result};
 use futures::stream::{self, StreamExt};
 use serde_json::json;
@@ -74,15 +75,10 @@ fn plan_rclone_refreshes_with_compiled(
     recursive_dirs.sort_by(|a, b| a.len().cmp(&b.len()).then_with(|| a.cmp(b)));
 
     let mut kept_recursive: Vec<String> = Vec::new();
+    let mut kept_recursive_ancestors = AncestorPrefixSet::new_relative_root();
     for d in recursive_dirs {
-        let covered = kept_recursive.iter().any(|anc| {
-            if anc.is_empty() {
-                !d.is_empty()
-            } else {
-                d.starts_with(&format!("{}/", anc))
-            }
-        });
-        if !covered {
+        if !kept_recursive_ancestors.has_strict_ancestor(&d) {
+            kept_recursive_ancestors.insert(&d);
             kept_recursive.push(d);
         }
     }
@@ -90,15 +86,7 @@ fn plan_rclone_refreshes_with_compiled(
     let mut non_rec: Vec<String> = by_dir
         .into_iter()
         .filter_map(|(d, rec)| (!rec).then_some(d))
-        .filter(|d| {
-            !kept_recursive.iter().any(|anc| {
-                if anc.is_empty() {
-                    !d.is_empty()
-                } else {
-                    d == anc || d.starts_with(&format!("{}/", anc))
-                }
-            })
-        })
+        .filter(|d| !kept_recursive_ancestors.has_ancestor_or_self(d))
         .collect();
 
     // If a massive cross-directory storm produces too many non-recursive directories,

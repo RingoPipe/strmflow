@@ -223,11 +223,21 @@ pub(super) async fn notify_outbound_webhooks(
     events: &[DownstreamChangeEvent],
     protected_roots: &[String],
 ) -> Vec<String> {
-    let mut logs = Vec::new();
     if events.is_empty() {
-        return logs;
+        return Vec::new();
     }
     let optimized = optimize_downstream_events(events, protected_roots);
+    notify_outbound_webhooks_preoptimized(dispatcher, hooks, task_name, drive_id, &optimized).await
+}
+
+pub(super) async fn notify_outbound_webhooks_preoptimized(
+    dispatcher: &IntegrationDispatcher,
+    hooks: &[OutboundWebhookConfig],
+    task_name: &str,
+    drive_id: &str,
+    optimized: &[DownstreamChangeEvent],
+) -> Vec<String> {
+    let mut logs = Vec::new();
     if optimized.is_empty() {
         return logs;
     }
@@ -237,7 +247,7 @@ pub(super) async fn notify_outbound_webhooks(
         .iter()
         .filter(|h| h.enabled && !h.url.trim().is_empty())
     {
-        let filtered = filter_webhook_events(hook, &optimized);
+        let filtered = filter_webhook_events(hook, optimized);
         if filtered.is_empty() {
             continue;
         }

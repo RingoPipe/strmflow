@@ -959,3 +959,233 @@ fn test_batch_planning_precompiled_latency_and_equivalence() {
         baseline_elapsed
     );
 }
+
+#[test]
+fn test_ancestor_pruning_deterministic_parity_against_bruteforce() {
+    let protected = vec!["/Media/Shows".to_string(), "/Media/Movies".to_string()];
+
+    // Mixed deep, sibling, root-adjacent, and backslash-normalized delete events.
+    let raw_deletes = vec![
+        ("/Media/Shows/Alpha", true),
+        ("/Media/Shows/Alpha/Season 1", true),
+        ("/Media/Shows/Alpha/Season 1/E01.strm", false),
+        ("/Media/Shows/Alpha2/Season 1/E01.strm", false),
+        ("/Media/Shows/Beta/", true),
+        (r"\Media\Shows\Beta\S01\E01.strm", false),
+        ("//Nas/Share/Show", true),
+        ("//Nas/Share/Show/S01/E01.strm", false),
+        ("//Nas/Share/Show2/S01/E01.strm", false),
+        ("/Media/Movies/Solo.strm", false),
+    ];
+    let events: Vec<DownstreamChangeEvent> = raw_deletes
+        .iter()
+        .map(|&(p, is_dir)| DownstreamChangeEvent {
+            action: "delete".into(),
+            media_kind: if is_dir { "folder" } else { "strm" }.into(),
+            is_dir,
+            cloud_rel_path: p.into(),
+            local_path: p.into(),
+            file_size: if is_dir { 0 } else { 100 },
+        })
+        .collect();
+
+    let actual_events = optimize_downstream_events(&events, &protected);
+    let norm_dirs: Vec<String> = raw_deletes
+        .iter()
+        .filter(|&&(_, is_dir)| is_dir)
+        .map(|&(p, _)| norm_slash_path(p))
+        .collect();
+    let expected_event_paths: Vec<String> = raw_deletes
+        .iter()
+        .map(|&(p, _)| norm_slash_path(p))
+        .filter(|p| {
+            !norm_dirs
+                .iter()
+                .any(|anc| is_strict_descendant_path(p, anc))
+        })
+        .collect();
+    let actual_event_paths: Vec<String> = actual_events.into_iter().map(|e| e.local_path).collect();
+    assert_eq!(actual_event_paths, expected_event_paths);
+
+    // Parity check for optimize_deep_refresh_paths including root "/".
+    let deep_inputs: HashSet<String> = [
+        "/Media/Shows/Alpha",
+        "/Media/Shows/Alpha/Season 1",
+        "/Media/Shows/Alpha/Season 1/E01.strm",
+        "/Media/Shows/Alpha2/Season 1/E01.strm",
+        "//Nas/Share/Show",
+        "//Nas/Share/Show/S01/E01.strm",
+        "//Nas/Share/Show2/S01/E01.strm",
+    ]
+    .into_iter()
+    .map(String::from)
+    .collect();
+    let actual_deep = optimize_deep_refresh_paths(&deep_inputs, &protected);
+    let mut brute_candidates: Vec<String> =
+        deep_inputs.iter().map(|p| norm_slash_path(p)).collect();
+    brute_candidates.sort_by(|a, b| a.len().cmp(&b.len()).then_with(|| a.cmp(b)));
+    brute_candidates.dedup();
+    let mut expected_deep: Vec<String> = Vec::new();
+    for cand in brute_candidates {
+        if !expected_deep
+            .iter()
+            .any(|anc| is_strict_descendant_path(&cand, anc))
+        {
+            expected_deep.push(cand);
+        }
+    }
+    assert_eq!(actual_deep, expected_deep);
+
+    // Root "/" in deep refresh paths prunes all slash-rooted descendants.
+    let root_inputs: HashSet<String> = ["/", "/Media/Shows/Alpha", "//Nas/Share/Show"]
+        .into_iter()
+        .map(String::from)
+        .collect();
+    assert_eq!(
+        optimize_deep_refresh_paths(&root_inputs, &protected),
+        vec!["/".to_string()]
+    );
+
+    // Parity check for plan_rclone_refreshes on mixed nested, sibling, and root-parent paths.
+    let target = RcloneTarget {
+        id: "rc-parity".into(),
+        name: "RC-Parity".into(),
+        enabled: true,
+        host: "http://127.0.0.1:5572".into(),
+        endpoint: "/vfs/refresh".into(),
+        username: String::new(),
+        password: String::new(),
+        clear_password: false,
+        timeout_seconds: 30,
+        wait_sync: true,
+        regex_mappings: vec![],
+        mappings: vec![],
+    };
+    let hints = vec![
+        RcloneRefreshHint {
+            path: "/Anime/Show".into(),
+            is_dir: true,
+            is_deleted: false,
+        },
+        RcloneRefreshHint {
+            path: "/Anime/Show/Season 1".into(),
+            is_dir: true,
+            is_deleted: false,
+        },
+        RcloneRefreshHint {
+            path: "/Anime/Show/Season 1/E01.mkv".into(),
+            is_dir: false,
+            is_deleted: false,
+        },
+        RcloneRefreshHint {
+            path: "/Anime/Show2/Season 1/E01.mkv".into(),
+            is_dir: false,
+            is_deleted: false,
+        },
+        RcloneRefreshHint {
+            path: "/RootFile.mkv".into(),
+            is_dir: false,
+            is_deleted: false,
+        },
+    ];
+    let plan = IntegrationDispatcher::plan_rclone_refreshes(&[], &target, &hints);
+    assert_eq!(
+        plan,
+        vec![
+            ("".to_string(), false),
+            ("Anime".to_string(), false),
+            ("Anime/Show".to_string(), true),
+            ("Anime/Show2/Season 1".to_string(), false),
+        ]
+    );
+}
+
+#[test]
+fn test_ancestor_pruning_5000_paths_subsecond_scaling() {
+    use std::time::{Duration, Instant};
+
+    const DIR_ANCESTORS: usize = 1_000;
+    const CHILD_PATHS: usize = 4_000;
+    let protected = vec!["/Media/Shows".to_string(), "/Media/Movies".to_string()];
+
+    let mut events = Vec::with_capacity(DIR_ANCESTORS + CHILD_PATHS);
+    let mut deep_paths = HashSet::with_capacity(DIR_ANCESTORS + CHILD_PATHS);
+    let mut rclone_hints = Vec::with_capacity(DIR_ANCESTORS + CHILD_PATHS);
+
+    for i in 0..DIR_ANCESTORS {
+        let lp = format!("/Media/Shows/Show{:04}", i);
+        let cp = format!("/Shows/Show{:04}", i);
+        events.push(DownstreamChangeEvent {
+            action: "delete".into(),
+            media_kind: "folder".into(),
+            is_dir: true,
+            cloud_rel_path: cp.clone(),
+            local_path: lp.clone(),
+            file_size: 0,
+        });
+        deep_paths.insert(lp);
+        rclone_hints.push(RcloneRefreshHint {
+            path: cp,
+            is_dir: true,
+            is_deleted: false,
+        });
+    }
+    for i in 0..CHILD_PATHS {
+        let (cp, lp) = if i % 2 == 0 {
+            let d = i % DIR_ANCESTORS;
+            (
+                format!("/Shows/Show{:04}/Season 1/E{:04}.mkv", d, i),
+                format!("/Media/Shows/Show{:04}/Season 1/E{:04}.strm", d, i),
+            )
+        } else {
+            (
+                format!("/Movies/Movie{:04}/Feature.mkv", i),
+                format!("/Media/Movies/Movie{:04}/Feature.strm", i),
+            )
+        };
+        events.push(DownstreamChangeEvent {
+            action: "delete".into(),
+            media_kind: "strm".into(),
+            is_dir: false,
+            cloud_rel_path: cp.clone(),
+            local_path: lp.clone(),
+            file_size: 1024,
+        });
+        deep_paths.insert(lp);
+        rclone_hints.push(RcloneRefreshHint {
+            path: cp,
+            is_dir: false,
+            is_deleted: false,
+        });
+    }
+
+    let target = RcloneTarget {
+        id: "rc-scale".into(),
+        name: "RC-Scale".into(),
+        enabled: true,
+        host: "http://127.0.0.1:5572".into(),
+        endpoint: "/vfs/refresh".into(),
+        username: String::new(),
+        password: String::new(),
+        clear_password: false,
+        timeout_seconds: 30,
+        wait_sync: true,
+        regex_mappings: vec![],
+        mappings: vec![],
+    };
+
+    let t0 = Instant::now();
+    let opt_events = optimize_downstream_events(&events, &protected);
+    let opt_deep = optimize_deep_refresh_paths(&deep_paths, &protected);
+    let planned_rclone = IntegrationDispatcher::plan_rclone_refreshes(&[], &target, &rclone_hints);
+    let elapsed = t0.elapsed();
+
+    assert_eq!(opt_events.len(), DIR_ANCESTORS + CHILD_PATHS / 2);
+    assert!(!opt_deep.is_empty());
+    assert!(!planned_rclone.is_empty());
+    assert!(
+        elapsed < Duration::from_secs(1),
+        "5,000-path pruning across 1,000 ancestors must complete sub-second, took {:?}",
+        elapsed
+    );
+}
