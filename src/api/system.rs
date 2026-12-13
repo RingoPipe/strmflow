@@ -1,4 +1,4 @@
-use super::{fm_err, internal_err, ApiResult, ApiState};
+use super::{err_resp, fm_err, internal_err, ApiResult, ApiState};
 use crate::filemanager;
 use crate::integrations::IntegrationDispatcher;
 use crate::models::*;
@@ -19,6 +19,7 @@ use serde_json::json;
 use std::convert::Infallible;
 use std::net::SocketAddr;
 use std::time::Duration;
+use tokio_stream::wrappers::errors::BroadcastStreamRecvError;
 use tokio_stream::wrappers::BroadcastStream;
 use tokio_stream::StreamExt;
 
@@ -180,7 +181,8 @@ async fn get_metrics(
         }
     }
 
-    crate::metrics::refresh_scrape_gauges(st.coord.started_at, st.coord.db.wal_size_bytes());
+    let wal_size = st.coord.db.wal_size_bytes_async().await;
+    crate::metrics::refresh_scrape_gauges(st.coord.started_at, wal_size);
     let body = st.metrics_handle.render();
     (
         StatusCode::OK,
@@ -254,40 +256,52 @@ fn format_uptime(secs: u64) -> String {
     }
 }
 
-async fn get_overview(State(st): State<ApiState>) -> ApiResult<OverviewResp> {
-    let (accounts, drives, tasks, approvals, history, (today_cnt, hist_cnt)) = st
+#[derive(Deserialize)]
+struct OverviewQuery {
+    #[serde(default)]
+    summary: bool,
+}
+
+async fn get_overview(
+    State(st): State<ApiState>,
+    Query(q): Query<OverviewQuery>,
+) -> ApiResult<OverviewResp> {
+    let summary = q.summary;
+    let (counts, history) = st
         .coord
         .db
-        .run_blocking(|db| {
-            let accounts = db.list_accounts()?;
-            let drives = db.list_drives()?;
-            let tasks = db.list_tasks()?;
-            let approvals = db.list_pending_approvals()?;
-            let history = db.list_history(15)?;
-            let completed = db.count_completed_runs().unwrap_or((0, 0));
-            Ok((accounts, drives, tasks, approvals, history, completed))
+        .run_blocking(move |db| {
+            let counts = db.get_overview_counts()?;
+            let history = if summary {
+                Vec::new()
+            } else {
+                db.list_history(15)?
+            };
+            Ok((counts, history))
         })
         .await
         .map_err(internal_err)?;
     let up_secs = st.coord.started_at.elapsed().as_secs();
+    let active_jobs = if summary {
+        Vec::new()
+    } else {
+        st.coord.list_active_jobs()
+    };
 
     Ok(Json(OverviewResp {
-        total_accounts: accounts.len(),
-        total_drives: drives.len(),
-        total_indexed_nodes: drives.iter().map(|d| d.total_nodes).sum(),
-        total_tasks: tasks.len(),
-        enabled_tasks: tasks.iter().filter(|t| t.enabled).count(),
-        active_watches: drives
-            .iter()
-            .filter(|d| !d.watch_channel_id.is_empty())
-            .count(),
-        pending_approvals: approvals.len(),
-        today_completed_tasks: today_cnt,
-        history_completed_tasks: hist_cnt,
+        total_accounts: counts.total_accounts,
+        total_drives: counts.total_drives,
+        total_indexed_nodes: counts.total_indexed_nodes,
+        total_tasks: counts.total_tasks,
+        enabled_tasks: counts.enabled_tasks,
+        active_watches: counts.active_watches,
+        pending_approvals: counts.pending_approvals,
+        today_completed_tasks: counts.today_completed_tasks,
+        history_completed_tasks: counts.history_completed_tasks,
         uptime_seconds: up_secs,
         uptime_display: format_uptime(up_secs),
         recent_history: history,
-        active_jobs: st.coord.list_active_jobs(),
+        active_jobs,
     }))
 }
 
@@ -447,7 +461,40 @@ async fn clear_mem_logs(State(st): State<ApiState>) -> ApiResult<serde_json::Val
 
 async fn clear_file_logs(State(st): State<ApiState>) -> ApiResult<serde_json::Value> {
     let raw_log_dir = st.coord.logging_config().log_dir;
-    let validated_dir = filemanager::validate_log_dir(&st.coord, &raw_log_dir).map_err(fm_err)?;
+    let sem = std::sync::Arc::clone(&st.blocking_fs_semaphore);
+    let coord_bg = st.coord.clone();
+    let validated_dir = match tokio::time::timeout(Duration::from_secs(12), async move {
+        let fs_permit = sem.acquire_owned().await.map_err(|_| {
+            err_resp(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "blocking fs semaphore closed",
+            )
+        })?;
+        match tokio::task::spawn_blocking(move || {
+            let _permit = fs_permit;
+            filemanager::validate_log_dir(&coord_bg, &raw_log_dir)
+        })
+        .await
+        {
+            Ok(Ok(dir)) => Ok(dir),
+            Ok(Err(e)) => Err(fm_err(e)),
+            Err(join_err) => Err(internal_err(anyhow::anyhow!(
+                "日志目录校验任务异常: {}",
+                join_err
+            ))),
+        }
+    })
+    .await
+    {
+        Ok(Ok(dir)) => dir,
+        Ok(Err(err)) => return Err(err),
+        Err(_) => {
+            return Err(err_resp(
+                StatusCode::BAD_REQUEST,
+                "日志目录校验超时（12s，疑似挂载卡死）",
+            ));
+        }
+    };
     let removed = st.coord.clear_file_logs(validated_dir).await;
     st.coord.emit_log(
         "INFO",
@@ -463,17 +510,39 @@ async fn list_history(State(st): State<ApiState>) -> ApiResult<Vec<(String, Sync
     ))
 }
 
+struct SseClientGuard;
+
+impl SseClientGuard {
+    fn new() -> Self {
+        crate::metrics::inc_sse_active_clients();
+        Self
+    }
+}
+
+impl Drop for SseClientGuard {
+    fn drop(&mut self) {
+        crate::metrics::dec_sse_active_clients();
+    }
+}
+
 async fn sse_events(
     State(st): State<ApiState>,
 ) -> Sse<impl tokio_stream::Stream<Item = Result<Event, Infallible>>> {
     let rx = st.coord.log_tx.subscribe();
     let mut shutdown_rx = st.shutdown_rx.clone();
-    let stream = BroadcastStream::new(rx).filter_map(|res| match res {
-        Ok(ev) => {
-            let data = serde_json::to_string(&ev).unwrap_or_default();
-            Some(Ok(Event::default().data(data)))
+    let client_guard = SseClientGuard::new();
+    let stream = BroadcastStream::new(rx).filter_map(move |res| {
+        let _guard = &client_guard;
+        match res {
+            Ok(ev) => {
+                let data = serde_json::to_string(&ev).unwrap_or_default();
+                Some(Ok(Event::default().data(data)))
+            }
+            Err(BroadcastStreamRecvError::Lagged(skipped)) => {
+                crate::metrics::record_sse_dropped_events(skipped);
+                None
+            }
         }
-        Err(_) => None,
     });
     let stream = futures::StreamExt::take_until(stream, async move {
         let _ = shutdown_rx.wait_for(|&shutting_down| shutting_down).await;

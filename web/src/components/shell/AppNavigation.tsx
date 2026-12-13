@@ -58,7 +58,7 @@ const SidebarBody = memo(function SidebarBody({
               <button
                 type="button"
                 aria-label="关闭导航菜单"
-                className="inline-flex items-center justify-center h-11 w-11 lg:h-7 lg:w-7 rounded-lg text-ink-muted hover:bg-slate-100 dark:hover:bg-zinc-800 hover:text-ink-primary active:scale-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500/40 transition-colors duration-150"
+                className="inline-flex items-center justify-center h-11 w-11 lg:h-7 lg:w-7 rounded-lg text-ink-muted hover:bg-slate-100 dark:hover:bg-zinc-800 hover:text-ink-primary active:scale-95 transition-colors duration-150"
               >
                 <X className="h-4 w-4" aria-hidden="true" />
               </button>
@@ -91,7 +91,7 @@ const SidebarBody = memo(function SidebarBody({
                           onNavigate(item.key);
                           onSelectTab?.();
                         }}
-                        className={`group relative w-full flex items-center justify-between rounded-lg px-3 min-h-[44px] lg:min-h-0 py-2.5 lg:py-2 text-[13.5px] leading-snug transition-all duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500/40 active:scale-[0.99] ${
+                        className={`group relative w-full flex items-center justify-between rounded-lg px-3 min-h-[44px] lg:min-h-0 py-2.5 lg:py-2 text-[13.5px] leading-snug transition-all duration-150 active:scale-[0.99] ${
                           active
                             ? 'bg-blue-50/95 dark:bg-blue-500/15 text-blue-600 dark:text-blue-400 font-semibold shadow-[inset_0_0_0_1px_rgba(37,99,235,0.12)] dark:shadow-[inset_0_0_0_1px_rgba(59,130,246,0.22)]'
                             : 'text-ink-secondary hover:bg-slate-100/80 dark:hover:bg-zinc-800/70 hover:text-ink-primary font-medium'

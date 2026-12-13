@@ -37,6 +37,10 @@ export default {
         'surface-info-hover': 'rgb(var(--surface-info-hover) / <alpha-value>)',
         'border-info': 'rgb(var(--border-info) / <alpha-value>)',
         'surface-info-solid': 'rgb(var(--surface-info-solid) / <alpha-value>)',
+        'control-border': 'rgb(var(--control-border) / <alpha-value>)',
+        'control-border-hover': 'rgb(var(--control-border-hover) / <alpha-value>)',
+        'control-track-off': 'rgb(var(--control-track-off) / <alpha-value>)',
+        'focus-ring-danger': 'rgb(var(--focus-ring-danger) / <alpha-value>)',
       },
       fontFamily: {
         sans: [

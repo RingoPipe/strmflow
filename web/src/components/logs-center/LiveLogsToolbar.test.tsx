@@ -101,4 +101,71 @@ describe('LiveLogsToolbar', () => {
     expect(screen.getByRole('button', { name: /复制/ })).toBeDisabled();
     expect(screen.getByRole('button', { name: /导出 \.log/ })).toBeDisabled();
   });
+
+  it('shows SSE status badge and manual reconnect control when disconnected or reconnecting with zero axe violations', async () => {
+    const user = userEvent.setup();
+    const onReconnect = vi.fn();
+    const { container, rerender } = renderToolbar({
+      sseStatus: 'connected',
+      onReconnect,
+    });
+
+    expect(screen.queryByRole('status')).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /重新连接/ })).not.toBeInTheDocument();
+
+    rerender(
+      <LiveLogsToolbar
+        count={10}
+        level="ALL"
+        keyword=""
+        newestFirst={true}
+        autoScrollLock={false}
+        paused={false}
+        pausedDelta={0}
+        sseStatus="reconnecting"
+        onReconnect={onReconnect}
+        onLevelChange={vi.fn()}
+        onKeywordChange={vi.fn()}
+        onToggleSortOrder={vi.fn()}
+        onToggleAutoScrollLock={vi.fn()}
+        onTogglePause={vi.fn()}
+        onCopyVisible={vi.fn()}
+        onExportLogs={vi.fn()}
+        onClearBuffer={vi.fn()}
+      />
+    );
+    expect(screen.getByRole('status')).toHaveTextContent('SSE 重连中');
+    expect(screen.getByRole('button', { name: /重新连接/ })).toBeInTheDocument();
+
+    rerender(
+      <LiveLogsToolbar
+        count={10}
+        level="ALL"
+        keyword=""
+        newestFirst={true}
+        autoScrollLock={false}
+        paused={false}
+        pausedDelta={0}
+        sseStatus="disconnected"
+        onReconnect={onReconnect}
+        onLevelChange={vi.fn()}
+        onKeywordChange={vi.fn()}
+        onToggleSortOrder={vi.fn()}
+        onToggleAutoScrollLock={vi.fn()}
+        onTogglePause={vi.fn()}
+        onCopyVisible={vi.fn()}
+        onExportLogs={vi.fn()}
+        onClearBuffer={vi.fn()}
+      />
+    );
+    expect(screen.getByRole('status')).toHaveTextContent('SSE 已断开');
+
+    await user.click(screen.getByRole('button', { name: /重新连接/ }));
+    expect(onReconnect).toHaveBeenCalledTimes(1);
+
+    const results = await axe.run(container, {
+      rules: { 'color-contrast': { enabled: false } },
+    });
+    expect(results.violations).toEqual([]);
+  });
 });

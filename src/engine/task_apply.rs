@@ -113,6 +113,7 @@ pub(super) struct TaskDeferredTransferCtx<'a> {
     pub(super) cfg: &'a AppConfig,
     pub(super) dry_run: bool,
     pub(super) lock_roots: Option<&'a [PathBuf]>,
+    pub(super) job_id: Option<&'a str>,
     pub(super) task_ctrl: Option<&'a Arc<JobControl>>,
 }
 
@@ -222,6 +223,8 @@ impl SyncCoordinator {
             mode_label,
             dry_run,
             cached_read_pool,
+            None,
+            None,
         )
         .await
     }
@@ -239,6 +242,8 @@ impl SyncCoordinator {
         mode_label: &str,
         dry_run: bool,
         cached_read_pool: &mut Option<ResolvedReadPool>,
+        job_id: Option<&str>,
+        task_ctrl: Option<&Arc<JobControl>>,
     ) -> Result<(
         SyncExecutionStats,
         Option<PendingTaskDownstream>,
@@ -263,7 +268,8 @@ impl SyncCoordinator {
                 cfg,
                 dry_run,
                 lock_roots: None,
-                task_ctrl: None,
+                job_id,
+                task_ctrl,
             },
             local_out,
             cached_read_pool,
@@ -1049,13 +1055,13 @@ impl SyncCoordinator {
             )
         };
 
-        if let Some(reason) = trigger_reason {
+        if let Some(trigger) = trigger_reason {
             let batch = PendingApprovalBatch {
                 id: Uuid::new_v4().to_string(),
                 task_id: task.id.clone(),
                 task_name: task.name.clone(),
                 created_at: Utc::now(),
-                reason,
+                reason: trigger.message,
                 delete_strm_paths: plan
                     .pending_strm_deletes
                     .iter()
@@ -1068,6 +1074,7 @@ impl SyncCoordinator {
                     .collect(),
             };
             stats.circuit_breaker_triggered = true;
+            crate::metrics::record_circuit_breaker_trigger("incremental", trigger.reason.as_str());
             stats.pending_approval_id = Some(batch.id.clone());
             self.emit_log("WARN", "DeleteGuard", &batch.reason);
             plan.extra_broadcasts.push(PendingBroadcast {
@@ -1397,16 +1404,16 @@ impl SyncCoordinator {
                     read_pool,
                     num_threads: ctx.task.num_threads,
                     meta_download_cap: ctx.task.meta_download_cap,
-                    job_id: None,
+                    job_id: ctx.job_id,
                     task_ctrl: ctx.task_ctrl,
                 },
             )
             .await;
-        stats.meta_downloaded += dl_outcome.downloaded;
-        stats.errors.extend(dl_outcome.errors);
         if dl_outcome.was_cancelled {
             bail!("任务已取消");
         }
+        stats.meta_downloaded += dl_outcome.downloaded;
+        stats.errors.extend(dl_outcome.errors);
         for slot in candidate_events {
             match slot {
                 CandidateEventSlot::Ready(ev) => downstream_events.push(ev),

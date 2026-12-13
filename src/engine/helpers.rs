@@ -21,6 +21,29 @@ pub enum CircuitBreakerScanRequirement {
     Unbounded,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CircuitBreakerReason {
+    Wipeout,
+    Count,
+    Ratio,
+}
+
+impl CircuitBreakerReason {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Wipeout => "wipeout",
+            Self::Count => "count",
+            Self::Ratio => "ratio",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CircuitBreakerTrigger {
+    pub reason: CircuitBreakerReason,
+    pub message: String,
+}
+
 pub(crate) fn is_pure_attribute_touch(
     is_dir: bool,
     old_path: Option<&str>,
@@ -377,7 +400,7 @@ impl SyncCoordinator {
         planned_deletes: usize,
         planned_creates: usize,
         total_existing_strms: usize,
-    ) -> Option<String> {
+    ) -> Option<CircuitBreakerTrigger> {
         if !enabled || planned_deletes == 0 {
             return None;
         }
@@ -386,27 +409,36 @@ impl SyncCoordinator {
             return None;
         }
         if total_existing_strms >= 20 && net_deletes >= total_existing_strms {
-            return Some(format!(
-                "单次净删除 {} 个 STRM（拟清空全部 {} 个存量），已触发删除保护熔断等待确认",
-                net_deletes, total_existing_strms
-            ));
+            return Some(CircuitBreakerTrigger {
+                reason: CircuitBreakerReason::Wipeout,
+                message: format!(
+                    "单次净删除 {} 个 STRM（拟清空全部 {} 个存量），已触发删除保护熔断等待确认",
+                    net_deletes, total_existing_strms
+                ),
+            });
         }
         if net_deletes > max_delete_count {
-            return Some(format!(
-                "单次净删除 {} 个 STRM（超过数量上限 {} 个），已挂起等待确认",
-                net_deletes, max_delete_count
-            ));
+            return Some(CircuitBreakerTrigger {
+                reason: CircuitBreakerReason::Count,
+                message: format!(
+                    "单次净删除 {} 个 STRM（超过数量上限 {} 个），已挂起等待确认",
+                    net_deletes, max_delete_count
+                ),
+            });
         }
         let ratio_floor = 50usize.min(max_delete_count.max(1));
         if total_existing_strms >= 100 && net_deletes >= ratio_floor {
             let ratio = net_deletes as f64 / total_existing_strms as f64;
             if ratio > max_delete_ratio {
-                return Some(format!(
-                    "单次净删除 {} 个 STRM（占存量 {:.1}%，超过 {:.0}% 保护比例），已挂起等待确认",
-                    net_deletes,
-                    ratio * 100.0,
-                    max_delete_ratio * 100.0
-                ));
+                return Some(CircuitBreakerTrigger {
+                    reason: CircuitBreakerReason::Ratio,
+                    message: format!(
+                        "单次净删除 {} 个 STRM（占存量 {:.1}%，超过 {:.0}% 保护比例），已挂起等待确认",
+                        net_deletes,
+                        ratio * 100.0,
+                        max_delete_ratio * 100.0
+                    ),
+                });
             }
         }
         None

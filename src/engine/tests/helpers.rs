@@ -172,15 +172,22 @@ fn test_circuit_breaker_daily_deletes_vs_real_wipeout() {
     );
 
     // 4. Genuine large wipeout: net 80 / 300 = 26.7% (> 15% and >= 50 floor and >= 100 base) MUST trigger
-    assert!(SyncCoordinator::should_trigger_circuit_breaker(true, 200, 0.15, 80, 0, 300).is_some());
+    let ratio_trigger =
+        SyncCoordinator::should_trigger_circuit_breaker(true, 200, 0.15, 80, 0, 300)
+            .expect("ratio guard must trigger");
+    assert_eq!(ratio_trigger.reason.as_str(), "ratio");
 
     // 5. Exceeding absolute max_delete_count (201 > 200) MUST trigger
-    assert!(
-        SyncCoordinator::should_trigger_circuit_breaker(true, 200, 0.15, 201, 0, 5000).is_some()
-    );
+    let count_trigger =
+        SyncCoordinator::should_trigger_circuit_breaker(true, 200, 0.15, 201, 0, 5000)
+            .expect("count guard must trigger");
+    assert_eq!(count_trigger.reason.as_str(), "count");
 
     // 6. 100% library wipeout on a 40-file library (40/40) MUST trigger
-    assert!(SyncCoordinator::should_trigger_circuit_breaker(true, 200, 0.15, 40, 0, 40).is_some());
+    let wipeout_trigger =
+        SyncCoordinator::should_trigger_circuit_breaker(true, 200, 0.15, 40, 0, 40)
+            .expect("wipeout guard must trigger");
+    assert_eq!(wipeout_trigger.reason.as_str(), "wipeout");
 
     // 7. Disabled circuit breaker never triggers
     assert!(

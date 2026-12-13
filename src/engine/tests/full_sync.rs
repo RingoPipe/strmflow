@@ -1350,6 +1350,98 @@ async fn test_approve_pending_batch_cancels_cleanly_on_strm_and_drive_locks() {
         .is_none());
 }
 
+#[test]
+fn test_populate_folder_id_cache_keeps_first_id_and_merges_cleanly() {
+    use crate::engine::full_sync_exec::PreloadedSubtree;
+
+    let preloaded = PreloadedSubtree {
+        root_folder_id: "root-id-1".to_string(),
+        items: vec![
+            (
+                CloudNode {
+                    id: "dir-first".to_string(),
+                    drive_id: "drv1".to_string(),
+                    parent_id: "root-id-1".to_string(),
+                    name: "Season 1".to_string(),
+                    is_dir: true,
+                    size: 0,
+                    md5_checksum: String::new(),
+                    mime_type: "application/vnd.google-apps.folder".to_string(),
+                    modified_time: 0,
+                    shortcut_target_id: String::new(),
+                    shortcut_target_mime: String::new(),
+                    trashed: false,
+                },
+                "Season 1".to_string(),
+            ),
+            (
+                CloudNode {
+                    id: "dir-dup".to_string(),
+                    drive_id: "drv1".to_string(),
+                    parent_id: "root-id-1".to_string(),
+                    name: "Season 1".to_string(),
+                    is_dir: true,
+                    size: 0,
+                    md5_checksum: String::new(),
+                    mime_type: "application/vnd.google-apps.folder".to_string(),
+                    modified_time: 0,
+                    shortcut_target_id: String::new(),
+                    shortcut_target_mime: String::new(),
+                    trashed: false,
+                },
+                "Season 1".to_string(),
+            ),
+            (
+                CloudNode {
+                    id: "file-1".to_string(),
+                    drive_id: "drv1".to_string(),
+                    parent_id: "dir-first".to_string(),
+                    name: "ep01.mkv".to_string(),
+                    is_dir: false,
+                    size: 1024,
+                    md5_checksum: String::new(),
+                    mime_type: "video/x-matroska".to_string(),
+                    modified_time: 0,
+                    shortcut_target_id: String::new(),
+                    shortcut_target_mime: String::new(),
+                    trashed: false,
+                },
+                "Season 1/ep01.mkv".to_string(),
+            ),
+        ],
+    };
+
+    let mut extracted: HashMap<String, Option<String>> = HashMap::new();
+    SyncCoordinator::populate_folder_id_cache(&mut extracted, "/Media/Show/", &preloaded);
+
+    assert_eq!(
+        extracted.get("/Media/Show/"),
+        Some(&Some("root-id-1".to_string()))
+    );
+    assert_eq!(
+        extracted.get("/Media/Show/Season 1"),
+        Some(&Some("dir-first".to_string()))
+    );
+    assert!(!extracted.contains_key("/Media/Show/Season 1/ep01.mkv"));
+
+    let mut merged: HashMap<String, Option<String>> = HashMap::new();
+    merged.insert(
+        "/Media/Show/Season 1".to_string(),
+        Some("preexisting-id".to_string()),
+    );
+    for (cloud_dir, folder_id) in extracted {
+        merged.entry(cloud_dir).or_insert(folder_id);
+    }
+    assert_eq!(
+        merged.get("/Media/Show/Season 1"),
+        Some(&Some("preexisting-id".to_string()))
+    );
+    assert_eq!(
+        merged.get("/Media/Show/"),
+        Some(&Some("root-id-1".to_string()))
+    );
+}
+
 fn parse_prometheus_counter(snapshot: &str, metric_prefix: &str) -> u64 {
     snapshot
         .lines()
@@ -1842,4 +1934,157 @@ async fn test_full_sync_unlocked_staged_download_and_upload_phases() {
     let nodes = db.list_all_drive_nodes("drv_full_ul").await.unwrap();
     let up_node = nodes.iter().find(|n| n.id == "file_up_nfo").unwrap();
     assert_eq!(up_node.md5_checksum, "uploaded_md5_b");
+}
+
+#[tokio::test]
+async fn test_full_sync_circuit_breaker_records_prometheus_metric() {
+    let handle =
+        crate::metrics::install_prometheus_recorder().expect("install prometheus recorder");
+    let parse_cb = |snap: &str, mode: &str, reason: &str| -> f64 {
+        snap.lines()
+            .find_map(|line| {
+                if !line.starts_with("strmflow_circuit_breaker_triggers_total{") {
+                    return None;
+                }
+                let (head, val) = line.rsplit_once(' ')?;
+                if head.contains(&format!(r#"mode="{}""#, mode))
+                    && head.contains(&format!(r#"reason="{}""#, reason))
+                {
+                    val.parse::<f64>().ok()
+                } else {
+                    None
+                }
+            })
+            .unwrap_or(0.0)
+    };
+
+    let tmp = tempfile::TempDir::new().unwrap();
+    let strm_dir = tmp.path().join("strm");
+    std::fs::create_dir_all(&strm_dir).unwrap();
+    for i in 0..3 {
+        std::fs::write(strm_dir.join(format!("ep{}.strm", i)), "/media/ep.mkv").unwrap();
+    }
+
+    let db = Database::open(&tmp.path().join("cb_full_sync.db")).unwrap();
+    let coord = SyncCoordinator::new(
+        db.clone(),
+        GoogleDriveHub::new("", 10.0).unwrap(),
+        IntegrationDispatcher::new().unwrap(),
+    );
+
+    let acc = make_test_sa_account("acc_cb_fs", "proj_cb_fs", true);
+    db.upsert_account(&acc).await.unwrap();
+    let drive = DriveRecord {
+        drive_id: "drv_cb_fs".into(),
+        account_id: acc.id.clone(),
+        watch_account_id: String::new(),
+        pool_id: String::new(),
+        pull_concurrency_mode: "auto".into(),
+        pull_concurrency: 0,
+        pull_stream_cap: 0,
+        pull_calibrated_at: None,
+        drive_name: "CbFullSyncDrive".into(),
+        remark: String::new(),
+        is_team_drive: true,
+        start_page_token: "100".into(),
+        watch_channel_id: String::new(),
+        watch_resource_id: String::new(),
+        watch_expiration: None,
+        last_full_sync_at: None,
+        last_inc_sync_at: None,
+        total_nodes: 1,
+    };
+    db.upsert_drive(&drive).await.unwrap();
+    db.replace_drive_tree(
+        &drive,
+        &[CloudNode {
+            id: "root_cb_fs".into(),
+            drive_id: "drv_cb_fs".into(),
+            parent_id: "drv_cb_fs".into(),
+            name: "Shows".into(),
+            mime_type: "application/vnd.google-apps.folder".into(),
+            size: 0,
+            md5_checksum: String::new(),
+            modified_time: 0,
+            is_dir: true,
+            trashed: false,
+            shortcut_target_id: String::new(),
+            shortcut_target_mime: String::new(),
+        }],
+    )
+    .await
+    .unwrap();
+
+    let task = SyncTask {
+        id: "task_cb_fs".into(),
+        name: "CbFullSyncTask".into(),
+        enabled: true,
+        drive_id: "drv_cb_fs".into(),
+        cloud_monitor_path: "/CbFullSyncDrive/Shows".into(),
+        cloud_monitor_folder_id: "root_cb_fs".into(),
+        local_mount_root: tmp.path().to_string_lossy().to_string(),
+        strm_output_dir: strm_dir.to_string_lossy().to_string(),
+        folder_mappings: vec![],
+        mount_check_group_id: String::new(),
+        realtime_webhook_enabled: true,
+        poll_interval_seconds: 0,
+        full_sync_interval_hours: 0,
+        num_threads: 4,
+        meta_download_cap: 0,
+        meta_upload_streams: 0,
+        meta_upload_cap: 0,
+        strm_mode: StrmMode::Local,
+        cloud_link_type: CloudLinkType::Cd2,
+        cloud_base_url: String::new(),
+        cloud_url_suffix: String::new(),
+        strm_strip_prefix: String::new(),
+        strm_exts: ".mkv".into(),
+        min_video_size_mb: 0,
+        exclude_keywords: String::new(),
+        skip_bdmv_fragments: true,
+        force_overwrite_strm: false,
+        download_missing_meta: false,
+        meta_download_source: MetaDownloadSource::DriveApi,
+        meta_exts: ".nfo".into(),
+        conflict_policy: MetaConflictPolicy::KeepLocal,
+        local_only_policy: MetaLocalOnlyPolicy::KeepLocal,
+        upload_meta_whitelist: ".nfo".into(),
+        enable_paired_orphan_gc: false,
+        protect_subtitles_on_delete: false,
+        clean_empty_folders: false,
+        direct_folder_delete_fastpath: false,
+        circuit_breaker_enabled: true,
+        max_delete_count: 1,
+        max_delete_ratio: 0.5,
+        last_run_at: None,
+        last_status: String::new(),
+    };
+    db.upsert_task(&task).await.unwrap();
+
+    let before = parse_cb(&handle.render(), "full_sync", "count");
+    let stats = coord
+        .run_task_full_sync_locked(super::super::full_sync::FullSyncLockedReq {
+            task_id: "task_cb_fs",
+            mode: SyncTriggerMode::FullTree,
+            refresh_cloud_tree_first: false,
+            dry_run: false,
+            duplicate_policy: DuplicateStrmPolicy::Skip,
+            mode_override: Some("TreeRebuildReconcile"),
+            skip_empty_history: false,
+        })
+        .await
+        .unwrap();
+    assert!(stats.circuit_breaker_triggered);
+
+    let snap = handle.render();
+    assert!(snap.contains("# TYPE strmflow_circuit_breaker_triggers_total counter"));
+    let after = parse_cb(&snap, "full_sync", "count");
+    assert!(
+        after - before >= 1.0,
+        "expected full_sync count breaker counter to increment (before={}, after={})",
+        before,
+        after
+    );
+
+    coord.shutdown_log_writer().await;
 }

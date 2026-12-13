@@ -17,6 +17,97 @@ const DRIVE_SELECT_COLS: &str = "drive_id, account_id, drive_name, is_team_drive
                     pull_concurrency_mode, pull_concurrency, pull_calibrated_at, watch_account_id,
                     pull_stream_cap";
 
+#[derive(Debug, Clone)]
+pub struct DriveMetadataUpsert {
+    pub drive_id: String,
+    pub account_id: String,
+    pub watch_account_id: String,
+    pub pool_id: String,
+    pub drive_name: String,
+    pub remark: String,
+    pub is_team_drive: bool,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct DriveSettingsUpdate {
+    pub account_id: Option<String>,
+    pub watch_account_id: Option<String>,
+    pub pool_id: Option<String>,
+    pub pull_concurrency_mode: Option<String>,
+    pub pull_concurrency: Option<usize>,
+    pub pull_stream_cap: Option<usize>,
+    pub drive_name: Option<String>,
+    pub remark: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ClearedWatchChannel {
+    pub account_id: String,
+    pub channel_id: String,
+    pub resource_id: String,
+}
+
+#[derive(Debug, Clone)]
+pub struct DriveSettingsUpdateOutcome {
+    pub drive: DriveRecord,
+    pub cleared_watch: Option<ClearedWatchChannel>,
+    pub old_account_id: String,
+    pub old_watch_account_id: String,
+    pub old_drive_name: String,
+}
+
+#[derive(Debug, Clone)]
+pub struct ClearWatchChannelOutcome {
+    pub drive: DriveRecord,
+    pub cleared_watch: Option<ClearedWatchChannel>,
+}
+
+#[derive(Debug, Clone)]
+pub struct WatchChannelCas {
+    pub drive_id: String,
+    pub expected_channel_id: String,
+    pub expected_resource_id: String,
+    pub expected_watch_account_id: String,
+    pub new_channel_id: String,
+    pub new_resource_id: String,
+    pub new_expiration: Option<i64>,
+}
+
+fn upsert_drive_root_node(
+    tx: &rusqlite::Transaction<'_>,
+    drive_id: &str,
+    drive_name: &str,
+    existing_drive: bool,
+) -> rusqlite::Result<()> {
+    if existing_drive {
+        let updated = tx.execute(
+            "UPDATE gd_nodes SET name = ?2 WHERE id = ?1 AND drive_id = ?1",
+            params![drive_id, drive_name],
+        )?;
+        if updated > 0 {
+            return Ok(());
+        }
+    }
+    tx.execute(
+        UPSERT_GD_NODE_SQL,
+        params![
+            drive_id,
+            drive_id,
+            "",
+            drive_name,
+            "application/vnd.google-apps.folder",
+            1i64,
+            0i64,
+            "",
+            0i64,
+            "",
+            "",
+            0i64
+        ],
+    )?;
+    Ok(())
+}
+
 impl BlockingReadDb {
     fn drive_record_from_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<DriveRecord> {
         let full_s: Option<String> = r.get(9)?;
@@ -167,6 +258,316 @@ impl BlockingWriteDb {
             ],
         )?;
         Ok(())
+    }
+
+    /// Upserts user-supplied drive metadata without overwriting sync cursors, node counts,
+    /// sync timestamps, calibration state, or watch channel columns on existing drives.
+    pub fn upsert_drive_metadata(&self, input: &DriveMetadataUpsert) -> Result<DriveRecord> {
+        let mut conn = self.lock_writer();
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let existing_name: Option<String> = tx
+            .query_row(
+                "SELECT drive_name FROM gd_drives WHERE drive_id = ?1",
+                params![input.drive_id],
+                |r| r.get(0),
+            )
+            .optional()?;
+
+        tx.execute(
+            "INSERT INTO gd_drives (
+                drive_id, account_id, watch_account_id, pool_id, drive_name, remark, is_team_drive
+            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+            ON CONFLICT(drive_id) DO UPDATE SET
+                account_id = excluded.account_id,
+                watch_account_id = CASE
+                    WHEN excluded.watch_account_id != '' THEN excluded.watch_account_id
+                    ELSE gd_drives.watch_account_id
+                END,
+                pool_id = CASE
+                    WHEN excluded.pool_id != '' THEN excluded.pool_id
+                    ELSE gd_drives.pool_id
+                END,
+                drive_name = excluded.drive_name,
+                remark = excluded.remark,
+                is_team_drive = excluded.is_team_drive",
+            params![
+                input.drive_id,
+                input.account_id,
+                input.watch_account_id,
+                input.pool_id,
+                input.drive_name,
+                input.remark,
+                if input.is_team_drive { 1 } else { 0 },
+            ],
+        )?;
+
+        if existing_name.as_deref() != Some(input.drive_name.as_str()) {
+            upsert_drive_root_node(
+                &tx,
+                &input.drive_id,
+                &input.drive_name,
+                existing_name.is_some(),
+            )?;
+        }
+
+        let sql = format!(
+            "SELECT {} FROM gd_drives WHERE drive_id = ?1",
+            DRIVE_SELECT_COLS
+        );
+        let record = tx.query_row(
+            &sql,
+            params![input.drive_id],
+            BlockingReadDb::drive_record_from_row,
+        )?;
+        tx.commit()?;
+        Ok(record)
+    }
+
+    /// Updates only user-editable drive settings inside a single write transaction.
+    /// If the effective watch account changes while a watch channel is active, clears the
+    /// watch columns atomically and returns the prior watch channel details so the caller
+    /// can stop it with Google after the transaction commits.
+    pub fn update_drive_settings(
+        &self,
+        drive_id: &str,
+        update: &DriveSettingsUpdate,
+    ) -> Result<Option<DriveSettingsUpdateOutcome>> {
+        let mut conn = self.lock_writer();
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let select_sql = format!(
+            "SELECT {} FROM gd_drives WHERE drive_id = ?1",
+            DRIVE_SELECT_COLS
+        );
+        let Some(current) = tx
+            .query_row(
+                &select_sql,
+                params![drive_id],
+                BlockingReadDb::drive_record_from_row,
+            )
+            .optional()?
+        else {
+            return Ok(None);
+        };
+
+        let old_account_id = current.account_id.clone();
+        let old_watch_account_id = current.watch_account_id.clone();
+        let old_drive_name = current.drive_name.clone();
+        let old_eff_watch_id = current.effective_watch_account_id().to_string();
+
+        let new_account_id = update
+            .account_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+            .unwrap_or_else(|| current.account_id.clone());
+
+        let new_watch_account_id = update
+            .watch_account_id
+            .as_deref()
+            .map(|s| s.trim().to_string())
+            .unwrap_or_else(|| current.watch_account_id.clone());
+
+        let new_pool_id = update
+            .pool_id
+            .as_deref()
+            .map(|s| s.trim().to_string())
+            .unwrap_or_else(|| current.pool_id.clone());
+
+        let mut new_pull_concurrency_mode = current.pull_concurrency_mode.clone();
+        let mut new_pull_concurrency = current.pull_concurrency;
+        let mut clear_calibration = false;
+
+        if let Some(ref mode_raw) = update.pull_concurrency_mode {
+            let mode = mode_raw.trim().to_ascii_lowercase();
+            if mode == "manual" {
+                new_pull_concurrency_mode = "manual".to_string();
+                if let Some(c) = update.pull_concurrency {
+                    new_pull_concurrency = c.max(1);
+                } else if new_pull_concurrency == 0 {
+                    new_pull_concurrency = 4;
+                }
+            } else {
+                new_pull_concurrency_mode = "auto".to_string();
+                if let Some(c) = update.pull_concurrency {
+                    new_pull_concurrency = c;
+                    if c == 0 {
+                        clear_calibration = true;
+                    }
+                }
+            }
+        } else if let Some(c) = update.pull_concurrency {
+            if new_pull_concurrency_mode == "manual" {
+                new_pull_concurrency = c.max(1);
+            } else {
+                new_pull_concurrency = c;
+                if c == 0 {
+                    clear_calibration = true;
+                }
+            }
+        }
+
+        let new_pull_stream_cap = update
+            .pull_stream_cap
+            .map(|cap| cap.min(512))
+            .unwrap_or(current.pull_stream_cap);
+
+        let new_drive_name = update
+            .drive_name
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+            .unwrap_or_else(|| current.drive_name.clone());
+
+        let new_remark = update.remark.trim().to_string();
+
+        let new_eff_watch_id = if !new_watch_account_id.is_empty() {
+            new_watch_account_id.as_str()
+        } else {
+            new_account_id.as_str()
+        };
+        let clear_watch =
+            new_eff_watch_id != old_eff_watch_id && !current.watch_channel_id.is_empty();
+        let cleared_watch = if clear_watch {
+            Some(ClearedWatchChannel {
+                account_id: old_eff_watch_id,
+                channel_id: current.watch_channel_id.clone(),
+                resource_id: current.watch_resource_id.clone(),
+            })
+        } else {
+            None
+        };
+
+        tx.execute(
+            "UPDATE gd_drives
+             SET account_id = ?2,
+                 watch_account_id = ?3,
+                 pool_id = ?4,
+                 pull_concurrency_mode = ?5,
+                 pull_concurrency = ?6,
+                 pull_stream_cap = ?7,
+                 pull_calibrated_at = CASE WHEN ?8 != 0 THEN NULL ELSE pull_calibrated_at END,
+                 drive_name = ?9,
+                 remark = ?10,
+                 watch_channel_id = CASE WHEN ?11 != 0 THEN '' ELSE watch_channel_id END,
+                 watch_resource_id = CASE WHEN ?11 != 0 THEN '' ELSE watch_resource_id END,
+                 watch_expiration = CASE WHEN ?11 != 0 THEN NULL ELSE watch_expiration END
+             WHERE drive_id = ?1",
+            params![
+                drive_id,
+                new_account_id,
+                new_watch_account_id,
+                new_pool_id,
+                new_pull_concurrency_mode,
+                new_pull_concurrency as i64,
+                new_pull_stream_cap as i64,
+                if clear_calibration { 1i64 } else { 0i64 },
+                new_drive_name,
+                new_remark,
+                if clear_watch { 1i64 } else { 0i64 },
+            ],
+        )?;
+
+        if new_drive_name != old_drive_name {
+            upsert_drive_root_node(&tx, drive_id, &new_drive_name, true)?;
+        }
+
+        let updated_drive = tx.query_row(
+            &select_sql,
+            params![drive_id],
+            BlockingReadDb::drive_record_from_row,
+        )?;
+        tx.commit()?;
+
+        Ok(Some(DriveSettingsUpdateOutcome {
+            drive: updated_drive,
+            cleared_watch,
+            old_account_id,
+            old_watch_account_id,
+            old_drive_name,
+        }))
+    }
+
+    /// Atomically updates watch channel columns only when the persisted channel ID,
+    /// resource ID, and effective watch account still match the expected prior state.
+    pub fn compare_and_swap_watch_channel(&self, cas: &WatchChannelCas) -> Result<bool> {
+        let conn = self.lock_writer();
+        let updated = conn.execute(
+            "UPDATE gd_drives
+             SET watch_channel_id = ?5,
+                 watch_resource_id = ?6,
+                 watch_expiration = ?7
+             WHERE drive_id = ?1
+               AND watch_channel_id = ?2
+               AND watch_resource_id = ?3
+               AND CASE
+                       WHEN TRIM(watch_account_id) != '' THEN TRIM(watch_account_id)
+                       ELSE account_id
+                   END = ?4",
+            params![
+                cas.drive_id,
+                cas.expected_channel_id,
+                cas.expected_resource_id,
+                cas.expected_watch_account_id,
+                cas.new_channel_id,
+                cas.new_resource_id,
+                cas.new_expiration,
+            ],
+        )?;
+        Ok(updated == 1)
+    }
+
+    /// Atomically reads and clears watch channel columns inside a single write transaction,
+    /// returning the cleared channel info so callers can stop it with Google after commit.
+    pub fn clear_drive_watch_channel(
+        &self,
+        drive_id: &str,
+    ) -> Result<Option<ClearWatchChannelOutcome>> {
+        let mut conn = self.lock_writer();
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let select_sql = format!(
+            "SELECT {} FROM gd_drives WHERE drive_id = ?1",
+            DRIVE_SELECT_COLS
+        );
+        let Some(mut drive) = tx
+            .query_row(
+                &select_sql,
+                params![drive_id],
+                BlockingReadDb::drive_record_from_row,
+            )
+            .optional()?
+        else {
+            return Ok(None);
+        };
+
+        let cleared_watch =
+            if !drive.watch_channel_id.is_empty() || !drive.watch_resource_id.is_empty() {
+                Some(ClearedWatchChannel {
+                    account_id: drive.effective_watch_account_id().to_string(),
+                    channel_id: drive.watch_channel_id.clone(),
+                    resource_id: drive.watch_resource_id.clone(),
+                })
+            } else {
+                None
+            };
+
+        tx.execute(
+            "UPDATE gd_drives
+             SET watch_channel_id = '', watch_resource_id = '', watch_expiration = NULL
+             WHERE drive_id = ?1",
+            params![drive_id],
+        )?;
+        tx.commit()?;
+
+        drive.watch_channel_id.clear();
+        drive.watch_resource_id.clear();
+        drive.watch_expiration = None;
+
+        Ok(Some(ClearWatchChannelOutcome {
+            drive,
+            cleared_watch,
+        }))
     }
 
     /// Saves the auto-calibrated stream count for a drive ONLY when its mode is `"auto"`.
@@ -371,6 +772,35 @@ impl Database {
     pub async fn upsert_drive(&self, d: &DriveRecord) -> Result<()> {
         let d = d.clone();
         self.run_blocking_write(move |db| db.upsert_drive(&d)).await
+    }
+
+    pub async fn upsert_drive_metadata(&self, input: DriveMetadataUpsert) -> Result<DriveRecord> {
+        self.run_blocking_write(move |db| db.upsert_drive_metadata(&input))
+            .await
+    }
+
+    pub async fn update_drive_settings(
+        &self,
+        drive_id: &str,
+        update: DriveSettingsUpdate,
+    ) -> Result<Option<DriveSettingsUpdateOutcome>> {
+        let drive_id = drive_id.to_string();
+        self.run_blocking_write(move |db| db.update_drive_settings(&drive_id, &update))
+            .await
+    }
+
+    pub async fn compare_and_swap_watch_channel(&self, cas: WatchChannelCas) -> Result<bool> {
+        self.run_blocking_write(move |db| db.compare_and_swap_watch_channel(&cas))
+            .await
+    }
+
+    pub async fn clear_drive_watch_channel(
+        &self,
+        drive_id: &str,
+    ) -> Result<Option<ClearWatchChannelOutcome>> {
+        let drive_id = drive_id.to_string();
+        self.run_blocking_write(move |db| db.clear_drive_watch_channel(&drive_id))
+            .await
     }
 
     pub async fn save_drive_calibrated_concurrency(
@@ -619,5 +1049,290 @@ mod tests {
             "find_drive_by_channel must use idx_drives_watch_channel; plan was: {}",
             plan_joined
         );
+    }
+
+    #[test]
+    fn test_upsert_drive_metadata_and_update_drive_settings_preserve_sync_and_watch_state() {
+        let tmp = TempDir::new().unwrap();
+        let db = Database::open(&tmp.path().join("targeted_drive_updates.db"))
+            .unwrap()
+            .blocking();
+
+        let full_ts = DateTime::parse_from_rfc3339("2026-06-01T10:00:00Z")
+            .unwrap()
+            .with_timezone(&Utc);
+        let inc_ts = DateTime::parse_from_rfc3339("2026-06-01T10:15:00Z")
+            .unwrap()
+            .with_timezone(&Utc);
+        let cal_ts = DateTime::parse_from_rfc3339("2026-06-01T09:30:00Z")
+            .unwrap()
+            .with_timezone(&Utc);
+
+        let inserted = db
+            .upsert_drive_metadata(&DriveMetadataUpsert {
+                drive_id: "drv_meta".to_string(),
+                account_id: "acc1".to_string(),
+                watch_account_id: "acc_watch".to_string(),
+                pool_id: "pool_a".to_string(),
+                drive_name: "InitialDrive".to_string(),
+                remark: "initial".to_string(),
+                is_team_drive: true,
+            })
+            .unwrap();
+        assert_eq!(inserted.drive_id, "drv_meta");
+        assert_eq!(inserted.drive_name, "InitialDrive");
+
+        let root_rowid_before: i64 = db
+            .read_conn()
+            .query_row(
+                "SELECT rowid FROM gd_nodes WHERE id = 'drv_meta'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+
+        // Simulate concurrent sync advancing cursor, node count, timestamps, calibration, and watch state.
+        let mut synced = inserted.clone();
+        synced.start_page_token = "tok_sync_777".to_string();
+        synced.total_nodes = 12_345;
+        synced.last_full_sync_at = Some(full_ts);
+        synced.last_inc_sync_at = Some(inc_ts);
+        synced.pull_concurrency_mode = "auto".to_string();
+        synced.pull_concurrency = 12;
+        synced.pull_stream_cap = 24;
+        synced.pull_calibrated_at = Some(cal_ts);
+        synced.watch_channel_id = "ch_live".to_string();
+        synced.watch_resource_id = "res_live".to_string();
+        synced.watch_expiration = Some(1_800_000_000_000);
+        db.upsert_drive(&synced).unwrap();
+
+        // Guard gd_nodes against writes when drive_name is unchanged.
+        {
+            let conn = db.lock_writer();
+            conn.execute_batch(
+                "CREATE TRIGGER fail_root_update_when_unchanged
+                 BEFORE UPDATE ON gd_nodes
+                 BEGIN
+                     SELECT RAISE(ABORT, 'gd_nodes must not be updated when drive_name is unchanged');
+                 END;",
+            )
+            .unwrap();
+        }
+
+        // Targeted metadata upsert with unchanged drive_name and empty watch_account_id/pool_id.
+        let after_meta = db
+            .upsert_drive_metadata(&DriveMetadataUpsert {
+                drive_id: "drv_meta".to_string(),
+                account_id: "acc1".to_string(),
+                watch_account_id: String::new(),
+                pool_id: String::new(),
+                drive_name: "InitialDrive".to_string(),
+                remark: "reimported".to_string(),
+                is_team_drive: true,
+            })
+            .unwrap();
+        assert_eq!(after_meta.remark, "reimported");
+        assert_eq!(after_meta.watch_account_id, "acc_watch");
+        assert_eq!(after_meta.pool_id, "pool_a");
+        assert_eq!(after_meta.start_page_token, "tok_sync_777");
+        assert_eq!(after_meta.total_nodes, 12_345);
+        assert_eq!(after_meta.last_full_sync_at, Some(full_ts));
+        assert_eq!(after_meta.last_inc_sync_at, Some(inc_ts));
+        assert_eq!(after_meta.pull_calibrated_at, Some(cal_ts));
+        assert_eq!(after_meta.watch_channel_id, "ch_live");
+        assert_eq!(after_meta.watch_resource_id, "res_live");
+        assert_eq!(after_meta.watch_expiration, Some(1_800_000_000_000));
+
+        // Targeted settings update with unchanged drive_name and same watch account preserves sync and watch columns.
+        let settings_outcome = db
+            .update_drive_settings(
+                "drv_meta",
+                &DriveSettingsUpdate {
+                    account_id: None,
+                    watch_account_id: None,
+                    pool_id: Some("pool_b".to_string()),
+                    pull_concurrency_mode: None,
+                    pull_concurrency: None,
+                    pull_stream_cap: Some(64),
+                    drive_name: Some("InitialDrive".to_string()),
+                    remark: "edited remark".to_string(),
+                },
+            )
+            .unwrap()
+            .expect("drive must exist");
+        assert!(settings_outcome.cleared_watch.is_none());
+        let d = settings_outcome.drive;
+        assert_eq!(d.pool_id, "pool_b");
+        assert_eq!(d.pull_stream_cap, 64);
+        assert_eq!(d.remark, "edited remark");
+        assert_eq!(d.start_page_token, "tok_sync_777");
+        assert_eq!(d.total_nodes, 12_345);
+        assert_eq!(d.last_full_sync_at, Some(full_ts));
+        assert_eq!(d.last_inc_sync_at, Some(inc_ts));
+        assert_eq!(d.pull_calibrated_at, Some(cal_ts));
+        assert_eq!(d.watch_channel_id, "ch_live");
+        assert_eq!(d.watch_resource_id, "res_live");
+        assert_eq!(d.watch_expiration, Some(1_800_000_000_000));
+
+        // Drop guard trigger, rename drive, and verify root node updates in place without replacing rowid.
+        {
+            let conn = db.lock_writer();
+            conn.execute_batch("DROP TRIGGER fail_root_update_when_unchanged;")
+                .unwrap();
+        }
+        let renamed_outcome = db
+            .update_drive_settings(
+                "drv_meta",
+                &DriveSettingsUpdate {
+                    watch_account_id: Some("acc_watch_2".to_string()),
+                    drive_name: Some("RenamedDrive".to_string()),
+                    remark: "renamed".to_string(),
+                    ..Default::default()
+                },
+            )
+            .unwrap()
+            .expect("drive must exist");
+        assert_eq!(
+            renamed_outcome.cleared_watch,
+            Some(ClearedWatchChannel {
+                account_id: "acc_watch".to_string(),
+                channel_id: "ch_live".to_string(),
+                resource_id: "res_live".to_string(),
+            })
+        );
+        assert!(renamed_outcome.drive.watch_channel_id.is_empty());
+        assert!(renamed_outcome.drive.watch_resource_id.is_empty());
+        assert_eq!(renamed_outcome.drive.watch_expiration, None);
+        assert_eq!(renamed_outcome.drive.start_page_token, "tok_sync_777");
+        assert_eq!(renamed_outcome.drive.total_nodes, 12_345);
+        assert_eq!(renamed_outcome.drive.last_full_sync_at, Some(full_ts));
+        assert_eq!(renamed_outcome.drive.last_inc_sync_at, Some(inc_ts));
+        assert_eq!(renamed_outcome.drive.pull_calibrated_at, Some(cal_ts));
+
+        let (root_rowid_after, root_name_after): (i64, String) = db
+            .read_conn()
+            .query_row(
+                "SELECT rowid, name FROM gd_nodes WHERE id = 'drv_meta'",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(root_rowid_after, root_rowid_before);
+        assert_eq!(root_name_after, "RenamedDrive");
+    }
+
+    #[test]
+    fn test_compare_and_swap_watch_channel_matches_prior_state_and_rejects_mismatches() {
+        let tmp = TempDir::new().unwrap();
+        let db = Database::open(&tmp.path().join("watch_cas.db"))
+            .unwrap()
+            .blocking();
+
+        let mut drive = sample_drive("drv_cas", "CasDrive");
+        drive.account_id = "acc_primary".to_string();
+        drive.watch_account_id = String::new();
+        drive.watch_channel_id = "ch_1".to_string();
+        drive.watch_resource_id = "res_1".to_string();
+        drive.watch_expiration = Some(1_700_000_000_000);
+        db.upsert_drive(&drive).unwrap();
+
+        // Mismatch on channel_id fails without mutating row.
+        assert!(!db
+            .compare_and_swap_watch_channel(&WatchChannelCas {
+                drive_id: "drv_cas".to_string(),
+                expected_channel_id: "ch_wrong".to_string(),
+                expected_resource_id: "res_1".to_string(),
+                expected_watch_account_id: "acc_primary".to_string(),
+                new_channel_id: "ch_bad".to_string(),
+                new_resource_id: "res_bad".to_string(),
+                new_expiration: Some(1_900_000_000_000),
+            })
+            .unwrap());
+
+        // Mismatch on resource_id fails without mutating row.
+        assert!(!db
+            .compare_and_swap_watch_channel(&WatchChannelCas {
+                drive_id: "drv_cas".to_string(),
+                expected_channel_id: "ch_1".to_string(),
+                expected_resource_id: "res_wrong".to_string(),
+                expected_watch_account_id: "acc_primary".to_string(),
+                new_channel_id: "ch_bad".to_string(),
+                new_resource_id: "res_bad".to_string(),
+                new_expiration: Some(1_900_000_000_000),
+            })
+            .unwrap());
+
+        // Mismatch on effective watch account fails without mutating row.
+        assert!(!db
+            .compare_and_swap_watch_channel(&WatchChannelCas {
+                drive_id: "drv_cas".to_string(),
+                expected_channel_id: "ch_1".to_string(),
+                expected_resource_id: "res_1".to_string(),
+                expected_watch_account_id: "acc_other".to_string(),
+                new_channel_id: "ch_bad".to_string(),
+                new_resource_id: "res_bad".to_string(),
+                new_expiration: Some(1_900_000_000_000),
+            })
+            .unwrap());
+
+        let unchanged = db.get_drive("drv_cas").unwrap().unwrap();
+        assert_eq!(unchanged.watch_channel_id, "ch_1");
+        assert_eq!(unchanged.watch_resource_id, "res_1");
+        assert_eq!(unchanged.watch_expiration, Some(1_700_000_000_000));
+
+        // Exact match with fallback account_id succeeds.
+        assert!(db
+            .compare_and_swap_watch_channel(&WatchChannelCas {
+                drive_id: "drv_cas".to_string(),
+                expected_channel_id: "ch_1".to_string(),
+                expected_resource_id: "res_1".to_string(),
+                expected_watch_account_id: "acc_primary".to_string(),
+                new_channel_id: "ch_2".to_string(),
+                new_resource_id: "res_2".to_string(),
+                new_expiration: Some(1_800_000_000_000),
+            })
+            .unwrap());
+        let updated = db.get_drive("drv_cas").unwrap().unwrap();
+        assert_eq!(updated.watch_channel_id, "ch_2");
+        assert_eq!(updated.watch_resource_id, "res_2");
+        assert_eq!(updated.watch_expiration, Some(1_800_000_000_000));
+
+        // Switch to dedicated watch_account_id and verify CAS requires dedicated account, not primary.
+        db.update_drive_settings(
+            "drv_cas",
+            &DriveSettingsUpdate {
+                watch_account_id: Some("acc_dedicated".to_string()),
+                remark: String::new(),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+
+        assert!(!db
+            .compare_and_swap_watch_channel(&WatchChannelCas {
+                drive_id: "drv_cas".to_string(),
+                expected_channel_id: String::new(),
+                expected_resource_id: String::new(),
+                expected_watch_account_id: "acc_primary".to_string(),
+                new_channel_id: "ch_3".to_string(),
+                new_resource_id: "res_3".to_string(),
+                new_expiration: Some(1_900_000_000_000),
+            })
+            .unwrap());
+        assert!(db
+            .compare_and_swap_watch_channel(&WatchChannelCas {
+                drive_id: "drv_cas".to_string(),
+                expected_channel_id: String::new(),
+                expected_resource_id: String::new(),
+                expected_watch_account_id: "acc_dedicated".to_string(),
+                new_channel_id: "ch_3".to_string(),
+                new_resource_id: "res_3".to_string(),
+                new_expiration: Some(1_900_000_000_000),
+            })
+            .unwrap());
+        let final_drive = db.get_drive("drv_cas").unwrap().unwrap();
+        assert_eq!(final_drive.watch_channel_id, "ch_3");
+        assert_eq!(final_drive.watch_resource_id, "res_3");
+        assert_eq!(final_drive.watch_expiration, Some(1_900_000_000_000));
     }
 }

@@ -147,11 +147,7 @@ export function NotifyPipelinesPanel({ config, onSaveConfig, notify }: NotifyPip
         }
       />
 
-      <TabPanel
-        id={`${tabsPrefix}-panel-${tab}`}
-        labelledBy={`${tabsPrefix}-tab-${tab}`}
-        className="focus:outline-none"
-      >
+      <TabPanel id={`${tabsPrefix}-panel-${tab}`} labelledBy={`${tabsPrefix}-tab-${tab}`}>
         {tab === 'telegram' && (
           <TelegramChannelTab
             value={channelDraft.telegram}

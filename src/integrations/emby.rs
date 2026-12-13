@@ -3,16 +3,22 @@ use crate::models::{DownstreamChangeEvent, EmbyServerConfig};
 use crate::outbound::truncate_body_for_log;
 use crate::path_utils::parent_slash_path;
 use anyhow::{bail, Result};
+use chrono::Local;
 use futures::stream::{self, StreamExt};
+use regex::Regex;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::collections::HashSet;
+use std::sync::OnceLock;
 use std::time::Duration;
 
-use super::emby_dashboard::parse_virtual_folders;
+use super::emby_dashboard::{parse_virtual_folders, proxy_emby_poster};
 use super::events::{optimize_deep_refresh_paths, optimize_downstream_events};
-use super::http::{join_url, normalize_base_url};
+use super::http::{
+    join_url, normalize_base_url, send_measured, validate_target_url, IntegrationTarget,
+};
 use super::mapping::apply_prefix_rules;
+use super::notifications::EmbyMediaNotifyCard;
 use super::IntegrationDispatcher;
 
 pub(super) const MAX_CONCURRENT_EMBY_SERVERS: usize = 8;
@@ -51,7 +57,7 @@ impl<'a> EmbyClient<'a> {
 
     pub(super) fn validated_url(&self, path: &str) -> Result<String> {
         let url = join_url(self.base, path);
-        self.dispatcher.validate_outbound_url(&url)?;
+        validate_target_url(self.dispatcher, IntegrationTarget::Emby, &url)?;
         Ok(url)
     }
 
@@ -73,7 +79,9 @@ impl<'a> EmbyClient<'a> {
         if let Some(t) = timeout {
             req = req.timeout(t);
         }
-        Ok(req.send().await.map_err(|e| e.without_url())?)
+        Ok(send_measured(IntegrationTarget::Emby, req)
+            .await
+            .map_err(|e| e.without_url())?)
     }
 
     pub(super) async fn get_json_opt<T: serde::de::DeserializeOwned>(
@@ -97,13 +105,13 @@ impl<'a> EmbyClient<'a> {
         body: &serde_json::Value,
     ) -> Result<reqwest::Response> {
         let url = self.validated_url(path)?;
-        Ok(self
+        let req = self
             .dispatcher
             .lan_client
             .post(&url)
             .query(&[("api_key", self.api_key)])
-            .json(body)
-            .send()
+            .json(body);
+        Ok(send_measured(IntegrationTarget::Emby, req)
             .await
             .map_err(|e| e.without_url())?)
     }
@@ -122,7 +130,9 @@ impl<'a> EmbyClient<'a> {
         if !extra_query.is_empty() {
             req = req.query(extra_query);
         }
-        Ok(req.send().await.map_err(|e| e.without_url())?)
+        Ok(send_measured(IntegrationTarget::Emby, req)
+            .await
+            .map_err(|e| e.without_url())?)
     }
 }
 
@@ -451,4 +461,384 @@ async fn force_refresh_single_server(
         "Emby [{}] 已通过 /Library/Media/Updated 触发局部扫描 '{}'",
         srv.name, emby_path
     ))
+}
+
+fn provider_id_ci(item: &serde_json::Value, wanted: &str) -> String {
+    item.get("ProviderIds")
+        .and_then(|v| v.as_object())
+        .and_then(|map| {
+            map.iter()
+                .find(|(k, _)| k.eq_ignore_ascii_case(wanted))
+                .and_then(|(_, v)| v.as_str())
+        })
+        .map(str::trim)
+        .unwrap_or_default()
+        .to_string()
+}
+
+fn extract_grouped_episode_label(text: &str) -> String {
+    static EP_RE: OnceLock<Regex> = OnceLock::new();
+    let re = EP_RE.get_or_init(|| {
+        Regex::new(r"(?i)\bS(\d{1,2})\s*E(\d{1,4})(?:\s*[-~]\s*E?(\d{1,4}))?\b")
+            .expect("valid episode regex")
+    });
+    let mut season: Option<u32> = None;
+    let mut min_ep: Option<u32> = None;
+    let mut max_ep: Option<u32> = None;
+    for caps in re.captures_iter(text) {
+        let Ok(s) = caps[1].parse::<u32>() else {
+            continue;
+        };
+        let Ok(e1) = caps[2].parse::<u32>() else {
+            continue;
+        };
+        let e2 = caps
+            .get(3)
+            .and_then(|m| m.as_str().parse::<u32>().ok())
+            .unwrap_or(e1);
+        match season {
+            None => season = Some(s),
+            Some(prev) if prev != s => continue,
+            Some(_) => {}
+        }
+        min_ep = Some(min_ep.map_or(e1, |prev| prev.min(e1)));
+        max_ep = Some(max_ep.map_or(e2.max(e1), |prev| prev.max(e2).max(e1)));
+    }
+    match (season, min_ep, max_ep) {
+        (Some(s), Some(lo), Some(hi)) if hi > lo => format!("S{:02} E{:02}-E{:02}", s, lo, hi),
+        (Some(s), Some(ep), _) => format!("S{:02} E{:02}", s, ep),
+        _ => String::new(),
+    }
+}
+
+pub(crate) fn parse_emby_media_card_from_payload(
+    payload: &serde_json::Value,
+    public_link: &str,
+    uploaded_image: Option<(Vec<u8>, &'static str)>,
+) -> (EmbyMediaNotifyCard, String, String) {
+    let item = payload.get("Item").unwrap_or(&serde_json::Value::Null);
+    let item_type = item
+        .get("Type")
+        .and_then(|v| v.as_str())
+        .unwrap_or_default();
+    let media_kind = match item_type {
+        "Movie" => "movie",
+        "Episode" => "episode",
+        "Series" | "Season" => "series",
+        _ => "other",
+    }
+    .to_string();
+
+    let item_name = item
+        .get("Name")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .unwrap_or_default();
+    let series_name = item
+        .get("SeriesName")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .unwrap_or_default();
+    let title = if (media_kind == "episode" || media_kind == "series") && !series_name.is_empty() {
+        series_name.to_string()
+    } else if !item_name.is_empty() {
+        item_name.to_string()
+    } else {
+        payload
+            .get("Title")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("未知媒体")
+            .to_string()
+    };
+
+    let parent_idx = item
+        .get("ParentIndexNumber")
+        .and_then(|v| v.as_u64())
+        .and_then(|n| u32::try_from(n).ok());
+    let ep_idx = item
+        .get("IndexNumber")
+        .and_then(|v| v.as_u64())
+        .and_then(|n| u32::try_from(n).ok());
+    let ep_end = item
+        .get("IndexNumberEnd")
+        .and_then(|v| v.as_u64())
+        .and_then(|n| u32::try_from(n).ok());
+
+    let mut episode_label = if media_kind == "episode" {
+        match (parent_idx, ep_idx, ep_end) {
+            (Some(s), Some(lo), Some(hi)) if hi > lo => format!("S{:02} E{:02}-E{:02}", s, lo, hi),
+            (Some(s), Some(ep), _) => format!("S{:02} E{:02}", s, ep),
+            (None, Some(ep), _) => format!("E{:02}", ep),
+            _ => String::new(),
+        }
+    } else if item_type == "Season" {
+        ep_idx.map(|s| format!("S{:02}", s)).unwrap_or_default()
+    } else {
+        String::new()
+    };
+
+    if episode_label.is_empty() && (media_kind == "episode" || media_kind == "series") {
+        let desc = payload
+            .get("Description")
+            .and_then(|v| v.as_str())
+            .unwrap_or_default();
+        let webhook_title = payload
+            .get("Title")
+            .and_then(|v| v.as_str())
+            .unwrap_or_default();
+        episode_label = extract_grouped_episode_label(desc);
+        if episode_label.is_empty() {
+            episode_label = extract_grouped_episode_label(webhook_title);
+        }
+    }
+
+    let year = item
+        .get("ProductionYear")
+        .and_then(|v| v.as_u64())
+        .and_then(|n| u32::try_from(n).ok());
+    let rating = item.get("CommunityRating").and_then(|v| v.as_f64());
+    let tmdb_id = provider_id_ci(item, "Tmdb");
+    let imdb_id = provider_id_ci(item, "Imdb");
+    let overview = item
+        .get("Overview")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .unwrap_or_default()
+        .to_string();
+    let item_path = item
+        .get("Path")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .unwrap_or_default()
+        .to_string();
+
+    let item_id = item
+        .get("Id")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .unwrap_or_default()
+        .to_string();
+    let series_id = item
+        .get("SeriesId")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .unwrap_or_default()
+        .to_string();
+
+    let (poster_bytes, poster_content_type) = match uploaded_image {
+        Some((bytes, ctype)) if !bytes.is_empty() => (Some(bytes), Some(ctype)),
+        _ => (None, None),
+    };
+
+    let card = EmbyMediaNotifyCard {
+        media_kind,
+        title,
+        episode_label,
+        year,
+        rating,
+        library_name: String::new(),
+        tmdb_id,
+        imdb_id,
+        overview,
+        item_path,
+        public_link: public_link.trim().to_string(),
+        timestamp: Local::now().format("%Y-%m-%d %H:%M:%S").to_string(),
+        poster_bytes,
+        poster_content_type,
+    };
+    (card, item_id, series_id)
+}
+
+fn match_library_name_for_path(item_path: &str, folders: &[(String, String)]) -> String {
+    let norm_item = item_path.trim().replace('\\', "/");
+    if norm_item.is_empty() {
+        return String::new();
+    }
+    let mut best: Option<(usize, &str)> = None;
+    for (folder_path, lib_name) in folders {
+        let norm_folder = folder_path.trim().replace('\\', "/");
+        let trimmed = norm_folder.trim_end_matches('/');
+        if trimmed.is_empty() || lib_name.trim().is_empty() {
+            continue;
+        }
+        let matches = norm_item == trimmed
+            || norm_item
+                .strip_prefix(trimmed)
+                .is_some_and(|rest| rest.starts_with('/'));
+        if matches && best.is_none_or(|(len, _)| trimmed.len() > len) {
+            best = Some((trimmed.len(), lib_name.trim()));
+        }
+    }
+    best.map(|(_, name)| name.to_string()).unwrap_or_default()
+}
+
+async fn resolve_emby_library_name(client: &EmbyClient<'_>, item_path: &str) -> String {
+    if item_path.trim().is_empty() {
+        return String::new();
+    }
+    if let Some(arr) = client
+        .get_json_opt::<Vec<serde_json::Value>>(
+            "/emby/Library/SelectableMediaFolders",
+            &[],
+            Duration::from_secs(5),
+        )
+        .await
+    {
+        let mut pairs = Vec::new();
+        for lib in &arr {
+            let name = lib.get("Name").and_then(|v| v.as_str()).unwrap_or_default();
+            if let Some(subs) = lib.get("SubFolders").and_then(|v| v.as_array()) {
+                for sub in subs {
+                    if let Some(p) = sub.get("Path").and_then(|v| v.as_str()) {
+                        pairs.push((p.to_string(), name.to_string()));
+                    }
+                }
+            }
+        }
+        let matched = match_library_name_for_path(item_path, &pairs);
+        if !matched.is_empty() {
+            return matched;
+        }
+    }
+
+    if let Some(arr) = client
+        .get_json_opt::<Vec<serde_json::Value>>(
+            "/emby/Library/VirtualFolders",
+            &[],
+            Duration::from_secs(5),
+        )
+        .await
+    {
+        let (_, loc_pairs) = parse_virtual_folders(arr);
+        let pairs: Vec<(String, String)> = loc_pairs
+            .into_iter()
+            .map(|(loc, _, name)| (loc, name))
+            .collect();
+        return match_library_name_for_path(item_path, &pairs);
+    }
+    String::new()
+}
+
+pub(super) async fn enrich_emby_media_card(
+    dispatcher: &IntegrationDispatcher,
+    servers: &[EmbyServerConfig],
+    payload: &serde_json::Value,
+    uploaded_image: Option<(Vec<u8>, &'static str)>,
+) -> EmbyMediaNotifyCard {
+    let srv_opt = servers
+        .iter()
+        .find(|s| s.enabled && !s.host.trim().is_empty() && !s.api_key.trim().is_empty())
+        .or_else(|| {
+            servers
+                .iter()
+                .find(|s| !s.host.trim().is_empty() && !s.api_key.trim().is_empty())
+        });
+    let public_link = srv_opt
+        .map(|s| s.public_host.as_str())
+        .or_else(|| servers.first().map(|s| s.public_host.as_str()))
+        .unwrap_or("");
+
+    let (mut card, item_id, series_id) =
+        parse_emby_media_card_from_payload(payload, public_link, uploaded_image);
+
+    let Some(srv) = srv_opt else {
+        return card;
+    };
+    let client = EmbyClient::from_server(dispatcher, srv);
+
+    // Prefer Series metadata for episodes to match Symedia (series TMDB/IMDB/rating/overview/poster).
+    let primary_id = if !series_id.is_empty() {
+        series_id.as_str()
+    } else {
+        item_id.as_str()
+    };
+
+    let needs_meta = !primary_id.is_empty()
+        && (card.overview.is_empty()
+            || card.rating.is_none()
+            || card.tmdb_id.is_empty()
+            || card.imdb_id.is_empty()
+            || card.item_path.is_empty()
+            || (card.media_kind == "episode" && !series_id.is_empty()));
+
+    if needs_meta {
+        if let Some(body) = client
+            .get_json_opt::<serde_json::Value>(
+                "/emby/Items",
+                &[
+                    ("Ids", primary_id),
+                    (
+                        "Fields",
+                        "Overview,ProviderIds,Path,CommunityRating,ProductionYear",
+                    ),
+                ],
+                Duration::from_secs(5),
+            )
+            .await
+        {
+            if let Some(it) = body
+                .get("Items")
+                .and_then(|v| v.as_array())
+                .and_then(|a| a.first())
+            {
+                let fetched_overview = it
+                    .get("Overview")
+                    .and_then(|v| v.as_str())
+                    .map(str::trim)
+                    .unwrap_or_default();
+                if !fetched_overview.is_empty()
+                    && (card.overview.is_empty() || !series_id.is_empty())
+                {
+                    card.overview = fetched_overview.to_string();
+                }
+                if let Some(r) = it.get("CommunityRating").and_then(|v| v.as_f64()) {
+                    if card.rating.is_none() || !series_id.is_empty() {
+                        card.rating = Some(r);
+                    }
+                }
+                let fetched_tmdb = provider_id_ci(it, "Tmdb");
+                if !fetched_tmdb.is_empty() && (card.tmdb_id.is_empty() || !series_id.is_empty()) {
+                    card.tmdb_id = fetched_tmdb;
+                }
+                let fetched_imdb = provider_id_ci(it, "Imdb");
+                if !fetched_imdb.is_empty() && (card.imdb_id.is_empty() || !series_id.is_empty()) {
+                    card.imdb_id = fetched_imdb;
+                }
+                if card.year.is_none() {
+                    card.year = it
+                        .get("ProductionYear")
+                        .and_then(|v| v.as_u64())
+                        .and_then(|n| u32::try_from(n).ok());
+                }
+                if card.item_path.is_empty() {
+                    if let Some(p) = it.get("Path").and_then(|v| v.as_str()) {
+                        card.item_path = p.trim().to_string();
+                    }
+                }
+            }
+        }
+    }
+
+    if card.library_name.is_empty() && !card.item_path.is_empty() {
+        card.library_name = resolve_emby_library_name(&client, &card.item_path).await;
+    }
+
+    if card.poster_bytes.is_none() {
+        for candidate_id in [primary_id, item_id.as_str()] {
+            if candidate_id.is_empty() {
+                continue;
+            }
+            if let Ok((bytes, ctype)) = proxy_emby_poster(dispatcher, srv, candidate_id).await {
+                if !bytes.is_empty() {
+                    card.poster_bytes = Some(bytes);
+                    card.poster_content_type = Some(ctype);
+                    break;
+                }
+            }
+        }
+    }
+
+    card
 }
