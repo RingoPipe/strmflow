@@ -63,11 +63,11 @@ fn make_file(
 }
 
 struct DedupeHarness {
-    inner: TestHarness,
     coord: SyncCoordinator,
     gdrive: GoogleDriveHub,
     db: Database,
     mock: MockDriveServer,
+    _inner: TestHarness,
 }
 
 impl DedupeHarness {
@@ -82,11 +82,11 @@ impl DedupeHarness {
         let mock = inner.mock.clone();
 
         Self {
-            inner,
             coord,
             gdrive,
             db,
             mock,
+            _inner: inner,
         }
     }
 
@@ -1247,7 +1247,6 @@ async fn test_dedupe_live_execution_empty_vs_non_empty_folder_guardrail() {
             .any(|p| p.path == "/drive/v3/files/fld_has_unsynced"),
         "folder with live cloud child must NEVER receive a trash PATCH"
     );
-    let _ = &h.inner;
 }
 
 // ===========================================================================
@@ -1503,8 +1502,8 @@ async fn test_dedupe_live_child_move_failure_spares_secondary_dir() {
     h.mock.set_patch_fault(
         "vid_fail",
         MockResponse::err(
-            StatusCode::FORBIDDEN,
-            json!({ "error": { "code": 403, "message": "move denied" } }),
+            StatusCode::BAD_REQUEST,
+            json!({ "error": { "code": 400, "message": "move rejected" } }),
         ),
     );
 
@@ -1628,8 +1627,8 @@ async fn test_dedupe_live_verify_and_trash_secondary_dir_failure_branches() {
     h.mock.set_patch_fault(
         "fld_t_sec",
         MockResponse::err(
-            StatusCode::FORBIDDEN,
-            json!({ "error": { "code": 403, "message": "trash denied" } }),
+            StatusCode::BAD_REQUEST,
+            json!({ "error": { "code": 400, "message": "trash rejected" } }),
         ),
     );
 
@@ -1732,9 +1731,30 @@ async fn test_dedupe_live_verify_and_trash_secondary_dir_failure_branches() {
     assert_eq!(report.dirs_merged, 0);
     assert_eq!(report.empty_dirs_trashed, 0);
     assert_eq!(report.errors.len(), 3, "got errors: {:?}", report.errors);
-    assert!(report.errors.iter().any(|e| e.contains("fld_u_sec")));
-    assert!(report.errors.iter().any(|e| e.contains("fld_c_sec")));
-    assert!(report.errors.iter().any(|e| e.contains("fld_t_sec")));
+    assert!(
+        report
+            .errors
+            .iter()
+            .any(|e| e.contains("fld_u_sec") && e.contains("未同步子项")),
+        "expected unsynced-child branch error for fld_u_sec, got: {:?}",
+        report.errors
+    );
+    assert!(
+        report
+            .errors
+            .iter()
+            .any(|e| e.contains("fld_c_sec") && e.contains("校验重复目录")),
+        "expected live-check error branch for fld_c_sec, got: {:?}",
+        report.errors
+    );
+    assert!(
+        report
+            .errors
+            .iter()
+            .any(|e| e.contains("fld_t_sec") && e.contains("回收已搬空的重复目录")),
+        "expected trash-failure branch for fld_t_sec, got: {:?}",
+        report.errors
+    );
 
     let patches = h.mock.patch_requests();
     assert!(
@@ -1768,15 +1788,15 @@ async fn test_dedupe_live_rename_keep_all_and_file_op_errors() {
     h.mock.set_patch_fault(
         "vid_ren_err",
         MockResponse::err(
-            StatusCode::FORBIDDEN,
-            json!({ "error": { "code": 403, "message": "rename forbidden" } }),
+            StatusCode::BAD_REQUEST,
+            json!({ "error": { "code": 400, "message": "rename rejected" } }),
         ),
     );
     h.mock.set_patch_fault(
         "zero_err",
         MockResponse::err(
-            StatusCode::FORBIDDEN,
-            json!({ "error": { "code": 403, "message": "trash forbidden" } }),
+            StatusCode::BAD_REQUEST,
+            json!({ "error": { "code": 400, "message": "trash rejected" } }),
         ),
     );
 
@@ -2055,29 +2075,31 @@ async fn test_dedupe_live_cancel_during_file_ops_and_empty_dir_pruning() {
     assert_eq!(report_f.zero_byte_files_trashed, 1);
     assert_eq!(h.mock.patch_requests().len(), 1);
 
-    h.mock.clear_requests();
-    let drv_prune = h.seed_rw_drive("drv_can_prune", "acc_rw").await;
-    h.db.replace_drive_tree(
-        &drv_prune,
-        &[
-            make_folder(
-                "drv_can_prune",
-                "fld_lib",
-                "drv_can_prune",
-                "Lib",
-                1_700_000_000,
-            ),
-            make_folder("drv_can_prune", "e1", "fld_lib", "E1", 1_700_000_000),
-            make_folder("drv_can_prune", "e2", "fld_lib", "E2", 1_700_000_000),
-            make_folder("drv_can_prune", "e3", "fld_lib", "E3", 1_700_000_000),
-        ],
-    )
-    .await
-    .unwrap();
+    let h_prune = DedupeHarness::new().await;
+    let drv_prune = h_prune.seed_rw_drive("drv_can_prune", "acc_rw").await;
+    h_prune
+        .db
+        .replace_drive_tree(
+            &drv_prune,
+            &[
+                make_folder(
+                    "drv_can_prune",
+                    "fld_lib",
+                    "drv_can_prune",
+                    "Lib",
+                    1_700_000_000,
+                ),
+                make_folder("drv_can_prune", "e1", "fld_lib", "E1", 1_700_000_000),
+                make_folder("drv_can_prune", "e2", "fld_lib", "E2", 1_700_000_000),
+                make_folder("drv_can_prune", "e3", "fld_lib", "E3", 1_700_000_000),
+            ],
+        )
+        .await
+        .unwrap();
 
-    let (arrived_p, proceed_p) = h.mock.set_files_gate(1);
+    let (arrived_p, proceed_p) = h_prune.mock.set_files_gate(1);
     let ctrl_p = Arc::new(JobControl::new());
-    let coord_p = h.coord.clone();
+    let coord_p = h_prune.coord.clone();
     let ctrl_p_run = ctrl_p.clone();
     let handle_p = tokio::spawn(async move {
         let opts = DriveDedupeOptions {
@@ -2110,8 +2132,8 @@ async fn test_dedupe_live_cancel_during_file_ops_and_empty_dir_pruning() {
         .unwrap()
         .expect("cancelled prune dedupe should return report");
     assert_eq!(report_p.empty_dirs_trashed, 1);
-    assert_eq!(h.mock.patch_requests().len(), 1);
-    assert_eq!(h.mock.count_requests("/drive/v3/files"), 1);
+    assert_eq!(h_prune.mock.patch_requests().len(), 1);
+    assert_eq!(h_prune.mock.count_requests("/drive/v3/files"), 1);
 }
 
 #[tokio::test]
@@ -2223,6 +2245,9 @@ async fn test_dedupe_post_run_catchup_and_rclone_refresh() {
 async fn test_dedupe_post_run_shared_drive_bulk_tree_refresh_at_500_ops() {
     let h = DedupeHarness::new().await;
     let drv = h.seed_rw_drive("drv_bulk500", "acc_rw").await;
+    let mut acc = h.db.get_account("acc_rw").await.unwrap().unwrap();
+    acc.qps_limit = Some(500.0);
+    h.db.upsert_account(&acc).await.unwrap();
     assert!(drv.is_team_drive);
 
     let mut nodes = Vec::with_capacity(501);
