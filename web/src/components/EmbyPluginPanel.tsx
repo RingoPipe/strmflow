@@ -97,6 +97,9 @@ export function EmbyPluginPanel({ config, tasks, onSaveConfig, notify }: EmbyPlu
           <EmbyServerModal
             open={open}
             editing={editSrv}
+            dirty={state.editSrvDirty}
+            saving={state.savingServer}
+            fieldErrors={state.serverFieldErrors}
             tasks={tasks}
             testInfo={state.testInfo}
             onChangeItem={state.updateEditingServer}

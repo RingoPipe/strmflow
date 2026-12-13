@@ -327,6 +327,7 @@ export interface FormFieldProps {
   required?: boolean;
   tip?: string;
   extra?: React.ReactNode;
+  error?: React.ReactNode;
   className?: string;
   labelClassName?: string;
   extraClassName?: string;
@@ -338,6 +339,7 @@ export function FormField({
   required,
   tip,
   extra,
+  error,
   className,
   labelClassName = 'block text-xs font-medium text-ink-muted mb-1',
   extraClassName = 'mt-1.5 text-[11px] text-ink-muted',
@@ -347,10 +349,14 @@ export function FormField({
   const controlId = `${baseId}-control`;
   const labelId = `${baseId}-label`;
   const hintId = extra ? `${baseId}-hint` : undefined;
+  const hasError = Boolean(error);
+  const errorId = hasError ? `${baseId}-error` : undefined;
   const ctxValue: FormFieldContextValue = {
     controlId,
     labelId,
     hintId,
+    errorId,
+    invalid: hasError,
     required,
     group: false,
   };
@@ -385,6 +391,16 @@ export function FormField({
           </label>
         )}
         {children}
+        {hasError && (
+          <div
+            id={errorId}
+            role="alert"
+            className="mt-1 flex items-center gap-1.5 text-xs text-red-600 dark:text-red-400"
+          >
+            <AlertCircle className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+            <span>{error}</span>
+          </div>
+        )}
         {extra && (
           <div id={hintId} className={extraClassName}>
             {extra}

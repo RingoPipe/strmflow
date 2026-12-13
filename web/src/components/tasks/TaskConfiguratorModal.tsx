@@ -15,11 +15,15 @@ import { TaskMetaTab } from './TaskMetaTab';
 import { TaskScheduleTab } from './TaskScheduleTab';
 import { TaskStrmTab } from './TaskStrmTab';
 import { type TaskEditTab, getEffectiveMappings } from './taskFormHelpers';
+import type { TaskFieldErrors } from './useTaskEditor';
 
 export function TaskConfiguratorModal({
   open = true,
   editing,
   editTab,
+  dirty = false,
+  saving = false,
+  fieldErrors = {},
   drives,
   pools,
   accounts,
@@ -34,6 +38,9 @@ export function TaskConfiguratorModal({
   open?: boolean;
   editing: SyncTask;
   editTab: TaskEditTab;
+  dirty?: boolean;
+  saving?: boolean;
+  fieldErrors?: TaskFieldErrors;
   drives: DriveRecord[];
   pools: AccountPool[];
   accounts: GoogleAccount[];
@@ -46,30 +53,43 @@ export function TaskConfiguratorModal({
   onClose: () => void;
 }) {
   const tabsPrefix = useId();
+  const hasDirsError = Boolean(fieldErrors.name || fieldErrors.strm_output_dir);
 
   return (
     <Modal
       open={open}
       title={editing.id ? `编辑任务 - ${editing.name}` : '新建同步任务'}
       widthCls="max-w-4xl"
+      dirty={dirty}
+      busy={saving}
       onClose={onClose}
-      footer={
+      footer={({ requestClose }) => (
         <>
-          <button type="button" onClick={onClose} className={btnSecondaryCls}>
+          <button
+            type="button"
+            disabled={saving}
+            onClick={requestClose}
+            className={btnSecondaryCls}
+          >
             取消
           </button>
-          <button type="button" onClick={onSave} className={btnPrimaryCls}>
-            保存任务
+          <button type="button" disabled={saving} onClick={onSave} className={btnPrimaryCls}>
+            {saving ? '保存中...' : '保存任务'}
           </button>
         </>
-      }
+      )}
     >
       <div className="mb-4">
         <UnderlineTabs
           ariaLabel="任务配置分组"
           idPrefix={tabsPrefix}
           tabs={[
-            { key: 'dirs', label: '目录映射', count: getEffectiveMappings(editing).length },
+            {
+              key: 'dirs',
+              label: '目录映射',
+              count: getEffectiveMappings(editing).length,
+              hasError: hasDirsError,
+            },
             { key: 'schedule', label: '调度触发' },
             { key: 'strm', label: 'STRM 规则' },
             { key: 'filter', label: '过滤条件' },
@@ -92,6 +112,7 @@ export function TaskConfiguratorModal({
             editing={editing}
             drives={drives}
             config={config}
+            fieldErrors={fieldErrors}
             onChange={onChange}
             onSetMappings={onSetMappings}
             onOpenDirPicker={onOpenDirPicker}

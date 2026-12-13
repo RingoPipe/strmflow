@@ -343,4 +343,46 @@ describe('FormControls', () => {
     });
     expect(results.violations).toEqual([]);
   });
+
+  it('wires FormField error with role=alert, aria-invalid, merged aria-describedby, and error border', async () => {
+    const { container } = render(
+      <form>
+        <FormField label="任务名称" required extra="用于区分同步任务" error="请填写任务名称">
+          <FieldInput defaultValue="" />
+        </FormField>
+        <FormField label="输出格式" extra="选择目标格式" error="请选择有效格式">
+          <FieldSelect defaultValue="json">
+            <option value="json">JSON</option>
+          </FieldSelect>
+        </FormField>
+        <FormField label="自定义模板" extra="支持变量占位符" error="模板不能为空">
+          <FieldTextarea defaultValue="" />
+        </FormField>
+      </form>
+    );
+
+    const alerts = screen.getAllByRole('alert');
+    expect(alerts).toHaveLength(3);
+    expect(alerts[0]).toHaveTextContent('请填写任务名称');
+
+    const nameInput = screen.getByLabelText(/^任务名称/);
+    expect(nameInput).toHaveAttribute('aria-invalid', 'true');
+    expect(nameInput).toHaveAccessibleDescription('请填写任务名称 用于区分同步任务');
+    expect(nameInput.className).toContain('!border-red-500');
+
+    const formatSelect = screen.getByLabelText('输出格式');
+    expect(formatSelect).toHaveAttribute('aria-invalid', 'true');
+    expect(formatSelect).toHaveAccessibleDescription('请选择有效格式 选择目标格式');
+    expect(formatSelect.className).toContain('!border-red-500');
+
+    const templateArea = screen.getByLabelText('自定义模板');
+    expect(templateArea).toHaveAttribute('aria-invalid', 'true');
+    expect(templateArea).toHaveAccessibleDescription('模板不能为空 支持变量占位符');
+    expect(templateArea.className).toContain('!border-red-500');
+
+    const results = await axe.run(container, {
+      rules: { 'color-contrast': { enabled: false } },
+    });
+    expect(results.violations).toEqual([]);
+  });
 });

@@ -114,7 +114,9 @@ export function AccountPoolTab({
             open={open}
             editingPool={editingPool}
             accounts={accounts}
+            dirty={ctrl.isEditingPoolDirty}
             saving={ctrl.saving}
+            fieldErrors={ctrl.poolFieldErrors}
             onChange={ctrl.setEditingPool}
             onToggleMember={ctrl.toggleMember}
             onSave={ctrl.handleSavePool}

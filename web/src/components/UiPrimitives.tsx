@@ -68,6 +68,7 @@ export { CopyButton } from './ui/CopyButton';
 export { SecretInput } from './ui/SecretInput';
 
 export { Modal } from './ui/Modal';
+export type { ModalFooterActions } from './ui/Modal';
 export { LazyModalPresence } from './ui/LazyModalPresence';
 
 export {

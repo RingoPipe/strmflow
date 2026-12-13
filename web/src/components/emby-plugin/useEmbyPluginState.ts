@@ -13,6 +13,7 @@ import {
   createDefaultEmbyServer,
   generateRandomSecretHex,
   validateEmbyServer,
+  validateEmbyServerFields,
   validateForceRefreshPath,
 } from './embyPluginHelpers';
 
@@ -27,11 +28,15 @@ export function useEmbyPluginState({
   const {
     editing: editSrv,
     setEditing: setEditSrv,
+    isDirty: editSrvDirty,
+    saving: savingServer,
+    fieldErrors: serverFieldErrors,
     save: saveServerInternal,
   } = useConfigArrayModal<EmbyServerConfig>({
     items: config.emby_servers,
     onSaveList: (list) => onSaveConfig({ ...config, emby_servers: list }),
     validate: validateEmbyServer,
+    validateFields: validateEmbyServerFields,
     onSuccess: (msg) => notify('success', msg),
     onError: (msg) => notify('error', msg),
     successMessage: 'Emby 服务器已保存',
@@ -190,6 +195,9 @@ export function useEmbyPluginState({
     tab,
     setTab,
     editSrv,
+    editSrvDirty,
+    savingServer,
+    serverFieldErrors,
     testInfo,
     openAddServer,
     openEditServer,

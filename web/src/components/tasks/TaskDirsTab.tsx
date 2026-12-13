@@ -13,11 +13,13 @@ import {
   tableThCls,
 } from '../UiPrimitives';
 import { getEffectiveMappings } from './taskFormHelpers';
+import type { TaskFieldErrors } from './useTaskEditor';
 
 export function TaskDirsTab({
   editing,
   drives,
   config,
+  fieldErrors = {},
   onChange,
   onSetMappings,
   onOpenDirPicker,
@@ -25,6 +27,7 @@ export function TaskDirsTab({
   editing: SyncTask;
   drives: DriveRecord[];
   config: AppConfig;
+  fieldErrors?: TaskFieldErrors;
   onChange: (next: SyncTask) => void;
   onSetMappings: (next: TaskFolderMapping[]) => void;
   onOpenDirPicker: (driveId: string) => void;
@@ -33,7 +36,7 @@ export function TaskDirsTab({
 
   return (
     <div className="space-y-1">
-      <FormRow label="任务名称" required>
+      <FormRow label="任务名称" required error={fieldErrors.name}>
         <FieldInput
           value={editing.name}
           onChange={(e) => onChange({ ...editing, name: e.target.value })}
@@ -62,7 +65,12 @@ export function TaskDirsTab({
           ))}
         </FieldSelect>
       </FormRow>
-      <FormRow label="STRM 输出根目录" required tip="本地存放生成的 .strm 与元数据的主目录">
+      <FormRow
+        label="STRM 输出根目录"
+        required
+        error={fieldErrors.strm_output_dir}
+        tip="本地存放生成的 .strm 与元数据的主目录"
+      >
         <FieldInput
           value={editing.strm_output_dir}
           onChange={(e) => onChange({ ...editing, strm_output_dir: e.target.value })}

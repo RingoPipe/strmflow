@@ -1,9 +1,11 @@
 import { useState } from 'react';
 import { render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
+import axe from 'axe-core';
 import { describe, expect, it, vi } from 'vitest';
 import type { SyncTask } from '../../types';
 import { makeAccount, makeConfig, makeDrive, makePool, makeTask } from '../../test/fixtures';
+import { ConfirmProvider } from '../UiPrimitives';
 import { TaskConfiguratorModal } from './TaskConfiguratorModal';
 import type { TaskEditTab } from './taskFormHelpers';
 
@@ -157,5 +159,77 @@ describe('TaskConfiguratorModal', () => {
 
     await user.click(screen.getByRole('button', { name: '取消' }));
     expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
+  it('renders inline field errors, disables controls while saving, confirms dirty cancel, and passes axe', async () => {
+    const user = userEvent.setup();
+    const onClose = vi.fn();
+
+    const { rerender } = render(
+      <ConfirmProvider>
+        <TaskConfiguratorModal
+          editing={makeTask({ name: '', strm_output_dir: '' })}
+          editTab="dirs"
+          dirty
+          saving={false}
+          fieldErrors={{ name: '请填写任务名称', strm_output_dir: '请填写 STRM 输出根目录' }}
+          drives={[makeDrive()]}
+          pools={[makePool()]}
+          accounts={[makeAccount()]}
+          config={makeConfig()}
+          onTabChange={vi.fn()}
+          onChange={vi.fn()}
+          onSetMappings={vi.fn()}
+          onOpenDirPicker={vi.fn()}
+          onSave={vi.fn()}
+          onClose={onClose}
+        />
+      </ConfirmProvider>
+    );
+
+    const alerts = screen.getAllByRole('alert');
+    expect(alerts).toHaveLength(2);
+    expect(screen.getByLabelText(/^任务名称/)).toHaveAttribute('aria-invalid', 'true');
+    expect(screen.getByLabelText(/^STRM 输出根目录/, { selector: 'input' })).toHaveAttribute(
+      'aria-invalid',
+      'true'
+    );
+
+    const dialog = screen.getByRole('dialog');
+    const results = await axe.run(dialog, {
+      rules: { 'color-contrast': { enabled: false } },
+    });
+    expect(results.violations).toEqual([]);
+
+    // Dirty cancel prompts ConfirmDialog
+    await user.click(screen.getByRole('button', { name: '取消' }));
+    expect(await screen.findByRole('heading', { name: '放弃未保存的修改？' })).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: '继续编辑' }));
+    expect(onClose).not.toHaveBeenCalled();
+
+    // Saving disables cancel and save buttons
+    rerender(
+      <ConfirmProvider>
+        <TaskConfiguratorModal
+          editing={makeTask()}
+          editTab="dirs"
+          dirty
+          saving
+          fieldErrors={{}}
+          drives={[makeDrive()]}
+          pools={[makePool()]}
+          accounts={[makeAccount()]}
+          config={makeConfig()}
+          onTabChange={vi.fn()}
+          onChange={vi.fn()}
+          onSetMappings={vi.fn()}
+          onOpenDirPicker={vi.fn()}
+          onSave={vi.fn()}
+          onClose={onClose}
+        />
+      </ConfirmProvider>
+    );
+    expect(screen.getByRole('button', { name: '取消' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: '保存中...' })).toBeDisabled();
   });
 });

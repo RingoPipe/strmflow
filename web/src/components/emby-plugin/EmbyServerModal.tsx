@@ -18,6 +18,9 @@ import { buildTaskPathMapping } from './embyPluginHelpers';
 interface EmbyServerModalProps {
   open?: boolean;
   editing: ConfigArrayModalState<EmbyServerConfig>;
+  dirty?: boolean;
+  saving?: boolean;
+  fieldErrors?: Record<string, string>;
   tasks: SyncTask[];
   testInfo: EmbyTestResult | null;
   onChangeItem: (next: EmbyServerConfig) => void;
@@ -30,6 +33,9 @@ interface EmbyServerModalProps {
 export function EmbyServerModal({
   open = true,
   editing,
+  dirty = false,
+  saving = false,
+  fieldErrors = {},
   tasks,
   testInfo,
   onChangeItem,
@@ -58,26 +64,41 @@ export function EmbyServerModal({
       open={open}
       title={isEditing ? '编辑 Emby 服务器' : '添加 Emby 服务器'}
       widthCls="max-w-2xl"
+      dirty={dirty}
+      busy={saving}
       onClose={onClose}
-      footer={
+      footer={({ requestClose }) => (
         <>
-          <button type="button" onClick={onTestConnection} className={btnSecondaryCls}>
+          <button
+            type="button"
+            disabled={saving}
+            onClick={requestClose}
+            className={btnSecondaryCls}
+          >
+            取消
+          </button>
+          <button
+            type="button"
+            disabled={saving}
+            onClick={onTestConnection}
+            className={btnSecondaryCls}
+          >
             测试连接并获取媒体库
           </button>
-          <button type="button" onClick={onSave} className={btnPrimaryCls}>
-            保存
+          <button type="button" disabled={saving} onClick={onSave} className={btnPrimaryCls}>
+            {saving ? '保存中...' : '保存'}
           </button>
         </>
-      }
+      )}
     >
-      <FormRow label="名称" required>
+      <FormRow label="名称" required error={fieldErrors.name}>
         <FieldInput
           value={item.name}
           onChange={(e) => onChangeItem({ ...item, name: e.target.value })}
           className={inputCls}
         />
       </FormRow>
-      <FormRow label="内网地址 (Host)" required>
+      <FormRow label="内网地址 (Host)" required error={fieldErrors.host}>
         <FieldInput
           value={item.host}
           onChange={(e) => onChangeItem({ ...item, host: e.target.value })}
@@ -96,6 +117,7 @@ export function EmbyServerModal({
       <FormRow
         label="API Key"
         required={!isEditing}
+        error={fieldErrors.api_key}
         tip={isEditing ? '已保存的 API Key 不会回显，留空保存将保留原值' : undefined}
       >
         <SecretInput
