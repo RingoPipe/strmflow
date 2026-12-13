@@ -409,7 +409,13 @@ impl SyncCoordinator {
         job_id: Option<&str>,
     ) -> Result<(DriveDedupeReport, Vec<RcloneRefreshHint>)> {
         let t0 = Instant::now();
-        let mut state = DedupeGraphState::new(drive, nodes_vec, opts);
+        let drive_bg = drive.clone();
+        let opts_bg = opts.clone();
+        let mut state = tokio::task::spawn_blocking(move || {
+            DedupeGraphState::new(&drive_bg, nodes_vec, &opts_bg)
+        })
+        .await
+        .map_err(|e| anyhow::anyhow!("构建去重目录树状态异常: {}", e))?;
         let pool = DedupePoolConfig {
             read_accts,
             read_pkey,
@@ -434,15 +440,28 @@ impl SyncCoordinator {
             self.run_dedupe_merge_dirs(&ctx, &mut state).await?;
         }
 
-        let (mut planned_file_ops, planned_removed_ids) =
-            Self::plan_duplicate_file_ops(opts, control, &mut state);
-        if opts.clean_zero_byte_files && !Self::is_dedupe_cancelled(control) {
-            Self::plan_standalone_zero_byte_ops(
-                &planned_removed_ids,
-                &mut planned_file_ops,
-                &mut state,
-            );
-        }
+        let opts_bg = opts.clone();
+        let plan_ctrl = control.map(|c| {
+            let child = Arc::new(JobControl::new());
+            c.link_child(&child);
+            child
+        });
+        let (mut state, planned_file_ops) = tokio::task::spawn_blocking(move || {
+            let ctrl_ref = plan_ctrl.as_deref();
+            let (mut planned_file_ops, planned_removed_ids) =
+                Self::plan_duplicate_file_ops(&opts_bg, ctrl_ref, &mut state);
+            if opts_bg.clean_zero_byte_files && !Self::is_dedupe_cancelled(ctrl_ref) {
+                Self::plan_standalone_zero_byte_ops(
+                    &planned_removed_ids,
+                    &mut planned_file_ops,
+                    &mut state,
+                );
+            }
+            (state, planned_file_ops)
+        })
+        .await
+        .map_err(|e| anyhow::anyhow!("规划去重文件操作异常: {}", e))?;
+
         if !planned_file_ops.is_empty() && !Self::is_dedupe_cancelled(control) {
             self.execute_planned_file_ops(&ctx, planned_file_ops, &mut state)
                 .await?;
@@ -462,7 +481,13 @@ impl SyncCoordinator {
             );
         }
 
-        state.report.remaining_duplicate_groups = state.count_remaining_duplicate_groups();
+        let (mut state, remaining_duplicate_groups) = tokio::task::spawn_blocking(move || {
+            let count = state.count_remaining_duplicate_groups();
+            (state, count)
+        })
+        .await
+        .map_err(|e| anyhow::anyhow!("统计剩余重复分组异常: {}", e))?;
+        state.report.remaining_duplicate_groups = remaining_duplicate_groups;
         state.report.duration_ms = t0.elapsed().as_millis();
         Ok((state.report, state.rclone_hints))
     }

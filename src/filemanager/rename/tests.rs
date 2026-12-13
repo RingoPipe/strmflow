@@ -137,3 +137,109 @@ async fn test_local_batch_rename_rolls_back_temp_files_on_phase_two_collision() 
         leftover_tmps
     );
 }
+
+#[tokio::test]
+async fn test_cached_episode_regex_case_insensitive_literal_and_async_preview() {
+    let tmp = tempfile::tempdir().unwrap();
+    let data_dir = tmp.path().join("data");
+    let root = tmp.path().join("media");
+    std::fs::create_dir_all(&data_dir).unwrap();
+    std::fs::create_dir_all(&root).unwrap();
+
+    let ep_sxe = root.join("Show.Name.S02E09.1080p.mkv");
+    let ep_zh = root.join("测试番剧 第03集 [HEVC].mkv");
+    let ep_lit = root.join("My.SHOW.Title.mkv");
+    std::fs::write(&ep_sxe, "a").unwrap();
+    std::fs::write(&ep_zh, "b").unwrap();
+    std::fs::write(&ep_lit, "c").unwrap();
+
+    let db = Database::open(&data_dir.join("preview.db")).unwrap();
+    let mut cfg = db.load_config().unwrap();
+    cfg.file_manager_roots.push(FileManagerRoot {
+        id: "r-preview".into(),
+        name: "Media".into(),
+        path: root.to_string_lossy().to_string(),
+    });
+    db.save_config(&cfg).await.unwrap();
+    let gdrive = crate::gdrive::GoogleDriveHub::new("", 4.0).unwrap();
+    let dispatcher = crate::integrations::IntegrationDispatcher::new().unwrap();
+    let coord = SyncCoordinator::new(db, gdrive, dispatcher);
+
+    let items = vec![
+        FmBatchRenameItemInput {
+            id: ep_sxe.to_string_lossy().to_string(),
+            name: "Show.Name.S02E09.1080p.mkv".into(),
+            is_dir: false,
+            parent_id: root.to_string_lossy().to_string(),
+        },
+        FmBatchRenameItemInput {
+            id: ep_zh.to_string_lossy().to_string(),
+            name: "测试番剧 第03集 [HEVC].mkv".into(),
+            is_dir: false,
+            parent_id: root.to_string_lossy().to_string(),
+        },
+    ];
+
+    let ep_rule = FmBatchRenameRule {
+        mode: "episode".into(),
+        find: String::new(),
+        replace: String::new(),
+        use_regex: false,
+        case_sensitive: false,
+        include_ext: false,
+        prefix: String::new(),
+        suffix: String::new(),
+        trim_start: 0,
+        trim_end: 0,
+        title: String::new(),
+        season: None,
+        ep_offset: 0,
+        ep_pad: 2,
+        keep_tags: false,
+        start_num: 1,
+        step: 1,
+        template: "{title} S{season}E{ep}{ext}".into(),
+    };
+    let ep_rows = preview_batch_rename(
+        &coord,
+        &FmBatchRenamePreviewReq {
+            medium: "local".into(),
+            drive_id: String::new(),
+            items,
+            rule: ep_rule.clone(),
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(ep_rows[0].new_name, "Show.Name S02E09.mkv");
+    assert_eq!(ep_rows[1].new_name, "测试番剧 S01E03.mkv");
+
+    // Case-insensitive literal replacement with regex metacharacters in `find`.
+    let lit_rule = FmBatchRenameRule {
+        mode: "replace".into(),
+        find: ".show.".into(),
+        replace: "_Series_".into(),
+        use_regex: false,
+        case_sensitive: false,
+        ..ep_rule
+    };
+    let lit_rows = preview_batch_rename(
+        &coord,
+        &FmBatchRenamePreviewReq {
+            medium: "local".into(),
+            drive_id: String::new(),
+            items: vec![FmBatchRenameItemInput {
+                id: ep_lit.to_string_lossy().to_string(),
+                name: "My.SHOW.Title.mkv".into(),
+                is_dir: false,
+                parent_id: root.to_string_lossy().to_string(),
+            }],
+            rule: lit_rule,
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(lit_rows[0].new_name, "My_Series_Title.mkv");
+    assert!(lit_rows[0].changed);
+    assert!(lit_rows[0].conflict.is_none());
+}
