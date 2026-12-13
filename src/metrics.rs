@@ -116,6 +116,23 @@ fn register_metric_descriptions() {
         "Workflow execution duration in seconds grouped by status"
     );
 
+    // Background reliability metrics
+    describe_counter!(
+        "strmflow_background_task_panics_total",
+        Unit::Count,
+        "Total background task panics reaped from JoinSet pools grouped by pool"
+    );
+    describe_counter!(
+        "strmflow_background_errors_total",
+        Unit::Count,
+        "Total background scheduler, webhook, and renewal errors grouped by component and kind"
+    );
+    describe_counter!(
+        "strmflow_watch_renewals_total",
+        Unit::Count,
+        "Total Google Drive watch channel renewal attempts grouped by outcome"
+    );
+
     // Live gauges
     describe_gauge!(
         "strmflow_active_jobs",
@@ -317,6 +334,114 @@ pub fn record_sqlite_writer_wait(wait: Duration) {
 pub fn refresh_scrape_gauges(started_at: Instant, wal_size_bytes: u64) {
     gauge!("strmflow_process_uptime_seconds").set(started_at.elapsed().as_secs_f64());
     gauge!("strmflow_sqlite_wal_size_bytes").set(wal_size_bytes as f64);
+}
+
+pub fn record_background_task_panic(pool: &'static str) {
+    counter!("strmflow_background_task_panics_total", "pool" => pool).increment(1);
+}
+
+pub fn record_background_error(component: &'static str, kind: &'static str) {
+    counter!(
+        "strmflow_background_errors_total",
+        "component" => component,
+        "kind" => kind
+    )
+    .increment(1);
+}
+
+pub fn record_watch_renewal(outcome: &'static str) {
+    counter!("strmflow_watch_renewals_total", "outcome" => outcome).increment(1);
+}
+
+fn panic_payload_message(payload: Box<dyn std::any::Any + Send>) -> String {
+    if let Some(s) = payload.downcast_ref::<&str>() {
+        (*s).to_string()
+    } else if let Some(s) = payload.downcast_ref::<String>() {
+        s.clone()
+    } else {
+        "non-string panic payload".to_string()
+    }
+}
+
+/// Inspects a completed `JoinSet` task result, logging and counting panics while ignoring
+/// cooperative aborts/cancellations. Returns `true` if a panic was recorded.
+pub fn record_join_result(
+    pool: &'static str,
+    res: std::result::Result<(), tokio::task::JoinError>,
+    coord: Option<&crate::engine::SyncCoordinator>,
+) -> bool {
+    let Err(join_err) = res else {
+        return false;
+    };
+    if !join_err.is_panic() {
+        return false;
+    }
+    let msg = panic_payload_message(join_err.into_panic());
+    tracing::error!(
+        pool = pool,
+        panic = %msg,
+        "Background task panicked in '{}' pool: {}",
+        pool,
+        msg
+    );
+    record_background_task_panic(pool);
+    if let Some(coord) = coord {
+        coord.emit_log(
+            "ERROR",
+            "BackgroundTask",
+            format!("后台任务池 '{}' 发生 panic: {}", pool, msg),
+        );
+    }
+    true
+}
+
+/// Reaps all already-finished tasks from a `JoinSet`, logging and counting any task panics.
+/// Returns the number of panics observed.
+pub fn reap_join_set_finished(
+    tasks: &mut tokio::task::JoinSet<()>,
+    pool: &'static str,
+    coord: Option<&crate::engine::SyncCoordinator>,
+) -> usize {
+    let mut panics = 0usize;
+    while let Some(res) = tasks.try_join_next() {
+        if record_join_result(pool, res, coord) {
+            panics += 1;
+        }
+    }
+    panics
+}
+
+/// Drains a `JoinSet` within `timeout`, aborting remaining tasks on timeout and reaping any
+/// task panics observed during draining or post-abort cleanup.
+pub async fn drain_join_set(
+    tasks: &mut tokio::task::JoinSet<()>,
+    timeout: Duration,
+    pool: &'static str,
+    coord: Option<&crate::engine::SyncCoordinator>,
+) -> bool {
+    if tasks.is_empty() {
+        return true;
+    }
+    let drained = tokio::time::timeout(timeout, async {
+        while let Some(res) = tasks.join_next().await {
+            record_join_result(pool, res, coord);
+        }
+    })
+    .await
+    .is_ok();
+    if !drained {
+        let remaining = tasks.len();
+        tracing::warn!(
+            "Timed out waiting for {} {} task(s) to exit; aborting remaining tasks",
+            remaining,
+            pool
+        );
+        tasks.abort_all();
+        while let Some(res) = tasks.join_next().await {
+            record_join_result(pool, res, coord);
+        }
+    }
+    drained
 }
 
 /// Increments the monotonic counter for dropped async disk log events.
