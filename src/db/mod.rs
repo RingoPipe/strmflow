@@ -9,6 +9,10 @@ mod tasks_logs;
 mod workflows;
 
 pub use accounts::ServiceAccountImportItem;
+pub use drives::{
+    ClearWatchChannelOutcome, ClearedWatchChannel, DriveMetadataUpsert, DriveSettingsUpdate,
+    DriveSettingsUpdateOutcome, WatchChannelCas,
+};
 pub use nodes::DEFAULT_SELF_UPLOAD_TTL_SECS;
 
 pub const SQLITE_JOURNAL_SIZE_LIMIT_BYTES: i64 = 64 * 1024 * 1024;
