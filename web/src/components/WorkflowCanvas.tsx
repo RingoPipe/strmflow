@@ -47,7 +47,7 @@ export function WorkflowCanvas({
   onDeleteEdge: (id: string) => void;
   onAutoLayout: () => void;
 }) {
-  const nodeRefs = useRef<Record<string, HTMLDivElement | null>>({});
+  const nodeRefs = useRef<Record<string, HTMLElement | null>>({});
   const edgeRefs = useRef<Record<string, SVGGElement | null>>({});
 
   const [liveMessage, setLiveMessage] = useState('');
@@ -88,7 +88,7 @@ export function WorkflowCanvas({
   const displayNodeByIdRef = useRef(displayNodeById);
   displayNodeByIdRef.current = displayNodeById;
 
-  const registerNodeRef = useCallback((id: string, el: HTMLDivElement | null) => {
+  const registerNodeRef = useCallback((id: string, el: HTMLElement | null) => {
     nodeRefs.current[id] = el;
   }, []);
 
@@ -302,14 +302,14 @@ export function WorkflowCanvas({
               setPendingConnection(null);
               announce('已取消连线');
             }}
-            className="rounded border border-blue-200 dark:border-blue-700 bg-white dark:bg-zinc-900 px-2 py-0.5 text-[11px] font-medium text-blue-700 dark:text-blue-300 hover:bg-blue-100 dark:hover:bg-blue-900/50 focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500"
+            className="rounded border border-blue-200 dark:border-blue-700 bg-surface-card px-2 py-0.5 text-[11px] font-medium text-blue-700 dark:text-blue-300 hover:bg-blue-100 dark:hover:bg-blue-900/50 focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500"
           >
             取消
           </button>
         </div>
       )}
 
-      <div className="pointer-events-none absolute bottom-3 left-3 z-20 rounded-md bg-white/90 dark:bg-zinc-900/90 border border-slate-200/80 dark:border-zinc-800 px-2.5 py-1 text-[11px] text-ink-muted shadow-sm backdrop-blur-sm">
+      <div className="pointer-events-none absolute bottom-3 left-3 z-20 rounded-md bg-surface-elevated/90 border border-slate-200/80 dark:border-zinc-800 px-2.5 py-1 text-[11px] text-ink-muted shadow-sm backdrop-blur-sm">
         方向键平移画布或微调节点 · 点击或拖拽端口连线 · Delete 删除选中项
       </div>
 

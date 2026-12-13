@@ -7,12 +7,12 @@
     color-scheme: light;
 
     /* Surface elevation hierarchy (light) */
-    --surface-canvas: #f4f6f9;
-    --surface-sidebar: #ffffff;
+    --surface-canvas: 244 246 249;
+    --surface-sidebar: 255 255 255;
     --surface-header: rgba(255, 255, 255, 0.88);
-    --surface-card: #ffffff;
-    --surface-subtle: #f8fafc;
-    --surface-elevated: #ffffff;
+    --surface-card: 255 255 255;
+    --surface-subtle: 248 250 252;
+    --surface-elevated: 255 255 255;
 
     /* Semantic ink & badge contrast tokens (WCAG 2.2 AA >= 4.5:1) */
     --ink-primary: 15 23 42;
@@ -82,6 +82,13 @@
     /* Global focus indicator (WCAG 2.2 SC 2.4.7 / 1.4.11 >= 3:1) */
     --focus-ring-color: #2563eb;
 
+    /* Workflow canvas edge strokes & markers */
+    --edge-default: #94a3b8;
+    --edge-active: #2563eb;
+    --edge-active-glow: #3b82f6;
+    --edge-true: #10b981;
+    --edge-false: #f59e0b;
+
     /* Scroll padding offset to clear sticky UnsavedChangesBar + focus ring (WCAG 2.2 SC 2.4.11) */
     --scroll-pad-unsaved-bar: 7rem;
   }
@@ -90,12 +97,12 @@
     color-scheme: dark;
 
     /* Surface elevation hierarchy (dark) */
-    --surface-canvas: #09090b;
-    --surface-sidebar: #0e0e11;
+    --surface-canvas: 9 9 11;
+    --surface-sidebar: 14 14 17;
     --surface-header: rgba(14, 14, 17, 0.88);
-    --surface-card: #121216;
-    --surface-subtle: #18181d;
-    --surface-elevated: #17171c;
+    --surface-card: 18 18 22;
+    --surface-subtle: 24 24 29;
+    --surface-elevated: 23 23 28;
 
     /* Semantic ink & badge contrast tokens (WCAG 2.2 AA >= 4.5:1) */
     --ink-primary: 244 244 245;
@@ -149,6 +156,13 @@
 
     /* Global focus indicator (WCAG 2.2 SC 2.4.7 / 1.4.11 >= 3:1) */
     --focus-ring-color: #60a5fa;
+
+    /* Workflow canvas edge strokes & markers */
+    --edge-default: #a1a1aa;
+    --edge-active: #60a5fa;
+    --edge-active-glow: #3b82f6;
+    --edge-true: #34d399;
+    --edge-false: #fbbf24;
   }
 
   html,
@@ -159,7 +173,7 @@
   }
 
   body {
-    background-color: var(--surface-canvas);
+    background-color: rgb(var(--surface-canvas));
     font-family:
       'Inter',
       -apple-system,
@@ -216,10 +230,10 @@
 
 @layer utilities {
   .surface-canvas {
-    background-color: var(--surface-canvas);
+    background-color: rgb(var(--surface-canvas));
   }
   .surface-sidebar {
-    background-color: var(--surface-sidebar);
+    background-color: rgb(var(--surface-sidebar));
   }
   .surface-header {
     background-color: var(--surface-header);
@@ -227,14 +241,14 @@
     -webkit-backdrop-filter: blur(10px);
   }
   .surface-card {
-    background-color: var(--surface-card);
+    background-color: rgb(var(--surface-card));
     box-shadow: var(--shadow-card);
   }
   .surface-subtle {
-    background-color: var(--surface-subtle);
+    background-color: rgb(var(--surface-subtle));
   }
   .surface-elevated {
-    background-color: var(--surface-elevated);
+    background-color: rgb(var(--surface-elevated));
     box-shadow: var(--shadow-popover);
   }
   .scroll-pb-unsaved-bar {
@@ -281,6 +295,22 @@
   animation: status-ring-pulse 2.2s cubic-bezier(0.2, 0, 0, 1) infinite;
 }
 
+@keyframes toast-countdown {
+  from {
+    transform: scaleX(var(--toast-progress-from, 1));
+  }
+  to {
+    transform: scaleX(0);
+  }
+}
+
+.toast-countdown-bar {
+  transform-origin: left center;
+  animation-name: toast-countdown;
+  animation-timing-function: linear;
+  animation-fill-mode: forwards;
+}
+
 ::-webkit-scrollbar {
   width: 6px;
   height: 6px;
@@ -318,6 +348,12 @@
   }
 
   .status-pulse-ring {
+    animation: none !important;
+    display: none !important;
+  }
+
+  .toast-countdown-track,
+  .toast-countdown-bar {
     animation: none !important;
     display: none !important;
   }

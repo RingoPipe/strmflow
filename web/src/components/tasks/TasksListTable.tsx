@@ -1,5 +1,5 @@
 import { useMemo } from 'react';
-import { Panel, stickyActionThCls, tableThCls } from '../UiPrimitives';
+import { Panel, ScrollableTable, stickyActionThCls, tableThCls } from '../UiPrimitives';
 import { stickyActionScrollCls } from '../ui/styles';
 import { TaskTableRow } from './list/TaskTableRow';
 import { TasksListToolbar } from './list/TasksListToolbar';
@@ -62,45 +62,55 @@ export function TasksListTable({
       />
 
       <Panel noPad>
-        <div className={stickyActionScrollCls}>
-          <table className="w-full border-collapse">
-            <thead>
-              <tr>
-                <th className={`${tableThCls} w-14`}>启用</th>
-                <th className={tableThCls}>任务 / 源网盘</th>
-                <th className={tableThCls}>目录映射 (源目录 → 本地输出)</th>
-                <th className={tableThCls}>模式 / 调度</th>
-                <th className={tableThCls}>最近状态</th>
-                <th className={stickyActionThCls}>操作</th>
-              </tr>
-            </thead>
-            <tbody>
-              {filtered.length === 0 ? (
-                <TasksTableEmptyRow />
-              ) : (
-                filtered.map((task) => (
-                  <TaskTableRow
-                    key={task.id}
-                    task={task}
-                    drives={drives}
-                    pools={pools}
-                    accounts={accounts}
-                    activeJobs={activeJobs}
-                    lookupIndexes={lookupIndexes}
-                    runningTaskId={runningTaskId}
-                    runningLabel={runningLabel}
-                    onEditTask={onEditTask}
-                    onCloneTask={onCloneTask}
-                    onRunTask={onRunTask}
-                    onRefreshAll={onRefreshAll}
-                    onTriggerJobPoll={onTriggerJobPoll}
-                    notify={notify}
-                  />
-                ))
-              )}
-            </tbody>
-          </table>
-        </div>
+        <ScrollableTable label="同步任务列表" className={stickyActionScrollCls}>
+          <thead>
+            <tr>
+              <th scope="col" className={`${tableThCls} w-14`}>
+                启用
+              </th>
+              <th scope="col" className={tableThCls}>
+                任务 / 源网盘
+              </th>
+              <th scope="col" className={tableThCls}>
+                目录映射 (源目录 → 本地输出)
+              </th>
+              <th scope="col" className={tableThCls}>
+                模式 / 调度
+              </th>
+              <th scope="col" className={tableThCls}>
+                最近状态
+              </th>
+              <th scope="col" className={stickyActionThCls}>
+                操作
+              </th>
+            </tr>
+          </thead>
+          <tbody>
+            {filtered.length === 0 ? (
+              <TasksTableEmptyRow />
+            ) : (
+              filtered.map((task) => (
+                <TaskTableRow
+                  key={task.id}
+                  task={task}
+                  drives={drives}
+                  pools={pools}
+                  accounts={accounts}
+                  activeJobs={activeJobs}
+                  lookupIndexes={lookupIndexes}
+                  runningTaskId={runningTaskId}
+                  runningLabel={runningLabel}
+                  onEditTask={onEditTask}
+                  onCloneTask={onCloneTask}
+                  onRunTask={onRunTask}
+                  onRefreshAll={onRefreshAll}
+                  onTriggerJobPoll={onTriggerJobPoll}
+                  notify={notify}
+                />
+              ))
+            )}
+          </tbody>
+        </ScrollableTable>
       </Panel>
     </>
   );

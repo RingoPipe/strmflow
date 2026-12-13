@@ -1,4 +1,5 @@
-import { Modal, UnderlineTabs } from '../../UiPrimitives';
+import { useId } from 'react';
+import { Modal, TabPanel, UnderlineTabs } from '../../UiPrimitives';
 import { ADD_ACCOUNT_TABS } from './add-account/addAccountHelpers';
 import { ManualTokenTabPanel } from './add-account/ManualTokenTabPanel';
 import { OAuthTabPanel } from './add-account/OAuthTabPanel';
@@ -31,6 +32,7 @@ export function AddAccountModal(props: AddAccountModalProps) {
     handleImportRclone,
     handleSaveManual,
   } = useAddAccountModal(props);
+  const tabsPrefix = useId();
 
   return (
     <Modal
@@ -39,44 +41,56 @@ export function AddAccountModal(props: AddAccountModalProps) {
       widthCls="max-w-2xl"
       onClose={props.onClose}
     >
-      <UnderlineTabs tabs={ADD_ACCOUNT_TABS} active={addTab} onChange={setAddTab} />
+      <UnderlineTabs
+        ariaLabel="添加 Google 账号方式"
+        idPrefix={tabsPrefix}
+        tabs={ADD_ACCOUNT_TABS}
+        active={addTab}
+        onChange={setAddTab}
+      />
 
-      {addTab === 'oauth' && (
-        <OAuthTabPanel
-          oauthAccounts={oauthAccounts}
-          draft={draft}
-          onDraftChange={setDraft}
-          perms={addPerms}
-          onPermsChange={handlePermsChange}
-          callbackUrlInput={callbackUrlInput}
-          onCallbackUrlChange={setCallbackUrlInput}
-          isBusy={isBusy}
-          onOpenOAuth={handleOpenOAuth}
-          onExchangeCode={handleExchangeCode}
-        />
-      )}
+      <TabPanel
+        id={`${tabsPrefix}-panel-${addTab}`}
+        labelledBy={`${tabsPrefix}-tab-${addTab}`}
+        className="focus:outline-none"
+      >
+        {addTab === 'oauth' && (
+          <OAuthTabPanel
+            oauthAccounts={oauthAccounts}
+            draft={draft}
+            onDraftChange={setDraft}
+            perms={addPerms}
+            onPermsChange={handlePermsChange}
+            callbackUrlInput={callbackUrlInput}
+            onCallbackUrlChange={setCallbackUrlInput}
+            isBusy={isBusy}
+            onOpenOAuth={handleOpenOAuth}
+            onExchangeCode={handleExchangeCode}
+          />
+        )}
 
-      {addTab === 'rclone' && (
-        <RcloneImportTabPanel
-          rcloneConf={rcloneConf}
-          onRcloneConfChange={setRcloneConf}
-          rcloneReadonly={rcloneReadonly}
-          onRcloneReadonlyChange={setRcloneReadonly}
-          rcloneAutoDrives={rcloneAutoDrives}
-          onRcloneAutoDrivesChange={setRcloneAutoDrives}
-          isBusy={isBusy}
-          onSubmit={handleImportRclone}
-        />
-      )}
+        {addTab === 'rclone' && (
+          <RcloneImportTabPanel
+            rcloneConf={rcloneConf}
+            onRcloneConfChange={setRcloneConf}
+            rcloneReadonly={rcloneReadonly}
+            onRcloneReadonlyChange={setRcloneReadonly}
+            rcloneAutoDrives={rcloneAutoDrives}
+            onRcloneAutoDrivesChange={setRcloneAutoDrives}
+            isBusy={isBusy}
+            onSubmit={handleImportRclone}
+          />
+        )}
 
-      {addTab === 'manual' && (
-        <ManualTokenTabPanel
-          manualAcc={manualAcc}
-          onChange={setManualAcc}
-          isBusy={isBusy}
-          onSubmit={handleSaveManual}
-        />
-      )}
+        {addTab === 'manual' && (
+          <ManualTokenTabPanel
+            manualAcc={manualAcc}
+            onChange={setManualAcc}
+            isBusy={isBusy}
+            onSubmit={handleSaveManual}
+          />
+        )}
+      </TabPanel>
     </Modal>
   );
 }

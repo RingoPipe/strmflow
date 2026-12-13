@@ -1,3 +1,4 @@
+use super::full_sync_exec::{record_full_sync_metrics, FullSyncBodyArgs};
 use super::incremental::PendingTaskDownstream;
 use super::locks::lock_mutex_owned_cancellable;
 use super::pool::ResolvedReadPool;
@@ -5,7 +6,7 @@ use super::SyncCoordinator;
 use crate::job_control::JobControl;
 use crate::metadata::*;
 use crate::metadata_transfer::{
-    MetaDownloadItem, MetaDownloadOptions, MetaReadPool, MetadataTransferPipeline,
+    MetaDownloadItem, MetaDownloadOptions, MetaReadPool, MetaUploadItem, MetadataTransferPipeline,
 };
 use crate::models::*;
 use crate::strm::*;
@@ -14,6 +15,71 @@ use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
+use uuid::Uuid;
+
+pub(super) const META_STAGE_DIR_PREFIX: &str = ".strmflow_stage_";
+
+pub(super) struct StagedMetaDownloadReq<'a> {
+    pub(super) stage_parent: &'a Path,
+    pub(super) lock_roots: Option<&'a [PathBuf]>,
+    pub(super) drive_id: &'a str,
+    pub(super) read_pool: &'a ResolvedReadPool,
+    pub(super) num_threads: usize,
+    pub(super) meta_download_cap: usize,
+    pub(super) job_id: Option<&'a str>,
+    pub(super) task_ctrl: Option<&'a Arc<JobControl>>,
+}
+
+pub(super) struct StageCloudMetaItemReq<'a> {
+    pub(super) task: &'a SyncTask,
+    pub(super) node: &'a CloudNode,
+    pub(super) full_cp: &'a str,
+    pub(super) rel_path: &'a str,
+    pub(super) strm_root: &'a Path,
+    pub(super) upload_exts: &'a HashSet<String>,
+    pub(super) dry_run: bool,
+}
+
+struct StageDirGuard {
+    dir: Option<PathBuf>,
+}
+
+impl StageDirGuard {
+    fn new(dir: PathBuf) -> Self {
+        Self { dir: Some(dir) }
+    }
+
+    async fn cleanup_async(&mut self) {
+        if let Some(dir) = self.dir.take() {
+            let _ = tokio::task::spawn_blocking(move || {
+                let _ = std::fs::remove_dir_all(&dir);
+            })
+            .await;
+        }
+    }
+}
+
+impl Drop for StageDirGuard {
+    fn drop(&mut self) {
+        if let Some(dir) = self.dir.take() {
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+    }
+}
+
+fn move_staged_file(src: &Path, dst: &Path) -> Result<()> {
+    if let Some(parent) = dst.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    match std::fs::rename(src, dst) {
+        Ok(()) => Ok(()),
+        Err(_) => {
+            crate::metadata_transfer::atomic_copy_file(src, dst)?;
+            let _ = std::fs::remove_file(src);
+            Ok(())
+        }
+    }
+}
 
 #[cfg(test)]
 pub(super) struct FullSyncLockedReq<'a> {
@@ -24,6 +90,17 @@ pub(super) struct FullSyncLockedReq<'a> {
     pub(super) duplicate_policy: DuplicateStrmPolicy,
     pub(super) mode_override: Option<&'a str>,
     pub(super) skip_empty_history: bool,
+}
+
+struct FullSyncCoreArgs<'a> {
+    task_id: &'a str,
+    mode: SyncTriggerMode,
+    refresh_cloud_tree_first: bool,
+    dry_run: bool,
+    duplicate_policy: DuplicateStrmPolicy,
+    mode_override: Option<&'a str>,
+    skip_empty_history: bool,
+    existing_job: Option<(String, Arc<JobControl>)>,
 }
 
 pub(super) struct PendingMetaDl {
@@ -89,52 +166,75 @@ impl SyncCoordinator {
         duplicate_policy: DuplicateStrmPolicy,
         parent_ctrl: Option<&JobControl>,
     ) -> Result<SyncExecutionStats> {
-        if parent_ctrl.map(|c| c.is_cancelled()).unwrap_or(false) {
-            bail!("任务已取消");
-        }
-        let task_meta = self
-            .db
-            .get_task(task_id)
-            .await?
-            .ok_or_else(|| anyhow!("Task '{}' not found", task_id))?;
-        let drive_id = task_meta.drive_id.clone();
+        let t0 = Instant::now();
+        let mut task_job_guard = None;
+        let run_result: Result<(SyncExecutionStats, bool)> = async {
+            if parent_ctrl.map(|c| c.is_cancelled()).unwrap_or(false) {
+                bail!("任务已取消");
+            }
+            let task_meta = self
+                .db
+                .get_task(task_id)
+                .await?
+                .ok_or_else(|| anyhow!("Task '{}' not found", task_id))?;
+            let drive_id = task_meta.drive_id.clone();
 
-        let friendly_action = if dry_run {
-            "全量演练 (Dry-Run)"
-        } else if mode == SyncTriggerMode::FullLocal {
-            "本地挂载扫描"
-        } else {
-            "全量目录树同步"
-        };
-        let initial_phase = if !drive_id.is_empty() {
-            "正在等待网盘操作队列释放..."
-        } else {
-            "正在准备扫描..."
-        };
-        let task_job = self.begin_job(
-            "task_sync",
-            &task_meta.id,
-            &task_meta.name,
-            friendly_action,
-            initial_phase,
-        );
-        let ctrl = task_job.control();
-        if let Some(p) = parent_ctrl {
-            p.link_child(&ctrl);
-        }
-        let job_ctx = (task_job.id().to_string(), ctrl);
+            let friendly_action = if dry_run {
+                "全量演练 (Dry-Run)"
+            } else if mode == SyncTriggerMode::FullLocal {
+                "本地挂载扫描"
+            } else {
+                "全量目录树同步"
+            };
+            let initial_phase = if !drive_id.is_empty() {
+                "正在等待网盘操作队列释放..."
+            } else {
+                "正在准备扫描..."
+            };
+            let task_job = self.begin_job(
+                "task_sync",
+                &task_meta.id,
+                &task_meta.name,
+                friendly_action,
+                initial_phase,
+            );
+            let ctrl = task_job.control();
+            if let Some(p) = parent_ctrl {
+                p.link_child(&ctrl);
+            }
+            let job_ctx = (task_job.id().to_string(), ctrl);
+            // Keep the guard alive across metric recording because Drop cancels its JobControl.
+            task_job_guard = Some(task_job);
 
-        self.run_task_full_sync_core(
-            task_id,
+            self.run_task_full_sync_core_unmetered(FullSyncCoreArgs {
+                task_id,
+                mode,
+                refresh_cloud_tree_first,
+                dry_run,
+                duplicate_policy,
+                mode_override: None,
+                skip_empty_history: false,
+                existing_job: Some(job_ctx),
+            })
+            .await
+        }
+        .await;
+
+        let child_ctrl = task_job_guard.as_ref().map(|g| g.control());
+        let effective_ctrl = child_ctrl.as_deref().or(parent_ctrl);
+        record_full_sync_metrics(
             mode,
-            refresh_cloud_tree_first,
             dry_run,
-            duplicate_policy,
-            None,
-            false,
-            Some(job_ctx),
-        )
-        .await
+            match &run_result {
+                Ok((stats, was_cancelled)) => Ok((stats, *was_cancelled)),
+                Err(err) => Err(err),
+            },
+            effective_ctrl,
+            t0.elapsed().as_secs_f64(),
+        );
+        drop(task_job_guard);
+
+        run_result.map(|(stats, _)| stats)
     }
 
     /// Kept for compatibility with unit tests.
@@ -174,6 +274,49 @@ impl SyncCoordinator {
         skip_empty_history: bool,
         existing_job: Option<(String, Arc<JobControl>)>,
     ) -> Result<SyncExecutionStats> {
+        let t0 = Instant::now();
+        let existing_ctrl = existing_job.as_ref().map(|(_, ctrl)| Arc::clone(ctrl));
+        let run_result = self
+            .run_task_full_sync_core_unmetered(FullSyncCoreArgs {
+                task_id,
+                mode,
+                refresh_cloud_tree_first,
+                dry_run,
+                duplicate_policy,
+                mode_override,
+                skip_empty_history,
+                existing_job,
+            })
+            .await;
+
+        record_full_sync_metrics(
+            mode,
+            dry_run,
+            match &run_result {
+                Ok((stats, was_cancelled)) => Ok((stats, *was_cancelled)),
+                Err(err) => Err(err),
+            },
+            existing_ctrl.as_deref(),
+            t0.elapsed().as_secs_f64(),
+        );
+
+        run_result.map(|(stats, _)| stats)
+    }
+
+    async fn run_task_full_sync_core_unmetered(
+        &self,
+        args: FullSyncCoreArgs<'_>,
+    ) -> Result<(SyncExecutionStats, bool)> {
+        let FullSyncCoreArgs {
+            task_id,
+            mode,
+            refresh_cloud_tree_first,
+            dry_run,
+            duplicate_policy,
+            mode_override,
+            skip_empty_history,
+            existing_job,
+        } = args;
         let task = self
             .db
             .get_task(task_id)
@@ -413,8 +556,8 @@ impl SyncCoordinator {
             }
         }
 
-        let (stats, pending_downstream) = self
-            .run_task_full_sync_body_inner(
+        let (stats, pending_downstream, was_cancelled) = self
+            .run_task_full_sync_body_unmetered(FullSyncBodyArgs {
                 task,
                 cfg,
                 mode,
@@ -422,18 +565,18 @@ impl SyncCoordinator {
                 duplicate_policy,
                 mode_override,
                 skip_empty_history,
-                Some((task_job_id, task_ctrl)),
+                existing_job: Some((task_job_id, task_ctrl)),
                 pre_sync_tree_notice,
-                false,
-                None,
-            )
+                drive_lock_held: false,
+                window_overlay: None,
+            })
             .await?;
 
         if let Some(pd) = pending_downstream {
             self.dispatch_pending_downstream(vec![pd]).await;
         }
 
-        Ok(stats)
+        Ok((stats, was_cancelled))
     }
 
     /// Caller MUST hold `self.lock_for_drive(&task.drive_id)` whenever `task.drive_id` is non-empty!
@@ -601,22 +744,169 @@ impl SyncCoordinator {
         }
     }
 
-    #[allow(clippy::too_many_arguments)]
-    pub(super) async fn stage_or_upload_cloud_meta_item(
+    /// Downloads metadata files into a per-run same-filesystem staging directory outside
+    /// `strm_dir_locks`, then briefly re-acquires `strm_dir_locks` (when `req.lock_roots` is
+    /// provided) to atomically rename staged files into their final target paths and removes the
+    /// staging directory on completion, error, or cancellation.
+    pub(super) async fn run_staged_meta_downloads(
         &self,
-        task: &SyncTask,
-        acc: &GoogleAccount,
-        node: &CloudNode,
-        full_cp: &str,
-        rel_path: &str,
-        strm_root: &Path,
-        upload_exts: &HashSet<String>,
-        dry_run: bool,
+        pending_meta_dls: Vec<PendingMetaDl>,
+        req: StagedMetaDownloadReq<'_>,
+    ) -> MetaDownloadBatchOutcome {
+        let orig_len = pending_meta_dls.len();
+        if orig_len == 0 {
+            return MetaDownloadBatchOutcome {
+                was_cancelled: false,
+                downloaded: 0,
+                events: Vec::new(),
+                errors: Vec::new(),
+            };
+        }
+
+        let stage_parent = if !req.stage_parent.as_os_str().is_empty() {
+            req.stage_parent.to_path_buf()
+        } else {
+            pending_meta_dls
+                .first()
+                .and_then(|item| item.dst.parent().map(Path::to_path_buf))
+                .unwrap_or_else(std::env::temp_dir)
+        };
+        let stage_dir = stage_parent.join(format!(
+            "{}{}",
+            META_STAGE_DIR_PREFIX,
+            Uuid::new_v4().simple()
+        ));
+        if let Err(e) = tokio::fs::create_dir_all(&stage_dir).await {
+            return MetaDownloadBatchOutcome {
+                was_cancelled: false,
+                downloaded: 0,
+                events: vec![None; orig_len],
+                errors: vec![format!("创建元数据暂存目录失败: {}", e)],
+            };
+        }
+        let mut stage_guard = StageDirGuard::new(stage_dir.clone());
+
+        let mut seen_dsts: HashSet<PathBuf> = HashSet::with_capacity(orig_len);
+        let mut staged_items: Vec<PendingMetaDl> = Vec::with_capacity(orig_len);
+        let mut staged_meta: Vec<(usize, PathBuf, PathBuf, String)> = Vec::with_capacity(orig_len);
+        for (orig_idx, mut item) in pending_meta_dls.into_iter().enumerate() {
+            if !seen_dsts.insert(item.dst.clone()) {
+                continue;
+            }
+            let final_dst = item.dst;
+            let staged_path = stage_dir.join(format!("{:06}.stage", orig_idx));
+            let rel_path = item.rel_path.clone();
+            item.dst = staged_path.clone();
+            staged_items.push(item);
+            staged_meta.push((orig_idx, staged_path, final_dst, rel_path));
+        }
+
+        let mut dl_outcome = self
+            .run_concurrent_meta_downloads(
+                staged_items,
+                req.drive_id,
+                req.read_pool,
+                req.num_threads,
+                req.meta_download_cap,
+                req.job_id,
+                req.task_ctrl,
+            )
+            .await;
+
+        let mut ready_moves: Vec<(usize, PathBuf, PathBuf, String, DownstreamChangeEvent)> =
+            Vec::new();
+        for (staged_idx, (orig_idx, staged_path, final_dst, rel_path)) in
+            staged_meta.into_iter().enumerate()
+        {
+            if let Some(ev) = dl_outcome
+                .events
+                .get_mut(staged_idx)
+                .and_then(|slot| slot.take())
+            {
+                ready_moves.push((orig_idx, staged_path, final_dst, rel_path, ev));
+            }
+        }
+
+        let mut final_events: Vec<Option<DownstreamChangeEvent>> = vec![None; orig_len];
+        let mut moved_count = 0usize;
+        let mut errors = dl_outcome.errors;
+        let mut was_cancelled = dl_outcome.was_cancelled;
+
+        if !ready_moves.is_empty() {
+            let cancel_ctrl = req.task_ctrl.map(|c| c.as_ref());
+            if cancel_ctrl.map(|c| c.is_cancelled()).unwrap_or(false) {
+                was_cancelled = true;
+            } else {
+                let reacquire_res = match req.lock_roots {
+                    Some(roots) if !roots.is_empty() => self
+                        .lock_for_strm_dirs_cancellable(roots, cancel_ctrl)
+                        .await
+                        .map(Some),
+                    _ => Ok(None),
+                };
+                match reacquire_res {
+                    Ok(_fs_guard) => {
+                        let move_results = tokio::task::spawn_blocking(move || {
+                            ready_moves
+                                .into_iter()
+                                .map(|(orig_idx, staged_path, final_dst, rel_path, mut ev)| {
+                                    let res = move_staged_file(&staged_path, &final_dst);
+                                    ev.local_path = final_dst.to_string_lossy().to_string();
+                                    (orig_idx, rel_path, ev, res)
+                                })
+                                .collect::<Vec<_>>()
+                        })
+                        .await;
+                        match move_results {
+                            Ok(results) => {
+                                for (orig_idx, rel_path, ev, res) in results {
+                                    match res {
+                                        Ok(()) => {
+                                            moved_count += 1;
+                                            final_events[orig_idx] = Some(ev);
+                                        }
+                                        Err(e) => {
+                                            errors.push(format!("{}: {}", rel_path, e));
+                                        }
+                                    }
+                                }
+                            }
+                            Err(e) => {
+                                errors.push(format!("元数据暂存落盘任务异常: {}", e));
+                            }
+                        }
+                    }
+                    Err(_) => {
+                        was_cancelled = true;
+                    }
+                }
+            }
+        }
+
+        stage_guard.cleanup_async().await;
+
+        MetaDownloadBatchOutcome {
+            was_cancelled,
+            downloaded: moved_count,
+            events: final_events,
+            errors,
+        }
+    }
+
+    pub(super) async fn stage_or_upload_cloud_meta_item(
+        req: StageCloudMetaItemReq<'_>,
         stats: &mut SyncExecutionStats,
         pending_meta_dls: &mut Vec<PendingMetaDl>,
         staged_meta_dsts: &mut HashSet<PathBuf>,
-        deferred_uploaded_nodes: &mut Vec<CloudNode>,
+        pending_meta_ups: &mut Vec<MetaUploadItem>,
     ) -> Option<usize> {
+        let task = req.task;
+        let node = req.node;
+        let full_cp = req.full_cp;
+        let rel_path = req.rel_path;
+        let strm_root = req.strm_root;
+        let upload_exts = req.upload_exts;
+        let dry_run = req.dry_run;
         let strm_root_owned = strm_root.to_path_buf();
         let rel_path_owned = rel_path.to_string();
         let expected_md5 = node.md5_checksum.clone();
@@ -709,30 +999,14 @@ impl SyncCoordinator {
                     stats.meta_uploaded += 1;
                     return None;
                 }
-                if let Ok(bytes) = tokio::fs::read(&dst).await {
-                    match self
-                        .gdrive
-                        .upload_metadata_file(
-                            acc,
-                            &node.drive_id,
-                            &node.parent_id,
-                            Some(&node.id),
-                            &node.name,
-                            &bytes,
-                        )
-                        .await
-                    {
-                        Ok(up_node) => {
-                            let _ = self
-                                .db
-                                .record_self_upload(&up_node.id, &up_node.md5_checksum)
-                                .await;
-                            deferred_uploaded_nodes.push(up_node);
-                            stats.meta_uploaded += 1;
-                        }
-                        Err(e) => stats.errors.push(e.to_string()),
-                    }
-                }
+                pending_meta_ups.push(MetaUploadItem {
+                    drive_id: node.drive_id.clone(),
+                    parent_id: node.parent_id.clone(),
+                    existing_file_id: Some(node.id.clone()),
+                    file_name: node.name.clone(),
+                    rel_path: rel_path.to_string(),
+                    src: dst,
+                });
                 None
             }
             _ => None,

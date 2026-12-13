@@ -166,7 +166,7 @@ describe('CanvasEdgesLayer', () => {
 
     const dashedPath = container.querySelector('path[stroke-dasharray="6 4"]');
     expect(dashedPath).toBeInTheDocument();
-    expect(dashedPath).toHaveAttribute('stroke', '#10b981');
+    expect(dashedPath).toHaveAttribute('stroke', 'var(--edge-true)');
     expect(dashedPath?.getAttribute('d')).toMatch(/^M 588 122\.8 C /);
   });
 });

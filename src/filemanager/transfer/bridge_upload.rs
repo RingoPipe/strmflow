@@ -7,8 +7,9 @@ use super::super::{
 };
 use crate::engine::SyncCoordinator;
 use crate::integrations::RcloneRefreshHint;
-use crate::models::{GoogleAccount, PoolScheduleStrategy};
+use crate::models::{CloudNode, GoogleAccount, PoolScheduleStrategy};
 use anyhow::{anyhow, Result};
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 use tokio::sync::Semaphore;
@@ -27,7 +28,6 @@ struct LocalUploadTarget {
     cd: u64,
     dst_drive_id: String,
     dst_fid: String,
-    is_move: bool,
 }
 
 async fn upload_one_local_file(
@@ -35,7 +35,7 @@ async fn upload_one_local_file(
     target: Arc<LocalUploadTarget>,
     src: PathBuf,
     fname: String,
-) -> std::result::Result<(String, Option<String>), String> {
+) -> std::result::Result<(PathBuf, String, CloudNode), String> {
     let uploaded = coord
         .gdrive
         .upload_file_resumable_pooled(
@@ -52,20 +52,7 @@ async fn upload_one_local_file(
         .await
         .map_err(|e| format!("上传 '{}' 失败: {}", fname, e))?;
 
-    let np = coord
-        .db
-        .run_blocking_write(move |db| {
-            let _ = db.record_self_upload(&uploaded.id, &uploaded.md5_checksum);
-            let _ = db.upsert_node(&uploaded);
-            Ok(db.resolve_node_path(&uploaded.id).ok().flatten())
-        })
-        .await
-        .ok()
-        .flatten();
-    if target.is_move {
-        let _ = tokio::fs::remove_file(&src).await;
-    }
-    Ok((fname, np))
+    Ok((src, fname, uploaded))
 }
 
 async fn plan_local_upload_jobs(
@@ -126,7 +113,6 @@ async fn execute_local_upload_jobs(
         cd: pool.cd,
         dst_drive_id: dst_drive_id.to_string(),
         dst_fid: dst_fid.to_string(),
-        is_move,
     });
     let mut handles = Vec::with_capacity(upload_jobs.len());
     for (src, fname) in upload_jobs {
@@ -138,19 +124,10 @@ async fn execute_local_upload_jobs(
             upload_one_local_file(coord_c, target_c, src, fname).await
         }));
     }
+    let mut uploaded_items: Vec<(PathBuf, String, CloudNode)> = Vec::new();
     for h in handles {
         match h.await {
-            Ok(Ok((fname, np))) => {
-                if let Some(p) = np {
-                    hints.push(RcloneRefreshHint {
-                        path: p,
-                        is_dir: false,
-                        is_deleted: false,
-                    });
-                }
-                out.succeeded += 1;
-                out.messages.push(format!("已上传 {}", fname));
-            }
+            Ok(Ok(item)) => uploaded_items.push(item),
             Ok(Err(e)) => {
                 out.failed += 1;
                 out.errors.push(e);
@@ -160,6 +137,39 @@ async fn execute_local_upload_jobs(
                 out.errors.push(format!("上传任务异常: {}", e));
             }
         }
+    }
+    if uploaded_items.is_empty() {
+        return Ok(hints);
+    }
+
+    let nodes_to_commit: Vec<CloudNode> =
+        uploaded_items.iter().map(|(_, _, n)| n.clone()).collect();
+    let mut resolved_paths: HashMap<String, Option<String>> = coord
+        .db
+        .run_blocking_write(move |db| {
+            db.record_self_uploads_and_upsert_nodes(&nodes_to_commit)?;
+            let id_refs: Vec<&str> = nodes_to_commit.iter().map(|n| n.id.as_str()).collect();
+            let snapshots = db.get_nodes_with_paths_batch(&id_refs)?;
+            Ok(snapshots
+                .into_iter()
+                .map(|(id, (_, path))| (id, path))
+                .collect())
+        })
+        .await?;
+
+    for (src, fname, uploaded) in uploaded_items {
+        if is_move {
+            let _ = tokio::fs::remove_file(&src).await;
+        }
+        if let Some(p) = resolved_paths.remove(&uploaded.id).flatten() {
+            hints.push(RcloneRefreshHint {
+                path: p,
+                is_dir: false,
+                is_deleted: false,
+            });
+        }
+        out.succeeded += 1;
+        out.messages.push(format!("已上传 {}", fname));
     }
     Ok(hints)
 }

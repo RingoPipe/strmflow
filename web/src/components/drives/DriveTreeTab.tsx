@@ -58,7 +58,7 @@ export function DriveTreeTab({ ctrl }: { ctrl: DriveTreeController }) {
             <CloudTreeBreadcrumbs
               breadcrumbs={breadcrumbs}
               onNavigate={(b) => currentDrive && browseDrive(currentDrive, b.id, b.name)}
-              className="flex flex-wrap items-center gap-1 text-xs bg-white dark:bg-zinc-900 border border-slate-200 dark:border-zinc-800 rounded-md px-3 h-8"
+              className="flex flex-wrap items-center gap-1 text-xs bg-surface-card border border-slate-200 dark:border-zinc-800 rounded-md px-3 h-8"
             />
           </div>
         }
@@ -86,13 +86,24 @@ export function DriveTreeTab({ ctrl }: { ctrl: DriveTreeController }) {
           loading={loadingTree}
           emptyText="空目录"
           colSpan={5}
+          tableLabel="网盘目录树列表"
           tableHead={
             <tr>
-              <th className={`${tableThCls} w-12`}>选择</th>
-              <th className={tableThCls}>名称</th>
-              <th className={`${tableThCls} w-32`}>大小</th>
-              <th className={`${tableThCls} w-64`}>Node ID</th>
-              <th className={stickyActionThCls}>操作</th>
+              <th scope="col" className={`${tableThCls} w-12`}>
+                选择
+              </th>
+              <th scope="col" className={tableThCls}>
+                名称
+              </th>
+              <th scope="col" className={`${tableThCls} w-32`}>
+                大小
+              </th>
+              <th scope="col" className={`${tableThCls} w-64`}>
+                Node ID
+              </th>
+              <th scope="col" className={stickyActionThCls}>
+                操作
+              </th>
             </tr>
           }
           renderRow={(item) => {

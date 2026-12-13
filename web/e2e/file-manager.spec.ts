@@ -104,6 +104,6 @@ test.describe('Virtualized FilePaneTable in real Chromium', () => {
     // Click row 1 then Shift+click row 3 -> 3 items selected
     await secondRowAfterSort.click();
     await page.locator('tbody tr[data-index="3"]').click({ modifiers: ['Shift'] });
-    await expect(page.locator('tbody tr[aria-selected="true"]')).toHaveCount(3);
+    await expect(page.locator('tbody tr input[type="checkbox"]:checked')).toHaveCount(3);
   });
 });

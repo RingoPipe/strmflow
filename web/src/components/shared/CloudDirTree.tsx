@@ -1,6 +1,6 @@
 import type { ReactNode } from 'react';
 import { ChevronRight, Folder } from 'lucide-react';
-import { btnGhostCls } from '../UiPrimitives';
+import { ScrollableTable, btnGhostCls } from '../UiPrimitives';
 import type { CloudTreeBreadcrumb } from './useCloudTreeBrowser';
 
 export interface CloudDirTreeNode {
@@ -63,6 +63,7 @@ interface CloudDirTreeTableProps<
 > extends CloudDirTreeBaseProps<TNode> {
   variant: 'table';
   colSpan: number;
+  tableLabel?: string;
   tableHead: ReactNode;
   renderRow: (item: TNode) => ReactNode;
   scrollContainerClassName?: string;
@@ -86,6 +87,7 @@ export function CloudDirTree<TNode extends CloudDirTreeNode>(props: CloudDirTree
   if (props.variant === 'table') {
     const {
       colSpan,
+      tableLabel = '云端目录树',
       tableHead,
       renderRow,
       scrollContainerClassName = 'h-[calc(100vh-210px)] min-h-[420px] overflow-y-auto',
@@ -99,28 +101,26 @@ export function CloudDirTree<TNode extends CloudDirTreeNode>(props: CloudDirTree
             className={breadcrumbClassName}
           />
         )}
-        <div className={scrollContainerClassName}>
-          <table className="w-full border-collapse">
-            <thead>{tableHead}</thead>
-            <tbody>
-              {loading ? (
-                <tr>
-                  <td colSpan={colSpan} className="py-12 text-center text-xs text-ink-muted">
-                    {loadingText}
-                  </td>
-                </tr>
-              ) : items.length === 0 ? (
-                <tr>
-                  <td colSpan={colSpan} className="py-12 text-center text-xs text-ink-muted">
-                    {emptyText}
-                  </td>
-                </tr>
-              ) : (
-                items.map((item) => renderRow(item))
-              )}
-            </tbody>
-          </table>
-        </div>
+        <ScrollableTable label={tableLabel} className={scrollContainerClassName}>
+          <thead>{tableHead}</thead>
+          <tbody>
+            {loading ? (
+              <tr>
+                <td colSpan={colSpan} className="py-12 text-center text-xs text-ink-muted">
+                  {loadingText}
+                </td>
+              </tr>
+            ) : items.length === 0 ? (
+              <tr>
+                <td colSpan={colSpan} className="py-12 text-center text-xs text-ink-muted">
+                  {emptyText}
+                </td>
+              </tr>
+            ) : (
+              items.map((item) => renderRow(item))
+            )}
+          </tbody>
+        </ScrollableTable>
       </>
     );
   }

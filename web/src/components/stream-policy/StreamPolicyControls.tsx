@@ -1,15 +1,15 @@
 import { ChevronDown, ChevronRight } from 'lucide-react';
-import { inputCls } from '../UiPrimitives';
+import { DisclosureButton, ToggleButton, ToggleButtonGroup, inputCls } from '../UiPrimitives';
 import { clampCustomStreamCap, parsePositiveStreamInput } from './streamPolicyHelpers';
 
 const segmentWrapCls =
-  'inline-flex items-center rounded-md border border-slate-200 dark:border-zinc-700 bg-slate-50 dark:bg-zinc-900 p-0.5';
+  'inline-flex items-center rounded-md border border-slate-200 dark:border-zinc-700 bg-surface-subtle p-0.5';
 
 const segmentBtnCls = (active: boolean) =>
   `px-2.5 py-1 rounded text-xs font-medium transition-colors ${
     active
       ? 'bg-blue-50 dark:bg-blue-950/70 text-blue-600 dark:text-blue-400'
-      : 'text-slate-600 dark:text-zinc-400 hover:text-slate-900 dark:hover:text-zinc-200'
+      : 'text-ink-muted hover:text-slate-900 dark:hover:text-zinc-200'
   }`;
 
 interface StreamModeHeaderProps {
@@ -35,19 +35,27 @@ export function StreamModeHeader({
 }: StreamModeHeaderProps) {
   return (
     <div className="flex flex-wrap items-center justify-between gap-2">
-      <div className={segmentWrapCls}>
-        <button type="button" onClick={onSelectAuto} className={segmentBtnCls(!isManual)}>
+      <ToggleButtonGroup ariaLabel="并发策略模式" className={segmentWrapCls}>
+        <ToggleButton
+          pressed={!isManual}
+          onClick={onSelectAuto}
+          className={segmentBtnCls(!isManual)}
+        >
           {autoLabel}
-        </button>
-        <button type="button" onClick={onSelectManual} className={segmentBtnCls(isManual)}>
+        </ToggleButton>
+        <ToggleButton
+          pressed={isManual}
+          onClick={onSelectManual}
+          className={segmentBtnCls(isManual)}
+        >
           {manualLabel}
-        </button>
-      </div>
+        </ToggleButton>
+      </ToggleButtonGroup>
       {showCapToggle && (
-        <button
-          type="button"
+        <DisclosureButton
+          expanded={capOpen}
           onClick={onToggleCap}
-          className="inline-flex items-center gap-0.5 text-xs text-ink-muted hover:text-slate-800 dark:hover:text-zinc-200 transition-colors"
+          className="inline-flex items-center gap-0.5 rounded text-xs text-ink-muted hover:text-slate-800 dark:hover:text-zinc-200 transition-colors"
         >
           <span>高级上限</span>
           {capOpen ? (
@@ -55,7 +63,7 @@ export function StreamModeHeader({
           ) : (
             <ChevronRight className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
           )}
-        </button>
+        </DisclosureButton>
       )}
     </div>
   );

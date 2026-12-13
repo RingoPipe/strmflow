@@ -81,7 +81,6 @@ export const FilePaneRow = memo(function FilePaneRow({
       data-index={idx}
       ref={measureElement}
       tabIndex={0}
-      aria-selected={checked}
       draggable={!busyAction}
       onClick={(e) => onRowSelect(idx, entry, e, false)}
       onDoubleClick={() => onOpenEntry(entry)}
@@ -213,7 +212,7 @@ export const FilePaneRow = memo(function FilePaneRow({
             onClick={() => onOpenEntry(entry)}
             title={entry.is_dir ? '进入文件夹' : '预览 / 编辑'}
             aria-label={entry.is_dir ? `进入文件夹 ${entry.name}` : `预览或编辑 ${entry.name}`}
-            className="h-6 w-6 inline-flex items-center justify-center rounded border border-transparent hover:border-slate-200 dark:hover:border-zinc-700 hover:bg-white dark:hover:bg-zinc-800 text-ink-muted hover:text-blue-600 dark:text-zinc-400 dark:hover:text-blue-400 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500/50"
+            className="h-6 w-6 inline-flex items-center justify-center rounded border border-transparent hover:border-slate-200 dark:hover:border-zinc-700 hover:bg-white dark:hover:bg-zinc-800 text-ink-muted hover:text-blue-600 dark:hover:text-blue-400 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500/50"
           >
             {entry.is_dir ? (
               <FolderOpen className="h-3.5 w-3.5" aria-hidden="true" />
@@ -228,7 +227,7 @@ export const FilePaneRow = memo(function FilePaneRow({
                 onClick={() => onStartRename(entry)}
                 title="重命名 (F2)"
                 aria-label={`重命名 ${entry.name}`}
-                className="h-6 w-6 inline-flex items-center justify-center rounded border border-transparent hover:border-slate-200 dark:hover:border-zinc-700 hover:bg-white dark:hover:bg-zinc-800 text-ink-muted hover:text-blue-600 dark:text-zinc-400 dark:hover:text-blue-400 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500/50"
+                className="h-6 w-6 inline-flex items-center justify-center rounded border border-transparent hover:border-slate-200 dark:hover:border-zinc-700 hover:bg-white dark:hover:bg-zinc-800 text-ink-muted hover:text-blue-600 dark:hover:text-blue-400 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500/50"
               >
                 <Edit3 className="h-3.5 w-3.5" aria-hidden="true" />
               </button>
@@ -237,7 +236,7 @@ export const FilePaneRow = memo(function FilePaneRow({
                 onClick={() => void onDeleteEntry([entry])}
                 title={isGdrive ? '移入回收站 (Del)' : '删除 (Del)'}
                 aria-label={isGdrive ? `将 ${entry.name} 移入回收站` : `删除 ${entry.name}`}
-                className="h-6 w-6 inline-flex items-center justify-center rounded border border-transparent hover:border-red-200 dark:hover:border-red-900 hover:bg-red-50 dark:hover:bg-red-950/40 text-ink-muted hover:text-red-600 dark:text-zinc-400 dark:hover:text-red-400 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-red-500/50"
+                className="h-6 w-6 inline-flex items-center justify-center rounded border border-transparent hover:border-red-200 dark:hover:border-red-900 hover:bg-red-50 dark:hover:bg-red-950/40 text-ink-muted hover:text-red-600 dark:hover:text-red-400 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-red-500/50"
               >
                 <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
               </button>
@@ -258,7 +257,7 @@ export const FilePaneRow = memo(function FilePaneRow({
                 onOpenRowContextMenuFromElement(e.currentTarget, idx, entry);
               }
             }}
-            className="h-6 w-6 inline-flex items-center justify-center rounded border border-transparent hover:border-slate-200 dark:hover:border-zinc-700 hover:bg-white dark:hover:bg-zinc-800 text-ink-muted hover:text-blue-600 dark:text-zinc-400 dark:hover:text-blue-400"
+            className="h-6 w-6 inline-flex items-center justify-center rounded border border-transparent hover:border-slate-200 dark:hover:border-zinc-700 hover:bg-white dark:hover:bg-zinc-800 text-ink-muted hover:text-blue-600 dark:hover:text-blue-400"
           >
             <MoreVertical className="h-3.5 w-3.5" aria-hidden="true" />
           </button>

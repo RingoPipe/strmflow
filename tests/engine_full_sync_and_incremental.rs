@@ -17,14 +17,16 @@ use std::sync::Arc;
 use std::time::Duration;
 use strmflow::db::Database;
 use strmflow::engine::{
-    renew_expiring_watch_channels, should_renew_watch_channel, SyncCoordinator,
+    renew_expiring_watch_channels, should_renew_watch_channel, JobControl, SyncCoordinator,
     WATCH_RENEW_WINDOW_MS,
 };
 use strmflow::gdrive::{GoogleDriveHub, PoolErrorKind};
 use strmflow::integrations::IntegrationDispatcher;
+use strmflow::metadata::compute_file_md5;
 use strmflow::models::{
-    AccountDriveRole, AccountPool, CloudNode, DriveRecord, GoogleAccount, GoogleAuthType,
-    MetaDownloadSource, MetaLocalOnlyPolicy, PoolScheduleStrategy, SyncTriggerMode,
+    AccountDriveRole, AccountPool, CloudNode, DriveRecord, DuplicateStrmPolicy, GoogleAccount,
+    GoogleAuthType, MetaConflictPolicy, MetaDownloadSource, MetaLocalOnlyPolicy,
+    PoolScheduleStrategy, SyncTriggerMode,
 };
 use tempfile::TempDir;
 
@@ -1346,51 +1348,9 @@ async fn test_local_only_meta_upload_staging_full_tree_and_full_local() {
     let _metrics_gate = SQLITE_METRICS_TEST_GATE.read().await;
     let h = TestHarness::new().await;
 
-    // Spin up a local mock upload server so non-dry-run uploads verify parent folder IDs.
-    let uploaded_requests: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
-    let uploaded_state = uploaded_requests.clone();
-    let upload_app = Router::new().route(
-        "/upload/drive/v3/files",
-        axum::routing::post(
-            move |State(log): State<Arc<Mutex<Vec<String>>>>, body: axum::body::Bytes| async move {
-                let text = String::from_utf8_lossy(&body).to_string();
-                let idx = {
-                    let mut guard = log.lock();
-                    guard.push(text);
-                    guard.len()
-                };
-                (
-                    StatusCode::OK,
-                    axum::Json(json!({
-                        "id": format!("uploaded_{}", idx),
-                        "name": format!("file_{}.nfo", idx),
-                        "parents": ["fld_show_a"],
-                        "mimeType": "application/octet-stream",
-                        "size": "12",
-                        "md5Checksum": "d41d8cd98f00b204e9800998ecf8427e",
-                        "modifiedTime": "2026-01-01T00:00:00Z"
-                    })),
-                )
-            },
-        ),
-    )
-    .with_state(uploaded_state);
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let upload_addr = listener.local_addr().unwrap();
-    let _upload_srv = tokio::spawn(async move {
-        let _ = axum::serve(listener, upload_app).await;
-    });
-
-    let upload_base = format!("http://{}", upload_addr);
-    let hub = GoogleDriveHub::new_with_base_urls("", 100.0, &upload_base, &upload_base)
-        .expect("create upload GoogleDriveHub");
-    let dispatcher = IntegrationDispatcher::new().expect("create IntegrationDispatcher");
-    let coord = SyncCoordinator::new(h.db.clone(), hub.clone(), dispatcher);
-
     let mut acc = h.seed_account("acc_up").await;
     acc.read_only_lock = false;
     h.db.upsert_account(&acc).await.unwrap();
-    hub.seed_access_token("acc_up", "mock_access_token_acc_up");
 
     let drv = h.seed_drive("drv_up", "acc_up", "tok_up").await;
     let nodes = [
@@ -1454,7 +1414,8 @@ async fn test_local_only_meta_upload_staging_full_tree_and_full_local() {
     task.circuit_breaker_enabled = false;
     h.db.upsert_task(&task).await.unwrap();
 
-    let dry_tree = coord
+    let dry_tree = h
+        .coord
         .run_task_full_sync("task_up", SyncTriggerMode::FullTree, false, true)
         .await
         .expect("FullTree dry_run should succeed");
@@ -1472,7 +1433,8 @@ async fn test_local_only_meta_upload_staging_full_tree_and_full_local() {
         "missing cloud folder must be skipped"
     );
 
-    let dry_local = coord
+    let dry_local = h
+        .coord
         .run_task_full_sync("task_up", SyncTriggerMode::FullLocal, false, true)
         .await
         .expect("FullLocal dry_run should succeed");
@@ -1490,13 +1452,19 @@ async fn test_local_only_meta_upload_staging_full_tree_and_full_local() {
     );
 
     // Real FullTree upload must send all 5 resolved items with expected parent IDs.
-    let real_tree = coord
+    let real_tree = h
+        .coord
         .run_task_full_sync("task_up", SyncTriggerMode::FullTree, false, false)
         .await
         .expect("FullTree real upload should succeed");
     assert_eq!(real_tree.meta_uploaded, 5);
     assert!(real_tree.errors.is_empty());
-    let reqs = uploaded_requests.lock().clone();
+    let reqs: Vec<String> = h
+        .mock
+        .upload_requests()
+        .into_iter()
+        .filter_map(|r| r.raw_body)
+        .collect();
     assert_eq!(reqs.len(), 5);
     assert!(reqs.iter().any(|r| r.contains("\"fld_movies\"")));
     assert!(reqs.iter().filter(|r| r.contains("\"fld_show_a\"")).count() == 2);
@@ -1647,5 +1615,590 @@ async fn test_local_only_meta_staging_eliminates_per_file_sqlite_round_trips() {
         "FullLocal staging must batch folder lookups into one run_blocking call (got {} waits for {} files)",
         local_reader_waits,
         expected_uploads
+    );
+}
+
+#[tokio::test]
+async fn test_full_tree_upload_overwrite_to_cloud_policies_and_errors() {
+    let h = TestHarness::new().await;
+    let mut acc = h.seed_account("acc_ovw").await;
+    acc.read_only_lock = false;
+    h.db.upsert_account(&acc).await.unwrap();
+
+    let drv = h.seed_drive("drv_ovw", "acc_ovw", "tok_ovw_1").await;
+    h.mock.set_upload_parent("nfo_1", "fld_show_a");
+    let seed_tree = || {
+        vec![
+            make_folder_node("fld_movies", "drv_ovw", "drv_ovw", "Movies"),
+            make_folder_node("fld_show_a", "drv_ovw", "fld_movies", "ShowA"),
+            make_file_node(
+                "vid_1",
+                "drv_ovw",
+                "fld_show_a",
+                "ep1.mkv",
+                "video/x-matroska",
+                10 * 1024 * 1024,
+                "md5_vid_1",
+            ),
+            make_file_node(
+                "nfo_1",
+                "drv_ovw",
+                "fld_show_a",
+                "ep1.nfo",
+                "application/octet-stream",
+                16,
+                "md5_cloud_old",
+            ),
+        ]
+    };
+    h.db.replace_drive_tree(&drv, &seed_tree()).await.unwrap();
+
+    let local_nfo = h.strm_dir.join("ShowA").join("ep1.nfo");
+    std::fs::create_dir_all(local_nfo.parent().unwrap()).unwrap();
+    std::fs::write(&local_nfo, "<local-overwrite-v1/>").unwrap();
+
+    let mut task = h
+        .seed_task("task_ovw", "drv_ovw", "/MediaDrive/Movies")
+        .await;
+    task.meta_exts = ".nfo".to_string();
+    task.upload_meta_whitelist = ".nfo".to_string();
+    task.conflict_policy = MetaConflictPolicy::LocalUpload;
+    task.circuit_breaker_enabled = false;
+    h.db.upsert_task(&task).await.unwrap();
+
+    let stats_local_upload = h
+        .coord
+        .run_task_full_sync("task_ovw", SyncTriggerMode::FullTree, false, false)
+        .await
+        .expect("FullTree LocalUpload overwrite should succeed");
+    assert_eq!(stats_local_upload.meta_uploaded, 1);
+    assert!(stats_local_upload.errors.is_empty());
+    let uploads_v1 = h.mock.upload_requests();
+    assert_eq!(uploads_v1.len(), 1);
+    assert_eq!(uploads_v1[0].method, "PATCH");
+    assert_eq!(uploads_v1[0].path, "/upload/drive/v3/files/nfo_1");
+    assert!(uploads_v1[0]
+        .raw_body
+        .as_deref()
+        .unwrap_or("")
+        .contains("<local-overwrite-v1/>"));
+
+    h.mock.clear_requests();
+    h.db.replace_drive_tree(&drv, &seed_tree()).await.unwrap();
+    std::fs::write(&local_nfo, "<local-newer-wins-v2/>").unwrap();
+    task.conflict_policy = MetaConflictPolicy::NewerWins;
+    h.db.upsert_task(&task).await.unwrap();
+
+    let stats_newer = h
+        .coord
+        .run_task_full_sync("task_ovw", SyncTriggerMode::FullTree, false, false)
+        .await
+        .expect("FullTree NewerWins overwrite should succeed");
+    assert_eq!(stats_newer.meta_uploaded, 1);
+    assert!(stats_newer.errors.is_empty());
+    let uploads_v2 = h.mock.upload_requests();
+    assert_eq!(uploads_v2.len(), 1);
+    assert_eq!(uploads_v2[0].method, "PATCH");
+    assert_eq!(uploads_v2[0].path, "/upload/drive/v3/files/nfo_1");
+    assert!(uploads_v2[0]
+        .raw_body
+        .as_deref()
+        .unwrap_or("")
+        .contains("<local-newer-wins-v2/>"));
+
+    h.mock.clear_requests();
+    h.db.replace_drive_tree(&drv, &seed_tree()).await.unwrap();
+    h.mock.set_upload_fault(
+        "nfo_1",
+        MockResponse::err(
+            StatusCode::FORBIDDEN,
+            json!({ "error": { "code": 403, "message": "upload rejected" } }),
+        ),
+    );
+    let stats_http_err = h
+        .coord
+        .run_task_full_sync("task_ovw", SyncTriggerMode::FullTree, false, false)
+        .await
+        .expect("FullTree upload HTTP error should be recorded in stats");
+    assert_eq!(stats_http_err.meta_uploaded, 0);
+    assert!(
+        !stats_http_err.errors.is_empty(),
+        "HTTP upload failure must populate stats.errors"
+    );
+
+    h.mock.clear_upload_fault("nfo_1");
+    h.mock.clear_requests();
+    acc.read_only_lock = true;
+    h.db.upsert_account(&acc).await.unwrap();
+    let stats_empty_pool = h
+        .coord
+        .run_task_full_sync("task_ovw", SyncTriggerMode::FullTree, false, false)
+        .await
+        .expect("FullTree empty write-pool error should be recorded in stats");
+    assert_eq!(stats_empty_pool.meta_uploaded, 0);
+    assert!(
+        !stats_empty_pool.errors.is_empty(),
+        "empty write pool must populate stats.errors"
+    );
+    assert!(
+        h.mock.upload_requests().is_empty(),
+        "empty write pool must send zero upload requests"
+    );
+}
+
+#[tokio::test]
+async fn test_incremental_upload_overwrite_to_cloud_and_http_failure() {
+    let h = TestHarness::new().await;
+    let mut acc = h.seed_account("acc_inc_ovw").await;
+    acc.read_only_lock = false;
+    h.db.upsert_account(&acc).await.unwrap();
+
+    let drv = h
+        .seed_drive("drv_inc_ovw", "acc_inc_ovw", "tok_inc_ovw_1")
+        .await;
+    h.mock.set_upload_parent("nfo_inc", "fld_show_a");
+    h.db.replace_drive_tree(
+        &drv,
+        &[
+            make_folder_node("fld_movies", "drv_inc_ovw", "drv_inc_ovw", "Movies"),
+            make_folder_node("fld_show_a", "drv_inc_ovw", "fld_movies", "ShowA"),
+            make_file_node(
+                "vid_inc",
+                "drv_inc_ovw",
+                "fld_show_a",
+                "ep1.mkv",
+                "video/x-matroska",
+                10 * 1024 * 1024,
+                "md5_vid_inc",
+            ),
+            make_file_node(
+                "nfo_inc",
+                "drv_inc_ovw",
+                "fld_show_a",
+                "ep1.nfo",
+                "application/octet-stream",
+                16,
+                "md5_cloud_init",
+            ),
+        ],
+    )
+    .await
+    .unwrap();
+
+    let local_nfo = h.strm_dir.join("ShowA").join("ep1.nfo");
+    std::fs::create_dir_all(local_nfo.parent().unwrap()).unwrap();
+    std::fs::write(&local_nfo, "<inc-local-upload-v1/>").unwrap();
+
+    let mut task = h
+        .seed_task("task_inc_ovw", "drv_inc_ovw", "/MediaDrive/Movies")
+        .await;
+    task.meta_exts = ".nfo".to_string();
+    task.upload_meta_whitelist = ".nfo".to_string();
+    task.conflict_policy = MetaConflictPolicy::LocalUpload;
+    h.db.upsert_task(&task).await.unwrap();
+
+    h.mock.push_changes(MockResponse::ok(json!({
+        "changes": [{
+            "fileId": "nfo_inc",
+            "removed": false,
+            "file": {
+                "id": "nfo_inc",
+                "driveId": "drv_inc_ovw",
+                "name": "ep1.nfo",
+                "parents": ["fld_show_a"],
+                "mimeType": "application/octet-stream",
+                "size": "18",
+                "md5Checksum": "md5_cloud_change_1",
+                "modifiedTime": "2023-11-14T22:13:20Z",
+                "trashed": false
+            }
+        }],
+        "newStartPageToken": "tok_inc_ovw_2"
+    })));
+
+    let res_v1 = h
+        .coord
+        .run_drive_incremental_sync("drv_inc_ovw", "TestIncLocalUpload", false)
+        .await
+        .expect("incremental LocalUpload should succeed");
+    assert_eq!(res_v1.len(), 1);
+    assert_eq!(res_v1[0].meta_uploaded, 1);
+    assert!(res_v1[0].errors.is_empty());
+    let up_v1 = h.mock.upload_requests();
+    assert_eq!(up_v1.len(), 1);
+    assert_eq!(up_v1[0].method, "PATCH");
+    assert_eq!(up_v1[0].path, "/upload/drive/v3/files/nfo_inc");
+
+    h.mock.clear_requests();
+    std::fs::write(&local_nfo, "<inc-newer-wins-v2/>").unwrap();
+    task.conflict_policy = MetaConflictPolicy::NewerWins;
+    h.db.upsert_task(&task).await.unwrap();
+    h.mock.push_changes(MockResponse::ok(json!({
+        "changes": [{
+            "fileId": "nfo_inc",
+            "removed": false,
+            "file": {
+                "id": "nfo_inc",
+                "driveId": "drv_inc_ovw",
+                "name": "ep1.nfo",
+                "parents": ["fld_show_a"],
+                "mimeType": "application/octet-stream",
+                "size": "18",
+                "md5Checksum": "md5_cloud_change_2",
+                "modifiedTime": "2023-11-14T22:13:20Z",
+                "trashed": false
+            }
+        }],
+        "newStartPageToken": "tok_inc_ovw_3"
+    })));
+
+    let res_v2 = h
+        .coord
+        .run_drive_incremental_sync("drv_inc_ovw", "TestIncNewerWins", false)
+        .await
+        .expect("incremental NewerWins should succeed");
+    assert_eq!(res_v2[0].meta_uploaded, 1);
+    assert!(res_v2[0].errors.is_empty());
+    let up_v2 = h.mock.upload_requests();
+    assert_eq!(up_v2.len(), 1);
+    assert!(up_v2[0]
+        .raw_body
+        .as_deref()
+        .unwrap_or("")
+        .contains("<inc-newer-wins-v2/>"));
+
+    h.mock.clear_requests();
+    h.mock.set_upload_fault(
+        "nfo_inc",
+        MockResponse::err(
+            StatusCode::FORBIDDEN,
+            json!({ "error": { "code": 403, "message": "inc upload forbidden" } }),
+        ),
+    );
+    h.mock.push_changes(MockResponse::ok(json!({
+        "changes": [{
+            "fileId": "nfo_inc",
+            "removed": false,
+            "file": {
+                "id": "nfo_inc",
+                "driveId": "drv_inc_ovw",
+                "name": "ep1.nfo",
+                "parents": ["fld_show_a"],
+                "mimeType": "application/octet-stream",
+                "size": "18",
+                "md5Checksum": "md5_cloud_change_3",
+                "modifiedTime": "2023-11-14T22:13:20Z",
+                "trashed": false
+            }
+        }],
+        "newStartPageToken": "tok_inc_ovw_4"
+    })));
+
+    let res_err = h
+        .coord
+        .run_drive_incremental_sync("drv_inc_ovw", "TestIncUploadErr", false)
+        .await
+        .expect("incremental upload HTTP failure should record error");
+    assert_eq!(res_err[0].meta_uploaded, 0);
+    assert!(!res_err[0].errors.is_empty());
+}
+
+#[tokio::test]
+async fn test_full_tree_upload_batch_cancellation_skips_orphan_strm_deletion() {
+    let h = TestHarness::new().await;
+    let mut acc = h.seed_account("acc_can_up").await;
+    acc.read_only_lock = false;
+    h.db.upsert_account(&acc).await.unwrap();
+
+    let drv = h
+        .seed_drive("drv_can_up", "acc_can_up", "tok_can_up_1")
+        .await;
+    h.mock.set_upload_parent("nfo_c1", "fld_show_a");
+    h.mock.set_upload_parent("nfo_c2", "fld_show_a");
+    h.db.replace_drive_tree(
+        &drv,
+        &[
+            make_folder_node("fld_movies", "drv_can_up", "drv_can_up", "Movies"),
+            make_folder_node("fld_show_a", "drv_can_up", "fld_movies", "ShowA"),
+            make_file_node(
+                "vid_c1",
+                "drv_can_up",
+                "fld_show_a",
+                "ep1.mkv",
+                "video/x-matroska",
+                10 * 1024 * 1024,
+                "md5_vc1",
+            ),
+            make_file_node(
+                "nfo_c1",
+                "drv_can_up",
+                "fld_show_a",
+                "ep1.nfo",
+                "application/octet-stream",
+                16,
+                "md5_old_c1",
+            ),
+            make_file_node(
+                "nfo_c2",
+                "drv_can_up",
+                "fld_show_a",
+                "ep2.nfo",
+                "application/octet-stream",
+                16,
+                "md5_old_c2",
+            ),
+        ],
+    )
+    .await
+    .unwrap();
+
+    let show_dir = h.strm_dir.join("ShowA");
+    std::fs::create_dir_all(&show_dir).unwrap();
+    std::fs::write(show_dir.join("ep1.nfo"), "<local-c1/>").unwrap();
+    std::fs::write(show_dir.join("ep2.nfo"), "<local-c2/>").unwrap();
+    let orphan_strm = show_dir.join("orphan.strm");
+    std::fs::write(&orphan_strm, "http://127.0.0.1:5244/d/old.mkv").unwrap();
+
+    let mut task = h
+        .seed_task("task_can_up", "drv_can_up", "/MediaDrive/Movies")
+        .await;
+    task.meta_exts = ".nfo".to_string();
+    task.upload_meta_whitelist = ".nfo".to_string();
+    task.conflict_policy = MetaConflictPolicy::LocalUpload;
+    task.meta_upload_streams = 1;
+    task.meta_upload_cap = 1;
+    task.circuit_breaker_enabled = false;
+    h.db.upsert_task(&task).await.unwrap();
+
+    // Fail the first gated upload so uploaded_nodes stays empty and cancellation propagates
+    // through upload_pending_metadata_batch directly into scan_orphan_files.
+    h.mock.set_upload_fault(
+        "nfo_c1",
+        MockResponse::err(
+            StatusCode::FORBIDDEN,
+            json!({ "error": { "code": 403, "message": "gated fault" } }),
+        ),
+    );
+    h.mock.set_upload_fault(
+        "nfo_c2",
+        MockResponse::err(
+            StatusCode::FORBIDDEN,
+            json!({ "error": { "code": 403, "message": "gated fault" } }),
+        ),
+    );
+    let (arrived, proceed) = h.mock.set_upload_gate(1);
+    let ctrl = Arc::new(JobControl::new());
+    let coord = h.coord.clone();
+    let ctrl_run = ctrl.clone();
+    let handle = tokio::spawn(async move {
+        coord
+            .run_task_full_sync_with_policy_and_control(
+                "task_can_up",
+                SyncTriggerMode::FullTree,
+                false,
+                false,
+                DuplicateStrmPolicy::Skip,
+                Some(ctrl_run.as_ref()),
+            )
+            .await
+    });
+
+    tokio::time::timeout(Duration::from_secs(5), arrived.notified())
+        .await
+        .expect("first metadata upload should reach upload gate");
+    ctrl.cancel();
+    proceed.notify_one();
+
+    let stats = tokio::time::timeout(Duration::from_secs(5), handle)
+        .await
+        .expect("cancelled full sync should finish promptly")
+        .unwrap()
+        .expect("cancelled full sync should return stats after skipping orphan scan");
+
+    assert_eq!(stats.meta_uploaded, 0);
+    assert_eq!(stats.strm_deleted, 0);
+    assert_eq!(h.mock.upload_requests().len(), 1);
+    assert!(
+        orphan_strm.exists(),
+        "mid-batch upload cancellation must skip scan_orphan_files so existing STRM files survive"
+    );
+}
+
+#[tokio::test]
+async fn test_incremental_self_upload_echo_suppression_end_to_end() {
+    let h = TestHarness::new().await;
+    let mut acc = h.seed_account("acc_echo").await;
+    acc.read_only_lock = false;
+    h.db.upsert_account(&acc).await.unwrap();
+
+    let drv = h.seed_drive("drv_echo", "acc_echo", "tok_echo_1").await;
+    h.mock.set_upload_parent("nfo_echo", "fld_show_a");
+    h.db.replace_drive_tree(
+        &drv,
+        &[
+            make_folder_node("fld_movies", "drv_echo", "drv_echo", "Movies"),
+            make_folder_node("fld_show_a", "drv_echo", "fld_movies", "ShowA"),
+            make_file_node(
+                "vid_echo",
+                "drv_echo",
+                "fld_show_a",
+                "ep1.mkv",
+                "video/x-matroska",
+                10 * 1024 * 1024,
+                "md5_vid_echo",
+            ),
+            make_file_node(
+                "nfo_echo",
+                "drv_echo",
+                "fld_show_a",
+                "ep1.nfo",
+                "application/octet-stream",
+                16,
+                "md5_old_echo",
+            ),
+            make_file_node(
+                "nfo_ext",
+                "drv_echo",
+                "fld_show_a",
+                "ep2.nfo",
+                "application/octet-stream",
+                16,
+                "md5_old_ext",
+            ),
+        ],
+    )
+    .await
+    .unwrap();
+
+    let show_dir = h.strm_dir.join("ShowA");
+    std::fs::create_dir_all(&show_dir).unwrap();
+    let echo_nfo_path = show_dir.join("ep1.nfo");
+    let ext_nfo_path = show_dir.join("ep2.nfo");
+    std::fs::write(&echo_nfo_path, "<self-uploaded-nfo-body/>").unwrap();
+    std::fs::write(&ext_nfo_path, "<local-old-ep2/>").unwrap();
+    let uploaded_md5 = compute_file_md5(&echo_nfo_path).unwrap();
+
+    let mut task = h
+        .seed_task("task_echo", "drv_echo", "/MediaDrive/Movies")
+        .await;
+    task.meta_exts = ".nfo".to_string();
+    task.upload_meta_whitelist = ".nfo".to_string();
+    task.conflict_policy = MetaConflictPolicy::NewerWins;
+    task.download_missing_meta = true;
+    h.db.upsert_task(&task).await.unwrap();
+
+    h.mock.push_changes(MockResponse::ok(json!({
+        "changes": [{
+            "fileId": "nfo_echo",
+            "removed": false,
+            "file": {
+                "id": "nfo_echo",
+                "driveId": "drv_echo",
+                "name": "ep1.nfo",
+                "parents": ["fld_show_a"],
+                "mimeType": "application/octet-stream",
+                "size": "16",
+                "md5Checksum": "md5_trigger_upload",
+                "modifiedTime": "2023-11-14T22:13:20Z",
+                "trashed": false
+            }
+        }],
+        "newStartPageToken": "tok_echo_2"
+    })));
+
+    let first_run = h
+        .coord
+        .run_drive_incremental_sync("drv_echo", "TriggerSelfUpload", false)
+        .await
+        .expect("first incremental sync should upload nfo_echo");
+    assert_eq!(first_run[0].meta_uploaded, 1);
+
+    // Confirm CAS overlay folded uploaded_meta_nodes into SQLite gd_nodes.
+    let db_nodes = h.db.list_all_drive_nodes("drv_echo").await.unwrap();
+    let committed_echo = db_nodes
+        .iter()
+        .find(|n| n.id == "nfo_echo")
+        .expect("nfo_echo must exist in SQLite after upload");
+    assert_eq!(committed_echo.md5_checksum, uploaded_md5);
+    assert_eq!(committed_echo.parent_id, "fld_show_a");
+
+    // Switch to CloudOverwrite and alter local ep1.nfo so an unsuppressed echo would overwrite it.
+    task.conflict_policy = MetaConflictPolicy::CloudOverwrite;
+    h.db.upsert_task(&task).await.unwrap();
+    std::fs::write(&echo_nfo_path, "<sentinel-preserved-when-echo-suppressed/>").unwrap();
+    h.mock.clear_requests();
+    h.mock.set_file_media(
+        "nfo_ext",
+        StatusCode::OK,
+        b"<external-cloud-edit-body/>".to_vec(),
+    );
+
+    h.mock.push_changes(MockResponse::ok(json!({
+        "changes": [
+            {
+                "fileId": "nfo_echo",
+                "removed": false,
+                "file": {
+                    "id": "nfo_echo",
+                    "driveId": "drv_echo",
+                    "name": "ep1.nfo",
+                    "parents": ["fld_show_a"],
+                    "mimeType": "application/octet-stream",
+                    "size": "25",
+                    "md5Checksum": uploaded_md5,
+                    "modifiedTime": "2026-01-02T00:00:00Z",
+                    "trashed": false
+                }
+            },
+            {
+                "fileId": "nfo_ext",
+                "removed": false,
+                "file": {
+                    "id": "nfo_ext",
+                    "driveId": "drv_echo",
+                    "name": "ep2.nfo",
+                    "parents": ["fld_show_a"],
+                    "mimeType": "application/octet-stream",
+                    "size": "27",
+                    "md5Checksum": "md5_external_changed",
+                    "modifiedTime": "2026-01-02T00:00:00Z",
+                    "trashed": false
+                }
+            }
+        ],
+        "newStartPageToken": "tok_echo_3"
+    })));
+
+    let second_run = h
+        .coord
+        .run_drive_incremental_sync("drv_echo", "ReplayEchoAndExternalEdit", false)
+        .await
+        .expect("second incremental sync should suppress echo and apply external edit");
+    assert_eq!(second_run.len(), 1);
+    assert_eq!(second_run[0].meta_downloaded, 1);
+    assert_eq!(second_run[0].meta_uploaded, 0);
+    assert!(second_run[0].errors.is_empty());
+
+    assert!(
+        h.mock.upload_requests().is_empty(),
+        "replayed echo must not trigger any redundant upload"
+    );
+    assert_eq!(
+        h.mock.count_requests("/drive/v3/files/nfo_echo"),
+        0,
+        "matching (id, md5_checksum) echo must trigger zero downloads"
+    );
+    assert_eq!(
+        h.mock.count_requests("/drive/v3/files/nfo_ext"),
+        1,
+        "external changed-MD5 edit must download updated metadata"
+    );
+    assert_eq!(
+        std::fs::read_to_string(&echo_nfo_path).unwrap(),
+        "<sentinel-preserved-when-echo-suppressed/>"
+    );
+    assert_eq!(
+        std::fs::read_to_string(&ext_nfo_path).unwrap(),
+        "<external-cloud-edit-body/>"
     );
 }

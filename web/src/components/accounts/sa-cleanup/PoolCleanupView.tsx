@@ -4,6 +4,7 @@ import {
   FieldInput,
   FieldSelect,
   FormRow,
+  ProgressBar,
   btnDangerCls,
   btnSecondaryCls,
   inputCls,
@@ -187,7 +188,7 @@ export function PoolCleanupView({ ctrl }: { ctrl: SaCleanupController }) {
                             className={`rounded-full border px-2 py-0.5 text-[11px] font-mono transition-colors ${
                               groupEmail.trim().toLowerCase() === g.email.toLowerCase()
                                 ? 'border-blue-500 bg-slate-100 text-blue-700 dark:bg-zinc-800 dark:text-blue-300'
-                                : 'border-slate-200 dark:border-zinc-700 bg-slate-50 dark:bg-zinc-900 text-slate-600 dark:text-zinc-300 hover:border-slate-300'
+                                : 'border-slate-200 dark:border-zinc-700 bg-surface-subtle text-slate-600 dark:text-zinc-300 hover:border-slate-300'
                             }`}
                           >
                             {g.email}
@@ -200,7 +201,7 @@ export function PoolCleanupView({ ctrl }: { ctrl: SaCleanupController }) {
                 </FormRow>
 
                 {isFreeGroupEmailInput ? (
-                  <div className="rounded-md border border-slate-200 dark:border-zinc-800 bg-slate-50/70 dark:bg-zinc-900/50 px-3 py-2 text-xs text-slate-700 dark:text-zinc-300 flex flex-wrap items-center justify-between gap-2">
+                  <div className="rounded-md border border-slate-200 dark:border-zinc-800 bg-surface-subtle/70 px-3 py-2 text-xs text-slate-700 dark:text-zinc-300 flex flex-wrap items-center justify-between gap-2">
                     <span>
                       免费 <code>@googlegroups.com</code> 群组可通过上方「收回共享盘权限」
                       从共享盘移出；如需删除群成员请前往网页端。
@@ -209,7 +210,7 @@ export function PoolCleanupView({ ctrl }: { ctrl: SaCleanupController }) {
                       href={freeGroupManageUrl}
                       target="_blank"
                       rel="noreferrer"
-                      className="inline-flex items-center gap-1 rounded border border-slate-300 dark:border-zinc-700 bg-white dark:bg-zinc-900 px-2 py-1 text-[11px] font-medium text-slate-700 dark:text-zinc-200 hover:bg-slate-50 dark:hover:bg-zinc-800"
+                      className="inline-flex items-center gap-1 rounded border border-slate-300 dark:border-zinc-700 bg-surface-card px-2 py-1 text-[11px] font-medium text-slate-700 dark:text-zinc-200 hover:bg-slate-50 dark:hover:bg-zinc-800"
                     >
                       打开免费群成员页 <ExternalLink className="h-3.5 w-3.5" />
                     </a>
@@ -345,7 +346,7 @@ export function PoolCleanupView({ ctrl }: { ctrl: SaCleanupController }) {
       </div>
 
       {busy && (
-        <div className="rounded-lg border border-slate-200 dark:border-zinc-800 bg-slate-50/70 dark:bg-zinc-900/50 p-3.5 space-y-2">
+        <div className="rounded-lg border border-slate-200 dark:border-zinc-800 bg-surface-subtle/70 p-3.5 space-y-2">
           <div className="flex items-center justify-between gap-3">
             <div className="flex items-center gap-2 text-xs font-semibold text-slate-800 dark:text-zinc-100">
               <Loader2 className="h-4 w-4 animate-spin shrink-0 text-blue-600 dark:text-blue-400" />
@@ -368,14 +369,13 @@ export function PoolCleanupView({ ctrl }: { ctrl: SaCleanupController }) {
           </div>
           {activeJob && typeof activeJob.total === 'number' && activeJob.total > 0 ? (
             <div className="space-y-1">
-              <div className="h-2 w-full overflow-hidden rounded-full bg-slate-200 dark:bg-zinc-800">
-                <div
-                  className="h-full rounded-full bg-blue-600 dark:bg-blue-400 transition-all duration-300"
-                  style={{
-                    width: `${Math.min(100, Math.round((activeJob.processed / activeJob.total) * 100))}%`,
-                  }}
-                />
-              </div>
+              <ProgressBar
+                label={busy === 'execute' ? '号池全链路清理进度' : '号池清理演练扫描进度'}
+                value={Math.min(100, Math.round((activeJob.processed / activeJob.total) * 100))}
+                valueText={`已完成 ${activeJob.processed} / ${activeJob.total}`}
+                trackClassName="h-2 w-full overflow-hidden rounded-full bg-slate-200 dark:bg-zinc-800"
+                fillClassName="h-full rounded-full bg-blue-600 dark:bg-blue-400 transition-all duration-300"
+              />
               <div className="flex justify-between font-mono text-[10px] text-ink-muted">
                 <span>
                   已完成 {activeJob.processed} / {activeJob.total}
@@ -386,9 +386,13 @@ export function PoolCleanupView({ ctrl }: { ctrl: SaCleanupController }) {
               </div>
             </div>
           ) : (
-            <div className="h-1.5 w-full overflow-hidden rounded-full bg-slate-200 dark:bg-zinc-800">
-              <div className="h-full w-1/3 rounded-full bg-blue-500 animate-pulse" />
-            </div>
+            <ProgressBar
+              label={busy === 'execute' ? '号池全链路清理进度' : '号池清理演练扫描进度'}
+              value={null}
+              valueText={activeJob?.phase || (busy === 'execute' ? '正在执行清理' : '正在扫描')}
+              trackClassName="h-1.5 w-full overflow-hidden rounded-full bg-slate-200 dark:bg-zinc-800"
+              indeterminateClassName="h-full w-1/3 rounded-full bg-blue-500 animate-pulse"
+            />
           )}
         </div>
       )}

@@ -4,6 +4,7 @@ import {
   FieldInput,
   FieldSelect,
   FormRow,
+  ScrollableTable,
   btnDangerCls,
   btnPrimaryCls,
   btnSecondaryCls,
@@ -101,12 +102,18 @@ export function TaskDirsTab({
       >
         <div className="space-y-2.5">
           <div className="rounded-md border border-slate-200 dark:border-zinc-800 overflow-hidden">
-            <table className="w-full border-collapse">
+            <ScrollableTable label="监控目录映射列表">
               <thead>
                 <tr>
-                  <th className={tableThCls}>网盘源目录路径</th>
-                  <th className={tableThCls}>输出子目录 (相对或绝对路径)</th>
-                  <th className={`${tableThCls} w-14 text-right`}>删除</th>
+                  <th scope="col" className={tableThCls}>
+                    网盘源目录路径
+                  </th>
+                  <th scope="col" className={tableThCls}>
+                    输出子目录 (相对或绝对路径)
+                  </th>
+                  <th scope="col" className={`${tableThCls} w-14 text-right`}>
+                    删除
+                  </th>
                 </tr>
               </thead>
               <tbody>
@@ -160,7 +167,7 @@ export function TaskDirsTab({
                   </tr>
                 ))}
               </tbody>
-            </table>
+            </ScrollableTable>
           </div>
 
           <div className="flex flex-wrap gap-2">

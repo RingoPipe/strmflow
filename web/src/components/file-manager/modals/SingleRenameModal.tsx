@@ -52,10 +52,7 @@ export function SingleRenameModal({
       }
     >
       <form onSubmit={(e) => void onSubmit(e)}>
-        <FormField
-          label="新名称"
-          labelClassName="block text-xs font-medium text-slate-600 dark:text-zinc-400 mb-2"
-        >
+        <FormField label="新名称" labelClassName="block text-xs font-medium text-ink-muted mb-2">
           <FieldInput
             value={draft}
             onChange={(e) => onDraftChange(e.target.value)}

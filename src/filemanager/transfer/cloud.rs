@@ -6,9 +6,12 @@ use super::super::{
 };
 use super::cloud_copy::copy_cloud_item;
 use crate::engine::SyncCoordinator;
+use crate::gdrive::PoolCallCtx;
 use crate::integrations::RcloneRefreshHint;
-use crate::models::{CloudNode, DriveRecord, GoogleAccount};
+use crate::models::{CloudNode, DriveRecord, GoogleAccount, PoolScheduleStrategy};
 use anyhow::{anyhow, bail, Result};
+use futures::stream::{self, StreamExt};
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use tokio::sync::Semaphore;
 
@@ -16,6 +19,10 @@ pub(super) struct CloudTransferContext {
     pub(super) dst_drive: DriveRecord,
     pub(super) dst_acc: GoogleAccount,
     pub(super) dst_write_acc: GoogleAccount,
+    pub(super) dst_write_accts: Vec<GoogleAccount>,
+    pub(super) dst_pool_key: String,
+    pub(super) dst_strategy: PoolScheduleStrategy,
+    pub(super) dst_cooldown_secs: u64,
     pub(super) src_trash_acc: Option<GoogleAccount>,
     pub(super) dst_fid: String,
     pub(super) same_drive: bool,
@@ -124,28 +131,27 @@ pub(super) async fn delete_cloud_items(
     for (idx, (id_owned, is_dir, old_p)) in item_meta.into_iter().enumerate() {
         let permit = sem.clone().acquire_owned().await?;
         let gdrive = coord.gdrive.clone();
-        let db = coord.db.clone();
         let w_acc = write_pool[idx % write_pool.len()].clone();
         handles.push(tokio::spawn(async move {
             let _permit = permit;
             match gdrive.trash_file(&w_acc, &id_owned).await {
-                Ok(_) => {
-                    if is_dir {
-                        let _ = db.delete_node_subtree(&id_owned).await;
-                    } else {
-                        let _ = db.delete_single_node(&id_owned).await;
-                    }
-                    Ok((id_owned, is_dir, old_p))
-                }
+                Ok(_) => Ok((id_owned, is_dir, old_p)),
                 Err(e) => Err(format!("回收 '{}' 失败: {}", id_owned, e)),
             }
         }));
     }
 
     let mut hints = Vec::new();
+    let mut deleted_dir_ids = Vec::new();
+    let mut deleted_file_ids = Vec::new();
     for h in handles {
         match h.await {
             Ok(Ok((id, is_dir, old_p))) => {
+                if is_dir {
+                    deleted_dir_ids.push(id.clone());
+                } else {
+                    deleted_file_ids.push(id.clone());
+                }
                 if let Some(op) = old_p {
                     hints.push(RcloneRefreshHint {
                         path: op.clone(),
@@ -168,7 +174,18 @@ pub(super) async fn delete_cloud_items(
             }
         }
     }
-    let _ = coord.db.refresh_drive_node_count(&drive.drive_id).await;
+    if !deleted_dir_ids.is_empty() || !deleted_file_ids.is_empty() {
+        let _ = coord
+            .db
+            .commit_incremental_batch(
+                &drive.drive_id,
+                &[],
+                &deleted_dir_ids,
+                &deleted_file_ids,
+                None,
+            )
+            .await;
+    }
     notify_rclone_paths(coord, hints).await;
     Ok(out)
 }
@@ -224,14 +241,15 @@ async fn resolve_cloud_transfer_context(
     } else {
         "复制云端文件"
     };
-    let (dst_write_accts, _, _, _) = resolve_drive_writable_pool_or_err(
-        coord,
-        &dst_drive,
-        &dst_acc,
-        dst_require_trash_move,
-        action_desc,
-    )
-    .await?;
+    let (dst_write_accts, dst_pool_key, dst_strategy, dst_cooldown_secs) =
+        resolve_drive_writable_pool_or_err(
+            coord,
+            &dst_drive,
+            &dst_acc,
+            dst_require_trash_move,
+            action_desc,
+        )
+        .await?;
     let dst_write_acc = dst_write_accts[0].clone();
 
     let src_trash_acc = if !mutates_source {
@@ -249,6 +267,10 @@ async fn resolve_cloud_transfer_context(
         dst_drive,
         dst_acc,
         dst_write_acc,
+        dst_write_accts,
+        dst_pool_key,
+        dst_strategy,
+        dst_cooldown_secs,
         src_trash_acc,
         dst_fid,
         same_drive,
@@ -301,55 +323,125 @@ async fn verify_source_drive_ownership(
         .await
 }
 
-async fn move_cloud_item_same_drive(
+async fn preload_transfer_nodes(
+    coord: &SyncCoordinator,
+    item_ids: &[String],
+) -> Result<HashMap<String, (CloudNode, Option<String>)>> {
+    let clean_ids: Vec<String> = item_ids
+        .iter()
+        .map(|id| id.trim().to_string())
+        .filter(|id| !id.is_empty())
+        .collect();
+    if clean_ids.is_empty() {
+        return Ok(HashMap::new());
+    }
+    coord
+        .db
+        .run_blocking(move |db| {
+            let id_refs: Vec<&str> = clean_ids.iter().map(String::as_str).collect();
+            db.get_nodes_with_paths_batch(&id_refs)
+        })
+        .await
+}
+
+async fn move_cloud_items_same_drive_batch(
     coord: &SyncCoordinator,
     ctx: &CloudTransferContext,
-    node: &CloudNode,
+    item_ids: &[String],
+    nodes_map: &HashMap<String, (CloudNode, Option<String>)>,
     hints: &mut Vec<RcloneRefreshHint>,
     out: &mut FmOpResult,
 ) {
-    if node.parent_id == ctx.dst_fid || node.id == ctx.dst_fid {
+    let mut move_jobs: Vec<(CloudNode, Option<String>)> = Vec::new();
+    let mut seen_ids: HashSet<String> = HashSet::new();
+    for id in item_ids {
+        let clean_id = id.trim();
+        let Some((node, old_p)) = nodes_map.get(clean_id) else {
+            out.failed += 1;
+            out.errors.push(format!("未找到云端节点 {}", clean_id));
+            continue;
+        };
+        if node.parent_id == ctx.dst_fid
+            || node.id == ctx.dst_fid
+            || !seen_ids.insert(node.id.clone())
+        {
+            continue;
+        }
+        move_jobs.push((node.clone(), old_p.clone()));
+    }
+    if move_jobs.is_empty() {
         return;
     }
-    let old_p = coord.db.resolve_node_path(&node.id).await.ok().flatten();
-    match coord
-        .gdrive
-        .move_file_parent(&ctx.dst_write_acc, &node.id, &node.parent_id, &ctx.dst_fid)
-        .await
-    {
-        Ok(_) => {
-            let nid_w = node.id.clone();
-            let dfid_w = ctx.dst_fid.clone();
-            let new_p = coord
-                .db
-                .run_blocking_write(move |db| {
-                    let _ = db.update_node_parent(&nid_w, &dfid_w);
-                    Ok(db.resolve_node_path(&nid_w).ok().flatten())
-                })
+
+    let max_streams = crate::gdrive::auto_cloud_write_streams(ctx.dst_write_accts.len(), 0).max(1);
+    let concurrency = max_streams.min(move_jobs.len()).max(1);
+    let pool_ctx = PoolCallCtx {
+        candidates: &ctx.dst_write_accts,
+        pool_key: &ctx.dst_pool_key,
+        strategy: ctx.dst_strategy,
+        cooldown_base_secs: ctx.dst_cooldown_secs,
+    };
+
+    let mut move_stream = stream::iter(move_jobs)
+        .map(|(node, old_p)| async move {
+            match coord
+                .gdrive
+                .move_file_parent_pooled(
+                    pool_ctx,
+                    &ctx.dst_drive.drive_id,
+                    &node.id,
+                    &node.parent_id,
+                    &ctx.dst_fid,
+                )
                 .await
-                .ok()
-                .flatten();
-            if let Some(op) = old_p {
-                hints.push(RcloneRefreshHint {
-                    path: op,
-                    is_dir: node.is_dir,
-                    is_deleted: true,
-                });
+            {
+                Ok(_) => Ok((node, old_p)),
+                Err(e) => Err(format!("移动 '{}' 失败: {}", node.name, e)),
             }
-            if let Some(np) = new_p {
-                hints.push(RcloneRefreshHint {
-                    path: np,
-                    is_dir: node.is_dir,
-                    is_deleted: false,
-                });
+        })
+        .buffer_unordered(concurrency);
+
+    let mut succeeded_moves: Vec<(CloudNode, Option<String>)> = Vec::new();
+    while let Some(res) = move_stream.next().await {
+        match res {
+            Ok(item) => succeeded_moves.push(item),
+            Err(e) => {
+                out.failed += 1;
+                out.errors.push(e);
             }
-            out.succeeded += 1;
-            out.messages.push(format!("已移动 {}", node.name));
         }
-        Err(e) => {
-            out.failed += 1;
-            out.errors.push(format!("移动 '{}' 失败: {}", node.name, e));
+    }
+    if succeeded_moves.is_empty() {
+        return;
+    }
+
+    let updates: Vec<(String, String)> = succeeded_moves
+        .iter()
+        .map(|(node, _)| (node.id.clone(), ctx.dst_fid.clone()))
+        .collect();
+    let mut new_paths = coord
+        .db
+        .update_nodes_parent_and_resolve_paths_batch(&updates)
+        .await
+        .unwrap_or_default();
+
+    for (node, old_p) in succeeded_moves {
+        if let Some(op) = old_p {
+            hints.push(RcloneRefreshHint {
+                path: op,
+                is_dir: node.is_dir,
+                is_deleted: true,
+            });
         }
+        if let Some(np) = new_paths.remove(&node.id).flatten() {
+            hints.push(RcloneRefreshHint {
+                path: np,
+                is_dir: node.is_dir,
+                is_deleted: false,
+            });
+        }
+        out.succeeded += 1;
+        out.messages.push(format!("已移动 {}", node.name));
     }
 }
 
@@ -368,18 +460,27 @@ pub(super) async fn transfer_cloud_to_cloud(
     )
     .await?;
 
+    let nodes_map = preload_transfer_nodes(coord, &req.item_ids).await?;
     let mut hints = Vec::new();
-    for id in &req.item_ids {
-        let clean_id = id.trim();
-        let Some(node) = coord.db.get_node(clean_id).await? else {
-            out.failed += 1;
-            out.errors.push(format!("未找到云端节点 {}", clean_id));
-            continue;
-        };
-        if is_move && ctx.same_drive {
-            move_cloud_item_same_drive(coord, &ctx, &node, &mut hints, &mut out).await;
-        } else {
-            copy_cloud_item(coord, &ctx, &node, &mut hints, &mut out).await;
+    if is_move && ctx.same_drive {
+        move_cloud_items_same_drive_batch(
+            coord,
+            &ctx,
+            &req.item_ids,
+            &nodes_map,
+            &mut hints,
+            &mut out,
+        )
+        .await;
+    } else {
+        for id in &req.item_ids {
+            let clean_id = id.trim();
+            let Some((node, _)) = nodes_map.get(clean_id) else {
+                out.failed += 1;
+                out.errors.push(format!("未找到云端节点 {}", clean_id));
+                continue;
+            };
+            copy_cloud_item(coord, &ctx, node, &mut hints, &mut out).await;
         }
     }
     let _ = coord
@@ -388,4 +489,247 @@ pub(super) async fn transfer_cloud_to_cloud(
         .await;
     notify_rclone_paths(coord, hints).await;
     Ok(out)
+}
+
+#[cfg(test)]
+#[allow(clippy::too_many_lines)]
+mod tests {
+    use super::*;
+    use crate::db::Database;
+    use crate::models::{AccountPool, GoogleAuthType};
+    use axum::{
+        extract::Path as AxumPath,
+        http::{HeaderMap, StatusCode},
+        routing::patch,
+        Json, Router,
+    };
+    use parking_lot::Mutex;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::time::Duration;
+
+    #[tokio::test]
+    async fn test_same_drive_move_pooled_skips_noop_distributes_and_emits_hints() {
+        let tmp = tempfile::tempdir().unwrap();
+        let db = Database::open(&tmp.path().join("same_drive_move.db")).unwrap();
+
+        let make_acc = |id: &str, read_only: bool| GoogleAccount {
+            id: id.into(),
+            name: id.into(),
+            email: format!("{}@example.com", id),
+            auth_type: GoogleAuthType::OAuth,
+            client_id: "cid".into(),
+            client_secret: "csec".into(),
+            refresh_token: "rt".into(),
+            sa_private_key: String::new(),
+            sa_project_id: String::new(),
+            sa_token_uri: String::new(),
+            oauth_scopes: String::new(),
+            qps_limit: Some(200.0),
+            enabled: true,
+            read_only_lock: read_only,
+            created_at: chrono::Utc::now(),
+        };
+
+        let acc_primary = make_acc("acc_primary", true);
+        let acc_w1 = make_acc("acc_w1", false);
+        let acc_w2 = make_acc("acc_w2", false);
+        db.upsert_account(&acc_primary).await.unwrap();
+        db.upsert_account(&acc_w1).await.unwrap();
+        db.upsert_account(&acc_w2).await.unwrap();
+
+        let pool = AccountPool {
+            id: "pool_move".into(),
+            name: "MovePool".into(),
+            description: String::new(),
+            account_ids: vec![acc_w1.id.clone(), acc_w2.id.clone()],
+            strategy: PoolScheduleStrategy::LeastInflight,
+            max_concurrency: 8,
+            cooldown_base_secs: 5,
+            created_at: chrono::Utc::now(),
+        };
+        db.upsert_pool(&pool).await.unwrap();
+
+        let drive = DriveRecord {
+            drive_id: "drv_mv".into(),
+            drive_name: "MoveDrive".into(),
+            account_id: acc_primary.id.clone(),
+            watch_account_id: String::new(),
+            pool_id: pool.id.clone(),
+            pull_concurrency_mode: "auto".into(),
+            pull_concurrency: 0,
+            pull_stream_cap: 0,
+            pull_calibrated_at: None,
+            remark: String::new(),
+            is_team_drive: true,
+            start_page_token: "1".into(),
+            watch_channel_id: String::new(),
+            watch_resource_id: String::new(),
+            watch_expiration: None,
+            last_full_sync_at: None,
+            last_inc_sync_at: None,
+            total_nodes: 0,
+        };
+        db.upsert_drive(&drive).await.unwrap();
+
+        let make_node = |id: &str, parent_id: &str, name: &str, is_dir: bool| CloudNode {
+            id: id.into(),
+            drive_id: "drv_mv".into(),
+            parent_id: parent_id.into(),
+            name: name.into(),
+            mime_type: if is_dir {
+                "application/vnd.google-apps.folder".into()
+            } else {
+                "video/x-matroska".into()
+            },
+            is_dir,
+            size: if is_dir { 0 } else { 1024 },
+            md5_checksum: String::new(),
+            modified_time: 1,
+            shortcut_target_id: String::new(),
+            shortcut_target_mime: String::new(),
+            trashed: false,
+        };
+
+        let mut nodes = vec![
+            make_node("dir_src", "drv_mv", "Src", true),
+            make_node("dir_dst", "drv_mv", "Dst", true),
+            make_node("already_in_dst", "dir_dst", "Already.mkv", false),
+        ];
+        let mut item_ids = vec!["dir_dst".to_string(), "already_in_dst".to_string()];
+        for i in 0..8usize {
+            let fid = format!("mv_file_{}", i);
+            nodes.push(make_node(
+                &fid,
+                "dir_src",
+                &format!("Ep{:02}.mkv", i),
+                false,
+            ));
+            item_ids.push(fid);
+        }
+        db.replace_drive_tree(&drive, &nodes).await.unwrap();
+
+        let seen_tokens = Arc::new(Mutex::new(HashSet::<String>::new()));
+        let moved_ids = Arc::new(Mutex::new(Vec::<String>::new()));
+        let in_flight = Arc::new(AtomicUsize::new(0));
+        let max_in_flight = Arc::new(AtomicUsize::new(0));
+
+        let app = Router::new().route(
+            "/drive/v3/files/:id",
+            patch({
+                let tokens = seen_tokens.clone();
+                let moved = moved_ids.clone();
+                let cur = in_flight.clone();
+                let mx = max_in_flight.clone();
+                move |AxumPath(id): AxumPath<String>, headers: HeaderMap| {
+                    let tokens = tokens.clone();
+                    let moved = moved.clone();
+                    let cur = cur.clone();
+                    let mx = mx.clone();
+                    async move {
+                        let now = cur.fetch_add(1, Ordering::SeqCst) + 1;
+                        mx.fetch_max(now, Ordering::SeqCst);
+                        if let Some(auth) = headers
+                            .get(axum::http::header::AUTHORIZATION)
+                            .and_then(|v| v.to_str().ok())
+                        {
+                            tokens.lock().insert(auth.to_string());
+                        }
+                        tokio::time::sleep(Duration::from_millis(35)).await;
+                        moved.lock().push(id.clone());
+                        cur.fetch_sub(1, Ordering::SeqCst);
+                        (StatusCode::OK, Json(serde_json::json!({ "id": id })))
+                    }
+                }
+            }),
+        );
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let srv_handle = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let base_url = format!("http://{}", addr);
+        let gdrive =
+            crate::gdrive::GoogleDriveHub::new_with_base_urls("", 200.0, &base_url, &base_url)
+                .unwrap();
+        gdrive.seed_test_access_token(&acc_w1.id, "tok_w1");
+        gdrive.seed_test_access_token(&acc_w2.id, "tok_w2");
+        let dispatcher = crate::integrations::IntegrationDispatcher::new().unwrap();
+        let coord = SyncCoordinator::new(db.clone(), gdrive, dispatcher);
+
+        let req = FmTransferReq {
+            src_medium: "gdrive".into(),
+            src_drive_id: "drv_mv".into(),
+            item_ids: item_ids.clone(),
+            dst_medium: "gdrive".into(),
+            dst_drive_id: "drv_mv".into(),
+            dst_folder_id: "dir_dst".into(),
+            dst_path: String::new(),
+            delete_source: false,
+        };
+        let ctx = resolve_cloud_transfer_context(&coord, &req, true)
+            .await
+            .unwrap();
+        assert_eq!(ctx.dst_write_accts.len(), 2);
+
+        let nodes_map = preload_transfer_nodes(&coord, &req.item_ids).await.unwrap();
+        let mut hints = Vec::new();
+        let mut out = FmOpResult {
+            succeeded: 0,
+            failed: 0,
+            messages: Vec::new(),
+            errors: Vec::new(),
+        };
+        move_cloud_items_same_drive_batch(
+            &coord,
+            &ctx,
+            &req.item_ids,
+            &nodes_map,
+            &mut hints,
+            &mut out,
+        )
+        .await;
+        srv_handle.abort();
+
+        assert_eq!(out.succeeded, 8);
+        assert_eq!(out.failed, 0);
+        assert_eq!(moved_ids.lock().len(), 8);
+        assert!(
+            !moved_ids.lock().contains(&"dir_dst".to_string()),
+            "self-parent move must be skipped"
+        );
+        assert!(
+            !moved_ids.lock().contains(&"already_in_dst".to_string()),
+            "already-in-target move must be skipped"
+        );
+        assert_eq!(
+            seen_tokens.lock().len(),
+            2,
+            "same-drive moves must distribute across multiple writable pool accounts"
+        );
+        assert!(
+            max_in_flight.load(Ordering::SeqCst) > 1,
+            "same-drive moves must run concurrently"
+        );
+
+        for i in 0..8usize {
+            let fid = format!("mv_file_{}", i);
+            let node = db.get_node(&fid).await.unwrap().unwrap();
+            assert_eq!(node.parent_id, "dir_dst");
+            let old_path = format!("/MoveDrive/Src/Ep{:02}.mkv", i);
+            let new_path = format!("/MoveDrive/Dst/Ep{:02}.mkv", i);
+            assert!(
+                hints.iter().any(|h| h.path == old_path && h.is_deleted),
+                "missing old deleted hint for {}",
+                old_path
+            );
+            assert!(
+                hints.iter().any(|h| h.path == new_path && !h.is_deleted),
+                "missing new created hint for {}",
+                new_path
+            );
+        }
+        assert_eq!(hints.len(), 16);
+    }
 }

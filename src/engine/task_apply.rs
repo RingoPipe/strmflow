@@ -1,19 +1,22 @@
-use super::full_sync::PendingMetaDl;
+use super::full_sync::{PendingMetaDl, StageCloudMetaItemReq, StagedMetaDownloadReq};
 use super::incremental::{PendingBroadcast, PendingTaskDownstream};
 #[cfg(test)]
 use super::overlay::StagedTreeOverlay;
 use super::overlay::{IncrementalApplySnapshot, ResolvedCloudChange};
 use super::pool::ResolvedReadPool;
 use super::SyncCoordinator;
+use crate::job_control::JobControl;
 use crate::metadata::*;
+use crate::metadata_transfer::{
+    MetaUploadItem, MetaUploadOptions, MetaWritePool, MetadataTransferPipeline,
+};
 use crate::models::*;
 use crate::path_utils::norm_slash_path;
 use crate::strm::*;
-use anyhow::{anyhow, Result};
+use anyhow::{anyhow, bail, Result};
 use chrono::Utc;
 use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
-#[cfg(test)]
 use std::sync::Arc;
 use std::time::Instant;
 use uuid::Uuid;
@@ -88,10 +91,29 @@ struct LocalDeleteOutcome {
 
 struct TaskApplyEnv<'a> {
     task: &'a SyncTask,
-    acc: &'a GoogleAccount,
     drive: &'a DriveRecord,
     rules: &'a TaskApplyRules,
     dry_run: bool,
+}
+
+pub(super) struct TaskLocalApplyOutput {
+    stats: SyncExecutionStats,
+    plan: TaskApplyPlan,
+    candidate_events: Vec<CandidateEventSlot>,
+    pending_meta_dls: Vec<PendingMetaDl>,
+    pending_meta_ups: Vec<MetaUploadItem>,
+    deferred_pending_approval: Option<PendingApprovalBatch>,
+    t0: Instant,
+}
+
+pub(super) struct TaskDeferredTransferCtx<'a> {
+    pub(super) task: &'a SyncTask,
+    pub(super) acc: &'a GoogleAccount,
+    pub(super) drive: &'a DriveRecord,
+    pub(super) cfg: &'a AppConfig,
+    pub(super) dry_run: bool,
+    pub(super) lock_roots: Option<&'a [PathBuf]>,
+    pub(super) task_ctrl: Option<&'a Arc<JobControl>>,
 }
 
 struct TaskClassifyCtx<'a> {
@@ -204,6 +226,7 @@ impl SyncCoordinator {
         .await
     }
 
+    #[cfg(test)]
     #[allow(clippy::too_many_arguments)]
     pub(super) async fn apply_changes_to_task_with_pool_snapshot(
         &self,
@@ -222,8 +245,45 @@ impl SyncCoordinator {
         Option<PendingApprovalBatch>,
         Vec<CloudNode>,
     )> {
+        let local_out = self
+            .apply_task_local_changes_snapshot(
+                task,
+                drive,
+                changes,
+                apply_snapshot,
+                mode_label,
+                dry_run,
+            )
+            .await?;
+        self.finish_task_deferred_transfers(
+            TaskDeferredTransferCtx {
+                task,
+                acc,
+                drive,
+                cfg,
+                dry_run,
+                lock_roots: None,
+                task_ctrl: None,
+            },
+            local_out,
+            cached_read_pool,
+        )
+        .await
+    }
+
+    /// Phase 1 of incremental task application (run under per-task `strm_dir_locks`):
+    /// classifies changes, executes/guards local deletes, writes STRM files, and queues metadata
+    /// downloads and uploads without performing network I/O.
+    pub(super) async fn apply_task_local_changes_snapshot(
+        &self,
+        task: &SyncTask,
+        drive: &DriveRecord,
+        changes: &[ResolvedCloudChange],
+        apply_snapshot: &IncrementalApplySnapshot,
+        mode_label: &str,
+        dry_run: bool,
+    ) -> Result<TaskLocalApplyOutput> {
         let t0 = Instant::now();
-        let mut deferred_uploaded_nodes: Vec<CloudNode> = Vec::new();
         let mut stats = SyncExecutionStats {
             task_id: task.id.clone(),
             task_name: task.name.clone(),
@@ -236,7 +296,6 @@ impl SyncCoordinator {
         let rules = TaskApplyRules::from_task(task);
         let env = TaskApplyEnv {
             task,
-            acc,
             drive,
             rules: &rules,
             dry_run,
@@ -260,27 +319,69 @@ impl SyncCoordinator {
             .execute_or_guard_planned_deletes(task, &rules, dry_run, &mut stats, &mut plan)
             .await?;
 
-        self.execute_create_candidates(
-            &env,
+        let (candidate_events, pending_meta_dls, pending_meta_ups) = self
+            .execute_create_candidates(&env, &mut stats, &mut plan)
+            .await?;
+
+        Ok(TaskLocalApplyOutput {
+            stats,
+            plan,
+            candidate_events,
+            pending_meta_dls,
+            pending_meta_ups,
+            deferred_pending_approval,
+            t0,
+        })
+    }
+
+    /// Phase 2 of incremental task application (run OUTSIDE `strm_dir_locks`):
+    /// stages metadata downloads into a per-run same-filesystem directory, briefly re-acquires
+    /// per-task `strm_dir_locks` to move staged files into place, uploads queued metadata via
+    /// `MetadataTransferPipeline::upload_batch`, and constructs downstream notifications.
+    pub(super) async fn finish_task_deferred_transfers(
+        &self,
+        ctx: TaskDeferredTransferCtx<'_>,
+        mut local_out: TaskLocalApplyOutput,
+        cached_read_pool: &mut Option<ResolvedReadPool>,
+    ) -> Result<(
+        SyncExecutionStats,
+        Option<PendingTaskDownstream>,
+        Option<PendingApprovalBatch>,
+        Vec<CloudNode>,
+    )> {
+        self.flush_pending_meta_downloads(
+            &ctx,
+            local_out.pending_meta_dls,
+            local_out.candidate_events,
             cached_read_pool,
-            &mut stats,
-            &mut plan,
-            &mut deferred_uploaded_nodes,
+            &mut local_out.stats,
+            &mut local_out.plan.downstream_events,
         )
         .await?;
 
-        Self::append_created_or_moved_dir_events(&mut plan).await?;
+        Self::append_created_or_moved_dir_events(&mut local_out.plan).await?;
 
-        stats.duration_ms = t0.elapsed().as_millis();
+        let deferred_uploaded_nodes = self
+            .flush_pending_meta_uploads(&ctx, local_out.pending_meta_ups, &mut local_out.stats)
+            .await?;
+
+        local_out.stats.duration_ms = local_out.t0.elapsed().as_millis();
 
         let pending_downstream = self
-            .build_task_apply_downstream(task, drive, cfg, dry_run, &stats, plan)
+            .build_task_apply_downstream(
+                ctx.task,
+                ctx.drive,
+                ctx.cfg,
+                ctx.dry_run,
+                &local_out.stats,
+                local_out.plan,
+            )
             .await;
 
         Ok((
-            stats,
+            local_out.stats,
             pending_downstream,
-            deferred_pending_approval,
+            local_out.deferred_pending_approval,
             deferred_uploaded_nodes,
         ))
     }
@@ -1077,13 +1178,16 @@ impl SyncCoordinator {
     async fn execute_create_candidates(
         &self,
         env: &TaskApplyEnv<'_>,
-        cached_read_pool: &mut Option<ResolvedReadPool>,
         stats: &mut SyncExecutionStats,
         plan: &mut TaskApplyPlan,
-        deferred_uploaded_nodes: &mut Vec<CloudNode>,
-    ) -> Result<()> {
+    ) -> Result<(
+        Vec<CandidateEventSlot>,
+        Vec<PendingMetaDl>,
+        Vec<MetaUploadItem>,
+    )> {
         let mut candidate_events: Vec<CandidateEventSlot> = Vec::new();
         let mut pending_meta_dls: Vec<PendingMetaDl> = Vec::new();
+        let mut pending_meta_ups: Vec<MetaUploadItem> = Vec::new();
         let mut staged_meta_dsts: HashSet<PathBuf> = HashSet::new();
 
         let candidates = std::mem::take(&mut plan.create_candidates);
@@ -1165,38 +1269,29 @@ impl SyncCoordinator {
                     &mut candidate_events,
                 );
             } else if env.rules.meta_exts.contains(&ext) {
-                if let Some(dl_idx) = self
-                    .stage_or_upload_cloud_meta_item(
-                        &cand.scoped_task,
-                        env.acc,
-                        &cand.node,
-                        &cand.full_cloud_path,
-                        &cand.rel_path,
-                        &cand.mapping_strm_root,
-                        &env.rules.upload_exts,
-                        env.dry_run,
-                        stats,
-                        &mut pending_meta_dls,
-                        &mut staged_meta_dsts,
-                        deferred_uploaded_nodes,
-                    )
-                    .await
+                if let Some(dl_idx) = Self::stage_or_upload_cloud_meta_item(
+                    StageCloudMetaItemReq {
+                        task: &cand.scoped_task,
+                        node: &cand.node,
+                        full_cp: &cand.full_cloud_path,
+                        rel_path: &cand.rel_path,
+                        strm_root: &cand.mapping_strm_root,
+                        upload_exts: &env.rules.upload_exts,
+                        dry_run: env.dry_run,
+                    },
+                    stats,
+                    &mut pending_meta_dls,
+                    &mut staged_meta_dsts,
+                    &mut pending_meta_ups,
+                )
+                .await
                 {
                     candidate_events.push(CandidateEventSlot::PendingMeta(dl_idx));
                 }
             }
         }
 
-        self.flush_pending_meta_downloads(
-            env,
-            pending_meta_dls,
-            candidate_events,
-            cached_read_pool,
-            stats,
-            &mut plan.downstream_events,
-        )
-        .await;
-        Ok(())
+        Ok((candidate_events, pending_meta_dls, pending_meta_ups))
     }
 
     fn record_strm_write_outcome(
@@ -1240,42 +1335,53 @@ impl SyncCoordinator {
 
     async fn flush_pending_meta_downloads(
         &self,
-        env: &TaskApplyEnv<'_>,
+        ctx: &TaskDeferredTransferCtx<'_>,
         pending_meta_dls: Vec<PendingMetaDl>,
         candidate_events: Vec<CandidateEventSlot>,
         cached_read_pool: &mut Option<ResolvedReadPool>,
         stats: &mut SyncExecutionStats,
         downstream_events: &mut Vec<DownstreamChangeEvent>,
-    ) {
+    ) -> Result<()> {
+        if ctx.task_ctrl.map(|c| c.is_cancelled()).unwrap_or(false) {
+            bail!("任务已取消");
+        }
         if pending_meta_dls.is_empty() {
             for slot in candidate_events {
                 if let CandidateEventSlot::Ready(ev) = slot {
                     downstream_events.push(ev);
                 }
             }
-            return;
+            return Ok(());
         }
 
         if cached_read_pool.is_none() {
             *cached_read_pool = Some(
-                self.resolve_drive_read_pool_cached(env.drive, env.acc)
+                self.resolve_drive_read_pool_cached(ctx.drive, ctx.acc)
                     .await,
             );
         }
         let read_pool = cached_read_pool.as_ref().expect("cached read pool");
+        let stage_parent = PathBuf::from(&ctx.task.strm_output_dir);
         let mut dl_outcome = self
-            .run_concurrent_meta_downloads(
+            .run_staged_meta_downloads(
                 pending_meta_dls,
-                &env.drive.drive_id,
-                read_pool,
-                env.task.num_threads,
-                env.task.meta_download_cap,
-                None,
-                None,
+                StagedMetaDownloadReq {
+                    stage_parent: &stage_parent,
+                    lock_roots: ctx.lock_roots,
+                    drive_id: &ctx.drive.drive_id,
+                    read_pool,
+                    num_threads: ctx.task.num_threads,
+                    meta_download_cap: ctx.task.meta_download_cap,
+                    job_id: None,
+                    task_ctrl: ctx.task_ctrl,
+                },
             )
             .await;
         stats.meta_downloaded += dl_outcome.downloaded;
         stats.errors.extend(dl_outcome.errors);
+        if dl_outcome.was_cancelled {
+            bail!("任务已取消");
+        }
         for slot in candidate_events {
             match slot {
                 CandidateEventSlot::Ready(ev) => downstream_events.push(ev),
@@ -1286,6 +1392,83 @@ impl SyncCoordinator {
                 }
             }
         }
+        Ok(())
+    }
+
+    async fn flush_pending_meta_uploads(
+        &self,
+        ctx: &TaskDeferredTransferCtx<'_>,
+        pending_meta_ups: Vec<MetaUploadItem>,
+        stats: &mut SyncExecutionStats,
+    ) -> Result<Vec<CloudNode>> {
+        if ctx.task_ctrl.map(|c| c.is_cancelled()).unwrap_or(false) {
+            bail!("任务已取消");
+        }
+        if pending_meta_ups.is_empty() {
+            return Ok(Vec::new());
+        }
+        let (w_accts, w_pkey, w_strat, w_cd) = self
+            .resolve_drive_write_pool(ctx.drive, ctx.acc, None, false)
+            .await;
+        if w_accts.is_empty() {
+            stats.errors.push(
+                "元数据回传跳过：当前网盘没有可用的可写账号（均开启只读锁或仅为查看者）"
+                    .to_string(),
+            );
+            return Ok(Vec::new());
+        }
+        let up_conc = Self::resolve_meta_upload_streams(
+            ctx.task.meta_upload_streams,
+            w_accts.len(),
+            ctx.task.meta_upload_cap,
+            pending_meta_ups.len(),
+        );
+        let write_pool = MetaWritePool {
+            accounts: Arc::new(w_accts),
+            pool_key: w_pkey,
+            strategy: w_strat,
+            cooldown_base_secs: w_cd,
+        };
+        let pipeline = MetadataTransferPipeline::new(self.gdrive.clone(), self.db.clone());
+        let up_outcome = pipeline
+            .upload_batch(
+                pending_meta_ups,
+                &write_pool,
+                MetaUploadOptions {
+                    concurrency: up_conc,
+                    use_resumable: false,
+                    upsert_node_immediately: false,
+                    control: ctx.task_ctrl.cloned(),
+                },
+            )
+            .await;
+
+        let mut uploaded_nodes = Vec::with_capacity(up_outcome.uploaded_items.len());
+        let mut self_upload_marks: Vec<(String, String)> =
+            Vec::with_capacity(up_outcome.uploaded_items.len());
+        for (_rel_s, up_node) in up_outcome.uploaded_items {
+            stats.meta_uploaded += 1;
+            self_upload_marks.push((up_node.id.clone(), up_node.md5_checksum.clone()));
+            uploaded_nodes.push(up_node);
+        }
+        for (_rel, err) in up_outcome.errors {
+            stats.errors.push(err);
+        }
+        if !self_upload_marks.is_empty() {
+            let _ = self
+                .db
+                .run_blocking_write(move |db| {
+                    for (fid, md5) in &self_upload_marks {
+                        let _ = db.record_self_upload(fid, md5);
+                    }
+                    Ok(())
+                })
+                .await;
+        }
+        if up_outcome.was_cancelled {
+            bail!("任务已取消");
+        }
+        Ok(uploaded_nodes)
     }
 
     async fn append_created_or_moved_dir_events(plan: &mut TaskApplyPlan) -> Result<()> {

@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useId, useState } from 'react';
 import {
   AlertTriangle,
   ChevronDown,
@@ -7,7 +7,7 @@ import {
   Loader2,
   RefreshCw,
 } from 'lucide-react';
-import { btnPrimaryCls } from '../UiPrimitives';
+import { DisclosureButton, btnPrimaryCls } from '../UiPrimitives';
 
 export const GCP_REQUIRED_APIS: {
   id: string;
@@ -103,40 +103,45 @@ export function GcpApiEnableCard({
     projectNum
       ? `https://console.developers.google.com/apis/api/${apiId}/overview?project=${encodeURIComponent(projectNum)}`
       : `https://console.developers.google.com/apis/library/${apiId}`;
+  const contentId = useId();
 
   return (
     <div
       className={`rounded-lg border px-3.5 py-2.5 text-xs ${
         mode === 'error'
           ? 'border-amber-300 dark:border-amber-700/80 bg-amber-50/75 dark:bg-amber-950/30 text-amber-900 dark:text-amber-100'
-          : 'border-slate-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 text-slate-700 dark:text-zinc-200'
+          : 'border-slate-200 dark:border-zinc-800 bg-surface-card text-slate-700 dark:text-zinc-200'
       }`}
     >
       <div className="flex items-center justify-between gap-2">
-        <button
-          type="button"
+        <DisclosureButton
+          expanded={expanded}
+          controlsId={contentId}
           onClick={() => setExpanded((v) => !v)}
-          className="flex items-center gap-1.5 text-left font-medium min-w-0 flex-1"
+          className="flex items-center gap-1.5 text-left font-medium min-w-0 flex-1 rounded"
         >
           {expanded ? (
-            <ChevronDown className="h-3.5 w-3.5 shrink-0 text-ink-muted" />
+            <ChevronDown className="h-3.5 w-3.5 shrink-0 text-ink-muted" aria-hidden="true" />
           ) : (
-            <ChevronRight className="h-3.5 w-3.5 shrink-0 text-ink-muted" />
+            <ChevronRight className="h-3.5 w-3.5 shrink-0 text-ink-muted" aria-hidden="true" />
           )}
           {mode === 'error' && (
-            <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-amber-600 dark:text-amber-400" />
+            <AlertTriangle
+              className="h-3.5 w-3.5 shrink-0 text-amber-600 dark:text-amber-400"
+              aria-hidden="true"
+            />
           )}
           <span className="truncate">
             {mode === 'error'
               ? `宿主 GCP 项目${projectNum ? `（${projectNum}）` : ''}尚未启用所需 API`
               : `宿主 GCP 项目 API 检查${projectNum ? `（${projectNum}）` : ''}`}
           </span>
-        </button>
+        </DisclosureButton>
         {onDismiss && (
           <button
             type="button"
             onClick={onDismiss}
-            className="text-[11px] text-ink-muted hover:text-slate-800 dark:text-zinc-400 dark:hover:text-zinc-100 shrink-0"
+            className="text-[11px] text-ink-muted hover:text-slate-800 dark:hover:text-zinc-100 shrink-0"
           >
             收起
           </button>
@@ -144,7 +149,10 @@ export function GcpApiEnableCard({
       </div>
 
       {expanded && (
-        <div className="mt-2.5 pt-2.5 border-t border-slate-200/80 dark:border-zinc-800 space-y-2.5">
+        <div
+          id={contentId}
+          className="mt-2.5 pt-2.5 border-t border-slate-200/80 dark:border-zinc-800 space-y-2.5"
+        >
           <div className="text-[11px] text-ink-muted leading-relaxed">
             {mode === 'error'
               ? '请先在客户端宿主项目控制台开启下列 API（无需重新 OAuth 授权，开启后约 1 分钟可重试）：'
@@ -163,7 +171,7 @@ export function GcpApiEnableCard({
                   className={`group flex items-center justify-between gap-2 rounded-md border px-2.5 py-2 transition-colors ${
                     isFailed
                       ? 'border-red-300 dark:border-red-700 bg-red-50/90 dark:bg-red-950/50 hover:bg-red-100/80 dark:hover:bg-red-950/70'
-                      : 'border-slate-200/90 dark:border-zinc-700/80 bg-slate-50/50 dark:bg-zinc-900/80 hover:border-blue-400 dark:hover:border-blue-600'
+                      : 'border-slate-200/90 dark:border-zinc-700/80 bg-surface-subtle/50 hover:border-blue-400 dark:hover:border-blue-600'
                   }`}
                 >
                   <div className="min-w-0">
