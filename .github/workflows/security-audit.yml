@@ -1,6 +1,7 @@
 name: Security Audit
 
 on:
+  workflow_call:
   schedule:
     # Run weekly on Mondays at 02:00 UTC.
     - cron: '0 2 * * 1'

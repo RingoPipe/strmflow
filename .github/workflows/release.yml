@@ -21,6 +21,10 @@ jobs:
       run_windows: true
       upload_web_dist: true
 
+  security-audit:
+    name: Security Audit
+    uses: ./.github/workflows/security-audit.yml
+
   build-binary:
     name: build-binary (${{ matrix.target }})
     needs: ci-checks
@@ -44,6 +48,29 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v7
 
+      - name: Verify release tag matches Cargo.toml version
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: bash
+        env:
+          GITHUB_REF_NAME: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          TAG_VERSION="${GITHUB_REF_NAME#v}"
+          CARGO_VERSION="$(awk -F'"' '
+            /^\[package\]/ { in_pkg = 1; next }
+            /^\[/ { in_pkg = 0 }
+            in_pkg && /^[[:space:]]*version[[:space:]]*=/ { print $2; exit }
+          ' Cargo.toml)"
+          if [ -z "$CARGO_VERSION" ]; then
+            echo "Failed to extract [package].version from Cargo.toml." >&2
+            exit 1
+          fi
+          echo "Tag version: ${TAG_VERSION} | Cargo.toml version: ${CARGO_VERSION}"
+          if [ "$TAG_VERSION" != "$CARGO_VERSION" ]; then
+            echo "Release tag ${GITHUB_REF_NAME} does not match Cargo.toml version ${CARGO_VERSION}." >&2
+            exit 1
+          fi
+
       - name: Download frontend dist artifact
         uses: actions/download-artifact@v4
         with:
@@ -62,6 +89,157 @@ jobs:
 
       - name: Build release binary
         run: cargo build --release --locked --target ${{ matrix.target }}
+
+      - name: Smoke test release binary (Linux)
+        if: runner.os == 'Linux'
+        shell: bash
+        env:
+          GITHUB_REF: ${{ github.ref }}
+          GITHUB_REF_NAME: ${{ github.ref_name }}
+          TARGET: ${{ matrix.target }}
+          BINARY: ${{ matrix.binary }}
+        run: |
+          set -euo pipefail
+          BINARY_PATH="target/${TARGET}/release/${BINARY}"
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+            sh scripts/smoke-test-binary.sh --expected-version "${GITHUB_REF_NAME#v}" "$BINARY_PATH"
+          else
+            sh scripts/smoke-test-binary.sh "$BINARY_PATH"
+          fi
+
+      - name: Smoke test release binary (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        env:
+          GITHUB_REF: ${{ github.ref }}
+          GITHUB_REF_NAME: ${{ github.ref_name }}
+          TARGET: ${{ matrix.target }}
+          BINARY: ${{ matrix.binary }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          $binaryPath = Join-Path (Get-Location) "target\$($env:TARGET)\release\$($env:BINARY)"
+          if (-not (Test-Path $binaryPath)) {
+            throw "Release binary not found: $binaryPath"
+          }
+
+          $versionOut = (& $binaryPath --version) -join "`n"
+          if ($LASTEXITCODE -ne 0) {
+            throw "--version failed with exit code $LASTEXITCODE"
+          }
+          Write-Host "[OK] --version => $versionOut"
+          if ($versionOut -notmatch '^strmflow\s+') {
+            throw "Unexpected --version output: $versionOut"
+          }
+          if ($env:GITHUB_REF -like "refs/tags/v*") {
+            $expectedVersion = $env:GITHUB_REF_NAME.TrimStart('v')
+            if ($versionOut -notlike "*$expectedVersion*") {
+              throw "Expected --version to contain $expectedVersion, got: $versionOut"
+            }
+            Write-Host "[OK] --version matches expected version $expectedVersion"
+          }
+
+          $tmpDir = Join-Path ([System.IO.Path]::GetTempPath()) ("strmflow-smoke-" + [System.Guid]::NewGuid().ToString("N"))
+          $dataDir = Join-Path $tmpDir "data"
+          New-Item -ItemType Directory -Force -Path $dataDir | Out-Null
+
+          $listenAddr = "127.0.0.1:18686"
+          $baseUrl = "http://$listenAddr"
+          $metricsToken = "strmflow-smoke-metrics-" + [System.Guid]::NewGuid().ToString("N")
+          $proc = $null
+
+          try {
+            $proc = Start-Process -FilePath $binaryPath `
+              -ArgumentList @("--listen", $listenAddr, "--data-dir", $dataDir, "--metrics-token", $metricsToken) `
+              -PassThru
+
+            $ready = $false
+            for ($attempt = 1; $attempt -le 30; $attempt++) {
+              if ($proc.HasExited) {
+                throw "StrmFlow exited unexpectedly (code $($proc.ExitCode)) before becoming healthy."
+              }
+              & $binaryPath --healthcheck --listen $listenAddr | Out-Null
+              if ($LASTEXITCODE -eq 0) {
+                $ready = $true
+                Write-Host "[OK] --healthcheck passed on attempt $attempt."
+                break
+              }
+              Start-Sleep -Seconds 1
+            }
+
+            if (-not $ready) {
+              throw "Timed out waiting for $binaryPath --healthcheck to succeed."
+            }
+
+            function Assert-Http200 {
+              param(
+                [string]$Path,
+                [hashtable]$Headers = @{}
+              )
+              $resp = Invoke-WebRequest -Uri "$baseUrl$Path" -Headers $Headers -UseBasicParsing -TimeoutSec 10
+              if ($resp.StatusCode -ne 200) {
+                throw "GET $Path returned HTTP $($resp.StatusCode) (expected 200)."
+              }
+              Write-Host "[OK] GET $Path => HTTP 200"
+              return $resp.Content
+            }
+
+            Assert-Http200 -Path "/healthz" | Out-Null
+            Assert-Http200 -Path "/readyz" | Out-Null
+            Assert-Http200 -Path "/api/auth/status" | Out-Null
+            Assert-Http200 -Path "/metrics" -Headers @{ Authorization = "Bearer $metricsToken" } | Out-Null
+            $indexHtml = Assert-Http200 -Path "/"
+            if ($indexHtml -notmatch '(?i)<!doctype html|<html') {
+              throw "GET / did not return embedded SPA HTML."
+            }
+            Write-Host "[OK] GET / returned embedded SPA HTML."
+
+            # Send CTRL_C_EVENT to the child console via an isolated helper process so the runner console is untouched.
+            $ctrlHelper = @'
+          param([int]$TargetPid)
+          Add-Type -TypeDefinition @"
+          using System;
+          using System.Runtime.InteropServices;
+          public static class ConsoleCtrl {
+            [DllImport("kernel32.dll", SetLastError = true)]
+            public static extern bool FreeConsole();
+            [DllImport("kernel32.dll", SetLastError = true)]
+            public static extern bool AttachConsole(uint dwProcessId);
+            [DllImport("kernel32.dll", SetLastError = true)]
+            public static extern bool SetConsoleCtrlHandler(IntPtr HandlerRoutine, bool Add);
+            [DllImport("kernel32.dll", SetLastError = true)]
+            public static extern bool GenerateConsoleCtrlEvent(uint dwCtrlEvent, uint dwProcessGroupId);
+          }
+          "@
+          [ConsoleCtrl]::FreeConsole() | Out-Null
+          if (-not [ConsoleCtrl]::AttachConsole([uint32]$TargetPid)) {
+            exit 2
+          }
+          [ConsoleCtrl]::SetConsoleCtrlHandler([IntPtr]::Zero, $true) | Out-Null
+          [ConsoleCtrl]::GenerateConsoleCtrlEvent(0, 0) | Out-Null
+          Start-Sleep -Milliseconds 250
+          [ConsoleCtrl]::FreeConsole() | Out-Null
+          '@
+            $helperPath = Join-Path $tmpDir "send-ctrl-c.ps1"
+            Set-Content -Path $helperPath -Value $ctrlHelper -Encoding UTF8
+            & pwsh -NoProfile -File $helperPath -TargetPid $proc.Id
+            if ($LASTEXITCODE -ne 0) {
+              throw "Failed to deliver CTRL_C_EVENT to StrmFlow PID $($proc.Id) (helper exit code $LASTEXITCODE)."
+            }
+
+            if (-not $proc.WaitForExit(15000)) {
+              throw "Timed out waiting for StrmFlow (PID $($proc.Id)) to shut down gracefully."
+            }
+            $proc.Refresh()
+            if ($proc.ExitCode -ne 0) {
+              throw "Expected graceful shutdown exit code 0, got $($proc.ExitCode)."
+            }
+            Write-Host "[OK] Graceful shutdown exited with code 0."
+          } finally {
+            if ($null -ne $proc -and -not $proc.HasExited) {
+              Stop-Process -Id $proc.Id -Force -ErrorAction SilentlyContinue
+            }
+            Remove-Item -Path $tmpDir -Recurse -Force -ErrorAction SilentlyContinue
+          }
 
       - name: Package release archive (Linux)
         if: runner.os == 'Linux'
@@ -111,7 +289,7 @@ jobs:
 
   release:
     name: release
-    needs: [ci-checks, build-binary]
+    needs: [ci-checks, security-audit, build-binary]
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     timeout-minutes: 15

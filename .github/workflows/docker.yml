@@ -45,6 +45,11 @@ jobs:
       run_windows: false
       upload_web_dist: false
 
+  security-audit:
+    name: Security Audit
+    if: (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')) || github.event_name == 'workflow_dispatch'
+    uses: ./.github/workflows/security-audit.yml
+
   docker-smoke-test:
     name: Docker Build & Smoke Test
     runs-on: ubuntu-latest
@@ -76,6 +81,8 @@ jobs:
           set -euo pipefail
 
           CONTAINER_NAME="strmflow-smoke-test"
+          METRICS_TOKEN="strmflow-docker-smoke-$$"
+          BODY_FILE="$(mktemp)"
           FAILED=1
 
           cleanup() {
@@ -86,6 +93,7 @@ jobs:
               docker logs "$CONTAINER_NAME" 2>&1 || true
             fi
             docker rm -f "$CONTAINER_NAME" >/dev/null 2>&1 || true
+            rm -f "$BODY_FILE"
           }
           trap cleanup EXIT
 
@@ -93,6 +101,8 @@ jobs:
             --name "$CONTAINER_NAME" \
             -p 127.0.0.1:8686:8686 \
             -e TZ=UTC \
+            -e STRMFLOW_METRICS_TOKEN="$METRICS_TOKEN" \
+            -e STRMFLOW_METRICS_LOOPBACK_ONLY=false \
             strmflow:ci-test
 
           READY=0
@@ -115,9 +125,36 @@ jobs:
             exit 1
           fi
 
-          # Verify HTTP API responds cleanly on port 8686
-          AUTH_STATUS_BODY="$(curl -fsS http://127.0.0.1:8686/api/auth/status)"
-          echo "GET /api/auth/status => ${AUTH_STATUS_BODY}"
+          assert_http_200() {
+            local endpoint="$1"
+            local auth_header="${2:-}"
+            local status
+            if [ -n "$auth_header" ]; then
+              status="$(curl -sS -o "$BODY_FILE" -w '%{http_code}' -H "$auth_header" "http://127.0.0.1:8686${endpoint}")"
+            else
+              status="$(curl -sS -o "$BODY_FILE" -w '%{http_code}' "http://127.0.0.1:8686${endpoint}")"
+            fi
+            if [ "$status" != "200" ]; then
+              echo "GET ${endpoint} returned HTTP ${status} (expected 200)." >&2
+              cat "$BODY_FILE" >&2 || true
+              exit 1
+            fi
+            echo "GET ${endpoint} => HTTP 200"
+          }
+
+          # Verify HTTP API, health/readiness probes, Prometheus metrics, and embedded SPA UI
+          assert_http_200 "/healthz"
+          assert_http_200 "/readyz"
+          assert_http_200 "/api/auth/status"
+          echo "GET /api/auth/status body => $(cat "$BODY_FILE")"
+          assert_http_200 "/metrics" "Authorization: Bearer ${METRICS_TOKEN}"
+          assert_http_200 "/"
+          if ! grep -Eiq '<!doctype html|<html' "$BODY_FILE"; then
+            echo "GET / did not return embedded SPA HTML." >&2
+            head -c 512 "$BODY_FILE" >&2 || true
+            exit 1
+          fi
+          echo "GET / returned embedded SPA HTML."
 
           # Verify docker-entrypoint.sh dropped privileges to the default non-root user (UID 1000)
           PROC_UID="$(docker exec "$CONTAINER_NAME" awk '/^Uid:/ { print $2 }' /proc/1/status)"
@@ -250,7 +287,7 @@ jobs:
 
   publish:
     name: Build, Smoke Test & Push (${{ matrix.arch }})
-    needs: [ci-checks, docker-smoke-test]
+    needs: [ci-checks, security-audit, docker-smoke-test]
     if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
     strategy:
       fail-fast: true
@@ -317,6 +354,8 @@ jobs:
           set -euo pipefail
 
           CONTAINER_NAME="strmflow-release-smoke-${{ matrix.arch }}"
+          METRICS_TOKEN="strmflow-release-smoke-$$"
+          BODY_FILE="$(mktemp)"
           FAILED=1
 
           cleanup() {
@@ -327,6 +366,7 @@ jobs:
               docker logs "$CONTAINER_NAME" 2>&1 || true
             fi
             docker rm -f "$CONTAINER_NAME" >/dev/null 2>&1 || true
+            rm -f "$BODY_FILE"
           }
           trap cleanup EXIT
 
@@ -334,6 +374,8 @@ jobs:
             --name "$CONTAINER_NAME" \
             -p 127.0.0.1:8686:8686 \
             -e TZ=UTC \
+            -e STRMFLOW_METRICS_TOKEN="$METRICS_TOKEN" \
+            -e STRMFLOW_METRICS_LOOPBACK_ONLY=false \
             "strmflow:release-test-${{ matrix.arch }}"
 
           READY=0
@@ -356,9 +398,36 @@ jobs:
             exit 1
           fi
 
-          # Verify HTTP API responds cleanly on port 8686
-          AUTH_STATUS_BODY="$(curl -fsS http://127.0.0.1:8686/api/auth/status)"
-          echo "GET /api/auth/status => ${AUTH_STATUS_BODY}"
+          assert_http_200() {
+            local endpoint="$1"
+            local auth_header="${2:-}"
+            local status
+            if [ -n "$auth_header" ]; then
+              status="$(curl -sS -o "$BODY_FILE" -w '%{http_code}' -H "$auth_header" "http://127.0.0.1:8686${endpoint}")"
+            else
+              status="$(curl -sS -o "$BODY_FILE" -w '%{http_code}' "http://127.0.0.1:8686${endpoint}")"
+            fi
+            if [ "$status" != "200" ]; then
+              echo "GET ${endpoint} returned HTTP ${status} (expected 200)." >&2
+              cat "$BODY_FILE" >&2 || true
+              exit 1
+            fi
+            echo "GET ${endpoint} => HTTP 200"
+          }
+
+          # Verify HTTP API, health/readiness probes, Prometheus metrics, and embedded SPA UI
+          assert_http_200 "/healthz"
+          assert_http_200 "/readyz"
+          assert_http_200 "/api/auth/status"
+          echo "GET /api/auth/status body => $(cat "$BODY_FILE")"
+          assert_http_200 "/metrics" "Authorization: Bearer ${METRICS_TOKEN}"
+          assert_http_200 "/"
+          if ! grep -Eiq '<!doctype html|<html' "$BODY_FILE"; then
+            echo "GET / did not return embedded SPA HTML." >&2
+            head -c 512 "$BODY_FILE" >&2 || true
+            exit 1
+          fi
+          echo "GET / returned embedded SPA HTML."
 
           # Verify docker-entrypoint.sh dropped privileges to the default non-root user (UID 1000)
           PROC_UID="$(docker exec "$CONTAINER_NAME" awk '/^Uid:/ { print $2 }' /proc/1/status)"
