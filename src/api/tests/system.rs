@@ -2325,3 +2325,259 @@ async fn bench_get_overview_seeded_latency_and_bytes() {
     );
     assert!(summary_bytes < default_bytes);
 }
+
+#[derive(Clone, Default)]
+struct TestTracingBuf(Arc<parking_lot::Mutex<Vec<u8>>>);
+
+struct TestTracingWriter(Arc<parking_lot::Mutex<Vec<u8>>>);
+
+impl std::io::Write for TestTracingWriter {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.0.lock().extend_from_slice(buf);
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for TestTracingBuf {
+    type Writer = TestTracingWriter;
+
+    fn make_writer(&'a self) -> Self::Writer {
+        TestTracingWriter(Arc::clone(&self.0))
+    }
+}
+
+#[tokio::test]
+async fn test_internal_err_returns_500_logs_error_with_request_id_and_records_5xx_metrics() {
+    use tempfile::TempDir;
+    use tower::ServiceExt;
+    use tracing_subscriber::layer::SubscriberExt;
+    use tracing_subscriber::EnvFilter;
+
+    let tmp = TempDir::new().unwrap();
+    let mut cfg = AppConfig::default();
+    cfg.auth.enabled = true;
+    cfg.auth.api_token = "internal-err-500-token".to_string();
+    let state = build_test_api_state(tmp.path(), &cfg);
+
+    // Drop sync_history so GET /api/history hits a SQLite query error routed through internal_err.
+    {
+        let conn = state.coord.db.lock_writer_raw();
+        conn.execute("DROP TABLE sync_history", []).unwrap();
+    }
+
+    let _metrics_guard = PROMETHEUS_METRICS_TEST_LOCK.lock().await;
+    let before_body = state.metrics_handle.render();
+    let req_prefix =
+        "strmflow_http_requests_total{method=\"GET\",route=\"/api/history\",status_class=\"5xx\"}";
+    let dur_prefix =
+        "strmflow_http_request_duration_seconds_count{method=\"GET\",route=\"/api/history\",status_class=\"5xx\"}";
+    let before_req = parse_prom_metric_value(&before_body, req_prefix).unwrap_or(0.0);
+    let before_dur = parse_prom_metric_value(&before_body, dur_prefix).unwrap_or(0.0);
+
+    let buf = TestTracingBuf::default();
+    let subscriber = tracing_subscriber::registry()
+        .with(EnvFilter::new("info"))
+        .with(
+            tracing_subscriber::fmt::layer()
+                .json()
+                .with_writer(buf.clone()),
+        );
+    let _guard = tracing::subscriber::set_default(subscriber);
+
+    let req_id = "req-internal-err-500-check";
+    let app = build_router(state.clone()).layer(crate::logging::build_http_trace_layer());
+    let resp = app
+        .oneshot(
+            Request::builder()
+                .method("GET")
+                .uri("/api/history")
+                .header(header::AUTHORIZATION, "Bearer internal-err-500-token")
+                .header("x-request-id", req_id)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+
+    assert_eq!(resp.status(), StatusCode::INTERNAL_SERVER_ERROR);
+    let body = read_json_body(resp).await;
+    let err_msg = body["error"]
+        .as_str()
+        .expect("500 response must include JSON error string");
+    assert!(
+        err_msg.contains("sync_history"),
+        "expected SQLite table error in JSON body, got: {}",
+        err_msg
+    );
+
+    let after_body = state.metrics_handle.render();
+    let after_req = parse_prom_metric_value(&after_body, req_prefix).unwrap_or(0.0);
+    let after_dur = parse_prom_metric_value(&after_body, dur_prefix).unwrap_or(0.0);
+    assert!(
+        after_req >= before_req + 1.0,
+        "500 response must increment strmflow_http_requests_total with status_class=5xx (before={}, after={})",
+        before_req,
+        after_req
+    );
+    assert!(
+        after_dur >= before_dur + 1.0,
+        "500 response must record strmflow_http_request_duration_seconds with status_class=5xx (before={}, after={})",
+        before_dur,
+        after_dur
+    );
+
+    let raw_logs = String::from_utf8(buf.0.lock().clone()).unwrap();
+    let parsed_lines: Vec<serde_json::Value> = raw_logs
+        .lines()
+        .filter(|l| !l.trim().is_empty())
+        .map(|l| serde_json::from_str(l).expect("valid JSON log line"))
+        .collect();
+    let found_internal_err_log = parsed_lines.iter().any(|entry| {
+        entry["level"] == "ERROR"
+            && entry["fields"]["message"] == "API internal error"
+            && entry["fields"]["error"]
+                .as_str()
+                .is_some_and(|e| e.contains("sync_history"))
+            && entry["span"]["name"] == "http_request"
+            && entry["span"]["request_id"] == req_id
+    });
+    assert!(
+        found_internal_err_log,
+        "expected ERROR log from internal_err with request_id={} inside http_request span, got: {}",
+        req_id, raw_logs
+    );
+}
+
+#[tokio::test]
+async fn test_silent_error_drops_emit_structured_logs() {
+    use tempfile::TempDir;
+    use tower::ServiceExt;
+    use tracing_subscriber::layer::SubscriberExt;
+    use tracing_subscriber::EnvFilter;
+
+    let tmp = TempDir::new().unwrap();
+    let mut cfg = AppConfig::default();
+    cfg.auth.enabled = true;
+    cfg.auth.api_token = "silent-drop-log-token".to_string();
+    cfg.emby_servers.push(EmbyServerConfig {
+        id: "emby-test-1".to_string(),
+        name: "TestEmby".to_string(),
+        enabled: true,
+        host: "http://127.0.0.1:8096".to_string(),
+        public_host: String::new(),
+        api_key: "secret-key-do-not-log".to_string(),
+        time_delay: 1,
+        refresh_on_strm: true,
+        refresh_on_metadata: true,
+        refresh_on_wash: true,
+        path_mappings: Vec::new(),
+    });
+    let state = build_test_api_state(tmp.path(), &cfg);
+
+    {
+        let conn = state.coord.db.lock_writer_raw();
+        conn.execute("DROP TABLE sync_history", []).unwrap();
+    }
+
+    let buf = TestTracingBuf::default();
+    let subscriber = tracing_subscriber::registry()
+        .with(EnvFilter::new("warn"))
+        .with(
+            tracing_subscriber::fmt::layer()
+                .json()
+                .with_writer(buf.clone()),
+        );
+    let _guard = tracing::subscriber::set_default(subscriber);
+
+    // Capture the warning emitted inside BlockingDb::get_overview_counts on its blocking thread.
+    let sub_for_db = tracing_subscriber::registry()
+        .with(EnvFilter::new("warn"))
+        .with(
+            tracing_subscriber::fmt::layer()
+                .json()
+                .with_writer(buf.clone()),
+        );
+    let counts = state
+        .coord
+        .db
+        .run_blocking(move |db| {
+            let _db_guard = tracing::subscriber::set_default(sub_for_db);
+            db.get_overview_counts()
+        })
+        .await
+        .unwrap();
+    assert_eq!(counts.today_completed_tasks, 0);
+    assert_eq!(counts.history_completed_tasks, 0);
+
+    let app = build_router(state.clone());
+    let overview_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("GET")
+                .uri("/api/overview?summary=true")
+                .header(header::AUTHORIZATION, "Bearer silent-drop-log-token")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(overview_resp.status(), StatusCode::OK);
+    let overview_body = read_json_body(overview_resp).await;
+    assert_eq!(overview_body["today_completed_tasks"], 0);
+    assert_eq!(overview_body["history_completed_tasks"], 0);
+
+    // Trigger proxy_emby_poster error offline with an invalid item_id.
+    let poster_resp = app
+        .oneshot(
+            Request::builder()
+                .method("GET")
+                .uri("/api/emby/poster/emby-test-1/bad.item")
+                .header(header::AUTHORIZATION, "Bearer silent-drop-log-token")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(poster_resp.status(), StatusCode::NOT_FOUND);
+
+    let raw_logs = String::from_utf8(buf.0.lock().clone()).unwrap();
+    assert!(
+        !raw_logs.contains("secret-key-do-not-log"),
+        "logs must never leak Emby API key: {}",
+        raw_logs
+    );
+    let parsed_lines: Vec<serde_json::Value> = raw_logs
+        .lines()
+        .filter(|l| !l.trim().is_empty())
+        .map(|l| serde_json::from_str(l).expect("valid JSON log line"))
+        .collect();
+    let found_overview_warn = parsed_lines.iter().any(|entry| {
+        entry["level"] == "WARN"
+            && entry["fields"]["message"]
+                .as_str()
+                .is_some_and(|m| m.contains("get_overview_counts failed to count completed runs"))
+    });
+    assert!(
+        found_overview_warn,
+        "expected WARN log when get_overview_counts fails to count completed runs, got: {}",
+        raw_logs
+    );
+    let found_poster_warn = parsed_lines.iter().any(|entry| {
+        entry["level"] == "WARN"
+            && entry["fields"]["server_id"] == "emby-test-1"
+            && entry["fields"]["item_id"] == "bad.item"
+            && entry["fields"]["message"]
+                .as_str()
+                .is_some_and(|m| m.contains("proxy_emby_poster failed to fetch poster"))
+    });
+    assert!(
+        found_poster_warn,
+        "expected WARN log with server_id and item_id from proxy_emby_poster, got: {}",
+        raw_logs
+    );
+}

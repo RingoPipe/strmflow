@@ -227,7 +227,7 @@ async fn test_import_service_accounts_atomic_rollback_and_cache_invalidation() {
         ))
         .unwrap();
     let resp = app.clone().oneshot(req).await.unwrap();
-    assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(resp.status(), StatusCode::INTERNAL_SERVER_ERROR);
     assert!(
         state.coord.gdrive.has_cached_access_token(&existing_sa.id),
         "cache must not be invalidated when DB transaction rolls back"
@@ -395,7 +395,7 @@ async fn test_cleanup_invalid_accounts_atomic_rollback_and_cache_invalidation() 
         .body(Body::from(payload.clone()))
         .unwrap();
     let resp = app.clone().oneshot(req).await.unwrap();
-    assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(resp.status(), StatusCode::INTERNAL_SERVER_ERROR);
     assert_eq!(state.coord.db.list_accounts().await.unwrap().len(), 3);
     assert!(state.coord.gdrive.has_cached_access_token("sa-del-1"));
     assert!(state.coord.gdrive.has_cached_access_token("sa-del-2"));

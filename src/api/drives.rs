@@ -1,5 +1,5 @@
 use super::services::{update_drive_remark_service, DriveUpdateInput};
-use super::{default_true_fn, err_resp, internal_err, ApiResult, ApiState};
+use super::{bad_request_err, default_true_fn, err_resp, internal_err, ApiResult, ApiState};
 use crate::db::{DriveMetadataUpsert, WatchChannelCas};
 use crate::models::*;
 use axum::{
@@ -723,7 +723,7 @@ async fn import_existing_sqlite_tree(
     )
     .await
     .map_err(|e| internal_err(anyhow::anyhow!("导入外部快照任务异常: {}", e)))?
-    .map_err(internal_err)?;
+    .map_err(bad_request_err)?;
 
     let drives_imported = prepared.len();
     if !prepared.is_empty() {

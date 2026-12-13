@@ -1,5 +1,5 @@
 use super::config::validate_sync_task;
-use super::{err_resp, fm_err, internal_err, ApiResult, ApiState};
+use super::{bad_request_err, err_resp, fm_err, internal_err, ApiResult, ApiState};
 use crate::filemanager;
 use crate::models::*;
 use axum::{
@@ -154,6 +154,12 @@ async fn run_task_now(
                 .await
                 .map_err(internal_err)?
                 .ok_or_else(|| err_resp(StatusCode::NOT_FOUND, "Task not found"))?;
+            st.coord
+                .db
+                .get_drive(&task.drive_id)
+                .await
+                .map_err(internal_err)?
+                .ok_or_else(|| bad_request_err(format!("Drive not found: {}", task.drive_id)))?;
             let mut list = st
                 .coord
                 .run_drive_incremental_sync(&task.drive_id, "TaskIncremental", req.dry_run)
@@ -208,7 +214,7 @@ async fn approve_batch(
         .coord
         .approve_pending_batch(&id)
         .await
-        .map_err(internal_err)?;
+        .map_err(bad_request_err)?;
     Ok(Json(rep))
 }
 

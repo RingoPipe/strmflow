@@ -1,5 +1,5 @@
 use super::config::{redact_account, resolve_oauth_draft_secrets};
-use super::{err_resp, internal_err, ApiResult, ApiState};
+use super::{bad_request_err, err_resp, internal_err, ApiResult, ApiState};
 use crate::gdrive::GoogleDriveHub;
 use crate::models::*;
 use axum::{
@@ -275,7 +275,7 @@ fn parse_manual_oauth_code_and_state(
     raw: &str,
 ) -> Result<(String, Option<String>), (StatusCode, Json<serde_json::Value>)> {
     if raw.starts_with("http://") || raw.starts_with("https://") {
-        let u = url::Url::parse(raw).map_err(internal_err)?;
+        let u = url::Url::parse(raw).map_err(bad_request_err)?;
         let code = u
             .query_pairs()
             .find(|(k, _)| k == "code")
