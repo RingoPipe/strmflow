@@ -36,6 +36,7 @@ use std::time::{Duration, Instant};
 
 pub const DEFAULT_API_BASE_URL: &str = "https://www.googleapis.com";
 pub const DEFAULT_OAUTH_BASE_URL: &str = "https://oauth2.googleapis.com";
+pub const DEFAULT_CALIBRATION_INTERVAL: Duration = Duration::from_secs(4);
 
 #[derive(Clone)]
 pub struct GoogleDriveHub {
@@ -74,7 +75,6 @@ pub(in crate::gdrive) struct PoolState {
 #[cfg(test)]
 #[derive(Default)]
 struct TestOverrides {
-    retry_backoff_override_ms: Option<u64>,
     drive_api_base: Option<String>,
     token_uri_override: Option<String>,
 }
@@ -87,6 +87,8 @@ struct HubInner {
     outbound_policy: Arc<RwLock<OutboundPolicy>>,
     transport: RwLock<TransportState>,
     qps_limit: AtomicU64,
+    calibration_interval: RwLock<Duration>,
+    retry_backoff_override_ms: RwLock<Option<u64>>,
     reconfigure_lock: Mutex<()>,
     // Auth subsystem
     tokens: RwLock<HashMap<String, CachedToken>>,
@@ -310,6 +312,8 @@ impl GoogleDriveHub {
                     transfer_client,
                 }),
                 qps_limit: AtomicU64::new(qps_limit.max(0.5).to_bits()),
+                calibration_interval: RwLock::new(DEFAULT_CALIBRATION_INTERVAL),
+                retry_backoff_override_ms: RwLock::new(None),
                 reconfigure_lock: Mutex::new(()),
                 tokens: RwLock::new(HashMap::new()),
                 sa_signing_keys: RwLock::new(HashMap::new()),
@@ -614,9 +618,21 @@ impl GoogleDriveHub {
         self.inner.transport.read().transfer_client.clone()
     }
 
+    pub fn set_calibration_interval(&self, interval: Duration) {
+        *self.inner.calibration_interval.write() = interval;
+    }
+
+    pub fn calibration_interval(&self) -> Duration {
+        *self.inner.calibration_interval.read()
+    }
+
+    pub fn set_retry_backoff_ms(&self, ms: u64) {
+        *self.inner.retry_backoff_override_ms.write() = Some(ms);
+    }
+
     #[cfg(test)]
     pub(in crate::gdrive) fn set_test_retry_backoff_ms(&self, ms: u64) {
-        self.inner.test_overrides.write().retry_backoff_override_ms = Some(ms);
+        self.set_retry_backoff_ms(ms);
     }
 }
 

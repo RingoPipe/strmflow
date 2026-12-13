@@ -318,8 +318,8 @@ impl ShardedPullRuntime {
                 if rt.done_flag.load(Ordering::SeqCst) {
                     break;
                 }
-                let _ =
-                    tokio::time::timeout(Duration::from_secs(4), rt.done_notify.notified()).await;
+                let tick_interval = rt.hub.calibration_interval();
+                let _ = tokio::time::timeout(tick_interval, rt.done_notify.notified()).await;
                 if rt.done_flag.load(Ordering::SeqCst) {
                     break;
                 }

@@ -13,7 +13,7 @@ use chrono::{DateTime, Utc};
 use parking_lot::Mutex;
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 use strmflow::gdrive::{
@@ -1056,13 +1056,108 @@ impl MockDriveFile {
 
 type ShardGate = (usize, Arc<Notify>, Arc<Notify>);
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum IncompleteSearchMode {
+    Never,
+    OnOrderedOnly,
+    Always,
+}
+
+#[derive(Clone, Debug)]
+struct ObservedFilesQuery {
+    lo: Option<i64>,
+    hi: Option<i64>,
+    order_by: String,
+    page_token: String,
+}
+
+struct BisectionGate {
+    required_non_hot: usize,
+    non_hot_served: AtomicUsize,
+    ready: Notify,
+}
+
+impl BisectionGate {
+    fn new(required_non_hot: usize) -> Self {
+        Self {
+            required_non_hot,
+            non_hot_served: AtomicUsize::new(0),
+            ready: Notify::new(),
+        }
+    }
+
+    async fn wait_for_non_hot(&self) {
+        loop {
+            if self.non_hot_served.load(Ordering::SeqCst) >= self.required_non_hot {
+                return;
+            }
+            let notified = self.ready.notified();
+            tokio::pin!(notified);
+            notified.as_mut().enable();
+            if self.non_hot_served.load(Ordering::SeqCst) >= self.required_non_hot {
+                return;
+            }
+            notified.await;
+        }
+    }
+
+    fn mark_non_hot_served(&self) {
+        if self.non_hot_served.fetch_add(1, Ordering::SeqCst) + 1 >= self.required_non_hot {
+            self.ready.notify_waiters();
+        }
+    }
+}
+
 struct ShardedMockState {
     files: Vec<MockDriveFile>,
-    /// If set, requests with this Bearer token on shard queries return 404 once (to test failover).
+    /// If set, requests with this Bearer token on shard queries return 404 (to test failover).
     fail_token_on_shard: Mutex<Option<String>>,
+    /// Bearer tokens that return HTTP 429 rateLimitExceeded on `/files` shard queries.
+    rate_limit_tokens: Mutex<HashSet<String>>,
     shard_queries_seen: AtomicUsize,
+    ordered_queries_seen: AtomicUsize,
+    unordered_queries_seen: AtomicUsize,
     /// Optional gate triggered on the N-th shard query (1-indexed).
     shard_gate: Mutex<Option<ShardGate>>,
+    /// Optional gate holding the oldest open-bottom shard until sibling shards are served.
+    bisection_gate: Option<Arc<BisectionGate>>,
+    /// When set, paginates `/files` responses into slices of this size via `nextPageToken`.
+    page_size_override: Option<usize>,
+    /// When true, returns ascending `modifiedTime` even when `modifiedTime desc` is requested.
+    non_monotonic_order: bool,
+    /// When true, appends `files[0]` on bounded shard queries to exercise deduplication.
+    inject_cross_shard_dup: bool,
+    incomplete_search_mode: IncompleteSearchMode,
+    /// Optional per-token error responses for `/drive/v3/changes/startPageToken`.
+    start_token_errors: Mutex<HashMap<String, (StatusCode, Value)>>,
+    start_token_calls: Mutex<Vec<String>>,
+    fail_first_page_http_400: AtomicBool,
+    fail_after_first_page_http_400: AtomicBool,
+    observed_queries: Mutex<Vec<ObservedFilesQuery>>,
+}
+
+impl ShardedMockState {
+    fn new(files: Vec<MockDriveFile>) -> Self {
+        Self {
+            files,
+            fail_token_on_shard: Mutex::new(None),
+            rate_limit_tokens: Mutex::new(HashSet::new()),
+            shard_queries_seen: AtomicUsize::new(0),
+            ordered_queries_seen: AtomicUsize::new(0),
+            unordered_queries_seen: AtomicUsize::new(0),
+            shard_gate: Mutex::new(None),
+            bisection_gate: None,
+            page_size_override: None,
+            non_monotonic_order: false,
+            inject_cross_shard_dup: false,
+            incomplete_search_mode: IncompleteSearchMode::Never,
+            start_token_errors: Mutex::new(HashMap::new()),
+            start_token_calls: Mutex::new(Vec::new()),
+            fail_first_page_http_400: AtomicBool::new(false),
+            fail_after_first_page_http_400: AtomicBool::new(false),
+            observed_queries: Mutex::new(Vec::new()),
+        }
+    }
 }
 
 fn parse_q_bound(q: &str, marker: &str) -> Option<i64> {
@@ -1074,7 +1169,15 @@ fn parse_q_bound(q: &str, marker: &str) -> Option<i64> {
         .map(|d| d.timestamp())
 }
 
-async fn handle_sharded_start_token() -> impl IntoResponse {
+async fn handle_sharded_start_token(
+    State(state): State<Arc<ShardedMockState>>,
+    headers: HeaderMap,
+) -> impl IntoResponse {
+    let tok = bearer_token(&headers).unwrap_or_default();
+    state.start_token_calls.lock().push(tok.clone());
+    if let Some((status, payload)) = state.start_token_errors.lock().get(&tok).cloned() {
+        return (status, Json(payload));
+    }
     (
         StatusCode::OK,
         Json(json!({ "startPageToken": "tok_sharded_42" })),
@@ -1100,7 +1203,23 @@ async fn handle_sharded_files(
     }
 
     let q = query.get("q").cloned().unwrap_or_default();
+    let page_token = query.get("pageToken").cloned().unwrap_or_default();
+    let tok = bearer_token(&headers).unwrap_or_default();
+    let lo = parse_q_bound(&q, "modifiedTime >= '");
+    let hi = parse_q_bound(&q, "modifiedTime < '");
+
     let shard_call = state.shard_queries_seen.fetch_add(1, Ordering::SeqCst) + 1;
+    if order_by.is_empty() {
+        state.unordered_queries_seen.fetch_add(1, Ordering::SeqCst);
+    } else {
+        state.ordered_queries_seen.fetch_add(1, Ordering::SeqCst);
+    }
+    state.observed_queries.lock().push(ObservedFilesQuery {
+        lo,
+        hi,
+        order_by: order_by.to_string(),
+        page_token: page_token.clone(),
+    });
 
     // Optional gate for deterministic cancellation test
     let gate = {
@@ -1116,8 +1235,39 @@ async fn handle_sharded_files(
         proceed.notified().await;
     }
 
+    if let Some(ref bg) = state.bisection_gate {
+        if page_token.is_empty() {
+            if lo.is_none() && hi.is_some() {
+                bg.wait_for_non_hot().await;
+            } else {
+                bg.mark_non_hot_served();
+            }
+        }
+    }
+
+    if page_token.is_empty() && state.fail_first_page_http_400.load(Ordering::SeqCst) {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": { "code": 400, "message": "Invalid query syntax" } })),
+        );
+    }
+    if !page_token.is_empty() && state.fail_after_first_page_http_400.load(Ordering::SeqCst) {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(
+                json!({ "error": { "code": 400, "message": "Invalid Value: expired pageToken" } }),
+            ),
+        );
+    }
+
+    if state.rate_limit_tokens.lock().contains(&tok) {
+        return (
+            StatusCode::TOO_MANY_REQUESTS,
+            Json(json!({ "error": { "code": 429, "message": "rateLimitExceeded" } })),
+        );
+    }
+
     // Optional 404 failover injection on a specific account token
-    let tok = bearer_token(&headers).unwrap_or_default();
     if let Some(fail_tok) = state.fail_token_on_shard.lock().as_ref() {
         if *fail_tok == tok {
             return (
@@ -1129,10 +1279,23 @@ async fn handle_sharded_files(
         }
     }
 
-    let lo = parse_q_bound(&q, "modifiedTime >= '");
-    let hi = parse_q_bound(&q, "modifiedTime < '");
+    match state.incomplete_search_mode {
+        IncompleteSearchMode::Always => {
+            return (
+                StatusCode::OK,
+                Json(json!({ "incompleteSearch": true, "files": [] })),
+            );
+        }
+        IncompleteSearchMode::OnOrderedOnly if !order_by.is_empty() => {
+            return (
+                StatusCode::OK,
+                Json(json!({ "incompleteSearch": true, "files": [] })),
+            );
+        }
+        _ => {}
+    }
 
-    let mut matched: Vec<Value> = state
+    let mut filtered: Vec<&MockDriveFile> = state
         .files
         .iter()
         .filter(|f| {
@@ -1140,17 +1303,88 @@ async fn handle_sharded_files(
             let lt_ok = hi.is_none_or(|h| f.modified_ts < h);
             ge_ok && lt_ok
         })
-        .map(MockDriveFile::to_json)
         .collect();
 
+    if order_by == "modifiedTime desc" {
+        if state.non_monotonic_order {
+            filtered.sort_by(|a, b| {
+                a.modified_ts
+                    .cmp(&b.modified_ts)
+                    .then_with(|| a.id.cmp(&b.id))
+            });
+        } else {
+            filtered.sort_by(|a, b| {
+                b.modified_ts
+                    .cmp(&a.modified_ts)
+                    .then_with(|| a.id.cmp(&b.id))
+            });
+        }
+    }
+
+    let mut matched: Vec<Value> = filtered.into_iter().map(MockDriveFile::to_json).collect();
+
     // Inject an intentional duplicate across shards to verify deduplication in ShardedPullRuntime.
-    if lo.is_some() || hi.is_some() {
+    if state.inject_cross_shard_dup && (lo.is_some() || hi.is_some()) {
         if let Some(first) = state.files.first() {
             matched.push(first.to_json());
         }
     }
 
-    (StatusCode::OK, Json(json!({ "files": matched })))
+    if let Some(ps) = state.page_size_override {
+        let ps = ps.max(1);
+        let offset = page_token
+            .strip_prefix("pg_")
+            .and_then(|s| s.parse::<usize>().ok())
+            .unwrap_or(0);
+        let start = offset.min(matched.len());
+        let end = (start + ps).min(matched.len());
+        let page_files = matched[start..end].to_vec();
+        if end < matched.len() {
+            return (
+                StatusCode::OK,
+                Json(json!({
+                    "incompleteSearch": false,
+                    "nextPageToken": format!("pg_{}", end),
+                    "files": page_files
+                })),
+            );
+        }
+        return (
+            StatusCode::OK,
+            Json(json!({ "incompleteSearch": false, "files": page_files })),
+        );
+    }
+
+    (
+        StatusCode::OK,
+        Json(json!({ "incompleteSearch": false, "files": matched })),
+    )
+}
+
+async fn spawn_sharded_mock(state: Arc<ShardedMockState>) -> (String, tokio::task::JoinHandle<()>) {
+    let app = Router::new()
+        .route(
+            "/drive/v3/changes/startPageToken",
+            get(handle_sharded_start_token),
+        )
+        .route("/drive/v3/files", get(handle_sharded_files))
+        .with_state(state);
+    spawn_router(app).await
+}
+
+fn assert_exact_node_set(nodes: &[strmflow::models::CloudNode], expected: &[MockDriveFile]) {
+    assert_eq!(
+        nodes.len(),
+        expected.len(),
+        "node count mismatch: got {}, expected {}",
+        nodes.len(),
+        expected.len()
+    );
+    let ids: HashSet<&str> = nodes.iter().map(|n| n.id.as_str()).collect();
+    assert_eq!(ids.len(), expected.len(), "duplicate node IDs detected");
+    for file in expected {
+        assert!(ids.contains(file.id.as_str()), "missing node {}", file.id);
+    }
 }
 
 #[tokio::test]
@@ -1163,21 +1397,12 @@ async fn test_sharded_pooled_pull_end_to_end_with_failover_dedup_and_fallback() 
         })
         .collect();
 
-    let state = Arc::new(ShardedMockState {
-        files: files.clone(),
-        fail_token_on_shard: Mutex::new(Some("tok_acc1".to_string())),
-        shard_queries_seen: AtomicUsize::new(0),
-        shard_gate: Mutex::new(None),
-    });
+    let mut mock_state = ShardedMockState::new(files.clone());
+    *mock_state.fail_token_on_shard.lock() = Some("tok_acc1".to_string());
+    mock_state.inject_cross_shard_dup = true;
+    let state = Arc::new(mock_state);
 
-    let app = Router::new()
-        .route(
-            "/drive/v3/changes/startPageToken",
-            get(handle_sharded_start_token),
-        )
-        .route("/drive/v3/files", get(handle_sharded_files))
-        .with_state(state.clone());
-    let (base_url, _server) = spawn_router(app).await;
+    let (base_url, _server) = spawn_sharded_mock(state.clone()).await;
 
     let hub = GoogleDriveHub::new_with_base_urls("", 500.0, &base_url, &base_url).unwrap();
     let acc1 = make_oauth_account("acc1", true);
@@ -1323,21 +1548,11 @@ async fn test_job_control_pause_resume_and_sharded_pull_cancellation_propagation
 
     let arrived = Arc::new(Notify::new());
     let proceed = Arc::new(Notify::new());
-    let state = Arc::new(ShardedMockState {
-        files,
-        fail_token_on_shard: Mutex::new(None),
-        shard_queries_seen: AtomicUsize::new(0),
-        shard_gate: Mutex::new(Some((1, arrived.clone(), proceed.clone()))),
-    });
+    let mock_state = ShardedMockState::new(files);
+    *mock_state.shard_gate.lock() = Some((1, arrived.clone(), proceed.clone()));
+    let state = Arc::new(mock_state);
 
-    let app = Router::new()
-        .route(
-            "/drive/v3/changes/startPageToken",
-            get(handle_sharded_start_token),
-        )
-        .route("/drive/v3/files", get(handle_sharded_files))
-        .with_state(state);
-    let (base_url, _server) = spawn_router(app).await;
+    let (base_url, _server) = spawn_sharded_mock(state).await;
 
     let hub = GoogleDriveHub::new_with_base_urls("", 500.0, &base_url, &base_url).unwrap();
     let acc = make_oauth_account("acc_cancel", true);
@@ -1387,4 +1602,745 @@ async fn test_job_control_pause_resume_and_sharded_pull_cancellation_propagation
         "cancelled pull_full_drive_tree_pooled must return Ok(None)"
     );
     proceed.notify_one();
+}
+
+#[tokio::test]
+async fn test_sharded_incomplete_search_unordered_retry_and_hard_fail() {
+    let files: Vec<MockDriveFile> = (0..12)
+        .map(|i| MockDriveFile {
+            id: format!("inc_vid_{:02}", i),
+            name: format!("Incomplete_{:02}.mkv", i),
+            modified_ts: 1_700_000_000 + (i as i64) * 20_000,
+        })
+        .collect();
+
+    // Ordered pass returns incompleteSearch=true, unordered retry succeeds losslessly.
+    let mut retry_state = ShardedMockState::new(files.clone());
+    retry_state.page_size_override = Some(2);
+    retry_state.incomplete_search_mode = IncompleteSearchMode::OnOrderedOnly;
+    let retry_state = Arc::new(retry_state);
+    let (retry_url, _retry_srv) = spawn_sharded_mock(retry_state.clone()).await;
+
+    let hub = GoogleDriveHub::new_with_base_urls("", 500.0, &retry_url, &retry_url).unwrap();
+    let acc = make_oauth_account("acc_inc_retry", true);
+    hub.seed_access_token(&acc.id, "tok_inc_retry");
+
+    let res = hub
+        .pull_full_drive_tree_pooled(
+            &acc,
+            std::slice::from_ref(&acc),
+            "pool_inc_retry",
+            PoolScheduleStrategy::Failover,
+            PooledPullPlan {
+                fixed_workers: 2,
+                max_streams: 4,
+                calibrate: false,
+            },
+            10,
+            "drv_sharded",
+            true,
+            None,
+            |_, _, _, _| {},
+            |_| {},
+        )
+        .await
+        .expect("unordered retry after ordered incompleteSearch should succeed")
+        .expect("pull should not be cancelled");
+
+    assert_exact_node_set(&res.nodes, &files);
+    assert!(
+        retry_state.ordered_queries_seen.load(Ordering::SeqCst) >= 4,
+        "expected ordered passes before unordered fallback"
+    );
+    assert!(
+        retry_state.unordered_queries_seen.load(Ordering::SeqCst) >= 4,
+        "expected unordered retry passes without orderBy"
+    );
+    assert!(
+        retry_state
+            .observed_queries
+            .lock()
+            .iter()
+            .any(|q| q.order_by.is_empty()),
+        "retry must omit orderBy parameter"
+    );
+
+    // Second incompleteSearch=true on the unordered retry must fail hard.
+    let mut hard_fail_state = ShardedMockState::new(files);
+    hard_fail_state.incomplete_search_mode = IncompleteSearchMode::Always;
+    let hard_fail_state = Arc::new(hard_fail_state);
+    let (fail_url, _fail_srv) = spawn_sharded_mock(hard_fail_state.clone()).await;
+
+    let fail_hub = GoogleDriveHub::new_with_base_urls("", 500.0, &fail_url, &fail_url).unwrap();
+    let fail_acc = make_oauth_account("acc_inc_fail", true);
+    fail_hub.seed_access_token(&fail_acc.id, "tok_inc_fail");
+
+    let err = fail_hub
+        .pull_full_drive_tree_pooled(
+            &fail_acc,
+            std::slice::from_ref(&fail_acc),
+            "pool_inc_fail",
+            PoolScheduleStrategy::Failover,
+            PooledPullPlan {
+                fixed_workers: 2,
+                max_streams: 4,
+                calibrate: false,
+            },
+            10,
+            "drv_sharded",
+            true,
+            None,
+            |_, _, _, _| {},
+            |_| {},
+        )
+        .await
+        .expect_err("second incompleteSearch=true on unordered pass must fail hard");
+
+    assert!(
+        err.to_string().contains("incompleteSearch=true"),
+        "expected incompleteSearch=true error, got: {}",
+        err
+    );
+    assert!(hard_fail_state.ordered_queries_seen.load(Ordering::SeqCst) >= 1);
+    assert!(
+        hard_fail_state
+            .unordered_queries_seen
+            .load(Ordering::SeqCst)
+            >= 1
+    );
+}
+
+fn build_skewed_bisection_files() -> Vec<MockDriveFile> {
+    let mut files: Vec<MockDriveFile> = (0..20)
+        .map(|i| MockDriveFile {
+            id: format!("hot_{:02}", i),
+            name: format!("Hot_{:02}.mkv", i),
+            modified_ts: 1_700_000_000 + (i as i64) * 5_000,
+        })
+        .collect();
+    files.push(MockDriveFile {
+        id: "sparse_mid1".to_string(),
+        name: "Sparse_1.mkv".to_string(),
+        modified_ts: 1_700_150_000,
+    });
+    files.push(MockDriveFile {
+        id: "sparse_mid2".to_string(),
+        name: "Sparse_2.mkv".to_string(),
+        modified_ts: 1_700_250_000,
+    });
+    files.push(MockDriveFile {
+        id: "sparse_top".to_string(),
+        name: "Sparse_Top.mkv".to_string(),
+        modified_ts: 1_700_400_000,
+    });
+    files
+}
+
+#[tokio::test]
+async fn test_sharded_dynamic_bisection_and_non_monotonic_suppression() {
+    let files = build_skewed_bisection_files();
+
+    // Monotonic descending pages split the remaining hot shard once sibling shards finish.
+    let mut split_state = ShardedMockState::new(files.clone());
+    split_state.page_size_override = Some(3);
+    split_state.bisection_gate = Some(Arc::new(BisectionGate::new(3)));
+    let split_state = Arc::new(split_state);
+    let (split_url, _split_srv) = spawn_sharded_mock(split_state.clone()).await;
+
+    let split_hub = GoogleDriveHub::new_with_base_urls("", 500.0, &split_url, &split_url).unwrap();
+    let acc_split = make_oauth_account("acc_split", true);
+    split_hub.seed_access_token(&acc_split.id, "tok_split");
+
+    let split_res = split_hub
+        .pull_full_drive_tree_pooled(
+            &acc_split,
+            std::slice::from_ref(&acc_split),
+            "pool_split",
+            PoolScheduleStrategy::Failover,
+            PooledPullPlan {
+                fixed_workers: 2,
+                max_streams: 4,
+                calibrate: false,
+            },
+            10,
+            "drv_sharded",
+            true,
+            None,
+            |_, _, _, _| {},
+            |_| {},
+        )
+        .await
+        .expect("dynamic bisection pull should succeed")
+        .expect("pull should not be cancelled");
+
+    assert_exact_node_set(&split_res.nodes, &files);
+    let split_bounds: HashSet<(Option<i64>, Option<i64>)> = split_state
+        .observed_queries
+        .lock()
+        .iter()
+        .map(|q| (q.lo, q.hi))
+        .collect();
+    assert!(
+        split_bounds.len() >= 6,
+        "expected >= 6 distinct shard bounds after dynamic bisection (4 initial + >= 2 sub-shards), got {:?}",
+        split_bounds
+    );
+    assert!(
+        split_bounds
+            .iter()
+            .any(|(_, hi)| hi.is_some_and(|h| h < 1_700_100_000)),
+        "expected bisected sub-shard upper bound below original hot-shard ceiling"
+    );
+
+    // Out-of-order modifiedTime disables splitting and completes via normal pagination.
+    let mut non_mono_state = ShardedMockState::new(files.clone());
+    non_mono_state.page_size_override = Some(3);
+    non_mono_state.non_monotonic_order = true;
+    non_mono_state.bisection_gate = Some(Arc::new(BisectionGate::new(3)));
+    let non_mono_state = Arc::new(non_mono_state);
+    let (nm_url, _nm_srv) = spawn_sharded_mock(non_mono_state.clone()).await;
+
+    let nm_hub = GoogleDriveHub::new_with_base_urls("", 500.0, &nm_url, &nm_url).unwrap();
+    let acc_nm = make_oauth_account("acc_non_mono", true);
+    nm_hub.seed_access_token(&acc_nm.id, "tok_non_mono");
+
+    let nm_res = nm_hub
+        .pull_full_drive_tree_pooled(
+            &acc_nm,
+            std::slice::from_ref(&acc_nm),
+            "pool_non_mono",
+            PoolScheduleStrategy::Failover,
+            PooledPullPlan {
+                fixed_workers: 2,
+                max_streams: 4,
+                calibrate: false,
+            },
+            10,
+            "drv_sharded",
+            true,
+            None,
+            |_, _, _, _| {},
+            |_| {},
+        )
+        .await
+        .expect("non-monotonic sharded pull should succeed via normal pagination")
+        .expect("pull should not be cancelled");
+
+    assert_exact_node_set(&nm_res.nodes, &files);
+    let nm_bounds: HashSet<(Option<i64>, Option<i64>)> = non_mono_state
+        .observed_queries
+        .lock()
+        .iter()
+        .map(|q| (q.lo, q.hi))
+        .collect();
+    assert_eq!(
+        nm_bounds.len(),
+        4,
+        "non-monotonic modifiedTime must suppress bisection and keep only the 4 initial shards, got {:?}",
+        nm_bounds
+    );
+    assert!(
+        non_mono_state
+            .observed_queries
+            .lock()
+            .iter()
+            .any(|q| q.page_token == "pg_15"),
+        "hot shard should finish via full nextPageToken pagination when splitting is suppressed"
+    );
+}
+
+#[tokio::test]
+async fn test_shared_drive_live_calibration_scale_up_plateau_lock_and_scale_down() {
+    let files: Vec<MockDriveFile> = (0..72)
+        .map(|i| MockDriveFile {
+            id: format!("cal_pl_{:03}", i),
+            name: format!("CalPlateau_{:03}.mkv", i),
+            modified_ts: 1_700_000_000 + (i as i64) * 10_000,
+        })
+        .collect();
+
+    let mut mock_state = ShardedMockState::new(files.clone());
+    mock_state.page_size_override = Some(2);
+    let state = Arc::new(mock_state);
+    let (base_url, _server) = spawn_sharded_mock(state).await;
+
+    let hub = GoogleDriveHub::new_with_base_urls("", 15.0, &base_url, &base_url).unwrap();
+    assert_eq!(hub.calibration_interval(), Duration::from_secs(4));
+    hub.set_calibration_interval(Duration::from_millis(120));
+    assert_eq!(hub.calibration_interval(), Duration::from_millis(120));
+
+    let mut acc = make_oauth_account("acc_cal_plateau", true);
+    acc.qps_limit = None;
+    hub.seed_access_token(&acc.id, "tok_cal_plateau");
+
+    let logs = Arc::new(Mutex::new(Vec::<String>::new()));
+    let logs_cb = logs.clone();
+    let hub_for_log = hub.clone();
+
+    let observed_progress = Arc::new(Mutex::new(Vec::<(usize, bool)>::new()));
+    let progress_cb = observed_progress.clone();
+
+    let res = hub
+        .pull_full_drive_tree_pooled(
+            &acc,
+            std::slice::from_ref(&acc),
+            "pool_cal_plateau",
+            PoolScheduleStrategy::Failover,
+            PooledPullPlan {
+                fixed_workers: 2,
+                max_streams: 8,
+                calibrate: true,
+            },
+            10,
+            "drv_sharded",
+            true,
+            None,
+            move |_p, _n, target_w, calibrating| {
+                progress_cb.lock().push((target_w, calibrating));
+            },
+            move |msg| {
+                if msg.contains("吞吐已达平台甜点") {
+                    let _ = hub_for_log.reconfigure("", 500.0, false, &[]);
+                }
+                logs_cb.lock().push(msg);
+            },
+        )
+        .await
+        .expect("live calibration pull should succeed")
+        .expect("pull should not be cancelled");
+
+    assert_exact_node_set(&res.nodes, &files);
+    assert_eq!(res.calibrated_workers, Some(2));
+    assert!(res.calibration_finalized);
+    assert_eq!(res.used_workers, 2);
+
+    let captured_logs = logs.lock().clone();
+    assert!(
+        captured_logs.iter().any(|l| l.contains("实时扩容至 4 流")),
+        "expected ScaleUp(4) calibration log, got: {:?}",
+        captured_logs
+    );
+    assert!(
+        captured_logs
+            .iter()
+            .any(|l| l.contains("吞吐已达平台甜点") && l.contains("锁定最优流数：2 流")),
+        "expected PlateauLock(2) calibration log, got: {:?}",
+        captured_logs
+    );
+
+    let progress = observed_progress.lock().clone();
+    let saw_scaled_up = progress.iter().any(|&(w, cal)| w == 4 && cal);
+    let saw_scaled_down = progress.iter().any(|&(w, cal)| w == 2 && !cal);
+    assert!(
+        saw_scaled_up,
+        "expected progress callback to observe target_workers=4 while calibrating"
+    );
+    assert!(
+        saw_scaled_down,
+        "expected progress callback to observe target_workers=2 after PlateauLock scale-down"
+    );
+}
+
+#[tokio::test]
+async fn test_shared_drive_live_calibration_rate_limit_backoff_and_lock() {
+    let files: Vec<MockDriveFile> = (0..80)
+        .map(|i| MockDriveFile {
+            id: format!("cal_rl_{:03}", i),
+            name: format!("CalRateLimit_{:03}.mkv", i),
+            modified_ts: 1_700_000_000 + (i as i64) * 10_000,
+        })
+        .collect();
+
+    let mut mock_state = ShardedMockState::new(files.clone());
+    mock_state.page_size_override = Some(2);
+    let state = Arc::new(mock_state);
+    let (base_url, _server) = spawn_sharded_mock(state.clone()).await;
+
+    let hub = GoogleDriveHub::new_with_base_urls("", 10.0, &base_url, &base_url).unwrap();
+    hub.set_calibration_interval(Duration::from_millis(120));
+    hub.set_retry_backoff_ms(1);
+
+    let mut acc1 = make_oauth_account("acc_cal_rl_1", true);
+    let mut acc2 = make_oauth_account("acc_cal_rl_2", true);
+    // Keep acc1 fast enough to exhaust 7 HTTP 429 retries inside one 120ms window,
+    // while acc2 follows hub QPS and accelerates once BackoffAndLock triggers.
+    acc1.qps_limit = Some(80.0);
+    acc2.qps_limit = None;
+    hub.seed_access_token(&acc1.id, "tok_cal_rl_1");
+    hub.seed_access_token(&acc2.id, "tok_cal_rl_2");
+
+    let logs = Arc::new(Mutex::new(Vec::<String>::new()));
+    let logs_cb = logs.clone();
+    let state_for_log = state.clone();
+    let hub_for_log = hub.clone();
+
+    let observed_progress = Arc::new(Mutex::new(Vec::<(usize, bool)>::new()));
+    let progress_cb = observed_progress.clone();
+
+    let res = hub
+        .pull_full_drive_tree_pooled(
+            &acc1,
+            &[acc1.clone(), acc2.clone()],
+            "pool_cal_rl",
+            PoolScheduleStrategy::RoundRobin,
+            PooledPullPlan {
+                fixed_workers: 2,
+                max_streams: 8,
+                calibrate: true,
+            },
+            10,
+            "drv_sharded",
+            true,
+            None,
+            move |_p, _n, target_w, calibrating| {
+                progress_cb.lock().push((target_w, calibrating));
+            },
+            move |msg| {
+                if msg.contains("实时扩容至 4 流") {
+                    state_for_log
+                        .rate_limit_tokens
+                        .lock()
+                        .insert("tok_cal_rl_1".to_string());
+                } else if msg.contains("触发限流") {
+                    let _ = hub_for_log.reconfigure("", 500.0, false, &[]);
+                }
+                logs_cb.lock().push(msg);
+            },
+        )
+        .await
+        .expect("live calibration pull with HTTP 429 failover should succeed")
+        .expect("pull should not be cancelled");
+
+    assert_exact_node_set(&res.nodes, &files);
+    assert_eq!(res.calibrated_workers, Some(2));
+    assert!(res.calibration_finalized);
+    assert_eq!(res.used_workers, 2);
+
+    let captured_logs = logs.lock().clone();
+    assert!(
+        captured_logs.iter().any(|l| l.contains("实时扩容至 4 流")),
+        "expected ScaleUp(4) log before rate-limit backoff, got: {:?}",
+        captured_logs
+    );
+    assert!(
+        captured_logs
+            .iter()
+            .any(|l| l.contains("触发限流") && l.contains("锁定最优流数：2 流")),
+        "expected BackoffAndLock(2) log on HTTP 429, got: {:?}",
+        captured_logs
+    );
+
+    let progress = observed_progress.lock().clone();
+    assert!(
+        progress.iter().any(|&(w, cal)| w == 4 && cal),
+        "expected progress callback to observe target_workers=4 while calibrating"
+    );
+    assert!(
+        progress.iter().any(|&(w, cal)| w == 2 && !cal),
+        "expected progress callback to observe target_workers=2 after BackoffAndLock scale-down"
+    );
+
+    let snaps = hub.get_account_health_snapshots(&[acc1, acc2]);
+    let s1 = snaps
+        .iter()
+        .find(|s| s.account_id == "acc_cal_rl_1")
+        .unwrap();
+    let s2 = snaps
+        .iter()
+        .find(|s| s.account_id == "acc_cal_rl_2")
+        .unwrap();
+    assert!(
+        s1.total_errors >= 1,
+        "expected HTTP 429 error recorded on acc_cal_rl_1"
+    );
+    assert_eq!(
+        s1.status, "cooling",
+        "rate-limited account should enter cooling state"
+    );
+    assert_eq!(s2.status, "healthy");
+    assert!(s2.total_requests >= 1);
+}
+
+#[tokio::test]
+async fn test_probe_start_page_token_pooled_failover_primary_fallback_and_terminal_error() {
+    let files: Vec<MockDriveFile> = (0..8)
+        .map(|i| MockDriveFile {
+            id: format!("tok_vid_{:02}", i),
+            name: format!("Token_{:02}.mkv", i),
+            modified_ts: 1_700_000_000 + (i as i64) * 30_000,
+        })
+        .collect();
+
+    // Pool failover: acc1 fails startPageToken with 404, acc2 succeeds.
+    let failover_state = Arc::new(ShardedMockState::new(files.clone()));
+    failover_state.start_token_errors.lock().insert(
+        "tok_p1".to_string(),
+        (
+            StatusCode::NOT_FOUND,
+            json!({ "error": { "code": 404, "message": "Drive not accessible" } }),
+        ),
+    );
+    let (failover_url, _failover_srv) = spawn_sharded_mock(failover_state.clone()).await;
+
+    let hub1 = GoogleDriveHub::new_with_base_urls("", 500.0, &failover_url, &failover_url).unwrap();
+    let p1 = make_oauth_account("probe_acc1", true);
+    let p2 = make_oauth_account("probe_acc2", true);
+    hub1.seed_access_token(&p1.id, "tok_p1");
+    hub1.seed_access_token(&p2.id, "tok_p2");
+
+    let res1 = hub1
+        .pull_full_drive_tree_pooled(
+            &p1,
+            &[p1.clone(), p2.clone()],
+            "pool_probe_failover",
+            PoolScheduleStrategy::Failover,
+            PooledPullPlan {
+                fixed_workers: 2,
+                max_streams: 4,
+                calibrate: false,
+            },
+            10,
+            "drv_sharded",
+            true,
+            None,
+            |_, _, _, _| {},
+            |_| {},
+        )
+        .await
+        .expect("startPageToken probe should fail over to healthy pool account")
+        .expect("pull should not be cancelled");
+
+    assert_eq!(res1.start_token, "tok_sharded_42");
+    assert_exact_node_set(&res1.nodes, &files);
+    assert_eq!(
+        *failover_state.start_token_calls.lock(),
+        vec!["tok_p1".to_string(), "tok_p2".to_string()]
+    );
+    let snaps1 = hub1.get_account_health_snapshots(&[p1.clone(), p2.clone()]);
+    let snap_p1 = snaps1
+        .iter()
+        .find(|s| s.account_id == "probe_acc1")
+        .unwrap();
+    let snap_p2 = snaps1
+        .iter()
+        .find(|s| s.account_id == "probe_acc2")
+        .unwrap();
+    assert!(snap_p1.total_errors >= 1);
+    assert!(snap_p1.denied_drives.contains(&"drv_sharded".to_string()));
+    assert_eq!(snap_p2.status, "healthy");
+
+    // Primary fallback: all pool accounts fail startPageToken, distinct primary_acc succeeds.
+    let primary_state = Arc::new(ShardedMockState::new(files.clone()));
+    primary_state.start_token_errors.lock().insert(
+        "tok_pool_a".to_string(),
+        (
+            StatusCode::NOT_FOUND,
+            json!({ "error": { "code": 404, "message": "Drive not accessible" } }),
+        ),
+    );
+    primary_state.start_token_errors.lock().insert(
+        "tok_pool_b".to_string(),
+        (
+            StatusCode::BAD_REQUEST,
+            json!({ "error": { "code": 400, "message": "Invalid startPageToken request" } }),
+        ),
+    );
+    let (primary_url, _primary_srv) = spawn_sharded_mock(primary_state.clone()).await;
+
+    let hub2 = GoogleDriveHub::new_with_base_urls("", 500.0, &primary_url, &primary_url).unwrap();
+    let primary_acc = make_oauth_account("probe_primary", true);
+    let pool_a = make_oauth_account("probe_pool_a", true);
+    let pool_b = make_oauth_account("probe_pool_b", true);
+    hub2.seed_access_token(&primary_acc.id, "tok_primary");
+    hub2.seed_access_token(&pool_a.id, "tok_pool_a");
+    hub2.seed_access_token(&pool_b.id, "tok_pool_b");
+
+    let res2 = hub2
+        .pull_full_drive_tree_pooled(
+            &primary_acc,
+            &[pool_a.clone(), pool_b.clone()],
+            "pool_probe_primary_fallback",
+            PoolScheduleStrategy::Failover,
+            PooledPullPlan {
+                fixed_workers: 2,
+                max_streams: 4,
+                calibrate: false,
+            },
+            10,
+            "drv_sharded",
+            true,
+            None,
+            |_, _, _, _| {},
+            |_| {},
+        )
+        .await
+        .expect("startPageToken probe should fall back to primary_acc")
+        .expect("pull should not be cancelled");
+
+    assert_eq!(res2.start_token, "tok_sharded_42");
+    assert_exact_node_set(&res2.nodes, &files);
+    assert_eq!(
+        *primary_state.start_token_calls.lock(),
+        vec![
+            "tok_pool_a".to_string(),
+            "tok_pool_b".to_string(),
+            "tok_primary".to_string()
+        ]
+    );
+    let snaps2 = hub2.get_account_health_snapshots(&[pool_a, pool_b]);
+    let snap_a = snaps2
+        .iter()
+        .find(|s| s.account_id == "probe_pool_a")
+        .unwrap();
+    let snap_b = snaps2
+        .iter()
+        .find(|s| s.account_id == "probe_pool_b")
+        .unwrap();
+    assert!(snap_a.total_errors >= 1);
+    assert!(snap_a.denied_drives.contains(&"drv_sharded".to_string()));
+    assert!(snap_b.total_errors >= 1);
+
+    // Terminal failure: every pool account and primary_acc fail startPageToken.
+    let terminal_state = Arc::new(ShardedMockState::new(files));
+    for tok in ["tok_term_1", "tok_term_2", "tok_term_primary"] {
+        terminal_state.start_token_errors.lock().insert(
+            tok.to_string(),
+            (
+                StatusCode::FORBIDDEN,
+                json!({ "error": { "code": 403, "message": "insufficientFilePermissions" } }),
+            ),
+        );
+    }
+    let (term_url, _term_srv) = spawn_sharded_mock(terminal_state.clone()).await;
+
+    let hub3 = GoogleDriveHub::new_with_base_urls("", 500.0, &term_url, &term_url).unwrap();
+    let t_primary = make_oauth_account("term_primary", true);
+    let t1 = make_oauth_account("term_acc1", true);
+    let t2 = make_oauth_account("term_acc2", true);
+    hub3.seed_access_token(&t_primary.id, "tok_term_primary");
+    hub3.seed_access_token(&t1.id, "tok_term_1");
+    hub3.seed_access_token(&t2.id, "tok_term_2");
+
+    let term_err = hub3
+        .pull_full_drive_tree_pooled(
+            &t_primary,
+            &[t1.clone(), t2.clone()],
+            "pool_probe_terminal",
+            PoolScheduleStrategy::Failover,
+            PooledPullPlan {
+                fixed_workers: 2,
+                max_streams: 4,
+                calibrate: false,
+            },
+            10,
+            "drv_sharded",
+            true,
+            None,
+            |_, _, _, _| {},
+            |_| {},
+        )
+        .await
+        .expect_err("terminal startPageToken failure across all accounts must propagate error");
+
+    assert!(
+        term_err.to_string().contains("403"),
+        "expected HTTP 403 error propagation, got: {}",
+        term_err
+    );
+    assert_eq!(
+        *terminal_state.start_token_calls.lock(),
+        vec![
+            "tok_term_1".to_string(),
+            "tok_term_2".to_string(),
+            "tok_term_primary".to_string()
+        ]
+    );
+    let snaps3 = hub3.get_account_health_snapshots(&[t1, t2]);
+    for snap in &snaps3 {
+        assert!(snap.total_errors >= 1);
+        assert!(snap.denied_drives.contains(&"drv_sharded".to_string()));
+    }
+}
+
+#[tokio::test]
+async fn test_pull_full_drive_tree_controlled_expired_cursor_translation_vs_page_one_error() {
+    let files: Vec<MockDriveFile> = (0..6)
+        .map(|i| MockDriveFile {
+            id: format!("ctrl_vid_{:02}", i),
+            name: format!("Controlled_{:02}.mkv", i),
+            modified_ts: 1_700_000_000 + (i as i64) * 10_000,
+        })
+        .collect();
+
+    let mut mock_state = ShardedMockState::new(files.clone());
+    mock_state.page_size_override = Some(2);
+    let state = Arc::new(mock_state);
+    let (base_url, _server) = spawn_sharded_mock(state.clone()).await;
+
+    let hub = GoogleDriveHub::new_with_base_urls("", 500.0, &base_url, &base_url).unwrap();
+    let acc = make_oauth_account("acc_ctrl", true);
+    hub.seed_access_token(&acc.id, "tok_ctrl");
+
+    // Mid-pagination HTTP 400 after page one translates to the expired-cursor error message.
+    state
+        .fail_after_first_page_http_400
+        .store(true, Ordering::SeqCst);
+    let mut mid_pages = 0usize;
+    let mid_err = hub
+        .pull_full_drive_tree_controlled(&acc, "drv_sharded", true, None, |p, _n| {
+            mid_pages = p;
+        })
+        .await
+        .expect_err("mid-pagination HTTP 400 should fail");
+
+    assert_eq!(mid_pages, 1, "page one must complete before page two fails");
+    let mid_msg = mid_err.to_string();
+    assert!(
+        mid_msg.contains("分页游标已过期"),
+        "expected expired-cursor translation on page > 1, got: {}",
+        mid_msg
+    );
+    assert!(
+        mid_msg.contains("HTTP 400") || mid_msg.contains("pageToken"),
+        "translated error should retain underlying cause, got: {}",
+        mid_msg
+    );
+
+    // Page-one HTTP 400 propagates the raw error without expired-cursor translation.
+    state
+        .fail_after_first_page_http_400
+        .store(false, Ordering::SeqCst);
+    state.fail_first_page_http_400.store(true, Ordering::SeqCst);
+    let mut first_pages = 0usize;
+    let first_err = hub
+        .pull_full_drive_tree_controlled(&acc, "drv_sharded", true, None, |p, _n| {
+            first_pages = p;
+        })
+        .await
+        .expect_err("page-one HTTP 400 should fail");
+
+    assert_eq!(first_pages, 0);
+    let first_msg = first_err.to_string();
+    assert!(
+        !first_msg.contains("分页游标已过期"),
+        "page-one HTTP 400 must not be translated as expired cursor, got: {}",
+        first_msg
+    );
+    assert!(
+        first_msg.contains("HTTP 400") && first_msg.contains("Invalid query syntax"),
+        "expected raw HTTP 400 error propagation on page one, got: {}",
+        first_msg
+    );
+
+    // Clearing fault flags completes multi-page single-stream pull losslessly.
+    state
+        .fail_first_page_http_400
+        .store(false, Ordering::SeqCst);
+    let (start_tok, nodes) = hub
+        .pull_full_drive_tree_controlled(&acc, "drv_sharded", true, None, |_, _| {})
+        .await
+        .expect("healthy multi-page controlled pull should succeed")
+        .expect("pull should not be cancelled");
+    assert_eq!(start_tok, "tok_sharded_42");
+    assert_exact_node_set(&nodes, &files);
 }
