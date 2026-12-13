@@ -82,7 +82,7 @@ export function SecretInput({
           aria-label={visible ? '隐藏' : '显示'}
           aria-pressed={visible}
           onClick={() => setVisible((v) => !v)}
-          className="inline-flex items-center justify-center min-h-[44px] min-w-[44px] lg:min-h-6 lg:min-w-6 rounded lg:p-1 text-ink-muted hover:text-ink-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500/50"
+          className="inline-flex items-center justify-center min-h-[44px] min-w-[44px] lg:min-h-6 lg:min-w-6 rounded lg:p-1 text-ink-muted hover:text-ink-primary"
         >
           {visible ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
         </button>
@@ -92,7 +92,7 @@ export function SecretInput({
             title={copyLabel}
             aria-label={copyLabel}
             onClick={() => void handleCopy()}
-            className="inline-flex items-center justify-center min-h-[44px] min-w-[44px] lg:min-h-6 lg:min-w-6 rounded lg:p-1 text-ink-muted hover:text-ink-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500/50"
+            className="inline-flex items-center justify-center min-h-[44px] min-w-[44px] lg:min-h-6 lg:min-w-6 rounded lg:p-1 text-ink-muted hover:text-ink-primary"
           >
             {copyStatus === 'copied' ? (
               <Check className="h-3.5 w-3.5 text-emerald-500" aria-hidden="true" />
@@ -109,7 +109,7 @@ export function SecretInput({
             title="清空"
             aria-label="清空"
             onClick={() => onChange('')}
-            className="inline-flex items-center justify-center min-h-[44px] min-w-[44px] lg:min-h-6 lg:min-w-6 rounded lg:p-1 text-ink-muted hover:text-red-600 dark:hover:text-red-400 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500/50"
+            className="inline-flex items-center justify-center min-h-[44px] min-w-[44px] lg:min-h-6 lg:min-w-6 rounded lg:p-1 text-ink-muted hover:text-red-600 dark:hover:text-red-400"
           >
             <X className="h-3.5 w-3.5" />
           </button>

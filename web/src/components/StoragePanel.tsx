@@ -67,11 +67,7 @@ export function StoragePanel({
         }
       />
 
-      <TabPanel
-        id={`${tabsPrefix}-panel-${ctrl.tab}`}
-        labelledBy={`${tabsPrefix}-tab-${ctrl.tab}`}
-        className="focus:outline-none"
-      >
+      <TabPanel id={`${tabsPrefix}-panel-${ctrl.tab}`} labelledBy={`${tabsPrefix}-tab-${ctrl.tab}`}>
         {ctrl.tab === 'rclone' && (
           <RcloneTargetsTab
             targets={config.rclone_targets}

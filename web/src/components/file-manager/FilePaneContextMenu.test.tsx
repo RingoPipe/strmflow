@@ -78,7 +78,8 @@ describe('FilePaneContextMenu', () => {
     const menu = await screen.findByRole('menu', { name: '文件操作菜单' });
     const items = within(menu).getAllByRole('menuitem');
     expect(items.length).toBeGreaterThanOrEqual(8);
-    for (const item of items) {
+    expect(items[0]).toHaveAttribute('tabindex', '0');
+    for (const item of items.slice(1)) {
       expect(item).toHaveAttribute('tabindex', '-1');
     }
     expect(within(menu).getAllByRole('separator').length).toBeGreaterThanOrEqual(2);
@@ -90,6 +91,8 @@ describe('FilePaneContextMenu', () => {
     // ArrowDown, End, wrap-around, ArrowUp, Home
     await user.keyboard('{ArrowDown}');
     expect(items[1]).toHaveFocus();
+    expect(items[1]).toHaveAttribute('tabindex', '0');
+    expect(items[0]).toHaveAttribute('tabindex', '-1');
 
     await user.keyboard('{End}');
     expect(items[items.length - 1]).toHaveFocus();

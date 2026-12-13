@@ -862,6 +862,176 @@ async fn test_join_set_reaping_and_draining_log_and_count_panics() {
 }
 
 #[tokio::test]
+async fn test_shutdown_cancels_scheduled_and_fallback_incremental_polls_within_budget() {
+    use chrono::Utc;
+    use strmflow::models::{GoogleAccount, GoogleAuthType};
+
+    let tmp = tempfile::TempDir::new().unwrap();
+    let db_path = tmp.path().join("shutdown_polls.db");
+    let db = Database::open(&db_path).unwrap();
+
+    let acc = GoogleAccount {
+        id: "acc_sd_poll".into(),
+        name: "ShutdownPollAcc".into(),
+        email: "sdpoll@test.local".into(),
+        auth_type: GoogleAuthType::OAuth,
+        client_id: "cid".into(),
+        client_secret: "csec".into(),
+        refresh_token: "rt".into(),
+        sa_private_key: String::new(),
+        sa_project_id: String::new(),
+        sa_token_uri: String::new(),
+        oauth_scopes: String::new(),
+        qps_limit: None,
+        enabled: true,
+        read_only_lock: false,
+        created_at: Utc::now(),
+    };
+    db.upsert_account(&acc).await.unwrap();
+
+    let mut d_sched = sample_drive("", None);
+    d_sched.drive_id = "drv_sched_sd".into();
+    d_sched.account_id = acc.id.clone();
+    d_sched.start_page_token = "tok_sched_1".into();
+    db.upsert_drive(&d_sched).await.unwrap();
+
+    let mut d_fallback = sample_drive("ch_fb", Some(Utc::now().timestamp_millis() + 3_600_000));
+    d_fallback.drive_id = "drv_fallback_sd".into();
+    d_fallback.account_id = acc.id.clone();
+    d_fallback.start_page_token = "tok_fb_1".into();
+    db.upsert_drive(&d_fallback).await.unwrap();
+
+    let (changes_entered_tx, mut changes_entered_rx) = tokio::sync::watch::channel(0usize);
+    let ce_srv = Arc::new(changes_entered_tx);
+    let gd_app = axum::Router::new().route(
+        "/drive/v3/changes",
+        axum::routing::get(move || {
+            let ce = Arc::clone(&ce_srv);
+            async move {
+                ce.send_modify(|n| *n += 1);
+                tokio::time::sleep(Duration::from_secs(10)).await;
+                axum::Json(serde_json::json!({
+                    "newStartPageToken": "tok_should_not_advance",
+                    "changes": []
+                }))
+            }
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let base_url = format!("http://{}", addr);
+    let srv = tokio::spawn(async move {
+        let _ = axum::serve(listener, gd_app).await;
+    });
+
+    let (shutdown_tx, mut shutdown_rx) = tokio::sync::watch::channel(false);
+    let coord = SyncCoordinator::new(
+        db.clone(),
+        GoogleDriveHub::new_with_base_urls("", 50.0, &base_url, &base_url).unwrap(),
+        IntegrationDispatcher::new().unwrap(),
+    )
+    .with_shutdown_rx(shutdown_rx.clone());
+    coord.gdrive.seed_access_token(&acc.id, "mock_sd_tok");
+
+    let budgets = ShutdownBudgets {
+        total: Duration::from_secs(2),
+        http_drain_cap: Duration::from_millis(200),
+        log_flush_timeout: Duration::from_millis(300),
+        wal_checkpoint_timeout: Duration::from_millis(300),
+    };
+    let bg_budget = budgets.background_drain_budget();
+
+    let coord_sched = coord.clone();
+    let scheduler_handle = tokio::spawn(async move {
+        let mut scheduled_tasks = tokio::task::JoinSet::new();
+        for (did, source) in [
+            ("drv_sched_sd", "ScheduledIncremental"),
+            ("drv_fallback_sd", "WebhookFallbackPoll"),
+        ] {
+            let c = coord_sched.clone();
+            scheduled_tasks.spawn(async move {
+                let shutdown_ctrl = c.shutdown_linked_control();
+                let _ = c
+                    .run_drive_incremental_sync_with_control(
+                        did,
+                        source,
+                        false,
+                        Some(shutdown_ctrl.control()),
+                    )
+                    .await;
+            });
+        }
+        strmflow::engine::wait_for_shutdown(&mut shutdown_rx).await;
+        let _ = drain_join_set(
+            &mut scheduled_tasks,
+            bg_budget,
+            "scheduled",
+            Some(&coord_sched),
+        )
+        .await;
+    });
+
+    tokio::time::timeout(Duration::from_secs(3), async {
+        changes_entered_rx
+            .wait_for(|&n| n >= 2)
+            .await
+            .expect("changes_entered watch channel should stay open");
+    })
+    .await
+    .expect("both ScheduledIncremental and WebhookFallbackPoll should reach /changes");
+
+    assert!(
+        coord.list_active_jobs().is_empty(),
+        "silent ScheduledIncremental and WebhookFallbackPoll runs must not appear in /api/jobs/active"
+    );
+
+    let webhook_tasks = Arc::new(Mutex::new(tokio::task::JoinSet::new()));
+    let started = Instant::now();
+    let report = run_shutdown_teardown(ShutdownTeardownContext {
+        shutdown_tx,
+        coord: coord.clone(),
+        db: db.clone(),
+        scheduler_handle,
+        webhook_tasks,
+        shutdown_started_at: Some(started),
+        budgets,
+    })
+    .await;
+    let elapsed = started.elapsed();
+
+    assert!(
+        report.scheduler_drained,
+        "shutdown must cancel ScheduledIncremental and WebhookFallbackPoll inside bg_budget"
+    );
+    assert!(report.background_tasks_drained);
+    assert!(report.coord_drained);
+    assert!(report.wal_checkpoint_ok);
+    assert!(
+        elapsed < Duration::from_secs(1),
+        "shutdown teardown should complete promptly once polls observe cancellation, took {:?}",
+        elapsed
+    );
+    assert_eq!(
+        db.get_drive("drv_sched_sd")
+            .await
+            .unwrap()
+            .unwrap()
+            .start_page_token,
+        "tok_sched_1"
+    );
+    assert_eq!(
+        db.get_drive("drv_fallback_sd")
+            .await
+            .unwrap()
+            .unwrap()
+            .start_page_token,
+        "tok_fb_1"
+    );
+
+    srv.abort();
+}
+
+#[tokio::test]
 async fn test_sqlite_maintenance_scheduler_checkpoints_wal_and_prunes_self_uploads() {
     let now = Instant::now();
     let threshold = 32 * 1024 * 1024;

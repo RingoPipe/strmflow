@@ -214,3 +214,131 @@ async fn test_unknown_node_kind_returns_error() {
         .contains("不支持的工作流节点类型 'nonexistent_kind'"));
     let _ = std::fs::remove_dir_all(&tmp_dir);
 }
+
+#[tokio::test]
+async fn test_drive_incremental_node_timeout_exits_cooperatively() {
+    use crate::models::{DriveRecord, GoogleAccount, GoogleAuthType};
+    use axum::{
+        routing::{get, post},
+        Json, Router,
+    };
+    use chrono::Utc;
+    use std::time::{Duration, Instant};
+
+    let (tmp_dir, coord) = make_test_coord("drive_inc_timeout");
+    let acc = GoogleAccount {
+        id: "acc_wf_to".into(),
+        name: "WfTimeoutAcc".into(),
+        email: "wfto@test.local".into(),
+        auth_type: GoogleAuthType::OAuth,
+        client_id: "cid".into(),
+        client_secret: "csec".into(),
+        refresh_token: "rt".into(),
+        sa_private_key: String::new(),
+        sa_project_id: String::new(),
+        sa_token_uri: String::new(),
+        oauth_scopes: String::new(),
+        qps_limit: None,
+        enabled: true,
+        read_only_lock: false,
+        created_at: Utc::now(),
+    };
+    coord.db.upsert_account(&acc).await.unwrap();
+
+    let drive_id = "drv_wf_timeout";
+    let drive = DriveRecord {
+        drive_id: drive_id.into(),
+        account_id: acc.id.clone(),
+        watch_account_id: String::new(),
+        pool_id: String::new(),
+        pull_concurrency_mode: "auto".into(),
+        pull_concurrency: 0,
+        pull_stream_cap: 0,
+        pull_calibrated_at: None,
+        drive_name: "WfTimeoutDrive".into(),
+        remark: String::new(),
+        is_team_drive: true,
+        start_page_token: "tok_wf_1".into(),
+        watch_channel_id: String::new(),
+        watch_resource_id: String::new(),
+        watch_expiration: None,
+        total_nodes: 0,
+        last_full_sync_at: None,
+        last_inc_sync_at: None,
+    };
+    coord.db.upsert_drive(&drive).await.unwrap();
+
+    let app = Router::new()
+        .route(
+            "/token",
+            post(|| async {
+                Json(serde_json::json!({
+                    "access_token": "mock_wf_token",
+                    "expires_in": 3600,
+                    "token_type": "Bearer"
+                }))
+            }),
+        )
+        .route(
+            "/changes",
+            get(|| async {
+                tokio::time::sleep(Duration::from_secs(10)).await;
+                Json(serde_json::json!({
+                    "newStartPageToken": "tok_wf_2",
+                    "changes": []
+                }))
+            }),
+        );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let base_url = format!("http://{}", addr);
+    let srv = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+    coord
+        .gdrive
+        .set_test_token_uri_override(format!("{}/token", base_url));
+    coord.gdrive.set_test_drive_api_base(base_url);
+
+    let node = make_test_node(
+        "n_inc_timeout",
+        "drive_incremental",
+        json!({
+            "drive_id": drive_id,
+            "timeout_secs": 0.15
+        }),
+    );
+    let started = Instant::now();
+    let res = execute_single_node(
+        coord.clone(),
+        "WF".into(),
+        "Manual".into(),
+        node,
+        UpstreamContext::default(),
+        Arc::new(JobControl::new()),
+    )
+    .await;
+    let elapsed = started.elapsed();
+
+    assert_eq!(res.run.status, "failed");
+    assert!(
+        res.run.error.as_deref().unwrap_or("").contains("执行超时"),
+        "expected timeout error, got: {:?}",
+        res.run.error
+    );
+    assert!(
+        elapsed < Duration::from_secs(2),
+        "drive_incremental node should exit cooperatively on timeout, took {:?}",
+        elapsed
+    );
+    assert!(
+        coord.list_active_jobs().is_empty(),
+        "drive_inc active job guard must be cleaned up after cooperative timeout"
+    );
+    let drv_after = coord.db.get_drive(drive_id).await.unwrap().unwrap();
+    assert_eq!(drv_after.start_page_token, "tok_wf_1");
+
+    srv.abort();
+    coord.shutdown_log_writer().await;
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+}

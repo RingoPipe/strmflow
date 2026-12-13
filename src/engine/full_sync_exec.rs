@@ -99,9 +99,9 @@ impl FullSyncRules {
     }
 }
 
-struct PreloadedSubtree {
-    root_folder_id: String,
-    items: Vec<(CloudNode, String)>,
+pub(super) struct PreloadedSubtree {
+    pub(super) root_folder_id: String,
+    pub(super) items: Vec<(CloudNode, String)>,
 }
 
 struct FullSyncSnapshot {
@@ -1148,12 +1148,7 @@ impl SyncCoordinator {
             Some(subtree_total),
         );
 
-        let dup_index = Self::build_subtree_duplicate_index(&preloaded.items);
-        Self::populate_folder_id_cache(
-            &mut state.folder_id_cache,
-            &target.mapping.cloud_path,
-            &preloaded,
-        );
+        let mapping_cloud_path = target.mapping.cloud_path.clone();
         let tree_ctx = TreeReconcileCtx {
             coord: self.clone(),
             ctrl: ctx.task_ctrl.clone(),
@@ -1161,7 +1156,7 @@ impl SyncCoordinator {
             scoped_task: scoped_task.clone(),
             m_strm_root: target.m_strm_root.to_path_buf(),
             monitor_prefix,
-            root_folder_id: preloaded.root_folder_id,
+            root_folder_id: preloaded.root_folder_id.clone(),
             rules: ctx.rules.clone(),
             dry_run: ctx.dry_run,
             duplicate_policy: ctx.duplicate_policy,
@@ -1172,17 +1167,25 @@ impl SyncCoordinator {
         let exp_strms_bg = std::mem::take(&mut state.expected_strm_paths);
         let exp_metas_bg = std::mem::take(&mut state.expected_meta_paths);
 
-        let reconcile = tokio::task::spawn_blocking(move || {
-            Self::reconcile_full_tree_blocking(
+        let (reconcile, folder_id_entries) = tokio::task::spawn_blocking(move || {
+            let dup_index = Self::build_subtree_duplicate_index(&preloaded.items);
+            let mut folder_id_entries: HashMap<String, Option<String>> = HashMap::new();
+            Self::populate_folder_id_cache(&mut folder_id_entries, &mapping_cloud_path, &preloaded);
+            let outcome = Self::reconcile_full_tree_blocking(
                 tree_ctx,
                 preloaded.items,
                 dup_index,
                 exp_strms_bg,
                 exp_metas_bg,
-            )
+            )?;
+            Ok::<_, anyhow::Error>((outcome, folder_id_entries))
         })
         .await
         .map_err(|e| anyhow!("目录树对账任务异常: {}", e))??;
+
+        for (cloud_dir, folder_id) in folder_id_entries {
+            state.folder_id_cache.entry(cloud_dir).or_insert(folder_id);
+        }
 
         state.was_cancelled = reconcile.was_cancelled;
         state.stats.strm_created += reconcile.strm_created;
@@ -1765,7 +1768,7 @@ impl SyncCoordinator {
         Ok(())
     }
 
-    fn populate_folder_id_cache(
+    pub(super) fn populate_folder_id_cache(
         folder_id_cache: &mut HashMap<String, Option<String>>,
         mapping_cloud_path: &str,
         preloaded: &PreloadedSubtree,

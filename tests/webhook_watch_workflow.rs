@@ -12,7 +12,7 @@ use strmflow::api::{
     build_router, ApiState, LoginRateLimiter, LOGIN_VERIFY_CONCURRENCY,
     SYNC_ALL_INCREMENTAL_CONCURRENCY, WORKFLOW_WEBHOOK_ASYNC_CONCURRENCY,
 };
-use strmflow::engine::renew_expiring_watch_channels;
+use strmflow::engine::{renew_drive_watch_channel, renew_expiring_watch_channels};
 use strmflow::models::{WorkflowDefinition, WorkflowEdge, WorkflowErrorPolicy, WorkflowNode};
 use strmflow::workflow::{dispatch_internal_event, execute_workflow, tick_cron_workflows};
 
@@ -563,4 +563,353 @@ async fn test_workflow_reentrancy_error_policy_stop_event_dispatch_and_cron_tick
         1,
         "tick_cron_workflows must deduplicate within the same minute"
     );
+}
+
+async fn spawn_test_api_server(
+    h: &TestHarness,
+) -> (
+    String,
+    String,
+    tokio::sync::watch::Sender<bool>,
+    tokio::task::JoinHandle<()>,
+) {
+    let cfg = h.db.load_config().unwrap();
+    let api_token = cfg.auth.api_token.clone();
+    let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
+    let api_state = ApiState {
+        coord: h.coord.clone(),
+        webhook_debouncer: Arc::new(Mutex::new(HashMap::new())),
+        webhook_tasks: Arc::new(Mutex::new(tokio::task::JoinSet::new())),
+        oauth_states: Arc::new(Mutex::new(HashMap::new())),
+        allowed_local_roots: Vec::new(),
+        auth_sessions: Arc::new(Mutex::new(HashMap::new())),
+        login_rate_limiter: Arc::new(Mutex::new(LoginRateLimiter::new())),
+        login_verify_semaphore: Arc::new(tokio::sync::Semaphore::new(LOGIN_VERIFY_CONCURRENCY)),
+        metrics_handle: strmflow::metrics::install_prometheus_recorder()
+            .expect("install prometheus recorder"),
+        metrics_overrides: strmflow::metrics::MetricsRuntimeOverrides::default(),
+        import_root: h.temp_dir.path().to_path_buf(),
+        sync_all_semaphore: Arc::new(tokio::sync::Semaphore::new(
+            SYNC_ALL_INCREMENTAL_CONCURRENCY,
+        )),
+        workflow_webhook_semaphore: Arc::new(tokio::sync::Semaphore::new(
+            WORKFLOW_WEBHOOK_ASYNC_CONCURRENCY,
+        )),
+        blocking_fs_semaphore: Arc::new(tokio::sync::Semaphore::new(
+            strmflow::api::BLOCKING_FS_CONCURRENCY,
+        )),
+        shutdown_rx,
+    };
+    let app = build_router(api_state);
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let srv = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+    (format!("http://{}", addr), api_token, shutdown_tx, srv)
+}
+
+#[tokio::test]
+async fn test_stop_drive_watch_during_inflight_renewal_does_not_resurrect_and_stops_orphan() {
+    let h = TestHarness::new().await;
+    h.seed_account("acc1").await;
+
+    let mut cfg = h.db.load_config().unwrap();
+    cfg.server.public_url = "https://strm.example.com".to_string();
+    cfg.server.gd_webhook_path = "/gd-webhook".to_string();
+    cfg.server.gd_webhook_secret = "watch_sec".to_string();
+    h.db.save_config(&cfg).await.unwrap();
+
+    let now_ms = Utc::now().timestamp() * 1000;
+    let mut drv = h.seed_drive("drv_stop_race", "acc1", "tok_watch").await;
+    drv.watch_channel_id = "old_ch".to_string();
+    drv.watch_resource_id = "old_res".to_string();
+    drv.watch_expiration = Some(now_ms + 3600 * 1000);
+    h.db.upsert_drive(&drv).await.unwrap();
+
+    let new_exp_ms = now_ms + 6 * 24 * 3600 * 1000;
+    h.mock.push_watch(MockResponse::ok(json!({
+        "resourceId": "orphaned_renew_res",
+        "expiration": new_exp_ms.to_string()
+    })));
+    let (arrived, proceed) = h.mock.add_watch_gate(1);
+
+    let (base_url, api_token, _shutdown_tx, srv) = spawn_test_api_server(&h).await;
+
+    let coord_clone = h.coord.clone();
+    let renew_task = tokio::spawn(async move {
+        renew_drive_watch_channel(
+            &coord_clone,
+            "drv_stop_race",
+            "https://strm.example.com",
+            "/gd-webhook",
+            "watch_sec",
+        )
+        .await
+    });
+
+    tokio::time::timeout(Duration::from_secs(5), arrived.notified())
+        .await
+        .expect("renewal must reach mock /drive/v3/changes/watch");
+
+    // Stop watch while renewal is awaiting Google Drive API.
+    let client = reqwest::Client::new();
+    let stop_resp = client
+        .delete(format!("{}/api/drives/drv_stop_race/watch", base_url))
+        .header("authorization", format!("Bearer {}", api_token))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(stop_resp.status(), reqwest::StatusCode::OK);
+
+    // Release the in-flight renewal so it attempts CAS commit.
+    proceed.notify_one();
+    let renewed = tokio::time::timeout(Duration::from_secs(5), renew_task)
+        .await
+        .expect("renewal task should finish")
+        .unwrap();
+    assert!(
+        !renewed,
+        "renewal must return false after stop_drive_watch cleared the channel"
+    );
+
+    let final_drive = h.db.get_drive("drv_stop_race").await.unwrap().unwrap();
+    assert!(final_drive.watch_channel_id.is_empty());
+    assert!(final_drive.watch_resource_id.is_empty());
+    assert_eq!(final_drive.watch_expiration, None);
+
+    let reqs = h.mock.recorded_requests();
+    let watch_req = reqs
+        .iter()
+        .find(|r| r.path == "/drive/v3/changes/watch")
+        .expect("changes/watch request recorded");
+    let orphaned_channel_id = watch_req
+        .body
+        .as_ref()
+        .and_then(|b| b["id"].as_str())
+        .expect("watch request id")
+        .to_string();
+
+    let stop_bodies: Vec<_> = reqs
+        .iter()
+        .filter(|r| r.path == "/drive/v3/channels/stop")
+        .filter_map(|r| r.body.as_ref())
+        .collect();
+    assert!(
+        stop_bodies
+            .iter()
+            .any(|b| b["id"] == "old_ch" && b["resourceId"] == "old_res"),
+        "stop_drive_watch must stop old_ch; stop calls: {:?}",
+        stop_bodies
+    );
+    assert!(
+        stop_bodies
+            .iter()
+            .any(|b| b["id"] == orphaned_channel_id && b["resourceId"] == "orphaned_renew_res"),
+        "renewal must stop orphaned renewed channel on CAS miss; stop calls: {:?}",
+        stop_bodies
+    );
+
+    srv.abort();
+}
+
+#[tokio::test]
+async fn test_overlapping_register_and_renewal_commits_one_channel_and_stops_loser() {
+    let h = TestHarness::new().await;
+    h.seed_account("acc1").await;
+
+    let mut cfg = h.db.load_config().unwrap();
+    cfg.server.public_url = "https://strm.example.com".to_string();
+    cfg.server.gd_webhook_path = "/gd-webhook".to_string();
+    cfg.server.gd_webhook_secret = "watch_sec".to_string();
+    h.db.save_config(&cfg).await.unwrap();
+
+    let now_ms = Utc::now().timestamp() * 1000;
+    let mut drv = h.seed_drive("drv_overlap", "acc1", "tok_watch").await;
+    drv.total_nodes = 10;
+    drv.watch_channel_id = "old_ch".to_string();
+    drv.watch_resource_id = "old_res".to_string();
+    drv.watch_expiration = Some(now_ms + 3600 * 1000);
+    h.db.upsert_drive(&drv).await.unwrap();
+
+    let new_exp_ms = now_ms + 6 * 24 * 3600 * 1000;
+    // Renewal is ungated and pops first; register_drive_watch is gated on call 1 and pops second.
+    h.mock.push_watch(MockResponse::ok(json!({
+        "resourceId": "res_from_renewal",
+        "expiration": new_exp_ms.to_string()
+    })));
+    h.mock.push_watch(MockResponse::ok(json!({
+        "resourceId": "res_from_register",
+        "expiration": new_exp_ms.to_string()
+    })));
+    // Gate the first watch call (register_drive_watch) so renewal wins the CAS race.
+    let (arrived, proceed) = h.mock.add_watch_gate(1);
+
+    let (base_url, api_token, _shutdown_tx, srv) = spawn_test_api_server(&h).await;
+    let client = reqwest::Client::new();
+    let reg_url = format!("{}/api/drives/drv_overlap/watch", base_url);
+    let reg_token = api_token.clone();
+    let register_task = tokio::spawn(async move {
+        client
+            .post(reg_url)
+            .header("authorization", format!("Bearer {}", reg_token))
+            .send()
+            .await
+            .unwrap()
+    });
+
+    tokio::time::timeout(Duration::from_secs(5), arrived.notified())
+        .await
+        .expect("register_drive_watch must reach mock /drive/v3/changes/watch");
+
+    // Renewal runs and commits while register_drive_watch is paused in Google HTTPS call.
+    let renewed = renew_drive_watch_channel(
+        &h.coord,
+        "drv_overlap",
+        "https://strm.example.com",
+        "/gd-webhook",
+        "watch_sec",
+    )
+    .await;
+    assert!(renewed, "renewal should win the CAS race");
+
+    // Release register_drive_watch; it must hit CAS conflict (409) and stop its losing channel.
+    proceed.notify_one();
+    let reg_resp = tokio::time::timeout(Duration::from_secs(5), register_task)
+        .await
+        .expect("register task should finish")
+        .unwrap();
+    assert_eq!(reg_resp.status(), reqwest::StatusCode::CONFLICT);
+
+    let persisted = h.db.get_drive("drv_overlap").await.unwrap().unwrap();
+    assert_eq!(persisted.watch_resource_id, "res_from_renewal");
+
+    let reqs = h.mock.recorded_requests();
+    let watch_reqs: Vec<_> = reqs
+        .iter()
+        .filter(|r| r.path == "/drive/v3/changes/watch")
+        .collect();
+    assert_eq!(watch_reqs.len(), 2);
+    let losing_channel_id = watch_reqs[0]
+        .body
+        .as_ref()
+        .and_then(|b| b["id"].as_str())
+        .expect("first watch request channel id")
+        .to_string();
+
+    let stop_bodies: Vec<_> = reqs
+        .iter()
+        .filter(|r| r.path == "/drive/v3/channels/stop")
+        .filter_map(|r| r.body.as_ref())
+        .collect();
+    assert!(
+        stop_bodies
+            .iter()
+            .any(|b| b["id"] == losing_channel_id && b["resourceId"] == "res_from_register"),
+        "losing register_drive_watch must stop its newly registered channel; stop calls: {:?}",
+        stop_bodies
+    );
+    assert!(
+        stop_bodies
+            .iter()
+            .any(|b| b["id"] == "old_ch" && b["resourceId"] == "old_res"),
+        "winning renewal must stop old_ch; stop calls: {:?}",
+        stop_bodies
+    );
+
+    srv.abort();
+}
+
+#[tokio::test]
+async fn test_update_drive_watch_account_clears_watch_atomically_stops_old_after_commit_and_preserves_sync(
+) {
+    let h = TestHarness::new().await;
+    h.seed_account("acc1").await;
+    h.seed_account("acc2").await;
+
+    let full_ts = chrono::DateTime::parse_from_rfc3339("2026-06-01T10:00:00Z")
+        .unwrap()
+        .with_timezone(&Utc);
+    let inc_ts = chrono::DateTime::parse_from_rfc3339("2026-06-01T10:20:00Z")
+        .unwrap()
+        .with_timezone(&Utc);
+
+    let mut drv = h.seed_drive("drv_switch", "acc1", "tok_sync_999").await;
+    drv.total_nodes = 555;
+    drv.last_full_sync_at = Some(full_ts);
+    drv.last_inc_sync_at = Some(inc_ts);
+    drv.watch_channel_id = "ch_old_acct".to_string();
+    drv.watch_resource_id = "res_old_acct".to_string();
+    drv.watch_expiration = Some((Utc::now().timestamp() + 86400) * 1000);
+    h.db.upsert_drive(&drv).await.unwrap();
+
+    // Assert inside POST /drive/v3/channels/stop that watch columns were already cleared
+    // and watch_account_id was already committed before the HTTPS stop call.
+    let db_check = h.db.clone();
+    let cleared_before_stop = Arc::new(AtomicBool::new(false));
+    let cleared_flag = cleared_before_stop.clone();
+    h.mock.set_on_stop_hook(move || {
+        let db_check = db_check.clone();
+        let cleared_flag = cleared_flag.clone();
+        async move {
+            if let Ok(Some(d)) = db_check.get_drive("drv_switch").await {
+                if d.watch_account_id == "acc2"
+                    && d.watch_channel_id.is_empty()
+                    && d.watch_resource_id.is_empty()
+                    && d.watch_expiration.is_none()
+                    && d.start_page_token == "tok_sync_999"
+                {
+                    cleared_flag.store(true, Ordering::SeqCst);
+                }
+            }
+        }
+    });
+
+    let (base_url, api_token, _shutdown_tx, srv) = spawn_test_api_server(&h).await;
+    let client = reqwest::Client::new();
+    let resp = client
+        .put(format!("{}/api/drives/drv_switch", base_url))
+        .header("authorization", format!("Bearer {}", api_token))
+        .json(&json!({
+            "watch_account_id": "acc2",
+            "remark": "switched watch account"
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), reqwest::StatusCode::OK);
+    let body: serde_json::Value = resp.json().await.unwrap();
+    assert!(body["notice"].is_string());
+    assert_eq!(body["drive"]["watch_account_id"], json!("acc2"));
+    assert_eq!(body["drive"]["watch_channel_id"], json!(""));
+    assert_eq!(body["drive"]["start_page_token"], json!("tok_sync_999"));
+    assert_eq!(body["drive"]["total_nodes"], json!(555));
+
+    assert!(
+        cleared_before_stop.load(Ordering::SeqCst),
+        "watch columns must be cleared and committed before stop_watch_channel HTTPS call"
+    );
+
+    let persisted = h.db.get_drive("drv_switch").await.unwrap().unwrap();
+    assert_eq!(persisted.watch_account_id, "acc2");
+    assert!(persisted.watch_channel_id.is_empty());
+    assert!(persisted.watch_resource_id.is_empty());
+    assert_eq!(persisted.watch_expiration, None);
+    assert_eq!(persisted.start_page_token, "tok_sync_999");
+    assert_eq!(persisted.total_nodes, 555);
+    assert_eq!(persisted.last_full_sync_at, Some(full_ts));
+    assert_eq!(persisted.last_inc_sync_at, Some(inc_ts));
+
+    let stop_reqs: Vec<_> = h
+        .mock
+        .recorded_requests()
+        .into_iter()
+        .filter(|r| r.path == "/drive/v3/channels/stop")
+        .collect();
+    assert_eq!(stop_reqs.len(), 1);
+    let stop_body = stop_reqs[0].body.as_ref().unwrap();
+    assert_eq!(stop_body["id"], "ch_old_acct");
+    assert_eq!(stop_body["resourceId"], "res_old_acct");
+
+    srv.abort();
 }

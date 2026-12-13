@@ -35,7 +35,7 @@ export const ToggleButton = React.forwardRef<HTMLButtonElement, ToggleButtonProp
         type="button"
         aria-pressed={pressed}
         {...props}
-        className={`focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500/40 ${className}`.trim()}
+        className={className || undefined}
       >
         {children}
       </button>

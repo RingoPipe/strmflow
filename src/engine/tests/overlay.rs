@@ -376,6 +376,8 @@ async fn test_incremental_apply_snapshot_isolates_from_concurrent_replace_drive_
             "RealtimeWebhook",
             false,
             &mut cached_read_pool,
+            None,
+            None,
         )
         .await
         .unwrap();

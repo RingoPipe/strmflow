@@ -9,6 +9,10 @@ mod tasks_logs;
 mod workflows;
 
 pub use accounts::ServiceAccountImportItem;
+pub use drives::{
+    ClearWatchChannelOutcome, ClearedWatchChannel, DriveMetadataUpsert, DriveSettingsUpdate,
+    DriveSettingsUpdateOutcome, WatchChannelCas,
+};
 pub use nodes::{CloudTransferDbBatch, DEFAULT_SELF_UPLOAD_TTL_SECS};
 
 pub const SQLITE_JOURNAL_SIZE_LIMIT_BYTES: i64 = 64 * 1024 * 1024;
@@ -439,11 +443,23 @@ impl Database {
         self.inner.writer_sem.available_permits()
     }
 
-    /// Returns the current SQLite WAL file size in bytes using a non-blocking filesystem stat.
-    pub fn wal_size_bytes(&self) -> u64 {
+    fn wal_path(&self) -> PathBuf {
         let mut wal_os = self.inner.db_path.as_os_str().to_os_string();
         wal_os.push("-wal");
-        std::fs::metadata(PathBuf::from(wal_os))
+        PathBuf::from(wal_os)
+    }
+
+    /// Returns the current SQLite WAL file size in bytes using a synchronous filesystem stat.
+    pub fn wal_size_bytes(&self) -> u64 {
+        std::fs::metadata(self.wal_path())
+            .map(|m| m.len())
+            .unwrap_or(0)
+    }
+
+    /// Returns the current SQLite WAL file size in bytes without blocking Tokio worker threads.
+    pub async fn wal_size_bytes_async(&self) -> u64 {
+        tokio::fs::metadata(self.wal_path())
+            .await
             .map(|m| m.len())
             .unwrap_or(0)
     }

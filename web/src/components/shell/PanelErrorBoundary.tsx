@@ -95,7 +95,7 @@ export class PanelErrorBoundary extends React.Component<
             <button
               type="button"
               onClick={() => window.location.reload()}
-              className="rounded text-xs text-ink-muted transition-colors hover:text-slate-900 dark:hover:text-zinc-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500/40"
+              className="rounded text-xs text-ink-muted transition-colors hover:text-slate-900 dark:hover:text-zinc-100"
             >
               刷新页面
             </button>
