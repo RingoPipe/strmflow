@@ -1730,3 +1730,141 @@ async fn test_action_sync_all_incremental_rejects_during_shutdown_and_drains_in_
         "no incremental sync jobs should have been started after shutdown"
     );
 }
+
+#[tokio::test]
+async fn test_emby_webhook_multipart_enriches_library_metadata_and_poster() {
+    use axum::routing::get;
+    use tower::ServiceExt;
+
+    let captured_custom = Arc::new(Mutex::new(Vec::<serde_json::Value>::new()));
+    let custom_cap = Arc::clone(&captured_custom);
+
+    let mock_app = axum::Router::new()
+        .route(
+            "/emby/Library/SelectableMediaFolders",
+            get(|| async {
+                Json(json!([{
+                    "Name": "新番连载",
+                    "SubFolders": [{ "Path": "/mnt2/strm/pilipili/动漫" }]
+                }]))
+            }),
+        )
+        .route(
+            "/emby/Items",
+            get(|| async {
+                Json(json!({
+                    "Items": [{
+                        "Id": "series-42",
+                        "Overview": "系列总剧情简介",
+                        "CommunityRating": 8.6,
+                        "ProviderIds": { "Tmdb": "261343", "Imdb": "tt35769369" }
+                    }]
+                }))
+            }),
+        )
+        .route(
+            "/emby/Items/series-42/Images/Primary",
+            get(|| async {
+                (
+                    [(header::CONTENT_TYPE, "image/jpeg")],
+                    vec![0xFFu8, 0xD8, 0xFF, 0xD9],
+                )
+            }),
+        )
+        .route(
+            "/notify",
+            axum::routing::post(move |Json(payload): Json<serde_json::Value>| {
+                let cap = Arc::clone(&custom_cap);
+                async move {
+                    cap.lock().push(payload);
+                    StatusCode::OK
+                }
+            }),
+        );
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let mock_handle = tokio::spawn(async move {
+        let _ = axum::serve(listener, mock_app).await;
+    });
+
+    let tmp = tempfile::TempDir::new().unwrap();
+    let mut cfg = AppConfig::default();
+    cfg.auth.enabled = false;
+    cfg.server.outbound_allowlist = vec!["127.0.0.1".to_string()];
+    cfg.emby_webhook.callback_secret = "mp-secret".into();
+    cfg.emby_webhook.push_library_new_to_notify = true;
+    cfg.emby_servers.push(EmbyServerConfig {
+        id: "emby-1".into(),
+        name: "Genshin".into(),
+        host: format!("http://{}", addr),
+        public_host: String::new(),
+        api_key: "test-key".into(),
+        enabled: true,
+        time_delay: 0,
+        refresh_on_strm: true,
+        refresh_on_metadata: false,
+        refresh_on_wash: true,
+        path_mappings: Vec::new(),
+    });
+    cfg.custom_notify.enabled = true;
+    cfg.custom_notify.url = format!("http://{}/notify", addr);
+    cfg.custom_notify.method = "POST".into();
+    cfg.custom_notify.body_template = r#"{"title":"{{title}}","content":"{{content}}"}"#.into();
+
+    let state = build_test_api_state(tmp.path(), &cfg);
+    let app = build_router(state.clone());
+
+    let data_json = serde_json::to_string(&json!({
+        "Event": "library.new",
+        "Item": {
+            "Id": "ep-99",
+            "SeriesId": "series-42",
+            "Type": "Episode",
+            "Name": "第9话",
+            "SeriesName": "弹珠汽水瓶里的千岁同学",
+            "ParentIndexNumber": 1,
+            "IndexNumber": 9,
+            "Path": "/mnt2/strm/pilipili/动漫/千岁同学/Season 1/S01E09.strm"
+        }
+    }))
+    .unwrap();
+    let boundary = "----EmbyMultipartBoundary";
+    let body = format!(
+        "--{b}\r\nContent-Disposition: form-data; name=\"data\"\r\nContent-Type: application/json\r\n\r\n{json}\r\n--{b}--\r\n",
+        b = boundary,
+        json = data_json
+    );
+
+    let resp = app
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/webhook/emby?token=mp-secret")
+                .header(
+                    header::CONTENT_TYPE,
+                    format!("multipart/form-data; boundary={}", boundary),
+                )
+                .body(Body::from(body))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+
+    {
+        let payloads = captured_custom.lock();
+        assert_eq!(payloads.len(), 1);
+        assert_eq!(payloads[0]["title"], "Emby 新媒体入库通知");
+        let content = payloads[0]["content"].as_str().unwrap_or_default();
+        assert!(content.contains("弹珠汽水瓶里的千岁同学 S01 E09"));
+        assert!(content.contains("评分：8.6/10"));
+        assert!(content.contains("媒体库：新番连载"));
+        assert!(content.contains("TMDB ID：261343"));
+        assert!(content.contains("IMDB ID：tt35769369"));
+        assert!(content.contains("系列总剧情简介"));
+    }
+
+    state.coord.shutdown_log_writer().await;
+    mock_handle.abort();
+}

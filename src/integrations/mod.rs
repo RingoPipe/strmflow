@@ -17,6 +17,7 @@ pub use crate::path_utils::{is_strict_descendant_path, norm_slash_path, parent_s
 pub use emby::{EmbyLibraryBrief, EmbyTestResult};
 #[allow(unused_imports)]
 pub use events::{optimize_deep_refresh_paths, optimize_downstream_events};
+pub use notifications::EmbyMediaNotifyCard;
 pub use rclone::RcloneRefreshHint;
 
 use crate::models::*;
@@ -336,6 +337,24 @@ impl IntegrationDispatcher {
     ) -> Vec<String> {
         notifications::broadcast_notification(self, cfg, proxy_client, category, title, content)
             .await
+    }
+
+    pub async fn enrich_emby_media_card(
+        &self,
+        servers: &[EmbyServerConfig],
+        payload: &serde_json::Value,
+        uploaded_image: Option<(Vec<u8>, &'static str)>,
+    ) -> EmbyMediaNotifyCard {
+        emby::enrich_emby_media_card(self, servers, payload, uploaded_image).await
+    }
+
+    pub async fn broadcast_emby_media_notification(
+        &self,
+        cfg: &AppConfig,
+        proxy_client: &Client,
+        card: &EmbyMediaNotifyCard,
+    ) -> Vec<String> {
+        notifications::broadcast_emby_media_notification(self, cfg, proxy_client, card).await
     }
 
     pub async fn send_telegram(
