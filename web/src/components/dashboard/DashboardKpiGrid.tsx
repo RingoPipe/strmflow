@@ -27,7 +27,7 @@ export function DashboardKpiGrid({
       <button
         type="button"
         onClick={() => onNavigate('emby')}
-        className="group text-left cursor-pointer rounded-xl border border-slate-200/85 dark:border-zinc-800/90 surface-card hover:border-blue-400/75 dark:hover:border-blue-500/60 hover:shadow-card-hover hover:-translate-y-0.5 active:translate-y-0 p-5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500/40 transition-all duration-200"
+        className="group text-left cursor-pointer rounded-xl border border-slate-200/85 dark:border-zinc-800/90 surface-card hover:border-blue-400/75 dark:hover:border-blue-500/60 hover:shadow-card-hover hover:-translate-y-0.5 active:translate-y-0 p-5 transition-all duration-200"
       >
         <div className="flex items-center justify-between">
           <span className="text-[13px] font-medium text-ink-muted">Emby 媒体库规模</span>
@@ -51,7 +51,7 @@ export function DashboardKpiGrid({
       <button
         type="button"
         onClick={() => onNavigate('records')}
-        className="group text-left cursor-pointer rounded-xl border border-slate-200/85 dark:border-zinc-800/90 surface-card hover:border-emerald-400/75 dark:hover:border-emerald-500/60 hover:shadow-card-hover hover:-translate-y-0.5 active:translate-y-0 p-5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500/40 transition-all duration-200"
+        className="group text-left cursor-pointer rounded-xl border border-slate-200/85 dark:border-zinc-800/90 surface-card hover:border-emerald-400/75 dark:hover:border-emerald-500/60 hover:shadow-card-hover hover:-translate-y-0.5 active:translate-y-0 p-5 transition-all duration-200"
       >
         <div className="flex items-center justify-between">
           <span className="text-[13px] font-medium text-ink-muted">今日媒体变更</span>
@@ -79,7 +79,7 @@ export function DashboardKpiGrid({
       <button
         type="button"
         onClick={() => onNavigate('drives')}
-        className="group text-left cursor-pointer rounded-xl border border-slate-200/85 dark:border-zinc-800/90 surface-card hover:border-amber-400/75 dark:hover:border-amber-500/60 hover:shadow-card-hover hover:-translate-y-0.5 active:translate-y-0 p-5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500/40 transition-all duration-200"
+        className="group text-left cursor-pointer rounded-xl border border-slate-200/85 dark:border-zinc-800/90 surface-card hover:border-amber-400/75 dark:hover:border-amber-500/60 hover:shadow-card-hover hover:-translate-y-0.5 active:translate-y-0 p-5 transition-all duration-200"
       >
         <div className="flex items-center justify-between">
           <span className="text-[13px] font-medium text-ink-muted">实时推送与网盘</span>
@@ -101,7 +101,7 @@ export function DashboardKpiGrid({
       <button
         type="button"
         onClick={() => onNavigate('tasks')}
-        className="group text-left cursor-pointer rounded-xl border border-slate-200/85 dark:border-zinc-800/90 surface-card hover:border-violet-400/75 dark:hover:border-violet-500/60 hover:shadow-card-hover hover:-translate-y-0.5 active:translate-y-0 p-5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500/40 transition-all duration-200"
+        className="group text-left cursor-pointer rounded-xl border border-slate-200/85 dark:border-zinc-800/90 surface-card hover:border-violet-400/75 dark:hover:border-violet-500/60 hover:shadow-card-hover hover:-translate-y-0.5 active:translate-y-0 p-5 transition-all duration-200"
       >
         <div className="flex items-center justify-between">
           <span className="text-[13px] font-medium text-ink-muted">同步任务与联动</span>

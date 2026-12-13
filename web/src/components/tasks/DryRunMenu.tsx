@@ -3,7 +3,7 @@ import type { SyncTask, SyncTriggerMode } from '../../types';
 import { btnGhostCls, PopoverMenu, PopoverMenuItem } from '../UiPrimitives';
 
 const dryRunItemCls =
-  'w-full text-left px-3 py-1.5 cursor-pointer hover:bg-slate-100/90 dark:hover:bg-zinc-800 focus:bg-slate-100/90 dark:focus:bg-zinc-800 data-[highlighted]:bg-slate-100/90 dark:data-[highlighted]:bg-zinc-800 text-slate-700 dark:text-zinc-200 focus:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-blue-500/50 transition-colors duration-150';
+  'w-full text-left px-3 py-1.5 cursor-pointer hover:bg-slate-100/90 dark:hover:bg-zinc-800 focus:bg-slate-100/90 dark:focus:bg-zinc-800 data-[highlighted]:bg-slate-100/90 dark:data-[highlighted]:bg-zinc-800 text-slate-700 dark:text-zinc-200 focus-visible:outline-offset-[-2px] transition-colors duration-150';
 
 export function DryRunMenu({
   task,

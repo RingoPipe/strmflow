@@ -26,10 +26,10 @@ interface FilePaneContextMenuProps {
 }
 
 const defaultItemCls =
-  'w-full flex items-center gap-2 px-3 py-1.5 cursor-pointer hover:bg-slate-100 dark:hover:bg-zinc-800 focus:bg-slate-100 dark:focus:bg-zinc-800 data-[highlighted]:bg-slate-100 dark:data-[highlighted]:bg-zinc-800 focus:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-blue-500 text-left';
+  'w-full flex items-center gap-2 px-3 py-1.5 cursor-pointer hover:bg-slate-100 dark:hover:bg-zinc-800 focus:bg-slate-100 dark:focus:bg-zinc-800 data-[highlighted]:bg-slate-100 dark:data-[highlighted]:bg-zinc-800 focus-visible:outline-offset-[-2px] text-left';
 
 const defaultItemBetweenCls =
-  'w-full flex items-center justify-between gap-2 px-3 py-1.5 cursor-pointer hover:bg-slate-100 dark:hover:bg-zinc-800 focus:bg-slate-100 dark:focus:bg-zinc-800 data-[highlighted]:bg-slate-100 dark:data-[highlighted]:bg-zinc-800 focus:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-blue-500 text-left';
+  'w-full flex items-center justify-between gap-2 px-3 py-1.5 cursor-pointer hover:bg-slate-100 dark:hover:bg-zinc-800 focus:bg-slate-100 dark:focus:bg-zinc-800 data-[highlighted]:bg-slate-100 dark:data-[highlighted]:bg-zinc-800 focus-visible:outline-offset-[-2px] text-left';
 
 const separatorCls = 'my-1 border-t border-slate-100 dark:border-zinc-800';
 
@@ -43,7 +43,7 @@ function MenuItem({
   children: ReactNode;
 }) {
   return (
-    <DropdownMenu.Item tabIndex={-1} onSelect={onSelect} className={className}>
+    <DropdownMenu.Item onSelect={onSelect} className={className}>
       {children}
     </DropdownMenu.Item>
   );
@@ -169,7 +169,7 @@ export function FilePaneContextMenu({ ctrl }: FilePaneContextMenuProps) {
                     onClose(false);
                     handleOpenEntry(entry);
                   }}
-                  className="w-full flex items-center gap-2 px-3 py-1.5 cursor-pointer hover:bg-blue-50 dark:hover:bg-blue-950/50 hover:text-blue-600 dark:hover:text-blue-400 focus:bg-blue-50 dark:focus:bg-blue-950/50 focus:text-blue-600 dark:focus:text-blue-400 data-[highlighted]:bg-blue-50 dark:data-[highlighted]:bg-blue-950/50 data-[highlighted]:text-blue-600 dark:data-[highlighted]:text-blue-400 focus:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-blue-500 text-left"
+                  className="w-full flex items-center gap-2 px-3 py-1.5 cursor-pointer hover:bg-blue-50 dark:hover:bg-blue-950/50 hover:text-blue-600 dark:hover:text-blue-400 focus:bg-blue-50 dark:focus:bg-blue-950/50 focus:text-blue-600 dark:focus:text-blue-400 data-[highlighted]:bg-blue-50 dark:data-[highlighted]:bg-blue-950/50 data-[highlighted]:text-blue-600 dark:data-[highlighted]:text-blue-400 focus-visible:outline-offset-[-2px] text-left"
                 >
                   {activeMenu.targetEntry.is_dir ? (
                     <>
@@ -195,7 +195,7 @@ export function FilePaneContextMenu({ ctrl }: FilePaneContextMenuProps) {
                     onClose(false);
                     setShowSyncModal(true);
                   }}
-                  className="w-full flex items-center gap-2 px-3 py-1.5 cursor-pointer hover:bg-emerald-50 dark:hover:bg-emerald-950/40 focus:bg-emerald-50 dark:focus:bg-emerald-950/40 data-[highlighted]:bg-emerald-50 dark:data-[highlighted]:bg-emerald-950/40 focus:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-emerald-500 text-emerald-700 dark:text-emerald-300 text-left font-medium"
+                  className="w-full flex items-center gap-2 px-3 py-1.5 cursor-pointer hover:bg-emerald-50 dark:hover:bg-emerald-950/40 focus:bg-emerald-50 dark:focus:bg-emerald-950/40 data-[highlighted]:bg-emerald-50 dark:data-[highlighted]:bg-emerald-950/40 focus-visible:outline-offset-[-2px] text-emerald-700 dark:text-emerald-300 text-left font-medium"
                 >
                   <FolderSync className="h-3.5 w-3.5" aria-hidden="true" /> 同步到本地...
                 </MenuItem>
@@ -341,7 +341,7 @@ export function FilePaneContextMenu({ ctrl }: FilePaneContextMenuProps) {
                       onClose(false);
                       void handleDelete(batch);
                     }}
-                    className="w-full flex items-center justify-between gap-2 px-3 py-1.5 cursor-pointer hover:bg-red-50 dark:hover:bg-red-950/50 focus:bg-red-50 dark:focus:bg-red-950/50 data-[highlighted]:bg-red-50 dark:data-[highlighted]:bg-red-950/50 focus:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-red-500 text-red-600 dark:text-red-400 text-left"
+                    className="w-full flex items-center justify-between gap-2 px-3 py-1.5 cursor-pointer hover:bg-red-50 dark:hover:bg-red-950/50 focus:bg-red-50 dark:focus:bg-red-950/50 data-[highlighted]:bg-red-50 dark:data-[highlighted]:bg-red-950/50 focus-visible:outline-focus-ring-danger focus-visible:outline-offset-[-2px] text-red-600 dark:text-red-400 text-left"
                   >
                     <span className="flex items-center gap-2">
                       <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />{' '}

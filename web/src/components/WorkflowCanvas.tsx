@@ -262,7 +262,7 @@ export function WorkflowCanvas({
           startPan(e.clientX, e.clientY);
         }
       }}
-      className="relative h-full w-full overflow-hidden select-none touch-none bg-slate-50 dark:bg-zinc-950 cursor-grab active:cursor-grabbing focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 focus-visible:ring-inset"
+      className="relative h-full w-full overflow-hidden select-none touch-none bg-slate-50 dark:bg-zinc-950 cursor-grab active:cursor-grabbing focus-visible:outline-offset-[-2px]"
       style={{
         backgroundImage: 'radial-gradient(circle, rgba(148,163,184,0.32) 1px, transparent 1px)',
         backgroundSize: `${20 * zoom}px ${20 * zoom}px`,
@@ -302,7 +302,7 @@ export function WorkflowCanvas({
               setPendingConnection(null);
               announce('已取消连线');
             }}
-            className="rounded border border-blue-200 dark:border-blue-700 bg-surface-card px-2 py-0.5 text-[11px] font-medium text-blue-700 dark:text-blue-300 hover:bg-blue-100 dark:hover:bg-blue-900/50 focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500"
+            className="rounded border border-blue-200 dark:border-blue-700 bg-surface-card px-2 py-0.5 text-[11px] font-medium text-blue-700 dark:text-blue-300 hover:bg-blue-100 dark:hover:bg-blue-900/50"
           >
             取消
           </button>

@@ -126,7 +126,7 @@ export function MediaPosterWall({
                 href={item.emby_web_url || '#'}
                 target="_blank"
                 rel="noreferrer"
-                className={`group block space-y-1.5 rounded-lg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 focus-visible:ring-offset-2 dark:focus-visible:ring-offset-zinc-900 ${
+                className={`group block space-y-1.5 rounded-lg ${
                   wallExpanded ? 'min-w-0' : 'w-[116px] shrink-0'
                 }`}
               >

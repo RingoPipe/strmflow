@@ -394,7 +394,8 @@ describe('FilePaneContextMenu keyboard accessibility and ARIA semantics', () => 
 
     const items = within(menu).getAllByRole('menuitem');
     expect(items.length).toBeGreaterThanOrEqual(6);
-    items.forEach((item) => {
+    expect(items[0]).toHaveAttribute('tabindex', '0');
+    items.slice(1).forEach((item) => {
       expect(item).toHaveAttribute('tabindex', '-1');
     });
     expect(within(menu).getAllByRole('separator').length).toBeGreaterThanOrEqual(2);
@@ -405,6 +406,8 @@ describe('FilePaneContextMenu keyboard accessibility and ARIA semantics', () => 
     // ArrowDown moves to second item
     await user.keyboard('{ArrowDown}');
     expect(items[1]).toHaveFocus();
+    expect(items[1]).toHaveAttribute('tabindex', '0');
+    expect(items[0]).toHaveAttribute('tabindex', '-1');
 
     // End moves to last item
     await user.keyboard('{End}');
@@ -496,13 +499,14 @@ describe('FilePaneContextMenu keyboard accessibility and ARIA semantics', () => 
     await user.click(screen.getByRole('button', { name: '跳转路径' }));
     const pathInput = screen.getByRole('textbox', { name: '输入目录路径' });
     expect(pathInput).toHaveClass(
-      'focus-visible:outline-none',
       'focus-visible:border-blue-600',
-      'dark:focus-visible:border-blue-500',
-      'focus-visible:ring-2',
+      'dark:focus-visible:border-blue-500'
+    );
+    expect(pathInput).not.toHaveClass(
+      'focus:outline-none',
+      'focus-visible:outline-none',
       'focus-visible:ring-blue-500/40'
     );
-    expect(pathInput).not.toHaveClass('focus:outline-none');
   });
 
   it('lazy-loads AddCustomRootModal and BatchRenameModal on demand', async () => {

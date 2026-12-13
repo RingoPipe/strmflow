@@ -83,7 +83,7 @@ export function LiveLogsToolbar({
               onClick={onToggleAutoScrollLock}
               className={
                 autoScrollLock
-                  ? 'inline-flex items-center justify-center gap-1.5 h-9 max-lg:h-auto max-lg:min-h-[44px] max-lg:min-w-[44px] rounded-lg border border-border-info bg-surface-info hover:bg-surface-info-hover px-3.5 text-[13px] leading-none font-semibold text-ink-info shadow-[0_1px_2px_rgba(15,23,42,0.03)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500/40 transition-all duration-150 shrink-0'
+                  ? 'inline-flex items-center justify-center gap-1.5 h-9 max-lg:h-auto max-lg:min-h-[44px] max-lg:min-w-[44px] rounded-lg border border-border-info bg-surface-info hover:bg-surface-info-hover px-3.5 text-[13px] leading-none font-semibold text-ink-info shadow-[0_1px_2px_rgba(15,23,42,0.03)] transition-all duration-150 shrink-0'
                   : btnSecondaryCls
               }
             >
@@ -96,7 +96,7 @@ export function LiveLogsToolbar({
             onClick={onTogglePause}
             className={
               paused
-                ? 'inline-flex items-center justify-center gap-1.5 h-9 max-lg:h-auto max-lg:min-h-[44px] max-lg:min-w-[44px] rounded-lg border border-border-warning bg-surface-warning hover:bg-surface-warning-hover px-3.5 text-[13px] leading-none font-medium text-ink-warning shadow-[0_1px_2px_rgba(15,23,42,0.03)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-500/40 transition-all duration-150 shrink-0'
+                ? 'inline-flex items-center justify-center gap-1.5 h-9 max-lg:h-auto max-lg:min-h-[44px] max-lg:min-w-[44px] rounded-lg border border-border-warning bg-surface-warning hover:bg-surface-warning-hover px-3.5 text-[13px] leading-none font-medium text-ink-warning shadow-[0_1px_2px_rgba(15,23,42,0.03)] transition-all duration-150 shrink-0'
                 : btnSecondaryCls
             }
           >

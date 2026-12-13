@@ -90,10 +90,13 @@ describe('CanvasEdgesLayer', () => {
     expect(trueEdge).toHaveAttribute('aria-pressed', 'true');
     expect(falseEdge).toHaveAttribute('aria-pressed', 'false');
 
-    // Out edge uses slate stroke, selected true edge uses blue highlight + halo, false edge uses amber
+    // Out edge uses slate stroke, selected true edge uses opaque high-contrast focus stroke, false edge uses amber
     expect(outEdge.querySelector('path[marker-end="url(#wf-arrow-slate)"]')).toBeInTheDocument();
     expect(trueEdge.querySelector('path[marker-end="url(#wf-arrow-blue)"]')).toBeInTheDocument();
-    expect(trueEdge.querySelector('path[stroke-width="8"]')).toBeInTheDocument();
+    const highlightPath = trueEdge.querySelector('path[stroke-width="4.5"]');
+    expect(highlightPath).toBeInTheDocument();
+    expect(highlightPath).toHaveAttribute('stroke', 'var(--focus-ring-color)');
+    expect(highlightPath).not.toHaveAttribute('stroke-opacity');
     expect(falseEdge.querySelector('path[marker-end="url(#wf-arrow-amber)"]')).toBeInTheDocument();
 
     // Verify SVG defs markers exist

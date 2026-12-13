@@ -85,7 +85,7 @@ export function WorkflowInspector({
       <TabPanel
         id={`${tabsPrefix}-panel-${rightMode}`}
         labelledBy={`${tabsPrefix}-tab-${rightMode}`}
-        className="flex-1 xl:overflow-y-auto p-3.5 space-y-3 text-xs focus:outline-none"
+        className="flex-1 xl:overflow-y-auto p-3.5 space-y-3 text-xs"
       >
         {rightMode === 'runs' ? (
           <WorkflowRunsPanel
