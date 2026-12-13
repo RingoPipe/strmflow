@@ -3,16 +3,20 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   clearSseLogs,
   formatLogTimestamp,
+  reconnectSse,
   seedSseLogs,
   syncSseConnection,
   useSseConnected,
   useSseLogArrivalCount,
   useSseLogs,
+  useSseStatus,
 } from './sseLogStore';
-import { MockEventSource } from '../test/setup';
+import { installFetchRouter } from '../test/fixtures';
+import { fetchMock, MockEventSource } from '../test/setup';
 
 describe('sseLogStore batching, pre-formatted timestamps, and monotonic arrival counter', () => {
   afterEach(() => {
+    vi.useRealTimers();
     vi.restoreAllMocks();
   });
 
@@ -264,5 +268,208 @@ describe('sseLogStore batching, pre-formatted timestamps, and monotonic arrival 
 
     expect(result.current).toHaveLength(1);
     expect(result.current[0].message).toBe('valid-after-malformed');
+  });
+
+  it('retries closed EventSource with capped exponential backoff and resets retry count on open or manual reconnect', () => {
+    vi.useFakeTimers();
+    vi.spyOn(Math, 'random').mockReturnValue(0);
+
+    const { result } = renderHook(() => ({
+      status: useSseStatus(),
+      connected: useSseConnected(),
+    }));
+
+    expect(result.current.status).toBe('disconnected');
+
+    act(() => {
+      syncSseConnection(true);
+    });
+    expect(result.current.status).toBe('reconnecting');
+    expect(MockEventSource.instances).toHaveLength(1);
+
+    act(() => {
+      MockEventSource.instances[0].close();
+      MockEventSource.instances[0].emitError();
+    });
+    expect(result.current.status).toBe('disconnected');
+    expect(result.current.connected).toBe(false);
+
+    act(() => {
+      vi.advanceTimersByTime(999);
+    });
+    expect(MockEventSource.instances).toHaveLength(1);
+
+    act(() => {
+      vi.advanceTimersByTime(1);
+    });
+    expect(MockEventSource.instances).toHaveLength(2);
+    expect(result.current.status).toBe('reconnecting');
+
+    act(() => {
+      MockEventSource.instances[1].close();
+      MockEventSource.instances[1].emitError();
+    });
+    expect(result.current.status).toBe('disconnected');
+
+    act(() => {
+      vi.advanceTimersByTime(1999);
+    });
+    expect(MockEventSource.instances).toHaveLength(2);
+
+    act(() => {
+      vi.advanceTimersByTime(1);
+    });
+    expect(MockEventSource.instances).toHaveLength(3);
+
+    act(() => {
+      MockEventSource.instances[2].close();
+      MockEventSource.instances[2].emitError();
+    });
+
+    act(() => {
+      reconnectSse();
+    });
+    expect(MockEventSource.instances).toHaveLength(4);
+    expect(result.current.status).toBe('reconnecting');
+
+    act(() => {
+      vi.advanceTimersByTime(4000);
+    });
+    expect(MockEventSource.instances).toHaveLength(4);
+
+    act(() => {
+      MockEventSource.instances[3].close();
+      MockEventSource.instances[3].emitError();
+    });
+    act(() => {
+      vi.advanceTimersByTime(1000);
+    });
+    expect(MockEventSource.instances).toHaveLength(5);
+  });
+
+  it('cancels pending backoff timers and aborts in-flight backfill on syncSseConnection(false)', async () => {
+    vi.useFakeTimers();
+    vi.spyOn(Math, 'random').mockReturnValue(0);
+
+    let capturedSignal: AbortSignal | undefined;
+    fetchMock.mockImplementation((_input, init) => {
+      capturedSignal = init?.signal ?? undefined;
+      return new Promise(() => {});
+    });
+
+    const { result } = renderHook(() => useSseStatus());
+
+    act(() => {
+      syncSseConnection(true);
+      MockEventSource.instances[0].emitOpen();
+    });
+    expect(result.current).toBe('connected');
+
+    act(() => {
+      MockEventSource.instances[0].close();
+      MockEventSource.instances[0].emitError();
+    });
+    expect(result.current).toBe('disconnected');
+
+    act(() => {
+      syncSseConnection(false);
+    });
+    act(() => {
+      vi.advanceTimersByTime(60000);
+    });
+    expect(MockEventSource.instances).toHaveLength(1);
+    expect(result.current).toBe('disconnected');
+
+    act(() => {
+      syncSseConnection(true);
+      MockEventSource.instances[1].emitOpen();
+      MockEventSource.instances[1].emitError();
+      MockEventSource.instances[1].emitOpen();
+    });
+    expect(capturedSignal).toBeDefined();
+    expect(capturedSignal?.aborted).toBe(false);
+
+    act(() => {
+      syncSseConnection(false);
+    });
+    expect(capturedSignal?.aborted).toBe(true);
+  });
+
+  it('backfills missed logs on reconnect with composite deduplication across server restarts', async () => {
+    vi.spyOn(globalThis, 'requestAnimationFrame').mockImplementation((cb) => {
+      cb(16);
+      return 1;
+    });
+
+    const backfillPayload = [
+      {
+        id: 1,
+        timestamp: '2026-01-01T12:00:00Z',
+        level: 'INFO',
+        scope: 'sync',
+        message: 'before-drop',
+      },
+      {
+        id: 2,
+        timestamp: '2026-01-01T12:00:02Z',
+        level: 'WARN',
+        scope: 'sync',
+        message: 'missed-during-drop',
+      },
+      {
+        id: 1,
+        timestamp: '2026-01-01T12:00:05Z',
+        level: 'INFO',
+        scope: 'sync',
+        message: 'after-server-restart-same-id',
+      },
+    ];
+
+    const calls = installFetchRouter({
+      'GET /api/logs': () => backfillPayload,
+    });
+
+    seedSseLogs([
+      {
+        id: 1,
+        timestamp: '2026-01-01T12:00:00Z',
+        level: 'INFO',
+        scope: 'sync',
+        message: 'before-drop',
+      },
+    ]);
+
+    const { result } = renderHook(() => ({
+      logs: useSseLogs(),
+      arrivalCount: useSseLogArrivalCount(),
+    }));
+    const initialArrivals = result.current.arrivalCount;
+
+    act(() => {
+      syncSseConnection(true);
+      MockEventSource.instances[0].emitOpen();
+    });
+    expect(calls.filter((c) => c.url === '/api/logs')).toHaveLength(0);
+
+    act(() => {
+      MockEventSource.instances[0].close();
+      MockEventSource.instances[0].emitError();
+      reconnectSse();
+    });
+
+    await act(async () => {
+      MockEventSource.instances[1].emitOpen();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    expect(calls.filter((c) => c.url === '/api/logs')).toHaveLength(1);
+    expect(result.current.logs).toHaveLength(3);
+    expect(result.current.logs.map((entry) => entry.message)).toEqual([
+      'before-drop',
+      'missed-during-drop',
+      'after-server-restart-same-id',
+    ]);
+    expect(result.current.arrivalCount - initialArrivals).toBe(2);
   });
 });

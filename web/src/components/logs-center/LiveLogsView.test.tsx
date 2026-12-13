@@ -195,4 +195,41 @@ describe('LiveLogsView', () => {
     expect(logRegion).toHaveClass('flex-1', 'min-h-[240px]', 'overflow-y-auto');
     expect(logRegion).not.toHaveClass('h-[calc(100vh-165px)]', 'min-h-[440px]');
   });
+
+  it('displays disconnect banner and manual reconnect controls when disconnected and hides them once reconnected', async () => {
+    const user = userEvent.setup();
+    const { container } = renderLiveLogs();
+
+    expect(screen.getByRole('status')).toHaveTextContent('SSE 已断开');
+    expect(screen.getByRole('alert')).toHaveTextContent('实时日志流已断开，新日志暂不会自动推送。');
+    expect(screen.getByRole('button', { name: /重新连接/ })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: '立即重连' })).toBeInTheDocument();
+
+    const disconnectedAxe = await axe.run(container, {
+      rules: { 'color-contrast': { enabled: false } },
+    });
+    expect(disconnectedAxe.violations).toEqual([]);
+
+    await user.click(screen.getByRole('button', { name: '立即重连' }));
+    expect(MockEventSource.instances).toHaveLength(1);
+    expect(screen.getByRole('status')).toHaveTextContent('SSE 重连中');
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+
+    act(() => {
+      MockEventSource.instances[0].emitOpen();
+    });
+    expect(screen.queryByRole('status')).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /重新连接/ })).not.toBeInTheDocument();
+
+    act(() => {
+      MockEventSource.instances[0].close();
+      MockEventSource.instances[0].emitError();
+    });
+    expect(screen.getByRole('alert')).toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: /重新连接/ }));
+    expect(MockEventSource.instances).toHaveLength(2);
+    expect(screen.getByRole('status')).toHaveTextContent('SSE 重连中');
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+  });
 });
