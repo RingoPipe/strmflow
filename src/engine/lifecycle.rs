@@ -46,15 +46,33 @@ impl Drop for ActiveJobGuard {
     }
 }
 
+pub struct ShutdownControlGuard {
+    control: Arc<JobControl>,
+    watcher: Option<tokio::task::JoinHandle<()>>,
+}
+
+impl ShutdownControlGuard {
+    pub fn control(&self) -> &JobControl {
+        &self.control
+    }
+}
+
+impl Drop for ShutdownControlGuard {
+    fn drop(&mut self) {
+        if let Some(handle) = self.watcher.take() {
+            handle.abort();
+        }
+    }
+}
+
 impl SyncCoordinator {
-    pub fn begin_job(
-        &self,
+    fn build_active_job(
         kind: &str,
         target_id: &str,
         target_name: &str,
         action_label: &str,
         phase: &str,
-    ) -> ActiveJobGuard {
+    ) -> (String, ActiveJob, Arc<JobControl>) {
         let id = Uuid::new_v4().to_string();
         let can_pause = matches!(
             kind,
@@ -65,6 +83,7 @@ impl SyncCoordinator {
             "tree_pull"
                 | "task_sync"
                 | "drive_dedupe"
+                | "drive_inc"
                 | "sa_provision"
                 | "sa_cleanup"
                 | "workflow"
@@ -86,6 +105,19 @@ impl SyncCoordinator {
             can_cancel,
         };
         let control = Arc::new(JobControl::new());
+        (id, job, control)
+    }
+
+    pub fn begin_job(
+        &self,
+        kind: &str,
+        target_id: &str,
+        target_name: &str,
+        action_label: &str,
+        phase: &str,
+    ) -> ActiveJobGuard {
+        let (id, job, control) =
+            Self::build_active_job(kind, target_id, target_name, action_label, phase);
         {
             let mut state = self.active_jobs.lock();
             state.jobs.push(job);
@@ -98,6 +130,81 @@ impl SyncCoordinator {
             state: self.active_jobs.clone(),
             control,
             drain_notify: self.drain_notify.clone(),
+        }
+    }
+
+    /// Atomically checks shutdown state and `(kind, target_id)` uniqueness under
+    /// `self.active_jobs.lock()` before inserting a new `ActiveJob` and `JobControl`.
+    pub fn try_begin_unique_job(
+        &self,
+        kind: &str,
+        target_id: &str,
+        target_name: &str,
+        action_label: &str,
+        phase: &str,
+    ) -> Option<ActiveJobGuard> {
+        let (id, job, control) =
+            Self::build_active_job(kind, target_id, target_name, action_label, phase);
+        {
+            let mut state = self.active_jobs.lock();
+            if self.is_shutting_down()
+                || state
+                    .jobs
+                    .iter()
+                    .any(|j| j.kind == kind && j.target_id == target_id)
+            {
+                return None;
+            }
+            state.jobs.push(job);
+            state.controls.insert(id.clone(), control.clone());
+        }
+        crate::metrics::inc_active_job(kind);
+        Some(ActiveJobGuard {
+            id,
+            kind: kind.to_string(),
+            state: self.active_jobs.clone(),
+            control,
+            drain_notify: self.drain_notify.clone(),
+        })
+    }
+
+    /// Creates a `JobControl` automatically cancelled when the coordinator's `shutdown_rx`
+    /// transitions to `true`, without registering an `ActiveJob` banner in `/api/jobs/active`.
+    pub fn shutdown_linked_control(&self) -> ShutdownControlGuard {
+        let control = Arc::new(JobControl::new());
+        if self.is_shutting_down() {
+            control.cancel();
+            return ShutdownControlGuard {
+                control,
+                watcher: None,
+            };
+        }
+        let mut rx = self.shutdown_rx();
+        let ctrl_bg = Arc::clone(&control);
+        let watcher = tokio::spawn(async move {
+            super::wait_for_shutdown(&mut rx).await;
+            ctrl_bg.cancel();
+        });
+        ShutdownControlGuard {
+            control,
+            watcher: Some(watcher),
+        }
+    }
+
+    pub fn update_job_metadata(
+        &self,
+        job_id: &str,
+        target_name: impl Into<String>,
+        phase: impl Into<String>,
+    ) {
+        let target_name_s = target_name.into();
+        let phase_s = phase.into();
+        let mut state = self.active_jobs.lock();
+        if let Some(j) = state.jobs.iter_mut().find(|x| x.id == job_id) {
+            j.target_name = target_name_s;
+            if j.state != "cancelling" {
+                j.phase = phase_s;
+            }
         }
     }
 

@@ -524,3 +524,87 @@ async fn test_http_task_folder_mapping_local_mount_path_confinement() {
         "ok-meta"
     );
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn test_create_and_update_task_respect_blocking_fs_semaphore() {
+    use std::sync::Arc;
+    use std::time::Duration;
+    use tower::ServiceExt;
+
+    let tmp = tempfile::TempDir::new().unwrap();
+    let work_tmp = tempfile::TempDir::new().unwrap();
+    let strm_dir = work_tmp.path().join("strm_out");
+    std::fs::create_dir_all(&strm_dir).unwrap();
+    let mut cfg = AppConfig::default();
+    cfg.logging.log_save_enabled = false;
+    let token = cfg.auth.api_token.clone();
+    let mut state = build_test_api_state(tmp.path(), &cfg);
+    let coord = state.coord.clone();
+    let bounded_sem = Arc::new(tokio::sync::Semaphore::new(1));
+    state.blocking_fs_semaphore = Arc::clone(&bounded_sem);
+
+    let app = crate::api::build_router(state);
+    let task = sample_valid_sync_task(&strm_dir);
+    let body = serde_json::to_string(&task).unwrap();
+
+    // Verify POST /api/tasks waits when blocking_fs_semaphore is exhausted.
+    let held_create = bounded_sem.clone().acquire_owned().await.unwrap();
+    let app_create = app.clone();
+    let token_create = token.clone();
+    let body_create = body.clone();
+    let mut create_handle = tokio::spawn(async move {
+        app_create
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/tasks")
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .header(header::AUTHORIZATION, format!("Bearer {}", token_create))
+                    .body(Body::from(body_create))
+                    .unwrap(),
+            )
+            .await
+            .unwrap()
+    });
+    assert!(
+        tokio::time::timeout(Duration::from_millis(80), &mut create_handle)
+            .await
+            .is_err(),
+        "create_task must wait when blocking_fs_semaphore is exhausted"
+    );
+    drop(held_create);
+    let create_resp = tokio::time::timeout(Duration::from_secs(2), create_handle)
+        .await
+        .expect("create_task must complete once permit is released")
+        .unwrap();
+    assert_eq!(create_resp.status(), StatusCode::OK);
+
+    // Verify PUT /api/tasks/:id waits when blocking_fs_semaphore is exhausted.
+    let held_update = bounded_sem.clone().acquire_owned().await.unwrap();
+    let mut update_handle = tokio::spawn(async move {
+        app.oneshot(
+            Request::builder()
+                .method("PUT")
+                .uri(format!("/api/tasks/{}", task.id))
+                .header(header::CONTENT_TYPE, "application/json")
+                .header(header::AUTHORIZATION, format!("Bearer {}", token))
+                .body(Body::from(body))
+                .unwrap(),
+        )
+        .await
+        .unwrap()
+    });
+    assert!(
+        tokio::time::timeout(Duration::from_millis(80), &mut update_handle)
+            .await
+            .is_err(),
+        "update_task must wait when blocking_fs_semaphore is exhausted"
+    );
+    drop(held_update);
+    let update_resp = tokio::time::timeout(Duration::from_secs(2), update_handle)
+        .await
+        .expect("update_task must complete once permit is released")
+        .unwrap();
+    assert_eq!(update_resp.status(), StatusCode::OK);
+    coord.shutdown_log_writer().await;
+}

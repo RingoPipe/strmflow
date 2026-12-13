@@ -1,5 +1,7 @@
 use super::helpers::{is_pure_attribute_touch, should_use_sync_rclone_barrier};
-use super::locks::{lock_mutex_cancellable, lock_mutex_owned_cancellable, StrmDirLockGuard};
+use super::locks::{
+    lock_mutex_cancellable, lock_mutex_owned_cancellable, sleep_cancellable, StrmDirLockGuard,
+};
 use super::overlay::{IncrementalApplySnapshot, ResolvedCloudChange, StagedTreeOverlay};
 use super::pool::ResolvedReadPool;
 use super::task_apply::TaskDeferredTransferCtx;
@@ -102,13 +104,12 @@ struct IncrementalRunCtx<'a> {
     trigger_source: &'a str,
     dry_run: bool,
     inc_job_id: Option<&'a str>,
-    parent_ctrl: Option<&'a JobControl>,
-    transfer_ctrl: Option<Arc<JobControl>>,
+    effective_ctrl: Option<&'a Arc<JobControl>>,
 }
 
-impl IncrementalRunCtx<'_> {
-    fn effective_ctrl(&self) -> Option<&JobControl> {
-        self.transfer_ctrl.as_deref().or(self.parent_ctrl)
+impl<'a> IncrementalRunCtx<'a> {
+    fn ctrl_ref(&self) -> Option<&JobControl> {
+        self.effective_ctrl.map(|c| c.as_ref())
     }
 }
 
@@ -311,27 +312,19 @@ impl SyncCoordinator {
                 return Ok(mount_errs);
             }
         }
-        let (_inc_job, inc_job_id) = self.setup_incremental_job(
+        let (_inc_job, inc_job_id, effective_ctrl) = self.setup_incremental_job(
             &initial_drive,
             trigger_source,
             dry_run,
             existing_job_id,
             parent_ctrl,
         );
-        let transfer_ctrl: Option<Arc<JobControl>> = if let Some(ref job) = _inc_job {
-            Some(job.control())
-        } else if let Some(p) = parent_ctrl {
-            let child = Arc::new(JobControl::new());
-            p.link_child(&child);
-            Some(child)
-        } else {
-            None
-        };
+        let effective_ctrl_ref = effective_ctrl.as_deref();
 
         // Dry runs never mutate local files or SQLite state and must not acquire exclusive locks.
         let mut inc_guard = if !dry_run {
             let inc_lock = self.incremental_lock_for_drive(drive_id);
-            Some(lock_mutex_owned_cancellable(inc_lock, parent_ctrl).await?)
+            Some(lock_mutex_owned_cancellable(inc_lock, effective_ctrl_ref).await?)
         } else {
             None
         };
@@ -344,8 +337,7 @@ impl SyncCoordinator {
             trigger_source,
             dry_run,
             inc_job_id: inc_job_id.as_deref(),
-            parent_ctrl,
-            transfer_ctrl,
+            effective_ctrl: effective_ctrl.as_ref(),
         };
 
         const MAX_CAS_ATTEMPTS: usize = 3;
@@ -368,7 +360,7 @@ impl SyncCoordinator {
 
             // Strict lock ordering: acquire `drive_locks` briefly for snapshot without holding `strm_dir_locks`.
             let Some(apply_snapshot) = ({
-                let _drive_guard = lock_mutex_cancellable(&lock, run_ctx.effective_ctrl()).await?;
+                let _drive_guard = lock_mutex_cancellable(&lock, effective_ctrl_ref).await?;
                 self.build_cas_apply_snapshot(
                     drive_id,
                     &window.base_token,
@@ -388,8 +380,7 @@ impl SyncCoordinator {
 
             if !dry_run {
                 let committed = {
-                    let _drive_guard =
-                        lock_mutex_cancellable(&lock, run_ctx.effective_ctrl()).await?;
+                    let _drive_guard = lock_mutex_cancellable(&lock, effective_ctrl_ref).await?;
                     self.commit_incremental_batch_cas(
                         drive_id,
                         &mut window,
@@ -417,6 +408,7 @@ impl SyncCoordinator {
                 &cfg,
                 &window,
                 agg.pending_downstream,
+                effective_ctrl_ref,
             )
             .await;
             return Ok(agg.all_reports);
@@ -439,15 +431,18 @@ impl SyncCoordinator {
         cfg: &AppConfig,
         window: &StagedIncrementalWindow,
         pending_downstream: Vec<PendingTaskDownstream>,
+        ctrl: Option<&JobControl>,
     ) {
         if window.deferred_rclone_alist {
-            self.dispatch_rclone_and_alist_refresh(
-                cfg,
-                &window.rclone_hints,
-                &window.alist_refresh_paths,
-                false,
-            )
-            .await;
+            let _ = self
+                .dispatch_rclone_and_alist_refresh(
+                    cfg,
+                    &window.rclone_hints,
+                    &window.alist_refresh_paths,
+                    false,
+                    ctrl,
+                )
+                .await;
         }
         if !pending_downstream.is_empty() {
             self.dispatch_pending_downstream(pending_downstream).await;
@@ -459,22 +454,33 @@ impl SyncCoordinator {
         ctx: &IncrementalRunCtx<'_>,
         lock: &tokio::sync::Mutex<()>,
     ) -> Result<IncrementalWindowOutcome> {
+        let ctrl = ctx.ctrl_ref();
         let (drive, acc, watch_acc) = {
-            let _drive_guard = lock_mutex_cancellable(lock, ctx.parent_ctrl).await?;
+            let _drive_guard = lock_mutex_cancellable(lock, ctrl).await?;
             self.load_drive_and_watch_accounts(ctx.drive_id).await?
         };
         let base_token = drive.start_page_token.clone();
 
-        let fetch_res = self
-            .fetch_drive_incremental_changes(
-                &drive,
-                &watch_acc,
-                &base_token,
-                ctx.dry_run,
-                ctx.trigger_source,
-                ctx.inc_job_id,
-            )
-            .await;
+        let fetch_fut = self.fetch_drive_incremental_changes(
+            &drive,
+            &watch_acc,
+            &base_token,
+            ctx.dry_run,
+            ctx.trigger_source,
+            ctx.inc_job_id,
+        );
+        let fetch_res = if let Some(c) = ctrl {
+            if c.is_cancelled() {
+                bail!("任务已取消");
+            }
+            tokio::select! {
+                biased;
+                _ = c.cancelled() => bail!("任务已取消"),
+                res = fetch_fut => res,
+            }
+        } else {
+            fetch_fut.await
+        };
         let (new_token, raw_changes) = match fetch_res {
             Ok(pair) => pair,
             Err(e) if e.to_string().contains("INCREMENTAL_BACKLOG_OVERFLOW") => {
@@ -492,7 +498,7 @@ impl SyncCoordinator {
 
         if raw_changes.is_empty() {
             if !ctx.dry_run && new_token != base_token {
-                let _drive_guard = lock_mutex_cancellable(lock, ctx.parent_ctrl).await?;
+                let _drive_guard = lock_mutex_cancellable(lock, ctrl).await?;
                 if !self
                     .advance_empty_incremental_token_cas(ctx.drive_id, &base_token, &new_token)
                     .await?
@@ -513,7 +519,7 @@ impl SyncCoordinator {
 
         let raw_len = raw_changes.len();
         let Some(pass1) = ({
-            let _drive_guard = lock_mutex_cancellable(lock, ctx.parent_ctrl).await?;
+            let _drive_guard = lock_mutex_cancellable(lock, ctrl).await?;
             self.stage_incremental_pass1(ctx.drive_id, &base_token, raw_changes)
                 .await?
         }) else {
@@ -528,10 +534,10 @@ impl SyncCoordinator {
         );
 
         let (mut overlay, initial_node_ids) = self
-            .backfill_missing_ancestors(&drive, &watch_acc, &pass1.staged_alive, ctx.dry_run)
+            .backfill_missing_ancestors(&drive, &watch_acc, &pass1.staged_alive, ctx.dry_run, ctrl)
             .await?;
         let Some(pass3) = ({
-            let _drive_guard = lock_mutex_cancellable(lock, ctx.parent_ctrl).await?;
+            let _drive_guard = lock_mutex_cancellable(lock, ctrl).await?;
             self.resolve_staged_changes_pass3(
                 ctx.drive_id,
                 &base_token,
@@ -646,7 +652,11 @@ impl SyncCoordinator {
         dry_run: bool,
         existing_job_id: Option<&str>,
         parent_ctrl: Option<&JobControl>,
-    ) -> (Option<super::lifecycle::ActiveJobGuard>, Option<String>) {
+    ) -> (
+        Option<super::lifecycle::ActiveJobGuard>,
+        Option<String>,
+        Option<Arc<JobControl>>,
+    ) {
         // Only surface manual/workflow/task incremental runs in active_jobs (or reuse caller's job_id)
         // so silent sub-second RealtimeWebhook / IntervalPoll updates do not flash the UI banner.
         let show_inc_job = existing_job_id.is_none()
@@ -676,10 +686,24 @@ impl SyncCoordinator {
         let inc_job_id: Option<String> = existing_job_id
             .map(|s| s.to_string())
             .or_else(|| inc_job.as_ref().map(|g| g.id().to_string()));
+        let effective_ctrl: Option<Arc<JobControl>> = if let Some(ref g) = inc_job {
+            Some(g.control())
+        } else if let Some(ctrl) = existing_job_id.and_then(|jid| self.get_job_control(jid)) {
+            if let Some(p) = parent_ctrl {
+                p.link_child(&ctrl);
+            }
+            Some(ctrl)
+        } else if let Some(p) = parent_ctrl {
+            let child = Arc::new(JobControl::new());
+            p.link_child(&child);
+            Some(child)
+        } else {
+            None
+        };
         if let Some(ref jid) = inc_job_id {
             self.update_job_progress(jid, "正在拉取云端增量变更...".to_string(), 0, None);
         }
-        (inc_job, inc_job_id)
+        (inc_job, inc_job_id, effective_ctrl)
     }
 
     async fn load_drive_and_watch_accounts(
@@ -800,14 +824,14 @@ impl SyncCoordinator {
                 false,
                 false,
                 false,
-                ctx.parent_ctrl,
+                ctx.ctrl_ref(),
             )
             .await?
             .ok_or_else(|| anyhow!("全量拉取目录树已手动停止"))?;
 
         let mut reconciled = Vec::new();
         for t in ctx.tasks {
-            if ctx.parent_ctrl.map(|c| c.is_cancelled()).unwrap_or(false) {
+            if ctx.ctrl_ref().map(|c| c.is_cancelled()).unwrap_or(false) {
                 bail!("任务已取消");
             }
             if let Some(jid) = ctx.inc_job_id {
@@ -818,9 +842,11 @@ impl SyncCoordinator {
                     None,
                 );
             }
-            let task_existing_job = ctx
-                .inc_job_id
-                .and_then(|jid| self.get_job_control(jid).map(|c| (jid.to_string(), c)));
+            let task_existing_job = ctx.inc_job_id.and_then(|jid| {
+                self.get_job_control(jid)
+                    .or_else(|| ctx.effective_ctrl.cloned())
+                    .map(|c| (jid.to_string(), c))
+            });
             match Box::pin(self.run_task_full_sync_core(
                 &t.id,
                 SyncTriggerMode::FullTree,
@@ -1002,7 +1028,11 @@ impl SyncCoordinator {
         watch_acc: &GoogleAccount,
         staged_alive: &[StagedChange],
         dry_run: bool,
+        ctrl: Option<&JobControl>,
     ) -> Result<(StagedTreeOverlay, Vec<Option<String>>)> {
+        if ctrl.is_some_and(|c| c.is_cancelled()) {
+            bail!("任务已取消");
+        }
         let mut overlay = StagedTreeOverlay::default();
         for sc in staged_alive {
             if let Some(ref node) = sc.entry.node {
@@ -1031,6 +1061,9 @@ impl SyncCoordinator {
         };
 
         for (idx, sc) in staged_alive.iter().enumerate() {
+            if ctrl.is_some_and(|c| c.is_cancelled()) {
+                bail!("任务已取消");
+            }
             let Some(ref node) = sc.entry.node else {
                 continue;
             };
@@ -1044,6 +1077,9 @@ impl SyncCoordinator {
                 && hops < MAX_BACKFILL_HOPS_PER_NODE
                 && backfill_calls < MAX_BACKFILL_CALLS_PER_BATCH
             {
+                if ctrl.is_some_and(|c| c.is_cancelled()) {
+                    bail!("任务已取消");
+                }
                 let drive_id_q = drive.drive_id.clone();
                 let cur_pid_q = cur_pid.clone();
                 let failed_q = failed_parent_ids.clone();
@@ -1067,16 +1103,25 @@ impl SyncCoordinator {
                     break;
                 };
                 backfill_calls += 1;
-                match self
-                    .gdrive
-                    .fetch_file_node_by_id(
-                        watch_acc,
-                        &drive.drive_id,
-                        drive.is_team_drive,
-                        &fetch_pid,
-                    )
-                    .await
-                {
+                let fetch_fut = self.gdrive.fetch_file_node_by_id(
+                    watch_acc,
+                    &drive.drive_id,
+                    drive.is_team_drive,
+                    &fetch_pid,
+                );
+                let fetch_res = if let Some(c) = ctrl {
+                    if c.is_cancelled() {
+                        bail!("任务已取消");
+                    }
+                    tokio::select! {
+                        biased;
+                        _ = c.cancelled() => bail!("任务已取消"),
+                        res = fetch_fut => res,
+                    }
+                } else {
+                    fetch_fut.await
+                };
+                match fetch_res {
                     Ok(Some(parent_node)) => {
                         let next_pid = parent_node.parent_id.clone();
                         overlay.upsert_backfilled_ancestor(parent_node);
@@ -1272,8 +1317,14 @@ impl SyncCoordinator {
         }
         // Run Rclone barrier wait + Alist refresh OUTSIDE `drive_locks` while ensuring
         // Rclone barrier completes BEFORE local-mount tasks read from mount.
-        self.dispatch_rclone_and_alist_refresh(ctx.cfg, rclone_hints, alist_refresh_paths, true)
-            .await;
+        self.dispatch_rclone_and_alist_refresh(
+            ctx.cfg,
+            rclone_hints,
+            alist_refresh_paths,
+            true,
+            ctx.ctrl_ref(),
+        )
+        .await?;
         let cur_token = self
             .db
             .get_drive(ctx.drive_id)
@@ -1334,7 +1385,7 @@ impl SyncCoordinator {
 
         // Ready-first pass: apply immediately available tasks without waiting on contended tasks.
         // Never hold one task's `strm_dir_locks` while acquiring another task's lock.
-        let effective_ctrl = ctx.effective_ctrl();
+        let effective_ctrl = ctx.ctrl_ref();
         for task in ctx.tasks.iter().cloned() {
             if effective_ctrl.map(|c| c.is_cancelled()).unwrap_or(false) {
                 bail!("任务已取消");
@@ -1459,7 +1510,8 @@ impl SyncCoordinator {
                     cfg: ctx.cfg,
                     dry_run: ctx.dry_run,
                     lock_roots,
-                    task_ctrl: ctx.transfer_ctrl.as_ref(),
+                    job_id: ctx.inc_job_id,
+                    task_ctrl: ctx.effective_ctrl,
                 },
                 local_out,
                 cached_read_pool,
@@ -1592,7 +1644,11 @@ impl SyncCoordinator {
         rclone_hints: &[RcloneRefreshHint],
         alist_refresh_paths: &[(String, bool)],
         sync_barrier: bool,
-    ) {
+        ctrl: Option<&JobControl>,
+    ) -> Result<()> {
+        if ctrl.is_some_and(|c| c.is_cancelled()) {
+            bail!("任务已取消");
+        }
         let rclone_fut = async {
             let rc_logs = self
                 .dispatcher
@@ -1608,9 +1664,13 @@ impl SyncCoordinator {
                 self.emit_log("INFO", "Rclone", msg);
             }
             if sync_barrier && did_rclone && cfg.server.rclone_wait_seconds > 0 {
-                tokio::time::sleep(Duration::from_secs(cfg.server.rclone_wait_seconds.min(120)))
-                    .await;
+                sleep_cancellable(
+                    Duration::from_secs(cfg.server.rclone_wait_seconds.min(120)),
+                    ctrl,
+                )
+                .await?;
             }
+            Ok::<(), anyhow::Error>(())
         };
         let alist_fut = async {
             for msg in self
@@ -1621,6 +1681,18 @@ impl SyncCoordinator {
                 self.emit_log("INFO", "Alist", msg);
             }
         };
-        tokio::join!(rclone_fut, alist_fut);
+        if let Some(c) = ctrl {
+            tokio::select! {
+                biased;
+                _ = c.cancelled() => bail!("任务已取消"),
+                (rclone_res, ()) = async { tokio::join!(rclone_fut, alist_fut) } => {
+                    rclone_res?;
+                }
+            }
+        } else {
+            let (rclone_res, ()) = tokio::join!(rclone_fut, alist_fut);
+            rclone_res?;
+        }
+        Ok(())
     }
 }

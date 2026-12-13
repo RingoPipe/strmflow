@@ -1350,6 +1350,98 @@ async fn test_approve_pending_batch_cancels_cleanly_on_strm_and_drive_locks() {
         .is_none());
 }
 
+#[test]
+fn test_populate_folder_id_cache_keeps_first_id_and_merges_cleanly() {
+    use crate::engine::full_sync_exec::PreloadedSubtree;
+
+    let preloaded = PreloadedSubtree {
+        root_folder_id: "root-id-1".to_string(),
+        items: vec![
+            (
+                CloudNode {
+                    id: "dir-first".to_string(),
+                    drive_id: "drv1".to_string(),
+                    parent_id: "root-id-1".to_string(),
+                    name: "Season 1".to_string(),
+                    is_dir: true,
+                    size: 0,
+                    md5_checksum: String::new(),
+                    mime_type: "application/vnd.google-apps.folder".to_string(),
+                    modified_time: 0,
+                    shortcut_target_id: String::new(),
+                    shortcut_target_mime: String::new(),
+                    trashed: false,
+                },
+                "Season 1".to_string(),
+            ),
+            (
+                CloudNode {
+                    id: "dir-dup".to_string(),
+                    drive_id: "drv1".to_string(),
+                    parent_id: "root-id-1".to_string(),
+                    name: "Season 1".to_string(),
+                    is_dir: true,
+                    size: 0,
+                    md5_checksum: String::new(),
+                    mime_type: "application/vnd.google-apps.folder".to_string(),
+                    modified_time: 0,
+                    shortcut_target_id: String::new(),
+                    shortcut_target_mime: String::new(),
+                    trashed: false,
+                },
+                "Season 1".to_string(),
+            ),
+            (
+                CloudNode {
+                    id: "file-1".to_string(),
+                    drive_id: "drv1".to_string(),
+                    parent_id: "dir-first".to_string(),
+                    name: "ep01.mkv".to_string(),
+                    is_dir: false,
+                    size: 1024,
+                    md5_checksum: String::new(),
+                    mime_type: "video/x-matroska".to_string(),
+                    modified_time: 0,
+                    shortcut_target_id: String::new(),
+                    shortcut_target_mime: String::new(),
+                    trashed: false,
+                },
+                "Season 1/ep01.mkv".to_string(),
+            ),
+        ],
+    };
+
+    let mut extracted: HashMap<String, Option<String>> = HashMap::new();
+    SyncCoordinator::populate_folder_id_cache(&mut extracted, "/Media/Show/", &preloaded);
+
+    assert_eq!(
+        extracted.get("/Media/Show/"),
+        Some(&Some("root-id-1".to_string()))
+    );
+    assert_eq!(
+        extracted.get("/Media/Show/Season 1"),
+        Some(&Some("dir-first".to_string()))
+    );
+    assert!(!extracted.contains_key("/Media/Show/Season 1/ep01.mkv"));
+
+    let mut merged: HashMap<String, Option<String>> = HashMap::new();
+    merged.insert(
+        "/Media/Show/Season 1".to_string(),
+        Some("preexisting-id".to_string()),
+    );
+    for (cloud_dir, folder_id) in extracted {
+        merged.entry(cloud_dir).or_insert(folder_id);
+    }
+    assert_eq!(
+        merged.get("/Media/Show/Season 1"),
+        Some(&Some("preexisting-id".to_string()))
+    );
+    assert_eq!(
+        merged.get("/Media/Show/"),
+        Some(&Some("root-id-1".to_string()))
+    );
+}
+
 fn parse_prometheus_counter(snapshot: &str, metric_prefix: &str) -> u64 {
     snapshot
         .lines()

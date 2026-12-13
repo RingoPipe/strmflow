@@ -65,7 +65,7 @@ export function ToolbarSearchFilter({
         label={label}
         placeholder={placeholder}
         className="flex-1 min-w-[140px]"
-        inputClassName="w-full h-11 lg:h-7 rounded-md border border-slate-200 dark:border-zinc-700 bg-surface-card pl-7 pr-9 lg:pr-8 text-xs text-slate-800 dark:text-zinc-100 placeholder:text-ink-subtle focus:border-blue-500 focus:outline-none"
+        inputClassName="w-full h-11 lg:h-7 rounded-md border border-control-border hover:border-control-border-hover bg-surface-card pl-7 pr-9 lg:pr-8 text-xs text-slate-800 dark:text-zinc-100 placeholder:text-ink-subtle focus:border-blue-500"
       />
 
       {searchMode === 'global' && (

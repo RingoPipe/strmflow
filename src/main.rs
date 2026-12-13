@@ -808,23 +808,34 @@ fn spawn_background_schedulers(
                 let coord_bg = coord.clone();
                 let key = format!("inc_poll:{}", did);
                 in_flight.spawn_if_idle_on(key, &mut scheduled_tasks, async move {
+                    let shutdown_ctrl = coord_bg.shutdown_linked_control();
                     if let Err(err) = coord_bg
-                        .run_drive_incremental_sync(&did, "ScheduledIncremental", false)
+                        .run_drive_incremental_sync_with_control(
+                            &did,
+                            "ScheduledIncremental",
+                            false,
+                            Some(shutdown_ctrl.control()),
+                        )
                         .await
                     {
-                        tracing::error!(
-                            component = "scheduler",
-                            kind = "incremental_poll",
-                            drive_id = %did,
-                            error = %err,
-                            "Scheduled incremental sync failed"
-                        );
-                        strmflow::metrics::record_background_error("scheduler", "incremental_poll");
-                        coord_bg.emit_log(
-                            "ERROR",
-                            "ScheduledIncremental",
-                            format!("定时增量同步异常 ({}): {}", did, err),
-                        );
+                        if !shutdown_ctrl.control().is_cancelled() {
+                            tracing::error!(
+                                component = "scheduler",
+                                kind = "incremental_poll",
+                                drive_id = %did,
+                                error = %err,
+                                "Scheduled incremental sync failed"
+                            );
+                            strmflow::metrics::record_background_error(
+                                "scheduler",
+                                "incremental_poll",
+                            );
+                            coord_bg.emit_log(
+                                "ERROR",
+                                "ScheduledIncremental",
+                                format!("定时增量同步异常 ({}): {}", did, err),
+                            );
+                        }
                     }
                 });
             }
@@ -847,30 +858,37 @@ fn spawn_background_schedulers(
                             let drive_id = d.drive_id.clone();
                             let key = format!("fallback_poll:{}", drive_id);
                             if in_flight.spawn_if_idle_on(key, &mut scheduled_tasks, async move {
+                                let shutdown_ctrl = coord_bg.shutdown_linked_control();
                                 if let Err(err) = coord_bg
-                                    .run_drive_incremental_sync(
+                                    .run_drive_incremental_sync_with_control(
                                         &drive_id,
                                         "WebhookFallbackPoll",
                                         false,
+                                        Some(shutdown_ctrl.control()),
                                     )
                                     .await
                                 {
-                                    tracing::error!(
-                                        component = "scheduler",
-                                        kind = "fallback_poll",
-                                        drive_id = %drive_id,
-                                        error = %err,
-                                        "Webhook fallback incremental sync failed"
-                                    );
-                                    strmflow::metrics::record_background_error(
-                                        "scheduler",
-                                        "fallback_poll",
-                                    );
-                                    coord_bg.emit_log(
-                                        "ERROR",
-                                        "WebhookFallbackPoll",
-                                        format!("Webhook 兜底增量同步异常 ({}): {}", drive_id, err),
-                                    );
+                                    if !shutdown_ctrl.control().is_cancelled() {
+                                        tracing::error!(
+                                            component = "scheduler",
+                                            kind = "fallback_poll",
+                                            drive_id = %drive_id,
+                                            error = %err,
+                                            "Webhook fallback incremental sync failed"
+                                        );
+                                        strmflow::metrics::record_background_error(
+                                            "scheduler",
+                                            "fallback_poll",
+                                        );
+                                        coord_bg.emit_log(
+                                            "ERROR",
+                                            "WebhookFallbackPoll",
+                                            format!(
+                                                "Webhook 兜底增量同步异常 ({}): {}",
+                                                drive_id, err
+                                            ),
+                                        );
+                                    }
                                 }
                             }) {
                                 last_drive_fallback.insert(d.drive_id.clone(), now);

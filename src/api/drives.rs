@@ -930,16 +930,24 @@ pub(super) async fn handle_gd_webhook(
                         break;
                     }
 
+                    let shutdown_ctrl = st_clone.coord.shutdown_linked_control();
                     if let Err(e) = st_clone
                         .coord
-                        .run_drive_incremental_sync(&did, "RealtimeWebhook", false)
+                        .run_drive_incremental_sync_with_control(
+                            &did,
+                            "RealtimeWebhook",
+                            false,
+                            Some(shutdown_ctrl.control()),
+                        )
                         .await
                     {
-                        st_clone.coord.emit_log(
-                            "ERROR",
-                            "GDWebhook",
-                            format!("实时增量同步异常 ({}): {}", did, e),
-                        );
+                        if !shutdown_ctrl.control().is_cancelled() {
+                            st_clone.coord.emit_log(
+                                "ERROR",
+                                "GDWebhook",
+                                format!("实时增量同步异常 ({}): {}", did, e),
+                            );
+                        }
                     }
 
                     if *shutdown_rx.borrow() {

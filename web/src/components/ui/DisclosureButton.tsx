@@ -17,7 +17,7 @@ export const DisclosureButton = React.forwardRef<HTMLButtonElement, DisclosureBu
         aria-expanded={expanded}
         aria-controls={expanded ? controlsId : undefined}
         {...props}
-        className={`focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500/40 ${className}`.trim()}
+        className={className || undefined}
       >
         {children}
       </button>

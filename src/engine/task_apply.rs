@@ -113,6 +113,7 @@ pub(super) struct TaskDeferredTransferCtx<'a> {
     pub(super) cfg: &'a AppConfig,
     pub(super) dry_run: bool,
     pub(super) lock_roots: Option<&'a [PathBuf]>,
+    pub(super) job_id: Option<&'a str>,
     pub(super) task_ctrl: Option<&'a Arc<JobControl>>,
 }
 
@@ -222,6 +223,8 @@ impl SyncCoordinator {
             mode_label,
             dry_run,
             cached_read_pool,
+            None,
+            None,
         )
         .await
     }
@@ -239,6 +242,8 @@ impl SyncCoordinator {
         mode_label: &str,
         dry_run: bool,
         cached_read_pool: &mut Option<ResolvedReadPool>,
+        job_id: Option<&str>,
+        task_ctrl: Option<&Arc<JobControl>>,
     ) -> Result<(
         SyncExecutionStats,
         Option<PendingTaskDownstream>,
@@ -263,7 +268,8 @@ impl SyncCoordinator {
                 cfg,
                 dry_run,
                 lock_roots: None,
-                task_ctrl: None,
+                job_id,
+                task_ctrl,
             },
             local_out,
             cached_read_pool,
@@ -1373,16 +1379,16 @@ impl SyncCoordinator {
                     read_pool,
                     num_threads: ctx.task.num_threads,
                     meta_download_cap: ctx.task.meta_download_cap,
-                    job_id: None,
+                    job_id: ctx.job_id,
                     task_ctrl: ctx.task_ctrl,
                 },
             )
             .await;
-        stats.meta_downloaded += dl_outcome.downloaded;
-        stats.errors.extend(dl_outcome.errors);
         if dl_outcome.was_cancelled {
             bail!("任务已取消");
         }
+        stats.meta_downloaded += dl_outcome.downloaded;
+        stats.errors.extend(dl_outcome.errors);
         for slot in candidate_events {
             match slot {
                 CandidateEventSlot::Ready(ev) => downstream_events.push(ev),

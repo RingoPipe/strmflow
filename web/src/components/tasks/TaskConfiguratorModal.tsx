@@ -85,7 +85,7 @@ export function TaskConfiguratorModal({
         key={editTab}
         id={`${tabsPrefix}-panel-${editTab}`}
         labelledBy={`${tabsPrefix}-tab-${editTab}`}
-        className="animate-tab-enter focus:outline-none"
+        className="animate-tab-enter"
       >
         {editTab === 'dirs' && (
           <TaskDirsTab

@@ -22,7 +22,7 @@ pub(crate) use crate::metadata_transfer::AdaptiveSlotLimiter;
 #[allow(unused_imports)]
 pub(crate) use helpers::{is_pure_attribute_touch, should_use_sync_rclone_barrier};
 pub use helpers::{CircuitBreakerReason, CircuitBreakerTrigger};
-pub use lifecycle::ActiveJobGuard;
+pub use lifecycle::{ActiveJobGuard, ShutdownControlGuard};
 #[allow(unused_imports)]
 pub(crate) use overlay::StagedTreeOverlay;
 pub use watch::{

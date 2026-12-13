@@ -46,7 +46,6 @@ export function EmbyPluginPanel({ config, tasks, onSaveConfig, notify }: EmbyPlu
       <TabPanel
         id={`${tabsPrefix}-panel-${state.tab}`}
         labelledBy={`${tabsPrefix}-tab-${state.tab}`}
-        className="focus:outline-none"
       >
         {state.tab === 'servers' && (
           <EmbyServersTable

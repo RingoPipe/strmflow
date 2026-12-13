@@ -107,7 +107,6 @@ export function BatchRenameModal({
         <TabPanel
           id={`${tabsPrefix}-panel-${ruleState.mode}`}
           labelledBy={`${tabsPrefix}-tab-${ruleState.mode}`}
-          className="focus:outline-none"
         >
           {ruleState.mode === 'episode' && (
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 rounded-lg bg-surface-subtle/60 border border-slate-200/80 dark:border-zinc-800 p-3.5">

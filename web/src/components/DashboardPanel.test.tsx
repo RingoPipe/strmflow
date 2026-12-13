@@ -204,15 +204,8 @@ describe('DashboardPanel accessibility', () => {
     );
 
     const mediaLink = await screen.findByRole('link', { name: /Interstellar/ });
-    expect(mediaLink).toHaveClass(
-      'rounded-lg',
-      'focus-visible:outline-none',
-      'focus-visible:ring-2',
-      'focus-visible:ring-blue-500',
-      'focus-visible:ring-offset-2',
-      'dark:focus-visible:ring-offset-zinc-900'
-    );
-    expect(mediaLink).not.toHaveClass('focus:outline-none');
+    expect(mediaLink).toHaveClass('rounded-lg');
+    expect(mediaLink).not.toHaveClass('focus:outline-none', 'focus-visible:outline-none');
   });
 });
 
