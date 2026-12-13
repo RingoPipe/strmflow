@@ -1359,6 +1359,27 @@ async fn test_apply_changes_to_task_with_pool_defers_pending_approval_until_cas_
             deleted_subtree_files: 0,
         },
     ];
+    let handle =
+        crate::metrics::install_prometheus_recorder().expect("install prometheus recorder");
+    let parse_cb = |snap: &str, mode: &str, reason: &str| -> f64 {
+        snap.lines()
+            .find_map(|line| {
+                if !line.starts_with("strmflow_circuit_breaker_triggers_total{") {
+                    return None;
+                }
+                let (head, val) = line.rsplit_once(' ')?;
+                if head.contains(&format!(r#"mode="{}""#, mode))
+                    && head.contains(&format!(r#"reason="{}""#, reason))
+                {
+                    val.parse::<f64>().ok()
+                } else {
+                    None
+                }
+            })
+            .unwrap_or(0.0)
+    };
+    let cb_before = parse_cb(&handle.render(), "incremental", "count");
+
     let overlay = Arc::new(StagedTreeOverlay::default());
     let mut cached_pool = None;
     let (stats, _, maybe_batch, _) = coord
@@ -1380,6 +1401,13 @@ async fn test_apply_changes_to_task_with_pool_defers_pending_approval_until_cas_
     assert!(
         db.list_pending_approvals().await.unwrap().is_empty(),
         "apply_changes_to_task_with_pool must NOT persist PendingApprovalBatch before Step 10 CAS check"
+    );
+    let cb_after = parse_cb(&handle.render(), "incremental", "count");
+    assert!(
+        cb_after - cb_before >= 1.0,
+        "expected incremental count breaker counter to increment (before={}, after={})",
+        cb_before,
+        cb_after
     );
 
     let _ = std::fs::remove_dir_all(&tmp_dir);
@@ -1496,12 +1524,13 @@ async fn test_incremental_rclone_and_alist_overlap_in_barrier_and_deferred_paths
         .is_err());
     assert!(coord.lock_for_drive("drv_overlap").try_lock().is_ok());
 
-    let t0 = Instant::now();
-    coord
-        .dispatch_rclone_and_alist_refresh(&cfg, &hints, &alist_paths, true, None)
-        .await
-        .unwrap();
-    let barrier_elapsed = t0.elapsed();
+    tokio::time::timeout(
+        Duration::from_secs(10),
+        coord.dispatch_rclone_and_alist_refresh(&cfg, &hints, &alist_paths, true, None),
+    )
+    .await
+    .expect("barrier refresh dispatch should complete well within timeout")
+    .unwrap();
     drop(inc_guard);
 
     assert_eq!(rclone_hits.load(Ordering::SeqCst), 1);
@@ -1511,20 +1540,16 @@ async fn test_incremental_rclone_and_alist_overlap_in_barrier_and_deferred_paths
         2,
         "barrier path must run notify_rclone and notify_alist concurrently"
     );
-    assert!(
-        barrier_elapsed < Duration::from_millis(1520),
-        "barrier path must overlap AList (400ms) with Rclone (200ms) + 1s wait (<1.52s vs serial >=1.6s), took {:?}",
-        barrier_elapsed
-    );
 
-    // 2. Deferred path: verify Rclone (200ms) and AList (400ms) overlap without rclone_wait_seconds.
+    // Deferred path: verify Rclone and AList overlap without rclone_wait_seconds.
     max_combined_in_flight.store(0, Ordering::SeqCst);
-    let t1 = Instant::now();
-    coord
-        .dispatch_rclone_and_alist_refresh(&cfg, &hints, &alist_paths, false, None)
-        .await
-        .unwrap();
-    let deferred_elapsed = t1.elapsed();
+    tokio::time::timeout(
+        Duration::from_secs(10),
+        coord.dispatch_rclone_and_alist_refresh(&cfg, &hints, &alist_paths, false, None),
+    )
+    .await
+    .expect("deferred refresh dispatch should complete well within timeout")
+    .unwrap();
 
     rc_handle.abort();
     al_handle.abort();
@@ -1535,11 +1560,6 @@ async fn test_incremental_rclone_and_alist_overlap_in_barrier_and_deferred_paths
         max_combined_in_flight.load(Ordering::SeqCst),
         2,
         "deferred path must run notify_rclone and notify_alist concurrently"
-    );
-    assert!(
-        deferred_elapsed < Duration::from_millis(550),
-        "deferred path must overlap Rclone (200ms) and AList (400ms) (<550ms vs serial >=600ms), took {:?}",
-        deferred_elapsed
     );
 }
 

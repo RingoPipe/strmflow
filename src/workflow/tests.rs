@@ -265,8 +265,11 @@ async fn test_dispatch_internal_event_skips_duplicate_running_workflow() {
     .unwrap_err();
     assert!(dup_err.to_string().contains("正在运行中"));
 
-    // Ensure the detached dispatch_internal_event task had a chance to run and did not record a run.
-    tokio::time::sleep(Duration::from_millis(60)).await;
+    // Deterministically drain the detached dispatch_internal_event task and verify no run was recorded.
+    assert!(
+        coord.drain_background_tasks(Duration::from_secs(2)).await,
+        "detached dispatch_internal_event task should complete"
+    );
     assert!(
         db.list_workflow_runs(&wf.id, 10).await.unwrap().is_empty(),
         "duplicate dispatch_internal_event while workflow is running must be skipped"
@@ -344,6 +347,32 @@ async fn wait_for_workflow_job_id(coord: &SyncCoordinator, wf_id: &str) -> Strin
     .expect("workflow job did not appear in active_jobs")
 }
 
+async fn wait_for_workflow_job_condition<F>(
+    coord: &SyncCoordinator,
+    wf_id: &str,
+    desc: &str,
+    mut predicate: F,
+) where
+    F: FnMut(&crate::models::ActiveJob) -> bool,
+{
+    tokio::time::timeout(Duration::from_secs(2), async {
+        loop {
+            if let Some(job) = coord
+                .list_active_jobs()
+                .into_iter()
+                .find(|j| j.kind == "workflow" && j.target_id == wf_id)
+            {
+                if predicate(&job) {
+                    return;
+                }
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .unwrap_or_else(|_| panic!("timed out waiting for workflow job condition: {}", desc));
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn test_workflow_cancel_interrupts_long_delay_and_releases_lock() {
     let (tmp_dir, db, coord) = make_test_coord("cancel_delay");
@@ -384,8 +413,11 @@ async fn test_workflow_cancel_interrupts_long_delay_and_releases_lock() {
     });
 
     let job_id = wait_for_workflow_job_id(&coord, &wf.id).await;
-    // Give the delay node a moment to start sleeping
-    tokio::time::sleep(Duration::from_millis(40)).await;
+    // Wait deterministically until the executor has spawned the HourDelay node
+    wait_for_workflow_job_condition(&coord, &wf.id, "HourDelay node active", |job| {
+        job.phase.contains("HourDelay")
+    })
+    .await;
 
     let t_cancel = Instant::now();
     coord.cancel_job(&job_id).unwrap();
@@ -499,7 +531,11 @@ async fn test_workflow_pause_resume_and_cancel_while_paused() {
     coord.pause_job(&job_id_1).unwrap();
     step1_release.notify_one();
 
-    tokio::time::sleep(Duration::from_millis(120)).await;
+    // Deterministically wait until step1 completes and the workflow enters paused state
+    wait_for_workflow_job_condition(&coord, &wf.id, "paused after step1", |job| {
+        job.phase == "工作流已暂停" && job.processed >= 2
+    })
+    .await;
     assert_eq!(
         step2_hits.load(Ordering::SeqCst),
         0,
@@ -528,7 +564,10 @@ async fn test_workflow_pause_resume_and_cancel_while_paused() {
     coord.pause_job(&job_id_2).unwrap();
     step1_release.notify_one();
 
-    tokio::time::sleep(Duration::from_millis(80)).await;
+    wait_for_workflow_job_condition(&coord, &wf.id, "paused before cancel", |job| {
+        job.phase == "工作流已暂停" && job.processed >= 2
+    })
+    .await;
     assert_eq!(step2_hits.load(Ordering::SeqCst), 0);
 
     coord.cancel_job(&job_id_2).unwrap();
@@ -1189,8 +1228,17 @@ async fn test_cooperative_engine_node_cancel_and_timeout_preserve_locks() {
             .await
         });
 
-        // Wait until timeout fires (~50ms) and verify lock is still held during 120ms teardown.
-        tokio::time::sleep(Duration::from_millis(80)).await;
+        // Wait until the cooperative node has acquired the maintenance lock, then observe
+        // that the lock stays held while the 120ms teardown runs after the 50ms timeout.
+        tokio::time::timeout(Duration::from_secs(2), async {
+            while maint_lock.try_lock().is_ok() {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .expect("cooperative timeout node should acquire maintenance lock");
+
+        tokio::time::sleep(Duration::from_millis(60)).await;
         assert!(
             maint_lock.try_lock().is_err(),
             "maintenance lock must remain held during cooperative timeout teardown"
@@ -1242,7 +1290,7 @@ async fn test_cooperative_engine_node_cancel_and_timeout_preserve_locks() {
             .await
         });
 
-        tokio::time::sleep(Duration::from_millis(30)).await;
+        tokio::task::yield_now().await;
         wf_ctrl.cancel();
 
         let res = tokio::time::timeout(Duration::from_secs(1), handle)
@@ -1312,8 +1360,11 @@ async fn test_pause_as_final_node_completes_does_not_hang() {
     .await
     .expect("workflow job should become active");
 
-    // Wait briefly so `final_delay` is already spawned, then pause the workflow.
-    tokio::time::sleep(Duration::from_millis(40)).await;
+    // Wait until `final_delay` is actively executing, then pause the workflow.
+    wait_for_workflow_job_condition(&coord, "wf_pause_final", "Final Delay active", |job| {
+        job.phase.contains("Final Delay")
+    })
+    .await;
     coord.pause_job(&job_id).unwrap();
 
     let rec = tokio::time::timeout(Duration::from_secs(2), handle)

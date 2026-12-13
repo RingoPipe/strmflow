@@ -289,17 +289,44 @@ describe('useTaskEditor', () => {
     expect(params.notify).toHaveBeenCalledWith('error', expect.stringContaining('output dir'));
   });
 
-  it('runs tasks across modes, reports duplicate skips, resolves pickerDrive, and cleans up on errors', async () => {
+  it('runs tasks asynchronously across modes, reports duplicate skips, resolves pickerDrive, and cleans up on errors', async () => {
     const params = makeParams();
     const task = params.tasks[0];
+    let runSeq = 0;
+    const outcomes = new Map<string, SyncExecutionStats>();
 
     const calls = installFetchRouter({
-      'POST /api/tasks/task-1/run': (req) =>
-        makeStats({
-          mode: req.body.mode,
-          dry_run: req.body.dry_run,
-          duplicate_conflicts_skipped: req.body.duplicate_policy === 'skip' ? 2 : 0,
-        }),
+      'POST /api/tasks/task-1/run/start': (req) => {
+        runSeq += 1;
+        const jobId = `job-${runSeq}`;
+        outcomes.set(
+          jobId,
+          makeStats({
+            mode: req.body.mode,
+            dry_run: req.body.dry_run,
+            duplicate_conflicts_skipped: req.body.duplicate_policy === 'skip' ? 2 : 0,
+          })
+        );
+        return { started: true, job_id: jobId, message: '已启动后台同步' };
+      },
+      'GET /api/tasks/runs/job-1': () => ({
+        job_id: 'job-1',
+        task_id: 'task-1',
+        task_name: 'Movies Sync',
+        status: 'completed',
+        stats: outcomes.get('job-1') ?? null,
+        error: null,
+        finished_at: '2026-12-13T18:00:00Z',
+      }),
+      'GET /api/tasks/runs/job-2': () => ({
+        job_id: 'job-2',
+        task_id: 'task-1',
+        task_name: 'Movies Sync',
+        status: 'completed',
+        stats: outcomes.get('job-2') ?? null,
+        error: null,
+        finished_at: '2026-12-13T18:00:01Z',
+      }),
     });
 
     const { result } = renderHook(() => useTaskEditor(params));
@@ -310,14 +337,16 @@ describe('useTaskEditor', () => {
     act(() => result.current.setPickerDriveId(null));
     expect(result.current.pickerDrive).toBeUndefined();
 
-    // runTask stores report and notifies info when duplicates skipped
+    // runTask starts async job, polls outcome, stores report, and notifies info when duplicates skipped
     await act(async () => {
       await result.current.runTask(task, 'full_tree', true, 'skip');
     });
 
+    await waitFor(() => {
+      expect(result.current.report?.dry_run).toBe(true);
+    });
     expect(result.current.runningTaskId).toBe('');
     expect(result.current.runningLabel).toBe('');
-    expect(result.current.report?.dry_run).toBe(true);
     expect(result.current.taskForReport?.id).toBe('task-1');
     expect(calls[0].body).toEqual({
       mode: 'full_tree',
@@ -337,15 +366,34 @@ describe('useTaskEditor', () => {
     await act(async () => {
       await result.current.runTask(task, 'full_tree', false, 'force_generate');
     });
+    await waitFor(() => {
+      expect(params.notify).toHaveBeenCalledWith('success', expect.stringContaining('+4 / -2'));
+    });
     expect(params.notify).toHaveBeenCalledWith(
       'info',
       expect.stringContaining('树同步（强制生成重名项）')
     );
-    expect(params.notify).toHaveBeenCalledWith('success', expect.stringContaining('+4 / -2'));
 
-    // Error during runTask notifies error and resets runningTaskId
+    // Duplicate start returns started=false and notifies without polling
     installFetchRouter({
-      'POST /api/tasks/task-1/run': () => jsonResponse({ error: 'mount offline' }, 500),
+      'POST /api/tasks/task-1/run/start': () => ({
+        started: false,
+        job_id: 'job-existing',
+        message: '任务已有正在运行的后台同步任务',
+      }),
+    });
+    await act(async () => {
+      await result.current.runTask(task, 'full_tree', false, 'skip');
+    });
+    expect(result.current.runningTaskId).toBe('');
+    expect(params.notify).toHaveBeenCalledWith(
+      'info',
+      expect.stringContaining('已有正在运行的后台同步任务')
+    );
+
+    // Error during startRunTask notifies error and resets runningTaskId
+    installFetchRouter({
+      'POST /api/tasks/task-1/run/start': () => jsonResponse({ error: 'mount offline' }, 500),
     });
     await act(async () => {
       await result.current.runTask(task, 'full_local', false);

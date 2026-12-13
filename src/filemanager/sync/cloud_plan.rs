@@ -1,9 +1,10 @@
 use super::super::security::path_to_display_slash;
 use super::super::types::FmSyncSelectedResp;
 use crate::engine::SyncCoordinator;
+#[cfg(test)]
+use crate::metadata::compute_file_md5;
 use crate::metadata::{
-    compute_file_md5, evaluate_alive_metadata, is_stream_tech_cache, AliveMetaDecision,
-    AliveMetaInput,
+    evaluate_cloud_alive_metadata, is_stream_tech_cache, AliveMetaDecision, CloudAliveMetaInput,
 };
 use crate::metadata_transfer::{MetaDownloadItem, MetaUploadItem};
 use crate::models::{CloudNode, DownstreamChangeEvent, MetaDownloadSource, SyncTask};
@@ -15,7 +16,6 @@ use anyhow::{anyhow, Result};
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::UNIX_EPOCH;
 
 pub(super) struct SyncPlanInput {
     pub(super) coord: SyncCoordinator,
@@ -126,6 +126,7 @@ fn process_strm_candidate(
     }
 }
 
+#[cfg(test)]
 pub(super) fn check_local_meta_same_content(dst: &Path, node: &CloudNode) -> bool {
     if !dst.exists() {
         return false;
@@ -165,27 +166,16 @@ fn process_meta_candidate(
             return;
         }
     };
-    let local_exists = dst.exists();
-    let same_content = check_local_meta_same_content(&dst, &node);
-    let local_mtime = dst
-        .metadata()
-        .and_then(|m| m.modified())
-        .ok()
-        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-        .map(|d| d.as_secs() as i64)
-        .unwrap_or(0);
     let can_upload =
         !input.acc_read_only_lock && upload_exts.contains(ext) && !is_stream_tech_cache(&node.name);
 
-    let dec = evaluate_alive_metadata(
+    let dec = evaluate_cloud_alive_metadata(
         &input.base_task,
-        AliveMetaInput {
-            cloud_exists: true,
-            local_exists,
-            same_content,
+        CloudAliveMetaInput {
+            local_path: &dst,
+            cloud_size: node.size,
+            cloud_md5: &node.md5_checksum,
             cloud_mtime: node.modified_time,
-            local_mtime,
-            cloud_explicitly_deleted_event: false,
             allowed_for_upload: can_upload,
         },
     );

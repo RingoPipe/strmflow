@@ -22,7 +22,7 @@ export const authApi = {
     });
   },
   getOverview: (opts?: ApiRequestOptions) =>
-    req<OverviewResp>('/api/overview', { signal: opts?.signal }),
+    req<OverviewResp>('/api/overview?summary=true', { signal: opts?.signal }),
   listActiveJobs: (opts?: ApiRequestOptions) =>
     req<ActiveJob[]>('/api/jobs/active', { signal: opts?.signal }),
   pauseJob: (id: string) => req(`/api/jobs/${id}/pause`, { method: 'POST' }),

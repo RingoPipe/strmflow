@@ -49,6 +49,7 @@ export function TasksPanel({
     tasks,
     drives,
     config,
+    activeJobs,
     presetDraft,
     onClearPresetDraft,
     onRefreshAll,
