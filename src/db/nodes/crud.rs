@@ -166,8 +166,10 @@ impl BlockingWriteDb {
 }
 
 impl BlockingReadDb {
-    pub fn list_all_drive_nodes(&self, drive_id: &str) -> Result<Vec<CloudNode>> {
-        let conn = self.read_conn();
+    pub(super) fn list_all_drive_nodes_on_conn(
+        conn: &rusqlite::Connection,
+        drive_id: &str,
+    ) -> Result<Vec<CloudNode>> {
         let mut stmt = conn.prepare(
             "SELECT id, drive_id, parent_id, name, mime_type, is_dir, size,
                     md5_checksum, modified_time, shortcut_target_id, shortcut_target_mime, trashed
@@ -180,6 +182,11 @@ impl BlockingReadDb {
             out.push(r?);
         }
         Ok(out)
+    }
+
+    pub fn list_all_drive_nodes(&self, drive_id: &str) -> Result<Vec<CloudNode>> {
+        let conn = self.read_conn();
+        Self::list_all_drive_nodes_on_conn(&conn, drive_id)
     }
 }
 

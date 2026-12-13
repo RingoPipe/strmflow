@@ -202,12 +202,33 @@ impl SyncCoordinator {
                 (None, None, None)
             };
 
-        // Read a consistent drive node snapshot under a short `drive_locks` critical section,
-        // then immediately drop `drive_locks` before running cloud dedupe mutations.
-        let nodes_vec = {
-            let lock = self.lock_for_drive(drive_id);
-            let _guard = lock_mutex_cancellable(&lock, dedupe_ctrl.as_deref()).await?;
+        if dedupe_ctrl.as_deref().is_some_and(|c| c.is_cancelled()) {
+            bail!("任务已取消");
+        }
+
+        // Read a consistent point-in-time snapshot inside a deferred SQLite WAL read transaction
+        // without acquiring `drive_locks`, loading only the requested subtree when scoped.
+        let drive_root_path = format!("/{}", drive.drive_name.trim_matches('/'));
+        let scope_prefix = if opts.path_prefix.trim().is_empty() || opts.path_prefix.trim() == "/" {
+            drive_root_path.clone()
+        } else {
+            Self::normalize_monitor_prefix(&drive.drive_name, &opts.path_prefix)
+        };
+        let rel_segments: Vec<String> = Self::strip_monitor_scope(&scope_prefix, &drive_root_path)
+            .map(|rel| {
+                rel.split('/')
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string)
+                    .collect()
+            })
+            .unwrap_or_default();
+
+        let nodes_vec = if rel_segments.is_empty() {
             self.db.list_all_drive_nodes(drive_id).await?
+        } else {
+            self.db
+                .list_drive_nodes_for_scope(drive_id, &rel_segments)
+                .await?
         };
         let (mut report, rclone_hints) = self
             .execute_dedupe_on_nodes(
