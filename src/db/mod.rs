@@ -14,6 +14,7 @@ pub use drives::{
     DriveSettingsUpdateOutcome, WatchChannelCas,
 };
 pub use nodes::DEFAULT_SELF_UPLOAD_TTL_SECS;
+pub use tasks_logs::OverviewCounts;
 
 pub const SQLITE_JOURNAL_SIZE_LIMIT_BYTES: i64 = 64 * 1024 * 1024;
 pub const BULK_WAL_CHECKPOINT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(3);
