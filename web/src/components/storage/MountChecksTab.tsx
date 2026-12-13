@@ -1,6 +1,14 @@
 import { Trash2 } from 'lucide-react';
 import type { CloudStatusRule } from '../../types';
-import { Panel, Switch, btnDangerCls, btnGhostCls, tableTdCls, tableThCls } from '../UiPrimitives';
+import {
+  Panel,
+  ScrollableTable,
+  Switch,
+  btnDangerCls,
+  btnGhostCls,
+  tableTdCls,
+  tableThCls,
+} from '../UiPrimitives';
 
 interface MountChecksTabProps {
   checks: CloudStatusRule[];
@@ -19,14 +27,24 @@ export function MountChecksTab({
 }: MountChecksTabProps) {
   return (
     <Panel noPad>
-      <table className="w-full border-collapse">
+      <ScrollableTable label="掉盘检测配置列表">
         <thead>
           <tr>
-            <th className={tableThCls}>启用</th>
-            <th className={tableThCls}>配置组名称</th>
-            <th className={tableThCls}>本地标志文件 (sign_file)</th>
-            <th className={tableThCls}>远程探活 URL</th>
-            <th className={`${tableThCls} text-right`}>操作</th>
+            <th scope="col" className={tableThCls}>
+              启用
+            </th>
+            <th scope="col" className={tableThCls}>
+              配置组名称
+            </th>
+            <th scope="col" className={tableThCls}>
+              本地标志文件 (sign_file)
+            </th>
+            <th scope="col" className={tableThCls}>
+              远程探活 URL
+            </th>
+            <th scope="col" className={`${tableThCls} text-right`}>
+              操作
+            </th>
           </tr>
         </thead>
         <tbody>
@@ -69,7 +87,7 @@ export function MountChecksTab({
             ))
           )}
         </tbody>
-      </table>
+      </ScrollableTable>
     </Panel>
   );
 }

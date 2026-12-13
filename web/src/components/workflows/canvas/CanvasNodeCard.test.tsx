@@ -1,4 +1,5 @@
 import { fireEvent, render, screen } from '@testing-library/react';
+import axe from 'axe-core';
 import { describe, expect, it, vi } from 'vitest';
 import type { WorkflowNode, WorkflowNodeRun } from '../../../types';
 import { CanvasNodeCard } from './CanvasNodeCard';
@@ -41,7 +42,7 @@ function makeCardProps(
 }
 
 describe('CanvasNodeCard', () => {
-  it('renders ARIA label, dimensions, config summary, target-size ports, and keyboard controls', () => {
+  it('renders ARIA group, sibling selection button, dimensions, config summary, target-size ports, and keyboard controls with zero axe violations', async () => {
     const props = makeCardProps({
       isSelected: true,
       run: {
@@ -57,24 +58,29 @@ describe('CanvasNodeCard', () => {
       },
     });
 
-    render(<CanvasNodeCard {...props} />);
+    const { container } = render(<CanvasNodeCard {...props} />);
+
+    const group = screen.getByRole('group', {
+      name: '节点：同步电影，执行同步任务，坐标 (200, 120)',
+    });
+    expect(group.style.width).toBe(`${NODE_W}px`);
+    expect(group.style.height).toBe(`${NODE_H}px`);
 
     const card = screen.getByRole('button', {
       name: '节点：同步电影，执行同步任务，坐标 (200, 120)',
     });
     expect(card).toHaveAttribute('aria-pressed', 'true');
-    expect(card.style.width).toBe(`${NODE_W}px`);
-    expect(card.style.height).toBe(`${NODE_H}px`);
     expect(screen.getByText('电影库同步 · 树同步')).toBeInTheDocument();
     expect(screen.getByText('320ms')).toBeInTheDocument();
 
-    // Input port, output port, and delete button meet 24px (h-6 w-6 min-h-6 min-w-6) target size
+    // Input port, output port, and delete button are siblings of the selection button and meet 24px target size
     const inputPort = screen.getByRole('button', { name: '连接到 同步电影 输入端口' });
     const outputPort = screen.getByRole('button', { name: '从 同步电影 输出端口连线' });
     const deleteBtn = screen.getByRole('button', { name: '删除节点 同步电影' });
     for (const btn of [inputPort, outputPort, deleteBtn]) {
       expect(btn.className).toContain('min-h-6');
       expect(btn.className).toContain('min-w-6');
+      expect(card.contains(btn)).toBe(false);
     }
 
     // Keyboard select, nudge (10px and 50px with Shift), and delete
@@ -92,9 +98,14 @@ describe('CanvasNodeCard', () => {
     fireEvent.keyDown(card, { key: 'Delete' });
     expect(props.onDeleteNode).toHaveBeenCalledWith('n-task');
 
-    // Key events from child buttons do not trigger card keyboard shortcuts
+    // Key events from sibling buttons do not trigger card keyboard shortcuts
     fireEvent.keyDown(deleteBtn, { key: 'ArrowRight' });
     expect(props.onMoveNode).toHaveBeenCalledTimes(2);
+
+    const results = await axe.run(container, {
+      rules: { 'color-contrast': { enabled: false } },
+    });
+    expect(results.violations).toEqual([]);
   });
 
   it('omits input port on trigger nodes and renders True/False ports with pending states on condition nodes', () => {

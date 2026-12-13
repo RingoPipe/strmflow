@@ -3,6 +3,8 @@ import type { DriveRecord, SyncTask } from '../../../types';
 import {
   FilterSelect,
   SearchField,
+  ToggleButton,
+  ToggleButtonGroup,
   Toolbar,
   btnPrimaryCls,
   selectInlineCls,
@@ -37,11 +39,14 @@ export function TasksListToolbar({
     <Toolbar
       left={
         <>
-          <div className="inline-flex rounded-lg border border-slate-200/90 dark:border-zinc-800 surface-card p-0.5 text-xs shadow-card">
+          <ToggleButtonGroup
+            ariaLabel="按任务状态筛选"
+            className="inline-flex rounded-lg border border-slate-200/90 dark:border-zinc-800 surface-card p-0.5 text-xs shadow-card"
+          >
             {statusOptions.map((s) => (
-              <button
+              <ToggleButton
                 key={s.key}
-                type="button"
+                pressed={statusFilter === s.key}
                 onClick={() => onStatusFilterChange(s.key)}
                 className={`rounded-md px-2.5 py-2.5 lg:py-1 min-h-[44px] min-w-[44px] lg:min-h-0 lg:min-w-0 font-medium transition-all duration-150 active:scale-[0.98] tabular-nums ${
                   statusFilter === s.key
@@ -50,9 +55,9 @@ export function TasksListToolbar({
                 }`}
               >
                 {s.label}
-              </button>
+              </ToggleButton>
             ))}
-          </div>
+          </ToggleButtonGroup>
 
           <FilterSelect
             label="按网盘筛选"
