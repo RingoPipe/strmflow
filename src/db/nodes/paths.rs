@@ -173,6 +173,42 @@ impl BlockingReadDb {
         Ok(paths)
     }
 
+    pub(in crate::db) fn resolve_node_paths_by_ids_on_conn(
+        conn: &Connection,
+        ids: &[String],
+    ) -> Result<HashMap<String, Option<String>>> {
+        if ids.is_empty() {
+            return Ok(HashMap::new());
+        }
+        let mut cache: HashMap<String, Option<String>> = HashMap::with_capacity(ids.len());
+        let mut stmt = conn.prepare_cached(
+            "SELECT id, drive_id, parent_id, name, trashed FROM gd_nodes WHERE id = ?1",
+        )?;
+        let mut fetch_node = |id: &str| -> Result<Option<AncestorRow>> {
+            stmt.query_row(params![id], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, String>(2)?,
+                    r.get::<_, String>(3)?,
+                    r.get::<_, i64>(4)? != 0,
+                ))
+            })
+            .optional()
+            .map_err(Into::into)
+        };
+
+        let mut out = HashMap::with_capacity(ids.len());
+        for id in ids {
+            if out.contains_key(id) {
+                continue;
+            }
+            let resolved = Self::resolve_ancestor_path_cached(id, &mut cache, &mut fetch_node)?;
+            out.insert(id.clone(), resolved);
+        }
+        Ok(out)
+    }
+
     /// Batch-loads nodes and resolves their full paths on a single read connection.
     ///
     /// - Chunks `IN (...)` queries to at most `SQLITE_IN_CHUNK_SIZE` (500) IDs.

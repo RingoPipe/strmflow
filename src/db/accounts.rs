@@ -515,6 +515,35 @@ impl BlockingWriteDb {
         )?;
         Ok(())
     }
+
+    pub fn upsert_account_drive_roles_batch(&self, roles: &[AccountDriveRole]) -> Result<()> {
+        if roles.is_empty() {
+            return Ok(());
+        }
+        let mut conn = self.lock_writer();
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        {
+            let mut stmt = tx.prepare_cached(
+                "INSERT OR REPLACE INTO gd_account_drive_roles (
+                    account_id, drive_id, role, can_read, can_upload, can_trash_move, error, checked_at
+                ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+            )?;
+            for r in roles {
+                stmt.execute(params![
+                    r.account_id,
+                    r.drive_id,
+                    r.role,
+                    if r.can_read { 1 } else { 0 },
+                    if r.can_upload { 1 } else { 0 },
+                    if r.can_trash_move { 1 } else { 0 },
+                    r.error,
+                    r.checked_at.to_rfc3339(),
+                ])?;
+            }
+        }
+        tx.commit()?;
+        Ok(())
+    }
 }
 
 impl BlockingReadDb {
@@ -611,6 +640,21 @@ impl Database {
             .await
     }
 
+    pub async fn cleanup_delete_accounts_tx(
+        &self,
+        targets: &HashSet<String>,
+        allow_bound: bool,
+        prune_dangling: bool,
+        target_pool_id: &str,
+    ) -> Result<(Vec<String>, usize, Vec<serde_json::Value>)> {
+        let targets = targets.clone();
+        let target_pool_id = target_pool_id.to_string();
+        self.run_blocking_write(move |db| {
+            db.cleanup_delete_accounts_tx(&targets, allow_bound, prune_dangling, &target_pool_id)
+        })
+        .await
+    }
+
     pub async fn list_pools(&self) -> Result<Vec<AccountPool>> {
         self.run_blocking(|db| db.list_pools()).await
     }
@@ -634,6 +678,15 @@ impl Database {
     pub async fn upsert_account_drive_role(&self, r: &AccountDriveRole) -> Result<()> {
         let r = r.clone();
         self.run_blocking_write(move |db| db.upsert_account_drive_role(&r))
+            .await
+    }
+
+    pub async fn upsert_account_drive_roles_batch(&self, roles: &[AccountDriveRole]) -> Result<()> {
+        if roles.is_empty() {
+            return Ok(());
+        }
+        let roles = roles.to_vec();
+        self.run_blocking_write(move |db| db.upsert_account_drive_roles_batch(&roles))
             .await
     }
 
@@ -807,5 +860,78 @@ mod tests {
         db.delete_pool("pool_tx_1").unwrap();
         assert!(db.get_pool("pool_tx_1").unwrap().is_none());
         assert_eq!(db.get_drive("drv_tx").unwrap().unwrap().pool_id, "");
+    }
+
+    #[test]
+    fn test_upsert_account_drive_roles_batch_inserts_replaces_and_rolls_back() {
+        let tmp = TempDir::new().unwrap();
+        let db_handle = Database::open(&tmp.path().join("batch_roles.db")).unwrap();
+        let db = db_handle.blocking();
+
+        db.upsert_account_drive_roles_batch(&[]).unwrap();
+        assert!(db.list_account_drive_roles().unwrap().is_empty());
+
+        let now = Utc::now();
+        let make_role =
+            |acc_id: &str, drive_id: &str, role: &str, can_write: bool| AccountDriveRole {
+                account_id: acc_id.into(),
+                drive_id: drive_id.into(),
+                role: role.into(),
+                can_read: true,
+                can_upload: can_write,
+                can_trash_move: can_write,
+                error: String::new(),
+                checked_at: now,
+            };
+
+        let initial = vec![
+            make_role("acc_1", "drv_1", "viewer", false),
+            make_role("acc_2", "drv_1", "content_manager", true),
+            make_role("acc_1", "drv_2", "manager", true),
+        ];
+        db.upsert_account_drive_roles_batch(&initial).unwrap();
+        let loaded = db.list_account_drive_roles_for_drive("drv_1").unwrap();
+        assert_eq!(loaded.len(), 2);
+        assert_eq!(loaded["acc_1"].role, "viewer");
+        assert!(!loaded["acc_1"].can_upload);
+        assert_eq!(loaded["acc_2"].role, "content_manager");
+        assert!(loaded["acc_2"].can_trash_move);
+
+        let updates = vec![
+            make_role("acc_1", "drv_1", "manager", true),
+            make_role("acc_3", "drv_1", "contributor", true),
+        ];
+        db.upsert_account_drive_roles_batch(&updates).unwrap();
+        let loaded_after = db.list_account_drive_roles_for_drive("drv_1").unwrap();
+        assert_eq!(loaded_after.len(), 3);
+        assert_eq!(loaded_after["acc_1"].role, "manager");
+        assert!(loaded_after["acc_1"].can_upload);
+        assert_eq!(loaded_after["acc_2"].role, "content_manager");
+        assert_eq!(loaded_after["acc_3"].role, "contributor");
+        assert_eq!(db.list_account_drive_roles().unwrap().len(), 4);
+
+        {
+            let conn = db_handle.lock_writer_raw();
+            conn.execute_batch(
+                "CREATE TRIGGER fail_role_bad BEFORE INSERT ON gd_account_drive_roles
+                 WHEN NEW.account_id = 'acc_bad'
+                 BEGIN
+                     SELECT RAISE(ABORT, 'injected_role_fail');
+                 END;",
+            )
+            .unwrap();
+        }
+        let failing = vec![
+            make_role("acc_4", "drv_1", "viewer", false),
+            make_role("acc_bad", "drv_1", "viewer", false),
+        ];
+        let err = db
+            .upsert_account_drive_roles_batch(&failing)
+            .expect_err("trigger failure must roll back entire role batch");
+        assert!(err.to_string().contains("injected_role_fail"));
+
+        let after_rollback = db.list_account_drive_roles_for_drive("drv_1").unwrap();
+        assert!(!after_rollback.contains_key("acc_4"));
+        assert!(!after_rollback.contains_key("acc_bad"));
     }
 }
