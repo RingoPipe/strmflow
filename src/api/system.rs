@@ -19,6 +19,7 @@ use serde_json::json;
 use std::convert::Infallible;
 use std::net::SocketAddr;
 use std::time::Duration;
+use tokio_stream::wrappers::errors::BroadcastStreamRecvError;
 use tokio_stream::wrappers::BroadcastStream;
 use tokio_stream::StreamExt;
 
@@ -497,17 +498,39 @@ async fn list_history(State(st): State<ApiState>) -> ApiResult<Vec<(String, Sync
     ))
 }
 
+struct SseClientGuard;
+
+impl SseClientGuard {
+    fn new() -> Self {
+        crate::metrics::inc_sse_active_clients();
+        Self
+    }
+}
+
+impl Drop for SseClientGuard {
+    fn drop(&mut self) {
+        crate::metrics::dec_sse_active_clients();
+    }
+}
+
 async fn sse_events(
     State(st): State<ApiState>,
 ) -> Sse<impl tokio_stream::Stream<Item = Result<Event, Infallible>>> {
     let rx = st.coord.log_tx.subscribe();
     let mut shutdown_rx = st.shutdown_rx.clone();
-    let stream = BroadcastStream::new(rx).filter_map(|res| match res {
-        Ok(ev) => {
-            let data = serde_json::to_string(&ev).unwrap_or_default();
-            Some(Ok(Event::default().data(data)))
+    let client_guard = SseClientGuard::new();
+    let stream = BroadcastStream::new(rx).filter_map(move |res| {
+        let _guard = &client_guard;
+        match res {
+            Ok(ev) => {
+                let data = serde_json::to_string(&ev).unwrap_or_default();
+                Some(Ok(Event::default().data(data)))
+            }
+            Err(BroadcastStreamRecvError::Lagged(skipped)) => {
+                crate::metrics::record_sse_dropped_events(skipped);
+                None
+            }
         }
-        Err(_) => None,
     });
     let stream = futures::StreamExt::take_until(stream, async move {
         let _ = shutdown_rx.wait_for(|&shutting_down| shutting_down).await;

@@ -1359,6 +1359,27 @@ async fn test_apply_changes_to_task_with_pool_defers_pending_approval_until_cas_
             deleted_subtree_files: 0,
         },
     ];
+    let handle =
+        crate::metrics::install_prometheus_recorder().expect("install prometheus recorder");
+    let parse_cb = |snap: &str, mode: &str, reason: &str| -> f64 {
+        snap.lines()
+            .find_map(|line| {
+                if !line.starts_with("strmflow_circuit_breaker_triggers_total{") {
+                    return None;
+                }
+                let (head, val) = line.rsplit_once(' ')?;
+                if head.contains(&format!(r#"mode="{}""#, mode))
+                    && head.contains(&format!(r#"reason="{}""#, reason))
+                {
+                    val.parse::<f64>().ok()
+                } else {
+                    None
+                }
+            })
+            .unwrap_or(0.0)
+    };
+    let cb_before = parse_cb(&handle.render(), "incremental", "count");
+
     let overlay = Arc::new(StagedTreeOverlay::default());
     let mut cached_pool = None;
     let (stats, _, maybe_batch, _) = coord
@@ -1380,6 +1401,13 @@ async fn test_apply_changes_to_task_with_pool_defers_pending_approval_until_cas_
     assert!(
         db.list_pending_approvals().await.unwrap().is_empty(),
         "apply_changes_to_task_with_pool must NOT persist PendingApprovalBatch before Step 10 CAS check"
+    );
+    let cb_after = parse_cb(&handle.render(), "incremental", "count");
+    assert!(
+        cb_after - cb_before >= 1.0,
+        "expected incremental count breaker counter to increment (before={}, after={})",
+        cb_before,
+        cb_after
     );
 
     let _ = std::fs::remove_dir_all(&tmp_dir);
