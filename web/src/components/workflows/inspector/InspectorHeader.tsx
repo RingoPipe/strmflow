@@ -6,6 +6,7 @@ import { IconButton } from '../../UiPrimitives';
 interface InspectorHeaderProps {
   rightMode: 'inspector' | 'runs';
   runCount: number;
+  loadingRuns?: boolean;
   idPrefix?: string;
   onSetRightMode: (mode: 'inspector' | 'runs') => void;
   onRefreshRuns: () => void;
@@ -14,6 +15,7 @@ interface InspectorHeaderProps {
 export function InspectorHeader({
   rightMode,
   runCount,
+  loadingRuns = false,
   idPrefix,
   onSetRightMode,
   onRefreshRuns,
@@ -79,7 +81,10 @@ export function InspectorHeader({
           onClick={onRefreshRuns}
           className="p-1 text-ink-muted hover:text-slate-600"
         >
-          <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
+          <RefreshCw
+            className={`h-3.5 w-3.5 ${loadingRuns ? 'animate-spin' : ''}`}
+            aria-hidden="true"
+          />
         </IconButton>
       )}
     </Tabs.Root>

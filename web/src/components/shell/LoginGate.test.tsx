@@ -140,4 +140,49 @@ describe('LoginGate', () => {
     expect(userInput).not.toHaveAttribute('aria-describedby');
     expect(passInput).not.toHaveAttribute('aria-describedby');
   });
+
+  it('disables inputs and submit button, displays 登录中..., blocks duplicate submits, and re-enables on failure', async () => {
+    const user = userEvent.setup();
+    const onLoginSuccess = vi.fn().mockResolvedValue(undefined);
+    let rejectLogin!: (reason?: unknown) => void;
+
+    const calls = installFetchRouter({
+      'POST /api/auth/login': () =>
+        new Promise<never>((_resolve, reject) => {
+          rejectLogin = reject;
+        }),
+    });
+
+    render(<LoginGate onLoginSuccess={onLoginSuccess} />);
+
+    const userInput = screen.getByLabelText('用户名');
+    const passInput = screen.getByLabelText('密码');
+    const submitBtn = screen.getByRole('button', { name: '登录' });
+
+    await user.type(passInput, 'secret');
+    await user.click(submitBtn);
+
+    await waitFor(() => {
+      expect(calls).toHaveLength(1);
+    });
+    expect(submitBtn).toBeDisabled();
+    expect(submitBtn).toHaveAttribute('aria-busy', 'true');
+    expect(submitBtn).toHaveTextContent('登录中...');
+    expect(userInput).toBeDisabled();
+    expect(passInput).toBeDisabled();
+
+    await user.click(submitBtn);
+    expect(calls).toHaveLength(1);
+
+    rejectLogin(new Error('网络错误'));
+
+    await waitFor(() => {
+      expect(screen.getByRole('alert')).toHaveTextContent('网络错误');
+    });
+    expect(submitBtn).toBeEnabled();
+    expect(submitBtn).toHaveAttribute('aria-busy', 'false');
+    expect(submitBtn).toHaveTextContent('登录');
+    expect(userInput).toBeEnabled();
+    expect(passInput).toBeEnabled();
+  });
 });

@@ -2,7 +2,13 @@ import { useEffect, useState } from 'react';
 import { CheckCircle2, FileCode2, FileText, Image as ImageIcon, Loader2, Save } from 'lucide-react';
 import type { FmEntry, FmPreviewResp } from '../../../types';
 import { fileManagerApi } from '../../../api/filemanager';
-import { Modal, btnPrimaryCls, btnSecondaryCls, textareaCls } from '../../UiPrimitives';
+import {
+  Modal,
+  SkeletonTextBlock,
+  btnPrimaryCls,
+  btnSecondaryCls,
+  textareaCls,
+} from '../../UiPrimitives';
 import { formatBytes } from '../../../utils/format';
 import { getErrorMessage } from '../../../utils/error';
 
@@ -111,10 +117,11 @@ export function PreviewEditModal({
       }
     >
       {loading ? (
-        <div className="py-16 flex flex-col items-center justify-center gap-2 text-xs text-ink-muted">
-          <Loader2 className="h-5 w-5 animate-spin text-blue-500" />
-          <span>正在加载文件内容...</span>
-        </div>
+        <SkeletonTextBlock
+          lines={item.ext === '.strm' ? 5 : 10}
+          label="正在加载文件内容..."
+          className="p-4 space-y-2.5 min-h-[220px]"
+        />
       ) : err ? (
         <div className="rounded-md border border-red-200 dark:border-red-900/60 bg-red-50 dark:bg-red-950/40 p-4 text-xs text-red-600 dark:text-red-300">
           {err}

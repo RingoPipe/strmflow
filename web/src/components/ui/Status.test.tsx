@@ -1,7 +1,13 @@
 import { render, screen } from '@testing-library/react';
 import axe from 'axe-core';
 import { describe, expect, it } from 'vitest';
-import { StatusDot } from './Status';
+import {
+  SkeletonKpiCard,
+  SkeletonListRows,
+  SkeletonTableRows,
+  SkeletonTextBlock,
+  StatusDot,
+} from './Status';
 
 describe('StatusDot', () => {
   it('renders distinct non-color icons for active and inactive states and optional statusText', async () => {
@@ -50,5 +56,73 @@ describe('StatusDot', () => {
 
     rerender(<StatusDot on={true} label="SSE 实时流在线" live />);
     expect(screen.getByRole('status')).toHaveTextContent('SSE 实时流在线');
+  });
+});
+
+describe('Skeleton presets', () => {
+  it('renders SkeletonTableRows with role=status, aria-busy, sr-only label, and shimmer cells', async () => {
+    const { container } = render(
+      <table>
+        <thead>
+          <tr>
+            <th>Col 1</th>
+            <th>Col 2</th>
+            <th>Col 3</th>
+          </tr>
+        </thead>
+        <tbody>
+          <SkeletonTableRows cols={3} rows={4} label="加载表格..." />
+        </tbody>
+      </table>
+    );
+
+    const status = screen.getByRole('status');
+    expect(status).toHaveAttribute('aria-busy', 'true');
+    expect(status).toHaveTextContent('加载表格...');
+    expect(status).toHaveAttribute('colspan', '3');
+    expect(container.querySelectorAll('.skeleton-shimmer')).toHaveLength(12);
+
+    const results = await axe.run(container, {
+      rules: { 'color-contrast': { enabled: false } },
+    });
+    expect(results.violations).toEqual([]);
+  });
+
+  it('renders SkeletonListRows in row and card variants with optional avatar', async () => {
+    const { container, rerender } = render(
+      <SkeletonListRows rows={3} withAvatar label="加载列表..." />
+    );
+
+    expect(screen.getByRole('status')).toHaveAttribute('aria-busy', 'true');
+    expect(screen.getByText('加载列表...')).toHaveClass('sr-only');
+    expect(container.querySelectorAll('.skeleton-shimmer').length).toBeGreaterThanOrEqual(9);
+
+    rerender(<SkeletonListRows rows={2} variant="card" withAvatar label="加载卡片..." />);
+    expect(screen.getByText('加载卡片...')).toHaveClass('sr-only');
+
+    const results = await axe.run(container, {
+      rules: { 'color-contrast': { enabled: false } },
+    });
+    expect(results.violations).toEqual([]);
+  });
+
+  it('renders SkeletonKpiCard and SkeletonTextBlock with accessible status attributes', async () => {
+    const { container } = render(
+      <div>
+        <SkeletonKpiCard showIcon label="加载指标..." />
+        <SkeletonTextBlock lines={6} label="加载文档..." />
+      </div>
+    );
+
+    const statuses = screen.getAllByRole('status');
+    expect(statuses).toHaveLength(2);
+    statuses.forEach((el) => expect(el).toHaveAttribute('aria-busy', 'true'));
+    expect(screen.getByText('加载指标...')).toHaveClass('sr-only');
+    expect(screen.getByText('加载文档...')).toHaveClass('sr-only');
+
+    const results = await axe.run(container, {
+      rules: { 'color-contrast': { enabled: false } },
+    });
+    expect(results.violations).toEqual([]);
   });
 });

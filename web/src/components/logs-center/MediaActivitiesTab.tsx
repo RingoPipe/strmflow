@@ -4,6 +4,7 @@ import { formatCompactTime } from '../../utils/format';
 import {
   Panel,
   SearchField,
+  SkeletonListRows,
   TabPanel,
   ToggleButton,
   ToggleButtonGroup,
@@ -14,6 +15,7 @@ import type { MediaKindFilter } from './logsCenterTypes';
 interface MediaActivitiesTabProps {
   panelId: string;
   labelledBy: string;
+  loading?: boolean;
   activities: MediaActivityRecord[];
   mediaKindFilter: MediaKindFilter;
   mediaSearch: string;
@@ -30,6 +32,7 @@ const MEDIA_KIND_OPTIONS: ReadonlyArray<readonly [MediaKindFilter, string]> = [
 export function MediaActivitiesTab({
   panelId,
   labelledBy,
+  loading = false,
   activities,
   mediaKindFilter,
   mediaSearch,
@@ -73,7 +76,14 @@ export function MediaActivitiesTab({
 
       <Panel noPad>
         <div className="divide-y divide-slate-100 dark:divide-zinc-800">
-          {activities.length === 0 ? (
+          {loading ? (
+            <SkeletonListRows
+              rows={5}
+              withAvatar
+              avatarClassName="h-14 w-10 rounded-md shrink-0"
+              label="加载媒体动态..."
+            />
+          ) : activities.length === 0 ? (
             <div className="py-12 text-center text-sm text-ink-muted">暂无匹配的媒体增删记录</div>
           ) : (
             activities.map((rec) => {

@@ -69,7 +69,10 @@ describe('PreviewEditModal', () => {
     const dialog = screen.getByRole('dialog');
     expect(dialog).toHaveAttribute('aria-modal', 'true');
     expect(screen.getByText('文件预览 · movie.nfo')).toBeInTheDocument();
-    expect(screen.getByText('正在加载文件内容...')).toBeInTheDocument();
+    const loadingStatus = screen.getByRole('status');
+    expect(loadingStatus).toHaveAttribute('aria-busy', 'true');
+    expect(screen.getByText('正在加载文件内容...')).toHaveClass('sr-only');
+    expect(dialog.querySelectorAll('.skeleton-shimmer').length).toBeGreaterThan(0);
 
     resolvePreview(makePreviewResp());
 

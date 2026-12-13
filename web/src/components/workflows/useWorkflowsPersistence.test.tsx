@@ -559,4 +559,64 @@ describe('useWorkflowsPersistence', () => {
 
     expect(notify).toHaveBeenCalledWith('error', '工作流正在运行，无法删除');
   });
+
+  it('tracks loadingWorkflows and loadingRuns and ignores stale aborted requests', async () => {
+    const wf1 = makeWorkflow({ id: 'wf-1', name: 'Flow One' });
+    const wf2 = makeWorkflow({ id: 'wf-2', name: 'Flow Two' });
+    let resolveWorkflows!: (value: WorkflowDefinition[]) => void;
+    let resolveRuns1!: (value: WorkflowRunRecord[]) => void;
+    let resolveRuns2!: (value: WorkflowRunRecord[]) => void;
+
+    installFetchRouter({
+      'GET /api/workflows': () =>
+        new Promise<WorkflowDefinition[]>((resolve) => {
+          resolveWorkflows = resolve;
+        }),
+      'GET /api/workflows/wf-1/runs': () =>
+        new Promise<WorkflowRunRecord[]>((resolve) => {
+          resolveRuns1 = resolve;
+        }),
+      'GET /api/workflows/wf-2/runs': () =>
+        new Promise<WorkflowRunRecord[]>((resolve) => {
+          resolveRuns2 = resolve;
+        }),
+    });
+
+    const { result } = renderHook(
+      () =>
+        useWorkflowsPersistence({
+          onTriggerJobPoll: vi.fn(),
+          notify: vi.fn(),
+          onResetSelection: vi.fn(),
+          onWorkflowCreated: vi.fn(),
+          onShowRuns: vi.fn(),
+        }),
+      { wrapper }
+    );
+
+    expect(result.current.loadingWorkflows).toBe(true);
+
+    resolveWorkflows([wf1, wf2]);
+    await waitFor(() => {
+      expect(result.current.loadingWorkflows).toBe(false);
+      expect(result.current.loadingRuns).toBe(true);
+    });
+
+    await act(async () => {
+      await result.current.selectWorkflow(wf2);
+    });
+    expect(result.current.loadingRuns).toBe(true);
+
+    resolveRuns1([makeRun({ id: 'stale-run', workflow_id: 'wf-1' })]);
+    await Promise.resolve();
+    expect(result.current.loadingRuns).toBe(true);
+    expect(result.current.runs).toEqual([]);
+
+    resolveRuns2([makeRun({ id: 'fresh-run', workflow_id: 'wf-2' })]);
+    await waitFor(() => {
+      expect(result.current.loadingRuns).toBe(false);
+      expect(result.current.runs).toHaveLength(1);
+    });
+    expect(result.current.runs[0].id).toBe('fresh-run');
+  });
 });

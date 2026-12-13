@@ -1,17 +1,32 @@
 import { CheckCircle2, XCircle } from 'lucide-react';
 import type { WorkflowRunRecord } from '../../types';
+import { SkeletonListRows } from '../UiPrimitives';
 
 export function WorkflowRunsPanel({
   runs,
+  loading = false,
   activeRun,
   onSelectRun,
   onSelectNode,
 }: {
   runs: WorkflowRunRecord[];
+  loading?: boolean;
   activeRun: WorkflowRunRecord | null;
   onSelectRun: (runId: string) => void;
   onSelectNode: (nodeId: string) => void;
 }) {
+  if (loading && runs.length === 0) {
+    return (
+      <SkeletonListRows
+        rows={4}
+        variant="card"
+        withAvatar
+        avatarClassName="h-5 w-5 rounded-full shrink-0"
+        label="加载运行记录..."
+      />
+    );
+  }
+
   if (runs.length === 0) {
     return <div className="py-10 text-center text-ink-muted">暂无运行记录</div>;
   }

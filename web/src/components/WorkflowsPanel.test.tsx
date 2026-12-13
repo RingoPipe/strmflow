@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { describe, expect, it, vi } from 'vitest';
 import { WorkflowsPanel } from './workflows';
@@ -591,5 +591,74 @@ describe('WorkflowsPanel DAG interactions and trigger editors', () => {
     const inspectorBody = inspectorRoot?.lastElementChild;
     expect(inspectorBody).toHaveClass('flex-1', 'xl:overflow-y-auto');
     expect(inspectorBody).not.toHaveClass('overflow-y-auto');
+  });
+
+  it('renders sidebar and workspace skeletons while listWorkflows is pending and shows empty state after empty resolution', async () => {
+    let resolveWorkflows!: (value: ReturnType<typeof makeWorkflow>[]) => void;
+    installFetchRouter({
+      'GET /api/workflows': () =>
+        new Promise<ReturnType<typeof makeWorkflow>[]>((resolve) => {
+          resolveWorkflows = resolve;
+        }),
+    });
+
+    const { container } = render(
+      <ConfirmProvider>
+        <WorkflowsPanel
+          config={makeConfig()}
+          drives={[makeDrive()]}
+          tasks={[makeTask()]}
+          onTriggerJobPoll={vi.fn()}
+          notify={vi.fn()}
+        />
+      </ConfirmProvider>
+    );
+
+    const statuses = screen.getAllByRole('status');
+    expect(statuses.length).toBeGreaterThanOrEqual(2);
+    statuses.forEach((el) => expect(el).toHaveAttribute('aria-busy', 'true'));
+    expect(screen.queryByText('还没有工作流')).not.toBeInTheDocument();
+    expect(screen.queryByText('可视化工作流编排器')).not.toBeInTheDocument();
+    expect(container.querySelectorAll('.skeleton-shimmer').length).toBeGreaterThan(0);
+
+    resolveWorkflows([]);
+    expect(await screen.findByText('还没有工作流')).toBeInTheDocument();
+  });
+
+  it('shows SkeletonListRows in WorkflowRunsPanel while listWorkflowRuns is pending on tab switch', async () => {
+    const user = userEvent.setup();
+    const wf = makeWorkflow({ id: 'wf-runs', name: 'Runs Flow' });
+    let resolveRuns!: (value: unknown[]) => void;
+
+    installFetchRouter({
+      'GET /api/workflows': () => [wf],
+      'GET /api/workflows/wf-runs/runs': () =>
+        new Promise<unknown[]>((resolve) => {
+          resolveRuns = resolve;
+        }),
+    });
+
+    render(
+      <ConfirmProvider>
+        <WorkflowsPanel
+          config={makeConfig()}
+          drives={[makeDrive()]}
+          tasks={[makeTask()]}
+          onTriggerJobPoll={vi.fn()}
+          notify={vi.fn()}
+        />
+      </ConfirmProvider>
+    );
+
+    await screen.findByDisplayValue('Runs Flow');
+    await user.click(screen.getByRole('tab', { name: /运行记录/ }));
+
+    const runsPanel = screen.getByRole('tabpanel');
+    const status = within(runsPanel).getByRole('status');
+    expect(status).toHaveAttribute('aria-busy', 'true');
+    expect(screen.queryByText('暂无运行记录')).not.toBeInTheDocument();
+
+    resolveRuns([]);
+    expect(await screen.findByText('暂无运行记录')).toBeInTheDocument();
   });
 });

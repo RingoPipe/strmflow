@@ -1,6 +1,6 @@
 import type { ReactNode } from 'react';
 import { ChevronRight, Folder } from 'lucide-react';
-import { ScrollableTable, btnGhostCls } from '../UiPrimitives';
+import { ScrollableTable, SkeletonListRows, SkeletonTableRows, btnGhostCls } from '../UiPrimitives';
 import type { CloudTreeBreadcrumb } from './useCloudTreeBrowser';
 
 export interface CloudDirTreeNode {
@@ -105,11 +105,7 @@ export function CloudDirTree<TNode extends CloudDirTreeNode>(props: CloudDirTree
           <thead>{tableHead}</thead>
           <tbody>
             {loading ? (
-              <tr>
-                <td colSpan={colSpan} className="py-12 text-center text-xs text-ink-muted">
-                  {loadingText}
-                </td>
-              </tr>
+              <SkeletonTableRows cols={colSpan} rows={5} label={loadingText} />
             ) : items.length === 0 ? (
               <tr>
                 <td colSpan={colSpan} className="py-12 text-center text-xs text-ink-muted">
@@ -144,7 +140,7 @@ export function CloudDirTree<TNode extends CloudDirTreeNode>(props: CloudDirTree
       )}
       <div className={listClassName}>
         {loading ? (
-          <div className="py-8 text-center text-xs text-ink-muted">{loadingText}</div>
+          <SkeletonListRows rows={5} label={loadingText} />
         ) : items.length === 0 ? (
           <div className="py-8 text-center text-xs text-ink-muted">{emptyText}</div>
         ) : (

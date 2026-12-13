@@ -1,11 +1,12 @@
 import { LayoutTemplate, Plus } from 'lucide-react';
 import type { DriveRecord, SyncTask, WorkflowDefinition } from '../../types';
-import { btnSecondaryCls } from '../UiPrimitives';
+import { SkeletonListRows, btnSecondaryCls } from '../UiPrimitives';
 import { buildStarterTemplate } from './starterTemplates';
 
 export function WorkflowListSidebar({
   workflows,
   activeId,
+  loading = false,
   showTemplates,
   drives,
   tasks,
@@ -15,6 +16,7 @@ export function WorkflowListSidebar({
 }: {
   workflows: WorkflowDefinition[];
   activeId: string;
+  loading?: boolean;
   showTemplates: boolean;
   drives: DriveRecord[];
   tasks: SyncTask[];
@@ -22,11 +24,12 @@ export function WorkflowListSidebar({
   onSelectWorkflow: (wf: WorkflowDefinition) => void;
   onCreateWorkflow: (template?: Partial<WorkflowDefinition>) => void;
 }) {
+  const showSkeleton = loading && workflows.length === 0;
   return (
     <div className="w-full lg:w-64 shrink-0 flex flex-col rounded-xl border border-slate-200 dark:border-zinc-800 bg-surface-sidebar overflow-hidden">
       <div className="p-3 border-b border-slate-200 dark:border-zinc-800 flex items-center justify-between gap-2">
         <span className="text-xs font-semibold text-slate-900 dark:text-zinc-100">
-          工作流列表 ({workflows.length})
+          {showSkeleton ? '工作流列表' : `工作流列表 (${workflows.length})`}
         </span>
         <div className="flex items-center gap-1.5 lg:gap-1">
           <button
@@ -82,7 +85,14 @@ export function WorkflowListSidebar({
       )}
 
       <div className="flex-1 overflow-y-auto max-h-64 lg:max-h-none p-2 space-y-1">
-        {workflows.length === 0 ? (
+        {showSkeleton ? (
+          <SkeletonListRows
+            rows={5}
+            variant="card"
+            label="加载工作流列表..."
+            className="space-y-2 p-1"
+          />
+        ) : workflows.length === 0 ? (
           <div className="py-10 px-3 text-center text-xs text-ink-muted space-y-2">
             <div>还没有工作流</div>
             <button

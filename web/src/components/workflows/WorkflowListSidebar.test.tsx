@@ -110,4 +110,30 @@ describe('WorkflowListSidebar', () => {
     });
     expect(results.violations).toEqual([]);
   });
+
+  it('renders shimmer skeletons while loading with no workflows and omits false empty state', async () => {
+    const { container } = render(
+      <WorkflowListSidebar
+        workflows={[]}
+        activeId=""
+        loading={true}
+        showTemplates={false}
+        drives={[makeDrive()]}
+        tasks={[makeTask()]}
+        onToggleTemplates={vi.fn()}
+        onSelectWorkflow={vi.fn()}
+        onCreateWorkflow={vi.fn()}
+      />
+    );
+
+    const status = screen.getByRole('status');
+    expect(status).toHaveAttribute('aria-busy', 'true');
+    expect(screen.queryByText('还没有工作流')).not.toBeInTheDocument();
+    expect(container.querySelectorAll('.skeleton-shimmer').length).toBeGreaterThan(0);
+
+    const results = await axe.run(container, {
+      rules: { 'color-contrast': { enabled: false } },
+    });
+    expect(results.violations).toEqual([]);
+  });
 });

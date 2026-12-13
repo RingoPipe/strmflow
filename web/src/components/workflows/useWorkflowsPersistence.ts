@@ -26,6 +26,7 @@ export function useWorkflowsPersistence({
   onShowRuns,
 }: UseWorkflowsPersistenceOptions) {
   const [workflows, setWorkflows] = useState<WorkflowDefinition[]>([]);
+  const [loadingWorkflows, setLoadingWorkflows] = useState(true);
   const [activeId, setActiveId] = useState<string>('');
   const {
     draft,
@@ -47,6 +48,7 @@ export function useWorkflowsPersistence({
 
   const confirmDialog = useConfirm();
   const [runs, setRuns] = useState<WorkflowRunRecord[]>([]);
+  const [loadingRuns, setLoadingRuns] = useState(false);
   const [activeRunId, setActiveRunId] = useState<string>('');
   const runsAbortRef = useRef<AbortController | null>(null);
   const workflowsAbortRef = useRef<AbortController | null>(null);
@@ -64,10 +66,12 @@ export function useWorkflowsPersistence({
     if (!wfId) {
       runsAbortRef.current = null;
       setRuns([]);
+      setLoadingRuns(false);
       return;
     }
     const ctrl = new AbortController();
     runsAbortRef.current = ctrl;
+    setLoadingRuns(true);
     try {
       const list = await workflowsApi.listWorkflowRuns(wfId, { signal: ctrl.signal });
       if (runsAbortRef.current !== ctrl) return;
@@ -78,6 +82,10 @@ export function useWorkflowsPersistence({
       if (runsAbortRef.current === ctrl) {
         setRuns([]);
       }
+    } finally {
+      if (runsAbortRef.current === ctrl) {
+        setLoadingRuns(false);
+      }
     }
   }, []);
 
@@ -86,6 +94,7 @@ export function useWorkflowsPersistence({
       workflowsAbortRef.current?.abort();
       const ctrl = new AbortController();
       workflowsAbortRef.current = ctrl;
+      setLoadingWorkflows(true);
       try {
         const list = await workflowsApi.listWorkflows({ signal: ctrl.signal });
         if (workflowsAbortRef.current !== ctrl) return;
@@ -103,6 +112,10 @@ export function useWorkflowsPersistence({
       } catch (e: unknown) {
         if (isAbortError(e)) return;
         notify('error', getErrorMessage(e));
+      } finally {
+        if (workflowsAbortRef.current === ctrl) {
+          setLoadingWorkflows(false);
+        }
       }
     },
     [activeId, loadRuns, notify, resetHistory]
@@ -145,6 +158,8 @@ export function useWorkflowsPersistence({
     }
     setActiveId(wf.id);
     resetHistory(wf);
+    setRuns([]);
+    setActiveRunId('');
     onResetSelection();
     void loadRuns(wf.id);
   };
@@ -277,6 +292,7 @@ export function useWorkflowsPersistence({
 
   return {
     workflows,
+    loadingWorkflows,
     activeId,
     draft,
     dirty,
@@ -287,6 +303,7 @@ export function useWorkflowsPersistence({
     rotatingToken,
     revealedTokens,
     runs,
+    loadingRuns,
     activeRun,
     nodeRunMap,
     setActiveRunId,
