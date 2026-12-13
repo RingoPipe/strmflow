@@ -410,3 +410,44 @@ async fn test_metadata_async_wrappers_match_sync_behavior() {
     assert!(removed.iter().any(|p| p == &nfo));
     assert!(!nfo.exists());
 }
+
+#[test]
+fn test_count_surviving_main_strms_up_to_respects_limit_and_ignores_auxiliary_dirs() {
+    let tmp = tempdir().unwrap();
+    let root = tmp.path();
+
+    assert_eq!(
+        count_surviving_main_strms_up_to(&root.join("missing"), Some(5)),
+        0
+    );
+
+    // Populate auxiliary folders whose .strm files must be skipped.
+    std::fs::create_dir_all(root.join("Show/trailers")).unwrap();
+    std::fs::create_dir_all(root.join("Show/extras")).unwrap();
+    std::fs::create_dir_all(root.join("Show/sample")).unwrap();
+    std::fs::write(root.join("Show/trailers/t1.strm"), b"u").unwrap();
+    std::fs::write(root.join("Show/extras/e1.strm"), b"u").unwrap();
+    std::fs::write(root.join("Show/sample/s1.strm"), b"u").unwrap();
+
+    // Populate 10 main .strm files across two seasons plus non-strm sidecars.
+    let s1 = root.join("Show/Season 1");
+    let s2 = root.join("Show/Season 2");
+    std::fs::create_dir_all(&s1).unwrap();
+    std::fs::create_dir_all(&s2).unwrap();
+    for i in 1..=5 {
+        std::fs::write(s1.join(format!("E{:02}.strm", i)), b"u").unwrap();
+        std::fs::write(s1.join(format!("E{:02}.nfo", i)), b"n").unwrap();
+        std::fs::write(s2.join(format!("E{:02}.STRM", i)), b"u").unwrap();
+    }
+
+    test_reset_count_surviving_calls_for_dir(root);
+    assert_eq!(count_surviving_main_strms_up_to(root, Some(0)), 0);
+    assert_eq!(count_surviving_main_strms_up_to(root, Some(1)), 1);
+    assert_eq!(count_surviving_main_strms_up_to(root, Some(4)), 4);
+    assert_eq!(count_surviving_main_strms_up_to(root, Some(10)), 10);
+    assert_eq!(count_surviving_main_strms_up_to(root, Some(25)), 10);
+    assert_eq!(count_surviving_main_strms_up_to(root, None), 10);
+    assert_eq!(count_surviving_main_strms(root), 10);
+    // Each call (including count_surviving_main_strms delegation) records exactly once.
+    assert_eq!(test_count_surviving_calls_for_dir(root), 7);
+}

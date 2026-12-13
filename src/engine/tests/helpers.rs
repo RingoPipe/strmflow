@@ -189,6 +189,162 @@ fn test_circuit_breaker_daily_deletes_vs_real_wipeout() {
 }
 
 #[test]
+fn test_circuit_breaker_scan_requirement_bounds_and_edge_cases() {
+    assert_eq!(
+        SyncCoordinator::circuit_breaker_scan_requirement(false, 200, 0.15, 500, 0),
+        CircuitBreakerScanRequirement::NotNeeded
+    );
+    assert_eq!(
+        SyncCoordinator::circuit_breaker_scan_requirement(true, 200, 0.15, 0, 0),
+        CircuitBreakerScanRequirement::NotNeeded
+    );
+    assert_eq!(
+        SyncCoordinator::circuit_breaker_scan_requirement(true, 200, 0.15, 30, 30),
+        CircuitBreakerScanRequirement::NotNeeded
+    );
+    // Default limits with 1..19 net deletes can never trigger wipeout, count, or ratio guards.
+    for net in 1..20 {
+        assert_eq!(
+            SyncCoordinator::circuit_breaker_scan_requirement(true, 200, 0.15, net, 0),
+            CircuitBreakerScanRequirement::NotNeeded
+        );
+    }
+    // Below wipeout floor (20) but above max_delete_count: count limit trips without scanning.
+    assert_eq!(
+        SyncCoordinator::circuit_breaker_scan_requirement(true, 5, 0.15, 10, 0),
+        CircuitBreakerScanRequirement::NotNeeded
+    );
+    // At or above wipeout floor (20) and above max_delete_count: need net + 1 to preserve wipeout reason.
+    assert_eq!(
+        SyncCoordinator::circuit_breaker_scan_requirement(true, 10, 0.15, 25, 0),
+        CircuitBreakerScanRequirement::Bounded(26)
+    );
+    // 20..49 deletes under default limits only need the wipeout bound (net + 1).
+    assert_eq!(
+        SyncCoordinator::circuit_breaker_scan_requirement(true, 200, 0.15, 20, 0),
+        CircuitBreakerScanRequirement::Bounded(21)
+    );
+    assert_eq!(
+        SyncCoordinator::circuit_breaker_scan_requirement(true, 200, 0.15, 49, 0),
+        CircuitBreakerScanRequirement::Bounded(50)
+    );
+    // 50 deletes under 0.15 ratio needs at most 334 existing strms (50 / 334 <= 0.15 < 50 / 333).
+    assert_eq!(
+        SyncCoordinator::circuit_breaker_scan_requirement(true, 200, 0.15, 50, 0),
+        CircuitBreakerScanRequirement::Bounded(334)
+    );
+    // NaN ratio makes the ratio branch unreachable, leaving only wipeout bound when net >= 20.
+    assert_eq!(
+        SyncCoordinator::circuit_breaker_scan_requirement(true, 200, f64::NAN, 50, 0),
+        CircuitBreakerScanRequirement::Bounded(51)
+    );
+    assert_eq!(
+        SyncCoordinator::circuit_breaker_scan_requirement(true, 10, f64::NAN, 10, 0),
+        CircuitBreakerScanRequirement::NotNeeded
+    );
+    // Non-positive ratio when ratio branch is reachable requires unbounded count for exact percentage.
+    assert_eq!(
+        SyncCoordinator::circuit_breaker_scan_requirement(true, 200, 0.0, 50, 0),
+        CircuitBreakerScanRequirement::Unbounded
+    );
+    assert_eq!(
+        SyncCoordinator::circuit_breaker_scan_requirement(true, 200, -0.1, 50, 0),
+        CircuitBreakerScanRequirement::Unbounded
+    );
+    // Extreme tiny positive ratio overflows exact f64 integer range and falls back to Unbounded.
+    assert_eq!(
+        SyncCoordinator::circuit_breaker_scan_requirement(true, 200, 1e-18, 50, 0),
+        CircuitBreakerScanRequirement::Unbounded
+    );
+    // Positive infinity ratio disables ratio branch.
+    assert_eq!(
+        SyncCoordinator::circuit_breaker_scan_requirement(true, 200, f64::INFINITY, 50, 0),
+        CircuitBreakerScanRequirement::Bounded(51)
+    );
+    // Overflow on net_deletes + 1 falls back to Unbounded.
+    assert_eq!(
+        SyncCoordinator::circuit_breaker_scan_requirement(true, 200, 0.15, usize::MAX, 0),
+        CircuitBreakerScanRequirement::Unbounded
+    );
+}
+
+#[test]
+fn test_circuit_breaker_scan_requirement_exact_equivalence_across_boundaries() {
+    let cases = [
+        (false, 200usize, 0.15f64, 500usize, 0usize),
+        (true, 200, 0.15, 0, 0),
+        (true, 200, 0.15, 1, 0),
+        (true, 200, 0.15, 19, 0),
+        (true, 200, 0.15, 20, 0),
+        (true, 200, 0.15, 49, 0),
+        (true, 200, 0.15, 50, 0),
+        (true, 200, 0.15, 80, 0),
+        (true, 200, 0.15, 200, 0),
+        (true, 200, 0.15, 201, 0),
+        (true, 200, 0.15, 250, 50),
+        (true, 0, 0.15, 1, 0),
+        (true, 0, 0.15, 20, 0),
+        (true, 5, 0.15, 6, 0),
+        (true, 10, 0.15, 10, 0),
+        (true, 10, 0.05, 10, 0),
+        (true, 15, 0.15, 15, 0),
+        (true, 15, 0.14, 15, 0),
+        (true, 20, 0.15, 20, 0),
+        (true, 30, 0.30, 30, 0),
+        (true, 200, 0.0, 50, 0),
+        (true, 200, -0.5, 50, 0),
+        (true, 200, f64::NAN, 50, 0),
+        (true, 200, f64::INFINITY, 50, 0),
+        (true, 200, 1.5, 150, 0),
+        (true, 200, 1.5, 200, 0),
+        (true, 200, f64::from_bits(0.15_f64.to_bits() - 1), 50, 0),
+        (true, 200, 0.3, 100, 0),
+    ];
+
+    let full_counts = [
+        0usize, 1, 10, 19, 20, 21, 25, 49, 50, 51, 99, 100, 101, 133, 134, 135, 150, 151, 199, 200,
+        201, 202, 332, 333, 334, 335, 533, 534, 535, 1333, 1334, 1335, 5000,
+    ];
+
+    for (enabled, max_count, max_ratio, planned_del, planned_cre) in cases {
+        let req = SyncCoordinator::circuit_breaker_scan_requirement(
+            enabled,
+            max_count,
+            max_ratio,
+            planned_del,
+            planned_cre,
+        );
+        for &full_count in &full_counts {
+            let effective_count = match req {
+                CircuitBreakerScanRequirement::NotNeeded => 0,
+                CircuitBreakerScanRequirement::Bounded(limit) => full_count.min(limit),
+                CircuitBreakerScanRequirement::Unbounded => full_count,
+            };
+            let expected = SyncCoordinator::should_trigger_circuit_breaker(
+                enabled,
+                max_count,
+                max_ratio,
+                planned_del,
+                planned_cre,
+                full_count,
+            );
+            let actual = SyncCoordinator::should_trigger_circuit_breaker(
+                enabled,
+                max_count,
+                max_ratio,
+                planned_del,
+                planned_cre,
+                effective_count,
+            );
+            assert_eq!(
+                actual, expected,
+                "mismatch for enabled={enabled} max_count={max_count} max_ratio={max_ratio} planned_del={planned_del} planned_cre={planned_cre} full_count={full_count} req={req:?} effective_count={effective_count}"
+            );
+        }
+    }
+}
+
+#[test]
 fn test_slash_in_drive_node_name_sanitized_like_rclone() {
     let tmp_dir =
         std::env::temp_dir().join(format!("strmflow_slash_test_{}", Uuid::new_v4().simple()));
