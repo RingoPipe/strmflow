@@ -5,6 +5,7 @@ use rand::Rng;
 use reqwest::{Method, StatusCode};
 use serde_json::json;
 use std::sync::atomic::Ordering;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 pub(in crate::gdrive) enum RetryResponseMode {
@@ -28,6 +29,12 @@ pub(in crate::gdrive) struct RetryRequestSpec<'a> {
 }
 
 impl GoogleDriveHub {
+    fn effective_rate_interval(&self, acc: &GoogleAccount) -> Duration {
+        let default_qps = f64::from_bits(self.inner.qps_limit.load(Ordering::Acquire));
+        let qps = acc.qps_limit.unwrap_or(default_qps).clamp(0.2, 500.0);
+        Duration::from_secs_f64(1.0 / qps)
+    }
+
     pub(in crate::gdrive) async fn acquire_rate_slot_for(&self, acc: &GoogleAccount) {
         let _ = self.acquire_rate_slot_for_controlled(acc, None).await;
     }
@@ -42,32 +49,56 @@ impl GoogleDriveHub {
                 return Err(reason);
             }
         }
-        let default_qps = f64::from_bits(self.inner.qps_limit.load(Ordering::Acquire));
-        let qps = acc.qps_limit.unwrap_or(default_qps).clamp(0.2, 500.0);
-        let min_interval = Duration::from_secs_f64(1.0 / qps);
-        let wait = {
+        let wait_started = Instant::now();
+        let pacer = {
             let mut slots = self.inner.account_slots.lock();
-            let now = Instant::now();
-            let next_slot = slots.get(&acc.id).copied().unwrap_or(now);
-            if next_slot <= now {
-                slots.insert(acc.id.clone(), now + min_interval);
-                Duration::ZERO
-            } else {
-                let d = next_slot.duration_since(now);
-                slots.insert(acc.id.clone(), next_slot + min_interval);
-                d
-            }
+            slots
+                .entry(acc.id.clone())
+                .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(Instant::now())))
+                .clone()
         };
-        crate::metrics::record_gdrive_rate_slot_wait(wait);
-        if !wait.is_zero() {
+
+        let mut next_slot = if let Some(ctx) = abort_ctx.filter(|c| c.is_active()) {
+            tokio::select! {
+                biased;
+                reason = ctx.wait_aborted() => {
+                    crate::metrics::record_gdrive_rate_slot_wait(wait_started.elapsed());
+                    return Err(reason);
+                }
+                guard = pacer.lock() => guard,
+            }
+        } else {
+            pacer.lock().await
+        };
+
+        if let Some(ctx) = abort_ctx {
+            if let Some(reason) = ctx.check_aborted() {
+                crate::metrics::record_gdrive_rate_slot_wait(wait_started.elapsed());
+                return Err(reason);
+            }
+        }
+
+        let min_interval = self.effective_rate_interval(acc);
+        let now = Instant::now();
+        let wait = next_slot.saturating_duration_since(now).min(min_interval);
+        let (finished_at, next_interval) = if !wait.is_zero() {
             if let Some(ctx) = abort_ctx {
                 if let Some(reason) = ctx.sleep_interruptible(wait).await {
+                    crate::metrics::record_gdrive_rate_slot_wait(wait_started.elapsed());
                     return Err(reason);
                 }
             } else {
                 tokio::time::sleep(wait).await;
             }
-        }
+            // Re-read live qps_limit after sleep so a concurrent reconfigure applies immediately.
+            (Instant::now(), self.effective_rate_interval(acc))
+        } else {
+            (now, min_interval)
+        };
+
+        *next_slot = finished_at + next_interval;
+        drop(next_slot);
+        crate::metrics::record_gdrive_rate_slot_wait(wait_started.elapsed());
         Ok(())
     }
 
