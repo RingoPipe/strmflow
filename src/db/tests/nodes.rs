@@ -973,3 +973,83 @@ fn test_recursive_subtree_ctes_terminate_on_cycles_and_self_parent() {
         "unrelated healthy node must survive cyclic deletions"
     );
 }
+
+#[tokio::test]
+async fn test_commit_cloud_transfer_batch_atomic_mutations_counts_and_paths() {
+    let tmp = TempDir::new().unwrap();
+    let db = Database::open(&tmp.path().join("cloud_transfer_batch.db")).unwrap();
+    let src_drive = sample_drive("drv_src", "SrcRoot");
+    let dst_drive = sample_drive("drv_dst", "DstRoot");
+    db.upsert_drive(&src_drive).await.unwrap();
+    db.upsert_drive(&dst_drive).await.unwrap();
+
+    db.replace_drive_tree(
+        &src_drive,
+        &[
+            sample_node("src_dir", "drv_src", "drv_src", "OldDir", true),
+            sample_node("src_child", "drv_src", "src_dir", "child.mkv", false),
+            sample_node("src_file", "drv_src", "drv_src", "single.mkv", false),
+            sample_node("src_keep", "drv_src", "drv_src", "keep.mkv", false),
+        ],
+    )
+    .await
+    .unwrap();
+    db.replace_drive_tree(
+        &dst_drive,
+        &[
+            sample_node("dst_dir_a", "drv_dst", "drv_dst", "DirA", true),
+            sample_node("dst_dir_b", "drv_dst", "drv_dst", "DirB", true),
+            sample_node("dst_mv", "drv_dst", "dst_dir_a", "moved.mkv", false),
+        ],
+    )
+    .await
+    .unwrap();
+
+    db.reset_query_stats();
+    let batch = crate::db::CloudTransferDbBatch {
+        upserts: vec![sample_node(
+            "dst_copied",
+            "drv_dst",
+            "dst_dir_b",
+            "copied.mkv",
+            false,
+        )],
+        parent_updates: vec![("dst_mv".to_string(), "dst_dir_b".to_string())],
+        deleted_dir_ids: vec!["src_dir".to_string()],
+        deleted_file_ids: vec!["src_file".to_string()],
+        refresh_drive_ids: vec!["drv_dst".to_string(), "drv_src".to_string()],
+        resolve_path_ids: vec!["dst_copied".to_string(), "dst_mv".to_string()],
+    };
+    let resolved = db.commit_cloud_transfer_batch(batch).await.unwrap();
+    let qstats = db.query_stats();
+
+    assert_eq!(qstats.blocking_write_calls, 1);
+    assert_eq!(qstats.commit_cloud_transfer_batch_calls, 1);
+    assert_eq!(
+        resolved.get("dst_copied").and_then(|v| v.as_deref()),
+        Some("/DstRoot/DirB/copied.mkv")
+    );
+    assert_eq!(
+        resolved.get("dst_mv").and_then(|v| v.as_deref()),
+        Some("/DstRoot/DirB/moved.mkv")
+    );
+
+    assert!(db.get_node("src_dir").await.unwrap().is_none());
+    assert!(db.get_node("src_child").await.unwrap().is_none());
+    assert!(db.get_node("src_file").await.unwrap().is_none());
+    assert!(db.get_node("src_keep").await.unwrap().is_some());
+    assert_eq!(
+        db.get_node("dst_mv").await.unwrap().unwrap().parent_id,
+        "dst_dir_b"
+    );
+    assert!(db.get_node("dst_copied").await.unwrap().is_some());
+
+    assert_eq!(
+        db.get_drive("drv_src").await.unwrap().unwrap().total_nodes,
+        1
+    );
+    assert_eq!(
+        db.get_drive("drv_dst").await.unwrap().unwrap().total_nodes,
+        4
+    );
+}
