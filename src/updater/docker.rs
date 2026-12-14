@@ -1,4 +1,6 @@
-use anyhow::{anyhow, bail, Context, Result};
+#[cfg(any(unix, test))]
+use anyhow::Context;
+use anyhow::{anyhow, bail, Result};
 use serde_json::{json, Value};
 
 pub const DEFAULT_DOCKER_SOCKET_PATH: &str = "/var/run/docker.sock";
