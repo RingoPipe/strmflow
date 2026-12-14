@@ -1,8 +1,10 @@
-import { render, screen, waitFor, within } from '@testing-library/react';
+import { act, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { beforeAll, describe, expect, it } from 'vitest';
 import { App } from './App';
 import { ConfirmProvider } from './components/UiPrimitives';
+import { useSseLogs } from './stores/sseLogStore';
+import { notify, useToasts } from './stores/toastStore';
 import type { ActiveJob } from './types';
 import { MockEventSource } from './test/setup';
 import {
@@ -387,6 +389,291 @@ describe('App auth gate, SSE connection, logout, and circuit-breaker approvals',
     ).toBeInTheDocument();
     const lastEs = MockEventSource.instances[MockEventSource.instances.length - 1];
     expect(lastEs.closed).toBe(true);
+  });
+
+  it('clears domain state, SSE logs, and toasts on logout and keeps LoginGate submitting until re-login bootstrap completes', async () => {
+    const user = userEvent.setup();
+    window.history.replaceState({}, '', '/');
+    let sessionIndex = 1;
+    let resolveReloginConfig: ((value: ReturnType<typeof makeConfig>) => void) | null = null;
+
+    function LogProbe() {
+      const logs = useSseLogs();
+      const toasts = useToasts();
+      return (
+        <div>
+          <span data-testid="sse-log-count">{logs.length}</span>
+          <span data-testid="toast-count">{toasts.length}</span>
+        </div>
+      );
+    }
+
+    installFetchRouter(
+      buildBootstrapRoutes({
+        'GET /api/config': () => {
+          if (sessionIndex === 2) {
+            return new Promise<ReturnType<typeof makeConfig>>((resolve) => {
+              resolveReloginConfig = resolve;
+            });
+          }
+          return makeConfig({
+            auth: { enabled: true, username: 'admin', password: '', api_token: '' },
+          });
+        },
+        'GET /api/drives': () =>
+          sessionIndex === 1
+            ? [makeDrive({ drive_id: 'drv-session-1', drive_name: 'Old Session Drive' })]
+            : [makeDrive({ drive_id: 'drv-session-2', drive_name: 'New Session Drive' })],
+        'GET /api/approvals': () =>
+          sessionIndex === 1 ? [makeApproval({ id: 'batch-old', task_name: 'Old Approval' })] : [],
+        'GET /api/logs': () =>
+          sessionIndex === 1
+            ? [
+                {
+                  id: 10,
+                  timestamp: '2026-01-01T00:00:00Z',
+                  level: 'INFO',
+                  scope: 'engine',
+                  message: 'session-1-log',
+                },
+              ]
+            : [],
+        'POST /api/auth/logout': () => ({ ok: true }),
+        'POST /api/auth/login': () => {
+          sessionIndex = 2;
+          return { ok: true, username: 'admin' };
+        },
+      })
+    );
+
+    render(
+      <ConfirmProvider>
+        <LogProbe />
+        <App />
+      </ConfirmProvider>
+    );
+
+    expect(await screen.findByRole('heading', { level: 1, name: '仪表盘' })).toBeInTheDocument();
+    expect(await screen.findByRole('button', { name: /待确认删除/ })).toHaveTextContent('1');
+    expect(screen.getByTestId('sse-log-count')).toHaveTextContent('1');
+
+    act(() => {
+      notify('info', 'stale-session-toast');
+    });
+    await waitFor(() => {
+      expect(screen.getByTestId('toast-count')).toHaveTextContent('1');
+    });
+
+    await user.click(screen.getByRole('button', { name: /退出/ }));
+    expect(
+      await screen.findByRole('heading', { level: 1, name: 'StrmFlow 登录' })
+    ).toBeInTheDocument();
+    expect(screen.getByTestId('sse-log-count')).toHaveTextContent('0');
+    expect(screen.getByTestId('toast-count')).toHaveTextContent('0');
+
+    // Submit re-login while bootstrap is still pending
+    await user.type(screen.getByLabelText('密码'), 'next-pass');
+    await user.click(screen.getByRole('button', { name: '登录' }));
+
+    await waitFor(() => {
+      expect(resolveReloginConfig).not.toBeNull();
+    });
+    expect(screen.getByRole('heading', { level: 1, name: 'StrmFlow 登录' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: '登录中...' })).toBeDisabled();
+    expect(screen.queryByRole('button', { name: /待确认删除/ })).not.toBeInTheDocument();
+
+    resolveReloginConfig!(
+      makeConfig({ auth: { enabled: true, username: 'admin', password: '', api_token: '' } })
+    );
+
+    expect(await screen.findByRole('heading', { level: 1, name: '仪表盘' })).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /待确认删除/ })).not.toBeInTheDocument();
+    expect(screen.getByTestId('sse-log-count')).toHaveTextContent('0');
+  });
+
+  it('clears domain state, SSE logs, and toasts on mid-session 401 and prevents stale data flash on re-login', async () => {
+    const user = userEvent.setup();
+    window.history.replaceState({}, '', '/');
+    let sessionValid = true;
+    let reloginStarted = false;
+    let resolveReloginConfig: ((value: ReturnType<typeof makeConfig>) => void) | null = null;
+
+    function LogProbe() {
+      const logs = useSseLogs();
+      const toasts = useToasts();
+      return (
+        <div>
+          <span data-testid="sse-log-count">{logs.length}</span>
+          <span data-testid="toast-count">{toasts.length}</span>
+        </div>
+      );
+    }
+
+    installFetchRouter(
+      buildBootstrapRoutes({
+        'GET /api/config': () => {
+          if (reloginStarted) {
+            return new Promise<ReturnType<typeof makeConfig>>((resolve) => {
+              resolveReloginConfig = resolve;
+            });
+          }
+          return makeConfig({
+            auth: { enabled: true, username: 'admin', password: '', api_token: '' },
+          });
+        },
+        'GET /api/approvals': () =>
+          reloginStarted ? [] : [makeApproval({ id: 'batch-401', task_name: 'Before 401' })],
+        'GET /api/logs': () =>
+          reloginStarted
+            ? []
+            : [
+                {
+                  id: 22,
+                  timestamp: '2026-01-01T00:00:00Z',
+                  level: 'INFO',
+                  scope: 'engine',
+                  message: 'before-401-log',
+                },
+              ],
+        'GET /api/jobs/active': () =>
+          sessionValid ? [] : jsonResponse({ error: 'unauthorized' }, 401),
+        'POST /api/auth/login': () => {
+          sessionValid = true;
+          reloginStarted = true;
+          return { ok: true, username: 'admin' };
+        },
+      })
+    );
+
+    render(
+      <ConfirmProvider>
+        <LogProbe />
+        <App />
+      </ConfirmProvider>
+    );
+
+    expect(await screen.findByRole('heading', { level: 1, name: '仪表盘' })).toBeInTheDocument();
+    expect(await screen.findByRole('button', { name: /待确认删除/ })).toHaveTextContent('1');
+    expect(screen.getByTestId('sse-log-count')).toHaveTextContent('1');
+
+    act(() => {
+      notify('error', 'pre-401-toast');
+    });
+    await waitFor(() => {
+      expect(screen.getByTestId('toast-count')).toHaveTextContent('1');
+    });
+
+    sessionValid = false;
+    const nav = screen.getByRole('navigation', { name: '主导航' });
+    await user.click(within(nav).getByRole('button', { name: /同步任务/ }));
+
+    expect(
+      await screen.findByRole('heading', { level: 1, name: 'StrmFlow 登录' })
+    ).toBeInTheDocument();
+    expect(screen.getByTestId('sse-log-count')).toHaveTextContent('0');
+    expect(screen.getByTestId('toast-count')).toHaveTextContent('0');
+
+    await user.type(screen.getByLabelText('密码'), 'relogin-pass');
+    await user.click(screen.getByRole('button', { name: '登录' }));
+
+    await waitFor(() => {
+      expect(resolveReloginConfig).not.toBeNull();
+    });
+    expect(screen.getByRole('heading', { level: 1, name: 'StrmFlow 登录' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: '登录中...' })).toBeDisabled();
+
+    resolveReloginConfig!(
+      makeConfig({ auth: { enabled: true, username: 'admin', password: '', api_token: '' } })
+    );
+
+    expect(await screen.findByRole('heading', { level: 1, name: '同步任务' })).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /待确认删除/ })).not.toBeInTheDocument();
+    expect(screen.getByTestId('sse-log-count')).toHaveTextContent('0');
+  });
+
+  it('surfaces bootstrap error alert on LoginGate when post-login GET /api/config fails with 503 and recovers on retry', async () => {
+    const user = userEvent.setup();
+    window.history.replaceState({}, '', '/');
+    let phase: 'unauthenticated' | 'config-503' | 'ready' = 'unauthenticated';
+
+    installFetchRouter(
+      buildBootstrapRoutes({
+        'GET /api/config': () => {
+          if (phase === 'unauthenticated') {
+            return jsonResponse({ error: 'unauthorized' }, 401);
+          }
+          if (phase === 'config-503') {
+            return jsonResponse({ error: '配置服务暂时不可用' }, 503);
+          }
+          return makeConfig({
+            auth: { enabled: true, username: 'admin', password: '', api_token: '' },
+          });
+        },
+        'POST /api/auth/login': () => {
+          if (phase === 'unauthenticated') {
+            phase = 'config-503';
+          }
+          return { ok: true, username: 'admin' };
+        },
+      })
+    );
+
+    render(
+      <ConfirmProvider>
+        <App />
+      </ConfirmProvider>
+    );
+
+    expect(
+      await screen.findByRole('heading', { level: 1, name: 'StrmFlow 登录' })
+    ).toBeInTheDocument();
+
+    await user.type(screen.getByLabelText('密码'), 'valid-pass');
+    await user.click(screen.getByRole('button', { name: '登录' }));
+
+    const alert = await screen.findByRole('alert');
+    expect(alert).toHaveTextContent('配置服务暂时不可用');
+    expect(screen.getByRole('heading', { level: 1, name: 'StrmFlow 登录' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: '登录' })).toBeEnabled();
+
+    phase = 'ready';
+    await user.type(screen.getByLabelText('密码'), 'valid-pass');
+    await user.click(screen.getByRole('button', { name: '登录' }));
+
+    expect(await screen.findByRole('heading', { level: 1, name: '仪表盘' })).toBeInTheDocument();
+    expect(
+      screen.queryByRole('heading', { level: 1, name: 'StrmFlow 登录' })
+    ).not.toBeInTheDocument();
+  });
+
+  it('surfaces actionable session-cookie alert on LoginGate when post-login GET /api/config still returns 401', async () => {
+    const user = userEvent.setup();
+    window.history.replaceState({}, '', '/');
+
+    installFetchRouter(
+      buildBootstrapRoutes({
+        'GET /api/config': () => jsonResponse({ error: 'unauthorized' }, 401),
+        'POST /api/auth/login': () => ({ ok: true, username: 'admin' }),
+      })
+    );
+
+    render(
+      <ConfirmProvider>
+        <App />
+      </ConfirmProvider>
+    );
+
+    expect(
+      await screen.findByRole('heading', { level: 1, name: 'StrmFlow 登录' })
+    ).toBeInTheDocument();
+
+    await user.type(screen.getByLabelText('密码'), 'valid-pass');
+    await user.click(screen.getByRole('button', { name: '登录' }));
+
+    const alert = await screen.findByRole('alert');
+    expect(alert).toHaveTextContent('登录会话未生效');
+    expect(screen.getByRole('heading', { level: 1, name: 'StrmFlow 登录' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: '登录' })).toBeEnabled();
   });
 });
 
