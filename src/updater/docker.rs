@@ -48,6 +48,75 @@ pub(crate) fn decode_chunked_body(raw: &[u8]) -> Result<Vec<u8>> {
     Ok(out)
 }
 
+#[cfg(any(unix, test))]
+pub(crate) fn is_chunked_body_complete(raw: &[u8]) -> bool {
+    let mut pos = 0usize;
+    while pos < raw.len() {
+        let Some(rel_end) = raw[pos..].windows(2).position(|w| w == b"\r\n") else {
+            return false;
+        };
+        let Ok(size_str) = std::str::from_utf8(&raw[pos..pos + rel_end]) else {
+            return false;
+        };
+        let size_token = size_str.split(';').next().unwrap_or("").trim();
+        let Ok(chunk_len) = usize::from_str_radix(size_token, 16) else {
+            return false;
+        };
+        pos += rel_end + 2;
+        if chunk_len == 0 {
+            return raw.get(pos..pos + 2) == Some(b"\r\n")
+                || raw[pos..].windows(4).any(|w| w == b"\r\n\r\n");
+        }
+        if pos + chunk_len + 2 > raw.len() {
+            return false;
+        }
+        pos += chunk_len + 2;
+    }
+    false
+}
+
+/// Returns true as soon as a complete HTTP/1.1 response has been buffered,
+/// avoiding deadlocks when Docker Engine or a socket proxy keeps the stream open.
+#[cfg(any(unix, test))]
+pub(crate) fn http_response_is_complete(raw: &[u8]) -> bool {
+    let Some(header_end) = raw.windows(4).position(|w| w == b"\r\n\r\n") else {
+        return false;
+    };
+    let Ok(header_text) = std::str::from_utf8(&raw[..header_end]) else {
+        return false;
+    };
+    let body = &raw[header_end + 4..];
+    let mut lines = header_text.lines();
+    let status = lines
+        .next()
+        .and_then(|l| l.split_whitespace().nth(1))
+        .and_then(|s| s.parse::<u16>().ok())
+        .unwrap_or(0);
+    if status == 204 || status == 304 || (100..200).contains(&status) {
+        return true;
+    }
+    let mut content_length: Option<usize> = None;
+    let mut is_chunked = false;
+    for line in lines {
+        if let Some((k, v)) = line.split_once(':') {
+            if k.trim().eq_ignore_ascii_case("content-length") {
+                content_length = v.trim().parse::<usize>().ok();
+            } else if k.trim().eq_ignore_ascii_case("transfer-encoding")
+                && v.to_ascii_lowercase().contains("chunked")
+            {
+                is_chunked = true;
+            }
+        }
+    }
+    if is_chunked {
+        return is_chunked_body_complete(body);
+    }
+    if let Some(expected) = content_length {
+        return body.len() >= expected;
+    }
+    false
+}
+
 /// Parses a raw HTTP/1.1 response (status code + body), supporting both `Content-Length`
 /// and `Transfer-Encoding: chunked`.
 #[cfg(any(unix, test))]
@@ -228,7 +297,17 @@ mod unix_impl {
             stream.flush().await?;
 
             let mut resp_buf = Vec::new();
-            stream.read_to_end(&mut resp_buf).await?;
+            let mut chunk = [0u8; 8192];
+            loop {
+                let n = stream.read(&mut chunk).await?;
+                if n == 0 {
+                    break;
+                }
+                resp_buf.extend_from_slice(&chunk[..n]);
+                if http_response_is_complete(&resp_buf) {
+                    break;
+                }
+            }
             parse_http_response(&resp_buf)
         })
         .await
@@ -477,7 +556,7 @@ mod unix_impl {
             "POST",
             &create_path,
             Some(&helper_payload),
-            Duration::from_secs(30),
+            Duration::from_secs(60),
         )
         .await?;
         if !(200..300).contains(&create_st) {
@@ -759,3 +838,27 @@ pub use unix_impl::{
     is_running_in_docker, probe_docker_runtime, run_docker_self_update_helper,
     trigger_docker_socket_self_update,
 };
+
+#[cfg(test)]
+mod http_framing_tests {
+    use super::*;
+
+    #[test]
+    fn test_http_response_is_complete_without_eof() {
+        let partial = b"HTTP/1.1 201 Created\r\nContent-Length: 10\r\n\r\n{\"Id\":\"1";
+        assert!(!http_response_is_complete(partial));
+
+        let complete = b"HTTP/1.1 201 Created\r\nContent-Length: 10\r\n\r\n{\"Id\":\"1\"}";
+        assert!(http_response_is_complete(complete));
+
+        let no_content = b"HTTP/1.1 204 No Content\r\n\r\n";
+        assert!(http_response_is_complete(no_content));
+
+        let chunked_partial = b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n2\r\nok\r\n";
+        assert!(!http_response_is_complete(chunked_partial));
+
+        let chunked_done =
+            b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n2\r\nok\r\n0\r\n\r\n";
+        assert!(http_response_is_complete(chunked_done));
+    }
+}
