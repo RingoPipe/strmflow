@@ -1,10 +1,11 @@
 use super::full_sync::{PendingMetaDl, StageCloudMetaItemReq, StagedMetaDownloadReq};
 use super::incremental::{PendingBroadcast, PendingTaskDownstream};
+use super::locks::StrmDirLockManager;
 #[cfg(test)]
 use super::overlay::StagedTreeOverlay;
 use super::overlay::{IncrementalApplySnapshot, ResolvedCloudChange};
 use super::pool::ResolvedReadPool;
-use super::{CircuitBreakerScanRequirement, SyncCoordinator};
+use super::{CircuitBreakerScanRequirement, SyncCoordinator, INCREMENTAL_DELETE_WINDOW};
 use crate::job_control::JobControl;
 use crate::metadata::*;
 use crate::metadata_transfer::{
@@ -974,6 +975,131 @@ impl SyncCoordinator {
         Ok(())
     }
 
+    pub(super) fn dedupe_and_prune_strm_roots(roots: Vec<PathBuf>) -> Vec<PathBuf> {
+        let mut keyed: Vec<(String, PathBuf)> = roots
+            .into_iter()
+            .filter_map(|root| {
+                let key = Self::normalize_strm_dir_key(&root);
+                if key.is_empty() {
+                    None
+                } else {
+                    Some((key, root))
+                }
+            })
+            .collect();
+        keyed.sort_by(|a, b| a.0.len().cmp(&b.0.len()).then_with(|| a.0.cmp(&b.0)));
+
+        let mut kept_keys: Vec<String> = Vec::with_capacity(keyed.len());
+        let mut kept_roots: Vec<PathBuf> = Vec::with_capacity(keyed.len());
+        for (key, root) in keyed {
+            if !kept_keys
+                .iter()
+                .any(|parent| StrmDirLockManager::paths_overlap(parent, &key))
+            {
+                kept_keys.push(key);
+                kept_roots.push(root);
+            }
+        }
+        kept_roots
+    }
+
+    fn is_eligible_strm_create_candidate(cand: &CreateCandidate, rules: &TaskApplyRules) -> bool {
+        if cand.node.is_dir {
+            return false;
+        }
+        if is_excluded_by_keywords(&cand.rel_path, &rules.exclude_kws)
+            || (cand.scoped_task.skip_bdmv_fragments && is_bdmv_or_dvd_fragment(&cand.rel_path))
+        {
+            return false;
+        }
+        let ext = file_ext_lower(&cand.node.name);
+        rules.strm_exts.contains(&ext) && !(cand.node.size > 0 && cand.node.size < rules.min_bytes)
+    }
+
+    pub(super) fn recent_task_delete_count_at(&self, task_id: &str, now: Instant) -> usize {
+        let mut map = self.recent_task_deletes.lock();
+        let Some(entries) = map.get_mut(task_id) else {
+            return 0;
+        };
+        while let Some(&(ts, _)) = entries.front() {
+            if now.saturating_duration_since(ts) >= INCREMENTAL_DELETE_WINDOW {
+                entries.pop_front();
+            } else {
+                break;
+            }
+        }
+        if entries.is_empty() {
+            map.remove(task_id);
+            return 0;
+        }
+        entries
+            .iter()
+            .fold(0usize, |acc, &(_, count)| acc.saturating_add(count))
+    }
+
+    pub(super) fn record_task_deletes_at(&self, task_id: &str, count: usize, now: Instant) {
+        if count == 0 {
+            return;
+        }
+        let mut map = self.recent_task_deletes.lock();
+        let entries = map.entry(task_id.to_string()).or_default();
+        while let Some(&(ts, _)) = entries.front() {
+            if now.saturating_duration_since(ts) >= INCREMENTAL_DELETE_WINDOW {
+                entries.pop_front();
+            } else {
+                break;
+            }
+        }
+        entries.push_back((now, count));
+    }
+
+    async fn count_existing_strms_for_breaker(
+        scan_req: CircuitBreakerScanRequirement,
+        recent_net_deletes: usize,
+        raw_roots: Vec<PathBuf>,
+    ) -> Result<usize> {
+        match scan_req {
+            CircuitBreakerScanRequirement::NotNeeded => Ok(0),
+            CircuitBreakerScanRequirement::Bounded(limit) => {
+                let disk_limit = limit.saturating_sub(recent_net_deletes);
+                if disk_limit == 0 {
+                    return Ok(0);
+                }
+                let strm_roots = Self::dedupe_and_prune_strm_roots(raw_roots);
+                tokio::task::spawn_blocking(move || {
+                    let mut total = 0usize;
+                    for root in &strm_roots {
+                        let remaining = disk_limit.saturating_sub(total);
+                        if remaining == 0 {
+                            break;
+                        }
+                        total = total.saturating_add(count_surviving_main_strms_up_to(
+                            root,
+                            Some(remaining),
+                        ));
+                        if total >= disk_limit {
+                            break;
+                        }
+                    }
+                    total
+                })
+                .await
+                .map_err(|e| anyhow!("统计存量 STRM 数量任务异常: {}", e))
+            }
+            CircuitBreakerScanRequirement::Unbounded => {
+                let strm_roots = Self::dedupe_and_prune_strm_roots(raw_roots);
+                tokio::task::spawn_blocking(move || {
+                    strm_roots
+                        .iter()
+                        .map(|r| count_surviving_main_strms(r))
+                        .sum::<usize>()
+                })
+                .await
+                .map_err(|e| anyhow!("统计存量 STRM 数量任务异常: {}", e))
+            }
+        }
+    }
+
     async fn execute_or_guard_planned_deletes(
         &self,
         task: &SyncTask,
@@ -992,65 +1118,35 @@ impl SyncCoordinator {
             + plan
                 .create_candidates
                 .iter()
-                .filter(|c| {
-                    !c.node.is_dir
-                        && rules.strm_exts.contains(&file_ext_lower(&c.node.name))
-                        && (c.node.size == 0 || c.node.size >= rules.min_bytes)
-                })
+                .filter(|c| Self::is_eligible_strm_create_candidate(c, rules))
                 .count();
+        let current_net_deletes = planned_strm_deletes.saturating_sub(planned_strm_creates);
 
-        let trigger_reason = if dry_run {
+        let trigger_reason = if dry_run || current_net_deletes == 0 {
             None
         } else {
+            let recent_net_deletes = self.recent_task_delete_count_at(&task.id, Instant::now());
+            let effective_net_deletes = current_net_deletes.saturating_add(recent_net_deletes);
             let scan_req = Self::circuit_breaker_scan_requirement(
                 task.circuit_breaker_enabled,
                 task.max_delete_count,
                 task.max_delete_ratio,
-                planned_strm_deletes,
-                planned_strm_creates,
+                effective_net_deletes,
+                0,
             );
-            let total_existing_strms = match scan_req {
-                CircuitBreakerScanRequirement::NotNeeded => 0,
-                CircuitBreakerScanRequirement::Bounded(limit) => {
-                    let strm_roots = std::mem::take(&mut plan.strm_roots);
-                    tokio::task::spawn_blocking(move || {
-                        let mut total = 0usize;
-                        for root in &strm_roots {
-                            let remaining = limit.saturating_sub(total);
-                            if remaining == 0 {
-                                break;
-                            }
-                            total = total.saturating_add(count_surviving_main_strms_up_to(
-                                root,
-                                Some(remaining),
-                            ));
-                            if total >= limit {
-                                break;
-                            }
-                        }
-                        total
-                    })
-                    .await
-                    .map_err(|e| anyhow!("统计存量 STRM 数量任务异常: {}", e))?
-                }
-                CircuitBreakerScanRequirement::Unbounded => {
-                    let strm_roots = std::mem::take(&mut plan.strm_roots);
-                    tokio::task::spawn_blocking(move || {
-                        strm_roots
-                            .iter()
-                            .map(|r| count_surviving_main_strms(r))
-                            .sum::<usize>()
-                    })
-                    .await
-                    .map_err(|e| anyhow!("统计存量 STRM 数量任务异常: {}", e))?
-                }
-            };
+            let disk_existing_strms = Self::count_existing_strms_for_breaker(
+                scan_req,
+                recent_net_deletes,
+                std::mem::take(&mut plan.strm_roots),
+            )
+            .await?;
+            let total_existing_strms = disk_existing_strms.saturating_add(recent_net_deletes);
             Self::should_trigger_circuit_breaker(
                 task.circuit_breaker_enabled,
                 task.max_delete_count,
                 task.max_delete_ratio,
-                planned_strm_deletes,
-                planned_strm_creates,
+                effective_net_deletes,
+                0,
                 total_existing_strms,
             )
         };
@@ -1098,6 +1194,11 @@ impl SyncCoordinator {
             },
         )
         .await?;
+
+        if !dry_run {
+            let actual_net_deletes = del_res.strm_deleted.saturating_sub(planned_strm_creates);
+            self.record_task_deletes_at(&task.id, actual_net_deletes, Instant::now());
+        }
 
         stats.folders_fast_deleted += del_res.folders_fast_deleted;
         stats.strm_deleted += del_res.strm_deleted;
@@ -1227,16 +1328,7 @@ impl SyncCoordinator {
         let mut strm_slot_by_cand: Vec<Option<usize>> = Vec::with_capacity(candidates.len());
 
         for cand in &candidates {
-            if is_excluded_by_keywords(&cand.rel_path, &env.rules.exclude_kws)
-                || (cand.scoped_task.skip_bdmv_fragments && is_bdmv_or_dvd_fragment(&cand.rel_path))
-            {
-                strm_slot_by_cand.push(None);
-                continue;
-            }
-            let ext = file_ext_lower(&cand.node.name);
-            if env.rules.strm_exts.contains(&ext)
-                && !(cand.node.size > 0 && cand.node.size < env.rules.min_bytes)
-            {
+            if Self::is_eligible_strm_create_candidate(cand, env.rules) {
                 let slot = strm_batch_inputs.len();
                 strm_batch_inputs.push((cand.mapping_strm_root.clone(), cand.rel_path.clone()));
                 strm_slot_by_cand.push(Some(slot));
