@@ -53,6 +53,7 @@ export function AddAccountModal(props: AddAccountModalProps) {
         {addTab === 'oauth' && (
           <OAuthTabPanel
             oauthAccounts={oauthAccounts}
+            defaultOAuthRedirectUri={props.config.server.oauth_redirect_uri}
             draft={draft}
             onDraftChange={setDraft}
             perms={addPerms}

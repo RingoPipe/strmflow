@@ -19,6 +19,7 @@ mod tests;
 pub use crate::job_control::JobControl;
 #[cfg(test)]
 pub(crate) use crate::metadata_transfer::AdaptiveSlotLimiter;
+pub use helpers::CircuitBreakerScanRequirement;
 #[allow(unused_imports)]
 pub(crate) use helpers::{is_pure_attribute_touch, should_use_sync_rclone_barrier};
 pub use helpers::{CircuitBreakerReason, CircuitBreakerTrigger};
@@ -62,6 +63,7 @@ pub struct SyncCoordinator {
     pub db: Database,
     pub gdrive: GoogleDriveHub,
     pub dispatcher: IntegrationDispatcher,
+    pub updater: Arc<crate::updater::UpdateManager>,
     pub log_tx: broadcast::Sender<RealtimeLogEvent>,
     pub log_ring: Arc<Mutex<VecDeque<RealtimeLogEvent>>>,
     log_seq: Arc<AtomicU64>,
@@ -81,6 +83,7 @@ pub struct SyncCoordinator {
     workflow_semaphore: Arc<Semaphore>,
     drain_notify: Arc<tokio::sync::Notify>,
     _default_shutdown_tx: Option<Arc<tokio::sync::watch::Sender<bool>>>,
+    restart_shutdown_tx: Option<Arc<tokio::sync::watch::Sender<bool>>>,
     shutdown_rx: tokio::sync::watch::Receiver<bool>,
     background_tasks: Arc<Mutex<tokio::task::JoinSet<()>>>,
     internal_event_sink: Option<InternalEventSink>,
@@ -109,6 +112,7 @@ impl SyncCoordinator {
             db,
             gdrive,
             dispatcher,
+            updater: Arc::new(crate::updater::UpdateManager::new()),
             log_tx,
             log_ring: Arc::new(Mutex::new(VecDeque::with_capacity(600))),
             log_seq: Arc::new(AtomicU64::new(1)),
@@ -131,6 +135,7 @@ impl SyncCoordinator {
             workflow_semaphore: Arc::new(Semaphore::new(DEFAULT_WORKFLOW_EXECUTION_CONCURRENCY)),
             drain_notify: Arc::new(tokio::sync::Notify::new()),
             _default_shutdown_tx: Some(Arc::new(default_shutdown_tx)),
+            restart_shutdown_tx: None,
             shutdown_rx,
             background_tasks: Arc::new(Mutex::new(tokio::task::JoinSet::new())),
             internal_event_sink: None,
@@ -144,6 +149,17 @@ impl SyncCoordinator {
         self._default_shutdown_tx = None;
         self.shutdown_rx = shutdown_rx;
         self
+    }
+
+    pub fn with_shutdown_tx(mut self, shutdown_tx: tokio::sync::watch::Sender<bool>) -> Self {
+        self.restart_shutdown_tx = Some(Arc::new(shutdown_tx));
+        self
+    }
+
+    pub fn request_graceful_shutdown(&self) {
+        if let Some(tx) = &self.restart_shutdown_tx {
+            let _ = tx.send(true);
+        }
     }
 
     pub fn shutdown_rx(&self) -> tokio::sync::watch::Receiver<bool> {

@@ -1,4 +1,4 @@
-use super::{err_resp, fm_err, internal_err, ApiResult, ApiState};
+use super::{bad_request_err, err_resp, fm_err, internal_err, ApiResult, ApiState};
 use crate::filemanager;
 use crate::integrations::IntegrationDispatcher;
 use crate::models::*;
@@ -38,6 +38,9 @@ pub(super) fn router() -> Router<ApiState> {
         .route("/jobs/:id/resume", post(resume_active_job))
         .route("/jobs/:id/cancel", post(cancel_active_job))
         .route("/system/status", get(get_system_status))
+        .route("/system/update/status", get(get_system_update_status))
+        .route("/system/update/check", post(check_system_update))
+        .route("/system/update/apply", post(apply_system_update))
         .route("/dashboard/media", get(get_dashboard_media))
         .route("/emby/poster/:server_id/:item_id", get(proxy_emby_poster))
         .route("/logs", get(get_logs))
@@ -220,7 +223,7 @@ async fn pause_active_job(
     State(st): State<ApiState>,
     AxumPath(id): AxumPath<String>,
 ) -> ApiResult<serde_json::Value> {
-    st.coord.pause_job(&id).map_err(internal_err)?;
+    st.coord.pause_job(&id).map_err(bad_request_err)?;
     Ok(Json(json!({ "ok": true, "state": "paused" })))
 }
 
@@ -228,7 +231,7 @@ async fn resume_active_job(
     State(st): State<ApiState>,
     AxumPath(id): AxumPath<String>,
 ) -> ApiResult<serde_json::Value> {
-    st.coord.resume_job(&id).map_err(internal_err)?;
+    st.coord.resume_job(&id).map_err(bad_request_err)?;
     Ok(Json(json!({ "ok": true, "state": "running" })))
 }
 
@@ -236,7 +239,7 @@ async fn cancel_active_job(
     State(st): State<ApiState>,
     AxumPath(id): AxumPath<String>,
 ) -> ApiResult<serde_json::Value> {
-    st.coord.cancel_job(&id).map_err(internal_err)?;
+    st.coord.cancel_job(&id).map_err(bad_request_err)?;
     Ok(Json(json!({ "ok": true, "state": "cancelling" })))
 }
 
@@ -397,7 +400,15 @@ async fn proxy_emby_poster(
 ) -> Response {
     let cfg = match st.coord.db.load_config() {
         Ok(c) => c,
-        Err(_) => return StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+        Err(err) => {
+            tracing::error!(
+                server_id = %server_id,
+                item_id = %item_id,
+                error = %err,
+                "proxy_emby_poster failed to load configuration"
+            );
+            return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+        }
     };
     let Some(srv) = cfg.emby_servers.iter().find(|s| s.id == server_id) else {
         return StatusCode::NOT_FOUND.into_response();
@@ -427,7 +438,15 @@ async fn proxy_emby_poster(
             bytes,
         )
             .into_response(),
-        Err(_) => StatusCode::NOT_FOUND.into_response(),
+        Err(err) => {
+            tracing::warn!(
+                server_id = %server_id,
+                item_id = %item_id,
+                error = %err,
+                "proxy_emby_poster failed to fetch poster from Emby"
+            );
+            StatusCode::NOT_FOUND.into_response()
+        }
     }
 }
 
@@ -569,6 +588,112 @@ async fn sse_events(
         let _ = shutdown_rx.wait_for(|&shutting_down| shutting_down).await;
     });
     Sse::new(stream).keep_alive(KeepAlive::new().interval(Duration::from_secs(15)))
+}
+
+#[derive(Deserialize, Default)]
+struct UpdateStatusQuery {
+    #[serde(default)]
+    channel: Option<String>,
+}
+
+async fn get_system_update_status(
+    State(st): State<ApiState>,
+    Query(q): Query<UpdateStatusQuery>,
+) -> ApiResult<crate::updater::UpdateStatusSnapshot> {
+    let cfg = st.coord.db.load_config().map_err(internal_err)?;
+    let channel = q
+        .channel
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let snap = st.coord.updater.status_snapshot(&cfg, channel).await;
+    Ok(Json(snap))
+}
+
+#[derive(Deserialize, Default)]
+struct UpdateCheckReq {
+    #[serde(default)]
+    channel: Option<String>,
+}
+
+async fn check_system_update(
+    State(st): State<ApiState>,
+    body: Option<Json<UpdateCheckReq>>,
+) -> ApiResult<crate::updater::UpdateStatusSnapshot> {
+    let cfg = st.coord.db.load_config().map_err(internal_err)?;
+    let channel = body
+        .as_ref()
+        .and_then(|b| b.channel.as_deref())
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let snap = st
+        .coord
+        .updater
+        .check_for_updates(&cfg, channel)
+        .await
+        .map_err(internal_err)?;
+    if let Some(ref latest) = snap.latest {
+        st.coord.emit_log(
+            "INFO",
+            "SystemUpdate",
+            format!(
+                "更新检测完成（通道 {}）：当前 v{}，远端 {}（{}）",
+                snap.effective_channel,
+                snap.current_version,
+                latest.latest_version,
+                if latest.has_update {
+                    "有新版本"
+                } else {
+                    "已是最新"
+                }
+            ),
+        );
+    }
+    Ok(Json(snap))
+}
+
+#[derive(Deserialize, Default)]
+struct UpdateApplyReq {
+    #[serde(default)]
+    channel: Option<String>,
+    #[serde(default)]
+    allow_channel_switch: bool,
+    #[serde(default)]
+    force_while_busy: bool,
+}
+
+async fn apply_system_update(
+    State(st): State<ApiState>,
+    body: Option<Json<UpdateApplyReq>>,
+) -> ApiResult<crate::updater::UpdateApplyResult> {
+    let req = body.map(|Json(b)| b).unwrap_or_default();
+    let cfg = st.coord.db.load_config().map_err(internal_err)?;
+    let channel = req
+        .channel
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let has_active_jobs = st.coord.has_active_work();
+    let coord_shutdown = st.coord.clone();
+    let res = st
+        .coord
+        .updater
+        .apply_update(
+            &cfg,
+            channel,
+            req.allow_channel_switch,
+            req.force_while_busy,
+            has_active_jobs,
+            move || coord_shutdown.request_graceful_shutdown(),
+        )
+        .await
+        .map_err(bad_request_err)?;
+    st.coord.emit_log(
+        "SUCCESS",
+        "SystemUpdate",
+        format!("触发系统更新 ({})：{}", res.target_version, res.message),
+    );
+    Ok(Json(res))
 }
 
 #[cfg(test)]

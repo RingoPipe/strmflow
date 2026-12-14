@@ -39,7 +39,10 @@ export function validateEmbyServer(item: EmbyServerConfig, isEditing: boolean): 
 export function formatRefreshTriggers(
   srv: Pick<
     EmbyServerConfig,
-    'refresh_on_strm' | 'refresh_on_metadata' | 'refresh_on_wash' | 'sync_subtitles_via_strm_assistant'
+    | 'refresh_on_strm'
+    | 'refresh_on_metadata'
+    | 'refresh_on_wash'
+    | 'sync_subtitles_via_strm_assistant'
   >
 ): string {
   return [

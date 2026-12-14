@@ -3,7 +3,7 @@ use crate::filemanager as fm_ops;
 use crate::metrics::MetricsRuntimeOverrides;
 use axum::{
     body::Body,
-    extract::State,
+    extract::{OriginalUri, State},
     http::{header, HeaderMap, Request, StatusCode, Uri},
     middleware,
     response::{IntoResponse, Response},
@@ -96,8 +96,14 @@ pub(super) fn err_resp(
     (code, Json(json!({ "error": msg.to_string() })))
 }
 
-pub(super) fn internal_err(e: impl std::fmt::Display) -> (StatusCode, Json<serde_json::Value>) {
+pub(super) fn bad_request_err(e: impl std::fmt::Display) -> (StatusCode, Json<serde_json::Value>) {
     err_resp(StatusCode::BAD_REQUEST, e.to_string())
+}
+
+pub(super) fn internal_err(e: impl std::fmt::Display) -> (StatusCode, Json<serde_json::Value>) {
+    let msg = e.to_string();
+    tracing::error!(error = %msg, "API internal error");
+    err_resp(StatusCode::INTERNAL_SERVER_ERROR, msg)
 }
 
 pub(super) fn fm_err(e: impl std::fmt::Display) -> (StatusCode, Json<serde_json::Value>) {
@@ -133,7 +139,8 @@ pub fn build_router(mut state: ApiState) -> Router {
         .route_layer(middleware::from_fn_with_state(
             state.clone(),
             auth::auth_guard_middleware,
-        ));
+        ))
+        .fallback(api_fallback_router);
 
     Router::new()
         .merge(system::public_router())
@@ -148,6 +155,19 @@ pub fn build_router(mut state: ApiState) -> Router {
         .with_state(state)
 }
 
+async fn api_fallback_router(
+    State(st): State<ApiState>,
+    OriginalUri(orig_uri): OriginalUri,
+    req: Request<Body>,
+) -> Response {
+    if let Some(resp) =
+        oauth::maybe_handle_dynamic_oauth_callback(&st, req.method(), &orig_uri).await
+    {
+        return resp;
+    }
+    StatusCode::NOT_FOUND.into_response()
+}
+
 async fn fallback_router(
     State(st): State<ApiState>,
     headers: HeaderMap,
@@ -155,6 +175,9 @@ async fn fallback_router(
     req: Request<Body>,
 ) -> Response {
     let path = uri.path();
+    if let Some(resp) = oauth::maybe_handle_dynamic_oauth_callback(&st, req.method(), &uri).await {
+        return resp;
+    }
     if req.method() == axum::http::Method::POST {
         let cfg = match st.coord.db.load_config() {
             Ok(cfg) => cfg,

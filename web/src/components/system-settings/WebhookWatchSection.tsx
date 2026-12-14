@@ -1,6 +1,13 @@
 import type { AppConfig } from '../../types';
-import { CopyButton, FieldInput, FormRow, SecretInput, inputCls } from '../UiPrimitives';
-import { buildGdWebhookCallbackUrl } from './systemSettingsHelpers';
+import {
+  CopyButton,
+  FieldInput,
+  FormRow,
+  SecretInput,
+  btnSecondaryCls,
+  inputCls,
+} from '../UiPrimitives';
+import { buildGdWebhookCallbackUrl, buildStandardOAuthRedirectUri } from './systemSettingsHelpers';
 
 interface WebhookWatchSectionProps {
   draft: AppConfig;
@@ -11,6 +18,10 @@ export function WebhookWatchSection({ draft, onChange }: WebhookWatchSectionProp
   const gdCallback = buildGdWebhookCallbackUrl(
     draft.server.public_url,
     draft.server.gd_webhook_path
+  );
+  const standardOAuthCallback = buildStandardOAuthRedirectUri(
+    draft.server.public_url,
+    typeof window !== 'undefined' ? window.location.origin : undefined
   );
 
   return (
@@ -60,6 +71,63 @@ export function WebhookWatchSection({ draft, onChange }: WebhookWatchSectionProp
             className={`${inputCls} font-mono text-xs bg-slate-50 dark:bg-zinc-950 flex-1`}
           />
           <CopyButton text={gdCallback} />
+        </div>
+      </FormRow>
+      <FormRow
+        label="默认 OAuth 回调地址"
+        tip="新增 OAuth 账号与原位重新授权默认继承该地址"
+        extra="留空自动跟随当前访问域名 + /api/oauth/callback；支持自定义同域名路径（如 /api/auth/callback），后端会自动接管免 404，单个账号弹窗内仍可临时覆盖。"
+      >
+        <div className="space-y-1.5">
+          <FieldInput
+            value={draft.server.oauth_redirect_uri || ''}
+            onChange={(e) =>
+              onChange({
+                ...draft,
+                server: { ...draft.server, oauth_redirect_uri: e.target.value },
+              })
+            }
+            placeholder={standardOAuthCallback}
+            className={`${inputCls} font-mono text-xs`}
+          />
+          <div className="flex flex-wrap gap-1.5">
+            <button
+              type="button"
+              onClick={() =>
+                onChange({
+                  ...draft,
+                  server: { ...draft.server, oauth_redirect_uri: standardOAuthCallback },
+                })
+              }
+              className={btnSecondaryCls}
+            >
+              标准路径
+            </button>
+            <button
+              type="button"
+              onClick={() =>
+                onChange({
+                  ...draft,
+                  server: { ...draft.server, oauth_redirect_uri: 'http://127.0.0.1' },
+                })
+              }
+              className={btnSecondaryCls}
+            >
+              127.0.0.1 本地
+            </button>
+            <button
+              type="button"
+              onClick={() =>
+                onChange({
+                  ...draft,
+                  server: { ...draft.server, oauth_redirect_uri: '' },
+                })
+              }
+              className={btnSecondaryCls}
+            >
+              恢复自动
+            </button>
+          </div>
         </div>
       </FormRow>
       <FormRow label="聚批防抖窗口 (秒)">

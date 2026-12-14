@@ -1,11 +1,16 @@
 import type { AppConfig } from '../../types';
 import { serializeNormalized } from '../../hooks/useConfigDraft';
-import { DEFAULT_STRM_DEFS, type SettingsSection } from './systemSettingsTypes';
+import {
+  DEFAULT_STRM_DEFS,
+  DEFAULT_UPDATE_CONFIG,
+  type SettingsSection,
+} from './systemSettingsTypes';
 
 export function normalizeSystemConfig(cfg: AppConfig): AppConfig {
   return {
     ...cfg,
     strm_defaults: { ...DEFAULT_STRM_DEFS, ...(cfg.strm_defaults || {}) },
+    update: { ...DEFAULT_UPDATE_CONFIG, ...(cfg.update || {}) },
   };
 }
 
@@ -26,6 +31,11 @@ export function buildGdWebhookCallbackUrl(publicUrl?: string, webhookPath?: stri
   return `${base}/${path}`;
 }
 
+export function buildStandardOAuthRedirectUri(publicUrl?: string, origin?: string): string {
+  const base = (publicUrl?.trim() || origin || 'http://127.0.0.1:8686').replace(/\/+$/, '');
+  return `${base}/api/oauth/callback`;
+}
+
 export function buildConfigBackupFilename(now: Date = new Date()): string {
   return `strmflow-config-${now.toISOString().slice(0, 10)}.json`;
 }
@@ -36,6 +46,8 @@ export function computeSectionDirty(
 ): Record<SettingsSection, boolean> {
   const baseDefs = { ...DEFAULT_STRM_DEFS, ...(config.strm_defaults || {}) };
   const draftDefs = draft.strm_defaults || DEFAULT_STRM_DEFS;
+  const baseUpdate = { ...DEFAULT_UPDATE_CONFIG, ...(config.update || {}) };
+  const draftUpdate = draft.update || DEFAULT_UPDATE_CONFIG;
 
   return {
     auth:
@@ -67,6 +79,7 @@ export function computeSectionDirty(
     webhook:
       serializeNormalized({
         public_url: draft.server.public_url,
+        oauth_redirect_uri: draft.server.oauth_redirect_uri || '',
         gd_webhook_path: draft.server.gd_webhook_path,
         gd_webhook_secret: draft.server.gd_webhook_secret,
         debounce_seconds: draft.server.debounce_seconds,
@@ -75,6 +88,7 @@ export function computeSectionDirty(
       }) !==
       serializeNormalized({
         public_url: config.server.public_url,
+        oauth_redirect_uri: config.server.oauth_redirect_uri || '',
         gd_webhook_path: config.server.gd_webhook_path,
         gd_webhook_secret: config.server.gd_webhook_secret,
         debounce_seconds: config.server.debounce_seconds,
@@ -83,6 +97,7 @@ export function computeSectionDirty(
       }),
     defaults: serializeNormalized(draftDefs) !== serializeNormalized(baseDefs),
     logging: serializeNormalized(draft.logging) !== serializeNormalized(config.logging),
+    update: serializeNormalized(draftUpdate) !== serializeNormalized(baseUpdate),
     backup: false,
   };
 }
