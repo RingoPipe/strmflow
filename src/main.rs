@@ -23,6 +23,7 @@ const SHUTDOWN_DRAIN_TIMEOUT: Duration = Duration::from_secs(25);
 const SHUTDOWN_HTTP_DRAIN_CAP: Duration = Duration::from_secs(5);
 const SHUTDOWN_LOG_FLUSH_TIMEOUT: Duration = Duration::from_secs(3);
 const SHUTDOWN_WAL_CHECKPOINT_TIMEOUT: Duration = Duration::from_secs(3);
+const SHUTDOWN_RUNTIME_TEARDOWN_BUFFER: Duration = Duration::from_secs(2);
 const WAL_MAINTENANCE_THRESHOLD_BYTES: u64 = 32 * 1024 * 1024;
 const WAL_MAINTENANCE_INTERVAL: Duration = Duration::from_secs(30 * 60);
 const WAL_MAINTENANCE_TIMEOUT: Duration = Duration::from_secs(5);
@@ -268,12 +269,58 @@ fn resolve_startup_log_level_override(
     (None, EnvFilter::new("info"))
 }
 
-#[tokio::main]
-async fn main() -> Result<()> {
+fn compute_runtime_teardown_grace(
+    shutdown_started_at: Option<std::time::Instant>,
+    now: std::time::Instant,
+    drain_timeout: Duration,
+    buffer: Duration,
+) -> Duration {
+    match shutdown_started_at {
+        Some(started_at) => {
+            let elapsed = now.saturating_duration_since(started_at);
+            drain_timeout.saturating_add(buffer).saturating_sub(elapsed)
+        }
+        None => buffer,
+    }
+}
+
+fn shutdown_runtime_bounded(
+    runtime: tokio::runtime::Runtime,
+    grace: Duration,
+    report: Option<ShutdownTeardownReport>,
+) -> bool {
+    let started = std::time::Instant::now();
+    runtime.shutdown_timeout(grace);
+    let elapsed = started.elapsed();
+    let reached_cap = elapsed >= grace;
+    if reached_cap {
+        tracing::warn!(
+            component = "runtime",
+            grace_ms = grace.as_millis() as u64,
+            elapsed_ms = elapsed.as_millis() as u64,
+            scheduler_drained = report.map(|r| r.scheduler_drained),
+            webhooks_drained = report.map(|r| r.webhooks_drained),
+            background_tasks_drained = report.map(|r| r.background_tasks_drained),
+            coord_drained = report.map(|r| r.coord_drained),
+            log_writer_drained = report.map(|r| r.log_writer_drained),
+            wal_checkpoint_ok = report.map(|r| r.wal_checkpoint_ok),
+            "Tokio runtime teardown reached grace cap with stalled blocking tasks still active; proceeding with process exit"
+        );
+    }
+    !reached_cap
+}
+
+fn main() -> Result<()> {
     let args = CliArgs::parse();
 
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()?;
+
     if args.healthcheck {
-        if let Err(err) = run_healthcheck(&args.listen).await {
+        let res = runtime.block_on(run_healthcheck(&args.listen));
+        let _ = shutdown_runtime_bounded(runtime, SHUTDOWN_RUNTIME_TEARDOWN_BUFFER, None);
+        if let Err(err) = res {
             eprintln!("StrmFlow healthcheck failed: {}", err);
             std::process::exit(1);
         }
@@ -297,15 +344,37 @@ async fn main() -> Result<()> {
             .ok()
             .filter(|s| !s.trim().is_empty())
             .unwrap_or_else(|| strmflow::updater::docker::DEFAULT_DOCKER_SOCKET_PATH.to_string());
-        if let Err(err) =
-            strmflow::updater::docker::run_docker_self_update_helper(&sock, cid, img).await
-        {
+        let res = runtime.block_on(strmflow::updater::docker::run_docker_self_update_helper(
+            &sock, cid, img,
+        ));
+        let _ = shutdown_runtime_bounded(runtime, SHUTDOWN_RUNTIME_TEARDOWN_BUFFER, None);
+        if let Err(err) = res {
             eprintln!("StrmFlow docker self-update helper failed: {}", err);
             std::process::exit(1);
         }
         return Ok(());
     }
 
+    let run_result = runtime.block_on(run_server(args));
+    match run_result {
+        Ok((shutdown_started_at, report)) => {
+            let grace = compute_runtime_teardown_grace(
+                shutdown_started_at,
+                std::time::Instant::now(),
+                SHUTDOWN_DRAIN_TIMEOUT,
+                SHUTDOWN_RUNTIME_TEARDOWN_BUFFER,
+            );
+            let _ = shutdown_runtime_bounded(runtime, grace, Some(report));
+            Ok(())
+        }
+        Err(err) => {
+            let _ = shutdown_runtime_bounded(runtime, SHUTDOWN_RUNTIME_TEARDOWN_BUFFER, None);
+            Err(err)
+        }
+    }
+}
+
+async fn run_server(args: CliArgs) -> Result<(Option<std::time::Instant>, ShutdownTeardownReport)> {
     let rust_log_env = std::env::var(EnvFilter::DEFAULT_ENV).ok();
     let (startup_log_level_override, initial_filter) =
         resolve_startup_log_level_override(rust_log_env.as_deref(), args.log_level.as_deref());
@@ -430,7 +499,7 @@ async fn main() -> Result<()> {
     serve_with_bounded_shutdown(server_fut, signal_fired_rx, budgets.http_drain_cap).await?;
 
     let started_at = *shutdown_started_at.lock();
-    let _ = run_shutdown_teardown(ShutdownTeardownContext {
+    let report = run_shutdown_teardown(ShutdownTeardownContext {
         shutdown_tx,
         coord,
         db,
@@ -441,7 +510,7 @@ async fn main() -> Result<()> {
     })
     .await;
 
-    Ok(())
+    Ok((started_at.map(Instant::into_std), report))
 }
 
 #[derive(Clone, Default)]

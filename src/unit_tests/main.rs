@@ -1166,6 +1166,158 @@ async fn test_sqlite_maintenance_scheduler_checkpoints_wal_and_prunes_self_uploa
     assert!(scheduled_tasks.is_empty());
 }
 
+#[test]
+fn test_compute_runtime_teardown_grace_bounds_within_window() {
+    let base = std::time::Instant::now();
+    let drain_timeout = Duration::from_secs(25);
+    let buffer = Duration::from_secs(2);
+
+    // Remaining drain budget plus buffer when teardown finishes early.
+    assert_eq!(
+        compute_runtime_teardown_grace(
+            Some(base),
+            base + Duration::from_secs(20),
+            drain_timeout,
+            buffer
+        ),
+        Duration::from_secs(7)
+    );
+
+    // Within the buffer window after drain_timeout elapsed.
+    assert_eq!(
+        compute_runtime_teardown_grace(
+            Some(base),
+            base + Duration::from_secs(26),
+            drain_timeout,
+            buffer
+        ),
+        Duration::from_secs(1)
+    );
+
+    // Saturates at zero once drain_timeout + buffer has been exhausted.
+    assert_eq!(
+        compute_runtime_teardown_grace(
+            Some(base),
+            base + Duration::from_secs(30),
+            drain_timeout,
+            buffer
+        ),
+        Duration::ZERO
+    );
+
+    // Falls back to buffer when no shutdown signal timestamp was recorded.
+    assert_eq!(
+        compute_runtime_teardown_grace(None, base, drain_timeout, buffer),
+        buffer
+    );
+}
+
+#[test]
+fn test_shutdown_runtime_bounded_exits_within_grace_with_stalled_spawn_blocking() {
+    use tracing_subscriber::layer::SubscriberExt;
+
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()
+        .unwrap();
+
+    let (entered_tx, entered_rx) = std::sync::mpsc::channel::<()>();
+    rt.block_on(async {
+        tokio::task::spawn_blocking(move || {
+            let _ = entered_tx.send(());
+            loop {
+                std::thread::park();
+            }
+        });
+        entered_rx
+            .recv_timeout(Duration::from_secs(2))
+            .expect("stalled spawn_blocking task should start");
+    });
+
+    let buf = CaptureWriter::default();
+    let subscriber = tracing_subscriber::registry()
+        .with(EnvFilter::new("warn"))
+        .with(
+            tracing_subscriber::fmt::layer()
+                .with_ansi(false)
+                .with_writer(buf.clone()),
+        );
+    let _guard = tracing::subscriber::set_default(subscriber);
+
+    let report = ShutdownTeardownReport {
+        scheduler_drained: true,
+        webhooks_drained: true,
+        background_tasks_drained: true,
+        coord_drained: false,
+        log_writer_drained: true,
+        wal_checkpoint_ok: false,
+        wal_checkpoint: None,
+    };
+
+    let grace = Duration::from_millis(150);
+    let started = std::time::Instant::now();
+    let clean = shutdown_runtime_bounded(rt, grace, Some(report));
+    let elapsed = started.elapsed();
+
+    assert!(
+        !clean,
+        "shutdown_runtime_bounded must report false when stalled blocking task hits grace cap"
+    );
+    assert!(
+        elapsed >= grace && elapsed < Duration::from_secs(1),
+        "runtime teardown must complete within bounded grace window, took {:?}",
+        elapsed
+    );
+
+    let logs = String::from_utf8(buf.0.lock().clone()).unwrap();
+    assert!(
+        logs.contains("Tokio runtime teardown reached grace cap")
+            && logs.contains("component=\"runtime\"")
+            && logs.contains("wal_checkpoint_ok=false"),
+        "expected structured runtime teardown warning, got: {}",
+        logs
+    );
+}
+
+#[test]
+fn test_shutdown_runtime_bounded_completes_cleanly_without_stalled_tasks() {
+    use tracing_subscriber::layer::SubscriberExt;
+
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()
+        .unwrap();
+
+    rt.block_on(async {
+        tokio::task::spawn_blocking(|| 42).await.unwrap();
+    });
+
+    let buf = CaptureWriter::default();
+    let subscriber = tracing_subscriber::registry()
+        .with(EnvFilter::new("warn"))
+        .with(tracing_subscriber::fmt::layer().with_writer(buf.clone()));
+    let _guard = tracing::subscriber::set_default(subscriber);
+
+    let started = std::time::Instant::now();
+    let clean = shutdown_runtime_bounded(rt, Duration::from_secs(2), None);
+    let elapsed = started.elapsed();
+
+    assert!(clean, "clean runtime teardown should report true");
+    assert!(
+        elapsed < Duration::from_secs(1),
+        "clean runtime teardown should finish promptly, took {:?}",
+        elapsed
+    );
+    let logs = String::from_utf8(buf.0.lock().clone()).unwrap();
+    assert!(
+        logs.trim().is_empty(),
+        "clean runtime teardown should not emit warnings, got: {}",
+        logs
+    );
+}
+
 /// Parses `CliArgs` from explicit argv without reading process environment variables,
 /// keeping multi-threaded unit tests completely free of `std::env::set_var` / `remove_var`.
 fn parse_cli_args_without_env<I, T>(argv: I) -> Result<CliArgs, clap::Error>
