@@ -2,20 +2,50 @@ use anyhow::{anyhow, bail, Context, Result};
 use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
 
-/// Returns the expected GitHub Release archive target suffix and binary filename for the
-/// current OS/architecture, if official prebuilt binaries are published for it.
-pub fn current_release_asset_spec() -> Option<(&'static str, &'static str)> {
+/// Returns the preferred (and legacy fallback) GitHub Release archive suffixes plus the
+/// extracted binary filename for the current OS/architecture.
+pub fn current_release_asset_spec() -> Option<(&'static [&'static str], &'static str)> {
     #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
     {
-        Some(("x86_64-unknown-linux-gnu.tar.gz", "strmflow"))
+        Some((
+            &["-linux-amd64.tar.gz", "-x86_64-unknown-linux-gnu.tar.gz"],
+            "strmflow",
+        ))
+    }
+    #[cfg(all(target_os = "linux", target_arch = "aarch64"))]
+    {
+        Some((
+            &["-linux-arm64.tar.gz", "-aarch64-unknown-linux-gnu.tar.gz"],
+            "strmflow",
+        ))
     }
     #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
     {
-        Some(("x86_64-pc-windows-msvc.zip", "strmflow.exe"))
+        Some((
+            &["-windows-amd64.zip", "-x86_64-pc-windows-msvc.zip"],
+            "strmflow.exe",
+        ))
+    }
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    {
+        Some((
+            &["-macos-arm64.tar.gz", "-aarch64-apple-darwin.tar.gz"],
+            "strmflow",
+        ))
+    }
+    #[cfg(all(target_os = "macos", target_arch = "x86_64"))]
+    {
+        Some((
+            &["-macos-amd64.tar.gz", "-x86_64-apple-darwin.tar.gz"],
+            "strmflow",
+        ))
     }
     #[cfg(not(any(
         all(target_os = "linux", target_arch = "x86_64"),
-        all(target_os = "windows", target_arch = "x86_64")
+        all(target_os = "linux", target_arch = "aarch64"),
+        all(target_os = "windows", target_arch = "x86_64"),
+        all(target_os = "macos", target_arch = "aarch64"),
+        all(target_os = "macos", target_arch = "x86_64")
     )))]
     {
         None

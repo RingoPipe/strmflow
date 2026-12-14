@@ -26,7 +26,7 @@ jobs:
     uses: ./.github/workflows/security-audit.yml
 
   build-binary:
-    name: build-binary (${{ matrix.target }})
+    name: build-binary (${{ matrix.asset_label }})
     needs: ci-checks
     timeout-minutes: 45
     strategy:
@@ -35,12 +35,29 @@ jobs:
         include:
           - os: ubuntu-latest
             target: x86_64-unknown-linux-gnu
+            asset_label: linux-amd64
+            binary: strmflow
+            archive_ext: tar.gz
+          - os: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-gnu
+            asset_label: linux-arm64
             binary: strmflow
             archive_ext: tar.gz
           - os: windows-latest
             target: x86_64-pc-windows-msvc
+            asset_label: windows-amd64
             binary: strmflow.exe
             archive_ext: zip
+          - os: macos-latest
+            target: aarch64-apple-darwin
+            asset_label: macos-arm64
+            binary: strmflow
+            archive_ext: tar.gz
+          - os: macos-latest
+            target: x86_64-apple-darwin
+            asset_label: macos-amd64
+            binary: strmflow
+            archive_ext: tar.gz
     runs-on: ${{ matrix.os }}
     env:
       CARGO_TERM_COLOR: always
@@ -85,7 +102,7 @@ jobs:
       - name: Cache Cargo dependencies and build artifacts
         uses: Swatinem/rust-cache@v2
         with:
-          key: ${{ matrix.target }}
+          key: ${{ matrix.asset_label }}
 
       - name: Build release binary
         env:
@@ -244,14 +261,15 @@ jobs:
             Remove-Item -Path $tmpDir -Recurse -Force -ErrorAction SilentlyContinue
           }
 
-      - name: Package release archive (Linux)
-        if: runner.os == 'Linux'
+      - name: Package release archive (Unix)
+        if: runner.os != 'Windows'
         shell: bash
         env:
           GITHUB_REF: ${{ github.ref }}
           GITHUB_REF_NAME: ${{ github.ref_name }}
           GITHUB_RUN_NUMBER: ${{ github.run_number }}
           TARGET: ${{ matrix.target }}
+          ASSET_LABEL: ${{ matrix.asset_label }}
           BINARY: ${{ matrix.binary }}
         run: |
           set -euo pipefail
@@ -261,7 +279,7 @@ jobs:
             VERSION="dry-run-${GITHUB_RUN_NUMBER}"
           fi
           mkdir -p dist
-          tar -C "target/${TARGET}/release" -czf "dist/strmflow-${VERSION}-${TARGET}.tar.gz" "$BINARY"
+          tar -C "target/${TARGET}/release" -czf "dist/strmflow-${VERSION}-${ASSET_LABEL}.tar.gz" "$BINARY"
 
       - name: Package release archive (Windows)
         if: runner.os == 'Windows'
@@ -271,6 +289,7 @@ jobs:
           GITHUB_REF_NAME: ${{ github.ref_name }}
           GITHUB_RUN_NUMBER: ${{ github.run_number }}
           TARGET: ${{ matrix.target }}
+          ASSET_LABEL: ${{ matrix.asset_label }}
           BINARY: ${{ matrix.binary }}
         run: |
           $ErrorActionPreference = "Stop"
@@ -280,12 +299,12 @@ jobs:
             $version = "dry-run-$($env:GITHUB_RUN_NUMBER)"
           }
           New-Item -ItemType Directory -Force -Path dist | Out-Null
-          Compress-Archive -Path "target\$($env:TARGET)\release\$($env:BINARY)" -DestinationPath "dist\strmflow-$version-$($env:TARGET).zip" -Force
+          Compress-Archive -Path "target\$($env:TARGET)\release\$($env:BINARY)" -DestinationPath "dist\strmflow-$version-$($env:ASSET_LABEL).zip" -Force
 
       - name: Upload release archive artifact
         uses: actions/upload-artifact@v4
         with:
-          name: release-${{ matrix.target }}
+          name: release-${{ matrix.asset_label }}
           path: dist/*
           retention-days: 7
           if-no-files-found: error
@@ -299,6 +318,11 @@ jobs:
     permissions:
       contents: write
     steps:
+      - name: Checkout repository (full history for changelog)
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
       - name: Download release archives
         uses: actions/download-artifact@v4
         with:
@@ -313,9 +337,90 @@ jobs:
           LC_ALL=C sha256sum strmflow-* > SHA256SUMS.txt
           cat SHA256SUMS.txt
 
+      - name: Build structured release notes
+        shell: bash
+        env:
+          VERSION: ${{ github.ref_name }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          python3 - <<'PY' > release_body.md
+          import os, re, subprocess
+
+          version = os.environ["VERSION"]
+          repo = os.environ["REPO"]
+          repo_lower = repo.lower()
+          bare = version.lstrip("v")
+
+          section = ""
+          if os.path.isfile("CHANGELOG.md"):
+              text = open("CHANGELOG.md", encoding="utf-8").read()
+              pat = re.compile(
+                  rf"^##\s+\[?v?{re.escape(bare)}\]?[^\n]*\n(.*?)(?=^##\s+|\Z)",
+                  re.M | re.S,
+              )
+              m = pat.search(text)
+              if m:
+                  section = m.group(1).strip()
+
+          prev_tag = ""
+          tags = subprocess.check_output(
+              ["git", "tag", "--sort=-v:refname", "v*"], text=True
+          ).splitlines()
+          for idx, t in enumerate(tags):
+              if t == version and idx + 1 < len(tags):
+                  prev_tag = tags[idx + 1]
+                  break
+
+          if not section:
+              rng = f"{prev_tag}..{version}" if prev_tag else version
+              log_lines = subprocess.check_output(
+                  ["git", "log", "--no-merges", "--pretty=format:%h %s", rng],
+                  text=True,
+              ).splitlines()
+              buckets = {
+                  "### 新增": [],
+                  "### 修复": [],
+                  "### 变更": [],
+              }
+              for line in log_lines:
+                  if not line.strip():
+                      continue
+                  sha, msg = line.split(" ", 1)
+                  entry = f"- {msg} (`{sha}`)"
+                  low = msg.lower()
+                  if low.startswith("feat"):
+                      buckets["### 新增"].append(entry)
+                  elif low.startswith("fix"):
+                      buckets["### 修复"].append(entry)
+                  else:
+                      buckets["### 变更"].append(entry)
+              parts = []
+              for heading, items in buckets.items():
+                  if items:
+                      parts.append(heading + "\n" + "\n".join(items))
+              section = "\n\n".join(parts) or "- Maintenance release."
+
+          out = [
+              section,
+              "",
+              "### Docker",
+              f"```bash",
+              f"docker pull ghcr.io/{repo_lower}:{bare}",
+              f"docker pull ringopipe/strmflow:{bare}",
+              f"```",
+          ]
+          if prev_tag:
+              out.append("")
+              out.append(f"**Full Changelog**: https://github.com/{repo}/compare/{prev_tag}...{version}")
+          print("\n".join(out))
+          PY
+          cat release_body.md
+
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
         with:
-          generate_release_notes: true
+          body_path: release_body.md
+          generate_release_notes: false
           fail_on_unmatched_files: true
           files: release-assets/*

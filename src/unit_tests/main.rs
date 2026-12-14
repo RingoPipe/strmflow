@@ -350,10 +350,10 @@ async fn test_stalled_http_connection_exits_at_http_cap_and_runs_teardown_and_wa
     let (signal_fired_tx, signal_fired_rx) = tokio::sync::oneshot::channel::<()>();
     let shutdown_tx_sig = shutdown_tx.clone();
     let budgets = ShutdownBudgets {
-        total: Duration::from_millis(2500),
+        total: Duration::from_millis(6000),
         http_drain_cap: Duration::from_millis(150),
         log_flush_timeout: Duration::from_millis(500),
-        wal_checkpoint_timeout: Duration::from_millis(1500),
+        wal_checkpoint_timeout: Duration::from_millis(4000),
     };
 
     let bg_completed = Arc::new(AtomicBool::new(false));

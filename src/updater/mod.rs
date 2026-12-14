@@ -459,9 +459,10 @@ impl UpdateManager {
             .trim()
             .to_string();
 
-        let expected_suffix = binary::current_release_asset_spec().map(|(s, _)| s);
+        let expected_suffixes = binary::current_release_asset_spec().map(|(s, _)| s);
         let mut binary_asset_name = None;
         let mut binary_asset_url = None;
+        let mut binary_match_rank: Option<usize> = None;
         let mut checksums_url = None;
         if let Some(assets) = body.get("assets").and_then(Value::as_array) {
             for a in assets {
@@ -473,10 +474,17 @@ impl UpdateManager {
                 if name == "SHA256SUMS.txt" && !dl.is_empty() {
                     checksums_url = Some(dl.to_string());
                 }
-                if let Some(suffix) = expected_suffix {
-                    if name.ends_with(suffix) && !dl.is_empty() {
-                        binary_asset_name = Some(name.to_string());
-                        binary_asset_url = Some(dl.to_string());
+                if let Some(suffixes) = expected_suffixes {
+                    if !dl.is_empty() {
+                        if let Some(rank) =
+                            suffixes.iter().position(|suffix| name.ends_with(suffix))
+                        {
+                            if binary_match_rank.is_none_or(|best| rank < best) {
+                                binary_match_rank = Some(rank);
+                                binary_asset_name = Some(name.to_string());
+                                binary_asset_url = Some(dl.to_string());
+                            }
+                        }
                     }
                 }
             }
