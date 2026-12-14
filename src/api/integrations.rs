@@ -1,5 +1,7 @@
 use super::config::{merge_preserved_headers, target_origin_matches, wechat_origin_matches};
-use super::{default_true_fn, err_resp, fm_err, internal_err, ApiResult, ApiState};
+use super::{
+    bad_request_err, default_true_fn, err_resp, fm_err, internal_err, ApiResult, ApiState,
+};
 use crate::engine::SyncCoordinator;
 use crate::filemanager;
 use crate::integrations::{EmbyManualRefreshOptions, EmbyTestResult, IntegrationDispatcher};
@@ -63,7 +65,7 @@ async fn test_emby_connection(
         .dispatcher
         .test_emby_server(&srv)
         .await
-        .map_err(internal_err)?;
+        .map_err(bad_request_err)?;
     st.coord.emit_log(
         "SUCCESS",
         "EmbyTest",
@@ -550,7 +552,7 @@ async fn emby_force_refresh(
             },
         )
         .await
-        .map_err(internal_err)?;
+        .map_err(bad_request_err)?;
     for m in &msgs {
         st.coord.emit_log("SUCCESS", "EmbyForceRefresh", m.clone());
     }
@@ -884,7 +886,7 @@ async fn test_rclone_target(
         .dispatcher
         .test_or_full_refresh_rclone(&target, false)
         .await
-        .map_err(internal_err)?;
+        .map_err(bad_request_err)?;
     st.coord.emit_log("SUCCESS", "RcloneTest", msg.clone());
     Ok(Json(json!({ "message": msg })))
 }
@@ -991,7 +993,7 @@ async fn test_alist_target(
         .dispatcher
         .test_alist(&target)
         .await
-        .map_err(internal_err)?;
+        .map_err(bad_request_err)?;
     st.coord.emit_log("SUCCESS", "AlistTest", msg.clone());
     Ok(Json(json!({ "message": msg })))
 }
@@ -1060,20 +1062,20 @@ async fn test_message_notify(
                     &format!("{}\n{}", title, content),
                 )
                 .await
-                .map_err(internal_err)?
+                .map_err(bad_request_err)?
         }
         "wechat" => st
             .coord
             .dispatcher
             .send_wechat(&req.config.wechat, &format!("{}\n{}", title, content))
             .await
-            .map_err(internal_err)?,
+            .map_err(bad_request_err)?,
         _ => st
             .coord
             .dispatcher
             .send_custom_notify(&req.config.custom_notify, title, &content)
             .await
-            .map_err(internal_err)?,
+            .map_err(bad_request_err)?,
     };
     st.coord.emit_log("SUCCESS", "NotifyTest", msg.clone());
     Ok(Json(json!({ "message": msg })))
@@ -1097,7 +1099,7 @@ async fn test_outbound_webhook(
     st.coord
         .dispatcher
         .validate_outbound_url(req.hook.url.trim())
-        .map_err(internal_err)?;
+        .map_err(bad_request_err)?;
     let mut hook = req.hook;
     if hook.clear_secret {
         hook.secret.clear();

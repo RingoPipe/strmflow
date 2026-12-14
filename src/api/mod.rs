@@ -96,8 +96,14 @@ pub(super) fn err_resp(
     (code, Json(json!({ "error": msg.to_string() })))
 }
 
-pub(super) fn internal_err(e: impl std::fmt::Display) -> (StatusCode, Json<serde_json::Value>) {
+pub(super) fn bad_request_err(e: impl std::fmt::Display) -> (StatusCode, Json<serde_json::Value>) {
     err_resp(StatusCode::BAD_REQUEST, e.to_string())
+}
+
+pub(super) fn internal_err(e: impl std::fmt::Display) -> (StatusCode, Json<serde_json::Value>) {
+    let msg = e.to_string();
+    tracing::error!(error = %msg, "API internal error");
+    err_resp(StatusCode::INTERNAL_SERVER_ERROR, msg)
 }
 
 pub(super) fn fm_err(e: impl std::fmt::Display) -> (StatusCode, Json<serde_json::Value>) {

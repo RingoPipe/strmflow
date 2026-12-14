@@ -176,7 +176,12 @@ jobs:
       - name: Setup Rust toolchain
         uses: dtolnay/rust-toolchain@1.100.1
         with:
-          components: clippy
+          components: clippy, llvm-tools-preview
+
+      - name: Install cargo-llvm-cov
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-llvm-cov
 
       - name: Cache Cargo dependencies and build artifacts
         uses: Swatinem/rust-cache@v2
@@ -184,8 +189,20 @@ jobs:
       - name: Run Clippy
         run: cargo clippy --all-targets --locked -- -D warnings
 
-      - name: Run Rust tests
-        run: cargo test --locked
+      - name: Run Rust tests with coverage
+        # Baseline measured on dev: 81.40% line coverage. Floor calibrated to 76% (~5%
+        # buffer) with a ratchet policy: raise by +1-2% whenever sustained coverage
+        # exceeds floor + 6%.
+        run: cargo llvm-cov --locked --lcov --output-path lcov.info --fail-under-lines 76
+
+      - name: Upload Rust coverage artifact
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: rust-lcov
+          path: lcov.info
+          retention-days: 7
+          if-no-files-found: ignore
 
       - name: Build Rust binary
         run: cargo build --locked

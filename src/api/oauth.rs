@@ -1,5 +1,5 @@
 use super::config::{redact_account, resolve_oauth_draft_secrets};
-use super::{err_resp, internal_err, ApiResult, ApiState};
+use super::{bad_request_err, err_resp, internal_err, ApiResult, ApiState};
 use crate::gdrive::GoogleDriveHub;
 use crate::models::*;
 use axum::{
@@ -351,7 +351,7 @@ async fn handle_oauth_callback(
             StatusCode::OK,
             format!(
                 "<html><head><meta charset='utf-8'></head><body style='font-family:sans-serif;padding:40px'><h2>OAuth 令牌交换失败</h2><pre>{}</pre><a href='/'>返回控制台重试</a></body></html>",
-                escape_html(&e.to_string())
+                escape_html(&e.message())
             ),
         ),
     }
@@ -367,7 +367,7 @@ fn parse_manual_oauth_code_and_state(
     raw: &str,
 ) -> Result<(String, Option<String>), (StatusCode, Json<serde_json::Value>)> {
     if raw.starts_with("http://") || raw.starts_with("https://") {
-        let u = url::Url::parse(raw).map_err(internal_err)?;
+        let u = url::Url::parse(raw).map_err(bad_request_err)?;
         let code = u
             .query_pairs()
             .find(|(k, _)| k == "code")
@@ -431,7 +431,7 @@ async fn exchange_oauth_code_manual(
     }
     let acc = finish_oauth_exchange(&st, &draft, &extracted_code)
         .await
-        .map_err(internal_err)?;
+        .map_err(OAuthExchangeError::into_api_error)?;
     Ok(Json(redact_account(acc)))
 }
 
@@ -499,11 +499,31 @@ fn apply_oauth_exchange_to_account(
     }
 }
 
+enum OAuthExchangeError {
+    Client(anyhow::Error),
+    Internal(anyhow::Error),
+}
+
+impl OAuthExchangeError {
+    fn message(&self) -> String {
+        match self {
+            Self::Client(e) | Self::Internal(e) => e.to_string(),
+        }
+    }
+
+    fn into_api_error(self) -> (StatusCode, Json<serde_json::Value>) {
+        match self {
+            Self::Client(e) => bad_request_err(e),
+            Self::Internal(e) => internal_err(e),
+        }
+    }
+}
+
 async fn finish_oauth_exchange(
     st: &ApiState,
     draft: &OAuthAppDraft,
     code: &str,
-) -> anyhow::Result<GoogleAccount> {
+) -> Result<GoogleAccount, OAuthExchangeError> {
     let (_access, refresh, granted_scope) = st
         .coord
         .gdrive
@@ -513,14 +533,16 @@ async fn finish_oauth_exchange(
             &draft.redirect_uri,
             code,
         )
-        .await?;
+        .await
+        .map_err(OAuthExchangeError::Client)?;
 
     let target_id = draft.target_account_id.trim();
     let existing = if !target_id.is_empty() {
         st.coord
             .db
             .get_account(target_id)
-            .await?
+            .await
+            .map_err(OAuthExchangeError::Internal)?
             .filter(|a| !a.is_service_account())
     } else {
         None
@@ -533,7 +555,11 @@ async fn finish_oauth_exchange(
             acc.email = email;
         }
     }
-    st.coord.db.upsert_account(&acc).await?;
+    st.coord
+        .db
+        .upsert_account(&acc)
+        .await
+        .map_err(OAuthExchangeError::Internal)?;
     st.coord.gdrive.invalidate_account_cache(&acc.id);
     st.coord.emit_log(
         "SUCCESS",

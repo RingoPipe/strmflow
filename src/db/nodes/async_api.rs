@@ -91,6 +91,23 @@ impl Database {
             .await
     }
 
+    pub async fn list_drive_nodes_for_scope<S: AsRef<str>>(
+        &self,
+        drive_id: &str,
+        rel_segments: &[S],
+    ) -> Result<Vec<CloudNode>> {
+        let drive_id = drive_id.to_string();
+        let owned: Vec<String> = rel_segments
+            .iter()
+            .map(|s| s.as_ref().to_string())
+            .collect();
+        self.run_blocking(move |db| {
+            let refs: Vec<&str> = owned.iter().map(String::as_str).collect();
+            db.list_drive_nodes_for_scope(&drive_id, &refs)
+        })
+        .await
+    }
+
     pub async fn refresh_drive_stats_and_token(
         &self,
         drive_id: &str,
