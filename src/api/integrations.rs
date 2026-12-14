@@ -1,7 +1,7 @@
 use super::config::{merge_preserved_headers, target_origin_matches, wechat_origin_matches};
 use super::{default_true_fn, err_resp, fm_err, internal_err, ApiResult, ApiState};
 use crate::filemanager;
-use crate::integrations::{EmbyTestResult, IntegrationDispatcher};
+use crate::integrations::{EmbyManualRefreshOptions, EmbyTestResult, IntegrationDispatcher};
 use crate::metadata::gc_after_strm_deleted;
 use crate::models::*;
 use axum::{
@@ -83,6 +83,10 @@ struct EmbyForceRefreshReq {
     pub replace_all_metadata: bool,
     #[serde(default = "default_true_fn")]
     pub replace_all_images: bool,
+    #[serde(default)]
+    pub sync_external_subtitles: bool,
+    #[serde(default)]
+    pub extract_missing_media_info: bool,
 }
 
 async fn emby_force_refresh(
@@ -93,12 +97,16 @@ async fn emby_force_refresh(
     let msgs = st
         .coord
         .dispatcher
-        .manual_force_refresh_emby(
+        .manual_force_refresh_emby_with_options(
             &cfg.emby_servers,
             req.server_id.as_deref().filter(|s| !s.is_empty()),
             req.target_path.trim(),
-            req.replace_all_metadata,
-            req.replace_all_images,
+            EmbyManualRefreshOptions {
+                replace_all_metadata: req.replace_all_metadata,
+                replace_all_images: req.replace_all_images,
+                sync_external_subtitles: req.sync_external_subtitles,
+                extract_missing_media_info: req.extract_missing_media_info,
+            },
         )
         .await
         .map_err(internal_err)?;

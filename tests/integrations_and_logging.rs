@@ -640,6 +640,7 @@ async fn test_emby_dispatcher_notify_manual_refresh_dashboard_poster_and_partial
         refresh_on_strm: true,
         refresh_on_metadata: true,
         refresh_on_wash: true,
+        sync_subtitles_via_strm_assistant: false,
         path_mappings: vec![PathRule {
             from_prefix: "/strm".to_string(),
             to_prefix: "/media".to_string(),

@@ -1,18 +1,30 @@
-import { useCallback, useState } from 'react';
+import { useCallback, useRef, useState } from 'react';
 import type { DashboardMediaResp } from '../../types';
 import { authApi } from '../../api/auth';
 import { isAbortError, isUnauthorizedError } from '../../api/client';
 import { useVisibilityPolling } from '../../hooks/useVisibilityPolling';
 
+let cachedDashboardMedia: DashboardMediaResp | null = null;
+
+export function resetDashboardMediaCache() {
+  cachedDashboardMedia = null;
+}
+
 export function useDashboardMedia() {
-  const [mediaData, setMediaData] = useState<DashboardMediaResp | null>(null);
-  const [loadingMedia, setLoadingMedia] = useState(true);
+  const [mediaData, setMediaData] = useState<DashboardMediaResp | null>(() => cachedDashboardMedia);
+  const [loadingMedia, setLoadingMedia] = useState(() => cachedDashboardMedia === null);
+  const forceNextRef = useRef(false);
 
   const loadMedia = useCallback(async (signal: AbortSignal) => {
+    const force = forceNextRef.current;
+    forceNextRef.current = false;
     try {
-      setLoadingMedia(true);
-      const data = await authApi.getDashboardMedia({ signal });
+      if (cachedDashboardMedia === null || force) {
+        setLoadingMedia(true);
+      }
+      const data = await authApi.getDashboardMedia(force ? { signal, force: true } : { signal });
       if (!signal.aborted) {
+        cachedDashboardMedia = data;
         setMediaData(data);
       }
     } catch (e: unknown) {
@@ -25,11 +37,21 @@ export function useDashboardMedia() {
     }
   }, []);
 
-  const { trigger: triggerMediaPoll } = useVisibilityPolling({
+  const { trigger } = useVisibilityPolling({
     intervalMs: 30000,
     immediate: true,
     onPoll: loadMedia,
   });
+
+  const triggerMediaPoll = useCallback(
+    (force = false) => {
+      if (force) {
+        forceNextRef.current = true;
+      }
+      trigger();
+    },
+    [trigger]
+  );
 
   return {
     mediaData,

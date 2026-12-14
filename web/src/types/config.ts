@@ -106,6 +106,7 @@ export interface EmbyServerConfig {
   refresh_on_strm: boolean;
   refresh_on_metadata: boolean;
   refresh_on_wash: boolean;
+  sync_subtitles_via_strm_assistant?: boolean;
   path_mappings: PathRule[];
 }
 
