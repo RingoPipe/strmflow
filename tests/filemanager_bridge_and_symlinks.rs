@@ -22,7 +22,8 @@ struct BridgeFixture {
 impl BridgeFixture {
     async fn new() -> Self {
         let media_dir = TempDir::new().expect("create media temp dir");
-        let media_root = media_dir.path().to_path_buf();
+        let media_root = media_dir.path().join("media");
+        std::fs::create_dir_all(&media_root).expect("create media root dir");
         let harness = TestHarness::new_with_allowed_local_roots(vec![media_root.clone()]).await;
 
         let mut cfg = harness.db.load_config().expect("load default config");
