@@ -420,6 +420,35 @@ mod unix_impl {
             return Ok(format!("当前容器已是最新镜像 ({})", target_image));
         }
 
+        if let Ok((list_st, list_body)) = docker_request(
+            socket_path,
+            "GET",
+            "/containers/json",
+            None,
+            Duration::from_secs(10),
+        )
+        .await
+        {
+            if list_st == 200 {
+                if let Ok(Value::Array(items)) = serde_json::from_slice::<Value>(&list_body) {
+                    let has_active_helper = items.iter().any(|item| {
+                        item.get("Names")
+                            .and_then(Value::as_array)
+                            .is_some_and(|names| {
+                                names.iter().any(|n| {
+                                    n.as_str().is_some_and(|s| {
+                                        s.trim_start_matches('/').starts_with("strmflow-updater-")
+                                    })
+                                })
+                            })
+                    });
+                    if has_active_helper {
+                        bail!("上一次自更新助手仍在收尾健康检查，请等待约 15-30 秒后再触发");
+                    }
+                }
+            }
+        }
+
         let ts = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .unwrap_or_default()
@@ -609,8 +638,9 @@ mod unix_impl {
         }
 
         // Verify the replacement container stays running and passes healthcheck when configured.
+        // Wait up to 60s so containers with HEALTHCHECK --interval=30s always complete a probe.
         let mut healthy = false;
-        for _ in 0..20 {
+        for _ in 0..40 {
             tokio::time::sleep(Duration::from_millis(1500)).await;
             let Ok((i_st, i_body)) = docker_request(
                 socket_path,

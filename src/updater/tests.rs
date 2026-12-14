@@ -180,12 +180,24 @@ async fn test_update_manager_checks_mock_github_stable_and_dev() {
                     "body": "## Highlights\n- Auto update support",
                     "assets": [
                         {
-                            "name": "strmflow-v9.9.9-x86_64-unknown-linux-gnu.tar.gz",
-                            "browser_download_url": "https://example.invalid/linux.tar.gz"
+                            "name": "strmflow-v9.9.9-linux-amd64.tar.gz",
+                            "browser_download_url": "https://example.invalid/linux-amd64.tar.gz"
                         },
                         {
-                            "name": "strmflow-v9.9.9-x86_64-pc-windows-msvc.zip",
-                            "browser_download_url": "https://example.invalid/win.zip"
+                            "name": "strmflow-v9.9.9-linux-arm64.tar.gz",
+                            "browser_download_url": "https://example.invalid/linux-arm64.tar.gz"
+                        },
+                        {
+                            "name": "strmflow-v9.9.9-windows-amd64.zip",
+                            "browser_download_url": "https://example.invalid/windows-amd64.zip"
+                        },
+                        {
+                            "name": "strmflow-v9.9.9-macos-arm64.tar.gz",
+                            "browser_download_url": "https://example.invalid/macos-arm64.tar.gz"
+                        },
+                        {
+                            "name": "strmflow-v9.9.9-macos-amd64.tar.gz",
+                            "browser_download_url": "https://example.invalid/macos-amd64.tar.gz"
                         },
                         {
                             "name": "SHA256SUMS.txt",
