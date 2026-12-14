@@ -193,7 +193,7 @@ pub(crate) fn format_tree_summary_plain(
     if !grouped.is_empty() {
         lines.push("明细：".to_string());
         for (folder, items) in grouped.into_iter().take(8) {
-            lines.push(format!("📂 {}", folder));
+            lines.push(folder);
             for (tag, _, name) in items.into_iter().take(6) {
                 lines.push(format!("  {} {}", tag, name));
             }
