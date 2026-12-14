@@ -13,8 +13,9 @@ pub use gc::{
     gc_after_strm_deleted, gc_after_strms_deleted_batch, gc_after_strms_deleted_batch_async,
 };
 pub use matcher::{
-    count_surviving_main_strms, extract_shared_episode_or_base_prefix, has_any_surviving_main_strm,
-    has_surviving_main_strm, is_paired_to_stem, is_stream_tech_cache,
+    count_surviving_main_strms, count_surviving_main_strms_up_to,
+    extract_shared_episode_or_base_prefix, has_any_surviving_main_strm, has_surviving_main_strm,
+    is_paired_to_stem, is_stream_tech_cache,
 };
 #[cfg(test)]
 pub(crate) use matcher::{
