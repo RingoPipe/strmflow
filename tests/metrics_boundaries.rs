@@ -1,18 +1,44 @@
 mod common;
 
-use axum::http::StatusCode;
+use axum::{
+    body::Body,
+    http::{header, Request, StatusCode},
+    routing::post,
+    Json, Router,
+};
 use chrono::Utc;
 use common::{MockResponse, TestHarness};
+use futures::StreamExt as _;
 use metrics_exporter_prometheus::PrometheusHandle;
+use parking_lot::Mutex;
 use serde_json::json;
+use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
+use strmflow::api::{
+    build_router, ApiState, LoginRateLimiter, BLOCKING_FS_CONCURRENCY, LOGIN_VERIFY_CONCURRENCY,
+    SYNC_ALL_INCREMENTAL_CONCURRENCY, WORKFLOW_WEBHOOK_ASYNC_CONCURRENCY,
+};
 use strmflow::engine::{
     renew_drive_watch_channel, try_renew_drive_watch_channel, JobControl, WatchRenewalOutcome,
 };
-use strmflow::metrics::{drain_join_set, install_prometheus_recorder, reap_join_set_finished};
-use strmflow::models::{CloudStatusRule, DuplicateStrmPolicy, SyncTriggerMode};
+use strmflow::integrations::IntegrationDispatcher;
+use strmflow::metrics::{
+    drain_join_set, install_prometheus_recorder, reap_join_set_finished, MetricsRuntimeOverrides,
+};
+use strmflow::models::{
+    CloudStatusRule, DuplicateStrmPolicy, RealtimeLogEvent, SyncTriggerMode, WeChatChannelConfig,
+};
 use tokio::sync::Notify;
+use tower::ServiceExt as _;
+
+struct AbortOnDrop(tokio::task::JoinHandle<()>);
+
+impl Drop for AbortOnDrop {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}
 
 fn parse_counter(snapshot: &str, metric_prefix: &str) -> u64 {
     snapshot
@@ -22,6 +48,37 @@ fn parse_counter(snapshot: &str, metric_prefix: &str) -> u64 {
                 .and_then(|rest| rest.trim().parse::<u64>().ok())
         })
         .unwrap_or(0)
+}
+
+fn parse_metric_f64(snapshot: &str, metric_name: &str, labels: &[(&str, &str)]) -> f64 {
+    for line in snapshot.lines() {
+        if line.starts_with('#') || line.trim().is_empty() {
+            continue;
+        }
+        let Some((head, val_str)) = line.rsplit_once(' ') else {
+            continue;
+        };
+        if labels.is_empty() {
+            if head == metric_name {
+                return val_str.parse::<f64>().unwrap_or(0.0);
+            }
+            continue;
+        }
+        let Some(rest) = head.strip_prefix(metric_name) else {
+            continue;
+        };
+        if !rest.starts_with('{') || !rest.ends_with('}') {
+            continue;
+        }
+        let inner = &rest[1..rest.len() - 1];
+        if labels
+            .iter()
+            .all(|(k, v)| inner.contains(&format!(r#"{}="{}""#, k, v)))
+        {
+            return val_str.parse::<f64>().unwrap_or(0.0);
+        }
+    }
+    0.0
 }
 
 async fn verify_join_set_panic_metrics(handle: &PrometheusHandle) {
@@ -340,6 +397,248 @@ async fn verify_full_sync_outer_boundary_metrics(handle: &PrometheusHandle) {
     );
 }
 
+async fn verify_sse_active_clients_and_lagged_dropped_events(handle: &PrometheusHandle) {
+    let h = TestHarness::new().await;
+    let mut cfg = h.db.load_config().unwrap();
+    cfg.auth.enabled = true;
+    cfg.auth.api_token = "sse-metrics-token".to_string();
+    cfg.server.metrics_enabled = true;
+    cfg.server.metrics_token = "sse-prom-token".to_string();
+    cfg.server.metrics_loopback_only = false;
+    h.db.save_config(&cfg).await.unwrap();
+
+    let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
+    let state = ApiState {
+        coord: h.coord.clone(),
+        webhook_debouncer: Arc::new(Mutex::new(HashMap::new())),
+        webhook_tasks: Arc::new(Mutex::new(tokio::task::JoinSet::new())),
+        oauth_states: Arc::new(Mutex::new(HashMap::new())),
+        allowed_local_roots: vec![],
+        auth_sessions: Arc::new(Mutex::new(HashMap::new())),
+        login_rate_limiter: Arc::new(Mutex::new(LoginRateLimiter::new())),
+        login_verify_semaphore: Arc::new(tokio::sync::Semaphore::new(LOGIN_VERIFY_CONCURRENCY)),
+        metrics_handle: handle.clone(),
+        metrics_overrides: MetricsRuntimeOverrides::default(),
+        import_root: h.temp_dir.path().to_path_buf(),
+        sync_all_semaphore: Arc::new(tokio::sync::Semaphore::new(
+            SYNC_ALL_INCREMENTAL_CONCURRENCY,
+        )),
+        workflow_webhook_semaphore: Arc::new(tokio::sync::Semaphore::new(
+            WORKFLOW_WEBHOOK_ASYNC_CONCURRENCY,
+        )),
+        blocking_fs_semaphore: Arc::new(tokio::sync::Semaphore::new(BLOCKING_FS_CONCURRENCY)),
+        shutdown_rx,
+    };
+    let app = build_router(state.clone());
+
+    let scrape_metric = |metric_name: &'static str| {
+        let app = app.clone();
+        async move {
+            let resp = app
+                .oneshot(
+                    Request::builder()
+                        .method("GET")
+                        .uri("/metrics")
+                        .header(header::AUTHORIZATION, "Bearer sse-prom-token")
+                        .body(Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(resp.status(), StatusCode::OK);
+            let bytes = axum::body::to_bytes(resp.into_body(), 1024 * 1024)
+                .await
+                .unwrap();
+            let body = String::from_utf8_lossy(&bytes).to_string();
+            let value = parse_metric_f64(&body, metric_name, &[]);
+            (body, value)
+        }
+    };
+
+    let (_, clients_before) = scrape_metric("strmflow_sse_active_clients").await;
+    let (_, dropped_before) = scrape_metric("strmflow_sse_dropped_events_total").await;
+
+    // Open SSE stream to /api/events
+    let sse_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("GET")
+                .uri("/api/events")
+                .header(header::AUTHORIZATION, "Bearer sse-metrics-token")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(sse_resp.status(), StatusCode::OK);
+
+    let (body_open, clients_open) = scrape_metric("strmflow_sse_active_clients").await;
+    assert!(body_open.contains("# TYPE strmflow_sse_active_clients gauge"));
+    assert_eq!(
+        clients_open,
+        clients_before + 1.0,
+        "strmflow_sse_active_clients must increment while /api/events is open"
+    );
+
+    // Overflow the 512-slot broadcast channel by sending 525 events without polling the SSE body.
+    // The receiver lags by 525 - 512 = 13 events.
+    let overflow_total: u64 = 525;
+    let expected_skipped: u64 = overflow_total - 512;
+    for i in 0..overflow_total {
+        let _ = state.coord.log_tx.send(RealtimeLogEvent {
+            id: i + 1,
+            timestamp: Utc::now(),
+            level: "INFO".into(),
+            scope: "SseTest".into(),
+            message: format!("msg-{}", i),
+        });
+    }
+
+    // Poll one chunk from the SSE body so BroadcastStream observes RecvError::Lagged(13)
+    // and then yields the next live event.
+    let mut sse_stream = sse_resp.into_body().into_data_stream();
+    let chunk = tokio::time::timeout(Duration::from_secs(2), sse_stream.next())
+        .await
+        .expect("timed out waiting for SSE chunk after broadcast lag")
+        .expect("SSE stream ended unexpectedly")
+        .expect("SSE chunk error");
+    assert!(!chunk.is_empty());
+
+    let (body_lagged, dropped_after) = scrape_metric("strmflow_sse_dropped_events_total").await;
+    assert!(body_lagged.contains("# TYPE strmflow_sse_dropped_events_total counter"));
+    assert_eq!(
+        dropped_after,
+        dropped_before + expected_skipped as f64,
+        "strmflow_sse_dropped_events_total must increase by exact lagged count"
+    );
+
+    // Drop the SSE response stream to simulate client disconnect -> RAII guard must decrement gauge.
+    drop(sse_stream);
+
+    let (_, clients_after) = scrape_metric("strmflow_sse_active_clients").await;
+    assert_eq!(
+        clients_after, clients_before,
+        "strmflow_sse_active_clients must return to baseline after disconnect"
+    );
+
+    // Also verify server shutdown (take_until) ends the SSE stream and decrements the gauge.
+    let sse_resp2 = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("GET")
+                .uri("/api/events")
+                .header(header::AUTHORIZATION, "Bearer sse-metrics-token")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(sse_resp2.status(), StatusCode::OK);
+    let (_, clients_open2) = scrape_metric("strmflow_sse_active_clients").await;
+    assert_eq!(clients_open2, clients_before + 1.0);
+
+    let _ = shutdown_tx.send(true);
+    let mut sse_stream2 = sse_resp2.into_body().into_data_stream();
+    let ended = tokio::time::timeout(Duration::from_secs(2), sse_stream2.next())
+        .await
+        .expect("SSE stream should terminate promptly on shutdown");
+    assert!(ended.is_none());
+    drop(sse_stream2);
+
+    let (_, clients_after_shutdown) = scrape_metric("strmflow_sse_active_clients").await;
+    assert_eq!(
+        clients_after_shutdown, clients_before,
+        "strmflow_sse_active_clients must return to baseline after shutdown"
+    );
+
+    state.coord.shutdown_log_writer().await;
+}
+
+async fn verify_wechat_app_error_without_success_increment(handle: &PrometheusHandle) {
+    let app = Router::new().route(
+        "/cgi-bin/webhook/send",
+        post(|| async { Json(json!({ "errcode": 93000, "errmsg": "invalid webhook" })) }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let _server = AbortOnDrop(tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    }));
+    let base_url = format!("http://{}", addr);
+
+    let snap_before = handle.render();
+    let app_err_before = parse_metric_f64(
+        &snap_before,
+        "strmflow_integration_requests_total",
+        &[("target", "wechat"), ("outcome", "app_error")],
+    );
+    let app_err_hist_before = parse_metric_f64(
+        &snap_before,
+        "strmflow_integration_request_duration_seconds_count",
+        &[("target", "wechat"), ("outcome", "app_error")],
+    );
+    let ok_before = parse_metric_f64(
+        &snap_before,
+        "strmflow_integration_requests_total",
+        &[("target", "wechat"), ("outcome", "success")],
+    );
+    let ok_hist_before = parse_metric_f64(
+        &snap_before,
+        "strmflow_integration_request_duration_seconds_count",
+        &[("target", "wechat"), ("outcome", "success")],
+    );
+
+    let dispatcher = IntegrationDispatcher::new().unwrap();
+    let wc = WeChatChannelConfig {
+        enabled: true,
+        mode: "webhook_bot".into(),
+        bot_webhook_key: "bot-key".into(),
+        proxy_url: base_url,
+        ..Default::default()
+    };
+    assert!(dispatcher.send_wechat(&wc, "hello").await.is_err());
+
+    let snap_after = handle.render();
+    assert_eq!(
+        parse_metric_f64(
+            &snap_after,
+            "strmflow_integration_requests_total",
+            &[("target", "wechat"), ("outcome", "app_error")],
+        ),
+        app_err_before + 1.0,
+        "WeChat HTTP 200 with errcode != 0 must increment app_error exactly once"
+    );
+    assert_eq!(
+        parse_metric_f64(
+            &snap_after,
+            "strmflow_integration_request_duration_seconds_count",
+            &[("target", "wechat"), ("outcome", "app_error")],
+        ),
+        app_err_hist_before + 1.0,
+        "WeChat HTTP 200 with errcode != 0 must record app_error duration exactly once"
+    );
+    assert_eq!(
+        parse_metric_f64(
+            &snap_after,
+            "strmflow_integration_requests_total",
+            &[("target", "wechat"), ("outcome", "success")],
+        ),
+        ok_before,
+        "WeChat HTTP 200 with errcode != 0 must not be double-counted as success"
+    );
+    assert_eq!(
+        parse_metric_f64(
+            &snap_after,
+            "strmflow_integration_request_duration_seconds_count",
+            &[("target", "wechat"), ("outcome", "success")],
+        ),
+        ok_hist_before,
+        "WeChat HTTP 200 with errcode != 0 must not record success duration"
+    );
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn test_exact_prometheus_counters_across_background_and_sync_boundaries() {
     let handle = install_prometheus_recorder().expect("install prometheus recorder");
@@ -348,4 +647,6 @@ async fn test_exact_prometheus_counters_across_background_and_sync_boundaries() 
     verify_watch_renewal_metrics(&handle).await;
     verify_incremental_sync_metrics(&handle).await;
     verify_full_sync_outer_boundary_metrics(&handle).await;
+    verify_sse_active_clients_and_lagged_dropped_events(&handle).await;
+    verify_wechat_app_error_without_success_increment(&handle).await;
 }

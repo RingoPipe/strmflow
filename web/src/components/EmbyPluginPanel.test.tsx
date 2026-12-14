@@ -142,12 +142,19 @@ describe('EmbyPluginPanel', () => {
     );
     expect(screen.getByRole('textbox', { name: /目录或文件路径/ })).toHaveValue('/mnt/strm/Movies');
 
-    // Execute force refresh and verify log output
+    // Execute force refresh with StrmAssistant subtitle & missing MediaInfo toggles
+    await user.click(screen.getByRole('switch', { name: /同步外挂字幕/ }));
+    await user.click(screen.getByRole('switch', { name: /顺带提取缺失的媒体信息/ }));
     await user.click(screen.getByRole('button', { name: /立即刷新/ }));
     expect(
       await screen.findByText('[OK] Home Emby refreshed /mnt/strm/Movies')
     ).toBeInTheDocument();
-    expect(calls.some((c) => c.url === '/api/emby/force-refresh')).toBe(true);
+    const forceCall = calls.find((c) => c.url === '/api/emby/force-refresh');
+    expect(forceCall?.body).toMatchObject({
+      target_path: '/mnt/strm/Movies',
+      sync_external_subtitles: true,
+      extract_missing_media_info: true,
+    });
     expect(notify).toHaveBeenCalledWith('success', '已下发刷新指令');
 
     // Switch back to servers tab and test destructive deletion cancel + confirm

@@ -4,15 +4,19 @@ use crate::models::*;
 use anyhow::{anyhow, bail, Result};
 use chrono::Utc;
 use parking_lot::Mutex;
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
 use std::time::Duration;
 use uuid::Uuid;
+
+const MAX_TASK_RUN_OUTCOMES: usize = 64;
 
 #[derive(Default)]
 pub(super) struct ActiveJobsState {
     pub(super) jobs: Vec<ActiveJob>,
     pub(super) controls: HashMap<String, Arc<JobControl>>,
+    pub(super) task_run_outcomes: HashMap<String, TaskRunJobOutcome>,
+    pub(super) task_run_outcome_order: VecDeque<String>,
 }
 
 pub struct ActiveJobGuard {
@@ -402,6 +406,49 @@ impl SyncCoordinator {
             .jobs
             .iter()
             .any(|j| j.kind == kind && j.target_id == target_id)
+    }
+
+    pub fn find_active_job_id(&self, kind: &str, target_id: &str) -> Option<String> {
+        self.active_jobs
+            .lock()
+            .jobs
+            .iter()
+            .find(|j| j.kind == kind && j.target_id == target_id)
+            .map(|j| j.id.clone())
+    }
+
+    pub fn record_task_run_outcome(&self, outcome: TaskRunJobOutcome) {
+        let mut state = self.active_jobs.lock();
+        let job_id = outcome.job_id.clone();
+        if !state.task_run_outcomes.contains_key(&job_id) {
+            state.task_run_outcome_order.push_back(job_id.clone());
+        }
+        state.task_run_outcomes.insert(job_id, outcome);
+        while state.task_run_outcome_order.len() > MAX_TASK_RUN_OUTCOMES {
+            if let Some(oldest) = state.task_run_outcome_order.pop_front() {
+                state.task_run_outcomes.remove(&oldest);
+            }
+        }
+    }
+
+    pub fn get_task_run_outcome(&self, job_id: &str) -> Option<TaskRunJobOutcome> {
+        let state = self.active_jobs.lock();
+        if let Some(done) = state.task_run_outcomes.get(job_id) {
+            return Some(done.clone());
+        }
+        state
+            .jobs
+            .iter()
+            .find(|j| j.id == job_id && j.kind == "task_sync")
+            .map(|j| TaskRunJobOutcome {
+                job_id: j.id.clone(),
+                task_id: j.target_id.clone(),
+                task_name: j.target_name.clone(),
+                status: "running".to_string(),
+                stats: None,
+                error: None,
+                finished_at: None,
+            })
     }
 
     pub fn list_active_jobs(&self) -> Vec<ActiveJob> {

@@ -25,6 +25,7 @@ on:
   push:
     branches:
       - main
+      - dev
     tags:
       - "v*"
   workflow_dispatch:
@@ -39,7 +40,7 @@ concurrency:
 jobs:
   ci-checks:
     name: CI Checks
-    if: (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')) || github.event_name == 'workflow_dispatch'
+    if: (github.event_name == 'push' && (startsWith(github.ref, 'refs/tags/v') || github.ref == 'refs/heads/dev')) || github.event_name == 'workflow_dispatch'
     uses: ./.github/workflows/ci-checks.yml
     with:
       run_windows: false
@@ -47,11 +48,15 @@ jobs:
 
   docker-smoke-test:
     name: Docker Build & Smoke Test
+    if: github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && github.ref == 'refs/heads/main')
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
+
+      - name: Validate docker-compose.yml
+        run: docker compose -f docker-compose.yml config -q
 
       - name: Validate docker-compose.yml
         run: docker compose -f docker-compose.yml config -q
@@ -137,10 +142,121 @@ jobs:
           fi
           FAILED=0
 
+      - name: Smoke test PUID/PGID without CAP_CHOWN
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          TARGET_UID="2000"
+          TARGET_GID="2000"
+          WRITABLE_CONTAINER="strmflow-smoke-chown-writable"
+          WRITABLE_DATA_DIR="$(mktemp -d)"
+          UNWRITABLE_DATA_DIR="$(mktemp -d)"
+          FAILED=1
+
+          cleanup() {
+            if [ "$FAILED" -ne 0 ]; then
+              echo "=== Writable container state ==="
+              docker inspect --format '{{json .State}}' "$WRITABLE_CONTAINER" 2>/dev/null || true
+              echo "=== Writable container logs ==="
+              docker logs "$WRITABLE_CONTAINER" 2>&1 || true
+            fi
+            docker rm -f "$WRITABLE_CONTAINER" >/dev/null 2>&1 || true
+            chmod 0755 "$UNWRITABLE_DATA_DIR" 2>/dev/null || true
+            rm -rf "$WRITABLE_DATA_DIR" "$UNWRITABLE_DATA_DIR" 2>/dev/null || true
+          }
+          trap cleanup EXIT
+
+          # Writable /app/data mount with --cap-drop=CHOWN should warn on chown failure,
+          # start as TARGET_UID:TARGET_GID, and pass --healthcheck.
+          chmod 0777 "$WRITABLE_DATA_DIR"
+
+          docker run -d \
+            --name "$WRITABLE_CONTAINER" \
+            --cap-drop=CHOWN \
+            -e TZ=UTC \
+            -e PUID="$TARGET_UID" \
+            -e PGID="$TARGET_GID" \
+            -v "${WRITABLE_DATA_DIR}:/app/data" \
+            strmflow:ci-test
+
+          READY=0
+          for attempt in $(seq 1 30); do
+            if [ "$(docker inspect -f '{{.State.Running}}' "$WRITABLE_CONTAINER")" != "true" ]; then
+              echo "Writable --cap-drop=CHOWN container exited unexpectedly before becoming healthy." >&2
+              exit 1
+            fi
+
+            if docker exec "$WRITABLE_CONTAINER" /usr/local/bin/strmflow --healthcheck; then
+              READY=1
+              echo "Writable --cap-drop=CHOWN healthcheck passed on attempt ${attempt}."
+              break
+            fi
+            sleep 1
+          done
+
+          if [ "$READY" -ne 1 ]; then
+            echo "Timed out waiting for writable --cap-drop=CHOWN container healthcheck." >&2
+            exit 1
+          fi
+
+          PROC_UID="$(docker exec "$WRITABLE_CONTAINER" awk '/^Uid:/ { print $2 }' /proc/1/status)"
+          PROC_GID="$(docker exec "$WRITABLE_CONTAINER" awk '/^Gid:/ { print $2 }' /proc/1/status)"
+          echo "Writable --cap-drop=CHOWN PID 1 UID:GID => ${PROC_UID}:${PROC_GID}"
+          if [ "$PROC_UID" != "$TARGET_UID" ] || [ "$PROC_GID" != "$TARGET_GID" ]; then
+            echo "Expected strmflow to run as ${TARGET_UID}:${TARGET_GID}, got ${PROC_UID}:${PROC_GID}." >&2
+            exit 1
+          fi
+
+          WRITABLE_LOGS="$(docker logs "$WRITABLE_CONTAINER" 2>&1)"
+          if ! printf '%s\n' "$WRITABLE_LOGS" | grep -Fq "failed to chown /app/data to ${TARGET_UID}:${TARGET_GID}"; then
+            echo "Expected chown failure warning in container logs, got:" >&2
+            printf '%s\n' "$WRITABLE_LOGS" >&2
+            exit 1
+          fi
+
+          docker stop --time 15 "$WRITABLE_CONTAINER" >/dev/null
+          EXIT_CODE="$(docker inspect -f '{{.State.ExitCode}}' "$WRITABLE_CONTAINER")"
+          if [ "$EXIT_CODE" != "0" ]; then
+            echo "Expected graceful shutdown exit code 0, got ${EXIT_CODE}." >&2
+            exit 1
+          fi
+
+          # Unwritable /app/data mount with --cap-drop=CHOWN should fail fast with a permission error.
+          chmod 0555 "$UNWRITABLE_DATA_DIR"
+
+          set +e
+          UNWRITABLE_OUTPUT="$(
+            docker run --rm \
+              --cap-drop=CHOWN \
+              -e TZ=UTC \
+              -e PUID="$TARGET_UID" \
+              -e PGID="$TARGET_GID" \
+              -v "${UNWRITABLE_DATA_DIR}:/app/data" \
+              strmflow:ci-test 2>&1
+          )"
+          UNWRITABLE_EXIT=$?
+          set -e
+
+          echo "Unwritable --cap-drop=CHOWN exit code => ${UNWRITABLE_EXIT}"
+          echo "Unwritable --cap-drop=CHOWN output => ${UNWRITABLE_OUTPUT}"
+
+          if [ "$UNWRITABLE_EXIT" -eq 0 ]; then
+            echo "Expected unwritable --cap-drop=CHOWN container to exit non-zero." >&2
+            exit 1
+          fi
+
+          if ! printf '%s\n' "$UNWRITABLE_OUTPUT" | grep -Fq "/app/data is not writable by ${TARGET_UID}:${TARGET_GID}"; then
+            echo "Expected actionable permission error naming /app/data and ${TARGET_UID}:${TARGET_GID}." >&2
+            exit 1
+          fi
+
+          FAILED=0
+
   publish:
     name: Build, Smoke Test & Push (${{ matrix.arch }})
-    needs: [ci-checks, docker-smoke-test]
-    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    needs: [ci-checks]
+    if: github.event_name == 'push' && (startsWith(github.ref, 'refs/tags/v') || github.ref == 'refs/heads/dev')
     strategy:
       fail-fast: true
       matrix:
@@ -160,6 +276,9 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v7
 
+      - name: Validate docker-compose.yml
+        run: docker compose -f docker-compose.yml config -q
+
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v3
 
@@ -169,6 +288,33 @@ jobs:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Check Docker Hub credentials
+        id: dockerhub
+        shell: bash
+        env:
+          DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+          DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+          DOCKERHUB_REPO: ${{ vars.DOCKERHUB_REPO }}
+        run: |
+          if [ -n "${DOCKERHUB_USERNAME}" ] && [ -n "${DOCKERHUB_TOKEN}" ]; then
+            echo "enabled=true" >> "$GITHUB_OUTPUT"
+            if [ -n "${DOCKERHUB_REPO}" ]; then
+              IMAGE="$(printf '%s' "${DOCKERHUB_REPO}" | tr '[:upper:]' '[:lower:]')"
+            else
+              IMAGE="$(printf '%s/strmflow' "${DOCKERHUB_USERNAME}" | tr '[:upper:]' '[:lower:]')"
+            fi
+            echo "image=${IMAGE}" >> "$GITHUB_OUTPUT"
+          else
+            echo "enabled=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Log in to Docker Hub
+        if: steps.dockerhub.outputs.enabled == 'true'
+        uses: docker/login-action@v4
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
 
       - name: Normalize image name
         id: image
@@ -182,10 +328,12 @@ jobs:
         with:
           images: ghcr.io/${{ github.repository }}
           flavor: |
-            latest=auto
+            latest=${{ startsWith(github.ref, 'refs/tags/v') }}
           tags: |
             type=semver,pattern={{version}}
             type=semver,pattern={{major}}.{{minor}}
+            type=raw,value=dev,enable=${{ github.ref == 'refs/heads/dev' }}
+            type=sha,prefix=dev-,format=short,enable=${{ github.ref == 'refs/heads/dev' }}
 
       - name: Build Docker image for smoke test
         uses: docker/build-push-action@v6
@@ -197,6 +345,9 @@ jobs:
           push: false
           tags: strmflow:release-test-${{ matrix.arch }}
           labels: ${{ steps.meta.outputs.labels }}
+          build-args: |
+            STRMFLOW_BUILD_COMMIT=${{ github.sha }}
+            STRMFLOW_BUILD_CHANNEL=${{ github.ref == 'refs/heads/dev' && 'dev' || 'stable' }}
           cache-from: type=gha,scope=docker-${{ matrix.arch }}
           cache-to: type=gha,mode=max,scope=docker-${{ matrix.arch }}
 
@@ -275,6 +426,9 @@ jobs:
           file: ./Dockerfile
           platforms: ${{ matrix.platform }}
           labels: ${{ steps.meta.outputs.labels }}
+          build-args: |
+            STRMFLOW_BUILD_COMMIT=${{ github.sha }}
+            STRMFLOW_BUILD_CHANNEL=${{ github.ref == 'refs/heads/dev' && 'dev' || 'stable' }}
           outputs: type=image,name=${{ steps.image.outputs.name }},push-by-digest=true,name-canonical=true,push=true
           cache-from: type=gha,scope=docker-${{ matrix.arch }}
 
@@ -298,10 +452,47 @@ jobs:
           if-no-files-found: error
           retention-days: 1
 
+      - name: Push platform image by digest (Docker Hub)
+        id: build_dockerhub
+        if: steps.dockerhub.outputs.enabled == 'true'
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: ./Dockerfile
+          platforms: ${{ matrix.platform }}
+          labels: ${{ steps.meta.outputs.labels }}
+          build-args: |
+            STRMFLOW_BUILD_COMMIT=${{ github.sha }}
+            STRMFLOW_BUILD_CHANNEL=${{ github.ref == 'refs/heads/dev' && 'dev' || 'stable' }}
+          outputs: type=image,name=${{ steps.dockerhub.outputs.image }},push-by-digest=true,name-canonical=true,push=true
+          cache-from: type=gha,scope=docker-${{ matrix.arch }}
+
+      - name: Export Docker Hub image digest
+        if: steps.dockerhub.outputs.enabled == 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          digest="${{ steps.build_dockerhub.outputs.digest }}"
+          if [ -z "$digest" ]; then
+            echo "Missing pushed Docker Hub image digest." >&2
+            exit 1
+          fi
+          mkdir -p /tmp/dockerhub-digests
+          touch "/tmp/dockerhub-digests/${digest#sha256:}"
+
+      - name: Upload Docker Hub digest artifact
+        if: steps.dockerhub.outputs.enabled == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: dockerhub-digests-${{ matrix.arch }}
+          path: /tmp/dockerhub-digests/*
+          if-no-files-found: error
+          retention-days: 1
+
   merge-manifest:
     name: Merge Multi-Arch Manifest
     needs: publish
-    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    if: github.event_name == 'push' && (startsWith(github.ref, 'refs/tags/v') || github.ref == 'refs/heads/dev')
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
@@ -325,16 +516,45 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
+      - name: Check Docker Hub credentials
+        id: dockerhub
+        shell: bash
+        env:
+          DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+          DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+          DOCKERHUB_REPO: ${{ vars.DOCKERHUB_REPO }}
+        run: |
+          if [ -n "${DOCKERHUB_USERNAME}" ] && [ -n "${DOCKERHUB_TOKEN}" ]; then
+            echo "enabled=true" >> "$GITHUB_OUTPUT"
+            if [ -n "${DOCKERHUB_REPO}" ]; then
+              IMAGE="$(printf '%s' "${DOCKERHUB_REPO}" | tr '[:upper:]' '[:lower:]')"
+            else
+              IMAGE="$(printf '%s/strmflow' "${DOCKERHUB_USERNAME}" | tr '[:upper:]' '[:lower:]')"
+            fi
+            echo "image=${IMAGE}" >> "$GITHUB_OUTPUT"
+          else
+            echo "enabled=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Log in to Docker Hub
+        if: steps.dockerhub.outputs.enabled == 'true'
+        uses: docker/login-action@v4
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+
       - name: Extract Docker metadata
         id: meta
         uses: docker/metadata-action@v6
         with:
           images: ghcr.io/${{ github.repository }}
           flavor: |
-            latest=auto
+            latest=${{ startsWith(github.ref, 'refs/tags/v') }}
           tags: |
             type=semver,pattern={{version}}
             type=semver,pattern={{major}}.{{minor}}
+            type=raw,value=dev,enable=${{ github.ref == 'refs/heads/dev' }}
+            type=sha,prefix=dev-,format=short,enable=${{ github.ref == 'refs/heads/dev' }}
 
       - name: Create and push multi-arch manifest
         shell: bash
@@ -369,6 +589,67 @@ jobs:
         shell: bash
         env:
           TAGS: ${{ steps.meta.outputs.tags }}
+        run: |
+          set -euo pipefail
+          FIRST_TAG="$(printf '%s\n' "$TAGS" | head -n 1)"
+          docker buildx imagetools inspect "$FIRST_TAG"
+
+      - name: Download Docker Hub digest artifacts
+        if: steps.dockerhub.outputs.enabled == 'true'
+        uses: actions/download-artifact@v4
+        with:
+          path: /tmp/dockerhub-digests
+          pattern: dockerhub-digests-*
+          merge-multiple: true
+
+      - name: Extract Docker Hub metadata
+        id: dockerhub_meta
+        if: steps.dockerhub.outputs.enabled == 'true'
+        uses: docker/metadata-action@v6
+        with:
+          images: ${{ steps.dockerhub.outputs.image }}
+          flavor: |
+            latest=${{ startsWith(github.ref, 'refs/tags/v') }}
+          tags: |
+            type=semver,pattern={{version}}
+            type=semver,pattern={{major}}.{{minor}}
+            type=raw,value=dev,enable=${{ github.ref == 'refs/heads/dev' }}
+            type=sha,prefix=dev-,format=short,enable=${{ github.ref == 'refs/heads/dev' }}
+
+      - name: Create and push multi-arch manifest (Docker Hub)
+        if: steps.dockerhub.outputs.enabled == 'true'
+        shell: bash
+        env:
+          TAGS: ${{ steps.dockerhub_meta.outputs.tags }}
+          IMAGE_NAME: ${{ steps.dockerhub.outputs.image }}
+        run: |
+          set -euo pipefail
+          TAG_ARGS=()
+          while IFS= read -r tag; do
+            if [ -n "$tag" ]; then
+              TAG_ARGS+=(-t "$tag")
+            fi
+          done <<< "$TAGS"
+
+          DIGEST_ARGS=()
+          for digest_file in /tmp/dockerhub-digests/*; do
+            if [ -f "$digest_file" ]; then
+              DIGEST_ARGS+=("${IMAGE_NAME}@sha256:$(basename "$digest_file")")
+            fi
+          done
+
+          if [ "${#TAG_ARGS[@]}" -eq 0 ] || [ "${#DIGEST_ARGS[@]}" -lt 2 ]; then
+            echo "Expected Docker Hub tags and at least 2 platform digests, got ${#TAG_ARGS[@]} tags and ${#DIGEST_ARGS[@]} digests." >&2
+            exit 1
+          fi
+
+          docker buildx imagetools create "${TAG_ARGS[@]}" "${DIGEST_ARGS[@]}"
+
+      - name: Inspect published Docker Hub manifest
+        if: steps.dockerhub.outputs.enabled == 'true'
+        shell: bash
+        env:
+          TAGS: ${{ steps.dockerhub_meta.outputs.tags }}
         run: |
           set -euo pipefail
           FIRST_TAG="$(printf '%s\n' "$TAGS" | head -n 1)"

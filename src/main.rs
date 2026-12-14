@@ -61,6 +61,18 @@ struct CliArgs {
     /// Comma-separated base directories allowed to be added as local file manager roots
     #[arg(long, env = "STRMFLOW_ALLOWED_LOCAL_ROOTS", value_delimiter = ',')]
     allowed_local_roots: Vec<PathBuf>,
+
+    /// Internal mode used by the ephemeral updater helper container to replace the running container
+    #[arg(long, hide = true, default_value_t = false)]
+    docker_self_update: bool,
+
+    /// Target container ID for `--docker-self-update`
+    #[arg(long, hide = true)]
+    container_id: Option<String>,
+
+    /// Target image reference for `--docker-self-update`
+    #[arg(long, hide = true)]
+    image: Option<String>,
 }
 
 const SHUTDOWN_DRAIN_TIMEOUT: Duration = Duration::from_secs(25);
@@ -324,6 +336,32 @@ async fn main() -> Result<()> {
         return Ok(());
     }
 
+    if args.docker_self_update {
+        let cid = args
+            .container_id
+            .as_deref()
+            .filter(|s| !s.trim().is_empty())
+            .ok_or_else(|| {
+                anyhow::anyhow!("--container-id is required for --docker-self-update")
+            })?;
+        let img = args
+            .image
+            .as_deref()
+            .filter(|s| !s.trim().is_empty())
+            .ok_or_else(|| anyhow::anyhow!("--image is required for --docker-self-update"))?;
+        let sock = std::env::var("STRMFLOW_DOCKER_SOCKET")
+            .ok()
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| strmflow::updater::docker::DEFAULT_DOCKER_SOCKET_PATH.to_string());
+        if let Err(err) =
+            strmflow::updater::docker::run_docker_self_update_helper(&sock, cid, img).await
+        {
+            eprintln!("StrmFlow docker self-update helper failed: {}", err);
+            std::process::exit(1);
+        }
+        return Ok(());
+    }
+
     let rust_log_env = std::env::var(EnvFilter::DEFAULT_ENV).ok();
     let (startup_log_level_override, initial_filter) =
         resolve_startup_log_level_override(rust_log_env.as_deref(), args.log_level.as_deref());
@@ -359,7 +397,8 @@ async fn main() -> Result<()> {
     let mut coord = SyncCoordinator::new(db.clone(), gdrive, dispatcher)
         .with_allowed_local_roots(args.allowed_local_roots.clone())
         .with_internal_event_sink(strmflow::workflow_internal_event_sink())
-        .with_shutdown_rx(shutdown_rx.clone());
+        .with_shutdown_rx(shutdown_rx.clone())
+        .with_shutdown_tx(shutdown_tx.clone());
     if let Some(level_override) = startup_log_level_override {
         coord = coord.with_log_level_override(level_override);
     } else {
@@ -418,6 +457,7 @@ async fn main() -> Result<()> {
     let shutdown_started_at_sig = Arc::clone(&shutdown_started_at);
     let coord_sig = coord.clone();
     let shutdown_tx_sig = shutdown_tx.clone();
+    let mut shutdown_rx_http = shutdown_rx.clone();
     let (signal_fired_tx, signal_fired_rx) = tokio::sync::oneshot::channel::<()>();
 
     let listener = tokio::net::TcpListener::bind(addr).await?;
@@ -426,7 +466,10 @@ async fn main() -> Result<()> {
         app.into_make_service_with_connect_info::<SocketAddr>(),
     )
     .with_graceful_shutdown(async move {
-        shutdown_signal().await;
+        tokio::select! {
+            _ = shutdown_signal() => {}
+            _ = strmflow::engine::wait_for_shutdown(&mut shutdown_rx_http) => {}
+        }
         *shutdown_started_at_sig.lock() = Some(Instant::now());
         let _ = shutdown_tx_sig.send(true);
         let cancelled = coord_sig.cancel_all_active_jobs();
@@ -617,6 +660,7 @@ fn spawn_background_schedulers(
         let mut last_log_cleanup_minute: Option<String> = None;
         let mut last_wal_checkpoint: Option<Instant> = Some(Instant::now());
         let mut last_self_uploads_prune: Option<Instant> = None;
+        let mut last_update_check: Option<Instant> = None;
         let in_flight = InFlightJobTracker::default();
         let mut scheduled_tasks: tokio::task::JoinSet<()> = tokio::task::JoinSet::new();
 
@@ -742,6 +786,91 @@ fn spawn_background_schedulers(
                 SELF_UPLOADS_PRUNE_INTERVAL,
                 DEFAULT_SELF_UPLOAD_TTL_SECS,
             );
+
+            // Periodic update check and idle-window auto-update (strictly same-channel).
+            if cfg.update.auto_check_enabled && !coord.updater.is_applying() {
+                let interval_secs = cfg.update.check_interval_hours.clamp(1, 168) * 3600;
+                let check_due = last_update_check
+                    .map(|ts| ts.elapsed() >= Duration::from_secs(interval_secs))
+                    .unwrap_or_else(|| coord.started_at.elapsed() >= Duration::from_secs(60));
+                if check_due {
+                    let coord_bg = coord.clone();
+                    let cfg_bg = cfg.clone();
+                    if in_flight.spawn_if_idle_on("system_update_check", &mut scheduled_tasks, async move {
+                        match coord_bg.updater.check_for_updates(&cfg_bg, None).await {
+                            Ok(snap) => {
+                                if let Some(ref latest) = snap.latest {
+                                    if latest.has_update {
+                                        let notify_key = format!("{}:{}", snap.effective_channel, latest.latest_version);
+                                        if cfg_bg.update.notify_on_new_version
+                                            && coord_bg.updater.should_notify_for(&notify_key)
+                                        {
+                                            let title = format!("StrmFlow 发现新版本 {}", latest.latest_version);
+                                            let content = format!(
+                                                "当前版本：v{}（通道：{}）\n最新版本：{}\n发布页：{}",
+                                                snap.current_version,
+                                                snap.effective_channel,
+                                                latest.latest_version,
+                                                latest.release_url
+                                            );
+                                            let proxy_client = coord_bg.gdrive.get_client();
+                                            let _ = coord_bg
+                                                .dispatcher
+                                                .broadcast_notification(
+                                                    &cfg_bg,
+                                                    &proxy_client,
+                                                    "system_update",
+                                                    &title,
+                                                    &content,
+                                                )
+                                                .await;
+                                        }
+                                        if cfg_bg.update.auto_update_enabled
+                                            && snap.can_self_update
+                                            && snap.compose_drift_warning.is_none()
+                                            && !coord_bg.has_active_work()
+                                        {
+                                            let coord_sd = coord_bg.clone();
+                                            match coord_bg
+                                                .updater
+                                                .apply_update(
+                                                    &cfg_bg,
+                                                    None,
+                                                    false,
+                                                    false,
+                                                    coord_bg.has_active_work(),
+                                                    move || coord_sd.request_graceful_shutdown(),
+                                                )
+                                                .await
+                                            {
+                                                Ok(res) => {
+                                                    coord_bg.emit_log(
+                                                        "SUCCESS",
+                                                        "AutoUpdate",
+                                                        format!("空闲自动更新已启动 ({}): {}", res.target_version, res.message),
+                                                    );
+                                                }
+                                                Err(err) => {
+                                                    coord_bg.emit_log(
+                                                        "WARN",
+                                                        "AutoUpdate",
+                                                        format!("空闲自动更新未执行: {}", err),
+                                                    );
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            Err(err) => {
+                                tracing::debug!("Scheduled update check failed: {}", err);
+                            }
+                        }
+                    }) {
+                        last_update_check = Some(now);
+                    }
+                }
+            }
 
             // Per-task interval incremental polling and periodic full tree sync
             let mut drives_to_poll_now = Vec::new();

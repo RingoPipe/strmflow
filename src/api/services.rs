@@ -600,185 +600,173 @@ pub(super) struct DriveUpdateOutcome {
     pub notice: Option<String>,
 }
 
+struct PreparedDriveSettingsUpdate {
+    outcome: crate::db::DriveSettingsUpdateOutcome,
+    new_acc_name: Option<String>,
+    new_watch_acc_name: Option<String>,
+    old_watch_acc: Option<GoogleAccount>,
+    new_eff_watch_label: Option<String>,
+}
+
 pub(super) async fn update_drive_remark_service(
     coord: &SyncCoordinator,
     id: &str,
     req: DriveUpdateInput,
 ) -> Result<DriveUpdateOutcome, ServiceError> {
-    let mut drive = coord
+    let id_owned = id.to_string();
+    let prepared = coord
         .db
-        .get_drive(id)
+        .run_blocking_write(
+            move |db| -> anyhow::Result<Result<PreparedDriveSettingsUpdate, ServiceError>> {
+                let Some(current) = db.get_drive(&id_owned)? else {
+                    return Ok(Err(ServiceError::NotFound("Drive not found".to_string())));
+                };
+
+                let mut new_acc_name: Option<String> = None;
+                if let Some(new_acc_id) = req
+                    .account_id
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
+                    if new_acc_id != current.account_id {
+                        let Some(new_acc) = db.get_account(new_acc_id)? else {
+                            return Ok(Err(ServiceError::BadRequest(
+                                "目标 Google 账号不存在".to_string(),
+                            )));
+                        };
+                        new_acc_name = Some(new_acc.name);
+                    }
+                }
+
+                let mut new_watch_acc_name: Option<String> = None;
+                if let Some(wid) = req.watch_account_id.as_deref().map(str::trim) {
+                    if !wid.is_empty() && wid != current.watch_account_id {
+                        let Some(watch_acc) = db.get_account(wid)? else {
+                            return Ok(Err(ServiceError::BadRequest(
+                                "目标 Webhook 通知账号不存在".to_string(),
+                            )));
+                        };
+                        new_watch_acc_name = Some(watch_acc.name);
+                    }
+                }
+
+                if let Some(pid) = req.pool_id.as_deref().map(str::trim) {
+                    if !pid.is_empty() && db.get_pool(pid)?.is_none() {
+                        return Ok(Err(ServiceError::BadRequest("目标号池不存在".to_string())));
+                    }
+                }
+
+                let settings = crate::db::DriveSettingsUpdate {
+                    account_id: req.account_id,
+                    watch_account_id: req.watch_account_id,
+                    pool_id: req.pool_id,
+                    pull_concurrency_mode: req.pull_concurrency_mode,
+                    pull_concurrency: req.pull_concurrency,
+                    pull_stream_cap: req.pull_stream_cap,
+                    drive_name: req.drive_name,
+                    remark: req.remark,
+                };
+                let Some(outcome) = db.update_drive_settings(&id_owned, &settings)? else {
+                    return Ok(Err(ServiceError::NotFound("Drive not found".to_string())));
+                };
+
+                let (old_watch_acc, new_eff_watch_label) =
+                    if let Some(ref cleared) = outcome.cleared_watch {
+                        let old_acc = db.get_account(&cleared.account_id).ok().flatten();
+                        let new_eff_id = outcome.drive.effective_watch_account_id().to_string();
+                        let label = db
+                            .get_account(&new_eff_id)
+                            .ok()
+                            .flatten()
+                            .map(|a| a.name)
+                            .unwrap_or(new_eff_id);
+                        (old_acc, Some(label))
+                    } else {
+                        (None, None)
+                    };
+
+                Ok(Ok(PreparedDriveSettingsUpdate {
+                    outcome,
+                    new_acc_name,
+                    new_watch_acc_name,
+                    old_watch_acc,
+                    new_eff_watch_label,
+                }))
+            },
+        )
         .await
-        .map_err(internal_service_err)?
-        .ok_or_else(|| ServiceError::NotFound("Drive not found".to_string()))?;
+        .map_err(internal_service_err)??;
+
+    let PreparedDriveSettingsUpdate {
+        outcome,
+        new_acc_name,
+        new_watch_acc_name,
+        old_watch_acc,
+        new_eff_watch_label,
+    } = prepared;
+    let drive = outcome.drive;
+
+    if let Some(acc_name) = new_acc_name {
+        coord.emit_log(
+            "INFO",
+            "Drive",
+            format!(
+                "网盘 '{}' ({}) 已换绑主账号 -> '{}'",
+                outcome.old_drive_name, drive.drive_id, acc_name
+            ),
+        );
+    }
+
+    if drive.watch_account_id.is_empty() && !outcome.old_watch_account_id.is_empty() {
+        coord.emit_log(
+            "INFO",
+            "Drive",
+            format!(
+                "网盘 '{}' 已清除独立 Push 通知账号（回落跟随主账号）",
+                outcome.old_drive_name
+            ),
+        );
+    } else if let Some(watch_name) = new_watch_acc_name {
+        coord.emit_log(
+            "INFO",
+            "Drive",
+            format!(
+                "网盘 '{}' ({}) 已切换 Webhook/增量通知账号 -> '{}'",
+                outcome.old_drive_name, drive.drive_id, watch_name
+            ),
+        );
+    }
 
     let mut notice: Option<String> = None;
-    let old_eff_watch_id = drive.effective_watch_account_id().to_string();
-
-    if let Some(new_acc_id) = req
-        .account_id
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-    {
-        if new_acc_id != drive.account_id {
-            let new_acc = coord
-                .db
-                .get_account(new_acc_id)
-                .await
-                .map_err(internal_service_err)?
-                .ok_or_else(|| ServiceError::BadRequest("目标 Google 账号不存在".to_string()))?;
-            drive.account_id = new_acc.id;
-            coord.emit_log(
-                "INFO",
-                "Drive",
-                format!(
-                    "网盘 '{}' ({}) 已换绑主账号 -> '{}'",
-                    drive.drive_name, drive.drive_id, new_acc.name
-                ),
-            );
-        }
-    }
-
-    if let Some(ref wid_raw) = req.watch_account_id {
-        let wid = wid_raw.trim();
-        if wid.is_empty() {
-            if !drive.watch_account_id.is_empty() {
-                drive.watch_account_id.clear();
-                coord.emit_log(
-                    "INFO",
-                    "Drive",
-                    format!(
-                        "网盘 '{}' 已清除独立 Push 通知账号（回落跟随主账号）",
-                        drive.drive_name
-                    ),
-                );
+    if let Some(cleared) = outcome.cleared_watch {
+        if let Some(old_acc) = old_watch_acc {
+            if !cleared.channel_id.is_empty() && !cleared.resource_id.is_empty() {
+                let _ = coord
+                    .gdrive
+                    .stop_watch_channel(&old_acc, &cleared.channel_id, &cleared.resource_id)
+                    .await;
             }
-        } else if wid != drive.watch_account_id {
-            let watch_acc = coord
-                .db
-                .get_account(wid)
-                .await
-                .map_err(internal_service_err)?
-                .ok_or_else(|| {
-                    ServiceError::BadRequest("目标 Webhook 通知账号不存在".to_string())
-                })?;
-            drive.watch_account_id = watch_acc.id;
-            coord.emit_log(
-                "INFO",
-                "Drive",
-                format!(
-                    "网盘 '{}' ({}) 已切换 Webhook/增量通知账号 -> '{}'",
-                    drive.drive_name, drive.drive_id, watch_acc.name
-                ),
-            );
         }
-    }
-
-    // Stop the active Push channel ONLY if the effective watch account actually changed
-    let new_eff_watch_id = drive.effective_watch_account_id().to_string();
-    if new_eff_watch_id != old_eff_watch_id && !drive.watch_channel_id.is_empty() {
-        if let Ok(Some(old_watch_acc)) = coord.db.get_account(&old_eff_watch_id).await {
-            let _ = coord
-                .gdrive
-                .stop_watch_channel(
-                    &old_watch_acc,
-                    &drive.watch_channel_id,
-                    &drive.watch_resource_id,
-                )
-                .await;
-        }
-        drive.watch_channel_id.clear();
-        drive.watch_resource_id.clear();
-        drive.watch_expiration = None;
-        let new_label = coord
-            .db
-            .get_account(&new_eff_watch_id)
-            .await
-            .ok()
-            .flatten()
-            .map(|a| a.name)
-            .unwrap_or(new_eff_watch_id);
+        let new_label =
+            new_eff_watch_label.unwrap_or_else(|| drive.effective_watch_account_id().to_string());
         notice = Some(format!(
             "Push 通知账号已变更为「{}」，原有 Push 通道已停用，请点击「注册Push」以新通知账号重新开启",
             new_label
         ));
     }
 
-    if let Some(ref pid_raw) = req.pool_id {
-        let pid = pid_raw.trim();
-        if pid.is_empty() {
-            drive.pool_id.clear();
-        } else {
-            let pool = coord
-                .db
-                .get_pool(pid)
-                .await
-                .map_err(internal_service_err)?
-                .ok_or_else(|| ServiceError::BadRequest("目标号池不存在".to_string()))?;
-            drive.pool_id = pool.id;
-        }
+    if drive.drive_name != outcome.old_drive_name {
+        coord.emit_log(
+            "WARN",
+            "Drive",
+            format!(
+                "网盘名称已从 '{}' 修改为 '{}'，目录树根节点名已同步更新，请核对依赖旧前缀的同步任务与 Rclone 映射",
+                outcome.old_drive_name, drive.drive_name
+            ),
+        );
     }
 
-    if let Some(ref mode_raw) = req.pull_concurrency_mode {
-        let mode = mode_raw.trim().to_ascii_lowercase();
-        if mode == "manual" {
-            drive.pull_concurrency_mode = "manual".to_string();
-            if let Some(c) = req.pull_concurrency {
-                drive.pull_concurrency = c.max(1);
-            } else if drive.pull_concurrency == 0 {
-                drive.pull_concurrency = 4;
-            }
-        } else {
-            drive.pull_concurrency_mode = "auto".to_string();
-            if let Some(c) = req.pull_concurrency {
-                drive.pull_concurrency = c;
-                if c == 0 {
-                    drive.pull_calibrated_at = None;
-                }
-            }
-        }
-    } else if let Some(c) = req.pull_concurrency {
-        if drive.pull_concurrency_mode == "manual" {
-            drive.pull_concurrency = c.max(1);
-        } else {
-            drive.pull_concurrency = c;
-            if c == 0 {
-                drive.pull_calibrated_at = None;
-            }
-        }
-    }
-
-    if let Some(cap) = req.pull_stream_cap {
-        drive.pull_stream_cap = cap.min(512);
-    }
-
-    if let Some(n) = req
-        .drive_name
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-    {
-        if n != drive.drive_name {
-            let old_name = drive.drive_name.clone();
-            drive.drive_name = n.to_string();
-            coord.emit_log(
-                "WARN",
-                "Drive",
-                format!(
-                    "网盘名称已从 '{}' 修改为 '{}'，目录树根节点名已同步更新，请核对依赖旧前缀的同步任务与 Rclone 映射",
-                    old_name, drive.drive_name
-                ),
-            );
-        }
-    }
-
-    drive.remark = req.remark.trim().to_string();
-    coord
-        .db
-        .upsert_drive(&drive)
-        .await
-        .map_err(internal_service_err)?;
     Ok(DriveUpdateOutcome { drive, notice })
 }
 

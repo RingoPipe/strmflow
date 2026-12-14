@@ -1,4 +1,5 @@
 use super::SyncCoordinator;
+use crate::db::WatchChannelCas;
 use crate::models::*;
 use anyhow::{anyhow, Result};
 
@@ -121,6 +122,7 @@ pub async fn try_renew_drive_watch_channel(
     }
     let old_channel_id = fresh_drive.watch_channel_id.clone();
     let old_resource_id = fresh_drive.watch_resource_id.clone();
+    let expected_watch_account_id = fresh_drive.effective_watch_account_id().to_string();
     let cb = format!(
         "{}/{}",
         public_url.trim_end_matches('/'),
@@ -160,55 +162,91 @@ pub async fn try_renew_drive_watch_channel(
         }
     };
 
-    if let Err(err) = coord
+    match coord
         .db
-        .update_drive_watch_channel(
-            &fresh_drive.drive_id,
-            &reg.channel_id,
-            &reg.resource_id,
-            Some(reg.expiration_ms),
-        )
+        .compare_and_swap_watch_channel(WatchChannelCas {
+            drive_id: fresh_drive.drive_id.clone(),
+            expected_channel_id: old_channel_id.clone(),
+            expected_resource_id: old_resource_id.clone(),
+            expected_watch_account_id,
+            new_channel_id: reg.channel_id.clone(),
+            new_resource_id: reg.resource_id.clone(),
+            new_expiration: Some(reg.expiration_ms),
+        })
         .await
     {
-        tracing::warn!(
-            drive_id = %fresh_drive.drive_id,
-            error = %err,
-            "Failed to persist renewed watch channel for drive {}: {}",
-            fresh_drive.drive_id,
-            err
-        );
-        crate::metrics::record_watch_renewal("error");
-        coord.emit_log(
-            "ERROR",
-            "WatchRenew",
-            format!(
-                "网盘 '{}' Webhook 续期通道写入数据库失败: {}",
-                fresh_drive.drive_name, err
-            ),
-        );
-        if !reg.channel_id.is_empty() && !reg.resource_id.is_empty() {
-            if let Err(stop_err) = coord
-                .gdrive
-                .stop_watch_channel(&acc, &reg.channel_id, &reg.resource_id)
-                .await
-            {
-                tracing::warn!(
-                    "Failed to stop leaked renewed watch channel {} for drive {}: {}",
-                    reg.channel_id,
-                    fresh_drive.drive_id,
-                    stop_err
-                );
-                coord.emit_log(
-                    "WARN",
-                    "WatchRenew",
-                    format!(
-                        "网盘 '{}' 回滚清理泄漏的 Webhook 通道失败: {}",
-                        fresh_drive.drive_name, stop_err
-                    ),
-                );
+        Ok(true) => {}
+        Ok(false) => {
+            tracing::info!(
+                drive_id = %fresh_drive.drive_id,
+                new_channel_id = %reg.channel_id,
+                "Watch renewal skipped after concurrent state change; stopping orphaned channel"
+            );
+            if !reg.channel_id.is_empty() && !reg.resource_id.is_empty() {
+                if let Err(stop_err) = coord
+                    .gdrive
+                    .stop_watch_channel(&acc, &reg.channel_id, &reg.resource_id)
+                    .await
+                {
+                    tracing::warn!(
+                        "Failed to stop orphaned renewed watch channel {} for drive {}: {}",
+                        reg.channel_id,
+                        fresh_drive.drive_id,
+                        stop_err
+                    );
+                    coord.emit_log(
+                        "WARN",
+                        "WatchRenew",
+                        format!(
+                            "网盘 '{}' 清理并发冲突的 Webhook 续期通道失败: {}",
+                            fresh_drive.drive_name, stop_err
+                        ),
+                    );
+                }
             }
+            return Ok(WatchRenewalOutcome::Skipped);
         }
-        return Err(err);
+        Err(err) => {
+            tracing::warn!(
+                drive_id = %fresh_drive.drive_id,
+                error = %err,
+                "Failed to persist renewed watch channel for drive {}: {}",
+                fresh_drive.drive_id,
+                err
+            );
+            crate::metrics::record_watch_renewal("error");
+            coord.emit_log(
+                "ERROR",
+                "WatchRenew",
+                format!(
+                    "网盘 '{}' Webhook 续期通道写入数据库失败: {}",
+                    fresh_drive.drive_name, err
+                ),
+            );
+            if !reg.channel_id.is_empty() && !reg.resource_id.is_empty() {
+                if let Err(stop_err) = coord
+                    .gdrive
+                    .stop_watch_channel(&acc, &reg.channel_id, &reg.resource_id)
+                    .await
+                {
+                    tracing::warn!(
+                        "Failed to stop leaked renewed watch channel {} for drive {}: {}",
+                        reg.channel_id,
+                        fresh_drive.drive_id,
+                        stop_err
+                    );
+                    coord.emit_log(
+                        "WARN",
+                        "WatchRenew",
+                        format!(
+                            "网盘 '{}' 回滚清理泄漏的 Webhook 通道失败: {}",
+                            fresh_drive.drive_name, stop_err
+                        ),
+                    );
+                }
+            }
+            return Err(err);
+        }
     }
 
     if !old_channel_id.is_empty() && !old_resource_id.is_empty() && old_channel_id != reg.channel_id

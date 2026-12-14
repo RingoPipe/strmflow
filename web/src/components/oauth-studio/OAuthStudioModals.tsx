@@ -128,6 +128,7 @@ export function OAuthStudioModals({ domain, modalState, actions }: OAuthStudioMo
               <EditAccountModal
                 key={activeAccount.id}
                 open={open}
+                defaultOAuthRedirectUri={config.server.oauth_redirect_uri}
                 account={activeAccount}
                 accounts={accounts}
                 drives={drives}

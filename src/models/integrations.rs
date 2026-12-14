@@ -226,6 +226,8 @@ pub struct EmbyServerConfig {
     #[serde(default = "super::default_true")]
     pub refresh_on_wash: bool,
     #[serde(default)]
+    pub sync_subtitles_via_strm_assistant: bool,
+    #[serde(default)]
     pub path_mappings: Vec<PathRule>,
 }
 
