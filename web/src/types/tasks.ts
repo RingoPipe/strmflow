@@ -100,3 +100,19 @@ export interface PendingApprovalBatch {
   delete_strm_paths: string[];
   delete_folder_paths: string[];
 }
+
+export interface TaskRunStartResponse {
+  started: boolean;
+  job_id: string;
+  message: string;
+}
+
+export interface TaskRunJobOutcome {
+  job_id: string;
+  task_id: string;
+  task_name: string;
+  status: 'running' | 'completed' | 'failed';
+  stats: SyncExecutionStats | null;
+  error: string | null;
+  finished_at: string | null;
+}

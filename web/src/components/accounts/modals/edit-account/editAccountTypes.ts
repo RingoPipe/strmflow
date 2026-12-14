@@ -40,6 +40,7 @@ export interface EditingAccountState {
 
 export interface EditAccountModalProps {
   open?: boolean;
+  defaultOAuthRedirectUri?: string;
   account: GoogleAccount;
   accounts: GoogleAccount[];
   drives: DriveRecord[];

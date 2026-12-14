@@ -936,19 +936,34 @@ impl AsyncLogWriter {
                 );
                 return false;
             }
-            let join_task = tokio::task::spawn_blocking(move || {
-                let _ = handle.join();
-            });
-            match tokio::time::timeout(join_budget, join_task).await {
-                Ok(Ok(())) => {}
-                Ok(Err(err)) => {
-                    tracing::warn!("AsyncLogWriter worker thread join task failed: {}", err);
-                    return false;
-                }
-                Err(_) => {
+            let (done_tx, done_rx) = oneshot::channel::<()>();
+            let join_spawn = std::thread::Builder::new()
+                .name("strmflow-log-join".into())
+                .spawn(move || {
+                    let _ = handle.join();
+                    let _ = done_tx.send(());
+                });
+            match join_spawn {
+                Ok(_join_thread) => match tokio::time::timeout(join_budget, done_rx).await {
+                    Ok(Ok(())) => {}
+                    Ok(Err(_)) => {
+                        tracing::warn!(
+                            "AsyncLogWriter worker thread join helper exited unexpectedly"
+                        );
+                        return false;
+                    }
+                    Err(_) => {
+                        tracing::warn!(
+                            "Timed out joining AsyncLogWriter worker thread after {:?}; detaching stalled worker thread",
+                            timeout
+                        );
+                        return false;
+                    }
+                },
+                Err(err) => {
                     tracing::warn!(
-                        "Timed out joining AsyncLogWriter worker thread after {:?}; detaching stalled worker thread",
-                        timeout
+                        "Failed to spawn AsyncLogWriter join helper thread: {}; detaching worker thread",
+                        err
                     );
                     return false;
                 }

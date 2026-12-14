@@ -34,6 +34,11 @@ RUN mkdir -p src \
         /build/target/release/deps/libstrmflow* \
         /build/target/release/.fingerprint/strmflow-*
 
+ARG STRMFLOW_BUILD_COMMIT=unknown
+ARG STRMFLOW_BUILD_CHANNEL=stable
+ENV STRMFLOW_BUILD_COMMIT=${STRMFLOW_BUILD_COMMIT} \
+    STRMFLOW_BUILD_CHANNEL=${STRMFLOW_BUILD_CHANNEL}
+
 COPY build.rs ./
 COPY src ./src
 COPY --from=web-builder /build/web/dist ./web/dist
@@ -70,6 +75,8 @@ ENV TZ=Asia/Shanghai \
 # STRMFLOW_BLOCK_PRIVATE_OUTBOUND, STRMFLOW_OUTBOUND_ALLOWLIST
 # Optional container runtime user/group IDs handled by docker-entrypoint.sh (unset by default to auto-drop to 1000:1000 when mounts are writable):
 # PUID, PGID
+# Optional in-panel self-update runtime overrides (unset by default: auto-detects /var/run/docker.sock and tracks RingoPipe/strmflow):
+# STRMFLOW_DOCKER_SOCKET, STRMFLOW_UPDATE_REPO, STRMFLOW_BUILD_COMMIT, STRMFLOW_BUILD_CHANNEL
 
 WORKDIR /app
 COPY --from=rust-builder /build/strmflow /usr/local/bin/strmflow

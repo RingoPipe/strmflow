@@ -205,6 +205,12 @@ describe('EditAccountModal', () => {
     await user.click(screen.getByRole('button', { name: '保存并生成授权链接' }));
 
     await waitFor(() => {
+      expect(saveAccountMock).toHaveBeenCalledWith(
+        expect.objectContaining({
+          id: 'acc-1',
+          read_only_lock: true,
+        })
+      );
       expect(generateOAuthUrlMock).toHaveBeenCalledWith(
         expect.objectContaining({
           target_account_id: 'acc-1',
@@ -227,6 +233,8 @@ describe('EditAccountModal', () => {
     await user.click(
       screen.getByRole('button', { name: /桌面端 \/ rclone 客户端（localhost 回调）/ })
     );
+    await user.click(screen.getByRole('button', { name: '127.0.0.1 本地回调' }));
+    expect(screen.getByDisplayValue('http://127.0.0.1')).toBeInTheDocument();
     await user.click(screen.getByRole('button', { name: 'rclone 本地回调' }));
     expect(screen.getByDisplayValue('http://127.0.0.1:53682/')).toBeInTheDocument();
 
@@ -311,6 +319,50 @@ describe('EditAccountModal', () => {
     });
     await user.click(screen.getByRole('button', { name: '应用到所选 (1)' }));
     expect(await screen.findByRole('alert')).toHaveTextContent('权限不足，无法调整共享盘角色');
+  });
+
+  it('persists explicit read_only_lock switch toggles when saving credentials', async () => {
+    const user = userEvent.setup();
+    const { props } = renderModal();
+
+    const roSwitch = screen.getByRole('switch', { name: /^只读保护/ });
+    expect(roSwitch).toHaveAttribute('aria-checked', 'true');
+    await user.click(roSwitch);
+    expect(roSwitch).toHaveAttribute('aria-checked', 'false');
+    expect(screen.getByText('允许读写')).toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: '保存修改' }));
+    await waitFor(() => {
+      expect(saveAccountMock).toHaveBeenCalledWith(
+        expect.objectContaining({
+          id: 'acc-1',
+          read_only_lock: false,
+        })
+      );
+    });
+    expect(props.onClose).toHaveBeenCalledTimes(1);
+  });
+
+  it('inherits global defaultOAuthRedirectUri and allows resetting after temporary override', async () => {
+    const user = userEvent.setup();
+    renderModal({
+      defaultOAuthRedirectUri: 'https://gdw.example.com/api/auth/callback',
+    });
+
+    await user.click(
+      screen.getByRole('button', { name: /桌面端 \/ rclone 客户端（localhost 回调）/ })
+    );
+    expect(
+      screen.getByDisplayValue('https://gdw.example.com/api/auth/callback')
+    ).toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: '127.0.0.1 本地回调' }));
+    expect(screen.getByDisplayValue('http://127.0.0.1')).toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: '默认回调' }));
+    expect(
+      screen.getByDisplayValue('https://gdw.example.com/api/auth/callback')
+    ).toBeInTheDocument();
   });
 
   it('has no critical or serious accessibility violations', async () => {

@@ -41,7 +41,8 @@ export function resolveDefaultRoleAdminId(
 export function createInitialEditingAccountState(
   account: GoogleAccount,
   defaultAdminId: string,
-  origin: string
+  origin: string,
+  defaultOAuthRedirectUri?: string
 ): EditingAccountState {
   const perms = parseAccountOAuthPerms(account);
   return {
@@ -62,7 +63,7 @@ export function createInitialEditingAccountState(
     driveScope: perms.driveScope,
     gcpSaBuilder: perms.gcpSaBuilder,
     orgGroupAdmin: perms.orgGroupAdmin,
-    reauthRedirectUri: `${origin}/api/oauth/callback`,
+    reauthRedirectUri: defaultOAuthRedirectUri?.trim() || `${origin}/api/oauth/callback`,
     reauthUrl: '',
     reauthCallbackInput: '',
     showAdvancedReauth: false,
@@ -124,7 +125,8 @@ export function buildSaveAccountPayload(acc: EditingAccountState) {
 
 export function buildEditReauthDraft(
   acc: EditingAccountState,
-  defaultOrigin: string
+  defaultOrigin: string,
+  defaultOAuthRedirectUri?: string
 ): OAuthAppDraft {
   const perms = {
     driveScope: acc.driveScope,
@@ -139,7 +141,10 @@ export function buildEditReauthDraft(
     reuse_account_id: acc.id,
     client_id: acc.client_id.trim(),
     client_secret: acc.client_secret.trim(),
-    redirect_uri: acc.reauthRedirectUri.trim() || `${defaultOrigin}/api/oauth/callback`,
+    redirect_uri:
+      acc.reauthRedirectUri.trim() ||
+      defaultOAuthRedirectUri?.trim() ||
+      `${defaultOrigin}/api/oauth/callback`,
     scope_mode: scopeMode,
     custom_scopes: customScopes,
   };
