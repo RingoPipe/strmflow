@@ -454,6 +454,7 @@ fn test_all_config_secret_fields_redaction_and_roundtrip_preservation() {
         refresh_on_strm: true,
         refresh_on_metadata: true,
         refresh_on_wash: true,
+        sync_subtitles_via_strm_assistant: false,
         path_mappings: vec![],
     });
     cfg.rclone_targets.push(RcloneTarget {
@@ -672,6 +673,7 @@ async fn test_http_config_and_workflow_secret_redaction_and_rotation() {
         refresh_on_strm: true,
         refresh_on_metadata: true,
         refresh_on_wash: true,
+        sync_subtitles_via_strm_assistant: false,
         path_mappings: vec![],
     });
 
@@ -1302,6 +1304,7 @@ async fn test_http_put_config_validation_rejects_invalid_bounds_urls_and_paths()
                 refresh_on_strm: true,
                 refresh_on_metadata: true,
                 refresh_on_wash: true,
+                sync_subtitles_via_strm_assistant: false,
                 path_mappings: vec![],
             });
         }),
@@ -1763,6 +1766,7 @@ fn test_merge_preserved_config_secrets_binds_secrets_to_target_origin() {
         refresh_on_strm: true,
         refresh_on_metadata: true,
         refresh_on_wash: true,
+        sync_subtitles_via_strm_assistant: false,
         path_mappings: vec![],
     });
     stored.rclone_targets.push(RcloneTarget {

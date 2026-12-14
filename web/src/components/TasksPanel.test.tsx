@@ -91,25 +91,50 @@ describe('TasksPanel interactive flows', () => {
     const onTriggerJobPoll = vi.fn();
     const task = makeTask({ id: 'task-42', name: '4K Movies' });
 
+    let seq = 0;
+    const statsByJob = new Map<string, Record<string, unknown>>();
     const calls = installFetchRouter({
-      'POST /api/tasks/task-42/run': (req) => ({
+      'POST /api/tasks/task-42/run/start': (req) => {
+        seq += 1;
+        const jobId = `job-42-${seq}`;
+        statsByJob.set(jobId, {
+          task_id: 'task-42',
+          task_name: '4K Movies',
+          mode: req.body.mode,
+          dry_run: req.body.dry_run,
+          strm_created: 7,
+          strm_updated: 1,
+          strm_deleted: 0,
+          folders_fast_deleted: 0,
+          meta_downloaded: 3,
+          meta_uploaded: 0,
+          meta_deleted_or_gc: 0,
+          empty_dirs_removed: 0,
+          circuit_breaker_triggered: false,
+          pending_approval_id: null,
+          duration_ms: 145,
+          sample_actions: [],
+          errors: [],
+        });
+        return { started: true, job_id: jobId, message: '已启动后台同步' };
+      },
+      'GET /api/tasks/runs/job-42-1': () => ({
+        job_id: 'job-42-1',
         task_id: 'task-42',
         task_name: '4K Movies',
-        mode: req.body.mode,
-        dry_run: req.body.dry_run,
-        strm_created: 7,
-        strm_updated: 1,
-        strm_deleted: 0,
-        folders_fast_deleted: 0,
-        meta_downloaded: 3,
-        meta_uploaded: 0,
-        meta_deleted_or_gc: 0,
-        empty_dirs_removed: 0,
-        circuit_breaker_triggered: false,
-        pending_approval_id: null,
-        duration_ms: 145,
-        sample_actions: [],
-        errors: [],
+        status: 'completed',
+        stats: statsByJob.get('job-42-1') ?? null,
+        error: null,
+        finished_at: '2026-12-13T18:00:00Z',
+      }),
+      'GET /api/tasks/runs/job-42-2': () => ({
+        job_id: 'job-42-2',
+        task_id: 'task-42',
+        task_name: '4K Movies',
+        status: 'completed',
+        stats: statsByJob.get('job-42-2') ?? null,
+        error: null,
+        finished_at: '2026-12-13T18:00:01Z',
       }),
     });
 
@@ -135,7 +160,8 @@ describe('TasksPanel interactive flows', () => {
     // Live full_tree sync
     await user.click(screen.getByRole('button', { name: '树同步' }));
     expect(await screen.findByText('运行结果 - 4K Movies (full_tree)')).toBeInTheDocument();
-    expect(calls[0].body).toEqual({
+    const startCalls = calls.filter((c) => c.url === '/api/tasks/task-42/run/start');
+    expect(startCalls[0].body).toEqual({
       mode: 'full_tree',
       refresh_tree_first: false,
       dry_run: false,
@@ -150,7 +176,8 @@ describe('TasksPanel interactive flows', () => {
     await user.click(screen.getByRole('menuitem', { name: /演练 · 增量变更/ }));
 
     expect(await screen.findByText('运行结果 - 4K Movies (演练)')).toBeInTheDocument();
-    expect(calls[1].body).toEqual({
+    const startCallsAfter = calls.filter((c) => c.url === '/api/tasks/task-42/run/start');
+    expect(startCallsAfter[1].body).toEqual({
       mode: 'incremental_api',
       refresh_tree_first: false,
       dry_run: true,
