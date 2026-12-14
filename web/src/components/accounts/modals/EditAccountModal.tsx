@@ -54,6 +54,7 @@ export function EditAccountModal(props: EditAccountModalProps) {
         {editingAcc.auth_type === 'oauth' && (
           <OAuthScopeReauthSection
             editingAcc={editingAcc}
+            defaultRedirectUri={props.defaultOAuthRedirectUri}
             editPermsChanged={editPermsChanged}
             hasNoOAuthScopes={hasNoOAuthScopes}
             busy={busy}

@@ -14,6 +14,7 @@ import type { EditAccountBusyAction, EditingAccountState } from './editAccountTy
 
 interface OAuthScopeReauthSectionProps {
   editingAcc: EditingAccountState;
+  defaultRedirectUri?: string;
   editPermsChanged: boolean;
   hasNoOAuthScopes: boolean;
   busy: EditAccountBusyAction;
@@ -24,6 +25,7 @@ interface OAuthScopeReauthSectionProps {
 
 export function OAuthScopeReauthSection({
   editingAcc,
+  defaultRedirectUri,
   editPermsChanged,
   hasNoOAuthScopes,
   busy,
@@ -182,6 +184,19 @@ export function OAuthScopeReauthSection({
                 onChange={(e) => onPatch({ reauthRedirectUri: e.target.value, reauthUrl: '' })}
                 className={`${inputCls} lg:h-7 flex-1 min-w-[200px] py-0.5 font-mono text-[11px]`}
               />
+              <button
+                type="button"
+                onClick={() =>
+                  onPatch({
+                    reauthRedirectUri:
+                      defaultRedirectUri?.trim() || `${window.location.origin}/api/oauth/callback`,
+                    reauthUrl: '',
+                  })
+                }
+                className="h-7 rounded border border-slate-200 dark:border-zinc-700 px-2 text-[11px] text-slate-600 dark:text-zinc-300 hover:bg-slate-50 dark:hover:bg-zinc-800"
+              >
+                默认回调
+              </button>
               <button
                 type="button"
                 onClick={() => onPatch({ reauthRedirectUri: 'http://127.0.0.1', reauthUrl: '' })}

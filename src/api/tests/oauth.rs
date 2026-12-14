@@ -717,3 +717,121 @@ async fn test_exchange_oauth_code_manual_removes_state_entry_and_handles_raw_cod
 
     proxy_task.abort();
 }
+
+#[tokio::test]
+async fn test_dynamic_oauth_callback_routes_custom_api_and_non_api_paths() {
+    use tower::ServiceExt;
+
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let mut cfg = AppConfig::default();
+    cfg.auth.enabled = true;
+    cfg.auth.api_token = "test-admin-token".into();
+    cfg.server.oauth_redirect_uri = "https://gdw.example.com/api/auth/callback".to_string();
+    let state = build_test_api_state(tmp.path(), &cfg);
+    let app = build_router(state.clone());
+
+    // Configured custom /api/* callback path handles unauthenticated browser redirect without 401/404.
+    let api_cb_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/api/auth/callback?error=access_denied")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(api_cb_resp.status(), StatusCode::OK);
+    let api_cb_body = String::from_utf8(
+        axum::body::to_bytes(api_cb_resp.into_body(), usize::MAX)
+            .await
+            .unwrap()
+            .to_vec(),
+    )
+    .unwrap();
+    assert!(api_cb_body.contains("Google 授权被拒绝: access_denied"));
+
+    // Unconfigured /api/* path with OAuth-looking query still fails closed with 404.
+    let unknown_api_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/api/other/callback?error=access_denied")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(unknown_api_resp.status(), StatusCode::NOT_FOUND);
+
+    // Pending state with a non-/api custom callback path dynamically routes the callback even
+    // when server.oauth_redirect_uri points elsewhere.
+    let mut custom_draft = sample_inert_oauth_draft();
+    custom_draft.redirect_uri = "https://gdw.example.com/custom/oauth-done".to_string();
+    {
+        let mut states = state.oauth_states.lock();
+        insert_oauth_state(
+            &mut states,
+            "pending-custom-state".to_string(),
+            custom_draft,
+            Utc::now(),
+        );
+    }
+    let pending_resp = app
+        .oneshot(
+            Request::builder()
+                .uri("/custom/oauth-done?error=user_cancelled&state=pending-custom-state")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(pending_resp.status(), StatusCode::OK);
+    let pending_body = String::from_utf8(
+        axum::body::to_bytes(pending_resp.into_body(), usize::MAX)
+            .await
+            .unwrap()
+            .to_vec(),
+    )
+    .unwrap();
+    assert!(pending_body.contains("Google 授权被拒绝: user_cancelled"));
+}
+
+#[tokio::test]
+async fn test_generate_oauth_url_falls_back_to_global_server_oauth_redirect_uri() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let mut cfg = AppConfig::default();
+    cfg.auth.enabled = true;
+    cfg.auth.api_token = "test-admin-token".into();
+    cfg.server.oauth_redirect_uri = "https://gdw.example.com/api/auth/callback".to_string();
+    cfg.oauth_draft = sample_inert_oauth_draft();
+    let state = build_test_api_state(tmp.path(), &cfg);
+
+    let mut req_draft = sample_inert_oauth_draft();
+    req_draft.redirect_uri = String::new();
+    let (status, body) =
+        send_generate_oauth_url_request(state, "test-admin-token", &req_draft).await;
+    assert_eq!(status, StatusCode::OK);
+    let auth_url = body["url"].as_str().expect("url string");
+    assert!(
+        auth_url.contains("redirect_uri=https%3A%2F%2Fgdw.example.com%2Fapi%2Fauth%2Fcallback"),
+        "expected global server.oauth_redirect_uri in auth URL, got: {}",
+        auth_url
+    );
+}
+
+#[test]
+fn test_validate_server_oauth_redirect_uri() {
+    let mut cfg = AppConfig::default();
+    cfg.server.oauth_redirect_uri = "https://gdw.example.com/api/auth/callback".to_string();
+    assert!(crate::api::config::validate_app_config(&cfg).is_ok());
+
+    cfg.server.oauth_redirect_uri = "http://127.0.0.1".to_string();
+    assert!(crate::api::config::validate_app_config(&cfg).is_ok());
+
+    cfg.server.oauth_redirect_uri = "https://gdw.example.com/api/auth/callback?foo=1".to_string();
+    assert!(crate::api::config::validate_app_config(&cfg).is_err());
+
+    cfg.server.oauth_redirect_uri = "ftp://gdw.example.com/callback".to_string();
+    assert!(crate::api::config::validate_app_config(&cfg).is_err());
+}

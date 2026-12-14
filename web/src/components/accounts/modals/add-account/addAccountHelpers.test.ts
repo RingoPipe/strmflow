@@ -79,6 +79,26 @@ describe('addAccountHelpers', () => {
       expect(draft.redirect_uri).toBe('http://127.0.0.1:53682/');
       expect(draft.scope_mode).toBe('readwrite');
     });
+
+    it('prefers server.oauth_redirect_uri over saved draft and window origin', () => {
+      const base = makeConfig();
+      const config = makeConfig({
+        server: {
+          ...base.server,
+          oauth_redirect_uri: 'https://gdw.example.com/api/auth/callback',
+        },
+        oauth_draft: {
+          account_remark: 'Saved Account',
+          client_id: 'cid-saved',
+          client_secret: 'sec-saved',
+          redirect_uri: 'http://127.0.0.1:53682/',
+          scope_mode: 'readwrite',
+        },
+      });
+
+      const draft = buildInitialOAuthDraft(config, [], undefined, 'https://panel.example.com');
+      expect(draft.redirect_uri).toBe('https://gdw.example.com/api/auth/callback');
+    });
   });
 
   describe('buildOAuthSubmissionDraft', () => {

@@ -321,6 +321,28 @@ describe('EditAccountModal', () => {
     expect(await screen.findByRole('alert')).toHaveTextContent('权限不足，无法调整共享盘角色');
   });
 
+  it('inherits global defaultOAuthRedirectUri and allows resetting after temporary override', async () => {
+    const user = userEvent.setup();
+    renderModal({
+      defaultOAuthRedirectUri: 'https://gdw.example.com/api/auth/callback',
+    });
+
+    await user.click(
+      screen.getByRole('button', { name: /桌面端 \/ rclone 客户端（localhost 回调）/ })
+    );
+    expect(
+      screen.getByDisplayValue('https://gdw.example.com/api/auth/callback')
+    ).toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: '127.0.0.1 本地回调' }));
+    expect(screen.getByDisplayValue('http://127.0.0.1')).toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: '默认回调' }));
+    expect(
+      screen.getByDisplayValue('https://gdw.example.com/api/auth/callback')
+    ).toBeInTheDocument();
+  });
+
   it('has no critical or serious accessibility violations', async () => {
     const { container } = renderModal();
     const results = await axe.run(container);

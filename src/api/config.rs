@@ -591,6 +591,20 @@ fn validate_gd_webhook_path(raw: &str) -> Result<(), String> {
     Ok(())
 }
 
+fn validate_oauth_redirect_uri_optional(raw: &str) -> Result<(), String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Ok(());
+    }
+    validate_http_url_optional("server.oauth_redirect_uri", trimmed)?;
+    let parsed = url::Url::parse(trimmed)
+        .map_err(|_| "server.oauth_redirect_uri must be a valid http(s) URL".to_string())?;
+    if parsed.query().is_some() || parsed.fragment().is_some() {
+        return Err("server.oauth_redirect_uri must not contain '?' or '#'".to_string());
+    }
+    Ok(())
+}
+
 pub(super) fn validate_app_config(cfg: &AppConfig) -> Result<(), String> {
     validate_gd_webhook_path(&cfg.server.gd_webhook_path)?;
     if !cfg.google.qps_limit.is_finite()
@@ -642,6 +656,7 @@ pub(super) fn validate_app_config(cfg: &AppConfig) -> Result<(), String> {
         &cfg.server.outbound_allowlist,
     );
     validate_http_url_optional("server.public_url", &cfg.server.public_url)?;
+    validate_oauth_redirect_uri_optional(&cfg.server.oauth_redirect_uri)?;
     validate_proxy_url_optional("google.proxy_url", &cfg.google.proxy_url, &outbound_policy)?;
     validate_strm_base_url_optional(
         "strm_defaults.default_cloud_base_url",
