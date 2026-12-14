@@ -95,44 +95,62 @@ describe('previewStrmLine', () => {
     expect(previewStrmLine(task)).toBe('/mnt/gd/Movies/Show/Season 1/S01E01.mkv');
   });
 
-  it('formats cd2, alist, and generic cloud URLs with encoding and suffix', () => {
+  it('formats cd2, alist, fastemby_redia, and custom cloud URLs matching backend build_strm_content', () => {
     const cd2 = makeTask({
       strm_mode: 'cloud',
       cloud_link_type: 'cd2',
       cloud_base_url: 'http://127.0.0.1:19798/',
+      cloud_url_suffix: '',
       folder_mappings: [
         { cloud_path: '/My Drive/', cloud_folder_id: 'f1', strm_sub_dir: '', local_mount_path: '' },
       ],
     });
     expect(previewStrmLine(cd2)).toBe(
-      `http://127.0.0.1:19798/static/http/127.0.0.1:19798/False/${encodeURIComponent(
-        '/My Drive/Show/Season 1/S01E01.mkv'
-      )}`
+      'http://127.0.0.1:19798/static/http/127.0.0.1:19798/False/%2FMy%20Drive%2FShow%2FSeason%201%2FS01E01.mkv'
     );
 
     const alist = makeTask({
       strm_mode: 'cloud',
       cloud_link_type: 'alist',
       cloud_base_url: 'https://alist.example.com/',
-      cloud_url_suffix: '?sign=xyz',
+      cloud_url_suffix: '/p/raw/',
       folder_mappings: [],
       cloud_monitor_path: '/',
     });
     expect(previewStrmLine(alist)).toBe(
-      'https://alist.example.com/d/Show/Season%201/S01E01.mkv?sign=xyz'
+      'https://alist.example.com/p/raw/Show/Season%201/S01E01.mkv'
+    );
+
+    const fastemby = makeTask({
+      strm_mode: 'cloud',
+      cloud_link_type: 'fastemby_redia',
+      cloud_base_url: 'http://10.0.0.5:9025/',
+      cloud_url_suffix: 'api/v1/drive/gd_helper/',
+      strm_strip_prefix: '/gdshare',
+      folder_mappings: [
+        {
+          cloud_path: '/gdshare/TV',
+          cloud_folder_id: 'f2',
+          strm_sub_dir: '',
+          local_mount_path: '',
+        },
+      ],
+    });
+    expect(previewStrmLine(fastemby)).toBe(
+      'http://10.0.0.5:9025/api/v1/drive/gd_helper/TV/Show/Season%201/S01E01.mkv'
     );
 
     const custom = makeTask({
       strm_mode: 'cloud',
       cloud_link_type: 'custom',
       cloud_base_url: 'https://cdn.example.com',
-      cloud_url_suffix: '?token=1',
+      cloud_url_suffix: '/stream/v2/',
       folder_mappings: [
         { cloud_path: '/TV', cloud_folder_id: 'f2', strm_sub_dir: '', local_mount_path: '' },
       ],
     });
     expect(previewStrmLine(custom)).toBe(
-      'https://cdn.example.com/TV/Show/Season%201/S01E01.mkv?token=1'
+      'https://cdn.example.com/stream/v2/TV/Show/Season%201/S01E01.mkv'
     );
   });
 });

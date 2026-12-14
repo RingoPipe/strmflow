@@ -6,9 +6,12 @@ use super::{
 };
 use crate::engine::SyncCoordinator;
 use crate::filemanager;
-use crate::integrations::{EmbyManualRefreshOptions, EmbyTestResult, IntegrationDispatcher};
+use crate::integrations::{
+    reverse_map_emby_path, EmbyManualRefreshOptions, EmbyTestResult, IntegrationDispatcher,
+};
 use crate::metadata::gc_after_strm_deleted;
 use crate::models::*;
+use crate::strm::CloudUrlCodec;
 use axum::{
     body::to_bytes,
     extract::{FromRequest, Multipart, Query, Request, State},
@@ -18,7 +21,6 @@ use axum::{
     Json, Router,
 };
 use chrono::Utc;
-use percent_encoding::percent_decode_str;
 use serde::Deserialize;
 use serde_json::json;
 use std::collections::HashMap;
@@ -279,35 +281,18 @@ fn resolve_cloud_url_to_strm(
 ) -> Option<String> {
     let mut best: Option<(usize, bool, String)> = None;
     for task in tasks {
-        let base = task.cloud_base_url.trim().trim_end_matches('/');
-        if base.is_empty() || task.strm_output_dir.trim().is_empty() {
+        if task.strm_mode != StrmMode::Cloud || task.strm_output_dir.trim().is_empty() {
             continue;
         }
-        let Some(after_base) = raw_url.strip_prefix(base) else {
+        let codec = CloudUrlCodec::from_task(task);
+        let Some(decoded_path) = codec.parse_cloud_path(raw_url) else {
             continue;
         };
-        if !after_base.is_empty()
-            && !after_base.starts_with('/')
-            && !after_base.starts_with('?')
-            && !after_base.starts_with('#')
-        {
-            continue;
-        }
-        let mut remainder = after_base;
-        let configured_suffix = task.cloud_url_suffix.trim();
-        if !configured_suffix.is_empty() {
-            remainder = remainder
-                .strip_suffix(configured_suffix)
-                .unwrap_or(remainder);
-        }
-        if let Some((path_only, _)) = remainder.split_once(['?', '#']) {
-            remainder = path_only;
-        }
-        let decoded = percent_decode_str(remainder).decode_utf8_lossy();
-        let decoded_norm = normalize_match_path(&format!("/{}", decoded.trim_matches('/')));
+        let decoded_norm = normalize_match_path(&decoded_path);
 
         let mut candidate_cloud_paths = Vec::new();
-        let strip_prefix = task.strm_strip_prefix.trim().trim_matches('/');
+        let strip_prefix_norm = task.strm_strip_prefix.trim().replace('\\', "/");
+        let strip_prefix = strip_prefix_norm.trim_matches('/');
         if !strip_prefix.is_empty() {
             let reconstructed = if decoded_norm == "/" {
                 format!("/{}", strip_prefix)
@@ -350,7 +335,7 @@ fn resolve_cloud_url_to_strm(
             }
         }
         if let Some((_, target)) = best_mapping {
-            let score = base.len();
+            let score = codec.base_url.len() + codec.intermediate_prefix.len();
             let replace = match &best {
                 None => true,
                 Some((best_score, best_enabled, _)) => {
@@ -539,6 +524,12 @@ async fn emby_force_refresh(
     let drives = st.coord.db.list_drives().await.unwrap_or_default();
     let raw_input = req.target_path.trim();
     let resolved = resolve_manual_emby_refresh_path(raw_input, &tasks, &drives);
+    if is_http_url(&resolved.effective_path) && resolved.rewritten_from.is_none() {
+        return Err(bad_request_err(anyhow::anyhow!(
+            "无法将云端直链 URL 匹配到已配置的 Cloud STRM 任务，请检查任务的云端 Base URL、协议类型和附加路径配置: {}",
+            resolved.effective_path
+        )));
+    }
     let mut msgs = st
         .coord
         .dispatcher
@@ -577,6 +568,8 @@ async fn emby_force_refresh(
 struct EmbyWebhookQuery {
     #[serde(default)]
     token: String,
+    #[serde(default)]
+    server_id: String,
 }
 
 fn verify_emby_webhook_secret(configured_secret: &str, provided_token: &str) -> bool {
@@ -801,18 +794,22 @@ async fn handle_emby_inbound_webhook(
         && cfg.emby_webhook.sync_delete_enabled
         && !item_path.is_empty()
     {
-        // Reverse map Emby path back to StrmFlow local STRM path
-        let mut local_p = item_path.replace('\\', "/");
-        if let Some(srv) = cfg.emby_servers.first() {
-            for r in &srv.path_mappings {
-                let to = r.to_prefix.trim().replace('\\', "/");
-                let from = r.from_prefix.trim().replace('\\', "/");
-                if !to.is_empty() && local_p.starts_with(&to) {
-                    local_p = format!("{}{}", from.trim_end_matches('/'), &local_p[to.len()..]);
-                    break;
-                }
-            }
-        }
+        // Reverse map Emby path back to StrmFlow local STRM path across all enabled Emby servers.
+        let payload_server_id = payload
+            .pointer("/Server/Id")
+            .and_then(|v| v.as_str())
+            .or_else(|| payload.get("ServerId").and_then(|v| v.as_str()));
+        let payload_server_name = payload
+            .pointer("/Server/Name")
+            .and_then(|v| v.as_str())
+            .or_else(|| payload.get("ServerName").and_then(|v| v.as_str()));
+        let local_p = reverse_map_emby_path(
+            item_path,
+            &cfg.emby_servers,
+            Some(q.server_id.as_str()),
+            payload_server_id,
+            payload_server_name,
+        );
         let excluded = cfg
             .emby_webhook
             .sync_delete_exclude_dirs
@@ -1322,8 +1319,9 @@ mod manual_refresh_path_tests {
             "/E/Anime",
         );
         cloud_task.strm_mode = StrmMode::Cloud;
-        cloud_task.cloud_base_url = "https://cdn.example.com/d".into();
-        cloud_task.cloud_url_suffix = "?sign=abc".into();
+        cloud_task.cloud_link_type = CloudLinkType::Alist;
+        cloud_task.cloud_base_url = "https://cdn.example.com".into();
+        cloud_task.cloud_url_suffix = "/d".into();
         cloud_task.strm_strip_prefix = "/gdshare0301".into();
 
         let mut multi_task = base_task("t_multi", "drv_gd", "/", "/mnt/media", "/mnt2/strm");
@@ -1374,6 +1372,79 @@ mod manual_refresh_path_tests {
             resolve_manual_emby_refresh_path("/media/emby/Movies/Inception/", &tasks, &drives);
         assert_eq!(emby_res.effective_path, "/media/emby/Movies/Inception");
         assert_eq!(emby_res.rewritten_from, None);
+    }
+
+    #[test]
+    fn test_resolve_manual_emby_refresh_path_round_trips_all_cloud_link_types() {
+        use crate::strm::build_strm_content;
+
+        let drives = vec![sample_drive("drv_gd", "gdshare0301")];
+        let full_cloud = "/gdshare0301/EMBY/Anime/工作细胞 #01?特别篇/S01E01 [2160p].mkv";
+        let rel = "工作细胞 #01?特别篇/S01E01 [2160p].mkv";
+        let expected_strm = "/E/Anime/工作细胞 #01?特别篇/S01E01 [2160p].strm";
+
+        let configs = [
+            (
+                CloudLinkType::Cd2,
+                "http://192.168.1.10:19798",
+                "",
+                "/gdshare0301",
+            ),
+            (
+                CloudLinkType::Cd2,
+                "http://192.168.1.10:19798",
+                "/custom-cd2/static/",
+                "/gdshare0301",
+            ),
+            (
+                CloudLinkType::Alist,
+                "https://alist.example.com",
+                "",
+                "/gdshare0301",
+            ),
+            (
+                CloudLinkType::Alist,
+                "https://alist.example.com",
+                "/p/raw/",
+                "",
+            ),
+            (
+                CloudLinkType::FastembyRedia,
+                "http://10.0.0.5:9025",
+                "/api/v1/drive/gd_helper",
+                "/gdshare0301",
+            ),
+            (
+                CloudLinkType::Custom,
+                "https://cdn.example.com",
+                "/media/stream",
+                "/gdshare0301",
+            ),
+        ];
+
+        for (link_type, base_url, suffix, strip_prefix) in configs {
+            let mut task = base_task("t_cloud", "drv_gd", "/EMBY/Anime", "/Y/Anime", "/E/Anime");
+            task.strm_mode = StrmMode::Cloud;
+            task.cloud_link_type = link_type;
+            task.cloud_base_url = base_url.into();
+            task.cloud_url_suffix = suffix.into();
+            task.strm_strip_prefix = strip_prefix.into();
+
+            let generated_url = build_strm_content(&task, full_cloud, rel);
+            let res = resolve_manual_emby_refresh_path(&generated_url, &[task.clone()], &drives);
+            assert_eq!(
+                res.effective_path, expected_strm,
+                "failed round-trip for {:?} suffix={}",
+                link_type, suffix
+            );
+            assert_eq!(res.rewritten_from, Some("云端直链"));
+
+            // Query and fragment parameters appended to pasted URLs remain compatible.
+            let with_query = format!("{}?sign=tok123#t=10", generated_url);
+            let res_q = resolve_manual_emby_refresh_path(&with_query, &[task], &drives);
+            assert_eq!(res_q.effective_path, expected_strm);
+            assert_eq!(res_q.rewritten_from, Some("云端直链"));
+        }
     }
 }
 
