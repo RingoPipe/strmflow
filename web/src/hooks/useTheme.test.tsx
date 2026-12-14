@@ -87,7 +87,7 @@ describe('useTheme', () => {
 
     expect(result.current.dark).toBe(true);
     expect(document.documentElement.classList.contains('dark')).toBe(true);
-    expect(themeColorMeta.getAttribute('content')).toBe('#09090b');
+    expect(themeColorMeta.getAttribute('content')).toBe('#16181d');
 
     act(() => {
       result.current.toggleDark();
@@ -104,7 +104,7 @@ describe('useTheme', () => {
 
     expect(result.current.dark).toBe(true);
     expect(document.documentElement.classList.contains('dark')).toBe(true);
-    expect(themeColorMeta.getAttribute('content')).toBe('#09090b');
+    expect(themeColorMeta.getAttribute('content')).toBe('#16181d');
     expect(localStorage.getItem('strmflow_theme')).toBeNull();
   });
 
@@ -140,7 +140,7 @@ describe('useTheme', () => {
     });
     expect(result.current.dark).toBe(true);
     expect(document.documentElement.classList.contains('dark')).toBe(true);
-    expect(themeColorMeta.getAttribute('content')).toBe('#09090b');
+    expect(themeColorMeta.getAttribute('content')).toBe('#16181d');
     expect(localStorage.getItem('strmflow_theme')).toBeNull();
 
     act(() => {

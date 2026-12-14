@@ -2,6 +2,28 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use uuid::Uuid;
 
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct TelegramTopicRouting {
+    #[serde(default)]
+    pub chat_id: String,
+    #[serde(default)]
+    pub message_thread_id: Option<i64>,
+    #[serde(default)]
+    pub disable_notification: Option<bool>,
+}
+
+fn default_telegram_parse_mode() -> String {
+    "html".to_string()
+}
+
+fn default_telegram_preset() -> String {
+    "compact".to_string()
+}
+
+fn default_emby_aggregate_window_secs() -> u64 {
+    5
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TelegramChannelConfig {
     #[serde(default)]
@@ -24,6 +46,26 @@ pub struct TelegramChannelConfig {
     pub notify_emby_event: bool,
     #[serde(default)]
     pub filter_words: String,
+    #[serde(default)]
+    pub api_base_url: String,
+    #[serde(default)]
+    pub message_thread_id: Option<i64>,
+    #[serde(default)]
+    pub disable_notification: bool,
+    #[serde(default)]
+    pub protect_content: bool,
+    #[serde(default = "super::default_true")]
+    pub enable_inline_buttons: bool,
+    #[serde(default = "default_telegram_parse_mode")]
+    pub parse_mode: String,
+    #[serde(default = "default_telegram_preset")]
+    pub template_preset: String,
+    #[serde(default)]
+    pub custom_templates: HashMap<String, String>,
+    #[serde(default = "default_emby_aggregate_window_secs")]
+    pub emby_aggregate_window_secs: u64,
+    #[serde(default)]
+    pub category_routes: HashMap<String, TelegramTopicRouting>,
 }
 
 impl Default for TelegramChannelConfig {
@@ -39,6 +81,16 @@ impl Default for TelegramChannelConfig {
             notify_circuit_breaker: true,
             notify_emby_event: true,
             filter_words: String::new(),
+            api_base_url: String::new(),
+            message_thread_id: None,
+            disable_notification: false,
+            protect_content: false,
+            enable_inline_buttons: true,
+            parse_mode: default_telegram_parse_mode(),
+            template_preset: default_telegram_preset(),
+            custom_templates: HashMap::new(),
+            emby_aggregate_window_secs: default_emby_aggregate_window_secs(),
+            category_routes: HashMap::new(),
         }
     }
 }
@@ -225,6 +277,8 @@ pub struct EmbyServerConfig {
     pub refresh_on_metadata: bool,
     #[serde(default = "super::default_true")]
     pub refresh_on_wash: bool,
+    #[serde(default)]
+    pub sync_subtitles_via_strm_assistant: bool,
     #[serde(default)]
     pub path_mappings: Vec<PathRule>,
 }

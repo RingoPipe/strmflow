@@ -262,7 +262,7 @@ export function WorkflowCanvas({
           startPan(e.clientX, e.clientY);
         }
       }}
-      className="relative h-full w-full overflow-hidden select-none touch-none bg-slate-50 dark:bg-zinc-950 cursor-grab active:cursor-grabbing focus-visible:outline-offset-[-2px]"
+      className="relative h-full w-full overflow-hidden select-none touch-none bg-slate-50 dark:bg-surface-canvas cursor-grab active:cursor-grabbing focus-visible:outline-offset-[-2px]"
       style={{
         backgroundImage: 'radial-gradient(circle, rgba(148,163,184,0.32) 1px, transparent 1px)',
         backgroundSize: `${20 * zoom}px ${20 * zoom}px`,

@@ -4,8 +4,9 @@ use super::super::{
     ensure_cloud_item_mutable_in_drive, ensure_cloud_node_belongs_to_drive, notify_rclone_paths,
     resolve_cloud_folder_in_drive, resolve_drive_writable_pool_or_err, validate_cloud_id,
 };
-use super::cloud_copy::copy_cloud_item;
-use crate::engine::SyncCoordinator;
+use super::cloud_copy::copy_cloud_items_batch;
+use crate::db::CloudTransferDbBatch;
+use crate::engine::{ResolvedCloudChange, SyncCoordinator};
 use crate::gdrive::PoolCallCtx;
 use crate::integrations::RcloneRefreshHint;
 use crate::models::{CloudNode, DriveRecord, GoogleAccount, PoolScheduleStrategy};
@@ -15,15 +16,19 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use tokio::sync::Semaphore;
 
+#[derive(Clone)]
+pub(super) struct WritablePool {
+    pub(super) drive_id: String,
+    pub(super) accts: Vec<GoogleAccount>,
+    pub(super) pool_key: String,
+    pub(super) strategy: PoolScheduleStrategy,
+    pub(super) cooldown_secs: u64,
+}
+
 pub(super) struct CloudTransferContext {
     pub(super) dst_drive: DriveRecord,
-    pub(super) dst_acc: GoogleAccount,
-    pub(super) dst_write_acc: GoogleAccount,
-    pub(super) dst_write_accts: Vec<GoogleAccount>,
-    pub(super) dst_pool_key: String,
-    pub(super) dst_strategy: PoolScheduleStrategy,
-    pub(super) dst_cooldown_secs: u64,
-    pub(super) src_trash_acc: Option<GoogleAccount>,
+    pub(super) dst_write_pool: WritablePool,
+    pub(super) src_trash_pool: Option<WritablePool>,
     pub(super) dst_fid: String,
     pub(super) same_drive: bool,
 }
@@ -115,7 +120,7 @@ pub(super) async fn delete_cloud_items(
             for id in item_ids_q {
                 let node = ensure_cloud_item_mutable_in_drive(&db, &id, &drive.drive_id)?;
                 let old_p = db.resolve_node_path(&node.id).ok().flatten();
-                item_meta.push((node.id, node.is_dir, old_p));
+                item_meta.push((node, old_p));
             }
             Ok((drive, acc, item_meta))
         })
@@ -128,14 +133,15 @@ pub(super) async fn delete_cloud_items(
     let write_pool = Arc::new(write_pool);
 
     let mut handles = Vec::with_capacity(item_meta.len());
-    for (idx, (id_owned, is_dir, old_p)) in item_meta.into_iter().enumerate() {
+    for (idx, (node_owned, old_p)) in item_meta.into_iter().enumerate() {
         let permit = sem.clone().acquire_owned().await?;
         let gdrive = coord.gdrive.clone();
         let w_acc = write_pool[idx % write_pool.len()].clone();
         handles.push(tokio::spawn(async move {
             let _permit = permit;
+            let id_owned = node_owned.id.clone();
             match gdrive.trash_file(&w_acc, &id_owned).await {
-                Ok(_) => Ok((id_owned, is_dir, old_p)),
+                Ok(_) => Ok((node_owned, old_p)),
                 Err(e) => Err(format!("回收 '{}' 失败: {}", id_owned, e)),
             }
         }));
@@ -144,24 +150,37 @@ pub(super) async fn delete_cloud_items(
     let mut hints = Vec::new();
     let mut deleted_dir_ids = Vec::new();
     let mut deleted_file_ids = Vec::new();
+    let mut strm_changes = Vec::new();
     for h in handles {
         match h.await {
-            Ok(Ok((id, is_dir, old_p))) => {
-                if is_dir {
-                    deleted_dir_ids.push(id.clone());
+            Ok(Ok((node, old_p))) => {
+                if node.is_dir {
+                    deleted_dir_ids.push(node.id.clone());
                 } else {
-                    deleted_file_ids.push(id.clone());
+                    deleted_file_ids.push(node.id.clone());
                 }
-                if let Some(op) = old_p {
+                if let Some(ref op) = old_p {
                     hints.push(RcloneRefreshHint {
                         path: op.clone(),
-                        is_dir,
+                        is_dir: node.is_dir,
                         is_deleted: true,
                     });
                     out.messages.push(format!("已移入回收站 {}", op));
                 } else {
-                    out.messages.push(format!("已移入回收站 {}", id));
+                    out.messages.push(format!("已移入回收站 {}", node.id));
                 }
+                strm_changes.push(ResolvedCloudChange {
+                    file_id: node.id,
+                    is_dir: node.is_dir,
+                    old_path: old_p,
+                    new_path: None,
+                    old_parent_id: node.parent_id,
+                    old_name: node.name,
+                    old_md5: node.md5_checksum,
+                    old_size: node.size,
+                    new_node: None,
+                    deleted_subtree_files: 0,
+                });
                 out.succeeded += 1;
             }
             Ok(Err(e)) => {
@@ -184,6 +203,9 @@ pub(super) async fn delete_cloud_items(
                 &deleted_file_ids,
                 None,
             )
+            .await;
+        coord
+            .apply_filemanager_cloud_changes(&drive.drive_id, "FileManagerDelete", strm_changes)
             .await;
     }
     notify_rclone_paths(coord, hints).await;
@@ -250,94 +272,95 @@ async fn resolve_cloud_transfer_context(
             action_desc,
         )
         .await?;
-    let dst_write_acc = dst_write_accts[0].clone();
+    let dst_write_pool = WritablePool {
+        drive_id: dst_drive.drive_id.clone(),
+        accts: dst_write_accts,
+        pool_key: dst_pool_key,
+        strategy: dst_strategy,
+        cooldown_secs: dst_cooldown_secs,
+    };
 
-    let src_trash_acc = if !mutates_source {
+    let src_trash_pool = if !mutates_source {
         None
     } else if same_drive {
-        Some(dst_write_acc.clone())
+        Some(dst_write_pool.clone())
     } else {
         let (src_drive, src_acc) = src_pair.ok_or_else(|| anyhow!("源网盘不存在"))?;
-        let (src_write_accts, _, _, _) =
+        let (src_write_accts, src_pool_key, src_strategy, src_cooldown_secs) =
             resolve_drive_writable_pool_or_err(coord, &src_drive, &src_acc, true, "删除源云端文件")
                 .await?;
-        Some(src_write_accts[0].clone())
+        Some(WritablePool {
+            drive_id: src_drive.drive_id.clone(),
+            accts: src_write_accts,
+            pool_key: src_pool_key,
+            strategy: src_strategy,
+            cooldown_secs: src_cooldown_secs,
+        })
     };
     Ok(CloudTransferContext {
         dst_drive,
-        dst_acc,
-        dst_write_acc,
-        dst_write_accts,
-        dst_pool_key,
-        dst_strategy,
-        dst_cooldown_secs,
-        src_trash_acc,
+        dst_write_pool,
+        src_trash_pool,
         dst_fid,
         same_drive,
     })
 }
 
-fn verify_source_node_in_db(
-    db: &crate::db::BlockingReadDb,
-    id: &str,
-    src_drive_id: &str,
-    mutates_source: bool,
-) -> Result<()> {
-    if mutates_source {
-        let _ = ensure_cloud_item_mutable_in_drive(db, id, src_drive_id)?;
-        return Ok(());
-    }
-    let clean_id = validate_cloud_id(id, "云端节点 ID")?;
-    let node = db.get_node(&clean_id)?.ok_or_else(|| {
-        anyhow!(
-            "{}云端节点 '{}' 不存在或未同步到网盘 '{}'",
-            ACCESS_DENIED_PREFIX,
-            clean_id,
-            src_drive_id
-        )
-    })?;
-    ensure_cloud_node_belongs_to_drive(&node, src_drive_id)
-}
-
-async fn verify_source_drive_ownership(
+async fn load_and_verify_transfer_nodes(
     coord: &SyncCoordinator,
     src_drive_id: &str,
     item_ids: &[String],
     mutates_source: bool,
-) -> Result<()> {
-    if src_drive_id.is_empty() {
-        return Ok(());
-    }
-    // Upfront verify every source node is valid, present in gd_nodes, and belongs to the
-    // authorized source drive so spoofed or injected item IDs cannot bypass read_only_lock.
-    let item_ids_check = item_ids.to_vec();
-    let src_drive_id_check = src_drive_id.to_string();
-    coord
-        .db
-        .run_blocking(move |db| {
-            for id in &item_ids_check {
-                verify_source_node_in_db(&db, id, &src_drive_id_check, mutates_source)?;
-            }
-            Ok(())
-        })
-        .await
-}
-
-async fn preload_transfer_nodes(
-    coord: &SyncCoordinator,
-    item_ids: &[String],
 ) -> Result<HashMap<String, (CloudNode, Option<String>)>> {
-    let clean_ids: Vec<String> = item_ids
-        .iter()
-        .map(|id| id.trim().to_string())
-        .filter(|id| !id.is_empty())
-        .collect();
-    if clean_ids.is_empty() {
-        return Ok(HashMap::new());
-    }
+    let src_drive_id_check = src_drive_id.to_string();
+    let item_ids_check = item_ids.to_vec();
     coord
         .db
         .run_blocking(move |db| {
+            if !src_drive_id_check.is_empty() {
+                // Upfront validate every source ID and batch-load all nodes in one SQLite read
+                // so spoofed or cross-drive IDs fail before any Drive write runs.
+                let mut validated_ids = Vec::with_capacity(item_ids_check.len());
+                for raw_id in &item_ids_check {
+                    let clean_id = validate_cloud_id(raw_id, "云端节点 ID")?;
+                    if mutates_source
+                        && (clean_id == src_drive_id_check || clean_id.eq_ignore_ascii_case("root"))
+                    {
+                        bail!(
+                            "{}禁止重命名或删除网盘根目录 '{}'",
+                            ACCESS_DENIED_PREFIX,
+                            clean_id
+                        );
+                    }
+                    validated_ids.push(clean_id);
+                }
+                if validated_ids.is_empty() {
+                    return Ok(HashMap::new());
+                }
+                let id_refs: Vec<&str> = validated_ids.iter().map(String::as_str).collect();
+                let nodes_map = db.get_nodes_with_paths_batch(&id_refs)?;
+                for clean_id in &validated_ids {
+                    let (node, _) = nodes_map.get(clean_id).ok_or_else(|| {
+                        anyhow!(
+                            "{}云端节点 '{}' 不存在或未同步到网盘 '{}'",
+                            ACCESS_DENIED_PREFIX,
+                            clean_id,
+                            src_drive_id_check
+                        )
+                    })?;
+                    ensure_cloud_node_belongs_to_drive(node, &src_drive_id_check)?;
+                }
+                return Ok(nodes_map);
+            }
+
+            let clean_ids: Vec<String> = item_ids_check
+                .iter()
+                .map(|id| id.trim().to_string())
+                .filter(|id| !id.is_empty())
+                .collect();
+            if clean_ids.is_empty() {
+                return Ok(HashMap::new());
+            }
             let id_refs: Vec<&str> = clean_ids.iter().map(String::as_str).collect();
             db.get_nodes_with_paths_batch(&id_refs)
         })
@@ -373,13 +396,14 @@ async fn move_cloud_items_same_drive_batch(
         return;
     }
 
-    let max_streams = crate::gdrive::auto_cloud_write_streams(ctx.dst_write_accts.len(), 0).max(1);
+    let max_streams =
+        crate::gdrive::auto_cloud_write_streams(ctx.dst_write_pool.accts.len(), 0).max(1);
     let concurrency = max_streams.min(move_jobs.len()).max(1);
     let pool_ctx = PoolCallCtx {
-        candidates: &ctx.dst_write_accts,
-        pool_key: &ctx.dst_pool_key,
-        strategy: ctx.dst_strategy,
-        cooldown_base_secs: ctx.dst_cooldown_secs,
+        candidates: &ctx.dst_write_pool.accts,
+        pool_key: &ctx.dst_write_pool.pool_key,
+        strategy: ctx.dst_write_pool.strategy,
+        cooldown_base_secs: ctx.dst_write_pool.cooldown_secs,
     };
 
     let mut move_stream = stream::iter(move_jobs)
@@ -415,34 +439,61 @@ async fn move_cloud_items_same_drive_batch(
         return;
     }
 
-    let updates: Vec<(String, String)> = succeeded_moves
-        .iter()
-        .map(|(node, _)| (node.id.clone(), ctx.dst_fid.clone()))
-        .collect();
+    let mut db_batch = CloudTransferDbBatch {
+        parent_updates: Vec::with_capacity(succeeded_moves.len()),
+        refresh_drive_ids: vec![ctx.dst_drive.drive_id.clone()],
+        resolve_path_ids: Vec::with_capacity(succeeded_moves.len()),
+        ..Default::default()
+    };
+    for (node, _) in &succeeded_moves {
+        db_batch
+            .parent_updates
+            .push((node.id.clone(), ctx.dst_fid.clone()));
+        db_batch.resolve_path_ids.push(node.id.clone());
+    }
     let mut new_paths = coord
         .db
-        .update_nodes_parent_and_resolve_paths_batch(&updates)
+        .commit_cloud_transfer_batch(db_batch)
         .await
         .unwrap_or_default();
 
+    let mut strm_changes = Vec::with_capacity(succeeded_moves.len());
     for (node, old_p) in succeeded_moves {
-        if let Some(op) = old_p {
+        let new_p = new_paths.remove(&node.id).flatten();
+        if let Some(ref op) = old_p {
             hints.push(RcloneRefreshHint {
-                path: op,
+                path: op.clone(),
                 is_dir: node.is_dir,
                 is_deleted: true,
             });
         }
-        if let Some(np) = new_paths.remove(&node.id).flatten() {
+        if let Some(ref np) = new_p {
             hints.push(RcloneRefreshHint {
-                path: np,
+                path: np.clone(),
                 is_dir: node.is_dir,
                 is_deleted: false,
             });
         }
+        let mut updated_node = node.clone();
+        updated_node.parent_id = ctx.dst_fid.clone();
+        strm_changes.push(ResolvedCloudChange {
+            file_id: node.id,
+            is_dir: node.is_dir,
+            old_path: old_p,
+            new_path: new_p,
+            old_parent_id: node.parent_id,
+            old_name: node.name.clone(),
+            old_md5: node.md5_checksum,
+            old_size: node.size,
+            new_node: Some(updated_node),
+            deleted_subtree_files: 0,
+        });
         out.succeeded += 1;
         out.messages.push(format!("已移动 {}", node.name));
     }
+    coord
+        .apply_filemanager_cloud_changes(&ctx.dst_drive.drive_id, "FileManagerMove", strm_changes)
+        .await;
 }
 
 pub(super) async fn transfer_cloud_to_cloud(
@@ -452,7 +503,7 @@ pub(super) async fn transfer_cloud_to_cloud(
     mut out: FmOpResult,
 ) -> Result<FmOpResult> {
     let ctx = resolve_cloud_transfer_context(coord, req, is_move).await?;
-    verify_source_drive_ownership(
+    let nodes_map = load_and_verify_transfer_nodes(
         coord,
         req.src_drive_id.trim(),
         &req.item_ids,
@@ -460,7 +511,6 @@ pub(super) async fn transfer_cloud_to_cloud(
     )
     .await?;
 
-    let nodes_map = preload_transfer_nodes(coord, &req.item_ids).await?;
     let mut hints = Vec::new();
     if is_move && ctx.same_drive {
         move_cloud_items_same_drive_batch(
@@ -473,20 +523,8 @@ pub(super) async fn transfer_cloud_to_cloud(
         )
         .await;
     } else {
-        for id in &req.item_ids {
-            let clean_id = id.trim();
-            let Some((node, _)) = nodes_map.get(clean_id) else {
-                out.failed += 1;
-                out.errors.push(format!("未找到云端节点 {}", clean_id));
-                continue;
-            };
-            copy_cloud_item(coord, &ctx, node, &mut hints, &mut out).await;
-        }
+        copy_cloud_items_batch(coord, &ctx, &req.item_ids, &nodes_map, &mut hints, &mut out).await;
     }
-    let _ = coord
-        .db
-        .refresh_drive_node_count(&ctx.dst_drive.drive_id)
-        .await;
     notify_rclone_paths(coord, hints).await;
     Ok(out)
 }
@@ -671,9 +709,11 @@ mod tests {
         let ctx = resolve_cloud_transfer_context(&coord, &req, true)
             .await
             .unwrap();
-        assert_eq!(ctx.dst_write_accts.len(), 2);
+        assert_eq!(ctx.dst_write_pool.accts.len(), 2);
 
-        let nodes_map = preload_transfer_nodes(&coord, &req.item_ids).await.unwrap();
+        let nodes_map = load_and_verify_transfer_nodes(&coord, "drv_mv", &req.item_ids, true)
+            .await
+            .unwrap();
         let mut hints = Vec::new();
         let mut out = FmOpResult {
             succeeded: 0,

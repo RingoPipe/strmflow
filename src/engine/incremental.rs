@@ -8,10 +8,10 @@ use super::task_apply::TaskDeferredTransferCtx;
 use super::SyncCoordinator;
 use crate::db::BlockingReadDb;
 use crate::gdrive::DriveChangeEntry;
-use crate::integrations::{IntegrationDispatcher, RcloneRefreshHint};
+use crate::integrations::{optimize_downstream_events, RcloneRefreshHint};
 use crate::job_control::JobControl;
 use crate::models::*;
-use crate::path_utils::is_strict_descendant_path;
+use crate::path_utils::AncestorPrefixSet;
 use anyhow::{anyhow, bail, Result};
 use chrono::Utc;
 use std::collections::{HashMap, HashSet};
@@ -38,7 +38,6 @@ pub(super) struct PendingTaskDownstream {
     pub(super) drive_id: String,
     pub(super) protected_roots: Vec<String>,
     pub(super) downstream_events: Vec<DownstreamChangeEvent>,
-    pub(super) summary_title: String,
     pub(super) broadcast_event: String,
     pub(super) broadcast_title: String,
     pub(super) stats: SyncExecutionStats,
@@ -182,31 +181,56 @@ impl SyncCoordinator {
                     .await;
             }
             if !item.downstream_events.is_empty() {
-                let summary = IntegrationDispatcher::format_tree_summary(
-                    &item.summary_title,
-                    &item.stats,
-                    &item.downstream_events,
-                );
+                let has_enabled_emby = item.cfg.emby_servers.iter().any(|s| {
+                    s.enabled && !s.host.trim().is_empty() && !s.api_key.trim().is_empty()
+                });
+                let has_enabled_webhook = item
+                    .cfg
+                    .outbound_webhooks
+                    .iter()
+                    .any(|h| h.enabled && !h.url.trim().is_empty());
+                let optimized = if has_enabled_emby || has_enabled_webhook {
+                    optimize_downstream_events(&item.downstream_events, &item.protected_roots)
+                } else {
+                    Vec::new()
+                };
                 let proxy_client = self.gdrive.get_client();
                 let (emby_logs, webhook_logs, _notify_logs) = tokio::join!(
-                    self.dispatcher.notify_emby_changes(
-                        &item.cfg.emby_servers,
-                        &item.downstream_events,
-                        &item.protected_roots,
-                    ),
-                    self.dispatcher.notify_outbound_webhooks(
-                        &item.cfg.outbound_webhooks,
-                        &item.task_name,
-                        &item.drive_id,
-                        &item.downstream_events,
-                        &item.protected_roots,
-                    ),
-                    self.dispatcher.broadcast_notification(
+                    async {
+                        if has_enabled_emby {
+                            self.dispatcher
+                                .notify_emby_changes_preoptimized(
+                                    &item.cfg.emby_servers,
+                                    &optimized,
+                                    &item.downstream_events,
+                                    &item.protected_roots,
+                                )
+                                .await
+                        } else {
+                            Vec::new()
+                        }
+                    },
+                    async {
+                        if has_enabled_webhook {
+                            self.dispatcher
+                                .notify_outbound_webhooks_preoptimized(
+                                    &item.cfg.outbound_webhooks,
+                                    &item.task_name,
+                                    &item.drive_id,
+                                    &optimized,
+                                )
+                                .await
+                        } else {
+                            Vec::new()
+                        }
+                    },
+                    self.dispatcher.broadcast_sync_notification(
                         &item.cfg,
                         &proxy_client,
                         &item.broadcast_event,
                         &item.broadcast_title,
-                        &summary,
+                        &item.stats,
+                        &item.downstream_events,
                     ),
                 );
                 for m in emby_logs {
@@ -227,6 +251,153 @@ impl SyncCoordinator {
     ) -> Result<Vec<SyncExecutionStats>> {
         self.run_drive_incremental_sync_with_control(drive_id, trigger_source, dry_run, None)
             .await
+    }
+
+    /// Propagates already-committed cloud mutations from File Manager (delete, rename, move, copy)
+    /// directly into all enabled STRM sync tasks bound to `drive_id`.
+    /// Because File Manager mutates `gd_nodes` immediately for instant UI feedback, waiting for
+    /// Google Drive's incremental webhook would miss deleted/renamed `old_path` lookups.
+    pub(crate) async fn apply_filemanager_cloud_changes(
+        &self,
+        drive_id: &str,
+        trigger_source: &str,
+        changes: Vec<ResolvedCloudChange>,
+    ) {
+        if changes.is_empty() {
+            return;
+        }
+        let drive_id_q = drive_id.trim().to_string();
+        if drive_id_q.is_empty() {
+            return;
+        }
+
+        struct FileManagerSyncLoaded {
+            drive: DriveRecord,
+            acc: GoogleAccount,
+            cfg: AppConfig,
+            tasks: Vec<SyncTask>,
+            apply_snapshot: IncrementalApplySnapshot,
+        }
+
+        let pending_downstream = {
+            let drive_lock = self.lock_for_drive(&drive_id_q);
+            let _drive_guard = drive_lock.lock().await;
+            let loaded = self
+                .db
+                .run_blocking({
+                    let d_id = drive_id_q.clone();
+                    let ch_snap = changes.clone();
+                    move |bdb| -> Result<Option<FileManagerSyncLoaded>> {
+                        let Some(drive) = bdb.get_drive(&d_id)? else {
+                            return Ok(None);
+                        };
+                        let tasks: Vec<SyncTask> = bdb
+                            .list_tasks()?
+                            .into_iter()
+                            .filter(|t| t.enabled && t.drive_id == d_id)
+                            .collect();
+                        if tasks.is_empty() {
+                            return Ok(None);
+                        }
+                        let Some(acc) = bdb.get_account(&drive.account_id)? else {
+                            return Ok(None);
+                        };
+                        let cfg = bdb.load_config()?;
+                        let overlay = StagedTreeOverlay::default();
+                        let apply_snapshot =
+                            Self::build_incremental_apply_snapshot(&bdb, &d_id, &ch_snap, &overlay);
+                        Ok(Some(FileManagerSyncLoaded {
+                            drive,
+                            acc,
+                            cfg,
+                            tasks,
+                            apply_snapshot,
+                        }))
+                    }
+                })
+                .await;
+
+            let FileManagerSyncLoaded {
+                drive,
+                acc,
+                cfg,
+                tasks,
+                apply_snapshot,
+            } = match loaded {
+                Ok(Some(v)) => v,
+                Ok(None) => return,
+                Err(err) => {
+                    tracing::warn!(drive_id = %drive_id_q, error = %err, "FileManager STRM sync setup failed");
+                    return;
+                }
+            };
+
+            let window = StagedIncrementalWindow {
+                drive,
+                acc,
+                base_token: String::new(),
+                new_token: String::new(),
+                overlay: StagedTreeOverlay::default(),
+                resolved_changes: changes,
+                defer_token_advance: true,
+                rclone_hints: Vec::new(),
+                alist_refresh_paths: Vec::new(),
+                deferred_rclone_alist: true,
+            };
+            let ctx = IncrementalRunCtx {
+                drive_id: &drive_id_q,
+                tasks: &tasks,
+                cfg: &cfg,
+                trigger_source,
+                dry_run: false,
+                inc_job_id: None,
+                effective_ctrl: None,
+            };
+            match self
+                .apply_changes_to_all_tasks(&ctx, &window, &apply_snapshot)
+                .await
+            {
+                Ok(agg) => {
+                    let has_writes = !agg.uploaded_meta_nodes.is_empty()
+                        || !agg.pending_approval_batches.is_empty()
+                        || !agg.task_updates.is_empty();
+                    if has_writes {
+                        let d_id = drive_id_q.clone();
+                        let uploaded = agg.uploaded_meta_nodes;
+                        let approvals = agg.pending_approval_batches;
+                        let updates = agg.task_updates;
+                        if let Err(err) = self
+                            .db
+                            .run_blocking_write(move |db| {
+                                if !uploaded.is_empty() {
+                                    db.commit_incremental_batch(&d_id, &uploaded, &[], &[], None)?;
+                                }
+                                for batch in &approvals {
+                                    db.save_pending_approval(batch)?;
+                                }
+                                for (task, rep) in &updates {
+                                    let _ = db.upsert_task(task);
+                                    let _ = db.append_history(rep);
+                                }
+                                Ok(())
+                            })
+                            .await
+                        {
+                            tracing::warn!(drive_id = %drive_id_q, error = %err, "FileManager STRM sync post-write failed");
+                        }
+                    }
+                    agg.pending_downstream
+                }
+                Err(err) => {
+                    tracing::warn!(drive_id = %drive_id_q, error = %err, "FileManager STRM sync apply failed");
+                    Vec::new()
+                }
+            }
+        };
+
+        if !pending_downstream.is_empty() {
+            self.dispatch_pending_downstream(pending_downstream).await;
+        }
     }
 
     pub async fn run_drive_incremental_sync_with_control(
@@ -1164,7 +1335,7 @@ impl SyncCoordinator {
             la.cmp(&lb)
         });
 
-        let mut deleted_dir_ancestors: Vec<String> = Vec::new();
+        let mut deleted_dir_ancestors = AncestorPrefixSet::new();
         let mut kept_deleted = Vec::with_capacity(staged_deleted.len());
         let mut deleted_dir_ids_to_count: Vec<String> = Vec::new();
         for sc in staged_deleted {
@@ -1172,16 +1343,13 @@ impl SyncCoordinator {
                 // Created & trashed within one debounce window (never existed in tree) -> clean no-op
                 continue;
             };
-            if deleted_dir_ancestors
-                .iter()
-                .any(|anc| is_strict_descendant_path(op, anc))
-            {
+            if deleted_dir_ancestors.has_strict_ancestor(op) {
                 continue;
             }
             if sc.is_dir {
                 deleted_dir_ids_to_count.push(sc.entry.file_id.clone());
                 overlay.mark_deleted_dir(sc.entry.file_id.clone());
-                deleted_dir_ancestors.push(op.clone());
+                deleted_dir_ancestors.insert(op);
             } else {
                 overlay.mark_deleted_file(sc.entry.file_id.clone());
             }
@@ -1694,5 +1862,208 @@ impl SyncCoordinator {
             rclone_res?;
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod ancestor_pruning_bench {
+    use super::*;
+    use crate::db::Database;
+    use crate::gdrive::{DriveChangeEntry, GoogleDriveHub};
+    use crate::integrations::{
+        optimize_deep_refresh_paths, optimize_downstream_events, IntegrationDispatcher,
+    };
+
+    #[tokio::test]
+    #[ignore]
+    async fn bench_ancestor_pruning_5000_paths() {
+        const DIR_ANCESTORS: usize = 1_000;
+        const CHILD_PATHS: usize = 4_000;
+
+        let mut downstream_events = Vec::with_capacity(DIR_ANCESTORS + CHILD_PATHS);
+        for i in 0..DIR_ANCESTORS {
+            downstream_events.push(DownstreamChangeEvent {
+                action: "delete".into(),
+                media_kind: "folder".into(),
+                is_dir: true,
+                cloud_rel_path: format!("/Drive/Shows/Show{:04}", i),
+                local_path: format!("/Media/Shows/Show{:04}", i),
+                file_size: 0,
+            });
+        }
+        for i in 0..CHILD_PATHS {
+            let (cloud_rel_path, local_path) = if i % 2 == 0 {
+                let d = i % DIR_ANCESTORS;
+                (
+                    format!("/Drive/Shows/Show{:04}/Season 1/E{:04}.mkv", d, i),
+                    format!("/Media/Shows/Show{:04}/Season 1/E{:04}.strm", d, i),
+                )
+            } else {
+                (
+                    format!("/Drive/Movies/Movie{:04}/Feature.mkv", i),
+                    format!("/Media/Movies/Movie{:04}/Feature.strm", i),
+                )
+            };
+            downstream_events.push(DownstreamChangeEvent {
+                action: "delete".into(),
+                media_kind: "strm".into(),
+                is_dir: false,
+                cloud_rel_path,
+                local_path,
+                file_size: 1024,
+            });
+        }
+
+        let protected = vec!["/Media/Shows".to_string(), "/Media/Movies".to_string()];
+        let t0 = Instant::now();
+        let opt_events = optimize_downstream_events(&downstream_events, &protected);
+        let events_ms = t0.elapsed().as_secs_f64() * 1000.0;
+        assert_eq!(opt_events.len(), DIR_ANCESTORS + CHILD_PATHS / 2);
+
+        let mut deep_paths = HashSet::with_capacity(DIR_ANCESTORS + CHILD_PATHS);
+        for i in 0..DIR_ANCESTORS {
+            deep_paths.insert(format!("/Media/Shows/Show{:04}", i));
+        }
+        for i in 0..CHILD_PATHS {
+            if i % 2 == 0 {
+                let d = i % DIR_ANCESTORS;
+                deep_paths.insert(format!("/Media/Shows/Show{:04}/Season 1/E{:04}.strm", d, i));
+            } else {
+                deep_paths.insert(format!("/Media/Movies/Movie{:04}/Feature.strm", i));
+            }
+        }
+        let t1 = Instant::now();
+        let opt_deep = optimize_deep_refresh_paths(&deep_paths, &protected);
+        let deep_ms = t1.elapsed().as_secs_f64() * 1000.0;
+        assert!(!opt_deep.is_empty());
+
+        let rclone_target = RcloneTarget {
+            id: "rc-bench".into(),
+            name: "RC-Bench".into(),
+            enabled: true,
+            host: "http://127.0.0.1:5572".into(),
+            endpoint: "/vfs/refresh".into(),
+            username: String::new(),
+            password: String::new(),
+            clear_password: false,
+            timeout_seconds: 30,
+            wait_sync: true,
+            regex_mappings: vec![],
+            mappings: vec![],
+        };
+        let mut rclone_hints = Vec::with_capacity(DIR_ANCESTORS + CHILD_PATHS);
+        for i in 0..DIR_ANCESTORS {
+            rclone_hints.push(RcloneRefreshHint {
+                path: format!("/Shows/Show{:04}", i),
+                is_dir: true,
+                is_deleted: false,
+            });
+        }
+        for i in 0..CHILD_PATHS {
+            let path = if i % 2 == 0 {
+                let d = i % DIR_ANCESTORS;
+                format!("/Shows/Show{:04}/Season 1/E{:04}.mkv", d, i)
+            } else {
+                format!("/Movies/Movie{:04}/Feature.mkv", i)
+            };
+            rclone_hints.push(RcloneRefreshHint {
+                path,
+                is_dir: false,
+                is_deleted: false,
+            });
+        }
+        let t2 = Instant::now();
+        let planned_rclone =
+            IntegrationDispatcher::plan_rclone_refreshes(&[], &rclone_target, &rclone_hints);
+        let rclone_ms = t2.elapsed().as_secs_f64() * 1000.0;
+        assert!(!planned_rclone.is_empty());
+
+        let tmp = tempfile::TempDir::new().unwrap();
+        let db = Database::open(&tmp.path().join("bench.db")).unwrap();
+        db.upsert_drive(&DriveRecord {
+            drive_id: "drv-bench".into(),
+            account_id: String::new(),
+            watch_account_id: String::new(),
+            pool_id: String::new(),
+            pull_concurrency_mode: "auto".into(),
+            pull_concurrency: 0,
+            pull_stream_cap: 0,
+            pull_calibrated_at: None,
+            drive_name: "BenchDrive".into(),
+            remark: String::new(),
+            is_team_drive: false,
+            start_page_token: "tok-1".into(),
+            watch_channel_id: String::new(),
+            watch_resource_id: String::new(),
+            watch_expiration: None,
+            total_nodes: 0,
+            last_full_sync_at: None,
+            last_inc_sync_at: None,
+        })
+        .await
+        .unwrap();
+        let coord = SyncCoordinator::new(
+            db,
+            GoogleDriveHub::new("", 10.0).unwrap(),
+            IntegrationDispatcher::new().unwrap(),
+        );
+        let mut staged_deleted = Vec::with_capacity(DIR_ANCESTORS + CHILD_PATHS);
+        for i in 0..DIR_ANCESTORS {
+            staged_deleted.push(StagedChange {
+                entry: DriveChangeEntry {
+                    file_id: format!("dir-{}", i),
+                    removed_or_trashed: true,
+                    node: None,
+                },
+                is_dir: true,
+                old_path: Some(format!("/Shows/Show{:04}", i)),
+                old_parent_id: "root".into(),
+                old_name: format!("Show{:04}", i),
+                old_md5: String::new(),
+                old_size: 0,
+            });
+        }
+        for i in 0..CHILD_PATHS {
+            let old_path = if i % 2 == 0 {
+                let d = i % DIR_ANCESTORS;
+                format!("/Shows/Show{:04}/Season 1/E{:04}.mkv", d, i)
+            } else {
+                format!("/Movies/Movie{:04}/Feature.mkv", i)
+            };
+            staged_deleted.push(StagedChange {
+                entry: DriveChangeEntry {
+                    file_id: format!("file-{}", i),
+                    removed_or_trashed: true,
+                    node: None,
+                },
+                is_dir: false,
+                old_path: Some(old_path),
+                old_parent_id: "p".into(),
+                old_name: format!("E{:04}.mkv", i),
+                old_md5: String::new(),
+                old_size: 1024,
+            });
+        }
+        let mut overlay = StagedTreeOverlay::default();
+        let t3 = Instant::now();
+        let res = coord
+            .resolve_staged_changes_pass3(
+                "drv-bench",
+                "tok-1",
+                &mut overlay,
+                Vec::new(),
+                staged_deleted,
+                &[],
+            )
+            .await
+            .unwrap()
+            .unwrap();
+        let pass3_ms = t3.elapsed().as_secs_f64() * 1000.0;
+        assert_eq!(res.resolved_changes.len(), DIR_ANCESTORS + CHILD_PATHS / 2);
+
+        println!(
+            "BENCH_RESULTS optimize_downstream_events={:.3}ms optimize_deep_refresh_paths={:.3}ms plan_rclone_refreshes={:.3}ms resolve_staged_changes_pass3={:.3}ms",
+            events_ms, deep_ms, rclone_ms, pass3_ms
+        );
     }
 }

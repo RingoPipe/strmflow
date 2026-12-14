@@ -1,11 +1,59 @@
 import type React from 'react';
-import { memo, useId, useMemo } from 'react';
+import { memo, useEffect, useId, useMemo, useState } from 'react';
 import * as Dialog from '@radix-ui/react-dialog';
 import { Database, Layers, X } from 'lucide-react';
-import type { ModuleTabKey } from '../../types';
+import { authApi } from '../../api/auth';
+import type { ModuleTabKey, UpdateStatusSnapshot } from '../../types';
 import { useOverview } from '../../stores/overviewStore';
 import { SseStatusBadge } from '../SseStatusBadge';
 import { buildNavGroups, type NavGroup } from './navConfig';
+
+const SidebarVersionBadge = memo(function SidebarVersionBadge({
+  onOpenUpdateSettings,
+}: {
+  onOpenUpdateSettings: () => void;
+}) {
+  const [status, setStatus] = useState<UpdateStatusSnapshot | null>(null);
+
+  useEffect(() => {
+    let active = true;
+    authApi
+      .getUpdateStatus()
+      .then((snap) => {
+        if (active) setStatus(snap);
+      })
+      .catch(() => {
+        // Ignore transient or unmocked update-status errors in background probe.
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  const versionLabel = `v${status?.current_version ?? '0.2.1'}`;
+  const hasUpdate = Boolean(status?.latest?.has_update);
+
+  return (
+    <button
+      type="button"
+      onClick={onOpenUpdateSettings}
+      title={
+        hasUpdate && status?.latest
+          ? `发现新版本 ${status.latest.latest_version}，点击前往版本与系统更新`
+          : '查看版本与系统更新'
+      }
+      className="relative inline-flex items-center gap-1.5 rounded-md border border-border-badge bg-surface-badge px-2 py-0.5 font-mono text-[11px] leading-tight text-ink-badge hover:border-blue-400/70 hover:text-blue-600 dark:hover:text-blue-400 transition-colors"
+    >
+      <span>{versionLabel}</span>
+      {hasUpdate && (
+        <span
+          aria-label="有可用更新"
+          className="h-1.5 w-1.5 rounded-full bg-emerald-500 ring-2 ring-emerald-300/60 dark:ring-emerald-500/30"
+        />
+      )}
+    </button>
+  );
+});
 
 const SidebarIndexedNodes = memo(function SidebarIndexedNodes() {
   const overview = useOverview();
@@ -45,14 +93,22 @@ const SidebarBody = memo(function SidebarBody({
           <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-gradient-to-b from-blue-500 to-blue-600 text-white shadow-sm shadow-blue-600/25 ring-1 ring-inset ring-white/20">
             <Layers className="h-4 w-4" aria-hidden="true" />
           </div>
-          <span className="text-[15px] font-bold leading-none tracking-tight text-slate-900 dark:text-zinc-50">
+          <span className="text-[15px] font-bold leading-none tracking-tight text-slate-900 dark:text-ink-primary">
             StrmFlow
           </span>
         </div>
         <div className="flex items-center gap-2">
-          <span className="rounded-md border border-border-badge bg-surface-badge px-2 py-0.5 font-mono text-[11px] leading-tight text-ink-badge">
-            v0.2.0
-          </span>
+          <SidebarVersionBadge
+            onOpenUpdateSettings={() => {
+              onNavigate('settings');
+              window.setTimeout(() => {
+                window.dispatchEvent(
+                  new CustomEvent('strmflow:open-settings-section', { detail: 'update' })
+                );
+              }, 0);
+              onSelectTab?.();
+            }}
+          />
           {onSelectTab && (
             <Dialog.Close asChild>
               <button
@@ -93,7 +149,7 @@ const SidebarBody = memo(function SidebarBody({
                         }}
                         className={`group relative w-full flex items-center justify-between rounded-lg px-3 min-h-[44px] lg:min-h-0 py-2.5 lg:py-2 text-[13.5px] leading-snug transition-all duration-150 active:scale-[0.99] ${
                           active
-                            ? 'bg-blue-50/95 dark:bg-blue-500/15 text-blue-600 dark:text-blue-400 font-semibold shadow-[inset_0_0_0_1px_rgba(37,99,235,0.12)] dark:shadow-[inset_0_0_0_1px_rgba(59,130,246,0.22)]'
+                            ? 'bg-surface-info text-ink-info font-semibold shadow-[inset_0_0_0_1px_rgba(37,99,235,0.12)] dark:shadow-[inset_0_0_0_1px_rgba(59,130,246,0.22)]'
                             : 'text-ink-secondary hover:bg-slate-100/80 dark:hover:bg-zinc-800/70 hover:text-ink-primary font-medium'
                         }`}
                       >

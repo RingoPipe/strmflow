@@ -132,7 +132,7 @@ export function FilePaneSelectionBar({ ctrl }: { ctrl: FilePaneController }) {
         </div>
       )}
 
-      <div className="flex items-center justify-between gap-2 px-3.5 py-1.5 border-t border-slate-100 dark:border-zinc-800/80 bg-slate-50/60 dark:bg-zinc-950/40 text-[11px] text-ink-muted">
+      <div className="flex items-center justify-between gap-2 px-3.5 py-1.5 border-t border-slate-100 dark:border-zinc-800/80 bg-slate-50/60 dark:bg-surface-canvas/40 text-[11px] text-ink-muted">
         <span className="truncate">
           共 {entryCounts.total} 项（文件夹 {entryCounts.folders}，文件 {entryCounts.files}）
           {!compact && ' · Ctrl/Shift 多选 · 双击打开 · 右键菜单 · 支持拖拽'}

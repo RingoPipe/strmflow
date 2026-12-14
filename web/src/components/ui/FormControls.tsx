@@ -251,7 +251,7 @@ export function FormRow({
     <div
       id={errorId}
       role="alert"
-      className="mt-1 flex items-center gap-1.5 text-xs text-red-600 dark:text-red-400"
+      className="mt-1 flex items-center gap-1.5 text-xs text-ink-danger"
     >
       <AlertCircle className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
       <span>{error}</span>
@@ -273,7 +273,7 @@ export function FormRow({
             <div className="sm:pt-1.5 text-[13px] font-medium text-slate-700 dark:text-zinc-300 flex items-center">
               <span aria-hidden="true">{label}</span>
               {required && (
-                <span className="text-red-600 dark:text-red-400 ml-0.5" aria-hidden="true">
+                <span className="text-ink-danger ml-0.5" aria-hidden="true">
                   *
                 </span>
               )}
@@ -301,7 +301,7 @@ export function FormRow({
           <label id={labelId} htmlFor={controlId} className="inline-flex items-center">
             <span>{label}</span>
             {required && (
-              <span className="text-red-600 dark:text-red-400 ml-0.5" aria-hidden="true">
+              <span className="text-ink-danger ml-0.5" aria-hidden="true">
                 *
               </span>
             )}
@@ -367,7 +367,7 @@ export function FormField({
             >
               <span>{label}</span>
               {required && (
-                <span className="text-red-600 dark:text-red-400 ml-0.5" aria-hidden="true">
+                <span className="text-ink-danger ml-0.5" aria-hidden="true">
                   *
                 </span>
               )}
@@ -378,7 +378,7 @@ export function FormField({
           <label id={labelId} htmlFor={controlId} className={labelClassName}>
             {label}
             {required && (
-              <span className="text-red-600 dark:text-red-400 ml-0.5" aria-hidden="true">
+              <span className="text-ink-danger ml-0.5" aria-hidden="true">
                 *
               </span>
             )}

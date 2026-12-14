@@ -44,6 +44,7 @@ async fn test_notify_emby_changes_dispatches_servers_concurrently() {
             refresh_on_strm: true,
             refresh_on_metadata: true,
             refresh_on_wash: true,
+            sync_subtitles_via_strm_assistant: false,
             time_delay: 1,
             path_mappings: vec![],
         });
@@ -149,6 +150,7 @@ async fn test_notify_emby_changes_and_manual_force_refresh_concurrent() {
             refresh_on_strm: true,
             refresh_on_metadata: true,
             refresh_on_wash: true,
+            sync_subtitles_via_strm_assistant: false,
             time_delay: 1,
             path_mappings: vec![],
         });
@@ -210,4 +212,287 @@ async fn test_notify_emby_changes_and_manual_force_refresh_concurrent() {
     assert_eq!(manual_logs.len(), 2);
     assert!(manual_logs[0].contains("Emby-1"));
     assert!(manual_logs[1].contains("Emby-2"));
+}
+
+#[tokio::test]
+async fn test_strm_assistant_external_subtitle_sync_manual_and_auto() {
+    use axum::{
+        extract::Query,
+        routing::{get, post},
+        Json, Router,
+    };
+    use std::collections::HashMap;
+    use std::sync::{
+        atomic::{AtomicUsize, Ordering},
+        Mutex,
+    };
+
+    let tmp_dir = tempfile::tempdir().unwrap();
+    let season_dir = tmp_dir.path().join("Show (2026)").join("Season 1");
+    std::fs::create_dir_all(&season_dir).unwrap();
+    let ep1_strm = season_dir.join("Show - S01E01.strm");
+    let ep1_sub = season_dir.join("Show - S01E01.zh.srt");
+    let ep2_strm = season_dir.join("Show - S01E02.strm");
+    std::fs::write(&ep1_strm, "https://example.invalid/ep1.mkv").unwrap();
+    std::fs::write(&ep1_sub, "1\n00:00:01,000 --> 00:00:02,000\nhello\n").unwrap();
+    std::fs::write(&ep2_strm, "https://example.invalid/ep2.mkv").unwrap();
+
+    let ep1_path = ep1_strm.to_string_lossy().replace('\\', "/");
+    let ep2_path = ep2_strm.to_string_lossy().replace('\\', "/");
+    let ep1_sub_path = ep1_sub.to_string_lossy().replace('\\', "/");
+    let season_path = season_dir.to_string_lossy().replace('\\', "/");
+
+    let sync_calls: Arc<Mutex<Vec<(String, String)>>> = Arc::new(Mutex::new(Vec::new()));
+    let native_refresh_hits = Arc::new(AtomicUsize::new(0));
+    let media_updated_hits = Arc::new(AtomicUsize::new(0));
+
+    let ep1_p = ep1_path.clone();
+    let ep2_p = ep2_path.clone();
+    let season_p = season_path.clone();
+    let sc = sync_calls.clone();
+    let nrh = native_refresh_hits.clone();
+    let muh = media_updated_hits.clone();
+
+    let app = Router::new()
+        .route(
+            "/emby/Items",
+            get(move |Query(q): Query<HashMap<String, String>>| {
+                let ep1_p = ep1_p.clone();
+                let ep2_p = ep2_p.clone();
+                let season_p = season_p.clone();
+                async move {
+                    if let Some(parent_id) = q.get("ParentId") {
+                        if parent_id == "season-1" {
+                            return Json(json!({
+                                "Items": [
+                                    {
+                                        "Id": "ep-1",
+                                        "Type": "Episode",
+                                        "Path": ep1_p,
+                                        "MediaSources": [{
+                                            "MediaStreams": [
+                                                { "Type": "Video" },
+                                                { "Type": "Audio" }
+                                            ]
+                                        }]
+                                    },
+                                    {
+                                        "Id": "ep-2",
+                                        "Type": "Episode",
+                                        "Path": ep2_p,
+                                        "MediaSources": [{
+                                            "MediaStreams": []
+                                        }]
+                                    }
+                                ]
+                            }));
+                        }
+                    }
+                    let req_path = q.get("Path").cloned().unwrap_or_default();
+                    if req_path == season_p {
+                        Json(json!({
+                            "Items": [{
+                                "Id": "season-1",
+                                "Type": "Season",
+                                "Path": season_p
+                            }]
+                        }))
+                    } else if req_path == ep1_p {
+                        Json(json!({
+                            "Items": [{
+                                "Id": "ep-1",
+                                "Type": "Episode",
+                                "Path": ep1_p,
+                                "MediaSources": [{
+                                    "MediaStreams": [
+                                        { "Type": "Video" },
+                                        { "Type": "Audio" }
+                                    ]
+                                }]
+                            }]
+                        }))
+                    } else {
+                        Json(json!({ "Items": [] }))
+                    }
+                }
+            }),
+        )
+        .route(
+            "/emby/Items/SyncMediaInfo",
+            post(
+                move |Query(q): Query<HashMap<String, String>>,
+                      Json(body): Json<serde_json::Value>| {
+                    let sc = sc.clone();
+                    async move {
+                        let id = q.get("Id").cloned().unwrap_or_default();
+                        let is_empty = body.as_array().map(|a| a.is_empty()).unwrap_or(false);
+                        sc.lock().unwrap().push((
+                            id.clone(),
+                            if is_empty {
+                                "read".into()
+                            } else {
+                                "write".into()
+                            },
+                        ));
+                        if is_empty {
+                            if id == "ep-1" {
+                                Json(json!([{
+                                    "MediaSourceInfo": {
+                                        "MediaStreams": [
+                                            { "Type": "Video" },
+                                            { "Type": "Audio" }
+                                        ]
+                                    }
+                                }]))
+                            } else {
+                                Json(json!([]))
+                            }
+                        } else {
+                            Json(body)
+                        }
+                    }
+                },
+            ),
+        )
+        .route(
+            "/emby/Items/:id/Refresh",
+            post(move || {
+                let nrh = nrh.clone();
+                async move {
+                    nrh.fetch_add(1, Ordering::SeqCst);
+                    axum::http::StatusCode::NO_CONTENT
+                }
+            }),
+        )
+        .route(
+            "/emby/Library/Media/Updated",
+            post(move || {
+                let muh = muh.clone();
+                async move {
+                    muh.fetch_add(1, Ordering::SeqCst);
+                    axum::http::StatusCode::NO_CONTENT
+                }
+            }),
+        );
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let handle = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+
+    let srv = EmbyServerConfig {
+        id: "emby-sa".into(),
+        name: "Genshin".into(),
+        enabled: true,
+        host: format!("http://{}", addr),
+        public_host: String::new(),
+        api_key: "test-key".into(),
+        refresh_on_strm: true,
+        refresh_on_metadata: true,
+        refresh_on_wash: true,
+        sync_subtitles_via_strm_assistant: true,
+        time_delay: 0,
+        path_mappings: vec![],
+    };
+
+    let dispatcher = IntegrationDispatcher::new().unwrap();
+
+    // Directory manual refresh with only sync_external_subtitles skips native refresh and ffprobe
+    let logs = dispatcher
+        .manual_force_refresh_emby_with_options(
+            std::slice::from_ref(&srv),
+            Some("emby-sa"),
+            &season_path,
+            EmbyManualRefreshOptions {
+                replace_all_metadata: false,
+                replace_all_images: false,
+                sync_external_subtitles: true,
+                extract_missing_media_info: false,
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(native_refresh_hits.load(Ordering::SeqCst), 0);
+    assert!(logs[0].contains("外挂字幕更新 1 条"), "got: {:?}", logs);
+    assert!(logs[0].contains("跳过尚无媒体信息 1 条"), "got: {:?}", logs);
+    {
+        let calls = sync_calls.lock().unwrap();
+        assert_eq!(
+            *calls,
+            vec![
+                ("ep-1".to_string(), "read".to_string()),
+                ("ep-1".to_string(), "write".to_string()),
+            ]
+        );
+    }
+
+    // Enabling extract_missing_media_info triggers single-item empty SyncMediaInfo only for ep-2
+    sync_calls.lock().unwrap().clear();
+    let logs_extract = dispatcher
+        .manual_force_refresh_emby_with_options(
+            std::slice::from_ref(&srv),
+            Some("emby-sa"),
+            &season_path,
+            EmbyManualRefreshOptions {
+                replace_all_metadata: false,
+                replace_all_images: false,
+                sync_external_subtitles: true,
+                extract_missing_media_info: true,
+            },
+        )
+        .await
+        .unwrap();
+    assert!(
+        logs_extract[0].contains("补提缺失媒体信息 1 条"),
+        "got: {:?}",
+        logs_extract
+    );
+    {
+        let calls = sync_calls.lock().unwrap();
+        let ep1_calls: Vec<&str> = calls
+            .iter()
+            .filter(|(id, _)| id == "ep-1")
+            .map(|(_, op)| op.as_str())
+            .collect();
+        let ep2_calls: Vec<&str> = calls
+            .iter()
+            .filter(|(id, _)| id == "ep-2")
+            .map(|(_, op)| op.as_str())
+            .collect();
+        assert_eq!(ep1_calls, vec!["read", "write"]);
+        assert_eq!(ep2_calls, vec!["read"]);
+    }
+
+    // Auto notify_emby_changes pairs synced external subtitle with same-directory strm
+    sync_calls.lock().unwrap().clear();
+    let sub_event = vec![DownstreamChangeEvent {
+        action: "create".into(),
+        media_kind: "metadata".into(),
+        is_dir: false,
+        cloud_rel_path: "/Drive/Show (2026)/Season 1/Show - S01E01.zh.srt".into(),
+        local_path: ep1_sub_path,
+        file_size: 64,
+    }];
+    let auto_logs = dispatcher
+        .notify_emby_changes(std::slice::from_ref(&srv), &sub_event, &[])
+        .await;
+    assert_eq!(media_updated_hits.load(Ordering::SeqCst), 1);
+    assert!(
+        auto_logs.iter().any(|l| l.contains("神医外挂字幕")),
+        "got: {:?}",
+        auto_logs
+    );
+    {
+        let calls = sync_calls.lock().unwrap();
+        assert_eq!(
+            *calls,
+            vec![
+                ("ep-1".to_string(), "read".to_string()),
+                ("ep-1".to_string(), "write".to_string()),
+            ]
+        );
+    }
+
+    handle.abort();
 }

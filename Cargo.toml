@@ -1,9 +1,10 @@
 [package]
 name = "strmflow"
-version = "0.1.0"
+version = "0.3.0"
 edition = "2021"
 description = "Unified Cloud Drive Directory Tree Monitor & Intelligent STRM Sync Engine"
 authors = ["StrmFlow"]
+license = "AGPL-3.0-only"
 
 [dependencies]
 anyhow = "1.0"
@@ -77,6 +78,12 @@ opt-level = 3
 opt-level = 3
 
 [profile.dev.package.subtle]
+opt-level = 3
+
+[profile.dev.package.rusqlite]
+opt-level = 3
+
+[profile.dev.package.libsqlite3-sys]
 opt-level = 3
 
 [profile.release]

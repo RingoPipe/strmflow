@@ -12,18 +12,18 @@ pub(super) struct IncrementalApplySnapshot {
 }
 
 #[derive(Debug, Clone)]
-pub(super) struct ResolvedCloudChange {
-    pub(super) file_id: String,
-    pub(super) is_dir: bool,
-    pub(super) old_path: Option<String>,
-    pub(super) new_path: Option<String>,
-    pub(super) old_parent_id: String,
-    pub(super) old_name: String,
-    pub(super) old_md5: String,
-    pub(super) old_size: i64,
-    pub(super) new_node: Option<CloudNode>,
+pub(crate) struct ResolvedCloudChange {
+    pub(crate) file_id: String,
+    pub(crate) is_dir: bool,
+    pub(crate) old_path: Option<String>,
+    pub(crate) new_path: Option<String>,
+    pub(crate) old_parent_id: String,
+    pub(crate) old_name: String,
+    pub(crate) old_md5: String,
+    pub(crate) old_size: i64,
+    pub(crate) new_node: Option<CloudNode>,
     #[allow(dead_code)]
-    pub(super) deleted_subtree_files: usize,
+    pub(crate) deleted_subtree_files: usize,
 }
 
 /// In-memory view of staged incremental mutations applied on top of SQLite `gd_nodes`.

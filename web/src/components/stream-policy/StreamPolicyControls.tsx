@@ -8,7 +8,7 @@ const segmentWrapCls =
 const segmentBtnCls = (active: boolean) =>
   `px-2.5 py-1 rounded text-xs font-medium transition-colors ${
     active
-      ? 'bg-blue-50 dark:bg-blue-950/70 text-blue-600 dark:text-blue-400'
+      ? 'bg-surface-info text-ink-info'
       : 'text-ink-muted hover:text-slate-900 dark:hover:text-zinc-200'
   }`;
 

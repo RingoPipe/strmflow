@@ -110,7 +110,7 @@ export function DriveDuplicatesTab({ ctrl }: { ctrl: DriveTreeController }) {
             className="text-left rounded-lg border border-slate-200 dark:border-zinc-800 bg-surface-card px-3 py-2 hover:border-blue-400 transition-colors"
           >
             <div className="text-[11px] text-ink-muted">同名目录（优先合并）</div>
-            <div className="mt-0.5 font-mono text-lg font-semibold text-blue-600 dark:text-blue-400">
+            <div className="mt-0.5 font-mono text-lg font-semibold text-ink-info">
               {dupSummary.duplicate_dir_groups}
             </div>
           </button>
@@ -120,7 +120,7 @@ export function DriveDuplicatesTab({ ctrl }: { ctrl: DriveTreeController }) {
             className="text-left rounded-lg border border-slate-200 dark:border-zinc-800 bg-surface-card px-3 py-2 hover:border-emerald-400 transition-colors"
           >
             <div className="text-[11px] text-ink-muted">同名同大小文件</div>
-            <div className="mt-0.5 font-mono text-lg font-semibold text-emerald-600 dark:text-emerald-400">
+            <div className="mt-0.5 font-mono text-lg font-semibold text-ink-success">
               {dupSummary.duplicate_file_identical_groups}
             </div>
           </button>
@@ -140,7 +140,7 @@ export function DriveDuplicatesTab({ ctrl }: { ctrl: DriveTreeController }) {
             className="text-left rounded-lg border border-slate-200 dark:border-zinc-800 bg-surface-card px-3 py-2 hover:border-amber-400 transition-colors"
           >
             <div className="text-[11px] text-ink-muted">重名含 0B 空文件</div>
-            <div className="mt-0.5 font-mono text-lg font-semibold text-amber-600 dark:text-amber-400">
+            <div className="mt-0.5 font-mono text-lg font-semibold text-ink-warning">
               {dupSummary.duplicate_file_zero_groups}
             </div>
           </button>

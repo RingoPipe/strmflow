@@ -184,7 +184,7 @@ export function SyncCloudAdvancedSection({
                 <div
                   key={`e-${i}`}
                   role="alert"
-                  className="px-3.5 py-1.5 text-red-600 dark:text-red-400 bg-red-50/40 dark:bg-red-950/20"
+                  className="px-3.5 py-1.5 text-ink-danger bg-surface-danger"
                 >
                   [失败] {err}
                 </div>
@@ -194,11 +194,7 @@ export function SyncCloudAdvancedSection({
                 return (
                   <div key={`m-${i}`} className="px-3.5 py-1.5 space-y-0.5">
                     <div className="text-slate-700 dark:text-zinc-200 break-all">{line1}</div>
-                    {line2 && (
-                      <div className="text-emerald-600/90 dark:text-emerald-400/85 pl-3 break-all">
-                        {line2}
-                      </div>
-                    )}
+                    {line2 && <div className="text-ink-success pl-3 break-all">{line2}</div>}
                   </div>
                 );
               })}

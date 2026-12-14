@@ -260,7 +260,26 @@ fn is_in_data_dir_lexical(data_dir: Option<&Path>, p: &Path) -> bool {
     };
     let clean_p = lexical_normalize(&strip_windows_verbatim_prefix(p));
     let clean_dd = lexical_normalize(&strip_windows_verbatim_prefix(data_dir));
-    clean_p == clean_dd || clean_p.starts_with(&clean_dd)
+    #[cfg(not(windows))]
+    {
+        clean_p == clean_dd || clean_p.starts_with(&clean_dd)
+    }
+    #[cfg(windows)]
+    {
+        if clean_p == clean_dd || clean_p.starts_with(&clean_dd) {
+            return true;
+        }
+        let p_norm = path_to_display_slash(&clean_p)
+            .trim_end_matches('/')
+            .to_ascii_lowercase();
+        let dd_norm = path_to_display_slash(&clean_dd)
+            .trim_end_matches('/')
+            .to_ascii_lowercase();
+        !dd_norm.is_empty()
+            && (p_norm == dd_norm
+                || (p_norm.starts_with(&dd_norm)
+                    && p_norm.as_bytes().get(dd_norm.len()) == Some(&b'/')))
+    }
 }
 
 fn is_in_data_dir_path(data_dir: Option<&Path>, p: &Path) -> bool {
@@ -697,6 +716,7 @@ pub fn validate_log_dir(coord: &SyncCoordinator, raw_path: &str) -> Result<PathB
 #[derive(Clone, Debug)]
 pub struct MountSignFilePolicy {
     pub data_dir: Option<PathBuf>,
+    pub raw_data_dir: Option<PathBuf>,
     pub allowed_local_roots: Vec<PathBuf>,
 }
 
@@ -704,6 +724,7 @@ impl MountSignFilePolicy {
     pub fn from_coordinator(coord: &SyncCoordinator) -> Self {
         Self {
             data_dir: coord.db.data_dir().map(Path::to_path_buf),
+            raw_data_dir: coord.db.raw_data_dir().map(Path::to_path_buf),
             allowed_local_roots: coord.allowed_local_roots.clone(),
         }
     }
@@ -752,7 +773,9 @@ pub fn validate_mount_sign_file_lexical(
             trimmed
         );
     }
-    if is_in_data_dir_lexical(policy.data_dir.as_deref(), path) {
+    if is_in_data_dir_lexical(policy.data_dir.as_deref(), path)
+        || is_in_data_dir_lexical(policy.raw_data_dir.as_deref(), path)
+    {
         bail!(
             "{}禁止将应用数据目录路径 '{}' 用作挂载标志文件",
             ACCESS_DENIED_PREFIX,
@@ -1116,6 +1139,88 @@ pub(super) fn resolve_allowed_existing_strict_descendant_with_roots(
         raw_path,
         allowed_roots,
     )
+}
+
+#[derive(Debug, Clone)]
+pub(super) struct ResolvedLocalMutationPath {
+    /// Non-dereferenced entry path (`canon_parent.join(fname)` for symlinks, `canon` otherwise).
+    pub entry_path: PathBuf,
+    /// Canonicalized target path for reading content or inspecting target type.
+    pub target_path: PathBuf,
+    /// Whether `entry_path` itself is a symlink.
+    pub is_symlink: bool,
+}
+
+/// Resolves an existing local path for mutating operations (delete, rename, move, upload-move).
+/// For confined symlinks, validates that the target stays inside `allowed_roots` and is not
+/// dangling, then returns the non-dereferenced symlink entry path so mutations act on the link
+/// itself without modifying or unlinking the underlying target.
+pub(super) fn resolve_allowed_existing_mutation_path_with_roots(
+    coord: &SyncCoordinator,
+    raw_path: &str,
+    allowed_roots: &[PathBuf],
+) -> Result<ResolvedLocalMutationPath> {
+    let trimmed = raw_path.trim();
+    if trimmed.is_empty() || trimmed.contains('\0') {
+        bail!("{}路径不能为空或包含非法字符", ACCESS_DENIED_PREFIX);
+    }
+    let stripped = strip_trailing_separators(Path::new(trimmed));
+    if let Ok(meta) = std::fs::symlink_metadata(&stripped) {
+        if meta.file_type().is_symlink() {
+            let target_path =
+                resolve_allowed_existing_path_with_roots(coord, trimmed, allowed_roots)?;
+            let parent = stripped
+                .parent()
+                .ok_or_else(|| anyhow!("{}无法解析符号链接父目录", ACCESS_DENIED_PREFIX))?;
+            let canon_parent = resolve_allowed_existing_path_with_roots(
+                coord,
+                &parent.to_string_lossy(),
+                allowed_roots,
+            )?;
+            let fname = stripped
+                .file_name()
+                .ok_or_else(|| anyhow!("{}非法符号链接名称", ACCESS_DENIED_PREFIX))?;
+            let entry_path = canon_parent.join(fname);
+            if allowed_roots
+                .iter()
+                .any(|root| root.starts_with(&entry_path))
+            {
+                bail!(
+                    "{}禁止删除、重命名或移动已配置的本地根目录或其祖先目录 '{}'",
+                    ACCESS_DENIED_PREFIX,
+                    trimmed
+                );
+            }
+            if overlaps_data_dir(coord, Path::new(trimmed)) || overlaps_data_dir(coord, &entry_path)
+            {
+                bail!(
+                    "{}禁止删除、重命名或移动应用数据目录或其祖先目录 '{}'",
+                    ACCESS_DENIED_PREFIX,
+                    trimmed
+                );
+            }
+            if is_protected_system_path(&entry_path) {
+                bail!(
+                    "{}禁止操作受保护的系统路径 '{}'",
+                    ACCESS_DENIED_PREFIX,
+                    trimmed
+                );
+            }
+            return Ok(ResolvedLocalMutationPath {
+                entry_path,
+                target_path,
+                is_symlink: true,
+            });
+        }
+    }
+
+    let canon =
+        resolve_allowed_existing_strict_descendant_with_roots(coord, trimmed, allowed_roots)?;
+    Ok(ResolvedLocalMutationPath {
+        entry_path: canon.clone(),
+        target_path: canon,
+        is_symlink: false,
+    })
 }
 
 pub async fn resolve_allowed_existing_path(
@@ -1862,6 +1967,7 @@ mod tests {
         // 1. Operator-restricted policy (STRMFLOW_ALLOWED_LOCAL_ROOTS = allowed_dir, rclone_dir)
         let restricted = MountSignFilePolicy {
             data_dir: Some(data_dir.clone()),
+            raw_data_dir: None,
             allowed_local_roots: vec![allowed_dir.clone(), rclone_dir.clone()],
         };
         assert!(
@@ -1890,6 +1996,7 @@ mod tests {
         // 2. Unrestricted self-hosted policy (STRMFLOW_ALLOWED_LOCAL_ROOTS unset)
         let unrestricted = MountSignFilePolicy {
             data_dir: Some(data_dir.clone()),
+            raw_data_dir: None,
             allowed_local_roots: Vec::new(),
         };
         assert!(validate_mount_sign_file_with_policy(

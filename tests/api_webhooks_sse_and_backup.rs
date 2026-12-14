@@ -1215,6 +1215,7 @@ async fn test_gd_webhook_change_dispatch_and_emby_webhook_poster_guardrails() {
         refresh_on_strm: true,
         refresh_on_metadata: true,
         refresh_on_wash: true,
+        sync_subtitles_via_strm_assistant: false,
         path_mappings: Vec::new(),
     }];
     let save_emby = srv

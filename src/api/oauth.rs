@@ -1,5 +1,5 @@
 use super::config::{redact_account, resolve_oauth_draft_secrets};
-use super::{err_resp, internal_err, ApiResult, ApiState};
+use super::{bad_request_err, err_resp, internal_err, ApiResult, ApiState};
 use crate::gdrive::GoogleDriveHub;
 use crate::models::*;
 use axum::{
@@ -86,7 +86,14 @@ async fn generate_oauth_url(
     Json(draft): Json<OAuthAppDraft>,
 ) -> ApiResult<serde_json::Value> {
     let mut cfg = st.coord.db.load_config().map_err(internal_err)?;
-    let draft = resolve_oauth_draft_secrets(&st, draft, &cfg.oauth_draft).await;
+    let mut draft = resolve_oauth_draft_secrets(&st, draft, &cfg.oauth_draft).await;
+    if draft.redirect_uri.trim().is_empty() {
+        if !cfg.server.oauth_redirect_uri.trim().is_empty() {
+            draft.redirect_uri = cfg.server.oauth_redirect_uri.trim().to_string();
+        } else if !cfg.oauth_draft.redirect_uri.trim().is_empty() {
+            draft.redirect_uri = cfg.oauth_draft.redirect_uri.trim().to_string();
+        }
+    }
     if draft.client_id.trim().is_empty() || draft.client_secret.trim().is_empty() {
         return Err(err_resp(
             StatusCode::BAD_REQUEST,
@@ -206,6 +213,91 @@ fn render_oauth_success_html(is_reauth: bool, name: &str, email: &str) -> String
     )
 }
 
+fn normalized_oauth_callback_path(raw_uri: &str) -> Option<String> {
+    let trimmed = raw_uri.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let parsed = url::Url::parse(trimmed).ok()?;
+    if !matches!(parsed.scheme(), "http" | "https") {
+        return None;
+    }
+    let normalized = parsed.path().trim_end_matches('/');
+    if normalized.is_empty() {
+        return None;
+    }
+    Some(normalized.to_string())
+}
+
+fn parse_oauth_callback_query(raw_query: Option<&str>) -> OAuthCallbackQuery {
+    let mut query = OAuthCallbackQuery {
+        code: String::new(),
+        state: String::new(),
+        error: String::new(),
+    };
+    if let Some(qs) = raw_query {
+        for (k, v) in url::form_urlencoded::parse(qs.as_bytes()) {
+            match k.as_ref() {
+                "code" => query.code = v.into_owned(),
+                "state" => query.state = v.into_owned(),
+                "error" => query.error = v.into_owned(),
+                _ => {}
+            }
+        }
+    }
+    query
+}
+
+/// Dynamically routes an unmatched GET request to the OAuth callback handler when
+/// its path matches either the globally configured `server.oauth_redirect_uri` or an
+/// active pending OAuth state's `redirect_uri` (for example `/api/auth/callback`).
+pub(super) async fn maybe_handle_dynamic_oauth_callback(
+    st: &ApiState,
+    method: &axum::http::Method,
+    uri: &axum::http::Uri,
+) -> Option<Response> {
+    if method != axum::http::Method::GET {
+        return None;
+    }
+    let request_path = uri.path().trim_end_matches('/');
+    if request_path.is_empty() || request_path == "/api/oauth/callback" {
+        return None;
+    }
+
+    let q = parse_oauth_callback_query(uri.query());
+    if q.code.is_empty() && q.state.is_empty() && q.error.is_empty() {
+        return None;
+    }
+
+    let now = Utc::now();
+    let matched_pending = {
+        let mut states = st.oauth_states.lock();
+        prune_oauth_states(&mut states, now, MAX_OAUTH_STATES);
+        let state_key = q.state.trim();
+        !state_key.is_empty()
+            && states.get(state_key).is_some_and(|pending| {
+                normalized_oauth_callback_path(&pending.draft.redirect_uri).as_deref()
+                    == Some(request_path)
+            })
+    };
+
+    let matched_configured = matched_pending
+        || st
+            .coord
+            .db
+            .load_config()
+            .ok()
+            .and_then(|cfg| normalized_oauth_callback_path(&cfg.server.oauth_redirect_uri))
+            .as_deref()
+            == Some(request_path);
+
+    if !matched_configured {
+        return None;
+    }
+
+    Some(handle_oauth_callback(State(st.clone()), Query(q)).await)
+}
+
 async fn handle_oauth_callback(
     State(st): State<ApiState>,
     Query(q): Query<OAuthCallbackQuery>,
@@ -259,7 +351,7 @@ async fn handle_oauth_callback(
             StatusCode::OK,
             format!(
                 "<html><head><meta charset='utf-8'></head><body style='font-family:sans-serif;padding:40px'><h2>OAuth 令牌交换失败</h2><pre>{}</pre><a href='/'>返回控制台重试</a></body></html>",
-                escape_html(&e.to_string())
+                escape_html(&e.message())
             ),
         ),
     }
@@ -275,7 +367,7 @@ fn parse_manual_oauth_code_and_state(
     raw: &str,
 ) -> Result<(String, Option<String>), (StatusCode, Json<serde_json::Value>)> {
     if raw.starts_with("http://") || raw.starts_with("https://") {
-        let u = url::Url::parse(raw).map_err(internal_err)?;
+        let u = url::Url::parse(raw).map_err(bad_request_err)?;
         let code = u
             .query_pairs()
             .find(|(k, _)| k == "code")
@@ -299,21 +391,47 @@ async fn exchange_oauth_code_manual(
     let raw = req.code_or_url.trim();
     let (extracted_code, extracted_state) = parse_manual_oauth_code_and_state(raw)?;
 
-    if let Some(state_key) = extracted_state.as_deref() {
+    let pending_draft = extracted_state.as_deref().and_then(|state_key| {
         let now = Utc::now();
         let mut states = st.oauth_states.lock();
         prune_oauth_states(&mut states, now, MAX_OAUTH_STATES);
-        states.remove(state_key);
-    }
+        states.remove(state_key).map(|p| p.draft)
+    });
 
-    let existing_draft = st.coord.db.load_config().map_err(internal_err)?.oauth_draft;
-    let draft = match req.draft {
-        Some(d) => resolve_oauth_draft_secrets(&st, d, &existing_draft).await,
-        None => existing_draft,
+    let cfg = st.coord.db.load_config().map_err(internal_err)?;
+    let existing_draft = cfg.oauth_draft;
+    let mut draft = if let Some(mut pd) = pending_draft {
+        if let Some(req_remark) = req
+            .draft
+            .as_ref()
+            .map(|d| d.account_remark.trim())
+            .filter(|s| !s.is_empty())
+        {
+            pd.account_remark = req_remark.to_string();
+        }
+        pd
+    } else {
+        match req.draft {
+            Some(d) => resolve_oauth_draft_secrets(&st, d, &existing_draft).await,
+            None => existing_draft.clone(),
+        }
     };
+    if draft.redirect_uri.trim().is_empty() {
+        if !cfg.server.oauth_redirect_uri.trim().is_empty() {
+            draft.redirect_uri = cfg.server.oauth_redirect_uri.trim().to_string();
+        } else if !existing_draft.redirect_uri.trim().is_empty() {
+            draft.redirect_uri = existing_draft.redirect_uri.trim().to_string();
+        }
+    }
+    if draft.client_id.trim().is_empty() || draft.client_secret.trim().is_empty() {
+        return Err(err_resp(
+            StatusCode::BAD_REQUEST,
+            "请先填写 Google OAuth Client ID 与 Client Secret（或选择复用已有 OAuth 账号凭证）",
+        ));
+    }
     let acc = finish_oauth_exchange(&st, &draft, &extracted_code)
         .await
-        .map_err(internal_err)?;
+        .map_err(OAuthExchangeError::into_api_error)?;
     Ok(Json(redact_account(acc)))
 }
 
@@ -381,11 +499,31 @@ fn apply_oauth_exchange_to_account(
     }
 }
 
+enum OAuthExchangeError {
+    Client(anyhow::Error),
+    Internal(anyhow::Error),
+}
+
+impl OAuthExchangeError {
+    fn message(&self) -> String {
+        match self {
+            Self::Client(e) | Self::Internal(e) => e.to_string(),
+        }
+    }
+
+    fn into_api_error(self) -> (StatusCode, Json<serde_json::Value>) {
+        match self {
+            Self::Client(e) => bad_request_err(e),
+            Self::Internal(e) => internal_err(e),
+        }
+    }
+}
+
 async fn finish_oauth_exchange(
     st: &ApiState,
     draft: &OAuthAppDraft,
     code: &str,
-) -> anyhow::Result<GoogleAccount> {
+) -> Result<GoogleAccount, OAuthExchangeError> {
     let (_access, refresh, granted_scope) = st
         .coord
         .gdrive
@@ -395,14 +533,16 @@ async fn finish_oauth_exchange(
             &draft.redirect_uri,
             code,
         )
-        .await?;
+        .await
+        .map_err(OAuthExchangeError::Client)?;
 
     let target_id = draft.target_account_id.trim();
     let existing = if !target_id.is_empty() {
         st.coord
             .db
             .get_account(target_id)
-            .await?
+            .await
+            .map_err(OAuthExchangeError::Internal)?
             .filter(|a| !a.is_service_account())
     } else {
         None
@@ -415,7 +555,11 @@ async fn finish_oauth_exchange(
             acc.email = email;
         }
     }
-    st.coord.db.upsert_account(&acc).await?;
+    st.coord
+        .db
+        .upsert_account(&acc)
+        .await
+        .map_err(OAuthExchangeError::Internal)?;
     st.coord.gdrive.invalidate_account_cache(&acc.id);
     st.coord.emit_log(
         "SUCCESS",

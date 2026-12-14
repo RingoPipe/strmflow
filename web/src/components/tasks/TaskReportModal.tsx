@@ -210,7 +210,7 @@ export function TaskReportModal({
           </div>
         )}
 
-        <div className="max-h-56 overflow-y-auto rounded bg-zinc-950 p-3 font-mono text-xs text-zinc-200 space-y-1">
+        <div className="max-h-56 overflow-y-auto rounded bg-surface-terminal p-3 font-mono text-xs text-zinc-200 space-y-1">
           {report.sample_actions.length ? (
             report.sample_actions.map((s, i) => <div key={i}>{s}</div>)
           ) : (

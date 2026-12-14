@@ -144,7 +144,7 @@ export function ServiceHealthTasksPanel({
                     </button>
                   </td>
                   <td className={`${tableTdCls} whitespace-nowrap`}>
-                    <span className="rounded-md bg-blue-50 dark:bg-blue-950/60 px-2 py-0.5 font-mono text-xs font-medium text-blue-600 dark:text-blue-400 uppercase">
+                    <span className="rounded-md bg-surface-info px-2 py-0.5 font-mono text-xs font-medium text-ink-info uppercase">
                       {t.strm_mode === 'local' ? 'LOCAL 挂载' : t.cloud_link_type}
                     </span>
                   </td>

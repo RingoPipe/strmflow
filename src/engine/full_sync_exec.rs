@@ -172,6 +172,7 @@ struct LocalOnlyMetaItem {
 }
 
 struct OrphanScanResult {
+    expected_strm_count: usize,
     stale_strms: Vec<(PathBuf, PathBuf)>,
     local_only_metas: Vec<LocalOnlyMetaItem>,
 }
@@ -458,10 +459,9 @@ impl SyncCoordinator {
             .await?;
         self.execute_or_guard_orphan_strms(
             &task,
-            dry_run,
-            drive_lock_held,
+            &run_ctx,
+            orphans.expected_strm_count,
             orphans.stale_strms,
-            &task_ctrl,
             &mut state,
         )
         .await?;
@@ -1382,33 +1382,14 @@ impl SyncCoordinator {
         if !out.expected_meta_paths.insert(dst_meta.clone()) {
             return;
         }
-        let local_exists = dst_meta.exists();
-        let same_content = if !local_exists {
-            false
-        } else if !node.md5_checksum.is_empty() {
-            compute_file_md5(&dst_meta)
-                .map(|m| m.eq_ignore_ascii_case(&node.md5_checksum))
-                .unwrap_or(false)
-        } else {
-            dst_meta.metadata().map(|md| md.len() as i64).unwrap_or(-1) == node.size
-        };
-        let local_mtime = dst_meta
-            .metadata()
-            .and_then(|md| md.modified())
-            .ok()
-            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-            .map(|d| d.as_secs() as i64)
-            .unwrap_or(0);
         let can_upload = ctx.rules.upload_exts.contains(ext) && !is_stream_tech_cache(&node.name);
-        let dec = evaluate_alive_metadata(
+        let dec = evaluate_cloud_alive_metadata(
             &ctx.scoped_task,
-            AliveMetaInput {
-                cloud_exists: true,
-                local_exists,
-                same_content,
+            CloudAliveMetaInput {
+                local_path: &dst_meta,
+                cloud_size: node.size,
+                cloud_md5: &node.md5_checksum,
                 cloud_mtime: node.modified_time,
-                local_mtime,
-                cloud_explicitly_deleted_event: false,
                 allowed_for_upload: can_upload,
             },
         );
@@ -1534,19 +1515,21 @@ impl SyncCoordinator {
         task_ctrl: &Arc<JobControl>,
         state: &mut FullSyncRunState,
     ) -> Result<OrphanScanResult> {
+        let expected_strm_count = state.expected_strm_paths.len();
         // CRITICAL: Never run orphan cleanup if cancelled midway, otherwise un-scanned
         // existing STRMs would be falsely treated as orphans and deleted!
         if state.was_cancelled {
             self.record_cancelled_orphan_skip(task, &mut state.stats);
             return Ok(OrphanScanResult {
+                expected_strm_count,
                 stale_strms: Vec::new(),
                 local_only_metas: Vec::new(),
             });
         }
 
         let roots_bg = state.scanned_roots.clone();
-        let exp_strms_bg = state.expected_strm_paths.clone();
-        let exp_metas_bg = state.expected_meta_paths.clone();
+        let exp_strms_bg = std::mem::take(&mut state.expected_strm_paths);
+        let exp_metas_bg = std::mem::take(&mut state.expected_meta_paths);
         let meta_exts_bg = rules.meta_exts.clone();
         let ctrl_bg = task_ctrl.clone();
         let (scan_result, orphan_cancelled) = tokio::task::spawn_blocking(move || {
@@ -1565,6 +1548,7 @@ impl SyncCoordinator {
             state.was_cancelled = true;
             self.record_cancelled_orphan_skip(task, &mut state.stats);
             return Ok(OrphanScanResult {
+                expected_strm_count,
                 stale_strms: Vec::new(),
                 local_only_metas: Vec::new(),
             });
@@ -1632,6 +1616,7 @@ impl SyncCoordinator {
         }
         (
             OrphanScanResult {
+                expected_strm_count: expected_strms.len(),
                 stale_strms,
                 local_only_metas,
             },
@@ -1656,13 +1641,15 @@ impl SyncCoordinator {
     async fn execute_or_guard_orphan_strms(
         &self,
         task: &SyncTask,
-        dry_run: bool,
-        drive_lock_held: bool,
+        ctx: &FullSyncRunCtx<'_>,
+        expected_strm_count: usize,
         stale_strms: Vec<(PathBuf, PathBuf)>,
-        task_ctrl: &Arc<JobControl>,
         state: &mut FullSyncRunState,
     ) -> Result<()> {
-        let total_existing = state.expected_strm_paths.len() + stale_strms.len();
+        let dry_run = ctx.dry_run;
+        let drive_lock_held = ctx.drive_lock_held;
+        let task_ctrl = ctx.task_ctrl;
+        let total_existing = expected_strm_count + stale_strms.len();
         let cb_reason = if dry_run || state.was_cancelled {
             None
         } else {
@@ -1676,13 +1663,13 @@ impl SyncCoordinator {
             )
         };
 
-        if let Some(reason) = cb_reason {
+        if let Some(trigger) = cb_reason {
             let batch = PendingApprovalBatch {
                 id: Uuid::new_v4().to_string(),
                 task_id: task.id.clone(),
                 task_name: task.name.clone(),
                 created_at: Utc::now(),
-                reason,
+                reason: trigger.message,
                 delete_strm_paths: stale_strms
                     .iter()
                     .map(|(p, _)| p.to_string_lossy().to_string())
@@ -1697,6 +1684,7 @@ impl SyncCoordinator {
                 self.db.save_pending_approval(&batch).await?;
             }
             state.stats.circuit_breaker_triggered = true;
+            crate::metrics::record_circuit_breaker_trigger("full_sync", trigger.reason.as_str());
             state.stats.pending_approval_id = Some(batch.id);
             self.emit_log("WARN", "DeleteGuard", &batch.reason);
             state.extra_broadcasts.push(PendingBroadcast {
@@ -2116,11 +2104,220 @@ impl SyncCoordinator {
             drive_id: task.drive_id.clone(),
             protected_roots,
             downstream_events,
-            summary_title: "StrmFlow 全量同步报告".into(),
             broadcast_event: "sync_task".into(),
             broadcast_title: "StrmFlow 同步任务完成".into(),
             stats: stats.clone(),
             extra_broadcasts,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::gdrive::GoogleDriveHub;
+    use crate::integrations::IntegrationDispatcher;
+
+    fn make_orphan_test_task(strm_root: &Path) -> SyncTask {
+        SyncTask {
+            id: format!("orphan_task_{}", Uuid::new_v4().simple()),
+            name: "OrphanScanTask".into(),
+            enabled: true,
+            drive_id: String::new(),
+            cloud_monitor_path: "/MediaDrive".into(),
+            cloud_monitor_folder_id: String::new(),
+            local_mount_root: String::new(),
+            strm_output_dir: strm_root.to_string_lossy().to_string(),
+            folder_mappings: vec![],
+            mount_check_group_id: String::new(),
+            realtime_webhook_enabled: true,
+            poll_interval_seconds: 300,
+            full_sync_interval_hours: 0,
+            num_threads: 0,
+            meta_download_cap: 0,
+            meta_upload_streams: 0,
+            meta_upload_cap: 0,
+            strm_mode: StrmMode::Local,
+            cloud_link_type: CloudLinkType::Alist,
+            cloud_base_url: String::new(),
+            cloud_url_suffix: String::new(),
+            strm_strip_prefix: String::new(),
+            strm_exts: ".mkv".into(),
+            min_video_size_mb: 0,
+            exclude_keywords: String::new(),
+            skip_bdmv_fragments: true,
+            force_overwrite_strm: false,
+            download_missing_meta: true,
+            meta_download_source: MetaDownloadSource::DriveApi,
+            meta_exts: ".nfo,.jpg".into(),
+            conflict_policy: MetaConflictPolicy::CloudOverwrite,
+            local_only_policy: MetaLocalOnlyPolicy::KeepLocal,
+            upload_meta_whitelist: ".nfo".into(),
+            enable_paired_orphan_gc: false,
+            protect_subtitles_on_delete: true,
+            clean_empty_folders: false,
+            direct_folder_delete_fastpath: true,
+            circuit_breaker_enabled: true,
+            max_delete_count: 100,
+            max_delete_ratio: 0.40,
+            last_run_at: None,
+            last_status: String::new(),
+        }
+    }
+
+    fn make_run_state(
+        strm_root: &Path,
+        expected_strm_paths: HashSet<PathBuf>,
+        expected_meta_paths: HashSet<PathBuf>,
+    ) -> FullSyncRunState {
+        FullSyncRunState {
+            stats: SyncExecutionStats::default(),
+            was_cancelled: false,
+            scanned_entries_total: 0,
+            last_progress_report: Instant::now(),
+            expected_strm_paths,
+            expected_meta_paths,
+            downstream_events: Vec::new(),
+            extra_broadcasts: Vec::new(),
+            scanned_roots: vec![(strm_root.to_path_buf(), "/MediaDrive".into())],
+            folder_id_cache: HashMap::new(),
+            cached_read_pool: None,
+            pending_meta_dls: Vec::new(),
+            pending_overwrite_meta_ups: Vec::new(),
+            pending_local_meta_ups: Vec::new(),
+        }
+    }
+
+    #[tokio::test]
+    async fn test_scan_orphan_files_moves_expected_sets_and_preserves_circuit_breaker_parity() {
+        let tmp = tempfile::tempdir().unwrap();
+        let db = Database::open(&tmp.path().join("test.db")).unwrap();
+        let gdrive = GoogleDriveHub::new("", 4.0).unwrap();
+        let dispatcher = IntegrationDispatcher::new().unwrap();
+        let coord = SyncCoordinator::new(db.clone(), gdrive, dispatcher);
+        let ctrl = Arc::new(JobControl::new());
+
+        // Case A: 95 expected STRMs + 55 stale STRMs -> total_existing = 150, ratio = 55/150 = 36.7% < 40%.
+        // If expected_strm_count were lost after std::mem::take, total_existing would drop to 55 and falsely trigger.
+        let root_a = tmp.path().join("case_a");
+        std::fs::create_dir_all(&root_a).unwrap();
+        let mut expected_strms_a = HashSet::new();
+        for i in 0..95 {
+            let p = root_a.join(format!("keep_{:03}.strm", i));
+            std::fs::write(&p, b"/mnt/keep.mkv").unwrap();
+            expected_strms_a.insert(p);
+        }
+        for i in 0..55 {
+            let p = root_a.join(format!("stale_{:03}.strm", i));
+            std::fs::write(&p, b"/mnt/stale.mkv").unwrap();
+        }
+        let expected_meta_a = root_a.join("keep_000.nfo");
+        let local_only_meta_a = root_a.join("extra_local.nfo");
+        std::fs::write(&expected_meta_a, b"<movie/>").unwrap();
+        std::fs::write(&local_only_meta_a, b"<movie/>").unwrap();
+        let mut expected_metas_a = HashSet::new();
+        expected_metas_a.insert(expected_meta_a);
+
+        let task_a = make_orphan_test_task(&root_a);
+        let rules_a = FullSyncRules::from_task(&task_a);
+        let mut state_a = make_run_state(&root_a, expected_strms_a, expected_metas_a);
+        let orphans_a = coord
+            .scan_orphan_files(&task_a, &rules_a, &ctrl, &mut state_a)
+            .await
+            .unwrap();
+
+        assert!(
+            state_a.expected_strm_paths.is_empty(),
+            "expected_strm_paths should be moved out via std::mem::take"
+        );
+        assert!(
+            state_a.expected_meta_paths.is_empty(),
+            "expected_meta_paths should be moved out via std::mem::take"
+        );
+        assert_eq!(orphans_a.expected_strm_count, 95);
+        assert_eq!(orphans_a.stale_strms.len(), 55);
+        assert_eq!(orphans_a.local_only_metas.len(), 1);
+        assert_eq!(orphans_a.local_only_metas[0].local_path, local_only_meta_a);
+
+        let ctx_a = FullSyncRunCtx {
+            mode: SyncTriggerMode::FullTree,
+            mode_label: "全量树同步",
+            friendly_action: "全量同步",
+            dry_run: false,
+            duplicate_policy: DuplicateStrmPolicy::Skip,
+            skip_empty_history: false,
+            drive_lock_held: true,
+            rules: &rules_a,
+            task_job_id: "job-a",
+            task_ctrl: &ctrl,
+        };
+        coord
+            .execute_or_guard_orphan_strms(
+                &task_a,
+                &ctx_a,
+                orphans_a.expected_strm_count,
+                orphans_a.stale_strms,
+                &mut state_a,
+            )
+            .await
+            .unwrap();
+        assert!(!state_a.stats.circuit_breaker_triggered);
+        assert_eq!(state_a.stats.strm_deleted, 55);
+
+        // Case B: 45 expected STRMs + 55 stale STRMs -> total_existing = 100, ratio = 55/100 = 55% >= 40%.
+        // Circuit breaker must trigger and leave all stale STRMs untouched.
+        let root_b = tmp.path().join("case_b");
+        std::fs::create_dir_all(&root_b).unwrap();
+        let mut expected_strms_b = HashSet::new();
+        for i in 0..45 {
+            let p = root_b.join(format!("keep_{:03}.strm", i));
+            std::fs::write(&p, b"/mnt/keep.mkv").unwrap();
+            expected_strms_b.insert(p);
+        }
+        let mut stale_paths_b = Vec::new();
+        for i in 0..55 {
+            let p = root_b.join(format!("stale_{:03}.strm", i));
+            std::fs::write(&p, b"/mnt/stale.mkv").unwrap();
+            stale_paths_b.push(p);
+        }
+
+        let task_b = make_orphan_test_task(&root_b);
+        let rules_b = FullSyncRules::from_task(&task_b);
+        let mut state_b = make_run_state(&root_b, expected_strms_b, HashSet::new());
+        let orphans_b = coord
+            .scan_orphan_files(&task_b, &rules_b, &ctrl, &mut state_b)
+            .await
+            .unwrap();
+
+        assert!(state_b.expected_strm_paths.is_empty());
+        assert_eq!(orphans_b.expected_strm_count, 45);
+        assert_eq!(orphans_b.stale_strms.len(), 55);
+
+        let ctx_b = FullSyncRunCtx {
+            mode: SyncTriggerMode::FullTree,
+            mode_label: "全量树同步",
+            friendly_action: "全量同步",
+            dry_run: false,
+            duplicate_policy: DuplicateStrmPolicy::Skip,
+            skip_empty_history: false,
+            drive_lock_held: true,
+            rules: &rules_b,
+            task_job_id: "job-b",
+            task_ctrl: &ctrl,
+        };
+        coord
+            .execute_or_guard_orphan_strms(
+                &task_b,
+                &ctx_b,
+                orphans_b.expected_strm_count,
+                orphans_b.stale_strms,
+                &mut state_b,
+            )
+            .await
+            .unwrap();
+        assert!(state_b.stats.circuit_breaker_triggered);
+        assert!(state_b.stats.pending_approval_id.is_some());
+        assert_eq!(state_b.stats.strm_deleted, 0);
+        assert!(stale_paths_b.iter().all(|p| p.exists()));
     }
 }

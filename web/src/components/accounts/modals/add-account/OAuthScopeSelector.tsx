@@ -88,7 +88,7 @@ export function OAuthScopeSelector({ perms, onChange }: OAuthScopeSelectorProps)
         </div>
 
         {buildCustomOAuthScopes(perms).length === 0 && (
-          <div className="rounded-md bg-red-50 dark:bg-red-950/40 px-2.5 py-1.5 text-[11px] text-red-600 dark:text-red-300">
+          <div className="rounded-md bg-surface-danger px-2.5 py-1.5 text-[11px] text-ink-danger">
             请至少选择一项授权权限后再点击生成授权链接。
           </div>
         )}

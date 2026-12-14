@@ -1,9 +1,15 @@
 import { useEffect, useMemo, useReducer } from 'react';
-import type { FmBatchRenamePreviewRow, FmBatchRenameRule, FmEntry } from '../../../types';
+import type {
+  FmBatchRenamePreviewRow,
+  FmBatchRenameRule,
+  FmEntry,
+  FmRenameTemplateToken,
+} from '../../../types';
 import { fileManagerApi } from '../../../api/filemanager';
 import { getErrorMessage } from '../../../utils/error';
+import { DEFAULT_TEMPLATE_TOKENS } from './renameTemplateHelpers';
 
-type BatchRenameMode = 'replace' | 'episode' | 'affix' | 'sequence';
+type BatchRenameMode = 'template' | 'replace' | 'episode' | 'affix' | 'sequence';
 
 interface BatchRenameRuleState {
   mode: BatchRenameMode;
@@ -25,6 +31,8 @@ interface BatchRenameRuleState {
   startNum: number;
   step: number;
   seqTpl: string;
+  templateTokens: FmRenameTemplateToken[];
+  fieldOverrides: Record<string, string>;
 }
 
 interface BatchRenameState {
@@ -72,6 +80,8 @@ const initialBatchRenameState: BatchRenameState = {
     startNum: 1,
     step: 1,
     seqTpl: '{title} {num}{ext}',
+    templateTokens: DEFAULT_TEMPLATE_TOKENS,
+    fieldOverrides: {},
   },
   rows: [],
   loading: false,
@@ -149,6 +159,8 @@ export function useBatchRename({
       start_num: Number(ruleState.startNum) || 1,
       step: Math.max(1, Number(ruleState.step) || 1),
       template: ruleState.mode === 'episode' ? ruleState.episodeTpl : ruleState.seqTpl,
+      template_tokens: ruleState.mode === 'template' ? ruleState.templateTokens : undefined,
+      field_overrides: ruleState.mode === 'template' ? ruleState.fieldOverrides : undefined,
     }),
     [ruleState]
   );

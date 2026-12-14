@@ -56,7 +56,7 @@ export function ExistingPoolSourceSection({
         </div>
       </FormRow>
       {poolEmailsPreview && (
-        <div className="rounded-lg border border-slate-200 dark:border-zinc-800 p-3 bg-white dark:bg-zinc-950/60">
+        <div className="rounded-lg border border-slate-200 dark:border-zinc-800 p-3 bg-white dark:bg-surface-canvas/60">
           <CopySaEmailsBox
             emails={poolEmailsPreview}
             groupEmail={groupEmail.trim() || undefined}

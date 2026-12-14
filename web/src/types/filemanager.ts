@@ -71,8 +71,16 @@ export interface FmOpResult {
   errors: string[];
 }
 
+export interface FmRenameTemplateToken {
+  kind: 'field' | 'text';
+  value: string;
+  prefix?: string;
+  suffix?: string;
+  optional?: boolean;
+}
+
 export interface FmBatchRenameRule {
-  mode: 'replace' | 'affix' | 'episode' | 'sequence';
+  mode: 'template' | 'replace' | 'affix' | 'episode' | 'sequence';
   find?: string;
   replace?: string;
   use_regex?: boolean;
@@ -90,6 +98,8 @@ export interface FmBatchRenameRule {
   start_num?: number;
   step?: number;
   template?: string;
+  template_tokens?: FmRenameTemplateToken[];
+  field_overrides?: Record<string, string>;
 }
 
 export interface FmBatchRenameItemInput {

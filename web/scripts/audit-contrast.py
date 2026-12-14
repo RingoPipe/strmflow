@@ -398,6 +398,14 @@ def mock_api_route(route):
         payload = MOCK_APPROVALS
     elif path.endswith("/api/accounts"):
         payload = MOCK_ACCOUNTS
+    elif "/api/accounts/" in path and path.endswith("/discover-drives") and method == "POST":
+        payload = {
+            "email": "admin@example.com",
+            "shared_drives": [
+                {"id": "drv-1", "name": "Media Team Drive"},
+                {"id": "drv-2", "name": "Anime Shared Drive"},
+            ],
+        }
     elif path.endswith("/api/drives"):
         payload = MOCK_DRIVES
     elif "/api/drives/" in path and path.endswith("/duplicates"):
@@ -419,7 +427,7 @@ def mock_api_route(route):
                 }
             ],
         }
-    elif path.endswith("/api/logs/stream"):
+    elif path.endswith("/api/logs/stream") or path.endswith("/api/events"):
         route.fulfill(status=200, content_type="text/event-stream", body=": ok\n\n")
         return
     elif path.endswith("/api/logs/files"):
@@ -473,13 +481,77 @@ def run_axe_contrast(page, axe_source: str) -> list[dict]:
     return nodes
 
 
+def close_dialog(page) -> None:
+    close_btn = page.locator("[role='dialog'] button[aria-label='关闭']").first
+    if close_btn.count() > 0:
+        close_btn.click()
+    else:
+        text_close = page.locator("[role='dialog'] button", has_text="关闭").first
+        if text_close.count() > 0:
+            text_close.click()
+        else:
+            page.keyboard.press("Escape")
+    page.wait_for_timeout(250)
+
+
 def audit_extra_states(page, axe_source: str, theme: str, tab_key: str, screenshot_dir: str) -> list[dict]:
     extra_nodes = []
-    if tab_key == "drives":
+    if tab_key == "accounts":
+        scan_btn = page.get_by_role("button", name="扫描共享盘").first
+        if scan_btn.count() > 0:
+            scan_btn.click()
+            page.wait_for_selector("[role='dialog']", timeout=5000)
+            page.wait_for_timeout(250)
+            if screenshot_dir:
+                out_path = Path(screenshot_dir) / f"discovered-drives-{theme}.png"
+                page.screenshot(path=str(out_path), full_page=True)
+            extra_nodes.extend(run_axe_contrast(page, axe_source))
+            close_dialog(page)
+
+        add_btn = page.get_by_role("button", name="添加 OAuth 账号").first
+        if add_btn.count() > 0:
+            add_btn.click()
+            page.wait_for_selector("[role='dialog']", timeout=5000)
+            page.wait_for_timeout(250)
+            none_scope_btn = page.locator("[role='dialog']").get_by_role("button", name="不申请 Drive").first
+            if none_scope_btn.count() > 0:
+                none_scope_btn.click()
+                page.wait_for_timeout(200)
+            if screenshot_dir:
+                out_path = Path(screenshot_dir) / f"oauth-scope-error-{theme}.png"
+                page.screenshot(path=str(out_path), full_page=True)
+            extra_nodes.extend(run_axe_contrast(page, axe_source))
+            close_dialog(page)
+
+        sa_tab = page.get_by_role("tab", name="批量导入 SA").first
+        if sa_tab.count() > 0:
+            sa_tab.click()
+            page.wait_for_timeout(350)
+            if screenshot_dir:
+                out_path = Path(screenshot_dir) / f"accounts-import-sa-{theme}.png"
+                page.screenshot(path=str(out_path), full_page=True)
+            extra_nodes.extend(run_axe_contrast(page, axe_source))
+    elif tab_key == "drives":
+        edit_btn = page.locator("button[title*='编辑网盘']").first
+        if edit_btn.count() > 0:
+            edit_btn.click()
+            page.wait_for_selector("[role='dialog']", timeout=5000)
+            page.wait_for_timeout(250)
+            name_input = page.locator("[role='dialog']").get_by_role("textbox", name="网盘名称").first
+            if name_input.count() > 0:
+                name_input.fill("Media Team Drive Renamed")
+                page.wait_for_timeout(200)
+            if screenshot_dir:
+                out_path = Path(screenshot_dir) / f"edit-drive-warning-{theme}.png"
+                page.screenshot(path=str(out_path), full_page=True)
+            extra_nodes.extend(run_axe_contrast(page, axe_source))
+            close_dialog(page)
+
         dup_tab = page.get_by_role("tab", name="重名检测与整合").first
         if dup_tab.count() > 0:
             dup_tab.click()
             page.wait_for_timeout(350)
+            extra_nodes.extend(run_axe_contrast(page, axe_source))
             open_btn = page.get_by_role("button", name="一键整合（合并与去重）").first
             if open_btn.count() > 0:
                 open_btn.click()
@@ -492,24 +564,14 @@ def audit_extra_states(page, axe_source: str, theme: str, tab_key: str, screensh
                     out_path = Path(screenshot_dir) / f"dedupe-report-{theme}.png"
                     page.screenshot(path=str(out_path), full_page=True)
                 extra_nodes.extend(run_axe_contrast(page, axe_source))
-                close_btn = page.locator("[role='dialog'] button", has_text="关闭").first
-                if close_btn.count() > 0:
-                    close_btn.click()
-                else:
-                    page.keyboard.press("Escape")
-                page.wait_for_timeout(250)
+                close_dialog(page)
     elif tab_key == "records":
         detail_btn = page.get_by_role("button", name="Movies Sync").first
         if detail_btn.count() > 0:
             detail_btn.click()
             page.wait_for_timeout(250)
             extra_nodes.extend(run_axe_contrast(page, axe_source))
-            close_btn = page.locator("[role='dialog'] button[aria-label='关闭']").first
-            if close_btn.count() > 0:
-                close_btn.click()
-            else:
-                page.keyboard.press("Escape")
-            page.wait_for_timeout(250)
+            close_dialog(page)
     return extra_nodes
 
 

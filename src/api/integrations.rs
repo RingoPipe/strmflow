@@ -1,19 +1,27 @@
-use super::config::{merge_preserved_headers, target_origin_matches, wechat_origin_matches};
-use super::{default_true_fn, err_resp, fm_err, internal_err, ApiResult, ApiState};
+use super::config::{
+    merge_preserved_headers, target_origin_matches, telegram_origin_matches, wechat_origin_matches,
+};
+use super::{
+    bad_request_err, default_true_fn, err_resp, fm_err, internal_err, ApiResult, ApiState,
+};
+use crate::engine::SyncCoordinator;
 use crate::filemanager;
-use crate::integrations::{EmbyTestResult, IntegrationDispatcher};
+use crate::integrations::{EmbyManualRefreshOptions, EmbyTestResult, IntegrationDispatcher};
 use crate::metadata::gc_after_strm_deleted;
 use crate::models::*;
 use axum::{
-    extract::{Query, State},
-    http::StatusCode,
+    body::to_bytes,
+    extract::{FromRequest, Multipart, Query, Request, State},
+    http::{header, StatusCode},
     response::IntoResponse,
     routing::post,
     Json, Router,
 };
 use chrono::Utc;
+use percent_encoding::percent_decode_str;
 use serde::Deserialize;
 use serde_json::json;
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -59,7 +67,7 @@ async fn test_emby_connection(
         .dispatcher
         .test_emby_server(&srv)
         .await
-        .map_err(internal_err)?;
+        .map_err(bad_request_err)?;
     st.coord.emit_log(
         "SUCCESS",
         "EmbyTest",
@@ -82,6 +90,444 @@ struct EmbyForceRefreshReq {
     pub replace_all_metadata: bool,
     #[serde(default = "default_true_fn")]
     pub replace_all_images: bool,
+    #[serde(default)]
+    pub sync_external_subtitles: bool,
+    #[serde(default)]
+    pub extract_missing_media_info: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct ResolvedManualEmbyPath {
+    effective_path: String,
+    rewritten_from: Option<&'static str>,
+}
+
+fn unwrap_quoted_path(raw: &str) -> &str {
+    let trimmed = raw.trim();
+    if trimmed.len() >= 2
+        && ((trimmed.starts_with('"') && trimmed.ends_with('"'))
+            || (trimmed.starts_with('\'') && trimmed.ends_with('\'')))
+    {
+        trimmed[1..trimmed.len() - 1].trim()
+    } else {
+        trimmed
+    }
+}
+
+fn strip_trailing_slashes(path: &str) -> String {
+    let trimmed = path.trim();
+    if trimmed == "/" || trimmed == "\\" {
+        return trimmed.to_string();
+    }
+    if trimmed.len() == 3
+        && trimmed.as_bytes()[1] == b':'
+        && matches!(trimmed.as_bytes()[2], b'/' | b'\\')
+    {
+        return trimmed.to_string();
+    }
+    let stripped = trimmed.trim_end_matches(['/', '\\']);
+    if stripped.is_empty() && trimmed.starts_with('/') {
+        "/".to_string()
+    } else {
+        stripped.to_string()
+    }
+}
+
+fn normalize_match_path(path: &str) -> String {
+    let replaced = path.trim().replace('\\', "/");
+    let mut collapsed = String::with_capacity(replaced.len());
+    let mut prev_slash = false;
+    for ch in replaced.chars() {
+        if ch == '/' {
+            if !prev_slash {
+                collapsed.push('/');
+            }
+            prev_slash = true;
+        } else {
+            collapsed.push(ch);
+            prev_slash = false;
+        }
+    }
+    strip_trailing_slashes(&collapsed)
+}
+
+fn strip_normalized_prefix<'a>(norm_path: &'a str, norm_prefix: &str) -> Option<&'a str> {
+    if norm_prefix.is_empty() {
+        return None;
+    }
+    if norm_path == norm_prefix {
+        return Some("");
+    }
+    if norm_prefix == "/" {
+        return norm_path.strip_prefix('/');
+    }
+    norm_path
+        .strip_prefix(norm_prefix)
+        .and_then(|rest| rest.strip_prefix('/'))
+}
+
+fn rewrite_video_ext_to_strm(rel: &str, strm_exts: &str) -> String {
+    let Some(dot_idx) = rel.rfind('.') else {
+        return rel.to_string();
+    };
+    let last_slash = rel.rfind(['/', '\\']);
+    if last_slash.is_some_and(|slash_idx| dot_idx <= slash_idx + 1) {
+        return rel.to_string();
+    }
+    let ext = &rel[dot_idx..];
+    if ext.eq_ignore_ascii_case(".strm") {
+        return rel.to_string();
+    }
+    let matches_video = strm_exts.split([';', ',']).any(|raw_ext| {
+        let trimmed = raw_ext.trim();
+        if trimmed.is_empty() {
+            return false;
+        }
+        if trimmed.starts_with('.') {
+            ext.eq_ignore_ascii_case(trimmed)
+        } else {
+            ext[1..].eq_ignore_ascii_case(trimmed)
+        }
+    });
+    if matches_video {
+        format!("{}.strm", &rel[..dot_idx])
+    } else {
+        rel.to_string()
+    }
+}
+
+fn join_strm_target(
+    strm_root: &Path,
+    task_strm_output_dir: &str,
+    rel: &str,
+    strm_exts: &str,
+) -> String {
+    let base_trimmed = task_strm_output_dir.trim();
+    let use_backslash = base_trimmed.contains('\\')
+        && !base_trimmed.contains('/')
+        && !base_trimmed.starts_with('/');
+    let sep = if use_backslash { "\\" } else { "/" };
+    let root_raw = strm_root.to_string_lossy();
+    let root_norm = if use_backslash {
+        root_raw.replace('/', "\\")
+    } else {
+        root_raw.replace('\\', "/")
+    };
+    let root_clean = strip_trailing_slashes(&root_norm);
+    let rel_clean = rel.trim_matches(['/', '\\']);
+    if rel_clean.is_empty() {
+        return root_clean;
+    }
+    let rewritten_rel = rewrite_video_ext_to_strm(rel_clean, strm_exts);
+    let rel_joined = if use_backslash {
+        rewritten_rel.replace('/', "\\")
+    } else {
+        rewritten_rel.replace('\\', "/")
+    };
+    if root_clean == "/" || root_clean.ends_with(['/', '\\']) {
+        format!("{}{}", root_clean, rel_joined)
+    } else {
+        format!("{}{}{}", root_clean, sep, rel_joined)
+    }
+}
+
+fn is_http_url(input: &str) -> bool {
+    let lower = input.to_ascii_lowercase();
+    lower.starts_with("http://") || lower.starts_with("https://")
+}
+
+fn collect_cloud_prefixes_for_mapping(
+    drive_name: &str,
+    mapping: &TaskFolderMapping,
+    allow_root: bool,
+) -> Vec<String> {
+    let mut prefixes = Vec::new();
+    let mut push_unique = |candidate: String| {
+        if candidate.is_empty() || (!allow_root && candidate == "/") {
+            return;
+        }
+        if !prefixes.contains(&candidate) {
+            prefixes.push(candidate);
+        }
+    };
+    let trimmed_cloud = mapping.cloud_path.trim();
+    if !drive_name.trim().is_empty() {
+        let full = SyncCoordinator::normalize_monitor_prefix(drive_name.trim(), trimmed_cloud);
+        let drive_prefix = format!("/{}/", drive_name.trim());
+        if let Some(rest) = full.strip_prefix(&drive_prefix) {
+            push_unique(normalize_match_path(&format!("/{}", rest)));
+        }
+        push_unique(normalize_match_path(&full));
+    }
+    if !trimmed_cloud.is_empty() {
+        let raw_norm = normalize_match_path(trimmed_cloud);
+        if raw_norm.starts_with('/') {
+            push_unique(raw_norm);
+        } else {
+            push_unique(normalize_match_path(&format!("/{}", raw_norm)));
+        }
+    } else if allow_root {
+        push_unique("/".to_string());
+    }
+    prefixes
+}
+
+fn resolve_cloud_url_to_strm(
+    raw_url: &str,
+    tasks: &[SyncTask],
+    drive_names: &HashMap<&str, &str>,
+) -> Option<String> {
+    let mut best: Option<(usize, bool, String)> = None;
+    for task in tasks {
+        let base = task.cloud_base_url.trim().trim_end_matches('/');
+        if base.is_empty() || task.strm_output_dir.trim().is_empty() {
+            continue;
+        }
+        let Some(after_base) = raw_url.strip_prefix(base) else {
+            continue;
+        };
+        if !after_base.is_empty()
+            && !after_base.starts_with('/')
+            && !after_base.starts_with('?')
+            && !after_base.starts_with('#')
+        {
+            continue;
+        }
+        let mut remainder = after_base;
+        let configured_suffix = task.cloud_url_suffix.trim();
+        if !configured_suffix.is_empty() {
+            remainder = remainder
+                .strip_suffix(configured_suffix)
+                .unwrap_or(remainder);
+        }
+        if let Some((path_only, _)) = remainder.split_once(['?', '#']) {
+            remainder = path_only;
+        }
+        let decoded = percent_decode_str(remainder).decode_utf8_lossy();
+        let decoded_norm = normalize_match_path(&format!("/{}", decoded.trim_matches('/')));
+
+        let mut candidate_cloud_paths = Vec::new();
+        let strip_prefix = task.strm_strip_prefix.trim().trim_matches('/');
+        if !strip_prefix.is_empty() {
+            let reconstructed = if decoded_norm == "/" {
+                format!("/{}", strip_prefix)
+            } else {
+                format!("/{}{}", strip_prefix, decoded_norm)
+            };
+            candidate_cloud_paths.push(normalize_match_path(&reconstructed));
+        }
+        candidate_cloud_paths.push(decoded_norm);
+
+        let drive_name = drive_names
+            .get(task.drive_id.as_str())
+            .copied()
+            .unwrap_or("");
+        let mut best_mapping: Option<(usize, String)> = None;
+        for mapping in task.effective_mappings() {
+            let strm_root = SyncCoordinator::resolve_mapping_strm_root(
+                Path::new(task.strm_output_dir.trim()),
+                &mapping.strm_sub_dir,
+            );
+            let prefixes = collect_cloud_prefixes_for_mapping(drive_name, &mapping, true);
+            for cloud_candidate in &candidate_cloud_paths {
+                for prefix in &prefixes {
+                    if let Some(rel) = strip_normalized_prefix(cloud_candidate, prefix) {
+                        let score = prefix.len();
+                        if best_mapping
+                            .as_ref()
+                            .is_none_or(|(best_score, _)| score > *best_score)
+                        {
+                            let target = join_strm_target(
+                                &strm_root,
+                                &task.strm_output_dir,
+                                rel,
+                                &task.strm_exts,
+                            );
+                            best_mapping = Some((score, target));
+                        }
+                    }
+                }
+            }
+        }
+        if let Some((_, target)) = best_mapping {
+            let score = base.len();
+            let replace = match &best {
+                None => true,
+                Some((best_score, best_enabled, _)) => {
+                    score > *best_score || (score == *best_score && task.enabled && !*best_enabled)
+                }
+            };
+            if replace {
+                best = Some((score, task.enabled, target));
+            }
+        }
+    }
+    best.map(|(_, _, target)| target)
+}
+
+fn resolve_manual_emby_refresh_path(
+    raw_path: &str,
+    tasks: &[SyncTask],
+    drives: &[DriveRecord],
+) -> ResolvedManualEmbyPath {
+    let unwrapped = unwrap_quoted_path(raw_path);
+    if unwrapped.is_empty() {
+        return ResolvedManualEmbyPath {
+            effective_path: String::new(),
+            rewritten_from: None,
+        };
+    }
+
+    let drive_names: HashMap<&str, &str> = drives
+        .iter()
+        .map(|d| (d.drive_id.as_str(), d.drive_name.as_str()))
+        .collect();
+
+    if is_http_url(unwrapped) {
+        if let Some(target) = resolve_cloud_url_to_strm(unwrapped, tasks, &drive_names) {
+            return ResolvedManualEmbyPath {
+                effective_path: target,
+                rewritten_from: Some("云端直链"),
+            };
+        }
+        return ResolvedManualEmbyPath {
+            effective_path: unwrapped.to_string(),
+            rewritten_from: None,
+        };
+    }
+
+    let clean_passthrough = strip_trailing_slashes(unwrapped);
+    let norm_input = normalize_match_path(&clean_passthrough);
+
+    // Preserve inputs already pointing inside any configured STRM output root.
+    for task in tasks {
+        if task.strm_output_dir.trim().is_empty() {
+            continue;
+        }
+        for mapping in task.effective_mappings() {
+            let strm_root = SyncCoordinator::resolve_mapping_strm_root(
+                Path::new(task.strm_output_dir.trim()),
+                &mapping.strm_sub_dir,
+            );
+            let norm_strm = normalize_match_path(&strm_root.to_string_lossy());
+            if !norm_strm.is_empty()
+                && norm_strm != "/"
+                && strip_normalized_prefix(&norm_input, &norm_strm).is_some()
+            {
+                return ResolvedManualEmbyPath {
+                    effective_path: clean_passthrough,
+                    rewritten_from: None,
+                };
+            }
+        }
+    }
+
+    // Match STRM-internal local mount paths using the longest configured mount root.
+    let mut best_mount: Option<(usize, bool, String)> = None;
+    for task in tasks {
+        if task.strm_output_dir.trim().is_empty() {
+            continue;
+        }
+        let drive_name = drive_names
+            .get(task.drive_id.as_str())
+            .copied()
+            .unwrap_or("");
+        for mapping in task.effective_mappings() {
+            let mount_root =
+                SyncCoordinator::resolve_mapping_mount_root(task, drive_name, &mapping);
+            let norm_mount = normalize_match_path(&mount_root);
+            if norm_mount.is_empty() || norm_mount == "/" {
+                continue;
+            }
+            let strm_root = SyncCoordinator::resolve_mapping_strm_root(
+                Path::new(task.strm_output_dir.trim()),
+                &mapping.strm_sub_dir,
+            );
+            let norm_strm = normalize_match_path(&strm_root.to_string_lossy());
+            if norm_strm.is_empty() || norm_strm == norm_mount {
+                continue;
+            }
+            if let Some(rel) = strip_normalized_prefix(&norm_input, &norm_mount) {
+                let score = norm_mount.len();
+                let replace = match &best_mount {
+                    None => true,
+                    Some((best_score, best_enabled, _)) => {
+                        score > *best_score
+                            || (score == *best_score && task.enabled && !*best_enabled)
+                    }
+                };
+                if replace {
+                    best_mount = Some((
+                        score,
+                        task.enabled,
+                        join_strm_target(&strm_root, &task.strm_output_dir, rel, &task.strm_exts),
+                    ));
+                }
+            }
+        }
+    }
+    if let Some((_, _, target)) = best_mount {
+        return ResolvedManualEmbyPath {
+            effective_path: target,
+            rewritten_from: Some("挂载路径"),
+        };
+    }
+
+    // Match non-root cloud paths against configured monitor prefixes.
+    if norm_input.starts_with('/') {
+        let mut best_cloud: Option<(usize, bool, String)> = None;
+        for task in tasks {
+            if task.strm_output_dir.trim().is_empty() {
+                continue;
+            }
+            let drive_name = drive_names
+                .get(task.drive_id.as_str())
+                .copied()
+                .unwrap_or("");
+            for mapping in task.effective_mappings() {
+                let strm_root = SyncCoordinator::resolve_mapping_strm_root(
+                    Path::new(task.strm_output_dir.trim()),
+                    &mapping.strm_sub_dir,
+                );
+                let prefixes = collect_cloud_prefixes_for_mapping(drive_name, &mapping, false);
+                for prefix in prefixes {
+                    if let Some(rel) = strip_normalized_prefix(&norm_input, &prefix) {
+                        let score = prefix.len();
+                        let replace = match &best_cloud {
+                            None => true,
+                            Some((best_score, best_enabled, _)) => {
+                                score > *best_score
+                                    || (score == *best_score && task.enabled && !*best_enabled)
+                            }
+                        };
+                        if replace {
+                            best_cloud = Some((
+                                score,
+                                task.enabled,
+                                join_strm_target(
+                                    &strm_root,
+                                    &task.strm_output_dir,
+                                    rel,
+                                    &task.strm_exts,
+                                ),
+                            ));
+                        }
+                    }
+                }
+            }
+        }
+        if let Some((_, _, target)) = best_cloud {
+            return ResolvedManualEmbyPath {
+                effective_path: target,
+                rewritten_from: Some("云端路径"),
+            };
+        }
+    }
+
+    ResolvedManualEmbyPath {
+        effective_path: clean_passthrough,
+        rewritten_from: None,
+    }
 }
 
 async fn emby_force_refresh(
@@ -89,22 +535,42 @@ async fn emby_force_refresh(
     Json(req): Json<EmbyForceRefreshReq>,
 ) -> ApiResult<serde_json::Value> {
     let cfg = st.coord.db.load_config().map_err(internal_err)?;
-    let msgs = st
+    let tasks = st.coord.db.list_tasks().await.unwrap_or_default();
+    let drives = st.coord.db.list_drives().await.unwrap_or_default();
+    let raw_input = req.target_path.trim();
+    let resolved = resolve_manual_emby_refresh_path(raw_input, &tasks, &drives);
+    let mut msgs = st
         .coord
         .dispatcher
-        .manual_force_refresh_emby(
+        .manual_force_refresh_emby_with_options(
             &cfg.emby_servers,
             req.server_id.as_deref().filter(|s| !s.is_empty()),
-            req.target_path.trim(),
-            req.replace_all_metadata,
-            req.replace_all_images,
+            &resolved.effective_path,
+            EmbyManualRefreshOptions {
+                replace_all_metadata: req.replace_all_metadata,
+                replace_all_images: req.replace_all_images,
+                sync_external_subtitles: req.sync_external_subtitles,
+                extract_missing_media_info: req.extract_missing_media_info,
+            },
         )
         .await
-        .map_err(internal_err)?;
+        .map_err(bad_request_err)?;
     for m in &msgs {
         st.coord.emit_log("SUCCESS", "EmbyForceRefresh", m.clone());
     }
-    Ok(Json(json!({ "results": msgs })))
+    if let Some(source_kind) = resolved.rewritten_from {
+        let note = format!(
+            "路径自动换算（{}）: {} -> {}",
+            source_kind, raw_input, resolved.effective_path
+        );
+        st.coord.emit_log("INFO", "EmbyForceRefresh", note.clone());
+        msgs.insert(0, note);
+    }
+    Ok(Json(json!({
+        "results": msgs,
+        "resolved_path": resolved.effective_path,
+        "rewritten_from": resolved.rewritten_from
+    })))
 }
 
 #[derive(Deserialize)]
@@ -169,11 +635,86 @@ fn resolve_confined_strm_path(
     Some((matched_root, canonical_target))
 }
 
+const MAX_EMBY_WEBHOOK_JSON_BYTES: usize = 2 * 1024 * 1024;
+
+fn normalize_uploaded_image_content_type(raw: Option<&str>) -> Option<&'static str> {
+    let media = raw?.split(';').next()?.trim().to_ascii_lowercase();
+    match media.as_str() {
+        "image/jpeg" | "image/jpg" => Some("image/jpeg"),
+        "image/png" => Some("image/png"),
+        "image/webp" => Some("image/webp"),
+        "image/gif" => Some("image/gif"),
+        _ => None,
+    }
+}
+
+async fn extract_emby_webhook_payload(
+    st: &ApiState,
+    req: Request,
+) -> std::result::Result<(serde_json::Value, Option<(Vec<u8>, &'static str)>), StatusCode> {
+    let is_multipart = req
+        .headers()
+        .get(header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|ct| {
+            ct.trim_start()
+                .to_ascii_lowercase()
+                .starts_with("multipart/form-data")
+        });
+
+    if !is_multipart {
+        let bytes = to_bytes(req.into_body(), MAX_EMBY_WEBHOOK_JSON_BYTES)
+            .await
+            .map_err(|_| StatusCode::PAYLOAD_TOO_LARGE)?;
+        let payload = serde_json::from_slice::<serde_json::Value>(&bytes)
+            .map_err(|_| StatusCode::BAD_REQUEST)?;
+        return Ok((payload, None));
+    }
+
+    let mut multipart = Multipart::from_request(req, st)
+        .await
+        .map_err(|_| StatusCode::BAD_REQUEST)?;
+    let mut payload: Option<serde_json::Value> = None;
+    let mut uploaded_image: Option<(Vec<u8>, &'static str)> = None;
+
+    while let Some(field) = multipart
+        .next_field()
+        .await
+        .map_err(|_| StatusCode::BAD_REQUEST)?
+    {
+        let field_name = field.name().unwrap_or_default().to_string();
+        let field_ct = field.content_type().map(String::from);
+        if field_name.eq_ignore_ascii_case("data") || field_name.eq_ignore_ascii_case("payload") {
+            let bytes = field.bytes().await.map_err(|_| StatusCode::BAD_REQUEST)?;
+            if bytes.len() > MAX_EMBY_WEBHOOK_JSON_BYTES {
+                return Err(StatusCode::PAYLOAD_TOO_LARGE);
+            }
+            payload = Some(
+                serde_json::from_slice::<serde_json::Value>(&bytes)
+                    .map_err(|_| StatusCode::BAD_REQUEST)?,
+            );
+        } else if uploaded_image.is_none()
+            && (field_name.eq_ignore_ascii_case("image")
+                || normalize_uploaded_image_content_type(field_ct.as_deref()).is_some())
+        {
+            let bytes = field.bytes().await.map_err(|_| StatusCode::BAD_REQUEST)?;
+            if !bytes.is_empty() && bytes.len() <= IntegrationDispatcher::MAX_EMBY_POSTER_BYTES {
+                let ctype = normalize_uploaded_image_content_type(field_ct.as_deref())
+                    .unwrap_or("image/jpeg");
+                uploaded_image = Some((bytes.to_vec(), ctype));
+            }
+        }
+    }
+
+    let payload = payload.ok_or(StatusCode::BAD_REQUEST)?;
+    Ok((payload, uploaded_image))
+}
+
 /// Symedia-style Inbound Emby Webhook Callback (`library.new` & `library.deleted`)
 async fn handle_emby_inbound_webhook(
     State(st): State<ApiState>,
     Query(q): Query<EmbyWebhookQuery>,
-    Json(payload): Json<serde_json::Value>,
+    req: Request,
 ) -> impl IntoResponse {
     let cfg = match st.coord.db.load_config() {
         Ok(cfg) => cfg,
@@ -188,6 +729,11 @@ async fn handle_emby_inbound_webhook(
     if !verify_emby_webhook_secret(&cfg.emby_webhook.callback_secret, &q.token) {
         return StatusCode::FORBIDDEN;
     }
+
+    let (payload, uploaded_image) = match extract_emby_webhook_payload(&st, req).await {
+        Ok(extracted) => extracted,
+        Err(status) => return status,
+    };
 
     let event_name = payload
         .get("Event")
@@ -212,31 +758,45 @@ async fn handle_emby_inbound_webhook(
     );
 
     if event_name == "library.new" && cfg.emby_webhook.push_library_new_to_notify {
-        let public_link = cfg
-            .emby_servers
-            .first()
-            .map(|s| s.public_host.trim())
-            .filter(|s| !s.is_empty())
-            .unwrap_or("");
-        let msg = if public_link.is_empty() {
-            format!("名称：{}\n路径：{}", item_name, item_path)
-        } else {
-            format!(
-                "名称：{}\n路径：{}\n播放入口：{}",
-                item_name, item_path, public_link
-            )
-        };
-        let _ = st
+        let card = st
             .coord
             .dispatcher
-            .broadcast_notification(
-                &cfg,
-                &st.coord.gdrive.get_client(),
-                "emby_event",
-                "Emby 新媒体入库通知",
-                &msg,
-            )
+            .enrich_emby_media_card(&cfg.emby_servers, &payload, uploaded_image)
             .await;
+        let should_debounce = cfg.telegram.enabled
+            && cfg.telegram.notify_emby_event
+            && cfg.telegram.emby_aggregate_window_secs > 0
+            && card.media_kind == "episode"
+            && card.season_number.is_some()
+            && !card.episode_numbers.is_empty();
+        if should_debounce {
+            st.coord.dispatcher.enqueue_emby_media_notification(
+                cfg.clone(),
+                st.coord.gdrive.get_client(),
+                card,
+            );
+            st.coord.emit_log(
+                "INFO",
+                "EmbyWebhook",
+                format!(
+                    "Emby 入库通知已进入同季防抖聚合队列（窗口 {}s）",
+                    cfg.telegram.emby_aggregate_window_secs.min(30)
+                ),
+            );
+        } else {
+            let results = st
+                .coord
+                .dispatcher
+                .broadcast_emby_media_notification(&cfg, &st.coord.gdrive.get_client(), &card)
+                .await;
+            if !results.is_empty() {
+                st.coord.emit_log(
+                    "INFO",
+                    "EmbyWebhook",
+                    format!("Emby 入库通知派发结果：{}", results.join(" | ")),
+                );
+            }
+        }
     } else if event_name.contains("deleted")
         && cfg.emby_webhook.sync_delete_enabled
         && !item_path.is_empty()
@@ -350,7 +910,7 @@ async fn test_rclone_target(
         .dispatcher
         .test_or_full_refresh_rclone(&target, false)
         .await
-        .map_err(internal_err)?;
+        .map_err(bad_request_err)?;
     st.coord.emit_log("SUCCESS", "RcloneTest", msg.clone());
     Ok(Json(json!({ "message": msg })))
 }
@@ -457,7 +1017,7 @@ async fn test_alist_target(
         .dispatcher
         .test_alist(&target)
         .await
-        .map_err(internal_err)?;
+        .map_err(bad_request_err)?;
     st.coord.emit_log("SUCCESS", "AlistTest", msg.clone());
     Ok(Json(json!({ "message": msg })))
 }
@@ -488,7 +1048,11 @@ async fn test_message_notify(
     Json(mut req): Json<TestNotifyReq>,
 ) -> ApiResult<serde_json::Value> {
     if let Ok(existing) = st.coord.db.load_config() {
-        if req.config.telegram.bot_token.trim().is_empty() {
+        if telegram_origin_matches(
+            &req.config.telegram.api_base_url,
+            &existing.telegram.api_base_url,
+        ) && req.config.telegram.bot_token.trim().is_empty()
+        {
             req.config.telegram.bot_token = existing.telegram.bot_token;
         }
         if wechat_origin_matches(&req.config.wechat.proxy_url, &existing.wechat.proxy_url) {
@@ -520,26 +1084,22 @@ async fn test_message_notify(
             };
             st.coord
                 .dispatcher
-                .send_telegram(
-                    &cli,
-                    &req.config.telegram,
-                    &format!("{}\n{}", title, content),
-                )
+                .send_telegram_test(&cli, &req.config.telegram, title, &content)
                 .await
-                .map_err(internal_err)?
+                .map_err(bad_request_err)?
         }
         "wechat" => st
             .coord
             .dispatcher
             .send_wechat(&req.config.wechat, &format!("{}\n{}", title, content))
             .await
-            .map_err(internal_err)?,
+            .map_err(bad_request_err)?,
         _ => st
             .coord
             .dispatcher
             .send_custom_notify(&req.config.custom_notify, title, &content)
             .await
-            .map_err(internal_err)?,
+            .map_err(bad_request_err)?,
     };
     st.coord.emit_log("SUCCESS", "NotifyTest", msg.clone());
     Ok(Json(json!({ "message": msg })))
@@ -563,7 +1123,7 @@ async fn test_outbound_webhook(
     st.coord
         .dispatcher
         .validate_outbound_url(req.hook.url.trim())
-        .map_err(internal_err)?;
+        .map_err(bad_request_err)?;
     let mut hook = req.hook;
     if hook.clear_secret {
         hook.secret.clear();
@@ -630,6 +1190,191 @@ async fn preview_regex_rules(Json(req): Json<RegexPreviewReq>) -> ApiResult<serd
         "output_path": out,
         "matched": matched
     })))
+}
+
+#[cfg(test)]
+mod manual_refresh_path_tests {
+    use super::*;
+
+    fn sample_drive(id: &str, name: &str) -> DriveRecord {
+        DriveRecord {
+            drive_id: id.into(),
+            account_id: "acc1".into(),
+            watch_account_id: String::new(),
+            pool_id: String::new(),
+            pull_concurrency_mode: "auto".into(),
+            pull_concurrency: 0,
+            pull_stream_cap: 0,
+            pull_calibrated_at: None,
+            drive_name: name.into(),
+            remark: String::new(),
+            is_team_drive: true,
+            start_page_token: String::new(),
+            watch_channel_id: String::new(),
+            watch_resource_id: String::new(),
+            watch_expiration: None,
+            total_nodes: 0,
+            last_full_sync_at: None,
+            last_inc_sync_at: None,
+        }
+    }
+
+    fn base_task(id: &str, drive_id: &str, cloud_path: &str, mount: &str, strm: &str) -> SyncTask {
+        SyncTask {
+            id: id.into(),
+            name: id.into(),
+            enabled: true,
+            drive_id: drive_id.into(),
+            cloud_monitor_path: cloud_path.into(),
+            cloud_monitor_folder_id: String::new(),
+            local_mount_root: mount.into(),
+            strm_output_dir: strm.into(),
+            folder_mappings: vec![],
+            mount_check_group_id: String::new(),
+            realtime_webhook_enabled: true,
+            poll_interval_seconds: 0,
+            full_sync_interval_hours: 0,
+            num_threads: 0,
+            meta_download_cap: 0,
+            meta_upload_streams: 0,
+            meta_upload_cap: 0,
+            strm_mode: StrmMode::Local,
+            cloud_link_type: CloudLinkType::Cd2,
+            cloud_base_url: String::new(),
+            cloud_url_suffix: String::new(),
+            strm_strip_prefix: String::new(),
+            strm_exts: ".mkv;.mp4;.ts".into(),
+            min_video_size_mb: 0,
+            exclude_keywords: String::new(),
+            skip_bdmv_fragments: true,
+            force_overwrite_strm: false,
+            download_missing_meta: true,
+            meta_download_source: MetaDownloadSource::DriveApi,
+            meta_exts: ".nfo;.jpg;.ass;.srt".into(),
+            conflict_policy: MetaConflictPolicy::KeepLocal,
+            local_only_policy: MetaLocalOnlyPolicy::KeepLocal,
+            upload_meta_whitelist: ".nfo;.ass".into(),
+            enable_paired_orphan_gc: true,
+            protect_subtitles_on_delete: true,
+            clean_empty_folders: true,
+            direct_folder_delete_fastpath: true,
+            circuit_breaker_enabled: true,
+            max_delete_count: 200,
+            max_delete_ratio: 0.15,
+            last_run_at: None,
+            last_status: "idle".into(),
+        }
+    }
+
+    #[test]
+    fn test_resolve_mount_dir_and_video_and_subtitle_paths() {
+        let drives = vec![sample_drive("drv_done", "完结动漫")];
+        let tasks = vec![base_task(
+            "t_done",
+            "drv_done",
+            "/完结动漫",
+            "/mnt/media/完结动漫",
+            "/mnt2/strm/完结动漫",
+        )];
+
+        let dir_res = resolve_manual_emby_refresh_path(
+            "/mnt/media/完结动漫/2025/启示录酒店 (2025)/",
+            &tasks,
+            &drives,
+        );
+        assert_eq!(
+            dir_res.effective_path,
+            "/mnt2/strm/完结动漫/2025/启示录酒店 (2025)"
+        );
+        assert_eq!(dir_res.rewritten_from, Some("挂载路径"));
+
+        let vid_res = resolve_manual_emby_refresh_path(
+            "\"/mnt/media/完结动漫/2025/启示录酒店 (2025)/S01E01.MKV\"",
+            &tasks,
+            &drives,
+        );
+        assert_eq!(
+            vid_res.effective_path,
+            "/mnt2/strm/完结动漫/2025/启示录酒店 (2025)/S01E01.strm"
+        );
+        assert_eq!(vid_res.rewritten_from, Some("挂载路径"));
+
+        let sub_res = resolve_manual_emby_refresh_path(
+            "/mnt/media/完结动漫/2025/启示录酒店 (2025)/S01E01.zh.ass",
+            &tasks,
+            &drives,
+        );
+        assert_eq!(
+            sub_res.effective_path,
+            "/mnt2/strm/完结动漫/2025/启示录酒店 (2025)/S01E01.zh.ass"
+        );
+        assert_eq!(sub_res.rewritten_from, Some("挂载路径"));
+    }
+
+    #[test]
+    fn test_resolve_cloud_path_and_cloud_url_and_multi_folder_mapping() {
+        let drives = vec![sample_drive("drv_gd", "gdshare0301")];
+        let mut cloud_task = base_task(
+            "t_cloud",
+            "drv_gd",
+            "/EMBY/EMBY/Anime",
+            "/Y/Anime",
+            "/E/Anime",
+        );
+        cloud_task.strm_mode = StrmMode::Cloud;
+        cloud_task.cloud_base_url = "https://cdn.example.com/d".into();
+        cloud_task.cloud_url_suffix = "?sign=abc".into();
+        cloud_task.strm_strip_prefix = "/gdshare0301".into();
+
+        let mut multi_task = base_task("t_multi", "drv_gd", "/", "/mnt/media", "/mnt2/strm");
+        multi_task.folder_mappings = vec![TaskFolderMapping {
+            cloud_path: "/EMBY/EMBY/Anime/Special".into(),
+            cloud_folder_id: String::new(),
+            strm_sub_dir: "Special".into(),
+            local_mount_path: "/Y/Anime/Special".into(),
+        }];
+
+        let tasks = vec![cloud_task, multi_task];
+
+        let cloud_res = resolve_manual_emby_refresh_path(
+            "/gdshare0301/EMBY/EMBY/Anime/葬送的芙莉莲/",
+            &tasks,
+            &drives,
+        );
+        assert_eq!(cloud_res.effective_path, "/E/Anime/葬送的芙莉莲");
+        assert_eq!(cloud_res.rewritten_from, Some("云端路径"));
+
+        let longest_mount =
+            resolve_manual_emby_refresh_path("/Y/Anime/Special/OVA/ep1.mp4", &tasks, &drives);
+        assert_eq!(
+            longest_mount.effective_path,
+            "/mnt2/strm/Special/OVA/ep1.strm"
+        );
+        assert_eq!(longest_mount.rewritten_from, Some("挂载路径"));
+
+        let url_res = resolve_manual_emby_refresh_path(
+            "https://cdn.example.com/d/EMBY/EMBY/Anime/%E8%91%AC%E9%80%81%E7%9A%84%E8%8A%99%E8%8E%89%E8%8E%B2/ep01.mkv?sign=abc",
+            &tasks,
+            &drives,
+        );
+        assert_eq!(url_res.effective_path, "/E/Anime/葬送的芙莉莲/ep01.strm");
+        assert_eq!(url_res.rewritten_from, Some("云端直链"));
+    }
+
+    #[test]
+    fn test_preserve_existing_strm_and_unrelated_emby_paths() {
+        let drives = vec![sample_drive("drv_root", "MyDrive")];
+        let tasks = vec![base_task("t_root", "drv_root", "/", "/mnt/gd", "/mnt/strm")];
+
+        let strm_res = resolve_manual_emby_refresh_path("/mnt/strm/Show (2025)/", &tasks, &drives);
+        assert_eq!(strm_res.effective_path, "/mnt/strm/Show (2025)");
+        assert_eq!(strm_res.rewritten_from, None);
+
+        let emby_res =
+            resolve_manual_emby_refresh_path("/media/emby/Movies/Inception/", &tasks, &drives);
+        assert_eq!(emby_res.effective_path, "/media/emby/Movies/Inception");
+        assert_eq!(emby_res.rewritten_from, None);
+    }
 }
 
 #[cfg(test)]

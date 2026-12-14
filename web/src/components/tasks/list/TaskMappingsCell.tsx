@@ -21,7 +21,7 @@ export function TaskMappingsCell({
           </span>
         ))}
         {mappings.length > 2 && (
-          <span className="rounded bg-blue-50 dark:bg-blue-950/60 px-1.5 py-0.5 text-xs text-blue-600 dark:text-blue-400">
+          <span className="rounded bg-surface-info px-1.5 py-0.5 text-xs text-ink-info">
             +{mappings.length - 2}
           </span>
         )}

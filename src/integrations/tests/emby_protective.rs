@@ -68,6 +68,7 @@ async fn test_emby_server_info_libraries_and_error_handling() {
         refresh_on_strm: true,
         refresh_on_metadata: true,
         refresh_on_wash: true,
+        sync_subtitles_via_strm_assistant: false,
         path_mappings: vec![],
     };
 
@@ -155,6 +156,7 @@ async fn test_emby_notify_filtering_manual_fallback_and_poster_validation() {
         refresh_on_strm: true,
         refresh_on_metadata: false,
         refresh_on_wash: true,
+        sync_subtitles_via_strm_assistant: false,
         path_mappings: vec![PathRule {
             from_prefix: "/local/strm".into(),
             to_prefix: "/emby/media".into(),

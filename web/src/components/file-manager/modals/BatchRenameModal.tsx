@@ -1,5 +1,5 @@
 import { useId } from 'react';
-import { ArrowRight, Loader2, Wand2 } from 'lucide-react';
+import { Loader2, Wand2 } from 'lucide-react';
 import type { FmEntry } from '../../../types';
 import {
   FieldInput,
@@ -11,6 +11,8 @@ import {
   btnSecondaryCls,
   inputCls,
 } from '../../UiPrimitives';
+import { RenameDiffPreview } from './RenameDiffPreview';
+import { RenameTemplateBuilder } from './RenameTemplateBuilder';
 import { useBatchRename } from './useBatchRename';
 
 export function BatchRenameModal({
@@ -53,7 +55,7 @@ export function BatchRenameModal({
         <div className="flex w-full flex-wrap items-center justify-between gap-2">
           <div className="text-xs text-ink-muted">
             {conflictCount > 0 ? (
-              <span className="text-red-600 dark:text-red-400 font-medium">
+              <span className="text-ink-danger font-medium">
                 发现 {conflictCount} 处名称冲突，请调整规则后再执行
               </span>
             ) : (
@@ -98,6 +100,7 @@ export function BatchRenameModal({
           onChange={(nextMode) => setRuleField('mode', nextMode)}
           tabs={[
             { key: 'episode', label: '剧集智能格式化' },
+            { key: 'template', label: '积木模板' },
             { key: 'replace', label: '查找替换 / 正则' },
             { key: 'affix', label: '前后缀与裁剪' },
             { key: 'sequence', label: '序号重排' },
@@ -108,6 +111,19 @@ export function BatchRenameModal({
           id={`${tabsPrefix}-panel-${ruleState.mode}`}
           labelledBy={`${tabsPrefix}-tab-${ruleState.mode}`}
         >
+          {ruleState.mode === 'template' && (
+            <RenameTemplateBuilder
+              tokens={ruleState.templateTokens}
+              fieldOverrides={ruleState.fieldOverrides}
+              epOffset={ruleState.epOffset}
+              epPad={ruleState.epPad}
+              onChangeTokens={(next) => setRuleField('templateTokens', next)}
+              onChangeOverrides={(next) => setRuleField('fieldOverrides', next)}
+              onChangeEpOffset={(next) => setRuleField('epOffset', next)}
+              onChangeEpPad={(next) => setRuleField('epPad', next)}
+            />
+          )}
+
           {ruleState.mode === 'episode' && (
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 rounded-lg bg-surface-subtle/60 border border-slate-200/80 dark:border-zinc-800 p-3.5">
               <FormField label="剧名（留空自动提取）" className="sm:col-span-2">
@@ -319,49 +335,7 @@ export function BatchRenameModal({
           </div>
         )}
 
-        <div className="rounded-lg border border-slate-200 dark:border-zinc-800 overflow-hidden">
-          <div className="flex items-center justify-between bg-surface-subtle/90 px-3.5 py-2 border-b border-slate-200 dark:border-zinc-800 text-xs font-medium text-ink-muted">
-            <span>重命名预览</span>
-            {loading && (
-              <span role="status" aria-live="polite" className="inline-flex items-center">
-                <Loader2 className="h-3.5 w-3.5 animate-spin text-blue-500" aria-hidden="true" />
-                <span className="sr-only">正在生成重命名预览</span>
-              </span>
-            )}
-          </div>
-          <div className="max-h-72 overflow-y-auto divide-y divide-slate-100 dark:divide-zinc-800/80">
-            {rows.map((r) => (
-              <div
-                key={r.id}
-                className={`grid grid-cols-[1fr_20px_1fr] items-center gap-2 px-3.5 py-2 text-xs ${
-                  r.conflict ? 'bg-surface-danger' : r.changed ? 'bg-surface-info' : ''
-                }`}
-              >
-                <div className="truncate font-mono text-ink-muted" title={r.old_name}>
-                  {r.old_name}
-                </div>
-                <ArrowRight className="h-3.5 w-3.5 text-ink-muted shrink-0" />
-                <div className="min-w-0">
-                  <div
-                    className={`truncate font-mono ${
-                      r.conflict
-                        ? 'text-ink-danger font-semibold'
-                        : r.changed
-                          ? 'text-ink-info font-medium'
-                          : 'text-ink-muted'
-                    }`}
-                    title={r.new_name}
-                  >
-                    {r.new_name}
-                  </div>
-                  {r.conflict && (
-                    <div className="text-[11px] text-ink-danger mt-0.5">{r.conflict}</div>
-                  )}
-                </div>
-              </div>
-            ))}
-          </div>
-        </div>
+        <RenameDiffPreview rows={rows} loading={loading} />
       </div>
     </Modal>
   );

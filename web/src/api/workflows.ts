@@ -11,10 +11,15 @@ export const workflowsApi = {
   rotateWorkflowToken: (id: string) =>
     req<WorkflowDefinition>(`/api/workflows/${id}/rotate-token`, { method: 'POST' }),
   deleteWorkflow: (id: string) => req(`/api/workflows/${id}`, { method: 'DELETE' }),
-  runWorkflow: (id: string, entry_node_ids: string[] = [], payload: Record<string, unknown> = {}) =>
+  runWorkflow: (
+    id: string,
+    entry_node_ids: string[] = [],
+    payload: Record<string, unknown> = {},
+    asyncMode = true
+  ) =>
     req<WorkflowRunRecord>(`/api/workflows/${id}/run`, {
       method: 'POST',
-      body: JSON.stringify({ entry_node_ids, payload }),
+      body: JSON.stringify({ entry_node_ids, payload, async: asyncMode }),
     }),
   listWorkflowRuns: (id: string, opts?: ApiRequestOptions) =>
     req<WorkflowRunRecord[]>(`/api/workflows/${id}/runs`, { signal: opts?.signal }),

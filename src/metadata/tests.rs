@@ -410,3 +410,401 @@ async fn test_metadata_async_wrappers_match_sync_behavior() {
     assert!(removed.iter().any(|p| p == &nfo));
     assert!(!nfo.exists());
 }
+
+#[test]
+fn test_count_surviving_main_strms_up_to_respects_limit_and_ignores_auxiliary_dirs() {
+    let tmp = tempdir().unwrap();
+    let root = tmp.path();
+
+    assert_eq!(
+        count_surviving_main_strms_up_to(&root.join("missing"), Some(5)),
+        0
+    );
+
+    // Populate auxiliary folders whose .strm files must be skipped.
+    std::fs::create_dir_all(root.join("Show/trailers")).unwrap();
+    std::fs::create_dir_all(root.join("Show/extras")).unwrap();
+    std::fs::create_dir_all(root.join("Show/sample")).unwrap();
+    std::fs::write(root.join("Show/trailers/t1.strm"), b"u").unwrap();
+    std::fs::write(root.join("Show/extras/e1.strm"), b"u").unwrap();
+    std::fs::write(root.join("Show/sample/s1.strm"), b"u").unwrap();
+
+    // Populate 10 main .strm files across two seasons plus non-strm sidecars.
+    let s1 = root.join("Show/Season 1");
+    let s2 = root.join("Show/Season 2");
+    std::fs::create_dir_all(&s1).unwrap();
+    std::fs::create_dir_all(&s2).unwrap();
+    for i in 1..=5 {
+        std::fs::write(s1.join(format!("E{:02}.strm", i)), b"u").unwrap();
+        std::fs::write(s1.join(format!("E{:02}.nfo", i)), b"n").unwrap();
+        std::fs::write(s2.join(format!("E{:02}.STRM", i)), b"u").unwrap();
+    }
+
+    test_reset_count_surviving_calls_for_dir(root);
+    assert_eq!(count_surviving_main_strms_up_to(root, Some(0)), 0);
+    assert_eq!(count_surviving_main_strms_up_to(root, Some(1)), 1);
+    assert_eq!(count_surviving_main_strms_up_to(root, Some(4)), 4);
+    assert_eq!(count_surviving_main_strms_up_to(root, Some(10)), 10);
+    assert_eq!(count_surviving_main_strms_up_to(root, Some(25)), 10);
+    assert_eq!(count_surviving_main_strms_up_to(root, None), 10);
+    assert_eq!(count_surviving_main_strms(root), 10);
+    // Each call (including count_surviving_main_strms delegation) records exactly once.
+    assert_eq!(test_count_surviving_calls_for_dir(root), 7);
+}
+
+fn make_metadata_eval_task(policy: crate::models::MetaConflictPolicy) -> crate::models::SyncTask {
+    use crate::models::*;
+    SyncTask {
+        id: "meta-eval-task".into(),
+        name: "MetaEval".into(),
+        enabled: true,
+        drive_id: "drv-1".into(),
+        cloud_monitor_path: "/MediaDrive".into(),
+        cloud_monitor_folder_id: String::new(),
+        local_mount_root: String::new(),
+        strm_output_dir: String::new(),
+        folder_mappings: vec![],
+        mount_check_group_id: String::new(),
+        realtime_webhook_enabled: true,
+        poll_interval_seconds: 300,
+        full_sync_interval_hours: 0,
+        num_threads: 0,
+        meta_download_cap: 0,
+        meta_upload_streams: 0,
+        meta_upload_cap: 0,
+        strm_mode: StrmMode::Local,
+        cloud_link_type: CloudLinkType::Alist,
+        cloud_base_url: String::new(),
+        cloud_url_suffix: String::new(),
+        strm_strip_prefix: String::new(),
+        strm_exts: ".mkv".into(),
+        min_video_size_mb: 0,
+        exclude_keywords: String::new(),
+        skip_bdmv_fragments: true,
+        force_overwrite_strm: false,
+        download_missing_meta: true,
+        meta_download_source: MetaDownloadSource::DriveApi,
+        meta_exts: ".nfo,.jpg".into(),
+        conflict_policy: policy,
+        local_only_policy: MetaLocalOnlyPolicy::KeepLocal,
+        upload_meta_whitelist: ".nfo".into(),
+        enable_paired_orphan_gc: true,
+        protect_subtitles_on_delete: true,
+        clean_empty_folders: true,
+        direct_folder_delete_fastpath: true,
+        circuit_breaker_enabled: false,
+        max_delete_count: 50,
+        max_delete_ratio: 0.3,
+        last_run_at: None,
+        last_status: String::new(),
+    }
+}
+
+#[test]
+fn test_evaluate_cloud_alive_metadata_skips_md5_when_policy_or_size_decides() {
+    use crate::models::MetaConflictPolicy;
+
+    let tmp = tempdir().unwrap();
+    let local_file = tmp.path().join("movie.nfo");
+    let content = b"<movie><title>Local</title></movie>";
+    std::fs::write(&local_file, content).unwrap();
+    let local_size = content.len() as i64;
+    let local_md5 = format!("{:x}", Md5::digest(content));
+    let other_md5 = "00000000000000000000000000000000";
+    let local_mtime = std::fs::metadata(&local_file)
+        .unwrap()
+        .modified()
+        .unwrap()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs() as i64;
+
+    // KeepLocal never hashes regardless of MD5 or upload permission.
+    test_reset_md5_calls_for_path(&local_file);
+    let task_keep = make_metadata_eval_task(MetaConflictPolicy::KeepLocal);
+    assert_eq!(
+        evaluate_cloud_alive_metadata(
+            &task_keep,
+            CloudAliveMetaInput {
+                local_path: &local_file,
+                cloud_size: local_size,
+                cloud_md5: other_md5,
+                cloud_mtime: local_mtime + 100,
+                allowed_for_upload: true,
+            },
+        ),
+        AliveMetaDecision::NoOp
+    );
+    assert_eq!(test_md5_calls_for_path(&local_file), 0);
+
+    // Non-uploadable LocalUpload returns NoOp without hashing.
+    let task_local_upload = make_metadata_eval_task(MetaConflictPolicy::LocalUpload);
+    assert_eq!(
+        evaluate_cloud_alive_metadata(
+            &task_local_upload,
+            CloudAliveMetaInput {
+                local_path: &local_file,
+                cloud_size: local_size,
+                cloud_md5: other_md5,
+                cloud_mtime: local_mtime,
+                allowed_for_upload: false,
+            },
+        ),
+        AliveMetaDecision::NoOp
+    );
+    assert_eq!(test_md5_calls_for_path(&local_file), 0);
+
+    // Equal-mtime NewerWins and non-uploadable local-newer NewerWins return NoOp without hashing.
+    let task_newer = make_metadata_eval_task(MetaConflictPolicy::NewerWins);
+    assert_eq!(
+        evaluate_cloud_alive_metadata(
+            &task_newer,
+            CloudAliveMetaInput {
+                local_path: &local_file,
+                cloud_size: local_size,
+                cloud_md5: other_md5,
+                cloud_mtime: local_mtime,
+                allowed_for_upload: true,
+            },
+        ),
+        AliveMetaDecision::NoOp
+    );
+    assert_eq!(
+        evaluate_cloud_alive_metadata(
+            &task_newer,
+            CloudAliveMetaInput {
+                local_path: &local_file,
+                cloud_size: local_size,
+                cloud_md5: other_md5,
+                cloud_mtime: local_mtime - 60,
+                allowed_for_upload: false,
+            },
+        ),
+        AliveMetaDecision::NoOp
+    );
+    assert_eq!(test_md5_calls_for_path(&local_file), 0);
+
+    // Non-negative size mismatch skips MD5 across policies that depend on content equality.
+    let task_overwrite = make_metadata_eval_task(MetaConflictPolicy::CloudOverwrite);
+    assert_eq!(
+        evaluate_cloud_alive_metadata(
+            &task_overwrite,
+            CloudAliveMetaInput {
+                local_path: &local_file,
+                cloud_size: local_size + 5,
+                cloud_md5: other_md5,
+                cloud_mtime: local_mtime,
+                allowed_for_upload: false,
+            },
+        ),
+        AliveMetaDecision::OverwriteLocalFromCloud
+    );
+    assert_eq!(
+        evaluate_cloud_alive_metadata(
+            &task_local_upload,
+            CloudAliveMetaInput {
+                local_path: &local_file,
+                cloud_size: local_size + 5,
+                cloud_md5: other_md5,
+                cloud_mtime: local_mtime,
+                allowed_for_upload: true,
+            },
+        ),
+        AliveMetaDecision::UploadOverwriteToCloud
+    );
+    assert_eq!(
+        evaluate_cloud_alive_metadata(
+            &task_newer,
+            CloudAliveMetaInput {
+                local_path: &local_file,
+                cloud_size: local_size + 5,
+                cloud_md5: other_md5,
+                cloud_mtime: local_mtime + 60,
+                allowed_for_upload: true,
+            },
+        ),
+        AliveMetaDecision::OverwriteLocalFromCloud
+    );
+    assert_eq!(
+        evaluate_cloud_alive_metadata(
+            &task_newer,
+            CloudAliveMetaInput {
+                local_path: &local_file,
+                cloud_size: local_size + 5,
+                cloud_md5: other_md5,
+                cloud_mtime: local_mtime - 60,
+                allowed_for_upload: true,
+            },
+        ),
+        AliveMetaDecision::UploadOverwriteToCloud
+    );
+    assert_eq!(test_md5_calls_for_path(&local_file), 0);
+
+    // Empty cloud MD5 compares byte sizes from the single metadata lookup with zero MD5 reads.
+    assert_eq!(
+        evaluate_cloud_alive_metadata(
+            &task_overwrite,
+            CloudAliveMetaInput {
+                local_path: &local_file,
+                cloud_size: local_size,
+                cloud_md5: "",
+                cloud_mtime: local_mtime,
+                allowed_for_upload: false,
+            },
+        ),
+        AliveMetaDecision::NoOp
+    );
+    assert_eq!(
+        evaluate_cloud_alive_metadata(
+            &task_overwrite,
+            CloudAliveMetaInput {
+                local_path: &local_file,
+                cloud_size: local_size + 1,
+                cloud_md5: "",
+                cloud_mtime: local_mtime,
+                allowed_for_upload: false,
+            },
+        ),
+        AliveMetaDecision::OverwriteLocalFromCloud
+    );
+    assert_eq!(test_md5_calls_for_path(&local_file), 0);
+
+    // Negative cloud size must not short-circuit on size and must fall through to MD5.
+    assert_eq!(
+        evaluate_cloud_alive_metadata(
+            &task_overwrite,
+            CloudAliveMetaInput {
+                local_path: &local_file,
+                cloud_size: -1,
+                cloud_md5: &local_md5.to_uppercase(),
+                cloud_mtime: local_mtime,
+                allowed_for_upload: false,
+            },
+        ),
+        AliveMetaDecision::NoOp
+    );
+    assert_eq!(test_md5_calls_for_path(&local_file), 1);
+
+    // Same-size file under CloudOverwrite computes MD5 once per evaluation.
+    assert_eq!(
+        evaluate_cloud_alive_metadata(
+            &task_overwrite,
+            CloudAliveMetaInput {
+                local_path: &local_file,
+                cloud_size: local_size,
+                cloud_md5: other_md5,
+                cloud_mtime: local_mtime,
+                allowed_for_upload: false,
+            },
+        ),
+        AliveMetaDecision::OverwriteLocalFromCloud
+    );
+    assert_eq!(test_md5_calls_for_path(&local_file), 2);
+}
+
+#[test]
+fn test_evaluate_cloud_alive_metadata_matches_truth_table_exhaustively() {
+    use crate::models::MetaConflictPolicy;
+
+    let tmp = tempdir().unwrap();
+    let existing = tmp.path().join("episode.nfo");
+    let missing = tmp.path().join("missing.nfo");
+    let content = b"<episodedetails><title>E01</title></episodedetails>";
+    std::fs::write(&existing, content).unwrap();
+    let local_size = content.len() as i64;
+    let local_md5 = format!("{:x}", Md5::digest(content));
+    let other_md5 = "11111111111111111111111111111111";
+    let local_mtime = std::fs::metadata(&existing)
+        .unwrap()
+        .modified()
+        .unwrap()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs() as i64;
+
+    let policies = [
+        MetaConflictPolicy::CloudOverwrite,
+        MetaConflictPolicy::KeepLocal,
+        MetaConflictPolicy::LocalUpload,
+        MetaConflictPolicy::NewerWins,
+    ];
+    let mtime_deltas = [-60i64, 0i64, 60i64];
+
+    for policy in policies {
+        for download_missing in [false, true] {
+            let mut task = make_metadata_eval_task(policy);
+            task.download_missing_meta = download_missing;
+            for allowed_for_upload in [false, true] {
+                for delta in mtime_deltas {
+                    let cloud_mtime = local_mtime + delta;
+
+                    // Missing local file
+                    let expected_missing = evaluate_alive_metadata(
+                        &task,
+                        AliveMetaInput {
+                            cloud_exists: true,
+                            local_exists: false,
+                            same_content: false,
+                            cloud_mtime,
+                            local_mtime: 0,
+                            cloud_explicitly_deleted_event: false,
+                            allowed_for_upload,
+                        },
+                    );
+                    assert_eq!(
+                        evaluate_cloud_alive_metadata(
+                            &task,
+                            CloudAliveMetaInput {
+                                local_path: &missing,
+                                cloud_size: local_size,
+                                cloud_md5: &local_md5,
+                                cloud_mtime,
+                                allowed_for_upload,
+                            },
+                        ),
+                        expected_missing
+                    );
+
+                    // Existing local file with identical content, same-size diff, and size diff
+                    let cases = [
+                        (local_size, local_md5.as_str(), true),
+                        (local_size, other_md5, false),
+                        (local_size + 7, other_md5, false),
+                        (-1, local_md5.as_str(), true),
+                        (-1, other_md5, false),
+                        (local_size, "", true),
+                        (local_size + 7, "", false),
+                    ];
+                    for (cloud_size, cloud_md5, same_content) in cases {
+                        let expected = evaluate_alive_metadata(
+                            &task,
+                            AliveMetaInput {
+                                cloud_exists: true,
+                                local_exists: true,
+                                same_content,
+                                cloud_mtime,
+                                local_mtime,
+                                cloud_explicitly_deleted_event: false,
+                                allowed_for_upload,
+                            },
+                        );
+                        assert_eq!(
+                            evaluate_cloud_alive_metadata(
+                                &task,
+                                CloudAliveMetaInput {
+                                    local_path: &existing,
+                                    cloud_size,
+                                    cloud_md5,
+                                    cloud_mtime,
+                                    allowed_for_upload,
+                                },
+                            ),
+                            expected,
+                            "mismatch for policy={policy:?}, upload={allowed_for_upload}, delta={delta}, size={cloud_size}, md5={cloud_md5}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+}

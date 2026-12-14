@@ -40,7 +40,7 @@ function WorkflowWorkspaceSkeleton() {
         className="flex-1 min-h-0 flex flex-col xl:flex-row xl:overflow-hidden rounded-b-xl"
       >
         <div
-          className="h-[380px] sm:h-[420px] xl:h-auto xl:flex-1 xl:min-h-0 relative flex items-center justify-center p-6 overflow-hidden bg-slate-50/70 dark:bg-zinc-950/50"
+          className="h-[380px] sm:h-[420px] xl:h-auto xl:flex-1 xl:min-h-0 relative flex items-center justify-center p-6 overflow-hidden bg-surface-canvas"
           style={{
             backgroundImage: 'radial-gradient(rgba(148, 163, 184, 0.35) 1px, transparent 1px)',
             backgroundSize: '20px 20px',

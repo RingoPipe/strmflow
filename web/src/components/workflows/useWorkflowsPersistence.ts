@@ -230,15 +230,26 @@ export function useWorkflowsPersistence({
     setTimeout(onTriggerJobPoll, 250);
     try {
       const rec = await workflowsApi.runWorkflow(draft.id);
-      notify(
-        rec.status === 'success' ? 'success' : 'info',
-        `工作流「${draft.name}」运行完成：${rec.summary}`
-      );
-      await loadRuns(draft.id);
-      setActiveRunId(rec.id);
-      onShowRuns();
-      const list = await workflowsApi.listWorkflows();
-      setWorkflows(list);
+      if (rec.status === 'running') {
+        notify(
+          'info',
+          `工作流「${draft.name}」已在后台启动，关闭页面也不会中断，可在运行日志和执行历史查看进度`
+        );
+        onTriggerJobPoll();
+        setTimeout(() => {
+          void loadRuns(draft.id);
+        }, 1200);
+      } else {
+        notify(
+          rec.status === 'success' ? 'success' : 'info',
+          `工作流「${draft.name}」运行完成：${rec.summary}`
+        );
+        await loadRuns(draft.id);
+        setActiveRunId(rec.id);
+        onShowRuns();
+        const list = await workflowsApi.listWorkflows();
+        setWorkflows(list);
+      }
     } catch (e: unknown) {
       notify('error', getErrorMessage(e));
     } finally {

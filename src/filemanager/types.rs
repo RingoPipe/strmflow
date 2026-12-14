@@ -187,9 +187,22 @@ pub struct FmOpResult {
     pub errors: Vec<String>,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct FmRenameTemplateToken {
+    /// "field" | "text"
+    pub kind: String,
+    pub value: String,
+    #[serde(default)]
+    pub prefix: String,
+    #[serde(default)]
+    pub suffix: String,
+    #[serde(default)]
+    pub optional: bool,
+}
+
 #[derive(Debug, Clone, Deserialize)]
 pub struct FmBatchRenameRule {
-    /// "replace" | "affix" | "episode" | "sequence"
+    /// "template" | "replace" | "affix" | "episode" | "sequence"
     pub mode: String,
     #[serde(default)]
     pub find: String,
@@ -225,6 +238,10 @@ pub struct FmBatchRenameRule {
     pub step: usize,
     #[serde(default = "default_seq_template")]
     pub template: String,
+    #[serde(default)]
+    pub template_tokens: Vec<FmRenameTemplateToken>,
+    #[serde(default)]
+    pub field_overrides: std::collections::HashMap<String, String>,
 }
 
 fn default_ep_pad() -> usize {

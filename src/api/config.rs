@@ -153,6 +153,22 @@ pub(super) fn wechat_origin_matches(incoming_proxy_url: &str, existing_proxy_url
     )
 }
 
+fn effective_telegram_api_base(raw: &str) -> &str {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        "https://api.telegram.org"
+    } else {
+        trimmed
+    }
+}
+
+pub(super) fn telegram_origin_matches(incoming_api_base: &str, existing_api_base: &str) -> bool {
+    target_origin_matches(
+        effective_telegram_api_base(incoming_api_base),
+        effective_telegram_api_base(existing_api_base),
+    )
+}
+
 pub(super) fn redact_workflow_node_headers(wf: &mut WorkflowDefinition) {
     for node in &mut wf.nodes {
         if let Some(headers) = node
@@ -254,6 +270,8 @@ pub(super) fn redact_config(mut cfg: AppConfig) -> AppConfig {
         wh.clear_secret = false;
         redact_sensitive_headers(&mut wh.headers);
     }
+    cfg.update.watchtower_token.clear();
+    cfg.update.clear_watchtower_token = false;
     cfg
 }
 
@@ -359,7 +377,11 @@ fn prepare_preserved_config_secrets(
     if incoming.server.metrics_token.trim().is_empty() {
         incoming.server.metrics_token = existing.server.metrics_token.clone();
     }
-    if incoming.telegram.bot_token.trim().is_empty() {
+    if telegram_origin_matches(
+        &incoming.telegram.api_base_url,
+        &existing.telegram.api_base_url,
+    ) && incoming.telegram.bot_token.trim().is_empty()
+    {
         incoming.telegram.bot_token = existing.telegram.bot_token.clone();
     }
     if wechat_origin_matches(&incoming.wechat.proxy_url, &existing.wechat.proxy_url) {
@@ -421,6 +443,23 @@ fn prepare_preserved_config_secrets(
         }
         wh.clear_secret = false;
     }
+    if incoming.update.clear_watchtower_token {
+        incoming.update.watchtower_token.clear();
+    } else if incoming.update.watchtower_token.trim().is_empty()
+        && target_origin_matches(
+            &incoming.update.watchtower_url,
+            &existing.update.watchtower_url,
+        )
+    {
+        incoming.update.watchtower_token = existing.update.watchtower_token.clone();
+    }
+    incoming.update.clear_watchtower_token = false;
+    incoming.update.channel = match incoming.update.channel.trim().to_ascii_lowercase().as_str() {
+        "stable" => "stable".to_string(),
+        "dev" => "dev".to_string(),
+        _ => "auto".to_string(),
+    };
+    incoming.update.check_interval_hours = incoming.update.check_interval_hours.clamp(1, 168);
     PreparedConfigSecrets {
         config: incoming,
         pending_plaintext_password,
@@ -572,6 +611,20 @@ fn validate_gd_webhook_path(raw: &str) -> Result<(), String> {
     Ok(())
 }
 
+fn validate_oauth_redirect_uri_optional(raw: &str) -> Result<(), String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Ok(());
+    }
+    validate_http_url_optional("server.oauth_redirect_uri", trimmed)?;
+    let parsed = url::Url::parse(trimmed)
+        .map_err(|_| "server.oauth_redirect_uri must be a valid http(s) URL".to_string())?;
+    if parsed.query().is_some() || parsed.fragment().is_some() {
+        return Err("server.oauth_redirect_uri must not contain '?' or '#'".to_string());
+    }
+    Ok(())
+}
+
 pub(super) fn validate_app_config(cfg: &AppConfig) -> Result<(), String> {
     validate_gd_webhook_path(&cfg.server.gd_webhook_path)?;
     if !cfg.google.qps_limit.is_finite()
@@ -623,6 +676,7 @@ pub(super) fn validate_app_config(cfg: &AppConfig) -> Result<(), String> {
         &cfg.server.outbound_allowlist,
     );
     validate_http_url_optional("server.public_url", &cfg.server.public_url)?;
+    validate_oauth_redirect_uri_optional(&cfg.server.oauth_redirect_uri)?;
     validate_proxy_url_optional("google.proxy_url", &cfg.google.proxy_url, &outbound_policy)?;
     validate_strm_base_url_optional(
         "strm_defaults.default_cloud_base_url",

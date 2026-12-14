@@ -123,12 +123,12 @@ export function PreviewEditModal({
           className="p-4 space-y-2.5 min-h-[220px]"
         />
       ) : err ? (
-        <div className="rounded-md border border-red-200 dark:border-red-900/60 bg-red-50 dark:bg-red-950/40 p-4 text-xs text-red-600 dark:text-red-300">
+        <div className="rounded-md border border-border-danger bg-surface-danger p-4 text-xs text-ink-danger">
           {err}
         </div>
       ) : data?.preview_kind === 'image' ? (
         <div className="flex flex-col items-center gap-3">
-          <div className="w-full rounded-lg border border-slate-200 dark:border-zinc-800 bg-slate-100/70 dark:bg-zinc-950/60 p-3 flex items-center justify-center min-h-[260px]">
+          <div className="w-full rounded-lg border border-slate-200 dark:border-zinc-800 bg-slate-100/70 dark:bg-surface-canvas/60 p-3 flex items-center justify-center min-h-[260px]">
             <img
               src={fileManagerApi.fmRawUrl({ medium, drive_id: driveId, item_id: item.id })}
               alt={data.name}
@@ -174,7 +174,7 @@ export function PreviewEditModal({
             className={`${textareaCls} font-mono text-xs leading-relaxed`}
           />
           {readOnly && data.editable && (
-            <div className="text-[11px] text-amber-600 dark:text-amber-400">
+            <div className="text-[11px] text-ink-warning">
               当前网盘账号处于只读保护状态，仅支持查看。
             </div>
           )}

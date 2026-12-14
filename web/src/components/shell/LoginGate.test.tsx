@@ -185,4 +185,46 @@ describe('LoginGate', () => {
     expect(userInput).toBeEnabled();
     expect(passInput).toBeEnabled();
   });
+
+  it('keeps the submit button disabled until both login and onLoginSuccess complete', async () => {
+    const user = userEvent.setup();
+
+    let resolveLogin!: (value: { ok: boolean }) => void;
+    const pendingLogin = new Promise<{ ok: boolean }>((resolve) => {
+      resolveLogin = resolve;
+    });
+    let resolveBootstrap!: () => void;
+    const onLoginSuccess = vi.fn(
+      () =>
+        new Promise<void>((resolve) => {
+          resolveBootstrap = resolve;
+        })
+    );
+
+    const calls = installFetchRouter({
+      'POST /api/auth/login': () => pendingLogin,
+    });
+
+    render(<LoginGate onLoginSuccess={onLoginSuccess} />);
+
+    await user.type(screen.getByLabelText('密码'), 'secret-pass');
+    const submitBtn = screen.getByRole('button', { name: '登录' });
+    await user.click(submitBtn);
+
+    await waitFor(() => {
+      expect(calls).toHaveLength(1);
+    });
+    expect(screen.getByRole('button', { name: '登录中...' })).toBeDisabled();
+
+    resolveLogin({ ok: true });
+    await waitFor(() => {
+      expect(onLoginSuccess).toHaveBeenCalledTimes(1);
+    });
+    expect(screen.getByRole('button', { name: '登录中...' })).toBeDisabled();
+
+    resolveBootstrap();
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: '登录' })).toBeEnabled();
+    });
+  });
 });

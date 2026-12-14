@@ -1,6 +1,7 @@
 mod cloud;
 mod local;
 mod rules;
+mod template;
 
 #[cfg(test)]
 mod tests;

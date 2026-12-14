@@ -92,17 +92,13 @@ export function PoolMemberTable({
                   <HealthBadge health={h} />
                 </td>
                 <td className={`${tableTdCls} font-mono text-xs whitespace-nowrap`}>
-                  <span className="text-blue-600 dark:text-blue-400 font-semibold">
-                    {h?.inflight ?? 0}
-                  </span>{' '}
-                  / {h?.total_requests ?? 0}
+                  <span className="text-ink-info font-semibold">{h?.inflight ?? 0}</span> /{' '}
+                  {h?.total_requests ?? 0}
                 </td>
                 <td className={`${tableTdCls} font-mono text-xs whitespace-nowrap`}>
                   <span
                     className={
-                      (h?.total_errors ?? 0) > 0
-                        ? 'text-red-600 dark:text-red-400 font-medium'
-                        : 'text-ink-muted'
+                      (h?.total_errors ?? 0) > 0 ? 'text-ink-danger font-medium' : 'text-ink-muted'
                     }
                   >
                     {h?.total_errors ?? 0} 错

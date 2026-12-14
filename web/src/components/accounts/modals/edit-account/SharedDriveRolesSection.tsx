@@ -45,7 +45,7 @@ export function SharedDriveRolesSection({
           <button
             type="button"
             onClick={onSelectAllDrives}
-            className="text-blue-600 hover:underline dark:text-blue-400"
+            className="text-ink-info hover:underline"
           >
             全选
           </button>
@@ -153,8 +153,8 @@ export function SharedDriveRolesSection({
                   <span
                     className={`rounded px-1.5 py-0.5 text-[10px] font-medium ${
                       r.ok
-                        ? 'bg-emerald-50 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300'
-                        : 'bg-red-50 text-red-600 dark:bg-red-950/60 dark:text-red-300'
+                        ? 'bg-surface-success text-ink-success'
+                        : 'bg-surface-danger text-ink-danger'
                     }`}
                   >
                     {getDriveRoleActionLabel(r.action)}
@@ -170,7 +170,7 @@ export function SharedDriveRolesSection({
                 </div>
               )}
               {r.error && (
-                <div role="alert" className="text-[10.5px] text-red-600 dark:text-red-400">
+                <div role="alert" className="text-[10.5px] text-ink-danger">
                   {r.error}
                 </div>
               )}

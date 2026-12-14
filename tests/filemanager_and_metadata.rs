@@ -107,6 +107,8 @@ fn default_rename_rule(mode: &str) -> FmBatchRenameRule {
         start_num: 1,
         step: 1,
         template: String::new(),
+        template_tokens: Vec::new(),
+        field_overrides: Default::default(),
     }
 }
 
@@ -340,6 +342,7 @@ async fn local_root_confinement_blocks_system_paths_data_dir_and_outside_allowli
     // Unrestricted policy permits non-system, non-data-dir mount sign_file
     let unrestricted_policy = MountSignFilePolicy {
         data_dir: Some(env.data_dir.clone()),
+        raw_data_dir: None,
         allowed_local_roots: Vec::new(),
     };
     assert!(validate_mount_sign_file_with_policy(

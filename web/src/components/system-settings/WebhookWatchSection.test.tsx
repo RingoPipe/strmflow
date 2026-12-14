@@ -73,4 +73,31 @@ describe('WebhookWatchSection', () => {
     });
     expect(axeResults.violations).toEqual([]);
   });
+
+  it('supports editing global default OAuth redirect URI and preset buttons', async () => {
+    const user = userEvent.setup();
+    let latest: AppConfig = makeConfig();
+
+    function Harness() {
+      const [draft, setDraft] = useState<AppConfig>(latest);
+      latest = draft;
+      return <WebhookWatchSection draft={draft} onChange={setDraft} />;
+    }
+
+    render(<Harness />);
+    const oauthInput = screen.getByLabelText('默认 OAuth 回调地址');
+    expect(oauthInput).toHaveValue('');
+
+    await user.type(oauthInput, 'https://gdw.example.com/api/auth/callback');
+    expect(latest.server.oauth_redirect_uri).toBe('https://gdw.example.com/api/auth/callback');
+
+    await user.click(screen.getByRole('button', { name: '127.0.0.1 本地' }));
+    expect(latest.server.oauth_redirect_uri).toBe('http://127.0.0.1');
+
+    await user.click(screen.getByRole('button', { name: '标准路径' }));
+    expect(latest.server.oauth_redirect_uri).toBe('https://strm.example.com/api/oauth/callback');
+
+    await user.click(screen.getByRole('button', { name: '恢复自动' }));
+    expect(latest.server.oauth_redirect_uri).toBe('');
+  });
 });

@@ -1,8 +1,8 @@
 use super::super::security::{
     canonicalize_clean, check_symlink_confined, collect_allowed_local_roots,
     ensure_tree_has_no_escaping_symlinks, is_path_within_allowed_roots, is_protected_system_path,
-    path_to_display_slash, resolve_allowed_existing_path_with_roots,
-    resolve_allowed_existing_strict_descendant_with_roots, resolve_allowed_target_path_with_roots,
+    path_to_display_slash, resolve_allowed_existing_mutation_path_with_roots,
+    resolve_allowed_existing_path_with_roots, resolve_allowed_target_path_with_roots,
     strip_trailing_separators, ACCESS_DENIED_PREFIX,
 };
 use super::super::types::{FmEntry, FmOpResult, FmTransferReq};
@@ -73,33 +73,20 @@ fn validate_local_delete_target(
         return Ok(None);
     };
 
-    if meta.file_type().is_symlink() {
-        // Reject symlinks that resolve outside allowed roots or are dangling
-        let _ = resolve_allowed_existing_path_with_roots(coord, trimmed, allowed_roots)?;
-        let parent = stripped
-            .parent()
-            .ok_or_else(|| anyhow!("{}无法解析符号链接父目录", ACCESS_DENIED_PREFIX))?;
-        let canon_parent = resolve_allowed_existing_path_with_roots(
-            coord,
-            &parent.to_string_lossy(),
-            allowed_roots,
-        )?;
-        let fname = stripped
-            .file_name()
-            .ok_or_else(|| anyhow!("{}非法符号链接名称", ACCESS_DENIED_PREFIX))?;
-        return Ok(Some((raw.to_string(), canon_parent.join(fname), false)));
+    let resolved =
+        resolve_allowed_existing_mutation_path_with_roots(coord, trimmed, allowed_roots)?;
+    if resolved.is_symlink {
+        return Ok(Some((raw.to_string(), resolved.entry_path, false)));
     }
 
-    let canon =
-        resolve_allowed_existing_strict_descendant_with_roots(coord, trimmed, allowed_roots)?;
-    if is_protected_system_path(&canon) {
+    if is_protected_system_path(&resolved.entry_path) {
         bail!("{}拒绝删除受保护的系统目录 '{}'", ACCESS_DENIED_PREFIX, raw);
     }
     let is_dir = meta.is_dir();
     if is_dir {
-        ensure_tree_has_no_escaping_symlinks(coord, &canon, allowed_roots)?;
+        ensure_tree_has_no_escaping_symlinks(coord, &resolved.entry_path, allowed_roots)?;
     }
-    Ok(Some((raw.to_string(), canon, is_dir)))
+    Ok(Some((raw.to_string(), resolved.entry_path, is_dir)))
 }
 
 pub(super) async fn delete_local_items(
@@ -223,11 +210,11 @@ fn copy_local_recursive_inner(
     Ok(())
 }
 
-struct LocalTransferItem {
-    raw: String,
-    src: PathBuf,
-    dst: PathBuf,
-    fname: OsString,
+pub(super) struct LocalTransferItem {
+    pub(super) raw: String,
+    pub(super) src: PathBuf,
+    pub(super) dst: PathBuf,
+    pub(super) fname: OsString,
 }
 
 fn plan_local_transfers(
@@ -239,15 +226,24 @@ fn plan_local_transfers(
 ) -> Result<Vec<LocalTransferItem>> {
     let mut plan = Vec::with_capacity(item_ids.len());
     for raw in item_ids {
-        let src = if is_move {
-            resolve_allowed_existing_strict_descendant_with_roots(coord, raw.trim(), allowed_roots)?
+        let (src, is_symlink, should_walk_dir) = if is_move {
+            let resolved = resolve_allowed_existing_mutation_path_with_roots(
+                coord,
+                raw.trim(),
+                allowed_roots,
+            )?;
+            let walk_dir = !resolved.is_symlink && resolved.target_path.is_dir();
+            (resolved.entry_path, resolved.is_symlink, walk_dir)
         } else {
-            resolve_allowed_existing_path_with_roots(coord, raw.trim(), allowed_roots)?
+            let resolved =
+                resolve_allowed_existing_path_with_roots(coord, raw.trim(), allowed_roots)?;
+            let walk_dir = resolved.is_dir();
+            (resolved, false, walk_dir)
         };
         if is_move && is_protected_system_path(&src) {
             bail!("{}禁止移动受保护目录 '{}'", ACCESS_DENIED_PREFIX, raw);
         }
-        if src.is_dir() {
+        if should_walk_dir {
             ensure_tree_has_no_escaping_symlinks(coord, &src, allowed_roots)?;
         }
         let fname = src
@@ -259,6 +255,26 @@ fn plan_local_transfers(
             &dst_dir.join(&fname).to_string_lossy(),
             allowed_roots,
         )?;
+        if is_move && is_symlink && src.parent() != dst.parent() {
+            let link_target = std::fs::read_link(&src).map_err(|_| {
+                anyhow!("{}无法读取符号链接 '{}' 的目标", ACCESS_DENIED_PREFIX, raw)
+            })?;
+            if link_target.is_relative() {
+                let rebased = dst.parent().unwrap_or(dst_dir).join(&link_target);
+                resolve_allowed_existing_path_with_roots(
+                    coord,
+                    &rebased.to_string_lossy(),
+                    allowed_roots,
+                )
+                .map_err(|_| {
+                    anyhow!(
+                        "{}跨目录移动相对符号链接 '{}' 将导致目标失效或越界",
+                        ACCESS_DENIED_PREFIX,
+                        raw
+                    )
+                })?;
+            }
+        }
         plan.push(LocalTransferItem {
             raw: raw.clone(),
             src,
@@ -269,20 +285,23 @@ fn plan_local_transfers(
     Ok(plan)
 }
 
-fn execute_local_move_item(
+pub(super) fn execute_local_move_item_with_rename<F>(
     coord: &SyncCoordinator,
     item: &LocalTransferItem,
     src_is_dir: bool,
     allowed_roots: &[PathBuf],
     out: &mut FmOpResult,
-) {
+    rename_fn: F,
+) where
+    F: FnOnce(&Path, &Path) -> std::io::Result<()>,
+{
     if src_is_dir && item.dst.starts_with(&item.src) {
         out.failed += 1;
         out.errors
             .push(format!("不能将 '{}' 移动到自身子目录", item.raw));
         return;
     }
-    let res = match std::fs::rename(&item.src, &item.dst) {
+    let res = match rename_fn(&item.src, &item.dst) {
         Ok(_) => Ok(()),
         Err(_) => {
             // Cross-filesystem move fallback: copy + remove
@@ -307,6 +326,18 @@ fn execute_local_move_item(
             out.errors.push(format!("移动 '{}' 失败: {}", item.raw, e));
         }
     }
+}
+
+fn execute_local_move_item(
+    coord: &SyncCoordinator,
+    item: &LocalTransferItem,
+    src_is_dir: bool,
+    allowed_roots: &[PathBuf],
+    out: &mut FmOpResult,
+) {
+    execute_local_move_item_with_rename(coord, item, src_is_dir, allowed_roots, out, |src, dst| {
+        std::fs::rename(src, dst)
+    });
 }
 
 fn execute_local_copy_item(

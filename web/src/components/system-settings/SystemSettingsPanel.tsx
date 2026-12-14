@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { Save } from 'lucide-react';
 import type { AppConfig, StrmDefaultsConfig } from '../../types';
 import { useConfigDraft } from '../../hooks/useConfigDraft';
@@ -11,6 +11,7 @@ import { BackupRestoreSection } from './BackupRestoreSection';
 import { LoggingPolicySection } from './LoggingPolicySection';
 import { NetworkProxySection } from './NetworkProxySection';
 import { SyncDefaultsSection } from './SyncDefaultsSection';
+import { SystemUpdateSection } from './SystemUpdateSection';
 import { WebhookWatchSection } from './WebhookWatchSection';
 import {
   computeSectionDirty,
@@ -39,6 +40,17 @@ export function SystemSettingsPanel({ config, onSaveConfig, notify }: SystemSett
   const [saving, setSaving] = useState(false);
 
   useUnsavedChangesGuard(isDirty, { label: '系统设置' });
+
+  useEffect(() => {
+    const handler = (ev: Event) => {
+      const detail = (ev as CustomEvent<SettingsSection>).detail;
+      if (SETTINGS_SECTIONS.some((s) => s.key === detail)) {
+        setSec(detail);
+      }
+    };
+    window.addEventListener('strmflow:open-settings-section', handler);
+    return () => window.removeEventListener('strmflow:open-settings-section', handler);
+  }, []);
 
   const sectionDirty = useMemo(() => computeSectionDirty(config, draft), [config, draft]);
 
@@ -84,7 +96,7 @@ export function SystemSettingsPanel({ config, onSaveConfig, notify }: SystemSett
               onClick={() => setSec(s.key)}
               className={`w-full flex items-center justify-between text-left rounded-md px-3 py-2.5 lg:py-2 min-h-[44px] lg:min-h-0 text-[13px] font-medium transition-colors ${
                 sec === s.key
-                  ? 'bg-blue-50 dark:bg-blue-950/60 text-blue-600 dark:text-blue-400 font-semibold'
+                  ? 'bg-surface-info text-ink-info font-semibold'
                   : 'text-ink-muted hover:bg-slate-50 dark:hover:bg-zinc-800'
               }`}
             >
@@ -132,6 +144,10 @@ export function SystemSettingsPanel({ config, onSaveConfig, notify }: SystemSett
 
           {sec === 'logging' && (
             <LoggingPolicySection draft={draft} onChange={setDraft} notify={notify} />
+          )}
+
+          {sec === 'update' && (
+            <SystemUpdateSection draft={draft} onChange={setDraft} notify={notify} />
           )}
 
           {sec === 'backup' && (

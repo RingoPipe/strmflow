@@ -46,9 +46,7 @@ export function UnderlineTabs<T extends string>({
               tabIndex={isAct ? 0 : -1}
               aria-controls={isAct ? panelId : undefined}
               className={`relative min-h-[44px] lg:min-h-0 pb-2.5 pt-1 text-[13px] font-medium transition-colors duration-150 flex items-center gap-1.5 rounded-t ${
-                isAct
-                  ? 'text-blue-600 dark:text-blue-400 font-semibold'
-                  : 'text-ink-muted hover:text-ink-primary'
+                isAct ? 'text-ink-info font-semibold' : 'text-ink-muted hover:text-ink-primary'
               }`}
             >
               <span>{t.label}</span>
@@ -56,7 +54,7 @@ export function UnderlineTabs<T extends string>({
                 <span
                   className={`rounded-full px-1.5 py-0.5 text-[11px] leading-none font-mono tabular-nums transition-colors duration-150 ${
                     isAct
-                      ? 'bg-blue-50 text-blue-700 dark:bg-blue-950/70 dark:text-blue-300'
+                      ? 'bg-surface-info text-ink-info'
                       : 'bg-surface-badge text-ink-badge border border-border-badge/70'
                   }`}
                 >

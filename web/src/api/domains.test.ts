@@ -198,6 +198,7 @@ describe('domain API modules', () => {
     expect(calls[4].body).toEqual({
       entry_node_ids: [],
       payload: {},
+      async: true,
     });
     expect(calls[7].body.action).toBe('create');
   });

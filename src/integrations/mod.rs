@@ -5,7 +5,10 @@ mod events;
 mod http;
 mod mapping;
 mod notifications;
+mod notify_queue;
 mod rclone;
+mod telegram_client;
+mod telegram_fmt;
 mod webhooks;
 mod wechat;
 
@@ -14,14 +17,16 @@ mod tests;
 
 #[allow(unused_imports)]
 pub use crate::path_utils::{is_strict_descendant_path, norm_slash_path, parent_slash_path};
-pub use emby::{EmbyLibraryBrief, EmbyTestResult};
+pub use emby::{EmbyLibraryBrief, EmbyManualRefreshOptions, EmbyTestResult};
 #[allow(unused_imports)]
 pub use events::{optimize_deep_refresh_paths, optimize_downstream_events};
+pub use notifications::EmbyMediaNotifyCard;
 pub use rclone::RcloneRefreshHint;
 
 use crate::models::*;
 use crate::outbound::{build_redirect_policy, OutboundPolicy, ValidatingDnsResolver};
 use anyhow::Result;
+use emby_dashboard::{DashboardSnapshotCache, EmbyPosterCache};
 use mapping::InFlightLocalProbes;
 use parking_lot::{Mutex, RwLock};
 use reqwest::Client;
@@ -37,6 +42,9 @@ pub struct IntegrationDispatcher {
     outbound_policy: Arc<RwLock<OutboundPolicy>>,
     wechat_token_cache: Arc<RwLock<HashMap<WeChatTokenKey, CachedWeChatToken>>>,
     wechat_token_locks: Arc<Mutex<HashMap<WeChatTokenKey, Arc<tokio::sync::Mutex<()>>>>>,
+    poster_cache: Arc<Mutex<EmbyPosterCache>>,
+    dashboard_snapshot_cache: Arc<Mutex<DashboardSnapshotCache>>,
+    pub(crate) notify_runtime: Arc<notify_queue::NotifyRuntime>,
     #[cfg(test)]
     telegram_api_base: Option<String>,
 }
@@ -80,6 +88,9 @@ impl IntegrationDispatcher {
             outbound_policy,
             wechat_token_cache: Arc::new(RwLock::new(HashMap::new())),
             wechat_token_locks: Arc::new(Mutex::new(HashMap::new())),
+            poster_cache: Arc::new(Mutex::new(EmbyPosterCache::default())),
+            dashboard_snapshot_cache: Arc::new(Mutex::new(DashboardSnapshotCache::default())),
+            notify_runtime: Arc::new(notify_queue::NotifyRuntime::default()),
             #[cfg(test)]
             telegram_api_base: None,
         })
@@ -94,6 +105,8 @@ impl IntegrationDispatcher {
     pub fn update_outbound_policy(&self, block_private_outbound: bool, allowlist: &[String]) {
         *self.outbound_policy.write() =
             OutboundPolicy::from_config_and_env(block_private_outbound, allowlist);
+        self.poster_cache.lock().clear();
+        self.dashboard_snapshot_cache.lock().clear();
     }
 
     pub fn validate_outbound_url(&self, raw_url: &str) -> Result<url::Url> {
@@ -244,6 +257,23 @@ impl IntegrationDispatcher {
         emby::notify_emby_changes(self, servers, events, protected_roots).await
     }
 
+    pub(crate) async fn notify_emby_changes_preoptimized(
+        &self,
+        servers: &[EmbyServerConfig],
+        optimized: &[DownstreamChangeEvent],
+        raw_events: &[DownstreamChangeEvent],
+        protected_roots: &[String],
+    ) -> Vec<String> {
+        emby::notify_emby_changes_preoptimized(
+            self,
+            servers,
+            optimized,
+            raw_events,
+            protected_roots,
+        )
+        .await
+    }
+
     pub async fn manual_force_refresh_emby(
         &self,
         servers: &[EmbyServerConfig],
@@ -263,6 +293,17 @@ impl IntegrationDispatcher {
         .await
     }
 
+    pub async fn manual_force_refresh_emby_with_options(
+        &self,
+        servers: &[EmbyServerConfig],
+        server_id: Option<&str>,
+        target_path: &str,
+        opts: EmbyManualRefreshOptions,
+    ) -> Result<Vec<String>> {
+        emby::manual_force_refresh_emby_with_options(self, servers, server_id, target_path, opts)
+            .await
+    }
+
     pub async fn fetch_emby_dashboard_snapshot(
         &self,
         servers: &[EmbyServerConfig],
@@ -273,6 +314,25 @@ impl IntegrationDispatcher {
         HashMap<String, (String, Option<String>)>,
     ) {
         emby_dashboard::fetch_emby_dashboard_snapshot(self, servers, limit_per_server).await
+    }
+
+    pub async fn fetch_emby_dashboard_snapshot_cached(
+        &self,
+        servers: &[EmbyServerConfig],
+        limit_per_server: usize,
+        force_refresh: bool,
+    ) -> (
+        Vec<EmbyLibrarySummary>,
+        Vec<EmbyPosterItem>,
+        HashMap<String, (String, Option<String>)>,
+    ) {
+        emby_dashboard::fetch_emby_dashboard_snapshot_cached(
+            self,
+            servers,
+            limit_per_server,
+            force_refresh,
+        )
+        .await
     }
 
     #[allow(dead_code)]
@@ -286,6 +346,20 @@ impl IntegrationDispatcher {
         item_id: &str,
     ) -> Result<(Vec<u8>, &'static str)> {
         emby_dashboard::proxy_emby_poster(self, srv, item_id).await
+    }
+
+    pub async fn proxy_emby_poster_cached(
+        &self,
+        srv: &EmbyServerConfig,
+        item_id: &str,
+        tag: Option<&str>,
+        prefer_webp: bool,
+    ) -> Result<(Vec<u8>, &'static str)> {
+        emby_dashboard::proxy_emby_poster_cached(self, srv, item_id, tag, prefer_webp).await
+    }
+
+    pub fn is_valid_poster_tag(tag: &str) -> bool {
+        emby_dashboard::is_valid_poster_tag(tag)
     }
 
     pub fn normalize_media_title_key(raw: &str) -> String {
@@ -318,6 +392,17 @@ impl IntegrationDispatcher {
         .await
     }
 
+    pub(crate) async fn notify_outbound_webhooks_preoptimized(
+        &self,
+        hooks: &[OutboundWebhookConfig],
+        task_name: &str,
+        drive_id: &str,
+        optimized: &[DownstreamChangeEvent],
+    ) -> Vec<String> {
+        webhooks::notify_outbound_webhooks_preoptimized(self, hooks, task_name, drive_id, optimized)
+            .await
+    }
+
     pub fn format_tree_summary(
         title: &str,
         stats: &SyncExecutionStats,
@@ -336,6 +421,108 @@ impl IntegrationDispatcher {
     ) -> Vec<String> {
         notifications::broadcast_notification(self, cfg, proxy_client, category, title, content)
             .await
+    }
+
+    pub async fn broadcast_sync_notification(
+        &self,
+        cfg: &AppConfig,
+        proxy_client: &Client,
+        category: &str,
+        title: &str,
+        stats: &SyncExecutionStats,
+        events: &[DownstreamChangeEvent],
+    ) -> Vec<String> {
+        notifications::broadcast_sync_notification(
+            self,
+            cfg,
+            proxy_client,
+            category,
+            title,
+            stats,
+            events,
+        )
+        .await
+    }
+
+    pub fn enqueue_emby_media_notification(
+        &self,
+        cfg: AppConfig,
+        proxy_client: Client,
+        card: EmbyMediaNotifyCard,
+    ) {
+        notify_queue::enqueue_emby_media_with_debounce(self, cfg, proxy_client, card);
+    }
+
+    #[allow(dead_code)]
+    pub fn enqueue_notification(
+        &self,
+        cfg: AppConfig,
+        proxy_client: Client,
+        category: String,
+        title: String,
+        content: String,
+    ) {
+        notify_queue::enqueue_notify_job(
+            self,
+            notify_queue::QueuedNotifyJob::Generic {
+                cfg,
+                proxy_client,
+                category,
+                title,
+                content,
+            },
+        );
+    }
+
+    #[allow(dead_code)]
+    pub fn enqueue_sync_notification(
+        &self,
+        cfg: AppConfig,
+        proxy_client: Client,
+        category: String,
+        title: String,
+        stats: SyncExecutionStats,
+        events: Vec<DownstreamChangeEvent>,
+    ) {
+        notify_queue::enqueue_notify_job(
+            self,
+            notify_queue::QueuedNotifyJob::Sync {
+                cfg,
+                proxy_client,
+                category,
+                title,
+                stats,
+                events,
+            },
+        );
+    }
+
+    pub async fn send_telegram_test(
+        &self,
+        client: &Client,
+        tg: &TelegramChannelConfig,
+        title: &str,
+        content: &str,
+    ) -> Result<String> {
+        notifications::send_telegram_test(self, client, tg, title, content).await
+    }
+
+    pub async fn enrich_emby_media_card(
+        &self,
+        servers: &[EmbyServerConfig],
+        payload: &serde_json::Value,
+        uploaded_image: Option<(Vec<u8>, &'static str)>,
+    ) -> EmbyMediaNotifyCard {
+        emby::enrich_emby_media_card(self, servers, payload, uploaded_image).await
+    }
+
+    pub async fn broadcast_emby_media_notification(
+        &self,
+        cfg: &AppConfig,
+        proxy_client: &Client,
+        card: &EmbyMediaNotifyCard,
+    ) -> Vec<String> {
+        notifications::broadcast_emby_media_notification(self, cfg, proxy_client, card).await
     }
 
     pub async fn send_telegram(

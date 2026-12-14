@@ -54,7 +54,7 @@ export function NodeConnectionsSection({
             return (
               <div
                 key={edge.id}
-                className="flex items-center justify-between gap-2 rounded-lg border border-slate-200 dark:border-zinc-800 bg-slate-50/80 dark:bg-zinc-950/60 px-2.5 py-1.5"
+                className="flex items-center justify-between gap-2 rounded-lg border border-slate-200 dark:border-zinc-800 bg-slate-50/80 dark:bg-surface-canvas/60 px-2.5 py-1.5"
               >
                 <div className="flex items-center gap-1.5 min-w-0">
                   {selectedNode.kind === 'condition' && (

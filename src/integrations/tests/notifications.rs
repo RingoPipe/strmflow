@@ -217,10 +217,14 @@ async fn test_notifications_category_gating_filter_words_wechat_bot_and_custom_g
     };
     use std::sync::atomic::{AtomicUsize, Ordering};
 
-    // Unit tests for hit_filter_words (regex + invalid-regex literal fallback)
+    // Unit tests for hit_filter_words (regex, semicolon/newline splitting, invalid-regex fallback)
     assert!(IntegrationDispatcher::hit_filter_words(
         "Episode 01 [Trailer] added",
         "\\[Trailer\\]"
+    ));
+    assert!(IntegrationDispatcher::hit_filter_words(
+        "Sample clip added",
+        "Trailer;Sample；Preview"
     ));
     assert!(IntegrationDispatcher::hit_filter_words(
         "Contains [unclosed literal",
@@ -228,7 +232,7 @@ async fn test_notifications_category_gating_filter_words_wechat_bot_and_custom_g
     ));
     assert!(!IntegrationDispatcher::hit_filter_words(
         "Normal movie sync",
-        "Trailer\nSample"
+        "Trailer\nSample;Extras"
     ));
 
     let tg_hits = Arc::new(AtomicUsize::new(0));
@@ -421,4 +425,287 @@ async fn test_notifications_category_gating_filter_words_wechat_bot_and_custom_g
     assert_eq!(parsed_post["body"], "Line1\nLine2");
 
     handle.abort();
+}
+
+#[test]
+fn test_format_emby_telegram_markdown_movie_episode_and_escaping() {
+    use super::super::emby::parse_emby_media_card_from_payload;
+    use super::super::notifications::{escape_telegram_markdown, format_emby_telegram_markdown};
+
+    assert_eq!(
+        escape_telegram_markdown("foo_bar *bold* [link] `code`"),
+        "foo\\_bar \\*bold\\* \\[link] \\`code\\`"
+    );
+
+    let grouped_payload = json!({
+        "Event": "library.new",
+        "Title": "蜂蜜柠檬苏打 - 8 new episodes added",
+        "Description": "S01E05 - Ep5\nS01E12 - Ep12",
+        "Item": {
+            "Type": "Series",
+            "Name": "蜂蜜柠檬苏打",
+            "CommunityRating": 5.6,
+            "ProviderIds": { "Tmdb": "247859", "Imdb": "tt31528958" },
+            "Overview": "青春恋爱故事_测试*星号*".repeat(40)
+        }
+    });
+    let (mut card, _, _) = parse_emby_media_card_from_payload(&grouped_payload, "", None);
+    card.library_name = "动漫".into();
+    card.timestamp = "2026-12-11 20:42:54".into();
+
+    let md = format_emby_telegram_markdown(&card);
+    assert!(md.starts_with("*📺 新入库 剧集 蜂蜜柠檬苏打 S01 E05-E12*"));
+    assert!(md.contains("⭐ 评分：5.6/10"));
+    assert!(md.contains("📚 类型：剧集"));
+    assert!(md.contains("📂 媒体库：动漫"));
+    assert!(md.contains("🎬 TMDB ID：247859"));
+    assert!(md.contains("🎞️ IMDB ID：tt31528958"));
+    assert!(md.contains("🕒 时间：2026-12-11 20:42:54"));
+    assert!(md.contains("📝 剧情："));
+    assert!(md.chars().count() <= 1024);
+
+    let movie_payload = json!({
+        "Event": "library.new",
+        "Item": {
+            "Type": "Movie",
+            "Name": "花绿青绽放之日",
+            "ProductionYear": 2026,
+            "CommunityRating": 7.0,
+            "ProviderIds": { "tmdb": "1279865", "imdb": "tt32192760" }
+        }
+    });
+    let (mut mcard, _, _) = parse_emby_media_card_from_payload(&movie_payload, "", None);
+    mcard.library_name = "动画电影".into();
+    let mmd = format_emby_telegram_markdown(&mcard);
+    assert!(mmd.starts_with("*🎬 新入库 电影 花绿青绽放之日 (2026)*"));
+    assert!(mmd.contains("⭐ 评分：7/10"));
+    assert!(mmd.contains("📚 类型：电影"));
+    assert!(mmd.contains("📂 媒体库：动画电影"));
+}
+
+#[tokio::test]
+async fn test_broadcast_emby_media_notification_send_photo_and_fallback() {
+    use axum::{extract::Multipart, http::StatusCode, routing::post, Json, Router};
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+    let fail_photo = Arc::new(AtomicBool::new(false));
+    let photo_hits = Arc::new(AtomicUsize::new(0));
+    let msg_hits = Arc::new(AtomicUsize::new(0));
+    let captured_caption = Arc::new(Mutex::new(String::new()));
+    let captured_photo_len = Arc::new(AtomicUsize::new(0));
+    let captured_msg = Arc::new(Mutex::new(serde_json::Value::Null));
+
+    let app = Router::new()
+        .route(
+            "/botPHOTO_TOK/sendPhoto",
+            post({
+                let fail = fail_photo.clone();
+                let hits = photo_hits.clone();
+                let cap_out = captured_caption.clone();
+                let len_out = captured_photo_len.clone();
+                move |mut mp: Multipart| async move {
+                    hits.fetch_add(1, Ordering::SeqCst);
+                    while let Ok(Some(field)) = mp.next_field().await {
+                        let name = field.name().unwrap_or_default().to_string();
+                        let bytes = field.bytes().await.unwrap_or_default();
+                        if name == "caption" {
+                            *cap_out.lock() = String::from_utf8_lossy(&bytes).to_string();
+                        } else if name == "photo" {
+                            len_out.store(bytes.len(), Ordering::SeqCst);
+                        }
+                    }
+                    if fail.load(Ordering::SeqCst) {
+                        (StatusCode::BAD_REQUEST, Json(json!({ "ok": false })))
+                    } else {
+                        (StatusCode::OK, Json(json!({ "ok": true })))
+                    }
+                }
+            }),
+        )
+        .route(
+            "/botPHOTO_TOK/sendMessage",
+            post({
+                let hits = msg_hits.clone();
+                let out = captured_msg.clone();
+                move |Json(body): Json<serde_json::Value>| async move {
+                    hits.fetch_add(1, Ordering::SeqCst);
+                    *out.lock() = body;
+                    Json(json!({ "ok": true }))
+                }
+            }),
+        );
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let srv_handle = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+
+    let dispatcher = IntegrationDispatcher::new()
+        .unwrap()
+        .with_telegram_api_base(format!("http://{}", addr));
+
+    let mut cfg = AppConfig::default();
+    cfg.telegram.enabled = true;
+    cfg.telegram.bot_token = "PHOTO_TOK".into();
+    cfg.telegram.chat_id = "-1002748948771".into();
+    cfg.telegram.use_google_proxy = false;
+    cfg.telegram.notify_emby_event = true;
+
+    let card = EmbyMediaNotifyCard {
+        media_kind: "episode".into(),
+        title: "弹珠汽水瓶里的千岁同学".into(),
+        episode_label: "S01 E09".into(),
+        rating: Some(7.6),
+        library_name: "动漫".into(),
+        tmdb_id: "261343".into(),
+        imdb_id: "tt35769369".into(),
+        overview: "千岁朔就读于藤志高中。".into(),
+        timestamp: "2026-12-12 03:33:25".into(),
+        poster_bytes: Some(vec![0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x10]),
+        poster_content_type: Some("image/jpeg"),
+        ..Default::default()
+    };
+
+    let res = dispatcher
+        .broadcast_emby_media_notification(&cfg, &dispatcher.lan_client, &card)
+        .await;
+    assert_eq!(res, vec!["Telegram 图文推送成功".to_string()]);
+    assert_eq!(photo_hits.load(Ordering::SeqCst), 1);
+    assert_eq!(msg_hits.load(Ordering::SeqCst), 0);
+    assert_eq!(captured_photo_len.load(Ordering::SeqCst), 6);
+    assert!(captured_caption
+        .lock()
+        .contains("<b>📺 新入库 · 弹珠汽水瓶里的千岁同学 S01 E09</b>"));
+
+    // When sendPhoto fails (non-429), fallback cleanly to sendMessage with HTML
+    fail_photo.store(true, Ordering::SeqCst);
+    let res_fallback = dispatcher
+        .broadcast_emby_media_notification(&cfg, &dispatcher.lan_client, &card)
+        .await;
+    assert_eq!(res_fallback, vec!["Telegram 消息推送成功".to_string()]);
+    assert_eq!(photo_hits.load(Ordering::SeqCst), 2);
+    assert_eq!(msg_hits.load(Ordering::SeqCst), 1);
+    assert_eq!(captured_msg.lock()["parse_mode"], "HTML");
+
+    // Legacy Markdown parse_mode remains supported when explicitly configured
+    cfg.telegram.parse_mode = "markdown".into();
+    let res_md = dispatcher
+        .broadcast_emby_media_notification(&cfg, &dispatcher.lan_client, &card)
+        .await;
+    assert_eq!(res_md, vec!["Telegram 消息推送成功".to_string()]);
+    assert_eq!(captured_msg.lock()["parse_mode"], "Markdown");
+
+    srv_handle.abort();
+}
+
+#[tokio::test]
+async fn test_telegram_429_does_not_fallback_and_sync_html_presets_work() {
+    use axum::{http::StatusCode, routing::post, Json, Router};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let photo_hits = Arc::new(AtomicUsize::new(0));
+    let msg_hits = Arc::new(AtomicUsize::new(0));
+    let last_msg = Arc::new(Mutex::new(serde_json::Value::Null));
+
+    let app = Router::new()
+        .route(
+            "/botRATE_TOK/sendPhoto",
+            post({
+                let hits = photo_hits.clone();
+                move || async move {
+                    hits.fetch_add(1, Ordering::SeqCst);
+                    (
+                        StatusCode::TOO_MANY_REQUESTS,
+                        Json(json!({ "ok": false, "parameters": { "retry_after": 1 } })),
+                    )
+                }
+            }),
+        )
+        .route(
+            "/botRATE_TOK/sendMessage",
+            post({
+                let hits = msg_hits.clone();
+                let out = last_msg.clone();
+                move |Json(body): Json<serde_json::Value>| async move {
+                    hits.fetch_add(1, Ordering::SeqCst);
+                    *out.lock() = body;
+                    Json(json!({ "ok": true }))
+                }
+            }),
+        );
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let srv_handle = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+
+    let dispatcher = IntegrationDispatcher::new()
+        .unwrap()
+        .with_telegram_api_base(format!("http://{}", addr));
+
+    let mut cfg = AppConfig::default();
+    cfg.telegram.enabled = true;
+    cfg.telegram.bot_token = "RATE_TOK".into();
+    cfg.telegram.chat_id = "-100123456".into();
+    cfg.telegram.message_thread_id = Some(42);
+    cfg.telegram.disable_notification = true;
+    cfg.telegram.use_google_proxy = false;
+
+    let card = EmbyMediaNotifyCard {
+        media_kind: "movie".into(),
+        title: "Test Movie".into(),
+        poster_bytes: Some(vec![0xFF, 0xD8, 0xFF, 0xE0]),
+        poster_content_type: Some("image/jpeg"),
+        ..Default::default()
+    };
+
+    // 429 on sendPhoto retries and MUST NOT fall back to sendMessage
+    let rate_res = dispatcher
+        .broadcast_emby_media_notification(&cfg, &dispatcher.lan_client, &card)
+        .await;
+    assert_eq!(photo_hits.load(Ordering::SeqCst), 3);
+    assert_eq!(msg_hits.load(Ordering::SeqCst), 0);
+    assert!(rate_res[0].contains("429"));
+
+    // Sync notification renders compact HTML with 2-level folder context and omits zero stats
+    let stats = SyncExecutionStats {
+        task_name: "Aniup".into(),
+        mode: "RealtimeWebhook".into(),
+        duration_ms: 4,
+        strm_deleted: 1,
+        ..Default::default()
+    };
+    let events = vec![DownstreamChangeEvent {
+        action: "delete".into(),
+        media_kind: "strm".into(),
+        is_dir: false,
+        cloud_rel_path: "/Aniup/Frieren/Season 4/ep01.mkv".into(),
+        local_path: "/mnt/strm/Aniup/Frieren/Season 4/ep01.strm".into(),
+        file_size: 0,
+    }];
+    let sync_res = dispatcher
+        .broadcast_sync_notification(
+            &cfg,
+            &dispatcher.lan_client,
+            "realtime_strm",
+            "StrmFlow 实时同步播报",
+            &stats,
+            &events,
+        )
+        .await;
+    assert_eq!(sync_res, vec!["Telegram 消息推送成功".to_string()]);
+    let sent = last_msg.lock().clone();
+    assert_eq!(sent["parse_mode"], "HTML");
+    assert_eq!(sent["message_thread_id"], 42);
+    assert_eq!(sent["disable_notification"], true);
+    let sent_text = sent["text"].as_str().unwrap_or_default();
+    assert!(sent_text.contains("<b>⚡ 实时同步 · Aniup</b>"));
+    assert!(sent_text.contains("-1 STRM"));
+    assert!(!sent_text.contains("+0 STRM"));
+    assert!(sent_text.contains("Frieren / Season 4"));
+    assert!(!sent_text.contains("RealtimeWebhook"));
+
+    srv_handle.abort();
 }

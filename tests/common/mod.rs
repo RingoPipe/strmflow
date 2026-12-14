@@ -1,10 +1,11 @@
 #![allow(dead_code)]
 
 use axum::{
+    body::{Body, Bytes},
     extract::{Path as AxumPath, Query, State},
-    http::{Method, StatusCode},
+    http::{header, HeaderMap, Method, StatusCode},
     response::{IntoResponse, Response},
-    routing::{get, patch, post},
+    routing::{get, patch, post, put},
     Json, Router,
 };
 use chrono::Utc;
@@ -63,6 +64,15 @@ pub struct RequestGate {
 type StopHook =
     Arc<dyn Fn() -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>> + Send + Sync>;
 
+#[derive(Debug, Clone)]
+struct ResumableSessionState {
+    existing_id: Option<String>,
+    file_name: String,
+    parents: Value,
+    total_size: usize,
+    received: Vec<u8>,
+}
+
 #[derive(Default)]
 struct MockStateInner {
     requests: Vec<RecordedRequest>,
@@ -70,6 +80,10 @@ struct MockStateInner {
     files_queue: VecDeque<MockResponse>,
     file_by_id: HashMap<String, MockResponse>,
     file_media_by_id: HashMap<String, (StatusCode, Vec<u8>)>,
+    file_media_stream_by_id: HashMap<String, (StatusCode, usize, bool)>,
+    uploaded_media_by_id: HashMap<String, Vec<u8>>,
+    resumable_sessions: HashMap<String, ResumableSessionState>,
+    resumable_session_seq: usize,
     non_empty_cloud_folders: HashSet<String>,
     files_faults: HashMap<String, MockResponse>,
     patch_faults: HashMap<String, MockResponse>,
@@ -132,10 +146,20 @@ impl MockDriveServer {
             )
             .route("/upload/drive/v3/files", post(handle_upload_create))
             .route("/upload/drive/v3/files/:id", patch(handle_upload_update))
+            .route("/upload/resumable/:session_id", put(handle_resumable_put))
             .route("/emby/Library/Media/Updated", post(handle_emby_updated))
+            .route("/emby/System/Info", get(handle_emby_system_info))
+            .route(
+                "/emby/Library/VirtualFolders",
+                get(handle_emby_virtual_folders),
+            )
+            .route("/emby/Items/Counts", get(handle_emby_item_counts))
+            .route("/emby/Items", get(handle_emby_items))
+            .route("/emby/Items/:id/Refresh", post(handle_emby_item_refresh))
             .route("/vfs/refresh", post(handle_rclone_refresh))
             .route("/probe/sign", get(handle_sign_probe))
             .route("/webhook/outbound", post(handle_outbound_webhook))
+            .route("/token", post(handle_oauth_token))
             .with_state(state.clone());
 
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
@@ -177,6 +201,23 @@ impl MockDriveServer {
             .lock()
             .file_media_by_id
             .insert(file_id.to_string(), (status, bytes));
+    }
+
+    pub fn set_file_media_stream(
+        &self,
+        file_id: &str,
+        status: StatusCode,
+        total_bytes: usize,
+        omit_content_length: bool,
+    ) {
+        self.state.lock().file_media_stream_by_id.insert(
+            file_id.to_string(),
+            (status, total_bytes, omit_content_length),
+        );
+    }
+
+    pub fn uploaded_media(&self, file_id: &str) -> Option<Vec<u8>> {
+        self.state.lock().uploaded_media_by_id.get(file_id).cloned()
     }
 
     pub fn mark_cloud_folder_non_empty(&self, folder_id: &str) {
@@ -611,6 +652,28 @@ async fn handle_file_by_id(
         g.proceed.notified().await;
     }
     if is_media {
+        if let Some((status, total_bytes, omit_content_length)) =
+            state.lock().file_media_stream_by_id.get(&id).copied()
+        {
+            const CHUNK: usize = 64 * 1024;
+            let stream = futures::stream::unfold(total_bytes, |remaining| async move {
+                if remaining == 0 {
+                    return None;
+                }
+                let n = remaining.min(CHUNK);
+                Some((
+                    Ok::<Bytes, std::io::Error>(Bytes::from(vec![b'x'; n])),
+                    remaining - n,
+                ))
+            });
+            let mut builder = Response::builder().status(status);
+            if !omit_content_length {
+                builder = builder.header(header::CONTENT_LENGTH, total_bytes.to_string());
+            }
+            return builder
+                .body(Body::from_stream(stream))
+                .expect("build streamed media response");
+        }
         if let Some((status, bytes)) = state.lock().file_media_by_id.get(&id).cloned() {
             return (status, bytes).into_response();
         }
@@ -672,18 +735,20 @@ async fn handle_patch_file(
 async fn handle_upload_create(
     State(state): State<Arc<Mutex<MockStateInner>>>,
     Query(query): Query<HashMap<String, String>>,
+    headers: HeaderMap,
     body: axum::body::Bytes,
-) -> impl IntoResponse {
-    handle_upload_common(state, Method::POST, None, query, body).await
+) -> Response {
+    handle_upload_common(state, Method::POST, None, query, headers, body).await
 }
 
 async fn handle_upload_update(
     State(state): State<Arc<Mutex<MockStateInner>>>,
     AxumPath(id): AxumPath<String>,
     Query(query): Query<HashMap<String, String>>,
+    headers: HeaderMap,
     body: axum::body::Bytes,
-) -> impl IntoResponse {
-    handle_upload_common(state, Method::PATCH, Some(id), query, body).await
+) -> Response {
+    handle_upload_common(state, Method::PATCH, Some(id), query, headers, body).await
 }
 
 async fn handle_upload_common(
@@ -691,14 +756,20 @@ async fn handle_upload_common(
     method: Method,
     existing_id: Option<String>,
     query: HashMap<String, String>,
+    headers: HeaderMap,
     body: axum::body::Bytes,
-) -> (StatusCode, Json<Value>) {
+) -> Response {
     let path = match &existing_id {
         Some(id) => format!("/upload/drive/v3/files/{}", id),
         None => "/upload/drive/v3/files".to_string(),
     };
+    let is_resumable = query.get("uploadType").map(String::as_str) == Some("resumable");
     let raw_text = String::from_utf8_lossy(&body).to_string();
-    let (meta_json, content_bytes) = parse_multipart_related(&body);
+    let (meta_json, content_bytes) = if is_resumable {
+        (serde_json::from_slice::<Value>(&body).ok(), Vec::new())
+    } else {
+        parse_multipart_related(&body)
+    };
     let file_name = meta_json
         .as_ref()
         .and_then(|v| v.get("name"))
@@ -725,6 +796,52 @@ async fn handle_upload_common(
     if let Some(g) = gate {
         g.arrived.notify_one();
         g.proceed.notified().await;
+    }
+
+    if is_resumable {
+        let total_size = headers
+            .get("x-upload-content-length")
+            .and_then(|v| v.to_str().ok())
+            .and_then(|v| v.parse::<usize>().ok())
+            .unwrap_or(0);
+        let mut s = state.lock();
+        let fault = existing_id
+            .as_deref()
+            .and_then(|id| s.upload_faults.get(id).cloned())
+            .or_else(|| {
+                file_name
+                    .as_deref()
+                    .and_then(|name| s.upload_faults.get(name).cloned())
+            });
+        if let Some(f) = fault {
+            return (f.status, Json(f.body)).into_response();
+        }
+        s.resumable_session_seq += 1;
+        let session_id = format!("resumable_{}", s.resumable_session_seq);
+        let name =
+            file_name.unwrap_or_else(|| format!("resumable_{}.bin", s.resumable_session_seq));
+        let parents = meta_json
+            .as_ref()
+            .and_then(|v| v.get("parents"))
+            .cloned()
+            .unwrap_or_else(|| json!(["root"]));
+        s.resumable_sessions.insert(
+            session_id.clone(),
+            ResumableSessionState {
+                existing_id,
+                file_name: name,
+                parents,
+                total_size,
+                received: Vec::with_capacity(total_size.min(64 * 1024)),
+            },
+        );
+        let location = format!("/upload/resumable/{}", session_id);
+        return (
+            StatusCode::OK,
+            [(header::LOCATION, location)],
+            Json(json!({})),
+        )
+            .into_response();
     }
 
     let resp = {
@@ -758,6 +875,10 @@ async fn handle_upload_common(
                     }
                 });
             let md5_hex = format!("{:x}", Md5::digest(&content_bytes));
+            s.uploaded_media_by_id
+                .insert(id.clone(), content_bytes.clone());
+            s.file_media_by_id
+                .insert(id.clone(), (StatusCode::OK, content_bytes.clone()));
             MockResponse::ok(json!({
                 "id": id,
                 "name": name,
@@ -769,7 +890,59 @@ async fn handle_upload_common(
             }))
         }
     };
-    (resp.status, Json(resp.body))
+    (resp.status, Json(resp.body)).into_response()
+}
+
+async fn handle_resumable_put(
+    State(state): State<Arc<Mutex<MockStateInner>>>,
+    AxumPath(session_id): AxumPath<String>,
+    Query(query): Query<HashMap<String, String>>,
+    body: axum::body::Bytes,
+) -> Response {
+    let path = format!("/upload/resumable/{}", session_id);
+    record_req(&state, Method::PUT, &path, query, None);
+
+    let mut s = state.lock();
+    let Some(mut sess) = s.resumable_sessions.remove(&session_id) else {
+        return (
+            StatusCode::NOT_FOUND,
+            Json(json!({ "error": { "code": 404, "message": "Resumable session not found" } })),
+        )
+            .into_response();
+    };
+    sess.received.extend_from_slice(&body);
+    if sess.total_size > 0 && sess.received.len() < sess.total_size {
+        let last_byte = sess.received.len().saturating_sub(1);
+        s.resumable_sessions.insert(session_id, sess);
+        return (
+            StatusCode::PERMANENT_REDIRECT,
+            [(header::RANGE, format!("bytes=0-{}", last_byte))],
+            "",
+        )
+            .into_response();
+    }
+
+    s.upload_id_seq += 1;
+    let seq = s.upload_id_seq;
+    let id = sess
+        .existing_id
+        .unwrap_or_else(|| format!("uploaded_{}", seq));
+    let md5_hex = format!("{:x}", Md5::digest(&sess.received));
+    let size = sess.received.len();
+    s.uploaded_media_by_id
+        .insert(id.clone(), sess.received.clone());
+    s.file_media_by_id
+        .insert(id.clone(), (StatusCode::OK, sess.received));
+    let body_json = json!({
+        "id": id,
+        "name": sess.file_name,
+        "parents": sess.parents,
+        "mimeType": "application/octet-stream",
+        "size": size.to_string(),
+        "md5Checksum": md5_hex,
+        "modifiedTime": Utc::now().to_rfc3339()
+    });
+    (StatusCode::OK, Json(body_json)).into_response()
 }
 
 async fn handle_watch(
@@ -850,6 +1023,86 @@ async fn handle_emby_updated(
     (StatusCode::NO_CONTENT, Json(json!({})))
 }
 
+async fn handle_emby_system_info(
+    State(state): State<Arc<Mutex<MockStateInner>>>,
+    Query(query): Query<HashMap<String, String>>,
+) -> impl IntoResponse {
+    record_req(&state, Method::GET, "/emby/System/Info", query, None);
+    (
+        StatusCode::OK,
+        Json(json!({
+            "Id": "emby-srv-1",
+            "ServerName": "MockEmby",
+            "Version": "4.8.10.0"
+        })),
+    )
+}
+
+async fn handle_emby_virtual_folders(
+    State(state): State<Arc<Mutex<MockStateInner>>>,
+    Query(query): Query<HashMap<String, String>>,
+) -> impl IntoResponse {
+    record_req(
+        &state,
+        Method::GET,
+        "/emby/Library/VirtualFolders",
+        query,
+        None,
+    );
+    (
+        StatusCode::OK,
+        Json(json!([
+            { "Name": "Movies", "Locations": ["/media/movies"] }
+        ])),
+    )
+}
+
+async fn handle_emby_item_counts(
+    State(state): State<Arc<Mutex<MockStateInner>>>,
+    Query(query): Query<HashMap<String, String>>,
+) -> impl IntoResponse {
+    record_req(&state, Method::GET, "/emby/Items/Counts", query, None);
+    (
+        StatusCode::OK,
+        Json(json!({
+            "MovieCount": 12,
+            "SeriesCount": 3,
+            "EpisodeCount": 42
+        })),
+    )
+}
+
+async fn handle_emby_items(
+    State(state): State<Arc<Mutex<MockStateInner>>>,
+    Query(query): Query<HashMap<String, String>>,
+) -> impl IntoResponse {
+    record_req(&state, Method::GET, "/emby/Items", query, None);
+    (
+        StatusCode::OK,
+        Json(json!({
+            "Items": [
+                {
+                    "Id": "item-1",
+                    "Name": "Demo Movie",
+                    "Type": "Movie",
+                    "ProductionYear": 2025,
+                    "DateCreated": "2026-01-01T00:00:00Z"
+                }
+            ]
+        })),
+    )
+}
+
+async fn handle_emby_item_refresh(
+    State(state): State<Arc<Mutex<MockStateInner>>>,
+    AxumPath(id): AxumPath<String>,
+    Query(query): Query<HashMap<String, String>>,
+) -> impl IntoResponse {
+    let path = format!("/emby/Items/{}/Refresh", id);
+    record_req(&state, Method::POST, &path, query, None);
+    (StatusCode::NO_CONTENT, "")
+}
+
 async fn handle_rclone_refresh(
     State(state): State<Arc<Mutex<MockStateInner>>>,
     Query(query): Query<HashMap<String, String>>,
@@ -877,6 +1130,21 @@ async fn handle_outbound_webhook(
     let parsed: Option<Value> = serde_json::from_slice(&body).ok();
     record_req(&state, Method::POST, "/webhook/outbound", query, parsed);
     (StatusCode::OK, Json(json!({ "ok": true })))
+}
+
+async fn handle_oauth_token(
+    State(state): State<Arc<Mutex<MockStateInner>>>,
+    Query(query): Query<HashMap<String, String>>,
+) -> impl IntoResponse {
+    record_req(&state, Method::POST, "/token", query, None);
+    (
+        StatusCode::OK,
+        Json(json!({
+            "access_token": "mock_refreshed_access_token",
+            "expires_in": 3600,
+            "token_type": "Bearer"
+        })),
+    )
 }
 
 pub struct TestHarness {

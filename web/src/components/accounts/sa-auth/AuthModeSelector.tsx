@@ -47,7 +47,7 @@ export function AuthModeSelector({ variant, authMode, onAuthModeChange }: AuthMo
             title={m.hint}
             className={`inline-flex items-center gap-2 rounded-md border px-3 py-1.5 text-xs cursor-pointer transition-colors ${
               active
-                ? 'border-blue-500 bg-surface-card text-blue-600 dark:text-blue-400 font-medium'
+                ? 'border-blue-500 bg-surface-card text-ink-info font-medium'
                 : 'border-slate-200 dark:border-zinc-800 bg-surface-card text-slate-700 dark:text-zinc-300 hover:border-slate-300 dark:hover:border-zinc-700'
             }`}
           >

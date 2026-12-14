@@ -55,7 +55,7 @@ export function InspectorHeader({
           }
           className={`rounded px-2 py-1 font-medium ${
             rightMode === 'inspector'
-              ? 'bg-blue-50 text-blue-600 dark:bg-blue-950/60 dark:text-blue-300'
+              ? 'bg-surface-info text-ink-info'
               : 'text-ink-muted hover:bg-slate-100 dark:hover:bg-zinc-800'
           }`}
         >
@@ -68,7 +68,7 @@ export function InspectorHeader({
           aria-controls={rightMode === 'runs' ? `${resolvedPrefix}-panel-runs` : undefined}
           className={`rounded px-2 py-1 font-medium ${
             rightMode === 'runs'
-              ? 'bg-blue-50 text-blue-600 dark:bg-blue-950/60 dark:text-blue-300'
+              ? 'bg-surface-info text-ink-info'
               : 'text-ink-muted hover:bg-slate-100 dark:hover:bg-zinc-800'
           }`}
         >

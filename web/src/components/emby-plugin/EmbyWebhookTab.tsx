@@ -34,7 +34,7 @@ export function EmbyWebhookTab({
             <FieldInput
               readOnly
               value={webhookUrlInfo.inboundUrl}
-              className={`${inputCls} font-mono text-xs flex-1 bg-slate-50 dark:bg-zinc-950`}
+              className={`${inputCls} font-mono text-xs flex-1 bg-slate-50 dark:bg-surface-canvas`}
             />
             {webhookUrlInfo.hasVisibleSecret && <CopyButton text={webhookUrlInfo.inboundUrl} />}
             <button type="button" onClick={onResetSecret} className={btnSecondaryCls}>

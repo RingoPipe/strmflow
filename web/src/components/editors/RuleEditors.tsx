@@ -148,7 +148,7 @@ export function RegexRulesEditor({
       </button>
 
       {showTester && (
-        <div className="rounded-md border border-slate-200 dark:border-zinc-800 bg-slate-50/70 dark:bg-zinc-950/60 p-2.5 space-y-1.5 max-w-2xl">
+        <div className="rounded-md border border-slate-200 dark:border-zinc-800 bg-slate-50/70 dark:bg-surface-canvas/60 p-2.5 space-y-1.5 max-w-2xl">
           <div className="flex gap-1.5">
             <input
               value={samplePath}
@@ -161,7 +161,7 @@ export function RegexRulesEditor({
               <Play className="h-3.5 w-3.5" /> 测试匹配
             </button>
           </div>
-          {previewErr && <div className="text-xs text-red-600 dark:text-red-400">{previewErr}</div>}
+          {previewErr && <div className="text-xs text-ink-danger">{previewErr}</div>}
           {previewOut && (
             <div className="text-xs font-mono flex items-center gap-2">
               <span

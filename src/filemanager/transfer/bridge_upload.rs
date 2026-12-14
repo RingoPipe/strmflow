@@ -1,5 +1,5 @@
 use super::super::security::{
-    collect_allowed_local_roots, resolve_allowed_existing_path_with_roots,
+    collect_allowed_local_roots, resolve_allowed_existing_mutation_path_with_roots,
 };
 use super::super::types::{FmOpResult, FmTransferReq};
 use super::super::{
@@ -30,11 +30,16 @@ struct LocalUploadTarget {
     dst_fid: String,
 }
 
+struct LocalUploadJob {
+    read_path: PathBuf,
+    unlink_path: PathBuf,
+    fname: String,
+}
+
 async fn upload_one_local_file(
     coord: SyncCoordinator,
     target: Arc<LocalUploadTarget>,
-    src: PathBuf,
-    fname: String,
+    job: LocalUploadJob,
 ) -> std::result::Result<(PathBuf, String, CloudNode), String> {
     let uploaded = coord
         .gdrive
@@ -46,42 +51,50 @@ async fn upload_one_local_file(
             &target.dst_drive_id,
             &target.dst_fid,
             None,
-            &fname,
-            &src,
+            &job.fname,
+            &job.read_path,
         )
         .await
-        .map_err(|e| format!("上传 '{}' 失败: {}", fname, e))?;
+        .map_err(|e| format!("上传 '{}' 失败: {}", job.fname, e))?;
 
-    Ok((src, fname, uploaded))
+    Ok((job.unlink_path, job.fname, uploaded))
 }
 
 async fn plan_local_upload_jobs(
     coord: &SyncCoordinator,
     item_ids: &[String],
-) -> Result<(Vec<(PathBuf, String)>, usize, Vec<String>)> {
+) -> Result<(Vec<LocalUploadJob>, usize, Vec<String>)> {
     let allowed_roots = collect_allowed_local_roots(coord).await?;
     let coord_plan = coord.clone();
     let item_ids = item_ids.to_vec();
     tokio::task::spawn_blocking(move || -> Result<_> {
-        let mut upload_jobs: Vec<(PathBuf, String)> = Vec::new();
+        let mut upload_jobs: Vec<LocalUploadJob> = Vec::new();
         let mut plan_failed = 0usize;
         let mut plan_errors: Vec<String> = Vec::new();
         for raw in &item_ids {
-            let src =
-                resolve_allowed_existing_path_with_roots(&coord_plan, raw.trim(), &allowed_roots)?;
-            if src.is_dir() {
+            let resolved = resolve_allowed_existing_mutation_path_with_roots(
+                &coord_plan,
+                raw.trim(),
+                &allowed_roots,
+            )?;
+            if resolved.target_path.is_dir() {
                 plan_failed += 1;
                 plan_errors.push(format!(
                     "暂仅支持上传单个或多个文件（跳过目录 '{}'）",
-                    src.display()
+                    resolved.entry_path.display()
                 ));
                 continue;
             }
-            let fname = src
+            let fname = resolved
+                .entry_path
                 .file_name()
                 .map(|n| n.to_string_lossy().to_string())
                 .unwrap_or_else(|| "file".into());
-            upload_jobs.push((src, fname));
+            upload_jobs.push(LocalUploadJob {
+                read_path: resolved.target_path,
+                unlink_path: resolved.entry_path,
+                fname,
+            });
         }
         Ok((upload_jobs, plan_failed, plan_errors))
     })
@@ -95,7 +108,7 @@ async fn execute_local_upload_jobs(
     dst_drive_id: &str,
     dst_fid: &str,
     is_move: bool,
-    upload_jobs: Vec<(PathBuf, String)>,
+    upload_jobs: Vec<LocalUploadJob>,
     out: &mut FmOpResult,
 ) -> Result<Vec<RcloneRefreshHint>> {
     let mut hints = Vec::new();
@@ -115,13 +128,13 @@ async fn execute_local_upload_jobs(
         dst_fid: dst_fid.to_string(),
     });
     let mut handles = Vec::with_capacity(upload_jobs.len());
-    for (src, fname) in upload_jobs {
+    for job in upload_jobs {
         let permit = sem.clone().acquire_owned().await?;
         let coord_c = coord.clone();
         let target_c = Arc::clone(&target);
         handles.push(tokio::spawn(async move {
             let _permit = permit;
-            upload_one_local_file(coord_c, target_c, src, fname).await
+            upload_one_local_file(coord_c, target_c, job).await
         }));
     }
     let mut uploaded_items: Vec<(PathBuf, String, CloudNode)> = Vec::new();

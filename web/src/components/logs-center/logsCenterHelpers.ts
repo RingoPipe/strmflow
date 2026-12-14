@@ -33,13 +33,13 @@ export function formatPlainLogLine(log: DisplayLogEvent): string {
 export function logLevelBadgeClass(level: string): string {
   switch (level.toUpperCase()) {
     case 'ERROR':
-      return 'bg-rose-500/15 text-rose-400';
+      return 'bg-rose-400/15 text-rose-300';
     case 'WARN':
-      return 'bg-amber-500/15 text-amber-400';
+      return 'bg-amber-400/15 text-amber-300';
     case 'SUCCESS':
-      return 'bg-emerald-500/15 text-emerald-400';
+      return 'bg-emerald-400/15 text-emerald-300';
     default:
-      return 'bg-sky-500/15 text-sky-400';
+      return 'bg-sky-400/15 text-sky-300';
   }
 }
 

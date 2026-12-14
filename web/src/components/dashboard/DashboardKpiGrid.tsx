@@ -58,7 +58,7 @@ export function DashboardKpiGrid({
         ) : (
           <>
             <div className="mt-3 flex items-baseline gap-2 tabular-nums">
-              <span className="text-2xl font-bold font-mono tracking-tight text-slate-900 dark:text-zinc-50">
+              <span className="text-2xl font-bold font-mono tracking-tight text-slate-900 dark:text-ink-primary">
                 {mediaData?.emby_connected ? totalEpisodes.toLocaleString() : '-'}
               </span>
               <span className="text-xs text-ink-muted">集</span>
@@ -122,7 +122,7 @@ export function DashboardKpiGrid({
         ) : (
           <>
             <div className="mt-3 flex items-baseline gap-2 tabular-nums">
-              <span className="text-2xl font-bold font-mono tracking-tight text-slate-900 dark:text-zinc-50">
+              <span className="text-2xl font-bold font-mono tracking-tight text-slate-900 dark:text-ink-primary">
                 {overview?.active_watches ?? 0} / {overview?.total_drives ?? 0}
               </span>
               <span className="text-xs text-ink-muted">Push 在线</span>
@@ -150,7 +150,7 @@ export function DashboardKpiGrid({
         ) : (
           <>
             <div className="mt-3 flex items-baseline gap-2 tabular-nums">
-              <span className="text-2xl font-bold font-mono tracking-tight text-slate-900 dark:text-zinc-50">
+              <span className="text-2xl font-bold font-mono tracking-tight text-slate-900 dark:text-ink-primary">
                 {overview?.enabled_tasks ?? 0} / {overview?.total_tasks ?? 0}
               </span>
               <span className="text-xs text-ink-muted">任务启用</span>

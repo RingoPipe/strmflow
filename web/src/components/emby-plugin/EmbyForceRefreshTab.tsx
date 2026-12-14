@@ -17,12 +17,16 @@ interface EmbyForceRefreshTabProps {
   forcePath: string;
   replaceAllMeta: boolean;
   replaceAllImages: boolean;
+  syncExternalSubtitles: boolean;
+  extractMissingMediaInfo: boolean;
   forcing: boolean;
   forceLogs: string[];
   onChangeServerId: (value: string) => void;
   onChangePath: (value: string) => void;
   onChangeReplaceAllMeta: (value: boolean) => void;
   onChangeReplaceAllImages: (value: boolean) => void;
+  onChangeSyncExternalSubtitles: (value: boolean) => void;
+  onChangeExtractMissingMediaInfo: (value: boolean) => void;
   onForceRefresh: () => Promise<void>;
 }
 
@@ -32,12 +36,16 @@ export function EmbyForceRefreshTab({
   forcePath,
   replaceAllMeta,
   replaceAllImages,
+  syncExternalSubtitles,
+  extractMissingMediaInfo,
   forcing,
   forceLogs,
   onChangeServerId,
   onChangePath,
   onChangeReplaceAllMeta,
   onChangeReplaceAllImages,
+  onChangeSyncExternalSubtitles,
+  onChangeExtractMissingMediaInfo,
   onForceRefresh,
 }: EmbyForceRefreshTabProps) {
   return (
@@ -60,8 +68,8 @@ export function EmbyForceRefreshTab({
         <FormRow
           label="目录或文件路径"
           required
-          tip="支持本地 STRM 或 Emby 容器路径"
-          extra="填写本地 STRM 路径时自动套用路径映射。"
+          tip="兼容本地 STRM、STRM 内部挂载地址（如 /mnt/media/...）、云端路径/直链、外挂字幕文件、剧集/季目录及 Emby 容器路径"
+          extra="支持直接粘贴本地 STRM、挂载路径（如 /mnt/media/...）、云端路径或直链；自动换算为对应 STRM 并套用路径映射，传目录时批量同步全部剧集。"
         >
           <FieldInput
             value={forcePath}
@@ -71,7 +79,7 @@ export function EmbyForceRefreshTab({
           />
         </FormRow>
         <FormRow label="刷新选项" group>
-          <div className="flex flex-wrap gap-6 pt-1">
+          <div className="flex flex-wrap gap-x-6 gap-y-2.5 pt-1">
             <Switch
               checked={replaceAllMeta}
               onChange={onChangeReplaceAllMeta}
@@ -81,6 +89,25 @@ export function EmbyForceRefreshTab({
               checked={replaceAllImages}
               onChange={onChangeReplaceAllImages}
               label="重刷海报图片 (ReplaceAllImages)"
+            />
+          </div>
+        </FormRow>
+        <FormRow
+          label="神医精准同步"
+          tip="基于 StrmAssistant SyncMediaInfo 接口，仅针对目标单集或目录内剧集生效，绝不触发全库扫描、片头声纹或 .bif 缩略图"
+          extra="单独勾选下方开关并关闭上方元数据/海报选项时，可仅刷新外挂字幕而不改动现有元数据与海报。"
+          group
+        >
+          <div className="flex flex-wrap gap-x-6 gap-y-2.5 pt-1">
+            <Switch
+              checked={syncExternalSubtitles}
+              onChange={onChangeSyncExternalSubtitles}
+              label="同步外挂字幕 (神医 SyncMediaInfo，0 ffprobe)"
+            />
+            <Switch
+              checked={extractMissingMediaInfo}
+              onChange={onChangeExtractMissingMediaInfo}
+              label="顺带提取缺失的媒体信息 (触发单集 ffprobe)"
             />
           </div>
         </FormRow>
@@ -96,7 +123,7 @@ export function EmbyForceRefreshTab({
           </button>
         </FormRow>
         {forceLogs.length > 0 && (
-          <div className="mt-2 rounded bg-zinc-950 p-2.5 font-mono text-xs text-emerald-400 space-y-1">
+          <div className="mt-2 rounded bg-surface-terminal p-2.5 font-mono text-xs text-emerald-400 space-y-1">
             {forceLogs.map((l, i) => (
               <div key={i}>{l}</div>
             ))}

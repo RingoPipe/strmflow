@@ -133,7 +133,7 @@ export function AccountTableRow({
               <button
                 type="button"
                 onClick={() => onRemovePersonalDrive(personalDrive)}
-                className="inline-flex items-center justify-center gap-1 min-h-[44px] min-w-[44px] lg:min-h-0 lg:min-w-0 lg:h-7 rounded-md border border-emerald-200 dark:border-emerald-800/80 bg-emerald-50/70 dark:bg-emerald-950/40 px-2.5 text-xs font-medium text-emerald-700 dark:text-emerald-300 hover:border-red-300 hover:bg-red-50 hover:text-red-600 dark:hover:border-red-800 dark:hover:bg-red-950/50 dark:hover:text-red-300 transition-colors"
+                className="inline-flex items-center justify-center gap-1 min-h-[44px] min-w-[44px] lg:min-h-0 lg:min-w-0 lg:h-7 rounded-md border border-border-success bg-surface-success px-2.5 text-xs font-medium text-ink-success hover:border-border-danger hover:bg-surface-danger hover:text-ink-danger transition-colors"
                 title="点击取消添加个人云端硬盘"
               >
                 移除个人盘

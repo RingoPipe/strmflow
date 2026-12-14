@@ -1,23 +1,18 @@
+import * as DropdownMenu from '@radix-ui/react-dropdown-menu';
 import {
   ArrowDownToLine,
   ArrowDownUp,
   Copy,
   Download,
   Eraser,
+  MoreHorizontal,
   Pause,
   Play,
   RefreshCw,
 } from 'lucide-react';
 import type { SseConnectionStatus } from '../../stores/sseLogStore';
 import { SseStatusBadge } from '../SseStatusBadge';
-import {
-  FilterSelect,
-  SearchField,
-  Toolbar,
-  btnDangerToolbarCls,
-  btnSecondaryCls,
-  selectInlineCls,
-} from '../UiPrimitives';
+import { FilterSelect, SearchField } from '../UiPrimitives';
 
 interface LiveLogsToolbarProps {
   count: number;
@@ -39,6 +34,12 @@ interface LiveLogsToolbarProps {
   onClearBuffer: () => void;
 }
 
+const compactBtnCls =
+  'inline-flex items-center justify-center gap-1.5 h-8 rounded-lg border border-control-border bg-surface-card hover:bg-surface-subtle hover:border-control-border-hover active:scale-[0.98] disabled:opacity-45 disabled:cursor-not-allowed px-2.5 text-xs leading-none font-medium text-ink-secondary transition-all duration-150 shrink-0';
+
+const compactDangerBtnCls =
+  'inline-flex items-center justify-center gap-1.5 h-8 rounded-lg border border-control-border bg-surface-card hover:border-border-danger hover:bg-surface-danger hover:text-ink-danger active:scale-[0.98] disabled:opacity-45 disabled:cursor-not-allowed px-2.5 text-xs leading-none font-medium text-ink-muted transition-all duration-150 shrink-0';
+
 export function LiveLogsToolbar({
   count,
   level,
@@ -59,16 +60,21 @@ export function LiveLogsToolbar({
   onClearBuffer,
 }: LiveLogsToolbarProps) {
   return (
-    <Toolbar
-      title="运行日志"
-      count={count}
-      left={
-        <div className="flex flex-wrap items-center gap-2">
+    <div className="flex flex-col gap-2 shrink-0">
+      {/* Row 1: Title + count + primary live controls (compact on mobile, single bar on desktop) */}
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex items-center gap-2 min-w-0">
+          <h2 className="text-[15px] font-semibold tracking-tight text-ink-primary whitespace-nowrap">
+            运行日志
+          </h2>
+          <span className="inline-flex items-center rounded-full border border-border-badge bg-surface-badge px-2 py-0.5 text-[11px] font-medium text-ink-badge tabular-nums">
+            {count} 条
+          </span>
           {sseStatus !== 'connected' && (
-            <>
+            <div className="flex items-center gap-1.5">
               <SseStatusBadge status={sseStatus} variant="pill" />
               {onReconnect && (
-                <button type="button" onClick={onReconnect} className={btnSecondaryCls}>
+                <button type="button" onClick={onReconnect} className={compactBtnCls}>
                   <RefreshCw
                     className={`h-3.5 w-3.5${sseStatus === 'reconnecting' ? ' animate-spin' : ''}`}
                     aria-hidden="true"
@@ -76,34 +82,15 @@ export function LiveLogsToolbar({
                   <span>重新连接</span>
                 </button>
               )}
-            </>
+            </div>
           )}
-          <FilterSelect
-            label="按日志级别筛选"
-            value={level}
-            onChange={(e) => onLevelChange(e.target.value)}
-            className={`${selectInlineCls} w-28`}
-          >
-            <option value="ALL">全部级别</option>
-            <option value="INFO">INFO</option>
-            <option value="SUCCESS">SUCCESS</option>
-            <option value="WARN">WARN</option>
-            <option value="ERROR">ERROR</option>
-          </FilterSelect>
-          <SearchField
-            value={keyword}
-            onChange={onKeywordChange}
-            label="筛选模块或关键字"
-            placeholder="筛选模块或关键字..."
-            className="w-56"
-          />
         </div>
-      }
-      right={
-        <>
-          <button type="button" onClick={onToggleSortOrder} className={btnSecondaryCls}>
-            <ArrowDownUp className="h-3.5 w-3.5" />
-            {newestFirst ? '最新在前' : '最早在前'}
+
+        {/* High-frequency live controls */}
+        <div className="flex items-center gap-1.5">
+          <button type="button" onClick={onToggleSortOrder} className={compactBtnCls}>
+            <ArrowDownUp className="h-3.5 w-3.5" aria-hidden="true" />
+            <span>{newestFirst ? '最新在前' : '最早在前'}</span>
           </button>
           {!newestFirst && (
             <button
@@ -112,12 +99,13 @@ export function LiveLogsToolbar({
               onClick={onToggleAutoScrollLock}
               className={
                 autoScrollLock
-                  ? 'inline-flex items-center justify-center gap-1.5 h-9 max-lg:h-auto max-lg:min-h-[44px] max-lg:min-w-[44px] rounded-lg border border-border-info bg-surface-info hover:bg-surface-info-hover px-3.5 text-[13px] leading-none font-semibold text-ink-info shadow-[0_1px_2px_rgba(15,23,42,0.03)] transition-all duration-150 shrink-0'
-                  : btnSecondaryCls
+                  ? 'inline-flex items-center justify-center gap-1.5 h-8 rounded-lg border border-border-info bg-surface-info hover:bg-surface-info-hover px-2.5 text-xs leading-none font-semibold text-ink-info transition-all duration-150 shrink-0'
+                  : compactBtnCls
               }
             >
-              <ArrowDownToLine className="h-3.5 w-3.5" />
-              锁定滚动
+              <ArrowDownToLine className="h-3.5 w-3.5" aria-hidden="true" />
+              <span className="hidden sm:inline">锁定滚动</span>
+              <span className="sm:hidden">锁底</span>
             </button>
           )}
           <button
@@ -125,51 +113,125 @@ export function LiveLogsToolbar({
             onClick={onTogglePause}
             className={
               paused
-                ? 'inline-flex items-center justify-center gap-1.5 h-9 max-lg:h-auto max-lg:min-h-[44px] max-lg:min-w-[44px] rounded-lg border border-border-warning bg-surface-warning hover:bg-surface-warning-hover px-3.5 text-[13px] leading-none font-medium text-ink-warning shadow-[0_1px_2px_rgba(15,23,42,0.03)] transition-all duration-150 shrink-0'
-                : btnSecondaryCls
+                ? 'inline-flex items-center justify-center gap-1.5 h-8 rounded-lg border border-border-warning bg-surface-warning hover:bg-surface-warning-hover px-2.5 text-xs leading-none font-medium text-ink-warning transition-all duration-150 shrink-0'
+                : compactBtnCls
             }
           >
             {paused ? (
               <>
-                <Play className="h-3.5 w-3.5" />
+                <Play className="h-3.5 w-3.5" aria-hidden="true" />
                 <span>继续</span>
                 {pausedDelta > 0 && (
-                  <span className="rounded-md bg-amber-200/85 dark:bg-amber-900/80 px-1.5 py-0.5 font-mono text-[11px] leading-none text-amber-900 dark:text-amber-200 tabular-nums">
+                  <span className="rounded bg-surface-warning-hover px-1 py-0.5 font-mono text-[10.5px] leading-none text-ink-warning tabular-nums">
                     +{pausedDelta}
                   </span>
                 )}
               </>
             ) : (
               <>
-                <Pause className="h-3.5 w-3.5" />
+                <Pause className="h-3.5 w-3.5" aria-hidden="true" />
                 <span>暂停</span>
               </>
             )}
           </button>
-          <button
-            type="button"
-            disabled={count === 0}
-            onClick={onCopyVisible}
-            className={btnSecondaryCls}
-          >
-            <Copy className="h-3.5 w-3.5" />
-            复制
-          </button>
-          <button
-            type="button"
-            disabled={count === 0}
-            onClick={onExportLogs}
-            className={btnSecondaryCls}
-          >
-            <Download className="h-3.5 w-3.5" />
-            导出 .log
-          </button>
-          <button type="button" onClick={onClearBuffer} className={btnDangerToolbarCls}>
-            <Eraser className="h-3.5 w-3.5" />
-            清空缓冲
-          </button>
-        </>
-      }
-    />
+
+          {/* Desktop secondary actions */}
+          <div className="hidden md:flex items-center gap-1.5 pl-1 border-l border-border-default">
+            <button
+              type="button"
+              disabled={count === 0}
+              onClick={onCopyVisible}
+              className={compactBtnCls}
+            >
+              <Copy className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>复制</span>
+            </button>
+            <button
+              type="button"
+              disabled={count === 0}
+              onClick={onExportLogs}
+              className={compactBtnCls}
+            >
+              <Download className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>导出 .log</span>
+            </button>
+            <button type="button" onClick={onClearBuffer} className={compactDangerBtnCls}>
+              <Eraser className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>清空缓冲</span>
+            </button>
+          </div>
+        </div>
+      </div>
+
+      {/* Row 2: Compact filter strip (level + keyword + mobile overflow menu) */}
+      <div className="flex items-center gap-2">
+        <FilterSelect
+          label="按日志级别筛选"
+          value={level}
+          onChange={(e) => onLevelChange(e.target.value)}
+          className="h-8 rounded-lg border border-control-border hover:border-control-border-hover bg-surface-card/95 px-2.5 text-xs leading-normal text-ink-primary w-24 sm:w-28 shrink-0"
+        >
+          <option value="ALL">全部级别</option>
+          <option value="INFO">INFO</option>
+          <option value="SUCCESS">SUCCESS</option>
+          <option value="WARN">WARN</option>
+          <option value="ERROR">ERROR</option>
+        </FilterSelect>
+        <SearchField
+          value={keyword}
+          onChange={onKeywordChange}
+          label="筛选模块或关键字"
+          placeholder="筛选模块或关键字..."
+          className="flex-1 min-w-0 sm:max-w-xs [&_input]:h-8 [&_input]:text-xs"
+        />
+
+        {/* Mobile overflow menu for low-frequency log actions */}
+        <div className="md:hidden shrink-0">
+          <DropdownMenu.Root>
+            <DropdownMenu.Trigger asChild>
+              <button
+                type="button"
+                aria-label="更多日志操作"
+                className="inline-flex items-center justify-center h-8 w-8 rounded-lg border border-control-border bg-surface-card hover:bg-surface-subtle text-ink-secondary transition-colors"
+              >
+                <MoreHorizontal className="h-4 w-4" aria-hidden="true" />
+              </button>
+            </DropdownMenu.Trigger>
+            <DropdownMenu.Portal>
+              <DropdownMenu.Content
+                align="end"
+                sideOffset={6}
+                className="z-50 min-w-[144px] rounded-xl border border-border-default bg-surface-elevated p-1.5 text-xs text-ink-primary shadow-popover animate-popover-in"
+              >
+                <DropdownMenu.Item
+                  disabled={count === 0}
+                  onSelect={onCopyVisible}
+                  className="flex items-center gap-2 rounded-lg px-2.5 py-2 outline-none cursor-pointer data-[highlighted]:bg-surface-subtle data-[disabled]:opacity-40"
+                >
+                  <Copy className="h-3.5 w-3.5 text-ink-muted" aria-hidden="true" />
+                  <span>复制可见日志</span>
+                </DropdownMenu.Item>
+                <DropdownMenu.Item
+                  disabled={count === 0}
+                  onSelect={onExportLogs}
+                  className="flex items-center gap-2 rounded-lg px-2.5 py-2 outline-none cursor-pointer data-[highlighted]:bg-surface-subtle data-[disabled]:opacity-40"
+                >
+                  <Download className="h-3.5 w-3.5 text-ink-muted" aria-hidden="true" />
+                  <span>导出 .log</span>
+                </DropdownMenu.Item>
+                <DropdownMenu.Separator className="my-1 h-px bg-border-subtle" />
+                <DropdownMenu.Item
+                  onSelect={onClearBuffer}
+                  className="flex items-center gap-2 rounded-lg px-2.5 py-2 text-ink-danger outline-none cursor-pointer data-[highlighted]:bg-surface-danger"
+                >
+                  <Eraser className="h-3.5 w-3.5" aria-hidden="true" />
+                  <span>清空缓冲</span>
+                </DropdownMenu.Item>
+              </DropdownMenu.Content>
+            </DropdownMenu.Portal>
+          </DropdownMenu.Root>
+        </div>
+      </div>
+    </div>
   );
 }

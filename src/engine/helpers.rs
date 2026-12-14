@@ -10,6 +10,40 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use uuid::Uuid;
 
+/// Disk-scan requirement for evaluating [`SyncCoordinator::should_trigger_circuit_breaker`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CircuitBreakerScanRequirement {
+    /// `total_existing_strms` cannot change the circuit breaker outcome or alert message.
+    NotNeeded,
+    /// Counting surviving `.strm` files can stop once this many files are observed.
+    Bounded(usize),
+    /// A full count across all mapping roots is required for an exact trigger message or bound.
+    Unbounded,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CircuitBreakerReason {
+    Wipeout,
+    Count,
+    Ratio,
+}
+
+impl CircuitBreakerReason {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Wipeout => "wipeout",
+            Self::Count => "count",
+            Self::Ratio => "ratio",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CircuitBreakerTrigger {
+    pub reason: CircuitBreakerReason,
+    pub message: String,
+}
+
 pub(crate) fn is_pure_attribute_touch(
     is_dir: bool,
     old_path: Option<&str>,
@@ -282,6 +316,78 @@ impl SyncCoordinator {
             .collect()
     }
 
+    /// Determines the minimum disk-scan budget needed to preserve exact equivalence with
+    /// [`Self::should_trigger_circuit_breaker`].
+    pub fn circuit_breaker_scan_requirement(
+        enabled: bool,
+        max_delete_count: usize,
+        max_delete_ratio: f64,
+        planned_deletes: usize,
+        planned_creates: usize,
+    ) -> CircuitBreakerScanRequirement {
+        if !enabled || planned_deletes == 0 {
+            return CircuitBreakerScanRequirement::NotNeeded;
+        }
+        let net_deletes = planned_deletes.saturating_sub(planned_creates);
+        if net_deletes == 0 {
+            return CircuitBreakerScanRequirement::NotNeeded;
+        }
+
+        let wipeout_limit = if net_deletes >= 20 {
+            match net_deletes.checked_add(1) {
+                Some(limit) => Some(limit),
+                None => return CircuitBreakerScanRequirement::Unbounded,
+            }
+        } else {
+            None
+        };
+
+        // When net_deletes exceeds max_delete_count, the ratio branch is unreachable; only
+        // the 20-file wipeout check can preempt the count-limit alert message.
+        if net_deletes > max_delete_count {
+            return match wipeout_limit {
+                Some(limit) => CircuitBreakerScanRequirement::Bounded(limit),
+                None => CircuitBreakerScanRequirement::NotNeeded,
+            };
+        }
+
+        let mut required_limit = wipeout_limit;
+        let ratio_floor = 50usize.min(max_delete_count.max(1));
+        if net_deletes >= ratio_floor && !max_delete_ratio.is_nan() {
+            if max_delete_ratio <= 0.0 {
+                return CircuitBreakerScanRequirement::Unbounded;
+            }
+            if (net_deletes as f64 / 100.0) > max_delete_ratio {
+                let raw = (net_deletes as f64 / max_delete_ratio).ceil();
+                let max_exact_f64_int = ((1u64 << 53) as f64).min(usize::MAX as f64);
+                if !raw.is_finite() || raw >= max_exact_f64_int {
+                    return CircuitBreakerScanRequirement::Unbounded;
+                }
+                let mut ratio_safe_limit = (raw as usize).max(100);
+                while (net_deletes as f64 / ratio_safe_limit as f64) > max_delete_ratio {
+                    match ratio_safe_limit.checked_add(1) {
+                        Some(next) => ratio_safe_limit = next,
+                        None => return CircuitBreakerScanRequirement::Unbounded,
+                    }
+                }
+                while ratio_safe_limit > 100
+                    && (net_deletes as f64 / (ratio_safe_limit - 1) as f64) <= max_delete_ratio
+                {
+                    ratio_safe_limit -= 1;
+                }
+                required_limit = Some(match required_limit {
+                    Some(existing) => existing.max(ratio_safe_limit),
+                    None => ratio_safe_limit,
+                });
+            }
+        }
+
+        match required_limit {
+            Some(limit) => CircuitBreakerScanRequirement::Bounded(limit),
+            None => CircuitBreakerScanRequirement::NotNeeded,
+        }
+    }
+
     /// Smart anti-wipeout circuit breaker evaluation.
     /// - Uses net deletes (`planned_deletes - planned_creates`) so show renames / moves never false-trigger.
     /// - Percentage guard requires both a meaningful library (`total_existing >= 100`) and a minimum floor (`>= 50` net deletes)
@@ -294,7 +400,7 @@ impl SyncCoordinator {
         planned_deletes: usize,
         planned_creates: usize,
         total_existing_strms: usize,
-    ) -> Option<String> {
+    ) -> Option<CircuitBreakerTrigger> {
         if !enabled || planned_deletes == 0 {
             return None;
         }
@@ -303,27 +409,36 @@ impl SyncCoordinator {
             return None;
         }
         if total_existing_strms >= 20 && net_deletes >= total_existing_strms {
-            return Some(format!(
-                "单次净删除 {} 个 STRM（拟清空全部 {} 个存量），已触发删除保护熔断等待确认",
-                net_deletes, total_existing_strms
-            ));
+            return Some(CircuitBreakerTrigger {
+                reason: CircuitBreakerReason::Wipeout,
+                message: format!(
+                    "单次净删除 {} 个 STRM（拟清空全部 {} 个存量），已触发删除保护熔断等待确认",
+                    net_deletes, total_existing_strms
+                ),
+            });
         }
         if net_deletes > max_delete_count {
-            return Some(format!(
-                "单次净删除 {} 个 STRM（超过数量上限 {} 个），已挂起等待确认",
-                net_deletes, max_delete_count
-            ));
+            return Some(CircuitBreakerTrigger {
+                reason: CircuitBreakerReason::Count,
+                message: format!(
+                    "单次净删除 {} 个 STRM（超过数量上限 {} 个），已挂起等待确认",
+                    net_deletes, max_delete_count
+                ),
+            });
         }
         let ratio_floor = 50usize.min(max_delete_count.max(1));
         if total_existing_strms >= 100 && net_deletes >= ratio_floor {
             let ratio = net_deletes as f64 / total_existing_strms as f64;
             if ratio > max_delete_ratio {
-                return Some(format!(
-                    "单次净删除 {} 个 STRM（占存量 {:.1}%，超过 {:.0}% 保护比例），已挂起等待确认",
-                    net_deletes,
-                    ratio * 100.0,
-                    max_delete_ratio * 100.0
-                ));
+                return Some(CircuitBreakerTrigger {
+                    reason: CircuitBreakerReason::Ratio,
+                    message: format!(
+                        "单次净删除 {} 个 STRM（占存量 {:.1}%，超过 {:.0}% 保护比例），已挂起等待确认",
+                        net_deletes,
+                        ratio * 100.0,
+                        max_delete_ratio * 100.0
+                    ),
+                });
             }
         }
         None

@@ -57,7 +57,7 @@ export function SaProvisionReceipt({
         </div>
 
         {report.target_sa_emails.length > 0 && (
-          <div className="rounded-xl border border-slate-200 dark:border-zinc-800 p-3.5 bg-white dark:bg-zinc-950/40">
+          <div className="rounded-xl border border-slate-200 dark:border-zinc-800 p-3.5 bg-white dark:bg-surface-canvas/40">
             <CopySaEmailsBox
               emails={report.target_sa_emails}
               groupEmail={report.group_email || undefined}

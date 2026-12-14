@@ -170,6 +170,33 @@ impl BlockingWriteDb {
     }
 }
 
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct OverviewCounts {
+    pub total_accounts: usize,
+    pub total_drives: usize,
+    pub total_indexed_nodes: i64,
+    pub total_tasks: usize,
+    pub enabled_tasks: usize,
+    pub active_watches: usize,
+    pub pending_approvals: usize,
+    pub today_completed_tasks: usize,
+    pub history_completed_tasks: usize,
+}
+
+fn count_completed_runs_on_conn(
+    conn: &rusqlite::Connection,
+    now: DateTime<Utc>,
+) -> Result<(usize, usize)> {
+    let total: i64 = conn.query_row("SELECT COUNT(*) FROM sync_history", [], |r| r.get(0))?;
+    let (day_start, next_day_start) = utc_day_bounds(now);
+    let today: i64 = conn.query_row(
+        "SELECT COUNT(*) FROM sync_history WHERE created_at >= ?1 AND created_at < ?2",
+        params![day_start, next_day_start],
+        |r| r.get(0),
+    )?;
+    Ok((today as usize, total as usize))
+}
+
 impl BlockingReadDb {
     pub fn count_completed_runs(&self) -> Result<(usize, usize)> {
         self.count_completed_runs_at(Utc::now())
@@ -177,14 +204,64 @@ impl BlockingReadDb {
 
     pub(crate) fn count_completed_runs_at(&self, now: DateTime<Utc>) -> Result<(usize, usize)> {
         let conn = self.read_conn();
-        let total: i64 = conn.query_row("SELECT COUNT(*) FROM sync_history", [], |r| r.get(0))?;
-        let (day_start, next_day_start) = utc_day_bounds(now);
-        let today: i64 = conn.query_row(
-            "SELECT COUNT(*) FROM sync_history WHERE created_at >= ?1 AND created_at < ?2",
-            params![day_start, next_day_start],
-            |r| r.get(0),
+        count_completed_runs_on_conn(&conn, now)
+    }
+
+    pub fn get_overview_counts(&self) -> Result<OverviewCounts> {
+        let conn = self.read_conn();
+        let total_accounts: i64 =
+            conn.query_row("SELECT COUNT(*) FROM gd_accounts", [], |r| r.get(0))?;
+        let (total_drives, total_indexed_nodes, active_watches): (i64, i64, i64) = conn.query_row(
+            "SELECT
+                COUNT(*),
+                COALESCE(SUM(total_nodes), 0),
+                COALESCE(SUM(CASE WHEN watch_channel_id != '' THEN 1 ELSE 0 END), 0)
+             FROM gd_drives",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
         )?;
-        Ok((today as usize, total as usize))
+        let (total_tasks, enabled_tasks): (i64, i64) = conn.query_row(
+            "SELECT
+                COUNT(*),
+                COALESCE(
+                    SUM(
+                        CASE
+                            WHEN json_valid(json) AND COALESCE(json_extract(json, '$.enabled'), 1) != 0
+                            THEN 1
+                            ELSE 0
+                        END
+                    ),
+                    0
+                )
+             FROM sync_tasks",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )?;
+        let pending_approvals: i64 =
+            conn.query_row("SELECT COUNT(*) FROM pending_approvals", [], |r| r.get(0))?;
+        let (today_completed_tasks, history_completed_tasks) =
+            match count_completed_runs_on_conn(&conn, Utc::now()) {
+                Ok(counts) => counts,
+                Err(err) => {
+                    tracing::warn!(
+                        error = %err,
+                        "get_overview_counts failed to count completed runs; falling back to (0, 0)"
+                    );
+                    (0, 0)
+                }
+            };
+
+        Ok(OverviewCounts {
+            total_accounts: total_accounts.max(0) as usize,
+            total_drives: total_drives.max(0) as usize,
+            total_indexed_nodes,
+            total_tasks: total_tasks.max(0) as usize,
+            enabled_tasks: enabled_tasks.max(0) as usize,
+            active_watches: active_watches.max(0) as usize,
+            pending_approvals: pending_approvals.max(0) as usize,
+            today_completed_tasks,
+            history_completed_tasks,
+        })
     }
 
     pub fn list_history(&self, limit: usize) -> Result<Vec<(String, SyncExecutionStats)>> {
@@ -373,6 +450,10 @@ impl Database {
         self.run_blocking(|db| db.count_completed_runs()).await
     }
 
+    pub async fn get_overview_counts(&self) -> Result<OverviewCounts> {
+        self.run_blocking(|db| db.get_overview_counts()).await
+    }
+
     pub async fn list_history(&self, limit: usize) -> Result<Vec<(String, SyncExecutionStats)>> {
         self.run_blocking(move |db| db.list_history(limit)).await
     }
@@ -522,5 +603,187 @@ mod tests {
             "count_today_media_activities must use idx_media_activity_created; plan was: {}",
             act_plan_joined
         );
+    }
+
+    #[test]
+    fn test_get_overview_counts_matches_full_list_queries_and_handles_edge_cases() {
+        let tmp = TempDir::new().unwrap();
+        let db = Database::open(&tmp.path().join("overview_counts.db")).unwrap();
+        let bdb = db.blocking();
+
+        // Empty tables must return zeros via COALESCE rather than NULL errors
+        assert_eq!(
+            bdb.get_overview_counts().unwrap(),
+            OverviewCounts::default()
+        );
+
+        for idx in 0..3 {
+            bdb.upsert_account(&GoogleAccount {
+                id: format!("acc-{}", idx),
+                name: format!("Account {}", idx),
+                email: format!("acc{}@example.com", idx),
+                auth_type: GoogleAuthType::OAuth,
+                client_id: "cid".into(),
+                client_secret: "csec".into(),
+                refresh_token: "rt".into(),
+                sa_private_key: String::new(),
+                sa_project_id: String::new(),
+                sa_token_uri: String::new(),
+                oauth_scopes: String::new(),
+                qps_limit: None,
+                enabled: true,
+                read_only_lock: false,
+                created_at: Utc::now(),
+            })
+            .unwrap();
+        }
+
+        let mut drv1 = DriveRecord {
+            drive_id: "drv-1".into(),
+            account_id: "acc-0".into(),
+            watch_account_id: String::new(),
+            pool_id: String::new(),
+            pull_concurrency_mode: "auto".into(),
+            pull_concurrency: 0,
+            pull_stream_cap: 0,
+            pull_calibrated_at: None,
+            drive_name: "Movies".into(),
+            remark: String::new(),
+            is_team_drive: true,
+            start_page_token: String::new(),
+            watch_channel_id: "chan-1".into(),
+            watch_resource_id: "res-1".into(),
+            watch_expiration: None,
+            total_nodes: 120,
+            last_full_sync_at: None,
+            last_inc_sync_at: None,
+        };
+        bdb.upsert_drive(&drv1).unwrap();
+        drv1.drive_id = "drv-2".into();
+        drv1.drive_name = "Shows".into();
+        drv1.watch_channel_id.clear();
+        drv1.total_nodes = 85;
+        bdb.upsert_drive(&drv1).unwrap();
+
+        let make_task = |id: &str, enabled: bool| SyncTask {
+            id: id.into(),
+            name: format!("Task {}", id),
+            enabled,
+            drive_id: "drv-1".into(),
+            cloud_monitor_path: "/Movies".into(),
+            cloud_monitor_folder_id: "drv-1".into(),
+            local_mount_root: String::new(),
+            strm_output_dir: "/tmp/strm".into(),
+            folder_mappings: vec![],
+            mount_check_group_id: String::new(),
+            realtime_webhook_enabled: false,
+            poll_interval_seconds: 0,
+            full_sync_interval_hours: 0,
+            num_threads: 0,
+            meta_download_cap: 0,
+            meta_upload_streams: 0,
+            meta_upload_cap: 0,
+            strm_mode: StrmMode::Cloud,
+            cloud_link_type: CloudLinkType::Custom,
+            cloud_base_url: "https://example.com".into(),
+            cloud_url_suffix: String::new(),
+            strm_strip_prefix: String::new(),
+            strm_exts: ".mkv".into(),
+            min_video_size_mb: 0,
+            exclude_keywords: String::new(),
+            skip_bdmv_fragments: true,
+            force_overwrite_strm: false,
+            download_missing_meta: false,
+            meta_download_source: MetaDownloadSource::DriveApi,
+            meta_exts: ".nfo".into(),
+            conflict_policy: MetaConflictPolicy::KeepLocal,
+            local_only_policy: MetaLocalOnlyPolicy::KeepLocal,
+            upload_meta_whitelist: String::new(),
+            enable_paired_orphan_gc: true,
+            protect_subtitles_on_delete: false,
+            clean_empty_folders: true,
+            direct_folder_delete_fastpath: true,
+            circuit_breaker_enabled: true,
+            max_delete_count: 200,
+            max_delete_ratio: 0.15,
+            last_run_at: None,
+            last_status: String::new(),
+        };
+
+        bdb.upsert_task(&make_task("task-enabled", true)).unwrap();
+        bdb.upsert_task(&make_task("task-disabled", false)).unwrap();
+
+        // Insert a legacy task JSON row omitting `enabled`, which defaults to true
+        let mut legacy_val = serde_json::to_value(make_task("task-legacy-default", true)).unwrap();
+        legacy_val.as_object_mut().unwrap().remove("enabled");
+        {
+            let conn = bdb.lock_writer();
+            conn.execute(
+                "INSERT INTO sync_tasks (id, json) VALUES (?1, ?2)",
+                params!["task-legacy-default", legacy_val.to_string()],
+            )
+            .unwrap();
+        }
+
+        bdb.save_pending_approval(&PendingApprovalBatch {
+            id: "appr-1".into(),
+            task_id: "task-enabled".into(),
+            task_name: "Task task-enabled".into(),
+            created_at: Utc::now(),
+            reason: "delete threshold".into(),
+            delete_strm_paths: vec!["/tmp/a.strm".into()],
+            delete_folder_paths: vec![],
+        })
+        .unwrap();
+
+        bdb.append_history(&SyncExecutionStats {
+            task_id: "task-enabled".into(),
+            task_name: "Task task-enabled".into(),
+            mode: "incremental".into(),
+            ..Default::default()
+        })
+        .unwrap();
+
+        let counts = bdb.get_overview_counts().unwrap();
+        let accounts = bdb.list_accounts().unwrap();
+        let drives = bdb.list_drives().unwrap();
+        let tasks = bdb.list_tasks().unwrap();
+        let approvals = bdb.list_pending_approvals().unwrap();
+        let (today_runs, total_runs) = bdb.count_completed_runs().unwrap();
+
+        assert_eq!(counts.total_accounts, accounts.len());
+        assert_eq!(counts.total_drives, drives.len());
+        assert_eq!(
+            counts.total_indexed_nodes,
+            drives.iter().map(|d| d.total_nodes).sum::<i64>()
+        );
+        assert_eq!(
+            counts.active_watches,
+            drives
+                .iter()
+                .filter(|d| !d.watch_channel_id.is_empty())
+                .count()
+        );
+        assert_eq!(counts.total_tasks, tasks.len());
+        assert_eq!(
+            counts.enabled_tasks,
+            tasks.iter().filter(|t| t.enabled).count()
+        );
+        assert_eq!(counts.pending_approvals, approvals.len());
+        assert_eq!(counts.today_completed_tasks, today_runs);
+        assert_eq!(counts.history_completed_tasks, total_runs);
+
+        // Malformed JSON in sync_tasks must not trigger a SQLite json_extract error
+        {
+            let conn = bdb.lock_writer();
+            conn.execute(
+                "INSERT INTO sync_tasks (id, json) VALUES (?1, ?2)",
+                params!["task-malformed", "{not-valid-json"],
+            )
+            .unwrap();
+        }
+        let counts_with_malformed = bdb.get_overview_counts().unwrap();
+        assert_eq!(counts_with_malformed.total_tasks, 4);
+        assert_eq!(counts_with_malformed.enabled_tasks, 2);
     }
 }
