@@ -13,6 +13,7 @@
   <img src="https://img.shields.io/badge/Rust-1.100%2B-orange?style=flat-square&logo=rust" alt="Rust" />
   <img src="https://img.shields.io/badge/React-18%20%2B%20TypeScript-0284c7?style=flat-square&logo=react" alt="React" />
   <img src="https://img.shields.io/badge/SQLite-WAL%20Embedded-0f766e?style=flat-square&logo=sqlite" alt="SQLite" />
+  <a href="LICENSE"><img src="https://img.shields.io/badge/License-AGPL--3.0-blue?style=flat-square" alt="License: AGPL-3.0" /></a>
 </p>
 
 <p>
@@ -202,3 +203,9 @@ Helper scripts are also provided: `./build.sh` (Linux / macOS) and `.\build.ps1`
 - **`main`**: Stable release branch (tagged releases `v*` publish multi-arch Docker images and binaries automatically).
 - **`dev`**: Default integration & development branch for all feature work and pull requests.
 - Please target **`dev`** for PRs and follow [CONTRIBUTING.md](CONTRIBUTING.md) (Conventional Commits + comment style checks).
+
+---
+
+## License
+
+Licensed under the [GNU Affero General Public License v3.0 (AGPL-3.0)](LICENSE).

@@ -4,6 +4,7 @@ version = "0.2.0"
 edition = "2021"
 description = "Unified Cloud Drive Directory Tree Monitor & Intelligent STRM Sync Engine"
 authors = ["StrmFlow"]
+license = "AGPL-3.0-only"
 
 [dependencies]
 anyhow = "1.0"

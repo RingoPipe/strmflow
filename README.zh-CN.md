@@ -13,6 +13,7 @@
   <img src="https://img.shields.io/badge/Rust-1.100%2B-orange?style=flat-square&logo=rust" alt="Rust" />
   <img src="https://img.shields.io/badge/React-18%20%2B%20TypeScript-0284c7?style=flat-square&logo=react" alt="React" />
   <img src="https://img.shields.io/badge/SQLite-WAL%20%E5%86%85%E5%B5%8C-0f766e?style=flat-square&logo=sqlite" alt="SQLite" />
+  <a href="LICENSE"><img src="https://img.shields.io/badge/License-AGPL--3.0-blue?style=flat-square" alt="License: AGPL-3.0" /></a>
 </p>
 
 <p>
@@ -201,3 +202,9 @@ cargo build --release --locked
 
 - **`main`**：稳定发布分支，仅合并经 `dev` 验证通过的版本并打 `v*` Tag 自动触发双平台二进制与双架构 Docker 发布。
 - **`dev`**：默认开发与测试分支，所有功能开发与 Pull Request 请统一提交至 **`dev`**，并遵循 [CONTRIBUTING.md](CONTRIBUTING.md) 中的 Conventional Commits 与注释规范。
+
+---
+
+## 开源协议
+
+本项目基于 [GNU Affero General Public License v3.0 (AGPL-3.0)](LICENSE) 协议开源。
