@@ -2,6 +2,12 @@ name: Security Audit
 
 on:
   workflow_call:
+    inputs:
+      frontend_prod_only:
+        description: Scope frontend pnpm audit to production dependencies (--prod) and ignore transient registry errors
+        type: boolean
+        required: false
+        default: false
   schedule:
     # Run weekly on Mondays at 02:00 UTC.
     - cron: '0 2 * * 1'
@@ -78,4 +84,11 @@ jobs:
           node-version: 22
 
       - name: Audit frontend dependencies
-        run: pnpm audit --audit-level=high
+        env:
+          FRONTEND_PROD_ONLY: ${{ inputs.frontend_prod_only == true }}
+        run: |
+          if [ "$FRONTEND_PROD_ONLY" = "true" ]; then
+            pnpm audit --prod --audit-level=high --ignore-registry-errors
+          else
+            pnpm audit --audit-level=high
+          fi

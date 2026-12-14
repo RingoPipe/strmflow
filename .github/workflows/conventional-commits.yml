@@ -35,7 +35,7 @@ jobs:
       - name: Validate pull request title
         env:
           PR_TITLE: ${{ github.event.pull_request.title }}
-        run: sh scripts/check-conventional-commit.sh --strict --message "$PR_TITLE"
+        run: sh scripts/check-conventional-commit.sh --strict --allow-revert-commits --message "$PR_TITLE"
 
   commit-messages:
     name: Validate PR Commits
@@ -52,7 +52,7 @@ jobs:
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-        run: sh scripts/check-conventional-commit.sh --strict --allow-merge-commits --range "${BASE_SHA}..${HEAD_SHA}"
+        run: sh scripts/check-conventional-commit.sh --strict --allow-merge-commits --allow-revert-commits --range "${BASE_SHA}..${HEAD_SHA}"
 
   push-commits:
     name: Validate Main Push Commits
@@ -93,4 +93,4 @@ jobs:
             fi
           fi
           echo "Validating commit range: ${RANGE}"
-          sh scripts/check-conventional-commit.sh --strict --allow-merge-commits --range "$RANGE"
+          sh scripts/check-conventional-commit.sh --strict --allow-merge-commits --allow-revert-commits --range "$RANGE"

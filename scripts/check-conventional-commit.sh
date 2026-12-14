@@ -2,12 +2,12 @@
 # Zero-dependency POSIX shell validator for Conventional Commits 1.0.0.
 #
 # Usage:
-#   scripts/check-conventional-commit.sh [--strict] [--allow-merge-commits] --file <commit-msg-file>
-#   scripts/check-conventional-commit.sh [--strict] --message <commit-message>
-#   scripts/check-conventional-commit.sh [--strict] [--allow-merge-commits] --range <rev-range>
+#   scripts/check-conventional-commit.sh [--strict] [--allow-merge-commits] [--allow-revert-commits] --file <commit-msg-file>
+#   scripts/check-conventional-commit.sh [--strict] [--allow-revert-commits] --message <commit-message>
+#   scripts/check-conventional-commit.sh [--strict] [--allow-merge-commits] [--allow-revert-commits] --range <rev-range>
 #   scripts/check-conventional-commit.sh --self-test
-#   scripts/check-conventional-commit.sh [--strict] <file-or-message>
-#   printf '%s\n' "feat(sync): example" | scripts/check-conventional-commit.sh [--strict]
+#   scripts/check-conventional-commit.sh [--strict] [--allow-revert-commits] <file-or-message>
+#   printf '%s\n' "feat(sync): example" | scripts/check-conventional-commit.sh [--strict] [--allow-revert-commits]
 
 set -eu
 
@@ -15,18 +15,20 @@ ALLOWED_TYPES='feat|fix|docs|style|refactor|perf|test|build|ci|chore|revert'
 SCOPE_SEGMENT='[A-Za-z0-9][A-Za-z0-9._/-]*'
 HEADER_REGEX="^(${ALLOWED_TYPES})(\(${SCOPE_SEGMENT}(,${SCOPE_SEGMENT})*\))?!?: [^[:space:]].*$"
 MERGE_HEADER_REGEX="^(Merge branch '[^']+'( .+)?|Merge remote-tracking branch '[^']+'( .+)?|Merge pull request #[0-9]+( .+)?|Merge tag '[^']+'( .+)?)$"
+REVERT_HEADER_REGEX='^Revert ".+"$'
 EXEMPT_REGEX="^(Merge branch '[^']+'( .+)?|Merge remote-tracking branch '[^']+'( .+)?|Merge pull request #[0-9]+( .+)?|Merge tag '[^']+'( .+)?|Revert \".+\")$"
 STRICT_MODE=0
 ALLOW_MERGE_COMMITS=0
+ALLOW_REVERT_COMMITS=0
 
 print_usage() {
   cat >&2 <<'EOF'
 Usage:
-  check-conventional-commit.sh [--strict] [--allow-merge-commits] --file <path>
-  check-conventional-commit.sh [--strict] --message <message>
-  check-conventional-commit.sh [--strict] [--allow-merge-commits] --range <rev-range>
+  check-conventional-commit.sh [--strict] [--allow-merge-commits] [--allow-revert-commits] --file <path>
+  check-conventional-commit.sh [--strict] [--allow-revert-commits] --message <message>
+  check-conventional-commit.sh [--strict] [--allow-merge-commits] [--allow-revert-commits] --range <rev-range>
   check-conventional-commit.sh --self-test
-  check-conventional-commit.sh [--strict] <file-or-message>
+  check-conventional-commit.sh [--strict] [--allow-revert-commits] <file-or-message>
 EOF
 }
 
@@ -66,6 +68,10 @@ validate_header() {
   # Exempt standard automatic Git merge and revert headers unless --strict is enabled.
   if [ "$STRICT_MODE" -eq 0 ]; then
     if printf '%s\n' "$header" | grep -Eq -- "$EXEMPT_REGEX"; then
+      return 0
+    fi
+  elif [ "$ALLOW_REVERT_COMMITS" -eq 1 ]; then
+    if printf '%s\n' "$header" | grep -Eq -- "$REVERT_HEADER_REGEX"; then
       return 0
     fi
   fi
@@ -154,6 +160,10 @@ validate_message() {
   header="$(printf '%s\n' "$raw_message" | sed -n '1p' | tr -d '\r')"
   if [ "$STRICT_MODE" -eq 0 ]; then
     if printf '%s\n' "$header" | grep -Eq -- "$EXEMPT_REGEX"; then
+      return 0
+    fi
+  elif [ "$ALLOW_REVERT_COMMITS" -eq 1 ]; then
+    if printf '%s\n' "$header" | grep -Eq -- "$REVERT_HEADER_REGEX"; then
       return 0
     fi
   fi
@@ -368,8 +378,35 @@ run_range_self_test() {
 
     STRICT_MODE=1
     ALLOW_MERGE_COMMITS=1
+    ALLOW_REVERT_COMMITS=0
     if validate_range "${good_bc_sha}..${bad_merge_sha}" >/dev/null 2>&1; then
       printf '[FAIL] Self-test expected merge commit with arbitrary header to fail even with --allow-merge-commits\n' >&2
+      exit 1
+    fi
+
+    # GitHub/Git standard Revert "..." commit:
+    # - fails in --strict without --allow-revert-commits
+    # - passes in --strict with --allow-revert-commits
+    git checkout -q "$good_bc_sha"
+    git checkout -q -b revert-branch
+    printf 'reverted\n' >revert.txt
+    git add revert.txt
+    git commit -q -m 'Revert "feat(api): drop legacy auth"' -m "This reverts commit ${good_bc_sha}."
+    revert_sha="$(git rev-parse HEAD)"
+
+    STRICT_MODE=1
+    ALLOW_MERGE_COMMITS=1
+    ALLOW_REVERT_COMMITS=0
+    if validate_range "${good_bc_sha}..${revert_sha}" >/dev/null 2>&1; then
+      printf '[FAIL] Self-test expected Revert commit to fail in strict mode without --allow-revert-commits\n' >&2
+      exit 1
+    fi
+
+    STRICT_MODE=1
+    ALLOW_MERGE_COMMITS=1
+    ALLOW_REVERT_COMMITS=1
+    if ! validate_range "${good_bc_sha}..${revert_sha}" >/dev/null 2>&1; then
+      printf '[FAIL] Self-test expected Revert commit to pass in strict mode with --allow-revert-commits\n' >&2
       exit 1
     fi
   ) || range_failures=1
@@ -381,10 +418,12 @@ run_range_self_test() {
 run_self_test() {
   saved_strict="$STRICT_MODE"
   saved_allow_merges="$ALLOW_MERGE_COMMITS"
+  saved_allow_reverts="$ALLOW_REVERT_COMMITS"
   failures=0
 
   # Default mode: standard Conventional Commits and narrow automatic Git headers pass.
   STRICT_MODE=0
+  ALLOW_REVERT_COMMITS=0
   for header in \
     'feat(sync): handle incremental overflow' \
     'fix(db,engine): coordinate transactional updates' \
@@ -447,6 +486,16 @@ run_self_test() {
     assert_invalid "$header" || failures=$((failures + 1))
   done
 
+  # Strict mode with --allow-revert-commits: GitHub/Git Revert "..." passes, other exemptions still fail.
+  STRICT_MODE=1
+  ALLOW_REVERT_COMMITS=1
+  assert_valid 'Revert "feat: old behavior"' || failures=$((failures + 1))
+  assert_valid "$(printf 'Revert "feat(api): drop v1"\n\nThis reverts commit 1234567890abcdef.')" || failures=$((failures + 1))
+  assert_invalid 'Revert ""' || failures=$((failures + 1))
+  assert_invalid 'Revert anything' || failures=$((failures + 1))
+  assert_invalid "Merge branch 'main'" || failures=$((failures + 1))
+  ALLOW_REVERT_COMMITS=0
+
   # Body and BREAKING CHANGE / BREAKING-CHANGE footer validation (strict mode).
   STRICT_MODE=1
   assert_valid "$(printf 'feat(api): drop v1\n\nBREAKING CHANGE: v1 endpoints removed')" || failures=$((failures + 1))
@@ -472,6 +521,7 @@ run_self_test() {
 
   STRICT_MODE="$saved_strict"
   ALLOW_MERGE_COMMITS="$saved_allow_merges"
+  ALLOW_REVERT_COMMITS="$saved_allow_reverts"
 
   if [ "$failures" -gt 0 ]; then
     printf '[FAIL] %d self-test case(s) failed.\n' "$failures" >&2
@@ -490,6 +540,10 @@ while [ $# -gt 0 ]; do
       ;;
     --allow-merge-commits)
       ALLOW_MERGE_COMMITS=1
+      shift
+      ;;
+    --allow-revert-commits)
+      ALLOW_REVERT_COMMITS=1
       shift
       ;;
     *)
