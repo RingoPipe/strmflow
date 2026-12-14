@@ -484,6 +484,13 @@ impl Database {
         self.inner.data_dir.as_deref()
     }
 
+    pub fn raw_data_dir(&self) -> Option<&Path> {
+        self.inner
+            .db_path
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+    }
+
     /// Sanitizes a single Google Drive folder/file name segment for safe local filesystem paths:
     /// - Maps literal half-width `/` to full-width `／` (U+FF0F), matching Rclone's standard encoding
     /// - Maps literal `\` to full-width `＼` (U+FF3C) to neutralize backslash path separators
