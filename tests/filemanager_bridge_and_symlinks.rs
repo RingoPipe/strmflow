@@ -1167,3 +1167,94 @@ async fn test_relative_symlink_cross_directory_move_security_and_sibling_rename_
 
     fx.harness.coord.shutdown_log_writer().await;
 }
+
+#[tokio::test]
+async fn test_cloud_delete_and_rename_sync_local_strm_immediately() {
+    use strmflow::filemanager::{delete_items, FmDeleteReq};
+
+    let fx = BridgeFixture::new().await;
+    fx.seed_writable_drive("drv_strm_fm", "acc_strm_fm").await;
+    let drive_name = fx
+        .harness
+        .db
+        .get_drive("drv_strm_fm")
+        .await
+        .unwrap()
+        .unwrap()
+        .drive_name;
+    fx.upsert_node(make_cloud_node(
+        "fld_movies",
+        "drv_strm_fm",
+        "drv_strm_fm",
+        "Movies",
+        true,
+        0,
+    ))
+    .await;
+    fx.upsert_node(make_cloud_node(
+        "vid_1",
+        "drv_strm_fm",
+        "fld_movies",
+        "ep01.mkv",
+        false,
+        1024,
+    ))
+    .await;
+
+    let task = fx
+        .harness
+        .seed_task(
+            "task-fm-strm",
+            "drv_strm_fm",
+            &format!("/{}/Movies", drive_name),
+        )
+        .await;
+
+    let strm_root = std::path::PathBuf::from(&task.strm_output_dir);
+    std::fs::create_dir_all(&strm_root).unwrap();
+    let old_strm = strm_root.join("ep01.strm");
+    std::fs::write(&old_strm, "/mnt/Movies/ep01.mkv").unwrap();
+
+    // Rename cloud video -> old .strm removed, new .strm created immediately
+    rename_item(
+        &fx.harness.coord,
+        &FmRenameReq {
+            medium: "gdrive".into(),
+            drive_id: "drv_strm_fm".into(),
+            item_id: "vid_1".into(),
+            new_name: "ep01_v2.mkv".into(),
+        },
+    )
+    .await
+    .expect("cloud rename must succeed");
+
+    let new_strm = strm_root.join("ep01_v2.strm");
+    assert!(
+        !old_strm.exists(),
+        "old .strm should be deleted immediately after cloud rename"
+    );
+    assert!(
+        new_strm.exists(),
+        "new .strm should be created immediately after cloud rename"
+    );
+
+    // Delete cloud video -> corresponding .strm deleted immediately
+    let del_res = delete_items(
+        &fx.harness.coord,
+        &FmDeleteReq {
+            medium: "gdrive".into(),
+            drive_id: "drv_strm_fm".into(),
+            item_ids: vec!["vid_1".into()],
+        },
+    )
+    .await
+    .expect("cloud delete must succeed");
+    assert_eq!(del_res.succeeded, 1);
+    assert_eq!(del_res.failed, 0);
+    assert!(
+        !new_strm.exists(),
+        "corresponding .strm should be deleted immediately after cloud delete"
+    );
+
+    fx.harness.coord.shutdown_log_writer().await;
+}

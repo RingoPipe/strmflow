@@ -258,6 +258,153 @@ impl SyncCoordinator {
             .await
     }
 
+    /// Propagates already-committed cloud mutations from File Manager (delete, rename, move, copy)
+    /// directly into all enabled STRM sync tasks bound to `drive_id`.
+    /// Because File Manager mutates `gd_nodes` immediately for instant UI feedback, waiting for
+    /// Google Drive's incremental webhook would miss deleted/renamed `old_path` lookups.
+    pub(crate) async fn apply_filemanager_cloud_changes(
+        &self,
+        drive_id: &str,
+        trigger_source: &str,
+        changes: Vec<ResolvedCloudChange>,
+    ) {
+        if changes.is_empty() {
+            return;
+        }
+        let drive_id_q = drive_id.trim().to_string();
+        if drive_id_q.is_empty() {
+            return;
+        }
+
+        struct FileManagerSyncLoaded {
+            drive: DriveRecord,
+            acc: GoogleAccount,
+            cfg: AppConfig,
+            tasks: Vec<SyncTask>,
+            apply_snapshot: IncrementalApplySnapshot,
+        }
+
+        let pending_downstream = {
+            let drive_lock = self.lock_for_drive(&drive_id_q);
+            let _drive_guard = drive_lock.lock().await;
+            let loaded = self
+                .db
+                .run_blocking({
+                    let d_id = drive_id_q.clone();
+                    let ch_snap = changes.clone();
+                    move |bdb| -> Result<Option<FileManagerSyncLoaded>> {
+                        let Some(drive) = bdb.get_drive(&d_id)? else {
+                            return Ok(None);
+                        };
+                        let tasks: Vec<SyncTask> = bdb
+                            .list_tasks()?
+                            .into_iter()
+                            .filter(|t| t.enabled && t.drive_id == d_id)
+                            .collect();
+                        if tasks.is_empty() {
+                            return Ok(None);
+                        }
+                        let Some(acc) = bdb.get_account(&drive.account_id)? else {
+                            return Ok(None);
+                        };
+                        let cfg = bdb.load_config()?;
+                        let overlay = StagedTreeOverlay::default();
+                        let apply_snapshot =
+                            Self::build_incremental_apply_snapshot(&bdb, &d_id, &ch_snap, &overlay);
+                        Ok(Some(FileManagerSyncLoaded {
+                            drive,
+                            acc,
+                            cfg,
+                            tasks,
+                            apply_snapshot,
+                        }))
+                    }
+                })
+                .await;
+
+            let FileManagerSyncLoaded {
+                drive,
+                acc,
+                cfg,
+                tasks,
+                apply_snapshot,
+            } = match loaded {
+                Ok(Some(v)) => v,
+                Ok(None) => return,
+                Err(err) => {
+                    tracing::warn!(drive_id = %drive_id_q, error = %err, "FileManager STRM sync setup failed");
+                    return;
+                }
+            };
+
+            let window = StagedIncrementalWindow {
+                drive,
+                acc,
+                base_token: String::new(),
+                new_token: String::new(),
+                overlay: StagedTreeOverlay::default(),
+                resolved_changes: changes,
+                defer_token_advance: true,
+                rclone_hints: Vec::new(),
+                alist_refresh_paths: Vec::new(),
+                deferred_rclone_alist: true,
+            };
+            let ctx = IncrementalRunCtx {
+                drive_id: &drive_id_q,
+                tasks: &tasks,
+                cfg: &cfg,
+                trigger_source,
+                dry_run: false,
+                inc_job_id: None,
+                effective_ctrl: None,
+            };
+            match self
+                .apply_changes_to_all_tasks(&ctx, &window, &apply_snapshot)
+                .await
+            {
+                Ok(agg) => {
+                    let has_writes = !agg.uploaded_meta_nodes.is_empty()
+                        || !agg.pending_approval_batches.is_empty()
+                        || !agg.task_updates.is_empty();
+                    if has_writes {
+                        let d_id = drive_id_q.clone();
+                        let uploaded = agg.uploaded_meta_nodes;
+                        let approvals = agg.pending_approval_batches;
+                        let updates = agg.task_updates;
+                        if let Err(err) = self
+                            .db
+                            .run_blocking_write(move |db| {
+                                if !uploaded.is_empty() {
+                                    db.commit_incremental_batch(&d_id, &uploaded, &[], &[], None)?;
+                                }
+                                for batch in &approvals {
+                                    db.save_pending_approval(batch)?;
+                                }
+                                for (task, rep) in &updates {
+                                    let _ = db.upsert_task(task);
+                                    let _ = db.append_history(rep);
+                                }
+                                Ok(())
+                            })
+                            .await
+                        {
+                            tracing::warn!(drive_id = %drive_id_q, error = %err, "FileManager STRM sync post-write failed");
+                        }
+                    }
+                    agg.pending_downstream
+                }
+                Err(err) => {
+                    tracing::warn!(drive_id = %drive_id_q, error = %err, "FileManager STRM sync apply failed");
+                    Vec::new()
+                }
+            }
+        };
+
+        if !pending_downstream.is_empty() {
+            self.dispatch_pending_downstream(pending_downstream).await;
+        }
+    }
+
     pub async fn run_drive_incremental_sync_with_control(
         &self,
         drive_id: &str,

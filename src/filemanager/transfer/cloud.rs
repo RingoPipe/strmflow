@@ -6,7 +6,7 @@ use super::super::{
 };
 use super::cloud_copy::copy_cloud_items_batch;
 use crate::db::CloudTransferDbBatch;
-use crate::engine::SyncCoordinator;
+use crate::engine::{ResolvedCloudChange, SyncCoordinator};
 use crate::gdrive::PoolCallCtx;
 use crate::integrations::RcloneRefreshHint;
 use crate::models::{CloudNode, DriveRecord, GoogleAccount, PoolScheduleStrategy};
@@ -120,7 +120,7 @@ pub(super) async fn delete_cloud_items(
             for id in item_ids_q {
                 let node = ensure_cloud_item_mutable_in_drive(&db, &id, &drive.drive_id)?;
                 let old_p = db.resolve_node_path(&node.id).ok().flatten();
-                item_meta.push((node.id, node.is_dir, old_p));
+                item_meta.push((node, old_p));
             }
             Ok((drive, acc, item_meta))
         })
@@ -133,14 +133,15 @@ pub(super) async fn delete_cloud_items(
     let write_pool = Arc::new(write_pool);
 
     let mut handles = Vec::with_capacity(item_meta.len());
-    for (idx, (id_owned, is_dir, old_p)) in item_meta.into_iter().enumerate() {
+    for (idx, (node_owned, old_p)) in item_meta.into_iter().enumerate() {
         let permit = sem.clone().acquire_owned().await?;
         let gdrive = coord.gdrive.clone();
         let w_acc = write_pool[idx % write_pool.len()].clone();
         handles.push(tokio::spawn(async move {
             let _permit = permit;
+            let id_owned = node_owned.id.clone();
             match gdrive.trash_file(&w_acc, &id_owned).await {
-                Ok(_) => Ok((id_owned, is_dir, old_p)),
+                Ok(_) => Ok((node_owned, old_p)),
                 Err(e) => Err(format!("回收 '{}' 失败: {}", id_owned, e)),
             }
         }));
@@ -149,24 +150,37 @@ pub(super) async fn delete_cloud_items(
     let mut hints = Vec::new();
     let mut deleted_dir_ids = Vec::new();
     let mut deleted_file_ids = Vec::new();
+    let mut strm_changes = Vec::new();
     for h in handles {
         match h.await {
-            Ok(Ok((id, is_dir, old_p))) => {
-                if is_dir {
-                    deleted_dir_ids.push(id.clone());
+            Ok(Ok((node, old_p))) => {
+                if node.is_dir {
+                    deleted_dir_ids.push(node.id.clone());
                 } else {
-                    deleted_file_ids.push(id.clone());
+                    deleted_file_ids.push(node.id.clone());
                 }
-                if let Some(op) = old_p {
+                if let Some(ref op) = old_p {
                     hints.push(RcloneRefreshHint {
                         path: op.clone(),
-                        is_dir,
+                        is_dir: node.is_dir,
                         is_deleted: true,
                     });
                     out.messages.push(format!("已移入回收站 {}", op));
                 } else {
-                    out.messages.push(format!("已移入回收站 {}", id));
+                    out.messages.push(format!("已移入回收站 {}", node.id));
                 }
+                strm_changes.push(ResolvedCloudChange {
+                    file_id: node.id,
+                    is_dir: node.is_dir,
+                    old_path: old_p,
+                    new_path: None,
+                    old_parent_id: node.parent_id,
+                    old_name: node.name,
+                    old_md5: node.md5_checksum,
+                    old_size: node.size,
+                    new_node: None,
+                    deleted_subtree_files: 0,
+                });
                 out.succeeded += 1;
             }
             Ok(Err(e)) => {
@@ -189,6 +203,9 @@ pub(super) async fn delete_cloud_items(
                 &deleted_file_ids,
                 None,
             )
+            .await;
+        coord
+            .apply_filemanager_cloud_changes(&drive.drive_id, "FileManagerDelete", strm_changes)
             .await;
     }
     notify_rclone_paths(coord, hints).await;
@@ -440,24 +457,43 @@ async fn move_cloud_items_same_drive_batch(
         .await
         .unwrap_or_default();
 
+    let mut strm_changes = Vec::with_capacity(succeeded_moves.len());
     for (node, old_p) in succeeded_moves {
-        if let Some(op) = old_p {
+        let new_p = new_paths.remove(&node.id).flatten();
+        if let Some(ref op) = old_p {
             hints.push(RcloneRefreshHint {
-                path: op,
+                path: op.clone(),
                 is_dir: node.is_dir,
                 is_deleted: true,
             });
         }
-        if let Some(np) = new_paths.remove(&node.id).flatten() {
+        if let Some(ref np) = new_p {
             hints.push(RcloneRefreshHint {
-                path: np,
+                path: np.clone(),
                 is_dir: node.is_dir,
                 is_deleted: false,
             });
         }
+        let mut updated_node = node.clone();
+        updated_node.parent_id = ctx.dst_fid.clone();
+        strm_changes.push(ResolvedCloudChange {
+            file_id: node.id,
+            is_dir: node.is_dir,
+            old_path: old_p,
+            new_path: new_p,
+            old_parent_id: node.parent_id,
+            old_name: node.name.clone(),
+            old_md5: node.md5_checksum,
+            old_size: node.size,
+            new_node: Some(updated_node),
+            deleted_subtree_files: 0,
+        });
         out.succeeded += 1;
         out.messages.push(format!("已移动 {}", node.name));
     }
+    coord
+        .apply_filemanager_cloud_changes(&ctx.dst_drive.drive_id, "FileManagerMove", strm_changes)
+        .await;
 }
 
 pub(super) async fn transfer_cloud_to_cloud(

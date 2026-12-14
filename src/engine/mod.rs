@@ -25,7 +25,7 @@ pub(crate) use helpers::{is_pure_attribute_touch, should_use_sync_rclone_barrier
 pub use helpers::{CircuitBreakerReason, CircuitBreakerTrigger};
 pub use lifecycle::{ActiveJobGuard, ShutdownControlGuard};
 #[allow(unused_imports)]
-pub(crate) use overlay::StagedTreeOverlay;
+pub(crate) use overlay::{ResolvedCloudChange, StagedTreeOverlay};
 pub use watch::{
     renew_drive_watch_channel, renew_expiring_watch_channels, should_renew_watch_channel,
     try_renew_drive_watch_channel, WatchRenewalOutcome, WATCH_RENEW_WINDOW_MS,

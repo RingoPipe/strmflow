@@ -1,7 +1,7 @@
 use super::super::types::FmOpResult;
 use super::cloud::{CloudTransferContext, WritablePool};
 use crate::db::CloudTransferDbBatch;
-use crate::engine::SyncCoordinator;
+use crate::engine::{ResolvedCloudChange, SyncCoordinator};
 use crate::integrations::RcloneRefreshHint;
 use crate::models::{CloudNode, GoogleAccount, PoolScheduleStrategy};
 use anyhow::{bail, Result};
@@ -375,15 +375,20 @@ async fn copy_top_level_files_pooled(
 async fn trash_copied_sources_pooled(
     coord: &SyncCoordinator,
     trash_pool: &WritablePool,
-    candidates: Vec<(String, bool, Option<String>)>,
-) -> (Vec<String>, Vec<String>, Vec<RcloneRefreshHint>) {
+    candidates: Vec<(CloudNode, Option<String>)>,
+) -> (
+    Vec<String>,
+    Vec<String>,
+    Vec<RcloneRefreshHint>,
+    Vec<ResolvedCloudChange>,
+) {
     if candidates.is_empty() {
-        return (Vec::new(), Vec::new(), Vec::new());
+        return (Vec::new(), Vec::new(), Vec::new(), Vec::new());
     }
     let max_streams = crate::gdrive::auto_cloud_write_streams(trash_pool.accts.len(), 0).max(1);
     let concurrency = max_streams.min(candidates.len()).max(1);
     let mut trash_stream = stream::iter(candidates)
-        .map(|(src_id, is_dir, old_p)| async move {
+        .map(|(node, old_p)| async move {
             let ok = coord
                 .gdrive
                 .trash_file_pooled(
@@ -392,35 +397,53 @@ async fn trash_copied_sources_pooled(
                     trash_pool.strategy,
                     trash_pool.cooldown_secs,
                     &trash_pool.drive_id,
-                    &src_id,
+                    &node.id,
                 )
                 .await
                 .is_ok();
-            (ok, src_id, is_dir, old_p)
+            (ok, node, old_p)
         })
         .buffer_unordered(concurrency);
 
     let mut deleted_dir_ids = Vec::new();
     let mut deleted_file_ids = Vec::new();
     let mut deleted_hints = Vec::new();
-    while let Some((ok, src_id, is_dir, old_p)) = trash_stream.next().await {
+    let mut deleted_changes = Vec::new();
+    while let Some((ok, node, old_p)) = trash_stream.next().await {
         if !ok {
             continue;
         }
-        if is_dir {
-            deleted_dir_ids.push(src_id);
+        if node.is_dir {
+            deleted_dir_ids.push(node.id.clone());
         } else {
-            deleted_file_ids.push(src_id);
+            deleted_file_ids.push(node.id.clone());
         }
-        if let Some(op) = old_p {
+        if let Some(ref op) = old_p {
             deleted_hints.push(RcloneRefreshHint {
-                path: op,
-                is_dir,
+                path: op.clone(),
+                is_dir: node.is_dir,
                 is_deleted: true,
             });
         }
+        deleted_changes.push(ResolvedCloudChange {
+            file_id: node.id,
+            is_dir: node.is_dir,
+            old_path: old_p,
+            new_path: None,
+            old_parent_id: node.parent_id,
+            old_name: node.name,
+            old_md5: node.md5_checksum,
+            old_size: node.size,
+            new_node: None,
+            deleted_subtree_files: 0,
+        });
     }
-    (deleted_dir_ids, deleted_file_ids, deleted_hints)
+    (
+        deleted_dir_ids,
+        deleted_file_ids,
+        deleted_hints,
+        deleted_changes,
+    )
 }
 
 pub(super) async fn copy_cloud_items_batch(
@@ -448,16 +471,16 @@ pub(super) async fn copy_cloud_items_batch(
     }
 
     let mut db_batch = CloudTransferDbBatch::default();
-    let mut dst_hint_targets: Vec<(String, bool)> = Vec::new();
-    let mut trash_candidates: Vec<(String, bool, Option<String>)> = Vec::new();
+    let mut dst_targets: Vec<CloudNode> = Vec::new();
+    let mut trash_candidates: Vec<(CloudNode, Option<String>)> = Vec::new();
 
     let copied_files = copy_top_level_files_pooled(coord, ctx, file_jobs, out).await;
     for (src_node, old_p, copied) in copied_files {
-        dst_hint_targets.push((copied.id.clone(), false));
+        dst_targets.push(copied.clone());
         db_batch.resolve_path_ids.push(copied.id.clone());
         db_batch.upserts.push(copied);
         if ctx.src_trash_pool.is_some() {
-            trash_candidates.push((src_node.id.clone(), false, old_p));
+            trash_candidates.push((src_node.clone(), old_p));
         }
         out.succeeded += 1;
         out.messages.push(format!("已复制 {}", src_node.name));
@@ -473,10 +496,10 @@ pub(super) async fn copy_cloud_items_batch(
         .await
         {
             Ok((copied_cnt, new_root)) => {
-                dst_hint_targets.push((new_root.id.clone(), true));
-                db_batch.resolve_path_ids.push(new_root.id);
+                db_batch.resolve_path_ids.push(new_root.id.clone());
+                dst_targets.push(new_root);
                 if ctx.src_trash_pool.is_some() {
-                    trash_candidates.push((dir_node.id.clone(), true, old_p));
+                    trash_candidates.push((dir_node.clone(), old_p));
                 }
                 out.succeeded += 1;
                 out.messages
@@ -490,14 +513,15 @@ pub(super) async fn copy_cloud_items_batch(
         }
     }
 
-    if !dst_hint_targets.is_empty() {
+    if !dst_targets.is_empty() {
         db_batch
             .refresh_drive_ids
             .push(ctx.dst_drive.drive_id.clone());
     }
 
+    let mut src_deleted_changes = Vec::new();
     if let Some(ref trash_pool) = ctx.src_trash_pool {
-        let (deleted_dir_ids, deleted_file_ids, deleted_hints) =
+        let (deleted_dir_ids, deleted_file_ids, deleted_hints, deleted_changes) =
             trash_copied_sources_pooled(coord, trash_pool, trash_candidates).await;
         if !deleted_dir_ids.is_empty() || !deleted_file_ids.is_empty() {
             db_batch.deleted_dir_ids = deleted_dir_ids;
@@ -505,6 +529,7 @@ pub(super) async fn copy_cloud_items_batch(
             db_batch.refresh_drive_ids.push(trash_pool.drive_id.clone());
         }
         hints.extend(deleted_hints);
+        src_deleted_changes = deleted_changes;
     }
 
     if !db_batch.is_empty() {
@@ -513,14 +538,46 @@ pub(super) async fn copy_cloud_items_batch(
             .commit_cloud_transfer_batch(db_batch)
             .await
             .unwrap_or_default();
-        for (dst_id, is_dir) in dst_hint_targets {
-            if let Some(np) = resolved_paths.remove(&dst_id).flatten() {
+        let mut dst_changes = Vec::with_capacity(dst_targets.len());
+        for node in dst_targets {
+            let np = resolved_paths.remove(&node.id).flatten();
+            if let Some(ref path) = np {
                 hints.push(RcloneRefreshHint {
-                    path: np,
-                    is_dir,
+                    path: path.clone(),
+                    is_dir: node.is_dir,
                     is_deleted: false,
                 });
             }
+            dst_changes.push(ResolvedCloudChange {
+                file_id: node.id.clone(),
+                is_dir: node.is_dir,
+                old_path: None,
+                new_path: np,
+                old_parent_id: String::new(),
+                old_name: String::new(),
+                old_md5: String::new(),
+                old_size: 0,
+                new_node: Some(node),
+                deleted_subtree_files: 0,
+            });
+        }
+        coord
+            .apply_filemanager_cloud_changes(
+                &ctx.dst_drive.drive_id,
+                "FileManagerTransfer",
+                dst_changes,
+            )
+            .await;
+    }
+    if let Some(ref trash_pool) = ctx.src_trash_pool {
+        if !src_deleted_changes.is_empty() {
+            coord
+                .apply_filemanager_cloud_changes(
+                    &trash_pool.drive_id,
+                    "FileManagerMoveDelete",
+                    src_deleted_changes,
+                )
+                .await;
         }
     }
 }

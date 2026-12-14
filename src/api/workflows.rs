@@ -149,6 +149,8 @@ struct ManualWorkflowRunReq {
     pub entry_node_ids: Vec<String>,
     #[serde(default)]
     pub payload: serde_json::Value,
+    #[serde(default)]
+    pub r#async: bool,
 }
 
 async fn run_workflow_manual(
@@ -156,6 +158,12 @@ async fn run_workflow_manual(
     AxumPath(id): AxumPath<String>,
     body: Option<Json<ManualWorkflowRunReq>>,
 ) -> ApiResult<WorkflowRunRecord> {
+    if st.is_shutting_down() {
+        return Err(err_resp(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "Server is shutting down",
+        ));
+    }
     let wf = st
         .coord
         .db
@@ -164,15 +172,69 @@ async fn run_workflow_manual(
         .map_err(internal_err)?
         .ok_or_else(|| err_resp(StatusCode::NOT_FOUND, "工作流不存在"))?;
     let req = body.map(|b| b.0).unwrap_or_default();
-    let rec = crate::workflow::execute_workflow(
-        &st.coord,
-        &wf,
-        "ManualRun",
-        req.entry_node_ids,
-        req.payload,
-    )
-    .await
-    .map_err(internal_err)?;
+
+    if req.r#async {
+        let coord = st.coord.clone();
+        let wf_bg = wf.clone();
+        let entry_ids = req.entry_node_ids;
+        let payload = req.payload;
+        let spawned = st.spawn_background_task(async move {
+            if let Err(err) =
+                crate::workflow::execute_workflow(&coord, &wf_bg, "ManualRun", entry_ids, payload)
+                    .await
+            {
+                coord.emit_log(
+                    "ERROR",
+                    "Workflow",
+                    format!("工作流 '{}' 后台执行失败: {}", wf_bg.name, err),
+                );
+            }
+        });
+        if !spawned {
+            return Err(err_resp(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "Server is shutting down",
+            ));
+        }
+        let now = Utc::now();
+        return Ok(Json(WorkflowRunRecord {
+            id: format!("wf-run-{}", Uuid::new_v4().simple()),
+            workflow_id: wf.id,
+            workflow_name: wf.name,
+            trigger_source: "ManualRun".to_string(),
+            status: "running".to_string(),
+            started_at: now,
+            duration_ms: 0,
+            summary: "工作流已在后台启动，关闭页面也不会中断".to_string(),
+            node_runs: Vec::new(),
+        }));
+    }
+
+    // Spawn detached from the HTTP request future so reverse-proxy timeouts (e.g. Nginx 60s 504)
+    // or closing the browser tab never cancel an in-flight workflow mid-execution.
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    let coord = st.coord.clone();
+    let spawned = st.spawn_background_task(async move {
+        let res = crate::workflow::execute_workflow(
+            &coord,
+            &wf,
+            "ManualRun",
+            req.entry_node_ids,
+            req.payload,
+        )
+        .await;
+        let _ = tx.send(res);
+    });
+    if !spawned {
+        return Err(err_resp(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "Server is shutting down",
+        ));
+    }
+    let rec = rx
+        .await
+        .map_err(|_| err_resp(StatusCode::INTERNAL_SERVER_ERROR, "工作流后台任务异常中断"))?
+        .map_err(internal_err)?;
     Ok(Json(rec))
 }
 
@@ -288,8 +350,24 @@ async fn trigger_workflow_webhook(
         return Ok(Json(json!({ "accepted": true, "mode": "async" })));
     }
 
-    let rec = crate::workflow::execute_workflow(&st.coord, &wf, "WebhookAPI", entry_nodes, payload)
+    // Spawn detached so client/proxy disconnect never aborts an active workflow run.
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    let coord = st.coord.clone();
+    let spawned = st.spawn_background_task(async move {
+        let res =
+            crate::workflow::execute_workflow(&coord, &wf, "WebhookAPI", entry_nodes, payload)
+                .await;
+        let _ = tx.send(res);
+    });
+    if !spawned {
+        return Err(err_resp(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "Server is shutting down",
+        ));
+    }
+    let rec = rx
         .await
+        .map_err(|_| err_resp(StatusCode::INTERNAL_SERVER_ERROR, "工作流后台任务异常中断"))?
         .map_err(internal_err)?;
     Ok(Json(serde_json::to_value(rec).map_err(internal_err)?))
 }

@@ -800,3 +800,72 @@ async fn test_async_workflow_webhook_rejects_during_shutdown_and_drains_in_fligh
         "second request during shutdown must not have executed a workflow run"
     );
 }
+
+#[tokio::test]
+async fn test_manual_workflow_run_async_executes_in_background() {
+    use axum::body::to_bytes;
+    use tower::ServiceExt;
+
+    let tmp = tempfile::TempDir::new().unwrap();
+    let mut cfg = AppConfig::default();
+    cfg.auth.enabled = false;
+    let state = build_test_api_state(tmp.path(), &cfg);
+    let now = Utc::now();
+    let wf = WorkflowDefinition {
+        id: "wf-manual-async".into(),
+        name: "Manual Async WF".into(),
+        description: String::new(),
+        enabled: true,
+        webhook_token: "wf-manual-async-secret".into(),
+        nodes: vec![WorkflowNode {
+            id: "n-manual".into(),
+            kind: "trigger_manual".into(),
+            label: "Manual".into(),
+            x: 0.0,
+            y: 0.0,
+            config: serde_json::json!({}),
+            on_error: WorkflowErrorPolicy::Stop,
+        }],
+        edges: Vec::new(),
+        created_at: now,
+        updated_at: now,
+        last_run_at: None,
+        last_status: String::new(),
+    };
+    state.coord.db.upsert_workflow(&wf).await.unwrap();
+    let app = build_router(state.clone());
+
+    let resp = app
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/workflows/wf-manual-async/run")
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    serde_json::to_vec(&serde_json::json!({ "async": true })).unwrap(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let body = to_bytes(resp.into_body(), usize::MAX).await.unwrap();
+    let rec: WorkflowRunRecord = serde_json::from_slice(&body).unwrap();
+    assert_eq!(rec.status, "running");
+
+    assert!(
+        state
+            .coord
+            .drain_background_tasks(std::time::Duration::from_secs(3))
+            .await,
+        "background manual workflow task should finish cleanly"
+    );
+    let runs = state
+        .coord
+        .db
+        .list_workflow_runs("wf-manual-async", 10)
+        .await
+        .unwrap();
+    assert_eq!(runs.len(), 1);
+    assert_eq!(runs[0].status, "success");
+}
