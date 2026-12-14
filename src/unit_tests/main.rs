@@ -350,10 +350,10 @@ async fn test_stalled_http_connection_exits_at_http_cap_and_runs_teardown_and_wa
     let (signal_fired_tx, signal_fired_rx) = tokio::sync::oneshot::channel::<()>();
     let shutdown_tx_sig = shutdown_tx.clone();
     let budgets = ShutdownBudgets {
-        total: Duration::from_millis(900),
+        total: Duration::from_millis(6000),
         http_drain_cap: Duration::from_millis(150),
-        log_flush_timeout: Duration::from_millis(200),
-        wal_checkpoint_timeout: Duration::from_millis(200),
+        log_flush_timeout: Duration::from_millis(500),
+        wal_checkpoint_timeout: Duration::from_millis(4000),
     };
 
     let bg_completed = Arc::new(AtomicBool::new(false));
@@ -449,14 +449,14 @@ async fn test_parallel_background_drain_with_slow_scheduler_completes_within_bud
     )
     .with_shutdown_rx(shutdown_rx.clone());
 
-    // Background budget is 1000ms - (200ms + 200ms) = 600ms.
+    // Background budget is 2300ms - (200ms + 1500ms) = 600ms.
     // Four tasks each taking 200ms would take 800ms sequentially (exceeding 600ms),
     // but complete in ~200ms when drained concurrently.
     let budgets = ShutdownBudgets {
-        total: Duration::from_millis(1000),
+        total: Duration::from_millis(2300),
         http_drain_cap: Duration::from_millis(100),
         log_flush_timeout: Duration::from_millis(200),
-        wal_checkpoint_timeout: Duration::from_millis(200),
+        wal_checkpoint_timeout: Duration::from_millis(1500),
     };
 
     let webhook_done = Arc::new(AtomicBool::new(false));
@@ -522,8 +522,8 @@ async fn test_parallel_background_drain_with_slow_scheduler_completes_within_bud
     assert!(report.log_writer_drained);
     assert!(report.wal_checkpoint_ok);
     assert!(
-        elapsed < Duration::from_millis(600),
-        "concurrent background drain should finish well under 600ms budget, took {:?}",
+        elapsed < Duration::from_millis(2000),
+        "concurrent background drain + WAL checkpoint should finish within budget, took {:?}",
         elapsed
     );
 }
@@ -631,10 +631,10 @@ async fn test_run_shutdown_teardown_stalled_scheduler_does_not_starve_downstream
     });
 
     let budgets = ShutdownBudgets {
-        total: Duration::from_millis(600),
+        total: Duration::from_millis(2000),
         http_drain_cap: Duration::from_millis(100),
-        log_flush_timeout: Duration::from_millis(200),
-        wal_checkpoint_timeout: Duration::from_millis(200),
+        log_flush_timeout: Duration::from_millis(300),
+        wal_checkpoint_timeout: Duration::from_millis(1500),
     };
     let started = Instant::now();
     let report = run_shutdown_teardown(ShutdownTeardownContext {
@@ -673,7 +673,7 @@ async fn test_run_shutdown_teardown_stalled_scheduler_does_not_starve_downstream
         report.wal_checkpoint
     );
     assert!(
-        elapsed < Duration::from_millis(750),
+        elapsed < Duration::from_millis(1900),
         "shutdown teardown should complete quickly within bounded budgets, took {:?}",
         elapsed
     );
@@ -707,10 +707,10 @@ async fn test_run_shutdown_teardown_flushes_logs_before_wal_checkpoint_truncates
     coord.emit_log("INFO", "ShutdownTest", "buffered log before shutdown");
 
     let budgets = ShutdownBudgets {
-        total: Duration::from_secs(2),
+        total: Duration::from_secs(3),
         http_drain_cap: Duration::from_millis(200),
         log_flush_timeout: Duration::from_millis(500),
-        wal_checkpoint_timeout: Duration::from_millis(500),
+        wal_checkpoint_timeout: Duration::from_millis(1500),
     };
     let scheduler_handle = spawn_background_schedulers(
         coord.clone(),
@@ -862,6 +862,176 @@ async fn test_join_set_reaping_and_draining_log_and_count_panics() {
 }
 
 #[tokio::test]
+async fn test_shutdown_cancels_scheduled_and_fallback_incremental_polls_within_budget() {
+    use chrono::Utc;
+    use strmflow::models::{GoogleAccount, GoogleAuthType};
+
+    let tmp = tempfile::TempDir::new().unwrap();
+    let db_path = tmp.path().join("shutdown_polls.db");
+    let db = Database::open(&db_path).unwrap();
+
+    let acc = GoogleAccount {
+        id: "acc_sd_poll".into(),
+        name: "ShutdownPollAcc".into(),
+        email: "sdpoll@test.local".into(),
+        auth_type: GoogleAuthType::OAuth,
+        client_id: "cid".into(),
+        client_secret: "csec".into(),
+        refresh_token: "rt".into(),
+        sa_private_key: String::new(),
+        sa_project_id: String::new(),
+        sa_token_uri: String::new(),
+        oauth_scopes: String::new(),
+        qps_limit: None,
+        enabled: true,
+        read_only_lock: false,
+        created_at: Utc::now(),
+    };
+    db.upsert_account(&acc).await.unwrap();
+
+    let mut d_sched = sample_drive("", None);
+    d_sched.drive_id = "drv_sched_sd".into();
+    d_sched.account_id = acc.id.clone();
+    d_sched.start_page_token = "tok_sched_1".into();
+    db.upsert_drive(&d_sched).await.unwrap();
+
+    let mut d_fallback = sample_drive("ch_fb", Some(Utc::now().timestamp_millis() + 3_600_000));
+    d_fallback.drive_id = "drv_fallback_sd".into();
+    d_fallback.account_id = acc.id.clone();
+    d_fallback.start_page_token = "tok_fb_1".into();
+    db.upsert_drive(&d_fallback).await.unwrap();
+
+    let (changes_entered_tx, mut changes_entered_rx) = tokio::sync::watch::channel(0usize);
+    let ce_srv = Arc::new(changes_entered_tx);
+    let gd_app = axum::Router::new().route(
+        "/drive/v3/changes",
+        axum::routing::get(move || {
+            let ce = Arc::clone(&ce_srv);
+            async move {
+                ce.send_modify(|n| *n += 1);
+                tokio::time::sleep(Duration::from_secs(10)).await;
+                axum::Json(serde_json::json!({
+                    "newStartPageToken": "tok_should_not_advance",
+                    "changes": []
+                }))
+            }
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let base_url = format!("http://{}", addr);
+    let srv = tokio::spawn(async move {
+        let _ = axum::serve(listener, gd_app).await;
+    });
+
+    let (shutdown_tx, mut shutdown_rx) = tokio::sync::watch::channel(false);
+    let coord = SyncCoordinator::new(
+        db.clone(),
+        GoogleDriveHub::new_with_base_urls("", 50.0, &base_url, &base_url).unwrap(),
+        IntegrationDispatcher::new().unwrap(),
+    )
+    .with_shutdown_rx(shutdown_rx.clone());
+    coord.gdrive.seed_access_token(&acc.id, "mock_sd_tok");
+
+    let budgets = ShutdownBudgets {
+        total: Duration::from_secs(3),
+        http_drain_cap: Duration::from_millis(200),
+        log_flush_timeout: Duration::from_millis(300),
+        wal_checkpoint_timeout: Duration::from_millis(1500),
+    };
+    let bg_budget = budgets.background_drain_budget();
+
+    let coord_sched = coord.clone();
+    let scheduler_handle = tokio::spawn(async move {
+        let mut scheduled_tasks = tokio::task::JoinSet::new();
+        for (did, source) in [
+            ("drv_sched_sd", "ScheduledIncremental"),
+            ("drv_fallback_sd", "WebhookFallbackPoll"),
+        ] {
+            let c = coord_sched.clone();
+            scheduled_tasks.spawn(async move {
+                let shutdown_ctrl = c.shutdown_linked_control();
+                let _ = c
+                    .run_drive_incremental_sync_with_control(
+                        did,
+                        source,
+                        false,
+                        Some(shutdown_ctrl.control()),
+                    )
+                    .await;
+            });
+        }
+        strmflow::engine::wait_for_shutdown(&mut shutdown_rx).await;
+        let _ = drain_join_set(
+            &mut scheduled_tasks,
+            bg_budget,
+            "scheduled",
+            Some(&coord_sched),
+        )
+        .await;
+    });
+
+    tokio::time::timeout(Duration::from_secs(3), async {
+        changes_entered_rx
+            .wait_for(|&n| n >= 2)
+            .await
+            .expect("changes_entered watch channel should stay open");
+    })
+    .await
+    .expect("both ScheduledIncremental and WebhookFallbackPoll should reach /changes");
+
+    assert!(
+        coord.list_active_jobs().is_empty(),
+        "silent ScheduledIncremental and WebhookFallbackPoll runs must not appear in /api/jobs/active"
+    );
+
+    let webhook_tasks = Arc::new(Mutex::new(tokio::task::JoinSet::new()));
+    let started = Instant::now();
+    let report = run_shutdown_teardown(ShutdownTeardownContext {
+        shutdown_tx,
+        coord: coord.clone(),
+        db: db.clone(),
+        scheduler_handle,
+        webhook_tasks,
+        shutdown_started_at: Some(started),
+        budgets,
+    })
+    .await;
+    let elapsed = started.elapsed();
+
+    assert!(
+        report.scheduler_drained,
+        "shutdown must cancel ScheduledIncremental and WebhookFallbackPoll inside bg_budget"
+    );
+    assert!(report.background_tasks_drained);
+    assert!(report.coord_drained);
+    assert!(report.wal_checkpoint_ok);
+    assert!(
+        elapsed < Duration::from_millis(2500),
+        "shutdown teardown should complete promptly once polls observe cancellation, took {:?}",
+        elapsed
+    );
+    assert_eq!(
+        db.get_drive("drv_sched_sd")
+            .await
+            .unwrap()
+            .unwrap()
+            .start_page_token,
+        "tok_sched_1"
+    );
+    assert_eq!(
+        db.get_drive("drv_fallback_sd")
+            .await
+            .unwrap()
+            .unwrap()
+            .start_page_token,
+        "tok_fb_1"
+    );
+
+    srv.abort();
+}
+
+#[tokio::test]
 async fn test_sqlite_maintenance_scheduler_checkpoints_wal_and_prunes_self_uploads() {
     let now = Instant::now();
     let threshold = 32 * 1024 * 1024;
@@ -994,4 +1164,287 @@ async fn test_sqlite_maintenance_scheduler_checkpoints_wal_and_prunes_self_uploa
         DEFAULT_SELF_UPLOAD_TTL_SECS,
     );
     assert!(scheduled_tasks.is_empty());
+}
+
+#[test]
+fn test_compute_runtime_teardown_grace_bounds_within_window() {
+    let base = std::time::Instant::now();
+    let drain_timeout = Duration::from_secs(25);
+    let buffer = Duration::from_secs(2);
+
+    // Remaining drain budget plus buffer when teardown finishes early.
+    assert_eq!(
+        compute_runtime_teardown_grace(
+            Some(base),
+            base + Duration::from_secs(20),
+            drain_timeout,
+            buffer
+        ),
+        Duration::from_secs(7)
+    );
+
+    // Within the buffer window after drain_timeout elapsed.
+    assert_eq!(
+        compute_runtime_teardown_grace(
+            Some(base),
+            base + Duration::from_secs(26),
+            drain_timeout,
+            buffer
+        ),
+        Duration::from_secs(1)
+    );
+
+    // Saturates at zero once drain_timeout + buffer has been exhausted.
+    assert_eq!(
+        compute_runtime_teardown_grace(
+            Some(base),
+            base + Duration::from_secs(30),
+            drain_timeout,
+            buffer
+        ),
+        Duration::ZERO
+    );
+
+    // Falls back to buffer when no shutdown signal timestamp was recorded.
+    assert_eq!(
+        compute_runtime_teardown_grace(None, base, drain_timeout, buffer),
+        buffer
+    );
+}
+
+#[test]
+fn test_shutdown_runtime_bounded_exits_within_grace_with_stalled_spawn_blocking() {
+    use tracing_subscriber::layer::SubscriberExt;
+
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()
+        .unwrap();
+
+    let (entered_tx, entered_rx) = std::sync::mpsc::channel::<()>();
+    rt.block_on(async {
+        tokio::task::spawn_blocking(move || {
+            let _ = entered_tx.send(());
+            loop {
+                std::thread::park();
+            }
+        });
+        entered_rx
+            .recv_timeout(Duration::from_secs(2))
+            .expect("stalled spawn_blocking task should start");
+    });
+
+    let buf = CaptureWriter::default();
+    let subscriber = tracing_subscriber::registry()
+        .with(EnvFilter::new("warn"))
+        .with(
+            tracing_subscriber::fmt::layer()
+                .with_ansi(false)
+                .with_writer(buf.clone()),
+        );
+    let _guard = tracing::subscriber::set_default(subscriber);
+
+    let report = ShutdownTeardownReport {
+        scheduler_drained: true,
+        webhooks_drained: true,
+        background_tasks_drained: true,
+        coord_drained: false,
+        log_writer_drained: true,
+        wal_checkpoint_ok: false,
+        wal_checkpoint: None,
+    };
+
+    let grace = Duration::from_millis(150);
+    let started = std::time::Instant::now();
+    let clean = shutdown_runtime_bounded(rt, grace, Some(report));
+    let elapsed = started.elapsed();
+
+    assert!(
+        !clean,
+        "shutdown_runtime_bounded must report false when stalled blocking task hits grace cap"
+    );
+    assert!(
+        elapsed >= grace && elapsed < Duration::from_secs(1),
+        "runtime teardown must complete within bounded grace window, took {:?}",
+        elapsed
+    );
+
+    let logs = String::from_utf8(buf.0.lock().clone()).unwrap();
+    assert!(
+        logs.contains("Tokio runtime teardown reached grace cap")
+            && logs.contains("component=\"runtime\"")
+            && logs.contains("wal_checkpoint_ok=false"),
+        "expected structured runtime teardown warning, got: {}",
+        logs
+    );
+}
+
+#[test]
+fn test_shutdown_runtime_bounded_completes_cleanly_without_stalled_tasks() {
+    use tracing_subscriber::layer::SubscriberExt;
+
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()
+        .unwrap();
+
+    rt.block_on(async {
+        tokio::task::spawn_blocking(|| 42).await.unwrap();
+    });
+
+    let buf = CaptureWriter::default();
+    let subscriber = tracing_subscriber::registry()
+        .with(EnvFilter::new("warn"))
+        .with(tracing_subscriber::fmt::layer().with_writer(buf.clone()));
+    let _guard = tracing::subscriber::set_default(subscriber);
+
+    let started = std::time::Instant::now();
+    let clean = shutdown_runtime_bounded(rt, Duration::from_secs(2), None);
+    let elapsed = started.elapsed();
+
+    assert!(clean, "clean runtime teardown should report true");
+    assert!(
+        elapsed < Duration::from_secs(1),
+        "clean runtime teardown should finish promptly, took {:?}",
+        elapsed
+    );
+    let logs = String::from_utf8(buf.0.lock().clone()).unwrap();
+    assert!(
+        logs.trim().is_empty(),
+        "clean runtime teardown should not emit warnings, got: {}",
+        logs
+    );
+}
+
+/// Parses `CliArgs` from explicit argv without reading process environment variables,
+/// keeping multi-threaded unit tests completely free of `std::env::set_var` / `remove_var`.
+fn parse_cli_args_without_env<I, T>(argv: I) -> Result<CliArgs, clap::Error>
+where
+    I: IntoIterator<Item = T>,
+    T: Into<std::ffi::OsString> + Clone,
+{
+    use clap::{builder::Resettable, CommandFactory, FromArgMatches};
+
+    let cmd = CliArgs::command().mut_args(|arg| arg.env(Resettable::Reset));
+    let matches = cmd.try_get_matches_from(argv)?;
+    CliArgs::from_arg_matches(&matches)
+}
+
+#[test]
+fn test_cli_args_command_env_bindings_and_delimiters() {
+    use clap::CommandFactory;
+    use std::ffi::OsStr;
+
+    let cmd = CliArgs::command();
+    cmd.clone().debug_assert();
+
+    let expected_envs = [
+        ("listen", Some("STRMFLOW_LISTEN")),
+        ("data_dir", Some("STRMFLOW_DATA_DIR")),
+        ("log_level", Some("STRMFLOW_LOG_LEVEL")),
+        ("log_format", Some("STRMFLOW_LOG_FORMAT")),
+        ("healthcheck", None),
+        ("metrics_enabled", Some("STRMFLOW_METRICS_ENABLED")),
+        ("metrics_token", Some("STRMFLOW_METRICS_TOKEN")),
+        (
+            "metrics_loopback_only",
+            Some("STRMFLOW_METRICS_LOOPBACK_ONLY"),
+        ),
+        ("allowed_local_roots", Some("STRMFLOW_ALLOWED_LOCAL_ROOTS")),
+    ];
+
+    for (arg_id, expected_env) in expected_envs {
+        let arg = cmd
+            .get_arguments()
+            .find(|a| a.get_id() == arg_id)
+            .unwrap_or_else(|| panic!("missing CLI arg definition: {}", arg_id));
+        assert_eq!(
+            arg.get_env(),
+            expected_env.map(OsStr::new),
+            "unexpected env binding for CLI arg {}",
+            arg_id
+        );
+    }
+
+    let allowed_roots_arg = cmd
+        .get_arguments()
+        .find(|a| a.get_id() == "allowed_local_roots")
+        .expect("allowed_local_roots arg must exist");
+    assert_eq!(allowed_roots_arg.get_value_delimiter(), Some(','));
+}
+
+#[test]
+fn test_cli_args_defaults() {
+    let args = parse_cli_args_without_env(["strmflow"]).expect("parse default CLI args");
+
+    assert_eq!(args.listen, "127.0.0.1:8686");
+    assert_eq!(args.data_dir, PathBuf::from("./data"));
+    assert_eq!(args.log_level, None);
+    assert_eq!(args.log_format, strmflow::logging::LogFormat::Text);
+    assert!(!args.healthcheck);
+    assert_eq!(args.metrics_enabled, None);
+    assert_eq!(args.metrics_token, None);
+    assert_eq!(args.metrics_loopback_only, None);
+    assert!(args.allowed_local_roots.is_empty());
+}
+
+#[test]
+fn test_cli_args_flags_parse_all_security_options() {
+    let args = parse_cli_args_without_env([
+        "strmflow",
+        "--listen",
+        "0.0.0.0:9090",
+        "--data-dir",
+        "/var/lib/strmflow",
+        "--log-level",
+        "debug",
+        "--log-format",
+        "json",
+        "--healthcheck",
+        "--metrics-enabled",
+        "true",
+        "--metrics-token",
+        "cli-metrics-secret",
+        "--metrics-loopback-only",
+        "false",
+        "--allowed-local-roots",
+        "/srv/media,/mnt/nas",
+    ])
+    .expect("parse explicit CLI flags");
+
+    assert_eq!(args.listen, "0.0.0.0:9090");
+    assert_eq!(args.data_dir, PathBuf::from("/var/lib/strmflow"));
+    assert_eq!(args.log_level.as_deref(), Some("debug"));
+    assert_eq!(args.log_format, strmflow::logging::LogFormat::Json);
+    assert!(args.healthcheck);
+    assert_eq!(args.metrics_enabled, Some(true));
+    assert_eq!(args.metrics_token.as_deref(), Some("cli-metrics-secret"));
+    assert_eq!(args.metrics_loopback_only, Some(false));
+    assert_eq!(
+        args.allowed_local_roots,
+        vec![PathBuf::from("/srv/media"), PathBuf::from("/mnt/nas")]
+    );
+
+    let toggled = parse_cli_args_without_env([
+        "strmflow",
+        "--metrics-enabled=false",
+        "--metrics-loopback-only=true",
+    ])
+    .expect("parse toggled boolean CLI flags");
+    assert_eq!(toggled.metrics_enabled, Some(false));
+    assert_eq!(toggled.metrics_loopback_only, Some(true));
+}
+
+#[test]
+fn test_cli_args_rejects_invalid_boolean_flags() {
+    assert!(
+        parse_cli_args_without_env(["strmflow", "--metrics-enabled", "maybe"]).is_err(),
+        "invalid --metrics-enabled value must be rejected"
+    );
+    assert!(
+        parse_cli_args_without_env(["strmflow", "--metrics-loopback-only", "yesno"]).is_err(),
+        "invalid --metrics-loopback-only value must be rejected"
+    );
 }

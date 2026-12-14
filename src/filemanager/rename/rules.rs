@@ -4,6 +4,7 @@ use crate::strm::file_ext_lower;
 use anyhow::{anyhow, Result};
 use regex::{Regex, RegexBuilder};
 use std::collections::{HashMap, HashSet};
+use std::sync::OnceLock;
 
 pub(in crate::filemanager) const VIDEO_EXTS: &[&str] = &[
     ".mkv", ".mp4", ".avi", ".ts", ".m2ts", ".iso", ".mov", ".wmv", ".flv", ".rmvb", ".webm",
@@ -48,54 +49,83 @@ fn split_stem_ext(name: &str, is_dir: bool) -> (String, String) {
     (name.to_string(), String::new())
 }
 
+fn episode_sxe_regex() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| {
+        Regex::new(r"(?i)^(.*?)[.\s_-]*S(\d{1,2})E(\d{1,4})(.*)$")
+            .expect("valid static SxxExx episode regex")
+    })
+}
+
+fn episode_chinese_regex() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| {
+        Regex::new(r"^(.*?)[.\s_-]*第\s*(\d{1,4})\s*[集话話回](.*)$")
+            .expect("valid static Chinese episode regex")
+    })
+}
+
+fn episode_generic_regex() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| {
+        Regex::new(
+            r"(?i)^(.*?)(?:[.\s_-]+EP?(\d{1,4})|\s*\[\s*(\d{1,4})\s*\]|\s+-\s+(\d{1,4}))(.*)$",
+        )
+        .expect("valid static generic episode regex")
+    })
+}
+
 fn parse_episode_parts(stem: &str) -> (String, Option<u32>, Option<i32>, String) {
-    // 1. Standard S01E05 or S1E05
-    if let Ok(re) = Regex::new(r"(?i)^(.*?)[.\s_-]*S(\d{1,2})E(\d{1,4})(.*)$") {
-        if let Some(c) = re.captures(stem) {
-            let title = c[1].trim_matches(['.', ' ', '-', '_']).to_string();
-            let s = c[2].parse::<u32>().ok();
-            let e = c[3].parse::<i32>().ok();
-            let tail = c[4].trim().to_string();
-            return (title, s, e, tail);
-        }
+    // Standard S01E05 or S1E05
+    if let Some(c) = episode_sxe_regex().captures(stem) {
+        let title = c[1].trim_matches(['.', ' ', '-', '_']).to_string();
+        let s = c[2].parse::<u32>().ok();
+        let e = c[3].parse::<i32>().ok();
+        let tail = c[4].trim().to_string();
+        return (title, s, e, tail);
     }
-    // 2. Chinese 第01集 / 第01话 / 第01話
-    if let Ok(re) = Regex::new(r"^(.*?)[.\s_-]*第\s*(\d{1,4})\s*[集话話回](.*)$") {
-        if let Some(c) = re.captures(stem) {
-            let title = c[1].trim_matches(['.', ' ', '-', '_']).to_string();
-            let e = c[2].parse::<i32>().ok();
-            let tail = c[3].trim().to_string();
-            return (title, None, e, tail);
-        }
+    // Chinese 第01集 / 第01话 / 第01話
+    if let Some(c) = episode_chinese_regex().captures(stem) {
+        let title = c[1].trim_matches(['.', ' ', '-', '_']).to_string();
+        let e = c[2].parse::<i32>().ok();
+        let tail = c[3].trim().to_string();
+        return (title, None, e, tail);
     }
-    // 3. E05 / EP05 / [05] / - 05
-    if let Ok(re) = Regex::new(
-        r"(?i)^(.*?)(?:[.\s_-]+EP?(\d{1,4})|\s*\[\s*(\d{1,4})\s*\]|\s+-\s+(\d{1,4}))(.*)$",
-    ) {
-        if let Some(c) = re.captures(stem) {
-            let title = c[1].trim_matches(['.', ' ', '-', '_']).to_string();
-            let ep_s = c
-                .get(2)
-                .or_else(|| c.get(3))
-                .or_else(|| c.get(4))
-                .map(|m| m.as_str());
-            let e = ep_s.and_then(|v| v.parse::<i32>().ok());
-            let tail = c[5].trim().to_string();
-            return (title, None, e, tail);
-        }
+    // E05 / EP05 / [05] / - 05
+    if let Some(c) = episode_generic_regex().captures(stem) {
+        let title = c[1].trim_matches(['.', ' ', '-', '_']).to_string();
+        let ep_s = c
+            .get(2)
+            .or_else(|| c.get(3))
+            .or_else(|| c.get(4))
+            .map(|m| m.as_str());
+        let e = ep_s.and_then(|v| v.parse::<i32>().ok());
+        let tail = c[5].trim().to_string();
+        return (title, None, e, tail);
     }
     (stem.to_string(), None, None, String::new())
 }
 
 fn compile_replace_regex(rule: &FmBatchRenameRule) -> Result<Option<Regex>> {
-    if rule.mode != "replace" || !rule.use_regex || rule.find.is_empty() {
+    if rule.mode != "replace" || rule.find.is_empty() {
         return Ok(None);
     }
-    RegexBuilder::new(&rule.find)
-        .case_insensitive(!rule.case_sensitive)
-        .build()
-        .map(Some)
-        .map_err(|e| anyhow!("正则表达式语法错误: {}", e))
+    if rule.use_regex {
+        return RegexBuilder::new(&rule.find)
+            .case_insensitive(!rule.case_sensitive)
+            .build()
+            .map(Some)
+            .map_err(|e| anyhow!("正则表达式语法错误: {}", e));
+    }
+    if !rule.case_sensitive {
+        let esc = regex::escape(&rule.find);
+        return RegexBuilder::new(&esc)
+            .case_insensitive(true)
+            .build()
+            .map(Some)
+            .map_err(|e| anyhow!("正则表达式语法错误: {}", e));
+    }
+    Ok(None)
 }
 
 fn apply_replace_rule(
@@ -114,15 +144,8 @@ fn apply_replace_rule(
         subject
     } else if let Some(re) = compiled_re {
         re.replace_all(&subject, rule.replace.as_str()).to_string()
-    } else if rule.case_sensitive {
-        subject.replace(&rule.find, &rule.replace)
     } else {
-        let esc = regex::escape(&rule.find);
-        RegexBuilder::new(&esc)
-            .case_insensitive(true)
-            .build()
-            .map(|re| re.replace_all(&subject, rule.replace.as_str()).to_string())
-            .unwrap_or(subject)
+        subject.replace(&rule.find, &rule.replace)
     };
     if rule.include_ext || item.is_dir {
         replaced

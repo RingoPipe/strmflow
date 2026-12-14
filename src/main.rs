@@ -8,65 +8,22 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 use strmflow::api::{build_router, ApiState};
+use strmflow::cli::CliArgs;
 use strmflow::db::{Database, DEFAULT_SELF_UPLOAD_TTL_SECS};
 use strmflow::engine::{renew_drive_watch_channel, should_renew_watch_channel, SyncCoordinator};
 use strmflow::gdrive::GoogleDriveHub;
 use strmflow::integrations::IntegrationDispatcher;
-use strmflow::logging::LogFormat;
 use strmflow::metrics::MetricsRuntimeOverrides;
 use strmflow::models::SyncTriggerMode;
 use tokio::time::{Instant, MissedTickBehavior};
 use tower_http::compression::CompressionLayer;
 use tracing_subscriber::EnvFilter;
 
-#[derive(Parser, Debug)]
-#[command(
-    name = "strmflow",
-    version,
-    about = "Cloud Drive Tree Monitor & STRM Sync Engine"
-)]
-struct CliArgs {
-    /// HTTP listen address (Web UI + REST API + GD Webhook)
-    #[arg(long, env = "STRMFLOW_LISTEN", default_value = "127.0.0.1:8686")]
-    listen: String,
-
-    /// Data directory storing SQLite database (`strmflow.db`)
-    #[arg(long, env = "STRMFLOW_DATA_DIR", default_value = "./data")]
-    data_dir: PathBuf,
-
-    /// Log level (`quiet`, `debug`, `info`, `warn`, `error`); overrides SQLite `LoggingConfig.log_level` when set
-    #[arg(long, env = "STRMFLOW_LOG_LEVEL")]
-    log_level: Option<String>,
-
-    /// Log output format (`text` or `json`)
-    #[arg(long, env = "STRMFLOW_LOG_FORMAT", value_enum, default_value_t = LogFormat::Text)]
-    log_format: LogFormat,
-
-    /// Probe the local /readyz endpoint and exit 0 if healthy or 1 otherwise
-    #[arg(long, default_value_t = false)]
-    healthcheck: bool,
-
-    /// Enable or disable the Prometheus `/metrics` endpoint (overrides ServerConfig)
-    #[arg(long, env = "STRMFLOW_METRICS_ENABLED")]
-    metrics_enabled: Option<bool>,
-
-    /// Dedicated bearer token required to scrape `/metrics` (overrides ServerConfig; falls back to auth.api_token when auth is enabled)
-    #[arg(long, env = "STRMFLOW_METRICS_TOKEN")]
-    metrics_token: Option<String>,
-
-    /// Restrict `/metrics` scrapes to loopback peer addresses only (defaults to true in ServerConfig)
-    #[arg(long, env = "STRMFLOW_METRICS_LOOPBACK_ONLY")]
-    metrics_loopback_only: Option<bool>,
-
-    /// Comma-separated base directories allowed to be added as local file manager roots
-    #[arg(long, env = "STRMFLOW_ALLOWED_LOCAL_ROOTS", value_delimiter = ',')]
-    allowed_local_roots: Vec<PathBuf>,
-}
-
 const SHUTDOWN_DRAIN_TIMEOUT: Duration = Duration::from_secs(25);
 const SHUTDOWN_HTTP_DRAIN_CAP: Duration = Duration::from_secs(5);
 const SHUTDOWN_LOG_FLUSH_TIMEOUT: Duration = Duration::from_secs(3);
 const SHUTDOWN_WAL_CHECKPOINT_TIMEOUT: Duration = Duration::from_secs(3);
+const SHUTDOWN_RUNTIME_TEARDOWN_BUFFER: Duration = Duration::from_secs(2);
 const WAL_MAINTENANCE_THRESHOLD_BYTES: u64 = 32 * 1024 * 1024;
 const WAL_MAINTENANCE_INTERVAL: Duration = Duration::from_secs(30 * 60);
 const WAL_MAINTENANCE_TIMEOUT: Duration = Duration::from_secs(5);
@@ -312,18 +269,112 @@ fn resolve_startup_log_level_override(
     (None, EnvFilter::new("info"))
 }
 
-#[tokio::main]
-async fn main() -> Result<()> {
+fn compute_runtime_teardown_grace(
+    shutdown_started_at: Option<std::time::Instant>,
+    now: std::time::Instant,
+    drain_timeout: Duration,
+    buffer: Duration,
+) -> Duration {
+    match shutdown_started_at {
+        Some(started_at) => {
+            let elapsed = now.saturating_duration_since(started_at);
+            drain_timeout.saturating_add(buffer).saturating_sub(elapsed)
+        }
+        None => buffer,
+    }
+}
+
+fn shutdown_runtime_bounded(
+    runtime: tokio::runtime::Runtime,
+    grace: Duration,
+    report: Option<ShutdownTeardownReport>,
+) -> bool {
+    let started = std::time::Instant::now();
+    runtime.shutdown_timeout(grace);
+    let elapsed = started.elapsed();
+    let reached_cap = elapsed >= grace;
+    if reached_cap {
+        tracing::warn!(
+            component = "runtime",
+            grace_ms = grace.as_millis() as u64,
+            elapsed_ms = elapsed.as_millis() as u64,
+            scheduler_drained = report.map(|r| r.scheduler_drained),
+            webhooks_drained = report.map(|r| r.webhooks_drained),
+            background_tasks_drained = report.map(|r| r.background_tasks_drained),
+            coord_drained = report.map(|r| r.coord_drained),
+            log_writer_drained = report.map(|r| r.log_writer_drained),
+            wal_checkpoint_ok = report.map(|r| r.wal_checkpoint_ok),
+            "Tokio runtime teardown reached grace cap with stalled blocking tasks still active; proceeding with process exit"
+        );
+    }
+    !reached_cap
+}
+
+fn main() -> Result<()> {
     let args = CliArgs::parse();
 
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()?;
+
     if args.healthcheck {
-        if let Err(err) = run_healthcheck(&args.listen).await {
+        let res = runtime.block_on(run_healthcheck(&args.listen));
+        let _ = shutdown_runtime_bounded(runtime, SHUTDOWN_RUNTIME_TEARDOWN_BUFFER, None);
+        if let Err(err) = res {
             eprintln!("StrmFlow healthcheck failed: {}", err);
             std::process::exit(1);
         }
         return Ok(());
     }
 
+    if args.docker_self_update {
+        let cid = args
+            .container_id
+            .as_deref()
+            .filter(|s| !s.trim().is_empty())
+            .ok_or_else(|| {
+                anyhow::anyhow!("--container-id is required for --docker-self-update")
+            })?;
+        let img = args
+            .image
+            .as_deref()
+            .filter(|s| !s.trim().is_empty())
+            .ok_or_else(|| anyhow::anyhow!("--image is required for --docker-self-update"))?;
+        let sock = std::env::var("STRMFLOW_DOCKER_SOCKET")
+            .ok()
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| strmflow::updater::docker::DEFAULT_DOCKER_SOCKET_PATH.to_string());
+        let res = runtime.block_on(strmflow::updater::docker::run_docker_self_update_helper(
+            &sock, cid, img,
+        ));
+        let _ = shutdown_runtime_bounded(runtime, SHUTDOWN_RUNTIME_TEARDOWN_BUFFER, None);
+        if let Err(err) = res {
+            eprintln!("StrmFlow docker self-update helper failed: {}", err);
+            std::process::exit(1);
+        }
+        return Ok(());
+    }
+
+    let run_result = runtime.block_on(run_server(args));
+    match run_result {
+        Ok((shutdown_started_at, report)) => {
+            let grace = compute_runtime_teardown_grace(
+                shutdown_started_at,
+                std::time::Instant::now(),
+                SHUTDOWN_DRAIN_TIMEOUT,
+                SHUTDOWN_RUNTIME_TEARDOWN_BUFFER,
+            );
+            let _ = shutdown_runtime_bounded(runtime, grace, Some(report));
+            Ok(())
+        }
+        Err(err) => {
+            let _ = shutdown_runtime_bounded(runtime, SHUTDOWN_RUNTIME_TEARDOWN_BUFFER, None);
+            Err(err)
+        }
+    }
+}
+
+async fn run_server(args: CliArgs) -> Result<(Option<std::time::Instant>, ShutdownTeardownReport)> {
     let rust_log_env = std::env::var(EnvFilter::DEFAULT_ENV).ok();
     let (startup_log_level_override, initial_filter) =
         resolve_startup_log_level_override(rust_log_env.as_deref(), args.log_level.as_deref());
@@ -359,7 +410,8 @@ async fn main() -> Result<()> {
     let mut coord = SyncCoordinator::new(db.clone(), gdrive, dispatcher)
         .with_allowed_local_roots(args.allowed_local_roots.clone())
         .with_internal_event_sink(strmflow::workflow_internal_event_sink())
-        .with_shutdown_rx(shutdown_rx.clone());
+        .with_shutdown_rx(shutdown_rx.clone())
+        .with_shutdown_tx(shutdown_tx.clone());
     if let Some(level_override) = startup_log_level_override {
         coord = coord.with_log_level_override(level_override);
     } else {
@@ -418,6 +470,7 @@ async fn main() -> Result<()> {
     let shutdown_started_at_sig = Arc::clone(&shutdown_started_at);
     let coord_sig = coord.clone();
     let shutdown_tx_sig = shutdown_tx.clone();
+    let mut shutdown_rx_http = shutdown_rx.clone();
     let (signal_fired_tx, signal_fired_rx) = tokio::sync::oneshot::channel::<()>();
 
     let listener = tokio::net::TcpListener::bind(addr).await?;
@@ -426,7 +479,10 @@ async fn main() -> Result<()> {
         app.into_make_service_with_connect_info::<SocketAddr>(),
     )
     .with_graceful_shutdown(async move {
-        shutdown_signal().await;
+        tokio::select! {
+            _ = shutdown_signal() => {}
+            _ = strmflow::engine::wait_for_shutdown(&mut shutdown_rx_http) => {}
+        }
         *shutdown_started_at_sig.lock() = Some(Instant::now());
         let _ = shutdown_tx_sig.send(true);
         let cancelled = coord_sig.cancel_all_active_jobs();
@@ -443,7 +499,7 @@ async fn main() -> Result<()> {
     serve_with_bounded_shutdown(server_fut, signal_fired_rx, budgets.http_drain_cap).await?;
 
     let started_at = *shutdown_started_at.lock();
-    let _ = run_shutdown_teardown(ShutdownTeardownContext {
+    let report = run_shutdown_teardown(ShutdownTeardownContext {
         shutdown_tx,
         coord,
         db,
@@ -454,7 +510,7 @@ async fn main() -> Result<()> {
     })
     .await;
 
-    Ok(())
+    Ok((started_at.map(Instant::into_std), report))
 }
 
 #[derive(Clone, Default)]
@@ -617,6 +673,7 @@ fn spawn_background_schedulers(
         let mut last_log_cleanup_minute: Option<String> = None;
         let mut last_wal_checkpoint: Option<Instant> = Some(Instant::now());
         let mut last_self_uploads_prune: Option<Instant> = None;
+        let mut last_update_check: Option<Instant> = None;
         let in_flight = InFlightJobTracker::default();
         let mut scheduled_tasks: tokio::task::JoinSet<()> = tokio::task::JoinSet::new();
 
@@ -743,6 +800,91 @@ fn spawn_background_schedulers(
                 DEFAULT_SELF_UPLOAD_TTL_SECS,
             );
 
+            // Periodic update check and idle-window auto-update (strictly same-channel).
+            if cfg.update.auto_check_enabled && !coord.updater.is_applying() {
+                let interval_secs = cfg.update.check_interval_hours.clamp(1, 168) * 3600;
+                let check_due = last_update_check
+                    .map(|ts| ts.elapsed() >= Duration::from_secs(interval_secs))
+                    .unwrap_or_else(|| coord.started_at.elapsed() >= Duration::from_secs(60));
+                if check_due {
+                    let coord_bg = coord.clone();
+                    let cfg_bg = cfg.clone();
+                    if in_flight.spawn_if_idle_on("system_update_check", &mut scheduled_tasks, async move {
+                        match coord_bg.updater.check_for_updates(&cfg_bg, None).await {
+                            Ok(snap) => {
+                                if let Some(ref latest) = snap.latest {
+                                    if latest.has_update {
+                                        let notify_key = format!("{}:{}", snap.effective_channel, latest.latest_version);
+                                        if cfg_bg.update.notify_on_new_version
+                                            && coord_bg.updater.should_notify_for(&notify_key)
+                                        {
+                                            let title = format!("StrmFlow 发现新版本 {}", latest.latest_version);
+                                            let content = format!(
+                                                "当前版本：v{}（通道：{}）\n最新版本：{}\n发布页：{}",
+                                                snap.current_version,
+                                                snap.effective_channel,
+                                                latest.latest_version,
+                                                latest.release_url
+                                            );
+                                            let proxy_client = coord_bg.gdrive.get_client();
+                                            let _ = coord_bg
+                                                .dispatcher
+                                                .broadcast_notification(
+                                                    &cfg_bg,
+                                                    &proxy_client,
+                                                    "system_update",
+                                                    &title,
+                                                    &content,
+                                                )
+                                                .await;
+                                        }
+                                        if cfg_bg.update.auto_update_enabled
+                                            && snap.can_self_update
+                                            && snap.compose_drift_warning.is_none()
+                                            && !coord_bg.has_active_work()
+                                        {
+                                            let coord_sd = coord_bg.clone();
+                                            match coord_bg
+                                                .updater
+                                                .apply_update(
+                                                    &cfg_bg,
+                                                    None,
+                                                    false,
+                                                    false,
+                                                    coord_bg.has_active_work(),
+                                                    move || coord_sd.request_graceful_shutdown(),
+                                                )
+                                                .await
+                                            {
+                                                Ok(res) => {
+                                                    coord_bg.emit_log(
+                                                        "SUCCESS",
+                                                        "AutoUpdate",
+                                                        format!("空闲自动更新已启动 ({}): {}", res.target_version, res.message),
+                                                    );
+                                                }
+                                                Err(err) => {
+                                                    coord_bg.emit_log(
+                                                        "WARN",
+                                                        "AutoUpdate",
+                                                        format!("空闲自动更新未执行: {}", err),
+                                                    );
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            Err(err) => {
+                                tracing::debug!("Scheduled update check failed: {}", err);
+                            }
+                        }
+                    }) {
+                        last_update_check = Some(now);
+                    }
+                }
+            }
+
             // Per-task interval incremental polling and periodic full tree sync
             let mut drives_to_poll_now = Vec::new();
             for t in tasks.iter().filter(|t| t.enabled) {
@@ -808,23 +950,34 @@ fn spawn_background_schedulers(
                 let coord_bg = coord.clone();
                 let key = format!("inc_poll:{}", did);
                 in_flight.spawn_if_idle_on(key, &mut scheduled_tasks, async move {
+                    let shutdown_ctrl = coord_bg.shutdown_linked_control();
                     if let Err(err) = coord_bg
-                        .run_drive_incremental_sync(&did, "ScheduledIncremental", false)
+                        .run_drive_incremental_sync_with_control(
+                            &did,
+                            "ScheduledIncremental",
+                            false,
+                            Some(shutdown_ctrl.control()),
+                        )
                         .await
                     {
-                        tracing::error!(
-                            component = "scheduler",
-                            kind = "incremental_poll",
-                            drive_id = %did,
-                            error = %err,
-                            "Scheduled incremental sync failed"
-                        );
-                        strmflow::metrics::record_background_error("scheduler", "incremental_poll");
-                        coord_bg.emit_log(
-                            "ERROR",
-                            "ScheduledIncremental",
-                            format!("定时增量同步异常 ({}): {}", did, err),
-                        );
+                        if !shutdown_ctrl.control().is_cancelled() {
+                            tracing::error!(
+                                component = "scheduler",
+                                kind = "incremental_poll",
+                                drive_id = %did,
+                                error = %err,
+                                "Scheduled incremental sync failed"
+                            );
+                            strmflow::metrics::record_background_error(
+                                "scheduler",
+                                "incremental_poll",
+                            );
+                            coord_bg.emit_log(
+                                "ERROR",
+                                "ScheduledIncremental",
+                                format!("定时增量同步异常 ({}): {}", did, err),
+                            );
+                        }
                     }
                 });
             }
@@ -847,30 +1000,37 @@ fn spawn_background_schedulers(
                             let drive_id = d.drive_id.clone();
                             let key = format!("fallback_poll:{}", drive_id);
                             if in_flight.spawn_if_idle_on(key, &mut scheduled_tasks, async move {
+                                let shutdown_ctrl = coord_bg.shutdown_linked_control();
                                 if let Err(err) = coord_bg
-                                    .run_drive_incremental_sync(
+                                    .run_drive_incremental_sync_with_control(
                                         &drive_id,
                                         "WebhookFallbackPoll",
                                         false,
+                                        Some(shutdown_ctrl.control()),
                                     )
                                     .await
                                 {
-                                    tracing::error!(
-                                        component = "scheduler",
-                                        kind = "fallback_poll",
-                                        drive_id = %drive_id,
-                                        error = %err,
-                                        "Webhook fallback incremental sync failed"
-                                    );
-                                    strmflow::metrics::record_background_error(
-                                        "scheduler",
-                                        "fallback_poll",
-                                    );
-                                    coord_bg.emit_log(
-                                        "ERROR",
-                                        "WebhookFallbackPoll",
-                                        format!("Webhook 兜底增量同步异常 ({}): {}", drive_id, err),
-                                    );
+                                    if !shutdown_ctrl.control().is_cancelled() {
+                                        tracing::error!(
+                                            component = "scheduler",
+                                            kind = "fallback_poll",
+                                            drive_id = %drive_id,
+                                            error = %err,
+                                            "Webhook fallback incremental sync failed"
+                                        );
+                                        strmflow::metrics::record_background_error(
+                                            "scheduler",
+                                            "fallback_poll",
+                                        );
+                                        coord_bg.emit_log(
+                                            "ERROR",
+                                            "WebhookFallbackPoll",
+                                            format!(
+                                                "Webhook 兜底增量同步异常 ({}): {}",
+                                                drive_id, err
+                                            ),
+                                        );
+                                    }
                                 }
                             }) {
                                 last_drive_fallback.insert(d.drive_id.clone(), now);

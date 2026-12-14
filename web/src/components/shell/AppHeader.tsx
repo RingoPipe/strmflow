@@ -79,7 +79,7 @@ export const AppHeader = memo(function AppHeader({
           aria-expanded={mobileNavOpen}
           aria-controls="mobile-nav-drawer"
           onClick={onOpenMobileNav}
-          className="lg:hidden inline-flex items-center justify-center h-11 w-11 -ml-1 rounded-xl text-slate-600 dark:text-zinc-300 hover:bg-slate-100 dark:hover:bg-zinc-800 active:scale-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500/40 transition-all duration-150 shrink-0"
+          className="lg:hidden inline-flex items-center justify-center h-11 w-11 -ml-1 rounded-xl text-slate-600 dark:text-zinc-300 hover:bg-slate-100 dark:hover:bg-zinc-800 active:scale-95 transition-all duration-150 shrink-0"
         >
           <Menu className="h-5 w-5" aria-hidden="true" />
         </button>
@@ -122,7 +122,7 @@ export const AppHeader = memo(function AppHeader({
           type="button"
           onClick={onToggleDark}
           aria-label={dark ? '切换浅色主题' : '切换深色主题'}
-          className="inline-flex items-center justify-center gap-1.5 min-h-[44px] min-w-[44px] lg:min-h-0 lg:min-w-0 lg:h-8 rounded-xl lg:rounded-lg border border-slate-200/90 dark:border-zinc-700/90 bg-white dark:bg-zinc-800/80 px-3 text-xs leading-none font-medium text-slate-700 dark:text-zinc-200 hover:bg-slate-50 dark:hover:bg-zinc-700/80 active:scale-[0.97] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500/40 transition-all duration-150"
+          className="inline-flex items-center justify-center gap-1.5 min-h-[44px] min-w-[44px] lg:min-h-0 lg:min-w-0 lg:h-8 rounded-xl lg:rounded-lg border border-slate-200/90 dark:border-zinc-700/90 bg-white dark:bg-zinc-800/80 px-3 text-xs leading-none font-medium text-slate-700 dark:text-zinc-200 hover:bg-slate-50 dark:hover:bg-zinc-700/80 active:scale-[0.97] transition-all duration-150"
         >
           {dark ? (
             <Sun className="h-3.5 w-3.5 text-amber-400" />

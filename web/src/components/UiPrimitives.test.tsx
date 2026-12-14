@@ -212,17 +212,14 @@ describe('UiPrimitives desktop target-size and focus-visible classes', () => {
     const clearBtn = screen.getByRole('button', { name: '清空' });
 
     for (const btn of [toggleBtn, copyBtn, clearBtn]) {
-      expect(btn).toHaveClass(
-        'min-h-[44px]',
-        'min-w-[44px]',
-        'lg:min-h-6',
-        'lg:min-w-6',
+      expect(btn).toHaveClass('min-h-[44px]', 'min-w-[44px]', 'lg:min-h-6', 'lg:min-w-6');
+      expect(btn).not.toHaveClass(
+        'lg:min-h-0',
+        'lg:min-w-0',
+        'focus:outline-none',
         'focus-visible:outline-none',
-        'focus-visible:ring-2',
         'focus-visible:ring-blue-500/50'
       );
-      expect(btn).not.toHaveClass('lg:min-h-0');
-      expect(btn).not.toHaveClass('lg:min-w-0');
     }
 
     expect(toggleBtn).toHaveAttribute('aria-pressed', 'false');
@@ -237,20 +234,17 @@ describe('UiPrimitives desktop target-size and focus-visible classes', () => {
 
     const switchBtn = screen.getByRole('switch', { name: '启用通知' });
     expect(switchBtn).toHaveAttribute('aria-checked', 'false');
-    expect(switchBtn).toHaveClass(
-      'min-h-[44px]',
-      'min-w-[44px]',
-      'lg:min-h-6',
-      'lg:min-w-9',
+    expect(switchBtn).toHaveClass('min-h-[44px]', 'min-w-[44px]', 'lg:min-h-6', 'lg:min-w-9');
+    expect(switchBtn).not.toHaveClass(
+      'lg:min-h-0',
+      'lg:min-w-0',
+      'focus:outline-none',
       'focus-visible:outline-none',
-      'focus-visible:ring-2',
       'focus-visible:ring-blue-500/50'
     );
-    expect(switchBtn).not.toHaveClass('lg:min-h-0');
-    expect(switchBtn).not.toHaveClass('lg:min-w-0');
 
     const track = switchBtn.querySelector('span');
-    expect(track).toHaveClass('h-5', 'w-9');
+    expect(track).toHaveClass('h-5', 'w-9', 'bg-control-track-off');
 
     await user.click(switchBtn);
     expect(onChange).toHaveBeenCalledWith(true);
@@ -266,17 +260,14 @@ describe('UiPrimitives desktop target-size and focus-visible classes', () => {
     expect(input).not.toHaveClass('lg:pr-7');
 
     const clearBtn = screen.getByRole('button', { name: '清空搜索' });
-    expect(clearBtn).toHaveClass(
-      'min-h-[44px]',
-      'min-w-[44px]',
-      'lg:min-h-6',
-      'lg:min-w-6',
+    expect(clearBtn).toHaveClass('min-h-[44px]', 'min-w-[44px]', 'lg:min-h-6', 'lg:min-w-6');
+    expect(clearBtn).not.toHaveClass(
+      'lg:min-h-0',
+      'lg:min-w-0',
+      'focus:outline-none',
       'focus-visible:outline-none',
-      'focus-visible:ring-2',
       'focus-visible:ring-blue-500/50'
     );
-    expect(clearBtn).not.toHaveClass('lg:min-h-0');
-    expect(clearBtn).not.toHaveClass('lg:min-w-0');
 
     await user.click(clearBtn);
     expect(onChange).toHaveBeenCalledWith('');
@@ -290,17 +281,14 @@ describe('UiPrimitives desktop target-size and focus-visible classes', () => {
     );
 
     const trigger = screen.getByRole('button', { name: '帮助说明' });
-    expect(trigger).toHaveClass(
-      'min-h-[44px]',
-      'min-w-[44px]',
-      'lg:min-h-6',
-      'lg:min-w-6',
+    expect(trigger).toHaveClass('min-h-[44px]', 'min-w-[44px]', 'lg:min-h-6', 'lg:min-w-6');
+    expect(trigger).not.toHaveClass(
+      'lg:min-h-0',
+      'lg:min-w-0',
       'focus-visible:outline-none',
-      'focus-visible:ring-2',
+      'focus:outline-none',
       'focus-visible:ring-blue-500/50'
     );
-    expect(trigger).not.toHaveClass('lg:min-h-0');
-    expect(trigger).not.toHaveClass('lg:min-w-0');
   });
 
   it('enforces 44px mobile and 24px desktop minimums on ToastViewport dismiss button', async () => {
@@ -312,17 +300,14 @@ describe('UiPrimitives desktop target-size and focus-visible classes', () => {
     });
 
     const closeBtn = await screen.findByRole('button', { name: '关闭通知' });
-    expect(closeBtn).toHaveClass(
-      'min-h-[44px]',
-      'min-w-[44px]',
-      'lg:min-h-6',
-      'lg:min-w-6',
+    expect(closeBtn).toHaveClass('min-h-[44px]', 'min-w-[44px]', 'lg:min-h-6', 'lg:min-w-6');
+    expect(closeBtn).not.toHaveClass(
+      'lg:min-h-0',
+      'lg:min-w-0',
       'focus-visible:outline-none',
-      'focus-visible:ring-2',
+      'focus:outline-none',
       'focus-visible:ring-blue-500/50'
     );
-    expect(closeBtn).not.toHaveClass('lg:min-h-0');
-    expect(closeBtn).not.toHaveClass('lg:min-w-0');
 
     await user.click(closeBtn);
     act(() => {

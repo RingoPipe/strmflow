@@ -80,7 +80,7 @@ export function DashboardPanel({
 
   const handleManualRefresh = () => {
     void onRefreshAll();
-    triggerMediaPoll();
+    triggerMediaPoll(true);
   };
 
   const { totalSeries, totalEpisodes, totalMovies, allLibraries } = computeMediaMetrics(mediaData);

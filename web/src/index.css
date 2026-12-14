@@ -79,8 +79,14 @@
     --skeleton-base: #e9eef5;
     --skeleton-highlight: #f5f7fb;
 
+    /* Semantic control contrast tokens (WCAG 2.2 SC 1.4.11 >= 3:1) */
+    --control-border: 100 116 139;
+    --control-border-hover: 71 85 105;
+    --control-track-off: 100 116 139;
+
     /* Global focus indicator (WCAG 2.2 SC 2.4.7 / 1.4.11 >= 3:1) */
     --focus-ring-color: #2563eb;
+    --focus-ring-danger: 220 38 38;
 
     /* Workflow canvas edge strokes & markers */
     --edge-default: #94a3b8;
@@ -154,8 +160,14 @@
     --skeleton-base: #1d1d23;
     --skeleton-highlight: #272730;
 
+    /* Semantic control contrast tokens (WCAG 2.2 SC 1.4.11 >= 3:1) */
+    --control-border: 113 113 122;
+    --control-border-hover: 161 161 170;
+    --control-track-off: 113 113 122;
+
     /* Global focus indicator (WCAG 2.2 SC 2.4.7 / 1.4.11 >= 3:1) */
     --focus-ring-color: #60a5fa;
+    --focus-ring-danger: 248 113 113;
 
     /* Workflow canvas edge strokes & markers */
     --edge-default: #a1a1aa;
@@ -174,6 +186,7 @@
 
   body {
     background-color: rgb(var(--surface-canvas));
+    color: rgb(var(--ink-primary));
     font-family:
       'Inter',
       -apple-system,
@@ -199,6 +212,12 @@
     font-family: inherit;
   }
 
+  input[type='checkbox'],
+  input[type='radio'] {
+    border-color: rgb(var(--control-border));
+    accent-color: var(--focus-ring-color);
+  }
+
   :where(
     a,
     button,
@@ -206,6 +225,7 @@
     select,
     textarea,
     summary,
+    [role='menuitem'],
     [tabindex]:not([tabindex='-1'])
   ):focus-visible {
     outline: 2px solid var(--focus-ring-color);
@@ -220,6 +240,7 @@
       select,
       textarea,
       summary,
+      [role='menuitem'],
       [tabindex]:not([tabindex='-1'])
     ):focus-visible {
       outline: 2px solid Highlight;

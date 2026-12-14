@@ -474,3 +474,22 @@ pub struct ActiveJob {
 fn default_job_state() -> String {
     "running".to_string()
 }
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TaskRunStartResponse {
+    pub started: bool,
+    pub job_id: String,
+    pub message: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TaskRunJobOutcome {
+    pub job_id: String,
+    pub task_id: String,
+    pub task_name: String,
+    /// "running" | "completed" | "failed"
+    pub status: String,
+    pub stats: Option<SyncExecutionStats>,
+    pub error: Option<String>,
+    pub finished_at: Option<DateTime<Utc>>,
+}

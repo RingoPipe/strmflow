@@ -1,4 +1,15 @@
-import { ArrowDownToLine, ArrowDownUp, Copy, Download, Eraser, Pause, Play } from 'lucide-react';
+import {
+  ArrowDownToLine,
+  ArrowDownUp,
+  Copy,
+  Download,
+  Eraser,
+  Pause,
+  Play,
+  RefreshCw,
+} from 'lucide-react';
+import type { SseConnectionStatus } from '../../stores/sseLogStore';
+import { SseStatusBadge } from '../SseStatusBadge';
 import {
   FilterSelect,
   SearchField,
@@ -16,6 +27,8 @@ interface LiveLogsToolbarProps {
   autoScrollLock: boolean;
   paused: boolean;
   pausedDelta: number;
+  sseStatus?: SseConnectionStatus;
+  onReconnect?: () => void;
   onLevelChange: (level: string) => void;
   onKeywordChange: (keyword: string) => void;
   onToggleSortOrder: () => void;
@@ -34,6 +47,8 @@ export function LiveLogsToolbar({
   autoScrollLock,
   paused,
   pausedDelta,
+  sseStatus = 'connected',
+  onReconnect,
   onLevelChange,
   onKeywordChange,
   onToggleSortOrder,
@@ -49,6 +64,20 @@ export function LiveLogsToolbar({
       count={count}
       left={
         <div className="flex flex-wrap items-center gap-2">
+          {sseStatus !== 'connected' && (
+            <>
+              <SseStatusBadge status={sseStatus} variant="pill" />
+              {onReconnect && (
+                <button type="button" onClick={onReconnect} className={btnSecondaryCls}>
+                  <RefreshCw
+                    className={`h-3.5 w-3.5${sseStatus === 'reconnecting' ? ' animate-spin' : ''}`}
+                    aria-hidden="true"
+                  />
+                  <span>重新连接</span>
+                </button>
+              )}
+            </>
+          )}
           <FilterSelect
             label="按日志级别筛选"
             value={level}
@@ -83,7 +112,7 @@ export function LiveLogsToolbar({
               onClick={onToggleAutoScrollLock}
               className={
                 autoScrollLock
-                  ? 'inline-flex items-center justify-center gap-1.5 h-9 max-lg:h-auto max-lg:min-h-[44px] max-lg:min-w-[44px] rounded-lg border border-border-info bg-surface-info hover:bg-surface-info-hover px-3.5 text-[13px] leading-none font-semibold text-ink-info shadow-[0_1px_2px_rgba(15,23,42,0.03)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500/40 transition-all duration-150 shrink-0'
+                  ? 'inline-flex items-center justify-center gap-1.5 h-9 max-lg:h-auto max-lg:min-h-[44px] max-lg:min-w-[44px] rounded-lg border border-border-info bg-surface-info hover:bg-surface-info-hover px-3.5 text-[13px] leading-none font-semibold text-ink-info shadow-[0_1px_2px_rgba(15,23,42,0.03)] transition-all duration-150 shrink-0'
                   : btnSecondaryCls
               }
             >
@@ -96,7 +125,7 @@ export function LiveLogsToolbar({
             onClick={onTogglePause}
             className={
               paused
-                ? 'inline-flex items-center justify-center gap-1.5 h-9 max-lg:h-auto max-lg:min-h-[44px] max-lg:min-w-[44px] rounded-lg border border-border-warning bg-surface-warning hover:bg-surface-warning-hover px-3.5 text-[13px] leading-none font-medium text-ink-warning shadow-[0_1px_2px_rgba(15,23,42,0.03)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-500/40 transition-all duration-150 shrink-0'
+                ? 'inline-flex items-center justify-center gap-1.5 h-9 max-lg:h-auto max-lg:min-h-[44px] max-lg:min-w-[44px] rounded-lg border border-border-warning bg-surface-warning hover:bg-surface-warning-hover px-3.5 text-[13px] leading-none font-medium text-ink-warning shadow-[0_1px_2px_rgba(15,23,42,0.03)] transition-all duration-150 shrink-0'
                 : btnSecondaryCls
             }
           >

@@ -49,14 +49,11 @@ export function AddAccountModal(props: AddAccountModalProps) {
         onChange={setAddTab}
       />
 
-      <TabPanel
-        id={`${tabsPrefix}-panel-${addTab}`}
-        labelledBy={`${tabsPrefix}-tab-${addTab}`}
-        className="focus:outline-none"
-      >
+      <TabPanel id={`${tabsPrefix}-panel-${addTab}`} labelledBy={`${tabsPrefix}-tab-${addTab}`}>
         {addTab === 'oauth' && (
           <OAuthTabPanel
             oauthAccounts={oauthAccounts}
+            defaultOAuthRedirectUri={props.config.server.oauth_redirect_uri}
             draft={draft}
             onDraftChange={setDraft}
             perms={addPerms}

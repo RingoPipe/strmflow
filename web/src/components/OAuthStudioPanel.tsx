@@ -1,4 +1,4 @@
-import { Suspense, lazy, useId, useState } from 'react';
+import { useId, useState } from 'react';
 import type { GoogleAccount, OAuthAppDraft } from '../types';
 import { Skeleton, TabPanel, UnderlineTabs } from './UiPrimitives';
 import type { DiscoveredDrivesData } from './accounts/modals/DiscoveredDrivesModal';
@@ -7,16 +7,18 @@ import { AccountsListTab } from './oauth-studio/AccountsListTab';
 import { OAuthStudioModals } from './oauth-studio/OAuthStudioModals';
 import { useAccountListState } from './oauth-studio/useAccountListState';
 import type { OAuthStudioPanelProps, OAuthStudioSectionTab } from './oauth-studio/types';
+import { createRetryableLazy } from './shell/retryableLazy';
+import { LazyChunkBoundary } from './ui/LazyChunkBoundary';
 
 export type { OAuthStudioPanelProps } from './oauth-studio/types';
 
-const AccountPoolTab = lazy(() =>
+const accountPoolTabLoader = createRetryableLazy(() =>
   import('./AccountPoolTab').then((m) => ({ default: m.AccountPoolTab }))
 );
-const SaAutoProvisionTab = lazy(() =>
+const saAutoProvisionTabLoader = createRetryableLazy(() =>
   import('./SaAutoProvisionTab').then((m) => ({ default: m.SaAutoProvisionTab }))
 );
-const ServiceAccountImportTab = lazy(() =>
+const serviceAccountImportTabLoader = createRetryableLazy(() =>
   import('./accounts/modals/ServiceAccountImportTab').then((m) => ({
     default: m.ServiceAccountImportTab,
   }))
@@ -24,7 +26,7 @@ const ServiceAccountImportTab = lazy(() =>
 
 function TabLoadingFallback() {
   return (
-    <div className="space-y-3 py-4">
+    <div className="space-y-3 py-4" role="status" aria-busy="true" aria-label="加载中">
       <Skeleton className="h-9 w-64" />
       <Skeleton className="h-36 w-full" />
     </div>
@@ -77,51 +79,68 @@ export function OAuthStudioPanel({
       <TabPanel
         id={`${tabsPrefix}-panel-${sectionTab}`}
         labelledBy={`${tabsPrefix}-tab-${sectionTab}`}
-        className="focus:outline-none"
       >
         {sectionTab === 'pools' && (
-          <Suspense fallback={<TabLoadingFallback />}>
-            <AccountPoolTab
-              accounts={accounts}
-              pools={pools}
-              healthList={accountHealth}
-              driveRoles={accountDriveRoles}
-              drives={drives}
-              activeJobs={activeJobs}
-              onTriggerJobPoll={onTriggerJobPoll}
-              onRefreshAll={onRefreshAll}
-              notify={notify}
-            />
-          </Suspense>
+          <LazyChunkBoundary
+            loader={accountPoolTabLoader}
+            label="号池与调度"
+            fallback={<TabLoadingFallback />}
+            resetKey={sectionTab}
+            render={(AccountPoolTab) => (
+              <AccountPoolTab
+                accounts={accounts}
+                pools={pools}
+                healthList={accountHealth}
+                driveRoles={accountDriveRoles}
+                drives={drives}
+                activeJobs={activeJobs}
+                onTriggerJobPoll={onTriggerJobPoll}
+                onRefreshAll={onRefreshAll}
+                notify={notify}
+              />
+            )}
+          />
         )}
 
         {sectionTab === 'auto_sa' && (
-          <Suspense fallback={<TabLoadingFallback />}>
-            <SaAutoProvisionTab
-              accounts={accounts}
-              pools={pools}
-              drives={drives}
-              onOpenAddOAuth={(scopeMode) => {
-                setAddInitialScopeMode(scopeMode);
-                setShowAddModal(true);
-              }}
-              onRefreshAll={onRefreshAll}
-              notify={notify}
-            />
-          </Suspense>
+          <LazyChunkBoundary
+            loader={saAutoProvisionTabLoader}
+            label="全自动 SA 向导"
+            fallback={<TabLoadingFallback />}
+            resetKey={sectionTab}
+            render={(SaAutoProvisionTab) => (
+              <SaAutoProvisionTab
+                accounts={accounts}
+                pools={pools}
+                drives={drives}
+                onOpenAddOAuth={(scopeMode) => {
+                  setAddInitialScopeMode(scopeMode);
+                  setShowAddModal(true);
+                }}
+                onRefreshAll={onRefreshAll}
+                notify={notify}
+              />
+            )}
+          />
         )}
 
         {sectionTab === 'import_sa' && (
-          <Suspense fallback={<TabLoadingFallback />}>
-            <ServiceAccountImportTab
-              pools={pools}
-              onImported={async () => {
-                await onRefreshAll();
-                setSectionTab('pools');
-              }}
-              notify={notify}
-            />
-          </Suspense>
+          <LazyChunkBoundary
+            loader={serviceAccountImportTabLoader}
+            label="批量导入 SA"
+            fallback={<TabLoadingFallback />}
+            resetKey={sectionTab}
+            render={(ServiceAccountImportTab) => (
+              <ServiceAccountImportTab
+                pools={pools}
+                onImported={async () => {
+                  await onRefreshAll();
+                  setSectionTab('pools');
+                }}
+                notify={notify}
+              />
+            )}
+          />
         )}
 
         {sectionTab === 'accounts' && (
