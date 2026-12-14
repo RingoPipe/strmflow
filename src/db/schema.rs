@@ -1,7 +1,61 @@
 use super::Database;
 use crate::models::{parse_media_title_and_episode, SyncExecutionStats};
 use anyhow::Result;
-use rusqlite::{params, Connection};
+use rusqlite::{params, Connection, Transaction, TransactionBehavior};
+use std::collections::HashSet;
+
+pub(super) const SCHEMA_VERSION: i32 = 3;
+
+pub(super) struct SchemaMigration {
+    pub(super) version: i32,
+    pub(super) apply: fn(&Transaction<'_>) -> Result<()>,
+}
+
+const GD_DRIVES_INCREMENTAL_COLUMNS: &[(&str, &str)] = &[
+    (
+        "remark",
+        "ALTER TABLE gd_drives ADD COLUMN remark TEXT NOT NULL DEFAULT ''",
+    ),
+    (
+        "pool_id",
+        "ALTER TABLE gd_drives ADD COLUMN pool_id TEXT NOT NULL DEFAULT ''",
+    ),
+    (
+        "pull_concurrency_mode",
+        "ALTER TABLE gd_drives ADD COLUMN pull_concurrency_mode TEXT NOT NULL DEFAULT 'auto'",
+    ),
+    (
+        "pull_concurrency",
+        "ALTER TABLE gd_drives ADD COLUMN pull_concurrency INTEGER NOT NULL DEFAULT 0",
+    ),
+    (
+        "pull_calibrated_at",
+        "ALTER TABLE gd_drives ADD COLUMN pull_calibrated_at TEXT",
+    ),
+    (
+        "watch_account_id",
+        "ALTER TABLE gd_drives ADD COLUMN watch_account_id TEXT NOT NULL DEFAULT ''",
+    ),
+    (
+        "pull_stream_cap",
+        "ALTER TABLE gd_drives ADD COLUMN pull_stream_cap INTEGER NOT NULL DEFAULT 0",
+    ),
+];
+
+const SCHEMA_MIGRATIONS: &[SchemaMigration] = &[
+    SchemaMigration {
+        version: 1,
+        apply: Database::apply_base_schema_migration,
+    },
+    SchemaMigration {
+        version: 2,
+        apply: Database::apply_incremental_column_migrations,
+    },
+    SchemaMigration {
+        version: SCHEMA_VERSION,
+        apply: Database::backfill_media_activity,
+    },
+];
 
 pub(super) const GD_NODES_FTS5_TRIGGERS_SQL: &str = "
             CREATE TRIGGER IF NOT EXISTS gd_nodes_fts_ai AFTER INSERT ON gd_nodes BEGIN
@@ -53,13 +107,32 @@ pub(super) fn should_use_bulk_fts5_rebuild_for_delete(
 }
 
 impl Database {
-    pub(super) fn migrate_on_conn(conn: &Connection) -> Result<bool> {
-        Self::apply_base_schema_ddl(conn)?;
-        conn.execute("DROP INDEX IF EXISTS idx_nodes_drive_parent_name", [])?;
-        Self::apply_incremental_column_migrations(conn);
-        Self::backfill_media_activity_if_empty(conn)?;
+    pub(super) fn migrate_on_conn(conn: &mut Connection) -> Result<bool> {
+        Self::run_migrations(conn, SCHEMA_MIGRATIONS)?;
         let fts5_trigram_enabled = Self::init_gd_nodes_fts5(conn);
         Ok(fts5_trigram_enabled)
+    }
+
+    pub(super) fn run_migrations(
+        conn: &mut Connection,
+        migrations: &[SchemaMigration],
+    ) -> Result<()> {
+        let current_version: i32 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+        for step in migrations {
+            if current_version < step.version {
+                let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+                (step.apply)(&tx)?;
+                tx.execute_batch(&format!("PRAGMA user_version = {}", step.version))?;
+                tx.commit()?;
+            }
+        }
+        Ok(())
+    }
+
+    fn apply_base_schema_migration(tx: &Transaction<'_>) -> Result<()> {
+        Self::apply_base_schema_ddl(tx)?;
+        tx.execute("DROP INDEX IF EXISTS idx_nodes_drive_parent_name", [])?;
+        Ok(())
     }
 
     fn apply_base_schema_ddl(conn: &Connection) -> Result<()> {
@@ -202,52 +275,40 @@ impl Database {
         Ok(())
     }
 
-    fn apply_incremental_column_migrations(conn: &Connection) {
-        let _ = conn.execute(
-            "ALTER TABLE gd_drives ADD COLUMN remark TEXT NOT NULL DEFAULT ''",
-            [],
-        );
-        let _ = conn.execute(
-            "ALTER TABLE gd_drives ADD COLUMN pool_id TEXT NOT NULL DEFAULT ''",
-            [],
-        );
-        let _ = conn.execute(
-            "ALTER TABLE gd_drives ADD COLUMN pull_concurrency_mode TEXT NOT NULL DEFAULT 'auto'",
-            [],
-        );
-        let _ = conn.execute(
-            "ALTER TABLE gd_drives ADD COLUMN pull_concurrency INTEGER NOT NULL DEFAULT 0",
-            [],
-        );
-        let _ = conn.execute(
-            "ALTER TABLE gd_drives ADD COLUMN pull_calibrated_at TEXT",
-            [],
-        );
-        let _ = conn.execute(
-            "ALTER TABLE gd_drives ADD COLUMN watch_account_id TEXT NOT NULL DEFAULT ''",
-            [],
-        );
-        let _ = conn.execute(
-            "ALTER TABLE gd_drives ADD COLUMN pull_stream_cap INTEGER NOT NULL DEFAULT 0",
-            [],
-        );
+    fn apply_incremental_column_migrations(tx: &Transaction<'_>) -> Result<()> {
+        Self::apply_gd_drives_column_migrations(tx, GD_DRIVES_INCREMENTAL_COLUMNS)
     }
 
-    /// One-time lightweight backfill from existing `sync_history` if `media_activity` is empty.
-    fn backfill_media_activity_if_empty(conn: &Connection) -> Result<()> {
-        let ma_cnt: i64 = conn
-            .query_row("SELECT COUNT(*) FROM media_activity", [], |r| r.get(0))
-            .unwrap_or(0);
-        if ma_cnt != 0 {
-            return Ok(());
+    pub(super) fn apply_gd_drives_column_migrations(
+        tx: &Transaction<'_>,
+        columns: &[(&str, &str)],
+    ) -> Result<()> {
+        let existing_cols = {
+            let mut stmt = tx.prepare("PRAGMA table_info(gd_drives)")?;
+            let rows = stmt.query_map([], |r| r.get::<_, String>(1))?;
+            rows.collect::<std::result::Result<HashSet<_>, _>>()?
+        };
+        for (col_name, alter_sql) in columns {
+            if !existing_cols.contains(*col_name) {
+                tx.execute(alter_sql, [])?;
+            }
         }
-        let mut stmt =
-            conn.prepare("SELECT created_at, json FROM sync_history ORDER BY id ASC LIMIT 200")?;
-        let rows: Vec<(String, String)> = stmt
-            .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?
-            .filter_map(|r| r.ok())
-            .collect();
-        drop(stmt);
+        Ok(())
+    }
+
+    /// Versioned one-time backfill from the full retained `sync_history` window.
+    fn backfill_media_activity(tx: &Transaction<'_>) -> Result<()> {
+        let rows: Vec<(String, String)> = {
+            let mut stmt =
+                tx.prepare("SELECT created_at, json FROM sync_history ORDER BY id ASC")?;
+            let mapped =
+                stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?;
+            mapped.collect::<std::result::Result<Vec<_>, _>>()?
+        };
+        let mut insert_stmt = tx.prepare(
+            "INSERT INTO media_activity (created_at, task_id, task_name, action, media_title, episode_label, file_name, rel_path, file_size, meta_gc_count)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 0, ?9)",
+        )?;
         for (ts, js) in rows {
             if let Ok(st) = serde_json::from_str::<SyncExecutionStats>(&js) {
                 if st.dry_run {
@@ -268,83 +329,90 @@ impl Database {
                         continue;
                     };
                     let (title, ep, fname) = parse_media_title_and_episode(raw_path);
-                    let _ = conn.execute(
-                        "INSERT INTO media_activity (created_at, task_id, task_name, action, media_title, episode_label, file_name, rel_path, file_size, meta_gc_count)
-                         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 0, ?9)",
-                        params![
-                            ts,
-                            st.task_id,
-                            st.task_name,
-                            kind,
-                            title,
-                            ep,
-                            fname,
-                            raw_path,
-                            if kind == "deleted" { st.meta_deleted_or_gc as i64 } else { 0 }
-                        ],
-                    );
+                    insert_stmt.execute(params![
+                        ts,
+                        st.task_id,
+                        st.task_name,
+                        kind,
+                        title,
+                        ep,
+                        fname,
+                        raw_path,
+                        if kind == "deleted" {
+                            st.meta_deleted_or_gc as i64
+                        } else {
+                            0
+                        }
+                    ])?;
                 }
             }
         }
         Ok(())
     }
 
-    pub(super) fn init_gd_nodes_fts5(conn: &Connection) -> bool {
-        let fts_existed: bool = conn
-            .query_row(
+    fn drop_gd_nodes_fts5_triggers(conn: &mut Connection) -> Result<()> {
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        tx.execute_batch(DROP_GD_NODES_FTS5_TRIGGERS_SQL)?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub(super) fn init_gd_nodes_fts5(conn: &mut Connection) -> bool {
+        let setup_res: Result<()> = (|| {
+            let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            let fts_existed: bool = tx.query_row(
                 "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'gd_nodes_fts')",
                 [],
                 |r| r.get::<_, i64>(0),
-            )
-            .unwrap_or(0)
-            != 0;
+            )? != 0;
 
-        let setup_res = conn
-            .execute_batch(
+            tx.execute_batch(
                 "CREATE VIRTUAL TABLE IF NOT EXISTS gd_nodes_fts USING fts5(
                     name,
                     content='gd_nodes',
                     content_rowid='rowid',
                     tokenize='trigram'
                 );",
-            )
-            .and_then(|_| conn.execute_batch(GD_NODES_FTS5_TRIGGERS_SQL));
+            )?;
+
+            // Backfill once if gd_nodes already has rows and the FTS5 index is empty.
+            let has_nodes: bool =
+                tx.query_row("SELECT EXISTS(SELECT 1 FROM gd_nodes LIMIT 1)", [], |r| {
+                    r.get::<_, i64>(0)
+                })? != 0;
+            let fts_has_docs: bool = tx
+                .query_row(
+                    "SELECT EXISTS(SELECT 1 FROM gd_nodes_fts_docsize LIMIT 1)",
+                    [],
+                    |r| r.get::<_, i64>(0),
+                )
+                .unwrap_or(0)
+                != 0;
+
+            if has_nodes && (!fts_existed || !fts_has_docs) {
+                tx.execute(
+                    "INSERT INTO gd_nodes_fts(gd_nodes_fts) VALUES('rebuild')",
+                    [],
+                )?;
+            }
+
+            tx.execute_batch(GD_NODES_FTS5_TRIGGERS_SQL)?;
+            tx.commit()?;
+            Ok(())
+        })();
 
         if let Err(err) = setup_res {
             tracing::warn!(
                 "SQLite FTS5 trigram index unavailable; falling back to covering-index LIKE search: {}",
                 err
             );
-            return false;
-        }
-
-        // Backfill once if gd_nodes already has rows and the FTS5 index is empty.
-        let has_nodes: bool = conn
-            .query_row("SELECT EXISTS(SELECT 1 FROM gd_nodes LIMIT 1)", [], |r| {
-                r.get::<_, i64>(0)
-            })
-            .unwrap_or(0)
-            != 0;
-        let fts_has_docs: bool = conn
-            .query_row(
-                "SELECT EXISTS(SELECT 1 FROM gd_nodes_fts_docsize LIMIT 1)",
-                [],
-                |r| r.get::<_, i64>(0),
-            )
-            .unwrap_or(0)
-            != 0;
-
-        if has_nodes && (!fts_existed || !fts_has_docs) {
-            if let Err(err) = conn.execute(
-                "INSERT INTO gd_nodes_fts(gd_nodes_fts) VALUES('rebuild')",
-                [],
-            ) {
+            if let Err(drop_err) = Self::drop_gd_nodes_fts5_triggers(conn) {
                 tracing::warn!(
-                    "Failed to backfill gd_nodes_fts trigram index; falling back to LIKE search: {}",
-                    err
+                    "Failed to drop stale gd_nodes_fts triggers during LIKE fallback: {}",
+                    drop_err
                 );
-                return false;
             }
+            return false;
         }
         true
     }
