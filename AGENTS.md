@@ -53,7 +53,10 @@ Before creating and pushing any release tag `vX.Y.Z`:
 4. **Verify All Release Artifacts**:
    - Confirm `Release` workflow (all 5 binary targets + `SHA256SUMS.txt` + structured Release notes) AND `Docker` workflow (`linux/amd64` + `linux/arm64` on both GHCR and Docker Hub) complete 100% green before announcing the release or upgrading production servers.
 
-## 5. CI Efficiency Guardrails
-- Keep `rust-check` / `rust-check-windows` parallel with `frontend` in `.github/workflows/ci-checks.yml` (debug builds use `build.rs` fallback UI assets).
-- Avoid duplicate `ci-checks` runs across `ci.yml` and `docker.yml`, and pass `run_coverage: false` on tag releases so `cargo-llvm-cov` only runs on PR / `ci.yml`.
-- Narrow `docker.yml` `pull_request.paths` to container/dependency files so code-only PRs skip redundant Docker smoke builds, and never duplicate `docker-smoke-test` when `publish` runs.
+## 5. CI Efficiency & Fast-Iteration Guardrails
+- Keep `rust-check` parallel with `frontend` in `.github/workflows/ci-checks.yml` (debug builds use `build.rs` fallback UI assets).
+- Run `run_windows` and `cargo-llvm-cov` (`run_coverage`) on `main` / manual dispatch only; keep `dev` and PR `ci.yml` fast (~3–4 min) with `cancel-in-progress: true` on `dev` so superseded pushes never queue behind stale runs.
+- Ignore non-runtime metadata/workflow files (`CHANGELOG.md`, `AGENTS.md`, `release.yml`, `docker.yml`) on `ci.yml` pushes so doc/workflow tweaks never trigger full Rust/Frontend builds.
+- Ship `release.yml` Linux-first (`linux-amd64` + `linux-arm64` in parallel with Linux CI, ~6–7 min to live Release), with `windows-amd64` and single-runner `macos (arm64 + amd64)` backfilling asynchronously (`continue-on-error: true`) followed by `refresh-checksums`.
+- Narrow `docker.yml` `pull_request.paths` to container/dependency files, enable `cancel-in-progress: true` on `dev`, and never duplicate `docker-smoke-test` when `publish` runs.
+- **Agent Fast-Loop Discipline**: During feature coding, run targeted inner-loop checks (`cargo clippy --lib --bins` + `cargo test --lib <module>`, ~15s; targeted `vitest run <file>`, ~4s) instead of repeated full-repo test runs. Run full verification + `comment-style` hygiene check once right before pushing a cohesive batch; never push half-verified 1-line fix loops.
