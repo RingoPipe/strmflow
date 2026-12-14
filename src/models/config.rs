@@ -380,6 +380,8 @@ impl Default for AuthConfig {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ServerConfig {
     pub public_url: String,
+    #[serde(default)]
+    pub oauth_redirect_uri: String,
     pub gd_webhook_path: String,
     pub gd_webhook_secret: String,
     #[serde(default)]
@@ -428,6 +430,7 @@ impl Default for ServerConfig {
     fn default() -> Self {
         Self {
             public_url: String::new(),
+            oauth_redirect_uri: String::new(),
             gd_webhook_path: "/gd-webhook".to_string(),
             gd_webhook_secret: Uuid::new_v4().simple().to_string(),
             restrict_to_domain: false,

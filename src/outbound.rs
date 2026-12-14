@@ -66,10 +66,25 @@ impl OutboundPolicy {
     }
 
     pub fn from_config_and_env(block_private_outbound: bool, config_entries: &[String]) -> Self {
-        let effective_block_private =
-            parse_env_bool(BLOCK_PRIVATE_OUTBOUND_ENV).unwrap_or(block_private_outbound);
+        Self::from_config_and_env_with(block_private_outbound, config_entries, |key| {
+            std::env::var(key).ok()
+        })
+    }
+
+    pub(crate) fn from_config_and_env_with<F>(
+        block_private_outbound: bool,
+        config_entries: &[String],
+        mut env_lookup: F,
+    ) -> Self
+    where
+        F: FnMut(&str) -> Option<String>,
+    {
+        let effective_block_private = env_lookup(BLOCK_PRIVATE_OUTBOUND_ENV)
+            .as_deref()
+            .and_then(parse_bool_str)
+            .unwrap_or(block_private_outbound);
         let mut combined = config_entries.to_vec();
-        if let Ok(env_val) = std::env::var(OUTBOUND_ALLOWLIST_ENV) {
+        if let Some(env_val) = env_lookup(OUTBOUND_ALLOWLIST_ENV) {
             if !env_val.trim().is_empty() {
                 combined.push(env_val);
             }
@@ -479,8 +494,7 @@ pub fn truncate_body_for_log(body: &str, max_chars: usize) -> String {
     }
 }
 
-fn parse_env_bool(var_name: &str) -> Option<bool> {
-    let val = std::env::var(var_name).ok()?;
+fn parse_bool_str(val: &str) -> Option<bool> {
     match val.trim().to_ascii_lowercase().as_str() {
         "1" | "true" | "yes" | "on" => Some(true),
         "0" | "false" | "no" | "off" => Some(false),

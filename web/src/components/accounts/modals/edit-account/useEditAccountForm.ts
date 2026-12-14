@@ -23,6 +23,7 @@ import type {
 } from './editAccountTypes';
 
 export function useEditAccountForm({
+  defaultOAuthRedirectUri,
   account,
   accounts,
   drives,
@@ -39,7 +40,12 @@ export function useEditAccountForm({
   const [busy, setBusy] = useState<EditAccountBusyAction>('');
   const [editingAcc, setEditingAcc] = useState<EditingAccountState>(() => {
     const defaultAdmin = resolveDefaultRoleAdminId(account.id, rwAdminAccounts, oauthAccounts);
-    return createInitialEditingAccountState(account, defaultAdmin, window.location.origin);
+    return createInitialEditingAccountState(
+      account,
+      defaultAdmin,
+      window.location.origin,
+      defaultOAuthRedirectUri
+    );
   });
 
   const editPermsChanged = hasOAuthPermsChanged(editingAcc);
@@ -94,13 +100,7 @@ export function useEditAccountForm({
     }
     setBusy('edit');
     try {
-      const savePayload = buildSaveAccountPayload(editingAcc);
-      // Keep the existing `read_only_lock` intact until the new OAuth callback completes so
-      // closing the modal before authorizing never displays a fake permission change.
-      await accountsApi.saveAccount({
-        ...savePayload,
-        read_only_lock: account.read_only_lock,
-      });
+      await accountsApi.saveAccount(buildSaveAccountPayload(editingAcc));
       onClose();
       notify('success', '账号凭证已更新');
       await onRefreshAll();
@@ -128,15 +128,9 @@ export function useEditAccountForm({
     }
     setBusy('edit_reauth');
     try {
-      const savePayload = buildSaveAccountPayload(editingAcc);
-      // Keep the existing `read_only_lock` intact until the new OAuth callback completes so
-      // closing the modal before authorizing never displays a fake permission change.
-      await accountsApi.saveAccount({
-        ...savePayload,
-        read_only_lock: account.read_only_lock,
-      });
+      await accountsApi.saveAccount(buildSaveAccountPayload(editingAcc));
       const res = await accountsApi.generateOAuthUrl(
-        buildEditReauthDraft(editingAcc, window.location.origin)
+        buildEditReauthDraft(editingAcc, window.location.origin, defaultOAuthRedirectUri)
       );
       setEditingAcc((prev) => ({ ...prev, reauthUrl: res.url }));
       notify('success', '已保存基础设置并生成重新授权链接，请点击下方链接完成 Google 授权');
@@ -157,7 +151,7 @@ export function useEditAccountForm({
     try {
       const updated = await accountsApi.exchangeOAuthCode(
         editingAcc.reauthCallbackInput.trim(),
-        buildEditReauthDraft(editingAcc, window.location.origin)
+        buildEditReauthDraft(editingAcc, window.location.origin, defaultOAuthRedirectUri)
       );
       onClose();
       notify('success', `已原位更新账号「${updated.name}」的授权权限与令牌`);

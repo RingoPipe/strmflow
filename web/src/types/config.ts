@@ -226,6 +226,7 @@ export interface AppConfig {
   };
   server: {
     public_url: string;
+    oauth_redirect_uri?: string;
     gd_webhook_path: string;
     gd_webhook_secret: string;
     restrict_to_domain: boolean;

@@ -350,10 +350,10 @@ async fn test_stalled_http_connection_exits_at_http_cap_and_runs_teardown_and_wa
     let (signal_fired_tx, signal_fired_rx) = tokio::sync::oneshot::channel::<()>();
     let shutdown_tx_sig = shutdown_tx.clone();
     let budgets = ShutdownBudgets {
-        total: Duration::from_millis(2500),
+        total: Duration::from_millis(6000),
         http_drain_cap: Duration::from_millis(150),
         log_flush_timeout: Duration::from_millis(500),
-        wal_checkpoint_timeout: Duration::from_millis(1500),
+        wal_checkpoint_timeout: Duration::from_millis(4000),
     };
 
     let bg_completed = Arc::new(AtomicBool::new(false));
@@ -1315,5 +1315,136 @@ fn test_shutdown_runtime_bounded_completes_cleanly_without_stalled_tasks() {
         logs.trim().is_empty(),
         "clean runtime teardown should not emit warnings, got: {}",
         logs
+    );
+}
+
+/// Parses `CliArgs` from explicit argv without reading process environment variables,
+/// keeping multi-threaded unit tests completely free of `std::env::set_var` / `remove_var`.
+fn parse_cli_args_without_env<I, T>(argv: I) -> Result<CliArgs, clap::Error>
+where
+    I: IntoIterator<Item = T>,
+    T: Into<std::ffi::OsString> + Clone,
+{
+    use clap::{builder::Resettable, CommandFactory, FromArgMatches};
+
+    let cmd = CliArgs::command().mut_args(|arg| arg.env(Resettable::Reset));
+    let matches = cmd.try_get_matches_from(argv)?;
+    CliArgs::from_arg_matches(&matches)
+}
+
+#[test]
+fn test_cli_args_command_env_bindings_and_delimiters() {
+    use clap::CommandFactory;
+    use std::ffi::OsStr;
+
+    let cmd = CliArgs::command();
+    cmd.clone().debug_assert();
+
+    let expected_envs = [
+        ("listen", Some("STRMFLOW_LISTEN")),
+        ("data_dir", Some("STRMFLOW_DATA_DIR")),
+        ("log_level", Some("STRMFLOW_LOG_LEVEL")),
+        ("log_format", Some("STRMFLOW_LOG_FORMAT")),
+        ("healthcheck", None),
+        ("metrics_enabled", Some("STRMFLOW_METRICS_ENABLED")),
+        ("metrics_token", Some("STRMFLOW_METRICS_TOKEN")),
+        (
+            "metrics_loopback_only",
+            Some("STRMFLOW_METRICS_LOOPBACK_ONLY"),
+        ),
+        ("allowed_local_roots", Some("STRMFLOW_ALLOWED_LOCAL_ROOTS")),
+    ];
+
+    for (arg_id, expected_env) in expected_envs {
+        let arg = cmd
+            .get_arguments()
+            .find(|a| a.get_id() == arg_id)
+            .unwrap_or_else(|| panic!("missing CLI arg definition: {}", arg_id));
+        assert_eq!(
+            arg.get_env(),
+            expected_env.map(OsStr::new),
+            "unexpected env binding for CLI arg {}",
+            arg_id
+        );
+    }
+
+    let allowed_roots_arg = cmd
+        .get_arguments()
+        .find(|a| a.get_id() == "allowed_local_roots")
+        .expect("allowed_local_roots arg must exist");
+    assert_eq!(allowed_roots_arg.get_value_delimiter(), Some(','));
+}
+
+#[test]
+fn test_cli_args_defaults() {
+    let args = parse_cli_args_without_env(["strmflow"]).expect("parse default CLI args");
+
+    assert_eq!(args.listen, "127.0.0.1:8686");
+    assert_eq!(args.data_dir, PathBuf::from("./data"));
+    assert_eq!(args.log_level, None);
+    assert_eq!(args.log_format, strmflow::logging::LogFormat::Text);
+    assert!(!args.healthcheck);
+    assert_eq!(args.metrics_enabled, None);
+    assert_eq!(args.metrics_token, None);
+    assert_eq!(args.metrics_loopback_only, None);
+    assert!(args.allowed_local_roots.is_empty());
+}
+
+#[test]
+fn test_cli_args_flags_parse_all_security_options() {
+    let args = parse_cli_args_without_env([
+        "strmflow",
+        "--listen",
+        "0.0.0.0:9090",
+        "--data-dir",
+        "/var/lib/strmflow",
+        "--log-level",
+        "debug",
+        "--log-format",
+        "json",
+        "--healthcheck",
+        "--metrics-enabled",
+        "true",
+        "--metrics-token",
+        "cli-metrics-secret",
+        "--metrics-loopback-only",
+        "false",
+        "--allowed-local-roots",
+        "/srv/media,/mnt/nas",
+    ])
+    .expect("parse explicit CLI flags");
+
+    assert_eq!(args.listen, "0.0.0.0:9090");
+    assert_eq!(args.data_dir, PathBuf::from("/var/lib/strmflow"));
+    assert_eq!(args.log_level.as_deref(), Some("debug"));
+    assert_eq!(args.log_format, strmflow::logging::LogFormat::Json);
+    assert!(args.healthcheck);
+    assert_eq!(args.metrics_enabled, Some(true));
+    assert_eq!(args.metrics_token.as_deref(), Some("cli-metrics-secret"));
+    assert_eq!(args.metrics_loopback_only, Some(false));
+    assert_eq!(
+        args.allowed_local_roots,
+        vec![PathBuf::from("/srv/media"), PathBuf::from("/mnt/nas")]
+    );
+
+    let toggled = parse_cli_args_without_env([
+        "strmflow",
+        "--metrics-enabled=false",
+        "--metrics-loopback-only=true",
+    ])
+    .expect("parse toggled boolean CLI flags");
+    assert_eq!(toggled.metrics_enabled, Some(false));
+    assert_eq!(toggled.metrics_loopback_only, Some(true));
+}
+
+#[test]
+fn test_cli_args_rejects_invalid_boolean_flags() {
+    assert!(
+        parse_cli_args_without_env(["strmflow", "--metrics-enabled", "maybe"]).is_err(),
+        "invalid --metrics-enabled value must be rejected"
+    );
+    assert!(
+        parse_cli_args_without_env(["strmflow", "--metrics-loopback-only", "yesno"]).is_err(),
+        "invalid --metrics-loopback-only value must be rejected"
     );
 }

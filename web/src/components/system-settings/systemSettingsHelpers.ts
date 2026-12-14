@@ -31,6 +31,11 @@ export function buildGdWebhookCallbackUrl(publicUrl?: string, webhookPath?: stri
   return `${base}/${path}`;
 }
 
+export function buildStandardOAuthRedirectUri(publicUrl?: string, origin?: string): string {
+  const base = (publicUrl?.trim() || origin || 'http://127.0.0.1:8686').replace(/\/+$/, '');
+  return `${base}/api/oauth/callback`;
+}
+
 export function buildConfigBackupFilename(now: Date = new Date()): string {
   return `strmflow-config-${now.toISOString().slice(0, 10)}.json`;
 }
@@ -74,6 +79,7 @@ export function computeSectionDirty(
     webhook:
       serializeNormalized({
         public_url: draft.server.public_url,
+        oauth_redirect_uri: draft.server.oauth_redirect_uri || '',
         gd_webhook_path: draft.server.gd_webhook_path,
         gd_webhook_secret: draft.server.gd_webhook_secret,
         debounce_seconds: draft.server.debounce_seconds,
@@ -82,6 +88,7 @@ export function computeSectionDirty(
       }) !==
       serializeNormalized({
         public_url: config.server.public_url,
+        oauth_redirect_uri: config.server.oauth_redirect_uri || '',
         gd_webhook_path: config.server.gd_webhook_path,
         gd_webhook_secret: config.server.gd_webhook_secret,
         debounce_seconds: config.server.debounce_seconds,
