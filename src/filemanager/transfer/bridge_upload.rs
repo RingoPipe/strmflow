@@ -155,34 +155,65 @@ async fn execute_local_upload_jobs(
         return Ok(hints);
     }
 
-    let nodes_to_commit: Vec<CloudNode> =
-        uploaded_items.iter().map(|(_, _, n)| n.clone()).collect();
-    let mut resolved_paths: HashMap<String, Option<String>> = coord
-        .db
-        .run_blocking_write(move |db| {
-            db.record_self_uploads_and_upsert_nodes(&nodes_to_commit)?;
-            let id_refs: Vec<&str> = nodes_to_commit.iter().map(|n| n.id.as_str()).collect();
-            let snapshots = db.get_nodes_with_paths_batch(&id_refs)?;
-            Ok(snapshots
-                .into_iter()
-                .map(|(id, (_, path))| (id, path))
-                .collect())
-        })
-        .await?;
-
-    for (src, fname, uploaded) in uploaded_items {
+    for (src, fname, _) in &uploaded_items {
         if is_move {
-            let _ = tokio::fs::remove_file(&src).await;
-        }
-        if let Some(p) = resolved_paths.remove(&uploaded.id).flatten() {
-            hints.push(RcloneRefreshHint {
-                path: p,
-                is_dir: false,
-                is_deleted: false,
-            });
+            let _ = tokio::fs::remove_file(src).await;
         }
         out.succeeded += 1;
         out.messages.push(format!("已上传 {}", fname));
+    }
+
+    match coord
+        .reconcile_drive_after_cloud_mutation(
+            dst_drive_id,
+            "FileManagerUpload",
+            uploaded_items.len(),
+        )
+        .await
+    {
+        Ok(true) => {}
+        Ok(false) => {
+            let nodes_to_commit: Vec<CloudNode> =
+                uploaded_items.iter().map(|(_, _, n)| n.clone()).collect();
+            let dst_drive_id_w = dst_drive_id.to_string();
+            let db_res: Result<HashMap<String, Option<String>>> = {
+                let drive_lock = coord.lock_for_drive(dst_drive_id);
+                let _guard = drive_lock.lock().await;
+                coord
+                    .db
+                    .run_blocking_write(move |db| {
+                        db.upsert_nodes_batch(&nodes_to_commit)?;
+                        db.refresh_drive_node_count(&dst_drive_id_w)?;
+                        let id_refs: Vec<&str> =
+                            nodes_to_commit.iter().map(|n| n.id.as_str()).collect();
+                        let snapshots = db.get_nodes_with_paths_batch(&id_refs)?;
+                        Ok(snapshots
+                            .into_iter()
+                            .map(|(id, (_, path))| (id, path))
+                            .collect())
+                    })
+                    .await
+            };
+            match db_res {
+                Ok(mut resolved_paths) => {
+                    for (_, _, uploaded) in uploaded_items {
+                        if let Some(p) = resolved_paths.remove(&uploaded.id).flatten() {
+                            hints.push(RcloneRefreshHint {
+                                path: p,
+                                is_dir: false,
+                                is_deleted: false,
+                            });
+                        }
+                    }
+                }
+                Err(e) => {
+                    out.errors.push(format!("更新本地目录树失败: {}", e));
+                }
+            }
+        }
+        Err(e) => {
+            out.errors.push(format!("上传后同步追平失败: {}", e));
+        }
     }
     Ok(hints)
 }
@@ -234,7 +265,6 @@ pub(super) async fn transfer_local_to_cloud(
     )
     .await?;
 
-    let _ = coord.db.refresh_drive_node_count(&dst_drive.drive_id).await;
     notify_rclone_paths(coord, hints).await;
     Ok(out)
 }

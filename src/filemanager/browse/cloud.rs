@@ -209,14 +209,31 @@ async fn load_cloud_folder_nodes(
         let live_nodes = coord
             .list_live_folder_children_for_drive(drive, acc, fid)
             .await?;
-        let live_for_db = live_nodes.clone();
-        let crumbs = coord
-            .db
-            .run_blocking_write(move |db| {
-                let _ = db.replace_folder_direct_children(&drive_id_w, &fid_w, &live_for_db);
-                walk_cloud_breadcrumbs(&drive_id_w, &fid_w, |id| db.get_node(id))
-            })
-            .await?;
+        let crumbs = if !drive.start_page_token.trim().is_empty() {
+            coord
+                .db
+                .run_blocking(move |db| {
+                    walk_cloud_breadcrumbs(&drive_id_w, &fid_w, |id| db.get_node(id))
+                })
+                .await?
+        } else {
+            let live_for_db = live_nodes.clone();
+            let drive_lock = coord.lock_for_drive(&drive.drive_id);
+            let _guard = drive_lock.lock().await;
+            coord
+                .db
+                .run_blocking_write(move |db| {
+                    let still_untokenized = db
+                        .get_drive(&drive_id_w)?
+                        .map(|d| d.start_page_token.trim().is_empty())
+                        .unwrap_or(false);
+                    if still_untokenized {
+                        db.replace_folder_direct_children(&drive_id_w, &fid_w, &live_for_db)?;
+                    }
+                    walk_cloud_breadcrumbs(&drive_id_w, &fid_w, |id| db.get_node(id))
+                })
+                .await?
+        };
         return Ok((live_nodes, "live_api", crumbs));
     }
 

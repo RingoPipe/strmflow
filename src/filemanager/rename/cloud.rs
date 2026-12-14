@@ -3,7 +3,7 @@ use super::super::types::{FmBatchRenamePreviewRow, FmOpResult};
 use super::super::{
     ensure_cloud_item_mutable_in_drive, notify_rclone_paths, resolve_drive_writable_pool_or_err,
 };
-use crate::engine::{ResolvedCloudChange, SyncCoordinator};
+use crate::engine::SyncCoordinator;
 use crate::integrations::RcloneRefreshHint;
 use crate::models::{CloudNode, GoogleAccount};
 use anyhow::{anyhow, Result};
@@ -53,37 +53,27 @@ pub(super) async fn rename_cloud_item(
         .gdrive
         .rename_file(write_acc, &old_node.id, &new_name)
         .await?;
-    let item_id_w = old_node.id.clone();
-    let new_name_w = new_name.clone();
-    let new_path = coord
-        .db
-        .run_blocking_write(move |db| {
-            db.update_node_name(&item_id_w, &new_name_w)?;
-            Ok(db.resolve_node_path(&item_id_w).ok().flatten())
-        })
+    let reconciled = coord
+        .reconcile_drive_after_cloud_mutation(&drive.drive_id, "FileManagerRename", 1)
         .await?;
-
-    let mut updated_node = old_node.clone();
-    updated_node.name = new_name;
-    let strm_change = ResolvedCloudChange {
-        file_id: old_node.id,
-        is_dir: old_node.is_dir,
-        old_path: old_path.clone(),
-        new_path: new_path.clone(),
-        old_parent_id: old_node.parent_id,
-        old_name: old_node.name,
-        old_md5: old_node.md5_checksum,
-        old_size: old_node.size,
-        new_node: Some(updated_node),
-        deleted_subtree_files: 0,
-    };
-    coord
-        .apply_filemanager_cloud_changes(&drive.drive_id, "FileManagerRename", vec![strm_change])
-        .await;
-
-    let mut hints = Vec::new();
-    push_rename_hints(&mut hints, old_path, new_path, old_node.is_dir);
-    notify_rclone_paths(coord, hints).await;
+    if !reconciled {
+        let item_id_w = old_node.id.clone();
+        let new_name_w = new_name.clone();
+        let new_path = {
+            let drive_lock = coord.lock_for_drive(&drive.drive_id);
+            let _guard = drive_lock.lock().await;
+            coord
+                .db
+                .run_blocking_write(move |db| {
+                    db.update_node_name(&item_id_w, &new_name_w)?;
+                    db.resolve_node_path(&item_id_w)
+                })
+                .await?
+        };
+        let mut hints = Vec::new();
+        push_rename_hints(&mut hints, old_path, new_path, old_node.is_dir);
+        notify_rclone_paths(coord, hints).await;
+    }
     Ok(())
 }
 
@@ -191,9 +181,10 @@ async fn spawn_cloud_rename_tasks(
 
 async fn collect_cloud_rename_results(
     coord: &SyncCoordinator,
+    drive_id: &str,
     handles: Vec<JoinHandle<CloudRenameOutcome>>,
     out: &mut FmOpResult,
-) -> (Vec<RcloneRefreshHint>, Vec<ResolvedCloudChange>) {
+) -> Vec<RcloneRefreshHint> {
     let mut succeeded_items = Vec::new();
     for h in handles {
         match h.await {
@@ -208,47 +199,56 @@ async fn collect_cloud_rename_results(
             }
         }
     }
+    if succeeded_items.is_empty() {
+        return Vec::new();
+    }
 
-    let mut new_paths = if succeeded_items.is_empty() {
-        HashMap::new()
-    } else {
-        let updates: Vec<(String, String)> = succeeded_items
-            .iter()
-            .map(|(id, _, clean_new, _, _)| (id.clone(), clean_new.clone()))
-            .collect();
-        coord
-            .db
-            .update_nodes_name_and_resolve_paths_batch(&updates)
-            .await
-            .unwrap_or_default()
-    };
-
-    let mut hints = Vec::new();
-    let mut strm_changes = Vec::new();
-    for (id, old_name, clean_new, old_node, old_p) in succeeded_items {
-        let new_p = new_paths.remove(&id).flatten();
-        let is_dir = old_node.as_ref().map(|n| n.is_dir).unwrap_or(false);
-        if let Some(node) = old_node {
-            let mut updated = node.clone();
-            updated.name = clean_new.clone();
-            strm_changes.push(ResolvedCloudChange {
-                file_id: node.id,
-                is_dir: node.is_dir,
-                old_path: old_p.clone(),
-                new_path: new_p.clone(),
-                old_parent_id: node.parent_id,
-                old_name: node.name,
-                old_md5: node.md5_checksum,
-                old_size: node.size,
-                new_node: Some(updated),
-                deleted_subtree_files: 0,
-            });
-        }
-        push_rename_hints(&mut hints, old_p, new_p, is_dir);
+    for (_, old_name, clean_new, _, _) in &succeeded_items {
         out.succeeded += 1;
         out.messages.push(format!("{} -> {}", old_name, clean_new));
     }
-    (hints, strm_changes)
+
+    let mut hints = Vec::new();
+    match coord
+        .reconcile_drive_after_cloud_mutation(
+            drive_id,
+            "FileManagerBatchRename",
+            succeeded_items.len(),
+        )
+        .await
+    {
+        Ok(true) => {}
+        Ok(false) => {
+            let updates: Vec<(String, String)> = succeeded_items
+                .iter()
+                .map(|(id, _, clean_new, _, _)| (id.clone(), clean_new.clone()))
+                .collect();
+            let db_res = {
+                let drive_lock = coord.lock_for_drive(drive_id);
+                let _guard = drive_lock.lock().await;
+                coord
+                    .db
+                    .update_nodes_name_and_resolve_paths_batch(&updates)
+                    .await
+            };
+            match db_res {
+                Ok(mut new_paths) => {
+                    for (id, _, _, old_node, old_p) in succeeded_items {
+                        let new_p = new_paths.remove(&id).flatten();
+                        let is_dir = old_node.as_ref().map(|n| n.is_dir).unwrap_or(false);
+                        push_rename_hints(&mut hints, old_p, new_p, is_dir);
+                    }
+                }
+                Err(e) => {
+                    out.errors.push(format!("更新本地目录树失败: {}", e));
+                }
+            }
+        }
+        Err(e) => {
+            out.errors.push(format!("批量重命名后同步追平失败: {}", e));
+        }
+    }
+    hints
 }
 
 pub(super) async fn execute_cloud_batch_rename(
@@ -280,10 +280,7 @@ pub(super) async fn execute_cloud_batch_rename(
         crate::gdrive::auto_cloud_write_streams(write_pool.len(), 0).min(active.len().max(1));
     let prepared = prepare_cloud_batch_items(coord, active, &mut out).await?;
     let handles = spawn_cloud_rename_tasks(coord, Arc::new(write_pool), prepared, streams).await?;
-    let (hints, strm_changes) = collect_cloud_rename_results(coord, handles, &mut out).await;
-    coord
-        .apply_filemanager_cloud_changes(&drive.drive_id, "FileManagerBatchRename", strm_changes)
-        .await;
+    let hints = collect_cloud_rename_results(coord, &drive.drive_id, handles, &mut out).await;
     notify_rclone_paths(coord, hints).await;
     Ok(out)
 }
