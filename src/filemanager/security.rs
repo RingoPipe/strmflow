@@ -260,7 +260,26 @@ fn is_in_data_dir_lexical(data_dir: Option<&Path>, p: &Path) -> bool {
     };
     let clean_p = lexical_normalize(&strip_windows_verbatim_prefix(p));
     let clean_dd = lexical_normalize(&strip_windows_verbatim_prefix(data_dir));
-    clean_p == clean_dd || clean_p.starts_with(&clean_dd)
+    #[cfg(not(windows))]
+    {
+        clean_p == clean_dd || clean_p.starts_with(&clean_dd)
+    }
+    #[cfg(windows)]
+    {
+        if clean_p == clean_dd || clean_p.starts_with(&clean_dd) {
+            return true;
+        }
+        let p_norm = path_to_display_slash(&clean_p)
+            .trim_end_matches('/')
+            .to_ascii_lowercase();
+        let dd_norm = path_to_display_slash(&clean_dd)
+            .trim_end_matches('/')
+            .to_ascii_lowercase();
+        !dd_norm.is_empty()
+            && (p_norm == dd_norm
+                || (p_norm.starts_with(&dd_norm)
+                    && p_norm.as_bytes().get(dd_norm.len()) == Some(&b'/')))
+    }
 }
 
 fn is_in_data_dir_path(data_dir: Option<&Path>, p: &Path) -> bool {
@@ -697,6 +716,7 @@ pub fn validate_log_dir(coord: &SyncCoordinator, raw_path: &str) -> Result<PathB
 #[derive(Clone, Debug)]
 pub struct MountSignFilePolicy {
     pub data_dir: Option<PathBuf>,
+    pub raw_data_dir: Option<PathBuf>,
     pub allowed_local_roots: Vec<PathBuf>,
 }
 
@@ -704,6 +724,7 @@ impl MountSignFilePolicy {
     pub fn from_coordinator(coord: &SyncCoordinator) -> Self {
         Self {
             data_dir: coord.db.data_dir().map(Path::to_path_buf),
+            raw_data_dir: coord.db.raw_data_dir().map(Path::to_path_buf),
             allowed_local_roots: coord.allowed_local_roots.clone(),
         }
     }
@@ -752,7 +773,9 @@ pub fn validate_mount_sign_file_lexical(
             trimmed
         );
     }
-    if is_in_data_dir_lexical(policy.data_dir.as_deref(), path) {
+    if is_in_data_dir_lexical(policy.data_dir.as_deref(), path)
+        || is_in_data_dir_lexical(policy.raw_data_dir.as_deref(), path)
+    {
         bail!(
             "{}禁止将应用数据目录路径 '{}' 用作挂载标志文件",
             ACCESS_DENIED_PREFIX,
@@ -1944,6 +1967,7 @@ mod tests {
         // 1. Operator-restricted policy (STRMFLOW_ALLOWED_LOCAL_ROOTS = allowed_dir, rclone_dir)
         let restricted = MountSignFilePolicy {
             data_dir: Some(data_dir.clone()),
+            raw_data_dir: None,
             allowed_local_roots: vec![allowed_dir.clone(), rclone_dir.clone()],
         };
         assert!(
@@ -1972,6 +1996,7 @@ mod tests {
         // 2. Unrestricted self-hosted policy (STRMFLOW_ALLOWED_LOCAL_ROOTS unset)
         let unrestricted = MountSignFilePolicy {
             data_dir: Some(data_dir.clone()),
+            raw_data_dir: None,
             allowed_local_roots: Vec::new(),
         };
         assert!(validate_mount_sign_file_with_policy(

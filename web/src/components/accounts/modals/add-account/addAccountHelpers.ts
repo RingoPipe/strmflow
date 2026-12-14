@@ -54,12 +54,14 @@ export function buildInitialOAuthDraft(
   const reuseAccountId = initialScopeMode
     ? config.oauth_draft?.reuse_account_id || oauthAccounts[0]?.id || ''
     : config.oauth_draft?.reuse_account_id || '';
+  const globalDefaultRedirect = config.server?.oauth_redirect_uri?.trim() || '';
   return {
     account_remark: defaultRemark,
     reuse_account_id: reuseAccountId,
     client_id: config.oauth_draft?.client_id || '',
     client_secret: config.oauth_draft?.client_secret || '',
-    redirect_uri: config.oauth_draft?.redirect_uri || `${origin}/api/oauth/callback`,
+    redirect_uri:
+      globalDefaultRedirect || config.oauth_draft?.redirect_uri || `${origin}/api/oauth/callback`,
     scope_mode: scopeMode,
   };
 }

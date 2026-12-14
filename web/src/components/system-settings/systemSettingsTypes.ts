@@ -1,6 +1,7 @@
-import type { AppConfig, StrmDefaultsConfig } from '../../types';
+import type { AppConfig, StrmDefaultsConfig, UpdateConfig } from '../../types';
 
-export type SettingsSection = 'auth' | 'network' | 'webhook' | 'defaults' | 'logging' | 'backup';
+export type SettingsSection =
+  'auth' | 'network' | 'webhook' | 'defaults' | 'logging' | 'update' | 'backup';
 
 export type SettingsNotifyFn = (type: 'success' | 'error' | 'info', msg: string) => void;
 
@@ -21,8 +22,20 @@ export const SETTINGS_SECTIONS: SettingsSectionItem[] = [
   { key: 'webhook', label: 'Google Push 监听' },
   { key: 'defaults', label: '默认同步规则' },
   { key: 'logging', label: '日志文件策略' },
+  { key: 'update', label: '版本与系统更新' },
   { key: 'backup', label: '配置备份与恢复' },
 ];
+
+export const DEFAULT_UPDATE_CONFIG: UpdateConfig = {
+  channel: 'auto',
+  auto_check_enabled: true,
+  check_interval_hours: 6,
+  auto_update_enabled: false,
+  notify_on_new_version: true,
+  watchtower_url: '',
+  watchtower_token: '',
+  clear_watchtower_token: false,
+};
 
 export const DEFAULT_STRM_DEFS: StrmDefaultsConfig = {
   default_strm_output_root: './strm_output',

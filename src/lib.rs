@@ -1,4 +1,5 @@
 pub mod api;
+pub mod cli;
 pub mod cron_expr;
 pub mod db;
 pub mod drive_role;
@@ -16,6 +17,7 @@ pub mod outbound;
 pub mod path_utils;
 pub mod sa_provision;
 pub mod strm;
+pub mod updater;
 pub mod workflow;
 
 /// Builds the default internal event sink that forwards `SyncCoordinator` events

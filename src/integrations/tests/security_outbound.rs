@@ -97,6 +97,7 @@ async fn test_ssrf_loopback_and_metadata_blocked_before_connecting() {
             refresh_on_strm: true,
             refresh_on_metadata: true,
             refresh_on_wash: true,
+            sync_subtitles_via_strm_assistant: false,
             path_mappings: vec![],
         };
         assert!(strict_dispatcher.test_emby_server(&emby).await.is_err());
@@ -471,6 +472,7 @@ async fn test_outbound_transport_errors_redact_urls_and_secret_query_params() {
         refresh_on_strm: true,
         refresh_on_metadata: true,
         refresh_on_wash: true,
+        sync_subtitles_via_strm_assistant: false,
         path_mappings: vec![],
     };
     let emby_err = dispatcher
