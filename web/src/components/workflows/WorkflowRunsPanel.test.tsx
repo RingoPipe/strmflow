@@ -111,4 +111,26 @@ describe('WorkflowRunsPanel', () => {
     });
     expect(results.violations).toEqual([]);
   });
+
+  it('renders SkeletonListRows while loading with no runs instead of empty state', async () => {
+    const { container } = render(
+      <WorkflowRunsPanel
+        runs={[]}
+        loading={true}
+        activeRun={null}
+        onSelectRun={vi.fn()}
+        onSelectNode={vi.fn()}
+      />
+    );
+
+    const status = screen.getByRole('status');
+    expect(status).toHaveAttribute('aria-busy', 'true');
+    expect(screen.queryByText('暂无运行记录')).not.toBeInTheDocument();
+    expect(container.querySelectorAll('.skeleton-shimmer').length).toBeGreaterThan(0);
+
+    const results = await axe.run(container, {
+      rules: { 'color-contrast': { enabled: false } },
+    });
+    expect(results.violations).toEqual([]);
+  });
 });

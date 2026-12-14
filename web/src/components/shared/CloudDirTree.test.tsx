@@ -87,7 +87,9 @@ describe('CloudTreeBreadcrumbs and CloudDirTree', () => {
         onEnterDir={onEnterDir}
       />
     );
-    expect(screen.getByText('正在读取目录...')).toBeInTheDocument();
+    expect(screen.getByRole('status')).toHaveAttribute('aria-busy', 'true');
+    expect(screen.getByText('正在读取目录...')).toHaveClass('sr-only');
+    expect(container.querySelectorAll('.skeleton-shimmer').length).toBeGreaterThan(0);
 
     // Empty state
     rerender(
@@ -153,6 +155,8 @@ describe('CloudTreeBreadcrumbs and CloudDirTree', () => {
     );
     const loadingCell = screen.getByText('加载中...');
     expect(loadingCell).toHaveAttribute('colspan', '2');
+    expect(loadingCell).toHaveAttribute('role', 'status');
+    expect(loadingCell).toHaveAttribute('aria-busy', 'true');
 
     rerender(
       <CloudDirTree<CloudDirTreeNode>

@@ -23,6 +23,7 @@ export function WorkflowInspector({
   selectedNode,
   rightMode,
   runs,
+  loadingRuns = false,
   activeRun,
   config,
   drives,
@@ -47,6 +48,7 @@ export function WorkflowInspector({
   selectedNode: WorkflowNode | null;
   rightMode: 'inspector' | 'runs';
   runs: WorkflowRunRecord[];
+  loadingRuns?: boolean;
   activeRun: WorkflowRunRecord | null;
   config: AppConfig;
   drives: DriveRecord[];
@@ -77,6 +79,7 @@ export function WorkflowInspector({
       <InspectorHeader
         rightMode={rightMode}
         runCount={runs.length}
+        loadingRuns={loadingRuns}
         idPrefix={tabsPrefix}
         onSetRightMode={onSetRightMode}
         onRefreshRuns={onRefreshRuns}
@@ -90,6 +93,7 @@ export function WorkflowInspector({
         {rightMode === 'runs' ? (
           <WorkflowRunsPanel
             runs={runs}
+            loading={loadingRuns}
             activeRun={activeRun}
             onSelectRun={onSelectRun}
             onSelectNode={onSelectNode}

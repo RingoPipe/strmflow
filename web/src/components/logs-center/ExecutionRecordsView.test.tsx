@@ -307,4 +307,53 @@ describe('ExecutionRecordsView', () => {
     await Promise.resolve();
     expect(notify).not.toHaveBeenCalled();
   });
+
+  it('shows initial skeletons while listHistory is pending and preserves rows on manual refresh', async () => {
+    const user = userEvent.setup();
+    const notify = vi.fn();
+    const historyResolvers: Array<(value: [string, SyncExecutionStats][]) => void> = [];
+
+    installFetchRouter({
+      'GET /api/history': () =>
+        new Promise<[string, SyncExecutionStats][]>((resolve) => {
+          historyResolvers.push(resolve);
+        }),
+      'GET /api/dashboard/media?include_emby=false': () => makeMediaResp(),
+    });
+
+    const { container } = render(<ExecutionRecordsView notify={notify} />);
+
+    expect(screen.getAllByRole('status').length).toBeGreaterThanOrEqual(5);
+    expect(container.querySelectorAll('.skeleton-shimmer').length).toBeGreaterThan(0);
+    expect(screen.queryByText('暂无执行记录')).not.toBeInTheDocument();
+    expect(screen.queryByText('+0')).not.toBeInTheDocument();
+
+    await user.click(screen.getByRole('tab', { name: /媒体增删明细/ }));
+    expect(screen.queryByText('暂无匹配的媒体增删记录')).not.toBeInTheDocument();
+    expect(screen.getByText('加载媒体动态...')).toHaveClass('sr-only');
+
+    await user.click(screen.getByRole('tab', { name: /执行批次记录/ }));
+
+    historyResolvers[0]([
+      [
+        '2026-01-02T12:00:00Z',
+        makeStats({
+          task_name: 'Movies Sync',
+          strm_created: 5,
+          sample_actions: ['[+STRM] Movies/Dune.strm'],
+        }),
+      ],
+    ]);
+
+    expect(await screen.findByText('Movies/Dune.strm')).toBeInTheDocument();
+    expect(screen.getByText('+5')).toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: /刷新/ }));
+    await waitFor(() => {
+      expect(historyResolvers).toHaveLength(2);
+    });
+    expect(screen.getByText('Movies/Dune.strm')).toBeInTheDocument();
+    expect(screen.getByText('+5')).toBeInTheDocument();
+    expect(container.querySelector('.skeleton-shimmer')).toBeNull();
+  });
 });

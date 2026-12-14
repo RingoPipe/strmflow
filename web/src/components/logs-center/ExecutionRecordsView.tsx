@@ -36,7 +36,8 @@ export function ExecutionRecordsView({ notify }: { notify: LogsNotifyFn }) {
   const [mediaSearch, setMediaSearch] = useState('');
   const [mediaKindFilter, setMediaKindFilter] = useState<MediaKindFilter>('ALL');
   const [detail, setDetail] = useState<ExecutionDetailItem | null>(null);
-  const [loading, setLoading] = useState(false);
+  const [loading, setLoading] = useState(true);
+  const [hasLoaded, setHasLoaded] = useState(false);
   const abortControllerRef = useRef<AbortController | null>(null);
   const requestSeqRef = useRef(0);
 
@@ -63,6 +64,7 @@ export function ExecutionRecordsView({ notify }: { notify: LogsNotifyFn }) {
       .finally(() => {
         if (controller.signal.aborted || requestSeqRef.current !== requestId) return;
         setLoading(false);
+        setHasLoaded(true);
       });
 
     void authApi
@@ -109,9 +111,11 @@ export function ExecutionRecordsView({ notify }: { notify: LogsNotifyFn }) {
     [mediaData, mediaKindFilter, mediaSearch]
   );
 
+  const initialLoading = !hasLoaded && loading;
+
   return (
     <div className="space-y-5">
-      <ExecutionSummaryCards summaryStats={summaryStats} />
+      <ExecutionSummaryCards summaryStats={summaryStats} loading={initialLoading} />
 
       <UnderlineTabs
         ariaLabel="执行记录视图"
@@ -143,6 +147,7 @@ export function ExecutionRecordsView({ notify }: { notify: LogsNotifyFn }) {
         <ExecutionBatchesTab
           panelId={batchesPanelId}
           labelledBy={`${recordsTabPrefix}-tab-batches`}
+          loading={initialLoading}
           historyCount={history.length}
           filteredHistory={filteredHistory}
           taskNames={taskNames}
@@ -158,6 +163,7 @@ export function ExecutionRecordsView({ notify }: { notify: LogsNotifyFn }) {
         <MediaActivitiesTab
           panelId={mediaPanelId}
           labelledBy={`${recordsTabPrefix}-tab-media`}
+          loading={initialLoading}
           activities={allMediaActivities}
           mediaKindFilter={mediaKindFilter}
           mediaSearch={mediaSearch}

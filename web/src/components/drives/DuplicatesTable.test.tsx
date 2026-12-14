@@ -30,8 +30,11 @@ function makeGroup(overrides: Partial<DuplicateSiblingGroup> = {}): DuplicateSib
 
 describe('DuplicatesTable', () => {
   it('renders loading state and hides pagination footer', () => {
-    render(<DuplicatesTable groups={[]} totalLoaded={0} loading />);
+    const { container } = render(<DuplicatesTable groups={[]} totalLoaded={0} loading />);
+    const status = screen.getByRole('status');
+    expect(status).toHaveAttribute('aria-busy', 'true');
     expect(screen.getByText('检测中...')).toBeInTheDocument();
+    expect(container.querySelectorAll('.skeleton-shimmer').length).toBeGreaterThan(0);
     expect(screen.queryByRole('button', { name: '上一页' })).not.toBeInTheDocument();
   });
 

@@ -1,6 +1,6 @@
 import type React from 'react';
-import { memo, useId, useState } from 'react';
-import { Lock } from 'lucide-react';
+import { memo, useId, useRef, useState } from 'react';
+import { Loader2, Lock } from 'lucide-react';
 import { authApi } from '../../api/auth';
 import { getErrorMessage } from '../../utils/error';
 import { btnPrimaryCls, inputCls } from '../UiPrimitives';
@@ -14,13 +14,15 @@ export const LoginGate = memo(function LoginGate({ onLoginSuccess }: LoginGatePr
   const [loginPass, setLoginPass] = useState('');
   const [loginErr, setLoginErr] = useState('');
   const [submitting, setSubmitting] = useState(false);
+  const submittingRef = useRef(false);
   const loginUserId = useId();
   const loginPassId = useId();
   const loginErrId = useId();
 
   const handleLogin = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (submitting) return;
+    if (submittingRef.current) return;
+    submittingRef.current = true;
     setSubmitting(true);
     setLoginErr('');
     try {
@@ -30,6 +32,7 @@ export const LoginGate = memo(function LoginGate({ onLoginSuccess }: LoginGatePr
     } catch (err: unknown) {
       setLoginErr(getErrorMessage(err, '登录失败'));
     } finally {
+      submittingRef.current = false;
       setSubmitting(false);
     }
   };
@@ -38,6 +41,7 @@ export const LoginGate = memo(function LoginGate({ onLoginSuccess }: LoginGatePr
     <main className="h-dvh flex items-center justify-center surface-canvas p-4">
       <form
         onSubmit={handleLogin}
+        aria-busy={submitting}
         className="w-full max-w-sm rounded-xl border border-slate-200/90 dark:border-zinc-800 surface-elevated p-6 shadow-modal space-y-4 animate-view-enter"
       >
         <div className="flex items-center gap-2.5">
@@ -74,6 +78,7 @@ export const LoginGate = memo(function LoginGate({ onLoginSuccess }: LoginGatePr
               onChange={(e) => setLoginUser(e.target.value)}
               placeholder="用户名"
               autoComplete="username"
+              disabled={submitting}
               aria-invalid={Boolean(loginErr)}
               aria-describedby={loginErr ? loginErrId : undefined}
               className={inputCls}
@@ -93,14 +98,27 @@ export const LoginGate = memo(function LoginGate({ onLoginSuccess }: LoginGatePr
               onChange={(e) => setLoginPass(e.target.value)}
               placeholder="密码"
               autoComplete="current-password"
+              disabled={submitting}
               aria-invalid={Boolean(loginErr)}
               aria-describedby={loginErr ? loginErrId : undefined}
               className={inputCls}
             />
           </div>
         </div>
-        <button type="submit" disabled={submitting} className={`${btnPrimaryCls} w-full`}>
-          {submitting ? '登录中...' : '登录'}
+        <button
+          type="submit"
+          disabled={submitting}
+          aria-busy={submitting}
+          className={`${btnPrimaryCls} w-full`}
+        >
+          {submitting ? (
+            <>
+              <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+              <span>登录中...</span>
+            </>
+          ) : (
+            '登录'
+          )}
         </button>
       </form>
     </main>

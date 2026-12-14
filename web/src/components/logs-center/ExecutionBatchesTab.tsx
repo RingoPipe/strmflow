@@ -6,6 +6,7 @@ import {
   FilterSelect,
   Panel,
   ScrollableTable,
+  SkeletonTableRows,
   TabPanel,
   Toolbar,
   btnGhostCls,
@@ -23,6 +24,7 @@ import type { ExecutionDetailItem } from './logsCenterTypes';
 interface ExecutionBatchesTabProps {
   panelId: string;
   labelledBy: string;
+  loading?: boolean;
   historyCount: number;
   filteredHistory: [string, SyncExecutionStats][];
   taskNames: string[];
@@ -38,6 +40,7 @@ interface ExecutionBatchesTabProps {
 export function ExecutionBatchesTab({
   panelId,
   labelledBy,
+  loading = false,
   historyCount,
   filteredHistory,
   taskNames,
@@ -115,7 +118,9 @@ export function ExecutionBatchesTab({
             </tr>
           </thead>
           <tbody>
-            {filteredHistory.length === 0 ? (
+            {loading ? (
+              <SkeletonTableRows cols={6} rows={5} label="加载执行记录..." />
+            ) : filteredHistory.length === 0 ? (
               <tr>
                 <td colSpan={6} className="py-12 text-center text-sm text-ink-muted">
                   {onlyEffective && historyCount > 0

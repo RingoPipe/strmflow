@@ -1,6 +1,23 @@
+import { SkeletonKpiCard } from '../UiPrimitives';
 import type { ExecutionSummaryStats } from './logsCenterTypes';
 
-export function ExecutionSummaryCards({ summaryStats }: { summaryStats: ExecutionSummaryStats }) {
+export function ExecutionSummaryCards({
+  summaryStats,
+  loading = false,
+}: {
+  summaryStats: ExecutionSummaryStats;
+  loading?: boolean;
+}) {
+  if (loading) {
+    return (
+      <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
+        {[0, 1, 2, 3].map((idx) => (
+          <SkeletonKpiCard key={idx} label="加载执行汇总..." />
+        ))}
+      </div>
+    );
+  }
+
   return (
     <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
       <div className="rounded-xl border border-slate-200/90 dark:border-zinc-800 surface-card px-5 py-4">

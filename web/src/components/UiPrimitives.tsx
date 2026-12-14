@@ -62,7 +62,20 @@ export type {
 export { IconButton } from './ui/IconButton';
 export type { IconButtonProps } from './ui/IconButton';
 
-export { StatusDot, Skeleton } from './ui/Status';
+export {
+  StatusDot,
+  Skeleton,
+  SkeletonTableRows,
+  SkeletonListRows,
+  SkeletonKpiCard,
+  SkeletonTextBlock,
+} from './ui/Status';
+export type {
+  SkeletonTableRowsProps,
+  SkeletonListRowsProps,
+  SkeletonKpiCardProps,
+  SkeletonTextBlockProps,
+} from './ui/Status';
 
 export { CopyButton } from './ui/CopyButton';
 export { SecretInput } from './ui/SecretInput';

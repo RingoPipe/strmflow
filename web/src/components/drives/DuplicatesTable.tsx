@@ -1,7 +1,7 @@
 import { memo, useEffect, useMemo, useState } from 'react';
 import { ExternalLink } from 'lucide-react';
 import type { DuplicateSiblingGroup } from '../../types';
-import { Panel, ScrollableTable, tableTdCls, tableThCls } from '../UiPrimitives';
+import { Panel, ScrollableTable, SkeletonTableRows, tableTdCls, tableThCls } from '../UiPrimitives';
 import { formatBytes, formatEpoch } from './driveHelpers';
 
 export const DuplicatesTable = memo(function DuplicatesTable({
@@ -55,11 +55,7 @@ export const DuplicatesTable = memo(function DuplicatesTable({
         </thead>
         <tbody>
           {loading ? (
-            <tr>
-              <td colSpan={5} className="py-12 text-center text-xs text-ink-muted">
-                检测中...
-              </td>
-            </tr>
+            <SkeletonTableRows cols={5} rows={5} label="检测中..." />
           ) : pageItems.length === 0 ? (
             <tr>
               <td colSpan={5} className="py-12 text-center text-xs text-ink-muted">

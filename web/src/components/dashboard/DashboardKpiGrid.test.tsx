@@ -124,4 +124,34 @@ describe('DashboardKpiGrid', () => {
     expect(screen.getByText('-0')).toBeInTheDocument();
     expect(screen.getAllByText('0 / 0')).toHaveLength(2);
   });
+
+  it('renders shimmer metric skeletons when loadingMedia or loadingOverview is true with null data', async () => {
+    const { container } = render(
+      <DashboardKpiGrid
+        overview={null}
+        config={makeConfig()}
+        mediaData={null}
+        loadingMedia={true}
+        loadingOverview={true}
+        totalSeries={0}
+        totalEpisodes={0}
+        totalMovies={0}
+        activeIntegrations={0}
+        onNavigate={vi.fn()}
+      />
+    );
+
+    const statuses = screen.getAllByRole('status');
+    expect(statuses).toHaveLength(4);
+    statuses.forEach((el) => expect(el).toHaveAttribute('aria-busy', 'true'));
+    expect(screen.queryByText('暂未接入 Emby 服务器')).not.toBeInTheDocument();
+    expect(screen.queryByText('+0')).not.toBeInTheDocument();
+    expect(screen.queryByText('0 / 0')).not.toBeInTheDocument();
+    expect(container.querySelectorAll('.skeleton-shimmer').length).toBeGreaterThanOrEqual(8);
+
+    const results = await axe.run(container, {
+      rules: { 'color-contrast': { enabled: false } },
+    });
+    expect(results.violations).toEqual([]);
+  });
 });

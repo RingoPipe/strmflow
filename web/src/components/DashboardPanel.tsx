@@ -103,6 +103,8 @@ export function DashboardPanel({
           overview={overview}
           config={config}
           mediaData={mediaData}
+          loadingMedia={loadingMedia}
+          loadingOverview={overview === null}
           totalSeries={totalSeries}
           totalEpisodes={totalEpisodes}
           totalMovies={totalMovies}
