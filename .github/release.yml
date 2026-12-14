@@ -5,18 +5,16 @@ changelog:
     authors:
       - dependabot
   categories:
-    - title: ✨ 新功能 (Features)
+    - title: 新增
       labels:
         - enhancement
         - feature
-    - title: 🐛 问题修复 (Bug Fixes)
+    - title: 修复
       labels:
         - bug
         - fix
-    - title: ⚡ 性能与稳定性 (Performance & Stability)
+    - title: 变更
       labels:
         - performance
         - security
-    - title: 🔧 其他改进 (Other Changes)
-      labels:
         - '*'

@@ -201,10 +201,9 @@ jobs:
                   text=True,
               ).splitlines()
               buckets = {
-                  "### ✨ 新功能 (Features)": [],
-                  "### 🐛 问题修复 (Bug Fixes)": [],
-                  "### ⚡ 性能与稳定性 (Performance & Stability)": [],
-                  "### 🔧 工程与文档 (Engineering & Docs)": [],
+                  "### 新增": [],
+                  "### 修复": [],
+                  "### 变更": [],
               }
               for line in log_lines:
                   if not line.strip():
@@ -213,13 +212,11 @@ jobs:
                   entry = f"- {msg} (`{sha}`)"
                   low = msg.lower()
                   if low.startswith("feat"):
-                      buckets["### ✨ 新功能 (Features)"].append(entry)
+                      buckets["### 新增"].append(entry)
                   elif low.startswith("fix"):
-                      buckets["### 🐛 问题修复 (Bug Fixes)"].append(entry)
-                  elif low.startswith("perf"):
-                      buckets["### ⚡ 性能与稳定性 (Performance & Stability)"].append(entry)
+                      buckets["### 修复"].append(entry)
                   else:
-                      buckets["### 🔧 工程与文档 (Engineering & Docs)"].append(entry)
+                      buckets["### 变更"].append(entry)
               parts = []
               for heading, items in buckets.items():
                   if items:
@@ -229,21 +226,11 @@ jobs:
           out = [
               section,
               "",
-              "---",
-              "",
-              "### 📦 Docker 镜像",
-              f"- GHCR: `ghcr.io/{repo_lower}:{bare}` / `ghcr.io/{repo_lower}:latest`（支持 `linux/amd64` + `linux/arm64`）",
-              f"- Docker Hub: `ringopipe/strmflow:{bare}` / `ringopipe/strmflow:latest`（支持 `linux/amd64` + `linux/arm64`）",
-              "",
-              "### 💻 预编译二进制产物",
-              f"| 平台 | 架构 | 文件名 |",
-              f"| --- | --- | --- |",
-              f"| Linux | x86_64 (amd64) | `strmflow-{version}-linux-amd64.tar.gz` |",
-              f"| Linux | ARM64 (arm64) | `strmflow-{version}-linux-arm64.tar.gz` |",
-              f"| Windows | x86_64 (amd64) | `strmflow-{version}-windows-amd64.zip` |",
-              f"| macOS | Apple Silicon (arm64) | `strmflow-{version}-macos-arm64.tar.gz` |",
-              f"| macOS | Intel (amd64) | `strmflow-{version}-macos-amd64.tar.gz` |",
-              f"| 校验文件 | All | `SHA256SUMS.txt` |",
+              "### Docker",
+              f"```bash",
+              f"docker pull ghcr.io/{repo_lower}:{bare}",
+              f"docker pull ringopipe/strmflow:{bare}",
+              f"```",
           ]
           if prev_tag:
               out.append("")

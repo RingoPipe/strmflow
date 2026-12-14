@@ -23,7 +23,8 @@ Before pushing changes:
 Before creating and pushing any release tag `vX.Y.Z`:
 1. **Synchronize Version Numbers**: Update `Cargo.toml`, `Cargo.lock` (package `strmflow`), and `web/package.json` to `X.Y.Z`.
 2. **Update `CHANGELOG.md` (Required)**:
-   - Move items from `## [Unreleased]` into a new `## [vX.Y.Z] - YYYY-MM-DD` section with clear user-facing categories (`✨ 新功能`, `🐛 问题修复`, `⚡ 性能与稳定性`, `🔧 工程与文档`).
+   - Move items from `## [Unreleased]` into a new `## [vX.Y.Z] - YYYY-MM-DD` section using standard Keep a Changelog groups (`### 新增`, `### 修复`, `### 变更`).
+   - Keep Release notes concise and engineering-toned: no decorative emojis, no marketing bold lead-ins, no bilingual parenthetical headings, and no redundant asset tables duplicating GitHub's Assets list.
    - NEVER publish a GitHub Release with blank notes or only a `Full Changelog` link.
 3. **Complete Multi-Platform Assets & Clean Naming**:
    - Official Releases MUST include all 5 major platforms plus `SHA256SUMS.txt`:
