@@ -132,7 +132,8 @@ pub fn build_recreate_container_payload(
     let network_mode = host_config
         .get("NetworkMode")
         .and_then(Value::as_str)
-        .unwrap_or("default");
+        .unwrap_or("default")
+        .to_string();
 
     let mut payload = serde_json::Map::new();
     for (k, v) in config {
@@ -140,7 +141,7 @@ pub fn build_recreate_container_payload(
     }
     payload.insert("HostConfig".to_string(), host_config);
 
-    let is_special_net = matches!(network_mode, "host" | "none")
+    let is_special_net = matches!(network_mode.as_str(), "host" | "none")
         || network_mode.starts_with("container:")
         || network_mode.starts_with("service:");
     if !is_special_net {
@@ -497,7 +498,8 @@ mod unix_impl {
         new_image: &str,
     ) -> Result<()> {
         let encoded_id =
-            percent_encoding::utf8_percent_encode(container_id, percent_encoding::NON_ALPHANUMERIC);
+            percent_encoding::utf8_percent_encode(container_id, percent_encoding::NON_ALPHANUMERIC)
+                .to_string();
         let (st, body) = docker_request(
             socket_path,
             "GET",
@@ -558,7 +560,8 @@ mod unix_impl {
         }
 
         let encoded_orig =
-            percent_encoding::utf8_percent_encode(&orig_name, percent_encoding::NON_ALPHANUMERIC);
+            percent_encoding::utf8_percent_encode(&orig_name, percent_encoding::NON_ALPHANUMERIC)
+                .to_string();
         let create_res = docker_request(
             socket_path,
             "POST",

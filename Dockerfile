@@ -73,6 +73,8 @@ ENV TZ=Asia/Shanghai \
 # STRMFLOW_BLOCK_PRIVATE_OUTBOUND, STRMFLOW_OUTBOUND_ALLOWLIST
 # Optional container runtime user/group IDs handled by docker-entrypoint.sh (unset by default to auto-drop to 1000:1000 when mounts are writable):
 # PUID, PGID
+# Optional in-panel self-update runtime overrides (unset by default: auto-detects /var/run/docker.sock and tracks RingoPipe/strmflow):
+# STRMFLOW_DOCKER_SOCKET, STRMFLOW_UPDATE_REPO, STRMFLOW_BUILD_COMMIT, STRMFLOW_BUILD_CHANNEL
 
 WORKDIR /app
 COPY --from=rust-builder /build/strmflow /usr/local/bin/strmflow
