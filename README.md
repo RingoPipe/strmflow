@@ -115,7 +115,12 @@ flowchart LR
 
 ### Option 1: Docker / Docker Compose (Recommended for NAS / VPS)
 
-Multi-architecture images (`linux/amd64` and `linux/arm64`) are published to **GHCR** (`ghcr.io/ringopipe/strmflow:latest`) and **Docker Hub** (`ringopipe/strmflow:latest`).
+Multi-architecture images (`linux/amd64` and `linux/arm64`) are published to **GHCR** (`ghcr.io/ringopipe/strmflow`) and **Docker Hub** (`ringopipe/strmflow`):
+
+| Channel | Tags | Description |
+| :--- | :--- | :--- |
+| **Stable** | `:latest`, `:0.2.0`, `:0.2` | Tagged releases from `main` (recommended for production) |
+| **Testing** | `:dev`, `:dev-<sha>` | Rolling preview builds from `dev` after CI passes |
 
 ```yaml
 services:

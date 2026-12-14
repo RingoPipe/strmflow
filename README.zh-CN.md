@@ -115,7 +115,12 @@ flowchart LR
 
 ### 方式一：Docker / Docker Compose（推荐用于 NAS / 飞牛 / 群晖 / Unraid / VPS）
 
-官方自动构建 `linux/amd64` 与 `linux/arm64` 双架构镜像，同步发布至 **GHCR**（`ghcr.io/ringopipe/strmflow:latest`）与 **Docker Hub**（`ringopipe/strmflow:latest`）：
+官方自动构建 `linux/amd64` 与 `linux/arm64` 双架构镜像，同步发布至 **GHCR**（`ghcr.io/ringopipe/strmflow`）与 **Docker Hub**（`ringopipe/strmflow`）：
+
+| 通道 | 标签 | 说明 |
+| :--- | :--- | :--- |
+| **稳定版** | `:latest`、`:0.2.0`、`:0.2` | 来自 `main` 正式发版 Tag（生产推荐） |
+| **测试版** | `:dev`、`:dev-<sha>` | 来自 `dev` 分支通过全量 CI 后的最新预览构建 |
 
 ```yaml
 services:

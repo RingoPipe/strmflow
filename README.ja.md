@@ -115,7 +115,12 @@ flowchart LR
 
 ### 方法 1: Docker / Docker Compose（NAS / VPS 推奨）
 
-`linux/amd64` および `linux/arm64` マルチアーキテクチャイメージを **GHCR**（`ghcr.io/ringopipe/strmflow:latest`）および **Docker Hub**（`ringopipe/strmflow:latest`）へ同時公開しています。
+`linux/amd64` および `linux/arm64` マルチアーキテクチャイメージを **GHCR**（`ghcr.io/ringopipe/strmflow`）および **Docker Hub**（`ringopipe/strmflow`）へ同時公開しています：
+
+| チャンネル | タグ | 説明 |
+| :--- | :--- | :--- |
+| **安定版 (Stable)** | `:latest`, `:0.2.0`, `:0.2` | `main` ブランチの正式リリースタグ（本番推奨） |
+| **テスト版 (Testing)** | `:dev`, `:dev-<sha>` | `dev` ブランチの CI 通過後に自動公開される最新プレビュー |
 
 ```yaml
 services:
