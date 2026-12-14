@@ -835,3 +835,35 @@ fn test_validate_server_oauth_redirect_uri() {
     cfg.server.oauth_redirect_uri = "ftp://gdw.example.com/callback".to_string();
     assert!(crate::api::config::validate_app_config(&cfg).is_err());
 }
+
+#[tokio::test]
+async fn test_manual_exchange_rejects_empty_client_credentials() {
+    use tower::ServiceExt;
+
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let mut cfg = AppConfig::default();
+    cfg.auth.enabled = true;
+    cfg.auth.api_token = "test-admin-token".into();
+    let state = build_test_api_state(tmp.path(), &cfg);
+    let app = build_router(state);
+
+    let req = Request::builder()
+        .method("POST")
+        .uri("/api/oauth/exchange")
+        .header(header::CONTENT_TYPE, "application/json")
+        .header(header::AUTHORIZATION, "Bearer test-admin-token")
+        .body(Body::from(
+            json!({ "code_or_url": "4/0Araw-code-without-state" }).to_string(),
+        ))
+        .expect("build request");
+    let resp = app.oneshot(req).await.expect("oneshot");
+    assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+    let body = String::from_utf8(
+        axum::body::to_bytes(resp.into_body(), usize::MAX)
+            .await
+            .unwrap()
+            .to_vec(),
+    )
+    .unwrap();
+    assert!(body.contains("Client ID"));
+}

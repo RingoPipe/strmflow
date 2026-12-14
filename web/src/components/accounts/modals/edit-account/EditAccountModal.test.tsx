@@ -321,6 +321,28 @@ describe('EditAccountModal', () => {
     expect(await screen.findByRole('alert')).toHaveTextContent('权限不足，无法调整共享盘角色');
   });
 
+  it('persists explicit read_only_lock switch toggles when saving credentials', async () => {
+    const user = userEvent.setup();
+    const { props } = renderModal();
+
+    const roSwitch = screen.getByRole('switch', { name: /^只读保护/ });
+    expect(roSwitch).toHaveAttribute('aria-checked', 'true');
+    await user.click(roSwitch);
+    expect(roSwitch).toHaveAttribute('aria-checked', 'false');
+    expect(screen.getByText('允许读写')).toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: '保存修改' }));
+    await waitFor(() => {
+      expect(saveAccountMock).toHaveBeenCalledWith(
+        expect.objectContaining({
+          id: 'acc-1',
+          read_only_lock: false,
+        })
+      );
+    });
+    expect(props.onClose).toHaveBeenCalledTimes(1);
+  });
+
   it('inherits global defaultOAuthRedirectUri and allows resetting after temporary override', async () => {
     const user = userEvent.setup();
     renderModal({
