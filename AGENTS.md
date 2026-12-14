@@ -7,6 +7,20 @@ All AI agents (including Antigravity, Stitch Loop, and contributors) working in 
 - **`main`** is the stable release branch. Only promote commits from `dev` to `main` after `dev` CI (Linux + Windows + Frontend + E2E) is green and live/staging verification passes.
 - Never mix untested experimental commits directly onto `main`.
 
+### 1.1 `dev -> main` Promotion & SemVer Cadence
+- **Patch (`v0.X.Y`)**:
+  - Expedited anytime for P0/P1 production bugs or security fixes (after targeted staging verification).
+  - Routine batch when >= 8-12 quality/performance/fix PRs accumulate on `dev` (or 3-7 days since the last release) without breaking config changes.
+- **Minor (`v0.X.0`)**:
+  - Promote when 1-2 complete user-facing feature themes are finished on `dev` with backward-compatible config (`#[serde(default)]`).
+- **Major (`v1.0.0`)**:
+  - Promote only when zero known P0/P1 issues remain, production servers run cleanly >= 14 days continuously, config/API contracts are stabilized, and the 5-platform + dual-arch release pipeline is consistently green.
+- **4 Mandatory Promotion Gates**:
+  1. `dev` HEAD passes all CI (`CI`, `Security Audit`, `Docker` `amd64` + `arm64`) with zero failures.
+  2. Staging/canary validation passes on the canary server (`:dev` tag; 12-24h soak for routine/minor releases, or targeted repro verification for urgent P0/P1 fixes; optional `-rc.1` pre-release tag for major shifts).
+  3. No half-finished features or unverified deep refactors leak onto `main`.
+  4. `CHANGELOG.md`, version bumps, 5 clean platform archives, `SHA256SUMS.txt`, and dual-arch `:latest` images are verified green.
+
 ## 2. Code, Comment & Documentation Discipline
 - **Conventional Commits**: Every commit and PR title must pass `scripts/check-conventional-commit.sh` (e.g., `feat(scope): ...`, `fix(scope): ...`, `perf(scope): ...`, `refactor(scope): ...`, `ci(scope): ...`, `docs(scope): ...`).
 - **Comment Style**: Never add numbered list comments (`// 1.`, `// 2.`) in code; keep comments concise and focused on *why* (`scripts/check-comment-style.sh`).
@@ -41,4 +55,5 @@ Before creating and pushing any release tag `vX.Y.Z`:
 
 ## 5. CI Efficiency Guardrails
 - Keep `rust-check` / `rust-check-windows` parallel with `frontend` in `.github/workflows/ci-checks.yml` (debug builds use `build.rs` fallback UI assets).
-- Avoid duplicate Docker image builds on `dev` / `v*` pushes (`.github/workflows/docker.yml` runs standalone `docker-smoke-test` only when `publish` does not run).
+- Avoid duplicate `ci-checks` runs across `ci.yml` and `docker.yml`, and pass `run_coverage: false` on tag releases so `cargo-llvm-cov` only runs on PR / `ci.yml`.
+- Narrow `docker.yml` `pull_request.paths` to container/dependency files so code-only PRs skip redundant Docker smoke builds, and never duplicate `docker-smoke-test` when `publish` runs.
