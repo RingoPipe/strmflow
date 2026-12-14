@@ -113,6 +113,23 @@ pub fn is_strict_descendant_path(child: &str, ancestor: &str) -> bool {
     is_strict_descendant_normalized(&c, &a)
 }
 
+/// Normalizes slashes to `/` and trims only leading/trailing `/` while preserving
+/// segment whitespace (e.g. Google Drive folder names with leading or trailing spaces).
+fn norm_relative_slash_path_cow(p: &str) -> Cow<'_, str> {
+    if !p.as_bytes().contains(&b'\\') {
+        return Cow::Borrowed(p.trim_matches('/'));
+    }
+    let replaced = p.replace('\\', "/");
+    let trimmed = replaced.trim_matches('/');
+    if trimmed.is_empty() {
+        Cow::Borrowed("")
+    } else if trimmed.len() == replaced.len() {
+        Cow::Owned(replaced)
+    } else {
+        Cow::Owned(trimmed.to_string())
+    }
+}
+
 /// Hash-indexed set of normalized directory ancestors for `O(depth)` prefix pruning.
 ///
 /// Supports standard slash-rooted paths (root `"/"`) and Rclone relative paths (root `""`).
@@ -145,16 +162,16 @@ impl AncestorPrefixSet {
 
     /// Normalizes and records `path` as an ancestor prefix.
     pub fn insert(&mut self, path: &str) {
-        let norm = norm_slash_path_cow(path);
         if self.relative_root {
-            let rel = norm.trim_start_matches('/');
+            let rel = norm_relative_slash_path_cow(path);
             if rel.is_empty() {
                 self.has_root = true;
-            } else if !self.ancestors.contains(rel) {
-                self.ancestors.insert(rel.to_string());
+            } else if !self.ancestors.contains(rel.as_ref()) {
+                self.ancestors.insert(rel.into_owned());
             }
             return;
         }
+        let norm = norm_slash_path_cow(path);
         if norm.is_empty() {
             return;
         }
@@ -170,6 +187,16 @@ impl AncestorPrefixSet {
         if self.is_empty() {
             return false;
         }
+        if self.relative_root {
+            let rel = norm_relative_slash_path_cow(path);
+            if rel.is_empty() {
+                return false;
+            }
+            if self.has_root {
+                return true;
+            }
+            return self.probe_slash_prefixes(&rel);
+        }
         let norm = norm_slash_path_cow(path);
         self.has_strict_ancestor_norm(&norm)
     }
@@ -179,17 +206,17 @@ impl AncestorPrefixSet {
         if self.is_empty() {
             return false;
         }
-        let norm = norm_slash_path_cow(path);
         if self.relative_root {
-            let rel = norm.trim_start_matches('/');
+            let rel = norm_relative_slash_path_cow(path);
             if rel.is_empty() {
                 return self.has_root;
             }
-            if self.has_root || self.ancestors.contains(rel) {
+            if self.has_root || self.ancestors.contains(rel.as_ref()) {
                 return true;
             }
-            return self.probe_slash_prefixes(rel);
+            return self.probe_slash_prefixes(&rel);
         }
+        let norm = norm_slash_path_cow(path);
         if norm.is_empty() {
             return false;
         }
@@ -203,16 +230,6 @@ impl AncestorPrefixSet {
     }
 
     fn has_strict_ancestor_norm(&self, norm: &str) -> bool {
-        if self.relative_root {
-            let rel = norm.trim_start_matches('/');
-            if rel.is_empty() {
-                return false;
-            }
-            if self.has_root {
-                return true;
-            }
-            return self.probe_slash_prefixes(rel);
-        }
         if norm.is_empty() {
             return false;
         }
@@ -388,6 +405,30 @@ mod tests {
         assert!(root_set.has_strict_ancestor("Anime"));
         assert!(root_set.has_strict_ancestor("Anime/Show"));
         assert!(root_set.has_ancestor_or_self("Anime/Show"));
+
+        // Google Drive folder names with leading/trailing spaces must preserve whitespace.
+        let mut trailing_space = AncestorPrefixSet::new_relative_root();
+        trailing_space.insert("Anime/Show ");
+        assert!(!trailing_space.has_strict_ancestor("Anime/Show/Season 1"));
+        assert!(!trailing_space.has_ancestor_or_self("Anime/Show"));
+        assert!(trailing_space.has_ancestor_or_self("Anime/Show "));
+        assert!(trailing_space.has_strict_ancestor("Anime/Show /Season 1"));
+        assert!(trailing_space.has_strict_ancestor(r"\Anime\Show \Season 1"));
+
+        let mut space_segment = AncestorPrefixSet::new_relative_root();
+        space_segment.insert("Anime/ ");
+        assert!(!space_segment.has_strict_ancestor("Anime/Show"));
+        assert!(!space_segment.has_ancestor_or_self("Anime"));
+        assert!(space_segment.has_ancestor_or_self("Anime/ "));
+        assert!(space_segment.has_strict_ancestor("Anime/ /Season 1"));
+
+        let mut root_like_space = AncestorPrefixSet::new_relative_root();
+        root_like_space.insert(" / ");
+        assert!(!root_like_space.has_strict_ancestor("Anime/Show"));
+        assert!(!root_like_space.has_ancestor_or_self(""));
+        assert!(root_like_space.has_ancestor_or_self(" / "));
+        assert!(root_like_space.has_strict_ancestor(" / /Child"));
+        assert!(root_like_space.has_strict_ancestor(r" \ \Child"));
     }
 
     #[test]

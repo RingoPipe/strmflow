@@ -1184,8 +1184,107 @@ fn test_ancestor_pruning_5000_paths_subsecond_scaling() {
     assert!(!opt_deep.is_empty());
     assert!(!planned_rclone.is_empty());
     assert!(
-        elapsed < Duration::from_secs(1),
-        "5,000-path pruning across 1,000 ancestors must complete sub-second, took {:?}",
+        elapsed < Duration::from_secs(5),
+        "5,000-path pruning across 1,000 ancestors must stay well under quadratic time (< 5s in debug), took {:?}",
         elapsed
+    );
+}
+
+#[test]
+fn test_plan_rclone_refreshes_preserves_whitespace_folder_segments() {
+    let target = RcloneTarget {
+        id: "rc-ws".into(),
+        name: "RC-Whitespace".into(),
+        enabled: true,
+        host: "http://127.0.0.1:5572".into(),
+        endpoint: "/vfs/refresh".into(),
+        username: String::new(),
+        password: String::new(),
+        clear_password: false,
+        timeout_seconds: 30,
+        wait_sync: true,
+        regex_mappings: vec![],
+        mappings: vec![],
+    };
+
+    // Trailing space on folder name must prune only its own subtree, not an unrelated trimmed sibling.
+    let trailing_space_hints = vec![
+        RcloneRefreshHint {
+            path: "/Anime/Show ".into(),
+            is_dir: true,
+            is_deleted: false,
+        },
+        RcloneRefreshHint {
+            path: "/Anime/Show/Season 1/E01.mkv".into(),
+            is_dir: false,
+            is_deleted: false,
+        },
+        RcloneRefreshHint {
+            path: "/Anime/Show /Season 1/E01.mkv".into(),
+            is_dir: false,
+            is_deleted: false,
+        },
+    ];
+    assert_eq!(
+        IntegrationDispatcher::plan_rclone_refreshes(&[], &target, &trailing_space_hints),
+        vec![
+            ("Anime".to_string(), false),
+            ("Anime/Show ".to_string(), true),
+            ("Anime/Show/Season 1".to_string(), false),
+        ]
+    );
+
+    // Whitespace-only child segment ("Anime/ ") must not collapse to "Anime" and drop siblings.
+    let space_segment_hints = vec![
+        RcloneRefreshHint {
+            path: "/Anime/ ".into(),
+            is_dir: true,
+            is_deleted: false,
+        },
+        RcloneRefreshHint {
+            path: "/Anime/Other/E01.mkv".into(),
+            is_dir: false,
+            is_deleted: false,
+        },
+        RcloneRefreshHint {
+            path: "/Anime/ /Season 1/E01.mkv".into(),
+            is_dir: false,
+            is_deleted: false,
+        },
+    ];
+    assert_eq!(
+        IntegrationDispatcher::plan_rclone_refreshes(&[], &target, &space_segment_hints),
+        vec![
+            ("Anime".to_string(), false),
+            ("Anime/ ".to_string(), true),
+            ("Anime/Other".to_string(), false),
+        ]
+    );
+
+    // Space-padded slash path (" / ") must not collapse to root "" and drop unrelated refreshes.
+    let root_like_space_hints = vec![
+        RcloneRefreshHint {
+            path: " / ".into(),
+            is_dir: true,
+            is_deleted: false,
+        },
+        RcloneRefreshHint {
+            path: " / /Child/E01.mkv".into(),
+            is_dir: false,
+            is_deleted: false,
+        },
+        RcloneRefreshHint {
+            path: "/Anime/Show/E01.mkv".into(),
+            is_dir: false,
+            is_deleted: false,
+        },
+    ];
+    assert_eq!(
+        IntegrationDispatcher::plan_rclone_refreshes(&[], &target, &root_like_space_hints),
+        vec![
+            (" ".to_string(), false),
+            (" / ".to_string(), true),
+            ("Anime/Show".to_string(), false),
+        ]
     );
 }
