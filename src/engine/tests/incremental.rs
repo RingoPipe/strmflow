@@ -189,7 +189,7 @@ async fn test_apply_changes_to_task_lazy_delete_guard_skips_walk_when_zero_delet
         .unwrap();
     assert_eq!(test_count_surviving_calls_for_dir(&strm_dir), 0);
 
-    // 3) Real delete with circuit_breaker_enabled=true DOES run lazy count once
+    // Single-file delete under default-like limits cannot trigger circuit breaker and skips disk scan.
     let (del_stats, _) = coord
         .apply_changes_to_task(
             &task,
@@ -204,9 +204,9 @@ async fn test_apply_changes_to_task_lazy_delete_guard_skips_walk_when_zero_delet
         .await
         .unwrap();
     assert_eq!(del_stats.strm_deleted, 1);
-    assert_eq!(test_count_surviving_calls_for_dir(&strm_dir), 1);
+    assert_eq!(test_count_surviving_calls_for_dir(&strm_dir), 0);
 
-    // 4) Real delete with circuit_breaker_enabled=false skips count_surviving_main_strms
+    // Real delete with circuit_breaker_enabled=false also skips count_surviving_main_strms.
     task.circuit_breaker_enabled = false;
     test_reset_count_surviving_calls_for_dir(&strm_dir);
     let del_new = ResolvedCloudChange {
@@ -236,6 +236,177 @@ async fn test_apply_changes_to_task_lazy_delete_guard_skips_walk_when_zero_delet
         .unwrap();
     assert_eq!(del_stats2.strm_deleted, 1);
     assert_eq!(test_count_surviving_calls_for_dir(&strm_dir), 0);
+
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+}
+
+#[tokio::test]
+async fn test_apply_changes_to_task_bounded_delete_guard_scans_when_threshold_reachable() {
+    let tmp_dir = std::env::temp_dir().join(format!("strmflow_bounded_guard_{}", Uuid::new_v4()));
+    let strm_dir = tmp_dir.join("strm");
+    let show_a_root = strm_dir.join("ShowA");
+    let show_b_root = strm_dir.join("ShowB");
+    std::fs::create_dir_all(&show_a_root).unwrap();
+    std::fs::create_dir_all(&show_b_root).unwrap();
+
+    // Seed 30 files in ShowA (more than the 21-file wipeout bound for 20 deletes)
+    // and 5 files in ShowB so bounded multi-root scanning stops on ShowA.
+    for i in 1..=30 {
+        std::fs::write(
+            show_a_root.join(format!("Ep{:02}.strm", i)),
+            format!("/mnt/ShowA/Ep{:02}.mkv", i),
+        )
+        .unwrap();
+    }
+    for i in 1..=5 {
+        std::fs::write(
+            show_b_root.join(format!("Extra{:02}.strm", i)),
+            format!("/mnt/ShowB/Extra{:02}.mkv", i),
+        )
+        .unwrap();
+    }
+
+    let db = Database::open(&tmp_dir.join("bounded.db")).unwrap();
+    let coord = SyncCoordinator::new(
+        db.clone(),
+        GoogleDriveHub::new("", 4.0).unwrap(),
+        IntegrationDispatcher::new().unwrap(),
+    );
+    let acc = GoogleAccount {
+        id: "acc_bounded".into(),
+        name: "Acc".into(),
+        email: "bounded@example.com".into(),
+        auth_type: GoogleAuthType::OAuth,
+        client_id: String::new(),
+        client_secret: String::new(),
+        refresh_token: String::new(),
+        sa_private_key: String::new(),
+        sa_project_id: String::new(),
+        sa_token_uri: String::new(),
+        oauth_scopes: String::new(),
+        qps_limit: None,
+        enabled: true,
+        read_only_lock: true,
+        created_at: Utc::now(),
+    };
+    let drive = DriveRecord {
+        drive_id: "drv_bounded".into(),
+        account_id: acc.id.clone(),
+        watch_account_id: String::new(),
+        pool_id: String::new(),
+        pull_concurrency_mode: "auto".into(),
+        pull_concurrency: 0,
+        pull_stream_cap: 0,
+        pull_calibrated_at: None,
+        drive_name: "MediaDrive".into(),
+        remark: String::new(),
+        is_team_drive: true,
+        start_page_token: "1".into(),
+        watch_channel_id: String::new(),
+        watch_resource_id: String::new(),
+        watch_expiration: None,
+        total_nodes: 35,
+        last_full_sync_at: None,
+        last_inc_sync_at: None,
+    };
+    let task = SyncTask {
+        id: "task_bounded".into(),
+        name: "BoundedTask".into(),
+        enabled: true,
+        drive_id: drive.drive_id.clone(),
+        cloud_monitor_path: "/MediaDrive".into(),
+        cloud_monitor_folder_id: String::new(),
+        local_mount_root: "/mnt".into(),
+        strm_output_dir: strm_dir.to_string_lossy().to_string(),
+        folder_mappings: vec![
+            TaskFolderMapping {
+                cloud_path: "/MediaDrive/ShowA".into(),
+                cloud_folder_id: String::new(),
+                strm_sub_dir: "ShowA".into(),
+                local_mount_path: "/mnt/ShowA".into(),
+            },
+            TaskFolderMapping {
+                cloud_path: "/MediaDrive/ShowB".into(),
+                cloud_folder_id: String::new(),
+                strm_sub_dir: "ShowB".into(),
+                local_mount_path: "/mnt/ShowB".into(),
+            },
+        ],
+        mount_check_group_id: String::new(),
+        realtime_webhook_enabled: false,
+        poll_interval_seconds: 300,
+        full_sync_interval_hours: 0,
+        num_threads: 0,
+        meta_download_cap: 0,
+        meta_upload_streams: 0,
+        meta_upload_cap: 0,
+        strm_mode: StrmMode::Local,
+        cloud_link_type: CloudLinkType::Alist,
+        cloud_base_url: String::new(),
+        cloud_url_suffix: String::new(),
+        strm_strip_prefix: String::new(),
+        strm_exts: ".mkv".into(),
+        min_video_size_mb: 0,
+        exclude_keywords: String::new(),
+        skip_bdmv_fragments: true,
+        force_overwrite_strm: false,
+        download_missing_meta: false,
+        meta_download_source: MetaDownloadSource::DriveApi,
+        meta_exts: ".nfo".into(),
+        conflict_policy: MetaConflictPolicy::KeepLocal,
+        local_only_policy: MetaLocalOnlyPolicy::KeepLocal,
+        upload_meta_whitelist: String::new(),
+        enable_paired_orphan_gc: true,
+        protect_subtitles_on_delete: true,
+        clean_empty_folders: true,
+        direct_folder_delete_fastpath: true,
+        circuit_breaker_enabled: true,
+        max_delete_count: 200,
+        max_delete_ratio: 0.15,
+        last_run_at: None,
+        last_status: String::new(),
+    };
+    let cfg = AppConfig::default();
+    let overlay = StagedTreeOverlay::default();
+
+    test_reset_count_surviving_calls_for_dir(&show_a_root);
+    test_reset_count_surviving_calls_for_dir(&show_b_root);
+
+    // 20 net deletes under default limits requires Bounded(21). RootA has 30 files, so
+    // the scan stops on RootA at 21 and never visits RootB; circuit breaker does not trip.
+    let del_changes: Vec<ResolvedCloudChange> = (1..=20)
+        .map(|i| ResolvedCloudChange {
+            file_id: format!("f_ep_{}", i),
+            is_dir: false,
+            old_path: Some(format!("/MediaDrive/ShowA/Ep{:02}.mkv", i)),
+            new_path: None,
+            old_name: format!("Ep{:02}.mkv", i),
+            old_parent_id: String::new(),
+            old_md5: String::new(),
+            old_size: 100,
+            new_node: None,
+            deleted_subtree_files: 0,
+        })
+        .collect();
+
+    let (stats, _) = coord
+        .apply_changes_to_task(
+            &task,
+            &acc,
+            &drive,
+            &del_changes,
+            &overlay,
+            &cfg,
+            "inc",
+            false,
+        )
+        .await
+        .unwrap();
+    assert!(!stats.circuit_breaker_triggered);
+    assert!(stats.pending_approval_id.is_none());
+    assert_eq!(stats.strm_deleted, 20);
+    assert_eq!(test_count_surviving_calls_for_dir(&show_a_root), 1);
+    assert_eq!(test_count_surviving_calls_for_dir(&show_b_root), 0);
 
     let _ = std::fs::remove_dir_all(&tmp_dir);
 }
