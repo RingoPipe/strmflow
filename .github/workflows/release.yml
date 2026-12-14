@@ -113,7 +113,7 @@ jobs:
           path: web/dist
 
       - name: Setup Rust toolchain
-        uses: dtolnay/rust-toolchain@1.100.1
+        uses: dtolnay/rust-toolchain@1.120.0
         with:
           targets: ${{ matrix.target }}
 
@@ -311,7 +311,7 @@ jobs:
           path: web/dist
 
       - name: Setup Rust toolchain
-        uses: dtolnay/rust-toolchain@1.100.1
+        uses: dtolnay/rust-toolchain@1.120.0
         with:
           targets: x86_64-pc-windows-msvc
 
@@ -426,7 +426,7 @@ jobs:
           path: web/dist
 
       - name: Setup Rust toolchain (arm64 + amd64)
-        uses: dtolnay/rust-toolchain@1.100.1
+        uses: dtolnay/rust-toolchain@1.120.0
         with:
           targets: aarch64-apple-darwin,x86_64-apple-darwin
 

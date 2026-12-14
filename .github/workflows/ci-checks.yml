@@ -163,7 +163,7 @@ jobs:
         uses: actions/checkout@v7
 
       - name: Setup Rust toolchain
-        uses: dtolnay/rust-toolchain@1.100.1
+        uses: dtolnay/rust-toolchain@1.120.0
         with:
           components: rustfmt
 
@@ -181,7 +181,7 @@ jobs:
         uses: actions/checkout@v7
 
       - name: Setup Rust toolchain
-        uses: dtolnay/rust-toolchain@1.100.1
+        uses: dtolnay/rust-toolchain@1.120.0
         with:
           components: ${{ inputs.run_coverage && 'clippy, llvm-tools-preview' || 'clippy' }}
 
@@ -232,7 +232,7 @@ jobs:
         uses: actions/checkout@v7
 
       - name: Setup Rust toolchain
-        uses: dtolnay/rust-toolchain@1.100.1
+        uses: dtolnay/rust-toolchain@1.120.0
         with:
           components: clippy
 
