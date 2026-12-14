@@ -44,12 +44,12 @@ jobs:
             asset_label: windows-amd64
             binary: strmflow.exe
             archive_ext: zip
-          - os: macos-14
+          - os: macos-latest
             target: aarch64-apple-darwin
             asset_label: macos-arm64
             binary: strmflow
             archive_ext: tar.gz
-          - os: macos-14
+          - os: macos-latest
             target: x86_64-apple-darwin
             asset_label: macos-amd64
             binary: strmflow
