@@ -23,7 +23,7 @@ use crate::models::*;
 use anyhow::{Context, Result};
 use parking_lot::{Condvar, Mutex, RwLock};
 use rusqlite::{Connection, OpenFlags, OptionalExtension};
-use std::ops::Deref;
+use std::ops::{Deref, DerefMut};
 use std::path::{Path, PathBuf};
 #[cfg(test)]
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -119,6 +119,12 @@ impl Deref for ReaderGuard<'_> {
     }
 }
 
+impl DerefMut for ReaderGuard<'_> {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        self.conn.as_mut().expect("reader connection present")
+    }
+}
+
 impl Drop for ReaderGuard<'_> {
     fn drop(&mut self) {
         if let Some(conn) = self.conn.take() {
@@ -179,6 +185,15 @@ impl Deref for ReadConnGuard<'_> {
     type Target = Connection;
 
     fn deref(&self) -> &Self::Target {
+        match self {
+            ReadConnGuard::Reader(g) => g,
+            ReadConnGuard::Writer(g) => g,
+        }
+    }
+}
+
+impl DerefMut for ReadConnGuard<'_> {
+    fn deref_mut(&mut self) -> &mut Self::Target {
         match self {
             ReadConnGuard::Reader(g) => g,
             ReadConnGuard::Writer(g) => g,
