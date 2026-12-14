@@ -114,7 +114,7 @@ flowchart LR
 
 ### Option 1: Docker / Docker Compose (Recommended for NAS / VPS)
 
-Multi-architecture images (`linux/amd64` and `linux/arm64`) are published to **GitHub Container Registry (GHCR)** (and Docker Hub when configured).
+Multi-architecture images (`linux/amd64` and `linux/arm64`) are published to **GHCR** (`ghcr.io/ringopipe/strmflow:latest`) and **Docker Hub** (`ringopipe/strmflow:latest`).
 
 ```yaml
 services:

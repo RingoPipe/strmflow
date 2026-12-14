@@ -114,7 +114,7 @@ flowchart LR
 
 ### 方式一：Docker / Docker Compose（推荐用于 NAS / 飞牛 / 群晖 / Unraid / VPS）
 
-官方自动构建 `linux/amd64` 与 `linux/arm64` 双架构镜像并发布至 **GHCR**（及已配置的 Docker Hub）：
+官方自动构建 `linux/amd64` 与 `linux/arm64` 双架构镜像，同步发布至 **GHCR**（`ghcr.io/ringopipe/strmflow:latest`）与 **Docker Hub**（`ringopipe/strmflow:latest`）：
 
 ```yaml
 services:

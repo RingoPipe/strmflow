@@ -114,7 +114,7 @@ flowchart LR
 
 ### 方法 1: Docker / Docker Compose（NAS / VPS 推奨）
 
-`linux/amd64` および `linux/arm64` マルチアーキテクチャイメージを **GitHub Container Registry (GHCR)**（および設定済み Docker Hub）へ公開しています。
+`linux/amd64` および `linux/arm64` マルチアーキテクチャイメージを **GHCR**（`ghcr.io/ringopipe/strmflow:latest`）および **Docker Hub**（`ringopipe/strmflow:latest`）へ同時公開しています。
 
 ```yaml
 services:
