@@ -217,10 +217,14 @@ async fn test_notifications_category_gating_filter_words_wechat_bot_and_custom_g
     };
     use std::sync::atomic::{AtomicUsize, Ordering};
 
-    // Unit tests for hit_filter_words (regex + invalid-regex literal fallback)
+    // Unit tests for hit_filter_words (regex, semicolon/newline splitting, invalid-regex fallback)
     assert!(IntegrationDispatcher::hit_filter_words(
         "Episode 01 [Trailer] added",
         "\\[Trailer\\]"
+    ));
+    assert!(IntegrationDispatcher::hit_filter_words(
+        "Sample clip added",
+        "Trailer;Sample；Preview"
     ));
     assert!(IntegrationDispatcher::hit_filter_words(
         "Contains [unclosed literal",
@@ -228,7 +232,7 @@ async fn test_notifications_category_gating_filter_words_wechat_bot_and_custom_g
     ));
     assert!(!IntegrationDispatcher::hit_filter_words(
         "Normal movie sync",
-        "Trailer\nSample"
+        "Trailer\nSample;Extras"
     ));
 
     let tg_hits = Arc::new(AtomicUsize::new(0));
@@ -572,9 +576,9 @@ async fn test_broadcast_emby_media_notification_send_photo_and_fallback() {
     assert_eq!(captured_photo_len.load(Ordering::SeqCst), 6);
     assert!(captured_caption
         .lock()
-        .contains("*📺 新入库 剧集 弹珠汽水瓶里的千岁同学 S01 E09*"));
+        .contains("<b>📺 新入库 · 弹珠汽水瓶里的千岁同学 S01 E09</b>"));
 
-    // When sendPhoto fails, fallback cleanly to sendMessage with Markdown
+    // When sendPhoto fails (non-429), fallback cleanly to sendMessage with HTML
     fail_photo.store(true, Ordering::SeqCst);
     let res_fallback = dispatcher
         .broadcast_emby_media_notification(&cfg, &dispatcher.lan_client, &card)
@@ -582,7 +586,126 @@ async fn test_broadcast_emby_media_notification_send_photo_and_fallback() {
     assert_eq!(res_fallback, vec!["Telegram 消息推送成功".to_string()]);
     assert_eq!(photo_hits.load(Ordering::SeqCst), 2);
     assert_eq!(msg_hits.load(Ordering::SeqCst), 1);
+    assert_eq!(captured_msg.lock()["parse_mode"], "HTML");
+
+    // Legacy Markdown parse_mode remains supported when explicitly configured
+    cfg.telegram.parse_mode = "markdown".into();
+    let res_md = dispatcher
+        .broadcast_emby_media_notification(&cfg, &dispatcher.lan_client, &card)
+        .await;
+    assert_eq!(res_md, vec!["Telegram 消息推送成功".to_string()]);
     assert_eq!(captured_msg.lock()["parse_mode"], "Markdown");
+
+    srv_handle.abort();
+}
+
+#[tokio::test]
+async fn test_telegram_429_does_not_fallback_and_sync_html_presets_work() {
+    use axum::{http::StatusCode, routing::post, Json, Router};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let photo_hits = Arc::new(AtomicUsize::new(0));
+    let msg_hits = Arc::new(AtomicUsize::new(0));
+    let last_msg = Arc::new(Mutex::new(serde_json::Value::Null));
+
+    let app = Router::new()
+        .route(
+            "/botRATE_TOK/sendPhoto",
+            post({
+                let hits = photo_hits.clone();
+                move || async move {
+                    hits.fetch_add(1, Ordering::SeqCst);
+                    (
+                        StatusCode::TOO_MANY_REQUESTS,
+                        Json(json!({ "ok": false, "parameters": { "retry_after": 1 } })),
+                    )
+                }
+            }),
+        )
+        .route(
+            "/botRATE_TOK/sendMessage",
+            post({
+                let hits = msg_hits.clone();
+                let out = last_msg.clone();
+                move |Json(body): Json<serde_json::Value>| async move {
+                    hits.fetch_add(1, Ordering::SeqCst);
+                    *out.lock() = body;
+                    Json(json!({ "ok": true }))
+                }
+            }),
+        );
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let srv_handle = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+
+    let dispatcher = IntegrationDispatcher::new()
+        .unwrap()
+        .with_telegram_api_base(format!("http://{}", addr));
+
+    let mut cfg = AppConfig::default();
+    cfg.telegram.enabled = true;
+    cfg.telegram.bot_token = "RATE_TOK".into();
+    cfg.telegram.chat_id = "-100123456".into();
+    cfg.telegram.message_thread_id = Some(42);
+    cfg.telegram.disable_notification = true;
+    cfg.telegram.use_google_proxy = false;
+
+    let card = EmbyMediaNotifyCard {
+        media_kind: "movie".into(),
+        title: "Test Movie".into(),
+        poster_bytes: Some(vec![0xFF, 0xD8, 0xFF, 0xE0]),
+        poster_content_type: Some("image/jpeg"),
+        ..Default::default()
+    };
+
+    // 429 on sendPhoto retries and MUST NOT fall back to sendMessage
+    let rate_res = dispatcher
+        .broadcast_emby_media_notification(&cfg, &dispatcher.lan_client, &card)
+        .await;
+    assert_eq!(photo_hits.load(Ordering::SeqCst), 3);
+    assert_eq!(msg_hits.load(Ordering::SeqCst), 0);
+    assert!(rate_res[0].contains("429"));
+
+    // Sync notification renders compact HTML with 2-level folder context and omits zero stats
+    let stats = SyncExecutionStats {
+        task_name: "Aniup".into(),
+        mode: "RealtimeWebhook".into(),
+        duration_ms: 4,
+        strm_deleted: 1,
+        ..Default::default()
+    };
+    let events = vec![DownstreamChangeEvent {
+        action: "delete".into(),
+        media_kind: "strm".into(),
+        is_dir: false,
+        cloud_rel_path: "/Aniup/Frieren/Season 4/ep01.mkv".into(),
+        local_path: "/mnt/strm/Aniup/Frieren/Season 4/ep01.strm".into(),
+        file_size: 0,
+    }];
+    let sync_res = dispatcher
+        .broadcast_sync_notification(
+            &cfg,
+            &dispatcher.lan_client,
+            "realtime_strm",
+            "StrmFlow 实时同步播报",
+            &stats,
+            &events,
+        )
+        .await;
+    assert_eq!(sync_res, vec!["Telegram 消息推送成功".to_string()]);
+    let sent = last_msg.lock().clone();
+    assert_eq!(sent["parse_mode"], "HTML");
+    assert_eq!(sent["message_thread_id"], 42);
+    assert_eq!(sent["disable_notification"], true);
+    let sent_text = sent["text"].as_str().unwrap_or_default();
+    assert!(sent_text.contains("<b>⚡ 实时同步 · Aniup</b>"));
+    assert!(sent_text.contains("-1 STRM"));
+    assert!(!sent_text.contains("+0 STRM"));
+    assert!(sent_text.contains("Frieren / Season 4"));
+    assert!(!sent_text.contains("RealtimeWebhook"));
 
     srv_handle.abort();
 }

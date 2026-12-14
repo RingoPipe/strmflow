@@ -153,6 +153,22 @@ pub(super) fn wechat_origin_matches(incoming_proxy_url: &str, existing_proxy_url
     )
 }
 
+fn effective_telegram_api_base(raw: &str) -> &str {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        "https://api.telegram.org"
+    } else {
+        trimmed
+    }
+}
+
+pub(super) fn telegram_origin_matches(incoming_api_base: &str, existing_api_base: &str) -> bool {
+    target_origin_matches(
+        effective_telegram_api_base(incoming_api_base),
+        effective_telegram_api_base(existing_api_base),
+    )
+}
+
 pub(super) fn redact_workflow_node_headers(wf: &mut WorkflowDefinition) {
     for node in &mut wf.nodes {
         if let Some(headers) = node
@@ -361,7 +377,11 @@ fn prepare_preserved_config_secrets(
     if incoming.server.metrics_token.trim().is_empty() {
         incoming.server.metrics_token = existing.server.metrics_token.clone();
     }
-    if incoming.telegram.bot_token.trim().is_empty() {
+    if telegram_origin_matches(
+        &incoming.telegram.api_base_url,
+        &existing.telegram.api_base_url,
+    ) && incoming.telegram.bot_token.trim().is_empty()
+    {
         incoming.telegram.bot_token = existing.telegram.bot_token.clone();
     }
     if wechat_origin_matches(&incoming.wechat.proxy_url, &existing.wechat.proxy_url) {

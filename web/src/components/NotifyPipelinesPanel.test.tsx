@@ -305,4 +305,31 @@ describe('NotifyPipelinesPanel', () => {
       expect(notify).toHaveBeenCalledWith('error', 'Webhook 保存失败');
     });
   });
+
+  it('switches Telegram presets, edits custom templates with live preview, and configures advanced topic routing', async () => {
+    const user = userEvent.setup();
+    const { onSaveConfig } = renderNotifyPanel();
+
+    // Switch preset to detailed and open custom template editor
+    await user.click(screen.getByRole('button', { name: /完整详情/ }));
+    await user.click(screen.getByRole('button', { name: '自定义模板' }));
+    const tplBox = screen.getByLabelText('自定义 Telegram HTML 模板');
+    await user.click(screen.getByRole('button', { name: '任务名' }));
+    expect((tplBox as HTMLTextAreaElement).value).toContain('{{task_name}}');
+
+    // Expand advanced settings and configure default topic thread ID & aggregate window
+    await user.click(screen.getByRole('button', { name: /高级发送、防抖聚合与话题路由/ }));
+    await user.type(screen.getByPlaceholderText('留空发往主群'), '88');
+    await user.click(screen.getByRole('switch', { name: '静默推送（无提示音）' }));
+
+    await user.click(screen.getAllByRole('button', { name: /保存配置/ })[0]);
+    await waitFor(() => {
+      expect(onSaveConfig).toHaveBeenCalledTimes(1);
+    });
+    const saved = (onSaveConfig as ReturnType<typeof vi.fn>).mock.calls[0][0] as AppConfig;
+    expect(saved.telegram.template_preset).toBe('detailed');
+    expect(saved.telegram.custom_templates?.realtime_strm).toContain('{{task_name}}');
+    expect(saved.telegram.message_thread_id).toBe(88);
+    expect(saved.telegram.disable_notification).toBe(true);
+  });
 });

@@ -21,6 +21,7 @@ import {
   inputCls,
   selectCls,
 } from '../UiPrimitives';
+import { ReleaseNotesMarkdown } from './ReleaseNotesMarkdown';
 import { DEFAULT_UPDATE_CONFIG, type SettingsNotifyFn } from './systemSettingsTypes';
 
 interface SystemUpdateSectionProps {
@@ -295,11 +296,7 @@ export function SystemUpdateSection({ draft, onChange, notify }: SystemUpdateSec
                 </a>
               )}
             </div>
-            {latest.release_notes && (
-              <pre className="max-h-44 overflow-y-auto whitespace-pre-wrap break-words rounded bg-slate-50 dark:bg-surface-canvas/60 p-2.5 text-[11.5px] leading-relaxed text-ink-secondary font-sans">
-                {latest.release_notes}
-              </pre>
-            )}
+            {latest.release_notes && <ReleaseNotesMarkdown markdown={latest.release_notes} />}
           </div>
         )}
 

@@ -1,4 +1,6 @@
-use super::config::{merge_preserved_headers, target_origin_matches, wechat_origin_matches};
+use super::config::{
+    merge_preserved_headers, target_origin_matches, telegram_origin_matches, wechat_origin_matches,
+};
 use super::{
     bad_request_err, default_true_fn, err_resp, fm_err, internal_err, ApiResult, ApiState,
 };
@@ -761,17 +763,39 @@ async fn handle_emby_inbound_webhook(
             .dispatcher
             .enrich_emby_media_card(&cfg.emby_servers, &payload, uploaded_image)
             .await;
-        let results = st
-            .coord
-            .dispatcher
-            .broadcast_emby_media_notification(&cfg, &st.coord.gdrive.get_client(), &card)
-            .await;
-        if !results.is_empty() {
+        let should_debounce = cfg.telegram.enabled
+            && cfg.telegram.notify_emby_event
+            && cfg.telegram.emby_aggregate_window_secs > 0
+            && card.media_kind == "episode"
+            && card.season_number.is_some()
+            && !card.episode_numbers.is_empty();
+        if should_debounce {
+            st.coord.dispatcher.enqueue_emby_media_notification(
+                cfg.clone(),
+                st.coord.gdrive.get_client(),
+                card,
+            );
             st.coord.emit_log(
                 "INFO",
                 "EmbyWebhook",
-                format!("Emby 入库通知派发结果：{}", results.join(" | ")),
+                format!(
+                    "Emby 入库通知已进入同季防抖聚合队列（窗口 {}s）",
+                    cfg.telegram.emby_aggregate_window_secs.min(30)
+                ),
             );
+        } else {
+            let results = st
+                .coord
+                .dispatcher
+                .broadcast_emby_media_notification(&cfg, &st.coord.gdrive.get_client(), &card)
+                .await;
+            if !results.is_empty() {
+                st.coord.emit_log(
+                    "INFO",
+                    "EmbyWebhook",
+                    format!("Emby 入库通知派发结果：{}", results.join(" | ")),
+                );
+            }
         }
     } else if event_name.contains("deleted")
         && cfg.emby_webhook.sync_delete_enabled
@@ -1024,7 +1048,11 @@ async fn test_message_notify(
     Json(mut req): Json<TestNotifyReq>,
 ) -> ApiResult<serde_json::Value> {
     if let Ok(existing) = st.coord.db.load_config() {
-        if req.config.telegram.bot_token.trim().is_empty() {
+        if telegram_origin_matches(
+            &req.config.telegram.api_base_url,
+            &existing.telegram.api_base_url,
+        ) && req.config.telegram.bot_token.trim().is_empty()
+        {
             req.config.telegram.bot_token = existing.telegram.bot_token;
         }
         if wechat_origin_matches(&req.config.wechat.proxy_url, &existing.wechat.proxy_url) {
@@ -1056,11 +1084,7 @@ async fn test_message_notify(
             };
             st.coord
                 .dispatcher
-                .send_telegram(
-                    &cli,
-                    &req.config.telegram,
-                    &format!("{}\n{}", title, content),
-                )
+                .send_telegram_test(&cli, &req.config.telegram, title, &content)
                 .await
                 .map_err(bad_request_err)?
         }

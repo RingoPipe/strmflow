@@ -8,7 +8,7 @@ use super::task_apply::TaskDeferredTransferCtx;
 use super::SyncCoordinator;
 use crate::db::BlockingReadDb;
 use crate::gdrive::DriveChangeEntry;
-use crate::integrations::{optimize_downstream_events, IntegrationDispatcher, RcloneRefreshHint};
+use crate::integrations::{optimize_downstream_events, RcloneRefreshHint};
 use crate::job_control::JobControl;
 use crate::models::*;
 use crate::path_utils::AncestorPrefixSet;
@@ -38,7 +38,6 @@ pub(super) struct PendingTaskDownstream {
     pub(super) drive_id: String,
     pub(super) protected_roots: Vec<String>,
     pub(super) downstream_events: Vec<DownstreamChangeEvent>,
-    pub(super) summary_title: String,
     pub(super) broadcast_event: String,
     pub(super) broadcast_title: String,
     pub(super) stats: SyncExecutionStats,
@@ -182,11 +181,6 @@ impl SyncCoordinator {
                     .await;
             }
             if !item.downstream_events.is_empty() {
-                let summary = IntegrationDispatcher::format_tree_summary(
-                    &item.summary_title,
-                    &item.stats,
-                    &item.downstream_events,
-                );
                 let has_enabled_emby = item.cfg.emby_servers.iter().any(|s| {
                     s.enabled && !s.host.trim().is_empty() && !s.api_key.trim().is_empty()
                 });
@@ -230,12 +224,13 @@ impl SyncCoordinator {
                             Vec::new()
                         }
                     },
-                    self.dispatcher.broadcast_notification(
+                    self.dispatcher.broadcast_sync_notification(
                         &item.cfg,
                         &proxy_client,
                         &item.broadcast_event,
                         &item.broadcast_title,
-                        &summary,
+                        &item.stats,
+                        &item.downstream_events,
                     ),
                 );
                 for m in emby_logs {
@@ -1875,7 +1870,9 @@ mod ancestor_pruning_bench {
     use super::*;
     use crate::db::Database;
     use crate::gdrive::{DriveChangeEntry, GoogleDriveHub};
-    use crate::integrations::{optimize_deep_refresh_paths, optimize_downstream_events};
+    use crate::integrations::{
+        optimize_deep_refresh_paths, optimize_downstream_events, IntegrationDispatcher,
+    };
 
     #[tokio::test]
     #[ignore]

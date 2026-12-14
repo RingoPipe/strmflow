@@ -5,7 +5,10 @@ mod events;
 mod http;
 mod mapping;
 mod notifications;
+mod notify_queue;
 mod rclone;
+mod telegram_client;
+mod telegram_fmt;
 mod webhooks;
 mod wechat;
 
@@ -41,6 +44,7 @@ pub struct IntegrationDispatcher {
     wechat_token_locks: Arc<Mutex<HashMap<WeChatTokenKey, Arc<tokio::sync::Mutex<()>>>>>,
     poster_cache: Arc<Mutex<EmbyPosterCache>>,
     dashboard_snapshot_cache: Arc<Mutex<DashboardSnapshotCache>>,
+    pub(crate) notify_runtime: Arc<notify_queue::NotifyRuntime>,
     #[cfg(test)]
     telegram_api_base: Option<String>,
 }
@@ -86,6 +90,7 @@ impl IntegrationDispatcher {
             wechat_token_locks: Arc::new(Mutex::new(HashMap::new())),
             poster_cache: Arc::new(Mutex::new(EmbyPosterCache::default())),
             dashboard_snapshot_cache: Arc::new(Mutex::new(DashboardSnapshotCache::default())),
+            notify_runtime: Arc::new(notify_queue::NotifyRuntime::default()),
             #[cfg(test)]
             telegram_api_base: None,
         })
@@ -416,6 +421,90 @@ impl IntegrationDispatcher {
     ) -> Vec<String> {
         notifications::broadcast_notification(self, cfg, proxy_client, category, title, content)
             .await
+    }
+
+    pub async fn broadcast_sync_notification(
+        &self,
+        cfg: &AppConfig,
+        proxy_client: &Client,
+        category: &str,
+        title: &str,
+        stats: &SyncExecutionStats,
+        events: &[DownstreamChangeEvent],
+    ) -> Vec<String> {
+        notifications::broadcast_sync_notification(
+            self,
+            cfg,
+            proxy_client,
+            category,
+            title,
+            stats,
+            events,
+        )
+        .await
+    }
+
+    pub fn enqueue_emby_media_notification(
+        &self,
+        cfg: AppConfig,
+        proxy_client: Client,
+        card: EmbyMediaNotifyCard,
+    ) {
+        notify_queue::enqueue_emby_media_with_debounce(self, cfg, proxy_client, card);
+    }
+
+    #[allow(dead_code)]
+    pub fn enqueue_notification(
+        &self,
+        cfg: AppConfig,
+        proxy_client: Client,
+        category: String,
+        title: String,
+        content: String,
+    ) {
+        notify_queue::enqueue_notify_job(
+            self,
+            notify_queue::QueuedNotifyJob::Generic {
+                cfg,
+                proxy_client,
+                category,
+                title,
+                content,
+            },
+        );
+    }
+
+    #[allow(dead_code)]
+    pub fn enqueue_sync_notification(
+        &self,
+        cfg: AppConfig,
+        proxy_client: Client,
+        category: String,
+        title: String,
+        stats: SyncExecutionStats,
+        events: Vec<DownstreamChangeEvent>,
+    ) {
+        notify_queue::enqueue_notify_job(
+            self,
+            notify_queue::QueuedNotifyJob::Sync {
+                cfg,
+                proxy_client,
+                category,
+                title,
+                stats,
+                events,
+            },
+        );
+    }
+
+    pub async fn send_telegram_test(
+        &self,
+        client: &Client,
+        tg: &TelegramChannelConfig,
+        title: &str,
+        content: &str,
+    ) -> Result<String> {
+        notifications::send_telegram_test(self, client, tg, title, content).await
     }
 
     pub async fn enrich_emby_media_card(

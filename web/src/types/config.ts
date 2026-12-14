@@ -31,6 +31,12 @@ export interface CloudStatusRule {
   sign_file_url: string;
 }
 
+export interface TelegramTopicRouting {
+  chat_id?: string;
+  message_thread_id?: number | null;
+  disable_notification?: boolean | null;
+}
+
 interface TelegramChannelConfig {
   enabled: boolean;
   bot_token: string;
@@ -42,6 +48,16 @@ interface TelegramChannelConfig {
   notify_circuit_breaker: boolean;
   notify_emby_event: boolean;
   filter_words: string;
+  api_base_url?: string;
+  message_thread_id?: number | null;
+  disable_notification?: boolean;
+  protect_content?: boolean;
+  enable_inline_buttons?: boolean;
+  parse_mode?: 'html' | 'markdown' | 'plain' | string;
+  template_preset?: 'compact' | 'detailed' | 'minimal' | 'emby_card' | string;
+  custom_templates?: Record<string, string>;
+  emby_aggregate_window_secs?: number;
+  category_routes?: Record<string, TelegramTopicRouting>;
 }
 
 interface WeChatChannelConfig {

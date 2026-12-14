@@ -3,19 +3,20 @@ use crate::models::{
     TelegramChannelConfig,
 };
 use crate::outbound::truncate_body_for_log;
-use anyhow::{anyhow, bail, Result};
+use anyhow::{bail, Result};
 use chrono::Local;
 use regex::Regex;
 use reqwest::Client;
-use serde_json::json;
-use std::collections::BTreeMap;
-use std::path::Path;
 use std::time::Duration;
-use uuid::Uuid;
 
-#[cfg(test)]
-use super::http::normalize_base_url;
 use super::http::{attach_custom_headers, send_measured, validate_target_url, IntegrationTarget};
+use super::telegram_client::{
+    send_telegram_rich_message, send_telegram_rich_photo, TelegramPhotoPayload,
+};
+use super::telegram_fmt::{
+    build_emby_inline_keyboard, format_tree_summary_plain, render_emby_telegram_html,
+    render_generic_telegram_html, render_sync_telegram_html,
+};
 use super::wechat::send_wechat;
 use super::IntegrationDispatcher;
 
@@ -36,6 +37,10 @@ pub struct EmbyMediaNotifyCard {
     pub item_path: String,
     pub public_link: String,
     pub timestamp: String,
+    pub item_id: String,
+    pub series_id: String,
+    pub season_number: Option<u32>,
+    pub episode_numbers: Vec<u32>,
     pub poster_bytes: Option<Vec<u8>>,
     pub poster_content_type: Option<&'static str>,
 }
@@ -65,7 +70,7 @@ pub(crate) fn truncate_chars_with_ellipsis(raw: &str, max_chars: usize) -> Strin
     format!("{}...", prefix.trim_end())
 }
 
-fn format_emby_rating(rating: f64) -> Option<String> {
+pub(crate) fn format_emby_rating(rating: f64) -> Option<String> {
     if !rating.is_finite() || rating <= 0.0 {
         return None;
     }
@@ -77,7 +82,9 @@ fn format_emby_rating(rating: f64) -> Option<String> {
     }
 }
 
-fn build_emby_header_parts(card: &EmbyMediaNotifyCard) -> (&'static str, &'static str, String) {
+pub(crate) fn build_emby_header_parts(
+    card: &EmbyMediaNotifyCard,
+) -> (&'static str, &'static str, String) {
     let title = if card.title.trim().is_empty() {
         "未知媒体"
     } else {
@@ -205,75 +212,26 @@ pub(crate) fn format_emby_plain_content(card: &EmbyMediaNotifyCard) -> String {
     lines.join("\n")
 }
 
-/// Builds a Symedia-style grouped tree summary message for realtime/batch STRM updates
+/// Builds a clean grouped tree summary message for realtime/batch STRM updates.
 pub(super) fn format_tree_summary(
     title: &str,
     stats: &SyncExecutionStats,
     events: &[DownstreamChangeEvent],
 ) -> String {
-    let mut lines = vec![
-        title.to_string(),
-        format!(
-            "任务：{}（模式：{}，耗时：{}ms）",
-            stats.task_name, stats.mode, stats.duration_ms
-        ),
-        format!(
-            "统计：+{} STRM | -{} STRM | 整目录直删 {} | 元数据 +{} / -{}",
-            stats.strm_created,
-            stats.strm_deleted,
-            stats.folders_fast_deleted,
-            stats.meta_downloaded,
-            stats.meta_deleted_or_gc
-        ),
-    ];
-
-    let mut grouped: BTreeMap<String, Vec<String>> = BTreeMap::new();
-    for ev in events.iter().take(30) {
-        let p = Path::new(&ev.local_path);
-        let dir_label = p
-            .parent()
-            .and_then(|d| d.file_name())
-            .map(|n| n.to_string_lossy().to_string())
-            .unwrap_or_else(|| "根目录".to_string());
-        let item_name = p
-            .file_name()
-            .map(|n| n.to_string_lossy().to_string())
-            .unwrap_or_else(|| ev.local_path.clone());
-        let tag = match ev.action.as_str() {
-            "create" => "[新增]",
-            "delete" => "[删除]",
-            "wash_upgrade" => "[洗版]",
-            _ => "[变更]",
-        };
-        grouped
-            .entry(dir_label)
-            .or_default()
-            .push(format!("  {} {}", tag, item_name));
-    }
-
-    if !grouped.is_empty() {
-        lines.push("变更明细：".to_string());
-        for (folder, items) in grouped.into_iter().take(8) {
-            lines.push(folder);
-            for it in items.into_iter().take(6) {
-                lines.push(it);
-            }
-        }
-    }
-    lines.join("\n")
+    format_tree_summary_plain(title, stats, events)
 }
 
 pub(super) fn hit_filter_words(text: &str, filter_words: &str) -> bool {
-    for line in filter_words
-        .lines()
+    for token in filter_words
+        .split(['\n', ';', '；'])
         .map(str::trim)
         .filter(|s| !s.is_empty())
     {
-        if let Ok(re) = Regex::new(line) {
+        if let Ok(re) = Regex::new(token) {
             if re.is_match(text) {
                 return true;
             }
-        } else if text.contains(line) {
+        } else if text.contains(token) {
             return true;
         }
     }
@@ -301,6 +259,19 @@ fn should_dispatch_category(
         }
 }
 
+fn telegram_effective_chat_id<'a>(tg: &'a TelegramChannelConfig, category: &str) -> &'a str {
+    tg.category_routes
+        .get(category)
+        .map(|r| r.chat_id.trim())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| tg.chat_id.trim())
+}
+
+fn telegram_use_html(tg: &TelegramChannelConfig) -> bool {
+    let mode = tg.parse_mode.trim();
+    mode.is_empty() || mode.eq_ignore_ascii_case("html")
+}
+
 pub(super) async fn broadcast_notification(
     dispatcher: &IntegrationDispatcher,
     cfg: &AppConfig,
@@ -309,7 +280,13 @@ pub(super) async fn broadcast_notification(
     title: &str,
     content: &str,
 ) -> Vec<String> {
-    let full_text = format!("{}\n{}", title, content);
+    let trimmed_title = title.trim();
+    let trimmed_content = content.trim();
+    let full_text = if trimmed_title.is_empty() || trimmed_content.starts_with(trimmed_title) {
+        trimmed_content.to_string()
+    } else {
+        format!("{}\n{}", trimmed_title, trimmed_content)
+    };
 
     let tg = &cfg.telegram;
     let tg_eligible = should_dispatch_category(
@@ -320,7 +297,7 @@ pub(super) async fn broadcast_notification(
         tg.notify_circuit_breaker,
         tg.notify_emby_event,
     ) && !tg.bot_token.trim().is_empty()
-        && !tg.chat_id.trim().is_empty()
+        && !telegram_effective_chat_id(tg, category).is_empty()
         && (category == "test" || !hit_filter_words(&full_text, &tg.filter_words));
 
     let wc = &cfg.wechat;
@@ -345,10 +322,30 @@ pub(super) async fn broadcast_notification(
         } else {
             &dispatcher.lan_client
         };
-        Some(match send_telegram(dispatcher, cli, tg, &full_text).await {
-            Ok(m) => m,
-            Err(e) => format!("Telegram 发送失败: {}", e),
-        })
+        let (payload_text, parse_mode) = if telegram_use_html(tg) {
+            (
+                render_generic_telegram_html(tg, category, title, content),
+                Some("HTML"),
+            )
+        } else {
+            (full_text.clone(), None)
+        };
+        Some(
+            match send_telegram_rich_message(
+                dispatcher,
+                cli,
+                tg,
+                category,
+                &payload_text,
+                parse_mode,
+                None,
+            )
+            .await
+            {
+                Ok(m) => m,
+                Err(e) => format!("Telegram 发送失败: {}", e),
+            },
+        )
     };
 
     let wc_fut = async {
@@ -377,6 +374,108 @@ pub(super) async fn broadcast_notification(
     [tg_res, wc_res, cm_res].into_iter().flatten().collect()
 }
 
+pub(super) async fn broadcast_sync_notification(
+    dispatcher: &IntegrationDispatcher,
+    cfg: &AppConfig,
+    proxy_client: &Client,
+    category: &str,
+    title: &str,
+    stats: &SyncExecutionStats,
+    events: &[DownstreamChangeEvent],
+) -> Vec<String> {
+    let plain_body = format_tree_summary_plain("", stats, events);
+    let plain_full = if title.trim().is_empty() {
+        plain_body.clone()
+    } else {
+        format!("{}\n{}", title.trim(), plain_body)
+    };
+
+    let tg = &cfg.telegram;
+    let tg_eligible = should_dispatch_category(
+        category,
+        tg.enabled,
+        tg.notify_realtime_strm,
+        tg.notify_sync_task,
+        tg.notify_circuit_breaker,
+        tg.notify_emby_event,
+    ) && !tg.bot_token.trim().is_empty()
+        && !telegram_effective_chat_id(tg, category).is_empty()
+        && (category == "test" || !hit_filter_words(&plain_full, &tg.filter_words));
+
+    let wc = &cfg.wechat;
+    let wc_eligible = should_dispatch_category(
+        category,
+        wc.enabled,
+        wc.notify_realtime_strm,
+        wc.notify_sync_task,
+        wc.notify_circuit_breaker,
+        wc.notify_emby_event,
+    ) && (category == "test" || !hit_filter_words(&plain_full, &wc.filter_words));
+
+    let cm = &cfg.custom_notify;
+    let cm_eligible = (category == "test" || cm.enabled) && !cm.url.trim().is_empty();
+
+    let tg_fut = async {
+        if !tg_eligible {
+            return None;
+        }
+        let cli = if tg.use_google_proxy {
+            proxy_client
+        } else {
+            &dispatcher.lan_client
+        };
+        let (payload_text, parse_mode) = if telegram_use_html(tg) {
+            (
+                render_sync_telegram_html(tg, category, stats, events),
+                Some("HTML"),
+            )
+        } else {
+            (plain_full.clone(), None)
+        };
+        Some(
+            match send_telegram_rich_message(
+                dispatcher,
+                cli,
+                tg,
+                category,
+                &payload_text,
+                parse_mode,
+                None,
+            )
+            .await
+            {
+                Ok(m) => m,
+                Err(e) => format!("Telegram 发送失败: {}", e),
+            },
+        )
+    };
+
+    let wc_fut = async {
+        if !wc_eligible {
+            return None;
+        }
+        Some(match send_wechat(dispatcher, wc, &plain_full).await {
+            Ok(m) => m,
+            Err(e) => format!("企业微信发送失败: {}", e),
+        })
+    };
+
+    let cm_fut = async {
+        if !cm_eligible {
+            return None;
+        }
+        Some(
+            match send_custom_notify(dispatcher, cm, title, &plain_body).await {
+                Ok(m) => m,
+                Err(e) => format!("自定义通知发送失败: {}", e),
+            },
+        )
+    };
+
+    let (tg_res, wc_res, cm_res) = tokio::join!(tg_fut, wc_fut, cm_fut);
+    [tg_res, wc_res, cm_res].into_iter().flatten().collect()
+}
+
 pub(super) async fn broadcast_emby_media_notification(
     dispatcher: &IntegrationDispatcher,
     cfg: &AppConfig,
@@ -386,9 +485,29 @@ pub(super) async fn broadcast_emby_media_notification(
     let title = "Emby 新媒体入库通知";
     let plain_content = format_emby_plain_content(card);
     let plain_full = format!("{}\n{}", title, plain_content);
-    let md_caption = format_emby_telegram_markdown(card);
-
     let tg = &cfg.telegram;
+    let use_html = telegram_use_html(tg);
+    let use_markdown = tg.parse_mode.trim().eq_ignore_ascii_case("markdown");
+    let tg_caption = if use_html {
+        render_emby_telegram_html(tg, card)
+    } else if use_markdown {
+        format_emby_telegram_markdown(card)
+    } else {
+        plain_full.clone()
+    };
+    let tg_parse_mode = if use_html {
+        Some("HTML")
+    } else if use_markdown {
+        Some("Markdown")
+    } else {
+        None
+    };
+    let reply_markup = if tg.enable_inline_buttons {
+        build_emby_inline_keyboard(card)
+    } else {
+        None
+    };
+
     let tg_eligible = should_dispatch_category(
         "emby_event",
         tg.enabled,
@@ -397,9 +516,9 @@ pub(super) async fn broadcast_emby_media_notification(
         tg.notify_circuit_breaker,
         tg.notify_emby_event,
     ) && !tg.bot_token.trim().is_empty()
-        && !tg.chat_id.trim().is_empty()
+        && !telegram_effective_chat_id(tg, "emby_event").is_empty()
         && !hit_filter_words(&plain_full, &tg.filter_words)
-        && !hit_filter_words(&md_caption, &tg.filter_words);
+        && !hit_filter_words(&tg_caption, &tg.filter_words);
 
     let wc = &cfg.wechat;
     let wc_eligible = should_dispatch_category(
@@ -425,24 +544,47 @@ pub(super) async fn broadcast_emby_media_notification(
         };
         if let Some(photo_bytes) = card.poster_bytes.as_deref().filter(|b| !b.is_empty()) {
             let ctype = card.poster_content_type.unwrap_or("image/jpeg");
-            match send_telegram_photo(dispatcher, cli, tg, &md_caption, photo_bytes, ctype).await {
+            match send_telegram_rich_photo(
+                dispatcher,
+                cli,
+                tg,
+                "emby_event",
+                &TelegramPhotoPayload {
+                    caption: &tg_caption,
+                    parse_mode: tg_parse_mode,
+                    reply_markup: reply_markup.as_ref(),
+                    photo_bytes,
+                    photo_content_type: ctype,
+                },
+            )
+            .await
+            {
                 Ok(m) => return Some(m),
+                Err(err) if err.is_rate_limited() => {
+                    // Never fall back to sendMessage on HTTP 429 rate-limiting.
+                    return Some(format!("Telegram 发送失败: {}", err.into_anyhow()));
+                }
                 Err(err) => {
                     tracing::warn!(
-                        error = %err,
+                        error = %err.into_anyhow(),
                         "Telegram sendPhoto failed, falling back to sendMessage"
                     );
                 }
             }
         }
-        match send_telegram_with_mode(dispatcher, cli, tg, &md_caption, Some("Markdown")).await {
+        match send_telegram_rich_message(
+            dispatcher,
+            cli,
+            tg,
+            "emby_event",
+            &tg_caption,
+            tg_parse_mode,
+            reply_markup.as_ref(),
+        )
+        .await
+        {
             Ok(m) => Some(m),
-            Err(_) => Some(
-                match send_telegram(dispatcher, cli, tg, &plain_full).await {
-                    Ok(m) => m,
-                    Err(e) => format!("Telegram 发送失败: {}", e),
-                },
-            ),
+            Err(e) => Some(format!("Telegram 发送失败: {}", e)),
         }
     };
 
@@ -472,155 +614,31 @@ pub(super) async fn broadcast_emby_media_notification(
     [tg_res, wc_res, cm_res].into_iter().flatten().collect()
 }
 
-fn resolve_telegram_api_base(dispatcher: &IntegrationDispatcher) -> &str {
-    #[cfg(test)]
-    {
-        normalize_base_url(
-            dispatcher
-                .telegram_api_base
-                .as_deref()
-                .unwrap_or("https://api.telegram.org"),
-        )
-    }
-    #[cfg(not(test))]
-    {
-        let _ = dispatcher;
-        "https://api.telegram.org"
-    }
-}
-
 pub(super) async fn send_telegram(
     dispatcher: &IntegrationDispatcher,
     client: &Client,
     tg: &TelegramChannelConfig,
     text: &str,
 ) -> Result<String> {
-    send_telegram_with_mode(dispatcher, client, tg, text, None).await
+    send_telegram_rich_message(dispatcher, client, tg, "test", text, None, None).await
 }
 
-async fn send_telegram_with_mode(
+pub(super) async fn send_telegram_test(
     dispatcher: &IntegrationDispatcher,
     client: &Client,
     tg: &TelegramChannelConfig,
-    text: &str,
-    parse_mode: Option<&str>,
+    title: &str,
+    content: &str,
 ) -> Result<String> {
-    let api_base = resolve_telegram_api_base(dispatcher);
-    let url = format!("{}/bot{}/sendMessage", api_base, tg.bot_token.trim());
-    let mut payload = json!({
-        "chat_id": tg.chat_id.trim(),
-        "text": text,
-        "disable_web_page_preview": true
-    });
-    if let Some(mode) = parse_mode {
-        payload["parse_mode"] = json!(mode);
-    }
-    let req = client
-        .post(&url)
-        .timeout(Duration::from_secs(20))
-        .json(&payload);
-    let resp = send_measured(IntegrationTarget::Telegram, req)
-        .await
-        .map_err(|e| anyhow!("Telegram 请求失败: {}", e.without_url()))?;
-    let status = resp.status();
-    let body = resp.text().await.unwrap_or_default();
-    if !status.is_success() {
-        tracing::warn!(
-            status = status.as_u16(),
-            body_snippet = %truncate_body_for_log(&body, 256),
-            "Telegram notification returned non-success status"
-        );
-        bail!("Telegram 推送失败 (HTTP {})", status.as_u16());
-    }
-    Ok("Telegram 消息推送成功".to_string())
-}
-
-fn photo_extension_for_content_type(content_type: &str) -> &'static str {
-    match content_type {
-        "image/png" => "png",
-        "image/webp" => "webp",
-        "image/gif" => "gif",
-        _ => "jpg",
-    }
-}
-
-fn build_telegram_photo_multipart(
-    boundary: &str,
-    chat_id: &str,
-    caption: &str,
-    photo_bytes: &[u8],
-    photo_content_type: &str,
-) -> Vec<u8> {
-    let ext = photo_extension_for_content_type(photo_content_type);
-    let mut body = Vec::with_capacity(photo_bytes.len() + caption.len() + 512);
-    let fields = [
-        ("chat_id", chat_id),
-        ("caption", caption),
-        ("parse_mode", "Markdown"),
-    ];
-    for (name, val) in fields {
-        body.extend_from_slice(format!("--{}\r\n", boundary).as_bytes());
-        body.extend_from_slice(
-            format!("Content-Disposition: form-data; name=\"{}\"\r\n\r\n", name).as_bytes(),
-        );
-        body.extend_from_slice(val.as_bytes());
-        body.extend_from_slice(b"\r\n");
-    }
-    body.extend_from_slice(format!("--{}\r\n", boundary).as_bytes());
-    body.extend_from_slice(
-        format!(
-            "Content-Disposition: form-data; name=\"photo\"; filename=\"poster.{}\"\r\n",
-            ext
+    let (body, mode) = if telegram_use_html(tg) {
+        (
+            render_generic_telegram_html(tg, "test", title, content),
+            Some("HTML"),
         )
-        .as_bytes(),
-    );
-    body.extend_from_slice(format!("Content-Type: {}\r\n\r\n", photo_content_type).as_bytes());
-    body.extend_from_slice(photo_bytes);
-    body.extend_from_slice(b"\r\n");
-    body.extend_from_slice(format!("--{}--\r\n", boundary).as_bytes());
-    body
-}
-
-pub(super) async fn send_telegram_photo(
-    dispatcher: &IntegrationDispatcher,
-    client: &Client,
-    tg: &TelegramChannelConfig,
-    caption: &str,
-    photo_bytes: &[u8],
-    photo_content_type: &str,
-) -> Result<String> {
-    let api_base = resolve_telegram_api_base(dispatcher);
-    let url = format!("{}/bot{}/sendPhoto", api_base, tg.bot_token.trim());
-    let boundary = format!("----StrmFlowTg{}", Uuid::new_v4().simple());
-    let multipart_body = build_telegram_photo_multipart(
-        &boundary,
-        tg.chat_id.trim(),
-        caption,
-        photo_bytes,
-        photo_content_type,
-    );
-    let req = client
-        .post(&url)
-        .timeout(Duration::from_secs(25))
-        .header(
-            "Content-Type",
-            format!("multipart/form-data; boundary={}", boundary),
-        )
-        .body(multipart_body);
-    let resp = send_measured(IntegrationTarget::Telegram, req)
-        .await
-        .map_err(|e| anyhow!("Telegram sendPhoto 请求失败: {}", e.without_url()))?;
-    let status = resp.status();
-    let body = resp.text().await.unwrap_or_default();
-    if !status.is_success() {
-        tracing::warn!(
-            status = status.as_u16(),
-            body_snippet = %truncate_body_for_log(&body, 256),
-            "Telegram sendPhoto returned non-success status"
-        );
-        bail!("Telegram 图文推送失败 (HTTP {})", status.as_u16());
-    }
-    Ok("Telegram 图文推送成功".to_string())
+    } else {
+        (format!("{}\n{}", title, content), None)
+    };
+    send_telegram_rich_message(dispatcher, client, tg, "test", &body, mode, None).await
 }
 
 pub(super) async fn send_custom_notify(

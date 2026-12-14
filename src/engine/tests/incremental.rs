@@ -1293,7 +1293,6 @@ async fn test_dispatch_pending_downstream_runs_stages_concurrently() {
             local_path: "/strm/Movies/Demo (2026)/Demo.strm".into(),
             file_size: 1024,
         }],
-        summary_title: "同步完成".into(),
         broadcast_event: "sync_task".into(),
         broadcast_title: "StrmFlow 同步报告".into(),
         stats: SyncExecutionStats {
@@ -1475,7 +1474,6 @@ async fn test_dispatch_pending_downstream_preserves_emby_raw_count_and_webhook_p
         drive_id: "drv-1".into(),
         protected_roots: vec!["/strm/Anime".into(), "/strm/Movies".into()],
         downstream_events: raw_events,
-        summary_title: "同步完成".into(),
         broadcast_event: "sync_task".into(),
         broadcast_title: "StrmFlow 同步报告".into(),
         stats: SyncExecutionStats::default(),

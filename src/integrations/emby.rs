@@ -1195,6 +1195,16 @@ pub(crate) fn parse_emby_media_card_from_payload(
         _ => (None, None),
     };
 
+    let mut episode_numbers = Vec::new();
+    if media_kind == "episode" {
+        if let Some(lo) = ep_idx {
+            let hi = ep_end.filter(|&e| e > lo).unwrap_or(lo);
+            for ep in lo..=hi.min(lo.saturating_add(100)) {
+                episode_numbers.push(ep);
+            }
+        }
+    }
+
     let card = EmbyMediaNotifyCard {
         media_kind,
         title,
@@ -1208,6 +1218,10 @@ pub(crate) fn parse_emby_media_card_from_payload(
         item_path,
         public_link: public_link.trim().to_string(),
         timestamp: Local::now().format("%Y-%m-%d %H:%M:%S").to_string(),
+        item_id: item_id.clone(),
+        series_id: series_id.clone(),
+        season_number: parent_idx,
+        episode_numbers,
         poster_bytes,
         poster_content_type,
     };

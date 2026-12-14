@@ -2104,7 +2104,6 @@ impl SyncCoordinator {
             drive_id: task.drive_id.clone(),
             protected_roots,
             downstream_events,
-            summary_title: "StrmFlow 全量同步报告".into(),
             broadcast_event: "sync_task".into(),
             broadcast_title: "StrmFlow 同步任务完成".into(),
             stats: stats.clone(),

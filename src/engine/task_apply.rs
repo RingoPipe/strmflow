@@ -1555,7 +1555,6 @@ impl SyncCoordinator {
             drive_id: drive.drive_id.clone(),
             protected_roots: plan.protected_roots,
             downstream_events: plan.downstream_events,
-            summary_title: "StrmFlow 增量同步通知".into(),
             broadcast_event: "realtime_strm".into(),
             broadcast_title: "StrmFlow 实时同步播报".into(),
             stats: stats.clone(),

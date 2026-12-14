@@ -151,7 +151,6 @@ export function RenameTemplateBuilder({
         </span>
       </div>
 
-      {/* Visual Chip Bar */}
       <div className="rounded-lg border border-slate-200 dark:border-zinc-800 bg-surface-base p-2.5 space-y-2.5">
         <div className="flex flex-wrap items-center gap-1.5 min-h-[36px]">
           <span className="inline-flex items-center gap-1 text-xs font-medium text-ink-muted pr-1.5 select-none">
@@ -215,7 +214,6 @@ export function RenameTemplateBuilder({
           })}
         </div>
 
-        {/* Insert Variable & Quick Separator Bar */}
         <div className="flex flex-wrap items-center gap-1.5 pt-2 border-t border-slate-200/70 dark:border-zinc-800/80">
           <div className="relative">
             <button
@@ -271,7 +269,6 @@ export function RenameTemplateBuilder({
           ))}
         </div>
 
-        {/* Selected Chip Inspector */}
         {selectedToken && safeSelectedIdx !== null && (
           <div className="flex flex-wrap items-center gap-2 rounded-md border border-blue-200/80 dark:border-blue-500/30 bg-blue-50/50 dark:bg-blue-500/10 px-2.5 py-2 text-xs">
             <span className="font-medium text-blue-700 dark:text-blue-300">
@@ -357,7 +354,6 @@ export function RenameTemplateBuilder({
         )}
       </div>
 
-      {/* Dynamic Manual Parameter Overrides */}
       <div className="space-y-2">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="text-xs font-medium text-slate-700 dark:text-zinc-200">
