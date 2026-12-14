@@ -3,6 +3,7 @@ use anyhow::{anyhow, bail, Result};
 use std::collections::HashSet;
 use std::ffi::OsString;
 use std::path::{Component, Path, PathBuf};
+use std::sync::OnceLock;
 use walkdir::WalkDir;
 
 pub fn validate_single_name(name: &str) -> Result<String> {
@@ -29,6 +30,28 @@ const PROTECTED_UNIX_ROOTS: &[&str] = &[
     "/bin", "/boot", "/dev", "/etc", "/lib", "/lib64", "/proc", "/root", "/run", "/sbin", "/sys",
     "/usr", "/var",
 ];
+
+static PROTECTED_UNIX_ROOT_PATHS: OnceLock<Vec<PathBuf>> = OnceLock::new();
+
+fn protected_unix_root_paths() -> &'static [PathBuf] {
+    PROTECTED_UNIX_ROOT_PATHS
+        .get_or_init(|| {
+            let mut roots = Vec::with_capacity(PROTECTED_UNIX_ROOTS.len() * 2);
+            for sys in PROTECTED_UNIX_ROOTS {
+                let sys_p = PathBuf::from(sys);
+                if !roots.contains(&sys_p) {
+                    roots.push(sys_p.clone());
+                }
+                if let Ok(canon_sys) = canonicalize_clean(&sys_p) {
+                    if !roots.contains(&canon_sys) {
+                        roots.push(canon_sys);
+                    }
+                }
+            }
+            roots
+        })
+        .as_slice()
+}
 
 const PROTECTED_WINDOWS_TOP_DIRS: &[&str] = &[
     "windows",
@@ -186,6 +209,34 @@ pub fn is_protected_system_path_lexical(p: &Path) -> bool {
     false
 }
 
+fn is_protected_candidate_path(candidate: &Path) -> bool {
+    let cs = path_to_display_slash(candidate);
+    let ctrim = cs.trim().trim_end_matches('/');
+    if ctrim.is_empty() || ctrim == "/" {
+        return true;
+    }
+    if is_protected_windows_path_str(&cs) {
+        return true;
+    }
+    protected_unix_root_paths()
+        .iter()
+        .any(|sys_p| candidate.starts_with(sys_p))
+}
+
+fn is_protected_canonical_path(p: &Path) -> bool {
+    let s = path_to_display_slash(p);
+    let norm_str = s.trim().trim_end_matches('/');
+    if norm_str.is_empty() || norm_str == "/" {
+        return true;
+    }
+    if is_protected_windows_path_str(&s) {
+        return true;
+    }
+    let clean_p = strip_windows_verbatim_prefix(p);
+    let lex = lexical_normalize(&clean_p);
+    is_protected_candidate_path(&lex)
+}
+
 pub fn is_protected_system_path(p: &Path) -> bool {
     let s = path_to_display_slash(p);
     let norm_str = s.trim().trim_end_matches('/');
@@ -200,28 +251,7 @@ pub fn is_protected_system_path(p: &Path) -> bool {
     let lex = lexical_normalize(&clean_p);
     let canon = resolve_best_effort_canonical(&clean_p);
 
-    for candidate in [&lex, &canon] {
-        let cs = path_to_display_slash(candidate);
-        let ctrim = cs.trim().trim_end_matches('/');
-        if ctrim.is_empty() || ctrim == "/" {
-            return true;
-        }
-        if is_protected_windows_path_str(&cs) {
-            return true;
-        }
-        for sys in PROTECTED_UNIX_ROOTS {
-            let sys_p = Path::new(sys);
-            if candidate.starts_with(sys_p) {
-                return true;
-            }
-            if let Ok(canon_sys) = canonicalize_clean(sys_p) {
-                if candidate.starts_with(&canon_sys) {
-                    return true;
-                }
-            }
-        }
-    }
-    false
+    is_protected_candidate_path(&lex) || is_protected_candidate_path(&canon)
 }
 
 fn is_in_data_dir_lexical(data_dir: Option<&Path>, p: &Path) -> bool {
@@ -905,6 +935,66 @@ pub async fn init_local_root(coord: &SyncCoordinator, raw_path: &str) -> Result<
     }
     tokio::fs::create_dir_all(&resolved).await?;
     Ok(path_to_display_slash(&resolved))
+}
+
+#[derive(Debug, Clone)]
+pub(super) struct LocalConfinementContext {
+    allowed_roots: Vec<PathBuf>,
+    data_dir_candidates: Vec<PathBuf>,
+}
+
+impl LocalConfinementContext {
+    pub(super) fn new(data_dir: Option<&Path>, allowed_roots: Vec<PathBuf>) -> Self {
+        let mut data_dir_candidates = Vec::new();
+        if let Some(dd) = data_dir {
+            let clean_dd = lexical_normalize(&strip_windows_verbatim_prefix(dd));
+            if !clean_dd.as_os_str().is_empty() {
+                if let Ok(canon_dd) = canonicalize_clean(&clean_dd) {
+                    if canon_dd != clean_dd {
+                        data_dir_candidates.push(canon_dd);
+                    }
+                }
+                data_dir_candidates.push(clean_dd);
+            }
+        }
+        Self {
+            allowed_roots,
+            data_dir_candidates,
+        }
+    }
+
+    pub(super) fn is_canonical_path_allowed(&self, canonical_path: &Path) -> bool {
+        if is_protected_canonical_path(canonical_path) {
+            return false;
+        }
+        let clean_p = lexical_normalize(&strip_windows_verbatim_prefix(canonical_path));
+        !self
+            .data_dir_candidates
+            .iter()
+            .any(|dd| clean_p == *dd || clean_p.starts_with(dd))
+            && self
+                .allowed_roots
+                .iter()
+                .any(|root| clean_p.starts_with(root))
+    }
+
+    pub(super) fn check_symlink_target(&self, p: &Path) -> Result<PathBuf> {
+        let canon = canonicalize_clean(p).map_err(|_| {
+            anyhow!(
+                "{}拒绝跟随无效或越界符号链接 '{}'",
+                ACCESS_DENIED_PREFIX,
+                p.display()
+            )
+        })?;
+        if !self.is_canonical_path_allowed(&canon) {
+            bail!(
+                "{}拒绝跟随指向允许根目录之外的符号链接 '{}'",
+                ACCESS_DENIED_PREFIX,
+                p.display()
+            );
+        }
+        Ok(canon)
+    }
 }
 
 pub(super) fn is_path_within_allowed_roots_for_data_dir(
@@ -2190,6 +2280,75 @@ mod tests {
                 &[app_link, disjoint_dir],
             );
             assert_eq!(bases_with_symlink, vec![canon_disjoint]);
+        }
+    }
+
+    #[test]
+    fn test_local_confinement_context_rules_and_symlinks() {
+        let tmp = tempfile::tempdir().unwrap();
+        let allowed_root = tmp.path().join("allowed");
+        let nested_data_dir = allowed_root.join("internal_data");
+        let outside_dir = tmp.path().join("outside");
+        std::fs::create_dir_all(&nested_data_dir).unwrap();
+        std::fs::create_dir_all(&outside_dir).unwrap();
+
+        let allowed_file = allowed_root.join("movie.mkv");
+        let data_file = nested_data_dir.join("strmflow.db");
+        let outside_file = outside_dir.join("secret.txt");
+        std::fs::write(&allowed_file, "ok").unwrap();
+        std::fs::write(&data_file, "db").unwrap();
+        std::fs::write(&outside_file, "secret").unwrap();
+
+        let canon_allowed = canonicalize_clean(&allowed_root).unwrap();
+        let canon_allowed_file = canonicalize_clean(&allowed_file).unwrap();
+        let canon_data_dir = canonicalize_clean(&nested_data_dir).unwrap();
+        let canon_data_file = canonicalize_clean(&data_file).unwrap();
+        let canon_outside_file = canonicalize_clean(&outside_file).unwrap();
+
+        let ctx = LocalConfinementContext::new(Some(&nested_data_dir), vec![canon_allowed.clone()]);
+
+        assert!(ctx.is_canonical_path_allowed(&canon_allowed));
+        assert!(ctx.is_canonical_path_allowed(&canon_allowed_file));
+        assert!(!ctx.is_canonical_path_allowed(&canon_data_dir));
+        assert!(!ctx.is_canonical_path_allowed(&canon_data_file));
+        assert!(!ctx.is_canonical_path_allowed(&canon_outside_file));
+
+        for protected in [
+            Path::new("/"),
+            Path::new("/etc/passwd"),
+            Path::new("/var/log/syslog"),
+            Path::new(r"C:\Windows\System32"),
+            Path::new(r"\\?\C:\"),
+            Path::new(r"\\server\share"),
+        ] {
+            assert!(
+                !ctx.is_canonical_path_allowed(protected),
+                "expected protected path {:?} to be rejected",
+                protected
+            );
+        }
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::symlink;
+
+            let good_link = allowed_root.join("good_link.mkv");
+            let escape_link = allowed_root.join("escape_link.txt");
+            let data_link = allowed_root.join("data_link.db");
+            let dangling_link = allowed_root.join("dangling_link.txt");
+
+            symlink(&allowed_file, &good_link).unwrap();
+            symlink(&outside_file, &escape_link).unwrap();
+            symlink(&data_file, &data_link).unwrap();
+            symlink(outside_dir.join("missing.txt"), &dangling_link).unwrap();
+
+            assert_eq!(
+                ctx.check_symlink_target(&good_link).unwrap(),
+                canon_allowed_file
+            );
+            assert!(ctx.check_symlink_target(&escape_link).is_err());
+            assert!(ctx.check_symlink_target(&data_link).is_err());
+            assert!(ctx.check_symlink_target(&dangling_link).is_err());
         }
     }
 }

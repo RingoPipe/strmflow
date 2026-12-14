@@ -200,7 +200,6 @@ impl SyncCoordinator {
                 } else {
                     Vec::new()
                 };
-                let raw_event_count = item.downstream_events.len();
                 let proxy_client = self.gdrive.get_client();
                 let (emby_logs, webhook_logs, _notify_logs) = tokio::join!(
                     async {
@@ -209,7 +208,7 @@ impl SyncCoordinator {
                                 .notify_emby_changes_preoptimized(
                                     &item.cfg.emby_servers,
                                     &optimized,
-                                    raw_event_count,
+                                    &item.downstream_events,
                                     &item.protected_roots,
                                 )
                                 .await

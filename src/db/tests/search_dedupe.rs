@@ -290,12 +290,7 @@ fn test_search_drive_nodes_parity_across_queries_and_filters() {
     assert_fts5_integrity(&db);
 }
 
-#[test]
-fn test_search_drive_nodes_50k_benchmark() {
-    let tmp = TempDir::new().unwrap();
-    let db = Database::open(&tmp.path().join("bench_50k.db"))
-        .unwrap()
-        .blocking();
+fn build_50k_search_fixture(db: &BlockingWriteDb) {
     let drive = sample_drive("bench_drive", "BenchDrive");
     db.upsert_drive(&drive).unwrap();
 
@@ -345,8 +340,16 @@ fn test_search_drive_nodes_50k_benchmark() {
     }
     assert!(nodes.len() >= 49_500);
     db.replace_drive_tree(&drive, &nodes).unwrap();
+}
 
-    // Warmup + parity check
+#[test]
+fn test_search_drive_nodes_50k_parity() {
+    let tmp = TempDir::new().unwrap();
+    let db = Database::open(&tmp.path().join("parity_50k.db"))
+        .unwrap()
+        .blocking();
+    build_50k_search_fixture(&db);
+
     let baseline_res =
         reference_baseline_search(&db, "bench_drive", "Episode", "all", 201).unwrap();
     let optimized_res = db
@@ -362,6 +365,25 @@ fn test_search_drive_nodes_50k_benchmark() {
         .map(|(n, p)| (n.id.as_str(), p.as_str()))
         .collect();
     assert_eq!(opt_pairs, base_pairs);
+}
+
+#[test]
+#[ignore = "wall-clock 50k search latency benchmark; run with cargo test --release -- --ignored"]
+fn test_search_drive_nodes_50k_benchmark() {
+    let tmp = TempDir::new().unwrap();
+    let db = Database::open(&tmp.path().join("bench_50k.db"))
+        .unwrap()
+        .blocking();
+    build_50k_search_fixture(&db);
+
+    // Warmup
+    let baseline_res =
+        reference_baseline_search(&db, "bench_drive", "Episode", "all", 201).unwrap();
+    let optimized_res = db
+        .search_drive_nodes("bench_drive", "Episode", "all", 201)
+        .unwrap();
+    assert_eq!(baseline_res.len(), 201);
+    assert_eq!(optimized_res.len(), 201);
 
     let rounds = 11usize;
     let mut baseline_us = Vec::with_capacity(rounds);
@@ -397,12 +419,7 @@ fn test_search_drive_nodes_50k_benchmark() {
     );
 }
 
-#[test]
-fn test_search_drive_nodes_50k_broad_match_parity_and_latency() {
-    let tmp = TempDir::new().unwrap();
-    let db = Database::open(&tmp.path().join("bench_50k_broad.db"))
-        .unwrap()
-        .blocking();
+fn build_50k_broad_search_fixture(db: &BlockingWriteDb) {
     let drive = sample_drive("bench_broad_drive", "BenchBroadDrive");
     db.upsert_drive(&drive).unwrap();
 
@@ -461,8 +478,17 @@ fn test_search_drive_nodes_50k_broad_match_parity_and_latency() {
         ],
     )
     .unwrap();
+}
 
-    // Warmup + exact parity check against reference_baseline_search on broad drive.
+#[test]
+fn test_search_drive_nodes_50k_broad_match_parity() {
+    let tmp = TempDir::new().unwrap();
+    let db = Database::open(&tmp.path().join("parity_50k_broad.db"))
+        .unwrap()
+        .blocking();
+    build_50k_broad_search_fixture(&db);
+
+    // Exact parity check against reference_baseline_search on broad drive.
     for kind in ["all", "video", "dir"] {
         let baseline_res =
             reference_baseline_search(&db, "bench_broad_drive", "Episode", kind, 201).unwrap();
@@ -499,6 +525,22 @@ fn test_search_drive_nodes_50k_broad_match_parity_and_latency() {
         .collect();
     assert_eq!(small_opt_pairs, small_base_pairs);
     assert_eq!(small_opt.len(), 2);
+}
+
+#[test]
+#[ignore = "wall-clock 50k broad search latency benchmark; run with cargo test --release -- --ignored"]
+fn test_search_drive_nodes_50k_broad_match_latency_benchmark() {
+    let tmp = TempDir::new().unwrap();
+    let db = Database::open(&tmp.path().join("bench_50k_broad.db"))
+        .unwrap()
+        .blocking();
+    build_50k_broad_search_fixture(&db);
+
+    // Warmup
+    let warmup = db
+        .search_drive_nodes("bench_broad_drive", "Episode", "all", 201)
+        .unwrap();
+    assert_eq!(warmup.len(), 201);
 
     let rounds = 11usize;
     let mut optimized_us = Vec::with_capacity(rounds);
@@ -1188,13 +1230,7 @@ async fn test_inspect_duplicate_siblings_summary_concurrent_run_blocking() {
     }
 }
 
-#[test]
-fn test_inspect_duplicate_siblings_summary_50k_parity_and_latency() {
-    let tmp = TempDir::new().unwrap();
-    let db = Database::open(&tmp.path().join("dup_50k.db"))
-        .unwrap()
-        .blocking();
-
+fn build_50k_dedupe_fixture(db: &BlockingWriteDb) {
     let drive = sample_drive("bench_drive", "BenchDrive");
     db.upsert_drive(&drive).unwrap();
 
@@ -1436,8 +1472,16 @@ fn test_inspect_duplicate_siblings_summary_50k_parity_and_latency() {
         )
         .unwrap();
     assert_eq!(row_count, 50_801);
+}
 
-    // Warmup + parity assertions
+#[test]
+fn test_inspect_duplicate_siblings_summary_50k_parity() {
+    let tmp = TempDir::new().unwrap();
+    let db = Database::open(&tmp.path().join("dup_50k_parity.db"))
+        .unwrap()
+        .blocking();
+    build_50k_dedupe_fixture(&db);
+
     let summary = db
         .inspect_duplicate_siblings_summary("bench_drive", false)
         .unwrap();
@@ -1463,6 +1507,23 @@ fn test_inspect_duplicate_siblings_summary_50k_parity_and_latency() {
     assert_eq!(summary.groups[1].parent_path, "/BenchDrive/Series 001");
     assert_eq!(summary.groups[1].nodes[0].child_count, 2);
     assert_eq!(summary.groups[1].nodes[1].child_count, 0);
+}
+
+#[test]
+#[ignore = "wall-clock 50k dedupe latency benchmark; run with cargo test --release -- --ignored"]
+fn test_inspect_duplicate_siblings_summary_50k_latency_benchmark() {
+    let tmp = TempDir::new().unwrap();
+    let db = Database::open(&tmp.path().join("dup_50k.db"))
+        .unwrap()
+        .blocking();
+    build_50k_dedupe_fixture(&db);
+
+    // Warmup
+    let warmup = db
+        .inspect_duplicate_siblings_summary("bench_drive", false)
+        .unwrap();
+    assert_eq!(warmup.total_duplicate_groups, 10);
+    assert_eq!(warmup.empty_dirs, 12);
 
     let rounds = 11usize;
     let mut elapsed_us = Vec::with_capacity(rounds);

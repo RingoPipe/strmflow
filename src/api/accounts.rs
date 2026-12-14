@@ -1,6 +1,7 @@
 use super::config::redact_account;
 use super::services::{audit_accounts_service, update_account_drive_roles_service};
 use super::{err_resp, internal_err, ApiResult, ApiState};
+use crate::db::DriveMetadataUpsert;
 use crate::gdrive::GoogleDriveHub;
 use crate::models::*;
 use axum::{
@@ -130,27 +131,19 @@ async fn import_rclone_conf(
 
         if req.auto_add_team_drives {
             if let Some(td) = kv.get("team_drive").filter(|s| !s.is_empty()) {
-                let rec = DriveRecord {
-                    drive_id: td.clone(),
-                    account_id: acc_id,
-                    watch_account_id: String::new(),
-                    pool_id: String::new(),
-                    pull_concurrency_mode: "auto".into(),
-                    pull_concurrency: 0,
-                    pull_stream_cap: 0,
-                    pull_calibrated_at: None,
-                    drive_name: sec_name.clone(),
-                    remark: format!("来自 rclone [{}]", sec_name),
-                    is_team_drive: true,
-                    start_page_token: String::new(),
-                    watch_channel_id: String::new(),
-                    watch_resource_id: String::new(),
-                    watch_expiration: None,
-                    total_nodes: 0,
-                    last_full_sync_at: None,
-                    last_inc_sync_at: None,
-                };
-                st.coord.db.upsert_drive(&rec).await.map_err(internal_err)?;
+                st.coord
+                    .db
+                    .upsert_drive_metadata(DriveMetadataUpsert {
+                        drive_id: td.clone(),
+                        account_id: acc_id,
+                        watch_account_id: String::new(),
+                        pool_id: String::new(),
+                        drive_name: sec_name.clone(),
+                        remark: format!("来自 rclone [{}]", sec_name),
+                        is_team_drive: true,
+                    })
+                    .await
+                    .map_err(internal_err)?;
                 drives_added += 1;
             }
         }

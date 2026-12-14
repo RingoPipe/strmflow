@@ -186,6 +186,7 @@
 
   body {
     background-color: rgb(var(--surface-canvas));
+    color: rgb(var(--ink-primary));
     font-family:
       'Inter',
       -apple-system,

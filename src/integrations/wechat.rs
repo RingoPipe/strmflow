@@ -5,7 +5,10 @@ use serde_json::json;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use super::http::{join_url, normalize_base_url};
+use super::http::{
+    join_url, normalize_base_url, send_measured_deferred, validate_target_url, IntegrationOutcome,
+    IntegrationTarget,
+};
 use super::IntegrationDispatcher;
 
 const WECHAT_TOKEN_REFRESH_MARGIN_SECS: u64 = 300;
@@ -110,7 +113,7 @@ async fn get_wechat_access_token(
         appsecret: appsecret.to_string(),
     };
     let tok_url = join_url(proxy, "/cgi-bin/gettoken");
-    dispatcher.validate_outbound_url(&tok_url)?;
+    validate_target_url(dispatcher, IntegrationTarget::Wechat, &tok_url)?;
 
     if let Some(token) = read_cached_wechat_token(dispatcher, &key, failed_token) {
         return Ok(token);
@@ -121,11 +124,11 @@ async fn get_wechat_access_token(
         return Ok(token);
     }
 
-    let tok_resp = dispatcher
+    let tok_req = dispatcher
         .lan_client
         .get(&tok_url)
-        .query(&[("corpid", corpid), ("corpsecret", appsecret)])
-        .send()
+        .query(&[("corpid", corpid), ("corpsecret", appsecret)]);
+    let (tok_resp, mut pending_metric) = send_measured_deferred(IntegrationTarget::Wechat, tok_req)
         .await
         .map_err(|e| anyhow!("获取企微 access_token 请求失败: {}", e.without_url()))?;
     let tok_status = tok_resp.status();
@@ -138,20 +141,36 @@ async fn get_wechat_access_token(
         );
         bail!("获取企微 access_token 失败 (HTTP {})", tok_status.as_u16());
     }
-    let tok_val: serde_json::Value = serde_json::from_str(&tok_body).map_err(|_| {
-        tracing::warn!(
-            status = tok_status.as_u16(),
-            body_snippet = %truncate_body_for_log(&tok_body, 256),
-            "WeChat gettoken returned non-JSON response"
-        );
-        anyhow!("获取企微 access_token 失败 (HTTP {})", tok_status.as_u16())
-    })?;
+    let tok_val: serde_json::Value = match serde_json::from_str(&tok_body) {
+        Ok(val) => val,
+        Err(_) => {
+            if let Some(m) = pending_metric.take() {
+                m.record(IntegrationOutcome::AppError);
+            }
+            tracing::warn!(
+                status = tok_status.as_u16(),
+                body_snippet = %truncate_body_for_log(&tok_body, 256),
+                "WeChat gettoken returned non-JSON response"
+            );
+            bail!("获取企微 access_token 失败 (HTTP {})", tok_status.as_u16());
+        }
+    };
     let tok_errcode = tok_val.get("errcode").and_then(|v| v.as_i64());
-    let access_token = tok_val
+    let access_token = match tok_val
         .get("access_token")
         .and_then(|v| v.as_str())
         .filter(|s| !s.is_empty())
-        .ok_or_else(|| {
+    {
+        Some(token) => {
+            if let Some(m) = pending_metric.take() {
+                m.record(IntegrationOutcome::Success);
+            }
+            token.to_string()
+        }
+        None => {
+            if let Some(m) = pending_metric.take() {
+                m.record(IntegrationOutcome::AppError);
+            }
             tracing::warn!(
                 status = tok_status.as_u16(),
                 errcode = ?tok_errcode,
@@ -159,15 +178,15 @@ async fn get_wechat_access_token(
                 "WeChat gettoken response missing access_token"
             );
             match tok_errcode {
-                Some(code) => anyhow!(
+                Some(code) => bail!(
                     "获取企微 access_token 失败 (HTTP {}, 错误码 {})",
                     tok_status.as_u16(),
                     code
                 ),
-                None => anyhow!("获取企微 access_token 失败 (HTTP {})", tok_status.as_u16()),
+                None => bail!("获取企微 access_token 失败 (HTTP {})", tok_status.as_u16()),
             }
-        })?
-        .to_string();
+        }
+    };
 
     let expires_in_secs = tok_val
         .get("expires_in")
@@ -216,13 +235,13 @@ pub(super) async fn send_wechat(
             bail!("未填写企业微信群机器人 Webhook Key");
         }
         let url = join_url(proxy, "/cgi-bin/webhook/send");
-        dispatcher.validate_outbound_url(&url)?;
-        let r = dispatcher
+        validate_target_url(dispatcher, IntegrationTarget::Wechat, &url)?;
+        let req = dispatcher
             .lan_client
             .post(&url)
             .query(&[("key", wc.bot_webhook_key.trim())])
-            .json(&json!({ "msgtype": "text", "text": { "content": text } }))
-            .send()
+            .json(&json!({ "msgtype": "text", "text": { "content": text } }));
+        let (r, mut pending_metric) = send_measured_deferred(IntegrationTarget::Wechat, req)
             .await
             .map_err(|e| anyhow!("企微机器人请求失败: {}", e.without_url()))?;
         let status = r.status();
@@ -235,16 +254,25 @@ pub(super) async fn send_wechat(
             );
             bail!("企微机器人返回错误 (HTTP {})", status.as_u16());
         }
-        let val: serde_json::Value = serde_json::from_str(&body).map_err(|_| {
-            tracing::warn!(
-                status = status.as_u16(),
-                body_snippet = %truncate_body_for_log(&body, 256),
-                "WeChat webhook_bot returned non-JSON response"
-            );
-            anyhow!("企微机器人返回无效响应 (HTTP {})", status.as_u16())
-        })?;
+        let val: serde_json::Value = match serde_json::from_str(&body) {
+            Ok(val) => val,
+            Err(_) => {
+                if let Some(m) = pending_metric.take() {
+                    m.record(IntegrationOutcome::AppError);
+                }
+                tracing::warn!(
+                    status = status.as_u16(),
+                    body_snippet = %truncate_body_for_log(&body, 256),
+                    "WeChat webhook_bot returned non-JSON response"
+                );
+                bail!("企微机器人返回无效响应 (HTTP {})", status.as_u16());
+            }
+        };
         let errcode = val.get("errcode").and_then(|v| v.as_i64()).unwrap_or(-1);
         if errcode != 0 {
+            if let Some(m) = pending_metric.take() {
+                m.record(IntegrationOutcome::AppError);
+            }
             tracing::warn!(
                 status = status.as_u16(),
                 errcode = errcode,
@@ -256,6 +284,9 @@ pub(super) async fn send_wechat(
                 status.as_u16(),
                 errcode
             );
+        }
+        if let Some(m) = pending_metric.take() {
+            m.record(IntegrationOutcome::Success);
         }
         return Ok("企业微信群机器人推送成功".to_string());
     }
@@ -272,13 +303,13 @@ pub(super) async fn send_wechat(
         wc.touser.trim()
     };
     let send_url = join_url(proxy, "/cgi-bin/message/send");
-    dispatcher.validate_outbound_url(&send_url)?;
+    validate_target_url(dispatcher, IntegrationTarget::Wechat, &send_url)?;
 
     let mut access_token =
         get_wechat_access_token(dispatcher, proxy, corpid, appsecret, None).await?;
 
     for attempt in 0..2 {
-        let send_resp = dispatcher
+        let send_req = dispatcher
             .lan_client
             .post(&send_url)
             .query(&[("access_token", access_token.as_str())])
@@ -287,10 +318,11 @@ pub(super) async fn send_wechat(
                 "msgtype": "text",
                 "agentid": agent_id,
                 "text": { "content": text }
-            }))
-            .send()
-            .await
-            .map_err(|e| anyhow!("企微消息请求失败: {}", e.without_url()))?;
+            }));
+        let (send_resp, mut pending_metric) =
+            send_measured_deferred(IntegrationTarget::Wechat, send_req)
+                .await
+                .map_err(|e| anyhow!("企微消息请求失败: {}", e.without_url()))?;
         let send_status = send_resp.status();
         let send_body = send_resp.text().await.unwrap_or_default();
         if !send_status.is_success() {
@@ -301,20 +333,32 @@ pub(super) async fn send_wechat(
             );
             bail!("企微发送失败 (HTTP {})", send_status.as_u16());
         }
-        let send_val: serde_json::Value = serde_json::from_str(&send_body).map_err(|_| {
-            tracing::warn!(
-                status = send_status.as_u16(),
-                body_snippet = %truncate_body_for_log(&send_body, 256),
-                "WeChat message/send returned non-JSON response"
-            );
-            anyhow!("企微发送失败 (HTTP {})", send_status.as_u16())
-        })?;
+        let send_val: serde_json::Value = match serde_json::from_str(&send_body) {
+            Ok(val) => val,
+            Err(_) => {
+                if let Some(m) = pending_metric.take() {
+                    m.record(IntegrationOutcome::AppError);
+                }
+                tracing::warn!(
+                    status = send_status.as_u16(),
+                    body_snippet = %truncate_body_for_log(&send_body, 256),
+                    "WeChat message/send returned non-JSON response"
+                );
+                bail!("企微发送失败 (HTTP {})", send_status.as_u16());
+            }
+        };
         let errcode = send_val
             .get("errcode")
             .and_then(|v| v.as_i64())
             .unwrap_or(-1);
         if errcode == 0 {
+            if let Some(m) = pending_metric.take() {
+                m.record(IntegrationOutcome::Success);
+            }
             return Ok("企业微信应用消息推送成功".to_string());
+        }
+        if let Some(m) = pending_metric.take() {
+            m.record(IntegrationOutcome::AppError);
         }
         if matches!(errcode, 40001 | 40014 | 42001) {
             invalidate_wechat_token(dispatcher, proxy, corpid, appsecret, &access_token);

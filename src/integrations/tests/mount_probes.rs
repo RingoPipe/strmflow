@@ -37,29 +37,52 @@ async fn test_check_mount_rule_local_sign_file_exists_missing_and_timeout() {
     assert!(missing_err.to_string().contains("不存在"));
 
     // Verify a stalled blocking probe times out cleanly without blocking concurrent Tokio tasks
-    let concurrent_ticks = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
-    let ticks_bg = concurrent_ticks.clone();
+    let probe_entered = Arc::new(tokio::sync::Notify::new());
+    let probe_entered_bg = Arc::clone(&probe_entered);
+    let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+    let concurrent_ticks = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let ticks_bg = Arc::clone(&concurrent_ticks);
     let ticker = tokio::spawn(async move {
+        probe_entered_bg.notified().await;
         for _ in 0..5 {
-            tokio::time::sleep(Duration::from_millis(10)).await;
-            ticks_bg.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            tokio::task::yield_now().await;
+            ticks_bg.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         }
     });
 
+    let probe_entered_closure = Arc::clone(&probe_entered);
     let started = std::time::Instant::now();
     let timeout_err = dispatcher
-        .probe_local_with_timeout("/mnt/stalled_fuse/.sign", Duration::from_millis(80), || {
-            std::thread::sleep(Duration::from_millis(300));
-            true
-        })
+        .probe_local_with_timeout(
+            "/mnt/stalled_fuse/.sign",
+            Duration::from_millis(80),
+            move || {
+                probe_entered_closure.notify_one();
+                let _ = release_rx.recv_timeout(Duration::from_secs(5));
+                true
+            },
+        )
         .await
         .unwrap_err();
     let elapsed = started.elapsed();
-    ticker.await.unwrap();
+
+    // Concurrent Tokio task must complete even while the stalled blocking probe is still parked
+    tokio::time::timeout(Duration::from_secs(2), ticker)
+        .await
+        .expect("concurrent Tokio task must not be blocked by stalled probe")
+        .unwrap();
+    let _ = release_tx.send(());
 
     assert!(timeout_err.to_string().contains("超时"));
-    assert!(elapsed < Duration::from_millis(250));
-    assert!(concurrent_ticks.load(std::sync::atomic::Ordering::Relaxed) >= 3);
+    assert!(
+        elapsed < Duration::from_secs(2),
+        "stalled probe should time out promptly without waiting for blocking thread, took {:?}",
+        elapsed
+    );
+    assert_eq!(
+        concurrent_ticks.load(std::sync::atomic::Ordering::SeqCst),
+        5
+    );
 }
 
 #[tokio::test]
@@ -69,23 +92,28 @@ async fn test_probe_local_with_timeout_deduplicates_in_flight_per_sign_file() {
     let dispatcher = IntegrationDispatcher::new().unwrap();
     let sign_file = "/mnt/fuse_dedupe/.sign";
     let calls = Arc::new(AtomicUsize::new(0));
+    let first_entered = Arc::new(tokio::sync::Notify::new());
     let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
     let release_rx = Arc::new(std::sync::Mutex::new(release_rx));
 
     let c1 = Arc::clone(&calls);
     let r1 = Arc::clone(&release_rx);
+    let e1 = Arc::clone(&first_entered);
     let d1 = dispatcher.clone();
     let first = tokio::spawn(async move {
         d1.probe_local_with_timeout(sign_file, Duration::from_millis(60), move || {
             c1.fetch_add(1, Ordering::SeqCst);
-            let _ = r1.lock().unwrap().recv_timeout(Duration::from_secs(2));
+            e1.notify_one();
+            let _ = r1.lock().unwrap().recv_timeout(Duration::from_secs(5));
             true
         })
         .await
     });
 
-    // Give the first probe a moment to register in-flight
-    tokio::time::sleep(Duration::from_millis(15)).await;
+    // Deterministically wait until the first probe has registered in-flight and started executing
+    tokio::time::timeout(Duration::from_secs(2), first_entered.notified())
+        .await
+        .expect("first probe should enter blocking execution");
 
     // Second probe while first is still in flight must coalesce (no extra spawn_blocking)
     let c2 = Arc::clone(&calls);
@@ -105,19 +133,23 @@ async fn test_probe_local_with_timeout_deduplicates_in_flight_per_sign_file() {
     // Even after both timed out, a third probe while the blocking call is still stuck must still coalesce
     let c3 = Arc::clone(&calls);
     let d3 = dispatcher.clone();
-    let third = tokio::spawn(async move {
-        d3.probe_local_with_timeout(sign_file, Duration::from_secs(2), move || {
-            c3.fetch_add(1, Ordering::SeqCst);
-            false
-        })
-        .await
+    let third = d3.probe_local_with_timeout(sign_file, Duration::from_secs(2), move || {
+        c3.fetch_add(1, Ordering::SeqCst);
+        false
     });
-    tokio::time::sleep(Duration::from_millis(15)).await;
+    tokio::pin!(third);
+
+    // Poll `third` once so it synchronously attaches to the existing in-flight watch receiver
+    tokio::select! {
+        biased;
+        res = &mut third => panic!("third probe should wait on in-flight probe, got {:?}", res),
+        _ = tokio::task::yield_now() => {}
+    }
     assert_eq!(calls.load(Ordering::SeqCst), 1);
 
     // Unblock the single in-flight probe; the waiting third caller should receive its result
     let _ = release_tx.send(());
-    let third_res = third.await.unwrap().unwrap();
+    let third_res = third.await.unwrap();
     assert!(third_res.contains("本地标志文件正常"));
     assert_eq!(calls.load(Ordering::SeqCst), 1);
 

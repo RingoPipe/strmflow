@@ -7,7 +7,10 @@ use sha2::Sha256;
 use std::time::Duration;
 
 use super::events::optimize_downstream_events;
-use super::http::{attach_custom_headers, clamp_timeout_secs};
+use super::http::{
+    attach_custom_headers, clamp_timeout_secs, send_measured, validate_target_url,
+    IntegrationTarget,
+};
 use super::mapping::CompiledPathMappings;
 use super::IntegrationDispatcher;
 
@@ -165,7 +168,7 @@ async fn deliver_webhook_batch(
     } else {
         String::new()
     };
-    let msg = match req.body(body_bytes).send().await {
+    let msg = match send_measured(IntegrationTarget::Webhook, req.body(body_bytes)).await {
         Ok(r) if r.status().is_success() => {
             format!("下游管道 [{}] 投递成功{}", hook.name, batch_suffix)
         }
@@ -255,7 +258,8 @@ pub(super) async fn notify_outbound_webhooks_preoptimized(
         if payloads.is_empty() {
             continue;
         }
-        if let Err(e) = dispatcher.validate_outbound_url(hook.url.trim()) {
+        if let Err(e) = validate_target_url(dispatcher, IntegrationTarget::Webhook, hook.url.trim())
+        {
             logs.push(format!("下游管道 [{}] URL 校验失败: {}", hook.name, e));
             continue;
         }

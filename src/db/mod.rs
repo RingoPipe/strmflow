@@ -9,7 +9,12 @@ mod tasks_logs;
 mod workflows;
 
 pub use accounts::ServiceAccountImportItem;
+pub use drives::{
+    ClearWatchChannelOutcome, ClearedWatchChannel, DriveMetadataUpsert, DriveSettingsUpdate,
+    DriveSettingsUpdateOutcome, WatchChannelCas,
+};
 pub use nodes::DEFAULT_SELF_UPLOAD_TTL_SECS;
+pub use tasks_logs::OverviewCounts;
 
 pub const SQLITE_JOURNAL_SIZE_LIMIT_BYTES: i64 = 64 * 1024 * 1024;
 pub const BULK_WAL_CHECKPOINT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(3);
@@ -226,6 +231,15 @@ pub struct Database {
 
 impl Database {
     pub fn open(path: &Path) -> Result<Self> {
+        Self::open_internal(path, None)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn open_with_config(path: &Path, cfg: &AppConfig) -> Result<Self> {
+        Self::open_internal(path, Some(cfg))
+    }
+
+    fn open_internal(path: &Path, initial_config_override: Option<&AppConfig>) -> Result<Self> {
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent)?;
         }
@@ -244,7 +258,13 @@ impl Database {
 
         let fts5_trigram_enabled = Self::migrate_on_conn(&writer)?;
 
-        let initial_config = Self::load_or_init_config_on_conn(&writer)?;
+        let initial_config = match initial_config_override {
+            #[cfg(test)]
+            Some(cfg) => Self::persist_config_on_conn(&writer, cfg)?,
+            #[cfg(not(test))]
+            Some(_) => unreachable!("initial_config_override is only used in tests"),
+            None => Self::load_or_init_config_on_conn(&writer)?,
+        };
         let initial_pending_approvals: i64 = writer
             .query_row("SELECT COUNT(*) FROM pending_approvals", [], |r| r.get(0))
             .unwrap_or(0);

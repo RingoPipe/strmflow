@@ -6,7 +6,9 @@ use futures::stream::{self, StreamExt};
 use serde_json::json;
 use std::collections::{HashMap, HashSet};
 
-use super::http::{clamp_timeout_secs, join_url};
+use super::http::{
+    clamp_timeout_secs, join_url, send_measured, validate_target_url, IntegrationTarget,
+};
 use super::mapping::{
     compile_regex_rules, parent_dir_str, CompiledPathMappings, CompiledRegexRule,
 };
@@ -176,7 +178,7 @@ pub(super) async fn notify_rclone(
                 } else {
                     format!("{}?_async=true", base_ep)
                 };
-                if let Err(e) = dispatcher.validate_outbound_url(&url) {
+                if let Err(e) = validate_target_url(dispatcher, IntegrationTarget::Rclone, &url) {
                     return (
                         target_idx,
                         vec![format!("Rclone [{}] URL 校验失败: {}", target.name, e)],
@@ -203,7 +205,7 @@ pub(super) async fn notify_rclone(
                             if !t_user.is_empty() {
                                 req = req.basic_auth(&t_user, Some(&t_pass));
                             }
-                            match req.send().await {
+                            match send_measured(IntegrationTarget::Rclone, req).await {
                                 Ok(r) if r.status().is_success() => format!(
                                     "Rclone [{}] 刷新成功 dir='{}' (recursive={}, sync={})",
                                     t_name, dir, recursive, sync_mode
@@ -268,7 +270,7 @@ pub(super) async fn test_or_full_refresh_rclone(
         "/rc/noop"
     };
     let url = join_url(&target.host, ep);
-    dispatcher.validate_outbound_url(&url)?;
+    validate_target_url(dispatcher, IntegrationTarget::Rclone, &url)?;
     let payload = if full_refresh {
         json!({ "dir": "", "recursive": "true", "_async": true })
     } else {
@@ -282,7 +284,9 @@ pub(super) async fn test_or_full_refresh_rclone(
     if !target.username.is_empty() {
         req = req.basic_auth(&target.username, Some(&target.password));
     }
-    let resp = req.send().await.map_err(|e| e.without_url())?;
+    let resp = send_measured(IntegrationTarget::Rclone, req)
+        .await
+        .map_err(|e| e.without_url())?;
     let status = resp.status();
     let txt = resp.text().await.unwrap_or_default();
     if !status.is_success() {
