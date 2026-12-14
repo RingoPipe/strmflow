@@ -137,7 +137,7 @@ export const DeleteApprovalsModal = memo(function DeleteApprovalsModal({
                     <summary className="cursor-pointer hover:text-ink-primary">
                       查看拟删除路径明细 ({allPaths.length} 项)
                     </summary>
-                    <div className="mt-1.5 max-h-36 overflow-y-auto rounded border border-slate-200 dark:border-zinc-800 bg-white dark:bg-zinc-950 p-2 font-mono text-[11px] space-y-0.5">
+                    <div className="mt-1.5 max-h-36 overflow-y-auto rounded border border-slate-200 dark:border-zinc-800 bg-white dark:bg-surface-canvas p-2 font-mono text-[11px] space-y-0.5">
                       {allPaths.slice(0, 100).map((p, idx) => (
                         <div key={idx} className="break-all">
                           {p}

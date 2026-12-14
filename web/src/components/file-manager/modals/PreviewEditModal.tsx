@@ -121,7 +121,7 @@ export function PreviewEditModal({
         </div>
       ) : data?.preview_kind === 'image' ? (
         <div className="flex flex-col items-center gap-3">
-          <div className="w-full rounded-lg border border-slate-200 dark:border-zinc-800 bg-slate-100/70 dark:bg-zinc-950/60 p-3 flex items-center justify-center min-h-[260px]">
+          <div className="w-full rounded-lg border border-slate-200 dark:border-zinc-800 bg-slate-100/70 dark:bg-surface-canvas/60 p-3 flex items-center justify-center min-h-[260px]">
             <img
               src={fileManagerApi.fmRawUrl({ medium, drive_id: driveId, item_id: item.id })}
               alt={data.name}

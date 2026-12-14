@@ -128,7 +128,7 @@ export function PoolCleanupDetailedReport({
         <ScrollableTable
           label="共享盘权限回收清单"
           tableClassName="w-full border-collapse text-xs"
-          className={`rounded-md border border-slate-200 dark:border-zinc-800 bg-white dark:bg-zinc-950 max-h-56 overflow-y-auto ${stickyHeaderScrollCls}`}
+          className={`rounded-md border border-slate-200 dark:border-zinc-800 bg-white dark:bg-surface-canvas max-h-56 overflow-y-auto ${stickyHeaderScrollCls}`}
         >
           <thead>
             <tr>
@@ -179,7 +179,7 @@ export function PoolCleanupDetailedReport({
         <ScrollableTable
           label="域名群组待移出成员清单"
           tableClassName="w-full border-collapse text-xs"
-          className={`rounded-md border border-slate-200 dark:border-zinc-800 bg-white dark:bg-zinc-950 max-h-56 overflow-y-auto ${stickyHeaderScrollCls}`}
+          className={`rounded-md border border-slate-200 dark:border-zinc-800 bg-white dark:bg-surface-canvas max-h-56 overflow-y-auto ${stickyHeaderScrollCls}`}
         >
           <thead>
             <tr>
@@ -225,7 +225,7 @@ export function PoolCleanupDetailedReport({
         <ScrollableTable
           label="GCP 云端 SA 清理清单"
           tableClassName="w-full border-collapse text-xs"
-          className={`rounded-md border border-slate-200 dark:border-zinc-800 bg-white dark:bg-zinc-950 max-h-56 overflow-y-auto ${stickyHeaderScrollCls}`}
+          className={`rounded-md border border-slate-200 dark:border-zinc-800 bg-white dark:bg-surface-canvas max-h-56 overflow-y-auto ${stickyHeaderScrollCls}`}
         >
           <thead>
             <tr>
@@ -273,7 +273,7 @@ export function PoolCleanupDetailedReport({
         <ScrollableTable
           label="本地 SA 清理清单"
           tableClassName="w-full border-collapse text-xs"
-          className={`rounded-md border border-slate-200 dark:border-zinc-800 bg-white dark:bg-zinc-950 max-h-56 overflow-y-auto ${stickyHeaderScrollCls}`}
+          className={`rounded-md border border-slate-200 dark:border-zinc-800 bg-white dark:bg-surface-canvas max-h-56 overflow-y-auto ${stickyHeaderScrollCls}`}
         >
           <thead>
             <tr>

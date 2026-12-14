@@ -6,7 +6,7 @@ export function ExecutionSummaryCards({ summaryStats }: { summaryStats: Executio
       <div className="rounded-xl border border-slate-200/90 dark:border-zinc-800 surface-card px-5 py-4">
         <div className="text-xs font-medium text-ink-muted">有效执行批次</div>
         <div className="mt-2 flex items-baseline gap-2">
-          <span className="text-2xl font-bold font-mono text-slate-900 dark:text-zinc-50">
+          <span className="text-2xl font-bold font-mono text-slate-900 dark:text-ink-primary">
             {summaryStats.effectiveCount}
           </span>
           {summaryStats.hiddenEmptyCount > 0 && (

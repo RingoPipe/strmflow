@@ -66,7 +66,7 @@ export function LiveLogsView({ notify }: { notify: LogsNotifyFn }) {
   const rowVirtualizer = useVirtualizer({
     count: filteredLogs.length,
     getScrollElement: () => scrollContainerRef.current,
-    estimateSize: () => 26,
+    estimateSize: () => 44,
     overscan: 12,
     initialRect: DEFAULT_VIRTUAL_INITIAL_RECT,
     observeElementRect: observeVirtualElementRect,
@@ -254,10 +254,10 @@ export function LiveLogsView({ notify }: { notify: LogsNotifyFn }) {
         aria-live={paused ? 'off' : 'polite'}
         aria-relevant="additions"
         aria-label="实时运行日志"
-        className="flex-1 min-h-[240px] overflow-y-auto rounded-xl border border-slate-800 bg-[#0B1120] p-4 font-mono text-xs"
+        className="flex-1 min-h-[240px] overflow-y-auto rounded-xl border border-border-default bg-surface-terminal p-2.5 sm:p-4 font-mono text-xs"
       >
         {filteredLogs.length === 0 ? (
-          <div className="py-16 text-center text-slate-400">暂无日志</div>
+          <div className="py-16 text-center text-[#8b95a8]">暂无日志</div>
         ) : (
           <div
             style={{
@@ -281,20 +281,26 @@ export function LiveLogsView({ notify }: { notify: LogsNotifyFn }) {
                     width: '100%',
                     transform: `translateY(${virtualRow.start}px)`,
                   }}
-                  className="flex items-start gap-2.5 px-1.5 py-0.5 rounded leading-relaxed text-slate-200 hover:bg-slate-800/40"
+                  className="flex flex-col sm:flex-row sm:items-start gap-1 sm:gap-2.5 px-2 py-2 sm:py-0.5 rounded-md border-b border-white/[0.045] sm:border-b-0 leading-relaxed text-[#d6dce6] hover:bg-white/[0.035]"
                 >
-                  <span className="shrink-0 text-slate-400 tabular-nums select-none">
-                    {l.formattedTime}
+                  <div className="flex items-center gap-1.5 sm:contents min-w-0">
+                    <span className="shrink-0 text-[11px] sm:text-xs text-slate-400 tabular-nums select-none">
+                      {l.formattedTime}
+                    </span>
+                    <span
+                      className={`shrink-0 rounded px-1.5 py-0.5 sm:py-0 font-medium text-[10.5px] sm:text-[11.5px] leading-tight ${logLevelBadgeClass(
+                        l.level
+                      )}`}
+                    >
+                      [{l.level}]
+                    </span>
+                    <span className="truncate sm:shrink-0 text-[11px] sm:text-xs text-[#9db4e6]">
+                      [{l.scope}]
+                    </span>
+                  </div>
+                  <span className="break-words text-[12.5px] sm:text-xs leading-[1.6] text-[#d6dce6] sm:min-w-0 sm:flex-1">
+                    {l.message}
                   </span>
-                  <span
-                    className={`shrink-0 rounded px-1.5 font-medium text-[11.5px] ${logLevelBadgeClass(
-                      l.level
-                    )}`}
-                  >
-                    [{l.level}]
-                  </span>
-                  <span className="shrink-0 text-indigo-300">[{l.scope}]</span>
-                  <span className="break-all text-slate-200">{l.message}</span>
                 </div>
               );
             })}

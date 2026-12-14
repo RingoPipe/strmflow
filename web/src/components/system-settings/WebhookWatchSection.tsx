@@ -68,7 +68,7 @@ export function WebhookWatchSection({ draft, onChange }: WebhookWatchSectionProp
           <FieldInput
             readOnly
             value={gdCallback}
-            className={`${inputCls} font-mono text-xs bg-slate-50 dark:bg-zinc-950 flex-1`}
+            className={`${inputCls} font-mono text-xs bg-slate-50 dark:bg-surface-canvas flex-1`}
           />
           <CopyButton text={gdCallback} />
         </div>

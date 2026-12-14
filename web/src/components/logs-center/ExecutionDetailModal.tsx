@@ -62,7 +62,7 @@ export function ExecutionDetailModal({
           </div>
         )}
 
-        <div className="max-h-80 overflow-y-auto rounded-lg bg-slate-950 p-3.5 font-mono text-xs space-y-1.5">
+        <div className="max-h-80 overflow-y-auto rounded-lg bg-surface-terminal p-3.5 font-mono text-xs space-y-1.5">
           {detail.st.sample_actions?.length ? (
             detail.st.sample_actions.map((line, idx) => (
               <div

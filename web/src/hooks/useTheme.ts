@@ -3,7 +3,7 @@ import { type SetStateAction, useCallback, useEffect, useRef, useState } from 'r
 const THEME_STORAGE_KEY = 'strmflow_theme';
 const DARK_MEDIA_QUERY = '(prefers-color-scheme: dark)';
 const LIGHT_THEME_COLOR = '#f4f6f9';
-const DARK_THEME_COLOR = '#09090b';
+const DARK_THEME_COLOR = '#16181d';
 
 type StoredTheme = 'dark' | 'light' | null;
 

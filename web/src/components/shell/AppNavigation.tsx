@@ -93,7 +93,7 @@ const SidebarBody = memo(function SidebarBody({
           <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-gradient-to-b from-blue-500 to-blue-600 text-white shadow-sm shadow-blue-600/25 ring-1 ring-inset ring-white/20">
             <Layers className="h-4 w-4" aria-hidden="true" />
           </div>
-          <span className="text-[15px] font-bold leading-none tracking-tight text-slate-900 dark:text-zinc-50">
+          <span className="text-[15px] font-bold leading-none tracking-tight text-slate-900 dark:text-ink-primary">
             StrmFlow
           </span>
         </div>
