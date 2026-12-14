@@ -6,6 +6,17 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 ## [Unreleased]
 
+## [v0.3.1] - 2026-12-15
+
+### 修复
+- 修复 Docker Socket 面板自更新在 `POST /containers/create` 返回 `201 Created` 后因等待 Unix Socket EOF 而卡死 30 秒超时的问题；改为按 HTTP `Content-Length` / `Transfer-Encoding: chunked` 帧边界即时返回，并将创建超时放宽至 60 秒。
+- 修复 Telegram 自定义模板编辑框因复用单行 `inputCls`（固定 `h-9` 高度）被压扁为两行的问题，改为多行可拉伸代码区并支持光标处插入变量与自动载入当前预设。
+- 重构 Telegram 气泡预览为自适应浅色/暗色主题的真实聊天窗口画布（浅色白气泡、暗色柔和石墨、真实气泡宽度与 Emby 模拟海报头图），并修复「消息格式」标签折行。
+
+### 变更
+- 发布流水线（`release.yml`）升级为 Linux 优先秒发：`linux-amd64` / `linux-arm64` 与 Linux CI 并行完成后立即公开 Release，`windows-amd64` 与单机 `macos (arm64 + amd64)` 后台异步增补并自动收敛 `SHA256SUMS.txt`。
+- `dev` 分支 CI 跳过覆盖率插桩与 Windows 串行并启用 `cancel-in-progress`，日常集成构建耗时缩短至约 3–5 分钟。
+
 ## [v0.3.0] - 2026-12-15
 
 ### 新增
