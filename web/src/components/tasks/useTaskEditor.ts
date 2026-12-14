@@ -197,13 +197,7 @@ export function useTaskEditor({
     setRunningTaskId(task.id);
     setRunningLabel(label);
     try {
-      const startedRes = await tasksApi.startRunTask(
-        task.id,
-        mode,
-        false,
-        dryRun,
-        duplicatePolicy
-      );
+      const startedRes = await tasksApi.startRunTask(task.id, mode, false, dryRun, duplicatePolicy);
       scheduleJobPoll(250);
       if (!startedRes.started) {
         notify('info', startedRes.message || `任务「${task.name}」已有正在运行的后台同步任务`);
