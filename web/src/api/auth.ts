@@ -1,6 +1,6 @@
 import type { ActiveJob } from '../types/common';
 import type { DashboardMediaResp, OverviewResp } from '../types/dashboard';
-import type { AppConfig } from '../types/config';
+import type { AppConfig, UpdateApplyResult, UpdateStatusSnapshot } from '../types/config';
 import { type ApiRequestOptions, purgeLegacyStoredToken, req } from './client';
 
 export const authApi = {
@@ -40,4 +40,24 @@ export const authApi = {
       signal: opts?.signal,
     });
   },
+  getUpdateStatus: (opts?: ApiRequestOptions & { channel?: string }) => {
+    const qs = opts?.channel ? `?channel=${encodeURIComponent(opts.channel)}` : '';
+    return req<UpdateStatusSnapshot>(`/api/system/update/status${qs}`, {
+      signal: opts?.signal,
+    });
+  },
+  checkUpdate: (channel?: string) =>
+    req<UpdateStatusSnapshot>('/api/system/update/check', {
+      method: 'POST',
+      body: JSON.stringify(channel ? { channel } : {}),
+    }),
+  applyUpdate: (payload?: {
+    channel?: string;
+    allow_channel_switch?: boolean;
+    force_while_busy?: boolean;
+  }) =>
+    req<UpdateApplyResult>('/api/system/update/apply', {
+      method: 'POST',
+      body: JSON.stringify(payload || {}),
+    }),
 };

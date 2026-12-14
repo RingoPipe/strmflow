@@ -240,7 +240,16 @@ impl BlockingReadDb {
         let pending_approvals: i64 =
             conn.query_row("SELECT COUNT(*) FROM pending_approvals", [], |r| r.get(0))?;
         let (today_completed_tasks, history_completed_tasks) =
-            count_completed_runs_on_conn(&conn, Utc::now()).unwrap_or((0, 0));
+            match count_completed_runs_on_conn(&conn, Utc::now()) {
+                Ok(counts) => counts,
+                Err(err) => {
+                    tracing::warn!(
+                        error = %err,
+                        "get_overview_counts failed to count completed runs; falling back to (0, 0)"
+                    );
+                    (0, 0)
+                }
+            };
 
         Ok(OverviewCounts {
             total_accounts: total_accounts.max(0) as usize,

@@ -363,12 +363,22 @@ pub(super) async fn notify_emby_changes(
         return Vec::new();
     }
     let optimized = optimize_downstream_events(events, protected_roots);
+    notify_emby_changes_preoptimized(dispatcher, servers, &optimized, events, protected_roots).await
+}
+
+pub(super) async fn notify_emby_changes_preoptimized(
+    dispatcher: &IntegrationDispatcher,
+    servers: &[EmbyServerConfig],
+    optimized: &[DownstreamChangeEvent],
+    raw_events: &[DownstreamChangeEvent],
+    protected_roots: &[String],
+) -> Vec<String> {
     let has_sub_targets = servers.iter().any(|s| {
         s.enabled
             && s.sync_subtitles_via_strm_assistant
             && !s.host.trim().is_empty()
             && !s.api_key.trim().is_empty()
-    }) && events
+    }) && raw_events
         .iter()
         .any(|e| is_external_subtitle_path(&e.local_path));
     if optimized.is_empty() && !has_sub_targets {
@@ -378,10 +388,9 @@ pub(super) async fn notify_emby_changes(
     let server_jobs: Vec<_> = servers
         .iter()
         .filter(|s| s.enabled && !s.host.trim().is_empty() && !s.api_key.trim().is_empty())
-        .filter_map(|srv| build_server_change_job(srv, &optimized, events, protected_roots))
+        .filter_map(|srv| build_server_change_job(srv, optimized, raw_events, protected_roots))
         .collect();
-
-    let raw_event_count = events.len();
+    let raw_event_count = raw_events.len();
     let mut per_server_logs: Vec<(usize, Vec<String>)> =
         stream::iter(server_jobs.into_iter().enumerate())
             .map(|(srv_idx, job)| async move {

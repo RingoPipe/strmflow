@@ -207,16 +207,17 @@ fn is_strm_file_entry(entry: &walkdir::DirEntry) -> bool {
             .unwrap_or(false)
 }
 
-/// Counts surviving main `.strm` files inside `dir` (recursively),
-/// ignoring `trailers/` subfolder so trailer `.strm` files never block folder GC.
-pub fn count_surviving_main_strms(dir: &Path) -> usize {
+/// Counts surviving main `.strm` files inside `dir` (recursively), stopping once `limit`
+/// files are found when `limit` is `Some(max)`. Ignores `trailers/`, `extras/`, and
+/// `sample/` subdirectories.
+pub fn count_surviving_main_strms_up_to(dir: &Path, limit: Option<usize>) -> usize {
     #[cfg(test)]
     {
         let map =
             COUNT_SURVIVING_CALLS_BY_DIR.get_or_init(|| parking_lot::Mutex::new(HashMap::new()));
         *map.lock().entry(dir.to_path_buf()).or_insert(0) += 1;
     }
-    if !dir.exists() {
+    if limit == Some(0) || !dir.exists() {
         return 0;
     }
     let mut count = 0usize;
@@ -227,9 +228,20 @@ pub fn count_surviving_main_strms(dir: &Path) -> usize {
     {
         if is_strm_file_entry(&entry) {
             count += 1;
+            if let Some(max) = limit {
+                if count >= max {
+                    break;
+                }
+            }
         }
     }
     count
+}
+
+/// Counts surviving main `.strm` files inside `dir` (recursively),
+/// ignoring `trailers/` subfolder so trailer `.strm` files never block folder GC.
+pub fn count_surviving_main_strms(dir: &Path) -> usize {
+    count_surviving_main_strms_up_to(dir, None)
 }
 
 /// Early-exit check returning `true` on the first surviving main `.strm` file inside `dir`,
