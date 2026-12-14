@@ -6,6 +6,20 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 ## [Unreleased]
 
+## [v0.3.2] - 2026-12-15
+
+### 新增
+- Web 面板新增统一的骨架屏预设组件（卡片、表格、日志、统计摘要与配置表单），在各核心页面首次加载期间提供一致的占位过渡体验，消除白屏闪烁。
+
+### 修复
+- 为 Google Drive HTTP 客户端与 SA 权限配置流程补全 `read_only_lock` 写保护校验，拦截开启只读锁后通过 `PATCH` / `DELETE` 对 Drive 权限发起的任何变更，同时保持 GCP、组织群组与 dry-run 流程不受影响。
+- 为 9 个核心配置弹窗（同步任务、存储、网盘、账号、Emby、Rclone、工作流、通知通道及模板等）补充未保存离开拦截（dirty guard）、防连点提交锁与行内校验反馈，防止误关丢失草稿或重复提交。
+- 修复 `release.yml` 下载发布归档时 `release-*` 通配符误匹配前端构建产物的问题，将前端中间产物更名为 `web-dist`，避免 Release 附件出现多余的 `index.html`。
+
+### 变更
+- 升级内置 `rusqlite` 至 `0.44.0`、`lucide-react` 至 `1.90.0`、`postcss` 至 `8.5.35`，并将 `release.yml` 的 `actions/setup-node` 与 `pnpm/action-setup` 分别升级至 `v7` / `v6`。
+- 在 `.github/dependabot.yml` 中忽略无效的 `dtolnay/rust-toolchain` 占位版本号更新。
+
 ## [v0.3.1] - 2026-12-15
 
 ### 修复

@@ -1,6 +1,6 @@
 [package]
 name = "strmflow"
-version = "0.3.1"
+version = "0.3.2"
 edition = "2021"
 description = "Unified Cloud Drive Directory Tree Monitor & Intelligent STRM Sync Engine"
 authors = ["StrmFlow"]
