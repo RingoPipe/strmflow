@@ -973,3 +973,308 @@ fn test_recursive_subtree_ctes_terminate_on_cycles_and_self_parent() {
         "unrelated healthy node must survive cyclic deletions"
     );
 }
+
+#[test]
+fn test_list_drive_nodes_for_scope_edge_cases() {
+    let tmp = TempDir::new().unwrap();
+    let db = Database::open(&tmp.path().join("scoped_snapshot.db"))
+        .unwrap()
+        .blocking();
+    let drive = sample_drive("drv_scope", "ScopeDrive");
+    db.upsert_drive(&drive).unwrap();
+
+    let mut trashed_child = sample_node("f_trashed", "drv_scope", "d_mov_1", "ghost.mkv", false);
+    trashed_child.trashed = true;
+
+    let nodes = vec![
+        // Duplicate intermediate folders: Media
+        sample_node("d_media_1", "drv_scope", "drv_scope", "Media", true),
+        sample_node("d_media_2", "drv_scope", "drv_scope", "Media", true),
+        // Duplicate target folders under d_media_1 and another under d_media_2
+        sample_node("d_mov_1", "drv_scope", "d_media_1", "Movies", true),
+        sample_node("d_mov_2", "drv_scope", "d_media_1", "Movies", true),
+        sample_node("d_mov_3", "drv_scope", "d_media_2", "Movies", true),
+        sample_node("d_mov_sub", "drv_scope", "d_mov_1", "Action", true),
+        sample_node("f_mov_1", "drv_scope", "d_mov_1", "a.mkv", false),
+        sample_node("f_mov_sub", "drv_scope", "d_mov_sub", "b.mkv", false),
+        sample_node("f_mov_2", "drv_scope", "d_mov_2", "c.mkv", false),
+        sample_node("f_mov_3", "drv_scope", "d_mov_3", "d.mkv", false),
+        trashed_child,
+        // Unrelated branch that must be excluded for scoped reads
+        sample_node("d_other", "drv_scope", "drv_scope", "Other", true),
+        sample_node("f_other", "drv_scope", "d_other", "ignore.mkv", false),
+        // Sanitized segment folders (slash, backslash, dot, double-dot, empty)
+        sample_node("d_san", "drv_scope", "drv_scope", "Sanitized", true),
+        sample_node("d_slash", "drv_scope", "d_san", "Sci/Fi", true),
+        sample_node("f_slash", "drv_scope", "d_slash", "dune.mkv", false),
+        sample_node("d_bslash", "drv_scope", "d_san", r"Back\Slash", true),
+        sample_node("f_bslash", "drv_scope", "d_bslash", "bs.mkv", false),
+        sample_node("d_dot", "drv_scope", "d_san", ".", true),
+        sample_node("f_dot", "drv_scope", "d_dot", "dot.mkv", false),
+        sample_node("d_ddot", "drv_scope", "d_san", "..", true),
+        sample_node("f_ddot", "drv_scope", "d_ddot", "ddot.mkv", false),
+        sample_node("d_empty", "drv_scope", "d_san", "", true),
+        sample_node("f_empty", "drv_scope", "d_empty", "empty.mkv", false),
+        // File prefix cases: single file vs duplicate files with sibling
+        sample_node("d_files", "drv_scope", "drv_scope", "Files", true),
+        sample_node("f_single", "drv_scope", "d_files", "solo.mkv", false),
+        sample_node("f_dup_a", "drv_scope", "d_files", "dup.mkv", false),
+        sample_node("f_dup_b", "drv_scope", "d_files", "dup.mkv", false),
+        sample_node("f_sib", "drv_scope", "d_files", "dup (1).mkv", false),
+    ];
+    db.replace_drive_tree(&drive, &nodes).unwrap();
+
+    // Empty rel_segments returns the entire active drive tree (excluding trashed rows).
+    let full_scope = db.list_drive_nodes_for_scope("drv_scope", &[]).unwrap();
+    let full_all = db.list_all_drive_nodes("drv_scope").unwrap();
+    let full_scope_ids: HashSet<String> = full_scope.iter().map(|n| n.id.clone()).collect();
+    let full_all_ids: HashSet<String> = full_all.iter().map(|n| n.id.clone()).collect();
+    assert_eq!(full_scope_ids, full_all_ids);
+    assert!(!full_scope_ids.contains("f_trashed"));
+
+    // Nested duplicate folders along prefix expand all matching branches and exclude unrelated trees.
+    let nested = db
+        .list_drive_nodes_for_scope("drv_scope", &["Media", "Movies"])
+        .unwrap();
+    let nested_ids: HashSet<String> = nested.iter().map(|n| n.id.clone()).collect();
+    let expected_nested: HashSet<String> = [
+        "drv_scope",
+        "d_media_1",
+        "d_media_2",
+        "d_mov_1",
+        "d_mov_2",
+        "d_mov_3",
+        "d_mov_sub",
+        "f_mov_1",
+        "f_mov_sub",
+        "f_mov_2",
+        "f_mov_3",
+    ]
+    .into_iter()
+    .map(String::from)
+    .collect();
+    assert_eq!(nested_ids, expected_nested);
+    assert_eq!(nested.len(), expected_nested.len());
+
+    // Sanitized segments match raw Drive names containing '/', '\', '.', '..', or empty names.
+    for (seg, expected_dir, expected_file) in [
+        ("Sci\u{FF0F}Fi", "d_slash", "f_slash"),
+        ("Back\u{FF3C}Slash", "d_bslash", "f_bslash"),
+        ("\u{FF0E}", "d_dot", "f_dot"),
+        ("\u{FF0E}\u{FF0E}", "d_ddot", "f_ddot"),
+        ("_", "d_empty", "f_empty"),
+    ] {
+        let rows = db
+            .list_drive_nodes_for_scope("drv_scope", &["Sanitized", seg])
+            .unwrap();
+        let ids: HashSet<String> = rows.iter().map(|n| n.id.clone()).collect();
+        let expected: HashSet<String> = ["drv_scope", "d_san", expected_dir, expected_file]
+            .into_iter()
+            .map(String::from)
+            .collect();
+        assert_eq!(ids, expected, "sanitized segment {:?} mismatch", seg);
+    }
+
+    // Missing intermediate or final prefix returns an empty list.
+    assert!(db
+        .list_drive_nodes_for_scope("drv_scope", &["NoSuchDir", "Movies"])
+        .unwrap()
+        .is_empty());
+    assert!(db
+        .list_drive_nodes_for_scope("drv_scope", &["Media", "NoSuchLeaf"])
+        .unwrap()
+        .is_empty());
+    assert!(db
+        .list_drive_nodes_for_scope("drv_missing", &["Media"])
+        .unwrap()
+        .is_empty());
+
+    // Single file prefix loads root, ancestors, and the matched file without unrelated siblings.
+    let single_file = db
+        .list_drive_nodes_for_scope("drv_scope", &["Files", "solo.mkv"])
+        .unwrap();
+    let single_ids: HashSet<String> = single_file.iter().map(|n| n.id.clone()).collect();
+    let expected_single: HashSet<String> = ["drv_scope", "d_files", "f_single"]
+        .into_iter()
+        .map(String::from)
+        .collect();
+    assert_eq!(single_ids, expected_single);
+
+    // Duplicate file prefix loads direct siblings of the parent folder for RenameKeepAll checks.
+    let dup_file = db
+        .list_drive_nodes_for_scope("drv_scope", &["Files", "dup.mkv"])
+        .unwrap();
+    let dup_ids: HashSet<String> = dup_file.iter().map(|n| n.id.clone()).collect();
+    let expected_dup: HashSet<String> = [
+        "drv_scope",
+        "d_files",
+        "f_single",
+        "f_dup_a",
+        "f_dup_b",
+        "f_sib",
+    ]
+    .into_iter()
+    .map(String::from)
+    .collect();
+    assert_eq!(dup_ids, expected_dup);
+
+    // Parent cycles inside the matched scope terminate cleanly with deduplicated rows.
+    db.upsert_node(&sample_node(
+        "d_cyc_root",
+        "drv_scope",
+        "drv_scope",
+        "Cyclic",
+        true,
+    ))
+    .unwrap();
+    db.upsert_node(&sample_node(
+        "d_cyc_a",
+        "drv_scope",
+        "d_cyc_root",
+        "LoopA",
+        true,
+    ))
+    .unwrap();
+    db.upsert_node(&sample_node(
+        "d_cyc_b",
+        "drv_scope",
+        "d_cyc_a",
+        "LoopB",
+        true,
+    ))
+    .unwrap();
+    db.upsert_node(&sample_node(
+        "f_cyc",
+        "drv_scope",
+        "d_cyc_b",
+        "loop.mkv",
+        false,
+    ))
+    .unwrap();
+    db.update_node_parent("d_cyc_root", "d_cyc_b").unwrap();
+    // Keep one valid entry point under drv_scope pointing into the cycle.
+    db.upsert_node(&sample_node(
+        "d_cyc_entry",
+        "drv_scope",
+        "drv_scope",
+        "CyclicEntry",
+        true,
+    ))
+    .unwrap();
+    db.update_node_parent("d_cyc_a", "d_cyc_entry").unwrap();
+    db.update_node_parent("d_cyc_entry", "drv_scope").unwrap();
+    db.update_node_parent("d_cyc_root", "d_cyc_b").unwrap();
+    // Create cycle d_cyc_a <-> d_cyc_b reachable from d_cyc_entry.
+    db.upsert_node(&sample_node(
+        "d_cyc_c",
+        "drv_scope",
+        "d_cyc_b",
+        "LoopC",
+        true,
+    ))
+    .unwrap();
+    db.update_node_parent("d_cyc_a", "d_cyc_c").unwrap();
+    db.upsert_node(&sample_node(
+        "d_cyc_bridge",
+        "drv_scope",
+        "d_cyc_entry",
+        "Bridge",
+        true,
+    ))
+    .unwrap();
+    db.update_node_parent("d_cyc_b", "d_cyc_bridge").unwrap();
+
+    let cyclic = db
+        .list_drive_nodes_for_scope("drv_scope", &["CyclicEntry"])
+        .unwrap();
+    let cyclic_ids: HashSet<String> = cyclic.iter().map(|n| n.id.clone()).collect();
+    assert_eq!(cyclic.len(), cyclic_ids.len());
+    assert!(cyclic_ids.contains("drv_scope"));
+    assert!(cyclic_ids.contains("d_cyc_entry"));
+    assert!(cyclic_ids.contains("d_cyc_bridge"));
+    assert!(cyclic_ids.contains("d_cyc_b"));
+    assert!(cyclic_ids.contains("d_cyc_c"));
+    assert!(cyclic_ids.contains("d_cyc_a"));
+    assert!(cyclic_ids.contains("f_cyc"));
+    assert!(!cyclic_ids.contains("d_other"));
+}
+
+#[tokio::test]
+async fn test_commit_cloud_transfer_batch_atomic_mutations_counts_and_paths() {
+    let tmp = TempDir::new().unwrap();
+    let db = Database::open(&tmp.path().join("cloud_transfer_batch.db")).unwrap();
+    let src_drive = sample_drive("drv_src", "SrcRoot");
+    let dst_drive = sample_drive("drv_dst", "DstRoot");
+    db.upsert_drive(&src_drive).await.unwrap();
+    db.upsert_drive(&dst_drive).await.unwrap();
+
+    db.replace_drive_tree(
+        &src_drive,
+        &[
+            sample_node("src_dir", "drv_src", "drv_src", "OldDir", true),
+            sample_node("src_child", "drv_src", "src_dir", "child.mkv", false),
+            sample_node("src_file", "drv_src", "drv_src", "single.mkv", false),
+            sample_node("src_keep", "drv_src", "drv_src", "keep.mkv", false),
+        ],
+    )
+    .await
+    .unwrap();
+    db.replace_drive_tree(
+        &dst_drive,
+        &[
+            sample_node("dst_dir_a", "drv_dst", "drv_dst", "DirA", true),
+            sample_node("dst_dir_b", "drv_dst", "drv_dst", "DirB", true),
+            sample_node("dst_mv", "drv_dst", "dst_dir_a", "moved.mkv", false),
+        ],
+    )
+    .await
+    .unwrap();
+
+    db.reset_query_stats();
+    let batch = crate::db::CloudTransferDbBatch {
+        upserts: vec![sample_node(
+            "dst_copied",
+            "drv_dst",
+            "dst_dir_b",
+            "copied.mkv",
+            false,
+        )],
+        parent_updates: vec![("dst_mv".to_string(), "dst_dir_b".to_string())],
+        deleted_dir_ids: vec!["src_dir".to_string()],
+        deleted_file_ids: vec!["src_file".to_string()],
+        refresh_drive_ids: vec!["drv_dst".to_string(), "drv_src".to_string()],
+        resolve_path_ids: vec!["dst_copied".to_string(), "dst_mv".to_string()],
+    };
+    let resolved = db.commit_cloud_transfer_batch(batch).await.unwrap();
+    let qstats = db.query_stats();
+
+    assert_eq!(qstats.blocking_write_calls, 1);
+    assert_eq!(qstats.commit_cloud_transfer_batch_calls, 1);
+    assert_eq!(
+        resolved.get("dst_copied").and_then(|v| v.as_deref()),
+        Some("/DstRoot/DirB/copied.mkv")
+    );
+    assert_eq!(
+        resolved.get("dst_mv").and_then(|v| v.as_deref()),
+        Some("/DstRoot/DirB/moved.mkv")
+    );
+
+    assert!(db.get_node("src_dir").await.unwrap().is_none());
+    assert!(db.get_node("src_child").await.unwrap().is_none());
+    assert!(db.get_node("src_file").await.unwrap().is_none());
+    assert!(db.get_node("src_keep").await.unwrap().is_some());
+    assert_eq!(
+        db.get_node("dst_mv").await.unwrap().unwrap().parent_id,
+        "dst_dir_b"
+    );
+    assert!(db.get_node("dst_copied").await.unwrap().is_some());
+
+    assert_eq!(
+        db.get_drive("drv_src").await.unwrap().unwrap().total_nodes,
+        1
+    );
+    assert_eq!(
+        db.get_drive("drv_dst").await.unwrap().unwrap().total_nodes,
+        4
+    );
+}

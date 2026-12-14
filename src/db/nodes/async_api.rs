@@ -1,4 +1,4 @@
-use crate::db::Database;
+use crate::db::{CloudTransferDbBatch, Database};
 use crate::models::CloudNode;
 use anyhow::Result;
 use std::collections::HashMap;
@@ -91,6 +91,23 @@ impl Database {
             .await
     }
 
+    pub async fn list_drive_nodes_for_scope<S: AsRef<str>>(
+        &self,
+        drive_id: &str,
+        rel_segments: &[S],
+    ) -> Result<Vec<CloudNode>> {
+        let drive_id = drive_id.to_string();
+        let owned: Vec<String> = rel_segments
+            .iter()
+            .map(|s| s.as_ref().to_string())
+            .collect();
+        self.run_blocking(move |db| {
+            let refs: Vec<&str> = owned.iter().map(String::as_str).collect();
+            db.list_drive_nodes_for_scope(&drive_id, &refs)
+        })
+        .await
+    }
+
     pub async fn refresh_drive_stats_and_token(
         &self,
         drive_id: &str,
@@ -126,6 +143,17 @@ impl Database {
             )
         })
         .await
+    }
+
+    pub async fn commit_cloud_transfer_batch(
+        &self,
+        batch: CloudTransferDbBatch,
+    ) -> Result<HashMap<String, Option<String>>> {
+        if batch.is_empty() {
+            return Ok(HashMap::new());
+        }
+        self.run_blocking_write(move |db| db.commit_cloud_transfer_batch(&batch))
+            .await
     }
 
     pub async fn count_subtree_files(&self, folder_id: &str) -> Result<usize> {
