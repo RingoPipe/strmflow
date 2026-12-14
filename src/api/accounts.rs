@@ -653,13 +653,13 @@ async fn discover_drives(
         .gdrive
         .fetch_account_email(&acc)
         .await
-        .map_err(internal_err)?;
+        .map_err(bad_request_err)?;
     let shared_drives = st
         .coord
         .gdrive
         .list_accessible_shared_drives(&acc)
         .await
-        .map_err(internal_err)?;
+        .map_err(bad_request_err)?;
     Ok(Json(json!({
         "email": mask_email(&email),
         "shared_drives": shared_drives

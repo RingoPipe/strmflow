@@ -551,6 +551,7 @@ async fn test_pools_crud_validation_and_unbind_lifecycle() {
         (reqwest::Method::POST, "/api/pools/missing-pool/test"),
         (reqwest::Method::POST, "/api/pools/missing-pool/probe-roles"),
         (reqwest::Method::GET, "/api/pools/missing-pool/sa-emails"),
+        (reqwest::Method::DELETE, "/api/pools/missing-pool"),
     ] {
         let resp = srv
             .client

@@ -552,7 +552,7 @@ async fn emby_force_refresh(
             },
         )
         .await
-        .map_err(internal_err)?;
+        .map_err(bad_request_err)?;
     for m in &msgs {
         st.coord.emit_log("SUCCESS", "EmbyForceRefresh", m.clone());
     }

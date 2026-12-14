@@ -687,7 +687,7 @@ async fn apply_system_update(
             move || coord_shutdown.request_graceful_shutdown(),
         )
         .await
-        .map_err(internal_err)?;
+        .map_err(bad_request_err)?;
     st.coord.emit_log(
         "SUCCESS",
         "SystemUpdate",
