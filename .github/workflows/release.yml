@@ -19,7 +19,7 @@ jobs:
     uses: ./.github/workflows/ci-checks.yml
     with:
       run_windows: true
-      upload_web_dist: true
+      upload_web_dist: false
       run_coverage: false
 
   security-audit:
@@ -28,9 +28,43 @@ jobs:
     with:
       frontend_prod_only: true
 
+  build-web:
+    name: Build Frontend Assets
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+          cache-dependency-path: web/pnpm-lock.yaml
+
+      - name: Install frontend dependencies
+        working-directory: web
+        run: pnpm install --frozen-lockfile
+
+      - name: Build frontend
+        working-directory: web
+        run: pnpm run build
+
+      - name: Upload frontend dist artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: release-web-dist
+          path: web/dist
+          retention-days: 1
+          if-no-files-found: error
+
   build-binary:
     name: build-binary (${{ matrix.asset_label }})
-    needs: ci-checks
+    needs: build-web
     timeout-minutes: 45
     strategy:
       fail-fast: false
@@ -51,16 +85,6 @@ jobs:
             asset_label: windows-amd64
             binary: strmflow.exe
             archive_ext: zip
-          - os: macos-latest
-            target: aarch64-apple-darwin
-            asset_label: macos-arm64
-            binary: strmflow
-            archive_ext: tar.gz
-          - os: macos-latest
-            target: x86_64-apple-darwin
-            asset_label: macos-amd64
-            binary: strmflow
-            archive_ext: tar.gz
     runs-on: ${{ matrix.os }}
     env:
       CARGO_TERM_COLOR: always
@@ -94,7 +118,7 @@ jobs:
       - name: Download frontend dist artifact
         uses: actions/download-artifact@v8
         with:
-          name: web-dist
+          name: release-web-dist
           path: web/dist
 
       - name: Setup Rust toolchain
@@ -412,3 +436,87 @@ jobs:
           prerelease: ${{ contains(github.ref_name, '-') }}
           fail_on_unmatched_files: true
           files: release-assets/*
+
+  build-macos-backfill:
+    name: build-macos-backfill (arm64 + amd64)
+    needs: [build-web, release]
+    if: >-
+      always() &&
+      needs.build-web.result == 'success' &&
+      (needs.release.result == 'success' || !startsWith(github.ref, 'refs/tags/v'))
+    continue-on-error: true
+    runs-on: macos-latest
+    timeout-minutes: 45
+    permissions:
+      contents: write
+    env:
+      CARGO_TERM_COLOR: always
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Download frontend dist artifact
+        uses: actions/download-artifact@v8
+        with:
+          name: release-web-dist
+          path: web/dist
+
+      - name: Setup Rust toolchain (arm64 + amd64)
+        uses: dtolnay/rust-toolchain@1.100.1
+        with:
+          targets: aarch64-apple-darwin,x86_64-apple-darwin
+
+      - name: Cache Cargo dependencies and build artifacts
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: macos-universal
+
+      - name: Build and package macOS binaries
+        shell: bash
+        env:
+          GITHUB_REF: ${{ github.ref }}
+          GITHUB_REF_NAME: ${{ github.ref_name }}
+          GITHUB_RUN_NUMBER: ${{ github.run_number }}
+          STRMFLOW_BUILD_COMMIT: ${{ github.sha }}
+          STRMFLOW_BUILD_CHANNEL: stable
+        run: |
+          set -euo pipefail
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+            VERSION="$GITHUB_REF_NAME"
+          else
+            VERSION="dry-run-${GITHUB_RUN_NUMBER}"
+          fi
+          mkdir -p dist
+          cargo build --release --locked --target aarch64-apple-darwin
+          tar -C "target/aarch64-apple-darwin/release" -czf "dist/strmflow-${VERSION}-macos-arm64.tar.gz" strmflow
+          cargo build --release --locked --target x86_64-apple-darwin
+          tar -C "target/x86_64-apple-darwin/release" -czf "dist/strmflow-${VERSION}-macos-amd64.tar.gz" strmflow
+
+      - name: Backfill macOS archives and refresh SHA256SUMS.txt
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          cd dist
+          gh release download "$VERSION" -p SHA256SUMS.txt -O existing.sha256 || true
+          LC_ALL=C sha256sum strmflow-*.tar.gz > new.sha256
+          python3 - <<'PY'
+          entries = {}
+          for path in ("existing.sha256", "new.sha256"):
+              try:
+                  with open(path, encoding="utf-8") as fh:
+                      for line in fh:
+                          parts = line.strip().split(None, 1)
+                          if len(parts) == 2:
+                              entries[parts[1].strip()] = parts[0].strip()
+              except FileNotFoundError:
+                  pass
+          with open("SHA256SUMS.txt", "w", encoding="utf-8", newline="\n") as out:
+              for name in sorted(entries):
+                  out.write(f"{entries[name]}  {name}\n")
+          PY
+          cat SHA256SUMS.txt
+          gh release upload "$VERSION" strmflow-*.tar.gz SHA256SUMS.txt --clobber
