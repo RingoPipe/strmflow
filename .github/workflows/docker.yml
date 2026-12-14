@@ -65,9 +65,6 @@ jobs:
       - name: Validate docker-compose.yml
         run: docker compose -f docker-compose.yml config -q
 
-      - name: Validate docker-compose.yml
-        run: docker compose -f docker-compose.yml config -q
-
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v4
 
