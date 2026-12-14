@@ -18,6 +18,8 @@ pub(super) fn router() -> Router<ApiState> {
         .route("/tasks", get(list_tasks).post(create_task))
         .route("/tasks/:id", put(update_task).delete(delete_task))
         .route("/tasks/:id/run", post(run_task_now))
+        .route("/tasks/:id/run/start", post(start_task_run))
+        .route("/tasks/runs/:job_id", get(get_task_run_status))
         .route("/approvals", get(list_approvals))
         .route("/approvals/:id/approve", post(approve_batch))
         .route("/approvals/:id", delete(reject_batch))
@@ -194,6 +196,42 @@ async fn run_task_now(
             Ok(Json(rep))
         }
     }
+}
+
+async fn start_task_run(
+    State(st): State<ApiState>,
+    AxumPath(id): AxumPath<String>,
+    Json(req): Json<RunTaskReq>,
+) -> ApiResult<TaskRunStartResponse> {
+    let task = st
+        .coord
+        .db
+        .get_task(&id)
+        .await
+        .map_err(internal_err)?
+        .ok_or_else(|| err_resp(StatusCode::NOT_FOUND, "Task not found"))?;
+    let resp = st
+        .coord
+        .spawn_task_run(
+            &task,
+            req.mode,
+            req.refresh_tree_first,
+            req.dry_run,
+            req.duplicate_policy,
+        )
+        .map_err(internal_err)?;
+    Ok(Json(resp))
+}
+
+async fn get_task_run_status(
+    State(st): State<ApiState>,
+    AxumPath(job_id): AxumPath<String>,
+) -> ApiResult<TaskRunJobOutcome> {
+    let outcome = st
+        .coord
+        .get_task_run_outcome(&job_id)
+        .ok_or_else(|| err_resp(StatusCode::NOT_FOUND, "Task run job not found"))?;
+    Ok(Json(outcome))
 }
 
 async fn list_approvals(State(st): State<ApiState>) -> ApiResult<Vec<PendingApprovalBatch>> {

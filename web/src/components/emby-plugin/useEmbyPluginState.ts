@@ -43,6 +43,8 @@ export function useEmbyPluginState({
   const [forcePath, setForcePath] = useState('');
   const [replaceAllMeta, setReplaceAllMeta] = useState(false);
   const [replaceAllImages, setReplaceAllImages] = useState(true);
+  const [syncExternalSubtitles, setSyncExternalSubtitles] = useState(false);
+  const [extractMissingMediaInfo, setExtractMissingMediaInfo] = useState(false);
   const [forcing, setForcing] = useState(false);
   const [forceLogs, setForceLogs] = useState<string[]>([]);
 
@@ -151,6 +153,8 @@ export function useEmbyPluginState({
         target_path: forcePath.trim(),
         replace_all_metadata: replaceAllMeta,
         replace_all_images: replaceAllImages,
+        sync_external_subtitles: syncExternalSubtitles,
+        extract_missing_media_info: extractMissingMediaInfo,
       });
       setForceLogs(res.results);
       notify('success', '已下发刷新指令');
@@ -209,6 +213,10 @@ export function useEmbyPluginState({
     setReplaceAllMeta,
     replaceAllImages,
     setReplaceAllImages,
+    syncExternalSubtitles,
+    setSyncExternalSubtitles,
+    extractMissingMediaInfo,
+    setExtractMissingMediaInfo,
     forcing,
     forceLogs,
     runForceRefresh,

@@ -205,6 +205,12 @@ describe('EditAccountModal', () => {
     await user.click(screen.getByRole('button', { name: '保存并生成授权链接' }));
 
     await waitFor(() => {
+      expect(saveAccountMock).toHaveBeenCalledWith(
+        expect.objectContaining({
+          id: 'acc-1',
+          read_only_lock: true,
+        })
+      );
       expect(generateOAuthUrlMock).toHaveBeenCalledWith(
         expect.objectContaining({
           target_account_id: 'acc-1',
@@ -227,6 +233,8 @@ describe('EditAccountModal', () => {
     await user.click(
       screen.getByRole('button', { name: /桌面端 \/ rclone 客户端（localhost 回调）/ })
     );
+    await user.click(screen.getByRole('button', { name: '127.0.0.1 本地回调' }));
+    expect(screen.getByDisplayValue('http://127.0.0.1')).toBeInTheDocument();
     await user.click(screen.getByRole('button', { name: 'rclone 本地回调' }));
     expect(screen.getByDisplayValue('http://127.0.0.1:53682/')).toBeInTheDocument();
 

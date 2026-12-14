@@ -608,3 +608,141 @@ async fn test_create_and_update_task_respect_blocking_fs_semaphore() {
     assert_eq!(update_resp.status(), StatusCode::OK);
     coord.shutdown_log_writer().await;
 }
+
+#[tokio::test]
+async fn test_http_async_task_run_start_and_status() {
+    use std::time::Duration;
+    use tower::ServiceExt;
+
+    let db_tmp = tempfile::TempDir::new().unwrap();
+    let media_tmp = tempfile::TempDir::new().unwrap();
+    let strm_dir = media_tmp.path().join("strm_out");
+    let mount_dir = media_tmp.path().join("mount_src");
+    std::fs::create_dir_all(&strm_dir).unwrap();
+    std::fs::create_dir_all(&mount_dir).unwrap();
+    std::fs::write(mount_dir.join("Movie.mkv"), b"video-placeholder").unwrap();
+
+    let cfg = AppConfig::default();
+    let token = cfg.auth.api_token.clone();
+    let mut state = build_test_api_state(db_tmp.path(), &cfg);
+    state.allowed_local_roots = vec![media_tmp.path().to_path_buf()];
+    state.coord.allowed_local_roots = vec![media_tmp.path().to_path_buf()];
+    let coord = state.coord.clone();
+
+    let mut task = sample_valid_sync_task(&strm_dir);
+    task.id = "task-async-1".into();
+    task.drive_id = String::new();
+    task.local_mount_root = mount_dir.to_string_lossy().to_string();
+    task.folder_mappings = vec![];
+    task.strm_mode = StrmMode::Local;
+    task.min_video_size_mb = 0;
+    coord.db.upsert_task(&task).await.unwrap();
+
+    let app = crate::api::build_router(state);
+
+    // Unknown task -> 404
+    let missing_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/tasks/nonexistent/run/start")
+                .header(header::CONTENT_TYPE, "application/json")
+                .header(header::AUTHORIZATION, format!("Bearer {}", token))
+                .body(Body::from(r#"{"mode":"full_local","dry_run":true}"#))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(missing_resp.status(), StatusCode::NOT_FOUND);
+
+    // Unknown job_id -> 404
+    let missing_job = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("GET")
+                .uri("/api/tasks/runs/no-such-job")
+                .header(header::AUTHORIZATION, format!("Bearer {}", token))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(missing_job.status(), StatusCode::NOT_FOUND);
+
+    // Duplicate guard when task_sync job is already active
+    let held_job = coord.begin_job("task_sync", &task.id, &task.name, "测试中", "运行中");
+    let dup_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/tasks/task-async-1/run/start")
+                .header(header::CONTENT_TYPE, "application/json")
+                .header(header::AUTHORIZATION, format!("Bearer {}", token))
+                .body(Body::from(r#"{"mode":"full_local","dry_run":true}"#))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(dup_resp.status(), StatusCode::OK);
+    let dup_json = read_json_body(dup_resp).await;
+    assert_eq!(dup_json["started"], false);
+    assert_eq!(dup_json["job_id"], held_job.id());
+    drop(held_job);
+
+    // Launch real async dry-run full_local sync and poll until completed
+    let start_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/tasks/task-async-1/run/start")
+                .header(header::CONTENT_TYPE, "application/json")
+                .header(header::AUTHORIZATION, format!("Bearer {}", token))
+                .body(Body::from(r#"{"mode":"full_local","dry_run":true}"#))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(start_resp.status(), StatusCode::OK);
+    let start_json = read_json_body(start_resp).await;
+    assert_eq!(start_json["started"], true);
+    let job_id = start_json["job_id"].as_str().unwrap().to_string();
+    assert!(!job_id.is_empty());
+
+    let mut final_outcome = serde_json::Value::Null;
+    for _ in 0..50 {
+        let status_resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("GET")
+                    .uri(format!("/api/tasks/runs/{}", job_id))
+                    .header(header::AUTHORIZATION, format!("Bearer {}", token))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(status_resp.status(), StatusCode::OK);
+        let body = read_json_body(status_resp).await;
+        if body["status"] != "running" {
+            final_outcome = body;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+
+    assert_eq!(
+        final_outcome["status"], "completed",
+        "unexpected outcome: {}",
+        final_outcome
+    );
+    assert_eq!(final_outcome["task_id"], "task-async-1");
+    assert_eq!(final_outcome["stats"]["dry_run"], true);
+    assert_eq!(final_outcome["stats"]["strm_created"], 1);
+    coord.drain_background_tasks(Duration::from_secs(2)).await;
+    coord.shutdown_log_writer().await;
+}

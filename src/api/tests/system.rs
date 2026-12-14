@@ -536,6 +536,7 @@ async fn test_proxy_emby_poster_endpoint_hardening() {
         refresh_on_strm: true,
         refresh_on_metadata: true,
         refresh_on_wash: true,
+        sync_subtitles_via_strm_assistant: false,
         path_mappings: vec![],
     }];
     let state = build_test_api_state(tmp.path(), &cfg);
@@ -1806,6 +1807,7 @@ async fn test_dashboard_media_include_emby_false_skips_emby_fanout() {
         refresh_on_strm: true,
         refresh_on_metadata: true,
         refresh_on_wash: true,
+        sync_subtitles_via_strm_assistant: false,
         path_mappings: vec![],
     }];
     let state = build_test_api_state(tmp.path(), &cfg);
@@ -1899,7 +1901,7 @@ async fn test_dashboard_media_include_emby_false_skips_emby_fanout() {
     assert_eq!(resp_default.recent_added.len(), 1);
     assert_eq!(
         resp_default.recent_added[0].poster_url.as_deref(),
-        Some("/api/emby/poster/emby-test/item-1")
+        Some("/api/emby/poster/emby-test/item-1?tag=tag1")
     );
     assert!(resp_default.recent_added[0].emby_web_url.is_some());
 }
@@ -2474,6 +2476,7 @@ async fn test_silent_error_drops_emit_structured_logs() {
         refresh_on_strm: true,
         refresh_on_metadata: true,
         refresh_on_wash: true,
+        sync_subtitles_via_strm_assistant: false,
         path_mappings: Vec::new(),
     });
     let state = build_test_api_state(tmp.path(), &cfg);

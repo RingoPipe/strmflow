@@ -235,10 +235,22 @@ test.describe('Tasks panel E2E flows', () => {
           await fulfillJson(route, updated);
           return true;
         }
-        if (pathname === '/api/tasks/task-movies/run' && method === 'POST') {
+        if (
+          (pathname === '/api/tasks/task-movies/run' ||
+            pathname === '/api/tasks/task-movies/run/start') &&
+          method === 'POST'
+        ) {
           const payload = route.request().postDataJSON() as { mode: string; dry_run: boolean };
           if (payload.mode === 'incremental_api') {
             await fulfillJson(route, { error: 'Google Drive API quota exceeded' }, 500);
+            return true;
+          }
+          if (pathname.endsWith('/start')) {
+            await fulfillJson(route, {
+              started: true,
+              job_id: 'job-movies-full',
+              message: 'started',
+            });
             return true;
           }
           await fulfillJson(route, {
@@ -260,6 +272,37 @@ test.describe('Tasks panel E2E flows', () => {
             pending_approval_id: null,
             sample_actions: ['+ /data/strm/Movies/Dune.strm', '+ /data/strm/Movies/Dune.nfo'],
             errors: [],
+          });
+          return true;
+        }
+        if (pathname === '/api/tasks/runs/job-movies-full' && method === 'GET') {
+          await fulfillJson(route, {
+            job_id: 'job-movies-full',
+            task_id: 'task-movies',
+            task_name: 'Movies 4K Sync',
+            status: 'completed',
+            stats: {
+              task_id: 'task-movies',
+              task_name: 'Movies 4K Sync',
+              mode: 'full_tree',
+              dry_run: false,
+              duration_ms: 420,
+              strm_created: 3,
+              strm_updated: 1,
+              strm_deleted: 0,
+              folders_fast_deleted: 0,
+              meta_downloaded: 2,
+              meta_uploaded: 0,
+              meta_deleted_or_gc: 0,
+              duplicate_siblings_spared: 0,
+              wash_upgrades_refreshed: 0,
+              circuit_breaker_triggered: false,
+              pending_approval_id: null,
+              sample_actions: ['+ /data/strm/Movies/Dune.strm', '+ /data/strm/Movies/Dune.nfo'],
+              errors: [],
+            },
+            error: null,
+            finished_at: '2026-01-01T02:00:01Z',
           });
           return true;
         }

@@ -38,6 +38,9 @@ pub(super) fn router() -> Router<ApiState> {
         .route("/jobs/:id/resume", post(resume_active_job))
         .route("/jobs/:id/cancel", post(cancel_active_job))
         .route("/system/status", get(get_system_status))
+        .route("/system/update/status", get(get_system_update_status))
+        .route("/system/update/check", post(check_system_update))
+        .route("/system/update/apply", post(apply_system_update))
         .route("/dashboard/media", get(get_dashboard_media))
         .route("/emby/poster/:server_id/:item_id", get(proxy_emby_poster))
         .route("/logs", get(get_logs))
@@ -313,6 +316,8 @@ fn default_true() -> bool {
 struct DashboardMediaQuery {
     #[serde(default = "default_true")]
     include_emby: bool,
+    #[serde(default)]
+    force: bool,
 }
 
 async fn get_dashboard_media(
@@ -347,7 +352,7 @@ async fn get_dashboard_media(
     let (emby_summaries, latest_items, title_poster_map) = st
         .coord
         .dispatcher
-        .fetch_emby_dashboard_snapshot(&cfg.emby_servers, 16)
+        .fetch_emby_dashboard_snapshot_cached(&cfg.emby_servers, 16, query.force)
         .await;
 
     let (mut recent_added, mut recent_deleted, (today_added_count, today_deleted_count)) = st
@@ -382,9 +387,16 @@ async fn get_dashboard_media(
     }))
 }
 
+#[derive(Deserialize)]
+struct EmbyPosterQuery {
+    #[serde(default)]
+    tag: Option<String>,
+}
+
 async fn proxy_emby_poster(
     State(st): State<ApiState>,
     AxumPath((server_id, item_id)): AxumPath<(String, String)>,
+    Query(query): Query<EmbyPosterQuery>,
 ) -> Response {
     let cfg = match st.coord.db.load_config() {
         Ok(c) => c,
@@ -401,15 +413,27 @@ async fn proxy_emby_poster(
     let Some(srv) = cfg.emby_servers.iter().find(|s| s.id == server_id) else {
         return StatusCode::NOT_FOUND.into_response();
     };
-    match st.coord.dispatcher.proxy_emby_poster(srv, &item_id).await {
+    let valid_tag = query
+        .tag
+        .as_deref()
+        .map(str::trim)
+        .filter(|t| crate::integrations::IntegrationDispatcher::is_valid_poster_tag(t));
+    let cache_control = if valid_tag.is_some() {
+        "private, max-age=604800, immutable"
+    } else {
+        "private, max-age=3600, stale-while-revalidate=600"
+    };
+    match st
+        .coord
+        .dispatcher
+        .proxy_emby_poster_cached(srv, &item_id, valid_tag, true)
+        .await
+    {
         Ok((bytes, ctype)) => (
             [
                 (header::CONTENT_TYPE, ctype),
                 (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
-                (
-                    header::CACHE_CONTROL,
-                    "private, max-age=3600, stale-while-revalidate=600",
-                ),
+                (header::CACHE_CONTROL, cache_control),
             ],
             bytes,
         )
@@ -564,6 +588,112 @@ async fn sse_events(
         let _ = shutdown_rx.wait_for(|&shutting_down| shutting_down).await;
     });
     Sse::new(stream).keep_alive(KeepAlive::new().interval(Duration::from_secs(15)))
+}
+
+#[derive(Deserialize, Default)]
+struct UpdateStatusQuery {
+    #[serde(default)]
+    channel: Option<String>,
+}
+
+async fn get_system_update_status(
+    State(st): State<ApiState>,
+    Query(q): Query<UpdateStatusQuery>,
+) -> ApiResult<crate::updater::UpdateStatusSnapshot> {
+    let cfg = st.coord.db.load_config().map_err(internal_err)?;
+    let channel = q
+        .channel
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let snap = st.coord.updater.status_snapshot(&cfg, channel).await;
+    Ok(Json(snap))
+}
+
+#[derive(Deserialize, Default)]
+struct UpdateCheckReq {
+    #[serde(default)]
+    channel: Option<String>,
+}
+
+async fn check_system_update(
+    State(st): State<ApiState>,
+    body: Option<Json<UpdateCheckReq>>,
+) -> ApiResult<crate::updater::UpdateStatusSnapshot> {
+    let cfg = st.coord.db.load_config().map_err(internal_err)?;
+    let channel = body
+        .as_ref()
+        .and_then(|b| b.channel.as_deref())
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let snap = st
+        .coord
+        .updater
+        .check_for_updates(&cfg, channel)
+        .await
+        .map_err(internal_err)?;
+    if let Some(ref latest) = snap.latest {
+        st.coord.emit_log(
+            "INFO",
+            "SystemUpdate",
+            format!(
+                "更新检测完成（通道 {}）：当前 v{}，远端 {}（{}）",
+                snap.effective_channel,
+                snap.current_version,
+                latest.latest_version,
+                if latest.has_update {
+                    "有新版本"
+                } else {
+                    "已是最新"
+                }
+            ),
+        );
+    }
+    Ok(Json(snap))
+}
+
+#[derive(Deserialize, Default)]
+struct UpdateApplyReq {
+    #[serde(default)]
+    channel: Option<String>,
+    #[serde(default)]
+    allow_channel_switch: bool,
+    #[serde(default)]
+    force_while_busy: bool,
+}
+
+async fn apply_system_update(
+    State(st): State<ApiState>,
+    body: Option<Json<UpdateApplyReq>>,
+) -> ApiResult<crate::updater::UpdateApplyResult> {
+    let req = body.map(|Json(b)| b).unwrap_or_default();
+    let cfg = st.coord.db.load_config().map_err(internal_err)?;
+    let channel = req
+        .channel
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let has_active_jobs = st.coord.has_active_work();
+    let coord_shutdown = st.coord.clone();
+    let res = st
+        .coord
+        .updater
+        .apply_update(
+            &cfg,
+            channel,
+            req.allow_channel_switch,
+            req.force_while_busy,
+            has_active_jobs,
+            move || coord_shutdown.request_graceful_shutdown(),
+        )
+        .await
+        .map_err(internal_err)?;
+    st.coord.emit_log(
+        "SUCCESS",
+        "SystemUpdate",
+        format!("触发系统更新 ({})：{}", res.target_version, res.message),
+    );
+    Ok(Json(res))
 }
 
 #[cfg(test)]

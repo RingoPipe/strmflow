@@ -64,12 +64,16 @@ export function EmbyPluginPanel({ config, tasks, onSaveConfig, notify }: EmbyPlu
             forcePath={state.forcePath}
             replaceAllMeta={state.replaceAllMeta}
             replaceAllImages={state.replaceAllImages}
+            syncExternalSubtitles={state.syncExternalSubtitles}
+            extractMissingMediaInfo={state.extractMissingMediaInfo}
             forcing={state.forcing}
             forceLogs={state.forceLogs}
             onChangeServerId={state.setForceServerId}
             onChangePath={state.setForcePath}
             onChangeReplaceAllMeta={state.setReplaceAllMeta}
             onChangeReplaceAllImages={state.setReplaceAllImages}
+            onChangeSyncExternalSubtitles={state.setSyncExternalSubtitles}
+            onChangeExtractMissingMediaInfo={state.setExtractMissingMediaInfo}
             onForceRefresh={state.runForceRefresh}
           />
         )}

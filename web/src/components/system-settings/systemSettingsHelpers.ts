@@ -1,11 +1,16 @@
 import type { AppConfig } from '../../types';
 import { serializeNormalized } from '../../hooks/useConfigDraft';
-import { DEFAULT_STRM_DEFS, type SettingsSection } from './systemSettingsTypes';
+import {
+  DEFAULT_STRM_DEFS,
+  DEFAULT_UPDATE_CONFIG,
+  type SettingsSection,
+} from './systemSettingsTypes';
 
 export function normalizeSystemConfig(cfg: AppConfig): AppConfig {
   return {
     ...cfg,
     strm_defaults: { ...DEFAULT_STRM_DEFS, ...(cfg.strm_defaults || {}) },
+    update: { ...DEFAULT_UPDATE_CONFIG, ...(cfg.update || {}) },
   };
 }
 
@@ -36,6 +41,8 @@ export function computeSectionDirty(
 ): Record<SettingsSection, boolean> {
   const baseDefs = { ...DEFAULT_STRM_DEFS, ...(config.strm_defaults || {}) };
   const draftDefs = draft.strm_defaults || DEFAULT_STRM_DEFS;
+  const baseUpdate = { ...DEFAULT_UPDATE_CONFIG, ...(config.update || {}) };
+  const draftUpdate = draft.update || DEFAULT_UPDATE_CONFIG;
 
   return {
     auth:
@@ -83,6 +90,7 @@ export function computeSectionDirty(
       }),
     defaults: serializeNormalized(draftDefs) !== serializeNormalized(baseDefs),
     logging: serializeNormalized(draft.logging) !== serializeNormalized(config.logging),
+    update: serializeNormalized(draftUpdate) !== serializeNormalized(baseUpdate),
     backup: false,
   };
 }
