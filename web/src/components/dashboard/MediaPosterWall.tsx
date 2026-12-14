@@ -136,6 +136,7 @@ export function MediaPosterWall({
                       src={posterSrc}
                       alt={item.name}
                       loading="lazy"
+                      decoding="async"
                       onError={() => setPosterErrIds((prev) => ({ ...prev, [item.item_id]: true }))}
                       className="h-full w-full object-cover transition-transform duration-300 group-hover:scale-105"
                     />

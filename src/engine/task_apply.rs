@@ -4,7 +4,7 @@ use super::incremental::{PendingBroadcast, PendingTaskDownstream};
 use super::overlay::StagedTreeOverlay;
 use super::overlay::{IncrementalApplySnapshot, ResolvedCloudChange};
 use super::pool::ResolvedReadPool;
-use super::SyncCoordinator;
+use super::{CircuitBreakerScanRequirement, SyncCoordinator};
 use crate::job_control::JobControl;
 use crate::metadata::*;
 use crate::metadata_transfer::{
@@ -999,27 +999,52 @@ impl SyncCoordinator {
                 })
                 .count();
 
-        let need_circuit_breaker_check = !dry_run
-            && task.circuit_breaker_enabled
-            && planned_strm_deletes > 0
-            && planned_strm_deletes > planned_strm_creates;
-        let total_existing_strms = if need_circuit_breaker_check {
-            let strm_roots = std::mem::take(&mut plan.strm_roots);
-            tokio::task::spawn_blocking(move || {
-                strm_roots
-                    .iter()
-                    .map(|r| count_surviving_main_strms(r))
-                    .sum::<usize>()
-            })
-            .await
-            .map_err(|e| anyhow!("统计存量 STRM 数量任务异常: {}", e))?
-        } else {
-            0
-        };
-
-        let trigger_reason = if !need_circuit_breaker_check {
+        let trigger_reason = if dry_run {
             None
         } else {
+            let scan_req = Self::circuit_breaker_scan_requirement(
+                task.circuit_breaker_enabled,
+                task.max_delete_count,
+                task.max_delete_ratio,
+                planned_strm_deletes,
+                planned_strm_creates,
+            );
+            let total_existing_strms = match scan_req {
+                CircuitBreakerScanRequirement::NotNeeded => 0,
+                CircuitBreakerScanRequirement::Bounded(limit) => {
+                    let strm_roots = std::mem::take(&mut plan.strm_roots);
+                    tokio::task::spawn_blocking(move || {
+                        let mut total = 0usize;
+                        for root in &strm_roots {
+                            let remaining = limit.saturating_sub(total);
+                            if remaining == 0 {
+                                break;
+                            }
+                            total = total.saturating_add(count_surviving_main_strms_up_to(
+                                root,
+                                Some(remaining),
+                            ));
+                            if total >= limit {
+                                break;
+                            }
+                        }
+                        total
+                    })
+                    .await
+                    .map_err(|e| anyhow!("统计存量 STRM 数量任务异常: {}", e))?
+                }
+                CircuitBreakerScanRequirement::Unbounded => {
+                    let strm_roots = std::mem::take(&mut plan.strm_roots);
+                    tokio::task::spawn_blocking(move || {
+                        strm_roots
+                            .iter()
+                            .map(|r| count_surviving_main_strms(r))
+                            .sum::<usize>()
+                    })
+                    .await
+                    .map_err(|e| anyhow!("统计存量 STRM 数量任务异常: {}", e))?
+                }
+            };
             Self::should_trigger_circuit_breaker(
                 task.circuit_breaker_enabled,
                 task.max_delete_count,
@@ -1030,13 +1055,13 @@ impl SyncCoordinator {
             )
         };
 
-        if let Some(reason) = trigger_reason {
+        if let Some(trigger) = trigger_reason {
             let batch = PendingApprovalBatch {
                 id: Uuid::new_v4().to_string(),
                 task_id: task.id.clone(),
                 task_name: task.name.clone(),
                 created_at: Utc::now(),
-                reason,
+                reason: trigger.message,
                 delete_strm_paths: plan
                     .pending_strm_deletes
                     .iter()
@@ -1049,6 +1074,7 @@ impl SyncCoordinator {
                     .collect(),
             };
             stats.circuit_breaker_triggered = true;
+            crate::metrics::record_circuit_breaker_trigger("incremental", trigger.reason.as_str());
             stats.pending_approval_id = Some(batch.id.clone());
             self.emit_log("WARN", "DeleteGuard", &batch.reason);
             plan.extra_broadcasts.push(PendingBroadcast {

@@ -3,21 +3,39 @@ use crate::models::{DownstreamChangeEvent, EmbyServerConfig};
 use crate::outbound::truncate_body_for_log;
 use crate::path_utils::parent_slash_path;
 use anyhow::{bail, Result};
+use chrono::Local;
 use futures::stream::{self, StreamExt};
+use regex::Regex;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::collections::HashSet;
+use std::sync::OnceLock;
 use std::time::Duration;
 
-use super::emby_dashboard::parse_virtual_folders;
+use super::emby_dashboard::{parse_virtual_folders, proxy_emby_poster};
 use super::events::{optimize_deep_refresh_paths, optimize_downstream_events};
-use super::http::{join_url, normalize_base_url};
+use super::http::{
+    join_url, normalize_base_url, send_measured, validate_target_url, IntegrationTarget,
+};
 use super::mapping::apply_prefix_rules;
+use super::notifications::EmbyMediaNotifyCard;
 use super::IntegrationDispatcher;
 
 pub(super) const MAX_CONCURRENT_EMBY_SERVERS: usize = 8;
 const MAX_CONCURRENT_EMBY_DEEP_REFRESHES: usize = 4;
 const MAX_CONCURRENT_EMBY_ITEM_REFRESHES: usize = 4;
+const MAX_DEFERRED_SUBTITLE_RECHECK_ITEMS: usize = 64;
+const DEFERRED_SUBTITLE_RECHECK_DELAY: Duration = Duration::from_secs(30);
+
+const EXTERNAL_SUBTITLE_EXTS: &[&str] = &["ass", "srt", "ssa", "sup", "vtt", "sub", "idx"];
+
+#[derive(Debug, Clone, Copy, Default)]
+pub struct EmbyManualRefreshOptions {
+    pub replace_all_metadata: bool,
+    pub replace_all_images: bool,
+    pub sync_external_subtitles: bool,
+    pub extract_missing_media_info: bool,
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct EmbyTestResult {
@@ -51,7 +69,7 @@ impl<'a> EmbyClient<'a> {
 
     pub(super) fn validated_url(&self, path: &str) -> Result<String> {
         let url = join_url(self.base, path);
-        self.dispatcher.validate_outbound_url(&url)?;
+        validate_target_url(self.dispatcher, IntegrationTarget::Emby, &url)?;
         Ok(url)
     }
 
@@ -73,7 +91,9 @@ impl<'a> EmbyClient<'a> {
         if let Some(t) = timeout {
             req = req.timeout(t);
         }
-        Ok(req.send().await.map_err(|e| e.without_url())?)
+        Ok(send_measured(IntegrationTarget::Emby, req)
+            .await
+            .map_err(|e| e.without_url())?)
     }
 
     pub(super) async fn get_json_opt<T: serde::de::DeserializeOwned>(
@@ -96,14 +116,26 @@ impl<'a> EmbyClient<'a> {
         path: &str,
         body: &serde_json::Value,
     ) -> Result<reqwest::Response> {
+        self.post_json_with_query(path, &[], body).await
+    }
+
+    pub(super) async fn post_json_with_query(
+        &self,
+        path: &str,
+        extra_query: &[(&str, &str)],
+        body: &serde_json::Value,
+    ) -> Result<reqwest::Response> {
         let url = self.validated_url(path)?;
-        Ok(self
+        let mut req = self
             .dispatcher
             .lan_client
             .post(&url)
-            .query(&[("api_key", self.api_key)])
-            .json(body)
-            .send()
+            .query(&[("api_key", self.api_key)]);
+        if !extra_query.is_empty() {
+            req = req.query(extra_query);
+        }
+        req = req.json(body);
+        Ok(send_measured(IntegrationTarget::Emby, req)
             .await
             .map_err(|e| e.without_url())?)
     }
@@ -122,7 +154,9 @@ impl<'a> EmbyClient<'a> {
         if !extra_query.is_empty() {
             req = req.query(extra_query);
         }
-        Ok(req.send().await.map_err(|e| e.without_url())?)
+        Ok(send_measured(IntegrationTarget::Emby, req)
+            .await
+            .map_err(|e| e.without_url())?)
     }
 }
 
@@ -190,11 +224,70 @@ pub(super) async fn test_emby_server(
     })
 }
 
+struct ServerChangeJob {
+    srv: EmbyServerConfig,
+    updates: Vec<serde_json::Value>,
+    optimized_deep: Vec<String>,
+    subtitle_events: Vec<(String, bool)>,
+}
+
+pub(crate) fn is_external_subtitle_path(path: &str) -> bool {
+    let Some(ext) = std::path::Path::new(path)
+        .extension()
+        .and_then(|e| e.to_str())
+    else {
+        return false;
+    };
+    EXTERNAL_SUBTITLE_EXTS
+        .iter()
+        .any(|allowed| ext.eq_ignore_ascii_case(allowed))
+}
+
+pub(crate) fn find_paired_strm_paths_for_subtitle(sub_path: &str) -> Vec<String> {
+    let p = std::path::Path::new(sub_path);
+    let Some(parent) = p.parent() else {
+        return Vec::new();
+    };
+    let Some(sub_stem) = p.file_stem().and_then(|s| s.to_str()) else {
+        return Vec::new();
+    };
+    let sub_stem_lower = sub_stem.to_lowercase();
+    let Ok(entries) = std::fs::read_dir(parent) else {
+        return Vec::new();
+    };
+    let mut matched = Vec::new();
+    for entry in entries.flatten() {
+        let ep = entry.path();
+        if !ep
+            .extension()
+            .and_then(|e| e.to_str())
+            .is_some_and(|e| e.eq_ignore_ascii_case("strm"))
+        {
+            continue;
+        }
+        let Some(strm_stem) = ep.file_stem().and_then(|s| s.to_str()) else {
+            continue;
+        };
+        let strm_stem_lower = strm_stem.to_lowercase();
+        if sub_stem_lower == strm_stem_lower
+            || sub_stem_lower
+                .strip_prefix(&strm_stem_lower)
+                .is_some_and(|rest| rest.starts_with('.'))
+        {
+            matched.push(ep.to_string_lossy().replace('\\', "/"));
+        }
+    }
+    matched.sort();
+    matched.dedup();
+    matched
+}
+
 fn build_server_change_job(
     srv: &EmbyServerConfig,
     optimized: &[DownstreamChangeEvent],
+    raw_events: &[DownstreamChangeEvent],
     protected_roots: &[String],
-) -> Option<(EmbyServerConfig, Vec<serde_json::Value>, Vec<String>)> {
+) -> Option<ServerChangeJob> {
     let mut updates = Vec::new();
     let mut deep_refresh_paths = HashSet::new();
     let mapped_protected: Vec<String> = protected_roots
@@ -235,11 +328,29 @@ fn build_server_change_job(
         }
     }
 
+    let mut subtitle_events = Vec::new();
+    if srv.sync_subtitles_via_strm_assistant {
+        let mut seen = HashSet::new();
+        for ev in raw_events {
+            if is_external_subtitle_path(&ev.local_path) {
+                let is_delete = ev.action == "delete";
+                if seen.insert((ev.local_path.clone(), is_delete)) {
+                    subtitle_events.push((ev.local_path.clone(), is_delete));
+                }
+            }
+        }
+    }
+
     let optimized_deep = optimize_deep_refresh_paths(&deep_refresh_paths, &mapped_protected);
-    if updates.is_empty() && optimized_deep.is_empty() {
+    if updates.is_empty() && optimized_deep.is_empty() && subtitle_events.is_empty() {
         return None;
     }
-    Some((srv.clone(), updates, optimized_deep))
+    Some(ServerChangeJob {
+        srv: srv.clone(),
+        updates,
+        optimized_deep,
+        subtitle_events,
+    })
 }
 
 pub(super) async fn notify_emby_changes(
@@ -252,20 +363,43 @@ pub(super) async fn notify_emby_changes(
         return Vec::new();
     }
     let optimized = optimize_downstream_events(events, protected_roots);
-    if optimized.is_empty() {
+    notify_emby_changes_preoptimized(dispatcher, servers, &optimized, events, protected_roots).await
+}
+
+pub(super) async fn notify_emby_changes_preoptimized(
+    dispatcher: &IntegrationDispatcher,
+    servers: &[EmbyServerConfig],
+    optimized: &[DownstreamChangeEvent],
+    raw_events: &[DownstreamChangeEvent],
+    protected_roots: &[String],
+) -> Vec<String> {
+    let has_sub_targets = servers.iter().any(|s| {
+        s.enabled
+            && s.sync_subtitles_via_strm_assistant
+            && !s.host.trim().is_empty()
+            && !s.api_key.trim().is_empty()
+    }) && raw_events
+        .iter()
+        .any(|e| is_external_subtitle_path(&e.local_path));
+    if optimized.is_empty() && !has_sub_targets {
         return Vec::new();
     }
 
     let server_jobs: Vec<_> = servers
         .iter()
         .filter(|s| s.enabled && !s.host.trim().is_empty() && !s.api_key.trim().is_empty())
-        .filter_map(|srv| build_server_change_job(srv, &optimized, protected_roots))
+        .filter_map(|srv| build_server_change_job(srv, optimized, raw_events, protected_roots))
         .collect();
-
-    let raw_event_count = events.len();
+    let raw_event_count = raw_events.len();
     let mut per_server_logs: Vec<(usize, Vec<String>)> =
         stream::iter(server_jobs.into_iter().enumerate())
-            .map(|(srv_idx, (srv, updates, optimized_deep))| async move {
+            .map(|(srv_idx, job)| async move {
+                let ServerChangeJob {
+                    srv,
+                    updates,
+                    optimized_deep,
+                    subtitle_events,
+                } = job;
                 let mut srv_logs = Vec::new();
                 if srv.time_delay > 0 {
                     tokio::time::sleep(Duration::from_secs(srv.time_delay.min(60))).await;
@@ -300,7 +434,16 @@ pub(super) async fn notify_emby_changes(
                         stream::iter(optimized_deep.into_iter().enumerate())
                             .map(|(deep_idx, p)| async move {
                                 let res = force_refresh_single_server(
-                                    dispatcher, srv_ref, &p, true, false,
+                                    dispatcher,
+                                    srv_ref,
+                                    &p,
+                                    &p,
+                                    EmbyManualRefreshOptions {
+                                        replace_all_metadata: false,
+                                        replace_all_images: true,
+                                        sync_external_subtitles: false,
+                                        extract_missing_media_info: false,
+                                    },
                                 )
                                 .await
                                 .ok();
@@ -311,6 +454,13 @@ pub(super) async fn notify_emby_changes(
                             .await;
                     deep_logs.sort_by_key(|(idx, _)| *idx);
                     srv_logs.extend(deep_logs.into_iter().filter_map(|(_, msg)| msg));
+                }
+                if !subtitle_events.is_empty() {
+                    if let Some(msg) =
+                        sync_external_subtitles_for_events(dispatcher, &srv, &subtitle_events).await
+                    {
+                        srv_logs.push(msg);
+                    }
                 }
                 (srv_idx, srv_logs)
             })
@@ -333,6 +483,28 @@ pub(super) async fn manual_force_refresh_emby(
     replace_all_metadata: bool,
     replace_all_images: bool,
 ) -> Result<Vec<String>> {
+    manual_force_refresh_emby_with_options(
+        dispatcher,
+        servers,
+        server_id,
+        target_path,
+        EmbyManualRefreshOptions {
+            replace_all_metadata,
+            replace_all_images,
+            sync_external_subtitles: false,
+            extract_missing_media_info: false,
+        },
+    )
+    .await
+}
+
+pub(super) async fn manual_force_refresh_emby_with_options(
+    dispatcher: &IntegrationDispatcher,
+    servers: &[EmbyServerConfig],
+    server_id: Option<&str>,
+    target_path: &str,
+    opts: EmbyManualRefreshOptions,
+) -> Result<Vec<String>> {
     let active: Vec<EmbyServerConfig> = servers
         .iter()
         .filter(|s| s.enabled && !s.host.trim().is_empty() && server_id.is_none_or(|id| id == s.id))
@@ -344,14 +516,7 @@ pub(super) async fn manual_force_refresh_emby(
     let outcomes: Vec<Result<String>> = stream::iter(active)
         .map(|srv| async move {
             let mapped = apply_prefix_rules(target_path, &srv.path_mappings);
-            force_refresh_single_server(
-                dispatcher,
-                &srv,
-                &mapped,
-                replace_all_images,
-                replace_all_metadata,
-            )
-            .await
+            force_refresh_single_server(dispatcher, &srv, target_path, &mapped, opts).await
         })
         .buffered(MAX_CONCURRENT_EMBY_SERVERS)
         .collect()
@@ -359,96 +524,884 @@ pub(super) async fn manual_force_refresh_emby(
     outcomes.into_iter().collect()
 }
 
-async fn force_refresh_single_server(
-    dispatcher: &IntegrationDispatcher,
-    srv: &EmbyServerConfig,
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum StrmAssistantSyncOutcome {
+    UpdatedSubtitles,
+    ExtractedMediaInfo,
+    SkippedNoMediaInfo,
+    Unsupported404,
+}
+
+#[derive(Debug, Clone)]
+struct EmbyVideoTarget {
+    id: String,
+    has_media_streams: bool,
+    ext_sub_paths: HashSet<String>,
+}
+
+fn parse_emby_video_target(it: &serde_json::Value) -> Option<EmbyVideoTarget> {
+    let id = it
+        .get("Id")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())?
+        .to_string();
+    let streams = it
+        .get("MediaSources")
+        .and_then(|v| v.as_array())
+        .and_then(|arr| arr.first())
+        .and_then(|ms| ms.get("MediaStreams"))
+        .and_then(|v| v.as_array());
+    let mut has_media_streams = false;
+    let mut ext_sub_paths = HashSet::new();
+    if let Some(arr) = streams {
+        for s in arr {
+            let stype = s.get("Type").and_then(|v| v.as_str()).unwrap_or_default();
+            if stype.eq_ignore_ascii_case("Video") || stype.eq_ignore_ascii_case("Audio") {
+                has_media_streams = true;
+            }
+            if stype.eq_ignore_ascii_case("Subtitle")
+                && s.get("IsExternal")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(false)
+            {
+                if let Some(p) = s.get("Path").and_then(|v| v.as_str()) {
+                    ext_sub_paths.insert(p.replace('\\', "/"));
+                }
+            }
+        }
+    }
+    Some(EmbyVideoTarget {
+        id,
+        has_media_streams,
+        ext_sub_paths,
+    })
+}
+
+async fn sync_single_item_via_strm_assistant(
+    client: &EmbyClient<'_>,
+    item_id: &str,
+    has_media_streams: bool,
+    extract_missing_media_info: bool,
+) -> Result<StrmAssistantSyncOutcome> {
+    if !has_media_streams {
+        if !extract_missing_media_info {
+            return Ok(StrmAssistantSyncOutcome::SkippedNoMediaInfo);
+        }
+        let resp = client
+            .post_json_with_query("/emby/Items/SyncMediaInfo", &[("Id", item_id)], &json!([]))
+            .await?;
+        if resp.status() == reqwest::StatusCode::NOT_FOUND {
+            return Ok(StrmAssistantSyncOutcome::Unsupported404);
+        }
+        if !resp.status().is_success() {
+            bail!("SyncMediaInfo 提取失败 HTTP {}", resp.status().as_u16());
+        }
+        return Ok(StrmAssistantSyncOutcome::ExtractedMediaInfo);
+    }
+
+    let read_resp = client
+        .post_json_with_query("/emby/Items/SyncMediaInfo", &[("Id", item_id)], &json!([]))
+        .await?;
+    if read_resp.status() == reqwest::StatusCode::NOT_FOUND {
+        return Ok(StrmAssistantSyncOutcome::Unsupported404);
+    }
+    if !read_resp.status().is_success() {
+        bail!(
+            "SyncMediaInfo 读取失败 HTTP {}",
+            read_resp.status().as_u16()
+        );
+    }
+    let bundles: serde_json::Value = read_resp.json().await.map_err(|e| e.without_url())?;
+    if !bundles.as_array().is_some_and(|arr| !arr.is_empty()) {
+        return Ok(StrmAssistantSyncOutcome::SkippedNoMediaInfo);
+    }
+
+    let write_resp = client
+        .post_json_with_query("/emby/Items/SyncMediaInfo", &[("Id", item_id)], &bundles)
+        .await?;
+    if write_resp.status() == reqwest::StatusCode::NOT_FOUND {
+        return Ok(StrmAssistantSyncOutcome::Unsupported404);
+    }
+    if !write_resp.status().is_success() {
+        bail!(
+            "SyncMediaInfo 回写外挂字幕失败 HTTP {}",
+            write_resp.status().as_u16()
+        );
+    }
+    Ok(StrmAssistantSyncOutcome::UpdatedSubtitles)
+}
+
+async fn query_emby_items_by_path(
+    client: &EmbyClient<'_>,
     emby_path: &str,
-    replace_images: bool,
-    replace_metadata: bool,
-) -> Result<String> {
-    let client = EmbyClient::from_server(dispatcher, srv);
-    let resp = client
-        .get(
+) -> Vec<serde_json::Value> {
+    client
+        .get_json_opt::<serde_json::Value>(
             "/emby/Items",
             &[
                 ("Recursive", "true"),
                 ("Path", emby_path),
-                ("Fields", "Path"),
+                ("Fields", "Path,MediaSources"),
             ],
-            None,
+            Duration::from_secs(15),
         )
-        .await?;
+        .await
+        .and_then(|v| v.get("Items").and_then(|x| x.as_array()).cloned())
+        .unwrap_or_default()
+}
 
-    if resp.status().is_success() {
-        let item_ids: Vec<String> = resp
-            .json::<serde_json::Value>()
-            .await
-            .ok()
-            .and_then(|v| v.get("Items").and_then(|x| x.as_array()).cloned())
-            .unwrap_or_default()
-            .into_iter()
-            .filter_map(|it| it.get("Id").and_then(|v| v.as_str()).map(String::from))
-            .collect();
-        if !item_ids.is_empty() {
-            let client_ref = &client;
-            let meta_flag = if replace_metadata { "true" } else { "false" };
-            let img_flag = if replace_images { "true" } else { "false" };
-            let outcomes: Vec<Result<Option<String>>> = stream::iter(item_ids)
-                .map(|id| async move {
-                    let path = format!("/emby/Items/{}/Refresh", id);
-                    let r = client_ref
-                        .post_empty(
-                            &path,
-                            &[
-                                ("Recursive", "true"),
-                                ("MetadataRefreshMode", "FullRefresh"),
-                                ("ImageRefreshMode", "FullRefresh"),
-                                ("ReplaceAllMetadata", meta_flag),
-                                ("ReplaceAllImages", img_flag),
-                            ],
-                        )
-                        .await?;
-                    Ok(r.status().is_success().then_some(id))
-                })
-                .buffered(MAX_CONCURRENT_EMBY_ITEM_REFRESHES)
-                .collect()
-                .await;
-            let mut refreshed_ids = Vec::new();
-            for outcome in outcomes {
-                if let Some(id) = outcome? {
-                    refreshed_ids.push(id);
+async fn resolve_video_targets_for_emby_path(
+    client: &EmbyClient<'_>,
+    srv: &EmbyServerConfig,
+    raw_target_path: &str,
+    mapped_emby_path: &str,
+) -> Vec<EmbyVideoTarget> {
+    let mut query_paths = Vec::new();
+    if is_external_subtitle_path(raw_target_path) {
+        let raw_owned = raw_target_path.to_string();
+        let paired_local =
+            tokio::task::spawn_blocking(move || find_paired_strm_paths_for_subtitle(&raw_owned))
+                .await
+                .unwrap_or_default();
+        for p in paired_local {
+            query_paths.push(apply_prefix_rules(&p, &srv.path_mappings));
+        }
+    }
+    if query_paths.is_empty() {
+        query_paths.push(mapped_emby_path.to_string());
+    }
+
+    let mut targets = Vec::new();
+    let mut seen_ids = HashSet::new();
+    for qp in query_paths {
+        let items = query_emby_items_by_path(client, &qp).await;
+        for it in items {
+            let item_type = it.get("Type").and_then(|v| v.as_str()).unwrap_or_default();
+            let is_video = matches!(item_type, "Episode" | "Movie" | "Video" | "MusicVideo");
+            if is_video {
+                if let Some(t) = parse_emby_video_target(&it) {
+                    if seen_ids.insert(t.id.clone()) {
+                        targets.push(t);
+                    }
+                }
+            } else if let Some(parent_id) = it.get("Id").and_then(|v| v.as_str()) {
+                let children = client
+                    .get_json_opt::<serde_json::Value>(
+                        "/emby/Items",
+                        &[
+                            ("ParentId", parent_id),
+                            ("IncludeItemTypes", "Episode,Movie,Video"),
+                            ("Recursive", "true"),
+                            ("Fields", "Path,MediaSources"),
+                        ],
+                        Duration::from_secs(20),
+                    )
+                    .await
+                    .and_then(|v| v.get("Items").and_then(|x| x.as_array()).cloned())
+                    .unwrap_or_default();
+                for child in children {
+                    if let Some(t) = parse_emby_video_target(&child) {
+                        if seen_ids.insert(t.id.clone()) {
+                            targets.push(t);
+                        }
+                    }
                 }
             }
-            if !refreshed_ids.is_empty() {
-                return Ok(format!(
-                    "Emby [{}] 深度刷新成功 ItemId=[{}] 路径='{}'",
-                    srv.name,
-                    refreshed_ids.join(","),
-                    emby_path
+        }
+    }
+    targets
+}
+
+#[derive(Debug, Default)]
+struct SubtitleBatchSummary {
+    updated: usize,
+    extracted: usize,
+    skipped_no_media: usize,
+    errors: usize,
+    unsupported_404: bool,
+}
+
+async fn run_strm_assistant_subtitle_batch(
+    client: &EmbyClient<'_>,
+    targets: Vec<EmbyVideoTarget>,
+    extract_missing_media_info: bool,
+) -> SubtitleBatchSummary {
+    let mut summary = SubtitleBatchSummary::default();
+    let results: Vec<Result<StrmAssistantSyncOutcome>> = stream::iter(targets)
+        .map(|t| async move {
+            sync_single_item_via_strm_assistant(
+                client,
+                &t.id,
+                t.has_media_streams,
+                extract_missing_media_info,
+            )
+            .await
+        })
+        .buffered(MAX_CONCURRENT_EMBY_ITEM_REFRESHES)
+        .collect()
+        .await;
+
+    for r in results {
+        match r {
+            Ok(StrmAssistantSyncOutcome::UpdatedSubtitles) => summary.updated += 1,
+            Ok(StrmAssistantSyncOutcome::ExtractedMediaInfo) => summary.extracted += 1,
+            Ok(StrmAssistantSyncOutcome::SkippedNoMediaInfo) => summary.skipped_no_media += 1,
+            Ok(StrmAssistantSyncOutcome::Unsupported404) => summary.unsupported_404 = true,
+            Err(_) => summary.errors += 1,
+        }
+    }
+    summary
+}
+
+async fn sync_external_subtitles_for_events(
+    dispatcher: &IntegrationDispatcher,
+    srv: &EmbyServerConfig,
+    subtitle_events: &[(String, bool)],
+) -> Option<String> {
+    let raw_events = subtitle_events.to_vec();
+    let mapped_pairs: Vec<(String, String, bool)> = tokio::task::spawn_blocking(move || {
+        let mut out = Vec::new();
+        for (sub_path, is_delete) in raw_events {
+            for strm_path in find_paired_strm_paths_for_subtitle(&sub_path) {
+                out.push((strm_path, sub_path.clone(), is_delete));
+            }
+        }
+        out
+    })
+    .await
+    .unwrap_or_default();
+
+    if mapped_pairs.is_empty() {
+        return None;
+    }
+
+    let mut strm_to_subs: std::collections::HashMap<String, Vec<(String, bool)>> =
+        std::collections::HashMap::new();
+    for (local_strm, local_sub, is_delete) in mapped_pairs {
+        let emby_strm = apply_prefix_rules(&local_strm, &srv.path_mappings);
+        let emby_sub = apply_prefix_rules(&local_sub, &srv.path_mappings).replace('\\', "/");
+        strm_to_subs
+            .entry(emby_strm)
+            .or_default()
+            .push((emby_sub, is_delete));
+    }
+
+    let client = EmbyClient::from_server(dispatcher, srv);
+    let mut ready_targets = Vec::new();
+    let mut seen_ids = HashSet::new();
+    let mut deferred_recheck: Vec<(String, Vec<(String, bool)>)> = Vec::new();
+
+    for (emby_strm, sub_expectations) in strm_to_subs {
+        let items = query_emby_items_by_path(&client, &emby_strm).await;
+        let mut matched_any = false;
+        for it in items {
+            if let Some(target) = parse_emby_video_target(&it) {
+                matched_any = true;
+                if target.has_media_streams {
+                    if seen_ids.insert(target.id.clone()) {
+                        ready_targets.push(target);
+                    }
+                } else if deferred_recheck.len() < MAX_DEFERRED_SUBTITLE_RECHECK_ITEMS {
+                    deferred_recheck.push((emby_strm.clone(), sub_expectations.clone()));
+                }
+            }
+        }
+        if !matched_any && deferred_recheck.len() < MAX_DEFERRED_SUBTITLE_RECHECK_ITEMS {
+            deferred_recheck.push((emby_strm, sub_expectations));
+        }
+    }
+
+    let summary = if ready_targets.is_empty() {
+        SubtitleBatchSummary::default()
+    } else {
+        run_strm_assistant_subtitle_batch(&client, ready_targets, false).await
+    };
+
+    if !deferred_recheck.is_empty() && !summary.unsupported_404 {
+        let dispatcher_bg = dispatcher.clone();
+        let srv_bg = srv.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(DEFERRED_SUBTITLE_RECHECK_DELAY).await;
+            let bg_client = EmbyClient::from_server(&dispatcher_bg, &srv_bg);
+            for (emby_strm, sub_expectations) in deferred_recheck {
+                let items = query_emby_items_by_path(&bg_client, &emby_strm).await;
+                for it in items {
+                    let Some(target) = parse_emby_video_target(&it) else {
+                        continue;
+                    };
+                    if !target.has_media_streams {
+                        continue;
+                    }
+                    let needs_sync = sub_expectations.iter().any(|(sub_p, is_del)| {
+                        if *is_del {
+                            target.ext_sub_paths.contains(sub_p)
+                        } else {
+                            !target.ext_sub_paths.contains(sub_p)
+                        }
+                    });
+                    if needs_sync {
+                        let _ = sync_single_item_via_strm_assistant(
+                            &bg_client, &target.id, true, false,
+                        )
+                        .await;
+                    }
+                }
+            }
+        });
+    }
+
+    if summary.unsupported_404 {
+        return Some(format!(
+            "Emby [{}] 未检测到神医 SyncMediaInfo 接口 (404)，已跳过外挂字幕单集同步",
+            srv.name
+        ));
+    }
+    if summary.updated == 0 && summary.skipped_no_media == 0 && summary.errors == 0 {
+        return None;
+    }
+    Some(format!(
+        "Emby [{}] 神医外挂字幕单集同步：更新 {} 条{}",
+        srv.name,
+        summary.updated,
+        if summary.errors > 0 {
+            format!("，失败 {} 条", summary.errors)
+        } else {
+            String::new()
+        }
+    ))
+}
+
+async fn force_refresh_single_server(
+    dispatcher: &IntegrationDispatcher,
+    srv: &EmbyServerConfig,
+    raw_target_path: &str,
+    emby_path: &str,
+    opts: EmbyManualRefreshOptions,
+) -> Result<String> {
+    let client = EmbyClient::from_server(dispatcher, srv);
+    let run_native_refresh = opts.replace_all_metadata
+        || opts.replace_all_images
+        || (!opts.sync_external_subtitles && !opts.extract_missing_media_info);
+    let mut parts: Vec<String> = Vec::new();
+
+    if run_native_refresh {
+        let resp = client
+            .get(
+                "/emby/Items",
+                &[
+                    ("Recursive", "true"),
+                    ("Path", emby_path),
+                    ("Fields", "Path"),
+                ],
+                None,
+            )
+            .await?;
+
+        let mut native_done = false;
+        if resp.status().is_success() {
+            let item_ids: Vec<String> = resp
+                .json::<serde_json::Value>()
+                .await
+                .ok()
+                .and_then(|v| v.get("Items").and_then(|x| x.as_array()).cloned())
+                .unwrap_or_default()
+                .into_iter()
+                .filter_map(|it| it.get("Id").and_then(|v| v.as_str()).map(String::from))
+                .collect();
+            if !item_ids.is_empty() {
+                let client_ref = &client;
+                let meta_flag = if opts.replace_all_metadata {
+                    "true"
+                } else {
+                    "false"
+                };
+                let img_flag = if opts.replace_all_images {
+                    "true"
+                } else {
+                    "false"
+                };
+                let outcomes: Vec<Result<Option<String>>> = stream::iter(item_ids)
+                    .map(|id| async move {
+                        let path = format!("/emby/Items/{}/Refresh", id);
+                        let r = client_ref
+                            .post_empty(
+                                &path,
+                                &[
+                                    ("Recursive", "true"),
+                                    ("MetadataRefreshMode", "FullRefresh"),
+                                    ("ImageRefreshMode", "FullRefresh"),
+                                    ("ReplaceAllMetadata", meta_flag),
+                                    ("ReplaceAllImages", img_flag),
+                                ],
+                            )
+                            .await?;
+                        Ok(r.status().is_success().then_some(id))
+                    })
+                    .buffered(MAX_CONCURRENT_EMBY_ITEM_REFRESHES)
+                    .collect()
+                    .await;
+                let mut refreshed_ids = Vec::new();
+                for outcome in outcomes {
+                    if let Some(id) = outcome? {
+                        refreshed_ids.push(id);
+                    }
+                }
+                if !refreshed_ids.is_empty() {
+                    parts.push(format!(
+                        "Emby [{}] 深度刷新成功 ItemId=[{}] 路径='{}'",
+                        srv.name,
+                        refreshed_ids.join(","),
+                        emby_path
+                    ));
+                    native_done = true;
+                }
+            }
+        }
+
+        if !native_done {
+            let r = client
+                .post_json(
+                    "/emby/Library/Media/Updated",
+                    &json!({ "Updates": [{ "Path": emby_path, "UpdateType": "Modified" }] }),
+                )
+                .await?;
+            if !r.status().is_success() {
+                let status = r.status();
+                let body = r.text().await.unwrap_or_default();
+                tracing::warn!(
+                    server_name = %srv.name,
+                    status = status.as_u16(),
+                    body_snippet = %truncate_body_for_log(&body, 256),
+                    "Emby /Library/Media/Updated returned non-success status"
+                );
+                bail!("Emby [{}] 刷新失败 (HTTP {})", srv.name, status.as_u16());
+            }
+            parts.push(format!(
+                "Emby [{}] 已通过 /Library/Media/Updated 触发局部扫描 '{}'",
+                srv.name, emby_path
+            ));
+        }
+    }
+
+    if opts.sync_external_subtitles || opts.extract_missing_media_info {
+        let targets =
+            resolve_video_targets_for_emby_path(&client, srv, raw_target_path, emby_path).await;
+        if targets.is_empty() {
+            parts.push(format!(
+                "Emby [{}] 神医外挂字幕同步：路径 '{}' 下未匹配到已入库视频条目",
+                srv.name, emby_path
+            ));
+        } else {
+            let summary = run_strm_assistant_subtitle_batch(
+                &client,
+                targets,
+                opts.extract_missing_media_info,
+            )
+            .await;
+            if summary.unsupported_404 {
+                parts.push(format!(
+                    "Emby [{}] 未检测到神医 SyncMediaInfo 接口 (404)，请确认 Emby 已安装神医助手",
+                    srv.name
                 ));
+            } else {
+                let mut detail = format!("外挂字幕更新 {} 条", summary.updated);
+                if summary.extracted > 0 {
+                    detail.push_str(&format!("，补提缺失媒体信息 {} 条", summary.extracted));
+                }
+                if summary.skipped_no_media > 0 {
+                    detail.push_str(&format!(
+                        "，跳过尚无媒体信息 {} 条（防误触 ffprobe）",
+                        summary.skipped_no_media
+                    ));
+                }
+                if summary.errors > 0 {
+                    detail.push_str(&format!("，失败 {} 条", summary.errors));
+                }
+                parts.push(format!("Emby [{}] 神医精准同步完成：{}", srv.name, detail));
             }
         }
     }
 
-    let r = client
-        .post_json(
-            "/emby/Library/Media/Updated",
-            &json!({ "Updates": [{ "Path": emby_path, "UpdateType": "Modified" }] }),
-        )
-        .await?;
-    if !r.status().is_success() {
-        let status = r.status();
-        let body = r.text().await.unwrap_or_default();
-        tracing::warn!(
-            server_name = %srv.name,
-            status = status.as_u16(),
-            body_snippet = %truncate_body_for_log(&body, 256),
-            "Emby /Library/Media/Updated returned non-success status"
-        );
-        bail!("Emby [{}] 刷新失败 (HTTP {})", srv.name, status.as_u16());
+    Ok(parts.join("；"))
+}
+
+fn provider_id_ci(item: &serde_json::Value, wanted: &str) -> String {
+    item.get("ProviderIds")
+        .and_then(|v| v.as_object())
+        .and_then(|map| {
+            map.iter()
+                .find(|(k, _)| k.eq_ignore_ascii_case(wanted))
+                .and_then(|(_, v)| v.as_str())
+        })
+        .map(str::trim)
+        .unwrap_or_default()
+        .to_string()
+}
+
+fn extract_grouped_episode_label(text: &str) -> String {
+    static EP_RE: OnceLock<Regex> = OnceLock::new();
+    let re = EP_RE.get_or_init(|| {
+        Regex::new(r"(?i)\bS(\d{1,2})\s*E(\d{1,4})(?:\s*[-~]\s*E?(\d{1,4}))?\b")
+            .expect("valid episode regex")
+    });
+    let mut season: Option<u32> = None;
+    let mut min_ep: Option<u32> = None;
+    let mut max_ep: Option<u32> = None;
+    for caps in re.captures_iter(text) {
+        let Ok(s) = caps[1].parse::<u32>() else {
+            continue;
+        };
+        let Ok(e1) = caps[2].parse::<u32>() else {
+            continue;
+        };
+        let e2 = caps
+            .get(3)
+            .and_then(|m| m.as_str().parse::<u32>().ok())
+            .unwrap_or(e1);
+        match season {
+            None => season = Some(s),
+            Some(prev) if prev != s => continue,
+            Some(_) => {}
+        }
+        min_ep = Some(min_ep.map_or(e1, |prev| prev.min(e1)));
+        max_ep = Some(max_ep.map_or(e2.max(e1), |prev| prev.max(e2).max(e1)));
     }
-    Ok(format!(
-        "Emby [{}] 已通过 /Library/Media/Updated 触发局部扫描 '{}'",
-        srv.name, emby_path
-    ))
+    match (season, min_ep, max_ep) {
+        (Some(s), Some(lo), Some(hi)) if hi > lo => format!("S{:02} E{:02}-E{:02}", s, lo, hi),
+        (Some(s), Some(ep), _) => format!("S{:02} E{:02}", s, ep),
+        _ => String::new(),
+    }
+}
+
+pub(crate) fn parse_emby_media_card_from_payload(
+    payload: &serde_json::Value,
+    public_link: &str,
+    uploaded_image: Option<(Vec<u8>, &'static str)>,
+) -> (EmbyMediaNotifyCard, String, String) {
+    let item = payload.get("Item").unwrap_or(&serde_json::Value::Null);
+    let item_type = item
+        .get("Type")
+        .and_then(|v| v.as_str())
+        .unwrap_or_default();
+    let media_kind = match item_type {
+        "Movie" => "movie",
+        "Episode" => "episode",
+        "Series" | "Season" => "series",
+        _ => "other",
+    }
+    .to_string();
+
+    let item_name = item
+        .get("Name")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .unwrap_or_default();
+    let series_name = item
+        .get("SeriesName")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .unwrap_or_default();
+    let title = if (media_kind == "episode" || media_kind == "series") && !series_name.is_empty() {
+        series_name.to_string()
+    } else if !item_name.is_empty() {
+        item_name.to_string()
+    } else {
+        payload
+            .get("Title")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("未知媒体")
+            .to_string()
+    };
+
+    let parent_idx = item
+        .get("ParentIndexNumber")
+        .and_then(|v| v.as_u64())
+        .and_then(|n| u32::try_from(n).ok());
+    let ep_idx = item
+        .get("IndexNumber")
+        .and_then(|v| v.as_u64())
+        .and_then(|n| u32::try_from(n).ok());
+    let ep_end = item
+        .get("IndexNumberEnd")
+        .and_then(|v| v.as_u64())
+        .and_then(|n| u32::try_from(n).ok());
+
+    let mut episode_label = if media_kind == "episode" {
+        match (parent_idx, ep_idx, ep_end) {
+            (Some(s), Some(lo), Some(hi)) if hi > lo => format!("S{:02} E{:02}-E{:02}", s, lo, hi),
+            (Some(s), Some(ep), _) => format!("S{:02} E{:02}", s, ep),
+            (None, Some(ep), _) => format!("E{:02}", ep),
+            _ => String::new(),
+        }
+    } else if item_type == "Season" {
+        ep_idx.map(|s| format!("S{:02}", s)).unwrap_or_default()
+    } else {
+        String::new()
+    };
+
+    if episode_label.is_empty() && (media_kind == "episode" || media_kind == "series") {
+        let desc = payload
+            .get("Description")
+            .and_then(|v| v.as_str())
+            .unwrap_or_default();
+        let webhook_title = payload
+            .get("Title")
+            .and_then(|v| v.as_str())
+            .unwrap_or_default();
+        episode_label = extract_grouped_episode_label(desc);
+        if episode_label.is_empty() {
+            episode_label = extract_grouped_episode_label(webhook_title);
+        }
+    }
+
+    let year = item
+        .get("ProductionYear")
+        .and_then(|v| v.as_u64())
+        .and_then(|n| u32::try_from(n).ok());
+    let rating = item.get("CommunityRating").and_then(|v| v.as_f64());
+    let tmdb_id = provider_id_ci(item, "Tmdb");
+    let imdb_id = provider_id_ci(item, "Imdb");
+    let overview = item
+        .get("Overview")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .unwrap_or_default()
+        .to_string();
+    let item_path = item
+        .get("Path")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .unwrap_or_default()
+        .to_string();
+
+    let item_id = item
+        .get("Id")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .unwrap_or_default()
+        .to_string();
+    let series_id = item
+        .get("SeriesId")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .unwrap_or_default()
+        .to_string();
+
+    let (poster_bytes, poster_content_type) = match uploaded_image {
+        Some((bytes, ctype)) if !bytes.is_empty() => (Some(bytes), Some(ctype)),
+        _ => (None, None),
+    };
+
+    let card = EmbyMediaNotifyCard {
+        media_kind,
+        title,
+        episode_label,
+        year,
+        rating,
+        library_name: String::new(),
+        tmdb_id,
+        imdb_id,
+        overview,
+        item_path,
+        public_link: public_link.trim().to_string(),
+        timestamp: Local::now().format("%Y-%m-%d %H:%M:%S").to_string(),
+        poster_bytes,
+        poster_content_type,
+    };
+    (card, item_id, series_id)
+}
+
+fn match_library_name_for_path(item_path: &str, folders: &[(String, String)]) -> String {
+    let norm_item = item_path.trim().replace('\\', "/");
+    if norm_item.is_empty() {
+        return String::new();
+    }
+    let mut best: Option<(usize, &str)> = None;
+    for (folder_path, lib_name) in folders {
+        let norm_folder = folder_path.trim().replace('\\', "/");
+        let trimmed = norm_folder.trim_end_matches('/');
+        if trimmed.is_empty() || lib_name.trim().is_empty() {
+            continue;
+        }
+        let matches = norm_item == trimmed
+            || norm_item
+                .strip_prefix(trimmed)
+                .is_some_and(|rest| rest.starts_with('/'));
+        if matches && best.is_none_or(|(len, _)| trimmed.len() > len) {
+            best = Some((trimmed.len(), lib_name.trim()));
+        }
+    }
+    best.map(|(_, name)| name.to_string()).unwrap_or_default()
+}
+
+async fn resolve_emby_library_name(client: &EmbyClient<'_>, item_path: &str) -> String {
+    if item_path.trim().is_empty() {
+        return String::new();
+    }
+    if let Some(arr) = client
+        .get_json_opt::<Vec<serde_json::Value>>(
+            "/emby/Library/SelectableMediaFolders",
+            &[],
+            Duration::from_secs(5),
+        )
+        .await
+    {
+        let mut pairs = Vec::new();
+        for lib in &arr {
+            let name = lib.get("Name").and_then(|v| v.as_str()).unwrap_or_default();
+            if let Some(subs) = lib.get("SubFolders").and_then(|v| v.as_array()) {
+                for sub in subs {
+                    if let Some(p) = sub.get("Path").and_then(|v| v.as_str()) {
+                        pairs.push((p.to_string(), name.to_string()));
+                    }
+                }
+            }
+        }
+        let matched = match_library_name_for_path(item_path, &pairs);
+        if !matched.is_empty() {
+            return matched;
+        }
+    }
+
+    if let Some(arr) = client
+        .get_json_opt::<Vec<serde_json::Value>>(
+            "/emby/Library/VirtualFolders",
+            &[],
+            Duration::from_secs(5),
+        )
+        .await
+    {
+        let (_, loc_pairs) = parse_virtual_folders(arr);
+        let pairs: Vec<(String, String)> = loc_pairs
+            .into_iter()
+            .map(|(loc, _, name)| (loc, name))
+            .collect();
+        return match_library_name_for_path(item_path, &pairs);
+    }
+    String::new()
+}
+
+pub(super) async fn enrich_emby_media_card(
+    dispatcher: &IntegrationDispatcher,
+    servers: &[EmbyServerConfig],
+    payload: &serde_json::Value,
+    uploaded_image: Option<(Vec<u8>, &'static str)>,
+) -> EmbyMediaNotifyCard {
+    let srv_opt = servers
+        .iter()
+        .find(|s| s.enabled && !s.host.trim().is_empty() && !s.api_key.trim().is_empty())
+        .or_else(|| {
+            servers
+                .iter()
+                .find(|s| !s.host.trim().is_empty() && !s.api_key.trim().is_empty())
+        });
+    let public_link = srv_opt
+        .map(|s| s.public_host.as_str())
+        .or_else(|| servers.first().map(|s| s.public_host.as_str()))
+        .unwrap_or("");
+
+    let (mut card, item_id, series_id) =
+        parse_emby_media_card_from_payload(payload, public_link, uploaded_image);
+
+    let Some(srv) = srv_opt else {
+        return card;
+    };
+    let client = EmbyClient::from_server(dispatcher, srv);
+
+    // Prefer Series metadata for episodes to match Symedia (series TMDB/IMDB/rating/overview/poster).
+    let primary_id = if !series_id.is_empty() {
+        series_id.as_str()
+    } else {
+        item_id.as_str()
+    };
+
+    let needs_meta = !primary_id.is_empty()
+        && (card.overview.is_empty()
+            || card.rating.is_none()
+            || card.tmdb_id.is_empty()
+            || card.imdb_id.is_empty()
+            || card.item_path.is_empty()
+            || (card.media_kind == "episode" && !series_id.is_empty()));
+
+    if needs_meta {
+        if let Some(body) = client
+            .get_json_opt::<serde_json::Value>(
+                "/emby/Items",
+                &[
+                    ("Ids", primary_id),
+                    (
+                        "Fields",
+                        "Overview,ProviderIds,Path,CommunityRating,ProductionYear",
+                    ),
+                ],
+                Duration::from_secs(5),
+            )
+            .await
+        {
+            if let Some(it) = body
+                .get("Items")
+                .and_then(|v| v.as_array())
+                .and_then(|a| a.first())
+            {
+                let fetched_overview = it
+                    .get("Overview")
+                    .and_then(|v| v.as_str())
+                    .map(str::trim)
+                    .unwrap_or_default();
+                if !fetched_overview.is_empty()
+                    && (card.overview.is_empty() || !series_id.is_empty())
+                {
+                    card.overview = fetched_overview.to_string();
+                }
+                if let Some(r) = it.get("CommunityRating").and_then(|v| v.as_f64()) {
+                    if card.rating.is_none() || !series_id.is_empty() {
+                        card.rating = Some(r);
+                    }
+                }
+                let fetched_tmdb = provider_id_ci(it, "Tmdb");
+                if !fetched_tmdb.is_empty() && (card.tmdb_id.is_empty() || !series_id.is_empty()) {
+                    card.tmdb_id = fetched_tmdb;
+                }
+                let fetched_imdb = provider_id_ci(it, "Imdb");
+                if !fetched_imdb.is_empty() && (card.imdb_id.is_empty() || !series_id.is_empty()) {
+                    card.imdb_id = fetched_imdb;
+                }
+                if card.year.is_none() {
+                    card.year = it
+                        .get("ProductionYear")
+                        .and_then(|v| v.as_u64())
+                        .and_then(|n| u32::try_from(n).ok());
+                }
+                if card.item_path.is_empty() {
+                    if let Some(p) = it.get("Path").and_then(|v| v.as_str()) {
+                        card.item_path = p.trim().to_string();
+                    }
+                }
+            }
+        }
+    }
+
+    if card.library_name.is_empty() && !card.item_path.is_empty() {
+        card.library_name = resolve_emby_library_name(&client, &card.item_path).await;
+    }
+
+    if card.poster_bytes.is_none() {
+        for candidate_id in [primary_id, item_id.as_str()] {
+            if candidate_id.is_empty() {
+                continue;
+            }
+            if let Ok((bytes, ctype)) = proxy_emby_poster(dispatcher, srv, candidate_id).await {
+                if !bytes.is_empty() {
+                    card.poster_bytes = Some(bytes);
+                    card.poster_content_type = Some(ctype);
+                    break;
+                }
+            }
+        }
+    }
+
+    card
 }

@@ -1,5 +1,5 @@
 use super::config::validate_sync_task;
-use super::{err_resp, fm_err, internal_err, ApiResult, ApiState};
+use super::{bad_request_err, err_resp, fm_err, internal_err, ApiResult, ApiState};
 use crate::filemanager;
 use crate::models::*;
 use axum::{
@@ -18,6 +18,8 @@ pub(super) fn router() -> Router<ApiState> {
         .route("/tasks", get(list_tasks).post(create_task))
         .route("/tasks/:id", put(update_task).delete(delete_task))
         .route("/tasks/:id/run", post(run_task_now))
+        .route("/tasks/:id/run/start", post(start_task_run))
+        .route("/tasks/runs/:job_id", get(get_task_run_status))
         .route("/approvals", get(list_approvals))
         .route("/approvals/:id/approve", post(approve_batch))
         .route("/approvals/:id", delete(reject_batch))
@@ -145,15 +147,21 @@ async fn run_task_now(
     AxumPath(id): AxumPath<String>,
     Json(req): Json<RunTaskReq>,
 ) -> ApiResult<SyncExecutionStats> {
+    let task = st
+        .coord
+        .db
+        .get_task(&id)
+        .await
+        .map_err(internal_err)?
+        .ok_or_else(|| err_resp(StatusCode::NOT_FOUND, "Task not found"))?;
     match req.mode {
         SyncTriggerMode::IncrementalApi | SyncTriggerMode::RealtimeWebhook => {
-            let task = st
-                .coord
+            st.coord
                 .db
-                .get_task(&id)
+                .get_drive(&task.drive_id)
                 .await
                 .map_err(internal_err)?
-                .ok_or_else(|| err_resp(StatusCode::NOT_FOUND, "Task not found"))?;
+                .ok_or_else(|| bad_request_err(format!("Drive not found: {}", task.drive_id)))?;
             let mut list = st
                 .coord
                 .run_drive_incremental_sync(&task.drive_id, "TaskIncremental", req.dry_run)
@@ -174,6 +182,16 @@ async fn run_task_now(
             Ok(Json(found))
         }
         SyncTriggerMode::FullTree | SyncTriggerMode::FullLocal => {
+            if req.mode == SyncTriggerMode::FullTree {
+                st.coord
+                    .db
+                    .get_drive(&task.drive_id)
+                    .await
+                    .map_err(internal_err)?
+                    .ok_or_else(|| {
+                        bad_request_err(format!("Drive not found: {}", task.drive_id))
+                    })?;
+            }
             let rep = st
                 .coord
                 .run_task_full_sync_with_policy(
@@ -188,6 +206,42 @@ async fn run_task_now(
             Ok(Json(rep))
         }
     }
+}
+
+async fn start_task_run(
+    State(st): State<ApiState>,
+    AxumPath(id): AxumPath<String>,
+    Json(req): Json<RunTaskReq>,
+) -> ApiResult<TaskRunStartResponse> {
+    let task = st
+        .coord
+        .db
+        .get_task(&id)
+        .await
+        .map_err(internal_err)?
+        .ok_or_else(|| err_resp(StatusCode::NOT_FOUND, "Task not found"))?;
+    let resp = st
+        .coord
+        .spawn_task_run(
+            &task,
+            req.mode,
+            req.refresh_tree_first,
+            req.dry_run,
+            req.duplicate_policy,
+        )
+        .map_err(internal_err)?;
+    Ok(Json(resp))
+}
+
+async fn get_task_run_status(
+    State(st): State<ApiState>,
+    AxumPath(job_id): AxumPath<String>,
+) -> ApiResult<TaskRunJobOutcome> {
+    let outcome = st
+        .coord
+        .get_task_run_outcome(&job_id)
+        .ok_or_else(|| err_resp(StatusCode::NOT_FOUND, "Task run job not found"))?;
+    Ok(Json(outcome))
 }
 
 async fn list_approvals(State(st): State<ApiState>) -> ApiResult<Vec<PendingApprovalBatch>> {
@@ -208,7 +262,7 @@ async fn approve_batch(
         .coord
         .approve_pending_batch(&id)
         .await
-        .map_err(internal_err)?;
+        .map_err(bad_request_err)?;
     Ok(Json(rep))
 }
 

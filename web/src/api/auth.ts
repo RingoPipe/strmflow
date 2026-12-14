@@ -1,6 +1,6 @@
 import type { ActiveJob } from '../types/common';
 import type { DashboardMediaResp, OverviewResp } from '../types/dashboard';
-import type { AppConfig } from '../types/config';
+import type { AppConfig, UpdateApplyResult, UpdateStatusSnapshot } from '../types/config';
 import { type ApiRequestOptions, purgeLegacyStoredToken, req } from './client';
 
 export const authApi = {
@@ -22,7 +22,7 @@ export const authApi = {
     });
   },
   getOverview: (opts?: ApiRequestOptions) =>
-    req<OverviewResp>('/api/overview', { signal: opts?.signal }),
+    req<OverviewResp>('/api/overview?summary=true', { signal: opts?.signal }),
   listActiveJobs: (opts?: ApiRequestOptions) =>
     req<ActiveJob[]>('/api/jobs/active', { signal: opts?.signal }),
   pauseJob: (id: string) => req(`/api/jobs/${id}/pause`, { method: 'POST' }),
@@ -31,11 +31,33 @@ export const authApi = {
   getConfig: (opts?: ApiRequestOptions) => req<AppConfig>('/api/config', { signal: opts?.signal }),
   saveConfig: (cfg: AppConfig) =>
     req<AppConfig>('/api/config', { method: 'PUT', body: JSON.stringify(cfg) }),
-  getDashboardMedia: (opts?: ApiRequestOptions & { includeEmby?: boolean }) =>
-    req<DashboardMediaResp>(
-      opts?.includeEmby === false
-        ? '/api/dashboard/media?include_emby=false'
-        : '/api/dashboard/media',
-      { signal: opts?.signal }
-    ),
+  getDashboardMedia: (opts?: ApiRequestOptions & { includeEmby?: boolean; force?: boolean }) => {
+    const params = new URLSearchParams();
+    if (opts?.includeEmby === false) params.set('include_emby', 'false');
+    if (opts?.force) params.set('force', 'true');
+    const qs = params.toString();
+    return req<DashboardMediaResp>(qs ? `/api/dashboard/media?${qs}` : '/api/dashboard/media', {
+      signal: opts?.signal,
+    });
+  },
+  getUpdateStatus: (opts?: ApiRequestOptions & { channel?: string }) => {
+    const qs = opts?.channel ? `?channel=${encodeURIComponent(opts.channel)}` : '';
+    return req<UpdateStatusSnapshot>(`/api/system/update/status${qs}`, {
+      signal: opts?.signal,
+    });
+  },
+  checkUpdate: (channel?: string) =>
+    req<UpdateStatusSnapshot>('/api/system/update/check', {
+      method: 'POST',
+      body: JSON.stringify(channel ? { channel } : {}),
+    }),
+  applyUpdate: (payload?: {
+    channel?: string;
+    allow_channel_switch?: boolean;
+    force_while_busy?: boolean;
+  }) =>
+    req<UpdateApplyResult>('/api/system/update/apply', {
+      method: 'POST',
+      body: JSON.stringify(payload || {}),
+    }),
 };

@@ -1,0 +1,258 @@
+use super::super::http::{send_measured, IntegrationTarget};
+use super::super::*;
+use axum::{http::StatusCode, routing::get, routing::post, Json, Router};
+use serde_json::json;
+use std::time::Duration;
+
+struct AbortOnDrop(tokio::task::JoinHandle<()>);
+
+impl Drop for AbortOnDrop {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}
+
+fn parse_metric_value(snapshot: &str, metric_name: &str, labels: &[(&str, &str)]) -> f64 {
+    for line in snapshot.lines() {
+        if line.starts_with('#') || line.trim().is_empty() {
+            continue;
+        }
+        let Some((head, val_str)) = line.rsplit_once(' ') else {
+            continue;
+        };
+        if labels.is_empty() {
+            if head == metric_name {
+                return val_str.parse::<f64>().unwrap_or(0.0);
+            }
+            continue;
+        }
+        let Some(rest) = head.strip_prefix(metric_name) else {
+            continue;
+        };
+        if !rest.starts_with('{') || !rest.ends_with('}') {
+            continue;
+        }
+        let inner = &rest[1..rest.len() - 1];
+        if labels
+            .iter()
+            .all(|(k, v)| inner.contains(&format!(r#"{}="{}""#, k, v)))
+        {
+            return val_str.parse::<f64>().unwrap_or(0.0);
+        }
+    }
+    0.0
+}
+
+#[tokio::test]
+async fn test_integration_requests_record_outcomes_and_duration_metrics() {
+    let handle =
+        crate::metrics::install_prometheus_recorder().expect("install prometheus recorder");
+
+    let app = Router::new()
+        .route("/emby/System/Info", get(|| async { Json(json!({ "ServerName": "MockEmby", "Version": "4.8", "OperatingSystem": "Linux" })) }))
+        .route("/emby/Library/VirtualFolders", get(|| async { Json(json!([])) }))
+        .route("/rc/noop", post(|| async { StatusCode::NOT_FOUND }))
+        .route("/api/public/settings", get(|| async { StatusCode::INTERNAL_SERVER_ERROR }))
+        .route("/webhook", post(|| async { StatusCode::OK }))
+        .route("/botTOK/sendMessage", post(|| async { Json(json!({ "ok": true })) }))
+        .route("/custom", post(|| async { StatusCode::OK }))
+        .route(
+            "/slow",
+            get(|| async {
+                tokio::time::sleep(Duration::from_millis(250)).await;
+                StatusCode::OK
+            }),
+        )
+        .route(
+            "/cgi-bin/webhook/send",
+            post(|| async { Json(json!({ "errcode": 93000, "errmsg": "invalid webhook" })) }),
+        );
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let _server = AbortOnDrop(tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    }));
+    let base_url = format!("http://{}", addr);
+
+    let snap_before = handle.render();
+    let req_before = |target: &str, outcome: &str| {
+        parse_metric_value(
+            &snap_before,
+            "strmflow_integration_requests_total",
+            &[("target", target), ("outcome", outcome)],
+        )
+    };
+    let hist_before = |target: &str, outcome: &str| {
+        parse_metric_value(
+            &snap_before,
+            "strmflow_integration_request_duration_seconds_count",
+            &[("target", target), ("outcome", outcome)],
+        )
+    };
+
+    let emby_ok_before = req_before("emby", "success");
+    let emby_ok_hist_before = hist_before("emby", "success");
+    let rclone_4xx_before = req_before("rclone", "http_4xx");
+    let rclone_4xx_hist_before = hist_before("rclone", "http_4xx");
+    let alist_5xx_before = req_before("alist", "http_5xx");
+    let alist_5xx_hist_before = hist_before("alist", "http_5xx");
+    let webhook_ok_before = req_before("webhook", "success");
+    let webhook_blocked_before = req_before("webhook", "policy_blocked");
+    let tg_ok_before = req_before("telegram", "success");
+    let custom_ok_before = req_before("custom_notify", "success");
+    let custom_timeout_before = req_before("custom_notify", "timeout");
+    let custom_timeout_hist_before = hist_before("custom_notify", "timeout");
+    let wechat_app_err_before = req_before("wechat", "app_error");
+    let wechat_app_err_hist_before = hist_before("wechat", "app_error");
+
+    let dispatcher = IntegrationDispatcher::new()
+        .unwrap()
+        .with_telegram_api_base(base_url.clone());
+
+    // Emby success (2 GET calls: System/Info + Library/VirtualFolders)
+    let emby_srv: EmbyServerConfig = serde_json::from_value(json!({
+        "id": "e1",
+        "name": "MockEmby",
+        "enabled": true,
+        "host": base_url,
+        "api_key": "secret"
+    }))
+    .unwrap();
+    dispatcher.test_emby_server(&emby_srv).await.unwrap();
+
+    // Rclone 4xx
+    let rc_target: RcloneTarget = serde_json::from_value(json!({
+        "id": "r1",
+        "name": "MockRclone",
+        "enabled": true,
+        "host": base_url
+    }))
+    .unwrap();
+    assert!(dispatcher
+        .test_or_full_refresh_rclone(&rc_target, false)
+        .await
+        .is_err());
+
+    // Alist 5xx
+    let alist_target: AlistTarget = serde_json::from_value(json!({
+        "id": "a1",
+        "name": "MockAlist",
+        "enabled": true,
+        "host": base_url
+    }))
+    .unwrap();
+    assert!(dispatcher.test_alist(&alist_target).await.is_err());
+
+    // Webhook success
+    let hook: OutboundWebhookConfig = serde_json::from_value(json!({
+        "id": "w1",
+        "name": "MockHook",
+        "enabled": true,
+        "url": format!("{}/webhook", base_url),
+        "format": "native_json"
+    }))
+    .unwrap();
+    let evs = vec![DownstreamChangeEvent {
+        action: "create".into(),
+        media_kind: "strm".into(),
+        is_dir: false,
+        cloud_rel_path: "/Movies/A.mkv".into(),
+        local_path: "/strm/Movies/A.strm".into(),
+        file_size: 100,
+    }];
+    let wh_logs = dispatcher
+        .notify_outbound_webhooks(std::slice::from_ref(&hook), "t1", "d1", &evs, &[])
+        .await;
+    assert_eq!(wh_logs.len(), 1);
+
+    // Policy blocked (private outbound blocked)
+    let strict_dispatcher = IntegrationDispatcher::new_with_policy(true, &[]).unwrap();
+    let blocked_logs = strict_dispatcher
+        .notify_outbound_webhooks(&[hook], "t1", "d1", &evs, &[])
+        .await;
+    assert!(blocked_logs[0].contains("URL 校验失败"));
+
+    // Telegram success
+    let tg = TelegramChannelConfig {
+        enabled: true,
+        bot_token: "TOK".into(),
+        chat_id: "123".into(),
+        ..Default::default()
+    };
+    dispatcher
+        .send_telegram(&dispatcher.lan_client, &tg, "hello")
+        .await
+        .unwrap();
+
+    // Custom notify success
+    let cm = CustomMessageNotifyConfig {
+        enabled: true,
+        name: "Custom".into(),
+        url: format!("{}/custom", base_url),
+        method: "POST".into(),
+        body_template: r#"{"title":"{{title}}","content":"{{content}}"}"#.into(),
+        ..Default::default()
+    };
+    dispatcher.send_custom_notify(&cm, "t", "c").await.unwrap();
+
+    // Timeout via send_measured
+    let timeout_req = dispatcher
+        .lan_client
+        .get(format!("{}/slow", base_url))
+        .timeout(Duration::from_millis(50));
+    let timeout_err = send_measured(IntegrationTarget::CustomNotify, timeout_req)
+        .await
+        .unwrap_err();
+    assert!(timeout_err.is_timeout());
+
+    // WeChat HTTP 200 with errcode != 0 -> app_error (exact non-increment of success is verified in tests/metrics_boundaries.rs)
+    let wc = WeChatChannelConfig {
+        enabled: true,
+        mode: "webhook_bot".into(),
+        bot_webhook_key: "bot-key".into(),
+        proxy_url: base_url.clone(),
+        ..Default::default()
+    };
+    assert!(dispatcher.send_wechat(&wc, "hello").await.is_err());
+
+    let snap_after = handle.render();
+    assert!(snap_after.contains("# TYPE strmflow_integration_requests_total counter"));
+    assert!(snap_after.contains("# TYPE strmflow_integration_request_duration_seconds histogram"));
+
+    let req_after = |target: &str, outcome: &str| {
+        parse_metric_value(
+            &snap_after,
+            "strmflow_integration_requests_total",
+            &[("target", target), ("outcome", outcome)],
+        )
+    };
+    let hist_after = |target: &str, outcome: &str| {
+        parse_metric_value(
+            &snap_after,
+            "strmflow_integration_request_duration_seconds_count",
+            &[("target", target), ("outcome", outcome)],
+        )
+    };
+
+    assert!(req_after("emby", "success") - emby_ok_before >= 2.0);
+    assert!(hist_after("emby", "success") - emby_ok_hist_before >= 2.0);
+
+    assert!(req_after("rclone", "http_4xx") - rclone_4xx_before >= 1.0);
+    assert!(hist_after("rclone", "http_4xx") - rclone_4xx_hist_before >= 1.0);
+
+    assert!(req_after("alist", "http_5xx") - alist_5xx_before >= 1.0);
+    assert!(hist_after("alist", "http_5xx") - alist_5xx_hist_before >= 1.0);
+
+    assert!(req_after("webhook", "success") - webhook_ok_before >= 1.0);
+    assert!(req_after("webhook", "policy_blocked") - webhook_blocked_before >= 1.0);
+
+    assert!(req_after("telegram", "success") - tg_ok_before >= 1.0);
+    assert!(req_after("custom_notify", "success") - custom_ok_before >= 1.0);
+
+    assert!(req_after("custom_notify", "timeout") - custom_timeout_before >= 1.0);
+    assert!(hist_after("custom_notify", "timeout") - custom_timeout_hist_before >= 1.0);
+
+    assert!(req_after("wechat", "app_error") - wechat_app_err_before >= 1.0);
+    assert!(hist_after("wechat", "app_error") - wechat_app_err_hist_before >= 1.0);
+}

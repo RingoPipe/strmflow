@@ -3,8 +3,40 @@ use std::fs;
 use std::path::PathBuf;
 use std::process;
 
+fn emit_build_metadata() {
+    println!("cargo:rerun-if-env-changed=STRMFLOW_BUILD_COMMIT");
+    println!("cargo:rerun-if-env-changed=STRMFLOW_BUILD_CHANNEL");
+
+    let commit = env::var("STRMFLOW_BUILD_COMMIT")
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .or_else(|| {
+            process::Command::new("git")
+                .args(["rev-parse", "--short=7", "HEAD"])
+                .output()
+                .ok()
+                .filter(|o| o.status.success())
+                .and_then(|o| String::from_utf8(o.stdout).ok())
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+        })
+        .unwrap_or_else(|| "unknown".to_string());
+    let short_commit: String = commit.chars().take(12).collect();
+
+    let channel = env::var("STRMFLOW_BUILD_CHANNEL")
+        .ok()
+        .map(|s| s.trim().to_ascii_lowercase())
+        .filter(|s| matches!(s.as_str(), "stable" | "dev"))
+        .unwrap_or_else(|| "stable".to_string());
+
+    println!("cargo:rustc-env=STRMFLOW_BUILD_COMMIT={}", short_commit);
+    println!("cargo:rustc-env=STRMFLOW_BUILD_CHANNEL={}", channel);
+}
+
 fn main() {
     println!("cargo:rerun-if-changed=build.rs");
+    emit_build_metadata();
 
     let manifest_dir = PathBuf::from(
         env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR must be set by Cargo"),

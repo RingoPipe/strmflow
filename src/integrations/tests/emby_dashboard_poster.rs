@@ -149,6 +149,7 @@ async fn test_proxy_emby_poster_mime_validation_and_size_caps() {
         refresh_on_strm: true,
         refresh_on_metadata: true,
         refresh_on_wash: true,
+        sync_subtitles_via_strm_assistant: false,
         path_mappings: vec![],
     };
 
@@ -292,6 +293,7 @@ async fn test_fetch_emby_dashboard_snapshot_concurrent_and_deterministic() {
             refresh_on_strm: true,
             refresh_on_metadata: true,
             refresh_on_wash: true,
+            sync_subtitles_via_strm_assistant: false,
             time_delay: 0,
             path_mappings: vec![],
         });
@@ -333,6 +335,7 @@ async fn test_fetch_emby_dashboard_snapshot_concurrent_and_deterministic() {
         refresh_on_strm: true,
         refresh_on_metadata: true,
         refresh_on_wash: true,
+        sync_subtitles_via_strm_assistant: false,
         time_delay: 0,
         path_mappings: vec![],
     });
@@ -369,11 +372,160 @@ async fn test_fetch_emby_dashboard_snapshot_concurrent_and_deterministic() {
     let shared_key = IntegrationDispatcher::normalize_media_title_key("Shared Movie (2025)");
     assert_eq!(
         title_poster_map.get(&shared_key).map(|(p, _)| p.as_str()),
-        Some("/api/emby/poster/emby-1/s1-shared")
+        Some("/api/emby/poster/emby-1/s1-shared?tag=tag1")
     );
     let beta_key = IntegrationDispatcher::normalize_media_title_key("Beta Show");
     assert_eq!(
         title_poster_map.get(&beta_key).map(|(p, _)| p.as_str()),
-        Some("/api/emby/poster/emby-2/u-2")
+        Some("/api/emby/poster/emby-2/u-2?tag=tag2")
     );
+}
+
+#[tokio::test]
+async fn test_poster_webp_lru_and_dashboard_snapshot_cache() {
+    use axum::{
+        extract::{Query, Request},
+        http::header,
+        response::IntoResponse,
+        routing::get,
+        Json, Router,
+    };
+    use std::collections::HashMap;
+    use std::sync::{
+        atomic::{AtomicUsize, Ordering},
+        Arc,
+    };
+
+    let poster_hits = Arc::new(AtomicUsize::new(0));
+    let snapshot_hits = Arc::new(AtomicUsize::new(0));
+    let seen_webp = Arc::new(AtomicUsize::new(0));
+
+    let ph = poster_hits.clone();
+    let sw = seen_webp.clone();
+    let sh = snapshot_hits.clone();
+
+    let app = Router::new()
+        .route(
+            "/emby/System/Info",
+            get(|| async { Json(json!({ "Id": "srv-cache", "ServerName": "CacheEmby" })) }),
+        )
+        .route(
+            "/emby/Items/Counts",
+            get(move || {
+                let c = sh.clone();
+                async move {
+                    c.fetch_add(1, Ordering::SeqCst);
+                    Json(json!({ "MovieCount": 1, "SeriesCount": 2, "EpisodeCount": 3 }))
+                }
+            }),
+        )
+        .route(
+            "/emby/Library/VirtualFolders",
+            get(|| async {
+                Json(json!([
+                    { "ItemId": "lib-1", "Name": "Anime", "CollectionType": "tvshows" }
+                ]))
+            }),
+        )
+        .route(
+            "/emby/Items",
+            get(|| async {
+                Json(json!({
+                    "Items": [
+                        {
+                            "Id": "item-1",
+                            "Name": "Frieren",
+                            "Type": "Series",
+                            "ImageTags": { "Primary": "abc123" }
+                        }
+                    ]
+                }))
+            }),
+        )
+        .route(
+            "/emby/Items/:id/Images/Primary",
+            get(
+                move |Query(q): Query<HashMap<String, String>>, _req: Request| {
+                    let c = ph.clone();
+                    let w = sw.clone();
+                    async move {
+                        c.fetch_add(1, Ordering::SeqCst);
+                        if q.get("format").map(String::as_str) == Some("webp")
+                            && q.get("maxWidth").map(String::as_str) == Some("240")
+                            && q.get("tag").map(String::as_str) == Some("abc123")
+                        {
+                            w.fetch_add(1, Ordering::SeqCst);
+                        }
+                        ([(header::CONTENT_TYPE, "image/webp")], b"RIFFWEBP".to_vec())
+                            .into_response()
+                    }
+                },
+            ),
+        );
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let handle = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+
+    let srv = EmbyServerConfig {
+        id: "emby-cache".into(),
+        name: "CacheEmby".into(),
+        enabled: true,
+        host: format!("http://{}", addr),
+        public_host: String::new(),
+        api_key: "test-key".into(),
+        refresh_on_strm: true,
+        refresh_on_metadata: true,
+        refresh_on_wash: true,
+        sync_subtitles_via_strm_assistant: false,
+        time_delay: 0,
+        path_mappings: vec![],
+    };
+
+    let dispatcher = IntegrationDispatcher::new().unwrap();
+
+    let (b1, ct1) = dispatcher
+        .proxy_emby_poster_cached(&srv, "item-1", Some("abc123"), true)
+        .await
+        .unwrap();
+    let (b2, ct2) = dispatcher
+        .proxy_emby_poster_cached(&srv, "item-1", Some("abc123"), true)
+        .await
+        .unwrap();
+    assert_eq!(b1, b"RIFFWEBP");
+    assert_eq!(b2, b"RIFFWEBP");
+    assert_eq!(ct1, "image/webp");
+    assert_eq!(ct2, "image/webp");
+    assert_eq!(poster_hits.load(Ordering::SeqCst), 1);
+    assert_eq!(seen_webp.load(Ordering::SeqCst), 1);
+
+    let servers = vec![srv];
+    let (_s1, items1, _) = dispatcher
+        .fetch_emby_dashboard_snapshot_cached(&servers, 10, false)
+        .await;
+    assert_eq!(items1.len(), 1);
+    assert_eq!(
+        items1[0].poster_url.as_deref(),
+        Some("/api/emby/poster/emby-cache/item-1?tag=abc123")
+    );
+    assert_eq!(snapshot_hits.load(Ordering::SeqCst), 1);
+
+    // Second call within TTL hits memory cache without calling Emby again
+    let _ = dispatcher
+        .fetch_emby_dashboard_snapshot_cached(&servers, 10, false)
+        .await;
+    assert_eq!(snapshot_hits.load(Ordering::SeqCst), 1);
+
+    // Force refresh bypasses the snapshot cache
+    let _ = dispatcher
+        .fetch_emby_dashboard_snapshot_cached(&servers, 10, true)
+        .await;
+    assert_eq!(snapshot_hits.load(Ordering::SeqCst), 2);
+
+    assert!(IntegrationDispatcher::is_valid_poster_tag("abc_123-XYZ"));
+    assert!(!IntegrationDispatcher::is_valid_poster_tag("../bad"));
+
+    handle.abort();
 }

@@ -3,7 +3,7 @@ import { authApi } from './api/auth';
 import { ApiError, purgeLegacyStoredToken } from './api/client';
 import { fileManagerApi } from './api/filemanager';
 import { fetchMock } from './test/setup';
-import { jsonResponse } from './test/fixtures';
+import { installFetchRouter, jsonResponse, makeOverview } from './test/fixtures';
 
 describe('api legacy token cleanup', () => {
   it('purges legacy strmflow_token from localStorage on demand and during login/logout', async () => {
@@ -131,5 +131,17 @@ describe('api req() wrapper', () => {
     expect(url).toBe('/api/fm/sync');
     expect(init?.method).toBe('POST');
     expect(init?.body).toBe(JSON.stringify(payload));
+  });
+
+  it('requests /api/overview?summary=true from authApi.getOverview and matches path-based mocks', async () => {
+    const overview = makeOverview({ total_accounts: 3, total_drives: 4 });
+    const calls = installFetchRouter({
+      'GET /api/overview': () => overview,
+    });
+    const res = await authApi.getOverview();
+    expect(res).toEqual(overview);
+    expect(calls).toHaveLength(1);
+    expect(calls[0].method).toBe('GET');
+    expect(calls[0].url).toBe('/api/overview?summary=true');
   });
 });

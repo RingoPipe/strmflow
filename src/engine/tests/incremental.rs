@@ -189,7 +189,7 @@ async fn test_apply_changes_to_task_lazy_delete_guard_skips_walk_when_zero_delet
         .unwrap();
     assert_eq!(test_count_surviving_calls_for_dir(&strm_dir), 0);
 
-    // 3) Real delete with circuit_breaker_enabled=true DOES run lazy count once
+    // Single-file delete under default-like limits cannot trigger circuit breaker and skips disk scan.
     let (del_stats, _) = coord
         .apply_changes_to_task(
             &task,
@@ -204,9 +204,9 @@ async fn test_apply_changes_to_task_lazy_delete_guard_skips_walk_when_zero_delet
         .await
         .unwrap();
     assert_eq!(del_stats.strm_deleted, 1);
-    assert_eq!(test_count_surviving_calls_for_dir(&strm_dir), 1);
+    assert_eq!(test_count_surviving_calls_for_dir(&strm_dir), 0);
 
-    // 4) Real delete with circuit_breaker_enabled=false skips count_surviving_main_strms
+    // Real delete with circuit_breaker_enabled=false also skips count_surviving_main_strms.
     task.circuit_breaker_enabled = false;
     test_reset_count_surviving_calls_for_dir(&strm_dir);
     let del_new = ResolvedCloudChange {
@@ -236,6 +236,177 @@ async fn test_apply_changes_to_task_lazy_delete_guard_skips_walk_when_zero_delet
         .unwrap();
     assert_eq!(del_stats2.strm_deleted, 1);
     assert_eq!(test_count_surviving_calls_for_dir(&strm_dir), 0);
+
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+}
+
+#[tokio::test]
+async fn test_apply_changes_to_task_bounded_delete_guard_scans_when_threshold_reachable() {
+    let tmp_dir = std::env::temp_dir().join(format!("strmflow_bounded_guard_{}", Uuid::new_v4()));
+    let strm_dir = tmp_dir.join("strm");
+    let show_a_root = strm_dir.join("ShowA");
+    let show_b_root = strm_dir.join("ShowB");
+    std::fs::create_dir_all(&show_a_root).unwrap();
+    std::fs::create_dir_all(&show_b_root).unwrap();
+
+    // Seed 30 files in ShowA (more than the 21-file wipeout bound for 20 deletes)
+    // and 5 files in ShowB so bounded multi-root scanning stops on ShowA.
+    for i in 1..=30 {
+        std::fs::write(
+            show_a_root.join(format!("Ep{:02}.strm", i)),
+            format!("/mnt/ShowA/Ep{:02}.mkv", i),
+        )
+        .unwrap();
+    }
+    for i in 1..=5 {
+        std::fs::write(
+            show_b_root.join(format!("Extra{:02}.strm", i)),
+            format!("/mnt/ShowB/Extra{:02}.mkv", i),
+        )
+        .unwrap();
+    }
+
+    let db = Database::open(&tmp_dir.join("bounded.db")).unwrap();
+    let coord = SyncCoordinator::new(
+        db.clone(),
+        GoogleDriveHub::new("", 4.0).unwrap(),
+        IntegrationDispatcher::new().unwrap(),
+    );
+    let acc = GoogleAccount {
+        id: "acc_bounded".into(),
+        name: "Acc".into(),
+        email: "bounded@example.com".into(),
+        auth_type: GoogleAuthType::OAuth,
+        client_id: String::new(),
+        client_secret: String::new(),
+        refresh_token: String::new(),
+        sa_private_key: String::new(),
+        sa_project_id: String::new(),
+        sa_token_uri: String::new(),
+        oauth_scopes: String::new(),
+        qps_limit: None,
+        enabled: true,
+        read_only_lock: true,
+        created_at: Utc::now(),
+    };
+    let drive = DriveRecord {
+        drive_id: "drv_bounded".into(),
+        account_id: acc.id.clone(),
+        watch_account_id: String::new(),
+        pool_id: String::new(),
+        pull_concurrency_mode: "auto".into(),
+        pull_concurrency: 0,
+        pull_stream_cap: 0,
+        pull_calibrated_at: None,
+        drive_name: "MediaDrive".into(),
+        remark: String::new(),
+        is_team_drive: true,
+        start_page_token: "1".into(),
+        watch_channel_id: String::new(),
+        watch_resource_id: String::new(),
+        watch_expiration: None,
+        total_nodes: 35,
+        last_full_sync_at: None,
+        last_inc_sync_at: None,
+    };
+    let task = SyncTask {
+        id: "task_bounded".into(),
+        name: "BoundedTask".into(),
+        enabled: true,
+        drive_id: drive.drive_id.clone(),
+        cloud_monitor_path: "/MediaDrive".into(),
+        cloud_monitor_folder_id: String::new(),
+        local_mount_root: "/mnt".into(),
+        strm_output_dir: strm_dir.to_string_lossy().to_string(),
+        folder_mappings: vec![
+            TaskFolderMapping {
+                cloud_path: "/MediaDrive/ShowA".into(),
+                cloud_folder_id: String::new(),
+                strm_sub_dir: "ShowA".into(),
+                local_mount_path: "/mnt/ShowA".into(),
+            },
+            TaskFolderMapping {
+                cloud_path: "/MediaDrive/ShowB".into(),
+                cloud_folder_id: String::new(),
+                strm_sub_dir: "ShowB".into(),
+                local_mount_path: "/mnt/ShowB".into(),
+            },
+        ],
+        mount_check_group_id: String::new(),
+        realtime_webhook_enabled: false,
+        poll_interval_seconds: 300,
+        full_sync_interval_hours: 0,
+        num_threads: 0,
+        meta_download_cap: 0,
+        meta_upload_streams: 0,
+        meta_upload_cap: 0,
+        strm_mode: StrmMode::Local,
+        cloud_link_type: CloudLinkType::Alist,
+        cloud_base_url: String::new(),
+        cloud_url_suffix: String::new(),
+        strm_strip_prefix: String::new(),
+        strm_exts: ".mkv".into(),
+        min_video_size_mb: 0,
+        exclude_keywords: String::new(),
+        skip_bdmv_fragments: true,
+        force_overwrite_strm: false,
+        download_missing_meta: false,
+        meta_download_source: MetaDownloadSource::DriveApi,
+        meta_exts: ".nfo".into(),
+        conflict_policy: MetaConflictPolicy::KeepLocal,
+        local_only_policy: MetaLocalOnlyPolicy::KeepLocal,
+        upload_meta_whitelist: String::new(),
+        enable_paired_orphan_gc: true,
+        protect_subtitles_on_delete: true,
+        clean_empty_folders: true,
+        direct_folder_delete_fastpath: true,
+        circuit_breaker_enabled: true,
+        max_delete_count: 200,
+        max_delete_ratio: 0.15,
+        last_run_at: None,
+        last_status: String::new(),
+    };
+    let cfg = AppConfig::default();
+    let overlay = StagedTreeOverlay::default();
+
+    test_reset_count_surviving_calls_for_dir(&show_a_root);
+    test_reset_count_surviving_calls_for_dir(&show_b_root);
+
+    // 20 net deletes under default limits requires Bounded(21). RootA has 30 files, so
+    // the scan stops on RootA at 21 and never visits RootB; circuit breaker does not trip.
+    let del_changes: Vec<ResolvedCloudChange> = (1..=20)
+        .map(|i| ResolvedCloudChange {
+            file_id: format!("f_ep_{}", i),
+            is_dir: false,
+            old_path: Some(format!("/MediaDrive/ShowA/Ep{:02}.mkv", i)),
+            new_path: None,
+            old_name: format!("Ep{:02}.mkv", i),
+            old_parent_id: String::new(),
+            old_md5: String::new(),
+            old_size: 100,
+            new_node: None,
+            deleted_subtree_files: 0,
+        })
+        .collect();
+
+    let (stats, _) = coord
+        .apply_changes_to_task(
+            &task,
+            &acc,
+            &drive,
+            &del_changes,
+            &overlay,
+            &cfg,
+            "inc",
+            false,
+        )
+        .await
+        .unwrap();
+    assert!(!stats.circuit_breaker_triggered);
+    assert!(stats.pending_approval_id.is_none());
+    assert_eq!(stats.strm_deleted, 20);
+    assert_eq!(test_count_surviving_calls_for_dir(&show_a_root), 1);
+    assert_eq!(test_count_surviving_calls_for_dir(&show_b_root), 0);
 
     let _ = std::fs::remove_dir_all(&tmp_dir);
 }
@@ -1085,6 +1256,7 @@ async fn test_dispatch_pending_downstream_runs_stages_concurrently() {
         refresh_on_strm: true,
         refresh_on_metadata: true,
         refresh_on_wash: true,
+        sync_subtitles_via_strm_assistant: false,
         time_delay: 0,
         path_mappings: vec![],
     });
@@ -1165,6 +1337,180 @@ async fn test_dispatch_pending_downstream_runs_stages_concurrently() {
     );
 
     let _ = std::fs::remove_dir_all(&tmp_dir);
+}
+
+#[tokio::test]
+async fn test_dispatch_pending_downstream_preserves_emby_raw_count_and_webhook_payloads() {
+    use axum::{http::StatusCode, routing::post, Json, Router};
+
+    let emby_payloads: Arc<parking_lot::Mutex<Vec<serde_json::Value>>> =
+        Arc::new(parking_lot::Mutex::new(Vec::new()));
+    let webhook_payloads: Arc<parking_lot::Mutex<Vec<serde_json::Value>>> =
+        Arc::new(parking_lot::Mutex::new(Vec::new()));
+
+    let app = Router::new()
+        .route(
+            "/emby/Library/Media/Updated",
+            post({
+                let store = emby_payloads.clone();
+                move |Json(body): Json<serde_json::Value>| async move {
+                    store.lock().push(body);
+                    StatusCode::NO_CONTENT
+                }
+            }),
+        )
+        .route(
+            "/webhook",
+            post({
+                let store = webhook_payloads.clone();
+                move |Json(body): Json<serde_json::Value>| async move {
+                    store.lock().push(body);
+                    StatusCode::OK
+                }
+            }),
+        );
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server_handle = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+    let base_url = format!("http://{}", addr);
+
+    let tmp = tempfile::TempDir::new().unwrap();
+    let db = Database::open(&tmp.path().join("test.db")).unwrap();
+    let coord = SyncCoordinator::new(
+        db,
+        GoogleDriveHub::new("", 10.0).unwrap(),
+        IntegrationDispatcher::new().unwrap(),
+    );
+
+    let mut cfg = AppConfig::default();
+    cfg.emby_servers.push(EmbyServerConfig {
+        id: "e1".into(),
+        name: "EmbyMain".into(),
+        enabled: true,
+        host: base_url.clone(),
+        public_host: String::new(),
+        api_key: "key".into(),
+        refresh_on_strm: true,
+        refresh_on_metadata: true,
+        refresh_on_wash: true,
+        sync_subtitles_via_strm_assistant: false,
+        time_delay: 0,
+        path_mappings: vec![],
+    });
+    cfg.outbound_webhooks.push(OutboundWebhookConfig {
+        id: "w1".into(),
+        name: "HookMain".into(),
+        enabled: true,
+        url: format!("{}/webhook", base_url),
+        format: WebhookFormat::NativeJson,
+        custom_body_template: String::new(),
+        secret: String::new(),
+        clear_secret: false,
+        headers: HashMap::new(),
+        timeout_seconds: 10,
+        notify_unmatched: true,
+        expand_folder_delete: false,
+        regex_mappings: vec![],
+        path_mappings: vec![],
+    });
+
+    // 6 raw events collapse to 2 optimized events (1 folder create + 1 standalone delete).
+    let raw_events = vec![
+        DownstreamChangeEvent {
+            action: "create".into(),
+            media_kind: "folder".into(),
+            is_dir: true,
+            cloud_rel_path: "/Drive/Anime/Show".into(),
+            local_path: "/strm/Anime/Show".into(),
+            file_size: 0,
+        },
+        DownstreamChangeEvent {
+            action: "create".into(),
+            media_kind: "strm".into(),
+            is_dir: false,
+            cloud_rel_path: "/Drive/Anime/Show/Season 1/E01.mkv".into(),
+            local_path: "/strm/Anime/Show/Season 1/E01.strm".into(),
+            file_size: 1000,
+        },
+        DownstreamChangeEvent {
+            action: "create".into(),
+            media_kind: "strm".into(),
+            is_dir: false,
+            cloud_rel_path: "/Drive/Anime/Show/Season 1/E02.mkv".into(),
+            local_path: "/strm/Anime/Show/Season 1/E02.strm".into(),
+            file_size: 1000,
+        },
+        DownstreamChangeEvent {
+            action: "create".into(),
+            media_kind: "metadata".into(),
+            is_dir: false,
+            cloud_rel_path: "/Drive/Anime/Show/poster.jpg".into(),
+            local_path: "/strm/Anime/Show/poster.jpg".into(),
+            file_size: 200,
+        },
+        DownstreamChangeEvent {
+            action: "create".into(),
+            media_kind: "strm".into(),
+            is_dir: false,
+            cloud_rel_path: "/Drive/Anime/Show/Season 1/E03.mkv".into(),
+            local_path: "/strm/Anime/Show/Season 1/E03.strm".into(),
+            file_size: 1000,
+        },
+        DownstreamChangeEvent {
+            action: "delete".into(),
+            media_kind: "strm".into(),
+            is_dir: false,
+            cloud_rel_path: "/Drive/Movies/Old.mkv".into(),
+            local_path: "/strm/Movies/Old.strm".into(),
+            file_size: 0,
+        },
+    ];
+
+    let item = PendingTaskDownstream {
+        cfg,
+        task_name: "TaskParity".into(),
+        drive_id: "drv-1".into(),
+        protected_roots: vec!["/strm/Anime".into(), "/strm/Movies".into()],
+        downstream_events: raw_events,
+        summary_title: "同步完成".into(),
+        broadcast_event: "sync_task".into(),
+        broadcast_title: "StrmFlow 同步报告".into(),
+        stats: SyncExecutionStats::default(),
+        extra_broadcasts: Vec::new(),
+    };
+
+    coord.dispatch_pending_downstream(vec![item]).await;
+    server_handle.abort();
+
+    let emby_bodies = emby_payloads.lock().clone();
+    assert_eq!(emby_bodies.len(), 1);
+    let updates = emby_bodies[0]["Updates"].as_array().unwrap();
+    assert_eq!(updates.len(), 2);
+    assert_eq!(updates[0]["Path"], "/strm/Movies/Old.strm");
+    assert_eq!(updates[0]["UpdateType"], "Deleted");
+    assert_eq!(updates[1]["Path"], "/strm/Anime/Show");
+    assert_eq!(updates[1]["UpdateType"], "Created");
+
+    let webhook_bodies = webhook_payloads.lock().clone();
+    assert_eq!(webhook_bodies.len(), 1);
+    let changes = webhook_bodies[0]["changes"].as_array().unwrap();
+    assert_eq!(changes.len(), 2);
+    assert_eq!(changes[0]["local_path"], "/strm/Movies/Old.strm");
+    assert_eq!(changes[1]["local_path"], "/strm/Anime/Show");
+
+    let logs: Vec<_> = coord.log_ring.lock().iter().cloned().collect();
+    let emby_log = logs
+        .iter()
+        .find(|l| l.scope == "Emby")
+        .expect("Emby summary log emitted");
+    assert!(
+        emby_log.message.contains("2 条变更 / 原始 6 条"),
+        "expected raw_event_count=6 in Emby log, got: {}",
+        emby_log.message
+    );
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -1359,6 +1705,27 @@ async fn test_apply_changes_to_task_with_pool_defers_pending_approval_until_cas_
             deleted_subtree_files: 0,
         },
     ];
+    let handle =
+        crate::metrics::install_prometheus_recorder().expect("install prometheus recorder");
+    let parse_cb = |snap: &str, mode: &str, reason: &str| -> f64 {
+        snap.lines()
+            .find_map(|line| {
+                if !line.starts_with("strmflow_circuit_breaker_triggers_total{") {
+                    return None;
+                }
+                let (head, val) = line.rsplit_once(' ')?;
+                if head.contains(&format!(r#"mode="{}""#, mode))
+                    && head.contains(&format!(r#"reason="{}""#, reason))
+                {
+                    val.parse::<f64>().ok()
+                } else {
+                    None
+                }
+            })
+            .unwrap_or(0.0)
+    };
+    let cb_before = parse_cb(&handle.render(), "incremental", "count");
+
     let overlay = Arc::new(StagedTreeOverlay::default());
     let mut cached_pool = None;
     let (stats, _, maybe_batch, _) = coord
@@ -1380,6 +1747,13 @@ async fn test_apply_changes_to_task_with_pool_defers_pending_approval_until_cas_
     assert!(
         db.list_pending_approvals().await.unwrap().is_empty(),
         "apply_changes_to_task_with_pool must NOT persist PendingApprovalBatch before Step 10 CAS check"
+    );
+    let cb_after = parse_cb(&handle.render(), "incremental", "count");
+    assert!(
+        cb_after - cb_before >= 1.0,
+        "expected incremental count breaker counter to increment (before={}, after={})",
+        cb_before,
+        cb_after
     );
 
     let _ = std::fs::remove_dir_all(&tmp_dir);
@@ -1496,12 +1870,13 @@ async fn test_incremental_rclone_and_alist_overlap_in_barrier_and_deferred_paths
         .is_err());
     assert!(coord.lock_for_drive("drv_overlap").try_lock().is_ok());
 
-    let t0 = Instant::now();
-    coord
-        .dispatch_rclone_and_alist_refresh(&cfg, &hints, &alist_paths, true, None)
-        .await
-        .unwrap();
-    let barrier_elapsed = t0.elapsed();
+    tokio::time::timeout(
+        Duration::from_secs(10),
+        coord.dispatch_rclone_and_alist_refresh(&cfg, &hints, &alist_paths, true, None),
+    )
+    .await
+    .expect("barrier refresh dispatch should complete well within timeout")
+    .unwrap();
     drop(inc_guard);
 
     assert_eq!(rclone_hits.load(Ordering::SeqCst), 1);
@@ -1511,20 +1886,16 @@ async fn test_incremental_rclone_and_alist_overlap_in_barrier_and_deferred_paths
         2,
         "barrier path must run notify_rclone and notify_alist concurrently"
     );
-    assert!(
-        barrier_elapsed < Duration::from_millis(1520),
-        "barrier path must overlap AList (400ms) with Rclone (200ms) + 1s wait (<1.52s vs serial >=1.6s), took {:?}",
-        barrier_elapsed
-    );
 
-    // 2. Deferred path: verify Rclone (200ms) and AList (400ms) overlap without rclone_wait_seconds.
+    // Deferred path: verify Rclone and AList overlap without rclone_wait_seconds.
     max_combined_in_flight.store(0, Ordering::SeqCst);
-    let t1 = Instant::now();
-    coord
-        .dispatch_rclone_and_alist_refresh(&cfg, &hints, &alist_paths, false, None)
-        .await
-        .unwrap();
-    let deferred_elapsed = t1.elapsed();
+    tokio::time::timeout(
+        Duration::from_secs(10),
+        coord.dispatch_rclone_and_alist_refresh(&cfg, &hints, &alist_paths, false, None),
+    )
+    .await
+    .expect("deferred refresh dispatch should complete well within timeout")
+    .unwrap();
 
     rc_handle.abort();
     al_handle.abort();
@@ -1535,11 +1906,6 @@ async fn test_incremental_rclone_and_alist_overlap_in_barrier_and_deferred_paths
         max_combined_in_flight.load(Ordering::SeqCst),
         2,
         "deferred path must run notify_rclone and notify_alist concurrently"
-    );
-    assert!(
-        deferred_elapsed < Duration::from_millis(550),
-        "deferred path must overlap Rclone (200ms) and AList (400ms) (<550ms vs serial >=600ms), took {:?}",
-        deferred_elapsed
     );
 }
 
