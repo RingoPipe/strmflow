@@ -13,7 +13,7 @@ pub use drives::{
     ClearWatchChannelOutcome, ClearedWatchChannel, DriveMetadataUpsert, DriveSettingsUpdate,
     DriveSettingsUpdateOutcome, WatchChannelCas,
 };
-pub use nodes::DEFAULT_SELF_UPLOAD_TTL_SECS;
+pub use nodes::{CloudTransferDbBatch, DEFAULT_SELF_UPLOAD_TTL_SECS};
 pub use tasks_logs::OverviewCounts;
 
 pub const SQLITE_JOURNAL_SIZE_LIMIT_BYTES: i64 = 64 * 1024 * 1024;
@@ -23,7 +23,7 @@ use crate::models::*;
 use anyhow::{Context, Result};
 use parking_lot::{Condvar, Mutex, RwLock};
 use rusqlite::{Connection, OpenFlags, OptionalExtension};
-use std::ops::Deref;
+use std::ops::{Deref, DerefMut};
 use std::path::{Path, PathBuf};
 #[cfg(test)]
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -43,6 +43,12 @@ pub struct DatabaseQueryStats {
     pub get_pool_calls: usize,
     pub get_account_calls: usize,
     pub get_accounts_by_ids_calls: usize,
+    pub get_node_calls: usize,
+    pub get_nodes_with_paths_batch_calls: usize,
+    pub upsert_node_calls: usize,
+    pub upsert_nodes_batch_calls: usize,
+    pub commit_cloud_transfer_batch_calls: usize,
+    pub blocking_write_calls: usize,
 }
 
 #[cfg(test)]
@@ -53,6 +59,12 @@ struct QueryStatsInner {
     get_pool_calls: AtomicUsize,
     get_account_calls: AtomicUsize,
     get_accounts_by_ids_calls: AtomicUsize,
+    get_node_calls: AtomicUsize,
+    get_nodes_with_paths_batch_calls: AtomicUsize,
+    upsert_node_calls: AtomicUsize,
+    upsert_nodes_batch_calls: AtomicUsize,
+    commit_cloud_transfer_batch_calls: AtomicUsize,
+    blocking_write_calls: AtomicUsize,
 }
 
 struct ReaderPool {
@@ -104,6 +116,12 @@ impl Deref for ReaderGuard<'_> {
 
     fn deref(&self) -> &Self::Target {
         self.conn.as_ref().expect("reader connection present")
+    }
+}
+
+impl DerefMut for ReaderGuard<'_> {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        self.conn.as_mut().expect("reader connection present")
     }
 }
 
@@ -167,6 +185,15 @@ impl Deref for ReadConnGuard<'_> {
     type Target = Connection;
 
     fn deref(&self) -> &Self::Target {
+        match self {
+            ReadConnGuard::Reader(g) => g,
+            ReadConnGuard::Writer(g) => g,
+        }
+    }
+}
+
+impl DerefMut for ReadConnGuard<'_> {
+    fn deref_mut(&mut self) -> &mut Self::Target {
         match self {
             ReadConnGuard::Reader(g) => g,
             ReadConnGuard::Writer(g) => g,
@@ -345,6 +372,30 @@ impl Database {
             .query_stats
             .get_accounts_by_ids_calls
             .store(0, Ordering::Relaxed);
+        self.inner
+            .query_stats
+            .get_node_calls
+            .store(0, Ordering::Relaxed);
+        self.inner
+            .query_stats
+            .get_nodes_with_paths_batch_calls
+            .store(0, Ordering::Relaxed);
+        self.inner
+            .query_stats
+            .upsert_node_calls
+            .store(0, Ordering::Relaxed);
+        self.inner
+            .query_stats
+            .upsert_nodes_batch_calls
+            .store(0, Ordering::Relaxed);
+        self.inner
+            .query_stats
+            .commit_cloud_transfer_batch_calls
+            .store(0, Ordering::Relaxed);
+        self.inner
+            .query_stats
+            .blocking_write_calls
+            .store(0, Ordering::Relaxed);
     }
 
     #[cfg(test)]
@@ -374,6 +425,36 @@ impl Database {
                 .inner
                 .query_stats
                 .get_accounts_by_ids_calls
+                .load(Ordering::Relaxed),
+            get_node_calls: self
+                .inner
+                .query_stats
+                .get_node_calls
+                .load(Ordering::Relaxed),
+            get_nodes_with_paths_batch_calls: self
+                .inner
+                .query_stats
+                .get_nodes_with_paths_batch_calls
+                .load(Ordering::Relaxed),
+            upsert_node_calls: self
+                .inner
+                .query_stats
+                .upsert_node_calls
+                .load(Ordering::Relaxed),
+            upsert_nodes_batch_calls: self
+                .inner
+                .query_stats
+                .upsert_nodes_batch_calls
+                .load(Ordering::Relaxed),
+            commit_cloud_transfer_batch_calls: self
+                .inner
+                .query_stats
+                .commit_cloud_transfer_batch_calls
+                .load(Ordering::Relaxed),
+            blocking_write_calls: self
+                .inner
+                .query_stats
+                .blocking_write_calls
                 .load(Ordering::Relaxed),
         }
     }
@@ -416,6 +497,13 @@ impl Database {
 
     pub fn data_dir(&self) -> Option<&Path> {
         self.inner.data_dir.as_deref()
+    }
+
+    pub fn raw_data_dir(&self) -> Option<&Path> {
+        self.inner
+            .db_path
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
     }
 
     /// Sanitizes a single Google Drive folder/file name segment for safe local filesystem paths:
@@ -480,6 +568,11 @@ impl Database {
         F: FnOnce(BlockingWriteDb) -> Result<T> + Send + 'static,
         T: Send + 'static,
     {
+        #[cfg(test)]
+        self.inner
+            .query_stats
+            .blocking_write_calls
+            .fetch_add(1, Ordering::Relaxed);
         let wait_start = Instant::now();
         let permit = self
             .inner

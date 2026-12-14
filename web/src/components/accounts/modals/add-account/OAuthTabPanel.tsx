@@ -18,6 +18,7 @@ import { OAuthScopeSelector } from './OAuthScopeSelector';
 
 interface OAuthTabPanelProps {
   oauthAccounts: GoogleAccount[];
+  defaultOAuthRedirectUri?: string;
   draft: OAuthAppDraft;
   onDraftChange: (next: OAuthAppDraft) => void;
   perms: OAuthPermSelection;
@@ -31,6 +32,7 @@ interface OAuthTabPanelProps {
 
 export function OAuthTabPanel({
   oauthAccounts,
+  defaultOAuthRedirectUri,
   draft,
   onDraftChange,
   perms,
@@ -103,6 +105,20 @@ export function OAuthTabPanel({
             onChange={(e) => onDraftChange({ ...draft, redirect_uri: e.target.value })}
             className={`${inputCls} font-mono text-xs flex-1 min-w-[200px]`}
           />
+          {defaultOAuthRedirectUri?.trim() && (
+            <button
+              type="button"
+              onClick={() =>
+                onDraftChange({
+                  ...draft,
+                  redirect_uri: defaultOAuthRedirectUri.trim(),
+                })
+              }
+              className={btnSecondaryCls}
+            >
+              全局默认
+            </button>
+          )}
           <button
             type="button"
             onClick={() =>

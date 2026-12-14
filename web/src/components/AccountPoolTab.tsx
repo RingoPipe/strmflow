@@ -1,4 +1,3 @@
-import { Suspense, lazy } from 'react';
 import { ChevronsDownUp, ChevronsUpDown, Plus, RefreshCw } from 'lucide-react';
 import type {
   AccountDriveRole,
@@ -13,13 +12,15 @@ import { PoolListSection } from './account-pool/PoolListSection';
 import { useAccountPools } from './account-pool/useAccountPools';
 import { PoolDeleteModal } from './accounts/modals/PoolDeleteModal';
 import { PoolCopySaEmailsModal, PoolEditorModal } from './accounts/modals/PoolEditorModal';
+import { createRetryableLazy } from './shell/retryableLazy';
+import { LazyModalSlot } from './ui/LazyModalSlot';
 
-const PoolAuthAndCleanupModal = lazy(() =>
+const poolAuthAndCleanupModalLoader = createRetryableLazy(() =>
   import('./accounts/modals/PoolAuthAndCleanupModal').then((m) => ({
     default: m.PoolAuthAndCleanupModal,
   }))
 );
-const InvalidAccountAuditModal = lazy(() =>
+const invalidAccountAuditModalLoader = createRetryableLazy(() =>
   import('./accounts/maintenance/InvalidAccountAuditModal').then((m) => ({
     default: m.InvalidAccountAuditModal,
   }))
@@ -150,38 +151,54 @@ export function AccountPoolTab({
         )}
       </LazyModalPresence>
 
-      <Suspense fallback={null}>
-        <LazyModalPresence data={ctrl.authModalState}>
-          {(authModalState, open) => (
-            <PoolAuthAndCleanupModal
-              key={`${authModalState.pool.id}-${authModalState.initialTab}`}
-              open={open}
-              pool={authModalState.pool}
-              initialTab={authModalState.initialTab}
-              accounts={accounts}
-              drives={drives}
-              activeJobs={activeJobs}
-              onTriggerJobPoll={onTriggerJobPoll}
-              onClose={() => ctrl.setAuthModalState(null)}
-              onRefreshAll={onRefreshAll}
-              notify={notify}
-            />
-          )}
-        </LazyModalPresence>
+      <LazyModalPresence data={ctrl.authModalState}>
+        {(authModalState, open) => (
+          <LazyModalSlot
+            loader={poolAuthAndCleanupModalLoader}
+            open={open}
+            label="号池授权与全链路清理"
+            contextDescription="当前号池列表状态已保留"
+            onClose={() => ctrl.setAuthModalState(null)}
+            render={(PoolAuthAndCleanupModal) => (
+              <PoolAuthAndCleanupModal
+                key={`${authModalState.pool.id}-${authModalState.initialTab}`}
+                open={open}
+                pool={authModalState.pool}
+                initialTab={authModalState.initialTab}
+                accounts={accounts}
+                drives={drives}
+                activeJobs={activeJobs}
+                onTriggerJobPoll={onTriggerJobPoll}
+                onClose={() => ctrl.setAuthModalState(null)}
+                onRefreshAll={onRefreshAll}
+                notify={notify}
+              />
+            )}
+          />
+        )}
+      </LazyModalPresence>
 
-        <LazyModalPresence data={ctrl.auditingPool}>
-          {(auditingPool, open) => (
-            <InvalidAccountAuditModal
-              open={open}
-              poolId={auditingPool.id}
-              poolName={auditingPool.name}
-              onClose={() => ctrl.setAuditingPool(null)}
-              onCleaned={onRefreshAll}
-              notify={notify}
-            />
-          )}
-        </LazyModalPresence>
-      </Suspense>
+      <LazyModalPresence data={ctrl.auditingPool}>
+        {(auditingPool, open) => (
+          <LazyModalSlot
+            loader={invalidAccountAuditModalLoader}
+            open={open}
+            label="无效账号巡检与清理"
+            contextDescription="当前号池列表状态已保留"
+            onClose={() => ctrl.setAuditingPool(null)}
+            render={(InvalidAccountAuditModal) => (
+              <InvalidAccountAuditModal
+                open={open}
+                poolId={auditingPool.id}
+                poolName={auditingPool.name}
+                onClose={() => ctrl.setAuditingPool(null)}
+                onCleaned={onRefreshAll}
+                notify={notify}
+              />
+            )}
+          />
+        )}
+      </LazyModalPresence>
     </div>
   );
 }

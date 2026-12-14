@@ -13,6 +13,7 @@
   <img src="https://img.shields.io/badge/Rust-1.100%2B-orange?style=flat-square&logo=rust" alt="Rust" />
   <img src="https://img.shields.io/badge/React-18%20%2B%20TypeScript-0284c7?style=flat-square&logo=react" alt="React" />
   <img src="https://img.shields.io/badge/SQLite-WAL%20%E7%B5%84%E3%81%BF%E8%BE%BC%E3%81%BF-0f766e?style=flat-square&logo=sqlite" alt="SQLite" />
+  <a href="LICENSE"><img src="https://img.shields.io/badge/License-AGPL--3.0-blue?style=flat-square" alt="License: AGPL-3.0" /></a>
 </p>
 
 <p>
@@ -114,7 +115,12 @@ flowchart LR
 
 ### 方法 1: Docker / Docker Compose（NAS / VPS 推奨）
 
-`linux/amd64` および `linux/arm64` マルチアーキテクチャイメージを **GitHub Container Registry (GHCR)**（および設定済み Docker Hub）へ公開しています。
+`linux/amd64` および `linux/arm64` マルチアーキテクチャイメージを **GHCR**（`ghcr.io/ringopipe/strmflow`）および **Docker Hub**（`ringopipe/strmflow`）へ同時公開しています：
+
+| チャンネル | タグ | 説明 |
+| :--- | :--- | :--- |
+| **安定版 (Stable)** | `:latest`, `:0.2.0`, `:0.2` | `main` ブランチの正式リリースタグ（本番推奨） |
+| **テスト版 (Testing)** | `:dev`, `:dev-<sha>` | `dev` ブランチの CI 通過後に自動公開される最新プレビュー |
 
 ```yaml
 services:
@@ -198,3 +204,9 @@ cargo build --release --locked
 
 - **`main`**：安定版リリースブランチ（`v*` タグのプッシュでマルチアーキテクチャ Docker イメージとバイナリを自動公開）。
 - **`dev`**：デフォルトの開発・検証ブランチ。すべての Pull Request は **`dev`** をベースとし、[CONTRIBUTING.md](CONTRIBUTING.md) に従ってください。
+
+---
+
+## ライセンス
+
+[GNU Affero General Public License v3.0 (AGPL-3.0)](LICENSE) の下で公開されています。

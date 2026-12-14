@@ -103,8 +103,7 @@ impl GoogleDriveHub {
     }
 
     pub(in crate::gdrive) fn compute_backoff_duration(&self, default_ms: u64) -> Duration {
-        #[cfg(test)]
-        if let Some(override_ms) = self.inner.test_overrides.read().retry_backoff_override_ms {
+        if let Some(override_ms) = *self.inner.retry_backoff_override_ms.read() {
             return Duration::from_millis(override_ms);
         }
         Duration::from_millis(default_ms)
@@ -115,6 +114,9 @@ impl GoogleDriveHub {
         dur: Duration,
         abort_ctx: Option<RequestAbortCtx<'_>>,
     ) -> Option<AbortReason> {
+        if dur.is_zero() {
+            return abort_ctx.and_then(|ctx| ctx.check_aborted());
+        }
         if let Some(ctx) = abort_ctx {
             ctx.sleep_interruptible(dur).await
         } else {
@@ -134,6 +136,7 @@ impl GoogleDriveHub {
         let client = self.get_client();
         let max_attempts = spec.max_attempts.max(1);
         let method_label = crate::metrics::normalize_http_method(spec.method.as_str());
+        let mut last_retry_label: Option<String> = None;
 
         for attempt in 0..max_attempts {
             if let Some(ctx) = spec.abort_ctx {
@@ -204,26 +207,37 @@ impl GoogleDriveHub {
                             || status == StatusCode::TOO_MANY_REQUESTS)
                     {
                         let reason = if status == StatusCode::TOO_MANY_REQUESTS {
+                            last_retry_label = Some("HTTP 429".to_string());
                             "429"
                         } else {
+                            last_retry_label = Some("HTTP 403 rateLimitExceeded".to_string());
                             "403_rate_limit"
                         };
                         crate::metrics::record_gdrive_retry(method_label, reason);
-                        let jitter = rand::thread_rng().gen_range(200..850);
-                        let backoff_ms = ((1u64 << attempt.min(5)) * 1000).min(32_000) + jitter;
-                        let dur = self.compute_backoff_duration(backoff_ms);
-                        if let Some(reason) = self.sleep_retry_backoff(dur, spec.abort_ctx).await {
-                            return Ok(ControlledJsonOutcome::Aborted(reason));
+                        if attempt + 1 < max_attempts {
+                            let jitter = rand::thread_rng().gen_range(200..850);
+                            let backoff_ms = ((1u64 << attempt.min(5)) * 1000).min(32_000) + jitter;
+                            let dur = self.compute_backoff_duration(backoff_ms);
+                            if let Some(reason) =
+                                self.sleep_retry_backoff(dur, spec.abort_ctx).await
+                            {
+                                return Ok(ControlledJsonOutcome::Aborted(reason));
+                            }
                         }
                         continue;
                     }
                     if status.is_server_error() {
+                        last_retry_label = Some(format!("HTTP {}", status.as_u16()));
                         crate::metrics::record_gdrive_retry(method_label, "5xx");
-                        let jitter = rand::thread_rng().gen_range(200..700);
-                        let backoff_ms = ((1u64 << attempt.min(4)) * 1000).min(16_000) + jitter;
-                        let dur = self.compute_backoff_duration(backoff_ms);
-                        if let Some(reason) = self.sleep_retry_backoff(dur, spec.abort_ctx).await {
-                            return Ok(ControlledJsonOutcome::Aborted(reason));
+                        if attempt + 1 < max_attempts {
+                            let jitter = rand::thread_rng().gen_range(200..700);
+                            let backoff_ms = ((1u64 << attempt.min(4)) * 1000).min(16_000) + jitter;
+                            let dur = self.compute_backoff_duration(backoff_ms);
+                            if let Some(reason) =
+                                self.sleep_retry_backoff(dur, spec.abort_ctx).await
+                            {
+                                return Ok(ControlledJsonOutcome::Aborted(reason));
+                            }
                         }
                         continue;
                     }
@@ -250,6 +264,14 @@ impl GoogleDriveHub {
                     }
                 }
             }
+        }
+        if let Some(label) = last_retry_label {
+            bail!(
+                "{} max retries exceeded ({}) for {}",
+                spec.exhaust_label,
+                label,
+                spec.url
+            )
         }
         bail!(
             "{} max retries exceeded for {}",
