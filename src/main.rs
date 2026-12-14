@@ -383,7 +383,7 @@ async fn run_server(args: CliArgs) -> Result<(Option<std::time::Instant>, Shutdo
     let metrics_handle = strmflow::metrics::install_prometheus_recorder()?;
 
     std::fs::create_dir_all(&args.data_dir)?;
-    let import_root = std::fs::canonicalize(&args.data_dir)?;
+    let import_root = strmflow::path_utils::canonicalize_clean(&args.data_dir)?;
     let db_path = args.data_dir.join("strmflow.db");
     let db = Database::open(&db_path)?;
     let cfg = db.load_config()?;

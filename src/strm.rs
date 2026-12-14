@@ -3,7 +3,10 @@ use crate::filemanager::{
     ACCESS_DENIED_PREFIX,
 };
 use crate::models::{CloudLinkType, StrmMode, SyncTask};
-use crate::path_utils::{canonicalize_clean, strip_windows_verbatim_prefix};
+use crate::path_utils::{
+    canonicalize_clean, path_eq, path_eq_or_starts_with, path_strictly_within,
+    strip_windows_verbatim_prefix,
+};
 use anyhow::{anyhow, bail, Result};
 use percent_encoding::{utf8_percent_encode, AsciiSet, CONTROLS};
 use std::borrow::Cow;
@@ -207,73 +210,6 @@ fn lexical_normalize_path(p: &Path) -> PathBuf {
         }
     }
     out
-}
-
-#[cfg(any(test, windows, target_os = "macos"))]
-fn component_eq_case_insensitive(
-    a: Component<'_>,
-    b: Component<'_>,
-    strip_trailing_dots_spaces: bool,
-) -> bool {
-    match (a, b) {
-        (Component::RootDir, Component::RootDir)
-        | (Component::CurDir, Component::CurDir)
-        | (Component::ParentDir, Component::ParentDir) => true,
-        (Component::Prefix(pa), Component::Prefix(pb)) => {
-            pa.as_os_str().to_string_lossy().to_lowercase()
-                == pb.as_os_str().to_string_lossy().to_lowercase()
-        }
-        (Component::Normal(na), Component::Normal(nb)) => {
-            let sa = na.to_string_lossy();
-            let sb = nb.to_string_lossy();
-            let (ta, tb) = if strip_trailing_dots_spaces {
-                (
-                    sa.trim_end_matches(['.', ' ']),
-                    sb.trim_end_matches(['.', ' ']),
-                )
-            } else {
-                (sa.as_ref(), sb.as_ref())
-            };
-            ta.to_lowercase() == tb.to_lowercase()
-        }
-        _ => false,
-    }
-}
-
-#[cfg(any(test, windows, target_os = "macos"))]
-fn path_eq_or_starts_with_case_insensitive(
-    candidate: &Path,
-    prefix: &Path,
-    strip_trailing_dots_spaces: bool,
-) -> bool {
-    if prefix.as_os_str().is_empty() {
-        return candidate.as_os_str().is_empty();
-    }
-    let mut cand_comps = candidate.components();
-    for pref_comp in prefix.components() {
-        let Some(cand_comp) = cand_comps.next() else {
-            return false;
-        };
-        if !component_eq_case_insensitive(cand_comp, pref_comp, strip_trailing_dots_spaces) {
-            return false;
-        }
-    }
-    true
-}
-
-fn path_eq_or_starts_with(candidate: &Path, prefix: &Path) -> bool {
-    #[cfg(windows)]
-    {
-        path_eq_or_starts_with_case_insensitive(candidate, prefix, true)
-    }
-    #[cfg(target_os = "macos")]
-    {
-        path_eq_or_starts_with_case_insensitive(candidate, prefix, false)
-    }
-    #[cfg(not(any(windows, target_os = "macos")))]
-    {
-        candidate == prefix || candidate.starts_with(prefix)
-    }
 }
 
 fn resolve_with_existing_ancestor(path: &Path) -> Result<PathBuf> {
@@ -533,9 +469,7 @@ impl ScopedRootValidator {
                                         e
                                     )
                                 })?;
-                                if !canon.starts_with(&self.resolved_base)
-                                    || canon == self.resolved_base
-                                {
+                                if !path_strictly_within(&canon, &self.resolved_base) {
                                     bail!(
                                         "symlink '{}' escapes root '{}'",
                                         cur.display(),
@@ -550,9 +484,7 @@ impl ScopedRootValidator {
                             } else if meta.is_dir() {
                                 if traversed_symlink {
                                     let canon = canonicalize_clean(&cur)?;
-                                    if !canon.starts_with(&self.resolved_base)
-                                        || canon == self.resolved_base
-                                    {
+                                    if !path_strictly_within(&canon, &self.resolved_base) {
                                         bail!(
                                             "resolved path '{}' escapes root '{}'",
                                             cur.display(),
@@ -565,9 +497,7 @@ impl ScopedRootValidator {
                                     let canon = canonicalize_clean(&cur)?;
                                     self.check_guards(&canon, &cur, false)?;
                                     let expected = cur_resolved.join(seg);
-                                    let matches_expected =
-                                        path_eq_or_starts_with(&canon, &expected)
-                                            && path_eq_or_starts_with(&expected, &canon);
+                                    let matches_expected = path_eq(&canon, &expected);
                                     cur_resolved = canon;
                                     if matches_expected {
                                         self.verified_dirs.insert(cur.clone());
@@ -580,9 +510,7 @@ impl ScopedRootValidator {
                             } else {
                                 if traversed_symlink {
                                     let canon = canonicalize_clean(&cur)?;
-                                    if !canon.starts_with(&self.resolved_base)
-                                        || canon == self.resolved_base
-                                    {
+                                    if !path_strictly_within(&canon, &self.resolved_base) {
                                         bail!(
                                             "resolved path '{}' escapes root '{}'",
                                             cur.display(),
@@ -627,7 +555,7 @@ impl ScopedRootValidator {
 
         let mut candidate = parent_path;
         candidate.push(leaf);
-        if !candidate.starts_with(&self.base) || candidate == self.base {
+        if !path_strictly_within(&candidate, &self.base) {
             bail!(
                 "path '{}' escapes root '{}'",
                 candidate.display(),
@@ -646,7 +574,7 @@ impl ScopedRootValidator {
                             e
                         )
                     })?;
-                    if !canon.starts_with(&self.resolved_base) || canon == self.resolved_base {
+                    if !path_strictly_within(&canon, &self.resolved_base) {
                         bail!(
                             "symlink '{}' escapes root '{}'",
                             candidate.display(),
@@ -656,7 +584,7 @@ impl ScopedRootValidator {
                     self.check_guards(&canon, &candidate, true)?;
                 } else if traversed_symlink {
                     let canon = canonicalize_clean(&candidate)?;
-                    if !canon.starts_with(&self.resolved_base) || canon == self.resolved_base {
+                    if !path_strictly_within(&canon, &self.resolved_base) {
                         bail!(
                             "resolved path '{}' escapes root '{}'",
                             candidate.display(),

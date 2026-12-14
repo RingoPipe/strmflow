@@ -25,7 +25,8 @@ pub(in crate::api) fn build_test_app() -> (tempfile::TempDir, crate::db::Databas
         login_verify_semaphore: Arc::new(tokio::sync::Semaphore::new(LOGIN_VERIFY_CONCURRENCY)),
         metrics_handle: crate::metrics::install_prometheus_recorder().unwrap(),
         metrics_overrides: crate::metrics::MetricsRuntimeOverrides::default(),
-        import_root: std::fs::canonicalize(tmp.path()).unwrap_or_else(|_| tmp.path().to_path_buf()),
+        import_root: crate::path_utils::canonicalize_clean(tmp.path())
+            .unwrap_or_else(|_| tmp.path().to_path_buf()),
         sync_all_semaphore: Arc::new(tokio::sync::Semaphore::new(
             SYNC_ALL_INCREMENTAL_CONCURRENCY,
         )),
@@ -76,7 +77,8 @@ pub(in crate::api) fn build_test_api_state_with_gdrive_urls(
     )
     .expect("init dispatcher");
     let coord = SyncCoordinator::new(db, gdrive, dispatcher);
-    let import_root = std::fs::canonicalize(temp_dir).unwrap_or_else(|_| temp_dir.to_path_buf());
+    let import_root =
+        crate::path_utils::canonicalize_clean(temp_dir).unwrap_or_else(|_| temp_dir.to_path_buf());
     let (_shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
     ApiState {
         coord,

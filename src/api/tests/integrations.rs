@@ -71,19 +71,36 @@ fn test_collect_canonical_strm_roots_and_confinement() {
 
     let roots = collect_canonical_strm_roots(&cfg, &[task, missing_task]);
     assert_eq!(roots.len(), 2);
+    for root in &roots {
+        assert!(!root.to_string_lossy().starts_with(r"\\?\"));
+        assert!(!root.to_string_lossy().starts_with("//?/"));
+    }
 
     let (matched_default, canon_default) =
         resolve_confined_strm_path(&in_default, &roots).expect("in-default should be allowed");
     assert_eq!(
         matched_default,
-        std::fs::canonicalize(&default_root).unwrap()
+        crate::path_utils::canonicalize_clean(&default_root).unwrap()
     );
-    assert_eq!(canon_default, std::fs::canonicalize(&in_default).unwrap());
+    assert_eq!(
+        canon_default,
+        crate::path_utils::canonicalize_clean(&in_default).unwrap()
+    );
+    assert!(!matched_default.to_string_lossy().starts_with(r"\\?\"));
+    assert!(!canon_default.to_string_lossy().starts_with(r"\\?\"));
 
     let (matched_task, canon_task) =
         resolve_confined_strm_path(&in_task, &roots).expect("in-task should be allowed");
-    assert_eq!(matched_task, std::fs::canonicalize(&task_root).unwrap());
-    assert_eq!(canon_task, std::fs::canonicalize(&in_task).unwrap());
+    assert_eq!(
+        matched_task,
+        crate::path_utils::canonicalize_clean(&task_root).unwrap()
+    );
+    assert_eq!(
+        canon_task,
+        crate::path_utils::canonicalize_clean(&in_task).unwrap()
+    );
+    assert!(!matched_task.to_string_lossy().starts_with(r"\\?\"));
+    assert!(!canon_task.to_string_lossy().starts_with(r"\\?\"));
 
     assert!(resolve_confined_strm_path(&non_strm, &roots).is_none());
     assert!(resolve_confined_strm_path(&outside_strm, &roots).is_none());
