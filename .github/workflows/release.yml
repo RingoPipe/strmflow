@@ -28,6 +28,16 @@ jobs:
     with:
       frontend_prod_only: true
 
+  docker-publish:
+    name: Docker Publish
+    needs: [ci-checks, security-audit]
+    if: startsWith(github.ref, 'refs/tags/v')
+    uses: ./.github/workflows/docker-publish.yml
+    permissions:
+      contents: read
+      packages: write
+    secrets: inherit
+
   build-web:
     name: Build Frontend Assets
     runs-on: ubuntu-latest

@@ -31,3 +31,13 @@ jobs:
       run_windows: ${{ github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch' }}
       upload_web_dist: false
       run_coverage: ${{ github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch' }}
+
+  docker-publish:
+    name: Docker Publish
+    needs: [ci-checks]
+    if: github.event_name == 'push' && github.ref == 'refs/heads/dev'
+    uses: ./.github/workflows/docker-publish.yml
+    permissions:
+      contents: read
+      packages: write
+    secrets: inherit

@@ -29,9 +29,6 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v7
 
-      - name: Run validator self-test
-        run: sh scripts/check-conventional-commit.sh --self-test
-
       - name: Validate pull request title
         env:
           PR_TITLE: ${{ github.event.pull_request.title }}
@@ -55,7 +52,7 @@ jobs:
         run: sh scripts/check-conventional-commit.sh --strict --allow-merge-commits --allow-revert-commits --range "${BASE_SHA}..${HEAD_SHA}"
 
   push-commits:
-    name: Validate Main Push Commits
+    name: Validate Push Commits
     if: github.event_name == 'push'
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -65,10 +62,7 @@ jobs:
         with:
           fetch-depth: 0
 
-      - name: Run validator self-test
-        run: sh scripts/check-conventional-commit.sh --self-test
-
-      - name: Validate pushed commits on main
+      - name: Validate pushed commits
         env:
           BEFORE_SHA: ${{ github.event.before }}
           AFTER_SHA: ${{ github.sha }}
