@@ -4,9 +4,16 @@ use crate::models::CloudNode;
 use anyhow::Result;
 use rusqlite::{params, Connection, OptionalExtension};
 use std::collections::{HashMap, HashSet};
+#[cfg(test)]
+use std::sync::atomic::Ordering;
 
 impl BlockingReadDb {
     pub fn get_node(&self, id: &str) -> Result<Option<CloudNode>> {
+        #[cfg(test)]
+        self.inner
+            .query_stats
+            .get_node_calls
+            .fetch_add(1, Ordering::Relaxed);
         let conn = self.read_conn();
         Self::get_node_on_conn(&conn, id)
     }
@@ -229,6 +236,12 @@ impl BlockingReadDb {
         if unique_ids.is_empty() {
             return Ok(HashMap::new());
         }
+
+        #[cfg(test)]
+        self.inner
+            .query_stats
+            .get_nodes_with_paths_batch_calls
+            .fetch_add(1, Ordering::Relaxed);
 
         let conn = self.read_conn();
         let mut nodes_by_id: HashMap<String, CloudNode> = HashMap::with_capacity(unique_ids.len());
