@@ -6,7 +6,9 @@ use serde_json::json;
 use std::collections::HashSet;
 use std::time::Duration;
 
-use super::http::{clamp_timeout_secs, join_url};
+use super::http::{
+    clamp_timeout_secs, join_url, send_measured, validate_target_url, IntegrationTarget,
+};
 use super::mapping::{parent_dir_str, CompiledPathMappings};
 use super::IntegrationDispatcher;
 
@@ -78,7 +80,7 @@ pub(super) async fn notify_alist(
         stream::iter(target_jobs.into_iter().enumerate())
             .map(|(target_idx, (target, dirs))| async move {
                 let url = join_url(&target.host, "/api/fs/list");
-                if let Err(e) = dispatcher.validate_outbound_url(&url) {
+                if let Err(e) = validate_target_url(dispatcher, IntegrationTarget::Alist, &url) {
                     return (
                         target_idx,
                         vec![format!("Alist [{}] URL 校验失败: {}", target.name, e)],
@@ -105,7 +107,7 @@ pub(super) async fn notify_alist(
                             if !t_token.is_empty() {
                                 req = req.header("Authorization", &t_token);
                             }
-                            match req.send().await {
+                            match send_measured(IntegrationTarget::Alist, req).await {
                                 Ok(r) if r.status().is_success() => {
                                     format!("Alist [{}] 刷新目录缓存 '{}'", t_name, dir)
                                 }
@@ -137,12 +139,12 @@ pub(super) async fn test_alist(
     target: &AlistTarget,
 ) -> Result<String> {
     let url = join_url(&target.host, "/api/public/settings");
-    dispatcher.validate_outbound_url(&url)?;
-    let resp = dispatcher
+    validate_target_url(dispatcher, IntegrationTarget::Alist, &url)?;
+    let req = dispatcher
         .lan_client
         .get(&url)
-        .timeout(Duration::from_secs(15))
-        .send()
+        .timeout(Duration::from_secs(15));
+    let resp = send_measured(IntegrationTarget::Alist, req)
         .await
         .map_err(|e| e.without_url())?;
     let status = resp.status();

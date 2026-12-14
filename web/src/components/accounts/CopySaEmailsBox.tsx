@@ -155,7 +155,7 @@ export function CopySaEmailsBox({
                 rows={3}
                 value={joined}
                 onFocus={(e) => e.currentTarget.select()}
-                className="w-full rounded border border-slate-200/80 dark:border-zinc-800 bg-white dark:bg-zinc-950 px-2 py-1.5 font-mono text-[11px] text-slate-600 dark:text-zinc-300 resize-none focus:outline-none focus:ring-1 focus:ring-indigo-500"
+                className="w-full rounded border border-control-border hover:border-control-border-hover bg-white dark:bg-zinc-950 px-2 py-1.5 font-mono text-[11px] text-slate-600 dark:text-zinc-300 resize-none focus:border-blue-600"
               />
             </div>
           );

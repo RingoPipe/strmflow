@@ -4,6 +4,8 @@ import type {
   PendingApprovalBatch,
   SyncExecutionStats,
   SyncTask,
+  TaskRunJobOutcome,
+  TaskRunStartResponse,
 } from '../types/tasks';
 import { type ApiRequestOptions, req } from './client';
 
@@ -24,6 +26,21 @@ export const tasksApi = {
     req<SyncExecutionStats>(`/api/tasks/${id}/run`, {
       method: 'POST',
       body: JSON.stringify({ mode, refresh_tree_first, dry_run, duplicate_policy }),
+    }),
+  startRunTask: (
+    id: string,
+    mode: SyncTriggerMode,
+    refresh_tree_first = false,
+    dry_run = false,
+    duplicate_policy: DuplicateStrmPolicy = 'skip'
+  ) =>
+    req<TaskRunStartResponse>(`/api/tasks/${id}/run/start`, {
+      method: 'POST',
+      body: JSON.stringify({ mode, refresh_tree_first, dry_run, duplicate_policy }),
+    }),
+  getTaskRunStatus: (jobId: string, opts?: ApiRequestOptions) =>
+    req<TaskRunJobOutcome>(`/api/tasks/runs/${encodeURIComponent(jobId)}`, {
+      signal: opts?.signal,
     }),
 
   listApprovals: (opts?: ApiRequestOptions) =>

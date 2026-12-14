@@ -25,6 +25,28 @@ can_write_as() {
     setpriv --reuid="$_uid" --regid="$_gid" --clear-groups -- test -w "$_path"
 }
 
+UNWRITABLE_DATA_PATH=""
+
+check_data_dir_writable() {
+    _check_uid="$1"
+    _check_gid="$2"
+    UNWRITABLE_DATA_PATH=""
+
+    if ! can_write_as "$_check_uid" "$_check_gid" "$DATA_DIR"; then
+        UNWRITABLE_DATA_PATH="$DATA_DIR"
+        return 1
+    fi
+
+    for _db_file in "$DATA_DIR/strmflow.db" "$DATA_DIR/strmflow.db-wal" "$DATA_DIR/strmflow.db-shm"; do
+        if [ -e "$_db_file" ] && ! can_write_as "$_check_uid" "$_check_gid" "$_db_file"; then
+            UNWRITABLE_DATA_PATH="$_db_file"
+            return 1
+        fi
+    done
+
+    return 0
+}
+
 validate_id() {
     _name="$1"
     _val="$2"
@@ -50,7 +72,19 @@ if [ -n "${PUID:-}" ] || [ -n "${PGID:-}" ]; then
 
     chown "$TARGET_UID:$TARGET_GID" /app 2>/dev/null || true
     mkdir -p -- "$DATA_DIR"
-    find "$DATA_DIR" \( ! -user "$TARGET_UID" -o ! -group "$TARGET_GID" \) -exec chown -h "$TARGET_UID:$TARGET_GID" {} +
+    CHOWN_FAILED=0
+    if ! find "$DATA_DIR" \( ! -user "$TARGET_UID" -o ! -group "$TARGET_GID" \) -exec chown -h "$TARGET_UID:$TARGET_GID" {} + 2>/dev/null; then
+        CHOWN_FAILED=1
+    fi
+
+    if ! check_data_dir_writable "$TARGET_UID" "$TARGET_GID"; then
+        echo "[entrypoint] Error: ${UNWRITABLE_DATA_PATH} is not writable by ${TARGET_UID}:${TARGET_GID}; check host mount permissions or PUID/PGID." >&2
+        exit 1
+    fi
+
+    if [ "$CHOWN_FAILED" -eq 1 ]; then
+        echo "[entrypoint] Warning: failed to chown ${DATA_DIR} to ${TARGET_UID}:${TARGET_GID}, but ${DATA_DIR} and existing SQLite files are writable; continuing." >&2
+    fi
 
     if [ -d /app/logs ]; then
         find /app/logs \( ! -user "$TARGET_UID" -o ! -group "$TARGET_GID" \) -exec chown -h "$TARGET_UID:$TARGET_GID" {} + 2>/dev/null || true
@@ -78,17 +112,8 @@ fi
 mkdir -p -- "$DATA_DIR"
 
 CAN_DROP=1
-if ! can_write_as "$DEFAULT_UID" "$DEFAULT_GID" "$DATA_DIR"; then
+if ! check_data_dir_writable "$DEFAULT_UID" "$DEFAULT_GID"; then
     CAN_DROP=0
-fi
-
-if [ "$CAN_DROP" -eq 1 ]; then
-    for _db_file in "$DATA_DIR/strmflow.db" "$DATA_DIR/strmflow.db-wal" "$DATA_DIR/strmflow.db-shm"; do
-        if [ -e "$_db_file" ] && ! can_write_as "$DEFAULT_UID" "$DEFAULT_GID" "$_db_file"; then
-            CAN_DROP=0
-            break
-        fi
-    done
 fi
 
 if [ "$CAN_DROP" -eq 1 ] && [ -d /app/logs ]; then

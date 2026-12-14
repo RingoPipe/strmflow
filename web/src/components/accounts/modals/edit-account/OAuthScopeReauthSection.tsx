@@ -142,7 +142,10 @@ export function OAuthScopeReauthSection({
           </div>
           <div className="text-[11px] text-ink-muted">
             打开后确认选中 <b>{editingAcc.email || editingAcc.name}</b>{' '}
-            并同意权限；网页回调成功后页面会自动刷新生效。
+            并同意权限；网页回调成功后页面会自动刷新生效。如提示{' '}
+            <code className="font-mono">redirect_uri_mismatch</code>{' '}
+            或不方便公网回调，可展开下方切为 <code className="font-mono">http://127.0.0.1</code>{' '}
+            手动粘贴回调地址栏完成授权。
           </div>
         </div>
       )}
@@ -179,6 +182,13 @@ export function OAuthScopeReauthSection({
                 onChange={(e) => onPatch({ reauthRedirectUri: e.target.value, reauthUrl: '' })}
                 className={`${inputCls} lg:h-7 flex-1 min-w-[200px] py-0.5 font-mono text-[11px]`}
               />
+              <button
+                type="button"
+                onClick={() => onPatch({ reauthRedirectUri: 'http://127.0.0.1', reauthUrl: '' })}
+                className="h-7 rounded border border-slate-200 dark:border-zinc-700 px-2 text-[11px] text-slate-600 dark:text-zinc-300 hover:bg-slate-50 dark:hover:bg-zinc-800"
+              >
+                127.0.0.1 本地回调
+              </button>
               <button
                 type="button"
                 onClick={() =>

@@ -254,6 +254,8 @@ pub(super) fn redact_config(mut cfg: AppConfig) -> AppConfig {
         wh.clear_secret = false;
         redact_sensitive_headers(&mut wh.headers);
     }
+    cfg.update.watchtower_token.clear();
+    cfg.update.clear_watchtower_token = false;
     cfg
 }
 
@@ -302,22 +304,28 @@ pub(super) async fn resolve_oauth_draft_secrets(
     merge_oauth_draft_secrets(draft, existing)
 }
 
-pub(super) fn merge_preserved_config_secrets(
+struct PreparedConfigSecrets {
+    config: AppConfig,
+    pending_plaintext_password: Option<String>,
+}
+
+fn prepare_preserved_config_secrets(
     mut incoming: AppConfig,
     existing: &AppConfig,
-) -> AppConfig {
+) -> PreparedConfigSecrets {
     let auth_enabled_transition = !existing.auth.enabled && incoming.auth.enabled;
     let username_changed = incoming.auth.username != existing.auth.username;
-    let password_changed = if incoming.auth.password.trim().is_empty() {
+    let (password_changed, pending_plaintext_password) = if incoming.auth.password.trim().is_empty()
+    {
         incoming.auth.password = existing.auth.password.clone();
-        false
+        (false, None)
     } else if is_password_hashed(&incoming.auth.password)
         && incoming.auth.password == existing.auth.password
     {
-        false
+        (false, None)
     } else {
-        incoming.auth.password = hash_password(&incoming.auth.password);
-        true
+        let raw_password = std::mem::take(&mut incoming.auth.password);
+        (true, Some(raw_password))
     };
 
     let should_rotate_token = auth_enabled_transition || username_changed || password_changed;
@@ -415,7 +423,39 @@ pub(super) fn merge_preserved_config_secrets(
         }
         wh.clear_secret = false;
     }
-    incoming
+    if incoming.update.clear_watchtower_token {
+        incoming.update.watchtower_token.clear();
+    } else if incoming.update.watchtower_token.trim().is_empty()
+        && target_origin_matches(
+            &incoming.update.watchtower_url,
+            &existing.update.watchtower_url,
+        )
+    {
+        incoming.update.watchtower_token = existing.update.watchtower_token.clone();
+    }
+    incoming.update.clear_watchtower_token = false;
+    incoming.update.channel = match incoming.update.channel.trim().to_ascii_lowercase().as_str() {
+        "stable" => "stable".to_string(),
+        "dev" => "dev".to_string(),
+        _ => "auto".to_string(),
+    };
+    incoming.update.check_interval_hours = incoming.update.check_interval_hours.clamp(1, 168);
+    PreparedConfigSecrets {
+        config: incoming,
+        pending_plaintext_password,
+    }
+}
+
+#[cfg(test)]
+pub(super) fn merge_preserved_config_secrets(
+    incoming: AppConfig,
+    existing: &AppConfig,
+) -> AppConfig {
+    let mut prepared = prepare_preserved_config_secrets(incoming, existing);
+    if let Some(raw_password) = prepared.pending_plaintext_password {
+        prepared.config.auth.password = hash_password(&raw_password);
+    }
+    prepared.config
 }
 
 fn validate_http_url_optional(field: &str, raw: &str) -> Result<(), String> {
@@ -723,59 +763,27 @@ async fn put_config(
     Json(incoming): Json<AppConfig>,
 ) -> ApiResult<AppConfig> {
     let existing = st.coord.db.load_config().map_err(internal_err)?;
-    let cfg = merge_preserved_config_secrets(incoming, &existing);
+    let prepared = prepare_preserved_config_secrets(incoming, &existing);
+    let mut cfg = prepared.config;
     validate_app_config(&cfg).map_err(|msg| err_resp(StatusCode::BAD_REQUEST, msg))?;
 
-    for root in &cfg.file_manager_roots {
-        if !root.path.trim().is_empty() {
-            filemanager::validate_configured_local_root(&st.coord, &root.path, false)
-                .map_err(fm_err)?;
-        }
+    if let Some(raw_password) = prepared.pending_plaintext_password {
+        let permit = std::sync::Arc::clone(&st.login_verify_semaphore)
+            .try_acquire_owned()
+            .map_err(|_| {
+                err_resp(
+                    StatusCode::TOO_MANY_REQUESTS,
+                    "密码加密处理繁忙，请稍后重试",
+                )
+            })?;
+        cfg.auth.password = tokio::task::spawn_blocking(move || {
+            let _permit = permit;
+            hash_password(&raw_password)
+        })
+        .await
+        .map_err(|join_err| internal_err(anyhow::anyhow!("密码加密任务异常: {}", join_err)))?;
     }
-    let new_default_strm = cfg.strm_defaults.default_strm_output_root.trim();
-    if !new_default_strm.is_empty() {
-        let unchanged_default =
-            new_default_strm == existing.strm_defaults.default_strm_output_root.trim();
-        if !unchanged_default {
-            filemanager::validate_configured_local_root(&st.coord, new_default_strm, false)
-                .map_err(fm_err)?;
-        } else {
-            let p = std::path::Path::new(new_default_strm);
-            if filemanager::is_protected_system_path(p) || filemanager::is_in_data_dir(&st.coord, p)
-            {
-                return Err(err_resp(
-                    StatusCode::FORBIDDEN,
-                    format!(
-                        "{}禁止将受保护的系统目录或数据目录 '{}' 设为默认 STRM 输出目录",
-                        filemanager::ACCESS_DENIED_PREFIX,
-                        new_default_strm
-                    ),
-                ));
-            }
-        }
-    }
-    let new_log_dir = cfg.logging.log_dir.trim();
-    if !new_log_dir.is_empty() {
-        let unchanged_log_dir = new_log_dir == existing.logging.log_dir.trim();
-        if !unchanged_log_dir {
-            filemanager::validate_log_dir(&st.coord, new_log_dir).map_err(fm_err)?;
-        } else {
-            let p = std::path::Path::new(new_log_dir);
-            if filemanager::is_direct_symlink(p)
-                || filemanager::is_protected_system_path(p)
-                || filemanager::is_in_data_dir(&st.coord, p)
-            {
-                return Err(err_resp(
-                    StatusCode::FORBIDDEN,
-                    format!(
-                        "{}禁止将受保护的系统目录、数据目录或符号链接 '{}' 设为日志目录",
-                        filemanager::ACCESS_DENIED_PREFIX,
-                        new_log_dir
-                    ),
-                ));
-            }
-        }
-    }
+
     let mount_policy = filemanager::MountSignFilePolicy::from_coordinator(&st.coord);
     let mut mount_sign_files_to_probe: Vec<String> = Vec::new();
     for rule in &cfg.mount_checks {
@@ -795,35 +803,118 @@ async fn put_config(
             mount_sign_files_to_probe.push(sign_file.to_string());
         }
     }
-    if !mount_sign_files_to_probe.is_empty() {
+
+    let fm_roots: Vec<String> = cfg
+        .file_manager_roots
+        .iter()
+        .map(|root| root.path.clone())
+        .filter(|path| !path.trim().is_empty())
+        .collect();
+    let new_default_strm = cfg
+        .strm_defaults
+        .default_strm_output_root
+        .trim()
+        .to_string();
+    let unchanged_default_strm =
+        new_default_strm == existing.strm_defaults.default_strm_output_root.trim();
+    let raw_log_dir = cfg.logging.log_dir.clone();
+    let new_log_dir = raw_log_dir.trim().to_string();
+    let unchanged_log_dir = new_log_dir == existing.logging.log_dir.trim();
+
+    let needs_blocking_fs = !fm_roots.is_empty()
+        || !new_default_strm.is_empty()
+        || !new_log_dir.is_empty()
+        || !mount_sign_files_to_probe.is_empty();
+
+    let validated_log_dir: Result<std::path::PathBuf, String> = if needs_blocking_fs {
+        let sem = std::sync::Arc::clone(&st.blocking_fs_semaphore);
+        let coord_bg = st.coord.clone();
         let policy_bg = mount_policy.clone();
-        let validation_res = tokio::time::timeout(
-            std::time::Duration::from_secs(12),
-            tokio::task::spawn_blocking(move || -> anyhow::Result<()> {
-                for sf in &mount_sign_files_to_probe {
-                    filemanager::validate_mount_sign_file_with_policy(&policy_bg, sf)?;
-                }
-                Ok(())
-            }),
-        )
+        let validation_res = tokio::time::timeout(std::time::Duration::from_secs(12), async move {
+            let fs_permit = sem.acquire_owned().await.map_err(|_| {
+                err_resp(
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    "blocking fs semaphore closed",
+                )
+            })?;
+            match tokio::task::spawn_blocking(
+                move || -> anyhow::Result<Result<std::path::PathBuf, String>> {
+                    let _permit = fs_permit;
+                    for root_path in &fm_roots {
+                        filemanager::validate_configured_local_root(&coord_bg, root_path, false)?;
+                    }
+                    if !new_default_strm.is_empty() {
+                        if !unchanged_default_strm {
+                            filemanager::validate_configured_local_root(
+                                &coord_bg,
+                                &new_default_strm,
+                                false,
+                            )?;
+                        } else {
+                            let p = std::path::Path::new(&new_default_strm);
+                            if filemanager::is_protected_system_path(p)
+                                || filemanager::is_in_data_dir(&coord_bg, p)
+                            {
+                                anyhow::bail!(
+                                "{}禁止将受保护的系统目录或数据目录 '{}' 设为默认 STRM 输出目录",
+                                filemanager::ACCESS_DENIED_PREFIX,
+                                new_default_strm
+                            );
+                            }
+                        }
+                    }
+                    let validated_log = if !new_log_dir.is_empty() {
+                        if !unchanged_log_dir {
+                            Ok(filemanager::validate_log_dir(&coord_bg, &new_log_dir)?)
+                        } else {
+                            let p = std::path::Path::new(&new_log_dir);
+                            if filemanager::is_direct_symlink(p)
+                                || filemanager::is_protected_system_path(p)
+                                || filemanager::is_in_data_dir(&coord_bg, p)
+                            {
+                                anyhow::bail!(
+                                "{}禁止将受保护的系统目录、数据目录或符号链接 '{}' 设为日志目录",
+                                filemanager::ACCESS_DENIED_PREFIX,
+                                new_log_dir
+                            );
+                            }
+                            filemanager::validate_log_dir(&coord_bg, &new_log_dir)
+                                .map_err(|e| e.to_string())
+                        }
+                    } else {
+                        filemanager::validate_log_dir(&coord_bg, &raw_log_dir)
+                            .map_err(|e| e.to_string())
+                    };
+                    for sf in &mount_sign_files_to_probe {
+                        filemanager::validate_mount_sign_file_with_policy(&policy_bg, sf)?;
+                    }
+                    Ok(validated_log)
+                },
+            )
+            .await
+            {
+                Ok(Ok(validated_log)) => Ok(validated_log),
+                Ok(Err(e)) => Err(fm_err(e)),
+                Err(join_err) => Err(internal_err(anyhow::anyhow!(
+                    "系统路径与挂载标志文件校验任务异常: {}",
+                    join_err
+                ))),
+            }
+        })
         .await;
         match validation_res {
-            Ok(Ok(Ok(()))) => {}
-            Ok(Ok(Err(e))) => return Err(fm_err(e)),
-            Ok(Err(join_err)) => {
-                return Err(internal_err(anyhow::anyhow!(
-                    "挂载标志文件校验任务异常: {}",
-                    join_err
-                )));
-            }
+            Ok(Ok(validated_log)) => validated_log,
+            Ok(Err(err)) => return Err(err),
             Err(_) => {
                 return Err(err_resp(
                     StatusCode::BAD_REQUEST,
-                    "挂载标志文件校验超时（12s，疑似挂载卡死）",
+                    "路径或挂载标志文件校验超时（12s，疑似挂载卡死）",
                 ));
             }
         }
-    }
+    } else {
+        filemanager::validate_log_dir(&st.coord, &raw_log_dir).map_err(|e| e.to_string())
+    };
 
     st.coord
         .gdrive
@@ -839,7 +930,8 @@ async fn put_config(
         &cfg.server.outbound_allowlist,
     );
     st.coord.db.save_config(&cfg).await.map_err(internal_err)?;
-    st.coord.update_logging_config(cfg.logging.clone());
+    st.coord
+        .update_logging_config_with_validated(cfg.logging.clone(), validated_log_dir);
     if cfg.auth.api_token != existing.auth.api_token
         || cfg.auth.password != existing.auth.password
         || cfg.auth.username != existing.auth.username

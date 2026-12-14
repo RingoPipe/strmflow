@@ -20,9 +20,15 @@ impl SyncCoordinator {
         mut opts: DriveDedupeOptions,
     ) -> Result<bool> {
         opts.dry_run = false;
-        if self.has_active_job("drive_dedupe", drive_id) {
+        let Some(job_guard) = self.try_begin_unique_job(
+            "drive_dedupe",
+            drive_id,
+            drive_id,
+            "批量整合去重",
+            "正在校验网盘与可写号池...",
+        ) else {
             return Ok(false);
-        }
+        };
 
         let drive_id_owned = drive_id.to_string();
         let (drive, acc) = self
@@ -69,17 +75,11 @@ impl SyncCoordinator {
             eff_write_conc,
             write_accts.len()
         );
-        let job_guard = self.begin_job(
-            "drive_dedupe",
-            &drive.drive_id,
-            &drive.drive_name,
-            "批量整合去重",
-            &init_phase,
-        );
+        self.update_job_metadata(job_guard.id(), &drive.drive_name, &init_phase);
         let coord = self.clone();
         let did = drive.drive_id.clone();
         let dname = drive.drive_name.clone();
-        tokio::spawn(async move {
+        Ok(self.spawn_background_task(async move {
             let _guard = job_guard;
             let jid = _guard.id().to_string();
             let ctrl = _guard.control();
@@ -93,8 +93,7 @@ impl SyncCoordinator {
                     format!("网盘 '{}' 批量整合失败: {}", dname, e),
                 );
             }
-        });
-        Ok(true)
+        }))
     }
 
     pub async fn reconcile_drive_duplicates(
@@ -123,8 +122,19 @@ impl SyncCoordinator {
         existing_job: Option<(String, Arc<JobControl>)>,
         parent_ctrl: Option<&JobControl>,
     ) -> Result<DriveDedupeReport> {
+        let existing_job = existing_job.map(|(jid, ctrl)| {
+            if let Some(p) = parent_ctrl {
+                p.link_child(&ctrl);
+            }
+            (jid, ctrl)
+        });
+        let pre_lock_ctrl = existing_job
+            .as_ref()
+            .map(|(_, ctrl)| ctrl.as_ref())
+            .or(parent_ctrl);
+
         let maint_lock = self.maintenance_lock_for_drive(drive_id);
-        let _maint_guard = lock_mutex_cancellable(&maint_lock, parent_ctrl).await?;
+        let _maint_guard = lock_mutex_cancellable(&maint_lock, pre_lock_ctrl).await?;
 
         let drive_id_owned = drive_id.to_string();
         let (drive, acc) = self
@@ -171,9 +181,6 @@ impl SyncCoordinator {
 
         let (_owned_dedupe_job, dedupe_job_id, dedupe_ctrl) =
             if let Some((jid, ctrl)) = existing_job {
-                if let Some(p) = parent_ctrl {
-                    p.link_child(&ctrl);
-                }
                 (None, Some(jid), Some(ctrl))
             } else if !opts.dry_run {
                 let init_phase = format!(

@@ -52,8 +52,12 @@ chmod +x ./strmflow
 | *(无)* | `STRMFLOW_BLOCK_PRIVATE_OUTBOUND` | `false`（未设置时跟随配置） | 设为 `true` 时严格拦截出站请求访问私网/LAN/Docker/CGNAT/回环地址（优先级高于配置文件 `server.block_private_outbound`） |
 | *(无)* | `STRMFLOW_OUTBOUND_ALLOWLIST` | *(留空)* | 逗号或分号分隔的受信任出站主机名、域名后缀或 CIDR 列表（与 `server.outbound_allowlist` 合并生效） |
 | *(无)* | `STRMFLOW_ADMIN_PASSWORD` | *(留空，首次启动自动生成随机密码)* | 首次初始化数据库时指定管理员 `admin` 的初始密码；未设置时自动生成高强度随机初始密码并在启动日志中打印一次 |
-| *(无)* | `PUID` | `1000`（仅 Docker 容器） | 容器内运行进程的 UID（非负整数）；与 `PGID` 均未设置时，挂载目录可写则自动降权为 `1000:1000`，否则保持 `root` 以兼容现有权限挂载 |
-| *(无)* | `PGID` | `1000`（仅 Docker 容器，若仅设 `PUID` 则跟随 `PUID`） | 容器内运行进程的 GID（非负整数）；用于配合 `PUID` 控制容器内文件读写权限 |
+| *(无)* | `PUID` | `1000`（仅 Docker 容器） | 容器内运行进程的 UID（非负整数）；显式设置时若受限挂载（如 NAS、NFS `root_squash`、SMB 或 rootless 卷）导致 `chown` 失败，只要数据目录及现有 SQLite 文件对目标 `PUID:PGID` 可写仍会告警并继续启动，缺少写权限则报权限错误并中止启动；与 `PGID` 均未设置时，挂载目录可写则自动降权为 `1000:1000`，否则保持 `root` 以兼容现有权限挂载 |
+| *(无)* | `PGID` | `1000`（仅 Docker 容器，若仅设 `PUID` 则跟随 `PUID`） | 容器内运行进程的 GID（非负整数）；与 `PUID` 配合控制容器内文件读写权限及启动前的数据目录写权限校验（受限挂载 `chown` 失败时：可写则告警后继续，不可写则报错退出） |
+| *(无)* | `STRMFLOW_DOCKER_SOCKET` | `/var/run/docker.sock` | 面板内 Docker 热自更新连接的 Docker Engine Unix Socket 路径（挂载后自动启用面板一键更新与空闲自动更新，失败自动回滚） |
+| *(无)* | `STRMFLOW_UPDATE_REPO` | `RingoPipe/strmflow` | 检测更新时查询的 GitHub 仓库（`owner/repo`） |
+| *(构建期)* | `STRMFLOW_BUILD_COMMIT` | `unknown` | 编译期注入的 Git 提交短哈希，用于 `:dev` 测试通道比对远端更新 |
+| *(构建期)* | `STRMFLOW_BUILD_CHANNEL` | `stable` | 编译期注入的发布通道标识（`stable` 或 `dev`），用于无容器标签时的默认通道回退 |
 
 > **首次启动管理员密码**：首次初始化数据库时，可通过环境变量 `STRMFLOW_ADMIN_PASSWORD` 指定管理员 `admin` 的初始密码；若未设置，程序会自动生成高强度随机初始密码并在首次启动日志中输出一次。
 

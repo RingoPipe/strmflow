@@ -22,6 +22,8 @@ pub(crate) use matcher::{
     test_reset_count_surviving_calls_for_dir, test_reset_read_dir_calls_for_dir,
 };
 pub use sync::{
-    compute_file_md5, compute_file_md5_async, evaluate_alive_metadata, AliveMetaDecision,
-    AliveMetaInput,
+    compute_file_md5, compute_file_md5_async, evaluate_alive_metadata,
+    evaluate_cloud_alive_metadata, AliveMetaDecision, AliveMetaInput, CloudAliveMetaInput,
 };
+#[cfg(test)]
+pub(crate) use sync::{test_md5_calls_for_path, test_reset_md5_calls_for_path};

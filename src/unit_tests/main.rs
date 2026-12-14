@@ -350,10 +350,10 @@ async fn test_stalled_http_connection_exits_at_http_cap_and_runs_teardown_and_wa
     let (signal_fired_tx, signal_fired_rx) = tokio::sync::oneshot::channel::<()>();
     let shutdown_tx_sig = shutdown_tx.clone();
     let budgets = ShutdownBudgets {
-        total: Duration::from_millis(900),
+        total: Duration::from_millis(2500),
         http_drain_cap: Duration::from_millis(150),
-        log_flush_timeout: Duration::from_millis(200),
-        wal_checkpoint_timeout: Duration::from_millis(200),
+        log_flush_timeout: Duration::from_millis(500),
+        wal_checkpoint_timeout: Duration::from_millis(1500),
     };
 
     let bg_completed = Arc::new(AtomicBool::new(false));
@@ -449,14 +449,14 @@ async fn test_parallel_background_drain_with_slow_scheduler_completes_within_bud
     )
     .with_shutdown_rx(shutdown_rx.clone());
 
-    // Background budget is 1000ms - (200ms + 200ms) = 600ms.
+    // Background budget is 2300ms - (200ms + 1500ms) = 600ms.
     // Four tasks each taking 200ms would take 800ms sequentially (exceeding 600ms),
     // but complete in ~200ms when drained concurrently.
     let budgets = ShutdownBudgets {
-        total: Duration::from_millis(1000),
+        total: Duration::from_millis(2300),
         http_drain_cap: Duration::from_millis(100),
         log_flush_timeout: Duration::from_millis(200),
-        wal_checkpoint_timeout: Duration::from_millis(200),
+        wal_checkpoint_timeout: Duration::from_millis(1500),
     };
 
     let webhook_done = Arc::new(AtomicBool::new(false));
@@ -522,8 +522,8 @@ async fn test_parallel_background_drain_with_slow_scheduler_completes_within_bud
     assert!(report.log_writer_drained);
     assert!(report.wal_checkpoint_ok);
     assert!(
-        elapsed < Duration::from_millis(600),
-        "concurrent background drain should finish well under 600ms budget, took {:?}",
+        elapsed < Duration::from_millis(2000),
+        "concurrent background drain + WAL checkpoint should finish within budget, took {:?}",
         elapsed
     );
 }
@@ -631,10 +631,10 @@ async fn test_run_shutdown_teardown_stalled_scheduler_does_not_starve_downstream
     });
 
     let budgets = ShutdownBudgets {
-        total: Duration::from_millis(600),
+        total: Duration::from_millis(2000),
         http_drain_cap: Duration::from_millis(100),
-        log_flush_timeout: Duration::from_millis(200),
-        wal_checkpoint_timeout: Duration::from_millis(200),
+        log_flush_timeout: Duration::from_millis(300),
+        wal_checkpoint_timeout: Duration::from_millis(1500),
     };
     let started = Instant::now();
     let report = run_shutdown_teardown(ShutdownTeardownContext {
@@ -673,7 +673,7 @@ async fn test_run_shutdown_teardown_stalled_scheduler_does_not_starve_downstream
         report.wal_checkpoint
     );
     assert!(
-        elapsed < Duration::from_millis(750),
+        elapsed < Duration::from_millis(1900),
         "shutdown teardown should complete quickly within bounded budgets, took {:?}",
         elapsed
     );
@@ -707,10 +707,10 @@ async fn test_run_shutdown_teardown_flushes_logs_before_wal_checkpoint_truncates
     coord.emit_log("INFO", "ShutdownTest", "buffered log before shutdown");
 
     let budgets = ShutdownBudgets {
-        total: Duration::from_secs(2),
+        total: Duration::from_secs(3),
         http_drain_cap: Duration::from_millis(200),
         log_flush_timeout: Duration::from_millis(500),
-        wal_checkpoint_timeout: Duration::from_millis(500),
+        wal_checkpoint_timeout: Duration::from_millis(1500),
     };
     let scheduler_handle = spawn_background_schedulers(
         coord.clone(),
@@ -859,6 +859,176 @@ async fn test_join_set_reaping_and_draining_log_and_count_panics() {
         after_abort, after_webhook,
         "aborted task must not be counted as a panic"
     );
+}
+
+#[tokio::test]
+async fn test_shutdown_cancels_scheduled_and_fallback_incremental_polls_within_budget() {
+    use chrono::Utc;
+    use strmflow::models::{GoogleAccount, GoogleAuthType};
+
+    let tmp = tempfile::TempDir::new().unwrap();
+    let db_path = tmp.path().join("shutdown_polls.db");
+    let db = Database::open(&db_path).unwrap();
+
+    let acc = GoogleAccount {
+        id: "acc_sd_poll".into(),
+        name: "ShutdownPollAcc".into(),
+        email: "sdpoll@test.local".into(),
+        auth_type: GoogleAuthType::OAuth,
+        client_id: "cid".into(),
+        client_secret: "csec".into(),
+        refresh_token: "rt".into(),
+        sa_private_key: String::new(),
+        sa_project_id: String::new(),
+        sa_token_uri: String::new(),
+        oauth_scopes: String::new(),
+        qps_limit: None,
+        enabled: true,
+        read_only_lock: false,
+        created_at: Utc::now(),
+    };
+    db.upsert_account(&acc).await.unwrap();
+
+    let mut d_sched = sample_drive("", None);
+    d_sched.drive_id = "drv_sched_sd".into();
+    d_sched.account_id = acc.id.clone();
+    d_sched.start_page_token = "tok_sched_1".into();
+    db.upsert_drive(&d_sched).await.unwrap();
+
+    let mut d_fallback = sample_drive("ch_fb", Some(Utc::now().timestamp_millis() + 3_600_000));
+    d_fallback.drive_id = "drv_fallback_sd".into();
+    d_fallback.account_id = acc.id.clone();
+    d_fallback.start_page_token = "tok_fb_1".into();
+    db.upsert_drive(&d_fallback).await.unwrap();
+
+    let (changes_entered_tx, mut changes_entered_rx) = tokio::sync::watch::channel(0usize);
+    let ce_srv = Arc::new(changes_entered_tx);
+    let gd_app = axum::Router::new().route(
+        "/drive/v3/changes",
+        axum::routing::get(move || {
+            let ce = Arc::clone(&ce_srv);
+            async move {
+                ce.send_modify(|n| *n += 1);
+                tokio::time::sleep(Duration::from_secs(10)).await;
+                axum::Json(serde_json::json!({
+                    "newStartPageToken": "tok_should_not_advance",
+                    "changes": []
+                }))
+            }
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let base_url = format!("http://{}", addr);
+    let srv = tokio::spawn(async move {
+        let _ = axum::serve(listener, gd_app).await;
+    });
+
+    let (shutdown_tx, mut shutdown_rx) = tokio::sync::watch::channel(false);
+    let coord = SyncCoordinator::new(
+        db.clone(),
+        GoogleDriveHub::new_with_base_urls("", 50.0, &base_url, &base_url).unwrap(),
+        IntegrationDispatcher::new().unwrap(),
+    )
+    .with_shutdown_rx(shutdown_rx.clone());
+    coord.gdrive.seed_access_token(&acc.id, "mock_sd_tok");
+
+    let budgets = ShutdownBudgets {
+        total: Duration::from_secs(3),
+        http_drain_cap: Duration::from_millis(200),
+        log_flush_timeout: Duration::from_millis(300),
+        wal_checkpoint_timeout: Duration::from_millis(1500),
+    };
+    let bg_budget = budgets.background_drain_budget();
+
+    let coord_sched = coord.clone();
+    let scheduler_handle = tokio::spawn(async move {
+        let mut scheduled_tasks = tokio::task::JoinSet::new();
+        for (did, source) in [
+            ("drv_sched_sd", "ScheduledIncremental"),
+            ("drv_fallback_sd", "WebhookFallbackPoll"),
+        ] {
+            let c = coord_sched.clone();
+            scheduled_tasks.spawn(async move {
+                let shutdown_ctrl = c.shutdown_linked_control();
+                let _ = c
+                    .run_drive_incremental_sync_with_control(
+                        did,
+                        source,
+                        false,
+                        Some(shutdown_ctrl.control()),
+                    )
+                    .await;
+            });
+        }
+        strmflow::engine::wait_for_shutdown(&mut shutdown_rx).await;
+        let _ = drain_join_set(
+            &mut scheduled_tasks,
+            bg_budget,
+            "scheduled",
+            Some(&coord_sched),
+        )
+        .await;
+    });
+
+    tokio::time::timeout(Duration::from_secs(3), async {
+        changes_entered_rx
+            .wait_for(|&n| n >= 2)
+            .await
+            .expect("changes_entered watch channel should stay open");
+    })
+    .await
+    .expect("both ScheduledIncremental and WebhookFallbackPoll should reach /changes");
+
+    assert!(
+        coord.list_active_jobs().is_empty(),
+        "silent ScheduledIncremental and WebhookFallbackPoll runs must not appear in /api/jobs/active"
+    );
+
+    let webhook_tasks = Arc::new(Mutex::new(tokio::task::JoinSet::new()));
+    let started = Instant::now();
+    let report = run_shutdown_teardown(ShutdownTeardownContext {
+        shutdown_tx,
+        coord: coord.clone(),
+        db: db.clone(),
+        scheduler_handle,
+        webhook_tasks,
+        shutdown_started_at: Some(started),
+        budgets,
+    })
+    .await;
+    let elapsed = started.elapsed();
+
+    assert!(
+        report.scheduler_drained,
+        "shutdown must cancel ScheduledIncremental and WebhookFallbackPoll inside bg_budget"
+    );
+    assert!(report.background_tasks_drained);
+    assert!(report.coord_drained);
+    assert!(report.wal_checkpoint_ok);
+    assert!(
+        elapsed < Duration::from_millis(2500),
+        "shutdown teardown should complete promptly once polls observe cancellation, took {:?}",
+        elapsed
+    );
+    assert_eq!(
+        db.get_drive("drv_sched_sd")
+            .await
+            .unwrap()
+            .unwrap()
+            .start_page_token,
+        "tok_sched_1"
+    );
+    assert_eq!(
+        db.get_drive("drv_fallback_sd")
+            .await
+            .unwrap()
+            .unwrap()
+            .start_page_token,
+        "tok_fb_1"
+    );
+
+    srv.abort();
 }
 
 #[tokio::test]

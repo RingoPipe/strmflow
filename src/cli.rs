@@ -44,4 +44,16 @@ pub struct CliArgs {
     /// Comma-separated base directories allowed to be added as local file manager roots
     #[arg(long, env = "STRMFLOW_ALLOWED_LOCAL_ROOTS", value_delimiter = ',')]
     pub allowed_local_roots: Vec<PathBuf>,
+
+    /// Internal mode used by the ephemeral updater helper container to replace the running container
+    #[arg(long, hide = true, default_value_t = false)]
+    pub docker_self_update: bool,
+
+    /// Target container ID for `--docker-self-update`
+    #[arg(long, hide = true)]
+    pub container_id: Option<String>,
+
+    /// Target image reference for `--docker-self-update`
+    #[arg(long, hide = true)]
+    pub image: Option<String>,
 }

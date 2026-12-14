@@ -77,7 +77,6 @@ export function OAuthStudioPanel({
       <TabPanel
         id={`${tabsPrefix}-panel-${sectionTab}`}
         labelledBy={`${tabsPrefix}-tab-${sectionTab}`}
-        className="focus:outline-none"
       >
         {sectionTab === 'pools' && (
           <Suspense fallback={<TabLoadingFallback />}>

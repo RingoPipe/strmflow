@@ -68,7 +68,7 @@ export function AuditToolbar({
             aria-label="清理方式"
             value={cleanupMode}
             onChange={(e) => onCleanupModeChange(e.target.value as AuditCleanupMode)}
-            className="h-7 rounded-md border border-slate-300 dark:border-zinc-700 bg-surface-card px-2 text-xs text-slate-700 dark:text-zinc-200 focus:border-blue-600 focus:outline-none"
+            className="h-7 rounded-md border border-control-border hover:border-control-border-hover bg-surface-card px-2 text-xs text-slate-700 dark:text-zinc-200 focus:border-blue-600"
           >
             <option value="remove_from_pool">仅从本号池移出（保留本地账号）</option>
             <option value="delete_accounts">从号池移出并彻底删除本地账号</option>
