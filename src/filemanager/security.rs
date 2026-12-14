@@ -260,7 +260,26 @@ fn is_in_data_dir_lexical(data_dir: Option<&Path>, p: &Path) -> bool {
     };
     let clean_p = lexical_normalize(&strip_windows_verbatim_prefix(p));
     let clean_dd = lexical_normalize(&strip_windows_verbatim_prefix(data_dir));
-    clean_p == clean_dd || clean_p.starts_with(&clean_dd)
+    if clean_p == clean_dd || clean_p.starts_with(&clean_dd) {
+        return true;
+    }
+    #[cfg(windows)]
+    {
+        let p_norm = path_to_display_slash(&clean_p)
+            .trim_end_matches('/')
+            .to_ascii_lowercase();
+        let dd_norm = path_to_display_slash(&clean_dd)
+            .trim_end_matches('/')
+            .to_ascii_lowercase();
+        if !dd_norm.is_empty()
+            && (p_norm == dd_norm
+                || (p_norm.starts_with(&dd_norm)
+                    && p_norm.as_bytes().get(dd_norm.len()) == Some(&b'/')))
+        {
+            return true;
+        }
+    }
+    false
 }
 
 fn is_in_data_dir_path(data_dir: Option<&Path>, p: &Path) -> bool {
