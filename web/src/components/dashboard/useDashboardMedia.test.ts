@@ -2,7 +2,7 @@ import { act, renderHook, waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { authApi } from '../../api/auth';
 import type { DashboardMediaResp } from '../../types';
-import { useDashboardMedia } from './useDashboardMedia';
+import { resetDashboardMediaCache, useDashboardMedia } from './useDashboardMedia';
 
 const SNAPSHOT_1: DashboardMediaResp = {
   emby_connected: true,
@@ -21,6 +21,7 @@ const SNAPSHOT_2: DashboardMediaResp = {
 
 describe('useDashboardMedia', () => {
   afterEach(() => {
+    resetDashboardMediaCache();
     vi.useRealTimers();
     vi.restoreAllMocks();
   });
@@ -92,5 +93,35 @@ describe('useDashboardMedia', () => {
       expect(result.current.loadingMedia).toBe(false);
     });
     expect(result.current.mediaData).toBeNull();
+  });
+
+  it('hydrates immediately from module SWR cache across remounts and supports force refresh', async () => {
+    const getMediaSpy = vi
+      .spyOn(authApi, 'getDashboardMedia')
+      .mockResolvedValueOnce(SNAPSHOT_1)
+      .mockResolvedValueOnce(SNAPSHOT_2)
+      .mockResolvedValueOnce(SNAPSHOT_2);
+
+    const first = renderHook(() => useDashboardMedia());
+    await waitFor(() => {
+      expect(first.result.current.mediaData).toEqual(SNAPSHOT_1);
+    });
+    first.unmount();
+
+    // Remount shows cached SNAPSHOT_1 immediately without skeleton loading state
+    const second = renderHook(() => useDashboardMedia());
+    expect(second.result.current.mediaData).toEqual(SNAPSHOT_1);
+    expect(second.result.current.loadingMedia).toBe(false);
+
+    await waitFor(() => {
+      expect(second.result.current.mediaData).toEqual(SNAPSHOT_2);
+    });
+
+    await act(async () => {
+      second.result.current.triggerMediaPoll(true);
+    });
+    await waitFor(() => {
+      expect(getMediaSpy).toHaveBeenCalledWith(expect.objectContaining({ force: true }));
+    });
   });
 });

@@ -44,6 +44,8 @@ pub struct AppConfig {
     pub strm_defaults: StrmDefaultsConfig,
     #[serde(default)]
     pub file_manager_roots: Vec<FileManagerRoot>,
+    #[serde(default)]
+    pub update: UpdateConfig,
 }
 
 impl AppConfig {
@@ -68,6 +70,51 @@ impl AppConfig {
             outbound_webhooks: Vec::new(),
             strm_defaults: StrmDefaultsConfig::default(),
             file_manager_roots: Vec::new(),
+            update: UpdateConfig::default(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct UpdateConfig {
+    /// "auto" (follow active deployment channel) | "stable" | "dev"
+    #[serde(default = "default_update_channel")]
+    pub channel: String,
+    #[serde(default = "super::default_true")]
+    pub auto_check_enabled: bool,
+    #[serde(default = "default_update_check_interval_hours")]
+    pub check_interval_hours: u64,
+    #[serde(default)]
+    pub auto_update_enabled: bool,
+    #[serde(default = "super::default_true")]
+    pub notify_on_new_version: bool,
+    #[serde(default)]
+    pub watchtower_url: String,
+    #[serde(default)]
+    pub watchtower_token: String,
+    #[serde(default)]
+    pub clear_watchtower_token: bool,
+}
+
+fn default_update_channel() -> String {
+    "auto".to_string()
+}
+
+fn default_update_check_interval_hours() -> u64 {
+    6
+}
+
+impl Default for UpdateConfig {
+    fn default() -> Self {
+        Self {
+            channel: default_update_channel(),
+            auto_check_enabled: true,
+            check_interval_hours: default_update_check_interval_hours(),
+            auto_update_enabled: false,
+            notify_on_new_version: true,
+            watchtower_url: String::new(),
+            watchtower_token: String::new(),
+            clear_watchtower_token: false,
         }
     }
 }
@@ -140,7 +187,10 @@ impl Default for StrmDefaultsConfig {
 }
 
 pub const PASSWORD_HASH_PREFIX: &str = "pbkdf2_sha256$";
+#[cfg(not(test))]
 const PBKDF2_ITERATIONS: u32 = 100_000;
+#[cfg(test)]
+const PBKDF2_ITERATIONS: u32 = 1_000;
 const INITIAL_PASSWORD_LEN: usize = 24;
 const INITIAL_PASSWORD_ALPHABET: &[u8] =
     b"ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789";

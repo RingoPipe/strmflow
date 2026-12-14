@@ -46,9 +46,12 @@ pub(in crate::api) async fn read_json_body(resp: Response) -> serde_json::Value 
     serde_json::from_slice(&bytes).unwrap()
 }
 
+pub(in crate::api) static PROMETHEUS_METRICS_TEST_LOCK: tokio::sync::Mutex<()> =
+    tokio::sync::Mutex::const_new(());
+
 pub(in crate::api) fn build_test_api_state(temp_dir: &Path, cfg: &AppConfig) -> ApiState {
-    let db = crate::db::Database::open(&temp_dir.join("test.db")).expect("open test db");
-    db.blocking().save_config(cfg).expect("save test config");
+    let db = crate::db::Database::open_with_config(&temp_dir.join("test.db"), cfg)
+        .expect("open test db with config");
     let gdrive = GoogleDriveHub::new_with_policy(
         &cfg.google.proxy_url,
         10.0,

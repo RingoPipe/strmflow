@@ -16,6 +16,7 @@ pub mod outbound;
 pub mod path_utils;
 pub mod sa_provision;
 pub mod strm;
+pub mod updater;
 pub mod workflow;
 
 /// Builds the default internal event sink that forwards `SyncCoordinator` events

@@ -60,9 +60,10 @@ export function useEditAccountForm({
   };
 
   const handleSelectDriveScope = (driveScope: DriveScopeChoice) => {
+    // Do not mutate `read_only_lock` until Google OAuth re-authorization actually succeeds;
+    // the backend OAuth callback atomically updates `read_only_lock` and `oauth_scopes`.
     patchEditingAcc({
       driveScope,
-      read_only_lock: driveScope !== 'readwrite',
       reauthUrl: '',
     });
   };
@@ -93,7 +94,13 @@ export function useEditAccountForm({
     }
     setBusy('edit');
     try {
-      await accountsApi.saveAccount(buildSaveAccountPayload(editingAcc));
+      const savePayload = buildSaveAccountPayload(editingAcc);
+      // Keep the existing `read_only_lock` intact until the new OAuth callback completes so
+      // closing the modal before authorizing never displays a fake permission change.
+      await accountsApi.saveAccount({
+        ...savePayload,
+        read_only_lock: account.read_only_lock,
+      });
       onClose();
       notify('success', '账号凭证已更新');
       await onRefreshAll();
@@ -121,7 +128,13 @@ export function useEditAccountForm({
     }
     setBusy('edit_reauth');
     try {
-      await accountsApi.saveAccount(buildSaveAccountPayload(editingAcc));
+      const savePayload = buildSaveAccountPayload(editingAcc);
+      // Keep the existing `read_only_lock` intact until the new OAuth callback completes so
+      // closing the modal before authorizing never displays a fake permission change.
+      await accountsApi.saveAccount({
+        ...savePayload,
+        read_only_lock: account.read_only_lock,
+      });
       const res = await accountsApi.generateOAuthUrl(
         buildEditReauthDraft(editingAcc, window.location.origin)
       );

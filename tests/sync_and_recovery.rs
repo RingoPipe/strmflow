@@ -24,6 +24,7 @@ async fn test_incremental_sync_create_rename_delete_and_downstream_dispatch() {
         refresh_on_strm: true,
         refresh_on_metadata: false,
         refresh_on_wash: false,
+        sync_subtitles_via_strm_assistant: false,
         path_mappings: vec![PathRule {
             from_prefix: h.strm_dir.to_string_lossy().to_string(),
             to_prefix: "/media".to_string(),

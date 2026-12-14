@@ -34,6 +34,16 @@ impl Database {
         }
     }
 
+    #[cfg(test)]
+    pub(super) fn persist_config_on_conn(conn: &Connection, cfg: &AppConfig) -> Result<AppConfig> {
+        let s = serde_json::to_string(cfg)?;
+        conn.execute(
+            "INSERT OR REPLACE INTO app_kv (key, val) VALUES ('config', ?1)",
+            params![s],
+        )?;
+        Ok(cfg.clone())
+    }
+
     pub fn load_config(&self) -> Result<AppConfig> {
         match &*self.inner.config_cache.read() {
             Ok(cfg) => Ok(cfg.clone()),
