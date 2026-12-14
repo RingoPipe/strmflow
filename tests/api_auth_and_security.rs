@@ -437,6 +437,7 @@ async fn test_config_secret_redaction_preservation_clearing_and_origin_binding()
         refresh_on_strm: true,
         refresh_on_metadata: true,
         refresh_on_wash: true,
+        sync_subtitles_via_strm_assistant: false,
         path_mappings: Vec::new(),
     }];
     seeded.rclone_targets = vec![RcloneTarget {

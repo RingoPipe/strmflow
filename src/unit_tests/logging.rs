@@ -330,6 +330,62 @@ async fn test_async_log_writer_shutdown_bounds_blocked_worker_join() {
     let _ = release_tx.send(());
 }
 
+#[test]
+fn test_async_log_writer_stalled_worker_does_not_hang_runtime_drop() {
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()
+        .unwrap();
+
+    let (tx, mut rx) = mpsc::channel(4);
+
+    // Worker acknowledges Shutdown and then parks forever without being unblocked.
+    let worker_handle = std::thread::Builder::new()
+        .name("test-permanently-stalled-log-writer".into())
+        .spawn(move || {
+            if let Some(LogWriterCommand::Shutdown(ack)) = rx.blocking_recv() {
+                let _ = ack.send(());
+            }
+            loop {
+                std::thread::park();
+            }
+        })
+        .unwrap();
+
+    let writer = AsyncLogWriter {
+        tx,
+        handle: Arc::new(Mutex::new(Some(worker_handle))),
+        dropped_events: Arc::new(AtomicU64::new(0)),
+        write_errors: Arc::new(AtomicU64::new(0)),
+    };
+
+    let shutdown_started = std::time::Instant::now();
+    let clean = rt.block_on(writer.shutdown_with_timeout(Duration::from_millis(150)));
+    let shutdown_elapsed = shutdown_started.elapsed();
+
+    assert!(
+        !clean,
+        "shutdown_with_timeout must return false when worker thread never exits"
+    );
+    assert!(
+        shutdown_elapsed < Duration::from_secs(1),
+        "shutdown_with_timeout must stay bounded, took {:?}",
+        shutdown_elapsed
+    );
+    assert!(writer.is_stopped(), "worker handle should be detached");
+
+    // Dropping the runtime directly must not hang because the join runs outside Tokio's blocking pool.
+    let drop_started = std::time::Instant::now();
+    drop(rt);
+    let drop_elapsed = drop_started.elapsed();
+    assert!(
+        drop_elapsed < Duration::from_secs(1),
+        "dropping Tokio runtime must not hang on stalled log worker join, took {:?}",
+        drop_elapsed
+    );
+}
+
 #[tokio::test]
 async fn test_http_trace_layer_single_5xx_quiet_probes_and_request_id() {
     use axum::http::StatusCode;

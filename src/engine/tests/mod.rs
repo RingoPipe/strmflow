@@ -104,22 +104,40 @@ pub(super) fn make_test_sa_account_with_token_uri(id: &str, token_uri: String) -
 
 pub(super) async fn spawn_barrier_http_server(
 ) -> (String, Arc<tokio::sync::Notify>, Arc<tokio::sync::Notify>) {
+    use std::sync::atomic::{AtomicBool, Ordering};
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     let entered = Arc::new(tokio::sync::Notify::new());
     let release = Arc::new(tokio::sync::Notify::new());
+    let released = Arc::new(AtomicBool::new(false));
     let entered_srv = entered.clone();
     let release_srv = release.clone();
+    let released_srv = released.clone();
     tokio::spawn(async move {
         while let Ok((mut stream, _)) = listener.accept().await {
             let entered_req = entered_srv.clone();
             let release_req = release_srv.clone();
+            let released_req = released_srv.clone();
             tokio::spawn(async move {
                 let mut buf = [0u8; 4096];
                 let _ = stream.read(&mut buf).await;
-                entered_req.notify_waiters();
-                release_req.notified().await;
+                if !released_req.load(Ordering::SeqCst) {
+                    // Register the release waiter before notifying `entered` so the caller's
+                    // `release.notify_waiters()` can never be lost in a thread scheduling race.
+                    let release_fut = release_req.notified();
+                    tokio::pin!(release_fut);
+                    release_fut.as_mut().enable();
+                    entered_req.notify_one();
+                    entered_req.notify_waiters();
+                    if !released_req.load(Ordering::SeqCst) {
+                        release_fut.await;
+                        released_req.store(true, Ordering::SeqCst);
+                    }
+                } else {
+                    entered_req.notify_one();
+                    entered_req.notify_waiters();
+                }
                 let body = r#"{"error":"mock_abort"}"#;
                 let resp = format!(
                     "HTTP/1.1 401 Unauthorized\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",

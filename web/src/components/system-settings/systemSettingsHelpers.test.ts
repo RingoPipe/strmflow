@@ -61,6 +61,7 @@ describe('systemSettingsHelpers', () => {
       webhook: false,
       defaults: false,
       logging: false,
+      update: false,
       backup: false,
     });
 
@@ -72,6 +73,7 @@ describe('systemSettingsHelpers', () => {
       webhook: false,
       defaults: false,
       logging: false,
+      update: false,
       backup: false,
     });
 
@@ -83,6 +85,7 @@ describe('systemSettingsHelpers', () => {
       webhook: false,
       defaults: false,
       logging: false,
+      update: false,
       backup: false,
     });
 
@@ -94,6 +97,7 @@ describe('systemSettingsHelpers', () => {
       webhook: true,
       defaults: false,
       logging: false,
+      update: false,
       backup: false,
     });
 
@@ -108,6 +112,7 @@ describe('systemSettingsHelpers', () => {
       webhook: false,
       defaults: true,
       logging: false,
+      update: false,
       backup: false,
     });
 
@@ -119,6 +124,30 @@ describe('systemSettingsHelpers', () => {
       webhook: false,
       defaults: false,
       logging: true,
+      update: false,
+      backup: false,
+    });
+
+    const updateDraft = structuredClone(base);
+    updateDraft.update = {
+      ...(updateDraft.update || {
+        channel: 'auto',
+        auto_check_enabled: true,
+        check_interval_hours: 6,
+        auto_update_enabled: false,
+        notify_on_new_version: true,
+        watchtower_url: '',
+        watchtower_token: '',
+      }),
+      auto_update_enabled: true,
+    };
+    expect(computeSectionDirty(base, updateDraft)).toEqual({
+      auth: false,
+      network: false,
+      webhook: false,
+      defaults: false,
+      logging: false,
+      update: true,
       backup: false,
     });
   });

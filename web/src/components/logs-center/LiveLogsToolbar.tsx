@@ -1,4 +1,15 @@
-import { ArrowDownToLine, ArrowDownUp, Copy, Download, Eraser, Pause, Play } from 'lucide-react';
+import {
+  ArrowDownToLine,
+  ArrowDownUp,
+  Copy,
+  Download,
+  Eraser,
+  Pause,
+  Play,
+  RefreshCw,
+} from 'lucide-react';
+import type { SseConnectionStatus } from '../../stores/sseLogStore';
+import { SseStatusBadge } from '../SseStatusBadge';
 import {
   FilterSelect,
   SearchField,
@@ -16,6 +27,8 @@ interface LiveLogsToolbarProps {
   autoScrollLock: boolean;
   paused: boolean;
   pausedDelta: number;
+  sseStatus?: SseConnectionStatus;
+  onReconnect?: () => void;
   onLevelChange: (level: string) => void;
   onKeywordChange: (keyword: string) => void;
   onToggleSortOrder: () => void;
@@ -34,6 +47,8 @@ export function LiveLogsToolbar({
   autoScrollLock,
   paused,
   pausedDelta,
+  sseStatus = 'connected',
+  onReconnect,
   onLevelChange,
   onKeywordChange,
   onToggleSortOrder,
@@ -49,6 +64,20 @@ export function LiveLogsToolbar({
       count={count}
       left={
         <div className="flex flex-wrap items-center gap-2">
+          {sseStatus !== 'connected' && (
+            <>
+              <SseStatusBadge status={sseStatus} variant="pill" />
+              {onReconnect && (
+                <button type="button" onClick={onReconnect} className={btnSecondaryCls}>
+                  <RefreshCw
+                    className={`h-3.5 w-3.5${sseStatus === 'reconnecting' ? ' animate-spin' : ''}`}
+                    aria-hidden="true"
+                  />
+                  <span>重新连接</span>
+                </button>
+              )}
+            </>
+          )}
           <FilterSelect
             label="按日志级别筛选"
             value={level}
