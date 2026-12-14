@@ -24,6 +24,7 @@ export function createDefaultEmbyServer(
     refresh_on_strm: true,
     refresh_on_metadata: true,
     refresh_on_wash: true,
+    sync_subtitles_via_strm_assistant: false,
     path_mappings: [],
   };
 }
@@ -36,12 +37,19 @@ export function validateEmbyServer(item: EmbyServerConfig, isEditing: boolean): 
 }
 
 export function formatRefreshTriggers(
-  srv: Pick<EmbyServerConfig, 'refresh_on_strm' | 'refresh_on_metadata' | 'refresh_on_wash'>
+  srv: Pick<
+    EmbyServerConfig,
+    | 'refresh_on_strm'
+    | 'refresh_on_metadata'
+    | 'refresh_on_wash'
+    | 'sync_subtitles_via_strm_assistant'
+  >
 ): string {
   return [
     srv.refresh_on_strm && 'STRM',
     srv.refresh_on_metadata && '元数据',
     srv.refresh_on_wash && '洗版',
+    srv.sync_subtitles_via_strm_assistant && '神医字幕',
   ]
     .filter(Boolean)
     .join(' / ');

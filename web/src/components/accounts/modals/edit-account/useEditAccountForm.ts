@@ -23,6 +23,7 @@ import type {
 } from './editAccountTypes';
 
 export function useEditAccountForm({
+  defaultOAuthRedirectUri,
   account,
   accounts,
   drives,
@@ -39,7 +40,12 @@ export function useEditAccountForm({
   const [busy, setBusy] = useState<EditAccountBusyAction>('');
   const [editingAcc, setEditingAcc] = useState<EditingAccountState>(() => {
     const defaultAdmin = resolveDefaultRoleAdminId(account.id, rwAdminAccounts, oauthAccounts);
-    return createInitialEditingAccountState(account, defaultAdmin, window.location.origin);
+    return createInitialEditingAccountState(
+      account,
+      defaultAdmin,
+      window.location.origin,
+      defaultOAuthRedirectUri
+    );
   });
 
   const editPermsChanged = hasOAuthPermsChanged(editingAcc);
@@ -60,9 +66,10 @@ export function useEditAccountForm({
   };
 
   const handleSelectDriveScope = (driveScope: DriveScopeChoice) => {
+    // Do not mutate `read_only_lock` until Google OAuth re-authorization actually succeeds;
+    // the backend OAuth callback atomically updates `read_only_lock` and `oauth_scopes`.
     patchEditingAcc({
       driveScope,
-      read_only_lock: driveScope !== 'readwrite',
       reauthUrl: '',
     });
   };
@@ -123,7 +130,7 @@ export function useEditAccountForm({
     try {
       await accountsApi.saveAccount(buildSaveAccountPayload(editingAcc));
       const res = await accountsApi.generateOAuthUrl(
-        buildEditReauthDraft(editingAcc, window.location.origin)
+        buildEditReauthDraft(editingAcc, window.location.origin, defaultOAuthRedirectUri)
       );
       setEditingAcc((prev) => ({ ...prev, reauthUrl: res.url }));
       notify('success', '已保存基础设置并生成重新授权链接，请点击下方链接完成 Google 授权');
@@ -144,7 +151,7 @@ export function useEditAccountForm({
     try {
       const updated = await accountsApi.exchangeOAuthCode(
         editingAcc.reauthCallbackInput.trim(),
-        buildEditReauthDraft(editingAcc, window.location.origin)
+        buildEditReauthDraft(editingAcc, window.location.origin, defaultOAuthRedirectUri)
       );
       onClose();
       notify('success', `已原位更新账号「${updated.name}」的授权权限与令牌`);

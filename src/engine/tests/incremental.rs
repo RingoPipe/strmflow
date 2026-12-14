@@ -1085,6 +1085,7 @@ async fn test_dispatch_pending_downstream_runs_stages_concurrently() {
         refresh_on_strm: true,
         refresh_on_metadata: true,
         refresh_on_wash: true,
+        sync_subtitles_via_strm_assistant: false,
         time_delay: 0,
         path_mappings: vec![],
     });

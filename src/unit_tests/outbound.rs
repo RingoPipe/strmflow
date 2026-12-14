@@ -365,3 +365,181 @@ fn validate_proxy_url_enforces_schemes_metadata_and_strict_mode() {
         .validate_proxy_url("http://169.254.169.254:80")
         .is_err());
 }
+
+#[test]
+fn parse_bool_str_handles_truthy_falsy_whitespace_case_and_invalid_values() {
+    for truthy in [
+        "1", "true", "yes", "on", "TRUE", "Yes", "On", "  true  ", "\t1\n", " yEs ", "\r\nON\t",
+    ] {
+        assert_eq!(
+            parse_bool_str(truthy),
+            Some(true),
+            "expected truthy value for {:?}",
+            truthy
+        );
+    }
+
+    for falsy in [
+        "0",
+        "false",
+        "no",
+        "off",
+        "FALSE",
+        "No",
+        "Off",
+        "  false  ",
+        "\t0\n",
+        " nO ",
+        "\r\nOFF\t",
+    ] {
+        assert_eq!(
+            parse_bool_str(falsy),
+            Some(false),
+            "expected falsy value for {:?}",
+            falsy
+        );
+    }
+
+    for invalid in [
+        "", "   ", "\t\n", "2", "-1", "y", "n", "t", "f", "enabled", "disabled", "truee", "false0",
+        "maybe",
+    ] {
+        assert_eq!(
+            parse_bool_str(invalid),
+            None,
+            "expected None for invalid bool {:?}",
+            invalid
+        );
+    }
+}
+
+#[test]
+fn from_config_and_env_with_overrides_strict_mode_and_falls_back_on_invalid_values() {
+    // Env enables strict mode even when config disables it
+    for truthy in ["1", "true", "YES", " on "] {
+        let policy = OutboundPolicy::from_config_and_env_with(false, &[], |key| match key {
+            BLOCK_PRIVATE_OUTBOUND_ENV => Some(truthy.to_string()),
+            _ => None,
+        });
+        assert!(
+            policy.validate_url("http://192.168.1.50:8096/").is_err(),
+            "expected strict mode when env={:?}",
+            truthy
+        );
+        assert!(policy.validate_url("http://127.0.0.1:5572/").is_err());
+        assert!(policy.validate_url("https://api.example.com/hook").is_ok());
+    }
+
+    // Env disables strict mode even when config enables it, while metadata stays blocked
+    for falsy in ["0", "false", "NO", " off "] {
+        let policy = OutboundPolicy::from_config_and_env_with(true, &[], |key| match key {
+            BLOCK_PRIVATE_OUTBOUND_ENV => Some(falsy.to_string()),
+            _ => None,
+        });
+        assert!(
+            policy.validate_url("http://192.168.1.50:8096/").is_ok(),
+            "expected relaxed mode when env={:?}",
+            falsy
+        );
+        assert!(policy.validate_url("http://127.0.0.1:5572/").is_ok());
+        assert!(policy
+            .validate_url("http://169.254.169.254/latest/meta-data/")
+            .is_err());
+        assert!(policy
+            .validate_url("http://[fd00:ec2::254]/latest/meta-data/")
+            .is_err());
+        assert!(policy
+            .validate_url("http://metadata.google.internal/computeMetadata/v1/")
+            .is_err());
+    }
+
+    // Unset, blank, or invalid env values fall back to the config setting
+    for fallback in [None, Some(""), Some("   "), Some("invalid"), Some("2")] {
+        let strict_fallback =
+            OutboundPolicy::from_config_and_env_with(true, &[], |key| match key {
+                BLOCK_PRIVATE_OUTBOUND_ENV => fallback.map(str::to_string),
+                _ => None,
+            });
+        assert!(
+            strict_fallback
+                .validate_url("http://192.168.1.50:8096/")
+                .is_err(),
+            "expected fallback to strict=true for env={:?}",
+            fallback
+        );
+
+        let relaxed_fallback =
+            OutboundPolicy::from_config_and_env_with(false, &[], |key| match key {
+                BLOCK_PRIVATE_OUTBOUND_ENV => fallback.map(str::to_string),
+                _ => None,
+            });
+        assert!(
+            relaxed_fallback
+                .validate_url("http://192.168.1.50:8096/")
+                .is_ok(),
+            "expected fallback to strict=false for env={:?}",
+            fallback
+        );
+    }
+}
+
+#[test]
+fn from_config_and_env_with_merges_allowlists_across_delimiters_and_preserves_metadata_blocks() {
+    let config_entries = vec!["192.168.1.0/24".to_string(), "emby.local".to_string()];
+    let env_allowlist = concat!(
+        " 10.0.5.10 , *.lan ; 172.16.2.0/24\n",
+        "fd00::/8, 0.0.0.0/0; ::/0\n",
+        "169.254.169.254, fd00:ec2::254, metadata.google.internal, 0.0.0.0"
+    );
+
+    let policy =
+        OutboundPolicy::from_config_and_env_with(false, &config_entries, |key| match key {
+            BLOCK_PRIVATE_OUTBOUND_ENV => Some("true".to_string()),
+            OUTBOUND_ALLOWLIST_ENV => Some(env_allowlist.to_string()),
+            _ => None,
+        });
+
+    // Config entries remain active after merging with env entries
+    assert!(policy.validate_url("http://192.168.1.42:8096/").is_ok());
+    assert!(policy
+        .check_ip("192.168.99.5".parse().unwrap(), Some("emby.local"))
+        .is_ok());
+
+    // Comma-, semicolon-, and newline-delimited env entries are all parsed
+    assert!(policy.validate_url("http://10.0.5.10:5572/").is_ok());
+    assert!(policy
+        .check_ip("10.10.0.2".parse().unwrap(), Some("alist.lan"))
+        .is_ok());
+    assert!(policy.validate_url("http://172.16.2.20:8080/").is_ok());
+    assert!(policy.validate_url("http://[fd00::42]:5244/").is_ok());
+
+    // Non-allowlisted private IPs and loopback remain blocked because /0 entries are ignored
+    assert!(policy.validate_url("http://10.0.5.11:5572/").is_err());
+    assert!(policy.validate_url("http://172.16.3.1:8080/").is_err());
+    assert!(policy.validate_url("http://127.0.0.1:8080/").is_err());
+
+    // Unconditional metadata, link-local, and unspecified blocks cannot be bypassed via env
+    assert!(policy
+        .validate_url("http://169.254.169.254/latest/meta-data/")
+        .is_err());
+    assert!(policy
+        .validate_url("http://[fd00:ec2::254]/latest/meta-data/")
+        .is_err());
+    assert!(policy
+        .validate_url("http://metadata.google.internal/computeMetadata/v1/")
+        .is_err());
+    assert!(policy.validate_url("http://0.0.0.0:8080/").is_err());
+
+    // Whitespace-only env allowlist does not disturb config entries
+    let blank_env_policy =
+        OutboundPolicy::from_config_and_env_with(true, &config_entries, |key| match key {
+            OUTBOUND_ALLOWLIST_ENV => Some("  \t\n ".to_string()),
+            _ => None,
+        });
+    assert!(blank_env_policy
+        .validate_url("http://192.168.1.42:8096/")
+        .is_ok());
+    assert!(blank_env_policy
+        .validate_url("http://10.0.5.10:5572/")
+        .is_err());
+}

@@ -1,15 +1,19 @@
 use crate::models::{EmbyLibrarySummary, EmbyPosterItem, EmbyServerConfig};
 use anyhow::{bail, Result};
 use futures::stream::{self, StreamExt};
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::path::Path;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use super::emby::{EmbyClient, EmbyLibraryBrief, MAX_CONCURRENT_EMBY_SERVERS};
 use super::http::normalize_base_url;
 use super::IntegrationDispatcher;
 
 pub const MAX_EMBY_POSTER_BYTES: usize = 5 * 1024 * 1024;
+const MAX_POSTER_CACHE_ENTRIES: usize = 256;
+const MAX_POSTER_CACHE_BYTES: usize = 16 * 1024 * 1024;
+const POSTER_CACHE_TTL: Duration = Duration::from_secs(1800);
+const DASHBOARD_SNAPSHOT_TTL: Duration = Duration::from_secs(20);
 
 type TitlePosterEntry = (String, (String, Option<String>));
 type ServerSnapshot = (
@@ -17,6 +21,130 @@ type ServerSnapshot = (
     Vec<EmbyPosterItem>,
     Vec<TitlePosterEntry>,
 );
+
+pub(super) type DashboardSnapshotValue = (
+    Vec<EmbyLibrarySummary>,
+    Vec<EmbyPosterItem>,
+    HashMap<String, (String, Option<String>)>,
+);
+
+#[derive(Default)]
+pub(super) struct DashboardSnapshotCache {
+    key: String,
+    cached_at: Option<Instant>,
+    value: Option<DashboardSnapshotValue>,
+}
+
+impl DashboardSnapshotCache {
+    pub(super) fn get_fresh(&self, key: &str) -> Option<DashboardSnapshotValue> {
+        if self.key != key {
+            return None;
+        }
+        let cached_at = self.cached_at?;
+        if cached_at.elapsed() <= DASHBOARD_SNAPSHOT_TTL {
+            return self.value.clone();
+        }
+        None
+    }
+
+    pub(super) fn put(&mut self, key: String, value: DashboardSnapshotValue) {
+        self.key = key;
+        self.cached_at = Some(Instant::now());
+        self.value = Some(value);
+    }
+
+    pub(super) fn clear(&mut self) {
+        self.key.clear();
+        self.cached_at = None;
+        self.value = None;
+    }
+}
+
+struct CachedPosterEntry {
+    bytes: Vec<u8>,
+    content_type: &'static str,
+    cached_at: Instant,
+}
+
+#[derive(Default)]
+pub(super) struct EmbyPosterCache {
+    entries: HashMap<String, CachedPosterEntry>,
+    order: VecDeque<String>,
+    total_bytes: usize,
+}
+
+impl EmbyPosterCache {
+    pub(super) fn clear(&mut self) {
+        self.entries.clear();
+        self.order.clear();
+        self.total_bytes = 0;
+    }
+
+    pub(super) fn get_fresh(&mut self, key: &str) -> Option<(Vec<u8>, &'static str)> {
+        let is_expired = self
+            .entries
+            .get(key)
+            .map(|e| e.cached_at.elapsed() > POSTER_CACHE_TTL)
+            .unwrap_or(false);
+        if is_expired {
+            self.remove_key(key);
+            return None;
+        }
+        let entry = self.entries.get(key)?;
+        let res = (entry.bytes.clone(), entry.content_type);
+        if let Some(pos) = self.order.iter().position(|k| k == key) {
+            self.order.remove(pos);
+            self.order.push_back(key.to_string());
+        }
+        Some(res)
+    }
+
+    pub(super) fn insert(&mut self, key: String, bytes: Vec<u8>, content_type: &'static str) {
+        if bytes.len() > MAX_POSTER_CACHE_BYTES / 2 {
+            return;
+        }
+        self.remove_key(&key);
+        let new_len = bytes.len();
+        self.entries.insert(
+            key.clone(),
+            CachedPosterEntry {
+                bytes,
+                content_type,
+                cached_at: Instant::now(),
+            },
+        );
+        self.order.push_back(key);
+        self.total_bytes = self.total_bytes.saturating_add(new_len);
+
+        while self.entries.len() > MAX_POSTER_CACHE_ENTRIES
+            || self.total_bytes > MAX_POSTER_CACHE_BYTES
+        {
+            let Some(oldest) = self.order.pop_front() else {
+                break;
+            };
+            if let Some(removed) = self.entries.remove(&oldest) {
+                self.total_bytes = self.total_bytes.saturating_sub(removed.bytes.len());
+            }
+        }
+    }
+
+    fn remove_key(&mut self, key: &str) {
+        if let Some(removed) = self.entries.remove(key) {
+            self.total_bytes = self.total_bytes.saturating_sub(removed.bytes.len());
+            if let Some(pos) = self.order.iter().position(|k| k == key) {
+                self.order.remove(pos);
+            }
+        }
+    }
+}
+
+pub(super) fn is_valid_poster_tag(tag: &str) -> bool {
+    !tag.is_empty()
+        && tag.len() <= 128
+        && tag
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+}
 
 pub(super) fn parse_virtual_folders(
     arr: Vec<serde_json::Value>,
@@ -110,12 +238,20 @@ fn build_poster_item(
     if iid.is_empty() || name.is_empty() {
         return None;
     }
-    let has_primary = it
+    let primary_tag = it
         .get("ImageTags")
         .and_then(|x| x.get("Primary"))
         .and_then(|x| x.as_str())
-        .is_some_and(|s| !s.is_empty());
-    let poster_url = has_primary.then(|| format!("/api/emby/poster/{}/{}", srv.id, iid));
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let has_primary = primary_tag.is_some();
+    let poster_url = primary_tag.map(|tag| {
+        if is_valid_poster_tag(tag) {
+            format!("/api/emby/poster/{}/{}?tag={}", srv.id, iid, tag)
+        } else {
+            format!("/api/emby/poster/{}/{}", srv.id, iid)
+        }
+    });
     let emby_web_url = Some(format!(
         "{}/web/index.html#!/item?id={}&serverId={}",
         web_base, iid, emby_uid
@@ -250,6 +386,49 @@ async fn fetch_single_server_snapshot(
     Some((summary, server_wall, server_title_posters))
 }
 
+fn build_snapshot_cache_key(servers: &[EmbyServerConfig], limit_per_server: usize) -> String {
+    let mut parts = Vec::with_capacity(servers.len() + 1);
+    parts.push(limit_per_server.to_string());
+    for s in servers {
+        if s.enabled && !s.host.trim().is_empty() && !s.api_key.trim().is_empty() {
+            parts.push(format!(
+                "{}|{}|{}|{}",
+                s.id,
+                normalize_base_url(&s.host),
+                normalize_base_url(&s.public_host),
+                s.name
+            ));
+        }
+    }
+    parts.join(";")
+}
+
+pub(super) async fn fetch_emby_dashboard_snapshot_cached(
+    dispatcher: &IntegrationDispatcher,
+    servers: &[EmbyServerConfig],
+    limit_per_server: usize,
+    force_refresh: bool,
+) -> DashboardSnapshotValue {
+    let cache_key = build_snapshot_cache_key(servers, limit_per_server);
+    if !force_refresh {
+        if let Some(hit) = dispatcher
+            .dashboard_snapshot_cache
+            .lock()
+            .get_fresh(&cache_key)
+        {
+            return hit;
+        }
+    }
+    let fresh = fetch_emby_dashboard_snapshot(dispatcher, servers, limit_per_server).await;
+    if !fresh.0.is_empty() {
+        dispatcher
+            .dashboard_snapshot_cache
+            .lock()
+            .put(cache_key, fresh.clone());
+    }
+    fresh
+}
+
 pub(super) async fn fetch_emby_dashboard_snapshot(
     dispatcher: &IntegrationDispatcher,
     servers: &[EmbyServerConfig],
@@ -309,6 +488,26 @@ pub(super) async fn proxy_emby_poster(
     srv: &EmbyServerConfig,
     item_id: &str,
 ) -> Result<(Vec<u8>, &'static str)> {
+    proxy_emby_poster_with_options(dispatcher, srv, item_id, None, false).await
+}
+
+pub(super) async fn proxy_emby_poster_cached(
+    dispatcher: &IntegrationDispatcher,
+    srv: &EmbyServerConfig,
+    item_id: &str,
+    tag: Option<&str>,
+    prefer_webp: bool,
+) -> Result<(Vec<u8>, &'static str)> {
+    proxy_emby_poster_with_options(dispatcher, srv, item_id, tag, prefer_webp).await
+}
+
+async fn proxy_emby_poster_with_options(
+    dispatcher: &IntegrationDispatcher,
+    srv: &EmbyServerConfig,
+    item_id: &str,
+    tag: Option<&str>,
+    prefer_webp: bool,
+) -> Result<(Vec<u8>, &'static str)> {
     if item_id.is_empty()
         || !item_id
             .chars()
@@ -316,14 +515,35 @@ pub(super) async fn proxy_emby_poster(
     {
         bail!("非法 Emby ItemId");
     }
+    let base_host = normalize_base_url(&srv.host);
+    let target_url = format!("{}/emby/Items/{}/Images/Primary", base_host, item_id);
+    dispatcher.validate_outbound_url(&target_url)?;
+
+    let clean_tag = tag.map(str::trim).filter(|t| is_valid_poster_tag(t));
+    let cache_key = format!(
+        "{}|{}|{}|{}|{}",
+        srv.id,
+        base_host,
+        item_id,
+        clean_tag.unwrap_or(""),
+        if prefer_webp { "webp240" } else { "raw340" }
+    );
+    if let Some(hit) = dispatcher.poster_cache.lock().get_fresh(&cache_key) {
+        return Ok(hit);
+    }
+
     let client = EmbyClient::from_server(dispatcher, srv);
     let path = format!("/emby/Items/{}/Images/Primary", item_id);
+    let mut query: Vec<(&str, &str)> = if prefer_webp {
+        vec![("maxWidth", "240"), ("quality", "80"), ("format", "webp")]
+    } else {
+        vec![("maxWidth", "340"), ("quality", "85")]
+    };
+    if let Some(t) = clean_tag {
+        query.push(("tag", t));
+    }
     let mut resp = client
-        .get(
-            &path,
-            &[("maxWidth", "340"), ("quality", "85")],
-            Some(Duration::from_secs(10)),
-        )
+        .get(&path, &query, Some(Duration::from_secs(10)))
         .await?;
     if !resp.status().is_success() {
         bail!("Emby 海报拉取失败 HTTP {}", resp.status());
@@ -360,6 +580,10 @@ pub(super) async fn proxy_emby_poster(
         }
         bytes.extend_from_slice(&chunk);
     }
+    dispatcher
+        .poster_cache
+        .lock()
+        .insert(cache_key, bytes.clone(), ctype);
     Ok((bytes, ctype))
 }
 
