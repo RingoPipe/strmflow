@@ -8,8 +8,8 @@ All AI agents (including Antigravity, Stitch Loop, and contributors) working in 
 - Never mix untested experimental commits directly onto `main`.
 
 ### 1.1 `dev -> main` Promotion & SemVer Cadence
-- **Patch (`v0.X.Y`)**:
-  - Expedited anytime for P0/P1 production bugs or security fixes (after targeted staging verification).
+- **Patch (`v0.X.Y`) — Hotfix-Fast Policy**:
+  - **Immediate release for severe bugs**: Any blocking or severe bug affecting normal usage (e.g., self-update hang, sync data corruption, task cancellation, auth lockout, security boundary bug) MUST be promoted as a patch release (`v0.X.Y+1`) as soon as the fix is verified — never hold severe bugfixes back waiting for unrelated features.
   - Routine batch when >= 8-12 quality/performance/fix PRs accumulate on `dev` (or 3-7 days since the last release) without breaking config changes.
 - **Minor (`v0.X.0`)**:
   - Promote when 1-2 complete user-facing feature themes are finished on `dev` with backward-compatible config (`#[serde(default)]`).
