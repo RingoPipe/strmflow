@@ -82,7 +82,7 @@ export function SystemSettingsPanel({ config, onSaveConfig, notify }: SystemSett
   };
 
   const handleRestoreConfig = async (parsed: AppConfig) => {
-    await runSave(() => onSaveConfig(parsed));
+    await runSave(() => onSaveConfig(parsed, { restore: true }));
   };
 
   return (

@@ -2175,3 +2175,127 @@ async fn test_put_config_respects_login_verify_semaphore_only_when_hashing_new_p
     assert_eq!(ok_resp.status(), StatusCode::OK);
     coord.shutdown_log_writer().await;
 }
+
+#[tokio::test]
+async fn test_put_config_preserves_oauth_draft_and_restore_query_updates_it() {
+    use tower::ServiceExt;
+
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let mut init_cfg = AppConfig::default();
+    init_cfg.auth.enabled = true;
+    init_cfg.auth.api_token = "oauth-draft-guard-token".into();
+    let state = build_test_api_state(tmp.path(), &init_cfg);
+    let app = build_router(state.clone());
+
+    // Capture a stale config snapshot before generating an OAuth URL.
+    let mut stale_settings_cfg = redact_config(init_cfg.clone());
+    stale_settings_cfg.google.qps_limit = 7.5;
+    stale_settings_cfg.oauth_draft.account_remark = "Stale Remark".into();
+    stale_settings_cfg.oauth_draft.redirect_uri = "https://stale.example.com/callback".into();
+    stale_settings_cfg.oauth_draft.scope_mode = "readonly".into();
+
+    // Generate an OAuth URL to persist a fresh oauth_draft in SQLite.
+    let oauth_req_body = json!({
+        "account_remark": "Custom Desktop OAuth",
+        "reuse_account_id": "acc-reuse-1",
+        "client_id": "live-client-id.apps.googleusercontent.com",
+        "client_secret": "live-client-secret",
+        "redirect_uri": "http://127.0.0.1:53682/",
+        "scope_mode": "readwrite",
+        "custom_scopes": ["https://www.googleapis.com/auth/drive"]
+    });
+    let oauth_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/oauth/url")
+                .header(header::CONTENT_TYPE, "application/json")
+                .header(header::AUTHORIZATION, "Bearer oauth-draft-guard-token")
+                .body(Body::from(oauth_req_body.to_string()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(oauth_resp.status(), StatusCode::OK);
+
+    // Normal System Settings save must apply unrelated settings while preserving oauth_draft intact.
+    let save_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("PUT")
+                .uri("/api/config")
+                .header(header::CONTENT_TYPE, "application/json")
+                .header(header::AUTHORIZATION, "Bearer oauth-draft-guard-token")
+                .body(Body::from(
+                    serde_json::to_string(&stale_settings_cfg).unwrap(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(save_resp.status(), StatusCode::OK);
+
+    let after_settings = state.coord.db.load_config().unwrap();
+    assert_eq!(after_settings.google.qps_limit, 7.5);
+    assert_eq!(
+        after_settings.oauth_draft.account_remark,
+        "Custom Desktop OAuth"
+    );
+    assert_eq!(after_settings.oauth_draft.reuse_account_id, "acc-reuse-1");
+    assert_eq!(
+        after_settings.oauth_draft.redirect_uri,
+        "http://127.0.0.1:53682/"
+    );
+    assert_eq!(after_settings.oauth_draft.scope_mode, "readwrite");
+    assert_eq!(
+        after_settings.oauth_draft.client_id,
+        "live-client-id.apps.googleusercontent.com"
+    );
+    assert_eq!(
+        after_settings.oauth_draft.client_secret,
+        "live-client-secret"
+    );
+
+    // Full backup restore (?restore=true) updates non-secret oauth_draft fields while keeping redacted secrets.
+    let mut restored_cfg = redact_config(after_settings.clone());
+    restored_cfg.oauth_draft.account_remark = "Restored Backup Account".into();
+    restored_cfg.oauth_draft.redirect_uri =
+        "https://restored.example.com/api/oauth/callback".into();
+    restored_cfg.oauth_draft.scope_mode = "full_admin_all".into();
+    let restore_resp = app
+        .oneshot(
+            Request::builder()
+                .method("PUT")
+                .uri("/api/config?restore=true")
+                .header(header::CONTENT_TYPE, "application/json")
+                .header(header::AUTHORIZATION, "Bearer oauth-draft-guard-token")
+                .body(Body::from(serde_json::to_string(&restored_cfg).unwrap()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(restore_resp.status(), StatusCode::OK);
+
+    let after_restore = state.coord.db.load_config().unwrap();
+    assert_eq!(
+        after_restore.oauth_draft.account_remark,
+        "Restored Backup Account"
+    );
+    assert_eq!(
+        after_restore.oauth_draft.redirect_uri,
+        "https://restored.example.com/api/oauth/callback"
+    );
+    assert_eq!(after_restore.oauth_draft.scope_mode, "full_admin_all");
+    assert_eq!(
+        after_restore.oauth_draft.client_id,
+        "live-client-id.apps.googleusercontent.com"
+    );
+    assert_eq!(
+        after_restore.oauth_draft.client_secret,
+        "live-client-secret"
+    );
+
+    state.coord.shutdown_log_writer().await;
+}

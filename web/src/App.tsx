@@ -287,8 +287,8 @@ function AppShell() {
   }, [authRequired]);
 
   const handleSaveConfig = useCallback(
-    async (next: AppConfig) => {
-      const saved = await authApi.saveConfig(next);
+    async (next: AppConfig, opts?: { restore?: boolean }) => {
+      const saved = await authApi.saveConfig(next, opts);
       setConfig(saved);
       await refreshOverview();
     },

@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { accountsApi } from '../../../../api/accounts';
 import { getErrorMessage } from '../../../../utils/error';
 import {
@@ -6,7 +6,11 @@ import {
   filterRwAdminAccounts,
   filterSharedDrives,
 } from '../../accountFilters';
-import { buildCustomOAuthScopes, type DriveScopeChoice } from '../../oauthScopeHelpers';
+import {
+  buildCustomOAuthScopes,
+  parseAccountOAuthPerms,
+  type DriveScopeChoice,
+} from '../../oauthScopeHelpers';
 import {
   buildDriveRoleMap,
   buildEditReauthDraft,
@@ -20,14 +24,44 @@ import type {
   EditAccountBusyAction,
   EditAccountModalProps,
   EditingAccountState,
+  EditReauthSessionState,
 } from './editAccountTypes';
 
+function toReauthSession(state: EditingAccountState): EditReauthSessionState {
+  return {
+    accountId: state.id,
+    driveScope: state.driveScope,
+    gcpSaBuilder: state.gcpSaBuilder,
+    orgGroupAdmin: state.orgGroupAdmin,
+    reauthRedirectUri: state.reauthRedirectUri,
+    reauthUrl: state.reauthUrl,
+    reauthState: state.reauthState,
+    reauthCallbackInput: state.reauthCallbackInput,
+    showAdvancedReauth: state.showAdvancedReauth,
+  };
+}
+
+const REAUTH_SESSION_KEYS: ReadonlyArray<keyof EditingAccountState> = [
+  'driveScope',
+  'gcpSaBuilder',
+  'orgGroupAdmin',
+  'reauthRedirectUri',
+  'reauthUrl',
+  'reauthState',
+  'reauthCallbackInput',
+  'showAdvancedReauth',
+];
+
 export function useEditAccountForm({
+  open,
   defaultOAuthRedirectUri,
   account,
   accounts,
   drives,
   accountDriveRoles,
+  reauthSession,
+  onReauthSessionChange,
+  onClearReauthSession,
   onClose,
   onRefreshAll,
   notify,
@@ -44,9 +78,96 @@ export function useEditAccountForm({
       account,
       defaultAdmin,
       window.location.origin,
-      defaultOAuthRedirectUri
+      defaultOAuthRedirectUri,
+      reauthSession
     );
   });
+
+  const prevLiveAccountRef = useRef({
+    id: account.id,
+    oauth_scopes: account.oauth_scopes,
+    read_only_lock: account.read_only_lock,
+    email: account.email,
+  });
+  const onClearReauthSessionRef = useRef(onClearReauthSession);
+  onClearReauthSessionRef.current = onClearReauthSession;
+  const onRefreshAllRef = useRef(onRefreshAll);
+  onRefreshAllRef.current = onRefreshAll;
+
+  useEffect(() => {
+    const prevLive = prevLiveAccountRef.current;
+    if (prevLive.id !== account.id) {
+      prevLiveAccountRef.current = {
+        id: account.id,
+        oauth_scopes: account.oauth_scopes,
+        read_only_lock: account.read_only_lock,
+        email: account.email,
+      };
+      return;
+    }
+    const scopesChanged = prevLive.oauth_scopes !== account.oauth_scopes;
+    const lockChanged = prevLive.read_only_lock !== account.read_only_lock;
+    const emailChanged = prevLive.email !== account.email;
+    if (!scopesChanged && !lockChanged && !emailChanged) {
+      return;
+    }
+    prevLiveAccountRef.current = {
+      id: account.id,
+      oauth_scopes: account.oauth_scopes,
+      read_only_lock: account.read_only_lock,
+      email: account.email,
+    };
+
+    const nextPerms = parseAccountOAuthPerms(account);
+    let completedReauth = false;
+    setEditingAcc((prev) => {
+      const next: EditingAccountState = {
+        ...prev,
+        email: account.email || prev.email,
+      };
+      if (scopesChanged) {
+        const hadLocalScopeEdits = hasOAuthPermsChanged(prev);
+        next.origDriveScope = nextPerms.driveScope;
+        next.origGcpSaBuilder = nextPerms.gcpSaBuilder;
+        next.origOrgGroupAdmin = nextPerms.orgGroupAdmin;
+        const matchesDesired =
+          prev.driveScope === nextPerms.driveScope &&
+          prev.gcpSaBuilder === nextPerms.gcpSaBuilder &&
+          prev.orgGroupAdmin === nextPerms.orgGroupAdmin;
+        if (!hadLocalScopeEdits || matchesDesired) {
+          next.driveScope = nextPerms.driveScope;
+          next.gcpSaBuilder = nextPerms.gcpSaBuilder;
+          next.orgGroupAdmin = nextPerms.orgGroupAdmin;
+        }
+        if (matchesDesired && (prev.reauthUrl || prev.reauthState)) {
+          next.reauthUrl = '';
+          next.reauthState = '';
+          next.reauthCallbackInput = '';
+          completedReauth = true;
+        }
+      }
+      if (lockChanged && !prev.readOnlyLockTouched) {
+        next.read_only_lock = account.read_only_lock;
+      }
+      return next;
+    });
+    if (completedReauth) {
+      onClearReauthSessionRef.current?.();
+    }
+  }, [account]);
+
+  const hasActiveReauth = Boolean(editingAcc.reauthUrl || editingAcc.reauthState);
+
+  useEffect(() => {
+    if (!hasActiveReauth || open === false) {
+      return;
+    }
+    const handleFocus = () => {
+      void onRefreshAllRef.current();
+    };
+    window.addEventListener('focus', handleFocus);
+    return () => window.removeEventListener('focus', handleFocus);
+  }, [hasActiveReauth, open]);
 
   const editPermsChanged = hasOAuthPermsChanged(editingAcc);
   const isBusy = isEditModalBusy(busy);
@@ -61,8 +182,23 @@ export function useEditAccountForm({
     [editingAcc.driveScope, editingAcc.gcpSaBuilder, editingAcc.orgGroupAdmin]
   );
 
+  const editingAccRef = useRef(editingAcc);
+  editingAccRef.current = editingAcc;
+
   const patchEditingAcc = (patch: Partial<EditingAccountState>) => {
-    setEditingAcc((prev) => ({ ...prev, ...patch }));
+    const normalizedPatch: Partial<EditingAccountState> = { ...patch };
+    if ('read_only_lock' in patch && patch.readOnlyLockTouched === undefined) {
+      normalizedPatch.readOnlyLockTouched = true;
+    }
+    if ('reauthUrl' in patch && patch.reauthUrl === '' && patch.reauthState === undefined) {
+      normalizedPatch.reauthState = '';
+    }
+    const next = { ...editingAccRef.current, ...normalizedPatch };
+    editingAccRef.current = next;
+    setEditingAcc(next);
+    if (next.auth_type === 'oauth' && REAUTH_SESSION_KEYS.some((key) => key in normalizedPatch)) {
+      onReauthSessionChange?.(toReauthSession(next));
+    }
   };
 
   const handleSelectDriveScope = (driveScope: DriveScopeChoice) => {
@@ -71,6 +207,7 @@ export function useEditAccountForm({
     patchEditingAcc({
       driveScope,
       reauthUrl: '',
+      reauthState: '',
     });
   };
 
@@ -132,7 +269,15 @@ export function useEditAccountForm({
       const res = await accountsApi.generateOAuthUrl(
         buildEditReauthDraft(editingAcc, window.location.origin, defaultOAuthRedirectUri)
       );
-      setEditingAcc((prev) => ({ ...prev, reauthUrl: res.url }));
+      const nextReauthState = res.state || '';
+      const nextState = {
+        ...editingAccRef.current,
+        reauthUrl: res.url,
+        reauthState: nextReauthState,
+      };
+      editingAccRef.current = nextState;
+      setEditingAcc(nextState);
+      onReauthSessionChange?.(toReauthSession(nextState));
       notify('success', '已保存基础设置并生成重新授权链接，请点击下方链接完成 Google 授权');
       await onRefreshAll();
     } catch (e: unknown) {
@@ -149,10 +294,19 @@ export function useEditAccountForm({
     }
     setBusy('edit_exchange');
     try {
-      const updated = await accountsApi.exchangeOAuthCode(
-        editingAcc.reauthCallbackInput.trim(),
-        buildEditReauthDraft(editingAcc, window.location.origin, defaultOAuthRedirectUri)
+      const reauthDraft = buildEditReauthDraft(
+        editingAcc,
+        window.location.origin,
+        defaultOAuthRedirectUri
       );
+      const updated = editingAcc.reauthState
+        ? await accountsApi.exchangeOAuthCode(
+            editingAcc.reauthCallbackInput.trim(),
+            reauthDraft,
+            editingAcc.reauthState
+          )
+        : await accountsApi.exchangeOAuthCode(editingAcc.reauthCallbackInput.trim(), reauthDraft);
+      onClearReauthSession?.();
       onClose();
       notify('success', `已原位更新账号「${updated.name}」的授权权限与令牌`);
       await onRefreshAll();

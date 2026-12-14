@@ -1,7 +1,9 @@
-import { useId, useState } from 'react';
+import { useId, useMemo, useState } from 'react';
 import type { GoogleAccount, OAuthAppDraft } from '../types';
 import { Skeleton, TabPanel, UnderlineTabs } from './UiPrimitives';
 import type { DiscoveredDrivesData } from './accounts/modals/DiscoveredDrivesModal';
+import type { AddOAuthSessionState } from './accounts/modals/add-account/types';
+import type { EditReauthSessionState } from './accounts/modals/edit-account/editAccountTypes';
 import { useActiveJobs } from '../stores/activeJobsStore';
 import { AccountsListTab } from './oauth-studio/AccountsListTab';
 import { OAuthStudioModals } from './oauth-studio/OAuthStudioModals';
@@ -53,10 +55,24 @@ export function OAuthStudioPanel({
   const [addInitialScopeMode, setAddInitialScopeMode] = useState<
     OAuthAppDraft['scope_mode'] | undefined
   >(undefined);
+  const [addOAuthSession, setAddOAuthSession] = useState<AddOAuthSessionState | null>(null);
+  const [editReauthSession, setEditReauthSession] = useState<EditReauthSessionState | null>(null);
   const [showAuditModal, setShowAuditModal] = useState(false);
   const [directCleanupSas, setDirectCleanupSas] = useState<GoogleAccount[] | null>(null);
-  const [editingAccount, setEditingAccount] = useState<GoogleAccount | null>(null);
+  const [editingAccountId, setEditingAccountId] = useState<string | null>(null);
   const [discovered, setDiscovered] = useState<DiscoveredDrivesData | null>(null);
+
+  const editingAccount = useMemo(
+    () => (editingAccountId ? (accounts.find((a) => a.id === editingAccountId) ?? null) : null),
+    [accounts, editingAccountId]
+  );
+
+  const handleOpenEditAccount = (acc: GoogleAccount) => {
+    if (editReauthSession && editReauthSession.accountId !== acc.id) {
+      setEditReauthSession(null);
+    }
+    setEditingAccountId(acc.id);
+  };
 
   const listState = useAccountListState(accounts, pools);
   const tabsPrefix = useId();
@@ -114,6 +130,9 @@ export function OAuthStudioPanel({
                 pools={pools}
                 drives={drives}
                 onOpenAddOAuth={(scopeMode) => {
+                  if (scopeMode && addOAuthSession && addOAuthSession.scope_mode !== scopeMode) {
+                    setAddOAuthSession(null);
+                  }
                   setAddInitialScopeMode(scopeMode);
                   setShowAddModal(true);
                 }}
@@ -156,7 +175,7 @@ export function OAuthStudioPanel({
               setShowAddModal(true);
             }}
             onOpenAuditModal={() => setShowAuditModal(true)}
-            onEditAccount={setEditingAccount}
+            onEditAccount={handleOpenEditAccount}
             onOpenDirectCleanup={setDirectCleanupSas}
             onDiscoveredDrives={setDiscovered}
             onRefreshAll={onRefreshAll}
@@ -179,14 +198,20 @@ export function OAuthStudioPanel({
           editingAccount,
           showAddModal,
           addInitialScopeMode,
+          addOAuthSession,
+          editReauthSession,
           showAuditModal,
           directCleanupSas,
         }}
         actions={{
           onTriggerJobPoll,
           onCloseDiscovered: () => setDiscovered(null),
-          onCloseEdit: () => setEditingAccount(null),
+          onCloseEdit: () => setEditingAccountId(null),
           onCloseAdd: () => setShowAddModal(false),
+          onAddOAuthSessionChange: setAddOAuthSession,
+          onClearAddOAuthSession: () => setAddOAuthSession(null),
+          onEditReauthSessionChange: setEditReauthSession,
+          onClearEditReauthSession: () => setEditReauthSession(null),
           onCloseAudit: () => setShowAuditModal(false),
           onCloseDirectCleanup: () => setDirectCleanupSas(null),
           onDirectCleanupCompleted: async () => {

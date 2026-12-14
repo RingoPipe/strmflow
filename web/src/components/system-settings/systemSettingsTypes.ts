@@ -7,7 +7,7 @@ export type SettingsNotifyFn = (type: 'success' | 'error' | 'info', msg: string)
 
 export interface SystemSettingsPanelProps {
   config: AppConfig;
-  onSaveConfig: (next: AppConfig) => Promise<void>;
+  onSaveConfig: (next: AppConfig, opts?: { restore?: boolean }) => Promise<void>;
   notify: SettingsNotifyFn;
 }
 

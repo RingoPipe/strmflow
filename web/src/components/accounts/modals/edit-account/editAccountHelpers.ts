@@ -5,7 +5,11 @@ import {
   permsToScopeMode,
   type DriveScopeChoice,
 } from '../../oauthScopeHelpers';
-import type { EditAccountBusyAction, EditingAccountState } from './editAccountTypes';
+import type {
+  EditAccountBusyAction,
+  EditingAccountState,
+  EditReauthSessionState,
+} from './editAccountTypes';
 
 export const RCLONE_LOCAL_REDIRECT_URI = 'http://127.0.0.1:53682/';
 
@@ -42,9 +46,12 @@ export function createInitialEditingAccountState(
   account: GoogleAccount,
   defaultAdminId: string,
   origin: string,
-  defaultOAuthRedirectUri?: string
+  defaultOAuthRedirectUri?: string,
+  reauthSession?: EditReauthSessionState | null
 ): EditingAccountState {
   const perms = parseAccountOAuthPerms(account);
+  const activeSession =
+    reauthSession && reauthSession.accountId === account.id ? reauthSession : null;
   return {
     id: account.id,
     name: account.name,
@@ -57,16 +64,20 @@ export function createInitialEditingAccountState(
     qps_limit: account.qps_limit ? String(account.qps_limit) : '',
     enabled: account.enabled !== false,
     read_only_lock: account.read_only_lock,
+    readOnlyLockTouched: false,
     origDriveScope: perms.driveScope,
     origGcpSaBuilder: perms.gcpSaBuilder,
     origOrgGroupAdmin: perms.orgGroupAdmin,
-    driveScope: perms.driveScope,
-    gcpSaBuilder: perms.gcpSaBuilder,
-    orgGroupAdmin: perms.orgGroupAdmin,
-    reauthRedirectUri: defaultOAuthRedirectUri?.trim() || `${origin}/api/oauth/callback`,
-    reauthUrl: '',
-    reauthCallbackInput: '',
-    showAdvancedReauth: false,
+    driveScope: activeSession ? activeSession.driveScope : perms.driveScope,
+    gcpSaBuilder: activeSession ? activeSession.gcpSaBuilder : perms.gcpSaBuilder,
+    orgGroupAdmin: activeSession ? activeSession.orgGroupAdmin : perms.orgGroupAdmin,
+    reauthRedirectUri: activeSession
+      ? activeSession.reauthRedirectUri
+      : defaultOAuthRedirectUri?.trim() || `${origin}/api/oauth/callback`,
+    reauthUrl: activeSession ? activeSession.reauthUrl : '',
+    reauthState: activeSession ? activeSession.reauthState : '',
+    reauthCallbackInput: activeSession ? activeSession.reauthCallbackInput : '',
+    showAdvancedReauth: activeSession ? activeSession.showAdvancedReauth : false,
     roleAdminId: defaultAdminId,
     roleSelectedDriveIds: [],
     roleTarget: 'reader',
@@ -119,7 +130,7 @@ export function buildSaveAccountPayload(acc: EditingAccountState) {
     sa_private_key: acc.sa_private_key,
     qps_limit: parseQpsLimit(acc.qps_limit),
     enabled: acc.enabled,
-    read_only_lock: acc.read_only_lock,
+    ...(acc.readOnlyLockTouched || !acc.id ? { read_only_lock: acc.read_only_lock } : {}),
   };
 }
 

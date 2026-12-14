@@ -29,8 +29,11 @@ export const authApi = {
   resumeJob: (id: string) => req(`/api/jobs/${id}/resume`, { method: 'POST' }),
   cancelJob: (id: string) => req(`/api/jobs/${id}/cancel`, { method: 'POST' }),
   getConfig: (opts?: ApiRequestOptions) => req<AppConfig>('/api/config', { signal: opts?.signal }),
-  saveConfig: (cfg: AppConfig) =>
-    req<AppConfig>('/api/config', { method: 'PUT', body: JSON.stringify(cfg) }),
+  saveConfig: (cfg: AppConfig, opts?: { restore?: boolean }) =>
+    req<AppConfig>(opts?.restore ? '/api/config?restore=true' : '/api/config', {
+      method: 'PUT',
+      body: JSON.stringify(cfg),
+    }),
   getDashboardMedia: (opts?: ApiRequestOptions & { includeEmby?: boolean; force?: boolean }) => {
     const params = new URLSearchParams();
     if (opts?.includeEmby === false) params.set('include_emby', 'false');
