@@ -1,7 +1,7 @@
 use super::config::{
     merge_preserved_workflow_node_headers, redact_workflow, redact_workflow_node_headers,
 };
-use super::{err_resp, internal_err, ApiResult, ApiState};
+use super::{bad_request_err, err_resp, internal_err, ApiResult, ApiState};
 use crate::models::*;
 use axum::{
     extract::{Path as AxumPath, Query, State},
@@ -58,7 +58,7 @@ async fn create_workflow(
     if wf.name.is_empty() {
         wf.name = "未命名工作流".to_string();
     }
-    crate::workflow::validate_workflow_dag(&wf).map_err(internal_err)?;
+    crate::workflow::validate_workflow_dag(&wf).map_err(bad_request_err)?;
     let now = Utc::now();
     wf.created_at = now;
     wf.updated_at = now;
@@ -94,7 +94,7 @@ async fn update_workflow(
     if wf.name.is_empty() {
         wf.name = "未命名工作流".to_string();
     }
-    crate::workflow::validate_workflow_dag(&wf).map_err(internal_err)?;
+    crate::workflow::validate_workflow_dag(&wf).map_err(bad_request_err)?;
     wf.updated_at = Utc::now();
     st.coord
         .db

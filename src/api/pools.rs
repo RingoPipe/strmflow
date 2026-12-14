@@ -148,9 +148,16 @@ async fn delete_pool(
     AxumPath(id): AxumPath<String>,
     Query(q): Query<DeletePoolQuery>,
 ) -> ApiResult<serde_json::Value> {
+    let pid = id.trim();
+    st.coord
+        .db
+        .get_pool(pid)
+        .await
+        .map_err(internal_err)?
+        .ok_or_else(|| err_resp(StatusCode::NOT_FOUND, "号池不存在"))?;
     let (deleted_sa_count, unbound_drives) = st
         .sa_provision()
-        .delete_pool_with_options(&id, q.delete_sa_members)
+        .delete_pool_with_options(pid, q.delete_sa_members)
         .await
         .map_err(internal_err)?;
     Ok(Json(json!({

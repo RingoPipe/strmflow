@@ -35,7 +35,7 @@ jobs:
       - name: Validate pull request title
         env:
           PR_TITLE: ${{ github.event.pull_request.title }}
-        run: sh scripts/check-conventional-commit.sh --strict --message "$PR_TITLE"
+        run: sh scripts/check-conventional-commit.sh --strict --allow-revert-commits --message "$PR_TITLE"
 
   commit-messages:
     name: Validate PR Commits
@@ -48,11 +48,11 @@ jobs:
         with:
           fetch-depth: 0
 
-      - name: Validate non-merge commits in PR range
+      - name: Validate commits in PR range
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-        run: sh scripts/check-conventional-commit.sh --range "${BASE_SHA}..${HEAD_SHA}"
+        run: sh scripts/check-conventional-commit.sh --strict --allow-merge-commits --allow-revert-commits --range "${BASE_SHA}..${HEAD_SHA}"
 
   push-commits:
     name: Validate Main Push Commits
@@ -75,12 +75,22 @@ jobs:
         run: |
           set -eu
           ZERO_SHA="0000000000000000000000000000000000000000"
-          if [ -z "$BEFORE_SHA" ] || [ "$BEFORE_SHA" = "$ZERO_SHA" ] || ! git cat-file -e "${BEFORE_SHA}^{commit}" 2>/dev/null; then
-            if git rev-parse --verify "${AFTER_SHA}^" >/dev/null 2>&1; then
-              sh scripts/check-conventional-commit.sh --range "${AFTER_SHA}^..${AFTER_SHA}"
-            else
-              sh scripts/check-conventional-commit.sh --message "$(git show -s --format=%s "$AFTER_SHA")"
-            fi
+          if [ -n "$BEFORE_SHA" ] && [ "$BEFORE_SHA" != "$ZERO_SHA" ] && git cat-file -e "${BEFORE_SHA}^{commit}" 2>/dev/null; then
+            RANGE="${BEFORE_SHA}..${AFTER_SHA}"
           else
-            sh scripts/check-conventional-commit.sh --range "${BEFORE_SHA}..${AFTER_SHA}"
+            # BEFORE_SHA is missing, all-zeros (new branch), or unreachable (force-push).
+            # Resolve a safe multi-commit base range from the latest reachable tag or bounded parent ancestry.
+            BASE_TAG="$(git describe --tags --abbrev=0 "${AFTER_SHA}^" 2>/dev/null || true)"
+            if [ -n "$BASE_TAG" ]; then
+              RANGE="${BASE_TAG}..${AFTER_SHA}"
+            else
+              ANCESTOR="$(git rev-list --max-count=20 "$AFTER_SHA" | tail -n 1)"
+              if [ -n "$ANCESTOR" ] && git rev-parse --verify "${ANCESTOR}^" >/dev/null 2>&1; then
+                RANGE="${ANCESTOR}^..${AFTER_SHA}"
+              else
+                RANGE="$AFTER_SHA"
+              fi
+            fi
           fi
+          echo "Validating commit range: ${RANGE}"
+          sh scripts/check-conventional-commit.sh --strict --allow-merge-commits --allow-revert-commits --range "$RANGE"

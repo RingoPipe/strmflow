@@ -1,5 +1,5 @@
 use super::services::{update_drive_remark_service, DriveUpdateInput};
-use super::{default_true_fn, err_resp, internal_err, ApiResult, ApiState};
+use super::{bad_request_err, default_true_fn, err_resp, internal_err, ApiResult, ApiState};
 use crate::db::{DriveMetadataUpsert, WatchChannelCas};
 use crate::models::*;
 use axum::{
@@ -181,6 +181,12 @@ async fn trigger_pull_tree(
     AxumPath(id): AxumPath<String>,
     Query(q): Query<PullTreeQuery>,
 ) -> ApiResult<serde_json::Value> {
+    st.coord
+        .db
+        .get_drive(&id)
+        .await
+        .map_err(internal_err)?
+        .ok_or_else(|| err_resp(StatusCode::NOT_FOUND, "Drive not found"))?;
     if q.recalibrate {
         st.coord
             .db
@@ -193,7 +199,7 @@ async fn trigger_pull_tree(
         .coord
         .spawn_pull_drive_full_tree_ex(&id, continue_round)
         .await
-        .map_err(internal_err)?;
+        .map_err(bad_request_err)?;
     Ok(Json(json!({
         "started": started,
         "recalibrate": q.recalibrate,
@@ -248,11 +254,17 @@ async fn trigger_drive_incremental(
     AxumPath(id): AxumPath<String>,
     Query(q): Query<DryRunQuery>,
 ) -> ApiResult<Vec<SyncExecutionStats>> {
+    st.coord
+        .db
+        .get_drive(&id)
+        .await
+        .map_err(internal_err)?
+        .ok_or_else(|| err_resp(StatusCode::NOT_FOUND, "Drive not found"))?;
     let res = st
         .coord
         .run_drive_incremental_sync(&id, "ManualIncremental", q.dry_run)
         .await
-        .map_err(internal_err)?;
+        .map_err(bad_request_err)?;
     Ok(Json(res))
 }
 
@@ -487,11 +499,17 @@ async fn run_drive_dedupe(
     AxumPath(id): AxumPath<String>,
     Json(opts): Json<DriveDedupeOptions>,
 ) -> ApiResult<DriveDedupeReport> {
+    st.coord
+        .db
+        .get_drive(&id)
+        .await
+        .map_err(internal_err)?
+        .ok_or_else(|| err_resp(StatusCode::NOT_FOUND, "Drive not found"))?;
     let report = st
         .coord
         .reconcile_drive_duplicates(&id, &opts)
         .await
-        .map_err(internal_err)?;
+        .map_err(bad_request_err)?;
     Ok(Json(report))
 }
 
@@ -500,11 +518,17 @@ async fn start_drive_dedupe(
     AxumPath(id): AxumPath<String>,
     Json(opts): Json<DriveDedupeOptions>,
 ) -> ApiResult<serde_json::Value> {
+    st.coord
+        .db
+        .get_drive(&id)
+        .await
+        .map_err(internal_err)?
+        .ok_or_else(|| err_resp(StatusCode::NOT_FOUND, "Drive not found"))?;
     let started = st
         .coord
         .spawn_reconcile_drive_duplicates(&id, opts)
         .await
-        .map_err(internal_err)?;
+        .map_err(bad_request_err)?;
     Ok(Json(serde_json::json!({
         "started": started,
         "message": if started {
@@ -723,7 +747,7 @@ async fn import_existing_sqlite_tree(
     )
     .await
     .map_err(|e| internal_err(anyhow::anyhow!("导入外部快照任务异常: {}", e)))?
-    .map_err(internal_err)?;
+    .map_err(bad_request_err)?;
 
     let drives_imported = prepared.len();
     if !prepared.is_empty() {

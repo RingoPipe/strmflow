@@ -2325,3 +2325,135 @@ async fn test_dedupe_post_run_shared_drive_bulk_tree_refresh_at_500_ops() {
     let refreshed_nodes = h.db.list_all_drive_nodes("drv_bulk500").await.unwrap();
     assert!(refreshed_nodes.iter().any(|n| n.id == "vid_survive"));
 }
+
+#[tokio::test]
+async fn test_dedupe_wal_snapshot_does_not_block_drive_lock_but_serializes_maintenance_lock() {
+    let h = TestHarness::new().await;
+    h.seed_account("acc1").await;
+    let drv = h.seed_drive("drv_wal_iso", "acc1", "tok_wal_1").await;
+    h.db.replace_drive_tree(
+        &drv,
+        &[
+            make_folder("drv_wal_iso", "d_media", "drv_wal_iso", "Media", 10),
+            make_folder("drv_wal_iso", "d_target", "d_media", "Target", 10),
+            make_file(
+                "drv_wal_iso",
+                "f_dup1",
+                "d_target",
+                "ep01.mkv",
+                "video/x-matroska",
+                1024,
+                "md5_ep01",
+                10,
+            ),
+            make_file(
+                "drv_wal_iso",
+                "f_dup2",
+                "d_target",
+                "ep01.mkv",
+                "video/x-matroska",
+                1024,
+                "md5_ep01",
+                20,
+            ),
+        ],
+    )
+    .await
+    .unwrap();
+    h.db.refresh_drive_stats_and_token("drv_wal_iso", "tok_wal_1")
+        .await
+        .unwrap();
+
+    // Pause incremental sync mid-flight while it holds `lock_for_drive("drv_wal_iso")`.
+    let (inc_arrived, inc_proceed) = h.mock.set_changes_gate(1);
+    let coord_inc = h.coord.clone();
+    let inc_handle = tokio::spawn(async move {
+        coord_inc
+            .run_drive_incremental_sync("drv_wal_iso", "HoldDriveLock", false)
+            .await
+    });
+    tokio::time::timeout(Duration::from_secs(5), inc_arrived.notified())
+        .await
+        .expect("incremental sync should reach /drive/v3/changes gate while holding drive lock");
+
+    // Both full-drive dry-run and scoped dry-run snapshots must complete without blocking on `lock_for_drive`.
+    let scoped_opts = DriveDedupeOptions {
+        dry_run: true,
+        path_prefix: "/Media/Target".into(),
+        ..Default::default()
+    };
+    let scoped_report = tokio::time::timeout(
+        Duration::from_secs(3),
+        h.coord
+            .reconcile_drive_duplicates("drv_wal_iso", &scoped_opts),
+    )
+    .await
+    .expect("scoped dry-run dedupe must not block on lock_for_drive")
+    .expect("scoped dry-run dedupe should succeed");
+    assert_eq!(scoped_report.identical_files_trashed, 1);
+
+    let full_dry_report = tokio::time::timeout(
+        Duration::from_secs(3),
+        h.coord
+            .reconcile_drive_duplicates("drv_wal_iso", &DriveDedupeOptions::default()),
+    )
+    .await
+    .expect("full dry-run dedupe must not block on lock_for_drive")
+    .expect("full dry-run dedupe should succeed");
+    assert_eq!(full_dry_report.identical_files_trashed, 1);
+
+    // Release incremental sync so it finishes cleanly.
+    inc_proceed.notify_one();
+    tokio::time::timeout(Duration::from_secs(5), inc_handle)
+        .await
+        .expect("incremental sync should finish")
+        .expect("incremental sync join ok")
+        .expect("incremental sync ok");
+
+    // Verify scoped dedupe still serializes on `maintenance_lock_for_drive`.
+    h.mock.push_start_page_token(MockResponse::ok(json!({
+        "startPageToken": "tok_wal_2"
+    })));
+    h.mock.push_files(MockResponse::ok(json!({
+        "files": [
+            drive_folder_json("d_media", "drv_wal_iso", "Media"),
+            drive_folder_json("d_target", "d_media", "Target"),
+            drive_video_json("f_dup1", "d_target", "ep01.mkv", 1024),
+            drive_video_json("f_dup2", "d_target", "ep01.mkv", 1024)
+        ]
+    })));
+    let (pull_arrived, pull_proceed) = h.mock.set_files_gate(1);
+    let coord_pull = h.coord.clone();
+    let pull_handle =
+        tokio::spawn(async move { coord_pull.pull_drive_full_tree("drv_wal_iso").await });
+    tokio::time::timeout(Duration::from_secs(5), pull_arrived.notified())
+        .await
+        .expect("full tree pull should arrive at /drive/v3/files gate");
+
+    let coord_scoped = h.coord.clone();
+    let mut scoped_waiter = tokio::spawn(async move {
+        coord_scoped
+            .reconcile_drive_duplicates("drv_wal_iso", &scoped_opts)
+            .await
+    });
+    assert!(
+        tokio::time::timeout(Duration::from_millis(100), &mut scoped_waiter)
+            .await
+            .is_err(),
+        "scoped dedupe must still serialize behind maintenance_lock_for_drive"
+    );
+
+    pull_proceed.notify_one();
+    tokio::time::timeout(Duration::from_secs(5), pull_handle)
+        .await
+        .expect("full tree pull should finish")
+        .expect("pull join ok")
+        .expect("pull ok");
+
+    let awaited_report = tokio::time::timeout(Duration::from_secs(5), scoped_waiter)
+        .await
+        .expect("waiting scoped dedupe should complete after maintenance lock release")
+        .expect("scoped dedupe join ok")
+        .expect("scoped dedupe ok");
+    assert!(awaited_report.dry_run);
+}

@@ -4,6 +4,7 @@ mod paths;
 mod self_uploads;
 mod subtree;
 
+pub use crud::CloudTransferDbBatch;
 pub use self_uploads::DEFAULT_SELF_UPLOAD_TTL_SECS;
 
 use crate::models::CloudNode;

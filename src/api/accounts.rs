@@ -1,6 +1,6 @@
 use super::config::redact_account;
 use super::services::{audit_accounts_service, update_account_drive_roles_service};
-use super::{err_resp, internal_err, ApiResult, ApiState};
+use super::{bad_request_err, err_resp, internal_err, ApiResult, ApiState};
 use crate::db::DriveMetadataUpsert;
 use crate::gdrive::GoogleDriveHub;
 use crate::models::*;
@@ -339,7 +339,7 @@ async fn import_service_accounts(
     Json(req): Json<ImportSaReq>,
 ) -> ApiResult<serde_json::Value> {
     let parsed =
-        GoogleDriveHub::parse_service_account_jsons(&req.sa_json_text).map_err(internal_err)?;
+        GoogleDriveHub::parse_service_account_jsons(&req.sa_json_text).map_err(bad_request_err)?;
     for item in &parsed {
         crate::models::validate_google_token_uri(&item.token_uri)
             .map_err(|msg| err_resp(StatusCode::BAD_REQUEST, msg))?;
@@ -407,7 +407,7 @@ async fn import_service_accounts(
             e
         ))
     })?
-    .map_err(internal_err)?;
+    .map_err(bad_request_err)?;
 
     let pool_id = req.pool_id.trim().to_string();
     let new_pool_name = req.new_pool_name.trim().to_string();
@@ -653,13 +653,13 @@ async fn discover_drives(
         .gdrive
         .fetch_account_email(&acc)
         .await
-        .map_err(internal_err)?;
+        .map_err(bad_request_err)?;
     let shared_drives = st
         .coord
         .gdrive
         .list_accessible_shared_drives(&acc)
         .await
-        .map_err(internal_err)?;
+        .map_err(bad_request_err)?;
     Ok(Json(json!({
         "email": mask_email(&email),
         "shared_drives": shared_drives

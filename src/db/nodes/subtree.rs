@@ -1,8 +1,8 @@
 use super::{map_cloud_node_row, UPSERT_GD_NODE_SQL};
-use crate::db::{BlockingReadDb, BlockingWriteDb, Database};
+use crate::db::{BlockingReadDb, BlockingWriteDb, Database, SQLITE_IN_CHUNK_SIZE};
 use crate::models::CloudNode;
 use anyhow::Result;
-use rusqlite::{params, OptionalExtension};
+use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
 use std::collections::{HashMap, HashSet, VecDeque};
 
 const FIND_FOLDER_CHILD_EXACT_SQL: &str = "SELECT id FROM gd_nodes
@@ -17,7 +17,265 @@ const FIND_FOLDER_CHILD_WITH_SLASH_FALLBACK_SQL: &str = "SELECT id FROM gd_nodes
        AND is_dir = 1 AND trashed = 0
      LIMIT 1";
 
+fn segment_needs_sanitize_fallback(seg: &str) -> bool {
+    seg == "_" || seg.contains(['\u{FF0F}', '\u{FF3C}', '\u{FF0E}'])
+}
+
+fn query_matching_children_for_parents(
+    conn: &Connection,
+    drive_id: &str,
+    parent_ids: &[String],
+    seg: &str,
+    dirs_only: bool,
+) -> Result<Vec<CloudNode>> {
+    let mut matched = Vec::new();
+    let dir_clause = if dirs_only { " AND is_dir = 1" } else { "" };
+    if segment_needs_sanitize_fallback(seg) {
+        for chunk in parent_ids.chunks(SQLITE_IN_CHUNK_SIZE) {
+            let placeholders = (2..=chunk.len() + 1)
+                .map(|i| format!("?{}", i))
+                .collect::<Vec<_>>()
+                .join(", ");
+            let sql = format!(
+                "SELECT id, drive_id, parent_id, name, mime_type, is_dir, size,
+                        md5_checksum, modified_time, shortcut_target_id, shortcut_target_mime, trashed
+                 FROM gd_nodes
+                 WHERE drive_id = ?1
+                   AND parent_id IN ({})
+                   AND trashed = 0
+                   AND id != ?1{}",
+                placeholders, dir_clause
+            );
+            let mut stmt = conn.prepare(&sql)?;
+            let params_iter = std::iter::once(drive_id).chain(chunk.iter().map(String::as_str));
+            let rows =
+                stmt.query_map(rusqlite::params_from_iter(params_iter), map_cloud_node_row)?;
+            for r in rows {
+                let node = r?;
+                if Database::sanitize_drive_segment(&node.name) == seg {
+                    matched.push(node);
+                }
+            }
+        }
+    } else {
+        for chunk in parent_ids.chunks(SQLITE_IN_CHUNK_SIZE) {
+            let placeholders = (3..=chunk.len() + 2)
+                .map(|i| format!("?{}", i))
+                .collect::<Vec<_>>()
+                .join(", ");
+            let sql = format!(
+                "SELECT id, drive_id, parent_id, name, mime_type, is_dir, size,
+                        md5_checksum, modified_time, shortcut_target_id, shortcut_target_mime, trashed
+                 FROM gd_nodes
+                 WHERE drive_id = ?1
+                   AND parent_id IN ({})
+                   AND name = ?2
+                   AND trashed = 0
+                   AND id != ?1{}",
+                placeholders, dir_clause
+            );
+            let mut stmt = conn.prepare(&sql)?;
+            let params_iter = [drive_id, seg]
+                .into_iter()
+                .chain(chunk.iter().map(String::as_str));
+            let rows =
+                stmt.query_map(rusqlite::params_from_iter(params_iter), map_cloud_node_row)?;
+            for r in rows {
+                matched.push(r?);
+            }
+        }
+    }
+    Ok(matched)
+}
+
+fn query_direct_children_for_parents(
+    conn: &Connection,
+    drive_id: &str,
+    parent_ids: &[String],
+) -> Result<Vec<CloudNode>> {
+    let mut out = Vec::new();
+    for chunk in parent_ids.chunks(SQLITE_IN_CHUNK_SIZE) {
+        let placeholders = (2..=chunk.len() + 1)
+            .map(|i| format!("?{}", i))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let sql = format!(
+            "SELECT id, drive_id, parent_id, name, mime_type, is_dir, size,
+                    md5_checksum, modified_time, shortcut_target_id, shortcut_target_mime, trashed
+             FROM gd_nodes
+             WHERE drive_id = ?1
+               AND parent_id IN ({})
+               AND trashed = 0
+               AND id != ?1",
+            placeholders
+        );
+        let mut stmt = conn.prepare(&sql)?;
+        let params_iter = std::iter::once(drive_id).chain(chunk.iter().map(String::as_str));
+        let rows = stmt.query_map(rusqlite::params_from_iter(params_iter), map_cloud_node_row)?;
+        for r in rows {
+            out.push(r?);
+        }
+    }
+    Ok(out)
+}
+
+fn query_active_descendants_for_dirs(
+    conn: &Connection,
+    drive_id: &str,
+    dir_ids: &[String],
+) -> Result<Vec<CloudNode>> {
+    let mut out = Vec::new();
+    for chunk in dir_ids.chunks(SQLITE_IN_CHUNK_SIZE) {
+        let placeholders = (2..=chunk.len() + 1)
+            .map(|i| format!("?{}", i))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let sql = format!(
+            "WITH RECURSIVE sub(id, drive_id, parent_id, name, mime_type, is_dir, size,
+                               md5_checksum, modified_time, shortcut_target_id, shortcut_target_mime, trashed) AS (
+                SELECT g.id, g.drive_id, g.parent_id, g.name, g.mime_type, g.is_dir, g.size,
+                       g.md5_checksum, g.modified_time, g.shortcut_target_id, g.shortcut_target_mime, g.trashed
+                FROM gd_nodes g
+                WHERE g.drive_id = ?1
+                  AND g.parent_id IN ({})
+                  AND g.trashed = 0
+                  AND g.id != ?1
+                UNION
+                SELECT c.id, c.drive_id, c.parent_id, c.name, c.mime_type, c.is_dir, c.size,
+                       c.md5_checksum, c.modified_time, c.shortcut_target_id, c.shortcut_target_mime, c.trashed
+                FROM sub s
+                CROSS JOIN gd_nodes c
+                WHERE s.is_dir = 1
+                  AND c.drive_id = ?1
+                  AND c.parent_id = s.id
+                  AND c.trashed = 0
+                  AND c.id != ?1
+            )
+            SELECT id, drive_id, parent_id, name, mime_type, is_dir, size,
+                   md5_checksum, modified_time, shortcut_target_id, shortcut_target_mime, trashed
+            FROM sub",
+            placeholders
+        );
+        let mut stmt = conn.prepare(&sql)?;
+        let params_iter = std::iter::once(drive_id).chain(chunk.iter().map(String::as_str));
+        let rows = stmt.query_map(rusqlite::params_from_iter(params_iter), map_cloud_node_row)?;
+        for r in rows {
+            out.push(r?);
+        }
+    }
+    Ok(out)
+}
+
 impl BlockingReadDb {
+    /// Loads a consistent point-in-time WAL snapshot of active nodes scoped to `rel_segments`.
+    ///
+    /// Runs all lookups inside one deferred read transaction on the read-only pool connection so
+    /// callers do not need to hold `lock_for_drive` while reading. When `rel_segments` is empty,
+    /// returns the full active drive node set inside the same snapshot transaction.
+    pub fn list_drive_nodes_for_scope(
+        &self,
+        drive_id: &str,
+        rel_segments: &[&str],
+    ) -> Result<Vec<CloudNode>> {
+        let mut conn = self.read_conn();
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Deferred)?;
+
+        if rel_segments.is_empty() {
+            let all_nodes = Self::list_all_drive_nodes_on_conn(&tx, drive_id)?;
+            tx.commit()?;
+            return Ok(all_nodes);
+        }
+
+        let Some(root_node) = tx
+            .query_row(
+                "SELECT id, drive_id, parent_id, name, mime_type, is_dir, size,
+                        md5_checksum, modified_time, shortcut_target_id, shortcut_target_mime, trashed
+                 FROM gd_nodes
+                 WHERE id = ?1 AND drive_id = ?1 AND trashed = 0",
+                params![drive_id],
+                map_cloud_node_row,
+            )
+            .optional()?
+        else {
+            tx.commit()?;
+            return Ok(Vec::new());
+        };
+
+        let mut nodes_by_id: HashMap<String, CloudNode> = HashMap::new();
+        nodes_by_id.insert(root_node.id.clone(), root_node);
+
+        let mut current_parent_ids: Vec<String> = vec![drive_id.to_string()];
+        let last_idx = rel_segments.len() - 1;
+
+        for seg in &rel_segments[..last_idx] {
+            let matched_dirs =
+                query_matching_children_for_parents(&tx, drive_id, &current_parent_ids, seg, true)?;
+            if matched_dirs.is_empty() {
+                tx.commit()?;
+                return Ok(Vec::new());
+            }
+            let mut next_parents = Vec::with_capacity(matched_dirs.len());
+            let mut seen_next: HashSet<String> = HashSet::with_capacity(matched_dirs.len());
+            for node in matched_dirs {
+                if seen_next.insert(node.id.clone()) {
+                    next_parents.push(node.id.clone());
+                }
+                nodes_by_id.insert(node.id.clone(), node);
+            }
+            current_parent_ids = next_parents;
+        }
+
+        let final_seg = rel_segments[last_idx];
+        let matched_targets = query_matching_children_for_parents(
+            &tx,
+            drive_id,
+            &current_parent_ids,
+            final_seg,
+            false,
+        )?;
+        if matched_targets.is_empty() {
+            tx.commit()?;
+            return Ok(Vec::new());
+        }
+
+        let mut matched_dir_ids: Vec<String> = Vec::new();
+        let mut seen_dir_ids: HashSet<String> = HashSet::new();
+        let mut matched_file_count = 0usize;
+        let mut file_parent_ids: Vec<String> = Vec::new();
+        let mut seen_file_parents: HashSet<String> = HashSet::new();
+
+        for node in matched_targets {
+            if node.is_dir {
+                if seen_dir_ids.insert(node.id.clone()) {
+                    matched_dir_ids.push(node.id.clone());
+                }
+            } else {
+                matched_file_count += 1;
+                if seen_file_parents.insert(node.parent_id.clone()) {
+                    file_parent_ids.push(node.parent_id.clone());
+                }
+            }
+            nodes_by_id.insert(node.id.clone(), node);
+        }
+
+        // Load direct siblings of the parent folder when multiple files match the final segment
+        // so RenameKeepAll preserves exact sibling filename collision checks.
+        if matched_file_count >= 2 && !file_parent_ids.is_empty() {
+            for sibling in query_direct_children_for_parents(&tx, drive_id, &file_parent_ids)? {
+                nodes_by_id.entry(sibling.id.clone()).or_insert(sibling);
+            }
+        }
+
+        if !matched_dir_ids.is_empty() {
+            for desc in query_active_descendants_for_dirs(&tx, drive_id, &matched_dir_ids)? {
+                nodes_by_id.entry(desc.id.clone()).or_insert(desc);
+            }
+        }
+
+        tx.commit()?;
+        Ok(nodes_by_id.into_values().collect())
+    }
+
     pub fn count_subtree_files(&self, folder_id: &str) -> Result<usize> {
         let conn = self.read_conn();
         let file_count: i64 = conn.query_row(
