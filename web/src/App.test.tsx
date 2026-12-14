@@ -590,6 +590,91 @@ describe('App auth gate, SSE connection, logout, and circuit-breaker approvals',
     expect(screen.queryByRole('button', { name: /待确认删除/ })).not.toBeInTheDocument();
     expect(screen.getByTestId('sse-log-count')).toHaveTextContent('0');
   });
+
+  it('surfaces bootstrap error alert on LoginGate when post-login GET /api/config fails with 503 and recovers on retry', async () => {
+    const user = userEvent.setup();
+    window.history.replaceState({}, '', '/');
+    let phase: 'unauthenticated' | 'config-503' | 'ready' = 'unauthenticated';
+
+    installFetchRouter(
+      buildBootstrapRoutes({
+        'GET /api/config': () => {
+          if (phase === 'unauthenticated') {
+            return jsonResponse({ error: 'unauthorized' }, 401);
+          }
+          if (phase === 'config-503') {
+            return jsonResponse({ error: '配置服务暂时不可用' }, 503);
+          }
+          return makeConfig({
+            auth: { enabled: true, username: 'admin', password: '', api_token: '' },
+          });
+        },
+        'POST /api/auth/login': () => {
+          if (phase === 'unauthenticated') {
+            phase = 'config-503';
+          }
+          return { ok: true, username: 'admin' };
+        },
+      })
+    );
+
+    render(
+      <ConfirmProvider>
+        <App />
+      </ConfirmProvider>
+    );
+
+    expect(
+      await screen.findByRole('heading', { level: 1, name: 'StrmFlow 登录' })
+    ).toBeInTheDocument();
+
+    await user.type(screen.getByLabelText('密码'), 'valid-pass');
+    await user.click(screen.getByRole('button', { name: '登录' }));
+
+    const alert = await screen.findByRole('alert');
+    expect(alert).toHaveTextContent('配置服务暂时不可用');
+    expect(screen.getByRole('heading', { level: 1, name: 'StrmFlow 登录' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: '登录' })).toBeEnabled();
+
+    phase = 'ready';
+    await user.type(screen.getByLabelText('密码'), 'valid-pass');
+    await user.click(screen.getByRole('button', { name: '登录' }));
+
+    expect(await screen.findByRole('heading', { level: 1, name: '仪表盘' })).toBeInTheDocument();
+    expect(
+      screen.queryByRole('heading', { level: 1, name: 'StrmFlow 登录' })
+    ).not.toBeInTheDocument();
+  });
+
+  it('surfaces actionable session-cookie alert on LoginGate when post-login GET /api/config still returns 401', async () => {
+    const user = userEvent.setup();
+    window.history.replaceState({}, '', '/');
+
+    installFetchRouter(
+      buildBootstrapRoutes({
+        'GET /api/config': () => jsonResponse({ error: 'unauthorized' }, 401),
+        'POST /api/auth/login': () => ({ ok: true, username: 'admin' }),
+      })
+    );
+
+    render(
+      <ConfirmProvider>
+        <App />
+      </ConfirmProvider>
+    );
+
+    expect(
+      await screen.findByRole('heading', { level: 1, name: 'StrmFlow 登录' })
+    ).toBeInTheDocument();
+
+    await user.type(screen.getByLabelText('密码'), 'valid-pass');
+    await user.click(screen.getByRole('button', { name: '登录' }));
+
+    const alert = await screen.findByRole('alert');
+    expect(alert).toHaveTextContent('登录会话未生效');
+    expect(screen.getByRole('heading', { level: 1, name: 'StrmFlow 登录' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: '登录' })).toBeEnabled();
+  });
 });
 
 describe('App shell ARIA landmarks, skip link, headings, and persistent live regions', () => {

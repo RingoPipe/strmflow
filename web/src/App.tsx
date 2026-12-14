@@ -199,11 +199,12 @@ function AppShell() {
   }, []);
 
   const loadBootstrap = useCallback(async () => {
-    const ok = await bootstrapAll();
-    if (ok) {
+    const result = await bootstrapAll();
+    if (result.ok) {
       authRequiredRef.current = false;
       setAuthRequired(false);
     }
+    return result;
   }, [bootstrapAll]);
 
   useEffect(() => {
@@ -295,7 +296,12 @@ function AppShell() {
   );
 
   const handleLoginSuccess = useCallback(async () => {
-    await loadBootstrap();
+    const result = await loadBootstrap();
+    if (result.ok || result.aborted) return;
+    if (result.unauthorized) {
+      throw new Error('登录会话未生效，请检查浏览器 Cookie 或反向代理配置后重试');
+    }
+    throw new Error(result.error || '登录成功但初始化数据加载失败，请稍后重试');
   }, [loadBootstrap]);
 
   const handleLogout = useCallback(() => {

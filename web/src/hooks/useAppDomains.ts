@@ -22,6 +22,13 @@ import type {
 
 export type AppDomainKey = 'overview' | 'config' | 'accounts' | 'drives' | 'tasks' | 'approvals';
 
+export interface BootstrapResult {
+  ok: boolean;
+  error: string | null;
+  unauthorized: boolean;
+  aborted: boolean;
+}
+
 type RequestKey = AppDomainKey | 'bootstrap';
 
 const ALL_DOMAIN_KEYS: readonly AppDomainKey[] = [
@@ -281,7 +288,7 @@ export function useAppDomains() {
     ]
   );
 
-  const bootstrapAll = useCallback(async (signal?: AbortSignal): Promise<boolean> => {
+  const bootstrapAll = useCallback(async (signal?: AbortSignal): Promise<BootstrapResult> => {
     for (const key of ALL_REQUEST_KEYS) {
       controllersRef.current.get(key)?.abort();
       controllersRef.current.delete(key);
@@ -316,22 +323,23 @@ export function useAppDomains() {
       ]);
 
       if (bootSeq !== reqSeqRef.current.bootstrap || ctrl.signal.aborted) {
-        return false;
+        return { ok: false, error: null, unauthorized: false, aborted: true };
       }
 
       if (settled.some((r) => r.status === 'rejected' && isUnauthorizedError(r.reason))) {
         setBootstrapError(null);
-        return false;
+        return { ok: false, error: null, unauthorized: true, aborted: false };
       }
 
       const [ovRes, cfgRes, accsRes, poolRes, drvsRes, tsksRes, appsRes, logsRes] = settled;
 
       if (cfgRes.status === 'rejected') {
         if (isAbortError(cfgRes.reason)) {
-          return false;
+          return { ok: false, error: null, unauthorized: false, aborted: true };
         }
-        setBootstrapError(getErrorMessage(cfgRes.reason, DEFAULT_BOOTSTRAP_ERROR));
-        return false;
+        const message = getErrorMessage(cfgRes.reason, DEFAULT_BOOTSTRAP_ERROR);
+        setBootstrapError(message);
+        return { ok: false, error: message, unauthorized: false, aborted: false };
       }
 
       if (reqSeqRef.current.config === domainSeqs.config) {
@@ -405,7 +413,7 @@ export function useAppDomains() {
       }
 
       setBootstrapError(null);
-      return true;
+      return { ok: true, error: null, unauthorized: false, aborted: false };
     } finally {
       unlink();
       if (controllersRef.current.get('bootstrap') === ctrl) {

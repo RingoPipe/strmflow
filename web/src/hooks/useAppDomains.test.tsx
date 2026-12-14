@@ -17,7 +17,7 @@ import {
 } from '../test/fixtures';
 import { fetchMock } from '../test/setup';
 import type { RealtimeLogEvent } from '../types';
-import { domainsForCompletedJobs, useAppDomains } from './useAppDomains';
+import { type BootstrapResult, domainsForCompletedJobs, useAppDomains } from './useAppDomains';
 
 describe('domainsForCompletedJobs', () => {
   it('maps each completed job kind to the expected domains and deduplicates results', () => {
@@ -117,12 +117,12 @@ describe('useAppDomains', () => {
     try {
       const { result } = renderHook(() => useAppDomains());
 
-      let ok = false;
+      let bootResult: BootstrapResult | undefined;
       await act(async () => {
-        ok = await result.current.bootstrapAll();
+        bootResult = await result.current.bootstrapAll();
       });
 
-      expect(ok).toBe(true);
+      expect(bootResult).toEqual({ ok: true, error: null, unauthorized: false, aborted: false });
       expect(result.current.bootstrapping).toBe(false);
       expect(result.current.bootstrapError).toBeNull();
       expect(result.current.config).toEqual(config);
@@ -150,31 +150,36 @@ describe('useAppDomains', () => {
     try {
       const { result } = renderHook(() => useAppDomains());
 
-      // AbortError returns false without setting bootstrapError or calling onUnauthorized
+      // AbortError returns aborted result without setting bootstrapError or calling onUnauthorized
       fetchMock.mockRejectedValue(new DOMException('Aborted', 'AbortError'));
-      let ok = true;
+      let bootResult: BootstrapResult | undefined;
       await act(async () => {
-        ok = await result.current.bootstrapAll();
+        bootResult = await result.current.bootstrapAll();
       });
-      expect(ok).toBe(false);
+      expect(bootResult).toEqual({ ok: false, error: null, unauthorized: false, aborted: true });
       expect(result.current.bootstrapError).toBeNull();
       expect(onUnauthorized).not.toHaveBeenCalled();
 
       // HTTP 401 clears bootstrapError and invokes centralized listener once despite parallel calls
       fetchMock.mockImplementation(async () => jsonResponse({ error: 'expired' }, 401));
       await act(async () => {
-        ok = await result.current.bootstrapAll();
+        bootResult = await result.current.bootstrapAll();
       });
-      expect(ok).toBe(false);
+      expect(bootResult).toEqual({ ok: false, error: null, unauthorized: true, aborted: false });
       expect(result.current.bootstrapError).toBeNull();
       expect(onUnauthorized).toHaveBeenCalledTimes(1);
 
       // Server error sets bootstrapError message
       fetchMock.mockImplementation(async () => jsonResponse({ error: '后端维护中' }, 503));
       await act(async () => {
-        ok = await result.current.bootstrapAll();
+        bootResult = await result.current.bootstrapAll();
       });
-      expect(ok).toBe(false);
+      expect(bootResult).toEqual({
+        ok: false,
+        error: '后端维护中',
+        unauthorized: false,
+        aborted: false,
+      });
       expect(result.current.bootstrapError).toBe('后端维护中');
       expect(result.current.bootstrapping).toBe(false);
     } finally {
@@ -326,12 +331,12 @@ describe('useAppDomains', () => {
     const { result } = renderHook(() => useAppDomains());
     const { result: toastsResult } = renderHook(() => useToasts());
 
-    let ok = false;
+    let bootResult: BootstrapResult | undefined;
     await act(async () => {
-      ok = await result.current.bootstrapAll();
+      bootResult = await result.current.bootstrapAll();
     });
 
-    expect(ok).toBe(true);
+    expect(bootResult).toEqual({ ok: true, error: null, unauthorized: false, aborted: false });
     expect(result.current.bootstrapError).toBeNull();
     expect(result.current.config).toEqual(config);
     expect(result.current.drives).toEqual([drive]);
@@ -356,10 +361,15 @@ describe('useAppDomains', () => {
     });
 
     await act(async () => {
-      ok = await result.current.bootstrapAll();
+      bootResult = await result.current.bootstrapAll();
     });
 
-    expect(ok).toBe(false);
+    expect(bootResult).toEqual({
+      ok: false,
+      error: '配置服务不可用',
+      unauthorized: false,
+      aborted: false,
+    });
     expect(result.current.bootstrapError).toBe('配置服务不可用');
   });
 
