@@ -833,6 +833,7 @@ async fn test_emby_delete_webhook_respects_blocking_fs_semaphore_and_confinement
         refresh_on_strm: true,
         refresh_on_metadata: true,
         refresh_on_wash: true,
+        sync_subtitles_via_strm_assistant: false,
         path_mappings: vec![PathRule {
             from_prefix: strm_root.to_string_lossy().to_string(),
             to_prefix: "/emby_strm".into(),
@@ -1294,6 +1295,7 @@ async fn test_integration_test_handlers_bind_secrets_to_target_origin() {
         refresh_on_strm: true,
         refresh_on_metadata: true,
         refresh_on_wash: true,
+        sync_subtitles_via_strm_assistant: false,
         path_mappings: vec![],
     });
     cfg.rclone_targets.push(RcloneTarget {
@@ -1805,6 +1807,7 @@ async fn test_emby_webhook_multipart_enriches_library_metadata_and_poster() {
         refresh_on_strm: true,
         refresh_on_metadata: false,
         refresh_on_wash: true,
+        sync_subtitles_via_strm_assistant: false,
         path_mappings: Vec::new(),
     });
     cfg.custom_notify.enabled = true;
