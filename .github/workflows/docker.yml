@@ -53,11 +53,15 @@ jobs:
 
   docker-smoke-test:
     name: Docker Build & Smoke Test
+    if: github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && github.ref == 'refs/heads/main')
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
+
+      - name: Validate docker-compose.yml
+        run: docker compose -f docker-compose.yml config -q
 
       - name: Validate docker-compose.yml
         run: docker compose -f docker-compose.yml config -q
@@ -288,7 +292,7 @@ jobs:
 
   publish:
     name: Build, Smoke Test & Push (${{ matrix.arch }})
-    needs: [ci-checks, security-audit, docker-smoke-test]
+    needs: [ci-checks, security-audit]
     if: github.event_name == 'push' && (startsWith(github.ref, 'refs/tags/v') || github.ref == 'refs/heads/dev')
     strategy:
       fail-fast: true
@@ -308,6 +312,9 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
+
+      - name: Validate docker-compose.yml
+        run: docker compose -f docker-compose.yml config -q
 
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v3
@@ -375,6 +382,9 @@ jobs:
           push: false
           tags: strmflow:release-test-${{ matrix.arch }}
           labels: ${{ steps.meta.outputs.labels }}
+          build-args: |
+            STRMFLOW_BUILD_COMMIT=${{ github.sha }}
+            STRMFLOW_BUILD_CHANNEL=${{ github.ref == 'refs/heads/dev' && 'dev' || 'stable' }}
           cache-from: type=gha,scope=docker-${{ matrix.arch }}
           cache-to: type=gha,mode=max,scope=docker-${{ matrix.arch }}
 
@@ -485,6 +495,9 @@ jobs:
           file: ./Dockerfile
           platforms: ${{ matrix.platform }}
           labels: ${{ steps.meta.outputs.labels }}
+          build-args: |
+            STRMFLOW_BUILD_COMMIT=${{ github.sha }}
+            STRMFLOW_BUILD_CHANNEL=${{ github.ref == 'refs/heads/dev' && 'dev' || 'stable' }}
           outputs: type=image,name=${{ steps.image.outputs.name }},push-by-digest=true,name-canonical=true,push=true
           cache-from: type=gha,scope=docker-${{ matrix.arch }}
 
@@ -517,6 +530,9 @@ jobs:
           file: ./Dockerfile
           platforms: ${{ matrix.platform }}
           labels: ${{ steps.meta.outputs.labels }}
+          build-args: |
+            STRMFLOW_BUILD_COMMIT=${{ github.sha }}
+            STRMFLOW_BUILD_CHANNEL=${{ github.ref == 'refs/heads/dev' && 'dev' || 'stable' }}
           outputs: type=image,name=${{ steps.dockerhub.outputs.image }},push-by-digest=true,name-canonical=true,push=true
           cache-from: type=gha,scope=docker-${{ matrix.arch }}
 

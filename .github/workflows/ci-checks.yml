@@ -165,7 +165,6 @@ jobs:
 
   rust-check:
     name: rust-check
-    needs: frontend
     runs-on: ubuntu-latest
     timeout-minutes: 30
     env:
@@ -173,13 +172,6 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
-
-      - name: Download frontend dist artifact
-        if: ${{ inputs.upload_web_dist }}
-        uses: actions/download-artifact@v4
-        with:
-          name: web-dist
-          path: web/dist
 
       - name: Setup Rust toolchain
         uses: dtolnay/rust-toolchain@1.100.1
@@ -217,7 +209,6 @@ jobs:
   rust-check-windows:
     name: rust-check-windows
     if: ${{ inputs.run_windows }}
-    needs: frontend
     runs-on: windows-latest
     timeout-minutes: 45
     env:
@@ -225,13 +216,6 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
-
-      - name: Download frontend dist artifact
-        if: ${{ inputs.upload_web_dist }}
-        uses: actions/download-artifact@v4
-        with:
-          name: web-dist
-          path: web/dist
 
       - name: Setup Rust toolchain
         uses: dtolnay/rust-toolchain@1.100.1
