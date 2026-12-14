@@ -149,7 +149,7 @@ const SidebarBody = memo(function SidebarBody({
                         }}
                         className={`group relative w-full flex items-center justify-between rounded-lg px-3 min-h-[44px] lg:min-h-0 py-2.5 lg:py-2 text-[13.5px] leading-snug transition-all duration-150 active:scale-[0.99] ${
                           active
-                            ? 'bg-blue-50/95 dark:bg-blue-500/15 text-blue-600 dark:text-blue-400 font-semibold shadow-[inset_0_0_0_1px_rgba(37,99,235,0.12)] dark:shadow-[inset_0_0_0_1px_rgba(59,130,246,0.22)]'
+                            ? 'bg-surface-info text-ink-info font-semibold shadow-[inset_0_0_0_1px_rgba(37,99,235,0.12)] dark:shadow-[inset_0_0_0_1px_rgba(59,130,246,0.22)]'
                             : 'text-ink-secondary hover:bg-slate-100/80 dark:hover:bg-zinc-800/70 hover:text-ink-primary font-medium'
                         }`}
                       >

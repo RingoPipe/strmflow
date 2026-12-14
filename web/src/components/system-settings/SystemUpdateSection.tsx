@@ -289,7 +289,7 @@ export function SystemUpdateSection({ draft, onChange, notify }: SystemUpdateSec
                   href={latest.release_url}
                   target="_blank"
                   rel="noreferrer"
-                  className="inline-flex items-center gap-1 text-blue-600 dark:text-blue-400 hover:underline"
+                  className="inline-flex items-center gap-1 text-ink-info hover:underline"
                 >
                   查看发布页 <ExternalLink className="h-3 w-3" />
                 </a>
@@ -320,9 +320,7 @@ export function SystemUpdateSection({ draft, onChange, notify }: SystemUpdateSec
         )}
 
         {status?.last_error && (
-          <div className="text-xs text-red-600 dark:text-red-400">
-            最近一次检查/更新异常：{status.last_error}
-          </div>
+          <div className="text-xs text-ink-danger">最近一次检查/更新异常：{status.last_error}</div>
         )}
       </div>
 
@@ -391,7 +389,7 @@ export function SystemUpdateSection({ draft, onChange, notify }: SystemUpdateSec
           <button
             type="button"
             onClick={() => setShowWatchtower((prev) => !prev)}
-            className="text-xs font-medium text-blue-600 dark:text-blue-400 hover:underline"
+            className="text-xs font-medium text-ink-info hover:underline"
           >
             {showWatchtower
               ? '收起可选 Watchtower HTTP API 配置'

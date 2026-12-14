@@ -23,6 +23,112 @@ const FORBIDDEN_DARK_TOKEN_CHECKS = [
   },
 ];
 
+const FORBIDDEN_LOW_CONTRAST_STATUS_TEXT_CHECKS = [
+  {
+    regex: /(?<![a-zA-Z0-9:-])text-emerald-600(?:\/\d+)?\b/g,
+    replacement: 'text-ink-success',
+  },
+  {
+    regex: /(?<![a-zA-Z0-9:-])text-amber-600(?:\/\d+)?\b/g,
+    replacement: 'text-ink-warning',
+  },
+  {
+    regex: /(?<![a-zA-Z0-9:-])text-red-(?:500|600)(?:\/\d+)?\b/g,
+    replacement: 'text-ink-danger',
+  },
+  {
+    regex: /(?<![a-zA-Z0-9:-])text-blue-600(?:\/\d+)?\b/g,
+    replacement: 'text-ink-info',
+  },
+];
+
+function getJsxTagName(openingElement) {
+  if (!openingElement || !openingElement.name) return null;
+  if (openingElement.name.type === 'JSXIdentifier') {
+    return openingElement.name.name;
+  }
+  return null;
+}
+
+function isIconJsxElement(jsxElement) {
+  if (!jsxElement || jsxElement.type !== 'JSXElement') return false;
+  const tagName = getJsxTagName(jsxElement.openingElement);
+  if (!tagName) return false;
+  if (tagName === 'svg') return true;
+  return Boolean(jsxElement.openingElement.selfClosing && /^[A-Z]/.test(tagName));
+}
+
+function isIconOnlyExpression(expr) {
+  if (!expr) return false;
+  if (expr.type === 'JSXElement') {
+    return isIconJsxElement(expr) || isIconOnlyContainer(expr);
+  }
+  if (expr.type === 'ConditionalExpression') {
+    return isIconOnlyExpression(expr.consequent) && isIconOnlyExpression(expr.alternate);
+  }
+  if (expr.type === 'LogicalExpression') {
+    return isIconOnlyExpression(expr.right);
+  }
+  if (expr.type === 'Literal') {
+    return expr.value === null || expr.value === false;
+  }
+  return false;
+}
+
+function isIconOnlyContainer(jsxElement) {
+  if (!jsxElement || jsxElement.type !== 'JSXElement') return false;
+  let hasIconChild = false;
+  for (const child of jsxElement.children || []) {
+    if (child.type === 'JSXText') {
+      if (child.value.trim() !== '') return false;
+      continue;
+    }
+    if (child.type === 'JSXElement') {
+      if (!isIconJsxElement(child) && !isIconOnlyContainer(child)) return false;
+      hasIconChild = true;
+      continue;
+    }
+    if (child.type === 'JSXExpressionContainer') {
+      if (child.expression.type === 'JSXEmptyExpression') continue;
+      if (!isIconOnlyExpression(child.expression)) return false;
+      hasIconChild = true;
+      continue;
+    }
+    return false;
+  }
+  return hasIconChild;
+}
+
+function isExemptFromLowContrastTextCheck(node) {
+  let current = node.parent;
+  while (current) {
+    if (current.type === 'JSXAttribute') {
+      if (current.name?.type !== 'JSXIdentifier' || current.name.name !== 'className') {
+        return false;
+      }
+      const opening = current.parent;
+      if (!opening || opening.type !== 'JSXOpeningElement') return false;
+      const tagName = getJsxTagName(opening);
+      if (tagName === 'input' || tagName === 'svg') return true;
+      if (opening.selfClosing && tagName && /^[A-Z]/.test(tagName)) return true;
+      if (opening.parent?.type === 'JSXElement' && isIconOnlyContainer(opening.parent)) {
+        return true;
+      }
+      return false;
+    }
+    if (
+      current.type === 'VariableDeclarator' ||
+      current.type === 'FunctionDeclaration' ||
+      current.type === 'ArrowFunctionExpression' ||
+      current.type === 'Program'
+    ) {
+      return false;
+    }
+    current = current.parent;
+  }
+  return false;
+}
+
 const strmflowTokensPlugin = {
   rules: {
     'no-hardcoded-dark-tokens': {
@@ -43,6 +149,44 @@ const strmflowTokensPlugin = {
               context.report({
                 node,
                 message: check.message(match[0]),
+              });
+            }
+          }
+        }
+
+        return {
+          Literal(node) {
+            if (typeof node.value === 'string') {
+              checkText(node, node.value);
+            }
+          },
+          TemplateElement(node) {
+            if (typeof node.value?.raw === 'string') {
+              checkText(node, node.value.raw);
+            }
+          },
+        };
+      },
+    },
+    'no-low-contrast-status-text': {
+      meta: {
+        type: 'problem',
+        docs: {
+          description:
+            'Disallow raw low-contrast Tailwind status text utilities (text-emerald-600, text-amber-600, text-red-500, text-red-600, text-blue-600) in favor of WCAG 2.2 AA semantic text-ink-* tokens',
+        },
+        schema: [],
+      },
+      create(context) {
+        function checkText(node, text) {
+          if (isExemptFromLowContrastTextCheck(node)) return;
+          for (const check of FORBIDDEN_LOW_CONTRAST_STATUS_TEXT_CHECKS) {
+            check.regex.lastIndex = 0;
+            let match;
+            while ((match = check.regex.exec(text)) !== null) {
+              context.report({
+                node,
+                message: `Avoid raw low-contrast status text utility "${match[0]}". Use semantic "${check.replacement}" instead.`,
               });
             }
           }
@@ -95,6 +239,13 @@ export default tseslint.config(
         'warn',
         { allowConstantExport: true },
       ],
+    },
+  },
+  {
+    files: ['src/components/**/*.tsx'],
+    ignores: ['src/components/**/*.test.tsx'],
+    rules: {
+      'strmflow-tokens/no-low-contrast-status-text': 'error',
     },
   },
   eslintConfigPrettier,

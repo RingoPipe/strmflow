@@ -81,7 +81,7 @@ export function MediaPosterWall({
               href={mediaData.emby_summaries[0].public_host}
               target="_blank"
               rel="noreferrer"
-              className="ml-1 inline-flex items-center gap-1 text-xs font-medium text-blue-600 dark:text-blue-400 hover:underline"
+              className="ml-1 inline-flex items-center gap-1 text-xs font-medium text-ink-info hover:underline"
             >
               <span>打开 Emby</span>
               <ExternalLink className="h-3.5 w-3.5" />

@@ -38,9 +38,11 @@ function PosterThumb({
   }
   const palette =
     tone === 'add'
-      ? 'bg-emerald-50 dark:bg-emerald-950/50 text-emerald-600 dark:text-emerald-400 border-emerald-200/70 dark:border-emerald-900'
+      ? // eslint-disable-next-line strmflow-tokens/no-low-contrast-status-text -- decorative icon-only poster fallback tile
+        'bg-emerald-50 dark:bg-emerald-950/50 text-emerald-600 dark:text-emerald-400 border-emerald-200/70 dark:border-emerald-900'
       : tone === 'warn'
-        ? 'bg-amber-50 dark:bg-amber-950/50 text-amber-600 dark:text-amber-400 border-amber-200/70 dark:border-amber-900'
+        ? // eslint-disable-next-line strmflow-tokens/no-low-contrast-status-text -- decorative icon-only poster fallback tile
+          'bg-amber-50 dark:bg-amber-950/50 text-amber-600 dark:text-amber-400 border-amber-200/70 dark:border-amber-900'
         : 'bg-rose-50 dark:bg-rose-950/50 text-rose-600 dark:text-rose-400 border-rose-200/70 dark:border-rose-900';
   return (
     <div
@@ -92,7 +94,7 @@ function ActivityRow({ rec, kind }: { rec: MediaActivityRecord; kind: 'added' | 
             <span
               className={`rounded px-1.5 py-0.5 text-[11px] font-medium shrink-0 ${
                 isWash
-                  ? 'bg-blue-50 dark:bg-blue-950/60 text-blue-600 dark:text-blue-400'
+                  ? 'bg-surface-info text-ink-info'
                   : 'bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-400'
               }`}
             >
@@ -169,7 +171,7 @@ function ActivityFeedPanel({
         <button
           type="button"
           onClick={onNavigateRecords}
-          className="inline-flex items-center justify-center gap-1 min-h-[44px] min-w-[44px] lg:min-h-6 lg:min-w-6 text-xs font-medium text-blue-600 dark:text-blue-400 hover:underline"
+          className="inline-flex items-center justify-center gap-1 min-h-[44px] min-w-[44px] lg:min-h-6 lg:min-w-6 text-xs font-medium text-ink-info hover:underline"
         >
           <span>{actionLabel}</span>
           <ArrowRight className="h-3.5 w-3.5" />

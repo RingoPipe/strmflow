@@ -116,7 +116,7 @@ export function PreviewEditModal({
           <span>正在加载文件内容...</span>
         </div>
       ) : err ? (
-        <div className="rounded-md border border-red-200 dark:border-red-900/60 bg-red-50 dark:bg-red-950/40 p-4 text-xs text-red-600 dark:text-red-300">
+        <div className="rounded-md border border-border-danger bg-surface-danger p-4 text-xs text-ink-danger">
           {err}
         </div>
       ) : data?.preview_kind === 'image' ? (
@@ -167,7 +167,7 @@ export function PreviewEditModal({
             className={`${textareaCls} font-mono text-xs leading-relaxed`}
           />
           {readOnly && data.editable && (
-            <div className="text-[11px] text-amber-600 dark:text-amber-400">
+            <div className="text-[11px] text-ink-warning">
               当前网盘账号处于只读保护状态，仅支持查看。
             </div>
           )}

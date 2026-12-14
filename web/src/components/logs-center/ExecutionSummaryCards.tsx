@@ -19,14 +19,14 @@ export function ExecutionSummaryCards({ summaryStats }: { summaryStats: Executio
 
       <div className="rounded-xl border border-slate-200/90 dark:border-zinc-800 surface-card px-5 py-4">
         <div className="text-xs font-medium text-ink-muted">累计新增 STRM</div>
-        <div className="mt-2 text-2xl font-bold font-mono text-emerald-600 dark:text-emerald-400">
+        <div className="mt-2 text-2xl font-bold font-mono text-ink-success">
           +{summaryStats.created.toLocaleString()}
         </div>
       </div>
 
       <div className="rounded-xl border border-slate-200/90 dark:border-zinc-800 surface-card px-5 py-4">
         <div className="text-xs font-medium text-ink-muted">累计更新 / 重写</div>
-        <div className="mt-2 text-2xl font-bold font-mono text-blue-600 dark:text-blue-400">
+        <div className="mt-2 text-2xl font-bold font-mono text-ink-info">
           ~{summaryStats.updated.toLocaleString()}
         </div>
       </div>

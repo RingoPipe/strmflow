@@ -53,7 +53,7 @@ export function BatchRenameModal({
         <div className="flex w-full flex-wrap items-center justify-between gap-2">
           <div className="text-xs text-ink-muted">
             {conflictCount > 0 ? (
-              <span className="text-red-600 dark:text-red-400 font-medium">
+              <span className="text-ink-danger font-medium">
                 发现 {conflictCount} 处名称冲突，请调整规则后再执行
               </span>
             ) : (

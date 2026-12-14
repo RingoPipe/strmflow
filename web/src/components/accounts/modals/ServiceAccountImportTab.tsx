@@ -87,7 +87,7 @@ export function ServiceAccountImportTab({
     <Panel
       title="批量导入 Google Service Account (SA) JSON"
       right={
-        <span className="inline-flex items-center gap-1 text-xs text-emerald-600 dark:text-emerald-400">
+        <span className="inline-flex items-center gap-1 text-xs text-ink-success">
           <ShieldCheck className="h-3.5 w-3.5" /> 私钥落库后自动脱敏，接口不回显
         </span>
       }
@@ -107,7 +107,7 @@ export function ServiceAccountImportTab({
               />
             </label>
             {loadedFileCount > 0 && (
-              <span className="text-xs text-blue-600 dark:text-blue-400 font-medium">
+              <span className="text-xs text-ink-info font-medium">
                 已载入 {loadedFileCount} 个文件
               </span>
             )}

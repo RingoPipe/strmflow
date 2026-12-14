@@ -91,7 +91,7 @@ export function DiscoveredDrivesModal({
                 <td className={`${tableTdCls} text-right`}>
                   {exists ? (
                     <div className="inline-flex items-center gap-2">
-                      <span className="text-xs text-emerald-600">已添加</span>
+                      <span className="text-xs text-ink-success">已添加</span>
                       <button
                         type="button"
                         onClick={async () => {

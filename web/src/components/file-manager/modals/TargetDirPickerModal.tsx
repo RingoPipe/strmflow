@@ -165,7 +165,7 @@ export function TargetDirPickerModal({
           </div>
         )}
 
-        {err && <div className="text-xs text-red-600 dark:text-red-400">{err}</div>}
+        {err && <div className="text-xs text-ink-danger">{err}</div>}
 
         <div className="rounded-lg border border-slate-200 dark:border-zinc-800 max-h-64 overflow-y-auto divide-y divide-slate-100 dark:divide-zinc-800/80">
           {loading ? (
