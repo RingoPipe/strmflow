@@ -727,6 +727,75 @@ async fn test_read_only_lock_404_delete_idempotency_and_empty_json_fallback() {
     hub.delete_generic_with_retry(&rw_acc, &format!("{}/not-found", base_url), &[])
         .await
         .expect("404 DELETE should succeed idempotently");
+
+    // Generic PATCH and DELETE block Google Drive permission URLs when read_only_lock is true
+    let drive_patch_err = hub
+        .patch_json_generic_with_retry(
+            &ro_acc,
+            "https://www.googleapis.com/drive/v3/files/drv1/permissions/perm1",
+            &[],
+            &json!({ "role": "reader" }),
+        )
+        .await
+        .expect_err("read_only_lock must block Drive generic PATCH");
+    assert!(drive_patch_err.to_string().contains("只读保护"));
+    assert!(!drive_patch_err.to_string().contains("read_only_lock"));
+
+    let drive_delete_err = hub
+        .delete_generic_with_retry(
+            &ro_acc,
+            "https://www.googleapis.com/drive/v3/files/drv1/permissions/perm1",
+            &[],
+        )
+        .await
+        .expect_err("read_only_lock must block Drive generic DELETE");
+    assert!(drive_delete_err.to_string().contains("只读保护"));
+    assert!(!drive_delete_err.to_string().contains("read_only_lock"));
+
+    // Generic PATCH and DELETE still allow non-Drive endpoints (e.g. Org Groups / GCP IAM) when read_only_lock is true
+    let ro_non_drive_patch = hub
+        .patch_json_generic_with_retry(
+            &ro_acc,
+            &format!("{}/empty-patch", base_url),
+            &[],
+            &json!({}),
+        )
+        .await
+        .expect("read_only_lock must not block non-Drive generic PATCH");
+    assert_eq!(ro_non_drive_patch, json!({}));
+
+    hub.delete_generic_with_retry(&ro_acc, &format!("{}/not-found", base_url), &[])
+        .await
+        .expect("read_only_lock must not block non-Drive generic DELETE");
+
+    // Custom api_base_url Drive endpoints are also guarded by read_only_lock
+    let custom_hub = GoogleDriveHub::new_with_base_urls("", 100.0, &base_url, &base_url).unwrap();
+    custom_hub.inner.tokens.write().insert(
+        ro_acc.id.clone(),
+        CachedToken {
+            access_token: "tok".into(),
+            obtained_at: Instant::now(),
+        },
+    );
+    let custom_drive_url = format!("{}/drive/v3/files/drv1/permissions/perm1", base_url);
+    let custom_patch_err = custom_hub
+        .patch_json_generic_with_retry(
+            &ro_acc,
+            &custom_drive_url,
+            &[],
+            &json!({ "role": "reader" }),
+        )
+        .await
+        .expect_err("read_only_lock must block custom base Drive generic PATCH");
+    assert!(custom_patch_err.to_string().contains("只读保护"));
+    assert!(!custom_patch_err.to_string().contains("read_only_lock"));
+
+    let custom_delete_err = custom_hub
+        .delete_generic_with_retry(&ro_acc, &custom_drive_url, &[])
+        .await
+        .expect_err("read_only_lock must block custom base Drive generic DELETE");
+    assert!(custom_delete_err.to_string().contains("只读保护"));
+    assert!(!custom_delete_err.to_string().contains("read_only_lock"));
 }
 
 #[test]
