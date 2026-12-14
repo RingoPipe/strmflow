@@ -4,11 +4,10 @@ use axum::http::StatusCode;
 use common::TestHarness;
 use futures::StreamExt;
 use strmflow::filemanager::{
-    delete_items, execute_batch_rename, is_access_denied_error, notify_refresh_paths,
-    open_raw_stream, preview_batch_rename, preview_file, rename_item, save_file_content,
-    transfer_items, FmBatchRenameExecuteReq, FmBatchRenameItemInput, FmBatchRenamePreviewReq,
-    FmBatchRenamePreviewRow, FmBatchRenameRule, FmDeleteReq, FmNotifyRefreshReq, FmPreviewQuery,
-    FmRenameReq, FmSaveContentReq, FmTransferReq,
+    execute_batch_rename, notify_refresh_paths, open_raw_stream, preview_batch_rename,
+    preview_file, rename_item, save_file_content, transfer_items, FmBatchRenameExecuteReq,
+    FmBatchRenameItemInput, FmBatchRenamePreviewReq, FmBatchRenameRule, FmNotifyRefreshReq,
+    FmPreviewQuery, FmRenameReq, FmSaveContentReq, FmTransferReq,
 };
 use strmflow::models::{CloudNode, EmbyServerConfig, FileManagerRoot, RcloneTarget};
 use tempfile::TempDir;
@@ -120,6 +119,7 @@ fn make_emby_server(id: &str, host: &str, api_key: &str) -> EmbyServerConfig {
         refresh_on_strm: true,
         refresh_on_metadata: true,
         refresh_on_wash: true,
+        sync_subtitles_via_strm_assistant: false,
         path_mappings: Vec::new(),
     }
 }
@@ -600,16 +600,16 @@ async fn test_cloud_preview_save_and_raw_stream_32mb_cap() {
 #[tokio::test]
 async fn test_local_copy_depth_limit_64() {
     let fx = BridgeFixture::new().await;
-    let deep_root = fx.media_root.join("deep_src");
-    let dst_root = fx.media_root.join("deep_dst");
+    let deep_root = fx.media_root.join("s");
+    let dst_root = fx.media_root.join("d");
     std::fs::create_dir_all(&dst_root).unwrap();
 
     let mut cur = deep_root.clone();
-    for level in 0..66usize {
-        cur = cur.join(format!("d{}", level));
+    for _ in 0..66usize {
+        cur = cur.join("a");
     }
     std::fs::create_dir_all(&cur).unwrap();
-    std::fs::write(cur.join("leaf.txt"), "too-deep").unwrap();
+    std::fs::write(cur.join("f"), "too-deep").unwrap();
 
     let req = FmTransferReq {
         src_medium: "local".into(),
@@ -699,6 +699,9 @@ async fn test_notify_refresh_paths_rclone_and_emby() {
 #[tokio::test]
 async fn test_confined_symlink_rename_move_delete_and_upload_move() {
     use std::os::unix::fs::symlink;
+    use strmflow::filemanager::{
+        delete_items, is_access_denied_error, FmBatchRenamePreviewRow, FmDeleteReq,
+    };
 
     let fx = BridgeFixture::new().await;
     fx.seed_writable_drive("drv_sym", "acc_sym").await;
