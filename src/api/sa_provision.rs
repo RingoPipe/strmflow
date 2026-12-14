@@ -1,4 +1,4 @@
-use super::{internal_err, ApiResult, ApiState};
+use super::{bad_request_err, internal_err, ApiResult, ApiState};
 use crate::models::*;
 use axum::{
     extract::{Query, State},
@@ -52,7 +52,7 @@ async fn sa_provision_list_gcp_projects(
         .await
         .map_err(|e| {
             sa.emit_log("ERROR", "AutoSA", format!("读取 GCP 项目失败: {}", e));
-            internal_err(e)
+            bad_request_err(e)
         })?;
     Ok(Json(projects))
 }
@@ -100,7 +100,7 @@ async fn sa_provision_check_drives(
         .await
         .map_err(|e| {
             sa.emit_log("ERROR", "AutoSA", format!("预检共享盘水位失败: {}", e));
-            internal_err(e)
+            bad_request_err(e)
         })?;
     Ok(Json(items))
 }
@@ -112,7 +112,7 @@ async fn sa_provision_run(
     let sa = st.sa_provision();
     let report = sa.run_sa_provision(&req).await.map_err(|e| {
         sa.emit_log("ERROR", "AutoSA", format!("自动签发/授权 SA 失败: {}", e));
-        internal_err(e)
+        bad_request_err(e)
     })?;
     Ok(Json(report))
 }
@@ -124,7 +124,7 @@ async fn sa_provision_revoke(
     let sa = st.sa_provision();
     let report = sa.revoke_sa_drive_permissions(&req).await.map_err(|e| {
         sa.emit_log("ERROR", "AutoSA", format!("收回共享盘权限失败: {}", e));
-        internal_err(e)
+        bad_request_err(e)
     })?;
     Ok(Json(report))
 }
@@ -144,7 +144,7 @@ async fn sa_provision_list_org_groups(
         .await
         .map_err(|e| {
             sa.emit_log("ERROR", "AutoSA", format!("读取域名群组列表失败: {}", e));
-            internal_err(e)
+            bad_request_err(e)
         })?;
     Ok(Json(groups))
 }
@@ -168,7 +168,7 @@ async fn sa_provision_list_free_groups(
     let groups = sa
         .list_free_groups_for_account(admin)
         .await
-        .map_err(internal_err)?;
+        .map_err(bad_request_err)?;
     Ok(Json(groups))
 }
 
@@ -179,7 +179,7 @@ async fn sa_provision_cleanup(
     let sa = st.sa_provision();
     let report = sa.run_sa_cleanup(&req).await.map_err(|e| {
         sa.emit_log("ERROR", "AutoSA", format!("完整清理 SA 失败: {}", e));
-        internal_err(e)
+        bad_request_err(e)
     })?;
     Ok(Json(report))
 }

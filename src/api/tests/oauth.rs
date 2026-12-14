@@ -700,9 +700,10 @@ async fn test_exchange_oauth_code_manual_removes_state_entry_and_handles_raw_cod
         .header(header::AUTHORIZATION, "Bearer test-admin-token")
         .body(Body::from(exchange_body.to_string()))
         .expect("build manual exchange request");
-    let _resp = tower::Service::call(&mut app, req)
+    let resp = tower::Service::call(&mut app, req)
         .await
         .expect("manual exchange router call");
+    assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
 
     assert!(
         !state.oauth_states.lock().contains_key(&state_token),

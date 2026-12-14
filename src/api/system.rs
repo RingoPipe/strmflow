@@ -1,4 +1,4 @@
-use super::{err_resp, fm_err, internal_err, ApiResult, ApiState};
+use super::{bad_request_err, err_resp, fm_err, internal_err, ApiResult, ApiState};
 use crate::filemanager;
 use crate::integrations::IntegrationDispatcher;
 use crate::models::*;
@@ -223,7 +223,7 @@ async fn pause_active_job(
     State(st): State<ApiState>,
     AxumPath(id): AxumPath<String>,
 ) -> ApiResult<serde_json::Value> {
-    st.coord.pause_job(&id).map_err(internal_err)?;
+    st.coord.pause_job(&id).map_err(bad_request_err)?;
     Ok(Json(json!({ "ok": true, "state": "paused" })))
 }
 
@@ -231,7 +231,7 @@ async fn resume_active_job(
     State(st): State<ApiState>,
     AxumPath(id): AxumPath<String>,
 ) -> ApiResult<serde_json::Value> {
-    st.coord.resume_job(&id).map_err(internal_err)?;
+    st.coord.resume_job(&id).map_err(bad_request_err)?;
     Ok(Json(json!({ "ok": true, "state": "running" })))
 }
 
@@ -239,7 +239,7 @@ async fn cancel_active_job(
     State(st): State<ApiState>,
     AxumPath(id): AxumPath<String>,
 ) -> ApiResult<serde_json::Value> {
-    st.coord.cancel_job(&id).map_err(internal_err)?;
+    st.coord.cancel_job(&id).map_err(bad_request_err)?;
     Ok(Json(json!({ "ok": true, "state": "cancelling" })))
 }
 
@@ -400,7 +400,15 @@ async fn proxy_emby_poster(
 ) -> Response {
     let cfg = match st.coord.db.load_config() {
         Ok(c) => c,
-        Err(_) => return StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+        Err(err) => {
+            tracing::error!(
+                server_id = %server_id,
+                item_id = %item_id,
+                error = %err,
+                "proxy_emby_poster failed to load configuration"
+            );
+            return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+        }
     };
     let Some(srv) = cfg.emby_servers.iter().find(|s| s.id == server_id) else {
         return StatusCode::NOT_FOUND.into_response();
@@ -430,7 +438,15 @@ async fn proxy_emby_poster(
             bytes,
         )
             .into_response(),
-        Err(_) => StatusCode::NOT_FOUND.into_response(),
+        Err(err) => {
+            tracing::warn!(
+                server_id = %server_id,
+                item_id = %item_id,
+                error = %err,
+                "proxy_emby_poster failed to fetch poster from Emby"
+            );
+            StatusCode::NOT_FOUND.into_response()
+        }
     }
 }
 
@@ -671,7 +687,7 @@ async fn apply_system_update(
             move || coord_shutdown.request_graceful_shutdown(),
         )
         .await
-        .map_err(internal_err)?;
+        .map_err(bad_request_err)?;
     st.coord.emit_log(
         "SUCCESS",
         "SystemUpdate",
