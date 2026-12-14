@@ -124,7 +124,7 @@ jobs:
           Compress-Archive -Path "target\$($env:TARGET)\release\$($env:BINARY)" -DestinationPath "dist\strmflow-$version-$($env:ASSET_LABEL).zip" -Force
 
       - name: Upload release archive artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: release-${{ matrix.asset_label }}
           path: dist/*
