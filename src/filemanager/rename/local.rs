@@ -1,13 +1,31 @@
 use super::super::security::{
-    collect_allowed_local_roots, is_protected_system_path,
+    collect_allowed_local_roots, is_path_within_allowed_roots, is_protected_system_path,
     resolve_allowed_existing_mutation_path_with_roots, resolve_allowed_existing_path_with_roots,
-    resolve_allowed_target_path_with_roots, validate_single_name, ACCESS_DENIED_PREFIX,
+    validate_single_name, ACCESS_DENIED_PREFIX,
 };
 use super::super::types::{FmBatchRenameItemInput, FmBatchRenamePreviewRow, FmOpResult};
 use crate::engine::SyncCoordinator;
 use anyhow::{anyhow, bail, Result};
 use std::collections::{HashMap, HashSet};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+
+fn resolve_sibling_target_path(
+    coord: &SyncCoordinator,
+    parent: &Path,
+    entry_name: &str,
+    allowed_roots: &[PathBuf],
+) -> Result<PathBuf> {
+    let clean_name = validate_single_name(entry_name)?;
+    let dst = parent.join(&clean_name);
+    if !is_path_within_allowed_roots(coord, &dst, allowed_roots) {
+        bail!(
+            "{}目标路径 '{}' 不在允许的本地根目录范围内",
+            ACCESS_DENIED_PREFIX,
+            dst.display()
+        );
+    }
+    Ok(dst)
+}
 
 struct StagedLocalRename {
     src: PathBuf,
@@ -36,12 +54,7 @@ pub(super) async fn rename_local_item(
             bail!("{}禁止重命名受保护的系统路径", ACCESS_DENIED_PREFIX);
         }
         let parent = src.parent().ok_or_else(|| anyhow!("无法获取父目录"))?;
-        let raw_dst = parent.join(&new_name);
-        let dst = resolve_allowed_target_path_with_roots(
-            &coord_c,
-            &raw_dst.to_string_lossy(),
-            &allowed_roots,
-        )?;
+        let dst = resolve_sibling_target_path(&coord_c, parent, &new_name, &allowed_roots)?;
         if dst == src {
             return Ok(());
         }
@@ -114,17 +127,9 @@ fn validate_local_batch_items(
         }
         let parent = src.parent().ok_or_else(|| anyhow!("无法获取父目录"))?;
         let clean_new = validate_single_name(&row.new_name)?;
-        let final_dst = resolve_allowed_target_path_with_roots(
-            coord,
-            &parent.join(&clean_new).to_string_lossy(),
-            allowed_roots,
-        )?;
+        let final_dst = resolve_sibling_target_path(coord, parent, &clean_new, allowed_roots)?;
         let tmp_name = format!(".__sf_tmp_{}_{}", uuid::Uuid::new_v4().simple(), clean_new);
-        let tmp = resolve_allowed_target_path_with_roots(
-            coord,
-            &parent.join(tmp_name).to_string_lossy(),
-            allowed_roots,
-        )?;
+        let tmp = resolve_sibling_target_path(coord, parent, &tmp_name, allowed_roots)?;
         validated.push(StagedLocalRename {
             src,
             tmp,

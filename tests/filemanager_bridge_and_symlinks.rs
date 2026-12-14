@@ -961,3 +961,208 @@ async fn test_confined_symlink_rename_move_delete_and_upload_move() {
 
     fx.harness.coord.shutdown_log_writer().await;
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn test_relative_symlink_cross_directory_move_security_and_sibling_rename_collisions() {
+    use std::os::unix::fs::symlink;
+    use strmflow::filemanager::{is_access_denied_error, FmBatchRenamePreviewRow};
+
+    let fx = BridgeFixture::new().await;
+
+    // Relative symlink that is confined at source but escapes allowed_roots when moved shallower
+    let sub_dir = fx.media_root.join("sub");
+    let deep_dir = sub_dir.join("deep");
+    let peer_dir = sub_dir.join("peer");
+    let other_dir = fx.media_root.join("other");
+    std::fs::create_dir_all(&deep_dir).unwrap();
+    std::fs::create_dir_all(&peer_dir).unwrap();
+    std::fs::create_dir_all(&other_dir).unwrap();
+
+    // Target inside allowed_roots at sub/target.txt and an outside file at <temp>/target.txt
+    let inside_target = sub_dir.join("target.txt");
+    std::fs::write(&inside_target, "INSIDE_TARGET").unwrap();
+    let outside_target = fx
+        .media_root
+        .parent()
+        .expect("media_root has parent temp dir")
+        .join("target.txt");
+    std::fs::write(&outside_target, "OUTSIDE_TARGET").unwrap();
+
+    let rel_link = deep_dir.join("rel_link.txt");
+    symlink("../target.txt", &rel_link).unwrap();
+
+    // Moving deep/rel_link.txt (-> ../target.txt) to media_root would resolve to <temp>/target.txt
+    let err_escape = transfer_items(
+        &fx.harness.coord,
+        &FmTransferReq {
+            src_medium: "local".into(),
+            src_drive_id: String::new(),
+            item_ids: vec![rel_link.to_string_lossy().to_string()],
+            dst_medium: "local".into(),
+            dst_drive_id: String::new(),
+            dst_path: fx.media_root.to_string_lossy().to_string(),
+            dst_folder_id: String::new(),
+            delete_source: true,
+        },
+        true,
+    )
+    .await
+    .expect_err("moving relative symlink so it escapes allowed_roots must fail");
+    assert!(
+        is_access_denied_error(&err_escape.to_string()),
+        "escape error must carry ACCESS_DENIED_PREFIX: {}",
+        err_escape
+    );
+    assert!(
+        std::fs::symlink_metadata(&rel_link).is_ok(),
+        "rejected move must leave source relative symlink intact"
+    );
+    assert!(
+        std::fs::symlink_metadata(fx.media_root.join("rel_link.txt")).is_err(),
+        "rejected move must not create destination symlink"
+    );
+
+    // Moving deep/rel_link.txt to other/sub_other would dangle (other/target.txt does not exist)
+    let other_deep = other_dir.join("deep");
+    std::fs::create_dir_all(&other_deep).unwrap();
+    let err_dangling = transfer_items(
+        &fx.harness.coord,
+        &FmTransferReq {
+            src_medium: "local".into(),
+            src_drive_id: String::new(),
+            item_ids: vec![rel_link.to_string_lossy().to_string()],
+            dst_medium: "local".into(),
+            dst_drive_id: String::new(),
+            dst_path: other_deep.to_string_lossy().to_string(),
+            dst_folder_id: String::new(),
+            delete_source: true,
+        },
+        true,
+    )
+    .await
+    .expect_err("moving relative symlink so it becomes dangling must fail");
+    assert!(
+        is_access_denied_error(&err_dangling.to_string()),
+        "dangling rebase error must carry ACCESS_DENIED_PREFIX: {}",
+        err_dangling
+    );
+
+    // Moving deep/rel_link.txt to sub/peer still resolves ../target.txt -> sub/target.txt (confined)
+    let ok_move = transfer_items(
+        &fx.harness.coord,
+        &FmTransferReq {
+            src_medium: "local".into(),
+            src_drive_id: String::new(),
+            item_ids: vec![rel_link.to_string_lossy().to_string()],
+            dst_medium: "local".into(),
+            dst_drive_id: String::new(),
+            dst_path: peer_dir.to_string_lossy().to_string(),
+            dst_folder_id: String::new(),
+            delete_source: true,
+        },
+        true,
+    )
+    .await
+    .expect("moving relative symlink whose rebased target remains confined must succeed");
+    assert_eq!(ok_move.succeeded, 1, "errors: {:?}", ok_move.errors);
+    let moved_rel = peer_dir.join("rel_link.txt");
+    assert!(std::fs::symlink_metadata(&moved_rel)
+        .unwrap()
+        .file_type()
+        .is_symlink());
+    assert_eq!(
+        std::fs::read_to_string(&moved_rel).unwrap(),
+        "INSIDE_TARGET"
+    );
+
+    // Cyclic symlink batch rename: a.nfo -> b.nfo, b.nfo -> c.nfo where targets live elsewhere
+    let targets_dir = fx.media_root.join("targets");
+    let cyclic_dir = fx.media_root.join("cyclic");
+    std::fs::create_dir_all(&targets_dir).unwrap();
+    std::fs::create_dir_all(&cyclic_dir).unwrap();
+
+    let t1 = targets_dir.join("t1.nfo");
+    let t2 = targets_dir.join("t2.nfo");
+    std::fs::write(&t1, "TARGET_ONE").unwrap();
+    std::fs::write(&t2, "TARGET_TWO").unwrap();
+
+    let link_a = cyclic_dir.join("a.nfo");
+    let link_b = cyclic_dir.join("b.nfo");
+    let link_c = cyclic_dir.join("c.nfo");
+    symlink(&t1, &link_a).unwrap();
+    symlink(&t2, &link_b).unwrap();
+
+    let cyclic_out = execute_batch_rename(
+        &fx.harness.coord,
+        &FmBatchRenameExecuteReq {
+            medium: "local".into(),
+            drive_id: String::new(),
+            items: vec![
+                FmBatchRenamePreviewRow {
+                    id: link_a.to_string_lossy().to_string(),
+                    old_name: "a.nfo".into(),
+                    new_name: "b.nfo".into(),
+                    changed: true,
+                    conflict: None,
+                },
+                FmBatchRenamePreviewRow {
+                    id: link_b.to_string_lossy().to_string(),
+                    old_name: "b.nfo".into(),
+                    new_name: "c.nfo".into(),
+                    changed: true,
+                    conflict: None,
+                },
+            ],
+        },
+    )
+    .await
+    .expect("cyclic symlink batch rename must succeed");
+    assert_eq!(cyclic_out.succeeded, 2, "errors: {:?}", cyclic_out.errors);
+    assert_eq!(cyclic_out.failed, 0);
+    assert!(std::fs::symlink_metadata(&link_a).is_err());
+    assert!(std::fs::symlink_metadata(&link_b)
+        .unwrap()
+        .file_type()
+        .is_symlink());
+    assert!(std::fs::symlink_metadata(&link_c)
+        .unwrap()
+        .file_type()
+        .is_symlink());
+    assert_eq!(std::fs::read_to_string(&link_b).unwrap(), "TARGET_ONE");
+    assert_eq!(std::fs::read_to_string(&link_c).unwrap(), "TARGET_TWO");
+    assert_eq!(std::fs::read_to_string(&t1).unwrap(), "TARGET_ONE");
+    assert_eq!(std::fs::read_to_string(&t2).unwrap(), "TARGET_TWO");
+
+    // Single rename onto a sibling symlink pointing back to src must fail with collision error
+    let collide_dir = fx.media_root.join("collide");
+    std::fs::create_dir_all(&collide_dir).unwrap();
+    let real_file = collide_dir.join("target.nfo");
+    std::fs::write(&real_file, "REAL_CONTENT").unwrap();
+    let sibling_alias = collide_dir.join("alias.nfo");
+    symlink(&real_file, &sibling_alias).unwrap();
+
+    let err_collide = rename_item(
+        &fx.harness.coord,
+        &FmRenameReq {
+            medium: "local".into(),
+            drive_id: String::new(),
+            item_id: real_file.to_string_lossy().to_string(),
+            new_name: "alias.nfo".into(),
+        },
+    )
+    .await
+    .expect_err("renaming target.nfo onto sibling symlink alias.nfo must fail");
+    assert!(
+        err_collide.to_string().contains("已存在"),
+        "expected collision error, got: {}",
+        err_collide
+    );
+    assert!(std::fs::symlink_metadata(&real_file).is_ok());
+    assert!(std::fs::symlink_metadata(&sibling_alias)
+        .unwrap()
+        .file_type()
+        .is_symlink());
+
+    fx.harness.coord.shutdown_log_writer().await;
+}

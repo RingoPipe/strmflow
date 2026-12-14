@@ -226,19 +226,19 @@ fn plan_local_transfers(
 ) -> Result<Vec<LocalTransferItem>> {
     let mut plan = Vec::with_capacity(item_ids.len());
     for raw in item_ids {
-        let (src, should_walk_dir) = if is_move {
+        let (src, is_symlink, should_walk_dir) = if is_move {
             let resolved = resolve_allowed_existing_mutation_path_with_roots(
                 coord,
                 raw.trim(),
                 allowed_roots,
             )?;
             let walk_dir = !resolved.is_symlink && resolved.target_path.is_dir();
-            (resolved.entry_path, walk_dir)
+            (resolved.entry_path, resolved.is_symlink, walk_dir)
         } else {
             let resolved =
                 resolve_allowed_existing_path_with_roots(coord, raw.trim(), allowed_roots)?;
             let walk_dir = resolved.is_dir();
-            (resolved, walk_dir)
+            (resolved, false, walk_dir)
         };
         if is_move && is_protected_system_path(&src) {
             bail!("{}禁止移动受保护目录 '{}'", ACCESS_DENIED_PREFIX, raw);
@@ -255,6 +255,26 @@ fn plan_local_transfers(
             &dst_dir.join(&fname).to_string_lossy(),
             allowed_roots,
         )?;
+        if is_move && is_symlink && src.parent() != dst.parent() {
+            let link_target = std::fs::read_link(&src).map_err(|_| {
+                anyhow!("{}无法读取符号链接 '{}' 的目标", ACCESS_DENIED_PREFIX, raw)
+            })?;
+            if link_target.is_relative() {
+                let rebased = dst.parent().unwrap_or(dst_dir).join(&link_target);
+                resolve_allowed_existing_path_with_roots(
+                    coord,
+                    &rebased.to_string_lossy(),
+                    allowed_roots,
+                )
+                .map_err(|_| {
+                    anyhow!(
+                        "{}跨目录移动相对符号链接 '{}' 将导致目标失效或越界",
+                        ACCESS_DENIED_PREFIX,
+                        raw
+                    )
+                })?;
+            }
+        }
         plan.push(LocalTransferItem {
             raw: raw.clone(),
             src,
