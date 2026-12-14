@@ -5,15 +5,15 @@ use crate::models::AppConfig;
 use crate::outbound::{build_redirect_policy, OutboundPolicy, ValidatingDnsResolver};
 use anyhow::{anyhow, bail, Context, Result};
 use chrono::{DateTime, Utc};
-use parking_lot::RwLock;
+use parking_lot::{Mutex, RwLock};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 pub const DEFAULT_GITHUB_REPO: &str = "RingoPipe/strmflow";
 const DEFAULT_GITHUB_API_BASE: &str = "https://api.github.com";
+const DEFAULT_RESTART_LEASE: Duration = Duration::from_secs(120);
 
 pub fn current_version() -> &'static str {
     env!("CARGO_PKG_VERSION")
@@ -79,6 +79,40 @@ pub struct UpdateApplyResult {
     pub message: String,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ApplyLockState {
+    Idle,
+    InFlight,
+    RestartPending { expires_at: Instant },
+}
+
+struct ApplyGuard<'a> {
+    state: &'a Mutex<ApplyLockState>,
+    armed: bool,
+}
+
+impl ApplyGuard<'_> {
+    fn enter_restart_pending(mut self, lease: Duration) {
+        let mut state = self.state.lock();
+        *state = ApplyLockState::RestartPending {
+            expires_at: Instant::now() + lease,
+        };
+        self.armed = false;
+    }
+}
+
+impl Drop for ApplyGuard<'_> {
+    fn drop(&mut self) {
+        if !self.armed {
+            return;
+        }
+        let mut state = self.state.lock();
+        if *state == ApplyLockState::InFlight {
+            *state = ApplyLockState::Idle;
+        }
+    }
+}
+
 pub struct UpdateManager {
     github_api_base: String,
     github_repo: String,
@@ -86,7 +120,8 @@ pub struct UpdateManager {
     cached_check: RwLock<Option<UpdateCheckInfo>>,
     last_error: RwLock<Option<String>>,
     last_notified_key: RwLock<Option<String>>,
-    applying: AtomicBool,
+    apply_state: Mutex<ApplyLockState>,
+    restart_lease: Duration,
 }
 
 impl Default for UpdateManager {
@@ -114,7 +149,8 @@ impl UpdateManager {
             cached_check: RwLock::new(None),
             last_error: RwLock::new(None),
             last_notified_key: RwLock::new(None),
-            applying: AtomicBool::new(false),
+            apply_state: Mutex::new(ApplyLockState::Idle),
+            restart_lease: DEFAULT_RESTART_LEASE,
         }
     }
 
@@ -124,8 +160,78 @@ impl UpdateManager {
         self
     }
 
+    #[cfg(test)]
+    pub(crate) fn with_restart_lease(mut self, lease: Duration) -> Self {
+        self.restart_lease = lease;
+        self
+    }
+
+    fn expire_stale_restart_lease(state: &mut ApplyLockState, now: Instant) -> bool {
+        if let ApplyLockState::RestartPending { expires_at } = *state {
+            if now >= expires_at {
+                *state = ApplyLockState::Idle;
+                return true;
+            }
+        }
+        false
+    }
+
+    fn try_acquire_apply_guard(&self) -> Option<ApplyGuard<'_>> {
+        let expired = {
+            let mut state = self.apply_state.lock();
+            let expired = Self::expire_stale_restart_lease(&mut state, Instant::now());
+            if *state != ApplyLockState::Idle {
+                return None;
+            }
+            *state = ApplyLockState::InFlight;
+            expired
+        };
+        if expired {
+            tracing::warn!(
+                "Previous update restart lease expired without process exit; releasing update lock"
+            );
+        }
+        Some(ApplyGuard {
+            state: &self.apply_state,
+            armed: true,
+        })
+    }
+
+    fn finish_apply(
+        &self,
+        guard: ApplyGuard<'_>,
+        res: Result<UpdateApplyResult>,
+    ) -> Result<UpdateApplyResult> {
+        match res {
+            Ok(ok) => {
+                if ok.will_restart {
+                    guard.enter_restart_pending(self.restart_lease);
+                } else {
+                    drop(guard);
+                }
+                *self.last_error.write() = None;
+                Ok(ok)
+            }
+            Err(err) => {
+                drop(guard);
+                *self.last_error.write() = Some(err.to_string());
+                Err(err)
+            }
+        }
+    }
+
     pub fn is_applying(&self) -> bool {
-        self.applying.load(Ordering::SeqCst)
+        let (applying, expired) = {
+            let mut state = self.apply_state.lock();
+            let expired = Self::expire_stale_restart_lease(&mut state, Instant::now());
+            (*state != ApplyLockState::Idle, expired)
+        };
+        if expired {
+            tracing::warn!(
+                "Previous update restart lease expired without process exit; releasing update lock"
+            );
+        }
+        applying
     }
 
     pub fn should_notify_for(&self, key: &str) -> bool {
@@ -266,13 +372,9 @@ impl UpdateManager {
         if has_active_jobs && !force_while_busy {
             bail!("当前有正在运行的同步、拉树或工作流任务，请等待空闲后再更新");
         }
-        if self
-            .applying
-            .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
-            .is_err()
-        {
+        let Some(guard) = self.try_acquire_apply_guard() else {
             bail!("已有更新任务正在执行中，请勿重复触发");
-        }
+        };
 
         let res = self
             .apply_update_inner(
@@ -283,20 +385,7 @@ impl UpdateManager {
             )
             .await;
 
-        match res {
-            Ok(ok) => {
-                if !ok.will_restart {
-                    self.applying.store(false, Ordering::SeqCst);
-                }
-                *self.last_error.write() = None;
-                Ok(ok)
-            }
-            Err(err) => {
-                self.applying.store(false, Ordering::SeqCst);
-                *self.last_error.write() = Some(err.to_string());
-                Err(err)
-            }
-        }
+        self.finish_apply(guard, res)
     }
 
     async fn apply_update_inner<F>(

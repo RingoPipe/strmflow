@@ -255,3 +255,244 @@ async fn test_update_manager_checks_mock_github_stable_and_dev() {
         .expect_err("busy jobs should block update");
     assert!(err.to_string().contains("正在运行"));
 }
+
+#[tokio::test]
+async fn test_apply_update_rejects_concurrent_reentry() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use tokio::sync::Notify;
+
+    let entered = Arc::new(Notify::new());
+    let release = Arc::new(Notify::new());
+    let requests = Arc::new(AtomicUsize::new(0));
+
+    let entered_srv = entered.clone();
+    let release_srv = release.clone();
+    let requests_srv = requests.clone();
+
+    let app = Router::new().route(
+        "/repos/RingoPipe/strmflow/releases/latest",
+        get(move || {
+            let entered = entered_srv.clone();
+            let release = release_srv.clone();
+            let requests = requests_srv.clone();
+            async move {
+                requests.fetch_add(1, Ordering::SeqCst);
+                entered.notify_one();
+                release.notified().await;
+                Json(json!({
+                    "tag_name": "v0.0.1",
+                    "html_url": "https://github.com/RingoPipe/strmflow/releases/tag/v0.0.1",
+                    "body": "",
+                    "assets": []
+                }))
+            }
+        }),
+    );
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+
+    let mgr = Arc::new(UpdateManager::new().with_github_api_base(format!("http://{}", addr)));
+    let cfg = AppConfig::default();
+
+    let mgr_first = mgr.clone();
+    let cfg_first = cfg.clone();
+    let first = tokio::spawn(async move {
+        mgr_first
+            .apply_update(&cfg_first, Some("stable"), false, false, false, || {})
+            .await
+    });
+
+    entered.notified().await;
+    assert!(mgr.is_applying());
+
+    let err = mgr
+        .apply_update(&cfg, Some("stable"), false, false, false, || {})
+        .await
+        .expect_err("concurrent apply_update must be rejected");
+    assert!(err.to_string().contains("已有更新任务正在执行中"));
+    assert_eq!(requests.load(Ordering::SeqCst), 1);
+
+    release.notify_one();
+    let _ = first.await.expect("first task should not panic");
+    assert!(!mgr.is_applying());
+}
+
+#[tokio::test]
+async fn test_apply_update_releases_lock_when_future_is_dropped() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use tokio::sync::Notify;
+
+    let entered = Arc::new(Notify::new());
+    let requests = Arc::new(AtomicUsize::new(0));
+
+    let entered_srv = entered.clone();
+    let requests_srv = requests.clone();
+
+    let app = Router::new().route(
+        "/repos/RingoPipe/strmflow/releases/latest",
+        get(move || {
+            let entered = entered_srv.clone();
+            let requests = requests_srv.clone();
+            async move {
+                let call_idx = requests.fetch_add(1, Ordering::SeqCst);
+                if call_idx == 0 {
+                    entered.notify_one();
+                    std::future::pending::<()>().await;
+                }
+                Json(json!({
+                    "tag_name": "v0.0.1",
+                    "html_url": "https://github.com/RingoPipe/strmflow/releases/tag/v0.0.1",
+                    "body": "",
+                    "assets": []
+                }))
+            }
+        }),
+    );
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+
+    let mgr = Arc::new(UpdateManager::new().with_github_api_base(format!("http://{}", addr)));
+    let cfg = AppConfig::default();
+
+    let mgr_task = mgr.clone();
+    let cfg_task = cfg.clone();
+    let handle = tokio::spawn(async move {
+        let _ = mgr_task
+            .apply_update(&cfg_task, Some("stable"), false, false, false, || {})
+            .await;
+    });
+
+    entered.notified().await;
+    assert!(mgr.is_applying());
+
+    handle.abort();
+    let join_err = handle
+        .await
+        .expect_err("aborted task should return cancellation error");
+    assert!(join_err.is_cancelled());
+
+    assert!(!mgr.is_applying());
+
+    // Subsequent call must acquire the lock and reach the upstream endpoint.
+    let retry_res = mgr
+        .apply_update(&cfg, Some("stable"), false, false, false, || {})
+        .await;
+    if let Err(ref err) = retry_res {
+        assert!(!err.to_string().contains("已有更新任务正在执行中"));
+    }
+    assert_eq!(requests.load(Ordering::SeqCst), 2);
+    assert!(!mgr.is_applying());
+}
+
+#[test]
+fn test_apply_guard_releases_lock_on_panic() {
+    let mgr = UpdateManager::new();
+    let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let _guard = mgr.try_acquire_apply_guard().expect("acquire apply guard");
+        assert!(mgr.is_applying());
+        panic!("simulated panic inside apply_update");
+    }));
+
+    assert!(panicked.is_err());
+    assert!(!mgr.is_applying());
+    assert!(mgr.try_acquire_apply_guard().is_some());
+}
+
+#[tokio::test]
+async fn test_apply_update_recovers_after_restart_lease_expires() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let requests = Arc::new(AtomicUsize::new(0));
+    let requests_srv = requests.clone();
+
+    let app = Router::new().route(
+        "/repos/RingoPipe/strmflow/releases/latest",
+        get(move || {
+            let requests = requests_srv.clone();
+            async move {
+                requests.fetch_add(1, Ordering::SeqCst);
+                Json(json!({
+                    "tag_name": "v0.0.1",
+                    "html_url": "https://github.com/RingoPipe/strmflow/releases/tag/v0.0.1",
+                    "body": "",
+                    "assets": []
+                }))
+            }
+        }),
+    );
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+
+    let lease = Duration::from_millis(50);
+    let mgr = UpdateManager::new()
+        .with_github_api_base(format!("http://{}", addr))
+        .with_restart_lease(lease);
+    let cfg = AppConfig::default();
+
+    let guard = mgr.try_acquire_apply_guard().expect("acquire apply guard");
+    let restart_res = mgr
+        .finish_apply(
+            guard,
+            Ok(UpdateApplyResult {
+                started: true,
+                will_restart: true,
+                capability: UpdateCapability::WatchtowerApi,
+                target_version: "v9.9.9".to_string(),
+                message: "triggered watchtower".to_string(),
+            }),
+        )
+        .expect("finish_apply with will_restart");
+    assert!(restart_res.will_restart);
+    assert!(mgr.is_applying());
+
+    // Active restart lease must still reject concurrent retries.
+    let err = mgr
+        .apply_update(&cfg, Some("stable"), false, false, false, || {})
+        .await
+        .expect_err("active restart lease should block retry");
+    assert!(err.to_string().contains("已有更新任务正在执行中"));
+    assert_eq!(requests.load(Ordering::SeqCst), 0);
+
+    tokio::time::sleep(Duration::from_millis(80)).await;
+    assert!(!mgr.is_applying());
+
+    // Re-enter RestartPending and verify apply_update atomically expires a stale lease
+    // without requiring a prior is_applying call.
+    let guard = mgr
+        .try_acquire_apply_guard()
+        .expect("re-acquire apply guard");
+    mgr.finish_apply(
+        guard,
+        Ok(UpdateApplyResult {
+            started: true,
+            will_restart: true,
+            capability: UpdateCapability::DockerSocket,
+            target_version: "v9.9.9".to_string(),
+            message: "recreating container".to_string(),
+        }),
+    )
+    .expect("finish_apply second restart");
+
+    tokio::time::sleep(Duration::from_millis(80)).await;
+
+    let retry_res = mgr
+        .apply_update(&cfg, Some("stable"), false, false, false, || {})
+        .await;
+    if let Err(ref err) = retry_res {
+        assert!(!err.to_string().contains("已有更新任务正在执行中"));
+    }
+    assert_eq!(requests.load(Ordering::SeqCst), 1);
+    assert!(!mgr.is_applying());
+}
