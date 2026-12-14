@@ -31,11 +31,13 @@ export const authApi = {
   getConfig: (opts?: ApiRequestOptions) => req<AppConfig>('/api/config', { signal: opts?.signal }),
   saveConfig: (cfg: AppConfig) =>
     req<AppConfig>('/api/config', { method: 'PUT', body: JSON.stringify(cfg) }),
-  getDashboardMedia: (opts?: ApiRequestOptions & { includeEmby?: boolean }) =>
-    req<DashboardMediaResp>(
-      opts?.includeEmby === false
-        ? '/api/dashboard/media?include_emby=false'
-        : '/api/dashboard/media',
-      { signal: opts?.signal }
-    ),
+  getDashboardMedia: (opts?: ApiRequestOptions & { includeEmby?: boolean; force?: boolean }) => {
+    const params = new URLSearchParams();
+    if (opts?.includeEmby === false) params.set('include_emby', 'false');
+    if (opts?.force) params.set('force', 'true');
+    const qs = params.toString();
+    return req<DashboardMediaResp>(qs ? `/api/dashboard/media?${qs}` : '/api/dashboard/media', {
+      signal: opts?.signal,
+    });
+  },
 };

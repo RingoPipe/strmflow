@@ -28,6 +28,8 @@ function renderTab(overrides: Partial<React.ComponentProps<typeof EmbyForceRefre
     onChangePath: vi.fn(),
     onChangeReplaceAllMeta: vi.fn(),
     onChangeReplaceAllImages: vi.fn(),
+    onChangeSyncExternalSubtitles: vi.fn(),
+    onChangeExtractMissingMediaInfo: vi.fn(),
     onForceRefresh: vi.fn(async () => {}),
   };
 
@@ -38,6 +40,8 @@ function renderTab(overrides: Partial<React.ComponentProps<typeof EmbyForceRefre
       forcePath=""
       replaceAllMeta={false}
       replaceAllImages={true}
+      syncExternalSubtitles={false}
+      extractMissingMediaInfo={false}
       forcing={false}
       forceLogs={[]}
       {...callbacks}
@@ -73,8 +77,12 @@ describe('EmbyForceRefreshTab', () => {
 
     const metaSwitch = screen.getByRole('switch', { name: /覆盖现有元数据/ });
     const imgSwitch = screen.getByRole('switch', { name: /重刷海报图片/ });
+    const subSwitch = screen.getByRole('switch', { name: /同步外挂字幕/ });
+    const extractSwitch = screen.getByRole('switch', { name: /顺带提取缺失的媒体信息/ });
     expect(metaSwitch).toHaveAttribute('aria-checked', 'false');
     expect(imgSwitch).toHaveAttribute('aria-checked', 'true');
+    expect(subSwitch).toHaveAttribute('aria-checked', 'false');
+    expect(extractSwitch).toHaveAttribute('aria-checked', 'false');
 
     await user.click(metaSwitch);
     expect(onChangeReplaceAllMeta).toHaveBeenCalledWith(true);

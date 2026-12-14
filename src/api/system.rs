@@ -313,6 +313,8 @@ fn default_true() -> bool {
 struct DashboardMediaQuery {
     #[serde(default = "default_true")]
     include_emby: bool,
+    #[serde(default)]
+    force: bool,
 }
 
 async fn get_dashboard_media(
@@ -347,7 +349,7 @@ async fn get_dashboard_media(
     let (emby_summaries, latest_items, title_poster_map) = st
         .coord
         .dispatcher
-        .fetch_emby_dashboard_snapshot(&cfg.emby_servers, 16)
+        .fetch_emby_dashboard_snapshot_cached(&cfg.emby_servers, 16, query.force)
         .await;
 
     let (mut recent_added, mut recent_deleted, (today_added_count, today_deleted_count)) = st
@@ -382,9 +384,16 @@ async fn get_dashboard_media(
     }))
 }
 
+#[derive(Deserialize)]
+struct EmbyPosterQuery {
+    #[serde(default)]
+    tag: Option<String>,
+}
+
 async fn proxy_emby_poster(
     State(st): State<ApiState>,
     AxumPath((server_id, item_id)): AxumPath<(String, String)>,
+    Query(query): Query<EmbyPosterQuery>,
 ) -> Response {
     let cfg = match st.coord.db.load_config() {
         Ok(c) => c,
@@ -393,15 +402,27 @@ async fn proxy_emby_poster(
     let Some(srv) = cfg.emby_servers.iter().find(|s| s.id == server_id) else {
         return StatusCode::NOT_FOUND.into_response();
     };
-    match st.coord.dispatcher.proxy_emby_poster(srv, &item_id).await {
+    let valid_tag = query
+        .tag
+        .as_deref()
+        .map(str::trim)
+        .filter(|t| crate::integrations::IntegrationDispatcher::is_valid_poster_tag(t));
+    let cache_control = if valid_tag.is_some() {
+        "private, max-age=604800, immutable"
+    } else {
+        "private, max-age=3600, stale-while-revalidate=600"
+    };
+    match st
+        .coord
+        .dispatcher
+        .proxy_emby_poster_cached(srv, &item_id, valid_tag, true)
+        .await
+    {
         Ok((bytes, ctype)) => (
             [
                 (header::CONTENT_TYPE, ctype),
                 (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
-                (
-                    header::CACHE_CONTROL,
-                    "private, max-age=3600, stale-while-revalidate=600",
-                ),
+                (header::CACHE_CONTROL, cache_control),
             ],
             bytes,
         )
