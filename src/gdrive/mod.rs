@@ -18,7 +18,7 @@ pub use calibration::{
 #[allow(unused_imports)]
 pub use drive::{DriveChangeEntry, SharedDriveBrief, WatchRegistration};
 #[allow(unused_imports)]
-pub use pool::{AccountCallGuard, PoolCallCtx, PoolErrorKind};
+pub use pool::{AccountCallGuard, PoolCallCtx, PoolErrorKind, DEFAULT_DRIVE_DENIAL_TTL};
 #[allow(unused_imports)]
 pub use tree::{PooledPullPlan, PooledPullResult, TimeShard};
 
@@ -29,7 +29,9 @@ use parking_lot::{Mutex, RwLock};
 use reqwest::{Client, Proxy};
 use rsa::pkcs1v15::SigningKey;
 use sha2::Sha256;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
+#[cfg(test)]
+use std::collections::HashSet;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -53,7 +55,8 @@ pub(in crate::gdrive) struct AccountRuntimeState {
     pub(in crate::gdrive) consecutive_failures: u32,
     pub(in crate::gdrive) cooldown_until: Option<Instant>,
     pub(in crate::gdrive) dead_reason: Option<String>,
-    pub(in crate::gdrive) denied_drives: HashSet<String>,
+    pub(in crate::gdrive) read_denied_drives: HashMap<String, Instant>,
+    pub(in crate::gdrive) write_denied_drives: HashMap<String, Instant>,
 }
 
 struct CachedSigningKey {
@@ -89,6 +92,7 @@ struct HubInner {
     transport: RwLock<TransportState>,
     qps_limit: AtomicU64,
     calibration_interval: RwLock<Duration>,
+    drive_denial_ttl: RwLock<Duration>,
     retry_backoff_override_ms: RwLock<Option<u64>>,
     reconfigure_lock: Mutex<()>,
     // Auth subsystem
@@ -314,6 +318,7 @@ impl GoogleDriveHub {
                 }),
                 qps_limit: AtomicU64::new(qps_limit.max(0.5).to_bits()),
                 calibration_interval: RwLock::new(DEFAULT_CALIBRATION_INTERVAL),
+                drive_denial_ttl: RwLock::new(DEFAULT_DRIVE_DENIAL_TTL),
                 retry_backoff_override_ms: RwLock::new(None),
                 reconfigure_lock: Mutex::new(()),
                 tokens: RwLock::new(HashMap::new()),
@@ -518,7 +523,8 @@ impl GoogleDriveHub {
             st.cooldown_until = None;
             st.dead_reason = None;
             st.consecutive_failures = 0;
-            st.denied_drives.clear();
+            st.read_denied_drives.clear();
+            st.write_denied_drives.clear();
         }
     }
 
@@ -546,7 +552,8 @@ impl GoogleDriveHub {
                     st.cooldown_until = None;
                     st.dead_reason = None;
                     st.consecutive_failures = 0;
-                    st.denied_drives.clear();
+                    st.read_denied_drives.clear();
+                    st.write_denied_drives.clear();
                 }
             }
         }
@@ -578,7 +585,13 @@ impl GoogleDriveHub {
                     "healthy".to_string()
                 };
                 let mut denied: Vec<String> = st
-                    .map(|s| s.denied_drives.iter().cloned().collect())
+                    .map(|s| {
+                        s.read_denied_drives
+                            .iter()
+                            .filter(|(_, &until)| until > now)
+                            .map(|(drive_id, _)| drive_id.clone())
+                            .collect()
+                    })
                     .unwrap_or_default();
                 denied.sort();
                 AccountHealthSnapshot {
@@ -626,6 +639,15 @@ impl GoogleDriveHub {
 
     pub fn calibration_interval(&self) -> Duration {
         *self.inner.calibration_interval.read()
+    }
+
+    #[doc(hidden)]
+    pub fn set_drive_denial_ttl(&self, ttl: Duration) {
+        *self.inner.drive_denial_ttl.write() = ttl;
+    }
+
+    pub fn drive_denial_ttl(&self) -> Duration {
+        *self.inner.drive_denial_ttl.read()
     }
 
     #[doc(hidden)]
