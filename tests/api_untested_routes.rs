@@ -303,7 +303,7 @@ async fn test_drives_untested_http_routes() {
     let dup_json: Value = dup_ok.json().await.unwrap();
     assert!(dup_json["duplicate_dir_groups"].as_u64().unwrap() >= 1);
 
-    // POST /api/drives/:id/dedupe (dry-run happy path + invalid drive rejection)
+    // POST /api/drives/:id/dedupe (404 on missing drive + dry-run happy path)
     let dedupe_bad = srv
         .client
         .post(srv.url("/api/drives/missing-drive/dedupe"))
@@ -311,7 +311,7 @@ async fn test_drives_untested_http_routes() {
         .send()
         .await
         .unwrap();
-    assert_eq!(dedupe_bad.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(dedupe_bad.status(), StatusCode::NOT_FOUND);
     let dedupe_ok = srv
         .client
         .post(srv.url("/api/drives/drv-1/dedupe"))
@@ -331,7 +331,7 @@ async fn test_drives_untested_http_routes() {
         .send()
         .await
         .unwrap();
-    assert_eq!(start_bad.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(start_bad.status(), StatusCode::NOT_FOUND);
     let start_ok = srv
         .client
         .post(srv.url("/api/drives/drv-1/dedupe/start"))
@@ -400,7 +400,7 @@ async fn test_drives_untested_http_routes() {
         .send()
         .await
         .unwrap();
-    assert_eq!(inc_bad.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(inc_bad.status(), StatusCode::NOT_FOUND);
     srv.harness.mock.push_changes(MockResponse::ok(json!({
         "changes": [],
         "newStartPageToken": "tok_101"
@@ -420,7 +420,7 @@ async fn test_drives_untested_http_routes() {
         .send()
         .await
         .unwrap();
-    assert_eq!(pull_bad.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(pull_bad.status(), StatusCode::NOT_FOUND);
     srv.harness.mock.push_files(MockResponse::ok(json!({
         "files": [
             drive_folder_json("fld-a", "drv-1", "Movies"),
