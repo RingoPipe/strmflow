@@ -617,10 +617,11 @@ fn app_config_minimal_and_legacy_json_defaults_and_roundtrip() {
 
     // 2) Legacy partial nested config JSON (omitting newer fields added in later versions)
     let legacy_json = json!({
+        "auth": {
+            "username": "legacy-admin"
+        },
         "server": {
-            "public_url": "https://strm.example.com",
-            "gd_webhook_path": "/hooks/gd",
-            "gd_webhook_secret": "legacy-secret-123"
+            "public_url": "https://strm.example.com"
         },
         "google": {
             "proxy_url": "socks5://127.0.0.1:1080"
@@ -628,6 +629,15 @@ fn app_config_minimal_and_legacy_json_defaults_and_roundtrip() {
         "oauth_draft": {
             "client_id": "legacy-cid"
         },
+        "logging": {
+            "log_level": "debug"
+        },
+        "mount_checks": [
+            {
+                "id": "chk-legacy",
+                "name": "Legacy Mount"
+            }
+        ],
         "telegram": {
             "enabled": true,
             "bot_token": "123:ABC"
@@ -639,16 +649,45 @@ fn app_config_minimal_and_legacy_json_defaults_and_roundtrip() {
             "enabled": true,
             "url": "https://notify.example.com/push"
         },
+        "emby_servers": [
+            {
+                "id": "emby-legacy",
+                "name": "Legacy Emby",
+                "enabled": true,
+                "host": "http://127.0.0.1:8096"
+            }
+        ],
+        "emby_webhook": {
+            "sync_delete_exclude_dirs": "/Protected"
+        },
+        "outbound_webhooks": [
+            {
+                "id": "wh-legacy",
+                "name": "Legacy Webhook",
+                "enabled": true,
+                "url": "http://127.0.0.1:9999/hook"
+            }
+        ],
         "strm_defaults": {
             "default_strm_output_root": "/Media/STRM"
-        }
+        },
+        "file_manager_roots": [
+            {
+                "path": "/Media/Library"
+            }
+        ]
     });
 
     let cfg: AppConfig =
         serde_json::from_value(legacy_json).expect("legacy partial AppConfig must deserialize");
+    assert!(cfg.auth.enabled);
+    assert_eq!(cfg.auth.username, "legacy-admin");
+    assert!(cfg.auth.password.is_empty());
+    assert!(cfg.auth.api_token.is_empty());
+
     assert_eq!(cfg.server.public_url, "https://strm.example.com");
-    assert_eq!(cfg.server.gd_webhook_path, "/hooks/gd");
-    assert_eq!(cfg.server.gd_webhook_secret, "legacy-secret-123");
+    assert_eq!(cfg.server.gd_webhook_path, "/gd-webhook");
+    assert!(cfg.server.gd_webhook_secret.is_empty());
     assert!(!cfg.server.restrict_to_domain);
     assert!(!cfg.server.ssl_enabled);
     assert_eq!(cfg.server.debounce_seconds, 5);
@@ -665,6 +704,19 @@ fn app_config_minimal_and_legacy_json_defaults_and_roundtrip() {
 
     assert_eq!(cfg.oauth_draft.client_id, "legacy-cid");
     assert_eq!(cfg.oauth_draft.scope_mode, "readonly");
+
+    assert_eq!(cfg.logging.log_level, "debug");
+    assert!(cfg.logging.log_save_enabled);
+    assert_eq!(cfg.logging.log_dir, "./logs");
+    assert_eq!(cfg.logging.log_max_size_mb, 10);
+    assert!(cfg.logging.cleanup_enabled);
+    assert_eq!(cfg.logging.retention_days, 7);
+    assert_eq!(cfg.logging.cleanup_cron, "0 3 * * *");
+
+    assert_eq!(cfg.mount_checks.len(), 1);
+    assert!(cfg.mount_checks[0].enabled);
+    assert!(cfg.mount_checks[0].sign_file.is_empty());
+
     assert!(cfg.telegram.enabled);
     assert!(cfg.telegram.use_google_proxy);
     assert!(cfg.telegram.notify_circuit_breaker);
@@ -672,11 +724,66 @@ fn app_config_minimal_and_legacy_json_defaults_and_roundtrip() {
     assert_eq!(cfg.wechat.touser, "@all");
     assert_eq!(cfg.wechat.proxy_url, "https://qyapi.weixin.qq.com");
     assert_eq!(cfg.custom_notify.method, "POST");
+
+    assert_eq!(cfg.emby_servers.len(), 1);
+    assert!(cfg.emby_servers[0].api_key.is_empty());
+    assert_eq!(cfg.emby_servers[0].time_delay, 1);
+
+    assert!(cfg.emby_webhook.callback_secret.is_empty());
+    assert!(cfg.emby_webhook.push_library_new_to_notify);
+    assert!(!cfg.emby_webhook.sync_delete_enabled);
+    assert_eq!(cfg.emby_webhook.sync_delete_exclude_dirs, "/Protected");
+
+    assert_eq!(cfg.outbound_webhooks.len(), 1);
+    assert_eq!(cfg.outbound_webhooks[0].format, WebhookFormat::NativeJson);
+    assert_eq!(WebhookFormat::default(), WebhookFormat::NativeJson);
+    assert_eq!(cfg.outbound_webhooks[0].timeout_seconds, 60);
+
     assert_eq!(cfg.strm_defaults.default_strm_output_root, "/Media/STRM");
     assert_eq!(
         cfg.strm_defaults.default_cloud_link_type,
         CloudLinkType::Cd2
     );
+
+    assert_eq!(cfg.file_manager_roots.len(), 1);
+    assert!(cfg.file_manager_roots[0].id.is_empty());
+    assert!(cfg.file_manager_roots[0].name.is_empty());
+    assert_eq!(cfg.file_manager_roots[0].path, "/Media/Library");
+
+    // Empty nested objects must also deserialize cleanly with per-field defaults
+    let empty_nested: AppConfig = serde_json::from_value(json!({
+        "auth": {},
+        "server": {},
+        "logging": {},
+        "emby_webhook": {},
+        "file_manager_roots": [{}]
+    }))
+    .expect("empty nested AppConfig sections must deserialize");
+    assert!(empty_nested.auth.enabled);
+    assert_eq!(empty_nested.auth.username, "admin");
+    assert!(empty_nested.auth.password.is_empty());
+    assert!(empty_nested.auth.api_token.is_empty());
+    assert!(empty_nested.server.public_url.is_empty());
+    assert_eq!(empty_nested.server.gd_webhook_path, "/gd-webhook");
+    assert!(empty_nested.server.gd_webhook_secret.is_empty());
+    assert_eq!(empty_nested.logging.log_level, "info");
+    assert!(empty_nested.logging.log_save_enabled);
+    assert_eq!(empty_nested.logging.log_dir, "./logs");
+    assert_eq!(empty_nested.logging.log_max_size_mb, 10);
+    assert!(empty_nested.logging.cleanup_enabled);
+    assert_eq!(empty_nested.logging.retention_days, 7);
+    assert_eq!(empty_nested.logging.cleanup_cron, "0 3 * * *");
+    assert!(empty_nested.emby_webhook.callback_secret.is_empty());
+    assert!(empty_nested.emby_webhook.push_library_new_to_notify);
+    assert!(!empty_nested.emby_webhook.sync_delete_enabled);
+    assert!(empty_nested
+        .emby_webhook
+        .sync_delete_exclude_dirs
+        .is_empty());
+    assert_eq!(empty_nested.file_manager_roots.len(), 1);
+    assert!(empty_nested.file_manager_roots[0].id.is_empty());
+    assert!(empty_nested.file_manager_roots[0].name.is_empty());
+    assert!(empty_nested.file_manager_roots[0].path.is_empty());
 
     // 3) Full round-trip serialization integrity
     let serialized = serde_json::to_string(&cfg).expect("serialize AppConfig");

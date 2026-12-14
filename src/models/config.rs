@@ -121,8 +121,11 @@ impl Default for UpdateConfig {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct FileManagerRoot {
+    #[serde(default)]
     pub id: String,
+    #[serde(default)]
     pub name: String,
+    #[serde(default)]
     pub path: String,
 }
 
@@ -332,10 +335,18 @@ pub fn verify_password(candidate: &str, stored: &str) -> bool {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AuthConfig {
+    #[serde(default = "super::default_true")]
     pub enabled: bool,
+    #[serde(default = "default_auth_username")]
     pub username: String,
+    #[serde(default)]
     pub password: String,
+    #[serde(default)]
     pub api_token: String,
+}
+
+fn default_auth_username() -> String {
+    "admin".to_string()
 }
 
 impl AuthConfig {
@@ -379,10 +390,13 @@ impl Default for AuthConfig {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ServerConfig {
+    #[serde(default)]
     pub public_url: String,
     #[serde(default)]
     pub oauth_redirect_uri: String,
+    #[serde(default = "default_gd_webhook_path")]
     pub gd_webhook_path: String,
+    #[serde(default)]
     pub gd_webhook_secret: String,
     #[serde(default)]
     pub restrict_to_domain: bool,
@@ -410,6 +424,9 @@ pub struct ServerConfig {
     pub outbound_allowlist: Vec<String>,
 }
 
+fn default_gd_webhook_path() -> String {
+    "/gd-webhook".to_string()
+}
 fn default_debounce() -> u64 {
     5
 }
@@ -529,25 +546,48 @@ impl Default for OAuthAppDraft {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct LoggingConfig {
+    #[serde(default = "default_log_level")]
     pub log_level: String, // "quiet" | "info" | "debug"
+    #[serde(default = "super::default_true")]
     pub log_save_enabled: bool,
+    #[serde(default = "default_log_dir")]
     pub log_dir: String,
+    #[serde(default = "default_log_max_size_mb")]
     pub log_max_size_mb: u64,
+    #[serde(default = "super::default_true")]
     pub cleanup_enabled: bool,
+    #[serde(default = "default_log_retention_days")]
     pub retention_days: u64,
+    #[serde(default = "default_log_cleanup_cron")]
     pub cleanup_cron: String,
+}
+
+fn default_log_level() -> String {
+    "info".to_string()
+}
+fn default_log_dir() -> String {
+    "./logs".to_string()
+}
+fn default_log_max_size_mb() -> u64 {
+    10
+}
+fn default_log_retention_days() -> u64 {
+    7
+}
+fn default_log_cleanup_cron() -> String {
+    "0 3 * * *".to_string()
 }
 
 impl Default for LoggingConfig {
     fn default() -> Self {
         Self {
-            log_level: "info".to_string(),
+            log_level: default_log_level(),
             log_save_enabled: true,
-            log_dir: "./logs".to_string(),
-            log_max_size_mb: 10,
+            log_dir: default_log_dir(),
+            log_max_size_mb: default_log_max_size_mb(),
             cleanup_enabled: true,
-            retention_days: 7,
-            cleanup_cron: "0 3 * * *".to_string(),
+            retention_days: default_log_retention_days(),
+            cleanup_cron: default_log_cleanup_cron(),
         }
     }
 }
@@ -556,6 +596,7 @@ impl Default for LoggingConfig {
 pub struct CloudStatusRule {
     pub id: String,
     pub name: String,
+    #[serde(default = "super::default_true")]
     pub enabled: bool,
     #[serde(default)]
     pub sign_file: String,
