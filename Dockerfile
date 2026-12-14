@@ -16,18 +16,23 @@ RUN pnpm run build
 # Stage 2: Build Single-Binary Rust Backend with Embedded UI (`rust-embed`)
 # =============================================================================
 FROM rust:1.100.1-bookworm AS rust-builder
-ARG TARGETARCH
 WORKDIR /build
 COPY Cargo.toml Cargo.lock ./
 COPY vendor ./vendor
 
-# Pre-compile third-party crates and bundled SQLite against Cargo.lock
-RUN --mount=type=cache,id=cargo-registry,target=/usr/local/cargo/registry \
-    --mount=type=cache,id=cargo-git,target=/usr/local/cargo/git \
-    --mount=type=cache,id=cargo-target-${TARGETARCH},target=/build/target \
-    mkdir -p src && printf 'fn main() {}\n' > src/main.rs \
+# Pre-compile third-party crates and bundled SQLite into an image layer so
+# GitHub Actions (type=gha,mode=max) reuses compiled dependencies across runs
+RUN mkdir -p src \
+    && printf '' > src/lib.rs \
+    && printf 'fn main() {}\n' > src/main.rs \
     && cargo build --release --locked \
-    && rm -rf src /build/target/release/strmflow /build/target/release/deps/strmflow*
+    && rm -rf src \
+        /build/target/release/strmflow \
+        /build/target/release/strmflow.d \
+        /build/target/release/libstrmflow* \
+        /build/target/release/deps/strmflow* \
+        /build/target/release/deps/libstrmflow* \
+        /build/target/release/.fingerprint/strmflow-*
 
 ARG STRMFLOW_BUILD_COMMIT=unknown
 ARG STRMFLOW_BUILD_CHANNEL=stable
@@ -37,13 +42,10 @@ ENV STRMFLOW_BUILD_COMMIT=${STRMFLOW_BUILD_COMMIT} \
 COPY build.rs ./
 COPY src ./src
 COPY --from=web-builder /build/web/dist ./web/dist
-RUN --mount=type=cache,id=cargo-registry,target=/usr/local/cargo/registry \
-    --mount=type=cache,id=cargo-git,target=/usr/local/cargo/git \
-    --mount=type=cache,id=cargo-target-${TARGETARCH},target=/build/target \
-    rm -rf /build/target/release/.fingerprint/strmflow-* /build/target/release/strmflow /build/target/release/deps/strmflow* \
-    && touch src/main.rs \
+RUN touch src/lib.rs src/main.rs \
     && cargo build --release --locked \
-    && cp /build/target/release/strmflow /build/strmflow
+    && cp /build/target/release/strmflow /build/strmflow \
+    && rm -rf /build/target
 
 # =============================================================================
 # Stage 3: Production Runtime (~150MB Debian Bookworm Slim + CA Certs & TZData)
