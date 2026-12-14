@@ -1,5 +1,5 @@
 use crate::models::DownstreamChangeEvent;
-use crate::path_utils::{is_strict_descendant_path, norm_slash_path, parent_slash_path};
+use crate::path_utils::{norm_slash_path, parent_slash_path, AncestorPrefixSet};
 use std::collections::{HashMap, HashSet};
 
 const BULK_CREATE_COLLAPSE_THRESHOLD: usize = 3;
@@ -45,20 +45,17 @@ fn dedup_events(events: &[DownstreamChangeEvent]) -> Vec<DownstreamChangeEvent> 
 }
 
 fn prune_covered_ancestors(list: Vec<DownstreamChangeEvent>) -> Vec<DownstreamChangeEvent> {
-    let dir_ancestors: Vec<String> = list
-        .iter()
-        .filter(|e| e.is_dir && !e.local_path.is_empty())
-        .map(|e| e.local_path.clone())
-        .collect();
+    let mut dir_ancestors = AncestorPrefixSet::new();
+    for ev in &list {
+        if ev.is_dir && !ev.local_path.is_empty() {
+            dir_ancestors.insert(&ev.local_path);
+        }
+    }
     if dir_ancestors.is_empty() {
         return list;
     }
     list.into_iter()
-        .filter(|e| {
-            !dir_ancestors
-                .iter()
-                .any(|anc| is_strict_descendant_path(&e.local_path, anc))
-        })
+        .filter(|e| !dir_ancestors.has_strict_ancestor(&e.local_path))
         .collect()
 }
 
@@ -223,8 +220,10 @@ pub fn optimize_deep_refresh_paths(
     collapsed.dedup();
 
     let mut kept: Vec<String> = Vec::new();
+    let mut kept_ancestors = AncestorPrefixSet::new();
     for cand in collapsed {
-        if !kept.iter().any(|anc| is_strict_descendant_path(&cand, anc)) {
+        if !kept_ancestors.has_strict_ancestor(&cand) {
+            kept_ancestors.insert(&cand);
             kept.push(cand);
         }
     }
