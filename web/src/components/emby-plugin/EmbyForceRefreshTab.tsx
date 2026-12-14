@@ -68,8 +68,8 @@ export function EmbyForceRefreshTab({
         <FormRow
           label="目录或文件路径"
           required
-          tip="支持本地 STRM、外挂字幕文件、剧集/季目录或 Emby 容器路径"
-          extra="填写本地 STRM 或字幕路径时自动套用路径映射；传目录时可批量同步目录下全部剧集。"
+          tip="兼容本地 STRM、STRM 内部挂载地址（如 /mnt/media/...）、云端路径/直链、外挂字幕文件、剧集/季目录及 Emby 容器路径"
+          extra="支持直接粘贴本地 STRM、挂载路径（如 /mnt/media/...）、云端路径或直链；自动换算为对应 STRM 并套用路径映射，传目录时批量同步全部剧集。"
         >
           <FieldInput
             value={forcePath}
