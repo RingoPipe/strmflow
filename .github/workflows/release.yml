@@ -178,7 +178,7 @@ jobs:
           if os.path.isfile("CHANGELOG.md"):
               text = open("CHANGELOG.md", encoding="utf-8").read()
               pat = re.compile(
-                  rf"^##\s+\[?v?{re.escape(bare)}\]?[^\n]*\n(.*?)(?=^##\s+|\Z)",
+                  rf"^##\s+\[?v?{re.escape(bare)}\]?(?:\s|$)[^\n]*\n(.*?)(?=^##\s+|\Z)",
                   re.M | re.S,
               )
               m = pat.search(text)
@@ -187,7 +187,7 @@ jobs:
 
           prev_tag = ""
           tags = subprocess.check_output(
-              ["git", "tag", "--sort=-v:refname", "v*"], text=True
+              ["git", "tag", "-l", "--sort=-v:refname", "v*"], text=True
           ).splitlines()
           for idx, t in enumerate(tags):
               if t == version and idx + 1 < len(tags):
@@ -244,5 +244,6 @@ jobs:
         with:
           body_path: release_body.md
           generate_release_notes: false
+          prerelease: ${{ contains(github.ref_name, '-') }}
           fail_on_unmatched_files: true
           files: release-assets/*
