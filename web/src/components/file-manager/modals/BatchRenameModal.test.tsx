@@ -330,4 +330,64 @@ describe('BatchRenameModal', () => {
     });
     expect(results.violations).toEqual([]);
   });
+
+  it('supports visual chip template builder with presets, manual overrides, and stacked diff preview', async () => {
+    const user = userEvent.setup();
+    const longOld = '「凭你也想讨伐魔王？」被勇者小队逐出队伍，只好在王都自在过活 S01E01.mkv';
+    const longNew =
+      '「凭你也想讨伐魔王？」被勇者小队逐出队伍，只好在王都自在过活 (2025) - S01E01.BDRip.mkv';
+    const calls = installFetchRouter({
+      'POST /api/fm/batch-rename/preview': () => [
+        {
+          id: 'f1',
+          old_name: longOld,
+          new_name: longNew,
+          changed: true,
+          conflict: null,
+        },
+      ],
+    });
+
+    render(
+      <BatchRenameModal
+        medium="gdrive"
+        driveId="drv-1"
+        items={[makeFmEntry({ id: 'f1', name: longOld })]}
+        onClose={vi.fn()}
+        onDone={vi.fn()}
+        notify={vi.fn()}
+      />
+    );
+
+    const templateTab = screen.getByRole('tab', { name: '积木模板' });
+    await user.click(templateTab);
+    expect(templateTab).toHaveAttribute('aria-selected', 'true');
+
+    await user.click(screen.getByRole('button', { name: '电影标准' }));
+    const yearInput = screen.getByLabelText('年份');
+    await user.type(yearInput, '2025');
+    const customInput = screen.getByLabelText('自定义占位符');
+    await user.type(customInput, 'BDRip');
+
+    await waitFor(() => {
+      const lastPreview = [...calls]
+        .reverse()
+        .find((c) => c.url === '/api/fm/batch-rename/preview');
+      expect(lastPreview?.body.rule.mode).toBe('template');
+      expect(Array.isArray(lastPreview?.body.rule.template_tokens)).toBe(true);
+      expect(lastPreview?.body.rule.field_overrides).toMatchObject({
+        year: '2025',
+        custom: 'BDRip',
+      });
+    });
+
+    expect(await screen.findByText(longNew)).toBeInTheDocument();
+    expect(screen.getByText('原')).toBeInTheDocument();
+    expect(screen.getByText('新')).toBeInTheDocument();
+
+    const results = await axe.run(screen.getByRole('dialog'), {
+      rules: { 'color-contrast': { enabled: false } },
+    });
+    expect(results.violations).toEqual([]);
+  });
 });

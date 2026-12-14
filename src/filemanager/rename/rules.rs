@@ -75,7 +75,7 @@ fn episode_generic_regex() -> &'static Regex {
     })
 }
 
-fn parse_episode_parts(stem: &str) -> (String, Option<u32>, Option<i32>, String) {
+pub(super) fn parse_episode_parts(stem: &str) -> (String, Option<u32>, Option<i32>, String) {
     // Standard S01E05 or S1E05
     if let Some(c) = episode_sxe_regex().captures(stem) {
         let title = c[1].trim_matches(['.', ' ', '-', '_']).to_string();
@@ -225,6 +225,7 @@ fn compute_single_new_name(
 ) -> String {
     let (stem, ext) = split_stem_ext(&item.name, item.is_dir);
     let raw = match rule.mode.as_str() {
+        "template" => super::template::apply_template_tokens_rule(&stem, &ext, idx, rule),
         "replace" => apply_replace_rule(item, &stem, &ext, rule, compiled_re),
         "affix" => apply_affix_rule(&stem, &ext, rule),
         "episode" => apply_episode_rule(&stem, &ext, idx, rule),

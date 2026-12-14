@@ -107,6 +107,8 @@ fn default_rename_rule(mode: &str) -> FmBatchRenameRule {
         start_num: 1,
         step: 1,
         template: String::new(),
+        template_tokens: Vec::new(),
+        field_overrides: Default::default(),
     }
 }
 

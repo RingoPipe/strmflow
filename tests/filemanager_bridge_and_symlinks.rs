@@ -381,6 +381,8 @@ async fn test_cloud_single_rename_and_batch_rename() {
                 start_num: 1,
                 step: 1,
                 template: "{title} {num}{ext}".into(),
+                template_tokens: Vec::new(),
+                field_overrides: Default::default(),
             },
         },
     )

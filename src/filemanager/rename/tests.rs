@@ -46,6 +46,8 @@ fn test_smart_batch_rename_episode_regex_and_conflict_detection() {
         start_num: 1,
         step: 1,
         template: "{title} S{season}E{ep}{tags}{ext}".into(),
+        template_tokens: Vec::new(),
+        field_overrides: Default::default(),
     };
     let rows = compute_batch_rename_preview(&items, &rule_ep, &siblings).unwrap();
     assert_eq!(rows[0].new_name, "葬送的芙莉莲 S01E01 [1080p].mkv");
@@ -199,6 +201,8 @@ async fn test_cached_episode_regex_case_insensitive_literal_and_async_preview() 
         start_num: 1,
         step: 1,
         template: "{title} S{season}E{ep}{ext}".into(),
+        template_tokens: Vec::new(),
+        field_overrides: Default::default(),
     };
     let ep_rows = preview_batch_rename(
         &coord,
