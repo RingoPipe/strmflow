@@ -6,6 +6,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [v0.2.2] - 2026-12-14
+
 ### ✨ 新功能 (Features)
 - **全局默认 OAuth 回调地址与动态路径接管**：系统设置「公网域名与 Webhook」新增「默认 OAuth 回调地址」，新建账号与原位重新授权自动继承且支持单次覆盖；后端自动接管配置的自定义回调路径（例如 `/api/auth/callback` 兼容旧 `gd-webhook` 客户端），免 404 自动回跳完成授权。
 - **全平台 Release 产物与规范命名**：发布产物覆盖 `linux-amd64`、`linux-arm64`、`windows-amd64`、`macos-arm64`、`macos-amd64` 五大平台，移除文件名中的 `unknown` 字段，并由 `CHANGELOG.md` 自动生成结构化 Release 说明。
