@@ -773,16 +773,6 @@ async fn put_config(
             continue;
         }
         filemanager::validate_mount_sign_file_lexical(&mount_policy, sign_file).map_err(fm_err)?;
-        if let Some(raw_dd) = st.coord.db.raw_data_dir() {
-            if mount_policy.data_dir.as_deref() != Some(raw_dd) {
-                let raw_policy = filemanager::MountSignFilePolicy {
-                    data_dir: Some(raw_dd.to_path_buf()),
-                    allowed_local_roots: mount_policy.allowed_local_roots.clone(),
-                };
-                filemanager::validate_mount_sign_file_lexical(&raw_policy, sign_file)
-                    .map_err(fm_err)?;
-            }
-        }
         if !rule.enabled {
             continue;
         }
