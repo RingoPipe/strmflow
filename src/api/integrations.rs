@@ -192,16 +192,29 @@ fn rewrite_video_ext_to_strm(rel: &str, strm_exts: &str) -> String {
     }
 }
 
-fn join_strm_target(strm_root: &Path, rel: &str, strm_exts: &str) -> String {
+fn join_strm_target(
+    strm_root: &Path,
+    task_strm_output_dir: &str,
+    rel: &str,
+    strm_exts: &str,
+) -> String {
+    let base_trimmed = task_strm_output_dir.trim();
+    let use_backslash = base_trimmed.contains('\\')
+        && !base_trimmed.contains('/')
+        && !base_trimmed.starts_with('/');
+    let sep = if use_backslash { "\\" } else { "/" };
     let root_raw = strm_root.to_string_lossy();
-    let root_clean = strip_trailing_slashes(&root_raw);
+    let root_norm = if use_backslash {
+        root_raw.replace('/', "\\")
+    } else {
+        root_raw.replace('\\', "/")
+    };
+    let root_clean = strip_trailing_slashes(&root_norm);
     let rel_clean = rel.trim_matches(['/', '\\']);
     if rel_clean.is_empty() {
         return root_clean;
     }
     let rewritten_rel = rewrite_video_ext_to_strm(rel_clean, strm_exts);
-    let use_backslash = root_clean.contains('\\') && !root_clean.contains('/');
-    let sep = if use_backslash { "\\" } else { "/" };
     let rel_joined = if use_backslash {
         rewritten_rel.replace('/', "\\")
     } else {
@@ -320,7 +333,12 @@ fn resolve_cloud_url_to_strm(
                             .as_ref()
                             .is_none_or(|(best_score, _)| score > *best_score)
                         {
-                            let target = join_strm_target(&strm_root, rel, &task.strm_exts);
+                            let target = join_strm_target(
+                                &strm_root,
+                                &task.strm_output_dir,
+                                rel,
+                                &task.strm_exts,
+                            );
                             best_mapping = Some((score, target));
                         }
                     }
@@ -438,7 +456,7 @@ fn resolve_manual_emby_refresh_path(
                     best_mount = Some((
                         score,
                         task.enabled,
-                        join_strm_target(&strm_root, rel, &task.strm_exts),
+                        join_strm_target(&strm_root, &task.strm_output_dir, rel, &task.strm_exts),
                     ));
                 }
             }
@@ -482,7 +500,12 @@ fn resolve_manual_emby_refresh_path(
                             best_cloud = Some((
                                 score,
                                 task.enabled,
-                                join_strm_target(&strm_root, rel, &task.strm_exts),
+                                join_strm_target(
+                                    &strm_root,
+                                    &task.strm_output_dir,
+                                    rel,
+                                    &task.strm_exts,
+                                ),
                             ));
                         }
                     }

@@ -29,6 +29,11 @@ RUN --mount=type=cache,id=cargo-registry,target=/usr/local/cargo/registry \
     && cargo build --release --locked \
     && rm -rf src /build/target/release/strmflow /build/target/release/deps/strmflow*
 
+ARG STRMFLOW_BUILD_COMMIT=unknown
+ARG STRMFLOW_BUILD_CHANNEL=stable
+ENV STRMFLOW_BUILD_COMMIT=${STRMFLOW_BUILD_COMMIT} \
+    STRMFLOW_BUILD_CHANNEL=${STRMFLOW_BUILD_CHANNEL}
+
 COPY build.rs ./
 COPY src ./src
 COPY --from=web-builder /build/web/dist ./web/dist

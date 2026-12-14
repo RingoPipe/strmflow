@@ -338,6 +338,9 @@ jobs:
           push: false
           tags: strmflow:release-test-${{ matrix.arch }}
           labels: ${{ steps.meta.outputs.labels }}
+          build-args: |
+            STRMFLOW_BUILD_COMMIT=${{ github.sha }}
+            STRMFLOW_BUILD_CHANNEL=${{ github.ref == 'refs/heads/dev' && 'dev' || 'stable' }}
           cache-from: type=gha,scope=docker-${{ matrix.arch }}
           cache-to: type=gha,mode=max,scope=docker-${{ matrix.arch }}
 
@@ -416,6 +419,9 @@ jobs:
           file: ./Dockerfile
           platforms: ${{ matrix.platform }}
           labels: ${{ steps.meta.outputs.labels }}
+          build-args: |
+            STRMFLOW_BUILD_COMMIT=${{ github.sha }}
+            STRMFLOW_BUILD_CHANNEL=${{ github.ref == 'refs/heads/dev' && 'dev' || 'stable' }}
           outputs: type=image,name=${{ steps.image.outputs.name }},push-by-digest=true,name-canonical=true,push=true
           cache-from: type=gha,scope=docker-${{ matrix.arch }}
 
@@ -448,6 +454,9 @@ jobs:
           file: ./Dockerfile
           platforms: ${{ matrix.platform }}
           labels: ${{ steps.meta.outputs.labels }}
+          build-args: |
+            STRMFLOW_BUILD_COMMIT=${{ github.sha }}
+            STRMFLOW_BUILD_CHANNEL=${{ github.ref == 'refs/heads/dev' && 'dev' || 'stable' }}
           outputs: type=image,name=${{ steps.dockerhub.outputs.image }},push-by-digest=true,name-canonical=true,push=true
           cache-from: type=gha,scope=docker-${{ matrix.arch }}
 

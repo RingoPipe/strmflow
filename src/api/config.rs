@@ -254,6 +254,8 @@ pub(super) fn redact_config(mut cfg: AppConfig) -> AppConfig {
         wh.clear_secret = false;
         redact_sensitive_headers(&mut wh.headers);
     }
+    cfg.update.watchtower_token.clear();
+    cfg.update.clear_watchtower_token = false;
     cfg
 }
 
@@ -421,6 +423,23 @@ fn prepare_preserved_config_secrets(
         }
         wh.clear_secret = false;
     }
+    if incoming.update.clear_watchtower_token {
+        incoming.update.watchtower_token.clear();
+    } else if incoming.update.watchtower_token.trim().is_empty()
+        && target_origin_matches(
+            &incoming.update.watchtower_url,
+            &existing.update.watchtower_url,
+        )
+    {
+        incoming.update.watchtower_token = existing.update.watchtower_token.clone();
+    }
+    incoming.update.clear_watchtower_token = false;
+    incoming.update.channel = match incoming.update.channel.trim().to_ascii_lowercase().as_str() {
+        "stable" => "stable".to_string(),
+        "dev" => "dev".to_string(),
+        _ => "auto".to_string(),
+    };
+    incoming.update.check_interval_hours = incoming.update.check_interval_hours.clamp(1, 168);
     PreparedConfigSecrets {
         config: incoming,
         pending_plaintext_password,
