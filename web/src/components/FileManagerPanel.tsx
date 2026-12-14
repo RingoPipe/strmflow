@@ -1,4 +1,4 @@
-import { Suspense, lazy, memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Columns2, FolderPlus, RefreshCw, PanelTop } from 'lucide-react';
 import type { DriveRecord, FmStorageMedium, SyncTask } from '../types';
 import { isAbortError } from '../api/client';
@@ -13,8 +13,10 @@ import {
 import { FilePaneView } from './file-manager/FilePaneView';
 import type { FmDragPayload, PaneLocation } from './file-manager/fileManagerTypes';
 import { getErrorMessage } from '../utils/error';
+import { createRetryableLazy } from './shell/retryableLazy';
+import { LazyModalSlot } from './ui/LazyModalSlot';
 
-const AddCustomRootModal = lazy(() =>
+const addCustomRootModalLoader = createRetryableLazy(() =>
   import('./file-manager/modals/AddCustomRootModal').then((m) => ({
     default: m.AddCustomRootModal,
   }))
@@ -233,14 +235,21 @@ export const FileManagerPanel = memo(function FileManagerPanel({
 
       <LazyModalPresence open={showAddRoot}>
         {(open) => (
-          <Suspense fallback={null}>
-            <AddCustomRootModal
-              open={open}
-              onClose={handleCloseAddRoot}
-              onAdded={handleRootAdded}
-              notify={notify}
-            />
-          </Suspense>
+          <LazyModalSlot
+            loader={addCustomRootModalLoader}
+            open={open}
+            label="添加本地常用目录"
+            contextDescription="当前文件浏览状态已保留"
+            onClose={handleCloseAddRoot}
+            render={(AddCustomRootModal) => (
+              <AddCustomRootModal
+                open={open}
+                onClose={handleCloseAddRoot}
+                onAdded={handleRootAdded}
+                notify={notify}
+              />
+            )}
+          />
         )}
       </LazyModalPresence>
     </div>
