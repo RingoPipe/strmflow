@@ -1108,6 +1108,89 @@ impl BisectionGate {
     }
 }
 
+struct CalibrationGate {
+    allow_before_scale_up: usize,
+    scale_up_released: AtomicBool,
+    scale_up_notify: Notify,
+    allow_after_scale_up: AtomicUsize,
+    backoff_released: AtomicBool,
+    backoff_notify: Notify,
+}
+
+impl CalibrationGate {
+    fn new(allow_before_scale_up: usize, allow_after_scale_up: usize) -> Self {
+        Self {
+            allow_before_scale_up,
+            scale_up_released: AtomicBool::new(false),
+            scale_up_notify: Notify::new(),
+            allow_after_scale_up: AtomicUsize::new(allow_after_scale_up),
+            backoff_released: AtomicBool::new(false),
+            backoff_notify: Notify::new(),
+        }
+    }
+
+    async fn wait_for_request<F: Fn() -> bool>(&self, shard_call: usize, is_rate_limited: F) {
+        if shard_call <= self.allow_before_scale_up {
+            return;
+        }
+        loop {
+            if self.scale_up_released.load(Ordering::SeqCst) {
+                break;
+            }
+            let notified = self.scale_up_notify.notified();
+            tokio::pin!(notified);
+            notified.as_mut().enable();
+            if self.scale_up_released.load(Ordering::SeqCst) {
+                break;
+            }
+            notified.await;
+        }
+        if is_rate_limited() {
+            return;
+        }
+        let mut rem = self.allow_after_scale_up.load(Ordering::SeqCst);
+        let claimed_post_scale_permit = loop {
+            if rem == 0 {
+                break false;
+            }
+            match self.allow_after_scale_up.compare_exchange_weak(
+                rem,
+                rem - 1,
+                Ordering::SeqCst,
+                Ordering::SeqCst,
+            ) {
+                Ok(_) => break true,
+                Err(cur) => rem = cur,
+            }
+        };
+        if claimed_post_scale_permit {
+            return;
+        }
+        loop {
+            if self.backoff_released.load(Ordering::SeqCst) {
+                return;
+            }
+            let notified = self.backoff_notify.notified();
+            tokio::pin!(notified);
+            notified.as_mut().enable();
+            if self.backoff_released.load(Ordering::SeqCst) {
+                return;
+            }
+            notified.await;
+        }
+    }
+
+    fn release_scale_up(&self) {
+        self.scale_up_released.store(true, Ordering::SeqCst);
+        self.scale_up_notify.notify_waiters();
+    }
+
+    fn release_backoff(&self) {
+        self.backoff_released.store(true, Ordering::SeqCst);
+        self.backoff_notify.notify_waiters();
+    }
+}
+
 struct ShardedMockState {
     files: Vec<MockDriveFile>,
     /// If set, requests with this Bearer token on shard queries return 404 (to test failover).
@@ -1121,6 +1204,8 @@ struct ShardedMockState {
     shard_gate: Mutex<Option<ShardGate>>,
     /// Optional gate holding the oldest open-bottom shard until sibling shards are served.
     bisection_gate: Option<Arc<BisectionGate>>,
+    /// Optional two-phase gate for deterministic live calibration rate-limit tests.
+    calibration_gate: Option<Arc<CalibrationGate>>,
     /// When set, paginates `/files` responses into slices of this size via `nextPageToken`.
     page_size_override: Option<usize>,
     /// When true, returns ascending `modifiedTime` even when `modifiedTime desc` is requested.
@@ -1147,6 +1232,7 @@ impl ShardedMockState {
             unordered_queries_seen: AtomicUsize::new(0),
             shard_gate: Mutex::new(None),
             bisection_gate: None,
+            calibration_gate: None,
             page_size_override: None,
             non_monotonic_order: false,
             inject_cross_shard_dup: false,
@@ -1258,6 +1344,11 @@ async fn handle_sharded_files(
                 json!({ "error": { "code": 400, "message": "Invalid Value: expired pageToken" } }),
             ),
         );
+    }
+
+    if let Some(ref cg) = state.calibration_gate {
+        cg.wait_for_request(shard_call, || state.rate_limit_tokens.lock().contains(&tok))
+            .await;
     }
 
     if state.rate_limit_tokens.lock().contains(&tok) {
@@ -1866,6 +1957,8 @@ async fn test_shared_drive_live_calibration_scale_up_plateau_lock_and_scale_down
 
     let hub = GoogleDriveHub::new_with_base_urls("", 15.0, &base_url, &base_url).unwrap();
     assert_eq!(hub.calibration_interval(), Duration::from_secs(4));
+    hub.set_calibration_interval(Duration::ZERO);
+    assert_eq!(hub.calibration_interval(), Duration::from_millis(10));
     hub.set_calibration_interval(Duration::from_millis(120));
     assert_eq!(hub.calibration_interval(), Duration::from_millis(120));
 
@@ -1951,28 +2044,28 @@ async fn test_shared_drive_live_calibration_rate_limit_backoff_and_lock() {
         })
         .collect();
 
+    let cal_gate = Arc::new(CalibrationGate::new(2, 1));
     let mut mock_state = ShardedMockState::new(files.clone());
     mock_state.page_size_override = Some(2);
+    mock_state.calibration_gate = Some(cal_gate.clone());
     let state = Arc::new(mock_state);
     let (base_url, _server) = spawn_sharded_mock(state.clone()).await;
 
-    let hub = GoogleDriveHub::new_with_base_urls("", 10.0, &base_url, &base_url).unwrap();
+    let hub = GoogleDriveHub::new_with_base_urls("", 500.0, &base_url, &base_url).unwrap();
     hub.set_calibration_interval(Duration::from_millis(120));
-    hub.set_retry_backoff_ms(1);
+    hub.set_retry_backoff_ms(0);
 
     let mut acc1 = make_oauth_account("acc_cal_rl_1", true);
     let mut acc2 = make_oauth_account("acc_cal_rl_2", true);
-    // Keep acc1 fast enough to exhaust 7 HTTP 429 retries inside one 120ms window,
-    // while acc2 follows hub QPS and accelerates once BackoffAndLock triggers.
-    acc1.qps_limit = Some(80.0);
-    acc2.qps_limit = None;
+    acc1.qps_limit = Some(500.0);
+    acc2.qps_limit = Some(500.0);
     hub.seed_access_token(&acc1.id, "tok_cal_rl_1");
     hub.seed_access_token(&acc2.id, "tok_cal_rl_2");
 
     let logs = Arc::new(Mutex::new(Vec::<String>::new()));
     let logs_cb = logs.clone();
     let state_for_log = state.clone();
-    let hub_for_log = hub.clone();
+    let gate_for_log = cal_gate.clone();
 
     let observed_progress = Arc::new(Mutex::new(Vec::<(usize, bool)>::new()));
     let progress_cb = observed_progress.clone();
@@ -2001,8 +2094,9 @@ async fn test_shared_drive_live_calibration_rate_limit_backoff_and_lock() {
                         .rate_limit_tokens
                         .lock()
                         .insert("tok_cal_rl_1".to_string());
+                    gate_for_log.release_scale_up();
                 } else if msg.contains("触发限流") {
-                    let _ = hub_for_log.reconfigure("", 500.0, false, &[]);
+                    gate_for_log.release_backoff();
                 }
                 logs_cb.lock().push(msg);
             },

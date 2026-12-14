@@ -37,6 +37,7 @@ use std::time::{Duration, Instant};
 pub const DEFAULT_API_BASE_URL: &str = "https://www.googleapis.com";
 pub const DEFAULT_OAUTH_BASE_URL: &str = "https://oauth2.googleapis.com";
 pub const DEFAULT_CALIBRATION_INTERVAL: Duration = Duration::from_secs(4);
+const MIN_CALIBRATION_INTERVAL: Duration = Duration::from_millis(10);
 
 #[derive(Clone)]
 pub struct GoogleDriveHub {
@@ -618,14 +619,16 @@ impl GoogleDriveHub {
         self.inner.transport.read().transfer_client.clone()
     }
 
+    #[doc(hidden)]
     pub fn set_calibration_interval(&self, interval: Duration) {
-        *self.inner.calibration_interval.write() = interval;
+        *self.inner.calibration_interval.write() = interval.max(MIN_CALIBRATION_INTERVAL);
     }
 
     pub fn calibration_interval(&self) -> Duration {
         *self.inner.calibration_interval.read()
     }
 
+    #[doc(hidden)]
     pub fn set_retry_backoff_ms(&self, ms: u64) {
         *self.inner.retry_backoff_override_ms.write() = Some(ms);
     }

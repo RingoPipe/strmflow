@@ -114,6 +114,9 @@ impl GoogleDriveHub {
         dur: Duration,
         abort_ctx: Option<RequestAbortCtx<'_>>,
     ) -> Option<AbortReason> {
+        if dur.is_zero() {
+            return abort_ctx.and_then(|ctx| ctx.check_aborted());
+        }
         if let Some(ctx) = abort_ctx {
             ctx.sleep_interruptible(dur).await
         } else {
