@@ -79,6 +79,7 @@ pub struct SyncCoordinator {
     drive_maintenance_locks: Arc<Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>>,
     drive_incremental_locks: Arc<Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>>,
     recent_task_deletes: Arc<Mutex<RecentTaskDeletesMap>>,
+    consecutive_token_deferrals: Arc<Mutex<HashMap<String, (String, usize)>>>,
     strm_dir_locks: StrmDirLockManager,
     active_jobs: Arc<Mutex<ActiveJobsState>>,
     in_flight_approvals: Arc<Mutex<HashSet<String>>>,
@@ -132,6 +133,7 @@ impl SyncCoordinator {
             drive_maintenance_locks: Arc::new(Mutex::new(HashMap::new())),
             drive_incremental_locks: Arc::new(Mutex::new(HashMap::new())),
             recent_task_deletes: Arc::new(Mutex::new(HashMap::new())),
+            consecutive_token_deferrals: Arc::new(Mutex::new(HashMap::new())),
             strm_dir_locks: StrmDirLockManager::new(),
             active_jobs: Arc::new(Mutex::new(ActiveJobsState::default())),
             in_flight_approvals: Arc::new(Mutex::new(HashSet::new())),
@@ -248,6 +250,24 @@ impl SyncCoordinator {
         } else {
             None
         }
+    }
+
+    pub(super) fn record_token_deferral(&self, drive_id: &str, base_token: &str) -> usize {
+        let mut map = self.consecutive_token_deferrals.lock();
+        match map.get_mut(drive_id) {
+            Some((tok, count)) if tok == base_token => {
+                *count = count.saturating_add(1);
+                *count
+            }
+            _ => {
+                map.insert(drive_id.to_string(), (base_token.to_string(), 1));
+                1
+            }
+        }
+    }
+
+    pub(super) fn clear_token_deferral(&self, drive_id: &str) {
+        self.consecutive_token_deferrals.lock().remove(drive_id);
     }
 }
 

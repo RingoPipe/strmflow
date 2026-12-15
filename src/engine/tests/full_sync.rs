@@ -2088,3 +2088,341 @@ async fn test_full_sync_circuit_breaker_records_prometheus_metric() {
 
     coord.shutdown_log_writer().await;
 }
+
+#[tokio::test]
+async fn test_full_tree_refresh_and_self_heal_reconcile_sibling_tasks_before_advancing_token() {
+    use axum::{
+        extract::Query,
+        routing::{get, post},
+        Json, Router,
+    };
+
+    #[derive(Clone, Copy)]
+    enum Scenario {
+        RefreshHealthy,
+        RefreshSiblingMountBroken,
+        BacklogOverflowSelfHeal,
+        Http410SelfHeal,
+    }
+
+    async fn run_scenario(scenario: Scenario) {
+        let tmp_dir = std::env::temp_dir().join(format!(
+            "sf_fs_sibling_reconcile_{}",
+            Uuid::new_v4().simple()
+        ));
+        let strm_a = tmp_dir.join("strm_a");
+        let strm_b = tmp_dir.join("strm_b");
+        let mount_a = tmp_dir.join("mount_a");
+        let mount_b = tmp_dir.join("mount_b");
+        std::fs::create_dir_all(strm_a.join("ShowA")).unwrap();
+        std::fs::create_dir_all(strm_b.join("ShowB")).unwrap();
+        std::fs::create_dir_all(&mount_a).unwrap();
+        std::fs::create_dir_all(&mount_b).unwrap();
+
+        let stale_b = strm_b.join("ShowB").join("StaleB.strm");
+        std::fs::write(&stale_b, "/mnt/ShowB/StaleB.mkv").unwrap();
+
+        let db = Database::open(&tmp_dir.join("test.db")).unwrap();
+        if matches!(scenario, Scenario::RefreshSiblingMountBroken) {
+            let mut cfg = AppConfig::default();
+            cfg.mount_checks.push(CloudStatusRule {
+                id: "mc_sib_broken".into(),
+                name: "BrokenSiblingMount".into(),
+                enabled: true,
+                sign_file: tmp_dir
+                    .join("no_such_sign.txt")
+                    .to_string_lossy()
+                    .to_string(),
+                sign_file_url: String::new(),
+            });
+            db.save_config(&cfg).await.unwrap();
+        }
+
+        let acc = GoogleAccount {
+            id: "acc_fs_sib".into(),
+            name: "AccFsSib".into(),
+            email: "fs_sib@test.local".into(),
+            auth_type: GoogleAuthType::OAuth,
+            client_id: "cid".into(),
+            client_secret: "csec".into(),
+            refresh_token: "rt".into(),
+            sa_private_key: String::new(),
+            sa_project_id: String::new(),
+            sa_token_uri: String::new(),
+            oauth_scopes: String::new(),
+            qps_limit: None,
+            enabled: true,
+            read_only_lock: false,
+            created_at: Utc::now(),
+        };
+        db.upsert_account(&acc).await.unwrap();
+
+        let drive_id = "drv_fs_sib";
+        let drive = DriveRecord {
+            drive_id: drive_id.into(),
+            account_id: acc.id.clone(),
+            watch_account_id: String::new(),
+            pool_id: String::new(),
+            pull_concurrency_mode: "manual".into(),
+            pull_concurrency: 1,
+            pull_stream_cap: 1,
+            pull_calibrated_at: None,
+            drive_name: "SharedMedia".into(),
+            remark: String::new(),
+            is_team_drive: true,
+            start_page_token: "tok_old".into(),
+            watch_channel_id: String::new(),
+            watch_resource_id: String::new(),
+            watch_expiration: None,
+            total_nodes: 0,
+            last_full_sync_at: None,
+            last_inc_sync_at: None,
+        };
+        db.upsert_drive(&drive).await.unwrap();
+
+        let seed_dir = CloudNode {
+            id: "dir_a".into(),
+            drive_id: drive_id.into(),
+            parent_id: drive_id.into(),
+            name: "LibA".into(),
+            mime_type: "application/vnd.google-apps.folder".into(),
+            is_dir: true,
+            size: 0,
+            md5_checksum: String::new(),
+            modified_time: 10,
+            shortcut_target_id: String::new(),
+            shortcut_target_mime: String::new(),
+            trashed: false,
+        };
+        db.replace_drive_tree(&drive, &[seed_dir]).await.unwrap();
+
+        let mut task_a = make_test_meta_task(drive_id, &strm_a, &mount_a);
+        task_a.id = "task_a".into();
+        task_a.name = "TaskA".into();
+        task_a.cloud_monitor_path = "/SharedMedia/LibA".into();
+        task_a.cloud_monitor_folder_id = "dir_a".into();
+        task_a.download_missing_meta = false;
+
+        let mut task_b = make_test_meta_task(drive_id, &strm_b, &mount_b);
+        task_b.id = "task_b".into();
+        task_b.name = "TaskB".into();
+        task_b.cloud_monitor_path = "/SharedMedia/LibB".into();
+        task_b.cloud_monitor_folder_id = "dir_b".into();
+        task_b.download_missing_meta = false;
+        if matches!(scenario, Scenario::RefreshSiblingMountBroken) {
+            task_b.mount_check_group_id = "mc_sib_broken".into();
+        }
+        db.upsert_task(&task_a).await.unwrap();
+        db.upsert_task(&task_b).await.unwrap();
+
+        let overflow_pages = Arc::new(AtomicUsize::new(0));
+        let overflow_pages_srv = overflow_pages.clone();
+        let app = Router::new()
+            .route(
+                "/token",
+                post(|| async {
+                    Json(serde_json::json!({
+                        "access_token": "tok_fs_sib",
+                        "expires_in": 3600,
+                        "token_type": "Bearer"
+                    }))
+                }),
+            )
+            .route(
+                "/changes/startPageToken",
+                get(|| async { Json(serde_json::json!({ "startPageToken": "tok_rebuilt" })) }),
+            )
+            .route(
+                "/files",
+                get(move || async move {
+                    Json(serde_json::json!({
+                        "files": [
+                            {
+                                "id": "dir_a",
+                                "name": "LibA",
+                                "mimeType": "application/vnd.google-apps.folder",
+                                "parents": [drive_id],
+                                "modifiedTime": "2026-01-01T00:00:00Z",
+                                "trashed": false
+                            },
+                            {
+                                "id": "show_a",
+                                "name": "ShowA",
+                                "mimeType": "application/vnd.google-apps.folder",
+                                "parents": ["dir_a"],
+                                "modifiedTime": "2026-01-01T00:00:00Z",
+                                "trashed": false
+                            },
+                            {
+                                "id": "ep_a",
+                                "name": "EpA.mkv",
+                                "mimeType": "video/x-matroska",
+                                "parents": ["show_a"],
+                                "size": "20971520",
+                                "md5Checksum": "md5_a",
+                                "modifiedTime": "2026-01-01T00:00:00Z",
+                                "trashed": false
+                            },
+                            {
+                                "id": "dir_b",
+                                "name": "LibB",
+                                "mimeType": "application/vnd.google-apps.folder",
+                                "parents": [drive_id],
+                                "modifiedTime": "2026-01-01T00:00:00Z",
+                                "trashed": false
+                            },
+                            {
+                                "id": "show_b",
+                                "name": "ShowB",
+                                "mimeType": "application/vnd.google-apps.folder",
+                                "parents": ["dir_b"],
+                                "modifiedTime": "2026-01-01T00:00:00Z",
+                                "trashed": false
+                            },
+                            {
+                                "id": "ep_b",
+                                "name": "EpB.mkv",
+                                "mimeType": "video/x-matroska",
+                                "parents": ["show_b"],
+                                "size": "20971520",
+                                "md5Checksum": "md5_b",
+                                "modifiedTime": "2026-01-01T00:00:00Z",
+                                "trashed": false
+                            }
+                        ]
+                    }))
+                }),
+            )
+            .route(
+                "/changes",
+                get(move |Query(params): Query<HashMap<String, String>>| {
+                    let overflow_pages_req = overflow_pages_srv.clone();
+                    async move {
+                        let pt = params.get("pageToken").cloned().unwrap_or_default();
+                        if pt == "tok_rebuilt" {
+                            return (
+                                axum::http::StatusCode::OK,
+                                Json(serde_json::json!({
+                                    "newStartPageToken": "tok_win_final",
+                                    "changes": [{
+                                        "fileId": "ep_b_win",
+                                        "removed": false,
+                                        "file": {
+                                            "id": "ep_b_win",
+                                            "name": "WindowEpB.mkv",
+                                            "mimeType": "video/x-matroska",
+                                            "parents": ["show_b"],
+                                            "size": "20971520",
+                                            "md5Checksum": "md5_b_win",
+                                            "modifiedTime": "2026-01-01T00:02:00Z",
+                                            "trashed": false
+                                        }
+                                    }]
+                                })),
+                            );
+                        }
+                        match scenario {
+                            Scenario::Http410SelfHeal => (
+                                axum::http::StatusCode::GONE,
+                                Json(serde_json::json!({
+                                    "error": { "code": 410, "message": "Invalid pageToken" }
+                                })),
+                            ),
+                            Scenario::BacklogOverflowSelfHeal => {
+                                let p = overflow_pages_req.fetch_add(1, Ordering::SeqCst) + 1;
+                                (
+                                    axum::http::StatusCode::OK,
+                                    Json(serde_json::json!({
+                                        "nextPageToken": format!("overflow_page_{}", p),
+                                        "changes": []
+                                    })),
+                                )
+                            }
+                            _ => (
+                                axum::http::StatusCode::OK,
+                                Json(serde_json::json!({
+                                    "newStartPageToken": "tok_old",
+                                    "changes": []
+                                })),
+                            ),
+                        }
+                    }
+                }),
+            );
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let base_url = format!("http://{}", addr);
+        let srv = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let gdrive = GoogleDriveHub::new("", 1000.0).unwrap();
+        gdrive.set_test_token_uri_override(format!("{}/token", base_url));
+        gdrive.set_test_drive_api_base(base_url);
+        let coord = SyncCoordinator::new(db.clone(), gdrive, IntegrationDispatcher::new().unwrap());
+
+        let refresh_first = matches!(
+            scenario,
+            Scenario::RefreshHealthy | Scenario::RefreshSiblingMountBroken
+        );
+        let stats = coord
+            .run_task_full_sync_locked(super::super::full_sync::FullSyncLockedReq {
+                task_id: "task_a",
+                mode: SyncTriggerMode::FullTree,
+                refresh_cloud_tree_first: refresh_first,
+                dry_run: false,
+                duplicate_policy: DuplicateStrmPolicy::Skip,
+                mode_override: None,
+                skip_empty_history: false,
+            })
+            .await
+            .unwrap();
+        srv.abort();
+
+        assert_eq!(stats.strm_created, 1);
+        assert!(strm_a.join("ShowA").join("EpA.strm").exists());
+
+        let drv_after = db.get_drive(drive_id).await.unwrap().unwrap();
+        if matches!(scenario, Scenario::RefreshSiblingMountBroken) {
+            assert_eq!(
+                drv_after.start_page_token, "tok_rebuilt",
+                "pending_window_token must remain deferred when sibling mount health check fails"
+            );
+            assert!(
+                stale_b.exists(),
+                "unhealthy sibling task must remain untouched"
+            );
+            assert!(
+                db.get_node("ep_b_win").await.unwrap().is_none(),
+                "deferred window change must not commit when sibling failed"
+            );
+        } else {
+            assert_eq!(
+                drv_after.start_page_token, "tok_win_final",
+                "pending_window_token must commit after triggering task and sibling reconcile"
+            );
+            assert!(
+                strm_b.join("ShowB").join("EpB.strm").exists(),
+                "sibling task B must be reconciled against rebuilt tree"
+            );
+            assert!(
+                strm_b.join("ShowB").join("WindowEpB.strm").exists(),
+                "sibling task B must receive deferred window changes"
+            );
+            assert!(
+                !stale_b.exists(),
+                "stale STRM in sibling task B must be cleaned up"
+            );
+            assert!(db.get_node("ep_b_win").await.unwrap().is_some());
+        }
+
+        coord.shutdown_log_writer().await;
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+    }
+
+    run_scenario(Scenario::RefreshHealthy).await;
+    run_scenario(Scenario::RefreshSiblingMountBroken).await;
+    run_scenario(Scenario::BacklogOverflowSelfHeal).await;
+    run_scenario(Scenario::Http410SelfHeal).await;
+}

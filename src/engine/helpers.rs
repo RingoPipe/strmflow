@@ -70,6 +70,27 @@ pub(crate) fn is_pure_attribute_touch(
     }
 }
 
+pub(crate) fn is_non_retryable_config_warning(err: &str) -> bool {
+    let trimmed = err.trim();
+    trimmed.starts_with("元数据回传跳过：")
+        || trimmed.starts_with("本地新增元数据回传跳过：")
+        || trimmed.contains("unsafe relative path")
+        || trimmed.contains("escapes root")
+        || trimmed.contains("path traversal")
+}
+
+pub(crate) fn count_retryable_apply_errors(stats: &SyncExecutionStats) -> usize {
+    stats
+        .errors
+        .iter()
+        .filter(|e| !is_non_retryable_config_warning(e))
+        .count()
+}
+
+pub(crate) fn has_retryable_apply_errors(stats: &SyncExecutionStats) -> bool {
+    count_retryable_apply_errors(stats) > 0
+}
+
 pub(crate) fn should_use_sync_rclone_barrier(tasks: &[SyncTask], cfg: &AppConfig) -> bool {
     let has_local_consumer = tasks.iter().any(|t| {
         t.strm_mode == StrmMode::Local || t.meta_download_source == MetaDownloadSource::LocalMount

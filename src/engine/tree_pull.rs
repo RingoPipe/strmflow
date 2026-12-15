@@ -1,4 +1,6 @@
-use super::helpers::{is_pure_attribute_touch, should_use_sync_rclone_barrier};
+use super::helpers::{
+    has_retryable_apply_errors, is_pure_attribute_touch, should_use_sync_rclone_barrier,
+};
 use super::incremental::PendingTaskDownstream;
 use super::lifecycle::ActiveJobGuard;
 use super::locks::{lock_mutex_cancellable, lock_mutex_owned_cancellable, sleep_cancellable};
@@ -883,9 +885,13 @@ impl SyncCoordinator {
                             has_unresolved_delete = unresolved_del;
                         }
                     } else if !new_token.is_empty() && new_token != token_before {
-                        self.db
-                            .refresh_drive_stats_and_token(&drive.drive_id, &new_token)
-                            .await?;
+                        if defer_window_token {
+                            pending_window_token = Some(new_token);
+                        } else {
+                            self.db
+                                .refresh_drive_stats_and_token(&drive.drive_id, &new_token)
+                                .await?;
+                        }
                     }
                 }
                 Err(e) => {
@@ -1131,11 +1137,39 @@ impl SyncCoordinator {
         allow_window_commit: bool,
         parent_ctrl: Option<&JobControl>,
     ) -> Result<(bool, Vec<PendingTaskDownstream>)> {
+        let (reconcile_all_ok, _reports, pending_downstream) = self
+            .reconcile_tree_rebuild_window_with_reports(
+                drive_id,
+                drive_name,
+                expected_token_before,
+                deferred_window_changes,
+                pending_window_token,
+                healthy_tasks,
+                cfg,
+                allow_window_commit,
+                parent_ctrl,
+            )
+            .await?;
+        Ok((reconcile_all_ok, pending_downstream))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) async fn reconcile_tree_rebuild_window_with_reports(
+        &self,
+        drive_id: &str,
+        drive_name: &str,
+        expected_token_before: &str,
+        deferred_window_changes: Vec<DriveChangeEntry>,
+        pending_window_token: Option<&str>,
+        healthy_tasks: Vec<SyncTask>,
+        cfg: &AppConfig,
+        allow_window_commit: bool,
+        parent_ctrl: Option<&JobControl>,
+    ) -> Result<(bool, Vec<SyncExecutionStats>, Vec<PendingTaskDownstream>)> {
         let lock = self.lock_for_drive(drive_id);
 
-        // Step 1 (read-only): build an in-memory overlay of `deferred_window_changes` without
-        // mutating `gd_nodes`, so `gd_nodes` and `start_page_token` remain consistent across
-        // the unlocked task reconciliation phase.
+        // Read-only overlay of `deferred_window_changes` keeps `gd_nodes` and `start_page_token`
+        // aligned across the unlocked task reconciliation pass.
         let window_overlay: Option<StagedTreeOverlay> =
             if allow_window_commit && !deferred_window_changes.is_empty() {
                 let _guard = lock_mutex_cancellable(&lock, parent_ctrl).await?;
@@ -1159,6 +1193,7 @@ impl SyncCoordinator {
                 None
             };
 
+        let mut reports: Vec<SyncExecutionStats> = Vec::with_capacity(healthy_tasks.len());
         let mut pending_downstream: Vec<PendingTaskDownstream> = Vec::new();
         let mut reconcile_all_ok = true;
         for t in healthy_tasks {
@@ -1206,7 +1241,18 @@ impl SyncCoordinator {
                     if let Some(pd) = pd {
                         pending_downstream.push(pd);
                     }
-                    if rep.strm_created > 0
+                    if has_retryable_apply_errors(&rep) {
+                        reconcile_all_ok = false;
+                        self.emit_log(
+                            "WARN",
+                            "TreeRebuildReconcile",
+                            format!(
+                                "任务 '{}' 建树并发对账存在 {} 项可重试错误，将暂缓推进游标",
+                                rep.task_name,
+                                rep.errors.len()
+                            ),
+                        );
+                    } else if rep.strm_created > 0
                         || rep.strm_deleted > 0
                         || rep.meta_downloaded > 0
                         || rep.meta_deleted_or_gc > 0
@@ -1224,6 +1270,7 @@ impl SyncCoordinator {
                             ),
                         );
                     }
+                    reports.push(rep);
                 }
                 Err(e) => {
                     if parent_ctrl.map(|p| p.is_cancelled()).unwrap_or(false) {
@@ -1239,8 +1286,8 @@ impl SyncCoordinator {
             }
         }
 
-        // Step 3 (atomic CAS commit): commit BOTH `deferred_window_changes` AND `pending_window_token`
-        // in one SQLite transaction ONLY if all healthy tasks succeeded and the cursor still matches.
+        // Atomic CAS commit of both `deferred_window_changes` and `pending_window_token`
+        // happens only when every healthy task succeeded without retryable errors.
         if allow_window_commit
             && (!deferred_window_changes.is_empty() || pending_window_token.is_some())
         {
@@ -1268,7 +1315,130 @@ impl SyncCoordinator {
             }
         }
 
-        Ok((reconcile_all_ok, pending_downstream))
+        Ok((reconcile_all_ok, reports, pending_downstream))
+    }
+
+    /// Reconciles all provided enabled tasks against a deferred-window tree rebuild outcome,
+    /// keeping `drive_locks` free during Rclone barriers, mount checks, and task I/O, and
+    /// committing `pending_window_token` only when every task passes health checks and reconciles
+    /// without retryable errors. Caller should dispatch returned downstream items after releasing
+    /// any maintenance locks.
+    pub(super) async fn reconcile_tasks_after_tree_rebuild(
+        &self,
+        drive_id: &str,
+        outcome: TreeRebuildOutcome,
+        tasks: Vec<SyncTask>,
+        cfg: &AppConfig,
+        parent_ctrl: Option<&JobControl>,
+    ) -> Result<(bool, Vec<SyncExecutionStats>, Vec<PendingTaskDownstream>)> {
+        if tasks.is_empty() {
+            if !outcome.deferred_window_changes.is_empty() || outcome.pending_window_token.is_some()
+            {
+                let lock = self.lock_for_drive(drive_id);
+                let _guard = lock_mutex_cancellable(&lock, parent_ctrl).await?;
+                let _ = self
+                    .commit_deferred_window_changes_cas_locked(
+                        drive_id,
+                        &outcome.drive.drive_name,
+                        &outcome.token_before,
+                        outcome.deferred_window_changes,
+                        outcome.pending_window_token.as_deref(),
+                    )
+                    .await?;
+            }
+            return Ok((true, Vec::new(), Vec::new()));
+        }
+
+        // Run Rclone barrier outside `drive_locks` before local mount reads.
+        let need_sync_rclone = should_use_sync_rclone_barrier(&tasks, cfg);
+        if !outcome.rclone_hints.is_empty() {
+            let notify_fut = self.dispatcher.notify_rclone(
+                &cfg.rclone_shared_mappings,
+                &cfg.rclone_targets,
+                &outcome.rclone_hints,
+                need_sync_rclone,
+            );
+            let rc_logs = if let Some(c) = parent_ctrl {
+                tokio::select! {
+                    biased;
+                    _ = c.cancelled() => bail!("任务已取消"),
+                    logs = notify_fut => logs,
+                }
+            } else {
+                notify_fut.await
+            };
+            let did_rclone = !rc_logs.is_empty();
+            for msg in rc_logs {
+                self.emit_log("INFO", "Rclone", msg);
+            }
+            if did_rclone && need_sync_rclone && cfg.server.rclone_wait_seconds > 0 {
+                sleep_cancellable(
+                    Duration::from_secs(cfg.server.rclone_wait_seconds.min(120)),
+                    parent_ctrl,
+                )
+                .await?;
+            }
+        }
+
+        // Pre-check mount health outside `drive_locks` so mount-guard alerts never hold `drive_locks`.
+        let mut all_mounts_ok = true;
+        let mut healthy_tasks = Vec::with_capacity(tasks.len());
+        for t in tasks {
+            if let Err(e) = self.ensure_task_mount_healthy(&t, cfg).await {
+                all_mounts_ok = false;
+                self.emit_log(
+                    "ERROR",
+                    "TreeRebuildReconcile",
+                    format!("任务 '{}' 建树并发对账失败: {}", t.name, e),
+                );
+            } else {
+                healthy_tasks.push(t);
+            }
+        }
+
+        if !all_mounts_ok {
+            if !outcome.deferred_window_changes.is_empty() || outcome.pending_window_token.is_some()
+            {
+                self.emit_log(
+                    "WARN",
+                    "TreeRebuildReconcile",
+                    format!(
+                        "网盘 '{}' 建树窗口期部分任务挂载校验失败，暂缓应用窗口变更与推进游标，待下轮增量自动补齐",
+                        outcome.drive.drive_name
+                    ),
+                );
+            }
+            if healthy_tasks.is_empty() {
+                return Ok((false, Vec::new(), Vec::new()));
+            }
+            let (_, reports, pending_downstream) = self
+                .reconcile_tree_rebuild_window_with_reports(
+                    drive_id,
+                    &outcome.drive.drive_name,
+                    &outcome.token_before,
+                    Vec::new(),
+                    None,
+                    healthy_tasks,
+                    cfg,
+                    false,
+                    parent_ctrl,
+                )
+                .await?;
+            return Ok((false, reports, pending_downstream));
+        }
+
+        self.reconcile_tree_rebuild_window_with_reports(
+            drive_id,
+            &outcome.drive.drive_name,
+            &outcome.token_before,
+            outcome.deferred_window_changes,
+            outcome.pending_window_token.as_deref(),
+            healthy_tasks,
+            cfg,
+            true,
+            parent_ctrl,
+        )
+        .await
     }
 
     /// Caller MUST hold `self.lock_for_drive(drive_id)`!

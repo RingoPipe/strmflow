@@ -1,4 +1,6 @@
-use super::helpers::{is_pure_attribute_touch, should_use_sync_rclone_barrier};
+use super::helpers::{
+    count_retryable_apply_errors, is_pure_attribute_touch, should_use_sync_rclone_barrier,
+};
 use super::locks::{
     lock_mutex_cancellable, lock_mutex_owned_cancellable, sleep_cancellable, StrmDirLockGuard,
 };
@@ -291,16 +293,17 @@ impl SyncCoordinator {
                 "INFO",
                 trigger_source,
                 format!(
-                    "网盘 '{}' 本次文件管理操作产生 {} 项云端变更，自动并发刷新目录树并推进游标...",
+                    "网盘 '{}' 本次文件管理操作产生 {} 项云端变更，自动并发刷新目录树并对账本地任务后再推进游标...",
                     drive.drive_name, mutated_count
                 ),
             );
-            let _ = self
+            let outcome = self
                 .pull_drive_full_tree_two_phase_with_control(
-                    drive_id, None, false, false, false, None,
+                    drive_id, None, false, true, false, None,
                 )
                 .await?
                 .ok_or_else(|| anyhow!("全量拉取目录树已手动停止"))?;
+            let cfg = self.db.load_config()?;
             let tasks: Vec<SyncTask> = self
                 .db
                 .list_tasks()
@@ -308,18 +311,11 @@ impl SyncCoordinator {
                 .into_iter()
                 .filter(|t| t.enabled && t.drive_id == drive_id)
                 .collect();
-            for task in tasks {
-                let _ = Box::pin(self.run_task_full_sync_core(
-                    &task.id,
-                    SyncTriggerMode::FullTree,
-                    false,
-                    false,
-                    DuplicateStrmPolicy::Skip,
-                    Some(trigger_source),
-                    true,
-                    None,
-                ))
+            let (_, _, pending_downstream) = self
+                .reconcile_tasks_after_tree_rebuild(drive_id, outcome, tasks, &cfg, None)
                 .await?;
+            if !pending_downstream.is_empty() {
+                self.dispatch_pending_downstream(pending_downstream).await;
             }
             return Ok(true);
         }
@@ -479,6 +475,15 @@ impl SyncCoordinator {
                 .apply_changes_to_all_tasks(&run_ctx, &window, &apply_snapshot)
                 .await?;
 
+            let retryable_apply_errors: usize = agg
+                .all_reports
+                .iter()
+                .map(count_retryable_apply_errors)
+                .sum();
+            if retryable_apply_errors > 0 {
+                window.defer_token_advance = true;
+            }
+
             if !dry_run {
                 let committed = {
                     let _drive_guard = lock_mutex_cancellable(&lock, effective_ctrl_ref).await?;
@@ -493,6 +498,30 @@ impl SyncCoordinator {
                 };
                 if !committed {
                     continue;
+                }
+                if window.defer_token_advance {
+                    let deferral_count = self.record_token_deferral(drive_id, &window.base_token);
+                    let repeat_note = if deferral_count >= 2 {
+                        format!(
+                            "（同一游标 {} 已连续暂缓 {} 次）",
+                            window.base_token, deferral_count
+                        )
+                    } else {
+                        String::new()
+                    };
+                    self.emit_log(
+                        "WARN",
+                        trigger_source,
+                        format!(
+                            "网盘 '{}' 本轮增量同步存在 {} 项可重试错误或未解析孤儿节点，已暂缓推进游标与提交目录树变更，保持在 {} 等待下轮重试{}",
+                            window.drive.drive_name,
+                            retryable_apply_errors,
+                            window.base_token,
+                            repeat_note
+                        ),
+                    );
+                } else {
+                    self.clear_token_deferral(drive_id);
                 }
                 self.emit_incremental_completion_events(
                     drive_id,
@@ -932,60 +961,39 @@ impl SyncCoordinator {
                 None,
             );
         }
-        let _ = self
+        let outcome = self
             .pull_drive_full_tree_two_phase_with_control(
                 ctx.drive_id,
                 ctx.inc_job_id,
                 false,
-                false,
+                true,
                 false,
                 ctx.ctrl_ref(),
             )
             .await?
             .ok_or_else(|| anyhow!("全量拉取目录树已手动停止"))?;
 
-        let mut reconciled = Vec::new();
-        for t in ctx.tasks {
-            if ctx.ctrl_ref().map(|c| c.is_cancelled()).unwrap_or(false) {
-                bail!("任务已取消");
-            }
-            if let Some(jid) = ctx.inc_job_id {
-                self.update_job_progress(
-                    jid,
-                    format!("目录树重建完成，正在对账任务「{}」...", t.name),
-                    0,
-                    None,
-                );
-            }
-            let task_existing_job = ctx.inc_job_id.and_then(|jid| {
-                self.get_job_control(jid)
-                    .or_else(|| ctx.effective_ctrl.cloned())
-                    .map(|c| (jid.to_string(), c))
-            });
-            match Box::pin(self.run_task_full_sync_core(
-                &t.id,
-                SyncTriggerMode::FullTree,
-                false,
-                false,
-                DuplicateStrmPolicy::Skip,
-                Some("TreeRebuildReconcile"),
-                true,
-                task_existing_job,
-            ))
-            .await
-            {
-                Ok(st) => reconciled.push(st),
-                Err(err) => {
-                    self.emit_log(
-                        "WARN",
-                        ctx.trigger_source,
-                        format!(
-                            "网盘 '{}' 溢出重建后对账任务 '{}' 失败: {}",
-                            drive_name, t.name, err
-                        ),
-                    );
-                }
-            }
+        if let Some(jid) = ctx.inc_job_id {
+            self.update_job_progress(
+                jid,
+                format!("目录树重建完成，正在对账 {} 个任务...", ctx.tasks.len()),
+                0,
+                None,
+            );
+        }
+
+        let (_, reconciled, pending_downstream) = self
+            .reconcile_tasks_after_tree_rebuild(
+                ctx.drive_id,
+                outcome,
+                ctx.tasks.to_vec(),
+                ctx.cfg,
+                ctx.ctrl_ref(),
+            )
+            .await?;
+
+        if !pending_downstream.is_empty() {
+            self.dispatch_pending_downstream(pending_downstream).await;
         }
         Ok(reconciled)
     }
@@ -1677,28 +1685,36 @@ impl SyncCoordinator {
         if cur_token != window.base_token {
             return Ok(false);
         }
-        let mut overlay = std::mem::take(&mut window.overlay);
-        for up_node in uploaded_meta_nodes {
-            overlay.upsert(up_node);
-        }
-        let ordered_upserts = overlay.ordered_upserts();
-        let deleted_dir_ids = overlay.deleted_dir_ids;
-        let deleted_file_ids = overlay.deleted_file_ids;
-        let drive_id_owned = drive_id.to_string();
-        let token_opt = if window.defer_token_advance {
-            None
+        let defer_token_advance = window.defer_token_advance;
+        let (ordered_upserts, deleted_dir_ids, deleted_file_ids, token_opt) = if defer_token_advance
+        {
+            // Keep `gd_nodes` and `start_page_token` aligned at `base_token` when deferring
+            // so retries replay the full delta without split-brain path resolution loss.
+            (Vec::new(), Vec::new(), Vec::new(), None)
         } else {
-            Some(window.new_token.clone())
+            let mut overlay = std::mem::take(&mut window.overlay);
+            for up_node in uploaded_meta_nodes {
+                overlay.upsert(up_node);
+            }
+            (
+                overlay.ordered_upserts(),
+                overlay.deleted_dir_ids,
+                overlay.deleted_file_ids,
+                Some(window.new_token.clone()),
+            )
         };
+        let drive_id_owned = drive_id.to_string();
         self.db
             .run_blocking_write(move |db| {
-                db.commit_incremental_batch(
-                    &drive_id_owned,
-                    &ordered_upserts,
-                    &deleted_dir_ids,
-                    &deleted_file_ids,
-                    token_opt.as_deref(),
-                )?;
+                if !defer_token_advance {
+                    db.commit_incremental_batch(
+                        &drive_id_owned,
+                        &ordered_upserts,
+                        &deleted_dir_ids,
+                        &deleted_file_ids,
+                        token_opt.as_deref(),
+                    )?;
+                }
                 for batch in &pending_approval_batches {
                     db.save_pending_approval(batch)?;
                 }
