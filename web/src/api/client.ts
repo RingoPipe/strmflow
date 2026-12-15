@@ -82,16 +82,49 @@ function isIdempotentMethod(method?: string): boolean {
   return m === 'GET' || m === 'HEAD';
 }
 
+function makeAbortError(signal?: AbortSignal | null): Error {
+  if (signal?.reason instanceof Error) {
+    return signal.reason;
+  }
+  const err = new Error('The operation was aborted.');
+  err.name = 'AbortError';
+  return err;
+}
+
+function waitAbortable(ms: number, signal?: AbortSignal | null): Promise<void> {
+  if (!signal) {
+    return new Promise((resolve) => setTimeout(resolve, ms));
+  }
+  if (signal.aborted) {
+    return Promise.reject(makeAbortError(signal));
+  }
+  return new Promise((resolve, reject) => {
+    const onAbort = () => {
+      clearTimeout(timer);
+      reject(makeAbortError(signal));
+    };
+    const timer = setTimeout(() => {
+      signal.removeEventListener('abort', onAbort);
+      resolve();
+    }, ms);
+    signal.addEventListener('abort', onAbort, { once: true });
+  });
+}
+
 async function fetchWithTransientRetry(path: string, init: RequestInit): Promise<Response> {
-  const canRetry = isIdempotentMethod(init.method) && !init.signal?.aborted;
+  const canRetry = isIdempotentMethod(init.method);
   try {
     return await fetch(path, init);
   } catch (err) {
+    if (init.signal?.aborted) {
+      throw makeAbortError(init.signal);
+    }
     if (canRetry && err instanceof TypeError && !isAbortError(err)) {
-      await new Promise((resolve) => setTimeout(resolve, 350));
-      if (!init.signal?.aborted) {
-        return fetch(path, init);
+      await waitAbortable(350, init.signal);
+      if (init.signal?.aborted) {
+        throw makeAbortError(init.signal);
       }
+      return fetch(path, init);
     }
     throw err;
   }

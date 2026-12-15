@@ -237,7 +237,7 @@ impl ParsedMediaSpecs {
         tokens
     }
 
-    /// MoviePilot-style quality label combining source and resolution (e.g. `WEB-DL 1080p`, `REMUX 2160p`).
+    /// Combined quality label pairing source and resolution (e.g. `WEB-DL 1080p`, `REMUX 2160p`).
     pub fn quality_label(&self) -> String {
         match (self.source.is_empty(), self.resolution.is_empty()) {
             (false, false) => format!("{} {}", self.source, self.resolution),
@@ -453,20 +453,23 @@ fn extract_release_group_from_stem(stem: &str) -> String {
         .trim();
 
     let re_at_group = RE_TRAILING_AT_GROUP.get_or_init(|| {
-        Regex::new(r"-([A-Za-z][A-Za-z0-9_&]{1,24}@[A-Za-z][A-Za-z0-9_]{1,20})(?:\[[^\]]*\])?$")
+        Regex::new(r"-([A-Za-z0-9][A-Za-z0-9_&]{1,24}@[A-Za-z][A-Za-z0-9_-]{1,24})(?:\[[^\]]*\])*$")
             .unwrap()
     });
     if let Some(caps) = re_at_group.captures(stripped_bracket_tail) {
         let full = caps.get(1).map(|m| m.as_str().trim()).unwrap_or("");
         if let Some((left, right)) = full.split_once('@') {
-            if !is_non_group_token(left) && !is_non_group_token(right) {
+            if left.chars().any(|c| c.is_ascii_alphabetic())
+                && !is_non_group_token(left)
+                && !is_non_group_token(right)
+            {
                 return full.to_string();
             }
         }
     }
 
     let re_at = RE_TRAILING_AT
-        .get_or_init(|| Regex::new(r"@([A-Za-z][A-Za-z0-9_]{1,20})(?:\[[^\]]*\])?$").unwrap());
+        .get_or_init(|| Regex::new(r"@([A-Za-z][A-Za-z0-9_-]{1,24})(?:\[[^\]]*\])*$").unwrap());
     if let Some(caps) = re_at.captures(stripped_bracket_tail) {
         let candidate = caps.get(1).map(|m| m.as_str().trim()).unwrap_or("");
         if !is_non_group_token(candidate) {
@@ -475,7 +478,7 @@ fn extract_release_group_from_stem(stem: &str) -> String {
     }
 
     let re_hyphen = RE_TRAILING_HYPHEN.get_or_init(|| {
-        Regex::new(r"(?:^|[.\s_])-([A-Za-z][A-Za-z0-9_&]{1,36})(?:\[[^\]]*\])?$").unwrap()
+        Regex::new(r"(?:^|[.\s_])-([A-Za-z][A-Za-z0-9_&]{1,36})(?:\[[^\]]*\])*$").unwrap()
     });
     if let Some(caps) = re_hyphen.captures(stripped_bracket_tail) {
         let candidate = caps.get(1).map(|m| m.as_str().trim()).unwrap_or("");
@@ -495,13 +498,25 @@ fn extract_release_group_from_stem(stem: &str) -> String {
         {
             let before_hyphen =
                 &stripped_bracket_tail[..stripped_bracket_tail.len() - tail.len() - 1];
-            let before_low = before_hyphen.to_ascii_lowercase();
-            let is_compound_tech = before_low.ends_with("blu")
-                || before_low.ends_with("web")
-                || before_low.ends_with("dts")
-                || before_low.ends_with("vc")
-                || before_low.ends_with("ac")
-                || before_low.ends_with("hd");
+            let prev_token = before_hyphen
+                .rsplit(|c: char| !c.is_ascii_alphanumeric())
+                .next()
+                .unwrap_or("")
+                .to_ascii_lowercase();
+            let cand_low = candidate.to_ascii_lowercase();
+            let is_compound_tech = matches!(
+                (prev_token.as_str(), cand_low.as_str()),
+                ("web", "dl" | "rip")
+                    | ("blu", "ray")
+                    | ("dts", "hd" | "x" | "ma")
+                    | ("hd", "ma" | "tv" | "dvd")
+                    | ("e", "ac3")
+                    | ("dd", "p" | "plus")
+                    | ("h" | "x", "264" | "265")
+                    | ("vc", "1")
+                    | ("ac", "3")
+                    | ("av", "1")
+            );
             if !before_hyphen.ends_with(' ') && !before_hyphen.is_empty() && !is_compound_tech {
                 return candidate.to_string();
             }
@@ -522,7 +537,7 @@ fn extract_language_from_text(scan: &str) -> String {
     // Prefer explicit CJK subtitle/language tags like `简繁日内封`, `简日双语`, `中英双字`, `国粤双语`
     let re_cjk = RE_CJK_LANG.get_or_init(|| {
         Regex::new(
-            r"(?:简繁日|简繁英|简繁|简日|繁日|中英|中日|国粤|国日|简中|繁中|简体|繁体|中字)(?:双语|双字|内封|内嵌|外挂|软字幕|硬字幕|字幕)?",
+            r"(?:简繁日|简繁英|简繁|简日|繁日|简英|繁英|中英|中日|国粤|国日|国语|粤语|简中|繁中|简体|繁体|中字)(?:双语|双字|内封|内嵌|外挂|软字幕|硬字幕|字幕)?",
         )
         .unwrap()
     });
@@ -532,7 +547,7 @@ fn extract_language_from_text(scan: &str) -> String {
 
     // Fallback to ASCII subtitle/language tags strictly inside `[...]` or `【...】`
     let re_bracket = RE_BRACKET_SEG
-        .get_or_init(|| Regex::new(r"(?:\[([^\[\]]{2,32})\]|【([^【】]{2,32})】)").unwrap());
+        .get_or_init(|| Regex::new(r"(?:\[([^\[\]]{2,96})\]|【([^【】]{2,96})】)").unwrap());
     let mut has_sc = false;
     let mut has_tc = false;
     let mut has_jp = false;
@@ -542,9 +557,16 @@ fn extract_language_from_text(scan: &str) -> String {
             .or_else(|| caps.get(2))
             .map(|m| m.as_str().trim())
             .unwrap_or("");
-        for tok in seg.split(|c: char| !c.is_ascii_alphanumeric()) {
-            match tok.to_ascii_lowercase().as_str() {
-                "chs" | "gb" | "sc" => has_sc = true,
+        for raw_chunk in
+            seg.split(|c: char| c.is_whitespace() || matches!(c, '&' | '+' | '/' | ',' | '_' | '|'))
+        {
+            let chunk = raw_chunk.trim();
+            if chunk.is_empty() || chunk.contains('-') {
+                continue;
+            }
+            match chunk.to_ascii_lowercase().as_str() {
+                "chs" | "sc" => has_sc = true,
+                "gb" if !seg.chars().any(|c| c.is_ascii_digit()) => has_sc = true,
                 "cht" | "big5" | "tc" => has_tc = true,
                 "jpn" | "jp" => has_jp = true,
                 "jpsc" => {
@@ -664,26 +686,34 @@ fn parse_specs_from_text(scan: &str, extract_group: bool) -> ParsedMediaSpecs {
     }
 
     let re_hdr = RE_HDR.get_or_init(|| {
-        Regex::new(r"(?i)(?:^|[^a-z0-9])(dolby[\s._-]*vision|dovi|dv|hdr10\+|hdr10plus|hdr10|hlg|hdr)(?:[^a-z0-9]|$)")
-            .unwrap()
+        Regex::new(r"(?i)\b(dolby[\s._-]*vision|dovi|dv|hdr10plus|hdr10|hlg|hdr)\b").unwrap()
     });
-    if let Some(caps) = re_hdr.captures(scan) {
+    let mut best_hdr: Option<(u8, &'static str)> = None;
+    if scan.to_ascii_lowercase().contains("hdr10+") {
+        best_hdr = Some((4, "HDR10+"));
+    }
+    for caps in re_hdr.captures_iter(scan) {
         let m = caps
             .get(1)
             .map(|x| x.as_str().to_ascii_lowercase())
             .unwrap_or_default();
-        specs.hdr_range = if m.contains("vision") || m == "dovi" || m == "dv" {
-            "DoVi"
-        } else if m.contains("10+") || m.contains("10plus") {
-            "HDR10+"
+        let candidate = if m.contains("vision") || m == "dovi" || m == "dv" {
+            (5, "DoVi")
+        } else if m.contains("10plus") {
+            (4, "HDR10+")
         } else if m.contains("10") {
-            "HDR10"
+            (3, "HDR10")
         } else if m == "hlg" {
-            "HLG"
+            (2, "HLG")
         } else {
-            "HDR"
+            (1, "HDR")
+        };
+        if best_hdr.map(|(p, _)| candidate.0 > p).unwrap_or(true) {
+            best_hdr = Some(candidate);
         }
-        .to_string();
+    }
+    if let Some((_, label)) = best_hdr {
+        specs.hdr_range = label.to_string();
     }
 
     let re_bit = RE_BIT.get_or_init(|| {
@@ -708,7 +738,7 @@ fn parse_specs_from_text(scan: &str, extract_group: bool) -> ParsedMediaSpecs {
     }
 
     let re_audio = RE_AUDIO.get_or_init(|| {
-        Regex::new(r"(?i)(?:^|[^a-z0-9])(truehd[\s._-]*atmos|truehd|dts[\s._-]*hd[\s._-]*ma|dts[\s._-]*x|ddp[\s._-]*5\.1[\s._-]*atmos|ddp[\s._-]*atmos|ddp[\s._-]*5\.1|ddp|e-?ac-?3|dd5\.1|ac-?3|flac|aac|opus|dts)(?:[^a-z0-9]|$)")
+        Regex::new(r"(?i)(?:^|[^a-z0-9])(truehd(?:[\s._-]+(?:7\.1|5\.1|2\.0))?[\s._-]*atmos|truehd|dts[\s._-]*hd[\s._-]*ma|dts[\s._-]*x|ddp(?:[\s._-]+(?:7\.1|5\.1|2\.0))?[\s._-]*atmos|ddp[\s._-]*(?:7\.1|5\.1)|ddp|e-?ac-?3|dd5\.1|ac-?3|flac|aac|opus|dts)(?:[^a-z0-9]|$)")
             .unwrap()
     });
     if let Some(caps) = re_audio.captures(scan) {
@@ -773,6 +803,11 @@ pub fn parse_media_specs(path_or_name: &str) -> ParsedMediaSpecs {
         let parent = parts[parts.len() - 2];
         if !is_season_folder(parent) && !is_year_only_folder(parent) {
             specs.merge_fallback(parse_specs_from_text(parent, false));
+        } else if is_season_folder(parent) && parts.len() >= 3 {
+            let grand = parts[parts.len() - 3];
+            if !is_season_folder(grand) && !is_year_only_folder(grand) {
+                specs.merge_fallback(parse_specs_from_text(grand, false));
+            }
         }
     }
     specs
@@ -931,5 +966,22 @@ mod tests {
             parse_media_specs("[ANi] 葬送的芙莉莲 - 09 [1080P][Baha][WEB-DL][AAC AVC][CHT].mp4");
         assert_eq!(s3.release_group, "ANi");
         assert_eq!(s3.language, "繁中");
+
+        let s4 = parse_media_specs("Movie.2024.2160p.BluRay.HEVC-WiKi.mkv");
+        assert_eq!(s4.release_group, "WiKi");
+
+        let s5 = parse_media_specs("Movie.2024.1080p.WEB-DL.H264.AAC-FRDS.mkv");
+        assert_eq!(s5.release_group, "FRDS");
+
+        let s6 = parse_media_specs(
+            "Dune.2024.2160p.BluRay.HDR.DoVi.TrueHD.7.1.Atmos-ADWeb@M-Team[10.5GB].mkv",
+        );
+        assert_eq!(s6.release_group, "ADWeb@M-Team");
+        assert_eq!(s6.hdr_range, "DoVi");
+        assert_eq!(s6.audio_codec, "TrueHD Atmos");
+        assert_eq!(s6.language, "");
+
+        let s7 = parse_media_specs("/media/Show [1080p WEB-DL]/Season 1/S01E01.strm");
+        assert_eq!(s7.quality_label(), "WEB-DL 1080p");
     }
 }

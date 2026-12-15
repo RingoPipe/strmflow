@@ -299,6 +299,26 @@ async fn get_wechat_access_token(
     Ok(access_token)
 }
 
+fn truncate_utf8_bytes_with_ellipsis(text: &str, max_bytes: usize) -> String {
+    let trimmed = text.trim();
+    if trimmed.len() <= max_bytes {
+        return trimmed.to_string();
+    }
+    if max_bytes <= 3 {
+        return ".".repeat(max_bytes);
+    }
+    let budget = max_bytes - 3;
+    let mut end = 0usize;
+    for (idx, ch) in trimmed.char_indices() {
+        let next = idx + ch.len_utf8();
+        if next > budget {
+            break;
+        }
+        end = next;
+    }
+    format!("{}...", &trimmed[..end])
+}
+
 fn build_wechat_body_chunks(
     payload: &WeChatPayload,
     is_bot: bool,
@@ -357,8 +377,8 @@ fn build_wechat_body_chunks(
             picurl,
         } => {
             let mut article = json!({
-                "title": truncate_chars_with_ellipsis(title, 60),
-                "description": truncate_chars_with_ellipsis(description, 250),
+                "title": truncate_utf8_bytes_with_ellipsis(title, 128),
+                "description": truncate_utf8_bytes_with_ellipsis(description, 512),
                 "url": if url.trim().is_empty() { "https://github.com/RingoPipe/strmflow" } else { url.trim() },
             });
             if !picurl.trim().is_empty() {
@@ -640,7 +660,7 @@ pub(super) fn build_wechat_emby_payload(
     } else {
         card.timestamp.trim().to_string()
     };
-    let link = {
+    let (link, link_label) = {
         let pub_link = card.public_link.trim().trim_end_matches('/');
         if pub_link.starts_with("http://") || pub_link.starts_with("https://") {
             let target_id = if !card.item_id.trim().is_empty() {
@@ -648,20 +668,24 @@ pub(super) fn build_wechat_emby_payload(
             } else {
                 card.series_id.trim()
             };
-            if !target_id.is_empty() && !pub_link.contains("#!/item") {
+            let u = if !target_id.is_empty() && !pub_link.contains("#!/item") {
                 format!("{}/web/index.html#!/item?id={}", pub_link, target_id)
             } else {
                 pub_link.to_string()
-            }
+            };
+            (u, "▶️ 在 Emby 中查看")
         } else if !card.tmdb_id.trim().is_empty() {
             let k = if card.media_kind == "movie" {
                 "movie"
             } else {
                 "tv"
             };
-            format!("https://www.themoviedb.org/{}/{}", k, card.tmdb_id.trim())
+            (
+                format!("https://www.themoviedb.org/{}/{}", k, card.tmdb_id.trim()),
+                "🎬 查看 TMDB 详情",
+            )
         } else {
-            wc.default_link_url.trim().to_string()
+            (wc.default_link_url.trim().to_string(), "🔗 查看详情")
         }
     };
 
@@ -744,7 +768,7 @@ pub(super) fn build_wechat_emby_payload(
     }
     if !link.is_empty() {
         lines.push(String::new());
-        lines.push(format!("[▶️ 在 Emby 中查看]({})", link));
+        lines.push(format!("[{}]({})", link_label, link));
     }
     lines.push(format!("<font color=\"comment\">🕒 {} · Emby</font>", ts));
     WeChatPayload::Markdown(lines.join("\n"))

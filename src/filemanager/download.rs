@@ -266,11 +266,25 @@ fn sanitize_passthrough_range(raw: &str) -> Option<&str> {
     if spec.is_empty() || spec.contains(',') || spec.len() > 48 {
         return None;
     }
-    if spec.bytes().all(|b| b.is_ascii_digit() || b == b'-') && spec.contains('-') {
-        Some(trimmed)
-    } else {
-        None
+    let (start_str, end_str) = spec.split_once('-')?;
+    if end_str.contains('-') {
+        return None;
     }
+    if start_str.is_empty() {
+        let suffix: u64 = end_str.parse().ok()?;
+        if suffix == 0 {
+            return None;
+        }
+        return Some(trimmed);
+    }
+    let start: u64 = start_str.parse().ok()?;
+    if !end_str.is_empty() {
+        let end: u64 = end_str.parse().ok()?;
+        if end < start {
+            return None;
+        }
+    }
+    Some(trimmed)
 }
 
 #[derive(Debug, Clone)]
@@ -306,23 +320,40 @@ fn sanitize_archive_base_name(raw: &str) -> String {
 }
 
 fn sanitize_entry_rel_path(raw: &str) -> String {
+    const MAX_ARCHIVE_PATH_BYTES: usize = 1024;
     let norm = raw.replace('\\', "/");
     let mut parts: Vec<String> = Vec::new();
     for seg in norm.split('/') {
         let clean: String = seg.chars().filter(|c| !c.is_control()).collect();
-        let s = clean.trim();
-        let is_win_drive =
-            s.len() == 2 && s.as_bytes()[0].is_ascii_alphabetic() && s.as_bytes()[1] == b':';
-        if s.is_empty() || s == "." || s == ".." || is_win_drive {
+        let mut s = clean.trim();
+        while s.len() >= 2 && s.as_bytes()[0].is_ascii_alphabetic() && s.as_bytes()[1] == b':' {
+            s = s[2..].trim_start_matches(['/', '\\']).trim();
+        }
+        if s.is_empty() || s == "." || s == ".." {
             continue;
         }
         parts.push(s.to_string());
     }
     if parts.is_empty() {
-        "file".to_string()
-    } else {
-        parts.join("/")
+        return "file".to_string();
     }
+    let mut joined = parts.join("/");
+    if joined.len() > MAX_ARCHIVE_PATH_BYTES {
+        let leaf = parts.last().map(String::as_str).unwrap_or("file");
+        let mut leaf_trimmed = String::new();
+        for ch in leaf.chars() {
+            if leaf_trimmed.len() + ch.len_utf8() > 240 {
+                break;
+            }
+            leaf_trimmed.push(ch);
+        }
+        joined = if leaf_trimmed.is_empty() {
+            "file".to_string()
+        } else {
+            leaf_trimmed
+        };
+    }
+    joined
 }
 
 fn deduplicate_entry_path(candidate: String, used: &mut HashSet<String>) -> String {
@@ -381,18 +412,60 @@ pub async fn open_download_stream(
             .map_err(|e| anyhow!("本地文件下载校验任务异常: {}", e))??;
 
         let mut file = tokio::fs::File::open(&p).await?;
-        let parsed_range = range_header.and_then(|raw| parse_single_byte_range(raw, size));
-        let (status, content_range, stream_len) = if let Some((start, end)) = parsed_range {
-            file.seek(SeekFrom::Start(start)).await?;
-            let len = end.saturating_sub(start).saturating_add(1);
-            (
-                StatusCode::PARTIAL_CONTENT,
-                Some(format!("bytes {}-{}/{}", start, end, size)),
-                len,
-            )
-        } else {
-            (StatusCode::OK, None, size)
-        };
+        let byte_range_hdr = range_header
+            .map(str::trim)
+            .filter(|s| s.starts_with("bytes=") && !s.contains(','));
+        if let Some(raw_range) = byte_range_hdr {
+            if let Some((start, end)) = parse_single_byte_range(raw_range, size) {
+                file.seek(SeekFrom::Start(start)).await?;
+                let len = end.saturating_sub(start).saturating_add(1);
+                let stream =
+                    futures::stream::try_unfold((file, len), |(mut reader, rem)| async move {
+                        if rem == 0 {
+                            return Ok::<_, std::io::Error>(None);
+                        }
+                        let want = (rem as usize).min(DOWNLOAD_CHUNK_BYTES);
+                        let mut buf = vec![0u8; want];
+                        let n = reader.read(&mut buf).await?;
+                        if n == 0 {
+                            Ok(None)
+                        } else {
+                            buf.truncate(n);
+                            Ok(Some((
+                                Bytes::from(buf),
+                                (reader, rem.saturating_sub(n as u64)),
+                            )))
+                        }
+                    });
+                let ctype = mime_guess::from_path(&p)
+                    .first_or_octet_stream()
+                    .essence_str()
+                    .to_string();
+                return Ok(FmDownloadStream {
+                    body: Body::from_stream(stream),
+                    filename: name,
+                    content_type: ctype,
+                    content_length: Some(len),
+                    status: StatusCode::PARTIAL_CONTENT,
+                    content_range: Some(format!("bytes {}-{}/{}", start, end, size)),
+                    accept_ranges: true,
+                });
+            }
+            let ctype = mime_guess::from_path(&p)
+                .first_or_octet_stream()
+                .essence_str()
+                .to_string();
+            return Ok(FmDownloadStream {
+                body: Body::empty(),
+                filename: name,
+                content_type: ctype,
+                content_length: Some(0),
+                status: StatusCode::RANGE_NOT_SATISFIABLE,
+                content_range: Some(format!("bytes */{}", size)),
+                accept_ranges: true,
+            });
+        }
+        let (status, content_range, stream_len) = (StatusCode::OK, None, size);
         let stream =
             futures::stream::try_unfold((file, stream_len), |(mut reader, rem)| async move {
                 if rem == 0 {
@@ -536,13 +609,24 @@ pub async fn prepare_archive_plan(
                             size,
                         });
                     } else if target.is_dir() {
+                        let mut visited_dirs: usize = 0;
                         for entry in WalkDir::new(&target)
                             .follow_links(false)
                             .into_iter()
                             .flatten()
                         {
                             let p = entry.path();
-                            if is_direct_symlink(p) || !entry.file_type().is_file() {
+                            if is_direct_symlink(p) {
+                                continue;
+                            }
+                            if entry.file_type().is_dir() {
+                                visited_dirs += 1;
+                                if visited_dirs > MAX_ARCHIVE_FOLDERS {
+                                    bail!("单次打包目录数超过上限（{} 个）", MAX_ARCHIVE_FOLDERS);
+                                }
+                                continue;
+                            }
+                            if !entry.file_type().is_file() {
                                 continue;
                             }
                             if out.len() >= MAX_ARCHIVE_FILES {
@@ -785,7 +869,13 @@ fn write_zip_local_header<W: Write>(
     w.write_all(&0u32.to_le_bytes())?;
     w.write_all(&0u32.to_le_bytes())?;
     w.write_all(&0u32.to_le_bytes())?;
-    w.write_all(&(name.len() as u16).to_le_bytes())?;
+    let name_len = u16::try_from(name.len()).map_err(|_| {
+        std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "ZIP entry path exceeds 65535 bytes",
+        )
+    })?;
+    w.write_all(&name_len.to_le_bytes())?;
     w.write_all(&extra_len.to_le_bytes())?;
     w.write_all(name)?;
     if use_zip64 {
@@ -810,8 +900,20 @@ fn write_zip_data_descriptor<W: Write>(
         w.write_all(&comp_size.to_le_bytes())?;
         w.write_all(&uncomp_size.to_le_bytes())?;
     } else {
-        w.write_all(&(comp_size as u32).to_le_bytes())?;
-        w.write_all(&(uncomp_size as u32).to_le_bytes())?;
+        let comp_u32 = u32::try_from(comp_size).map_err(|_| {
+            std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "ZIP32 compressed entry exceeded 4 GiB",
+            )
+        })?;
+        let uncomp_u32 = u32::try_from(uncomp_size).map_err(|_| {
+            std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "ZIP32 uncompressed entry exceeded 4 GiB",
+            )
+        })?;
+        w.write_all(&comp_u32.to_le_bytes())?;
+        w.write_all(&uncomp_u32.to_le_bytes())?;
     }
     Ok(())
 }
@@ -830,18 +932,39 @@ fn write_zip_central_directory<W: Write>(
         let comp_u32 = if use_zip64 {
             u32::MAX
         } else {
-            e.comp_size as u32
+            u32::try_from(e.comp_size).map_err(|_| {
+                std::io::Error::new(
+                    std::io::ErrorKind::InvalidData,
+                    "ZIP32 central directory comp_size overflow",
+                )
+            })?
         };
         let uncomp_u32 = if use_zip64 {
             u32::MAX
         } else {
-            e.uncomp_size as u32
+            u32::try_from(e.uncomp_size).map_err(|_| {
+                std::io::Error::new(
+                    std::io::ErrorKind::InvalidData,
+                    "ZIP32 central directory uncomp_size overflow",
+                )
+            })?
         };
         let offset_u32 = if use_zip64 {
             u32::MAX
         } else {
-            e.local_header_offset as u32
+            u32::try_from(e.local_header_offset).map_err(|_| {
+                std::io::Error::new(
+                    std::io::ErrorKind::InvalidData,
+                    "ZIP32 central directory local_header_offset overflow",
+                )
+            })?
         };
+        let name_len = u16::try_from(e.name.len()).map_err(|_| {
+            std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "ZIP central directory entry path exceeds 65535 bytes",
+            )
+        })?;
         w.write_all(&0x0201_4b50u32.to_le_bytes())?;
         w.write_all(&version.to_le_bytes())?;
         w.write_all(&version.to_le_bytes())?;
@@ -852,7 +975,7 @@ fn write_zip_central_directory<W: Write>(
         w.write_all(&e.crc32.to_le_bytes())?;
         w.write_all(&comp_u32.to_le_bytes())?;
         w.write_all(&uncomp_u32.to_le_bytes())?;
-        w.write_all(&(e.name.len() as u16).to_le_bytes())?;
+        w.write_all(&name_len.to_le_bytes())?;
         w.write_all(&extra_len.to_le_bytes())?;
         w.write_all(&0u16.to_le_bytes())?;
         w.write_all(&0u16.to_le_bytes())?;
@@ -899,13 +1022,31 @@ fn write_zip_central_directory<W: Write>(
         w.write_all(&u32::MAX.to_le_bytes())?;
         w.write_all(&0u16.to_le_bytes())?;
     } else {
+        let count_u16 = u16::try_from(entries.len()).map_err(|_| {
+            std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "ZIP32 entry count overflow",
+            )
+        })?;
+        let cd_size_u32 = u32::try_from(cd_size).map_err(|_| {
+            std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "ZIP32 central directory size overflow",
+            )
+        })?;
+        let cd_offset_u32 = u32::try_from(cd_offset).map_err(|_| {
+            std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "ZIP32 central directory offset overflow",
+            )
+        })?;
         w.write_all(&0x0605_4b50u32.to_le_bytes())?;
         w.write_all(&0u16.to_le_bytes())?;
         w.write_all(&0u16.to_le_bytes())?;
-        w.write_all(&(entries.len() as u16).to_le_bytes())?;
-        w.write_all(&(entries.len() as u16).to_le_bytes())?;
-        w.write_all(&(cd_size as u32).to_le_bytes())?;
-        w.write_all(&(cd_offset as u32).to_le_bytes())?;
+        w.write_all(&count_u16.to_le_bytes())?;
+        w.write_all(&count_u16.to_le_bytes())?;
+        w.write_all(&cd_size_u32.to_le_bytes())?;
+        w.write_all(&cd_offset_u32.to_le_bytes())?;
         w.write_all(&0u16.to_le_bytes())?;
     }
     Ok(())
@@ -1539,7 +1680,7 @@ async fn produce_archive_entries(
 
 async fn produce_archive_stream(
     coord: SyncCoordinator,
-    plan: PreparedArchivePlan,
+    plan: std::sync::Arc<PreparedArchivePlan>,
     range: Option<(u64, u64)>,
     tx: mpsc::Sender<std::result::Result<Bytes, std::io::Error>>,
 ) -> Result<()> {
@@ -1571,8 +1712,9 @@ async fn produce_archive_stream(
 
 pub fn stream_prepared_archive(
     coord: SyncCoordinator,
-    plan: PreparedArchivePlan,
+    plan: std::sync::Arc<PreparedArchivePlan>,
     range_header: Option<&str>,
+    head_only: bool,
 ) -> FmDownloadStream {
     let filename = plan.filename.clone();
     let content_type = plan.format.content_type().to_string();
@@ -1580,27 +1722,15 @@ pub fn stream_prepared_archive(
 
     if plan.format == FmArchiveFormat::Tar {
         if let Some(total_size) = total_exact {
-            if let Some(raw_range) = range_header.map(str::trim).filter(|s| !s.is_empty()) {
-                if !raw_range.contains(',') {
-                    if let Some((start, end)) = parse_single_byte_range(raw_range, total_size) {
-                        let chunk_len = end - start + 1;
-                        let (tx, rx) =
-                            mpsc::channel::<std::result::Result<Bytes, std::io::Error>>(8);
-                        let err_tx = tx.clone();
-                        tokio::spawn(async move {
-                            if let Err(err) =
-                                produce_archive_stream(coord, plan, Some((start, end)), tx).await
-                            {
-                                tracing::warn!(error = %err, "File manager TAR range stream failed");
-                                let _ = err_tx
-                                    .send(Err(std::io::Error::other(err.to_string())))
-                                    .await;
-                            }
-                        });
+            if let Some(raw_range) = range_header
+                .map(str::trim)
+                .filter(|s| s.starts_with("bytes=") && !s.contains(','))
+            {
+                if let Some((start, end)) = parse_single_byte_range(raw_range, total_size) {
+                    let chunk_len = end - start + 1;
+                    if head_only {
                         return FmDownloadStream {
-                            body: Body::from_stream(tokio_stream::wrappers::ReceiverStream::new(
-                                rx,
-                            )),
+                            body: Body::empty(),
                             filename,
                             content_type,
                             content_length: Some(chunk_len),
@@ -1609,21 +1739,53 @@ pub fn stream_prepared_archive(
                             accept_ranges: true,
                         };
                     }
+                    let (tx, rx) = mpsc::channel::<std::result::Result<Bytes, std::io::Error>>(8);
+                    let err_tx = tx.clone();
+                    tokio::spawn(async move {
+                        if let Err(err) =
+                            produce_archive_stream(coord, plan, Some((start, end)), tx).await
+                        {
+                            tracing::warn!(error = %err, "File manager TAR range stream failed");
+                            let _ = err_tx
+                                .send(Err(std::io::Error::other(err.to_string())))
+                                .await;
+                        }
+                    });
                     return FmDownloadStream {
-                        body: Body::empty(),
+                        body: Body::from_stream(tokio_stream::wrappers::ReceiverStream::new(rx)),
                         filename,
                         content_type,
-                        content_length: Some(0),
-                        status: StatusCode::RANGE_NOT_SATISFIABLE,
-                        content_range: Some(format!("bytes */{}", total_size)),
+                        content_length: Some(chunk_len),
+                        status: StatusCode::PARTIAL_CONTENT,
+                        content_range: Some(format!("bytes {}-{}/{}", start, end, total_size)),
                         accept_ranges: true,
                     };
                 }
+                return FmDownloadStream {
+                    body: Body::empty(),
+                    filename,
+                    content_type,
+                    content_length: Some(0),
+                    status: StatusCode::RANGE_NOT_SATISFIABLE,
+                    content_range: Some(format!("bytes */{}", total_size)),
+                    accept_ranges: true,
+                };
             }
         }
     }
 
     let accept_ranges = plan.format == FmArchiveFormat::Tar && total_exact.is_some();
+    if head_only {
+        return FmDownloadStream {
+            body: Body::empty(),
+            filename,
+            content_type,
+            content_length: total_exact,
+            status: StatusCode::OK,
+            content_range: None,
+            accept_ranges,
+        };
+    }
     let (tx, rx) = mpsc::channel::<std::result::Result<Bytes, std::io::Error>>(8);
     let err_tx = tx.clone();
 

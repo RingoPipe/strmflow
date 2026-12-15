@@ -664,6 +664,8 @@ pub(super) async fn broadcast_emby_media_notification(
         } else {
             &dispatcher.lan_client
         };
+        let mut fallback_caption = tg_caption.clone();
+        let mut fallback_parse_mode = tg_parse_mode;
         if mode.is_rich() {
             let inline_photo = card
                 .poster_bytes
@@ -691,6 +693,19 @@ pub(super) async fn broadcast_emby_media_notification(
                         error = %err.into_anyhow(),
                         "Telegram sendRichMessage failed for Emby card, falling back to sendPhoto/sendMessage"
                     );
+                    if mode == TelegramFormatMode::RichHtml
+                        && tg
+                            .custom_rich_templates
+                            .get("emby_event")
+                            .map(|s| !s.trim().is_empty())
+                            .unwrap_or(false)
+                    {
+                        let downgraded = downgrade_rich_html_to_legacy_html(&rich_body);
+                        if !downgraded.trim().is_empty() {
+                            fallback_caption = downgraded;
+                            fallback_parse_mode = Some("HTML");
+                        }
+                    }
                 }
             }
         }
@@ -702,8 +717,8 @@ pub(super) async fn broadcast_emby_media_notification(
                 tg,
                 "emby_event",
                 &TelegramPhotoPayload {
-                    caption: &tg_caption,
-                    parse_mode: tg_parse_mode,
+                    caption: &fallback_caption,
+                    parse_mode: fallback_parse_mode,
                     reply_markup: reply_markup.as_ref(),
                     photo_bytes,
                     photo_content_type: ctype,
@@ -729,8 +744,8 @@ pub(super) async fn broadcast_emby_media_notification(
             cli,
             tg,
             "emby_event",
-            &tg_caption,
-            tg_parse_mode,
+            &fallback_caption,
+            fallback_parse_mode,
             reply_markup.as_ref(),
         )
         .await

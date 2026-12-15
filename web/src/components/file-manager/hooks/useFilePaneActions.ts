@@ -1,4 +1,4 @@
-import React, { useCallback } from 'react';
+import React, { useCallback, useEffect, useRef } from 'react';
 import type { FmEntry, FmListResp, FmStorageMedium } from '../../../types';
 import { fileManagerApi, type FmArchiveFormat } from '../../../api/filemanager';
 import { useConfirm } from '../../UiPrimitives';
@@ -39,6 +39,14 @@ export function useFilePaneActions({
   notify: (type: 'success' | 'error' | 'info', text: string) => void;
 }) {
   const confirmDialog = useConfirm();
+  const downloadTimersRef = useRef<number[]>([]);
+
+  useEffect(() => {
+    return () => {
+      downloadTimersRef.current.forEach((id) => window.clearTimeout(id));
+      downloadTimersRef.current = [];
+    };
+  }, []);
 
   const handleMkdir = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -292,7 +300,11 @@ export function useFilePaneActions({
           drive_id: activeMedium.drive_id,
           item_id: item.id,
         });
-        window.setTimeout(() => triggerBrowserDownload(url, item.name), idx * 220);
+        const tid = window.setTimeout(() => {
+          downloadTimersRef.current = downloadTimersRef.current.filter((x) => x !== tid);
+          triggerBrowserDownload(url, item.name);
+        }, idx * 220);
+        downloadTimersRef.current.push(tid);
       });
       notify('info', `已发起 ${items.length} 个文件的直接下载`);
     },

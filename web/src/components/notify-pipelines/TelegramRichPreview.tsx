@@ -271,14 +271,19 @@ function renderDomNode(
 
   if (tag === 'img') {
     if (ctx.renderedTopPoster) return null;
-    const rawSrc = el.getAttribute('src') || '';
-    const resolved = rawSrc.startsWith('tg://') ? ctx.posterUrl : sanitizePreviewHref(rawSrc);
+    const rawSrc = (el.getAttribute('src') || '').trim();
+    const resolved = rawSrc.startsWith('tg://')
+      ? ctx.posterUrl
+      : rawSrc.startsWith('http://') || rawSrc.startsWith('https://') || rawSrc.startsWith('/')
+        ? rawSrc
+        : '';
     if (!resolved || resolved === '#') return null;
     return (
       <div key={key} className="overflow-hidden rounded-lg">
         <img
           src={resolved}
           alt={el.getAttribute('alt') || '预览封面'}
+          referrerPolicy="no-referrer"
           className="aspect-[16/9] w-full object-cover block"
         />
       </div>
@@ -603,11 +608,13 @@ function renderDomNode(
               ? ctx.isDark
                 ? 'bg-[#2b5278]/90 text-sky-100 border border-[#5ba3e0]/35'
                 : 'bg-[#2481cc] text-white border border-[#1d6fb3]'
-              : style === 'danger' || style === 'destructive'
-                ? 'bg-rose-600/90 text-white border border-rose-500/50'
-                : ctx.isDark
-                  ? 'bg-white/[0.08] text-slate-100 border border-white/[0.08]'
-                  : 'bg-slate-900/[0.05] text-slate-700 border border-slate-900/[0.08]';
+              : style === 'success'
+                ? 'bg-emerald-600/90 text-white border border-emerald-500/50'
+                : style === 'danger' || style === 'destructive'
+                  ? 'bg-rose-600/90 text-white border border-rose-500/50'
+                  : ctx.isDark
+                    ? 'bg-white/[0.08] text-slate-100 border border-white/[0.08]'
+                    : 'bg-slate-900/[0.05] text-slate-700 border border-slate-900/[0.08]';
           return (
             <div
               key={idx}
@@ -783,7 +790,7 @@ export function TelegramRichPreview({
             <button
               type="button"
               onClick={() => setDevice('mobile')}
-              title="手机端 360px 防挤压预览"
+              title="手机端 360px 预览"
               className={`inline-flex items-center gap-1 rounded-md px-2 py-0.5 font-medium transition-colors ${
                 device === 'mobile'
                   ? isDark

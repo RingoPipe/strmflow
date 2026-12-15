@@ -26,7 +26,7 @@ export const FM_ARCHIVE_FORMATS: Array<{
 }> = [
   {
     value: 'zip_store',
-    label: 'ZIP 极速归档（推荐）',
+    label: 'ZIP 无压缩归档（推荐）',
     ext: '.zip',
     hint: '无压缩 · 显示大小 · 单线程',
   },
@@ -40,7 +40,7 @@ export const FM_ARCHIVE_FORMATS: Array<{
     value: 'zip',
     label: 'ZIP 标准压缩',
     ext: '.zip',
-    hint: '智能压缩 · 不显示大小 · 单线程',
+    hint: '按类型压缩 · 不显示大小 · 单线程',
   },
   {
     value: 'tar_gz',

@@ -24,8 +24,9 @@ function tryAutoReloadForStaleChunk(): boolean {
 }
 
 window.addEventListener('vite:preloadError', (event) => {
-  event.preventDefault();
-  tryAutoReloadForStaleChunk();
+  if (tryAutoReloadForStaleChunk()) {
+    event.preventDefault();
+  }
 });
 
 ReactDOM.createRoot(document.getElementById('root')!).render(

@@ -256,7 +256,7 @@ export function FilePaneTable({ ctrl }: { ctrl: FilePaneController }) {
                   </button>
                 </th>
               )}
-              <th scope="col" className="w-44 px-3 py-2 text-center whitespace-nowrap">
+              <th scope="col" className="w-48 px-3 py-2 text-center whitespace-nowrap">
                 操作
               </th>
             </tr>

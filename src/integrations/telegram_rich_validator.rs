@@ -179,7 +179,9 @@ fn strip_template_tokens_preserving_positions(src: &str) -> String {
                     if ch == '\n' {
                         out.push('\n');
                     } else {
-                        out.push(' ');
+                        for _ in 0..ch.len_utf8() {
+                            out.push(' ');
+                        }
                     }
                 }
                 i = end;
@@ -215,7 +217,8 @@ pub fn validate_template_syntax(src: &str, target: &str) -> Vec<TemplateDiagnost
                 ));
                 break;
             };
-            let inner = src[i + 2..i + 2 + rel_end].trim();
+            let raw_inner = &src[i + 2..i + 2 + rel_end];
+            let inner = raw_inner.trim();
             if inner.is_empty() {
                 errors.push(TemplateDiagnostic::error(
                     line,
@@ -223,7 +226,7 @@ pub fn validate_template_syntax(src: &str, target: &str) -> Vec<TemplateDiagnost
                     "空模板占位符 `{{}}`，请填写变量名",
                     target,
                 ));
-            } else if let Some(rest) = inner.strip_prefix("#if") {
+            } else if let Some(rest) = raw_inner.strip_prefix("#if ") {
                 let var = rest.trim();
                 if var.is_empty() || !var.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
                     errors.push(TemplateDiagnostic::error(
@@ -238,6 +241,13 @@ pub fn validate_template_syntax(src: &str, target: &str) -> Vec<TemplateDiagnost
                 } else {
                     if_stack.push((line, col, false));
                 }
+            } else if inner.starts_with("#if") {
+                errors.push(TemplateDiagnostic::error(
+                    line,
+                    col,
+                    "条件块语法需紧贴 `{{#if 变量名}}`（`#if` 后须有空格且不要在 `{{` 后留空格）",
+                    target,
+                ));
             } else if inner == "else" {
                 match if_stack.last_mut() {
                     Some((_, _, has_else)) if !*has_else => {
@@ -321,6 +331,12 @@ fn extract_attr_value(attrs: &str, name: &str) -> Option<String> {
         {
             i += 1;
         }
+        if i == name_start {
+            if i < bytes.len() {
+                i += 1;
+            }
+            continue;
+        }
         let attr_name = &bytes[name_start..i];
         while i < bytes.len() && bytes[i].is_ascii_whitespace() {
             i += 1;
@@ -346,11 +362,7 @@ fn extract_attr_value(attrs: &str, name: &str) -> Option<String> {
             val
         } else {
             let val_start = i;
-            while i < bytes.len()
-                && !bytes[i].is_ascii_whitespace()
-                && bytes[i] != b'>'
-                && bytes[i] != b'/'
-            {
+            while i < bytes.len() && !bytes[i].is_ascii_whitespace() && bytes[i] != b'>' {
                 i += 1;
             }
             attrs[val_start..i].to_string()
@@ -415,9 +427,16 @@ fn validate_html_impl(
         }
         let (start_line, start_col) = offset_to_line_col(&scan_src, i);
 
-        // Skip HTML comments <!-- ... -->
         if scan_src[i..].starts_with("<!--") {
             if let Some(end_rel) = scan_src[i + 4..].find("-->") {
+                if !rich_mode {
+                    errors.push(TemplateDiagnostic::error(
+                        start_line,
+                        start_col,
+                        "Telegram 普通 HTML 不支持 `<!-- ... -->` 注释，请删除注释",
+                        target,
+                    ));
+                }
                 i = i + 4 + end_rel + 3;
                 continue;
             }
@@ -638,7 +657,18 @@ fn validate_html_impl(
             }
         }
 
-        // Safe href check on <a>
+        if !rich_mode && tag_name == "span" {
+            let cls = extract_attr_value(orig_attrs, "class").unwrap_or_default();
+            if !cls.split_whitespace().any(|c| c == "tg-spoiler") {
+                errors.push(TemplateDiagnostic::error(
+                    start_line,
+                    start_col,
+                    "Telegram 普通 HTML 中 `<span>` 仅支持 `class=\"tg-spoiler\"`",
+                    target,
+                ));
+            }
+        }
+
         if tag_name == "a" {
             if let Some(href) = extract_attr_value(orig_attrs, "href") {
                 if !is_safe_href(&href) {
@@ -662,7 +692,6 @@ fn validate_html_impl(
             }
         }
 
-        // Safe URL check on <tg-button url="...">
         if rich_mode && tag_name == "tg-button" {
             if let Some(btn_url) = extract_attr_value(orig_attrs, "url") {
                 if !is_safe_href(&btn_url) {
@@ -679,7 +708,7 @@ fn validate_html_impl(
             }
         }
 
-        // Non-blocking typography & theme tips (never prevents user from designing freely!)
+        // Non-blocking typography & theme tips for Rich HTML headings
         if rich_mode && is_heading_tag(&tag_name) {
             warnings.push(TemplateDiagnostic::warning(
                 start_line,
@@ -857,5 +886,16 @@ mod tests {
         assert!(errs
             .iter()
             .any(|e| e.message.contains("请切换到 Rich Message")));
+    }
+
+    #[test]
+    fn test_validator_handles_malformed_attrs_and_utf8_template_tokens() {
+        let html = r#"<p>{{中文变量}} <a / 中文="1" href="javascript:alert(1)">bad</a></p>"#;
+        let (errs, _) = validate_telegram_rich_html(html, true, false);
+        assert!(errs.iter().any(|e| e.message.contains("协议不受支持")));
+
+        let unquoted = r#"<p><a href=https://example.com/a/b>ok</a></p>"#;
+        let (errs2, _) = validate_telegram_rich_html(unquoted, true, false);
+        assert!(errs2.is_empty(), "unexpected errors: {:?}", errs2);
     }
 }

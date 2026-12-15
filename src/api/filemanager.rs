@@ -3,7 +3,7 @@ use crate::filemanager;
 use crate::models::FileManagerRoot;
 use axum::{
     extract::{Path as AxumPath, Query, State},
-    http::{header, HeaderMap, HeaderName, HeaderValue, StatusCode},
+    http::{header, HeaderMap, HeaderName, HeaderValue, Method, StatusCode},
     response::{IntoResponse, Response},
     routing::{delete, get, post, put},
     Json, Router,
@@ -12,12 +12,12 @@ use parking_lot::Mutex;
 use percent_encoding::{utf8_percent_encode, NON_ALPHANUMERIC};
 use serde_json::json;
 use std::collections::HashMap;
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 use uuid::Uuid;
 
 struct PendingArchiveToken {
-    plan: filemanager::PreparedArchivePlan,
+    plan: Arc<filemanager::PreparedArchivePlan>,
     expires_at: Instant,
 }
 
@@ -27,17 +27,33 @@ fn archive_token_store() -> &'static Mutex<HashMap<String, PendingArchiveToken>>
 }
 
 fn build_attachment_disposition(filename: &str) -> HeaderValue {
-    let ascii_fallback: String = filename
+    let cleaned_name: String = filename
         .chars()
         .map(|c| {
-            if c.is_ascii_graphic() && !matches!(c, '"' | '\\' | ';') {
+            if matches!(c, '/' | '\\') || c.is_control() {
+                '_'
+            } else {
+                c
+            }
+        })
+        .take(180)
+        .collect();
+    let effective_name = if cleaned_name.trim().is_empty() {
+        "download.bin"
+    } else {
+        cleaned_name.as_str()
+    };
+    let ascii_fallback: String = effective_name
+        .chars()
+        .map(|c| {
+            if c.is_ascii_graphic() && !matches!(c, '"' | '\\' | ';' | '/') {
                 c
             } else {
                 '_'
             }
         })
         .collect();
-    let encoded = utf8_percent_encode(filename, NON_ALPHANUMERIC).to_string();
+    let encoded = utf8_percent_encode(effective_name, NON_ALPHANUMERIC).to_string();
     let value = format!(
         "attachment; filename=\"{}\"; filename*=UTF-8''{}",
         if ascii_fallback.is_empty() {
@@ -384,7 +400,7 @@ async fn fm_prepare_archive(
     store.insert(
         token,
         PendingArchiveToken {
-            plan,
+            plan: Arc::new(plan),
             expires_at: now + Duration::from_secs(1800),
         },
     );
@@ -393,6 +409,7 @@ async fn fm_prepare_archive(
 
 async fn fm_download_archive(
     State(st): State<ApiState>,
+    method: Method,
     headers: HeaderMap,
     AxumPath(token): AxumPath<String>,
 ) -> Response {
@@ -400,7 +417,7 @@ async fn fm_download_archive(
     let plan_opt = {
         let mut store = archive_token_store().lock();
         store.retain(|_, v| v.expires_at > now);
-        store.get(&token).map(|p| p.plan.clone())
+        store.get(&token).map(|p| Arc::clone(&p.plan))
     };
     let Some(plan) = plan_opt else {
         return err_resp(
@@ -410,7 +427,20 @@ async fn fm_download_archive(
         .into_response();
     };
     let range_hdr = headers.get(header::RANGE).and_then(|v| v.to_str().ok());
-    let dl = filemanager::stream_prepared_archive(st.coord.clone(), plan, range_hdr);
+    let head_only = method == Method::HEAD;
+    st.coord.emit_log(
+        "DEBUG",
+        "FileManagerDownload",
+        format!(
+            "归档下载请求: {} {} ({}, {} 个文件, range={})",
+            method,
+            plan.filename,
+            plan.format.code(),
+            plan.file_count,
+            range_hdr.unwrap_or("none")
+        ),
+    );
+    let dl = filemanager::stream_prepared_archive(st.coord.clone(), plan, range_hdr, head_only);
     let mut resp = (
         dl.status,
         [

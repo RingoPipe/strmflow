@@ -2,6 +2,102 @@ import type { DashboardMediaResp, MediaActivityRecord, SyncExecutionStats } from
 import type { DisplayLogEvent } from '../../stores/sseLogStore';
 import type { ExecutionSummaryStats, MediaKindFilter } from './logsCenterTypes';
 
+export const EXECUTION_MODE_BADGE_MAP: Record<string, { label: string; cls: string }> = {
+  RealtimeWebhook: {
+    label: 'GD 实时推送',
+    cls: 'bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-400 border-emerald-200/70 dark:border-emerald-900',
+  },
+  realtime_webhook: {
+    label: 'GD 实时推送',
+    cls: 'bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-400 border-emerald-200/70 dark:border-emerald-900',
+  },
+  ScheduledIncremental: {
+    label: '定时增量',
+    cls: 'bg-sky-50 dark:bg-sky-950/60 text-sky-700 dark:text-sky-400 border-sky-200/70 dark:border-sky-900',
+  },
+  WebhookFallbackPoll: {
+    label: '兜底轮询',
+    cls: 'bg-slate-100 dark:bg-zinc-800 text-slate-600 dark:text-zinc-300 border-slate-200 dark:border-zinc-700',
+  },
+  ManualIncremental: {
+    label: '手动增量',
+    cls: 'bg-cyan-50 dark:bg-cyan-950/60 text-cyan-700 dark:text-cyan-400 border-cyan-200/70 dark:border-cyan-900',
+  },
+  TaskIncremental: {
+    label: '任务增量',
+    cls: 'bg-cyan-50 dark:bg-cyan-950/60 text-cyan-700 dark:text-cyan-400 border-cyan-200/70 dark:border-cyan-900',
+  },
+  QuickActionSyncAll: {
+    label: '快捷增量',
+    cls: 'bg-cyan-50 dark:bg-cyan-950/60 text-cyan-700 dark:text-cyan-400 border-cyan-200/70 dark:border-cyan-900',
+  },
+  WorkflowIncremental: {
+    label: '工作流增量',
+    cls: 'bg-violet-50 dark:bg-violet-950/60 text-violet-700 dark:text-violet-400 border-violet-200/70 dark:border-violet-900',
+  },
+  PreTreeSyncCatchup: {
+    label: '树同步前追平',
+    cls: 'bg-teal-50 dark:bg-teal-950/60 text-teal-700 dark:text-teal-400 border-teal-200/70 dark:border-teal-900',
+  },
+  DedupeCatchup: {
+    label: '去重后追平',
+    cls: 'bg-teal-50 dark:bg-teal-950/60 text-teal-700 dark:text-teal-400 border-teal-200/70 dark:border-teal-900',
+  },
+  incremental_api: {
+    label: '增量同步',
+    cls: 'bg-sky-50 dark:bg-sky-950/60 text-sky-700 dark:text-sky-400 border-sky-200/70 dark:border-sky-900',
+  },
+  incremental: {
+    label: '增量同步',
+    cls: 'bg-sky-50 dark:bg-sky-950/60 text-sky-700 dark:text-sky-400 border-sky-200/70 dark:border-sky-900',
+  },
+  Incremental: {
+    label: '增量同步',
+    cls: 'bg-sky-50 dark:bg-sky-950/60 text-sky-700 dark:text-sky-400 border-sky-200/70 dark:border-sky-900',
+  },
+  full_tree: {
+    label: '目录树全量',
+    cls: 'bg-blue-50 dark:bg-blue-950/60 text-blue-700 dark:text-blue-400 border-blue-200/70 dark:border-blue-900',
+  },
+  FullTreeSync: {
+    label: '目录树全量',
+    cls: 'bg-blue-50 dark:bg-blue-950/60 text-blue-700 dark:text-blue-400 border-blue-200/70 dark:border-blue-900',
+  },
+  full_local: {
+    label: '本地全量',
+    cls: 'bg-indigo-50 dark:bg-indigo-950/60 text-indigo-700 dark:text-indigo-400 border-indigo-200/70 dark:border-indigo-900',
+  },
+  TreeRebuildReconcile: {
+    label: '重建目录树对齐',
+    cls: 'bg-blue-50 dark:bg-blue-950/60 text-blue-700 dark:text-blue-400 border-blue-200/70 dark:border-blue-900',
+  },
+  delete_approved: {
+    label: '熔断放行',
+    cls: 'bg-amber-50 dark:bg-amber-950/60 text-amber-700 dark:text-amber-300 border-amber-200/70 dark:border-amber-900',
+  },
+};
+
+export const EXECUTION_MODE_FILTER_OPTIONS: { value: string; label: string }[] = [
+  { value: 'RealtimeWebhook', label: 'GD 实时推送' },
+  { value: 'ScheduledIncremental', label: '定时增量' },
+  { value: 'WebhookFallbackPoll', label: '兜底轮询' },
+  { value: 'ManualIncremental', label: '手动增量' },
+  { value: 'TaskIncremental', label: '任务增量' },
+  { value: 'QuickActionSyncAll', label: '快捷增量' },
+  { value: 'WorkflowIncremental', label: '工作流增量' },
+  { value: 'PreTreeSyncCatchup', label: '树同步前追平' },
+  { value: 'DedupeCatchup', label: '去重后追平' },
+  { value: 'incremental_api', label: '增量同步' },
+  { value: 'full_tree', label: '目录树全量' },
+  { value: 'full_local', label: '本地全量' },
+  { value: 'TreeRebuildReconcile', label: '重建目录树对齐' },
+  { value: 'delete_approved', label: '熔断放行' },
+];
+
+export function getExecutionModeLabel(mode: string): string {
+  return EXECUTION_MODE_BADGE_MAP[mode]?.label ?? mode;
+}
+
 export function hasEffectiveChanges(st: SyncExecutionStats): boolean {
   return (
     st.strm_created > 0 ||
@@ -35,9 +131,14 @@ export function logLevelBadgeClass(level: string): string {
     case 'ERROR':
       return 'bg-rose-400/15 text-rose-300';
     case 'WARN':
+    case 'WARNING':
       return 'bg-amber-400/15 text-amber-300';
     case 'SUCCESS':
       return 'bg-emerald-400/15 text-emerald-300';
+    case 'DEBUG':
+      return 'bg-violet-400/15 text-violet-300';
+    case 'TRACE':
+      return 'bg-zinc-400/15 text-zinc-300';
     default:
       return 'bg-sky-400/15 text-sky-300';
   }
@@ -59,7 +160,14 @@ export function filterLiveLogs(
 ): DisplayLogEvent[] {
   const q = keyword.trim().toLowerCase();
   const arr = logs.filter((l) => {
-    if (level !== 'ALL' && l.level.toUpperCase() !== level) return false;
+    const normalized = l.level.toUpperCase();
+    if (level !== 'ALL') {
+      if (level === 'WARN') {
+        if (normalized !== 'WARN' && normalized !== 'WARNING') return false;
+      } else if (normalized !== level) {
+        return false;
+      }
+    }
     if (q && !l.message.toLowerCase().includes(q) && !l.scope.toLowerCase().includes(q)) {
       return false;
     }

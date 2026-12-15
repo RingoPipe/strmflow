@@ -284,10 +284,14 @@ export function TelegramChannelTab({
     const nextActiveIds = { ...activeTemplateIds };
     const nextStd = { ...customTemplates };
     const nextRich = { ...customRichTemplates };
-    if (nextActiveIds[activeEvent] === tpl.id) {
-      delete nextActiveIds[activeEvent];
-      delete nextStd[activeEvent];
-      delete nextRich[activeEvent];
+    const nextButtons = { ...customInlineButtons };
+    for (const [evKey, activeId] of Object.entries(nextActiveIds)) {
+      if (activeId === tpl.id) {
+        delete nextActiveIds[evKey];
+        delete nextStd[evKey];
+        delete nextRich[evKey];
+        delete nextButtons[evKey];
+      }
     }
     onChange({
       ...value,
@@ -295,6 +299,7 @@ export function TelegramChannelTab({
       active_template_ids: nextActiveIds,
       custom_templates: nextStd,
       custom_rich_templates: nextRich,
+      custom_inline_buttons: nextButtons,
     });
     notify?.('info', `已删除自定义模板「${tpl.name}」`);
   };
@@ -302,14 +307,17 @@ export function TelegramChannelTab({
   const handleResetEventTemplates = () => {
     const nextStd = { ...customTemplates };
     const nextRich = { ...customRichTemplates };
+    const nextButtons = { ...customInlineButtons };
     const nextActiveIds = { ...activeTemplateIds };
     delete nextStd[activeEvent];
     delete nextRich[activeEvent];
+    delete nextButtons[activeEvent];
     delete nextActiveIds[activeEvent];
     onChange({
       ...value,
       custom_templates: nextStd,
       custom_rich_templates: nextRich,
+      custom_inline_buttons: nextButtons,
       active_template_ids: nextActiveIds,
     });
     notify?.('info', '已恢复当前事件为预设默认模板');
@@ -490,7 +498,9 @@ export function TelegramChannelTab({
                 <div className="flex flex-wrap items-center gap-1.5">
                   {TELEGRAM_TEMPLATE_EVENTS.map((ev) => {
                     const isCustom = Boolean(
-                      customTemplates[ev.key]?.trim() || customRichTemplates[ev.key]?.trim()
+                      customTemplates[ev.key]?.trim() ||
+                      customRichTemplates[ev.key]?.trim() ||
+                      customInlineButtons[ev.key] !== undefined
                     );
                     return (
                       <button
@@ -529,14 +539,19 @@ export function TelegramChannelTab({
                       <span className="rounded-full bg-surface-card border border-border-subtle px-2 py-0.5 text-[10.5px] font-medium text-ink-secondary">
                         {activeSavedTemplate
                           ? `我的模板：${activeSavedTemplate.name}`
-                          : hasCustomRich || hasCustomStd
+                          : hasCustomRich ||
+                              hasCustomStd ||
+                              customInlineButtons[activeEvent] !== undefined
                             ? '已自定义'
                             : `内置预设：${presetName}`}
                       </span>
                     </div>
                   </div>
                   <div className="flex flex-wrap items-center gap-2 shrink-0">
-                    {(hasCustomStd || hasCustomRich || activeSavedTemplate) && (
+                    {(hasCustomStd ||
+                      hasCustomRich ||
+                      customInlineButtons[activeEvent] !== undefined ||
+                      activeSavedTemplate) && (
                       <button
                         type="button"
                         onClick={handleResetEventTemplates}
@@ -656,7 +671,7 @@ export function TelegramChannelTab({
 
                 <div className="border-t border-border-subtle/70 pt-3 space-y-1.5">
                   <div className="flex items-center justify-between gap-2 text-[11px] font-medium text-ink-muted">
-                    <span>可用规范参数（点击复制）</span>
+                    <span>可用模板变量（点击复制）</span>
                     {TELEGRAM_EVENT_VARIABLES[activeEvent].length > 14 && (
                       <button
                         type="button"

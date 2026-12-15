@@ -18,7 +18,12 @@ import {
 } from '../UiPrimitives';
 import { stickyActionScrollCls } from '../ui/styles';
 import { ExecutionModeBadge } from './ExecutionModeBadge';
-import { cleanActionPreview, hasEffectiveChanges } from './logsCenterHelpers';
+import {
+  EXECUTION_MODE_FILTER_OPTIONS,
+  cleanActionPreview,
+  getExecutionModeLabel,
+  hasEffectiveChanges,
+} from './logsCenterHelpers';
 import type { ExecutionDetailItem } from './logsCenterTypes';
 
 interface ExecutionBatchesTabProps {
@@ -75,13 +80,28 @@ export function ExecutionBatchesTab({
               label="按触发模式筛选"
               value={modeFilter}
               onChange={(e) => onModeFilterChange(e.target.value)}
-              className={`${selectInlineCls} w-36`}
+              className={`${selectInlineCls} w-40`}
             >
               <option value="ALL">全部触发模式</option>
-              <option value="RealtimeWebhook">GD 实时推送</option>
-              <option value="full_tree">目录树全量</option>
-              <option value="full_local">本地全量</option>
-              <option value="ScheduledIncremental">定时增量</option>
+              {EXECUTION_MODE_FILTER_OPTIONS.map((opt) => (
+                <option key={opt.value} value={opt.value}>
+                  {opt.label}
+                </option>
+              ))}
+              {Array.from(
+                new Set(
+                  filteredHistory
+                    .map(([, s]) => s.mode)
+                    .filter(
+                      (m) =>
+                        Boolean(m) && !EXECUTION_MODE_FILTER_OPTIONS.some((opt) => opt.value === m)
+                    )
+                )
+              ).map((extraMode) => (
+                <option key={extraMode} value={extraMode}>
+                  {getExecutionModeLabel(extraMode)}
+                </option>
+              ))}
             </FilterSelect>
             <Checkbox
               checked={onlyEffective}

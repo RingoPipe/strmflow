@@ -38,6 +38,10 @@ export function LoggingPolicySection({ draft, onChange, notify }: LoggingPolicyS
           <option value="quiet">quiet (仅告警与错误)</option>
           <option value="info">info (标准)</option>
           <option value="debug">debug (调试)</option>
+          <option value="trace">trace (全量追踪)</option>
+          <option value="warn">warn (仅告警及以上)</option>
+          <option value="error">error (仅错误)</option>
+          <option value="off">off (关闭日志输出)</option>
         </FieldSelect>
       </FormRow>
       <FormRow label="写入磁盘日志">

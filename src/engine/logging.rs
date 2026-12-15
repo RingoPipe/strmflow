@@ -44,6 +44,67 @@ impl SyncCoordinator {
         self.logging_state.read().config.clone()
     }
 
+    pub fn effective_log_level_info(&self) -> (String, String, bool) {
+        let configured = self
+            .logging_state
+            .read()
+            .config
+            .log_level
+            .trim()
+            .to_string();
+        if let Some(ref overridden) = self.log_level_override {
+            (configured, overridden.clone(), true)
+        } else {
+            let eff = if configured.is_empty() {
+                "info".to_string()
+            } else {
+                configured.clone()
+            };
+            (configured, eff, false)
+        }
+    }
+
+    pub fn should_emit_log_for_level(effective_level: &str, event_level_upper: &str) -> bool {
+        let lvl = effective_level.trim().to_ascii_lowercase();
+        let rank_from_token = |token: &str| -> Option<u8> {
+            match token.trim().to_ascii_lowercase().as_str() {
+                "off" => Some(0),
+                "error" => Some(1),
+                "quiet" | "warn" | "warning" => Some(2),
+                "info" => Some(3),
+                "debug" => Some(4),
+                "trace" => Some(5),
+                _ => None,
+            }
+        };
+        let threshold: u8 = if let Some(r) = rank_from_token(&lvl) {
+            r
+        } else if lvl.contains('=') {
+            lvl.split(',')
+                .filter_map(|seg| {
+                    let s = seg.trim();
+                    if let Some((_, val)) = s.split_once('=') {
+                        rank_from_token(val)
+                    } else {
+                        rank_from_token(s)
+                    }
+                })
+                .max()
+                .unwrap_or(3)
+        } else {
+            3
+        };
+        let event_rank: u8 = match event_level_upper {
+            "ERROR" => 1,
+            "WARN" | "WARNING" => 2,
+            "INFO" | "SUCCESS" => 3,
+            "DEBUG" => 4,
+            "TRACE" => 5,
+            _ => 3,
+        };
+        threshold >= event_rank
+    }
+
     pub fn update_logging_config(&self, logging: LoggingConfig) {
         let validated =
             crate::filemanager::validate_log_dir(self, &logging.log_dir).map_err(|e| e.to_string());
@@ -105,12 +166,8 @@ impl SyncCoordinator {
             .unwrap_or(logging_cfg.log_level.as_str())
             .trim();
         let level_upper = level.to_ascii_uppercase();
-        if effective_log_level.eq_ignore_ascii_case("quiet")
-            && !matches!(level_upper.as_str(), "ERROR" | "WARN" | "WARNING")
-        {
-            return;
-        }
         let id = self.log_seq.fetch_add(1, Ordering::Relaxed);
+        let allow_stream = Self::should_emit_log_for_level(effective_log_level, &level_upper);
         match level_upper.as_str() {
             "ERROR" => {
                 tracing::error!(event_level = %level, scope = %scope, event_id = id, "{}", msg);
@@ -121,9 +178,15 @@ impl SyncCoordinator {
             "DEBUG" => {
                 tracing::debug!(event_level = %level, scope = %scope, event_id = id, "{}", msg);
             }
+            "TRACE" => {
+                tracing::trace!(event_level = %level, scope = %scope, event_id = id, "{}", msg);
+            }
             _ => {
                 tracing::info!(event_level = %level, scope = %scope, event_id = id, "{}", msg);
             }
+        }
+        if !allow_stream {
+            return;
         }
         let ev = RealtimeLogEvent {
             id,

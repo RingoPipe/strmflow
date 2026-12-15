@@ -19,6 +19,7 @@ function isChunkLoadErrorMessage(msg: string): boolean {
   const lower = msg.toLowerCase();
   return (
     lower.includes('failed to fetch dynamically imported module') ||
+    lower.includes('error loading dynamically imported module') ||
     lower.includes('importing a module script failed') ||
     lower.includes('loading chunk') ||
     lower.includes('chunkloaderror')
@@ -41,12 +42,12 @@ export class ErrorBoundary extends React.Component<ErrorBoundaryProps, ErrorBoun
 
   componentDidCatch(error: unknown, info: React.ErrorInfo): void {
     console.error('[StrmFlow ErrorBoundary]', error, info.componentStack);
-    const msg = error instanceof Error ? error.message : String(error || '');
+    const msg = error instanceof Error ? `${error.name} ${error.message}` : String(error || '');
     if (isChunkLoadErrorMessage(msg) && typeof window !== 'undefined') {
       try {
         const last = Number(window.sessionStorage.getItem(CHUNK_RELOAD_KEY) || '0');
         const now = Date.now();
-        if (now - last >= CHUNK_RELOAD_WINDOW_MS) {
+        if (!(now - last < CHUNK_RELOAD_WINDOW_MS)) {
           window.sessionStorage.setItem(CHUNK_RELOAD_KEY, String(now));
           window.location.reload();
         }

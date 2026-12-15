@@ -311,16 +311,20 @@ fn build_poster_item(
 
 fn dedup_poster_wall_items(items: Vec<EmbyPosterItem>) -> Vec<EmbyPosterItem> {
     let mut out: Vec<EmbyPosterItem> = Vec::with_capacity(items.len());
-    let mut seen: HashMap<(String, String), usize> = HashMap::with_capacity(items.len());
+    let mut seen: HashMap<(String, String, String, String, Option<i64>), usize> =
+        HashMap::with_capacity(items.len());
     for item in items {
         let title_key = normalize_media_title_key(&item.name);
         let dedup_key = (
+            item.server_id.clone(),
+            item.library_name.trim().to_ascii_lowercase(),
             if title_key.is_empty() {
                 item.item_id.clone()
             } else {
                 title_key
             },
             item.item_type.trim().to_ascii_lowercase(),
+            item.year,
         );
         if let Some(&existing_idx) = seen.get(&dedup_key) {
             if !out[existing_idx].has_primary_image && item.has_primary_image {
@@ -631,6 +635,7 @@ pub(super) async fn fetch_cached_image_url(
     if let Some(hit) = dispatcher.poster_cache.lock().get_fresh(cache_key) {
         return Ok(hit);
     }
+    dispatcher.validate_outbound_url(url)?;
     let mut resp = client
         .get(url)
         .timeout(Duration::from_secs(10))
@@ -640,11 +645,15 @@ pub(super) async fn fetch_cached_image_url(
     if !resp.status().is_success() {
         bail!("远端图片 HTTP {}", resp.status());
     }
-    let ctype = validate_poster_content_type(
-        resp.headers()
-            .get(reqwest::header::CONTENT_TYPE)
-            .and_then(|v| v.to_str().ok()),
-    )?;
+    let mut ctype_headers = resp.headers().get_all(reqwest::header::CONTENT_TYPE).iter();
+    let first_ctype = ctype_headers.next();
+    if ctype_headers.next().is_some() {
+        bail!("远端图片返回多个 Content-Type 响应头");
+    }
+    let ctype = validate_poster_content_type(first_ctype.and_then(|v| v.to_str().ok()))?;
+    if ctype == "image/avif" {
+        bail!("远端图片格式 image/avif 不适用于通知封面");
+    }
     if let Some(content_len) = resp.content_length() {
         if content_len > MAX_EMBY_POSTER_BYTES as u64 {
             bail!("远端图片过大 ({} bytes)", content_len);

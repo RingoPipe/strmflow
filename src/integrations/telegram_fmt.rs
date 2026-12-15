@@ -204,10 +204,21 @@ fn format_tg_time_markdown_v2(unix_ts: i64, display: &str) -> String {
 pub(crate) fn friendly_sync_mode_label(mode: &str) -> &'static str {
     match mode.trim() {
         "RealtimeWebhook" | "realtime_webhook" => "实时监听",
-        "Incremental" | "ScheduledIncremental" | "ManualIncremental" | "QuickActionSyncAll" => {
-            "增量同步"
+        "ScheduledIncremental" => "定时增量",
+        "WebhookFallbackPoll" => "兜底轮询",
+        "ManualIncremental" => "手动增量",
+        "TaskIncremental" => "任务增量",
+        "QuickActionSyncAll" => "快捷增量",
+        "WorkflowIncremental" => "工作流增量",
+        "PreTreeSyncCatchup" => "树同步前追平",
+        "DedupeCatchup" => "去重后追平",
+        "Incremental" | "incremental" | "incremental_api" => "增量同步",
+        "full_tree" | "FullTreeSync" | "FullSync" | "TreeSync" | "ManualFull" | "ScheduledFull" => {
+            "目录树全量"
         }
-        "FullTreeSync" | "FullSync" | "TreeSync" | "ManualFull" | "ScheduledFull" => "全量同步",
+        "full_local" | "FullLocal" => "本地全量",
+        "TreeRebuildReconcile" => "重建目录树对齐",
+        "delete_approved" => "熔断放行",
         "FileManagerSync" | "FileManager" => "文件管理同步",
         "Workflow" | "WorkflowRun" => "工作流同步",
         _ => "自动同步",
@@ -794,7 +805,12 @@ pub(crate) fn downgrade_rich_html_to_legacy_html(rich_html: &str) -> String {
     let re_all_tag =
         RE_ALL_TAG.get_or_init(|| Regex::new(r"(?is)<(/?)([a-zA-Z0-9-]+)[^>]*>").unwrap());
 
-    let mut text = re_img.replace_all(rich_html, "").into_owned();
+    let re_comment = {
+        static RE_COMMENT: OnceLock<Regex> = OnceLock::new();
+        RE_COMMENT.get_or_init(|| Regex::new(r"(?s)<!--.*?-->").unwrap())
+    };
+    let mut text = re_comment.replace_all(rich_html, "").into_owned();
+    text = re_img.replace_all(&text, "").into_owned();
     text = re_btn_row.replace_all(&text, "").into_owned();
     text = re_btn.replace_all(&text, "<b>$1</b>").into_owned();
 
@@ -809,23 +825,27 @@ pub(crate) fn downgrade_rich_html_to_legacy_html(rich_html: &str) -> String {
                     .captures_iter(row_inner)
                     .filter_map(|c| c.get(1).map(|m| m.as_str().trim()))
                     .collect();
-                if !ths.is_empty() && idx == 0 {
-                    has_headers = true;
-                    continue;
-                }
                 let tds: Vec<&str> = re_td
                     .captures_iter(row_inner)
                     .filter_map(|c| c.get(1).map(|m| m.as_str().trim()))
                     .collect();
-                if tds.is_empty() {
+                if !ths.is_empty() && tds.is_empty() && idx == 0 {
+                    has_headers = true;
                     continue;
                 }
-                match (tds.len(), has_headers) {
-                    (2, false) => lines.push(format!("{}：{}", tds[0], tds[1])),
-                    (4, false) => {
-                        lines.push(format!("{}：{} · {}：{}", tds[0], tds[1], tds[2], tds[3]))
-                    }
-                    _ => lines.push(tds.join(" · ")),
+                let mut cells: Vec<&str> = Vec::with_capacity(ths.len() + tds.len());
+                cells.extend(ths);
+                cells.extend(tds);
+                if cells.is_empty() {
+                    continue;
+                }
+                match (cells.len(), has_headers) {
+                    (2, false) => lines.push(format!("{}：{}", cells[0], cells[1])),
+                    (4, false) => lines.push(format!(
+                        "{}：{} · {}：{}",
+                        cells[0], cells[1], cells[2], cells[3]
+                    )),
+                    _ => lines.push(cells.join(" · ")),
                 }
             }
             format!("{}\n", lines.join("\n"))
@@ -850,10 +870,18 @@ pub(crate) fn downgrade_rich_html_to_legacy_html(rich_html: &str) -> String {
 
     text = re_all_tag
         .replace_all(&text, |caps: &regex::Captures| {
+            let raw_tag = caps.get(0).map(|m| m.as_str()).unwrap_or("");
+            let is_close = caps.get(1).map(|m| m.as_str() == "/").unwrap_or(false);
             let name = caps
                 .get(2)
                 .map(|m| m.as_str().to_ascii_lowercase())
                 .unwrap_or_default();
+            if name == "span" {
+                if is_close || raw_tag.contains("tg-spoiler") {
+                    return raw_tag.to_string();
+                }
+                return String::new();
+            }
             if matches!(
                 name.as_str(),
                 "b" | "strong"
@@ -871,9 +899,8 @@ pub(crate) fn downgrade_rich_html_to_legacy_html(rich_html: &str) -> String {
                     | "tg-spoiler"
                     | "tg-time"
                     | "tg-emoji"
-                    | "span"
             ) {
-                caps.get(0).map(|m| m.as_str()).unwrap_or("").to_string()
+                raw_tag.to_string()
             } else {
                 String::new()
             }
@@ -988,11 +1015,11 @@ pub(crate) fn preset_template_for(preset: &str, category: &str) -> &'static str 
     }
 }
 
-/// NEO-inspired default Rich Message HTML templates (mobile-proof 2-column layout):
-/// - Clean `<p><b>...</b></p>` sans-serif titles (zero oversized `<h1>-<h6>`)
-/// - Mobile-proof 2-column `<table bordered striped compact>` with `\u{00A0}` label lock (zero squeezing on 360px phones)
-/// - Prominent `📂 媒体库` + auto-parsed `🎞️ 规格` / release group badges
-/// - Unified `language-diff` code block (inline for 1 folder, `<details>` for multi-folder)
+/// Default Rich Message HTML templates using a compact 2-column layout:
+/// - `<p><b>...</b></p>` titles (avoids oversized `<h1>-<h6>` rendering)
+/// - 2-column `<table bordered striped compact>` with `\u{00A0}` label locking for narrow screens
+/// - Media library field and parsed media specs / release group
+/// - Unified `language-diff` code block (inline for 1 folder, `<details>` for multiple folders)
 pub(crate) fn rich_html_preset_template_for(preset: &str, category: &str) -> &'static str {
     match (preset.trim(), category) {
         ("minimal", "realtime_strm" | "sync_task") => {
@@ -1015,7 +1042,7 @@ pub(crate) fn rich_html_preset_template_for(preset: &str, category: &str) -> &'s
         }
         ("minimal", "circuit_breaker") => "<p><b>🚨 {{title}}</b> · {{content}}</p>",
         (_, "circuit_breaker") => {
-            "<p><b>🚨 {{title}}</b></p>\n{{alert_table_html}}\n<footer>🕒 {{timestamp_html}} · StrmFlow 安全守护</footer>"
+            "<p><b>🚨 {{title}}</b></p>\n{{alert_table_html}}\n<footer>🕒 {{timestamp_html}} · StrmFlow 安全保护</footer>"
         }
         _ => {
             "<p><b>🔔 {{title}}</b></p>\n{{alert_table_html}}\n<footer>🕒 {{timestamp_html}} · StrmFlow</footer>"
@@ -1900,8 +1927,8 @@ pub(crate) fn render_emby_telegram_markdown_v2(
     lines.join("\n")
 }
 
-/// Parses structured alert content into a NEO-style compact `<table bordered striped compact>`
-/// plus optional action-hint paragraph (zero `<blockquote>` clutter).
+/// Parses structured alert content into a compact `<table bordered striped compact>`
+/// plus an optional action-hint paragraph.
 fn build_alert_rich_table_html(content: &str) -> (String, String, String, String, String) {
     let mut kv_rows: Vec<(String, String)> = Vec::new();
     let mut free_lines: Vec<String> = Vec::new();
@@ -2164,7 +2191,7 @@ pub(crate) fn render_generic_telegram_markdown_v2(
     )
 }
 
-/// Builds a NEO-grade mode-aware connectivity test message.
+/// Builds a mode-aware connectivity test message.
 pub(crate) fn render_test_telegram_message(
     tg: &TelegramChannelConfig,
     title: &str,
@@ -2385,19 +2412,20 @@ pub(crate) fn build_emby_inline_keyboard(card: &EmbyMediaNotifyCard) -> Option<V
     }
 }
 
-/// Transpiles a Standard Telegram HTML template into a clean NEO-style Rich Message HTML template.
+/// Transpiles a Standard Telegram HTML template into a Rich Message HTML template.
 pub fn transpile_standard_to_rich_html(category: &str, standard_template: &str) -> String {
     let trimmed = standard_template.trim();
     if trimmed.is_empty() {
         return rich_html_preset_template_for("compact", category).to_string();
     }
 
+    let normalized_src = trimmed.replace("{{/if}}{{#if ", "{{/if}}\n{{#if ");
     let mut title_line: Option<String> = None;
-    let mut kv_pairs: Vec<(String, String)> = Vec::new();
+    let mut kv_pairs: Vec<(Option<String>, String, String)> = Vec::new();
     let mut detail_blocks: Vec<String> = Vec::new();
     let mut footer_line: Option<String> = None;
 
-    for raw_line in trimmed.lines() {
+    for raw_line in normalized_src.lines() {
         let line = raw_line.trim();
         if line.is_empty() {
             continue;
@@ -2417,7 +2445,7 @@ pub fn transpile_standard_to_rich_html(category: &str, standard_template: &str) 
             let suffix = if category == "emby_event" {
                 "Emby"
             } else if category == "circuit_breaker" {
-                "StrmFlow 安全守护"
+                "StrmFlow 安全保护"
             } else {
                 "StrmFlow"
             };
@@ -2446,18 +2474,23 @@ pub fn transpile_standard_to_rich_html(category: &str, standard_template: &str) 
         for seg in &segs {
             let s = seg.trim();
             if let Some((k_part, v_part)) = s.split_once('：') {
-                let (clean_k, stripped_if_count) = strip_leading_if_wrapper(k_part.trim());
-                let clean_v = if stripped_if_count > 0 {
-                    strip_trailing_endif_wrapper(v_part.trim(), stripped_if_count)
+                let (clean_k, stripped_if_tokens) = strip_leading_if_wrapper(k_part.trim());
+                let (clean_v, stripped_endif_count) = if !stripped_if_tokens.is_empty() {
+                    strip_trailing_endif_wrapper(v_part.trim(), stripped_if_tokens.len())
                 } else {
-                    v_part.trim().to_string()
+                    (v_part.trim().to_string(), 0)
+                };
+                let row_cond = if stripped_if_tokens.len() == 1 && stripped_endif_count == 1 {
+                    stripped_if_tokens.into_iter().next()
+                } else {
+                    None
                 };
                 if !clean_k.is_empty()
                     && !clean_v.is_empty()
                     && clean_k.chars().count() <= 14
                     && !clean_k.contains('<')
                 {
-                    kv_pairs.push((clean_k.replace(' ', "\u{00A0}"), clean_v));
+                    kv_pairs.push((row_cond, clean_k.replace(' ', "\u{00A0}"), clean_v));
                     parsed_any_kv = true;
                 }
             }
@@ -2485,8 +2518,15 @@ pub fn transpile_standard_to_rich_html(category: &str, standard_template: &str) 
 
     if !kv_pairs.is_empty() {
         let mut tbl = String::from("<table bordered striped compact>\n");
-        for (k, v) in &kv_pairs {
-            tbl.push_str(&format!("<tr><td>{}</td><td>{}</td></tr>\n", k, v));
+        for (row_cond, k, v) in &kv_pairs {
+            if let Some(cond) = row_cond {
+                tbl.push_str(&format!(
+                    "{{{{#if {}}}}}<tr><td>{}</td><td>{}</td></tr>{{{{/if}}}}\n",
+                    cond, k, v
+                ));
+            } else {
+                tbl.push_str(&format!("<tr><td>{}</td><td>{}</td></tr>\n", k, v));
+            }
         }
         tbl.push_str("</table>");
         out.push(tbl);
@@ -2533,32 +2573,33 @@ fn split_top_level_middot(line: &str) -> Vec<&str> {
     parts
 }
 
-fn strip_leading_if_wrapper(s: &str) -> (String, usize) {
+fn strip_leading_if_wrapper(s: &str) -> (String, Vec<String>) {
     let mut cur = s.trim();
-    let mut count = 0usize;
+    let mut vars = Vec::new();
     while cur.starts_with("{{#if ") {
         if let Some(end) = cur.find("}}") {
+            let var = cur[6..end].trim().to_string();
             cur = cur[end + 2..].trim();
-            count += 1;
+            vars.push(var);
         } else {
             break;
         }
     }
-    (cur.to_string(), count)
+    (cur.to_string(), vars)
 }
 
-fn strip_trailing_endif_wrapper(s: &str, max_count: usize) -> String {
+fn strip_trailing_endif_wrapper(s: &str, max_count: usize) -> (String, usize) {
     let mut cur = s.trim();
-    let mut remaining = max_count;
-    while remaining > 0 {
+    let mut stripped_count = 0usize;
+    while stripped_count < max_count {
         if let Some(stripped) = cur.strip_suffix("{{/if}}") {
             cur = stripped.trim();
-            remaining -= 1;
+            stripped_count += 1;
         } else {
             break;
         }
     }
-    cur.to_string()
+    (cur.to_string(), stripped_count)
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -3181,7 +3222,7 @@ pub(crate) fn split_telegram_html_chunks(
             }
         }
 
-        let split_at = match last_newline_byte {
+        let mut split_at = match last_newline_byte {
             Some(nl) if nl >= last_safe_byte / 2 => nl,
             _ if last_safe_byte > 0 => last_safe_byte,
             _ => remaining
@@ -3191,10 +3232,43 @@ pub(crate) fn split_telegram_html_chunks(
                 .unwrap_or(remaining.len()),
         };
 
-        let piece = remaining[..split_at].trim_end();
         let mut next_stack = active_stack.clone();
-        update_tag_stack_for_segment(piece, &mut next_stack);
-        let chunk = format!("{}{}{}", prefix, piece, close_tags_suffix(&next_stack));
+        update_tag_stack_for_segment(remaining[..split_at].trim_end(), &mut next_stack);
+        let mut suffix = close_tags_suffix(&next_stack);
+        let prefix_chars = prefix.chars().count();
+        while prefix_chars
+            + remaining[..split_at].trim_end().chars().count()
+            + suffix.chars().count()
+            > limit
+            && split_at > 1
+        {
+            let prev_char_start = remaining[..split_at]
+                .char_indices()
+                .rev()
+                .find(|&(idx, _)| {
+                    let sub = &remaining[..idx];
+                    let last_lt = sub.rfind('<');
+                    let last_gt = sub.rfind('>');
+                    let inside_tag = match (last_lt, last_gt) {
+                        (Some(lt), Some(gt)) => lt > gt,
+                        (Some(_), None) => true,
+                        _ => false,
+                    };
+                    !inside_tag
+                })
+                .map(|(idx, _)| idx)
+                .unwrap_or(0);
+            if prev_char_start == 0 || prev_char_start >= split_at {
+                break;
+            }
+            split_at = prev_char_start;
+            next_stack = active_stack.clone();
+            update_tag_stack_for_segment(remaining[..split_at].trim_end(), &mut next_stack);
+            suffix = close_tags_suffix(&next_stack);
+        }
+
+        let piece = remaining[..split_at].trim_end();
+        let chunk = format!("{}{}{}", prefix, piece, suffix);
         chunks.push(chunk);
         active_stack = next_stack;
         remaining = remaining[split_at..].trim_start_matches('\n');
@@ -3315,7 +3389,7 @@ mod tests {
     }
 
     #[test]
-    fn test_neo_rich_html_sync_uses_compact_table_and_unified_diff() {
+    fn test_rich_html_sync_uses_compact_table_and_unified_diff() {
         let tg = TelegramChannelConfig {
             parse_mode: "rich".into(),
             template_preset: "compact".into(),
@@ -3352,8 +3426,9 @@ mod tests {
         assert!(!rich_html.contains("<h3>"));
         assert!(rich_html.contains("<table bordered striped compact>"));
         assert!(!rich_html.contains("colspan=\"3\""));
-        assert!(rich_html
-            .contains("<tr><td>⚙️\u{00A0}模式</td><td><b>全量同步</b> · ⏱️ <b>1.8s</b></td></tr>"));
+        assert!(rich_html.contains(
+            "<tr><td>⚙️\u{00A0}模式</td><td><b>目录树全量</b> · ⏱️ <b>1.8s</b></td></tr>"
+        ));
         assert!(rich_html.contains("<details><summary>📁 变更明细（2 目录 · 2 项）</summary>"));
         assert!(rich_html.contains("class=\"language-diff\""));
         assert!(rich_html.contains("📁 ShowA / Season 1"));

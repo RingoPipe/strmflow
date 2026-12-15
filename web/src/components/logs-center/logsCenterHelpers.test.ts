@@ -88,7 +88,10 @@ describe('logsCenterHelpers', () => {
   it('maps log level badge classes and builds export filenames', () => {
     expect(logLevelBadgeClass('error')).toContain('rose');
     expect(logLevelBadgeClass('WARN')).toContain('amber');
+    expect(logLevelBadgeClass('WARNING')).toContain('amber');
     expect(logLevelBadgeClass('SUCCESS')).toContain('emerald');
+    expect(logLevelBadgeClass('DEBUG')).toContain('violet');
+    expect(logLevelBadgeClass('TRACE')).toContain('zinc');
     expect(logLevelBadgeClass('INFO')).toContain('sky');
     expect(buildLogExportFilename(new Date(2026, 0, 2, 3, 4, 5))).toBe(
       'strmflow-logs-20260102-030405.log'
@@ -99,11 +102,14 @@ describe('logsCenterHelpers', () => {
     const logs = [
       makeLog({ id: 1, level: 'INFO', scope: 'gd_webhook', message: 'first' }),
       makeLog({ id: 2, level: 'ERROR', scope: 'strm_sync', message: 'failed' }),
-      makeLog({ id: 3, level: 'ERROR', scope: 'gd_webhook', message: 'timeout' }),
+      makeLog({ id: 3, level: 'WARNING', scope: 'gd_webhook', message: 'retrying' }),
+      makeLog({ id: 4, level: 'DEBUG', scope: 'gd_webhook', message: 'trace detail' }),
     ];
 
-    expect(filterLiveLogs(logs, 'ALL', '', true).map((l) => l.id)).toEqual([3, 2, 1]);
+    expect(filterLiveLogs(logs, 'ALL', '', true).map((l) => l.id)).toEqual([4, 3, 2, 1]);
     expect(filterLiveLogs(logs, 'ERROR', 'strm', false).map((l) => l.id)).toEqual([2]);
+    expect(filterLiveLogs(logs, 'WARN', '', false).map((l) => l.id)).toEqual([3]);
+    expect(filterLiveLogs(logs, 'DEBUG', '', false).map((l) => l.id)).toEqual([4]);
   });
 
   it('filters execution history and computes execution summary totals', () => {

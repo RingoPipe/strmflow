@@ -1520,7 +1520,11 @@ fn try_read_local_cover_bytes(
         if !canon.is_dir() {
             return;
         }
-        if canon_roots.iter().any(|root| canon.starts_with(root)) && !out.contains(&canon) {
+        if canon_roots
+            .iter()
+            .any(|root| canon.starts_with(root) && canon != *root)
+            && !out.contains(&canon)
+        {
             out.push(canon);
         }
     };
@@ -1551,6 +1555,12 @@ fn try_read_local_cover_bytes(
         for root_path in &canon_roots {
             let max_tail = dir_segs.len().min(4);
             for tail_len in (1..=max_tail).rev() {
+                if tail_len == 1 {
+                    let leaf = dir_segs[dir_segs.len() - 1].to_ascii_lowercase();
+                    if leaf.starts_with("season") || leaf == "specials" || leaf == "extras" {
+                        continue;
+                    }
+                }
                 let mut cand = root_path.clone();
                 for seg in &dir_segs[dir_segs.len() - tail_len..] {
                     cand.push(seg);

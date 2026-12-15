@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useVirtualizer } from '@tanstack/react-virtual';
 import { AlertTriangle } from 'lucide-react';
-import { logsApi } from '../../api/logs';
+import { type LogLevelStatus, logsApi } from '../../api/logs';
 import { getErrorMessage } from '../../utils/error';
 import { copyToClipboard } from '../../utils/clipboard';
 import {
@@ -40,17 +40,46 @@ export function LiveLogsView({ notify }: { notify: LogsNotifyFn }) {
   const [paused, setPaused] = useState(false);
   const [pausedAtCount, setPausedAtCount] = useState(arrivalCount);
   const [frozen, setFrozen] = useState<DisplayLogEvent[]>(logs);
+  const [logLevelStatus, setLogLevelStatus] = useState<LogLevelStatus | null>(null);
+  const [logLevelBusy, setLogLevelBusy] = useState(false);
   const scrollContainerRef = useRef<HTMLDivElement | null>(null);
   const programmaticScrollRef = useRef(false);
   const programmaticScrollRafRef = useRef<number | null>(null);
 
   useEffect(() => {
+    const controller = new AbortController();
+    void logsApi
+      .getLogLevel({ signal: controller.signal })
+      .then((status) => {
+        if (!controller.signal.aborted) setLogLevelStatus(status);
+      })
+      .catch(() => {});
     return () => {
+      controller.abort();
       if (programmaticScrollRafRef.current !== null && typeof cancelAnimationFrame === 'function') {
         cancelAnimationFrame(programmaticScrollRafRef.current);
       }
     };
   }, []);
+
+  const handleChangeRuntimeLogLevel = useCallback(
+    async (nextLevel: string) => {
+      setLogLevelBusy(true);
+      try {
+        const res = await logsApi.setLogLevel(nextLevel);
+        setLogLevelStatus(res);
+        notify(
+          'success',
+          nextLevel === 'debug' ? '已开启 Debug 调试日志模式' : '已切换为标准 info 日志模式'
+        );
+      } catch (e: unknown) {
+        notify('error', getErrorMessage(e, '切换日志级别失败'));
+      } finally {
+        setLogLevelBusy(false);
+      }
+    },
+    [notify]
+  );
 
   useEffect(() => {
     if (!paused) setFrozen(logs);
@@ -217,6 +246,9 @@ export function LiveLogsView({ notify }: { notify: LogsNotifyFn }) {
         paused={paused}
         pausedDelta={pausedDelta}
         sseStatus={sseStatus}
+        logLevelStatus={logLevelStatus}
+        logLevelBusy={logLevelBusy}
+        onChangeRuntimeLogLevel={(lvl) => void handleChangeRuntimeLogLevel(lvl)}
         onReconnect={reconnectSse}
         onLevelChange={setLevel}
         onKeywordChange={setKw}

@@ -15,7 +15,7 @@ import type { WeChatConfig } from './types';
 const WECHAT_MSG_TYPES = [
   {
     value: 'auto',
-    label: '智能图文 + Markdown（推荐）',
+    label: '自动选择（图文 + Markdown，推荐）',
     hint: 'Emby 入库自动发图文卡片（含封面与跳转链接），同步与告警发彩色 Markdown，超长自动按 UTF-8 字节安全分段',
   },
   {
@@ -114,6 +114,16 @@ export function WeChatChannelTab({
                 value={value.bot_webhook_key}
                 onChange={(v) => onChange({ ...value, bot_webhook_key: v })}
                 placeholder="留空保持不变"
+              />
+            </FormRow>
+          )}
+          {value.mode === 'webhook_bot' && (
+            <FormRow label="API 代理地址" tip="留空则直连企业微信官方接口">
+              <FieldInput
+                value={value.proxy_url}
+                onChange={(e) => onChange({ ...value, proxy_url: e.target.value })}
+                placeholder="https://qyapi.weixin.qq.com"
+                className={`${inputCls} font-mono text-xs`}
               />
             </FormRow>
           )}
@@ -229,7 +239,13 @@ export function WeChatChannelTab({
 
             <div className="rounded-xl border border-border-subtle bg-surface-canvas p-3.5">
               <div className="overflow-hidden rounded-xl border border-border-subtle bg-surface-card shadow-xs">
-                {showNewsCard ? (
+                {msgType === 'text' ? (
+                  <pre className="px-3.5 py-3 text-xs leading-relaxed whitespace-pre-wrap font-sans text-ink-secondary">
+                    {previewTab === 'emby'
+                      ? '📺 葬送的芙莉莲 S01 E09-E12 · 新入库\n媒体库：动漫番剧 · 剧集\n评分：8.9/10 · 质量：WEB-DL 1080p · 制作组：NC-Raws\n🕒 2026-12-15 09:46:08 · Emby'
+                      : '⚡ 实时同步 · Aniup\n模式：实时监听 · 耗时：12ms\n统计：+2 STRM / 元数据 +1\n+ S04E05.strm\n+ S04E06.strm\n🕒 2026-12-15 09:46:08 · StrmFlow'}
+                  </pre>
+                ) : showNewsCard ? (
                   <>
                     <div className="flex items-end justify-between bg-gradient-to-br from-emerald-800 via-teal-800 to-slate-800 px-3.5 py-5 text-white">
                       <div className="min-w-0">

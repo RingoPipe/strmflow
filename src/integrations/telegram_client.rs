@@ -61,6 +61,11 @@ pub(crate) fn resolve_telegram_api_base(
     if custom.is_empty() {
         return Ok(DEFAULT_TELEGRAM_API_BASE.to_string());
     }
+    let parsed =
+        reqwest::Url::parse(custom).map_err(|_| anyhow::anyhow!("Telegram API 地址格式无效"))?;
+    if parsed.query().is_some() || parsed.fragment().is_some() {
+        anyhow::bail!("Telegram API 基础地址不允许包含查询参数或锚点");
+    }
     let normalized = normalize_base_url(custom);
     validate_target_url(dispatcher, IntegrationTarget::Telegram, normalized)?;
     Ok(normalized.to_string())
@@ -294,7 +299,11 @@ pub(crate) async fn send_telegram_rich_message(
             TELEGRAM_MESSAGE_SAFE_CHARS,
             TELEGRAM_MESSAGE_SAFE_CHARS,
         ),
-        _ => vec![text.to_string()],
+        _ => split_telegram_plain_chunks(
+            text,
+            TELEGRAM_MESSAGE_SAFE_CHARS,
+            TELEGRAM_MESSAGE_SAFE_CHARS,
+        ),
     };
 
     let last_idx = chunks.len().saturating_sub(1);
@@ -455,7 +464,11 @@ pub(crate) async fn send_telegram_rich_photo(
             TELEGRAM_CAPTION_SAFE_CHARS,
             TELEGRAM_MESSAGE_SAFE_CHARS,
         ),
-        _ => vec![photo.caption.to_string()],
+        _ => split_telegram_plain_chunks(
+            photo.caption,
+            TELEGRAM_CAPTION_SAFE_CHARS,
+            TELEGRAM_MESSAGE_SAFE_CHARS,
+        ),
     };
     let first_caption = chunks.first().map(String::as_str).unwrap_or("");
     let photo_markup = if chunks.len() == 1 {
@@ -496,6 +509,29 @@ pub(crate) async fn send_telegram_rich_photo(
                 let backoff_ms = 500u64.saturating_mul(1u64 << (attempt - 1));
                 tokio::time::sleep(Duration::from_millis(backoff_ms)).await;
             }
+            Err(TelegramSendError::EntityParseFailed(detail)) => {
+                if first_photo.parse_mode.is_some() {
+                    let plain_caption = if matches!(
+                        first_photo.parse_mode,
+                        Some("MarkdownV2") | Some("Markdown")
+                    ) {
+                        strip_telegram_markdown_v2(first_photo.caption)
+                    } else {
+                        strip_telegram_html(first_photo.caption)
+                    };
+                    let plain_photo = TelegramPhotoPayload {
+                        caption: &plain_caption,
+                        parse_mode: None,
+                        reply_markup: first_photo.reply_markup,
+                        photo_bytes: first_photo.photo_bytes,
+                        photo_content_type: first_photo.photo_content_type,
+                    };
+                    post_telegram_photo_once(client, &photo_url, token, &target, &plain_photo)
+                        .await?;
+                    break;
+                }
+                return Err(TelegramSendError::EntityParseFailed(detail));
+            }
             Err(other) => return Err(other),
         }
     }
@@ -532,13 +568,65 @@ pub(crate) struct TelegramRichDocumentPayload<'a> {
     pub inline_photo: Option<(&'a [u8], &'a str)>,
 }
 
+fn split_telegram_plain_chunks(text: &str, first_limit: usize, next_limit: usize) -> Vec<String> {
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        return vec![String::new()];
+    }
+    if trimmed.chars().count() <= first_limit {
+        return vec![trimmed.to_string()];
+    }
+    let mut chunks = Vec::new();
+    let mut rest = trimmed;
+    while !rest.is_empty() {
+        let limit = if chunks.is_empty() {
+            first_limit
+        } else {
+            next_limit
+        };
+        if rest.chars().count() <= limit {
+            chunks.push(rest.to_string());
+            break;
+        }
+        let mut split_at = rest.len();
+        let mut last_nl = None;
+        for (idx, (b_idx, ch)) in rest.char_indices().enumerate() {
+            if idx >= limit {
+                split_at = b_idx;
+                break;
+            }
+            if ch == '\n' {
+                last_nl = Some(b_idx + 1);
+            }
+        }
+        let cut = last_nl.filter(|&nl| nl >= split_at / 2).unwrap_or(split_at);
+        chunks.push(rest[..cut].trim_end().to_string());
+        rest = rest[cut..].trim_start_matches('\n');
+    }
+    chunks
+}
+
 fn build_rich_message_json(payload: &TelegramRichDocumentPayload<'_>) -> Value {
     let content = if payload.content.chars().count() > TELEGRAM_RICH_SAFE_CHARS {
-        payload
-            .content
-            .chars()
-            .take(TELEGRAM_RICH_SAFE_CHARS)
-            .collect::<String>()
+        if payload.is_markdown {
+            split_telegram_markdown_v2_chunks(
+                payload.content,
+                TELEGRAM_RICH_SAFE_CHARS,
+                TELEGRAM_RICH_SAFE_CHARS,
+            )
+            .into_iter()
+            .next()
+            .unwrap_or_default()
+        } else {
+            split_telegram_html_chunks(
+                payload.content,
+                TELEGRAM_RICH_SAFE_CHARS,
+                TELEGRAM_RICH_SAFE_CHARS,
+            )
+            .into_iter()
+            .next()
+            .unwrap_or_default()
+        }
     } else {
         payload.content.to_string()
     };

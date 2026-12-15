@@ -30,7 +30,7 @@ export const TELEGRAM_PARSE_MODES: Array<{
     value: 'rich',
     label: 'Rich 富文本（推荐）',
     shortLabel: 'Rich 富文本',
-    hint: 'Bot API 10.1+ 富卡片：支持紧凑表格、折叠明细、Diff 高亮、满宽画报与 32K 长文；旧端自动无损降级',
+    hint: 'Bot API 10.1+ 富卡片：支持紧凑表格、折叠明细、Diff 高亮、满宽画报与 32K 长文；旧端自动降级为普通 HTML',
   },
   {
     value: 'standard',
@@ -58,7 +58,7 @@ export const TELEGRAM_TEMPLATE_PRESETS = [
   {
     id: 'compact',
     name: '精简卡片（推荐）',
-    desc: '移动端防挤压双列紧凑表、突出媒体库与规格徽章、多目录自动折叠 Diff',
+    desc: '窄屏适配双列紧凑表、突出媒体库与规格徽章、多目录自动折叠 Diff',
   },
   {
     id: 'detailed',
@@ -1138,9 +1138,10 @@ export function resolveInlineButtonsPreview(
   for (const row of rows.slice(0, 8)) {
     const renderedRow: PreviewInlineButton[] = [];
     for (const btn of row.slice(0, 4)) {
-      const text = interpolateRawVars(btn.text, vars).trim();
-      const url = interpolateRawVars(btn.url, vars).trim();
-      if (!text || !url || /\s/.test(url)) continue;
+      const text = resolveIfBlocks(btn.text, vars);
+      const renderedText = interpolateRawVars(text, vars).trim();
+      const url = interpolateRawVars(resolveIfBlocks(btn.url, vars), vars).trim();
+      if (!renderedText || !url || /\s/.test(url)) continue;
       let validUrl = false;
       try {
         const parsed = new URL(url);
@@ -1152,7 +1153,7 @@ export function resolveInlineButtonsPreview(
         validUrl = false;
       }
       if (!validUrl) continue;
-      renderedRow.push({ text, url, style: btn.style ?? '' });
+      renderedRow.push({ text: renderedText, url, style: btn.style ?? '' });
     }
     if (renderedRow.length > 0) {
       out.push(renderedRow);

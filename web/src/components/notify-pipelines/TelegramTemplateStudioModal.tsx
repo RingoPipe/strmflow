@@ -207,6 +207,7 @@ export function TelegramTemplateStudioModal({
   );
   const [templateName, setTemplateName] = useState<string>(editingTemplate?.name ?? '');
   const [showSaveAsBar, setShowSaveAsBar] = useState(false);
+  const [detachedNew, setDetachedNew] = useState(false);
   const [showVarMenu, setShowVarMenu] = useState(false);
   const [showSyntaxHelp, setShowSyntaxHelp] = useState(false);
   const [transpiling, setTranspiling] = useState(false);
@@ -228,17 +229,12 @@ export function TelegramTemplateStudioModal({
     if (!open) return;
     setActiveTab(initialTab);
     setLastCodeTab(initialTab);
+    setDetachedNew(false);
     setScenarioKey(TELEGRAM_EVENT_SCENARIOS[event][0]?.key ?? 'single');
     if (editingTemplate) {
       setStdDraft(editingTemplate.standard_template || defaultStd);
       setRichDraft(editingTemplate.rich_html || defaultRich);
-      setButtonsDraft(
-        cloneInlineButtonRows(
-          editingTemplate.inline_buttons ??
-            telegramConfig.custom_inline_buttons?.[event] ??
-            defaultButtons
-        )
-      );
+      setButtonsDraft(cloneInlineButtonRows(editingTemplate.inline_buttons ?? defaultButtons));
       setTemplateName(editingTemplate.name);
       setShowSaveAsBar(true);
     } else if (startBlank) {
@@ -441,10 +437,10 @@ export function TelegramTemplateStudioModal({
   const livePreviewHtml = useMemo(() => {
     const remotePreview = validation?.previews.find((p) => p.scenario === activeScenario.key);
     if (remotePreview) {
-      return activeTab === 'rich' ? remotePreview.rich_html : remotePreview.standard_html;
+      return previewCodeTab === 'rich' ? remotePreview.rich_html : remotePreview.standard_html;
     }
     return renderTelegramTemplatePreview(currentCode, event, activeScenario.key);
-  }, [validation, activeScenario, activeTab, currentCode, event]);
+  }, [validation, activeScenario, previewCodeTab, currentCode, event]);
 
   const activeErrors = useMemo<TelegramTemplateDiagnostic[]>(() => {
     if (!validation) return [];
@@ -514,6 +510,7 @@ export function TelegramTemplateStudioModal({
       });
       setRichDraft(res.rich_html);
       setActiveTab('rich');
+      setLastCodeTab('rich');
       notify?.('success', '已按普通模板重新转译为 Rich Message HTML');
     } catch (e) {
       notify?.('error', e instanceof Error ? e.message : '转译失败');
@@ -578,13 +575,14 @@ export function TelegramTemplateStudioModal({
     notify?.('info', `已恢复「${activeTab === 'rich' ? 'Rich Message' : '普通模板'}」预设默认`);
   };
 
+  const effectiveEditingTemplate = detachedNew ? null : editingTemplate;
+
   const handleStartBlank = () => {
+    setDetachedNew(true);
     setStdDraft(getBlankTemplate(event, 'standard'));
     setRichDraft(getBlankTemplate(event, 'rich'));
     setButtonsDraft(cloneInlineButtonRows(defaultButtons));
-    if (!templateName.trim()) {
-      setTemplateName(`${eventMeta.label} · 自定义模板`);
-    }
+    setTemplateName(`${eventMeta.label} · 自定义模板`);
     setShowSaveAsBar(true);
     notify?.('info', '已切换为空白模板骨架，可自由编写并另存为我的模板');
   };
@@ -599,7 +597,7 @@ export function TelegramTemplateStudioModal({
     const cleanName = templateName.trim() || `${eventMeta.label} · 自定义模板`;
     const cleanedButtons = sanitizeButtonsDraft(buttonsDraft);
     onSaveAsTemplate({
-      id: editingTemplate?.id,
+      id: effectiveEditingTemplate?.id,
       name: cleanName,
       event,
       standardTemplate: stdDraft,
@@ -624,10 +622,10 @@ export function TelegramTemplateStudioModal({
     const customButtonsValue = inlineButtonsEqual(cleanedButtons, defaultButtons)
       ? null
       : cleanedButtons;
-    if (editingTemplate && onSaveAsTemplate) {
+    if (effectiveEditingTemplate && onSaveAsTemplate) {
       onSaveAsTemplate({
-        id: editingTemplate.id,
-        name: templateName.trim() || editingTemplate.name,
+        id: effectiveEditingTemplate.id,
+        name: templateName.trim() || effectiveEditingTemplate.name,
         event,
         standardTemplate: stdDraft,
         richHtml: richDraft,

@@ -44,6 +44,7 @@ pub(super) fn router() -> Router<ApiState> {
         .route("/dashboard/media", get(get_dashboard_media))
         .route("/emby/poster/:server_id/:item_id", get(proxy_emby_poster))
         .route("/logs", get(get_logs))
+        .route("/logs/level", get(get_log_level).put(set_log_level))
         .route("/logs/clear-mem", post(clear_mem_logs))
         .route("/logs/clear-files", post(clear_file_logs))
         .route("/history", get(list_history))
@@ -337,12 +338,14 @@ async fn get_dashboard_media(
             .await
             .map_err(internal_err)?;
 
+        let mut emby_cache_hit = false;
         if let Ok(cfg) = st.coord.db.load_config() {
             if let Some(title_poster_map) = st
                 .coord
                 .dispatcher
                 .peek_cached_emby_title_posters(&cfg.emby_servers, 16)
             {
+                emby_cache_hit = cfg.emby_servers.iter().any(|s| s.enabled);
                 for rec in recent_added.iter_mut().chain(recent_deleted.iter_mut()) {
                     let key = IntegrationDispatcher::normalize_media_title_key(&rec.media_title);
                     if let Some((poster, web_url)) = title_poster_map.get(&key) {
@@ -354,7 +357,7 @@ async fn get_dashboard_media(
         }
 
         return Ok(Json(DashboardMediaResp {
-            emby_connected: false,
+            emby_connected: emby_cache_hit,
             emby_summaries: Vec::new(),
             latest_items: Vec::new(),
             recent_added,
@@ -508,6 +511,64 @@ async fn get_system_status(State(st): State<ApiState>) -> ApiResult<serde_json::
 
 async fn get_logs(State(st): State<ApiState>) -> ApiResult<Vec<RealtimeLogEvent>> {
     Ok(Json(st.coord.get_buffered_logs()))
+}
+
+#[derive(Serialize)]
+struct LogLevelResp {
+    configured_level: String,
+    effective_level: String,
+    overridden: bool,
+}
+
+#[derive(Deserialize)]
+struct SetLogLevelReq {
+    level: String,
+}
+
+async fn get_log_level(State(st): State<ApiState>) -> ApiResult<LogLevelResp> {
+    let (configured_level, effective_level, overridden) = st.coord.effective_log_level_info();
+    Ok(Json(LogLevelResp {
+        configured_level,
+        effective_level,
+        overridden,
+    }))
+}
+
+async fn set_log_level(
+    State(st): State<ApiState>,
+    Json(req): Json<SetLogLevelReq>,
+) -> ApiResult<LogLevelResp> {
+    let trimmed = req.level.trim().to_string();
+    crate::logging::try_env_filter_from_log_level(&trimmed).map_err(bad_request_err)?;
+
+    let mut cfg = st.coord.db.load_config().map_err(internal_err)?;
+    cfg.logging.log_level = trimmed.clone();
+    st.coord.db.save_config(&cfg).await.map_err(internal_err)?;
+    st.coord.update_logging_config(cfg.logging);
+
+    let (configured_level, effective_level, overridden) = st.coord.effective_log_level_info();
+    let eff_lower = effective_level.to_ascii_lowercase();
+    if eff_lower == "debug" || eff_lower == "trace" {
+        st.coord.emit_log(
+            "DEBUG",
+            "Logging",
+            format!(
+                "已切换至 {} 调试日志模式，后续将输出同步、封面、通知与下载的详细追踪日志",
+                effective_level
+            ),
+        );
+    } else if !overridden {
+        st.coord.emit_log(
+            "INFO",
+            "Logging",
+            format!("运行日志级别已切换为 {}", effective_level),
+        );
+    }
+    Ok(Json(LogLevelResp {
+        configured_level,
+        effective_level,
+        overridden,
+    }))
 }
 
 async fn clear_mem_logs(State(st): State<ApiState>) -> ApiResult<serde_json::Value> {

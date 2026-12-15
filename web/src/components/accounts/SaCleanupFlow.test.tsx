@@ -1,4 +1,4 @@
-import { act, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { accountsApi } from '../../api/accounts';
@@ -140,6 +140,7 @@ describe('SaCleanupFlow error handling and scroll timer cleanup', () => {
   });
 
   it('cancels the 60ms scroll timeout on unmount after runPoolCleanup', async () => {
+    vi.useFakeTimers();
     const notify = vi.fn();
     vi.spyOn(accountsApi, 'cleanupSaProvision').mockResolvedValueOnce(makeCleanupReport());
     const clearTimeoutSpy = vi.spyOn(window, 'clearTimeout');
@@ -148,7 +149,6 @@ describe('SaCleanupFlow error handling and scroll timer cleanup', () => {
     Element.prototype.scrollIntoView = scrollIntoViewSpy;
 
     try {
-      const user = userEvent.setup();
       const { unmount } = render(
         <ConfirmProvider>
           <SaCleanupFlow
@@ -162,15 +162,18 @@ describe('SaCleanupFlow error handling and scroll timer cleanup', () => {
         </ConfirmProvider>
       );
 
-      await user.click(screen.getByRole('button', { name: /演练预览 \(Dry-Run\)/ }));
-      await screen.findByText(/\[预演\] 将收回 1 条共享盘权限/);
+      fireEvent.click(screen.getByRole('button', { name: /演练预览 \(Dry-Run\)/ }));
+      await act(async () => {
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      expect(screen.getByText(/\[预演\] 将收回 1 条共享盘权限/)).toBeInTheDocument();
 
-      // Unmount before the 60ms scroll timer fires
+      clearTimeoutSpy.mockClear();
       unmount();
       expect(clearTimeoutSpy).toHaveBeenCalled();
 
-      // Wait past 60ms to ensure scrollIntoView is never called
-      await new Promise((r) => setTimeout(r, 90));
+      vi.advanceTimersByTime(90);
       expect(scrollIntoViewSpy).not.toHaveBeenCalled();
     } finally {
       Element.prototype.scrollIntoView = originalScrollIntoView;

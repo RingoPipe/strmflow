@@ -74,10 +74,13 @@ export function ExecutionRecordsView({ notify }: { notify: LogsNotifyFn }) {
       const fetchMedia = includeEmbyMedia
         ? authApi.getDashboardMedia({ signal: controller.signal })
         : authApi.getDashboardMedia({ includeEmby: false, signal: controller.signal });
+      if (!includeEmbyMedia) {
+        mediaEnrichedRef.current = false;
+      }
       void fetchMedia
         .then((media) => {
           if (controller.signal.aborted || requestSeqRef.current !== requestId) return;
-          if (includeEmbyMedia) {
+          if (includeEmbyMedia || media.emby_connected) {
             mediaEnrichedRef.current = true;
           }
           setMediaData(media);
@@ -111,15 +114,20 @@ export function ExecutionRecordsView({ notify }: { notify: LogsNotifyFn }) {
     mediaEnrichAbortRef.current?.abort();
     const controller = new AbortController();
     mediaEnrichAbortRef.current = controller;
+    const enrichSeq = ++requestSeqRef.current;
     void authApi
       .getDashboardMedia({ signal: controller.signal })
       .then((media) => {
-        if (controller.signal.aborted) return;
+        if (controller.signal.aborted || requestSeqRef.current !== enrichSeq) return;
         setMediaData(media);
       })
-      .catch(() => {
+      .catch((err: unknown) => {
+        if (controller.signal.aborted || isAbortError(err)) return;
         mediaEnrichedRef.current = false;
       });
+    return () => {
+      controller.abort();
+    };
   }, [recordTab, mediaData]);
 
   const taskNames = useMemo(
