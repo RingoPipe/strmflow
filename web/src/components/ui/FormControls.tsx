@@ -1,5 +1,5 @@
 /// <reference types="vite/client" />
-import React, { createContext, forwardRef, useContext, useEffect, useId } from 'react';
+import React, { createContext, forwardRef, useContext, useEffect, useId, useRef } from 'react';
 import { AlertCircle, Search, X } from 'lucide-react';
 import { inputCls, selectCls, selectInlineCls, textareaCls } from './styles';
 import { Tooltip } from './Tooltip';
@@ -539,6 +539,12 @@ export function Switch({
     }
   }, [hasAccessibleName]);
 
+  const hasToggledRef = useRef(false);
+  const handleToggle = () => {
+    hasToggledRef.current = true;
+    onChange(!checked);
+  };
+
   return (
     <label className="inline-flex items-center gap-2 cursor-pointer select-none">
       <button
@@ -550,23 +556,29 @@ export function Switch({
         aria-labelledby={labelledBy}
         aria-describedby={describedBy}
         aria-invalid={isInvalid ? true : undefined}
-        onClick={() => onChange(!checked)}
+        onClick={handleToggle}
         className="inline-flex items-center justify-center min-h-[44px] min-w-[44px] lg:min-h-6 lg:min-w-9 shrink-0 rounded-full"
       >
         <span
           className={`relative inline-flex h-5 w-9 shrink-0 rounded-full border-2 transition-colors duration-200 ${
             isInvalid ? 'border-red-500 dark:border-red-400' : 'border-transparent'
-          } ${checked ? 'bg-blue-600' : 'bg-control-track-off'}`}
+          } ${checked ? 'bg-surface-accent' : 'bg-control-track-off'}`}
         >
           <span
-            className={`pointer-events-none inline-block h-4 w-4 transform rounded-full bg-white shadow-sm transition-transform duration-200 ${
-              checked ? 'translate-x-4' : 'translate-x-0'
+            className={`pointer-events-none inline-block h-4 w-4 transform rounded-full transition-transform duration-200 ease-[var(--ease-spring)] ${
+              checked ? 'translate-x-4 bg-ink-accent' : 'translate-x-0 bg-white'
+            } ${
+              hasToggledRef.current
+                ? checked
+                  ? 'switch-thumb-jelly-on'
+                  : 'switch-thumb-jelly-off'
+                : ''
             }`}
           />
         </span>
       </button>
       {label && (
-        <span id={localLabelId} className="text-[13px] text-slate-700 dark:text-zinc-300">
+        <span id={localLabelId} className="text-[13px] text-ink-secondary">
           {label}
         </span>
       )}

@@ -1,5 +1,14 @@
 import type React from 'react';
-import { memo, useEffect, useId, useMemo, useState } from 'react';
+import {
+  memo,
+  useCallback,
+  useEffect,
+  useId,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
 import * as Dialog from '@radix-ui/react-dialog';
 import { Database, X } from 'lucide-react';
 import { authApi } from '../../api/auth';
@@ -43,7 +52,7 @@ const SidebarVersionBadge = memo(function SidebarVersionBadge({
           ? `发现新版本 ${status.latest.latest_version}，点击前往版本与系统更新`
           : '查看版本与系统更新'
       }
-      className="relative inline-flex items-center gap-1.5 rounded-md border border-border-badge bg-surface-badge px-2 py-0.5 font-mono text-[11px] leading-tight text-ink-badge hover:border-blue-400/70 hover:text-blue-600 dark:hover:text-blue-400 transition-colors"
+      className="relative inline-flex items-center gap-1.5 rounded-md bg-black/[0.045] dark:bg-white/[0.06] px-1.5 py-0.5 font-mono text-[11px] leading-tight text-ink-muted hover:bg-black/[0.08] dark:hover:bg-white/[0.1] hover:text-ink-primary transition-colors"
     >
       <span>{versionLabel}</span>
       {hasUpdate && (
@@ -85,12 +94,54 @@ const SidebarBody = memo(function SidebarBody({
   onNavigate,
   onSelectTab,
 }: SidebarBodyProps) {
+  const navRef = useRef<HTMLElement>(null);
+  const itemRefs = useRef<Record<string, HTMLButtonElement | null>>({});
+  const [pillRect, setPillRect] = useState<{
+    top: number;
+    height: number;
+    width: number;
+    left: number;
+  } | null>(null);
+
+  const measurePill = useCallback(() => {
+    const navEl = navRef.current;
+    const btnEl = itemRefs.current[activeTab];
+    if (!navEl || !btnEl) {
+      setPillRect(null);
+      return;
+    }
+    const navRect = navEl.getBoundingClientRect();
+    const btnRect = btnEl.getBoundingClientRect();
+    if (btnRect.width === 0 || btnRect.height === 0) {
+      setPillRect(null);
+      return;
+    }
+    setPillRect({
+      top: btnRect.top - navRect.top + navEl.scrollTop,
+      left: btnRect.left - navRect.left + navEl.scrollLeft,
+      width: btnRect.width,
+      height: btnRect.height,
+    });
+  }, [activeTab]);
+
+  useLayoutEffect(() => {
+    measurePill();
+  }, [measurePill, navGroups]);
+
+  useEffect(() => {
+    const navEl = navRef.current;
+    if (!navEl || typeof ResizeObserver === 'undefined') return;
+    const ro = new ResizeObserver(() => measurePill());
+    ro.observe(navEl);
+    return () => ro.disconnect();
+  }, [measurePill]);
+
   return (
     <>
-      <div className="h-[56px] shrink-0 px-5 border-b border-slate-200/80 dark:border-zinc-800/90 flex items-center justify-between">
+      <div className="h-[54px] shrink-0 px-4 border-b border-border-subtle flex items-center justify-between">
         <div className="flex items-center gap-2.5">
-          <BrandLogo className="h-8 w-8" />
-          <span className="text-[15px] font-bold leading-none tracking-tight text-slate-900 dark:text-ink-primary">
+          <BrandLogo className="h-7 w-7" />
+          <span className="text-[14.5px] font-semibold leading-none tracking-[-0.02em] text-ink-primary">
             StrmFlow
           </span>
         </div>
@@ -120,14 +171,29 @@ const SidebarBody = memo(function SidebarBody({
         </div>
       </div>
 
-      <nav aria-label="主导航" className="flex-1 min-h-0 overflow-y-auto px-3 py-4 space-y-5">
+      <nav
+        ref={navRef}
+        aria-label="主导航"
+        className="relative flex-1 min-h-0 overflow-y-auto px-2.5 py-3.5 space-y-5"
+      >
+        {pillRect && (
+          <div
+            aria-hidden="true"
+            className="pointer-events-none absolute top-0 left-0 rounded-lg bg-surface-card dark:bg-surface-elevated border border-border-default transition-[transform,width,height] duration-200 ease-[var(--ease-spring)]"
+            style={{
+              width: `${pillRect.width}px`,
+              height: `${pillRect.height}px`,
+              transform: `translate3d(${pillRect.left}px, ${pillRect.top}px, 0)`,
+            }}
+          />
+        )}
         {navGroups.map((grp, grpIdx) => {
           const groupLabelId = `${navGroupIdBase}-${scope}-group-${grpIdx}`;
           return (
             <div key={grp.group} role="group" aria-labelledby={groupLabelId}>
               <div
                 id={groupLabelId}
-                className="px-3 mb-1.5 text-[11px] font-semibold tracking-wider text-ink-muted uppercase"
+                className="px-2.5 mb-1.5 text-[11px] font-medium tracking-wide text-ink-muted/85"
               >
                 {grp.group}
               </div>
@@ -138,30 +204,29 @@ const SidebarBody = memo(function SidebarBody({
                   return (
                     <li key={item.key}>
                       <button
+                        ref={(el) => {
+                          itemRefs.current[item.key] = el;
+                        }}
                         type="button"
                         aria-current={active ? 'page' : undefined}
                         onClick={() => {
                           onNavigate(item.key);
                           onSelectTab?.();
                         }}
-                        className={`group relative w-full flex items-center justify-between rounded-lg px-3 min-h-[44px] lg:min-h-0 py-2.5 lg:py-2 text-[13.5px] leading-snug transition-all duration-150 active:scale-[0.99] ${
+                        className={`group relative z-10 w-full flex items-center justify-between rounded-lg px-2.5 min-h-[44px] lg:min-h-0 py-2.5 lg:py-[7px] text-[13px] leading-snug transition-[color,background-color,transform] duration-150 active:scale-[0.99] ${
                           active
-                            ? 'bg-surface-info text-ink-info font-semibold shadow-[inset_0_0_0_1px_rgba(37,99,235,0.12)] dark:shadow-[inset_0_0_0_1px_rgba(59,130,246,0.22)]'
-                            : 'text-ink-secondary hover:bg-slate-100/80 dark:hover:bg-zinc-800/70 hover:text-ink-primary font-medium'
+                            ? pillRect
+                              ? 'text-ink-primary font-semibold'
+                              : 'bg-surface-card dark:bg-surface-elevated border border-border-default text-ink-primary font-semibold'
+                            : 'text-ink-secondary hover:bg-black/[0.035] dark:hover:bg-white/[0.045] hover:text-ink-primary font-medium'
                         }`}
                       >
-                        {active && (
-                          <span
-                            aria-hidden="true"
-                            className="absolute left-0 top-1/2 -translate-y-1/2 h-4 w-[3px] rounded-r-full bg-blue-600 dark:bg-blue-400"
-                          />
-                        )}
                         <span className="flex items-center gap-2.5 min-w-0">
                           <Icon
                             aria-hidden="true"
                             className={`h-4 w-4 shrink-0 transition-colors duration-150 ${
                               active
-                                ? 'text-blue-600 dark:text-blue-400'
+                                ? 'text-ink-primary'
                                 : 'text-ink-muted group-hover:text-ink-secondary'
                             }`}
                           />
@@ -178,10 +243,10 @@ const SidebarBody = memo(function SidebarBody({
                           )}
                           {item.badge !== undefined && item.badge > 0 && (
                             <span
-                              className={`rounded-full px-2 py-0.5 text-[11px] leading-none font-mono tabular-nums transition-colors duration-150 ${
+                              className={`rounded-md px-1.5 py-0.5 text-[11px] leading-none font-mono tabular-nums transition-colors duration-150 ${
                                 active
-                                  ? 'bg-blue-600 text-white shadow-sm shadow-blue-600/20'
-                                  : 'bg-surface-badge text-ink-badge border border-border-badge/70 group-hover:bg-slate-200/80 dark:group-hover:bg-zinc-700/80'
+                                  ? 'bg-black/[0.06] dark:bg-white/[0.1] text-ink-primary font-medium'
+                                  : 'text-ink-muted group-hover:text-ink-secondary'
                               }`}
                             >
                               {item.badge}
@@ -198,12 +263,10 @@ const SidebarBody = memo(function SidebarBody({
         })}
       </nav>
 
-      <div className="shrink-0 px-4 py-3.5 border-t border-slate-200/80 dark:border-zinc-800/90 surface-subtle space-y-2 text-xs">
+      <div className="shrink-0 px-4 py-3 border-t border-border-subtle space-y-1.5 text-xs">
         <div className="flex items-center justify-between">
           <SseStatusBadge />
-          <span className="rounded border border-border-badge/70 bg-surface-badge px-1.5 py-0.5 font-mono text-[10.5px] text-ink-badge">
-            SQLite
-          </span>
+          <span className="font-mono text-[10.5px] text-ink-muted">SQLite</span>
         </div>
         <SidebarIndexedNodes />
       </div>
@@ -255,7 +318,7 @@ export const AppNavigation = memo(function AppNavigation({
 
   return (
     <>
-      <aside className="hidden lg:flex w-60 shrink-0 h-full border-r border-slate-200/85 dark:border-zinc-800/90 surface-sidebar flex-col">
+      <aside className="hidden lg:flex w-[232px] shrink-0 h-full border-r border-border-subtle surface-sidebar flex-col">
         <SidebarBody
           scope="desktop"
           navGroupIdBase={navGroupIdBase}
@@ -277,7 +340,7 @@ export const AppNavigation = memo(function AppNavigation({
               event.preventDefault();
               mobileMenuBtnRef.current?.focus();
             }}
-            className="fixed inset-y-0 left-0 z-50 w-[280px] max-w-[82vw] border-r border-slate-200/90 dark:border-zinc-800 surface-sidebar shadow-modal flex flex-col focus:outline-none lg:hidden data-[state=open]:animate-drawer-in data-[state=closed]:animate-drawer-out"
+            className="fixed inset-y-0 left-0 z-50 w-[280px] max-w-[82vw] border-r border-border-default surface-sidebar shadow-modal flex flex-col focus:outline-none lg:hidden data-[state=open]:animate-drawer-in data-[state=closed]:animate-drawer-out"
           >
             <Dialog.Title className="sr-only">导航菜单</Dialog.Title>
             <SidebarBody

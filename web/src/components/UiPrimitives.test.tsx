@@ -486,4 +486,74 @@ describe('CopyButton and SecretInput HTTP-safe clipboard and timer cleanup', () 
     });
     clearTimeoutSpy.mockRestore();
   });
+
+  it('positions the shared sliding indicator in UnderlineTabs when triggers have layout width', async () => {
+    const user = userEvent.setup();
+    const origWidth = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'offsetWidth');
+    const origLeft = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'offsetLeft');
+    const origResizeObserver = globalThis.ResizeObserver;
+    let resizeCallbacks: Array<() => void> = [];
+    let tabWidth = 84;
+
+    class MockResizeObserver {
+      private cb: () => void;
+      constructor(cb: () => void) {
+        this.cb = cb;
+        resizeCallbacks.push(cb);
+      }
+      observe() {}
+      disconnect() {
+        resizeCallbacks = resizeCallbacks.filter((fn) => fn !== this.cb);
+      }
+    }
+    globalThis.ResizeObserver = MockResizeObserver as unknown as typeof ResizeObserver;
+
+    Object.defineProperty(HTMLElement.prototype, 'offsetWidth', {
+      configurable: true,
+      get() {
+        return this.getAttribute?.('role') === 'tab' ? tabWidth : 300;
+      },
+    });
+    Object.defineProperty(HTMLElement.prototype, 'offsetLeft', {
+      configurable: true,
+      get() {
+        const text = this.textContent || '';
+        if (text.includes('第二项')) return 104;
+        if (text.includes('第三项')) return 208;
+        return 0;
+      },
+    });
+
+    try {
+      render(<ControlledTabsHarness />);
+      const indicator = screen.getByTestId('underline-tabs-indicator');
+      expect(indicator).toHaveStyle({ width: '84px', transform: 'translate3d(0px, 0, 0)' });
+
+      await user.click(screen.getByRole('tab', { name: /第二项/ }));
+      expect(screen.getByTestId('underline-tabs-indicator')).toHaveStyle({
+        width: '84px',
+        transform: 'translate3d(104px, 0, 0)',
+      });
+
+      // Trigger ResizeObserver with updated width, then with zero width fallback
+      tabWidth = 96;
+      act(() => {
+        resizeCallbacks.forEach((cb) => cb());
+      });
+      expect(screen.getByTestId('underline-tabs-indicator')).toHaveStyle({
+        width: '96px',
+        transform: 'translate3d(104px, 0, 0)',
+      });
+
+      tabWidth = 0;
+      act(() => {
+        resizeCallbacks.forEach((cb) => cb());
+      });
+      expect(screen.queryByTestId('underline-tabs-indicator')).not.toBeInTheDocument();
+    } finally {
+      globalThis.ResizeObserver = origResizeObserver;
+      if (origWidth) Object.defineProperty(HTMLElement.prototype, 'offsetWidth', origWidth);
+      if (origLeft) Object.defineProperty(HTMLElement.prototype, 'offsetLeft', origLeft);
+    }
+  });
 });

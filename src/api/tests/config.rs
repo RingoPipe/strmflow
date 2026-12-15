@@ -2467,7 +2467,7 @@ async fn test_brand_icon_normalization_and_auth_status_exposure() {
     assert_eq!(put_invalid.status(), StatusCode::OK);
     assert_eq!(
         state.coord.db.load_config().unwrap().server.brand_icon,
-        "split-s"
+        "swiss-cobalt"
     );
 
     let mut valid_cfg = redact_config(cfg);

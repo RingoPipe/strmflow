@@ -269,17 +269,21 @@ describe('SystemSettingsPanel', () => {
     const user = userEvent.setup();
     const { onSaveConfig } = renderSettings();
 
-    const cobaltRadio = screen.getByRole('radio', { name: /瑞士蓝阶梯流/ });
-    expect(cobaltRadio).toHaveAttribute('aria-checked', 'false');
-    await user.click(cobaltRadio);
-    expect(cobaltRadio).toHaveAttribute('aria-checked', 'true');
+    const defaultCobaltRadio = screen.getByRole('radio', { name: /瑞士蓝阶梯流/ });
+    expect(defaultCobaltRadio).toHaveAttribute('aria-checked', 'true');
+
+    const splitRadio = screen.getByRole('radio', { name: /负空间双折 S/ });
+    expect(splitRadio).toHaveAttribute('aria-checked', 'false');
+    await user.click(splitRadio);
+    expect(splitRadio).toHaveAttribute('aria-checked', 'true');
 
     const stickyBar = screen.getByRole('region', { name: '未保存修改操作栏' });
     await user.click(within(stickyBar).getByRole('button', { name: '放弃修改' }));
-    expect(cobaltRadio).toHaveAttribute('aria-checked', 'false');
+    expect(splitRadio).toHaveAttribute('aria-checked', 'false');
+    expect(defaultCobaltRadio).toHaveAttribute('aria-checked', 'true');
 
-    const monoRadio = screen.getByRole('radio', { name: /纯黑白建筑环/ });
-    await user.click(monoRadio);
+    const loopRadio = screen.getByRole('radio', { name: /几何双折环/ });
+    await user.click(loopRadio);
     const saveBar = screen.getByRole('region', { name: '未保存修改操作栏' });
     await user.click(within(saveBar).getByRole('button', { name: /保存当前设置/ }));
 

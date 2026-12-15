@@ -4,7 +4,6 @@ import { subscribeUnauthorized } from '../api/client';
 import { setOverviewSnapshot } from '../stores/overviewStore';
 
 const sectionRenderCounts = vi.hoisted(() => ({
-  headerBar: 0,
   kpiGrid: 0,
   posterWall: 0,
   activitySection: 0,
@@ -33,15 +32,6 @@ async function wrapTrackedMemo<P extends object>(
     return <Component {...props} />;
   };
 }
-
-vi.mock('./dashboard/DashboardHeaderBar', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('./dashboard/DashboardHeaderBar')>();
-  return {
-    DashboardHeaderBar: await wrapTrackedMemo(actual.DashboardHeaderBar, () => {
-      sectionRenderCounts.headerBar += 1;
-    }),
-  };
-});
 
 vi.mock('./dashboard/DashboardKpiGrid', async (importOriginal) => {
   const actual = await importOriginal<typeof import('./dashboard/DashboardKpiGrid')>();
@@ -395,7 +385,7 @@ describe('DashboardPanel decomposed sections', () => {
     // Wait for media data to load
     expect(await screen.findByText('洗版更新')).toBeInTheDocument();
     expect(screen.getByText('同名保护')).toBeInTheDocument();
-    expect(screen.getByText('GC 2')).toBeInTheDocument();
+    expect(screen.getByText(/GC 2/)).toBeInTheDocument();
 
     // Expand/collapse poster wall when > 8 items
     const expandBtn = screen.getByRole('button', { name: '展开全部 (9)' });
@@ -415,15 +405,9 @@ describe('DashboardPanel decomposed sections', () => {
     expect(screen.getByText('/Movies → /strm/movies')).toBeInTheDocument();
     expect(screen.getByText('Media Drive · 4,321')).toBeInTheDocument();
 
-    // Quick action: Rclone refresh
+    // Hero metric navigation
     await act(async () => {
-      screen.getByRole('button', { name: /刷新 Rclone/ }).click();
-    });
-    expect(notify).toHaveBeenCalledWith('success', 'rclone-1: ok');
-
-    // KPI card navigation
-    await act(async () => {
-      screen.getByRole('button', { name: /同步任务与联动/ }).click();
+      screen.getByRole('button', { name: /Push 通道与同步任务/ }).click();
     });
     expect(onNavigate).toHaveBeenCalledWith('tasks');
   });
@@ -431,7 +415,6 @@ describe('DashboardPanel decomposed sections', () => {
 
 describe('DashboardPanel overview render isolation', () => {
   beforeEach(() => {
-    sectionRenderCounts.headerBar = 0;
     sectionRenderCounts.kpiGrid = 0;
     sectionRenderCounts.posterWall = 0;
     sectionRenderCounts.activitySection = 0;
@@ -490,10 +473,10 @@ describe('DashboardPanel overview render isolation', () => {
       />
     );
 
-    expect(await screen.findByText('运行 1h 0m')).toBeInTheDocument();
+    expect(await screen.findByText('连续运行 1h 0m')).toBeInTheDocument();
 
     const baseline = { ...sectionRenderCounts };
-    expect(baseline.headerBar).toBeGreaterThan(0);
+    expect(baseline.kpiGrid).toBeGreaterThan(0);
     expect(baseline.posterWall).toBeGreaterThan(0);
     expect(baseline.activitySection).toBeGreaterThan(0);
 
@@ -512,7 +495,7 @@ describe('DashboardPanel overview render isolation', () => {
 
     expect(sectionRenderCounts).toEqual(baseline);
 
-    // 5 uptime_display ticks update DashboardHeaderBar while MediaPosterWall and MediaActivitySection stay idle
+    // 5 uptime_display ticks update DashboardKpiGrid while MediaPosterWall and MediaActivitySection stay idle
     for (let i = 1; i <= 5; i += 1) {
       act(() => {
         setOverviewSnapshot(
@@ -525,8 +508,8 @@ describe('DashboardPanel overview render isolation', () => {
       });
     }
 
-    expect(screen.getByText('运行 1h 5m')).toBeInTheDocument();
-    expect(sectionRenderCounts.headerBar).toBe(baseline.headerBar + 5);
+    expect(screen.getByText('连续运行 1h 5m')).toBeInTheDocument();
+    expect(sectionRenderCounts.kpiGrid).toBe(baseline.kpiGrid + 5);
     expect(sectionRenderCounts.posterWall).toBe(baseline.posterWall);
     expect(sectionRenderCounts.activitySection).toBe(baseline.activitySection);
   });

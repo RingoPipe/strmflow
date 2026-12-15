@@ -46,7 +46,7 @@ export function App() {
 
 function AppShell() {
   const { hasUnsavedChanges, confirmLeave } = useUnsavedChanges();
-  const { dark, toggleDark: handleToggleDark } = useTheme();
+  const { dark, theme, setTheme, toggleDark: handleToggleDark } = useTheme();
 
   const [activeTab, setActiveTab] = useState<ModuleTabKey>(() => getInitialTab());
   const [authRequired, setAuthRequired] = useState(false);
@@ -411,8 +411,9 @@ function AppShell() {
       accountDriveRoles,
       drives,
       tasks,
+      approvals,
     }),
-    [accounts, pools, accountHealth, accountDriveRoles, drives, tasks]
+    [accounts, pools, accountHealth, accountDriveRoles, drives, tasks, approvals]
   );
 
   const routerPresets = useMemo(
@@ -437,6 +438,7 @@ function AppShell() {
       onCreateTaskFromFolders: handleCreateTaskFromFolders,
       onClearPresetDraft: handleClearPresetDraft,
       onOpenDriveDuplicates: handleOpenDriveDuplicates,
+      onOpenApprovalsModal: handleOpenApprovalsModal,
     }),
     [
       navigateTab,
@@ -451,6 +453,7 @@ function AppShell() {
       handleCreateTaskFromFolders,
       handleClearPresetDraft,
       handleOpenDriveDuplicates,
+      handleOpenApprovalsModal,
     ]
   );
 
@@ -461,7 +464,7 @@ function AppShell() {
   const activeNav = getActiveNavMeta(activeTab);
 
   return (
-    <div className="h-dvh w-full max-w-full overflow-x-hidden overflow-y-hidden flex surface-canvas text-slate-900 dark:text-zinc-100">
+    <div className="h-dvh w-full max-w-full overflow-x-hidden overflow-y-hidden flex surface-canvas text-ink-primary">
       <a
         href="#main-content"
         onClick={(e) => {
@@ -469,7 +472,7 @@ function AppShell() {
           mainRef.current?.focus();
           mainRef.current?.scrollIntoView?.({ block: 'start' });
         }}
-        className="sr-only focus:not-sr-only focus:fixed focus:top-3 focus:left-3 focus:z-[80] focus:rounded-lg focus:bg-blue-600 focus:px-3.5 focus:py-2 focus:text-xs focus:font-semibold focus:text-white focus:shadow-popover"
+        className="sr-only focus:not-sr-only focus:fixed focus:top-3 focus:left-3 focus:z-[80] focus:rounded-lg focus:bg-surface-accent focus:px-3.5 focus:py-2 focus:text-xs focus:font-semibold focus:text-ink-accent focus:shadow-popover"
       >
         跳至主内容
       </a>
@@ -503,6 +506,8 @@ function AppShell() {
           driveCount={drives.length}
           taskCount={tasks.length}
           dark={dark}
+          theme={theme}
+          onSelectTheme={setTheme}
           onToggleDark={handleToggleDark}
           authEnabled={Boolean(config?.auth.enabled)}
           onLogout={handleLogout}
@@ -516,7 +521,7 @@ function AppShell() {
           tabIndex={-1}
           className="flex-1 min-w-0 overflow-y-auto px-4 sm:px-6 py-5 w-full flex flex-col focus:outline-none scroll-pb-unsaved-bar"
         >
-          <div className="w-full flex-1 min-h-0 flex flex-col">
+          <div key={activeTab} className="w-full flex-1 min-h-0 flex flex-col animate-view-enter">
             <WorkspacePanelRouter
               activeTab={activeTab}
               bootstrap={routerBootstrap}
