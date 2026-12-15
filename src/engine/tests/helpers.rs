@@ -776,3 +776,169 @@ async fn test_ensure_task_mount_healthy_confines_sign_file_to_allowed_roots() {
         missing_err
     );
 }
+
+#[tokio::test]
+async fn test_ensure_task_mount_healthy_fails_closed_on_missing_or_disabled_rule() {
+    let tmp = tempfile::tempdir().unwrap();
+    let data_dir = tmp.path().join("data");
+    let allowed_dir = tmp.path().join("allowed");
+    std::fs::create_dir_all(&data_dir).unwrap();
+    std::fs::create_dir_all(&allowed_dir).unwrap();
+
+    let sign_file = allowed_dir.join(".mount_ok");
+    std::fs::write(&sign_file, b"ok").unwrap();
+
+    let db = crate::db::Database::open(&data_dir.join("strmflow.db")).unwrap();
+    let mut cfg = db.load_config().unwrap();
+    cfg.mount_checks = vec![crate::models::CloudStatusRule {
+        id: "mc_disabled".into(),
+        name: "DisabledMount".into(),
+        enabled: false,
+        sign_file: sign_file.to_string_lossy().to_string(),
+        sign_file_url: String::new(),
+    }];
+    db.save_config(&cfg).await.unwrap();
+
+    let coord = SyncCoordinator::new(
+        db,
+        crate::gdrive::GoogleDriveHub::new("", 4.0).unwrap(),
+        IntegrationDispatcher::new().unwrap(),
+    )
+    .with_allowed_local_roots(vec![allowed_dir.clone()]);
+
+    let mut task = make_test_meta_task("drv_mount_closed", &allowed_dir, &allowed_dir);
+    task.id = "t_mount_closed".into();
+    task.name = "MountFailClosedTask".into();
+
+    // Empty or whitespace-only mount_check_group_id stays a no-op.
+    task.mount_check_group_id = "   ".into();
+    coord.ensure_task_mount_healthy(&task, &cfg).await.unwrap();
+
+    // Missing rule id must fail closed with an ERROR MountGuard log.
+    task.mount_check_group_id = "mc_nonexistent".into();
+    let missing_err = coord
+        .ensure_task_mount_healthy(&task, &cfg)
+        .await
+        .unwrap_err();
+    assert!(
+        missing_err.to_string().contains("mc_nonexistent"),
+        "missing rule error should name rule id, got: {}",
+        missing_err
+    );
+    {
+        let logs = coord.log_ring.lock();
+        assert!(
+            logs.iter().any(|ev| {
+                ev.level == "ERROR"
+                    && ev.scope == "MountGuard"
+                    && ev.message.contains("mc_nonexistent")
+            }),
+            "expected ERROR MountGuard log for missing rule"
+        );
+    }
+
+    // Disabled rule id must also fail closed with an ERROR MountGuard log.
+    task.mount_check_group_id = "mc_disabled".into();
+    let disabled_err = coord
+        .ensure_task_mount_healthy(&task, &cfg)
+        .await
+        .unwrap_err();
+    assert!(
+        disabled_err.to_string().contains("DisabledMount"),
+        "disabled rule error should name rule, got: {}",
+        disabled_err
+    );
+    {
+        let logs = coord.log_ring.lock();
+        assert!(
+            logs.iter().any(|ev| {
+                ev.level == "ERROR"
+                    && ev.scope == "MountGuard"
+                    && ev.message.contains("DisabledMount")
+            }),
+            "expected ERROR MountGuard log for disabled rule"
+        );
+    }
+
+    coord.shutdown_log_writer().await;
+}
+
+#[test]
+fn test_dedupe_and_prune_strm_roots_normalizes_and_drops_descendants() {
+    let pruned = SyncCoordinator::dedupe_and_prune_strm_roots(vec![
+        PathBuf::from("/Media/strm/ShowA"),
+        PathBuf::from("/Media/strm/"),
+        PathBuf::from("/Media/other/../strm"),
+        PathBuf::from("/Media/strm2"),
+        PathBuf::from(""),
+    ]);
+    let keys: Vec<String> = pruned
+        .iter()
+        .map(|p| SyncCoordinator::normalize_strm_dir_key(p))
+        .collect();
+    assert_eq!(keys, vec!["/Media/strm", "/Media/strm2"]);
+
+    let win_pruned = SyncCoordinator::dedupe_and_prune_strm_roots(vec![
+        PathBuf::from(r"\\?\C:\Media\strm\ShowA"),
+        PathBuf::from(r"C:\Media\strm"),
+        PathBuf::from(r"C:\Media\strm2"),
+        PathBuf::from(r"\\?\UNC\nas\share\strm\sub"),
+        PathBuf::from(r"\\nas\share\strm"),
+    ]);
+    let win_keys: Vec<String> = win_pruned
+        .iter()
+        .map(|p| SyncCoordinator::normalize_strm_dir_key(p))
+        .collect();
+    #[cfg(windows)]
+    assert_eq!(
+        win_keys,
+        vec!["c:/media/strm", "c:/media/strm2", "//nas/share/strm"]
+    );
+    #[cfg(not(windows))]
+    assert_eq!(
+        win_keys,
+        vec!["C:/Media/strm", "C:/Media/strm2", "//nas/share/strm"]
+    );
+
+    #[cfg(windows)]
+    {
+        let case_pruned = SyncCoordinator::dedupe_and_prune_strm_roots(vec![
+            PathBuf::from(r"C:\Media\Strm\Sub"),
+            PathBuf::from(r"c:\media\strm"),
+        ]);
+        assert_eq!(case_pruned.len(), 1);
+    }
+}
+
+#[tokio::test]
+async fn test_rolling_task_delete_window_prunes_expired_entries() {
+    let tmp = tempfile::tempdir().unwrap();
+    let db = crate::db::Database::open(&tmp.path().join("window.db")).unwrap();
+    let coord = SyncCoordinator::new(
+        db,
+        crate::gdrive::GoogleDriveHub::new("", 4.0).unwrap(),
+        IntegrationDispatcher::new().unwrap(),
+    );
+
+    let t0 = std::time::Instant::now();
+    coord.record_task_deletes_at("task_a", 0, t0);
+    assert_eq!(coord.recent_task_delete_count_at("task_a", t0), 0);
+
+    coord.record_task_deletes_at("task_a", 7, t0);
+    coord.record_task_deletes_at("task_b", 4, t0);
+    let t1 = t0 + std::time::Duration::from_secs(10 * 60);
+    coord.record_task_deletes_at("task_a", 5, t1);
+    assert_eq!(coord.recent_task_delete_count_at("task_a", t1), 12);
+    assert_eq!(coord.recent_task_delete_count_at("task_b", t1), 4);
+
+    // At exactly 15 minutes after t0, the first entry expires while the t1 entry stays active.
+    let t2 = t0 + crate::engine::INCREMENTAL_DELETE_WINDOW;
+    assert_eq!(coord.recent_task_delete_count_at("task_a", t2), 5);
+    assert_eq!(coord.recent_task_delete_count_at("task_b", t2), 0);
+
+    // Once the remaining entry also expires, the window resets to zero.
+    let t3 = t1 + crate::engine::INCREMENTAL_DELETE_WINDOW;
+    assert_eq!(coord.recent_task_delete_count_at("task_a", t3), 0);
+
+    coord.shutdown_log_writer().await;
+}
