@@ -1424,10 +1424,16 @@ async fn resolve_emby_library_name(client: &EmbyClient<'_>, item_path: &str) -> 
 }
 
 async fn resolve_emby_library_name_via_ancestors(client: &EmbyClient<'_>, item_id: &str) -> String {
-    if item_id.trim().is_empty() {
+    let trimmed = item_id.trim();
+    if trimmed.is_empty()
+        || trimmed.len() > 128
+        || !trimmed
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+    {
         return String::new();
     }
-    let path = format!("/emby/Items/{}/Ancestors", item_id.trim());
+    let path = format!("/emby/Items/{}/Ancestors", trimmed);
     let Some(arr) = client
         .get_json_opt::<Vec<serde_json::Value>>(&path, &[], Duration::from_secs(5))
         .await
