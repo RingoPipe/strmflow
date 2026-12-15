@@ -21,6 +21,7 @@ pub use crate::path_utils::{is_strict_descendant_path, norm_slash_path, parent_s
 pub use emby::{EmbyCoverFetchOptions, EmbyLibraryBrief, EmbyManualRefreshOptions, EmbyTestResult};
 #[allow(unused_imports)]
 pub use events::{optimize_deep_refresh_paths, optimize_downstream_events};
+pub(crate) use mapping::reverse_map_emby_path;
 pub use notifications::EmbyMediaNotifyCard;
 pub use rclone::RcloneRefreshHint;
 pub use telegram_fmt::{

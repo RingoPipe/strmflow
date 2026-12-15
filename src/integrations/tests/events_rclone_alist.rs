@@ -679,6 +679,163 @@ fn test_compiled_path_mappings_equivalence_and_edge_cases() {
 }
 
 #[test]
+fn test_prefix_mapping_trailing_slashes_sibling_boundaries_and_windows_roots() {
+    use super::super::mapping::{reverse_map_emby_path, CompiledPathMappings};
+
+    let trailing_rules = vec![PathRule {
+        from_prefix: "/mnt/strm/".into(),
+        to_prefix: "/media/strm/".into(),
+    }];
+    let compiled_trailing = CompiledPathMappings::compile(&[], &trailing_rules);
+
+    assert_eq!(
+        IntegrationDispatcher::apply_prefix_rules("/mnt/strm/Anime/ep1.strm", &trailing_rules),
+        "/media/strm/Anime/ep1.strm"
+    );
+    assert_eq!(
+        compiled_trailing.apply("/mnt/strm/Anime/ep1.strm", &[]),
+        ("/media/strm/Anime/ep1.strm".to_string(), true)
+    );
+    // Sibling directory must not be rewritten.
+    assert_eq!(
+        IntegrationDispatcher::apply_prefix_rules("/mnt/strm2/Anime/ep1.strm", &trailing_rules),
+        "/mnt/strm2/Anime/ep1.strm"
+    );
+    assert_eq!(
+        compiled_trailing.apply("/mnt/strm2/Anime/ep1.strm", &[]),
+        ("/mnt/strm2/Anime/ep1.strm".to_string(), false)
+    );
+
+    // Windows path and drive root preservation on all platforms.
+    let win_rules = vec![
+        PathRule {
+            from_prefix: r"C:\strm\".into(),
+            to_prefix: "/media/strm/".into(),
+        },
+        PathRule {
+            from_prefix: r"D:\".into(),
+            to_prefix: "/media/d/".into(),
+        },
+        PathRule {
+            from_prefix: "/export/".into(),
+            to_prefix: r"E:\".into(),
+        },
+    ];
+    assert_eq!(
+        IntegrationDispatcher::apply_prefix_rules(r"C:\strm\Anime\ep1.strm", &win_rules),
+        "/media/strm/Anime/ep1.strm"
+    );
+    assert_eq!(
+        IntegrationDispatcher::apply_prefix_rules(r"C:\strm2\Anime\ep1.strm", &win_rules),
+        "C:/strm2/Anime/ep1.strm"
+    );
+    assert_eq!(
+        IntegrationDispatcher::apply_prefix_rules(r"D:\Anime\ep1.strm", &win_rules),
+        "/media/d/Anime/ep1.strm"
+    );
+    assert_eq!(
+        IntegrationDispatcher::apply_prefix_rules("/export/Anime/ep1.strm", &win_rules),
+        "E:/Anime/ep1.strm"
+    );
+
+    // POSIX root preservation.
+    let root_rules = vec![PathRule {
+        from_prefix: "/".into(),
+        to_prefix: "/media/root/".into(),
+    }];
+    assert_eq!(
+        IntegrationDispatcher::apply_prefix_rules("/Anime/ep1.strm", &root_rules),
+        "/media/root/Anime/ep1.strm"
+    );
+    let to_root_rules = vec![PathRule {
+        from_prefix: "/media/root/".into(),
+        to_prefix: "/".into(),
+    }];
+    assert_eq!(
+        IntegrationDispatcher::apply_prefix_rules("/media/root/Anime/ep1.strm", &to_root_rules),
+        "/Anime/ep1.strm"
+    );
+
+    // Multi-server reverse mapping prioritizes query server_id, then payload metadata, then longest prefix across enabled servers.
+    let mk_srv = |id: &str, name: &str, enabled: bool, rules: Vec<PathRule>| EmbyServerConfig {
+        id: id.into(),
+        name: name.into(),
+        enabled,
+        host: "http://127.0.0.1:8096".into(),
+        public_host: String::new(),
+        api_key: String::new(),
+        time_delay: 1,
+        refresh_on_strm: true,
+        refresh_on_metadata: true,
+        refresh_on_wash: true,
+        sync_subtitles_via_strm_assistant: false,
+        path_mappings: rules,
+    };
+    let servers = vec![
+        mk_srv(
+            "srv-disabled",
+            "DisabledEmby",
+            false,
+            vec![PathRule {
+                from_prefix: "/disabled/strm/".into(),
+                to_prefix: "/shared/anime/".into(),
+            }],
+        ),
+        mk_srv(
+            "srv-1",
+            "PrimaryEmby",
+            true,
+            vec![PathRule {
+                from_prefix: "/mnt/primary/".into(),
+                to_prefix: "/shared/".into(),
+            }],
+        ),
+        mk_srv(
+            "srv-2",
+            "SecondaryEmby",
+            true,
+            vec![PathRule {
+                from_prefix: "/mnt/secondary/".into(),
+                to_prefix: "/shared/anime/".into(),
+            }],
+        ),
+    ];
+
+    // Query server_id explicitly selects srv-1 even though srv-2 has a longer prefix.
+    assert_eq!(
+        reverse_map_emby_path(
+            "/shared/anime/ep1.strm",
+            &servers,
+            Some("srv-1"),
+            None,
+            None
+        ),
+        "/mnt/primary/anime/ep1.strm"
+    );
+    // Payload server name selects srv-2.
+    assert_eq!(
+        reverse_map_emby_path(
+            "/shared/anime/ep1.strm",
+            &servers,
+            None,
+            None,
+            Some("SecondaryEmby")
+        ),
+        "/mnt/secondary/ep1.strm"
+    );
+    // Fallback without server hints uses longest prefix across enabled servers (ignoring disabled server).
+    assert_eq!(
+        reverse_map_emby_path("/shared/anime/ep1.strm", &servers, None, None, None),
+        "/mnt/secondary/ep1.strm"
+    );
+    // Sibling path is not rewritten in reverse either.
+    assert_eq!(
+        reverse_map_emby_path("/shared2/anime/ep1.strm", &servers, None, None, None),
+        "/shared2/anime/ep1.strm"
+    );
+}
+
+#[test]
 fn test_rclone_and_alist_raw_rule_gating_with_invalid_or_blank_rules() {
     let invalid_shared = vec![
         RegexMappingRule {

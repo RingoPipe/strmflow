@@ -1871,3 +1871,197 @@ async fn test_emby_webhook_multipart_enriches_library_metadata_and_poster() {
     state.coord.shutdown_log_writer().await;
     mock_handle.abort();
 }
+
+#[tokio::test]
+async fn test_emby_force_refresh_rejects_unmatched_http_url_without_calling_emby() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use tower::ServiceExt;
+
+    let tmp = tempfile::TempDir::new().unwrap();
+    let emby_hits = Arc::new(AtomicUsize::new(0));
+    let hits_clone = Arc::clone(&emby_hits);
+
+    let mock_emby = Router::new().fallback(move || {
+        let hits = Arc::clone(&hits_clone);
+        async move {
+            hits.fetch_add(1, Ordering::SeqCst);
+            StatusCode::OK
+        }
+    });
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let mock_handle = tokio::spawn(async move {
+        let _ = axum::serve(listener, mock_emby).await;
+    });
+
+    let mut cfg = AppConfig::default();
+    cfg.emby_servers.push(EmbyServerConfig {
+        id: "emby-primary".into(),
+        name: "Primary".into(),
+        enabled: true,
+        host: format!("http://{}", addr),
+        public_host: String::new(),
+        api_key: "test-key".into(),
+        time_delay: 1,
+        refresh_on_strm: true,
+        refresh_on_metadata: true,
+        refresh_on_wash: true,
+        sync_subtitles_via_strm_assistant: false,
+        path_mappings: vec![],
+    });
+
+    let state = build_test_api_state(tmp.path(), &cfg);
+    let token = state.coord.db.load_config().unwrap().auth.api_token;
+    let app = build_router(state.clone());
+
+    let resp = app
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/emby/force-refresh")
+                .header(header::CONTENT_TYPE, "application/json")
+                .header(header::AUTHORIZATION, format!("Bearer {}", token))
+                .body(Body::from(
+                    json!({
+                        "target_path": "https://unmatched.example.com/d/Movies/ep1.mkv"
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+
+    assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+    let body_bytes = to_bytes(resp.into_body(), 1024 * 1024).await.unwrap();
+    let body_json: serde_json::Value = serde_json::from_slice(&body_bytes).unwrap();
+    let err_msg = body_json["error"].as_str().unwrap_or_default();
+    assert!(
+        err_msg.contains("unmatched.example.com"),
+        "expected clear validation error mentioning unmatched URL, got: {}",
+        err_msg
+    );
+    assert_eq!(
+        emby_hits.load(Ordering::SeqCst),
+        0,
+        "unmatched HTTP URL must make zero calls to Emby"
+    );
+
+    state.coord.shutdown_log_writer().await;
+    mock_handle.abort();
+}
+
+#[tokio::test]
+async fn test_emby_delete_webhook_supports_secondary_server_trailing_slash_and_confinement() {
+    let tmp = tempfile::TempDir::new().unwrap();
+    let strm_root_primary = tmp.path().join("strm_primary");
+    let strm_root_secondary = tmp.path().join("strm_secondary");
+    let sibling_dir = tmp.path().join("strm_secondary2");
+    std::fs::create_dir_all(strm_root_primary.join("ShowA")).unwrap();
+    std::fs::create_dir_all(strm_root_secondary.join("Anime")).unwrap();
+    std::fs::create_dir_all(sibling_dir.join("Anime")).unwrap();
+
+    let sec_ep1 = strm_root_secondary.join("Anime").join("ep1.strm");
+    let sec_ep2 = strm_root_secondary.join("Anime").join("ep2.strm");
+    let sibling_ep = sibling_dir.join("Anime").join("keep.strm");
+    std::fs::write(&sec_ep1, "http://example.com/ep1.mkv").unwrap();
+    std::fs::write(&sec_ep2, "http://example.com/ep2.mkv").unwrap();
+    std::fs::write(&sibling_ep, "http://example.com/keep.mkv").unwrap();
+
+    let mut cfg = AppConfig::default();
+    cfg.emby_webhook.callback_secret = "multi-secret".into();
+    cfg.emby_webhook.sync_delete_enabled = true;
+    cfg.emby_servers = vec![
+        EmbyServerConfig {
+            id: "emby-1".into(),
+            name: "PrimaryEmby".into(),
+            enabled: true,
+            host: "http://127.0.0.1:8096".into(),
+            public_host: String::new(),
+            api_key: String::new(),
+            time_delay: 1,
+            refresh_on_strm: true,
+            refresh_on_metadata: true,
+            refresh_on_wash: true,
+            sync_subtitles_via_strm_assistant: false,
+            path_mappings: vec![PathRule {
+                from_prefix: format!("{}/", strm_root_primary.to_string_lossy()),
+                to_prefix: "/media/primary/".into(),
+            }],
+        },
+        EmbyServerConfig {
+            id: "emby-2".into(),
+            name: "SecondaryEmby".into(),
+            enabled: true,
+            host: "http://127.0.0.1:8097".into(),
+            public_host: String::new(),
+            api_key: String::new(),
+            time_delay: 1,
+            refresh_on_strm: true,
+            refresh_on_metadata: true,
+            refresh_on_wash: true,
+            sync_subtitles_via_strm_assistant: false,
+            path_mappings: vec![PathRule {
+                from_prefix: format!("{}/", strm_root_secondary.to_string_lossy()),
+                to_prefix: "/media/secondary/".into(),
+            }],
+        },
+    ];
+
+    let state = build_test_api_state(tmp.path(), &cfg);
+    let task_primary = sample_sync_task("t_pri", &strm_root_primary.to_string_lossy());
+    let task_secondary = sample_sync_task("t_sec", &strm_root_secondary.to_string_lossy());
+    state.coord.db.upsert_task(&task_primary).await.unwrap();
+    state.coord.db.upsert_task(&task_secondary).await.unwrap();
+
+    // Secondary server matched via payload Server.Name with trailing-slash mapping.
+    let status1 = send_emby_webhook_request(
+        state.clone(),
+        "/api/webhook/emby?token=multi-secret",
+        json!({
+            "Event": "library.deleted",
+            "Server": { "Id": "remote-emby-2", "Name": "SecondaryEmby" },
+            "Item": { "Name": "Ep1", "Path": "/media/secondary/Anime/ep1.strm" }
+        }),
+    )
+    .await;
+    assert_eq!(status1, StatusCode::OK);
+    assert!(
+        !sec_ep1.exists(),
+        "secondary server confined .strm must be deleted via payload server match"
+    );
+
+    // Secondary server matched via optional server_id query parameter.
+    let status2 = send_emby_webhook_request(
+        state.clone(),
+        "/api/webhook/emby?token=multi-secret&server_id=emby-2",
+        json!({
+            "Event": "library.deleted",
+            "Item": { "Name": "Ep2", "Path": "/media/secondary/Anime/ep2.strm" }
+        }),
+    )
+    .await;
+    assert_eq!(status2, StatusCode::OK);
+    assert!(
+        !sec_ep2.exists(),
+        "secondary server confined .strm must be deleted via server_id query parameter"
+    );
+
+    // Sibling prefix must never rewrite into strm_root_secondary and remains untouched.
+    let status3 = send_emby_webhook_request(
+        state.clone(),
+        "/api/webhook/emby?token=multi-secret&server_id=emby-2",
+        json!({
+            "Event": "library.deleted",
+            "Item": { "Name": "Keep", "Path": "/media/secondary2/Anime/keep.strm" }
+        }),
+    )
+    .await;
+    assert_eq!(status3, StatusCode::OK);
+    assert!(
+        sibling_ep.exists(),
+        "sibling directory .strm outside configured roots must remain untouched"
+    );
+
+    state.coord.shutdown_log_writer().await;
+}
