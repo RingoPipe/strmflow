@@ -726,6 +726,9 @@ pub(super) fn build_wechat_emby_payload(
     if !rating.is_empty() {
         lines.push(format!("> ⭐ 评分：<font color=\"info\">{}</font>", rating));
     }
+    if !specs.source.is_empty() {
+        lines.push(format!("> 📀 片源：`{}`", specs.source));
+    }
     if !video_line.is_empty() {
         lines.push(format!("> 🎞️ 画质：`{}`", video_line));
     }

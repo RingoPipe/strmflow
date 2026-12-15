@@ -202,9 +202,6 @@ impl ParsedMediaSpecs {
         if !self.resolution.is_empty() {
             tokens.push(self.resolution.clone());
         }
-        if !self.source.is_empty() {
-            tokens.push(self.source.clone());
-        }
         if !self.video_codec.is_empty() {
             tokens.push(self.video_codec.clone());
         }
@@ -217,7 +214,21 @@ impl ParsedMediaSpecs {
     }
 
     pub fn spec_tokens(&self) -> Vec<String> {
-        let mut tokens = self.video_tokens();
+        let mut tokens: Vec<String> = Vec::new();
+        if !self.resolution.is_empty() {
+            tokens.push(self.resolution.clone());
+        }
+        if !self.source.is_empty() {
+            tokens.push(self.source.clone());
+        }
+        if !self.video_codec.is_empty() {
+            tokens.push(self.video_codec.clone());
+        }
+        if !self.hdr_range.is_empty() {
+            tokens.push(self.hdr_range.clone());
+        } else if !self.bit_depth.is_empty() {
+            tokens.push(self.bit_depth.clone());
+        }
         if !self.audio_codec.is_empty() {
             tokens.push(self.audio_codec.clone());
         }

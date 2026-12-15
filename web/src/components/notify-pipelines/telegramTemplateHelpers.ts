@@ -97,16 +97,16 @@ const MEDIA_SPEC_VARIABLES: TelegramVariableSpec[] = [
   {
     label: '画质胶囊 (HTML)',
     token: '{{video_specs_html}}',
-    desc: '独立分胶囊的清晰度/片源/编码/HDR/色深（不含音轨）',
-    sample: '<code>1080p</code> <code>WEB-DL</code> <code>HEVC</code> <code>10bit</code>',
+    desc: '独立分胶囊的清晰度/视频编码/HDR/色深（不含片源与音轨）',
+    sample: '<code>1080p</code> <code>HEVC</code> <code>10bit</code>',
     group: '媒体规格与制作组',
     rawHtml: true,
   },
   {
     label: '画质汇总 (文本)',
     token: '{{video_specs}}',
-    desc: '纯文本画质组合（不含音轨）',
-    sample: '1080p WEB-DL HEVC 10bit',
+    desc: '纯文本画质组合（不含片源与音轨）',
+    sample: '1080p HEVC 10bit',
     group: '媒体规格与制作组',
   },
   {
@@ -590,9 +590,8 @@ export const TELEGRAM_EVENT_SCENARIOS: Record<TelegramTemplateEventKey, Telegram
         bit_depth: '10bit',
         audio_codec: 'AAC',
         release_group: 'NC-Raws',
-        video_specs: '1080p WEB-DL HEVC 10bit',
-        video_specs_html:
-          '<code>1080p</code> <code>WEB-DL</code> <code>HEVC</code> <code>10bit</code>',
+        video_specs: '1080p HEVC 10bit',
+        video_specs_html: '<code>1080p</code> <code>HEVC</code> <code>10bit</code>',
         media_specs: '1080p WEB-DL HEVC 10bit AAC',
         media_specs_html:
           '<code>1080p</code> <code>WEB-DL</code> <code>HEVC</code> <code>10bit</code> <code>AAC</code>',
@@ -764,9 +763,8 @@ export const TELEGRAM_EVENT_SCENARIOS: Record<TelegramTemplateEventKey, Telegram
         bit_depth: '10bit',
         audio_codec: 'AAC',
         release_group: 'NC-Raws',
-        video_specs: '1080p WEB-DL HEVC 10bit',
-        video_specs_html:
-          '<code>1080p</code> <code>WEB-DL</code> <code>HEVC</code> <code>10bit</code>',
+        video_specs: '1080p HEVC 10bit',
+        video_specs_html: '<code>1080p</code> <code>HEVC</code> <code>10bit</code>',
         media_specs: '1080p WEB-DL HEVC 10bit AAC',
         media_specs_html:
           '<code>1080p</code> <code>WEB-DL</code> <code>HEVC</code> <code>10bit</code> <code>AAC</code>',
@@ -815,9 +813,8 @@ export const TELEGRAM_EVENT_SCENARIOS: Record<TelegramTemplateEventKey, Telegram
         bit_depth: '10bit',
         audio_codec: 'TrueHD Atmos',
         release_group: 'WiKi',
-        video_specs: '2160p REMUX HEVC DoVi',
-        video_specs_html:
-          '<code>2160p</code> <code>REMUX</code> <code>HEVC</code> <code>DoVi</code>',
+        video_specs: '2160p HEVC DoVi',
+        video_specs_html: '<code>2160p</code> <code>HEVC</code> <code>DoVi</code>',
         media_specs: '2160p REMUX HEVC DoVi TrueHD Atmos',
         media_specs_html:
           '<code>2160p</code> <code>REMUX</code> <code>HEVC</code> <code>DoVi</code> <code>TrueHD Atmos</code>',
@@ -897,16 +894,16 @@ export function getPresetTemplate(
       if (p === 'minimal') {
         return '<p><b>⚡ {{task_name}}</b> · {{stats_compact}}{{#if first_item}} · <code>{{first_item}}</code>{{/if}}</p>';
       }
-      return '<p><b>{{icon}} {{event_label}} · {{task_name}}</b></p>\n<table bordered striped compact>\n<tr><td>⚙️\u00A0模式</td><td><b>{{mode_cn}}</b> · ⏱️ <b>{{duration}}</b></td></tr>\n<tr><td>📊\u00A0统计</td><td><b>{{stats_compact}}</b>{{#if folder_count_label}}（{{folder_count_label}}）{{/if}}</td></tr>\n{{#if video_specs}}<tr><td>🎞️\u00A0画质</td><td>{{video_specs_html}}</td></tr>{{/if}}\n{{#if audio_codec}}<tr><td>🔊\u00A0音轨</td><td><code>{{audio_codec}}</code></td></tr>{{/if}}\n{{#if release_group}}<tr><td>🏷️\u00A0制作组</td><td><b>{{release_group}}</b></td></tr>{{/if}}\n</table>\n{{#if changes_diff_html}}\n{{changes_diff_html}}\n{{/if}}\n<footer>🕒 {{timestamp_html}} · StrmFlow</footer>';
+      return '<p><b>{{icon}} {{event_label}} · {{task_name}}</b></p>\n<table bordered striped compact>\n<tr><td>⚙️\u00A0模式</td><td><b>{{mode_cn}}</b> · ⏱️ <b>{{duration}}</b></td></tr>\n<tr><td>📊\u00A0统计</td><td><b>{{stats_compact}}</b>{{#if folder_count_label}}（{{folder_count_label}}）{{/if}}</td></tr>\n{{#if media_source}}<tr><td>📀\u00A0片源</td><td><code>{{media_source}}</code></td></tr>{{/if}}\n{{#if video_specs}}<tr><td>🎞️\u00A0画质</td><td>{{video_specs_html}}</td></tr>{{/if}}\n{{#if audio_codec}}<tr><td>🔊\u00A0音轨</td><td><code>{{audio_codec}}</code></td></tr>{{/if}}\n{{#if release_group}}<tr><td>🏷️\u00A0制作组</td><td><b>{{release_group}}</b></td></tr>{{/if}}\n</table>\n{{#if changes_diff_html}}\n{{changes_diff_html}}\n{{/if}}\n<footer>🕒 {{timestamp_html}} · StrmFlow</footer>';
     }
     if (event === 'emby_event') {
       if (p === 'minimal') {
         return '<p><b>{{icon}} {{title_link_html}}</b>{{#if library_name}} · 📂 {{library_name}}{{/if}}{{#if rating}} · ⭐ {{rating}}{{/if}}</p>';
       }
       if (p === 'detailed') {
-        return '{{#if poster_html}}{{poster_html}}\n{{/if}}<p><b>{{icon}} {{title_link_html}}</b> · 新入库</p>\n<table bordered striped compact>\n<tr><td>📂\u00A0媒体库</td><td>{{#if library_name}}<b>{{library_name}}</b> · {{/if}}{{kind_cn}}</td></tr>\n{{#if rating}}<tr><td>⭐\u00A0评分</td><td><b>{{rating}}</b></td></tr>{{/if}}\n{{#if video_specs}}<tr><td>🎞️\u00A0画质</td><td>{{video_specs_html}}</td></tr>{{/if}}\n{{#if audio_codec}}<tr><td>🔊\u00A0音轨</td><td><code>{{audio_codec}}</code></td></tr>{{/if}}\n{{#if release_group}}<tr><td>🏷️\u00A0制作组</td><td><b>{{release_group}}</b></td></tr>{{/if}}\n{{#if has_ids}}<tr><td>🔗\u00A0索引</td><td>{{#if tmdb_id}}TMDB <code>{{tmdb_id}}</code>{{/if}}{{#if both_ids}} · {{/if}}{{#if imdb_id}}IMDb <code>{{imdb_id}}</code>{{/if}}</td></tr>{{/if}}\n{{#if item_path}}<tr><td>📁\u00A0路径</td><td><code>{{item_path}}</code></td></tr>{{/if}}\n</table>\n{{#if overview}}\n<details><summary>📝 剧情简介</summary><p>{{overview}}</p></details>\n{{/if}}\n<footer>🕒 {{timestamp_html}} · Emby</footer>';
+        return '{{#if poster_html}}{{poster_html}}\n{{/if}}<p><b>{{icon}} {{title_link_html}}</b> · 新入库</p>\n<table bordered striped compact>\n<tr><td>📂\u00A0媒体库</td><td>{{#if library_name}}<b>{{library_name}}</b> · {{/if}}{{kind_cn}}</td></tr>\n{{#if rating}}<tr><td>⭐\u00A0评分</td><td><b>{{rating}}</b></td></tr>{{/if}}\n{{#if media_source}}<tr><td>📀\u00A0片源</td><td><code>{{media_source}}</code></td></tr>{{/if}}\n{{#if video_specs}}<tr><td>🎞️\u00A0画质</td><td>{{video_specs_html}}</td></tr>{{/if}}\n{{#if audio_codec}}<tr><td>🔊\u00A0音轨</td><td><code>{{audio_codec}}</code></td></tr>{{/if}}\n{{#if release_group}}<tr><td>🏷️\u00A0制作组</td><td><b>{{release_group}}</b></td></tr>{{/if}}\n{{#if has_ids}}<tr><td>🔗\u00A0索引</td><td>{{#if tmdb_id}}TMDB <code>{{tmdb_id}}</code>{{/if}}{{#if both_ids}} · {{/if}}{{#if imdb_id}}IMDb <code>{{imdb_id}}</code>{{/if}}</td></tr>{{/if}}\n{{#if item_path}}<tr><td>📁\u00A0路径</td><td><code>{{item_path}}</code></td></tr>{{/if}}\n</table>\n{{#if overview}}\n<details><summary>📝 剧情简介</summary><p>{{overview}}</p></details>\n{{/if}}\n<footer>🕒 {{timestamp_html}} · Emby</footer>';
       }
-      return '{{#if poster_html}}{{poster_html}}\n{{/if}}<p><b>{{icon}} {{title_link_html}}</b> · 新入库</p>\n<table bordered striped compact>\n<tr><td>📂\u00A0媒体库</td><td>{{#if library_name}}<b>{{library_name}}</b> · {{/if}}{{kind_cn}}</td></tr>\n{{#if rating}}<tr><td>⭐\u00A0评分</td><td><b>{{rating}}</b></td></tr>{{/if}}\n{{#if video_specs}}<tr><td>🎞️\u00A0画质</td><td>{{video_specs_html}}</td></tr>{{/if}}\n{{#if audio_codec}}<tr><td>🔊\u00A0音轨</td><td><code>{{audio_codec}}</code></td></tr>{{/if}}\n{{#if release_group}}<tr><td>🏷️\u00A0制作组</td><td><b>{{release_group}}</b></td></tr>{{/if}}\n{{#if has_ids}}<tr><td>🔗\u00A0索引</td><td>{{#if tmdb_id}}TMDB <code>{{tmdb_id}}</code>{{/if}}{{#if both_ids}} · {{/if}}{{#if imdb_id}}IMDb <code>{{imdb_id}}</code>{{/if}}</td></tr>{{/if}}\n</table>\n{{#if overview}}\n<details><summary>📝 剧情简介</summary><p>{{overview}}</p></details>\n{{/if}}\n<footer>🕒 {{timestamp_html}} · Emby</footer>';
+      return '{{#if poster_html}}{{poster_html}}\n{{/if}}<p><b>{{icon}} {{title_link_html}}</b> · 新入库</p>\n<table bordered striped compact>\n<tr><td>📂\u00A0媒体库</td><td>{{#if library_name}}<b>{{library_name}}</b> · {{/if}}{{kind_cn}}</td></tr>\n{{#if rating}}<tr><td>⭐\u00A0评分</td><td><b>{{rating}}</b></td></tr>{{/if}}\n{{#if media_source}}<tr><td>📀\u00A0片源</td><td><code>{{media_source}}</code></td></tr>{{/if}}\n{{#if video_specs}}<tr><td>🎞️\u00A0画质</td><td>{{video_specs_html}}</td></tr>{{/if}}\n{{#if audio_codec}}<tr><td>🔊\u00A0音轨</td><td><code>{{audio_codec}}</code></td></tr>{{/if}}\n{{#if release_group}}<tr><td>🏷️\u00A0制作组</td><td><b>{{release_group}}</b></td></tr>{{/if}}\n{{#if has_ids}}<tr><td>🔗\u00A0索引</td><td>{{#if tmdb_id}}TMDB <code>{{tmdb_id}}</code>{{/if}}{{#if both_ids}} · {{/if}}{{#if imdb_id}}IMDb <code>{{imdb_id}}</code>{{/if}}</td></tr>{{/if}}\n</table>\n{{#if overview}}\n<details><summary>📝 剧情简介</summary><p>{{overview}}</p></details>\n{{/if}}\n<footer>🕒 {{timestamp_html}} · Emby</footer>';
     }
     if (p === 'minimal') {
       return '<p><b>🚨 {{title}}</b> · {{content}}</p>';
@@ -918,16 +915,16 @@ export function getPresetTemplate(
     if (p === 'minimal') {
       return '<b>⚡ {{task_name}}</b> · {{stats_compact}}{{#if first_item}} · <code>{{first_item}}</code>{{/if}}';
     }
-    return '<b>{{icon}} {{event_label}} · {{task_name}}</b>\n\n⚙️ 模式：{{mode_cn}} · ⏱️ 耗时：{{duration}}\n📊 统计：{{stats_compact}}{{#if folder_count_label}}（{{folder_count_label}}）{{/if}}\n{{#if video_specs}}🎞️ 画质：{{video_specs_html}}{{/if}}\n{{#if audio_codec}}🔊 音轨：<code>{{audio_codec}}</code>{{/if}}\n{{#if release_group}}🏷️ 制作组：<b>{{release_group}}</b>{{/if}}\n{{#if details_html}}\n\n{{details_html}}\n{{/if}}\n\n<i>🕒 {{timestamp_html}}</i>';
+    return '<b>{{icon}} {{event_label}} · {{task_name}}</b>\n\n⚙️ 模式：{{mode_cn}} · ⏱️ 耗时：{{duration}}\n📊 统计：{{stats_compact}}{{#if folder_count_label}}（{{folder_count_label}}）{{/if}}\n{{#if media_source}}📀 片源：<code>{{media_source}}</code>{{/if}}\n{{#if video_specs}}🎞️ 画质：{{video_specs_html}}{{/if}}\n{{#if audio_codec}}🔊 音轨：<code>{{audio_codec}}</code>{{/if}}\n{{#if release_group}}🏷️ 制作组：<b>{{release_group}}</b>{{/if}}\n{{#if details_html}}\n\n{{details_html}}\n{{/if}}\n\n<i>🕒 {{timestamp_html}}</i>';
   }
   if (event === 'emby_event') {
     if (p === 'minimal') {
       return '<b>{{icon}} {{header_name}}</b>{{#if library_name}} · 📂 {{library_name}}{{/if}}{{#if rating}} · ⭐ {{rating}}{{/if}}';
     }
     if (p === 'detailed') {
-      return '<b>{{icon}} {{title_link_html}}</b> · 新入库\n\n📂 媒体库：{{#if library_name}}<b>{{library_name}}</b> · {{/if}}{{kind_cn}}{{#if rating}} · ⭐ <b>{{rating}}</b>{{/if}}\n{{#if video_specs}}🎞️ 画质：{{video_specs_html}}{{/if}}\n{{#if audio_codec}}🔊 音轨：<code>{{audio_codec}}</code>{{/if}}\n{{#if release_group}}🏷️ 制作组：<b>{{release_group}}</b>{{/if}}\n{{#if has_ids}}🔗 索引：{{#if tmdb_id}}TMDB <code>{{tmdb_id}}</code>{{/if}}{{#if both_ids}} · {{/if}}{{#if imdb_id}}IMDb <code>{{imdb_id}}</code>{{/if}}{{/if}}\n{{#if item_path}}📁 路径：<code>{{item_path}}</code>{{/if}}{{#if overview}}\n\n<blockquote expandable>{{overview}}</blockquote>{{/if}}\n\n<i>🕒 {{timestamp_html}}</i>';
+      return '<b>{{icon}} {{title_link_html}}</b> · 新入库\n\n📂 媒体库：{{#if library_name}}<b>{{library_name}}</b> · {{/if}}{{kind_cn}}{{#if rating}} · ⭐ <b>{{rating}}</b>{{/if}}\n{{#if media_source}}📀 片源：<code>{{media_source}}</code>{{/if}}\n{{#if video_specs}}🎞️ 画质：{{video_specs_html}}{{/if}}\n{{#if audio_codec}}🔊 音轨：<code>{{audio_codec}}</code>{{/if}}\n{{#if release_group}}🏷️ 制作组：<b>{{release_group}}</b>{{/if}}\n{{#if has_ids}}🔗 索引：{{#if tmdb_id}}TMDB <code>{{tmdb_id}}</code>{{/if}}{{#if both_ids}} · {{/if}}{{#if imdb_id}}IMDb <code>{{imdb_id}}</code>{{/if}}{{/if}}\n{{#if item_path}}📁 路径：<code>{{item_path}}</code>{{/if}}{{#if overview}}\n\n<blockquote expandable>{{overview}}</blockquote>{{/if}}\n\n<i>🕒 {{timestamp_html}}</i>';
     }
-    return '<b>{{icon}} {{title_link_html}}</b> · 新入库\n\n📂 媒体库：{{#if library_name}}<b>{{library_name}}</b> · {{/if}}{{kind_cn}}{{#if rating}} · ⭐ <b>{{rating}}</b>{{/if}}\n{{#if video_specs}}🎞️ 画质：{{video_specs_html}}{{/if}}\n{{#if audio_codec}}🔊 音轨：<code>{{audio_codec}}</code>{{/if}}\n{{#if release_group}}🏷️ 制作组：<b>{{release_group}}</b>{{/if}}\n{{#if has_ids}}🔗 索引：{{#if tmdb_id}}TMDB <code>{{tmdb_id}}</code>{{/if}}{{#if both_ids}} · {{/if}}{{#if imdb_id}}IMDb <code>{{imdb_id}}</code>{{/if}}{{/if}}{{#if overview}}\n\n<blockquote expandable>{{overview}}</blockquote>{{/if}}\n\n<i>🕒 {{timestamp_html}}</i>';
+    return '<b>{{icon}} {{title_link_html}}</b> · 新入库\n\n📂 媒体库：{{#if library_name}}<b>{{library_name}}</b> · {{/if}}{{kind_cn}}{{#if rating}} · ⭐ <b>{{rating}}</b>{{/if}}\n{{#if media_source}}📀 片源：<code>{{media_source}}</code>{{/if}}\n{{#if video_specs}}🎞️ 画质：{{video_specs_html}}{{/if}}\n{{#if audio_codec}}🔊 音轨：<code>{{audio_codec}}</code>{{/if}}\n{{#if release_group}}🏷️ 制作组：<b>{{release_group}}</b>{{/if}}\n{{#if has_ids}}🔗 索引：{{#if tmdb_id}}TMDB <code>{{tmdb_id}}</code>{{/if}}{{#if both_ids}} · {{/if}}{{#if imdb_id}}IMDb <code>{{imdb_id}}</code>{{/if}}{{/if}}{{#if overview}}\n\n<blockquote expandable>{{overview}}</blockquote>{{/if}}\n\n<i>🕒 {{timestamp_html}}</i>';
   }
   if (p === 'minimal') {
     return '<b>🚨 {{title}}</b> · {{content}}';
