@@ -6,7 +6,10 @@ use super::{
 };
 use crate::engine::SyncCoordinator;
 use crate::filemanager;
-use crate::integrations::{EmbyManualRefreshOptions, EmbyTestResult, IntegrationDispatcher};
+use crate::integrations::{
+    transpile_standard_to_rich_html, validate_telegram_template_draft, EmbyManualRefreshOptions,
+    EmbyTestResult, IntegrationDispatcher, TelegramTemplateValidationResult,
+};
 use crate::metadata::gc_after_strm_deleted;
 use crate::models::*;
 use axum::{
@@ -17,7 +20,7 @@ use axum::{
     routing::post,
     Json, Router,
 };
-use chrono::Utc;
+use chrono::Local;
 use percent_encoding::percent_decode_str;
 use serde::Deserialize;
 use serde_json::json;
@@ -41,6 +44,15 @@ pub(super) fn router() -> Router<ApiState> {
         .route("/test/alist", post(test_alist_target))
         .route("/test/mount-check", post(test_mount_rule))
         .route("/test/notify", post(test_message_notify))
+        .route(
+            "/telegram/template/validate",
+            post(validate_telegram_template),
+        )
+        .route(
+            "/telegram/template/transpile",
+            post(transpile_telegram_template),
+        )
+        .route("/telegram/template/test", post(test_telegram_template))
         .route("/test/outbound-webhook", post(test_outbound_webhook))
         .route("/test/regex-preview", post(preview_regex_rules))
 }
@@ -1073,7 +1085,7 @@ async fn test_message_notify(
     let title = "StrmFlow 通知管道连通性测试";
     let content = format!(
         "这是一条来自 StrmFlow 控制台的测试通知。\n时间：{}",
-        Utc::now().to_rfc3339()
+        Local::now().format("%Y-%m-%d %H:%M:%S")
     );
     let msg = match req.channel.as_str() {
         "telegram" => {
@@ -1091,7 +1103,7 @@ async fn test_message_notify(
         "wechat" => st
             .coord
             .dispatcher
-            .send_wechat(&req.config.wechat, &format!("{}\n{}", title, content))
+            .send_wechat_test(&req.config.wechat, title, &content)
             .await
             .map_err(bad_request_err)?,
         _ => st
@@ -1102,6 +1114,86 @@ async fn test_message_notify(
             .map_err(bad_request_err)?,
     };
     st.coord.emit_log("SUCCESS", "NotifyTest", msg.clone());
+    Ok(Json(json!({ "message": msg })))
+}
+
+#[derive(Deserialize)]
+struct ValidateTelegramTemplateReq {
+    pub event: String,
+    #[serde(default)]
+    pub preset: String,
+    #[serde(default)]
+    pub standard_template: String,
+    #[serde(default)]
+    pub rich_html: String,
+}
+
+async fn validate_telegram_template(
+    Json(req): Json<ValidateTelegramTemplateReq>,
+) -> ApiResult<TelegramTemplateValidationResult> {
+    let res = validate_telegram_template_draft(
+        &req.event,
+        &req.preset,
+        &req.standard_template,
+        &req.rich_html,
+    );
+    Ok(Json(res))
+}
+
+#[derive(Deserialize)]
+struct TranspileTelegramTemplateReq {
+    pub event: String,
+    #[serde(default)]
+    pub standard_template: String,
+}
+
+async fn transpile_telegram_template(
+    Json(req): Json<TranspileTelegramTemplateReq>,
+) -> ApiResult<serde_json::Value> {
+    let rich_html = transpile_standard_to_rich_html(&req.event, &req.standard_template);
+    Ok(Json(json!({ "rich_html": rich_html })))
+}
+
+#[derive(Deserialize)]
+struct TestTelegramTemplateReq {
+    pub event: String,
+    #[serde(default)]
+    pub scenario: String,
+    #[serde(default)]
+    pub mode: Option<String>,
+    pub telegram: TelegramChannelConfig,
+}
+
+async fn test_telegram_template(
+    State(st): State<ApiState>,
+    Json(mut req): Json<TestTelegramTemplateReq>,
+) -> ApiResult<serde_json::Value> {
+    if let Ok(existing) = st.coord.db.load_config() {
+        if telegram_origin_matches(&req.telegram.api_base_url, &existing.telegram.api_base_url)
+            && req.telegram.bot_token.trim().is_empty()
+        {
+            req.telegram.bot_token = existing.telegram.bot_token;
+        }
+    }
+    let cli = if req.telegram.use_google_proxy {
+        st.coord.gdrive.get_client()
+    } else {
+        st.coord.dispatcher.lan_client.clone()
+    };
+    let msg = st
+        .coord
+        .dispatcher
+        .send_telegram_studio_test(
+            &cli,
+            &req.telegram,
+            &req.event,
+            &req.scenario,
+            req.mode.as_deref(),
+        )
+        .await
+        .map_err(bad_request_err)?;
+    st.coord
+        .emit_log("SUCCESS", "TelegramStudioTest", msg.clone());
     Ok(Json(json!({ "message": msg })))
 }
 

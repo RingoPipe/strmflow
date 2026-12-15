@@ -2247,6 +2247,8 @@ dependencies = [
  "base64 0.23.1",
  "chrono",
  "clap",
+ "crc32fast",
+ "flate2",
  "futures",
  "hmac",
  "md-5",

@@ -9,6 +9,7 @@ mod notify_queue;
 mod rclone;
 mod telegram_client;
 mod telegram_fmt;
+mod telegram_rich_validator;
 mod webhooks;
 mod wechat;
 
@@ -22,6 +23,10 @@ pub use emby::{EmbyLibraryBrief, EmbyManualRefreshOptions, EmbyTestResult};
 pub use events::{optimize_deep_refresh_paths, optimize_downstream_events};
 pub use notifications::EmbyMediaNotifyCard;
 pub use rclone::RcloneRefreshHint;
+pub use telegram_fmt::{
+    transpile_standard_to_rich_html, validate_telegram_template_draft,
+    TelegramTemplateValidationResult,
+};
 
 use crate::models::*;
 use crate::outbound::{build_redirect_policy, OutboundPolicy, ValidatingDnsResolver};
@@ -507,6 +512,18 @@ impl IntegrationDispatcher {
         notifications::send_telegram_test(self, client, tg, title, content).await
     }
 
+    pub async fn send_telegram_studio_test(
+        &self,
+        client: &Client,
+        tg: &TelegramChannelConfig,
+        event: &str,
+        scenario: &str,
+        mode_override: Option<&str>,
+    ) -> Result<String> {
+        notifications::send_telegram_studio_test(self, client, tg, event, scenario, mode_override)
+            .await
+    }
+
     pub async fn enrich_emby_media_card(
         &self,
         servers: &[EmbyServerConfig],
@@ -536,6 +553,17 @@ impl IntegrationDispatcher {
 
     pub async fn send_wechat(&self, wc: &WeChatChannelConfig, text: &str) -> Result<String> {
         wechat::send_wechat(self, wc, text).await
+    }
+
+    pub async fn send_wechat_test(
+        &self,
+        wc: &WeChatChannelConfig,
+        title: &str,
+        content: &str,
+    ) -> Result<String> {
+        let plain = format!("{}\n{}", title, content);
+        let payload = wechat::build_wechat_generic_payload(wc, "test", title, content, &plain);
+        wechat::send_wechat_payload(self, wc, &payload).await
     }
 
     pub async fn send_custom_notify(

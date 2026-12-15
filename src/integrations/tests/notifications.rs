@@ -262,7 +262,7 @@ async fn test_notifications_category_gating_filter_words_wechat_bot_and_custom_g
                       Json(body): Json<serde_json::Value>| async move {
                     h.fetch_add(1, Ordering::SeqCst);
                     *lk.lock() = q.get("key").cloned().unwrap_or_default();
-                    assert_eq!(body["msgtype"], "text");
+                    assert_eq!(body["msgtype"], "markdown");
                     Json(json!({ "errcode": 0, "errmsg": "ok" }))
                 }
             }),
@@ -561,6 +561,8 @@ async fn test_broadcast_emby_media_notification_send_photo_and_fallback() {
         tmdb_id: "261343".into(),
         imdb_id: "tt35769369".into(),
         overview: "千岁朔就读于藤志高中。".into(),
+        public_link: "https://emby.example.com".into(),
+        item_id: "9988".into(),
         timestamp: "2026-12-12 03:33:25".into(),
         poster_bytes: Some(vec![0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x10]),
         poster_content_type: Some("image/jpeg"),
@@ -574,9 +576,9 @@ async fn test_broadcast_emby_media_notification_send_photo_and_fallback() {
     assert_eq!(photo_hits.load(Ordering::SeqCst), 1);
     assert_eq!(msg_hits.load(Ordering::SeqCst), 0);
     assert_eq!(captured_photo_len.load(Ordering::SeqCst), 6);
-    assert!(captured_caption
-        .lock()
-        .contains("<b>📺 新入库 · 弹珠汽水瓶里的千岁同学 S01 E09</b>"));
+    assert!(captured_caption.lock().contains(
+        "<b>📺 <a href=\"https://emby.example.com/web/index.html#!/item?id=9988\">弹珠汽水瓶里的千岁同学 S01 E09</a></b> · 新入库"
+    ));
 
     // When sendPhoto fails (non-429), fallback cleanly to sendMessage with HTML
     fail_photo.store(true, Ordering::SeqCst);
@@ -588,13 +590,17 @@ async fn test_broadcast_emby_media_notification_send_photo_and_fallback() {
     assert_eq!(msg_hits.load(Ordering::SeqCst), 1);
     assert_eq!(captured_msg.lock()["parse_mode"], "HTML");
 
-    // Legacy Markdown parse_mode remains supported when explicitly configured
+    // Markdown parse_mode now upgrades cleanly to native MarkdownV2
     cfg.telegram.parse_mode = "markdown".into();
     let res_md = dispatcher
         .broadcast_emby_media_notification(&cfg, &dispatcher.lan_client, &card)
         .await;
     assert_eq!(res_md, vec!["Telegram 消息推送成功".to_string()]);
-    assert_eq!(captured_msg.lock()["parse_mode"], "Markdown");
+    assert_eq!(captured_msg.lock()["parse_mode"], "MarkdownV2");
+    assert_eq!(
+        captured_msg.lock()["reply_markup"]["inline_keyboard"][0][0]["style"],
+        "primary"
+    );
 
     srv_handle.abort();
 }
@@ -705,7 +711,133 @@ async fn test_telegram_429_does_not_fallback_and_sync_html_presets_work() {
     assert!(sent_text.contains("-1 STRM"));
     assert!(!sent_text.contains("+0 STRM"));
     assert!(sent_text.contains("Frieren / Season 4"));
+    assert!(sent_text.contains("-\u{00A0}<code>ep01.strm</code>"));
     assert!(!sent_text.contains("RealtimeWebhook"));
+
+    // Markdown mode for sync events uses MarkdownV2 instead of falling back to plain text
+    cfg.telegram.parse_mode = "markdown".into();
+    let md_res = dispatcher
+        .broadcast_sync_notification(
+            &cfg,
+            &dispatcher.lan_client,
+            "realtime_strm",
+            "StrmFlow 实时同步播报",
+            &stats,
+            &events,
+        )
+        .await;
+    assert_eq!(md_res, vec!["Telegram 消息推送成功".to_string()]);
+    let sent_md = last_msg.lock().clone();
+    assert_eq!(sent_md["parse_mode"], "MarkdownV2");
+    let md_text = sent_md["text"].as_str().unwrap_or_default();
+    assert!(md_text.contains("Aniup"));
+    assert!(md_text.contains(">\\-\u{00A0}`ep01.strm`"));
+
+    // Rich HTML falls back cleanly to standard HTML sendMessage when endpoint returns 404
+    cfg.telegram.parse_mode = "rich_html".into();
+    let rich_fallback_res = dispatcher
+        .broadcast_sync_notification(
+            &cfg,
+            &dispatcher.lan_client,
+            "realtime_strm",
+            "StrmFlow 实时同步播报",
+            &stats,
+            &events,
+        )
+        .await;
+    assert_eq!(rich_fallback_res, vec!["Telegram 消息推送成功".to_string()]);
+    assert_eq!(last_msg.lock()["parse_mode"], "HTML");
+
+    srv_handle.abort();
+}
+
+#[tokio::test]
+async fn test_telegram_send_rich_message_html_and_markdown_succeed() {
+    use axum::{routing::post, Json, Router};
+
+    let last_rich = Arc::new(Mutex::new(serde_json::Value::Null));
+    let app = Router::new().route(
+        "/botRICH_TOK/sendRichMessage",
+        post({
+            let out = last_rich.clone();
+            move |Json(body): Json<serde_json::Value>| async move {
+                *out.lock() = body;
+                Json(json!({ "ok": true }))
+            }
+        }),
+    );
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let srv_handle = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+
+    let dispatcher = IntegrationDispatcher::new()
+        .unwrap()
+        .with_telegram_api_base(format!("http://{}", addr));
+
+    let mut cfg = AppConfig::default();
+    cfg.telegram.enabled = true;
+    cfg.telegram.bot_token = "RICH_TOK".into();
+    cfg.telegram.chat_id = "-100999".into();
+    cfg.telegram.use_google_proxy = false;
+    cfg.telegram.parse_mode = "rich_html".into();
+    cfg.telegram.template_preset = "detailed".into();
+
+    let stats = SyncExecutionStats {
+        task_name: "Aniup".into(),
+        mode: "RealtimeWebhook".into(),
+        duration_ms: 3,
+        strm_created: 1,
+        ..Default::default()
+    };
+    let events = vec![DownstreamChangeEvent {
+        action: "create".into(),
+        media_kind: "strm".into(),
+        is_dir: false,
+        cloud_rel_path: "/Show/Season 1/ep01.strm".into(),
+        local_path: "/mnt/strm/Show/Season 1/ep01.strm".into(),
+        file_size: 100,
+    }];
+    let res = dispatcher
+        .broadcast_sync_notification(
+            &cfg,
+            &dispatcher.lan_client,
+            "realtime_strm",
+            "StrmFlow 实时同步播报",
+            &stats,
+            &events,
+        )
+        .await;
+    assert_eq!(res, vec!["Telegram Rich 消息推送成功".to_string()]);
+    let rich_html = last_rich.lock()["rich_message"]["html"]
+        .as_str()
+        .unwrap_or_default()
+        .to_string();
+    assert!(rich_html.contains("<p><b>⚡ 实时同步 · Aniup</b></p>"));
+    assert!(rich_html.contains("<table bordered striped compact>"));
+    assert!(rich_html.contains("+1 STRM"));
+    assert!(rich_html.contains("class=\"language-diff\""));
+
+    cfg.telegram.parse_mode = "rich_markdown".into();
+    let res_rmd = dispatcher
+        .broadcast_sync_notification(
+            &cfg,
+            &dispatcher.lan_client,
+            "realtime_strm",
+            "StrmFlow 实时同步播报",
+            &stats,
+            &events,
+        )
+        .await;
+    assert_eq!(res_rmd, vec!["Telegram Rich 消息推送成功".to_string()]);
+    let rich_md = last_rich.lock()["rich_message"]["markdown"]
+        .as_str()
+        .unwrap_or_default()
+        .to_string();
+    assert!(rich_md.contains("**实时同步 · Aniup**"));
+    assert!(rich_md.contains("+1 STRM"));
 
     srv_handle.abort();
 }

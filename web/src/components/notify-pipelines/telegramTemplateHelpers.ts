@@ -1,174 +1,916 @@
-export type TelegramTemplatePreset = 'compact' | 'detailed' | 'minimal' | 'emby_card';
 export type TelegramTemplateEventKey =
   'realtime_strm' | 'sync_task' | 'emby_event' | 'circuit_breaker';
 
-export interface TelegramPresetMeta {
-  id: TelegramTemplatePreset;
-  name: string;
+export type TelegramRenderMode = 'rich' | 'standard' | 'plain';
+
+export interface TelegramVariableSpec {
+  label: string;
+  token: string;
   desc: string;
+  sample: string;
+  group: string;
+  rawHtml?: boolean;
 }
 
-export const TELEGRAM_TEMPLATE_PRESETS: TelegramPresetMeta[] = [
+export interface TelegramScenarioSpec {
+  key: string;
+  label: string;
+  sampleVars: Record<string, string>;
+  hasPoster?: boolean;
+  hasButtons?: boolean;
+}
+
+export const TELEGRAM_PARSE_MODES: Array<{
+  value: TelegramRenderMode;
+  label: string;
+  hint: string;
+}> = [
+  {
+    value: 'rich',
+    label: 'Rich Message 富卡片（推荐）',
+    hint: '基于 Bot API 10.1+，支持紧凑表格、折叠块、Diff 语法高亮、内嵌高清封面与 32K 长文本；旧端自动无损降级',
+  },
+  {
+    value: 'standard',
+    label: '普通消息（兼容模式）',
+    hint: '传统 Telegram HTML 排版，支持加粗、代码块、折叠引用与本地时间戳，兼容全版本客户端',
+  },
+  {
+    value: 'plain',
+    label: '纯文本（无格式）',
+    hint: '不附带任何富文本标记，适合极简日志转发或第三方中继',
+  },
+];
+
+export function normalizeTelegramParseMode(raw?: string): TelegramRenderMode {
+  const lower = (raw || 'rich').trim().toLowerCase();
+  if (
+    lower === 'rich' ||
+    lower === 'rich_html' ||
+    lower === 'rich-html' ||
+    lower === 'rich_markdown' ||
+    lower === 'rich-markdown'
+  ) {
+    return 'rich';
+  }
+  if (lower === 'plain' || lower === 'text') {
+    return 'plain';
+  }
+  return 'standard';
+}
+
+export const TELEGRAM_TEMPLATE_PRESETS = [
   {
     id: 'compact',
     name: '精简卡片（推荐）',
-    desc: '省略全 0 统计、双层番剧/季目录、超长明细自动折叠',
+    desc: 'NEO 风格 4 列紧凑表、无多余衬线大标题、多目录自动折叠 Diff',
   },
   {
     id: 'detailed',
     name: '完整详情',
-    desc: '展示同步模式、耗时、多目录树状明细与时间戳',
+    desc: '补充媒体路径等扩展明细，展示最多 12 个同步变更目录',
   },
   {
     id: 'minimal',
     name: '极简速报',
-    desc: '单行高频速报，适合多任务频道低干扰推送',
+    desc: '单行高密速报，适合多任务频道低干扰推送',
   },
   {
     id: 'emby_card',
     name: '影院画报风',
-    desc: '强化 Emby 评分、TMDB/IMDb 与折叠剧情简介排版',
+    desc: '强化 Emby 满宽封面、4 列元数据表与 2 行金字塔播放按钮',
+  },
+] as const;
+
+export const TELEGRAM_TEMPLATE_EVENTS: Array<{
+  key: TelegramTemplateEventKey;
+  label: string;
+  subtitle: string;
+}> = [
+  { key: 'realtime_strm', label: '实时同步', subtitle: '增量监听变更播报' },
+  { key: 'sync_task', label: '全量任务', subtitle: '全量/定时任务汇总' },
+  { key: 'emby_event', label: 'Emby 入库', subtitle: '新剧集/电影入库卡片' },
+  { key: 'circuit_breaker', label: '异常与拦截告警', subtitle: '删除保护熔断与异常告警' },
+];
+
+const SYNC_COMMON_VARIABLES: TelegramVariableSpec[] = [
+  {
+    label: '任务名',
+    token: '{{task_name}}',
+    desc: '同步任务名称',
+    sample: 'Aniup',
+    group: '基础信息',
+  },
+  {
+    label: '事件图标',
+    token: '{{icon}}',
+    desc: '实时为 ⚡，全量为 📦',
+    sample: '⚡',
+    group: '基础信息',
+  },
+  {
+    label: '事件标题',
+    token: '{{event_label}}',
+    desc: '实时同步 / 同步完成',
+    sample: '实时同步',
+    group: '基础信息',
+  },
+  {
+    label: '同步模式',
+    token: '{{mode_cn}}',
+    desc: '中文触发模式（实时监听/增量同步/全量同步）',
+    sample: '实时监听',
+    group: '基础信息',
+  },
+  {
+    label: '耗时',
+    token: '{{duration}}',
+    desc: '格式化执行耗时',
+    sample: '1.8s',
+    group: '基础信息',
+  },
+  {
+    label: '统计摘要',
+    token: '{{stats_compact}}',
+    desc: '自动省略为 0 的紧凑变更统计',
+    sample: '+6 STRM / -2 STRM',
+    group: '统计指标',
+  },
+  {
+    label: '新增 STRM 数',
+    token: '{{strm_created}}',
+    desc: '本次新增 STRM 数量',
+    sample: '6',
+    group: '统计指标',
+  },
+  {
+    label: '删除 STRM 数',
+    token: '{{strm_deleted}}',
+    desc: '本次删除 STRM 数量',
+    sample: '2',
+    group: '统计指标',
+  },
+  {
+    label: '新增元数据数',
+    token: '{{meta_downloaded}}',
+    desc: '本次下载字幕/图片/NFO 数量',
+    sample: '4',
+    group: '统计指标',
+  },
+  {
+    label: '清理元数据数',
+    token: '{{meta_deleted}}',
+    desc: '本次清理元数据数量',
+    sample: '0',
+    group: '统计指标',
+  },
+  {
+    label: '涉及目录数',
+    token: '{{folder_count}}',
+    desc: '发生变更的目录数量',
+    sample: '3',
+    group: '统计指标',
+  },
+  {
+    label: '多目录后缀',
+    token: '{{folder_count_label}}',
+    desc: '目录数 ≥ 2 时为「N 目录」，否则为空',
+    sample: '3 目录',
+    group: '统计指标',
+  },
+  {
+    label: '变更总条数',
+    token: '{{change_count}}',
+    desc: '变更明细总事件数',
+    sample: '8',
+    group: '统计指标',
+  },
+  {
+    label: '首个目录',
+    token: '{{top_folder}}',
+    desc: '第一个变更目录名',
+    sample: '葬送的芙莉莲 (2023) / Season 4',
+    group: '变更明细',
+  },
+  {
+    label: '首个文件名',
+    token: '{{first_item}}',
+    desc: '首条变更文件名',
+    sample: 'S04E05.strm',
+    group: '变更明细',
+  },
+  {
+    label: '智能 Diff 明细 (Rich)',
+    token: '{{changes_diff_html}}',
+    desc: '单目录内联 Diff 块，多目录自动折叠进单个 <details>',
+    sample: '<pre><code class="language-diff">...</code></pre>',
+    group: '变更明细',
+    rawHtml: true,
+  },
+  {
+    label: '纯 Diff 文本',
+    token: '{{changes_diff}}',
+    desc: '纯文本 Diff，可自包 <pre><code class="language-diff">',
+    sample: '📁 葬送的芙莉莲 / Season 4\n+ S04E05.strm',
+    group: '变更明细',
+  },
+  {
+    label: '表格明细 (Rich)',
+    token: '{{details_rich_table_html}}',
+    desc: '按目录分组的变更表格 HTML',
+    sample: '<table bordered striped compact>...</table>',
+    group: '变更明细',
+    rawHtml: true,
+  },
+  {
+    label: '普通 HTML 明细',
+    token: '{{details_html}}',
+    desc: '适用于普通消息的分组明细 HTML',
+    sample: '<b>📁 葬送的芙莉莲</b>\n+ S04E05.strm',
+    group: '变更明细',
+    rawHtml: true,
+  },
+  {
+    label: '本地时间戳',
+    token: '{{timestamp_html}}',
+    desc: 'Telegram <tg-time> 自动适配设备时区',
+    sample: '2026-12-15 09:46:08',
+    group: '通用字段',
+    rawHtml: true,
+  },
+  {
+    label: '纯文本时间',
+    token: '{{timestamp}}',
+    desc: 'YYYY-MM-DD HH:mm:ss 格式时间',
+    sample: '2026-12-15 09:46:08',
+    group: '通用字段',
+  },
+  {
+    label: 'Unix 秒级时间',
+    token: '{{unix_time}}',
+    desc: '可用于自定义 <tg-time unix="{{unix_time}}">',
+    sample: '1797299168',
+    group: '通用字段',
   },
 ];
 
-export const TELEGRAM_TEMPLATE_EVENTS: Array<{ key: TelegramTemplateEventKey; label: string }> = [
-  { key: 'realtime_strm', label: '实时同步' },
-  { key: 'sync_task', label: '全量任务' },
-  { key: 'emby_event', label: 'Emby 入库' },
-  { key: 'circuit_breaker', label: '异常与拦截告警' },
-];
-
-export const TELEGRAM_EVENT_VARIABLES: Record<
-  TelegramTemplateEventKey,
-  Array<{ token: string; label: string }>
-> = {
-  realtime_strm: [
-    { token: '{{task_name}}', label: '任务名' },
-    { token: '{{mode_cn}}', label: '同步模式' },
-    { token: '{{duration}}', label: '耗时' },
-    { token: '{{stats_compact}}', label: '精简统计' },
-    { token: '{{details_html}}', label: '变更明细' },
-    { token: '{{first_item}}', label: '首条文件' },
-    { token: '{{timestamp}}', label: '时间' },
-  ],
-  sync_task: [
-    { token: '{{task_name}}', label: '任务名' },
-    { token: '{{mode_cn}}', label: '同步模式' },
-    { token: '{{duration}}', label: '耗时' },
-    { token: '{{stats_compact}}', label: '精简统计' },
-    { token: '{{details_html}}', label: '变更明细' },
-    { token: '{{strm_created}}', label: '新增数' },
-    { token: '{{strm_deleted}}', label: '删除数' },
-    { token: '{{timestamp}}', label: '时间' },
-  ],
+export const TELEGRAM_EVENT_VARIABLES: Record<TelegramTemplateEventKey, TelegramVariableSpec[]> = {
+  realtime_strm: SYNC_COMMON_VARIABLES,
+  sync_task: SYNC_COMMON_VARIABLES,
   emby_event: [
-    { token: '{{header_name}}', label: '片名+集数' },
-    { token: '{{kind_cn}}', label: '类型' },
-    { token: '{{rating}}', label: '评分' },
-    { token: '{{library_name}}', label: '媒体库' },
-    { token: '{{tmdb_id}}', label: 'TMDB' },
-    { token: '{{imdb_id}}', label: 'IMDb' },
-    { token: '{{overview}}', label: '剧情简介' },
-    { token: '{{timestamp}}', label: '时间' },
+    {
+      label: '可点击标题 (HTML)',
+      token: '{{title_link_html}}',
+      desc: '自动绑定 Emby/TMDB 链接的标题 HTML',
+      sample: '<a href="...">葬送的芙莉莲 S01 E09-E12</a>',
+      group: '媒体标题',
+      rawHtml: true,
+    },
+    {
+      label: '片名+集数',
+      token: '{{header_name}}',
+      desc: '完整媒体显示名（电影带年份，剧集带季集）',
+      sample: '葬送的芙莉莲 S01 E09-E12',
+      group: '媒体标题',
+    },
+    {
+      label: '纯片名',
+      token: '{{title}}',
+      desc: '不含年份与季集的媒体标题',
+      sample: '葬送的芙莉莲',
+      group: '媒体标题',
+    },
+    {
+      label: '季集标记',
+      token: '{{episode_label}}',
+      desc: '剧集季集区间（电影为空）',
+      sample: 'S01 E09-E12',
+      group: '媒体标题',
+    },
+    {
+      label: '年份',
+      token: '{{year}}',
+      desc: '发行年份',
+      sample: '2023',
+      group: '媒体标题',
+    },
+    {
+      label: '图标',
+      token: '{{icon}}',
+      desc: '电影为 🎬，剧集为 📺',
+      sample: '📺',
+      group: '媒体标题',
+    },
+    {
+      label: '评分',
+      token: '{{rating}}',
+      desc: '社区评分（如 8.9/10）',
+      sample: '8.9/10',
+      group: '元数据',
+    },
+    {
+      label: '媒体类型',
+      token: '{{kind_cn}}',
+      desc: '电影 / 剧集',
+      sample: '剧集',
+      group: '元数据',
+    },
+    {
+      label: '媒体库名',
+      token: '{{library_name}}',
+      desc: 'Emby 媒体库名称',
+      sample: '动漫番剧',
+      group: '元数据',
+    },
+    {
+      label: '分类路径',
+      token: '{{category_path}}',
+      desc: '类型 / 媒体库组合',
+      sample: '剧集 / 动漫番剧',
+      group: '元数据',
+    },
+    {
+      label: 'TMDB ID',
+      token: '{{tmdb_id}}',
+      desc: 'TMDB 数字编号',
+      sample: '209867',
+      group: '外链与标识',
+    },
+    {
+      label: 'TMDB 链接',
+      token: '{{tmdb_url}}',
+      desc: '完整 TMDB 详情页 URL',
+      sample: 'https://www.themoviedb.org/tv/209867',
+      group: '外链与标识',
+    },
+    {
+      label: 'IMDb ID',
+      token: '{{imdb_id}}',
+      desc: 'IMDb tt 编号',
+      sample: 'tt22248376',
+      group: '外链与标识',
+    },
+    {
+      label: 'IMDb 链接',
+      token: '{{imdb_url}}',
+      desc: '完整 IMDb 详情页 URL',
+      sample: 'https://www.imdb.com/title/tt22248376/',
+      group: '外链与标识',
+    },
+    {
+      label: 'Emby 播放链接',
+      token: '{{play_url}}',
+      desc: '公网 Emby 直达播放 URL',
+      sample: 'https://emby.example.com/web/index.html#!/item?id=102488',
+      group: '外链与标识',
+    },
+    {
+      label: '媒体路径',
+      token: '{{item_path}}',
+      desc: 'Emby 侧媒体文件路径',
+      sample: '/media/Anime/葬送的芙莉莲 (2023)/Season 1',
+      group: '正文与封面',
+    },
+    {
+      label: '剧情简介',
+      token: '{{overview}}',
+      desc: '截断后的中文剧情简介',
+      sample: '打倒魔王之后，精灵魔法使芙莉莲踏上新的旅途。',
+      group: '正文与封面',
+    },
+    {
+      label: '内嵌封面 (Rich)',
+      token: '{{poster_html}}',
+      desc: 'Rich Message 满宽海报 <img> 标签',
+      sample: '<img src="tg://photo?id=poster"/>',
+      group: '正文与封面',
+      rawHtml: true,
+    },
+    {
+      label: '本地时间戳',
+      token: '{{timestamp_html}}',
+      desc: 'Telegram <tg-time> 自适应时区时间',
+      sample: '2026-12-15 09:40:05',
+      group: '通用字段',
+      rawHtml: true,
+    },
+    {
+      label: '纯文本时间',
+      token: '{{timestamp}}',
+      desc: 'YYYY-MM-DD HH:mm:ss',
+      sample: '2026-12-15 09:40:05',
+      group: '通用字段',
+    },
   ],
   circuit_breaker: [
-    { token: '{{title}}', label: '告警标题' },
-    { token: '{{content}}', label: '告警详情' },
-    { token: '{{timestamp}}', label: '时间' },
+    {
+      label: '告警标题',
+      token: '{{title}}',
+      desc: '告警主标题',
+      sample: '删除保护熔断已触发',
+      group: '告警信息',
+    },
+    {
+      label: '告警全文',
+      token: '{{content}}',
+      desc: '完整告警文本内容',
+      sample: '任务：完结动漫\n阈值：待删 312 / 上限 200',
+      group: '告警信息',
+    },
+    {
+      label: '智能告警表格 (Rich)',
+      token: '{{alert_table_html}}',
+      desc: '自动将键值行排版为 4 列紧凑表 + 处理指引',
+      sample: '<table bordered striped compact>...</table>',
+      group: '告警信息',
+      rawHtml: true,
+    },
+    {
+      label: '关联任务',
+      token: '{{task_name}}',
+      desc: '触发告警的任务名',
+      sample: '完结动漫',
+      group: '结构化字段',
+    },
+    {
+      label: '阈值详情',
+      token: '{{threshold_summary}}',
+      desc: '待删条数与安全上限摘要',
+      sample: '待删 312 / 上限 200',
+      group: '结构化字段',
+    },
+    {
+      label: '当前状态',
+      token: '{{status_text}}',
+      desc: '系统处置状态说明',
+      sample: '已暂停自动清理，等待人工审批',
+      group: '结构化字段',
+    },
+    {
+      label: '处理指引',
+      token: '{{action_hint}}',
+      desc: '推荐人工操作步骤',
+      sample: '请前往 StrmFlow 控制台「安全审批」核对变更清单。',
+      group: '结构化字段',
+    },
+    {
+      label: '本地时间戳',
+      token: '{{timestamp_html}}',
+      desc: 'Telegram <tg-time> 自适应时区时间',
+      sample: '2026-12-15 09:34:09',
+      group: '通用字段',
+      rawHtml: true,
+    },
+    {
+      label: '纯文本时间',
+      token: '{{timestamp}}',
+      desc: 'YYYY-MM-DD HH:mm:ss',
+      sample: '2026-12-15 09:34:09',
+      group: '通用字段',
+    },
   ],
 };
 
-export function getPresetTemplate(preset: string, eventKey: TelegramTemplateEventKey): string {
-  const p = preset.trim() || 'compact';
-  if (eventKey === 'realtime_strm' || eventKey === 'sync_task') {
+export const TELEGRAM_EVENT_SCENARIOS: Record<TelegramTemplateEventKey, TelegramScenarioSpec[]> = {
+  realtime_strm: [
+    {
+      key: 'single',
+      label: '单目录',
+      sampleVars: {
+        app_name: 'StrmFlow',
+        icon: '⚡',
+        event_label: '实时同步',
+        task_name: 'Aniup',
+        mode: 'RealtimeWebhook',
+        mode_cn: '实时监听',
+        trigger_source: '实时监听',
+        duration: '12ms',
+        stats_compact: '+2 STRM / 元数据 +1',
+        stats_summary: '+2 STRM / 元数据 +1',
+        strm_created: '2',
+        strm_added: '2',
+        strm_deleted: '0',
+        meta_downloaded: '1',
+        meta_added: '1',
+        meta_deleted: '0',
+        folder_count: '1',
+        folder_count_label: '',
+        change_count: '2',
+        top_folder: '葬送的芙莉莲 (2023) / Season 4',
+        first_item: 'S04E05.strm',
+        changes_diff: '📁 葬送的芙莉莲 (2023) / Season 4\n+ S04E05.strm\n+ S04E06.strm',
+        changes_diff_html:
+          '<pre><code class="language-diff">📁 葬送的芙莉莲 (2023) / Season 4\n+ S04E05.strm\n+ S04E06.strm</code></pre>',
+        details_rich_html:
+          '<pre><code class="language-diff">📁 葬送的芙莉莲 (2023) / Season 4\n+ S04E05.strm\n+ S04E06.strm</code></pre>',
+        details_rich_table_html:
+          '<p><b>📁 葬送的芙莉莲 (2023) / Season 4</b></p>\n<table bordered striped compact><tr><th>变更</th><th>文件名</th></tr><tr><td>+\u00A0新增</td><td><code>S04E05.strm</code></td></tr><tr><td>+\u00A0新增</td><td><code>S04E06.strm</code></td></tr></table>',
+        details_html:
+          '<b>📁 葬送的芙莉莲 (2023) / Season 4</b>\n+\u00A0<code>S04E05.strm</code>\n+\u00A0<code>S04E06.strm</code>',
+        timestamp: '2026-12-15 09:46:08',
+        unix_time: '1797299168',
+        timestamp_html: '<tg-time unix="1797299168" format="dT">2026-12-15 09:46:08</tg-time>',
+        tg_time: '<tg-time unix="1797299168" format="dT">2026-12-15 09:46:08</tg-time>',
+      },
+    },
+    {
+      key: 'multi',
+      label: '多目录',
+      sampleVars: {
+        app_name: 'StrmFlow',
+        icon: '⚡',
+        event_label: '实时同步',
+        task_name: 'Aniup',
+        mode: 'RealtimeWebhook',
+        mode_cn: '实时监听',
+        trigger_source: '实时监听',
+        duration: '48ms',
+        stats_compact: '+3 STRM / -1 STRM',
+        stats_summary: '+3 STRM / -1 STRM',
+        strm_created: '3',
+        strm_added: '3',
+        strm_deleted: '1',
+        meta_downloaded: '0',
+        meta_added: '0',
+        meta_deleted: '0',
+        folder_count: '2',
+        folder_count_label: '2 目录',
+        change_count: '4',
+        top_folder: '葬送的芙莉莲 (2023) / Season 4',
+        first_item: 'S04E05.strm',
+        changes_diff:
+          '📁 葬送的芙莉莲 (2023) / Season 4\n+ S04E05.strm\n\n📁 启示录酒店 (2025) / Season 1\n+ S01E01.strm\n+ S01E02.strm\n- 旧版样片.strm',
+        changes_diff_html:
+          '<details><summary>📁 变更明细（2 目录 · 4 项）</summary>\n<pre><code class="language-diff">📁 葬送的芙莉莲 (2023) / Season 4\n+ S04E05.strm\n\n📁 启示录酒店 (2025) / Season 1\n+ S01E01.strm\n+ S01E02.strm\n- 旧版样片.strm</code></pre>\n</details>',
+        details_rich_html:
+          '<details><summary>📁 变更明细（2 目录 · 4 项）</summary>\n<pre><code class="language-diff">📁 葬送的芙莉莲 (2023) / Season 4\n+ S04E05.strm\n\n📁 启示录酒店 (2025) / Season 1\n+ S01E01.strm\n+ S01E02.strm\n- 旧版样片.strm</code></pre>\n</details>',
+        details_rich_table_html:
+          '<details><summary>📁 变更明细（2 目录 · 4 项）</summary>\n<table bordered striped compact><tr><th>变更</th><th>文件名</th></tr><tr><td>+\u00A0新增</td><td><code>S04E05.strm</code></td></tr><tr><td>-\u00A0删除</td><td><code>旧版样片.strm</code></td></tr></table>\n</details>',
+        details_html:
+          '<blockquote expandable><b>📁 葬送的芙莉莲 (2023) / Season 4</b>\n+\u00A0<code>S04E05.strm</code>\n\n<b>📁 启示录酒店 (2025) / Season 1</b>\n+\u00A0<code>S01E01.strm</code>\n-\u00A0<code>旧版样片.strm</code></blockquote>',
+        timestamp: '2026-12-15 09:46:08',
+        unix_time: '1797299168',
+        timestamp_html: '<tg-time unix="1797299168" format="dT">2026-12-15 09:46:08</tg-time>',
+        tg_time: '<tg-time unix="1797299168" format="dT">2026-12-15 09:46:08</tg-time>',
+      },
+    },
+  ],
+  sync_task: [
+    {
+      key: 'multi',
+      label: '多目录',
+      sampleVars: {
+        app_name: 'StrmFlow',
+        icon: '📦',
+        event_label: '同步完成',
+        task_name: 'Aniup',
+        mode: 'FullTreeSync',
+        mode_cn: '全量同步',
+        trigger_source: '全量同步',
+        duration: '1.8s',
+        stats_compact: '+6 STRM / -2 STRM / 元数据 +4',
+        stats_summary: '+6 STRM / -2 STRM / 元数据 +4',
+        strm_created: '6',
+        strm_added: '6',
+        strm_deleted: '2',
+        meta_downloaded: '4',
+        meta_added: '4',
+        meta_deleted: '0',
+        folder_count: '3',
+        folder_count_label: '3 目录',
+        change_count: '8',
+        top_folder: '葬送的芙莉莲 (2023) / Season 4',
+        first_item: 'S04E01.strm',
+        changes_diff:
+          '📁 葬送的芙莉莲 (2023) / Season 4\n+ S04E01.strm\n+ S04E02.strm\n+ S04E03.strm\n\n📁 启示录酒店 (2025) / Season 1\n+ 启示录酒店 S01E01.strm\n+ 启示录酒店 S01E02.strm\n- 旧版样片.strm\n\n📁 FX战士久留美 (2026) / Season 1\n+ S01E01.strm\n- S01E01.old.strm',
+        changes_diff_html:
+          '<details><summary>📁 变更明细（3 目录 · 8 项）</summary>\n<pre><code class="language-diff">📁 葬送的芙莉莲 (2023) / Season 4\n+ S04E01.strm\n+ S04E02.strm\n+ S04E03.strm\n\n📁 启示录酒店 (2025) / Season 1\n+ 启示录酒店 S01E01.strm\n+ 启示录酒店 S01E02.strm\n- 旧版样片.strm\n\n📁 FX战士久留美 (2026) / Season 1\n+ S01E01.strm\n- S01E01.old.strm</code></pre>\n</details>',
+        details_rich_html:
+          '<details><summary>📁 变更明细（3 目录 · 8 项）</summary>\n<pre><code class="language-diff">📁 葬送的芙莉莲 (2023) / Season 4\n+ S04E01.strm\n+ S04E02.strm\n+ S04E03.strm\n\n📁 启示录酒店 (2025) / Season 1\n+ 启示录酒店 S01E01.strm\n+ 启示录酒店 S01E02.strm\n- 旧版样片.strm\n\n📁 FX战士久留美 (2026) / Season 1\n+ S01E01.strm\n- S01E01.old.strm</code></pre>\n</details>',
+        details_rich_table_html:
+          '<details><summary>📁 变更明细（3 目录 · 8 项）</summary>\n<table bordered striped compact><tr><th>变更</th><th>文件名</th></tr><tr><td>+\u00A0新增</td><td><code>S04E01.strm</code></td></tr><tr><td>-\u00A0删除</td><td><code>旧版样片.strm</code></td></tr></table>\n</details>',
+        details_html:
+          '<blockquote expandable><b>📁 葬送的芙莉莲 (2023) / Season 4</b>\n+\u00A0<code>S04E01.strm</code>\n+\u00A0<code>S04E02.strm</code>\n\n<b>📁 启示录酒店 (2025) / Season 1</b>\n+\u00A0<code>启示录酒店 S01E01.strm</code>\n-\u00A0<code>旧版样片.strm</code></blockquote>',
+        timestamp: '2026-12-15 09:46:08',
+        unix_time: '1797299168',
+        timestamp_html: '<tg-time unix="1797299168" format="dT">2026-12-15 09:46:08</tg-time>',
+        tg_time: '<tg-time unix="1797299168" format="dT">2026-12-15 09:46:08</tg-time>',
+      },
+    },
+    {
+      key: 'single',
+      label: '单目录',
+      sampleVars: {
+        app_name: 'StrmFlow',
+        icon: '📦',
+        event_label: '同步完成',
+        task_name: 'Movies',
+        mode: 'Incremental',
+        mode_cn: '增量同步',
+        trigger_source: '增量同步',
+        duration: '420ms',
+        stats_compact: '+1 STRM / -1 STRM',
+        stats_summary: '+1 STRM / -1 STRM',
+        strm_created: '1',
+        strm_added: '1',
+        strm_deleted: '1',
+        meta_downloaded: '0',
+        meta_added: '0',
+        meta_deleted: '0',
+        folder_count: '1',
+        folder_count_label: '',
+        change_count: '2',
+        top_folder: '铃芽之旅 (2022)',
+        first_item: '铃芽之旅 (2022) 4K.strm',
+        changes_diff: '📁 铃芽之旅 (2022)\n+ 铃芽之旅 (2022) 4K.strm\n- 铃芽之旅 (2022) 1080p.strm',
+        changes_diff_html:
+          '<pre><code class="language-diff">📁 铃芽之旅 (2022)\n+ 铃芽之旅 (2022) 4K.strm\n- 铃芽之旅 (2022) 1080p.strm</code></pre>',
+        details_rich_html:
+          '<pre><code class="language-diff">📁 铃芽之旅 (2022)\n+ 铃芽之旅 (2022) 4K.strm\n- 铃芽之旅 (2022) 1080p.strm</code></pre>',
+        details_rich_table_html:
+          '<table bordered striped compact><tr><th>变更</th><th>文件名</th></tr><tr><td>+\u00A0新增</td><td><code>铃芽之旅 (2022) 4K.strm</code></td></tr><tr><td>-\u00A0删除</td><td><code>铃芽之旅 (2022) 1080p.strm</code></td></tr></table>',
+        details_html:
+          '<b>📁 铃芽之旅 (2022)</b>\n+\u00A0<code>铃芽之旅 (2022) 4K.strm</code>\n-\u00A0<code>铃芽之旅 (2022) 1080p.strm</code>',
+        timestamp: '2026-12-15 09:46:08',
+        unix_time: '1797299168',
+        timestamp_html: '<tg-time unix="1797299168" format="dT">2026-12-15 09:46:08</tg-time>',
+        tg_time: '<tg-time unix="1797299168" format="dT">2026-12-15 09:46:08</tg-time>',
+      },
+    },
+  ],
+  emby_event: [
+    {
+      key: 'episode',
+      label: '剧集',
+      hasPoster: true,
+      hasButtons: true,
+      sampleVars: {
+        app_name: 'StrmFlow',
+        icon: '📺',
+        kind_cn: '剧集',
+        category_path: '剧集 / 动漫番剧',
+        header_name: '葬送的芙莉莲 S01 E09-E12',
+        title_link_html:
+          '<a href="https://emby.example.com/web/index.html#!/item?id=102488">葬送的芙莉莲 S01 E09-E12</a>',
+        title: '葬送的芙莉莲',
+        episode_label: 'S01 E09-E12',
+        season_episode: 'S01 E09-E12',
+        year: '2023',
+        rating: '8.9/10',
+        library_name: '动漫番剧',
+        tmdb_id: '209867',
+        tmdb_url: 'https://www.themoviedb.org/tv/209867',
+        imdb_id: 'tt22248376',
+        imdb_url: 'https://www.imdb.com/title/tt22248376/',
+        has_ids: '1',
+        overview: '打倒魔王之后，寿命漫长的精灵魔法使芙莉莲踏上追寻人类情感与记忆的旅途。',
+        item_path: '/media/Anime/葬送的芙莉莲 (2023)/Season 1',
+        public_link: 'https://emby.example.com/web/index.html#!/item?id=102488',
+        play_url: 'https://emby.example.com/web/index.html#!/item?id=102488',
+        poster_html: '',
+        timestamp: '2026-12-15 09:40:05',
+        unix_time: '1797298805',
+        timestamp_html: '<tg-time unix="1797298805" format="dT">2026-12-15 09:40:05</tg-time>',
+        tg_time: '<tg-time unix="1797298805" format="dT">2026-12-15 09:40:05</tg-time>',
+      },
+    },
+    {
+      key: 'movie',
+      label: '电影',
+      hasPoster: true,
+      hasButtons: true,
+      sampleVars: {
+        app_name: 'StrmFlow',
+        icon: '🎬',
+        kind_cn: '电影',
+        category_path: '电影 / 4K 动画电影',
+        header_name: '铃芽之旅 (2022)',
+        title_link_html:
+          '<a href="https://emby.example.com/web/index.html#!/item?id=204899">铃芽之旅 (2022)</a>',
+        title: '铃芽之旅',
+        episode_label: '',
+        season_episode: '',
+        year: '2022',
+        rating: '8.1/10',
+        library_name: '4K 动画电影',
+        tmdb_id: '916224',
+        tmdb_url: 'https://www.themoviedb.org/movie/916224',
+        imdb_id: 'tt16428256',
+        imdb_url: 'https://www.imdb.com/title/tt16428256/',
+        has_ids: '1',
+        overview:
+          '住在九州静谧小镇的少女铃芽，与寻找神秘之门的青年草太相遇，踏上关闭灾厄之门的日本环岛之旅。',
+        item_path: '/media/Movies/铃芽之旅 (2022)/铃芽之旅.strm',
+        public_link: 'https://emby.example.com/web/index.html#!/item?id=204899',
+        play_url: 'https://emby.example.com/web/index.html#!/item?id=204899',
+        poster_html: '',
+        timestamp: '2026-12-15 09:40:05',
+        unix_time: '1797298805',
+        timestamp_html: '<tg-time unix="1797298805" format="dT">2026-12-15 09:40:05</tg-time>',
+        tg_time: '<tg-time unix="1797298805" format="dT">2026-12-15 09:40:05</tg-time>',
+      },
+    },
+  ],
+  circuit_breaker: [
+    {
+      key: 'delete_guard',
+      label: '删除熔断',
+      sampleVars: {
+        app_name: 'StrmFlow',
+        title: '删除保护熔断已触发',
+        content:
+          '任务：完结动漫\n阈值：待删 312 / 上限 200\n状态：已暂停自动清理，等待人工审批\n请前往 StrmFlow 控制台「安全审批」核对变更清单后决定放行或拦截。',
+        task_name: '完结动漫',
+        threshold_summary: '待删 312 / 上限 200',
+        status_text: '已暂停自动清理，等待人工审批',
+        action_hint: '请前往 StrmFlow 控制台「安全审批」核对变更清单后决定放行或拦截。',
+        alert_table_html:
+          '<table bordered striped compact>\n<tr><td>📌\u00A0任务</td><td><b>完结动漫</b></td><td>🛡️\u00A0阈值</td><td><b>待删 312 / 上限 200</b></td></tr>\n<tr><td>⏸️\u00A0状态</td><td colspan="3">已暂停自动清理，等待人工审批</td></tr>\n</table>\n<hr/>\n<p><b>处理指引</b><br>请前往 StrmFlow 控制台「安全审批」核对变更清单后决定放行或拦截。</p>',
+        timestamp: '2026-12-15 09:34:09',
+        unix_time: '1797298449',
+        timestamp_html: '<tg-time unix="1797298449" format="dT">2026-12-15 09:34:09</tg-time>',
+        tg_time: '<tg-time unix="1797298449" format="dT">2026-12-15 09:34:09</tg-time>',
+      },
+    },
+    {
+      key: 'runtime_error',
+      label: '同步异常',
+      sampleVars: {
+        app_name: 'StrmFlow',
+        title: '网盘同步异常告警',
+        content:
+          '任务：Aniup\n状态：上游接口返回 429 限流，已自动退避重试\n原因：Google Drive API 配额短暂超限（已挂起本次增量任务）\n系统将在 5 分钟后自动重试，若持续失败请检查 OAuth 凭据与代理连通性。',
+        task_name: 'Aniup',
+        threshold_summary: '',
+        status_text: '上游接口返回 429 限流，已自动退避重试',
+        action_hint: '系统将在 5 分钟后自动重试，若持续失败请检查 OAuth 凭据与代理连通性。',
+        alert_table_html:
+          '<table bordered striped compact>\n<tr><td>📌\u00A0任务</td><td><b>Aniup</b></td></tr>\n<tr><td>⏸️\u00A0状态</td><td>上游接口返回 429 限流，已自动退避重试</td></tr>\n<tr><td>⚠️\u00A0原因</td><td>Google Drive API 配额短暂超限（已挂起本次增量任务）</td></tr>\n</table>\n<hr/>\n<p><b>处理指引</b><br>系统将在 5 分钟后自动重试，若持续失败请检查 OAuth 凭据与代理连通性。</p>',
+        timestamp: '2026-12-15 09:34:09',
+        unix_time: '1797298449',
+        timestamp_html: '<tg-time unix="1797298449" format="dT">2026-12-15 09:34:09</tg-time>',
+        tg_time: '<tg-time unix="1797298449" format="dT">2026-12-15 09:34:09</tg-time>',
+      },
+    },
+  ],
+};
+
+export function getPresetTemplate(
+  preset: string,
+  event: TelegramTemplateEventKey,
+  mode: TelegramRenderMode = 'rich'
+): string {
+  const p = (preset || 'compact').trim();
+  if (mode === 'rich') {
+    if (event === 'realtime_strm' || event === 'sync_task') {
+      if (p === 'minimal') {
+        return '<p><b>⚡ {{task_name}}</b> · {{stats_compact}}{{#if first_item}} · <code>{{first_item}}</code>{{/if}}</p>';
+      }
+      return '<p><b>{{icon}} {{event_label}} · {{task_name}}</b></p>\n<table bordered striped compact>\n<tr><td>⚙️\u00A0模式</td><td><b>{{mode_cn}}</b></td><td>⏱️\u00A0耗时</td><td><b>{{duration}}</b></td></tr>\n<tr><td>📊\u00A0统计</td><td colspan="3"><b>{{stats_compact}}</b>{{#if folder_count_label}}（{{folder_count_label}}）{{/if}}</td></tr>\n</table>\n{{#if changes_diff_html}}\n{{changes_diff_html}}\n{{/if}}\n<footer>🕒 {{timestamp_html}} · StrmFlow</footer>';
+    }
+    if (event === 'emby_event') {
+      if (p === 'minimal') {
+        return '<p><b>{{icon}} {{title_link_html}}</b>{{#if library_name}} · 📂 {{library_name}}{{/if}}{{#if rating}} · ⭐ {{rating}}{{/if}}</p>';
+      }
+      if (p === 'detailed') {
+        return '{{#if poster_html}}{{poster_html}}\n{{/if}}<p><b>{{icon}} {{title_link_html}}</b> · 新入库</p>\n<table bordered striped compact>\n<tr><td>⭐\u00A0评分</td><td><b>{{#if rating}}{{rating}}{{else}}-{{/if}}</b></td><td>📂\u00A0分类</td><td><b>{{kind_cn}}</b></td></tr>\n{{#if has_ids}}<tr><td>🎬\u00A0TMDB</td><td><code>{{#if tmdb_id}}{{tmdb_id}}{{else}}-{{/if}}</code></td><td>🎞️\u00A0IMDb</td><td><code>{{#if imdb_id}}{{imdb_id}}{{else}}-{{/if}}</code></td></tr>{{/if}}\n{{#if library_name}}<tr><td>🗂️\u00A0媒体库</td><td colspan="3">{{library_name}}</td></tr>{{/if}}\n{{#if item_path}}<tr><td>📁\u00A0路径</td><td colspan="3"><code>{{item_path}}</code></td></tr>{{/if}}\n</table>\n{{#if overview}}\n<details><summary>📝 剧情简介</summary><p>{{overview}}</p></details>\n{{/if}}\n<footer>🕒 {{timestamp_html}} · Emby</footer>';
+      }
+      return '{{#if poster_html}}{{poster_html}}\n{{/if}}<p><b>{{icon}} {{title_link_html}}</b> · 新入库</p>\n<table bordered striped compact>\n<tr><td>⭐\u00A0评分</td><td><b>{{#if rating}}{{rating}}{{else}}-{{/if}}</b></td><td>📂\u00A0分类</td><td><b>{{kind_cn}}</b></td></tr>\n{{#if has_ids}}<tr><td>🎬\u00A0TMDB</td><td><code>{{#if tmdb_id}}{{tmdb_id}}{{else}}-{{/if}}</code></td><td>🎞️\u00A0IMDb</td><td><code>{{#if imdb_id}}{{imdb_id}}{{else}}-{{/if}}</code></td></tr>{{/if}}\n{{#if library_name}}<tr><td>🗂️\u00A0媒体库</td><td colspan="3">{{library_name}}</td></tr>{{/if}}\n</table>\n{{#if overview}}\n<details><summary>📝 剧情简介</summary><p>{{overview}}</p></details>\n{{/if}}\n<footer>🕒 {{timestamp_html}} · Emby</footer>';
+    }
     if (p === 'minimal') {
-      return '<b>⚡ {{task_name}}</b> · <code>{{stats_compact}}</code>{{#if first_item}} · {{first_item}}{{/if}}';
+      return '<p><b>🚨 {{title}}</b> · {{content}}</p>';
     }
-    if (p === 'detailed') {
-      return '<b>{{icon}} {{event_label}} · {{task_name}}</b>\n模式：<code>{{mode_cn}}</code> · 耗时：<code>{{duration}}</code>\n统计：<code>{{stats_compact}}</code>\n{{#if details_html}}\n{{details_html}}\n{{/if}}\n<i>🕒 {{timestamp}}</i>';
-    }
-    return '<b>{{icon}} {{event_label}} · {{task_name}}</b>\n<code>{{stats_compact}}</code> · {{mode_cn}} ({{duration}})\n{{#if details_html}}\n{{details_html}}\n{{/if}}';
+    return '<p><b>🚨 {{title}}</b></p>\n{{alert_table_html}}\n<footer>🕒 {{timestamp_html}} · StrmFlow 安全守护</footer>';
   }
-  if (eventKey === 'emby_event') {
+
+  if (event === 'realtime_strm' || event === 'sync_task') {
+    if (p === 'minimal') {
+      return '<b>⚡ {{task_name}}</b> · {{stats_compact}}{{#if first_item}} · <code>{{first_item}}</code>{{/if}}';
+    }
+    return '<b>{{icon}} {{event_label}} · {{task_name}}</b>\n\n⚙️ 模式：{{mode_cn}} · ⏱️ 耗时：{{duration}}\n📊 统计：{{stats_compact}}{{#if folder_count_label}}（{{folder_count_label}}）{{/if}}\n{{#if details_html}}\n\n{{details_html}}\n{{/if}}\n\n<i>🕒 {{timestamp_html}}</i>';
+  }
+  if (event === 'emby_event') {
     if (p === 'minimal') {
       return '<b>{{icon}} {{header_name}}</b>{{#if library_name}} · 📂 {{library_name}}{{/if}}{{#if rating}} · ⭐ {{rating}}{{/if}}';
     }
     if (p === 'detailed') {
-      return '<b>{{icon}} 新入库 · {{header_name}}</b>\n类型：{{kind_cn}}{{#if rating}} · ⭐ <code>{{rating}}</code>{{/if}}{{#if library_name}}\n📂 媒体库：{{library_name}}{{/if}}{{#if tmdb_id}}\n🎬 TMDB：<code>{{tmdb_id}}</code>{{/if}}{{#if imdb_id}} · 🎞️ IMDb：<code>{{imdb_id}}</code>{{/if}}{{#if item_path}}\n📁 路径：<code>{{item_path}}</code>{{/if}}{{#if overview}}\n\n<blockquote expandable>{{overview}}</blockquote>{{/if}}\n<i>🕒 {{timestamp}}</i>';
+      return '<b>{{icon}} {{title_link_html}}</b> · 新入库\n\n{{#if rating}}⭐ 评分：<b>{{rating}}</b> · {{/if}}📂 分类：{{category_path}}{{#if tmdb_id}}\n🎬 TMDB：<code>{{tmdb_id}}</code>{{/if}}{{#if imdb_id}} · 🎞️ IMDb：<code>{{imdb_id}}</code>{{/if}}{{#if item_path}}\n📁 路径：<code>{{item_path}}</code>{{/if}}{{#if overview}}\n\n<blockquote expandable>{{overview}}</blockquote>{{/if}}\n\n<i>🕒 {{timestamp_html}}</i>';
     }
-    if (p === 'emby_card') {
-      return '<b>{{icon}} {{header_name}}</b>\n{{#if rating}}⭐ <b>{{rating}}</b> · {{/if}}{{kind_cn}}{{#if library_name}} · 📂 {{library_name}}{{/if}}\n{{#if tmdb_id}}🎬 <code>{{tmdb_id}}</code>{{/if}}{{#if imdb_id}} · 🎞️ <code>{{imdb_id}}</code>{{/if}}\n{{#if overview}}\n<blockquote expandable>{{overview}}</blockquote>\n{{/if}}<i>🕒 {{timestamp}}</i>';
-    }
-    return '<b>{{icon}} 新入库 · {{header_name}}</b>\n{{#if rating}}⭐ <code>{{rating}}</code> · {{/if}}{{kind_cn}}{{#if library_name}} · 📂 {{library_name}}{{/if}}{{#if tmdb_id}} · TMDB <code>{{tmdb_id}}</code>{{/if}}\n{{#if overview}}\n<blockquote expandable>{{overview}}</blockquote>\n{{/if}}<i>🕒 {{timestamp}}</i>';
+    return '<b>{{icon}} {{title_link_html}}</b> · 新入库\n\n{{#if rating}}⭐ 评分：<b>{{rating}}</b> · {{/if}}📂 分类：{{category_path}}{{#if tmdb_id}}\n🎬 TMDB：<code>{{tmdb_id}}</code>{{/if}}{{#if imdb_id}} · 🎞️ IMDb：<code>{{imdb_id}}</code>{{/if}}{{#if overview}}\n\n<blockquote expandable>{{overview}}</blockquote>{{/if}}\n\n<i>🕒 {{timestamp_html}}</i>';
   }
   if (p === 'minimal') {
     return '<b>🚨 {{title}}</b> · {{content}}';
   }
-  return '<b>🚨 {{title}}</b>\n\n<blockquote expandable>{{content}}</blockquote>\n<i>🕒 {{timestamp}}</i>';
+  return '<b>🚨 {{title}}</b>\n\n{{content}}\n\n<i>🕒 {{timestamp_html}}</i>';
 }
 
-const SAMPLE_VARS: Record<TelegramTemplateEventKey, Record<string, string>> = {
-  realtime_strm: {
-    icon: '⚡',
-    event_label: '实时同步',
-    task_name: 'Aniup',
-    mode_cn: '实时监听',
-    duration: '4ms',
-    stats_compact: '+1 STRM · 元数据 +2',
-    strm_created: '1',
-    strm_deleted: '0',
-    first_item: 'S04E05.strm',
-    details_html:
-      '<b>📂 葬送的芙莉莲 (2023) / Season 4</b>\n<code>+</code> S04E05.strm\n<code>+</code> S04E05.zh.ass',
-    timestamp: '2026-12-14 23:20:08',
-  },
-  sync_task: {
-    icon: '📦',
-    event_label: '同步完成',
-    task_name: '完结动漫',
-    mode_cn: '全量同步',
-    duration: '1.8s',
-    stats_compact: '+12 STRM · -1 STRM',
-    strm_created: '12',
-    strm_deleted: '1',
-    first_item: 'S01E01.strm',
-    details_html:
-      '<b>📂 启示录酒店 (2025) / Season 1</b>\n<code>+</code> 启示录酒店 S01E01.strm\n<code>+</code> 启示录酒店 S01E02.strm\n<code>-</code> 旧版样片.strm',
-    timestamp: '2026-12-14 23:25:12',
-  },
-  emby_event: {
-    icon: '📺',
-    kind_cn: '剧集',
-    header_name: '弹珠汽水瓶里的千岁同学 S01 E09-E12',
-    title: '弹珠汽水瓶里的千岁同学',
-    episode_label: 'S01 E09-E12',
-    year: '2025',
-    rating: '7.6/10',
-    library_name: '动漫',
-    tmdb_id: '261343',
-    imdb_id: 'tt35769369',
-    overview: '千岁朔就读于藤志高中，围绕青春与成长展开的校园群像故事。',
-    item_path: '/mnt/strm/动漫/弹珠汽水瓶里的千岁同学/Season 1',
-    timestamp: '2026-12-14 23:33:25',
-  },
-  circuit_breaker: {
-    title: '删除保护熔断已触发',
-    content: '任务「完结动漫」待删除数量 312 条超过安全阈值 (200)，已暂停自动删除。',
-    timestamp: '2026-12-14 23:40:00',
-  },
-};
+function escapeHtml(raw: string): string {
+  return raw
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+}
+
+const RAW_HTML_VARS = new Set([
+  'details_html',
+  'details_rich_html',
+  'details_rich_table_html',
+  'changes_diff_html',
+  'timestamp_html',
+  'tg_time',
+  'poster_html',
+  'title_link_html',
+  'alert_table_html',
+]);
+
+function resolveIfBlocks(template: string, vars: Record<string, string>): string {
+  const evalRange = (src: string): string => {
+    let out = '';
+    let pos = 0;
+    while (pos < src.length) {
+      const openIdx = src.indexOf('{{#if ', pos);
+      if (openIdx === -1) {
+        out += src.slice(pos);
+        break;
+      }
+      out += src.slice(pos, openIdx);
+      const headEnd = src.indexOf('}}', openIdx);
+      if (headEnd === -1) {
+        out += src.slice(openIdx);
+        break;
+      }
+      const varName = src.slice(openIdx + 6, headEnd).trim();
+      const bodyStart = headEnd + 2;
+
+      let depth = 1;
+      let scan = bodyStart;
+      let elseStart = -1;
+      let elseEnd = -1;
+      let closeStart = -1;
+      let closeEnd = -1;
+
+      while (scan < src.length) {
+        const tokIdx = src.indexOf('{{', scan);
+        if (tokIdx === -1) break;
+        const tokEndIdx = src.indexOf('}}', tokIdx + 2);
+        if (tokEndIdx === -1) break;
+        const tokEnd = tokEndIdx + 2;
+        const inner = src.slice(tokIdx + 2, tokEndIdx).trim();
+        if (inner.startsWith('#if ')) {
+          depth += 1;
+        } else if (inner === 'else' && depth === 1 && elseStart === -1) {
+          elseStart = tokIdx;
+          elseEnd = tokEnd;
+        } else if (inner === '/if') {
+          depth -= 1;
+          if (depth === 0) {
+            closeStart = tokIdx;
+            closeEnd = tokEnd;
+            break;
+          }
+        }
+        scan = tokEnd;
+      }
+
+      if (closeStart === -1) {
+        out += src.slice(openIdx);
+        break;
+      }
+
+      const truthy = Boolean(vars[varName]?.trim());
+      const chosen =
+        elseStart !== -1
+          ? truthy
+            ? src.slice(bodyStart, elseStart)
+            : src.slice(elseEnd, closeStart)
+          : truthy
+            ? src.slice(bodyStart, closeStart)
+            : '';
+
+      out += evalRange(chosen);
+      pos = closeEnd;
+    }
+    return out;
+  };
+  return evalRange(template);
+}
 
 export function renderTelegramTemplatePreview(
   template: string,
-  eventKey: TelegramTemplateEventKey
+  event: TelegramTemplateEventKey,
+  scenarioKey?: string
 ): string {
-  const vars = SAMPLE_VARS[eventKey];
-  const resolvedIf = template.replace(
-    /\{\{#if\s+([a-zA-Z0-9_]+)\}\}([\s\S]*?)\{\{\/if\}\}/g,
-    (_, key: string, body: string) => (vars[key]?.trim() ? body : '')
+  const scenarios = TELEGRAM_EVENT_SCENARIOS[event];
+  const scenario = scenarios.find((s) => s.key === scenarioKey) ?? scenarios[0];
+  const vars = scenario.sampleVars;
+  const resolved = resolveIfBlocks(template, vars).replace(
+    /\{\{\s*([a-zA-Z0-9_]+)\s*\}\}/g,
+    (_m, key: string) => {
+      const val = vars[key];
+      if (!val) return '';
+      return RAW_HTML_VARS.has(key) ? val : escapeHtml(val);
+    }
   );
-  const resolvedVars = resolvedIf.replace(/\{\{\s*([a-zA-Z0-9_]+)\s*\}\}/g, (_, key: string) => {
-    return vars[key] ?? '';
-  });
-  return resolvedVars.replace(/\n{3,}/g, '\n\n').trim();
+  return resolved.replace(/\n{3,}/g, '\n\n').trim();
 }

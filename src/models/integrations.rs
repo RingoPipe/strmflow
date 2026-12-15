@@ -62,6 +62,8 @@ pub struct TelegramChannelConfig {
     pub template_preset: String,
     #[serde(default)]
     pub custom_templates: HashMap<String, String>,
+    #[serde(default)]
+    pub custom_rich_templates: HashMap<String, String>,
     #[serde(default = "default_emby_aggregate_window_secs")]
     pub emby_aggregate_window_secs: u64,
     #[serde(default)]
@@ -89,6 +91,7 @@ impl Default for TelegramChannelConfig {
             parse_mode: default_telegram_parse_mode(),
             template_preset: default_telegram_preset(),
             custom_templates: HashMap::new(),
+            custom_rich_templates: HashMap::new(),
             emby_aggregate_window_secs: default_emby_aggregate_window_secs(),
             category_routes: HashMap::new(),
         }
@@ -123,10 +126,19 @@ pub struct WeChatChannelConfig {
     pub notify_emby_event: bool,
     #[serde(default)]
     pub filter_words: String,
+    #[serde(default = "default_wechat_msg_type")]
+    pub msg_type: String, // "auto" | "markdown" | "news" | "text"
+    #[serde(default)]
+    pub default_pic_url: String,
+    #[serde(default)]
+    pub default_link_url: String,
 }
 
 fn default_wechat_mode() -> String {
     "app".to_string()
+}
+fn default_wechat_msg_type() -> String {
+    "auto".to_string()
 }
 fn default_touser() -> String {
     "@all".to_string()
@@ -151,6 +163,9 @@ impl Default for WeChatChannelConfig {
             notify_circuit_breaker: true,
             notify_emby_event: true,
             filter_words: String::new(),
+            msg_type: default_wechat_msg_type(),
+            default_pic_url: String::new(),
+            default_link_url: String::new(),
         }
     }
 }
