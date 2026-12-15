@@ -152,5 +152,34 @@ describe('previewStrmLine', () => {
     expect(previewStrmLine(custom)).toBe(
       'https://cdn.example.com/stream/v2/TV/Show/Season%201/S01E01.mkv'
     );
+
+    const customNoSuffix = makeTask({
+      strm_mode: 'cloud',
+      cloud_link_type: 'custom',
+      cloud_base_url: 'https://cdn.example.com/',
+      cloud_url_suffix: '',
+      strm_strip_prefix: '/TV/',
+      folder_mappings: [
+        { cloud_path: '/TV', cloud_folder_id: 'f2', strm_sub_dir: '', local_mount_path: '' },
+      ],
+    });
+    expect(previewStrmLine(customNoSuffix)).toBe(
+      'https://cdn.example.com/Show/Season%201/S01E01.mkv'
+    );
+  });
+
+  it('preserves Windows backslash separators in local mount mode', () => {
+    const task = makeTask({
+      strm_mode: 'local',
+      folder_mappings: [
+        {
+          cloud_path: '/Movies',
+          cloud_folder_id: 'f1',
+          strm_sub_dir: '',
+          local_mount_path: 'D:\\Media\\GD\\',
+        },
+      ],
+    });
+    expect(previewStrmLine(task)).toBe('D:\\Media\\GD\\Show\\Season 1\\S01E01.mkv');
   });
 });
