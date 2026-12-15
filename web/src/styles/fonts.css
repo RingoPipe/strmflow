@@ -1,4 +1,4 @@
-/* Self-hosted variable webfonts (SIL OFL 1.1) — Latin subsets for offline single-binary builds */
+/* Self-hosted variable webfonts (SIL OFL 1.1) for offline single-binary builds */
 @font-face {
   font-family: 'Inter Variable';
   font-style: normal;
@@ -17,6 +17,14 @@
   descent-override: 22.48%;
   line-gap-override: 0%;
   size-adjust: 107.4%;
+}
+
+@font-face {
+  font-family: 'Noto Sans SC Variable';
+  font-style: normal;
+  font-display: swap;
+  font-weight: 400 700;
+  src: url('../assets/fonts/noto-sans-sc-subset-wght.woff2') format('woff2-variations');
 }
 
 @font-face {

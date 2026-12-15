@@ -27,6 +27,8 @@ export function TasksListTable({
   onStatusFilterChange,
   onDriveFilterChange,
   onCreateNew,
+  onSyncAllIncremental,
+  syncingAll,
   onEditTask,
   onCloneTask,
   onRunTask,
@@ -59,6 +61,8 @@ export function TasksListTable({
         onStatusFilterChange={onStatusFilterChange}
         onDriveFilterChange={onDriveFilterChange}
         onCreateNew={onCreateNew}
+        onSyncAllIncremental={onSyncAllIncremental}
+        syncingAll={syncingAll}
       />
 
       <Panel noPad>

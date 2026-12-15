@@ -76,7 +76,7 @@ export function UnderlineTabs<T extends string>({
       value={active}
       onValueChange={(nextValue) => onChange(nextValue as T)}
       activationMode="automatic"
-      className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200/85 dark:border-zinc-800/90"
+      className="flex flex-wrap items-center justify-between gap-3 border-b border-border-default"
     >
       <Tabs.List
         ref={listRef}
@@ -103,7 +103,7 @@ export function UnderlineTabs<T extends string>({
               tabIndex={isAct ? 0 : -1}
               aria-controls={isAct ? panelId : undefined}
               className={`relative min-h-[44px] lg:min-h-0 pb-2.5 pt-1 text-[13px] font-medium transition-colors duration-150 flex items-center gap-1.5 rounded-t ${
-                isAct ? 'text-ink-info font-semibold' : 'text-ink-muted hover:text-ink-primary'
+                isAct ? 'text-ink-primary font-semibold' : 'text-ink-muted hover:text-ink-primary'
               }`}
             >
               <span>{t.label}</span>
@@ -111,8 +111,8 @@ export function UnderlineTabs<T extends string>({
                 <span
                   className={`rounded-full px-1.5 py-0.5 text-[11px] leading-none font-mono tabular-nums transition-colors duration-150 ${
                     isAct
-                      ? 'bg-surface-info text-ink-info'
-                      : 'bg-surface-badge text-ink-badge border border-border-badge/70'
+                      ? 'bg-surface-accent/10 text-ink-primary dark:bg-white/10'
+                      : 'bg-surface-badge text-ink-muted'
                   }`}
                 >
                   {t.count}
@@ -129,7 +129,7 @@ export function UnderlineTabs<T extends string>({
                   aria-hidden="true"
                   className={`absolute bottom-0 left-0 right-0 h-0.5 rounded-full transition-all duration-200 ${
                     isAct
-                      ? 'bg-blue-600 dark:bg-blue-400 opacity-100 scale-x-100'
+                      ? 'bg-ink-primary opacity-100 scale-x-100'
                       : 'bg-transparent opacity-0 scale-x-75'
                   }`}
                 />
@@ -145,7 +145,7 @@ export function UnderlineTabs<T extends string>({
               width: `${indicator.width}px`,
               transform: `translate3d(${indicator.left}px, 0, 0)`,
             }}
-            className="pointer-events-none absolute bottom-0 left-0 h-0.5 rounded-full bg-blue-600 dark:bg-blue-400 transition-[transform,width] duration-[240ms] ease-[var(--ease-spring)]"
+            className="pointer-events-none absolute bottom-0 left-0 h-0.5 rounded-full bg-ink-primary transition-[transform,width] duration-[240ms] ease-[var(--ease-spring)]"
           />
         )}
       </Tabs.List>

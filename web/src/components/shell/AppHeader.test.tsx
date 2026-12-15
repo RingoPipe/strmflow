@@ -128,4 +128,17 @@ describe('AppHeader', () => {
       resetPageSubTitleForTest();
     });
   });
+
+  it('opens the 4-theme preset menu and selects a theme cleanly', async () => {
+    const user = userEvent.setup();
+    const onSelectTheme = vi.fn();
+    renderHeader({
+      theme: 'fog-light',
+      onSelectTheme,
+    });
+
+    await user.click(screen.getByRole('button', { name: /选择主题配色/ }));
+    await user.click(screen.getByRole('menuitemradio', { name: '石墨暗' }));
+    expect(onSelectTheme).toHaveBeenCalledWith('soft-graphite');
+  });
 });

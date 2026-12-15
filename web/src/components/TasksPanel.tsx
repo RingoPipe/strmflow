@@ -1,3 +1,4 @@
+import { useState } from 'react';
 import type {
   AccountPool,
   ActiveJob,
@@ -6,7 +7,9 @@ import type {
   GoogleAccount,
   SyncTask,
 } from '../types';
+import { integrationsApi } from '../api/integrations';
 import { useActiveJobs } from '../stores/activeJobsStore';
+import { getErrorMessage } from '../utils/error';
 import { LazyModalPresence } from './UiPrimitives';
 import { TaskConfiguratorModal } from './tasks/TaskConfiguratorModal';
 import { TaskDirPickerModal } from './tasks/TaskDirPickerModal';
@@ -45,6 +48,7 @@ export function TasksPanel({
 }) {
   const storeActiveJobs = useActiveJobs();
   const activeJobs = activeJobsProp ?? storeActiveJobs;
+  const [syncingAll, setSyncingAll] = useState(false);
   const editor = useTaskEditor({
     tasks,
     drives,
@@ -56,6 +60,20 @@ export function TasksPanel({
     onTriggerJobPoll,
     notify,
   });
+
+  const handleSyncAllIncremental = async () => {
+    setSyncingAll(true);
+    try {
+      const res = await integrationsApi.actionSyncAllIncremental();
+      notify('success', res.message);
+      editor.triggerJobPoll();
+      void onRefreshAll();
+    } catch (e: unknown) {
+      notify('error', getErrorMessage(e));
+    } finally {
+      setSyncingAll(false);
+    }
+  };
 
   return (
     <div className="space-y-4">
@@ -75,6 +93,8 @@ export function TasksPanel({
         onStatusFilterChange={editor.setStatusFilter}
         onDriveFilterChange={editor.setDriveFilter}
         onCreateNew={editor.openCreateTask}
+        onSyncAllIncremental={() => void handleSyncAllIncremental()}
+        syncingAll={syncingAll}
         onEditTask={editor.openEditTask}
         onCloneTask={editor.openCloneTask}
         onRunTask={(task, mode, dryRun) => void editor.runTask(task, mode, dryRun)}

@@ -5,6 +5,7 @@ import type {
   AccountHealthSnapshot,
   AccountPool,
   AppConfig,
+  PendingApprovalBatch,
   DriveRecord,
   GoogleAccount,
   ModuleTabKey,
@@ -120,6 +121,7 @@ interface WorkspaceDomainData {
   accountDriveRoles: AccountDriveRole[];
   drives: DriveRecord[];
   tasks: SyncTask[];
+  approvals?: PendingApprovalBatch[];
 }
 
 interface WorkspacePresets {
@@ -140,6 +142,7 @@ interface WorkspaceRouterActions {
   onCreateTaskFromFolders: (driveId: string, selectedFolders: TaskFolderMapping[]) => void;
   onClearPresetDraft: () => void;
   onOpenDriveDuplicates: (driveId: string) => void;
+  onOpenApprovalsModal?: () => void;
 }
 
 interface WorkspacePanelRouterProps {
@@ -163,7 +166,15 @@ export const WorkspacePanelRouter = memo(function WorkspacePanelRouter({
     loading: bootstrapping,
     onRetry: onRetryBootstrap,
   } = bootstrap;
-  const { accounts, pools, accountHealth, accountDriveRoles, drives, tasks } = domainData;
+  const {
+    accounts,
+    pools,
+    accountHealth,
+    accountDriveRoles,
+    drives,
+    tasks,
+    approvals = [],
+  } = domainData;
   const { taskDraft: presetTaskDraft, dupDriveId: presetDupDriveId } = presets;
   const {
     onNavigate,
@@ -178,6 +189,7 @@ export const WorkspacePanelRouter = memo(function WorkspacePanelRouter({
     onCreateTaskFromFolders,
     onClearPresetDraft,
     onOpenDriveDuplicates,
+    onOpenApprovalsModal,
   } = actions;
   const [retryNonce, setRetryNonce] = useState(0);
 
@@ -262,6 +274,9 @@ export const WorkspacePanelRouter = memo(function WorkspacePanelRouter({
               config={config}
               drives={drives}
               tasks={tasks}
+              approvals={approvals}
+              accountHealth={accountHealth}
+              onOpenApprovalsModal={onOpenApprovalsModal}
               onNavigate={onNavigate}
               onRefreshAll={onRefreshDashboard}
               notify={notify}

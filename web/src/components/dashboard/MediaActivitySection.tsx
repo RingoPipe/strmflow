@@ -1,17 +1,8 @@
 import { useState } from 'react';
-import type { ReactNode } from 'react';
-import {
-  ArrowRight,
-  ExternalLink,
-  Film,
-  FolderMinus,
-  FolderPlus,
-  ShieldCheck,
-  Trash2,
-} from 'lucide-react';
+import { ArrowRight, ExternalLink, Film, ShieldCheck, Trash2 } from 'lucide-react';
 import type { DashboardMediaResp, MediaActivityRecord, ModuleTabKey } from '../../types';
 import { formatShortTime } from '../../utils/format';
-import { Panel, Skeleton } from '../UiPrimitives';
+import { Skeleton } from '../UiPrimitives';
 import { formatDashboardBytes } from './dashboardHelpers';
 
 function PosterThumb({
@@ -32,28 +23,18 @@ function PosterThumb({
         alt={title}
         loading="lazy"
         onError={() => setFailed(true)}
-        className="h-14 w-10 rounded-md object-cover border border-slate-200 dark:border-zinc-700 shrink-0 bg-slate-100 dark:bg-zinc-800"
+        className="h-10 w-8 rounded-[6px] object-cover border border-border-subtle shrink-0 bg-surface-subtle"
       />
     );
   }
-  const palette =
-    tone === 'add'
-      ? // eslint-disable-next-line strmflow-tokens/no-low-contrast-status-text -- decorative icon-only poster fallback tile
-        'bg-emerald-50 dark:bg-emerald-950/50 text-emerald-600 dark:text-emerald-400 border-emerald-200/70 dark:border-emerald-900'
-      : tone === 'warn'
-        ? // eslint-disable-next-line strmflow-tokens/no-low-contrast-status-text -- decorative icon-only poster fallback tile
-          'bg-amber-50 dark:bg-amber-950/50 text-amber-600 dark:text-amber-400 border-amber-200/70 dark:border-amber-900'
-        : 'bg-rose-50 dark:bg-rose-950/50 text-rose-600 dark:text-rose-400 border-rose-200/70 dark:border-rose-900';
   return (
-    <div
-      className={`h-14 w-10 rounded-md border flex items-center justify-center shrink-0 ${palette}`}
-    >
+    <div className="h-10 w-8 rounded-[6px] border border-border-subtle bg-surface-subtle text-ink-muted flex items-center justify-center shrink-0">
       {tone === 'add' ? (
-        <Film className="h-4 w-4" />
+        <Film className="h-3.5 w-3.5" aria-hidden="true" />
       ) : tone === 'warn' ? (
-        <ShieldCheck className="h-4 w-4" />
+        <ShieldCheck className="h-3.5 w-3.5" aria-hidden="true" />
       ) : (
-        <Trash2 className="h-4 w-4" />
+        <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
       )}
     </div>
   );
@@ -65,69 +46,95 @@ function ActivityRow({ rec, kind }: { rec: MediaActivityRecord; kind: 'added' | 
   const isWash = rec.action === 'updated';
   const tone: 'add' | 'del' | 'warn' = kind === 'added' ? 'add' : isSpared ? 'warn' : 'del';
 
+  const statusLabel =
+    kind === 'added'
+      ? isWash
+        ? '洗版更新'
+        : '新增入库'
+      : isSpared
+        ? '同名保护'
+        : isFolderDel
+          ? '整目录合并移除'
+          : '单集移除';
+
+  const dotCls =
+    kind === 'added'
+      ? isWash
+        ? 'bg-ink-muted'
+        : 'bg-surface-success-solid'
+      : isSpared
+        ? 'bg-surface-warning-solid'
+        : 'bg-surface-danger-solid';
+
   return (
-    <div className="group flex items-center gap-3.5 px-5 py-3 hover:bg-slate-50/90 dark:hover:bg-zinc-800/45 transition-colors duration-150">
+    <div className="group flex items-center gap-3.5 px-4 py-3 hover:bg-surface-subtle/60 transition-colors duration-100">
       <PosterThumb url={rec.poster_url} title={rec.media_title} tone={tone} />
-      <div className="min-w-0 flex-1 space-y-1">
-        <div className="flex items-center gap-2 min-w-0">
+      <div className="min-w-0 flex-1">
+        <div className="flex items-baseline gap-1.5 min-w-0">
           {rec.emby_web_url ? (
             <a
               href={rec.emby_web_url}
               target="_blank"
               rel="noreferrer"
-              className="font-semibold text-[13.5px] text-slate-900 dark:text-zinc-100 hover:text-blue-600 dark:hover:text-blue-400 truncate inline-flex items-center gap-1"
+              className="font-semibold text-[13.5px] text-ink-primary hover:underline truncate inline-flex items-center gap-1"
             >
               <span className="truncate">{rec.media_title || rec.file_name}</span>
-              <ExternalLink className="h-3 w-3 shrink-0 opacity-60" />
+              <ExternalLink
+                className="h-3 w-3 shrink-0 text-ink-muted opacity-70"
+                aria-hidden="true"
+              />
             </a>
           ) : (
-            <span className="font-semibold text-[13.5px] text-slate-900 dark:text-zinc-100 truncate">
+            <span className="font-semibold text-[13.5px] text-ink-primary truncate">
               {rec.media_title || rec.file_name}
             </span>
           )}
           {rec.episode_label && (
-            <span className="rounded bg-slate-100 dark:bg-zinc-800 px-1.5 py-0.5 font-mono text-[11px] font-medium text-slate-600 dark:text-zinc-300 shrink-0">
-              {rec.episode_label}
-            </span>
-          )}
-          {kind === 'added' ? (
-            <span
-              className={`rounded px-1.5 py-0.5 text-[11px] font-medium shrink-0 ${
-                isWash
-                  ? 'bg-surface-info text-ink-info'
-                  : 'bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-400'
-              }`}
-            >
-              {isWash ? '洗版更新' : '新增入库'}
-            </span>
-          ) : (
-            <span
-              className={`rounded px-1.5 py-0.5 text-[11px] font-medium shrink-0 ${
-                isSpared
-                  ? 'bg-amber-50 dark:bg-amber-950/60 text-amber-700 dark:text-amber-300'
-                  : 'bg-rose-50 dark:bg-rose-950/60 text-rose-700 dark:text-rose-400'
-              }`}
-            >
-              {isSpared ? '同名保护' : isFolderDel ? '整目录合并移除' : '单集移除'}
+            <span className="text-xs text-ink-muted tabular-nums shrink-0 inline-flex items-center gap-1">
+              <span aria-hidden="true">·</span>
+              <span>{rec.episode_label}</span>
             </span>
           )}
           {rec.meta_gc_count > 0 && (
-            <span className="rounded bg-violet-50 dark:bg-violet-950/60 px-1.5 py-0.5 font-mono text-[11px] text-violet-600 dark:text-violet-400 shrink-0">
-              GC {rec.meta_gc_count}
+            <span className="text-xs text-ink-muted tabular-nums shrink-0 inline-flex items-center gap-1">
+              <span aria-hidden="true">·</span>
+              <span>GC {rec.meta_gc_count}</span>
             </span>
           )}
         </div>
-        <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-ink-muted">
-          <span className="truncate font-mono text-[11.5px] max-w-[72%]" title={rec.rel_path}>
-            {rec.file_name || rec.rel_path}
-          </span>
-          <span className="shrink-0 flex items-center gap-2 text-[11.5px] text-ink-muted">
-            {rec.file_size > 0 && (
-              <span className="font-mono">{formatDashboardBytes(rec.file_size)}</span>
-            )}
-            <span>{rec.task_name}</span>
-            <span className="font-mono">{formatShortTime(rec.created_at)}</span>
-          </span>
+        <div
+          className="mt-0.5 flex items-center gap-1.5 text-xs text-ink-muted min-w-0 tabular-nums"
+          title={rec.rel_path || rec.file_name}
+        >
+          {(rec.file_name || rec.rel_path) && (
+            <span className="truncate">{rec.file_name || rec.rel_path}</span>
+          )}
+          {rec.task_name && (
+            <>
+              <span aria-hidden="true" className="shrink-0">
+                ·
+              </span>
+              <span className="shrink-0">{rec.task_name}</span>
+            </>
+          )}
+          {rec.file_size > 0 && (
+            <>
+              <span aria-hidden="true" className="shrink-0">
+                ·
+              </span>
+              <span className="shrink-0">{formatDashboardBytes(rec.file_size)}</span>
+            </>
+          )}
+        </div>
+      </div>
+
+      <div className="shrink-0 text-right">
+        <div className="inline-flex items-center gap-1.5 text-xs font-medium text-ink-secondary">
+          <span aria-hidden="true" className={`h-1.5 w-1.5 rounded-full shrink-0 ${dotCls}`} />
+          <span>{statusLabel}</span>
+        </div>
+        <div className="mt-0.5 text-[11.5px] text-ink-muted tabular-nums">
+          {formatShortTime(rec.created_at)}
         </div>
       </div>
     </div>
@@ -135,9 +142,7 @@ function ActivityRow({ rec, kind }: { rec: MediaActivityRecord; kind: 'added' | 
 }
 
 interface ActivityFeedPanelProps {
-  icon: ReactNode;
   title: string;
-  badgeClassName: string;
   actionLabel: string;
   emptyLabel: string;
   kind: 'added' | 'deleted';
@@ -147,9 +152,7 @@ interface ActivityFeedPanelProps {
 }
 
 function ActivityFeedPanel({
-  icon,
   title,
-  badgeClassName,
   actionLabel,
   emptyLabel,
   kind,
@@ -158,46 +161,48 @@ function ActivityFeedPanel({
   onNavigateRecords,
 }: ActivityFeedPanelProps) {
   return (
-    <Panel
-      title={
-        <span className="inline-flex items-center gap-2">
-          {icon}
-          <span>{title}</span>
-          <span className={badgeClassName}>{records?.length ?? 0}</span>
-        </span>
-      }
-      noPad
-      right={
+    <section className="space-y-3">
+      <div className="flex items-center justify-between gap-2">
+        <div className="flex items-center gap-2">
+          <h2 className="text-[15.5px] font-semibold tracking-[-0.015em] text-ink-primary">
+            {title}
+          </h2>
+          <span className="rounded-full bg-surface-subtle px-2 py-0.5 font-mono text-[11px] font-normal text-ink-secondary tabular-nums">
+            {records?.length ?? 0}
+          </span>
+        </div>
         <button
           type="button"
           onClick={onNavigateRecords}
-          className="inline-flex items-center justify-center gap-1 min-h-[44px] min-w-[44px] lg:min-h-6 lg:min-w-6 text-xs font-medium text-ink-info hover:underline"
+          className="inline-flex items-center justify-center gap-1 min-h-[44px] min-w-[44px] lg:min-h-6 lg:min-w-6 text-xs font-medium text-ink-secondary hover:text-ink-primary transition-colors"
         >
           <span>{actionLabel}</span>
-          <ArrowRight className="h-3.5 w-3.5" />
+          <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
         </button>
-      }
-    >
-      <div className="divide-y divide-slate-100 dark:divide-zinc-800/80 max-h-[420px] overflow-y-auto">
-        {isLoading ? (
-          <div className="p-5 space-y-3">
-            {[0, 1, 2].map((idx) => (
-              <div key={idx} className="flex items-center gap-3.5">
-                <Skeleton className="h-14 w-10 rounded-md shrink-0" />
-                <div className="flex-1 space-y-2">
-                  <Skeleton className="h-3.5 w-2/3" />
-                  <Skeleton className="h-3 w-1/2" />
-                </div>
-              </div>
-            ))}
-          </div>
-        ) : !records?.length ? (
-          <div className="py-12 text-center text-sm text-ink-muted">{emptyLabel}</div>
-        ) : (
-          records.slice(0, 10).map((rec) => <ActivityRow key={rec.id} rec={rec} kind={kind} />)
-        )}
       </div>
-    </Panel>
+
+      <div className="rounded-[14px] border border-border-default surface-card overflow-hidden">
+        <div className="inset-divider-list max-h-[420px] overflow-y-auto">
+          {isLoading ? (
+            <div className="p-4 space-y-3">
+              {[0, 1, 2].map((idx) => (
+                <div key={idx} className="flex items-center gap-3.5">
+                  <Skeleton className="h-10 w-8 rounded-[6px] shrink-0" />
+                  <div className="flex-1 space-y-2">
+                    <Skeleton className="h-3.5 w-2/3" />
+                    <Skeleton className="h-3 w-1/2" />
+                  </div>
+                </div>
+              ))}
+            </div>
+          ) : !records?.length ? (
+            <div className="py-10 text-center text-sm text-ink-muted">{emptyLabel}</div>
+          ) : (
+            records.slice(0, 10).map((rec) => <ActivityRow key={rec.id} rec={rec} kind={kind} />)
+          )}
+        </div>
+      </div>
+    </section>
   );
 }
 
@@ -216,11 +221,9 @@ export function MediaActivitySection({
   const navigateRecords = () => onNavigate('records');
 
   return (
-    <div className="grid grid-cols-1 lg:grid-cols-2 gap-5 items-start">
+    <div className="grid grid-cols-1 lg:grid-cols-2 gap-6 items-start">
       <ActivityFeedPanel
-        icon={<FolderPlus className="h-4 w-4 text-emerald-600 dark:text-emerald-400" />}
         title="最近新增与洗版"
-        badgeClassName="rounded-full bg-emerald-50 dark:bg-emerald-950/60 px-2 py-0.5 font-mono text-[11px] font-medium text-emerald-700 dark:text-emerald-400"
         actionLabel="同步记录"
         emptyLabel="暂无新增入库动态"
         kind="added"
@@ -230,9 +233,7 @@ export function MediaActivitySection({
       />
 
       <ActivityFeedPanel
-        icon={<FolderMinus className="h-4 w-4 text-rose-600 dark:text-rose-400" />}
         title="最近删除与清理"
-        badgeClassName="rounded-full bg-rose-50 dark:bg-rose-950/60 px-2 py-0.5 font-mono text-[11px] font-medium text-rose-700 dark:text-rose-400"
         actionLabel="全部记录"
         emptyLabel="暂无删除与回收记录"
         kind="deleted"

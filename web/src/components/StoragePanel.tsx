@@ -1,9 +1,15 @@
 import { useId } from 'react';
-import { Plus, Save } from 'lucide-react';
+import { Plus, RefreshCw, Save } from 'lucide-react';
 import type { AppConfig } from '../types';
 import { useSubPageTitle } from '../stores/pageTitleStore';
 import { UnsavedChangesBar } from './shared/UnsavedChangesBar';
-import { LazyModalPresence, TabPanel, UnderlineTabs, btnPrimaryCls } from './UiPrimitives';
+import {
+  LazyModalPresence,
+  TabPanel,
+  UnderlineTabs,
+  btnPrimaryCls,
+  btnSecondaryCls,
+} from './UiPrimitives';
 import { AlistTargetModal } from './storage/AlistTargetModal';
 import { AlistTargetsTab } from './storage/AlistTargetsTab';
 import { MountCheckModal } from './storage/MountCheckModal';
@@ -51,9 +57,24 @@ export function StoragePanel({
         onChange={ctrl.setTab}
         right={
           ctrl.tab === 'rclone' ? (
-            <button type="button" onClick={ctrl.openAddRclone} className={btnPrimaryCls}>
-              <Plus className="h-3.5 w-3.5" /> 添加 Rclone
-            </button>
+            <div className="flex items-center gap-2">
+              {config.rclone_targets.length > 0 && (
+                <button
+                  type="button"
+                  disabled={ctrl.refreshingRclone}
+                  onClick={() => void ctrl.refreshAllRclone()}
+                  className={btnSecondaryCls}
+                >
+                  <RefreshCw
+                    className={`h-3.5 w-3.5 ${ctrl.refreshingRclone ? 'animate-spin' : ''}`}
+                  />
+                  <span>刷新 Rclone 缓存</span>
+                </button>
+              )}
+              <button type="button" onClick={ctrl.openAddRclone} className={btnPrimaryCls}>
+                <Plus className="h-3.5 w-3.5" /> 添加 Rclone
+              </button>
+            </div>
           ) : ctrl.tab === 'alist' ? (
             <button type="button" onClick={ctrl.openAddAlist} className={btnPrimaryCls}>
               <Plus className="h-3.5 w-3.5" /> 添加 Alist
