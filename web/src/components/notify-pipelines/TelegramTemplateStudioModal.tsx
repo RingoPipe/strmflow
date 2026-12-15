@@ -736,7 +736,7 @@ export function TelegramTemplateStudioModal({
               <button
                 type="button"
                 onClick={handleStartBlank}
-                className="inline-flex items-center gap-1.5 rounded-lg border border-border-subtle bg-surface-card px-2.5 py-1 text-xs font-medium text-ink-secondary hover:border-blue-400/60 hover:text-ink-primary transition-colors"
+                className="inline-flex items-center gap-1.5 rounded-lg border border-border-subtle bg-surface-card px-2.5 py-1 text-xs font-medium text-ink-secondary hover:border-border-strong hover:text-ink-primary transition-colors"
               >
                 <FilePlus2 className="h-3.5 w-3.5" />
                 新建空白
@@ -746,7 +746,7 @@ export function TelegramTemplateStudioModal({
               type="button"
               disabled={transpiling}
               onClick={() => void handleTranspile()}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-border-subtle bg-surface-card px-2.5 py-1 text-xs font-medium text-ink-secondary hover:border-blue-400/60 hover:text-ink-primary transition-colors disabled:opacity-50"
+              className="inline-flex items-center gap-1.5 rounded-lg border border-border-subtle bg-surface-card px-2.5 py-1 text-xs font-medium text-ink-secondary hover:border-border-strong hover:text-ink-primary transition-colors disabled:opacity-50"
             >
               <RefreshCw className={`h-3.5 w-3.5 ${transpiling ? 'animate-spin' : ''}`} />
               按普通模板重新转译
@@ -823,7 +823,7 @@ export function TelegramTemplateStudioModal({
                 <button
                   type="button"
                   onClick={() => setShowVarMenu((v) => !v)}
-                  className="inline-flex h-7 items-center gap-1 rounded-md border border-border-subtle bg-surface-subtle/70 px-2.5 text-xs font-medium text-ink-info hover:border-blue-400/60 transition-colors"
+                  className="inline-flex h-7 items-center gap-1 rounded-md border border-border-subtle bg-surface-subtle/70 px-2.5 text-xs font-medium text-ink-info hover:border-border-strong transition-colors"
                 >
                   <span className="font-mono">{'{x}'}</span>
                   插入变量
@@ -914,7 +914,7 @@ export function TelegramTemplateStudioModal({
                   type="button"
                   disabled={buttonsDraft.length >= 8}
                   onClick={addButtonRow}
-                  className="inline-flex items-center gap-1 rounded-lg border border-border-subtle bg-surface-card px-2.5 py-1 text-xs font-medium text-ink-primary hover:border-blue-400/60 disabled:opacity-45 transition-colors"
+                  className="inline-flex items-center gap-1 rounded-lg border border-border-subtle bg-surface-card px-2.5 py-1 text-xs font-medium text-ink-primary hover:border-border-strong disabled:opacity-45 transition-colors"
                 >
                   <Plus className="h-3.5 w-3.5" />
                   添加一行
@@ -1050,7 +1050,7 @@ export function TelegramTemplateStudioModal({
                                         onClick={() =>
                                           updateButtonField(rowIdx, btnIdx, { url: chip.token })
                                         }
-                                        className="rounded border border-border-subtle bg-surface-card px-1.5 py-0.5 text-ink-secondary hover:border-blue-400/60 hover:text-ink-primary transition-colors"
+                                        className="rounded border border-border-subtle bg-surface-card px-1.5 py-0.5 text-ink-secondary hover:border-border-strong hover:text-ink-primary transition-colors"
                                       >
                                         填入 {chip.label}
                                       </button>
@@ -1153,7 +1153,7 @@ export function TelegramTemplateStudioModal({
                       }
                     }}
                     spellCheck={false}
-                    className="relative z-10 h-full w-full resize-none bg-transparent px-3.5 py-3 font-mono text-[12.5px] leading-[22px] text-transparent caret-slate-900 dark:caret-slate-100 selection:bg-blue-500/25 focus:outline-none overflow-auto whitespace-pre"
+                    className="relative z-10 h-full w-full resize-none bg-transparent px-3.5 py-3 font-mono text-[12.5px] leading-[22px] text-transparent caret-slate-900 dark:caret-slate-100 selection:bg-emerald-500/25 focus:outline-none overflow-auto whitespace-pre"
                   />
                 </div>
               </div>
@@ -1302,7 +1302,7 @@ export function TelegramTemplateStudioModal({
                   }
                   setShowSaveAsBar(true);
                 }}
-                className="inline-flex items-center gap-1.5 rounded-lg border border-border-subtle bg-surface-card px-2.5 py-1.5 text-xs font-medium text-ink-secondary hover:border-blue-400/60 hover:text-ink-primary transition-colors"
+                className="inline-flex items-center gap-1.5 rounded-lg border border-border-subtle bg-surface-card px-2.5 py-1.5 text-xs font-medium text-ink-secondary hover:border-border-strong hover:text-ink-primary transition-colors"
               >
                 <FolderPlus className="h-3.5 w-3.5" />
                 另存为模板

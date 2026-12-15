@@ -269,7 +269,7 @@ describe('SystemSettingsPanel', () => {
     const user = userEvent.setup();
     const { onSaveConfig } = renderSettings();
 
-    const defaultCobaltRadio = screen.getByRole('radio', { name: /瑞士蓝阶梯流/ });
+    const defaultCobaltRadio = screen.getByRole('radio', { name: /翡翠阶梯流/ });
     expect(defaultCobaltRadio).toHaveAttribute('aria-checked', 'true');
 
     const splitRadio = screen.getByRole('radio', { name: /负空间双折 S/ });

@@ -158,8 +158,7 @@ describe('TasksPanel interactive flows', () => {
     );
 
     // Live full_tree sync
-    await user.click(screen.getByRole('button', { name: '更多任务操作：4K Movies' }));
-    await user.click(await screen.findByRole('menuitem', { name: '树同步（全量目录树）' }));
+    await user.click(screen.getByRole('button', { name: '树同步' }));
     expect(await screen.findByText('运行结果 - 4K Movies (full_tree)')).toBeInTheDocument();
     const startCalls = calls.filter((c) => c.url === '/api/tasks/task-42/run/start');
     expect(startCalls[0].body).toEqual({

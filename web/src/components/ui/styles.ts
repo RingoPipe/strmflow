@@ -32,10 +32,10 @@ export const tableTdCls =
   'px-4 py-3 text-[13px] leading-snug text-ink-secondary border-b border-border-subtle align-middle tabular-nums';
 
 export const stickyActionThCls =
-  'px-4 py-2.5 text-right text-[11.5px] font-medium tracking-wide text-ink-muted bg-surface-subtle border-b border-border-subtle whitespace-nowrap md:sticky md:right-0 md:z-10 md:shadow-[-8px_0_12px_-10px_rgba(15,23,42,0.1)] dark:md:shadow-[-8px_0_12px_-10px_rgba(0,0,0,0.45)]';
+  'px-4 py-2.5 text-center text-[11.5px] font-medium tracking-wide text-ink-muted bg-surface-subtle border-b border-border-subtle whitespace-nowrap md:sticky md:right-0 md:z-10 md:shadow-[-8px_0_12px_-10px_rgba(15,23,42,0.1)] dark:md:shadow-[-8px_0_12px_-10px_rgba(0,0,0,0.45)]';
 
 export const stickyActionTdCls =
-  'px-4 py-3 text-right border-b border-border-subtle align-middle whitespace-nowrap md:sticky md:right-0 bg-surface-card group-hover/row:bg-surface-subtle/60 md:shadow-[-8px_0_12px_-10px_rgba(15,23,42,0.08)] dark:md:shadow-[-8px_0_12px_-10px_rgba(0,0,0,0.45)] transition-colors duration-150';
+  'px-4 py-3 text-center border-b border-border-subtle align-middle whitespace-nowrap md:sticky md:right-0 bg-surface-card group-hover/row:bg-surface-subtle/60 md:shadow-[-8px_0_12px_-10px_rgba(15,23,42,0.08)] dark:md:shadow-[-8px_0_12px_-10px_rgba(0,0,0,0.45)] transition-colors duration-150';
 
 // Scroll padding classes to prevent sticky headers and action columns from obscuring focused controls (WCAG 2.2 SC 2.4.11)
 export const stickyHeaderScrollCls = 'scroll-pt-16';

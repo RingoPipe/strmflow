@@ -689,7 +689,7 @@ export function TelegramChannelTab({
                         type="button"
                         onClick={() => void handleCopyToken(v.token)}
                         title={`${v.desc}（示例：${v.sample}，点击复制）`}
-                        className="inline-flex items-center gap-1 rounded-md border border-border-subtle bg-surface-card px-2 py-0.5 text-[11px] text-ink-secondary hover:border-blue-400/60 hover:text-ink-primary transition-colors"
+                        className="inline-flex items-center gap-1 rounded-md border border-border-subtle bg-surface-card px-2 py-0.5 text-[11px] text-ink-secondary hover:border-border-strong hover:text-ink-primary transition-colors"
                       >
                         <span>{v.label}</span>
                         <code className="font-mono text-[10px] text-ink-muted">{v.token}</code>

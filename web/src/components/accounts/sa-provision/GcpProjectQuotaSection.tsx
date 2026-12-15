@@ -183,7 +183,7 @@ export function GcpProjectQuotaSection({
                 onClick={() => ctrl.setSaCount(n)}
                 className={`rounded-md border px-2.5 py-1 text-xs font-medium transition-colors ${
                   ctrl.saCount === n
-                    ? 'border-indigo-500 bg-indigo-50 text-indigo-700 dark:bg-indigo-950/60 dark:text-indigo-300'
+                    ? 'border-ink-primary bg-surface-subtle text-ink-primary font-semibold'
                     : 'border-slate-200 dark:border-zinc-700 bg-surface-card text-slate-600 dark:text-zinc-300 hover:border-slate-300'
                 }`}
               >

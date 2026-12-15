@@ -43,11 +43,11 @@
     --border-success: 110 231 183;
     --surface-success-solid: 4 120 87;
 
-    --ink-info: 29 78 216;
-    --surface-info: 239 246 255;
-    --surface-info-hover: 219 234 254;
-    --border-info: 147 197 253;
-    --surface-info-solid: 29 78 216;
+    --ink-info: 4 120 87;
+    --surface-info: 236 253 245;
+    --surface-info-hover: 209 250 229;
+    --border-info: 167 243 208;
+    --surface-info-solid: 4 120 87;
     --surface-accent: 23 23 25;
     --surface-accent-hover: 45 45 50;
     --ink-accent: 255 255 255;
@@ -176,11 +176,11 @@
     --border-success: 50 98 82;
     --surface-success-solid: 27 118 86;
 
-    --ink-info: 143 186 238;
-    --surface-info: 30 44 66;
-    --surface-info-hover: 40 58 88;
-    --border-info: 62 90 134;
-    --surface-info-solid: 51 98 178;
+    --ink-info: 74 214 156;
+    --surface-info: 22 48 40;
+    --surface-info-hover: 32 66 55;
+    --border-info: 50 98 82;
+    --surface-info-solid: 27 118 86;
     --surface-accent: 237 237 239;
     --surface-accent-hover: 255 255 255;
     --ink-accent: 11 11 13;
@@ -601,6 +601,15 @@
 
 .switch-thumb-jelly-off {
   animation: switch-jelly-off 240ms var(--ease-spring) forwards;
+}
+
+.sf-no-scrollbar {
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+}
+
+.sf-no-scrollbar::-webkit-scrollbar {
+  display: none;
 }
 
 @media (prefers-reduced-motion: reduce) {

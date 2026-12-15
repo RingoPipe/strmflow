@@ -368,8 +368,7 @@ test.describe('Tasks panel E2E flows', () => {
     await expect(archiveSwitch).toHaveAttribute('aria-checked', 'true');
 
     // Run tree sync successfully and verify report modal
-    await moviesRow.getByRole('button', { name: '更多任务操作：Movies 4K Sync' }).click();
-    await page.getByRole('menuitem', { name: '树同步（全量目录树）' }).click();
+    await moviesRow.getByRole('button', { name: '树同步' }).click();
     const reportDialog = page.getByRole('dialog');
     await expect(reportDialog.getByText('运行结果 - Movies 4K Sync (full_tree)')).toBeVisible();
     await expect(reportDialog.getByText('+ /data/strm/Movies/Dune.strm')).toBeVisible();
@@ -377,7 +376,8 @@ test.describe('Tasks panel E2E flows', () => {
     await expect(reportDialog).toHaveCount(0);
 
     // Trigger failing incremental action and verify API error toast feedback
-    await moviesRow.getByRole('button', { name: '增量' }).click();
+    await moviesRow.getByRole('button', { name: '更多任务操作：Movies 4K Sync' }).click();
+    await page.getByRole('menuitem', { name: '增量同步（拉取最新变更）' }).click();
     await expect(page.getByTestId('toast-alert-region')).toContainText(
       'Google Drive API quota exceeded'
     );

@@ -1,4 +1,4 @@
-import { Copy, Edit3, FlaskConical, FolderSearch, GitBranch, Trash2 } from 'lucide-react';
+import { Copy, Edit3, FlaskConical, FolderSearch, RefreshCw, Trash2 } from 'lucide-react';
 import type { SyncTask, SyncTriggerMode } from '../../../types';
 import { tasksApi } from '../../../api/tasks';
 import { runMutation } from '../../../utils/runMutation';
@@ -49,11 +49,11 @@ export function TaskActionsCell({
     ...(task.drive_id
       ? [
           {
-            key: 'full-tree',
-            label: '树同步（全量目录树）',
-            icon: <GitBranch className="h-3.5 w-3.5" aria-hidden="true" />,
+            key: 'incremental',
+            label: '增量同步（拉取最新变更）',
+            icon: <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />,
             disabled: isTaskBusy,
-            onSelect: () => onRunTask(task, 'full_tree', false),
+            onSelect: () => onRunTask(task, 'incremental_api', false),
           },
           {
             key: 'dry-tree',
@@ -120,16 +120,16 @@ export function TaskActionsCell({
 
   return (
     <td className={`${stickyActionTdCls} border-b-0`}>
-      <div className="inline-flex items-center justify-end gap-1.5">
+      <div className="inline-flex items-center justify-center gap-1.5">
         {task.drive_id ? (
           <button
             type="button"
-            title="仅拉取网盘最新变更并增量同步"
+            title="按本地目录树全量对齐生成 STRM"
             disabled={isTaskBusy}
-            onClick={() => onRunTask(task, 'incremental_api', false)}
+            onClick={() => onRunTask(task, 'full_tree', false)}
             className={btnGhostCls}
           >
-            增量
+            树同步
           </button>
         ) : task.local_mount_root ? (
           <button

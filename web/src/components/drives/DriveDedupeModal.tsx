@@ -360,7 +360,7 @@ export function DriveDedupeModal({ ctrl }: { ctrl: DriveTreeController }) {
                   }}
                   className={`text-left rounded-lg border px-3 py-2 transition-colors ${
                     active
-                      ? 'border-blue-500 bg-blue-50/70 dark:bg-blue-950/40'
+                      ? 'border-ink-primary bg-surface-subtle sf-row-selected'
                       : 'border-slate-200 dark:border-zinc-800 hover:border-slate-300'
                   }`}
                 >

@@ -297,7 +297,7 @@ export function AccountsListTab({
               <th scope="col" className={tableThCls}>
                 调度状态
               </th>
-              <th scope="col" className={`${tableThCls} text-right w-28`}>
+              <th scope="col" className={`${tableThCls} text-center w-28`}>
                 操作
               </th>
             </tr>

@@ -179,8 +179,8 @@ export function AccountTableRow({
           )}
         </div>
       </td>
-      <td className={`${tableTdCls} border-b-0 text-right whitespace-nowrap`}>
-        <div className="inline-flex items-center justify-end gap-1">
+      <td className={`${tableTdCls} border-b-0 text-center whitespace-nowrap`}>
+        <div className="inline-flex items-center justify-center gap-1">
           <button
             type="button"
             onClick={() => onEdit(account)}

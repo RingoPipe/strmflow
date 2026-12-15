@@ -51,16 +51,16 @@ describe('brandIcons and brandIconStore', () => {
   it('generates distinct light and dark flat SVG palettes without gradients', () => {
     const lightLoop = buildBrandIconSvgString('monochrome-loop', 'light');
     const darkLoop = buildBrandIconSvgString('monochrome-loop', 'dark');
-    expect(lightLoop).toContain('fill="#F1F5F9"');
-    expect(lightLoop).toContain('stroke="#CBD5E1"');
-    expect(darkLoop).toContain('fill="#1E293B"');
-    expect(darkLoop).toContain('fill="#F8FAFC"');
+    expect(lightLoop).toContain('fill="#F4F4F5"');
+    expect(lightLoop).toContain('stroke="#D4D4D8"');
+    expect(darkLoop).toContain('fill="#1C1E23"');
+    expect(darkLoop).toContain('fill="#F4F4F5"');
     expect(lightLoop).not.toContain('Gradient');
 
     const lightCobalt = buildBrandIconSvgString('swiss-cobalt', 'light');
     const darkCobalt = buildBrandIconSvgString('swiss-cobalt', 'dark');
-    expect(lightCobalt).toContain('fill="#2563EB"');
-    expect(darkCobalt).toContain('fill="#3B82F6"');
+    expect(lightCobalt).toContain('fill="#059669"');
+    expect(darkCobalt).toContain('fill="#10B981"');
 
     const uri = buildBrandIconDataUri('swiss-cobalt', 'dark');
     expect(uri.startsWith('data:image/svg+xml,')).toBe(true);
@@ -77,10 +77,10 @@ describe('brandIcons and brandIconStore', () => {
     expect(getBrandIcon()).toBe('monochrome-loop');
     expect(localStorage.getItem(BRAND_ICON_STORAGE_KEY)).toBe('monochrome-loop');
     const fav = document.getElementById('strmflow-favicon-svg') as HTMLLinkElement | null;
-    expect(fav?.href).toContain(encodeURIComponent('#F1F5F9'));
+    expect(fav?.href).toContain(encodeURIComponent('#F4F4F5'));
 
     syncDocumentFavicon('monochrome-loop', true);
-    expect(fav?.href).toContain(encodeURIComponent('#1E293B'));
+    expect(fav?.href).toContain(encodeURIComponent('#1C1E23'));
 
     document.documentElement.classList.add('dark');
     act(() => {
@@ -88,7 +88,7 @@ describe('brandIcons and brandIconStore', () => {
     });
     expect(getBrandIcon()).toBe('kinetic-play');
     expect(localStorage.getItem(BRAND_ICON_STORAGE_KEY)).toBe('monochrome-loop');
-    expect(fav?.href).toContain(encodeURIComponent('#0F172A'));
+    expect(fav?.href).toContain(encodeURIComponent('#14171A'));
 
     rerender(<BrandLogo variant="split-s" />);
     expect(container.querySelector('svg')?.getAttribute('data-brand-icon')).toBe('split-s');
