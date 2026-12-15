@@ -480,7 +480,7 @@ export const Checkbox = forwardRef<HTMLInputElement, CheckboxProps>(function Che
         ref={ref}
         type="checkbox"
         disabled={disabled}
-        className={`h-4 w-4 rounded border-control-border text-blue-600 disabled:opacity-30${
+        className={`h-4 w-4 rounded border-control-border accent-emerald-600 dark:accent-emerald-400 text-ink-success disabled:opacity-30${
           className ? ` ${className}` : ''
         }`}
         {...rest}

@@ -46,7 +46,7 @@ export function OutboundWebhooksTab({
             </th>
           </tr>
         </thead>
-        <tbody>
+        <tbody className="sf-tbody">
           {webhooks.length === 0 ? (
             <tr>
               <td colSpan={6} className="py-10 text-center text-xs text-ink-muted">

@@ -85,7 +85,7 @@ export function AuditResultsTable({
                     <span
                       className={`rounded px-1.5 py-0.5 text-[10px] font-medium ${
                         isSa
-                          ? 'bg-indigo-50 text-indigo-700 dark:bg-indigo-950/60 dark:text-indigo-300'
+                          ? 'border border-border-default bg-surface-subtle text-ink-secondary'
                           : 'bg-slate-100 text-slate-600 dark:bg-zinc-800 dark:text-zinc-300'
                       }`}
                     >

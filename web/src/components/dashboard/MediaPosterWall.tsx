@@ -1,4 +1,4 @@
-import { memo, useMemo, useState } from 'react';
+import { memo, useEffect, useMemo, useRef, useState } from 'react';
 import { ExternalLink, Film, Star } from 'lucide-react';
 import type { DashboardMediaResp, ModuleTabKey } from '../../types';
 import { Skeleton, btnSecondaryCls } from '../UiPrimitives';
@@ -20,11 +20,28 @@ export const MediaPosterWall = memo(function MediaPosterWall({
   const [selectedLib, setSelectedLib] = useState<string>('ALL');
   const [wallExpanded, setWallExpanded] = useState(false);
   const [posterErrIds, setPosterErrIds] = useState<Record<string, boolean>>({});
+  const stripRef = useRef<HTMLDivElement>(null);
 
   const visibleWall = useMemo(
     () => filterVisibleWall(mediaData, selectedLib),
     [mediaData, selectedLib]
   );
+
+  useEffect(() => {
+    const el = stripRef.current;
+    if (!el || wallExpanded) return;
+    const handleWheel = (event: WheelEvent) => {
+      if (el.scrollWidth <= el.clientWidth) return;
+      if (Math.abs(event.deltaY) <= Math.abs(event.deltaX)) return;
+      const atStart = el.scrollLeft <= 0;
+      const atEnd = el.scrollLeft + el.clientWidth >= el.scrollWidth - 1;
+      if ((event.deltaY < 0 && atStart) || (event.deltaY > 0 && atEnd)) return;
+      event.preventDefault();
+      el.scrollLeft += event.deltaY;
+    };
+    el.addEventListener('wheel', handleWheel, { passive: false });
+    return () => el.removeEventListener('wheel', handleWheel);
+  }, [wallExpanded, visibleWall.length]);
 
   return (
     <section className="space-y-3">
@@ -117,10 +134,11 @@ export const MediaPosterWall = memo(function MediaPosterWall({
           <div className="py-8 text-center text-sm text-ink-muted">该媒体库暂无入库项目</div>
         ) : (
           <div
+            ref={stripRef}
             className={
               wallExpanded
                 ? 'grid grid-cols-3 sm:grid-cols-5 md:grid-cols-6 lg:grid-cols-8 xl:grid-cols-10 gap-3.5'
-                : 'flex gap-3.5 overflow-x-auto pb-1.5'
+                : 'flex gap-3.5 overflow-x-auto sf-no-scrollbar pb-0.5'
             }
           >
             {visibleWall.map((item) => {

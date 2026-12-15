@@ -199,8 +199,8 @@ export function FilePaneTable({ ctrl }: { ctrl: FilePaneController }) {
           }}
           className={`max-h-[62vh] min-h-[260px] overflow-y-auto select-none ${stickyHeaderScrollCls}`}
         >
-          <thead className="sticky top-0 z-10 bg-surface-subtle/95 border-b border-slate-200 dark:border-zinc-800">
-            <tr className="text-[11px] font-semibold text-ink-muted">
+          <thead className="sticky top-0 z-10 bg-surface-subtle/95 border-b border-border-subtle">
+            <tr className="text-[11px] font-medium text-ink-muted">
               <th scope="col" className="w-11 lg:w-10 px-0 lg:px-2 py-0 lg:py-1.5 text-center">
                 <Checkbox
                   aria-label="全选当前目录"
@@ -214,7 +214,7 @@ export function FilePaneTable({ ctrl }: { ctrl: FilePaneController }) {
                 <button
                   type="button"
                   onClick={() => toggleSort('name')}
-                  className="inline-flex items-center gap-1 min-h-[44px] min-w-[44px] lg:min-h-6 lg:min-w-6 hover:text-slate-800 dark:hover:text-zinc-200"
+                  className="inline-flex items-center gap-1 min-h-[44px] min-w-[44px] lg:min-h-6 lg:min-w-6 hover:text-ink-primary"
                 >
                   名称
                   {sortKey === 'name' ? (
@@ -232,7 +232,7 @@ export function FilePaneTable({ ctrl }: { ctrl: FilePaneController }) {
                 <button
                   type="button"
                   onClick={() => toggleSort('size')}
-                  className="inline-flex items-center justify-end gap-1 min-h-[44px] min-w-[44px] lg:min-h-6 lg:min-w-6 hover:text-slate-800 dark:hover:text-zinc-200"
+                  className="inline-flex items-center justify-end gap-1 min-h-[44px] min-w-[44px] lg:min-h-6 lg:min-w-6 hover:text-ink-primary"
                 >
                   大小
                   {sortKey === 'size' &&
@@ -244,7 +244,7 @@ export function FilePaneTable({ ctrl }: { ctrl: FilePaneController }) {
                   <button
                     type="button"
                     onClick={() => toggleSort('modified_time')}
-                    className="inline-flex items-center justify-center gap-1 min-h-[44px] min-w-[44px] lg:min-h-6 lg:min-w-6 hover:text-slate-800 dark:hover:text-zinc-200"
+                    className="inline-flex items-center justify-center gap-1 min-h-[44px] min-w-[44px] lg:min-h-6 lg:min-w-6 hover:text-ink-primary"
                   >
                     修改时间
                     {sortKey === 'modified_time' &&
@@ -297,12 +297,10 @@ export function FilePaneTable({ ctrl }: { ctrl: FilePaneController }) {
                       <FolderPlus className="h-5 w-5" />
                     </div>
                     <div className="space-y-1">
-                      <div className="text-sm font-semibold text-slate-800 dark:text-zinc-100">
-                        本地目录尚未创建
-                      </div>
+                      <div className="text-sm font-semibold text-ink-primary">本地目录尚未创建</div>
                       <p className="text-xs text-ink-muted leading-relaxed">
                         当前根目录{' '}
-                        <code className="rounded bg-slate-100 dark:bg-zinc-800 px-1.5 py-0.5 font-mono text-[11px] text-slate-700 dark:text-zinc-200">
+                        <code className="rounded bg-surface-subtle border border-border-subtle px-1.5 py-0.5 font-mono text-[11px] text-ink-secondary">
                           {activeMedium.root_path}
                         </code>{' '}
                         在磁盘上不存在。您可以立即初始化该目录，或选择添加其他本地目录。

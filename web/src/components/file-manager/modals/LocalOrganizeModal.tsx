@@ -112,7 +112,7 @@ export function LocalOrganizeModal({
               type="checkbox"
               checked={cleanEmptyDirs}
               onChange={(e) => setCleanEmptyDirs(e.target.checked)}
-              className="rounded border-slate-300 text-blue-600"
+              className="rounded border-control-border accent-emerald-600 dark:accent-emerald-400"
             />
             清理空目录
           </label>
@@ -121,7 +121,7 @@ export function LocalOrganizeModal({
               type="checkbox"
               checked={cleanOrphanMetas}
               onChange={(e) => setCleanOrphanMetas(e.target.checked)}
-              className="rounded border-slate-300 text-blue-600"
+              className="rounded border-control-border accent-emerald-600 dark:accent-emerald-400"
             />
             清理孤儿元数据（自动保护剧根 tvshow.nfo / poster.jpg）
           </label>
@@ -130,7 +130,7 @@ export function LocalOrganizeModal({
               type="checkbox"
               checked={cleanZeroFiles}
               onChange={(e) => setCleanZeroFiles(e.target.checked)}
-              className="rounded border-slate-300 text-blue-600"
+              className="rounded border-control-border accent-emerald-600 dark:accent-emerald-400"
             />
             清理 0 字节残缺文件
           </label>

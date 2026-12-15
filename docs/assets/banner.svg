@@ -5,37 +5,37 @@
     </pattern>
   </defs>
 
-  <rect width="1280" height="320" rx="20" fill="#0B1120"/>
+  <rect width="1280" height="320" rx="20" fill="#0A0A0C"/>
   <rect width="1280" height="320" rx="20" fill="url(#swiss-grid)"/>
-  <rect x="1" y="1" width="1278" height="318" rx="19" fill="none" stroke="#1E293B" stroke-width="1.5"/>
+  <rect x="1" y="1" width="1278" height="318" rx="19" fill="none" stroke="#1F2428" stroke-width="1.5"/>
 
-  <g opacity="0.07" transform="translate(960, 44) scale(3.6)">
-    <path d="M15 15H41L35 24H15V15Z" fill="#60A5FA"/>
+  <g opacity="0.08" transform="translate(960, 44) scale(3.6)">
+    <path d="M15 15H41L35 24H15V15Z" fill="#34D399"/>
     <path d="M23 28H49L43 37H17L23 28Z" fill="#FFFFFF"/>
-    <path d="M15 41H36L30 50H15V41Z" fill="#60A5FA"/>
+    <path d="M15 41H36L30 50H15V41Z" fill="#34D399"/>
   </g>
 
   <g transform="translate(88, 96) scale(2)">
-    <rect width="64" height="64" rx="15" fill="#2563EB"/>
+    <rect width="64" height="64" rx="15" fill="#059669"/>
     <path d="M15 15H41L35 24H15V15Z" fill="#FFFFFF"/>
     <path d="M23 28H49L43 37H17L23 28Z" fill="#FFFFFF"/>
-    <path d="M15 41H36L30 50H15V41Z" fill="#BFDBFE"/>
+    <path d="M15 41H36L30 50H15V41Z" fill="#A7F3D0"/>
   </g>
 
   <text x="256" y="148" fill="#F8FAFC" font-family="Inter, Segoe UI, -apple-system, BlinkMacSystemFont, sans-serif" font-size="64" font-weight="800" letter-spacing="-1.6">StrmFlow</text>
   <text x="258" y="192" fill="#94A3B8" font-family="Inter, Segoe UI, -apple-system, BlinkMacSystemFont, sans-serif" font-size="21" font-weight="500">Cloud Drive Tree Monitor &amp; High-Speed .strm Orchestration Engine</text>
 
   <g transform="translate(258, 218)" font-family="Inter, Segoe UI, sans-serif" font-size="13.5" font-weight="600">
-    <rect x="0" y="0" width="124" height="32" rx="8" fill="#131C31" stroke="#26334D" stroke-width="1"/>
-    <text x="62" y="21" text-anchor="middle" fill="#CBD5E1">Rust + React</text>
+    <rect x="0" y="0" width="124" height="32" rx="8" fill="#141417" stroke="#27272A" stroke-width="1"/>
+    <text x="62" y="21" text-anchor="middle" fill="#D4D4D8">Rust + React</text>
 
-    <rect x="136" y="0" width="146" height="32" rx="8" fill="#131C31" stroke="#26334D" stroke-width="1"/>
-    <text x="209" y="21" text-anchor="middle" fill="#CBD5E1">Single Binary</text>
+    <rect x="136" y="0" width="146" height="32" rx="8" fill="#141417" stroke="#27272A" stroke-width="1"/>
+    <text x="209" y="21" text-anchor="middle" fill="#D4D4D8">Single Binary</text>
 
-    <rect x="294" y="0" width="168" height="32" rx="8" fill="#131C31" stroke="#26334D" stroke-width="1"/>
-    <text x="378" y="21" text-anchor="middle" fill="#CBD5E1">SQLite WAL Tree</text>
+    <rect x="294" y="0" width="168" height="32" rx="8" fill="#141417" stroke="#27272A" stroke-width="1"/>
+    <text x="378" y="21" text-anchor="middle" fill="#D4D4D8">SQLite WAL Tree</text>
 
-    <rect x="474" y="0" width="204" height="32" rx="8" fill="#131C31" stroke="#26334D" stroke-width="1"/>
-    <text x="576" y="21" text-anchor="middle" fill="#CBD5E1">Emby · Rclone · DAG</text>
+    <rect x="474" y="0" width="204" height="32" rx="8" fill="#141417" stroke="#27272A" stroke-width="1"/>
+    <text x="576" y="21" text-anchor="middle" fill="#D4D4D8">Emby · Rclone · DAG</text>
   </g>
 </svg>

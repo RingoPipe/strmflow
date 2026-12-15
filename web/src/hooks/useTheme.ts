@@ -1,7 +1,7 @@
 import { type SetStateAction, useCallback, useEffect, useRef, useState } from 'react';
 import { getBrandIcon, syncDocumentFavicon } from '../stores/brandIconStore';
 
-export type ThemeId = 'fog-light' | 'warm-alabaster' | 'carbon-dark' | 'soft-graphite';
+export type ThemeId = 'fog-light' | 'mist-light' | 'carbon-dark' | 'soft-graphite';
 
 export interface ThemePresetMeta {
   id: ThemeId;
@@ -20,19 +20,19 @@ export interface ThemePresetMeta {
 export const THEME_PRESETS: readonly ThemePresetMeta[] = [
   {
     id: 'fog-light',
-    name: '柔雾白',
-    desc: '纯净中性浅灰阶梯，清爽耐看',
+    name: '浅灰白',
+    desc: '纯中性浅灰阶梯，清爽利落',
     isDark: false,
     themeColor: '#fafafa',
     swatches: { bg: '#fafafa', rail: '#f4f4f5', card: '#ffffff', accent: '#171719' },
   },
   {
-    id: 'warm-alabaster',
-    name: '微暖石',
-    desc: '极轻暖纸底色，柔和低反光',
+    id: 'mist-light',
+    name: '柔雾白',
+    desc: '清透矿石雾白，轻盈舒缓',
     isDark: false,
-    themeColor: '#f6f5f2',
-    swatches: { bg: '#f6f5f2', rail: '#efeeea', card: '#ffffff', accent: '#1c1b19' },
+    themeColor: '#f7faf8',
+    swatches: { bg: '#f7faf8', rail: '#f0f4f2', card: '#ffffff', accent: '#141816' },
   },
   {
     id: 'carbon-dark',
@@ -85,7 +85,7 @@ export function isDarkTheme(id: ThemeId): boolean {
 function parseStoredTheme(raw: string | null): ThemeId | null {
   if (
     raw === 'fog-light' ||
-    raw === 'warm-alabaster' ||
+    raw === 'mist-light' ||
     raw === 'carbon-dark' ||
     raw === 'soft-graphite'
   ) {
@@ -94,7 +94,7 @@ function parseStoredTheme(raw: string | null): ThemeId | null {
   if (raw === 'dark') {
     return 'carbon-dark';
   }
-  if (raw === 'light') {
+  if (raw === 'light' || raw === 'warm-alabaster') {
     return 'fog-light';
   }
   return null;
@@ -114,7 +114,7 @@ function readRememberedVariant(kind: 'light' | 'dark'): ThemeId {
     if (kind === 'dark' && (raw === 'carbon-dark' || raw === 'soft-graphite')) {
       return raw;
     }
-    if (kind === 'light' && (raw === 'fog-light' || raw === 'warm-alabaster')) {
+    if (kind === 'light' && (raw === 'fog-light' || raw === 'mist-light')) {
       return raw;
     }
   } catch {

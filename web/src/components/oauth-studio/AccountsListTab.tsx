@@ -1,5 +1,4 @@
 import { useCallback, useMemo, useState } from 'react';
-import { Plus, ShieldOff } from 'lucide-react';
 import type {
   AccountHealthSnapshot,
   AccountPool,
@@ -12,13 +11,13 @@ import { drivesApi } from '../../api/drives';
 import { getErrorMessage } from '../../utils/error';
 import { runMutation } from '../../utils/runMutation';
 import {
+  CapsuleBar,
   Checkbox,
-  Panel,
+  MetricStrip,
+  MetricStripCell,
+  RingGauge,
   ScrollableTable,
-  Toolbar,
   btnGhostCls,
-  btnPrimaryCls,
-  btnSecondaryCls,
   tableThCls,
   useConfirm,
 } from '../UiPrimitives';
@@ -55,8 +54,8 @@ export function AccountsListTab({
   accountHealth,
   drives,
   listState,
-  onOpenAddModal,
-  onOpenAuditModal,
+  onOpenAddModal: _onOpenAddModal,
+  onOpenAuditModal: _onOpenAuditModal,
   onEditAccount,
   onOpenDirectCleanup,
   onDiscoveredDrives,
@@ -158,53 +157,115 @@ export function AccountsListTab({
     [confirmDialog, notify, onRefreshAll]
   );
 
+  const healthStats = useMemo(() => {
+    let healthy = 0;
+    let cooling = 0;
+    let dead = 0;
+    for (const acc of accounts) {
+      const st = healthMap.get(acc.id)?.status ?? 'healthy';
+      if (st === 'dead') dead += 1;
+      else if (st === 'cooling') cooling += 1;
+      else healthy += 1;
+    }
+    const total = Math.max(accounts.length, 1);
+    const healthyPct = accounts.length === 0 ? 100 : Number(((healthy / total) * 100).toFixed(1));
+    const pooledIds = new Set(pools.flatMap((p) => p.account_ids));
+    const pooledCount = accounts.filter((a) => pooledIds.has(a.id)).length;
+    const pooledPct = accounts.length === 0 ? 0 : Math.round((pooledCount / total) * 100);
+    return { healthy, cooling, dead, healthyPct, pooledCount, pooledPct };
+  }, [accounts, healthMap, pools]);
+
   return (
-    <>
-      <Toolbar
-        left={
-          <span className="text-xs text-ink-muted">
-            已绑定 <b>{accounts.length}</b> 个 Google 授权凭证（支持 OAuth 与 Service Account
-            混编号池）
-          </span>
-        }
-        right={
-          <div className="inline-flex flex-wrap items-center gap-2">
-            <button
-              type="button"
-              disabled={accounts.length === 0}
-              onClick={onOpenAuditModal}
-              className={btnSecondaryCls}
-              title="并发检测全部账号令牌状态并清理"
-            >
-              <ShieldOff className="h-3.5 w-3.5 text-amber-600" /> 检测无效账号
-            </button>
-            <button type="button" onClick={onOpenAddModal} className={btnPrimaryCls}>
-              <Plus className="h-3.5 w-3.5" /> 添加 OAuth 账号
-            </button>
-          </div>
-        }
+    <div className="space-y-4">
+      <MetricStrip columns={4}>
+        <MetricStripCell
+          label="凭证总数"
+          value={accounts.length}
+          sub={`OAuth ${listState.oauthAccountsCount} · SA ${listState.saAccountsCount}`}
+        />
+        <MetricStripCell
+          label="号池健康度"
+          topRight={
+            <span className="font-mono text-[11px] text-ink-success tabular-nums">
+              {healthStats.healthy} / {accounts.length}
+            </span>
+          }
+          value={
+            <>
+              {healthStats.healthyPct}
+              <span className="ml-0.5 text-xs font-normal text-ink-muted">%</span>
+            </>
+          }
+          right={
+            <CapsuleBar
+              title={`${healthStats.healthy} 健康 · ${healthStats.cooling} 冷却 · ${healthStats.dead} 失效`}
+              segments={
+                accounts.length === 0
+                  ? [{ key: 'empty', percent: 100, tone: 'neutral' }]
+                  : [
+                      {
+                        key: 'good',
+                        percent: (healthStats.healthy / accounts.length) * 100,
+                        tone: 'good',
+                      },
+                      {
+                        key: 'warn',
+                        percent: (healthStats.cooling / accounts.length) * 100,
+                        tone: 'warn',
+                      },
+                      {
+                        key: 'bad',
+                        percent: (healthStats.dead / accounts.length) * 100,
+                        tone: 'bad',
+                      },
+                    ]
+              }
+            />
+          }
+        />
+        <MetricStripCell
+          label="入池编排覆盖"
+          value={
+            <>
+              {healthStats.pooledCount}
+              <span className="text-xs font-normal text-ink-muted">/{accounts.length}</span>
+            </>
+          }
+          right={
+            <span className="inline-flex items-center gap-1.5">
+              <span className="font-mono text-[11px] text-ink-muted tabular-nums">
+                {healthStats.pooledPct}%
+              </span>
+              <RingGauge
+                percent={healthStats.pooledPct}
+                size={19}
+                tone="good"
+                title={`已入池占比 ${healthStats.pooledPct}%`}
+              />
+            </span>
+          }
+        />
+        <MetricStripCell
+          label="冷却 / 失效凭证"
+          value={healthStats.cooling + healthStats.dead}
+          sub={`冷却 ${healthStats.cooling} · 失效 ${healthStats.dead}`}
+        />
+      </MetricStrip>
+
+      <AccountListFilters
+        totalAccountsCount={accounts.length}
+        oauthAccountsCount={listState.oauthAccountsCount}
+        saAccountsCount={listState.saAccountsCount}
+        pools={pools}
+        typeFilter={listState.accTypeFilter}
+        poolFilter={listState.accPoolFilter}
+        search={listState.accSearch}
+        onTypeFilterChange={listState.setTypeFilter}
+        onPoolFilterChange={listState.setPoolFilter}
+        onSearchChange={listState.setSearch}
       />
 
-      <Panel noPad>
-        <AccountListFilters
-          totalAccountsCount={accounts.length}
-          oauthAccountsCount={listState.oauthAccountsCount}
-          saAccountsCount={listState.saAccountsCount}
-          pools={pools}
-          typeFilter={listState.accTypeFilter}
-          poolFilter={listState.accPoolFilter}
-          search={listState.accSearch}
-          onTypeFilterChange={listState.setTypeFilter}
-          onPoolFilterChange={listState.setPoolFilter}
-          onSearchChange={listState.setSearch}
-        />
-
-        <SelectedSaBatchBar
-          selectedCount={listState.liveSelectedSas.length}
-          onOpenCleanup={() => onOpenDirectCleanup(listState.liveSelectedSas)}
-          onClearSelection={listState.clearSaSelection}
-        />
-
+      <div className="rounded-[14px] border border-border-default surface-card overflow-hidden">
         <ScrollableTable label="已授权账号列表">
           <thead>
             <tr>
@@ -222,27 +283,26 @@ export function AccountsListTab({
                       : '本页无 SA 账号'
                   }
                   onChange={(e) => listState.toggleAllPagedSas(e.target.checked)}
-                  className="text-indigo-600 focus-visible:ring-indigo-500"
                 />
               </th>
               <th scope="col" className={tableThCls}>
-                备注名称
+                备注名称 / 类型
               </th>
               <th scope="col" className={tableThCls}>
-                账号邮箱
+                账号邮箱 / GCP 项目
               </th>
               <th scope="col" className={tableThCls}>
-                权限 / QPS
+                权限与配额
               </th>
               <th scope="col" className={tableThCls}>
                 调度状态
               </th>
-              <th scope="col" className={`${tableThCls} text-right`}>
+              <th scope="col" className={`${tableThCls} text-center w-28`}>
                 操作
               </th>
             </tr>
           </thead>
-          <tbody>
+          <tbody className="sf-tbody">
             {listState.filteredAccounts.length === 0 ? (
               <tr>
                 <td colSpan={6} className="py-12 text-center text-xs text-ink-muted">
@@ -298,7 +358,13 @@ export function AccountsListTab({
           onPageChange={listState.setPage}
           onPageSizeChange={listState.setPageSize}
         />
-      </Panel>
-    </>
+      </div>
+
+      <SelectedSaBatchBar
+        selectedCount={listState.liveSelectedSas.length}
+        onOpenCleanup={() => onOpenDirectCleanup(listState.liveSelectedSas)}
+        onClearSelection={listState.clearSaSelection}
+      />
+    </div>
   );
 }

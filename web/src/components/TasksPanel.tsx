@@ -76,7 +76,7 @@ export function TasksPanel({
   };
 
   return (
-    <div className="space-y-4">
+    <div className="space-y-5">
       <TasksListTable
         tasks={tasks}
         filtered={editor.filtered}
@@ -84,6 +84,7 @@ export function TasksPanel({
         pools={pools}
         accounts={accounts}
         activeJobs={activeJobs}
+        debounceSeconds={config.server.debounce_seconds}
         kw={editor.kw}
         statusFilter={editor.statusFilter}
         driveFilter={editor.driveFilter}

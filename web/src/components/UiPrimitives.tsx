@@ -15,6 +15,33 @@ export {
 } from './ui/styles';
 
 export { Toolbar, Panel } from './ui/Layout';
+export { PageHeader } from './ui/PageHeader';
+export type { PageHeaderProps } from './ui/PageHeader';
+export {
+  MetaTag,
+  StatusDotLabel,
+  MetricStrip,
+  MetricStripCell,
+  CapsuleBar,
+  RingGauge,
+  MicroSparkline,
+  DeliveryDotMatrix,
+  ActivityPulseStrip,
+  FormattedPath,
+  SegmentedControl,
+  FloatingActionDock,
+  RowActionMenu,
+} from './ui/PrecisionPrimitives';
+export type {
+  MetaTagProps,
+  StatusTone,
+  StatusDotLabelProps,
+  MetricStripProps,
+  MetricStripCellProps,
+  CapsuleSegment,
+  SegmentedOption,
+  RowActionItem,
+} from './ui/PrecisionPrimitives';
 
 export { UnderlineTabs, TabPanel } from './ui/UnderlineTabs';
 export type { UnderlineTabItem } from './ui/UnderlineTabs';

@@ -1,8 +1,7 @@
 import { useMemo } from 'react';
 import type { AccountPool, ActiveJob, DriveRecord, GoogleAccount } from '../../../types';
 import { buildCarrierLookupIndex } from '../../../utils/streamCalibration';
-import { Panel, ScrollableTable, stickyActionThCls, tableThCls } from '../../UiPrimitives';
-import { stickyActionScrollCls } from '../../ui/styles';
+import { ScrollableTable, stickyActionThCls, tableThCls } from '../../UiPrimitives';
 import { DriveListRow } from './DriveListRow';
 import { buildDriveRowViewModel, resolveDriveCarrierMeta } from './driveListHelpers';
 import type { DriveCarrierMeta, DriveRowActionHandlers, PendingDriveJob } from './driveListTypes';
@@ -36,8 +35,8 @@ export function DrivesListTable({
   }, [drives, accounts, pools]);
 
   return (
-    <Panel noPad>
-      <ScrollableTable label="网盘列表" className={stickyActionScrollCls}>
+    <div className="rounded-[14px] border border-border-default surface-card overflow-hidden">
+      <ScrollableTable label="网盘列表">
         <thead>
           <tr>
             <th scope="col" className={tableThCls}>
@@ -55,12 +54,12 @@ export function DrivesListTable({
             <th scope="col" className={tableThCls}>
               备注
             </th>
-            <th scope="col" className={stickyActionThCls}>
+            <th scope="col" className={`${stickyActionThCls} w-28`}>
               操作
             </th>
           </tr>
         </thead>
-        <tbody>
+        <tbody className="sf-tbody">
           {drives.length === 0 ? (
             <tr>
               <td colSpan={6} className="py-12 text-center text-xs text-ink-muted">
@@ -89,6 +88,6 @@ export function DrivesListTable({
           )}
         </tbody>
       </ScrollableTable>
-    </Panel>
+    </div>
   );
 }

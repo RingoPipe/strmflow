@@ -84,7 +84,7 @@ export function ViewSkeleton() {
         {[0, 1, 2, 3].map((idx) => (
           <div
             key={idx}
-            className="rounded-xl border border-slate-200/80 dark:border-zinc-800/90 surface-card p-5 space-y-3"
+            className="rounded-xl border border-border-default surface-card p-5 space-y-3"
           >
             <div className="flex items-center justify-between">
               <Skeleton className="h-3.5 w-24" />
@@ -95,7 +95,7 @@ export function ViewSkeleton() {
           </div>
         ))}
       </div>
-      <div className="rounded-xl border border-slate-200/80 dark:border-zinc-800/90 surface-card p-5 space-y-3.5">
+      <div className="rounded-xl border border-border-default surface-card p-5 space-y-3.5">
         <Skeleton className="h-4 w-44" />
         <div className="space-y-2.5 pt-1">
           <Skeleton className="h-10 w-full rounded-lg" />

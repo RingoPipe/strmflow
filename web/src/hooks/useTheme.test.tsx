@@ -103,15 +103,25 @@ describe('useTheme', () => {
     expect(localStorage.getItem('strmflow_theme')).toBe('fog-light');
   });
 
+  it('migrates legacy warm-alabaster storage to fog-light default', () => {
+    localStorage.setItem('strmflow_theme', 'warm-alabaster');
+    const { result } = renderHook(() => useTheme());
+
+    expect(result.current.dark).toBe(false);
+    expect(result.current.theme).toBe('fog-light');
+    expect(document.documentElement.getAttribute('data-theme')).toBe('fog-light');
+    expect(themeColorMeta.getAttribute('content')).toBe('#fafafa');
+  });
+
   it('supports selecting all 4 theme presets and remembers preferred light/dark variants on toggle', () => {
     const { result } = renderHook(() => useTheme());
 
     act(() => {
-      result.current.setTheme('warm-alabaster');
+      result.current.setTheme('mist-light');
     });
-    expect(result.current.theme).toBe('warm-alabaster');
+    expect(result.current.theme).toBe('mist-light');
     expect(result.current.dark).toBe(false);
-    expect(themeColorMeta.getAttribute('content')).toBe('#f6f5f2');
+    expect(themeColorMeta.getAttribute('content')).toBe('#f7faf8');
 
     act(() => {
       result.current.setTheme('soft-graphite');
@@ -123,7 +133,7 @@ describe('useTheme', () => {
     act(() => {
       result.current.toggleDark();
     });
-    expect(result.current.theme).toBe('warm-alabaster');
+    expect(result.current.theme).toBe('mist-light');
 
     act(() => {
       result.current.toggleDark();

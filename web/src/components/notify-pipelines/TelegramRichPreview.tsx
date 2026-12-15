@@ -74,14 +74,14 @@ function ExpandableQuote({
     <div
       className={`relative rounded-lg border-l-[3px] px-2.5 py-1.5 text-[12px] leading-relaxed transition-colors ${
         isDark
-          ? 'border-[#6ab3f3] bg-[#6ab3f3]/[0.11] text-[#dbe8f5]'
-          : 'border-[#3390ec] bg-[#3390ec]/[0.08] text-[#2c3a47]'
+          ? 'border-[#34d399] bg-[#34d399]/[0.10] text-[#dcebe4]'
+          : 'border-[#059669] bg-[#059669]/[0.07] text-[#263830]'
       }`}
     >
       <span
         aria-hidden="true"
         className={`pointer-events-none absolute right-2 top-1 text-[13px] font-serif leading-none ${
-          isDark ? 'text-[#6ab3f3]/75' : 'text-[#3390ec]/65'
+          isDark ? 'text-[#34d399]/75' : 'text-[#059669]/65'
         }`}
       >
         ”
@@ -94,7 +94,7 @@ function ExpandableQuote({
           type="button"
           onClick={() => setExpanded((v) => !v)}
           className={`mt-1 inline-flex items-center gap-0.5 text-[11px] font-medium hover:underline ${
-            isDark ? 'text-[#7ec0f8]' : 'text-[#2481cc]'
+            isDark ? 'text-[#5eead4]' : 'text-[#047857]'
           }`}
         >
           {expanded ? (
@@ -606,7 +606,7 @@ function renderDomNode(
           const cls =
             style === 'primary'
               ? ctx.isDark
-                ? 'bg-[#2b5278]/90 text-sky-100 border border-[#5ba3e0]/35'
+                ? 'bg-[#1b3a2e]/90 text-emerald-100 border border-[#34d399]/35'
                 : 'bg-[#2481cc] text-white border border-[#1d6fb3]'
               : style === 'success'
                 ? 'bg-emerald-600/90 text-white border border-emerald-500/50'
@@ -755,21 +755,16 @@ export function TelegramRichPreview({
   return (
     <div
       className={`flex flex-col rounded-xl border transition-colors ${
-        isDark ? 'border-[#253445] bg-[#101822]' : 'border-[#cbd8e6] bg-[#dbe6f1]'
+        isDark ? 'border-[#1e2d26] bg-[#0f1713]' : 'border-[#cfe0d7] bg-[#e8f1ec]'
       } ${compact ? 'p-3' : 'p-3.5 sm:p-4'} ${className}`.trim()}
-      style={{
-        backgroundImage: isDark
-          ? 'radial-gradient(circle at 18% 12%, rgba(59, 130, 246, 0.10), transparent 46%), radial-gradient(circle at 85% 88%, rgba(16, 185, 129, 0.08), transparent 45%)'
-          : 'radial-gradient(circle at 18% 12%, rgba(59, 130, 246, 0.10), transparent 48%), radial-gradient(circle at 88% 86%, rgba(14, 165, 233, 0.09), transparent 45%)',
-      }}
     >
       {showToolbar && (
         <div className="mb-2.5 shrink-0 flex flex-wrap items-center justify-between gap-1.5">
           <div
             className={`inline-flex items-center rounded-lg border p-0.5 text-[11px] ${
               isDark
-                ? 'border-white/10 bg-[#182433]/90 text-slate-300'
-                : 'border-slate-900/10 bg-white/75 text-slate-600'
+                ? 'border-white/10 bg-[#16221c]/90 text-zinc-300'
+                : 'border-emerald-950/10 bg-white/80 text-zinc-600'
             }`}
           >
             <button
@@ -809,8 +804,8 @@ export function TelegramRichPreview({
               <div
                 className={`inline-flex items-center rounded-lg border p-0.5 text-[11px] ${
                   isDark
-                    ? 'border-white/10 bg-[#182433]/90 text-slate-300'
-                    : 'border-slate-900/10 bg-white/75 text-slate-600'
+                    ? 'border-white/10 bg-[#16221c]/90 text-zinc-300'
+                    : 'border-emerald-950/10 bg-white/80 text-zinc-600'
                 }`}
               >
                 <button
@@ -852,8 +847,8 @@ export function TelegramRichPreview({
               aria-label={isDark ? '切换浅色气泡' : '切换暗色气泡'}
               className={`inline-flex h-6 w-6 items-center justify-center rounded-lg border transition-colors ${
                 isDark
-                  ? 'border-white/10 bg-[#182433]/90 text-amber-300 hover:bg-[#203044]'
-                  : 'border-slate-900/10 bg-white/75 text-slate-600 hover:bg-white'
+                  ? 'border-white/10 bg-[#16221c]/90 text-amber-300 hover:bg-[#1e2f26]'
+                  : 'border-emerald-950/10 bg-white/80 text-zinc-600 hover:bg-white'
               }`}
             >
               {isDark ? <Sun className="h-3.5 w-3.5" /> : <Moon className="h-3.5 w-3.5" />}

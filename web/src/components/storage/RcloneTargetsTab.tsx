@@ -54,7 +54,7 @@ export function RcloneTargetsTab({
             </th>
           </tr>
         </thead>
-        <tbody>
+        <tbody className="sf-tbody">
           {targets.length === 0 ? (
             <tr>
               <td colSpan={7} className="py-10 text-center text-xs text-ink-muted">
@@ -63,21 +63,27 @@ export function RcloneTargetsTab({
             </tr>
           ) : (
             targets.map((rc, idx) => (
-              <tr key={rc.id}>
-                <td className={tableTdCls}>
+              <tr key={rc.id} className="hover:bg-surface-subtle/55 transition-colors duration-100">
+                <td className={`${tableTdCls} border-b-0`}>
                   <Switch
                     checked={rc.enabled}
                     ariaLabel={`启用 Rclone ${rc.name}`}
                     onChange={(v) => onToggle(idx, v)}
                   />
                 </td>
-                <td className={`${tableTdCls} font-medium`}>{rc.name}</td>
-                <td className={`${tableTdCls} font-mono text-xs`}>{rc.host}</td>
-                <td className={`${tableTdCls} font-mono text-xs text-ink-muted`}>{rc.endpoint}</td>
-                <td className={`${tableTdCls} text-xs`}>{rc.wait_sync ? '是' : '否'}</td>
-                <td className={`${tableTdCls} font-mono text-xs`}>{countRcloneRules(rc)}</td>
-                <td className={`${tableTdCls} text-right whitespace-nowrap`}>
-                  <div className="inline-flex items-center gap-1.5">
+                <td className={`${tableTdCls} border-b-0 font-medium text-ink-primary`}>
+                  {rc.name}
+                </td>
+                <td className={`${tableTdCls} border-b-0 font-mono text-xs`}>{rc.host}</td>
+                <td className={`${tableTdCls} border-b-0 font-mono text-xs text-ink-muted`}>
+                  {rc.endpoint}
+                </td>
+                <td className={`${tableTdCls} border-b-0 text-xs`}>{rc.wait_sync ? '是' : '否'}</td>
+                <td className={`${tableTdCls} border-b-0 font-mono text-xs`}>
+                  {countRcloneRules(rc)}
+                </td>
+                <td className={`${tableTdCls} border-b-0 text-right whitespace-nowrap`}>
+                  <div className="inline-flex items-center justify-end gap-1.5">
                     <button type="button" onClick={() => onTest(rc)} className={btnGhostCls}>
                       测试
                     </button>
@@ -90,7 +96,7 @@ export function RcloneTargetsTab({
                       onClick={() => onDelete(idx, rc)}
                       className={btnDangerCls}
                     >
-                      <Trash2 className="h-3.5 w-3.5" />
+                      <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
                     </button>
                   </div>
                 </td>

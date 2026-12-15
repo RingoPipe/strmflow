@@ -9,6 +9,7 @@ import type {
   SyncTask,
 } from '../types';
 import { useOverview } from '../stores/overviewStore';
+import { PageHeader } from './UiPrimitives';
 import { DashboardKpiGrid } from './dashboard/DashboardKpiGrid';
 import { MediaActivitySection } from './dashboard/MediaActivitySection';
 import { MediaPosterWall } from './dashboard/MediaPosterWall';
@@ -53,7 +54,12 @@ export function DashboardPanel({
   const activeIntegrations = useMemo(() => countActiveIntegrations(config), [config]);
 
   return (
-    <div className="space-y-8">
+    <div className="space-y-7">
+      <PageHeader
+        title="仪表盘"
+        description="实时监控云盘目录树索引、STRM 编排任务与 Emby 媒体入库动态"
+      />
+
       <DashboardKpiGrid
         overview={overview}
         config={config}

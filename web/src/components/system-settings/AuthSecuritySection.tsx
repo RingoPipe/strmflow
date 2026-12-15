@@ -86,18 +86,13 @@ export function AuthSecuritySection({ draft, onChange }: AuthSecuritySectionProp
                   </div>
                 </div>
                 <div className="flex items-center justify-between gap-1">
-                  <span className="text-xs font-semibold text-ink-primary truncate">
-                    {preset.name}
-                  </span>
+                  <span className="text-xs font-semibold text-ink-primary">{preset.name}</span>
                   {selected && (
                     <span className="inline-flex h-4 w-4 shrink-0 items-center justify-center rounded-full bg-surface-accent text-ink-accent">
                       <Check className="h-2.5 w-2.5" aria-hidden="true" />
                     </span>
                   )}
                 </div>
-                <p className="mt-0.5 text-[11px] leading-snug text-ink-muted line-clamp-1">
-                  {preset.desc}
-                </p>
               </button>
             );
           })}
@@ -121,28 +116,21 @@ export function AuthSecuritySection({ draft, onChange }: AuthSecuritySectionProp
                 role="radio"
                 aria-checked={selected}
                 onClick={() => handleSelectBrandIcon(preset.id)}
-                className={`group flex items-start gap-3 rounded-lg border p-2.5 text-left transition-colors duration-150 ${
+                className={`group flex items-center gap-3 rounded-lg border px-3 py-2.5 text-left transition-colors duration-150 ${
                   selected
                     ? 'border-ink-primary bg-surface-subtle'
                     : 'border-border-default surface-card hover:border-border-strong'
                 }`}
               >
-                <BrandLogo variant={preset.id} className="h-9 w-9 mt-0.5" />
-                <div className="min-w-0 flex-1 space-y-1">
-                  <div className="flex items-center justify-between gap-1.5">
-                    <span className="text-xs font-semibold text-ink-primary truncate">
-                      {preset.name}
-                    </span>
-                    {selected && (
-                      <span className="inline-flex h-4 w-4 shrink-0 items-center justify-center rounded-full bg-surface-accent text-ink-accent">
-                        <Check className="h-2.5 w-2.5" aria-hidden="true" />
-                      </span>
-                    )}
-                  </div>
-                  <p className="text-[11px] leading-snug text-ink-muted line-clamp-2">
-                    {preset.summary}
-                  </p>
-                </div>
+                <BrandLogo variant={preset.id} className="h-8 w-8 shrink-0" />
+                <span className="min-w-0 flex-1 text-xs font-semibold text-ink-primary">
+                  {preset.name}
+                </span>
+                {selected && (
+                  <span className="inline-flex h-4 w-4 shrink-0 items-center justify-center rounded-full bg-surface-accent text-ink-accent">
+                    <Check className="h-2.5 w-2.5" aria-hidden="true" />
+                  </span>
+                )}
               </button>
             );
           })}

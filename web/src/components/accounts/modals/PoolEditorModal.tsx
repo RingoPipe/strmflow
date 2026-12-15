@@ -161,7 +161,7 @@ export function PoolEditorModal({
                         type="checkbox"
                         checked={checked}
                         onChange={() => onToggleMember(a.id)}
-                        className="rounded border-slate-300 text-blue-600"
+                        className="rounded border-control-border accent-emerald-600 dark:accent-emerald-400"
                       />
                       <span className="font-medium text-slate-800 dark:text-zinc-200 truncate">
                         {a.name}

@@ -51,14 +51,14 @@ function ToastItem({ toast }: { toast: ToastMsg }) {
       ? 'bg-red-500/15 dark:bg-red-400/15'
       : toast.type === 'success'
         ? 'bg-emerald-600/15 dark:bg-emerald-400/15'
-        : 'bg-blue-600/15 dark:bg-blue-400/15';
+        : 'bg-surface-subtle';
 
   const progressBarClasses =
     toast.type === 'error'
       ? 'bg-red-500 dark:bg-red-400'
       : toast.type === 'success'
         ? 'bg-emerald-600 dark:bg-emerald-400'
-        : 'bg-blue-600 dark:bg-blue-400';
+        : 'bg-ink-secondary';
 
   const progressStyle = {
     animationDuration: `${toast.segmentDurationMs}ms`,
@@ -94,10 +94,7 @@ function ToastItem({ toast }: { toast: ToastMsg }) {
           className="h-4 w-4 shrink-0 mt-0.5 text-emerald-600 dark:text-emerald-400"
         />
       ) : (
-        <Info
-          aria-hidden="true"
-          className="h-4 w-4 shrink-0 mt-0.5 text-blue-600 dark:text-blue-400"
-        />
+        <Info aria-hidden="true" className="h-4 w-4 shrink-0 mt-0.5 text-ink-success" />
       )}
       <span className="flex-1 min-w-0 leading-snug">{toast.text}</span>
       {toast.paused && !toast.closing && (

@@ -15,6 +15,7 @@ import {
   FieldInput,
   FieldSelect,
   FormRow,
+  MetaTag,
   Switch,
   btnSecondaryCls,
   btnPrimaryCls,
@@ -166,7 +167,7 @@ export function SystemUpdateSection({ draft, onChange, notify }: SystemUpdateSec
 
   return (
     <div className="space-y-5 max-w-2xl">
-      <div className="rounded-lg border border-slate-200 dark:border-zinc-800 bg-surface-subtle p-4 space-y-3">
+      <div className="rounded-lg border border-border-subtle bg-surface-subtle/50 p-4 space-y-3">
         <div className="flex flex-wrap items-start justify-between gap-3">
           <div className="space-y-1">
             <div className="flex flex-wrap items-center gap-2">
@@ -174,13 +175,9 @@ export function SystemUpdateSection({ draft, onChange, notify }: SystemUpdateSec
                 当前版本 v{status?.current_version ?? '0.2.1'}
               </span>
               {status?.current_commit && status.current_commit !== 'unknown' && (
-                <span className="rounded border border-slate-200 dark:border-zinc-700 bg-white dark:bg-zinc-800 px-1.5 py-0.5 font-mono text-[11px] text-ink-muted">
-                  {status.current_commit.slice(0, 7)}
-                </span>
+                <MetaTag>{status.current_commit.slice(0, 7)}</MetaTag>
               )}
-              <span className="rounded-full bg-blue-50 dark:bg-blue-950/60 px-2 py-0.5 text-[11px] font-medium text-blue-700 dark:text-blue-300">
-                运行通道: {status?.current_channel ?? 'stable'}
-              </span>
+              <MetaTag>运行通道: {status?.current_channel ?? 'stable'}</MetaTag>
             </div>
             <div className="flex items-center gap-1.5 text-xs text-ink-muted">
               <ShieldCheck className="h-3.5 w-3.5 shrink-0 text-emerald-600 dark:text-emerald-400" />
@@ -231,7 +228,7 @@ export function SystemUpdateSection({ draft, onChange, notify }: SystemUpdateSec
         </div>
 
         {restarting && (
-          <div className="rounded-md border border-blue-200 dark:border-blue-800/70 bg-blue-50/70 dark:bg-blue-950/40 px-3 py-2 text-xs text-blue-800 dark:text-blue-200">
+          <div className="rounded-md border border-border-default bg-surface-card px-3 py-2 text-xs text-ink-primary">
             更新已下发，服务正在重启切换中，恢复健康后页面将自动刷新...
           </div>
         )}
@@ -271,13 +268,13 @@ export function SystemUpdateSection({ draft, onChange, notify }: SystemUpdateSec
         )}
 
         {latest && (
-          <div className="rounded-md border border-slate-200/90 dark:border-zinc-800 bg-surface-card p-3 space-y-2">
+          <div className="pt-3 border-t border-border-subtle space-y-2">
             <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
               <div className="flex items-center gap-1.5 font-medium text-ink-primary">
                 {latest.has_update ? (
-                  <ArrowUpCircle className="h-3.5 w-3.5 text-blue-600 dark:text-blue-400" />
+                  <ArrowUpCircle className="h-3.5 w-3.5 text-ink-primary" />
                 ) : (
-                  <CheckCircle2 className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400" />
+                  <CheckCircle2 className="h-3.5 w-3.5 text-ink-success" />
                 )}
                 <span>
                   {latest.has_update
@@ -290,7 +287,7 @@ export function SystemUpdateSection({ draft, onChange, notify }: SystemUpdateSec
                   href={latest.release_url}
                   target="_blank"
                   rel="noreferrer"
-                  className="inline-flex items-center gap-1 text-ink-info hover:underline"
+                  className="inline-flex items-center gap-1 text-ink-secondary hover:text-ink-primary hover:underline"
                 >
                   查看发布页 <ExternalLink className="h-3 w-3" />
                 </a>
@@ -301,7 +298,7 @@ export function SystemUpdateSection({ draft, onChange, notify }: SystemUpdateSec
         )}
 
         {status?.capability === 'docker_manual' && status.manual_command && (
-          <div className="rounded-md border border-slate-200 dark:border-zinc-800 bg-surface-card p-3 space-y-2">
+          <div className="pt-3 border-t border-border-subtle space-y-2">
             <div className="flex items-center justify-between gap-2 text-xs text-ink-secondary">
               <span>
                 宿主机一键升级命令（或在 compose.yaml 挂载 /var/run/docker.sock 开启面板直更）：
@@ -310,7 +307,7 @@ export function SystemUpdateSection({ draft, onChange, notify }: SystemUpdateSec
                 <Copy className="h-3 w-3" /> 复制命令
               </button>
             </div>
-            <code className="block rounded bg-slate-900 text-slate-100 px-3 py-2 text-[11px] font-mono overflow-x-auto">
+            <code className="block rounded-md border border-border-subtle bg-surface-card text-ink-primary px-3 py-2 text-[11px] font-mono overflow-x-auto">
               {status.manual_command}
             </code>
           </div>
@@ -386,7 +383,7 @@ export function SystemUpdateSection({ draft, onChange, notify }: SystemUpdateSec
           <button
             type="button"
             onClick={() => setShowWatchtower((prev) => !prev)}
-            className="text-xs font-medium text-ink-info hover:underline"
+            className="text-xs font-medium text-ink-secondary hover:text-ink-primary underline-offset-4 hover:underline transition-colors"
           >
             {showWatchtower
               ? '收起可选 Watchtower HTTP API 配置'
