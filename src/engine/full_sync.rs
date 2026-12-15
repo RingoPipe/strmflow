@@ -1246,11 +1246,20 @@ impl SyncCoordinator {
         let delete_folder_paths = batch.delete_folder_paths;
         let delete_strm_paths = batch.delete_strm_paths;
         let batch_id_owned = batch_id.to_string();
-        let (strm_deleted, meta_deleted_or_gc, folders_fast_deleted) =
-            tokio::task::spawn_blocking(move || -> Result<(usize, usize, usize)> {
+        let (strm_deleted, meta_deleted_or_gc, folders_fast_deleted, sample_actions) =
+            tokio::task::spawn_blocking(move || -> Result<(usize, usize, usize, Vec<String>)> {
                 let mut strm_deleted = 0usize;
                 let mut meta_deleted_or_gc = 0usize;
                 let mut folders_fast_deleted = 0usize;
+                let mut sample_actions: Vec<String> = Vec::new();
+                let rel_label = |path: &Path| -> String {
+                    let rel = if !strm_root.as_os_str().is_empty() {
+                        path.strip_prefix(&strm_root).unwrap_or(path)
+                    } else {
+                        path
+                    };
+                    rel.to_string_lossy().replace('\\', "/")
+                };
 
                 for fp in &delete_folder_paths {
                     let p = PathBuf::from(fp);
@@ -1268,6 +1277,18 @@ impl SyncCoordinator {
                         if r.used_direct_fastpath {
                             folders_fast_deleted += 1;
                         }
+                        if sample_actions.len() < 40 {
+                            sample_actions.push(format!(
+                                "[-目录] {} (-{} STRM{})",
+                                rel_label(&p),
+                                r.deleted_strm_count,
+                                if r.deleted_meta_count > 0 {
+                                    format!(", -{} 元数据", r.deleted_meta_count)
+                                } else {
+                                    String::new()
+                                }
+                            ));
+                        }
                     }
                 }
                 let mut deleted_strms: Vec<PathBuf> = Vec::new();
@@ -1283,6 +1304,9 @@ impl SyncCoordinator {
                             )
                         })?;
                         strm_deleted += 1;
+                        if sample_actions.len() < 40 {
+                            sample_actions.push(format!("[-STRM] {}", rel_label(&sp)));
+                        }
                         deleted_strms.push(sp);
                     }
                 }
@@ -1295,9 +1319,20 @@ impl SyncCoordinator {
                         false,
                     ) {
                         meta_deleted_or_gc += gc.len();
+                        for g in &gc {
+                            if sample_actions.len() >= 40 {
+                                break;
+                            }
+                            sample_actions.push(format!("[-元数据] {}", rel_label(g)));
+                        }
                     }
                 }
-                Ok((strm_deleted, meta_deleted_or_gc, folders_fast_deleted))
+                Ok((
+                    strm_deleted,
+                    meta_deleted_or_gc,
+                    folders_fast_deleted,
+                    sample_actions,
+                ))
             })
             .await
             .map_err(|e| anyhow!("审批删除执行任务异常: {}", e))??;
@@ -1305,6 +1340,7 @@ impl SyncCoordinator {
         stats.strm_deleted = strm_deleted;
         stats.meta_deleted_or_gc = meta_deleted_or_gc;
         stats.folders_fast_deleted = folders_fast_deleted;
+        stats.sample_actions = sample_actions;
         // Only remove the pending approval row once all local deletions succeeded so failed
         // deletes never silently drop the approval batch.
         let _ = self.db.take_pending_approval(batch_id).await?;
