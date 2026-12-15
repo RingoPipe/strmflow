@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ChevronDown,
   ChevronLeft,
@@ -56,6 +56,47 @@ export function RenameTemplateBuilder({
   const [selectedIdx, setSelectedIdx] = useState<number | null>(null);
   const [menuOpen, setMenuOpen] = useState(false);
   const [dragIdx, setDragIdx] = useState<number | null>(null);
+  const menuContainerRef = useRef<HTMLDivElement | null>(null);
+  const menuTriggerRef = useRef<HTMLButtonElement | null>(null);
+  const chipRefs = useRef<Array<HTMLButtonElement | null>>([]);
+  const pendingFocusRef = useRef<{ type: 'chip'; index: number } | { type: 'trigger' } | null>(
+    null
+  );
+
+  useEffect(() => {
+    if (!menuOpen) return;
+    const handlePointerDown = (event: MouseEvent) => {
+      if (menuContainerRef.current && !menuContainerRef.current.contains(event.target as Node)) {
+        setMenuOpen(false);
+      }
+    };
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        event.stopPropagation();
+        event.stopImmediatePropagation();
+        setMenuOpen(false);
+        menuTriggerRef.current?.focus();
+      }
+    };
+    document.addEventListener('mousedown', handlePointerDown);
+    window.addEventListener('keydown', handleKeyDown, true);
+    return () => {
+      document.removeEventListener('mousedown', handlePointerDown);
+      window.removeEventListener('keydown', handleKeyDown, true);
+    };
+  }, [menuOpen]);
+
+  useEffect(() => {
+    const pending = pendingFocusRef.current;
+    if (!pending) return;
+    pendingFocusRef.current = null;
+    if (pending.type === 'chip') {
+      chipRefs.current[pending.index]?.focus();
+    } else {
+      menuTriggerRef.current?.focus();
+    }
+  }, [tokens]);
 
   const activeFields = useMemo(() => {
     const seen = new Set<string>();
@@ -110,6 +151,10 @@ export function RenameTemplateBuilder({
 
   const removeToken = (idx: number) => {
     const next = tokens.filter((_, i) => i !== idx);
+    pendingFocusRef.current =
+      next.length > 0
+        ? { type: 'chip', index: Math.min(idx, next.length - 1) }
+        : { type: 'trigger' };
     onChangeTokens(next);
     setSelectedIdx(null);
   };
@@ -119,6 +164,7 @@ export function RenameTemplateBuilder({
     const next = [...tokens];
     const [moved] = next.splice(from, 1);
     next.splice(to, 0, moved);
+    pendingFocusRef.current = { type: 'chip', index: to };
     onChangeTokens(next);
     setSelectedIdx(to);
   };
@@ -140,7 +186,7 @@ export function RenameTemplateBuilder({
                 onChangeTokens(preset.tokens.map((t) => ({ ...t })));
                 setSelectedIdx(null);
               }}
-              className="rounded-md border border-slate-200 dark:border-zinc-700/80 bg-surface-elevated px-2.5 py-1 text-xs font-medium text-slate-700 dark:text-zinc-200 hover:border-blue-400/60 hover:text-blue-600 dark:hover:text-blue-300 transition-colors"
+              className="inline-flex items-center justify-center rounded-md border border-slate-200 dark:border-zinc-700/80 bg-surface-elevated px-2.5 py-1 text-xs font-medium text-slate-700 dark:text-zinc-200 hover:border-blue-400/60 hover:text-blue-600 dark:hover:text-blue-300 transition-colors max-lg:min-h-[44px] max-lg:min-w-[44px]"
             >
               {preset.label}
             </button>
@@ -163,23 +209,39 @@ export function RenameTemplateBuilder({
             const fieldMeta = tok.kind === 'field' ? FIELD_META_MAP.get(tok.value) : null;
             const isOptional = tok.kind === 'field' && Boolean(tok.optional);
 
+            const chipAriaLabel =
+              tok.kind === 'text'
+                ? `固定分隔符：${tok.value === ' ' ? '空格' : tok.value}`
+                : `变量积木：${fieldMeta?.label ?? tok.value}（${isOptional ? '可选' : '必填'}）`;
+
             return (
               <button
                 key={`${tok.kind}-${tok.value}-${idx}`}
+                ref={(el) => {
+                  chipRefs.current[idx] = el;
+                }}
                 type="button"
                 draggable
-                onDragStart={() => setDragIdx(idx)}
+                onDragStart={(e) => {
+                  e.dataTransfer?.setData('text/plain', String(idx));
+                  setDragIdx(idx);
+                }}
                 onDragOver={(e) => e.preventDefault()}
-                onDrop={() => {
-                  if (dragIdx !== null && dragIdx !== idx) {
-                    moveToken(dragIdx, idx);
+                onDrop={(e) => {
+                  e.preventDefault();
+                  const raw = e.dataTransfer?.getData('text/plain');
+                  const parsed = raw ? Number(raw) : Number.NaN;
+                  const fromIdx = dragIdx ?? (Number.isInteger(parsed) ? parsed : null);
+                  if (fromIdx !== null && fromIdx !== idx) {
+                    moveToken(fromIdx, idx);
                   }
                   setDragIdx(null);
                 }}
                 onDragEnd={() => setDragIdx(null)}
                 onClick={() => setSelectedIdx(isSelected ? null : idx)}
                 aria-pressed={isSelected}
-                className={`group inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs font-medium transition-all cursor-grab active:cursor-grabbing ${
+                aria-label={chipAriaLabel}
+                className={`group inline-flex items-center justify-center gap-1 rounded-md px-2 py-1 text-xs font-medium transition-all cursor-grab active:cursor-grabbing max-lg:min-h-[44px] max-lg:min-w-[44px] ${
                   tok.kind === 'text'
                     ? 'border border-slate-300/90 dark:border-zinc-700 bg-slate-100/90 dark:bg-zinc-800/90 font-mono text-slate-700 dark:text-zinc-300'
                     : isOptional
@@ -215,16 +277,17 @@ export function RenameTemplateBuilder({
         </div>
 
         <div className="flex flex-wrap items-center gap-1.5 pt-2 border-t border-slate-200/70 dark:border-zinc-800/80">
-          <div className="relative">
+          <div ref={menuContainerRef} className="relative">
             <button
+              ref={menuTriggerRef}
               type="button"
               onClick={() => setMenuOpen((prev) => !prev)}
               aria-expanded={menuOpen}
-              className="inline-flex items-center gap-1 rounded-md border border-slate-300 dark:border-zinc-700 bg-surface-elevated px-2.5 py-1 text-xs font-medium text-slate-700 dark:text-zinc-200 hover:border-blue-400 transition-colors"
+              className="inline-flex items-center justify-center gap-1 rounded-md border border-slate-300 dark:border-zinc-700 bg-surface-elevated px-2.5 py-1 text-xs font-medium text-slate-700 dark:text-zinc-200 hover:border-blue-400 transition-colors max-lg:min-h-[44px] max-lg:min-w-[44px]"
             >
-              <Plus className="h-3.5 w-3.5" />
+              <Plus className="h-3.5 w-3.5" aria-hidden="true" />
               插入变量
-              <ChevronDown className="h-3 w-3 opacity-70" />
+              <ChevronDown className="h-3 w-3 opacity-70" aria-hidden="true" />
             </button>
             {menuOpen && (
               <div className="absolute left-0 top-full mt-1.5 z-30 w-64 rounded-lg border border-slate-200 dark:border-zinc-700 bg-surface-elevated p-1.5 shadow-lg grid grid-cols-2 gap-1">
@@ -242,7 +305,7 @@ export function RenameTemplateBuilder({
                       });
                       setMenuOpen(false);
                     }}
-                    className="flex items-center justify-between rounded-md px-2 py-1.5 text-left text-xs text-slate-700 dark:text-zinc-200 hover:bg-indigo-500/10 hover:text-indigo-700 dark:hover:text-indigo-200"
+                    className="flex items-center justify-between rounded-md px-2 py-1.5 text-left text-xs text-slate-700 dark:text-zinc-200 hover:bg-indigo-500/10 hover:text-indigo-700 dark:hover:text-indigo-200 max-lg:min-h-[44px] max-lg:min-w-[44px]"
                   >
                     <span>{field.label}</span>
                     {field.defaultOptional && (
@@ -261,8 +324,9 @@ export function RenameTemplateBuilder({
               key={sep.value}
               type="button"
               title={`插入分隔符：${sep.title}`}
+              aria-label={`插入分隔符：${sep.title}`}
               onClick={() => insertToken({ kind: 'text', value: sep.value })}
-              className="rounded-md border border-slate-200 dark:border-zinc-700/80 bg-surface-subtle px-2 py-1 font-mono text-xs text-slate-600 dark:text-zinc-300 hover:border-blue-400 hover:text-blue-600 dark:hover:text-blue-300 transition-colors"
+              className="inline-flex items-center justify-center rounded-md border border-slate-200 dark:border-zinc-700/80 bg-surface-subtle px-2 py-1 font-mono text-xs text-slate-600 dark:text-zinc-300 hover:border-blue-400 hover:text-blue-600 dark:hover:text-blue-300 transition-colors max-lg:min-h-[44px] max-lg:min-w-[44px]"
             >
               {sep.display}
             </button>
@@ -328,26 +392,26 @@ export function RenameTemplateBuilder({
                 aria-label="向左移动积木"
                 disabled={safeSelectedIdx === 0}
                 onClick={() => moveToken(safeSelectedIdx, safeSelectedIdx - 1)}
-                className="rounded border border-slate-200 dark:border-zinc-700 bg-surface-base p-1 text-slate-600 dark:text-zinc-300 disabled:opacity-40 hover:border-blue-400"
+                className="inline-flex items-center justify-center rounded border border-slate-200 dark:border-zinc-700 bg-surface-base p-1 text-slate-600 dark:text-zinc-300 disabled:opacity-40 hover:border-blue-400 max-lg:min-h-[44px] max-lg:min-w-[44px]"
               >
-                <ChevronLeft className="h-3.5 w-3.5" />
+                <ChevronLeft className="h-3.5 w-3.5" aria-hidden="true" />
               </button>
               <button
                 type="button"
                 aria-label="向右移动积木"
                 disabled={safeSelectedIdx === tokens.length - 1}
                 onClick={() => moveToken(safeSelectedIdx, safeSelectedIdx + 1)}
-                className="rounded border border-slate-200 dark:border-zinc-700 bg-surface-base p-1 text-slate-600 dark:text-zinc-300 disabled:opacity-40 hover:border-blue-400"
+                className="inline-flex items-center justify-center rounded border border-slate-200 dark:border-zinc-700 bg-surface-base p-1 text-slate-600 dark:text-zinc-300 disabled:opacity-40 hover:border-blue-400 max-lg:min-h-[44px] max-lg:min-w-[44px]"
               >
-                <ChevronRight className="h-3.5 w-3.5" />
+                <ChevronRight className="h-3.5 w-3.5" aria-hidden="true" />
               </button>
               <button
                 type="button"
                 aria-label="删除积木"
                 onClick={() => removeToken(safeSelectedIdx)}
-                className="rounded border border-rose-200 dark:border-rose-500/30 bg-rose-50/70 dark:bg-rose-500/10 p-1 text-rose-600 dark:text-rose-300 hover:bg-rose-500/20"
+                className="inline-flex items-center justify-center rounded border border-rose-200 dark:border-rose-500/30 bg-rose-50/70 dark:bg-rose-500/10 p-1 text-rose-600 dark:text-rose-300 hover:bg-rose-500/20 max-lg:min-h-[44px] max-lg:min-w-[44px]"
               >
-                <Trash2 className="h-3.5 w-3.5" />
+                <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
               </button>
             </div>
           </div>
@@ -366,9 +430,9 @@ export function RenameTemplateBuilder({
             <button
               type="button"
               onClick={() => onChangeOverrides({})}
-              className="inline-flex items-center gap-1 text-xs text-ink-muted hover:text-slate-800 dark:hover:text-zinc-100"
+              className="inline-flex items-center justify-center gap-1 text-xs text-ink-muted hover:text-slate-800 dark:hover:text-zinc-100 max-lg:min-h-[44px] max-lg:min-w-[44px]"
             >
-              <RotateCcw className="h-3 w-3" />
+              <RotateCcw className="h-3 w-3" aria-hidden="true" />
               清空手动值
             </button>
           )}

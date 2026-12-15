@@ -32,7 +32,7 @@ export function RenameDiffPreview({
           </span>
         </div>
         <div className="flex items-center gap-3">
-          {rows.length > changedCount && changedCount > 0 && (
+          {((rows.length > changedCount && changedCount > 0) || onlyChanged) && (
             <label className="inline-flex items-center gap-1.5 text-[11px] font-normal text-slate-600 dark:text-zinc-300 cursor-pointer select-none">
               <input
                 type="checkbox"
@@ -54,8 +54,17 @@ export function RenameDiffPreview({
 
       <div className="max-h-72 overflow-y-auto divide-y divide-slate-100 dark:divide-zinc-800/80">
         {visibleRows.length === 0 ? (
-          <div className="px-3.5 py-6 text-center text-xs text-ink-muted">
-            {rows.length === 0 ? '暂无预览项' : '当前过滤条件下没有发生名称变更的项目'}
+          <div className="px-3.5 py-6 text-center text-xs text-ink-muted space-y-2">
+            <div>{rows.length === 0 ? '暂无预览项' : '当前过滤条件下没有发生名称变更的项目'}</div>
+            {rows.length > 0 && onlyChanged && (
+              <button
+                type="button"
+                onClick={() => setOnlyChanged(false)}
+                className="inline-flex items-center justify-center rounded-md border border-slate-300 dark:border-zinc-700 bg-surface-base px-2.5 py-1 text-xs font-medium text-slate-700 dark:text-zinc-200 hover:border-blue-400 hover:text-blue-600 dark:hover:text-blue-300 transition-colors max-lg:min-h-[44px] max-lg:min-w-[44px]"
+              >
+                显示全部项目 ({rows.length})
+              </button>
+            )}
           </div>
         ) : (
           visibleRows.map((r) => {
@@ -98,7 +107,7 @@ export function RenameDiffPreview({
                         ? 'bg-rose-500/15 text-rose-700 dark:text-rose-300'
                         : r.changed
                           ? 'bg-blue-500/15 text-blue-700 dark:text-blue-300'
-                          : 'bg-slate-200/60 text-slate-500 dark:bg-zinc-800/80 dark:text-zinc-500'
+                          : 'bg-slate-200/80 dark:bg-zinc-800 text-ink-muted'
                     }`}
                   >
                     新
