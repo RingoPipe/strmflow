@@ -119,11 +119,27 @@ pub(super) fn default_true_fn() -> bool {
     true
 }
 
-pub fn build_router(mut state: ApiState) -> Router {
+pub fn build_router(state: ApiState) -> Router {
+    build_router_with_archive_token_config(
+        state,
+        filemanager::DEFAULT_ARCHIVE_TOKEN_TTL,
+        filemanager::DEFAULT_ARCHIVE_TOKEN_CAPACITY,
+    )
+}
+
+pub fn build_router_with_archive_token_config(
+    mut state: ApiState,
+    archive_token_ttl: std::time::Duration,
+    archive_token_capacity: usize,
+) -> Router {
     if state.coord.allowed_local_roots.is_empty() && !state.allowed_local_roots.is_empty() {
         state.coord.allowed_local_roots = state.allowed_local_roots.clone();
         state.coord.refresh_validated_log_dir();
     }
+    let archive_tokens = Arc::new(filemanager::ArchiveTokenStore::new(
+        archive_token_ttl,
+        archive_token_capacity,
+    ));
     let protected_api = Router::new()
         .merge(system::router())
         .merge(config::router())
@@ -135,7 +151,7 @@ pub fn build_router(mut state: ApiState) -> Router {
         .merge(tasks::router())
         .merge(workflows::router())
         .merge(integrations::router())
-        .merge(filemanager::router())
+        .merge(filemanager::router(archive_tokens))
         .route_layer(middleware::from_fn_with_state(
             state.clone(),
             auth::auth_guard_middleware,

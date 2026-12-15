@@ -81,6 +81,7 @@ struct MockStateInner {
     file_by_id: HashMap<String, MockResponse>,
     file_media_by_id: HashMap<String, (StatusCode, Vec<u8>)>,
     file_media_stream_by_id: HashMap<String, (StatusCode, usize, bool)>,
+    file_media_mid_stream_error_by_id: HashMap<String, Vec<u8>>,
     uploaded_media_by_id: HashMap<String, Vec<u8>>,
     resumable_sessions: HashMap<String, ResumableSessionState>,
     resumable_session_seq: usize,
@@ -214,6 +215,13 @@ impl MockDriveServer {
             file_id.to_string(),
             (status, total_bytes, omit_content_length),
         );
+    }
+
+    pub fn set_file_media_mid_stream_error(&self, file_id: &str, prefix_bytes: Vec<u8>) {
+        self.state
+            .lock()
+            .file_media_mid_stream_error_by_id
+            .insert(file_id.to_string(), prefix_bytes);
     }
 
     pub fn uploaded_media(&self, file_id: &str) -> Option<Vec<u8>> {
@@ -652,6 +660,21 @@ async fn handle_file_by_id(
         g.proceed.notified().await;
     }
     if is_media {
+        if let Some(prefix_bytes) = state
+            .lock()
+            .file_media_mid_stream_error_by_id
+            .get(&id)
+            .cloned()
+        {
+            let stream = futures::stream::iter(vec![
+                Ok::<Bytes, std::io::Error>(Bytes::from(prefix_bytes)),
+                Err(std::io::Error::other("simulated upstream stream error")),
+            ]);
+            return Response::builder()
+                .status(StatusCode::OK)
+                .body(Body::from_stream(stream))
+                .expect("build mid-stream error media response");
+        }
         if let Some((status, total_bytes, omit_content_length)) =
             state.lock().file_media_stream_by_id.get(&id).copied()
         {
