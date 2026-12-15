@@ -24,6 +24,7 @@ import { useVisibilityPolling } from './hooks/useVisibilityPolling';
 import { LoginGate } from './components/shell/LoginGate';
 import { AppNavigation } from './components/shell/AppNavigation';
 import { AppHeader } from './components/shell/AppHeader';
+import { CommandPalette } from './components/shell/CommandPalette';
 import { ActiveJobsBanner, JobStatusAnnouncer } from './components/shell/ActiveJobsBanner';
 import { ToastViewport } from './components/shell/ToastViewport';
 import { DeleteApprovalsModal } from './components/shell/DeleteApprovalsModal';
@@ -55,6 +56,7 @@ function AppShell() {
   const [presetTaskDraft, setPresetTaskDraft] = useState<SyncTask | null>(null);
   const [presetDupDriveId, setPresetDupDriveId] = useState<string>('');
   const [showApprovalsModal, setShowApprovalsModal] = useState(false);
+  const [commandPaletteOpen, setCommandPaletteOpen] = useState(false);
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
 
   const mobileMenuBtnRef = useRef<HTMLButtonElement>(null);
@@ -156,6 +158,7 @@ function AppShell() {
     setPresetTaskDraft(null);
     setPresetDupDriveId('');
     setShowApprovalsModal(false);
+    setCommandPaletteOpen(false);
     setMobileNavOpen(false);
   }, [resetDomains]);
 
@@ -229,6 +232,18 @@ function AppShell() {
     mq.addEventListener('change', handleChange);
     return () => mq.removeEventListener('change', handleChange);
   }, []);
+
+  useEffect(() => {
+    if (authRequired) return;
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'k') {
+        event.preventDefault();
+        setCommandPaletteOpen((prev) => !prev);
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [authRequired]);
 
   useEffect(() => {
     return () => {
@@ -358,6 +373,10 @@ function AppShell() {
 
   const handleOpenMobileNav = useCallback(() => {
     setMobileNavOpen(true);
+  }, []);
+
+  const handleOpenCommandPalette = useCallback(() => {
+    setCommandPaletteOpen(true);
   }, []);
 
   const handleOpenApprovalsModal = useCallback(() => {
@@ -509,6 +528,7 @@ function AppShell() {
           theme={theme}
           onSelectTheme={setTheme}
           onToggleDark={handleToggleDark}
+          onOpenCommandPalette={handleOpenCommandPalette}
           authEnabled={Boolean(config?.auth.enabled)}
           onLogout={handleLogout}
         />
@@ -538,6 +558,17 @@ function AppShell() {
         approvals={approvals}
         onClose={handleCloseApprovalsModal}
         onRefreshApprovals={refreshApprovalsDomain}
+      />
+
+      <CommandPalette
+        open={commandPaletteOpen}
+        onOpenChange={setCommandPaletteOpen}
+        activeTab={activeTab}
+        theme={theme}
+        approvalCount={approvals.length}
+        onNavigate={navigateTab}
+        onSelectTheme={setTheme}
+        onOpenApprovalsModal={handleOpenApprovalsModal}
       />
     </div>
   );

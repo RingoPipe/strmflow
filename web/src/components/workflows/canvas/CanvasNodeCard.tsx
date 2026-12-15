@@ -140,10 +140,10 @@ export const CanvasNodeCard = React.memo(function CanvasNodeCard({
           onClearWiring();
         }
       }}
-      className={`group absolute rounded-xl border bg-surface-card shadow-card transition-shadow cursor-move ${
+      className={`group absolute rounded-xl border bg-surface-card transition-colors cursor-move ${
         isSelected
-          ? 'border-blue-500 ring-2 ring-blue-500/30 shadow-md'
-          : 'border-slate-200 dark:border-zinc-700 hover:border-blue-400'
+          ? 'border-ink-success ring-2 ring-emerald-500/20 shadow-sm'
+          : 'border-border-default hover:border-border-strong'
       } ${runRing}`}
     >
       <button
@@ -185,7 +185,7 @@ export const CanvasNodeCard = React.memo(function CanvasNodeCard({
         className="absolute inset-0 z-0 rounded-xl cursor-move"
       />
       <div
-        className={`pointer-events-none absolute left-0 top-2 bottom-2 z-10 w-1 rounded-r ${meta.accent}`}
+        className={`pointer-events-none absolute left-0 top-2.5 bottom-2.5 z-10 w-[2px] rounded-r ${meta.accent}`}
       />
 
       {!isTrigger && (
@@ -216,10 +216,10 @@ export const CanvasNodeCard = React.memo(function CanvasNodeCard({
         >
           <span
             aria-hidden="true"
-            className={`h-4 w-4 rounded-full border-2 border-white dark:border-zinc-900 flex items-center justify-center transition-transform ${
+            className={`h-4 w-4 rounded-full border-2 border-surface-card flex items-center justify-center transition-transform ${
               (activeWire && activeWire.sourceId !== node.id) || isPendingTarget
-                ? 'bg-blue-500 scale-125 ring-4 ring-blue-400/30'
-                : 'bg-slate-400 dark:bg-zinc-500 group-hover:bg-blue-500'
+                ? 'bg-emerald-500 scale-125 ring-4 ring-emerald-500/25'
+                : 'bg-ink-faint group-hover:bg-emerald-500'
             }`}
           />
         </button>
@@ -366,8 +366,8 @@ export const CanvasNodeCard = React.memo(function CanvasNodeCard({
         >
           <span
             aria-hidden="true"
-            className={`h-4 w-4 shrink-0 rounded-full border-2 border-white dark:border-zinc-900 bg-blue-600 group-hover/port:scale-125 transition-transform ${
-              isPendingOut ? 'scale-125 ring-4 ring-blue-400/50 animate-pulse' : ''
+            className={`h-4 w-4 shrink-0 rounded-full border-2 border-surface-card bg-surface-accent group-hover/port:scale-125 transition-transform ${
+              isPendingOut ? 'scale-125 ring-4 ring-emerald-500/30 animate-pulse' : ''
             }`}
           />
         </button>

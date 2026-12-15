@@ -40,8 +40,8 @@ export function OAuthScopeSelector({ perms, onChange }: OAuthScopeSelectorProps)
                   onClick={() => onChange({ ...perms, driveScope: opt.key })}
                   className={`rounded-md px-2.5 py-1 font-medium transition-colors ${
                     active
-                      ? 'bg-blue-600 text-white shadow-xs'
-                      : 'text-slate-600 dark:text-zinc-300 hover:bg-slate-100 dark:hover:bg-zinc-800'
+                      ? 'bg-surface-accent text-ink-accent'
+                      : 'text-ink-secondary hover:bg-surface-subtle hover:text-ink-primary'
                   }`}
                 >
                   {opt.label}

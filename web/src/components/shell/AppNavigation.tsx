@@ -140,7 +140,7 @@ const SidebarBody = memo(function SidebarBody({
 
   return (
     <>
-      <div className="h-[54px] shrink-0 px-4 border-b border-border-subtle flex items-center justify-between">
+      <div className="h-[50px] shrink-0 px-4 border-b border-border-subtle flex items-center justify-between">
         <div className="flex items-center gap-2.5">
           <BrandLogo className="h-7 w-7" />
           <span className="text-[14.5px] font-semibold leading-none tracking-[-0.02em] text-ink-primary">
@@ -228,7 +228,7 @@ const SidebarBody = memo(function SidebarBody({
                             aria-hidden="true"
                             className={`h-4 w-4 shrink-0 transition-colors duration-150 ${
                               active
-                                ? 'text-ink-primary'
+                                ? 'text-ink-success'
                                 : 'text-ink-muted group-hover:text-ink-secondary'
                             }`}
                           />

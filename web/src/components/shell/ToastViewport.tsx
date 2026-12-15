@@ -51,14 +51,14 @@ function ToastItem({ toast }: { toast: ToastMsg }) {
       ? 'bg-red-500/15 dark:bg-red-400/15'
       : toast.type === 'success'
         ? 'bg-emerald-600/15 dark:bg-emerald-400/15'
-        : 'bg-blue-600/15 dark:bg-blue-400/15';
+        : 'bg-surface-subtle';
 
   const progressBarClasses =
     toast.type === 'error'
       ? 'bg-red-500 dark:bg-red-400'
       : toast.type === 'success'
         ? 'bg-emerald-600 dark:bg-emerald-400'
-        : 'bg-blue-600 dark:bg-blue-400';
+        : 'bg-ink-secondary';
 
   const progressStyle = {
     animationDuration: `${toast.segmentDurationMs}ms`,

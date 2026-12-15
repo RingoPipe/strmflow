@@ -75,30 +75,15 @@ afterEach(() => {
 });
 
 describe('AccountsListTab', () => {
-  it('renders empty state, disables audit button, and opens add modal', async () => {
-    const user = userEvent.setup();
-    const onOpenAddModal = vi.fn();
-    const onOpenAuditModal = vi.fn();
-
-    render(
-      <AccountsListTabHarness
-        accounts={[]}
-        onOpenAddModal={onOpenAddModal}
-        onOpenAuditModal={onOpenAuditModal}
-      />
-    );
+  it('renders empty state and metric strip summary for empty account list', () => {
+    render(<AccountsListTabHarness accounts={[]} />);
 
     expect(screen.getByText(/暂无授权账号/)).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: /检测无效账号/ })).toBeDisabled();
-
-    await user.click(screen.getByRole('button', { name: /添加 OAuth 账号/ }));
-    expect(onOpenAddModal).toHaveBeenCalledTimes(1);
-    expect(onOpenAuditModal).not.toHaveBeenCalled();
+    expect(screen.getByText('入池编排覆盖')).toBeInTheDocument();
   });
 
   it('supports filtering, empty-filter reset, header SA select-all, and batch cleanup bar', async () => {
     const user = userEvent.setup();
-    const onOpenAuditModal = vi.fn();
     const onOpenDirectCleanup = vi.fn();
     const oauth = makeAccount({ id: 'oauth-1', name: 'Primary OAuth', email: 'owner@example.com' });
     const sa1 = makeAccount({
@@ -121,13 +106,9 @@ describe('AccountsListTab', () => {
       <AccountsListTabHarness
         accounts={[oauth, sa1, sa2]}
         pools={pools}
-        onOpenAuditModal={onOpenAuditModal}
         onOpenDirectCleanup={onOpenDirectCleanup}
       />
     );
-
-    await user.click(screen.getByRole('button', { name: /检测无效账号/ }));
-    expect(onOpenAuditModal).toHaveBeenCalledTimes(1);
 
     // Search with no matches, then click reset filters
     await user.type(screen.getByLabelText('搜索备注、邮箱或 GCP 项目'), 'nonexistent');
@@ -138,7 +119,7 @@ describe('AccountsListTab', () => {
     // Select all paged SAs via header checkbox
     const selectAllCheckbox = screen.getByTitle('全选 / 取消本页 SA（用于联动清理流）');
     await user.click(selectAllCheckbox);
-    expect(screen.getByText(/已勾选/)).toHaveTextContent('已勾选 2 个 SA');
+    expect(screen.getByText(/已选/)).toHaveTextContent('已选 2 个 SA');
 
     await user.click(screen.getByRole('button', { name: /联动清理流 \(2\)/ }));
     expect(onOpenDirectCleanup).toHaveBeenCalledWith([sa1, sa2]);
@@ -205,7 +186,8 @@ describe('AccountsListTab', () => {
     );
 
     // Scan drives success
-    await user.click(screen.getByRole('button', { name: '扫描共享盘' }));
+    await user.click(screen.getByRole('button', { name: '更多操作：Primary OAuth' }));
+    await user.click(await screen.findByRole('menuitem', { name: '扫描共享盘' }));
     await waitFor(() => {
       expect(discoverSpy).toHaveBeenCalledWith('oauth-1');
     });
@@ -217,7 +199,8 @@ describe('AccountsListTab', () => {
 
     // Scan drives failure
     discoverSpy.mockRejectedValueOnce(new Error('quota exceeded'));
-    await user.click(screen.getByRole('button', { name: '扫描共享盘' }));
+    await user.click(screen.getByRole('button', { name: '更多操作：Primary OAuth' }));
+    await user.click(await screen.findByRole('menuitem', { name: '扫描共享盘' }));
     await waitFor(() => {
       expect(notify).toHaveBeenCalledWith('error', 'quota exceeded');
     });
@@ -231,7 +214,8 @@ describe('AccountsListTab', () => {
     expect(onRefreshAll).toHaveBeenCalledTimes(1);
 
     // Add personal drive
-    await user.click(screen.getByRole('button', { name: '+ 个人盘' }));
+    await user.click(screen.getByRole('button', { name: '更多操作：Primary OAuth' }));
+    await user.click(await screen.findByRole('menuitem', { name: '挂载个人盘' }));
     await waitFor(() => {
       expect(saveDriveSpy).toHaveBeenCalledWith({
         drive_id: 'root',
@@ -261,7 +245,8 @@ describe('AccountsListTab', () => {
       />
     );
 
-    await user.click(screen.getByRole('button', { name: '移除个人盘' }));
+    await user.click(screen.getByRole('button', { name: '更多操作：Primary OAuth' }));
+    await user.click(await screen.findByRole('menuitem', { name: '移除个人盘' }));
     expect(screen.getByText('移除个人盘', { selector: 'h3' })).toBeInTheDocument();
     await user.click(screen.getByRole('button', { name: '确认移除' }));
     await waitFor(() => {
@@ -282,13 +267,15 @@ describe('AccountsListTab', () => {
     );
 
     // Cancel first
-    await user.click(screen.getByRole('button', { name: '删除账号 Disposable OAuth' }));
+    await user.click(screen.getByRole('button', { name: '更多操作：Disposable OAuth' }));
+    await user.click(await screen.findByRole('menuitem', { name: '删除本地账号' }));
     expect(screen.getByText('删除本地账号')).toBeInTheDocument();
     await user.click(screen.getByRole('button', { name: '取消' }));
     expect(deleteAccountSpy).not.toHaveBeenCalled();
 
     // Confirm second
-    await user.click(screen.getByRole('button', { name: '删除账号 Disposable OAuth' }));
+    await user.click(screen.getByRole('button', { name: '更多操作：Disposable OAuth' }));
+    await user.click(await screen.findByRole('menuitem', { name: '删除本地账号' }));
     await user.click(screen.getByRole('button', { name: '确认删除' }));
     await waitFor(() => {
       expect(deleteAccountSpy).toHaveBeenCalledWith('oauth-1');
@@ -325,7 +312,8 @@ describe('AccountsListTab', () => {
       expect(notify).toHaveBeenCalledWith('error', '重置状态失败');
     });
 
-    await user.click(screen.getByRole('button', { name: '删除账号 Broken OAuth' }));
+    await user.click(screen.getByRole('button', { name: '更多操作：Broken OAuth' }));
+    await user.click(await screen.findByRole('menuitem', { name: '删除本地账号' }));
     await user.click(await screen.findByRole('button', { name: '确认删除' }));
     await waitFor(() => {
       expect(notify).toHaveBeenCalledWith('error', '删除账号失败');

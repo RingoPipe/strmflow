@@ -35,13 +35,13 @@ export function WorkflowEditorToolbar({
   onDeleteWorkflow: () => void;
 }) {
   return (
-    <div className="relative z-30 shrink-0 px-3.5 py-2.5 border-b border-slate-200 dark:border-zinc-800 flex flex-wrap items-center justify-between gap-2 bg-surface-card rounded-t-xl">
+    <div className="relative z-30 shrink-0 px-3.5 py-2.5 border-b border-border-subtle flex flex-wrap items-center justify-between gap-2 bg-surface-card rounded-t-xl">
       <div className="flex items-center gap-2.5 min-w-0">
         <input
           aria-label="工作流名称"
           value={draft.name}
           onChange={(e) => onNameChange(e.target.value)}
-          className="h-11 lg:h-8 w-56 rounded-md border border-control-border hover:border-control-border-hover bg-slate-50 dark:bg-zinc-800 px-2.5 text-xs font-semibold text-slate-900 dark:text-zinc-100 focus:border-blue-500"
+          className="h-11 lg:h-8 w-56 rounded-md border border-control-border hover:border-control-border-hover bg-surface-subtle px-2.5 text-xs font-semibold text-ink-primary focus:border-ink-success focus:outline-none transition-colors"
         />
         <Switch
           checked={draft.enabled}
@@ -49,7 +49,8 @@ export function WorkflowEditorToolbar({
           label={draft.enabled ? '已启用' : '已停用'}
         />
         {dirty && (
-          <span className="shrink-0 rounded-full border border-amber-200 dark:border-amber-800 bg-amber-50 dark:bg-amber-950/60 px-2 py-0.5 text-[11px] font-medium text-amber-700 dark:text-amber-300">
+          <span className="shrink-0 inline-flex items-center gap-1.5 rounded border border-border-default bg-surface-subtle px-2 py-0.5 text-[11px] font-medium text-ink-warning">
+            <span className="h-1.5 w-1.5 rounded-full bg-amber-500" aria-hidden="true" />
             未保存
           </span>
         )}

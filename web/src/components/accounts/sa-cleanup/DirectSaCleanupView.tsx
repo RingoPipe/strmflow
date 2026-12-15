@@ -252,9 +252,9 @@ export function DirectSaCleanupView({ ctrl }: { ctrl: SaCleanupController }) {
                 ? `${activeJob.processed} / ${activeJob.total}`
                 : activeJob?.phase || '正在执行 SA 联动清理流'
             }
-            trackClassName="h-1.5 w-full overflow-hidden rounded-full bg-slate-200 dark:bg-zinc-800"
-            fillClassName="h-full bg-blue-600 transition-all"
-            indeterminateClassName="h-full w-[45%] bg-blue-600 animate-pulse"
+            trackClassName="h-1.5 w-full overflow-hidden rounded-full bg-surface-subtle"
+            fillClassName="h-full bg-emerald-500 transition-all"
+            indeterminateClassName="h-full w-[45%] bg-emerald-500 animate-pulse"
           />
         </div>
       )}
@@ -322,7 +322,7 @@ export function DirectSaCleanupView({ ctrl }: { ctrl: SaCleanupController }) {
                 href={report.free_group_manage_url}
                 target="_blank"
                 rel="noopener noreferrer"
-                className="inline-flex items-center gap-1 rounded bg-blue-600 px-2 py-1 text-white hover:bg-blue-700"
+                className="inline-flex items-center gap-1 rounded bg-surface-accent px-2 py-1 text-ink-accent hover:opacity-90"
               >
                 <ExternalLink className="h-3.5 w-3.5" /> 打开该群成员页
               </a>

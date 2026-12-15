@@ -111,7 +111,8 @@ describe('TasksListTable', () => {
     expect(within(table).getByText('Cinema Drive')).toBeInTheDocument();
     expect(screen.getByText('Fast Pool (2)')).toBeInTheDocument();
     expect(screen.getByText('仅 STRM')).toBeInTheDocument();
-    expect(screen.getByText('/Movies → movies')).toBeInTheDocument();
+    expect(screen.getByText('/Movies')).toBeInTheDocument();
+    expect(screen.getByText('→ movies')).toBeInTheDocument();
     expect(screen.getByText('/TV')).toBeInTheDocument();
     expect(screen.getByText('+1')).toBeInTheDocument();
     expect(screen.getByText('本地路径')).toBeInTheDocument();
@@ -139,35 +140,35 @@ describe('TasksListTable', () => {
     expect(props.onRefreshAll).toHaveBeenCalledTimes(1);
 
     // Trigger sync actions
-    await user.click(screen.getByRole('button', { name: '树同步' }));
+    await user.click(screen.getByRole('button', { name: '更多任务操作：TV Shows' }));
+    await user.click(await screen.findByRole('menuitem', { name: '树同步（全量目录树）' }));
     expect(props.onRunTask).toHaveBeenCalledWith(task, 'full_tree', false);
 
     await user.click(screen.getByRole('button', { name: '增量' }));
     expect(props.onRunTask).toHaveBeenCalledWith(task, 'incremental_api', false);
 
-    await user.click(screen.getByRole('button', { name: '扫本地' }));
+    await user.click(screen.getByRole('button', { name: '更多任务操作：TV Shows' }));
+    await user.click(await screen.findByRole('menuitem', { name: '扫描本地挂载目录' }));
     expect(props.onRunTask).toHaveBeenCalledWith(task, 'full_local', false);
 
-    // Open dry-run menu and trigger a dry-run mode
-    const dryRunBtn = screen.getByRole('button', { name: /演练/ });
-    expect(dryRunBtn).toHaveAttribute('aria-expanded', 'false');
-    await user.click(dryRunBtn);
-    expect(dryRunBtn).toHaveAttribute('aria-expanded', 'true');
-    await user.click(screen.getByRole('menuitem', { name: '演练 · 树同步' }));
+    // Open row action menu and trigger a dry-run mode
+    const moreBtn = screen.getByRole('button', { name: '更多任务操作：TV Shows' });
+    await user.click(moreBtn);
+    await user.click(await screen.findByRole('menuitem', { name: '演练：树同步（不落盘）' }));
     expect(props.onRunTask).toHaveBeenCalledWith(task, 'full_tree', true);
-    await waitFor(() => {
-      expect(dryRunBtn).toHaveFocus();
-    });
 
-    // Edit and clone buttons
-    await user.click(screen.getByRole('button', { name: /编辑/ }));
+    // Edit and clone actions
+    await user.click(moreBtn);
+    await user.click(await screen.findByRole('menuitem', { name: '编辑任务配置' }));
     expect(props.onEditTask).toHaveBeenCalledWith(task);
 
-    await user.click(screen.getByTitle('克隆任务'));
+    await user.click(moreBtn);
+    await user.click(await screen.findByRole('menuitem', { name: '克隆任务' }));
     expect(props.onCloneTask).toHaveBeenCalledWith(task);
 
     // Delete task with confirmation dialog
-    await user.click(screen.getByRole('button', { name: '删除任务 TV Shows' }));
+    await user.click(moreBtn);
+    await user.click(await screen.findByRole('menuitem', { name: '删除任务' }));
     expect(screen.getByText('确认删除任务「TV Shows」？')).toBeInTheDocument();
     await user.click(screen.getByRole('button', { name: '确认删除' }));
 
@@ -218,10 +219,21 @@ describe('TasksListTable', () => {
     });
 
     expect(screen.getByText(/写入 STRM/)).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: '树同步' })).toBeDisabled();
     expect(screen.getByRole('button', { name: '增量' })).toBeDisabled();
-    expect(screen.getByRole('button', { name: '扫本地' })).toBeDisabled();
-    expect(screen.getByRole('button', { name: /演练/ })).toBeDisabled();
+    await user.click(screen.getByRole('button', { name: '更多任务操作：Busy Task' }));
+    expect(await screen.findByRole('menuitem', { name: '树同步（全量目录树）' })).toHaveAttribute(
+      'aria-disabled',
+      'true'
+    );
+    expect(screen.getByRole('menuitem', { name: '扫描本地挂载目录' })).toHaveAttribute(
+      'aria-disabled',
+      'true'
+    );
+    expect(screen.getByRole('menuitem', { name: '演练：树同步（不落盘）' })).toHaveAttribute(
+      'aria-disabled',
+      'true'
+    );
+    await user.keyboard('{Escape}');
 
     await user.click(screen.getByRole('button', { name: /停止/ }));
     expect(screen.getByText('停止同步任务')).toBeInTheDocument();
@@ -329,7 +341,8 @@ describe('TasksListTable', () => {
       expect(props.notify).toHaveBeenCalledWith('error', '更新任务状态失败');
     });
 
-    await user.click(screen.getByRole('button', { name: '删除任务 Failing Task' }));
+    await user.click(screen.getByRole('button', { name: '更多任务操作：Failing Task' }));
+    await user.click(await screen.findByRole('menuitem', { name: '删除任务' }));
     await user.click(await screen.findByRole('button', { name: '确认删除' }));
     await waitFor(() => {
       expect(props.notify).toHaveBeenCalledWith('error', '删除任务失败');

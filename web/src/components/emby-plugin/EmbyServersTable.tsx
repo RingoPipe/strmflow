@@ -1,6 +1,7 @@
 import { Trash2 } from 'lucide-react';
 import type { EmbyServerConfig } from '../../types';
 import {
+  MetaTag,
   Panel,
   ScrollableTable,
   Switch,
@@ -57,7 +58,7 @@ export function EmbyServersTable({
             </th>
           </tr>
         </thead>
-        <tbody>
+        <tbody className="sf-tbody">
           {servers.length === 0 ? (
             <tr>
               <td colSpan={8} className="py-10 text-center text-xs text-ink-muted">
@@ -76,11 +77,7 @@ export function EmbyServersTable({
                 </td>
                 <td className={`${tableTdCls} font-medium`}>
                   {srv.name}
-                  {idx === 0 && (
-                    <span className="ml-1.5 rounded bg-slate-100 dark:bg-zinc-800 px-1.5 py-0.5 text-[10px] text-ink-muted">
-                      主服
-                    </span>
-                  )}
+                  {idx === 0 && <MetaTag className="ml-1.5">主服</MetaTag>}
                 </td>
                 <td className={`${tableTdCls} font-mono text-xs`}>{srv.host}</td>
                 <td className={`${tableTdCls} font-mono text-xs text-ink-muted`}>

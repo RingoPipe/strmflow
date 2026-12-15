@@ -39,8 +39,8 @@ export function AuditToolbar({
               onClick={() => onFilterModeChange(tab.key)}
               className={`rounded-md px-2.5 py-1 text-xs font-medium transition-colors ${
                 filterMode === tab.key
-                  ? 'bg-blue-600 text-white'
-                  : 'text-slate-600 dark:text-zinc-300 hover:bg-slate-100 dark:hover:bg-zinc-800'
+                  ? 'bg-surface-accent text-ink-accent'
+                  : 'text-ink-secondary hover:bg-surface-subtle hover:text-ink-primary'
               }`}
             >
               {tab.label} <span className="tabular-nums opacity-80">{tab.cnt}</span>

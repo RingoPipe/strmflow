@@ -666,7 +666,7 @@ export function TelegramTemplateStudioModal({
       <div className="flex h-[90vh] max-h-[860px] w-full max-w-[1240px] flex-col overflow-hidden rounded-2xl border border-border-subtle bg-surface-card shadow-2xl">
         <div className="flex items-center justify-between gap-3 border-b border-border-subtle px-4 py-3 sm:px-5">
           <div className="flex items-center gap-3 min-w-0">
-            <span className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-blue-500/12 text-blue-600 dark:text-sky-400">
+            <span className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border border-border-subtle bg-surface-subtle text-ink-primary">
               <Code2 className="h-4.5 w-4.5" />
             </span>
             <div className="min-w-0">
@@ -698,7 +698,7 @@ export function TelegramTemplateStudioModal({
               }`}
             >
               普通模板
-              {stdCustomized && <span className="ml-1 text-blue-500">•</span>}
+              {stdCustomized && <span className="ml-1 text-ink-success">•</span>}
             </button>
             <button
               type="button"
@@ -710,7 +710,7 @@ export function TelegramTemplateStudioModal({
               }`}
             >
               Rich Message
-              {richCustomized && <span className="ml-1 text-blue-500">•</span>}
+              {richCustomized && <span className="ml-1 text-ink-success">•</span>}
             </button>
             <button
               type="button"
@@ -727,7 +727,7 @@ export function TelegramTemplateStudioModal({
                   ({totalButtonsCount})
                 </span>
               )}
-              {buttonsCustomized && <span className="ml-0.5 text-blue-500">•</span>}
+              {buttonsCustomized && <span className="ml-0.5 text-ink-success">•</span>}
             </button>
           </div>
 
@@ -756,7 +756,7 @@ export function TelegramTemplateStudioModal({
               onClick={() => setShowSyntaxHelp((v) => !v)}
               className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1 text-xs font-medium transition-colors ${
                 showSyntaxHelp
-                  ? 'border-blue-500/60 bg-blue-500/10 text-ink-info'
+                  ? 'border-border-strong bg-surface-subtle text-ink-primary'
                   : 'border-border-subtle bg-surface-card text-ink-secondary hover:text-ink-primary'
               }`}
             >
@@ -767,7 +767,7 @@ export function TelegramTemplateStudioModal({
         </div>
 
         {showSyntaxHelp && (
-          <div className="border-b border-border-subtle bg-blue-500/[0.05] px-4 py-2.5 text-[11.5px] leading-relaxed text-ink-secondary sm:px-5">
+          <div className="border-b border-border-subtle bg-surface-subtle/60 px-4 py-2.5 text-[11.5px] leading-relaxed text-ink-secondary sm:px-5">
             <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
               <div>
                 <div className="font-semibold text-ink-primary mb-0.5">条件与变量语法</div>
@@ -938,11 +938,7 @@ export function TelegramTemplateStudioModal({
                     <div className="text-xs text-ink-muted">
                       当前事件未配置底部按钮（发送消息时不附带按钮）。
                     </div>
-                    <button
-                      type="button"
-                      onClick={addButtonRow}
-                      className="inline-flex items-center gap-1 rounded-lg bg-blue-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-blue-700 transition-colors"
-                    >
+                    <button type="button" onClick={addButtonRow} className={btnPrimaryCls}>
                       <Plus className="h-3.5 w-3.5" />
                       添加第一行按钮
                     </button>
@@ -1030,7 +1026,7 @@ export function TelegramTemplateStudioModal({
                                       }
                                       className={`rounded-md border px-2 py-0.5 text-[11px] font-medium transition-colors ${
                                         (btn.style ?? '') === opt.value
-                                          ? 'border-blue-500/60 bg-blue-500/12 text-ink-info'
+                                          ? 'border-border-strong bg-surface-accent text-ink-accent'
                                           : 'border-border-subtle bg-surface-card text-ink-muted hover:text-ink-primary'
                                       }`}
                                     >
@@ -1256,9 +1252,9 @@ export function TelegramTemplateStudioModal({
         </div>
 
         {onSaveAsTemplate && showSaveAsBar && (
-          <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border-subtle bg-blue-500/[0.04] px-4 py-2 sm:px-5">
+          <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border-subtle bg-surface-subtle/60 px-4 py-2 sm:px-5">
             <label className="flex flex-1 min-w-[200px] items-center gap-2 text-xs text-ink-secondary">
-              <FolderPlus className="h-3.5 w-3.5 text-blue-500 shrink-0" />
+              <FolderPlus className="h-3.5 w-3.5 text-ink-success shrink-0" />
               <span className="whitespace-nowrap font-medium">模板名称</span>
               <input
                 type="text"
@@ -1273,7 +1269,7 @@ export function TelegramTemplateStudioModal({
               type="button"
               disabled={validating || totalErrors > 0}
               onClick={handleSaveNamedTemplate}
-              className="inline-flex items-center gap-1 rounded-lg bg-blue-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-blue-700 disabled:opacity-50 transition-colors"
+              className={btnPrimaryCls}
             >
               {editingTemplate ? '更新并应用此模板' : '保存为我的模板并应用'}
             </button>

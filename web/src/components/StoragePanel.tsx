@@ -5,6 +5,7 @@ import { useSubPageTitle } from '../stores/pageTitleStore';
 import { UnsavedChangesBar } from './shared/UnsavedChangesBar';
 import {
   LazyModalPresence,
+  PageHeader,
   TabPanel,
   UnderlineTabs,
   btnPrimaryCls,
@@ -39,7 +40,53 @@ export function StoragePanel({
   useSubPageTitle(tabLabels[ctrl.tab] ?? null);
 
   return (
-    <div className="space-y-4">
+    <div className="space-y-5">
+      <PageHeader
+        title="挂载与缓存"
+        description="管理 Rclone VFS 缓存热刷新、全局路径正则映射、Alist 缓存实例与掉盘检测探针"
+        actions={
+          ctrl.tab === 'rclone' ? (
+            <>
+              {config.rclone_targets.length > 0 && (
+                <button
+                  type="button"
+                  disabled={ctrl.refreshingRclone}
+                  onClick={() => void ctrl.refreshAllRclone()}
+                  className={btnSecondaryCls}
+                >
+                  <RefreshCw
+                    className={`h-3.5 w-3.5 ${ctrl.refreshingRclone ? 'animate-spin' : ''}`}
+                    aria-hidden="true"
+                  />
+                  <span>刷新 Rclone 缓存</span>
+                </button>
+              )}
+              <button type="button" onClick={ctrl.openAddRclone} className={btnPrimaryCls}>
+                <Plus className="h-3.5 w-3.5" aria-hidden="true" /> 添加 Rclone
+              </button>
+            </>
+          ) : ctrl.tab === 'alist' ? (
+            <button type="button" onClick={ctrl.openAddAlist} className={btnPrimaryCls}>
+              <Plus className="h-3.5 w-3.5" aria-hidden="true" /> 添加 Alist
+            </button>
+          ) : ctrl.tab === 'mount' ? (
+            <button type="button" onClick={ctrl.openAddMount} className={btnPrimaryCls}>
+              <Plus className="h-3.5 w-3.5" aria-hidden="true" /> 添加检测组
+            </button>
+          ) : (
+            <button
+              type="button"
+              disabled={ctrl.saving || !ctrl.isDirty}
+              onClick={ctrl.saveSharedRegex}
+              className={btnPrimaryCls}
+            >
+              <Save className="h-3.5 w-3.5" aria-hidden="true" />{' '}
+              {ctrl.saving ? '保存中...' : '保存规则'}
+            </button>
+          )
+        }
+      />
+
       <UnderlineTabs
         ariaLabel="存储与挂载视图"
         idPrefix={tabsPrefix}
@@ -55,45 +102,6 @@ export function StoragePanel({
         ]}
         active={ctrl.tab}
         onChange={ctrl.setTab}
-        right={
-          ctrl.tab === 'rclone' ? (
-            <div className="flex items-center gap-2">
-              {config.rclone_targets.length > 0 && (
-                <button
-                  type="button"
-                  disabled={ctrl.refreshingRclone}
-                  onClick={() => void ctrl.refreshAllRclone()}
-                  className={btnSecondaryCls}
-                >
-                  <RefreshCw
-                    className={`h-3.5 w-3.5 ${ctrl.refreshingRclone ? 'animate-spin' : ''}`}
-                  />
-                  <span>刷新 Rclone 缓存</span>
-                </button>
-              )}
-              <button type="button" onClick={ctrl.openAddRclone} className={btnPrimaryCls}>
-                <Plus className="h-3.5 w-3.5" /> 添加 Rclone
-              </button>
-            </div>
-          ) : ctrl.tab === 'alist' ? (
-            <button type="button" onClick={ctrl.openAddAlist} className={btnPrimaryCls}>
-              <Plus className="h-3.5 w-3.5" /> 添加 Alist
-            </button>
-          ) : ctrl.tab === 'mount' ? (
-            <button type="button" onClick={ctrl.openAddMount} className={btnPrimaryCls}>
-              <Plus className="h-3.5 w-3.5" /> 添加检测组
-            </button>
-          ) : (
-            <button
-              type="button"
-              disabled={ctrl.saving || !ctrl.isDirty}
-              onClick={ctrl.saveSharedRegex}
-              className={btnPrimaryCls}
-            >
-              <Save className="h-3.5 w-3.5" /> {ctrl.saving ? '保存中...' : '保存规则'}
-            </button>
-          )
-        }
       />
 
       <TabPanel id={`${tabsPrefix}-panel-${ctrl.tab}`} labelledBy={`${tabsPrefix}-tab-${ctrl.tab}`}>

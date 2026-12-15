@@ -498,10 +498,7 @@ describe('FilePaneContextMenu keyboard accessibility and ARIA semantics', () => 
 
     await user.click(screen.getByRole('button', { name: '跳转路径' }));
     const pathInput = screen.getByRole('textbox', { name: '输入目录路径' });
-    expect(pathInput).toHaveClass(
-      'focus-visible:border-blue-600',
-      'dark:focus-visible:border-blue-500'
-    );
+    expect(pathInput).toHaveClass('focus-visible:border-ink-success');
     expect(pathInput).not.toHaveClass(
       'focus:outline-none',
       'focus-visible:outline-none',

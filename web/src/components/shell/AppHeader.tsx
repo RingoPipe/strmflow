@@ -1,6 +1,6 @@
 import type React from 'react';
 import { memo, useEffect, useRef, useState } from 'react';
-import { Check, LogOut, Menu, Moon, Palette, ShieldAlert, Sun } from 'lucide-react';
+import { Check, LogOut, Menu, Moon, Palette, Search, ShieldAlert, Sun } from 'lucide-react';
 import { THEME_PRESETS, getThemePreset, type ThemeId } from '../../hooks/useTheme';
 import { useOverview } from '../../stores/overviewStore';
 import { usePageSubTitle } from '../../stores/pageTitleStore';
@@ -48,6 +48,7 @@ interface AppHeaderProps {
   theme?: ThemeId;
   onSelectTheme?: (theme: ThemeId) => void;
   onToggleDark: () => void;
+  onOpenCommandPalette?: () => void;
   authEnabled: boolean;
   onLogout: () => void;
 }
@@ -66,6 +67,7 @@ export const AppHeader = memo(function AppHeader({
   theme,
   onSelectTheme,
   onToggleDark,
+  onOpenCommandPalette,
   authEnabled,
   onLogout,
 }: AppHeaderProps) {
@@ -96,7 +98,7 @@ export const AppHeader = memo(function AppHeader({
   }, [themeMenuOpen]);
 
   return (
-    <header className="h-[54px] shrink-0 border-b border-border-subtle surface-header px-3 sm:px-6 flex items-center justify-between gap-2 sm:gap-3">
+    <header className="h-[50px] shrink-0 border-b border-border-subtle surface-header px-3 sm:px-6 flex items-center justify-between gap-2 sm:gap-3">
       <div className="flex items-center gap-2 min-w-0">
         <button
           ref={mobileMenuBtnRef}
@@ -150,6 +152,21 @@ export const AppHeader = memo(function AppHeader({
         <HeaderStatusMetrics driveCount={driveCount} taskCount={taskCount} />
 
         <span aria-hidden="true" className="hidden md:inline-block h-4 w-px bg-border-subtle" />
+
+        {onOpenCommandPalette && (
+          <button
+            type="button"
+            onClick={onOpenCommandPalette}
+            aria-label="打开命令面板"
+            className="hidden sm:inline-flex items-center justify-between gap-4 h-8 rounded-lg border border-border-default bg-surface-card hover:bg-surface-subtle hover:border-border-strong px-2.5 text-xs leading-none text-ink-muted hover:text-ink-primary active:scale-[0.98] transition-[color,background-color,border-color,transform] duration-150"
+          >
+            <span className="inline-flex items-center gap-1.5">
+              <Search className="h-3.5 w-3.5" aria-hidden="true" />
+              <span className="hidden xl:inline">跳转或执行命令...</span>
+            </span>
+            <kbd className="sf-kbd">⌘K</kbd>
+          </button>
+        )}
 
         {onSelectTheme && (
           <div ref={themeMenuRef} className="relative">

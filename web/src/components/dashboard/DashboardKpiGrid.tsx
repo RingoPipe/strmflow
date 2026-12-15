@@ -319,10 +319,12 @@ export function DashboardKpiGrid({
       <div className="surface-card lg:col-span-4 rounded-2xl border border-border-default overflow-hidden flex flex-col">
         <div className="px-4 py-3 border-b border-border-subtle flex items-center justify-between">
           <h2 className="text-[12.5px] font-medium text-ink-secondary">需要处理</h2>
-          {attentionItems.length > 0 && (
-            <span className="text-[11.5px] text-ink-muted tabular-nums">
+          {attentionItems.length > 0 ? (
+            <span className="font-mono text-[11.5px] text-ink-muted tabular-nums">
               {attentionItems.length} 项
             </span>
+          ) : (
+            <span className="text-[11px] font-medium text-ink-success">状态平稳</span>
           )}
         </div>
 
@@ -359,12 +361,14 @@ export function DashboardKpiGrid({
             ))}
           </div>
         ) : (
-          <div className="flex-1 px-5 py-8 flex flex-col items-center justify-center text-center">
-            <span className="inline-flex h-8 w-8 items-center justify-center rounded-full bg-surface-subtle border border-border-subtle text-ink-success mb-2.5">
+          <div className="sf-dot-standby flex-1 px-5 py-8 flex flex-col items-center justify-center text-center">
+            <span className="sf-emblem-ring relative z-10 inline-flex h-8 w-8 items-center justify-center rounded-full bg-surface-card border border-border-default text-ink-success mb-3">
               <Check className="h-4 w-4" aria-hidden="true" />
             </span>
-            <div className="text-[13px] font-medium text-ink-primary">当前没有需要处理的事项</div>
-            <div className="mt-1 text-xs text-ink-muted tabular-nums">
+            <div className="relative z-10 text-[13px] font-medium text-ink-primary">
+              当前没有需要处理的事项
+            </div>
+            <div className="relative z-10 mt-1 text-xs text-ink-muted tabular-nums">
               网盘 {overview?.total_drives ?? drives.length} · 启用任务{' '}
               {overview?.enabled_tasks ?? 0} · 联动 {activeIntegrations} 项
             </div>

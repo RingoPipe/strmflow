@@ -10,7 +10,7 @@ import {
   Trash2,
 } from 'lucide-react';
 import type { AccountPool } from '../../../types';
-import { btnDangerCls, btnGhostCls } from '../../UiPrimitives';
+import { RowActionMenu, type RowActionItem, btnGhostCls } from '../../UiPrimitives';
 import { buildEditingPoolDraft } from './poolListHelpers';
 import type { EditingPoolDraft } from '../../accounts/modals/PoolEditorModal';
 
@@ -47,8 +47,60 @@ export function PoolCardActions({
   onEditPool,
   onDeletePool,
 }: PoolCardActionsProps) {
+  const menuItems: RowActionItem[] = [
+    {
+      key: 'auth',
+      label: '授权与清理',
+      icon: <KeyRound className="h-3.5 w-3.5" aria-hidden="true" />,
+      disabled: memberCount === 0,
+      onSelect: () => onOpenAuthModal(pool, 'grant'),
+    },
+    {
+      key: 'copy',
+      label: loadingCopy ? '加载 SA 邮箱中...' : '复制 SA 邮箱',
+      icon: loadingCopy ? (
+        <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+      ) : (
+        <Copy className="h-3.5 w-3.5" aria-hidden="true" />
+      ),
+      disabled: loadingCopy || memberCount === 0,
+      onSelect: () => {
+        void onOpenCopyEmails(pool);
+      },
+    },
+    {
+      key: 'audit',
+      label: '清理无效号',
+      icon: <ShieldOff className="h-3.5 w-3.5" aria-hidden="true" />,
+      disabled: pool.account_ids.length === 0,
+      onSelect: () => onAuditPool(pool),
+    },
+    {
+      key: 'reset',
+      label: '重置冷却',
+      icon: <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />,
+      onSelect: () => {
+        void onResetHealth(pool);
+      },
+    },
+    {
+      key: 'edit',
+      label: '编辑号池',
+      icon: <Pencil className="h-3.5 w-3.5" aria-hidden="true" />,
+      separatorBefore: true,
+      onSelect: () => onEditPool(buildEditingPoolDraft(pool)),
+    },
+    {
+      key: 'delete',
+      label: '删除号池',
+      icon: <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />,
+      danger: true,
+      onSelect: () => onDeletePool(pool),
+    },
+  ];
+
   return (
-    <div className="flex flex-wrap items-center gap-1.5">
+    <div className="flex items-center gap-1.5">
       <button
         type="button"
         disabled={probingRoles || memberCount === 0 || drivesCount === 0}
@@ -57,35 +109,11 @@ export function PoolCardActions({
         className={btnGhostCls}
       >
         {probingRoles ? (
-          <Loader2 className="h-3.5 w-3.5 animate-spin" />
+          <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
         ) : (
-          <ShieldCheck className="h-3.5 w-3.5 text-indigo-600" />
+          <ShieldCheck className="h-3.5 w-3.5" aria-hidden="true" />
         )}
         检测网盘权限
-      </button>
-      <button
-        type="button"
-        disabled={memberCount === 0}
-        onClick={() => onOpenAuthModal(pool, 'grant')}
-        title="批量授权或执行全链路安全清理"
-        className={btnGhostCls}
-      >
-        <KeyRound className="h-3.5 w-3.5 text-purple-600" />
-        授权与清理
-      </button>
-      <button
-        type="button"
-        disabled={loadingCopy || memberCount === 0}
-        onClick={() => void onOpenCopyEmails(pool)}
-        title="按每批 10 个导出并复制 SA 邮箱"
-        className={btnGhostCls}
-      >
-        {loadingCopy ? (
-          <Loader2 className="h-3.5 w-3.5 animate-spin" />
-        ) : (
-          <Copy className="h-3.5 w-3.5 text-sky-600" />
-        )}
-        复制 SA 邮箱
       </button>
       <button
         type="button"
@@ -94,40 +122,13 @@ export function PoolCardActions({
         className={btnGhostCls}
       >
         {testing ? (
-          <Loader2 className="h-3.5 w-3.5 animate-spin" />
+          <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
         ) : (
-          <Activity className="h-3.5 w-3.5 text-emerald-600" />
+          <Activity className="h-3.5 w-3.5" aria-hidden="true" />
         )}
         批量测活
       </button>
-      <button
-        type="button"
-        disabled={pool.account_ids.length === 0}
-        onClick={() => onAuditPool(pool)}
-        className={btnGhostCls}
-        title="检测失效账号与悬空引用并清理"
-      >
-        <ShieldOff className="h-3.5 w-3.5 text-amber-600" />
-        清理无效号
-      </button>
-      <button type="button" onClick={() => void onResetHealth(pool)} className={btnGhostCls}>
-        <RotateCcw className="h-3.5 w-3.5" /> 重置冷却
-      </button>
-      <button
-        type="button"
-        onClick={() => onEditPool(buildEditingPoolDraft(pool))}
-        className={btnGhostCls}
-      >
-        <Pencil className="h-3.5 w-3.5" /> 编辑
-      </button>
-      <button
-        type="button"
-        onClick={() => onDeletePool(pool)}
-        title="删除号池或前往云端清理"
-        className={btnDangerCls}
-      >
-        <Trash2 className="h-3.5 w-3.5" />
-      </button>
+      <RowActionMenu ariaLabel={`更多号池操作：${pool.name}`} items={menuItems} />
     </div>
   );
 }

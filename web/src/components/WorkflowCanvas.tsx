@@ -284,9 +284,9 @@ export function WorkflowCanvas({
       {pendingConnection && pendingSourceNode && (
         <div
           onPointerDown={(e) => e.stopPropagation()}
-          className="absolute top-14 left-3 z-20 max-w-[calc(100%-1.5rem)] flex flex-wrap items-center gap-2 rounded-lg border border-blue-200 dark:border-blue-800 bg-blue-50/95 dark:bg-blue-950/95 px-3 py-1.5 text-xs text-blue-700 dark:text-blue-200 shadow-sm backdrop-blur-sm"
+          className="absolute top-14 left-3 z-20 max-w-[calc(100%-1.5rem)] flex flex-wrap items-center gap-2 rounded-lg border border-border-default bg-surface-card/95 px-3 py-1.5 text-xs text-ink-primary shadow-sm backdrop-blur-sm"
         >
-          <span className="h-2 w-2 rounded-full bg-blue-600 dark:bg-blue-400 animate-pulse shrink-0" />
+          <span className="h-2 w-2 rounded-full bg-emerald-500 animate-pulse shrink-0" />
           <span>
             正在从「{pendingSourceNode.label}」
             {pendingConnection.sourcePort === 'true'
@@ -302,7 +302,7 @@ export function WorkflowCanvas({
               setPendingConnection(null);
               announce('已取消连线');
             }}
-            className="rounded border border-blue-200 dark:border-blue-700 bg-surface-card px-2 py-0.5 text-[11px] font-medium text-blue-700 dark:text-blue-300 hover:bg-blue-100 dark:hover:bg-blue-900/50"
+            className="rounded border border-border-default bg-surface-subtle px-2 py-0.5 text-[11px] font-medium text-ink-secondary hover:text-ink-primary"
           >
             取消
           </button>

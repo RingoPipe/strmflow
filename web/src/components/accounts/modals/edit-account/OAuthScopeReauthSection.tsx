@@ -70,8 +70,8 @@ export function OAuthScopeReauthSection({
                 onClick={() => onSelectDriveScope(opt.key)}
                 className={`rounded-md px-2.5 py-1 font-medium transition-colors ${
                   active
-                    ? 'bg-blue-600 text-white shadow-xs'
-                    : 'text-slate-600 dark:text-zinc-300 hover:bg-slate-100 dark:hover:bg-zinc-800'
+                    ? 'bg-surface-accent text-ink-accent'
+                    : 'text-ink-secondary hover:bg-surface-subtle hover:text-ink-primary'
                 }`}
               >
                 {opt.label}
@@ -131,7 +131,7 @@ export function OAuthScopeReauthSection({
                 href={editingAcc.reauthUrl}
                 target="_blank"
                 rel="noopener noreferrer"
-                className="inline-flex h-7 items-center gap-1 rounded-md bg-blue-600 hover:bg-blue-700 px-2.5 text-xs font-medium text-white shadow-xs transition-colors"
+                className="inline-flex h-7 items-center gap-1 rounded-md bg-surface-accent hover:opacity-90 px-2.5 text-xs font-medium text-ink-accent transition-opacity"
               >
                 <ExternalLink className="h-3.5 w-3.5" />
                 打开 Google 授权页

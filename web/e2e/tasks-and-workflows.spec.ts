@@ -352,7 +352,8 @@ test.describe('Tasks panel E2E flows', () => {
 
     // Inspect task details via configurator modal and tabs
     const moviesRow = tableBody.locator('tr', { hasText: 'Movies 4K Sync' });
-    await moviesRow.getByRole('button', { name: '编辑' }).click();
+    await moviesRow.getByRole('button', { name: '更多任务操作：Movies 4K Sync' }).click();
+    await page.getByRole('menuitem', { name: '编辑任务配置' }).click();
     const editDialog = page.getByRole('dialog');
     await expect(editDialog.getByText('编辑任务 - Movies 4K Sync')).toBeVisible();
     await editDialog.getByRole('tab', { name: 'STRM 规则' }).click();
@@ -367,7 +368,8 @@ test.describe('Tasks panel E2E flows', () => {
     await expect(archiveSwitch).toHaveAttribute('aria-checked', 'true');
 
     // Run tree sync successfully and verify report modal
-    await moviesRow.getByRole('button', { name: '树同步' }).click();
+    await moviesRow.getByRole('button', { name: '更多任务操作：Movies 4K Sync' }).click();
+    await page.getByRole('menuitem', { name: '树同步（全量目录树）' }).click();
     const reportDialog = page.getByRole('dialog');
     await expect(reportDialog.getByText('运行结果 - Movies 4K Sync (full_tree)')).toBeVisible();
     await expect(reportDialog.getByText('+ /data/strm/Movies/Dune.strm')).toBeVisible();

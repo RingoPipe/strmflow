@@ -114,14 +114,14 @@ export class ErrorBoundary extends React.Component<ErrorBoundaryProps, ErrorBoun
             <button
               type="button"
               onClick={this.handleRetry}
-              className="inline-flex items-center gap-1.5 h-8 rounded-lg border border-slate-200 dark:border-zinc-700 bg-surface-card px-3 text-xs font-medium text-slate-700 dark:text-zinc-200 hover:bg-slate-50 dark:hover:bg-zinc-800"
+              className="inline-flex items-center gap-1.5 h-8 rounded-lg border border-border-default bg-surface-card px-3 text-xs font-medium text-ink-secondary hover:bg-surface-subtle hover:text-ink-primary transition-colors"
             >
               重试渲染
             </button>
             <button
               type="button"
               onClick={() => window.location.reload()}
-              className="inline-flex items-center gap-1.5 h-8 rounded-lg bg-blue-600 px-3 text-xs font-medium text-white hover:bg-blue-700"
+              className="inline-flex items-center gap-1.5 h-8 rounded-lg bg-surface-accent px-3 text-xs font-medium text-ink-accent hover:bg-surface-accent-hover transition-colors"
             >
               <RefreshCw className="h-3.5 w-3.5" />
               刷新页面
