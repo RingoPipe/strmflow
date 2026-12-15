@@ -3,6 +3,24 @@ use crate::models::{AppConfig, AuthConfig};
 use anyhow::{Context, Result};
 use rusqlite::{params, Connection, OptionalExtension};
 use std::path::Path;
+use uuid::Uuid;
+
+fn normalize_loaded_config_secrets(cfg: &mut AppConfig) -> bool {
+    let mut updated = false;
+    if cfg.auth.api_token.trim().is_empty() {
+        cfg.auth.api_token = Uuid::new_v4().to_string();
+        updated = true;
+    }
+    if cfg.server.gd_webhook_secret.trim().is_empty() {
+        cfg.server.gd_webhook_secret = Uuid::new_v4().simple().to_string();
+        updated = true;
+    }
+    if cfg.emby_webhook.callback_secret.trim().is_empty() {
+        cfg.emby_webhook.callback_secret = Uuid::new_v4().simple().to_string();
+        updated = true;
+    }
+    updated
+}
 
 impl Database {
     pub(super) fn load_or_init_config_on_conn(conn: &Connection) -> Result<AppConfig> {
@@ -12,8 +30,18 @@ impl Database {
             })
             .optional()?;
         match raw {
-            Some(s) => serde_json::from_str::<AppConfig>(&s)
-                .context("Failed to deserialize persisted AppConfig from app_kv"),
+            Some(s) => {
+                let mut cfg = serde_json::from_str::<AppConfig>(&s)
+                    .context("Failed to deserialize persisted AppConfig from app_kv")?;
+                if normalize_loaded_config_secrets(&mut cfg) {
+                    let normalized = serde_json::to_string(&cfg)?;
+                    conn.execute(
+                        "INSERT OR REPLACE INTO app_kv (key, val) VALUES ('config', ?1)",
+                        params![normalized],
+                    )?;
+                }
+                Ok(cfg)
+            }
             None => {
                 let (auth, generated_password) = AuthConfig::new_initial_from_env();
                 let cfg = AppConfig::with_auth(auth);
@@ -93,7 +121,8 @@ impl BlockingReadDb {
             return Err(anyhow::anyhow!(msg));
         };
         match serde_json::from_str::<AppConfig>(&s) {
-            Ok(cfg) => {
+            Ok(mut cfg) => {
+                normalize_loaded_config_secrets(&mut cfg);
                 *self.inner.config_cache.write() = Ok(cfg.clone());
                 Ok(cfg)
             }
@@ -278,6 +307,107 @@ mod tests {
         assert_eq!(
             db.get_kv("config").unwrap().as_deref(),
             Some(valid_json.as_str())
+        );
+    }
+
+    #[test]
+    fn test_legacy_partial_config_open_and_reload_normalizes_missing_secrets() {
+        let tmp = TempDir::new().unwrap();
+        let db_path = tmp.path().join("legacy_partial_cfg.db");
+        let db = Database::open(&db_path).unwrap().blocking();
+
+        let legacy_json = serde_json::json!({
+            "auth": {
+                "username": "legacy-op"
+            },
+            "server": {
+                "public_url": "https://legacy.example.com"
+            },
+            "logging": {
+                "log_level": "debug"
+            },
+            "emby_webhook": {
+                "sync_delete_exclude_dirs": "/Keep"
+            },
+            "emby_servers": [
+                {
+                    "id": "emby-1",
+                    "name": "Main Emby",
+                    "enabled": true,
+                    "host": "http://127.0.0.1:8096"
+                }
+            ],
+            "outbound_webhooks": [
+                {
+                    "id": "wh-1",
+                    "name": "Legacy Hook",
+                    "enabled": true,
+                    "url": "http://127.0.0.1:9999/hook"
+                }
+            ],
+            "mount_checks": [
+                {
+                    "id": "chk-1",
+                    "name": "Mount A"
+                }
+            ],
+            "file_manager_roots": [
+                {
+                    "path": "/Media"
+                }
+            ]
+        })
+        .to_string();
+
+        // Write legacy row directly to SQLite and verify reload_config populates defaults and secrets.
+        db.corrupt_kv_for_test("config", &legacy_json).unwrap();
+        let reloaded = db.reload_config().unwrap();
+        assert!(reloaded.auth.enabled);
+        assert_eq!(reloaded.auth.username, "legacy-op");
+        assert!(!reloaded.auth.api_token.trim().is_empty());
+        assert_eq!(reloaded.server.gd_webhook_path, "/gd-webhook");
+        assert!(!reloaded.server.gd_webhook_secret.trim().is_empty());
+        assert_eq!(reloaded.logging.log_level, "debug");
+        assert!(reloaded.logging.log_save_enabled);
+        assert_eq!(reloaded.logging.retention_days, 7);
+        assert!(!reloaded.emby_webhook.callback_secret.trim().is_empty());
+        assert!(reloaded.emby_webhook.push_library_new_to_notify);
+        assert_eq!(reloaded.emby_servers.len(), 1);
+        assert!(reloaded.emby_servers[0].api_key.is_empty());
+        assert_eq!(reloaded.outbound_webhooks.len(), 1);
+        assert_eq!(
+            reloaded.outbound_webhooks[0].format,
+            crate::models::WebhookFormat::NativeJson
+        );
+        assert_eq!(reloaded.mount_checks.len(), 1);
+        assert!(reloaded.mount_checks[0].enabled);
+        assert_eq!(reloaded.file_manager_roots.len(), 1);
+        assert_eq!(reloaded.file_manager_roots[0].path, "/Media");
+
+        // Reopen database with the raw legacy row still in app_kv to verify startup normalization and persistence.
+        drop(db);
+        let reopened = Database::open(&db_path).unwrap();
+        let loaded = reopened.load_config().unwrap();
+        assert!(!loaded.auth.api_token.trim().is_empty());
+        assert!(!loaded.server.gd_webhook_secret.trim().is_empty());
+        assert!(!loaded.emby_webhook.callback_secret.trim().is_empty());
+
+        let token_after_first_open = loaded.auth.api_token.clone();
+        let gd_secret_after_first_open = loaded.server.gd_webhook_secret.clone();
+        let emby_secret_after_first_open = loaded.emby_webhook.callback_secret.clone();
+
+        // A second reopen must preserve the normalized secrets persisted during the first startup.
+        drop(reopened);
+        let reopened_again = Database::open(&db_path).unwrap();
+        let loaded_again = reopened_again.load_config().unwrap();
+        assert_eq!(loaded_again.auth.api_token, token_after_first_open);
+        assert_eq!(
+            loaded_again.server.gd_webhook_secret,
+            gd_secret_after_first_open
+        );
+        assert_eq!(
+            loaded_again.emby_webhook.callback_secret,
+            emby_secret_after_first_open
         );
     }
 }

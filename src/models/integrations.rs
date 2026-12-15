@@ -331,6 +331,7 @@ pub struct EmbyServerConfig {
     pub host: String,
     #[serde(default)]
     pub public_host: String,
+    #[serde(default)]
     pub api_key: String,
     #[serde(default = "default_delay_1")]
     pub time_delay: u64,
@@ -348,9 +349,13 @@ pub struct EmbyServerConfig {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct EmbyWebhookPluginConfig {
+    #[serde(default)]
     pub callback_secret: String,
+    #[serde(default = "super::default_true")]
     pub push_library_new_to_notify: bool,
+    #[serde(default)]
     pub sync_delete_enabled: bool,
+    #[serde(default)]
     pub sync_delete_exclude_dirs: String,
 }
 
@@ -365,9 +370,10 @@ impl Default for EmbyWebhookPluginConfig {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum WebhookFormat {
+    #[default]
     NativeJson,
     Clouddrive2Compat,
     CustomTemplate,
@@ -385,6 +391,7 @@ pub struct OutboundWebhookConfig {
     pub secret: String,
     #[serde(default, skip_serializing_if = "is_false")]
     pub clear_secret: bool,
+    #[serde(default)]
     pub format: WebhookFormat,
     #[serde(default = "super::default_true")]
     pub notify_unmatched: bool,
