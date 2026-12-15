@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { AppConfig, DriveRecord, ModuleTabKey, OverviewResp, SyncTask } from '../types';
 import { integrationsApi } from '../api/integrations';
 import { useOverview } from '../stores/overviewStore';
@@ -45,18 +45,21 @@ export function DashboardPanel({
     };
   }, []);
 
-  const runQuick = async (key: string, fn: () => Promise<void>) => {
-    setBusy(key);
-    try {
-      await fn();
-    } catch (e: unknown) {
-      notify('error', getErrorMessage(e));
-    } finally {
-      setBusy('');
-    }
-  };
+  const runQuick = useCallback(
+    async (key: string, fn: () => Promise<void>) => {
+      setBusy(key);
+      try {
+        await fn();
+      } catch (e: unknown) {
+        notify('error', getErrorMessage(e));
+      } finally {
+        setBusy('');
+      }
+    },
+    [notify]
+  );
 
-  const handleSyncAllIncremental = () => {
+  const handleSyncAllIncremental = useCallback(() => {
     void runQuick('inc', async () => {
       const res = await integrationsApi.actionSyncAllIncremental();
       notify('success', res.message);
@@ -69,22 +72,25 @@ export function DashboardPanel({
         triggerMediaPoll();
       }, 1000);
     });
-  };
+  }, [notify, onRefreshAll, runQuick, triggerMediaPoll]);
 
-  const handleRcloneFullRefresh = () => {
+  const handleRcloneFullRefresh = useCallback(() => {
     void runQuick('rc', async () => {
       const res = await integrationsApi.actionRcloneFullRefresh();
       notify('success', res.results.join(' | '));
     });
-  };
+  }, [notify, runQuick]);
 
-  const handleManualRefresh = () => {
+  const handleManualRefresh = useCallback(() => {
     void onRefreshAll();
     triggerMediaPoll(true);
-  };
+  }, [onRefreshAll, triggerMediaPoll]);
 
-  const { totalSeries, totalEpisodes, totalMovies, allLibraries } = computeMediaMetrics(mediaData);
-  const activeIntegrations = countActiveIntegrations(config);
+  const { totalSeries, totalEpisodes, totalMovies, allLibraries } = useMemo(
+    () => computeMediaMetrics(mediaData),
+    [mediaData]
+  );
+  const activeIntegrations = useMemo(() => countActiveIntegrations(config), [config]);
 
   return (
     <div className="space-y-6">

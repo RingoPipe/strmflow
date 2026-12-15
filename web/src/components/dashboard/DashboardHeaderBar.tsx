@@ -1,3 +1,4 @@
+import { memo } from 'react';
 import { Play, RefreshCw, Server, Tv } from 'lucide-react';
 import type { ModuleTabKey, OverviewResp } from '../../types';
 import { StatusDot, btnPrimaryCls, btnSecondaryCls } from '../UiPrimitives';
@@ -12,7 +13,7 @@ interface DashboardHeaderBarProps {
   onManualRefresh: () => void;
 }
 
-export function DashboardHeaderBar({
+export const DashboardHeaderBar = memo(function DashboardHeaderBar({
   overview,
   busy,
   loadingMedia,
@@ -87,4 +88,4 @@ export function DashboardHeaderBar({
       </div>
     </div>
   );
-}
+});

@@ -1,3 +1,4 @@
+import { memo } from 'react';
 import { HardDrive } from 'lucide-react';
 import type {
   AppConfig,
@@ -26,7 +27,7 @@ interface ServiceHealthTasksPanelProps {
   onNavigate: (tab: ModuleTabKey) => void;
 }
 
-export function ServiceHealthTasksPanel({
+export const ServiceHealthTasksPanel = memo(function ServiceHealthTasksPanel({
   overview,
   config,
   mediaData,
@@ -169,4 +170,4 @@ export function ServiceHealthTasksPanel({
       </ScrollableTable>
     </Panel>
   );
-}
+});

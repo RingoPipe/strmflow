@@ -1,3 +1,4 @@
+import { memo } from 'react';
 import { Activity, FolderSync, Radio, Tv } from 'lucide-react';
 import type { AppConfig, DashboardMediaResp, ModuleTabKey, OverviewResp } from '../../types';
 import { Skeleton } from '../UiPrimitives';
@@ -25,7 +26,7 @@ function KpiMetricSkeleton({ label }: { label: string }) {
   );
 }
 
-export function DashboardKpiGrid({
+export const DashboardKpiGrid = memo(function DashboardKpiGrid({
   overview,
   config,
   mediaData,
@@ -164,4 +165,4 @@ export function DashboardKpiGrid({
       </button>
     </div>
   );
-}
+});

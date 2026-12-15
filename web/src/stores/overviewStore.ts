@@ -14,7 +14,8 @@ function emit() {
 
 function serializeOverview(ov: OverviewResp | null): string {
   if (!ov) return '';
-  return JSON.stringify(ov);
+  const { uptime_seconds: _uptimeSeconds, ...rest } = ov;
+  return JSON.stringify(rest);
 }
 
 export function setOverviewSnapshot(next: OverviewResp | null): void {
@@ -49,4 +50,9 @@ function subscribe(listener: () => void) {
 
 export function useOverview(): OverviewResp | null {
   return useSyncExternalStore(subscribe, getOverviewSnapshot, getOverviewSnapshot);
+}
+
+export function useOverviewSelector<T>(selector: (ov: OverviewResp | null) => T): T {
+  const getSelectedSnapshot = () => selector(overviewSnapshot);
+  return useSyncExternalStore(subscribe, getSelectedSnapshot, getSelectedSnapshot);
 }

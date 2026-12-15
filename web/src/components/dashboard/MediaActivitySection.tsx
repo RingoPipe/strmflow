@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { memo, useState } from 'react';
 import type { ReactNode } from 'react';
 import {
   ArrowRight,
@@ -207,7 +207,7 @@ interface MediaActivitySectionProps {
   onNavigate: (tab: ModuleTabKey) => void;
 }
 
-export function MediaActivitySection({
+export const MediaActivitySection = memo(function MediaActivitySection({
   mediaData,
   loadingMedia,
   onNavigate,
@@ -242,4 +242,4 @@ export function MediaActivitySection({
       />
     </div>
   );
-}
+});

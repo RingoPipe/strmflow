@@ -1,3 +1,4 @@
+import { Profiler } from 'react';
 import { act, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -68,6 +69,8 @@ vi.mock('./components/file-manager/FilePaneView', async (importOriginal) => {
 });
 
 import { App } from './App';
+import { HeaderStatusMetrics } from './components/shell/AppHeader';
+import { SidebarIndexedNodes } from './components/shell/AppNavigation';
 import { ConfirmProvider } from './components/UiPrimitives';
 import { setActiveJobsSnapshot } from './stores/activeJobsStore';
 import { setOverviewSnapshot } from './stores/overviewStore';
@@ -303,5 +306,101 @@ describe('App render isolation for overview, active jobs, and toast stores', () 
     expect(renderCounts.fileManager).toBe(baselinePanel);
     expect(renderCounts.filePanes.left).toBe(baselineLeft);
     expect(renderCounts.filePanes.right).toBe(baselineRight);
+  });
+
+  it('isolates SidebarIndexedNodes and HeaderStatusMetrics across idle polls and uptime_display ticks', () => {
+    let sidebarCommits = 0;
+    let headerCommits = 0;
+
+    act(() => {
+      setOverviewSnapshot(
+        makeOverview({
+          total_indexed_nodes: 1500,
+          enabled_tasks: 2,
+          uptime_seconds: 300,
+          uptime_display: '5m 0s',
+          active_watches: 1,
+        })
+      );
+    });
+
+    render(
+      <>
+        <Profiler
+          id="sidebar-indexed-nodes"
+          onRender={() => {
+            sidebarCommits += 1;
+          }}
+        >
+          <SidebarIndexedNodes />
+        </Profiler>
+        <Profiler
+          id="header-status-metrics"
+          onRender={() => {
+            headerCommits += 1;
+          }}
+        >
+          <HeaderStatusMetrics driveCount={2} taskCount={4} />
+        </Profiler>
+      </>
+    );
+
+    expect(screen.getByText(/已索引 1,500 节点/)).toBeInTheDocument();
+    expect(screen.getByText('5m 0s')).toBeInTheDocument();
+    const sidebarBaseline = sidebarCommits;
+    const headerBaseline = headerCommits;
+
+    // 10 idle polls incrementing only uptime_seconds produce 0 commits in both widgets
+    for (let i = 1; i <= 10; i += 1) {
+      act(() => {
+        setOverviewSnapshot(
+          makeOverview({
+            total_indexed_nodes: 1500,
+            enabled_tasks: 2,
+            uptime_seconds: 300 + i * 8,
+            uptime_display: '5m 0s',
+            active_watches: 1,
+          })
+        );
+      });
+    }
+
+    expect(sidebarCommits).toBe(sidebarBaseline);
+    expect(headerCommits).toBe(headerBaseline);
+
+    // 5 uptime_display ticks update HeaderStatusMetrics while SidebarIndexedNodes stays idle
+    for (let i = 1; i <= 5; i += 1) {
+      act(() => {
+        setOverviewSnapshot(
+          makeOverview({
+            total_indexed_nodes: 1500,
+            enabled_tasks: 2,
+            uptime_seconds: 380 + i * 8,
+            uptime_display: `5m ${i * 8}s`,
+            active_watches: 1,
+          })
+        );
+      });
+    }
+
+    expect(screen.getByText('5m 40s')).toBeInTheDocument();
+    expect(headerCommits).toBe(headerBaseline + 5);
+    expect(sidebarCommits).toBe(sidebarBaseline);
+
+    // Unrelated active_watches updates keep both shell widgets idle
+    act(() => {
+      setOverviewSnapshot(
+        makeOverview({
+          total_indexed_nodes: 1500,
+          enabled_tasks: 2,
+          uptime_seconds: 428,
+          uptime_display: '5m 40s',
+          active_watches: 4,
+        })
+      );
+    });
+
+    expect(headerCommits).toBe(headerBaseline + 5);
+    expect(sidebarCommits).toBe(sidebarBaseline);
   });
 });
