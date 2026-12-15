@@ -835,7 +835,8 @@ async fn test_account_pool_resolution_healthy_cooled_down_disabled_and_write_rol
     let db = Database::open(&temp_dir.path().join("pool_test.db")).unwrap();
     let gdrive = GoogleDriveHub::new_with_base_urls("", 200.0, &base_url, &base_url).unwrap();
     let dispatcher = IntegrationDispatcher::new().unwrap();
-    let coord = SyncCoordinator::new(db.clone(), gdrive.clone(), dispatcher);
+    let coord =
+        SyncCoordinator::new(db.clone(), gdrive.clone(), dispatcher).with_disk_logging_disabled();
 
     let make_acc = |id: &str, enabled: bool, read_only_lock: bool| GoogleAccount {
         id: id.to_string(),

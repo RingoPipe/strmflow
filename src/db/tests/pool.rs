@@ -690,6 +690,76 @@ fn test_checkpoint_wal_reports_busy_under_active_reader_pool_snapshot_then_trunc
 }
 
 #[tokio::test]
+async fn test_checkpoint_wal_with_timeout_interrupts_sqlite_and_releases_writer_promptly() {
+    let tmp = TempDir::new().unwrap();
+    let db_path = tmp.path().join("wal_interrupt_timeout.db");
+    let db = Database::open(&db_path).unwrap();
+
+    // Seed initial committed state so a ReaderPool snapshot pins the WAL read mark.
+    db.set_kv("wal_interrupt_seed", "initial").await.unwrap();
+
+    let blocking = db.blocking();
+    let reader_conn = blocking.inner.readers.acquire_with_metrics(false, false);
+    reader_conn.execute_batch("BEGIN DEFERRED").unwrap();
+    let seed_count: i64 = reader_conn
+        .query_row("SELECT COUNT(*) FROM app_kv", [], |r| r.get(0))
+        .unwrap();
+    assert!(seed_count >= 1);
+
+    // Append new WAL frames after the reader snapshot started so PRAGMA wal_checkpoint(TRUNCATE)
+    // blocks inside SQLite's 5000ms busy_timeout unless interrupted.
+    db.set_kv("wal_interrupt_pending", "pending_in_wal")
+        .await
+        .unwrap();
+
+    let started = std::time::Instant::now();
+    let err = db
+        .checkpoint_wal_with_timeout(std::time::Duration::from_millis(120))
+        .await
+        .expect_err("contended WAL checkpoint must time out when reader pins WAL");
+    let timeout_elapsed = started.elapsed();
+
+    assert!(
+        err.to_string().contains("timed out"),
+        "expected timeout error, got: {}",
+        err
+    );
+    assert!(
+        timeout_elapsed < std::time::Duration::from_millis(1500),
+        "interrupted WAL checkpoint must return well before 5000ms busy_timeout, took {:?}",
+        timeout_elapsed
+    );
+    assert_eq!(
+        db.writer_available_permits(),
+        1,
+        "writer_sem permit must be released promptly after interrupted checkpoint timeout"
+    );
+
+    // A subsequent write must proceed promptly without stalling behind an orphaned checkpoint.
+    let write_started = std::time::Instant::now();
+    db.set_kv("wal_after_interrupt", "written").await.unwrap();
+    let write_elapsed = write_started.elapsed();
+    assert!(
+        write_elapsed < std::time::Duration::from_millis(1000),
+        "subsequent write after interrupted WAL checkpoint should not wait for busy_timeout, took {:?}",
+        write_elapsed
+    );
+    assert_eq!(
+        db.get_kv("wal_after_interrupt").await.unwrap().as_deref(),
+        Some("written")
+    );
+
+    reader_conn.execute_batch("COMMIT").unwrap();
+    drop(reader_conn);
+
+    let (busy_after, _, _) = db
+        .checkpoint_wal_with_timeout(std::time::Duration::from_secs(5))
+        .await
+        .expect("WAL checkpoint should succeed after releasing reader snapshot");
+    assert_eq!(busy_after, 0);
+}
+
+#[tokio::test]
 async fn test_journal_size_limit_pragma_and_bulk_drive_ops_truncate_wal() {
     let tmp = TempDir::new().unwrap();
     let db_path = tmp.path().join("wal_limit_bulk.db");
@@ -711,16 +781,32 @@ async fn test_journal_size_limit_pragma_and_bulk_drive_ops_truncate_wal() {
     let nodes = make_bulk_nodes("drv_wal_bulk", "BulkWal", 64);
 
     db.replace_drive_tree(&drive, &nodes).await.unwrap();
+    let (busy_replace, _, _) = db
+        .checkpoint_wal_with_timeout(std::time::Duration::from_secs(10))
+        .await
+        .expect("explicit WAL checkpoint after replace_drive_tree must succeed");
+    assert_eq!(
+        busy_replace, 0,
+        "WAL checkpoint after replace_drive_tree must not be busy"
+    );
     assert_eq!(
         db.wal_size_bytes(),
         0,
-        "replace_drive_tree must trigger best-effort WAL truncation"
+        "WAL must be truncated to 0 bytes after replace_drive_tree checkpoint"
     );
 
     db.delete_drive("drv_wal_bulk").await.unwrap();
+    let (busy_delete, _, _) = db
+        .checkpoint_wal_with_timeout(std::time::Duration::from_secs(10))
+        .await
+        .expect("explicit WAL checkpoint after delete_drive must succeed");
+    assert_eq!(
+        busy_delete, 0,
+        "WAL checkpoint after delete_drive must not be busy"
+    );
     assert_eq!(
         db.wal_size_bytes(),
         0,
-        "delete_drive must trigger best-effort WAL truncation"
+        "WAL must be truncated to 0 bytes after delete_drive checkpoint"
     );
 }

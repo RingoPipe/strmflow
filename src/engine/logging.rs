@@ -44,6 +44,14 @@ impl SyncCoordinator {
         self.logging_state.read().config.clone()
     }
 
+    pub fn with_disk_logging_disabled(mut self) -> Self {
+        self.block_default_log_dir = true;
+        let mut logging = self.logging_config();
+        logging.log_save_enabled = false;
+        self.update_logging_config(logging);
+        self
+    }
+
     pub fn effective_log_level_info(&self) -> (String, String, bool) {
         let configured = self
             .logging_state
@@ -237,7 +245,9 @@ impl SyncCoordinator {
         }
         let _ = self.log_tx.send(ev.clone());
 
-        if logging_cfg.log_save_enabled {
+        if logging_cfg.log_save_enabled
+            && !(self.block_default_log_dir && logging_cfg.log_dir.trim() == "./logs")
+        {
             match validated_log_dir {
                 Ok(validated_dir) => {
                     let entry = LogWriteEntry {

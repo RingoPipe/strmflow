@@ -4,11 +4,11 @@ use crate::engine::overlay::ResolvedCloudChange;
 use crate::gdrive::GoogleDriveHub;
 use crate::integrations::IntegrationDispatcher;
 use crate::models::*;
-use uuid::Uuid;
 
 #[test]
 fn test_staged_overlay_atomic_commit_and_rename_sibling_protection() {
-    let tmp_dir = std::env::temp_dir().join(format!("strmflow_ov_test_{}", Uuid::new_v4()));
+    let _tmp_dir_guard = tempfile::TempDir::new().unwrap();
+    let tmp_dir = _tmp_dir_guard.path().to_path_buf();
     let _ = std::fs::create_dir_all(&tmp_dir);
     let db = Database::open(&tmp_dir.join("ov.db")).unwrap();
 
@@ -143,13 +143,12 @@ fn test_staged_overlay_atomic_commit_and_rename_sibling_protection() {
         bdb.get_drive("drv1").unwrap().unwrap().start_page_token,
         "tok_new"
     );
-
-    let _ = std::fs::remove_dir_all(&tmp_dir);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn test_incremental_apply_snapshot_isolates_from_concurrent_replace_drive_tree() {
-    let tmp_dir = std::env::temp_dir().join(format!("sf_inc_snap_{}", Uuid::new_v4().simple()));
+    let _tmp_dir_guard = tempfile::TempDir::new().unwrap();
+    let tmp_dir = _tmp_dir_guard.path().to_path_buf();
     let strm_dir = tmp_dir.join("strm");
     std::fs::create_dir_all(strm_dir.join("Anime")).unwrap();
     let dup_strm = strm_dir.join("Anime").join("E01.strm");
@@ -399,13 +398,12 @@ async fn test_incremental_apply_snapshot_isolates_from_concurrent_replace_drive_
         .join("Season2")
         .join("E02.strm")
         .exists());
-
-    let _ = std::fs::remove_dir_all(&tmp_dir);
 }
 
 #[test]
 fn test_staged_overlay_secondary_index_surviving_sibling_parity() {
-    let tmp_dir = std::env::temp_dir().join(format!("strmflow_ov_idx_{}", Uuid::new_v4()));
+    let _tmp_dir_guard = tempfile::TempDir::new().unwrap();
+    let tmp_dir = _tmp_dir_guard.path().to_path_buf();
     let _ = std::fs::create_dir_all(&tmp_dir);
     let db = Database::open(&tmp_dir.join("ov_idx.db")).unwrap();
 
@@ -517,13 +515,12 @@ fn test_staged_overlay_secondary_index_surviving_sibling_parity() {
     assert!(!overlay
         .find_surviving_sibling(&bdb, "drv1", "dir_a", "Season 1", "other_dir")
         .unwrap());
-
-    let _ = std::fs::remove_dir_all(&tmp_dir);
 }
 
 #[test]
 fn test_staged_overlay_path_memoization_backfill_and_delete_invalidation() {
-    let tmp_dir = std::env::temp_dir().join(format!("strmflow_ov_memo_{}", Uuid::new_v4()));
+    let _tmp_dir_guard = tempfile::TempDir::new().unwrap();
+    let tmp_dir = _tmp_dir_guard.path().to_path_buf();
     let _ = std::fs::create_dir_all(&tmp_dir);
     let db = Database::open(&tmp_dir.join("ov_memo.db")).unwrap();
 
@@ -619,6 +616,4 @@ fn test_staged_overlay_path_memoization_backfill_and_delete_invalidation() {
         after_delete,
         vec![None, Some("/gd/MissingDir/orphan.mkv".to_string()), None]
     );
-
-    let _ = std::fs::remove_dir_all(&tmp_dir);
 }

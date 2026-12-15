@@ -23,14 +23,21 @@ use strmflow::models::{
 use tempfile::TempDir;
 
 struct ApiTestServer {
-    harness: TestHarness,
+    _server_handle: tokio::task::JoinHandle<()>,
+    shutdown_tx: tokio::sync::watch::Sender<bool>,
     base_url: String,
     origin: String,
     client: Client,
-    shutdown_tx: tokio::sync::watch::Sender<bool>,
-    _media_dir: TempDir,
     media_root: PathBuf,
-    _server_handle: tokio::task::JoinHandle<()>,
+    harness: TestHarness,
+    _media_dir: TempDir,
+}
+
+impl Drop for ApiTestServer {
+    fn drop(&mut self) {
+        let _ = self.shutdown_tx.send(true);
+        self._server_handle.abort();
+    }
 }
 
 impl ApiTestServer {
