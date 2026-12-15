@@ -65,7 +65,16 @@ impl GoogleDriveHub {
             .await?;
         let status = resp.status();
         if !status.is_success() {
+            let retry_after = self.parse_retry_after_headers(resp.headers());
             let txt = resp.text().await.unwrap_or_default();
+            if status == reqwest::StatusCode::TOO_MANY_REQUESTS
+                || (status == reqwest::StatusCode::FORBIDDEN
+                    && is_retryable_transfer_status(status, &txt))
+            {
+                if let Some(ra) = retry_after {
+                    self.apply_retry_after_cooldown(&acc.id, ra);
+                }
+            }
             tracing::warn!(
                 file_id = %file_id,
                 status = status.as_u16(),
@@ -150,6 +159,7 @@ impl GoogleDriveHub {
                     if status.is_success() {
                         return Ok(resp);
                     }
+                    let retry_after = self.parse_retry_after_headers(resp.headers());
                     let txt = resp.text().await.unwrap_or_default();
                     if status == reqwest::StatusCode::UNAUTHORIZED
                         && !refreshed_auth
@@ -160,9 +170,16 @@ impl GoogleDriveHub {
                         self.get_access_token(acc, true).await?;
                         continue;
                     }
-                    if is_retryable_transfer_status(status, &txt)
-                        && attempt + 1 < TRANSFER_MAX_RETRIES
+                    let is_retryable = is_retryable_transfer_status(status, &txt);
+                    if is_retryable
+                        && (status == reqwest::StatusCode::TOO_MANY_REQUESTS
+                            || status == reqwest::StatusCode::FORBIDDEN)
                     {
+                        if let Some(ra) = retry_after {
+                            self.apply_retry_after_cooldown(&acc.id, ra);
+                        }
+                    }
+                    if is_retryable && attempt + 1 < TRANSFER_MAX_RETRIES {
                         let reason = if status == reqwest::StatusCode::TOO_MANY_REQUESTS {
                             "429"
                         } else if status == reqwest::StatusCode::FORBIDDEN {
@@ -171,7 +188,9 @@ impl GoogleDriveHub {
                             "5xx"
                         };
                         crate::metrics::record_gdrive_retry("GET", reason);
-                        tokio::time::sleep(self.transfer_backoff_duration(attempt)).await;
+                        let local_dur = self.transfer_backoff_duration(attempt);
+                        let dur = Self::compute_rate_limit_delay(local_dur, retry_after);
+                        tokio::time::sleep(dur).await;
                         continue;
                     }
                     bail!("Download file {} failed ({}): {}", file_id, status, txt);

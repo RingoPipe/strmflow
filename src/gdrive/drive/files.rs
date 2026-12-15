@@ -72,8 +72,17 @@ impl GoogleDriveHub {
             .await?;
 
         let status = resp.status();
+        let retry_after = self.parse_retry_after_headers(resp.headers());
         let txt = resp.text().await?;
         if !status.is_success() {
+            if status == reqwest::StatusCode::TOO_MANY_REQUESTS
+                || (status == reqwest::StatusCode::FORBIDDEN
+                    && super::is_retryable_transfer_status(status, &txt))
+            {
+                if let Some(ra) = retry_after {
+                    self.apply_retry_after_cooldown(&acc.id, ra);
+                }
+            }
             tracing::warn!(
                 drive_id = %drive_id,
                 file_name = %file_name,

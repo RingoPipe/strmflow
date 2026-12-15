@@ -947,18 +947,22 @@ async fn test_account_pool_resolution_healthy_cooled_down_disabled_and_write_rol
         "cooled-down and disabled accounts must not be called"
     );
 
-    // 3. When acc_healthy returns 429 during live download, pooled helper cools it down and fails
-    //    over to the other eligible member (even if cooling) to complete the request.
+    // When acc_healthy returns 429 while acc_cooling is still in its 30s cooldown,
+    // pooled download must not bypass acc_cooling's active cooldown.
     mock_state.seen_bearers.lock().clear();
     *mock_state.rate_limit_bearer.lock() = Some("tok_acc_healthy".to_string());
-    let bytes2 = coord
+    let rl_err = coord
         .download_cloud_file_bytes(&drv, &acc_primary, "file_456")
         .await
-        .expect("pooled download should fail over on 429");
-    assert_eq!(bytes2, b"payload-from-tok_acc_cooling");
+        .expect_err("pooled download must not bypass active cooldown when all members are cooling");
+    assert_eq!(
+        GoogleDriveHub::classify_error(&rl_err.to_string()),
+        PoolErrorKind::RateLimited
+    );
     assert_eq!(
         *mock_state.seen_bearers.lock(),
-        vec!["tok_acc_healthy".to_string(), "tok_acc_cooling".to_string()]
+        vec!["tok_acc_healthy".to_string()],
+        "cooling account must not receive a request before its cooldown expires"
     );
 
     // 4. Pool fallback when all accounts in a pool are disabled.
