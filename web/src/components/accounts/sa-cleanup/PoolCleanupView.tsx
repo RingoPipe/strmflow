@@ -187,7 +187,7 @@ export function PoolCleanupView({ ctrl }: { ctrl: SaCleanupController }) {
                             }}
                             className={`rounded-full border px-2 py-0.5 text-[11px] font-mono transition-colors ${
                               groupEmail.trim().toLowerCase() === g.email.toLowerCase()
-                                ? 'border-blue-500 bg-slate-100 text-blue-700 dark:bg-zinc-800 dark:text-blue-300'
+                                ? 'border-ink-primary bg-surface-subtle text-ink-primary font-medium'
                                 : 'border-slate-200 dark:border-zinc-700 bg-surface-subtle text-slate-600 dark:text-zinc-300 hover:border-slate-300'
                             }`}
                           >
@@ -349,7 +349,7 @@ export function PoolCleanupView({ ctrl }: { ctrl: SaCleanupController }) {
         <div className="rounded-lg border border-slate-200 dark:border-zinc-800 bg-surface-subtle/70 p-3.5 space-y-2">
           <div className="flex items-center justify-between gap-3">
             <div className="flex items-center gap-2 text-xs font-semibold text-slate-800 dark:text-zinc-100">
-              <Loader2 className="h-4 w-4 animate-spin shrink-0 text-blue-600 dark:text-blue-400" />
+              <Loader2 className="h-4 w-4 animate-spin shrink-0 text-ink-success" />
               <span>
                 {busy === 'execute'
                   ? '正在执行全链路云端与本地清理，请勿关闭窗口…'

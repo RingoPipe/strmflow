@@ -108,16 +108,23 @@ export function SystemSettingsPanel({ config, onSaveConfig, notify }: SystemSett
         title="系统设置"
         description="界面外观、登录鉴权、网络代理、默认同步策略与系统版本更新"
       />
-      <div className="grid grid-cols-1 lg:grid-cols-[210px_1fr] gap-5 items-start">
-        <div className="rounded-lg border border-border-subtle bg-surface-sidebar p-1.5 space-y-0.5">
+      <div className="grid grid-cols-1 lg:grid-cols-[210px_1fr] gap-4 lg:gap-5 items-start min-w-0">
+        <div
+          role="navigation"
+          aria-label="系统设置分组"
+          className="rounded-lg border border-border-subtle bg-surface-sidebar p-1.5 flex lg:flex-col gap-1 lg:gap-0.5 overflow-x-auto lg:overflow-x-visible sf-no-scrollbar max-w-full"
+        >
           {SETTINGS_SECTIONS.map((s) => (
             <button
               key={s.key}
               type="button"
-              onClick={() => setSec(s.key)}
-              className={`w-full flex items-center justify-between text-left rounded-md px-3 py-2.5 lg:py-2 min-h-[44px] lg:min-h-0 text-[13px] transition-colors ${
+              onClick={(e) => {
+                setSec(s.key);
+                e.currentTarget.scrollIntoView?.({ block: 'nearest', inline: 'nearest' });
+              }}
+              className={`shrink-0 lg:shrink lg:w-full flex items-center justify-between gap-2 text-left rounded-md px-3 py-2 min-h-[40px] lg:min-h-0 text-[13px] whitespace-nowrap transition-colors ${
                 sec === s.key
-                  ? 'bg-surface-card text-ink-primary font-semibold border border-border-subtle sf-row-selected'
+                  ? 'bg-surface-card text-ink-primary font-semibold border border-border-subtle lg:sf-row-selected shadow-card lg:shadow-none'
                   : 'text-ink-muted border border-transparent hover:bg-surface-subtle hover:text-ink-primary font-medium'
               }`}
             >

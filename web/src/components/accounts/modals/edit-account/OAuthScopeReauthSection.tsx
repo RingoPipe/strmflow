@@ -157,7 +157,7 @@ export function OAuthScopeReauthSection({
           expanded={editingAcc.showAdvancedReauth}
           controlsId={advancedReauthId}
           onClick={() => onPatch({ showAdvancedReauth: !editingAcc.showAdvancedReauth })}
-          className="inline-flex items-center gap-1 rounded text-[11px] font-medium text-ink-muted hover:text-blue-600 dark:hover:text-blue-400"
+          className="inline-flex items-center gap-1 rounded text-[11px] font-medium text-ink-muted hover:text-ink-primary transition-colors"
         >
           {editingAcc.showAdvancedReauth ? (
             <>

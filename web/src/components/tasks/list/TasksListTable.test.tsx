@@ -140,11 +140,11 @@ describe('TasksListTable', () => {
     expect(props.onRefreshAll).toHaveBeenCalledTimes(1);
 
     // Trigger sync actions
-    await user.click(screen.getByRole('button', { name: '更多任务操作：TV Shows' }));
-    await user.click(await screen.findByRole('menuitem', { name: '树同步（全量目录树）' }));
+    await user.click(screen.getByRole('button', { name: '树同步' }));
     expect(props.onRunTask).toHaveBeenCalledWith(task, 'full_tree', false);
 
-    await user.click(screen.getByRole('button', { name: '增量' }));
+    await user.click(screen.getByRole('button', { name: '更多任务操作：TV Shows' }));
+    await user.click(await screen.findByRole('menuitem', { name: '增量同步（拉取最新变更）' }));
     expect(props.onRunTask).toHaveBeenCalledWith(task, 'incremental_api', false);
 
     await user.click(screen.getByRole('button', { name: '更多任务操作：TV Shows' }));
@@ -219,12 +219,11 @@ describe('TasksListTable', () => {
     });
 
     expect(screen.getByText(/写入 STRM/)).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: '增量' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: '树同步' })).toBeDisabled();
     await user.click(screen.getByRole('button', { name: '更多任务操作：Busy Task' }));
-    expect(await screen.findByRole('menuitem', { name: '树同步（全量目录树）' })).toHaveAttribute(
-      'aria-disabled',
-      'true'
-    );
+    expect(
+      await screen.findByRole('menuitem', { name: '增量同步（拉取最新变更）' })
+    ).toHaveAttribute('aria-disabled', 'true');
     expect(screen.getByRole('menuitem', { name: '扫描本地挂载目录' })).toHaveAttribute(
       'aria-disabled',
       'true'

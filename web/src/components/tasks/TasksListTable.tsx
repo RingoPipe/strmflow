@@ -12,7 +12,8 @@ import {
   tableThCls,
 } from '../UiPrimitives';
 import { stickyActionScrollCls } from '../ui/styles';
-import { TaskTableRow } from './list/TaskTableRow';
+import { useIsMobile } from '../../hooks/useMediaQuery';
+import { TaskMobileCard, TaskTableRow } from './list/TaskTableRow';
 import { TasksListToolbar } from './list/TasksListToolbar';
 import { TasksTableEmptyRow } from './list/TasksTableEmptyRow';
 import {
@@ -68,8 +69,10 @@ export function TasksListTable({
     return { enabledCount, activeWatches, localCount };
   }, [drives, tasks]);
 
+  const isMobile = useIsMobile();
+
   return (
-    <div className="space-y-5">
+    <div className="space-y-5 min-w-0 w-full max-w-full">
       <PageHeader
         title="同步任务"
         count={tasks.length}
@@ -156,35 +159,13 @@ export function TasksListTable({
       />
 
       <div className="rounded-[14px] border border-border-default surface-card overflow-hidden">
-        <ScrollableTable label="同步任务列表" className={stickyActionScrollCls}>
-          <thead>
-            <tr>
-              <th scope="col" className={`${tableThCls} w-14`}>
-                启用
-              </th>
-              <th scope="col" className={tableThCls}>
-                任务 / 源网盘
-              </th>
-              <th scope="col" className={tableThCls}>
-                目录映射 (源目录 → 本地输出)
-              </th>
-              <th scope="col" className={tableThCls}>
-                模式 / 调度
-              </th>
-              <th scope="col" className={tableThCls}>
-                最近状态
-              </th>
-              <th scope="col" className={`${stickyActionThCls} w-28`}>
-                操作
-              </th>
-            </tr>
-          </thead>
-          <tbody className="sf-tbody">
-            {filtered.length === 0 ? (
-              <TasksTableEmptyRow />
-            ) : (
-              filtered.map((task) => (
-                <TaskTableRow
+        {isMobile ? (
+          filtered.length === 0 ? (
+            <div className="py-12 px-4 text-center text-xs text-ink-muted">暂无匹配的同步任务</div>
+          ) : (
+            <div className="divide-y divide-border-subtle">
+              {filtered.map((task) => (
+                <TaskMobileCard
                   key={task.id}
                   task={task}
                   drives={drives}
@@ -201,10 +182,60 @@ export function TasksListTable({
                   onTriggerJobPoll={onTriggerJobPoll}
                   notify={notify}
                 />
-              ))
-            )}
-          </tbody>
-        </ScrollableTable>
+              ))}
+            </div>
+          )
+        ) : (
+          <ScrollableTable label="同步任务列表" className={stickyActionScrollCls}>
+            <thead>
+              <tr>
+                <th scope="col" className={`${tableThCls} w-14`}>
+                  启用
+                </th>
+                <th scope="col" className={tableThCls}>
+                  任务 / 源网盘
+                </th>
+                <th scope="col" className={tableThCls}>
+                  目录映射 (源目录 → 本地输出)
+                </th>
+                <th scope="col" className={tableThCls}>
+                  模式 / 调度
+                </th>
+                <th scope="col" className={tableThCls}>
+                  最近状态
+                </th>
+                <th scope="col" className={`${stickyActionThCls} w-28`}>
+                  操作
+                </th>
+              </tr>
+            </thead>
+            <tbody className="sf-tbody">
+              {filtered.length === 0 ? (
+                <TasksTableEmptyRow />
+              ) : (
+                filtered.map((task) => (
+                  <TaskTableRow
+                    key={task.id}
+                    task={task}
+                    drives={drives}
+                    pools={pools}
+                    accounts={accounts}
+                    activeJobs={activeJobs}
+                    lookupIndexes={lookupIndexes}
+                    runningTaskId={runningTaskId}
+                    runningLabel={runningLabel}
+                    onEditTask={onEditTask}
+                    onCloneTask={onCloneTask}
+                    onRunTask={onRunTask}
+                    onRefreshAll={onRefreshAll}
+                    onTriggerJobPoll={onTriggerJobPoll}
+                    notify={notify}
+                  />
+                ))
+              )}
+            </tbody>
+          </ScrollableTable>
+        )}
       </div>
     </div>
   );

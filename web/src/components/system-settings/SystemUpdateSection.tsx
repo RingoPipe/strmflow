@@ -383,7 +383,7 @@ export function SystemUpdateSection({ draft, onChange, notify }: SystemUpdateSec
           <button
             type="button"
             onClick={() => setShowWatchtower((prev) => !prev)}
-            className="text-xs font-medium text-ink-info hover:underline"
+            className="text-xs font-medium text-ink-secondary hover:text-ink-primary underline-offset-4 hover:underline transition-colors"
           >
             {showWatchtower
               ? '收起可选 Watchtower HTTP API 配置'

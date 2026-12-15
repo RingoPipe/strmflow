@@ -136,7 +136,7 @@ export function CustomStreamCapSection({
           type="checkbox"
           checked={hasCustomCap}
           onChange={(e) => onStreamCapChange(e.target.checked ? recCap : 0)}
-          className="rounded border-slate-300 text-blue-600 h-3.5 w-3.5"
+          className="rounded border-control-border accent-emerald-600 dark:accent-emerald-400 h-3.5 w-3.5"
         />
         <span>{checkboxLabel}</span>
       </label>

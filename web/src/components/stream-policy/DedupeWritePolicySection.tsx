@@ -73,7 +73,7 @@ export function DedupeWritePolicySection({
                 type="checkbox"
                 checked={allowOverCap}
                 onChange={(e) => onAllowOverCapChange(e.target.checked)}
-                className="rounded border-slate-300 text-blue-600 h-3.5 w-3.5"
+                className="rounded border-control-border accent-emerald-600 dark:accent-emerald-400 h-3.5 w-3.5"
               />
               <span>允许超过推荐上限（最高 {hardWriteCap} 流）</span>
             </label>

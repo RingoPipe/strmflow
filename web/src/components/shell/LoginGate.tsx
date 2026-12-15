@@ -39,7 +39,7 @@ export const LoginGate = memo(function LoginGate({ onLoginSuccess }: LoginGatePr
   };
 
   return (
-    <main className="h-dvh flex items-center justify-center surface-canvas p-4">
+    <main className="sf-app-shell sf-safe-top sf-safe-bottom overflow-y-auto overscroll-y-contain flex items-center justify-center surface-canvas p-4">
       <form
         onSubmit={handleLogin}
         aria-busy={submitting}

@@ -44,17 +44,17 @@ export function MediaActivitiesTab({
     <TabPanel id={panelId} labelledBy={labelledBy} className="space-y-4">
       <Toolbar
         left={
-          <div className="flex flex-wrap items-center gap-2.5">
+          <div className="flex flex-col sm:flex-row sm:flex-wrap sm:items-center gap-2.5 w-full sm:w-auto">
             <ToggleButtonGroup
               ariaLabel="按媒体动态类型筛选"
-              className="inline-flex rounded-lg border border-border-default bg-surface-subtle p-0.5"
+              className="inline-flex flex-wrap w-full sm:w-auto rounded-lg border border-border-default bg-surface-subtle p-0.5"
             >
               {MEDIA_KIND_OPTIONS.map(([k, lbl]) => (
                 <ToggleButton
                   key={k}
                   pressed={mediaKindFilter === k}
                   onClick={() => onMediaKindFilterChange(k)}
-                  className={`rounded-[6px] px-3 py-1 text-xs font-medium transition-[color,background-color,box-shadow] duration-150 ${
+                  className={`flex-1 sm:flex-initial rounded-[6px] px-2.5 sm:px-3 min-h-[40px] lg:min-h-0 py-1 text-xs font-medium transition-[color,background-color,box-shadow] duration-150 ${
                     mediaKindFilter === k
                       ? 'bg-surface-card dark:bg-surface-elevated text-ink-primary shadow-card'
                       : 'text-ink-secondary hover:text-ink-primary'
@@ -69,7 +69,7 @@ export function MediaActivitiesTab({
               onChange={onMediaSearchChange}
               label="按剧名、文件名或任务搜索"
               placeholder="按剧名、文件名或任务搜索..."
-              className="w-64"
+              className="w-full sm:w-64"
             />
           </div>
         }
@@ -113,7 +113,7 @@ export function MediaActivitiesTab({
               return (
                 <div
                   key={rec.id}
-                  className="flex items-center gap-4 px-5 py-3.5 hover:bg-surface-subtle/55 transition-colors duration-100"
+                  className="flex items-center gap-3 sm:gap-4 px-3.5 sm:px-5 py-3 sm:py-3.5 hover:bg-surface-subtle/55 transition-colors duration-100"
                 >
                   {posterSrc ? (
                     <img

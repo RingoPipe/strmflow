@@ -406,3 +406,42 @@ pub struct OutboundWebhookConfig {
     #[serde(default)]
     pub regex_mappings: Vec<RegexMappingRule>,
 }
+
+fn default_mp_timeout_secs() -> u64 {
+    3
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct MoviePilotConfig {
+    #[serde(default)]
+    pub enabled: bool,
+    #[serde(default)]
+    pub host: String,
+    #[serde(default)]
+    pub api_key: String,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub clear_api_key: bool,
+    #[serde(default)]
+    pub movie_rename_format: String,
+    #[serde(default)]
+    pub tv_rename_format: String,
+    #[serde(default)]
+    pub enable_recognize_fallback: bool,
+    #[serde(default = "default_mp_timeout_secs")]
+    pub timeout_seconds: u64,
+}
+
+impl Default for MoviePilotConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            host: String::new(),
+            api_key: String::new(),
+            clear_api_key: false,
+            movie_rename_format: String::new(),
+            tv_rename_format: String::new(),
+            enable_recognize_fallback: false,
+            timeout_seconds: default_mp_timeout_secs(),
+        }
+    }
+}

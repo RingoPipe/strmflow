@@ -189,8 +189,8 @@ export function DashboardKpiGrid({
   const hasWarning = attentionItems.some((item) => item.tone === 'warn');
 
   return (
-    <section className="grid grid-cols-1 lg:grid-cols-12 gap-4">
-      <div className="surface-hero lg:col-span-8 rounded-2xl border border-border-default p-6 sm:p-7 flex flex-col justify-between min-h-[208px]">
+    <section className="grid grid-cols-1 xl:grid-cols-12 gap-4">
+      <div className="surface-hero xl:col-span-8 rounded-2xl border border-border-default p-5 sm:p-6 flex flex-col justify-between min-h-[200px]">
         <div className="relative z-10 flex flex-wrap items-center justify-between gap-2 text-[12.5px]">
           <span className="inline-flex flex-wrap items-center gap-2 text-ink-secondary">
             <span
@@ -226,18 +226,18 @@ export function DashboardKpiGrid({
           </span>
         </div>
 
-        <div className="relative z-10 grid grid-cols-1 sm:grid-cols-3 gap-6 sm:gap-8 mt-8">
+        <div className="relative z-10 grid grid-cols-1 sm:grid-cols-[repeat(auto-fit,minmax(172px,1fr))] gap-5 sm:gap-6 mt-6 sm:mt-7">
           <button
             type="button"
             onClick={() => onNavigate('emby')}
-            className="group text-left rounded-lg -m-1.5 p-1.5 hover:bg-black/[0.025] dark:hover:bg-white/[0.03] transition-colors duration-150"
+            className="group min-w-0 text-left rounded-lg -m-1.5 p-1.5 hover:bg-black/[0.025] dark:hover:bg-white/[0.03] transition-colors duration-150"
           >
             {showMediaSkeleton ? (
               <KpiMetricSkeleton label="加载 Emby 媒体库规模..." />
             ) : (
               <>
-                <div className="flex items-baseline gap-1.5 tabular-nums">
-                  <span className="text-[36px] sm:text-[40px] leading-none font-semibold tracking-[-0.04em] text-ink-primary">
+                <div className="flex flex-wrap items-baseline gap-1.5 tabular-nums">
+                  <span className="text-[28px] sm:text-[32px] 2xl:text-[38px] leading-none font-semibold tracking-[-0.04em] text-ink-primary">
                     {mediaData?.emby_connected ? totalEpisodes.toLocaleString() : '-'}
                   </span>
                   <span className="text-[13px] font-medium text-ink-muted">集</span>
@@ -257,20 +257,20 @@ export function DashboardKpiGrid({
           <button
             type="button"
             onClick={() => onNavigate('records')}
-            className="group text-left rounded-lg -m-1.5 p-1.5 hover:bg-black/[0.025] dark:hover:bg-white/[0.03] transition-colors duration-150"
+            className="group min-w-0 text-left rounded-lg -m-1.5 p-1.5 hover:bg-black/[0.025] dark:hover:bg-white/[0.03] transition-colors duration-150"
           >
             {showMediaSkeleton ? (
               <KpiMetricSkeleton label="加载今日媒体变更..." />
             ) : (
               <>
-                <div className="flex items-baseline gap-2 tabular-nums">
-                  <span className="text-[36px] sm:text-[40px] leading-none font-semibold tracking-[-0.04em] text-ink-success">
+                <div className="flex flex-wrap items-baseline gap-1.5 tabular-nums">
+                  <span className="text-[28px] sm:text-[32px] 2xl:text-[38px] leading-none font-semibold tracking-[-0.04em] text-ink-success">
                     +{mediaData?.today_added_count ?? 0}
                   </span>
-                  <span aria-hidden="true" className="text-xl font-normal text-ink-subtle/60">
+                  <span aria-hidden="true" className="text-lg font-normal text-ink-subtle/60">
                     /
                   </span>
-                  <span className="text-[36px] sm:text-[40px] leading-none font-semibold tracking-[-0.04em] text-ink-danger">
+                  <span className="text-[28px] sm:text-[32px] 2xl:text-[38px] leading-none font-semibold tracking-[-0.04em] text-ink-danger">
                     -{mediaData?.today_deleted_count ?? 0}
                   </span>
                 </div>
@@ -288,17 +288,17 @@ export function DashboardKpiGrid({
           <button
             type="button"
             onClick={() => onNavigate('tasks')}
-            className="group text-left rounded-lg -m-1.5 p-1.5 hover:bg-black/[0.025] dark:hover:bg-white/[0.03] transition-colors duration-150"
+            className="group min-w-0 text-left rounded-lg -m-1.5 p-1.5 hover:bg-black/[0.025] dark:hover:bg-white/[0.03] transition-colors duration-150"
           >
             {showOverviewSkeleton ? (
               <KpiMetricSkeleton label="加载实时推送与任务..." />
             ) : (
               <>
-                <div className="flex items-baseline gap-1 tabular-nums">
-                  <span className="text-[36px] sm:text-[40px] leading-none font-semibold tracking-[-0.04em] text-ink-primary">
+                <div className="flex flex-wrap items-baseline gap-1 tabular-nums">
+                  <span className="text-[28px] sm:text-[32px] 2xl:text-[38px] leading-none font-semibold tracking-[-0.04em] text-ink-primary">
                     {overview?.active_watches ?? 0}
                   </span>
-                  <span className="text-xl font-normal text-ink-muted">
+                  <span className="text-lg font-normal text-ink-muted">
                     /{overview?.total_drives ?? 0}
                   </span>
                   <span className="ml-1 text-[12.5px] font-medium text-ink-muted">在线</span>
@@ -316,7 +316,7 @@ export function DashboardKpiGrid({
         </div>
       </div>
 
-      <div className="surface-card lg:col-span-4 rounded-2xl border border-border-default overflow-hidden flex flex-col">
+      <div className="surface-card xl:col-span-4 rounded-2xl border border-border-default overflow-hidden flex flex-col">
         <div className="px-4 py-3 border-b border-border-subtle flex items-center justify-between">
           <h2 className="text-[12.5px] font-medium text-ink-secondary">需要处理</h2>
           {attentionItems.length > 0 ? (

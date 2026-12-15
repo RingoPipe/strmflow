@@ -106,7 +106,7 @@ export const FileManagerPanel = memo(function FileManagerPanel({
   }, [loadMedia]);
 
   return (
-    <div className="space-y-5">
+    <div className="space-y-5 min-w-0 w-full max-w-full">
       <PageHeader
         title="文件管理"
         description="统一管理本地目录、挂载目录与 Google Drive，支持右键菜单、Ctrl/Shift 多选、拖放传档、批量重命名与完整同步"
@@ -114,7 +114,7 @@ export const FileManagerPanel = memo(function FileManagerPanel({
           <>
             <ToggleButtonGroup
               ariaLabel="文件浏览布局"
-              className="inline-flex rounded-lg border border-border-default bg-surface-subtle p-0.5"
+              className="hidden xl:inline-flex rounded-lg border border-border-default bg-surface-subtle p-0.5"
             >
               <ToggleButton
                 pressed={!dualPane}

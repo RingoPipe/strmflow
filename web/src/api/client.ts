@@ -1,4 +1,52 @@
 const LEGACY_TOKEN_KEY = 'strmflow_token';
+const BUILD_RELOAD_GUARD_KEY = 'strmflow_auto_reloaded_build';
+
+let observedServerBuildId: string | null = null;
+let reloadScheduled = false;
+
+function handleServerBuildHeader(buildHeader: string | null | undefined): void {
+  const nextBuild = buildHeader?.trim();
+  if (!nextBuild) return;
+  if (observedServerBuildId === null) {
+    observedServerBuildId = nextBuild;
+    return;
+  }
+  if (observedServerBuildId === nextBuild || reloadScheduled) {
+    return;
+  }
+  if (typeof window === 'undefined') return;
+  try {
+    if (window.sessionStorage?.getItem(BUILD_RELOAD_GUARD_KEY) === nextBuild) {
+      observedServerBuildId = nextBuild;
+      return;
+    }
+    window.sessionStorage?.setItem(BUILD_RELOAD_GUARD_KEY, nextBuild);
+  } catch {
+    // Ignore storage access errors in restricted browsing contexts.
+  }
+  reloadScheduled = true;
+  const doReload = () => {
+    window.location.reload();
+  };
+  try {
+    if (typeof caches !== 'undefined' && typeof caches.keys === 'function') {
+      void caches
+        .keys()
+        .then((keys) => Promise.all(keys.map((key) => caches.delete(key))))
+        .catch(() => undefined)
+        .finally(doReload);
+      return;
+    }
+  } catch {
+    // Ignore Cache API errors and reload directly.
+  }
+  doReload();
+}
+
+export function resetServerBuildTrackerForTest(): void {
+  observedServerBuildId = null;
+  reloadScheduled = false;
+}
 
 export function purgeLegacyStoredToken(): void {
   try {
@@ -142,6 +190,7 @@ export async function req<T>(path: string, init?: ReqInit): Promise<T> {
     ...fetchInit,
     headers,
   });
+  handleServerBuildHeader(res.headers?.get?.('x-strmflow-build'));
   if (res.status === 401) {
     if (!skipUnauthorizedHandler) {
       notifyUnauthorized();

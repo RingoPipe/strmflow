@@ -70,7 +70,7 @@ export const DuplicatesTable = memo(function DuplicatesTable({
                 g.conflict_kind === 'dir_duplicate'
                   ? {
                       label: '同名目录',
-                      cls: 'bg-blue-50 text-blue-700 dark:bg-blue-950/60 dark:text-blue-300',
+                      cls: 'border border-border-default bg-surface-subtle text-ink-secondary',
                     }
                   : g.conflict_kind === 'file_size_mismatch'
                     ? {
@@ -127,7 +127,7 @@ export const DuplicatesTable = memo(function DuplicatesTable({
                             target="_blank"
                             rel="noreferrer"
                             title={`在 Google Drive 打开 (${nd.id})`}
-                            className="inline-flex items-center gap-1 rounded border border-slate-200 dark:border-zinc-700 bg-slate-50 dark:bg-zinc-800/80 px-1.5 py-0.5 text-[11px] text-slate-700 dark:text-zinc-200 hover:border-blue-400 hover:text-blue-600"
+                            className="inline-flex items-center gap-1 rounded border border-border-default bg-surface-subtle px-1.5 py-0.5 text-[11px] text-ink-secondary hover:border-border-strong hover:text-ink-primary"
                           >
                             <span className="font-semibold">
                               {g.is_dir ? `${nd.child_count} 子项` : formatBytes(nd.size)}

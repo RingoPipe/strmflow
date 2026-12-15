@@ -55,7 +55,7 @@ export function DirectSaCleanupView({ ctrl }: { ctrl: SaCleanupController }) {
           {selectedSas.map((sa) => (
             <span
               key={sa.id}
-              className="rounded border border-indigo-200/70 dark:border-indigo-900/60 bg-surface-card px-2 py-0.5 font-mono text-[11px] text-slate-700 dark:text-zinc-300"
+              className="rounded border border-border-default bg-surface-card px-2 py-0.5 font-mono text-[11px] text-ink-secondary"
             >
               {sa.name}
             </span>
@@ -157,7 +157,7 @@ export function DirectSaCleanupView({ ctrl }: { ctrl: SaCleanupController }) {
                           setGroupEmail(g.email);
                           setReport(null);
                         }}
-                        className="rounded border border-slate-200 dark:border-zinc-700 bg-surface-subtle px-2 py-0.5 text-[10.5px] text-slate-600 dark:text-zinc-300 hover:border-blue-400"
+                        className="rounded border border-border-default bg-surface-subtle px-2 py-0.5 text-[10.5px] text-ink-secondary hover:border-border-strong hover:text-ink-primary"
                       >
                         {g.email}
                       </button>
@@ -231,7 +231,7 @@ export function DirectSaCleanupView({ ctrl }: { ctrl: SaCleanupController }) {
         <div className="rounded-lg border border-slate-200 dark:border-zinc-800 bg-surface-subtle/70 p-3 space-y-1.5">
           <div className="flex items-center justify-between text-slate-800 dark:text-zinc-100">
             <span className="inline-flex items-center gap-1.5 font-medium">
-              <Loader2 className="h-3.5 w-3.5 animate-spin text-blue-600 dark:text-blue-400" />
+              <Loader2 className="h-3.5 w-3.5 animate-spin text-ink-success" />
               {activeJob?.phase || '正在执行 SA 联动清理流...'}
             </span>
             {activeJob && activeJob.total && activeJob.total > 0 && (

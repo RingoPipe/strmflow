@@ -112,8 +112,8 @@ export function TaskReportModal({
     >
       <div className="space-y-3">
         <div
-          className={`grid grid-cols-4 ${
-            dupSkippedCount > 0 ? 'sm:grid-cols-8' : 'sm:grid-cols-7'
+          className={`grid grid-cols-2 sm:grid-cols-4 ${
+            dupSkippedCount > 0 ? 'lg:grid-cols-8' : 'lg:grid-cols-7'
           } gap-2 text-center`}
         >
           {[

@@ -121,13 +121,13 @@ export function LiveLogsToolbar({
         }
       />
 
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="flex flex-wrap items-center gap-2 flex-1 min-w-0">
+      <div className="flex flex-col sm:flex-row sm:flex-wrap sm:items-center justify-between gap-2">
+        <div className="flex flex-wrap items-center gap-2 flex-1 min-w-0 w-full sm:w-auto">
           <FilterSelect
             label="按日志级别筛选"
             value={level}
             onChange={(e) => onLevelChange(e.target.value)}
-            className="lg:h-8 max-lg:min-h-[44px] rounded-lg border border-border-default hover:border-border-strong bg-surface-card px-2.5 text-xs leading-normal text-ink-primary w-24 sm:w-28 shrink-0"
+            className="lg:h-8 max-lg:min-h-[44px] rounded-lg border border-border-default hover:border-border-strong bg-surface-card px-2.5 text-base lg:text-xs leading-normal text-ink-primary w-28 shrink-0"
           >
             <option value="ALL">全部级别</option>
             <option value="DEBUG">DEBUG</option>
@@ -171,11 +171,11 @@ export function LiveLogsToolbar({
             onChange={onKeywordChange}
             label="筛选模块或关键字"
             placeholder="筛选模块或关键字..."
-            className="flex-1 min-w-[160px] sm:max-w-xs lg:[&_input]:h-8 [&_input]:max-lg:min-h-[44px] [&_input]:text-xs"
+            className="w-full sm:flex-1 sm:min-w-[160px] sm:max-w-xs lg:[&_input]:h-8 [&_input]:max-lg:min-h-[44px] [&_input]:text-base [&_input]:lg:text-xs"
           />
         </div>
 
-        <div className="flex flex-wrap items-center gap-1.5">
+        <div className="flex flex-wrap items-center gap-1.5 shrink-0">
           <button type="button" onClick={onToggleSortOrder} className={compactBtnCls}>
             <ArrowDownUp className="h-3.5 w-3.5" aria-hidden="true" />
             <span>{newestFirst ? '最新在前' : '最早在前'}</span>

@@ -8,7 +8,6 @@ import {
   Edit3,
   Plus,
   RotateCcw,
-  Sparkles,
   Trash2,
 } from 'lucide-react';
 import type { TelegramInlineButtonTemplate, TelegramSavedTemplate } from '../../types';
@@ -430,7 +429,6 @@ export function TelegramChannelTab({
           <div className="flex flex-wrap items-center justify-between gap-3 border-b border-border-subtle/80 pb-3">
             <div className="space-y-0.5 min-w-0">
               <div className="flex items-center gap-2">
-                <Sparkles className="h-4 w-4 text-ink-success shrink-0" />
                 <h3 className="text-sm font-semibold text-ink-primary">消息模板与预览工作台</h3>
               </div>
               <p className="text-[11.5px] text-ink-muted">{activeModeMeta.hint}</p>
@@ -439,7 +437,7 @@ export function TelegramChannelTab({
             <div
               role="group"
               aria-label="Telegram 消息格式"
-              className="inline-flex items-center rounded-lg border border-border-subtle bg-surface-canvas p-0.5 shrink-0"
+              className="inline-flex items-center rounded-lg border border-border-subtle bg-surface-subtle p-0.5 shrink-0"
             >
               {TELEGRAM_PARSE_MODES.map((m) => {
                 const active = parseMode === m.value;
@@ -449,10 +447,10 @@ export function TelegramChannelTab({
                     type="button"
                     aria-pressed={active}
                     onClick={() => onChange({ ...value, parse_mode: m.value })}
-                    className={`rounded-md px-3 py-1.5 text-xs font-medium transition-colors whitespace-nowrap ${
+                    className={`rounded-md px-3 py-1.5 text-xs font-medium transition-colors whitespace-nowrap border ${
                       active
-                        ? 'bg-surface-accent text-ink-accent'
-                        : 'text-ink-secondary hover:text-ink-primary'
+                        ? 'border-border-default bg-surface-card text-ink-primary shadow-2xs'
+                        : 'border-transparent text-ink-secondary hover:text-ink-primary'
                     }`}
                   >
                     {m.label}
@@ -507,10 +505,10 @@ export function TelegramChannelTab({
                         key={ev.key}
                         type="button"
                         onClick={() => setActiveEvent(ev.key)}
-                        className={`rounded-md px-2.5 py-1 text-xs font-medium transition-colors ${
+                        className={`rounded-md border px-2.5 min-h-[36px] lg:min-h-0 py-1 text-xs font-medium transition-colors ${
                           activeEvent === ev.key
-                            ? 'bg-surface-accent text-ink-accent'
-                            : 'bg-surface-subtle text-ink-secondary hover:text-ink-primary'
+                            ? 'border-border-info bg-surface-info text-ink-info'
+                            : 'border-transparent bg-surface-subtle text-ink-secondary hover:text-ink-primary'
                         }`}
                       >
                         {ev.label}
@@ -689,7 +687,7 @@ export function TelegramChannelTab({
                         type="button"
                         onClick={() => void handleCopyToken(v.token)}
                         title={`${v.desc}（示例：${v.sample}，点击复制）`}
-                        className="inline-flex items-center gap-1 rounded-md border border-border-subtle bg-surface-card px-2 py-0.5 text-[11px] text-ink-secondary hover:border-blue-400/60 hover:text-ink-primary transition-colors"
+                        className="inline-flex items-center gap-1 rounded-md border border-border-subtle bg-surface-card px-2 py-0.5 text-[11px] text-ink-secondary hover:border-border-strong hover:text-ink-primary transition-colors"
                       >
                         <span>{v.label}</span>
                         <code className="font-mono text-[10px] text-ink-muted">{v.token}</code>
@@ -787,7 +785,7 @@ export function TelegramChannelTab({
                   })
                 }
                 placeholder="留空发往主群"
-                className={`${inputCls} font-mono text-xs max-w-[200px]`}
+                className={`${inputCls} font-mono lg:text-xs sm:max-w-[200px]`}
               />
             </FormRow>
             <FormRow

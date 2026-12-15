@@ -113,7 +113,7 @@ export function MetricStripCell({
   className = '',
 }: MetricStripCellProps) {
   const baseCls =
-    'relative px-4 py-3 text-left transition-colors duration-150 [&:not(:first-child)]:before:content-[""] [&:not(:first-child)]:before:absolute [&:not(:first-child)]:before:left-0 [&:not(:first-child)]:before:top-3.5 [&:not(:first-child)]:before:bottom-3.5 [&:not(:first-child)]:before:w-px [&:not(:first-child)]:before:bg-border-subtle';
+    'relative min-w-0 px-3.5 sm:px-4 py-3 text-left transition-colors duration-150 max-lg:[&:nth-child(n+3)]:border-t max-lg:[&:nth-child(n+3)]:border-border-subtle max-lg:[&:nth-child(even)]:before:content-[""] max-lg:[&:nth-child(even)]:before:absolute max-lg:[&:nth-child(even)]:before:left-0 max-lg:[&:nth-child(even)]:before:top-3.5 max-lg:[&:nth-child(even)]:before:bottom-3.5 max-lg:[&:nth-child(even)]:before:w-px max-lg:[&:nth-child(even)]:before:bg-border-subtle lg:[&:not(:first-child)]:before:content-[""] lg:[&:not(:first-child)]:before:absolute lg:[&:not(:first-child)]:before:left-0 lg:[&:not(:first-child)]:before:top-3.5 lg:[&:not(:first-child)]:before:bottom-3.5 lg:[&:not(:first-child)]:before:w-px lg:[&:not(:first-child)]:before:bg-border-subtle';
 
   const inner = (
     <>
@@ -164,7 +164,7 @@ const CAPSULE_TONE_CLS: Record<StatusTone, string> = {
 export function CapsuleBar({
   segments,
   title,
-  className = 'w-[88px]',
+  className = 'w-12 sm:w-[88px]',
 }: {
   segments: CapsuleSegment[];
   title?: string;
@@ -487,7 +487,7 @@ export function FloatingActionDock({
     <div
       role="region"
       aria-label={label}
-      className={`fixed bottom-5 left-1/2 -translate-x-1/2 z-40 max-w-[calc(100vw-2rem)] rounded-xl border border-border-strong bg-surface-card/95 backdrop-blur-md px-3.5 py-2 shadow-popover flex flex-wrap items-center gap-2 text-xs animate-tab-enter ${className}`.trim()}
+      className={`fixed bottom-[calc(1rem+env(safe-area-inset-bottom,0px))] left-1/2 -translate-x-1/2 z-40 w-[calc(100vw-1.5rem)] sm:w-auto max-w-[calc(100vw-1.5rem)] rounded-xl border border-border-strong bg-surface-card/95 backdrop-blur-md px-3.5 py-2 shadow-popover flex flex-wrap items-center justify-center sm:justify-start gap-2 text-xs animate-tab-enter ${className}`.trim()}
     >
       {children}
     </div>
