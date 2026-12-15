@@ -3,8 +3,24 @@ import { getBrandIcon, syncDocumentFavicon } from '../stores/brandIconStore';
 
 const THEME_STORAGE_KEY = 'strmflow_theme';
 const DARK_MEDIA_QUERY = '(prefers-color-scheme: dark)';
+const REDUCED_MOTION_MEDIA_QUERY = '(prefers-reduced-motion: reduce)';
 const LIGHT_THEME_COLOR = '#f4f6f9';
 const DARK_THEME_COLOR = '#16181d';
+
+type DocumentWithViewTransition = Document & {
+  startViewTransition?: (updateCallback: () => void) => unknown;
+};
+
+function matchesMediaQuery(query: string): boolean {
+  if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') {
+    return false;
+  }
+  try {
+    return Boolean(window.matchMedia(query)?.matches);
+  } catch {
+    return false;
+  }
+}
 
 type StoredTheme = 'dark' | 'light' | null;
 
@@ -29,14 +45,7 @@ function writeStoredTheme(isDark: boolean): void {
 }
 
 function getSystemDarkPreference(): boolean {
-  if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') {
-    return false;
-  }
-  try {
-    return Boolean(window.matchMedia(DARK_MEDIA_QUERY)?.matches);
-  } catch {
-    return false;
-  }
+  return matchesMediaQuery(DARK_MEDIA_QUERY);
 }
 
 function applyThemeToDocument(isDark: boolean): void {
@@ -97,11 +106,28 @@ export function useTheme() {
 
   const setDark = useCallback((value: SetStateAction<boolean>) => {
     hasExplicitPreferenceRef.current = true;
-    setDarkState((prev) => {
-      const next = typeof value === 'function' ? value(prev) : value;
-      writeStoredTheme(next);
-      return next;
-    });
+    const commit = () => {
+      setDarkState((prev) => {
+        const next = typeof value === 'function' ? value(prev) : value;
+        writeStoredTheme(next);
+        applyThemeToDocument(next);
+        return next;
+      });
+    };
+    const doc = typeof document !== 'undefined' ? (document as DocumentWithViewTransition) : null;
+    if (
+      doc &&
+      typeof doc.startViewTransition === 'function' &&
+      !matchesMediaQuery(REDUCED_MOTION_MEDIA_QUERY)
+    ) {
+      try {
+        doc.startViewTransition(commit);
+        return;
+      } catch {
+        // Fall through to synchronous update when View Transitions API throws.
+      }
+    }
+    commit();
   }, []);
 
   const toggleDark = useCallback(() => {

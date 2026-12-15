@@ -1,4 +1,4 @@
-import React, { useId } from 'react';
+import React, { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import * as Tabs from '@radix-ui/react-tabs';
 
 export interface UnderlineTabItem<T extends string> {
@@ -7,6 +7,12 @@ export interface UnderlineTabItem<T extends string> {
   count?: number | string;
   hasError?: boolean;
   panelId?: string;
+}
+
+interface IndicatorGeometry {
+  left: number;
+  width: number;
+  ready: boolean;
 }
 
 export function UnderlineTabs<T extends string>({
@@ -26,6 +32,44 @@ export function UnderlineTabs<T extends string>({
 }) {
   const autoPrefix = useId();
   const resolvedPrefix = idPrefix ?? autoPrefix;
+  const listRef = useRef<HTMLDivElement | null>(null);
+  const triggerRefs = useRef<Map<string, HTMLButtonElement>>(new Map());
+  const [indicator, setIndicator] = useState<IndicatorGeometry>({
+    left: 0,
+    width: 0,
+    ready: false,
+  });
+
+  const measureIndicator = useCallback(() => {
+    const activeEl = triggerRefs.current.get(active);
+    const width = activeEl?.offsetWidth ?? 0;
+    if (!listRef.current || !activeEl || width <= 0) {
+      setIndicator((prev) => (prev.ready ? { left: 0, width: 0, ready: false } : prev));
+      return;
+    }
+    const left = activeEl.offsetLeft;
+    setIndicator((prev) =>
+      prev.ready && prev.left === left && prev.width === width ? prev : { left, width, ready: true }
+    );
+  }, [active]);
+
+  useLayoutEffect(() => {
+    measureIndicator();
+  }, [measureIndicator, tabs]);
+
+  useEffect(() => {
+    const listEl = listRef.current;
+    if (!listEl || typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver(() => {
+      measureIndicator();
+    });
+    observer.observe(listEl);
+    const activeEl = triggerRefs.current.get(active);
+    if (activeEl) {
+      observer.observe(activeEl);
+    }
+    return () => observer.disconnect();
+  }, [active, measureIndicator]);
 
   return (
     <Tabs.Root
@@ -34,7 +78,12 @@ export function UnderlineTabs<T extends string>({
       activationMode="automatic"
       className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200/85 dark:border-zinc-800/90"
     >
-      <Tabs.List loop aria-label={ariaLabel} className="flex flex-wrap items-center gap-5">
+      <Tabs.List
+        ref={listRef}
+        loop
+        aria-label={ariaLabel}
+        className="relative flex flex-wrap items-center gap-5"
+      >
         {tabs.map((t) => {
           const isAct = active === t.key;
           const tabId = `${resolvedPrefix}-tab-${t.key}`;
@@ -42,6 +91,13 @@ export function UnderlineTabs<T extends string>({
           return (
             <Tabs.Trigger
               key={t.key}
+              ref={(el) => {
+                if (el) {
+                  triggerRefs.current.set(t.key, el);
+                } else {
+                  triggerRefs.current.delete(t.key);
+                }
+              }}
               value={t.key}
               id={tabId}
               tabIndex={isAct ? 0 : -1}
@@ -68,17 +124,30 @@ export function UnderlineTabs<T extends string>({
                   className="h-1.5 w-1.5 rounded-full bg-red-500 dark:bg-red-400 shrink-0"
                 />
               )}
-              <span
-                aria-hidden="true"
-                className={`absolute bottom-0 left-0 right-0 h-0.5 rounded-full transition-all duration-200 ${
-                  isAct
-                    ? 'bg-blue-600 dark:bg-blue-400 opacity-100 scale-x-100'
-                    : 'bg-transparent opacity-0 scale-x-75'
-                }`}
-              />
+              {!indicator.ready && (
+                <span
+                  aria-hidden="true"
+                  className={`absolute bottom-0 left-0 right-0 h-0.5 rounded-full transition-all duration-200 ${
+                    isAct
+                      ? 'bg-blue-600 dark:bg-blue-400 opacity-100 scale-x-100'
+                      : 'bg-transparent opacity-0 scale-x-75'
+                  }`}
+                />
+              )}
             </Tabs.Trigger>
           );
         })}
+        {indicator.ready && (
+          <span
+            aria-hidden="true"
+            data-testid="underline-tabs-indicator"
+            style={{
+              width: `${indicator.width}px`,
+              transform: `translate3d(${indicator.left}px, 0, 0)`,
+            }}
+            className="pointer-events-none absolute bottom-0 left-0 h-0.5 rounded-full bg-blue-600 dark:bg-blue-400 transition-[transform,width] duration-[240ms] ease-[var(--ease-spring)]"
+          />
+        )}
       </Tabs.List>
       {right && <div className="pb-2 flex items-center gap-2">{right}</div>}
     </Tabs.Root>

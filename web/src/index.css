@@ -57,13 +57,18 @@
     --border-strong: rgba(15, 23, 42, 0.16);
 
     /* Shadow scale */
-    --shadow-card: 0 1px 2px rgba(15, 23, 42, 0.04), 0 1px 3px rgba(15, 23, 42, 0.025);
+    --shadow-card:
+      0 1px 2px rgba(15, 23, 42, 0.045), 0 2px 6px -2px rgba(15, 23, 42, 0.03),
+      inset 0 1px 0 rgba(255, 255, 255, 0.8);
     --shadow-card-hover:
-      0 8px 20px -6px rgba(15, 23, 42, 0.09), 0 2px 6px -2px rgba(15, 23, 42, 0.04);
+      0 10px 24px -8px rgba(15, 23, 42, 0.1), 0 2px 6px -2px rgba(15, 23, 42, 0.04),
+      inset 0 1px 0 rgba(255, 255, 255, 0.9);
     --shadow-popover:
-      0 10px 28px -6px rgba(15, 23, 42, 0.14), 0 4px 10px -4px rgba(15, 23, 42, 0.06);
+      0 12px 30px -6px rgba(15, 23, 42, 0.14), 0 4px 10px -4px rgba(15, 23, 42, 0.06),
+      inset 0 1px 0 rgba(255, 255, 255, 0.85);
     --shadow-modal:
-      0 24px 48px -12px rgba(15, 23, 42, 0.22), 0 8px 18px -6px rgba(15, 23, 42, 0.08);
+      0 24px 48px -12px rgba(15, 23, 42, 0.22), 0 8px 18px -6px rgba(15, 23, 42, 0.08),
+      inset 0 1px 0 rgba(255, 255, 255, 0.85);
 
     /* Border radius scale */
     --radius-sm: 6px;
@@ -73,6 +78,8 @@
 
     /* Motion curves & timings */
     --ease-out-expo: cubic-bezier(0.16, 1, 0.3, 1);
+    --ease-smooth-out: cubic-bezier(0.22, 1, 0.36, 1);
+    --ease-spring: cubic-bezier(0.2, 0.9, 0.1, 1);
     --ease-standard: cubic-bezier(0.2, 0, 0, 1);
     --duration-fast: 140ms;
     --duration-normal: 200ms;
@@ -156,11 +163,15 @@
     --border-strong: rgba(218, 226, 240, 0.14);
 
     /* Shadow scale */
-    --shadow-card: 0 1px 2px rgba(8, 10, 14, 0.3), inset 0 1px 0 rgba(218, 226, 240, 0.03);
+    --shadow-card: 0 1px 2px rgba(8, 10, 14, 0.34), inset 0 1px 0 rgba(218, 226, 240, 0.055);
     --shadow-card-hover:
-      0 8px 22px -6px rgba(8, 10, 14, 0.44), inset 0 1px 0 rgba(218, 226, 240, 0.05);
-    --shadow-popover: 0 12px 28px -6px rgba(8, 10, 14, 0.5), 0 0 0 1px rgba(218, 226, 240, 0.07);
-    --shadow-modal: 0 24px 52px -12px rgba(8, 10, 14, 0.62), 0 0 0 1px rgba(218, 226, 240, 0.07);
+      0 10px 26px -8px rgba(8, 10, 14, 0.52), inset 0 1px 0 rgba(218, 226, 240, 0.085);
+    --shadow-popover:
+      0 12px 28px -6px rgba(8, 10, 14, 0.52), 0 0 0 1px rgba(218, 226, 240, 0.08),
+      inset 0 1px 0 rgba(218, 226, 240, 0.06);
+    --shadow-modal:
+      0 24px 52px -12px rgba(8, 10, 14, 0.64), 0 0 0 1px rgba(218, 226, 240, 0.08),
+      inset 0 1px 0 rgba(218, 226, 240, 0.07);
 
     /* Skeleton shimmer colors */
     --skeleton-base: #252a34;
@@ -194,21 +205,54 @@
     background-color: rgb(var(--surface-canvas));
     color: rgb(var(--ink-primary));
     font-family:
+      'Inter Variable',
+      'Inter Fallback',
       'Inter',
-      -apple-system,
-      BlinkMacSystemFont,
-      'Segoe UI',
+      'HarmonyOS Sans SC',
+      'MiSans',
       'PingFang SC',
       'Hiragino Sans GB',
+      'Noto Sans CJK SC',
       'Microsoft YaHei UI',
       'Microsoft YaHei',
+      system-ui,
+      -apple-system,
+      BlinkMacSystemFont,
       sans-serif;
     font-size: 14px;
     line-height: 1.55;
+    line-break: strict;
+    font-optical-sizing: auto;
     font-feature-settings: 'cv02', 'cv03', 'cv04', 'cv11';
     -webkit-font-smoothing: antialiased;
     -moz-osx-font-smoothing: grayscale;
     text-rendering: optimizeLegibility;
+  }
+
+  h1,
+  h2,
+  h3 {
+    text-wrap: balance;
+    letter-spacing: -0.015em;
+  }
+
+  code,
+  pre,
+  kbd,
+  samp {
+    font-family:
+      'JetBrains Mono Variable', 'JetBrains Mono', ui-monospace, 'Cascadia Code', Consolas,
+      monospace;
+  }
+
+  ::selection {
+    background-color: rgba(37, 99, 235, 0.18);
+    color: inherit;
+  }
+
+  .dark ::selection {
+    background-color: rgba(96, 165, 250, 0.28);
+    color: inherit;
   }
 
   button,
@@ -264,8 +308,8 @@
   }
   .surface-header {
     background-color: var(--surface-header);
-    backdrop-filter: blur(10px);
-    -webkit-backdrop-filter: blur(10px);
+    backdrop-filter: blur(12px) saturate(1.25);
+    -webkit-backdrop-filter: blur(12px) saturate(1.25);
   }
   .surface-card {
     background-color: rgb(var(--surface-card));
@@ -359,7 +403,18 @@
   background: rgba(161, 161, 170, 0.65);
 }
 
+::view-transition-old(root),
+::view-transition-new(root) {
+  animation-duration: 280ms;
+  animation-timing-function: var(--ease-smooth-out);
+}
+
 @media (prefers-reduced-motion: reduce) {
+  ::view-transition-old(root),
+  ::view-transition-new(root) {
+    animation: none !important;
+  }
+
   *,
   *::before,
   *::after {

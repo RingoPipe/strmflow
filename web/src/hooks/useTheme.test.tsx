@@ -214,4 +214,57 @@ describe('useTheme', () => {
     expect(result.current.dark).toBe(false);
     expect(document.documentElement.classList.contains('dark')).toBe(false);
   });
+
+  it('uses View Transitions API on toggle when supported and falls back on reduced motion or error', () => {
+    const originalDescriptor = Object.getOwnPropertyDescriptor(document, 'startViewTransition');
+    const startViewTransition = vi.fn((cb: () => void) => cb());
+    Object.defineProperty(document, 'startViewTransition', {
+      configurable: true,
+      writable: true,
+      value: startViewTransition,
+    });
+    installMatchMediaMock(false);
+
+    try {
+      const { result } = renderHook(() => useTheme());
+      act(() => {
+        result.current.toggleDark();
+      });
+      expect(startViewTransition).toHaveBeenCalledTimes(1);
+      expect(result.current.dark).toBe(true);
+
+      // Reduced motion bypasses startViewTransition
+      Object.defineProperty(window, 'matchMedia', {
+        configurable: true,
+        writable: true,
+        value: vi.fn((query: string) => ({
+          matches: query === '(prefers-reduced-motion: reduce)',
+          media: query,
+          addEventListener: vi.fn(),
+          removeEventListener: vi.fn(),
+        })),
+      });
+      act(() => {
+        result.current.toggleDark();
+      });
+      expect(startViewTransition).toHaveBeenCalledTimes(1);
+      expect(result.current.dark).toBe(false);
+
+      // Thrown error from startViewTransition falls back safely
+      installMatchMediaMock(false);
+      startViewTransition.mockImplementationOnce(() => {
+        throw new Error('transition unsupported');
+      });
+      act(() => {
+        result.current.toggleDark();
+      });
+      expect(result.current.dark).toBe(true);
+    } finally {
+      if (originalDescriptor) {
+        Object.defineProperty(document, 'startViewTransition', originalDescriptor);
+      } else {
+        Reflect.deleteProperty(document, 'startViewTransition');
+      }
+    }
+  });
 });
