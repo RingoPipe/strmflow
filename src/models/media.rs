@@ -197,7 +197,7 @@ impl ParsedMediaSpecs {
             && self.release_group.is_empty()
     }
 
-    pub fn spec_tokens(&self) -> Vec<String> {
+    pub fn video_tokens(&self) -> Vec<String> {
         let mut tokens: Vec<String> = Vec::new();
         if !self.resolution.is_empty() {
             tokens.push(self.resolution.clone());
@@ -213,10 +213,19 @@ impl ParsedMediaSpecs {
         } else if !self.bit_depth.is_empty() {
             tokens.push(self.bit_depth.clone());
         }
+        tokens
+    }
+
+    pub fn spec_tokens(&self) -> Vec<String> {
+        let mut tokens = self.video_tokens();
         if !self.audio_codec.is_empty() {
             tokens.push(self.audio_codec.clone());
         }
         tokens
+    }
+
+    pub fn video_summary_line(&self) -> String {
+        self.video_tokens().join(" ")
     }
 
     pub fn summary_line(&self) -> String {
