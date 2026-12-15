@@ -190,11 +190,22 @@ export const fileManagerApi = {
     if (params.drive_id) sp.set('drive_id', params.drive_id);
     return `/api/fm/raw?${sp.toString()}`;
   },
-  fmDownloadUrl: (params: { medium: string; drive_id?: string; item_id: string }) => {
+  fmDownloadUrl: (params: {
+    medium: string;
+    drive_id?: string;
+    item_id: string;
+    mode?: 'proxy' | 'direct';
+  }) => {
     const sp = new URLSearchParams({ medium: params.medium, item_id: params.item_id });
     if (params.drive_id) sp.set('drive_id', params.drive_id);
+    if (params.mode) sp.set('mode', params.mode);
     return `/api/fm/download?${sp.toString()}`;
   },
+  fmDirectLink: (payload: { medium: string; drive_id?: string; item_id: string }) =>
+    req<{ url: string; filename: string; expires_in_seconds: number }>('/api/fm/direct-link', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
   fmPrepareArchive: (payload: {
     medium: string;
     drive_id?: string;

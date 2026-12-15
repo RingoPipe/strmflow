@@ -37,6 +37,14 @@ export interface TelegramTopicRouting {
   disable_notification?: boolean | null;
 }
 
+export interface TelegramSavedTemplate {
+  id: string;
+  name: string;
+  event: string;
+  standard_template: string;
+  rich_html: string;
+}
+
 interface TelegramChannelConfig {
   enabled: boolean;
   bot_token: string;
@@ -53,10 +61,12 @@ interface TelegramChannelConfig {
   disable_notification?: boolean;
   protect_content?: boolean;
   enable_inline_buttons?: boolean;
-  parse_mode?: 'rich' | 'standard' | 'plain' | 'html' | 'markdown' | string;
+  parse_mode?: 'rich' | 'standard' | 'html' | 'markdown' | string;
   template_preset?: 'compact' | 'detailed' | 'minimal' | 'emby_card' | string;
   custom_templates?: Record<string, string>;
   custom_rich_templates?: Record<string, string>;
+  saved_templates?: TelegramSavedTemplate[];
+  active_template_ids?: Record<string, string>;
   emby_aggregate_window_secs?: number;
   category_routes?: Record<string, TelegramTopicRouting>;
 }

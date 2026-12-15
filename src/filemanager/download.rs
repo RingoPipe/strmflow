@@ -1,7 +1,7 @@
 use super::security::{
     collect_allowed_local_roots, is_direct_symlink, resolve_allowed_existing_path_with_roots,
 };
-use super::types::{FmDownloadArchiveReq, FmPreviewQuery};
+use super::types::{FmDirectLinkResp, FmDownloadArchiveReq, FmDownloadQuery};
 use super::{ensure_cloud_node_belongs_to_drive, validate_cloud_id};
 use crate::engine::SyncCoordinator;
 use crate::models::{DriveRecord, GoogleAccount};
@@ -11,6 +11,7 @@ use crc32fast::Hasher as Crc32Hasher;
 use flate2::write::{DeflateEncoder, GzEncoder};
 use flate2::Compression;
 use futures::StreamExt;
+use percent_encoding::{utf8_percent_encode, NON_ALPHANUMERIC};
 use std::collections::{HashSet, VecDeque};
 use std::io::Write;
 use std::path::{Component, Path, PathBuf};
@@ -168,7 +169,7 @@ fn deduplicate_entry_path(candidate: String, used: &mut HashSet<String>) -> Stri
 
 pub async fn open_download_stream(
     coord: &SyncCoordinator,
-    q: &FmPreviewQuery,
+    q: &FmDownloadQuery,
 ) -> Result<FmDownloadStream> {
     if q.medium == "local" {
         let allowed_roots = collect_allowed_local_roots(coord).await?;
@@ -257,6 +258,67 @@ pub async fn open_download_stream(
         filename: node.name,
         content_type: ctype,
         content_length,
+    })
+}
+
+pub async fn resolve_cloud_direct_download_url(
+    coord: &SyncCoordinator,
+    q: &FmDownloadQuery,
+) -> Result<FmDirectLinkResp> {
+    if q.medium == "local" {
+        bail!("本地文件不支持谷歌直链下载，请使用普通下载");
+    }
+    let drive_id_q = q.drive_id.trim().to_string();
+    let item_id_q = q.item_id.clone();
+    let (drive, acc, node) = coord
+        .db
+        .run_blocking(move |db| {
+            let drive = db
+                .get_drive(&drive_id_q)?
+                .ok_or_else(|| anyhow!("网盘不存在"))?;
+            let acc = db
+                .get_account(&drive.account_id)?
+                .ok_or_else(|| anyhow!("未找到网盘绑定账号"))?;
+            let clean_id = validate_cloud_id(&item_id_q, "云端文件 ID")?;
+            let node = db
+                .get_node(&clean_id)?
+                .ok_or_else(|| anyhow!("云端文件不存在"))?;
+            ensure_cloud_node_belongs_to_drive(&node, &drive.drive_id)?;
+            if node.is_dir {
+                bail!("云端目标是文件夹，请使用打包下载");
+            }
+            Ok((drive, acc, node))
+        })
+        .await?;
+
+    let (accts, _pkey, _strat, _conc, _cooldown) =
+        coord.resolve_drive_read_pool(&drive, &acc).await;
+    let mut token_res = Err(anyhow!("未找到可用账号获取下载令牌"));
+    for cand in accts.iter() {
+        match coord.gdrive.get_access_token(cand, false).await {
+            Ok(tok) if !tok.trim().is_empty() => {
+                token_res = Ok(tok);
+                break;
+            }
+            Ok(_) => {}
+            Err(e) => {
+                token_res = Err(e);
+            }
+        }
+    }
+    let access_token = match token_res {
+        Ok(tok) => tok,
+        Err(_) => coord.gdrive.get_access_token(&acc, false).await?,
+    };
+    let encoded_token = utf8_percent_encode(access_token.trim(), NON_ALPHANUMERIC).to_string();
+    let url = format!(
+        "https://www.googleapis.com/drive/v3/files/{}?alt=media&supportsAllDrives=true&acknowledgeAbuse=true&access_token={}",
+        node.id, encoded_token
+    );
+    Ok(FmDirectLinkResp {
+        url,
+        filename: node.name,
+        expires_in_seconds: 2400,
     })
 }
 
@@ -477,46 +539,52 @@ pub async fn prepare_archive_plan(
     })
 }
 
-/// Pure-Rust streaming ZIP writer using Data Descriptors (bit 3) and UTF-8 names (bit 11).
-struct ChannelSyncWriter {
-    tx: mpsc::Sender<std::result::Result<Bytes, std::io::Error>>,
+/// Pure in-memory byte sink used by ZIP/TAR/GZIP encoders before async chunked draining.
+struct BufferedOut {
     buf: Vec<u8>,
     written: u64,
 }
 
-impl ChannelSyncWriter {
-    fn new(tx: mpsc::Sender<std::result::Result<Bytes, std::io::Error>>) -> Self {
+impl BufferedOut {
+    fn new() -> Self {
         Self {
-            tx,
-            buf: Vec::with_capacity(DOWNLOAD_CHUNK_BYTES),
+            buf: Vec::with_capacity(DOWNLOAD_CHUNK_BYTES * 2),
             written: 0,
         }
     }
-
-    fn flush_buf(&mut self) -> std::io::Result<()> {
-        if self.buf.is_empty() {
-            return Ok(());
-        }
-        let chunk = std::mem::replace(&mut self.buf, Vec::with_capacity(DOWNLOAD_CHUNK_BYTES));
-        self.tx
-            .blocking_send(Ok(Bytes::from(chunk)))
-            .map_err(|_| std::io::Error::new(std::io::ErrorKind::BrokenPipe, "下载连接已关闭"))
-    }
 }
 
-impl Write for ChannelSyncWriter {
+impl Write for BufferedOut {
     fn write(&mut self, data: &[u8]) -> std::io::Result<usize> {
         self.written = self.written.saturating_add(data.len() as u64);
         self.buf.extend_from_slice(data);
-        if self.buf.len() >= DOWNLOAD_CHUNK_BYTES {
-            self.flush_buf()?;
-        }
         Ok(data.len())
     }
 
     fn flush(&mut self) -> std::io::Result<()> {
-        self.flush_buf()
+        Ok(())
     }
+}
+
+async fn drain_out_buf(
+    buf: &mut Vec<u8>,
+    tx: &mpsc::Sender<std::result::Result<Bytes, std::io::Error>>,
+    flush_all: bool,
+) -> std::io::Result<()> {
+    while buf.len() >= DOWNLOAD_CHUNK_BYTES {
+        let rest = buf.split_off(DOWNLOAD_CHUNK_BYTES);
+        let chunk = std::mem::replace(buf, rest);
+        tx.send(Ok(Bytes::from(chunk)))
+            .await
+            .map_err(|_| std::io::Error::new(std::io::ErrorKind::BrokenPipe, "下载连接已关闭"))?;
+    }
+    if flush_all && !buf.is_empty() {
+        let chunk = std::mem::take(buf);
+        tx.send(Ok(Bytes::from(chunk)))
+            .await
+            .map_err(|_| std::io::Error::new(std::io::ErrorKind::BrokenPipe, "下载连接已关闭"))?;
+    }
+    Ok(())
 }
 
 struct ZipCentralEntry {
@@ -669,15 +737,70 @@ fn write_tar_padding<W: Write>(w: &mut W, size: u64) -> std::io::Result<()> {
     Ok(())
 }
 
-async fn write_entry_bytes<F>(
-    coord: &SyncCoordinator,
+enum ZipPayloadSink<'a> {
+    Deflate(&'a mut DeflateEncoder<BufferedOut>),
+    Store(&'a mut BufferedOut),
+}
+
+impl ZipPayloadSink<'_> {
+    fn write_chunk(&mut self, data: &[u8]) -> std::io::Result<()> {
+        match self {
+            Self::Deflate(enc) => enc.write_all(data),
+            Self::Store(out) => out.write_all(data),
+        }
+    }
+
+    fn out_buf_mut(&mut self) -> &mut Vec<u8> {
+        match self {
+            Self::Deflate(enc) => &mut enc.get_mut().buf,
+            Self::Store(out) => &mut out.buf,
+        }
+    }
+}
+
+enum TarPayloadSink<'a> {
+    Raw(&'a mut BufferedOut),
+    Gz(&'a mut GzEncoder<BufferedOut>),
+}
+
+impl TarPayloadSink<'_> {
+    fn write_bytes(&mut self, data: &[u8]) -> std::io::Result<()> {
+        match self {
+            Self::Raw(out) => out.write_all(data),
+            Self::Gz(gz) => gz.write_all(data),
+        }
+    }
+
+    fn write_entry_header(&mut self, path: &str, size: u64) -> std::io::Result<()> {
+        match self {
+            Self::Raw(out) => write_tar_entry_header(*out, path, size),
+            Self::Gz(gz) => write_tar_entry_header(*gz, path, size),
+        }
+    }
+
+    fn write_padding(&mut self, size: u64) -> std::io::Result<()> {
+        match self {
+            Self::Raw(out) => write_tar_padding(*out, size),
+            Self::Gz(gz) => write_tar_padding(*gz, size),
+        }
+    }
+
+    fn out_buf_mut(&mut self) -> &mut Vec<u8> {
+        match self {
+            Self::Raw(out) => &mut out.buf,
+            Self::Gz(gz) => &mut gz.get_mut().buf,
+        }
+    }
+}
+
+async fn stream_zip_entry(
+    coord: Option<&SyncCoordinator>,
     cloud_ctx: &Option<(DriveRecord, GoogleAccount)>,
     entry: &ArchiveSourceEntry,
-    mut on_chunk: F,
-) -> Result<u64>
-where
-    F: FnMut(&[u8]) -> std::io::Result<()>,
-{
+    crc: &mut Crc32Hasher,
+    sink: &mut ZipPayloadSink<'_>,
+    tx: &mpsc::Sender<std::result::Result<Bytes, std::io::Error>>,
+) -> Result<u64> {
     let mut written: u64 = 0;
     match entry {
         ArchiveSourceEntry::Local { disk_path, .. } => {
@@ -688,11 +811,17 @@ where
                 if n == 0 {
                     break;
                 }
-                on_chunk(&buf[..n])?;
+                let slice = &buf[..n];
+                crc.update(slice);
+                sink.write_chunk(slice)?;
+                drain_out_buf(sink.out_buf_mut(), tx, false).await?;
                 written = written.saturating_add(n as u64);
             }
         }
         ArchiveSourceEntry::Cloud { node_id, .. } => {
+            let Some(coord) = coord else {
+                bail!("缺少云端调度上下文");
+            };
             let Some((drive, acc)) = cloud_ctx.as_ref() else {
                 bail!("缺少云端网盘上下文");
             };
@@ -702,7 +831,9 @@ where
             let mut stream = resp.bytes_stream();
             while let Some(item) = stream.next().await {
                 let chunk = item.map_err(|e| anyhow!("云端文件流中断: {}", e.without_url()))?;
-                on_chunk(&chunk)?;
+                crc.update(&chunk);
+                sink.write_chunk(&chunk)?;
+                drain_out_buf(sink.out_buf_mut(), tx, false).await?;
                 written = written.saturating_add(chunk.len() as u64);
             }
         }
@@ -710,11 +841,12 @@ where
     Ok(written)
 }
 
-async fn stream_tar_entry<W: Write>(
-    coord: &SyncCoordinator,
+async fn stream_tar_entry(
+    coord: Option<&SyncCoordinator>,
     cloud_ctx: &Option<(DriveRecord, GoogleAccount)>,
     entry: &ArchiveSourceEntry,
-    out: &mut W,
+    sink: &mut TarPayloadSink<'_>,
+    tx: &mpsc::Sender<std::result::Result<Bytes, std::io::Error>>,
 ) -> Result<()> {
     match entry {
         ArchiveSourceEntry::Local {
@@ -724,7 +856,8 @@ async fn stream_tar_entry<W: Write>(
         } => {
             let mut file = tokio::fs::File::open(disk_path).await?;
             let actual_size = file.metadata().await?.len();
-            write_tar_entry_header(out, archive_path, actual_size)?;
+            sink.write_entry_header(archive_path, actual_size)?;
+            drain_out_buf(sink.out_buf_mut(), tx, false).await?;
             let mut remaining = actual_size;
             let mut buf = vec![0u8; DOWNLOAD_CHUNK_BYTES];
             loop {
@@ -734,7 +867,8 @@ async fn stream_tar_entry<W: Write>(
                 }
                 let take = (n as u64).min(remaining) as usize;
                 if take > 0 {
-                    out.write_all(&buf[..take])?;
+                    sink.write_bytes(&buf[..take])?;
+                    drain_out_buf(sink.out_buf_mut(), tx, false).await?;
                     remaining = remaining.saturating_sub(take as u64);
                 }
             }
@@ -742,17 +876,22 @@ async fn stream_tar_entry<W: Write>(
                 let zeros = vec![0u8; remaining.min(DOWNLOAD_CHUNK_BYTES as u64) as usize];
                 while remaining > 0 {
                     let n = remaining.min(zeros.len() as u64) as usize;
-                    out.write_all(&zeros[..n])?;
+                    sink.write_bytes(&zeros[..n])?;
+                    drain_out_buf(sink.out_buf_mut(), tx, false).await?;
                     remaining -= n as u64;
                 }
             }
-            write_tar_padding(out, actual_size)?;
+            sink.write_padding(actual_size)?;
+            drain_out_buf(sink.out_buf_mut(), tx, false).await?;
         }
         ArchiveSourceEntry::Cloud {
             archive_path,
             node_id,
             size,
         } => {
+            let Some(coord) = coord else {
+                bail!("缺少云端调度上下文");
+            };
             let Some((drive, acc)) = cloud_ctx.as_ref() else {
                 bail!("缺少云端网盘上下文");
             };
@@ -760,14 +899,16 @@ async fn stream_tar_entry<W: Write>(
                 .download_cloud_file_stream(drive, acc, node_id)
                 .await?;
             let actual_size = resp.content_length().unwrap_or(*size);
-            write_tar_entry_header(out, archive_path, actual_size)?;
+            sink.write_entry_header(archive_path, actual_size)?;
+            drain_out_buf(sink.out_buf_mut(), tx, false).await?;
             let mut remaining = actual_size;
             let mut stream = resp.bytes_stream();
             while let Some(item) = stream.next().await {
                 let chunk = item.map_err(|e| anyhow!("云端文件流中断: {}", e.without_url()))?;
                 let take = (chunk.len() as u64).min(remaining) as usize;
                 if take > 0 {
-                    out.write_all(&chunk[..take])?;
+                    sink.write_bytes(&chunk[..take])?;
+                    drain_out_buf(sink.out_buf_mut(), tx, false).await?;
                     remaining = remaining.saturating_sub(take as u64);
                 }
             }
@@ -775,11 +916,121 @@ async fn stream_tar_entry<W: Write>(
                 let zeros = vec![0u8; remaining.min(DOWNLOAD_CHUNK_BYTES as u64) as usize];
                 while remaining > 0 {
                     let n = remaining.min(zeros.len() as u64) as usize;
-                    out.write_all(&zeros[..n])?;
+                    sink.write_bytes(&zeros[..n])?;
+                    drain_out_buf(sink.out_buf_mut(), tx, false).await?;
                     remaining -= n as u64;
                 }
             }
-            write_tar_padding(out, actual_size)?;
+            sink.write_padding(actual_size)?;
+            drain_out_buf(sink.out_buf_mut(), tx, false).await?;
+        }
+    }
+    Ok(())
+}
+
+async fn produce_archive_entries(
+    coord: Option<&SyncCoordinator>,
+    format: FmArchiveFormat,
+    cloud_ctx: &Option<(DriveRecord, GoogleAccount)>,
+    entries: &[ArchiveSourceEntry],
+    tx: mpsc::Sender<std::result::Result<Bytes, std::io::Error>>,
+) -> Result<()> {
+    match format {
+        FmArchiveFormat::Zip | FmArchiveFormat::ZipStore => {
+            let method: u16 = if format == FmArchiveFormat::Zip { 8 } else { 0 };
+            let mut out = BufferedOut::new();
+            let mut central: Vec<ZipCentralEntry> = Vec::with_capacity(entries.len());
+
+            for entry in entries {
+                let archive_path = match entry {
+                    ArchiveSourceEntry::Local { archive_path, .. }
+                    | ArchiveSourceEntry::Cloud { archive_path, .. } => archive_path,
+                };
+                let name_bytes = archive_path.as_bytes().to_vec();
+                let local_offset = out.written as u32;
+                write_zip_local_header(&mut out, &name_bytes, method)?;
+                drain_out_buf(&mut out.buf, &tx, false).await?;
+                let data_start = out.written;
+
+                let mut crc = Crc32Hasher::new();
+                let uncomp_bytes = if format == FmArchiveFormat::Zip {
+                    let mut encoder = DeflateEncoder::new(out, Compression::fast());
+                    let total = stream_zip_entry(
+                        coord,
+                        cloud_ctx,
+                        entry,
+                        &mut crc,
+                        &mut ZipPayloadSink::Deflate(&mut encoder),
+                        &tx,
+                    )
+                    .await?;
+                    out = encoder.finish()?;
+                    drain_out_buf(&mut out.buf, &tx, false).await?;
+                    total
+                } else {
+                    stream_zip_entry(
+                        coord,
+                        cloud_ctx,
+                        entry,
+                        &mut crc,
+                        &mut ZipPayloadSink::Store(&mut out),
+                        &tx,
+                    )
+                    .await?
+                };
+                let comp_bytes = out.written.saturating_sub(data_start);
+                let crc_val = crc.finalize();
+                write_zip_data_descriptor(
+                    &mut out,
+                    crc_val,
+                    comp_bytes as u32,
+                    uncomp_bytes as u32,
+                )?;
+                drain_out_buf(&mut out.buf, &tx, false).await?;
+                central.push(ZipCentralEntry {
+                    name: name_bytes,
+                    method,
+                    crc32: crc_val,
+                    comp_size: comp_bytes as u32,
+                    uncomp_size: uncomp_bytes as u32,
+                    local_header_offset: local_offset,
+                });
+            }
+
+            let cd_offset = out.written as u32;
+            write_zip_central_directory(&mut out, &central, cd_offset)?;
+            drain_out_buf(&mut out.buf, &tx, true).await?;
+        }
+        FmArchiveFormat::Tar => {
+            let mut out = BufferedOut::new();
+            for entry in entries {
+                stream_tar_entry(
+                    coord,
+                    cloud_ctx,
+                    entry,
+                    &mut TarPayloadSink::Raw(&mut out),
+                    &tx,
+                )
+                .await?;
+            }
+            out.write_all(&[0u8; 1024])?;
+            drain_out_buf(&mut out.buf, &tx, true).await?;
+        }
+        FmArchiveFormat::TarGz => {
+            let mut gz = GzEncoder::new(BufferedOut::new(), Compression::fast());
+            for entry in entries {
+                stream_tar_entry(
+                    coord,
+                    cloud_ctx,
+                    entry,
+                    &mut TarPayloadSink::Gz(&mut gz),
+                    &tx,
+                )
+                .await?;
+            }
+            gz.write_all(&[0u8; 1024])?;
+            let mut out = gz.finish()?;
+            drain_out_buf(&mut out.buf, &tx, true).await?;
         }
     }
     Ok(())
@@ -790,99 +1041,14 @@ async fn produce_archive_stream(
     plan: PreparedArchivePlan,
     tx: mpsc::Sender<std::result::Result<Bytes, std::io::Error>>,
 ) -> Result<()> {
-    let format = plan.format;
-    let handle = tokio::runtime::Handle::current();
-
-    tokio::task::spawn_blocking(move || -> Result<()> {
-        let mut writer = ChannelSyncWriter::new(tx);
-        match format {
-            FmArchiveFormat::Zip | FmArchiveFormat::ZipStore => {
-                let method: u16 = if format == FmArchiveFormat::Zip { 8 } else { 0 };
-                let mut central: Vec<ZipCentralEntry> = Vec::with_capacity(plan.entries.len());
-
-                for entry in &plan.entries {
-                    let archive_path = match entry {
-                        ArchiveSourceEntry::Local { archive_path, .. }
-                        | ArchiveSourceEntry::Cloud { archive_path, .. } => archive_path,
-                    };
-                    let name_bytes = archive_path.as_bytes().to_vec();
-                    let local_offset = writer.written as u32;
-                    write_zip_local_header(&mut writer, &name_bytes, method)?;
-                    let data_start = writer.written;
-
-                    let mut crc = Crc32Hasher::new();
-                    let uncomp_bytes = if format == FmArchiveFormat::Zip {
-                        let mut encoder = DeflateEncoder::new(&mut writer, Compression::fast());
-                        let total = handle.block_on(write_entry_bytes(
-                            &coord,
-                            &plan.cloud_ctx,
-                            entry,
-                            |chunk| {
-                                crc.update(chunk);
-                                encoder.write_all(chunk)
-                            },
-                        ))?;
-                        encoder.finish()?;
-                        total
-                    } else {
-                        handle.block_on(write_entry_bytes(
-                            &coord,
-                            &plan.cloud_ctx,
-                            entry,
-                            |chunk| {
-                                crc.update(chunk);
-                                writer.write_all(chunk)
-                            },
-                        ))?
-                    };
-                    let comp_bytes = writer.written.saturating_sub(data_start);
-                    let crc_val = crc.finalize();
-                    write_zip_data_descriptor(
-                        &mut writer,
-                        crc_val,
-                        comp_bytes as u32,
-                        uncomp_bytes as u32,
-                    )?;
-                    central.push(ZipCentralEntry {
-                        name: name_bytes,
-                        method,
-                        crc32: crc_val,
-                        comp_size: comp_bytes as u32,
-                        uncomp_size: uncomp_bytes as u32,
-                        local_header_offset: local_offset,
-                    });
-                }
-
-                let cd_offset = writer.written as u32;
-                write_zip_central_directory(&mut writer, &central, cd_offset)?;
-                writer.flush()?;
-            }
-            FmArchiveFormat::Tar => {
-                for entry in &plan.entries {
-                    handle.block_on(stream_tar_entry(
-                        &coord,
-                        &plan.cloud_ctx,
-                        entry,
-                        &mut writer,
-                    ))?;
-                }
-                writer.write_all(&[0u8; 1024])?;
-                writer.flush()?;
-            }
-            FmArchiveFormat::TarGz => {
-                let mut gz = GzEncoder::new(&mut writer, Compression::fast());
-                for entry in &plan.entries {
-                    handle.block_on(stream_tar_entry(&coord, &plan.cloud_ctx, entry, &mut gz))?;
-                }
-                gz.write_all(&[0u8; 1024])?;
-                gz.finish()?;
-                writer.flush()?;
-            }
-        }
-        Ok(())
-    })
+    produce_archive_entries(
+        Some(&coord),
+        plan.format,
+        &plan.cloud_ctx,
+        &plan.entries,
+        tx,
+    )
     .await
-    .map_err(|e| anyhow!("归档打包任务异常: {}", e))?
 }
 
 pub fn stream_prepared_archive(
@@ -997,5 +1163,60 @@ mod tests {
             u64::from_be_bytes(big_size[4..12].try_into().unwrap()),
             ten_gib
         );
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn test_produce_archive_entries_streams_all_formats_without_blocking_panic() {
+        let dir = tempfile::tempdir().unwrap();
+        let file_path = dir.path().join("sample-ep01.mkv");
+        let payload: Vec<u8> = (0..(DOWNLOAD_CHUNK_BYTES * 3 + 1234))
+            .map(|i| ((i * 31 + 7) % 251) as u8)
+            .collect();
+        std::fs::write(&file_path, &payload).unwrap();
+
+        let entries = vec![ArchiveSourceEntry::Local {
+            archive_path: "Anime/sample-ep01.mkv".to_string(),
+            disk_path: file_path,
+        }];
+
+        for format in [
+            FmArchiveFormat::Zip,
+            FmArchiveFormat::ZipStore,
+            FmArchiveFormat::Tar,
+            FmArchiveFormat::TarGz,
+        ] {
+            let (tx, mut rx) = mpsc::channel(4);
+            let entries_clone = entries.clone();
+            let producer = tokio::spawn(async move {
+                produce_archive_entries(None, format, &None, &entries_clone, tx).await
+            });
+            let mut out = Vec::new();
+            while let Some(item) = rx.recv().await {
+                out.extend_from_slice(&item.unwrap());
+            }
+            producer.await.unwrap().unwrap();
+            assert!(
+                !out.is_empty(),
+                "format {:?} produced empty archive",
+                format
+            );
+            match format {
+                FmArchiveFormat::Zip | FmArchiveFormat::ZipStore => {
+                    assert_eq!(&out[0..4], &0x0403_4b50u32.to_le_bytes());
+                    assert!(out.windows(4).any(|w| w == 0x0605_4b50u32.to_le_bytes()));
+                }
+                FmArchiveFormat::Tar => {
+                    assert_eq!(out.len() % 512, 0);
+                    assert!(out.windows(256).any(|w| w == &payload[..256]));
+                }
+                FmArchiveFormat::TarGz => {
+                    let mut dec = GzDecoder::new(&out[..]);
+                    let mut raw_tar = Vec::new();
+                    dec.read_to_end(&mut raw_tar).unwrap();
+                    assert_eq!(raw_tar.len() % 512, 0);
+                    assert!(raw_tar.windows(256).any(|w| w == &payload[..256]));
+                }
+            }
+        }
     }
 }

@@ -1,19 +1,21 @@
 import { type ReactNode, useMemo, useState } from 'react';
-import { Film, Send } from 'lucide-react';
+import {
+  ArrowUpRight,
+  ChevronDown,
+  ChevronRight,
+  Image as ImageIcon,
+  Monitor,
+  Moon,
+  Smartphone,
+  Sun,
+} from 'lucide-react';
+import previewPosterMovie from '../../assets/preview-poster-movie.jpg';
+import previewPosterSeries from '../../assets/preview-poster-series.jpg';
 import type { TelegramRenderMode } from './telegramTemplateHelpers';
 
-function stripHtmlTags(raw: string): string {
-  return raw
-    .replace(/<br\s*\/?>/gi, '\n')
-    .replace(/<\/(p|div|li|tr|h[1-6]|footer|details|blockquote)>/gi, '\n')
-    .replace(/<[^>]+>/g, '')
-    .replace(/&quot;/g, '"')
-    .replace(/&gt;/g, '>')
-    .replace(/&lt;/g, '<')
-    .replace(/&amp;/g, '&')
-    .replace(/\n{3,}/g, '\n\n')
-    .trim();
-}
+export type TelegramPosterChoice = 'auto' | 'series' | 'movie' | 'none';
+export type TelegramPreviewDevice = 'desktop' | 'mobile';
+export type TelegramPreviewTheme = 'auto' | 'dark' | 'light';
 
 function sanitizePreviewHref(raw: string): string {
   const trimmed = raw.trim();
@@ -23,17 +25,7 @@ function sanitizePreviewHref(raw: string): string {
   return '#';
 }
 
-function unescapeEntities(raw: string): string {
-  return raw
-    .replace(/&quot;/g, '"')
-    .replace(/&gt;/g, '>')
-    .replace(/&lt;/g, '<')
-    .replace(/&amp;/g, '&')
-    .replace(/&#160;/g, '\u00A0')
-    .replace(/&nbsp;/g, '\u00A0');
-}
-
-function SpoilerSpan({ children }: { children: ReactNode }) {
+function SpoilerSpan({ children, isDark }: { children: ReactNode; isDark: boolean }) {
   const [revealed, setRevealed] = useState(false);
   return (
     <span
@@ -49,8 +41,14 @@ function SpoilerSpan({ children }: { children: ReactNode }) {
       title={revealed ? '点击隐藏剧透' : '点击查看剧透'}
       className={
         revealed
-          ? 'cursor-pointer rounded bg-slate-200/70 dark:bg-white/10 px-1 py-0.5 text-ink-primary transition-all'
-          : 'cursor-pointer select-none rounded bg-slate-400/70 dark:bg-slate-600/80 px-1 py-0.5 text-transparent hover:bg-slate-400/90 transition-all'
+          ? `cursor-pointer rounded px-1 py-0.5 transition-all ${
+              isDark ? 'bg-white/10 text-slate-100' : 'bg-slate-200/80 text-slate-900'
+            }`
+          : `cursor-pointer select-none rounded px-1 py-0.5 text-transparent transition-all ${
+              isDark
+                ? 'bg-slate-500/75 hover:bg-slate-400/80'
+                : 'bg-slate-400/75 hover:bg-slate-500/80'
+            }`
       }
     >
       {children}
@@ -58,259 +56,128 @@ function SpoilerSpan({ children }: { children: ReactNode }) {
   );
 }
 
-function renderInlineHtml(raw: string): ReactNode[] {
-  const nodes: ReactNode[] = [];
-  const tokenRe =
-    /(<br\s*\/?>|<a\s+[^>]*>[\s\S]*?<\/a>|<b>[\s\S]*?<\/b>|<strong>[\s\S]*?<\/strong>|<i>[\s\S]*?<\/i>|<em>[\s\S]*?<\/em>|<u>[\s\S]*?<\/u>|<ins>[\s\S]*?<\/ins>|<s>[\s\S]*?<\/s>|<strike>[\s\S]*?<\/strike>|<del>[\s\S]*?<\/del>|<code>[\s\S]*?<\/code>|<mark>[\s\S]*?<\/mark>|<tg-spoiler>[\s\S]*?<\/tg-spoiler>|<tg-time[^>]*>[\s\S]*?<\/tg-time>)/gi;
-  let last = 0;
-  let k = 0;
-  let m = tokenRe.exec(raw);
-  while (m !== null) {
-    if (m.index > last) {
-      nodes.push(unescapeEntities(raw.slice(last, m.index)));
-    }
-    const seg = m[0];
-    const lower = seg.toLowerCase();
-    if (lower.startsWith('<br')) {
-      nodes.push(<br key={`br-${k++}`} />);
-    } else if (lower.startsWith('<a ')) {
-      const hrefMatch = /href\s*=\s*(?:"([^"]*)"|'([^']*)')/i.exec(seg);
-      const href = sanitizePreviewHref(hrefMatch ? hrefMatch[1] || hrefMatch[2] || '' : '');
-      const inner = seg.replace(/^<a\s+[^>]*>/i, '').replace(/<\/a>$/i, '');
-      nodes.push(
-        <a
-          key={`a-${k++}`}
-          href={href}
-          target="_blank"
-          rel="noreferrer"
-          onClick={(e) => e.preventDefault()}
-          className="text-ink-info hover:underline"
+function ExpandableQuote({
+  children,
+  expandable,
+  isDark,
+}: {
+  children: ReactNode;
+  expandable: boolean;
+  isDark: boolean;
+}) {
+  const [expanded, setExpanded] = useState(!expandable);
+  return (
+    <div
+      className={`relative rounded-lg border-l-[3px] px-2.5 py-1.5 text-[12px] leading-relaxed transition-colors ${
+        isDark
+          ? 'border-[#6ab3f3] bg-[#6ab3f3]/[0.11] text-[#dbe8f5]'
+          : 'border-[#3390ec] bg-[#3390ec]/[0.08] text-[#2c3a47]'
+      }`}
+    >
+      <span
+        aria-hidden="true"
+        className={`pointer-events-none absolute right-2 top-1 text-[13px] font-serif leading-none ${
+          isDark ? 'text-[#6ab3f3]/75' : 'text-[#3390ec]/65'
+        }`}
+      >
+        ”
+      </span>
+      <div className={expandable && !expanded ? 'line-clamp-2 pr-4' : 'pr-4 space-y-1'}>
+        {children}
+      </div>
+      {expandable && (
+        <button
+          type="button"
+          onClick={() => setExpanded((v) => !v)}
+          className={`mt-1 inline-flex items-center gap-0.5 text-[11px] font-medium hover:underline ${
+            isDark ? 'text-[#7ec0f8]' : 'text-[#2481cc]'
+          }`}
         >
-          {renderInlineHtml(inner)}
-        </a>
-      );
-    } else if (lower.startsWith('<b>') || lower.startsWith('<strong>')) {
-      const inner = seg.replace(/^<(?:b|strong)>/i, '').replace(/<\/(?:b|strong)>$/i, '');
-      nodes.push(
-        <strong key={`b-${k++}`} className="font-semibold text-ink-primary">
-          {renderInlineHtml(inner)}
-        </strong>
-      );
-    } else if (lower.startsWith('<i>') || lower.startsWith('<em>')) {
-      const inner = seg.replace(/^<(?:i|em)>/i, '').replace(/<\/(?:i|em)>$/i, '');
-      nodes.push(
-        <em key={`i-${k++}`} className="italic text-ink-secondary">
-          {renderInlineHtml(inner)}
-        </em>
-      );
-    } else if (lower.startsWith('<u>') || lower.startsWith('<ins>')) {
-      const inner = seg.replace(/^<(?:u|ins)>/i, '').replace(/<\/(?:u|ins)>$/i, '');
-      nodes.push(
-        <span key={`u-${k++}`} className="underline underline-offset-2">
-          {renderInlineHtml(inner)}
-        </span>
-      );
-    } else if (
-      lower.startsWith('<s>') ||
-      lower.startsWith('<strike>') ||
-      lower.startsWith('<del>')
-    ) {
-      const inner = seg.replace(/^<(?:s|strike|del)>/i, '').replace(/<\/(?:s|strike|del)>$/i, '');
-      nodes.push(
-        <span key={`s-${k++}`} className="line-through text-ink-muted">
-          {renderInlineHtml(inner)}
-        </span>
-      );
-    } else if (lower.startsWith('<mark>')) {
-      const inner = seg.replace(/^<mark>/i, '').replace(/<\/mark>$/i, '');
-      nodes.push(
-        <mark
-          key={`m-${k++}`}
-          className="rounded bg-amber-300/45 dark:bg-amber-400/20 px-1 py-0.5 font-medium text-ink-primary"
-        >
-          {renderInlineHtml(inner)}
-        </mark>
-      );
-    } else if (lower.startsWith('<tg-spoiler>')) {
-      const inner = seg.replace(/^<tg-spoiler>/i, '').replace(/<\/tg-spoiler>$/i, '');
-      nodes.push(<SpoilerSpan key={`sp-${k++}`}>{renderInlineHtml(inner)}</SpoilerSpan>);
-    } else if (lower.startsWith('<code>')) {
-      const inner = seg.replace(/^<code>/i, '').replace(/<\/code>$/i, '');
-      nodes.push(
-        <code
-          key={`c-${k++}`}
-          className="rounded bg-slate-900/[0.06] dark:bg-white/[0.09] px-1.5 py-0.5 font-mono text-[11px] text-ink-primary"
-        >
-          {unescapeEntities(inner)}
-        </code>
-      );
-    } else if (lower.startsWith('<tg-time')) {
-      const inner = seg.replace(/^<tg-time[^>]*>/i, '').replace(/<\/tg-time>$/i, '');
-      nodes.push(
-        <span
-          key={`t-${k++}`}
-          className="underline decoration-dotted decoration-ink-muted/70 underline-offset-2"
-        >
-          {unescapeEntities(inner)}
-        </span>
-      );
-    }
-    last = m.index + seg.length;
-    m = tokenRe.exec(raw);
-  }
-  if (last < raw.length) {
-    nodes.push(unescapeEntities(raw.slice(last)));
-  }
-  return nodes;
+          {expanded ? (
+            <>
+              <ChevronDown className="h-3 w-3" />
+              收起引用
+            </>
+          ) : (
+            <>
+              <ChevronRight className="h-3 w-3" />
+              展开全部
+            </>
+          )}
+        </button>
+      )}
+    </div>
+  );
 }
 
-interface ParsedCell {
-  isHeader: boolean;
-  colSpan: number;
-  html: string;
+function InteractiveDetails({
+  summary,
+  children,
+  defaultOpen,
+  isDark,
+}: {
+  summary: ReactNode;
+  children: ReactNode;
+  defaultOpen: boolean;
+  isDark: boolean;
+}) {
+  const [open, setOpen] = useState(defaultOpen);
+  return (
+    <div
+      className={`rounded-lg border transition-colors ${
+        isDark
+          ? 'border-white/[0.08] bg-white/[0.03]'
+          : 'border-slate-900/[0.08] bg-slate-900/[0.025]'
+      }`}
+    >
+      <button
+        type="button"
+        onClick={() => setOpen((v) => !v)}
+        aria-expanded={open}
+        className={`flex w-full items-center gap-1.5 px-2.5 py-1.5 text-left text-[12px] font-medium transition-colors ${
+          isDark
+            ? 'text-slate-100 hover:bg-white/[0.03]'
+            : 'text-slate-800 hover:bg-slate-900/[0.03]'
+        }`}
+      >
+        {open ? (
+          <ChevronDown className="h-3.5 w-3.5 shrink-0 opacity-70" />
+        ) : (
+          <ChevronRight className="h-3.5 w-3.5 shrink-0 opacity-70" />
+        )}
+        <span className="min-w-0 truncate">{summary}</span>
+      </button>
+      {open && (
+        <div
+          className={`border-t px-2.5 py-2 text-[12px] space-y-1.5 ${
+            isDark ? 'border-white/[0.06] text-slate-300' : 'border-slate-900/[0.06] text-slate-600'
+          }`}
+        >
+          {children}
+        </div>
+      )}
+    </div>
+  );
 }
 
-interface ParsedButton {
-  text: string;
-  style: string;
-}
-
-type PreviewBlock =
-  | { kind: 'heading'; level: number; html: string }
-  | { kind: 'paragraph'; html: string }
-  | { kind: 'pre'; lang: string; text: string }
-  | { kind: 'quote'; html: string; expandable: boolean }
-  | { kind: 'details'; summary: string; html: string }
-  | { kind: 'table'; bordered: boolean; striped: boolean; rows: ParsedCell[][] }
-  | { kind: 'list'; ordered: boolean; items: string[] }
-  | { kind: 'button_row'; buttons: ParsedButton[] }
-  | { kind: 'hr' }
-  | { kind: 'footer'; html: string }
-  | { kind: 'text'; text: string };
-
-function parseBlocks(raw: string): PreviewBlock[] {
-  const cleaned = raw.replace(/<img\b[^>]*>/gi, '').trim();
-  if (!cleaned) return [];
-  const out: PreviewBlock[] = [];
-  const blockRe =
-    /(<h[1-6]\b[^>]*>[\s\S]*?<\/h[1-6]>|<table\b[^>]*>[\s\S]*?<\/table>|<details\b[^>]*>[\s\S]*?<\/details>|<pre\b[^>]*>[\s\S]*?<\/pre>|<blockquote\b[^>]*>[\s\S]*?<\/blockquote>|<ul\b[^>]*>[\s\S]*?<\/ul>|<ol\b[^>]*>[\s\S]*?<\/ol>|<tg-button-row\b[^>]*>[\s\S]*?<\/tg-button-row>|<p\b[^>]*>[\s\S]*?<\/p>|<hr\s*\/?>|<footer\b[^>]*>[\s\S]*?<\/footer>)/gi;
-
-  let last = 0;
-  let m = blockRe.exec(cleaned);
-  while (m !== null) {
-    if (m.index > last) {
-      const between = cleaned.slice(last, m.index).trim();
-      if (between) out.push({ kind: 'text', text: between });
-    }
-    const seg = m[0];
-    const lower = seg.toLowerCase();
-
-    if (/^<h([1-6])\b/.test(lower)) {
-      const level = Number(lower[2]) || 3;
-      const inner = seg
-        .replace(/^<h[1-6]\b[^>]*>/i, '')
-        .replace(/<\/h[1-6]>$/i, '')
-        .trim();
-      out.push({ kind: 'heading', level, html: inner });
-    } else if (/^<p\b/.test(lower)) {
-      const inner = seg
-        .replace(/^<p\b[^>]*>/i, '')
-        .replace(/<\/p>$/i, '')
-        .trim();
-      out.push({ kind: 'paragraph', html: inner });
-    } else if (lower.startsWith('<hr')) {
-      out.push({ kind: 'hr' });
-    } else if (lower.startsWith('<footer')) {
-      const inner = seg
-        .replace(/^<footer\b[^>]*>/i, '')
-        .replace(/<\/footer>$/i, '')
-        .trim();
-      out.push({ kind: 'footer', html: inner });
-    } else if (lower.startsWith('<pre')) {
-      const langMatch =
-        /class=(?:"[^"]*language-([a-z0-9_-]+)[^"]*"|'[^']*language-([a-z0-9_-]+)[^']*')/i.exec(
-          seg
-        );
-      const lang = langMatch ? langMatch[1] || langMatch[2] || '' : '';
-      const inner = seg
-        .replace(/^<pre\b[^>]*>/i, '')
-        .replace(/<\/pre>$/i, '')
-        .replace(/^<code\b[^>]*>/i, '')
-        .replace(/<\/code>$/i, '');
-      out.push({ kind: 'pre', lang, text: unescapeEntities(inner) });
-    } else if (lower.startsWith('<blockquote')) {
-      const expandable = /expandable/i.test(seg.slice(0, seg.indexOf('>')));
-      const inner = seg
-        .replace(/^<blockquote\b[^>]*>/i, '')
-        .replace(/<\/blockquote>$/i, '')
-        .trim();
-      out.push({ kind: 'quote', html: inner, expandable });
-    } else if (lower.startsWith('<details')) {
-      const sumMatch = /<summary\b[^>]*>([\s\S]*?)<\/summary>/i.exec(seg);
-      const summary = sumMatch ? sumMatch[1].trim() : '展开详情';
-      const inner = seg
-        .replace(/^<details\b[^>]*>/i, '')
-        .replace(/<\/details>$/i, '')
-        .replace(/<summary\b[^>]*>[\s\S]*?<\/summary>/i, '')
-        .trim();
-      out.push({ kind: 'details', summary, html: inner });
-    } else if (lower.startsWith('<table')) {
-      const openTag = seg.slice(0, seg.indexOf('>') + 1).toLowerCase();
-      const bordered = openTag.includes('bordered') || openTag.includes('border=');
-      const striped = openTag.includes('striped');
-      const trMatches = [...seg.matchAll(/<tr\b[^>]*>([\s\S]*?)<\/tr>/gi)];
-      const rows: ParsedCell[][] = [];
-      for (const tr of trMatches) {
-        const cellMatches = [...tr[1].matchAll(/<(th|td)\b([^>]*)>([\s\S]*?)<\/\1>/gi)];
-        const rowCells: ParsedCell[] = cellMatches.map((c) => {
-          const attrs = c[2] || '';
-          const csMatch = /colspan=(?:"(\d+)"|'(\d+)'|(\d+))/i.exec(attrs);
-          const colSpan = csMatch ? Number(csMatch[1] || csMatch[2] || csMatch[3]) || 1 : 1;
-          return {
-            isHeader: c[1].toLowerCase() === 'th',
-            colSpan,
-            html: c[3].trim(),
-          };
-        });
-        if (rowCells.length > 0) rows.push(rowCells);
-      }
-      out.push({ kind: 'table', bordered, striped, rows });
-    } else if (lower.startsWith('<ul') || lower.startsWith('<ol')) {
-      const items = [...seg.matchAll(/<li\b[^>]*>([\s\S]*?)<\/li>/gi)].map((x) => x[1].trim());
-      out.push({ kind: 'list', ordered: lower.startsWith('<ol'), items });
-    } else if (lower.startsWith('<tg-button-row')) {
-      const buttons = [...seg.matchAll(/<tg-button\b([^>]*)>([\s\S]*?)<\/tg-button>/gi)].map(
-        (b) => {
-          const styleMatch = /style=(?:"([^"]*)"|'([^']*)')/i.exec(b[1] || '');
-          return {
-            text: stripHtmlTags(b[2]).trim(),
-            style: (styleMatch ? styleMatch[1] || styleMatch[2] || '' : '').toLowerCase(),
-          };
-        }
-      );
-      if (buttons.length > 0) out.push({ kind: 'button_row', buttons });
-    }
-
-    last = m.index + seg.length;
-    m = blockRe.exec(cleaned);
-  }
-  if (last < cleaned.length) {
-    const tail = cleaned.slice(last).trim();
-    if (tail) out.push({ kind: 'text', text: tail });
-  }
-  return out;
-}
-
-function renderPreBlock(lang: string, text: string, key: string): ReactNode {
+function renderPreCode(lang: string, text: string, key: string, isDark: boolean): ReactNode {
   const isDiff = lang.toLowerCase() === 'diff';
-  const lines = text.split('\n');
+  const lines = text.replace(/^\n/, '').replace(/\n$/, '').split('\n');
   return (
     <div
       key={key}
-      className="overflow-x-auto rounded-lg border border-border-subtle/80 bg-slate-100/90 dark:bg-surface-canvas/90 px-2.5 py-2 font-mono text-[11px] leading-[1.55]"
+      className={`overflow-x-auto rounded-lg border px-2.5 py-2 font-mono text-[11px] leading-[1.55] ${
+        isDark
+          ? 'border-white/[0.08] bg-[#131b24] text-slate-200'
+          : 'border-slate-900/[0.08] bg-[#f4f7fb] text-slate-700'
+      }`}
     >
       {lang && (
-        <div className="mb-1 text-[10px] font-semibold uppercase tracking-wide text-ink-muted">
+        <div
+          className={`mb-1 text-[10px] font-semibold uppercase tracking-wider ${
+            isDark ? 'text-[#7a90a8]' : 'text-slate-400'
+          }`}
+        >
           {lang}
         </div>
       )}
@@ -318,20 +185,29 @@ function renderPreBlock(lang: string, text: string, key: string): ReactNode {
         {lines.map((line, idx) => {
           if (isDiff && line.startsWith('+')) {
             return (
-              <div key={idx} className="whitespace-pre text-emerald-700 dark:text-emerald-400">
+              <div
+                key={idx}
+                className={`whitespace-pre ${isDark ? 'text-emerald-400' : 'text-emerald-700'}`}
+              >
                 {line}
               </div>
             );
           }
           if (isDiff && line.startsWith('-')) {
             return (
-              <div key={idx} className="whitespace-pre text-rose-700 dark:text-rose-400">
+              <div
+                key={idx}
+                className={`whitespace-pre ${isDark ? 'text-rose-400' : 'text-rose-700'}`}
+              >
                 {line}
               </div>
             );
           }
           return (
-            <div key={idx} className="whitespace-pre text-ink-secondary">
+            <div
+              key={idx}
+              className={`whitespace-pre ${isDark ? 'text-slate-300' : 'text-slate-600'}`}
+            >
               {line || '\u00A0'}
             </div>
           );
@@ -341,176 +217,439 @@ function renderPreBlock(lang: string, text: string, key: string): ReactNode {
   );
 }
 
-function renderBlockList(blocks: PreviewBlock[], isPlain: boolean): ReactNode {
-  return blocks.map((blk, bIdx) => {
-    if (blk.kind === 'heading') {
-      const sizeCls =
-        blk.level === 1
-          ? 'text-[17px]'
-          : blk.level === 2
-            ? 'text-[15.5px]'
-            : blk.level === 3
-              ? 'text-[14.5px]'
-              : 'text-[13px]';
-      return (
-        <div
-          key={`h-${bIdx}`}
-          className={`${sizeCls} font-bold tracking-tight text-ink-primary leading-snug`}
-        >
-          {renderInlineHtml(blk.html)}
-        </div>
-      );
-    }
-    if (blk.kind === 'paragraph') {
-      return (
-        <p key={`p-${bIdx}`} className="break-words leading-relaxed">
-          {renderInlineHtml(blk.html)}
-        </p>
-      );
-    }
-    if (blk.kind === 'hr') {
-      return <hr key={`hr-${bIdx}`} className="border-border-subtle" />;
-    }
-    if (blk.kind === 'footer') {
-      return (
-        <div key={`f-${bIdx}`} className="pt-0.5 text-[11px] text-ink-muted">
-          {renderInlineHtml(blk.html)}
-        </div>
-      );
-    }
-    if (blk.kind === 'pre') {
-      return renderPreBlock(blk.lang, blk.text, `pre-${bIdx}`);
-    }
-    if (blk.kind === 'table') {
-      return (
-        <div
-          key={`tb-${bIdx}`}
-          className={`overflow-x-auto rounded-lg ${
-            blk.bordered ? 'border border-border-subtle' : 'border border-border-subtle/50'
-          }`}
-        >
-          <table className="w-full border-collapse text-[11.5px] leading-snug">
-            <tbody>
-              {blk.rows.map((row, rIdx) => (
+interface RenderCtx {
+  isDark: boolean;
+  posterUrl: string | null;
+  renderedTopPoster: boolean;
+}
+
+function renderTextWithNewlines(
+  text: string,
+  keyPrefix: string,
+  preserveBreaks: boolean
+): ReactNode {
+  if (!preserveBreaks || !text.includes('\n')) return text;
+  const parts = text.split('\n');
+  const out: ReactNode[] = [];
+  parts.forEach((seg, idx) => {
+    if (idx > 0) out.push(<br key={`${keyPrefix}-br-${idx}`} />);
+    if (seg) out.push(seg);
+  });
+  return out;
+}
+
+function renderDomNode(
+  node: Node,
+  key: string,
+  ctx: RenderCtx,
+  preserveNewlines: boolean
+): ReactNode {
+  if (node.nodeType === 3) {
+    const val = node.nodeValue ?? '';
+    if (!val) return null;
+    if (!preserveNewlines && /^\s+$/.test(val)) return ' ';
+    return renderTextWithNewlines(val, key, preserveNewlines);
+  }
+  if (node.nodeType !== 1) return null;
+  const el = node as Element;
+  const tag = el.tagName.toLowerCase();
+
+  const renderChildren = (keepBreaks = preserveNewlines): ReactNode[] => {
+    const list: ReactNode[] = [];
+    el.childNodes.forEach((child, idx) => {
+      const rendered = renderDomNode(child, `${key}-${idx}`, ctx, keepBreaks);
+      if (rendered !== null && rendered !== undefined && rendered !== false) {
+        list.push(rendered);
+      }
+    });
+    return list;
+  };
+
+  if (tag === 'img') {
+    if (ctx.renderedTopPoster) return null;
+    const rawSrc = el.getAttribute('src') || '';
+    const resolved = rawSrc.startsWith('tg://') ? ctx.posterUrl : sanitizePreviewHref(rawSrc);
+    if (!resolved || resolved === '#') return null;
+    return (
+      <div key={key} className="overflow-hidden rounded-lg">
+        <img
+          src={resolved}
+          alt={el.getAttribute('alt') || '预览封面'}
+          className="aspect-[16/9] w-full object-cover block"
+        />
+      </div>
+    );
+  }
+
+  if (tag === 'br') return <br key={key} />;
+  if (tag === 'hr') {
+    return (
+      <hr
+        key={key}
+        className={ctx.isDark ? 'border-white/[0.08] my-1.5' : 'border-slate-900/[0.08] my-1.5'}
+      />
+    );
+  }
+
+  if (
+    tag === 'h1' ||
+    tag === 'h2' ||
+    tag === 'h3' ||
+    tag === 'h4' ||
+    tag === 'h5' ||
+    tag === 'h6'
+  ) {
+    const sizeCls =
+      tag === 'h1'
+        ? 'text-[16px]'
+        : tag === 'h2'
+          ? 'text-[14.5px]'
+          : tag === 'h3'
+            ? 'text-[13.5px]'
+            : 'text-[12.5px]';
+    return (
+      <div
+        key={key}
+        className={`${sizeCls} font-semibold tracking-tight leading-snug ${
+          ctx.isDark ? 'text-white' : 'text-slate-900'
+        }`}
+      >
+        {renderChildren(false)}
+      </div>
+    );
+  }
+
+  if (tag === 'p' || tag === 'div') {
+    const kids = renderChildren(true);
+    if (kids.length === 0) return null;
+    return (
+      <p key={key} className="break-words leading-[1.5]">
+        {kids}
+      </p>
+    );
+  }
+
+  if (tag === 'b' || tag === 'strong') {
+    return (
+      <strong
+        key={key}
+        className={`font-semibold ${ctx.isDark ? 'text-slate-50' : 'text-slate-900'}`}
+      >
+        {renderChildren()}
+      </strong>
+    );
+  }
+
+  if (tag === 'i' || tag === 'em') {
+    return (
+      <em key={key} className={`italic ${ctx.isDark ? 'text-slate-300' : 'text-slate-600'}`}>
+        {renderChildren()}
+      </em>
+    );
+  }
+
+  if (tag === 'u' || tag === 'ins') {
+    return (
+      <span key={key} className="underline underline-offset-2">
+        {renderChildren()}
+      </span>
+    );
+  }
+
+  if (tag === 's' || tag === 'strike' || tag === 'del') {
+    return (
+      <span
+        key={key}
+        className={`line-through ${ctx.isDark ? 'text-slate-400' : 'text-slate-400'}`}
+      >
+        {renderChildren()}
+      </span>
+    );
+  }
+
+  if (tag === 'mark') {
+    return (
+      <mark
+        key={key}
+        className={`rounded px-1 py-0.5 font-medium ${
+          ctx.isDark ? 'bg-amber-400/20 text-amber-200' : 'bg-amber-300/45 text-slate-900'
+        }`}
+      >
+        {renderChildren()}
+      </mark>
+    );
+  }
+
+  if (tag === 'code') {
+    return (
+      <code
+        key={key}
+        className={`rounded px-1.5 py-0.5 font-mono text-[11px] ${
+          ctx.isDark ? 'bg-white/[0.09] text-[#9bd1ff]' : 'bg-slate-900/[0.06] text-[#1c5fa8]'
+        }`}
+      >
+        {el.textContent ?? ''}
+      </code>
+    );
+  }
+
+  if (tag === 'a') {
+    const href = sanitizePreviewHref(el.getAttribute('href') || '');
+    return (
+      <a
+        key={key}
+        href={href}
+        target="_blank"
+        rel="noreferrer"
+        onClick={(e) => e.preventDefault()}
+        className={`hover:underline ${ctx.isDark ? 'text-[#71bdf8]' : 'text-[#2481cc]'}`}
+      >
+        {renderChildren()}
+      </a>
+    );
+  }
+
+  if (tag === 'tg-spoiler') {
+    return (
+      <SpoilerSpan key={key} isDark={ctx.isDark}>
+        {renderChildren()}
+      </SpoilerSpan>
+    );
+  }
+
+  if (tag === 'tg-time') {
+    const unix = el.getAttribute('unix');
+    return (
+      <span
+        key={key}
+        title={unix ? `Unix: ${unix}` : undefined}
+        className="underline decoration-dotted decoration-current/50 underline-offset-2"
+      >
+        {el.textContent ?? ''}
+      </span>
+    );
+  }
+
+  if (tag === 'pre') {
+    const codeEl = el.querySelector('code');
+    const cls = codeEl?.getAttribute('class') || el.getAttribute('class') || '';
+    const langMatch = /language-([a-z0-9_-]+)/i.exec(cls);
+    const lang = langMatch ? langMatch[1] : '';
+    const text = codeEl ? (codeEl.textContent ?? '') : (el.textContent ?? '');
+    return renderPreCode(lang, text, key, ctx.isDark);
+  }
+
+  if (tag === 'blockquote') {
+    const expandable = el.hasAttribute('expandable');
+    return (
+      <ExpandableQuote key={key} expandable={expandable} isDark={ctx.isDark}>
+        {renderChildren(true)}
+      </ExpandableQuote>
+    );
+  }
+
+  if (tag === 'details') {
+    let summaryNode: ReactNode = '展开详情';
+    const bodyNodes: ReactNode[] = [];
+    el.childNodes.forEach((child, idx) => {
+      if (child.nodeType === 1 && (child as Element).tagName.toLowerCase() === 'summary') {
+        const sKids: ReactNode[] = [];
+        child.childNodes.forEach((sc, sIdx) => {
+          const r = renderDomNode(sc, `${key}-sum-${sIdx}`, ctx, false);
+          if (r !== null && r !== undefined) sKids.push(r);
+        });
+        summaryNode = sKids.length > 0 ? sKids : '展开详情';
+      } else {
+        const r = renderDomNode(child, `${key}-det-${idx}`, ctx, true);
+        if (r !== null && r !== undefined && r !== ' ') bodyNodes.push(r);
+      }
+    });
+    return (
+      <InteractiveDetails key={key} summary={summaryNode} defaultOpen isDark={ctx.isDark}>
+        {bodyNodes}
+      </InteractiveDetails>
+    );
+  }
+
+  if (tag === 'table') {
+    const bordered = el.hasAttribute('bordered') || el.hasAttribute('border');
+    const striped = el.hasAttribute('striped');
+    const compactTbl = el.hasAttribute('compact');
+    const rowEls = Array.from(el.querySelectorAll('tr'));
+    return (
+      <div
+        key={key}
+        className={`overflow-x-auto rounded-lg border ${
+          ctx.isDark
+            ? bordered
+              ? 'border-white/[0.10]'
+              : 'border-white/[0.06]'
+            : bordered
+              ? 'border-slate-900/[0.10]'
+              : 'border-slate-900/[0.06]'
+        }`}
+      >
+        <table className="w-full border-collapse text-[12px] leading-snug">
+          <tbody>
+            {rowEls.map((tr, rIdx) => {
+              const cells = Array.from(tr.children).filter((c) => {
+                const ct = c.tagName.toLowerCase();
+                return ct === 'td' || ct === 'th';
+              });
+              const isLastRow = rIdx === rowEls.length - 1;
+              return (
                 <tr
                   key={rIdx}
                   className={
-                    blk.striped && rIdx % 2 === 0 ? 'bg-slate-900/[0.03] dark:bg-white/[0.03]' : ''
+                    striped && rIdx % 2 === 0
+                      ? ctx.isDark
+                        ? 'bg-white/[0.03]'
+                        : 'bg-slate-900/[0.025]'
+                      : ''
                   }
                 >
-                  {row.map((cell, cIdx) => {
-                    const Tag = cell.isHeader ? 'th' : 'td';
-                    const isLabelCol = !cell.isHeader && row.length >= 2 && cIdx % 2 === 0;
+                  {cells.map((cell, cIdx) => {
+                    const isHeader = cell.tagName.toLowerCase() === 'th';
+                    const colSpan = Number(cell.getAttribute('colspan') || '1') || 1;
+                    const rowSpan = Number(cell.getAttribute('rowspan') || '1') || 1;
+                    const isLabelCol = !isHeader && cells.length >= 2 && cIdx % 2 === 0;
+                    const padCls = compactTbl ? 'px-2.5 py-1.5' : 'px-3 py-2';
+                    const borderCls =
+                      !isLastRow && bordered
+                        ? ctx.isDark
+                          ? 'border-b border-white/[0.07]'
+                          : 'border-b border-slate-900/[0.07]'
+                        : '';
+                    const cellKids: ReactNode[] = [];
+                    cell.childNodes.forEach((cc, ccIdx) => {
+                      const r = renderDomNode(cc, `${key}-r${rIdx}-c${cIdx}-${ccIdx}`, ctx, false);
+                      if (r !== null && r !== undefined) cellKids.push(r);
+                    });
+                    const Tag = isHeader ? 'th' : 'td';
                     return (
                       <Tag
                         key={cIdx}
-                        colSpan={cell.colSpan}
-                        className={`px-2 py-1.5 align-top ${
-                          blk.bordered ? 'border-b border-border-subtle/60 last:border-r-0' : ''
-                        } ${
-                          cell.isHeader
-                            ? 'bg-slate-100/80 dark:bg-surface-subtle text-left font-medium text-ink-muted'
+                        colSpan={colSpan}
+                        rowSpan={rowSpan}
+                        className={`${padCls} ${borderCls} align-middle ${
+                          isHeader
+                            ? ctx.isDark
+                              ? 'bg-white/[0.05] text-left font-medium text-slate-300'
+                              : 'bg-slate-100/90 text-left font-medium text-slate-600'
                             : isLabelCol
-                              ? 'whitespace-nowrap text-ink-muted'
-                              : 'text-ink-primary break-words'
+                              ? `w-[1%] whitespace-nowrap pr-3 ${
+                                  ctx.isDark ? 'text-[#8ea5bc]' : 'text-slate-500'
+                                }`
+                              : `break-words ${ctx.isDark ? 'text-slate-100' : 'text-slate-800'}`
                         }`}
                       >
-                        {renderInlineHtml(cell.html)}
+                        {cellKids}
                       </Tag>
                     );
                   })}
                 </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
-      );
-    }
-    if (blk.kind === 'details') {
-      const innerBlocks = parseBlocks(blk.html);
-      return (
-        <details
-          key={`d-${bIdx}`}
-          open
-          className="rounded-lg border border-border-subtle/80 bg-slate-50/70 dark:bg-surface-subtle/50 px-2.5 py-1.5 text-[12px]"
-        >
-          <summary className="cursor-pointer select-none font-medium text-ink-primary">
-            {renderInlineHtml(blk.summary)}
-          </summary>
-          <div className="mt-1.5 space-y-1.5 text-ink-secondary">
-            {renderBlockList(innerBlocks, false)}
-          </div>
-        </details>
-      );
-    }
-    if (blk.kind === 'quote') {
-      const innerBlocks = parseBlocks(blk.html);
-      return (
-        <div
-          key={`q-${bIdx}`}
-          className="rounded-md border-l-2 border-blue-500/80 bg-blue-500/[0.07] dark:bg-blue-400/[0.08] px-2.5 py-1.5 text-[12px] text-ink-secondary space-y-1"
-        >
-          {renderBlockList(innerBlocks, false)}
-        </div>
-      );
-    }
-    if (blk.kind === 'list') {
-      const ListTag = blk.ordered ? 'ol' : 'ul';
-      return (
-        <ListTag
-          key={`l-${bIdx}`}
-          className={`${blk.ordered ? 'list-decimal' : 'list-disc'} pl-4 space-y-0.5 text-[12px]`}
-        >
-          {blk.items.map((item, idx) => (
-            <li key={idx} className="break-words">
-              {renderInlineHtml(item)}
-            </li>
-          ))}
-        </ListTag>
-      );
-    }
-    if (blk.kind === 'button_row') {
-      return (
-        <div
-          key={`br-${bIdx}`}
-          className="grid gap-1.5 pt-0.5"
-          style={{
-            gridTemplateColumns: `repeat(${Math.min(blk.buttons.length, 4)}, minmax(0, 1fr))`,
-          }}
-        >
-          {blk.buttons.map((btn, idx) => (
-            <div
-              key={idx}
-              className={
-                btn.style === 'primary'
-                  ? 'rounded-lg bg-blue-600 px-2.5 py-1.5 text-center text-[11.5px] font-medium text-white'
-                  : btn.style === 'danger' || btn.style === 'destructive'
-                    ? 'rounded-lg bg-rose-600 px-2.5 py-1.5 text-center text-[11.5px] font-medium text-white'
-                    : 'rounded-lg border border-border-subtle bg-surface-subtle px-2.5 py-1.5 text-center text-[11.5px] font-medium text-ink-primary'
-              }
-            >
-              {btn.text}
-            </div>
-          ))}
-        </div>
-      );
-    }
-    return (
-      <div key={`t-${bIdx}`} className="space-y-0.5">
-        {isPlain
-          ? blk.text.split('\n').map((line, lIdx) => (
-              <div key={lIdx} className="break-words">
-                {line || '\u00A0'}
-              </div>
-            ))
-          : blk.text.split('\n').map((line, lIdx) => (
-              <div key={lIdx} className="break-words">
-                {line ? renderInlineHtml(line) : '\u00A0'}
-              </div>
-            ))}
+              );
+            })}
+          </tbody>
+        </table>
       </div>
     );
-  });
+  }
+
+  if (tag === 'ul' || tag === 'ol') {
+    const ListTag = tag === 'ol' ? 'ol' : 'ul';
+    const liEls = Array.from(el.children).filter((c) => c.tagName.toLowerCase() === 'li');
+    return (
+      <ListTag
+        key={key}
+        className={`${tag === 'ol' ? 'list-decimal' : 'list-disc'} pl-4 space-y-0.5 text-[12px]`}
+      >
+        {liEls.map((li, idx) => {
+          const kids: ReactNode[] = [];
+          li.childNodes.forEach((c, cIdx) => {
+            const r = renderDomNode(c, `${key}-li${idx}-${cIdx}`, ctx, false);
+            if (r !== null && r !== undefined) kids.push(r);
+          });
+          return (
+            <li key={idx} className="break-words">
+              {kids}
+            </li>
+          );
+        })}
+      </ListTag>
+    );
+  }
+
+  if (tag === 'tg-button-row') {
+    const btns = Array.from(el.querySelectorAll('tg-button'));
+    if (btns.length === 0) return null;
+    return (
+      <div
+        key={key}
+        className="grid gap-1.5 pt-1"
+        style={{
+          gridTemplateColumns: `repeat(${Math.min(btns.length, 4)}, minmax(0, 1fr))`,
+        }}
+      >
+        {btns.map((btn, idx) => {
+          const style = (btn.getAttribute('style') || '').toLowerCase();
+          const hasUrl = Boolean(btn.getAttribute('url'));
+          const cls =
+            style === 'primary'
+              ? ctx.isDark
+                ? 'bg-[#2b5278]/90 text-sky-100 border border-[#5ba3e0]/35'
+                : 'bg-[#2481cc] text-white border border-[#1d6fb3]'
+              : style === 'danger' || style === 'destructive'
+                ? 'bg-rose-600/90 text-white border border-rose-500/50'
+                : ctx.isDark
+                  ? 'bg-white/[0.08] text-slate-100 border border-white/[0.08]'
+                  : 'bg-slate-900/[0.05] text-slate-700 border border-slate-900/[0.08]';
+          return (
+            <div
+              key={idx}
+              className={`relative rounded-lg px-2.5 py-1.5 text-center text-[11.5px] font-medium ${cls}`}
+            >
+              <span>{(btn.textContent || '').trim()}</span>
+              {hasUrl && (
+                <ArrowUpRight className="absolute right-1.5 top-1.5 h-2.5 w-2.5 opacity-60" />
+              )}
+            </div>
+          );
+        })}
+      </div>
+    );
+  }
+
+  if (tag === 'footer') {
+    return (
+      <div
+        key={key}
+        className={`pt-0.5 text-[11px] ${ctx.isDark ? 'text-[#7b93ab]' : 'text-slate-400'}`}
+      >
+        {renderChildren(false)}
+      </div>
+    );
+  }
+
+  return <span key={key}>{renderChildren()}</span>;
+}
+
+function splitStandardParagraphs(html: string): string {
+  if (/<(?:p|table|details|div|h[1-6]|ul|ol|footer|hr)\b/i.test(html)) {
+    return html;
+  }
+  const trimmed = html.trim();
+  if (!trimmed) return '';
+  return trimmed
+    .split(/\n{2,}/)
+    .map((para) => {
+      const p = para.trim();
+      if (!p) return '';
+      if (/^<(?:blockquote|pre)\b/i.test(p)) return p;
+      return `<p>${p}</p>`;
+    })
+    .filter(Boolean)
+    .join('\n');
 }
 
 export function TelegramRichPreview({
@@ -518,80 +657,244 @@ export function TelegramRichPreview({
   parseMode,
   isEmbyEvent,
   showEmbyButtons,
-  posterTitle,
+  scenarioKey,
   compact = false,
+  showToolbar = true,
 }: {
   htmlText: string;
   parseMode: TelegramRenderMode;
   isEmbyEvent: boolean;
   showEmbyButtons: boolean;
+  scenarioKey?: string;
   posterTitle?: string;
   compact?: boolean;
+  showToolbar?: boolean;
 }) {
-  const isPlain = parseMode === 'plain';
-  const isRich = parseMode === 'rich';
-  const blocks = useMemo<PreviewBlock[]>(() => {
-    if (isPlain) {
-      return [{ kind: 'text', text: stripHtmlTags(htmlText) }];
-    }
-    return parseBlocks(htmlText);
-  }, [htmlText, isPlain]);
+  const [device, setDevice] = useState<TelegramPreviewDevice>('desktop');
+  const [posterChoice, setPosterChoice] = useState<TelegramPosterChoice>('auto');
+  const [previewTheme, setPreviewTheme] = useState<TelegramPreviewTheme>('auto');
+
+  const prefersDark =
+    typeof document !== 'undefined' && document.documentElement.classList.contains('dark');
+  const isDark = previewTheme === 'dark' ? true : previewTheme === 'light' ? false : prefersDark;
+
+  const resolvedPosterUrl = useMemo<string | null>(() => {
+    if (!isEmbyEvent) return null;
+    if (posterChoice === 'none') return null;
+    if (posterChoice === 'movie') return previewPosterMovie;
+    if (posterChoice === 'series') return previewPosterSeries;
+    return scenarioKey === 'movie' ? previewPosterMovie : previewPosterSeries;
+  }, [isEmbyEvent, posterChoice, scenarioKey]);
+
+  const hasEmbeddedPosterTag = /<img\b[^>]*>/i.test(htmlText);
+  const showTopPoster = Boolean(
+    resolvedPosterUrl && isEmbyEvent && (parseMode === 'standard' || hasEmbeddedPosterTag)
+  );
+
+  const renderedNodes = useMemo<ReactNode[]>(() => {
+    const prepared = parseMode === 'standard' ? splitStandardParagraphs(htmlText) : htmlText.trim();
+    if (!prepared) return [];
+    const parser = new DOMParser();
+    const doc = parser.parseFromString(prepared, 'text/html');
+    const ctx: RenderCtx = {
+      isDark,
+      posterUrl: resolvedPosterUrl,
+      renderedTopPoster: showTopPoster,
+    };
+    const nodes: ReactNode[] = [];
+    doc.body.childNodes.forEach((child, idx) => {
+      const rendered = renderDomNode(child, `root-${idx}`, ctx, parseMode === 'standard');
+      if (
+        rendered !== null &&
+        rendered !== undefined &&
+        rendered !== false &&
+        !(typeof rendered === 'string' && rendered.trim() === '')
+      ) {
+        nodes.push(rendered);
+      }
+    });
+    return nodes;
+  }, [htmlText, parseMode, isDark, resolvedPosterUrl, showTopPoster]);
+
+  const cyclePoster = () => {
+    setPosterChoice((prev) => {
+      if (prev === 'auto') return scenarioKey === 'movie' ? 'series' : 'movie';
+      if (prev === 'movie') return 'series';
+      if (prev === 'series') return 'none';
+      return 'auto';
+    });
+  };
+
+  const posterLabel =
+    posterChoice === 'none'
+      ? '无封面'
+      : posterChoice === 'movie'
+        ? '电影画报'
+        : posterChoice === 'series'
+          ? '番剧画报'
+          : '自动封面';
 
   return (
     <div
-      className={`rounded-xl border border-border-subtle bg-[#e7eff7] dark:bg-surface-canvas ${
-        compact ? 'p-3' : 'p-3.5 sm:p-4'
-      }`}
+      className={`rounded-xl border transition-colors ${
+        isDark ? 'border-[#253445] bg-[#101822]' : 'border-[#cbd8e6] bg-[#dbe6f1]'
+      } ${compact ? 'p-3' : 'p-3.5 sm:p-4'}`}
+      style={{
+        backgroundImage: isDark
+          ? 'radial-gradient(circle at 18% 12%, rgba(59, 130, 246, 0.10), transparent 46%), radial-gradient(circle at 85% 88%, rgba(16, 185, 129, 0.08), transparent 45%)'
+          : 'radial-gradient(circle at 18% 12%, rgba(59, 130, 246, 0.10), transparent 48%), radial-gradient(circle at 88% 86%, rgba(14, 165, 233, 0.09), transparent 45%)',
+      }}
     >
-      <div className="mx-auto max-w-[400px] space-y-1.5">
-        <div className="flex items-center gap-2 pb-0.5">
-          <span className="inline-flex h-6 w-6 items-center justify-center rounded-full bg-blue-600 text-white shadow-xs">
-            <Send className="h-3 w-3" />
-          </span>
-          <span className="text-xs font-semibold text-ink-primary">StrmFlow Bot</span>
-          <span className="rounded bg-blue-500/15 px-1.5 py-0.5 text-[10px] font-medium text-blue-700 dark:text-sky-300">
-            {isRich ? 'RICH' : isPlain ? 'PLAIN' : 'BOT'}
-          </span>
-        </div>
+      {showToolbar && (
+        <div className="mb-2.5 flex flex-wrap items-center justify-between gap-1.5">
+          <div
+            className={`inline-flex items-center rounded-lg border p-0.5 text-[11px] ${
+              isDark
+                ? 'border-white/10 bg-[#182433]/90 text-slate-300'
+                : 'border-slate-900/10 bg-white/75 text-slate-600'
+            }`}
+          >
+            <button
+              type="button"
+              onClick={() => setDevice('desktop')}
+              title="桌面端宽度预览"
+              className={`inline-flex items-center gap-1 rounded-md px-2 py-0.5 font-medium transition-colors ${
+                device === 'desktop'
+                  ? isDark
+                    ? 'bg-white/15 text-white'
+                    : 'bg-white text-slate-900 shadow-2xs'
+                  : 'opacity-75 hover:opacity-100'
+              }`}
+            >
+              <Monitor className="h-3 w-3" />
+              桌面
+            </button>
+            <button
+              type="button"
+              onClick={() => setDevice('mobile')}
+              title="手机端 360px 防挤压预览"
+              className={`inline-flex items-center gap-1 rounded-md px-2 py-0.5 font-medium transition-colors ${
+                device === 'mobile'
+                  ? isDark
+                    ? 'bg-white/15 text-white'
+                    : 'bg-white text-slate-900 shadow-2xs'
+                  : 'opacity-75 hover:opacity-100'
+              }`}
+            >
+              <Smartphone className="h-3 w-3" />
+              手机
+            </button>
+          </div>
 
-        <div className="overflow-hidden rounded-2xl rounded-tl-sm border border-border-subtle bg-surface-card shadow-sm">
-          {isEmbyEvent && (
-            <div className="relative flex items-end justify-between bg-gradient-to-br from-slate-800 via-indigo-900 to-sky-800 px-3.5 py-6 text-white">
-              <div className="space-y-0.5 min-w-0">
-                <div className="text-[10px] uppercase tracking-wider text-white/70">
-                  Emby HD Poster · 16:9
-                </div>
-                <div className="truncate text-xs font-semibold">
-                  {posterTitle || '葬送的芙莉莲'}
-                </div>
-              </div>
-              <Film className="h-8 w-8 text-white/60 shrink-0" />
+          <div className="flex items-center gap-1.5">
+            {isEmbyEvent && (
+              <button
+                type="button"
+                onClick={cyclePoster}
+                title="点击切换预览示例封面画报"
+                className={`inline-flex items-center gap-1 rounded-lg border px-2 py-0.5 text-[11px] font-medium transition-colors ${
+                  isDark
+                    ? 'border-white/10 bg-[#182433]/90 text-slate-200 hover:bg-[#203044]'
+                    : 'border-slate-900/10 bg-white/75 text-slate-700 hover:bg-white'
+                }`}
+              >
+                <ImageIcon className="h-3 w-3 opacity-80" />
+                {posterLabel}
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => setPreviewTheme(isDark ? 'light' : 'dark')}
+              title={isDark ? '切换为 Telegram 浅色气泡' : '切换为 Telegram 暗色气泡'}
+              aria-label={isDark ? '切换浅色气泡' : '切换暗色气泡'}
+              className={`inline-flex h-6 w-6 items-center justify-center rounded-lg border transition-colors ${
+                isDark
+                  ? 'border-white/10 bg-[#182433]/90 text-amber-300 hover:bg-[#203044]'
+                  : 'border-slate-900/10 bg-white/75 text-slate-600 hover:bg-white'
+              }`}
+            >
+              {isDark ? <Sun className="h-3.5 w-3.5" /> : <Moon className="h-3.5 w-3.5" />}
+            </button>
+          </div>
+        </div>
+      )}
+
+      <div
+        className={`mx-auto space-y-1.5 transition-[max-width] duration-200 ${
+          device === 'mobile' ? 'max-w-[300px]' : 'max-w-[392px]'
+        }`}
+      >
+        <div
+          className={`overflow-hidden rounded-[16px] rounded-tl-[5px] border transition-colors ${
+            isDark
+              ? 'border-white/[0.08] bg-[#182533] shadow-[0_8px_24px_rgba(0,0,0,0.34)]'
+              : 'border-slate-900/[0.08] bg-white shadow-[0_8px_24px_rgba(30,64,115,0.10)]'
+          }`}
+        >
+          {showTopPoster && resolvedPosterUrl && (
+            <div className="relative overflow-hidden bg-slate-900">
+              <img
+                src={resolvedPosterUrl}
+                alt="Emby 媒体封面预览"
+                className="aspect-[16/9] w-full object-cover block"
+              />
             </div>
           )}
 
-          <div className="px-3.5 py-2.5 text-[12.5px] leading-relaxed text-ink-secondary space-y-2">
-            {blocks.length > 0 ? (
-              renderBlockList(blocks, isPlain)
+          <div
+            className={`px-3.5 py-2.5 text-[12.5px] leading-[1.5] space-y-2 ${
+              isDark ? 'text-[#d8e5f2]' : 'text-[#243240]'
+            }`}
+          >
+            {renderedNodes.length > 0 ? (
+              renderedNodes
             ) : (
-              <div className="text-xs italic text-ink-muted">模板内容为空</div>
+              <div className="text-xs italic opacity-60">模板内容为空</div>
             )}
-            <div className="flex justify-end pt-0.5 text-[10.5px] text-ink-muted tabular-nums">
-              09:46
+            <div
+              className={`flex items-center justify-end gap-1.5 pt-0.5 text-[10.5px] tabular-nums ${
+                isDark ? 'text-[#6e869e]' : 'text-slate-400'
+              }`}
+            >
+              <span>{parseMode === 'rich' ? 'Rich' : 'HTML'}</span>
+              <span>·</span>
+              <span>09:46</span>
             </div>
           </div>
         </div>
 
         {showEmbyButtons && (
           <div className="space-y-1.5">
-            <div className="rounded-lg bg-blue-600 px-3 py-1.5 text-center text-[11.5px] font-medium text-white shadow-2xs">
-              ▶️ 在 Emby 中播放
+            <div
+              className={`relative rounded-[11px] px-3 py-1.5 text-center text-[11.5px] font-medium backdrop-blur-xs transition-colors ${
+                isDark
+                  ? 'border border-[#5aa2e0]/30 bg-[#254b70]/90 text-[#e8f4ff]'
+                  : 'border border-[#2481cc]/25 bg-[#2481cc]/90 text-white shadow-[0_2px_8px_rgba(36,129,204,0.22)]'
+              }`}
+            >
+              <span>▶️ 在 Emby 中播放</span>
+              <ArrowUpRight className="absolute right-2 top-2 h-3 w-3 opacity-70" />
             </div>
             <div className="grid grid-cols-2 gap-1.5">
-              <div className="rounded-lg border border-border-subtle bg-surface-card/95 px-2 py-1.5 text-center text-[11.5px] font-medium text-ink-primary shadow-2xs">
-                🎬 TMDB
+              <div
+                className={`relative rounded-[11px] px-2.5 py-1.5 text-center text-[11.5px] font-medium backdrop-blur-xs ${
+                  isDark
+                    ? 'border border-white/[0.08] bg-[#1d2c3d]/90 text-[#dbe8f5]'
+                    : 'border border-slate-900/[0.08] bg-white/85 text-slate-700'
+                }`}
+              >
+                <span>🎬 TMDB</span>
+                <ArrowUpRight className="absolute right-2 top-2 h-2.5 w-2.5 opacity-55" />
               </div>
-              <div className="rounded-lg border border-border-subtle bg-surface-card/95 px-2 py-1.5 text-center text-[11.5px] font-medium text-ink-primary shadow-2xs">
-                🎞️ IMDb
+              <div
+                className={`relative rounded-[11px] px-2.5 py-1.5 text-center text-[11.5px] font-medium backdrop-blur-xs ${
+                  isDark
+                    ? 'border border-white/[0.08] bg-[#1d2c3d]/90 text-[#dbe8f5]'
+                    : 'border border-slate-900/[0.08] bg-white/85 text-slate-700'
+                }`}
+              >
+                <span>🎞️ IMDb</span>
+                <ArrowUpRight className="absolute right-2 top-2 h-2.5 w-2.5 opacity-55" />
               </div>
             </div>
           </div>

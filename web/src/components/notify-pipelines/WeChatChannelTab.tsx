@@ -15,7 +15,7 @@ import type { WeChatConfig } from './types';
 const WECHAT_MSG_TYPES = [
   {
     value: 'auto',
-    label: '智能图文 + Markdown（推荐，对标 NEO）',
+    label: '智能图文 + Markdown（推荐）',
     hint: 'Emby 入库自动发图文卡片（含封面与跳转链接），同步与告警发彩色 Markdown，超长自动按 UTF-8 字节安全分段',
   },
   {

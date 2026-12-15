@@ -11,7 +11,8 @@ pub use browse::{
     search_files,
 };
 pub use download::{
-    open_download_stream, prepare_archive_plan, stream_prepared_archive, PreparedArchivePlan,
+    open_download_stream, prepare_archive_plan, resolve_cloud_direct_download_url,
+    stream_prepared_archive, PreparedArchivePlan,
 };
 pub use rename::{
     classify_media_kind, compute_batch_rename_preview, execute_batch_rename, preview_batch_rename,

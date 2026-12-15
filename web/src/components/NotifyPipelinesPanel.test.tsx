@@ -319,7 +319,7 @@ describe('NotifyPipelinesPanel', () => {
     });
     const { onSaveConfig } = renderNotifyPanel();
 
-    // Switch preset to detailed and open NEO Template Studio modal
+    // Switch preset to detailed and open Template Studio modal
     await user.click(screen.getByRole('button', { name: /完整详情/ }));
     await user.click(screen.getByRole('button', { name: /打开模板工作台/ }));
     const tplBox = screen.getByLabelText(/HTML 源码/);

@@ -1,7 +1,7 @@
 export type TelegramTemplateEventKey =
   'realtime_strm' | 'sync_task' | 'emby_event' | 'circuit_breaker';
 
-export type TelegramRenderMode = 'rich' | 'standard' | 'plain';
+export type TelegramRenderMode = 'rich' | 'standard';
 
 export interface TelegramVariableSpec {
   label: string;
@@ -23,22 +23,20 @@ export interface TelegramScenarioSpec {
 export const TELEGRAM_PARSE_MODES: Array<{
   value: TelegramRenderMode;
   label: string;
+  shortLabel: string;
   hint: string;
 }> = [
   {
     value: 'rich',
-    label: 'Rich Message 富卡片（推荐）',
-    hint: '基于 Bot API 10.1+，支持紧凑表格、折叠块、Diff 语法高亮、内嵌高清封面与 32K 长文本；旧端自动无损降级',
+    label: 'Rich 富文本（推荐）',
+    shortLabel: 'Rich 富文本',
+    hint: 'Bot API 10.1+ 富卡片：支持紧凑表格、折叠明细、Diff 高亮、满宽画报与 32K 长文；旧端自动无损降级',
   },
   {
     value: 'standard',
-    label: '普通消息（兼容模式）',
-    hint: '传统 Telegram HTML 排版，支持加粗、代码块、折叠引用与本地时间戳，兼容全版本客户端',
-  },
-  {
-    value: 'plain',
-    label: '纯文本（无格式）',
-    hint: '不附带任何富文本标记，适合极简日志转发或第三方中继',
+    label: '普通消息（HTML）',
+    shortLabel: '普通消息',
+    hint: '传统 Telegram HTML 排版：支持加粗、代码块、折叠引用与本地时间戳，兼容全版本客户端',
   },
 ];
 
@@ -52,9 +50,6 @@ export function normalizeTelegramParseMode(raw?: string): TelegramRenderMode {
     lower === 'rich-markdown'
   ) {
     return 'rich';
-  }
-  if (lower === 'plain' || lower === 'text') {
-    return 'plain';
   }
   return 'standard';
 }
@@ -97,80 +92,80 @@ const MEDIA_SPEC_VARIABLES: TelegramVariableSpec[] = [
   {
     label: '质量胶囊 (HTML)',
     token: '{{quality_html}}',
-    desc: 'MoviePilot 规范：片源 + 分辨率（如 WEB-DL 1080p / REMUX 2160p）',
+    desc: '片源与分辨率组合（如 WEB-DL 1080p / REMUX 2160p）',
     sample: '<code>WEB-DL 1080p</code>',
-    group: '媒体质量与制作组（MP 规范）',
+    group: '媒体质量与制作组',
     rawHtml: true,
   },
   {
     label: '质量 (文本)',
     token: '{{quality}}',
-    desc: '纯文本片源 + 分辨率组合（对应 MP webSource + resource_pix）',
+    desc: '纯文本片源与分辨率组合（如 WEB-DL 1080p）',
     sample: 'WEB-DL 1080p',
-    group: '媒体质量与制作组（MP 规范）',
+    group: '媒体质量与制作组',
   },
   {
     label: '制作组 / 字幕组',
     token: '{{release_group}}',
-    desc: '对应 MP resource_team（完整保留 & / @ 联合制作组与站点尾标）',
+    desc: '完整保留 & / @ 联合制作组与站点尾标',
     sample: 'NC-Raws',
-    group: '媒体质量与制作组（MP 规范）',
+    group: '媒体质量与制作组',
   },
   {
     label: '语言 / 字幕',
     token: '{{language}}',
     desc: '自动识别的字幕/语言标签（如 简繁日内封 / 简日双语，无则省略）',
     sample: '简繁日内封',
-    group: '媒体质量与制作组（MP 规范）',
+    group: '媒体质量与制作组',
   },
   {
     label: '片源格式',
     token: '{{media_source}}',
-    desc: '对应 MP resource_type（REMUX / UHD BluRay / BluRay / WEB-DL）',
+    desc: '片源类型（REMUX / UHD BluRay / BluRay / WEB-DL）',
     sample: 'WEB-DL',
-    group: '媒体质量与制作组（MP 规范）',
+    group: '媒体质量与制作组',
   },
   {
     label: '分辨率',
     token: '{{resolution}}',
-    desc: '对应 MP resource_pix（2160p / 1080p / 720p）',
+    desc: '视频分辨率（2160p / 1080p / 720p）',
     sample: '1080p',
-    group: '媒体质量与制作组（MP 规范）',
+    group: '媒体质量与制作组',
   },
   {
     label: '视频编码',
     token: '{{video_codec}}',
-    desc: '对应 MP video_encode（HEVC / AVC / AV1）',
+    desc: '视频编码格式（HEVC / AVC / AV1）',
     sample: 'HEVC',
-    group: '媒体质量与制作组（MP 规范）',
+    group: '媒体质量与制作组',
   },
   {
     label: 'HDR 动态范围',
     token: '{{hdr_range}}',
     desc: '动态范围（DoVi / HDR10+ / HDR10 / HLG）',
     sample: 'DoVi',
-    group: '媒体质量与制作组（MP 规范）',
+    group: '媒体质量与制作组',
   },
   {
     label: '色深',
     token: '{{bit_depth}}',
     desc: '色彩位深（10bit / 8bit / 12bit）',
     sample: '10bit',
-    group: '媒体质量与制作组（MP 规范）',
+    group: '媒体质量与制作组',
   },
   {
     label: '音频编码',
     token: '{{audio_codec}}',
-    desc: '对应 MP audio_encode（TrueHD Atmos / DTS-HD MA / DDP / FLAC / AAC）',
+    desc: '音频编码格式（TrueHD Atmos / DTS-HD MA / DDP / FLAC / AAC）',
     sample: 'AAC',
-    group: '媒体质量与制作组（MP 规范）',
+    group: '媒体质量与制作组',
   },
   {
     label: '画质胶囊 (HTML)',
     token: '{{video_specs_html}}',
     desc: '纯视频流参数分胶囊（分辨率/视频编码/HDR/色深）',
     sample: '<code>1080p</code> <code>HEVC</code> <code>10bit</code>',
-    group: '媒体质量与制作组（MP 规范）',
+    group: '媒体质量与制作组',
     rawHtml: true,
   },
   {
@@ -179,7 +174,7 @@ const MEDIA_SPEC_VARIABLES: TelegramVariableSpec[] = [
     desc: '含片源/画质/音轨的完整分胶囊 HTML',
     sample:
       '<code>1080p</code> <code>WEB-DL</code> <code>HEVC</code> <code>10bit</code> <code>AAC</code>',
-    group: '媒体质量与制作组（MP 规范）',
+    group: '媒体质量与制作组',
     rawHtml: true,
   },
 ];
@@ -947,6 +942,28 @@ export function getPresetTemplate(
     return '<b>🚨 {{title}}</b> · {{content}}';
   }
   return '<b>🚨 {{title}}</b>\n\n{{content}}\n\n<i>🕒 {{timestamp_html}}</i>';
+}
+
+export function getBlankTemplate(
+  event: TelegramTemplateEventKey,
+  mode: TelegramRenderMode
+): string {
+  if (mode === 'rich') {
+    if (event === 'emby_event') {
+      return '{{#if poster_html}}{{poster_html}}\n{{/if}}<p><b>{{icon}} {{title_link_html}}</b></p>\n<table bordered striped compact>\n<tr><td>📂\u00A0媒体库</td><td><b>{{library_name}}</b></td></tr>\n{{#if quality}}<tr><td>💎\u00A0质量</td><td>{{quality_html}}</td></tr>{{/if}}\n</table>\n<footer>🕒 {{timestamp_html}}</footer>';
+    }
+    if (event === 'circuit_breaker') {
+      return '<p><b>🚨 {{title}}</b></p>\n<p>{{content}}</p>\n<footer>🕒 {{timestamp_html}}</footer>';
+    }
+    return '<p><b>{{icon}} {{task_name}}</b></p>\n<p>{{stats_compact}}</p>\n<footer>🕒 {{timestamp_html}}</footer>';
+  }
+  if (event === 'emby_event') {
+    return '<b>{{icon}} {{title_link_html}}</b>\n\n📂 媒体库：{{library_name}}\n<i>🕒 {{timestamp_html}}</i>';
+  }
+  if (event === 'circuit_breaker') {
+    return '<b>🚨 {{title}}</b>\n\n{{content}}\n<i>🕒 {{timestamp_html}}</i>';
+  }
+  return '<b>{{icon}} {{task_name}}</b>\n{{stats_compact}}\n<i>🕒 {{timestamp_html}}</i>';
 }
 
 function escapeHtml(raw: string): string {

@@ -12,6 +12,20 @@ pub struct TelegramTopicRouting {
     pub disable_notification: Option<bool>,
 }
 
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct TelegramSavedTemplate {
+    #[serde(default)]
+    pub id: String,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub event: String,
+    #[serde(default)]
+    pub standard_template: String,
+    #[serde(default)]
+    pub rich_html: String,
+}
+
 fn default_telegram_parse_mode() -> String {
     "html".to_string()
 }
@@ -64,6 +78,10 @@ pub struct TelegramChannelConfig {
     pub custom_templates: HashMap<String, String>,
     #[serde(default)]
     pub custom_rich_templates: HashMap<String, String>,
+    #[serde(default)]
+    pub saved_templates: Vec<TelegramSavedTemplate>,
+    #[serde(default)]
+    pub active_template_ids: HashMap<String, String>,
     #[serde(default = "default_emby_aggregate_window_secs")]
     pub emby_aggregate_window_secs: u64,
     #[serde(default)]
@@ -92,6 +110,8 @@ impl Default for TelegramChannelConfig {
             template_preset: default_telegram_preset(),
             custom_templates: HashMap::new(),
             custom_rich_templates: HashMap::new(),
+            saved_templates: Vec::new(),
+            active_template_ids: HashMap::new(),
             emby_aggregate_window_secs: default_emby_aggregate_window_secs(),
             category_routes: HashMap::new(),
         }
