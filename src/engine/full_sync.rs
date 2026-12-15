@@ -1250,6 +1250,7 @@ impl SyncCoordinator {
 
         let delete_folder_paths = batch.delete_folder_paths;
         let delete_strm_paths = batch.delete_strm_paths;
+        let delete_meta_paths = batch.delete_meta_paths;
         let batch_id_owned = batch_id.to_string();
         let effective_roots: Vec<PathBuf> = if !task_strm_roots.is_empty() {
             task_strm_roots.clone()
@@ -1264,12 +1265,28 @@ impl SyncCoordinator {
                 let mut meta_deleted_or_gc = 0usize;
                 let mut folders_fast_deleted = 0usize;
                 let mut sample_actions: Vec<String> = Vec::new();
+                let canonical_roots: Vec<PathBuf> = effective_roots
+                    .iter()
+                    .filter(|r| !r.as_os_str().is_empty())
+                    .filter_map(|r| crate::path_utils::canonicalize_clean(r).ok())
+                    .filter(|r| r.is_dir())
+                    .collect();
                 let matching_root = |path: &Path| -> Option<&Path> {
                     effective_roots
                         .iter()
-                        .filter(|r| !r.as_os_str().is_empty() && path.starts_with(r))
+                        .filter(|r| {
+                            !r.as_os_str().is_empty()
+                                && crate::path_utils::path_eq_or_starts_with(path, r)
+                        })
                         .max_by_key(|r| r.as_os_str().len())
                         .map(PathBuf::as_path)
+                        .or_else(|| {
+                            canonical_roots
+                                .iter()
+                                .filter(|r| crate::path_utils::path_eq_or_starts_with(path, r))
+                                .max_by_key(|r| r.as_os_str().len())
+                                .map(PathBuf::as_path)
+                        })
                 };
                 let rel_label = |path: &Path| -> String {
                     let rel = matching_root(path)
@@ -1357,6 +1374,36 @@ impl SyncCoordinator {
                                 sample_actions.push(format!("[-元数据] {}", rel_label(g)));
                             }
                         }
+                    }
+                }
+                for mp_s in &delete_meta_paths {
+                    let mp = PathBuf::from(mp_s);
+                    let Ok(meta) = std::fs::symlink_metadata(&mp) else {
+                        continue;
+                    };
+                    if meta.file_type().is_symlink() || !meta.is_file() {
+                        continue;
+                    }
+                    let Ok(canonical_mp) = crate::path_utils::canonicalize_clean(&mp) else {
+                        continue;
+                    };
+                    if !canonical_roots
+                        .iter()
+                        .any(|root| crate::path_utils::path_strictly_within(&canonical_mp, root))
+                    {
+                        continue;
+                    }
+                    std::fs::remove_file(&canonical_mp).map_err(|e| {
+                        anyhow!(
+                            "删除挂起批准批次 '{}' 的元数据文件失败 ({}): {}",
+                            batch_id_owned,
+                            canonical_mp.display(),
+                            e
+                        )
+                    })?;
+                    meta_deleted_or_gc += 1;
+                    if sample_actions.len() < 40 {
+                        sample_actions.push(format!("[-元数据] {}", rel_label(&mp)));
                     }
                 }
                 Ok((

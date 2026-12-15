@@ -37,6 +37,12 @@ struct PendingFolderDelete {
     cloud_full_path: String,
 }
 
+struct PendingMetaDelete {
+    local_path: PathBuf,
+    sample_action: Option<String>,
+    downstream_event: Option<DownstreamChangeEvent>,
+}
+
 struct CreateCandidate {
     node: CloudNode,
     full_cloud_path: String,
@@ -74,6 +80,7 @@ impl TaskApplyRules {
 struct TaskApplyPlan {
     pending_strm_deletes: Vec<PendingStrmDelete>,
     pending_folder_deletes: Vec<PendingFolderDelete>,
+    pending_meta_deletes: Vec<PendingMetaDelete>,
     create_candidates: Vec<CreateCandidate>,
     created_or_moved_dirs: Vec<(PathBuf, String)>,
     protected_roots: Vec<String>,
@@ -572,18 +579,18 @@ impl SyncCoordinator {
                 },
             );
             if dec == AliveMetaDecision::DeleteLocal && local_meta_exists {
-                if !ctx.dry_run {
-                    let _ = tokio::fs::remove_file(&local_meta).await;
-                }
-                stats.meta_deleted_or_gc += 1;
-                stats.sample_actions.push(format!("[-元数据] {}", o_rel));
-                plan.downstream_events.push(DownstreamChangeEvent {
-                    action: "delete".into(),
-                    media_kind: "metadata".into(),
-                    is_dir: false,
-                    cloud_rel_path: ch.old_path.clone().unwrap_or_default(),
-                    local_path: local_meta.to_string_lossy().to_string(),
-                    file_size: 0,
+                let local_path_str = local_meta.to_string_lossy().to_string();
+                plan.pending_meta_deletes.push(PendingMetaDelete {
+                    local_path: local_meta,
+                    sample_action: Some(format!("[-元数据] {}", o_rel)),
+                    downstream_event: Some(DownstreamChangeEvent {
+                        action: "delete".into(),
+                        media_kind: "metadata".into(),
+                        is_dir: false,
+                        cloud_rel_path: ch.old_path.clone().unwrap_or_default(),
+                        local_path: local_path_str,
+                        file_size: 0,
+                    }),
                 });
             }
         }
@@ -778,20 +785,12 @@ impl SyncCoordinator {
                         return Ok(());
                     }
                 };
-            let dry_run = ctx.dry_run;
-            let removed = tokio::task::spawn_blocking(move || {
-                if !old_meta.exists() {
-                    return false;
-                }
-                if !dry_run {
-                    let _ = std::fs::remove_file(&old_meta);
-                }
-                true
-            })
-            .await
-            .map_err(|e| anyhow!("清理迁移旧元数据任务异常: {}", e))?;
-            if removed {
-                stats.meta_deleted_or_gc += 1;
+            if tokio::fs::try_exists(&old_meta).await.unwrap_or(false) {
+                plan.pending_meta_deletes.push(PendingMetaDelete {
+                    local_path: old_meta,
+                    sample_action: None,
+                    downstream_event: None,
+                });
             }
         }
         Ok(())
@@ -1053,7 +1052,7 @@ impl SyncCoordinator {
         entries.push_back((now, count));
     }
 
-    async fn count_existing_strms_for_breaker(
+    pub(super) async fn count_existing_strms_for_breaker(
         scan_req: CircuitBreakerScanRequirement,
         recent_net_deletes: usize,
         raw_roots: Vec<PathBuf>,
@@ -1152,6 +1151,13 @@ impl SyncCoordinator {
         };
 
         if let Some(trigger) = trigger_reason {
+            let mut seen_meta = HashSet::new();
+            let delete_meta_paths: Vec<String> = plan
+                .pending_meta_deletes
+                .iter()
+                .map(|d| d.local_path.to_string_lossy().to_string())
+                .filter(|p| seen_meta.insert(p.clone()))
+                .collect();
             let batch = PendingApprovalBatch {
                 id: Uuid::new_v4().to_string(),
                 task_id: task.id.clone(),
@@ -1168,6 +1174,7 @@ impl SyncCoordinator {
                     .iter()
                     .map(|d| d.local_path.to_string_lossy().to_string())
                     .collect(),
+                delete_meta_paths,
             };
             stats.circuit_breaker_triggered = true;
             crate::metrics::record_circuit_breaker_trigger("incremental", trigger.reason.as_str());
@@ -1184,6 +1191,7 @@ impl SyncCoordinator {
         let del_res = Self::run_blocking_local_deletes(
             std::mem::take(&mut plan.pending_folder_deletes),
             std::mem::take(&mut plan.pending_strm_deletes),
+            std::mem::take(&mut plan.pending_meta_deletes),
             LocalDeleteConfig {
                 meta_exts: rules.meta_exts.clone(),
                 protect_subs: task.protect_subtitles_on_delete,
@@ -1211,6 +1219,7 @@ impl SyncCoordinator {
     async fn run_blocking_local_deletes(
         pending_folder_deletes: Vec<PendingFolderDelete>,
         pending_strm_deletes: Vec<PendingStrmDelete>,
+        pending_meta_deletes: Vec<PendingMetaDelete>,
         cfg: LocalDeleteConfig,
     ) -> Result<LocalDeleteOutcome> {
         tokio::task::spawn_blocking(move || -> Result<LocalDeleteOutcome> {
@@ -1293,6 +1302,27 @@ impl SyncCoordinator {
                     cfg.dry_run,
                 ) {
                     meta_deleted_or_gc += gc_paths.len();
+                }
+            }
+            for item in &pending_meta_deletes {
+                if covered_folders
+                    .iter()
+                    .any(|cf| crate::path_utils::path_eq_or_starts_with(&item.local_path, cf))
+                {
+                    continue;
+                }
+                if !item.local_path.exists() {
+                    continue;
+                }
+                if !cfg.dry_run {
+                    let _ = std::fs::remove_file(&item.local_path);
+                }
+                meta_deleted_or_gc += 1;
+                if let Some(ref action) = item.sample_action {
+                    sample_actions.push(action.clone());
+                }
+                if let Some(ref ev) = item.downstream_event {
+                    events.push(ev.clone());
                 }
             }
 

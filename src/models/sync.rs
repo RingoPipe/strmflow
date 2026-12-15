@@ -307,6 +307,8 @@ pub struct PendingApprovalBatch {
     pub reason: String,
     pub delete_strm_paths: Vec<String>,
     pub delete_folder_paths: Vec<String>,
+    #[serde(default)]
+    pub delete_meta_paths: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

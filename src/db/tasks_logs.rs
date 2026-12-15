@@ -64,6 +64,8 @@ impl BlockingWriteDb {
         norm_strms.sort();
         let mut norm_dirs = batch.delete_folder_paths.clone();
         norm_dirs.sort();
+        let mut norm_metas = batch.delete_meta_paths.clone();
+        norm_metas.sort();
         let s = serde_json::to_string(batch)?;
 
         let mut conn = self.lock_writer();
@@ -81,7 +83,10 @@ impl BlockingWriteDb {
                         ex_strms.sort();
                         let mut ex_dirs = existing.delete_folder_paths;
                         ex_dirs.sort();
-                        if ex_strms == norm_strms && ex_dirs == norm_dirs {
+                        let mut ex_metas = existing.delete_meta_paths;
+                        ex_metas.sort();
+                        if ex_strms == norm_strms && ex_dirs == norm_dirs && ex_metas == norm_metas
+                        {
                             duplicate_ids.push(row.0);
                         }
                     }
@@ -735,6 +740,7 @@ mod tests {
             reason: "delete threshold".into(),
             delete_strm_paths: vec!["/tmp/a.strm".into()],
             delete_folder_paths: vec![],
+            delete_meta_paths: vec![],
         })
         .unwrap();
 

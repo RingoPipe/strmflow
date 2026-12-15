@@ -457,22 +457,34 @@ impl SyncCoordinator {
         let orphans = self
             .scan_orphan_files(&task, &rules, &task_ctrl, &mut state)
             .await?;
-        self.execute_or_guard_orphan_strms(
-            &task,
-            &run_ctx,
-            orphans.expected_strm_count,
-            orphans.stale_strms,
-            &mut state,
-        )
-        .await?;
+        let mut pending_approval = self
+            .execute_or_guard_orphan_strms(
+                &task,
+                &run_ctx,
+                orphans.expected_strm_count,
+                orphans.stale_strms,
+                &mut state,
+            )
+            .await?;
         self.reconcile_local_only_metadata(
             &task,
             &run_ctx,
             &snapshot,
             orphans.local_only_metas,
+            &mut pending_approval,
             &mut state,
         )
         .await?;
+        if let Some((batch, trigger_reason)) = pending_approval {
+            self.persist_full_sync_pending_approval(
+                &task,
+                &run_ctx,
+                batch,
+                trigger_reason,
+                &mut state,
+            )
+            .await?;
+        }
 
         // Release `strm_dir_locks` before uploading local-only metadata.
         drop(fs_guard.take());
@@ -1645,10 +1657,8 @@ impl SyncCoordinator {
         expected_strm_count: usize,
         stale_strms: Vec<(PathBuf, PathBuf)>,
         state: &mut FullSyncRunState,
-    ) -> Result<()> {
+    ) -> Result<Option<(PendingApprovalBatch, crate::engine::CircuitBreakerReason)>> {
         let dry_run = ctx.dry_run;
-        let drive_lock_held = ctx.drive_lock_held;
-        let task_ctrl = ctx.task_ctrl;
         let total_existing = expected_strm_count + stale_strms.len();
         let cb_reason = if dry_run || state.was_cancelled {
             None
@@ -1675,28 +1685,15 @@ impl SyncCoordinator {
                     .map(|(p, _)| p.to_string_lossy().to_string())
                     .collect(),
                 delete_folder_paths: Vec::new(),
+                delete_meta_paths: Vec::new(),
             };
-            if !task.drive_id.is_empty() && !drive_lock_held {
-                let lock = self.lock_for_drive(&task.drive_id);
-                let _guard = lock_mutex_cancellable(&lock, Some(task_ctrl)).await?;
-                self.db.save_pending_approval(&batch).await?;
-            } else {
-                self.db.save_pending_approval(&batch).await?;
-            }
             state.stats.circuit_breaker_triggered = true;
-            crate::metrics::record_circuit_breaker_trigger("full_sync", trigger.reason.as_str());
-            state.stats.pending_approval_id = Some(batch.id);
-            self.emit_log("WARN", "DeleteGuard", &batch.reason);
-            state.extra_broadcasts.push(PendingBroadcast {
-                event_kind: "circuit_breaker".into(),
-                title: "StrmFlow 全量同步删除阈值告警".into(),
-                body: batch.reason.clone(),
-            });
-            return Ok(());
+            state.stats.pending_approval_id = Some(batch.id.clone());
+            return Ok(Some((batch, trigger.reason)));
         }
 
         if stale_strms.is_empty() {
-            return Ok(());
+            return Ok(None);
         }
 
         let enable_gc = task.enable_paired_orphan_gc;
@@ -1753,6 +1750,32 @@ impl SyncCoordinator {
         state.stats.meta_deleted_or_gc += gc_cnt;
         state.stats.sample_actions.extend(sample_actions);
         state.downstream_events.extend(del_events);
+        Ok(None)
+    }
+
+    async fn persist_full_sync_pending_approval(
+        &self,
+        task: &SyncTask,
+        ctx: &FullSyncRunCtx<'_>,
+        batch: PendingApprovalBatch,
+        trigger_reason: crate::engine::CircuitBreakerReason,
+        state: &mut FullSyncRunState,
+    ) -> Result<()> {
+        if !task.drive_id.is_empty() && !ctx.drive_lock_held {
+            let lock = self.lock_for_drive(&task.drive_id);
+            let _guard = lock_mutex_cancellable(&lock, Some(ctx.task_ctrl)).await?;
+            self.db.save_pending_approval(&batch).await?;
+        } else {
+            self.db.save_pending_approval(&batch).await?;
+        }
+        crate::metrics::record_circuit_breaker_trigger("full_sync", trigger_reason.as_str());
+        state.stats.pending_approval_id = Some(batch.id);
+        self.emit_log("WARN", "DeleteGuard", &batch.reason);
+        state.extra_broadcasts.push(PendingBroadcast {
+            event_kind: "circuit_breaker".into(),
+            title: "StrmFlow 全量同步删除阈值告警".into(),
+            body: batch.reason.clone(),
+        });
         Ok(())
     }
 
@@ -1782,6 +1805,7 @@ impl SyncCoordinator {
         ctx: &FullSyncRunCtx<'_>,
         snapshot: &FullSyncSnapshot,
         local_only_metas: Vec<LocalOnlyMetaItem>,
+        pending_approval: &mut Option<(PendingApprovalBatch, crate::engine::CircuitBreakerReason)>,
         state: &mut FullSyncRunState,
     ) -> Result<()> {
         let mut pending_local_uploads: Vec<MetaUploadItem> = Vec::new();
@@ -1896,26 +1920,36 @@ impl SyncCoordinator {
         }
 
         if !local_metas_to_delete.is_empty() {
-            let sample_room = 40usize.saturating_sub(state.stats.sample_actions.len());
-            let dry_run = ctx.dry_run;
-            let (deleted_cnt, samples) = tokio::task::spawn_blocking(move || {
-                let mut cnt = 0usize;
-                let mut samples = Vec::new();
-                for (lp, rel_s) in local_metas_to_delete {
-                    if !dry_run {
-                        let _ = std::fs::remove_file(&lp);
-                    }
-                    cnt += 1;
-                    if samples.len() < sample_room {
-                        samples.push(format!("[-多余元数据] {}", rel_s));
-                    }
+            if state.stats.circuit_breaker_triggered {
+                if let Some((ref mut batch, _)) = pending_approval {
+                    batch.delete_meta_paths.extend(
+                        local_metas_to_delete
+                            .into_iter()
+                            .map(|(lp, _)| lp.to_string_lossy().to_string()),
+                    );
                 }
-                (cnt, samples)
-            })
-            .await
-            .map_err(|e| anyhow!("清理多余元数据任务异常: {}", e))?;
-            state.stats.meta_deleted_or_gc += deleted_cnt;
-            state.stats.sample_actions.extend(samples);
+            } else {
+                let sample_room = 40usize.saturating_sub(state.stats.sample_actions.len());
+                let dry_run = ctx.dry_run;
+                let (deleted_cnt, samples) = tokio::task::spawn_blocking(move || {
+                    let mut cnt = 0usize;
+                    let mut samples = Vec::new();
+                    for (lp, rel_s) in local_metas_to_delete {
+                        if !dry_run {
+                            let _ = std::fs::remove_file(&lp);
+                        }
+                        cnt += 1;
+                        if samples.len() < sample_room {
+                            samples.push(format!("[-多余元数据] {}", rel_s));
+                        }
+                    }
+                    (cnt, samples)
+                })
+                .await
+                .map_err(|e| anyhow!("清理多余元数据任务异常: {}", e))?;
+                state.stats.meta_deleted_or_gc += deleted_cnt;
+                state.stats.sample_actions.extend(samples);
+            }
         }
 
         if !state.was_cancelled && !pending_local_uploads.is_empty() {

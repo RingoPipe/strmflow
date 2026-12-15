@@ -783,6 +783,7 @@ mod tests {
                     reason: "tx test".into(),
                     delete_strm_paths: vec!["/a/b.strm".into(), "/a/a.strm".into()],
                     delete_folder_paths: vec![],
+                    delete_meta_paths: vec![],
                 };
                 bar.wait();
                 db_c.save_pending_approval(&batch).unwrap();
