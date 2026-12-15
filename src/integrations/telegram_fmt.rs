@@ -868,6 +868,7 @@ pub(crate) fn downgrade_rich_html_to_legacy_html(rich_html: &str) -> String {
     text = re_br.replace_all(&text, "\n").into_owned();
     text = re_hr.replace_all(&text, "\n").into_owned();
 
+    let mut spoiler_span_depth = 0usize;
     text = re_all_tag
         .replace_all(&text, |caps: &regex::Captures| {
             let raw_tag = caps.get(0).map(|m| m.as_str()).unwrap_or("");
@@ -877,7 +878,15 @@ pub(crate) fn downgrade_rich_html_to_legacy_html(rich_html: &str) -> String {
                 .map(|m| m.as_str().to_ascii_lowercase())
                 .unwrap_or_default();
             if name == "span" {
-                if is_close || raw_tag.contains("tg-spoiler") {
+                if !is_close {
+                    if raw_tag.contains("tg-spoiler") {
+                        spoiler_span_depth += 1;
+                        return raw_tag.to_string();
+                    }
+                    return String::new();
+                }
+                if spoiler_span_depth > 0 {
+                    spoiler_span_depth -= 1;
                     return raw_tag.to_string();
                 }
                 return String::new();
@@ -3254,7 +3263,17 @@ pub(crate) fn split_telegram_html_chunks(
                         (Some(_), None) => true,
                         _ => false,
                     };
-                    !inside_tag
+                    if inside_tag {
+                        return false;
+                    }
+                    let last_amp = sub.rfind('&');
+                    let last_semi = sub.rfind(';');
+                    let inside_entity = match (last_amp, last_semi) {
+                        (Some(amp), Some(semi)) => amp > semi && idx.saturating_sub(amp) <= 12,
+                        (Some(amp), None) => idx.saturating_sub(amp) <= 12,
+                        _ => false,
+                    };
+                    !inside_entity
                 })
                 .map(|(idx, _)| idx)
                 .unwrap_or(0);
@@ -3589,5 +3608,14 @@ mod tests {
 
         tg.custom_inline_buttons.insert("emby_event".into(), vec![]);
         assert!(build_emby_event_inline_keyboard(&tg, &card).is_none());
+    }
+
+    #[test]
+    fn test_downgrade_rich_html_strips_non_spoiler_span_pairs_cleanly() {
+        let html = r#"<p><span class="badge">4K</span> <span class="tg-spoiler">剧透</span></p>"#;
+        let legacy = downgrade_rich_html_to_legacy_html(html);
+        assert!(legacy.contains("4K"));
+        assert!(legacy.contains(r#"<span class="tg-spoiler">剧透</span>"#));
+        assert_eq!(legacy.matches("</span>").count(), 1);
     }
 }

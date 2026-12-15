@@ -544,25 +544,27 @@ async fn set_log_level(
     let mut cfg = st.coord.db.load_config().map_err(internal_err)?;
     cfg.logging.log_level = trimmed.clone();
     st.coord.db.save_config(&cfg).await.map_err(internal_err)?;
-    st.coord.update_logging_config(cfg.logging);
+    st.coord.update_log_level_only(trimmed);
 
     let (configured_level, effective_level, overridden) = st.coord.effective_log_level_info();
-    let eff_lower = effective_level.to_ascii_lowercase();
-    if eff_lower == "debug" || eff_lower == "trace" {
-        st.coord.emit_log(
-            "DEBUG",
-            "Logging",
-            format!(
-                "已切换至 {} 调试日志模式，后续将输出同步、封面、通知与下载的详细追踪日志",
-                effective_level
-            ),
-        );
-    } else if !overridden {
-        st.coord.emit_log(
-            "INFO",
-            "Logging",
-            format!("运行日志级别已切换为 {}", effective_level),
-        );
+    if !overridden {
+        let eff_lower = effective_level.to_ascii_lowercase();
+        if eff_lower == "debug" || eff_lower == "trace" {
+            st.coord.emit_log(
+                "DEBUG",
+                "Logging",
+                format!(
+                    "已切换至 {} 调试日志模式，后续将输出同步、封面、通知与下载的详细追踪日志",
+                    effective_level
+                ),
+            );
+        } else {
+            st.coord.emit_log(
+                "INFO",
+                "Logging",
+                format!("运行日志级别已切换为 {}", effective_level),
+            );
+        }
     }
     Ok(Json(LogLevelResp {
         configured_level,

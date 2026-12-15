@@ -425,7 +425,7 @@ fn validate_html_impl(
             i += 1;
             continue;
         }
-        let (start_line, start_col) = offset_to_line_col(&scan_src, i);
+        let (start_line, start_col) = offset_to_line_col(src, i);
 
         if scan_src[i..].starts_with("<!--") {
             if let Some(end_rel) = scan_src[i + 4..].find("-->") {

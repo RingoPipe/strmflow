@@ -42,20 +42,27 @@ export function LiveLogsView({ notify }: { notify: LogsNotifyFn }) {
   const [frozen, setFrozen] = useState<DisplayLogEvent[]>(logs);
   const [logLevelStatus, setLogLevelStatus] = useState<LogLevelStatus | null>(null);
   const [logLevelBusy, setLogLevelBusy] = useState(false);
+  const logLevelFetchAbortRef = useRef<AbortController | null>(null);
+  const logLevelBusyRef = useRef(false);
+  const mountedRef = useRef(true);
   const scrollContainerRef = useRef<HTMLDivElement | null>(null);
   const programmaticScrollRef = useRef(false);
   const programmaticScrollRafRef = useRef<number | null>(null);
 
   useEffect(() => {
+    mountedRef.current = true;
     const controller = new AbortController();
+    logLevelFetchAbortRef.current = controller;
     void logsApi
       .getLogLevel({ signal: controller.signal })
       .then((status) => {
-        if (!controller.signal.aborted) setLogLevelStatus(status);
+        if (!controller.signal.aborted && mountedRef.current) setLogLevelStatus(status);
       })
       .catch(() => {});
     return () => {
+      mountedRef.current = false;
       controller.abort();
+      logLevelFetchAbortRef.current = null;
       if (programmaticScrollRafRef.current !== null && typeof cancelAnimationFrame === 'function') {
         cancelAnimationFrame(programmaticScrollRafRef.current);
       }
@@ -64,18 +71,35 @@ export function LiveLogsView({ notify }: { notify: LogsNotifyFn }) {
 
   const handleChangeRuntimeLogLevel = useCallback(
     async (nextLevel: string) => {
+      if (logLevelBusyRef.current) return;
+      logLevelBusyRef.current = true;
       setLogLevelBusy(true);
+      logLevelFetchAbortRef.current?.abort();
+      logLevelFetchAbortRef.current = null;
       try {
         const res = await logsApi.setLogLevel(nextLevel);
+        if (!mountedRef.current) return;
         setLogLevelStatus(res);
-        notify(
-          'success',
-          nextLevel === 'debug' ? '已开启 Debug 调试日志模式' : '已切换为标准 info 日志模式'
-        );
+        if (res.overridden) {
+          notify(
+            'info',
+            `当前日志级别由启动参数锁定 (${res.effective_level})，已保存配置但暂未生效`
+          );
+        } else {
+          notify(
+            'success',
+            nextLevel === 'debug' ? '已开启 Debug 调试日志模式' : '已切换为标准 info 日志模式'
+          );
+        }
       } catch (e: unknown) {
-        notify('error', getErrorMessage(e, '切换日志级别失败'));
+        if (mountedRef.current) {
+          notify('error', getErrorMessage(e, '切换日志级别失败'));
+        }
       } finally {
-        setLogLevelBusy(false);
+        logLevelBusyRef.current = false;
+        if (mountedRef.current) {
+          setLogLevelBusy(false);
+        }
       }
     },
     [notify]

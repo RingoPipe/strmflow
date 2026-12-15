@@ -80,16 +80,37 @@ impl SyncCoordinator {
         let threshold: u8 = if let Some(r) = rank_from_token(&lvl) {
             r
         } else if lvl.contains('=') {
-            lvl.split(',')
-                .filter_map(|seg| {
-                    let s = seg.trim();
-                    if let Some((_, val)) = s.split_once('=') {
-                        rank_from_token(val)
-                    } else {
-                        rank_from_token(s)
+            const LOG_TARGET: &str = "strmflow::engine::logging";
+            let mut best_target_match: Option<(usize, u8)> = None;
+            let mut bare_default: Option<u8> = None;
+            for seg in lvl.split(',') {
+                let s = seg.trim();
+                if s.is_empty() {
+                    continue;
+                }
+                if let Some((target_raw, val)) = s.split_once('=') {
+                    let target = target_raw.trim();
+                    let Some(rank) = rank_from_token(val) else {
+                        continue;
+                    };
+                    let matches_target = LOG_TARGET == target
+                        || LOG_TARGET
+                            .strip_prefix(target)
+                            .is_some_and(|rest| rest.starts_with("::"));
+                    if matches_target
+                        && best_target_match
+                            .map(|(best_len, _)| target.len() >= best_len)
+                            .unwrap_or(true)
+                    {
+                        best_target_match = Some((target.len(), rank));
                     }
-                })
-                .max()
+                } else if let Some(rank) = rank_from_token(s) {
+                    bare_default = Some(rank);
+                }
+            }
+            best_target_match
+                .map(|(_, r)| r)
+                .or(bare_default)
                 .unwrap_or(3)
         } else {
             3
@@ -109,6 +130,18 @@ impl SyncCoordinator {
         let validated =
             crate::filemanager::validate_log_dir(self, &logging.log_dir).map_err(|e| e.to_string());
         self.update_logging_config_with_validated(logging, validated);
+    }
+
+    pub fn update_log_level_only(&self, new_level: String) {
+        let prev_level = {
+            let mut guard = self.logging_state.write();
+            let prev = guard.config.log_level.clone();
+            guard.config.log_level = new_level.clone();
+            prev
+        };
+        if self.log_level_override.is_none() && new_level != prev_level {
+            self.reload_log_level(&new_level);
+        }
     }
 
     pub fn update_logging_config_with_validated(
@@ -321,5 +354,43 @@ impl SyncCoordinator {
 
     pub fn clear_buffered_logs(&self) {
         self.log_ring.lock().clear();
+    }
+}
+
+#[cfg(test)]
+mod level_filter_tests {
+    use super::SyncCoordinator;
+
+    #[test]
+    fn test_should_emit_log_for_level_named_and_target_env_filter() {
+        assert!(!SyncCoordinator::should_emit_log_for_level("off", "ERROR"));
+        assert!(SyncCoordinator::should_emit_log_for_level("error", "ERROR"));
+        assert!(!SyncCoordinator::should_emit_log_for_level("error", "WARN"));
+        assert!(SyncCoordinator::should_emit_log_for_level("quiet", "WARN"));
+        assert!(!SyncCoordinator::should_emit_log_for_level("quiet", "INFO"));
+        assert!(SyncCoordinator::should_emit_log_for_level("info", "INFO"));
+        assert!(!SyncCoordinator::should_emit_log_for_level("info", "DEBUG"));
+        assert!(SyncCoordinator::should_emit_log_for_level("debug", "DEBUG"));
+        assert!(!SyncCoordinator::should_emit_log_for_level(
+            "debug", "TRACE"
+        ));
+        assert!(SyncCoordinator::should_emit_log_for_level("trace", "TRACE"));
+
+        assert!(!SyncCoordinator::should_emit_log_for_level(
+            "warn,hyper=debug",
+            "DEBUG"
+        ));
+        assert!(SyncCoordinator::should_emit_log_for_level(
+            "warn,strmflow=debug",
+            "DEBUG"
+        ));
+        assert!(!SyncCoordinator::should_emit_log_for_level(
+            "debug,strmflow=warn",
+            "INFO"
+        ));
+        assert!(SyncCoordinator::should_emit_log_for_level(
+            "debug,strmflow=warn",
+            "WARN"
+        ));
     }
 }

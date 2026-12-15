@@ -33,6 +33,7 @@ interface ExecutionBatchesTabProps {
   historyCount: number;
   filteredHistory: [string, SyncExecutionStats][];
   taskNames: string[];
+  availableModes?: string[];
   taskFilter: string;
   modeFilter: string;
   onlyEffective: boolean;
@@ -49,6 +50,7 @@ export function ExecutionBatchesTab({
   historyCount,
   filteredHistory,
   taskNames,
+  availableModes,
   taskFilter,
   modeFilter,
   onlyEffective,
@@ -90,12 +92,10 @@ export function ExecutionBatchesTab({
               ))}
               {Array.from(
                 new Set(
-                  filteredHistory
-                    .map(([, s]) => s.mode)
-                    .filter(
-                      (m) =>
-                        Boolean(m) && !EXECUTION_MODE_FILTER_OPTIONS.some((opt) => opt.value === m)
-                    )
+                  (availableModes ?? filteredHistory.map(([, s]) => s.mode)).filter(
+                    (m) =>
+                      Boolean(m) && !EXECUTION_MODE_FILTER_OPTIONS.some((opt) => opt.value === m)
+                  )
                 )
               ).map((extraMode) => (
                 <option key={extraMode} value={extraMode}>

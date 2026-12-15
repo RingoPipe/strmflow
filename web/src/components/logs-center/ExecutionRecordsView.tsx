@@ -41,7 +41,8 @@ export function ExecutionRecordsView({ notify }: { notify: LogsNotifyFn }) {
   const abortControllerRef = useRef<AbortController | null>(null);
   const mediaEnrichAbortRef = useRef<AbortController | null>(null);
   const mediaEnrichedRef = useRef(false);
-  const requestSeqRef = useRef(0);
+  const historySeqRef = useRef(0);
+  const mediaSeqRef = useRef(0);
 
   const loadRecords = useCallback(
     (includeEmbyMedia = false) => {
@@ -49,24 +50,29 @@ export function ExecutionRecordsView({ notify }: { notify: LogsNotifyFn }) {
       mediaEnrichAbortRef.current?.abort();
       const controller = new AbortController();
       abortControllerRef.current = controller;
-      const requestId = ++requestSeqRef.current;
+      const historyReqId = ++historySeqRef.current;
+      const mediaReqId = ++mediaSeqRef.current;
 
       setLoading(true);
 
       void logsApi
         .listHistory({ signal: controller.signal })
         .then((hist) => {
-          if (controller.signal.aborted || requestSeqRef.current !== requestId) return;
+          if (controller.signal.aborted || historySeqRef.current !== historyReqId) return;
           setHistory(hist);
         })
         .catch((e: unknown) => {
-          if (controller.signal.aborted || requestSeqRef.current !== requestId || isAbortError(e)) {
+          if (
+            controller.signal.aborted ||
+            historySeqRef.current !== historyReqId ||
+            isAbortError(e)
+          ) {
             return;
           }
           notify('error', getErrorMessage(e));
         })
         .finally(() => {
-          if (controller.signal.aborted || requestSeqRef.current !== requestId) return;
+          if (controller.signal.aborted || historySeqRef.current !== historyReqId) return;
           setLoading(false);
           setHasLoaded(true);
         });
@@ -79,7 +85,7 @@ export function ExecutionRecordsView({ notify }: { notify: LogsNotifyFn }) {
       }
       void fetchMedia
         .then((media) => {
-          if (controller.signal.aborted || requestSeqRef.current !== requestId) return;
+          if (controller.signal.aborted || mediaSeqRef.current !== mediaReqId) return;
           if (includeEmbyMedia || media.emby_connected) {
             mediaEnrichedRef.current = true;
           }
@@ -114,24 +120,35 @@ export function ExecutionRecordsView({ notify }: { notify: LogsNotifyFn }) {
     mediaEnrichAbortRef.current?.abort();
     const controller = new AbortController();
     mediaEnrichAbortRef.current = controller;
-    const enrichSeq = ++requestSeqRef.current;
+    const enrichSeq = ++mediaSeqRef.current;
+    let settled = false;
     void authApi
       .getDashboardMedia({ signal: controller.signal })
       .then((media) => {
-        if (controller.signal.aborted || requestSeqRef.current !== enrichSeq) return;
+        settled = true;
+        if (controller.signal.aborted || mediaSeqRef.current !== enrichSeq) return;
         setMediaData(media);
       })
       .catch((err: unknown) => {
+        settled = true;
         if (controller.signal.aborted || isAbortError(err)) return;
         mediaEnrichedRef.current = false;
       });
     return () => {
+      if (!settled) {
+        mediaEnrichedRef.current = false;
+      }
       controller.abort();
     };
   }, [recordTab, mediaData]);
 
   const taskNames = useMemo(
     () => Array.from(new Set(history.map(([, s]) => s.task_name).filter(Boolean))),
+    [history]
+  );
+
+  const availableModes = useMemo(
+    () => Array.from(new Set(history.map(([, s]) => s.mode).filter(Boolean))),
     [history]
   );
 
@@ -199,6 +216,7 @@ export function ExecutionRecordsView({ notify }: { notify: LogsNotifyFn }) {
           historyCount={history.length}
           filteredHistory={filteredHistory}
           taskNames={taskNames}
+          availableModes={availableModes}
           taskFilter={taskFilter}
           modeFilter={modeFilter}
           onlyEffective={onlyEffective}
