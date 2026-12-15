@@ -9,7 +9,7 @@ import { installFetchRouter, makeConfig } from '../test/fixtures';
 
 function renderSettings(options?: {
   config?: AppConfig;
-  onSaveConfig?: (next: AppConfig) => Promise<void>;
+  onSaveConfig?: (next: AppConfig, opts?: { restore?: boolean }) => Promise<void>;
   notify?: ReturnType<typeof vi.fn>;
 }) {
   const notify = options?.notify ?? vi.fn();
@@ -26,8 +26,8 @@ function renderSettings(options?: {
       <ConfirmProvider>
         <SystemSettingsPanel
           config={cfg}
-          onSaveConfig={async (next) => {
-            await onSaveConfig(next);
+          onSaveConfig={async (next, opts) => {
+            await onSaveConfig(next, opts);
             setCfg(structuredClone(next));
           }}
           notify={notify}
@@ -223,5 +223,70 @@ describe('SystemSettingsPanel', () => {
     await waitFor(() => {
       expect(notify).toHaveBeenCalledWith('error', expect.any(String));
     });
+  });
+
+  it('passes restore option only for backup restore and omits it on normal settings save', async () => {
+    const user = userEvent.setup();
+    const { onSaveConfig, notify } = renderSettings();
+
+    // Normal settings save omits restore option
+    const adminInput = screen.getByLabelText('管理员账号');
+    await user.clear(adminInput);
+    await user.type(adminInput, 'ops_user');
+    const stickyBar = screen.getByRole('region', { name: '未保存修改操作栏' });
+    await user.click(within(stickyBar).getByRole('button', { name: /保存当前设置/ }));
+
+    await waitFor(() => {
+      expect(onSaveConfig).toHaveBeenCalledTimes(1);
+    });
+    expect((onSaveConfig as ReturnType<typeof vi.fn>).mock.calls[0][1]).toBeUndefined();
+
+    // Backup restore passes { restore: true }
+    await user.click(screen.getByRole('button', { name: /配置备份与恢复/ }));
+    const fileInput = document.querySelector('input[type="file"]') as HTMLInputElement;
+    const restoredCfg = makeConfig({
+      oauth_draft: {
+        ...makeConfig().oauth_draft,
+        account_remark: 'Restored OAuth Draft',
+      },
+    });
+    const backupFile = new File([JSON.stringify(restoredCfg)], 'backup.json', {
+      type: 'application/json',
+    });
+    await user.upload(fileInput, backupFile);
+
+    await waitFor(() => {
+      expect(onSaveConfig).toHaveBeenCalledTimes(2);
+    });
+    expect((onSaveConfig as ReturnType<typeof vi.fn>).mock.calls[1]).toEqual([
+      restoredCfg,
+      { restore: true },
+    ]);
+    expect(notify).toHaveBeenCalledWith('success', '配置已恢复');
+  });
+
+  it('previews, discards, and persists brand icon selection in AuthSecuritySection', async () => {
+    const user = userEvent.setup();
+    const { onSaveConfig } = renderSettings();
+
+    const cobaltRadio = screen.getByRole('radio', { name: /瑞士蓝阶梯流/ });
+    expect(cobaltRadio).toHaveAttribute('aria-checked', 'false');
+    await user.click(cobaltRadio);
+    expect(cobaltRadio).toHaveAttribute('aria-checked', 'true');
+
+    const stickyBar = screen.getByRole('region', { name: '未保存修改操作栏' });
+    await user.click(within(stickyBar).getByRole('button', { name: '放弃修改' }));
+    expect(cobaltRadio).toHaveAttribute('aria-checked', 'false');
+
+    const monoRadio = screen.getByRole('radio', { name: /纯黑白建筑环/ });
+    await user.click(monoRadio);
+    const saveBar = screen.getByRole('region', { name: '未保存修改操作栏' });
+    await user.click(within(saveBar).getByRole('button', { name: /保存当前设置/ }));
+
+    await waitFor(() => {
+      expect(onSaveConfig).toHaveBeenCalledTimes(1);
+    });
+    const savedArg = (onSaveConfig as ReturnType<typeof vi.fn>).mock.calls[0][0];
+    expect(savedArg.server.brand_icon).toBe('monochrome-loop');
   });
 });

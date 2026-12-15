@@ -1,5 +1,6 @@
 import type { AppConfig } from '../../types';
 import { serializeNormalized } from '../../hooks/useConfigDraft';
+import { normalizeBrandIcon } from '../shell/brandIcons';
 import {
   DEFAULT_STRM_DEFS,
   DEFAULT_UPDATE_CONFIG,
@@ -53,6 +54,7 @@ export function computeSectionDirty(
     auth:
       serializeNormalized({
         auth: draft.auth,
+        brand_icon: normalizeBrandIcon(draft.server.brand_icon),
         restrict_to_domain: draft.server.restrict_to_domain ?? false,
         ssl_enabled: draft.server.ssl_enabled ?? false,
         ssl_cert_path: draft.server.ssl_cert_path || '',
@@ -60,6 +62,7 @@ export function computeSectionDirty(
       }) !==
       serializeNormalized({
         auth: config.auth,
+        brand_icon: normalizeBrandIcon(config.server.brand_icon),
         restrict_to_domain: config.server.restrict_to_domain ?? false,
         ssl_enabled: config.server.ssl_enabled ?? false,
         ssl_cert_path: config.server.ssl_cert_path || '',

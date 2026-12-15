@@ -5,6 +5,7 @@ import { integrationsApi } from '../../api/integrations';
 import { useConfigArrayModal } from '../../hooks/useConfigArrayModal';
 import { useConfigDraft } from '../../hooks/useConfigDraft';
 import { useUnsavedChangesGuard } from '../../hooks/useUnsavedChangesGuard';
+import { useSubPageTitle } from '../../stores/pageTitleStore';
 import { runMutation } from '../../utils/runMutation';
 import { UnsavedChangesBar } from '../shared/UnsavedChangesBar';
 import {
@@ -42,6 +43,13 @@ export function NotifyPipelinesPanel({ config, onSaveConfig, notify }: NotifyPip
   const [saving, setSaving] = useState(false);
   const [testing, setTesting] = useState('');
   const tabsPrefix = useId();
+  const tabLabels: Record<NotifyTab, string> = {
+    telegram: 'Telegram',
+    wechat: '企业微信',
+    custom: '自定义推送',
+    webhook: '下游业务 Webhook',
+  };
+  useSubPageTitle(tabLabels[tab]);
 
   useUnsavedChangesGuard(isDirty, { label: '消息与 Webhook' });
 

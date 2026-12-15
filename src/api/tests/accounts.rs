@@ -574,3 +574,133 @@ async fn test_http_import_rclone_auth_csrf_and_handler() {
     assert_eq!(body["accounts_added"], 1);
     assert_eq!(body["drives_added"], 1);
 }
+
+#[tokio::test]
+async fn test_upsert_account_preserves_read_only_lock_when_omitted() {
+    use tower::ServiceExt;
+
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let mut cfg = AppConfig::default();
+    cfg.auth.enabled = true;
+    cfg.auth.api_token = "upsert-lock-test-token".into();
+    let state = build_test_api_state(tmp.path(), &cfg);
+
+    let unlocked_oauth = GoogleAccount {
+        id: "acc-unlocked-1".into(),
+        name: "RW OAuth".into(),
+        email: "rw@example.com".into(),
+        auth_type: GoogleAuthType::OAuth,
+        client_id: "cid-1".into(),
+        client_secret: "csec-1".into(),
+        refresh_token: "rtok-1".into(),
+        sa_private_key: String::new(),
+        sa_project_id: String::new(),
+        sa_token_uri: String::new(),
+        oauth_scopes: "https://www.googleapis.com/auth/drive".into(),
+        qps_limit: Some(5.0),
+        enabled: true,
+        read_only_lock: false,
+        created_at: Utc::now(),
+    };
+    state
+        .coord
+        .db
+        .upsert_account(&unlocked_oauth)
+        .await
+        .expect("seed unlocked account");
+
+    let app = build_router(state.clone());
+
+    // Omitting read_only_lock on update must preserve existing false value.
+    let omit_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/accounts")
+                .header(header::AUTHORIZATION, "Bearer upsert-lock-test-token")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    json!({
+                        "id": "acc-unlocked-1",
+                        "name": "RW OAuth Renamed",
+                        "auth_type": "oauth",
+                        "qps_limit": 9.0,
+                        "enabled": true
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(omit_resp.status(), StatusCode::OK);
+    let stored_after_omit = state
+        .coord
+        .db
+        .get_account("acc-unlocked-1")
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(stored_after_omit.name, "RW OAuth Renamed");
+    assert_eq!(stored_after_omit.qps_limit, Some(9.0));
+    assert!(!stored_after_omit.read_only_lock);
+
+    // Explicit read_only_lock=true still re-locks the account when requested.
+    let lock_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/accounts")
+                .header(header::AUTHORIZATION, "Bearer upsert-lock-test-token")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    json!({
+                        "id": "acc-unlocked-1",
+                        "name": "RW OAuth Locked",
+                        "auth_type": "oauth",
+                        "enabled": true,
+                        "read_only_lock": true
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(lock_resp.status(), StatusCode::OK);
+    let stored_after_lock = state
+        .coord
+        .db
+        .get_account("acc-unlocked-1")
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(stored_after_lock.read_only_lock);
+
+    // Creating a new manual account without read_only_lock defaults to read-only (true).
+    let create_resp = app
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/accounts")
+                .header(header::AUTHORIZATION, "Bearer upsert-lock-test-token")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    json!({
+                        "name": "New Default Locked",
+                        "client_id": "cid-new",
+                        "client_secret": "csec-new",
+                        "refresh_token": "rtok-new"
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(create_resp.status(), StatusCode::OK);
+    let created_body = read_json_body(create_resp).await;
+    assert_eq!(created_body["read_only_lock"].as_bool(), Some(true));
+}

@@ -173,8 +173,8 @@ struct UpsertAccountReq {
     pub qps_limit: Option<f64>,
     #[serde(default = "default_true_fn")]
     pub enabled: bool,
-    #[serde(default = "default_true_fn")]
-    pub read_only_lock: bool,
+    #[serde(default)]
+    pub read_only_lock: Option<bool>,
 }
 fn default_true_fn() -> bool {
     true
@@ -290,7 +290,10 @@ async fn upsert_account(
             .unwrap_or_default(),
         qps_limit: req.qps_limit.filter(|q| *q > 0.0),
         enabled: req.enabled,
-        read_only_lock: req.read_only_lock,
+        read_only_lock: req
+            .read_only_lock
+            .or_else(|| existing.as_ref().map(|e| e.read_only_lock))
+            .unwrap_or(true),
         created_at: existing
             .as_ref()
             .map(|e| e.created_at)

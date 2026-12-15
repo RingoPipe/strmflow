@@ -615,13 +615,18 @@ async fn auth_status(
             .unwrap_or(false);
         header_ok || verify_session_cookie(&st, &headers, &cfg.auth)
     };
+    let brand_icon = normalize_brand_icon(&cfg.server.brand_icon);
     if include_username {
         Ok(Json(json!({
             "auth_enabled": cfg.auth.enabled,
-            "username": cfg.auth.username
+            "username": cfg.auth.username,
+            "brand_icon": brand_icon
         })))
     } else {
-        Ok(Json(json!({ "auth_enabled": cfg.auth.enabled })))
+        Ok(Json(json!({
+            "auth_enabled": cfg.auth.enabled,
+            "brand_icon": brand_icon
+        })))
     }
 }
 
