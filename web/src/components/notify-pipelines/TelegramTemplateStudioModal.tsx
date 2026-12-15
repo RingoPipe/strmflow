@@ -86,9 +86,9 @@ const TOOLBAR_ACTIONS: ToolbarAction[] = [
   {
     key: 'table',
     label: '⊞',
-    title: '4 列紧凑表格 <table bordered striped compact>',
+    title: '紧凑双列表格 <table bordered striped compact>（可自由扩展列数）',
     insert:
-      '\n<table bordered striped compact>\n<tr><td>⚙️\u00A0字段1</td><td><b>值1</b></td><td>⏱️\u00A0字段2</td><td><b>值2</b></td></tr>\n<tr><td>📋\u00A0宽行</td><td colspan="3">跨三列内容</td></tr>\n</table>\n',
+      '\n<table bordered striped compact>\n<tr><td>⚙️\u00A0字段1</td><td><b>值1</b></td></tr>\n<tr><td>🎞️\u00A0字段2</td><td><code>值2</code></td></tr>\n</table>\n',
     richOnly: true,
   },
   {

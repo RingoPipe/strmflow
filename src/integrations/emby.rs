@@ -1,5 +1,5 @@
 pub use crate::models::EmbyLibraryBrief;
-use crate::models::{DownstreamChangeEvent, EmbyServerConfig};
+use crate::models::{parse_media_specs, DownstreamChangeEvent, EmbyServerConfig, ParsedMediaSpecs};
 use crate::outbound::truncate_body_for_log;
 use crate::path_utils::parent_slash_path;
 use anyhow::{bail, Result};
@@ -1205,13 +1205,27 @@ pub(crate) fn parse_emby_media_card_from_payload(
         }
     }
 
+    let raw_lib_name = payload
+        .get("LibraryName")
+        .or_else(|| item.get("LibraryName"))
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .unwrap_or_default()
+        .to_string();
+
+    let mut specs = extract_media_specs_from_emby_item(item);
+    specs.merge_fallback(parse_media_specs(&item_path));
+    if specs.release_group.is_empty() {
+        specs.merge_fallback(parse_media_specs(item_name));
+    }
+
     let card = EmbyMediaNotifyCard {
         media_kind,
         title,
         episode_label,
         year,
         rating,
-        library_name: String::new(),
+        library_name: raw_lib_name,
         tmdb_id,
         imdb_id,
         overview,
@@ -1222,10 +1236,118 @@ pub(crate) fn parse_emby_media_card_from_payload(
         series_id: series_id.clone(),
         season_number: parent_idx,
         episode_numbers,
+        resolution: specs.resolution,
+        media_source: specs.source,
+        video_codec: specs.video_codec,
+        hdr_range: specs.hdr_range,
+        bit_depth: specs.bit_depth,
+        audio_codec: specs.audio_codec,
+        release_group: specs.release_group,
         poster_bytes,
         poster_content_type,
     };
     (card, item_id, series_id)
+}
+
+fn extract_media_specs_from_emby_item(item: &serde_json::Value) -> ParsedMediaSpecs {
+    let mut specs = ParsedMediaSpecs::default();
+    let streams = item
+        .get("MediaSources")
+        .and_then(|v| v.as_array())
+        .and_then(|a| a.first())
+        .and_then(|src| src.get("MediaStreams"))
+        .or_else(|| item.get("MediaStreams"))
+        .and_then(|v| v.as_array());
+    let Some(streams) = streams else {
+        return specs;
+    };
+    for st in streams {
+        let st_type = st.get("Type").and_then(|v| v.as_str()).unwrap_or_default();
+        if st_type.eq_ignore_ascii_case("Video") && specs.video_codec.is_empty() {
+            let width = st.get("Width").and_then(|v| v.as_u64()).unwrap_or(0);
+            let height = st.get("Height").and_then(|v| v.as_u64()).unwrap_or(0);
+            if width >= 3600 || height >= 2000 {
+                specs.resolution = "2160p".to_string();
+            } else if width >= 1800 || height >= 1000 {
+                specs.resolution = "1080p".to_string();
+            } else if width >= 1200 || height >= 700 {
+                specs.resolution = "720p".to_string();
+            }
+            let codec = st
+                .get("Codec")
+                .and_then(|v| v.as_str())
+                .unwrap_or_default()
+                .to_ascii_lowercase();
+            specs.video_codec = match codec.as_str() {
+                "hevc" | "h265" => "HEVC".to_string(),
+                "h264" | "avc" => "AVC".to_string(),
+                "av1" => "AV1".to_string(),
+                "vp9" => "VP9".to_string(),
+                other if !other.is_empty() => other.to_ascii_uppercase(),
+                _ => String::new(),
+            };
+            let vrange = st
+                .get("VideoRange")
+                .and_then(|v| v.as_str())
+                .unwrap_or_default();
+            let vrange_title = st
+                .get("DisplayTitle")
+                .and_then(|v| v.as_str())
+                .unwrap_or_default();
+            let combined_hdr = format!("{} {}", vrange, vrange_title).to_ascii_lowercase();
+            if combined_hdr.contains("dolby") || combined_hdr.contains("dovi") {
+                specs.hdr_range = "DoVi".to_string();
+            } else if combined_hdr.contains("hdr10+") {
+                specs.hdr_range = "HDR10+".to_string();
+            } else if combined_hdr.contains("hdr") {
+                specs.hdr_range = "HDR".to_string();
+            } else if combined_hdr.contains("hlg") {
+                specs.hdr_range = "HLG".to_string();
+            }
+            if let Some(bd) = st.get("BitDepth").and_then(|v| v.as_u64()) {
+                if bd >= 10 {
+                    specs.bit_depth = format!("{}bit", bd);
+                }
+            }
+        } else if st_type.eq_ignore_ascii_case("Audio") && specs.audio_codec.is_empty() {
+            let codec = st
+                .get("Codec")
+                .and_then(|v| v.as_str())
+                .unwrap_or_default()
+                .to_ascii_lowercase();
+            let title = st
+                .get("DisplayTitle")
+                .and_then(|v| v.as_str())
+                .unwrap_or_default()
+                .to_ascii_lowercase();
+            specs.audio_codec = if codec.contains("truehd") && title.contains("atmos") {
+                "TrueHD Atmos".to_string()
+            } else if codec.contains("truehd") {
+                "TrueHD".to_string()
+            } else if codec == "eac3" && title.contains("atmos") {
+                "DDP Atmos".to_string()
+            } else if codec == "eac3" {
+                "DDP".to_string()
+            } else if codec == "ac3" {
+                "AC3".to_string()
+            } else if codec == "flac" {
+                "FLAC".to_string()
+            } else if codec == "aac" {
+                "AAC".to_string()
+            } else if codec == "opus" {
+                "Opus".to_string()
+            } else if codec.starts_with("dts") {
+                if title.contains("hd ma") {
+                    "DTS-HD MA".to_string()
+                } else {
+                    "DTS".to_string()
+                }
+            } else {
+                String::new()
+            };
+        }
+    }
+    specs
 }
 
 fn match_library_name_for_path(item_path: &str, folders: &[(String, String)]) -> String {
@@ -1240,9 +1362,11 @@ fn match_library_name_for_path(item_path: &str, folders: &[(String, String)]) ->
         if trimmed.is_empty() || lib_name.trim().is_empty() {
             continue;
         }
-        let matches = norm_item == trimmed
-            || norm_item
-                .strip_prefix(trimmed)
+        let norm_item_low = norm_item.to_ascii_lowercase();
+        let trimmed_low = trimmed.to_ascii_lowercase();
+        let matches = norm_item_low == trimmed_low
+            || norm_item_low
+                .strip_prefix(&trimmed_low)
                 .is_some_and(|rest| rest.starts_with('/'));
         if matches && best.is_none_or(|(len, _)| trimmed.len() > len) {
             best = Some((trimmed.len(), lib_name.trim()));
@@ -1298,6 +1422,33 @@ async fn resolve_emby_library_name(client: &EmbyClient<'_>, item_path: &str) -> 
     String::new()
 }
 
+async fn resolve_emby_library_name_via_ancestors(client: &EmbyClient<'_>, item_id: &str) -> String {
+    if item_id.trim().is_empty() {
+        return String::new();
+    }
+    let path = format!("/emby/Items/{}/Ancestors", item_id.trim());
+    let Some(arr) = client
+        .get_json_opt::<Vec<serde_json::Value>>(&path, &[], Duration::from_secs(5))
+        .await
+    else {
+        return String::new();
+    };
+    for anc in &arr {
+        let typ = anc.get("Type").and_then(|v| v.as_str()).unwrap_or_default();
+        if typ.eq_ignore_ascii_case("CollectionFolder") {
+            if let Some(name) = anc
+                .get("Name")
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                return name.to_string();
+            }
+        }
+    }
+    String::new()
+}
+
 pub(super) async fn enrich_emby_media_card(
     dispatcher: &IntegrationDispatcher,
     servers: &[EmbyServerConfig],
@@ -1348,7 +1499,7 @@ pub(super) async fn enrich_emby_media_card(
                     ("Ids", primary_id),
                     (
                         "Fields",
-                        "Overview,ProviderIds,Path,CommunityRating,ProductionYear",
+                        "Overview,ProviderIds,Path,CommunityRating,ProductionYear,MediaSources",
                     ),
                 ],
                 Duration::from_secs(5),
@@ -1394,12 +1545,42 @@ pub(super) async fn enrich_emby_media_card(
                         card.item_path = p.trim().to_string();
                     }
                 }
+                let mut fetched_specs = extract_media_specs_from_emby_item(it);
+                fetched_specs.merge_fallback(parse_media_specs(&card.item_path));
+                let mut cur_specs = ParsedMediaSpecs {
+                    resolution: card.resolution.clone(),
+                    source: card.media_source.clone(),
+                    video_codec: card.video_codec.clone(),
+                    hdr_range: card.hdr_range.clone(),
+                    bit_depth: card.bit_depth.clone(),
+                    audio_codec: card.audio_codec.clone(),
+                    release_group: card.release_group.clone(),
+                };
+                cur_specs.merge_fallback(fetched_specs);
+                card.resolution = cur_specs.resolution;
+                card.media_source = cur_specs.source;
+                card.video_codec = cur_specs.video_codec;
+                card.hdr_range = cur_specs.hdr_range;
+                card.bit_depth = cur_specs.bit_depth;
+                card.audio_codec = cur_specs.audio_codec;
+                card.release_group = cur_specs.release_group;
             }
         }
     }
 
     if card.library_name.is_empty() && !card.item_path.is_empty() {
         card.library_name = resolve_emby_library_name(&client, &card.item_path).await;
+    }
+    if card.library_name.is_empty() {
+        for cand in [item_id.as_str(), primary_id] {
+            if !cand.is_empty() {
+                let name = resolve_emby_library_name_via_ancestors(&client, cand).await;
+                if !name.is_empty() {
+                    card.library_name = name;
+                    break;
+                }
+            }
+        }
     }
 
     if card.poster_bytes.is_none() {

@@ -52,6 +52,13 @@ pub struct EmbyMediaNotifyCard {
     pub series_id: String,
     pub season_number: Option<u32>,
     pub episode_numbers: Vec<u32>,
+    pub resolution: String,
+    pub media_source: String,
+    pub video_codec: String,
+    pub hdr_range: String,
+    pub bit_depth: String,
+    pub audio_codec: String,
+    pub release_group: String,
     pub poster_bytes: Option<Vec<u8>>,
     pub poster_content_type: Option<&'static str>,
 }

@@ -665,18 +665,42 @@ pub(super) fn build_wechat_emby_payload(
         }
     };
 
+    let mut specs = crate::models::ParsedMediaSpecs {
+        resolution: card.resolution.trim().to_string(),
+        source: card.media_source.trim().to_string(),
+        video_codec: card.video_codec.trim().to_string(),
+        hdr_range: card.hdr_range.trim().to_string(),
+        bit_depth: card.bit_depth.trim().to_string(),
+        audio_codec: card.audio_codec.trim().to_string(),
+        release_group: card.release_group.trim().to_string(),
+    };
+    if !card.item_path.trim().is_empty() {
+        specs.merge_fallback(crate::models::parse_media_specs(&card.item_path));
+    }
+    let specs_line = specs.summary_line();
+    let spec_badge = match (specs_line.is_empty(), specs.release_group.is_empty()) {
+        (false, false) => format!("{} · {}", specs_line, specs.release_group),
+        (false, true) => specs_line,
+        (true, false) => specs.release_group.clone(),
+        (true, true) => String::new(),
+    };
+
     if kind == "news"
         || (kind == "auto" && (!link.is_empty() || !wc.default_pic_url.trim().is_empty()))
     {
         let mut desc_parts: Vec<String> = Vec::new();
-        let mut meta = vec![format!("类型：{}", kind_cn)];
-        if !rating.is_empty() {
-            meta.push(format!("评分：{}", rating));
-        }
+        let mut meta = Vec::new();
         if !card.library_name.trim().is_empty() {
             meta.push(format!("媒体库：{}", card.library_name.trim()));
         }
+        meta.push(format!("类型：{}", kind_cn));
+        if !rating.is_empty() {
+            meta.push(format!("评分：{}", rating));
+        }
         desc_parts.push(meta.join(" · "));
+        if !spec_badge.is_empty() {
+            desc_parts.push(format!("规格：{}", spec_badge));
+        }
         if !card.overview.trim().is_empty() {
             desc_parts.push(truncate_chars_with_ellipsis(card.overview.trim(), 140));
         }
@@ -689,17 +713,23 @@ pub(super) fn build_wechat_emby_payload(
     }
 
     let mut lines = vec![format!("### {} {} · 新入库", icon, header_name)];
-    let mut meta = Vec::new();
-    if !rating.is_empty() {
-        meta.push(format!("⭐ 评分：<font color=\"info\">{}</font>", rating));
-    }
-    meta.push(format!("📂 分类：**{}**", kind_cn));
-    lines.push(format!("> {}", meta.join(" · ")));
     if !card.library_name.trim().is_empty() {
-        lines.push(format!("> 🗂️ 媒体库：{}", card.library_name.trim()));
+        lines.push(format!(
+            "> 📂 媒体库：**{}** · {}",
+            card.library_name.trim(),
+            kind_cn
+        ));
+    } else {
+        lines.push(format!("> 📂 分类：**{}**", kind_cn));
+    }
+    if !rating.is_empty() {
+        lines.push(format!("> ⭐ 评分：<font color=\"info\">{}</font>", rating));
+    }
+    if !spec_badge.is_empty() {
+        lines.push(format!("> 🎞️ 规格：`{}`", spec_badge));
     }
     if !card.tmdb_id.trim().is_empty() {
-        lines.push(format!("> 🎬 TMDB：`{}`", card.tmdb_id.trim()));
+        lines.push(format!("> 🔗 TMDB：`{}`", card.tmdb_id.trim()));
     }
     if !card.overview.trim().is_empty() {
         lines.push(String::new());

@@ -496,7 +496,7 @@ impl IntegrationDispatcher {
                 proxy_client,
                 category,
                 title,
-                stats,
+                stats: Box::new(stats),
                 events,
             },
         );
