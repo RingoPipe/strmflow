@@ -1,4 +1,5 @@
 import { type SetStateAction, useCallback, useEffect, useRef, useState } from 'react';
+import { getBrandIcon, syncDocumentFavicon } from '../stores/brandIconStore';
 
 const THEME_STORAGE_KEY = 'strmflow_theme';
 const DARK_MEDIA_QUERY = '(prefers-color-scheme: dark)';
@@ -44,6 +45,7 @@ function applyThemeToDocument(isDark: boolean): void {
   if (meta) {
     meta.setAttribute('content', isDark ? DARK_THEME_COLOR : LIGHT_THEME_COLOR);
   }
+  syncDocumentFavicon(getBrandIcon(), isDark);
 }
 
 export function useTheme() {

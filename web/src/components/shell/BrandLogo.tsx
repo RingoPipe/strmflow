@@ -1,10 +1,34 @@
 import { memo } from 'react';
 import { useBrandIcon } from '../../stores/brandIconStore';
-import { getBrandIconPreset, type BrandIconId } from './brandIcons';
+import { getBrandIconPreset, type BrandIconId, type BrandIconPalette } from './brandIcons';
 
 interface BrandLogoProps {
   className?: string;
   variant?: BrandIconId;
+}
+
+function renderPaletteGroup(palette: BrandIconPalette, className: string) {
+  return (
+    <g className={className}>
+      {palette.border ? (
+        <rect
+          x="1"
+          y="1"
+          width="62"
+          height="62"
+          rx="14"
+          fill={palette.bg}
+          stroke={palette.border}
+          strokeWidth="2"
+        />
+      ) : (
+        <rect width="64" height="64" rx="15" fill={palette.bg} />
+      )}
+      {palette.paths.map((item, idx) => (
+        <path key={idx} d={item.d} fill={item.fill} />
+      ))}
+    </g>
+  );
 }
 
 export const BrandLogo = memo(function BrandLogo({
@@ -23,10 +47,8 @@ export const BrandLogo = memo(function BrandLogo({
       data-brand-icon={preset.id}
       className={`shrink-0 ${className}`}
     >
-      <rect width="64" height="64" rx="15" fill={preset.bg} />
-      {preset.paths.map((item, idx) => (
-        <path key={idx} d={item.d} fill={item.fill} />
-      ))}
+      {renderPaletteGroup(preset.light, 'dark:hidden')}
+      {renderPaletteGroup(preset.dark, 'hidden dark:inline')}
     </svg>
   );
 });
