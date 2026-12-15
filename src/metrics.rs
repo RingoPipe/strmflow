@@ -294,6 +294,7 @@ pub fn pool_error_kind_label(kind: PoolErrorKind) -> &'static str {
         PoolErrorKind::DownloadQuota => "download_quota",
         PoolErrorKind::AuthDead => "auth_dead",
         PoolErrorKind::DriveDenied => "drive_denied",
+        PoolErrorKind::WriteDenied => "write_denied",
         PoolErrorKind::Transient => "transient",
         PoolErrorKind::Fatal => "fatal",
     }

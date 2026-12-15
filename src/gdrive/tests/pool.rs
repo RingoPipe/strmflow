@@ -329,3 +329,615 @@ async fn test_classify_error_401_and_midstream_transient_errors() {
         PoolErrorKind::Transient
     );
 }
+
+#[test]
+fn test_classify_error_for_op_read_vs_write_and_precedence() {
+    for msg in [
+        "Google Drive API 返回错误 (HTTP 403)：Forbidden",
+        "上传元数据文件失败 (HTTP 403)：Forbidden",
+        "Resumable upload initiation failed (403 Forbidden): insufficientFilePermissions",
+        "insufficientFilePermissions",
+    ] {
+        assert_eq!(
+            GoogleDriveHub::classify_error_for_op(msg, true),
+            PoolErrorKind::WriteDenied,
+            "expected WriteDenied on write for: {}",
+            msg
+        );
+        assert_eq!(
+            GoogleDriveHub::classify_error_for_op(msg, false),
+            PoolErrorKind::DriveDenied,
+            "expected DriveDenied on read for: {}",
+            msg
+        );
+    }
+
+    for msg in [
+        "Google Drive API 返回错误 (HTTP 404)：File not found",
+        "Resumable upload session expired or gone (404 Not Found): gone",
+        "teamDriveFileNotFound",
+    ] {
+        assert_eq!(
+            GoogleDriveHub::classify_error_for_op(msg, true),
+            PoolErrorKind::Fatal,
+            "write 404 must not classify as drive/write denial: {}",
+            msg
+        );
+        assert_eq!(
+            GoogleDriveHub::classify_error_for_op(msg, false),
+            PoolErrorKind::DriveDenied,
+            "read 404 must remain DriveDenied: {}",
+            msg
+        );
+    }
+
+    // Auth and quota errors still take precedence over HTTP 403 on writes.
+    assert_eq!(
+        GoogleDriveHub::classify_error_for_op(
+            "Google Drive API 返回错误 (HTTP 403)：userRateLimitExceeded",
+            true
+        ),
+        PoolErrorKind::RateLimited
+    );
+    assert_eq!(
+        GoogleDriveHub::classify_error_for_op(
+            "Google Drive API 返回错误 (HTTP 403)：dailyLimitExceeded",
+            true
+        ),
+        PoolErrorKind::DailyQuota
+    );
+    assert_eq!(
+        GoogleDriveHub::classify_error_for_op("HTTP 401 Unauthorized", true),
+        PoolErrorKind::AuthDead
+    );
+}
+
+#[tokio::test]
+async fn test_write_denied_isolation_ttl_expiry_and_reset() {
+    let hub = GoogleDriveHub::new("", 20.0).unwrap();
+    let a1 = make_acc("w-a1", false);
+    let a2 = make_acc("w-a2", false);
+    let accts = vec![a1.clone(), a2.clone()];
+    let empty = HashSet::new();
+
+    // WriteDenied blocks writes on d1 only; reads on d1 and writes on d2 stay eligible.
+    hub.record_pool_error(
+        "w-a1",
+        "d1",
+        PoolErrorKind::WriteDenied,
+        15,
+        "HTTP 403 insufficientFilePermissions",
+    );
+
+    let snaps = hub.get_account_health_snapshots(&accts);
+    let snap_a1 = snaps.iter().find(|s| s.account_id == "w-a1").unwrap();
+    assert!(
+        snap_a1.denied_drives.is_empty(),
+        "WriteDenied must not populate AccountHealthSnapshot::denied_drives"
+    );
+
+    assert_eq!(
+        hub.select_from_pool(
+            "p-split",
+            PoolScheduleStrategy::Failover,
+            &accts,
+            "d1",
+            &empty,
+            false
+        )
+        .unwrap()
+        .id,
+        "w-a1"
+    );
+    assert_eq!(
+        hub.select_from_pool(
+            "p-split",
+            PoolScheduleStrategy::Failover,
+            &accts,
+            "d1",
+            &empty,
+            true
+        )
+        .unwrap()
+        .id,
+        "w-a2"
+    );
+    assert_eq!(
+        hub.select_from_pool(
+            "p-split",
+            PoolScheduleStrategy::Failover,
+            &accts,
+            "d2",
+            &empty,
+            true
+        )
+        .unwrap()
+        .id,
+        "w-a1"
+    );
+
+    // invalidate_account_cache clears both read and write denials.
+    hub.record_pool_error("w-a1", "d2", PoolErrorKind::DriveDenied, 15, "HTTP 403");
+    hub.invalidate_account_cache("w-a1");
+    assert_eq!(
+        hub.select_from_pool(
+            "p-split",
+            PoolScheduleStrategy::Failover,
+            &accts,
+            "d1",
+            &empty,
+            true
+        )
+        .unwrap()
+        .id,
+        "w-a1"
+    );
+    assert_eq!(
+        hub.select_from_pool(
+            "p-split",
+            PoolScheduleStrategy::Failover,
+            &accts,
+            "d2",
+            &empty,
+            false
+        )
+        .unwrap()
+        .id,
+        "w-a1"
+    );
+
+    // Expired read and write denials recover automatically without reset_accounts_health.
+    hub.set_drive_denial_ttl(Duration::from_millis(25));
+    hub.record_pool_error("w-a1", "d1", PoolErrorKind::DriveDenied, 15, "HTTP 403");
+    hub.record_pool_error("w-a2", "d1", PoolErrorKind::WriteDenied, 15, "HTTP 403");
+
+    assert_eq!(
+        hub.select_from_pool(
+            "p-ttl",
+            PoolScheduleStrategy::Failover,
+            &accts,
+            "d1",
+            &empty,
+            false
+        )
+        .unwrap()
+        .id,
+        "w-a2"
+    );
+    assert!(hub
+        .select_from_pool(
+            "p-ttl",
+            PoolScheduleStrategy::Failover,
+            &accts,
+            "d1",
+            &empty,
+            true
+        )
+        .is_none());
+
+    tokio::time::sleep(Duration::from_millis(45)).await;
+
+    let snaps_after = hub.get_account_health_snapshots(&accts);
+    assert!(snaps_after
+        .iter()
+        .find(|s| s.account_id == "w-a1")
+        .unwrap()
+        .denied_drives
+        .is_empty());
+    assert_eq!(
+        hub.select_from_pool(
+            "p-ttl",
+            PoolScheduleStrategy::Failover,
+            &accts,
+            "d1",
+            &empty,
+            false
+        )
+        .unwrap()
+        .id,
+        "w-a1"
+    );
+    assert_eq!(
+        hub.select_from_pool(
+            "p-ttl",
+            PoolScheduleStrategy::Failover,
+            &accts,
+            "d1",
+            &empty,
+            true
+        )
+        .unwrap()
+        .id,
+        "w-a1"
+    );
+}
+
+#[tokio::test]
+async fn test_pooled_write_wrappers_http_403_and_404_do_not_poison_reads() {
+    use axum::extract::{Path as AxumPath, Query, State};
+    use axum::http::{HeaderMap, StatusCode};
+    use axum::response::IntoResponse;
+    use axum::routing::{get, post};
+    use axum::Router;
+    use std::collections::HashMap as StdHashMap;
+
+    #[derive(Default)]
+    struct WriteMockState {
+        mode: Mutex<StatusCode>,
+        base_url: Mutex<String>,
+    }
+
+    fn bearer_tok(headers: &HeaderMap) -> String {
+        headers
+            .get(axum::http::header::AUTHORIZATION)
+            .and_then(|v| v.to_str().ok())
+            .and_then(|s| s.strip_prefix("Bearer "))
+            .unwrap_or("")
+            .to_string()
+    }
+
+    async fn mock_download(
+        AxumPath(_id): AxumPath<String>,
+        headers: HeaderMap,
+    ) -> impl IntoResponse {
+        let tok = bearer_tok(&headers);
+        (StatusCode::OK, format!("bytes-from-{}", tok).into_bytes())
+    }
+
+    async fn mock_patch_file(
+        State(st): State<Arc<WriteMockState>>,
+        AxumPath(id): AxumPath<String>,
+        headers: HeaderMap,
+    ) -> impl IntoResponse {
+        let tok = bearer_tok(&headers);
+        if tok == "tok_viewer" {
+            let code = *st.mode.lock();
+            let msg = if code == StatusCode::FORBIDDEN {
+                r#"{"error":{"code":403,"message":"insufficientFilePermissions"}}"#
+            } else {
+                r#"{"error":{"code":404,"message":"File not found"}}"#
+            };
+            return (code, msg.to_string());
+        }
+        (StatusCode::OK, format!(r#"{{"id":"{}","name":"ok"}}"#, id))
+    }
+
+    async fn mock_create_folder(
+        State(st): State<Arc<WriteMockState>>,
+        headers: HeaderMap,
+    ) -> impl IntoResponse {
+        let tok = bearer_tok(&headers);
+        if tok == "tok_viewer" {
+            let code = *st.mode.lock();
+            let msg = if code == StatusCode::FORBIDDEN {
+                r#"{"error":{"code":403,"message":"Forbidden"}}"#
+            } else {
+                r#"{"error":{"code":404,"message":"File not found"}}"#
+            };
+            return (code, msg.to_string());
+        }
+        (
+            StatusCode::OK,
+            r#"{"id":"folder_new","name":"Sub","mimeType":"application/vnd.google-apps.folder","parents":["p0"]}"#.to_string(),
+        )
+    }
+
+    async fn mock_upload(
+        State(st): State<Arc<WriteMockState>>,
+        Query(q): Query<StdHashMap<String, String>>,
+        headers: HeaderMap,
+    ) -> impl IntoResponse {
+        let tok = bearer_tok(&headers);
+        if tok == "tok_viewer" {
+            let code = *st.mode.lock();
+            let msg = if code == StatusCode::FORBIDDEN {
+                r#"{"error":{"code":403,"message":"insufficientFilePermissions"}}"#
+            } else {
+                r#"{"error":{"code":404,"message":"File not found"}}"#
+            };
+            return (code, HeaderMap::new(), msg.to_string());
+        }
+        if q.get("uploadType").map(String::as_str) == Some("resumable") {
+            let mut resp_headers = HeaderMap::new();
+            let loc = format!("{}/resumable/session_ok", *st.base_url.lock());
+            resp_headers.insert(axum::http::header::LOCATION, loc.parse().unwrap());
+            return (StatusCode::OK, resp_headers, String::new());
+        }
+        (
+            StatusCode::OK,
+            HeaderMap::new(),
+            r#"{"id":"meta_new","name":"a.nfo","mimeType":"text/plain","parents":["p0"],"size":"2"}"#
+                .to_string(),
+        )
+    }
+
+    async fn mock_resumable_put() -> impl IntoResponse {
+        (
+            StatusCode::OK,
+            r#"{"id":"up_new","name":"up.bin","mimeType":"application/octet-stream","parents":["p0"],"size":"5"}"#,
+        )
+    }
+
+    let state = Arc::new(WriteMockState {
+        mode: Mutex::new(StatusCode::FORBIDDEN),
+        base_url: Mutex::new(String::new()),
+    });
+    let router = Router::new()
+        .route(
+            "/drive/v3/files/:id",
+            get(mock_download).patch(mock_patch_file),
+        )
+        .route("/drive/v3/files", post(mock_create_folder))
+        .route("/upload/drive/v3/files", post(mock_upload))
+        .route(
+            "/resumable/session_ok",
+            axum::routing::put(mock_resumable_put),
+        )
+        .with_state(state.clone());
+
+    let base_url = spawn_axum_mock_server(router).await;
+    *state.base_url.lock() = base_url.clone();
+
+    let tmp_dir = tempfile::tempdir().unwrap();
+    let upload_src = tmp_dir.path().join("payload.bin");
+    std::fs::write(&upload_src, b"hello").unwrap();
+
+    let viewer = make_acc("viewer", false);
+    let writer = make_acc("writer", false);
+    let pool = vec![viewer.clone(), writer.clone()];
+    let empty = HashSet::new();
+
+    for op_name in [
+        "trash",
+        "rename",
+        "move",
+        "upload_metadata",
+        "upload_resumable",
+        "create_folder",
+    ] {
+        *state.mode.lock() = StatusCode::FORBIDDEN;
+        let hub = GoogleDriveHub::new_with_base_urls("", 200.0, &base_url, &base_url).unwrap();
+        hub.seed_access_token(&viewer.id, "tok_viewer");
+        hub.seed_access_token(&writer.id, "tok_writer");
+
+        let ctx = PoolCallCtx {
+            candidates: &pool,
+            pool_key: "p-write-403",
+            strategy: PoolScheduleStrategy::Failover,
+            cooldown_base_secs: 10,
+        };
+        match op_name {
+            "trash" => {
+                hub.trash_file_pooled(
+                    &pool,
+                    "p-write-403",
+                    PoolScheduleStrategy::Failover,
+                    10,
+                    "d1",
+                    "f1",
+                )
+                .await
+                .expect("trash should fail over to writer");
+            }
+            "rename" => {
+                hub.rename_file_pooled(ctx, "d1", "f1", "new.mkv")
+                    .await
+                    .expect("rename should fail over to writer");
+            }
+            "move" => {
+                hub.move_file_parent_pooled(ctx, "d1", "f1", "p0", "p1")
+                    .await
+                    .expect("move should fail over to writer");
+            }
+            "upload_metadata" => {
+                hub.upload_metadata_file_pooled(
+                    &pool,
+                    "p-write-403",
+                    PoolScheduleStrategy::Failover,
+                    10,
+                    "d1",
+                    "p0",
+                    None,
+                    "a.nfo",
+                    b"hi",
+                )
+                .await
+                .expect("metadata upload should fail over to writer");
+            }
+            "upload_resumable" => {
+                hub.upload_file_resumable_pooled(
+                    &pool,
+                    "p-write-403",
+                    PoolScheduleStrategy::Failover,
+                    10,
+                    "d1",
+                    "p0",
+                    None,
+                    "up.bin",
+                    &upload_src,
+                )
+                .await
+                .expect("resumable upload should fail over to writer");
+            }
+            "create_folder" => {
+                hub.create_folder_pooled(
+                    &pool,
+                    "p-write-403",
+                    PoolScheduleStrategy::Failover,
+                    10,
+                    "d1",
+                    "p0",
+                    "Sub",
+                )
+                .await
+                .expect("create_folder should fail over to writer");
+            }
+            _ => unreachable!(),
+        }
+
+        let snaps = hub.get_account_health_snapshots(&pool);
+        let viewer_snap = snaps.iter().find(|s| s.account_id == "viewer").unwrap();
+        assert!(
+            viewer_snap.denied_drives.is_empty(),
+            "op {} HTTP 403 must leave denied_drives empty, got {:?}",
+            op_name,
+            viewer_snap.denied_drives
+        );
+        assert_eq!(
+            hub.select_from_pool(
+                "p-read-check",
+                PoolScheduleStrategy::Failover,
+                &pool,
+                "d1",
+                &empty,
+                false
+            )
+            .unwrap()
+            .id,
+            "viewer",
+            "op {} HTTP 403 must keep viewer eligible for reads",
+            op_name
+        );
+        assert_eq!(
+            hub.select_from_pool(
+                "p-write-check",
+                PoolScheduleStrategy::Failover,
+                &pool,
+                "d1",
+                &empty,
+                true
+            )
+            .unwrap()
+            .id,
+            "writer",
+            "op {} HTTP 403 must skip viewer for future writes on d1",
+            op_name
+        );
+        let dl = hub
+            .download_file_bytes_pooled(
+                std::slice::from_ref(&viewer),
+                "p-dl-check",
+                PoolScheduleStrategy::Failover,
+                10,
+                "d1",
+                "f1",
+            )
+            .await
+            .expect("viewer must still download bytes on d1 after write 403");
+        assert_eq!(dl, b"bytes-from-tok_viewer");
+    }
+
+    // HTTP 404 on pooled write wrappers must not poison read_denied_drives or write_denied_drives.
+    *state.mode.lock() = StatusCode::NOT_FOUND;
+    for op_name in [
+        "trash",
+        "rename",
+        "move",
+        "upload_metadata",
+        "upload_resumable",
+        "create_folder",
+    ] {
+        let hub = GoogleDriveHub::new_with_base_urls("", 200.0, &base_url, &base_url).unwrap();
+        hub.seed_access_token(&viewer.id, "tok_viewer");
+        let single = std::slice::from_ref(&viewer);
+        let ctx = PoolCallCtx {
+            candidates: single,
+            pool_key: "p-write-404",
+            strategy: PoolScheduleStrategy::Failover,
+            cooldown_base_secs: 10,
+        };
+        let res_is_err = match op_name {
+            "trash" => hub
+                .trash_file_pooled(
+                    single,
+                    "p-write-404",
+                    PoolScheduleStrategy::Failover,
+                    10,
+                    "d1",
+                    "f404",
+                )
+                .await
+                .is_err(),
+            "rename" => hub
+                .rename_file_pooled(ctx, "d1", "f404", "new.mkv")
+                .await
+                .is_err(),
+            "move" => hub
+                .move_file_parent_pooled(ctx, "d1", "f404", "p0", "p1")
+                .await
+                .is_err(),
+            "upload_metadata" => hub
+                .upload_metadata_file_pooled(
+                    single,
+                    "p-write-404",
+                    PoolScheduleStrategy::Failover,
+                    10,
+                    "d1",
+                    "p0",
+                    None,
+                    "a.nfo",
+                    b"hi",
+                )
+                .await
+                .is_err(),
+            "upload_resumable" => hub
+                .upload_file_resumable_pooled(
+                    single,
+                    "p-write-404",
+                    PoolScheduleStrategy::Failover,
+                    10,
+                    "d1",
+                    "p0",
+                    None,
+                    "up.bin",
+                    &upload_src,
+                )
+                .await
+                .is_err(),
+            "create_folder" => hub
+                .create_folder_pooled(
+                    single,
+                    "p-write-404",
+                    PoolScheduleStrategy::Failover,
+                    10,
+                    "d1",
+                    "p0",
+                    "Sub",
+                )
+                .await
+                .is_err(),
+            _ => unreachable!(),
+        };
+        assert!(res_is_err, "op {} expected 404 error", op_name);
+        let snap = hub.get_account_health_snapshots(single).pop().unwrap();
+        assert!(snap.denied_drives.is_empty());
+        assert_eq!(
+            hub.select_from_pool(
+                "p-check",
+                PoolScheduleStrategy::Failover,
+                single,
+                "d1",
+                &empty,
+                false
+            )
+            .unwrap()
+            .id,
+            "viewer"
+        );
+        assert_eq!(
+            hub.select_from_pool(
+                "p-check",
+                PoolScheduleStrategy::Failover,
+                single,
+                "d1",
+                &empty,
+                true
+            )
+            .unwrap()
+            .id,
+            "viewer",
+            "op {} HTTP 404 must not poison write eligibility",
+            op_name
+        );
+    }
+}

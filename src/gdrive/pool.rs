@@ -68,6 +68,8 @@ pub struct PoolCallCtx<'a> {
     pub cooldown_base_secs: u64,
 }
 
+pub const DEFAULT_DRIVE_DENIAL_TTL: Duration = Duration::from_secs(15 * 60);
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PoolErrorKind {
     RateLimited,
@@ -75,6 +77,7 @@ pub enum PoolErrorKind {
     DownloadQuota,
     AuthDead,
     DriveDenied,
+    WriteDenied,
     Transient,
     Fatal,
 }
@@ -93,6 +96,10 @@ pub(in crate::gdrive) struct PooledCallOptions<'a> {
 
 impl GoogleDriveHub {
     pub fn classify_error(err_msg: &str) -> PoolErrorKind {
+        Self::classify_error_for_op(err_msg, false)
+    }
+
+    pub fn classify_error_for_op(err_msg: &str, require_write: bool) -> PoolErrorKind {
         let low = err_msg.to_ascii_lowercase();
         if low.contains("invalid_grant")
             || low.contains("unauthorized_client")
@@ -119,13 +126,21 @@ impl GoogleDriveHub {
         {
             return PoolErrorKind::RateLimited;
         }
-        if low.contains("http 403")
-            || low.contains("http 404")
+        let is_forbidden = low.contains("http 403")
             || low.contains("(403")
+            || low.contains("insufficientfilepermissions");
+        let is_not_found = low.contains("http 404")
             || low.contains("(404")
-            || low.contains("teamdrivefilenotfound")
-            || low.contains("insufficientfilepermissions")
-        {
+            || low.contains("teamdrivefilenotfound");
+        if require_write {
+            if is_forbidden {
+                return PoolErrorKind::WriteDenied;
+            }
+            // Write HTTP 404 (missing file or expired upload session) must not poison drive state.
+            if is_not_found {
+                return PoolErrorKind::Fatal;
+            }
+        } else if is_forbidden || is_not_found {
             return PoolErrorKind::DriveDenied;
         }
         if low.contains("http 5")
@@ -159,6 +174,8 @@ impl GoogleDriveHub {
     ) {
         crate::metrics::record_gdrive_pool_error(kind);
         {
+            let denial_ttl = self.drive_denial_ttl();
+            let now = Instant::now();
             let mut pool = self.inner.pool.lock();
             let st = pool.health.entry(account_id.to_string()).or_default();
             let base = cooldown_base_secs.max(5);
@@ -166,25 +183,34 @@ impl GoogleDriveHub {
                 PoolErrorKind::RateLimited => {
                     let shift = st.consecutive_failures.saturating_sub(1).min(2);
                     let secs = (base * (1u64 << (shift * 2))).min(300);
-                    st.cooldown_until = Some(Instant::now() + Duration::from_secs(secs));
+                    st.cooldown_until = Some(now + Duration::from_secs(secs));
                 }
                 PoolErrorKind::DailyQuota => {
-                    st.cooldown_until = Some(Instant::now() + Duration::from_secs(3600));
+                    st.cooldown_until = Some(now + Duration::from_secs(3600));
                 }
                 PoolErrorKind::DownloadQuota => {
-                    st.cooldown_until = Some(Instant::now() + Duration::from_secs(base * 2));
+                    st.cooldown_until = Some(now + Duration::from_secs(base * 2));
                 }
                 PoolErrorKind::AuthDead => {
                     st.dead_reason = Some(raw_err.chars().take(180).collect());
                 }
                 PoolErrorKind::DriveDenied => {
                     if !drive_id.is_empty() {
-                        st.denied_drives.insert(drive_id.to_string());
+                        st.read_denied_drives.retain(|_, until| *until > now);
+                        st.read_denied_drives
+                            .insert(drive_id.to_string(), now + denial_ttl);
+                    }
+                }
+                PoolErrorKind::WriteDenied => {
+                    if !drive_id.is_empty() {
+                        st.write_denied_drives.retain(|_, until| *until > now);
+                        st.write_denied_drives
+                            .insert(drive_id.to_string(), now + denial_ttl);
                     }
                 }
                 PoolErrorKind::Transient => {
                     if st.consecutive_failures >= 3 {
-                        st.cooldown_until = Some(Instant::now() + Duration::from_secs(30));
+                        st.cooldown_until = Some(now + Duration::from_secs(30));
                     }
                 }
                 PoolErrorKind::Fatal => {}
@@ -192,6 +218,24 @@ impl GoogleDriveHub {
         }
         if kind == PoolErrorKind::AuthDead {
             self.inner.tokens.write().remove(account_id);
+        }
+    }
+
+    pub(in crate::gdrive) fn clear_drive_denial(
+        &self,
+        account_id: &str,
+        drive_id: &str,
+        clear_write: bool,
+    ) {
+        if drive_id.is_empty() {
+            return;
+        }
+        let mut pool = self.inner.pool.lock();
+        if let Some(st) = pool.health.get_mut(account_id) {
+            st.read_denied_drives.remove(drive_id);
+            if clear_write {
+                st.write_denied_drives.remove(drive_id);
+            }
         }
     }
 
@@ -214,11 +258,16 @@ impl GoogleDriveHub {
             .filter(|(_, a)| {
                 let st = pool.health.get(&a.id);
                 let is_dead = st.and_then(|s| s.dead_reason.as_ref()).is_some();
-                let is_denied = !drive_id.is_empty()
+                let is_read_denied = !drive_id.is_empty()
                     && st
-                        .map(|s| s.denied_drives.contains(drive_id))
-                        .unwrap_or(false);
-                !is_dead && !is_denied
+                        .and_then(|s| s.read_denied_drives.get(drive_id))
+                        .is_some_and(|&until| until > now);
+                let is_write_denied = require_write
+                    && !drive_id.is_empty()
+                    && st
+                        .and_then(|s| s.write_denied_drives.get(drive_id))
+                        .is_some_and(|&until| until > now);
+                !is_dead && !is_read_denied && !is_write_denied
             })
             .map(|(idx, _)| idx)
             .collect();
@@ -373,11 +422,12 @@ impl GoogleDriveHub {
             match op(candidates[idx].clone()).await {
                 Ok(val) => {
                     guard.mark_success();
+                    self.clear_drive_denial(acc_id, opts.drive_id, opts.require_writable);
                     return Ok(val);
                 }
                 Err(e) => {
                     let msg = format!("{:#}", e);
-                    let kind = Self::classify_error(&msg);
+                    let kind = Self::classify_error_for_op(&msg, opts.require_writable);
                     guard.mark_error();
                     let error_drive_id = if opts.record_drive_denied {
                         opts.drive_id
