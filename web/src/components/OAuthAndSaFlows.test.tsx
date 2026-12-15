@@ -13,6 +13,7 @@ describe('OAuthStudioPanel authorization & rclone import flows', () => {
     const user = userEvent.setup();
     const notify = vi.fn();
     const onRefreshAll = vi.fn().mockResolvedValue(undefined);
+    const onRefreshConfig = vi.fn().mockResolvedValue(undefined);
 
     const calls = installFetchRouter({
       'POST /api/oauth/url': () => ({
@@ -33,7 +34,7 @@ describe('OAuthStudioPanel authorization & rclone import flows', () => {
           accountHealth={[]}
           accountDriveRoles={[]}
           drives={[makeDrive()]}
-          onSaveConfig={vi.fn().mockResolvedValue(undefined)}
+          onRefreshConfig={onRefreshConfig}
           onRefreshAll={onRefreshAll}
           notify={notify}
         />
@@ -57,6 +58,9 @@ describe('OAuthStudioPanel authorization & rclone import flows', () => {
       '_blank',
       'noopener,noreferrer'
     );
+    await waitFor(() => {
+      expect(onRefreshConfig).toHaveBeenCalledTimes(1);
+    });
 
     // Exchange callback URL / code
     const codeInput = screen.getByPlaceholderText(/粘贴回调 URL/);
@@ -130,7 +134,7 @@ describe('OAuthStudioPanel authorization & rclone import flows', () => {
           accountHealth={[]}
           accountDriveRoles={[]}
           drives={[makeDrive()]}
-          onSaveConfig={vi.fn().mockResolvedValue(undefined)}
+          onRefreshConfig={vi.fn().mockResolvedValue(undefined)}
           onRefreshAll={onRefreshAll}
           notify={notify}
         />

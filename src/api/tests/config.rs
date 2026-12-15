@@ -2258,7 +2258,7 @@ async fn test_put_config_legacy_partial_backup_preserves_secrets() {
         .oneshot(
             Request::builder()
                 .method("PUT")
-                .uri("/api/config")
+                .uri("/api/config?restore=true")
                 .header(header::CONTENT_TYPE, "application/json")
                 .header(header::AUTHORIZATION, "Bearer existing-api-token-999")
                 .body(Body::from(legacy_backup.to_string()))
@@ -2508,6 +2508,148 @@ async fn test_brand_icon_normalization_and_auth_status_exposure() {
         .unwrap();
     let json: serde_json::Value = serde_json::from_slice(&body).unwrap();
     assert_eq!(json["brand_icon"], "monochrome-loop");
+
+    state.coord.shutdown_log_writer().await;
+}
+
+#[tokio::test]
+async fn test_put_config_preserves_file_manager_roots_from_fm_api_and_restore_updates_them() {
+    use tower::ServiceExt;
+
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let media_tmp = tempfile::tempdir().expect("media tempdir");
+    let custom_root = media_tmp.path().join("movies");
+    let restored_root = media_tmp.path().join("restored");
+    std::fs::create_dir_all(&custom_root).unwrap();
+    std::fs::create_dir_all(&restored_root).unwrap();
+
+    let mut init_cfg = AppConfig::default();
+    init_cfg.logging.log_save_enabled = false;
+    init_cfg.auth.enabled = true;
+    init_cfg.auth.api_token = "fm-roots-guard-token".into();
+    let state = build_test_api_state(tmp.path(), &init_cfg);
+    let app = build_router(state.clone());
+
+    let mut stale_settings_cfg = redact_config(init_cfg.clone());
+    stale_settings_cfg.google.qps_limit = 6.5;
+    assert!(stale_settings_cfg.file_manager_roots.is_empty());
+
+    // Add a FileManager root out of band via POST /api/fm/roots
+    let add_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/fm/roots")
+                .header(header::CONTENT_TYPE, "application/json")
+                .header(header::AUTHORIZATION, "Bearer fm-roots-guard-token")
+                .body(Body::from(
+                    json!({
+                        "name": "Movies",
+                        "path": custom_root.to_string_lossy()
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(add_resp.status(), StatusCode::OK);
+    let added_body = axum::body::to_bytes(add_resp.into_body(), 1024 * 64)
+        .await
+        .unwrap();
+    let added_root: FileManagerRoot = serde_json::from_slice(&added_body).unwrap();
+    assert_eq!(added_root.name, "Movies");
+
+    // Submitting a stale AppConfig snapshot must preserve the newly added root in SQLite and HTTP 200
+    let save_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("PUT")
+                .uri("/api/config")
+                .header(header::CONTENT_TYPE, "application/json")
+                .header(header::AUTHORIZATION, "Bearer fm-roots-guard-token")
+                .body(Body::from(
+                    serde_json::to_string(&stale_settings_cfg).unwrap(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(save_resp.status(), StatusCode::OK);
+    let save_body = axum::body::to_bytes(save_resp.into_body(), 1024 * 64)
+        .await
+        .unwrap();
+    let save_cfg_resp: AppConfig = serde_json::from_slice(&save_body).unwrap();
+    assert_eq!(save_cfg_resp.google.qps_limit, 6.5);
+    assert_eq!(save_cfg_resp.file_manager_roots.len(), 1);
+    assert_eq!(save_cfg_resp.file_manager_roots[0].id, added_root.id);
+
+    let after_save = state.coord.db.load_config().unwrap();
+    assert_eq!(after_save.file_manager_roots.len(), 1);
+    assert_eq!(after_save.file_manager_roots[0].id, added_root.id);
+
+    // Deleting the root via DELETE /api/fm/roots/:id must not be undone by a stale PUT /api/config
+    let del_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("DELETE")
+                .uri(format!("/api/fm/roots/{}", added_root.id))
+                .header(header::AUTHORIZATION, "Bearer fm-roots-guard-token")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(del_resp.status(), StatusCode::OK);
+
+    let mut stale_with_deleted_root = save_cfg_resp.clone();
+    stale_with_deleted_root.google.qps_limit = 7.0;
+    let save_after_del = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("PUT")
+                .uri("/api/config")
+                .header(header::CONTENT_TYPE, "application/json")
+                .header(header::AUTHORIZATION, "Bearer fm-roots-guard-token")
+                .body(Body::from(
+                    serde_json::to_string(&stale_with_deleted_root).unwrap(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(save_after_del.status(), StatusCode::OK);
+    let after_del_save = state.coord.db.load_config().unwrap();
+    assert_eq!(after_del_save.google.qps_limit, 7.0);
+    assert!(after_del_save.file_manager_roots.is_empty());
+
+    // Explicit backup restore (?restore=true) still replaces file_manager_roots
+    let mut restore_cfg = redact_config(after_del_save);
+    restore_cfg.file_manager_roots.push(FileManagerRoot {
+        id: "fmroot-restored".into(),
+        name: "Restored".into(),
+        path: restored_root.to_string_lossy().to_string(),
+    });
+    let restore_resp = app
+        .oneshot(
+            Request::builder()
+                .method("PUT")
+                .uri("/api/config?restore=true")
+                .header(header::CONTENT_TYPE, "application/json")
+                .header(header::AUTHORIZATION, "Bearer fm-roots-guard-token")
+                .body(Body::from(serde_json::to_string(&restore_cfg).unwrap()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(restore_resp.status(), StatusCode::OK);
+    let after_restore = state.coord.db.load_config().unwrap();
+    assert_eq!(after_restore.file_manager_roots.len(), 1);
+    assert_eq!(after_restore.file_manager_roots[0].id, "fmroot-restored");
 
     state.coord.shutdown_log_writer().await;
 }

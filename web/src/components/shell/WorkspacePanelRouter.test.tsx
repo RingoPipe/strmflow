@@ -133,6 +133,7 @@ function makeRouterProps(
     actions: {
       onNavigate: vi.fn(),
       onSaveConfig: vi.fn().mockResolvedValue(undefined),
+      onRefreshConfig: vi.fn().mockResolvedValue(undefined),
       onTriggerJobPoll: vi.fn(),
       onRefreshDashboard: vi.fn().mockResolvedValue(undefined),
       onRefreshAccounts: vi.fn().mockResolvedValue(undefined),
@@ -258,7 +259,7 @@ describe('WorkspacePanelRouter', () => {
           accountDriveRoles: baseProps.domainData.accountDriveRoles,
           drives: baseProps.domainData.drives,
           onTriggerJobPoll: baseProps.actions.onTriggerJobPoll,
-          onSaveConfig: baseProps.actions.onSaveConfig,
+          onRefreshConfig: baseProps.actions.onRefreshConfig,
           onRefreshAll: baseProps.actions.onRefreshAccounts,
           notify,
         },
@@ -287,6 +288,7 @@ describe('WorkspacePanelRouter', () => {
         expectedProps: {
           tasks: baseProps.domainData.tasks,
           drives: baseProps.domainData.drives,
+          onRefreshConfig: baseProps.actions.onRefreshConfig,
           onRefreshAll: baseProps.actions.onRefreshFiles,
           notify,
         },

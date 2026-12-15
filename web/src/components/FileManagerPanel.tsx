@@ -25,10 +25,12 @@ const addCustomRootModalLoader = createRetryableLazy(() =>
 export const FileManagerPanel = memo(function FileManagerPanel({
   tasks,
   drives,
+  onRefreshConfig,
   notify,
 }: {
   tasks: SyncTask[];
   drives: DriveRecord[];
+  onRefreshConfig?: () => Promise<void>;
   onRefreshAll?: () => Promise<void>;
   notify: (type: 'success' | 'error' | 'info', text: string) => void;
 }) {
@@ -100,9 +102,13 @@ export const FileManagerPanel = memo(function FileManagerPanel({
     setShowAddRoot(false);
   }, []);
 
+  const handleMediaChanged = useCallback(async () => {
+    await Promise.all([loadMedia(), onRefreshConfig?.()]);
+  }, [loadMedia, onRefreshConfig]);
+
   const handleRootAdded = useCallback(() => {
-    void loadMedia();
-  }, [loadMedia]);
+    void handleMediaChanged();
+  }, [handleMediaChanged]);
 
   return (
     <div className="space-y-4">
@@ -205,7 +211,7 @@ export const FileManagerPanel = memo(function FileManagerPanel({
             reloadSignal={reloadSignal}
             onLocationChange={setLeftLoc}
             onAnyPaneShouldReload={triggerReloadBoth}
-            onMediaChanged={loadMedia}
+            onMediaChanged={handleMediaChanged}
             onOpenAddRoot={handleOpenAddRoot}
             notify={notify}
           />
@@ -225,7 +231,7 @@ export const FileManagerPanel = memo(function FileManagerPanel({
               reloadSignal={reloadSignal}
               onLocationChange={setRightLoc}
               onAnyPaneShouldReload={triggerReloadBoth}
-              onMediaChanged={loadMedia}
+              onMediaChanged={handleMediaChanged}
               onOpenAddRoot={handleOpenAddRoot}
               notify={notify}
             />

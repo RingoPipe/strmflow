@@ -45,7 +45,7 @@ export function OAuthStudioPanel({
   drives,
   activeJobs: activeJobsProp,
   onTriggerJobPoll,
-  onSaveConfig: _onSaveConfig,
+  onRefreshConfig,
   onRefreshAll,
   notify,
 }: OAuthStudioPanelProps) {
@@ -226,6 +226,7 @@ export function OAuthStudioPanel({
             listState.clearSaSelection();
             await onRefreshAll();
           },
+          onRefreshConfig,
           onRefreshAll,
           notify,
         }}

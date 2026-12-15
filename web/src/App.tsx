@@ -141,6 +141,7 @@ function AppShell() {
     bootstrapError,
     bootstrapping,
     refreshOverview,
+    refreshConfig,
     refreshDomains,
     bootstrapAll,
     resetDomains,
@@ -427,6 +428,7 @@ function AppShell() {
     () => ({
       onNavigate: navigateTab,
       onSaveConfig: handleSaveConfig,
+      onRefreshConfig: refreshConfig,
       onTriggerJobPoll: triggerJobPoll,
       onRefreshDashboard: refreshDashboard,
       onRefreshAccounts: refreshAccountsDomain,
@@ -441,6 +443,7 @@ function AppShell() {
     [
       navigateTab,
       handleSaveConfig,
+      refreshConfig,
       triggerJobPoll,
       refreshDashboard,
       refreshAccountsDomain,
