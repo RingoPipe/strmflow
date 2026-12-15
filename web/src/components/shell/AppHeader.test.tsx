@@ -1,9 +1,10 @@
 import { createRef } from 'react';
-import { render, screen } from '@testing-library/react';
+import { act, render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import axe from 'axe-core';
 import { describe, expect, it, vi } from 'vitest';
 import { setOverviewSnapshot } from '../../stores/overviewStore';
+import { resetPageSubTitleForTest, setPageSubTitle } from '../../stores/pageTitleStore';
 import { makeOverview } from '../../test/fixtures';
 import { AppHeader } from './AppHeader';
 
@@ -112,5 +113,19 @@ describe('AppHeader', () => {
       rules: { 'color-contrast': { enabled: false } },
     });
     expect(results.violations).toEqual([]);
+  });
+
+  it('renders BrandLogo and synced sub-page title in header breadcrumb', () => {
+    setPageSubTitle('媒体增删明细');
+    const { container } = renderHeader({
+      activeNavGroup: 'STRM 同步',
+      activeNavLabel: '执行记录',
+    });
+
+    expect(container.querySelector('svg[data-brand-icon]')).not.toBeNull();
+    expect(screen.getByText('媒体增删明细')).toBeInTheDocument();
+    act(() => {
+      resetPageSubTitleForTest();
+    });
   });
 });

@@ -4,6 +4,7 @@ import type { DashboardMediaResp, SyncExecutionStats } from '../../types';
 import { authApi } from '../../api/auth';
 import { isAbortError } from '../../api/client';
 import { logsApi } from '../../api/logs';
+import { useSubPageTitle } from '../../stores/pageTitleStore';
 import { getErrorMessage } from '../../utils/error';
 import { LazyModalPresence, UnderlineTabs, btnSecondaryCls } from '../UiPrimitives';
 import { ExecutionBatchesTab } from './ExecutionBatchesTab';
@@ -26,6 +27,7 @@ import type {
 export function ExecutionRecordsView({ notify }: { notify: LogsNotifyFn }) {
   const [recordTab, setRecordTab] = useState<RecordTabKey>('batches');
   const recordsTabPrefix = useId();
+  useSubPageTitle(recordTab === 'media' ? '媒体增删明细' : '执行批次记录');
   const batchesPanelId = `${recordsTabPrefix}-panel-batches`;
   const mediaPanelId = `${recordsTabPrefix}-panel-media`;
   const [history, setHistory] = useState<[string, SyncExecutionStats][]>([]);

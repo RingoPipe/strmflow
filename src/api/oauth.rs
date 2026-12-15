@@ -361,6 +361,8 @@ async fn handle_oauth_callback(
 struct ManualCodeExchangeReq {
     pub code_or_url: String,
     pub draft: Option<OAuthAppDraft>,
+    #[serde(default)]
+    pub state: Option<String>,
 }
 
 fn parse_manual_oauth_code_and_state(
@@ -390,8 +392,15 @@ async fn exchange_oauth_code_manual(
 ) -> ApiResult<GoogleAccount> {
     let raw = req.code_or_url.trim();
     let (extracted_code, extracted_state) = parse_manual_oauth_code_and_state(raw)?;
+    let effective_state = extracted_state.or_else(|| {
+        req.state
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+    });
 
-    let pending_draft = extracted_state.as_deref().and_then(|state_key| {
+    let pending_draft = effective_state.as_deref().and_then(|state_key| {
         let now = Utc::now();
         let mut states = st.oauth_states.lock();
         prune_oauth_states(&mut states, now, MAX_OAUTH_STATES);

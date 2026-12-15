@@ -129,7 +129,7 @@ interface WorkspacePresets {
 
 interface WorkspaceRouterActions {
   onNavigate: (tab: ModuleTabKey) => void;
-  onSaveConfig: (next: AppConfig) => Promise<void>;
+  onSaveConfig: (next: AppConfig, opts?: { restore?: boolean }) => Promise<void>;
   onTriggerJobPoll: () => void;
   onRefreshDashboard: () => Promise<void>;
   onRefreshAccounts: () => Promise<void>;

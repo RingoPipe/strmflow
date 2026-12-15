@@ -728,7 +728,7 @@ fn test_fresh_and_legacy_databases_converge_to_schema_version_and_backfill_full_
     }
 
     // Pre-migration unversioned database with legacy gd_drives schema, >200 sync_history rows,
-    // and an existing media_activity row must upgrade cleanly without losing tail history.
+    // and empty media_activity must upgrade cleanly and backfill beyond the old 200-row cap.
     let legacy_path = tmp.path().join("legacy_unversioned.db");
     {
         let raw = Connection::open(&legacy_path).unwrap();
@@ -766,9 +766,7 @@ fn test_fresh_and_legacy_databases_converge_to_schema_version_and_backfill_full_
                 rel_path TEXT NOT NULL DEFAULT '',
                 file_size INTEGER NOT NULL DEFAULT 0,
                 meta_gc_count INTEGER NOT NULL DEFAULT 0
-            );
-            INSERT INTO media_activity (created_at, task_id, task_name, action, media_title)
-                VALUES ('2026-01-01T00:00:00Z', 'pre', 'PreExisting', 'added', 'ExistingShow');",
+            );",
         )
         .unwrap();
 
@@ -809,8 +807,8 @@ fn test_fresh_and_legacy_databases_converge_to_schema_version_and_backfill_full_
             .query_row("SELECT COUNT(*) FROM media_activity", [], |r| r.get(0))
             .unwrap();
         assert_eq!(
-            ma_count, 226,
-            "all 225 sync_history rows beyond the old 200-row cap must be backfilled alongside pre-existing row"
+            ma_count, 225,
+            "all 225 sync_history rows beyond the old 200-row cap must be backfilled into empty media_activity"
         );
         let tail_exists: i64 = conn
             .query_row(
@@ -833,7 +831,66 @@ fn test_fresh_and_legacy_databases_converge_to_schema_version_and_backfill_full_
         let ma_count: i64 = conn
             .query_row("SELECT COUNT(*) FROM media_activity", [], |r| r.get(0))
             .unwrap();
-        assert_eq!(ma_count, 226);
+        assert_eq!(ma_count, 225);
+    }
+
+    // Existing unversioned databases that already have live media_activity rows must skip
+    // backfill so older zero-size sync_history rows do not duplicate or evict recent rows.
+    let populated_path = tmp.path().join("legacy_populated_media_activity.db");
+    {
+        let raw = Connection::open(&populated_path).unwrap();
+        raw.execute_batch(
+            "CREATE TABLE sync_history (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                created_at TEXT NOT NULL,
+                task_id TEXT NOT NULL,
+                json TEXT NOT NULL
+            );
+            CREATE TABLE media_activity (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                created_at TEXT NOT NULL,
+                task_id TEXT NOT NULL,
+                task_name TEXT NOT NULL,
+                action TEXT NOT NULL,
+                media_title TEXT NOT NULL,
+                episode_label TEXT NOT NULL DEFAULT '',
+                file_name TEXT NOT NULL DEFAULT '',
+                rel_path TEXT NOT NULL DEFAULT '',
+                file_size INTEGER NOT NULL DEFAULT 0,
+                meta_gc_count INTEGER NOT NULL DEFAULT 0
+            );
+            INSERT INTO media_activity (created_at, task_id, task_name, action, media_title, file_size)
+                VALUES ('2026-07-01T00:00:00Z', 'live', 'LiveTask', 'added', 'ExistingShow', 4096);",
+        )
+        .unwrap();
+        let stats = SyncExecutionStats {
+            task_id: "older_hist".to_string(),
+            task_name: "BackfillTask".to_string(),
+            mode: "incremental".to_string(),
+            sample_actions: vec!["[+STRM] /Shows/OlderShow/S01E01.mkv".to_string()],
+            ..Default::default()
+        };
+        raw.execute(
+            "INSERT INTO sync_history (created_at, task_id, json) VALUES (?1, ?2, ?3)",
+            rusqlite::params![
+                "2026-06-01T00:00:00Z",
+                stats.task_id,
+                serde_json::to_string(&stats).unwrap()
+            ],
+        )
+        .unwrap();
+    }
+    let populated = Database::open(&populated_path).unwrap().blocking();
+    {
+        let conn = populated.inner.writer.lock();
+        assert_eq!(read_user_version(&conn), SCHEMA_VERSION);
+        let ma_count: i64 = conn
+            .query_row("SELECT COUNT(*) FROM media_activity", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(
+            ma_count, 1,
+            "populated media_activity table must skip historical backfill during migration"
+        );
     }
 }
 

@@ -12,6 +12,8 @@ import {
   subscribeToNavigation,
 } from './utils/router';
 import { clearSseLogs, syncSseConnection } from './stores/sseLogStore';
+import { setBrandIcon } from './stores/brandIconStore';
+import { setPageSubTitle, usePageSubTitle } from './stores/pageTitleStore';
 import { getHasActiveJobs, pollActiveJobs, resetActiveJobsStore } from './stores/activeJobsStore';
 import { resetOverviewStore } from './stores/overviewStore';
 import { clearAllToasts } from './stores/toastStore';
@@ -170,6 +172,38 @@ function AppShell() {
 
   const configRef = useRef(config);
   configRef.current = config;
+  const pageSubTitle = usePageSubTitle();
+
+  useEffect(() => {
+    setPageSubTitle(null);
+  }, [activeTab]);
+
+  useEffect(() => {
+    if (config?.server.brand_icon) {
+      setBrandIcon(config.server.brand_icon);
+    }
+  }, [config?.server.brand_icon]);
+
+  useEffect(() => {
+    if (!authRequired) return;
+    let active = true;
+    const probe = authApi.authStatus?.();
+    if (!probe || typeof probe.then !== 'function') {
+      return;
+    }
+    probe
+      .then((res) => {
+        if (active && res?.brand_icon) {
+          setBrandIcon(res.brand_icon);
+        }
+      })
+      .catch(() => {
+        // Ignore transient status probe errors on login view.
+      });
+    return () => {
+      active = false;
+    };
+  }, [authRequired]);
 
   useEffect(() => {
     if (authRequired) {
@@ -177,8 +211,12 @@ function AppShell() {
       return;
     }
     const label = MODULE_TAB_LABELS[activeTab];
-    document.title = label ? `${label} · StrmFlow` : 'StrmFlow';
-  }, [activeTab, authRequired]);
+    if (label && pageSubTitle) {
+      document.title = `${pageSubTitle} · ${label} · StrmFlow`;
+    } else {
+      document.title = label ? `${label} · StrmFlow` : 'StrmFlow';
+    }
+  }, [activeTab, authRequired, pageSubTitle]);
 
   useEffect(() => {
     const mq = window.matchMedia('(min-width: 1024px)');
@@ -287,8 +325,8 @@ function AppShell() {
   }, [authRequired]);
 
   const handleSaveConfig = useCallback(
-    async (next: AppConfig) => {
-      const saved = await authApi.saveConfig(next);
+    async (next: AppConfig, opts?: { restore?: boolean }) => {
+      const saved = await authApi.saveConfig(next, opts);
       setConfig(saved);
       await refreshOverview();
     },
