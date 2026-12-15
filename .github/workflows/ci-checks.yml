@@ -8,6 +8,16 @@ on:
         type: boolean
         required: false
         default: true
+      run_macos:
+        description: Whether to run macOS Rust checks
+        type: boolean
+        required: false
+        default: true
+      run_linux_arm64:
+        description: Whether to run Linux arm64 Rust checks
+        type: boolean
+        required: false
+        default: true
       upload_web_dist:
         description: Whether to upload the built web/dist artifact
         type: boolean
@@ -240,6 +250,66 @@ jobs:
         uses: Swatinem/rust-cache@v2
         with:
           key: windows
+
+      - name: Run Clippy
+        run: cargo clippy --all-targets --locked -- -D warnings
+
+      - name: Run Rust tests
+        run: cargo test --locked
+
+      - name: Build Rust binary
+        run: cargo build --locked
+
+  rust-check-macos:
+    name: rust-check-macos
+    if: ${{ inputs.run_macos }}
+    runs-on: macos-latest
+    timeout-minutes: 45
+    env:
+      CARGO_TERM_COLOR: always
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@1.100.1
+        with:
+          components: clippy
+
+      - name: Cache Cargo dependencies and build artifacts
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: macos
+
+      - name: Run Clippy
+        run: cargo clippy --all-targets --locked -- -D warnings
+
+      - name: Run Rust tests
+        run: cargo test --locked
+
+      - name: Build Rust binary
+        run: cargo build --locked
+
+  rust-check-linux-arm64:
+    name: rust-check-linux-arm64
+    if: ${{ inputs.run_linux_arm64 }}
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 30
+    env:
+      CARGO_TERM_COLOR: always
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@1.100.1
+        with:
+          components: clippy
+
+      - name: Cache Cargo dependencies and build artifacts
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: linux-arm64
 
       - name: Run Clippy
         run: cargo clippy --all-targets --locked -- -D warnings

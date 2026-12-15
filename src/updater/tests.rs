@@ -1254,3 +1254,103 @@ async fn test_apply_update_recovers_after_restart_lease_expires() {
     assert_eq!(requests.load(Ordering::SeqCst), 1);
     assert!(!mgr.is_applying());
 }
+
+#[tokio::test]
+async fn test_status_snapshot_skips_docker_probe_on_non_container_hosts() {
+    let cfg = AppConfig::default();
+    let mgr = UpdateManager::new().with_docker_socket_path("/nonexistent/strmflow-docker.sock");
+
+    let native_snap = mgr
+        .status_snapshot_with_docker_env(&cfg, Some("stable"), false)
+        .await;
+    assert!(!native_snap.in_docker);
+    assert_eq!(native_snap.capability, UpdateCapability::NativeBinary);
+    assert!(native_snap.container_image.is_none());
+
+    let container_snap = mgr
+        .status_snapshot_with_docker_env(&cfg, Some("stable"), true)
+        .await;
+    assert!(container_snap.in_docker);
+    assert_eq!(container_snap.capability, UpdateCapability::DockerManual);
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn test_status_snapshot_unix_socket_probe_gated_by_in_docker() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::UnixListener;
+
+    let tmp_dir = tempfile::tempdir().expect("create tempdir for mock docker socket");
+    let sock_path = tmp_dir.path().join("docker.sock");
+    let listener = UnixListener::bind(&sock_path).expect("bind mock docker unix socket");
+    let connections = Arc::new(AtomicUsize::new(0));
+    let conn_counter = connections.clone();
+
+    let server_task = tokio::spawn(async move {
+        while let Ok((mut stream, _)) = listener.accept().await {
+            conn_counter.fetch_add(1, Ordering::SeqCst);
+            let mut buf = [0u8; 4096];
+            let n = stream.read(&mut buf).await.unwrap_or(0);
+            let req = String::from_utf8_lossy(&buf[..n]);
+            let resp = if req.starts_with("GET /_ping ") {
+                "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nOK".to_string()
+            } else {
+                let body = json!({
+                    "Id": "0123456789abcdef0123456789abcdef",
+                    "Name": "/strmflow",
+                    "Image": "sha256:abcdef",
+                    "Config": {
+                        "Image": "ghcr.io/ringopipe/strmflow:latest"
+                    },
+                    "Mounts": []
+                })
+                .to_string();
+                format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                )
+            };
+            let _ = stream.write_all(resp.as_bytes()).await;
+        }
+    });
+
+    let cfg = AppConfig::default();
+    let mgr = UpdateManager::new().with_docker_socket_path(sock_path.to_string_lossy().to_string());
+
+    // Native hosts must never connect to the Unix socket even when one exists on disk.
+    let native_snap = mgr
+        .status_snapshot_with_docker_env(&cfg, Some("stable"), false)
+        .await;
+    assert!(!native_snap.in_docker);
+    assert_eq!(native_snap.capability, UpdateCapability::NativeBinary);
+    assert_eq!(
+        connections.load(Ordering::SeqCst),
+        0,
+        "status_snapshot must not open Docker Unix socket when not running in Docker"
+    );
+
+    // Container hosts probe the Unix socket and detect DockerSocket when inspect succeeds.
+    let docker_snap = mgr
+        .status_snapshot_with_docker_env(&cfg, Some("stable"), true)
+        .await;
+    assert!(docker_snap.in_docker);
+    assert!(
+        connections.load(Ordering::SeqCst) >= 1,
+        "status_snapshot must probe Docker Unix socket when running inside a container"
+    );
+    if cfg!(target_os = "linux")
+        || std::env::var("HOSTNAME")
+            .ok()
+            .is_some_and(|h| !h.trim().is_empty())
+    {
+        assert_eq!(docker_snap.capability, UpdateCapability::DockerSocket);
+        assert_eq!(
+            docker_snap.container_image.as_deref(),
+            Some("ghcr.io/ringopipe/strmflow:latest")
+        );
+    }
+
+    server_task.abort();
+}

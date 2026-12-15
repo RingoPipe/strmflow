@@ -311,7 +311,7 @@ impl SyncCoordinator {
             comps.join("/")
         };
 
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "macos"))]
         {
             normalized = normalized.to_lowercase();
         }

@@ -166,6 +166,12 @@ impl UpdateManager {
         self
     }
 
+    #[cfg(test)]
+    pub(crate) fn with_docker_socket_path(mut self, path: impl Into<String>) -> Self {
+        self.docker_socket_path = path.into();
+        self
+    }
+
     fn expire_stale_restart_lease(state: &mut ApplyLockState, now: Instant) -> bool {
         if let ApplyLockState::RestartPending { expires_at } = *state {
             if now >= expires_at {
@@ -252,8 +258,21 @@ impl UpdateManager {
         cfg: &AppConfig,
         override_channel: Option<&str>,
     ) -> UpdateStatusSnapshot {
-        let docker_runtime = docker::probe_docker_runtime(&self.docker_socket_path).await;
-        let in_docker = docker_runtime.is_some() || docker::is_running_in_docker();
+        self.status_snapshot_with_docker_env(cfg, override_channel, docker::is_running_in_docker())
+            .await
+    }
+
+    pub(crate) async fn status_snapshot_with_docker_env(
+        &self,
+        cfg: &AppConfig,
+        override_channel: Option<&str>,
+        in_docker: bool,
+    ) -> UpdateStatusSnapshot {
+        let docker_runtime = if in_docker {
+            docker::probe_docker_runtime(&self.docker_socket_path).await
+        } else {
+            None
+        };
 
         let runtime_channel = docker_runtime
             .as_ref()

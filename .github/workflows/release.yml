@@ -15,10 +15,12 @@ concurrency:
 
 jobs:
   ci-checks:
-    name: CI Checks (Linux + Frontend)
+    name: CI Checks (Linux + macOS + Frontend)
     uses: ./.github/workflows/ci-checks.yml
     with:
       run_windows: false
+      run_macos: true
+      run_linux_arm64: true
       upload_web_dist: false
       run_coverage: false
 
