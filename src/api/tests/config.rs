@@ -2313,3 +2313,201 @@ async fn test_put_config_legacy_partial_backup_preserves_secrets() {
 
     coord.shutdown_log_writer().await;
 }
+
+#[tokio::test]
+async fn test_put_config_preserves_oauth_draft_and_restore_query_updates_it() {
+    use tower::ServiceExt;
+
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let mut init_cfg = AppConfig::default();
+    init_cfg.auth.enabled = true;
+    init_cfg.auth.api_token = "oauth-draft-guard-token".into();
+    let state = build_test_api_state(tmp.path(), &init_cfg);
+    let app = build_router(state.clone());
+
+    // Capture a stale config snapshot before generating an OAuth URL.
+    let mut stale_settings_cfg = redact_config(init_cfg.clone());
+    stale_settings_cfg.google.qps_limit = 7.5;
+    stale_settings_cfg.oauth_draft.account_remark = "Stale Remark".into();
+    stale_settings_cfg.oauth_draft.redirect_uri = "https://stale.example.com/callback".into();
+    stale_settings_cfg.oauth_draft.scope_mode = "readonly".into();
+
+    // Generate an OAuth URL to persist a fresh oauth_draft in SQLite.
+    let oauth_req_body = json!({
+        "account_remark": "Custom Desktop OAuth",
+        "reuse_account_id": "acc-reuse-1",
+        "client_id": "live-client-id.apps.googleusercontent.com",
+        "client_secret": "live-client-secret",
+        "redirect_uri": "http://127.0.0.1:53682/",
+        "scope_mode": "readwrite",
+        "custom_scopes": ["https://www.googleapis.com/auth/drive"]
+    });
+    let oauth_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/oauth/url")
+                .header(header::CONTENT_TYPE, "application/json")
+                .header(header::AUTHORIZATION, "Bearer oauth-draft-guard-token")
+                .body(Body::from(oauth_req_body.to_string()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(oauth_resp.status(), StatusCode::OK);
+
+    // Normal System Settings save must apply unrelated settings while preserving oauth_draft intact.
+    let save_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("PUT")
+                .uri("/api/config")
+                .header(header::CONTENT_TYPE, "application/json")
+                .header(header::AUTHORIZATION, "Bearer oauth-draft-guard-token")
+                .body(Body::from(
+                    serde_json::to_string(&stale_settings_cfg).unwrap(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(save_resp.status(), StatusCode::OK);
+
+    let after_settings = state.coord.db.load_config().unwrap();
+    assert_eq!(after_settings.google.qps_limit, 7.5);
+    assert_eq!(
+        after_settings.oauth_draft.account_remark,
+        "Custom Desktop OAuth"
+    );
+    assert_eq!(after_settings.oauth_draft.reuse_account_id, "acc-reuse-1");
+    assert_eq!(
+        after_settings.oauth_draft.redirect_uri,
+        "http://127.0.0.1:53682/"
+    );
+    assert_eq!(after_settings.oauth_draft.scope_mode, "readwrite");
+    assert_eq!(
+        after_settings.oauth_draft.client_id,
+        "live-client-id.apps.googleusercontent.com"
+    );
+    assert_eq!(
+        after_settings.oauth_draft.client_secret,
+        "live-client-secret"
+    );
+
+    // Full backup restore (?restore=true) updates non-secret oauth_draft fields while keeping redacted secrets.
+    let mut restored_cfg = redact_config(after_settings.clone());
+    restored_cfg.oauth_draft.account_remark = "Restored Backup Account".into();
+    restored_cfg.oauth_draft.redirect_uri =
+        "https://restored.example.com/api/oauth/callback".into();
+    restored_cfg.oauth_draft.scope_mode = "full_admin_all".into();
+    let restore_resp = app
+        .oneshot(
+            Request::builder()
+                .method("PUT")
+                .uri("/api/config?restore=true")
+                .header(header::CONTENT_TYPE, "application/json")
+                .header(header::AUTHORIZATION, "Bearer oauth-draft-guard-token")
+                .body(Body::from(serde_json::to_string(&restored_cfg).unwrap()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(restore_resp.status(), StatusCode::OK);
+
+    let after_restore = state.coord.db.load_config().unwrap();
+    assert_eq!(
+        after_restore.oauth_draft.account_remark,
+        "Restored Backup Account"
+    );
+    assert_eq!(
+        after_restore.oauth_draft.redirect_uri,
+        "https://restored.example.com/api/oauth/callback"
+    );
+    assert_eq!(after_restore.oauth_draft.scope_mode, "full_admin_all");
+    assert_eq!(
+        after_restore.oauth_draft.client_id,
+        "live-client-id.apps.googleusercontent.com"
+    );
+    assert_eq!(
+        after_restore.oauth_draft.client_secret,
+        "live-client-secret"
+    );
+
+    state.coord.shutdown_log_writer().await;
+}
+
+#[tokio::test]
+async fn test_brand_icon_normalization_and_auth_status_exposure() {
+    use tower::ServiceExt;
+
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let mut cfg = AppConfig::default();
+    cfg.auth.enabled = true;
+    cfg.auth.api_token = "brand-icon-token".into();
+    let state = build_test_api_state(tmp.path(), &cfg);
+    let app = build_router(state.clone());
+
+    let mut invalid_cfg = redact_config(cfg.clone());
+    invalid_cfg.server.brand_icon = "unsupported-slop".into();
+    let put_invalid = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("PUT")
+                .uri("/api/config")
+                .header(header::CONTENT_TYPE, "application/json")
+                .header(header::AUTHORIZATION, "Bearer brand-icon-token")
+                .body(Body::from(serde_json::to_string(&invalid_cfg).unwrap()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(put_invalid.status(), StatusCode::OK);
+    assert_eq!(
+        state.coord.db.load_config().unwrap().server.brand_icon,
+        "swiss-cobalt"
+    );
+
+    let mut valid_cfg = redact_config(cfg);
+    valid_cfg.server.brand_icon = "monochrome-loop".into();
+    let put_valid = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("PUT")
+                .uri("/api/config")
+                .header(header::CONTENT_TYPE, "application/json")
+                .header(header::AUTHORIZATION, "Bearer brand-icon-token")
+                .body(Body::from(serde_json::to_string(&valid_cfg).unwrap()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(put_valid.status(), StatusCode::OK);
+    assert_eq!(
+        state.coord.db.load_config().unwrap().server.brand_icon,
+        "monochrome-loop"
+    );
+
+    // Public auth status exposes chosen brand_icon even when unauthenticated.
+    let status_resp = app
+        .oneshot(
+            Request::builder()
+                .method("GET")
+                .uri("/api/auth/status")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(status_resp.status(), StatusCode::OK);
+    let body = axum::body::to_bytes(status_resp.into_body(), 1024 * 64)
+        .await
+        .unwrap();
+    let json: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(json["brand_icon"], "monochrome-loop");
+
+    state.coord.shutdown_log_writer().await;
+}

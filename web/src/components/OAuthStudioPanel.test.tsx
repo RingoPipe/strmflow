@@ -161,4 +161,158 @@ describe('OAuthStudioPanel local lazy boundaries', () => {
       consoleErrorSpy.mockRestore();
     }
   });
+
+  it('preserves AddAccountModal OAuth draft, custom redirect URI, and state across close and reopen', async () => {
+    const user = userEvent.setup();
+    const { installFetchRouter } = await import('../test/fixtures');
+    const calls = installFetchRouter({
+      'POST /api/oauth/url': () => ({
+        url: 'https://accounts.google.com/o/oauth2/v2/auth?state=add-state-99',
+        state: 'add-state-99',
+      }),
+      'POST /api/oauth/exchange': () =>
+        makeAccount({ id: 'acc-new', name: 'Desktop OAuth', email: 'desk@example.com' }),
+    });
+    const [{ OAuthStudioPanel }, { ConfirmProvider, TooltipProvider }] = await Promise.all([
+      import('./OAuthStudioPanel'),
+      import('./UiPrimitives'),
+    ]);
+
+    render(
+      <ConfirmProvider>
+        <TooltipProvider>
+          <OAuthStudioPanel
+            config={makeConfig()}
+            accounts={[]}
+            pools={[]}
+            accountHealth={[]}
+            drives={[]}
+            onSaveConfig={vi.fn().mockResolvedValue(undefined)}
+            onRefreshAll={vi.fn().mockResolvedValue(undefined)}
+            notify={vi.fn()}
+          />
+        </TooltipProvider>
+      </ConfirmProvider>
+    );
+
+    await user.click(screen.getByRole('button', { name: /添加 OAuth 账号/ }));
+    expect(await screen.findByText('添加 Google 账号凭证')).toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: '桌面端 (127.0.0.1)' }));
+    await user.click(screen.getByRole('button', { name: '读写与共享盘管理' }));
+    await user.click(screen.getByRole('button', { name: /打开 Google 授权页/ }));
+    expect(calls.some((c) => c.url === '/api/oauth/url')).toBe(true);
+
+    // Close and reopen AddAccountModal
+    await user.keyboard('{Escape}');
+    await user.click(screen.getByRole('button', { name: /添加 OAuth 账号/ }));
+
+    const redirectInput = (await screen.findByLabelText(/Redirect URI/, {
+      selector: 'input',
+    })) as HTMLInputElement;
+    expect(redirectInput.value).toBe('http://127.0.0.1:53682/');
+
+    await user.type(screen.getByPlaceholderText(/粘贴回调 URL/), '4/0Araw-code-after-reopen');
+    await user.click(screen.getByRole('button', { name: '换取 Token' }));
+
+    const exchangeCall = calls.find((c) => c.url === '/api/oauth/exchange');
+    expect(exchangeCall?.body.code_or_url).toBe('4/0Araw-code-after-reopen');
+    expect(exchangeCall?.body.state).toBe('add-state-99');
+    expect(exchangeCall?.body.draft?.redirect_uri).toBe('http://127.0.0.1:53682/');
+  });
+
+  it('preserves EditAccountModal reauth session across close/reopen and resolves live account updates by ID', async () => {
+    const user = userEvent.setup();
+    const { installFetchRouter } = await import('../test/fixtures');
+    const calls = installFetchRouter({
+      'POST /api/accounts': () => makeAccount({ id: 'acc-1', read_only_lock: true }),
+      'POST /api/oauth/url': () => ({
+        url: 'https://accounts.google.com/o/oauth2/v2/auth?state=edit-state-42',
+        state: 'edit-state-42',
+      }),
+      'POST /api/oauth/exchange': () =>
+        makeAccount({
+          id: 'acc-1',
+          name: '主媒体库 OAuth-01',
+          read_only_lock: false,
+          oauth_scopes: 'https://www.googleapis.com/auth/drive',
+        }),
+    });
+    const [{ OAuthStudioPanel }, { ConfirmProvider, TooltipProvider }] = await Promise.all([
+      import('./OAuthStudioPanel'),
+      import('./UiPrimitives'),
+    ]);
+
+    const initialAccount = makeAccount({
+      id: 'acc-1',
+      name: '主媒体库 OAuth-01',
+      read_only_lock: true,
+      oauth_scopes: 'https://www.googleapis.com/auth/drive.readonly',
+    });
+    const view = render(
+      <ConfirmProvider>
+        <TooltipProvider>
+          <OAuthStudioPanel
+            config={makeConfig()}
+            accounts={[initialAccount]}
+            pools={[]}
+            accountHealth={[]}
+            drives={[]}
+            onSaveConfig={vi.fn().mockResolvedValue(undefined)}
+            onRefreshAll={vi.fn().mockResolvedValue(undefined)}
+            notify={vi.fn()}
+          />
+        </TooltipProvider>
+      </ConfirmProvider>
+    );
+
+    await user.click(screen.getByRole('button', { name: /编辑/ }));
+    expect(await screen.findByText('编辑账号 - 主媒体库 OAuth-01')).toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: '读写与共享盘管理' }));
+    await user.click(
+      screen.getByRole('button', { name: /桌面端 \/ rclone 客户端（localhost 回调）/ })
+    );
+    await user.click(screen.getByRole('button', { name: 'rclone 本地回调' }));
+    await user.click(screen.getByRole('button', { name: '保存并生成授权链接' }));
+    expect(
+      await screen.findByText('重新授权链接已生成（完成后将自动原位更新当前账号）')
+    ).toBeInTheDocument();
+
+    // Close and reopen EditAccountModal -> custom URI, reauthUrl, advanced section, and state restore
+    await user.keyboard('{Escape}');
+    await user.click(screen.getByRole('button', { name: /编辑/ }));
+    expect(await screen.findByDisplayValue('http://127.0.0.1:53682/')).toBeInTheDocument();
+    expect(
+      screen.getByText('重新授权链接已生成（完成后将自动原位更新当前账号）')
+    ).toBeInTheDocument();
+
+    // Live account update from parent propagates into open EditAccountModal
+    const unlockedAccount = makeAccount({
+      id: 'acc-1',
+      name: '主媒体库 OAuth-01',
+      read_only_lock: false,
+      oauth_scopes: 'https://www.googleapis.com/auth/drive',
+    });
+    view.rerender(
+      <ConfirmProvider>
+        <TooltipProvider>
+          <OAuthStudioPanel
+            config={makeConfig()}
+            accounts={[unlockedAccount]}
+            pools={[]}
+            accountHealth={[]}
+            drives={[]}
+            onSaveConfig={vi.fn().mockResolvedValue(undefined)}
+            onRefreshAll={vi.fn().mockResolvedValue(undefined)}
+            notify={vi.fn()}
+          />
+        </TooltipProvider>
+      </ConfirmProvider>
+    );
+
+    const roSwitch = screen.getByRole('switch', { name: /^只读保护/ });
+    expect(roSwitch).toHaveAttribute('aria-checked', 'false');
+    expect(calls.some((c) => c.url === '/api/oauth/url')).toBe(true);
+  });
 });

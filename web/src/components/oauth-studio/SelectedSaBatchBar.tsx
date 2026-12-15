@@ -1,4 +1,5 @@
 import { Trash2 } from 'lucide-react';
+import { FloatingActionDock, btnDangerCls, btnGhostCls } from '../UiPrimitives';
 
 interface SelectedSaBatchBarProps {
   selectedCount: number;
@@ -11,30 +12,17 @@ export function SelectedSaBatchBar({
   onOpenCleanup,
   onClearSelection,
 }: SelectedSaBatchBarProps) {
-  if (selectedCount === 0) return null;
-
   return (
-    <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 dark:border-zinc-800 bg-surface-subtle/80 px-4 py-2 text-xs">
-      <span className="text-slate-700 dark:text-zinc-200">
-        已勾选 <b>{selectedCount}</b> 个 SA，可直接发起联动清理（共享盘 / 群组 / 云端 SA /
-        本地记录）
-      </span>
-      <div className="inline-flex items-center gap-2">
-        <button
-          type="button"
-          onClick={onOpenCleanup}
-          className="inline-flex h-7 items-center gap-1 rounded-md bg-red-600 hover:bg-red-700 px-2.5 text-xs font-medium text-white shadow-xs transition-colors"
-        >
-          <Trash2 className="h-3.5 w-3.5" /> 联动清理流 ({selectedCount})
-        </button>
-        <button
-          type="button"
-          onClick={onClearSelection}
-          className="h-7 rounded-md border border-slate-300 dark:border-zinc-700 bg-surface-card px-2 text-xs text-slate-600 dark:text-zinc-300 hover:bg-slate-50 dark:hover:bg-zinc-800"
-        >
-          清空选择
-        </button>
-      </div>
-    </div>
+    <FloatingActionDock visible={selectedCount > 0} label="已选 SA 批量操作">
+      <span className="font-medium text-ink-primary tabular-nums">已选 {selectedCount} 个 SA</span>
+      <span aria-hidden="true" className="h-3.5 w-px bg-border-default" />
+      <button type="button" onClick={onOpenCleanup} className={btnDangerCls}>
+        <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+        联动清理流 ({selectedCount})
+      </button>
+      <button type="button" onClick={onClearSelection} className={btnGhostCls}>
+        清空选择
+      </button>
+    </FloatingActionDock>
   );
 }

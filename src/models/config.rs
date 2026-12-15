@@ -422,6 +422,21 @@ pub struct ServerConfig {
     pub block_private_outbound: bool,
     #[serde(default)]
     pub outbound_allowlist: Vec<String>,
+    #[serde(default = "default_brand_icon")]
+    pub brand_icon: String,
+}
+
+pub const DEFAULT_BRAND_ICON: &str = "swiss-cobalt";
+
+pub fn normalize_brand_icon(raw: &str) -> String {
+    match raw.trim() {
+        "split-s" | "kinetic-play" | "swiss-cobalt" | "monochrome-loop" => raw.trim().to_string(),
+        _ => DEFAULT_BRAND_ICON.to_string(),
+    }
+}
+
+fn default_brand_icon() -> String {
+    DEFAULT_BRAND_ICON.to_string()
 }
 
 fn default_gd_webhook_path() -> String {
@@ -462,6 +477,7 @@ impl Default for ServerConfig {
             metrics_loopback_only: true,
             block_private_outbound: false,
             outbound_allowlist: Vec::new(),
+            brand_icon: default_brand_icon(),
         }
     }
 }

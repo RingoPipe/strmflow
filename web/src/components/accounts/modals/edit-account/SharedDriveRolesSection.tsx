@@ -129,7 +129,7 @@ export function SharedDriveRolesSection({
             editingAcc.roleSelectedDriveIds.length === 0
           }
           onClick={onApplyDriveRoles}
-          className="inline-flex h-8 shrink-0 items-center justify-center rounded-md bg-blue-600 hover:bg-blue-700 disabled:opacity-40 disabled:cursor-not-allowed px-3 text-xs font-medium text-white shadow-xs transition-colors"
+          className="inline-flex h-8 shrink-0 items-center justify-center rounded-md bg-surface-accent hover:opacity-90 disabled:opacity-40 disabled:cursor-not-allowed px-3 text-xs font-medium text-ink-accent transition-opacity"
         >
           {busy === 'edit_drive_roles'
             ? '应用中...'

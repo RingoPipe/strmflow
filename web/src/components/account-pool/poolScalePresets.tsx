@@ -115,15 +115,22 @@ export function strategyLabel(s: PoolScheduleStrategy): string {
 export function HealthBadge({ health }: { health?: AccountHealthSnapshot }) {
   if (!health || health.status === 'healthy') {
     return (
-      <span className="inline-flex items-center gap-1 rounded-full bg-emerald-50 dark:bg-emerald-950/50 border border-emerald-200/80 dark:border-emerald-800/70 px-2 py-0.5 text-[11px] font-medium text-emerald-700 dark:text-emerald-300">
-        <span className="h-1.5 w-1.5 rounded-full bg-emerald-500" />
+      <span className="inline-flex items-center gap-1.5 text-xs font-medium text-ink-secondary">
+        <span
+          aria-hidden="true"
+          className="h-1.5 w-1.5 rounded-full bg-emerald-600 dark:bg-emerald-400 shrink-0"
+        />
         健康
       </span>
     );
   }
   if (health.status === 'cooling') {
     return (
-      <span className="inline-flex items-center gap-1 rounded-full bg-amber-50 dark:bg-amber-950/50 border border-amber-200/80 dark:border-amber-800/70 px-2 py-0.5 text-[11px] font-medium text-amber-700 dark:text-amber-300">
+      <span className="inline-flex items-center gap-1.5 text-xs font-medium text-ink-warning tabular-nums">
+        <span
+          aria-hidden="true"
+          className="h-1.5 w-1.5 rounded-full bg-amber-600 dark:bg-amber-400 shrink-0"
+        />
         冷却中 {health.cooldown_remaining_secs}s
       </span>
     );
@@ -132,14 +139,19 @@ export function HealthBadge({ health }: { health?: AccountHealthSnapshot }) {
     return (
       <span
         title={health.dead_reason || '凭据失效，请重新授权'}
-        className="inline-flex items-center gap-1 rounded-full bg-red-50 dark:bg-red-950/50 border border-red-200/80 dark:border-red-800/70 px-2 py-0.5 text-[11px] font-medium text-red-700 dark:text-red-300"
+        className="inline-flex items-center gap-1.5 text-xs font-medium text-ink-danger"
       >
+        <span
+          aria-hidden="true"
+          className="h-1.5 w-1.5 rounded-full bg-red-600 dark:bg-red-400 shrink-0"
+        />
         授权失效
       </span>
     );
   }
   return (
-    <span className="inline-flex items-center gap-1 rounded-full bg-slate-100 dark:bg-zinc-800 border border-slate-200 dark:border-zinc-700 px-2 py-0.5 text-[11px] font-medium text-ink-muted">
+    <span className="inline-flex items-center gap-1.5 text-xs font-medium text-ink-muted">
+      <span aria-hidden="true" className="h-1.5 w-1.5 rounded-full bg-ink-subtle shrink-0" />
       已禁用
     </span>
   );

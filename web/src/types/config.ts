@@ -281,6 +281,7 @@ export interface AppConfig {
     fallback_poll_minutes: number;
     block_private_outbound?: boolean;
     outbound_allowlist?: string[];
+    brand_icon?: string;
   };
   google: {
     proxy_url: string;

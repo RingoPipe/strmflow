@@ -430,7 +430,7 @@ export function TelegramChannelTab({
           <div className="flex flex-wrap items-center justify-between gap-3 border-b border-border-subtle/80 pb-3">
             <div className="space-y-0.5 min-w-0">
               <div className="flex items-center gap-2">
-                <Sparkles className="h-4 w-4 text-blue-500 shrink-0" />
+                <Sparkles className="h-4 w-4 text-ink-success shrink-0" />
                 <h3 className="text-sm font-semibold text-ink-primary">消息模板与预览工作台</h3>
               </div>
               <p className="text-[11.5px] text-ink-muted">{activeModeMeta.hint}</p>
@@ -451,7 +451,7 @@ export function TelegramChannelTab({
                     onClick={() => onChange({ ...value, parse_mode: m.value })}
                     className={`rounded-md px-3 py-1.5 text-xs font-medium transition-colors whitespace-nowrap ${
                       active
-                        ? 'bg-blue-600 text-white shadow-2xs'
+                        ? 'bg-surface-accent text-ink-accent'
                         : 'text-ink-secondary hover:text-ink-primary'
                     }`}
                   >
@@ -478,7 +478,7 @@ export function TelegramChannelTab({
                     aria-pressed={active}
                     className={`rounded-md px-2.5 py-1 text-[11.5px] font-medium transition-colors ${
                       active
-                        ? 'bg-surface-card text-ink-primary border border-blue-500/50 shadow-2xs'
+                        ? 'bg-surface-card text-ink-primary border border-border-strong'
                         : 'border border-transparent text-ink-secondary hover:bg-surface-card/70 hover:text-ink-primary'
                     }`}
                   >
@@ -509,7 +509,7 @@ export function TelegramChannelTab({
                         onClick={() => setActiveEvent(ev.key)}
                         className={`rounded-md px-2.5 py-1 text-xs font-medium transition-colors ${
                           activeEvent === ev.key
-                            ? 'bg-blue-600 text-white'
+                            ? 'bg-surface-accent text-ink-accent'
                             : 'bg-surface-subtle text-ink-secondary hover:text-ink-primary'
                         }`}
                       >
@@ -522,7 +522,7 @@ export function TelegramChannelTab({
                 <button
                   type="button"
                   onClick={openStudioForBlank}
-                  className="inline-flex items-center gap-1 rounded-md border border-dashed border-blue-500/50 bg-blue-500/[0.06] px-2.5 py-1 text-xs font-medium text-ink-info hover:bg-blue-500/12 transition-colors"
+                  className="inline-flex items-center gap-1 rounded-md border border-dashed border-border-strong bg-surface-card px-2.5 py-1 text-xs font-medium text-ink-secondary hover:bg-surface-subtle hover:text-ink-primary transition-colors"
                 >
                   <Plus className="h-3.5 w-3.5" />
                   新建模板
@@ -590,7 +590,7 @@ export function TelegramChannelTab({
                             key={tpl.id}
                             className={`flex items-center justify-between gap-2 rounded-lg border px-2.5 py-1.5 text-xs transition-colors ${
                               isActive
-                                ? 'border-blue-500/60 bg-blue-500/[0.08]'
+                                ? 'border-border-strong bg-surface-card sf-row-selected'
                                 : 'border-border-subtle bg-surface-card/80'
                             }`}
                           >
@@ -602,7 +602,7 @@ export function TelegramChannelTab({
                               <span
                                 className={`inline-flex h-4 w-4 shrink-0 items-center justify-center rounded-full border ${
                                   isActive
-                                    ? 'border-blue-600 bg-blue-600 text-white'
+                                    ? 'border-surface-accent bg-surface-accent text-ink-accent'
                                     : 'border-border-subtle'
                                 }`}
                               >
@@ -612,7 +612,7 @@ export function TelegramChannelTab({
                                 {tpl.name}
                               </span>
                               {isActive && (
-                                <span className="rounded bg-blue-600/15 px-1.5 py-0.5 text-[10px] font-medium text-ink-info shrink-0">
+                                <span className="rounded border border-border-subtle bg-surface-subtle px-1.5 py-0.5 text-[10px] font-medium text-ink-success shrink-0">
                                   生效中
                                 </span>
                               )}

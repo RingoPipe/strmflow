@@ -3,19 +3,31 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
-    <link rel="shortcut icon" href="/favicon.svg" />
-    <meta name="theme-color" content="#f4f6f9" />
+    <link id="strmflow-favicon-svg" rel="icon" type="image/svg+xml" href="/favicon.svg?v=3" />
+    <link rel="icon" type="image/png" sizes="32x32" href="/favicon-32x32.png?v=3" />
+    <link rel="shortcut icon" href="/favicon.ico?v=3" />
+    <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png?v=3" />
+    <meta name="theme-color" content="#fafafa" />
     <title>StrmFlow</title>
     <style>
       html,
       body {
-        background-color: #f4f6f9;
+        background-color: #fafafa;
+        color-scheme: light;
+      }
+      html[data-theme='warm-alabaster'],
+      html[data-theme='warm-alabaster'] body {
+        background-color: #f6f5f2;
         color-scheme: light;
       }
       html.dark,
       html.dark body {
-        background-color: #16181d;
+        background-color: #0a0a0c;
+        color-scheme: dark;
+      }
+      html[data-theme='soft-graphite'],
+      html[data-theme='soft-graphite'] body {
+        background-color: #131417;
         color-scheme: dark;
       }
     </style>
@@ -25,23 +37,63 @@
         try {
           saved = localStorage.getItem('strmflow_theme');
         } catch (e) {}
-        var isDark = false;
-        if (saved === 'dark') {
-          isDark = true;
+        var theme = 'fog-light';
+        if (
+          saved === 'fog-light' ||
+          saved === 'warm-alabaster' ||
+          saved === 'carbon-dark' ||
+          saved === 'soft-graphite'
+        ) {
+          theme = saved;
+        } else if (saved === 'dark') {
+          theme = 'carbon-dark';
         } else if (saved === 'light') {
-          isDark = false;
+          theme = 'fog-light';
         } else {
           try {
-            isDark =
+            if (
               typeof window.matchMedia === 'function' &&
-              window.matchMedia('(prefers-color-scheme: dark)').matches;
+              window.matchMedia('(prefers-color-scheme: dark)').matches
+            ) {
+              theme = 'carbon-dark';
+            }
           } catch (e) {}
         }
+        var isDark = theme === 'carbon-dark' || theme === 'soft-graphite';
+        var bgMap = {
+          'fog-light': '#fafafa',
+          'warm-alabaster': '#f6f5f2',
+          'carbon-dark': '#0a0a0c',
+          'soft-graphite': '#131417',
+        };
         document.documentElement.classList.toggle('dark', isDark);
+        document.documentElement.setAttribute('data-theme', theme);
         var meta = document.querySelector('meta[name="theme-color"]');
         if (meta) {
-          meta.setAttribute('content', isDark ? '#16181d' : '#f4f6f9');
+          meta.setAttribute('content', bgMap[theme] || '#fafafa');
         }
+        try {
+          var iconKey = localStorage.getItem('strmflow_brand_icon') || 'swiss-cobalt';
+          var iconMap = {
+            'swiss-cobalt': isDark
+              ? '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="none"><rect width="64" height="64" rx="15" fill="#3B82F6"/><path d="M15 15H41L35 24H15V15Z" fill="#FFFFFF"/><path d="M23 28H49L43 37H17L23 28Z" fill="#FFFFFF"/><path d="M15 41H36L30 50H15V41Z" fill="#DBEAFE"/></svg>'
+              : '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="none"><rect width="64" height="64" rx="15" fill="#2563EB"/><path d="M15 15H41L35 24H15V15Z" fill="#FFFFFF"/><path d="M23 28H49L43 37H17L23 28Z" fill="#FFFFFF"/><path d="M15 41H36L30 50H15V41Z" fill="#BFDBFE"/></svg>',
+            'monochrome-loop': isDark
+              ? '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="none"><rect x="1" y="1" width="62" height="62" rx="14" fill="#1E293B" stroke="#334155" stroke-width="2"/><path d="M25 14H48V24H34L25 33H16V23L25 14Z" fill="#F8FAFC"/><path d="M39 50H16V40H30L39 31H48V41L39 50Z" fill="#60A5FA"/></svg>'
+              : '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="none"><rect x="1" y="1" width="62" height="62" rx="14" fill="#F1F5F9" stroke="#CBD5E1" stroke-width="2"/><path d="M25 14H48V24H34L25 33H16V23L25 14Z" fill="#1E293B"/><path d="M39 50H16V40H30L39 31H48V41L39 50Z" fill="#2563EB"/></svg>',
+            'split-s': isDark
+              ? '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="none"><rect x="1" y="1" width="62" height="62" rx="14" fill="#172554" stroke="#1E40AF" stroke-width="2"/><path d="M48 12H27A11 11 0 0 0 27 34L31 26H27A3 3 0 0 1 27 20H43L48 12Z" fill="#FFFFFF"/><path d="M16 52H37A11 11 0 0 0 37 30L33 38H37A3 3 0 0 1 37 44H21L16 52Z" fill="#38BDF8"/></svg>'
+              : '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="none"><rect x="1" y="1" width="62" height="62" rx="14" fill="#EFF6FF" stroke="#BFDBFE" stroke-width="2"/><path d="M48 12H27A11 11 0 0 0 27 34L31 26H27A3 3 0 0 1 27 20H43L48 12Z" fill="#1D4ED8"/><path d="M16 52H37A11 11 0 0 0 37 30L33 38H37A3 3 0 0 1 37 44H21L16 52Z" fill="#0EA5E9"/></svg>',
+            'kinetic-play': isDark
+              ? '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="none"><rect x="1" y="1" width="62" height="62" rx="14" fill="#0F172A" stroke="#334155" stroke-width="2"/><path d="M16 14L32 23H16V14Z" fill="#F8FAFC"/><path d="M21 27H42L50 32L42 37H21V27Z" fill="#38BDF8"/><path d="M16 41H32L16 50V41Z" fill="#F8FAFC"/></svg>'
+              : '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="none"><rect x="1" y="1" width="62" height="62" rx="14" fill="#F0F9FF" stroke="#BAE6FD" stroke-width="2"/><path d="M16 14L32 23H16V14Z" fill="#0F172A"/><path d="M21 27H42L50 32L42 37H21V27Z" fill="#2563EB"/><path d="M16 41H32L16 50V41Z" fill="#0F172A"/></svg>',
+          };
+          var svg = iconMap[iconKey] || iconMap['swiss-cobalt'];
+          var link = document.getElementById('strmflow-favicon-svg');
+          if (svg && link) {
+            link.setAttribute('href', 'data:image/svg+xml,' + encodeURIComponent(svg));
+          }
+        } catch (e) {}
       })();
     </script>
   </head>

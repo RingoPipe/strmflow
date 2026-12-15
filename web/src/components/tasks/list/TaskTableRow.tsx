@@ -57,8 +57,8 @@ export function TaskTableRow({
   });
 
   return (
-    <tr className="group/row hover:bg-slate-50/90 dark:hover:bg-zinc-800/55 transition-colors duration-150">
-      <td className={tableTdCls}>
+    <tr className="group/row hover:bg-surface-subtle/55 transition-colors duration-100">
+      <td className={`${tableTdCls} border-b-0`}>
         <Switch
           checked={task.enabled}
           ariaLabel={`启用任务 ${task.name}`}
@@ -72,11 +72,11 @@ export function TaskTableRow({
       </td>
       <TaskSourceCell task={task} derived={derived} />
       <TaskMappingsCell task={task} mappings={derived.mappings} />
-      <td className={`${tableTdCls} whitespace-nowrap`}>
-        <div className="text-xs font-medium text-slate-700 dark:text-zinc-200">
+      <td className={`${tableTdCls} border-b-0 whitespace-nowrap`}>
+        <div className="font-mono text-[11px] inline-flex items-center rounded-[5px] border border-border-default bg-surface-subtle px-1.5 py-0.5 text-ink-secondary">
           {derived.modeLabel}
         </div>
-        <div className="mt-0.5 text-[11px] text-ink-muted">{derived.scheduleLabel}</div>
+        <div className="mt-1 text-[11.5px] text-ink-muted">{derived.scheduleLabel}</div>
       </td>
       <TaskStatusCell
         task={task}

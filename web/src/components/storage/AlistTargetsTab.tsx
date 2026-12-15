@@ -47,7 +47,7 @@ export function AlistTargetsTab({
             </th>
           </tr>
         </thead>
-        <tbody>
+        <tbody className="sf-tbody">
           {targets.length === 0 ? (
             <tr>
               <td colSpan={5} className="py-10 text-center text-xs text-ink-muted">
@@ -56,32 +56,38 @@ export function AlistTargetsTab({
             </tr>
           ) : (
             targets.map((al, idx) => (
-              <tr key={al.id}>
-                <td className={tableTdCls}>
+              <tr key={al.id} className="hover:bg-surface-subtle/55 transition-colors duration-100">
+                <td className={`${tableTdCls} border-b-0`}>
                   <Switch
                     checked={al.enabled}
                     ariaLabel={`启用 Alist ${al.name}`}
                     onChange={(v) => onToggle(idx, v)}
                   />
                 </td>
-                <td className={`${tableTdCls} font-medium`}>{al.name}</td>
-                <td className={`${tableTdCls} font-mono text-xs`}>{al.host}</td>
-                <td className={`${tableTdCls} font-mono text-xs`}>{al.mappings.length}</td>
-                <td className={`${tableTdCls} text-right whitespace-nowrap`}>
-                  <button type="button" onClick={() => onTest(al)} className={btnGhostCls}>
-                    测试
-                  </button>
-                  <button type="button" onClick={() => onEdit(idx, al)} className={btnGhostCls}>
-                    编辑
-                  </button>
-                  <button
-                    type="button"
-                    aria-label={`删除 Alist ${al.name}`}
-                    onClick={() => onDelete(idx, al)}
-                    className={btnDangerCls}
-                  >
-                    <Trash2 className="h-3.5 w-3.5" />
-                  </button>
+                <td className={`${tableTdCls} border-b-0 font-medium text-ink-primary`}>
+                  {al.name}
+                </td>
+                <td className={`${tableTdCls} border-b-0 font-mono text-xs`}>{al.host}</td>
+                <td className={`${tableTdCls} border-b-0 font-mono text-xs`}>
+                  {al.mappings.length}
+                </td>
+                <td className={`${tableTdCls} border-b-0 text-right whitespace-nowrap`}>
+                  <div className="inline-flex items-center justify-end gap-1.5">
+                    <button type="button" onClick={() => onTest(al)} className={btnGhostCls}>
+                      测试
+                    </button>
+                    <button type="button" onClick={() => onEdit(idx, al)} className={btnGhostCls}>
+                      编辑
+                    </button>
+                    <button
+                      type="button"
+                      aria-label={`删除 Alist ${al.name}`}
+                      onClick={() => onDelete(idx, al)}
+                      className={btnDangerCls}
+                    >
+                      <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                    </button>
+                  </div>
                 </td>
               </tr>
             ))

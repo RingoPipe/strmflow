@@ -75,6 +75,42 @@ export const EXECUTION_MODE_BADGE_MAP: Record<string, { label: string; cls: stri
     label: '熔断放行',
     cls: 'bg-amber-50 dark:bg-amber-950/60 text-amber-700 dark:text-amber-300 border-amber-200/70 dark:border-amber-900',
   },
+  FileManagerSaveContent: {
+    label: '文件管理保存',
+    cls: 'bg-teal-50 dark:bg-teal-950/60 text-teal-700 dark:text-teal-400 border-teal-200/70 dark:border-teal-900',
+  },
+  FileManagerRename: {
+    label: '文件管理重命名',
+    cls: 'bg-teal-50 dark:bg-teal-950/60 text-teal-700 dark:text-teal-400 border-teal-200/70 dark:border-teal-900',
+  },
+  FileManagerBatchRename: {
+    label: '文件管理批量重命名',
+    cls: 'bg-teal-50 dark:bg-teal-950/60 text-teal-700 dark:text-teal-400 border-teal-200/70 dark:border-teal-900',
+  },
+  FileManagerUpload: {
+    label: '文件管理上传',
+    cls: 'bg-teal-50 dark:bg-teal-950/60 text-teal-700 dark:text-teal-400 border-teal-200/70 dark:border-teal-900',
+  },
+  FileManagerMkdir: {
+    label: '文件管理建目录',
+    cls: 'bg-teal-50 dark:bg-teal-950/60 text-teal-700 dark:text-teal-400 border-teal-200/70 dark:border-teal-900',
+  },
+  FileManagerDelete: {
+    label: '文件管理删除',
+    cls: 'bg-rose-50 dark:bg-rose-950/60 text-rose-700 dark:text-rose-400 border-rose-200/70 dark:border-rose-900',
+  },
+  FileManagerMove: {
+    label: '文件管理移动',
+    cls: 'bg-teal-50 dark:bg-teal-950/60 text-teal-700 dark:text-teal-400 border-teal-200/70 dark:border-teal-900',
+  },
+  FileManagerTransfer: {
+    label: '文件管理传输',
+    cls: 'bg-teal-50 dark:bg-teal-950/60 text-teal-700 dark:text-teal-400 border-teal-200/70 dark:border-teal-900',
+  },
+  FileManagerMoveDelete: {
+    label: '文件管理移出清理',
+    cls: 'bg-rose-50 dark:bg-rose-950/60 text-rose-700 dark:text-rose-400 border-rose-200/70 dark:border-rose-900',
+  },
 };
 
 export const EXECUTION_MODE_FILTER_OPTIONS: { value: string; label: string }[] = [
@@ -92,6 +128,15 @@ export const EXECUTION_MODE_FILTER_OPTIONS: { value: string; label: string }[] =
   { value: 'full_local', label: '本地全量' },
   { value: 'TreeRebuildReconcile', label: '重建目录树对齐' },
   { value: 'delete_approved', label: '熔断放行' },
+  { value: 'FileManagerSaveContent', label: '文件管理保存' },
+  { value: 'FileManagerRename', label: '文件管理重命名' },
+  { value: 'FileManagerBatchRename', label: '文件管理批量重命名' },
+  { value: 'FileManagerUpload', label: '文件管理上传' },
+  { value: 'FileManagerMkdir', label: '文件管理建目录' },
+  { value: 'FileManagerDelete', label: '文件管理删除' },
+  { value: 'FileManagerMove', label: '文件管理移动' },
+  { value: 'FileManagerTransfer', label: '文件管理传输' },
+  { value: 'FileManagerMoveDelete', label: '文件管理移出清理' },
 ];
 
 export function getExecutionModeLabel(mode: string): string {

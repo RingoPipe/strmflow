@@ -113,6 +113,7 @@ describe('EditAccountModal', () => {
     saveAccountMock.mockResolvedValue({});
     generateOAuthUrlMock.mockResolvedValue({
       url: 'https://accounts.google.com/o/oauth2/auth?x=1',
+      state: 'reauth-state-1',
     });
     exchangeOAuthCodeMock.mockResolvedValue({ id: 'acc-1', name: '主 OAuth 账号' });
     updateAccountDriveRolesMock.mockResolvedValue({
@@ -157,10 +158,10 @@ describe('EditAccountModal', () => {
           auth_type: 'oauth',
           qps_limit: 6,
           enabled: true,
-          read_only_lock: true,
         })
       );
     });
+    expect(saveAccountMock.mock.calls[0][0]).not.toHaveProperty('read_only_lock');
     expect(props.onClose).toHaveBeenCalledTimes(1);
     expect(props.notify).toHaveBeenCalledWith('success', '账号凭证已更新');
     expect(props.onRefreshAll).toHaveBeenCalledTimes(1);
@@ -208,9 +209,9 @@ describe('EditAccountModal', () => {
       expect(saveAccountMock).toHaveBeenCalledWith(
         expect.objectContaining({
           id: 'acc-1',
-          read_only_lock: true,
         })
       );
+      expect(saveAccountMock.mock.calls[0][0]).not.toHaveProperty('read_only_lock');
       expect(generateOAuthUrlMock).toHaveBeenCalledWith(
         expect.objectContaining({
           target_account_id: 'acc-1',
@@ -363,6 +364,130 @@ describe('EditAccountModal', () => {
     expect(
       screen.getByDisplayValue('https://gdw.example.com/api/auth/callback')
     ).toBeInTheDocument();
+  });
+
+  it('reconciles live account unlock on focus refresh and omits unmodified read_only_lock on save', async () => {
+    const user = userEvent.setup();
+    const initialAccount = makeAccount({
+      id: 'acc-1',
+      read_only_lock: true,
+      oauth_scopes: 'https://www.googleapis.com/auth/drive.readonly',
+    });
+    const onClearReauthSession = vi.fn();
+    const { rerender, props } = renderModal({
+      account: initialAccount,
+      onClearReauthSession,
+    });
+
+    await user.click(screen.getByRole('button', { name: '读写与共享盘管理' }));
+    await user.click(screen.getByRole('button', { name: '保存并生成授权链接' }));
+    await waitFor(() => {
+      expect(generateOAuthUrlMock).toHaveBeenCalledTimes(1);
+    });
+    expect(props.onRefreshAll).toHaveBeenCalledTimes(1);
+
+    // Returning focus during active reauth triggers a live refresh
+    window.dispatchEvent(new Event('focus'));
+    await waitFor(() => {
+      expect(props.onRefreshAll).toHaveBeenCalledTimes(2);
+    });
+
+    // Live account update arrives after out-of-band /api/oauth/callback completes
+    const unlockedAccount = makeAccount({
+      id: 'acc-1',
+      read_only_lock: false,
+      oauth_scopes: 'https://www.googleapis.com/auth/drive',
+    });
+    rerender(
+      <TooltipProvider>
+        <EditAccountModal {...props} account={unlockedAccount} accounts={[unlockedAccount]} />
+      </TooltipProvider>
+    );
+
+    const roSwitch = screen.getByRole('switch', { name: /^只读保护/ });
+    expect(roSwitch).toHaveAttribute('aria-checked', 'false');
+    expect(onClearReauthSession).toHaveBeenCalledTimes(1);
+
+    // Editing remark and saving without toggling lock switch must omit read_only_lock
+    saveAccountMock.mockClear();
+    const nameInput = screen.getByDisplayValue('主 OAuth 账号');
+    await user.clear(nameInput);
+    await user.type(nameInput, '主 OAuth 账号 · 读写');
+    await user.click(screen.getByRole('button', { name: '保存修改' }));
+
+    await waitFor(() => {
+      expect(saveAccountMock).toHaveBeenCalledWith(
+        expect.objectContaining({
+          id: 'acc-1',
+          name: '主 OAuth 账号 · 读写',
+        })
+      );
+    });
+    expect(saveAccountMock.mock.calls[0][0]).not.toHaveProperty('read_only_lock');
+  });
+
+  it('persists explicit read_only_lock toggle for Service Accounts', async () => {
+    const user = userEvent.setup();
+    const saAccount = makeAccount({
+      id: 'sa-1',
+      name: 'SA 节点 01',
+      auth_type: 'service_account',
+      oauth_scopes: '',
+      read_only_lock: true,
+    });
+    renderModal({ account: saAccount });
+
+    const roSwitch = screen.getByRole('switch', { name: /^只读保护/ });
+    await user.click(roSwitch);
+    await user.click(screen.getByRole('button', { name: '保存修改' }));
+
+    await waitFor(() => {
+      expect(saveAccountMock).toHaveBeenCalledWith(
+        expect.objectContaining({
+          id: 'sa-1',
+          auth_type: 'service_account',
+          read_only_lock: false,
+        })
+      );
+    });
+  });
+
+  it('passes active reauthState during raw code manual exchange and clears lifted session', async () => {
+    const user = userEvent.setup();
+    const onClearReauthSession = vi.fn();
+    renderModal({
+      reauthSession: {
+        accountId: 'acc-1',
+        driveScope: 'readwrite',
+        gcpSaBuilder: false,
+        orgGroupAdmin: false,
+        reauthRedirectUri: 'http://127.0.0.1:53682/',
+        reauthUrl: 'https://accounts.google.com/o/oauth2/auth?state=reauth-state-restored',
+        reauthState: 'reauth-state-restored',
+        reauthCallbackInput: '',
+        showAdvancedReauth: true,
+      },
+      onClearReauthSession,
+    });
+
+    expect(screen.getByDisplayValue('http://127.0.0.1:53682/')).toBeInTheDocument();
+    const callbackInput = screen.getByPlaceholderText(
+      '如回调页无法自动跳回，粘贴浏览器地址栏完整 URL 或 code=...'
+    );
+    await user.type(callbackInput, '4/0Araw-reauth-code');
+    await user.click(screen.getByRole('button', { name: '手动完成更新' }));
+
+    await waitFor(() => {
+      expect(exchangeOAuthCodeMock).toHaveBeenCalledWith(
+        '4/0Araw-reauth-code',
+        expect.objectContaining({
+          redirect_uri: 'http://127.0.0.1:53682/',
+          target_account_id: 'acc-1',
+        }),
+        'reauth-state-restored'
+      );
+    });
+    expect(onClearReauthSession).toHaveBeenCalledTimes(1);
   });
 
   it('has no critical or serious accessibility violations', async () => {

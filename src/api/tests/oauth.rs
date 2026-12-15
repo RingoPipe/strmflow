@@ -1936,3 +1936,106 @@ fn test_apply_oauth_exchange_to_account_new_reauth_and_empty_scope_fallbacks() {
     );
     assert!(!updated.read_only_lock);
 }
+
+#[tokio::test]
+async fn test_manual_exchange_raw_code_uses_request_state_for_custom_redirect_uri_and_reauth() {
+    let mock = MockGoogleServer::spawn(MockGoogleConfig {
+        token_status: StatusCode::OK,
+        token_body: json!({
+            "access_token": "state-access-token",
+            "refresh_token": "state-refresh-token",
+            "scope": "https://www.googleapis.com/auth/drive https://www.googleapis.com/auth/userinfo.email"
+        }),
+        about_body: json!({
+            "user": {
+                "emailAddress": "reauth.owner@example.com",
+                "displayName": "Reauth Owner"
+            }
+        }),
+        ..Default::default()
+    })
+    .await;
+
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let state = build_mock_oauth_test_state(tmp.path(), &mock.base_url, OAuthAppDraft::default());
+
+    let existing = sample_oauth_account(
+        "acc-reauth-state",
+        "reauth.owner@example.com",
+        "reauth-cid",
+        "reauth-csec",
+    );
+    state
+        .coord
+        .db
+        .upsert_account(&existing)
+        .await
+        .expect("seed existing account");
+
+    let custom_redirect_uri = "http://127.0.0.1:53682/";
+    let reauth_draft = OAuthAppDraft {
+        account_remark: "Reauth Upgraded".into(),
+        target_account_id: existing.id.clone(),
+        reuse_account_id: existing.id.clone(),
+        redirect_uri: custom_redirect_uri.into(),
+        scope_mode: "readwrite".into(),
+        custom_scopes: vec!["https://www.googleapis.com/auth/drive".into()],
+        ..Default::default()
+    };
+    let (gen_status, gen_body) =
+        send_generate_oauth_url_request(state.clone(), "test-admin-token", &reauth_draft).await;
+    assert_eq!(gen_status, StatusCode::OK);
+    let state_token = gen_body["state"].as_str().expect("state token").to_string();
+
+    // Send a raw code with an explicit state token and a stale redirect_uri in draft;
+    // the backend must resolve the pending state entry instead of using the stale URI.
+    let (ex_status, ex_body) = send_manual_exchange_request(
+        state.clone(),
+        "test-admin-token",
+        &json!({
+            "code_or_url": "4/0Araw-code-without-state-query",
+            "state": state_token,
+            "draft": {
+                "account_remark": "Reauth Upgraded",
+                "target_account_id": existing.id,
+                "reuse_account_id": existing.id,
+                "client_id": "",
+                "client_secret": "",
+                "redirect_uri": "https://stale.example.com/api/oauth/callback",
+                "scope_mode": "readonly"
+            }
+        }),
+    )
+    .await;
+    assert_eq!(ex_status, StatusCode::OK);
+    assert_eq!(ex_body["id"].as_str(), Some("acc-reauth-state"));
+    assert_eq!(ex_body["read_only_lock"].as_bool(), Some(false));
+    assert!(!state.oauth_states.lock().contains_key(&state_token));
+
+    let forms = mock.token_forms();
+    let code_exchange_form = forms
+        .iter()
+        .find(|f| f.get("grant_type").map(String::as_str) == Some("authorization_code"))
+        .expect("authorization_code token exchange form recorded");
+    assert_eq!(
+        code_exchange_form.get("redirect_uri").map(String::as_str),
+        Some(custom_redirect_uri)
+    );
+    assert_eq!(
+        code_exchange_form.get("code").map(String::as_str),
+        Some("4/0Araw-code-without-state-query")
+    );
+
+    let stored = state
+        .coord
+        .db
+        .get_account("acc-reauth-state")
+        .await
+        .expect("load updated account")
+        .expect("account exists");
+    assert!(!stored.read_only_lock);
+    assert_eq!(stored.refresh_token, "state-refresh-token");
+    assert!(stored
+        .oauth_scopes
+        .contains("https://www.googleapis.com/auth/drive"));
+}

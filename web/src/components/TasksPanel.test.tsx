@@ -158,7 +158,8 @@ describe('TasksPanel interactive flows', () => {
     );
 
     // Live full_tree sync
-    await user.click(screen.getByRole('button', { name: '树同步' }));
+    await user.click(screen.getByRole('button', { name: '更多任务操作：4K Movies' }));
+    await user.click(await screen.findByRole('menuitem', { name: '树同步（全量目录树）' }));
     expect(await screen.findByText('运行结果 - 4K Movies (full_tree)')).toBeInTheDocument();
     const startCalls = calls.filter((c) => c.url === '/api/tasks/task-42/run/start');
     expect(startCalls[0].body).toEqual({
@@ -171,9 +172,9 @@ describe('TasksPanel interactive flows', () => {
     // Close report modal
     await user.keyboard('{Escape}');
 
-    // Open Dry-Run dropdown menu and trigger dry-run incremental sync
-    await user.click(screen.getByRole('button', { name: /演练/ }));
-    await user.click(screen.getByRole('menuitem', { name: /演练 · 增量变更/ }));
+    // Open RowActionMenu and trigger dry-run incremental sync
+    await user.click(screen.getByRole('button', { name: '更多任务操作：4K Movies' }));
+    await user.click(await screen.findByRole('menuitem', { name: '演练：增量同步（不落盘）' }));
 
     expect(await screen.findByText('运行结果 - 4K Movies (演练)')).toBeInTheDocument();
     const startCallsAfter = calls.filter((c) => c.url === '/api/tasks/task-42/run/start');

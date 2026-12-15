@@ -9,6 +9,8 @@ import type {
   OAuthAppDraft,
 } from '../../types';
 import type { DiscoveredDrivesData } from '../accounts/modals/DiscoveredDrivesModal';
+import type { AddOAuthSessionState } from '../accounts/modals/add-account/types';
+import type { EditReauthSessionState } from '../accounts/modals/edit-account/editAccountTypes';
 import { createRetryableLazy } from '../shell/retryableLazy';
 import { LazyModalSlot } from '../ui/LazyModalSlot';
 import type { NotifyFn } from './types';
@@ -49,6 +51,8 @@ interface OAuthStudioModalsState {
   editingAccount: GoogleAccount | null;
   showAddModal: boolean;
   addInitialScopeMode?: OAuthAppDraft['scope_mode'];
+  addOAuthSession: AddOAuthSessionState | null;
+  editReauthSession: EditReauthSessionState | null;
   showAuditModal: boolean;
   directCleanupSas: GoogleAccount[] | null;
 }
@@ -58,6 +62,10 @@ interface OAuthStudioModalsActions {
   onCloseDiscovered: () => void;
   onCloseEdit: () => void;
   onCloseAdd: () => void;
+  onAddOAuthSessionChange: (session: AddOAuthSessionState) => void;
+  onClearAddOAuthSession: () => void;
+  onEditReauthSessionChange: (session: EditReauthSessionState) => void;
+  onClearEditReauthSession: () => void;
   onCloseAudit: () => void;
   onCloseDirectCleanup: () => void;
   onDirectCleanupCompleted: () => Promise<void>;
@@ -78,6 +86,8 @@ export function OAuthStudioModals({ domain, modalState, actions }: OAuthStudioMo
     editingAccount,
     showAddModal,
     addInitialScopeMode,
+    addOAuthSession,
+    editReauthSession,
     showAuditModal,
     directCleanupSas,
   } = modalState;
@@ -86,6 +96,10 @@ export function OAuthStudioModals({ domain, modalState, actions }: OAuthStudioMo
     onCloseDiscovered,
     onCloseEdit,
     onCloseAdd,
+    onAddOAuthSessionChange,
+    onClearAddOAuthSession,
+    onEditReauthSessionChange,
+    onClearEditReauthSession,
     onCloseAudit,
     onCloseDirectCleanup,
     onDirectCleanupCompleted,
@@ -133,6 +147,11 @@ export function OAuthStudioModals({ domain, modalState, actions }: OAuthStudioMo
                 accounts={accounts}
                 drives={drives}
                 accountDriveRoles={accountDriveRoles}
+                reauthSession={
+                  editReauthSession?.accountId === activeAccount.id ? editReauthSession : null
+                }
+                onReauthSessionChange={onEditReauthSessionChange}
+                onClearReauthSession={onClearEditReauthSession}
                 onClose={onCloseEdit}
                 onRefreshAll={onRefreshAll}
                 notify={notify}
@@ -156,6 +175,9 @@ export function OAuthStudioModals({ domain, modalState, actions }: OAuthStudioMo
                 config={config}
                 accounts={accounts}
                 initialScopeMode={addInitialScopeMode}
+                oauthSession={addOAuthSession}
+                onOAuthSessionChange={onAddOAuthSessionChange}
+                onClearOAuthSession={onClearAddOAuthSession}
                 onClose={onCloseAdd}
                 onRefreshAll={onRefreshAll}
                 notify={notify}

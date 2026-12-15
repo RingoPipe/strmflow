@@ -1,4 +1,4 @@
-import { SkeletonKpiCard } from '../UiPrimitives';
+import { MetricStrip, MetricStripCell, SkeletonKpiCard } from '../UiPrimitives';
 import type { ExecutionSummaryStats } from './logsCenterTypes';
 
 export function ExecutionSummaryCards({
@@ -19,48 +19,31 @@ export function ExecutionSummaryCards({
   }
 
   return (
-    <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
-      <div className="rounded-xl border border-slate-200/90 dark:border-zinc-800 surface-card px-5 py-4">
-        <div className="text-xs font-medium text-ink-muted">有效执行批次</div>
-        <div className="mt-2 flex items-baseline gap-2">
-          <span className="text-2xl font-bold font-mono text-slate-900 dark:text-ink-primary">
-            {summaryStats.effectiveCount}
-          </span>
-          {summaryStats.hiddenEmptyCount > 0 && (
-            <span className="text-xs text-ink-muted">
-              已折叠 {summaryStats.hiddenEmptyCount} 条空跑
-            </span>
-          )}
-        </div>
-      </div>
-
-      <div className="rounded-xl border border-slate-200/90 dark:border-zinc-800 surface-card px-5 py-4">
-        <div className="text-xs font-medium text-ink-muted">累计新增 STRM</div>
-        <div className="mt-2 text-2xl font-bold font-mono text-ink-success">
-          +{summaryStats.created.toLocaleString()}
-        </div>
-      </div>
-
-      <div className="rounded-xl border border-slate-200/90 dark:border-zinc-800 surface-card px-5 py-4">
-        <div className="text-xs font-medium text-ink-muted">累计更新 / 重写</div>
-        <div className="mt-2 text-2xl font-bold font-mono text-ink-info">
-          ~{summaryStats.updated.toLocaleString()}
-        </div>
-      </div>
-
-      <div className="rounded-xl border border-slate-200/90 dark:border-zinc-800 surface-card px-5 py-4">
-        <div className="text-xs font-medium text-ink-muted">累计删除与回收</div>
-        <div className="mt-2 flex items-baseline gap-2 font-mono">
-          <span className="text-2xl font-bold text-rose-600 dark:text-rose-400">
-            -{summaryStats.deleted.toLocaleString()}
-          </span>
-          {summaryStats.gc > 0 && (
-            <span className="text-xs text-violet-600 dark:text-violet-400">
-              GC {summaryStats.gc} 元数据
-            </span>
-          )}
-        </div>
-      </div>
-    </div>
+    <MetricStrip columns={4}>
+      <MetricStripCell
+        label="有效执行批次"
+        value={summaryStats.effectiveCount.toLocaleString()}
+        sub={
+          summaryStats.hiddenEmptyCount > 0
+            ? `已折叠 ${summaryStats.hiddenEmptyCount} 条空跑`
+            : '含媒体变更批次'
+        }
+      />
+      <MetricStripCell
+        label="累计新增 STRM"
+        value={<span className="text-ink-success">+{summaryStats.created.toLocaleString()}</span>}
+        sub="新增索引与媒体文件"
+      />
+      <MetricStripCell
+        label="累计更新 / 重写"
+        value={<span className="text-ink-primary">~{summaryStats.updated.toLocaleString()}</span>}
+        sub="路径修正与洗版"
+      />
+      <MetricStripCell
+        label="累计删除与回收"
+        value={<span className="text-ink-danger">-{summaryStats.deleted.toLocaleString()}</span>}
+        sub={summaryStats.gc > 0 ? `GC ${summaryStats.gc} 元数据` : '删除与清理'}
+      />
+    </MetricStrip>
   );
 }
