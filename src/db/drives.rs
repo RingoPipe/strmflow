@@ -205,59 +205,60 @@ impl BlockingReadDb {
 
 impl BlockingWriteDb {
     pub fn upsert_drive(&self, d: &DriveRecord) -> Result<()> {
-        let conn = self.lock_writer();
         let mode = if d.pull_concurrency_mode == "manual" {
             "manual"
         } else {
             "auto"
         };
-        conn.execute(
-            "INSERT OR REPLACE INTO gd_drives (
-                drive_id, account_id, drive_name, is_team_drive, start_page_token,
-                watch_channel_id, watch_resource_id, watch_expiration, total_nodes,
-                last_full_sync_at, last_inc_sync_at, remark, pool_id,
-                pull_concurrency_mode, pull_concurrency, pull_calibrated_at, watch_account_id,
-                pull_stream_cap
-            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18)",
-            params![
-                d.drive_id,
-                d.account_id,
-                d.drive_name,
-                if d.is_team_drive { 1 } else { 0 },
-                d.start_page_token,
-                d.watch_channel_id,
-                d.watch_resource_id,
-                d.watch_expiration,
-                d.total_nodes,
-                d.last_full_sync_at.map(|t| t.to_rfc3339()),
-                d.last_inc_sync_at.map(|t| t.to_rfc3339()),
-                d.remark,
-                d.pool_id,
-                mode,
-                d.pull_concurrency as i64,
-                d.pull_calibrated_at.map(|t| t.to_rfc3339()),
-                d.watch_account_id,
-                d.pull_stream_cap as i64,
-            ],
-        )?;
-        conn.execute(
-            UPSERT_GD_NODE_SQL,
-            params![
-                d.drive_id,
-                d.drive_id,
-                "",
-                d.drive_name,
-                "application/vnd.google-apps.folder",
-                1i64,
-                0i64,
-                "",
-                0i64,
-                "",
-                "",
-                0i64
-            ],
-        )?;
-        Ok(())
+        self.with_immediate_tx(|tx| {
+            tx.execute(
+                "INSERT OR REPLACE INTO gd_drives (
+                    drive_id, account_id, drive_name, is_team_drive, start_page_token,
+                    watch_channel_id, watch_resource_id, watch_expiration, total_nodes,
+                    last_full_sync_at, last_inc_sync_at, remark, pool_id,
+                    pull_concurrency_mode, pull_concurrency, pull_calibrated_at, watch_account_id,
+                    pull_stream_cap
+                ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18)",
+                params![
+                    d.drive_id,
+                    d.account_id,
+                    d.drive_name,
+                    if d.is_team_drive { 1 } else { 0 },
+                    d.start_page_token,
+                    d.watch_channel_id,
+                    d.watch_resource_id,
+                    d.watch_expiration,
+                    d.total_nodes,
+                    d.last_full_sync_at.map(|t| t.to_rfc3339()),
+                    d.last_inc_sync_at.map(|t| t.to_rfc3339()),
+                    d.remark,
+                    d.pool_id,
+                    mode,
+                    d.pull_concurrency as i64,
+                    d.pull_calibrated_at.map(|t| t.to_rfc3339()),
+                    d.watch_account_id,
+                    d.pull_stream_cap as i64,
+                ],
+            )?;
+            tx.execute(
+                UPSERT_GD_NODE_SQL,
+                params![
+                    d.drive_id,
+                    d.drive_id,
+                    "",
+                    d.drive_name,
+                    "application/vnd.google-apps.folder",
+                    1i64,
+                    0i64,
+                    "",
+                    0i64,
+                    "",
+                    "",
+                    0i64
+                ],
+            )?;
+            Ok(())
+        })
     }
 
     /// Upserts user-supplied drive metadata without overwriting sync cursors, node counts,

@@ -42,29 +42,32 @@ impl BlockingWriteDb {
     }
 
     pub fn delete_workflow(&self, id: &str) -> Result<()> {
-        let conn = self.lock_writer();
-        conn.execute(
-            "DELETE FROM workflow_runs WHERE workflow_id = ?1",
-            params![id],
-        )?;
-        conn.execute("DELETE FROM workflows WHERE id = ?1", params![id])?;
-        Ok(())
+        self.with_immediate_tx(|tx| {
+            tx.execute(
+                "DELETE FROM workflow_runs WHERE workflow_id = ?1",
+                params![id],
+            )?;
+            tx.execute("DELETE FROM workflows WHERE id = ?1", params![id])?;
+            Ok(())
+        })
     }
 
     pub fn append_workflow_run(&self, run: &WorkflowRunRecord) -> Result<()> {
         let s = serde_json::to_string(run)?;
-        let conn = self.lock_writer();
-        conn.execute(
-            "INSERT OR REPLACE INTO workflow_runs (id, workflow_id, created_at, json) VALUES (?1, ?2, ?3, ?4)",
-            params![run.id, run.workflow_id, run.started_at.to_rfc3339(), s],
-        )?;
-        conn.execute(
-            "DELETE FROM workflow_runs WHERE id NOT IN (
-                SELECT id FROM workflow_runs ORDER BY created_at DESC LIMIT 300
-            )",
-            [],
-        )?;
-        Ok(())
+        let created_at = run.started_at.to_rfc3339();
+        self.with_immediate_tx(|tx| {
+            tx.execute(
+                "INSERT OR REPLACE INTO workflow_runs (id, workflow_id, created_at, json) VALUES (?1, ?2, ?3, ?4)",
+                params![run.id, run.workflow_id, created_at, s],
+            )?;
+            tx.execute(
+                "DELETE FROM workflow_runs WHERE id NOT IN (
+                    SELECT id FROM workflow_runs ORDER BY created_at DESC LIMIT 300
+                )",
+                [],
+            )?;
+            Ok(())
+        })
     }
 }
 

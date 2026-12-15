@@ -22,7 +22,7 @@ pub const BULK_WAL_CHECKPOINT_TIMEOUT: std::time::Duration = std::time::Duration
 use crate::models::*;
 use anyhow::{Context, Result};
 use parking_lot::{Condvar, Mutex, RwLock};
-use rusqlite::{Connection, OpenFlags, OptionalExtension};
+use rusqlite::{Connection, OpenFlags, OptionalExtension, TransactionBehavior};
 use std::ops::{Deref, DerefMut};
 use std::path::{Path, PathBuf};
 #[cfg(test)]
@@ -270,7 +270,7 @@ impl Database {
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent)?;
         }
-        let writer = Connection::open(path)
+        let mut writer = Connection::open(path)
             .with_context(|| format!("Failed to open SQLite DB at {}", path.display()))?;
         writer.execute_batch(
             "PRAGMA journal_mode = WAL;
@@ -283,7 +283,7 @@ impl Database {
              PRAGMA busy_timeout = 5000;",
         )?;
 
-        let fts5_trigram_enabled = Self::migrate_on_conn(&writer)?;
+        let fts5_trigram_enabled = Self::migrate_on_conn(&mut writer)?;
 
         let initial_config = match initial_config_override {
             #[cfg(test)]
@@ -699,6 +699,17 @@ impl BlockingWriteDb {
             crate::metrics::record_sqlite_writer_wait(start.elapsed());
         }
         guard
+    }
+
+    pub(super) fn with_immediate_tx<T, F>(&self, f: F) -> Result<T>
+    where
+        F: FnOnce(&rusqlite::Transaction<'_>) -> Result<T>,
+    {
+        let mut conn = self.lock_writer();
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let out = f(&tx)?;
+        tx.commit()?;
+        Ok(out)
     }
 }
 

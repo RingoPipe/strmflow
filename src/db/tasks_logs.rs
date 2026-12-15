@@ -155,18 +155,20 @@ impl BlockingWriteDb {
 
     pub fn append_history(&self, stats: &SyncExecutionStats) -> Result<()> {
         let s = serde_json::to_string(stats)?;
-        let conn = self.lock_writer();
-        conn.execute(
-            "INSERT INTO sync_history (created_at, task_id, json) VALUES (?1, ?2, ?3)",
-            params![Utc::now().to_rfc3339(), stats.task_id, s],
-        )?;
-        conn.execute(
-            "DELETE FROM sync_history WHERE id NOT IN (
-                SELECT id FROM sync_history ORDER BY id DESC LIMIT 500
-            )",
-            [],
-        )?;
-        Ok(())
+        let created_at = Utc::now().to_rfc3339();
+        self.with_immediate_tx(|tx| {
+            tx.execute(
+                "INSERT INTO sync_history (created_at, task_id, json) VALUES (?1, ?2, ?3)",
+                params![created_at, stats.task_id, s],
+            )?;
+            tx.execute(
+                "DELETE FROM sync_history WHERE id NOT IN (
+                    SELECT id FROM sync_history ORDER BY id DESC LIMIT 500
+                )",
+                [],
+            )?;
+            Ok(())
+        })
     }
 }
 
