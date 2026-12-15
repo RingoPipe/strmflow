@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useCallback, useMemo, useRef, useState } from 'react';
 import type {
   AccountDriveRole,
   AccountHealthSnapshot,
@@ -7,6 +7,7 @@ import type {
   GoogleAccount,
 } from '../../types';
 import { accountsApi } from '../../api/accounts';
+import { serializeNormalized } from '../../hooks/useConfigDraft';
 import type { EditingPoolDraft } from '../accounts/modals/PoolEditorModal';
 import { getErrorMessage } from '../../utils/error';
 
@@ -47,8 +48,43 @@ export function useAccountPools({
     return m;
   }, [accounts]);
 
-  const [editingPool, setEditingPool] = useState<EditingPoolDraft | null>(null);
+  const [editingPool, setEditingPoolState] = useState<EditingPoolDraft | null>(null);
+  const [editingPoolBaselineKey, setEditingPoolBaselineKey] = useState<string | null>(null);
+  const [poolFieldErrors, setPoolFieldErrors] = useState<Record<string, string>>({});
   const [saving, setSaving] = useState(false);
+  const editingPoolRef = useRef<EditingPoolDraft | null>(editingPool);
+  editingPoolRef.current = editingPool;
+  const savingRef = useRef(false);
+
+  const setEditingPool = useCallback((next: EditingPoolDraft | null) => {
+    if (!next) {
+      if (savingRef.current) return;
+      editingPoolRef.current = null;
+      setEditingPoolState(null);
+      setEditingPoolBaselineKey(null);
+      setPoolFieldErrors({});
+      return;
+    }
+    const prev = editingPoolRef.current;
+    editingPoolRef.current = next;
+    if (!prev || prev.id !== next.id) {
+      setEditingPoolBaselineKey(serializeNormalized(next));
+      setPoolFieldErrors({});
+    } else if (prev.name !== next.name) {
+      setPoolFieldErrors((curr) => {
+        if (!curr.name) return curr;
+        const rest = { ...curr };
+        delete rest.name;
+        return rest;
+      });
+    }
+    setEditingPoolState(next);
+  }, []);
+
+  const isEditingPoolDirty = useMemo(() => {
+    if (!editingPool || editingPoolBaselineKey === null) return false;
+    return serializeNormalized(editingPool) !== editingPoolBaselineKey;
+  }, [editingPool, editingPoolBaselineKey]);
   const [testingPoolId, setTestingPoolId] = useState('');
   const [auditingPool, setAuditingPool] = useState<AccountPool | null>(null);
   const [probingRolesPoolId, setProbingRolesPoolId] = useState('');
@@ -174,23 +210,32 @@ export function useAccountPools({
   };
 
   const handleSavePool = async () => {
-    if (!editingPool || !editingPool.name.trim()) {
+    const current = editingPoolRef.current;
+    if (!current || savingRef.current) return;
+    if (!current.name.trim()) {
+      setPoolFieldErrors({ name: '请填写号池名称' });
       notify('error', '请填写号池名称');
       return;
     }
+    setPoolFieldErrors({});
+    savingRef.current = true;
     setSaving(true);
     try {
       await accountsApi.savePool({
-        ...editingPool,
-        name: editingPool.name.trim(),
-        description: editingPool.description.trim(),
+        ...current,
+        name: current.name.trim(),
+        description: current.description.trim(),
       });
-      notify('success', `号池「${editingPool.name.trim()}」已保存`);
-      setEditingPool(null);
+      notify('success', `号池「${current.name.trim()}」已保存`);
+      editingPoolRef.current = null;
+      setEditingPoolState(null);
+      setEditingPoolBaselineKey(null);
+      setPoolFieldErrors({});
       await onRefreshAll();
     } catch (e: unknown) {
       notify('error', getErrorMessage(e, '保存号池失败'));
     } finally {
+      savingRef.current = false;
       setSaving(false);
     }
   };
@@ -265,6 +310,8 @@ export function useAccountPools({
     accountMap,
     editingPool,
     setEditingPool,
+    isEditingPoolDirty,
+    poolFieldErrors,
     saving,
     testingPoolId,
     auditingPool,

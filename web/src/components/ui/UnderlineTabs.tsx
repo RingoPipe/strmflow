@@ -5,6 +5,7 @@ export interface UnderlineTabItem<T extends string> {
   key: T;
   label: string;
   count?: number | string;
+  hasError?: boolean;
   panelId?: string;
 }
 
@@ -60,6 +61,12 @@ export function UnderlineTabs<T extends string>({
                 >
                   {t.count}
                 </span>
+              )}
+              {t.hasError && (
+                <span
+                  aria-hidden="true"
+                  className="h-1.5 w-1.5 rounded-full bg-red-500 dark:bg-red-400 shrink-0"
+                />
               )}
               <span
                 aria-hidden="true"

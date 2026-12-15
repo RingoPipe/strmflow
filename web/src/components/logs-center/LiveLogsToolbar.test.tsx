@@ -168,4 +168,67 @@ describe('LiveLogsToolbar', () => {
     });
     expect(results.violations).toEqual([]);
   });
+
+  it('toggles runtime Debug log level and respects CLI override lock', async () => {
+    const user = userEvent.setup();
+    const onChangeRuntimeLogLevel = vi.fn();
+    const { rerender } = renderToolbar({
+      logLevelStatus: { configured_level: 'info', effective_level: 'info', overridden: false },
+      onChangeRuntimeLogLevel,
+    });
+
+    const debugBtn = screen.getByRole('button', { name: /Debug 模式/ });
+    expect(debugBtn).toHaveAttribute('aria-pressed', 'false');
+    await user.click(debugBtn);
+    expect(onChangeRuntimeLogLevel).toHaveBeenCalledWith('debug');
+
+    rerender(
+      <LiveLogsToolbar
+        count={5}
+        level="DEBUG"
+        keyword=""
+        newestFirst={true}
+        autoScrollLock={false}
+        paused={false}
+        pausedDelta={0}
+        logLevelStatus={{ configured_level: 'debug', effective_level: 'debug', overridden: false }}
+        onChangeRuntimeLogLevel={onChangeRuntimeLogLevel}
+        onLevelChange={vi.fn()}
+        onKeywordChange={vi.fn()}
+        onToggleSortOrder={vi.fn()}
+        onToggleAutoScrollLock={vi.fn()}
+        onTogglePause={vi.fn()}
+        onCopyVisible={vi.fn()}
+        onExportLogs={vi.fn()}
+        onClearBuffer={vi.fn()}
+      />
+    );
+    const activeBtn = screen.getByRole('button', { name: /Debug 已开/ });
+    expect(activeBtn).toHaveAttribute('aria-pressed', 'true');
+    await user.click(activeBtn);
+    expect(onChangeRuntimeLogLevel).toHaveBeenCalledWith('info');
+
+    rerender(
+      <LiveLogsToolbar
+        count={5}
+        level="ALL"
+        keyword=""
+        newestFirst={true}
+        autoScrollLock={false}
+        paused={false}
+        pausedDelta={0}
+        logLevelStatus={{ configured_level: 'info', effective_level: 'quiet', overridden: true }}
+        onChangeRuntimeLogLevel={onChangeRuntimeLogLevel}
+        onLevelChange={vi.fn()}
+        onKeywordChange={vi.fn()}
+        onToggleSortOrder={vi.fn()}
+        onToggleAutoScrollLock={vi.fn()}
+        onTogglePause={vi.fn()}
+        onCopyVisible={vi.fn()}
+        onExportLogs={vi.fn()}
+        onClearBuffer={vi.fn()}
+      />
+    );
+    expect(screen.getByRole('button', { name: /CLI: quiet/ })).toBeDisabled();
+  });
 });

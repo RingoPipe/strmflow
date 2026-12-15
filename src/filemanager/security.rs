@@ -86,6 +86,7 @@ fn lexical_normalize(p: &Path) -> PathBuf {
 pub use crate::path_utils::{
     canonicalize_clean, strip_windows_verbatim_prefix, strip_windows_verbatim_prefix_str,
 };
+use crate::path_utils::{path_eq, path_eq_or_starts_with, path_strictly_within};
 
 pub fn path_to_display_slash(p: &Path) -> String {
     strip_windows_verbatim_prefix_str(&p.to_string_lossy()).replace('\\', "/")
@@ -260,26 +261,7 @@ fn is_in_data_dir_lexical(data_dir: Option<&Path>, p: &Path) -> bool {
     };
     let clean_p = lexical_normalize(&strip_windows_verbatim_prefix(p));
     let clean_dd = lexical_normalize(&strip_windows_verbatim_prefix(data_dir));
-    #[cfg(not(windows))]
-    {
-        clean_p == clean_dd || clean_p.starts_with(&clean_dd)
-    }
-    #[cfg(windows)]
-    {
-        if clean_p == clean_dd || clean_p.starts_with(&clean_dd) {
-            return true;
-        }
-        let p_norm = path_to_display_slash(&clean_p)
-            .trim_end_matches('/')
-            .to_ascii_lowercase();
-        let dd_norm = path_to_display_slash(&clean_dd)
-            .trim_end_matches('/')
-            .to_ascii_lowercase();
-        !dd_norm.is_empty()
-            && (p_norm == dd_norm
-                || (p_norm.starts_with(&dd_norm)
-                    && p_norm.as_bytes().get(dd_norm.len()) == Some(&b'/')))
-    }
+    !clean_dd.as_os_str().is_empty() && path_eq_or_starts_with(&clean_p, &clean_dd)
 }
 
 fn is_in_data_dir_path(data_dir: Option<&Path>, p: &Path) -> bool {
@@ -288,11 +270,11 @@ fn is_in_data_dir_path(data_dir: Option<&Path>, p: &Path) -> bool {
     };
     let clean_p = lexical_normalize(&strip_windows_verbatim_prefix(p));
     let clean_dd = lexical_normalize(&strip_windows_verbatim_prefix(data_dir));
-    if clean_p == clean_dd || clean_p.starts_with(&clean_dd) {
+    if !clean_dd.as_os_str().is_empty() && path_eq_or_starts_with(&clean_p, &clean_dd) {
         return true;
     }
     if let Ok(canon_dd) = canonicalize_clean(&clean_dd) {
-        if clean_p == canon_dd || clean_p.starts_with(&canon_dd) {
+        if path_eq_or_starts_with(&clean_p, &canon_dd) {
             return true;
         }
     }
@@ -320,7 +302,7 @@ fn is_ancestor_of_data_dir_path(data_dir: Option<&Path>, p: &Path) -> bool {
 
     for dd_cand in [&clean_dd, &canon_dd] {
         for p_cand in [&clean_p, &canon_p] {
-            if !p_cand.as_os_str().is_empty() && dd_cand != p_cand && dd_cand.starts_with(p_cand) {
+            if !p_cand.as_os_str().is_empty() && path_strictly_within(dd_cand, p_cand) {
                 return true;
             }
         }
@@ -351,7 +333,7 @@ fn overlaps_data_dir_path(data_dir: Option<&Path>, p: &Path) -> bool {
     let canon_dd = resolve_best_effort_canonical(&clean_dd);
 
     for dd_cand in [&clean_dd, &canon_dd] {
-        if canon_p == *dd_cand || canon_p.starts_with(dd_cand) {
+        if path_eq_or_starts_with(&canon_p, dd_cand) {
             return true;
         }
     }
@@ -949,7 +931,7 @@ pub async fn init_local_root(coord: &SyncCoordinator, raw_path: &str) -> Result<
     .await
     .map_err(|e| anyhow!("校验初始化根目录任务异常: {}", e))??;
     let allowed = collect_allowed_local_roots(coord).await?;
-    if !allowed.iter().any(|root| root == &resolved) {
+    if !allowed.iter().any(|root| path_eq(root, &resolved)) {
         bail!(
             "{}仅允许初始化已配置的本地根目录: '{}'",
             ACCESS_DENIED_PREFIX,
@@ -973,7 +955,7 @@ impl LocalConfinementContext {
             let clean_dd = lexical_normalize(&strip_windows_verbatim_prefix(dd));
             if !clean_dd.as_os_str().is_empty() {
                 if let Ok(canon_dd) = canonicalize_clean(&clean_dd) {
-                    if canon_dd != clean_dd {
+                    if !path_eq(&canon_dd, &clean_dd) {
                         data_dir_candidates.push(canon_dd);
                     }
                 }
@@ -994,11 +976,11 @@ impl LocalConfinementContext {
         !self
             .data_dir_candidates
             .iter()
-            .any(|dd| clean_p == *dd || clean_p.starts_with(dd))
+            .any(|dd| path_eq_or_starts_with(&clean_p, dd))
             && self
                 .allowed_roots
                 .iter()
-                .any(|root| clean_p.starts_with(root))
+                .any(|root| path_eq_or_starts_with(&clean_p, root))
     }
 
     pub(super) fn check_symlink_target(&self, p: &Path) -> Result<PathBuf> {
@@ -1029,7 +1011,7 @@ pub(super) fn is_path_within_allowed_roots_for_data_dir(
         && !is_in_data_dir_path(data_dir, canonical_path)
         && allowed_roots
             .iter()
-            .any(|root| canonical_path.starts_with(root))
+            .any(|root| path_eq_or_starts_with(canonical_path, root))
 }
 
 pub(super) fn is_path_within_allowed_roots(
@@ -2456,6 +2438,102 @@ mod tests {
             assert!(ctx.check_symlink_target(&escape_link).is_err());
             assert!(ctx.check_symlink_target(&data_link).is_err());
             assert!(ctx.check_symlink_target(&dangling_link).is_err());
+        }
+    }
+
+    #[test]
+    fn test_confinement_helpers_handle_verbatim_prefixes_and_platform_casing() {
+        let tmp = tempfile::tempdir().unwrap();
+        let allowed_root = tmp.path().join("MediaRoot");
+        let nested_data_dir = allowed_root.join("AppData");
+        let allowed_show = allowed_root.join("NewShow");
+        std::fs::create_dir_all(&nested_data_dir).unwrap();
+        std::fs::create_dir_all(&allowed_show).unwrap();
+
+        let canon_allowed = canonicalize_clean(&allowed_root).unwrap();
+        let canon_data = canonicalize_clean(&nested_data_dir).unwrap();
+        let canon_show = canonicalize_clean(&allowed_show).unwrap();
+        let data_db = canon_data.join("strmflow.db");
+
+        // Verbatim-prefixed paths must still be blocked when inside data_dir and allowed when under allowed_root.
+        let verbatim_data_db = PathBuf::from(format!(r"\\?\{}", data_db.to_string_lossy()));
+        let verbatim_show = PathBuf::from(format!(r"\\?\{}", canon_show.to_string_lossy()));
+
+        assert!(is_in_data_dir_lexical(Some(&canon_data), &verbatim_data_db));
+        assert!(is_in_data_dir_path(Some(&canon_data), &verbatim_data_db));
+        assert!(overlaps_data_dir_path(Some(&canon_data), &verbatim_data_db));
+        assert!(is_ancestor_of_data_dir_path(
+            Some(&canon_data),
+            &PathBuf::from(format!(r"\\?\{}", canon_allowed.to_string_lossy()))
+        ));
+
+        let ctx = LocalConfinementContext::new(Some(&canon_data), vec![canon_allowed.clone()]);
+        assert!(!ctx.is_canonical_path_allowed(&verbatim_data_db));
+        assert!(ctx.is_canonical_path_allowed(&verbatim_show));
+        assert!(!is_path_within_allowed_roots_for_data_dir(
+            Some(&canon_data),
+            &verbatim_data_db,
+            std::slice::from_ref(&canon_allowed),
+        ));
+        assert!(is_path_within_allowed_roots_for_data_dir(
+            Some(&canon_data),
+            &verbatim_show,
+            std::slice::from_ref(&canon_allowed),
+        ));
+
+        // On Linux, path comparisons remain strictly case-sensitive.
+        #[cfg(not(any(windows, target_os = "macos")))]
+        {
+            let upper_data = Path::new("/App/Data");
+            let lower_db = Path::new("/app/data/strmflow.db");
+            assert!(!is_in_data_dir_lexical(Some(upper_data), lower_db));
+            assert!(!is_in_data_dir_path(Some(upper_data), lower_db));
+            assert!(!is_ancestor_of_data_dir_path(
+                Some(upper_data),
+                Path::new("/app")
+            ));
+            assert!(!overlaps_data_dir_path(Some(upper_data), lower_db));
+        }
+
+        // On Windows, case-variant paths must enforce data-dir isolation and allow mixed-case roots.
+        #[cfg(windows)]
+        {
+            let data_dir = Path::new(r"C:\App\data");
+            let case_variant_db = Path::new(r"c:\app\data\strmflow.db");
+            let case_variant_ancestor = Path::new(r"c:\app");
+            let allowed_media_root = PathBuf::from(r"C:\Media\strm");
+            let mixed_case_child = Path::new(r"c:\media\strm\NewShow");
+
+            assert!(is_in_data_dir_lexical(Some(data_dir), case_variant_db));
+            assert!(is_in_data_dir_path(Some(data_dir), case_variant_db));
+            assert!(is_ancestor_of_data_dir_path(
+                Some(data_dir),
+                case_variant_ancestor
+            ));
+            assert!(overlaps_data_dir_path(Some(data_dir), case_variant_db));
+            assert!(overlaps_data_dir_path(
+                Some(data_dir),
+                case_variant_ancestor
+            ));
+
+            let win_ctx = LocalConfinementContext::new(
+                Some(data_dir),
+                vec![PathBuf::from(r"C:\App"), allowed_media_root.clone()],
+            );
+            assert!(!win_ctx.is_canonical_path_allowed(case_variant_db));
+            assert!(!win_ctx.is_canonical_path_allowed(Path::new(r"c:\app\data")));
+            assert!(win_ctx.is_canonical_path_allowed(mixed_case_child));
+
+            assert!(!is_path_within_allowed_roots_for_data_dir(
+                Some(data_dir),
+                case_variant_db,
+                &[PathBuf::from(r"C:\App")],
+            ));
+            assert!(is_path_within_allowed_roots_for_data_dir(
+                Some(data_dir),
+                mixed_case_child,
+                std::slice::from_ref(&allowed_media_root),
+            ));
         }
     }
 }

@@ -3753,3 +3753,473 @@ async fn test_incremental_cancel_stops_backfill_rclone_barrier_and_meta_download
     coord.shutdown_log_writer().await;
     let _ = std::fs::remove_dir_all(&tmp_dir);
 }
+
+fn make_hardening_test_fixture(
+    tag: &str,
+    strm_dir: &std::path::Path,
+) -> (GoogleAccount, DriveRecord, SyncTask) {
+    let acc = GoogleAccount {
+        id: format!("acc_{}", tag),
+        name: "Acc".into(),
+        email: format!("{}@example.com", tag),
+        auth_type: GoogleAuthType::OAuth,
+        client_id: String::new(),
+        client_secret: String::new(),
+        refresh_token: String::new(),
+        sa_private_key: String::new(),
+        sa_project_id: String::new(),
+        sa_token_uri: String::new(),
+        oauth_scopes: String::new(),
+        qps_limit: None,
+        enabled: true,
+        read_only_lock: true,
+        created_at: Utc::now(),
+    };
+    let drive = DriveRecord {
+        drive_id: format!("drv_{}", tag),
+        account_id: acc.id.clone(),
+        watch_account_id: String::new(),
+        pool_id: String::new(),
+        pull_concurrency_mode: "auto".into(),
+        pull_concurrency: 0,
+        pull_stream_cap: 0,
+        pull_calibrated_at: None,
+        drive_name: "MediaDrive".into(),
+        remark: String::new(),
+        is_team_drive: true,
+        start_page_token: "1".into(),
+        watch_channel_id: String::new(),
+        watch_resource_id: String::new(),
+        watch_expiration: None,
+        total_nodes: 25,
+        last_full_sync_at: None,
+        last_inc_sync_at: None,
+    };
+    let task = SyncTask {
+        id: format!("task_{}", tag),
+        name: format!("Task_{}", tag),
+        enabled: true,
+        drive_id: drive.drive_id.clone(),
+        cloud_monitor_path: "/MediaDrive".into(),
+        cloud_monitor_folder_id: String::new(),
+        local_mount_root: "/mnt".into(),
+        strm_output_dir: strm_dir.to_string_lossy().to_string(),
+        folder_mappings: vec![],
+        mount_check_group_id: String::new(),
+        realtime_webhook_enabled: false,
+        poll_interval_seconds: 300,
+        full_sync_interval_hours: 0,
+        num_threads: 0,
+        meta_download_cap: 0,
+        meta_upload_streams: 0,
+        meta_upload_cap: 0,
+        strm_mode: StrmMode::Local,
+        cloud_link_type: CloudLinkType::Alist,
+        cloud_base_url: String::new(),
+        cloud_url_suffix: String::new(),
+        strm_strip_prefix: String::new(),
+        strm_exts: ".mkv,.m2ts".into(),
+        min_video_size_mb: 0,
+        exclude_keywords: String::new(),
+        skip_bdmv_fragments: true,
+        force_overwrite_strm: false,
+        download_missing_meta: false,
+        meta_download_source: MetaDownloadSource::DriveApi,
+        meta_exts: ".nfo".into(),
+        conflict_policy: MetaConflictPolicy::KeepLocal,
+        local_only_policy: MetaLocalOnlyPolicy::KeepLocal,
+        upload_meta_whitelist: String::new(),
+        enable_paired_orphan_gc: true,
+        protect_subtitles_on_delete: true,
+        clean_empty_folders: true,
+        direct_folder_delete_fastpath: true,
+        circuit_breaker_enabled: true,
+        max_delete_count: 200,
+        max_delete_ratio: 0.50,
+        last_run_at: None,
+        last_status: String::new(),
+    };
+    (acc, drive, task)
+}
+
+#[tokio::test]
+async fn test_apply_changes_to_task_overlapping_roots_count_existing_strms_once() {
+    let tmp_dir = tempfile::tempdir().unwrap();
+    let strm_dir = tmp_dir.path().join("strm");
+    let show_a_dir = strm_dir.join("ShowA");
+    std::fs::create_dir_all(&show_a_dir).unwrap();
+    for i in 1..=25 {
+        std::fs::write(
+            show_a_dir.join(format!("Ep{:02}.strm", i)),
+            format!("/mnt/ShowA/Ep{:02}.mkv", i),
+        )
+        .unwrap();
+    }
+
+    let db = Database::open(&tmp_dir.path().join("overlap.db")).unwrap();
+    let coord = SyncCoordinator::new(
+        db,
+        GoogleDriveHub::new("", 4.0).unwrap(),
+        IntegrationDispatcher::new().unwrap(),
+    );
+    let (acc, drive, mut task) = make_hardening_test_fixture("overlap", &strm_dir);
+    task.folder_mappings = vec![
+        TaskFolderMapping {
+            cloud_path: "/MediaDrive/ShowA".into(),
+            cloud_folder_id: String::new(),
+            strm_sub_dir: "ShowA".into(),
+            local_mount_path: String::new(),
+        },
+        TaskFolderMapping {
+            cloud_path: "/MediaDrive/ShowB".into(),
+            cloud_folder_id: String::new(),
+            strm_sub_dir: String::new(),
+            local_mount_path: String::new(),
+        },
+    ];
+    let cfg = AppConfig::default();
+    let overlay = StagedTreeOverlay::default();
+
+    let changes: Vec<ResolvedCloudChange> = (1..=25)
+        .map(|i| ResolvedCloudChange {
+            file_id: format!("f_ov_{}", i),
+            is_dir: false,
+            old_path: Some(format!("/MediaDrive/ShowA/Ep{:02}.mkv", i)),
+            new_path: None,
+            old_name: format!("Ep{:02}.mkv", i),
+            old_parent_id: String::new(),
+            old_md5: String::new(),
+            old_size: 100,
+            new_node: None,
+            deleted_subtree_files: 0,
+        })
+        .collect();
+
+    let (stats, _) = coord
+        .apply_changes_to_task(&task, &acc, &drive, &changes, &overlay, &cfg, "inc", false)
+        .await
+        .unwrap();
+    assert!(
+        stats.circuit_breaker_triggered,
+        "overlapping parent/child strm roots must not double-count existing files and bypass wipeout guard"
+    );
+    assert_eq!(stats.strm_deleted, 0);
+    assert!(show_a_dir.join("Ep01.strm").exists());
+    assert!(show_a_dir.join("Ep25.strm").exists());
+
+    coord.shutdown_log_writer().await;
+}
+
+#[tokio::test]
+async fn test_apply_changes_to_task_excluded_and_bdmv_creates_do_not_offset_deletes() {
+    let tmp_dir = tempfile::tempdir().unwrap();
+    let strm_dir = tmp_dir.path().join("strm");
+    let show_a_dir = strm_dir.join("ShowA");
+    std::fs::create_dir_all(&show_a_dir).unwrap();
+    for i in 1..=25 {
+        std::fs::write(
+            show_a_dir.join(format!("Ep{:02}.strm", i)),
+            format!("/mnt/ShowA/Ep{:02}.mkv", i),
+        )
+        .unwrap();
+    }
+
+    let db = Database::open(&tmp_dir.path().join("offset.db")).unwrap();
+    let coord = SyncCoordinator::new(
+        db,
+        GoogleDriveHub::new("", 4.0).unwrap(),
+        IntegrationDispatcher::new().unwrap(),
+    );
+    let (acc, drive, mut task) = make_hardening_test_fixture("offset", &strm_dir);
+    task.exclude_keywords = "sample;trailer".into();
+    task.skip_bdmv_fragments = true;
+    let cfg = AppConfig::default();
+    let overlay = StagedTreeOverlay::default();
+
+    let mut changes: Vec<ResolvedCloudChange> = (1..=25)
+        .map(|i| ResolvedCloudChange {
+            file_id: format!("f_del_{}", i),
+            is_dir: false,
+            old_path: Some(format!("/MediaDrive/ShowA/Ep{:02}.mkv", i)),
+            new_path: None,
+            old_name: format!("Ep{:02}.mkv", i),
+            old_parent_id: String::new(),
+            old_md5: String::new(),
+            old_size: 100,
+            new_node: None,
+            deleted_subtree_files: 0,
+        })
+        .collect();
+
+    // Add excluded-keyword and BDMV fragment candidates that cannot produce STRM files.
+    for i in 1..=10 {
+        let name = format!("sample_{:02}.mkv", i);
+        changes.push(ResolvedCloudChange {
+            file_id: format!("f_ex_{}", i),
+            is_dir: false,
+            old_path: None,
+            new_path: Some(format!("/MediaDrive/ShowA/{}", name)),
+            old_name: String::new(),
+            old_parent_id: String::new(),
+            old_md5: String::new(),
+            old_size: 0,
+            new_node: Some(CloudNode {
+                id: format!("f_ex_{}", i),
+                drive_id: drive.drive_id.clone(),
+                parent_id: "p_show".into(),
+                name,
+                mime_type: "video/x-matroska".into(),
+                is_dir: false,
+                size: 1024 * 1024 * 100,
+                md5_checksum: "abc".into(),
+                modified_time: 100,
+                trashed: false,
+                shortcut_target_id: String::new(),
+                shortcut_target_mime: String::new(),
+            }),
+            deleted_subtree_files: 0,
+        });
+    }
+    for i in 1..=10 {
+        let name = format!("{:05}.m2ts", i);
+        changes.push(ResolvedCloudChange {
+            file_id: format!("f_bdmv_{}", i),
+            is_dir: false,
+            old_path: None,
+            new_path: Some(format!("/MediaDrive/ShowA/BDMV/STREAM/{}", name)),
+            old_name: String::new(),
+            old_parent_id: String::new(),
+            old_md5: String::new(),
+            old_size: 0,
+            new_node: Some(CloudNode {
+                id: format!("f_bdmv_{}", i),
+                drive_id: drive.drive_id.clone(),
+                parent_id: "p_stream".into(),
+                name,
+                mime_type: "video/mp2t".into(),
+                is_dir: false,
+                size: 1024 * 1024 * 100,
+                md5_checksum: "def".into(),
+                modified_time: 100,
+                trashed: false,
+                shortcut_target_id: String::new(),
+                shortcut_target_mime: String::new(),
+            }),
+            deleted_subtree_files: 0,
+        });
+    }
+
+    let (stats, _) = coord
+        .apply_changes_to_task(&task, &acc, &drive, &changes, &overlay, &cfg, "inc", false)
+        .await
+        .unwrap();
+    assert!(
+        stats.circuit_breaker_triggered,
+        "excluded keyword and BDMV fragment create candidates must not offset planned deletes"
+    );
+    assert_eq!(stats.strm_deleted, 0);
+    assert!(show_a_dir.join("Ep01.strm").exists());
+    assert!(show_a_dir.join("Ep25.strm").exists());
+
+    coord.shutdown_log_writer().await;
+}
+
+#[tokio::test]
+async fn test_apply_changes_to_task_rolling_delete_window_catches_drip_deletions() {
+    let tmp_dir = tempfile::tempdir().unwrap();
+    let strm_dir = tmp_dir.path().join("strm");
+    let show_a_dir = strm_dir.join("ShowA");
+    std::fs::create_dir_all(&show_a_dir).unwrap();
+    for i in 1..=25 {
+        std::fs::write(
+            show_a_dir.join(format!("Ep{:02}.strm", i)),
+            format!("/mnt/ShowA/Ep{:02}.mkv", i),
+        )
+        .unwrap();
+    }
+
+    let db = Database::open(&tmp_dir.path().join("drip.db")).unwrap();
+    let coord = SyncCoordinator::new(
+        db,
+        GoogleDriveHub::new("", 4.0).unwrap(),
+        IntegrationDispatcher::new().unwrap(),
+    );
+    let (acc, drive, mut task) = make_hardening_test_fixture("drip", &strm_dir);
+    task.max_delete_count = 15;
+    let cfg = AppConfig::default();
+    let overlay = StagedTreeOverlay::default();
+
+    let mk_del = |i: usize| ResolvedCloudChange {
+        file_id: format!("f_drip_{}", i),
+        is_dir: false,
+        old_path: Some(format!("/MediaDrive/ShowA/Ep{:02}.mkv", i)),
+        new_path: None,
+        old_name: format!("Ep{:02}.mkv", i),
+        old_parent_id: String::new(),
+        old_md5: String::new(),
+        old_size: 100,
+        new_node: None,
+        deleted_subtree_files: 0,
+    };
+
+    let first_batch: Vec<ResolvedCloudChange> = (1..=10).map(mk_del).collect();
+
+    // Dry run must neither delete files nor record deletes into the rolling window.
+    let (dry_stats, _) = coord
+        .apply_changes_to_task(
+            &task,
+            &acc,
+            &drive,
+            &first_batch,
+            &overlay,
+            &cfg,
+            "inc",
+            true,
+        )
+        .await
+        .unwrap();
+    assert!(!dry_stats.circuit_breaker_triggered);
+    assert_eq!(
+        coord.recent_task_delete_count_at(&task.id, Instant::now()),
+        0
+    );
+    assert!(show_a_dir.join("Ep01.strm").exists());
+
+    // First real batch of 10 deletes succeeds and is recorded in the rolling window.
+    let (batch1_stats, _) = coord
+        .apply_changes_to_task(
+            &task,
+            &acc,
+            &drive,
+            &first_batch,
+            &overlay,
+            &cfg,
+            "inc",
+            false,
+        )
+        .await
+        .unwrap();
+    assert!(!batch1_stats.circuit_breaker_triggered);
+    assert_eq!(batch1_stats.strm_deleted, 10);
+    assert_eq!(
+        coord.recent_task_delete_count_at(&task.id, Instant::now()),
+        10
+    );
+
+    // Addition-only batch has zero net deletes and must not trip the rolling window.
+    let add_only = ResolvedCloudChange {
+        file_id: "f_extra".into(),
+        is_dir: false,
+        old_path: None,
+        new_path: Some("/MediaDrive/ShowA/Extra.mkv".into()),
+        old_name: String::new(),
+        old_parent_id: String::new(),
+        old_md5: String::new(),
+        old_size: 0,
+        new_node: Some(CloudNode {
+            id: "f_extra".into(),
+            drive_id: drive.drive_id.clone(),
+            parent_id: "p_show".into(),
+            name: "Extra.mkv".into(),
+            mime_type: "video/x-matroska".into(),
+            is_dir: false,
+            size: 1024 * 1024 * 100,
+            md5_checksum: "abc".into(),
+            modified_time: 100,
+            trashed: false,
+            shortcut_target_id: String::new(),
+            shortcut_target_mime: String::new(),
+        }),
+        deleted_subtree_files: 0,
+    };
+    let (add_stats, _) = coord
+        .apply_changes_to_task(
+            &task,
+            &acc,
+            &drive,
+            &[add_only],
+            &overlay,
+            &cfg,
+            "inc",
+            false,
+        )
+        .await
+        .unwrap();
+    assert!(!add_stats.circuit_breaker_triggered);
+    assert_eq!(add_stats.strm_created, 1);
+
+    // Rename-only batch has zero net deletes and must not trigger or add to the rolling window.
+    let rename_batch = vec![ResolvedCloudChange {
+        file_id: "f_extra".into(),
+        is_dir: false,
+        old_path: Some("/MediaDrive/ShowA/Extra.mkv".into()),
+        new_path: Some("/MediaDrive/ShowA/ExtraRenamed.mkv".into()),
+        old_name: "Extra.mkv".into(),
+        old_parent_id: "p_show".into(),
+        old_md5: "abc".into(),
+        old_size: 1024 * 1024 * 100,
+        new_node: Some(CloudNode {
+            id: "f_extra".into(),
+            drive_id: drive.drive_id.clone(),
+            parent_id: "p_show".into(),
+            name: "ExtraRenamed.mkv".into(),
+            mime_type: "video/x-matroska".into(),
+            is_dir: false,
+            size: 1024 * 1024 * 100,
+            md5_checksum: "abc".into(),
+            modified_time: 101,
+            trashed: false,
+            shortcut_target_id: String::new(),
+            shortcut_target_mime: String::new(),
+        }),
+        deleted_subtree_files: 0,
+    }];
+    let (rename_stats, _) = coord
+        .apply_changes_to_task(
+            &task,
+            &acc,
+            &drive,
+            &rename_batch,
+            &overlay,
+            &cfg,
+            "inc",
+            false,
+        )
+        .await
+        .unwrap();
+    assert!(!rename_stats.circuit_breaker_triggered);
+    assert_eq!(
+        coord.recent_task_delete_count_at(&task.id, Instant::now()),
+        10
+    );
+
+    // Second real delete batch of 6 brings the 15-minute window to 16 (> max_delete_count 15).
+    let second_batch: Vec<ResolvedCloudChange> = (11..=16).map(mk_del).collect();
+    let (batch2_stats, _) = coord
+        .apply_changes_to_task(
+            &task,
+            &acc,
+            &drive,
+            &second_batch,
+            &overlay,
+            &cfg,
+            "inc",
+            false,
+        )
+        .await
+        .unwrap();
+    assert!(
+        batch2_stats.circuit_breaker_triggered,
+        "cumulative drip deletions within 15 minutes must trigger circuit breaker"
+    );
+    assert_eq!(batch2_stats.strm_deleted, 0);
+    assert!(show_a_dir.join("Ep11.strm").exists());
+    assert!(show_a_dir.join("Ep16.strm").exists());
+    assert_eq!(
+        coord.recent_task_delete_count_at(&task.id, Instant::now()),
+        10,
+        "blocked delete batch must not be recorded in the rolling window"
+    );
+
+    coord.shutdown_log_writer().await;
+}

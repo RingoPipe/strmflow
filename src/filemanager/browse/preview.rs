@@ -278,26 +278,32 @@ async fn save_cloud_file_content(
             content.as_bytes(),
         )
         .await?;
-    let np_opt = coord
-        .db
-        .run_blocking_write(move |db| {
-            let _ = db.record_self_upload(&updated.id, &updated.md5_checksum);
-            let _ = db.upsert_node(&updated);
-            Ok(db.resolve_node_path(&updated.id).ok().flatten())
-        })
-        .await
-        .ok()
-        .flatten();
-    if let Some(np) = np_opt {
-        notify_rclone_paths(
-            coord,
-            vec![RcloneRefreshHint {
-                path: np,
-                is_dir: false,
-                is_deleted: false,
-            }],
-        )
-        .await;
+    let reconciled = coord
+        .reconcile_drive_after_cloud_mutation(&drive.drive_id, "FileManagerSaveContent", 1)
+        .await?;
+    if !reconciled {
+        let np_opt = {
+            let drive_lock = coord.lock_for_drive(&drive.drive_id);
+            let _guard = drive_lock.lock().await;
+            coord
+                .db
+                .run_blocking_write(move |db| {
+                    db.upsert_node(&updated)?;
+                    db.resolve_node_path(&updated.id)
+                })
+                .await?
+        };
+        if let Some(np) = np_opt {
+            notify_rclone_paths(
+                coord,
+                vec![RcloneRefreshHint {
+                    path: np,
+                    is_dir: false,
+                    is_deleted: false,
+                }],
+            )
+            .await;
+        }
     }
     Ok(())
 }

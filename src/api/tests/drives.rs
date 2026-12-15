@@ -99,25 +99,30 @@ fn test_resolve_confined_sqlite_import_path() {
     std::fs::write(&outside_db, b"").unwrap();
 
     // Valid absolute and relative paths with allowed extensions
+    let resolved_abs =
+        resolve_confined_sqlite_import_path(&valid_db.to_string_lossy(), &import_root).unwrap();
     assert_eq!(
-        resolve_confined_sqlite_import_path(&valid_db.to_string_lossy(), &import_root).unwrap(),
-        std::fs::canonicalize(&valid_db).unwrap()
+        resolved_abs,
+        crate::path_utils::canonicalize_clean(&valid_db).unwrap()
     );
+    assert!(!resolved_abs.to_string_lossy().starts_with(r"\\?\"));
+    assert!(!resolved_abs.to_string_lossy().starts_with("//?/"));
+
     assert_eq!(
         resolve_confined_sqlite_import_path("snapshots/snap.db", &import_root).unwrap(),
-        std::fs::canonicalize(&valid_db).unwrap()
+        crate::path_utils::canonicalize_clean(&valid_db).unwrap()
     );
     assert_eq!(
         resolve_confined_sqlite_import_path("./snapshots/snap.db", &import_root).unwrap(),
-        std::fs::canonicalize(&valid_db).unwrap()
+        crate::path_utils::canonicalize_clean(&valid_db).unwrap()
     );
     assert_eq!(
         resolve_confined_sqlite_import_path("snap.sqlite", &import_root).unwrap(),
-        std::fs::canonicalize(&valid_sqlite).unwrap()
+        crate::path_utils::canonicalize_clean(&valid_sqlite).unwrap()
     );
     assert_eq!(
         resolve_confined_sqlite_import_path("snap.SQLITE3", &import_root).unwrap(),
-        std::fs::canonicalize(&valid_sqlite3).unwrap()
+        crate::path_utils::canonicalize_clean(&valid_sqlite3).unwrap()
     );
 
     // Reject empty, curdir-only, null byte, traversal, nonexistent, directory, outside, and bad extensions

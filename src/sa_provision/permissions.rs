@@ -287,6 +287,12 @@ impl SaProvisionService {
             .get_account(req.drive_admin_account_id.trim())
             .await?
             .ok_or_else(|| anyhow!("请选择共享盘管理员账号"))?;
+        if !req.dry_run && admin_acc.read_only_lock {
+            bail!(
+                "管理员账号「{}」当前已开启只读保护，请先关闭其只读保护或更换读写管理员",
+                admin_acc.name
+            );
+        }
         if req.drive_ids.is_empty() {
             bail!("请至少选择 1 个目标共享盘");
         }

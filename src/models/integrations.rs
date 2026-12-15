@@ -12,12 +12,42 @@ pub struct TelegramTopicRouting {
     pub disable_notification: Option<bool>,
 }
 
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct TelegramInlineButtonTemplate {
+    #[serde(default)]
+    pub text: String,
+    #[serde(default)]
+    pub url: String,
+    #[serde(default)]
+    pub style: String, // "" | "primary" | "success" | "danger"
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct TelegramSavedTemplate {
+    #[serde(default)]
+    pub id: String,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub event: String,
+    #[serde(default)]
+    pub standard_template: String,
+    #[serde(default)]
+    pub rich_html: String,
+    #[serde(default)]
+    pub inline_buttons: Option<Vec<Vec<TelegramInlineButtonTemplate>>>,
+}
+
 fn default_telegram_parse_mode() -> String {
     "html".to_string()
 }
 
 fn default_telegram_preset() -> String {
     "compact".to_string()
+}
+
+fn default_emby_poster_style() -> String {
+    "backdrop".to_string()
 }
 
 fn default_emby_aggregate_window_secs() -> u64 {
@@ -60,8 +90,22 @@ pub struct TelegramChannelConfig {
     pub parse_mode: String,
     #[serde(default = "default_telegram_preset")]
     pub template_preset: String,
+    #[serde(default = "default_emby_poster_style")]
+    pub emby_poster_style: String, // "backdrop" | "poster"
+    #[serde(default)]
+    pub tmdb_api_key: String,
+    #[serde(default)]
+    pub clear_tmdb_api_key: bool,
     #[serde(default)]
     pub custom_templates: HashMap<String, String>,
+    #[serde(default)]
+    pub custom_rich_templates: HashMap<String, String>,
+    #[serde(default)]
+    pub custom_inline_buttons: HashMap<String, Vec<Vec<TelegramInlineButtonTemplate>>>,
+    #[serde(default)]
+    pub saved_templates: Vec<TelegramSavedTemplate>,
+    #[serde(default)]
+    pub active_template_ids: HashMap<String, String>,
     #[serde(default = "default_emby_aggregate_window_secs")]
     pub emby_aggregate_window_secs: u64,
     #[serde(default)]
@@ -88,7 +132,14 @@ impl Default for TelegramChannelConfig {
             enable_inline_buttons: true,
             parse_mode: default_telegram_parse_mode(),
             template_preset: default_telegram_preset(),
+            emby_poster_style: default_emby_poster_style(),
+            tmdb_api_key: String::new(),
+            clear_tmdb_api_key: false,
             custom_templates: HashMap::new(),
+            custom_rich_templates: HashMap::new(),
+            custom_inline_buttons: HashMap::new(),
+            saved_templates: Vec::new(),
+            active_template_ids: HashMap::new(),
             emby_aggregate_window_secs: default_emby_aggregate_window_secs(),
             category_routes: HashMap::new(),
         }
@@ -123,10 +174,19 @@ pub struct WeChatChannelConfig {
     pub notify_emby_event: bool,
     #[serde(default)]
     pub filter_words: String,
+    #[serde(default = "default_wechat_msg_type")]
+    pub msg_type: String, // "auto" | "markdown" | "news" | "text"
+    #[serde(default)]
+    pub default_pic_url: String,
+    #[serde(default)]
+    pub default_link_url: String,
 }
 
 fn default_wechat_mode() -> String {
     "app".to_string()
+}
+fn default_wechat_msg_type() -> String {
+    "auto".to_string()
 }
 fn default_touser() -> String {
     "@all".to_string()
@@ -151,6 +211,9 @@ impl Default for WeChatChannelConfig {
             notify_circuit_breaker: true,
             notify_emby_event: true,
             filter_words: String::new(),
+            msg_type: default_wechat_msg_type(),
+            default_pic_url: String::new(),
+            default_link_url: String::new(),
         }
     }
 }
@@ -268,6 +331,7 @@ pub struct EmbyServerConfig {
     pub host: String,
     #[serde(default)]
     pub public_host: String,
+    #[serde(default)]
     pub api_key: String,
     #[serde(default = "default_delay_1")]
     pub time_delay: u64,
@@ -285,9 +349,13 @@ pub struct EmbyServerConfig {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct EmbyWebhookPluginConfig {
+    #[serde(default)]
     pub callback_secret: String,
+    #[serde(default = "super::default_true")]
     pub push_library_new_to_notify: bool,
+    #[serde(default)]
     pub sync_delete_enabled: bool,
+    #[serde(default)]
     pub sync_delete_exclude_dirs: String,
 }
 
@@ -302,9 +370,10 @@ impl Default for EmbyWebhookPluginConfig {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum WebhookFormat {
+    #[default]
     NativeJson,
     Clouddrive2Compat,
     CustomTemplate,
@@ -322,6 +391,7 @@ pub struct OutboundWebhookConfig {
     pub secret: String,
     #[serde(default, skip_serializing_if = "is_false")]
     pub clear_secret: bool,
+    #[serde(default)]
     pub format: WebhookFormat,
     #[serde(default = "super::default_true")]
     pub notify_unmatched: bool,

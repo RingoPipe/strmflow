@@ -253,151 +253,81 @@ impl SyncCoordinator {
             .await
     }
 
-    /// Propagates already-committed cloud mutations from File Manager (delete, rename, move, copy)
-    /// directly into all enabled STRM sync tasks bound to `drive_id`.
-    /// Because File Manager mutates `gd_nodes` immediately for instant UI feedback, waiting for
-    /// Google Drive's incremental webhook would miss deleted/renamed `old_path` lookups.
-    pub(crate) async fn apply_filemanager_cloud_changes(
+    /// Reconciles a drive's SQLite `gd_nodes`, `start_page_token`, and local STRM libraries after
+    /// File Manager cloud mutations complete.
+    ///
+    /// Returns `Ok(false)` when the drive has an empty `start_page_token` (untokenized), signaling
+    /// the caller to run its locked fallback SQLite update instead. On tokenized drives, runs a
+    /// two-phase full-tree refresh + task reconcile for bulk Shared Drive mutations (>= 500 ops),
+    /// or a locked incremental catchup via `run_drive_incremental_sync` otherwise, returning
+    /// `Ok(true)`.
+    ///
+    /// Caller MUST NOT hold `drive_locks`, `drive_incremental_locks`, `drive_maintenance_locks`,
+    /// or `strm_dir_locks`.
+    pub async fn reconcile_drive_after_cloud_mutation(
         &self,
         drive_id: &str,
         trigger_source: &str,
-        changes: Vec<ResolvedCloudChange>,
-    ) {
-        if changes.is_empty() {
-            return;
+        mutated_count: usize,
+    ) -> Result<bool> {
+        const BULK_CLOUD_MUTATION_TREE_REFRESH_THRESHOLD: usize = 500;
+
+        let drive_id = drive_id.trim();
+        if drive_id.is_empty() {
+            return Ok(false);
         }
-        let drive_id_q = drive_id.trim().to_string();
-        if drive_id_q.is_empty() {
-            return;
-        }
-
-        struct FileManagerSyncLoaded {
-            drive: DriveRecord,
-            acc: GoogleAccount,
-            cfg: AppConfig,
-            tasks: Vec<SyncTask>,
-            apply_snapshot: IncrementalApplySnapshot,
-        }
-
-        let pending_downstream = {
-            let drive_lock = self.lock_for_drive(&drive_id_q);
-            let _drive_guard = drive_lock.lock().await;
-            let loaded = self
-                .db
-                .run_blocking({
-                    let d_id = drive_id_q.clone();
-                    let ch_snap = changes.clone();
-                    move |bdb| -> Result<Option<FileManagerSyncLoaded>> {
-                        let Some(drive) = bdb.get_drive(&d_id)? else {
-                            return Ok(None);
-                        };
-                        let tasks: Vec<SyncTask> = bdb
-                            .list_tasks()?
-                            .into_iter()
-                            .filter(|t| t.enabled && t.drive_id == d_id)
-                            .collect();
-                        if tasks.is_empty() {
-                            return Ok(None);
-                        }
-                        let Some(acc) = bdb.get_account(&drive.account_id)? else {
-                            return Ok(None);
-                        };
-                        let cfg = bdb.load_config()?;
-                        let overlay = StagedTreeOverlay::default();
-                        let apply_snapshot =
-                            Self::build_incremental_apply_snapshot(&bdb, &d_id, &ch_snap, &overlay);
-                        Ok(Some(FileManagerSyncLoaded {
-                            drive,
-                            acc,
-                            cfg,
-                            tasks,
-                            apply_snapshot,
-                        }))
-                    }
-                })
-                .await;
-
-            let FileManagerSyncLoaded {
-                drive,
-                acc,
-                cfg,
-                tasks,
-                apply_snapshot,
-            } = match loaded {
-                Ok(Some(v)) => v,
-                Ok(None) => return,
-                Err(err) => {
-                    tracing::warn!(drive_id = %drive_id_q, error = %err, "FileManager STRM sync setup failed");
-                    return;
-                }
-            };
-
-            let window = StagedIncrementalWindow {
-                drive,
-                acc,
-                base_token: String::new(),
-                new_token: String::new(),
-                overlay: StagedTreeOverlay::default(),
-                resolved_changes: changes,
-                defer_token_advance: true,
-                rclone_hints: Vec::new(),
-                alist_refresh_paths: Vec::new(),
-                deferred_rclone_alist: true,
-            };
-            let ctx = IncrementalRunCtx {
-                drive_id: &drive_id_q,
-                tasks: &tasks,
-                cfg: &cfg,
-                trigger_source,
-                dry_run: false,
-                inc_job_id: None,
-                effective_ctrl: None,
-            };
-            match self
-                .apply_changes_to_all_tasks(&ctx, &window, &apply_snapshot)
-                .await
-            {
-                Ok(agg) => {
-                    let has_writes = !agg.uploaded_meta_nodes.is_empty()
-                        || !agg.pending_approval_batches.is_empty()
-                        || !agg.task_updates.is_empty();
-                    if has_writes {
-                        let d_id = drive_id_q.clone();
-                        let uploaded = agg.uploaded_meta_nodes;
-                        let approvals = agg.pending_approval_batches;
-                        let updates = agg.task_updates;
-                        if let Err(err) = self
-                            .db
-                            .run_blocking_write(move |db| {
-                                if !uploaded.is_empty() {
-                                    db.commit_incremental_batch(&d_id, &uploaded, &[], &[], None)?;
-                                }
-                                for batch in &approvals {
-                                    db.save_pending_approval(batch)?;
-                                }
-                                for (task, rep) in &updates {
-                                    let _ = db.upsert_task(task);
-                                    let _ = db.append_history(rep);
-                                }
-                                Ok(())
-                            })
-                            .await
-                        {
-                            tracing::warn!(drive_id = %drive_id_q, error = %err, "FileManager STRM sync post-write failed");
-                        }
-                    }
-                    agg.pending_downstream
-                }
-                Err(err) => {
-                    tracing::warn!(drive_id = %drive_id_q, error = %err, "FileManager STRM sync apply failed");
-                    Vec::new()
-                }
-            }
+        let Some(drive) = self.db.get_drive(drive_id).await? else {
+            return Ok(false);
         };
-
-        if !pending_downstream.is_empty() {
-            self.dispatch_pending_downstream(pending_downstream).await;
+        if drive.start_page_token.trim().is_empty() {
+            return Ok(false);
         }
+        if mutated_count == 0 {
+            return Ok(true);
+        }
+
+        if mutated_count >= BULK_CLOUD_MUTATION_TREE_REFRESH_THRESHOLD && drive.is_team_drive {
+            self.emit_log(
+                "INFO",
+                trigger_source,
+                format!(
+                    "网盘 '{}' 本次文件管理操作产生 {} 项云端变更，自动并发刷新目录树并推进游标...",
+                    drive.drive_name, mutated_count
+                ),
+            );
+            let _ = self
+                .pull_drive_full_tree_two_phase_with_control(
+                    drive_id, None, false, false, false, None,
+                )
+                .await?
+                .ok_or_else(|| anyhow!("全量拉取目录树已手动停止"))?;
+            let tasks: Vec<SyncTask> = self
+                .db
+                .list_tasks()
+                .await?
+                .into_iter()
+                .filter(|t| t.enabled && t.drive_id == drive_id)
+                .collect();
+            for task in tasks {
+                let _ = Box::pin(self.run_task_full_sync_core(
+                    &task.id,
+                    SyncTriggerMode::FullTree,
+                    false,
+                    false,
+                    DuplicateStrmPolicy::Skip,
+                    Some(trigger_source),
+                    true,
+                    None,
+                ))
+                .await?;
+            }
+            return Ok(true);
+        }
+
+        let _ = self
+            .run_drive_incremental_sync(drive_id, trigger_source, false)
+            .await?;
+        Ok(true)
     }
 
     pub async fn run_drive_incremental_sync_with_control(
@@ -723,6 +653,20 @@ impl SyncCoordinator {
         };
 
         let defer_token_advance = pass3.orphan_alive_count > 0;
+        self.emit_log(
+            "DEBUG",
+            ctx.trigger_source,
+            format!(
+                "网盘 '{}' 增量解析完成：原始 {} -> 合并 {} -> 生效 {}（孤立 {}，游标 {} -> {}）",
+                drive.drive_name,
+                raw_len,
+                pass1.coalesced_len,
+                pass3.resolved_changes.len(),
+                pass3.orphan_alive_count,
+                base_token,
+                new_token
+            ),
+        );
         if pass3.orphan_alive_count > 0 && !ctx.dry_run {
             self.emit_log(
                 "WARN",

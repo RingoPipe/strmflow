@@ -8,7 +8,7 @@ import React, {
   useRef,
   useState,
 } from 'react';
-import { useConfirm } from '../components/UiPrimitives';
+import { useConfirm } from '../components/ui/ConfirmDialog';
 
 export interface UnsavedGuardOptions {
   /** Human-readable panel name used in the default confirmation message (e.g. '系统设置'). */

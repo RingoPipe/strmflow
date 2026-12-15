@@ -802,6 +802,12 @@ impl SaProvisionService {
             .get_account(admin_id)
             .await?
             .ok_or_else(|| anyhow!("所选共享盘管理员账号不存在"))?;
+        if admin_acc.read_only_lock {
+            bail!(
+                "管理员账号「{}」当前已开启只读保护，请先关闭其只读保护或更换读写管理员",
+                admin_acc.name
+            );
+        }
         self.grant_group_to_drives(
             &admin_acc,
             target_drives,
@@ -882,6 +888,12 @@ impl SaProvisionService {
             .get_account(admin_id)
             .await?
             .ok_or_else(|| anyhow!("共享盘管理员账号不存在"))?;
+        if admin_acc.read_only_lock {
+            bail!(
+                "管理员账号「{}」当前已开启只读保护，请先关闭其只读保护或更换读写管理员",
+                admin_acc.name
+            );
+        }
         self.grant_group_to_drives(
             &admin_acc,
             target_drives,
@@ -1022,6 +1034,12 @@ impl SaProvisionService {
             .get_account(req.drive_admin_account_id.trim())
             .await?
             .ok_or_else(|| anyhow!("请选择共享盘管理员 OAuth 账号"))?;
+        if admin_acc.read_only_lock {
+            bail!(
+                "管理员账号「{}」当前已开启只读保护，请先关闭其只读保护或更换读写管理员",
+                admin_acc.name
+            );
+        }
 
         let total_ops = target_drives.len() * report.target_sa_emails.len();
         let mut done_ops = 0usize;

@@ -1,4 +1,4 @@
-use crate::models::{CloudStatusRule, PathRule, RegexMappingRule};
+use crate::models::{CloudStatusRule, EmbyServerConfig, PathRule, RegexMappingRule};
 use anyhow::{bail, Result};
 use parking_lot::Mutex;
 use regex::Regex;
@@ -79,19 +79,81 @@ pub(super) fn compile_regex_rules(rules: &[RegexMappingRule]) -> Vec<CompiledReg
     compiled
 }
 
+/// Normalizes a prefix rule path to forward slashes and strips trailing slashes
+/// while preserving POSIX root `/` and Windows drive roots such as `C:/`.
+fn normalize_prefix(raw: &str) -> String {
+    let norm = raw.trim().replace('\\', "/");
+    if norm.is_empty() {
+        return String::new();
+    }
+    let trimmed = norm.trim_end_matches('/');
+    if trimmed.is_empty() {
+        return "/".to_string();
+    }
+    let bytes = trimmed.as_bytes();
+    if bytes.len() == 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' && norm.ends_with('/')
+    {
+        return format!("{}/", trimmed);
+    }
+    trimmed.to_string()
+}
+
+fn join_prefix_and_rel(to: &str, rel: &str) -> String {
+    let rel_clean = rel.trim_start_matches('/');
+    if rel_clean.is_empty() {
+        if to.is_empty() {
+            return "/".to_string();
+        }
+        return to.to_string();
+    }
+    if to.is_empty() {
+        format!("/{}", rel_clean)
+    } else if to.ends_with('/') {
+        format!("{}{}", to, rel_clean)
+    } else {
+        format!("{}/{}", to, rel_clean)
+    }
+}
+
+/// Applies a single normalized prefix rule on a forward-slash path with strict segment boundaries.
+fn apply_normalized_prefix_rule(norm_path: &str, from: &str, to: &str) -> Option<String> {
+    if from.is_empty() {
+        return None;
+    }
+    if from == "/" {
+        let rest = norm_path.strip_prefix('/')?;
+        return Some(join_prefix_and_rel(to, rest));
+    }
+    if from.ends_with('/') {
+        let rest = norm_path.strip_prefix(from)?;
+        return Some(join_prefix_and_rel(to, rest));
+    }
+    if norm_path == from {
+        return Some(to.to_string());
+    }
+    let rest = norm_path
+        .strip_prefix(from)
+        .and_then(|r| r.strip_prefix('/'))?;
+    if rest.is_empty() {
+        if to.is_empty() {
+            return Some("/".to_string());
+        }
+        if to.ends_with('/') {
+            return Some(to.to_string());
+        }
+        return Some(format!("{}/", to));
+    }
+    Some(join_prefix_and_rel(to, rest))
+}
+
 pub(super) fn compile_prefix_rules(rules: &[PathRule]) -> Vec<CompiledPrefixRule> {
     let mut compiled = Vec::with_capacity(rules.len());
     for r in rules {
-        let from_prefix = r.from_prefix.trim().replace('\\', "/");
+        let from_prefix = normalize_prefix(&r.from_prefix);
         if from_prefix.is_empty() {
             continue;
         }
-        let to_prefix = r
-            .to_prefix
-            .trim()
-            .replace('\\', "/")
-            .trim_end_matches('/')
-            .to_string();
+        let to_prefix = normalize_prefix(&r.to_prefix);
         compiled.push(CompiledPrefixRule {
             from_prefix,
             to_prefix,
@@ -139,8 +201,9 @@ impl CompiledPathMappings {
             cur = cur.replace('\\', "/");
         }
         for rule in &self.prefix_rules {
-            if cur.starts_with(&rule.from_prefix) {
-                let mapped = format!("{}{}", rule.to_prefix, &cur[rule.from_prefix.len()..]);
+            if let Some(mapped) =
+                apply_normalized_prefix_rule(&cur, &rule.from_prefix, &rule.to_prefix)
+            {
                 if mapped != cur {
                     matched = true;
                 }
@@ -155,13 +218,111 @@ impl CompiledPathMappings {
 pub(super) fn apply_prefix_rules(input: &str, rules: &[PathRule]) -> String {
     let norm = input.replace('\\', "/");
     for r in rules {
-        let from = r.from_prefix.trim().replace('\\', "/");
-        if !from.is_empty() && norm.starts_with(&from) {
-            let to = r.to_prefix.trim().replace('\\', "/");
-            return format!("{}{}", to.trim_end_matches('/'), &norm[from.len()..]);
+        let from = normalize_prefix(&r.from_prefix);
+        if from.is_empty() {
+            continue;
+        }
+        let to = normalize_prefix(&r.to_prefix);
+        if let Some(mapped) = apply_normalized_prefix_rule(&norm, &from, &to) {
+            return mapped;
         }
     }
     norm
+}
+
+/// Reverse-maps an Emby-side path back to a local path using the longest matching `to_prefix`.
+pub(crate) fn reverse_apply_prefix_rules_with_score(
+    input: &str,
+    rules: &[PathRule],
+) -> Option<(usize, String)> {
+    let norm = input.replace('\\', "/");
+    let mut best: Option<(usize, String)> = None;
+    for r in rules {
+        let to = normalize_prefix(&r.to_prefix);
+        let from = normalize_prefix(&r.from_prefix);
+        if to.is_empty() || from.is_empty() {
+            continue;
+        }
+        if let Some(mapped) = apply_normalized_prefix_rule(&norm, &to, &from) {
+            let score = to.len();
+            if best
+                .as_ref()
+                .is_none_or(|(best_score, _)| score > *best_score)
+            {
+                best = Some((score, mapped));
+            }
+        }
+    }
+    best
+}
+
+/// Reverse-maps an inbound Emby webhook item path across all enabled Emby servers.
+/// Prioritizes any enabled server matched by query `server_id` or payload server metadata
+/// before falling back to longest-prefix matching across all enabled servers.
+pub(crate) fn reverse_map_emby_path(
+    item_path: &str,
+    servers: &[EmbyServerConfig],
+    server_id_hint: Option<&str>,
+    payload_server_id: Option<&str>,
+    payload_server_name: Option<&str>,
+) -> String {
+    let enabled_servers: Vec<&EmbyServerConfig> = servers.iter().filter(|s| s.enabled).collect();
+    if enabled_servers.is_empty() {
+        return item_path.replace('\\', "/");
+    }
+
+    let query_id = server_id_hint.map(str::trim).filter(|s| !s.is_empty());
+    let meta_id = payload_server_id.map(str::trim).filter(|s| !s.is_empty());
+    let meta_name = payload_server_name.map(str::trim).filter(|s| !s.is_empty());
+
+    let prioritized = query_id
+        .and_then(|qid| {
+            enabled_servers
+                .iter()
+                .copied()
+                .find(|s| s.id.trim().eq_ignore_ascii_case(qid))
+        })
+        .or_else(|| {
+            meta_id.and_then(|mid| {
+                enabled_servers
+                    .iter()
+                    .copied()
+                    .find(|s| s.id.trim().eq_ignore_ascii_case(mid))
+            })
+        })
+        .or_else(|| {
+            meta_name.and_then(|mname| {
+                enabled_servers
+                    .iter()
+                    .copied()
+                    .find(|s| s.name.trim().eq_ignore_ascii_case(mname))
+            })
+        });
+
+    if let Some(srv) = prioritized {
+        if let Some((_, mapped)) =
+            reverse_apply_prefix_rules_with_score(item_path, &srv.path_mappings)
+        {
+            return mapped;
+        }
+    }
+
+    let mut best: Option<(usize, String)> = None;
+    for srv in enabled_servers {
+        if let Some((score, mapped)) =
+            reverse_apply_prefix_rules_with_score(item_path, &srv.path_mappings)
+        {
+            if best
+                .as_ref()
+                .is_none_or(|(best_score, _)| score > *best_score)
+            {
+                best = Some((score, mapped));
+            }
+        }
+    }
+
+    best.map(|(_, mapped)| mapped)
+        .unwrap_or_else(|| item_path.replace('\\', "/"))
 }
 
 pub(super) fn apply_regex_rules(input: &str, rules: &[RegexMappingRule]) -> (String, bool) {

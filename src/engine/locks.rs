@@ -221,7 +221,7 @@ impl SyncCoordinator {
     ///   1. `drive_maintenance_locks` OR `drive_incremental_locks` (never nested with each other)
     ///   2. `strm_dir_locks` (multiple dirs always acquired in sorted lexicographical order)
     ///   3. `drive_locks` (ALWAYS innermost — never acquire any other lock while holding `drive_locks`)
-    pub(super) fn lock_for_drive(&self, drive_id: &str) -> Arc<tokio::sync::Mutex<()>> {
+    pub(crate) fn lock_for_drive(&self, drive_id: &str) -> Arc<tokio::sync::Mutex<()>> {
         let mut map = self.drive_locks.lock();
         map.entry(drive_id.to_string())
             .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(())))

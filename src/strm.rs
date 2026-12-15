@@ -3,9 +3,12 @@ use crate::filemanager::{
     ACCESS_DENIED_PREFIX,
 };
 use crate::models::{CloudLinkType, StrmMode, SyncTask};
-use crate::path_utils::{canonicalize_clean, strip_windows_verbatim_prefix};
+use crate::path_utils::{
+    canonicalize_clean, path_eq, path_eq_or_starts_with, path_strictly_within,
+    strip_windows_verbatim_prefix,
+};
 use anyhow::{anyhow, bail, Result};
-use percent_encoding::{utf8_percent_encode, AsciiSet, CONTROLS};
+use percent_encoding::{percent_decode_str, utf8_percent_encode, AsciiSet, CONTROLS};
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::ffi::OsStr;
@@ -104,6 +107,141 @@ pub fn encode_url_path_preserving_slashes(path: &str) -> String {
     }
 }
 
+/// Percent-encoding strategy used by a Cloud STRM protocol.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CloudUrlEncodeMode {
+    /// Full percent-encoding including `/` as `%2F` (CloudDrive2).
+    Cd2Full,
+    /// Per-segment percent-encoding preserving `/` separators.
+    PathSegments,
+}
+
+/// Shared formatter and parser for Cloud `.strm` URLs across all [`CloudLinkType`] modes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CloudUrlCodec {
+    pub base_url: String,
+    pub intermediate_prefix: String,
+    pub encode_mode: CloudUrlEncodeMode,
+}
+
+impl CloudUrlCodec {
+    pub fn new(link_type: CloudLinkType, base_url: &str, url_suffix: &str) -> Self {
+        let base = base_url.trim().trim_end_matches('/').to_string();
+        let mut suffix = url_suffix.trim().replace('\\', "/");
+
+        let (intermediate_prefix, encode_mode) = match link_type {
+            CloudLinkType::Cd2 => {
+                if suffix.is_empty() {
+                    let scheme_host = base.replacen("://", "/", 1);
+                    suffix = format!("/static/{}/False/", scheme_host);
+                }
+                if !suffix.starts_with('/') {
+                    suffix = format!("/{}", suffix);
+                }
+                if !suffix.ends_with('/') {
+                    suffix.push('/');
+                }
+                (suffix, CloudUrlEncodeMode::Cd2Full)
+            }
+            CloudLinkType::Alist => {
+                if suffix.is_empty() || suffix == "/d/" {
+                    suffix = "/d".to_string();
+                } else {
+                    suffix = suffix.trim_end_matches('/').to_string();
+                    if !suffix.is_empty() && !suffix.starts_with('/') {
+                        suffix = format!("/{}", suffix);
+                    }
+                }
+                (suffix, CloudUrlEncodeMode::PathSegments)
+            }
+            CloudLinkType::FastembyRedia | CloudLinkType::Custom => {
+                let clean_suffix = suffix.trim_end_matches('/');
+                let norm_suffix = if clean_suffix.is_empty() {
+                    String::new()
+                } else if clean_suffix.starts_with('/') {
+                    clean_suffix.to_string()
+                } else {
+                    format!("/{}", clean_suffix)
+                };
+                (norm_suffix, CloudUrlEncodeMode::PathSegments)
+            }
+        };
+
+        Self {
+            base_url: base,
+            intermediate_prefix,
+            encode_mode,
+        }
+    }
+
+    pub fn from_task(task: &SyncTask) -> Self {
+        Self::new(
+            task.cloud_link_type,
+            &task.cloud_base_url,
+            &task.cloud_url_suffix,
+        )
+    }
+
+    /// Formats a normalized cloud target path (with or without leading `/`) into a Cloud `.strm` URL.
+    pub fn format_url(&self, target_path: &str) -> String {
+        let mut target = target_path.replace('\\', "/");
+        if !target.starts_with('/') {
+            target = format!("/{}", target);
+        }
+        let encoded = match self.encode_mode {
+            CloudUrlEncodeMode::Cd2Full => {
+                utf8_percent_encode(&target, CD2_FULL_ENCODE_SET).to_string()
+            }
+            CloudUrlEncodeMode::PathSegments => encode_url_path_preserving_slashes(&target),
+        };
+        format!("{}{}{}", self.base_url, self.intermediate_prefix, encoded)
+    }
+
+    /// Parses a pasted Cloud `.strm` URL back into its decoded, leading-`/` cloud path.
+    /// Strips query (`?`) and fragment (`#`) tails before matching `intermediate_prefix`.
+    pub fn parse_cloud_path(&self, raw_url: &str) -> Option<String> {
+        if self.base_url.is_empty() {
+            return None;
+        }
+        let after_base = raw_url.strip_prefix(self.base_url.as_str())?;
+        if !after_base.is_empty()
+            && !after_base.starts_with('/')
+            && !after_base.starts_with('?')
+            && !after_base.starts_with('#')
+        {
+            return None;
+        }
+        let path_only = match after_base.split_once(['?', '#']) {
+            Some((p, _)) => p,
+            None => after_base,
+        };
+        let encoded_rel = if self.intermediate_prefix.is_empty() {
+            path_only
+        } else if self.intermediate_prefix.ends_with('/') {
+            if path_only == self.intermediate_prefix.trim_end_matches('/') {
+                ""
+            } else {
+                path_only.strip_prefix(self.intermediate_prefix.as_str())?
+            }
+        } else {
+            let rest = path_only.strip_prefix(self.intermediate_prefix.as_str())?;
+            if !rest.is_empty() && !rest.starts_with('/') {
+                return None;
+            }
+            rest
+        };
+
+        let decoded = percent_decode_str(encoded_rel).decode_utf8_lossy();
+        let trimmed = decoded.replace('\\', "/");
+        let trimmed = trimmed.trim_matches('/');
+        if trimmed.is_empty() {
+            Some("/".to_string())
+        } else {
+            Some(format!("/{}", trimmed))
+        }
+    }
+}
+
 /// Builds the exact `.strm` inner content for `local` or `cloud` (`cd2` / `alist` / `fastemby_redia` / `custom`)
 pub fn build_strm_content(
     task: &SyncTask,
@@ -129,64 +267,7 @@ pub fn build_strm_content(
             if !target.starts_with('/') {
                 target = format!("/{}", target);
             }
-
-            let base = task.cloud_base_url.trim().trim_end_matches('/');
-            let mut suffix = task.cloud_url_suffix.trim().replace('\\', "/");
-
-            match task.cloud_link_type {
-                CloudLinkType::Cd2 => {
-                    // CD2 format: {base}/static/{http/ip:port}/False/%2Fpath%2Fto%2Ffile.mkv
-                    if suffix.is_empty() {
-                        let scheme_host = base.replacen("://", "/", 1);
-                        suffix = format!("/static/{}/False/", scheme_host);
-                    }
-                    if !suffix.starts_with('/') {
-                        suffix = format!("/{}", suffix);
-                    }
-                    if !suffix.ends_with('/') {
-                        suffix.push('/');
-                    }
-                    let encoded = utf8_percent_encode(&target, CD2_FULL_ENCODE_SET).to_string();
-                    format!("{}{}{}", base, suffix, encoded)
-                }
-                CloudLinkType::Alist => {
-                    if suffix.is_empty() || suffix == "/d/" {
-                        suffix = "/d".to_string();
-                    } else {
-                        suffix = suffix.trim_end_matches('/').to_string();
-                        if !suffix.starts_with('/') {
-                            suffix = format!("/{}", suffix);
-                        }
-                    }
-                    let encoded = encode_url_path_preserving_slashes(&target);
-                    format!("{}{}{}", base, suffix, encoded)
-                }
-                CloudLinkType::FastembyRedia => {
-                    // e.g. http://ip:9025 + /api/v1/drive/gd_helper + /Series/S01E01.mkv
-                    let clean_suffix = suffix.trim_end_matches('/');
-                    let norm_suffix = if clean_suffix.is_empty() {
-                        String::new()
-                    } else if clean_suffix.starts_with('/') {
-                        clean_suffix.to_string()
-                    } else {
-                        format!("/{}", clean_suffix)
-                    };
-                    let encoded = encode_url_path_preserving_slashes(&target);
-                    format!("{}{}{}", base, norm_suffix, encoded)
-                }
-                CloudLinkType::Custom => {
-                    let clean_suffix = suffix.trim_end_matches('/');
-                    let norm_suffix = if clean_suffix.is_empty() {
-                        String::new()
-                    } else if clean_suffix.starts_with('/') {
-                        clean_suffix.to_string()
-                    } else {
-                        format!("/{}", clean_suffix)
-                    };
-                    let encoded = encode_url_path_preserving_slashes(&target);
-                    format!("{}{}{}", base, norm_suffix, encoded)
-                }
-            }
+            CloudUrlCodec::from_task(task).format_url(&target)
         }
     }
 }
@@ -207,73 +288,6 @@ fn lexical_normalize_path(p: &Path) -> PathBuf {
         }
     }
     out
-}
-
-#[cfg(any(test, windows, target_os = "macos"))]
-fn component_eq_case_insensitive(
-    a: Component<'_>,
-    b: Component<'_>,
-    strip_trailing_dots_spaces: bool,
-) -> bool {
-    match (a, b) {
-        (Component::RootDir, Component::RootDir)
-        | (Component::CurDir, Component::CurDir)
-        | (Component::ParentDir, Component::ParentDir) => true,
-        (Component::Prefix(pa), Component::Prefix(pb)) => {
-            pa.as_os_str().to_string_lossy().to_lowercase()
-                == pb.as_os_str().to_string_lossy().to_lowercase()
-        }
-        (Component::Normal(na), Component::Normal(nb)) => {
-            let sa = na.to_string_lossy();
-            let sb = nb.to_string_lossy();
-            let (ta, tb) = if strip_trailing_dots_spaces {
-                (
-                    sa.trim_end_matches(['.', ' ']),
-                    sb.trim_end_matches(['.', ' ']),
-                )
-            } else {
-                (sa.as_ref(), sb.as_ref())
-            };
-            ta.to_lowercase() == tb.to_lowercase()
-        }
-        _ => false,
-    }
-}
-
-#[cfg(any(test, windows, target_os = "macos"))]
-fn path_eq_or_starts_with_case_insensitive(
-    candidate: &Path,
-    prefix: &Path,
-    strip_trailing_dots_spaces: bool,
-) -> bool {
-    if prefix.as_os_str().is_empty() {
-        return candidate.as_os_str().is_empty();
-    }
-    let mut cand_comps = candidate.components();
-    for pref_comp in prefix.components() {
-        let Some(cand_comp) = cand_comps.next() else {
-            return false;
-        };
-        if !component_eq_case_insensitive(cand_comp, pref_comp, strip_trailing_dots_spaces) {
-            return false;
-        }
-    }
-    true
-}
-
-fn path_eq_or_starts_with(candidate: &Path, prefix: &Path) -> bool {
-    #[cfg(windows)]
-    {
-        path_eq_or_starts_with_case_insensitive(candidate, prefix, true)
-    }
-    #[cfg(target_os = "macos")]
-    {
-        path_eq_or_starts_with_case_insensitive(candidate, prefix, false)
-    }
-    #[cfg(not(any(windows, target_os = "macos")))]
-    {
-        candidate == prefix || candidate.starts_with(prefix)
-    }
 }
 
 fn resolve_with_existing_ancestor(path: &Path) -> Result<PathBuf> {
@@ -533,9 +547,7 @@ impl ScopedRootValidator {
                                         e
                                     )
                                 })?;
-                                if !canon.starts_with(&self.resolved_base)
-                                    || canon == self.resolved_base
-                                {
+                                if !path_strictly_within(&canon, &self.resolved_base) {
                                     bail!(
                                         "symlink '{}' escapes root '{}'",
                                         cur.display(),
@@ -550,9 +562,7 @@ impl ScopedRootValidator {
                             } else if meta.is_dir() {
                                 if traversed_symlink {
                                     let canon = canonicalize_clean(&cur)?;
-                                    if !canon.starts_with(&self.resolved_base)
-                                        || canon == self.resolved_base
-                                    {
+                                    if !path_strictly_within(&canon, &self.resolved_base) {
                                         bail!(
                                             "resolved path '{}' escapes root '{}'",
                                             cur.display(),
@@ -565,9 +575,7 @@ impl ScopedRootValidator {
                                     let canon = canonicalize_clean(&cur)?;
                                     self.check_guards(&canon, &cur, false)?;
                                     let expected = cur_resolved.join(seg);
-                                    let matches_expected =
-                                        path_eq_or_starts_with(&canon, &expected)
-                                            && path_eq_or_starts_with(&expected, &canon);
+                                    let matches_expected = path_eq(&canon, &expected);
                                     cur_resolved = canon;
                                     if matches_expected {
                                         self.verified_dirs.insert(cur.clone());
@@ -580,9 +588,7 @@ impl ScopedRootValidator {
                             } else {
                                 if traversed_symlink {
                                     let canon = canonicalize_clean(&cur)?;
-                                    if !canon.starts_with(&self.resolved_base)
-                                        || canon == self.resolved_base
-                                    {
+                                    if !path_strictly_within(&canon, &self.resolved_base) {
                                         bail!(
                                             "resolved path '{}' escapes root '{}'",
                                             cur.display(),
@@ -627,7 +633,7 @@ impl ScopedRootValidator {
 
         let mut candidate = parent_path;
         candidate.push(leaf);
-        if !candidate.starts_with(&self.base) || candidate == self.base {
+        if !path_strictly_within(&candidate, &self.base) {
             bail!(
                 "path '{}' escapes root '{}'",
                 candidate.display(),
@@ -646,7 +652,7 @@ impl ScopedRootValidator {
                             e
                         )
                     })?;
-                    if !canon.starts_with(&self.resolved_base) || canon == self.resolved_base {
+                    if !path_strictly_within(&canon, &self.resolved_base) {
                         bail!(
                             "symlink '{}' escapes root '{}'",
                             candidate.display(),
@@ -656,7 +662,7 @@ impl ScopedRootValidator {
                     self.check_guards(&canon, &candidate, true)?;
                 } else if traversed_symlink {
                     let canon = canonicalize_clean(&candidate)?;
-                    if !canon.starts_with(&self.resolved_base) || canon == self.resolved_base {
+                    if !path_strictly_within(&canon, &self.resolved_base) {
                         bail!(
                             "resolved path '{}' escapes root '{}'",
                             candidate.display(),

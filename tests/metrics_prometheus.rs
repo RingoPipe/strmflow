@@ -45,6 +45,10 @@ fn test_metrics_label_normalizers() {
         pool_error_kind_label(PoolErrorKind::DriveDenied),
         "drive_denied"
     );
+    assert_eq!(
+        pool_error_kind_label(PoolErrorKind::WriteDenied),
+        "write_denied"
+    );
     assert_eq!(pool_error_kind_label(PoolErrorKind::Transient), "transient");
     assert_eq!(pool_error_kind_label(PoolErrorKind::Fatal), "fatal");
 }

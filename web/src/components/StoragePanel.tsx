@@ -116,6 +116,9 @@ export function StoragePanel({
           <RcloneTargetModal
             open={open}
             editing={editRc}
+            dirty={ctrl.editRcDirty}
+            saving={ctrl.savingRc}
+            fieldErrors={ctrl.rcFieldErrors}
             sharedRegexMappings={config.rclone_shared_mappings}
             onChange={ctrl.setEditRc}
             onClose={() => ctrl.setEditRc(null)}
@@ -130,6 +133,9 @@ export function StoragePanel({
           <AlistTargetModal
             open={open}
             editing={editAl}
+            dirty={ctrl.editAlDirty}
+            saving={ctrl.savingAl}
+            fieldErrors={ctrl.alFieldErrors}
             onChange={ctrl.setEditAl}
             onClose={() => ctrl.setEditAl(null)}
             onTest={ctrl.testAlist}
@@ -143,6 +149,9 @@ export function StoragePanel({
           <MountCheckModal
             open={open}
             editing={editMount}
+            dirty={ctrl.editMountDirty}
+            saving={ctrl.savingMount}
+            fieldErrors={ctrl.mountFieldErrors}
             onChange={ctrl.setEditMount}
             onClose={() => ctrl.setEditMount(null)}
             onSave={ctrl.saveMountItem}

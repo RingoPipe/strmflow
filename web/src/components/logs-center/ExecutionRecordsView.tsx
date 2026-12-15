@@ -39,55 +39,116 @@ export function ExecutionRecordsView({ notify }: { notify: LogsNotifyFn }) {
   const [loading, setLoading] = useState(true);
   const [hasLoaded, setHasLoaded] = useState(false);
   const abortControllerRef = useRef<AbortController | null>(null);
-  const requestSeqRef = useRef(0);
+  const mediaEnrichAbortRef = useRef<AbortController | null>(null);
+  const mediaEnrichedRef = useRef(false);
+  const historySeqRef = useRef(0);
+  const mediaSeqRef = useRef(0);
 
-  const loadRecords = useCallback(() => {
-    abortControllerRef.current?.abort();
-    const controller = new AbortController();
-    abortControllerRef.current = controller;
-    const requestId = ++requestSeqRef.current;
+  const loadRecords = useCallback(
+    (includeEmbyMedia = false) => {
+      abortControllerRef.current?.abort();
+      mediaEnrichAbortRef.current?.abort();
+      const controller = new AbortController();
+      abortControllerRef.current = controller;
+      const historyReqId = ++historySeqRef.current;
+      const mediaReqId = ++mediaSeqRef.current;
 
-    setLoading(true);
+      setLoading(true);
 
-    void logsApi
-      .listHistory({ signal: controller.signal })
-      .then((hist) => {
-        if (controller.signal.aborted || requestSeqRef.current !== requestId) return;
-        setHistory(hist);
-      })
-      .catch((e: unknown) => {
-        if (controller.signal.aborted || requestSeqRef.current !== requestId || isAbortError(e)) {
-          return;
-        }
-        notify('error', getErrorMessage(e));
-      })
-      .finally(() => {
-        if (controller.signal.aborted || requestSeqRef.current !== requestId) return;
-        setLoading(false);
-        setHasLoaded(true);
-      });
+      void logsApi
+        .listHistory({ signal: controller.signal })
+        .then((hist) => {
+          if (controller.signal.aborted || historySeqRef.current !== historyReqId) return;
+          setHistory(hist);
+        })
+        .catch((e: unknown) => {
+          if (
+            controller.signal.aborted ||
+            historySeqRef.current !== historyReqId ||
+            isAbortError(e)
+          ) {
+            return;
+          }
+          notify('error', getErrorMessage(e));
+        })
+        .finally(() => {
+          if (controller.signal.aborted || historySeqRef.current !== historyReqId) return;
+          setLoading(false);
+          setHasLoaded(true);
+        });
 
-    void authApi
-      .getDashboardMedia({ includeEmby: false, signal: controller.signal })
-      .then((media) => {
-        if (controller.signal.aborted || requestSeqRef.current !== requestId) return;
-        setMediaData(media);
-      })
-      .catch(() => {
-        // Tolerate media endpoint failure gracefully; keep previous snapshot
-      });
-  }, [notify]);
+      const fetchMedia = includeEmbyMedia
+        ? authApi.getDashboardMedia({ signal: controller.signal })
+        : authApi.getDashboardMedia({ includeEmby: false, signal: controller.signal });
+      if (!includeEmbyMedia) {
+        mediaEnrichedRef.current = false;
+      }
+      void fetchMedia
+        .then((media) => {
+          if (controller.signal.aborted || mediaSeqRef.current !== mediaReqId) return;
+          if (includeEmbyMedia || media.emby_connected) {
+            mediaEnrichedRef.current = true;
+          }
+          setMediaData(media);
+        })
+        .catch(() => {
+          // Tolerate media endpoint failure gracefully; keep previous snapshot
+        });
+    },
+    [notify]
+  );
 
   useEffect(() => {
-    loadRecords();
+    loadRecords(false);
     return () => {
       abortControllerRef.current?.abort();
       abortControllerRef.current = null;
+      mediaEnrichAbortRef.current?.abort();
+      mediaEnrichAbortRef.current = null;
     };
   }, [loadRecords]);
 
+  useEffect(() => {
+    if (recordTab !== 'media' || mediaEnrichedRef.current || mediaData?.emby_connected) {
+      return;
+    }
+    const allRecs = [...(mediaData?.recent_added ?? []), ...(mediaData?.recent_deleted ?? [])];
+    if (allRecs.length === 0 || allRecs.some((r) => Boolean(r.poster_url))) {
+      return;
+    }
+    mediaEnrichedRef.current = true;
+    mediaEnrichAbortRef.current?.abort();
+    const controller = new AbortController();
+    mediaEnrichAbortRef.current = controller;
+    const enrichSeq = ++mediaSeqRef.current;
+    let settled = false;
+    void authApi
+      .getDashboardMedia({ signal: controller.signal })
+      .then((media) => {
+        settled = true;
+        if (controller.signal.aborted || mediaSeqRef.current !== enrichSeq) return;
+        setMediaData(media);
+      })
+      .catch((err: unknown) => {
+        settled = true;
+        if (controller.signal.aborted || isAbortError(err)) return;
+        mediaEnrichedRef.current = false;
+      });
+    return () => {
+      if (!settled) {
+        mediaEnrichedRef.current = false;
+      }
+      controller.abort();
+    };
+  }, [recordTab, mediaData]);
+
   const taskNames = useMemo(
     () => Array.from(new Set(history.map(([, s]) => s.task_name).filter(Boolean))),
+    [history]
+  );
+
+  const availableModes = useMemo(
+    () => Array.from(new Set(history.map(([, s]) => s.mode).filter(Boolean))),
     [history]
   );
 
@@ -137,7 +198,11 @@ export function ExecutionRecordsView({ notify }: { notify: LogsNotifyFn }) {
           },
         ]}
         right={
-          <button type="button" onClick={loadRecords} className={btnSecondaryCls}>
+          <button
+            type="button"
+            onClick={() => loadRecords(recordTab === 'media')}
+            className={btnSecondaryCls}
+          >
             <RefreshCw className={`h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`} /> 刷新
           </button>
         }
@@ -151,6 +216,7 @@ export function ExecutionRecordsView({ notify }: { notify: LogsNotifyFn }) {
           historyCount={history.length}
           filteredHistory={filteredHistory}
           taskNames={taskNames}
+          availableModes={availableModes}
           taskFilter={taskFilter}
           modeFilter={modeFilter}
           onlyEffective={onlyEffective}

@@ -2299,3 +2299,141 @@ async fn test_put_config_preserves_oauth_draft_and_restore_query_updates_it() {
 
     state.coord.shutdown_log_writer().await;
 }
+
+#[tokio::test]
+async fn test_put_config_legacy_partial_backup_preserves_secrets() {
+    use tower::ServiceExt;
+
+    let tmp = tempfile::TempDir::new().unwrap();
+    let media_tmp = tempfile::TempDir::new().unwrap();
+    let valid_root = media_tmp.path().join("media_root");
+    std::fs::create_dir_all(&valid_root).unwrap();
+
+    let mut existing = AppConfig::default();
+    existing.logging.log_save_enabled = false;
+    existing.auth.enabled = true;
+    existing.auth.username = "admin".to_string();
+    existing.auth.password = hash_password("ExistingSecret-123");
+    existing.auth.api_token = "existing-api-token-999".to_string();
+    existing.server.gd_webhook_secret = "existing-gd-webhook-secret".to_string();
+    existing.emby_webhook.callback_secret = "existing-emby-callback-secret".to_string();
+    existing.emby_servers.push(EmbyServerConfig {
+        id: "emby-1".to_string(),
+        name: "Main Emby".to_string(),
+        enabled: true,
+        host: "http://127.0.0.1:8096".to_string(),
+        public_host: String::new(),
+        api_key: "existing-emby-api-key".to_string(),
+        time_delay: 1,
+        refresh_on_strm: true,
+        refresh_on_metadata: true,
+        refresh_on_wash: true,
+        sync_subtitles_via_strm_assistant: false,
+        path_mappings: Vec::new(),
+    });
+
+    let state = build_test_api_state(tmp.path(), &existing);
+    let coord = state.coord.clone();
+    let app = build_router(state);
+
+    let legacy_backup = json!({
+        "auth": {
+            "username": "admin"
+        },
+        "server": {
+            "public_url": "https://restore.example.com"
+        },
+        "logging": {
+            "log_save_enabled": false
+        },
+        "emby_webhook": {
+            "sync_delete_exclude_dirs": "/Keep"
+        },
+        "emby_servers": [
+            {
+                "id": "emby-1",
+                "name": "Main Emby",
+                "enabled": true,
+                "host": "http://127.0.0.1:8096"
+            }
+        ],
+        "outbound_webhooks": [
+            {
+                "id": "wh-legacy",
+                "name": "Legacy Webhook",
+                "enabled": true,
+                "url": "http://127.0.0.1:9999/hook"
+            }
+        ],
+        "mount_checks": [
+            {
+                "id": "chk-legacy",
+                "name": "Mount A"
+            }
+        ],
+        "file_manager_roots": [
+            {
+                "path": valid_root.to_string_lossy()
+            }
+        ]
+    });
+
+    let resp = app
+        .oneshot(
+            Request::builder()
+                .method("PUT")
+                .uri("/api/config")
+                .header(header::CONTENT_TYPE, "application/json")
+                .header(header::AUTHORIZATION, "Bearer existing-api-token-999")
+                .body(Body::from(legacy_backup.to_string()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+
+    let saved = coord.db.load_config().unwrap();
+    assert!(saved.auth.enabled);
+    assert_eq!(saved.auth.username, "admin");
+    assert_eq!(saved.auth.password, existing.auth.password);
+    assert_eq!(saved.auth.api_token, "existing-api-token-999");
+
+    assert_eq!(saved.server.public_url, "https://restore.example.com");
+    assert_eq!(saved.server.gd_webhook_path, "/gd-webhook");
+    assert_eq!(saved.server.gd_webhook_secret, "existing-gd-webhook-secret");
+
+    assert_eq!(saved.logging.log_level, "info");
+    assert!(!saved.logging.log_save_enabled);
+    assert_eq!(saved.logging.log_dir, "./logs");
+    assert_eq!(saved.logging.log_max_size_mb, 10);
+    assert!(saved.logging.cleanup_enabled);
+    assert_eq!(saved.logging.retention_days, 7);
+    assert_eq!(saved.logging.cleanup_cron, "0 3 * * *");
+
+    assert_eq!(
+        saved.emby_webhook.callback_secret,
+        "existing-emby-callback-secret"
+    );
+    assert!(saved.emby_webhook.push_library_new_to_notify);
+    assert!(!saved.emby_webhook.sync_delete_enabled);
+    assert_eq!(saved.emby_webhook.sync_delete_exclude_dirs, "/Keep");
+
+    assert_eq!(saved.emby_servers.len(), 1);
+    assert_eq!(saved.emby_servers[0].api_key, "existing-emby-api-key");
+
+    assert_eq!(saved.outbound_webhooks.len(), 1);
+    assert_eq!(saved.outbound_webhooks[0].format, WebhookFormat::NativeJson);
+
+    assert_eq!(saved.mount_checks.len(), 1);
+    assert!(saved.mount_checks[0].enabled);
+
+    assert_eq!(saved.file_manager_roots.len(), 1);
+    assert!(saved.file_manager_roots[0].id.is_empty());
+    assert!(saved.file_manager_roots[0].name.is_empty());
+    assert_eq!(
+        saved.file_manager_roots[0].path,
+        valid_root.to_string_lossy().as_ref()
+    );
+
+    coord.shutdown_log_writer().await;
+}

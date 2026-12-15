@@ -2,6 +2,7 @@ import * as DropdownMenu from '@radix-ui/react-dropdown-menu';
 import {
   ArrowDownToLine,
   ArrowDownUp,
+  Bug,
   Copy,
   Download,
   Eraser,
@@ -10,6 +11,7 @@ import {
   Play,
   RefreshCw,
 } from 'lucide-react';
+import type { LogLevelStatus } from '../../api/logs';
 import type { SseConnectionStatus } from '../../stores/sseLogStore';
 import { SseStatusBadge } from '../SseStatusBadge';
 import { FilterSelect, SearchField } from '../UiPrimitives';
@@ -23,6 +25,9 @@ interface LiveLogsToolbarProps {
   paused: boolean;
   pausedDelta: number;
   sseStatus?: SseConnectionStatus;
+  logLevelStatus?: LogLevelStatus | null;
+  logLevelBusy?: boolean;
+  onChangeRuntimeLogLevel?: (level: string) => void;
   onReconnect?: () => void;
   onLevelChange: (level: string) => void;
   onKeywordChange: (keyword: string) => void;
@@ -49,6 +54,9 @@ export function LiveLogsToolbar({
   paused,
   pausedDelta,
   sseStatus = 'connected',
+  logLevelStatus = null,
+  logLevelBusy = false,
+  onChangeRuntimeLogLevel,
   onReconnect,
   onLevelChange,
   onKeywordChange,
@@ -59,9 +67,12 @@ export function LiveLogsToolbar({
   onExportLogs,
   onClearBuffer,
 }: LiveLogsToolbarProps) {
+  const effectiveLevel = (logLevelStatus?.effective_level ?? '').toLowerCase();
+  const isDebugActive = effectiveLevel === 'debug' || effectiveLevel === 'trace';
+  const isLevelOverridden = Boolean(logLevelStatus?.overridden);
+
   return (
     <div className="flex flex-col gap-2 shrink-0">
-      {/* Row 1: Title + count + primary live controls (compact on mobile, single bar on desktop) */}
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex items-center gap-2 min-w-0">
           <h2 className="text-[15px] font-semibold tracking-tight text-ink-primary whitespace-nowrap">
@@ -86,7 +97,6 @@ export function LiveLogsToolbar({
           )}
         </div>
 
-        {/* High-frequency live controls */}
         <div className="flex items-center gap-1.5">
           <button type="button" onClick={onToggleSortOrder} className={compactBtnCls}>
             <ArrowDownUp className="h-3.5 w-3.5" aria-hidden="true" />
@@ -135,7 +145,6 @@ export function LiveLogsToolbar({
             )}
           </button>
 
-          {/* Desktop secondary actions */}
           <div className="hidden md:flex items-center gap-1.5 pl-1 border-l border-border-default">
             <button
               type="button"
@@ -163,8 +172,7 @@ export function LiveLogsToolbar({
         </div>
       </div>
 
-      {/* Row 2: Compact filter strip (level + keyword + mobile overflow menu) */}
-      <div className="flex items-center gap-2">
+      <div className="flex flex-wrap items-center gap-2">
         <FilterSelect
           label="按日志级别筛选"
           value={level}
@@ -172,11 +180,42 @@ export function LiveLogsToolbar({
           className="h-8 rounded-lg border border-control-border hover:border-control-border-hover bg-surface-card/95 px-2.5 text-xs leading-normal text-ink-primary w-24 sm:w-28 shrink-0"
         >
           <option value="ALL">全部级别</option>
+          <option value="DEBUG">DEBUG</option>
+          <option value="TRACE">TRACE</option>
           <option value="INFO">INFO</option>
           <option value="SUCCESS">SUCCESS</option>
           <option value="WARN">WARN</option>
           <option value="ERROR">ERROR</option>
         </FilterSelect>
+        {onChangeRuntimeLogLevel && (
+          <button
+            type="button"
+            aria-pressed={isDebugActive}
+            disabled={logLevelBusy || isLevelOverridden}
+            title={
+              isLevelOverridden
+                ? `当前日志级别由启动参数锁定 (${logLevelStatus?.effective_level})`
+                : isDebugActive
+                  ? '点击关闭 Debug 调试日志，恢复为标准 info 模式'
+                  : '点击开启 Debug 调试日志模式，实时查看同步与底层追踪细节'
+            }
+            onClick={() => onChangeRuntimeLogLevel(isDebugActive ? 'info' : 'debug')}
+            className={
+              isDebugActive
+                ? 'inline-flex items-center justify-center gap-1.5 h-8 rounded-lg border border-violet-400/60 bg-violet-500/12 hover:bg-violet-500/20 disabled:opacity-50 disabled:cursor-not-allowed px-2.5 text-xs leading-none font-semibold text-violet-700 dark:text-violet-300 transition-all duration-150 shrink-0'
+                : compactBtnCls
+            }
+          >
+            <Bug className="h-3.5 w-3.5" aria-hidden="true" />
+            <span>
+              {isLevelOverridden
+                ? `CLI: ${logLevelStatus?.effective_level}`
+                : isDebugActive
+                  ? 'Debug 已开'
+                  : 'Debug 模式'}
+            </span>
+          </button>
+        )}
         <SearchField
           value={keyword}
           onChange={onKeywordChange}
@@ -185,7 +224,6 @@ export function LiveLogsToolbar({
           className="flex-1 min-w-0 sm:max-w-xs [&_input]:h-8 [&_input]:text-xs"
         />
 
-        {/* Mobile overflow menu for low-frequency log actions */}
         <div className="md:hidden shrink-0">
           <DropdownMenu.Root>
             <DropdownMenu.Trigger asChild>

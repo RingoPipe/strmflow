@@ -1189,6 +1189,11 @@ impl SyncCoordinator {
             .as_ref()
             .map(|t| t.protect_subtitles_on_delete)
             .unwrap_or(false);
+        let enable_orphan_gc = task
+            .as_ref()
+            .map(|t| t.enable_paired_orphan_gc)
+            .unwrap_or(true);
+        let clean_empty_folders = task.as_ref().map(|t| t.clean_empty_folders).unwrap_or(true);
         let meta_exts = task
             .as_ref()
             .map(|t| parse_ext_set(&t.meta_exts))
@@ -1246,21 +1251,45 @@ impl SyncCoordinator {
         let delete_folder_paths = batch.delete_folder_paths;
         let delete_strm_paths = batch.delete_strm_paths;
         let batch_id_owned = batch_id.to_string();
-        let (strm_deleted, meta_deleted_or_gc, folders_fast_deleted) =
-            tokio::task::spawn_blocking(move || -> Result<(usize, usize, usize)> {
+        let effective_roots: Vec<PathBuf> = if !task_strm_roots.is_empty() {
+            task_strm_roots.clone()
+        } else if !strm_root.as_os_str().is_empty() {
+            vec![strm_root.clone()]
+        } else {
+            Vec::new()
+        };
+        let (strm_deleted, meta_deleted_or_gc, folders_fast_deleted, sample_actions) =
+            tokio::task::spawn_blocking(move || -> Result<(usize, usize, usize, Vec<String>)> {
                 let mut strm_deleted = 0usize;
                 let mut meta_deleted_or_gc = 0usize;
                 let mut folders_fast_deleted = 0usize;
+                let mut sample_actions: Vec<String> = Vec::new();
+                let matching_root = |path: &Path| -> Option<&Path> {
+                    effective_roots
+                        .iter()
+                        .filter(|r| !r.as_os_str().is_empty() && path.starts_with(r))
+                        .max_by_key(|r| r.as_os_str().len())
+                        .map(PathBuf::as_path)
+                };
+                let rel_label = |path: &Path| -> String {
+                    let rel = matching_root(path)
+                        .and_then(|root| path.strip_prefix(root).ok())
+                        .unwrap_or(path);
+                    rel.to_string_lossy().replace('\\', "/")
+                };
 
                 for fp in &delete_folder_paths {
                     let p = PathBuf::from(fp);
-                    if p.exists() && !strm_root.as_os_str().is_empty() {
+                    if p.exists() {
+                        let Some(root) = matching_root(&p) else {
+                            continue;
+                        };
                         let r = smart_delete_local_folder_subtree(
-                            &strm_root,
+                            root,
                             &p,
                             &meta_exts,
                             protect_subs,
-                            true,
+                            clean_empty_folders,
                             false,
                         )?;
                         strm_deleted += r.deleted_strm_count;
@@ -1268,9 +1297,26 @@ impl SyncCoordinator {
                         if r.used_direct_fastpath {
                             folders_fast_deleted += 1;
                         }
+                        if (r.deleted_strm_count > 0
+                            || r.deleted_meta_count > 0
+                            || r.used_direct_fastpath)
+                            && sample_actions.len() < 40
+                        {
+                            sample_actions.push(format!(
+                                "[-目录] {} (-{} STRM{})",
+                                rel_label(&p),
+                                r.deleted_strm_count,
+                                if r.deleted_meta_count > 0 {
+                                    format!(", -{} 元数据", r.deleted_meta_count)
+                                } else {
+                                    String::new()
+                                }
+                            ));
+                        }
                     }
                 }
-                let mut deleted_strms: Vec<PathBuf> = Vec::new();
+                let mut deleted_by_root: std::collections::HashMap<PathBuf, Vec<PathBuf>> =
+                    std::collections::HashMap::new();
                 for sp_s in &delete_strm_paths {
                     let sp = PathBuf::from(sp_s);
                     if sp.exists() {
@@ -1283,21 +1329,42 @@ impl SyncCoordinator {
                             )
                         })?;
                         strm_deleted += 1;
-                        deleted_strms.push(sp);
+                        if sample_actions.len() < 40 {
+                            sample_actions.push(format!("[-STRM] {}", rel_label(&sp)));
+                        }
+                        if let Some(root) = matching_root(&sp) {
+                            deleted_by_root
+                                .entry(root.to_path_buf())
+                                .or_default()
+                                .push(sp);
+                        }
                     }
                 }
-                if !strm_root.as_os_str().is_empty() && !deleted_strms.is_empty() {
-                    if let Ok(gc) = gc_after_strms_deleted_batch(
-                        &strm_root,
-                        &deleted_strms,
-                        protect_subs,
-                        true,
-                        false,
-                    ) {
-                        meta_deleted_or_gc += gc.len();
+                if enable_orphan_gc {
+                    for (root, deleted_strms) in &deleted_by_root {
+                        if let Ok(gc) = gc_after_strms_deleted_batch(
+                            root,
+                            deleted_strms,
+                            protect_subs,
+                            clean_empty_folders,
+                            false,
+                        ) {
+                            meta_deleted_or_gc += gc.len();
+                            for g in &gc {
+                                if sample_actions.len() >= 40 {
+                                    break;
+                                }
+                                sample_actions.push(format!("[-元数据] {}", rel_label(g)));
+                            }
+                        }
                     }
                 }
-                Ok((strm_deleted, meta_deleted_or_gc, folders_fast_deleted))
+                Ok((
+                    strm_deleted,
+                    meta_deleted_or_gc,
+                    folders_fast_deleted,
+                    sample_actions,
+                ))
             })
             .await
             .map_err(|e| anyhow!("审批删除执行任务异常: {}", e))??;
@@ -1305,6 +1372,7 @@ impl SyncCoordinator {
         stats.strm_deleted = strm_deleted;
         stats.meta_deleted_or_gc = meta_deleted_or_gc;
         stats.folders_fast_deleted = folders_fast_deleted;
+        stats.sample_actions = sample_actions;
         // Only remove the pending approval row once all local deletions succeeded so failed
         // deletes never silently drop the approval batch.
         let _ = self.db.take_pending_approval(batch_id).await?;

@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { CheckCircle2, FileCode2, FileText, Image as ImageIcon, Loader2, Save } from 'lucide-react';
 import type { FmEntry, FmPreviewResp } from '../../../types';
 import { fileManagerApi } from '../../../api/filemanager';
@@ -35,6 +35,7 @@ export function PreviewEditModal({
   const [content, setContent] = useState('');
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
+  const savingRef = useRef(false);
   const [err, setErr] = useState('');
 
   useEffect(() => {
@@ -63,7 +64,8 @@ export function PreviewEditModal({
   const canSave = Boolean(data?.editable && !readOnly && content !== data.content);
 
   const handleSave = async () => {
-    if (!data?.editable || readOnly) return;
+    if (!data?.editable || readOnly || savingRef.current) return;
+    savingRef.current = true;
     setSaving(true);
     try {
       await fileManagerApi.fmSaveContent({
@@ -78,6 +80,7 @@ export function PreviewEditModal({
     } catch (e: unknown) {
       notify('error', getErrorMessage(e, '保存失败'));
     } finally {
+      savingRef.current = false;
       setSaving(false);
     }
   };
@@ -87,14 +90,21 @@ export function PreviewEditModal({
       open={open}
       title={`文件预览 · ${item.name}`}
       widthCls="max-w-3xl"
-      onClose={() => !saving && onClose()}
-      footer={
+      dirty={canSave}
+      busy={saving}
+      onClose={onClose}
+      footer={({ requestClose }) => (
         <div className="flex w-full items-center justify-between gap-2">
           <span className="text-xs font-mono text-ink-muted truncate">
             {data?.path || item.path}
           </span>
           <div className="flex items-center gap-2 shrink-0">
-            <button type="button" onClick={onClose} disabled={saving} className={btnSecondaryCls}>
+            <button
+              type="button"
+              onClick={requestClose}
+              disabled={saving}
+              className={btnSecondaryCls}
+            >
               关闭
             </button>
             {data?.editable && !readOnly && (
@@ -114,7 +124,7 @@ export function PreviewEditModal({
             )}
           </div>
         </div>
-      }
+      )}
     >
       {loading ? (
         <SkeletonTextBlock

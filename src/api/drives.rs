@@ -565,7 +565,7 @@ fn resolve_confined_sqlite_import_path(
         anyhow::bail!("SQLite 路径不允许包含相对上级目录遍历 (..)");
     }
 
-    let canonical_root = std::fs::canonicalize(import_root)
+    let canonical_root = crate::path_utils::canonicalize_clean(import_root)
         .map_err(|e| anyhow::anyhow!("导入根目录不可用: {}", e))?;
 
     let candidate = if req_path.is_absolute() {
@@ -599,9 +599,9 @@ fn resolve_confined_sqlite_import_path(
         anyhow::bail!("仅允许导入位于允许目录内的普通 SQLite 文件（禁止符号链接或目录）");
     }
 
-    let canonical_path = std::fs::canonicalize(&candidate)
+    let canonical_path = crate::path_utils::canonicalize_clean(&candidate)
         .map_err(|_| anyhow::anyhow!("无法解析 SQLite 快照文件路径"))?;
-    if !canonical_path.starts_with(&canonical_root) || canonical_path == canonical_root {
+    if !crate::path_utils::path_strictly_within(&canonical_path, &canonical_root) {
         anyhow::bail!("SQLite 快照文件必须位于允许的导入目录内");
     }
 
@@ -868,6 +868,21 @@ pub(super) async fn handle_gd_webhook(
                 true
             }
         };
+
+        st.coord.emit_log(
+            "DEBUG",
+            "GDWebhook",
+            format!(
+                "收到网盘 '{}' Webhook 推送 (state={}, 队列状态={})",
+                drive.drive_name,
+                resource_state,
+                if should_spawn {
+                    "启动防抖"
+                } else {
+                    "延长防抖窗口"
+                }
+            ),
+        );
 
         if should_spawn {
             let st_clone = st.clone();

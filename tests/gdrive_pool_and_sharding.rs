@@ -420,7 +420,7 @@ fn test_pool_error_classification_all_variants_and_precedence() {
         );
     }
 
-    // DriveDenied
+    // DriveDenied (read operations)
     for msg in [
         "Google Drive API 返回错误 (HTTP 403)：Forbidden",
         "Google Drive API 返回错误 (HTTP 404)：File not found",
@@ -430,7 +430,32 @@ fn test_pool_error_classification_all_variants_and_precedence() {
         assert_eq!(
             GoogleDriveHub::classify_error(msg),
             PoolErrorKind::DriveDenied,
-            "expected DriveDenied for: {}",
+            "expected DriveDenied on read for: {}",
+            msg
+        );
+    }
+
+    // WriteDenied vs non-poisoning 404 (write operations)
+    for msg in [
+        "Google Drive API 返回错误 (HTTP 403)：Forbidden",
+        "上传元数据文件失败 (HTTP 403)：Forbidden",
+        "insufficientFilePermissions",
+    ] {
+        assert_eq!(
+            GoogleDriveHub::classify_error_for_op(msg, true),
+            PoolErrorKind::WriteDenied,
+            "expected WriteDenied on write for: {}",
+            msg
+        );
+    }
+    for msg in [
+        "Google Drive API 返回错误 (HTTP 404)：File not found",
+        "teamDriveFileNotFound",
+    ] {
+        assert_eq!(
+            GoogleDriveHub::classify_error_for_op(msg, true),
+            PoolErrorKind::Fatal,
+            "expected write 404 not to classify as DriveDenied or WriteDenied: {}",
             msg
         );
     }
@@ -2437,4 +2462,226 @@ async fn test_pull_full_drive_tree_controlled_expired_cursor_translation_vs_page
         .expect("pull should not be cancelled");
     assert_eq!(start_tok, "tok_sharded_42");
     assert_exact_node_set(&nodes, &files);
+}
+
+#[tokio::test]
+async fn test_pooled_write_403_404_isolation_and_ttl_auto_recovery() {
+    use axum::routing::post;
+    use std::sync::atomic::AtomicBool;
+    use std::time::Duration;
+    use strmflow::gdrive::PoolCallCtx;
+
+    struct MixedPoolMockState {
+        viewer_write_status: Mutex<StatusCode>,
+        viewer_write_restored: AtomicBool,
+    }
+
+    async fn handle_get_file(
+        AxumPath(_id): AxumPath<String>,
+        headers: HeaderMap,
+    ) -> impl IntoResponse {
+        let tok = bearer_token(&headers).unwrap_or_default();
+        (StatusCode::OK, format!("read-ok-{}", tok).into_bytes())
+    }
+
+    async fn handle_patch_file(
+        State(state): State<Arc<MixedPoolMockState>>,
+        AxumPath(id): AxumPath<String>,
+        headers: HeaderMap,
+    ) -> impl IntoResponse {
+        let tok = bearer_token(&headers).unwrap_or_default();
+        if tok == "tok_viewer" && !state.viewer_write_restored.load(Ordering::SeqCst) {
+            let status = *state.viewer_write_status.lock();
+            let body = if status == StatusCode::FORBIDDEN {
+                json!({"error": {"code": 403, "message": "insufficientFilePermissions"}})
+            } else {
+                json!({"error": {"code": 404, "message": "File not found"}})
+            };
+            return (status, body.to_string());
+        }
+        (
+            StatusCode::OK,
+            json!({"id": id, "trashed": true}).to_string(),
+        )
+    }
+
+    async fn handle_post_file(
+        State(state): State<Arc<MixedPoolMockState>>,
+        headers: HeaderMap,
+    ) -> impl IntoResponse {
+        let tok = bearer_token(&headers).unwrap_or_default();
+        if tok == "tok_viewer" && !state.viewer_write_restored.load(Ordering::SeqCst) {
+            let status = *state.viewer_write_status.lock();
+            let body = if status == StatusCode::FORBIDDEN {
+                json!({"error": {"code": 403, "message": "Forbidden"}})
+            } else {
+                json!({"error": {"code": 404, "message": "File not found"}})
+            };
+            return (status, body.to_string());
+        }
+        (
+            StatusCode::OK,
+            json!({
+                "id": "folder_ok",
+                "name": "Created",
+                "parents": ["p0"],
+                "mimeType": "application/vnd.google-apps.folder"
+            })
+            .to_string(),
+        )
+    }
+
+    let state = Arc::new(MixedPoolMockState {
+        viewer_write_status: Mutex::new(StatusCode::FORBIDDEN),
+        viewer_write_restored: AtomicBool::new(false),
+    });
+    let app = Router::new()
+        .route(
+            "/drive/v3/files/:id",
+            get(handle_get_file).patch(handle_patch_file),
+        )
+        .route("/drive/v3/files", post(handle_post_file))
+        .with_state(state.clone());
+    let (base_url, _server) = spawn_router(app).await;
+
+    let hub = GoogleDriveHub::new_with_base_urls("", 500.0, &base_url, &base_url).unwrap();
+    hub.set_drive_denial_ttl(Duration::from_millis(35));
+
+    let viewer = make_oauth_account("acc_viewer", false);
+    let writer = make_oauth_account("acc_writer", false);
+    let pool = [viewer.clone(), writer.clone()];
+    let empty = HashSet::new();
+    hub.seed_access_token(&viewer.id, "tok_viewer");
+    hub.seed_access_token(&writer.id, "tok_writer");
+
+    // Write 403 fails over to writer, blocks viewer for writes on d1, and keeps viewer eligible for reads.
+    let ctx = PoolCallCtx {
+        candidates: &pool,
+        pool_key: "pool_mixed",
+        strategy: PoolScheduleStrategy::Failover,
+        cooldown_base_secs: 10,
+    };
+    hub.rename_file_pooled(ctx, "d1", "f1", "renamed.mkv")
+        .await
+        .expect("write 403 on viewer should fail over to writer");
+
+    let snaps = hub.get_account_health_snapshots(&pool);
+    let viewer_snap = snaps.iter().find(|s| s.account_id == "acc_viewer").unwrap();
+    assert!(
+        viewer_snap.denied_drives.is_empty(),
+        "write 403 must leave AccountHealthSnapshot::denied_drives empty"
+    );
+    assert_eq!(
+        hub.select_from_pool(
+            "pool_mixed",
+            PoolScheduleStrategy::Failover,
+            &pool,
+            "d1",
+            &empty,
+            false
+        )
+        .unwrap()
+        .id,
+        "acc_viewer"
+    );
+    assert_eq!(
+        hub.select_from_pool(
+            "pool_mixed",
+            PoolScheduleStrategy::Failover,
+            &pool,
+            "d1",
+            &empty,
+            true
+        )
+        .unwrap()
+        .id,
+        "acc_writer"
+    );
+
+    let dl = hub
+        .download_file_bytes_pooled(
+            std::slice::from_ref(&viewer),
+            "pool_mixed_dl",
+            PoolScheduleStrategy::Failover,
+            10,
+            "d1",
+            "f1",
+        )
+        .await
+        .expect("viewer must still succeed on download_file_bytes_pooled after write 403");
+    assert_eq!(dl, b"read-ok-tok_viewer");
+
+    // After TTL expires, viewer becomes eligible for writes again without reset_accounts_health.
+    tokio::time::sleep(Duration::from_millis(55)).await;
+    state.viewer_write_restored.store(true, Ordering::SeqCst);
+    assert_eq!(
+        hub.select_from_pool(
+            "pool_mixed",
+            PoolScheduleStrategy::Failover,
+            &pool,
+            "d1",
+            &empty,
+            true
+        )
+        .unwrap()
+        .id,
+        "acc_viewer"
+    );
+    hub.create_folder_pooled(
+        std::slice::from_ref(&viewer),
+        "pool_mixed",
+        PoolScheduleStrategy::Failover,
+        10,
+        "d1",
+        "p0",
+        "Recovered",
+    )
+    .await
+    .expect("viewer write should succeed after TTL expiry and permission restoration");
+
+    // Write 404 must not poison either read or write eligibility on d1.
+    state.viewer_write_restored.store(false, Ordering::SeqCst);
+    *state.viewer_write_status.lock() = StatusCode::NOT_FOUND;
+    hub.trash_file_pooled(
+        std::slice::from_ref(&viewer),
+        "pool_mixed",
+        PoolScheduleStrategy::Failover,
+        10,
+        "d1",
+        "missing_file",
+    )
+    .await
+    .expect_err("write 404 should propagate error");
+
+    let snap_after_404 = hub
+        .get_account_health_snapshots(std::slice::from_ref(&viewer))
+        .pop()
+        .unwrap();
+    assert!(snap_after_404.denied_drives.is_empty());
+    assert_eq!(
+        hub.select_from_pool(
+            "pool_mixed",
+            PoolScheduleStrategy::Failover,
+            std::slice::from_ref(&viewer),
+            "d1",
+            &empty,
+            false
+        )
+        .unwrap()
+        .id,
+        "acc_viewer"
+    );
+    assert_eq!(
+        hub.select_from_pool(
+            "pool_mixed",
+            PoolScheduleStrategy::Failover,
+            std::slice::from_ref(&viewer),
+            "d1",
+            &empty,
+            true
+        )
+        .unwrap()
+        .id,
+        "acc_viewer"
+    );
 }

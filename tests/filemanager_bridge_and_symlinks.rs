@@ -44,6 +44,11 @@ impl BridgeFixture {
     }
 
     async fn seed_writable_drive(&self, drive_id: &str, acc_id: &str) {
+        self.seed_writable_drive_with_token(drive_id, acc_id, "")
+            .await;
+    }
+
+    async fn seed_writable_drive_with_token(&self, drive_id: &str, acc_id: &str, token: &str) {
         let mut acc = self.harness.seed_account(acc_id).await;
         acc.read_only_lock = false;
         self.harness
@@ -51,7 +56,7 @@ impl BridgeFixture {
             .upsert_account(&acc)
             .await
             .expect("make account writable");
-        self.harness.seed_drive(drive_id, acc_id, "tok_1").await;
+        self.harness.seed_drive(drive_id, acc_id, token).await;
     }
 
     async fn upsert_node(&self, node: CloudNode) {
@@ -1175,7 +1180,8 @@ async fn test_cloud_delete_and_rename_sync_local_strm_immediately() {
     use strmflow::filemanager::{delete_items, FmDeleteReq};
 
     let fx = BridgeFixture::new().await;
-    fx.seed_writable_drive("drv_strm_fm", "acc_strm_fm").await;
+    fx.seed_writable_drive_with_token("drv_strm_fm", "acc_strm_fm", "tok_1")
+        .await;
     let drive_name = fx
         .harness
         .db
@@ -1217,7 +1223,28 @@ async fn test_cloud_delete_and_rename_sync_local_strm_immediately() {
     let old_strm = strm_root.join("ep01.strm");
     std::fs::write(&old_strm, "/mnt/Movies/ep01.mkv").unwrap();
 
-    // Rename cloud video -> old .strm removed, new .strm created immediately
+    fx.harness
+        .mock
+        .push_changes(common::MockResponse::ok(serde_json::json!({
+            "changes": [{
+                "fileId": "vid_1",
+                "removed": false,
+                "file": {
+                    "id": "vid_1",
+                    "name": "ep01_v2.mkv",
+                    "mimeType": "video/x-matroska",
+                    "parents": ["fld_movies"],
+                    "size": "1024",
+                    "md5Checksum": "",
+                    "modifiedTime": "2026-01-01T00:00:00Z",
+                    "trashed": false,
+                    "driveId": "drv_strm_fm"
+                }
+            }],
+            "newStartPageToken": "tok_2"
+        })));
+
+    // Rename cloud video -> old .strm removed, new .strm created immediately via catchup
     rename_item(
         &fx.harness.coord,
         &FmRenameReq {
@@ -1240,7 +1267,28 @@ async fn test_cloud_delete_and_rename_sync_local_strm_immediately() {
         "new .strm should be created immediately after cloud rename"
     );
 
-    // Delete cloud video -> corresponding .strm deleted immediately
+    fx.harness
+        .mock
+        .push_changes(common::MockResponse::ok(serde_json::json!({
+            "changes": [{
+                "fileId": "vid_1",
+                "removed": false,
+                "file": {
+                    "id": "vid_1",
+                    "name": "ep01_v2.mkv",
+                    "mimeType": "video/x-matroska",
+                    "parents": ["fld_movies"],
+                    "size": "1024",
+                    "md5Checksum": "",
+                    "modifiedTime": "2026-01-01T00:00:00Z",
+                    "trashed": true,
+                    "driveId": "drv_strm_fm"
+                }
+            }],
+            "newStartPageToken": "tok_3"
+        })));
+
+    // Delete cloud video -> corresponding .strm deleted immediately via catchup
     let del_res = delete_items(
         &fx.harness.coord,
         &FmDeleteReq {

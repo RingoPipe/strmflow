@@ -56,4 +56,52 @@ describe('TelegramChannelTab', () => {
     });
     expect(axeResults.violations).toEqual([]);
   });
+
+  it('switches between Rich and Standard modes and manages saved custom templates', async () => {
+    const user = userEvent.setup();
+    let latest: TelegramConfig = {
+      ...makeConfig().telegram,
+      parse_mode: 'standard',
+      template_preset: 'detailed',
+      saved_templates: [
+        {
+          id: 'tpl-1',
+          name: '我的追番卡片',
+          event: 'realtime_strm',
+          standard_template: '<b>自定义普通</b>',
+          rich_html: '<p><b>自定义富卡片</b></p>',
+        },
+      ],
+    };
+
+    function Harness() {
+      const [value, setValue] = useState<TelegramConfig>(latest);
+      latest = value;
+      return <TelegramChannelTab value={value} onChange={setValue} />;
+    }
+
+    render(<Harness />);
+
+    expect(screen.queryByText(/纯文本/)).not.toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: 'Rich 富文本（推荐）' }));
+    expect(latest.parse_mode).toBe('rich');
+    expect(screen.getByText('Rich')).toBeInTheDocument();
+    expect(screen.getByRole('table')).toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: '普通消息（HTML）' }));
+    expect(latest.parse_mode).toBe('standard');
+    expect(screen.getByText('HTML')).toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: '我的追番卡片' }));
+    expect(latest.active_template_ids?.realtime_strm).toBe('tpl-1');
+    expect(latest.custom_rich_templates?.realtime_strm).toBe('<p><b>自定义富卡片</b></p>');
+
+    await user.click(screen.getByRole('button', { name: '复制模板 我的追番卡片' }));
+    expect(latest.saved_templates?.length).toBe(2);
+
+    await user.click(screen.getByRole('button', { name: '删除模板 我的追番卡片' }));
+    expect(latest.saved_templates?.length).toBe(1);
+    expect(latest.active_template_ids?.realtime_strm).toBeUndefined();
+  });
 });
