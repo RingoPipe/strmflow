@@ -298,19 +298,27 @@ impl Database {
 
     /// Versioned one-time backfill from the full retained `sync_history` window.
     fn backfill_media_activity(tx: &Transaction<'_>) -> Result<()> {
-        let rows: Vec<(String, String)> = {
+        let rows: Vec<(i64, String, String)> = {
             let mut stmt =
-                tx.prepare("SELECT created_at, json FROM sync_history ORDER BY id ASC")?;
-            let mapped =
-                stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?;
+                tx.prepare("SELECT id, created_at, json FROM sync_history ORDER BY id ASC")?;
+            let mapped = stmt.query_map([], |r| {
+                Ok((
+                    r.get::<_, i64>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, String>(2)?,
+                ))
+            })?;
             mapped.collect::<std::result::Result<Vec<_>, _>>()?
         };
         let mut insert_stmt = tx.prepare(
             "INSERT INTO media_activity (created_at, task_id, task_name, action, media_title, episode_label, file_name, rel_path, file_size, meta_gc_count)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 0, ?9)",
         )?;
-        for (ts, js) in rows {
-            if let Ok(st) = serde_json::from_str::<SyncExecutionStats>(&js) {
+        for (id, ts, js) in rows {
+            let id_str = id.to_string();
+            if let Some(st) =
+                super::deserialize_json_row::<SyncExecutionStats>("sync_history", &id_str, &js)
+            {
                 if st.dry_run {
                     continue;
                 }

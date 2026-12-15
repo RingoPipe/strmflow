@@ -18,11 +18,12 @@ fn utc_day_bounds(now: DateTime<Utc>) -> (String, String) {
 impl BlockingReadDb {
     pub fn list_tasks(&self) -> Result<Vec<SyncTask>> {
         let conn = self.read_conn();
-        let mut stmt = conn.prepare("SELECT json FROM sync_tasks ORDER BY rowid ASC")?;
-        let rows = stmt.query_map([], |r| r.get::<_, String>(0))?;
+        let mut stmt = conn.prepare("SELECT id, json FROM sync_tasks ORDER BY rowid ASC")?;
+        let rows = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?;
         let mut out = Vec::new();
         for r in rows {
-            if let Ok(t) = serde_json::from_str::<SyncTask>(&r?) {
+            let (id, raw) = r?;
+            if let Some(t) = super::deserialize_json_row::<SyncTask>("sync_tasks", &id, &raw) {
                 out.push(t);
             }
         }
@@ -38,7 +39,7 @@ impl BlockingReadDb {
                 |r| r.get(0),
             )
             .optional()?;
-        Ok(raw.and_then(|s| serde_json::from_str(&s).ok()))
+        Ok(raw.and_then(|s| super::deserialize_json_row("sync_tasks", id, &s)))
     }
 }
 
@@ -74,15 +75,20 @@ impl BlockingWriteDb {
             let mut stmt = tx.prepare("SELECT id, json FROM pending_approvals")?;
             let rows =
                 stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?;
-            for row in rows.flatten() {
-                if let Ok(existing) = serde_json::from_str::<PendingApprovalBatch>(&row.1) {
+            for row in rows {
+                let (row_id, raw) = row?;
+                if let Some(existing) = super::deserialize_json_row::<PendingApprovalBatch>(
+                    "pending_approvals",
+                    &row_id,
+                    &raw,
+                ) {
                     if existing.task_id == batch.task_id {
                         let mut ex_strms = existing.delete_strm_paths;
                         ex_strms.sort();
                         let mut ex_dirs = existing.delete_folder_paths;
                         ex_dirs.sort();
                         if ex_strms == norm_strms && ex_dirs == norm_dirs {
-                            duplicate_ids.push(row.0);
+                            duplicate_ids.push(row_id);
                         }
                     }
                 }
@@ -110,11 +116,15 @@ impl BlockingWriteDb {
 impl BlockingReadDb {
     pub fn list_pending_approvals(&self) -> Result<Vec<PendingApprovalBatch>> {
         let conn = self.read_conn();
-        let mut stmt = conn.prepare("SELECT json FROM pending_approvals ORDER BY rowid DESC")?;
-        let rows = stmt.query_map([], |r| r.get::<_, String>(0))?;
+        let mut stmt =
+            conn.prepare("SELECT id, json FROM pending_approvals ORDER BY rowid DESC")?;
+        let rows = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?;
         let mut out = Vec::new();
         for r in rows {
-            if let Ok(b) = serde_json::from_str::<PendingApprovalBatch>(&r?) {
+            let (id, raw) = r?;
+            if let Some(b) =
+                super::deserialize_json_row::<PendingApprovalBatch>("pending_approvals", &id, &raw)
+            {
                 out.push(b);
             }
         }
@@ -129,28 +139,35 @@ impl BlockingReadDb {
                 |r| r.get(0),
             )
             .optional()?;
-        Ok(raw.and_then(|s| serde_json::from_str(&s).ok()))
+        Ok(raw.and_then(|s| super::deserialize_json_row("pending_approvals", id, &s)))
     }
 }
 
 impl BlockingWriteDb {
     pub fn take_pending_approval(&self, id: &str) -> Result<Option<PendingApprovalBatch>> {
-        let conn = self.lock_writer();
-        let raw: Option<String> = conn
-            .query_row(
-                "SELECT json FROM pending_approvals WHERE id = ?1",
-                params![id],
-                |r| r.get(0),
-            )
-            .optional()?;
-        if raw.is_some() {
-            conn.execute("DELETE FROM pending_approvals WHERE id = ?1", params![id])?;
-            let pending_count: i64 = conn
+        let (batch, remaining_count) = self.with_immediate_tx(|tx| {
+            let raw: Option<String> = tx
+                .query_row(
+                    "SELECT json FROM pending_approvals WHERE id = ?1",
+                    params![id],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            let Some(raw) = raw else {
+                return Ok((None, None));
+            };
+            let batch: PendingApprovalBatch =
+                super::deserialize_json_row_strict("pending_approvals", id, &raw)?;
+            tx.execute("DELETE FROM pending_approvals WHERE id = ?1", params![id])?;
+            let pending_count: i64 = tx
                 .query_row("SELECT COUNT(*) FROM pending_approvals", [], |r| r.get(0))
                 .unwrap_or(0);
-            crate::metrics::set_pending_approval_batches(pending_count.max(0) as usize);
+            Ok((Some(batch), Some(pending_count.max(0) as usize)))
+        })?;
+        if let Some(count) = remaining_count {
+            crate::metrics::set_pending_approval_batches(count);
         }
-        Ok(raw.and_then(|s| serde_json::from_str(&s).ok()))
+        Ok(batch)
     }
 
     pub fn append_history(&self, stats: &SyncExecutionStats) -> Result<()> {
@@ -211,8 +228,19 @@ impl BlockingReadDb {
 
     pub fn get_overview_counts(&self) -> Result<OverviewCounts> {
         let conn = self.read_conn();
-        let total_accounts: i64 =
-            conn.query_row("SELECT COUNT(*) FROM gd_accounts", [], |r| r.get(0))?;
+        let mut total_accounts = 0usize;
+        {
+            let mut stmt = conn.prepare("SELECT id, json FROM gd_accounts")?;
+            let rows =
+                stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?;
+            for r in rows {
+                let (id, raw) = r?;
+                if super::deserialize_json_row::<GoogleAccount>("gd_accounts", &id, &raw).is_some()
+                {
+                    total_accounts += 1;
+                }
+            }
+        }
         let (total_drives, total_indexed_nodes, active_watches): (i64, i64, i64) = conn.query_row(
             "SELECT
                 COUNT(*),
@@ -222,25 +250,41 @@ impl BlockingReadDb {
             [],
             |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
         )?;
-        let (total_tasks, enabled_tasks): (i64, i64) = conn.query_row(
-            "SELECT
-                COUNT(*),
-                COALESCE(
-                    SUM(
-                        CASE
-                            WHEN json_valid(json) AND COALESCE(json_extract(json, '$.enabled'), 1) != 0
-                            THEN 1
-                            ELSE 0
-                        END
-                    ),
-                    0
+        let mut total_tasks = 0usize;
+        let mut enabled_tasks = 0usize;
+        {
+            let mut stmt = conn.prepare("SELECT id, json FROM sync_tasks")?;
+            let rows =
+                stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?;
+            for r in rows {
+                let (id, raw) = r?;
+                if let Some(task) = super::deserialize_json_row::<SyncTask>("sync_tasks", &id, &raw)
+                {
+                    total_tasks += 1;
+                    if task.enabled {
+                        enabled_tasks += 1;
+                    }
+                }
+            }
+        }
+        let mut pending_approvals = 0usize;
+        {
+            let mut stmt = conn.prepare("SELECT id, json FROM pending_approvals")?;
+            let rows =
+                stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?;
+            for r in rows {
+                let (id, raw) = r?;
+                if super::deserialize_json_row::<PendingApprovalBatch>(
+                    "pending_approvals",
+                    &id,
+                    &raw,
                 )
-             FROM sync_tasks",
-            [],
-            |r| Ok((r.get(0)?, r.get(1)?)),
-        )?;
-        let pending_approvals: i64 =
-            conn.query_row("SELECT COUNT(*) FROM pending_approvals", [], |r| r.get(0))?;
+                .is_some()
+                {
+                    pending_approvals += 1;
+                }
+            }
+        }
         let (today_completed_tasks, history_completed_tasks) =
             match count_completed_runs_on_conn(&conn, Utc::now()) {
                 Ok(counts) => counts,
@@ -254,13 +298,13 @@ impl BlockingReadDb {
             };
 
         Ok(OverviewCounts {
-            total_accounts: total_accounts.max(0) as usize,
+            total_accounts,
             total_drives: total_drives.max(0) as usize,
             total_indexed_nodes,
-            total_tasks: total_tasks.max(0) as usize,
-            enabled_tasks: enabled_tasks.max(0) as usize,
+            total_tasks,
+            enabled_tasks,
             active_watches: active_watches.max(0) as usize,
-            pending_approvals: pending_approvals.max(0) as usize,
+            pending_approvals,
             today_completed_tasks,
             history_completed_tasks,
         })
@@ -268,15 +312,22 @@ impl BlockingReadDb {
 
     pub fn list_history(&self, limit: usize) -> Result<Vec<(String, SyncExecutionStats)>> {
         let conn = self.read_conn();
-        let mut stmt =
-            conn.prepare("SELECT created_at, json FROM sync_history ORDER BY id DESC LIMIT ?1")?;
+        let mut stmt = conn
+            .prepare("SELECT id, created_at, json FROM sync_history ORDER BY id DESC LIMIT ?1")?;
         let rows = stmt.query_map(params![limit as i64], |r| {
-            Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+            Ok((
+                r.get::<_, i64>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, String>(2)?,
+            ))
         })?;
         let mut out = Vec::new();
         for r in rows {
-            let (ts, js) = r?;
-            if let Ok(st) = serde_json::from_str::<SyncExecutionStats>(&js) {
+            let (id, ts, js) = r?;
+            let id_str = id.to_string();
+            if let Some(st) =
+                super::deserialize_json_row::<SyncExecutionStats>("sync_history", &id_str, &js)
+            {
                 out.push((ts, st));
             }
         }
@@ -785,7 +836,7 @@ mod tests {
             .unwrap();
         }
         let counts_with_malformed = bdb.get_overview_counts().unwrap();
-        assert_eq!(counts_with_malformed.total_tasks, 4);
+        assert_eq!(counts_with_malformed.total_tasks, 3);
         assert_eq!(counts_with_malformed.enabled_tasks, 2);
     }
 }

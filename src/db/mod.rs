@@ -35,6 +35,57 @@ use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 const READER_POOL_SIZE: usize = 6;
 const SQLITE_IN_CHUNK_SIZE: usize = 500;
 
+/// Deserializes a JSON payload stored in one of the JSON-backed SQLite tables.
+/// Logs a structured warning (without raw JSON or secret fields) and increments
+/// `strmflow_db_json_deserialize_errors_total` on failure, returning `None`.
+pub(super) fn deserialize_json_row<T: serde::de::DeserializeOwned>(
+    table: &'static str,
+    row_id: &str,
+    raw_json: &str,
+) -> Option<T> {
+    match serde_json::from_str::<T>(raw_json) {
+        Ok(val) => Some(val),
+        Err(err) => {
+            tracing::warn!(
+                table = table,
+                row_id = row_id,
+                error = %err,
+                "Failed to deserialize JSON row from SQLite table"
+            );
+            crate::metrics::record_db_json_deserialize_error(table);
+            None
+        }
+    }
+}
+
+/// Deserializes a JSON payload for operations that must fail instead of skipping or
+/// deleting an unreadable row. Logs a structured warning and increments
+/// `strmflow_db_json_deserialize_errors_total` before returning the error.
+pub(super) fn deserialize_json_row_strict<T: serde::de::DeserializeOwned>(
+    table: &'static str,
+    row_id: &str,
+    raw_json: &str,
+) -> Result<T> {
+    match serde_json::from_str::<T>(raw_json) {
+        Ok(val) => Ok(val),
+        Err(err) => {
+            tracing::warn!(
+                table = table,
+                row_id = row_id,
+                error = %err,
+                "Failed to deserialize JSON row from SQLite table"
+            );
+            crate::metrics::record_db_json_deserialize_error(table);
+            Err(anyhow::anyhow!(
+                "Failed to deserialize JSON row '{}' in table '{}': {}",
+                row_id,
+                table,
+                err
+            ))
+        }
+    }
+}
+
 #[cfg(test)]
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct DatabaseQueryStats {
