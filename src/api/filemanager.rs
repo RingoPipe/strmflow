@@ -318,7 +318,7 @@ async fn fm_download_file(
                 dl.status,
                 [
                     (header::CONTENT_TYPE, dl.content_type),
-                    (header::CACHE_CONTROL, "no-store".to_string()),
+                    (header::CACHE_CONTROL, "no-store, no-transform".to_string()),
                     (header::X_CONTENT_TYPE_OPTIONS, "nosniff".to_string()),
                     (header::CONTENT_SECURITY_POLICY, RAW_FILE_CSP.to_string()),
                 ],
@@ -403,7 +403,7 @@ async fn fm_download_archive(
     let mut resp = (
         [
             (header::CONTENT_TYPE, dl.content_type),
-            (header::CACHE_CONTROL, "no-store".to_string()),
+            (header::CACHE_CONTROL, "no-store, no-transform".to_string()),
             (header::X_CONTENT_TYPE_OPTIONS, "nosniff".to_string()),
             (header::CONTENT_SECURITY_POLICY, RAW_FILE_CSP.to_string()),
         ],
@@ -418,6 +418,8 @@ async fn fm_download_archive(
         HeaderName::from_static("x-accel-buffering"),
         HeaderValue::from_static("no"),
     );
+    resp.headers_mut()
+        .insert(header::ACCEPT_RANGES, HeaderValue::from_static("none"));
     if let Some(len) = dl.content_length {
         if let Ok(hv) = HeaderValue::from_str(&len.to_string()) {
             resp.headers_mut().insert(header::CONTENT_LENGTH, hv);
