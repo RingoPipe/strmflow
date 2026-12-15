@@ -102,8 +102,6 @@ describe('TelegramRichPreview', () => {
 
     await user.click(screen.getByRole('button', { name: /手机/ }));
     await user.click(screen.getByRole('button', { name: /桌面/ }));
-    await user.click(screen.getByRole('button', { name: /自动封面/ }));
-    expect(screen.getByRole('button', { name: /电影画报/ })).toBeInTheDocument();
     await user.click(screen.getByRole('button', { name: /切换暗色气泡/ }));
     expect(screen.getByRole('button', { name: /切换浅色气泡/ })).toBeInTheDocument();
   });

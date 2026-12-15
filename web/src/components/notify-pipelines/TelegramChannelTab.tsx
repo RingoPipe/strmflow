@@ -441,8 +441,8 @@ export function TelegramChannelTab({
             </span>
           </div>
 
-          <div className="grid grid-cols-1 lg:grid-cols-[minmax(0,1fr)_416px] gap-4 items-start">
-            <div className="space-y-3 min-w-0">
+          <div className="grid grid-cols-1 lg:grid-cols-[minmax(0,1fr)_416px] gap-4 items-stretch">
+            <div className="flex flex-col space-y-3 min-w-0">
               <div className="flex flex-wrap items-center justify-between gap-2 min-h-[30px]">
                 <div className="flex flex-wrap items-center gap-1.5">
                   {TELEGRAM_TEMPLATE_EVENTS.map((ev) => {
@@ -476,7 +476,7 @@ export function TelegramChannelTab({
                 </button>
               </div>
 
-              <div className="rounded-xl border border-border-subtle bg-surface-subtle/35 p-4 space-y-3.5">
+              <div className="flex-1 flex flex-col rounded-xl border border-border-subtle bg-surface-subtle/35 p-4 space-y-3.5">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="space-y-0.5 min-w-0">
                     <div className="flex items-center gap-2 flex-wrap">
@@ -595,7 +595,7 @@ export function TelegramChannelTab({
                   )}
                 </div>
 
-                <div className="space-y-1.5">
+                <div className="flex-1 flex flex-col space-y-1.5 min-h-0">
                   <div className="flex items-center justify-between text-[11px] text-ink-muted">
                     <span>当前源码速览（{parseMode === 'rich' ? 'Rich HTML' : '普通 HTML'}）</span>
                     <button
@@ -606,7 +606,7 @@ export function TelegramChannelTab({
                       全屏编辑与实发测试 →
                     </button>
                   </div>
-                  <pre className="max-h-[192px] overflow-auto rounded-lg border border-border-subtle bg-surface-canvas/90 p-3 font-mono text-[11.5px] leading-[1.6] text-ink-primary whitespace-pre">
+                  <pre className="flex-1 min-h-[280px] max-h-[440px] overflow-auto rounded-lg border border-border-subtle bg-surface-canvas/90 p-3 font-mono text-[11.5px] leading-[1.6] text-ink-primary whitespace-pre">
                     {highlightTelegramTemplate(effectiveTpl)}
                   </pre>
                 </div>
@@ -614,7 +614,7 @@ export function TelegramChannelTab({
                 <div className="border-t border-border-subtle/70 pt-3 space-y-1.5">
                   <div className="flex items-center justify-between gap-2 text-[11px] font-medium text-ink-muted">
                     <span>可用规范参数（点击复制）</span>
-                    {TELEGRAM_EVENT_VARIABLES[activeEvent].length > 10 && (
+                    {TELEGRAM_EVENT_VARIABLES[activeEvent].length > 14 && (
                       <button
                         type="button"
                         onClick={openStudioForCurrent}
@@ -625,7 +625,7 @@ export function TelegramChannelTab({
                     )}
                   </div>
                   <div className="flex flex-wrap gap-1.5">
-                    {TELEGRAM_EVENT_VARIABLES[activeEvent].slice(0, 10).map((v) => (
+                    {TELEGRAM_EVENT_VARIABLES[activeEvent].slice(0, 14).map((v) => (
                       <button
                         key={v.token}
                         type="button"

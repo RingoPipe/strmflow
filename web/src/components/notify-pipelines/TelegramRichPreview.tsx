@@ -3,17 +3,16 @@ import {
   ArrowUpRight,
   ChevronDown,
   ChevronRight,
-  Image as ImageIcon,
   Monitor,
   Moon,
   Smartphone,
   Sun,
 } from 'lucide-react';
-import previewPosterMovie from '../../assets/preview-poster-movie.jpg';
-import previewPosterSeries from '../../assets/preview-poster-series.jpg';
 import type { TelegramRenderMode } from './telegramTemplateHelpers';
 
-export type TelegramPosterChoice = 'auto' | 'series' | 'movie' | 'none';
+const FRIEREN_POSTER_URL = 'https://image.tmdb.org/t/p/w780/dqZENchTd7lp5zht7BdlqM7RBhD.jpg';
+const SUZUME_POSTER_URL = 'https://image.tmdb.org/t/p/w780/vIeu8WysZrTSFb2uhPViKjX9EcC.jpg';
+
 export type TelegramPreviewDevice = 'desktop' | 'mobile';
 export type TelegramPreviewTheme = 'auto' | 'dark' | 'light';
 
@@ -671,20 +670,17 @@ export function TelegramRichPreview({
   showToolbar?: boolean;
 }) {
   const [device, setDevice] = useState<TelegramPreviewDevice>('desktop');
-  const [posterChoice, setPosterChoice] = useState<TelegramPosterChoice>('auto');
   const [previewTheme, setPreviewTheme] = useState<TelegramPreviewTheme>('auto');
+  const [posterFailed, setPosterFailed] = useState(false);
 
   const prefersDark =
     typeof document !== 'undefined' && document.documentElement.classList.contains('dark');
   const isDark = previewTheme === 'dark' ? true : previewTheme === 'light' ? false : prefersDark;
 
   const resolvedPosterUrl = useMemo<string | null>(() => {
-    if (!isEmbyEvent) return null;
-    if (posterChoice === 'none') return null;
-    if (posterChoice === 'movie') return previewPosterMovie;
-    if (posterChoice === 'series') return previewPosterSeries;
-    return scenarioKey === 'movie' ? previewPosterMovie : previewPosterSeries;
-  }, [isEmbyEvent, posterChoice, scenarioKey]);
+    if (!isEmbyEvent || posterFailed) return null;
+    return scenarioKey === 'movie' ? SUZUME_POSTER_URL : FRIEREN_POSTER_URL;
+  }, [isEmbyEvent, posterFailed, scenarioKey]);
 
   const showTopPoster = Boolean(resolvedPosterUrl && isEmbyEvent);
 
@@ -712,24 +708,6 @@ export function TelegramRichPreview({
     });
     return nodes;
   }, [htmlText, parseMode, isDark, resolvedPosterUrl, showTopPoster]);
-
-  const cyclePoster = () => {
-    setPosterChoice((prev) => {
-      if (prev === 'auto') return scenarioKey === 'movie' ? 'series' : 'movie';
-      if (prev === 'movie') return 'series';
-      if (prev === 'series') return 'none';
-      return 'auto';
-    });
-  };
-
-  const posterLabel =
-    posterChoice === 'none'
-      ? '无封面'
-      : posterChoice === 'movie'
-        ? '电影画报'
-        : posterChoice === 'series'
-          ? '番剧画报'
-          : '自动封面';
 
   return (
     <div
@@ -784,21 +762,6 @@ export function TelegramRichPreview({
           </div>
 
           <div className="flex items-center gap-1.5">
-            {isEmbyEvent && (
-              <button
-                type="button"
-                onClick={cyclePoster}
-                title="点击切换预览示例封面画报"
-                className={`inline-flex items-center gap-1 rounded-lg border px-2 py-0.5 text-[11px] font-medium transition-colors ${
-                  isDark
-                    ? 'border-white/10 bg-[#182433]/90 text-slate-200 hover:bg-[#203044]'
-                    : 'border-slate-900/10 bg-white/75 text-slate-700 hover:bg-white'
-                }`}
-              >
-                <ImageIcon className="h-3 w-3 opacity-80" />
-                {posterLabel}
-              </button>
-            )}
             <button
               type="button"
               onClick={() => setPreviewTheme(isDark ? 'light' : 'dark')}
@@ -829,11 +792,20 @@ export function TelegramRichPreview({
           }`}
         >
           {showTopPoster && resolvedPosterUrl && (
-            <div className="relative overflow-hidden bg-slate-900">
+            <div className="relative h-[220px] w-full overflow-hidden bg-slate-900">
+              <img
+                src={resolvedPosterUrl}
+                alt=""
+                aria-hidden="true"
+                referrerPolicy="no-referrer"
+                className="pointer-events-none absolute inset-0 h-full w-full scale-110 object-cover opacity-65 blur-xl"
+              />
               <img
                 src={resolvedPosterUrl}
                 alt="Emby 媒体封面预览"
-                className="aspect-[16/9] w-full object-cover block"
+                referrerPolicy="no-referrer"
+                onError={() => setPosterFailed(true)}
+                className="relative z-10 mx-auto block h-full w-auto max-w-full object-contain"
               />
             </div>
           )}
