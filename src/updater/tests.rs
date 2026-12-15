@@ -1254,3 +1254,259 @@ async fn test_apply_update_recovers_after_restart_lease_expires() {
     assert_eq!(requests.load(Ordering::SeqCst), 1);
     assert!(!mgr.is_applying());
 }
+
+#[test]
+fn test_build_github_client_enforces_proxy_outbound_policy() {
+    let base_cfg = AppConfig::default();
+
+    let mut strict_cfg = base_cfg.clone();
+    strict_cfg.server.block_private_outbound = true;
+
+    let blocked_proxies = [
+        "http://127.0.0.1:7890",
+        "http://[::1]:7890",
+        "http://localhost:7890",
+        "http://10.0.0.5:8080",
+        "socks5://192.168.1.10:1080",
+        "http://169.254.169.254:80",
+        "http://metadata.google.internal:80",
+    ];
+    for proxy in blocked_proxies {
+        let mut cfg = strict_cfg.clone();
+        cfg.google.proxy_url = proxy.to_string();
+        let err = build_github_client(&cfg)
+            .expect_err(&format!("strict mode should reject proxy {}", proxy));
+        assert!(
+            err.to_string().contains("Outbound request blocked"),
+            "unexpected error for proxy {}: {}",
+            proxy,
+            err
+        );
+    }
+
+    let mut bad_scheme_cfg = strict_cfg.clone();
+    bad_scheme_cfg.google.proxy_url = "ftp://proxy.example.com:21".to_string();
+    let err = build_github_client(&bad_scheme_cfg).expect_err("ftp proxy must be rejected");
+    assert!(
+        err.to_string().contains("scheme is not allowed"),
+        "unexpected scheme error: {}",
+        err
+    );
+
+    let mut cred_cfg = strict_cfg.clone();
+    cred_cfg.google.proxy_url = "http://secret_user:secret_pass@127.0.0.1:7890".to_string();
+    let err = build_github_client(&cred_cfg).expect_err("loopback proxy with creds must fail");
+    let err_msg = err.to_string();
+    assert!(err_msg.contains("Outbound request blocked"));
+    assert!(
+        !err_msg.contains("secret_pass") && !err_msg.contains("secret_user"),
+        "proxy credentials must not leak into error message: {}",
+        err_msg
+    );
+
+    let allowed_proxies = [
+        "http://proxy.example.com:8080",
+        "https://proxy.example.com:8443",
+        "socks5://proxy.example.com:1080",
+        "socks5h://user:pass@proxy.example.com:1080",
+    ];
+    for proxy in allowed_proxies {
+        let mut cfg = strict_cfg.clone();
+        cfg.google.proxy_url = proxy.to_string();
+        build_github_client(&cfg)
+            .unwrap_or_else(|e| panic!("allowed proxy {} should succeed: {}", proxy, e));
+    }
+
+    let mut allowlisted_cfg = strict_cfg.clone();
+    allowlisted_cfg.server.outbound_allowlist = vec!["192.168.1.10".to_string()];
+    allowlisted_cfg.google.proxy_url = "socks5h://192.168.1.10:1080".to_string();
+    build_github_client(&allowlisted_cfg).expect("allowlisted private proxy should succeed");
+
+    let mut allowlisted_meta_cfg = strict_cfg;
+    allowlisted_meta_cfg.server.outbound_allowlist = vec!["169.254.169.254".to_string()];
+    allowlisted_meta_cfg.google.proxy_url = "http://169.254.169.254:80".to_string();
+    let err =
+        build_github_client(&allowlisted_meta_cfg).expect_err("metadata IP must never be allowed");
+    assert!(err.to_string().contains("Outbound request blocked"));
+}
+
+#[tokio::test]
+async fn test_build_github_client_blocks_dns_loopback_and_disallowed_redirects() {
+    use axum::response::Redirect;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let hits = Arc::new(AtomicUsize::new(0));
+    let hits_srv = hits.clone();
+
+    let app = Router::new()
+        .route(
+            "/final",
+            get(move || {
+                let hits = hits_srv.clone();
+                async move {
+                    hits.fetch_add(1, Ordering::SeqCst);
+                    "ok"
+                }
+            }),
+        )
+        .route(
+            "/redirect-ok",
+            get(|| async { Redirect::temporary("/final") }),
+        )
+        .route(
+            "/redirect-meta",
+            get(|| async { Redirect::temporary("http://169.254.169.254/latest/meta-data/") }),
+        );
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+
+    let base_cfg = AppConfig::default();
+
+    let mut strict_cfg = base_cfg.clone();
+    strict_cfg.server.block_private_outbound = true;
+    let strict_client = build_github_client(&strict_cfg).expect("build strict client");
+
+    let err = strict_client
+        .get(format!("http://localhost:{}/final", addr.port()))
+        .send()
+        .await
+        .expect_err("localhost must be blocked by ValidatingDnsResolver in strict mode");
+    let formatted = format_request_error("test request failed", err);
+    assert!(
+        formatted.to_string().contains("Outbound request blocked"),
+        "expected outbound policy error, got: {}",
+        formatted
+    );
+    assert_eq!(
+        hits.load(Ordering::SeqCst),
+        0,
+        "local listener must receive zero connections when blocked"
+    );
+
+    let mgr = UpdateManager::new().with_github_api_base(format!("http://{}", addr));
+    let check_err = mgr
+        .check_for_updates(&strict_cfg, Some("stable"))
+        .await
+        .expect_err("check_for_updates must reject literal loopback in strict mode");
+    assert!(
+        check_err.to_string().contains("Outbound request blocked"),
+        "expected outbound policy error from check_for_updates, got: {}",
+        check_err
+    );
+    assert_eq!(hits.load(Ordering::SeqCst), 0);
+
+    let default_client = build_github_client(&base_cfg).expect("build default client");
+    let ok_body = default_client
+        .get(format!("http://{}/redirect-ok", addr))
+        .send()
+        .await
+        .expect("legitimate redirect within MAX_REDIRECT_HOPS should succeed")
+        .text()
+        .await
+        .unwrap();
+    assert_eq!(ok_body, "ok");
+    assert_eq!(hits.load(Ordering::SeqCst), 1);
+
+    let redir_err = default_client
+        .get(format!("http://{}/redirect-meta", addr))
+        .send()
+        .await
+        .expect_err("redirect to metadata endpoint must be blocked");
+    let redir_formatted = format_request_error("redirect test failed", redir_err);
+    assert!(
+        redir_formatted
+            .to_string()
+            .contains("Outbound request blocked"),
+        "expected outbound policy redirect error, got: {}",
+        redir_formatted
+    );
+
+    server.abort();
+}
+
+#[tokio::test]
+async fn test_apply_native_binary_update_validates_download_urls() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let hits = Arc::new(AtomicUsize::new(0));
+    let hits_srv = hits.clone();
+    let app = Router::new().fallback(get(move || {
+        let hits = hits_srv.clone();
+        async move {
+            hits.fetch_add(1, Ordering::SeqCst);
+            "unexpected"
+        }
+    }));
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+
+    let mut strict_cfg = AppConfig::default();
+    strict_cfg.server.block_private_outbound = true;
+    let policy = OutboundPolicy::from_options(true, &[]);
+    let client = build_github_client_with_policy(&strict_cfg, policy.clone())
+        .expect("build strict github client");
+
+    let err = binary::apply_native_binary_update(
+        &client,
+        &policy,
+        "strmflow-linux-amd64.tar.gz",
+        "https://github.com/RingoPipe/strmflow/releases/download/v9.9.9/strmflow-linux-amd64.tar.gz",
+        &format!("http://{}/SHA256SUMS.txt", addr),
+        "strmflow",
+    )
+    .await
+    .expect_err("loopback checksums_url must be rejected");
+    assert!(
+        err.to_string().contains("Outbound request blocked"),
+        "unexpected checksums_url error: {}",
+        err
+    );
+
+    let err = binary::apply_native_binary_update(
+        &client,
+        &policy,
+        "strmflow-linux-amd64.tar.gz",
+        "http://169.254.169.254/latest/meta-data/",
+        "https://github.com/RingoPipe/strmflow/releases/download/v9.9.9/SHA256SUMS.txt",
+        "strmflow",
+    )
+    .await
+    .expect_err("metadata asset_url must be rejected");
+    assert!(
+        err.to_string().contains("Outbound request blocked"),
+        "unexpected asset_url error: {}",
+        err
+    );
+
+    let err = binary::apply_native_binary_update(
+        &client,
+        &policy,
+        "strmflow-linux-amd64.tar.gz",
+        "file:///etc/passwd",
+        "https://github.com/RingoPipe/strmflow/releases/download/v9.9.9/SHA256SUMS.txt",
+        "strmflow",
+    )
+    .await
+    .expect_err("non-http scheme must be rejected");
+    assert!(
+        err.to_string().contains("scheme is not allowed"),
+        "unexpected scheme error: {}",
+        err
+    );
+
+    assert_eq!(
+        hits.load(Ordering::SeqCst),
+        0,
+        "local listener must receive zero requests when download URLs are rejected"
+    );
+
+    server.abort();
+}
