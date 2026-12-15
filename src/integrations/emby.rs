@@ -1494,7 +1494,7 @@ fn try_read_local_cover_bytes(
         .iter()
         .map(|r| r.trim())
         .filter(|r| !r.is_empty())
-        .filter_map(|r| std::fs::canonicalize(r).ok())
+        .filter_map(|r| crate::path_utils::canonicalize_clean(Path::new(r)).ok())
         .filter(|p| p.is_dir())
         .collect();
     if canon_roots.is_empty() {
@@ -1514,7 +1514,7 @@ fn try_read_local_cover_bytes(
 
     let mut candidate_dirs: Vec<PathBuf> = Vec::new();
     let push_confined_dir = |cand: &Path, out: &mut Vec<PathBuf>| {
-        let Ok(canon) = std::fs::canonicalize(cand) else {
+        let Ok(canon) = crate::path_utils::canonicalize_clean(cand) else {
             return;
         };
         if !canon.is_dir() {
@@ -1522,8 +1522,10 @@ fn try_read_local_cover_bytes(
         }
         if canon_roots
             .iter()
-            .any(|root| canon.starts_with(root) && canon != *root)
-            && !out.contains(&canon)
+            .any(|root| crate::path_utils::path_strictly_within(&canon, root))
+            && !out
+                .iter()
+                .any(|existing| crate::path_utils::path_eq(existing, &canon))
         {
             out.push(canon);
         }
@@ -1568,7 +1570,7 @@ fn try_read_local_cover_bytes(
                 if cand.is_dir() {
                     push_confined_dir(&cand, &mut candidate_dirs);
                     if let Some(parent) = cand.parent() {
-                        if parent != root_path.as_path() {
+                        if !crate::path_utils::path_eq(parent, root_path.as_path()) {
                             push_confined_dir(parent, &mut candidate_dirs);
                         }
                     }
@@ -1615,10 +1617,13 @@ fn try_read_local_cover_bytes(
         }
         matches.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
         for (_, _, path, ctype) in matches {
-            let Ok(canon_file) = std::fs::canonicalize(&path) else {
+            let Ok(canon_file) = crate::path_utils::canonicalize_clean(&path) else {
                 continue;
             };
-            if !canon_roots.iter().any(|root| canon_file.starts_with(root)) {
+            if !canon_roots
+                .iter()
+                .any(|root| crate::path_utils::path_strictly_within(&canon_file, root))
+            {
                 continue;
             }
             let Ok(meta) = std::fs::metadata(&canon_file) else {

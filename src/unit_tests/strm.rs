@@ -437,17 +437,17 @@ fn test_scoped_root_validator_does_not_pollute_verified_dirs_for_data_dir_and_ca
     );
 
     // Case-insensitive prefix helper matches differing case and rejects sibling prefix.
-    assert!(path_eq_or_starts_with_case_insensitive(
+    assert!(crate::path_utils::path_eq_or_starts_with_case_insensitive(
         Path::new("/Media/app_data/strmflow.db"),
         Path::new("/Media/App_Data"),
         false,
     ));
-    assert!(path_eq_or_starts_with_case_insensitive(
+    assert!(crate::path_utils::path_eq_or_starts_with_case_insensitive(
         Path::new("/Media/app_data"),
         Path::new("/Media/App_Data"),
         false,
     ));
-    assert!(!path_eq_or_starts_with_case_insensitive(
+    assert!(!crate::path_utils::path_eq_or_starts_with_case_insensitive(
         Path::new("/Media/app_data_other/file.mkv"),
         Path::new("/Media/App_Data"),
         true,
@@ -460,7 +460,7 @@ fn test_scoped_root_validator_does_not_pollute_verified_dirs_for_data_dir_and_ca
         "/Media/APP_DATA. ./strmflow.db",
     ] {
         assert!(
-            path_eq_or_starts_with_case_insensitive(
+            crate::path_utils::path_eq_or_starts_with_case_insensitive(
                 Path::new(win_alias),
                 Path::new("/Media/App_Data"),
                 true,
@@ -469,7 +469,7 @@ fn test_scoped_root_validator_does_not_pollute_verified_dirs_for_data_dir_and_ca
             win_alias
         );
         assert!(
-            !path_eq_or_starts_with_case_insensitive(
+            !crate::path_utils::path_eq_or_starts_with_case_insensitive(
                 Path::new(win_alias),
                 Path::new("/Media/App_Data"),
                 false,
@@ -667,7 +667,7 @@ fn bench_legacy_double_pass_10k_paths() {
         let mut cur = abs.as_path();
         loop {
             if cur.exists() {
-                let mut resolved = std::fs::canonicalize(cur)?;
+                let mut resolved = crate::path_utils::canonicalize_clean(cur)?;
                 for comp in suffix.into_iter().rev() {
                     resolved.push(comp);
                 }
@@ -689,7 +689,7 @@ fn bench_legacy_double_pass_10k_paths() {
         }
         if let Ok(meta) = std::fs::symlink_metadata(candidate) {
             if meta.file_type().is_symlink() {
-                let canon = std::fs::canonicalize(candidate)?;
+                let canon = crate::path_utils::canonicalize_clean(candidate)?;
                 if !canon.starts_with(resolved_base) || canon == resolved_base {
                     bail!("symlink escapes root");
                 }
@@ -708,7 +708,7 @@ fn bench_legacy_double_pass_10k_paths() {
         for seg in rel.split('/').filter(|s| !s.is_empty()) {
             out.push(seg);
             if let Ok(meta) = std::fs::symlink_metadata(&out) {
-                let canon = std::fs::canonicalize(&out)?;
+                let canon = crate::path_utils::canonicalize_clean(&out)?;
                 if !canon.starts_with(&resolved_base) || canon == resolved_base {
                     bail!("escapes root");
                 }
@@ -751,6 +751,57 @@ fn bench_legacy_double_pass_10k_paths() {
         elapsed,
         elapsed.as_secs_f64() * 1_000_000.0 / ok_count as f64
     );
+}
+
+#[test]
+fn test_scoped_root_validator_in_root_symlink_and_case_variant_base() {
+    let tmp = tempfile::tempdir().unwrap();
+    let base = tmp.path().join("MediaRoot");
+    let target_dir = base.join("RealShow");
+    std::fs::create_dir_all(&target_dir).unwrap();
+    let target_file = target_dir.join("ep1.strm");
+    std::fs::write(&target_file, "http://example.com/1").unwrap();
+
+    #[cfg(unix)]
+    let symlink_created = {
+        use std::os::unix::fs::symlink;
+        symlink(&target_dir, base.join("LinkShow")).is_ok()
+            && symlink(&base, base.join("SelfLink")).is_ok()
+    };
+
+    #[cfg(windows)]
+    let symlink_created = {
+        use std::os::windows::fs::symlink_dir;
+        symlink_dir(&target_dir, base.join("LinkShow")).is_ok()
+            && symlink_dir(&base, base.join("SelfLink")).is_ok()
+    };
+
+    if !symlink_created {
+        return;
+    }
+
+    let mut validator = ScopedRootValidator::new(&base).unwrap();
+
+    // In-root directory symlink must be accepted while a symlink pointing to the root itself is rejected.
+    let joined = validator.safe_join("LinkShow/ep1.strm").unwrap();
+    assert_eq!(joined, base.join("LinkShow").join("ep1.strm"));
+    assert!(validator.safe_join("SelfLink/ep1.strm").is_err());
+
+    // On case-insensitive platforms (Windows and macOS), differing casing between resolved_base
+    // and canonicalized symlink target must still be accepted as in-root.
+    #[cfg(any(windows, target_os = "macos"))]
+    {
+        let mut case_validator = ScopedRootValidator::new(&base).unwrap();
+        let lower_base = case_validator
+            .resolved_base
+            .to_string_lossy()
+            .to_lowercase();
+        case_validator.resolved_base = PathBuf::from(lower_base);
+
+        let ok = case_validator.safe_join("LinkShow/ep1.strm").unwrap();
+        assert_eq!(ok, base.join("LinkShow").join("ep1.strm"));
+        assert!(case_validator.safe_join("SelfLink/ep1.strm").is_err());
+    }
 }
 
 #[test]

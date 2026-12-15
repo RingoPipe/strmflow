@@ -592,14 +592,14 @@ fn verify_emby_webhook_secret(configured_secret: &str, provided_token: &str) -> 
 }
 
 fn collect_canonical_strm_roots(cfg: &AppConfig, tasks: &[SyncTask]) -> Vec<PathBuf> {
-    let mut roots = Vec::new();
+    let mut roots: Vec<PathBuf> = Vec::new();
     let mut push_root = |raw: &str| {
         let trimmed = raw.trim();
         if trimmed.is_empty() {
             return;
         }
-        if let Ok(canon) = std::fs::canonicalize(trimmed) {
-            if canon.is_dir() && !roots.contains(&canon) {
+        if let Ok(canon) = crate::path_utils::canonicalize_clean(Path::new(trimmed)) {
+            if canon.is_dir() && !roots.iter().any(|r| crate::path_utils::path_eq(r, &canon)) {
                 roots.push(canon);
             }
         }
@@ -619,7 +619,7 @@ fn resolve_confined_strm_path(
     if meta.file_type().is_symlink() || !meta.is_file() {
         return None;
     }
-    let canonical_target = std::fs::canonicalize(candidate).ok()?;
+    let canonical_target = crate::path_utils::canonicalize_clean(candidate).ok()?;
     if !canonical_target.is_file() {
         return None;
     }
@@ -633,7 +633,7 @@ fn resolve_confined_strm_path(
     }
     let matched_root = canonical_roots
         .iter()
-        .filter(|root| canonical_target.starts_with(root) && canonical_target != **root)
+        .filter(|root| crate::path_utils::path_strictly_within(&canonical_target, root))
         .max_by_key(|root| root.components().count())?
         .clone();
     Some((matched_root, canonical_target))

@@ -1,7 +1,7 @@
 use anyhow::Result;
 use std::borrow::Cow;
 use std::collections::HashSet;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 /// Strips Windows extended-length verbatim and Win32 device prefixes
 /// (`\\?\`, `\\?\UNC\`, `//?/`, `//?/UNC/`, `\\.\`, `\\.\UNC\`, `//./`, `//./UNC/`)
@@ -42,8 +42,167 @@ pub fn strip_windows_verbatim_prefix(p: &Path) -> PathBuf {
 }
 
 /// Canonicalizes `p` and strips any Windows verbatim or device prefix from the result.
+#[allow(clippy::disallowed_methods)]
 pub fn canonicalize_clean(p: &Path) -> std::io::Result<PathBuf> {
     std::fs::canonicalize(p).map(|c| strip_windows_verbatim_prefix(&c))
+}
+
+/// Compares two OS path components case-insensitively, optionally stripping Windows trailing dots
+/// and spaces on normal path segments.
+pub fn component_eq_case_insensitive(
+    a: Component<'_>,
+    b: Component<'_>,
+    strip_trailing_dots_spaces: bool,
+) -> bool {
+    match (a, b) {
+        (Component::RootDir, Component::RootDir)
+        | (Component::CurDir, Component::CurDir)
+        | (Component::ParentDir, Component::ParentDir) => true,
+        (Component::Prefix(pa), Component::Prefix(pb)) => {
+            pa.as_os_str().to_string_lossy().to_lowercase()
+                == pb.as_os_str().to_string_lossy().to_lowercase()
+        }
+        (Component::Normal(na), Component::Normal(nb)) => {
+            let sa = na.to_string_lossy();
+            let sb = nb.to_string_lossy();
+            let (ta, tb) = if strip_trailing_dots_spaces {
+                (
+                    sa.trim_end_matches(['.', ' ']),
+                    sb.trim_end_matches(['.', ' ']),
+                )
+            } else {
+                (sa.as_ref(), sb.as_ref())
+            };
+            ta.to_lowercase() == tb.to_lowercase()
+        }
+        _ => false,
+    }
+}
+
+/// Returns `true` if `candidate` equals `prefix` or starts with `prefix` under case-insensitive
+/// component comparison, after stripping any Windows verbatim/device prefixes.
+pub fn path_eq_or_starts_with_case_insensitive(
+    candidate: &Path,
+    prefix: &Path,
+    strip_trailing_dots_spaces: bool,
+) -> bool {
+    let clean_candidate = strip_windows_verbatim_prefix(candidate);
+    let clean_prefix = strip_windows_verbatim_prefix(prefix);
+    if clean_prefix.as_os_str().is_empty() {
+        return clean_candidate.as_os_str().is_empty();
+    }
+    let mut cand_comps = clean_candidate.components();
+    for pref_comp in clean_prefix.components() {
+        let Some(cand_comp) = cand_comps.next() else {
+            return false;
+        };
+        if !component_eq_case_insensitive(cand_comp, pref_comp, strip_trailing_dots_spaces) {
+            return false;
+        }
+    }
+    true
+}
+
+#[cfg(any(test, windows, target_os = "macos"))]
+fn path_eq_case_insensitive(a: &Path, b: &Path, strip_trailing_dots_spaces: bool) -> bool {
+    let clean_a = strip_windows_verbatim_prefix(a);
+    let clean_b = strip_windows_verbatim_prefix(b);
+    let mut comps_a = clean_a.components();
+    let mut comps_b = clean_b.components();
+    loop {
+        match (comps_a.next(), comps_b.next()) {
+            (Some(ca), Some(cb)) => {
+                if !component_eq_case_insensitive(ca, cb, strip_trailing_dots_spaces) {
+                    return false;
+                }
+            }
+            (None, None) => return true,
+            _ => return false,
+        }
+    }
+}
+
+#[cfg(any(test, windows, target_os = "macos"))]
+fn path_strictly_within_case_insensitive(
+    candidate: &Path,
+    ancestor: &Path,
+    strip_trailing_dots_spaces: bool,
+) -> bool {
+    let clean_candidate = strip_windows_verbatim_prefix(candidate);
+    let clean_ancestor = strip_windows_verbatim_prefix(ancestor);
+    if clean_ancestor.as_os_str().is_empty() {
+        return false;
+    }
+    let mut cand_comps = clean_candidate.components();
+    for anc_comp in clean_ancestor.components() {
+        let Some(cand_comp) = cand_comps.next() else {
+            return false;
+        };
+        if !component_eq_case_insensitive(cand_comp, anc_comp, strip_trailing_dots_spaces) {
+            return false;
+        }
+    }
+    cand_comps.next().is_some()
+}
+
+/// Returns `true` if `candidate` equals `prefix` or starts with `prefix`, using platform-aware
+/// case sensitivity and normalizing Windows verbatim/device prefixes.
+pub fn path_eq_or_starts_with(candidate: &Path, prefix: &Path) -> bool {
+    #[cfg(windows)]
+    {
+        path_eq_or_starts_with_case_insensitive(candidate, prefix, true)
+    }
+    #[cfg(target_os = "macos")]
+    {
+        path_eq_or_starts_with_case_insensitive(candidate, prefix, false)
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
+    {
+        let clean_candidate = strip_windows_verbatim_prefix(candidate);
+        let clean_prefix = strip_windows_verbatim_prefix(prefix);
+        if clean_prefix.as_os_str().is_empty() {
+            return clean_candidate.as_os_str().is_empty();
+        }
+        clean_candidate == clean_prefix || clean_candidate.starts_with(&clean_prefix)
+    }
+}
+
+/// Returns `true` if `a` and `b` denote the same path under platform-aware case sensitivity,
+/// normalizing Windows verbatim/device prefixes before component comparison.
+pub fn path_eq(a: &Path, b: &Path) -> bool {
+    #[cfg(windows)]
+    {
+        path_eq_case_insensitive(a, b, true)
+    }
+    #[cfg(target_os = "macos")]
+    {
+        path_eq_case_insensitive(a, b, false)
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
+    {
+        strip_windows_verbatim_prefix(a) == strip_windows_verbatim_prefix(b)
+    }
+}
+
+/// Returns `true` if `candidate` is strictly underneath `ancestor` (never equal to `ancestor`),
+/// using platform-aware case sensitivity and normalizing Windows verbatim/device prefixes.
+pub fn path_strictly_within(candidate: &Path, ancestor: &Path) -> bool {
+    #[cfg(windows)]
+    {
+        path_strictly_within_case_insensitive(candidate, ancestor, true)
+    }
+    #[cfg(target_os = "macos")]
+    {
+        path_strictly_within_case_insensitive(candidate, ancestor, false)
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
+    {
+        let clean_candidate = strip_windows_verbatim_prefix(candidate);
+        let clean_ancestor = strip_windows_verbatim_prefix(ancestor);
+        !clean_ancestor.as_os_str().is_empty()
+            && clean_candidate.starts_with(&clean_ancestor)
+            && clean_candidate != clean_ancestor
+    }
 }
 
 /// Safely joins a relative path under `base`, rejecting traversal (`..`), current-dir (`.`),
@@ -495,5 +654,135 @@ mod tests {
             strip_windows_verbatim_prefix(Path::new(&format!("//?/{}", canon_str))),
             canon
         );
+    }
+
+    #[test]
+    fn test_path_comparison_helpers_verbatim_and_case_behavior() {
+        // Verbatim prefixes are stripped before component comparison on all platforms.
+        assert!(path_eq(
+            Path::new(r"\\?\C:\Media\strm"),
+            Path::new(r"C:\Media\strm")
+        ));
+        assert!(path_eq(
+            Path::new("//?/C:/Media/strm"),
+            Path::new("C:/Media/strm")
+        ));
+        assert!(path_eq(
+            Path::new(r"\\?\UNC\nas\media\strm"),
+            Path::new(r"\\nas\media\strm")
+        ));
+        assert!(path_eq_or_starts_with(
+            Path::new(r"\\?\/media/strm/show.mkv"),
+            Path::new("/media/strm")
+        ));
+        assert!(path_strictly_within(
+            Path::new(r"\\?\/media/strm/show.mkv"),
+            Path::new("/media/strm")
+        ));
+        assert!(!path_strictly_within(
+            Path::new(r"\\?\/media/strm"),
+            Path::new("/media/strm")
+        ));
+
+        // Empty prefix/ancestor edge cases.
+        assert!(path_eq_or_starts_with(Path::new(""), Path::new("")));
+        assert!(!path_eq_or_starts_with(Path::new("/media"), Path::new("")));
+        assert!(!path_strictly_within(Path::new(""), Path::new("")));
+        assert!(!path_strictly_within(Path::new("/media"), Path::new("")));
+
+        // Sibling prefix must never match.
+        assert!(!path_eq_or_starts_with(
+            Path::new("/media2/show"),
+            Path::new("/media")
+        ));
+        assert!(!path_strictly_within(
+            Path::new("/media2/show"),
+            Path::new("/media")
+        ));
+        assert!(path_strictly_within(
+            Path::new("/media/show"),
+            Path::new("/")
+        ));
+        assert!(!path_strictly_within(Path::new("/"), Path::new("/")));
+
+        // Case-insensitive helpers handle differing casing, verbatim prefixes, and trailing dots/spaces.
+        assert!(path_eq_or_starts_with_case_insensitive(
+            Path::new(r"\\?\/app/data/strmflow.db"),
+            Path::new("/App/Data"),
+            true
+        ));
+        assert!(path_eq_case_insensitive(
+            Path::new(r"\\?\/app/data"),
+            Path::new("/App/Data"),
+            false
+        ));
+        assert!(!path_eq_case_insensitive(
+            Path::new("/app/data/strmflow.db"),
+            Path::new("/App/Data"),
+            false
+        ));
+        assert!(path_strictly_within_case_insensitive(
+            Path::new("/app/data/strmflow.db"),
+            Path::new("/App/Data"),
+            true
+        ));
+        assert!(!path_strictly_within_case_insensitive(
+            Path::new("/app/data"),
+            Path::new("/App/Data"),
+            true
+        ));
+        assert!(path_strictly_within_case_insensitive(
+            Path::new("/app/data. /strmflow.db"),
+            Path::new("/App/Data"),
+            true
+        ));
+        assert!(!path_strictly_within_case_insensitive(
+            Path::new("/app/data. /strmflow.db"),
+            Path::new("/App/Data"),
+            false
+        ));
+
+        // Platform-specific case sensitivity.
+        #[cfg(not(any(windows, target_os = "macos")))]
+        {
+            assert!(!path_eq(Path::new("/App/Data"), Path::new("/app/data")));
+            assert!(!path_eq_or_starts_with(
+                Path::new("/app/data/strmflow.db"),
+                Path::new("/App/Data")
+            ));
+            assert!(!path_strictly_within(
+                Path::new("/app/data/strmflow.db"),
+                Path::new("/App/Data")
+            ));
+        }
+
+        #[cfg(any(windows, target_os = "macos"))]
+        {
+            assert!(path_eq(Path::new("/App/Data"), Path::new("/app/data")));
+            assert!(path_eq_or_starts_with(
+                Path::new("/app/data/strmflow.db"),
+                Path::new("/App/Data")
+            ));
+            assert!(path_strictly_within(
+                Path::new("/app/data/strmflow.db"),
+                Path::new("/App/Data")
+            ));
+        }
+
+        #[cfg(windows)]
+        {
+            assert!(path_eq(
+                Path::new(r"\\?\C:\App\data"),
+                Path::new(r"c:\app\data")
+            ));
+            assert!(path_strictly_within(
+                Path::new(r"c:\app\data\strmflow.db"),
+                Path::new(r"C:\App\data")
+            ));
+            assert!(path_strictly_within(
+                Path::new(r"\\?\C:\Media\strm\NewShow"),
+                Path::new(r"c:\media\strm")
+            ));
+        }
     }
 }
