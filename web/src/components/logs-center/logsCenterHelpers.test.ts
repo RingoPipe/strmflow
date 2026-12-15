@@ -2,6 +2,8 @@ import { describe, expect, it } from 'vitest';
 import type { DashboardMediaResp, MediaActivityRecord, SyncExecutionStats } from '../../types';
 import type { DisplayLogEvent } from '../../stores/sseLogStore';
 import {
+  EXECUTION_MODE_BADGE_MAP,
+  EXECUTION_MODE_FILTER_OPTIONS,
   buildLogExportFilename,
   cleanActionPreview,
   computeExecutionSummary,
@@ -9,6 +11,7 @@ import {
   filterLiveLogs,
   filterMediaActivities,
   formatPlainLogLine,
+  getExecutionModeLabel,
   hasEffectiveChanges,
   logLevelBadgeClass,
 } from './logsCenterHelpers';
@@ -90,9 +93,9 @@ describe('logsCenterHelpers', () => {
     expect(logLevelBadgeClass('WARN')).toContain('amber');
     expect(logLevelBadgeClass('WARNING')).toContain('amber');
     expect(logLevelBadgeClass('SUCCESS')).toContain('emerald');
-    expect(logLevelBadgeClass('DEBUG')).toContain('violet');
+    expect(logLevelBadgeClass('DEBUG')).toContain('zinc');
     expect(logLevelBadgeClass('TRACE')).toContain('zinc');
-    expect(logLevelBadgeClass('INFO')).toContain('sky');
+    expect(logLevelBadgeClass('INFO')).toContain('teal');
     expect(buildLogExportFilename(new Date(2026, 0, 2, 3, 4, 5))).toBe(
       'strmflow-logs-20260102-030405.log'
     );
@@ -156,5 +159,24 @@ describe('logsCenterHelpers', () => {
     expect(filterMediaActivities(media, 'ALL', '').map((r) => r.id)).toEqual([20, 10]);
     expect(filterMediaActivities(media, 'added', '').map((r) => r.id)).toEqual([10]);
     expect(filterMediaActivities(media, 'deleted', 'sev').map((r) => r.id)).toEqual([20]);
+  });
+
+  it('registers all FileManager trigger modes in badge map and filter options', () => {
+    const modes = [
+      'FileManagerSaveContent',
+      'FileManagerRename',
+      'FileManagerBatchRename',
+      'FileManagerUpload',
+      'FileManagerMkdir',
+      'FileManagerDelete',
+      'FileManagerMove',
+      'FileManagerTransfer',
+      'FileManagerMoveDelete',
+    ];
+    for (const mode of modes) {
+      expect(EXECUTION_MODE_BADGE_MAP[mode]).toBeDefined();
+      expect(getExecutionModeLabel(mode)).not.toBe(mode);
+      expect(EXECUTION_MODE_FILTER_OPTIONS.some((opt) => opt.value === mode)).toBe(true);
+    }
   });
 });

@@ -33,18 +33,18 @@ export function SaProvisionReceipt({
               新签发 SA：{report.created_sa_count}
             </span>
           )}
-          <span className="rounded-full border border-indigo-200 bg-indigo-50 dark:border-indigo-800 dark:bg-indigo-950/40 px-2.5 py-1 text-indigo-700 dark:text-indigo-300 font-medium">
+          <span className="rounded-[5px] border border-border-default bg-surface-subtle px-2 py-0.5 text-ink-secondary font-medium">
             目标 SA 总数：{report.target_sa_emails.length}
           </span>
           {(report.group_members_added > 0 || report.group_members_skipped > 0) && (
-            <span className="rounded-full border border-sky-200 bg-sky-50 dark:border-sky-800 dark:bg-sky-950/40 px-2.5 py-1 text-sky-700 dark:text-sky-300 font-medium">
+            <span className="rounded-[5px] border border-border-default bg-surface-subtle px-2 py-0.5 text-ink-secondary font-medium">
               群组拉人：+{report.group_members_added}（跳过 {report.group_members_skipped}）
             </span>
           )}
           {(report.drive_perms_created > 0 ||
             report.drive_perms_updated > 0 ||
             report.drive_perms_skipped > 0) && (
-            <span className="rounded-full border border-purple-200 bg-purple-50 dark:border-purple-800 dark:bg-purple-950/40 px-2.5 py-1 text-purple-700 dark:text-purple-300 font-medium">
+            <span className="rounded-[5px] border border-border-default bg-surface-subtle px-2 py-0.5 text-ink-secondary font-medium">
               网盘权限：+{report.drive_perms_created} / 更新 {report.drive_perms_updated} / 跳过{' '}
               {report.drive_perms_skipped}
             </span>

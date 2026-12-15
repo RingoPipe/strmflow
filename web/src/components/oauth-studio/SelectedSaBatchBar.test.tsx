@@ -24,7 +24,7 @@ describe('SelectedSaBatchBar', () => {
       />
     );
 
-    expect(screen.getByText(/已勾选/)).toHaveTextContent('已勾选 4 个 SA');
+    expect(screen.getByText(/已选/)).toHaveTextContent('已选 4 个 SA');
 
     await user.click(screen.getByRole('button', { name: /联动清理流 \(4\)/ }));
     expect(onOpenCleanup).toHaveBeenCalledTimes(1);

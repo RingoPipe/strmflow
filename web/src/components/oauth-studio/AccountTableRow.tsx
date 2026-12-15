@@ -1,7 +1,23 @@
-import { Pencil, RotateCcw, Search, ShieldOff, Trash2 } from 'lucide-react';
+import {
+  FolderMinus,
+  FolderPlus,
+  Pencil,
+  RotateCcw,
+  Search,
+  ShieldOff,
+  Trash2,
+} from 'lucide-react';
 import type { AccountHealthSnapshot, DriveRecord, GoogleAccount } from '../../types';
 import { HealthBadge } from '../account-pool/poolScalePresets';
-import { Checkbox, IconButton, btnDangerCls, btnGhostCls, tableTdCls } from '../UiPrimitives';
+import {
+  Checkbox,
+  CopyButton,
+  IconButton,
+  MetaTag,
+  RowActionMenu,
+  type RowActionItem,
+  tableTdCls,
+} from '../UiPrimitives';
 import { hasGcpScope, hasOrgGroupScope, isServiceAccount } from '../accounts/accountFilters';
 
 interface AccountTableRowProps {
@@ -38,137 +54,141 @@ export function AccountTableRow({
   const isSa = isServiceAccount(account);
   const needReset = health && (health.status === 'cooling' || health.status === 'dead');
 
+  const menuItems: RowActionItem[] = [
+    {
+      key: 'scan',
+      label: isScanning ? '扫描共享盘中...' : '扫描共享盘',
+      icon: <Search className="h-3.5 w-3.5" aria-hidden="true" />,
+      disabled: isScanning,
+      onSelect: () => {
+        void onScanDrives(account.id);
+      },
+    },
+    ...(!isSa
+      ? [
+          personalDrive
+            ? {
+                key: 'remove-personal',
+                label: '移除个人盘',
+                icon: <FolderMinus className="h-3.5 w-3.5" aria-hidden="true" />,
+                onSelect: () => {
+                  void onRemovePersonalDrive(personalDrive);
+                },
+              }
+            : {
+                key: 'add-personal',
+                label: '挂载个人盘',
+                icon: <FolderPlus className="h-3.5 w-3.5" aria-hidden="true" />,
+                onSelect: () => {
+                  void onAddPersonalDrive(account.id);
+                },
+              },
+        ]
+      : []),
+    {
+      key: 'edit',
+      label: '编辑凭证与配额',
+      icon: <Pencil className="h-3.5 w-3.5" aria-hidden="true" />,
+      onSelect: () => onEdit(account),
+    },
+    ...(isSa
+      ? [
+          {
+            key: 'cleanup',
+            label: '清理流（共享盘/群组/SA）',
+            icon: <ShieldOff className="h-3.5 w-3.5" aria-hidden="true" />,
+            onSelect: () => onDirectCleanup(account),
+          },
+        ]
+      : []),
+    {
+      key: 'delete',
+      label: '删除本地账号',
+      icon: <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />,
+      danger: true,
+      separatorBefore: true,
+      onSelect: () => {
+        void onDelete(account);
+      },
+    },
+  ];
+
   return (
     <tr
-      className={`hover:bg-slate-50 dark:hover:bg-zinc-800/60 transition-colors ${
-        saChecked ? 'bg-indigo-50/40 dark:bg-indigo-950/20' : ''
+      className={`group/row hover:bg-surface-subtle/55 transition-colors duration-100 ${
+        saChecked ? 'sf-row-selected' : ''
       }`}
     >
-      <td className={`${tableTdCls} !px-0 lg:!px-2 !py-0 lg:!py-1.5 text-center`}>
+      <td className={`${tableTdCls} !px-0 lg:!px-2 !py-0 lg:!py-1.5 text-center border-b-0`}>
         {isSa ? (
           <Checkbox
             aria-label={`选择 Service Account ${account.name}`}
             checked={saChecked}
             title="勾选此 SA 参与联动清理流"
             onChange={(e) => onToggleSa(account.id, e.target.checked)}
-            className="text-indigo-600 focus-visible:ring-indigo-500"
           />
         ) : (
-          <span className="text-[10px] text-ink-subtle select-none">—</span>
+          <span className="text-[11px] text-ink-subtle select-none">—</span>
         )}
       </td>
-      <td className={`${tableTdCls} font-semibold whitespace-nowrap`}>
-        <div className="flex items-center gap-1.5">
-          <span>{account.name}</span>
-          <span
-            className={`rounded px-1.5 py-0.5 text-[10px] font-medium ${
-              isSa
-                ? 'bg-indigo-50 text-indigo-700 dark:bg-indigo-950/60 dark:text-indigo-300'
-                : 'bg-slate-100 text-slate-600 dark:bg-zinc-800 dark:text-zinc-300'
-            }`}
-          >
-            {isSa ? 'SA' : 'OAuth'}
-          </span>
+      <td className={`${tableTdCls} border-b-0 whitespace-nowrap`}>
+        <div className="flex items-center gap-2">
+          <span className="font-medium text-ink-primary">{account.name}</span>
+          <MetaTag>{isSa ? 'SA' : 'OAuth'}</MetaTag>
         </div>
       </td>
-      <td className={`${tableTdCls} font-mono text-xs whitespace-nowrap`}>
-        <div>{account.email || '-'}</div>
+      <td className={`${tableTdCls} border-b-0 whitespace-nowrap`}>
+        <div className="flex items-center gap-1 min-w-0">
+          <span className="font-mono text-xs text-ink-secondary truncate max-w-[300px]">
+            {account.email || '-'}
+          </span>
+          {account.email && (
+            <span className="opacity-0 group-hover/row:opacity-100 focus-within:opacity-100 transition-opacity duration-150">
+              <CopyButton text={account.email} label={`复制 ${account.name} 邮箱`} />
+            </span>
+          )}
+        </div>
         {isSa && account.sa_project_id && (
-          <div className="text-[10px] text-ink-muted">{account.sa_project_id}</div>
+          <div className="font-mono text-[11px] text-ink-muted">{account.sa_project_id}</div>
         )}
       </td>
-      <td className={`${tableTdCls} whitespace-nowrap`}>
-        <div className="flex flex-wrap items-center gap-1.5">
-          <span
-            className={`rounded px-2 py-0.5 text-xs font-medium ${
-              account.read_only_lock
-                ? 'bg-emerald-50 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300'
-                : 'bg-amber-50 text-amber-700 dark:bg-amber-950/60 dark:text-amber-300'
-            }`}
-          >
-            {account.read_only_lock ? '只读' : '读写'}
+      <td className={`${tableTdCls} border-b-0 whitespace-nowrap`}>
+        <div className="flex flex-wrap items-center gap-1.5 text-xs text-ink-secondary">
+          <span>{account.read_only_lock ? '只读' : '读写'}</span>
+          <span aria-hidden="true" className="text-ink-subtle/60">
+            ·
           </span>
-          {!isSa && hasGcpScope(account) && (
-            <span className="rounded bg-indigo-50 dark:bg-indigo-950/60 px-1.5 py-0.5 text-[10px] font-medium text-indigo-700 dark:text-indigo-300">
-              GCP建号
-            </span>
-          )}
-          {!isSa && hasOrgGroupScope(account) && (
-            <span className="rounded bg-purple-50 dark:bg-purple-950/60 px-1.5 py-0.5 text-[10px] font-medium text-purple-700 dark:text-purple-300">
-              组织群组
-            </span>
-          )}
-          <span className="font-mono text-[11px] text-ink-muted">
+          <span className="font-mono text-[11.5px] text-ink-muted">
             {account.qps_limit ? `${account.qps_limit} QPS` : '全局 QPS'}
           </span>
+          {!isSa && hasGcpScope(account) && <MetaTag>GCP建号</MetaTag>}
+          {!isSa && hasOrgGroupScope(account) && <MetaTag>组织群组</MetaTag>}
         </div>
       </td>
-      <td className={`${tableTdCls} whitespace-nowrap`}>
+      <td className={`${tableTdCls} border-b-0 whitespace-nowrap`}>
         <div className="inline-flex items-center gap-1.5">
           <HealthBadge health={health} />
           {needReset && (
             <IconButton
               label="重置冷却/异常状态"
               onClick={() => onResetHealth(account)}
-              className="text-ink-muted hover:text-blue-600"
+              className="text-ink-muted hover:text-ink-primary"
             >
               <RotateCcw className="h-3.5 w-3.5" />
             </IconButton>
           )}
         </div>
       </td>
-      <td className={`${tableTdCls} text-right whitespace-nowrap`}>
-        <div className="inline-flex items-center gap-1.5">
+      <td className={`${tableTdCls} border-b-0 text-center whitespace-nowrap`}>
+        <div className="inline-flex items-center justify-center gap-1">
           <button
             type="button"
-            disabled={isScanning}
-            onClick={() => onScanDrives(account.id)}
-            className={btnGhostCls}
+            onClick={() => onEdit(account)}
+            className="opacity-0 group-hover/row:opacity-100 focus:opacity-100 inline-flex items-center h-7 px-2 rounded-md border border-transparent hover:border-border-default hover:bg-surface-subtle text-xs font-medium text-ink-secondary hover:text-ink-primary transition-[opacity,color,background-color,border-color] duration-150"
           >
-            <Search className="h-3.5 w-3.5" />
-            {isScanning ? '扫描中...' : '扫描共享盘'}
+            编辑
           </button>
-          {!isSa &&
-            (personalDrive ? (
-              <button
-                type="button"
-                onClick={() => onRemovePersonalDrive(personalDrive)}
-                className="inline-flex items-center justify-center gap-1 min-h-[44px] min-w-[44px] lg:min-h-0 lg:min-w-0 lg:h-7 rounded-md border border-border-success bg-surface-success px-2.5 text-xs font-medium text-ink-success hover:border-border-danger hover:bg-surface-danger hover:text-ink-danger transition-colors"
-                title="点击取消添加个人云端硬盘"
-              >
-                移除个人盘
-              </button>
-            ) : (
-              <button
-                type="button"
-                onClick={() => onAddPersonalDrive(account.id)}
-                className={btnGhostCls}
-              >
-                + 个人盘
-              </button>
-            ))}
-          <button type="button" onClick={() => onEdit(account)} className={btnGhostCls}>
-            <Pencil className="h-3.5 w-3.5" /> 编辑
-          </button>
-          {isSa && (
-            <button
-              type="button"
-              onClick={() => onDirectCleanup(account)}
-              className={btnGhostCls}
-              title="联动清理共享盘、群组与云端 SA"
-            >
-              <ShieldOff className="h-3.5 w-3.5 text-amber-600" /> 清理流
-            </button>
-          )}
-          <button
-            type="button"
-            aria-label={`删除账号 ${account.name}`}
-            onClick={() => onDelete(account)}
-            title="仅删除本地账号记录（自动移出所属号池）"
-            className={btnDangerCls}
-          >
-            <Trash2 className="h-3.5 w-3.5" />
-          </button>
+          <RowActionMenu ariaLabel={`更多操作：${account.name}`} items={menuItems} />
         </div>
       </td>
     </tr>

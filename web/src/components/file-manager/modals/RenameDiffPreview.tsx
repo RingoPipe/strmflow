@@ -38,14 +38,14 @@ export function RenameDiffPreview({
                 type="checkbox"
                 checked={onlyChanged}
                 onChange={(e) => setOnlyChanged(e.target.checked)}
-                className="rounded border-slate-300 dark:border-zinc-700 text-blue-600"
+                className="rounded border-control-border accent-emerald-600 dark:accent-emerald-400"
               />
               仅看变更 ({changedCount})
             </label>
           )}
           {loading && (
             <span role="status" aria-live="polite" className="inline-flex items-center">
-              <Loader2 className="h-3.5 w-3.5 animate-spin text-blue-500" aria-hidden="true" />
+              <Loader2 className="h-3.5 w-3.5 animate-spin text-ink-success" aria-hidden="true" />
               <span className="sr-only">正在生成重命名预览</span>
             </span>
           )}
@@ -60,7 +60,7 @@ export function RenameDiffPreview({
               <button
                 type="button"
                 onClick={() => setOnlyChanged(false)}
-                className="inline-flex items-center justify-center rounded-md border border-slate-300 dark:border-zinc-700 bg-surface-base px-2.5 py-1 text-xs font-medium text-slate-700 dark:text-zinc-200 hover:border-blue-400 hover:text-blue-600 dark:hover:text-blue-300 transition-colors max-lg:min-h-[44px] max-lg:min-w-[44px]"
+                className="inline-flex items-center justify-center rounded-md border border-border-default bg-surface-base px-2.5 py-1 text-xs font-medium text-ink-secondary hover:border-border-strong hover:text-ink-primary transition-colors max-lg:min-h-[44px] max-lg:min-w-[44px]"
               >
                 显示全部项目 ({rows.length})
               </button>
@@ -106,7 +106,7 @@ export function RenameDiffPreview({
                       r.conflict
                         ? 'bg-rose-500/15 text-rose-700 dark:text-rose-300'
                         : r.changed
-                          ? 'bg-blue-500/15 text-blue-700 dark:text-blue-300'
+                          ? 'bg-surface-subtle text-ink-primary'
                           : 'bg-slate-200/80 dark:bg-zinc-800 text-ink-muted'
                     }`}
                   >

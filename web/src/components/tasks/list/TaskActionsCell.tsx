@@ -1,9 +1,14 @@
-import { Copy, Edit3, Trash2 } from 'lucide-react';
+import { Copy, Edit3, FlaskConical, FolderSearch, RefreshCw, Trash2 } from 'lucide-react';
 import type { SyncTask, SyncTriggerMode } from '../../../types';
 import { tasksApi } from '../../../api/tasks';
 import { runMutation } from '../../../utils/runMutation';
-import { btnDangerCls, btnGhostCls, stickyActionTdCls, useConfirm } from '../../UiPrimitives';
-import { DryRunMenu } from '../DryRunMenu';
+import {
+  RowActionMenu,
+  type RowActionItem,
+  btnGhostCls,
+  stickyActionTdCls,
+  useConfirm,
+} from '../../UiPrimitives';
 
 export function TaskActionsCell({
   task,
@@ -24,32 +29,109 @@ export function TaskActionsCell({
 }) {
   const confirmDialog = useConfirm();
 
+  const handleDelete = async () => {
+    if (
+      !(await confirmDialog({
+        title: '删除同步任务',
+        message: `确认删除任务「${task.name}」？`,
+        confirmLabel: '确认删除',
+      }))
+    ) {
+      return;
+    }
+    await runMutation(async () => {
+      await tasksApi.deleteTask(task.id);
+      await onRefreshAll();
+    }, notify);
+  };
+
+  const menuItems: RowActionItem[] = [
+    ...(task.drive_id
+      ? [
+          {
+            key: 'incremental',
+            label: '增量同步（拉取最新变更）',
+            icon: <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />,
+            disabled: isTaskBusy,
+            onSelect: () => onRunTask(task, 'incremental_api', false),
+          },
+          {
+            key: 'dry-tree',
+            label: '演练：树同步（不落盘）',
+            icon: <FlaskConical className="h-3.5 w-3.5" aria-hidden="true" />,
+            disabled: isTaskBusy,
+            onSelect: () => onRunTask(task, 'full_tree', true),
+          },
+          {
+            key: 'dry-inc',
+            label: '演练：增量同步（不落盘）',
+            icon: <FlaskConical className="h-3.5 w-3.5" aria-hidden="true" />,
+            disabled: isTaskBusy,
+            onSelect: () => onRunTask(task, 'incremental_api', true),
+          },
+        ]
+      : []),
+    ...(task.local_mount_root
+      ? [
+          ...(task.drive_id
+            ? [
+                {
+                  key: 'full-local',
+                  label: '扫描本地挂载目录',
+                  icon: <FolderSearch className="h-3.5 w-3.5" aria-hidden="true" />,
+                  disabled: isTaskBusy,
+                  onSelect: () => onRunTask(task, 'full_local', false),
+                },
+              ]
+            : []),
+          {
+            key: 'dry-local',
+            label: '演练：扫描本地目录',
+            icon: <FlaskConical className="h-3.5 w-3.5" aria-hidden="true" />,
+            disabled: isTaskBusy,
+            onSelect: () => onRunTask(task, 'full_local', true),
+          },
+        ]
+      : []),
+    {
+      key: 'edit',
+      label: '编辑任务配置',
+      icon: <Edit3 className="h-3.5 w-3.5" aria-hidden="true" />,
+      separatorBefore: true,
+      onSelect: () => onEditTask(task),
+    },
+    {
+      key: 'clone',
+      label: '克隆任务',
+      icon: <Copy className="h-3.5 w-3.5" aria-hidden="true" />,
+      onSelect: () => onCloneTask(task),
+    },
+    {
+      key: 'delete',
+      label: '删除任务',
+      icon: <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />,
+      danger: true,
+      separatorBefore: true,
+      onSelect: () => {
+        void handleDelete();
+      },
+    },
+  ];
+
   return (
-    <td className={stickyActionTdCls}>
-      <div className="inline-flex items-center gap-1.5">
-        {task.drive_id && (
-          <>
-            <button
-              type="button"
-              title="按本地目录树快照对账同步"
-              disabled={isTaskBusy}
-              onClick={() => onRunTask(task, 'full_tree', false)}
-              className={btnGhostCls}
-            >
-              树同步
-            </button>
-            <button
-              type="button"
-              title="仅拉取网盘最新变更并增量同步"
-              disabled={isTaskBusy}
-              onClick={() => onRunTask(task, 'incremental_api', false)}
-              className={btnGhostCls}
-            >
-              增量
-            </button>
-          </>
-        )}
-        {task.local_mount_root && (
+    <td className={`${stickyActionTdCls} border-b-0`}>
+      <div className="inline-flex items-center justify-center gap-1.5">
+        {task.drive_id ? (
+          <button
+            type="button"
+            title="按本地目录树全量对齐生成 STRM"
+            disabled={isTaskBusy}
+            onClick={() => onRunTask(task, 'full_tree', false)}
+            className={btnGhostCls}
+          >
+            树同步
+          </button>
+        ) : task.local_mount_root ? (
           <button
             type="button"
             title="直接遍历本地 Rclone 挂载目录执行对账"
@@ -59,46 +141,8 @@ export function TaskActionsCell({
           >
             扫本地
           </button>
-        )}
-        <DryRunMenu
-          task={task}
-          disabled={isTaskBusy}
-          onRunDryRun={(t, mode) => onRunTask(t, mode, true)}
-        />
-        <button type="button" onClick={() => onEditTask(task)} className={btnGhostCls}>
-          <Edit3 className="h-3 w-3" /> 编辑
-        </button>
-        <button
-          type="button"
-          onClick={() => onCloneTask(task)}
-          className={btnGhostCls}
-          title="克隆任务"
-        >
-          <Copy className="h-3 w-3" />
-        </button>
-        <button
-          type="button"
-          onClick={async () => {
-            if (
-              !(await confirmDialog({
-                title: '删除同步任务',
-                message: `确认删除任务「${task.name}」？`,
-                confirmLabel: '确认删除',
-              }))
-            ) {
-              return;
-            }
-            await runMutation(async () => {
-              await tasksApi.deleteTask(task.id);
-              await onRefreshAll();
-            }, notify);
-          }}
-          className={btnDangerCls}
-          title="删除任务"
-          aria-label={`删除任务 ${task.name}`}
-        >
-          <Trash2 className="h-3.5 w-3.5" />
-        </button>
+        ) : null}
+        <RowActionMenu ariaLabel={`更多任务操作：${task.name}`} items={menuItems} />
       </div>
     </td>
   );

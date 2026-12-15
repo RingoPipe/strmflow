@@ -941,3 +941,92 @@ async fn test_pooled_write_wrappers_http_403_and_404_do_not_poison_reads() {
         );
     }
 }
+
+#[tokio::test]
+async fn test_write_not_found_bounded_non_poisoning_failover() {
+    use crate::gdrive::pool::PooledCallOptions;
+
+    let hub = GoogleDriveHub::new("", 20.0).unwrap();
+    let a1 = make_acc("w404-a1", false);
+    let a2 = make_acc("w404-a2", false);
+    let a3 = make_acc("w404-a3", false);
+    let candidates = vec![a1.clone(), a2.clone(), a3.clone()];
+
+    // When the first writable account gets HTTP 404, execute_pooled tries a second candidate
+    // and succeeds without poisoning the first account's drive denial state.
+    let attempts = std::sync::Arc::new(parking_lot::Mutex::new(Vec::<String>::new()));
+    let attempts_clone = attempts.clone();
+    let ok = hub
+        .execute_pooled(
+            &candidates,
+            PooledCallOptions {
+                pool_key: "p-write-404-recover",
+                strategy: PoolScheduleStrategy::Failover,
+                cooldown_base_secs: 10,
+                drive_id: "d1",
+                max_attempt_cap: 4,
+                require_writable: true,
+                record_drive_denied: true,
+                empty_pool_msg: "no writable",
+                download_quota_file_id: None,
+            },
+            move |acc| {
+                let attempts_clone = attempts_clone.clone();
+                async move {
+                    attempts_clone.lock().push(acc.id.clone());
+                    if acc.id == "w404-a1" {
+                        anyhow::bail!("Google Drive API 返回错误 (HTTP 404)：teamDriveFileNotFound")
+                    }
+                    Ok(acc.id)
+                }
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(ok, "w404-a2");
+    assert_eq!(*attempts.lock(), vec!["w404-a1", "w404-a2"]);
+    let empty = HashSet::new();
+    assert_eq!(
+        hub.select_from_pool(
+            "p-write-404-check",
+            PoolScheduleStrategy::Failover,
+            std::slice::from_ref(&a1),
+            "d1",
+            &empty,
+            true,
+        )
+        .unwrap()
+        .id,
+        "w404-a1",
+        "write 404 failover must not poison read or write drive denial state"
+    );
+
+    // When all candidates return HTTP 404 on write, failover is bounded to 2 candidates.
+    let all_404_attempts = std::sync::Arc::new(parking_lot::Mutex::new(Vec::<String>::new()));
+    let all_404_clone = all_404_attempts.clone();
+    let err: anyhow::Result<()> = hub
+        .execute_pooled(
+            &candidates,
+            PooledCallOptions {
+                pool_key: "p-write-404-cap",
+                strategy: PoolScheduleStrategy::Failover,
+                cooldown_base_secs: 10,
+                drive_id: "d1",
+                max_attempt_cap: 4,
+                require_writable: true,
+                record_drive_denied: true,
+                empty_pool_msg: "no writable",
+                download_quota_file_id: None,
+            },
+            move |acc| {
+                let all_404_clone = all_404_clone.clone();
+                async move {
+                    all_404_clone.lock().push(acc.id);
+                    anyhow::bail!("Google Drive API 返回错误 (HTTP 404)：File not found")
+                }
+            },
+        )
+        .await;
+    assert!(err.is_err());
+    assert_eq!(all_404_attempts.lock().len(), 2);
+}

@@ -68,8 +68,9 @@ describe('OAuthStudioPanel authorization & rclone import flows', () => {
       expect(exCall?.body.code_or_url).toBe(
         'http://localhost:8686/api/oauth/callback?code=4/testcode'
       );
+      expect(exCall?.body.state).toBe('abc');
     });
-    expect(onRefreshAll).toHaveBeenCalledTimes(1);
+    expect(onRefreshAll).toHaveBeenCalledTimes(2);
 
     // Reopen Add Account modal and switch to Rclone import tab
     await user.click(screen.getByRole('button', { name: /添加 OAuth 账号/ }));
@@ -86,7 +87,7 @@ describe('OAuthStudioPanel authorization & rclone import flows', () => {
       expect(rcCall?.body.read_only_lock).toBe(true);
       expect(rcCall?.body.auto_add_team_drives).toBe(true);
     });
-    expect(onRefreshAll).toHaveBeenCalledTimes(2);
+    expect(onRefreshAll).toHaveBeenCalledTimes(3);
   });
 
   it('lazy-loads secondary OAuth tabs and maintenance modals on demand', async () => {
@@ -247,7 +248,8 @@ describe('AccountPoolTab grant & six-stage dry-run cleanup flows', () => {
     );
 
     // Open Pool Auth & Cleanup modal (lazy-loaded)
-    await user.click(screen.getByRole('button', { name: /授权与清理/ }));
+    await user.click(screen.getByRole('button', { name: '更多号池操作：Main SA Pool' }));
+    await user.click(await screen.findByRole('menuitem', { name: '授权与清理' }));
 
     // Switch to direct SA mode, select admin account, and run grant
     await user.click(await screen.findByRole('button', { name: /模式 3 · 管理员直加 SA/ }));

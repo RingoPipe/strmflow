@@ -4,7 +4,7 @@ import { formatCompactTime, formatDuration } from '../../utils/format';
 import {
   Checkbox,
   FilterSelect,
-  Panel,
+  MetaTag,
   ScrollableTable,
   SkeletonTableRows,
   TabPanel,
@@ -107,13 +107,13 @@ export function ExecutionBatchesTab({
               checked={onlyEffective}
               onChange={(e) => onOnlyEffectiveChange(e.target.checked)}
               label="隐藏无变更空跑（+0 / -0）"
-              wrapperClassName="gap-2 rounded-md border border-slate-200 dark:border-zinc-700 bg-surface-card px-3 lg:h-9 text-xs text-slate-700 dark:text-zinc-300"
+              wrapperClassName="gap-2 rounded-lg border border-border-default bg-surface-card px-3 lg:h-9 text-xs text-ink-secondary"
             />
           </div>
         }
       />
 
-      <Panel noPad>
+      <div className="rounded-[14px] border border-border-default surface-card overflow-hidden">
         <ScrollableTable label="执行批次记录列表" className={stickyActionScrollCls}>
           <thead>
             <tr>
@@ -137,7 +137,7 @@ export function ExecutionBatchesTab({
               </th>
             </tr>
           </thead>
-          <tbody>
+          <tbody className="sf-tbody">
             {loading ? (
               <SkeletonTableRows cols={6} rows={5} label="加载执行记录..." />
             ) : filteredHistory.length === 0 ? (
@@ -163,23 +163,21 @@ export function ExecutionBatchesTab({
                   <tr
                     key={i}
                     onClick={() => onSelectDetail({ ts, st })}
-                    className="group/row cursor-pointer hover:bg-slate-50/90 dark:hover:bg-zinc-800/50 transition-colors"
+                    className="group/row cursor-pointer hover:bg-surface-subtle/55 transition-colors duration-100"
                   >
-                    <td className={`${tableTdCls} whitespace-nowrap`}>
-                      <div className="font-mono text-xs text-slate-700 dark:text-zinc-200">
-                        {t.main}
-                      </div>
+                    <td className={`${tableTdCls} border-b-0 whitespace-nowrap`}>
+                      <div className="font-mono text-xs text-ink-primary">{t.main}</div>
                       <div className="text-[11px] text-ink-muted mt-0.5">{t.rel}</div>
                     </td>
 
-                    <td className={`${tableTdCls} whitespace-nowrap`}>
+                    <td className={`${tableTdCls} border-b-0 whitespace-nowrap`}>
                       <button
                         type="button"
                         onClick={(e) => {
                           e.stopPropagation();
                           onSelectDetail({ ts, st });
                         }}
-                        className="font-semibold text-left text-slate-900 dark:text-zinc-100 hover:text-blue-600 dark:hover:text-blue-400 rounded transition-colors"
+                        className="font-semibold text-left text-ink-primary hover:underline rounded transition-colors"
                       >
                         {st.task_name}
                       </button>
@@ -188,66 +186,50 @@ export function ExecutionBatchesTab({
                       </div>
                     </td>
 
-                    <td className={tableTdCls}>
-                      <div className="flex flex-wrap items-center gap-1.5 font-mono text-xs">
+                    <td className={`${tableTdCls} border-b-0`}>
+                      <div className="flex flex-wrap items-center gap-1.5 font-mono text-xs tabular-nums">
                         {st.strm_created > 0 && (
-                          <span className="rounded-md bg-emerald-50 dark:bg-emerald-950/60 px-2 py-0.5 font-semibold text-emerald-700 dark:text-emerald-400">
+                          <span className="font-semibold text-ink-success">
                             +{st.strm_created.toLocaleString()} 新增
                           </span>
                         )}
                         {st.strm_updated > 0 && (
-                          <span className="rounded-md bg-blue-50 dark:bg-blue-950/60 px-2 py-0.5 font-semibold text-blue-700 dark:text-blue-400">
+                          <span className="font-medium text-ink-secondary">
                             ~{st.strm_updated.toLocaleString()} 改写
                           </span>
                         )}
                         {st.strm_deleted > 0 && (
-                          <span className="rounded-md bg-rose-50 dark:bg-rose-950/60 px-2 py-0.5 font-semibold text-rose-700 dark:text-rose-400">
+                          <span className="font-semibold text-ink-danger">
                             -{st.strm_deleted.toLocaleString()} 删除
                           </span>
                         )}
                         {st.folders_fast_deleted > 0 && (
-                          <span className="rounded-md bg-rose-100 dark:bg-rose-950 px-2 py-0.5 text-rose-700 dark:text-rose-300">
-                            整目录×{st.folders_fast_deleted}
-                          </span>
+                          <MetaTag>整目录×{st.folders_fast_deleted}</MetaTag>
                         )}
-                        {st.meta_downloaded > 0 && (
-                          <span className="rounded-md bg-sky-50 dark:bg-sky-950/60 px-2 py-0.5 text-sky-700 dark:text-sky-400">
-                            元数据 +{st.meta_downloaded}
-                          </span>
-                        )}
-                        {st.meta_deleted_or_gc > 0 && (
-                          <span className="rounded-md bg-violet-50 dark:bg-violet-950/60 px-2 py-0.5 text-violet-700 dark:text-violet-400">
-                            GC {st.meta_deleted_or_gc}
-                          </span>
-                        )}
+                        {st.meta_downloaded > 0 && <MetaTag>元数据 +{st.meta_downloaded}</MetaTag>}
+                        {st.meta_deleted_or_gc > 0 && <MetaTag>GC {st.meta_deleted_or_gc}</MetaTag>}
                         {st.duplicate_siblings_spared > 0 && (
-                          <span className="rounded-md bg-amber-50 dark:bg-amber-950/60 px-2 py-0.5 text-amber-700 dark:text-amber-300">
-                            同名保护×{st.duplicate_siblings_spared}
-                          </span>
+                          <MetaTag>同名保护×{st.duplicate_siblings_spared}</MetaTag>
                         )}
                         {(st.errors?.length ?? 0) > 0 && (
-                          <span className="rounded-md bg-red-100 dark:bg-red-950 px-2 py-0.5 text-red-700 dark:text-red-300">
+                          <MetaTag className="border-border-danger bg-surface-danger text-ink-danger">
                             异常 {st.errors.length}
-                          </span>
+                          </MetaTag>
                         )}
                         {!hasAny && <span className="text-ink-muted">无变更</span>}
                       </div>
                     </td>
 
-                    <td className={`${tableTdCls} max-w-[340px]`}>
+                    <td className={`${tableTdCls} border-b-0 max-w-[340px]`}>
                       {previewLine ? (
                         <div className="flex items-center gap-1.5 min-w-0">
                           <span
-                            className="font-mono text-xs text-slate-600 dark:text-zinc-300 truncate"
+                            className="font-mono text-xs text-ink-secondary truncate"
                             title={previewLine}
                           >
                             {previewLine}
                           </span>
-                          {extraCount > 0 && (
-                            <span className="shrink-0 rounded bg-slate-100 dark:bg-zinc-800 px-1.5 py-0.5 font-mono text-[11px] text-ink-muted">
-                              等 {extraCount + 1} 项
-                            </span>
-                          )}
+                          {extraCount > 0 && <MetaTag>等 {extraCount + 1} 项</MetaTag>}
                         </div>
                       ) : (
                         <span className="text-xs text-ink-muted">-</span>
@@ -255,15 +237,15 @@ export function ExecutionBatchesTab({
                     </td>
 
                     <td
-                      className={`${tableTdCls} font-mono text-xs text-ink-muted whitespace-nowrap`}
+                      className={`${tableTdCls} border-b-0 font-mono text-xs text-ink-muted whitespace-nowrap`}
                     >
                       <span className="inline-flex items-center gap-1">
-                        <Clock className="h-3 w-3 opacity-60" />
+                        <Clock className="h-3 w-3 opacity-60" aria-hidden="true" />
                         {formatDuration(st.duration_ms)}
                       </span>
                     </td>
 
-                    <td className={stickyActionTdCls}>
+                    <td className={`${stickyActionTdCls} border-b-0`}>
                       <button
                         type="button"
                         aria-label={`查看 ${st.task_name} (${t.main}) 执行明细`}
@@ -282,7 +264,7 @@ export function ExecutionBatchesTab({
             )}
           </tbody>
         </ScrollableTable>
-      </Panel>
+      </div>
     </TabPanel>
   );
 }

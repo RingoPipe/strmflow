@@ -66,7 +66,7 @@ export function SharedDriveRolesSection({
           aria-label="执行管理员"
           value={editingAcc.roleAdminId}
           onChange={(e) => onPatch({ roleAdminId: e.target.value })}
-          className="h-8 flex-1 min-w-[200px] rounded-md border border-control-border hover:border-control-border-hover bg-surface-card px-2.5 text-xs text-slate-800 dark:text-zinc-100 focus:border-blue-600"
+          className="h-8 flex-1 min-w-[200px] rounded-md border border-control-border hover:border-control-border-hover bg-surface-card px-2.5 text-xs text-ink-primary focus:border-ink-success"
         >
           <option value="">-- 请选择具备读写权限的共享盘管理员 --</option>
           {oauthAccounts.map((a) => (
@@ -86,7 +86,7 @@ export function SharedDriveRolesSection({
               key={d.drive_id}
               className={`flex items-center justify-between gap-2 rounded-md border px-2.5 py-1.5 text-xs cursor-pointer transition-colors ${
                 checked
-                  ? 'border-blue-400 bg-blue-50/70 dark:border-blue-700 dark:bg-blue-950/40'
+                  ? 'border-border-strong bg-surface-subtle sf-row-selected'
                   : 'border-slate-200 dark:border-zinc-800 bg-surface-card hover:border-slate-300 dark:hover:border-zinc-700'
               }`}
             >
@@ -95,7 +95,7 @@ export function SharedDriveRolesSection({
                   type="checkbox"
                   checked={checked}
                   onChange={(e) => onToggleDrive(d.drive_id, e.target.checked)}
-                  className="rounded border-slate-300 text-blue-600 focus:ring-blue-500"
+                  className="rounded border-control-border accent-emerald-600 dark:accent-emerald-400"
                 />
                 <span className="truncate font-medium text-slate-800 dark:text-zinc-200">
                   {d.drive_name}
@@ -113,7 +113,7 @@ export function SharedDriveRolesSection({
           aria-label="设为角色"
           value={editingAcc.roleTarget}
           onChange={(e) => onPatch({ roleTarget: e.target.value })}
-          className="h-8 flex-1 min-w-[180px] rounded-md border border-control-border hover:border-control-border-hover bg-surface-card px-2.5 text-xs text-slate-800 dark:text-zinc-100 focus:border-blue-600"
+          className="h-8 flex-1 min-w-[180px] rounded-md border border-control-border hover:border-control-border-hover bg-surface-card px-2.5 text-xs text-ink-primary focus:border-ink-success"
         >
           {DRIVE_ROLE_TARGET_OPTIONS.map((opt) => (
             <option key={opt.value} value={opt.value}>
@@ -129,7 +129,7 @@ export function SharedDriveRolesSection({
             editingAcc.roleSelectedDriveIds.length === 0
           }
           onClick={onApplyDriveRoles}
-          className="inline-flex h-8 shrink-0 items-center justify-center rounded-md bg-blue-600 hover:bg-blue-700 disabled:opacity-40 disabled:cursor-not-allowed px-3 text-xs font-medium text-white shadow-xs transition-colors"
+          className="inline-flex h-8 shrink-0 items-center justify-center rounded-md bg-surface-accent hover:opacity-90 disabled:opacity-40 disabled:cursor-not-allowed px-3 text-xs font-medium text-ink-accent transition-opacity"
         >
           {busy === 'edit_drive_roles'
             ? '应用中...'

@@ -27,10 +27,12 @@ export const accountsApi = {
       method: 'POST',
       body: JSON.stringify(draft),
     }),
-  exchangeOAuthCode: (code_or_url: string, draft?: OAuthAppDraft) =>
+  exchangeOAuthCode: (code_or_url: string, draft?: OAuthAppDraft, state?: string) =>
     req<GoogleAccount>('/api/oauth/exchange', {
       method: 'POST',
-      body: JSON.stringify({ code_or_url, draft }),
+      body: JSON.stringify(
+        state?.trim() ? { code_or_url, draft, state: state.trim() } : { code_or_url, draft }
+      ),
     }),
   importRcloneConf: (rclone_conf: string, read_only_lock = true, auto_add_team_drives = true) =>
     req<{ accounts_added: number; drives_added: number }>('/api/accounts/import-rclone', {
@@ -50,7 +52,7 @@ export const accountsApi = {
     sa_private_key?: string;
     qps_limit?: number | null;
     enabled?: boolean;
-    read_only_lock: boolean;
+    read_only_lock?: boolean;
   }) => req<GoogleAccount>('/api/accounts', { method: 'POST', body: JSON.stringify(acc) }),
   deleteAccount: (id: string) => req(`/api/accounts/${id}`, { method: 'DELETE' }),
   discoverDrives: (id: string) =>

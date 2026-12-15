@@ -1,7 +1,14 @@
 import { useId } from 'react';
 import { Plus, Save } from 'lucide-react';
+import { useSubPageTitle } from '../stores/pageTitleStore';
 import { UnsavedChangesBar } from './shared/UnsavedChangesBar';
-import { LazyModalPresence, TabPanel, UnderlineTabs, btnPrimaryCls } from './UiPrimitives';
+import {
+  LazyModalPresence,
+  PageHeader,
+  TabPanel,
+  UnderlineTabs,
+  btnPrimaryCls,
+} from './UiPrimitives';
 import { EmbyForceRefreshTab } from './emby-plugin/EmbyForceRefreshTab';
 import { EmbyServerModal } from './emby-plugin/EmbyServerModal';
 import { EmbyServersTable } from './emby-plugin/EmbyServersTable';
@@ -12,9 +19,38 @@ import { useEmbyPluginState } from './emby-plugin/useEmbyPluginState';
 export function EmbyPluginPanel({ config, tasks, onSaveConfig, notify }: EmbyPluginPanelProps) {
   const state = useEmbyPluginState({ config, onSaveConfig, notify });
   const tabsPrefix = useId();
+  const tabLabels: Record<string, string> = {
+    servers: '服务器列表',
+    refresh: '手动指定路径刷新',
+    webhook: 'Webhook 回调与同步删除',
+  };
+  useSubPageTitle(tabLabels[state.tab] ?? null);
 
   return (
-    <div className="space-y-4">
+    <div className="space-y-5">
+      <PageHeader
+        title="媒体服务器"
+        count={config.emby_servers.length}
+        description="管理 Emby 服务器接入、精准目录刷新与 Webhook 双向同步删除回调"
+        actions={
+          state.tab === 'servers' ? (
+            <button type="button" onClick={state.openAddServer} className={btnPrimaryCls}>
+              <Plus className="h-3.5 w-3.5" aria-hidden="true" /> 添加服务器
+            </button>
+          ) : state.tab === 'webhook' ? (
+            <button
+              type="button"
+              disabled={state.savingWebhook || !state.isWebhookDirty}
+              onClick={state.saveWebhookConfig}
+              className={btnPrimaryCls}
+            >
+              <Save className="h-3.5 w-3.5" aria-hidden="true" />{' '}
+              {state.savingWebhook ? '保存中...' : '保存配置'}
+            </button>
+          ) : undefined
+        }
+      />
+
       <UnderlineTabs
         ariaLabel="Emby 媒体库视图"
         idPrefix={tabsPrefix}
@@ -25,22 +61,6 @@ export function EmbyPluginPanel({ config, tasks, onSaveConfig, notify }: EmbyPlu
         ]}
         active={state.tab}
         onChange={state.setTab}
-        right={
-          state.tab === 'servers' ? (
-            <button type="button" onClick={state.openAddServer} className={btnPrimaryCls}>
-              <Plus className="h-3.5 w-3.5" /> 添加服务器
-            </button>
-          ) : state.tab === 'webhook' ? (
-            <button
-              type="button"
-              disabled={state.savingWebhook || !state.isWebhookDirty}
-              onClick={state.saveWebhookConfig}
-              className={btnPrimaryCls}
-            >
-              <Save className="h-3.5 w-3.5" /> {state.savingWebhook ? '保存中...' : '保存配置'}
-            </button>
-          ) : undefined
-        }
       />
 
       <TabPanel

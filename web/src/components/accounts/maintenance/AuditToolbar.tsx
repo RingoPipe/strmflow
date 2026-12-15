@@ -39,8 +39,8 @@ export function AuditToolbar({
               onClick={() => onFilterModeChange(tab.key)}
               className={`rounded-md px-2.5 py-1 text-xs font-medium transition-colors ${
                 filterMode === tab.key
-                  ? 'bg-blue-600 text-white'
-                  : 'text-slate-600 dark:text-zinc-300 hover:bg-slate-100 dark:hover:bg-zinc-800'
+                  ? 'bg-surface-accent text-ink-accent'
+                  : 'text-ink-secondary hover:bg-surface-subtle hover:text-ink-primary'
               }`}
             >
               {tab.label} <span className="tabular-nums opacity-80">{tab.cnt}</span>
@@ -64,7 +64,7 @@ export function AuditToolbar({
             aria-label="清理方式"
             value={cleanupMode}
             onChange={(e) => onCleanupModeChange(e.target.value as AuditCleanupMode)}
-            className="h-7 rounded-md border border-control-border hover:border-control-border-hover bg-surface-card px-2 text-xs text-slate-700 dark:text-zinc-200 focus:border-blue-600"
+            className="h-7 rounded-md border border-control-border hover:border-control-border-hover bg-surface-card px-2 text-xs text-ink-primary focus:border-ink-success"
           >
             <option value="remove_from_pool">仅从本号池移出（保留本地账号）</option>
             <option value="delete_accounts">从号池移出并彻底删除本地账号</option>

@@ -1,13 +1,19 @@
 use super::{err_resp, fm_err, internal_err, ApiResult, ApiState};
 use crate::filemanager;
 use crate::models::*;
-use axum::{extract::State, http::StatusCode, routing::get, Json, Router};
+use axum::{
+    extract::{Query, State},
+    http::StatusCode,
+    routing::get,
+    Json, Router,
+};
+use serde::Deserialize;
 use std::collections::HashMap;
 use std::path::Path;
 use uuid::Uuid;
 
 pub(super) fn router() -> Router<ApiState> {
-    Router::new().route("/config", get(get_config).put(put_config))
+    Router::new().route("/config", get(get_config).put(put_config_with_query))
 }
 
 pub(super) fn redact_account(mut acc: GoogleAccount) -> GoogleAccount {
@@ -330,6 +336,7 @@ struct PreparedConfigSecrets {
 fn prepare_preserved_config_secrets(
     mut incoming: AppConfig,
     existing: &AppConfig,
+    preserve_oauth_draft: bool,
 ) -> PreparedConfigSecrets {
     let auth_enabled_transition = !existing.auth.enabled && incoming.auth.enabled;
     let username_changed = incoming.auth.username != existing.auth.username;
@@ -361,7 +368,11 @@ fn prepare_preserved_config_secrets(
             incoming.auth.api_token = Uuid::new_v4().to_string();
         }
     }
-    incoming.oauth_draft = merge_oauth_draft_secrets(incoming.oauth_draft, &existing.oauth_draft);
+    incoming.oauth_draft = if preserve_oauth_draft {
+        existing.oauth_draft.clone()
+    } else {
+        merge_oauth_draft_secrets(incoming.oauth_draft, &existing.oauth_draft)
+    };
     if incoming.server.gd_webhook_secret.trim().is_empty() {
         incoming.server.gd_webhook_secret = existing.server.gd_webhook_secret.clone();
     }
@@ -479,7 +490,7 @@ pub(super) fn merge_preserved_config_secrets(
     incoming: AppConfig,
     existing: &AppConfig,
 ) -> AppConfig {
-    let mut prepared = prepare_preserved_config_secrets(incoming, existing);
+    let mut prepared = prepare_preserved_config_secrets(incoming, existing, true);
     if let Some(raw_password) = prepared.pending_plaintext_password {
         prepared.config.auth.password = hash_password(&raw_password);
     }
@@ -804,13 +815,29 @@ async fn get_config(State(st): State<ApiState>) -> ApiResult<AppConfig> {
     Ok(Json(redact_config(cfg)))
 }
 
+#[derive(Deserialize, Default)]
+struct PutConfigQuery {
+    #[serde(default)]
+    restore: bool,
+}
+
+#[cfg(test)]
 async fn put_config(
     State(st): State<ApiState>,
     Json(incoming): Json<AppConfig>,
 ) -> ApiResult<AppConfig> {
+    put_config_with_query(State(st), Query(PutConfigQuery::default()), Json(incoming)).await
+}
+
+async fn put_config_with_query(
+    State(st): State<ApiState>,
+    Query(query): Query<PutConfigQuery>,
+    Json(incoming): Json<AppConfig>,
+) -> ApiResult<AppConfig> {
     let existing = st.coord.db.load_config().map_err(internal_err)?;
-    let prepared = prepare_preserved_config_secrets(incoming, &existing);
+    let prepared = prepare_preserved_config_secrets(incoming, &existing, !query.restore);
     let mut cfg = prepared.config;
+    cfg.server.brand_icon = normalize_brand_icon(&cfg.server.brand_icon);
     validate_app_config(&cfg).map_err(|msg| err_resp(StatusCode::BAD_REQUEST, msg))?;
 
     if let Some(raw_password) = prepared.pending_plaintext_password {

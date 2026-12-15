@@ -1,9 +1,10 @@
 import { createRef } from 'react';
-import { render, screen } from '@testing-library/react';
+import { act, render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import axe from 'axe-core';
 import { describe, expect, it, vi } from 'vitest';
 import { setOverviewSnapshot } from '../../stores/overviewStore';
+import { resetPageSubTitleForTest, setPageSubTitle } from '../../stores/pageTitleStore';
 import { makeOverview } from '../../test/fixtures';
 import { AppHeader } from './AppHeader';
 
@@ -112,5 +113,32 @@ describe('AppHeader', () => {
       rules: { 'color-contrast': { enabled: false } },
     });
     expect(results.violations).toEqual([]);
+  });
+
+  it('renders BrandLogo and synced sub-page title in header breadcrumb', () => {
+    setPageSubTitle('媒体增删明细');
+    const { container } = renderHeader({
+      activeNavGroup: 'STRM 同步',
+      activeNavLabel: '执行记录',
+    });
+
+    expect(container.querySelector('svg[data-brand-icon]')).not.toBeNull();
+    expect(screen.getByText('媒体增删明细')).toBeInTheDocument();
+    act(() => {
+      resetPageSubTitleForTest();
+    });
+  });
+
+  it('opens the 4-theme preset menu and selects a theme cleanly', async () => {
+    const user = userEvent.setup();
+    const onSelectTheme = vi.fn();
+    renderHeader({
+      theme: 'fog-light',
+      onSelectTheme,
+    });
+
+    await user.click(screen.getByRole('button', { name: /选择主题配色/ }));
+    await user.click(screen.getByRole('menuitemradio', { name: '石墨暗' }));
+    expect(onSelectTheme).toHaveBeenCalledWith('soft-graphite');
   });
 });

@@ -4,7 +4,7 @@ import type {
   DriveRecord,
   GoogleAccount,
 } from '../../../types';
-import { ScrollableTable, tableTdCls, tableThCls } from '../../UiPrimitives';
+import { MetaTag, ScrollableTable, tableTdCls, tableThCls } from '../../UiPrimitives';
 import { DriveRoleBadge, HealthBadge } from '../poolScalePresets';
 
 interface PoolMemberTableProps {
@@ -46,7 +46,7 @@ export function PoolMemberTable({
           </th>
         </tr>
       </thead>
-      <tbody>
+      <tbody className="sf-tbody">
         {members.length === 0 ? (
           <tr>
             <td colSpan={6} className="py-8 text-center text-xs text-ink-muted">
@@ -61,41 +61,38 @@ export function PoolMemberTable({
               ? roleMap.get(`${m.id}::${activeRoleDriveId}`)
               : undefined;
             return (
-              <tr
-                key={m.id}
-                className="hover:bg-slate-50 dark:hover:bg-zinc-800/50 transition-colors"
-              >
-                <td className={tableTdCls}>
-                  <div className="font-medium text-slate-800 dark:text-zinc-200">{m.name}</div>
+              <tr key={m.id} className="hover:bg-surface-subtle/50 transition-colors">
+                <td className={`${tableTdCls} border-b-0`}>
+                  <div className="font-medium text-ink-primary">{m.name}</div>
                   <div className="text-[11px] font-mono text-ink-muted">{m.email || '-'}</div>
                 </td>
-                <td className={`${tableTdCls} whitespace-nowrap`}>
+                <td className={`${tableTdCls} border-b-0 whitespace-nowrap`}>
                   <div className="flex items-center gap-1.5">
-                    <span
-                      className={`rounded px-1.5 py-0.5 text-[11px] font-medium ${
-                        isSa
-                          ? 'bg-indigo-50 text-indigo-700 dark:bg-indigo-950/60 dark:text-indigo-300'
-                          : 'bg-slate-100 text-slate-600 dark:bg-zinc-800 dark:text-zinc-300'
-                      }`}
-                    >
-                      {isSa ? 'SA' : 'OAuth'}
-                    </span>
+                    <MetaTag>{isSa ? 'SA' : 'OAuth'}</MetaTag>
                     <span className="font-mono text-xs text-ink-muted">
                       {m.qps_limit ? `${m.qps_limit} QPS` : '全局 QPS'}
                     </span>
                   </div>
                 </td>
-                <td className={`${tableTdCls} whitespace-nowrap`}>
+                <td className={`${tableTdCls} border-b-0 whitespace-nowrap`}>
                   <DriveRoleBadge role={roleRec} readOnlyLock={m.read_only_lock} />
                 </td>
-                <td className={`${tableTdCls} whitespace-nowrap`}>
+                <td className={`${tableTdCls} border-b-0 whitespace-nowrap`}>
                   <HealthBadge health={h} />
                 </td>
-                <td className={`${tableTdCls} font-mono text-xs whitespace-nowrap`}>
-                  <span className="text-ink-info font-semibold">{h?.inflight ?? 0}</span> /{' '}
-                  {h?.total_requests ?? 0}
+                <td className={`${tableTdCls} border-b-0 font-mono text-xs whitespace-nowrap`}>
+                  <span
+                    className={
+                      (h?.inflight ?? 0) > 0
+                        ? 'text-ink-success font-semibold'
+                        : 'text-ink-primary font-medium'
+                    }
+                  >
+                    {h?.inflight ?? 0}
+                  </span>{' '}
+                  / <span className="text-ink-muted">{h?.total_requests ?? 0}</span>
                 </td>
-                <td className={`${tableTdCls} font-mono text-xs whitespace-nowrap`}>
+                <td className={`${tableTdCls} border-b-0 font-mono text-xs whitespace-nowrap`}>
                   <span
                     className={
                       (h?.total_errors ?? 0) > 0 ? 'text-ink-danger font-medium' : 'text-ink-muted'

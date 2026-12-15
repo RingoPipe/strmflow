@@ -26,13 +26,13 @@ export function AccountListPagination({
   if (filteredCount === 0) return null;
 
   return (
-    <div className="flex flex-wrap items-center justify-between gap-3 border-t border-slate-100 dark:border-zinc-800 px-4 py-2.5 text-xs text-ink-muted bg-surface-subtle/40">
+    <div className="flex flex-wrap items-center justify-between gap-3 border-t border-border-subtle px-4 py-2.5 text-xs text-ink-muted bg-surface-subtle/35">
       <div className="tabular-nums">
-        显示第 <b className="text-slate-700 dark:text-zinc-200">{(safePage - 1) * pageSize + 1}</b>–
-        <b className="text-slate-700 dark:text-zinc-200">
+        显示第 <b className="font-medium text-ink-primary">{(safePage - 1) * pageSize + 1}</b>–
+        <b className="font-medium text-ink-primary">
           {Math.min(safePage * pageSize, filteredCount)}
         </b>{' '}
-        条，共 <b className="text-slate-700 dark:text-zinc-200">{filteredCount}</b> 条
+        条，共 <b className="font-medium text-ink-primary">{filteredCount}</b> 条
         {filteredCount !== totalAccountsCount && (
           <span className="ml-1 text-ink-muted">（全部 {totalAccountsCount} 条）</span>
         )}
@@ -42,7 +42,7 @@ export function AccountListPagination({
         <select
           value={pageSize}
           onChange={(e) => onPageSizeChange(Number(e.target.value))}
-          className="h-7 shrink-0 rounded-md border border-control-border hover:border-control-border-hover bg-surface-card px-2 text-xs text-slate-700 dark:text-zinc-200 focus:border-blue-600"
+          className="h-7 shrink-0 rounded-md border border-border-default hover:border-border-strong bg-surface-card px-2 text-xs text-ink-secondary focus:border-ink-success"
           aria-label="每页条数"
         >
           {ACCOUNT_PAGE_SIZE_OPTIONS.map((n) => (
@@ -57,7 +57,7 @@ export function AccountListPagination({
             type="button"
             disabled={safePage <= 1}
             onClick={() => onPageChange((p) => Math.max(1, p - 1))}
-            className="inline-flex h-7 shrink-0 items-center justify-center gap-1 rounded-md border border-slate-200 dark:border-zinc-700 bg-surface-card px-2 text-xs font-medium text-slate-700 dark:text-zinc-200 hover:bg-slate-50 dark:hover:bg-zinc-800 transition-colors disabled:opacity-40 disabled:pointer-events-none"
+            className="inline-flex h-7 shrink-0 items-center justify-center gap-1 rounded-md border border-border-default bg-surface-card px-2 text-xs font-medium text-ink-secondary hover:bg-surface-subtle hover:text-ink-primary transition-colors disabled:opacity-40 disabled:pointer-events-none"
             title="上一页"
           >
             <ChevronLeft className="h-3.5 w-3.5" />
@@ -74,10 +74,10 @@ export function AccountListPagination({
                 key={item}
                 type="button"
                 onClick={() => onPageChange(item)}
-                className={`h-7 min-w-[28px] rounded-md px-2 text-xs font-medium tabular-nums transition-colors ${
+                className={`h-7 min-w-[28px] rounded-md px-2 font-mono text-xs font-medium tabular-nums transition-colors ${
                   item === safePage
-                    ? 'bg-blue-600 text-white shadow-xs'
-                    : 'border border-slate-200 dark:border-zinc-700 bg-surface-card text-slate-700 dark:text-zinc-300 hover:bg-slate-50 dark:hover:bg-zinc-800'
+                    ? 'bg-surface-accent text-ink-accent'
+                    : 'border border-border-default bg-surface-card text-ink-secondary hover:bg-surface-subtle hover:text-ink-primary'
                 }`}
               >
                 {item}
@@ -89,7 +89,7 @@ export function AccountListPagination({
             type="button"
             disabled={safePage >= totalPages}
             onClick={() => onPageChange((p) => Math.min(totalPages, p + 1))}
-            className="inline-flex h-7 shrink-0 items-center justify-center gap-1 rounded-md border border-slate-200 dark:border-zinc-700 bg-surface-card px-2 text-xs font-medium text-slate-700 dark:text-zinc-200 hover:bg-slate-50 dark:hover:bg-zinc-800 transition-colors disabled:opacity-40 disabled:pointer-events-none"
+            className="inline-flex h-7 shrink-0 items-center justify-center gap-1 rounded-md border border-border-default bg-surface-card px-2 text-xs font-medium text-ink-secondary hover:bg-surface-subtle hover:text-ink-primary transition-colors disabled:opacity-40 disabled:pointer-events-none"
             title="下一页"
           >
             下一页

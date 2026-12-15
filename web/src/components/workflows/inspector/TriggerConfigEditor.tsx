@@ -57,7 +57,7 @@ export function TriggerConfigEditor({
                 key={p.val}
                 type="button"
                 onClick={() => onUpdateConfig({ cron: p.val })}
-                className="rounded border border-slate-200 dark:border-zinc-700 px-2 py-0.5 text-[10px] text-slate-600 dark:text-zinc-300 hover:border-blue-400"
+                className="rounded border border-border-default px-2 py-0.5 text-[10px] text-ink-secondary hover:border-border-strong hover:text-ink-primary"
               >
                 {p.label}
               </button>

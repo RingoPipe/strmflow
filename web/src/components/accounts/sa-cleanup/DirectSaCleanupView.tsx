@@ -55,7 +55,7 @@ export function DirectSaCleanupView({ ctrl }: { ctrl: SaCleanupController }) {
           {selectedSas.map((sa) => (
             <span
               key={sa.id}
-              className="rounded border border-indigo-200/70 dark:border-indigo-900/60 bg-surface-card px-2 py-0.5 font-mono text-[11px] text-slate-700 dark:text-zinc-300"
+              className="rounded border border-border-default bg-surface-card px-2 py-0.5 font-mono text-[11px] text-ink-secondary"
             >
               {sa.name}
             </span>
@@ -157,7 +157,7 @@ export function DirectSaCleanupView({ ctrl }: { ctrl: SaCleanupController }) {
                           setGroupEmail(g.email);
                           setReport(null);
                         }}
-                        className="rounded border border-slate-200 dark:border-zinc-700 bg-surface-subtle px-2 py-0.5 text-[10.5px] text-slate-600 dark:text-zinc-300 hover:border-blue-400"
+                        className="rounded border border-border-default bg-surface-subtle px-2 py-0.5 text-[10.5px] text-ink-secondary hover:border-border-strong hover:text-ink-primary"
                       >
                         {g.email}
                       </button>
@@ -231,7 +231,7 @@ export function DirectSaCleanupView({ ctrl }: { ctrl: SaCleanupController }) {
         <div className="rounded-lg border border-slate-200 dark:border-zinc-800 bg-surface-subtle/70 p-3 space-y-1.5">
           <div className="flex items-center justify-between text-slate-800 dark:text-zinc-100">
             <span className="inline-flex items-center gap-1.5 font-medium">
-              <Loader2 className="h-3.5 w-3.5 animate-spin text-blue-600 dark:text-blue-400" />
+              <Loader2 className="h-3.5 w-3.5 animate-spin text-ink-success" />
               {activeJob?.phase || '正在执行 SA 联动清理流...'}
             </span>
             {activeJob && activeJob.total && activeJob.total > 0 && (
@@ -252,9 +252,9 @@ export function DirectSaCleanupView({ ctrl }: { ctrl: SaCleanupController }) {
                 ? `${activeJob.processed} / ${activeJob.total}`
                 : activeJob?.phase || '正在执行 SA 联动清理流'
             }
-            trackClassName="h-1.5 w-full overflow-hidden rounded-full bg-slate-200 dark:bg-zinc-800"
-            fillClassName="h-full bg-blue-600 transition-all"
-            indeterminateClassName="h-full w-[45%] bg-blue-600 animate-pulse"
+            trackClassName="h-1.5 w-full overflow-hidden rounded-full bg-surface-subtle"
+            fillClassName="h-full bg-emerald-500 transition-all"
+            indeterminateClassName="h-full w-[45%] bg-emerald-500 animate-pulse"
           />
         </div>
       )}
@@ -322,7 +322,7 @@ export function DirectSaCleanupView({ ctrl }: { ctrl: SaCleanupController }) {
                 href={report.free_group_manage_url}
                 target="_blank"
                 rel="noopener noreferrer"
-                className="inline-flex items-center gap-1 rounded bg-blue-600 px-2 py-1 text-white hover:bg-blue-700"
+                className="inline-flex items-center gap-1 rounded bg-surface-accent px-2 py-1 text-ink-accent hover:opacity-90"
               >
                 <ExternalLink className="h-3.5 w-3.5" /> 打开该群成员页
               </a>

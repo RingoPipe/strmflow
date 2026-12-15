@@ -1,6 +1,7 @@
 import { ChevronDown, ChevronRight } from 'lucide-react';
 import type { AccountPool } from '../../../types';
 import { formatNodeScale } from '../../../utils/format';
+import { MetaTag } from '../../UiPrimitives';
 import { strategyLabel } from '../poolScalePresets';
 import type { PoolDriveSelection } from './poolListHelpers';
 
@@ -39,26 +40,23 @@ export function PoolCardTitle({
         ) : (
           <ChevronDown className="h-4 w-4 text-ink-muted shrink-0" />
         )}
-        <span className="font-semibold text-slate-900 dark:text-zinc-100">{pool.name}</span>
+        <span className="font-semibold text-ink-primary">{pool.name}</span>
       </button>
-      <span className="rounded-full bg-blue-50 dark:bg-blue-950/50 border border-blue-200/80 dark:border-blue-800/70 px-2 py-0.5 text-[11px] font-medium text-blue-700 dark:text-blue-300">
-        {strategyLabel(pool.strategy)}
-      </span>
-      <span className="rounded bg-slate-100 dark:bg-zinc-800 px-1.5 py-0.5 text-[11px] font-mono text-slate-600 dark:text-zinc-300">
+      <MetaTag>{strategyLabel(pool.strategy)}</MetaTag>
+      <MetaTag>
         可用 {healthyCount}/{memberCount} · 冷却基准 {pool.cooldown_base_secs}s
-      </span>
+      </MetaTag>
       {boundDrivesCount > 0 && (
-        <span
+        <MetaTag
           title={
             poolRec
               ? `已绑定 ${boundDrivesCount} 个网盘（最大约 ${formatNodeScale(maxBoundNodes)} 节点）`
               : `已绑定 ${boundDrivesCount} 个网盘`
           }
-          className="rounded-full bg-indigo-50 dark:bg-indigo-950/50 border border-indigo-200/80 dark:border-indigo-800/70 px-2 py-0.5 text-[11px] text-indigo-700 dark:text-indigo-300"
         >
           已绑 {boundDrivesCount} 盘
           {maxBoundNodes > 0 ? ` · 最大 ${formatNodeScale(maxBoundNodes)} 节点` : ''}
-        </span>
+        </MetaTag>
       )}
       {isCollapsed && <span className="text-[11px] font-normal text-ink-muted">已折叠</span>}
       {!isCollapsed && pool.description && (

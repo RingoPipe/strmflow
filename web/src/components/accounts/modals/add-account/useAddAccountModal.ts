@@ -26,6 +26,9 @@ export function useAddAccountModal({
   config,
   accounts,
   initialScopeMode,
+  oauthSession,
+  onOAuthSessionChange,
+  onClearOAuthSession,
   onClose,
   onRefreshAll,
   notify,
@@ -34,13 +37,33 @@ export function useAddAccountModal({
   const [addTab, setAddTab] = useState<AddAccountTab>('oauth');
   const [busy, setBusy] = useState<AddAccountBusyState>('');
 
-  const [draft, setDraft] = useState<OAuthAppDraft>(() =>
-    buildInitialOAuthDraft(config, oauthAccounts, initialScopeMode, window.location.origin)
-  );
+  const [draft, setDraftState] = useState<OAuthAppDraft>(() => {
+    const initial = buildInitialOAuthDraft(
+      config,
+      oauthAccounts,
+      initialScopeMode,
+      window.location.origin
+    );
+    if (!oauthSession) {
+      return initial;
+    }
+    return {
+      ...initial,
+      account_remark: oauthSession.account_remark,
+      reuse_account_id: oauthSession.reuse_account_id,
+      redirect_uri: oauthSession.redirect_uri,
+      scope_mode: oauthSession.scope_mode,
+    };
+  });
   const [addPerms, setAddPerms] = useState<OAuthPermSelection>(() =>
-    scopeModeToOAuthPerms(initialScopeMode || config.oauth_draft?.scope_mode || 'readonly')
+    oauthSession
+      ? oauthSession.perms
+      : scopeModeToOAuthPerms(initialScopeMode || config.oauth_draft?.scope_mode || 'readonly')
   );
-  const [callbackUrlInput, setCallbackUrlInput] = useState('');
+  const [oauthState, setOauthState] = useState<string>(() => oauthSession?.oauthState || '');
+  const [callbackUrlInput, setCallbackUrlInputState] = useState(
+    () => oauthSession?.callbackUrlInput || ''
+  );
 
   const [rcloneConf, setRcloneConf] = useState('');
   const [rcloneReadonly, setRcloneReadonly] = useState(true);
@@ -48,9 +71,49 @@ export function useAddAccountModal({
 
   const [manualAcc, setManualAcc] = useState<ManualAccountForm>(createInitialManualAccount);
 
+  const syncLiftedSession = (
+    nextDraft: OAuthAppDraft,
+    nextPerms: OAuthPermSelection,
+    nextState: string,
+    nextCallbackInput: string
+  ) => {
+    onOAuthSessionChange?.({
+      account_remark: nextDraft.account_remark,
+      reuse_account_id: nextDraft.reuse_account_id || '',
+      redirect_uri: nextDraft.redirect_uri,
+      scope_mode: nextDraft.scope_mode,
+      perms: nextPerms,
+      oauthState: nextState,
+      callbackUrlInput: nextCallbackInput,
+    });
+  };
+
+  const setDraft = (next: OAuthAppDraft) => {
+    const invalidatedState =
+      next.redirect_uri !== draft.redirect_uri ||
+      next.reuse_account_id !== draft.reuse_account_id ||
+      next.client_id !== draft.client_id ||
+      next.client_secret !== draft.client_secret
+        ? ''
+        : oauthState;
+    setDraftState(next);
+    if (invalidatedState !== oauthState) {
+      setOauthState(invalidatedState);
+    }
+    syncLiftedSession(next, addPerms, invalidatedState, callbackUrlInput);
+  };
+
+  const setCallbackUrlInput = (next: string) => {
+    setCallbackUrlInputState(next);
+    syncLiftedSession(draft, addPerms, oauthState, next);
+  };
+
   const handlePermsChange = (next: OAuthPermSelection) => {
+    const nextDraft = { ...draft, scope_mode: permsToScopeMode(next) };
     setAddPerms(next);
-    setDraft((prev) => ({ ...prev, scope_mode: permsToScopeMode(next) }));
+    setDraftState(nextDraft);
+    setOauthState('');
+    syncLiftedSession(nextDraft, next, '', callbackUrlInput);
   };
 
   const handleOpenOAuth = async () => {
@@ -60,9 +123,14 @@ export function useAddAccountModal({
     }
     setBusy('oauth');
     try {
-      const res = await accountsApi.generateOAuthUrl(buildOAuthSubmissionDraft(draft, addPerms));
+      const submissionDraft = buildOAuthSubmissionDraft(draft, addPerms);
+      const res = await accountsApi.generateOAuthUrl(submissionDraft);
+      const nextState = res.state || '';
+      setOauthState(nextState);
+      syncLiftedSession(submissionDraft, addPerms, nextState, callbackUrlInput);
       window.open(res.url, '_blank', 'noopener,noreferrer');
       notify('info', '已打开 Google 授权窗口');
+      await onRefreshAll();
     } catch (e: unknown) {
       notify('error', getErrorMessage(e));
     } finally {
@@ -77,11 +145,13 @@ export function useAddAccountModal({
     }
     setBusy('exchange');
     try {
-      const acc = await accountsApi.exchangeOAuthCode(
-        callbackUrlInput.trim(),
-        buildOAuthSubmissionDraft(draft, addPerms)
-      );
-      setCallbackUrlInput('');
+      const submissionDraft = buildOAuthSubmissionDraft(draft, addPerms);
+      const acc = oauthState
+        ? await accountsApi.exchangeOAuthCode(callbackUrlInput.trim(), submissionDraft, oauthState)
+        : await accountsApi.exchangeOAuthCode(callbackUrlInput.trim(), submissionDraft);
+      setCallbackUrlInputState('');
+      setOauthState('');
+      onClearOAuthSession?.();
       onClose();
       notify('success', `已绑定账号 ${acc.email || acc.name}`);
       await onRefreshAll();

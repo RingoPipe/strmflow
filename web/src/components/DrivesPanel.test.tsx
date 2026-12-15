@@ -232,7 +232,8 @@ describe('DrivesPanel', () => {
     expect(screen.getByText('共享盘')).toBeInTheDocument();
 
     // Edit drive modal
-    await user.click(screen.getByRole('button', { name: /编辑/ }));
+    await user.click(screen.getByRole('button', { name: '更多网盘操作：Media Team Drive' }));
+    await user.click(await screen.findByRole('menuitem', { name: '编辑网盘' }));
     const editDialog = await screen.findByRole('dialog', { name: '编辑网盘 - Media Team Drive' });
     const nameInput = within(editDialog).getByRole('textbox', { name: /网盘名称/ });
     await user.clear(nameInput);
@@ -255,34 +256,41 @@ describe('DrivesPanel', () => {
     expect(onRefreshAll).toHaveBeenCalledWith(['tasks', 'approvals']);
 
     // Register Push watch
-    await user.click(screen.getByRole('button', { name: '注册Push' }));
+    await user.click(screen.getByRole('button', { name: '更多网盘操作：Media Team Drive' }));
+    await user.click(await screen.findByRole('menuitem', { name: '注册 Push 监听' }));
     await waitFor(() => {
       expect(notify).toHaveBeenCalledWith('success', '已注册 Push');
     });
 
     // Destructive delete: cancel first -> no DELETE call
-    const removeBtn = screen.getByRole('button', { name: '移除网盘 Media Team Drive' });
-    await user.click(removeBtn);
+    await user.click(screen.getByRole('button', { name: '更多网盘操作：Media Team Drive' }));
+    await user.click(await screen.findByRole('menuitem', { name: '移除网盘' }));
     expect(await screen.findByText('确认移除网盘「Media Team Drive」？')).toBeInTheDocument();
     await user.click(screen.getByRole('button', { name: '取消' }));
     expect(calls.some((c) => c.method === 'DELETE')).toBe(false);
 
     // Destructive delete: confirm -> calls DELETE /api/drives/drv-1
-    await user.click(removeBtn);
+    await user.click(screen.getByRole('button', { name: '更多网盘操作：Media Team Drive' }));
+    await user.click(await screen.findByRole('menuitem', { name: '移除网盘' }));
     await user.click(await screen.findByRole('button', { name: '确认移除' }));
     await waitFor(() => {
       expect(calls.some((c) => c.method === 'DELETE' && c.url === '/api/drives/drv-1')).toBe(true);
     });
     expect(onRefreshAll).toHaveBeenCalledWith(['accounts']);
 
-    // Full tree pull with confirmation sets pending busy state and disables remove button
-    await user.click(screen.getByRole('button', { name: '全量拉取' }));
+    // Full tree pull with confirmation sets pending busy state and disables remove item
+    await user.click(screen.getByRole('button', { name: '更多网盘操作：Media Team Drive' }));
+    await user.click(await screen.findByRole('menuitem', { name: '全量拉取目录树' }));
     expect(await screen.findByText('全量拉取目录树')).toBeInTheDocument();
     await user.click(screen.getByRole('button', { name: '确认拉取' }));
     await waitFor(() => {
       expect(notify).toHaveBeenCalledWith('info', '目录树拉取已启动');
     });
-    expect(removeBtn).toBeDisabled();
+    await user.click(screen.getByRole('button', { name: '更多网盘操作：Media Team Drive' }));
+    expect(await screen.findByRole('menuitem', { name: '移除网盘' })).toHaveAttribute(
+      'aria-disabled',
+      'true'
+    );
   });
 
   it('renders active job progress controls and invokes pause/cancel job endpoints', async () => {

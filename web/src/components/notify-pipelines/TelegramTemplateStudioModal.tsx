@@ -666,7 +666,7 @@ export function TelegramTemplateStudioModal({
       <div className="flex h-[90vh] max-h-[860px] w-full max-w-[1240px] flex-col overflow-hidden rounded-2xl border border-border-subtle bg-surface-card shadow-2xl">
         <div className="flex items-center justify-between gap-3 border-b border-border-subtle px-4 py-3 sm:px-5">
           <div className="flex items-center gap-3 min-w-0">
-            <span className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-blue-500/12 text-blue-600 dark:text-sky-400">
+            <span className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border border-border-subtle bg-surface-subtle text-ink-primary">
               <Code2 className="h-4.5 w-4.5" />
             </span>
             <div className="min-w-0">
@@ -698,7 +698,7 @@ export function TelegramTemplateStudioModal({
               }`}
             >
               普通模板
-              {stdCustomized && <span className="ml-1 text-blue-500">•</span>}
+              {stdCustomized && <span className="ml-1 text-ink-success">•</span>}
             </button>
             <button
               type="button"
@@ -710,7 +710,7 @@ export function TelegramTemplateStudioModal({
               }`}
             >
               Rich Message
-              {richCustomized && <span className="ml-1 text-blue-500">•</span>}
+              {richCustomized && <span className="ml-1 text-ink-success">•</span>}
             </button>
             <button
               type="button"
@@ -727,7 +727,7 @@ export function TelegramTemplateStudioModal({
                   ({totalButtonsCount})
                 </span>
               )}
-              {buttonsCustomized && <span className="ml-0.5 text-blue-500">•</span>}
+              {buttonsCustomized && <span className="ml-0.5 text-ink-success">•</span>}
             </button>
           </div>
 
@@ -736,7 +736,7 @@ export function TelegramTemplateStudioModal({
               <button
                 type="button"
                 onClick={handleStartBlank}
-                className="inline-flex items-center gap-1.5 rounded-lg border border-border-subtle bg-surface-card px-2.5 py-1 text-xs font-medium text-ink-secondary hover:border-blue-400/60 hover:text-ink-primary transition-colors"
+                className="inline-flex items-center gap-1.5 rounded-lg border border-border-subtle bg-surface-card px-2.5 py-1 text-xs font-medium text-ink-secondary hover:border-border-strong hover:text-ink-primary transition-colors"
               >
                 <FilePlus2 className="h-3.5 w-3.5" />
                 新建空白
@@ -746,7 +746,7 @@ export function TelegramTemplateStudioModal({
               type="button"
               disabled={transpiling}
               onClick={() => void handleTranspile()}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-border-subtle bg-surface-card px-2.5 py-1 text-xs font-medium text-ink-secondary hover:border-blue-400/60 hover:text-ink-primary transition-colors disabled:opacity-50"
+              className="inline-flex items-center gap-1.5 rounded-lg border border-border-subtle bg-surface-card px-2.5 py-1 text-xs font-medium text-ink-secondary hover:border-border-strong hover:text-ink-primary transition-colors disabled:opacity-50"
             >
               <RefreshCw className={`h-3.5 w-3.5 ${transpiling ? 'animate-spin' : ''}`} />
               按普通模板重新转译
@@ -756,7 +756,7 @@ export function TelegramTemplateStudioModal({
               onClick={() => setShowSyntaxHelp((v) => !v)}
               className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1 text-xs font-medium transition-colors ${
                 showSyntaxHelp
-                  ? 'border-blue-500/60 bg-blue-500/10 text-ink-info'
+                  ? 'border-border-strong bg-surface-subtle text-ink-primary'
                   : 'border-border-subtle bg-surface-card text-ink-secondary hover:text-ink-primary'
               }`}
             >
@@ -767,7 +767,7 @@ export function TelegramTemplateStudioModal({
         </div>
 
         {showSyntaxHelp && (
-          <div className="border-b border-border-subtle bg-blue-500/[0.05] px-4 py-2.5 text-[11.5px] leading-relaxed text-ink-secondary sm:px-5">
+          <div className="border-b border-border-subtle bg-surface-subtle/60 px-4 py-2.5 text-[11.5px] leading-relaxed text-ink-secondary sm:px-5">
             <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
               <div>
                 <div className="font-semibold text-ink-primary mb-0.5">条件与变量语法</div>
@@ -823,7 +823,7 @@ export function TelegramTemplateStudioModal({
                 <button
                   type="button"
                   onClick={() => setShowVarMenu((v) => !v)}
-                  className="inline-flex h-7 items-center gap-1 rounded-md border border-border-subtle bg-surface-subtle/70 px-2.5 text-xs font-medium text-ink-info hover:border-blue-400/60 transition-colors"
+                  className="inline-flex h-7 items-center gap-1 rounded-md border border-border-subtle bg-surface-subtle/70 px-2.5 text-xs font-medium text-ink-info hover:border-border-strong transition-colors"
                 >
                   <span className="font-mono">{'{x}'}</span>
                   插入变量
@@ -906,29 +906,25 @@ export function TelegramTemplateStudioModal({
                   : 'flex-1'
               }`}
             >
+              <div className="h-[42px] shrink-0 flex items-center justify-between gap-2 border-b border-border-subtle bg-surface-subtle/30 px-4">
+                <span className="text-xs font-medium text-ink-secondary truncate">
+                  底部内联跳转按钮（Inline Keyboard）
+                </span>
+                <button
+                  type="button"
+                  disabled={buttonsDraft.length >= 8}
+                  onClick={addButtonRow}
+                  className="inline-flex items-center gap-1 rounded-lg border border-border-subtle bg-surface-card px-2.5 py-1 text-xs font-medium text-ink-primary hover:border-border-strong disabled:opacity-45 transition-colors"
+                >
+                  <Plus className="h-3.5 w-3.5" />
+                  添加一行
+                </button>
+              </div>
               <div className="flex-1 overflow-y-auto p-4 space-y-3 bg-surface-canvas/50">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div>
-                    <div className="text-xs font-semibold text-ink-primary">
-                      底部内联跳转按钮（Inline Keyboard）
-                    </div>
-                    <div className="text-[11px] text-ink-muted mt-0.5">
-                      支持在文案与链接中引用变量（如 <code>{'{{emby_url}}'}</code>、
-                      <code>{'{{tmdb_url}}'}</code>、<code>{'{{imdb_url}}'}</code>
-                      ）；变量值为空时自动隐藏该按钮。
-                    </div>
-                  </div>
-                  <div className="flex items-center gap-1.5">
-                    <button
-                      type="button"
-                      disabled={buttonsDraft.length >= 8}
-                      onClick={addButtonRow}
-                      className="inline-flex items-center gap-1 rounded-lg border border-border-subtle bg-surface-card px-2.5 py-1 text-xs font-medium text-ink-primary hover:border-blue-400/60 disabled:opacity-45 transition-colors"
-                    >
-                      <Plus className="h-3.5 w-3.5" />
-                      添加一行
-                    </button>
-                  </div>
+                <div className="text-[11px] text-ink-muted">
+                  支持在文案与链接中引用变量（如 <code>{'{{emby_url}}'}</code>、
+                  <code>{'{{tmdb_url}}'}</code>、<code>{'{{imdb_url}}'}</code>
+                  ）；变量值为空时自动隐藏该按钮。
                 </div>
 
                 {telegramConfig.enable_inline_buttons === false && (
@@ -942,11 +938,7 @@ export function TelegramTemplateStudioModal({
                     <div className="text-xs text-ink-muted">
                       当前事件未配置底部按钮（发送消息时不附带按钮）。
                     </div>
-                    <button
-                      type="button"
-                      onClick={addButtonRow}
-                      className="inline-flex items-center gap-1 rounded-lg bg-blue-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-blue-700 transition-colors"
-                    >
+                    <button type="button" onClick={addButtonRow} className={btnPrimaryCls}>
                       <Plus className="h-3.5 w-3.5" />
                       添加第一行按钮
                     </button>
@@ -1034,7 +1026,7 @@ export function TelegramTemplateStudioModal({
                                       }
                                       className={`rounded-md border px-2 py-0.5 text-[11px] font-medium transition-colors ${
                                         (btn.style ?? '') === opt.value
-                                          ? 'border-blue-500/60 bg-blue-500/12 text-ink-info'
+                                          ? 'border-border-strong bg-surface-accent text-ink-accent'
                                           : 'border-border-subtle bg-surface-card text-ink-muted hover:text-ink-primary'
                                       }`}
                                     >
@@ -1058,7 +1050,7 @@ export function TelegramTemplateStudioModal({
                                         onClick={() =>
                                           updateButtonField(rowIdx, btnIdx, { url: chip.token })
                                         }
-                                        className="rounded border border-border-subtle bg-surface-card px-1.5 py-0.5 text-ink-secondary hover:border-blue-400/60 hover:text-ink-primary transition-colors"
+                                        className="rounded border border-border-subtle bg-surface-card px-1.5 py-0.5 text-ink-secondary hover:border-border-strong hover:text-ink-primary transition-colors"
                                       >
                                         填入 {chip.label}
                                       </button>
@@ -1085,21 +1077,55 @@ export function TelegramTemplateStudioModal({
                   : 'flex-1'
               }`}
             >
+              <div className="h-[42px] shrink-0 flex items-center justify-between gap-2 border-b border-border-subtle bg-surface-subtle/30 px-4 text-xs">
+                <span className="font-medium text-ink-secondary truncate">
+                  {activeTab === 'rich' ? 'Rich Message HTML 源码' : '普通消息 HTML 源码'}
+                </span>
+                <div className="flex items-center gap-2.5 shrink-0">
+                  {validating ? (
+                    <span className="inline-flex items-center gap-1.5 text-[11px] text-ink-muted">
+                      <RefreshCw className="h-3 w-3 animate-spin" />
+                      校验中…
+                    </span>
+                  ) : validationError ? (
+                    <span className="inline-flex items-center gap-1 text-[11px] font-medium text-ink-warning">
+                      <AlertTriangle className="h-3 w-3 shrink-0" />
+                      校验暂不可用
+                    </span>
+                  ) : activeErrors.length > 0 ? (
+                    <span className="inline-flex items-center gap-1 text-[11px] font-medium text-rose-600 dark:text-rose-400">
+                      <AlertCircle className="h-3 w-3 shrink-0" />
+                      {activeErrors.length} 处语法错误
+                    </span>
+                  ) : (
+                    <span className="inline-flex items-center gap-1 text-[11px] font-medium text-ink-success">
+                      <CheckCircle2 className="h-3 w-3 shrink-0" />
+                      语法检测通过
+                    </span>
+                  )}
+                  <span className="text-[11px] text-ink-muted tabular-nums">
+                    {currentCode.length} 字符
+                  </span>
+                </div>
+              </div>
+
               <div className="relative flex flex-1 min-h-0 overflow-hidden bg-surface-canvas/70">
                 <div
                   ref={gutterRef}
                   aria-hidden="true"
-                  className="select-none overflow-hidden border-r border-border-subtle/70 bg-surface-subtle/40 px-2.5 py-3 text-right font-mono text-[12px] leading-[1.65] text-ink-muted tabular-nums"
+                  className="select-none overflow-hidden border-r border-border-subtle/70 bg-surface-subtle/40 px-2.5 py-3 text-right font-mono text-[12.5px] leading-[22px] text-ink-muted tabular-nums"
                 >
                   {Array.from({ length: lineCount }, (_, idx) => (
-                    <div key={idx}>{idx + 1}</div>
+                    <div key={idx} className="h-[22px] leading-[22px]">
+                      {idx + 1}
+                    </div>
                   ))}
                 </div>
                 <div className="relative flex-1 min-w-0 overflow-hidden">
                   <pre
                     ref={highlightRef}
                     aria-hidden="true"
-                    className="pointer-events-none absolute inset-0 m-0 overflow-hidden whitespace-pre px-3.5 py-3 font-mono text-[12.5px] leading-[1.65] text-ink-primary"
+                    className="pointer-events-none absolute inset-0 m-0 overflow-hidden whitespace-pre px-3.5 py-3 font-mono text-[12.5px] leading-[22px] text-ink-primary"
                   >
                     {highlightTelegramTemplate(currentCode)}
                     {'\n'}
@@ -1127,69 +1153,53 @@ export function TelegramTemplateStudioModal({
                       }
                     }}
                     spellCheck={false}
-                    className="relative z-10 h-full w-full resize-none bg-transparent px-3.5 py-3 font-mono text-[12.5px] leading-[1.65] text-transparent caret-slate-900 dark:caret-slate-100 selection:bg-blue-500/25 focus:outline-none overflow-auto whitespace-pre"
+                    className="relative z-10 h-full w-full resize-none bg-transparent px-3.5 py-3 font-mono text-[12.5px] leading-[22px] text-transparent caret-slate-900 dark:caret-slate-100 selection:bg-emerald-500/25 focus:outline-none overflow-auto whitespace-pre"
                   />
                 </div>
               </div>
 
-              <div className="border-t border-border-subtle bg-surface-subtle/50 px-4 py-2 text-xs">
-                {validating ? (
-                  <div className="flex items-center gap-1.5 text-ink-muted">
-                    <RefreshCw className="h-3.5 w-3.5 animate-spin" />
-                    正在校验语法与渲染结果…
-                  </div>
-                ) : validationError ? (
-                  <div className="flex items-center gap-1.5 text-ink-warning">
-                    <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
-                    <span>校验服务暂不可用：{validationError}</span>
-                  </div>
-                ) : activeErrors.length > 0 ? (
-                  <div className="space-y-1 max-h-24 overflow-y-auto">
-                    {activeErrors.map((err, idx) => (
-                      <button
-                        key={idx}
-                        type="button"
-                        onClick={() => jumpToLine(err.line)}
-                        className="flex w-full items-start gap-1.5 text-left text-rose-600 dark:text-rose-400 hover:underline"
-                      >
-                        <AlertCircle className="h-3.5 w-3.5 mt-0.5 shrink-0" />
-                        <span>
-                          第 {err.line} 行第 {err.column} 列：{err.message}
-                        </span>
-                      </button>
-                    ))}
-                  </div>
-                ) : (
-                  <div className="space-y-1">
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="inline-flex items-center gap-1.5 font-medium text-ink-success">
-                        <CheckCircle2 className="h-3.5 w-3.5" />
-                        语法检测通过
-                      </span>
-                      <span className="text-[11px] text-ink-muted tabular-nums">
-                        {currentCode.length} 字符
-                      </span>
+              {(validationError || activeErrors.length > 0 || activeWarnings.length > 0) && (
+                <div className="shrink-0 border-t border-border-subtle bg-surface-subtle/50 px-4 py-2 text-xs">
+                  {validationError ? (
+                    <div className="flex items-center gap-1.5 text-ink-warning">
+                      <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
+                      <span>校验服务暂不可用：{validationError}</span>
                     </div>
-                    {activeWarnings.length > 0 && (
-                      <div className="space-y-0.5 max-h-16 overflow-y-auto pt-0.5">
-                        {activeWarnings.map((w, idx) => (
-                          <button
-                            key={idx}
-                            type="button"
-                            onClick={() => jumpToLine(w.line)}
-                            className="flex w-full items-start gap-1.5 text-left text-[11px] text-ink-warning hover:underline"
-                          >
-                            <AlertTriangle className="h-3 w-3 mt-0.5 shrink-0" />
-                            <span>
-                              第 {w.line} 行提示：{w.message}
-                            </span>
-                          </button>
-                        ))}
-                      </div>
-                    )}
-                  </div>
-                )}
-              </div>
+                  ) : activeErrors.length > 0 ? (
+                    <div className="space-y-1 max-h-24 overflow-y-auto">
+                      {activeErrors.map((err, idx) => (
+                        <button
+                          key={idx}
+                          type="button"
+                          onClick={() => jumpToLine(err.line)}
+                          className="flex w-full items-start gap-1.5 text-left text-rose-600 dark:text-rose-400 hover:underline"
+                        >
+                          <AlertCircle className="h-3.5 w-3.5 mt-0.5 shrink-0" />
+                          <span>
+                            第 {err.line} 行第 {err.column} 列：{err.message}
+                          </span>
+                        </button>
+                      ))}
+                    </div>
+                  ) : (
+                    <div className="space-y-0.5 max-h-16 overflow-y-auto">
+                      {activeWarnings.map((w, idx) => (
+                        <button
+                          key={idx}
+                          type="button"
+                          onClick={() => jumpToLine(w.line)}
+                          className="flex w-full items-start gap-1.5 text-left text-[11px] text-ink-warning hover:underline"
+                        >
+                          <AlertTriangle className="h-3 w-3 mt-0.5 shrink-0" />
+                          <span>
+                            第 {w.line} 行提示：{w.message}
+                          </span>
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              )}
             </div>
           )}
 
@@ -1199,7 +1209,7 @@ export function TelegramTemplateStudioModal({
                 viewMode === 'split' ? 'lg:w-[44%]' : 'flex-1'
               }`}
             >
-              <div className="flex items-center justify-between gap-2 border-b border-border-subtle px-4 py-2">
+              <div className="h-[42px] shrink-0 flex items-center justify-between gap-2 border-b border-border-subtle bg-surface-subtle/30 px-4">
                 <div className="inline-flex items-center rounded-lg border border-border-subtle bg-surface-canvas p-0.5">
                   {scenarios.map((sc) => (
                     <button
@@ -1242,9 +1252,9 @@ export function TelegramTemplateStudioModal({
         </div>
 
         {onSaveAsTemplate && showSaveAsBar && (
-          <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border-subtle bg-blue-500/[0.04] px-4 py-2 sm:px-5">
+          <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border-subtle bg-surface-subtle/60 px-4 py-2 sm:px-5">
             <label className="flex flex-1 min-w-[200px] items-center gap-2 text-xs text-ink-secondary">
-              <FolderPlus className="h-3.5 w-3.5 text-blue-500 shrink-0" />
+              <FolderPlus className="h-3.5 w-3.5 text-ink-success shrink-0" />
               <span className="whitespace-nowrap font-medium">模板名称</span>
               <input
                 type="text"
@@ -1259,7 +1269,7 @@ export function TelegramTemplateStudioModal({
               type="button"
               disabled={validating || totalErrors > 0}
               onClick={handleSaveNamedTemplate}
-              className="inline-flex items-center gap-1 rounded-lg bg-blue-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-blue-700 disabled:opacity-50 transition-colors"
+              className={btnPrimaryCls}
             >
               {editingTemplate ? '更新并应用此模板' : '保存为我的模板并应用'}
             </button>
@@ -1292,7 +1302,7 @@ export function TelegramTemplateStudioModal({
                   }
                   setShowSaveAsBar(true);
                 }}
-                className="inline-flex items-center gap-1.5 rounded-lg border border-border-subtle bg-surface-card px-2.5 py-1.5 text-xs font-medium text-ink-secondary hover:border-blue-400/60 hover:text-ink-primary transition-colors"
+                className="inline-flex items-center gap-1.5 rounded-lg border border-border-subtle bg-surface-card px-2.5 py-1.5 text-xs font-medium text-ink-secondary hover:border-border-strong hover:text-ink-primary transition-colors"
               >
                 <FolderPlus className="h-3.5 w-3.5" />
                 另存为模板

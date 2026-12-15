@@ -94,6 +94,19 @@ export function useStoragePanel({ config, onSaveConfig, notify }: UseStoragePane
     select: (rules) => rules || [],
   });
   const [saving, setSaving] = useState(false);
+  const [refreshingRclone, setRefreshingRclone] = useState(false);
+
+  const refreshAllRclone = async () => {
+    setRefreshingRclone(true);
+    try {
+      const res = await integrationsApi.actionRcloneFullRefresh();
+      notify('success', res.results.join(' | '));
+    } catch (e: unknown) {
+      notify('error', getErrorMessage(e));
+    } finally {
+      setRefreshingRclone(false);
+    }
+  };
 
   useUnsavedChangesGuard(isDirty, { label: '挂载与缓存' });
 
@@ -297,5 +310,7 @@ export function useStoragePanel({ config, onSaveConfig, notify }: UseStoragePane
     reset,
     saving,
     saveSharedRegex,
+    refreshingRclone,
+    refreshAllRclone,
   };
 }
