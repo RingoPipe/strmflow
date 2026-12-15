@@ -426,7 +426,7 @@ pub struct ServerConfig {
     pub brand_icon: String,
 }
 
-pub const DEFAULT_BRAND_ICON: &str = "split-s";
+pub const DEFAULT_BRAND_ICON: &str = "swiss-cobalt";
 
 pub fn normalize_brand_icon(raw: &str) -> String {
     match raw.trim() {
