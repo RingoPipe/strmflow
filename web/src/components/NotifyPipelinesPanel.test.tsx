@@ -308,6 +308,15 @@ describe('NotifyPipelinesPanel', () => {
 
   it('switches Telegram presets, edits custom templates with live preview, and configures advanced topic routing', async () => {
     const user = userEvent.setup();
+    installFetchRouter({
+      'POST /api/telegram/template/validate': () => ({
+        valid: true,
+        standard_errors: [],
+        rich_errors: [],
+        warnings: [],
+        previews: [],
+      }),
+    });
     const { onSaveConfig } = renderNotifyPanel();
 
     // Switch preset to detailed and open NEO Template Studio modal
@@ -316,7 +325,11 @@ describe('NotifyPipelinesPanel', () => {
     const tplBox = screen.getByLabelText(/HTML 源码/);
     await user.type(tplBox, '\n<p>custom-marker</p>');
     expect((tplBox as HTMLTextAreaElement).value).toContain('custom-marker');
-    await user.click(screen.getByRole('button', { name: '应用模板' }));
+    const applyBtn = screen.getByRole('button', { name: '应用模板' });
+    await waitFor(() => {
+      expect(applyBtn).not.toBeDisabled();
+    });
+    await user.click(applyBtn);
 
     // Expand advanced settings and configure default topic thread ID & aggregate window
     await user.click(screen.getByRole('button', { name: /高级发送、防抖聚合与话题路由/ }));
