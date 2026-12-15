@@ -16,6 +16,34 @@ import type {
 } from '../types/filemanager';
 import { type ApiRequestOptions, req } from './client';
 
+export type FmArchiveFormat = 'zip' | 'zip_store' | 'tar_gz' | 'tar';
+
+export const FM_ARCHIVE_FORMATS: Array<{
+  value: FmArchiveFormat;
+  label: string;
+  ext: string;
+  hint: string;
+}> = [
+  { value: 'zip', label: 'ZIP 标准压缩', ext: '.zip', hint: '通用兼容，适合字幕/NFO/STRM' },
+  {
+    value: 'zip_store',
+    label: 'ZIP 无压缩（极速）',
+    ext: '.zip',
+    hint: '零压缩开销，适合视频/图片',
+  },
+  { value: 'tar_gz', label: 'TAR.GZ 压缩归档', ext: '.tar.gz', hint: 'Linux / NAS 常用高压缩归档' },
+  { value: 'tar', label: 'TAR 原始归档', ext: '.tar', hint: '流式极速归档，无压缩开销' },
+];
+
+export interface FmDownloadArchivePrepareResp {
+  token: string;
+  download_url: string;
+  filename: string;
+  format: FmArchiveFormat;
+  file_count: number;
+  total_bytes: number;
+}
+
 function fmSync(payload: FmSyncSelectedReq) {
   return req<FmSyncSelectedResp>('/api/fm/sync', {
     method: 'POST',
@@ -162,6 +190,22 @@ export const fileManagerApi = {
     if (params.drive_id) sp.set('drive_id', params.drive_id);
     return `/api/fm/raw?${sp.toString()}`;
   },
+  fmDownloadUrl: (params: { medium: string; drive_id?: string; item_id: string }) => {
+    const sp = new URLSearchParams({ medium: params.medium, item_id: params.item_id });
+    if (params.drive_id) sp.set('drive_id', params.drive_id);
+    return `/api/fm/download?${sp.toString()}`;
+  },
+  fmPrepareArchive: (payload: {
+    medium: string;
+    drive_id?: string;
+    item_ids: string[];
+    format: FmArchiveFormat;
+    archive_name?: string;
+  }) =>
+    req<FmDownloadArchivePrepareResp>('/api/fm/download-archive/prepare', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
   fmSync,
   fmGenerateStrm: fmSync,
   fmCompareStrm: (payload: {

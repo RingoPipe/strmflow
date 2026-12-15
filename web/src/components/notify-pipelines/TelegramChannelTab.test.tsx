@@ -56,4 +56,34 @@ describe('TelegramChannelTab', () => {
     });
     expect(axeResults.violations).toEqual([]);
   });
+
+  it('switches between Rich Message, Standard Message, and Plain modes and updates preview', async () => {
+    const user = userEvent.setup();
+    let latest: TelegramConfig = {
+      ...makeConfig().telegram,
+      parse_mode: 'standard',
+      template_preset: 'detailed',
+    };
+
+    function Harness() {
+      const [value, setValue] = useState<TelegramConfig>(latest);
+      latest = value;
+      return <TelegramChannelTab value={value} onChange={setValue} />;
+    }
+
+    render(<Harness />);
+    const modeSelect = screen.getByLabelText('Telegram 消息格式');
+
+    await user.selectOptions(modeSelect, 'rich');
+    expect(latest.parse_mode).toBe('rich');
+    expect(screen.getByText('RICH')).toBeInTheDocument();
+    expect(screen.getByRole('table')).toBeInTheDocument();
+
+    await user.selectOptions(modeSelect, 'standard');
+    expect(latest.parse_mode).toBe('standard');
+    expect(screen.getByText('BOT')).toBeInTheDocument();
+
+    await user.selectOptions(modeSelect, 'plain');
+    expect(latest.parse_mode).toBe('plain');
+  });
 });

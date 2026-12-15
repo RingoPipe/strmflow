@@ -1,10 +1,13 @@
 import { useEffect, useRef, type ReactNode } from 'react';
 import * as DropdownMenu from '@radix-ui/react-dropdown-menu';
 import {
+  Archive,
   ArrowLeftRight,
   CheckSquare,
+  ChevronRight,
   ClipboardCopy,
   Copy,
+  Download,
   Edit3,
   Eye,
   FolderOpen,
@@ -18,6 +21,7 @@ import {
   Wand2,
   Wrench,
 } from 'lucide-react';
+import { FM_ARCHIVE_FORMATS } from '../../api/filemanager';
 import type { ContextMenuState } from './fileManagerTypes';
 import type { FilePaneController } from './hooks/useFilePaneState';
 
@@ -70,6 +74,8 @@ export function FilePaneContextMenu({ ctrl }: FilePaneContextMenuProps) {
     handleNotifyRefresh,
     handleCopyPath,
     handleDelete,
+    handleDownloadDirect,
+    handleDownloadArchive,
     refreshCurrent,
     setMkdirName,
     setShowMkdir,
@@ -188,6 +194,62 @@ export function FilePaneContextMenu({ ctrl }: FilePaneContextMenuProps) {
                   已选 {selectedItems.length} 项批量操作
                 </div>
               )}
+
+              {(() => {
+                const targets = selectedItems.length > 0 ? selectedItems : [activeMenu.targetEntry];
+                const canDirect = targets.length <= 5 && targets.every((item) => !item.is_dir);
+                return (
+                  <>
+                    {canDirect && (
+                      <MenuItem
+                        onSelect={() => {
+                          onClose(false);
+                          void handleDownloadDirect(targets);
+                        }}
+                        className={defaultItemCls}
+                      >
+                        <Download
+                          className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400"
+                          aria-hidden="true"
+                        />
+                        {targets.length === 1 ? '下载文件' : `直接下载 (${targets.length} 个)`}
+                      </MenuItem>
+                    )}
+                    <DropdownMenu.Sub>
+                      <DropdownMenu.SubTrigger className={defaultItemBetweenCls}>
+                        <span className="inline-flex items-center gap-2">
+                          <Archive
+                            className="h-3.5 w-3.5 text-blue-600 dark:text-sky-400"
+                            aria-hidden="true"
+                          />
+                          打包下载
+                        </span>
+                        <ChevronRight className="h-3.5 w-3.5 opacity-60" aria-hidden="true" />
+                      </DropdownMenu.SubTrigger>
+                      <DropdownMenu.Portal>
+                        <DropdownMenu.SubContent
+                          sideOffset={4}
+                          className="z-[95] w-52 rounded-xl border border-border-subtle surface-elevated shadow-popover py-1.5 text-xs text-ink-primary"
+                        >
+                          {FM_ARCHIVE_FORMATS.map((fmt) => (
+                            <DropdownMenu.Item
+                              key={fmt.value}
+                              onSelect={() => {
+                                onClose(false);
+                                void handleDownloadArchive(targets, fmt.value);
+                              }}
+                              className={defaultItemBetweenCls}
+                            >
+                              <span>{fmt.label}</span>
+                              <code className="text-[10px] text-ink-muted">{fmt.ext}</code>
+                            </DropdownMenu.Item>
+                          ))}
+                        </DropdownMenu.SubContent>
+                      </DropdownMenu.Portal>
+                    </DropdownMenu.Sub>
+                  </>
+                );
+              })()}
 
               {isGdrive && (
                 <MenuItem

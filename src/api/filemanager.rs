@@ -8,8 +8,47 @@ use axum::{
     routing::{delete, get, post, put},
     Json, Router,
 };
+use parking_lot::Mutex;
+use percent_encoding::{utf8_percent_encode, NON_ALPHANUMERIC};
 use serde_json::json;
+use std::collections::HashMap;
+use std::sync::OnceLock;
+use std::time::{Duration, Instant};
 use uuid::Uuid;
+
+struct PendingArchiveToken {
+    plan: filemanager::PreparedArchivePlan,
+    expires_at: Instant,
+}
+
+fn archive_token_store() -> &'static Mutex<HashMap<String, PendingArchiveToken>> {
+    static STORE: OnceLock<Mutex<HashMap<String, PendingArchiveToken>>> = OnceLock::new();
+    STORE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn build_attachment_disposition(filename: &str) -> HeaderValue {
+    let ascii_fallback: String = filename
+        .chars()
+        .map(|c| {
+            if c.is_ascii_graphic() && !matches!(c, '"' | '\\' | ';') {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    let encoded = utf8_percent_encode(filename, NON_ALPHANUMERIC).to_string();
+    let value = format!(
+        "attachment; filename=\"{}\"; filename*=UTF-8''{}",
+        if ascii_fallback.is_empty() {
+            "download.bin".to_string()
+        } else {
+            ascii_fallback
+        },
+        encoded
+    );
+    HeaderValue::from_str(&value).unwrap_or_else(|_| HeaderValue::from_static("attachment"))
+}
 
 pub(super) fn router() -> Router<ApiState> {
     Router::new()
@@ -29,6 +68,9 @@ pub(super) fn router() -> Router<ApiState> {
         .route("/fm/preview", get(fm_preview))
         .route("/fm/file-content", put(fm_save_content))
         .route("/fm/raw", get(fm_raw_file))
+        .route("/fm/download", get(fm_download_file))
+        .route("/fm/download-archive/prepare", post(fm_prepare_archive))
+        .route("/fm/download-archive/:token", get(fm_download_archive))
         .route("/fm/sync", post(fm_sync_selected))
         .route("/fm/generate-strm", post(fm_sync_selected))
         .route("/fm/compare-strm", post(fm_compare_strm))
@@ -262,6 +304,101 @@ async fn fm_raw_file(
         }
         Err(e) => fm_err(e).into_response(),
     }
+}
+
+async fn fm_download_file(
+    State(st): State<ApiState>,
+    Query(q): Query<filemanager::FmPreviewQuery>,
+) -> Response {
+    match filemanager::open_download_stream(&st.coord, &q).await {
+        Ok(dl) => {
+            let mut resp = (
+                [
+                    (header::CONTENT_TYPE, dl.content_type),
+                    (header::CACHE_CONTROL, "no-store".to_string()),
+                    (header::X_CONTENT_TYPE_OPTIONS, "nosniff".to_string()),
+                    (header::CONTENT_SECURITY_POLICY, RAW_FILE_CSP.to_string()),
+                ],
+                dl.body,
+            )
+                .into_response();
+            resp.headers_mut().insert(
+                header::CONTENT_DISPOSITION,
+                build_attachment_disposition(&dl.filename),
+            );
+            if let Some(len) = dl.content_length {
+                if let Ok(hv) = HeaderValue::from_str(&len.to_string()) {
+                    resp.headers_mut().insert(header::CONTENT_LENGTH, hv);
+                }
+            }
+            resp
+        }
+        Err(e) => fm_err(e).into_response(),
+    }
+}
+
+async fn fm_prepare_archive(
+    State(st): State<ApiState>,
+    Json(req): Json<filemanager::FmDownloadArchiveReq>,
+) -> ApiResult<filemanager::FmDownloadArchivePrepareResp> {
+    let plan = filemanager::prepare_archive_plan(&st.coord, &req)
+        .await
+        .map_err(fm_err)?;
+    let token = Uuid::new_v4().simple().to_string();
+    let resp = filemanager::FmDownloadArchivePrepareResp {
+        download_url: format!("/api/fm/download-archive/{}", token),
+        token: token.clone(),
+        filename: plan.filename.clone(),
+        format: plan.format.code().to_string(),
+        file_count: plan.file_count,
+        total_bytes: plan.total_bytes,
+    };
+    let now = Instant::now();
+    let mut store = archive_token_store().lock();
+    store.retain(|_, v| v.expires_at > now);
+    store.insert(
+        token,
+        PendingArchiveToken {
+            plan,
+            expires_at: now + Duration::from_secs(120),
+        },
+    );
+    Ok(Json(resp))
+}
+
+async fn fm_download_archive(
+    State(st): State<ApiState>,
+    AxumPath(token): AxumPath<String>,
+) -> Response {
+    let now = Instant::now();
+    let plan_opt = {
+        let mut store = archive_token_store().lock();
+        store.retain(|_, v| v.expires_at > now);
+        store.remove(&token).map(|p| p.plan)
+    };
+    let Some(plan) = plan_opt else {
+        return err_resp(
+            StatusCode::NOT_FOUND,
+            "下载链接已失效或已使用，请重新发起打包",
+        )
+        .into_response();
+    };
+    let dl = filemanager::stream_prepared_archive(st.coord.clone(), plan);
+    let mut resp = (
+        [
+            (header::CONTENT_TYPE, dl.content_type),
+            (header::CACHE_CONTROL, "no-store".to_string()),
+            (header::X_CONTENT_TYPE_OPTIONS, "nosniff".to_string()),
+            (header::CONTENT_SECURITY_POLICY, RAW_FILE_CSP.to_string()),
+        ],
+        dl.body,
+    )
+        .into_response();
+    resp.headers_mut().insert(
+        header::CONTENT_DISPOSITION,
+        build_attachment_disposition(&dl.filename),
+    );
+    resp
 }
 
 async fn fm_sync_selected(

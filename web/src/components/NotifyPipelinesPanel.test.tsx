@@ -310,12 +310,13 @@ describe('NotifyPipelinesPanel', () => {
     const user = userEvent.setup();
     const { onSaveConfig } = renderNotifyPanel();
 
-    // Switch preset to detailed and open custom template editor
+    // Switch preset to detailed and open NEO Template Studio modal
     await user.click(screen.getByRole('button', { name: /完整详情/ }));
-    await user.click(screen.getByRole('button', { name: '自定义模板' }));
-    const tplBox = screen.getByLabelText('自定义 Telegram HTML 模板');
-    await user.click(screen.getByRole('button', { name: '任务名' }));
-    expect((tplBox as HTMLTextAreaElement).value).toContain('{{task_name}}');
+    await user.click(screen.getByRole('button', { name: /打开模板工作台/ }));
+    const tplBox = screen.getByLabelText(/HTML 源码/);
+    await user.type(tplBox, '\n<p>custom-marker</p>');
+    expect((tplBox as HTMLTextAreaElement).value).toContain('custom-marker');
+    await user.click(screen.getByRole('button', { name: '应用模板' }));
 
     // Expand advanced settings and configure default topic thread ID & aggregate window
     await user.click(screen.getByRole('button', { name: /高级发送、防抖聚合与话题路由/ }));
@@ -328,7 +329,11 @@ describe('NotifyPipelinesPanel', () => {
     });
     const saved = (onSaveConfig as ReturnType<typeof vi.fn>).mock.calls[0][0] as AppConfig;
     expect(saved.telegram.template_preset).toBe('detailed');
-    expect(saved.telegram.custom_templates?.realtime_strm).toContain('{{task_name}}');
+    const savedCustom =
+      saved.telegram.custom_rich_templates?.realtime_strm ||
+      saved.telegram.custom_templates?.realtime_strm ||
+      '';
+    expect(savedCustom).toContain('custom-marker');
     expect(saved.telegram.message_thread_id).toBe(88);
     expect(saved.telegram.disable_notification).toBe(true);
   });

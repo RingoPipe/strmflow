@@ -57,6 +57,7 @@ export function FilePaneTable({ ctrl }: { ctrl: FilePaneController }) {
     handleStartRename,
     handleOpenEntry,
     handleDelete,
+    handleDownloadDirect,
     ctxMenu,
     closeContextMenu,
     openRowContextMenu,
@@ -117,6 +118,8 @@ export function FilePaneTable({ ctrl }: { ctrl: FilePaneController }) {
       measureElement: rowVirtualizer.measureElement,
       onRowSelect: handleRowSelect,
       onOpenEntry: handleOpenEntry,
+      onDownloadEntry: (entry: (typeof displayedEntries)[number]) =>
+        void handleDownloadDirect([entry]),
       onStartRename: handleStartRename,
       onDeleteEntry: handleDelete,
       onOpenRowContextMenu: openRowContextMenu,
@@ -132,6 +135,7 @@ export function FilePaneTable({ ctrl }: { ctrl: FilePaneController }) {
       rowVirtualizer.measureElement,
       handleRowSelect,
       handleOpenEntry,
+      handleDownloadDirect,
       handleStartRename,
       handleDelete,
       openRowContextMenu,
@@ -169,7 +173,7 @@ export function FilePaneTable({ ctrl }: { ctrl: FilePaneController }) {
         <ScrollableTable
           ref={scrollContainerRef}
           label="文件列表"
-          tableClassName="w-full min-w-[520px] table-fixed border-collapse text-left"
+          tableClassName="w-full min-w-[580px] table-fixed border-collapse text-left"
           onContextMenu={openBlankContextMenu}
           onKeyDown={(e) => {
             if ((e.shiftKey && e.key === 'F10') || e.key === 'ContextMenu') {
@@ -252,7 +256,7 @@ export function FilePaneTable({ ctrl }: { ctrl: FilePaneController }) {
                   </button>
                 </th>
               )}
-              <th scope="col" className="w-28 px-2.5 py-2.5 text-right whitespace-nowrap">
+              <th scope="col" className="w-44 px-3 py-2.5 text-right whitespace-nowrap">
                 操作
               </th>
             </tr>

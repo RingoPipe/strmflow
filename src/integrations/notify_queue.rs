@@ -27,13 +27,13 @@ pub(crate) enum QueuedNotifyJob {
         proxy_client: Client,
         category: String,
         title: String,
-        stats: SyncExecutionStats,
+        stats: Box<SyncExecutionStats>,
         events: Vec<DownstreamChangeEvent>,
     },
     EmbyMedia {
         cfg: AppConfig,
         proxy_client: Client,
-        card: EmbyMediaNotifyCard,
+        card: Box<EmbyMediaNotifyCard>,
     },
 }
 
@@ -113,6 +113,27 @@ pub(crate) fn merge_emby_cards(base: &mut EmbyMediaNotifyCard, incoming: &EmbyMe
     }
     if base.public_link.is_empty() && !incoming.public_link.is_empty() {
         base.public_link = incoming.public_link.clone();
+    }
+    if base.resolution.is_empty() && !incoming.resolution.is_empty() {
+        base.resolution = incoming.resolution.clone();
+    }
+    if base.media_source.is_empty() && !incoming.media_source.is_empty() {
+        base.media_source = incoming.media_source.clone();
+    }
+    if base.video_codec.is_empty() && !incoming.video_codec.is_empty() {
+        base.video_codec = incoming.video_codec.clone();
+    }
+    if base.hdr_range.is_empty() && !incoming.hdr_range.is_empty() {
+        base.hdr_range = incoming.hdr_range.clone();
+    }
+    if base.bit_depth.is_empty() && !incoming.bit_depth.is_empty() {
+        base.bit_depth = incoming.bit_depth.clone();
+    }
+    if base.audio_codec.is_empty() && !incoming.audio_codec.is_empty() {
+        base.audio_codec = incoming.audio_codec.clone();
+    }
+    if base.release_group.is_empty() && !incoming.release_group.is_empty() {
+        base.release_group = incoming.release_group.clone();
     }
     if !incoming.timestamp.is_empty() {
         base.timestamp = incoming.timestamp.clone();
@@ -231,7 +252,7 @@ pub(crate) fn enqueue_emby_media_with_debounce(
             QueuedNotifyJob::EmbyMedia {
                 cfg,
                 proxy_client,
-                card,
+                card: Box::new(card),
             },
         );
         return;
@@ -289,7 +310,7 @@ pub(crate) fn enqueue_emby_media_with_debounce(
                 QueuedNotifyJob::EmbyMedia {
                     cfg: batch.cfg,
                     proxy_client: batch.proxy_client,
-                    card: batch.card,
+                    card: Box::new(batch.card),
                 },
             );
         }

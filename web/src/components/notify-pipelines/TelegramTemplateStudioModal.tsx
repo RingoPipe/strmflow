@@ -1,0 +1,825 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  AlertCircle,
+  AlertTriangle,
+  CheckCircle2,
+  ChevronDown,
+  Code2,
+  Columns2,
+  Eye,
+  HelpCircle,
+  RefreshCw,
+  RotateCcw,
+  Send,
+  X,
+} from 'lucide-react';
+import {
+  integrationsApi,
+  type TelegramTemplateDiagnostic,
+  type TelegramTemplateValidationResult,
+} from '../../api/integrations';
+import { btnPrimaryCls, btnSecondaryCls } from '../UiPrimitives';
+import { TelegramRichPreview } from './TelegramRichPreview';
+import {
+  TELEGRAM_EVENT_SCENARIOS,
+  TELEGRAM_EVENT_VARIABLES,
+  TELEGRAM_TEMPLATE_EVENTS,
+  getPresetTemplate,
+  renderTelegramTemplatePreview,
+  type TelegramTemplateEventKey,
+} from './telegramTemplateHelpers';
+import type { NotifyToastFn, TelegramConfig } from './types';
+
+type StudioTab = 'standard' | 'rich';
+type StudioViewMode = 'code' | 'split' | 'preview';
+
+interface ToolbarAction {
+  key: string;
+  label: string;
+  title: string;
+  wrap?: [string, string];
+  insert?: string;
+  richOnly?: boolean;
+}
+
+const TOOLBAR_ACTIONS: ToolbarAction[] = [
+  { key: 'b', label: 'B', title: '加粗 <b>...</b>', wrap: ['<b>', '</b>'] },
+  { key: 'i', label: 'I', title: '斜体 <i>...</i>', wrap: ['<i>', '</i>'] },
+  { key: 'u', label: 'U', title: '下划线 <u>...</u>', wrap: ['<u>', '</u>'] },
+  { key: 's', label: 'S', title: '删除线 <s>...</s>', wrap: ['<s>', '</s>'] },
+  { key: 'code', label: '<>', title: '行内代码 <code>...</code>', wrap: ['<code>', '</code>'] },
+  {
+    key: 'mark',
+    label: '亮',
+    title: '荧光高亮 <mark>...</mark>',
+    wrap: ['<mark>', '</mark>'],
+    richOnly: true,
+  },
+  {
+    key: 'spoiler',
+    label: '隐',
+    title: '防剧透遮罩 <tg-spoiler>...</tg-spoiler>',
+    wrap: ['<tg-spoiler>', '</tg-spoiler>'],
+  },
+  {
+    key: 'a',
+    label: '🔗',
+    title: '超链接 <a href="...">...</a>',
+    wrap: ['<a href="https://example.com">', '</a>'],
+  },
+  {
+    key: 'h3',
+    label: 'H3',
+    title: '标题 <h3>...</h3>（任意 Telegram 标题级均可使用）',
+    wrap: ['<h3>', '</h3>'],
+    richOnly: true,
+  },
+  { key: 'p', label: 'P', title: '段落 <p>...</p>', wrap: ['<p>', '</p>'], richOnly: true },
+  { key: 'br', label: '↵', title: '换行 <br>', insert: '<br>', richOnly: true },
+  { key: 'hr', label: '—', title: '分隔线 <hr/>', insert: '\n<hr/>\n', richOnly: true },
+  {
+    key: 'quote',
+    label: '❝',
+    title: '引用块 <blockquote expandable>...</blockquote>',
+    wrap: ['<blockquote expandable>', '</blockquote>'],
+  },
+  {
+    key: 'table',
+    label: '⊞',
+    title: '紧凑双列表格 <table bordered striped compact>（可自由扩展列数）',
+    insert:
+      '\n<table bordered striped compact>\n<tr><td>⚙️\u00A0字段1</td><td><b>值1</b></td></tr>\n<tr><td>🎞️\u00A0字段2</td><td><code>值2</code></td></tr>\n</table>\n',
+    richOnly: true,
+  },
+  {
+    key: 'details',
+    label: '⌄',
+    title: '可折叠明细 <details><summary>...</summary>...</details>',
+    insert: '\n<details><summary>📁 展开详情</summary>\n<p>明细内容</p>\n</details>\n',
+    richOnly: true,
+  },
+  {
+    key: 'diff',
+    label: '±',
+    title: 'Diff 语法高亮代码块',
+    insert: '\n<pre><code class="language-diff">+ 新增项\n- 删除项</code></pre>\n',
+  },
+  {
+    key: 'time',
+    label: '🕒',
+    title: '本地时区时间 <tg-time>',
+    insert: '{{timestamp_html}}',
+  },
+  {
+    key: 'btn',
+    label: '🔘',
+    title: '内置按钮行 <tg-button-row>',
+    insert:
+      '\n<tg-button-row><tg-button type="url" style="primary" url="https://example.com">打开链接</tg-button></tg-button-row>\n',
+    richOnly: true,
+  },
+  {
+    key: 'if',
+    label: 'if',
+    title: '条件渲染块 {{#if var}}...{{else}}...{{/if}}',
+    wrap: ['{{#if rating}}', '{{else}}-{{/if}}'],
+  },
+];
+
+export function TelegramTemplateStudioModal({
+  open,
+  event,
+  initialTab,
+  telegramConfig,
+  onApply,
+  onClose,
+  notify,
+}: {
+  open: boolean;
+  event: TelegramTemplateEventKey;
+  initialTab: StudioTab;
+  telegramConfig: TelegramConfig;
+  onApply: (next: { standardTemplate: string; richHtml: string }) => void;
+  onClose: () => void;
+  notify?: NotifyToastFn;
+}) {
+  const preset = telegramConfig.template_preset || 'compact';
+  const eventMeta =
+    TELEGRAM_TEMPLATE_EVENTS.find((e) => e.key === event) ?? TELEGRAM_TEMPLATE_EVENTS[0];
+  const scenarios = TELEGRAM_EVENT_SCENARIOS[event];
+  const variables = TELEGRAM_EVENT_VARIABLES[event];
+
+  const defaultStd = useMemo(() => getPresetTemplate(preset, event, 'standard'), [preset, event]);
+  const defaultRich = useMemo(() => getPresetTemplate(preset, event, 'rich'), [preset, event]);
+
+  const savedStd = telegramConfig.custom_templates?.[event] ?? '';
+  const savedRich = telegramConfig.custom_rich_templates?.[event] ?? '';
+
+  const [activeTab, setActiveTab] = useState<StudioTab>(initialTab);
+  const [viewMode, setViewMode] = useState<StudioViewMode>('split');
+  const [scenarioKey, setScenarioKey] = useState<string>(scenarios[0]?.key ?? 'single');
+  const [stdDraft, setStdDraft] = useState<string>(savedStd || defaultStd);
+  const [richDraft, setRichDraft] = useState<string>(savedRich || defaultRich);
+  const [showVarMenu, setShowVarMenu] = useState(false);
+  const [showSyntaxHelp, setShowSyntaxHelp] = useState(false);
+  const [transpiling, setTranspiling] = useState(false);
+  const [testingScenario, setTestingScenario] = useState('');
+  const [validating, setValidating] = useState(false);
+  const [validation, setValidation] = useState<TelegramTemplateValidationResult | null>(null);
+
+  const editorRef = useRef<HTMLTextAreaElement | null>(null);
+  const gutterRef = useRef<HTMLDivElement | null>(null);
+  const varMenuRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (!open) return;
+    setActiveTab(initialTab);
+    setScenarioKey(TELEGRAM_EVENT_SCENARIOS[event][0]?.key ?? 'single');
+    setStdDraft((telegramConfig.custom_templates?.[event] ?? '').trim() || defaultStd);
+    setRichDraft((telegramConfig.custom_rich_templates?.[event] ?? '').trim() || defaultRich);
+    setShowVarMenu(false);
+    setShowSyntaxHelp(false);
+  }, [
+    open,
+    event,
+    initialTab,
+    defaultStd,
+    defaultRich,
+    telegramConfig.custom_templates,
+    telegramConfig.custom_rich_templates,
+  ]);
+
+  useEffect(() => {
+    if (!showVarMenu) return;
+    const onDocClick = (e: MouseEvent) => {
+      if (varMenuRef.current && !varMenuRef.current.contains(e.target as Node)) {
+        setShowVarMenu(false);
+      }
+    };
+    document.addEventListener('mousedown', onDocClick);
+    return () => document.removeEventListener('mousedown', onDocClick);
+  }, [showVarMenu]);
+
+  useEffect(() => {
+    if (!open) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        if (showVarMenu) {
+          setShowVarMenu(false);
+        } else if (showSyntaxHelp) {
+          setShowSyntaxHelp(false);
+        } else {
+          onClose();
+        }
+      }
+    };
+    document.addEventListener('keydown', onKeyDown);
+    return () => document.removeEventListener('keydown', onKeyDown);
+  }, [open, showVarMenu, showSyntaxHelp, onClose]);
+
+  useEffect(() => {
+    if (!open) return;
+    let cancelled = false;
+    setValidating(true);
+    const timer = window.setTimeout(async () => {
+      try {
+        const res = await integrationsApi.validateTelegramTemplate({
+          event,
+          preset,
+          standard_template: stdDraft,
+          rich_html: richDraft,
+        });
+        if (!cancelled) setValidation(res);
+      } catch {
+        if (!cancelled) setValidation(null);
+      } finally {
+        if (!cancelled) setValidating(false);
+      }
+    }, 280);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [open, event, preset, stdDraft, richDraft]);
+
+  const currentCode = activeTab === 'rich' ? richDraft : stdDraft;
+  const setCurrentCode = useCallback(
+    (next: string) => {
+      if (activeTab === 'rich') {
+        setRichDraft(next);
+      } else {
+        setStdDraft(next);
+      }
+    },
+    [activeTab]
+  );
+
+  const lineCount = useMemo(() => Math.max(12, currentCode.split('\n').length), [currentCode]);
+
+  const groupedVariables = useMemo(() => {
+    const groups = new Map<string, typeof variables>();
+    for (const v of variables) {
+      const list = groups.get(v.group) ?? [];
+      list.push(v);
+      groups.set(v.group, list);
+    }
+    return [...groups.entries()];
+  }, [variables]);
+
+  const activeScenario = useMemo(
+    () => scenarios.find((s) => s.key === scenarioKey) ?? scenarios[0],
+    [scenarios, scenarioKey]
+  );
+
+  const livePreviewHtml = useMemo(() => {
+    const remotePreview = validation?.previews.find((p) => p.scenario === activeScenario.key);
+    if (remotePreview) {
+      return activeTab === 'rich' ? remotePreview.rich_html : remotePreview.standard_html;
+    }
+    return renderTelegramTemplatePreview(currentCode, event, activeScenario.key);
+  }, [validation, activeScenario, activeTab, currentCode, event]);
+
+  const activeErrors = useMemo<TelegramTemplateDiagnostic[]>(() => {
+    if (!validation) return [];
+    return activeTab === 'rich' ? validation.rich_errors : validation.standard_errors;
+  }, [validation, activeTab]);
+
+  const activeWarnings = useMemo<TelegramTemplateDiagnostic[]>(() => {
+    if (!validation) return [];
+    return validation.warnings.filter((w) => !w.target || w.target === activeTab);
+  }, [validation, activeTab]);
+
+  const applyEditAtCursor = (action: { wrap?: [string, string]; insert?: string }) => {
+    const el = editorRef.current;
+    const text = currentCode;
+    if (el && typeof el.selectionStart === 'number' && typeof el.selectionEnd === 'number') {
+      const start = el.selectionStart;
+      const end = el.selectionEnd;
+      const selected = text.slice(start, end);
+      let replacement = '';
+      let cursorStart = start;
+      let cursorEnd = start;
+      if (action.wrap) {
+        const [prefix, suffix] = action.wrap;
+        const inner = selected || '内容';
+        replacement = `${prefix}${inner}${suffix}`;
+        cursorStart = start + prefix.length;
+        cursorEnd = cursorStart + inner.length;
+      } else if (action.insert) {
+        replacement = action.insert;
+        cursorStart = start + replacement.length;
+        cursorEnd = cursorStart;
+      }
+      const next = `${text.slice(0, start)}${replacement}${text.slice(end)}`;
+      setCurrentCode(next);
+      window.requestAnimationFrame(() => {
+        el.focus();
+        el.setSelectionRange(cursorStart, cursorEnd);
+      });
+      return;
+    }
+    if (action.wrap) {
+      setCurrentCode(`${text}${action.wrap[0]}内容${action.wrap[1]}`);
+    } else if (action.insert) {
+      setCurrentCode(`${text}${action.insert}`);
+    }
+  };
+
+  const jumpToLine = (line: number) => {
+    const el = editorRef.current;
+    if (!el) return;
+    const lines = currentCode.split('\n');
+    const targetIdx = Math.max(0, Math.min(line - 1, lines.length - 1));
+    let offset = 0;
+    for (let i = 0; i < targetIdx; i++) {
+      offset += lines[i].length + 1;
+    }
+    el.focus();
+    el.setSelectionRange(offset, offset + (lines[targetIdx]?.length ?? 0));
+  };
+
+  const handleTranspile = async () => {
+    setTranspiling(true);
+    try {
+      const res = await integrationsApi.transpileTelegramTemplate({
+        event,
+        standard_template: stdDraft,
+      });
+      setRichDraft(res.rich_html);
+      setActiveTab('rich');
+      notify?.('success', '已按普通模板重新转译为 Rich Message HTML');
+    } catch (e) {
+      notify?.('error', e instanceof Error ? e.message : '转译失败');
+    } finally {
+      setTranspiling(false);
+    }
+  };
+
+  const handleSendTest = async (scenario: string) => {
+    setTestingScenario(scenario);
+    try {
+      const nextCustomStd = { ...(telegramConfig.custom_templates ?? {}) };
+      if (stdDraft.trim() === defaultStd.trim()) {
+        delete nextCustomStd[event];
+      } else {
+        nextCustomStd[event] = stdDraft;
+      }
+      const nextCustomRich = { ...(telegramConfig.custom_rich_templates ?? {}) };
+      if (richDraft.trim() === defaultRich.trim()) {
+        delete nextCustomRich[event];
+      } else {
+        nextCustomRich[event] = richDraft;
+      }
+      const res = await integrationsApi.testTelegramTemplate({
+        event,
+        scenario,
+        mode: activeTab === 'rich' ? 'rich' : 'standard',
+        telegram: {
+          ...telegramConfig,
+          custom_templates: nextCustomStd,
+          custom_rich_templates: nextCustomRich,
+        },
+      });
+      notify?.('success', res.message);
+    } catch (e) {
+      notify?.('error', e instanceof Error ? e.message : '发送测试消息失败');
+    } finally {
+      setTestingScenario('');
+    }
+  };
+
+  const handleResetCurrent = () => {
+    if (activeTab === 'rich') {
+      setRichDraft(defaultRich);
+    } else {
+      setStdDraft(defaultStd);
+    }
+    notify?.('info', `已恢复「${activeTab === 'rich' ? 'Rich Message' : '普通模板'}」预设默认`);
+  };
+
+  const handleSave = () => {
+    if (validation && !validation.valid) {
+      const total = validation.standard_errors.length + validation.rich_errors.length;
+      notify?.('error', `当前模板存在 ${total} 处语法错误，请修正后再保存`);
+      if (validation.rich_errors.length > 0 && activeTab !== 'rich') {
+        setActiveTab('rich');
+      } else if (validation.standard_errors.length > 0 && activeTab !== 'standard') {
+        setActiveTab('standard');
+      }
+      return;
+    }
+    onApply({
+      standardTemplate: stdDraft.trim() === defaultStd.trim() ? '' : stdDraft,
+      richHtml: richDraft.trim() === defaultRich.trim() ? '' : richDraft,
+    });
+    onClose();
+  };
+
+  if (!open) return null;
+
+  const visibleTools = TOOLBAR_ACTIONS.filter((t) => activeTab === 'rich' || !t.richOnly);
+  const stdCustomized = stdDraft.trim() !== defaultStd.trim();
+  const richCustomized = richDraft.trim() !== defaultRich.trim();
+  const totalErrors =
+    (validation?.standard_errors.length ?? 0) + (validation?.rich_errors.length ?? 0);
+
+  return (
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 backdrop-blur-[2px] p-2 sm:p-4"
+      role="dialog"
+      aria-modal="true"
+      aria-label={`通知模板工作台 - ${eventMeta.label}`}
+      onMouseDown={(e) => {
+        if (e.target === e.currentTarget) onClose();
+      }}
+    >
+      <div className="flex h-[90vh] max-h-[860px] w-full max-w-[1240px] flex-col overflow-hidden rounded-2xl border border-border-subtle bg-surface-card shadow-2xl">
+        <div className="flex items-center justify-between gap-3 border-b border-border-subtle px-4 py-3 sm:px-5">
+          <div className="flex items-center gap-3 min-w-0">
+            <span className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-blue-500/12 text-blue-600 dark:text-sky-400">
+              <Code2 className="h-4.5 w-4.5" />
+            </span>
+            <div className="min-w-0">
+              <div className="text-sm font-semibold text-ink-primary truncate">通知模板工作台</div>
+              <div className="text-[11px] text-ink-muted truncate">
+                {eventMeta.label} · {eventMeta.subtitle}
+              </div>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="关闭模板工作台"
+            className="inline-flex h-8 w-8 items-center justify-center rounded-lg text-ink-muted hover:bg-surface-subtle hover:text-ink-primary transition-colors"
+          >
+            <X className="h-4 w-4" />
+          </button>
+        </div>
+
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border-subtle bg-surface-subtle/40 px-4 py-2 sm:px-5">
+          <div className="inline-flex items-center rounded-lg border border-border-subtle bg-surface-canvas p-0.5">
+            <button
+              type="button"
+              onClick={() => setActiveTab('standard')}
+              className={`rounded-md px-3 py-1 text-xs font-medium transition-colors ${
+                activeTab === 'standard'
+                  ? 'bg-surface-card text-ink-primary shadow-2xs'
+                  : 'text-ink-muted hover:text-ink-primary'
+              }`}
+            >
+              普通模板
+              {stdCustomized && <span className="ml-1 text-blue-500">•</span>}
+            </button>
+            <button
+              type="button"
+              onClick={() => setActiveTab('rich')}
+              className={`rounded-md px-3 py-1 text-xs font-medium transition-colors ${
+                activeTab === 'rich'
+                  ? 'bg-surface-card text-ink-primary shadow-2xs'
+                  : 'text-ink-muted hover:text-ink-primary'
+              }`}
+            >
+              Rich Message
+              {richCustomized && <span className="ml-1 text-blue-500">•</span>}
+            </button>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              disabled={transpiling}
+              onClick={() => void handleTranspile()}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-border-subtle bg-surface-card px-2.5 py-1 text-xs font-medium text-ink-secondary hover:border-blue-400/60 hover:text-ink-primary transition-colors disabled:opacity-50"
+            >
+              <RefreshCw className={`h-3.5 w-3.5 ${transpiling ? 'animate-spin' : ''}`} />
+              按普通模板重新转译
+            </button>
+            <button
+              type="button"
+              onClick={() => setShowSyntaxHelp((v) => !v)}
+              className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1 text-xs font-medium transition-colors ${
+                showSyntaxHelp
+                  ? 'border-blue-500/60 bg-blue-500/10 text-ink-info'
+                  : 'border-border-subtle bg-surface-card text-ink-secondary hover:text-ink-primary'
+              }`}
+            >
+              <HelpCircle className="h-3.5 w-3.5" />
+              语法说明
+            </button>
+          </div>
+        </div>
+
+        {showSyntaxHelp && (
+          <div className="border-b border-border-subtle bg-blue-500/[0.05] px-4 py-2.5 text-[11.5px] leading-relaxed text-ink-secondary sm:px-5">
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+              <div>
+                <div className="font-semibold text-ink-primary mb-0.5">条件与变量语法</div>
+                <div>
+                  使用 <code>{'{{变量名}}'}</code> 输出参数（普通变量自动 HTML 转义，带{' '}
+                  <code>_html</code> 后缀变量直接输出结构）；条件判断支持嵌套{' '}
+                  <code>{'{{#if 变量}}...{{else}}...{{/if}}'}</code>。
+                </div>
+              </div>
+              <div>
+                <div className="font-semibold text-ink-primary mb-0.5">Rich Message 全量元素</div>
+                <div>
+                  支持全部 Bot API 10.1+ 元素：<code>&lt;p&gt;</code>、
+                  <code>&lt;h1&gt;–&lt;h6&gt;</code>、
+                  <code>&lt;table bordered striped compact&gt;</code>（含 <code>colspan</code>）、
+                  <code>&lt;details&gt;/&lt;summary&gt;</code>、
+                  <code>&lt;pre&gt;&lt;code class=&quot;language-diff&quot;&gt;</code>、
+                  <code>&lt;mark&gt;</code>、<code>&lt;tg-spoiler&gt;</code>、
+                  <code>&lt;tg-time&gt;</code>、<code>&lt;tg-button-row&gt;</code>、
+                  <code>&lt;blockquote&gt;</code>、<code>&lt;footer&gt;</code>。
+                </div>
+              </div>
+              <div>
+                <div className="font-semibold text-ink-primary mb-0.5">手机端防折行技巧</div>
+                <div>
+                  表格左列图标与文字间使用不间断空格 <code>\u00A0</code>
+                  （工具栏插入的表格已自带），避免窄屏折成两行；单格 <code>&lt;td&gt;</code>{' '}
+                  内不可嵌套 <code>&lt;p&gt;</code>/<code>&lt;table&gt;</code> 等块级标签。
+                </div>
+              </div>
+            </div>
+          </div>
+        )}
+
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border-subtle px-4 py-2 sm:px-5">
+          <div className="flex flex-wrap items-center gap-1">
+            {visibleTools.map((tool) => (
+              <button
+                key={tool.key}
+                type="button"
+                title={tool.title}
+                onClick={() => applyEditAtCursor(tool)}
+                className="inline-flex h-7 min-w-[28px] items-center justify-center rounded-md border border-transparent px-1.5 font-mono text-xs font-medium text-ink-secondary hover:border-border-subtle hover:bg-surface-subtle hover:text-ink-primary transition-colors"
+              >
+                {tool.label}
+              </button>
+            ))}
+
+            <div className="mx-1 h-4 w-px bg-border-subtle" />
+
+            <div className="relative" ref={varMenuRef}>
+              <button
+                type="button"
+                onClick={() => setShowVarMenu((v) => !v)}
+                className="inline-flex h-7 items-center gap-1 rounded-md border border-border-subtle bg-surface-subtle/70 px-2.5 text-xs font-medium text-ink-info hover:border-blue-400/60 transition-colors"
+              >
+                <span className="font-mono">{'{x}'}</span>
+                插入变量
+                <ChevronDown className="h-3 w-3" />
+              </button>
+
+              {showVarMenu && (
+                <div className="absolute left-0 top-full z-30 mt-1.5 w-[340px] max-h-[360px] overflow-y-auto rounded-xl border border-border-subtle bg-surface-card p-2 shadow-xl">
+                  <div className="space-y-2.5">
+                    {groupedVariables.map(([groupName, items]) => (
+                      <div key={groupName}>
+                        <div className="px-2 py-1 text-[10.5px] font-semibold uppercase tracking-wider text-ink-muted">
+                          {groupName}
+                        </div>
+                        <div className="space-y-0.5">
+                          {items.map((v) => (
+                            <button
+                              key={v.token}
+                              type="button"
+                              onClick={() => {
+                                applyEditAtCursor({ insert: v.token });
+                                setShowVarMenu(false);
+                              }}
+                              className="flex w-full items-start justify-between gap-2 rounded-lg px-2 py-1.5 text-left hover:bg-surface-subtle transition-colors"
+                            >
+                              <div className="min-w-0">
+                                <div className="text-xs font-medium text-ink-primary">
+                                  {v.label}
+                                </div>
+                                <div className="text-[10.5px] text-ink-muted truncate">
+                                  {v.desc}
+                                </div>
+                              </div>
+                              <code className="shrink-0 rounded bg-surface-canvas px-1.5 py-0.5 font-mono text-[10.5px] text-ink-info">
+                                {v.token}
+                              </code>
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+            </div>
+          </div>
+
+          <div className="inline-flex items-center rounded-lg border border-border-subtle bg-surface-canvas p-0.5">
+            {(
+              [
+                { key: 'code', label: '源码', Icon: Code2 },
+                { key: 'split', label: '分屏', Icon: Columns2 },
+                { key: 'preview', label: '预览', Icon: Eye },
+              ] as const
+            ).map(({ key, label, Icon }) => (
+              <button
+                key={key}
+                type="button"
+                onClick={() => setViewMode(key)}
+                className={`inline-flex items-center gap-1 rounded-md px-2.5 py-1 text-xs font-medium transition-colors ${
+                  viewMode === key
+                    ? 'bg-surface-card text-ink-primary shadow-2xs'
+                    : 'text-ink-muted hover:text-ink-primary'
+                }`}
+              >
+                <Icon className="h-3 w-3" />
+                {label}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        <div className="flex-1 min-h-0 flex flex-col lg:flex-row overflow-hidden">
+          {viewMode !== 'preview' && (
+            <div
+              className={`flex flex-col min-h-0 min-w-0 ${
+                viewMode === 'split'
+                  ? 'lg:w-[56%] lg:border-r border-border-subtle flex-1'
+                  : 'flex-1'
+              }`}
+            >
+              <div className="relative flex flex-1 min-h-0 overflow-hidden bg-surface-canvas/70">
+                <div
+                  ref={gutterRef}
+                  aria-hidden="true"
+                  className="select-none overflow-hidden border-r border-border-subtle/70 bg-surface-subtle/40 px-2.5 py-3 text-right font-mono text-[12px] leading-[1.65] text-ink-muted tabular-nums"
+                >
+                  {Array.from({ length: lineCount }, (_, idx) => (
+                    <div key={idx}>{idx + 1}</div>
+                  ))}
+                </div>
+                <textarea
+                  ref={editorRef}
+                  aria-label={
+                    activeTab === 'rich' ? 'Rich Message HTML 源码' : '普通消息 HTML 源码'
+                  }
+                  value={currentCode}
+                  onChange={(e) => setCurrentCode(e.target.value)}
+                  onScroll={(e) => {
+                    if (gutterRef.current) {
+                      gutterRef.current.scrollTop = e.currentTarget.scrollTop;
+                    }
+                  }}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Tab') {
+                      e.preventDefault();
+                      applyEditAtCursor({ insert: '  ' });
+                    }
+                  }}
+                  spellCheck={false}
+                  className="flex-1 min-w-0 resize-none bg-transparent px-3.5 py-3 font-mono text-[12.5px] leading-[1.65] text-ink-primary focus:outline-none overflow-auto whitespace-pre"
+                />
+              </div>
+
+              <div className="border-t border-border-subtle bg-surface-subtle/50 px-4 py-2 text-xs">
+                {validating && !validation ? (
+                  <div className="flex items-center gap-1.5 text-ink-muted">
+                    <RefreshCw className="h-3.5 w-3.5 animate-spin" />
+                    正在校验语法与渲染结果…
+                  </div>
+                ) : activeErrors.length > 0 ? (
+                  <div className="space-y-1 max-h-24 overflow-y-auto">
+                    {activeErrors.map((err, idx) => (
+                      <button
+                        key={idx}
+                        type="button"
+                        onClick={() => jumpToLine(err.line)}
+                        className="flex w-full items-start gap-1.5 text-left text-rose-600 dark:text-rose-400 hover:underline"
+                      >
+                        <AlertCircle className="h-3.5 w-3.5 mt-0.5 shrink-0" />
+                        <span>
+                          第 {err.line} 行第 {err.column} 列：{err.message}
+                        </span>
+                      </button>
+                    ))}
+                  </div>
+                ) : (
+                  <div className="space-y-1">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="inline-flex items-center gap-1.5 font-medium text-ink-success">
+                        <CheckCircle2 className="h-3.5 w-3.5" />
+                        语法检测通过
+                      </span>
+                      <span className="text-[11px] text-ink-muted tabular-nums">
+                        {currentCode.length} 字符
+                      </span>
+                    </div>
+                    {activeWarnings.length > 0 && (
+                      <div className="space-y-0.5 max-h-16 overflow-y-auto pt-0.5">
+                        {activeWarnings.map((w, idx) => (
+                          <button
+                            key={idx}
+                            type="button"
+                            onClick={() => jumpToLine(w.line)}
+                            className="flex w-full items-start gap-1.5 text-left text-[11px] text-ink-warning hover:underline"
+                          >
+                            <AlertTriangle className="h-3 w-3 mt-0.5 shrink-0" />
+                            <span>
+                              第 {w.line} 行提示：{w.message}
+                            </span>
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                )}
+              </div>
+            </div>
+          )}
+
+          {viewMode !== 'code' && (
+            <div
+              className={`flex flex-col min-h-0 overflow-hidden bg-surface-subtle/20 ${
+                viewMode === 'split' ? 'lg:w-[44%]' : 'flex-1'
+              }`}
+            >
+              <div className="flex items-center justify-between gap-2 border-b border-border-subtle px-4 py-2">
+                <div className="inline-flex items-center rounded-lg border border-border-subtle bg-surface-canvas p-0.5">
+                  {scenarios.map((sc) => (
+                    <button
+                      key={sc.key}
+                      type="button"
+                      onClick={() => setScenarioKey(sc.key)}
+                      className={`rounded-md px-2.5 py-1 text-xs font-medium transition-colors ${
+                        activeScenario.key === sc.key
+                          ? 'bg-surface-card text-ink-primary shadow-2xs'
+                          : 'text-ink-muted hover:text-ink-primary'
+                      }`}
+                    >
+                      {sc.label}
+                    </button>
+                  ))}
+                </div>
+                <span className="text-[11px] font-medium text-ink-muted">
+                  {activeTab === 'rich' ? 'Telegram Rich 预览' : '普通消息 HTML 预览'}
+                </span>
+              </div>
+
+              <div className="flex-1 overflow-y-auto p-4">
+                <TelegramRichPreview
+                  htmlText={livePreviewHtml}
+                  parseMode={activeTab === 'rich' ? 'rich' : 'standard'}
+                  isEmbyEvent={event === 'emby_event'}
+                  showEmbyButtons={
+                    event === 'emby_event' && (telegramConfig.enable_inline_buttons ?? true)
+                  }
+                  posterTitle={
+                    activeScenario.sampleVars.header_name || activeScenario.sampleVars.title
+                  }
+                />
+              </div>
+            </div>
+          )}
+        </div>
+
+        <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border-subtle bg-surface-subtle/40 px-4 py-3 sm:px-5">
+          <div className="flex flex-wrap items-center gap-2">
+            {scenarios.map((sc) => (
+              <button
+                key={sc.key}
+                type="button"
+                disabled={testingScenario !== ''}
+                onClick={() => void handleSendTest(sc.key)}
+                className={btnSecondaryCls}
+              >
+                <Send className="h-3.5 w-3.5" />
+                {testingScenario === sc.key ? '发送中...' : `测试 · ${sc.label}`}
+              </button>
+            ))}
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={handleResetCurrent}
+              className="inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-medium text-ink-muted hover:bg-surface-subtle hover:text-ink-primary transition-colors"
+            >
+              <RotateCcw className="h-3.5 w-3.5" />
+              恢复预设
+            </button>
+            <button type="button" onClick={onClose} className={btnSecondaryCls}>
+              取消
+            </button>
+            <button
+              type="button"
+              disabled={totalErrors > 0}
+              onClick={handleSave}
+              className={btnPrimaryCls}
+            >
+              应用模板
+            </button>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
