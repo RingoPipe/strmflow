@@ -63,6 +63,7 @@ describe('TelegramRichPreview', () => {
       />
     );
 
+    expect(screen.getByAltText('Emby 媒体封面预览')).toBeInTheDocument();
     expect(screen.getByText('大标题')).toBeInTheDocument();
     expect(screen.getByText('动漫番剧')).toBeInTheDocument();
     expect(screen.getByText('引用文本')).toBeInTheDocument();

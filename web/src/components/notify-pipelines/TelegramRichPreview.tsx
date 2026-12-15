@@ -686,10 +686,7 @@ export function TelegramRichPreview({
     return scenarioKey === 'movie' ? previewPosterMovie : previewPosterSeries;
   }, [isEmbyEvent, posterChoice, scenarioKey]);
 
-  const hasEmbeddedPosterTag = /<img\b[^>]*>/i.test(htmlText);
-  const showTopPoster = Boolean(
-    resolvedPosterUrl && isEmbyEvent && (parseMode === 'standard' || hasEmbeddedPosterTag)
-  );
+  const showTopPoster = Boolean(resolvedPosterUrl && isEmbyEvent);
 
   const renderedNodes = useMemo<ReactNode[]>(() => {
     const prepared = parseMode === 'standard' ? splitStandardParagraphs(htmlText) : htmlText.trim();
