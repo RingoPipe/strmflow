@@ -77,13 +77,33 @@ function summarizeNonJsonBody(text: string): string {
   return compact.length > 160 ? `${compact.slice(0, 160)}...` : compact;
 }
 
+function isIdempotentMethod(method?: string): boolean {
+  const m = (method || 'GET').trim().toUpperCase();
+  return m === 'GET' || m === 'HEAD';
+}
+
+async function fetchWithTransientRetry(path: string, init: RequestInit): Promise<Response> {
+  const canRetry = isIdempotentMethod(init.method) && !init.signal?.aborted;
+  try {
+    return await fetch(path, init);
+  } catch (err) {
+    if (canRetry && err instanceof TypeError && !isAbortError(err)) {
+      await new Promise((resolve) => setTimeout(resolve, 350));
+      if (!init.signal?.aborted) {
+        return fetch(path, init);
+      }
+    }
+    throw err;
+  }
+}
+
 export async function req<T>(path: string, init?: ReqInit): Promise<T> {
   const { skipUnauthorizedHandler, ...fetchInit } = init ?? {};
   const headers: Record<string, string> = {
     'Content-Type': 'application/json',
     ...(fetchInit.headers as Record<string, string>),
   };
-  const res = await fetch(path, {
+  const res = await fetchWithTransientRetry(path, {
     cache: 'no-store',
     credentials: 'same-origin',
     ...fetchInit,

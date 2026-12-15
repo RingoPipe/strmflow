@@ -268,22 +268,27 @@ export function useFilePaneActions({
   );
 
   const handleDownloadDirect = useCallback(
-    async (items: FmEntry[]) => {
+    async (items: FmEntry[], options?: { direct?: boolean }) => {
       if (!activeMedium || items.length === 0) return;
       const hasDir = items.some((i) => i.is_dir);
       if (hasDir || items.length > 5) {
         await handleDownloadArchive(items, 'zip');
         return;
       }
+      const useDirect = Boolean(options?.direct && activeMedium.medium !== 'local');
       if (items.length === 1) {
         const item = items[0];
         const url = fileManagerApi.fmDownloadUrl({
           medium: activeMedium.medium,
           drive_id: activeMedium.drive_id,
           item_id: item.id,
+          mode: useDirect ? 'direct' : undefined,
         });
-        triggerBrowserDownload(url, item.name);
-        notify('info', `开始下载「${item.name}」`);
+        triggerBrowserDownload(url, useDirect ? undefined : item.name);
+        notify(
+          'info',
+          useDirect ? `正在跳转谷歌直链下载「${item.name}」` : `开始下载「${item.name}」`
+        );
         return;
       }
       items.forEach((item, idx) => {
@@ -291,12 +296,49 @@ export function useFilePaneActions({
           medium: activeMedium.medium,
           drive_id: activeMedium.drive_id,
           item_id: item.id,
+          mode: useDirect ? 'direct' : undefined,
         });
-        window.setTimeout(() => triggerBrowserDownload(url, item.name), idx * 220);
+        window.setTimeout(
+          () => triggerBrowserDownload(url, useDirect ? undefined : item.name),
+          idx * 220
+        );
       });
-      notify('info', `已发起 ${items.length} 个文件的直接下载`);
+      notify(
+        'info',
+        useDirect
+          ? `已发起 ${items.length} 个文件的谷歌直链下载`
+          : `已发起 ${items.length} 个文件的直接下载`
+      );
     },
     [activeMedium, handleDownloadArchive, notify]
+  );
+
+  const handleCopyDirectLink = useCallback(
+    async (item: FmEntry) => {
+      if (!activeMedium || activeMedium.medium === 'local' || item.is_dir) return;
+      setBusyAction(true);
+      try {
+        const res = await fileManagerApi.fmDirectLink({
+          medium: activeMedium.medium,
+          drive_id: activeMedium.drive_id,
+          item_id: item.id,
+        });
+        const ok = await copyToClipboard(res.url);
+        if (ok) {
+          notify(
+            'success',
+            `已复制「${res.filename}」谷歌直链（约 40 分钟有效，请注意勿公开分享）`
+          );
+        } else {
+          notify('error', '复制谷歌直链失败，请检查浏览器剪贴板权限');
+        }
+      } catch (err: unknown) {
+        notify('error', getErrorMessage(err, '获取谷歌直链失败'));
+      } finally {
+        setBusyAction(false);
+      }
+    },
+    [activeMedium, notify, setBusyAction]
   );
 
   const handleCopyPath = async (text: string) => {
@@ -313,6 +355,7 @@ export function useFilePaneActions({
     handleSingleRename,
     handleDelete,
     handleDownloadDirect,
+    handleCopyDirectLink,
     handleDownloadArchive,
     executeTransfer,
     handleTransferSelectedTo,

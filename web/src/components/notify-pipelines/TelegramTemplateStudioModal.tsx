@@ -7,6 +7,8 @@ import {
   Code2,
   Columns2,
   Eye,
+  FilePlus2,
+  FolderPlus,
   HelpCircle,
   RefreshCw,
   RotateCcw,
@@ -18,12 +20,15 @@ import {
   type TelegramTemplateDiagnostic,
   type TelegramTemplateValidationResult,
 } from '../../api/integrations';
-import { btnPrimaryCls, btnSecondaryCls } from '../UiPrimitives';
+import type { TelegramSavedTemplate } from '../../types';
+import { btnPrimaryCls, btnSecondaryCls, inputCls } from '../UiPrimitives';
+import { highlightTelegramTemplate } from './telegramCodeHighlight';
 import { TelegramRichPreview } from './TelegramRichPreview';
 import {
   TELEGRAM_EVENT_SCENARIOS,
   TELEGRAM_EVENT_VARIABLES,
   TELEGRAM_TEMPLATE_EVENTS,
+  getBlankTemplate,
   getPresetTemplate,
   renderTelegramTemplatePreview,
   type TelegramTemplateEventKey,
@@ -131,7 +136,10 @@ export function TelegramTemplateStudioModal({
   event,
   initialTab,
   telegramConfig,
+  editingTemplate,
+  startBlank = false,
   onApply,
+  onSaveAsTemplate,
   onClose,
   notify,
 }: {
@@ -139,7 +147,16 @@ export function TelegramTemplateStudioModal({
   event: TelegramTemplateEventKey;
   initialTab: StudioTab;
   telegramConfig: TelegramConfig;
+  editingTemplate?: TelegramSavedTemplate | null;
+  startBlank?: boolean;
   onApply: (next: { standardTemplate: string; richHtml: string }) => void;
+  onSaveAsTemplate?: (next: {
+    id?: string;
+    name: string;
+    event: TelegramTemplateEventKey;
+    standardTemplate: string;
+    richHtml: string;
+  }) => void;
   onClose: () => void;
   notify?: NotifyToastFn;
 }) {
@@ -160,6 +177,8 @@ export function TelegramTemplateStudioModal({
   const [scenarioKey, setScenarioKey] = useState<string>(scenarios[0]?.key ?? 'single');
   const [stdDraft, setStdDraft] = useState<string>(savedStd || defaultStd);
   const [richDraft, setRichDraft] = useState<string>(savedRich || defaultRich);
+  const [templateName, setTemplateName] = useState<string>(editingTemplate?.name ?? '');
+  const [showSaveAsBar, setShowSaveAsBar] = useState(false);
   const [showVarMenu, setShowVarMenu] = useState(false);
   const [showSyntaxHelp, setShowSyntaxHelp] = useState(false);
   const [transpiling, setTranspiling] = useState(false);
@@ -169,6 +188,7 @@ export function TelegramTemplateStudioModal({
   const [validation, setValidation] = useState<TelegramTemplateValidationResult | null>(null);
 
   const editorRef = useRef<HTMLTextAreaElement | null>(null);
+  const highlightRef = useRef<HTMLPreElement | null>(null);
   const gutterRef = useRef<HTMLDivElement | null>(null);
   const varMenuRef = useRef<HTMLDivElement | null>(null);
 
@@ -176,14 +196,31 @@ export function TelegramTemplateStudioModal({
     if (!open) return;
     setActiveTab(initialTab);
     setScenarioKey(TELEGRAM_EVENT_SCENARIOS[event][0]?.key ?? 'single');
-    setStdDraft((telegramConfig.custom_templates?.[event] ?? '').trim() || defaultStd);
-    setRichDraft((telegramConfig.custom_rich_templates?.[event] ?? '').trim() || defaultRich);
+    if (editingTemplate) {
+      setStdDraft(editingTemplate.standard_template || defaultStd);
+      setRichDraft(editingTemplate.rich_html || defaultRich);
+      setTemplateName(editingTemplate.name);
+      setShowSaveAsBar(true);
+    } else if (startBlank) {
+      setStdDraft(getBlankTemplate(event, 'standard'));
+      setRichDraft(getBlankTemplate(event, 'rich'));
+      setTemplateName(`${eventMeta.label} · 自定义模板`);
+      setShowSaveAsBar(true);
+    } else {
+      setStdDraft((telegramConfig.custom_templates?.[event] ?? '').trim() || defaultStd);
+      setRichDraft((telegramConfig.custom_rich_templates?.[event] ?? '').trim() || defaultRich);
+      setTemplateName('');
+      setShowSaveAsBar(false);
+    }
     setShowVarMenu(false);
     setShowSyntaxHelp(false);
   }, [
     open,
     event,
+    eventMeta.label,
     initialTab,
+    editingTemplate,
+    startBlank,
     defaultStd,
     defaultRich,
     telegramConfig.custom_templates,
@@ -405,6 +442,34 @@ export function TelegramTemplateStudioModal({
     notify?.('info', `已恢复「${activeTab === 'rich' ? 'Rich Message' : '普通模板'}」预设默认`);
   };
 
+  const handleStartBlank = () => {
+    setStdDraft(getBlankTemplate(event, 'standard'));
+    setRichDraft(getBlankTemplate(event, 'rich'));
+    if (!templateName.trim()) {
+      setTemplateName(`${eventMeta.label} · 自定义模板`);
+    }
+    setShowSaveAsBar(true);
+    notify?.('info', '已切换为空白模板骨架，可自由编写并另存为我的模板');
+  };
+
+  const handleSaveNamedTemplate = () => {
+    if (!onSaveAsTemplate) return;
+    if (validation && !validation.valid) {
+      const total = validation.standard_errors.length + validation.rich_errors.length;
+      notify?.('error', `当前模板存在 ${total} 处语法错误，请修正后再保存`);
+      return;
+    }
+    const cleanName = templateName.trim() || `${eventMeta.label} · 自定义模板`;
+    onSaveAsTemplate({
+      id: editingTemplate?.id,
+      name: cleanName,
+      event,
+      standardTemplate: stdDraft,
+      richHtml: richDraft,
+    });
+    onClose();
+  };
+
   const handleSave = () => {
     if (validation && !validation.valid) {
       const total = validation.standard_errors.length + validation.rich_errors.length;
@@ -414,6 +479,17 @@ export function TelegramTemplateStudioModal({
       } else if (validation.standard_errors.length > 0 && activeTab !== 'standard') {
         setActiveTab('standard');
       }
+      return;
+    }
+    if (editingTemplate && onSaveAsTemplate) {
+      onSaveAsTemplate({
+        id: editingTemplate.id,
+        name: templateName.trim() || editingTemplate.name,
+        event,
+        standardTemplate: stdDraft,
+        richHtml: richDraft,
+      });
+      onClose();
       return;
     }
     onApply({
@@ -493,6 +569,16 @@ export function TelegramTemplateStudioModal({
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
+            {onSaveAsTemplate && (
+              <button
+                type="button"
+                onClick={handleStartBlank}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-border-subtle bg-surface-card px-2.5 py-1 text-xs font-medium text-ink-secondary hover:border-blue-400/60 hover:text-ink-primary transition-colors"
+              >
+                <FilePlus2 className="h-3.5 w-3.5" />
+                新建空白
+              </button>
+            )}
             <button
               type="button"
               disabled={transpiling}
@@ -665,27 +751,41 @@ export function TelegramTemplateStudioModal({
                     <div key={idx}>{idx + 1}</div>
                   ))}
                 </div>
-                <textarea
-                  ref={editorRef}
-                  aria-label={
-                    activeTab === 'rich' ? 'Rich Message HTML 源码' : '普通消息 HTML 源码'
-                  }
-                  value={currentCode}
-                  onChange={(e) => setCurrentCode(e.target.value)}
-                  onScroll={(e) => {
-                    if (gutterRef.current) {
-                      gutterRef.current.scrollTop = e.currentTarget.scrollTop;
+                <div className="relative flex-1 min-w-0 overflow-hidden">
+                  <pre
+                    ref={highlightRef}
+                    aria-hidden="true"
+                    className="pointer-events-none absolute inset-0 m-0 overflow-hidden whitespace-pre px-3.5 py-3 font-mono text-[12.5px] leading-[1.65] text-ink-primary"
+                  >
+                    {highlightTelegramTemplate(currentCode)}
+                    {'\n'}
+                  </pre>
+                  <textarea
+                    ref={editorRef}
+                    aria-label={
+                      activeTab === 'rich' ? 'Rich Message HTML 源码' : '普通消息 HTML 源码'
                     }
-                  }}
-                  onKeyDown={(e) => {
-                    if (e.key === 'Tab') {
-                      e.preventDefault();
-                      applyEditAtCursor({ insert: '  ' });
-                    }
-                  }}
-                  spellCheck={false}
-                  className="flex-1 min-w-0 resize-none bg-transparent px-3.5 py-3 font-mono text-[12.5px] leading-[1.65] text-ink-primary focus:outline-none overflow-auto whitespace-pre"
-                />
+                    value={currentCode}
+                    onChange={(e) => setCurrentCode(e.target.value)}
+                    onScroll={(e) => {
+                      if (gutterRef.current) {
+                        gutterRef.current.scrollTop = e.currentTarget.scrollTop;
+                      }
+                      if (highlightRef.current) {
+                        highlightRef.current.scrollTop = e.currentTarget.scrollTop;
+                        highlightRef.current.scrollLeft = e.currentTarget.scrollLeft;
+                      }
+                    }}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Tab') {
+                        e.preventDefault();
+                        applyEditAtCursor({ insert: '  ' });
+                      }
+                    }}
+                    spellCheck={false}
+                    className="relative z-10 h-full w-full resize-none bg-transparent px-3.5 py-3 font-mono text-[12.5px] leading-[1.65] text-transparent caret-slate-900 dark:caret-slate-100 selection:bg-blue-500/25 focus:outline-none overflow-auto whitespace-pre"
+                  />
+                </div>
               </div>
 
               <div className="border-t border-border-subtle bg-surface-subtle/50 px-4 py-2 text-xs">
@@ -785,6 +885,7 @@ export function TelegramTemplateStudioModal({
                   showEmbyButtons={
                     event === 'emby_event' && (telegramConfig.enable_inline_buttons ?? true)
                   }
+                  scenarioKey={activeScenario.key}
                   posterTitle={
                     activeScenario.sampleVars.header_name || activeScenario.sampleVars.title
                   }
@@ -793,6 +894,31 @@ export function TelegramTemplateStudioModal({
             </div>
           )}
         </div>
+
+        {onSaveAsTemplate && showSaveAsBar && (
+          <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border-subtle bg-blue-500/[0.04] px-4 py-2 sm:px-5">
+            <label className="flex flex-1 min-w-[200px] items-center gap-2 text-xs text-ink-secondary">
+              <FolderPlus className="h-3.5 w-3.5 text-blue-500 shrink-0" />
+              <span className="whitespace-nowrap font-medium">模板名称</span>
+              <input
+                type="text"
+                aria-label="自定义模板名称"
+                value={templateName}
+                onChange={(e) => setTemplateName(e.target.value)}
+                placeholder="例如：我的 4K 追番画报"
+                className={`${inputCls} h-7 text-xs max-w-xs`}
+              />
+            </label>
+            <button
+              type="button"
+              disabled={validating || totalErrors > 0}
+              onClick={handleSaveNamedTemplate}
+              className="inline-flex items-center gap-1 rounded-lg bg-blue-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-blue-700 disabled:opacity-50 transition-colors"
+            >
+              {editingTemplate ? '更新并应用此模板' : '保存为我的模板并应用'}
+            </button>
+          </div>
+        )}
 
         <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border-subtle bg-surface-subtle/40 px-4 py-3 sm:px-5">
           <div className="flex flex-wrap items-center gap-2">
@@ -811,6 +937,21 @@ export function TelegramTemplateStudioModal({
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
+            {onSaveAsTemplate && !showSaveAsBar && (
+              <button
+                type="button"
+                onClick={() => {
+                  if (!templateName.trim()) {
+                    setTemplateName(`${eventMeta.label} · 自定义模板`);
+                  }
+                  setShowSaveAsBar(true);
+                }}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-border-subtle bg-surface-card px-2.5 py-1.5 text-xs font-medium text-ink-secondary hover:border-blue-400/60 hover:text-ink-primary transition-colors"
+              >
+                <FolderPlus className="h-3.5 w-3.5" />
+                另存为模板
+              </button>
+            )}
             <button
               type="button"
               onClick={handleResetCurrent}

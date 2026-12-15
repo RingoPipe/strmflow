@@ -80,29 +80,31 @@ describe('TelegramRichPreview', () => {
     expect(screen.getByTitle('点击隐藏剧透')).toBeInTheDocument();
   });
 
-  it('renders plain and standard modes cleanly', () => {
-    const { rerender } = render(
-      <TelegramRichPreview
-        htmlText={'<b>⚡ 实时同步</b>\n<code>S01E01.strm</code>'}
-        parseMode="plain"
-        isEmbyEvent={false}
-        showEmbyButtons={false}
-      />
-    );
-    expect(screen.getByText(/⚡ 实时同步/)).toBeInTheDocument();
-
-    rerender(
+  it('renders standard mode, interactive expandable quote, device width, poster, and bubble theme switches', async () => {
+    const user = userEvent.setup();
+    render(
       <TelegramRichPreview
         htmlText={
-          '<b>⚡ 实时同步</b>\n<blockquote expandable>折叠内容</blockquote>\n<pre><code class="language-diff">+ a.strm\n- b.strm</code></pre>'
+          '<b>⚡ 实时同步</b>\n\n<blockquote expandable>折叠内容段落</blockquote>\n\n<pre><code class="language-diff">+ a.strm\n- b.strm</code></pre>'
         }
         parseMode="standard"
-        isEmbyEvent={false}
+        isEmbyEvent
         showEmbyButtons={false}
+        scenarioKey="episode"
       />
     );
-    expect(screen.getByText('折叠内容')).toBeInTheDocument();
+    expect(screen.getByText('折叠内容段落')).toBeInTheDocument();
     expect(screen.getByText('+ a.strm')).toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: /展开全部/ }));
+    expect(screen.getByRole('button', { name: /收起引用/ })).toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: /手机/ }));
+    await user.click(screen.getByRole('button', { name: /桌面/ }));
+    await user.click(screen.getByRole('button', { name: /自动封面/ }));
+    expect(screen.getByRole('button', { name: /电影画报/ })).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: /切换暗色气泡/ }));
+    expect(screen.getByRole('button', { name: /切换浅色气泡/ })).toBeInTheDocument();
   });
 });
 
@@ -213,5 +215,41 @@ describe('TelegramTemplateStudioModal', () => {
       expect(screen.getByText(/第 1 行第 2 列：标签未闭合/)).toBeInTheDocument();
     });
     expect(screen.getByRole('button', { name: '应用模板' })).toBeDisabled();
+  });
+
+  it('creates a blank named custom template and saves it via onSaveAsTemplate', async () => {
+    const user = userEvent.setup();
+    const onSaveAsTemplate = vi.fn();
+    const onClose = vi.fn();
+
+    render(
+      <TelegramTemplateStudioModal
+        open
+        event="emby_event"
+        initialTab="rich"
+        startBlank
+        telegramConfig={makeTelegramConfig()}
+        onApply={vi.fn()}
+        onSaveAsTemplate={onSaveAsTemplate}
+        onClose={onClose}
+      />
+    );
+
+    const nameInput = screen.getByLabelText('自定义模板名称');
+    await user.clear(nameInput);
+    await user.type(nameInput, '我的 4K 追番画报');
+
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: '保存为我的模板并应用' })).not.toBeDisabled();
+    });
+    await user.click(screen.getByRole('button', { name: '保存为我的模板并应用' }));
+
+    expect(onSaveAsTemplate).toHaveBeenCalledWith(
+      expect.objectContaining({
+        name: '我的 4K 追番画报',
+        event: 'emby_event',
+      })
+    );
+    expect(onClose).toHaveBeenCalledTimes(1);
   });
 });

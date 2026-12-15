@@ -195,20 +195,20 @@ export const FilePaneRow = memo(function FilePaneRow({
           </span>
         </div>
       </td>
-      <td className="px-2 py-2 align-middle text-right font-mono text-xs text-ink-muted whitespace-nowrap">
+      <td className="px-3 py-2 align-middle text-right font-mono text-xs text-ink-muted whitespace-nowrap tabular-nums">
         {entry.is_dir ? '-' : formatBytes(entry.size)}
       </td>
       {!compact && (
-        <td className="px-2 py-2 align-middle font-mono text-[11px] text-ink-muted whitespace-nowrap">
+        <td className="px-4 py-2 align-middle text-center font-mono text-[11px] text-ink-muted whitespace-nowrap tabular-nums">
           {formatUnixTime(entry.modified_time)}
         </td>
       )}
       <td
-        className="px-3 py-2 align-middle text-right whitespace-nowrap"
+        className="px-3 py-2 align-middle text-center whitespace-nowrap"
         onClick={(e) => e.stopPropagation()}
         onDoubleClick={(e) => e.stopPropagation()}
       >
-        <div className="inline-flex items-center justify-end gap-1.5">
+        <div className="inline-flex items-center justify-center gap-0.5 rounded-lg px-1 py-0.5 transition-colors group-hover/row:bg-surface-subtle/75">
           <button
             type="button"
             onClick={() => onOpenEntry(entry)}
@@ -256,6 +256,7 @@ export const FilePaneRow = memo(function FilePaneRow({
               </button>
             </>
           )}
+          <span aria-hidden="true" className="mx-0.5 h-3.5 w-px bg-border-subtle/80" />
           <button
             type="button"
             data-ctx-menu-trigger="true"

@@ -228,7 +228,7 @@ export function FilePaneTable({ ctrl }: { ctrl: FilePaneController }) {
                   )}
                 </button>
               </th>
-              <th scope="col" className="w-20 px-2 py-1 lg:py-1.5 text-right whitespace-nowrap">
+              <th scope="col" className="w-24 px-3 py-1 lg:py-1.5 text-right whitespace-nowrap">
                 <button
                   type="button"
                   onClick={() => toggleSort('size')}
@@ -240,11 +240,11 @@ export function FilePaneTable({ ctrl }: { ctrl: FilePaneController }) {
                 </button>
               </th>
               {!compact && (
-                <th scope="col" className="w-36 px-2 py-1 lg:py-1.5 whitespace-nowrap">
+                <th scope="col" className="w-40 px-4 py-1 lg:py-1.5 text-center whitespace-nowrap">
                   <button
                     type="button"
                     onClick={() => toggleSort('modified_time')}
-                    className="inline-flex items-center gap-1 min-h-[44px] min-w-[44px] lg:min-h-6 lg:min-w-6 hover:text-slate-800 dark:hover:text-zinc-200"
+                    className="inline-flex items-center justify-center gap-1 min-h-[44px] min-w-[44px] lg:min-h-6 lg:min-w-6 hover:text-slate-800 dark:hover:text-zinc-200"
                   >
                     修改时间
                     {sortKey === 'modified_time' &&
@@ -256,7 +256,7 @@ export function FilePaneTable({ ctrl }: { ctrl: FilePaneController }) {
                   </button>
                 </th>
               )}
-              <th scope="col" className="w-44 px-3 py-2.5 text-right whitespace-nowrap">
+              <th scope="col" className="w-44 px-3 py-2 text-center whitespace-nowrap">
                 操作
               </th>
             </tr>
@@ -275,16 +275,16 @@ export function FilePaneTable({ ctrl }: { ctrl: FilePaneController }) {
                         <Skeleton className={`h-3.5 ${idx % 2 === 0 ? 'w-48' : 'w-36'}`} />
                       </div>
                     </td>
-                    <td className="px-2 py-2.5">
+                    <td className="px-3 py-2.5">
                       <Skeleton className="h-3 w-12 ml-auto" />
                     </td>
                     {!compact && (
-                      <td className="px-2 py-2.5">
-                        <Skeleton className="h-3 w-24" />
+                      <td className="px-4 py-2.5">
+                        <Skeleton className="h-3 w-24 mx-auto" />
                       </td>
                     )}
-                    <td className="px-2.5 py-2.5">
-                      <Skeleton className="h-5 w-14 ml-auto rounded-md" />
+                    <td className="px-3 py-2.5">
+                      <Skeleton className="h-5 w-28 mx-auto rounded-md" />
                     </td>
                   </tr>
                 ))}

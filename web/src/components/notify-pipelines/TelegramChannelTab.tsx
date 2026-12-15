@@ -1,16 +1,28 @@
 import { useMemo, useState } from 'react';
-import { ChevronDown, ChevronRight, Code2, RotateCcw, Sparkles } from 'lucide-react';
+import {
+  Check,
+  ChevronDown,
+  ChevronRight,
+  Code2,
+  Copy,
+  Edit3,
+  Plus,
+  RotateCcw,
+  Sparkles,
+  Trash2,
+} from 'lucide-react';
+import type { TelegramSavedTemplate } from '../../types';
+import { copyToClipboard } from '../../utils/clipboard';
 import {
   FieldInput,
-  FieldSelect,
   FormRow,
   Panel,
   SecretInput,
   Switch,
-  btnSecondaryCls,
+  btnPrimaryCls,
   inputCls,
-  selectInlineCls,
 } from '../UiPrimitives';
+import { highlightTelegramTemplate } from './telegramCodeHighlight';
 import { TelegramRichPreview } from './TelegramRichPreview';
 import { TelegramTemplateStudioModal } from './TelegramTemplateStudioModal';
 import type { NotifyToastFn, TelegramConfig } from './types';
@@ -26,6 +38,10 @@ import {
   type TelegramTemplateEventKey,
 } from './telegramTemplateHelpers';
 
+function makeSavedTemplateId(): string {
+  return `tpl-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`;
+}
+
 export function TelegramChannelTab({
   value,
   onChange,
@@ -38,6 +54,8 @@ export function TelegramChannelTab({
   const [activeEvent, setActiveEvent] = useState<TelegramTemplateEventKey>('realtime_strm');
   const [scenarioMap, setScenarioMap] = useState<Record<string, string>>({});
   const [studioOpen, setStudioOpen] = useState(false);
+  const [studioStartBlank, setStudioStartBlank] = useState(false);
+  const [editingTemplate, setEditingTemplate] = useState<TelegramSavedTemplate | null>(null);
   const [showAdvanced, setShowAdvanced] = useState(() =>
     Boolean(
       value.api_base_url?.trim() ||
@@ -58,6 +76,22 @@ export function TelegramChannelTab({
     () => value.custom_rich_templates ?? {},
     [value.custom_rich_templates]
   );
+  const savedTemplates = useMemo(() => value.saved_templates ?? [], [value.saved_templates]);
+  const activeTemplateIds = useMemo(
+    () => value.active_template_ids ?? {},
+    [value.active_template_ids]
+  );
+
+  const eventSavedTemplates = useMemo(
+    () => savedTemplates.filter((t) => !t.event || t.event === activeEvent),
+    [savedTemplates, activeEvent]
+  );
+  const activeSavedTemplateId = activeTemplateIds[activeEvent] ?? '';
+  const activeSavedTemplate = useMemo(
+    () => eventSavedTemplates.find((t) => t.id === activeSavedTemplateId) ?? null,
+    [eventSavedTemplates, activeSavedTemplateId]
+  );
+
   const hasCustomStd = Boolean(customTemplates[activeEvent]?.trim());
   const hasCustomRich = Boolean(customRichTemplates[activeEvent]?.trim());
 
@@ -72,13 +106,31 @@ export function TelegramChannelTab({
       return getPresetTemplate(preset, activeEvent, 'rich');
     }
     if (customTemplates[activeEvent]?.trim()) return customTemplates[activeEvent];
-    return getPresetTemplate(preset, activeEvent, parseMode);
+    return getPresetTemplate(preset, activeEvent, 'standard');
   }, [parseMode, preset, activeEvent, customTemplates, customRichTemplates]);
 
   const previewHtml = useMemo(
     () => renderTelegramTemplatePreview(effectiveTpl, activeEvent, activeScenario.key),
     [effectiveTpl, activeEvent, activeScenario.key]
   );
+
+  const openStudioForCurrent = () => {
+    setEditingTemplate(activeSavedTemplate);
+    setStudioStartBlank(false);
+    setStudioOpen(true);
+  };
+
+  const openStudioForBlank = () => {
+    setEditingTemplate(null);
+    setStudioStartBlank(true);
+    setStudioOpen(true);
+  };
+
+  const openStudioForTemplate = (tpl: TelegramSavedTemplate) => {
+    setEditingTemplate(tpl);
+    setStudioStartBlank(false);
+    setStudioOpen(true);
+  };
 
   const handleApplyStudio = ({
     standardTemplate,
@@ -99,25 +151,132 @@ export function TelegramChannelTab({
     } else {
       nextRich[activeEvent] = richHtml;
     }
+    const nextActiveIds = { ...activeTemplateIds };
+    delete nextActiveIds[activeEvent];
     onChange({
       ...value,
       custom_templates: nextStd,
       custom_rich_templates: nextRich,
+      active_template_ids: nextActiveIds,
     });
     notify?.('success', '已更新当前事件模板草稿（点击右上角「保存配置」生效）');
+  };
+
+  const handleSaveAsTemplate = ({
+    id,
+    name,
+    event,
+    standardTemplate,
+    richHtml,
+  }: {
+    id?: string;
+    name: string;
+    event: TelegramTemplateEventKey;
+    standardTemplate: string;
+    richHtml: string;
+  }) => {
+    const targetId = id || makeSavedTemplateId();
+    const record: TelegramSavedTemplate = {
+      id: targetId,
+      name,
+      event,
+      standard_template: standardTemplate,
+      rich_html: richHtml,
+    };
+    const exists = savedTemplates.some((t) => t.id === targetId);
+    const nextSaved = exists
+      ? savedTemplates.map((t) => (t.id === targetId ? record : t))
+      : [record, ...savedTemplates];
+    const nextStd = { ...customTemplates, [event]: standardTemplate };
+    const nextRich = { ...customRichTemplates, [event]: richHtml };
+    const nextActiveIds = { ...activeTemplateIds, [event]: targetId };
+    onChange({
+      ...value,
+      saved_templates: nextSaved,
+      custom_templates: nextStd,
+      custom_rich_templates: nextRich,
+      active_template_ids: nextActiveIds,
+    });
+    notify?.('success', `已保存并应用自定义模板「${name}」（点击右上角「保存配置」持久化）`);
+  };
+
+  const handleApplySavedTemplate = (tpl: TelegramSavedTemplate) => {
+    const nextStd = { ...customTemplates };
+    if (tpl.standard_template.trim()) {
+      nextStd[activeEvent] = tpl.standard_template;
+    } else {
+      delete nextStd[activeEvent];
+    }
+    const nextRich = { ...customRichTemplates };
+    if (tpl.rich_html.trim()) {
+      nextRich[activeEvent] = tpl.rich_html;
+    } else {
+      delete nextRich[activeEvent];
+    }
+    onChange({
+      ...value,
+      custom_templates: nextStd,
+      custom_rich_templates: nextRich,
+      active_template_ids: { ...activeTemplateIds, [activeEvent]: tpl.id },
+    });
+    notify?.('success', `已切换为我的模板「${tpl.name}」`);
+  };
+
+  const handleDuplicateSavedTemplate = (tpl: TelegramSavedTemplate) => {
+    const copyRecord: TelegramSavedTemplate = {
+      ...tpl,
+      id: makeSavedTemplateId(),
+      name: `${tpl.name} 副本`,
+      event: activeEvent,
+    };
+    onChange({
+      ...value,
+      saved_templates: [copyRecord, ...savedTemplates],
+    });
+    notify?.('info', `已复制模板「${copyRecord.name}」`);
+  };
+
+  const handleDeleteSavedTemplate = (tpl: TelegramSavedTemplate) => {
+    const nextSaved = savedTemplates.filter((t) => t.id !== tpl.id);
+    const nextActiveIds = { ...activeTemplateIds };
+    const nextStd = { ...customTemplates };
+    const nextRich = { ...customRichTemplates };
+    if (nextActiveIds[activeEvent] === tpl.id) {
+      delete nextActiveIds[activeEvent];
+      delete nextStd[activeEvent];
+      delete nextRich[activeEvent];
+    }
+    onChange({
+      ...value,
+      saved_templates: nextSaved,
+      active_template_ids: nextActiveIds,
+      custom_templates: nextStd,
+      custom_rich_templates: nextRich,
+    });
+    notify?.('info', `已删除自定义模板「${tpl.name}」`);
   };
 
   const handleResetEventTemplates = () => {
     const nextStd = { ...customTemplates };
     const nextRich = { ...customRichTemplates };
+    const nextActiveIds = { ...activeTemplateIds };
     delete nextStd[activeEvent];
     delete nextRich[activeEvent];
+    delete nextActiveIds[activeEvent];
     onChange({
       ...value,
       custom_templates: nextStd,
       custom_rich_templates: nextRich,
+      active_template_ids: nextActiveIds,
     });
     notify?.('info', '已恢复当前事件为预设默认模板');
+  };
+
+  const handleCopyToken = async (token: string) => {
+    const ok = await copyToClipboard(token);
+    if (ok) {
+      notify?.('info', `已复制变量 ${token}`);
+    }
   };
 
   const updateRoute = (
@@ -217,55 +376,74 @@ export function TelegramChannelTab({
 
       <Panel>
         <div className="space-y-4">
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <div className="flex items-center gap-2">
-              <Sparkles className="h-4 w-4 text-blue-500 shrink-0" />
-              <h3 className="text-sm font-semibold text-ink-primary">消息排版预设与模板工作台</h3>
+          <div className="flex flex-wrap items-center justify-between gap-3 border-b border-border-subtle/80 pb-3">
+            <div className="space-y-0.5 min-w-0">
+              <div className="flex items-center gap-2">
+                <Sparkles className="h-4 w-4 text-blue-500 shrink-0" />
+                <h3 className="text-sm font-semibold text-ink-primary">消息模板与预览工作台</h3>
+              </div>
+              <p className="text-[11.5px] text-ink-muted">{activeModeMeta.hint}</p>
             </div>
-            <label className="inline-flex items-center gap-2 text-xs text-ink-muted shrink-0">
-              <span className="whitespace-nowrap shrink-0">消息格式</span>
-              <FieldSelect
-                aria-label="Telegram 消息格式"
-                value={parseMode}
-                onChange={(e) => onChange({ ...value, parse_mode: e.target.value })}
-                className={`${selectInlineCls} text-xs w-60`}
-              >
-                {TELEGRAM_PARSE_MODES.map((m) => (
-                  <option key={m.value} value={m.value}>
+
+            <div
+              role="group"
+              aria-label="Telegram 消息格式"
+              className="inline-flex items-center rounded-lg border border-border-subtle bg-surface-canvas p-0.5 shrink-0"
+            >
+              {TELEGRAM_PARSE_MODES.map((m) => {
+                const active = parseMode === m.value;
+                return (
+                  <button
+                    key={m.value}
+                    type="button"
+                    aria-pressed={active}
+                    onClick={() => onChange({ ...value, parse_mode: m.value })}
+                    className={`rounded-md px-3 py-1.5 text-xs font-medium transition-colors whitespace-nowrap ${
+                      active
+                        ? 'bg-blue-600 text-white shadow-2xs'
+                        : 'text-ink-secondary hover:text-ink-primary'
+                    }`}
+                  >
                     {m.label}
-                  </option>
-                ))}
-              </FieldSelect>
-            </label>
+                  </button>
+                );
+              })}
+            </div>
           </div>
 
-          <p className="text-[11px] text-ink-muted">{activeModeMeta.hint}</p>
-
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5">
-            {TELEGRAM_TEMPLATE_PRESETS.map((item) => {
-              const active = preset === item.id;
-              return (
-                <button
-                  key={item.id}
-                  type="button"
-                  onClick={() => onChange({ ...value, template_preset: item.id })}
-                  aria-pressed={active}
-                  className={`rounded-lg border p-3 text-left transition-all ${
-                    active
-                      ? 'border-blue-500 bg-blue-500/10 ring-1 ring-blue-500/30'
-                      : 'border-border-subtle bg-surface-subtle/50 hover:border-blue-400/50'
-                  }`}
-                >
-                  <div className="text-xs font-semibold text-ink-primary">{item.name}</div>
-                  <div className="mt-1 text-[11px] leading-relaxed text-ink-muted">{item.desc}</div>
-                </button>
-              );
-            })}
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border-subtle/70 bg-surface-subtle/35 px-3 py-2">
+            <div className="flex flex-wrap items-center gap-1.5 min-w-0">
+              <span className="text-[11px] font-medium text-ink-muted mr-1 whitespace-nowrap">
+                基础预设
+              </span>
+              {TELEGRAM_TEMPLATE_PRESETS.map((item) => {
+                const active = preset === item.id;
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    title={item.desc}
+                    onClick={() => onChange({ ...value, template_preset: item.id })}
+                    aria-pressed={active}
+                    className={`rounded-md px-2.5 py-1 text-[11.5px] font-medium transition-colors ${
+                      active
+                        ? 'bg-surface-card text-ink-primary border border-blue-500/50 shadow-2xs'
+                        : 'border border-transparent text-ink-secondary hover:bg-surface-card/70 hover:text-ink-primary'
+                    }`}
+                  >
+                    {item.name}
+                  </button>
+                );
+              })}
+            </div>
+            <span className="text-[11px] text-ink-muted hidden xl:inline truncate max-w-xs">
+              {TELEGRAM_TEMPLATE_PRESETS.find((p) => p.id === preset)?.desc}
+            </span>
           </div>
 
-          <div className="grid grid-cols-1 lg:grid-cols-[minmax(0,1fr)_420px] gap-4 pt-1 items-start">
+          <div className="grid grid-cols-1 lg:grid-cols-[minmax(0,1fr)_416px] gap-4 items-start">
             <div className="space-y-3 min-w-0">
-              <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center justify-between gap-2 min-h-[30px]">
                 <div className="flex flex-wrap items-center gap-1.5">
                   {TELEGRAM_TEMPLATE_EVENTS.map((ev) => {
                     const isCustom = Boolean(
@@ -288,30 +466,34 @@ export function TelegramChannelTab({
                     );
                   })}
                 </div>
+                <button
+                  type="button"
+                  onClick={openStudioForBlank}
+                  className="inline-flex items-center gap-1 rounded-md border border-dashed border-blue-500/50 bg-blue-500/[0.06] px-2.5 py-1 text-xs font-medium text-ink-info hover:bg-blue-500/12 transition-colors"
+                >
+                  <Plus className="h-3.5 w-3.5" />
+                  新建模板
+                </button>
               </div>
 
-              <div className="rounded-xl border border-border-subtle bg-surface-subtle/40 p-4 space-y-3">
-                <div className="flex flex-wrap items-start justify-between gap-3">
-                  <div className="space-y-1 min-w-0">
-                    <div className="text-xs font-semibold text-ink-primary">
-                      {eventLabel} · 模板配置
-                    </div>
-                    <div className="text-[11.5px] text-ink-muted leading-relaxed">
-                      {hasCustomRich || hasCustomStd ? (
-                        <>
-                          已启用自定义模板（
-                          {[hasCustomStd && '普通模板', hasCustomRich && 'Rich Message']
-                            .filter(Boolean)
-                            .join(' + ')}
-                          ）。
-                        </>
-                      ) : (
-                        <>当前使用「{presetName}」默认模板。</>
-                      )}
+              <div className="rounded-xl border border-border-subtle bg-surface-subtle/35 p-4 space-y-3.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="space-y-0.5 min-w-0">
+                    <div className="flex items-center gap-2 flex-wrap">
+                      <span className="text-xs font-semibold text-ink-primary">
+                        {eventLabel} · 当前生效模板
+                      </span>
+                      <span className="rounded-full bg-surface-card border border-border-subtle px-2 py-0.5 text-[10.5px] font-medium text-ink-secondary">
+                        {activeSavedTemplate
+                          ? `我的模板：${activeSavedTemplate.name}`
+                          : hasCustomRich || hasCustomStd
+                            ? '已自定义'
+                            : `内置预设：${presetName}`}
+                      </span>
                     </div>
                   </div>
                   <div className="flex flex-wrap items-center gap-2 shrink-0">
-                    {(hasCustomStd || hasCustomRich) && (
+                    {(hasCustomStd || hasCustomRich || activeSavedTemplate) && (
                       <button
                         type="button"
                         onClick={handleResetEventTemplates}
@@ -321,49 +503,148 @@ export function TelegramChannelTab({
                         恢复预设
                       </button>
                     )}
-                    <button
-                      type="button"
-                      onClick={() => setStudioOpen(true)}
-                      className={btnSecondaryCls}
-                    >
-                      <Code2 className="h-3.5 w-3.5 text-blue-500" />
+                    <button type="button" onClick={openStudioForCurrent} className={btnPrimaryCls}>
+                      <Code2 className="h-3.5 w-3.5" />
                       打开模板工作台
                     </button>
                   </div>
                 </div>
 
+                <div className="space-y-1.5">
+                  <div className="flex items-center justify-between text-[11px] text-ink-muted">
+                    <span>我的自定义模板（{eventSavedTemplates.length}）</span>
+                    {eventSavedTemplates.length === 0 && (
+                      <button
+                        type="button"
+                        onClick={openStudioForBlank}
+                        className="text-ink-info hover:underline"
+                      >
+                        从空白创建一个
+                      </button>
+                    )}
+                  </div>
+                  {eventSavedTemplates.length > 0 && (
+                    <div className="space-y-1.5">
+                      {eventSavedTemplates.map((tpl) => {
+                        const isActive = activeSavedTemplateId === tpl.id;
+                        return (
+                          <div
+                            key={tpl.id}
+                            className={`flex items-center justify-between gap-2 rounded-lg border px-2.5 py-1.5 text-xs transition-colors ${
+                              isActive
+                                ? 'border-blue-500/60 bg-blue-500/[0.08]'
+                                : 'border-border-subtle bg-surface-card/80'
+                            }`}
+                          >
+                            <button
+                              type="button"
+                              onClick={() => handleApplySavedTemplate(tpl)}
+                              className="flex items-center gap-2 min-w-0 flex-1 text-left"
+                            >
+                              <span
+                                className={`inline-flex h-4 w-4 shrink-0 items-center justify-center rounded-full border ${
+                                  isActive
+                                    ? 'border-blue-600 bg-blue-600 text-white'
+                                    : 'border-border-subtle'
+                                }`}
+                              >
+                                {isActive && <Check className="h-2.5 w-2.5" />}
+                              </span>
+                              <span className="truncate font-medium text-ink-primary">
+                                {tpl.name}
+                              </span>
+                              {isActive && (
+                                <span className="rounded bg-blue-600/15 px-1.5 py-0.5 text-[10px] font-medium text-ink-info shrink-0">
+                                  生效中
+                                </span>
+                              )}
+                            </button>
+                            <div className="flex items-center gap-0.5 shrink-0">
+                              <button
+                                type="button"
+                                onClick={() => openStudioForTemplate(tpl)}
+                                title="在工作台编辑"
+                                aria-label={`编辑模板 ${tpl.name}`}
+                                className="inline-flex h-6 w-6 items-center justify-center rounded text-ink-muted hover:bg-surface-subtle hover:text-ink-primary"
+                              >
+                                <Edit3 className="h-3.5 w-3.5" />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => handleDuplicateSavedTemplate(tpl)}
+                                title="复制一份"
+                                aria-label={`复制模板 ${tpl.name}`}
+                                className="inline-flex h-6 w-6 items-center justify-center rounded text-ink-muted hover:bg-surface-subtle hover:text-ink-primary"
+                              >
+                                <Copy className="h-3.5 w-3.5" />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => handleDeleteSavedTemplate(tpl)}
+                                title="删除模板"
+                                aria-label={`删除模板 ${tpl.name}`}
+                                className="inline-flex h-6 w-6 items-center justify-center rounded text-ink-muted hover:bg-rose-500/10 hover:text-rose-600 dark:hover:text-rose-400"
+                              >
+                                <Trash2 className="h-3.5 w-3.5" />
+                              </button>
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+
+                <div className="space-y-1.5">
+                  <div className="flex items-center justify-between text-[11px] text-ink-muted">
+                    <span>当前源码速览（{parseMode === 'rich' ? 'Rich HTML' : '普通 HTML'}）</span>
+                    <button
+                      type="button"
+                      onClick={openStudioForCurrent}
+                      className="text-ink-info hover:underline"
+                    >
+                      全屏编辑与实发测试 →
+                    </button>
+                  </div>
+                  <pre className="max-h-[192px] overflow-auto rounded-lg border border-border-subtle bg-surface-canvas/90 p-3 font-mono text-[11.5px] leading-[1.6] text-ink-primary whitespace-pre">
+                    {highlightTelegramTemplate(effectiveTpl)}
+                  </pre>
+                </div>
+
                 <div className="border-t border-border-subtle/70 pt-3 space-y-1.5">
-                  <div className="text-[11px] font-medium text-ink-muted">
-                    当前事件可用规范参数（工作台内支持自由排版与全部 Telegram 元素）：
+                  <div className="flex items-center justify-between gap-2 text-[11px] font-medium text-ink-muted">
+                    <span>可用规范参数（点击复制）</span>
+                    {TELEGRAM_EVENT_VARIABLES[activeEvent].length > 10 && (
+                      <button
+                        type="button"
+                        onClick={openStudioForCurrent}
+                        className="text-ink-info hover:underline"
+                      >
+                        全部 {TELEGRAM_EVENT_VARIABLES[activeEvent].length} 项 →
+                      </button>
+                    )}
                   </div>
                   <div className="flex flex-wrap gap-1.5">
-                    {TELEGRAM_EVENT_VARIABLES[activeEvent].slice(0, 12).map((v) => (
-                      <span
+                    {TELEGRAM_EVENT_VARIABLES[activeEvent].slice(0, 10).map((v) => (
+                      <button
                         key={v.token}
-                        title={`${v.desc}（示例：${v.sample}）`}
-                        className="inline-flex items-center gap-1 rounded-md border border-border-subtle bg-surface-card px-2 py-0.5 text-[11px] text-ink-secondary"
+                        type="button"
+                        onClick={() => void handleCopyToken(v.token)}
+                        title={`${v.desc}（示例：${v.sample}，点击复制）`}
+                        className="inline-flex items-center gap-1 rounded-md border border-border-subtle bg-surface-card px-2 py-0.5 text-[11px] text-ink-secondary hover:border-blue-400/60 hover:text-ink-primary transition-colors"
                       >
                         <span>{v.label}</span>
                         <code className="font-mono text-[10px] text-ink-muted">{v.token}</code>
-                      </span>
-                    ))}
-                    {TELEGRAM_EVENT_VARIABLES[activeEvent].length > 12 && (
-                      <button
-                        type="button"
-                        onClick={() => setStudioOpen(true)}
-                        className="rounded-md border border-dashed border-border-subtle px-2 py-0.5 text-[11px] text-ink-info hover:underline"
-                      >
-                        +{TELEGRAM_EVENT_VARIABLES[activeEvent].length - 12} 项（工作台查看全部）
                       </button>
-                    )}
+                    ))}
                   </div>
                 </div>
               </div>
             </div>
 
-            <div className="space-y-2 min-w-0">
-              <div className="flex items-center justify-between gap-2 text-xs font-medium text-ink-muted">
-                <span>Telegram 实时气泡预览</span>
+            <div className="space-y-3 min-w-0">
+              <div className="flex items-center justify-between gap-2 min-h-[30px] text-xs font-medium text-ink-muted">
+                <span>Telegram 实时预览</span>
                 <div className="inline-flex items-center rounded-md border border-border-subtle bg-surface-canvas p-0.5">
                   {scenarios.map((sc) => (
                     <button
@@ -388,6 +669,7 @@ export function TelegramChannelTab({
                 showEmbyButtons={
                   activeEvent === 'emby_event' && value.enable_inline_buttons !== false
                 }
+                scenarioKey={activeScenario.key}
                 posterTitle={
                   activeScenario.sampleVars.header_name || activeScenario.sampleVars.title
                 }
@@ -535,8 +817,15 @@ export function TelegramChannelTab({
         event={activeEvent}
         initialTab={parseMode === 'rich' ? 'rich' : 'standard'}
         telegramConfig={value}
+        editingTemplate={editingTemplate}
+        startBlank={studioStartBlank}
         onApply={handleApplyStudio}
-        onClose={() => setStudioOpen(false)}
+        onSaveAsTemplate={handleSaveAsTemplate}
+        onClose={() => {
+          setStudioOpen(false);
+          setEditingTemplate(null);
+          setStudioStartBlank(false);
+        }}
         notify={notify}
       />
     </div>

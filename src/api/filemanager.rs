@@ -69,6 +69,7 @@ pub(super) fn router() -> Router<ApiState> {
         .route("/fm/file-content", put(fm_save_content))
         .route("/fm/raw", get(fm_raw_file))
         .route("/fm/download", get(fm_download_file))
+        .route("/fm/direct-link", post(fm_direct_link))
         .route("/fm/download-archive/prepare", post(fm_prepare_archive))
         .route("/fm/download-archive/:token", get(fm_download_archive))
         .route("/fm/sync", post(fm_sync_selected))
@@ -308,8 +309,29 @@ async fn fm_raw_file(
 
 async fn fm_download_file(
     State(st): State<ApiState>,
-    Query(q): Query<filemanager::FmPreviewQuery>,
+    Query(q): Query<filemanager::FmDownloadQuery>,
 ) -> Response {
+    if q.mode.trim().eq_ignore_ascii_case("direct") {
+        return match filemanager::resolve_cloud_direct_download_url(&st.coord, &q).await {
+            Ok(info) => match HeaderValue::from_str(&info.url) {
+                Ok(loc) => (
+                    StatusCode::FOUND,
+                    [
+                        (header::LOCATION, loc),
+                        (header::CACHE_CONTROL, HeaderValue::from_static("no-store")),
+                        (
+                            header::REFERRER_POLICY,
+                            HeaderValue::from_static("no-referrer"),
+                        ),
+                    ],
+                )
+                    .into_response(),
+                Err(_) => err_resp(StatusCode::INTERNAL_SERVER_ERROR, "无法构造直链跳转地址")
+                    .into_response(),
+            },
+            Err(e) => fm_err(e).into_response(),
+        };
+    }
     match filemanager::open_download_stream(&st.coord, &q).await {
         Ok(dl) => {
             let mut resp = (
@@ -335,6 +357,16 @@ async fn fm_download_file(
         }
         Err(e) => fm_err(e).into_response(),
     }
+}
+
+async fn fm_direct_link(
+    State(st): State<ApiState>,
+    Json(req): Json<filemanager::FmDownloadQuery>,
+) -> ApiResult<filemanager::FmDirectLinkResp> {
+    let resp = filemanager::resolve_cloud_direct_download_url(&st.coord, &req)
+        .await
+        .map_err(fm_err)?;
+    Ok(Json(resp))
 }
 
 async fn fm_prepare_archive(
@@ -374,7 +406,7 @@ async fn fm_download_archive(
     let plan_opt = {
         let mut store = archive_token_store().lock();
         store.retain(|_, v| v.expires_at > now);
-        store.remove(&token).map(|p| p.plan)
+        store.get(&token).map(|p| p.plan.clone())
     };
     let Some(plan) = plan_opt else {
         return err_resp(
