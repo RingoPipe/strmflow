@@ -112,8 +112,15 @@ const MEDIA_SPEC_VARIABLES: TelegramVariableSpec[] = [
   {
     label: '制作组 / 字幕组',
     token: '{{release_group}}',
-    desc: '对应 MP resource_team（番剧前缀或 PT 尾缀）',
+    desc: '对应 MP resource_team（完整保留 & / @ 联合制作组与站点尾标）',
     sample: 'NC-Raws',
+    group: '媒体质量与制作组（MP 规范）',
+  },
+  {
+    label: '语言 / 字幕',
+    token: '{{language}}',
+    desc: '自动识别的字幕/语言标签（如 简繁日内封 / 简日双语，无则省略）',
+    sample: '简繁日内封',
     group: '媒体质量与制作组（MP 规范）',
   },
   {
@@ -593,6 +600,7 @@ export const TELEGRAM_EVENT_SCENARIOS: Record<TelegramTemplateEventKey, Telegram
         bit_depth: '10bit',
         audio_codec: 'AAC',
         release_group: 'NC-Raws',
+        language: '简繁日内封',
         video_specs: '1080p HEVC 10bit',
         video_specs_html: '<code>1080p</code> <code>HEVC</code> <code>10bit</code>',
         media_specs: '1080p WEB-DL HEVC 10bit AAC',
@@ -768,6 +776,7 @@ export const TELEGRAM_EVENT_SCENARIOS: Record<TelegramTemplateEventKey, Telegram
         bit_depth: '10bit',
         audio_codec: 'AAC',
         release_group: 'NC-Raws',
+        language: '简繁日内封',
         video_specs: '1080p HEVC 10bit',
         video_specs_html: '<code>1080p</code> <code>HEVC</code> <code>10bit</code>',
         media_specs: '1080p WEB-DL HEVC 10bit AAC',
@@ -820,6 +829,7 @@ export const TELEGRAM_EVENT_SCENARIOS: Record<TelegramTemplateEventKey, Telegram
         bit_depth: '10bit',
         audio_codec: 'TrueHD Atmos',
         release_group: 'WiKi',
+        language: '',
         video_specs: '2160p HEVC DoVi',
         video_specs_html: '<code>2160p</code> <code>HEVC</code> <code>DoVi</code>',
         media_specs: '2160p REMUX HEVC DoVi TrueHD Atmos',
@@ -860,7 +870,7 @@ export const TELEGRAM_EVENT_SCENARIOS: Record<TelegramTemplateEventKey, Telegram
         status_text: '已暂停自动清理 · 待人工审批',
         action_hint: '请前往 StrmFlow 控制台「安全审批」核对变更清单后决定放行或拦截。',
         alert_table_html:
-          '<table bordered striped compact>\n<tr><td>📌\u00A0触发任务</td><td><b>完结动漫</b></td></tr>\n<tr><td>🛡️\u00A0熔断阈值</td><td><b>待删 312 / 上限 200</b></td></tr>\n<tr><td>⏸️\u00A0处置状态</td><td>已暂停自动清理 · 待人工审批</td></tr>\n</table>\n<hr/>\n<p><b>处理指引</b><br>请前往 StrmFlow 控制台「安全审批」核对变更清单后决定放行或拦截。</p>',
+          '<table bordered striped compact>\n<tr><td>📌\u00A0触发任务</td><td><b>完结动漫</b></td></tr>\n<tr><td>🛡️\u00A0熔断阈值</td><td><b>待删 312 / 上限 200</b></td></tr>\n<tr><td>🔒\u00A0处置状态</td><td>已暂停自动清理 · 待人工审批</td></tr>\n</table>\n<hr/>\n<p><b>处理指引</b><br>请前往 StrmFlow 控制台「安全审批」核对变更清单后决定放行或拦截。</p>',
         timestamp: '2026-12-15 09:34:09',
         unix_time: '1797298449',
         timestamp_html: '<tg-time unix="1797298449" format="dT">2026-12-15 09:34:09</tg-time>',
@@ -908,9 +918,9 @@ export function getPresetTemplate(
         return '<p><b>{{icon}} {{title_link_html}}</b>{{#if library_name}} · 📂 {{library_name}}{{/if}}{{#if rating}} · ⭐ {{rating}}{{/if}}</p>';
       }
       if (p === 'detailed') {
-        return '{{#if poster_html}}{{poster_html}}\n{{/if}}<p><b>{{icon}} {{title_link_html}}</b> · 新入库</p>\n<table bordered striped compact>\n<tr><td>📂\u00A0媒体库</td><td>{{#if library_name}}<b>{{library_name}}</b> · {{/if}}{{kind_cn}}</td></tr>\n{{#if rating}}<tr><td>⭐\u00A0评分</td><td><b>{{rating}}</b></td></tr>{{/if}}\n{{#if quality}}<tr><td>🌟\u00A0质量</td><td>{{quality_html}}</td></tr>{{/if}}\n{{#if release_group}}<tr><td>🏷️\u00A0制作组</td><td><b>{{release_group}}</b></td></tr>{{/if}}\n{{#if tmdb_id}}<tr><td>🎬\u00A0TMDB</td><td><code>{{tmdb_id}}</code></td></tr>{{/if}}\n{{#if item_path}}<tr><td>📁\u00A0路径</td><td><code>{{item_path}}</code></td></tr>{{/if}}\n</table>\n{{#if overview}}\n<details><summary>📝 剧情简介</summary><p>{{overview}}</p></details>\n{{/if}}\n<footer>🕒 {{timestamp_html}} · Emby</footer>';
+        return '{{#if poster_html}}{{poster_html}}\n{{/if}}<p><b>{{icon}} {{title_link_html}}</b> · 新入库</p>\n<table bordered striped compact>\n<tr><td>📂\u00A0媒体库</td><td>{{#if library_name}}<b>{{library_name}}</b> · {{/if}}{{kind_cn}}</td></tr>\n{{#if rating}}<tr><td>⭐\u00A0评分</td><td><b>{{rating}}</b></td></tr>{{/if}}\n{{#if quality}}<tr><td>💎\u00A0质量</td><td>{{quality_html}}</td></tr>{{/if}}\n{{#if release_group}}<tr><td>🏷️\u00A0制作组</td><td><b>{{release_group}}</b></td></tr>{{/if}}\n{{#if language}}<tr><td>🌐\u00A0语言</td><td>{{language}}</td></tr>{{/if}}\n{{#if tmdb_id}}<tr><td>🔗\u00A0TMDB</td><td><code>{{tmdb_id}}</code></td></tr>{{/if}}\n{{#if item_path}}<tr><td>📍\u00A0路径</td><td><code>{{item_path}}</code></td></tr>{{/if}}\n</table>\n{{#if overview}}\n<details><summary>📝 剧情简介</summary><p>{{overview}}</p></details>\n{{/if}}\n<footer>🕒 {{timestamp_html}} · Emby</footer>';
       }
-      return '{{#if poster_html}}{{poster_html}}\n{{/if}}<p><b>{{icon}} {{title_link_html}}</b> · 新入库</p>\n<table bordered striped compact>\n<tr><td>📂\u00A0媒体库</td><td>{{#if library_name}}<b>{{library_name}}</b> · {{/if}}{{kind_cn}}</td></tr>\n{{#if rating}}<tr><td>⭐\u00A0评分</td><td><b>{{rating}}</b></td></tr>{{/if}}\n{{#if quality}}<tr><td>🌟\u00A0质量</td><td>{{quality_html}}</td></tr>{{/if}}\n{{#if release_group}}<tr><td>🏷️\u00A0制作组</td><td><b>{{release_group}}</b></td></tr>{{/if}}\n{{#if tmdb_id}}<tr><td>🎬\u00A0TMDB</td><td><code>{{tmdb_id}}</code></td></tr>{{/if}}\n</table>\n{{#if overview}}\n<details><summary>📝 剧情简介</summary><p>{{overview}}</p></details>\n{{/if}}\n<footer>🕒 {{timestamp_html}} · Emby</footer>';
+      return '{{#if poster_html}}{{poster_html}}\n{{/if}}<p><b>{{icon}} {{title_link_html}}</b> · 新入库</p>\n<table bordered striped compact>\n<tr><td>📂\u00A0媒体库</td><td>{{#if library_name}}<b>{{library_name}}</b> · {{/if}}{{kind_cn}}</td></tr>\n{{#if rating}}<tr><td>⭐\u00A0评分</td><td><b>{{rating}}</b></td></tr>{{/if}}\n{{#if quality}}<tr><td>💎\u00A0质量</td><td>{{quality_html}}</td></tr>{{/if}}\n{{#if release_group}}<tr><td>🏷️\u00A0制作组</td><td><b>{{release_group}}</b></td></tr>{{/if}}\n{{#if language}}<tr><td>🌐\u00A0语言</td><td>{{language}}</td></tr>{{/if}}\n{{#if tmdb_id}}<tr><td>🔗\u00A0TMDB</td><td><code>{{tmdb_id}}</code></td></tr>{{/if}}\n</table>\n{{#if overview}}\n<details><summary>📝 剧情简介</summary><p>{{overview}}</p></details>\n{{/if}}\n<footer>🕒 {{timestamp_html}} · Emby</footer>';
     }
     if (p === 'minimal') {
       return '<p><b>🚨 {{title}}</b> · {{content}}</p>';
@@ -929,9 +939,9 @@ export function getPresetTemplate(
       return '<b>{{icon}} {{header_name}}</b>{{#if library_name}} · 📂 {{library_name}}{{/if}}{{#if rating}} · ⭐ {{rating}}{{/if}}';
     }
     if (p === 'detailed') {
-      return '<b>{{icon}} {{title_link_html}}</b> · 新入库\n\n📂 媒体库：{{#if library_name}}<b>{{library_name}}</b> · {{/if}}{{kind_cn}}{{#if rating}} · ⭐ <b>{{rating}}</b>{{/if}}\n{{#if quality}}🌟 质量：{{quality_html}}{{/if}}\n{{#if release_group}}🏷️ 制作组：<b>{{release_group}}</b>{{/if}}\n{{#if tmdb_id}}🎬 TMDB：<code>{{tmdb_id}}</code>{{/if}}\n{{#if item_path}}📁 路径：<code>{{item_path}}</code>{{/if}}{{#if overview}}\n\n<blockquote expandable>{{overview}}</blockquote>{{/if}}\n\n<i>🕒 {{timestamp_html}}</i>';
+      return '<b>{{icon}} {{title_link_html}}</b> · 新入库\n\n📂 媒体库：{{#if library_name}}<b>{{library_name}}</b> · {{/if}}{{kind_cn}}{{#if rating}} · ⭐ <b>{{rating}}</b>{{/if}}\n{{#if quality}}💎 质量：{{quality_html}}{{/if}}\n{{#if release_group}}🏷️ 制作组：<b>{{release_group}}</b>{{/if}}\n{{#if language}}🌐 语言：{{language}}{{/if}}\n{{#if tmdb_id}}🔗 TMDB：<code>{{tmdb_id}}</code>{{/if}}\n{{#if item_path}}📍 路径：<code>{{item_path}}</code>{{/if}}{{#if overview}}\n\n<blockquote expandable>{{overview}}</blockquote>{{/if}}\n\n<i>🕒 {{timestamp_html}}</i>';
     }
-    return '<b>{{icon}} {{title_link_html}}</b> · 新入库\n\n📂 媒体库：{{#if library_name}}<b>{{library_name}}</b> · {{/if}}{{kind_cn}}{{#if rating}} · ⭐ <b>{{rating}}</b>{{/if}}\n{{#if quality}}🌟 质量：{{quality_html}}{{/if}}\n{{#if release_group}}🏷️ 制作组：<b>{{release_group}}</b>{{/if}}\n{{#if tmdb_id}}🎬 TMDB：<code>{{tmdb_id}}</code>{{/if}}{{#if overview}}\n\n<blockquote expandable>{{overview}}</blockquote>{{/if}}\n\n<i>🕒 {{timestamp_html}}</i>';
+    return '<b>{{icon}} {{title_link_html}}</b> · 新入库\n\n📂 媒体库：{{#if library_name}}<b>{{library_name}}</b> · {{/if}}{{kind_cn}}{{#if rating}} · ⭐ <b>{{rating}}</b>{{/if}}\n{{#if quality}}💎 质量：{{quality_html}}{{/if}}\n{{#if release_group}}🏷️ 制作组：<b>{{release_group}}</b>{{/if}}\n{{#if language}}🌐 语言：{{language}}{{/if}}\n{{#if tmdb_id}}🔗 TMDB：<code>{{tmdb_id}}</code>{{/if}}{{#if overview}}\n\n<blockquote expandable>{{overview}}</blockquote>{{/if}}\n\n<i>🕒 {{timestamp_html}}</i>';
   }
   if (p === 'minimal') {
     return '<b>🚨 {{title}}</b> · {{content}}';

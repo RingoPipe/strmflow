@@ -1243,6 +1243,7 @@ pub(crate) fn parse_emby_media_card_from_payload(
         bit_depth: specs.bit_depth,
         audio_codec: specs.audio_codec,
         release_group: specs.release_group,
+        language: specs.language,
         poster_bytes,
         poster_content_type,
     };
@@ -1555,6 +1556,7 @@ pub(super) async fn enrich_emby_media_card(
                     bit_depth: card.bit_depth.clone(),
                     audio_codec: card.audio_codec.clone(),
                     release_group: card.release_group.clone(),
+                    language: card.language.clone(),
                 };
                 cur_specs.merge_fallback(fetched_specs);
                 card.resolution = cur_specs.resolution;
@@ -1564,6 +1566,7 @@ pub(super) async fn enrich_emby_media_card(
                 card.bit_depth = cur_specs.bit_depth;
                 card.audio_codec = cur_specs.audio_codec;
                 card.release_group = cur_specs.release_group;
+                card.language = cur_specs.language;
             }
         }
     }

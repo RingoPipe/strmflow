@@ -975,10 +975,10 @@ pub(crate) fn preset_template_for(preset: &str, category: &str) -> &'static str 
             "<b>{{icon}} {{header_name}}</b>{{#if library_name}} · 📂 {{library_name}}{{/if}}{{#if rating}} · ⭐ {{rating}}{{/if}}"
         }
         ("detailed", "emby_event") => {
-            "<b>{{icon}} {{title_link_html}}</b> · 新入库\n\n📂 媒体库：{{#if library_name}}<b>{{library_name}}</b> · {{/if}}{{kind_cn}}{{#if rating}} · ⭐ <b>{{rating}}</b>{{/if}}\n{{#if quality}}🌟 质量：{{quality_html}}{{/if}}\n{{#if release_group}}🏷️ 制作组：<b>{{release_group}}</b>{{/if}}\n{{#if tmdb_id}}🎬 TMDB：<code>{{tmdb_id}}</code>{{/if}}\n{{#if item_path}}📁 路径：<code>{{item_path}}</code>{{/if}}{{#if overview}}\n\n<blockquote expandable>{{overview}}</blockquote>{{/if}}\n\n<i>🕒 {{timestamp_html}}</i>"
+            "<b>{{icon}} {{title_link_html}}</b> · 新入库\n\n📂 媒体库：{{#if library_name}}<b>{{library_name}}</b> · {{/if}}{{kind_cn}}{{#if rating}} · ⭐ <b>{{rating}}</b>{{/if}}\n{{#if quality}}💎 质量：{{quality_html}}{{/if}}\n{{#if release_group}}🏷️ 制作组：<b>{{release_group}}</b>{{/if}}\n{{#if language}}🌐 语言：{{language}}{{/if}}\n{{#if tmdb_id}}🔗 TMDB：<code>{{tmdb_id}}</code>{{/if}}\n{{#if item_path}}📍 路径：<code>{{item_path}}</code>{{/if}}{{#if overview}}\n\n<blockquote expandable>{{overview}}</blockquote>{{/if}}\n\n<i>🕒 {{timestamp_html}}</i>"
         }
         (_, "emby_event") => {
-            "<b>{{icon}} {{title_link_html}}</b> · 新入库\n\n📂 媒体库：{{#if library_name}}<b>{{library_name}}</b> · {{/if}}{{kind_cn}}{{#if rating}} · ⭐ <b>{{rating}}</b>{{/if}}\n{{#if quality}}🌟 质量：{{quality_html}}{{/if}}\n{{#if release_group}}🏷️ 制作组：<b>{{release_group}}</b>{{/if}}\n{{#if tmdb_id}}🎬 TMDB：<code>{{tmdb_id}}</code>{{/if}}{{#if overview}}\n\n<blockquote expandable>{{overview}}</blockquote>{{/if}}\n\n<i>🕒 {{timestamp_html}}</i>"
+            "<b>{{icon}} {{title_link_html}}</b> · 新入库\n\n📂 媒体库：{{#if library_name}}<b>{{library_name}}</b> · {{/if}}{{kind_cn}}{{#if rating}} · ⭐ <b>{{rating}}</b>{{/if}}\n{{#if quality}}💎 质量：{{quality_html}}{{/if}}\n{{#if release_group}}🏷️ 制作组：<b>{{release_group}}</b>{{/if}}\n{{#if language}}🌐 语言：{{language}}{{/if}}\n{{#if tmdb_id}}🔗 TMDB：<code>{{tmdb_id}}</code>{{/if}}{{#if overview}}\n\n<blockquote expandable>{{overview}}</blockquote>{{/if}}\n\n<i>🕒 {{timestamp_html}}</i>"
         }
         ("minimal", "circuit_breaker") => "<b>🚨 {{title}}</b> · {{content}}",
         (_, "circuit_breaker") => {
@@ -1008,10 +1008,10 @@ pub(crate) fn rich_html_preset_template_for(preset: &str, category: &str) -> &'s
             "<p><b>{{icon}} {{title_link_html}}</b>{{#if library_name}} · 📂 {{library_name}}{{/if}}{{#if rating}} · ⭐ {{rating}}{{/if}}</p>"
         }
         ("detailed", "emby_event") => {
-            "{{#if poster_html}}{{poster_html}}\n{{/if}}<p><b>{{icon}} {{title_link_html}}</b> · 新入库</p>\n<table bordered striped compact>\n<tr><td>📂\u{00A0}媒体库</td><td>{{#if library_name}}<b>{{library_name}}</b> · {{/if}}{{kind_cn}}</td></tr>\n{{#if rating}}<tr><td>⭐\u{00A0}评分</td><td><b>{{rating}}</b></td></tr>{{/if}}\n{{#if quality}}<tr><td>🌟\u{00A0}质量</td><td>{{quality_html}}</td></tr>{{/if}}\n{{#if release_group}}<tr><td>🏷️\u{00A0}制作组</td><td><b>{{release_group}}</b></td></tr>{{/if}}\n{{#if tmdb_id}}<tr><td>🎬\u{00A0}TMDB</td><td><code>{{tmdb_id}}</code></td></tr>{{/if}}\n{{#if item_path}}<tr><td>📁\u{00A0}路径</td><td><code>{{item_path}}</code></td></tr>{{/if}}\n</table>\n{{#if overview}}\n<details><summary>📝 剧情简介</summary><p>{{overview}}</p></details>\n{{/if}}\n<footer>🕒 {{timestamp_html}} · Emby</footer>"
+            "{{#if poster_html}}{{poster_html}}\n{{/if}}<p><b>{{icon}} {{title_link_html}}</b> · 新入库</p>\n<table bordered striped compact>\n<tr><td>📂\u{00A0}媒体库</td><td>{{#if library_name}}<b>{{library_name}}</b> · {{/if}}{{kind_cn}}</td></tr>\n{{#if rating}}<tr><td>⭐\u{00A0}评分</td><td><b>{{rating}}</b></td></tr>{{/if}}\n{{#if quality}}<tr><td>💎\u{00A0}质量</td><td>{{quality_html}}</td></tr>{{/if}}\n{{#if release_group}}<tr><td>🏷️\u{00A0}制作组</td><td><b>{{release_group}}</b></td></tr>{{/if}}\n{{#if language}}<tr><td>🌐\u{00A0}语言</td><td>{{language}}</td></tr>{{/if}}\n{{#if tmdb_id}}<tr><td>🔗\u{00A0}TMDB</td><td><code>{{tmdb_id}}</code></td></tr>{{/if}}\n{{#if item_path}}<tr><td>📍\u{00A0}路径</td><td><code>{{item_path}}</code></td></tr>{{/if}}\n</table>\n{{#if overview}}\n<details><summary>📝 剧情简介</summary><p>{{overview}}</p></details>\n{{/if}}\n<footer>🕒 {{timestamp_html}} · Emby</footer>"
         }
         (_, "emby_event") => {
-            "{{#if poster_html}}{{poster_html}}\n{{/if}}<p><b>{{icon}} {{title_link_html}}</b> · 新入库</p>\n<table bordered striped compact>\n<tr><td>📂\u{00A0}媒体库</td><td>{{#if library_name}}<b>{{library_name}}</b> · {{/if}}{{kind_cn}}</td></tr>\n{{#if rating}}<tr><td>⭐\u{00A0}评分</td><td><b>{{rating}}</b></td></tr>{{/if}}\n{{#if quality}}<tr><td>🌟\u{00A0}质量</td><td>{{quality_html}}</td></tr>{{/if}}\n{{#if release_group}}<tr><td>🏷️\u{00A0}制作组</td><td><b>{{release_group}}</b></td></tr>{{/if}}\n{{#if tmdb_id}}<tr><td>🎬\u{00A0}TMDB</td><td><code>{{tmdb_id}}</code></td></tr>{{/if}}\n</table>\n{{#if overview}}\n<details><summary>📝 剧情简介</summary><p>{{overview}}</p></details>\n{{/if}}\n<footer>🕒 {{timestamp_html}} · Emby</footer>"
+            "{{#if poster_html}}{{poster_html}}\n{{/if}}<p><b>{{icon}} {{title_link_html}}</b> · 新入库</p>\n<table bordered striped compact>\n<tr><td>📂\u{00A0}媒体库</td><td>{{#if library_name}}<b>{{library_name}}</b> · {{/if}}{{kind_cn}}</td></tr>\n{{#if rating}}<tr><td>⭐\u{00A0}评分</td><td><b>{{rating}}</b></td></tr>{{/if}}\n{{#if quality}}<tr><td>💎\u{00A0}质量</td><td>{{quality_html}}</td></tr>{{/if}}\n{{#if release_group}}<tr><td>🏷️\u{00A0}制作组</td><td><b>{{release_group}}</b></td></tr>{{/if}}\n{{#if language}}<tr><td>🌐\u{00A0}语言</td><td>{{language}}</td></tr>{{/if}}\n{{#if tmdb_id}}<tr><td>🔗\u{00A0}TMDB</td><td><code>{{tmdb_id}}</code></td></tr>{{/if}}\n</table>\n{{#if overview}}\n<details><summary>📝 剧情简介</summary><p>{{overview}}</p></details>\n{{/if}}\n<footer>🕒 {{timestamp_html}} · Emby</footer>"
         }
         ("minimal", "circuit_breaker") => "<p><b>🚨 {{title}}</b> · {{content}}</p>",
         (_, "circuit_breaker") => {
@@ -1140,6 +1140,7 @@ fn build_sync_common_vars(
         ("bit_depth", specs.bit_depth),
         ("audio_codec", specs.audio_codec),
         ("release_group", specs.release_group),
+        ("language", specs.language),
         ("video_specs", video_specs),
         ("video_specs_html", video_specs_html),
         ("media_specs", media_specs),
@@ -1566,6 +1567,7 @@ fn build_emby_common_vars(
         bit_depth: card.bit_depth.trim().to_string(),
         audio_codec: card.audio_codec.trim().to_string(),
         release_group: card.release_group.trim().to_string(),
+        language: card.language.trim().to_string(),
     };
     if !card.item_path.trim().is_empty() {
         specs.merge_fallback(parse_media_specs(&card.item_path));
@@ -1621,6 +1623,7 @@ fn build_emby_common_vars(
         ("bit_depth", specs.bit_depth),
         ("audio_codec", specs.audio_codec),
         ("release_group", specs.release_group),
+        ("language", specs.language),
         ("video_specs", video_specs),
         ("video_specs_html", video_specs_html),
         ("media_specs", media_specs),
@@ -1952,7 +1955,7 @@ fn build_alert_rich_table_html(content: &str) -> (String, String, String, String
         let (icon, normalized_label) = match k.trim() {
             "任务" => ("📌", "触发任务"),
             "阈值" => ("🛡️", "熔断阈值"),
-            "状态" => ("⏸️", "处置状态"),
+            "状态" => ("🔒", "处置状态"),
             "原因" => ("⚠️", "异常原因"),
             "模式" => ("⚙️", "运行模式"),
             other => {
@@ -1962,7 +1965,7 @@ fn build_alert_rich_table_html(content: &str) -> (String, String, String, String
                 {
                     "🛡️"
                 } else if other.contains("状态") {
-                    "⏸️"
+                    "🔒"
                 } else if other.contains("模式") {
                     "⚙️"
                 } else if other.contains("原因") || other.contains("错误") || other.contains("异常")
@@ -2723,6 +2726,7 @@ pub fn build_telegram_studio_samples(event: &str) -> Vec<TelegramStudioSample> {
                     bit_depth: "10bit".into(),
                     audio_codec: "AAC".into(),
                     release_group: "NC-Raws".into(),
+                    language: "简繁日内封".into(),
                     ..Default::default()
                 }),
                 generic_title: String::new(),
@@ -3279,9 +3283,9 @@ mod tests {
         let html = render_emby_telegram_rich_html(&tg, &card, true);
         assert!(html.contains("<img src=\"tg://photo?id=poster\""));
         assert!(html.contains("<tr><td>📂\u{00A0}媒体库</td><td><b>动漫番剧</b> · 剧集</td></tr>"));
-        assert!(html.contains("<tr><td>🌟\u{00A0}质量</td><td><code>WEB-DL 1080p</code></td></tr>"));
+        assert!(html.contains("<tr><td>💎\u{00A0}质量</td><td><code>WEB-DL 1080p</code></td></tr>"));
         assert!(html.contains("<tr><td>🏷️\u{00A0}制作组</td><td><b>NC-Raws</b></td></tr>"));
-        assert!(html.contains("<tr><td>🎬\u{00A0}TMDB</td><td><code>209867</code></td></tr>"));
+        assert!(html.contains("<tr><td>🔗\u{00A0}TMDB</td><td><code>209867</code></td></tr>"));
         assert!(!html.contains("tt22248376"));
         assert!(!html.contains("colspan=\"3\""));
     }

@@ -184,6 +184,7 @@ pub struct ParsedMediaSpecs {
     pub bit_depth: String,
     pub audio_codec: String,
     pub release_group: String,
+    pub language: String,
 }
 
 impl ParsedMediaSpecs {
@@ -195,6 +196,7 @@ impl ParsedMediaSpecs {
             && self.bit_depth.is_empty()
             && self.audio_codec.is_empty()
             && self.release_group.is_empty()
+            && self.language.is_empty()
     }
 
     pub fn video_tokens(&self) -> Vec<String> {
@@ -275,12 +277,15 @@ impl ParsedMediaSpecs {
         if self.release_group.is_empty() {
             self.release_group = other.release_group;
         }
+        if self.language.is_empty() {
+            self.language = other.language;
+        }
     }
 }
 
 fn is_non_group_token(token: &str) -> bool {
     let low = token.trim().to_ascii_lowercase();
-    if low.is_empty() || low.len() > 32 {
+    if low.is_empty() || low.len() > 48 {
         return true;
     }
     if low.chars().all(|c| c.is_ascii_digit()) {
@@ -340,6 +345,10 @@ fn is_non_group_token(token: &str) -> bool {
             | "opus"
             | "chs"
             | "cht"
+            | "chs&cht"
+            | "chs_cht"
+            | "jpsc"
+            | "jptc"
             | "gb"
             | "big5"
             | "jpn"
@@ -401,6 +410,10 @@ fn is_non_group_token(token: &str) -> bool {
         || low.contains("外挂")
         || low.contains("双语")
         || low.contains("中字")
+        || low.contains("中英")
+        || low.contains("国粤")
+        || low.contains("国语")
+        || low.contains("粤语")
         || low.contains("合集")
         || low.contains("全集")
         || low.contains("完结")
@@ -412,6 +425,7 @@ fn is_non_group_token(token: &str) -> bool {
 fn extract_release_group_from_stem(stem: &str) -> String {
     static RE_LEADING_BRACKET: OnceLock<Regex> = OnceLock::new();
     static RE_TRAILING_HYPHEN: OnceLock<Regex> = OnceLock::new();
+    static RE_TRAILING_AT_GROUP: OnceLock<Regex> = OnceLock::new();
     static RE_TRAILING_AT: OnceLock<Regex> = OnceLock::new();
 
     let trimmed = stem.trim();
@@ -419,9 +433,9 @@ fn extract_release_group_from_stem(stem: &str) -> String {
         return String::new();
     }
 
-    // Anime fansub prefix: `[NC-Raws] ...` or `【幻樱字幕组】...`
+    // Anime fansub prefix (supports joint groups with `&` / `@`): `[NC-Raws]`, `[LoliHouse&桜都字幕组]`, `【幻樱字幕组】`
     let re_bracket = RE_LEADING_BRACKET
-        .get_or_init(|| Regex::new(r"^(?:\[([^\[\]]{2,32})\]|【([^【】]{2,32})】)").unwrap());
+        .get_or_init(|| Regex::new(r"^(?:\[([^\[\]]{2,48})\]|【([^【】]{2,48})】)").unwrap());
     if let Some(caps) = re_bracket.captures(trimmed) {
         let candidate = caps
             .get(1)
@@ -433,12 +447,26 @@ fn extract_release_group_from_stem(stem: &str) -> String {
         }
     }
 
-    // PT / Scene suffix: `...WEB-DL.H265.DDP5.1-ADWeb` or `...-WiKi` or `...@MTeam`
+    // PT / Scene suffix: `...-ADWeb@MTeam`, `...-GroupA&GroupB`, `...-WiKi`, `...@MTeam`
     let stripped_bracket_tail = trimmed
         .trim_end_matches(|c: char| c.is_whitespace() || c == ')')
         .trim();
-    let re_at =
-        RE_TRAILING_AT.get_or_init(|| Regex::new(r"@([A-Za-z][A-Za-z0-9_]{1,20})$").unwrap());
+
+    let re_at_group = RE_TRAILING_AT_GROUP.get_or_init(|| {
+        Regex::new(r"-([A-Za-z][A-Za-z0-9_&]{1,24}@[A-Za-z][A-Za-z0-9_]{1,20})(?:\[[^\]]*\])?$")
+            .unwrap()
+    });
+    if let Some(caps) = re_at_group.captures(stripped_bracket_tail) {
+        let full = caps.get(1).map(|m| m.as_str().trim()).unwrap_or("");
+        if let Some((left, right)) = full.split_once('@') {
+            if !is_non_group_token(left) && !is_non_group_token(right) {
+                return full.to_string();
+            }
+        }
+    }
+
+    let re_at = RE_TRAILING_AT
+        .get_or_init(|| Regex::new(r"@([A-Za-z][A-Za-z0-9_]{1,20})(?:\[[^\]]*\])?$").unwrap());
     if let Some(caps) = re_at.captures(stripped_bracket_tail) {
         let candidate = caps.get(1).map(|m| m.as_str().trim()).unwrap_or("");
         if !is_non_group_token(candidate) {
@@ -447,7 +475,7 @@ fn extract_release_group_from_stem(stem: &str) -> String {
     }
 
     let re_hyphen = RE_TRAILING_HYPHEN.get_or_init(|| {
-        Regex::new(r"(?:^|[.\s_])-([A-Za-z][A-Za-z0-9_]{1,20})(?:\[[^\]]*\])?$").unwrap()
+        Regex::new(r"(?:^|[.\s_])-([A-Za-z][A-Za-z0-9_&]{1,36})(?:\[[^\]]*\])?$").unwrap()
     });
     if let Some(caps) = re_hyphen.captures(stripped_bracket_tail) {
         let candidate = caps.get(1).map(|m| m.as_str().trim()).unwrap_or("");
@@ -458,10 +486,10 @@ fn extract_release_group_from_stem(stem: &str) -> String {
     if let Some((_, tail)) = stripped_bracket_tail.rsplit_once('-') {
         let candidate = tail.split(['[', '(', ' ']).next().unwrap_or("").trim();
         if candidate.len() >= 2
-            && candidate.len() <= 20
+            && candidate.len() <= 36
             && candidate
                 .chars()
-                .all(|c| c.is_ascii_alphanumeric() || c == '_')
+                .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '&' || c == '@')
             && candidate.chars().any(|c| c.is_ascii_alphabetic())
             && !is_non_group_token(candidate)
         {
@@ -481,6 +509,65 @@ fn extract_release_group_from_stem(stem: &str) -> String {
     }
 
     String::new()
+}
+
+fn extract_language_from_text(scan: &str) -> String {
+    static RE_CJK_LANG: OnceLock<Regex> = OnceLock::new();
+    static RE_BRACKET_SEG: OnceLock<Regex> = OnceLock::new();
+
+    if scan.trim().is_empty() {
+        return String::new();
+    }
+
+    // Prefer explicit CJK subtitle/language tags like `简繁日内封`, `简日双语`, `中英双字`, `国粤双语`
+    let re_cjk = RE_CJK_LANG.get_or_init(|| {
+        Regex::new(
+            r"(?:简繁日|简繁英|简繁|简日|繁日|中英|中日|国粤|国日|简中|繁中|简体|繁体|中字)(?:双语|双字|内封|内嵌|外挂|软字幕|硬字幕|字幕)?",
+        )
+        .unwrap()
+    });
+    if let Some(m) = re_cjk.find(scan) {
+        return m.as_str().to_string();
+    }
+
+    // Fallback to ASCII subtitle/language tags strictly inside `[...]` or `【...】`
+    let re_bracket = RE_BRACKET_SEG
+        .get_or_init(|| Regex::new(r"(?:\[([^\[\]]{2,32})\]|【([^【】]{2,32})】)").unwrap());
+    let mut has_sc = false;
+    let mut has_tc = false;
+    let mut has_jp = false;
+    for caps in re_bracket.captures_iter(scan) {
+        let seg = caps
+            .get(1)
+            .or_else(|| caps.get(2))
+            .map(|m| m.as_str().trim())
+            .unwrap_or("");
+        for tok in seg.split(|c: char| !c.is_ascii_alphanumeric()) {
+            match tok.to_ascii_lowercase().as_str() {
+                "chs" | "gb" | "sc" => has_sc = true,
+                "cht" | "big5" | "tc" => has_tc = true,
+                "jpn" | "jp" => has_jp = true,
+                "jpsc" => {
+                    has_jp = true;
+                    has_sc = true;
+                }
+                "jptc" => {
+                    has_jp = true;
+                    has_tc = true;
+                }
+                _ => {}
+            }
+        }
+    }
+    match (has_sc, has_tc, has_jp) {
+        (true, true, true) => "简繁日".to_string(),
+        (true, true, false) => "简繁".to_string(),
+        (true, false, true) => "简日双语".to_string(),
+        (false, true, true) => "繁日双语".to_string(),
+        (true, false, false) => "简中".to_string(),
+        (false, true, false) => "繁中".to_string(),
+        _ => String::new(),
+    }
 }
 
 fn parse_specs_from_text(scan: &str, extract_group: bool) -> ParsedMediaSpecs {
@@ -660,6 +747,7 @@ fn parse_specs_from_text(scan: &str, extract_group: bool) -> ParsedMediaSpecs {
     if extract_group {
         specs.release_group = extract_release_group_from_stem(scan);
     }
+    specs.language = extract_language_from_text(scan);
     specs
 }
 
@@ -824,5 +912,24 @@ mod tests {
 
         let s3 = parse_media_specs("/mnt/strm/Aniup/Show (2024)/Season 1/S01E01.strm");
         assert!(s3.is_empty());
+    }
+
+    #[test]
+    fn test_parse_joint_release_groups_and_language_tags() {
+        let s1 = parse_media_specs(
+            "[BeanSub&FZSD&LoliHouse] 葬送的芙莉莲 - 09 [WebRip 1080p HEVC-10bit AAC][简繁日内封].mkv",
+        );
+        assert_eq!(s1.release_group, "BeanSub&FZSD&LoliHouse");
+        assert_eq!(s1.language, "简繁日内封");
+        assert_eq!(s1.quality_label(), "WEBRip 1080p");
+
+        let s2 = parse_media_specs("Dune.Part.Two.2024.2160p.WEB-DL.H265.DDP5.1-ADWeb@MTeam.mkv");
+        assert_eq!(s2.release_group, "ADWeb@MTeam");
+        assert_eq!(s2.language, "");
+
+        let s3 =
+            parse_media_specs("[ANi] 葬送的芙莉莲 - 09 [1080P][Baha][WEB-DL][AAC AVC][CHT].mp4");
+        assert_eq!(s3.release_group, "ANi");
+        assert_eq!(s3.language, "繁中");
     }
 }

@@ -673,6 +673,7 @@ pub(super) fn build_wechat_emby_payload(
         bit_depth: card.bit_depth.trim().to_string(),
         audio_codec: card.audio_codec.trim().to_string(),
         release_group: card.release_group.trim().to_string(),
+        language: card.language.trim().to_string(),
     };
     if !card.item_path.trim().is_empty() {
         specs.merge_fallback(crate::models::parse_media_specs(&card.item_path));
@@ -726,13 +727,16 @@ pub(super) fn build_wechat_emby_payload(
         lines.push(format!("> ⭐ 评分：<font color=\"info\">{}</font>", rating));
     }
     if !quality_line.is_empty() {
-        lines.push(format!("> 🌟 质量：`{}`", quality_line));
+        lines.push(format!("> 💎 质量：`{}`", quality_line));
     }
     if !specs.release_group.is_empty() {
         lines.push(format!("> 🏷️ 制作组：**{}**", specs.release_group));
     }
+    if !specs.language.is_empty() {
+        lines.push(format!("> 🌐 语言：{}", specs.language));
+    }
     if !card.tmdb_id.trim().is_empty() {
-        lines.push(format!("> 🎬 TMDB：`{}`", card.tmdb_id.trim()));
+        lines.push(format!("> 🔗 TMDB：`{}`", card.tmdb_id.trim()));
     }
     if !card.overview.trim().is_empty() {
         lines.push(String::new());
