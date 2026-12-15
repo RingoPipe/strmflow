@@ -2039,3 +2039,357 @@ async fn test_manual_exchange_raw_code_uses_request_state_for_custom_redirect_ur
         .oauth_scopes
         .contains("https://www.googleapis.com/auth/drive"));
 }
+
+#[tokio::test]
+async fn test_oauth_callback_trailing_slash_parity_and_security_headers() {
+    use tower::ServiceExt;
+
+    let mock = MockGoogleServer::spawn(MockGoogleConfig {
+        token_status: StatusCode::OK,
+        token_body: json!({
+            "access_token": "trailing-access-token",
+            "refresh_token": "trailing-refresh-token",
+            "scope": "https://www.googleapis.com/auth/drive.readonly https://www.googleapis.com/auth/userinfo.email"
+        }),
+        about_body: json!({
+            "user": {
+                "emailAddress": "trailing@example.com",
+                "displayName": "Trailing <User>"
+            }
+        }),
+        ..Default::default()
+    })
+    .await;
+
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let state = build_mock_oauth_test_state(tmp.path(), &mock.base_url, OAuthAppDraft::default());
+    let app = build_router(state.clone());
+
+    // Error parameter on trailing-slash callback escapes HTML and sets security headers
+    let err_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/api/oauth/callback/?error=%3Cscript%3Ealert(1)%3C%2Fscript%3E")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(err_resp.status(), StatusCode::OK);
+    assert_eq!(
+        err_resp
+            .headers()
+            .get(header::CONTENT_SECURITY_POLICY)
+            .and_then(|v| v.to_str().ok()),
+        Some(OAUTH_CALLBACK_CSP)
+    );
+    assert_eq!(
+        err_resp
+            .headers()
+            .get(header::X_CONTENT_TYPE_OPTIONS)
+            .and_then(|v| v.to_str().ok()),
+        Some("nosniff")
+    );
+    let err_body = String::from_utf8(
+        axum::body::to_bytes(err_resp.into_body(), usize::MAX)
+            .await
+            .unwrap()
+            .to_vec(),
+    )
+    .unwrap();
+    assert!(err_body.contains("&lt;script&gt;alert(1)&lt;/script&gt;"));
+    assert!(!err_body.contains("<script>"));
+
+    // Missing code returns 400 with security headers
+    let missing_code_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/api/oauth/callback/?state=some-state")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(missing_code_resp.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(
+        missing_code_resp
+            .headers()
+            .get(header::CONTENT_SECURITY_POLICY)
+            .and_then(|v| v.to_str().ok()),
+        Some(OAUTH_CALLBACK_CSP)
+    );
+    assert_eq!(
+        missing_code_resp
+            .headers()
+            .get(header::X_CONTENT_TYPE_OPTIONS)
+            .and_then(|v| v.to_str().ok()),
+        Some("nosniff")
+    );
+
+    // Missing state returns 400 with security headers
+    let missing_state_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/api/oauth/callback/?code=some-code")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(missing_state_resp.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(
+        missing_state_resp
+            .headers()
+            .get(header::CONTENT_SECURITY_POLICY)
+            .and_then(|v| v.to_str().ok()),
+        Some(OAUTH_CALLBACK_CSP)
+    );
+    assert_eq!(
+        missing_state_resp
+            .headers()
+            .get(header::X_CONTENT_TYPE_OPTIONS)
+            .and_then(|v| v.to_str().ok()),
+        Some("nosniff")
+    );
+
+    // Valid state on trailing-slash callback completes token exchange and escapes account fields
+    let mut draft = sample_inert_oauth_draft();
+    draft.redirect_uri = "https://strmflow.example.com/api/oauth/callback/".into();
+    let (gen_status, gen_body) =
+        send_generate_oauth_url_request(state.clone(), "test-admin-token", &draft).await;
+    assert_eq!(gen_status, StatusCode::OK);
+    let state_token = gen_body["state"].as_str().expect("state token").to_string();
+
+    let ok_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri(format!(
+                    "/api/oauth/callback/?code=trailing_code_123&state={}",
+                    state_token
+                ))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(ok_resp.status(), StatusCode::OK);
+    assert_eq!(
+        ok_resp
+            .headers()
+            .get(header::CONTENT_SECURITY_POLICY)
+            .and_then(|v| v.to_str().ok()),
+        Some(OAUTH_CALLBACK_CSP)
+    );
+    assert_eq!(
+        ok_resp
+            .headers()
+            .get(header::X_CONTENT_TYPE_OPTIONS)
+            .and_then(|v| v.to_str().ok()),
+        Some("nosniff")
+    );
+    let ok_body = String::from_utf8(
+        axum::body::to_bytes(ok_resp.into_body(), usize::MAX)
+            .await
+            .unwrap()
+            .to_vec(),
+    )
+    .unwrap();
+    assert!(ok_body.contains("Google 在线授权成功"));
+    assert!(ok_body.contains("trailing@example.com"));
+    assert!(!state.oauth_states.lock().contains_key(&state_token));
+
+    // Unconfigured /api/* callback paths still fail closed with 404
+    let unknown_resp = app
+        .oneshot(
+            Request::builder()
+                .uri("/api/oauth/other/?code=abc&state=xyz")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(unknown_resp.status(), StatusCode::NOT_FOUND);
+}
+
+#[test]
+fn test_parse_manual_oauth_code_and_state_query_styles_and_edge_cases() {
+    let (code, state) = parse_manual_oauth_code_and_state("code=4%2F0Araw-code").expect("code=");
+    assert_eq!(code, "4/0Araw-code");
+    assert!(state.is_none());
+
+    let (code, state) =
+        parse_manual_oauth_code_and_state("code=4%2F0Aabc%3D%3D&state=st-query#fragment")
+            .expect("code=&state= with fragment");
+    assert_eq!(code, "4/0Aabc==");
+    assert_eq!(state.as_deref(), Some("st-query"));
+
+    let (code, state) = parse_manual_oauth_code_and_state("state=st-before&code=4/0Asecond")
+        .expect("state before code");
+    assert_eq!(code, "4/0Asecond");
+    assert_eq!(state.as_deref(), Some("st-before"));
+
+    let (code, state) =
+        parse_manual_oauth_code_and_state("?code=4%2F0Aleadq&state=st-q#done").expect("?code=");
+    assert_eq!(code, "4/0Aleadq");
+    assert_eq!(state.as_deref(), Some("st-q"));
+
+    let (code, state) = parse_manual_oauth_code_and_state(
+        "/api/oauth/callback?code=4%2F0Arel&state=st-rel#section",
+    )
+    .expect("relative callback url");
+    assert_eq!(code, "4/0Arel");
+    assert_eq!(state.as_deref(), Some("st-rel"));
+
+    let (code, state) = parse_manual_oauth_code_and_state(
+        "HTTP://127.0.0.1:8686/api/oauth/callback/?code=4%2F0Aupper&state=st-up#frag",
+    )
+    .expect("uppercase HTTP scheme");
+    assert_eq!(code, "4/0Aupper");
+    assert_eq!(state.as_deref(), Some("st-up"));
+
+    // Plain raw authorization codes containing trailing '=' padding stay untouched
+    let (code, state) =
+        parse_manual_oauth_code_and_state("4/0Araw-auth-code==").expect("raw code with padding");
+    assert_eq!(code, "4/0Araw-auth-code==");
+    assert!(state.is_none());
+
+    let (code, state) = parse_manual_oauth_code_and_state("abc=def==").expect("raw code with =");
+    assert_eq!(code, "abc=def==");
+    assert!(state.is_none());
+
+    // Empty inputs and query-style inputs missing a non-empty code must return 400
+    for invalid in [
+        "",
+        "   ",
+        "code=",
+        "code=   ",
+        "code=&state=st-1",
+        "?code=",
+        "?state=st-1",
+        "/api/oauth/callback?code=&state=st-1",
+        "/api/oauth/callback?state=st-1",
+        "https://strmflow.example.com/api/oauth/callback?code=",
+        "HTTPS://strmflow.example.com/api/oauth/callback/?code=%20%20&state=st-1",
+    ] {
+        let (status, _) = parse_manual_oauth_code_and_state(invalid)
+            .expect_err(&format!("expected 400 for invalid input: {:?}", invalid));
+        assert_eq!(status, StatusCode::BAD_REQUEST, "input: {:?}", invalid);
+    }
+}
+
+#[tokio::test]
+async fn test_manual_exchange_accepts_query_style_inputs_and_resolves_pending_state() {
+    let mock = MockGoogleServer::spawn(MockGoogleConfig {
+        token_status: StatusCode::OK,
+        token_body: json!({
+            "access_token": "query-access-token",
+            "refresh_token": "query-refresh-token",
+            "scope": "https://www.googleapis.com/auth/drive.readonly https://www.googleapis.com/auth/userinfo.email"
+        }),
+        about_body: json!({
+            "user": {
+                "emailAddress": "query.user@example.com",
+                "displayName": "Query User"
+            }
+        }),
+        ..Default::default()
+    })
+    .await;
+
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let state = build_mock_oauth_test_state(tmp.path(), &mock.base_url, OAuthAppDraft::default());
+
+    let custom_redirect_uri = "https://strmflow.example.com/api/oauth/callback/";
+    let mut draft = sample_inert_oauth_draft();
+    draft.redirect_uri = custom_redirect_uri.into();
+
+    let (gen_status, gen_body) =
+        send_generate_oauth_url_request(state.clone(), "test-admin-token", &draft).await;
+    assert_eq!(gen_status, StatusCode::OK);
+    let state_token = gen_body["state"].as_str().expect("state token").to_string();
+
+    // Empty input and empty code= must fail with 400 without consuming pending state
+    let (empty_status, _) = send_manual_exchange_request(
+        state.clone(),
+        "test-admin-token",
+        &json!({ "code_or_url": "   " }),
+    )
+    .await;
+    assert_eq!(empty_status, StatusCode::BAD_REQUEST);
+
+    let (empty_code_status, _) = send_manual_exchange_request(
+        state.clone(),
+        "test-admin-token",
+        &json!({ "code_or_url": format!("code=&state={}", state_token) }),
+    )
+    .await;
+    assert_eq!(empty_code_status, StatusCode::BAD_REQUEST);
+    assert!(
+        state.oauth_states.lock().contains_key(&state_token),
+        "rejected query input must not consume pending state"
+    );
+
+    // Query-style code=...&state=... with percent-encoded code and fragment resolves pending draft
+    let (ex_status, ex_body) = send_manual_exchange_request(
+        state.clone(),
+        "test-admin-token",
+        &json!({
+            "code_or_url": format!("code=4%2F0Aquery-code%3D%3D&state={}#done", state_token)
+        }),
+    )
+    .await;
+    assert_eq!(ex_status, StatusCode::OK);
+    let created_id = ex_body["id"].as_str().expect("created account id");
+    let stored = state
+        .coord
+        .db
+        .get_account(created_id)
+        .await
+        .expect("load created account")
+        .expect("account exists");
+    assert_eq!(stored.email, "query.user@example.com");
+    assert!(!state.oauth_states.lock().contains_key(&state_token));
+
+    let forms = mock.token_forms();
+    let form = forms
+        .iter()
+        .find(|f| f.get("grant_type").map(String::as_str) == Some("authorization_code"))
+        .expect("authorization_code form recorded");
+    assert_eq!(
+        form.get("code").map(String::as_str),
+        Some("4/0Aquery-code==")
+    );
+    assert_eq!(
+        form.get("redirect_uri").map(String::as_str),
+        Some(custom_redirect_uri)
+    );
+
+    // Relative callback path with query parameters also resolves pending state
+    let (gen_status2, gen_body2) =
+        send_generate_oauth_url_request(state.clone(), "test-admin-token", &draft).await;
+    assert_eq!(gen_status2, StatusCode::OK);
+    let state_token2 = gen_body2["state"]
+        .as_str()
+        .expect("second state token")
+        .to_string();
+
+    let (ex_status2, _) = send_manual_exchange_request(
+        state.clone(),
+        "test-admin-token",
+        &json!({
+            "code_or_url": format!("/api/oauth/callback/?code=4%2F0Arel-code&state={}", state_token2)
+        }),
+    )
+    .await;
+    assert_eq!(ex_status2, StatusCode::OK);
+    assert!(!state.oauth_states.lock().contains_key(&state_token2));
+
+    let forms2 = mock.token_forms();
+    assert!(forms2
+        .iter()
+        .any(|f| f.get("code").map(String::as_str) == Some("4/0Arel-code")));
+}
