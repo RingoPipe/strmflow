@@ -256,6 +256,764 @@ async fn test_update_manager_checks_mock_github_stable_and_dev() {
     assert!(err.to_string().contains("正在运行"));
 }
 
+#[test]
+fn test_build_recreate_container_plan_splits_primary_and_secondary_networks() {
+    let inspect = json!({
+        "Id": "abcdef1234567890",
+        "Name": "/strmflow",
+        "Config": {
+            "Hostname": "abcdef123456",
+            "Image": "ghcr.io/ringopipe/strmflow:0.2.0"
+        },
+        "HostConfig": {
+            "NetworkMode": "service_net"
+        },
+        "NetworkSettings": {
+            "Networks": {
+                "alpha_net": {
+                    "IPAMConfig": { "IPv4Address": "172.30.0.10" },
+                    "Aliases": ["strmflow-alpha", "abcdef123456"],
+                    "Links": ["db:db"]
+                },
+                "service_net": {
+                    "IPAMConfig": { "IPv4Address": "172.28.0.6" },
+                    "Aliases": ["strmflow", "abcdef123456"]
+                },
+                "zeta_net": {
+                    "Aliases": ["strmflow-zeta"]
+                }
+            }
+        }
+    });
+
+    let plan = docker::build_recreate_container_plan(&inspect, "ghcr.io/ringopipe/strmflow:latest")
+        .expect("build multi-network plan");
+    assert_eq!(plan.container_name, "strmflow");
+
+    let endpoints = plan
+        .create_payload
+        .pointer("/NetworkingConfig/EndpointsConfig")
+        .and_then(Value::as_object)
+        .expect("primary endpoints config");
+    assert_eq!(endpoints.len(), 1);
+    assert!(endpoints.contains_key("service_net"));
+    assert_eq!(
+        endpoints["service_net"]
+            .pointer("/IPAMConfig/IPv4Address")
+            .and_then(Value::as_str),
+        Some("172.28.0.6")
+    );
+    assert_eq!(endpoints["service_net"]["Aliases"], json!(["strmflow"]));
+
+    assert_eq!(plan.secondary_networks.len(), 2);
+    assert_eq!(plan.secondary_networks[0].network_name, "alpha_net");
+    assert_eq!(
+        plan.secondary_networks[0].endpoint_config,
+        json!({
+            "IPAMConfig": { "IPv4Address": "172.30.0.10" },
+            "Aliases": ["strmflow-alpha"],
+            "Links": ["db:db"]
+        })
+    );
+    assert_eq!(plan.secondary_networks[1].network_name, "zeta_net");
+    assert_eq!(
+        plan.secondary_networks[1].endpoint_config,
+        json!({
+            "Aliases": ["strmflow-zeta"]
+        })
+    );
+
+    // When NetworkMode is not present in Networks map, select the first network as primary.
+    let fallback_inspect = json!({
+        "Id": "9988776655443322",
+        "Name": "/strmflow",
+        "Config": {
+            "Image": "ghcr.io/ringopipe/strmflow:0.2.0"
+        },
+        "HostConfig": {
+            "NetworkMode": "default"
+        },
+        "NetworkSettings": {
+            "Networks": {
+                "backend_net": { "Aliases": ["backend"] },
+                "frontend_net": { "Aliases": ["frontend"] }
+            }
+        }
+    });
+    let fallback_plan =
+        docker::build_recreate_container_plan(&fallback_inspect, "ghcr.io/ringopipe/strmflow:dev")
+            .expect("build fallback plan");
+    let fb_endpoints = fallback_plan
+        .create_payload
+        .pointer("/NetworkingConfig/EndpointsConfig")
+        .and_then(Value::as_object)
+        .expect("fallback primary endpoint");
+    assert_eq!(fb_endpoints.len(), 1);
+    assert!(fb_endpoints.contains_key("backend_net"));
+    assert_eq!(fallback_plan.secondary_networks.len(), 1);
+    assert_eq!(
+        fallback_plan.secondary_networks[0].network_name,
+        "frontend_net"
+    );
+
+    // Special network modes omit NetworkingConfig and secondary attachments.
+    for mode in ["host", "none", "container:other", "service:proxy"] {
+        let special = json!({
+            "Id": "1122334455667788",
+            "Name": "/strmflow",
+            "Config": { "Image": "ghcr.io/ringopipe/strmflow:latest" },
+            "HostConfig": { "NetworkMode": mode },
+            "NetworkSettings": {
+                "Networks": {
+                    "ignored_net": {}
+                }
+            }
+        });
+        let special_plan =
+            docker::build_recreate_container_plan(&special, "ghcr.io/ringopipe/strmflow:latest")
+                .expect("special network mode plan");
+        assert!(special_plan
+            .create_payload
+            .get("NetworkingConfig")
+            .is_none());
+        assert!(special_plan.secondary_networks.is_empty());
+    }
+}
+
+#[test]
+fn test_resolve_host_socket_path_from_mounts() {
+    let rootless_inspect = json!({
+        "Mounts": [
+            {
+                "Type": "bind",
+                "Source": "/data/strmflow",
+                "Destination": "/app/data"
+            },
+            {
+                "Type": "bind",
+                "Source": "/run/user/1000/docker.sock",
+                "Destination": "/var/run/docker.sock"
+            }
+        ]
+    });
+    assert_eq!(
+        docker::resolve_host_socket_path(&rootless_inspect, "/var/run/docker.sock"),
+        "/run/user/1000/docker.sock"
+    );
+    assert_eq!(
+        docker::resolve_host_socket_path(&rootless_inspect, "/var//run/./docker.sock/"),
+        "/run/user/1000/docker.sock"
+    );
+    assert_eq!(
+        docker::resolve_host_socket_path(&rootless_inspect, "/custom/unmatched.sock"),
+        "/custom/unmatched.sock"
+    );
+
+    let no_mounts = json!({});
+    assert_eq!(
+        docker::resolve_host_socket_path(&no_mounts, "/var/run/docker.sock"),
+        "/var/run/docker.sock"
+    );
+}
+
+#[test]
+fn test_build_helper_container_payload_image_and_host_socket_bind() {
+    let runtime = docker::DockerRuntimeInfo {
+        container_id: "cid_old_123456".to_string(),
+        container_name: "strmflow".to_string(),
+        current_image: "ghcr.io/ringopipe/strmflow:dev".to_string(),
+        current_image_id: "sha256:currentimageid0001".to_string(),
+        host_socket_path: "/run/user/1000/docker.sock".to_string(),
+        compose_project: Some("strmflow".to_string()),
+    };
+    let payload =
+        docker::build_helper_container_payload(&runtime, "ghcr.io/ringopipe/strmflow:0.1.0");
+    assert_eq!(
+        payload.get("Image").and_then(Value::as_str),
+        Some("sha256:currentimageid0001")
+    );
+    assert_eq!(
+        payload.get("Cmd"),
+        Some(&json!([
+            "--docker-self-update",
+            "--container-id",
+            "cid_old_123456",
+            "--image",
+            "ghcr.io/ringopipe/strmflow:0.1.0"
+        ]))
+    );
+    assert_eq!(
+        payload.pointer("/HostConfig/Binds"),
+        Some(&json!(["/run/user/1000/docker.sock:/var/run/docker.sock"]))
+    );
+
+    // Fallback to current_image when current_image_id is empty.
+    let runtime_no_id = docker::DockerRuntimeInfo {
+        current_image_id: String::new(),
+        ..runtime
+    };
+    let fallback_payload =
+        docker::build_helper_container_payload(&runtime_no_id, "ghcr.io/ringopipe/strmflow:latest");
+    assert_eq!(
+        fallback_payload.get("Image").and_then(Value::as_str),
+        Some("ghcr.io/ringopipe/strmflow:dev")
+    );
+}
+
+#[cfg(unix)]
+mod docker_mock_socket_tests {
+    use super::*;
+    use std::path::PathBuf;
+    use std::sync::{Arc, Mutex};
+    use std::time::Duration;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::UnixListener;
+
+    #[derive(Debug, Clone)]
+    struct RecordedRequest {
+        method: String,
+        path: String,
+        body: Vec<u8>,
+    }
+
+    type MockHandler = Arc<dyn Fn(&RecordedRequest) -> (u16, Vec<u8>) + Send + Sync>;
+
+    struct MockDockerServer {
+        socket_path: PathBuf,
+        requests: Arc<Mutex<Vec<RecordedRequest>>>,
+        handle: tokio::task::JoinHandle<()>,
+        _temp_dir: tempfile::TempDir,
+    }
+
+    impl Drop for MockDockerServer {
+        fn drop(&mut self) {
+            self.handle.abort();
+        }
+    }
+
+    impl MockDockerServer {
+        async fn start(handler: MockHandler) -> Self {
+            let temp_dir = tempfile::tempdir().expect("create tempdir for mock docker socket");
+            let socket_path = temp_dir.path().join("docker.sock");
+            let listener = UnixListener::bind(&socket_path).expect("bind mock unix socket");
+            let requests = Arc::new(Mutex::new(Vec::new()));
+            let reqs_clone = Arc::clone(&requests);
+
+            let handle = tokio::spawn(async move {
+                while let Ok((mut stream, _)) = listener.accept().await {
+                    let handler = Arc::clone(&handler);
+                    let reqs = Arc::clone(&reqs_clone);
+                    tokio::spawn(async move {
+                        let mut buf = Vec::new();
+                        let mut chunk = [0u8; 4096];
+                        let mut header_end = None;
+                        let mut content_length = 0usize;
+
+                        loop {
+                            let Ok(n) = stream.read(&mut chunk).await else {
+                                return;
+                            };
+                            if n == 0 {
+                                break;
+                            }
+                            buf.extend_from_slice(&chunk[..n]);
+                            if header_end.is_none() {
+                                if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                                    header_end = Some(pos);
+                                    let hdr = String::from_utf8_lossy(&buf[..pos]);
+                                    for line in hdr.lines().skip(1) {
+                                        if let Some((k, v)) = line.split_once(':') {
+                                            if k.trim().eq_ignore_ascii_case("content-length") {
+                                                content_length =
+                                                    v.trim().parse::<usize>().unwrap_or(0);
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            if let Some(pos) = header_end {
+                                if buf.len() >= pos + 4 + content_length {
+                                    break;
+                                }
+                            }
+                        }
+
+                        let Some(pos) = header_end else {
+                            return;
+                        };
+                        let hdr = String::from_utf8_lossy(&buf[..pos]);
+                        let mut first_line = hdr.lines().next().unwrap_or("").split_whitespace();
+                        let method = first_line.next().unwrap_or("").to_string();
+                        let path = first_line.next().unwrap_or("").to_string();
+                        let body = buf[pos + 4..].to_vec();
+
+                        let recorded = RecordedRequest { method, path, body };
+                        let (status, resp_body) = handler(&recorded);
+                        reqs.lock().expect("lock recorded requests").push(recorded);
+
+                        let reason = match status {
+                            200 => "OK",
+                            201 => "Created",
+                            204 => "No Content",
+                            304 => "Not Modified",
+                            404 => "Not Found",
+                            _ => "Internal Server Error",
+                        };
+                        let resp_head = if status == 204 || status == 304 {
+                            format!(
+                                "HTTP/1.1 {} {}\r\nConnection: close\r\n\r\n",
+                                status, reason
+                            )
+                        } else {
+                            format!(
+                                "HTTP/1.1 {} {}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                                status,
+                                reason,
+                                resp_body.len()
+                            )
+                        };
+                        let _ = stream.write_all(resp_head.as_bytes()).await;
+                        if status != 204 && status != 304 && !resp_body.is_empty() {
+                            let _ = stream.write_all(&resp_body).await;
+                        }
+                        let _ = stream.shutdown().await;
+                    });
+                }
+            });
+
+            Self {
+                socket_path,
+                requests,
+                handle,
+                _temp_dir: temp_dir,
+            }
+        }
+
+        fn socket_str(&self) -> String {
+            self.socket_path.to_string_lossy().to_string()
+        }
+
+        fn recorded(&self) -> Vec<RecordedRequest> {
+            self.requests.lock().expect("lock recorded").clone()
+        }
+    }
+
+    fn fast_timings() -> docker::HelperTimings {
+        docker::HelperTimings {
+            pre_stop_delay: Duration::ZERO,
+            health_poll_interval: Duration::ZERO,
+            health_max_attempts: 3,
+        }
+    }
+
+    fn multi_network_inspect(running: bool) -> Value {
+        json!({
+            "Id": "oldcid123456",
+            "Name": "/strmflow",
+            "State": { "Running": running },
+            "Config": {
+                "Hostname": "oldcid1234",
+                "Image": "ghcr.io/ringopipe/strmflow:0.2.0"
+            },
+            "HostConfig": {
+                "NetworkMode": "primary_net"
+            },
+            "NetworkSettings": {
+                "Networks": {
+                    "alpha_net": {
+                        "IPAMConfig": { "IPv4Address": "172.30.0.10" },
+                        "Aliases": ["strmflow-alpha", "oldcid1234"]
+                    },
+                    "primary_net": {
+                        "IPAMConfig": { "IPv4Address": "172.28.0.6" },
+                        "Aliases": ["strmflow", "oldcid1234"]
+                    },
+                    "zeta_net": {
+                        "Aliases": ["strmflow-zeta"]
+                    }
+                }
+            }
+        })
+    }
+
+    #[tokio::test]
+    async fn test_helper_multi_network_staged_connect_order_and_cleanup() {
+        let stopped = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let stopped_clone = Arc::clone(&stopped);
+        let server = MockDockerServer::start(Arc::new(move |req| {
+            match (req.method.as_str(), req.path.as_str()) {
+                ("GET", "/containers/oldcid123456/json") => {
+                    let is_running = !stopped_clone.load(std::sync::atomic::Ordering::SeqCst);
+                    (
+                        200,
+                        serde_json::to_vec(&multi_network_inspect(is_running)).unwrap(),
+                    )
+                }
+                ("POST", "/containers/oldcid123456/stop?t=25") => {
+                    stopped_clone.store(true, std::sync::atomic::Ordering::SeqCst);
+                    (204, Vec::new())
+                }
+                ("POST", p)
+                    if p.starts_with(
+                        "/containers/oldcid123456/rename?name=strmflow%2Drollback%2D",
+                    ) =>
+                {
+                    (204, Vec::new())
+                }
+                ("POST", "/containers/create?name=strmflow") => (
+                    201,
+                    serde_json::to_vec(&json!({ "Id": "newcid999999" })).unwrap(),
+                ),
+                ("POST", "/networks/alpha%5Fnet/connect")
+                | ("POST", "/networks/zeta%5Fnet/connect") => (200, Vec::new()),
+                ("POST", "/containers/newcid999999/start") => (204, Vec::new()),
+                ("GET", "/containers/newcid999999/json") => (
+                    200,
+                    serde_json::to_vec(&json!({
+                        "State": { "Running": true, "Health": { "Status": "healthy" } }
+                    }))
+                    .unwrap(),
+                ),
+                ("DELETE", "/containers/oldcid123456?force=true") => (204, Vec::new()),
+                other => panic!("unexpected mock docker request: {:?}", other),
+            }
+        }))
+        .await;
+
+        docker::run_docker_self_update_helper_with_timings(
+            &server.socket_str(),
+            "oldcid123456",
+            "ghcr.io/ringopipe/strmflow:latest",
+            fast_timings(),
+        )
+        .await
+        .expect("multi-network helper should succeed");
+
+        let reqs = server.recorded();
+        let summary: Vec<(&str, &str)> = reqs
+            .iter()
+            .map(|r| (r.method.as_str(), r.path.as_str()))
+            .collect();
+
+        assert_eq!(summary[0], ("GET", "/containers/oldcid123456/json"));
+        assert_eq!(summary[1], ("POST", "/containers/oldcid123456/stop?t=25"));
+        assert_eq!(summary[2], ("GET", "/containers/oldcid123456/json"));
+        assert!(summary[3]
+            .1
+            .starts_with("/containers/oldcid123456/rename?name=strmflow%2Drollback%2D"));
+        assert_eq!(summary[4], ("POST", "/containers/create?name=strmflow"));
+        assert_eq!(summary[5], ("POST", "/networks/alpha%5Fnet/connect"));
+        assert_eq!(summary[6], ("POST", "/networks/zeta%5Fnet/connect"));
+        assert_eq!(summary[7], ("POST", "/containers/newcid999999/start"));
+        assert_eq!(summary[8], ("GET", "/containers/newcid999999/json"));
+        assert_eq!(
+            summary[9],
+            ("DELETE", "/containers/oldcid123456?force=true")
+        );
+
+        let create_body: Value = serde_json::from_slice(&reqs[4].body).unwrap();
+        let endpoints = create_body
+            .pointer("/NetworkingConfig/EndpointsConfig")
+            .and_then(Value::as_object)
+            .unwrap();
+        assert_eq!(endpoints.len(), 1);
+        assert!(endpoints.contains_key("primary_net"));
+
+        let alpha_connect: Value = serde_json::from_slice(&reqs[5].body).unwrap();
+        assert_eq!(alpha_connect["Container"], json!("newcid999999"));
+        assert_eq!(
+            alpha_connect.pointer("/EndpointConfig/IPAMConfig/IPv4Address"),
+            Some(&json!("172.30.0.10"))
+        );
+        assert_eq!(
+            alpha_connect.pointer("/EndpointConfig/Aliases"),
+            Some(&json!(["strmflow-alpha"]))
+        );
+    }
+
+    #[tokio::test]
+    async fn test_helper_aborts_before_rename_on_stop_failure_or_still_running() {
+        // Case A: stop returns HTTP 500.
+        let server_500 = MockDockerServer::start(Arc::new(|req| {
+            match (req.method.as_str(), req.path.as_str()) {
+                ("GET", "/containers/oldcid123456/json") => (
+                    200,
+                    serde_json::to_vec(&multi_network_inspect(true)).unwrap(),
+                ),
+                ("POST", "/containers/oldcid123456/stop?t=25") => {
+                    (500, b"daemon stop error".to_vec())
+                }
+                other => panic!("should have aborted before {:?}", other),
+            }
+        }))
+        .await;
+
+        let err = docker::run_docker_self_update_helper_with_timings(
+            &server_500.socket_str(),
+            "oldcid123456",
+            "ghcr.io/ringopipe/strmflow:latest",
+            fast_timings(),
+        )
+        .await
+        .expect_err("stop 500 must abort");
+        assert!(err.to_string().contains("500"));
+        assert!(server_500
+            .recorded()
+            .iter()
+            .all(|r| !r.path.contains("/rename") && !r.path.contains("/create")));
+
+        // Case B: stop returns 204 but post-stop inspect reports State.Running == true.
+        let server_running = MockDockerServer::start(Arc::new(|req| {
+            match (req.method.as_str(), req.path.as_str()) {
+                ("GET", "/containers/oldcid123456/json") => (
+                    200,
+                    serde_json::to_vec(&multi_network_inspect(true)).unwrap(),
+                ),
+                ("POST", "/containers/oldcid123456/stop?t=25") => (204, Vec::new()),
+                other => panic!("should have aborted before {:?}", other),
+            }
+        }))
+        .await;
+
+        let err = docker::run_docker_self_update_helper_with_timings(
+            &server_running.socket_str(),
+            "oldcid123456",
+            "ghcr.io/ringopipe/strmflow:latest",
+            fast_timings(),
+        )
+        .await
+        .expect_err("still-running container must abort");
+        assert!(err.to_string().contains("State.Running"));
+        assert!(server_running
+            .recorded()
+            .iter()
+            .all(|r| !r.path.contains("/rename") && !r.path.contains("/create")));
+
+        // Case C: stop returns 304 (already stopped) and inspect confirms Running == false.
+        let server_304 = MockDockerServer::start(Arc::new(|req| {
+            match (req.method.as_str(), req.path.as_str()) {
+                ("GET", "/containers/oldcid123456/json") => (
+                    200,
+                    serde_json::to_vec(&multi_network_inspect(false)).unwrap(),
+                ),
+                ("POST", "/containers/oldcid123456/stop?t=25") => (304, Vec::new()),
+                ("POST", p) if p.starts_with("/containers/oldcid123456/rename?name=") => {
+                    (204, Vec::new())
+                }
+                ("POST", "/containers/create?name=strmflow") => (
+                    201,
+                    serde_json::to_vec(&json!({ "Id": "newcid304" })).unwrap(),
+                ),
+                ("POST", "/networks/alpha%5Fnet/connect")
+                | ("POST", "/networks/zeta%5Fnet/connect") => (200, Vec::new()),
+                ("POST", "/containers/newcid304/start") => (204, Vec::new()),
+                ("GET", "/containers/newcid304/json") => (
+                    200,
+                    serde_json::to_vec(&json!({ "State": { "Running": true } })).unwrap(),
+                ),
+                ("DELETE", "/containers/oldcid123456?force=true") => (204, Vec::new()),
+                other => panic!("unexpected request: {:?}", other),
+            }
+        }))
+        .await;
+
+        docker::run_docker_self_update_helper_with_timings(
+            &server_304.socket_str(),
+            "oldcid123456",
+            "ghcr.io/ringopipe/strmflow:latest",
+            fast_timings(),
+        )
+        .await
+        .expect("304 already stopped should proceed");
+    }
+
+    #[tokio::test]
+    async fn test_helper_rolls_back_on_create_parse_errors() {
+        for (label, create_body) in [
+            ("malformed_json", b"not-valid-json".to_vec()),
+            (
+                "missing_id",
+                serde_json::to_vec(&json!({ "Warnings": [] })).unwrap(),
+            ),
+        ] {
+            let body_clone = create_body.clone();
+            let server = MockDockerServer::start(Arc::new(move |req| {
+                match (req.method.as_str(), req.path.as_str()) {
+                    ("GET", "/containers/oldcid123456/json") => (
+                        200,
+                        serde_json::to_vec(&multi_network_inspect(false)).unwrap(),
+                    ),
+                    ("POST", "/containers/oldcid123456/stop?t=25") => (204, Vec::new()),
+                    ("POST", p) if p.starts_with("/containers/oldcid123456/rename?name=") => {
+                        (204, Vec::new())
+                    }
+                    ("POST", "/containers/create?name=strmflow") => (201, body_clone.clone()),
+                    ("POST", "/containers/oldcid123456/start") => (204, Vec::new()),
+                    other => panic!("unexpected request in {}: {:?}", label, other),
+                }
+            }))
+            .await;
+
+            let err = docker::run_docker_self_update_helper_with_timings(
+                &server.socket_str(),
+                "oldcid123456",
+                "ghcr.io/ringopipe/strmflow:latest",
+                fast_timings(),
+            )
+            .await
+            .expect_err("create parse error must fail and rollback");
+            assert!(err.to_string().contains("已自动回滚原容器"));
+
+            let reqs = server.recorded();
+            assert!(
+                reqs.iter().any(|r| r.method == "POST"
+                    && r.path == "/containers/oldcid123456/rename?name=strmflow"),
+                "{}: must rename old container back",
+                label
+            );
+            assert!(
+                reqs.iter()
+                    .any(|r| r.method == "POST" && r.path == "/containers/oldcid123456/start"),
+                "{}: must restart old container",
+                label
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn test_helper_rolls_back_and_cleans_up_on_network_start_and_health_errors() {
+        #[derive(Clone, Copy)]
+        enum FailStage {
+            NetworkConnect,
+            Start,
+            Healthcheck,
+        }
+
+        for stage in [
+            FailStage::NetworkConnect,
+            FailStage::Start,
+            FailStage::Healthcheck,
+        ] {
+            let server = MockDockerServer::start(Arc::new(move |req| {
+                match (req.method.as_str(), req.path.as_str()) {
+                    ("GET", "/containers/oldcid123456/json") => (
+                        200,
+                        serde_json::to_vec(&multi_network_inspect(false)).unwrap(),
+                    ),
+                    ("POST", "/containers/oldcid123456/stop?t=25") => (204, Vec::new()),
+                    ("POST", p) if p.starts_with("/containers/oldcid123456/rename?name=") => {
+                        (204, Vec::new())
+                    }
+                    ("POST", "/containers/create?name=strmflow") => (
+                        201,
+                        serde_json::to_vec(&json!({ "Id": "newcidfail" })).unwrap(),
+                    ),
+                    ("POST", "/networks/alpha%5Fnet/connect") => match stage {
+                        FailStage::NetworkConnect => (500, b"network connect failed".to_vec()),
+                        _ => (200, Vec::new()),
+                    },
+                    ("POST", "/networks/zeta%5Fnet/connect") => (200, Vec::new()),
+                    ("POST", "/containers/newcidfail/start") => match stage {
+                        FailStage::Start => (500, b"port conflict".to_vec()),
+                        _ => (204, Vec::new()),
+                    },
+                    ("GET", "/containers/newcidfail/json") => (
+                        200,
+                        serde_json::to_vec(&json!({
+                            "State": { "Running": true, "Health": { "Status": "unhealthy" } }
+                        }))
+                        .unwrap(),
+                    ),
+                    ("DELETE", "/containers/newcidfail?force=true") => (204, Vec::new()),
+                    ("POST", "/containers/oldcid123456/start") => (204, Vec::new()),
+                    other => panic!("unexpected request: {:?}", other),
+                }
+            }))
+            .await;
+
+            let err = docker::run_docker_self_update_helper_with_timings(
+                &server.socket_str(),
+                "oldcid123456",
+                "ghcr.io/ringopipe/strmflow:latest",
+                fast_timings(),
+            )
+            .await
+            .expect_err("post-rename failure must rollback");
+            assert!(err.to_string().contains("已自动回滚原容器"));
+
+            let reqs = server.recorded();
+            assert!(reqs
+                .iter()
+                .any(|r| r.method == "DELETE" && r.path == "/containers/newcidfail?force=true"));
+            assert!(reqs.iter().any(|r| {
+                r.method == "POST" && r.path == "/containers/oldcid123456/rename?name=strmflow"
+            }));
+            assert!(reqs
+                .iter()
+                .any(|r| r.method == "POST" && r.path == "/containers/oldcid123456/start"));
+            if matches!(stage, FailStage::NetworkConnect) {
+                assert!(reqs
+                    .iter()
+                    .all(|r| r.path != "/containers/newcidfail/start"));
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn test_trigger_docker_socket_self_update_uses_current_image_id_and_host_socket() {
+        let server = MockDockerServer::start(Arc::new(|req| {
+            match (req.method.as_str(), req.path.as_str()) {
+                ("POST", p) if p.starts_with("/images/create?") => (200, b"{}\n".to_vec()),
+                ("GET", p) if p.starts_with("/images/") && p.ends_with("/json") => (
+                    200,
+                    serde_json::to_vec(&json!({ "Id": "sha256:pulledtarget0002" })).unwrap(),
+                ),
+                ("GET", "/containers/json") => (200, b"[]".to_vec()),
+                ("POST", p) if p.starts_with("/containers/create?name=strmflow-updater-") => (
+                    201,
+                    serde_json::to_vec(&json!({ "Id": "helper_cid_001" })).unwrap(),
+                ),
+                ("POST", "/containers/helper_cid_001/start") => (204, Vec::new()),
+                other => panic!("unexpected request: {:?}", other),
+            }
+        }))
+        .await;
+
+        let runtime = docker::DockerRuntimeInfo {
+            container_id: "old_cid_123456".to_string(),
+            container_name: "strmflow".to_string(),
+            current_image: "ghcr.io/ringopipe/strmflow:dev".to_string(),
+            current_image_id: "sha256:currentimage0001".to_string(),
+            host_socket_path: "/run/user/1000/docker.sock".to_string(),
+            compose_project: None,
+        };
+
+        docker::trigger_docker_socket_self_update(
+            &server.socket_str(),
+            &runtime,
+            "ghcr.io/ringopipe/strmflow:0.1.0",
+        )
+        .await
+        .expect("trigger self-update should succeed");
+
+        let reqs = server.recorded();
+        let create_req = reqs
+            .iter()
+            .find(|r| {
+                r.method == "POST"
+                    && r.path
+                        .starts_with("/containers/create?name=strmflow-updater-")
+            })
+            .expect("helper create request");
+        let create_json: Value = serde_json::from_slice(&create_req.body).unwrap();
+        assert_eq!(create_json["Image"], json!("sha256:currentimage0001"));
+        assert_eq!(
+            create_json.pointer("/HostConfig/Binds"),
+            Some(&json!(["/run/user/1000/docker.sock:/var/run/docker.sock"]))
+        );
+    }
+}
+
 #[tokio::test]
 async fn test_apply_update_rejects_concurrent_reentry() {
     use std::sync::atomic::{AtomicUsize, Ordering};

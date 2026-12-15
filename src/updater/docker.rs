@@ -11,7 +11,21 @@ pub struct DockerRuntimeInfo {
     pub container_name: String,
     pub current_image: String,
     pub current_image_id: String,
+    pub host_socket_path: String,
     pub compose_project: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct SecondaryNetworkAttachment {
+    pub network_name: String,
+    pub endpoint_config: Value,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct RecreateContainerPlan {
+    pub container_name: String,
+    pub create_payload: Value,
+    pub secondary_networks: Vec<SecondaryNetworkAttachment>,
 }
 
 /// Decodes an HTTP/1.1 `Transfer-Encoding: chunked` body into raw bytes.
@@ -160,15 +174,127 @@ pub(crate) fn parse_http_response(raw: &[u8]) -> Result<(u16, Vec<u8>)> {
     Ok((status, body))
 }
 
-/// Builds a Docker `POST /containers/create` JSON body from a `GET /containers/{id}/json`
-/// inspect response while swapping `Config.Image` to `new_image`.
+fn normalize_posix_path(path: &str) -> String {
+    let trimmed = path.trim();
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    let is_abs = trimmed.starts_with('/');
+    let mut parts: Vec<&str> = Vec::new();
+    for seg in trimmed.split('/') {
+        match seg {
+            "" | "." => {}
+            ".." => {
+                parts.pop();
+            }
+            other => parts.push(other),
+        }
+    }
+    if is_abs {
+        format!("/{}", parts.join("/"))
+    } else {
+        parts.join("/")
+    }
+}
+
+/// Resolves the host-side Docker socket path by matching the normalized `socket_path`
+/// against `inspect["Mounts"][*]["Destination"]` and returning its `Source`.
+/// Falls back to `socket_path` when no matching mount entry exists.
+pub fn resolve_host_socket_path(inspect: &Value, socket_path: &str) -> String {
+    let normalized_target = normalize_posix_path(socket_path);
+    if !normalized_target.is_empty() {
+        if let Some(mounts) = inspect.get("Mounts").and_then(Value::as_array) {
+            for mount in mounts {
+                let dest = mount
+                    .get("Destination")
+                    .and_then(Value::as_str)
+                    .map(normalize_posix_path)
+                    .unwrap_or_default();
+                if dest == normalized_target {
+                    if let Some(source) = mount
+                        .get("Source")
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                    {
+                        return source.to_string();
+                    }
+                }
+            }
+        }
+    }
+    socket_path.trim().to_string()
+}
+
+/// Builds the Docker `POST /containers/create` payload for the self-update helper container.
+/// Uses the currently running image ID (falling back to the running image tag) so cross-channel
+/// switches and downgrades always execute a helper CLI compatible with the triggering binary.
+pub fn build_helper_container_payload(runtime: &DockerRuntimeInfo, target_image: &str) -> Value {
+    let helper_image = if !runtime.current_image_id.trim().is_empty() {
+        runtime.current_image_id.trim()
+    } else if !runtime.current_image.trim().is_empty() {
+        runtime.current_image.trim()
+    } else {
+        target_image
+    };
+    let host_sock = if !runtime.host_socket_path.trim().is_empty() {
+        runtime.host_socket_path.trim()
+    } else {
+        DEFAULT_DOCKER_SOCKET_PATH
+    };
+    json!({
+        "Image": helper_image,
+        "User": "0:0",
+        "Entrypoint": ["/usr/local/bin/strmflow"],
+        "Cmd": [
+            "--docker-self-update",
+            "--container-id",
+            runtime.container_id,
+            "--image",
+            target_image
+        ],
+        "HostConfig": {
+            "AutoRemove": true,
+            "Binds": [format!("{}:{}", host_sock, DEFAULT_DOCKER_SOCKET_PATH)]
+        }
+    })
+}
+
+fn build_endpoint_config(net_val: &Value, prev_id: &str) -> Value {
+    let mut ep = serde_json::Map::new();
+    if let Some(ipam) = net_val.get("IPAMConfig").filter(|v| !v.is_null()) {
+        ep.insert("IPAMConfig".to_string(), ipam.clone());
+    }
+    if let Some(aliases) = net_val.get("Aliases").and_then(Value::as_array) {
+        let filtered: Vec<Value> = aliases
+            .iter()
+            .filter(|a| {
+                a.as_str()
+                    .map(|s| prev_id.is_empty() || !prev_id.starts_with(s))
+                    .unwrap_or(true)
+            })
+            .cloned()
+            .collect();
+        if !filtered.is_empty() {
+            ep.insert("Aliases".to_string(), Value::Array(filtered));
+        }
+    }
+    if let Some(links) = net_val.get("Links").filter(|v| !v.is_null()) {
+        ep.insert("Links".to_string(), links.clone());
+    }
+    Value::Object(ep)
+}
+
+/// Builds a structured recreation plan from a `GET /containers/{id}/json` inspect response
+/// while swapping `Config.Image` to `new_image`.
 ///
-/// Preserves binds/mounts, env vars, ports, restart policy, healthcheck, log config,
-/// Compose/Dockge labels, `network_mode: host`, and static IPAM addresses on user networks.
-pub fn build_recreate_container_payload(
+/// Places at most one primary network in `NetworkingConfig.EndpointsConfig` for compatibility
+/// with Docker Engine < 25.0 and >= 25.0, returning remaining networks for staged attachment
+/// via `POST /networks/{network}/connect` before starting the replacement container.
+pub fn build_recreate_container_plan(
     inspect: &Value,
     new_image: &str,
-) -> Result<(String, Value)> {
+) -> Result<RecreateContainerPlan> {
     let raw_name = inspect
         .get("Name")
         .and_then(Value::as_str)
@@ -187,11 +313,9 @@ pub fn build_recreate_container_payload(
     config.insert("Image".to_string(), Value::String(new_image.to_string()));
     // Drop ephemeral hostname only when it equals the previous container's short ID so
     // Docker assigns the new container's ID (unless a custom hostname was explicitly set).
-    if let (Some(id), Some(hostname)) = (
-        inspect.get("Id").and_then(Value::as_str),
-        config.get("Hostname").and_then(Value::as_str),
-    ) {
-        if !hostname.is_empty() && id.starts_with(hostname) {
+    let prev_id = inspect.get("Id").and_then(Value::as_str).unwrap_or("");
+    if let Some(hostname) = config.get("Hostname").and_then(Value::as_str) {
+        if !hostname.is_empty() && prev_id.starts_with(hostname) {
             config.remove("Hostname");
         }
     }
@@ -212,6 +336,7 @@ pub fn build_recreate_container_payload(
     }
     payload.insert("HostConfig".to_string(), host_config);
 
+    let mut secondary_networks = Vec::new();
     let is_special_net = matches!(network_mode.as_str(), "host" | "none")
         || network_mode.starts_with("container:")
         || network_mode.starts_with("service:");
@@ -220,42 +345,53 @@ pub fn build_recreate_container_payload(
             .pointer("/NetworkSettings/Networks")
             .and_then(Value::as_object)
         {
-            let mut endpoints = serde_json::Map::new();
-            for (net_name, net_val) in networks {
-                let mut ep = serde_json::Map::new();
-                if let Some(ipam) = net_val.get("IPAMConfig").filter(|v| !v.is_null()) {
-                    ep.insert("IPAMConfig".to_string(), ipam.clone());
+            let primary_name = if networks.contains_key(&network_mode) {
+                Some(network_mode.as_str())
+            } else {
+                networks.keys().next().map(String::as_str)
+            };
+
+            if let Some(primary) = primary_name {
+                if let Some(primary_val) = networks.get(primary) {
+                    let mut endpoints = serde_json::Map::new();
+                    endpoints.insert(
+                        primary.to_string(),
+                        build_endpoint_config(primary_val, prev_id),
+                    );
+                    payload.insert(
+                        "NetworkingConfig".to_string(),
+                        json!({ "EndpointsConfig": endpoints }),
+                    );
                 }
-                if let Some(aliases) = net_val.get("Aliases").and_then(Value::as_array) {
-                    let prev_id = inspect.get("Id").and_then(Value::as_str).unwrap_or("");
-                    let filtered: Vec<Value> = aliases
-                        .iter()
-                        .filter(|a| {
-                            a.as_str()
-                                .map(|s| prev_id.is_empty() || !prev_id.starts_with(s))
-                                .unwrap_or(true)
-                        })
-                        .cloned()
-                        .collect();
-                    if !filtered.is_empty() {
-                        ep.insert("Aliases".to_string(), Value::Array(filtered));
+
+                for (net_name, net_val) in networks {
+                    if net_name.as_str() == primary {
+                        continue;
                     }
+                    secondary_networks.push(SecondaryNetworkAttachment {
+                        network_name: net_name.clone(),
+                        endpoint_config: build_endpoint_config(net_val, prev_id),
+                    });
                 }
-                if let Some(links) = net_val.get("Links").filter(|v| !v.is_null()) {
-                    ep.insert("Links".to_string(), links.clone());
-                }
-                endpoints.insert(net_name.clone(), Value::Object(ep));
-            }
-            if !endpoints.is_empty() {
-                payload.insert(
-                    "NetworkingConfig".to_string(),
-                    json!({ "EndpointsConfig": endpoints }),
-                );
             }
         }
     }
 
-    Ok((raw_name.to_string(), Value::Object(payload)))
+    Ok(RecreateContainerPlan {
+        container_name: raw_name.to_string(),
+        create_payload: Value::Object(payload),
+        secondary_networks,
+    })
+}
+
+/// Builds a Docker `POST /containers/create` JSON body from a `GET /containers/{id}/json`
+/// inspect response while swapping `Config.Image` to `new_image`.
+pub fn build_recreate_container_payload(
+    inspect: &Value,
+    new_image: &str,
+) -> Result<(String, Value)> {
+    let plan = build_recreate_container_plan(inspect, new_image)?;
+    Ok((plan.container_name, plan.create_payload))
 }
 
 #[cfg(unix)]
@@ -416,12 +552,14 @@ mod unix_impl {
                 .pointer("/Config/Labels/com.docker.compose.project")
                 .and_then(Value::as_str)
                 .map(str::to_string);
+            let host_socket_path = resolve_host_socket_path(&inspect, socket_path);
             if !container_id.is_empty() {
                 return Some(DockerRuntimeInfo {
                     container_id,
                     container_name,
                     current_image,
                     current_image_id,
+                    host_socket_path,
                     compose_project,
                 });
             }
@@ -533,22 +671,7 @@ mod unix_impl {
             .unwrap_or_default()
             .as_secs();
         let helper_name = format!("strmflow-updater-{}", ts);
-        let helper_payload = json!({
-            "Image": target_image,
-            "User": "0:0",
-            "Entrypoint": ["/usr/local/bin/strmflow"],
-            "Cmd": [
-                "--docker-self-update",
-                "--container-id",
-                runtime.container_id,
-                "--image",
-                target_image
-            ],
-            "HostConfig": {
-                "AutoRemove": true,
-                "Binds": [format!("{}:{}", socket_path, DEFAULT_DOCKER_SOCKET_PATH)]
-            }
-        });
+        let helper_payload = build_helper_container_payload(runtime, target_image);
 
         let create_path = format!("/containers/create?name={}", helper_name);
         let (create_st, create_body) = docker_request(
@@ -602,10 +725,42 @@ mod unix_impl {
         ))
     }
 
+    #[derive(Debug, Clone, Copy)]
+    pub(crate) struct HelperTimings {
+        pub pre_stop_delay: Duration,
+        pub health_poll_interval: Duration,
+        pub health_max_attempts: usize,
+    }
+
+    impl Default for HelperTimings {
+        fn default() -> Self {
+            Self {
+                pre_stop_delay: Duration::from_millis(1200),
+                health_poll_interval: Duration::from_millis(1500),
+                health_max_attempts: 40,
+            }
+        }
+    }
+
     pub async fn run_docker_self_update_helper(
         socket_path: &str,
         container_id: &str,
         new_image: &str,
+    ) -> Result<()> {
+        run_docker_self_update_helper_with_timings(
+            socket_path,
+            container_id,
+            new_image,
+            HelperTimings::default(),
+        )
+        .await
+    }
+
+    pub(crate) async fn run_docker_self_update_helper_with_timings(
+        socket_path: &str,
+        container_id: &str,
+        new_image: &str,
+        timings: HelperTimings,
     ) -> Result<()> {
         let encoded_id =
             percent_encoding::utf8_percent_encode(container_id, percent_encoding::NON_ALPHANUMERIC)
@@ -622,25 +777,20 @@ mod unix_impl {
             bail!("辅助容器读取目标容器配置失败 (HTTP {})", st);
         }
         let inspect: Value = serde_json::from_slice(&body)?;
-        let (orig_name, recreate_payload) = build_recreate_container_payload(&inspect, new_image)?;
+        let plan = build_recreate_container_plan(&inspect, new_image)?;
 
         // Wait briefly so the HTTP response to the Web UI flushes before stopping the old container.
-        tokio::time::sleep(Duration::from_millis(1200)).await;
+        if !timings.pre_stop_delay.is_zero() {
+            tokio::time::sleep(timings.pre_stop_delay).await;
+        }
 
-        let _ = docker_request(
-            socket_path,
-            "POST",
-            &format!("/containers/{}/stop?t=25", encoded_id),
-            None,
-            Duration::from_secs(40),
-        )
-        .await;
+        stop_and_verify_container(socket_path, &encoded_id).await?;
 
         let ts = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .unwrap_or_default()
             .as_secs();
-        let rollback_name = format!("{}-rollback-{}", orig_name, ts);
+        let rollback_name = format!("{}-rollback-{}", plan.container_name, ts);
         let encoded_rb = percent_encoding::utf8_percent_encode(
             &rollback_name,
             percent_encoding::NON_ALPHANUMERIC,
@@ -669,62 +819,195 @@ mod unix_impl {
             );
         }
 
-        let encoded_orig =
-            percent_encoding::utf8_percent_encode(&orig_name, percent_encoding::NON_ALPHANUMERIC)
+        let encoded_orig = percent_encoding::utf8_percent_encode(
+            &plan.container_name,
+            percent_encoding::NON_ALPHANUMERIC,
+        )
+        .to_string();
+        let mut created_new_id: Option<String> = None;
+        let deploy_res = deploy_replacement_container(
+            socket_path,
+            &encoded_orig,
+            &plan,
+            timings,
+            &mut created_new_id,
+        )
+        .await;
+
+        if let Err(err) = deploy_res {
+            if let Some(new_id) = created_new_id.as_deref() {
+                let encoded_new_id = percent_encoding::utf8_percent_encode(
+                    new_id,
+                    percent_encoding::NON_ALPHANUMERIC,
+                )
                 .to_string();
-        let create_res = docker_request(
+                let _ = docker_request(
+                    socket_path,
+                    "DELETE",
+                    &format!("/containers/{}?force=true", encoded_new_id),
+                    None,
+                    Duration::from_secs(15),
+                )
+                .await;
+            }
+            rollback_old_container(socket_path, &encoded_id, &encoded_orig).await;
+            bail!("{}，已自动回滚原容器", err);
+        }
+
+        let _ = docker_request(
+            socket_path,
+            "DELETE",
+            &format!("/containers/{}?force=true", encoded_id),
+            None,
+            Duration::from_secs(15),
+        )
+        .await;
+        Ok(())
+    }
+
+    async fn stop_and_verify_container(socket_path: &str, encoded_id: &str) -> Result<()> {
+        let (stop_st, stop_body) = docker_request(
+            socket_path,
+            "POST",
+            &format!("/containers/{}/stop?t=25", encoded_id),
+            None,
+            Duration::from_secs(40),
+        )
+        .await
+        .context("停止旧容器请求失败")?;
+        if stop_st != 204 && stop_st != 304 {
+            bail!(
+                "停止旧容器失败 (HTTP {}): {}",
+                stop_st,
+                String::from_utf8_lossy(&stop_body).trim()
+            );
+        }
+
+        let (inspect_st, inspect_body) = docker_request(
+            socket_path,
+            "GET",
+            &format!("/containers/{}/json", encoded_id),
+            None,
+            Duration::from_secs(15),
+        )
+        .await
+        .context("停止后检查旧容器状态失败")?;
+        if inspect_st != 200 {
+            bail!(
+                "停止后检查旧容器状态返回异常 (HTTP {}): {}",
+                inspect_st,
+                String::from_utf8_lossy(&inspect_body).trim()
+            );
+        }
+        let state_json: Value =
+            serde_json::from_slice(&inspect_body).context("解析停止后旧容器状态 JSON 失败")?;
+        let running = state_json
+            .pointer("/State/Running")
+            .and_then(Value::as_bool);
+        if running != Some(false) {
+            bail!(
+                "停止旧容器后 State.Running 仍为 {:?}，已中止更新以避免容器重复运行",
+                running
+            );
+        }
+        Ok(())
+    }
+
+    async fn deploy_replacement_container(
+        socket_path: &str,
+        encoded_orig: &str,
+        plan: &RecreateContainerPlan,
+        timings: HelperTimings,
+        created_new_id: &mut Option<String>,
+    ) -> Result<()> {
+        let (c_st, c_body) = docker_request(
             socket_path,
             "POST",
             &format!("/containers/create?name={}", encoded_orig),
-            Some(&recreate_payload),
+            Some(&plan.create_payload),
             Duration::from_secs(30),
         )
-        .await;
+        .await
+        .context("创建新容器请求失败")?;
+        if !(200..300).contains(&c_st) {
+            bail!(
+                "创建新容器失败 (HTTP {}): {}",
+                c_st,
+                String::from_utf8_lossy(&c_body).trim()
+            );
+        }
 
-        let new_id = match create_res {
-            Ok((c_st, c_body)) if (200..300).contains(&c_st) => {
-                let v: Value = serde_json::from_slice(&c_body)?;
-                v.get("Id")
-                    .and_then(Value::as_str)
-                    .map(str::to_string)
-                    .ok_or_else(|| anyhow!("创建新容器未返回 Id"))?
-            }
-            other => {
-                rollback_old_container(socket_path, &encoded_id, &encoded_orig).await;
-                bail!("创建新容器失败，已回滚原容器: {:?}", other);
-            }
-        };
+        let created: Value =
+            serde_json::from_slice(&c_body).context("解析新容器创建响应 JSON 失败")?;
+        let new_id = created
+            .get("Id")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| anyhow!("创建新容器未返回 Id"))?
+            .to_string();
+        *created_new_id = Some(new_id.clone());
 
-        let start_res = docker_request(
+        for attachment in &plan.secondary_networks {
+            let encoded_net = percent_encoding::utf8_percent_encode(
+                &attachment.network_name,
+                percent_encoding::NON_ALPHANUMERIC,
+            )
+            .to_string();
+            let connect_payload = json!({
+                "Container": new_id,
+                "EndpointConfig": attachment.endpoint_config,
+            });
+            let (conn_st, conn_body) = docker_request(
+                socket_path,
+                "POST",
+                &format!("/networks/{}/connect", encoded_net),
+                Some(&connect_payload),
+                Duration::from_secs(15),
+            )
+            .await
+            .with_context(|| format!("挂载附加网络 {} 请求失败", attachment.network_name))?;
+            if !(200..300).contains(&conn_st) {
+                bail!(
+                    "挂载附加网络 {} 失败 (HTTP {}): {}",
+                    attachment.network_name,
+                    conn_st,
+                    String::from_utf8_lossy(&conn_body).trim()
+                );
+            }
+        }
+
+        let encoded_new_id =
+            percent_encoding::utf8_percent_encode(&new_id, percent_encoding::NON_ALPHANUMERIC)
+                .to_string();
+        let (s_st, s_body) = docker_request(
             socket_path,
             "POST",
-            &format!("/containers/{}/start", new_id),
+            &format!("/containers/{}/start", encoded_new_id),
             None,
             Duration::from_secs(30),
         )
-        .await;
-        if !matches!(start_res, Ok((s_st, _)) if (200..300).contains(&s_st)) {
-            let _ = docker_request(
-                socket_path,
-                "DELETE",
-                &format!("/containers/{}?force=true", new_id),
-                None,
-                Duration::from_secs(15),
-            )
-            .await;
-            rollback_old_container(socket_path, &encoded_id, &encoded_orig).await;
-            bail!("启动新容器失败，已自动回滚原容器: {:?}", start_res);
+        .await
+        .context("启动新容器请求失败")?;
+        if !(200..300).contains(&s_st) {
+            bail!(
+                "启动新容器失败 (HTTP {}): {}",
+                s_st,
+                String::from_utf8_lossy(&s_body).trim()
+            );
         }
 
         // Verify the replacement container stays running and passes healthcheck when configured.
         // Wait up to 60s so containers with HEALTHCHECK --interval=30s always complete a probe.
         let mut healthy = false;
-        for _ in 0..40 {
-            tokio::time::sleep(Duration::from_millis(1500)).await;
+        for _ in 0..timings.health_max_attempts {
+            if !timings.health_poll_interval.is_zero() {
+                tokio::time::sleep(timings.health_poll_interval).await;
+            }
             let Ok((i_st, i_body)) = docker_request(
                 socket_path,
                 "GET",
-                &format!("/containers/{}/json", new_id),
+                &format!("/containers/{}/json", encoded_new_id),
                 None,
                 Duration::from_secs(10),
             )
@@ -759,26 +1042,8 @@ mod unix_impl {
         }
 
         if !healthy {
-            let _ = docker_request(
-                socket_path,
-                "DELETE",
-                &format!("/containers/{}?force=true", new_id),
-                None,
-                Duration::from_secs(15),
-            )
-            .await;
-            rollback_old_container(socket_path, &encoded_id, &encoded_orig).await;
-            bail!("新容器未通过启动健康检查，已自动回滚原容器");
+            bail!("新容器未通过启动健康检查");
         }
-
-        let _ = docker_request(
-            socket_path,
-            "DELETE",
-            &format!("/containers/{}?force=true", encoded_id),
-            None,
-            Duration::from_secs(15),
-        )
-        .await;
         Ok(())
     }
 
@@ -838,6 +1103,9 @@ pub use unix_impl::{
     is_running_in_docker, probe_docker_runtime, run_docker_self_update_helper,
     trigger_docker_socket_self_update,
 };
+
+#[cfg(all(unix, test))]
+pub(crate) use unix_impl::{run_docker_self_update_helper_with_timings, HelperTimings};
 
 #[cfg(test)]
 mod http_framing_tests {
