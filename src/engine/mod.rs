@@ -151,6 +151,7 @@ impl SyncCoordinator {
 
     pub fn with_shutdown_rx(mut self, shutdown_rx: tokio::sync::watch::Receiver<bool>) -> Self {
         self._default_shutdown_tx = None;
+        self.dispatcher.set_shutdown_rx(shutdown_rx.clone());
         self.shutdown_rx = shutdown_rx;
         self
     }

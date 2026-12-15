@@ -256,3 +256,189 @@ async fn test_integration_requests_record_outcomes_and_duration_metrics() {
     assert!(req_after("wechat", "app_error") - wechat_app_err_before >= 1.0);
     assert!(hist_after("wechat", "app_error") - wechat_app_err_hist_before >= 1.0);
 }
+
+#[tokio::test]
+async fn test_tmdb_cover_and_cached_image_record_tmdb_metrics() {
+    use axum::http::header;
+
+    let handle =
+        crate::metrics::install_prometheus_recorder().expect("install prometheus recorder");
+
+    let app = Router::new()
+        .route(
+            "/3/movie/42",
+            get(|| async { Json(json!({ "backdrop_path": "/demo.jpg" })) }),
+        )
+        .route(
+            "/3/movie/500",
+            get(|| async { StatusCode::INTERNAL_SERVER_ERROR }),
+        )
+        .route(
+            "/t/p/w1280/demo.jpg",
+            get(|| async {
+                (
+                    [(header::CONTENT_TYPE, "image/jpeg")],
+                    vec![0xFFu8, 0xD8, 0xFF],
+                )
+            }),
+        )
+        .route(
+            "/direct.png",
+            get(|| async {
+                (
+                    [(header::CONTENT_TYPE, "image/png")],
+                    vec![0x89u8, 0x50, 0x4E, 0x47],
+                )
+            }),
+        );
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let _server = AbortOnDrop(tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    }));
+    let base_url = format!("http://{}", addr);
+
+    let snap_before = handle.render();
+    let tmdb_ok_before = parse_metric_value(
+        &snap_before,
+        "strmflow_integration_requests_total",
+        &[("target", "tmdb"), ("outcome", "success")],
+    );
+    let tmdb_ok_hist_before = parse_metric_value(
+        &snap_before,
+        "strmflow_integration_request_duration_seconds_count",
+        &[("target", "tmdb"), ("outcome", "success")],
+    );
+    let tmdb_5xx_before = parse_metric_value(
+        &snap_before,
+        "strmflow_integration_requests_total",
+        &[("target", "tmdb"), ("outcome", "http_5xx")],
+    );
+
+    let dispatcher = IntegrationDispatcher::new()
+        .unwrap()
+        .with_tmdb_bases(base_url.clone(), base_url.clone());
+
+    let cover = emby::fetch_tmdb_cover_bytes(
+        &dispatcher,
+        &dispatcher.lan_client,
+        "test-api-key",
+        "movie",
+        "42",
+        true,
+    )
+    .await;
+    assert!(cover.is_some());
+
+    let direct = emby_dashboard::fetch_cached_image_url(
+        &dispatcher,
+        &dispatcher.lan_client,
+        "tmdb_direct_test",
+        &format!("{}/direct.png", base_url),
+    )
+    .await;
+    assert!(direct.is_ok());
+
+    let failed = emby::fetch_tmdb_cover_bytes(
+        &dispatcher,
+        &dispatcher.lan_client,
+        "test-api-key",
+        "movie",
+        "500",
+        true,
+    )
+    .await;
+    assert!(failed.is_none());
+
+    let snap_after = handle.render();
+    let tmdb_ok_after = parse_metric_value(
+        &snap_after,
+        "strmflow_integration_requests_total",
+        &[("target", "tmdb"), ("outcome", "success")],
+    );
+    let tmdb_ok_hist_after = parse_metric_value(
+        &snap_after,
+        "strmflow_integration_request_duration_seconds_count",
+        &[("target", "tmdb"), ("outcome", "success")],
+    );
+    let tmdb_5xx_after = parse_metric_value(
+        &snap_after,
+        "strmflow_integration_requests_total",
+        &[("target", "tmdb"), ("outcome", "http_5xx")],
+    );
+
+    assert!(
+        tmdb_ok_after - tmdb_ok_before >= 3.0,
+        "expected >= 3 successful tmdb integration requests (metadata + cover + direct image)"
+    );
+    assert!(tmdb_ok_hist_after - tmdb_ok_hist_before >= 3.0);
+    assert!(tmdb_5xx_after - tmdb_5xx_before >= 1.0);
+}
+
+#[tokio::test]
+async fn test_deferred_subtitle_recheck_exits_immediately_on_shutdown() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Arc;
+
+    let requests = Arc::new(AtomicUsize::new(0));
+    let requests_srv = Arc::clone(&requests);
+    let app = Router::new().route(
+        "/emby/Items",
+        get(move || {
+            let count = Arc::clone(&requests_srv);
+            async move {
+                count.fetch_add(1, Ordering::SeqCst);
+                Json(json!({ "Items": [] }))
+            }
+        }),
+    );
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let _server = AbortOnDrop(tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    }));
+
+    let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
+    let dispatcher = IntegrationDispatcher::new()
+        .unwrap()
+        .with_shutdown_rx(shutdown_rx);
+
+    let srv: EmbyServerConfig = serde_json::from_value(json!({
+        "id": "e-sub",
+        "name": "MockEmby",
+        "enabled": true,
+        "host": format!("http://{}", addr),
+        "api_key": "secret"
+    }))
+    .unwrap();
+
+    let spawned = emby::spawn_deferred_subtitle_recheck(
+        &dispatcher,
+        srv,
+        vec![(
+            "/media/Show/S01E01.strm".to_string(),
+            vec![("/media/Show/S01E01.zh.ass".to_string(), false)],
+        )],
+        Duration::from_secs(30),
+    );
+    assert!(spawned);
+
+    let started = std::time::Instant::now();
+    shutdown_tx.send(true).unwrap();
+    let drained = dispatcher.shutdown_drain(Duration::from_secs(2)).await;
+    let elapsed = started.elapsed();
+
+    assert!(drained);
+    assert!(
+        elapsed < Duration::from_secs(2),
+        "deferred subtitle recheck should cancel 30s sleep immediately on shutdown, took {:?}",
+        elapsed
+    );
+    assert_eq!(
+        requests.load(Ordering::SeqCst),
+        0,
+        "cancelled deferred subtitle recheck must not query Emby after shutdown"
+    );
+}

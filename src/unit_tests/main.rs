@@ -1250,6 +1250,7 @@ fn test_shutdown_runtime_bounded_exits_within_grace_with_stalled_spawn_blocking(
         webhooks_drained: true,
         background_tasks_drained: true,
         coord_drained: false,
+        notify_drained: true,
         log_writer_drained: true,
         wal_checkpoint_ok: false,
         wal_checkpoint: None,
@@ -1447,4 +1448,115 @@ fn test_cli_args_rejects_invalid_boolean_flags() {
         parse_cli_args_without_env(["strmflow", "--metrics-loopback-only", "yesno"]).is_err(),
         "invalid --metrics-loopback-only value must be rejected"
     );
+}
+
+#[tokio::test]
+async fn test_run_shutdown_teardown_flushes_emby_batches_and_drains_notify_queue() {
+    use axum::{http::StatusCode, routing::post, Router};
+
+    let received = Arc::new(Mutex::new(Vec::<String>::new()));
+    let received_srv = Arc::clone(&received);
+    let app = Router::new().route(
+        "/notify",
+        post(move |body: String| {
+            let store = Arc::clone(&received_srv);
+            async move {
+                store.lock().push(body);
+                StatusCode::OK
+            }
+        }),
+    );
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let _server = AbortOnDrop(tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    }));
+
+    let tmp = tempfile::TempDir::new().unwrap();
+    let db = Database::open(&tmp.path().join("notify_teardown.db")).unwrap();
+    let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
+    let dispatcher = IntegrationDispatcher::new()
+        .unwrap()
+        .with_shutdown_rx(shutdown_rx.clone());
+    let coord = SyncCoordinator::new(
+        db.clone(),
+        GoogleDriveHub::new("", 4.0).unwrap(),
+        dispatcher,
+    )
+    .with_shutdown_rx(shutdown_rx.clone());
+
+    let mut cfg = strmflow::models::AppConfig::default();
+    cfg.telegram.emby_aggregate_window_secs = 30;
+    cfg.custom_notify.enabled = true;
+    cfg.custom_notify.name = "MockNotify".to_string();
+    cfg.custom_notify.url = format!("http://{}/notify", addr);
+    cfg.custom_notify.method = "POST".to_string();
+    cfg.custom_notify.body_template =
+        r#"{"title":"{{title}}","content":"{{content}}"}"#.to_string();
+
+    let card = strmflow::integrations::EmbyMediaNotifyCard {
+        media_kind: "episode".to_string(),
+        title: "Shutdown Show".to_string(),
+        series_id: "series-sd-1".to_string(),
+        season_number: Some(1),
+        episode_numbers: vec![3],
+        ..Default::default()
+    };
+    coord.dispatcher.enqueue_emby_media_notification(
+        cfg.clone(),
+        coord.dispatcher.lan_client.clone(),
+        card,
+    );
+    coord.dispatcher.enqueue_notification(
+        cfg,
+        coord.dispatcher.lan_client.clone(),
+        "sync_task".to_string(),
+        "Sync Finished".to_string(),
+        "All files synced".to_string(),
+    );
+
+    let budgets = ShutdownBudgets {
+        total: Duration::from_secs(4),
+        http_drain_cap: Duration::from_millis(200),
+        log_flush_timeout: Duration::from_millis(400),
+        wal_checkpoint_timeout: Duration::from_millis(1200),
+    };
+    let scheduler_handle = spawn_background_schedulers(
+        coord.clone(),
+        shutdown_rx,
+        budgets.background_drain_budget(),
+    );
+    let webhook_tasks = Arc::new(Mutex::new(tokio::task::JoinSet::new()));
+
+    let started = Instant::now();
+    let report = run_shutdown_teardown(ShutdownTeardownContext {
+        shutdown_tx,
+        coord,
+        db,
+        scheduler_handle,
+        webhook_tasks,
+        shutdown_started_at: Some(started),
+        budgets,
+    })
+    .await;
+
+    assert!(report.scheduler_drained);
+    assert!(report.webhooks_drained);
+    assert!(report.background_tasks_drained);
+    assert!(report.coord_drained);
+    assert!(report.notify_drained);
+    assert!(report.log_writer_drained);
+    assert!(report.wal_checkpoint_ok);
+
+    let payloads = received.lock().clone();
+    assert_eq!(
+        payloads.len(),
+        2,
+        "expected both generic notification and flushed Emby batch to be delivered: {:?}",
+        payloads
+    );
+    assert!(payloads.iter().any(|p| p.contains("Shutdown Show")));
+    assert!(payloads.iter().any(|p| p.contains("S01 E03")));
+    assert!(payloads.iter().any(|p| p.contains("Sync Finished")));
 }
