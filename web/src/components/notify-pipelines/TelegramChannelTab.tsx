@@ -642,7 +642,7 @@ export function TelegramChannelTab({
               </div>
             </div>
 
-            <div className="space-y-3 min-w-0">
+            <div className="flex flex-col gap-3 min-w-0 h-full">
               <div className="flex items-center justify-between gap-2 min-h-[30px] text-xs font-medium text-ink-muted">
                 <span>Telegram 实时预览</span>
                 <div className="inline-flex items-center rounded-md border border-border-subtle bg-surface-canvas p-0.5">
@@ -674,6 +674,7 @@ export function TelegramChannelTab({
                   activeScenario.sampleVars.header_name || activeScenario.sampleVars.title
                 }
                 compact
+                className="flex-1"
               />
             </div>
           </div>

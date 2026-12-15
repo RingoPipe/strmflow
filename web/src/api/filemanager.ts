@@ -26,18 +26,28 @@ export const FM_ARCHIVE_FORMATS: Array<{
 }> = [
   {
     value: 'zip_store',
-    label: 'ZIP 极速归档（推荐 · 显示进度）',
+    label: 'ZIP 极速归档（推荐）',
     ext: '.zip',
-    hint: '零压缩开销、精确总大小与进度条，最适合视频/媒体目录',
+    hint: '无压缩 · 显示大小 · 单线程',
   },
-  { value: 'zip', label: 'ZIP 标准压缩', ext: '.zip', hint: '视频自动免压缩，字幕/NFO 压缩打包' },
   {
     value: 'tar',
-    label: 'TAR 原始归档（显示进度）',
+    label: 'TAR 原始归档',
     ext: '.tar',
-    hint: '流式极速归档，精确总大小',
+    hint: '无压缩 · 显示大小 · 多线程/续传',
   },
-  { value: 'tar_gz', label: 'TAR.GZ 压缩归档', ext: '.tar.gz', hint: 'Linux / NAS 常用高压缩归档' },
+  {
+    value: 'zip',
+    label: 'ZIP 标准压缩',
+    ext: '.zip',
+    hint: '智能压缩 · 不显示大小 · 单线程',
+  },
+  {
+    value: 'tar_gz',
+    label: 'TAR.GZ 压缩归档',
+    ext: '.tar.gz',
+    hint: '全流压缩 · 不显示大小 · 单线程',
+  },
 ];
 
 export interface FmDownloadArchivePrepareResp {

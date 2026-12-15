@@ -659,6 +659,7 @@ export function TelegramRichPreview({
   scenarioKey,
   compact = false,
   showToolbar = true,
+  className = '',
 }: {
   htmlText: string;
   parseMode: TelegramRenderMode;
@@ -668,6 +669,7 @@ export function TelegramRichPreview({
   posterTitle?: string;
   compact?: boolean;
   showToolbar?: boolean;
+  className?: string;
 }) {
   const [device, setDevice] = useState<TelegramPreviewDevice>('desktop');
   const [previewTheme, setPreviewTheme] = useState<TelegramPreviewTheme>('auto');
@@ -711,9 +713,9 @@ export function TelegramRichPreview({
 
   return (
     <div
-      className={`rounded-xl border transition-colors ${
+      className={`flex flex-col rounded-xl border transition-colors ${
         isDark ? 'border-[#253445] bg-[#101822]' : 'border-[#cbd8e6] bg-[#dbe6f1]'
-      } ${compact ? 'p-3' : 'p-3.5 sm:p-4'}`}
+      } ${compact ? 'p-3' : 'p-3.5 sm:p-4'} ${className}`.trim()}
       style={{
         backgroundImage: isDark
           ? 'radial-gradient(circle at 18% 12%, rgba(59, 130, 246, 0.10), transparent 46%), radial-gradient(circle at 85% 88%, rgba(16, 185, 129, 0.08), transparent 45%)'
@@ -721,7 +723,7 @@ export function TelegramRichPreview({
       }}
     >
       {showToolbar && (
-        <div className="mb-2.5 flex flex-wrap items-center justify-between gap-1.5">
+        <div className="mb-2.5 shrink-0 flex flex-wrap items-center justify-between gap-1.5">
           <div
             className={`inline-flex items-center rounded-lg border p-0.5 text-[11px] ${
               isDark
@@ -780,7 +782,7 @@ export function TelegramRichPreview({
       )}
 
       <div
-        className={`mx-auto space-y-1.5 transition-[max-width] duration-200 ${
+        className={`w-full mx-auto my-auto py-1 space-y-1.5 transition-[max-width] duration-200 ${
           device === 'mobile' ? 'max-w-[300px]' : 'max-w-[392px]'
         }`}
       >

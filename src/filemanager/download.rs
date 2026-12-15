@@ -22,7 +22,7 @@ use walkdir::WalkDir;
 const DOWNLOAD_CHUNK_BYTES: usize = 64 * 1024;
 const MAX_ARCHIVE_FILES: usize = 2000;
 const MAX_ARCHIVE_FOLDERS: usize = 4096;
-const MAX_ZIP32_TOTAL_BYTES: u64 = (u32::MAX as u64) - 64 * 1024 * 1024;
+const ZIP64_THRESHOLD_BYTES: u64 = (u32::MAX as u64) - 64 * 1024 * 1024;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FmArchiveFormat {
@@ -144,13 +144,46 @@ fn round_up_512(n: u64) -> u64 {
     }
 }
 
+fn should_use_zip64(entries: &[ArchiveSourceEntry]) -> bool {
+    if entries.len() >= u16::MAX as usize {
+        return true;
+    }
+    let mut est: u64 = 22;
+    for entry in entries {
+        let (name_len, size) = match entry {
+            ArchiveSourceEntry::Local {
+                archive_path, size, ..
+            }
+            | ArchiveSourceEntry::Cloud {
+                archive_path, size, ..
+            } => (archive_path.len() as u64, *size),
+        };
+        if size >= u32::MAX as u64 {
+            return true;
+        }
+        est = est
+            .saturating_add(30)
+            .saturating_add(name_len)
+            .saturating_add(size)
+            .saturating_add(16)
+            .saturating_add(46)
+            .saturating_add(name_len);
+        if est >= ZIP64_THRESHOLD_BYTES {
+            return true;
+        }
+    }
+    false
+}
+
 fn compute_exact_archive_size(
     format: FmArchiveFormat,
     entries: &[ArchiveSourceEntry],
+    use_zip64: bool,
 ) -> Option<u64> {
     match format {
         FmArchiveFormat::ZipStore => {
-            let mut total: u64 = 22;
+            let mut total: u64 = if use_zip64 { 98 } else { 22 };
+            let per_entry_fixed: u64 = if use_zip64 { 148 } else { 92 };
             for entry in entries {
                 let (name_len, size) = match entry {
                     ArchiveSourceEntry::Local {
@@ -161,12 +194,10 @@ fn compute_exact_archive_size(
                     } => (archive_path.len() as u64, *size),
                 };
                 total = total
-                    .checked_add(30)?
+                    .checked_add(per_entry_fixed)?
                     .checked_add(name_len)?
-                    .checked_add(size)?
-                    .checked_add(16)?
-                    .checked_add(46)?
-                    .checked_add(name_len)?;
+                    .checked_add(name_len)?
+                    .checked_add(size)?;
             }
             Some(total)
         }
@@ -248,6 +279,8 @@ pub struct PreparedArchivePlan {
     pub format: FmArchiveFormat,
     pub file_count: usize,
     pub total_bytes: u64,
+    use_zip64: bool,
+    created_mtime: u64,
     cloud_ctx: Option<(DriveRecord, GoogleAccount)>,
     entries: Vec<ArchiveSourceEntry>,
 }
@@ -639,11 +672,12 @@ pub async fn prepare_archive_plan(
     if entries.is_empty() {
         bail!("所选项目中没有可下载的文件（空目录无法打包）");
     }
-    if matches!(format, FmArchiveFormat::Zip | FmArchiveFormat::ZipStore)
-        && total_bytes > MAX_ZIP32_TOTAL_BYTES
-    {
-        bail!("所选文件总大小超过标准 ZIP 4 GiB 上限，请改选 TAR 或 TAR.GZ 格式打包下载");
-    }
+    let use_zip64 = matches!(format, FmArchiveFormat::Zip | FmArchiveFormat::ZipStore)
+        && should_use_zip64(&entries);
+    let created_mtime = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
 
     let base_name = req
         .archive_name
@@ -669,6 +703,8 @@ pub async fn prepare_archive_plan(
         format,
         file_count: entries.len(),
         total_bytes,
+        use_zip64,
+        created_mtime,
         cloud_ctx,
         entries,
     })
@@ -726,15 +762,22 @@ struct ZipCentralEntry {
     name: Vec<u8>,
     method: u16,
     crc32: u32,
-    comp_size: u32,
-    uncomp_size: u32,
-    local_header_offset: u32,
+    comp_size: u64,
+    uncomp_size: u64,
+    local_header_offset: u64,
 }
 
-fn write_zip_local_header<W: Write>(w: &mut W, name: &[u8], method: u16) -> std::io::Result<()> {
+fn write_zip_local_header<W: Write>(
+    w: &mut W,
+    name: &[u8],
+    method: u16,
+    use_zip64: bool,
+) -> std::io::Result<()> {
     let flags: u16 = (1 << 3) | (1 << 11);
+    let version_needed: u16 = if use_zip64 { 45 } else { 20 };
+    let extra_len: u16 = if use_zip64 { 20 } else { 0 };
     w.write_all(&0x0403_4b50u32.to_le_bytes())?;
-    w.write_all(&20u16.to_le_bytes())?;
+    w.write_all(&version_needed.to_le_bytes())?;
     w.write_all(&flags.to_le_bytes())?;
     w.write_all(&method.to_le_bytes())?;
     w.write_all(&0u16.to_le_bytes())?;
@@ -743,61 +786,128 @@ fn write_zip_local_header<W: Write>(w: &mut W, name: &[u8], method: u16) -> std:
     w.write_all(&0u32.to_le_bytes())?;
     w.write_all(&0u32.to_le_bytes())?;
     w.write_all(&(name.len() as u16).to_le_bytes())?;
-    w.write_all(&0u16.to_le_bytes())?;
+    w.write_all(&extra_len.to_le_bytes())?;
     w.write_all(name)?;
+    if use_zip64 {
+        w.write_all(&0x0001u16.to_le_bytes())?;
+        w.write_all(&16u16.to_le_bytes())?;
+        w.write_all(&0u64.to_le_bytes())?;
+        w.write_all(&0u64.to_le_bytes())?;
+    }
     Ok(())
 }
 
 fn write_zip_data_descriptor<W: Write>(
     w: &mut W,
     crc32: u32,
-    comp_size: u32,
-    uncomp_size: u32,
+    comp_size: u64,
+    uncomp_size: u64,
+    use_zip64: bool,
 ) -> std::io::Result<()> {
     w.write_all(&0x0807_4b50u32.to_le_bytes())?;
     w.write_all(&crc32.to_le_bytes())?;
-    w.write_all(&comp_size.to_le_bytes())?;
-    w.write_all(&uncomp_size.to_le_bytes())?;
+    if use_zip64 {
+        w.write_all(&comp_size.to_le_bytes())?;
+        w.write_all(&uncomp_size.to_le_bytes())?;
+    } else {
+        w.write_all(&(comp_size as u32).to_le_bytes())?;
+        w.write_all(&(uncomp_size as u32).to_le_bytes())?;
+    }
     Ok(())
 }
 
 fn write_zip_central_directory<W: Write>(
     w: &mut W,
     entries: &[ZipCentralEntry],
-    cd_offset: u32,
+    cd_offset: u64,
+    use_zip64: bool,
 ) -> std::io::Result<()> {
-    let mut cd_size: u32 = 0;
+    let mut cd_size: u64 = 0;
     let flags: u16 = (1 << 3) | (1 << 11);
+    let version: u16 = if use_zip64 { 45 } else { 20 };
     for e in entries {
+        let extra_len: u16 = if use_zip64 { 28 } else { 0 };
+        let comp_u32 = if use_zip64 {
+            u32::MAX
+        } else {
+            e.comp_size as u32
+        };
+        let uncomp_u32 = if use_zip64 {
+            u32::MAX
+        } else {
+            e.uncomp_size as u32
+        };
+        let offset_u32 = if use_zip64 {
+            u32::MAX
+        } else {
+            e.local_header_offset as u32
+        };
         w.write_all(&0x0201_4b50u32.to_le_bytes())?;
-        w.write_all(&20u16.to_le_bytes())?;
-        w.write_all(&20u16.to_le_bytes())?;
+        w.write_all(&version.to_le_bytes())?;
+        w.write_all(&version.to_le_bytes())?;
         w.write_all(&flags.to_le_bytes())?;
         w.write_all(&e.method.to_le_bytes())?;
         w.write_all(&0u16.to_le_bytes())?;
         w.write_all(&0x5421u16.to_le_bytes())?;
         w.write_all(&e.crc32.to_le_bytes())?;
-        w.write_all(&e.comp_size.to_le_bytes())?;
-        w.write_all(&e.uncomp_size.to_le_bytes())?;
+        w.write_all(&comp_u32.to_le_bytes())?;
+        w.write_all(&uncomp_u32.to_le_bytes())?;
         w.write_all(&(e.name.len() as u16).to_le_bytes())?;
-        w.write_all(&0u16.to_le_bytes())?;
+        w.write_all(&extra_len.to_le_bytes())?;
         w.write_all(&0u16.to_le_bytes())?;
         w.write_all(&0u16.to_le_bytes())?;
         w.write_all(&0u16.to_le_bytes())?;
         w.write_all(&0u32.to_le_bytes())?;
-        w.write_all(&e.local_header_offset.to_le_bytes())?;
+        w.write_all(&offset_u32.to_le_bytes())?;
         w.write_all(&e.name)?;
-        cd_size = cd_size.saturating_add(46 + e.name.len() as u32);
+        if use_zip64 {
+            w.write_all(&0x0001u16.to_le_bytes())?;
+            w.write_all(&24u16.to_le_bytes())?;
+            w.write_all(&e.uncomp_size.to_le_bytes())?;
+            w.write_all(&e.comp_size.to_le_bytes())?;
+            w.write_all(&e.local_header_offset.to_le_bytes())?;
+        }
+        cd_size = cd_size.saturating_add(46 + e.name.len() as u64 + extra_len as u64);
     }
 
-    w.write_all(&0x0605_4b50u32.to_le_bytes())?;
-    w.write_all(&0u16.to_le_bytes())?;
-    w.write_all(&0u16.to_le_bytes())?;
-    w.write_all(&(entries.len() as u16).to_le_bytes())?;
-    w.write_all(&(entries.len() as u16).to_le_bytes())?;
-    w.write_all(&cd_size.to_le_bytes())?;
-    w.write_all(&cd_offset.to_le_bytes())?;
-    w.write_all(&0u16.to_le_bytes())?;
+    if use_zip64 {
+        let zip64_eocd_offset = cd_offset.saturating_add(cd_size);
+        let entry_count_u64 = entries.len() as u64;
+        w.write_all(&0x0606_4b50u32.to_le_bytes())?;
+        w.write_all(&44u64.to_le_bytes())?;
+        w.write_all(&45u16.to_le_bytes())?;
+        w.write_all(&45u16.to_le_bytes())?;
+        w.write_all(&0u32.to_le_bytes())?;
+        w.write_all(&0u32.to_le_bytes())?;
+        w.write_all(&entry_count_u64.to_le_bytes())?;
+        w.write_all(&entry_count_u64.to_le_bytes())?;
+        w.write_all(&cd_size.to_le_bytes())?;
+        w.write_all(&cd_offset.to_le_bytes())?;
+
+        w.write_all(&0x0706_4b50u32.to_le_bytes())?;
+        w.write_all(&0u32.to_le_bytes())?;
+        w.write_all(&zip64_eocd_offset.to_le_bytes())?;
+        w.write_all(&1u32.to_le_bytes())?;
+
+        let count_u16 = entries.len().min(u16::MAX as usize) as u16;
+        w.write_all(&0x0605_4b50u32.to_le_bytes())?;
+        w.write_all(&0u16.to_le_bytes())?;
+        w.write_all(&0u16.to_le_bytes())?;
+        w.write_all(&count_u16.to_le_bytes())?;
+        w.write_all(&count_u16.to_le_bytes())?;
+        w.write_all(&u32::MAX.to_le_bytes())?;
+        w.write_all(&u32::MAX.to_le_bytes())?;
+        w.write_all(&0u16.to_le_bytes())?;
+    } else {
+        w.write_all(&0x0605_4b50u32.to_le_bytes())?;
+        w.write_all(&0u16.to_le_bytes())?;
+        w.write_all(&0u16.to_le_bytes())?;
+        w.write_all(&(entries.len() as u16).to_le_bytes())?;
+        w.write_all(&(entries.len() as u16).to_le_bytes())?;
+        w.write_all(&(cd_size as u32).to_le_bytes())?;
+        w.write_all(&(cd_offset as u32).to_le_bytes())?;
+        w.write_all(&0u16.to_le_bytes())?;
+    }
     Ok(())
 }
 
@@ -823,7 +933,7 @@ fn write_tar_size(buf: &mut [u8], size: u64) {
     }
 }
 
-fn build_tar_header_block(name_bytes: &[u8], size: u64, typeflag: u8) -> [u8; 512] {
+fn build_tar_header_block(name_bytes: &[u8], size: u64, typeflag: u8, mtime: u64) -> [u8; 512] {
     let mut hdr = [0u8; 512];
     let copy_len = name_bytes.len().min(100);
     hdr[..copy_len].copy_from_slice(&name_bytes[..copy_len]);
@@ -831,10 +941,6 @@ fn build_tar_header_block(name_bytes: &[u8], size: u64, typeflag: u8) -> [u8; 51
     write_tar_octal(&mut hdr[108..116], 0);
     write_tar_octal(&mut hdr[116..124], 0);
     write_tar_size(&mut hdr[124..136], size);
-    let mtime = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or(0);
     write_tar_octal(&mut hdr[136..148], mtime);
     hdr[148..156].fill(b' ');
     hdr[156] = typeflag;
@@ -846,22 +952,34 @@ fn build_tar_header_block(name_bytes: &[u8], size: u64, typeflag: u8) -> [u8; 51
     hdr
 }
 
-fn write_tar_entry_header<W: Write>(w: &mut W, path: &str, size: u64) -> std::io::Result<()> {
+fn build_tar_entry_header_bytes(path: &str, size: u64, mtime: u64) -> Vec<u8> {
     let path_bytes = path.as_bytes();
+    let mut out = Vec::with_capacity(if path_bytes.len() > 100 { 1536 } else { 512 });
     if path_bytes.len() > 100 {
         let mut long_name = path_bytes.to_vec();
         long_name.push(0);
-        let long_hdr = build_tar_header_block(b"././@LongLink", long_name.len() as u64, b'L');
-        w.write_all(&long_hdr)?;
-        w.write_all(&long_name)?;
+        let long_hdr =
+            build_tar_header_block(b"././@LongLink", long_name.len() as u64, b'L', mtime);
+        out.extend_from_slice(&long_hdr);
+        out.extend_from_slice(&long_name);
         let pad = (512 - (long_name.len() % 512)) % 512;
         if pad > 0 {
-            w.write_all(&vec![0u8; pad])?;
+            out.resize(out.len() + pad, 0);
         }
     }
-    let hdr = build_tar_header_block(path_bytes, size, b'0');
-    w.write_all(&hdr)?;
-    Ok(())
+    let hdr = build_tar_header_block(path_bytes, size, b'0', mtime);
+    out.extend_from_slice(&hdr);
+    out
+}
+
+fn write_tar_entry_header<W: Write>(
+    w: &mut W,
+    path: &str,
+    size: u64,
+    mtime: u64,
+) -> std::io::Result<()> {
+    let bytes = build_tar_entry_header_bytes(path, size, mtime);
+    w.write_all(&bytes)
 }
 
 fn write_tar_padding<W: Write>(w: &mut W, size: u64) -> std::io::Result<()> {
@@ -893,38 +1011,23 @@ impl ZipPayloadSink<'_> {
     }
 }
 
-enum TarPayloadSink<'a> {
-    Raw(&'a mut BufferedOut),
-    Gz(&'a mut GzEncoder<BufferedOut>),
-}
+struct TarGzSink<'a>(&'a mut GzEncoder<BufferedOut>);
 
-impl TarPayloadSink<'_> {
+impl TarGzSink<'_> {
     fn write_bytes(&mut self, data: &[u8]) -> std::io::Result<()> {
-        match self {
-            Self::Raw(out) => out.write_all(data),
-            Self::Gz(gz) => gz.write_all(data),
-        }
+        self.0.write_all(data)
     }
 
-    fn write_entry_header(&mut self, path: &str, size: u64) -> std::io::Result<()> {
-        match self {
-            Self::Raw(out) => write_tar_entry_header(*out, path, size),
-            Self::Gz(gz) => write_tar_entry_header(*gz, path, size),
-        }
+    fn write_entry_header(&mut self, path: &str, size: u64, mtime: u64) -> std::io::Result<()> {
+        write_tar_entry_header(self.0, path, size, mtime)
     }
 
     fn write_padding(&mut self, size: u64) -> std::io::Result<()> {
-        match self {
-            Self::Raw(out) => write_tar_padding(*out, size),
-            Self::Gz(gz) => write_tar_padding(*gz, size),
-        }
+        write_tar_padding(self.0, size)
     }
 
     fn out_buf_mut(&mut self) -> &mut Vec<u8> {
-        match self {
-            Self::Raw(out) => &mut out.buf,
-            Self::Gz(gz) => &mut gz.get_mut().buf,
-        }
+        &mut self.0.get_mut().buf
     }
 }
 
@@ -1019,7 +1122,8 @@ async fn stream_tar_entry(
     cloud_ctx: &Option<(DriveRecord, GoogleAccount)>,
     entry: &ArchiveSourceEntry,
     fixed_size: bool,
-    sink: &mut TarPayloadSink<'_>,
+    mtime: u64,
+    sink: &mut TarGzSink<'_>,
     tx: &mpsc::Sender<std::result::Result<Bytes, std::io::Error>>,
 ) -> Result<()> {
     match entry {
@@ -1034,7 +1138,7 @@ async fn stream_tar_entry(
             } else {
                 file.metadata().await?.len()
             };
-            sink.write_entry_header(archive_path, actual_size)?;
+            sink.write_entry_header(archive_path, actual_size, mtime)?;
             drain_out_buf(sink.out_buf_mut(), tx, false).await?;
             let mut remaining = actual_size;
             let mut buf = vec![0u8; DOWNLOAD_CHUNK_BYTES];
@@ -1084,7 +1188,7 @@ async fn stream_tar_entry(
             } else {
                 resp.content_length().unwrap_or(*size)
             };
-            sink.write_entry_header(archive_path, actual_size)?;
+            sink.write_entry_header(archive_path, actual_size, mtime)?;
             drain_out_buf(sink.out_buf_mut(), tx, false).await?;
             let mut remaining = actual_size;
             let mut stream = resp.bytes_stream();
@@ -1116,9 +1220,215 @@ async fn stream_tar_entry(
     Ok(())
 }
 
+enum TarVirtualSegment {
+    Bytes {
+        offset: u64,
+        data: Vec<u8>,
+    },
+    Entry {
+        offset: u64,
+        entry: ArchiveSourceEntry,
+        size: u64,
+    },
+}
+
+impl TarVirtualSegment {
+    fn offset(&self) -> u64 {
+        match self {
+            Self::Bytes { offset, .. } | Self::Entry { offset, .. } => *offset,
+        }
+    }
+
+    fn len(&self) -> u64 {
+        match self {
+            Self::Bytes { data, .. } => data.len() as u64,
+            Self::Entry { size, .. } => *size,
+        }
+    }
+}
+
+fn build_tar_virtual_layout(
+    entries: &[ArchiveSourceEntry],
+    mtime: u64,
+) -> (Vec<TarVirtualSegment>, u64) {
+    let mut segments = Vec::with_capacity(entries.len() * 3 + 1);
+    let mut cursor: u64 = 0;
+    for entry in entries {
+        let (archive_path, size) = match entry {
+            ArchiveSourceEntry::Local {
+                archive_path, size, ..
+            }
+            | ArchiveSourceEntry::Cloud {
+                archive_path, size, ..
+            } => (archive_path.as_str(), *size),
+        };
+        let hdr = build_tar_entry_header_bytes(archive_path, size, mtime);
+        let hdr_len = hdr.len() as u64;
+        segments.push(TarVirtualSegment::Bytes {
+            offset: cursor,
+            data: hdr,
+        });
+        cursor = cursor.saturating_add(hdr_len);
+
+        if size > 0 {
+            segments.push(TarVirtualSegment::Entry {
+                offset: cursor,
+                entry: entry.clone(),
+                size,
+            });
+            cursor = cursor.saturating_add(size);
+        }
+
+        let pad = (512 - (size % 512)) % 512;
+        if pad > 0 {
+            segments.push(TarVirtualSegment::Bytes {
+                offset: cursor,
+                data: vec![0u8; pad as usize],
+            });
+            cursor = cursor.saturating_add(pad);
+        }
+    }
+    segments.push(TarVirtualSegment::Bytes {
+        offset: cursor,
+        data: vec![0u8; 1024],
+    });
+    cursor = cursor.saturating_add(1024);
+    (segments, cursor)
+}
+
+async fn send_zero_bytes(
+    mut remaining: u64,
+    tx: &mpsc::Sender<std::result::Result<Bytes, std::io::Error>>,
+) -> Result<()> {
+    if remaining == 0 {
+        return Ok(());
+    }
+    let zeros = Bytes::from(vec![0u8; DOWNLOAD_CHUNK_BYTES]);
+    while remaining > 0 {
+        let n = remaining.min(zeros.len() as u64) as usize;
+        tx.send(Ok(zeros.slice(0..n)))
+            .await
+            .map_err(|_| anyhow!("下载连接已关闭"))?;
+        remaining -= n as u64;
+    }
+    Ok(())
+}
+
+async fn produce_tar_range_entries(
+    coord: Option<&SyncCoordinator>,
+    cloud_ctx: &Option<(DriveRecord, GoogleAccount)>,
+    entries: &[ArchiveSourceEntry],
+    mtime: u64,
+    range_start: u64,
+    range_end: u64,
+    tx: mpsc::Sender<std::result::Result<Bytes, std::io::Error>>,
+) -> Result<()> {
+    let (segments, _) = build_tar_virtual_layout(entries, mtime);
+    let target_end_excl = range_end.saturating_add(1);
+
+    for seg in segments {
+        let seg_start = seg.offset();
+        let seg_end_excl = seg_start.saturating_add(seg.len());
+        if seg_end_excl <= range_start {
+            continue;
+        }
+        if seg_start >= target_end_excl {
+            break;
+        }
+        let slice_start = range_start.saturating_sub(seg_start);
+        let slice_end_excl = target_end_excl.min(seg_end_excl).saturating_sub(seg_start);
+        let want_len = slice_end_excl.saturating_sub(slice_start);
+        if want_len == 0 {
+            continue;
+        }
+
+        match seg {
+            TarVirtualSegment::Bytes { data, .. } => {
+                let mut pos = slice_start as usize;
+                let end = slice_end_excl as usize;
+                while pos < end {
+                    let next = (pos + DOWNLOAD_CHUNK_BYTES).min(end);
+                    tx.send(Ok(Bytes::copy_from_slice(&data[pos..next])))
+                        .await
+                        .map_err(|_| anyhow!("下载连接已关闭"))?;
+                    pos = next;
+                }
+            }
+            TarVirtualSegment::Entry { entry, .. } => match entry {
+                ArchiveSourceEntry::Local { disk_path, .. } => {
+                    let mut file = tokio::fs::File::open(&disk_path).await?;
+                    if slice_start > 0 {
+                        file.seek(SeekFrom::Start(slice_start)).await?;
+                    }
+                    let mut remaining = want_len;
+                    let mut buf = vec![0u8; DOWNLOAD_CHUNK_BYTES];
+                    while remaining > 0 {
+                        let to_read = remaining.min(buf.len() as u64) as usize;
+                        let n = file.read(&mut buf[..to_read]).await?;
+                        if n == 0 {
+                            break;
+                        }
+                        tx.send(Ok(Bytes::copy_from_slice(&buf[..n])))
+                            .await
+                            .map_err(|_| anyhow!("下载连接已关闭"))?;
+                        remaining -= n as u64;
+                    }
+                    send_zero_bytes(remaining, &tx).await?;
+                }
+                ArchiveSourceEntry::Cloud { node_id, .. } => {
+                    let Some(coord) = coord else {
+                        bail!("缺少云端调度上下文");
+                    };
+                    let Some((drive, acc)) = cloud_ctx.as_ref() else {
+                        bail!("缺少云端网盘上下文");
+                    };
+                    let cloud_range = format!("bytes={}-{}", slice_start, slice_end_excl - 1);
+                    let resp = coord
+                        .download_cloud_file_stream_range(drive, acc, &node_id, Some(&cloud_range))
+                        .await?;
+                    let mut skip = if resp.status() == StatusCode::OK {
+                        slice_start
+                    } else {
+                        0
+                    };
+                    let mut remaining = want_len;
+                    let mut stream = resp.bytes_stream();
+                    while let Some(item) = stream.next().await {
+                        let chunk =
+                            item.map_err(|e| anyhow!("云端文件流中断: {}", e.without_url()))?;
+                        let mut slice = chunk;
+                        if skip > 0 {
+                            let drop_n = (slice.len() as u64).min(skip) as usize;
+                            skip -= drop_n as u64;
+                            if drop_n >= slice.len() {
+                                continue;
+                            }
+                            slice = slice.slice(drop_n..);
+                        }
+                        let take = (slice.len() as u64).min(remaining) as usize;
+                        if take > 0 {
+                            tx.send(Ok(slice.slice(0..take)))
+                                .await
+                                .map_err(|_| anyhow!("下载连接已关闭"))?;
+                            remaining -= take as u64;
+                        }
+                        if remaining == 0 {
+                            break;
+                        }
+                    }
+                    send_zero_bytes(remaining, &tx).await?;
+                }
+            },
+        }
+    }
+    Ok(())
+}
+
 async fn produce_archive_entries(
     coord: Option<&SyncCoordinator>,
     format: FmArchiveFormat,
+    use_zip64: bool,
+    mtime: u64,
     cloud_ctx: &Option<(DriveRecord, GoogleAccount)>,
     entries: &[ArchiveSourceEntry],
     tx: mpsc::Sender<std::result::Result<Bytes, std::io::Error>>,
@@ -1146,8 +1456,8 @@ async fn produce_archive_entries(
                     None
                 };
                 let name_bytes = archive_path.as_bytes().to_vec();
-                let local_offset = out.written as u32;
-                write_zip_local_header(&mut out, &name_bytes, method)?;
+                let local_offset = out.written;
+                write_zip_local_header(&mut out, &name_bytes, method, use_zip64)?;
                 drain_out_buf(&mut out.buf, &tx, false).await?;
                 let data_start = out.written;
 
@@ -1181,42 +1491,29 @@ async fn produce_archive_entries(
                 };
                 let comp_bytes = out.written.saturating_sub(data_start);
                 let crc_val = crc.finalize();
-                write_zip_data_descriptor(
-                    &mut out,
-                    crc_val,
-                    comp_bytes as u32,
-                    uncomp_bytes as u32,
-                )?;
+                write_zip_data_descriptor(&mut out, crc_val, comp_bytes, uncomp_bytes, use_zip64)?;
                 drain_out_buf(&mut out.buf, &tx, false).await?;
                 central.push(ZipCentralEntry {
                     name: name_bytes,
                     method,
                     crc32: crc_val,
-                    comp_size: comp_bytes as u32,
-                    uncomp_size: uncomp_bytes as u32,
+                    comp_size: comp_bytes,
+                    uncomp_size: uncomp_bytes,
                     local_header_offset: local_offset,
                 });
             }
 
-            let cd_offset = out.written as u32;
-            write_zip_central_directory(&mut out, &central, cd_offset)?;
+            let cd_offset = out.written;
+            write_zip_central_directory(&mut out, &central, cd_offset, use_zip64)?;
             drain_out_buf(&mut out.buf, &tx, true).await?;
         }
         FmArchiveFormat::Tar => {
-            let mut out = BufferedOut::new();
-            for entry in entries {
-                stream_tar_entry(
-                    coord,
-                    cloud_ctx,
-                    entry,
-                    true,
-                    &mut TarPayloadSink::Raw(&mut out),
-                    &tx,
-                )
-                .await?;
+            let total_size =
+                compute_exact_archive_size(FmArchiveFormat::Tar, entries, false).unwrap_or(0);
+            if total_size > 0 {
+                produce_tar_range_entries(coord, cloud_ctx, entries, mtime, 0, total_size - 1, tx)
+                    .await?;
             }
-            out.write_all(&[0u8; 1024])?;
-            drain_out_buf(&mut out.buf, &tx, true).await?;
         }
         FmArchiveFormat::TarGz => {
             let mut gz = GzEncoder::new(BufferedOut::new(), Compression::fast());
@@ -1226,7 +1523,8 @@ async fn produce_archive_entries(
                     cloud_ctx,
                     entry,
                     false,
-                    &mut TarPayloadSink::Gz(&mut gz),
+                    mtime,
+                    &mut TarGzSink(&mut gz),
                     &tx,
                 )
                 .await?;
@@ -1242,11 +1540,28 @@ async fn produce_archive_entries(
 async fn produce_archive_stream(
     coord: SyncCoordinator,
     plan: PreparedArchivePlan,
+    range: Option<(u64, u64)>,
     tx: mpsc::Sender<std::result::Result<Bytes, std::io::Error>>,
 ) -> Result<()> {
+    if plan.format == FmArchiveFormat::Tar {
+        if let Some((start, end)) = range {
+            return produce_tar_range_entries(
+                Some(&coord),
+                &plan.cloud_ctx,
+                &plan.entries,
+                plan.created_mtime,
+                start,
+                end,
+                tx,
+            )
+            .await;
+        }
+    }
     produce_archive_entries(
         Some(&coord),
         plan.format,
+        plan.use_zip64,
+        plan.created_mtime,
         &plan.cloud_ctx,
         &plan.entries,
         tx,
@@ -1257,15 +1572,63 @@ async fn produce_archive_stream(
 pub fn stream_prepared_archive(
     coord: SyncCoordinator,
     plan: PreparedArchivePlan,
+    range_header: Option<&str>,
 ) -> FmDownloadStream {
     let filename = plan.filename.clone();
     let content_type = plan.format.content_type().to_string();
-    let content_length = compute_exact_archive_size(plan.format, &plan.entries);
+    let total_exact = compute_exact_archive_size(plan.format, &plan.entries, plan.use_zip64);
+
+    if plan.format == FmArchiveFormat::Tar {
+        if let Some(total_size) = total_exact {
+            if let Some(raw_range) = range_header.map(str::trim).filter(|s| !s.is_empty()) {
+                if !raw_range.contains(',') {
+                    if let Some((start, end)) = parse_single_byte_range(raw_range, total_size) {
+                        let chunk_len = end - start + 1;
+                        let (tx, rx) =
+                            mpsc::channel::<std::result::Result<Bytes, std::io::Error>>(8);
+                        let err_tx = tx.clone();
+                        tokio::spawn(async move {
+                            if let Err(err) =
+                                produce_archive_stream(coord, plan, Some((start, end)), tx).await
+                            {
+                                tracing::warn!(error = %err, "File manager TAR range stream failed");
+                                let _ = err_tx
+                                    .send(Err(std::io::Error::other(err.to_string())))
+                                    .await;
+                            }
+                        });
+                        return FmDownloadStream {
+                            body: Body::from_stream(tokio_stream::wrappers::ReceiverStream::new(
+                                rx,
+                            )),
+                            filename,
+                            content_type,
+                            content_length: Some(chunk_len),
+                            status: StatusCode::PARTIAL_CONTENT,
+                            content_range: Some(format!("bytes {}-{}/{}", start, end, total_size)),
+                            accept_ranges: true,
+                        };
+                    }
+                    return FmDownloadStream {
+                        body: Body::empty(),
+                        filename,
+                        content_type,
+                        content_length: Some(0),
+                        status: StatusCode::RANGE_NOT_SATISFIABLE,
+                        content_range: Some(format!("bytes */{}", total_size)),
+                        accept_ranges: true,
+                    };
+                }
+            }
+        }
+    }
+
+    let accept_ranges = plan.format == FmArchiveFormat::Tar && total_exact.is_some();
     let (tx, rx) = mpsc::channel::<std::result::Result<Bytes, std::io::Error>>(8);
     let err_tx = tx.clone();
 
     tokio::spawn(async move {
-        if let Err(err) = produce_archive_stream(coord, plan, tx).await {
+        if let Err(err) = produce_archive_stream(coord, plan, None, tx).await {
             tracing::warn!(error = %err, "File manager archive stream failed");
             let _ = err_tx
                 .send(Err(std::io::Error::other(err.to_string())))
@@ -1278,10 +1641,10 @@ pub fn stream_prepared_archive(
         body: Body::from_stream(body_stream),
         filename,
         content_type,
-        content_length,
+        content_length: total_exact,
         status: StatusCode::OK,
         content_range: None,
-        accept_ranges: false,
+        accept_ranges,
     }
 }
 
@@ -1305,7 +1668,7 @@ mod tests {
     fn test_zip_and_tar_gz_builders_produce_valid_headers() {
         let mut zip_buf: Vec<u8> = Vec::new();
         let name = b"folder/hello.txt";
-        write_zip_local_header(&mut zip_buf, name, 0).unwrap();
+        write_zip_local_header(&mut zip_buf, name, 0, false).unwrap();
         let payload = b"hello strmflow";
         let mut crc = Crc32Hasher::new();
         crc.update(payload);
@@ -1314,22 +1677,24 @@ mod tests {
         write_zip_data_descriptor(
             &mut zip_buf,
             crc_val,
-            payload.len() as u32,
-            payload.len() as u32,
+            payload.len() as u64,
+            payload.len() as u64,
+            false,
         )
         .unwrap();
-        let cd_off = zip_buf.len() as u32;
+        let cd_off = zip_buf.len() as u64;
         write_zip_central_directory(
             &mut zip_buf,
             &[ZipCentralEntry {
                 name: name.to_vec(),
                 method: 0,
                 crc32: crc_val,
-                comp_size: payload.len() as u32,
-                uncomp_size: payload.len() as u32,
+                comp_size: payload.len() as u64,
+                uncomp_size: payload.len() as u64,
                 local_header_offset: 0,
             }],
             cd_off,
+            false,
         )
         .unwrap();
         assert_eq!(&zip_buf[0..4], &0x0403_4b50u32.to_le_bytes());
@@ -1340,8 +1705,13 @@ mod tests {
         let mut gz_buf: Vec<u8> = Vec::new();
         {
             let mut gz = GzEncoder::new(&mut gz_buf, Compression::fast());
-            write_tar_entry_header(&mut gz, "中文目录/测试文件.strm", payload.len() as u64)
-                .unwrap();
+            write_tar_entry_header(
+                &mut gz,
+                "中文目录/测试文件.strm",
+                payload.len() as u64,
+                1_700_000_000,
+            )
+            .unwrap();
             gz.write_all(payload).unwrap();
             write_tar_padding(&mut gz, payload.len() as u64).unwrap();
             gz.write_all(&[0u8; 1024]).unwrap();
@@ -1393,11 +1763,20 @@ mod tests {
             FmArchiveFormat::Tar,
             FmArchiveFormat::TarGz,
         ] {
-            let expected_exact = compute_exact_archive_size(format, &entries);
+            let expected_exact = compute_exact_archive_size(format, &entries, false);
             let (tx, mut rx) = mpsc::channel(4);
             let entries_clone = entries.clone();
             let producer = tokio::spawn(async move {
-                produce_archive_entries(None, format, &None, &entries_clone, tx).await
+                produce_archive_entries(
+                    None,
+                    format,
+                    false,
+                    1_700_000_000,
+                    &None,
+                    &entries_clone,
+                    tx,
+                )
+                .await
             });
             let mut out = Vec::new();
             while let Some(item) = rx.recv().await {
@@ -1451,5 +1830,123 @@ mod tests {
         assert_eq!(sanitize_passthrough_range("bytes=0-10,20-30"), None);
         assert!(is_precompressed_media_ext("Anime/ep01.mkv"));
         assert!(!is_precompressed_media_ext("Anime/ep01.ass"));
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn test_zip64_exact_size_and_signatures() {
+        let dir = tempfile::tempdir().unwrap();
+        let file1 = dir.path().join("ep01.mkv");
+        let file2 = dir.path().join("ep02.ass");
+        let data1: Vec<u8> = (0..70_000).map(|i| (i % 251) as u8).collect();
+        let data2 = b"[Script Info]\nTitle: Frieren\n".to_vec();
+        std::fs::write(&file1, &data1).unwrap();
+        std::fs::write(&file2, &data2).unwrap();
+
+        let entries = vec![
+            ArchiveSourceEntry::Local {
+                archive_path: "Frieren/ep01.mkv".to_string(),
+                disk_path: file1,
+                size: data1.len() as u64,
+            },
+            ArchiveSourceEntry::Local {
+                archive_path: "Frieren/ep02.ass".to_string(),
+                disk_path: file2,
+                size: data2.len() as u64,
+            },
+        ];
+
+        assert!(!should_use_zip64(&entries));
+        let large_virtual = vec![ArchiveSourceEntry::Cloud {
+            archive_path: "Movie/4k.mkv".to_string(),
+            node_id: "id1".to_string(),
+            size: 5 * 1024 * 1024 * 1024,
+        }];
+        assert!(should_use_zip64(&large_virtual));
+
+        let expected = compute_exact_archive_size(FmArchiveFormat::ZipStore, &entries, true)
+            .expect("zip64 store size must be exact");
+        let (tx, mut rx) = mpsc::channel(8);
+        let entries_clone = entries.clone();
+        let producer = tokio::spawn(async move {
+            produce_archive_entries(
+                None,
+                FmArchiveFormat::ZipStore,
+                true,
+                1_700_000_000,
+                &None,
+                &entries_clone,
+                tx,
+            )
+            .await
+        });
+        let mut out = Vec::new();
+        while let Some(item) = rx.recv().await {
+            out.extend_from_slice(&item.unwrap());
+        }
+        producer.await.unwrap().unwrap();
+        assert_eq!(out.len() as u64, expected);
+        assert_eq!(&out[0..4], &0x0403_4b50u32.to_le_bytes());
+        assert!(out.windows(4).any(|w| w == 0x0606_4b50u32.to_le_bytes()));
+        assert!(out.windows(4).any(|w| w == 0x0706_4b50u32.to_le_bytes()));
+        assert!(out.windows(4).any(|w| w == 0x0605_4b50u32.to_le_bytes()));
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn test_tar_range_chunks_reassemble_exact_full_archive() {
+        let dir = tempfile::tempdir().unwrap();
+        let file1 = dir.path().join("first.bin");
+        let file2 = dir.path().join("second.bin");
+        let data1: Vec<u8> = (0..1300).map(|i| ((i * 17 + 3) % 256) as u8).collect();
+        let data2: Vec<u8> = (0..2500).map(|i| ((i * 29 + 11) % 256) as u8).collect();
+        std::fs::write(&file1, &data1).unwrap();
+        std::fs::write(&file2, &data2).unwrap();
+
+        let long_name = format!("Anime/{}/second.bin", "长路径测试目录".repeat(8));
+        let entries = vec![
+            ArchiveSourceEntry::Local {
+                archive_path: "Anime/first.bin".to_string(),
+                disk_path: file1,
+                size: data1.len() as u64,
+            },
+            ArchiveSourceEntry::Local {
+                archive_path: long_name,
+                disk_path: file2,
+                size: data2.len() as u64,
+            },
+        ];
+
+        let mtime = 1_700_000_123u64;
+        let total = compute_exact_archive_size(FmArchiveFormat::Tar, &entries, false).unwrap();
+
+        let (tx_full, mut rx_full) = mpsc::channel(8);
+        let e_full = entries.clone();
+        let p_full = tokio::spawn(async move {
+            produce_tar_range_entries(None, &None, &e_full, mtime, 0, total - 1, tx_full).await
+        });
+        let mut full = Vec::new();
+        while let Some(item) = rx_full.recv().await {
+            full.extend_from_slice(&item.unwrap());
+        }
+        p_full.await.unwrap().unwrap();
+        assert_eq!(full.len() as u64, total);
+
+        let splits = [(0, 777), (778, 2049), (2050, 4123), (4124, total - 1)];
+        let mut reassembled = Vec::new();
+        for (start, end) in splits {
+            let (tx, mut rx) = mpsc::channel(8);
+            let e = entries.clone();
+            let p = tokio::spawn(async move {
+                produce_tar_range_entries(None, &None, &e, mtime, start, end, tx).await
+            });
+            let mut part = Vec::new();
+            while let Some(item) = rx.recv().await {
+                part.extend_from_slice(&item.unwrap());
+            }
+            p.await.unwrap().unwrap();
+            assert_eq!(part.len() as u64, end - start + 1);
+            assert_eq!(&part[..], &full[start as usize..=end as usize]);
+            reassembled.extend_from_slice(&part);
+        }
+        assert_eq!(reassembled, full);
     }
 }

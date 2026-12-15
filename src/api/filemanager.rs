@@ -372,11 +372,20 @@ async fn fm_prepare_archive(
     let now = Instant::now();
     let mut store = archive_token_store().lock();
     store.retain(|_, v| v.expires_at > now);
+    if store.len() >= 256 {
+        if let Some(oldest_key) = store
+            .iter()
+            .min_by_key(|(_, v)| v.expires_at)
+            .map(|(k, _)| k.clone())
+        {
+            store.remove(&oldest_key);
+        }
+    }
     store.insert(
         token,
         PendingArchiveToken {
             plan,
-            expires_at: now + Duration::from_secs(120),
+            expires_at: now + Duration::from_secs(1800),
         },
     );
     Ok(Json(resp))
@@ -384,6 +393,7 @@ async fn fm_prepare_archive(
 
 async fn fm_download_archive(
     State(st): State<ApiState>,
+    headers: HeaderMap,
     AxumPath(token): AxumPath<String>,
 ) -> Response {
     let now = Instant::now();
@@ -399,8 +409,10 @@ async fn fm_download_archive(
         )
         .into_response();
     };
-    let dl = filemanager::stream_prepared_archive(st.coord.clone(), plan);
+    let range_hdr = headers.get(header::RANGE).and_then(|v| v.to_str().ok());
+    let dl = filemanager::stream_prepared_archive(st.coord.clone(), plan, range_hdr);
     let mut resp = (
+        dl.status,
         [
             (header::CONTENT_TYPE, dl.content_type),
             (header::CACHE_CONTROL, "no-store, no-transform".to_string()),
@@ -418,8 +430,15 @@ async fn fm_download_archive(
         HeaderName::from_static("x-accel-buffering"),
         HeaderValue::from_static("no"),
     );
-    resp.headers_mut()
-        .insert(header::ACCEPT_RANGES, HeaderValue::from_static("none"));
+    resp.headers_mut().insert(
+        header::ACCEPT_RANGES,
+        HeaderValue::from_static(if dl.accept_ranges { "bytes" } else { "none" }),
+    );
+    if let Some(cr) = dl.content_range {
+        if let Ok(hv) = HeaderValue::from_str(&cr) {
+            resp.headers_mut().insert(header::CONTENT_RANGE, hv);
+        }
+    }
     if let Some(len) = dl.content_length {
         if let Ok(hv) = HeaderValue::from_str(&len.to_string()) {
             resp.headers_mut().insert(header::CONTENT_LENGTH, hv);

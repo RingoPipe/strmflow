@@ -889,6 +889,7 @@ export function TelegramTemplateStudioModal({
                   posterTitle={
                     activeScenario.sampleVars.header_name || activeScenario.sampleVars.title
                   }
+                  className="min-h-full"
                 />
               </div>
             </div>
