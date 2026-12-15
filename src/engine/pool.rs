@@ -255,10 +255,29 @@ impl SyncCoordinator {
         primary_acc: &GoogleAccount,
         file_id: &str,
     ) -> Result<reqwest::Response> {
+        self.download_cloud_file_stream_range(drive, primary_acc, file_id, None)
+            .await
+    }
+
+    pub async fn download_cloud_file_stream_range(
+        &self,
+        drive: &DriveRecord,
+        primary_acc: &GoogleAccount,
+        file_id: &str,
+        range_header: Option<&str>,
+    ) -> Result<reqwest::Response> {
         let (accts, pkey, strat, _conc, cooldown) =
             self.resolve_drive_read_pool(drive, primary_acc).await;
         self.gdrive
-            .download_file_stream_pooled(&accts, &pkey, strat, cooldown, &drive.drive_id, file_id)
+            .download_file_stream_pooled_range(
+                &accts,
+                &pkey,
+                strat,
+                cooldown,
+                &drive.drive_id,
+                file_id,
+                range_header,
+            )
             .await
     }
 

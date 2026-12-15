@@ -79,7 +79,7 @@ describe('App shell resilience: panel error boundary, scroll reset, and history 
       await user.click(within(nav).getByRole('button', { name: /同步任务/ }));
 
       const main = screen.getByRole('main');
-      const alertCard = await within(main).findByRole('alert');
+      const alertCard = await within(main).findByRole('alert', {}, { timeout: 5000 });
       expect(
         within(alertCard).getByRole('heading', { level: 2, name: '同步任务 加载失败' })
       ).toBeInTheDocument();

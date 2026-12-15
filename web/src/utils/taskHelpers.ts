@@ -24,30 +24,109 @@ export function countWritableAccountsForDrive(
   return primary && primary.enabled && !primary.read_only_lock ? 1 : 0;
 }
 
+const PATH_SEGMENT_ENCODE_BYTES = new Set<number>([
+  0x20, 0x22, 0x23, 0x25, 0x3c, 0x3e, 0x3f, 0x60, 0x7b, 0x7d, 0x5b, 0x5d,
+]);
+
+const CD2_FULL_ENCODE_BYTES = new Set<number>([
+  ...PATH_SEGMENT_ENCODE_BYTES,
+  0x2f,
+  0x3a,
+  0x40,
+  0x26,
+  0x3d,
+  0x2b,
+  0x24,
+  0x2c,
+  0x3b,
+]);
+
+const UTF8_ENCODER = new TextEncoder();
+
+function percentEncodeWithSet(input: string, extraEncodeBytes: Set<number>): string {
+  const bytes = UTF8_ENCODER.encode(input);
+  let out = '';
+  for (const byte of bytes) {
+    if (byte <= 0x1f || byte >= 0x7f || extraEncodeBytes.has(byte)) {
+      out += `%${byte.toString(16).toUpperCase().padStart(2, '0')}`;
+    } else {
+      out += String.fromCharCode(byte);
+    }
+  }
+  return out;
+}
+
+function encodeUrlPathPreservingSlashes(path: string): string {
+  const normalized = path.replace(/\\/g, '/');
+  const leading = normalized.startsWith('/');
+  const encodedParts = normalized
+    .split('/')
+    .filter((seg) => seg.length > 0)
+    .map((seg) => percentEncodeWithSet(seg, PATH_SEGMENT_ENCODE_BYTES));
+  return leading ? `/${encodedParts.join('/')}` : encodedParts.join('/');
+}
+
 export function previewStrmLine(task: SyncTask): string {
   const sample = 'Show/Season 1/S01E01.mkv';
   const m0 = task.folder_mappings?.[0];
   const cloudDir = m0?.cloud_path || task.cloud_monitor_path || '/';
   if (task.strm_mode === 'local') {
     const root = (m0?.local_mount_path || task.local_mount_root || '/mnt/rclone/gd').replace(
-      /\/+$/,
+      /[/\\]+$/,
       ''
     );
+    if (root.includes('\\')) {
+      return `${root}\\${sample.replace(/\//g, '\\')}`;
+    }
     return `${root}/${sample}`;
   }
-  const base = (task.cloud_base_url || 'http://127.0.0.1:19798').replace(/\/+$/, '');
-  const full = `${cloudDir === '/' ? '' : cloudDir.replace(/\/+$/, '')}/${sample}`;
-  const enc = full
-    .split('/')
-    .map((s) => encodeURIComponent(s))
-    .join('/');
+
+  const normalizedCloudDir = cloudDir.replace(/\\/g, '/').replace(/\/+$/, '');
+  let target = `${normalizedCloudDir === '' ? '' : normalizedCloudDir}/${sample}`;
+  const strip = (task.strm_strip_prefix || '').trim().replace(/\\/g, '/');
+  if (strip && target.startsWith(strip)) {
+    target = target.slice(strip.length);
+  }
+  if (!target.startsWith('/')) {
+    target = `/${target}`;
+  }
+
+  const base = (task.cloud_base_url || 'http://127.0.0.1:19798').trim().replace(/\/+$/, '');
+  let suffix = (task.cloud_url_suffix || '').trim().replace(/\\/g, '/');
+
   if (task.cloud_link_type === 'cd2') {
-    return `${base}/static/${base.replace('://', '/')}/False/${encodeURIComponent(full)}`;
+    if (!suffix) {
+      const schemeHost = base.replace('://', '/');
+      suffix = `/static/${schemeHost}/False/`;
+    }
+    if (!suffix.startsWith('/')) {
+      suffix = `/${suffix}`;
+    }
+    if (!suffix.endsWith('/')) {
+      suffix = `${suffix}/`;
+    }
+    return `${base}${suffix}${percentEncodeWithSet(target, CD2_FULL_ENCODE_BYTES)}`;
   }
+
   if (task.cloud_link_type === 'alist') {
-    return `${base}/d${enc}${task.cloud_url_suffix}`;
+    if (!suffix || suffix === '/d/') {
+      suffix = '/d';
+    } else {
+      suffix = suffix.replace(/\/+$/, '');
+      if (suffix && !suffix.startsWith('/')) {
+        suffix = `/${suffix}`;
+      }
+    }
+    return `${base}${suffix}${encodeUrlPathPreservingSlashes(target)}`;
   }
-  return `${base}${enc}${task.cloud_url_suffix}`;
+
+  const cleanSuffix = suffix.replace(/\/+$/, '');
+  const normSuffix = !cleanSuffix
+    ? ''
+    : cleanSuffix.startsWith('/')
+      ? cleanSuffix
+      : `/${cleanSuffix}`;
+  return `${base}${normSuffix}${encodeUrlPathPreservingSlashes(target)}`;
 }
 
 export function createEmptyTask(

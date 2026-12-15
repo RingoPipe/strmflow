@@ -159,6 +159,7 @@ export function NotifyPipelinesPanel({ config, onSaveConfig, notify }: NotifyPip
           <TelegramChannelTab
             value={channelDraft.telegram}
             onChange={(telegram) => setChannelDraft((prev) => ({ ...prev, telegram }))}
+            notify={notify}
           />
         )}
 

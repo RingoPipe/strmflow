@@ -34,13 +34,32 @@ export function computeMediaMetrics(mediaData: DashboardMediaResp | null): Dashb
   };
 }
 
+function normalizePosterTitleKey(raw: string): string {
+  return raw
+    .trim()
+    .replace(/\s*[([（【]\s*(?:19|20)\d{2}\s*[)\]）】]\s*$/, '')
+    .toLowerCase()
+    .replace(/[\s\-_.:：·/\\()（）[\]【】!?！？,，'"`]+/g, '');
+}
+
 export function filterVisibleWall(
   mediaData: DashboardMediaResp | null,
   selectedLib: string
 ): DashboardMediaResp['latest_items'] {
-  return (mediaData?.latest_items ?? []).filter(
-    (it) => selectedLib === 'ALL' || it.library_name === selectedLib
-  );
+  const items = mediaData?.latest_items ?? [];
+  if (selectedLib !== 'ALL') {
+    return items.filter((it) => it.library_name === selectedLib);
+  }
+  const seen = new Set<string>();
+  const out: DashboardMediaResp['latest_items'] = [];
+  for (const it of items) {
+    const titleKey = normalizePosterTitleKey(it.name) || `${it.server_id}:${it.item_id}`;
+    const key = `${titleKey}|${it.item_type.toLowerCase()}|${it.year ?? ''}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(it);
+  }
+  return out;
 }
 
 export function countActiveIntegrations(config: AppConfig): number {

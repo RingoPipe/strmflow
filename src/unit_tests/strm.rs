@@ -752,3 +752,79 @@ fn bench_legacy_double_pass_10k_paths() {
         elapsed.as_secs_f64() * 1_000_000.0 / ok_count as f64
     );
 }
+
+#[test]
+fn test_cloud_url_codec_round_trip_all_link_types_and_boundaries() {
+    let sample_path = "/pilipili/工作细胞 #01?特别篇 100%/S01E01 [2160p].mkv";
+
+    let cases = [
+        (
+            CloudLinkType::Cd2,
+            "http://192.168.1.10:19798/",
+            "",
+            "/static/http/192.168.1.10:19798/False/",
+        ),
+        (
+            CloudLinkType::Cd2,
+            "http://192.168.1.10:19798",
+            "custom/cd2",
+            "/custom/cd2/",
+        ),
+        (CloudLinkType::Alist, "https://alist.example.com/", "", "/d"),
+        (
+            CloudLinkType::Alist,
+            "https://alist.example.com",
+            "/p/openlist/",
+            "/p/openlist",
+        ),
+        (
+            CloudLinkType::FastembyRedia,
+            "http://10.0.0.2:9025/",
+            "api/v1/drive/gd_helper/",
+            "/api/v1/drive/gd_helper",
+        ),
+        (CloudLinkType::Custom, "https://cdn.example.com/", "", ""),
+        (
+            CloudLinkType::Custom,
+            "https://cdn.example.com",
+            "/stream/v2/",
+            "/stream/v2",
+        ),
+    ];
+
+    for (link_type, base, suffix, expected_prefix) in cases {
+        let codec = CloudUrlCodec::new(link_type, base, suffix);
+        assert_eq!(codec.intermediate_prefix, expected_prefix);
+
+        let url = codec.format_url(sample_path);
+        assert_eq!(
+            codec.parse_cloud_path(&url).as_deref(),
+            Some(sample_path),
+            "round-trip failed for {:?} suffix={}",
+            link_type,
+            suffix
+        );
+
+        let with_query_and_fragment = format!("{}?sign=xyz&exp=123#t=30", url);
+        assert_eq!(
+            codec.parse_cloud_path(&with_query_and_fragment).as_deref(),
+            Some(sample_path),
+            "query/fragment stripping failed for {:?} suffix={}",
+            link_type,
+            suffix
+        );
+    }
+
+    // Segment boundary check: /d must not match /downloads.
+    let alist_codec = CloudUrlCodec::new(CloudLinkType::Alist, "https://alist.example.com", "");
+    assert_eq!(
+        alist_codec.parse_cloud_path("https://alist.example.com/downloads/Movie.mkv"),
+        None
+    );
+    // Base URL boundary check: port 5244 must not match port 52440.
+    let port_codec = CloudUrlCodec::new(CloudLinkType::Alist, "http://127.0.0.1:5244", "/d");
+    assert_eq!(
+        port_codec.parse_cloud_path("http://127.0.0.1:52440/d/Movie.mkv"),
+        None
+    );
+}

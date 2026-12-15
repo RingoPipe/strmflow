@@ -1,4 +1,5 @@
 mod browse;
+mod download;
 mod rename;
 mod security;
 mod sync;
@@ -8,6 +9,9 @@ mod types;
 pub use browse::{
     list_directory, list_storage_media, open_raw_stream, preview_file, save_file_content,
     search_files,
+};
+pub use download::{
+    open_download_stream, prepare_archive_plan, stream_prepared_archive, PreparedArchivePlan,
 };
 pub use rename::{
     classify_media_kind, compute_batch_rename_preview, execute_batch_rename, preview_batch_rename,

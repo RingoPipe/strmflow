@@ -1,11 +1,12 @@
 import type React from 'react';
 import { memo, useEffect, useId, useMemo, useState } from 'react';
 import * as Dialog from '@radix-ui/react-dialog';
-import { Database, Layers, X } from 'lucide-react';
+import { Database, X } from 'lucide-react';
 import { authApi } from '../../api/auth';
 import type { ModuleTabKey, UpdateStatusSnapshot } from '../../types';
 import { useOverview } from '../../stores/overviewStore';
 import { SseStatusBadge } from '../SseStatusBadge';
+import { BrandLogo } from './BrandLogo';
 import { buildNavGroups, type NavGroup } from './navConfig';
 
 const SidebarVersionBadge = memo(function SidebarVersionBadge({
@@ -30,7 +31,7 @@ const SidebarVersionBadge = memo(function SidebarVersionBadge({
     };
   }, []);
 
-  const versionLabel = `v${status?.current_version ?? '0.2.1'}`;
+  const versionLabel = `v${status?.current_version ?? '0.3.3'}`;
   const hasUpdate = Boolean(status?.latest?.has_update);
 
   return (
@@ -90,9 +91,7 @@ const SidebarBody = memo(function SidebarBody({
     <>
       <div className="h-[56px] shrink-0 px-5 border-b border-slate-200/80 dark:border-zinc-800/90 flex items-center justify-between">
         <div className="flex items-center gap-2.5">
-          <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-gradient-to-b from-blue-500 to-blue-600 text-white shadow-sm shadow-blue-600/25 ring-1 ring-inset ring-white/20">
-            <Layers className="h-4 w-4" aria-hidden="true" />
-          </div>
+          <BrandLogo className="h-8 w-8" />
           <span className="text-[15px] font-bold leading-none tracking-tight text-slate-900 dark:text-ink-primary">
             StrmFlow
           </span>

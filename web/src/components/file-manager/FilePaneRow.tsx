@@ -1,5 +1,5 @@
 import React, { memo } from 'react';
-import { Edit3, Eye, FolderOpen, MoreVertical, Trash2 } from 'lucide-react';
+import { Download, Edit3, Eye, FolderOpen, MoreVertical, Trash2 } from 'lucide-react';
 import type { FmEntry } from '../../types';
 import { formatBytes } from '../../utils/format';
 import { Checkbox } from '../UiPrimitives';
@@ -22,6 +22,7 @@ interface FilePaneRowHandlers {
     fromCheckbox?: boolean
   ) => void;
   onOpenEntry: (entry: FmEntry) => void;
+  onDownloadEntry?: (entry: FmEntry) => void;
   onStartRename: (entry: FmEntry) => void;
   onDeleteEntry: (items: FmEntry[]) => Promise<void>;
   onOpenRowContextMenu: (e: React.MouseEvent, idx: number, entry: FmEntry) => void;
@@ -63,6 +64,7 @@ export const FilePaneRow = memo(function FilePaneRow({
     measureElement,
     onRowSelect,
     onOpenEntry,
+    onDownloadEntry,
     onStartRename,
     onDeleteEntry,
     onOpenRowContextMenu,
@@ -193,26 +195,26 @@ export const FilePaneRow = memo(function FilePaneRow({
           </span>
         </div>
       </td>
-      <td className="px-2 py-2 align-middle text-right font-mono text-xs text-ink-muted whitespace-nowrap">
+      <td className="px-3 py-2 align-middle text-right font-mono text-xs text-ink-muted whitespace-nowrap tabular-nums">
         {entry.is_dir ? '-' : formatBytes(entry.size)}
       </td>
       {!compact && (
-        <td className="px-2 py-2 align-middle font-mono text-[11px] text-ink-muted whitespace-nowrap">
+        <td className="px-4 py-2 align-middle text-center font-mono text-[11px] text-ink-muted whitespace-nowrap tabular-nums">
           {formatUnixTime(entry.modified_time)}
         </td>
       )}
       <td
-        className="px-2.5 py-2 align-middle text-right whitespace-nowrap"
+        className="px-3 py-2 align-middle text-center whitespace-nowrap"
         onClick={(e) => e.stopPropagation()}
         onDoubleClick={(e) => e.stopPropagation()}
       >
-        <div className="inline-flex items-center justify-end gap-1">
+        <div className="inline-flex items-center justify-center gap-0.5 rounded-lg px-1 py-0.5 transition-colors group-hover/row:bg-surface-subtle/75">
           <button
             type="button"
             onClick={() => onOpenEntry(entry)}
             title={entry.is_dir ? '进入文件夹' : '预览 / 编辑'}
             aria-label={entry.is_dir ? `进入文件夹 ${entry.name}` : `预览或编辑 ${entry.name}`}
-            className="h-6 w-6 inline-flex items-center justify-center rounded border border-transparent hover:border-slate-200 dark:hover:border-zinc-700 hover:bg-white dark:hover:bg-zinc-800 text-ink-muted hover:text-blue-600 dark:hover:text-blue-400"
+            className="h-7 w-7 inline-flex items-center justify-center rounded-md border border-transparent hover:border-border-subtle hover:bg-surface-card text-ink-muted hover:text-blue-600 dark:hover:text-sky-400 transition-colors"
           >
             {entry.is_dir ? (
               <FolderOpen className="h-3.5 w-3.5" aria-hidden="true" />
@@ -220,6 +222,18 @@ export const FilePaneRow = memo(function FilePaneRow({
               <Eye className="h-3.5 w-3.5" aria-hidden="true" />
             )}
           </button>
+          {onDownloadEntry && (
+            <button
+              type="button"
+              disabled={busyAction}
+              onClick={() => onDownloadEntry(entry)}
+              title={entry.is_dir ? '打包下载文件夹 (.zip)' : '下载文件'}
+              aria-label={entry.is_dir ? `打包下载文件夹 ${entry.name}` : `下载 ${entry.name}`}
+              className="h-7 w-7 inline-flex items-center justify-center rounded-md border border-transparent hover:border-border-subtle hover:bg-surface-card text-ink-muted hover:text-emerald-600 dark:hover:text-emerald-400 transition-colors disabled:opacity-40"
+            >
+              <Download className="h-3.5 w-3.5" aria-hidden="true" />
+            </button>
+          )}
           {!readOnly && (
             <>
               <button
@@ -227,7 +241,7 @@ export const FilePaneRow = memo(function FilePaneRow({
                 onClick={() => onStartRename(entry)}
                 title="重命名 (F2)"
                 aria-label={`重命名 ${entry.name}`}
-                className="h-6 w-6 inline-flex items-center justify-center rounded border border-transparent hover:border-slate-200 dark:hover:border-zinc-700 hover:bg-white dark:hover:bg-zinc-800 text-ink-muted hover:text-blue-600 dark:hover:text-blue-400"
+                className="h-7 w-7 inline-flex items-center justify-center rounded-md border border-transparent hover:border-border-subtle hover:bg-surface-card text-ink-muted hover:text-blue-600 dark:hover:text-sky-400 transition-colors"
               >
                 <Edit3 className="h-3.5 w-3.5" aria-hidden="true" />
               </button>
@@ -236,12 +250,13 @@ export const FilePaneRow = memo(function FilePaneRow({
                 onClick={() => void onDeleteEntry([entry])}
                 title={isGdrive ? '移入回收站 (Del)' : '删除 (Del)'}
                 aria-label={isGdrive ? `将 ${entry.name} 移入回收站` : `删除 ${entry.name}`}
-                className="h-6 w-6 inline-flex items-center justify-center rounded border border-transparent hover:border-red-200 dark:hover:border-red-900 hover:bg-red-50 dark:hover:bg-red-950/40 text-ink-muted hover:text-red-600 dark:hover:text-red-400 focus-visible:outline-focus-ring-danger"
+                className="h-7 w-7 inline-flex items-center justify-center rounded-md border border-transparent hover:border-red-200 dark:hover:border-red-900 hover:bg-red-50 dark:hover:bg-red-950/40 text-ink-muted hover:text-red-600 dark:hover:text-red-400 focus-visible:outline-focus-ring-danger transition-colors"
               >
                 <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
               </button>
             </>
           )}
+          <span aria-hidden="true" className="mx-0.5 h-3.5 w-px bg-border-subtle/80" />
           <button
             type="button"
             data-ctx-menu-trigger="true"
@@ -257,7 +272,7 @@ export const FilePaneRow = memo(function FilePaneRow({
                 onOpenRowContextMenuFromElement(e.currentTarget, idx, entry);
               }
             }}
-            className="h-6 w-6 inline-flex items-center justify-center rounded border border-transparent hover:border-slate-200 dark:hover:border-zinc-700 hover:bg-white dark:hover:bg-zinc-800 text-ink-muted hover:text-blue-600 dark:hover:text-blue-400"
+            className="h-7 w-7 inline-flex items-center justify-center rounded-md border border-transparent hover:border-border-subtle hover:bg-surface-card text-ink-muted hover:text-blue-600 dark:hover:text-sky-400 transition-colors"
           >
             <MoreVertical className="h-3.5 w-3.5" aria-hidden="true" />
           </button>

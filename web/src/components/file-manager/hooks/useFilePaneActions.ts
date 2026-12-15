@@ -1,6 +1,6 @@
-import React, { useCallback } from 'react';
+import React, { useCallback, useEffect, useRef } from 'react';
 import type { FmEntry, FmListResp, FmStorageMedium } from '../../../types';
-import { fileManagerApi } from '../../../api/filemanager';
+import { fileManagerApi, type FmArchiveFormat } from '../../../api/filemanager';
 import { useConfirm } from '../../UiPrimitives';
 import { getErrorMessage } from '../../../utils/error';
 import { copyToClipboard } from '../../../utils/clipboard';
@@ -39,6 +39,14 @@ export function useFilePaneActions({
   notify: (type: 'success' | 'error' | 'info', text: string) => void;
 }) {
   const confirmDialog = useConfirm();
+  const downloadTimersRef = useRef<number[]>([]);
+
+  useEffect(() => {
+    return () => {
+      downloadTimersRef.current.forEach((id) => window.clearTimeout(id));
+      downloadTimersRef.current = [];
+    };
+  }, []);
 
   const handleMkdir = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -234,6 +242,75 @@ export function useFilePaneActions({
     }
   };
 
+  const triggerBrowserDownload = (url: string, filename?: string) => {
+    const a = document.createElement('a');
+    a.href = url;
+    if (filename) a.download = filename;
+    a.rel = 'noopener';
+    a.style.display = 'none';
+    document.body.appendChild(a);
+    a.click();
+    window.setTimeout(() => a.remove(), 1000);
+  };
+
+  const handleDownloadArchive = useCallback(
+    async (items: FmEntry[], format: FmArchiveFormat = 'zip_store') => {
+      if (!activeMedium || items.length === 0) return;
+      setBusyAction(true);
+      try {
+        const res = await fileManagerApi.fmPrepareArchive({
+          medium: activeMedium.medium,
+          drive_id: activeMedium.drive_id,
+          item_ids: items.map((i) => i.id),
+          format,
+        });
+        notify('success', `开始打包下载「${res.filename}」（共 ${res.file_count} 个文件）`);
+        triggerBrowserDownload(res.download_url, res.filename);
+      } catch (err: unknown) {
+        notify('error', getErrorMessage(err, '打包下载失败'));
+      } finally {
+        setBusyAction(false);
+      }
+    },
+    [activeMedium, notify, setBusyAction]
+  );
+
+  const handleDownloadDirect = useCallback(
+    async (items: FmEntry[]) => {
+      if (!activeMedium || items.length === 0) return;
+      const hasDir = items.some((i) => i.is_dir);
+      if (hasDir || items.length > 5) {
+        await handleDownloadArchive(items, 'zip_store');
+        return;
+      }
+      if (items.length === 1) {
+        const item = items[0];
+        const url = fileManagerApi.fmDownloadUrl({
+          medium: activeMedium.medium,
+          drive_id: activeMedium.drive_id,
+          item_id: item.id,
+        });
+        triggerBrowserDownload(url, item.name);
+        notify('info', `开始下载「${item.name}」`);
+        return;
+      }
+      items.forEach((item, idx) => {
+        const url = fileManagerApi.fmDownloadUrl({
+          medium: activeMedium.medium,
+          drive_id: activeMedium.drive_id,
+          item_id: item.id,
+        });
+        const tid = window.setTimeout(() => {
+          downloadTimersRef.current = downloadTimersRef.current.filter((x) => x !== tid);
+          triggerBrowserDownload(url, item.name);
+        }, idx * 220);
+        downloadTimersRef.current.push(tid);
+      });
+      notify('info', `已发起 ${items.length} 个文件的直接下载`);
+    },
+    [activeMedium, handleDownloadArchive, notify]
+  );
+
   const handleCopyPath = async (text: string) => {
     const ok = await copyToClipboard(text);
     if (ok) {
@@ -247,6 +324,8 @@ export function useFilePaneActions({
     handleMkdir,
     handleSingleRename,
     handleDelete,
+    handleDownloadDirect,
+    handleDownloadArchive,
     executeTransfer,
     handleTransferSelectedTo,
     handleNotifyRefresh,

@@ -1,10 +1,13 @@
 import { useEffect, useRef, type ReactNode } from 'react';
 import * as DropdownMenu from '@radix-ui/react-dropdown-menu';
 import {
+  Archive,
   ArrowLeftRight,
   CheckSquare,
+  ChevronRight,
   ClipboardCopy,
   Copy,
+  Download,
   Edit3,
   Eye,
   FolderOpen,
@@ -18,6 +21,7 @@ import {
   Wand2,
   Wrench,
 } from 'lucide-react';
+import { FM_ARCHIVE_FORMATS } from '../../api/filemanager';
 import type { ContextMenuState } from './fileManagerTypes';
 import type { FilePaneController } from './hooks/useFilePaneState';
 
@@ -57,6 +61,7 @@ export function FilePaneContextMenu({ ctrl }: FilePaneContextMenuProps) {
     selectedIds,
     displayedEntries,
     readOnly,
+    busyAction,
     isGdrive,
     canTransferToPeer,
     peerLocation,
@@ -70,6 +75,8 @@ export function FilePaneContextMenu({ ctrl }: FilePaneContextMenuProps) {
     handleNotifyRefresh,
     handleCopyPath,
     handleDelete,
+    handleDownloadDirect,
+    handleDownloadArchive,
     refreshCurrent,
     setMkdirName,
     setShowMkdir,
@@ -188,6 +195,70 @@ export function FilePaneContextMenu({ ctrl }: FilePaneContextMenuProps) {
                   已选 {selectedItems.length} 项批量操作
                 </div>
               )}
+
+              {(() => {
+                const targets = selectedItems.length > 0 ? selectedItems : [activeMenu.targetEntry];
+                const canDirect = targets.length <= 5 && targets.every((item) => !item.is_dir);
+                return (
+                  <>
+                    {canDirect && (
+                      <DropdownMenu.Item
+                        disabled={busyAction}
+                        onSelect={() => {
+                          onClose(false);
+                          void handleDownloadDirect(targets);
+                        }}
+                        className={`${defaultItemCls} data-[disabled]:opacity-45 data-[disabled]:cursor-not-allowed`}
+                      >
+                        <Download
+                          className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400"
+                          aria-hidden="true"
+                        />
+                        {targets.length === 1 ? '下载文件' : `直接下载 (${targets.length} 个)`}
+                      </DropdownMenu.Item>
+                    )}
+                    <DropdownMenu.Sub>
+                      <DropdownMenu.SubTrigger
+                        disabled={busyAction}
+                        className={`${defaultItemBetweenCls} data-[disabled]:opacity-45 data-[disabled]:cursor-not-allowed`}
+                      >
+                        <span className="inline-flex items-center gap-2">
+                          <Archive
+                            className="h-3.5 w-3.5 text-blue-600 dark:text-sky-400"
+                            aria-hidden="true"
+                          />
+                          打包下载
+                        </span>
+                        <ChevronRight className="h-3.5 w-3.5 opacity-60" aria-hidden="true" />
+                      </DropdownMenu.SubTrigger>
+                      <DropdownMenu.Portal>
+                        <DropdownMenu.SubContent
+                          sideOffset={4}
+                          className="z-[95] w-64 rounded-xl border border-border-subtle surface-elevated shadow-popover py-1.5 text-xs text-ink-primary"
+                        >
+                          {FM_ARCHIVE_FORMATS.map((fmt) => (
+                            <DropdownMenu.Item
+                              key={fmt.value}
+                              disabled={busyAction}
+                              onSelect={() => {
+                                onClose(false);
+                                void handleDownloadArchive(targets, fmt.value);
+                              }}
+                              className="flex flex-col items-start gap-0.5 px-3 py-1.5 cursor-pointer hover:bg-blue-50 dark:hover:bg-blue-950/50 hover:text-blue-600 dark:hover:text-blue-400 focus:bg-blue-50 dark:focus:bg-blue-950/50 data-[highlighted]:bg-blue-50 dark:data-[highlighted]:bg-blue-950/50 data-[disabled]:opacity-45 outline-none"
+                            >
+                              <div className="w-full flex items-center justify-between gap-2">
+                                <span className="font-medium">{fmt.label}</span>
+                                <code className="text-[10px] text-ink-muted">{fmt.ext}</code>
+                              </div>
+                              <span className="text-[10.5px] text-ink-muted">{fmt.hint}</span>
+                            </DropdownMenu.Item>
+                          ))}
+                        </DropdownMenu.SubContent>
+                      </DropdownMenu.Portal>
+                    </DropdownMenu.Sub>
+                  </>
+                );
+              })()}
 
               {isGdrive && (
                 <MenuItem

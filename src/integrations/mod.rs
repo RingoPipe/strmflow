@@ -9,6 +9,7 @@ mod notify_queue;
 mod rclone;
 mod telegram_client;
 mod telegram_fmt;
+mod telegram_rich_validator;
 mod webhooks;
 mod wechat;
 
@@ -17,11 +18,16 @@ mod tests;
 
 #[allow(unused_imports)]
 pub use crate::path_utils::{is_strict_descendant_path, norm_slash_path, parent_slash_path};
-pub use emby::{EmbyLibraryBrief, EmbyManualRefreshOptions, EmbyTestResult};
+pub use emby::{EmbyCoverFetchOptions, EmbyLibraryBrief, EmbyManualRefreshOptions, EmbyTestResult};
 #[allow(unused_imports)]
 pub use events::{optimize_deep_refresh_paths, optimize_downstream_events};
+pub(crate) use mapping::reverse_map_emby_path;
 pub use notifications::EmbyMediaNotifyCard;
 pub use rclone::RcloneRefreshHint;
+pub use telegram_fmt::{
+    transpile_standard_to_rich_html, validate_telegram_template_draft,
+    TelegramTemplateValidationResult,
+};
 
 use crate::models::*;
 use crate::outbound::{build_redirect_policy, OutboundPolicy, ValidatingDnsResolver};
@@ -316,6 +322,14 @@ impl IntegrationDispatcher {
         emby_dashboard::fetch_emby_dashboard_snapshot(self, servers, limit_per_server).await
     }
 
+    pub fn peek_cached_emby_title_posters(
+        &self,
+        servers: &[EmbyServerConfig],
+        limit_per_server: usize,
+    ) -> Option<HashMap<String, (String, Option<String>)>> {
+        emby_dashboard::peek_cached_emby_title_posters(self, servers, limit_per_server)
+    }
+
     pub async fn fetch_emby_dashboard_snapshot_cached(
         &self,
         servers: &[EmbyServerConfig],
@@ -491,7 +505,7 @@ impl IntegrationDispatcher {
                 proxy_client,
                 category,
                 title,
-                stats,
+                stats: Box::new(stats),
                 events,
             },
         );
@@ -507,6 +521,18 @@ impl IntegrationDispatcher {
         notifications::send_telegram_test(self, client, tg, title, content).await
     }
 
+    pub async fn send_telegram_studio_test(
+        &self,
+        client: &Client,
+        tg: &TelegramChannelConfig,
+        event: &str,
+        scenario: &str,
+        mode_override: Option<&str>,
+    ) -> Result<String> {
+        notifications::send_telegram_studio_test(self, client, tg, event, scenario, mode_override)
+            .await
+    }
+
     pub async fn enrich_emby_media_card(
         &self,
         servers: &[EmbyServerConfig],
@@ -514,6 +540,25 @@ impl IntegrationDispatcher {
         uploaded_image: Option<(Vec<u8>, &'static str)>,
     ) -> EmbyMediaNotifyCard {
         emby::enrich_emby_media_card(self, servers, payload, uploaded_image).await
+    }
+
+    pub async fn enrich_emby_media_card_with_options(
+        &self,
+        servers: &[EmbyServerConfig],
+        payload: &serde_json::Value,
+        uploaded_image: Option<(Vec<u8>, &'static str)>,
+        http_client: Option<&Client>,
+        cover_opts: Option<&emby::EmbyCoverFetchOptions<'_>>,
+    ) -> EmbyMediaNotifyCard {
+        emby::enrich_emby_media_card_with_options(
+            self,
+            servers,
+            payload,
+            uploaded_image,
+            http_client,
+            cover_opts,
+        )
+        .await
     }
 
     pub async fn broadcast_emby_media_notification(
@@ -536,6 +581,17 @@ impl IntegrationDispatcher {
 
     pub async fn send_wechat(&self, wc: &WeChatChannelConfig, text: &str) -> Result<String> {
         wechat::send_wechat(self, wc, text).await
+    }
+
+    pub async fn send_wechat_test(
+        &self,
+        wc: &WeChatChannelConfig,
+        title: &str,
+        content: &str,
+    ) -> Result<String> {
+        let plain = format!("{}\n{}", title, content);
+        let payload = wechat::build_wechat_generic_payload(wc, "test", title, content, &plain);
+        wechat::send_wechat_payload(self, wc, &payload).await
     }
 
     pub async fn send_custom_notify(
