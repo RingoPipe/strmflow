@@ -133,7 +133,7 @@ export const AppHeader = memo(function AppHeader({
         </div>
       </div>
 
-      <div className="flex items-center gap-2 shrink-0">
+      <div className="flex items-center gap-1 sm:gap-2 shrink-0">
         {approvalCount > 0 && (
           <button
             type="button"
@@ -158,13 +158,13 @@ export const AppHeader = memo(function AppHeader({
             type="button"
             onClick={onOpenCommandPalette}
             aria-label="打开命令面板"
-            className="hidden sm:inline-flex items-center justify-between gap-4 h-8 rounded-lg border border-border-default bg-surface-card hover:bg-surface-subtle hover:border-border-strong px-2.5 text-xs leading-none text-ink-muted hover:text-ink-primary active:scale-[0.98] transition-[color,background-color,border-color,transform] duration-150"
+            className="inline-flex items-center justify-center sm:justify-between gap-2 sm:gap-4 min-h-[40px] min-w-[40px] sm:min-h-[44px] sm:min-w-[44px] lg:min-h-0 lg:min-w-0 lg:h-8 rounded-lg border border-border-default bg-surface-card hover:bg-surface-subtle hover:border-border-strong px-2 sm:px-2.5 text-xs leading-none text-ink-muted hover:text-ink-primary active:scale-[0.98] transition-[color,background-color,border-color,transform] duration-150"
           >
             <span className="inline-flex items-center gap-1.5">
               <Search className="h-3.5 w-3.5" aria-hidden="true" />
               <span className="hidden xl:inline">跳转或执行命令...</span>
             </span>
-            <kbd className="sf-kbd">⌘K</kbd>
+            <kbd className="hidden sm:inline-flex sf-kbd">⌘K</kbd>
           </button>
         )}
 
@@ -176,10 +176,10 @@ export const AppHeader = memo(function AppHeader({
               aria-haspopup="menu"
               aria-expanded={themeMenuOpen}
               onClick={() => setThemeMenuOpen((prev) => !prev)}
-              className="hidden sm:inline-flex items-center justify-center gap-1.5 min-h-[44px] min-w-[44px] lg:min-h-0 lg:min-w-0 lg:h-8 rounded-lg border border-border-default bg-surface-card hover:bg-surface-subtle hover:border-border-strong px-2.5 text-xs leading-none font-medium text-ink-secondary hover:text-ink-primary active:scale-[0.97] transition-[color,background-color,border-color,transform] duration-150"
+              className="inline-flex items-center justify-center gap-1.5 min-h-[40px] min-w-[40px] sm:min-h-[44px] sm:min-w-[44px] lg:min-h-0 lg:min-w-0 lg:h-8 rounded-lg border border-border-default bg-surface-card hover:bg-surface-subtle hover:border-border-strong px-2 sm:px-2.5 text-xs leading-none font-medium text-ink-secondary hover:text-ink-primary active:scale-[0.97] transition-[color,background-color,border-color,transform] duration-150"
             >
               <Palette className="h-3.5 w-3.5 text-ink-muted" aria-hidden="true" />
-              <span>{activePreset.name}</span>
+              <span className="hidden sm:inline">{activePreset.name}</span>
             </button>
 
             {themeMenuOpen && (
@@ -200,7 +200,7 @@ export const AppHeader = memo(function AppHeader({
                         onSelectTheme(preset.id);
                         setThemeMenuOpen(false);
                       }}
-                      className={`w-full flex items-center justify-between gap-2 rounded-lg px-2.5 py-2 text-left text-xs transition-colors duration-100 ${
+                      className={`w-full flex items-center justify-between gap-2 rounded-lg px-2.5 min-h-[40px] lg:min-h-0 py-2 text-left text-xs transition-colors duration-100 ${
                         selected
                           ? 'bg-surface-subtle text-ink-primary font-medium'
                           : 'text-ink-secondary hover:bg-surface-subtle/70 hover:text-ink-primary'
@@ -232,14 +232,14 @@ export const AppHeader = memo(function AppHeader({
           type="button"
           onClick={onToggleDark}
           aria-label={dark ? '切换浅色主题' : '切换深色主题'}
-          className="inline-flex items-center justify-center gap-1.5 min-h-[44px] min-w-[44px] lg:min-h-0 lg:min-w-0 lg:h-8 rounded-lg border border-border-default bg-surface-card hover:bg-surface-subtle hover:border-border-strong px-2.5 text-xs leading-none font-medium text-ink-secondary hover:text-ink-primary active:scale-[0.97] transition-[color,background-color,border-color,transform] duration-150"
+          className="inline-flex items-center justify-center gap-1.5 min-h-[40px] min-w-[40px] sm:min-h-[44px] sm:min-w-[44px] lg:min-h-0 lg:min-w-0 lg:h-8 rounded-lg border border-border-default bg-surface-card hover:bg-surface-subtle hover:border-border-strong px-2 sm:px-2.5 text-xs leading-none font-medium text-ink-secondary hover:text-ink-primary active:scale-[0.97] transition-[color,background-color,border-color,transform] duration-150"
         >
           {dark ? (
             <Sun className="h-3.5 w-3.5 text-amber-400" />
           ) : (
             <Moon className="h-3.5 w-3.5 text-ink-muted" />
           )}
-          <span>{dark ? '浅色' : '深色'}</span>
+          <span className="hidden sm:inline">{dark ? '浅色' : '深色'}</span>
         </button>
 
         {authEnabled && (
@@ -247,7 +247,7 @@ export const AppHeader = memo(function AppHeader({
             type="button"
             aria-label="退出登录"
             onClick={onLogout}
-            className="inline-flex items-center justify-center gap-1.5 min-h-[44px] min-w-[44px] lg:min-h-0 lg:min-w-0 lg:h-8 rounded-lg border border-transparent hover:border-border-default hover:bg-surface-subtle px-2.5 text-xs leading-none font-medium text-ink-muted hover:text-ink-primary active:scale-[0.97] transition-[color,background-color,border-color,transform] duration-150"
+            className="inline-flex items-center justify-center gap-1.5 min-h-[40px] min-w-[40px] sm:min-h-[44px] sm:min-w-[44px] lg:min-h-0 lg:min-w-0 lg:h-8 rounded-lg border border-transparent hover:border-border-default hover:bg-surface-subtle px-2 sm:px-2.5 text-xs leading-none font-medium text-ink-muted hover:text-ink-primary active:scale-[0.97] transition-[color,background-color,border-color,transform] duration-150"
           >
             <LogOut className="h-3.5 w-3.5" />
             <span className="hidden sm:inline">退出</span>

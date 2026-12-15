@@ -36,17 +36,12 @@ export function DriveRowActions({
       onSelect: () => actions.onBrowse(drive),
     },
     {
-      key: 'full-pull',
-      label: pendingJob?.label === '全量拉取目录树' ? '全量拉取中...' : '全量拉取目录树',
-      icon:
-        pendingJob?.label === '全量拉取目录树' ? (
-          <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
-        ) : (
-          <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
-        ),
+      key: 'incremental',
+      label: '增量同步',
+      icon: <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />,
       disabled: isBusy,
       onSelect: () => {
-        void actions.onFullTreePull(drive);
+        void actions.onIncrementalSync(drive);
       },
     },
     {
@@ -125,10 +120,16 @@ export function DriveRowActions({
           <button
             type="button"
             disabled={isBusy}
-            onClick={() => void actions.onIncrementalSync(drive)}
+            onClick={() => void actions.onFullTreePull(drive)}
             className={btnGhostCls}
           >
-            增量
+            {pendingJob?.label === '全量拉取目录树' ? (
+              <>
+                <Loader2 className="h-3 w-3 animate-spin" aria-hidden="true" /> 拉取中
+              </>
+            ) : (
+              '全量'
+            )}
           </button>
         )}
         <RowActionMenu ariaLabel={`更多网盘操作：${drive.drive_name}`} items={menuItems} />

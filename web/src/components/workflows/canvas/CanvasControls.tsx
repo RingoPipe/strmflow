@@ -26,7 +26,7 @@ export const CanvasControls = React.memo(function CanvasControls({
   return (
     <div
       onPointerDown={(e) => e.stopPropagation()}
-      className="absolute top-3 right-3 z-20 flex items-center gap-1 rounded-lg border border-slate-200 dark:border-zinc-800 bg-surface-elevated/95 px-1.5 py-1 shadow-sm text-xs backdrop-blur-sm"
+      className="absolute top-3 right-3 z-20 max-w-[calc(100%-1.5rem)] flex flex-wrap items-center justify-end gap-1 rounded-lg border border-border-default bg-surface-elevated/95 px-1.5 py-1 shadow-sm text-xs backdrop-blur-sm"
     >
       <button
         type="button"

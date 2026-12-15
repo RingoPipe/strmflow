@@ -1134,15 +1134,31 @@ fn build_sync_common_vars(
             .collect::<Vec<_>>()
             .join(" ")
     };
-    let quality = specs.quality_label();
-    let quality_html = if quality.is_empty() {
-        String::new()
+    let raw_quality = specs.quality_label();
+    let media_specs = specs.summary_line();
+    let quality = if raw_quality.is_empty() {
+        media_specs.clone()
     } else {
-        format!("<code>{}</code>", escape_telegram_html(&quality))
+        raw_quality.clone()
     };
+    let mut quality_pills: Vec<String> = Vec::new();
+    if !raw_quality.is_empty() {
+        quality_pills.push(raw_quality);
+    }
+    if !specs.video_codec.is_empty() {
+        quality_pills.push(specs.video_codec.clone());
+    }
+    if !specs.hdr_range.is_empty() {
+        quality_pills.push(specs.hdr_range.clone());
+    } else if !specs.bit_depth.is_empty() {
+        quality_pills.push(specs.bit_depth.clone());
+    }
+    if !specs.audio_codec.is_empty() {
+        quality_pills.push(specs.audio_codec.clone());
+    }
+    let quality_html = format_spec_pills(&quality_pills);
     let video_specs = specs.video_summary_line();
     let video_specs_html = format_spec_pills(&specs.video_tokens());
-    let media_specs = specs.summary_line();
     let media_specs_html = format_spec_pills(&specs.spec_tokens());
     let has_media_specs = if !media_specs.is_empty() || !specs.release_group.is_empty() {
         "1".to_string()
@@ -1624,15 +1640,31 @@ fn build_emby_common_vars(
             .collect::<Vec<_>>()
             .join(" ")
     };
-    let quality = specs.quality_label();
-    let quality_html = if quality.is_empty() {
-        String::new()
+    let raw_quality = specs.quality_label();
+    let media_specs = specs.summary_line();
+    let quality = if raw_quality.is_empty() {
+        media_specs.clone()
     } else {
-        format!("<code>{}</code>", escape_telegram_html(&quality))
+        raw_quality.clone()
     };
+    let mut quality_pills: Vec<String> = Vec::new();
+    if !raw_quality.is_empty() {
+        quality_pills.push(raw_quality);
+    }
+    if !specs.video_codec.is_empty() {
+        quality_pills.push(specs.video_codec.clone());
+    }
+    if !specs.hdr_range.is_empty() {
+        quality_pills.push(specs.hdr_range.clone());
+    } else if !specs.bit_depth.is_empty() {
+        quality_pills.push(specs.bit_depth.clone());
+    }
+    if !specs.audio_codec.is_empty() {
+        quality_pills.push(specs.audio_codec.clone());
+    }
+    let quality_html = format_spec_pills(&quality_pills);
     let video_specs = specs.video_summary_line();
     let video_specs_html = format_spec_pills(&specs.video_tokens());
-    let media_specs = specs.summary_line();
     let media_specs_html = format_spec_pills(&specs.spec_tokens());
     let has_media_specs = if !media_specs.is_empty() || !specs.release_group.is_empty() {
         "1".to_string()
@@ -3487,7 +3519,9 @@ mod tests {
         let html = render_emby_telegram_rich_html(&tg, &card, true);
         assert!(html.contains("<img src=\"tg://photo?id=poster\""));
         assert!(html.contains("<tr><td>📂\u{00A0}媒体库</td><td><b>动漫番剧</b> · 剧集</td></tr>"));
-        assert!(html.contains("<tr><td>💎\u{00A0}质量</td><td><code>WEB-DL 1080p</code></td></tr>"));
+        assert!(html.contains(
+            "<tr><td>💎\u{00A0}质量</td><td><code>WEB-DL 1080p</code> <code>HEVC</code> <code>10bit</code> <code>AAC</code></td></tr>"
+        ));
         assert!(html.contains("<tr><td>🏷️\u{00A0}制作组</td><td><b>NC-Raws</b></td></tr>"));
         assert!(html.contains("<tr><td>🔗\u{00A0}TMDB</td><td><code>209867</code></td></tr>"));
         assert!(!html.contains("tt22248376"));

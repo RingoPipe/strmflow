@@ -82,7 +82,7 @@ export function UnderlineTabs<T extends string>({
         ref={listRef}
         loop
         aria-label={ariaLabel}
-        className="relative flex flex-wrap items-center gap-5"
+        className="relative flex flex-nowrap items-center gap-4 sm:gap-5 overflow-x-auto sf-no-scrollbar max-w-full"
       >
         {tabs.map((t) => {
           const isAct = active === t.key;
@@ -102,7 +102,7 @@ export function UnderlineTabs<T extends string>({
               id={tabId}
               tabIndex={isAct ? 0 : -1}
               aria-controls={isAct ? panelId : undefined}
-              className={`relative min-h-[44px] lg:min-h-0 pb-2.5 pt-1 text-[13px] font-medium transition-colors duration-150 flex items-center gap-1.5 rounded-t ${
+              className={`relative shrink-0 whitespace-nowrap min-h-[44px] lg:min-h-0 pb-2.5 pt-1 text-[13px] font-medium transition-colors duration-150 flex items-center gap-1.5 rounded-t ${
                 isAct ? 'text-ink-primary font-semibold' : 'text-ink-muted hover:text-ink-primary'
               }`}
             >

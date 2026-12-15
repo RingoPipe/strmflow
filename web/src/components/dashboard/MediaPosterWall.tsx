@@ -30,9 +30,6 @@ export function MediaPosterWall({
     const handleWheel = (event: WheelEvent) => {
       if (el.scrollWidth <= el.clientWidth) return;
       if (Math.abs(event.deltaY) <= Math.abs(event.deltaX)) return;
-      const atStart = el.scrollLeft <= 0;
-      const atEnd = el.scrollLeft + el.clientWidth >= el.scrollWidth - 1;
-      if ((event.deltaY < 0 && atStart) || (event.deltaY > 0 && atEnd)) return;
       event.preventDefault();
       el.scrollLeft += event.deltaY;
     };

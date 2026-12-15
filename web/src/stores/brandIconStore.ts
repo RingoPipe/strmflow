@@ -45,9 +45,15 @@ export function syncDocumentFavicon(id: BrandIconId, isDark?: boolean): void {
     link.id = 'strmflow-favicon-svg';
     link.rel = 'icon';
     link.type = 'image/svg+xml';
+    link.setAttribute('sizes', 'any');
     document.head.appendChild(link);
   }
   link.href = href;
+  document
+    .querySelectorAll<HTMLLinkElement>(
+      'link[rel="icon"]:not(#strmflow-favicon-svg), link[rel="shortcut icon"]'
+    )
+    .forEach((stale) => stale.remove());
 }
 
 export function getBrandIcon(): BrandIconId {

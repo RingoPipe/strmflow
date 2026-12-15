@@ -69,7 +69,7 @@ export function MediaActivitiesTab({
               onChange={onMediaSearchChange}
               label="按剧名、文件名或任务搜索"
               placeholder="按剧名、文件名或任务搜索..."
-              className="w-64"
+              className="w-full sm:w-64"
             />
           </div>
         }

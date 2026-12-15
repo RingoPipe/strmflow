@@ -113,7 +113,7 @@ export function CommandPalette({
             event.preventDefault();
             inputRef.current?.focus();
           }}
-          className="fixed left-1/2 top-[14vh] z-50 w-[min(520px,calc(100vw-2rem))] -translate-x-1/2 rounded-2xl border border-border-default surface-elevated shadow-modal overflow-hidden focus:outline-none data-[state=open]:animate-modal-content-in data-[state=closed]:animate-modal-content-out"
+          className="fixed inset-x-0 mx-auto top-[14vh] z-50 w-[min(520px,calc(100vw-2rem))] rounded-2xl border border-border-default surface-elevated shadow-modal overflow-hidden focus:outline-none data-[state=open]:animate-modal-content-in data-[state=closed]:animate-modal-content-out"
         >
           <Dialog.Title className="sr-only">全局命令面板</Dialog.Title>
           <div className="flex items-center gap-2.5 border-b border-border-subtle px-4 py-3">
@@ -145,7 +145,7 @@ export function CommandPalette({
           </div>
 
           <div
-            className="max-h-[340px] overflow-y-auto p-1.5 space-y-0.5"
+            className="max-h-[min(340px,55dvh)] overflow-y-auto p-1.5 space-y-0.5"
             role="listbox"
             aria-label="命令结果列表"
           >
@@ -162,7 +162,7 @@ export function CommandPalette({
                     aria-selected={isSelected}
                     onMouseEnter={() => setSelectedIndex(idx)}
                     onClick={() => executeItem(item)}
-                    className={`w-full flex items-center justify-between gap-2 rounded-lg px-2.5 py-2 text-left text-[13px] transition-colors duration-100 ${
+                    className={`w-full flex items-center justify-between gap-2 rounded-lg px-2.5 min-h-[44px] lg:min-h-0 py-2 text-left text-[13px] transition-colors duration-100 ${
                       isSelected
                         ? 'bg-surface-subtle text-ink-primary'
                         : 'text-ink-secondary hover:bg-surface-subtle/60 hover:text-ink-primary'

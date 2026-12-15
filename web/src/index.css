@@ -51,6 +51,11 @@
     --surface-accent: 23 23 25;
     --surface-accent-hover: 45 45 50;
     --ink-accent: 255 255 255;
+    --btn-primary-bg: #047857;
+    --btn-primary-hover: #065f46;
+    --btn-primary-fg: #ffffff;
+    --btn-primary-border: transparent;
+    --workflow-canvas-bg: #f5faf7;
     --surface-terminal: 17 18 22;
 
     /* Border contrast scale */
@@ -97,7 +102,7 @@
     --focus-ring-danger: 220 38 38;
 
     /* Workflow canvas edge strokes & markers */
-    --edge-default: #94a3b8;
+    --edge-default: #8ba399;
     --edge-active: #059669;
     --edge-active-glow: #10b981;
     --edge-true: #10b981;
@@ -184,6 +189,11 @@
     --surface-accent: 237 237 239;
     --surface-accent-hover: 255 255 255;
     --ink-accent: 11 11 13;
+    --btn-primary-bg: #0f6b4e;
+    --btn-primary-hover: #12805d;
+    --btn-primary-fg: #ecfdf5;
+    --btn-primary-border: rgba(52, 211, 153, 0.28);
+    --workflow-canvas-bg: #0d1210;
     --surface-terminal: 12 12 15;
 
     /* Crisp hairline borders calibrated for dark surfaces */
@@ -243,6 +253,11 @@
     --surface-accent: 234 237 242;
     --surface-accent-hover: 255 255 255;
     --ink-accent: 17 19 23;
+    --btn-primary-bg: #0f6b4e;
+    --btn-primary-hover: #12805d;
+    --btn-primary-fg: #ecfdf5;
+    --btn-primary-border: rgba(52, 211, 153, 0.28);
+    --workflow-canvas-bg: #111715;
     --border-subtle: rgba(255, 255, 255, 0.07);
     --border-default: rgba(255, 255, 255, 0.115);
     --border-strong: rgba(255, 255, 255, 0.2);
@@ -259,6 +274,8 @@
   #root {
     height: 100%;
     margin: 0;
+    overflow: hidden;
+    overscroll-behavior: none;
   }
 
   body {
@@ -376,6 +393,17 @@
     background-color: rgb(var(--surface-card));
     box-shadow: var(--shadow-card);
   }
+  .sf-btn-primary {
+    background-color: var(--btn-primary-bg);
+    color: var(--btn-primary-fg);
+    border-color: var(--btn-primary-border);
+  }
+  .sf-btn-primary:hover:not(:disabled) {
+    background-color: var(--btn-primary-hover);
+  }
+  .sf-workflow-canvas {
+    background-color: var(--workflow-canvas-bg);
+  }
   .surface-hero {
     position: relative;
     overflow: hidden;
@@ -438,11 +466,11 @@
     content: '';
     position: absolute;
     inset: 0;
-    background-image: radial-gradient(var(--border-strong) 0.9px, transparent 0.9px);
-    background-size: 15px 15px;
-    opacity: 0.36;
-    mask-image: radial-gradient(70% 70% at 50% 50%, #000 14%, transparent 86%);
-    -webkit-mask-image: radial-gradient(70% 70% at 50% 50%, #000 14%, transparent 86%);
+    background-image: radial-gradient(rgb(var(--ink-muted) / 0.38) 1.05px, transparent 1.05px);
+    background-size: 14px 14px;
+    opacity: 0.85;
+    mask-image: radial-gradient(78% 78% at 50% 50%, #000 22%, transparent 92%);
+    -webkit-mask-image: radial-gradient(78% 78% at 50% 50%, #000 22%, transparent 92%);
     pointer-events: none;
   }
   .sf-emblem-ring {

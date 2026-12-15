@@ -1,4 +1,4 @@
-import { type ReactNode, useMemo, useState } from 'react';
+import { type ReactNode, useEffect, useMemo, useState } from 'react';
 import {
   ArrowUpRight,
   ChevronDown,
@@ -691,11 +691,30 @@ export function TelegramRichPreview({
 }) {
   const [device, setDevice] = useState<TelegramPreviewDevice>('desktop');
   const [previewTheme, setPreviewTheme] = useState<TelegramPreviewTheme>('auto');
+  const [docIsDark, setDocIsDark] = useState<boolean>(
+    () => typeof document !== 'undefined' && document.documentElement.classList.contains('dark')
+  );
   const [failedPosterUrl, setFailedPosterUrl] = useState<string | null>(null);
 
-  const prefersDark =
-    typeof document !== 'undefined' && document.documentElement.classList.contains('dark');
-  const isDark = previewTheme === 'dark' ? true : previewTheme === 'light' ? false : prefersDark;
+  useEffect(() => {
+    if (typeof document === 'undefined' || typeof MutationObserver === 'undefined') return;
+    const root = document.documentElement;
+    const syncFromDom = () => {
+      const nextDark = root.classList.contains('dark');
+      setDocIsDark((prev) => {
+        if (prev !== nextDark) {
+          setPreviewTheme('auto');
+        }
+        return nextDark;
+      });
+    };
+    syncFromDom();
+    const observer = new MutationObserver(syncFromDom);
+    observer.observe(root, { attributes: true, attributeFilter: ['class', 'data-theme'] });
+    return () => observer.disconnect();
+  }, []);
+
+  const isDark = previewTheme === 'dark' ? true : previewTheme === 'light' ? false : docIsDark;
 
   const isBackdrop = posterStyle !== 'poster';
 

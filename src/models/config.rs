@@ -1,6 +1,6 @@
 use super::integrations::{
     AlistTarget, CustomMessageNotifyConfig, EmbyServerConfig, EmbyWebhookPluginConfig,
-    OutboundWebhookConfig, RcloneTarget, RegexMappingRule, TelegramChannelConfig,
+    MoviePilotConfig, OutboundWebhookConfig, RcloneTarget, RegexMappingRule, TelegramChannelConfig,
     WeChatChannelConfig,
 };
 use super::sync::{CloudLinkType, StrmMode};
@@ -39,6 +39,8 @@ pub struct AppConfig {
     #[serde(default)]
     pub emby_webhook: EmbyWebhookPluginConfig,
     #[serde(default)]
+    pub moviepilot: MoviePilotConfig,
+    #[serde(default)]
     pub outbound_webhooks: Vec<OutboundWebhookConfig>,
     #[serde(default)]
     pub strm_defaults: StrmDefaultsConfig,
@@ -67,6 +69,7 @@ impl AppConfig {
             alist_targets: Vec::new(),
             emby_servers: Vec::new(),
             emby_webhook: EmbyWebhookPluginConfig::default(),
+            moviepilot: MoviePilotConfig::default(),
             outbound_webhooks: Vec::new(),
             strm_defaults: StrmDefaultsConfig::default(),
             file_manager_roots: Vec::new(),

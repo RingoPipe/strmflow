@@ -539,7 +539,7 @@ function AppShell() {
           ref={mainRef}
           id="main-content"
           tabIndex={-1}
-          className="flex-1 min-w-0 overflow-y-auto px-4 sm:px-6 py-5 w-full flex flex-col focus:outline-none scroll-pb-unsaved-bar"
+          className="flex-1 min-w-0 overflow-y-auto overscroll-y-contain px-4 sm:px-6 py-5 w-full flex flex-col focus:outline-none scroll-pb-unsaved-bar"
         >
           <div key={activeTab} className="w-full flex-1 min-h-0 flex flex-col animate-view-enter">
             <WorkspacePanelRouter

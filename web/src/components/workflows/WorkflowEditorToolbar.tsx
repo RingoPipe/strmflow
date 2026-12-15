@@ -1,4 +1,14 @@
-import { Play, Redo2, Save, Trash2, Undo2 } from 'lucide-react';
+import {
+  PanelLeftClose,
+  PanelLeftOpen,
+  PanelRightClose,
+  PanelRightOpen,
+  Play,
+  Redo2,
+  Save,
+  Trash2,
+  Undo2,
+} from 'lucide-react';
 import type { WorkflowDefinition } from '../../types';
 import { Switch, btnDangerCls, btnPrimaryCls, btnSecondaryCls } from '../UiPrimitives';
 import { AddNodePopover } from './AddNodePopover';
@@ -10,6 +20,10 @@ export function WorkflowEditorToolbar({
   running,
   canUndo,
   canRedo,
+  leftCollapsed = false,
+  rightCollapsed = false,
+  onToggleLeft,
+  onToggleRight,
   onNameChange,
   onEnabledChange,
   onUndo,
@@ -25,6 +39,10 @@ export function WorkflowEditorToolbar({
   running: boolean;
   canUndo: boolean;
   canRedo: boolean;
+  leftCollapsed?: boolean;
+  rightCollapsed?: boolean;
+  onToggleLeft?: () => void;
+  onToggleRight?: () => void;
   onNameChange: (name: string) => void;
   onEnabledChange: (enabled: boolean) => void;
   onUndo: () => void;
@@ -36,12 +54,28 @@ export function WorkflowEditorToolbar({
 }) {
   return (
     <div className="relative z-30 shrink-0 px-3.5 py-2.5 border-b border-border-subtle flex flex-wrap items-center justify-between gap-2 bg-surface-card rounded-t-xl">
-      <div className="flex items-center gap-2.5 min-w-0">
+      <div className="flex items-center gap-2 min-w-0">
+        {onToggleLeft && (
+          <button
+            type="button"
+            onClick={onToggleLeft}
+            aria-label={leftCollapsed ? '展开工作流列表' : '折叠工作流列表'}
+            title={leftCollapsed ? '展开工作流列表' : '折叠工作流列表'}
+            aria-pressed={leftCollapsed}
+            className="inline-flex h-11 w-11 lg:h-8 lg:w-8 shrink-0 items-center justify-center rounded-md border border-control-border bg-surface-card text-ink-secondary hover:bg-surface-subtle hover:text-ink-primary hover:border-control-border-hover transition-colors"
+          >
+            {leftCollapsed ? (
+              <PanelLeftOpen className="h-3.5 w-3.5" aria-hidden="true" />
+            ) : (
+              <PanelLeftClose className="h-3.5 w-3.5" aria-hidden="true" />
+            )}
+          </button>
+        )}
         <input
           aria-label="工作流名称"
           value={draft.name}
           onChange={(e) => onNameChange(e.target.value)}
-          className="h-11 lg:h-8 w-56 rounded-md border border-control-border hover:border-control-border-hover bg-surface-subtle px-2.5 text-xs font-semibold text-ink-primary focus:border-ink-success focus:outline-none transition-colors"
+          className="h-11 lg:h-8 w-40 sm:w-56 rounded-md border border-control-border hover:border-control-border-hover bg-surface-subtle px-2.5 text-xs font-semibold text-ink-primary focus:border-ink-success focus:outline-none transition-colors"
         />
         <Switch
           checked={draft.enabled}
@@ -99,6 +133,23 @@ export function WorkflowEditorToolbar({
         >
           <Trash2 className="h-3.5 w-3.5" />
         </button>
+
+        {onToggleRight && (
+          <button
+            type="button"
+            onClick={onToggleRight}
+            aria-label={rightCollapsed ? '展开右侧配置栏' : '折叠右侧配置栏'}
+            title={rightCollapsed ? '展开右侧配置栏' : '折叠右侧配置栏'}
+            aria-pressed={rightCollapsed}
+            className="inline-flex h-11 w-11 lg:h-8 lg:w-8 shrink-0 items-center justify-center rounded-md border border-control-border bg-surface-card text-ink-secondary hover:bg-surface-subtle hover:text-ink-primary hover:border-control-border-hover transition-colors"
+          >
+            {rightCollapsed ? (
+              <PanelRightOpen className="h-3.5 w-3.5" aria-hidden="true" />
+            ) : (
+              <PanelRightClose className="h-3.5 w-3.5" aria-hidden="true" />
+            )}
+          </button>
+        )}
       </div>
     </div>
   );

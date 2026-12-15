@@ -32,7 +32,7 @@ function makeMediaResp(): DashboardMediaResp {
 }
 
 describe('MediaPosterWall horizontal wheel scroll', () => {
-  it('hides native scrollbar and converts vertical mouse wheel into horizontal scroll with boundary release', () => {
+  it('hides native scrollbar and locks vertical wheel to horizontal scroll even at edges', () => {
     const { container } = render(
       <MediaPosterWall
         mediaData={makeMediaResp()}
@@ -50,13 +50,14 @@ describe('MediaPosterWall horizontal wheel scroll', () => {
     Object.defineProperty(strip, 'scrollWidth', { configurable: true, value: 1200 });
     strip.scrollLeft = 0;
 
-    // At start edge, scrolling up releases to vertical page scroll
+    // Even at start edge, wheel stays locked to horizontal scroll
     const upAtStart = new WheelEvent('wheel', { deltaY: -100, deltaX: 0, cancelable: true });
     strip.dispatchEvent(upAtStart);
-    expect(upAtStart.defaultPrevented).toBe(false);
-    expect(strip.scrollLeft).toBe(0);
+    expect(upAtStart.defaultPrevented).toBe(true);
+    expect(strip.scrollLeft).toBeLessThanOrEqual(0);
 
     // Scrolling down translates to horizontal scrollRight
+    strip.scrollLeft = 0;
     const downInside = new WheelEvent('wheel', { deltaY: 120, deltaX: 0, cancelable: true });
     strip.dispatchEvent(downInside);
     expect(downInside.defaultPrevented).toBe(true);
@@ -67,11 +68,11 @@ describe('MediaPosterWall horizontal wheel scroll', () => {
     strip.dispatchEvent(horizEvent);
     expect(horizEvent.defaultPrevented).toBe(false);
 
-    // At end edge, scrolling down releases to vertical page scroll
+    // At end edge, wheel stays locked rather than leaking into vertical page scroll
     strip.scrollLeft = 800;
     const downAtEnd = new WheelEvent('wheel', { deltaY: 100, deltaX: 0, cancelable: true });
     strip.dispatchEvent(downAtEnd);
-    expect(downAtEnd.defaultPrevented).toBe(false);
+    expect(downAtEnd.defaultPrevented).toBe(true);
 
     // No-overflow strip ignores wheel events
     Object.defineProperty(strip, 'scrollWidth', { configurable: true, value: 400 });

@@ -182,7 +182,7 @@ function ActivityFeedPanel({
       </div>
 
       <div className="rounded-[14px] border border-border-default surface-card overflow-hidden">
-        <div className="inset-divider-list max-h-[420px] overflow-y-auto">
+        <div className="inset-divider-list max-h-[420px] overflow-y-auto sf-no-scrollbar overscroll-y-contain">
           {isLoading ? (
             <div className="p-4 space-y-3">
               {[0, 1, 2].map((idx) => (

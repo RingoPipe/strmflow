@@ -93,12 +93,12 @@ describe('DriveListRow', () => {
     await user.click(await screen.findByRole('menuitem', { name: '浏览目录树' }));
     expect(actions.onBrowse).toHaveBeenCalledWith(drive);
 
-    await user.click(screen.getByRole('button', { name: '增量' }));
-    expect(actions.onIncrementalSync).toHaveBeenCalledWith(drive);
+    await user.click(screen.getByRole('button', { name: '全量' }));
+    expect(actions.onFullTreePull).toHaveBeenCalledWith(drive);
 
     await user.click(screen.getByRole('button', { name: '更多网盘操作：4K Cinema' }));
-    await user.click(await screen.findByRole('menuitem', { name: '全量拉取目录树' }));
-    expect(actions.onFullTreePull).toHaveBeenCalledWith(drive);
+    await user.click(await screen.findByRole('menuitem', { name: '增量同步' }));
+    expect(actions.onIncrementalSync).toHaveBeenCalledWith(drive);
 
     await user.click(screen.getByRole('button', { name: '更多网盘操作：4K Cinema' }));
     await user.click(await screen.findByRole('menuitem', { name: '停用 Push 监听' }));
@@ -136,7 +136,7 @@ describe('DriveListRow', () => {
     expect(screen.getByText('500')).toBeInTheDocument();
     expect(screen.getByText(/\/ ~1,000/)).toBeInTheDocument();
     expect(screen.getByText('拉取目录节点中')).toBeInTheDocument();
-    expect(screen.queryByRole('button', { name: '增量' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: '全量' })).not.toBeInTheDocument();
     await user.click(screen.getByRole('button', { name: '更多网盘操作：Media Team Drive' }));
     expect(await screen.findByRole('menuitem', { name: '移除网盘' })).toHaveAttribute(
       'aria-disabled',
@@ -158,9 +158,9 @@ describe('DriveListRow', () => {
     });
 
     expect(screen.getByText('正在启动全量拉取目录树...')).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: '增量' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: /拉取中/ })).toBeDisabled();
     await user.click(screen.getByRole('button', { name: '更多网盘操作：Media Team Drive' }));
-    expect(await screen.findByRole('menuitem', { name: '全量拉取中...' })).toHaveAttribute(
+    expect(await screen.findByRole('menuitem', { name: '增量同步' })).toHaveAttribute(
       'aria-disabled',
       'true'
     );

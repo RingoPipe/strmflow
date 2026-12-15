@@ -132,10 +132,23 @@ const SidebarBody = memo(function SidebarBody({
 
   useEffect(() => {
     const navEl = navRef.current;
-    if (!navEl || typeof ResizeObserver === 'undefined') return;
-    const ro = new ResizeObserver(() => measurePill());
-    ro.observe(navEl);
-    return () => ro.disconnect();
+    if (!navEl) return;
+    let ro: ResizeObserver | null = null;
+    if (typeof ResizeObserver !== 'undefined') {
+      ro = new ResizeObserver(() => measurePill());
+      ro.observe(navEl);
+    }
+    let alive = true;
+    const fonts = typeof document !== 'undefined' ? document.fonts : undefined;
+    if (fonts?.ready) {
+      void fonts.ready.then(() => {
+        if (alive) measurePill();
+      });
+    }
+    return () => {
+      alive = false;
+      ro?.disconnect();
+    };
   }, [measurePill]);
 
   return (
@@ -176,19 +189,8 @@ const SidebarBody = memo(function SidebarBody({
       <nav
         ref={navRef}
         aria-label="主导航"
-        className="relative flex-1 min-h-0 overflow-y-auto px-2.5 py-3.5 space-y-5"
+        className="relative flex-1 min-h-0 overflow-y-auto sf-no-scrollbar px-2.5 py-3.5 flex flex-col gap-5"
       >
-        {pillRect && (
-          <div
-            aria-hidden="true"
-            className="pointer-events-none absolute top-0 left-0 rounded-lg bg-surface-card dark:bg-surface-elevated border border-border-default transition-[transform,width,height] duration-200 ease-[var(--ease-spring)]"
-            style={{
-              width: `${pillRect.width}px`,
-              height: `${pillRect.height}px`,
-              transform: `translate3d(${pillRect.left}px, ${pillRect.top}px, 0)`,
-            }}
-          />
-        )}
         {navGroups.map((grp, grpIdx) => {
           const groupLabelId = `${navGroupIdBase}-${scope}-group-${grpIdx}`;
           return (
@@ -263,6 +265,17 @@ const SidebarBody = memo(function SidebarBody({
             </div>
           );
         })}
+        {pillRect && (
+          <div
+            aria-hidden="true"
+            className="pointer-events-none absolute top-0 left-0 rounded-lg bg-surface-card dark:bg-surface-elevated border border-border-default transition-[transform,width,height] duration-200 ease-[var(--ease-spring)]"
+            style={{
+              width: `${pillRect.width}px`,
+              height: `${pillRect.height}px`,
+              transform: `translate3d(${pillRect.left}px, ${pillRect.top}px, 0)`,
+            }}
+          />
+        )}
       </nav>
 
       <div className="shrink-0 px-4 py-3 border-t border-border-subtle space-y-1.5 text-xs">

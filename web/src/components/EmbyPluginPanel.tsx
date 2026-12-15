@@ -13,6 +13,7 @@ import { EmbyForceRefreshTab } from './emby-plugin/EmbyForceRefreshTab';
 import { EmbyServerModal } from './emby-plugin/EmbyServerModal';
 import { EmbyServersTable } from './emby-plugin/EmbyServersTable';
 import { EmbyWebhookTab } from './emby-plugin/EmbyWebhookTab';
+import { MoviePilotTab } from './emby-plugin/MoviePilotTab';
 import type { EmbyPluginPanelProps } from './emby-plugin/embyPluginTypes';
 import { useEmbyPluginState } from './emby-plugin/useEmbyPluginState';
 
@@ -23,6 +24,7 @@ export function EmbyPluginPanel({ config, tasks, onSaveConfig, notify }: EmbyPlu
     servers: '服务器列表',
     refresh: '手动指定路径刷新',
     webhook: 'Webhook 回调与同步删除',
+    moviepilot: '识别与 MP 联动',
   };
   useSubPageTitle(tabLabels[state.tab] ?? null);
 
@@ -47,6 +49,16 @@ export function EmbyPluginPanel({ config, tasks, onSaveConfig, notify }: EmbyPlu
               <Save className="h-3.5 w-3.5" aria-hidden="true" />{' '}
               {state.savingWebhook ? '保存中...' : '保存配置'}
             </button>
+          ) : state.tab === 'moviepilot' ? (
+            <button
+              type="button"
+              disabled={state.savingMp || !state.isMpDirty}
+              onClick={state.saveMpConfig}
+              className={btnPrimaryCls}
+            >
+              <Save className="h-3.5 w-3.5" aria-hidden="true" />{' '}
+              {state.savingMp ? '保存中...' : '保存配置'}
+            </button>
           ) : undefined
         }
       />
@@ -58,6 +70,7 @@ export function EmbyPluginPanel({ config, tasks, onSaveConfig, notify }: EmbyPlu
           { key: 'servers', label: '服务器列表', count: config.emby_servers.length },
           { key: 'refresh', label: '手动指定路径刷新' },
           { key: 'webhook', label: 'Webhook 回调与同步删除' },
+          { key: 'moviepilot', label: '识别与 MP 联动' },
         ]}
         active={state.tab}
         onChange={state.setTab}
@@ -106,13 +119,27 @@ export function EmbyPluginPanel({ config, tasks, onSaveConfig, notify }: EmbyPlu
             onResetSecret={state.resetWebhookSecret}
           />
         )}
+
+        {state.tab === 'moviepilot' && (
+          <MoviePilotTab
+            mpCfg={state.mpCfg}
+            testingMp={state.testingMp}
+            syncingMp={state.syncingMp}
+            testingParse={state.testingParse}
+            parseResult={state.parseResult}
+            onChangeMpCfg={state.setMpCfg}
+            onTestConnection={() => void state.testMpConnection()}
+            onSyncTemplates={() => void state.syncMpTemplates()}
+            onTestParse={(sample, kind) => void state.testMpParse(sample, kind)}
+          />
+        )}
       </TabPanel>
 
       <UnsavedChangesBar
-        dirty={state.isWebhookDirty}
-        saving={state.savingWebhook}
-        onDiscard={state.resetWebhookDraft}
-        onSave={state.saveWebhookConfig}
+        dirty={state.tab === 'moviepilot' ? state.isMpDirty : state.isWebhookDirty}
+        saving={state.tab === 'moviepilot' ? state.savingMp : state.savingWebhook}
+        onDiscard={state.tab === 'moviepilot' ? state.resetMpDraft : state.resetWebhookDraft}
+        onSave={state.tab === 'moviepilot' ? state.saveMpConfig : state.saveWebhookConfig}
         saveLabel="保存配置"
       />
 

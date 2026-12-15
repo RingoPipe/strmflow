@@ -831,7 +831,7 @@ export function TelegramTemplateStudioModal({
                 </button>
 
                 {showVarMenu && (
-                  <div className="absolute left-0 top-full z-30 mt-1.5 w-[340px] max-h-[360px] overflow-y-auto rounded-xl border border-border-subtle bg-surface-card p-2 shadow-xl">
+                  <div className="absolute left-0 top-full z-30 mt-1.5 w-[min(340px,calc(100vw-2rem))] max-h-[360px] overflow-y-auto rounded-xl border border-border-subtle bg-surface-card p-2 shadow-xl">
                     <div className="space-y-2.5">
                       {groupedVariables.map(([groupName, items]) => (
                         <div key={groupName}>
