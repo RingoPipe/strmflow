@@ -221,11 +221,14 @@ export function TelegramTemplateStudioModal({
   const varMenuRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
+    setPosterStyleDraft(telegramConfig.emby_poster_style === 'poster' ? 'poster' : 'backdrop');
+  }, [telegramConfig.emby_poster_style]);
+
+  useEffect(() => {
     if (!open) return;
     setActiveTab(initialTab);
     setLastCodeTab(initialTab);
     setScenarioKey(TELEGRAM_EVENT_SCENARIOS[event][0]?.key ?? 'single');
-    setPosterStyleDraft(telegramConfig.emby_poster_style === 'poster' ? 'poster' : 'backdrop');
     if (editingTemplate) {
       setStdDraft(editingTemplate.standard_template || defaultStd);
       setRichDraft(editingTemplate.rich_html || defaultRich);
@@ -268,7 +271,6 @@ export function TelegramTemplateStudioModal({
     telegramConfig.custom_templates,
     telegramConfig.custom_rich_templates,
     telegramConfig.custom_inline_buttons,
-    telegramConfig.emby_poster_style,
   ]);
 
   useEffect(() => {
