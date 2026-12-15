@@ -142,6 +142,7 @@ describe('AddAccountModal', () => {
       'noopener,noreferrer'
     );
     expect(notify).toHaveBeenCalledWith('info', '已打开 Google 授权窗口');
+    expect(onRefreshAll).toHaveBeenCalledTimes(1);
 
     // Empty callback URL validation
     await user.click(screen.getByRole('button', { name: '换取 Token' }));
@@ -157,9 +158,54 @@ describe('AddAccountModal', () => {
     await waitFor(() => {
       const exCall = calls.find((c) => c.url === '/api/oauth/exchange');
       expect(exCall?.body.code_or_url).toBe('http://127.0.0.1:53682/?code=4/validcode');
+      expect(exCall?.body.state).toBe('xyz');
     });
     expect(onClose).toHaveBeenCalledTimes(1);
     expect(notify).toHaveBeenCalledWith('success', '已绑定账号 bound@example.com');
+    expect(onRefreshAll).toHaveBeenCalledTimes(2);
+  });
+
+  it('restores lifted oauthSession on remount and exchanges raw code with preserved state', async () => {
+    const user = userEvent.setup();
+    const calls = installFetchRouter({
+      'POST /api/oauth/exchange': () =>
+        makeAccount({ id: 'acc-restored', name: 'Desktop Acc', email: 'desktop@example.com' }),
+    });
+    const onClearOAuthSession = vi.fn();
+
+    const { onClose, onRefreshAll } = renderModal({
+      oauthSession: {
+        account_remark: 'Desktop Acc',
+        reuse_account_id: '',
+        redirect_uri: 'http://127.0.0.1:53682/',
+        scope_mode: 'readwrite',
+        perms: {
+          driveScope: 'readwrite',
+          gcpSaBuilder: false,
+          orgGroupAdmin: false,
+        },
+        oauthState: 'state-from-prior-session',
+        callbackUrlInput: '',
+      },
+      onClearOAuthSession,
+    });
+
+    const redirectInput = screen.getByLabelText(/Redirect URI/, {
+      selector: 'input',
+    }) as HTMLInputElement;
+    expect(redirectInput.value).toBe('http://127.0.0.1:53682/');
+
+    await user.type(screen.getByPlaceholderText(/粘贴回调 URL/), '4/0Araw-code-only');
+    await user.click(screen.getByRole('button', { name: '换取 Token' }));
+
+    await waitFor(() => {
+      const exCall = calls.find((c) => c.url === '/api/oauth/exchange');
+      expect(exCall?.body.code_or_url).toBe('4/0Araw-code-only');
+      expect(exCall?.body.state).toBe('state-from-prior-session');
+      expect(exCall?.body.draft?.redirect_uri).toBe('http://127.0.0.1:53682/');
+    });
+    expect(onClearOAuthSession).toHaveBeenCalledTimes(1);
+    expect(onClose).toHaveBeenCalledTimes(1);
     expect(onRefreshAll).toHaveBeenCalledTimes(1);
   });
 

@@ -11,6 +11,7 @@ import type {
 import { TabPanel, UnderlineTabs, btnPrimaryCls, btnSecondaryCls } from './UiPrimitives';
 import type { AppDomainKey } from '../hooks/useAppDomains';
 import { useActiveJobsState } from '../stores/activeJobsStore';
+import { useSubPageTitle } from '../stores/pageTitleStore';
 import { AddDriveModal } from './drives/AddDriveModal';
 import { DriveDedupeModal } from './drives/DriveDedupeModal';
 import { DriveDuplicatesTab } from './drives/DriveDuplicatesTab';
@@ -66,6 +67,12 @@ export function DrivesPanel({
   });
 
   const tabsPrefix = useId();
+  const subTabLabels: Record<string, string> = {
+    list: '网盘列表',
+    tree: '目录树浏览与选目录',
+    duplicates: '重名检测与整合',
+  };
+  useSubPageTitle(subTabLabels[ctrl.subTab] ?? null);
 
   return (
     <div className="space-y-4">

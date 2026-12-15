@@ -1,8 +1,10 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { Save } from 'lucide-react';
 import type { AppConfig, StrmDefaultsConfig } from '../../types';
 import { useConfigDraft } from '../../hooks/useConfigDraft';
 import { useUnsavedChangesGuard } from '../../hooks/useUnsavedChangesGuard';
+import { setBrandIcon } from '../../stores/brandIconStore';
+import { useSubPageTitle } from '../../stores/pageTitleStore';
 import { UnsavedChangesBar } from '../shared/UnsavedChangesBar';
 import { Panel, btnPrimaryCls } from '../UiPrimitives';
 import { getErrorMessage } from '../../utils/error';
@@ -38,8 +40,17 @@ export function SystemSettingsPanel({ config, onSaveConfig, notify }: SystemSett
     },
   });
   const [saving, setSaving] = useState(false);
+  const savedBrandIconRef = useRef(config.server.brand_icon);
+  savedBrandIconRef.current = config.server.brand_icon;
 
+  useSubPageTitle(SETTINGS_SECTIONS.find((s) => s.key === sec)?.label ?? null);
   useUnsavedChangesGuard(isDirty, { label: '系统设置' });
+
+  useEffect(() => {
+    return () => {
+      setBrandIcon(savedBrandIconRef.current, { persistLocal: false });
+    };
+  }, []);
 
   useEffect(() => {
     const handler = (ev: Event) => {
@@ -73,6 +84,7 @@ export function SystemSettingsPanel({ config, onSaveConfig, notify }: SystemSett
     setSaving(true);
     try {
       await runSave(() => onSaveConfig(draft));
+      setBrandIcon(draft.server.brand_icon);
       notify('success', '系统设置已保存');
     } catch (e: unknown) {
       notify('error', getErrorMessage(e));
@@ -81,8 +93,13 @@ export function SystemSettingsPanel({ config, onSaveConfig, notify }: SystemSett
     }
   };
 
+  const handleDiscard = () => {
+    reset();
+    setBrandIcon(config.server.brand_icon, { persistLocal: false });
+  };
+
   const handleRestoreConfig = async (parsed: AppConfig) => {
-    await runSave(() => onSaveConfig(parsed));
+    await runSave(() => onSaveConfig(parsed, { restore: true }));
   };
 
   return (
@@ -163,7 +180,7 @@ export function SystemSettingsPanel({ config, onSaveConfig, notify }: SystemSett
       <UnsavedChangesBar
         dirty={isDirty}
         saving={saving}
-        onDiscard={reset}
+        onDiscard={handleDiscard}
         onSave={handleSave}
         saveLabel="保存当前设置"
       />

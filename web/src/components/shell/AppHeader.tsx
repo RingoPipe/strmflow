@@ -1,7 +1,9 @@
 import type React from 'react';
 import { memo } from 'react';
-import { Layers, LogOut, Menu, Moon, ShieldAlert, Sun } from 'lucide-react';
+import { LogOut, Menu, Moon, ShieldAlert, Sun } from 'lucide-react';
 import { useOverview } from '../../stores/overviewStore';
+import { usePageSubTitle } from '../../stores/pageTitleStore';
+import { BrandLogo } from './BrandLogo';
 
 const HeaderStatusMetrics = memo(function HeaderStatusMetrics({
   driveCount,
@@ -69,6 +71,8 @@ export const AppHeader = memo(function AppHeader({
   authEnabled,
   onLogout,
 }: AppHeaderProps) {
+  const subTitle = usePageSubTitle();
+
   return (
     <header className="h-[56px] shrink-0 border-b border-slate-200/85 dark:border-zinc-800/90 surface-header px-3 sm:px-6 flex items-center justify-between gap-2 sm:gap-3">
       <div className="flex items-center gap-2 min-w-0">
@@ -84,19 +88,24 @@ export const AppHeader = memo(function AppHeader({
           <Menu className="h-5 w-5" aria-hidden="true" />
         </button>
         <div className="flex items-center gap-2 text-sm leading-snug min-w-0">
-          <div
-            aria-hidden="true"
-            className="lg:hidden flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-gradient-to-b from-blue-500 to-blue-600 text-white shadow-sm shadow-blue-600/20"
-          >
-            <Layers className="h-4 w-4" />
-          </div>
-          <span className="hidden lg:inline text-ink-muted">{activeNavGroup}</span>
-          <span aria-hidden="true" className="hidden lg:inline text-ink-subtle">
+          <BrandLogo className="lg:hidden h-7 w-7" />
+          <span className="hidden lg:inline text-ink-muted shrink-0">{activeNavGroup}</span>
+          <span aria-hidden="true" className="hidden lg:inline text-ink-subtle shrink-0">
             /
           </span>
           <h1 className="text-[15px] lg:text-sm font-semibold tracking-tight text-slate-900 dark:text-zinc-100 truncate">
             {activeNavLabel}
           </h1>
+          {subTitle && (
+            <>
+              <span aria-hidden="true" className="text-ink-subtle shrink-0">
+                /
+              </span>
+              <span className="text-xs lg:text-sm font-medium text-slate-600 dark:text-zinc-300 truncate">
+                {subTitle}
+              </span>
+            </>
+          )}
         </div>
       </div>
 

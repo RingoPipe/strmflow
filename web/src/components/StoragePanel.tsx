@@ -1,6 +1,7 @@
 import { useId } from 'react';
 import { Plus, Save } from 'lucide-react';
 import type { AppConfig } from '../types';
+import { useSubPageTitle } from '../stores/pageTitleStore';
 import { UnsavedChangesBar } from './shared/UnsavedChangesBar';
 import { LazyModalPresence, TabPanel, UnderlineTabs, btnPrimaryCls } from './UiPrimitives';
 import { AlistTargetModal } from './storage/AlistTargetModal';
@@ -23,6 +24,13 @@ export function StoragePanel({
 }) {
   const ctrl = useStoragePanel({ config, onSaveConfig, notify });
   const tabsPrefix = useId();
+  const tabLabels: Record<string, string> = {
+    rclone: 'Rclone 实例',
+    shared_regex: 'Rclone 全局正则映射',
+    alist: 'Alist 实例',
+    mount: '掉盘检测',
+  };
+  useSubPageTitle(tabLabels[ctrl.tab] ?? null);
 
   return (
     <div className="space-y-4">

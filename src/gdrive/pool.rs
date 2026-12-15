@@ -114,6 +114,11 @@ impl GoogleDriveHub {
         Self::classify_error_for_op(err_msg, false)
     }
 
+    fn is_not_found_error(err_msg: &str) -> bool {
+        let low = err_msg.to_ascii_lowercase();
+        low.contains("http 404") || low.contains("(404") || low.contains("teamdrivefilenotfound")
+    }
+
     pub fn classify_error_for_op(err_msg: &str, require_write: bool) -> PoolErrorKind {
         let low = err_msg.to_ascii_lowercase();
         if low.contains("invalid_grant")
@@ -471,6 +476,7 @@ impl GoogleDriveHub {
         let mut tried = HashSet::new();
         let mut download_quota_hits = 0usize;
         let mut rate_limit_hits = 0usize;
+        let mut write_not_found_hits = 0usize;
         let mut cooldown_waits = 0usize;
         let mut attempts = 0usize;
         let max_attempts = candidates.len().clamp(1, opts.max_attempt_cap.max(1));
@@ -549,6 +555,16 @@ impl GoogleDriveHub {
                         if rate_limit_hits >= MAX_RATE_LIMIT_FAILOVER_HITS {
                             return Err(last_err);
                         }
+                    }
+                    if opts.require_writable
+                        && kind == PoolErrorKind::Fatal
+                        && Self::is_not_found_error(&msg)
+                    {
+                        write_not_found_hits += 1;
+                        if write_not_found_hits < 2 {
+                            continue;
+                        }
+                        return Err(last_err);
                     }
                     if kind == PoolErrorKind::Fatal {
                         return Err(last_err);

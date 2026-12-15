@@ -1,5 +1,6 @@
 import { useId } from 'react';
 import { Plus, Save } from 'lucide-react';
+import { useSubPageTitle } from '../stores/pageTitleStore';
 import { UnsavedChangesBar } from './shared/UnsavedChangesBar';
 import { LazyModalPresence, TabPanel, UnderlineTabs, btnPrimaryCls } from './UiPrimitives';
 import { EmbyForceRefreshTab } from './emby-plugin/EmbyForceRefreshTab';
@@ -12,6 +13,12 @@ import { useEmbyPluginState } from './emby-plugin/useEmbyPluginState';
 export function EmbyPluginPanel({ config, tasks, onSaveConfig, notify }: EmbyPluginPanelProps) {
   const state = useEmbyPluginState({ config, onSaveConfig, notify });
   const tabsPrefix = useId();
+  const tabLabels: Record<string, string> = {
+    servers: '服务器列表',
+    refresh: '手动指定路径刷新',
+    webhook: 'Webhook 回调与同步删除',
+  };
+  useSubPageTitle(tabLabels[state.tab] ?? null);
 
   return (
     <div className="space-y-4">

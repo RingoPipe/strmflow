@@ -68,8 +68,9 @@ describe('OAuthStudioPanel authorization & rclone import flows', () => {
       expect(exCall?.body.code_or_url).toBe(
         'http://localhost:8686/api/oauth/callback?code=4/testcode'
       );
+      expect(exCall?.body.state).toBe('abc');
     });
-    expect(onRefreshAll).toHaveBeenCalledTimes(1);
+    expect(onRefreshAll).toHaveBeenCalledTimes(2);
 
     // Reopen Add Account modal and switch to Rclone import tab
     await user.click(screen.getByRole('button', { name: /添加 OAuth 账号/ }));
@@ -86,7 +87,7 @@ describe('OAuthStudioPanel authorization & rclone import flows', () => {
       expect(rcCall?.body.read_only_lock).toBe(true);
       expect(rcCall?.body.auto_add_team_drives).toBe(true);
     });
-    expect(onRefreshAll).toHaveBeenCalledTimes(2);
+    expect(onRefreshAll).toHaveBeenCalledTimes(3);
   });
 
   it('lazy-loads secondary OAuth tabs and maintenance modals on demand', async () => {
