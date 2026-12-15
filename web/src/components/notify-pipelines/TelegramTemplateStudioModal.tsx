@@ -165,6 +165,7 @@ export function TelegramTemplateStudioModal({
   const [transpiling, setTranspiling] = useState(false);
   const [testingScenario, setTestingScenario] = useState('');
   const [validating, setValidating] = useState(false);
+  const [validationError, setValidationError] = useState('');
   const [validation, setValidation] = useState<TelegramTemplateValidationResult | null>(null);
 
   const editorRef = useRef<HTMLTextAreaElement | null>(null);
@@ -221,6 +222,7 @@ export function TelegramTemplateStudioModal({
     if (!open) return;
     let cancelled = false;
     setValidating(true);
+    setValidationError('');
     const timer = window.setTimeout(async () => {
       try {
         const res = await integrationsApi.validateTelegramTemplate({
@@ -229,9 +231,15 @@ export function TelegramTemplateStudioModal({
           standard_template: stdDraft,
           rich_html: richDraft,
         });
-        if (!cancelled) setValidation(res);
-      } catch {
-        if (!cancelled) setValidation(null);
+        if (!cancelled) {
+          setValidation(res);
+          setValidationError('');
+        }
+      } catch (err) {
+        if (!cancelled) {
+          setValidation(null);
+          setValidationError(err instanceof Error ? err.message : '模板校验请求失败，请稍后重试');
+        }
       } finally {
         if (!cancelled) setValidating(false);
       }
@@ -681,10 +689,15 @@ export function TelegramTemplateStudioModal({
               </div>
 
               <div className="border-t border-border-subtle bg-surface-subtle/50 px-4 py-2 text-xs">
-                {validating && !validation ? (
+                {validating ? (
                   <div className="flex items-center gap-1.5 text-ink-muted">
                     <RefreshCw className="h-3.5 w-3.5 animate-spin" />
                     正在校验语法与渲染结果…
+                  </div>
+                ) : validationError ? (
+                  <div className="flex items-center gap-1.5 text-ink-warning">
+                    <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
+                    <span>校验服务暂不可用：{validationError}</span>
                   </div>
                 ) : activeErrors.length > 0 ? (
                   <div className="space-y-1 max-h-24 overflow-y-auto">
@@ -811,7 +824,7 @@ export function TelegramTemplateStudioModal({
             </button>
             <button
               type="button"
-              disabled={totalErrors > 0}
+              disabled={validating || totalErrors > 0}
               onClick={handleSave}
               className={btnPrimaryCls}
             >

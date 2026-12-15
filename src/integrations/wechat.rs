@@ -673,15 +673,15 @@ pub(super) fn build_wechat_emby_payload(
         bit_depth: card.bit_depth.trim().to_string(),
         audio_codec: card.audio_codec.trim().to_string(),
         release_group: card.release_group.trim().to_string(),
+        language: card.language.trim().to_string(),
     };
     if !card.item_path.trim().is_empty() {
         specs.merge_fallback(crate::models::parse_media_specs(&card.item_path));
     }
-    let video_line = specs.video_summary_line();
-    let specs_line = specs.summary_line();
-    let spec_badge = match (specs_line.is_empty(), specs.release_group.is_empty()) {
-        (false, false) => format!("{} · {}", specs_line, specs.release_group),
-        (false, true) => specs_line,
+    let quality_line = specs.quality_label();
+    let spec_badge = match (quality_line.is_empty(), specs.release_group.is_empty()) {
+        (false, false) => format!("{} · {}", quality_line, specs.release_group),
+        (false, true) => quality_line.clone(),
         (true, false) => specs.release_group.clone(),
         (true, true) => String::new(),
     };
@@ -700,7 +700,7 @@ pub(super) fn build_wechat_emby_payload(
         }
         desc_parts.push(meta.join(" · "));
         if !spec_badge.is_empty() {
-            desc_parts.push(format!("规格：{}", spec_badge));
+            desc_parts.push(format!("质量：{}", spec_badge));
         }
         if !card.overview.trim().is_empty() {
             desc_parts.push(truncate_chars_with_ellipsis(card.overview.trim(), 140));
@@ -726,17 +726,14 @@ pub(super) fn build_wechat_emby_payload(
     if !rating.is_empty() {
         lines.push(format!("> ⭐ 评分：<font color=\"info\">{}</font>", rating));
     }
-    if !specs.source.is_empty() {
-        lines.push(format!("> 📀 片源：`{}`", specs.source));
-    }
-    if !video_line.is_empty() {
-        lines.push(format!("> 🎞️ 画质：`{}`", video_line));
-    }
-    if !specs.audio_codec.is_empty() {
-        lines.push(format!("> 🔊 音轨：`{}`", specs.audio_codec));
+    if !quality_line.is_empty() {
+        lines.push(format!("> 💎 质量：`{}`", quality_line));
     }
     if !specs.release_group.is_empty() {
         lines.push(format!("> 🏷️ 制作组：**{}**", specs.release_group));
+    }
+    if !specs.language.is_empty() {
+        lines.push(format!("> 🌐 语言：{}", specs.language));
     }
     if !card.tmdb_id.trim().is_empty() {
         lines.push(format!("> 🔗 TMDB：`{}`", card.tmdb_id.trim()));

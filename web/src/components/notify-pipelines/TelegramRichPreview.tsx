@@ -15,6 +15,14 @@ function stripHtmlTags(raw: string): string {
     .trim();
 }
 
+function sanitizePreviewHref(raw: string): string {
+  const trimmed = raw.trim();
+  if (/^(?:https?:\/\/|tg:\/\/|mailto:)/i.test(trimmed)) {
+    return trimmed;
+  }
+  return '#';
+}
+
 function unescapeEntities(raw: string): string {
   return raw
     .replace(/&quot;/g, '"')
@@ -66,8 +74,8 @@ function renderInlineHtml(raw: string): ReactNode[] {
     if (lower.startsWith('<br')) {
       nodes.push(<br key={`br-${k++}`} />);
     } else if (lower.startsWith('<a ')) {
-      const hrefMatch = /href=(?:"([^"]*)"|'([^']*)')/i.exec(seg);
-      const href = hrefMatch ? hrefMatch[1] || hrefMatch[2] || '#' : '#';
+      const hrefMatch = /href\s*=\s*(?:"([^"]*)"|'([^']*)')/i.exec(seg);
+      const href = sanitizePreviewHref(hrefMatch ? hrefMatch[1] || hrefMatch[2] || '' : '');
       const inner = seg.replace(/^<a\s+[^>]*>/i, '').replace(/<\/a>$/i, '');
       nodes.push(
         <a
@@ -204,7 +212,7 @@ function parseBlocks(raw: string): PreviewBlock[] {
         .replace(/<\/h[1-6]>$/i, '')
         .trim();
       out.push({ kind: 'heading', level, html: inner });
-    } else if (lower.startsWith('<p')) {
+    } else if (/^<p\b/.test(lower)) {
       const inner = seg
         .replace(/^<p\b[^>]*>/i, '')
         .replace(/<\/p>$/i, '')

@@ -20,6 +20,8 @@ use walkdir::WalkDir;
 
 const DOWNLOAD_CHUNK_BYTES: usize = 64 * 1024;
 const MAX_ARCHIVE_FILES: usize = 2000;
+const MAX_ARCHIVE_FOLDERS: usize = 4096;
+const MAX_ZIP32_TOTAL_BYTES: u64 = (u32::MAX as u64) - 64 * 1024 * 1024;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FmArchiveFormat {
@@ -81,7 +83,6 @@ enum ArchiveSourceEntry {
     Local {
         archive_path: String,
         disk_path: PathBuf,
-        size: u64,
     },
     Cloud {
         archive_path: String,
@@ -124,14 +125,14 @@ fn sanitize_entry_rel_path(raw: &str) -> String {
     let norm = raw.replace('\\', "/");
     let mut parts: Vec<String> = Vec::new();
     for seg in norm.split('/') {
-        let s = seg.trim();
-        if s.is_empty() || s == "." || s == ".." {
+        let clean: String = seg.chars().filter(|c| !c.is_control()).collect();
+        let s = clean.trim();
+        let is_win_drive =
+            s.len() == 2 && s.as_bytes()[0].is_ascii_alphabetic() && s.as_bytes()[1] == b':';
+        if s.is_empty() || s == "." || s == ".." || is_win_drive {
             continue;
         }
-        let clean: String = s.chars().filter(|c| !c.is_control()).collect();
-        if !clean.is_empty() {
-            parts.push(clean);
-        }
+        parts.push(s.to_string());
     }
     if parts.is_empty() {
         "file".to_string()
@@ -243,9 +244,7 @@ pub async fn open_download_stream(
     let resp = coord
         .download_cloud_file_stream(&drive, &acc, &node.id)
         .await?;
-    let content_length = resp
-        .content_length()
-        .or_else(|| (node.size >= 0).then_some(node.size as u64));
+    let content_length = resp.content_length();
     let upstream = resp.bytes_stream().map(|res| {
         res.map_err(|e| std::io::Error::other(format!("云端下载流中断: {}", e.without_url())))
     });
@@ -306,7 +305,6 @@ pub async fn prepare_archive_plan(
                         out.push(ArchiveSourceEntry::Local {
                             archive_path: rel,
                             disk_path: target,
-                            size,
                         });
                     } else if target.is_dir() {
                         for entry in WalkDir::new(&target)
@@ -340,7 +338,6 @@ pub async fn prepare_archive_plan(
                             out.push(ArchiveSourceEntry::Local {
                                 archive_path: rel,
                                 disk_path: p.to_path_buf(),
-                                size,
                             });
                         }
                     }
@@ -397,6 +394,8 @@ pub async fn prepare_archive_plan(
                         });
                     } else {
                         let mut queue: VecDeque<(String, String)> = VecDeque::new();
+                        let mut visited_folders: HashSet<String> = HashSet::new();
+                        visited_folders.insert(root_node.id.clone());
                         queue.push_back((root_node.id.clone(), root_node.name.clone()));
                         while let Some((folder_id, rel_prefix)) = queue.pop_front() {
                             let children =
@@ -404,7 +403,15 @@ pub async fn prepare_archive_plan(
                             for child in children {
                                 let child_rel = format!("{}/{}", rel_prefix, child.name);
                                 if child.is_dir {
-                                    queue.push_back((child.id, child_rel));
+                                    if visited_folders.len() >= MAX_ARCHIVE_FOLDERS {
+                                        bail!(
+                                            "单次打包目录数超过上限（{} 个）",
+                                            MAX_ARCHIVE_FOLDERS
+                                        );
+                                    }
+                                    if visited_folders.insert(child.id.clone()) {
+                                        queue.push_back((child.id, child_rel));
+                                    }
                                 } else {
                                     if out.len() >= MAX_ARCHIVE_FILES {
                                         bail!("单次打包文件数超过上限（{} 个）", MAX_ARCHIVE_FILES);
@@ -434,6 +441,11 @@ pub async fn prepare_archive_plan(
 
     if entries.is_empty() {
         bail!("所选项目中没有可下载的文件（空目录无法打包）");
+    }
+    if matches!(format, FmArchiveFormat::Zip | FmArchiveFormat::ZipStore)
+        && total_bytes > MAX_ZIP32_TOTAL_BYTES
+    {
+        bail!("所选文件总大小超过标准 ZIP 4 GiB 上限，请改选 TAR 或 TAR.GZ 格式打包下载");
     }
 
     let base_name = req
@@ -595,6 +607,19 @@ fn write_tar_octal(buf: &mut [u8], value: u64) {
     buf[width] = 0;
 }
 
+/// Writes a 12-byte TAR size field using octal for <8 GiB and GNU base-256 for >=8 GiB files.
+fn write_tar_size(buf: &mut [u8], size: u64) {
+    if size <= 0o77_777_777_777 {
+        write_tar_octal(buf, size);
+    } else {
+        buf.fill(0);
+        buf[0] = 0x80;
+        let be = size.to_be_bytes();
+        let start = buf.len().saturating_sub(be.len());
+        buf[start..].copy_from_slice(&be);
+    }
+}
+
 fn build_tar_header_block(name_bytes: &[u8], size: u64, typeflag: u8) -> [u8; 512] {
     let mut hdr = [0u8; 512];
     let copy_len = name_bytes.len().min(100);
@@ -602,7 +627,7 @@ fn build_tar_header_block(name_bytes: &[u8], size: u64, typeflag: u8) -> [u8; 51
     write_tar_octal(&mut hdr[100..108], 0o644);
     write_tar_octal(&mut hdr[108..116], 0);
     write_tar_octal(&mut hdr[116..124], 0);
-    write_tar_octal(&mut hdr[124..136], size);
+    write_tar_size(&mut hdr[124..136], size);
     let mtime = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_secs())
@@ -685,6 +710,81 @@ where
     Ok(written)
 }
 
+async fn stream_tar_entry<W: Write>(
+    coord: &SyncCoordinator,
+    cloud_ctx: &Option<(DriveRecord, GoogleAccount)>,
+    entry: &ArchiveSourceEntry,
+    out: &mut W,
+) -> Result<()> {
+    match entry {
+        ArchiveSourceEntry::Local {
+            archive_path,
+            disk_path,
+            ..
+        } => {
+            let mut file = tokio::fs::File::open(disk_path).await?;
+            let actual_size = file.metadata().await?.len();
+            write_tar_entry_header(out, archive_path, actual_size)?;
+            let mut remaining = actual_size;
+            let mut buf = vec![0u8; DOWNLOAD_CHUNK_BYTES];
+            loop {
+                let n = file.read(&mut buf).await?;
+                if n == 0 {
+                    break;
+                }
+                let take = (n as u64).min(remaining) as usize;
+                if take > 0 {
+                    out.write_all(&buf[..take])?;
+                    remaining = remaining.saturating_sub(take as u64);
+                }
+            }
+            if remaining > 0 {
+                let zeros = vec![0u8; remaining.min(DOWNLOAD_CHUNK_BYTES as u64) as usize];
+                while remaining > 0 {
+                    let n = remaining.min(zeros.len() as u64) as usize;
+                    out.write_all(&zeros[..n])?;
+                    remaining -= n as u64;
+                }
+            }
+            write_tar_padding(out, actual_size)?;
+        }
+        ArchiveSourceEntry::Cloud {
+            archive_path,
+            node_id,
+            size,
+        } => {
+            let Some((drive, acc)) = cloud_ctx.as_ref() else {
+                bail!("缺少云端网盘上下文");
+            };
+            let resp = coord
+                .download_cloud_file_stream(drive, acc, node_id)
+                .await?;
+            let actual_size = resp.content_length().unwrap_or(*size);
+            write_tar_entry_header(out, archive_path, actual_size)?;
+            let mut remaining = actual_size;
+            let mut stream = resp.bytes_stream();
+            while let Some(item) = stream.next().await {
+                let chunk = item.map_err(|e| anyhow!("云端文件流中断: {}", e.without_url()))?;
+                let take = (chunk.len() as u64).min(remaining) as usize;
+                if take > 0 {
+                    out.write_all(&chunk[..take])?;
+                    remaining = remaining.saturating_sub(take as u64);
+                }
+            }
+            if remaining > 0 {
+                let zeros = vec![0u8; remaining.min(DOWNLOAD_CHUNK_BYTES as u64) as usize];
+                while remaining > 0 {
+                    let n = remaining.min(zeros.len() as u64) as usize;
+                    out.write_all(&zeros[..n])?;
+                    remaining -= n as u64;
+                }
+            }
+            write_tar_padding(out, actual_size)?;
+        }
+    }
+    Ok(())
+}
+
 async fn produce_archive_stream(
     coord: SyncCoordinator,
     plan: PreparedArchivePlan,
@@ -759,38 +859,12 @@ async fn produce_archive_stream(
             }
             FmArchiveFormat::Tar => {
                 for entry in &plan.entries {
-                    let (archive_path, declared_size) = match entry {
-                        ArchiveSourceEntry::Local {
-                            archive_path, size, ..
-                        }
-                        | ArchiveSourceEntry::Cloud {
-                            archive_path, size, ..
-                        } => (archive_path.as_str(), *size),
-                    };
-                    write_tar_entry_header(&mut writer, archive_path, declared_size)?;
-                    let mut remaining = declared_size;
-                    handle.block_on(write_entry_bytes(
+                    handle.block_on(stream_tar_entry(
                         &coord,
                         &plan.cloud_ctx,
                         entry,
-                        |chunk| {
-                            let take = (chunk.len() as u64).min(remaining) as usize;
-                            if take > 0 {
-                                writer.write_all(&chunk[..take])?;
-                                remaining = remaining.saturating_sub(take as u64);
-                            }
-                            Ok(())
-                        },
+                        &mut writer,
                     ))?;
-                    if remaining > 0 {
-                        let zeros = vec![0u8; remaining.min(DOWNLOAD_CHUNK_BYTES as u64) as usize];
-                        while remaining > 0 {
-                            let n = remaining.min(zeros.len() as u64) as usize;
-                            writer.write_all(&zeros[..n])?;
-                            remaining -= n as u64;
-                        }
-                    }
-                    write_tar_padding(&mut writer, declared_size)?;
                 }
                 writer.write_all(&[0u8; 1024])?;
                 writer.flush()?;
@@ -798,38 +872,7 @@ async fn produce_archive_stream(
             FmArchiveFormat::TarGz => {
                 let mut gz = GzEncoder::new(&mut writer, Compression::fast());
                 for entry in &plan.entries {
-                    let (archive_path, declared_size) = match entry {
-                        ArchiveSourceEntry::Local {
-                            archive_path, size, ..
-                        }
-                        | ArchiveSourceEntry::Cloud {
-                            archive_path, size, ..
-                        } => (archive_path.as_str(), *size),
-                    };
-                    write_tar_entry_header(&mut gz, archive_path, declared_size)?;
-                    let mut remaining = declared_size;
-                    handle.block_on(write_entry_bytes(
-                        &coord,
-                        &plan.cloud_ctx,
-                        entry,
-                        |chunk| {
-                            let take = (chunk.len() as u64).min(remaining) as usize;
-                            if take > 0 {
-                                gz.write_all(&chunk[..take])?;
-                                remaining = remaining.saturating_sub(take as u64);
-                            }
-                            Ok(())
-                        },
-                    ))?;
-                    if remaining > 0 {
-                        let zeros = vec![0u8; remaining.min(DOWNLOAD_CHUNK_BYTES as u64) as usize];
-                        while remaining > 0 {
-                            let n = remaining.min(zeros.len() as u64) as usize;
-                            gz.write_all(&zeros[..n])?;
-                            remaining -= n as u64;
-                        }
-                    }
-                    write_tar_padding(&mut gz, declared_size)?;
+                    handle.block_on(stream_tar_entry(&coord, &plan.cloud_ctx, entry, &mut gz))?;
                 }
                 gz.write_all(&[0u8; 1024])?;
                 gz.finish()?;
@@ -936,5 +979,23 @@ mod tests {
         dec.read_to_end(&mut raw_tar).unwrap();
         assert_eq!(raw_tar.len() % 512, 0);
         assert!(raw_tar.windows(payload.len()).any(|w| w == payload));
+    }
+
+    #[test]
+    fn test_sanitize_entry_rel_path_blocks_control_char_zip_slip_and_drive_prefix() {
+        assert_eq!(
+            sanitize_entry_rel_path("C:/\x00../.\x07./safe/video.mkv"),
+            "safe/video.mkv"
+        );
+        assert_eq!(sanitize_entry_rel_path(".."), "file");
+
+        let mut big_size = [0u8; 12];
+        let ten_gib: u64 = 10 * 1024 * 1024 * 1024;
+        write_tar_size(&mut big_size, ten_gib);
+        assert_eq!(big_size[0], 0x80);
+        assert_eq!(
+            u64::from_be_bytes(big_size[4..12].try_into().unwrap()),
+            ten_gib
+        );
     }
 }

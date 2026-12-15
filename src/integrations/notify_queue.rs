@@ -135,6 +135,9 @@ pub(crate) fn merge_emby_cards(base: &mut EmbyMediaNotifyCard, incoming: &EmbyMe
     if base.release_group.is_empty() && !incoming.release_group.is_empty() {
         base.release_group = incoming.release_group.clone();
     }
+    if base.language.is_empty() && !incoming.language.is_empty() {
+        base.language = incoming.language.clone();
+    }
     if !incoming.timestamp.is_empty() {
         base.timestamp = incoming.timestamp.clone();
     }

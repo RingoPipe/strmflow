@@ -308,27 +308,58 @@ pub fn validate_template_syntax(src: &str, target: &str) -> Vec<TemplateDiagnost
 }
 
 fn extract_attr_value(attrs: &str, name: &str) -> Option<String> {
-    let lower = attrs.to_ascii_lowercase();
-    let needle = format!("{}=", name);
-    let pos = lower.find(&needle)?;
-    let rest = attrs[pos + needle.len()..].trim_start();
-    if let Some(after) = rest.strip_prefix('"') {
-        let end = after.find('"')?;
-        return Some(after[..end].to_string());
+    let bytes = attrs.as_bytes();
+    let target = name.as_bytes();
+    let mut i = 0usize;
+    while i < bytes.len() {
+        while i < bytes.len() && bytes[i].is_ascii_whitespace() {
+            i += 1;
+        }
+        let name_start = i;
+        while i < bytes.len()
+            && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'-' || bytes[i] == b'_')
+        {
+            i += 1;
+        }
+        let attr_name = &bytes[name_start..i];
+        while i < bytes.len() && bytes[i].is_ascii_whitespace() {
+            i += 1;
+        }
+        if i >= bytes.len() || bytes[i] != b'=' {
+            continue;
+        }
+        i += 1;
+        while i < bytes.len() && bytes[i].is_ascii_whitespace() {
+            i += 1;
+        }
+        let value = if i < bytes.len() && (bytes[i] == b'"' || bytes[i] == b'\'') {
+            let quote = bytes[i];
+            i += 1;
+            let val_start = i;
+            while i < bytes.len() && bytes[i] != quote {
+                i += 1;
+            }
+            let val = attrs[val_start..i].to_string();
+            if i < bytes.len() {
+                i += 1;
+            }
+            val
+        } else {
+            let val_start = i;
+            while i < bytes.len()
+                && !bytes[i].is_ascii_whitespace()
+                && bytes[i] != b'>'
+                && bytes[i] != b'/'
+            {
+                i += 1;
+            }
+            attrs[val_start..i].to_string()
+        };
+        if attr_name.eq_ignore_ascii_case(target) {
+            return Some(value);
+        }
     }
-    if let Some(after) = rest.strip_prefix('\'') {
-        let end = after.find('\'')?;
-        return Some(after[..end].to_string());
-    }
-    let val: String = rest
-        .chars()
-        .take_while(|c| !c.is_whitespace() && *c != '>' && *c != '/')
-        .collect();
-    if val.is_empty() {
-        None
-    } else {
-        Some(val)
-    }
+    None
 }
 
 fn is_safe_href(raw: &str) -> bool {
@@ -336,7 +367,7 @@ fn is_safe_href(raw: &str) -> bool {
     if trimmed.is_empty() {
         return true;
     }
-    if trimmed.contains("{{") {
+    if trimmed.starts_with("{{") {
         return true;
     }
     let lower = trimmed.to_ascii_lowercase();
@@ -631,6 +662,23 @@ fn validate_html_impl(
             }
         }
 
+        // Safe URL check on <tg-button url="...">
+        if rich_mode && tag_name == "tg-button" {
+            if let Some(btn_url) = extract_attr_value(orig_attrs, "url") {
+                if !is_safe_href(&btn_url) {
+                    errors.push(TemplateDiagnostic::error(
+                        start_line,
+                        start_col,
+                        format!(
+                            "`<tg-button>` 链接协议不受支持：`{}`（仅允许 http / https / tg / mailto）",
+                            btn_url
+                        ),
+                        target,
+                    ));
+                }
+            }
+        }
+
         // Non-blocking typography & theme tips (never prevents user from designing freely!)
         if rich_mode && is_heading_tag(&tag_name) {
             warnings.push(TemplateDiagnostic::warning(
@@ -776,6 +824,15 @@ mod tests {
         let (errs, _) = validate_telegram_rich_html(html, false, false);
         assert_eq!(errs.len(), 1);
         assert!(errs[0].message.contains("协议不受支持"));
+
+        let bypass = r#"<p><a data-href="https://ok.com" href = "javascript:alert('{{x}}')">click</a></p><tg-button-row><tg-button type="url" url="javascript:void(0)">btn</tg-button></tg-button-row>"#;
+        let (errs2, _) = validate_telegram_rich_html(bypass, true, false);
+        assert_eq!(
+            errs2.len(),
+            2,
+            "expected both bypasses blocked: {:?}",
+            errs2
+        );
     }
 
     #[test]

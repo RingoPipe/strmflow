@@ -115,6 +115,8 @@ function makeController(overrides: Partial<FilePaneController> = {}): FilePaneCo
     handleNotifyRefresh: vi.fn().mockResolvedValue(undefined),
     handleRemoveCustomRoot: vi.fn().mockResolvedValue(undefined),
     handleCopyPath: vi.fn(),
+    handleDownloadDirect: vi.fn().mockResolvedValue(undefined),
+    handleDownloadArchive: vi.fn().mockResolvedValue(undefined),
     localMedia: [activeMedium],
     mountMedia: [],
     gdriveMedia: [],
