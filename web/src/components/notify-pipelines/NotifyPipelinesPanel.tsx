@@ -48,10 +48,17 @@ export function NotifyPipelinesPanel({ config, onSaveConfig, notify }: NotifyPip
   const {
     editing: editWh,
     setEditing: setEditWh,
+    isDirty: editWhDirty,
+    saving: savingWh,
+    fieldErrors: whFieldErrors,
     save: saveWebhookModal,
   } = useConfigArrayModal<OutboundWebhookConfig>({
     items: config.outbound_webhooks,
     onSaveList: (list) => onSaveConfig({ ...config, outbound_webhooks: list }),
+    validateFields: (item) => ({
+      name: !item.name.trim() ? '请填写名称' : undefined,
+      url: !item.url.trim() ? '请填写接收 URL' : undefined,
+    }),
     onSuccess: (msg) => notify('success', msg),
     onError: (msg) => notify('error', msg),
     successMessage: '下游 Webhook 已保存',
@@ -152,6 +159,7 @@ export function NotifyPipelinesPanel({ config, onSaveConfig, notify }: NotifyPip
           <TelegramChannelTab
             value={channelDraft.telegram}
             onChange={(telegram) => setChannelDraft((prev) => ({ ...prev, telegram }))}
+            notify={notify}
           />
         )}
 
@@ -225,6 +233,9 @@ export function NotifyPipelinesPanel({ config, onSaveConfig, notify }: NotifyPip
           <OutboundWebhookModal
             open={open}
             editing={editing}
+            dirty={editWhDirty}
+            saving={savingWh}
+            fieldErrors={whFieldErrors}
             onChange={setEditWh}
             onSave={saveWebhookModal}
             onClose={() => setEditWh(null)}

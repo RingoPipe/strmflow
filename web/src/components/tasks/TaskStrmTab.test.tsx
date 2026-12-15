@@ -56,19 +56,19 @@ describe('TaskStrmTab', () => {
     await user.type(baseUrlInput, 'https://alist.example.com');
 
     const suffixInput = screen.getByLabelText(/附加路径或参数/);
-    await user.type(suffixInput, '?sign=abc');
+    await user.type(suffixInput, '/p/openlist');
 
     const stripInput = screen.getByLabelText(/剥离网盘前缀/, { selector: 'input' });
     await user.type(stripInput, '/gd');
 
     expect(
-      screen.getByText('https://alist.example.com/d/Movies/Show/Season%201/S01E01.mkv?sign=abc')
+      screen.getByText('https://alist.example.com/p/openlist/Movies/Show/Season%201/S01E01.mkv')
     ).toBeInTheDocument();
 
     const lastTask = onChangeSpy.mock.calls[onChangeSpy.mock.calls.length - 1]?.[0] as SyncTask;
     expect(lastTask.cloud_link_type).toBe('alist');
     expect(lastTask.cloud_base_url).toBe('https://alist.example.com');
-    expect(lastTask.cloud_url_suffix).toBe('?sign=abc');
+    expect(lastTask.cloud_url_suffix).toBe('/p/openlist');
     expect(lastTask.strm_strip_prefix).toBe('/gd');
   });
 

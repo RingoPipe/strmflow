@@ -1,9 +1,10 @@
 import type React from 'react';
 import { memo, useId, useRef, useState } from 'react';
-import { Loader2, Lock } from 'lucide-react';
+import { Loader2 } from 'lucide-react';
 import { authApi } from '../../api/auth';
 import { getErrorMessage } from '../../utils/error';
 import { btnPrimaryCls, inputCls } from '../UiPrimitives';
+import { BrandLogo } from './BrandLogo';
 
 interface LoginGateProps {
   onLoginSuccess: () => Promise<void>;
@@ -44,10 +45,8 @@ export const LoginGate = memo(function LoginGate({ onLoginSuccess }: LoginGatePr
         aria-busy={submitting}
         className="w-full max-w-sm rounded-xl border border-slate-200/90 dark:border-zinc-800 surface-elevated p-6 shadow-modal space-y-4 animate-view-enter"
       >
-        <div className="flex items-center gap-2.5">
-          <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-blue-600 text-white shadow-sm shadow-blue-600/20">
-            <Lock className="h-4 w-4" />
-          </div>
+        <div className="flex items-center gap-3">
+          <BrandLogo className="h-9 w-9" />
           <div>
             <h1 className="text-sm font-semibold tracking-tight text-slate-900 dark:text-zinc-100">
               StrmFlow 登录

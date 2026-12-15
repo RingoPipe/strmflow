@@ -8,7 +8,7 @@ use crate::path_utils::{
     strip_windows_verbatim_prefix,
 };
 use anyhow::{anyhow, bail, Result};
-use percent_encoding::{utf8_percent_encode, AsciiSet, CONTROLS};
+use percent_encoding::{percent_decode_str, utf8_percent_encode, AsciiSet, CONTROLS};
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::ffi::OsStr;
@@ -107,6 +107,141 @@ pub fn encode_url_path_preserving_slashes(path: &str) -> String {
     }
 }
 
+/// Percent-encoding strategy used by a Cloud STRM protocol.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CloudUrlEncodeMode {
+    /// Full percent-encoding including `/` as `%2F` (CloudDrive2).
+    Cd2Full,
+    /// Per-segment percent-encoding preserving `/` separators.
+    PathSegments,
+}
+
+/// Shared formatter and parser for Cloud `.strm` URLs across all [`CloudLinkType`] modes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CloudUrlCodec {
+    pub base_url: String,
+    pub intermediate_prefix: String,
+    pub encode_mode: CloudUrlEncodeMode,
+}
+
+impl CloudUrlCodec {
+    pub fn new(link_type: CloudLinkType, base_url: &str, url_suffix: &str) -> Self {
+        let base = base_url.trim().trim_end_matches('/').to_string();
+        let mut suffix = url_suffix.trim().replace('\\', "/");
+
+        let (intermediate_prefix, encode_mode) = match link_type {
+            CloudLinkType::Cd2 => {
+                if suffix.is_empty() {
+                    let scheme_host = base.replacen("://", "/", 1);
+                    suffix = format!("/static/{}/False/", scheme_host);
+                }
+                if !suffix.starts_with('/') {
+                    suffix = format!("/{}", suffix);
+                }
+                if !suffix.ends_with('/') {
+                    suffix.push('/');
+                }
+                (suffix, CloudUrlEncodeMode::Cd2Full)
+            }
+            CloudLinkType::Alist => {
+                if suffix.is_empty() || suffix == "/d/" {
+                    suffix = "/d".to_string();
+                } else {
+                    suffix = suffix.trim_end_matches('/').to_string();
+                    if !suffix.is_empty() && !suffix.starts_with('/') {
+                        suffix = format!("/{}", suffix);
+                    }
+                }
+                (suffix, CloudUrlEncodeMode::PathSegments)
+            }
+            CloudLinkType::FastembyRedia | CloudLinkType::Custom => {
+                let clean_suffix = suffix.trim_end_matches('/');
+                let norm_suffix = if clean_suffix.is_empty() {
+                    String::new()
+                } else if clean_suffix.starts_with('/') {
+                    clean_suffix.to_string()
+                } else {
+                    format!("/{}", clean_suffix)
+                };
+                (norm_suffix, CloudUrlEncodeMode::PathSegments)
+            }
+        };
+
+        Self {
+            base_url: base,
+            intermediate_prefix,
+            encode_mode,
+        }
+    }
+
+    pub fn from_task(task: &SyncTask) -> Self {
+        Self::new(
+            task.cloud_link_type,
+            &task.cloud_base_url,
+            &task.cloud_url_suffix,
+        )
+    }
+
+    /// Formats a normalized cloud target path (with or without leading `/`) into a Cloud `.strm` URL.
+    pub fn format_url(&self, target_path: &str) -> String {
+        let mut target = target_path.replace('\\', "/");
+        if !target.starts_with('/') {
+            target = format!("/{}", target);
+        }
+        let encoded = match self.encode_mode {
+            CloudUrlEncodeMode::Cd2Full => {
+                utf8_percent_encode(&target, CD2_FULL_ENCODE_SET).to_string()
+            }
+            CloudUrlEncodeMode::PathSegments => encode_url_path_preserving_slashes(&target),
+        };
+        format!("{}{}{}", self.base_url, self.intermediate_prefix, encoded)
+    }
+
+    /// Parses a pasted Cloud `.strm` URL back into its decoded, leading-`/` cloud path.
+    /// Strips query (`?`) and fragment (`#`) tails before matching `intermediate_prefix`.
+    pub fn parse_cloud_path(&self, raw_url: &str) -> Option<String> {
+        if self.base_url.is_empty() {
+            return None;
+        }
+        let after_base = raw_url.strip_prefix(self.base_url.as_str())?;
+        if !after_base.is_empty()
+            && !after_base.starts_with('/')
+            && !after_base.starts_with('?')
+            && !after_base.starts_with('#')
+        {
+            return None;
+        }
+        let path_only = match after_base.split_once(['?', '#']) {
+            Some((p, _)) => p,
+            None => after_base,
+        };
+        let encoded_rel = if self.intermediate_prefix.is_empty() {
+            path_only
+        } else if self.intermediate_prefix.ends_with('/') {
+            if path_only == self.intermediate_prefix.trim_end_matches('/') {
+                ""
+            } else {
+                path_only.strip_prefix(self.intermediate_prefix.as_str())?
+            }
+        } else {
+            let rest = path_only.strip_prefix(self.intermediate_prefix.as_str())?;
+            if !rest.is_empty() && !rest.starts_with('/') {
+                return None;
+            }
+            rest
+        };
+
+        let decoded = percent_decode_str(encoded_rel).decode_utf8_lossy();
+        let trimmed = decoded.replace('\\', "/");
+        let trimmed = trimmed.trim_matches('/');
+        if trimmed.is_empty() {
+            Some("/".to_string())
+        } else {
+            Some(format!("/{}", trimmed))
+        }
+    }
+}
+
 /// Builds the exact `.strm` inner content for `local` or `cloud` (`cd2` / `alist` / `fastemby_redia` / `custom`)
 pub fn build_strm_content(
     task: &SyncTask,
@@ -132,64 +267,7 @@ pub fn build_strm_content(
             if !target.starts_with('/') {
                 target = format!("/{}", target);
             }
-
-            let base = task.cloud_base_url.trim().trim_end_matches('/');
-            let mut suffix = task.cloud_url_suffix.trim().replace('\\', "/");
-
-            match task.cloud_link_type {
-                CloudLinkType::Cd2 => {
-                    // CD2 format: {base}/static/{http/ip:port}/False/%2Fpath%2Fto%2Ffile.mkv
-                    if suffix.is_empty() {
-                        let scheme_host = base.replacen("://", "/", 1);
-                        suffix = format!("/static/{}/False/", scheme_host);
-                    }
-                    if !suffix.starts_with('/') {
-                        suffix = format!("/{}", suffix);
-                    }
-                    if !suffix.ends_with('/') {
-                        suffix.push('/');
-                    }
-                    let encoded = utf8_percent_encode(&target, CD2_FULL_ENCODE_SET).to_string();
-                    format!("{}{}{}", base, suffix, encoded)
-                }
-                CloudLinkType::Alist => {
-                    if suffix.is_empty() || suffix == "/d/" {
-                        suffix = "/d".to_string();
-                    } else {
-                        suffix = suffix.trim_end_matches('/').to_string();
-                        if !suffix.starts_with('/') {
-                            suffix = format!("/{}", suffix);
-                        }
-                    }
-                    let encoded = encode_url_path_preserving_slashes(&target);
-                    format!("{}{}{}", base, suffix, encoded)
-                }
-                CloudLinkType::FastembyRedia => {
-                    // e.g. http://ip:9025 + /api/v1/drive/gd_helper + /Series/S01E01.mkv
-                    let clean_suffix = suffix.trim_end_matches('/');
-                    let norm_suffix = if clean_suffix.is_empty() {
-                        String::new()
-                    } else if clean_suffix.starts_with('/') {
-                        clean_suffix.to_string()
-                    } else {
-                        format!("/{}", clean_suffix)
-                    };
-                    let encoded = encode_url_path_preserving_slashes(&target);
-                    format!("{}{}{}", base, norm_suffix, encoded)
-                }
-                CloudLinkType::Custom => {
-                    let clean_suffix = suffix.trim_end_matches('/');
-                    let norm_suffix = if clean_suffix.is_empty() {
-                        String::new()
-                    } else if clean_suffix.starts_with('/') {
-                        clean_suffix.to_string()
-                    } else {
-                        format!("/{}", clean_suffix)
-                    };
-                    let encoded = encode_url_path_preserving_slashes(&target);
-                    format!("{}{}{}", base, norm_suffix, encoded)
-                }
-            }
+            CloudUrlCodec::from_task(task).format_url(&target)
         }
     }
 }

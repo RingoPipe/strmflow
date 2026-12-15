@@ -36,6 +36,23 @@ export function validateEmbyServer(item: EmbyServerConfig, isEditing: boolean): 
   return null;
 }
 
+export function validateEmbyServerFields(
+  item: EmbyServerConfig,
+  isEditing: boolean
+): Partial<Record<'name' | 'host' | 'api_key', string>> {
+  const errors: Partial<Record<'name' | 'host' | 'api_key', string>> = {};
+  if (!item.name.trim()) {
+    errors.name = '请填写名称';
+  }
+  if (!item.host.trim()) {
+    errors.host = '请填写内网地址';
+  }
+  if (!isEditing && !item.api_key.trim()) {
+    errors.api_key = '请填写 API Key';
+  }
+  return errors;
+}
+
 export function formatRefreshTriggers(
   srv: Pick<
     EmbyServerConfig,

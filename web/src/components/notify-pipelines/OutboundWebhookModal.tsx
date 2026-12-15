@@ -31,6 +31,9 @@ import type { NotifyToastFn } from './types';
 export function OutboundWebhookModal({
   open = true,
   editing,
+  dirty = false,
+  saving = false,
+  fieldErrors = {},
   onChange,
   onSave,
   onClose,
@@ -38,6 +41,9 @@ export function OutboundWebhookModal({
 }: {
   open?: boolean;
   editing: ConfigArrayModalState<OutboundWebhookConfig>;
+  dirty?: boolean;
+  saving?: boolean;
+  fieldErrors?: Record<string, string>;
   onChange: (next: ConfigArrayModalState<OutboundWebhookConfig>) => void;
   onSave: () => void;
   onClose: () => void;
@@ -55,21 +61,33 @@ export function OutboundWebhookModal({
       open={open}
       title={isEditing ? '编辑下游 Webhook' : '添加下游 Webhook'}
       widthCls="max-w-2xl"
+      dirty={dirty}
+      busy={saving}
       onClose={onClose}
-      footer={
-        <button type="button" onClick={onSave} className={btnPrimaryCls}>
-          保存
-        </button>
-      }
+      footer={({ requestClose }) => (
+        <>
+          <button
+            type="button"
+            disabled={saving}
+            onClick={requestClose}
+            className={btnSecondaryCls}
+          >
+            取消
+          </button>
+          <button type="button" disabled={saving} onClick={onSave} className={btnPrimaryCls}>
+            {saving ? '保存中...' : '保存'}
+          </button>
+        </>
+      )}
     >
-      <FormRow label="名称" required>
+      <FormRow label="名称" required error={fieldErrors.name}>
         <FieldInput
           value={editing.item.name}
           onChange={(e) => updateItem({ name: e.target.value })}
           className={inputCls}
         />
       </FormRow>
-      <FormRow label="接收 URL" required>
+      <FormRow label="接收 URL" required error={fieldErrors.url}>
         <FieldInput
           value={editing.item.url}
           onChange={(e) => updateItem({ url: e.target.value })}

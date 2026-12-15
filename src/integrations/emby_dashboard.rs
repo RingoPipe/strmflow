@@ -309,6 +309,36 @@ fn build_poster_item(
     Some((item, title_entries))
 }
 
+fn dedup_poster_wall_items(items: Vec<EmbyPosterItem>) -> Vec<EmbyPosterItem> {
+    let mut out: Vec<EmbyPosterItem> = Vec::with_capacity(items.len());
+    let mut seen: HashMap<(String, String, String, String, Option<i64>), usize> =
+        HashMap::with_capacity(items.len());
+    for item in items {
+        let title_key = normalize_media_title_key(&item.name);
+        let dedup_key = (
+            item.server_id.clone(),
+            item.library_name.trim().to_ascii_lowercase(),
+            if title_key.is_empty() {
+                item.item_id.clone()
+            } else {
+                title_key
+            },
+            item.item_type.trim().to_ascii_lowercase(),
+            item.year,
+        );
+        if let Some(&existing_idx) = seen.get(&dedup_key) {
+            if !out[existing_idx].has_primary_image && item.has_primary_image {
+                out[existing_idx].has_primary_image = true;
+                out[existing_idx].poster_url = item.poster_url;
+            }
+            continue;
+        }
+        seen.insert(dedup_key, out.len());
+        out.push(item);
+    }
+    out
+}
+
 async fn fetch_single_server_snapshot(
     dispatcher: &IntegrationDispatcher,
     srv: EmbyServerConfig,
@@ -379,6 +409,7 @@ async fn fetch_single_server_snapshot(
                 server_wall.push(poster);
             }
         }
+        server_wall = dedup_poster_wall_items(server_wall);
         server_wall.sort_by_key(|a| !a.has_primary_image);
         server_wall.truncate(limit_per_server);
     }
@@ -401,6 +432,19 @@ fn build_snapshot_cache_key(servers: &[EmbyServerConfig], limit_per_server: usiz
         }
     }
     parts.join(";")
+}
+
+pub(super) fn peek_cached_emby_title_posters(
+    dispatcher: &IntegrationDispatcher,
+    servers: &[EmbyServerConfig],
+    limit_per_server: usize,
+) -> Option<HashMap<String, (String, Option<String>)>> {
+    let cache_key = build_snapshot_cache_key(servers, limit_per_server);
+    dispatcher
+        .dashboard_snapshot_cache
+        .lock()
+        .get_fresh(&cache_key)
+        .map(|(_, _, title_posters)| title_posters)
 }
 
 pub(super) async fn fetch_emby_dashboard_snapshot_cached(
@@ -460,6 +504,7 @@ pub(super) async fn fetch_emby_dashboard_snapshot(
             title_poster_map.entry(k).or_insert(v);
         }
     }
+    latest_items = dedup_poster_wall_items(latest_items);
     (summaries, latest_items, title_poster_map)
 }
 
@@ -499,6 +544,140 @@ pub(super) async fn proxy_emby_poster_cached(
     prefer_webp: bool,
 ) -> Result<(Vec<u8>, &'static str)> {
     proxy_emby_poster_with_options(dispatcher, srv, item_id, tag, prefer_webp).await
+}
+
+pub(super) async fn proxy_emby_image_variant(
+    dispatcher: &IntegrationDispatcher,
+    srv: &EmbyServerConfig,
+    item_id: &str,
+    variant: &str,
+    max_width: u32,
+    quality: u32,
+) -> Result<(Vec<u8>, &'static str)> {
+    if item_id.is_empty()
+        || !item_id
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+    {
+        bail!("非法 Emby ItemId");
+    }
+    let clean_variant = match variant {
+        "Backdrop/0" | "Thumb" | "Primary" => variant,
+        other => bail!("不支持的 Emby 图片类型: {}", other),
+    };
+    let base_host = normalize_base_url(&srv.host);
+    let target_url = format!(
+        "{}/emby/Items/{}/Images/{}",
+        base_host, item_id, clean_variant
+    );
+    dispatcher.validate_outbound_url(&target_url)?;
+
+    let cache_key = format!(
+        "emby_img|{}|{}|{}|{}|{}|{}",
+        srv.id, base_host, item_id, clean_variant, max_width, quality
+    );
+    if let Some(hit) = dispatcher.poster_cache.lock().get_fresh(&cache_key) {
+        return Ok(hit);
+    }
+
+    let client = EmbyClient::from_server(dispatcher, srv);
+    let path = format!("/emby/Items/{}/Images/{}", item_id, clean_variant);
+    let max_w_str = max_width.to_string();
+    let qual_str = quality.to_string();
+    let query = vec![
+        ("maxWidth", max_w_str.as_str()),
+        ("quality", qual_str.as_str()),
+    ];
+    let mut resp = client
+        .get(&path, &query, Some(Duration::from_secs(10)))
+        .await?;
+    if !resp.status().is_success() {
+        bail!("Emby {} 拉取失败 HTTP {}", clean_variant, resp.status());
+    }
+    let mut ctype_headers = resp.headers().get_all(reqwest::header::CONTENT_TYPE).iter();
+    let first_ctype = ctype_headers.next();
+    if ctype_headers.next().is_some() {
+        bail!("Emby 图片返回多个 Content-Type 响应头");
+    }
+    let ctype = validate_poster_content_type(first_ctype.and_then(|v| v.to_str().ok()))?;
+    if let Some(content_len) = resp.content_length() {
+        if content_len > MAX_EMBY_POSTER_BYTES as u64 {
+            bail!("Emby 图片响应体过大 ({} bytes)", content_len);
+        }
+    }
+    let initial_cap = resp
+        .content_length()
+        .map(|len| (len as usize).min(128 * 1024))
+        .unwrap_or(0);
+    let mut bytes = Vec::with_capacity(initial_cap);
+    while let Some(chunk) = resp.chunk().await.map_err(|e| e.without_url())? {
+        if bytes.len().saturating_add(chunk.len()) > MAX_EMBY_POSTER_BYTES {
+            bail!("Emby 图片响应体超过大小限制");
+        }
+        bytes.extend_from_slice(&chunk);
+    }
+    if bytes.is_empty() {
+        bail!("Emby {} 返回空图片", clean_variant);
+    }
+    dispatcher
+        .poster_cache
+        .lock()
+        .insert(cache_key, bytes.clone(), ctype);
+    Ok((bytes, ctype))
+}
+
+pub(super) async fn fetch_cached_image_url(
+    dispatcher: &IntegrationDispatcher,
+    client: &reqwest::Client,
+    cache_key: &str,
+    url: &str,
+) -> Result<(Vec<u8>, &'static str)> {
+    if let Some(hit) = dispatcher.poster_cache.lock().get_fresh(cache_key) {
+        return Ok(hit);
+    }
+    dispatcher.validate_outbound_url(url)?;
+    let mut resp = client
+        .get(url)
+        .timeout(Duration::from_secs(10))
+        .send()
+        .await
+        .map_err(|e| anyhow::anyhow!("远端图片请求失败: {}", e.without_url()))?;
+    if !resp.status().is_success() {
+        bail!("远端图片 HTTP {}", resp.status());
+    }
+    let mut ctype_headers = resp.headers().get_all(reqwest::header::CONTENT_TYPE).iter();
+    let first_ctype = ctype_headers.next();
+    if ctype_headers.next().is_some() {
+        bail!("远端图片返回多个 Content-Type 响应头");
+    }
+    let ctype = validate_poster_content_type(first_ctype.and_then(|v| v.to_str().ok()))?;
+    if ctype == "image/avif" {
+        bail!("远端图片格式 image/avif 不适用于通知封面");
+    }
+    if let Some(content_len) = resp.content_length() {
+        if content_len > MAX_EMBY_POSTER_BYTES as u64 {
+            bail!("远端图片过大 ({} bytes)", content_len);
+        }
+    }
+    let mut bytes = Vec::with_capacity(
+        resp.content_length()
+            .map(|l| (l as usize).min(128 * 1024))
+            .unwrap_or(0),
+    );
+    while let Some(chunk) = resp.chunk().await.map_err(|e| e.without_url())? {
+        if bytes.len().saturating_add(chunk.len()) > MAX_EMBY_POSTER_BYTES {
+            bail!("远端图片超过大小限制");
+        }
+        bytes.extend_from_slice(&chunk);
+    }
+    if bytes.is_empty() {
+        bail!("远端图片为空");
+    }
+    dispatcher
+        .poster_cache
+        .lock()
+        .insert(cache_key.to_string(), bytes.clone(), ctype);
+    Ok((bytes, ctype))
 }
 
 async fn proxy_emby_poster_with_options(
@@ -621,4 +800,50 @@ pub(super) fn normalize_media_title_key(raw: &str) -> String {
         })
         .flat_map(|c| c.to_lowercase())
         .collect()
+}
+
+#[cfg(test)]
+mod poster_wall_dedup_tests {
+    use super::{dedup_poster_wall_items, EmbyPosterItem};
+
+    fn make_item(id: &str, name: &str, item_type: &str, has_img: bool) -> EmbyPosterItem {
+        EmbyPosterItem {
+            server_id: "srv1".into(),
+            server_name: "Emby".into(),
+            emby_server_uid: "uid".into(),
+            item_id: id.into(),
+            name: name.into(),
+            item_type: item_type.into(),
+            year: Some(2020),
+            rating: Some(8.3),
+            child_count: Some(12),
+            library_id: "lib1".into(),
+            library_name: "国漫".into(),
+            date_created: "2026-12-15T00:00:00Z".into(),
+            has_primary_image: has_img,
+            poster_url: has_img.then(|| format!("/api/emby/poster/srv1/{}", id)),
+            emby_web_url: None,
+        }
+    }
+
+    #[test]
+    fn dedup_keeps_newest_and_upgrades_missing_poster() {
+        let items = vec![
+            make_item("new-1", "武神主宰", "Series", false),
+            make_item("other-1", "永夜之王", "Series", true),
+            make_item("old-2", "武神主宰 (2020)", "Series", true),
+            make_item("old-3", "武神主宰", "Series", true),
+            make_item("movie-1", "武神主宰", "Movie", true),
+        ];
+        let deduped = dedup_poster_wall_items(items);
+        assert_eq!(deduped.len(), 3);
+        assert_eq!(deduped[0].item_id, "new-1");
+        assert!(deduped[0].has_primary_image);
+        assert_eq!(
+            deduped[0].poster_url.as_deref(),
+            Some("/api/emby/poster/srv1/old-2")
+        );
+        assert_eq!(deduped[1].item_id, "other-1");
+        assert_eq!(deduped[2].item_id, "movie-1");
+    }
 }

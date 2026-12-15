@@ -6,6 +6,37 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 ## [Unreleased]
 
+## [v0.3.3] - 2026-12-15
+
+### 新增
+- **Telegram Rich Message 模板工作台全面升级**：支持 Bot API 10.1+ 富卡片（双列紧凑表、折叠 `<details>`、`language-diff` 变更块、`tg-time` 与内联封面图）、自定义模板库（新建/保存/复制/删除/切换）、全事件「底部按钮」可视化编辑器（含 Bot API 9.4 按钮配色与变量插值）、桌面/手机 360px 双端实时预览与标准 HTML 一键转译 Rich HTML。
+- **Emby 16:9 横版背景图与四级独立封面管线**：支持在「横版背景图 (16:9)」与「竖版海报 (2:3)」间切换；封面获取按本地 STRM 根目录邻近图 → 可选 TMDB API（v3 Key / v4 Token）→ Emby `Backdrop/Thumb/Primary` → Webhook 附件四级降级，降低对 Emby 刮削进度的依赖，并同步修复工作台实时测试无封面的问题。
+- **媒体规格与制作组自动解析**：从文件名与剧集目录提取画质、来源、视频编码、HDR/DoVi、音频（含 `TrueHD 7.1 Atmos`）、制作组（含 `@` 联合制作组与 `&` 字幕组）及中文字幕语言标签。
+- **文件管理流式下载与多格式打包**：支持单文件与多选直接下载、以及 `ZIP 无压缩归档`（自动启用 ZIP64 突破 4 GiB 限制并输出精确大小）、`TAR 原始归档`（支持 HTTP `Range 206` 多线程分片与断点续传）、`ZIP 标准压缩` 与 `TAR.GZ` 四种打包格式。
+- **企业微信通知升级**：重构自建应用与群机器人推送，支持自动选择图文卡片 / 彩色 Markdown / 纯文本模式、UTF-8 字节安全分段截断与实时预览。
+- **品牌图标重设计与 Debug 日志模式**：新增全新 StrmFlow 流光播放棱镜品牌图标与浏览器 Favicon；后端 `emit_log` 按 `off / error / warn / quiet / info / debug / trace` 及模块级 `EnvFilter` 精确过滤，新增 `GET/PUT /api/logs/level` 接口与「运行日志」一键 Debug 开关，并补齐全部 14 种同步触发模式的徽章与批次筛选。
+
+### 修复
+- 修复文件下载与 `Range 206` 响应被全局 HTTP gzip 中间件二次压缩导致客户端大小未知或续传失败的问题，并放宽文件管理操作列宽度与右键菜单防重入。
+- 修复仪表盘「媒体库海报墙」出现重复入库卡片的问题（按服/库/片名/类型/年份保留最新条目，且「全部」视图跨库去重），并为「媒体增删明细」补齐 Emby 封面缓存与懒加载拉取。
+- 修复熔断放行删除记录明细为空的问题，按任务实际映射目录根与 GC 配置执行并记录操作明细。
+- 修复 Rich HTML 校验器属性解析死循环风险、含中文模板变量时的字节偏移漂移、内置 Emby 预设转译语法断链、`downgrade_rich_html` 闭合 `</span>` 残留、工作台「新建空白」覆盖原模板以及切页/刷新时的前端请求竞态。
+- 增强前端部署更新后的 SPA 容错能力：修复 `vite:preloadError` / `ErrorBoundary` 过期 chunk 自动刷新边界与幂等 `GET/HEAD` 瞬时网络错误重试的中止处理。
+
+## [v0.3.2] - 2026-12-15
+
+### 新增
+- Web 面板新增统一的骨架屏预设组件（卡片、表格、日志、统计摘要与配置表单），在各核心页面首次加载期间提供一致的占位过渡体验，消除白屏闪烁。
+
+### 修复
+- 为 Google Drive HTTP 客户端与 SA 权限配置流程补全 `read_only_lock` 写保护校验，拦截开启只读锁后通过 `PATCH` / `DELETE` 对 Drive 权限发起的任何变更，同时保持 GCP、组织群组与 dry-run 流程不受影响。
+- 为 9 个核心配置弹窗（同步任务、存储、网盘、账号、Emby、Rclone、工作流、通知通道及模板等）补充未保存离开拦截（dirty guard）、防连点提交锁与行内校验反馈，防止误关丢失草稿或重复提交。
+- 修复 `release.yml` 下载发布归档时 `release-*` 通配符误匹配前端构建产物的问题，将前端中间产物更名为 `web-dist`，避免 Release 附件出现多余的 `index.html`。
+
+### 变更
+- 升级内置 `rusqlite` 至 `0.44.0`、`lucide-react` 至 `1.90.0`、`postcss` 至 `8.5.35`，并将 `release.yml` 的 `actions/setup-node` 与 `pnpm/action-setup` 分别升级至 `v7` / `v6`。
+- 在 `.github/dependabot.yml` 中忽略无效的 `dtolnay/rust-toolchain` 占位版本号更新。
+
 ## [v0.3.1] - 2026-12-15
 
 ### 修复

@@ -869,6 +869,21 @@ pub(super) async fn handle_gd_webhook(
             }
         };
 
+        st.coord.emit_log(
+            "DEBUG",
+            "GDWebhook",
+            format!(
+                "收到网盘 '{}' Webhook 推送 (state={}, 队列状态={})",
+                drive.drive_name,
+                resource_state,
+                if should_spawn {
+                    "启动防抖"
+                } else {
+                    "延长防抖窗口"
+                }
+            ),
+        );
+
         if should_spawn {
             let st_clone = st.clone();
             let mut shutdown_rx = st.shutdown_rx.clone();

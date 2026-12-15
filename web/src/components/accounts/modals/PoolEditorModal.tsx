@@ -1,3 +1,4 @@
+import { useState } from 'react';
 import type { GoogleAccount, PoolScheduleStrategy } from '../../../types';
 import {
   FieldInput,
@@ -25,7 +26,9 @@ export function PoolEditorModal({
   open = true,
   editingPool,
   accounts,
+  dirty = false,
   saving,
+  fieldErrors = {},
   onChange,
   onToggleMember,
   onSave,
@@ -34,21 +37,34 @@ export function PoolEditorModal({
   open?: boolean;
   editingPool: EditingPoolDraft;
   accounts: GoogleAccount[];
+  dirty?: boolean;
   saving: boolean;
+  fieldErrors?: Record<string, string>;
   onChange: (next: EditingPoolDraft) => void;
   onToggleMember: (aid: string) => void;
   onSave: () => Promise<void>;
   onClose: () => void;
 }) {
+  const [nameTouched, setNameTouched] = useState(false);
+  const nameError =
+    fieldErrors.name ?? (nameTouched && !editingPool.name.trim() ? '请填写号池名称' : undefined);
+
   return (
     <Modal
       open={open}
       title={editingPool.id ? `编辑号池 - ${editingPool.name}` : '新建 Google 号池'}
       widthCls="max-w-2xl"
+      dirty={dirty}
+      busy={saving}
       onClose={() => !saving && onClose()}
-      footer={
+      footer={({ requestClose }) => (
         <>
-          <button type="button" disabled={saving} onClick={onClose} className={btnSecondaryCls}>
+          <button
+            type="button"
+            disabled={saving}
+            onClick={requestClose}
+            className={btnSecondaryCls}
+          >
             取消
           </button>
           <button
@@ -60,13 +76,16 @@ export function PoolEditorModal({
             {saving ? '保存中...' : '保存号池'}
           </button>
         </>
-      }
+      )}
     >
       <div className="space-y-2">
-        <FormRow label="号池名称" required>
+        <FormRow label="号池名称" required error={nameError}>
           <FieldInput
             value={editingPool.name}
-            onChange={(e) => onChange({ ...editingPool, name: e.target.value })}
+            onChange={(e) => {
+              setNameTouched(true);
+              onChange({ ...editingPool, name: e.target.value });
+            }}
             placeholder="例如：动漫只读并发池"
             className={inputCls}
           />

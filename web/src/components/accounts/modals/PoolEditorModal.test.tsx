@@ -3,6 +3,7 @@ import { fireEvent, render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { describe, expect, it, vi } from 'vitest';
 import { makeAccount } from '../../../test/fixtures';
+import { ConfirmProvider } from '../../UiPrimitives';
 import { PoolCopySaEmailsModal, PoolEditorModal, type EditingPoolDraft } from './PoolEditorModal';
 
 function makeDraft(overrides: Partial<EditingPoolDraft> = {}): EditingPoolDraft {
@@ -154,6 +155,39 @@ describe('PoolEditorModal', () => {
     await user.click(screen.getByRole('button', { name: '取消' }));
     await user.keyboard('{Escape}');
     expect(onClose).toHaveBeenCalledTimes(2);
+  });
+
+  it('shows inline role=alert error on invalid name and confirms dirty cancel inside ConfirmProvider', async () => {
+    const user = userEvent.setup();
+    const onClose = vi.fn();
+
+    render(
+      <ConfirmProvider>
+        <PoolEditorModal
+          editingPool={makeDraft({ name: '' })}
+          accounts={[]}
+          dirty
+          saving={false}
+          fieldErrors={{ name: '请填写号池名称' }}
+          onChange={vi.fn()}
+          onToggleMember={vi.fn()}
+          onSave={vi.fn().mockResolvedValue(undefined)}
+          onClose={onClose}
+        />
+      </ConfirmProvider>
+    );
+
+    expect(screen.getByRole('alert')).toHaveTextContent('请填写号池名称');
+    expect(screen.getByLabelText(/号池名称/)).toHaveAttribute('aria-invalid', 'true');
+
+    await user.click(screen.getByRole('button', { name: '取消' }));
+    expect(await screen.findByRole('heading', { name: '放弃未保存的修改？' })).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: '继续编辑' }));
+    expect(onClose).not.toHaveBeenCalled();
+
+    await user.click(screen.getByRole('button', { name: '取消' }));
+    await user.click(await screen.findByRole('button', { name: '放弃修改' }));
+    expect(onClose).toHaveBeenCalledTimes(1);
   });
 });
 

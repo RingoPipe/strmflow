@@ -25,6 +25,8 @@ function createMockController(
     accountMap,
     editingPool: null,
     setEditingPool: vi.fn(),
+    isEditingPoolDirty: false,
+    poolFieldErrors: {},
     saving: false,
     testingPoolId: '',
     auditingPool: null,

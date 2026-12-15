@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { AccountPool, DriveRecord, GoogleAccount } from '../../types';
 import { drivesApi } from '../../api/drives';
 import { makeAccount, makeDrive, makePool } from '../../test/fixtures';
+import { ConfirmProvider } from '../UiPrimitives';
 import type { DriveTreeController } from './useDriveTree';
 import { EditDriveModal } from './EditDriveModal';
 
@@ -256,5 +257,30 @@ describe('EditDriveModal', () => {
     expect(within(busyDialog).getByRole('button', { name: '保存中...' })).toBeDisabled();
     await user.keyboard('{Escape}');
     expect(screen.getByRole('dialog')).toBeInTheDocument();
+  });
+
+  it('shows inline role=alert error on blank drive_name and confirms dirty close inside ConfirmProvider', async () => {
+    const user = userEvent.setup();
+    render(
+      <ConfirmProvider>
+        <EditDriveHarness />
+      </ConfirmProvider>
+    );
+
+    const dialog = screen.getByRole('dialog', { name: '编辑网盘 - Media Team Drive' });
+    const nameInput = within(dialog).getByRole('textbox', { name: /网盘名称/ });
+    await user.clear(nameInput);
+
+    expect(within(dialog).getByRole('alert')).toHaveTextContent('请填写网盘名称');
+    expect(nameInput).toHaveAttribute('aria-invalid', 'true');
+
+    await user.click(within(dialog).getByRole('button', { name: '取消' }));
+    expect(await screen.findByRole('heading', { name: '放弃未保存的修改？' })).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: '继续编辑' }));
+    expect(screen.getByRole('dialog', { name: '编辑网盘 - Media Team Drive' })).toBeInTheDocument();
+
+    await user.click(within(dialog).getByRole('button', { name: '取消' }));
+    await user.click(await screen.findByRole('button', { name: '放弃修改' }));
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
   });
 });

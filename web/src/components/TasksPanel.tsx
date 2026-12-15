@@ -102,6 +102,9 @@ export function TasksPanel({
             open={open}
             editing={editing}
             editTab={editor.editTab}
+            dirty={editor.isDirty}
+            saving={editor.saving}
+            fieldErrors={editor.fieldErrors}
             drives={drives}
             pools={pools}
             accounts={accounts}

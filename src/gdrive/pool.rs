@@ -479,6 +479,29 @@ impl GoogleDriveHub {
         drive_id: &str,
         file_id: &str,
     ) -> Result<reqwest::Response> {
+        self.download_file_stream_pooled_range(
+            candidates,
+            pool_key,
+            strategy,
+            cooldown_base_secs,
+            drive_id,
+            file_id,
+            None,
+        )
+        .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub async fn download_file_stream_pooled_range(
+        &self,
+        candidates: &[GoogleAccount],
+        pool_key: &str,
+        strategy: PoolScheduleStrategy,
+        cooldown_base_secs: u64,
+        drive_id: &str,
+        file_id: &str,
+        range_header: Option<&str>,
+    ) -> Result<reqwest::Response> {
         self.execute_pooled(
             candidates,
             PooledCallOptions {
@@ -492,7 +515,10 @@ impl GoogleDriveHub {
                 empty_pool_msg: "号池内无可用账号",
                 download_quota_file_id: Some(file_id),
             },
-            |acc| async move { self.download_file_stream(&acc, file_id).await },
+            |acc| async move {
+                self.download_file_stream_with_range_header(&acc, file_id, range_header)
+                    .await
+            },
         )
         .await
     }

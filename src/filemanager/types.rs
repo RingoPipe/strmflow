@@ -162,6 +162,33 @@ pub struct FmDeleteReq {
 }
 
 #[derive(Debug, Clone, Deserialize)]
+pub struct FmDownloadArchiveReq {
+    pub medium: String,
+    #[serde(default)]
+    pub drive_id: String,
+    pub item_ids: Vec<String>,
+    /// "zip" | "zip_store" | "tar_gz" | "tar"
+    #[serde(default = "default_archive_format")]
+    pub format: String,
+    #[serde(default)]
+    pub archive_name: Option<String>,
+}
+
+fn default_archive_format() -> String {
+    "zip".to_string()
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct FmDownloadArchivePrepareResp {
+    pub token: String,
+    pub download_url: String,
+    pub filename: String,
+    pub format: String,
+    pub file_count: usize,
+    pub total_bytes: u64,
+}
+
+#[derive(Debug, Clone, Deserialize)]
 pub struct FmTransferReq {
     pub src_medium: String,
     #[serde(default)]
@@ -295,6 +322,14 @@ pub struct FmBatchRenameExecuteReq {
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct FmPreviewQuery {
+    pub medium: String,
+    #[serde(default)]
+    pub drive_id: String,
+    pub item_id: String,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct FmDownloadQuery {
     pub medium: String,
     #[serde(default)]
     pub drive_id: String,

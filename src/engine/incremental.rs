@@ -723,6 +723,20 @@ impl SyncCoordinator {
         };
 
         let defer_token_advance = pass3.orphan_alive_count > 0;
+        self.emit_log(
+            "DEBUG",
+            ctx.trigger_source,
+            format!(
+                "网盘 '{}' 增量解析完成：原始 {} -> 合并 {} -> 生效 {}（孤立 {}，游标 {} -> {}）",
+                drive.drive_name,
+                raw_len,
+                pass1.coalesced_len,
+                pass3.resolved_changes.len(),
+                pass3.orphan_alive_count,
+                base_token,
+                new_token
+            ),
+        );
         if pass3.orphan_alive_count > 0 && !ctx.dry_run {
             self.emit_log(
                 "WARN",

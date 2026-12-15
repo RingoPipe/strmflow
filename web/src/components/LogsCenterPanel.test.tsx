@@ -193,29 +193,45 @@ describe('LogsCenterPanel ARIA live log and execution record tabs', () => {
     expect(screen.queryByText('+3')).not.toBeInTheDocument();
 
     // Switch to chronological order (最早在前) -> enables auto-scroll lock
-    await user.click(screen.getByRole('button', { name: /最新在前/ }));
-    const lockBtn = screen.getByRole('button', { name: /锁定滚动/ });
-    expect(lockBtn).toHaveAttribute('aria-pressed', 'true');
+    const rafQueue: FrameRequestCallback[] = [];
+    const origRaf = window.requestAnimationFrame;
+    const origCancelRaf = window.cancelAnimationFrame;
+    window.requestAnimationFrame = ((cb: FrameRequestCallback) => {
+      rafQueue.push(cb);
+      return rafQueue.length;
+    }) as typeof window.requestAnimationFrame;
+    window.cancelAnimationFrame = (() => {}) as typeof window.cancelAnimationFrame;
+    try {
+      await user.click(screen.getByRole('button', { name: /最新在前/ }));
+      const lockBtn = screen.getByRole('button', { name: /锁定滚动/ });
+      expect(lockBtn).toHaveAttribute('aria-pressed', 'true');
 
-    // Scroll event fired during programmatic scroll / dynamic reflow does NOT disengage lock
-    const logRegion = screen.getByRole('log', { name: '实时运行日志' });
-    Object.defineProperty(logRegion, 'scrollHeight', { configurable: true, value: 2000 });
-    Object.defineProperty(logRegion, 'clientHeight', { configurable: true, value: 480 });
-    Object.defineProperty(logRegion, 'scrollTop', {
-      configurable: true,
-      writable: true,
-      value: 100,
-    });
-    fireEvent.scroll(logRegion);
-    expect(lockBtn).toHaveAttribute('aria-pressed', 'true');
+      // Scroll event fired during programmatic scroll / dynamic reflow does NOT disengage lock
+      const logRegion = screen.getByRole('log', { name: '实时运行日志' });
+      Object.defineProperty(logRegion, 'scrollHeight', { configurable: true, value: 2000 });
+      Object.defineProperty(logRegion, 'clientHeight', { configurable: true, value: 480 });
+      Object.defineProperty(logRegion, 'scrollTop', {
+        configurable: true,
+        writable: true,
+        value: 100,
+      });
+      fireEvent.scroll(logRegion);
+      expect(lockBtn).toHaveAttribute('aria-pressed', 'true');
 
-    // After programmatic scroll rAF settles, user scrolling away from bottom disengages lock
-    await act(async () => {
-      await new Promise((resolve) => requestAnimationFrame(() => resolve(undefined)));
-    });
-    logRegion.scrollTop = 100;
-    fireEvent.scroll(logRegion);
-    expect(lockBtn).toHaveAttribute('aria-pressed', 'false');
+      // After programmatic scroll rAF settles, user scrolling away from bottom disengages lock
+      act(() => {
+        while (rafQueue.length > 0) {
+          const cb = rafQueue.shift();
+          cb?.(performance.now());
+        }
+      });
+      logRegion.scrollTop = 100;
+      fireEvent.scroll(logRegion);
+      expect(lockBtn).toHaveAttribute('aria-pressed', 'false');
+    } finally {
+      window.requestAnimationFrame = origRaf;
+      window.cancelAnimationFrame = origCancelRaf;
+    }
 
     // Filter to ERROR only, then copy and export
     await user.selectOptions(screen.getByLabelText('按日志级别筛选'), 'ERROR');

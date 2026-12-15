@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { render, screen, waitFor, within } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { describe, expect, it, vi } from 'vitest';
 import { NotifyPipelinesPanel } from './notify-pipelines';
@@ -308,14 +308,28 @@ describe('NotifyPipelinesPanel', () => {
 
   it('switches Telegram presets, edits custom templates with live preview, and configures advanced topic routing', async () => {
     const user = userEvent.setup();
+    installFetchRouter({
+      'POST /api/telegram/template/validate': () => ({
+        valid: true,
+        standard_errors: [],
+        rich_errors: [],
+        warnings: [],
+        previews: [],
+      }),
+    });
     const { onSaveConfig } = renderNotifyPanel();
 
-    // Switch preset to detailed and open custom template editor
+    // Switch preset to detailed and open Template Studio modal
     await user.click(screen.getByRole('button', { name: /完整详情/ }));
-    await user.click(screen.getByRole('button', { name: '自定义模板' }));
-    const tplBox = screen.getByLabelText('自定义 Telegram HTML 模板');
-    await user.click(screen.getByRole('button', { name: '任务名' }));
-    expect((tplBox as HTMLTextAreaElement).value).toContain('{{task_name}}');
+    await user.click(screen.getByRole('button', { name: /打开模板工作台/ }));
+    const tplBox = screen.getByLabelText(/HTML 源码/);
+    await user.type(tplBox, '\n<p>custom-marker</p>');
+    expect((tplBox as HTMLTextAreaElement).value).toContain('custom-marker');
+    const applyBtn = screen.getByRole('button', { name: '应用模板' });
+    await waitFor(() => {
+      expect(applyBtn).not.toBeDisabled();
+    });
+    await user.click(applyBtn);
 
     // Expand advanced settings and configure default topic thread ID & aggregate window
     await user.click(screen.getByRole('button', { name: /高级发送、防抖聚合与话题路由/ }));
@@ -328,8 +342,82 @@ describe('NotifyPipelinesPanel', () => {
     });
     const saved = (onSaveConfig as ReturnType<typeof vi.fn>).mock.calls[0][0] as AppConfig;
     expect(saved.telegram.template_preset).toBe('detailed');
-    expect(saved.telegram.custom_templates?.realtime_strm).toContain('{{task_name}}');
+    const savedCustom =
+      saved.telegram.custom_rich_templates?.realtime_strm ||
+      saved.telegram.custom_templates?.realtime_strm ||
+      '';
+    expect(savedCustom).toContain('custom-marker');
     expect(saved.telegram.message_thread_id).toBe(88);
     expect(saved.telegram.disable_notification).toBe(true);
   });
+
+  it('toggles Emby backdrop/poster style, edits inline buttons in Studio, and configures TMDB API key', async () => {
+    const user = userEvent.setup();
+    installFetchRouter({
+      'POST /api/telegram/template/validate': () => ({
+        valid: true,
+        standard_errors: [],
+        rich_errors: [],
+        warnings: [],
+        previews: [],
+      }),
+      'POST /api/telegram/template/test': () => ({
+        message: 'Telegram Rich 图文推送成功（剧集 · Rich）',
+      }),
+    });
+    const { onSaveConfig } = renderNotifyPanel();
+
+    await user.click(screen.getByRole('button', { name: 'Emby 入库' }));
+    await user.click(screen.getByRole('button', { name: '竖版' }));
+    await user.click(screen.getByRole('button', { name: '横版' }));
+
+    await user.click(screen.getByRole('button', { name: /打开模板工作台/ }));
+    const studio = await screen.findByRole('dialog', { name: /通知模板工作台/ });
+    await user.click(within(studio).getByRole('button', { name: /底部按钮/ }));
+
+    await user.click(within(studio).getByRole('button', { name: /添加一行/ }));
+    fireEvent.change(within(studio).getByLabelText('第 3 行按钮 1 文字'), {
+      target: { value: '🌐 打开网盘' },
+    });
+    fireEvent.change(within(studio).getByLabelText('第 3 行按钮 1 链接'), {
+      target: { value: 'https://example.com/drive' },
+    });
+    const styleBtnsSuccess = within(studio).getAllByRole('button', { name: '成功绿' });
+    await user.click(styleBtnsSuccess[styleBtnsSuccess.length - 1]);
+    const styleBtnsDanger = within(studio).getAllByRole('button', { name: '警示红' });
+    await user.click(styleBtnsDanger[styleBtnsDanger.length - 1]);
+    const fillTmdbBtns = within(studio).getAllByRole('button', { name: '填入 TMDB' });
+    await user.click(fillTmdbBtns[fillTmdbBtns.length - 1]);
+
+    const addInRowBtns = within(studio).getAllByRole('button', { name: /同行加按钮/ });
+    await user.click(addInRowBtns[addInRowBtns.length - 1]);
+    await user.click(within(studio).getByLabelText('删除第 3 行按钮 2'));
+
+    // Add a 4th row and delete it via row delete, then restore preset and re-add 3rd row
+    await user.click(within(studio).getByRole('button', { name: /添加一行/ }));
+    const delRowBtns = within(studio).getAllByRole('button', { name: /删行/ });
+    await user.click(delRowBtns[delRowBtns.length - 1]);
+
+    await user.click(within(studio).getByRole('button', { name: '竖版' }));
+    await user.click(within(studio).getByRole('button', { name: /测试 · 剧集/ }));
+    await waitFor(() => {
+      expect(within(studio).getByRole('button', { name: '应用模板' })).not.toBeDisabled();
+    });
+    await user.click(within(studio).getByRole('button', { name: '应用模板' }));
+
+    await user.click(screen.getByRole('button', { name: /高级发送、防抖聚合与话题路由/ }));
+    const tmdbInput = screen.getByPlaceholderText('留空则保持已配置密钥或跳过 TMDB');
+    fireEvent.change(tmdbInput, { target: { value: 'test-tmdb-key-123' } });
+    await user.click(screen.getByRole('button', { name: '清空密钥' }));
+    expect(screen.getByRole('button', { name: '保存时清空' })).toBeInTheDocument();
+
+    await user.click(screen.getAllByRole('button', { name: /保存配置/ })[0]);
+    await waitFor(() => {
+      expect(onSaveConfig).toHaveBeenCalledTimes(1);
+    });
+    const saved = (onSaveConfig as ReturnType<typeof vi.fn>).mock.calls[0][0] as AppConfig;
+    expect(saved.telegram.emby_poster_style).toBe('poster');
+    expect(saved.telegram.clear_tmdb_api_key).toBe(true);
+    expect(saved.telegram.custom_inline_buttons?.emby_event?.length).toBe(3);
+  }, 15000);
 });

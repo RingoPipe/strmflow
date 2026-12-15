@@ -16,8 +16,33 @@ use strmflow::integrations::IntegrationDispatcher;
 use strmflow::metrics::MetricsRuntimeOverrides;
 use strmflow::models::SyncTriggerMode;
 use tokio::time::{Instant, MissedTickBehavior};
+use tower_http::compression::predicate::{DefaultPredicate, Predicate};
 use tower_http::compression::CompressionLayer;
 use tracing_subscriber::EnvFilter;
+
+#[derive(Clone, Default)]
+struct SkipBinaryDownloadsPredicate {
+    inner: DefaultPredicate,
+}
+
+impl Predicate for SkipBinaryDownloadsPredicate {
+    fn should_compress<B>(&self, response: &axum::http::Response<B>) -> bool
+    where
+        B: axum::body::HttpBody,
+    {
+        if response.status() == axum::http::StatusCode::PARTIAL_CONTENT {
+            return false;
+        }
+        let headers = response.headers();
+        if headers.contains_key(axum::http::header::CONTENT_DISPOSITION)
+            || headers.contains_key(axum::http::header::ACCEPT_RANGES)
+            || headers.contains_key(axum::http::header::CONTENT_RANGE)
+        {
+            return false;
+        }
+        self.inner.should_compress(response)
+    }
+}
 
 const SHUTDOWN_DRAIN_TIMEOUT: Duration = Duration::from_secs(25);
 const SHUTDOWN_HTTP_DRAIN_CAP: Duration = Duration::from_secs(5);
@@ -455,7 +480,7 @@ async fn run_server(args: CliArgs) -> Result<(Option<std::time::Instant>, Shutdo
     };
 
     let app = build_router(api_state)
-        .layer(CompressionLayer::new())
+        .layer(CompressionLayer::new().compress_when(SkipBinaryDownloadsPredicate::default()))
         .layer(strmflow::logging::build_http_trace_layer());
 
     let addr: SocketAddr = args.listen.parse()?;
@@ -1133,5 +1158,52 @@ mod startup_log_level_tests {
         let (override_lvl, filter) = resolve_startup_log_level_override(None, None);
         assert_eq!(override_lvl, None);
         assert_eq!(filter.to_string(), "info");
+    }
+}
+
+#[cfg(test)]
+mod compression_predicate_tests {
+    use super::SkipBinaryDownloadsPredicate;
+    use axum::body::Body;
+    use axum::http::{header, Response, StatusCode};
+    use tower_http::compression::predicate::Predicate;
+
+    #[test]
+    fn skips_downloads_and_range_responses_but_compresses_json() {
+        let pred = SkipBinaryDownloadsPredicate::default();
+        let payload = "x".repeat(128);
+
+        let attachment = Response::builder()
+            .status(StatusCode::OK)
+            .header(header::CONTENT_TYPE, "application/zip")
+            .header(
+                header::CONTENT_DISPOSITION,
+                "attachment; filename=\"demo.zip\"",
+            )
+            .body(Body::from(payload.clone()))
+            .unwrap();
+        assert!(!pred.should_compress(&attachment));
+
+        let partial = Response::builder()
+            .status(StatusCode::PARTIAL_CONTENT)
+            .header(header::CONTENT_TYPE, "video/x-matroska")
+            .header(header::CONTENT_RANGE, "bytes 0-63/1024")
+            .body(Body::from(payload.clone()))
+            .unwrap();
+        assert!(!pred.should_compress(&partial));
+
+        let rangeable = Response::builder()
+            .status(StatusCode::OK)
+            .header(header::ACCEPT_RANGES, "bytes")
+            .body(Body::from(payload.clone()))
+            .unwrap();
+        assert!(!pred.should_compress(&rangeable));
+
+        let json_api = Response::builder()
+            .status(StatusCode::OK)
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(payload))
+            .unwrap();
+        assert!(pred.should_compress(&json_api));
     }
 }
