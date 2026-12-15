@@ -3,7 +3,7 @@
 # =============================================================================
 # Stage 1: Build SaaS Frontend (Node 22 + pnpm + Vite + Tailwind)
 # =============================================================================
-FROM node:22-alpine AS web-builder
+FROM --platform=$BUILDPLATFORM node:22-alpine AS web-builder
 WORKDIR /build/web
 RUN corepack enable && corepack prepare pnpm@10.12.1 --activate
 COPY web/package.json web/pnpm-lock.yaml web/pnpm-workspace.yaml ./
@@ -22,7 +22,9 @@ COPY vendor ./vendor
 
 # Pre-compile third-party crates and bundled SQLite into an image layer so
 # GitHub Actions (type=gha,mode=max) reuses compiled dependencies across runs
-RUN mkdir -p src \
+RUN --mount=type=cache,id=cargo-registry,target=/usr/local/cargo/registry,sharing=locked \
+    --mount=type=cache,id=cargo-git,target=/usr/local/cargo/git,sharing=locked \
+    mkdir -p src \
     && printf '' > src/lib.rs \
     && printf 'fn main() {}\n' > src/main.rs \
     && cargo build --release --locked \
@@ -34,15 +36,18 @@ RUN mkdir -p src \
         /build/target/release/deps/libstrmflow* \
         /build/target/release/.fingerprint/strmflow-*
 
+COPY build.rs ./
+COPY src ./src
+COPY --from=web-builder /build/web/dist ./web/dist
+
 ARG STRMFLOW_BUILD_COMMIT=unknown
 ARG STRMFLOW_BUILD_CHANNEL=stable
 ENV STRMFLOW_BUILD_COMMIT=${STRMFLOW_BUILD_COMMIT} \
     STRMFLOW_BUILD_CHANNEL=${STRMFLOW_BUILD_CHANNEL}
 
-COPY build.rs ./
-COPY src ./src
-COPY --from=web-builder /build/web/dist ./web/dist
-RUN touch src/lib.rs src/main.rs \
+RUN --mount=type=cache,id=cargo-registry,target=/usr/local/cargo/registry,sharing=locked \
+    --mount=type=cache,id=cargo-git,target=/usr/local/cargo/git,sharing=locked \
+    touch src/lib.rs src/main.rs \
     && cargo build --release --locked \
     && cp /build/target/release/strmflow /build/strmflow \
     && rm -rf /build/target
