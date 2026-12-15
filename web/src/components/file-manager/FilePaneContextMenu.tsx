@@ -10,12 +10,10 @@ import {
   Download,
   Edit3,
   Eye,
-  ExternalLink,
   FolderOpen,
   FolderPlus,
   FolderSync,
   GitCompare,
-  Link2,
   MoveRight,
   Radio,
   RefreshCw,
@@ -77,7 +75,6 @@ export function FilePaneContextMenu({ ctrl }: FilePaneContextMenuProps) {
     handleCopyPath,
     handleDelete,
     handleDownloadDirect,
-    handleCopyDirectLink,
     handleDownloadArchive,
     refreshCurrent,
     setMkdirName,
@@ -204,50 +201,19 @@ export function FilePaneContextMenu({ ctrl }: FilePaneContextMenuProps) {
                 return (
                   <>
                     {canDirect && (
-                      <>
-                        <MenuItem
-                          onSelect={() => {
-                            onClose(false);
-                            void handleDownloadDirect(targets);
-                          }}
-                          className={defaultItemCls}
-                        >
-                          <Download
-                            className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400"
-                            aria-hidden="true"
-                          />
-                          {targets.length === 1 ? '下载文件' : `直接下载 (${targets.length} 个)`}
-                        </MenuItem>
-                        {isGdrive && (
-                          <MenuItem
-                            onSelect={() => {
-                              onClose(false);
-                              void handleDownloadDirect(targets, { direct: true });
-                            }}
-                            className={defaultItemCls}
-                          >
-                            <ExternalLink
-                              className="h-3.5 w-3.5 text-blue-600 dark:text-sky-400"
-                              aria-hidden="true"
-                            />
-                            {targets.length === 1
-                              ? '谷歌直链下载（省流量）'
-                              : `谷歌直链下载 (${targets.length} 个)`}
-                          </MenuItem>
-                        )}
-                        {isGdrive && targets.length === 1 && (
-                          <MenuItem
-                            onSelect={() => {
-                              onClose(false);
-                              void handleCopyDirectLink(targets[0]);
-                            }}
-                            className={defaultItemCls}
-                          >
-                            <Link2 className="h-3.5 w-3.5 text-ink-info" aria-hidden="true" />
-                            复制谷歌直链（约 40 分钟）
-                          </MenuItem>
-                        )}
-                      </>
+                      <MenuItem
+                        onSelect={() => {
+                          onClose(false);
+                          void handleDownloadDirect(targets);
+                        }}
+                        className={defaultItemCls}
+                      >
+                        <Download
+                          className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400"
+                          aria-hidden="true"
+                        />
+                        {targets.length === 1 ? '下载文件' : `直接下载 (${targets.length} 个)`}
+                      </MenuItem>
                     )}
                     <DropdownMenu.Sub>
                       <DropdownMenu.SubTrigger className={defaultItemBetweenCls}>

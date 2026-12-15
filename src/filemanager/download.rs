@@ -1,7 +1,7 @@
 use super::security::{
     collect_allowed_local_roots, is_direct_symlink, resolve_allowed_existing_path_with_roots,
 };
-use super::types::{FmDirectLinkResp, FmDownloadArchiveReq, FmDownloadQuery};
+use super::types::{FmDownloadArchiveReq, FmDownloadQuery};
 use super::{ensure_cloud_node_belongs_to_drive, validate_cloud_id};
 use crate::engine::SyncCoordinator;
 use crate::models::{DriveRecord, GoogleAccount};
@@ -11,7 +11,6 @@ use crc32fast::Hasher as Crc32Hasher;
 use flate2::write::{DeflateEncoder, GzEncoder};
 use flate2::Compression;
 use futures::StreamExt;
-use percent_encoding::{utf8_percent_encode, NON_ALPHANUMERIC};
 use std::collections::{HashSet, VecDeque};
 use std::io::Write;
 use std::path::{Component, Path, PathBuf};
@@ -258,67 +257,6 @@ pub async fn open_download_stream(
         filename: node.name,
         content_type: ctype,
         content_length,
-    })
-}
-
-pub async fn resolve_cloud_direct_download_url(
-    coord: &SyncCoordinator,
-    q: &FmDownloadQuery,
-) -> Result<FmDirectLinkResp> {
-    if q.medium == "local" {
-        bail!("本地文件不支持谷歌直链下载，请使用普通下载");
-    }
-    let drive_id_q = q.drive_id.trim().to_string();
-    let item_id_q = q.item_id.clone();
-    let (drive, acc, node) = coord
-        .db
-        .run_blocking(move |db| {
-            let drive = db
-                .get_drive(&drive_id_q)?
-                .ok_or_else(|| anyhow!("网盘不存在"))?;
-            let acc = db
-                .get_account(&drive.account_id)?
-                .ok_or_else(|| anyhow!("未找到网盘绑定账号"))?;
-            let clean_id = validate_cloud_id(&item_id_q, "云端文件 ID")?;
-            let node = db
-                .get_node(&clean_id)?
-                .ok_or_else(|| anyhow!("云端文件不存在"))?;
-            ensure_cloud_node_belongs_to_drive(&node, &drive.drive_id)?;
-            if node.is_dir {
-                bail!("云端目标是文件夹，请使用打包下载");
-            }
-            Ok((drive, acc, node))
-        })
-        .await?;
-
-    let (accts, _pkey, _strat, _conc, _cooldown) =
-        coord.resolve_drive_read_pool(&drive, &acc).await;
-    let mut token_res = Err(anyhow!("未找到可用账号获取下载令牌"));
-    for cand in accts.iter() {
-        match coord.gdrive.get_access_token(cand, false).await {
-            Ok(tok) if !tok.trim().is_empty() => {
-                token_res = Ok(tok);
-                break;
-            }
-            Ok(_) => {}
-            Err(e) => {
-                token_res = Err(e);
-            }
-        }
-    }
-    let access_token = match token_res {
-        Ok(tok) => tok,
-        Err(_) => coord.gdrive.get_access_token(&acc, false).await?,
-    };
-    let encoded_token = utf8_percent_encode(access_token.trim(), NON_ALPHANUMERIC).to_string();
-    let url = format!(
-        "https://www.googleapis.com/drive/v3/files/{}?alt=media&supportsAllDrives=true&acknowledgeAbuse=true&access_token={}",
-        node.id, encoded_token
-    );
-    Ok(FmDirectLinkResp {
-        url,
-        filename: node.name,
-        expires_in_seconds: 2400,
     })
 }
 

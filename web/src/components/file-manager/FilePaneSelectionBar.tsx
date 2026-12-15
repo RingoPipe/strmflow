@@ -5,7 +5,6 @@ import {
   ChevronDown,
   Copy,
   Download,
-  ExternalLink,
   FolderSync,
   MoveRight,
   Trash2,
@@ -59,29 +58,15 @@ export function FilePaneSelectionBar({ ctrl }: { ctrl: FilePaneController }) {
           </div>
           <div className="flex flex-wrap items-center gap-2">
             {canDirectDownload && (
-              <>
-                <button
-                  type="button"
-                  disabled={busyAction}
-                  onClick={() => void handleDownloadDirect(selectedItems)}
-                  className={btnGhostCls}
-                >
-                  <Download className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400" />
-                  {selectedItems.length === 1 ? '下载' : '直接下载'}
-                </button>
-                {isGdrive && (
-                  <button
-                    type="button"
-                    disabled={busyAction}
-                    onClick={() => void handleDownloadDirect(selectedItems, { direct: true })}
-                    title="通过 302 跳转直连 Google CDN 下载，不消耗服务器流量"
-                    className={btnGhostCls}
-                  >
-                    <ExternalLink className="h-3.5 w-3.5 text-blue-600 dark:text-sky-400" />
-                    谷歌直链
-                  </button>
-                )}
-              </>
+              <button
+                type="button"
+                disabled={busyAction}
+                onClick={() => void handleDownloadDirect(selectedItems)}
+                className={btnGhostCls}
+              >
+                <Download className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400" />
+                {selectedItems.length === 1 ? '下载' : '直接下载'}
+              </button>
             )}
             <DropdownMenu.Root>
               <DropdownMenu.Trigger asChild>

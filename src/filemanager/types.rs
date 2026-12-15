@@ -334,16 +334,6 @@ pub struct FmDownloadQuery {
     #[serde(default)]
     pub drive_id: String,
     pub item_id: String,
-    /// Optional download mode: "" / "proxy" (server stream) or "direct" (302 Google Drive CDN)
-    #[serde(default)]
-    pub mode: String,
-}
-
-#[derive(Debug, Clone, Serialize)]
-pub struct FmDirectLinkResp {
-    pub url: String,
-    pub filename: String,
-    pub expires_in_seconds: u64,
 }
 
 #[derive(Debug, Clone, Serialize)]
