@@ -7,7 +7,7 @@ use super::telegram_rich_validator::{
 };
 use crate::models::{
     parse_media_specs, DownstreamChangeEvent, ParsedMediaSpecs, SyncExecutionStats,
-    TelegramChannelConfig,
+    TelegramChannelConfig, TelegramInlineButtonTemplate,
 };
 use chrono::Local;
 use regex::Regex;
@@ -1638,6 +1638,7 @@ fn build_emby_common_vars(
         ("overview", overview),
         ("item_path", card.item_path.trim().to_string()),
         ("public_link", play_url.clone()),
+        ("emby_url", play_url.clone()),
         ("play_url", play_url),
         ("timestamp", ts),
         ("unix_time", unix_ts.to_string()),
@@ -2244,6 +2245,106 @@ pub(crate) fn render_test_telegram_message(
         }
     };
     (mode, body)
+}
+
+fn is_allowed_button_url(raw: &str) -> bool {
+    let u = raw.trim();
+    if u.is_empty() || u.len() > 2048 || u.chars().any(|c| c.is_control() || c.is_whitespace()) {
+        return false;
+    }
+    let Ok(parsed) = reqwest::Url::parse(u) else {
+        return false;
+    };
+    match parsed.scheme() {
+        "https" | "http" => parsed.host_str().is_some_and(|h| !h.is_empty()),
+        "tg" => true,
+        _ => false,
+    }
+}
+
+fn render_custom_inline_keyboard_rows(
+    rows_tpl: &[Vec<TelegramInlineButtonTemplate>],
+    vars: &HashMap<&'static str, String>,
+) -> Option<Value> {
+    let mut rows: Vec<Vec<Value>> = Vec::new();
+    let empty_raw: HashSet<&str> = HashSet::new();
+    for row_tpl in rows_tpl.iter().take(8) {
+        let mut rendered_row: Vec<Value> = Vec::new();
+        for btn in row_tpl.iter().take(4) {
+            let text = render_template_with_escaper(&btn.text, vars, &empty_raw, str::to_string)
+                .trim()
+                .to_string();
+            let url = render_template_with_escaper(&btn.url, vars, &empty_raw, str::to_string)
+                .trim()
+                .to_string();
+            if text.is_empty() || !is_allowed_button_url(&url) {
+                continue;
+            }
+            let style = btn.style.trim().to_ascii_lowercase();
+            let obj = match style.as_str() {
+                "primary" | "success" | "danger" => json!({
+                    "text": text,
+                    "url": url,
+                    "style": style,
+                }),
+                _ => json!({
+                    "text": text,
+                    "url": url,
+                }),
+            };
+            rendered_row.push(obj);
+        }
+        if !rendered_row.is_empty() {
+            rows.push(rendered_row);
+        }
+    }
+    if rows.is_empty() {
+        None
+    } else {
+        Some(json!({ "inline_keyboard": rows }))
+    }
+}
+
+pub(crate) fn build_emby_event_inline_keyboard(
+    tg: &TelegramChannelConfig,
+    card: &EmbyMediaNotifyCard,
+) -> Option<Value> {
+    if !tg.enable_inline_buttons {
+        return None;
+    }
+    if let Some(custom_rows) = tg.custom_inline_buttons.get("emby_event") {
+        let (vars, _) = build_emby_common_vars(card, false);
+        return render_custom_inline_keyboard_rows(custom_rows, &vars);
+    }
+    build_emby_inline_keyboard(card)
+}
+
+pub(crate) fn build_sync_event_inline_keyboard(
+    tg: &TelegramChannelConfig,
+    category: &str,
+    stats: &SyncExecutionStats,
+    events: &[DownstreamChangeEvent],
+) -> Option<Value> {
+    if !tg.enable_inline_buttons {
+        return None;
+    }
+    let custom_rows = tg.custom_inline_buttons.get(category)?;
+    let (vars, _) = build_sync_common_vars(tg, category, stats, events);
+    render_custom_inline_keyboard_rows(custom_rows, &vars)
+}
+
+pub(crate) fn build_generic_event_inline_keyboard(
+    tg: &TelegramChannelConfig,
+    category: &str,
+    title: &str,
+    content: &str,
+) -> Option<Value> {
+    if !tg.enable_inline_buttons {
+        return None;
+    }
+    let custom_rows = tg.custom_inline_buttons.get(category)?;
+    let (vars, _) = build_generic_vars(title, content);
+    render_custom_inline_keyboard_rows(custom_rows, &vars)
 }
 
 /// Builds a mobile-safe 2-row pyramid inline keyboard for Emby notifications:
@@ -3366,5 +3467,52 @@ mod tests {
         for chunk in &chunks {
             assert!(chunk.chars().count() <= 200);
         }
+    }
+
+    #[test]
+    fn test_custom_inline_buttons_interpolation_pruning_and_styles() {
+        let card = EmbyMediaNotifyCard {
+            title: "葬送的芙莉莲".into(),
+            media_kind: "episode".into(),
+            tmdb_id: "209867".into(),
+            public_link: "https://emby.example.com".into(),
+            item_id: "100".into(),
+            ..Default::default()
+        };
+
+        let mut tg = TelegramChannelConfig::default();
+        tg.custom_inline_buttons.insert(
+            "emby_event".into(),
+            vec![
+                vec![TelegramInlineButtonTemplate {
+                    text: "▶️ 立即看 {{title}}".into(),
+                    url: "{{emby_url}}".into(),
+                    style: "success".into(),
+                }],
+                vec![
+                    TelegramInlineButtonTemplate {
+                        text: "🎬 TMDB".into(),
+                        url: "{{tmdb_url}}".into(),
+                        style: "".into(),
+                    },
+                    TelegramInlineButtonTemplate {
+                        text: "🎞️ IMDb".into(),
+                        url: "{{imdb_url}}".into(),
+                        style: "danger".into(),
+                    },
+                ],
+            ],
+        );
+        let kb = build_emby_event_inline_keyboard(&tg, &card).expect("custom keyboard");
+        let rows = kb["inline_keyboard"].as_array().unwrap();
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0][0]["text"], "▶️ 立即看 葬送的芙莉莲");
+        assert_eq!(rows[0][0]["style"], "success");
+        assert_eq!(rows[1].as_array().unwrap().len(), 1);
+        assert_eq!(rows[1][0]["text"], "🎬 TMDB");
+        assert!(rows[1][0].get("style").is_none());
+
+        tg.custom_inline_buttons.insert("emby_event".into(), vec![]);
+        assert!(build_emby_event_inline_keyboard(&tg, &card).is_none());
     }
 }

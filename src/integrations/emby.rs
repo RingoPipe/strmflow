@@ -12,7 +12,9 @@ use std::collections::HashSet;
 use std::sync::OnceLock;
 use std::time::Duration;
 
-use super::emby_dashboard::{parse_virtual_folders, proxy_emby_poster};
+use super::emby_dashboard::{
+    fetch_cached_image_url, parse_virtual_folders, proxy_emby_image_variant, MAX_EMBY_POSTER_BYTES,
+};
 use super::events::{optimize_deep_refresh_paths, optimize_downstream_events};
 use super::http::{
     join_url, normalize_base_url, send_measured, validate_target_url, IntegrationTarget,
@@ -1456,12 +1458,267 @@ async fn resolve_emby_library_name_via_ancestors(client: &EmbyClient<'_>, item_i
     String::new()
 }
 
+pub struct EmbyCoverFetchOptions<'a> {
+    pub poster_style: &'a str,
+    pub tmdb_api_key: &'a str,
+    pub local_roots: &'a [String],
+}
+
+fn image_content_type_for_ext(ext: &str) -> Option<&'static str> {
+    match ext.to_ascii_lowercase().as_str() {
+        "jpg" | "jpeg" => Some("image/jpeg"),
+        "png" => Some("image/png"),
+        "webp" => Some("image/webp"),
+        _ => None,
+    }
+}
+
+fn is_safe_tmdb_image_path(raw: &str) -> bool {
+    let s = raw.trim();
+    s.starts_with('/')
+        && s.len() >= 4
+        && s.len() <= 128
+        && !s.contains("..")
+        && s.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'/' | b'.' | b'_' | b'-'))
+}
+
+fn try_read_local_cover_bytes(
+    item_path: &str,
+    local_roots: &[String],
+    prefer_backdrop: bool,
+) -> Option<(Vec<u8>, &'static str)> {
+    use std::path::{Path, PathBuf};
+
+    let canon_roots: Vec<PathBuf> = local_roots
+        .iter()
+        .map(|r| r.trim())
+        .filter(|r| !r.is_empty())
+        .filter_map(|r| std::fs::canonicalize(r).ok())
+        .filter(|p| p.is_dir())
+        .collect();
+    if canon_roots.is_empty() {
+        return None;
+    }
+
+    let trimmed = item_path.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+
+    let item_stem_low = Path::new(trimmed)
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .map(|s| s.trim().to_ascii_lowercase())
+        .filter(|s| !s.is_empty());
+
+    let mut candidate_dirs: Vec<PathBuf> = Vec::new();
+    let push_confined_dir = |cand: &Path, out: &mut Vec<PathBuf>| {
+        let Ok(canon) = std::fs::canonicalize(cand) else {
+            return;
+        };
+        if !canon.is_dir() {
+            return;
+        }
+        if canon_roots.iter().any(|root| canon.starts_with(root)) && !out.contains(&canon) {
+            out.push(canon);
+        }
+    };
+
+    let direct_path = Path::new(trimmed);
+    if let Some(parent) = direct_path.parent() {
+        push_confined_dir(parent, &mut candidate_dirs);
+        if let Some(grand) = parent.parent() {
+            push_confined_dir(grand, &mut candidate_dirs);
+        }
+    }
+
+    let norm = trimmed.replace('\\', "/");
+    let norm_segs: Vec<&str> = norm
+        .split('/')
+        .map(str::trim)
+        .filter(|s| {
+            !s.is_empty()
+                && *s != "."
+                && *s != ".."
+                && !(s.len() == 2
+                    && s.as_bytes()[0].is_ascii_alphabetic()
+                    && s.as_bytes()[1] == b':')
+        })
+        .collect();
+    if norm_segs.len() >= 2 {
+        let dir_segs = &norm_segs[..norm_segs.len() - 1];
+        for root_path in &canon_roots {
+            let max_tail = dir_segs.len().min(4);
+            for tail_len in (1..=max_tail).rev() {
+                let mut cand = root_path.clone();
+                for seg in &dir_segs[dir_segs.len() - tail_len..] {
+                    cand.push(seg);
+                }
+                if cand.is_dir() {
+                    push_confined_dir(&cand, &mut candidate_dirs);
+                    if let Some(parent) = cand.parent() {
+                        if parent != root_path.as_path() {
+                            push_confined_dir(parent, &mut candidate_dirs);
+                        }
+                    }
+                    break;
+                }
+            }
+        }
+    }
+
+    let stems: &[&str] = if prefer_backdrop {
+        &["backdrop", "fanart", "landscape", "thumb"]
+    } else {
+        &["poster", "folder", "cover"]
+    };
+
+    for dir in candidate_dirs {
+        let Ok(rd) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        let mut matches: Vec<(usize, String, PathBuf, &'static str)> = Vec::new();
+        for entry in rd.flatten() {
+            let path = entry.path();
+            if !path.is_file() {
+                continue;
+            }
+            let Some(ext) = path.extension().and_then(|s| s.to_str()) else {
+                continue;
+            };
+            let Some(ctype) = image_content_type_for_ext(ext) else {
+                continue;
+            };
+            let Some(stem) = path.file_stem().and_then(|s| s.to_str()) else {
+                continue;
+            };
+            let stem_low = stem.to_ascii_lowercase();
+            if let Some(rank) = stems.iter().position(|&wanted| {
+                stem_low == wanted
+                    || item_stem_low
+                        .as_deref()
+                        .is_some_and(|item_st| stem_low == format!("{}-{}", item_st, wanted))
+            }) {
+                matches.push((rank, stem_low, path, ctype));
+            }
+        }
+        matches.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
+        for (_, _, path, ctype) in matches {
+            let Ok(canon_file) = std::fs::canonicalize(&path) else {
+                continue;
+            };
+            if !canon_roots.iter().any(|root| canon_file.starts_with(root)) {
+                continue;
+            }
+            let Ok(meta) = std::fs::metadata(&canon_file) else {
+                continue;
+            };
+            if meta.len() == 0 || meta.len() > MAX_EMBY_POSTER_BYTES as u64 {
+                continue;
+            }
+            if let Ok(bytes) = std::fs::read(&canon_file) {
+                if !bytes.is_empty() && bytes.len() <= MAX_EMBY_POSTER_BYTES {
+                    return Some((bytes, ctype));
+                }
+            }
+        }
+    }
+    None
+}
+
+async fn fetch_tmdb_cover_bytes(
+    dispatcher: &IntegrationDispatcher,
+    http_client: &reqwest::Client,
+    tmdb_api_key: &str,
+    media_kind: &str,
+    tmdb_id: &str,
+    prefer_backdrop: bool,
+) -> Option<(Vec<u8>, &'static str)> {
+    let key = tmdb_api_key.trim();
+    let tid = tmdb_id.trim();
+    if key.is_empty() || tid.is_empty() || !tid.chars().all(|c| c.is_ascii_digit()) {
+        return None;
+    }
+    let kind = if media_kind.eq_ignore_ascii_case("movie") {
+        "movie"
+    } else {
+        "tv"
+    };
+    let cache_key = format!(
+        "tmdb_cover|{}|{}|{}",
+        kind,
+        tid,
+        if prefer_backdrop {
+            "backdrop"
+        } else {
+            "poster"
+        }
+    );
+    if let Some(hit) = dispatcher.poster_cache.lock().get_fresh(&cache_key) {
+        return Some(hit);
+    }
+
+    let is_bearer_token = key.starts_with("eyJ") || key.len() > 64;
+    let meta_url = format!("https://api.themoviedb.org/3/{}/{}", kind, tid);
+    let mut req = http_client.get(&meta_url).timeout(Duration::from_secs(8));
+    if is_bearer_token {
+        req = req.bearer_auth(key);
+    } else {
+        req = req.query(&[("api_key", key)]);
+    }
+    let resp = req.send().await.ok()?;
+    if !resp.status().is_success() {
+        return None;
+    }
+    let body: serde_json::Value = resp.json().await.ok()?;
+    let backdrop_path = body
+        .get("backdrop_path")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| is_safe_tmdb_image_path(s));
+    let poster_path = body
+        .get("poster_path")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| is_safe_tmdb_image_path(s));
+
+    let image_url = if prefer_backdrop {
+        backdrop_path
+            .map(|p| format!("https://image.tmdb.org/t/p/w1280{}", p))
+            .or_else(|| poster_path.map(|p| format!("https://image.tmdb.org/t/p/w780{}", p)))
+    } else {
+        poster_path
+            .map(|p| format!("https://image.tmdb.org/t/p/w780{}", p))
+            .or_else(|| backdrop_path.map(|p| format!("https://image.tmdb.org/t/p/w1280{}", p)))
+    }?;
+
+    fetch_cached_image_url(dispatcher, http_client, &cache_key, &image_url)
+        .await
+        .ok()
+}
+
 pub(super) async fn enrich_emby_media_card(
     dispatcher: &IntegrationDispatcher,
     servers: &[EmbyServerConfig],
     payload: &serde_json::Value,
     uploaded_image: Option<(Vec<u8>, &'static str)>,
 ) -> EmbyMediaNotifyCard {
+    enrich_emby_media_card_with_options(dispatcher, servers, payload, uploaded_image, None, None)
+        .await
+}
+
+pub(super) async fn enrich_emby_media_card_with_options(
+    dispatcher: &IntegrationDispatcher,
+    servers: &[EmbyServerConfig],
+    payload: &serde_json::Value,
+    uploaded_image: Option<(Vec<u8>, &'static str)>,
+    http_client: Option<&reqwest::Client>,
+    cover_opts: Option<&EmbyCoverFetchOptions<'_>>,
+) -> EmbyMediaNotifyCard {
+    let prefer_backdrop = cover_opts
+        .map(|o| !o.poster_style.trim().eq_ignore_ascii_case("poster"))
+        .unwrap_or(true);
     let srv_opt = servers
         .iter()
         .find(|s| s.enabled && !s.host.trim().is_empty() && !s.api_key.trim().is_empty())
@@ -1476,136 +1733,248 @@ pub(super) async fn enrich_emby_media_card(
         .unwrap_or("");
 
     let (mut card, item_id, series_id) =
-        parse_emby_media_card_from_payload(payload, public_link, uploaded_image);
+        parse_emby_media_card_from_payload(payload, public_link, None);
 
-    let Some(srv) = srv_opt else {
-        return card;
-    };
-    let client = EmbyClient::from_server(dispatcher, srv);
-
-    // Prefer Series metadata for episodes to match Symedia (series TMDB/IMDB/rating/overview/poster).
     let primary_id = if !series_id.is_empty() {
         series_id.as_str()
     } else {
         item_id.as_str()
     };
 
-    let needs_meta = !primary_id.is_empty()
-        && (card.overview.is_empty()
-            || card.rating.is_none()
-            || card.tmdb_id.is_empty()
-            || card.imdb_id.is_empty()
-            || card.item_path.is_empty()
-            || (card.media_kind == "episode" && !series_id.is_empty()));
+    if let Some(srv) = srv_opt {
+        let client = EmbyClient::from_server(dispatcher, srv);
 
-    if needs_meta {
-        if let Some(body) = client
-            .get_json_opt::<serde_json::Value>(
-                "/emby/Items",
-                &[
-                    ("Ids", primary_id),
-                    (
-                        "Fields",
-                        "Overview,ProviderIds,Path,CommunityRating,ProductionYear,MediaSources",
-                    ),
-                ],
-                Duration::from_secs(5),
-            )
-            .await
-        {
-            if let Some(it) = body
-                .get("Items")
-                .and_then(|v| v.as_array())
-                .and_then(|a| a.first())
+        let needs_meta = !primary_id.is_empty()
+            && (card.overview.is_empty()
+                || card.rating.is_none()
+                || card.tmdb_id.is_empty()
+                || card.imdb_id.is_empty()
+                || card.item_path.is_empty()
+                || (card.media_kind == "episode" && !series_id.is_empty()));
+
+        if needs_meta {
+            if let Some(body) = client
+                .get_json_opt::<serde_json::Value>(
+                    "/emby/Items",
+                    &[
+                        ("Ids", primary_id),
+                        (
+                            "Fields",
+                            "Overview,ProviderIds,Path,CommunityRating,ProductionYear,MediaSources",
+                        ),
+                    ],
+                    Duration::from_secs(5),
+                )
+                .await
             {
-                let fetched_overview = it
-                    .get("Overview")
-                    .and_then(|v| v.as_str())
-                    .map(str::trim)
-                    .unwrap_or_default();
-                if !fetched_overview.is_empty()
-                    && (card.overview.is_empty() || !series_id.is_empty())
+                if let Some(it) = body
+                    .get("Items")
+                    .and_then(|v| v.as_array())
+                    .and_then(|a| a.first())
                 {
-                    card.overview = fetched_overview.to_string();
+                    let fetched_overview = it
+                        .get("Overview")
+                        .and_then(|v| v.as_str())
+                        .map(str::trim)
+                        .unwrap_or_default();
+                    if !fetched_overview.is_empty()
+                        && (card.overview.is_empty() || !series_id.is_empty())
+                    {
+                        card.overview = fetched_overview.to_string();
+                    }
+                    if let Some(r) = it.get("CommunityRating").and_then(|v| v.as_f64()) {
+                        if card.rating.is_none() || !series_id.is_empty() {
+                            card.rating = Some(r);
+                        }
+                    }
+                    let fetched_tmdb = provider_id_ci(it, "Tmdb");
+                    if !fetched_tmdb.is_empty()
+                        && (card.tmdb_id.is_empty() || !series_id.is_empty())
+                    {
+                        card.tmdb_id = fetched_tmdb;
+                    }
+                    let fetched_imdb = provider_id_ci(it, "Imdb");
+                    if !fetched_imdb.is_empty()
+                        && (card.imdb_id.is_empty() || !series_id.is_empty())
+                    {
+                        card.imdb_id = fetched_imdb;
+                    }
+                    if card.year.is_none() {
+                        card.year = it
+                            .get("ProductionYear")
+                            .and_then(|v| v.as_u64())
+                            .and_then(|n| u32::try_from(n).ok());
+                    }
+                    if card.item_path.is_empty() {
+                        if let Some(p) = it.get("Path").and_then(|v| v.as_str()) {
+                            card.item_path = p.trim().to_string();
+                        }
+                    }
+                    let mut fetched_specs = extract_media_specs_from_emby_item(it);
+                    fetched_specs.merge_fallback(parse_media_specs(&card.item_path));
+                    let mut cur_specs = ParsedMediaSpecs {
+                        resolution: card.resolution.clone(),
+                        source: card.media_source.clone(),
+                        video_codec: card.video_codec.clone(),
+                        hdr_range: card.hdr_range.clone(),
+                        bit_depth: card.bit_depth.clone(),
+                        audio_codec: card.audio_codec.clone(),
+                        release_group: card.release_group.clone(),
+                        language: card.language.clone(),
+                    };
+                    cur_specs.merge_fallback(fetched_specs);
+                    card.resolution = cur_specs.resolution;
+                    card.media_source = cur_specs.source;
+                    card.video_codec = cur_specs.video_codec;
+                    card.hdr_range = cur_specs.hdr_range;
+                    card.bit_depth = cur_specs.bit_depth;
+                    card.audio_codec = cur_specs.audio_codec;
+                    card.release_group = cur_specs.release_group;
+                    card.language = cur_specs.language;
                 }
-                if let Some(r) = it.get("CommunityRating").and_then(|v| v.as_f64()) {
-                    if card.rating.is_none() || !series_id.is_empty() {
-                        card.rating = Some(r);
+            }
+        }
+
+        if card.library_name.is_empty() && !card.item_path.is_empty() {
+            card.library_name = resolve_emby_library_name(&client, &card.item_path).await;
+        }
+        if card.library_name.is_empty() {
+            for cand in [item_id.as_str(), primary_id] {
+                if !cand.is_empty() {
+                    let name = resolve_emby_library_name_via_ancestors(&client, cand).await;
+                    if !name.is_empty() {
+                        card.library_name = name;
+                        break;
                     }
                 }
-                let fetched_tmdb = provider_id_ci(it, "Tmdb");
-                if !fetched_tmdb.is_empty() && (card.tmdb_id.is_empty() || !series_id.is_empty()) {
-                    card.tmdb_id = fetched_tmdb;
-                }
-                let fetched_imdb = provider_id_ci(it, "Imdb");
-                if !fetched_imdb.is_empty() && (card.imdb_id.is_empty() || !series_id.is_empty()) {
-                    card.imdb_id = fetched_imdb;
-                }
-                if card.year.is_none() {
-                    card.year = it
-                        .get("ProductionYear")
-                        .and_then(|v| v.as_u64())
-                        .and_then(|n| u32::try_from(n).ok());
-                }
-                if card.item_path.is_empty() {
-                    if let Some(p) = it.get("Path").and_then(|v| v.as_str()) {
-                        card.item_path = p.trim().to_string();
-                    }
-                }
-                let mut fetched_specs = extract_media_specs_from_emby_item(it);
-                fetched_specs.merge_fallback(parse_media_specs(&card.item_path));
-                let mut cur_specs = ParsedMediaSpecs {
-                    resolution: card.resolution.clone(),
-                    source: card.media_source.clone(),
-                    video_codec: card.video_codec.clone(),
-                    hdr_range: card.hdr_range.clone(),
-                    bit_depth: card.bit_depth.clone(),
-                    audio_codec: card.audio_codec.clone(),
-                    release_group: card.release_group.clone(),
-                    language: card.language.clone(),
-                };
-                cur_specs.merge_fallback(fetched_specs);
-                card.resolution = cur_specs.resolution;
-                card.media_source = cur_specs.source;
-                card.video_codec = cur_specs.video_codec;
-                card.hdr_range = cur_specs.hdr_range;
-                card.bit_depth = cur_specs.bit_depth;
-                card.audio_codec = cur_specs.audio_codec;
-                card.release_group = cur_specs.release_group;
-                card.language = cur_specs.language;
             }
         }
     }
 
-    if card.library_name.is_empty() && !card.item_path.is_empty() {
-        card.library_name = resolve_emby_library_name(&client, &card.item_path).await;
+    let local_roots_owned: Vec<String> = cover_opts
+        .map(|o| o.local_roots.to_vec())
+        .unwrap_or_default();
+    if !local_roots_owned.is_empty() && !card.item_path.trim().is_empty() {
+        let item_path_owned = card.item_path.clone();
+        if let Ok(Some((bytes, ctype))) = tokio::task::spawn_blocking(move || {
+            try_read_local_cover_bytes(&item_path_owned, &local_roots_owned, prefer_backdrop)
+        })
+        .await
+        {
+            card.poster_bytes = Some(bytes);
+            card.poster_content_type = Some(ctype);
+        }
     }
-    if card.library_name.is_empty() {
-        for cand in [item_id.as_str(), primary_id] {
-            if !cand.is_empty() {
-                let name = resolve_emby_library_name_via_ancestors(&client, cand).await;
-                if !name.is_empty() {
-                    card.library_name = name;
-                    break;
+
+    if card.poster_bytes.is_none() {
+        if let (Some(opts), Some(cli)) = (cover_opts, http_client) {
+            if let Some((bytes, ctype)) = fetch_tmdb_cover_bytes(
+                dispatcher,
+                cli,
+                opts.tmdb_api_key,
+                &card.media_kind,
+                &card.tmdb_id,
+                prefer_backdrop,
+            )
+            .await
+            {
+                card.poster_bytes = Some(bytes);
+                card.poster_content_type = Some(ctype);
+            }
+        }
+    }
+
+    if !prefer_backdrop && card.poster_bytes.is_none() {
+        if let Some((bytes, ctype)) = uploaded_image.as_ref() {
+            if !bytes.is_empty() {
+                card.poster_bytes = Some(bytes.clone());
+                card.poster_content_type = Some(*ctype);
+            }
+        }
+    }
+
+    if card.poster_bytes.is_none() {
+        if let Some(srv) = srv_opt {
+            let variants: &[(&str, u32)] = if prefer_backdrop {
+                &[("Backdrop/0", 1280), ("Thumb", 1280), ("Primary", 780)]
+            } else {
+                &[("Primary", 780), ("Backdrop/0", 1280), ("Thumb", 1280)]
+            };
+            let mut candidate_ids: Vec<&str> = Vec::with_capacity(2);
+            if !primary_id.is_empty() {
+                candidate_ids.push(primary_id);
+            }
+            if !item_id.is_empty() && item_id.as_str() != primary_id {
+                candidate_ids.push(item_id.as_str());
+            }
+            'outer: for &(variant, max_w) in variants {
+                for &candidate_id in &candidate_ids {
+                    if let Ok((bytes, ctype)) =
+                        proxy_emby_image_variant(dispatcher, srv, candidate_id, variant, max_w, 88)
+                            .await
+                    {
+                        if !bytes.is_empty() {
+                            card.poster_bytes = Some(bytes);
+                            card.poster_content_type = Some(ctype);
+                            break 'outer;
+                        }
+                    }
                 }
             }
         }
     }
 
     if card.poster_bytes.is_none() {
-        for candidate_id in [primary_id, item_id.as_str()] {
-            if candidate_id.is_empty() {
-                continue;
-            }
-            if let Ok((bytes, ctype)) = proxy_emby_poster(dispatcher, srv, candidate_id).await {
-                if !bytes.is_empty() {
-                    card.poster_bytes = Some(bytes);
-                    card.poster_content_type = Some(ctype);
-                    break;
-                }
+        if let Some((bytes, ctype)) = uploaded_image {
+            if !bytes.is_empty() {
+                card.poster_bytes = Some(bytes);
+                card.poster_content_type = Some(ctype);
             }
         }
     }
 
     card
+}
+
+#[cfg(test)]
+mod cover_pipeline_tests {
+    use super::try_read_local_cover_bytes;
+
+    #[test]
+    fn test_local_cover_prefers_backdrop_or_poster_and_checks_parent_series_dir() {
+        let tmp = tempfile::tempdir().unwrap();
+        let series_dir = tmp.path().join("Anime").join("Frieren");
+        let season_dir = series_dir.join("Season 01");
+        std::fs::create_dir_all(&season_dir).unwrap();
+        let strm = season_dir.join("ep01.strm");
+        std::fs::write(&strm, "http://example/ep01").unwrap();
+        std::fs::write(series_dir.join("fanart.jpg"), b"BACKDROP_BYTES").unwrap();
+        std::fs::write(series_dir.join("poster.jpg"), b"POSTER_BYTES").unwrap();
+
+        let roots = vec![tmp.path().to_string_lossy().to_string()];
+        std::fs::write(season_dir.join("ep99-thumb.jpg"), b"OTHER_EP_THUMB").unwrap();
+
+        let (bd, bd_ct) = try_read_local_cover_bytes(&strm.to_string_lossy(), &roots, true)
+            .expect("should read parent fanart.jpg and ignore sibling ep99-thumb.jpg");
+        assert_eq!(bd, b"BACKDROP_BYTES");
+        assert_eq!(bd_ct, "image/jpeg");
+
+        let (ps, ps_ct) = try_read_local_cover_bytes(&strm.to_string_lossy(), &roots, false)
+            .expect("should read parent poster.jpg");
+        assert_eq!(ps, b"POSTER_BYTES");
+        assert_eq!(ps_ct, "image/jpeg");
+
+        assert!(
+            try_read_local_cover_bytes(&strm.to_string_lossy(), &[], true).is_none(),
+            "must refuse unconfined reads when local_roots is empty"
+        );
+
+        let (mapped, _) = try_read_local_cover_bytes(
+            "/emby_mount/Anime/Frieren/Season 01/ep01.strm",
+            &roots,
+            true,
+        )
+        .expect("should resolve via local_roots suffix");
+        assert_eq!(mapped, b"BACKDROP_BYTES");
+    }
 }

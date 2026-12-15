@@ -37,12 +37,21 @@ export interface TelegramTopicRouting {
   disable_notification?: boolean | null;
 }
 
+export type TelegramInlineButtonStyle = '' | 'primary' | 'success' | 'danger';
+
+export interface TelegramInlineButtonTemplate {
+  text: string;
+  url: string;
+  style?: TelegramInlineButtonStyle | string;
+}
+
 export interface TelegramSavedTemplate {
   id: string;
   name: string;
   event: string;
   standard_template: string;
   rich_html: string;
+  inline_buttons?: TelegramInlineButtonTemplate[][] | null;
 }
 
 interface TelegramChannelConfig {
@@ -63,8 +72,12 @@ interface TelegramChannelConfig {
   enable_inline_buttons?: boolean;
   parse_mode?: 'rich' | 'standard' | 'html' | 'markdown' | string;
   template_preset?: 'compact' | 'detailed' | 'minimal' | 'emby_card' | string;
+  emby_poster_style?: 'backdrop' | 'poster' | string;
+  tmdb_api_key?: string;
+  clear_tmdb_api_key?: boolean;
   custom_templates?: Record<string, string>;
   custom_rich_templates?: Record<string, string>;
+  custom_inline_buttons?: Record<string, TelegramInlineButtonTemplate[][]>;
   saved_templates?: TelegramSavedTemplate[];
   active_template_ids?: Record<string, string>;
   emby_aggregate_window_secs?: number;

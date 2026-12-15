@@ -11,7 +11,7 @@ import {
   Sparkles,
   Trash2,
 } from 'lucide-react';
-import type { TelegramSavedTemplate } from '../../types';
+import type { TelegramInlineButtonTemplate, TelegramSavedTemplate } from '../../types';
 import { copyToClipboard } from '../../utils/clipboard';
 import {
   FieldInput,
@@ -23,7 +23,7 @@ import {
   inputCls,
 } from '../UiPrimitives';
 import { highlightTelegramTemplate } from './telegramCodeHighlight';
-import { TelegramRichPreview } from './TelegramRichPreview';
+import { TelegramRichPreview, type TelegramPosterStyle } from './TelegramRichPreview';
 import { TelegramTemplateStudioModal } from './TelegramTemplateStudioModal';
 import type { NotifyToastFn, TelegramConfig } from './types';
 import {
@@ -32,9 +32,11 @@ import {
   TELEGRAM_PARSE_MODES,
   TELEGRAM_TEMPLATE_EVENTS,
   TELEGRAM_TEMPLATE_PRESETS,
+  getDefaultInlineButtons,
   getPresetTemplate,
   normalizeTelegramParseMode,
   renderTelegramTemplatePreview,
+  resolveInlineButtonsPreview,
   type TelegramTemplateEventKey,
 } from './telegramTemplateHelpers';
 
@@ -76,11 +78,17 @@ export function TelegramChannelTab({
     () => value.custom_rich_templates ?? {},
     [value.custom_rich_templates]
   );
+  const customInlineButtons = useMemo(
+    () => value.custom_inline_buttons ?? {},
+    [value.custom_inline_buttons]
+  );
   const savedTemplates = useMemo(() => value.saved_templates ?? [], [value.saved_templates]);
   const activeTemplateIds = useMemo(
     () => value.active_template_ids ?? {},
     [value.active_template_ids]
   );
+  const posterStyle: TelegramPosterStyle =
+    value.emby_poster_style === 'poster' ? 'poster' : 'backdrop';
 
   const eventSavedTemplates = useMemo(
     () => savedTemplates.filter((t) => !t.event || t.event === activeEvent),
@@ -114,6 +122,15 @@ export function TelegramChannelTab({
     [effectiveTpl, activeEvent, activeScenario.key]
   );
 
+  const previewButtons = useMemo(() => {
+    const rawRows = customInlineButtons[activeEvent] ?? getDefaultInlineButtons(activeEvent);
+    return resolveInlineButtonsPreview(rawRows, activeEvent, activeScenario.key);
+  }, [customInlineButtons, activeEvent, activeScenario.key]);
+
+  const handlePosterStyleChange = (next: TelegramPosterStyle) => {
+    onChange({ ...value, emby_poster_style: next });
+  };
+
   const openStudioForCurrent = () => {
     setEditingTemplate(activeSavedTemplate);
     setStudioStartBlank(false);
@@ -135,9 +152,11 @@ export function TelegramChannelTab({
   const handleApplyStudio = ({
     standardTemplate,
     richHtml,
+    inlineButtons,
   }: {
     standardTemplate: string;
     richHtml: string;
+    inlineButtons?: TelegramInlineButtonTemplate[][] | null;
   }) => {
     const nextStd = { ...customTemplates };
     if (standardTemplate.trim() === '') {
@@ -151,12 +170,19 @@ export function TelegramChannelTab({
     } else {
       nextRich[activeEvent] = richHtml;
     }
+    const nextButtons = { ...customInlineButtons };
+    if (inlineButtons === null || inlineButtons === undefined) {
+      delete nextButtons[activeEvent];
+    } else {
+      nextButtons[activeEvent] = inlineButtons;
+    }
     const nextActiveIds = { ...activeTemplateIds };
     delete nextActiveIds[activeEvent];
     onChange({
       ...value,
       custom_templates: nextStd,
       custom_rich_templates: nextRich,
+      custom_inline_buttons: nextButtons,
       active_template_ids: nextActiveIds,
     });
     notify?.('success', '已更新当前事件模板草稿（点击右上角「保存配置」生效）');
@@ -168,12 +194,14 @@ export function TelegramChannelTab({
     event,
     standardTemplate,
     richHtml,
+    inlineButtons,
   }: {
     id?: string;
     name: string;
     event: TelegramTemplateEventKey;
     standardTemplate: string;
     richHtml: string;
+    inlineButtons?: TelegramInlineButtonTemplate[][] | null;
   }) => {
     const targetId = id || makeSavedTemplateId();
     const record: TelegramSavedTemplate = {
@@ -182,6 +210,7 @@ export function TelegramChannelTab({
       event,
       standard_template: standardTemplate,
       rich_html: richHtml,
+      inline_buttons: inlineButtons ?? null,
     };
     const exists = savedTemplates.some((t) => t.id === targetId);
     const nextSaved = exists
@@ -189,12 +218,19 @@ export function TelegramChannelTab({
       : [record, ...savedTemplates];
     const nextStd = { ...customTemplates, [event]: standardTemplate };
     const nextRich = { ...customRichTemplates, [event]: richHtml };
+    const nextButtons = { ...customInlineButtons };
+    if (inlineButtons === null || inlineButtons === undefined) {
+      delete nextButtons[event];
+    } else {
+      nextButtons[event] = inlineButtons;
+    }
     const nextActiveIds = { ...activeTemplateIds, [event]: targetId };
     onChange({
       ...value,
       saved_templates: nextSaved,
       custom_templates: nextStd,
       custom_rich_templates: nextRich,
+      custom_inline_buttons: nextButtons,
       active_template_ids: nextActiveIds,
     });
     notify?.('success', `已保存并应用自定义模板「${name}」（点击右上角「保存配置」持久化）`);
@@ -213,10 +249,17 @@ export function TelegramChannelTab({
     } else {
       delete nextRich[activeEvent];
     }
+    const nextButtons = { ...customInlineButtons };
+    if (tpl.inline_buttons) {
+      nextButtons[activeEvent] = tpl.inline_buttons;
+    } else {
+      delete nextButtons[activeEvent];
+    }
     onChange({
       ...value,
       custom_templates: nextStd,
       custom_rich_templates: nextRich,
+      custom_inline_buttons: nextButtons,
       active_template_ids: { ...activeTemplateIds, [activeEvent]: tpl.id },
     });
     notify?.('success', `已切换为我的模板「${tpl.name}」`);
@@ -666,8 +709,11 @@ export function TelegramChannelTab({
                 htmlText={previewHtml}
                 parseMode={parseMode}
                 isEmbyEvent={activeEvent === 'emby_event'}
-                showEmbyButtons={
-                  activeEvent === 'emby_event' && value.enable_inline_buttons !== false
+                showEmbyButtons={value.enable_inline_buttons !== false}
+                inlineButtons={previewButtons}
+                posterStyle={posterStyle}
+                onPosterStyleChange={
+                  activeEvent === 'emby_event' ? handlePosterStyleChange : undefined
                 }
                 scenarioKey={activeScenario.key}
                 posterTitle={
@@ -750,12 +796,49 @@ export function TelegramChannelTab({
                 className={`${inputCls} font-mono text-xs max-w-[140px]`}
               />
             </FormRow>
+            <FormRow
+              label="TMDB API Key"
+              tip="选填：支持 TMDB v3 Key 或 v4 Read Token；填后可不依赖 Emby 刮削直接获取 16:9 高清横版图（留空保留已存密钥）"
+            >
+              <div className="flex items-center gap-2">
+                <div className="flex-1 min-w-0">
+                  <SecretInput
+                    value={value.tmdb_api_key ?? ''}
+                    onChange={(v) =>
+                      onChange({
+                        ...value,
+                        tmdb_api_key: v,
+                        clear_tmdb_api_key: false,
+                      })
+                    }
+                    placeholder="留空则保持已配置密钥或跳过 TMDB"
+                  />
+                </div>
+                <button
+                  type="button"
+                  onClick={() =>
+                    onChange({
+                      ...value,
+                      tmdb_api_key: '',
+                      clear_tmdb_api_key: !value.clear_tmdb_api_key,
+                    })
+                  }
+                  className={`shrink-0 rounded-lg border px-2.5 py-1.5 text-xs font-medium transition-colors ${
+                    value.clear_tmdb_api_key
+                      ? 'border-rose-500/60 bg-rose-500/10 text-rose-600 dark:text-rose-400'
+                      : 'border-border-subtle text-ink-muted hover:text-ink-primary'
+                  }`}
+                >
+                  {value.clear_tmdb_api_key ? '保存时清空' : '清空密钥'}
+                </button>
+              </div>
+            </FormRow>
             <FormRow label="发送选项" group>
               <div className="flex flex-wrap gap-5 pt-1">
                 <Switch
                   checked={value.enable_inline_buttons !== false}
                   onChange={(v) => onChange({ ...value, enable_inline_buttons: v })}
-                  label="Emby 播放/TMDB 内联按钮"
+                  label="底部内联跳转按钮"
                 />
                 <Switch
                   checked={Boolean(value.disable_notification)}
@@ -820,6 +903,7 @@ export function TelegramChannelTab({
         telegramConfig={value}
         editingTemplate={editingTemplate}
         startBlank={studioStartBlank}
+        onPosterStyleChange={handlePosterStyleChange}
         onApply={handleApplyStudio}
         onSaveAsTemplate={handleSaveAsTemplate}
         onClose={() => {

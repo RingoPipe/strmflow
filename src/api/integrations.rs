@@ -770,10 +770,42 @@ async fn handle_emby_inbound_webhook(
     );
 
     if event_name == "library.new" && cfg.emby_webhook.push_library_new_to_notify {
+        let mut local_roots: Vec<String> = st
+            .coord
+            .db
+            .list_tasks()
+            .await
+            .unwrap_or_default()
+            .into_iter()
+            .map(|t| t.strm_output_dir.trim().to_string())
+            .filter(|d| !d.is_empty())
+            .collect();
+        let default_root = cfg.strm_defaults.default_strm_output_root.trim();
+        if !default_root.is_empty() && !local_roots.iter().any(|r| r == default_root) {
+            local_roots.push(default_root.to_string());
+        }
+        local_roots.sort();
+        local_roots.dedup();
+        let cover_opts = crate::integrations::EmbyCoverFetchOptions {
+            poster_style: &cfg.telegram.emby_poster_style,
+            tmdb_api_key: &cfg.telegram.tmdb_api_key,
+            local_roots: &local_roots,
+        };
+        let http_cli = if cfg.telegram.use_google_proxy {
+            st.coord.gdrive.get_client()
+        } else {
+            st.coord.dispatcher.lan_client.clone()
+        };
         let card = st
             .coord
             .dispatcher
-            .enrich_emby_media_card(&cfg.emby_servers, &payload, uploaded_image)
+            .enrich_emby_media_card_with_options(
+                &cfg.emby_servers,
+                &payload,
+                uploaded_image,
+                Some(&http_cli),
+                Some(&cover_opts),
+            )
             .await;
         let should_debounce = cfg.telegram.enabled
             && cfg.telegram.notify_emby_event
@@ -1173,6 +1205,11 @@ async fn test_telegram_template(
             && req.telegram.bot_token.trim().is_empty()
         {
             req.telegram.bot_token = existing.telegram.bot_token;
+        }
+        if req.telegram.clear_tmdb_api_key {
+            req.telegram.tmdb_api_key.clear();
+        } else if req.telegram.tmdb_api_key.trim().is_empty() {
+            req.telegram.tmdb_api_key = existing.telegram.tmdb_api_key;
         }
     }
     let cli = if req.telegram.use_google_proxy {

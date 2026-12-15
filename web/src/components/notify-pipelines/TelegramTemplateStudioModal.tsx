@@ -10,9 +10,11 @@ import {
   FilePlus2,
   FolderPlus,
   HelpCircle,
+  Plus,
   RefreshCw,
   RotateCcw,
   Send,
+  Trash2,
   X,
 } from 'lucide-react';
 import {
@@ -20,23 +22,34 @@ import {
   type TelegramTemplateDiagnostic,
   type TelegramTemplateValidationResult,
 } from '../../api/integrations';
-import type { TelegramSavedTemplate } from '../../types';
+import type { TelegramInlineButtonTemplate, TelegramSavedTemplate } from '../../types';
 import { btnPrimaryCls, btnSecondaryCls, inputCls } from '../UiPrimitives';
 import { highlightTelegramTemplate } from './telegramCodeHighlight';
-import { TelegramRichPreview } from './TelegramRichPreview';
+import { TelegramRichPreview, type TelegramPosterStyle } from './TelegramRichPreview';
 import {
   TELEGRAM_EVENT_SCENARIOS,
   TELEGRAM_EVENT_VARIABLES,
   TELEGRAM_TEMPLATE_EVENTS,
+  cloneInlineButtonRows,
   getBlankTemplate,
+  getDefaultInlineButtons,
   getPresetTemplate,
+  inlineButtonsEqual,
   renderTelegramTemplatePreview,
+  resolveInlineButtonsPreview,
   type TelegramTemplateEventKey,
 } from './telegramTemplateHelpers';
 import type { NotifyToastFn, TelegramConfig } from './types';
 
-type StudioTab = 'standard' | 'rich';
+type StudioTab = 'standard' | 'rich' | 'buttons';
 type StudioViewMode = 'code' | 'split' | 'preview';
+
+const BUTTON_STYLE_OPTIONS: Array<{ value: string; label: string }> = [
+  { value: '', label: '默认' },
+  { value: 'primary', label: '主色蓝' },
+  { value: 'success', label: '成功绿' },
+  { value: 'danger', label: '警示红' },
+];
 
 interface ToolbarAction {
   key: string;
@@ -138,6 +151,7 @@ export function TelegramTemplateStudioModal({
   telegramConfig,
   editingTemplate,
   startBlank = false,
+  onPosterStyleChange,
   onApply,
   onSaveAsTemplate,
   onClose,
@@ -145,17 +159,23 @@ export function TelegramTemplateStudioModal({
 }: {
   open: boolean;
   event: TelegramTemplateEventKey;
-  initialTab: StudioTab;
+  initialTab: 'standard' | 'rich';
   telegramConfig: TelegramConfig;
   editingTemplate?: TelegramSavedTemplate | null;
   startBlank?: boolean;
-  onApply: (next: { standardTemplate: string; richHtml: string }) => void;
+  onPosterStyleChange?: (next: TelegramPosterStyle) => void;
+  onApply: (next: {
+    standardTemplate: string;
+    richHtml: string;
+    inlineButtons?: TelegramInlineButtonTemplate[][] | null;
+  }) => void;
   onSaveAsTemplate?: (next: {
     id?: string;
     name: string;
     event: TelegramTemplateEventKey;
     standardTemplate: string;
     richHtml: string;
+    inlineButtons?: TelegramInlineButtonTemplate[][] | null;
   }) => void;
   onClose: () => void;
   notify?: NotifyToastFn;
@@ -168,15 +188,23 @@ export function TelegramTemplateStudioModal({
 
   const defaultStd = useMemo(() => getPresetTemplate(preset, event, 'standard'), [preset, event]);
   const defaultRich = useMemo(() => getPresetTemplate(preset, event, 'rich'), [preset, event]);
+  const defaultButtons = useMemo(() => getDefaultInlineButtons(event), [event]);
 
   const savedStd = telegramConfig.custom_templates?.[event] ?? '';
   const savedRich = telegramConfig.custom_rich_templates?.[event] ?? '';
 
   const [activeTab, setActiveTab] = useState<StudioTab>(initialTab);
+  const [lastCodeTab, setLastCodeTab] = useState<'standard' | 'rich'>(initialTab);
   const [viewMode, setViewMode] = useState<StudioViewMode>('split');
   const [scenarioKey, setScenarioKey] = useState<string>(scenarios[0]?.key ?? 'single');
   const [stdDraft, setStdDraft] = useState<string>(savedStd || defaultStd);
   const [richDraft, setRichDraft] = useState<string>(savedRich || defaultRich);
+  const [buttonsDraft, setButtonsDraft] = useState<TelegramInlineButtonTemplate[][]>(() =>
+    cloneInlineButtonRows(telegramConfig.custom_inline_buttons?.[event] ?? defaultButtons)
+  );
+  const [posterStyleDraft, setPosterStyleDraft] = useState<TelegramPosterStyle>(
+    telegramConfig.emby_poster_style === 'poster' ? 'poster' : 'backdrop'
+  );
   const [templateName, setTemplateName] = useState<string>(editingTemplate?.name ?? '');
   const [showSaveAsBar, setShowSaveAsBar] = useState(false);
   const [showVarMenu, setShowVarMenu] = useState(false);
@@ -195,20 +223,33 @@ export function TelegramTemplateStudioModal({
   useEffect(() => {
     if (!open) return;
     setActiveTab(initialTab);
+    setLastCodeTab(initialTab);
     setScenarioKey(TELEGRAM_EVENT_SCENARIOS[event][0]?.key ?? 'single');
+    setPosterStyleDraft(telegramConfig.emby_poster_style === 'poster' ? 'poster' : 'backdrop');
     if (editingTemplate) {
       setStdDraft(editingTemplate.standard_template || defaultStd);
       setRichDraft(editingTemplate.rich_html || defaultRich);
+      setButtonsDraft(
+        cloneInlineButtonRows(
+          editingTemplate.inline_buttons ??
+            telegramConfig.custom_inline_buttons?.[event] ??
+            defaultButtons
+        )
+      );
       setTemplateName(editingTemplate.name);
       setShowSaveAsBar(true);
     } else if (startBlank) {
       setStdDraft(getBlankTemplate(event, 'standard'));
       setRichDraft(getBlankTemplate(event, 'rich'));
+      setButtonsDraft(cloneInlineButtonRows(defaultButtons));
       setTemplateName(`${eventMeta.label} · 自定义模板`);
       setShowSaveAsBar(true);
     } else {
       setStdDraft((telegramConfig.custom_templates?.[event] ?? '').trim() || defaultStd);
       setRichDraft((telegramConfig.custom_rich_templates?.[event] ?? '').trim() || defaultRich);
+      setButtonsDraft(
+        cloneInlineButtonRows(telegramConfig.custom_inline_buttons?.[event] ?? defaultButtons)
+      );
       setTemplateName('');
       setShowSaveAsBar(false);
     }
@@ -223,8 +264,11 @@ export function TelegramTemplateStudioModal({
     startBlank,
     defaultStd,
     defaultRich,
+    defaultButtons,
     telegramConfig.custom_templates,
     telegramConfig.custom_rich_templates,
+    telegramConfig.custom_inline_buttons,
+    telegramConfig.emby_poster_style,
   ]);
 
   useEffect(() => {
@@ -287,17 +331,93 @@ export function TelegramTemplateStudioModal({
     };
   }, [open, event, preset, stdDraft, richDraft]);
 
-  const currentCode = activeTab === 'rich' ? richDraft : stdDraft;
+  const previewCodeTab: 'standard' | 'rich' = activeTab === 'buttons' ? lastCodeTab : activeTab;
+  const currentCode = previewCodeTab === 'rich' ? richDraft : stdDraft;
   const setCurrentCode = useCallback(
     (next: string) => {
-      if (activeTab === 'rich') {
+      if (previewCodeTab === 'rich') {
         setRichDraft(next);
       } else {
         setStdDraft(next);
       }
     },
-    [activeTab]
+    [previewCodeTab]
   );
+
+  const handleSelectTab = (tab: StudioTab) => {
+    setActiveTab(tab);
+    if (tab === 'standard' || tab === 'rich') {
+      setLastCodeTab(tab);
+    }
+  };
+
+  const handlePosterStyleSwitch = (next: TelegramPosterStyle) => {
+    setPosterStyleDraft(next);
+    onPosterStyleChange?.(next);
+  };
+
+  const sanitizeButtonsDraft = (
+    rows: TelegramInlineButtonTemplate[][]
+  ): TelegramInlineButtonTemplate[][] =>
+    rows
+      .map((row) =>
+        row
+          .map((btn) => ({
+            text: btn.text.trim(),
+            url: btn.url.trim(),
+            style: (btn.style ?? '').trim(),
+          }))
+          .filter((btn) => btn.text.length > 0 && btn.url.length > 0)
+      )
+      .filter((row) => row.length > 0);
+
+  const addButtonRow = () => {
+    if (buttonsDraft.length >= 8) return;
+    setButtonsDraft((prev) => [
+      ...prev,
+      [
+        {
+          text: '🔗 打开链接',
+          url: event === 'emby_event' ? '{{emby_url}}' : 'https://',
+          style: '',
+        },
+      ],
+    ]);
+  };
+
+  const addButtonInRow = (rowIdx: number) => {
+    setButtonsDraft((prev) =>
+      prev.map((row, idx) =>
+        idx === rowIdx && row.length < 4
+          ? [...row, { text: '新按钮', url: 'https://', style: '' }]
+          : row
+      )
+    );
+  };
+
+  const updateButtonField = (
+    rowIdx: number,
+    btnIdx: number,
+    patch: Partial<TelegramInlineButtonTemplate>
+  ) => {
+    setButtonsDraft((prev) =>
+      prev.map((row, r) =>
+        r === rowIdx ? row.map((btn, b) => (b === btnIdx ? { ...btn, ...patch } : btn)) : row
+      )
+    );
+  };
+
+  const removeButton = (rowIdx: number, btnIdx: number) => {
+    setButtonsDraft((prev) =>
+      prev
+        .map((row, r) => (r === rowIdx ? row.filter((_, b) => b !== btnIdx) : row))
+        .filter((row) => row.length > 0)
+    );
+  };
+
+  const removeButtonRow = (rowIdx: number) => {
+    setButtonsDraft((prev) => prev.filter((_, r) => r !== rowIdx));
+  };
 
   const lineCount = useMemo(() => Math.max(12, currentCode.split('\n').length), [currentCode]);
 
@@ -415,14 +535,23 @@ export function TelegramTemplateStudioModal({
       } else {
         nextCustomRich[event] = richDraft;
       }
+      const cleanedButtons = sanitizeButtonsDraft(buttonsDraft);
+      const nextCustomButtons = { ...(telegramConfig.custom_inline_buttons ?? {}) };
+      if (inlineButtonsEqual(cleanedButtons, defaultButtons)) {
+        delete nextCustomButtons[event];
+      } else {
+        nextCustomButtons[event] = cleanedButtons;
+      }
       const res = await integrationsApi.testTelegramTemplate({
         event,
         scenario,
-        mode: activeTab === 'rich' ? 'rich' : 'standard',
+        mode: previewCodeTab === 'rich' ? 'rich' : 'standard',
         telegram: {
           ...telegramConfig,
+          emby_poster_style: posterStyleDraft,
           custom_templates: nextCustomStd,
           custom_rich_templates: nextCustomRich,
+          custom_inline_buttons: nextCustomButtons,
         },
       });
       notify?.('success', res.message);
@@ -434,6 +563,11 @@ export function TelegramTemplateStudioModal({
   };
 
   const handleResetCurrent = () => {
+    if (activeTab === 'buttons') {
+      setButtonsDraft(cloneInlineButtonRows(defaultButtons));
+      notify?.('info', '已恢复底部按钮默认配置');
+      return;
+    }
     if (activeTab === 'rich') {
       setRichDraft(defaultRich);
     } else {
@@ -445,6 +579,7 @@ export function TelegramTemplateStudioModal({
   const handleStartBlank = () => {
     setStdDraft(getBlankTemplate(event, 'standard'));
     setRichDraft(getBlankTemplate(event, 'rich'));
+    setButtonsDraft(cloneInlineButtonRows(defaultButtons));
     if (!templateName.trim()) {
       setTemplateName(`${eventMeta.label} · 自定义模板`);
     }
@@ -460,12 +595,14 @@ export function TelegramTemplateStudioModal({
       return;
     }
     const cleanName = templateName.trim() || `${eventMeta.label} · 自定义模板`;
+    const cleanedButtons = sanitizeButtonsDraft(buttonsDraft);
     onSaveAsTemplate({
       id: editingTemplate?.id,
       name: cleanName,
       event,
       standardTemplate: stdDraft,
       richHtml: richDraft,
+      inlineButtons: inlineButtonsEqual(cleanedButtons, defaultButtons) ? null : cleanedButtons,
     });
     onClose();
   };
@@ -475,12 +612,16 @@ export function TelegramTemplateStudioModal({
       const total = validation.standard_errors.length + validation.rich_errors.length;
       notify?.('error', `当前模板存在 ${total} 处语法错误，请修正后再保存`);
       if (validation.rich_errors.length > 0 && activeTab !== 'rich') {
-        setActiveTab('rich');
+        handleSelectTab('rich');
       } else if (validation.standard_errors.length > 0 && activeTab !== 'standard') {
-        setActiveTab('standard');
+        handleSelectTab('standard');
       }
       return;
     }
+    const cleanedButtons = sanitizeButtonsDraft(buttonsDraft);
+    const customButtonsValue = inlineButtonsEqual(cleanedButtons, defaultButtons)
+      ? null
+      : cleanedButtons;
     if (editingTemplate && onSaveAsTemplate) {
       onSaveAsTemplate({
         id: editingTemplate.id,
@@ -488,6 +629,7 @@ export function TelegramTemplateStudioModal({
         event,
         standardTemplate: stdDraft,
         richHtml: richDraft,
+        inlineButtons: customButtonsValue,
       });
       onClose();
       return;
@@ -495,15 +637,19 @@ export function TelegramTemplateStudioModal({
     onApply({
       standardTemplate: stdDraft.trim() === defaultStd.trim() ? '' : stdDraft,
       richHtml: richDraft.trim() === defaultRich.trim() ? '' : richDraft,
+      inlineButtons: customButtonsValue,
     });
     onClose();
   };
 
   if (!open) return null;
 
-  const visibleTools = TOOLBAR_ACTIONS.filter((t) => activeTab === 'rich' || !t.richOnly);
+  const visibleTools = TOOLBAR_ACTIONS.filter((t) => previewCodeTab === 'rich' || !t.richOnly);
   const stdCustomized = stdDraft.trim() !== defaultStd.trim();
   const richCustomized = richDraft.trim() !== defaultRich.trim();
+  const buttonsCustomized = !inlineButtonsEqual(sanitizeButtonsDraft(buttonsDraft), defaultButtons);
+  const totalButtonsCount = buttonsDraft.reduce((acc, row) => acc + row.length, 0);
+  const previewButtons = resolveInlineButtonsPreview(buttonsDraft, event, activeScenario.key);
   const totalErrors =
     (validation?.standard_errors.length ?? 0) + (validation?.rich_errors.length ?? 0);
 
@@ -544,7 +690,7 @@ export function TelegramTemplateStudioModal({
           <div className="inline-flex items-center rounded-lg border border-border-subtle bg-surface-canvas p-0.5">
             <button
               type="button"
-              onClick={() => setActiveTab('standard')}
+              onClick={() => handleSelectTab('standard')}
               className={`rounded-md px-3 py-1 text-xs font-medium transition-colors ${
                 activeTab === 'standard'
                   ? 'bg-surface-card text-ink-primary shadow-2xs'
@@ -556,7 +702,7 @@ export function TelegramTemplateStudioModal({
             </button>
             <button
               type="button"
-              onClick={() => setActiveTab('rich')}
+              onClick={() => handleSelectTab('rich')}
               className={`rounded-md px-3 py-1 text-xs font-medium transition-colors ${
                 activeTab === 'rich'
                   ? 'bg-surface-card text-ink-primary shadow-2xs'
@@ -565,6 +711,23 @@ export function TelegramTemplateStudioModal({
             >
               Rich Message
               {richCustomized && <span className="ml-1 text-blue-500">•</span>}
+            </button>
+            <button
+              type="button"
+              onClick={() => handleSelectTab('buttons')}
+              className={`rounded-md px-3 py-1 text-xs font-medium transition-colors ${
+                activeTab === 'buttons'
+                  ? 'bg-surface-card text-ink-primary shadow-2xs'
+                  : 'text-ink-muted hover:text-ink-primary'
+              }`}
+            >
+              底部按钮
+              {totalButtonsCount > 0 && (
+                <span className="ml-1 text-[10.5px] opacity-70 tabular-nums">
+                  ({totalButtonsCount})
+                </span>
+              )}
+              {buttonsCustomized && <span className="ml-0.5 text-blue-500">•</span>}
             </button>
           </div>
 
@@ -639,101 +802,282 @@ export function TelegramTemplateStudioModal({
           </div>
         )}
 
-        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border-subtle px-4 py-2 sm:px-5">
-          <div className="flex flex-wrap items-center gap-1">
-            {visibleTools.map((tool) => (
-              <button
-                key={tool.key}
-                type="button"
-                title={tool.title}
-                onClick={() => applyEditAtCursor(tool)}
-                className="inline-flex h-7 min-w-[28px] items-center justify-center rounded-md border border-transparent px-1.5 font-mono text-xs font-medium text-ink-secondary hover:border-border-subtle hover:bg-surface-subtle hover:text-ink-primary transition-colors"
-              >
-                {tool.label}
-              </button>
-            ))}
+        {activeTab !== 'buttons' && (
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border-subtle px-4 py-2 sm:px-5">
+            <div className="flex flex-wrap items-center gap-1">
+              {visibleTools.map((tool) => (
+                <button
+                  key={tool.key}
+                  type="button"
+                  title={tool.title}
+                  onClick={() => applyEditAtCursor(tool)}
+                  className="inline-flex h-7 min-w-[28px] items-center justify-center rounded-md border border-transparent px-1.5 font-mono text-xs font-medium text-ink-secondary hover:border-border-subtle hover:bg-surface-subtle hover:text-ink-primary transition-colors"
+                >
+                  {tool.label}
+                </button>
+              ))}
 
-            <div className="mx-1 h-4 w-px bg-border-subtle" />
+              <div className="mx-1 h-4 w-px bg-border-subtle" />
 
-            <div className="relative" ref={varMenuRef}>
-              <button
-                type="button"
-                onClick={() => setShowVarMenu((v) => !v)}
-                className="inline-flex h-7 items-center gap-1 rounded-md border border-border-subtle bg-surface-subtle/70 px-2.5 text-xs font-medium text-ink-info hover:border-blue-400/60 transition-colors"
-              >
-                <span className="font-mono">{'{x}'}</span>
-                插入变量
-                <ChevronDown className="h-3 w-3" />
-              </button>
+              <div className="relative" ref={varMenuRef}>
+                <button
+                  type="button"
+                  onClick={() => setShowVarMenu((v) => !v)}
+                  className="inline-flex h-7 items-center gap-1 rounded-md border border-border-subtle bg-surface-subtle/70 px-2.5 text-xs font-medium text-ink-info hover:border-blue-400/60 transition-colors"
+                >
+                  <span className="font-mono">{'{x}'}</span>
+                  插入变量
+                  <ChevronDown className="h-3 w-3" />
+                </button>
 
-              {showVarMenu && (
-                <div className="absolute left-0 top-full z-30 mt-1.5 w-[340px] max-h-[360px] overflow-y-auto rounded-xl border border-border-subtle bg-surface-card p-2 shadow-xl">
-                  <div className="space-y-2.5">
-                    {groupedVariables.map(([groupName, items]) => (
-                      <div key={groupName}>
-                        <div className="px-2 py-1 text-[10.5px] font-semibold uppercase tracking-wider text-ink-muted">
-                          {groupName}
+                {showVarMenu && (
+                  <div className="absolute left-0 top-full z-30 mt-1.5 w-[340px] max-h-[360px] overflow-y-auto rounded-xl border border-border-subtle bg-surface-card p-2 shadow-xl">
+                    <div className="space-y-2.5">
+                      {groupedVariables.map(([groupName, items]) => (
+                        <div key={groupName}>
+                          <div className="px-2 py-1 text-[10.5px] font-semibold uppercase tracking-wider text-ink-muted">
+                            {groupName}
+                          </div>
+                          <div className="space-y-0.5">
+                            {items.map((v) => (
+                              <button
+                                key={v.token}
+                                type="button"
+                                onClick={() => {
+                                  applyEditAtCursor({ insert: v.token });
+                                  setShowVarMenu(false);
+                                }}
+                                className="flex w-full items-start justify-between gap-2 rounded-lg px-2 py-1.5 text-left hover:bg-surface-subtle transition-colors"
+                              >
+                                <div className="min-w-0">
+                                  <div className="text-xs font-medium text-ink-primary">
+                                    {v.label}
+                                  </div>
+                                  <div className="text-[10.5px] text-ink-muted truncate">
+                                    {v.desc}
+                                  </div>
+                                </div>
+                                <code className="shrink-0 rounded bg-surface-canvas px-1.5 py-0.5 font-mono text-[10.5px] text-ink-info">
+                                  {v.token}
+                                </code>
+                              </button>
+                            ))}
+                          </div>
                         </div>
-                        <div className="space-y-0.5">
-                          {items.map((v) => (
+                      ))}
+                    </div>
+                  </div>
+                )}
+              </div>
+            </div>
+
+            <div className="inline-flex items-center rounded-lg border border-border-subtle bg-surface-canvas p-0.5">
+              {(
+                [
+                  { key: 'code', label: '源码', Icon: Code2 },
+                  { key: 'split', label: '分屏', Icon: Columns2 },
+                  { key: 'preview', label: '预览', Icon: Eye },
+                ] as const
+              ).map(({ key, label, Icon }) => (
+                <button
+                  key={key}
+                  type="button"
+                  onClick={() => setViewMode(key)}
+                  className={`inline-flex items-center gap-1 rounded-md px-2.5 py-1 text-xs font-medium transition-colors ${
+                    viewMode === key
+                      ? 'bg-surface-card text-ink-primary shadow-2xs'
+                      : 'text-ink-muted hover:text-ink-primary'
+                  }`}
+                >
+                  <Icon className="h-3 w-3" />
+                  {label}
+                </button>
+              ))}
+            </div>
+          </div>
+        )}
+
+        <div className="flex-1 min-h-0 flex flex-col lg:flex-row overflow-hidden">
+          {viewMode !== 'preview' && activeTab === 'buttons' && (
+            <div
+              className={`flex flex-col min-h-0 min-w-0 ${
+                viewMode === 'split'
+                  ? 'lg:w-[56%] lg:border-r border-border-subtle flex-1'
+                  : 'flex-1'
+              }`}
+            >
+              <div className="flex-1 overflow-y-auto p-4 space-y-3 bg-surface-canvas/50">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <div className="text-xs font-semibold text-ink-primary">
+                      底部内联跳转按钮（Inline Keyboard）
+                    </div>
+                    <div className="text-[11px] text-ink-muted mt-0.5">
+                      支持在文案与链接中引用变量（如 <code>{'{{emby_url}}'}</code>、
+                      <code>{'{{tmdb_url}}'}</code>、<code>{'{{imdb_url}}'}</code>
+                      ）；变量值为空时自动隐藏该按钮。
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      disabled={buttonsDraft.length >= 8}
+                      onClick={addButtonRow}
+                      className="inline-flex items-center gap-1 rounded-lg border border-border-subtle bg-surface-card px-2.5 py-1 text-xs font-medium text-ink-primary hover:border-blue-400/60 disabled:opacity-45 transition-colors"
+                    >
+                      <Plus className="h-3.5 w-3.5" />
+                      添加一行
+                    </button>
+                  </div>
+                </div>
+
+                {telegramConfig.enable_inline_buttons === false && (
+                  <div className="rounded-lg border border-amber-400/40 bg-amber-500/10 px-3 py-2 text-[11.5px] text-amber-700 dark:text-amber-300">
+                    当前通道的「内联按钮」总开关处于关闭状态，请在通道页高级选项中开启后才会随通知下发。
+                  </div>
+                )}
+
+                {buttonsDraft.length === 0 ? (
+                  <div className="rounded-xl border border-dashed border-border-subtle bg-surface-card/60 px-4 py-8 text-center space-y-2">
+                    <div className="text-xs text-ink-muted">
+                      当前事件未配置底部按钮（发送消息时不附带按钮）。
+                    </div>
+                    <button
+                      type="button"
+                      onClick={addButtonRow}
+                      className="inline-flex items-center gap-1 rounded-lg bg-blue-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-blue-700 transition-colors"
+                    >
+                      <Plus className="h-3.5 w-3.5" />
+                      添加第一行按钮
+                    </button>
+                  </div>
+                ) : (
+                  <div className="space-y-3">
+                    {buttonsDraft.map((row, rowIdx) => (
+                      <div
+                        key={`edit-row-${rowIdx}`}
+                        className="rounded-xl border border-border-subtle bg-surface-card p-3 space-y-2.5"
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-[11px] font-semibold text-ink-muted">
+                            第 {rowIdx + 1} 行（{row.length} / 4）
+                          </span>
+                          <div className="flex items-center gap-2">
+                            {row.length < 4 && (
+                              <button
+                                type="button"
+                                onClick={() => addButtonInRow(rowIdx)}
+                                className="inline-flex items-center gap-1 text-[11px] font-medium text-ink-info hover:underline"
+                              >
+                                <Plus className="h-3 w-3" />
+                                同行加按钮
+                              </button>
+                            )}
                             <button
-                              key={v.token}
                               type="button"
-                              onClick={() => {
-                                applyEditAtCursor({ insert: v.token });
-                                setShowVarMenu(false);
-                              }}
-                              className="flex w-full items-start justify-between gap-2 rounded-lg px-2 py-1.5 text-left hover:bg-surface-subtle transition-colors"
+                              onClick={() => removeButtonRow(rowIdx)}
+                              className="inline-flex items-center gap-0.5 text-[11px] text-ink-muted hover:text-rose-600 dark:hover:text-rose-400"
                             >
-                              <div className="min-w-0">
-                                <div className="text-xs font-medium text-ink-primary">
-                                  {v.label}
-                                </div>
-                                <div className="text-[10.5px] text-ink-muted truncate">
-                                  {v.desc}
-                                </div>
-                              </div>
-                              <code className="shrink-0 rounded bg-surface-canvas px-1.5 py-0.5 font-mono text-[10.5px] text-ink-info">
-                                {v.token}
-                              </code>
+                              <Trash2 className="h-3 w-3" />
+                              删行
                             </button>
+                          </div>
+                        </div>
+
+                        <div className="space-y-2">
+                          {row.map((btn, btnIdx) => (
+                            <div
+                              key={`edit-btn-${rowIdx}-${btnIdx}`}
+                              className="rounded-lg border border-border-subtle/80 bg-surface-subtle/40 p-2.5 space-y-2"
+                            >
+                              <div className="grid grid-cols-1 sm:grid-cols-[1fr_1.4fr_auto] gap-2 items-center">
+                                <input
+                                  type="text"
+                                  aria-label={`第 ${rowIdx + 1} 行按钮 ${btnIdx + 1} 文字`}
+                                  value={btn.text}
+                                  onChange={(e) =>
+                                    updateButtonField(rowIdx, btnIdx, { text: e.target.value })
+                                  }
+                                  placeholder="按钮文字（支持 Emoji）"
+                                  className={`${inputCls} h-8 text-xs`}
+                                />
+                                <input
+                                  type="text"
+                                  aria-label={`第 ${rowIdx + 1} 行按钮 ${btnIdx + 1} 链接`}
+                                  value={btn.url}
+                                  onChange={(e) =>
+                                    updateButtonField(rowIdx, btnIdx, { url: e.target.value })
+                                  }
+                                  placeholder="https://... 或 {{emby_url}}"
+                                  className={`${inputCls} h-8 font-mono text-xs`}
+                                />
+                                <button
+                                  type="button"
+                                  onClick={() => removeButton(rowIdx, btnIdx)}
+                                  title="删除该按钮"
+                                  aria-label={`删除第 ${rowIdx + 1} 行按钮 ${btnIdx + 1}`}
+                                  className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-border-subtle text-ink-muted hover:border-rose-400/50 hover:text-rose-600 dark:hover:text-rose-400 transition-colors"
+                                >
+                                  <Trash2 className="h-3.5 w-3.5" />
+                                </button>
+                              </div>
+
+                              <div className="flex flex-wrap items-center justify-between gap-2">
+                                <div className="inline-flex items-center gap-1 text-[11px]">
+                                  <span className="text-ink-muted mr-1">配色</span>
+                                  {BUTTON_STYLE_OPTIONS.map((opt) => (
+                                    <button
+                                      key={opt.value || 'default'}
+                                      type="button"
+                                      onClick={() =>
+                                        updateButtonField(rowIdx, btnIdx, { style: opt.value })
+                                      }
+                                      className={`rounded-md border px-2 py-0.5 text-[11px] font-medium transition-colors ${
+                                        (btn.style ?? '') === opt.value
+                                          ? 'border-blue-500/60 bg-blue-500/12 text-ink-info'
+                                          : 'border-border-subtle bg-surface-card text-ink-muted hover:text-ink-primary'
+                                      }`}
+                                    >
+                                      {opt.label}
+                                    </button>
+                                  ))}
+                                </div>
+
+                                {event === 'emby_event' && (
+                                  <div className="flex flex-wrap items-center gap-1 text-[10.5px]">
+                                    {(
+                                      [
+                                        { label: 'Emby 播放', token: '{{emby_url}}' },
+                                        { label: 'TMDB', token: '{{tmdb_url}}' },
+                                        { label: 'IMDb', token: '{{imdb_url}}' },
+                                      ] as const
+                                    ).map((chip) => (
+                                      <button
+                                        key={chip.token}
+                                        type="button"
+                                        onClick={() =>
+                                          updateButtonField(rowIdx, btnIdx, { url: chip.token })
+                                        }
+                                        className="rounded border border-border-subtle bg-surface-card px-1.5 py-0.5 text-ink-secondary hover:border-blue-400/60 hover:text-ink-primary transition-colors"
+                                      >
+                                        填入 {chip.label}
+                                      </button>
+                                    ))}
+                                  </div>
+                                )}
+                              </div>
+                            </div>
                           ))}
                         </div>
                       </div>
                     ))}
                   </div>
-                </div>
-              )}
+                )}
+              </div>
             </div>
-          </div>
+          )}
 
-          <div className="inline-flex items-center rounded-lg border border-border-subtle bg-surface-canvas p-0.5">
-            {(
-              [
-                { key: 'code', label: '源码', Icon: Code2 },
-                { key: 'split', label: '分屏', Icon: Columns2 },
-                { key: 'preview', label: '预览', Icon: Eye },
-              ] as const
-            ).map(({ key, label, Icon }) => (
-              <button
-                key={key}
-                type="button"
-                onClick={() => setViewMode(key)}
-                className={`inline-flex items-center gap-1 rounded-md px-2.5 py-1 text-xs font-medium transition-colors ${
-                  viewMode === key
-                    ? 'bg-surface-card text-ink-primary shadow-2xs'
-                    : 'text-ink-muted hover:text-ink-primary'
-                }`}
-              >
-                <Icon className="h-3 w-3" />
-                {label}
-              </button>
-            ))}
-          </div>
-        </div>
-
-        <div className="flex-1 min-h-0 flex flex-col lg:flex-row overflow-hidden">
-          {viewMode !== 'preview' && (
+          {viewMode !== 'preview' && activeTab !== 'buttons' && (
             <div
               className={`flex flex-col min-h-0 min-w-0 ${
                 viewMode === 'split'
@@ -873,18 +1217,19 @@ export function TelegramTemplateStudioModal({
                   ))}
                 </div>
                 <span className="text-[11px] font-medium text-ink-muted">
-                  {activeTab === 'rich' ? 'Telegram Rich 预览' : '普通消息 HTML 预览'}
+                  {previewCodeTab === 'rich' ? 'Telegram Rich 预览' : '普通消息 HTML 预览'}
                 </span>
               </div>
 
               <div className="flex-1 overflow-y-auto p-4">
                 <TelegramRichPreview
                   htmlText={livePreviewHtml}
-                  parseMode={activeTab === 'rich' ? 'rich' : 'standard'}
+                  parseMode={previewCodeTab === 'rich' ? 'rich' : 'standard'}
                   isEmbyEvent={event === 'emby_event'}
-                  showEmbyButtons={
-                    event === 'emby_event' && (telegramConfig.enable_inline_buttons ?? true)
-                  }
+                  showEmbyButtons={telegramConfig.enable_inline_buttons !== false}
+                  inlineButtons={previewButtons}
+                  posterStyle={posterStyleDraft}
+                  onPosterStyleChange={event === 'emby_event' ? handlePosterStyleSwitch : undefined}
                   scenarioKey={activeScenario.key}
                   posterTitle={
                     activeScenario.sampleVars.header_name || activeScenario.sampleVars.title

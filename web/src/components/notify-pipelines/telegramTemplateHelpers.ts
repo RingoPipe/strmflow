@@ -788,6 +788,7 @@ export const TELEGRAM_EVENT_SCENARIOS: Record<TelegramTemplateEventKey, Telegram
         item_path:
           '/media/Anime/葬送的芙莉莲 (2023)/Season 1/[NC-Raws] 葬送的芙莉莲 - 09 [Baha][WEB-DL][1080p][HEVC 10bit][AAC].strm',
         public_link: 'https://emby.example.com/web/index.html#!/item?id=102488',
+        emby_url: 'https://emby.example.com/web/index.html#!/item?id=102488',
         play_url: 'https://emby.example.com/web/index.html#!/item?id=102488',
         poster_html: '<img src="tg://photo?id=poster" alt="海报"/>',
         timestamp: '2026-12-15 09:40:05',
@@ -842,6 +843,7 @@ export const TELEGRAM_EVENT_SCENARIOS: Record<TelegramTemplateEventKey, Telegram
         item_path:
           '/media/Movies/铃芽之旅 (2022)/Suzume.2022.2160p.UHD.BluRay.REMUX.HEVC.DoVi.TrueHD.Atmos-WiKi.strm',
         public_link: 'https://emby.example.com/web/index.html#!/item?id=204899',
+        emby_url: 'https://emby.example.com/web/index.html#!/item?id=204899',
         play_url: 'https://emby.example.com/web/index.html#!/item?id=204899',
         poster_html: '<img src="tg://photo?id=poster" alt="海报"/>',
         timestamp: '2026-12-15 09:40:05',
@@ -1078,4 +1080,83 @@ export function renderTelegramTemplatePreview(
     }
   );
   return resolved.replace(/\n{3,}/g, '\n\n').trim();
+}
+
+export interface PreviewInlineButton {
+  text: string;
+  url: string;
+  style?: string;
+}
+
+export function getDefaultInlineButtons(event: TelegramTemplateEventKey): PreviewInlineButton[][] {
+  if (event === 'emby_event') {
+    return [
+      [{ text: '▶️ 在 Emby 中播放', url: '{{emby_url}}', style: 'primary' }],
+      [
+        { text: '🎬 TMDB', url: '{{tmdb_url}}', style: '' },
+        { text: '🎞️ IMDb', url: '{{imdb_url}}', style: '' },
+      ],
+    ];
+  }
+  return [];
+}
+
+export function cloneInlineButtonRows(rows: PreviewInlineButton[][]): PreviewInlineButton[][] {
+  return rows.map((row) => row.map((btn) => ({ ...btn, style: btn.style ?? '' })));
+}
+
+export function inlineButtonsEqual(
+  a: PreviewInlineButton[][],
+  b: PreviewInlineButton[][]
+): boolean {
+  if (a.length !== b.length) return false;
+  return a.every((rowA, ri) => {
+    const rowB = b[ri];
+    if (rowA.length !== rowB.length) return false;
+    return rowA.every(
+      (btnA, bi) =>
+        btnA.text.trim() === rowB[bi].text.trim() &&
+        btnA.url.trim() === rowB[bi].url.trim() &&
+        (btnA.style ?? '').trim() === (rowB[bi].style ?? '').trim()
+    );
+  });
+}
+
+function interpolateRawVars(tpl: string, vars: Record<string, string>): string {
+  return tpl.replace(/\{\{\s*([a-zA-Z0-9_]+)\s*\}\}/g, (_m, key: string) => vars[key] ?? '');
+}
+
+export function resolveInlineButtonsPreview(
+  rows: PreviewInlineButton[][],
+  event: TelegramTemplateEventKey,
+  scenarioKey?: string
+): PreviewInlineButton[][] {
+  const scenarios = TELEGRAM_EVENT_SCENARIOS[event];
+  const scenario = scenarios.find((s) => s.key === scenarioKey) ?? scenarios[0];
+  const vars = scenario.sampleVars;
+  const out: PreviewInlineButton[][] = [];
+  for (const row of rows.slice(0, 8)) {
+    const renderedRow: PreviewInlineButton[] = [];
+    for (const btn of row.slice(0, 4)) {
+      const text = interpolateRawVars(btn.text, vars).trim();
+      const url = interpolateRawVars(btn.url, vars).trim();
+      if (!text || !url || /\s/.test(url)) continue;
+      let validUrl = false;
+      try {
+        const parsed = new URL(url);
+        validUrl =
+          parsed.protocol === 'tg:' ||
+          ((parsed.protocol === 'https:' || parsed.protocol === 'http:') &&
+            parsed.hostname.length > 0);
+      } catch {
+        validUrl = false;
+      }
+      if (!validUrl) continue;
+      renderedRow.push({ text, url, style: btn.style ?? '' });
+    }
+    if (renderedRow.length > 0) {
+      out.push(renderedRow);
+    }
+  }
+  return out;
 }

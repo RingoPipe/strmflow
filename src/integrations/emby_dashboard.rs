@@ -501,6 +501,135 @@ pub(super) async fn proxy_emby_poster_cached(
     proxy_emby_poster_with_options(dispatcher, srv, item_id, tag, prefer_webp).await
 }
 
+pub(super) async fn proxy_emby_image_variant(
+    dispatcher: &IntegrationDispatcher,
+    srv: &EmbyServerConfig,
+    item_id: &str,
+    variant: &str,
+    max_width: u32,
+    quality: u32,
+) -> Result<(Vec<u8>, &'static str)> {
+    if item_id.is_empty()
+        || !item_id
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+    {
+        bail!("非法 Emby ItemId");
+    }
+    let clean_variant = match variant {
+        "Backdrop/0" | "Thumb" | "Primary" => variant,
+        other => bail!("不支持的 Emby 图片类型: {}", other),
+    };
+    let base_host = normalize_base_url(&srv.host);
+    let target_url = format!(
+        "{}/emby/Items/{}/Images/{}",
+        base_host, item_id, clean_variant
+    );
+    dispatcher.validate_outbound_url(&target_url)?;
+
+    let cache_key = format!(
+        "emby_img|{}|{}|{}|{}|{}|{}",
+        srv.id, base_host, item_id, clean_variant, max_width, quality
+    );
+    if let Some(hit) = dispatcher.poster_cache.lock().get_fresh(&cache_key) {
+        return Ok(hit);
+    }
+
+    let client = EmbyClient::from_server(dispatcher, srv);
+    let path = format!("/emby/Items/{}/Images/{}", item_id, clean_variant);
+    let max_w_str = max_width.to_string();
+    let qual_str = quality.to_string();
+    let query = vec![
+        ("maxWidth", max_w_str.as_str()),
+        ("quality", qual_str.as_str()),
+    ];
+    let mut resp = client
+        .get(&path, &query, Some(Duration::from_secs(10)))
+        .await?;
+    if !resp.status().is_success() {
+        bail!("Emby {} 拉取失败 HTTP {}", clean_variant, resp.status());
+    }
+    let mut ctype_headers = resp.headers().get_all(reqwest::header::CONTENT_TYPE).iter();
+    let first_ctype = ctype_headers.next();
+    if ctype_headers.next().is_some() {
+        bail!("Emby 图片返回多个 Content-Type 响应头");
+    }
+    let ctype = validate_poster_content_type(first_ctype.and_then(|v| v.to_str().ok()))?;
+    if let Some(content_len) = resp.content_length() {
+        if content_len > MAX_EMBY_POSTER_BYTES as u64 {
+            bail!("Emby 图片响应体过大 ({} bytes)", content_len);
+        }
+    }
+    let initial_cap = resp
+        .content_length()
+        .map(|len| (len as usize).min(128 * 1024))
+        .unwrap_or(0);
+    let mut bytes = Vec::with_capacity(initial_cap);
+    while let Some(chunk) = resp.chunk().await.map_err(|e| e.without_url())? {
+        if bytes.len().saturating_add(chunk.len()) > MAX_EMBY_POSTER_BYTES {
+            bail!("Emby 图片响应体超过大小限制");
+        }
+        bytes.extend_from_slice(&chunk);
+    }
+    if bytes.is_empty() {
+        bail!("Emby {} 返回空图片", clean_variant);
+    }
+    dispatcher
+        .poster_cache
+        .lock()
+        .insert(cache_key, bytes.clone(), ctype);
+    Ok((bytes, ctype))
+}
+
+pub(super) async fn fetch_cached_image_url(
+    dispatcher: &IntegrationDispatcher,
+    client: &reqwest::Client,
+    cache_key: &str,
+    url: &str,
+) -> Result<(Vec<u8>, &'static str)> {
+    if let Some(hit) = dispatcher.poster_cache.lock().get_fresh(cache_key) {
+        return Ok(hit);
+    }
+    let mut resp = client
+        .get(url)
+        .timeout(Duration::from_secs(10))
+        .send()
+        .await
+        .map_err(|e| anyhow::anyhow!("远端图片请求失败: {}", e.without_url()))?;
+    if !resp.status().is_success() {
+        bail!("远端图片 HTTP {}", resp.status());
+    }
+    let ctype = validate_poster_content_type(
+        resp.headers()
+            .get(reqwest::header::CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok()),
+    )?;
+    if let Some(content_len) = resp.content_length() {
+        if content_len > MAX_EMBY_POSTER_BYTES as u64 {
+            bail!("远端图片过大 ({} bytes)", content_len);
+        }
+    }
+    let mut bytes = Vec::with_capacity(
+        resp.content_length()
+            .map(|l| (l as usize).min(128 * 1024))
+            .unwrap_or(0),
+    );
+    while let Some(chunk) = resp.chunk().await.map_err(|e| e.without_url())? {
+        if bytes.len().saturating_add(chunk.len()) > MAX_EMBY_POSTER_BYTES {
+            bail!("远端图片超过大小限制");
+        }
+        bytes.extend_from_slice(&chunk);
+    }
+    if bytes.is_empty() {
+        bail!("远端图片为空");
+    }
+    dispatcher
+        .poster_cache
+        .lock()
+        .insert(cache_key.to_string(), bytes.clone(), ctype);
+    Ok((bytes, ctype))
+}
+
 async fn proxy_emby_poster_with_options(
     dispatcher: &IntegrationDispatcher,
     srv: &EmbyServerConfig,

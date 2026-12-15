@@ -252,6 +252,8 @@ pub(super) fn redact_config(mut cfg: AppConfig) -> AppConfig {
     cfg.google.proxy_url = redact_proxy_url(&cfg.google.proxy_url);
     cfg.emby_webhook.callback_secret.clear();
     cfg.telegram.bot_token.clear();
+    cfg.telegram.tmdb_api_key.clear();
+    cfg.telegram.clear_tmdb_api_key = false;
     cfg.wechat.appsecret.clear();
     cfg.wechat.bot_webhook_key.clear();
     redact_sensitive_headers(&mut cfg.custom_notify.headers);
@@ -384,6 +386,12 @@ fn prepare_preserved_config_secrets(
     {
         incoming.telegram.bot_token = existing.telegram.bot_token.clone();
     }
+    if incoming.telegram.clear_tmdb_api_key {
+        incoming.telegram.tmdb_api_key.clear();
+    } else if incoming.telegram.tmdb_api_key.trim().is_empty() {
+        incoming.telegram.tmdb_api_key = existing.telegram.tmdb_api_key.clone();
+    }
+    incoming.telegram.clear_tmdb_api_key = false;
     if wechat_origin_matches(&incoming.wechat.proxy_url, &existing.wechat.proxy_url) {
         if incoming.wechat.appsecret.trim().is_empty() {
             incoming.wechat.appsecret = existing.wechat.appsecret.clone();

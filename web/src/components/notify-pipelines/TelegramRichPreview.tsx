@@ -5,16 +5,21 @@ import {
   ChevronRight,
   Monitor,
   Moon,
+  RectangleHorizontal,
+  RectangleVertical,
   Smartphone,
   Sun,
 } from 'lucide-react';
-import type { TelegramRenderMode } from './telegramTemplateHelpers';
+import type { PreviewInlineButton, TelegramRenderMode } from './telegramTemplateHelpers';
 
+const FRIEREN_BACKDROP_URL = 'https://image.tmdb.org/t/p/w1280/rBOnrVlck7BIlGeWVlzYiZeg4l2.jpg';
+const SUZUME_BACKDROP_URL = 'https://image.tmdb.org/t/p/w1280/4tdV5AeojEdbvn6VpeQrbuDlmzs.jpg';
 const FRIEREN_POSTER_URL = 'https://image.tmdb.org/t/p/w780/dqZENchTd7lp5zht7BdlqM7RBhD.jpg';
 const SUZUME_POSTER_URL = 'https://image.tmdb.org/t/p/w780/vIeu8WysZrTSFb2uhPViKjX9EcC.jpg';
 
 export type TelegramPreviewDevice = 'desktop' | 'mobile';
 export type TelegramPreviewTheme = 'auto' | 'dark' | 'light';
+export type TelegramPosterStyle = 'backdrop' | 'poster';
 
 function sanitizePreviewHref(raw: string): string {
   const trimmed = raw.trim();
@@ -656,6 +661,9 @@ export function TelegramRichPreview({
   parseMode,
   isEmbyEvent,
   showEmbyButtons,
+  inlineButtons,
+  posterStyle = 'backdrop',
+  onPosterStyleChange,
   scenarioKey,
   compact = false,
   showToolbar = true,
@@ -665,6 +673,9 @@ export function TelegramRichPreview({
   parseMode: TelegramRenderMode;
   isEmbyEvent: boolean;
   showEmbyButtons: boolean;
+  inlineButtons?: PreviewInlineButton[][];
+  posterStyle?: TelegramPosterStyle;
+  onPosterStyleChange?: (next: TelegramPosterStyle) => void;
   scenarioKey?: string;
   posterTitle?: string;
   compact?: boolean;
@@ -673,16 +684,39 @@ export function TelegramRichPreview({
 }) {
   const [device, setDevice] = useState<TelegramPreviewDevice>('desktop');
   const [previewTheme, setPreviewTheme] = useState<TelegramPreviewTheme>('auto');
-  const [posterFailed, setPosterFailed] = useState(false);
+  const [failedPosterUrl, setFailedPosterUrl] = useState<string | null>(null);
 
   const prefersDark =
     typeof document !== 'undefined' && document.documentElement.classList.contains('dark');
   const isDark = previewTheme === 'dark' ? true : previewTheme === 'light' ? false : prefersDark;
 
+  const isBackdrop = posterStyle !== 'poster';
+
   const resolvedPosterUrl = useMemo<string | null>(() => {
-    if (!isEmbyEvent || posterFailed) return null;
-    return scenarioKey === 'movie' ? SUZUME_POSTER_URL : FRIEREN_POSTER_URL;
-  }, [isEmbyEvent, posterFailed, scenarioKey]);
+    if (!isEmbyEvent) return null;
+    const candidate =
+      scenarioKey === 'movie'
+        ? isBackdrop
+          ? SUZUME_BACKDROP_URL
+          : SUZUME_POSTER_URL
+        : isBackdrop
+          ? FRIEREN_BACKDROP_URL
+          : FRIEREN_POSTER_URL;
+    return failedPosterUrl === candidate ? null : candidate;
+  }, [isEmbyEvent, isBackdrop, failedPosterUrl, scenarioKey]);
+
+  const effectiveButtonRows = useMemo<PreviewInlineButton[][]>(() => {
+    if (!showEmbyButtons) return [];
+    if (inlineButtons !== undefined) return inlineButtons;
+    if (!isEmbyEvent) return [];
+    return [
+      [{ text: '▶️ 在 Emby 中播放', url: '#', style: 'primary' }],
+      [
+        { text: '🎬 TMDB', url: '#', style: '' },
+        { text: '🎞️ IMDb', url: '#', style: '' },
+      ],
+    ];
+  }, [showEmbyButtons, inlineButtons, isEmbyEvent]);
 
   const showTopPoster = Boolean(resolvedPosterUrl && isEmbyEvent);
 
@@ -764,6 +798,46 @@ export function TelegramRichPreview({
           </div>
 
           <div className="flex items-center gap-1.5">
+            {isEmbyEvent && onPosterStyleChange && (
+              <div
+                className={`inline-flex items-center rounded-lg border p-0.5 text-[11px] ${
+                  isDark
+                    ? 'border-white/10 bg-[#182433]/90 text-slate-300'
+                    : 'border-slate-900/10 bg-white/75 text-slate-600'
+                }`}
+              >
+                <button
+                  type="button"
+                  onClick={() => onPosterStyleChange('backdrop')}
+                  title="16:9 横版背景优先（全宽无黑边）"
+                  className={`inline-flex items-center gap-1 rounded-md px-2 py-0.5 font-medium transition-colors ${
+                    isBackdrop
+                      ? isDark
+                        ? 'bg-white/15 text-white'
+                        : 'bg-white text-slate-900 shadow-2xs'
+                      : 'opacity-75 hover:opacity-100'
+                  }`}
+                >
+                  <RectangleHorizontal className="h-3 w-3" />
+                  横版
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onPosterStyleChange('poster')}
+                  title="2:3 竖版海报优先"
+                  className={`inline-flex items-center gap-1 rounded-md px-2 py-0.5 font-medium transition-colors ${
+                    !isBackdrop
+                      ? isDark
+                        ? 'bg-white/15 text-white'
+                        : 'bg-white text-slate-900 shadow-2xs'
+                      : 'opacity-75 hover:opacity-100'
+                  }`}
+                >
+                  <RectangleVertical className="h-3 w-3" />
+                  竖版
+                </button>
+              </div>
+            )}
             <button
               type="button"
               onClick={() => setPreviewTheme(isDark ? 'light' : 'dark')}
@@ -794,20 +868,30 @@ export function TelegramRichPreview({
           }`}
         >
           {showTopPoster && resolvedPosterUrl && (
-            <div className="relative h-[220px] w-full overflow-hidden bg-slate-900">
-              <img
-                src={resolvedPosterUrl}
-                alt=""
-                aria-hidden="true"
-                referrerPolicy="no-referrer"
-                className="pointer-events-none absolute inset-0 h-full w-full scale-110 object-cover opacity-65 blur-xl"
-              />
+            <div
+              className={`relative w-full overflow-hidden bg-slate-900 ${
+                isBackdrop ? 'aspect-video' : 'h-[220px]'
+              }`}
+            >
+              {!isBackdrop && (
+                <img
+                  src={resolvedPosterUrl}
+                  alt=""
+                  aria-hidden="true"
+                  referrerPolicy="no-referrer"
+                  className="pointer-events-none absolute inset-0 h-full w-full scale-110 object-cover opacity-65 blur-xl"
+                />
+              )}
               <img
                 src={resolvedPosterUrl}
                 alt="Emby 媒体封面预览"
                 referrerPolicy="no-referrer"
-                onError={() => setPosterFailed(true)}
-                className="relative z-10 mx-auto block h-full w-auto max-w-full object-contain"
+                onError={() => setFailedPosterUrl(resolvedPosterUrl)}
+                className={
+                  isBackdrop
+                    ? 'block h-full w-full object-cover'
+                    : 'relative z-10 mx-auto block h-full w-auto max-w-full object-contain'
+                }
               />
             </div>
           )}
@@ -834,40 +918,45 @@ export function TelegramRichPreview({
           </div>
         </div>
 
-        {showEmbyButtons && (
+        {effectiveButtonRows.length > 0 && (
           <div className="space-y-1.5">
-            <div
-              className={`relative rounded-[11px] px-3 py-1.5 text-center text-[11.5px] font-medium backdrop-blur-xs transition-colors ${
-                isDark
-                  ? 'border border-[#5aa2e0]/30 bg-[#254b70]/90 text-[#e8f4ff]'
-                  : 'border border-[#2481cc]/25 bg-[#2481cc]/90 text-white shadow-[0_2px_8px_rgba(36,129,204,0.22)]'
-              }`}
-            >
-              <span>▶️ 在 Emby 中播放</span>
-              <ArrowUpRight className="absolute right-2 top-2 h-3 w-3 opacity-70" />
-            </div>
-            <div className="grid grid-cols-2 gap-1.5">
+            {effectiveButtonRows.map((row, rowIdx) => (
               <div
-                className={`relative rounded-[11px] px-2.5 py-1.5 text-center text-[11.5px] font-medium backdrop-blur-xs ${
-                  isDark
-                    ? 'border border-white/[0.08] bg-[#1d2c3d]/90 text-[#dbe8f5]'
-                    : 'border border-slate-900/[0.08] bg-white/85 text-slate-700'
-                }`}
+                key={`kb-row-${rowIdx}`}
+                className="grid gap-1.5"
+                style={{ gridTemplateColumns: `repeat(${row.length}, minmax(0, 1fr))` }}
               >
-                <span>🎬 TMDB</span>
-                <ArrowUpRight className="absolute right-2 top-2 h-2.5 w-2.5 opacity-55" />
+                {row.map((btn, btnIdx) => {
+                  const styleKey = (btn.style ?? '').trim().toLowerCase();
+                  const colorCls =
+                    styleKey === 'primary'
+                      ? isDark
+                        ? 'border border-[#5aa2e0]/30 bg-[#254b70]/90 text-[#e8f4ff]'
+                        : 'border border-[#2481cc]/25 bg-[#2481cc]/90 text-white shadow-[0_2px_8px_rgba(36,129,204,0.22)]'
+                      : styleKey === 'success'
+                        ? isDark
+                          ? 'border border-emerald-400/30 bg-emerald-700/85 text-emerald-50'
+                          : 'border border-emerald-600/25 bg-emerald-600/90 text-white shadow-[0_2px_8px_rgba(5,150,105,0.20)]'
+                        : styleKey === 'danger'
+                          ? isDark
+                            ? 'border border-rose-400/30 bg-rose-700/85 text-rose-50'
+                            : 'border border-rose-600/25 bg-rose-600/90 text-white shadow-[0_2px_8px_rgba(225,29,72,0.20)]'
+                          : isDark
+                            ? 'border border-white/[0.08] bg-[#1d2c3d]/90 text-[#dbe8f5]'
+                            : 'border border-slate-900/[0.08] bg-white/85 text-slate-700';
+                  return (
+                    <div
+                      key={`kb-btn-${rowIdx}-${btnIdx}`}
+                      title={btn.url}
+                      className={`relative truncate rounded-[11px] px-3 py-1.5 pr-6 text-center text-[11.5px] font-medium backdrop-blur-xs transition-colors ${colorCls}`}
+                    >
+                      <span className="truncate">{btn.text}</span>
+                      <ArrowUpRight className="absolute right-2 top-2 h-3 w-3 opacity-65" />
+                    </div>
+                  );
+                })}
               </div>
-              <div
-                className={`relative rounded-[11px] px-2.5 py-1.5 text-center text-[11.5px] font-medium backdrop-blur-xs ${
-                  isDark
-                    ? 'border border-white/[0.08] bg-[#1d2c3d]/90 text-[#dbe8f5]'
-                    : 'border border-slate-900/[0.08] bg-white/85 text-slate-700'
-                }`}
-              >
-                <span>🎞️ IMDb</span>
-                <ArrowUpRight className="absolute right-2 top-2 h-2.5 w-2.5 opacity-55" />
-              </div>
-            </div>
+            ))}
           </div>
         )}
       </div>

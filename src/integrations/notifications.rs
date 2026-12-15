@@ -10,18 +10,21 @@ use regex::Regex;
 use reqwest::Client;
 use std::time::Duration;
 
+use super::emby_dashboard::fetch_cached_image_url;
 use super::http::{attach_custom_headers, send_measured, validate_target_url, IntegrationTarget};
 use super::telegram_client::{
     send_telegram_rich_document, send_telegram_rich_message, send_telegram_rich_photo,
     TelegramPhotoPayload, TelegramRichDocumentPayload,
 };
 use super::telegram_fmt::{
-    build_emby_inline_keyboard, build_telegram_studio_samples, downgrade_rich_html_to_legacy_html,
-    format_tree_summary_plain, render_emby_telegram_html, render_emby_telegram_markdown_v2,
-    render_emby_telegram_rich_html, render_emby_telegram_rich_markdown,
-    render_generic_telegram_html, render_generic_telegram_markdown_v2,
-    render_generic_telegram_rich_html, render_generic_telegram_rich_markdown,
-    render_sync_telegram_html, render_sync_telegram_markdown_v2, render_sync_telegram_rich_html,
+    build_emby_event_inline_keyboard, build_generic_event_inline_keyboard,
+    build_sync_event_inline_keyboard, build_telegram_studio_samples,
+    downgrade_rich_html_to_legacy_html, format_tree_summary_plain, render_emby_telegram_html,
+    render_emby_telegram_markdown_v2, render_emby_telegram_rich_html,
+    render_emby_telegram_rich_markdown, render_generic_telegram_html,
+    render_generic_telegram_markdown_v2, render_generic_telegram_rich_html,
+    render_generic_telegram_rich_markdown, render_sync_telegram_html,
+    render_sync_telegram_markdown_v2, render_sync_telegram_rich_html,
     render_sync_telegram_rich_markdown, render_test_telegram_message, TelegramFormatMode,
 };
 use super::wechat::{
@@ -343,6 +346,7 @@ pub(super) async fn broadcast_notification(
             &dispatcher.lan_client
         };
         let mode = telegram_format_mode(tg);
+        let reply_markup = build_generic_event_inline_keyboard(tg, category, title, content);
         if mode.is_rich() {
             let rich_body = if mode == TelegramFormatMode::RichMarkdown {
                 render_generic_telegram_rich_markdown(category, title, content)
@@ -352,7 +356,7 @@ pub(super) async fn broadcast_notification(
             let doc = TelegramRichDocumentPayload {
                 is_markdown: mode == TelegramFormatMode::RichMarkdown,
                 content: &rich_body,
-                reply_markup: None,
+                reply_markup: reply_markup.as_ref(),
                 inline_photo: None,
             };
             match send_telegram_rich_document(dispatcher, cli, tg, category, &doc).await {
@@ -380,7 +384,7 @@ pub(super) async fn broadcast_notification(
                                 category,
                                 &downgraded,
                                 Some("HTML"),
-                                None,
+                                reply_markup.as_ref(),
                             )
                             .await
                             {
@@ -411,7 +415,7 @@ pub(super) async fn broadcast_notification(
                 category,
                 &payload_text,
                 parse_mode,
-                None,
+                reply_markup.as_ref(),
             )
             .await
             {
@@ -499,6 +503,7 @@ pub(super) async fn broadcast_sync_notification(
             &dispatcher.lan_client
         };
         let mode = telegram_format_mode(tg);
+        let reply_markup = build_sync_event_inline_keyboard(tg, category, stats, events);
         if mode.is_rich() {
             let rich_body = if mode == TelegramFormatMode::RichMarkdown {
                 render_sync_telegram_rich_markdown(tg, category, stats, events)
@@ -508,7 +513,7 @@ pub(super) async fn broadcast_sync_notification(
             let doc = TelegramRichDocumentPayload {
                 is_markdown: mode == TelegramFormatMode::RichMarkdown,
                 content: &rich_body,
-                reply_markup: None,
+                reply_markup: reply_markup.as_ref(),
                 inline_photo: None,
             };
             match send_telegram_rich_document(dispatcher, cli, tg, category, &doc).await {
@@ -536,7 +541,7 @@ pub(super) async fn broadcast_sync_notification(
                                 category,
                                 &downgraded,
                                 Some("HTML"),
-                                None,
+                                reply_markup.as_ref(),
                             )
                             .await
                             {
@@ -567,7 +572,7 @@ pub(super) async fn broadcast_sync_notification(
                 category,
                 &payload_text,
                 parse_mode,
-                None,
+                reply_markup.as_ref(),
             )
             .await
             {
@@ -623,11 +628,7 @@ pub(super) async fn broadcast_emby_media_notification(
         TelegramFormatMode::Plain => (plain_full.clone(), None),
         _ => (render_emby_telegram_html(tg, card), Some("HTML")),
     };
-    let reply_markup = if tg.enable_inline_buttons {
-        build_emby_inline_keyboard(card)
-    } else {
-        None
-    };
+    let reply_markup = build_emby_event_inline_keyboard(tg, card);
 
     let tg_eligible = should_dispatch_category(
         "emby_event",
@@ -854,13 +855,15 @@ pub(super) async fn send_telegram_studio_test(
                 .sync_stats
                 .as_ref()
                 .ok_or_else(|| anyhow::anyhow!("同步测试样例缺少统计数据"))?;
+            let reply_markup =
+                build_sync_event_inline_keyboard(&eff_tg, eff_event, stats, &sample.sync_events);
             if mode.is_rich() {
                 let rich_body =
                     render_sync_telegram_rich_html(&eff_tg, eff_event, stats, &sample.sync_events);
                 let doc = TelegramRichDocumentPayload {
                     is_markdown: false,
                     content: &rich_body,
-                    reply_markup: None,
+                    reply_markup: reply_markup.as_ref(),
                     inline_photo: None,
                 };
                 match send_telegram_rich_document(dispatcher, client, &eff_tg, eff_event, &doc)
@@ -881,7 +884,7 @@ pub(super) async fn send_telegram_studio_test(
                             eff_event,
                             &fallback,
                             Some("HTML"),
-                            None,
+                            reply_markup.as_ref(),
                         )
                         .await?;
                         return Ok(format!("{}（{} · 已降级普通消息）", m, sample.label));
@@ -908,7 +911,13 @@ pub(super) async fn send_telegram_studio_test(
                 ),
             };
             let m = send_telegram_rich_message(
-                dispatcher, client, &eff_tg, eff_event, &payload, pm, None,
+                dispatcher,
+                client,
+                &eff_tg,
+                eff_event,
+                &payload,
+                pm,
+                reply_markup.as_ref(),
             )
             .await?;
             Ok(format!("{}（{} · 普通消息）", m, sample.label))
@@ -918,18 +927,46 @@ pub(super) async fn send_telegram_studio_test(
                 .emby_card
                 .as_ref()
                 .ok_or_else(|| anyhow::anyhow!("Emby 测试样例缺失"))?;
-            let reply_markup = if eff_tg.enable_inline_buttons {
-                build_emby_inline_keyboard(card)
-            } else {
-                None
+            let reply_markup = build_emby_event_inline_keyboard(&eff_tg, card);
+            let is_poster_style = eff_tg
+                .emby_poster_style
+                .trim()
+                .eq_ignore_ascii_case("poster");
+            let is_movie = sample.scenario == "movie";
+            let (sample_cover_key, sample_cover_url) = match (is_movie, is_poster_style) {
+                (true, true) => (
+                    "studio_sample|suzume|poster",
+                    "https://image.tmdb.org/t/p/w780/vIeu8WysZrTSFb2uhPViKjX9EcC.jpg",
+                ),
+                (true, false) => (
+                    "studio_sample|suzume|backdrop",
+                    "https://image.tmdb.org/t/p/w1280/4tdV5AeojEdbvn6VpeQrbuDlmzs.jpg",
+                ),
+                (false, true) => (
+                    "studio_sample|frieren|poster",
+                    "https://image.tmdb.org/t/p/w780/dqZENchTd7lp5zht7BdlqM7RBhD.jpg",
+                ),
+                (false, false) => (
+                    "studio_sample|frieren|backdrop",
+                    "https://image.tmdb.org/t/p/w1280/rBOnrVlck7BIlGeWVlzYiZeg4l2.jpg",
+                ),
             };
+            let fetched_sample_photo =
+                fetch_cached_image_url(dispatcher, client, sample_cover_key, sample_cover_url)
+                    .await
+                    .ok();
+            let inline_photo = fetched_sample_photo
+                .as_ref()
+                .map(|(b, ct)| (b.as_slice(), *ct));
+
             if mode.is_rich() {
-                let rich_body = render_emby_telegram_rich_html(&eff_tg, card, false);
+                let rich_body =
+                    render_emby_telegram_rich_html(&eff_tg, card, inline_photo.is_some());
                 let doc = TelegramRichDocumentPayload {
                     is_markdown: false,
                     content: &rich_body,
                     reply_markup: reply_markup.as_ref(),
-                    inline_photo: None,
+                    inline_photo,
                 };
                 match send_telegram_rich_document(dispatcher, client, &eff_tg, eff_event, &doc)
                     .await
@@ -942,6 +979,36 @@ pub(super) async fn send_telegram_studio_test(
                             "Studio Rich Emby test failed, falling back to downgraded HTML"
                         );
                         let fallback = downgrade_rich_html_to_legacy_html(&rich_body);
+                        if let Some((photo_bytes, photo_ctype)) = inline_photo {
+                            match send_telegram_rich_photo(
+                                dispatcher,
+                                client,
+                                &eff_tg,
+                                eff_event,
+                                &TelegramPhotoPayload {
+                                    caption: &fallback,
+                                    parse_mode: Some("HTML"),
+                                    reply_markup: reply_markup.as_ref(),
+                                    photo_bytes,
+                                    photo_content_type: photo_ctype,
+                                },
+                            )
+                            .await
+                            {
+                                Ok(m) => {
+                                    return Ok(format!("{}（{} · 已降级图文）", m, sample.label))
+                                }
+                                Err(photo_err) if photo_err.is_rate_limited() => {
+                                    return Err(photo_err.into_anyhow());
+                                }
+                                Err(photo_err) => {
+                                    tracing::warn!(
+                                        error = %photo_err.into_anyhow(),
+                                        "Studio downgraded Emby sendPhoto failed, falling back to sendMessage"
+                                    );
+                                }
+                            }
+                        }
                         let m = send_telegram_rich_message(
                             dispatcher,
                             client,
@@ -964,6 +1031,32 @@ pub(super) async fn send_telegram_studio_test(
                 ),
                 _ => (render_emby_telegram_html(&eff_tg, card), Some("HTML")),
             };
+            if let Some((photo_bytes, photo_ctype)) = inline_photo {
+                match send_telegram_rich_photo(
+                    dispatcher,
+                    client,
+                    &eff_tg,
+                    eff_event,
+                    &TelegramPhotoPayload {
+                        caption: &payload,
+                        parse_mode: pm,
+                        reply_markup: reply_markup.as_ref(),
+                        photo_bytes,
+                        photo_content_type: photo_ctype,
+                    },
+                )
+                .await
+                {
+                    Ok(m) => return Ok(format!("{}（{} · 普通图文）", m, sample.label)),
+                    Err(err) if err.is_rate_limited() => return Err(err.into_anyhow()),
+                    Err(err) => {
+                        tracing::warn!(
+                            error = %err.into_anyhow(),
+                            "Studio standard Emby sendPhoto failed, falling back to sendMessage"
+                        );
+                    }
+                }
+            }
             let m = send_telegram_rich_message(
                 dispatcher,
                 client,
@@ -977,6 +1070,12 @@ pub(super) async fn send_telegram_studio_test(
             Ok(format!("{}（{} · 普通消息）", m, sample.label))
         }
         _ => {
+            let reply_markup = build_generic_event_inline_keyboard(
+                &eff_tg,
+                eff_event,
+                &sample.generic_title,
+                &sample.generic_content,
+            );
             if mode.is_rich() {
                 let rich_body = render_generic_telegram_rich_html(
                     &eff_tg,
@@ -987,7 +1086,7 @@ pub(super) async fn send_telegram_studio_test(
                 let doc = TelegramRichDocumentPayload {
                     is_markdown: false,
                     content: &rich_body,
-                    reply_markup: None,
+                    reply_markup: reply_markup.as_ref(),
                     inline_photo: None,
                 };
                 match send_telegram_rich_document(dispatcher, client, &eff_tg, eff_event, &doc)
@@ -1008,7 +1107,7 @@ pub(super) async fn send_telegram_studio_test(
                             eff_event,
                             &fallback,
                             Some("HTML"),
-                            None,
+                            reply_markup.as_ref(),
                         )
                         .await?;
                         return Ok(format!("{}（{} · 已降级普通消息）", m, sample.label));
@@ -1040,7 +1139,13 @@ pub(super) async fn send_telegram_studio_test(
                 ),
             };
             let m = send_telegram_rich_message(
-                dispatcher, client, &eff_tg, eff_event, &payload, pm, None,
+                dispatcher,
+                client,
+                &eff_tg,
+                eff_event,
+                &payload,
+                pm,
+                reply_markup.as_ref(),
             )
             .await?;
             Ok(format!("{}（{} · 普通消息）", m, sample.label))
