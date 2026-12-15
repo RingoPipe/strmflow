@@ -3,7 +3,7 @@ use crate::filemanager;
 use crate::models::FileManagerRoot;
 use axum::{
     extract::{Path as AxumPath, Query, State},
-    http::{header, HeaderValue, StatusCode},
+    http::{header, HeaderMap, HeaderName, HeaderValue, StatusCode},
     response::{IntoResponse, Response},
     routing::{delete, get, post, put},
     Json, Router,
@@ -308,11 +308,14 @@ async fn fm_raw_file(
 
 async fn fm_download_file(
     State(st): State<ApiState>,
+    headers: HeaderMap,
     Query(q): Query<filemanager::FmDownloadQuery>,
 ) -> Response {
-    match filemanager::open_download_stream(&st.coord, &q).await {
+    let range_hdr = headers.get(header::RANGE).and_then(|v| v.to_str().ok());
+    match filemanager::open_download_stream(&st.coord, &q, range_hdr).await {
         Ok(dl) => {
             let mut resp = (
+                dl.status,
                 [
                     (header::CONTENT_TYPE, dl.content_type),
                     (header::CACHE_CONTROL, "no-store".to_string()),
@@ -326,6 +329,19 @@ async fn fm_download_file(
                 header::CONTENT_DISPOSITION,
                 build_attachment_disposition(&dl.filename),
             );
+            resp.headers_mut().insert(
+                HeaderName::from_static("x-accel-buffering"),
+                HeaderValue::from_static("no"),
+            );
+            if dl.accept_ranges {
+                resp.headers_mut()
+                    .insert(header::ACCEPT_RANGES, HeaderValue::from_static("bytes"));
+            }
+            if let Some(cr) = dl.content_range {
+                if let Ok(hv) = HeaderValue::from_str(&cr) {
+                    resp.headers_mut().insert(header::CONTENT_RANGE, hv);
+                }
+            }
             if let Some(len) = dl.content_length {
                 if let Ok(hv) = HeaderValue::from_str(&len.to_string()) {
                     resp.headers_mut().insert(header::CONTENT_LENGTH, hv);
@@ -398,6 +414,15 @@ async fn fm_download_archive(
         header::CONTENT_DISPOSITION,
         build_attachment_disposition(&dl.filename),
     );
+    resp.headers_mut().insert(
+        HeaderName::from_static("x-accel-buffering"),
+        HeaderValue::from_static("no"),
+    );
+    if let Some(len) = dl.content_length {
+        if let Ok(hv) = HeaderValue::from_str(&len.to_string()) {
+            resp.headers_mut().insert(header::CONTENT_LENGTH, hv);
+        }
+    }
     resp
 }
 

@@ -246,7 +246,7 @@ export function useFilePaneActions({
   };
 
   const handleDownloadArchive = useCallback(
-    async (items: FmEntry[], format: FmArchiveFormat = 'zip') => {
+    async (items: FmEntry[], format: FmArchiveFormat = 'zip_store') => {
       if (!activeMedium || items.length === 0) return;
       setBusyAction(true);
       try {
@@ -272,7 +272,7 @@ export function useFilePaneActions({
       if (!activeMedium || items.length === 0) return;
       const hasDir = items.some((i) => i.is_dir);
       if (hasDir || items.length > 5) {
-        await handleDownloadArchive(items, 'zip');
+        await handleDownloadArchive(items, 'zip_store');
         return;
       }
       if (items.length === 1) {

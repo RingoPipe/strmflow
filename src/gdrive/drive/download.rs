@@ -85,17 +85,29 @@ impl GoogleDriveHub {
         acc: &GoogleAccount,
         file_id: &str,
     ) -> Result<reqwest::Response> {
-        let url = self.drive_v3_url(&format!("/files/{}", file_id));
-        self.download_file_stream_from_url(acc, &url, file_id).await
+        self.download_file_stream_with_range_header(acc, file_id, None)
+            .await
     }
 
+    pub async fn download_file_stream_with_range_header(
+        &self,
+        acc: &GoogleAccount,
+        file_id: &str,
+        range_header: Option<&str>,
+    ) -> Result<reqwest::Response> {
+        let url = self.drive_v3_url(&format!("/files/{}", file_id));
+        self.download_file_stream_from_url_with_raw_range(acc, &url, file_id, range_header)
+            .await
+    }
+
+    #[cfg(test)]
     pub(in crate::gdrive) async fn download_file_stream_from_url(
         &self,
         acc: &GoogleAccount,
         url: &str,
         file_id: &str,
     ) -> Result<reqwest::Response> {
-        self.download_file_stream_from_url_with_range(acc, url, file_id, None)
+        self.download_file_stream_from_url_with_raw_range(acc, url, file_id, None)
             .await
     }
 
@@ -106,6 +118,20 @@ impl GoogleDriveHub {
         file_id: &str,
         range_start: Option<u64>,
     ) -> Result<reqwest::Response> {
+        let raw = range_start
+            .filter(|&s| s > 0)
+            .map(|s| format!("bytes={}-", s));
+        self.download_file_stream_from_url_with_raw_range(acc, url, file_id, raw.as_deref())
+            .await
+    }
+
+    async fn download_file_stream_from_url_with_raw_range(
+        &self,
+        acc: &GoogleAccount,
+        url: &str,
+        file_id: &str,
+        range_header: Option<&str>,
+    ) -> Result<reqwest::Response> {
         let client = self.get_transfer_client();
         let mut refreshed_auth = false;
         for attempt in 0..TRANSFER_MAX_RETRIES {
@@ -115,8 +141,8 @@ impl GoogleDriveHub {
                 .get(url)
                 .bearer_auth(&token)
                 .query(&[("alt", "media"), ("supportsAllDrives", "true")]);
-            if let Some(start) = range_start.filter(|&s| s > 0) {
-                req = req.header(reqwest::header::RANGE, format!("bytes={}-", start));
+            if let Some(r) = range_header.map(str::trim).filter(|s| !s.is_empty()) {
+                req = req.header(reqwest::header::RANGE, r);
             }
             match req.send().await {
                 Ok(resp) => {

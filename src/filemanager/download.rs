@@ -7,14 +7,15 @@ use crate::engine::SyncCoordinator;
 use crate::models::{DriveRecord, GoogleAccount};
 use anyhow::{anyhow, bail, Result};
 use axum::body::{Body, Bytes};
+use axum::http::StatusCode;
 use crc32fast::Hasher as Crc32Hasher;
 use flate2::write::{DeflateEncoder, GzEncoder};
 use flate2::Compression;
 use futures::StreamExt;
 use std::collections::{HashSet, VecDeque};
-use std::io::Write;
+use std::io::{SeekFrom, Write};
 use std::path::{Component, Path, PathBuf};
-use tokio::io::AsyncReadExt;
+use tokio::io::{AsyncReadExt, AsyncSeekExt};
 use tokio::sync::mpsc;
 use walkdir::WalkDir;
 
@@ -76,6 +77,9 @@ pub struct FmDownloadStream {
     pub filename: String,
     pub content_type: String,
     pub content_length: Option<u64>,
+    pub status: StatusCode,
+    pub content_range: Option<String>,
+    pub accept_ranges: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -83,12 +87,159 @@ enum ArchiveSourceEntry {
     Local {
         archive_path: String,
         disk_path: PathBuf,
+        size: u64,
     },
     Cloud {
         archive_path: String,
         node_id: String,
         size: u64,
     },
+}
+
+fn is_precompressed_media_ext(path: &str) -> bool {
+    let ext = Path::new(path)
+        .extension()
+        .and_then(|s| s.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    matches!(
+        ext.as_str(),
+        "mkv"
+            | "mp4"
+            | "m4v"
+            | "ts"
+            | "m2ts"
+            | "webm"
+            | "mov"
+            | "avi"
+            | "flv"
+            | "wmv"
+            | "mp3"
+            | "aac"
+            | "flac"
+            | "m4a"
+            | "opus"
+            | "ogg"
+            | "jpg"
+            | "jpeg"
+            | "png"
+            | "webp"
+            | "gif"
+            | "avif"
+            | "zip"
+            | "rar"
+            | "7z"
+            | "gz"
+            | "xz"
+            | "zst"
+    )
+}
+
+fn round_up_512(n: u64) -> u64 {
+    let rem = n % 512;
+    if rem == 0 {
+        n
+    } else {
+        n.saturating_add(512 - rem)
+    }
+}
+
+fn compute_exact_archive_size(
+    format: FmArchiveFormat,
+    entries: &[ArchiveSourceEntry],
+) -> Option<u64> {
+    match format {
+        FmArchiveFormat::ZipStore => {
+            let mut total: u64 = 22;
+            for entry in entries {
+                let (name_len, size) = match entry {
+                    ArchiveSourceEntry::Local {
+                        archive_path, size, ..
+                    }
+                    | ArchiveSourceEntry::Cloud {
+                        archive_path, size, ..
+                    } => (archive_path.len() as u64, *size),
+                };
+                total = total
+                    .checked_add(30)?
+                    .checked_add(name_len)?
+                    .checked_add(size)?
+                    .checked_add(16)?
+                    .checked_add(46)?
+                    .checked_add(name_len)?;
+            }
+            Some(total)
+        }
+        FmArchiveFormat::Tar => {
+            let mut total: u64 = 1024;
+            for entry in entries {
+                let (name_len, size) = match entry {
+                    ArchiveSourceEntry::Local {
+                        archive_path, size, ..
+                    }
+                    | ArchiveSourceEntry::Cloud {
+                        archive_path, size, ..
+                    } => (archive_path.len() as u64, *size),
+                };
+                if name_len > 100 {
+                    total = total
+                        .checked_add(512)?
+                        .checked_add(round_up_512(name_len.checked_add(1)?))?;
+                }
+                total = total.checked_add(512)?.checked_add(round_up_512(size))?;
+            }
+            Some(total)
+        }
+        FmArchiveFormat::Zip | FmArchiveFormat::TarGz => None,
+    }
+}
+
+fn parse_single_byte_range(raw: &str, total_size: u64) -> Option<(u64, u64)> {
+    if total_size == 0 {
+        return None;
+    }
+    let spec = raw.trim().strip_prefix("bytes=")?.trim();
+    if spec.is_empty() || spec.contains(',') {
+        return None;
+    }
+    let (start_s, end_s) = spec.split_once('-')?;
+    let start_s = start_s.trim();
+    let end_s = end_s.trim();
+    if start_s.is_empty() {
+        let suffix: u64 = end_s.parse().ok()?;
+        if suffix == 0 {
+            return None;
+        }
+        let start = total_size.saturating_sub(suffix);
+        return Some((start, total_size - 1));
+    }
+    let start: u64 = start_s.parse().ok()?;
+    if start >= total_size {
+        return None;
+    }
+    let end = if end_s.is_empty() {
+        total_size - 1
+    } else {
+        let parsed: u64 = end_s.parse().ok()?;
+        parsed.min(total_size - 1)
+    };
+    if end < start {
+        return None;
+    }
+    Some((start, end))
+}
+
+fn sanitize_passthrough_range(raw: &str) -> Option<&str> {
+    let trimmed = raw.trim();
+    let spec = trimmed.strip_prefix("bytes=")?;
+    if spec.is_empty() || spec.contains(',') || spec.len() > 48 {
+        return None;
+    }
+    if spec.bytes().all(|b| b.is_ascii_digit() || b == b'-') && spec.contains('-') {
+        Some(trimmed)
+    } else {
+        None
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -169,6 +320,7 @@ fn deduplicate_entry_path(candidate: String, used: &mut HashSet<String>) -> Stri
 pub async fn open_download_stream(
     coord: &SyncCoordinator,
     q: &FmDownloadQuery,
+    range_header: Option<&str>,
 ) -> Result<FmDownloadStream> {
     if q.medium == "local" {
         let allowed_roots = collect_allowed_local_roots(coord).await?;
@@ -195,17 +347,37 @@ pub async fn open_download_stream(
             .await
             .map_err(|e| anyhow!("本地文件下载校验任务异常: {}", e))??;
 
-        let file = tokio::fs::File::open(&p).await?;
-        let stream = futures::stream::try_unfold(file, |mut reader| async move {
-            let mut buf = vec![0u8; DOWNLOAD_CHUNK_BYTES];
-            let n = reader.read(&mut buf).await?;
-            if n == 0 {
-                Ok::<_, std::io::Error>(None)
-            } else {
-                buf.truncate(n);
-                Ok(Some((Bytes::from(buf), reader)))
-            }
-        });
+        let mut file = tokio::fs::File::open(&p).await?;
+        let parsed_range = range_header.and_then(|raw| parse_single_byte_range(raw, size));
+        let (status, content_range, stream_len) = if let Some((start, end)) = parsed_range {
+            file.seek(SeekFrom::Start(start)).await?;
+            let len = end.saturating_sub(start).saturating_add(1);
+            (
+                StatusCode::PARTIAL_CONTENT,
+                Some(format!("bytes {}-{}/{}", start, end, size)),
+                len,
+            )
+        } else {
+            (StatusCode::OK, None, size)
+        };
+        let stream =
+            futures::stream::try_unfold((file, stream_len), |(mut reader, rem)| async move {
+                if rem == 0 {
+                    return Ok::<_, std::io::Error>(None);
+                }
+                let want = (rem as usize).min(DOWNLOAD_CHUNK_BYTES);
+                let mut buf = vec![0u8; want];
+                let n = reader.read(&mut buf).await?;
+                if n == 0 {
+                    Ok(None)
+                } else {
+                    buf.truncate(n);
+                    Ok(Some((
+                        Bytes::from(buf),
+                        (reader, rem.saturating_sub(n as u64)),
+                    )))
+                }
+            });
         let ctype = mime_guess::from_path(&name)
             .first_or_octet_stream()
             .essence_str()
@@ -214,7 +386,10 @@ pub async fn open_download_stream(
             body: Body::from_stream(stream),
             filename: name,
             content_type: ctype,
-            content_length: Some(size),
+            content_length: Some(stream_len),
+            status,
+            content_range,
+            accept_ranges: true,
         });
     }
 
@@ -241,10 +416,27 @@ pub async fn open_download_stream(
         })
         .await?;
 
+    let passthrough_range = range_header.and_then(sanitize_passthrough_range);
     let resp = coord
-        .download_cloud_file_stream(&drive, &acc, &node.id)
+        .download_cloud_file_stream_range(&drive, &acc, &node.id, passthrough_range)
         .await?;
-    let content_length = resp.content_length();
+    let upstream_status = if resp.status() == reqwest::StatusCode::PARTIAL_CONTENT {
+        StatusCode::PARTIAL_CONTENT
+    } else {
+        StatusCode::OK
+    };
+    let content_range = resp
+        .headers()
+        .get(reqwest::header::CONTENT_RANGE)
+        .and_then(|v| v.to_str().ok())
+        .map(|s| s.to_string());
+    let content_length = resp.content_length().or_else(|| {
+        if upstream_status == StatusCode::OK && node.size > 0 {
+            Some(node.size as u64)
+        } else {
+            None
+        }
+    });
     let upstream = resp.bytes_stream().map(|res| {
         res.map_err(|e| std::io::Error::other(format!("云端下载流中断: {}", e.without_url())))
     });
@@ -257,6 +449,9 @@ pub async fn open_download_stream(
         filename: node.name,
         content_type: ctype,
         content_length,
+        status: upstream_status,
+        content_range,
+        accept_ranges: true,
     })
 }
 
@@ -305,6 +500,7 @@ pub async fn prepare_archive_plan(
                         out.push(ArchiveSourceEntry::Local {
                             archive_path: rel,
                             disk_path: target,
+                            size,
                         });
                     } else if target.is_dir() {
                         for entry in WalkDir::new(&target)
@@ -338,6 +534,7 @@ pub async fn prepare_archive_plan(
                             out.push(ArchiveSourceEntry::Local {
                                 archive_path: rel,
                                 disk_path: p.to_path_buf(),
+                                size,
                             });
                         }
                     }
@@ -735,11 +932,13 @@ async fn stream_zip_entry(
     coord: Option<&SyncCoordinator>,
     cloud_ctx: &Option<(DriveRecord, GoogleAccount)>,
     entry: &ArchiveSourceEntry,
+    exact_size: Option<u64>,
     crc: &mut Crc32Hasher,
     sink: &mut ZipPayloadSink<'_>,
     tx: &mpsc::Sender<std::result::Result<Bytes, std::io::Error>>,
 ) -> Result<u64> {
     let mut written: u64 = 0;
+    let mut remaining = exact_size;
     match entry {
         ArchiveSourceEntry::Local { disk_path, .. } => {
             let mut file = tokio::fs::File::open(disk_path).await?;
@@ -749,11 +948,23 @@ async fn stream_zip_entry(
                 if n == 0 {
                     break;
                 }
-                let slice = &buf[..n];
-                crc.update(slice);
-                sink.write_chunk(slice)?;
-                drain_out_buf(sink.out_buf_mut(), tx, false).await?;
-                written = written.saturating_add(n as u64);
+                let take = match remaining {
+                    Some(rem) => (n as u64).min(rem) as usize,
+                    None => n,
+                };
+                if take > 0 {
+                    let slice = &buf[..take];
+                    crc.update(slice);
+                    sink.write_chunk(slice)?;
+                    drain_out_buf(sink.out_buf_mut(), tx, false).await?;
+                    written = written.saturating_add(take as u64);
+                    if let Some(rem) = remaining.as_mut() {
+                        *rem = rem.saturating_sub(take as u64);
+                    }
+                }
+                if remaining == Some(0) {
+                    break;
+                }
             }
         }
         ArchiveSourceEntry::Cloud { node_id, .. } => {
@@ -769,11 +980,35 @@ async fn stream_zip_entry(
             let mut stream = resp.bytes_stream();
             while let Some(item) = stream.next().await {
                 let chunk = item.map_err(|e| anyhow!("云端文件流中断: {}", e.without_url()))?;
-                crc.update(&chunk);
-                sink.write_chunk(&chunk)?;
-                drain_out_buf(sink.out_buf_mut(), tx, false).await?;
-                written = written.saturating_add(chunk.len() as u64);
+                let take = match remaining {
+                    Some(rem) => (chunk.len() as u64).min(rem) as usize,
+                    None => chunk.len(),
+                };
+                if take > 0 {
+                    let slice = &chunk[..take];
+                    crc.update(slice);
+                    sink.write_chunk(slice)?;
+                    drain_out_buf(sink.out_buf_mut(), tx, false).await?;
+                    written = written.saturating_add(take as u64);
+                    if let Some(rem) = remaining.as_mut() {
+                        *rem = rem.saturating_sub(take as u64);
+                    }
+                }
+                if remaining == Some(0) {
+                    break;
+                }
             }
+        }
+    }
+    if let Some(mut rem) = remaining.filter(|&r| r > 0) {
+        let zeros = vec![0u8; rem.min(DOWNLOAD_CHUNK_BYTES as u64) as usize];
+        while rem > 0 {
+            let n = rem.min(zeros.len() as u64) as usize;
+            crc.update(&zeros[..n]);
+            sink.write_chunk(&zeros[..n])?;
+            drain_out_buf(sink.out_buf_mut(), tx, false).await?;
+            written = written.saturating_add(n as u64);
+            rem -= n as u64;
         }
     }
     Ok(written)
@@ -783,6 +1018,7 @@ async fn stream_tar_entry(
     coord: Option<&SyncCoordinator>,
     cloud_ctx: &Option<(DriveRecord, GoogleAccount)>,
     entry: &ArchiveSourceEntry,
+    fixed_size: bool,
     sink: &mut TarPayloadSink<'_>,
     tx: &mpsc::Sender<std::result::Result<Bytes, std::io::Error>>,
 ) -> Result<()> {
@@ -790,10 +1026,14 @@ async fn stream_tar_entry(
         ArchiveSourceEntry::Local {
             archive_path,
             disk_path,
-            ..
+            size,
         } => {
             let mut file = tokio::fs::File::open(disk_path).await?;
-            let actual_size = file.metadata().await?.len();
+            let actual_size = if fixed_size {
+                *size
+            } else {
+                file.metadata().await?.len()
+            };
             sink.write_entry_header(archive_path, actual_size)?;
             drain_out_buf(sink.out_buf_mut(), tx, false).await?;
             let mut remaining = actual_size;
@@ -808,6 +1048,9 @@ async fn stream_tar_entry(
                     sink.write_bytes(&buf[..take])?;
                     drain_out_buf(sink.out_buf_mut(), tx, false).await?;
                     remaining = remaining.saturating_sub(take as u64);
+                }
+                if remaining == 0 {
+                    break;
                 }
             }
             if remaining > 0 {
@@ -836,7 +1079,11 @@ async fn stream_tar_entry(
             let resp = coord
                 .download_cloud_file_stream(drive, acc, node_id)
                 .await?;
-            let actual_size = resp.content_length().unwrap_or(*size);
+            let actual_size = if fixed_size {
+                *size
+            } else {
+                resp.content_length().unwrap_or(*size)
+            };
             sink.write_entry_header(archive_path, actual_size)?;
             drain_out_buf(sink.out_buf_mut(), tx, false).await?;
             let mut remaining = actual_size;
@@ -848,6 +1095,9 @@ async fn stream_tar_entry(
                     sink.write_bytes(&chunk[..take])?;
                     drain_out_buf(sink.out_buf_mut(), tx, false).await?;
                     remaining = remaining.saturating_sub(take as u64);
+                }
+                if remaining == 0 {
+                    break;
                 }
             }
             if remaining > 0 {
@@ -875,14 +1125,25 @@ async fn produce_archive_entries(
 ) -> Result<()> {
     match format {
         FmArchiveFormat::Zip | FmArchiveFormat::ZipStore => {
-            let method: u16 = if format == FmArchiveFormat::Zip { 8 } else { 0 };
             let mut out = BufferedOut::new();
             let mut central: Vec<ZipCentralEntry> = Vec::with_capacity(entries.len());
 
             for entry in entries {
-                let archive_path = match entry {
-                    ArchiveSourceEntry::Local { archive_path, .. }
-                    | ArchiveSourceEntry::Cloud { archive_path, .. } => archive_path,
+                let (archive_path, planned_size) = match entry {
+                    ArchiveSourceEntry::Local {
+                        archive_path, size, ..
+                    }
+                    | ArchiveSourceEntry::Cloud {
+                        archive_path, size, ..
+                    } => (archive_path, *size),
+                };
+                let use_deflate =
+                    format == FmArchiveFormat::Zip && !is_precompressed_media_ext(archive_path);
+                let method: u16 = if use_deflate { 8 } else { 0 };
+                let exact_size = if format == FmArchiveFormat::ZipStore {
+                    Some(planned_size)
+                } else {
+                    None
                 };
                 let name_bytes = archive_path.as_bytes().to_vec();
                 let local_offset = out.written as u32;
@@ -891,12 +1152,13 @@ async fn produce_archive_entries(
                 let data_start = out.written;
 
                 let mut crc = Crc32Hasher::new();
-                let uncomp_bytes = if format == FmArchiveFormat::Zip {
+                let uncomp_bytes = if use_deflate {
                     let mut encoder = DeflateEncoder::new(out, Compression::fast());
                     let total = stream_zip_entry(
                         coord,
                         cloud_ctx,
                         entry,
+                        None,
                         &mut crc,
                         &mut ZipPayloadSink::Deflate(&mut encoder),
                         &tx,
@@ -910,6 +1172,7 @@ async fn produce_archive_entries(
                         coord,
                         cloud_ctx,
                         entry,
+                        exact_size,
                         &mut crc,
                         &mut ZipPayloadSink::Store(&mut out),
                         &tx,
@@ -946,6 +1209,7 @@ async fn produce_archive_entries(
                     coord,
                     cloud_ctx,
                     entry,
+                    true,
                     &mut TarPayloadSink::Raw(&mut out),
                     &tx,
                 )
@@ -961,6 +1225,7 @@ async fn produce_archive_entries(
                     coord,
                     cloud_ctx,
                     entry,
+                    false,
                     &mut TarPayloadSink::Gz(&mut gz),
                     &tx,
                 )
@@ -995,6 +1260,7 @@ pub fn stream_prepared_archive(
 ) -> FmDownloadStream {
     let filename = plan.filename.clone();
     let content_type = plan.format.content_type().to_string();
+    let content_length = compute_exact_archive_size(plan.format, &plan.entries);
     let (tx, rx) = mpsc::channel::<std::result::Result<Bytes, std::io::Error>>(8);
     let err_tx = tx.clone();
 
@@ -1012,7 +1278,10 @@ pub fn stream_prepared_archive(
         body: Body::from_stream(body_stream),
         filename,
         content_type,
-        content_length: None,
+        content_length,
+        status: StatusCode::OK,
+        content_range: None,
+        accept_ranges: false,
     }
 }
 
@@ -1115,6 +1384,7 @@ mod tests {
         let entries = vec![ArchiveSourceEntry::Local {
             archive_path: "Anime/sample-ep01.mkv".to_string(),
             disk_path: file_path,
+            size: payload.len() as u64,
         }];
 
         for format in [
@@ -1123,6 +1393,7 @@ mod tests {
             FmArchiveFormat::Tar,
             FmArchiveFormat::TarGz,
         ] {
+            let expected_exact = compute_exact_archive_size(format, &entries);
             let (tx, mut rx) = mpsc::channel(4);
             let entries_clone = entries.clone();
             let producer = tokio::spawn(async move {
@@ -1138,6 +1409,14 @@ mod tests {
                 "format {:?} produced empty archive",
                 format
             );
+            if let Some(exact) = expected_exact {
+                assert_eq!(
+                    out.len() as u64,
+                    exact,
+                    "format {:?} streamed length must match exact Content-Length",
+                    format
+                );
+            }
             match format {
                 FmArchiveFormat::Zip | FmArchiveFormat::ZipStore => {
                     assert_eq!(&out[0..4], &0x0403_4b50u32.to_le_bytes());
@@ -1156,5 +1435,21 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn test_parse_single_byte_range_and_passthrough() {
+        assert_eq!(parse_single_byte_range("bytes=0-99", 500), Some((0, 99)));
+        assert_eq!(parse_single_byte_range("bytes=100-", 500), Some((100, 499)));
+        assert_eq!(parse_single_byte_range("bytes=-50", 500), Some((450, 499)));
+        assert_eq!(parse_single_byte_range("bytes=500-600", 500), None);
+        assert_eq!(parse_single_byte_range("bytes=0-10, 20-30", 500), None);
+        assert_eq!(
+            sanitize_passthrough_range("bytes=0-1048575"),
+            Some("bytes=0-1048575")
+        );
+        assert_eq!(sanitize_passthrough_range("bytes=0-10,20-30"), None);
+        assert!(is_precompressed_media_ext("Anime/ep01.mkv"));
+        assert!(!is_precompressed_media_ext("Anime/ep01.ass"));
     }
 }
