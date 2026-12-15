@@ -40,10 +40,10 @@ interface LiveLogsToolbarProps {
 }
 
 const compactBtnCls =
-  'inline-flex items-center justify-center gap-1.5 h-8 rounded-lg border border-border-default bg-surface-card hover:bg-surface-subtle hover:border-border-strong active:scale-[0.98] disabled:opacity-45 disabled:cursor-not-allowed px-2.5 text-xs leading-none font-medium text-ink-secondary hover:text-ink-primary transition-colors duration-150 shrink-0';
+  'inline-flex items-center justify-center gap-1.5 min-h-[40px] lg:min-h-0 lg:h-8 rounded-lg border border-border-default bg-surface-card hover:bg-surface-subtle hover:border-border-strong active:scale-[0.98] disabled:opacity-45 disabled:cursor-not-allowed px-2.5 text-xs leading-none font-medium text-ink-secondary hover:text-ink-primary transition-colors duration-150 shrink-0';
 
 const compactDangerBtnCls =
-  'inline-flex items-center justify-center gap-1.5 h-8 rounded-lg border border-border-default bg-surface-card hover:border-border-danger hover:bg-surface-danger hover:text-ink-danger active:scale-[0.98] disabled:opacity-45 disabled:cursor-not-allowed px-2.5 text-xs leading-none font-medium text-ink-muted transition-colors duration-150 shrink-0';
+  'inline-flex items-center justify-center gap-1.5 min-h-[40px] lg:min-h-0 lg:h-8 rounded-lg border border-border-default bg-surface-card hover:border-border-danger hover:bg-surface-danger hover:text-ink-danger active:scale-[0.98] disabled:opacity-45 disabled:cursor-not-allowed px-2.5 text-xs leading-none font-medium text-ink-muted transition-colors duration-150 shrink-0';
 
 export function LiveLogsToolbar({
   count,
@@ -121,13 +121,13 @@ export function LiveLogsToolbar({
         }
       />
 
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="flex flex-wrap items-center gap-2 flex-1 min-w-0">
+      <div className="flex flex-col sm:flex-row sm:flex-wrap sm:items-center justify-between gap-2">
+        <div className="flex flex-wrap items-center gap-2 flex-1 min-w-0 w-full sm:w-auto">
           <FilterSelect
             label="按日志级别筛选"
             value={level}
             onChange={(e) => onLevelChange(e.target.value)}
-            className="h-8 rounded-lg border border-border-default hover:border-border-strong bg-surface-card px-2.5 text-xs leading-normal text-ink-primary w-24 sm:w-28 shrink-0"
+            className="h-10 lg:h-8 rounded-lg border border-border-default hover:border-border-strong bg-surface-card px-2.5 text-base lg:text-xs leading-normal text-ink-primary w-28 shrink-0"
           >
             <option value="ALL">全部级别</option>
             <option value="DEBUG">DEBUG</option>
@@ -152,7 +152,7 @@ export function LiveLogsToolbar({
               onClick={() => onChangeRuntimeLogLevel(isDebugActive ? 'info' : 'debug')}
               className={
                 isDebugActive
-                  ? 'inline-flex items-center justify-center gap-1.5 h-8 rounded-lg border border-border-strong bg-surface-accent hover:bg-surface-accent-hover disabled:opacity-50 disabled:cursor-not-allowed px-2.5 text-xs leading-none font-medium text-ink-accent transition-colors duration-150 shrink-0'
+                  ? 'inline-flex items-center justify-center gap-1.5 min-h-[40px] lg:min-h-0 lg:h-8 rounded-lg border border-border-strong bg-surface-accent hover:bg-surface-accent-hover disabled:opacity-50 disabled:cursor-not-allowed px-2.5 text-xs leading-none font-medium text-ink-accent transition-colors duration-150 shrink-0'
                   : compactBtnCls
               }
             >
@@ -171,11 +171,11 @@ export function LiveLogsToolbar({
             onChange={onKeywordChange}
             label="筛选模块或关键字"
             placeholder="筛选模块或关键字..."
-            className="flex-1 min-w-[160px] sm:max-w-xs [&_input]:h-8 [&_input]:text-xs"
+            className="w-full sm:flex-1 sm:min-w-[160px] sm:max-w-xs [&_input]:h-10 [&_input]:lg:h-8 [&_input]:text-base [&_input]:lg:text-xs"
           />
         </div>
 
-        <div className="flex items-center gap-1.5 shrink-0">
+        <div className="flex flex-wrap items-center gap-1.5 shrink-0">
           <button type="button" onClick={onToggleSortOrder} className={compactBtnCls}>
             <ArrowDownUp className="h-3.5 w-3.5" aria-hidden="true" />
             <span>{newestFirst ? '最新在前' : '最早在前'}</span>
@@ -187,7 +187,7 @@ export function LiveLogsToolbar({
               onClick={onToggleAutoScrollLock}
               className={
                 autoScrollLock
-                  ? 'inline-flex items-center justify-center gap-1.5 h-8 rounded-lg border border-border-strong bg-surface-accent hover:bg-surface-accent-hover px-2.5 text-xs leading-none font-medium text-ink-accent transition-colors duration-150 shrink-0'
+                  ? 'inline-flex items-center justify-center gap-1.5 min-h-[40px] lg:min-h-0 lg:h-8 rounded-lg border border-border-strong bg-surface-accent hover:bg-surface-accent-hover px-2.5 text-xs leading-none font-medium text-ink-accent transition-colors duration-150 shrink-0'
                   : compactBtnCls
               }
             >
@@ -201,7 +201,7 @@ export function LiveLogsToolbar({
             onClick={onTogglePause}
             className={
               paused
-                ? 'inline-flex items-center justify-center gap-1.5 h-8 rounded-lg border border-border-warning bg-surface-warning hover:bg-surface-warning-hover px-2.5 text-xs leading-none font-medium text-ink-warning transition-colors duration-150 shrink-0'
+                ? 'inline-flex items-center justify-center gap-1.5 min-h-[40px] lg:min-h-0 lg:h-8 rounded-lg border border-border-warning bg-surface-warning hover:bg-surface-warning-hover px-2.5 text-xs leading-none font-medium text-ink-warning transition-colors duration-150 shrink-0'
                 : compactBtnCls
             }
           >
@@ -229,7 +229,7 @@ export function LiveLogsToolbar({
                 <button
                   type="button"
                   aria-label="更多日志操作"
-                  className="inline-flex items-center justify-center h-8 w-8 rounded-lg border border-border-default bg-surface-card hover:bg-surface-subtle text-ink-secondary transition-colors"
+                  className="inline-flex items-center justify-center h-10 w-10 rounded-lg border border-border-default bg-surface-card hover:bg-surface-subtle text-ink-secondary transition-colors"
                 >
                   <MoreHorizontal className="h-4 w-4" aria-hidden="true" />
                 </button>

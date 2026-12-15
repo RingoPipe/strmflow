@@ -128,12 +128,12 @@ function ActivityRow({ rec, kind }: { rec: MediaActivityRecord; kind: 'added' | 
         </div>
       </div>
 
-      <div className="shrink-0 text-right">
-        <div className="inline-flex items-center gap-1.5 text-xs font-medium text-ink-secondary">
+      <div className="shrink-0 text-right pl-1">
+        <div className="inline-flex items-center gap-1 text-[11.5px] sm:text-xs font-medium text-ink-secondary whitespace-nowrap">
           <span aria-hidden="true" className={`h-1.5 w-1.5 rounded-full shrink-0 ${dotCls}`} />
           <span>{statusLabel}</span>
         </div>
-        <div className="mt-0.5 text-[11.5px] text-ink-muted tabular-nums">
+        <div className="mt-0.5 text-[11px] sm:text-[11.5px] text-ink-muted tabular-nums whitespace-nowrap">
           {formatShortTime(rec.created_at)}
         </div>
       </div>

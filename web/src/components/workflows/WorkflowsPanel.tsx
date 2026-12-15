@@ -274,7 +274,7 @@ export function WorkflowsPanel({
             />
 
             <div className="flex-1 min-h-0 flex flex-col xl:flex-row xl:overflow-hidden rounded-b-xl">
-              <div className="h-[380px] sm:h-[420px] xl:h-auto xl:flex-1 xl:min-h-0 relative">
+              <div className="h-[380px] sm:h-[420px] xl:h-auto xl:flex-1 xl:min-h-0 relative overflow-hidden">
                 <WorkflowCanvas
                   key={draft.id}
                   nodes={draft.nodes}

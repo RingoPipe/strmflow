@@ -38,7 +38,11 @@ export function PageHeader({
           <p className="text-[13px] leading-relaxed text-ink-muted max-w-3xl">{description}</p>
         )}
       </div>
-      {actions && <div className="flex flex-wrap items-center gap-2 shrink-0">{actions}</div>}
+      {actions && (
+        <div className="flex flex-wrap items-center gap-2 max-w-full w-full sm:w-auto">
+          {actions}
+        </div>
+      )}
     </div>
   );
 }

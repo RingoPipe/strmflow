@@ -36,25 +36,30 @@ interface AccountTableRowProps {
   onDelete: (account: GoogleAccount) => Promise<void>;
 }
 
-export function AccountTableRow({
+function buildAccountMenuItems({
   account,
-  health,
+  isSa,
   personalDrive,
-  saChecked,
   isScanning,
-  onToggleSa,
-  onResetHealth,
   onScanDrives,
   onRemovePersonalDrive,
   onAddPersonalDrive,
   onEdit,
   onDirectCleanup,
   onDelete,
-}: AccountTableRowProps) {
-  const isSa = isServiceAccount(account);
-  const needReset = health && (health.status === 'cooling' || health.status === 'dead');
-
-  const menuItems: RowActionItem[] = [
+}: Pick<
+  AccountTableRowProps,
+  | 'account'
+  | 'personalDrive'
+  | 'isScanning'
+  | 'onScanDrives'
+  | 'onRemovePersonalDrive'
+  | 'onAddPersonalDrive'
+  | 'onEdit'
+  | 'onDirectCleanup'
+  | 'onDelete'
+> & { isSa: boolean }): RowActionItem[] {
+  return [
     {
       key: 'scan',
       label: isScanning ? '扫描共享盘中...' : '扫描共享盘',
@@ -112,6 +117,93 @@ export function AccountTableRow({
       },
     },
   ];
+}
+
+export function AccountMobileCard(props: AccountTableRowProps) {
+  const { account, health, saChecked, onToggleSa, onResetHealth, onEdit } = props;
+  const isSa = isServiceAccount(account);
+  const needReset = health && (health.status === 'cooling' || health.status === 'dead');
+  const menuItems = buildAccountMenuItems({ ...props, isSa });
+
+  return (
+    <div
+      className={`p-3.5 space-y-2.5 transition-colors ${saChecked ? 'sf-row-selected' : ''}`}
+      data-testid={`account-mobile-card-${account.id}`}
+    >
+      <div className="flex items-start justify-between gap-2">
+        <div className="flex items-center gap-2 min-w-0">
+          {isSa && (
+            <Checkbox
+              aria-label={`选择 Service Account ${account.name}`}
+              checked={saChecked}
+              onChange={(e) => onToggleSa(account.id, e.target.checked)}
+              wrapperClassName="-ml-2"
+            />
+          )}
+          <div className="min-w-0">
+            <div className="flex flex-wrap items-center gap-1.5">
+              <span className="font-medium text-sm text-ink-primary break-words">
+                {account.name}
+              </span>
+              <MetaTag>{isSa ? 'SA' : 'OAuth'}</MetaTag>
+            </div>
+            <div className="mt-1 flex items-center gap-1.5 min-w-0">
+              <span className="font-mono text-xs text-ink-secondary break-all">
+                {account.email || '-'}
+              </span>
+              {account.email && <CopyButton text={account.email} label="复制" />}
+            </div>
+            {isSa && account.sa_project_id && (
+              <div className="font-mono text-[11px] text-ink-muted break-all">
+                {account.sa_project_id}
+              </div>
+            )}
+          </div>
+        </div>
+        <div className="shrink-0">
+          <RowActionMenu ariaLabel={`更多操作：${account.name}`} items={menuItems} />
+        </div>
+      </div>
+
+      <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-border-subtle">
+        <div className="flex flex-wrap items-center gap-1.5 text-xs text-ink-secondary">
+          <HealthBadge health={health} />
+          {needReset && (
+            <IconButton
+              label="重置冷却/异常状态"
+              onClick={() => onResetHealth(account)}
+              className="text-ink-muted hover:text-ink-primary"
+            >
+              <RotateCcw className="h-3.5 w-3.5" />
+            </IconButton>
+          )}
+          <span>{account.read_only_lock ? '只读' : '读写'}</span>
+          <span aria-hidden="true" className="text-ink-subtle/60">
+            ·
+          </span>
+          <span className="font-mono text-[11.5px] text-ink-muted">
+            {account.qps_limit ? `${account.qps_limit} QPS` : '全局 QPS'}
+          </span>
+          {!isSa && hasGcpScope(account) && <MetaTag>GCP建号</MetaTag>}
+          {!isSa && hasOrgGroupScope(account) && <MetaTag>组织群组</MetaTag>}
+        </div>
+        <button
+          type="button"
+          onClick={() => onEdit(account)}
+          className="inline-flex items-center justify-center min-h-[36px] px-3 rounded-lg border border-border-default bg-surface-card hover:bg-surface-subtle text-xs font-medium text-ink-secondary hover:text-ink-primary"
+        >
+          编辑
+        </button>
+      </div>
+    </div>
+  );
+}
+
+export function AccountTableRow(props: AccountTableRowProps) {
+  const { account, health, saChecked, onToggleSa, onResetHealth, onEdit } = props;
+  const isSa = isServiceAccount(account);
+  const needReset = health && (health.status === 'cooling' || health.status === 'dead');
+  const menuItems = buildAccountMenuItems({ ...props, isSa });
 
   return (
     <tr
@@ -143,7 +235,7 @@ export function AccountTableRow({
             {account.email || '-'}
           </span>
           {account.email && (
-            <span className="opacity-0 group-hover/row:opacity-100 focus-within:opacity-100 transition-opacity duration-150">
+            <span className="lg:opacity-0 lg:group-hover/row:opacity-100 focus-within:opacity-100 transition-opacity duration-150">
               <CopyButton text={account.email} label={`复制 ${account.name} 邮箱`} />
             </span>
           )}
@@ -184,7 +276,7 @@ export function AccountTableRow({
           <button
             type="button"
             onClick={() => onEdit(account)}
-            className="opacity-0 group-hover/row:opacity-100 focus:opacity-100 inline-flex items-center h-7 px-2 rounded-md border border-transparent hover:border-border-default hover:bg-surface-subtle text-xs font-medium text-ink-secondary hover:text-ink-primary transition-[opacity,color,background-color,border-color] duration-150"
+            className="lg:opacity-0 lg:group-hover/row:opacity-100 focus:opacity-100 inline-flex items-center h-7 px-2 rounded-md border border-transparent hover:border-border-default hover:bg-surface-subtle text-xs font-medium text-ink-secondary hover:text-ink-primary transition-[opacity,color,background-color,border-color] duration-150"
           >
             编辑
           </button>

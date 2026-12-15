@@ -10,7 +10,7 @@ import {
   useConfirm,
 } from '../../UiPrimitives';
 
-export function TaskActionsCell({
+export function TaskActionButtons({
   task,
   isTaskBusy,
   onRunTask,
@@ -119,31 +119,45 @@ export function TaskActionsCell({
   ];
 
   return (
+    <div className="inline-flex items-center justify-center gap-1.5">
+      {task.drive_id ? (
+        <button
+          type="button"
+          title="按本地目录树全量对齐生成 STRM"
+          disabled={isTaskBusy}
+          onClick={() => onRunTask(task, 'full_tree', false)}
+          className={btnGhostCls}
+        >
+          树同步
+        </button>
+      ) : task.local_mount_root ? (
+        <button
+          type="button"
+          title="直接遍历本地 Rclone 挂载目录执行对账"
+          disabled={isTaskBusy}
+          onClick={() => onRunTask(task, 'full_local', false)}
+          className={btnGhostCls}
+        >
+          扫本地
+        </button>
+      ) : null}
+      <RowActionMenu ariaLabel={`更多任务操作：${task.name}`} items={menuItems} />
+    </div>
+  );
+}
+
+export function TaskActionsCell(props: {
+  task: SyncTask;
+  isTaskBusy: boolean;
+  onRunTask: (task: SyncTask, mode: SyncTriggerMode, dryRun: boolean) => void;
+  onEditTask: (task: SyncTask) => void;
+  onCloneTask: (task: SyncTask) => void;
+  onRefreshAll: () => Promise<void>;
+  notify: (type: 'success' | 'error' | 'info', msg: string) => void;
+}) {
+  return (
     <td className={`${stickyActionTdCls} border-b-0`}>
-      <div className="inline-flex items-center justify-center gap-1.5">
-        {task.drive_id ? (
-          <button
-            type="button"
-            title="按本地目录树全量对齐生成 STRM"
-            disabled={isTaskBusy}
-            onClick={() => onRunTask(task, 'full_tree', false)}
-            className={btnGhostCls}
-          >
-            树同步
-          </button>
-        ) : task.local_mount_root ? (
-          <button
-            type="button"
-            title="直接遍历本地 Rclone 挂载目录执行对账"
-            disabled={isTaskBusy}
-            onClick={() => onRunTask(task, 'full_local', false)}
-            className={btnGhostCls}
-          >
-            扫本地
-          </button>
-        ) : null}
-        <RowActionMenu ariaLabel={`更多任务操作：${task.name}`} items={menuItems} />
-      </div>
+      <TaskActionButtons {...props} />
     </td>
   );
 }

@@ -94,7 +94,7 @@ export function OAuthStudioPanel({
   useSubPageTitle(sectionTabLabels[sectionTab]);
 
   return (
-    <div className="space-y-5">
+    <div className="space-y-5 min-w-0 w-full max-w-full">
       <PageHeader
         title="账号授权"
         count={accounts.length}

@@ -151,7 +151,7 @@ export const ToastViewport = memo(function ToastViewport() {
   return (
     <div
       data-testid="toast-viewport"
-      className="fixed top-4 right-4 sm:right-6 z-[70] flex flex-col w-[calc(100vw-2rem)] max-w-sm pointer-events-none"
+      className="fixed top-[calc(1rem+env(safe-area-inset-top,0px))] right-[max(1rem,env(safe-area-inset-right,0px))] sm:right-6 z-[70] flex flex-col w-[calc(100vw-2rem)] max-w-sm pointer-events-none"
     >
       <div
         role="alert"

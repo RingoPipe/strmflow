@@ -41,7 +41,7 @@ export function GcpProjectQuotaSection({
             <FieldSelect
               value={ctrl.gcpAccountId}
               onChange={(e) => ctrl.handleGcpAccountChange(e.target.value)}
-              className={`${selectCls} flex-1 min-w-[220px]`}
+              className={`${selectCls} min-w-0 w-full sm:flex-1 sm:min-w-[220px]`}
             >
               <option value="">
                 {ctrl.gcpCapableAccounts.length > 0

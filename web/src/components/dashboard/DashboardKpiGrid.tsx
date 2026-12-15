@@ -226,7 +226,7 @@ export function DashboardKpiGrid({
           </span>
         </div>
 
-        <div className="relative z-10 grid grid-cols-[repeat(auto-fit,minmax(172px,1fr))] gap-5 sm:gap-6 mt-7">
+        <div className="relative z-10 grid grid-cols-1 sm:grid-cols-[repeat(auto-fit,minmax(172px,1fr))] gap-5 sm:gap-6 mt-6 sm:mt-7">
           <button
             type="button"
             onClick={() => onNavigate('emby')}
@@ -236,7 +236,7 @@ export function DashboardKpiGrid({
               <KpiMetricSkeleton label="加载 Emby 媒体库规模..." />
             ) : (
               <>
-                <div className="flex items-baseline gap-1.5 tabular-nums whitespace-nowrap">
+                <div className="flex flex-wrap items-baseline gap-1.5 tabular-nums">
                   <span className="text-[28px] sm:text-[32px] 2xl:text-[38px] leading-none font-semibold tracking-[-0.04em] text-ink-primary">
                     {mediaData?.emby_connected ? totalEpisodes.toLocaleString() : '-'}
                   </span>
@@ -263,7 +263,7 @@ export function DashboardKpiGrid({
               <KpiMetricSkeleton label="加载今日媒体变更..." />
             ) : (
               <>
-                <div className="flex items-baseline gap-1.5 tabular-nums whitespace-nowrap">
+                <div className="flex flex-wrap items-baseline gap-1.5 tabular-nums">
                   <span className="text-[28px] sm:text-[32px] 2xl:text-[38px] leading-none font-semibold tracking-[-0.04em] text-ink-success">
                     +{mediaData?.today_added_count ?? 0}
                   </span>
@@ -294,7 +294,7 @@ export function DashboardKpiGrid({
               <KpiMetricSkeleton label="加载实时推送与任务..." />
             ) : (
               <>
-                <div className="flex items-baseline gap-1 tabular-nums whitespace-nowrap">
+                <div className="flex flex-wrap items-baseline gap-1 tabular-nums">
                   <span className="text-[28px] sm:text-[32px] 2xl:text-[38px] leading-none font-semibold tracking-[-0.04em] text-ink-primary">
                     {overview?.active_watches ?? 0}
                   </span>

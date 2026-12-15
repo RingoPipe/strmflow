@@ -505,7 +505,7 @@ export function TelegramChannelTab({
                         key={ev.key}
                         type="button"
                         onClick={() => setActiveEvent(ev.key)}
-                        className={`rounded-md border px-2.5 py-1 text-xs font-medium transition-colors ${
+                        className={`rounded-md border px-2.5 min-h-[36px] lg:min-h-0 py-1 text-xs font-medium transition-colors ${
                           activeEvent === ev.key
                             ? 'border-border-info bg-surface-info text-ink-info'
                             : 'border-transparent bg-surface-subtle text-ink-secondary hover:text-ink-primary'
@@ -785,7 +785,7 @@ export function TelegramChannelTab({
                   })
                 }
                 placeholder="留空发往主群"
-                className={`${inputCls} font-mono text-xs max-w-[200px]`}
+                className={`${inputCls} font-mono lg:text-xs sm:max-w-[200px]`}
               />
             </FormRow>
             <FormRow

@@ -27,7 +27,7 @@ export const DeleteApprovalsModal = memo(function DeleteApprovalsModal({
       widthCls="max-w-2xl"
       onClose={() => !approvalBusyId && onClose()}
       footer={
-        <div className="flex w-full items-center justify-between gap-2">
+        <div className="flex flex-wrap w-full items-center justify-between gap-2">
           <span className="text-[11px] text-ink-muted">
             仅在净删除量触发保护阈值时挂起；确认无误可放行，误报可直接忽略。
           </span>
@@ -71,7 +71,7 @@ export const DeleteApprovalsModal = memo(function DeleteApprovalsModal({
       {approvals.length === 0 ? (
         <div className="py-8 text-center text-xs text-ink-muted">暂无待确认的删除批次</div>
       ) : (
-        <div className="space-y-3 max-h-[60vh] overflow-y-auto">
+        <div className="space-y-3 max-h-[60dvh] overflow-y-auto">
           {approvals.map((b) => {
             const allPaths = [
               ...b.delete_folder_paths.map((p) => `[目录] ${p}`),

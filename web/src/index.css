@@ -108,8 +108,8 @@
     --edge-true: #10b981;
     --edge-false: #f59e0b;
 
-    /* Scroll padding offset to clear sticky UnsavedChangesBar + focus ring (WCAG 2.2 SC 2.4.11) */
-    --scroll-pad-unsaved-bar: 7rem;
+    /* Scroll padding offset to clear sticky UnsavedChangesBar + focus ring + mobile safe area (WCAG 2.2 SC 2.4.11) */
+    --scroll-pad-unsaved-bar: calc(7rem + env(safe-area-inset-bottom, 0px));
   }
 
   :root[data-theme='mist-light'] {
@@ -272,13 +272,18 @@
   html,
   body,
   #root {
+    width: 100%;
+    max-width: 100%;
     height: 100%;
     margin: 0;
     overflow: hidden;
+    overflow-x: clip;
     overscroll-behavior: none;
+    -webkit-text-size-adjust: 100%;
   }
 
   body {
+    overflow-wrap: break-word;
     background-color: rgb(var(--surface-canvas));
     color: rgb(var(--ink-primary));
     font-family:
@@ -514,6 +519,26 @@
   }
   .scroll-pb-unsaved-bar {
     scroll-padding-bottom: var(--scroll-pad-unsaved-bar);
+  }
+  .sf-app-shell {
+    height: 100vh;
+    height: 100dvh;
+  }
+  .sf-safe-top {
+    padding-top: env(safe-area-inset-top, 0px);
+  }
+  .sf-safe-bottom {
+    padding-bottom: env(safe-area-inset-bottom, 0px);
+  }
+  .sf-safe-main-bottom {
+    padding-bottom: calc(1.25rem + env(safe-area-inset-bottom, 0px));
+  }
+  .sf-safe-x {
+    padding-left: max(0.75rem, env(safe-area-inset-left, 0px));
+    padding-right: max(0.75rem, env(safe-area-inset-right, 0px));
+  }
+  .sf-tabs-fade {
+    -webkit-overflow-scrolling: touch;
   }
 }
 

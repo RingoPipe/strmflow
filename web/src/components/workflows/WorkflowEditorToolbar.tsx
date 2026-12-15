@@ -53,8 +53,8 @@ export function WorkflowEditorToolbar({
   onDeleteWorkflow: () => void;
 }) {
   return (
-    <div className="relative z-30 shrink-0 px-3.5 py-2.5 border-b border-border-subtle flex flex-wrap items-center justify-between gap-2 bg-surface-card rounded-t-xl">
-      <div className="flex items-center gap-2 min-w-0">
+    <div className="relative z-30 shrink-0 px-3 sm:px-3.5 py-2.5 border-b border-border-subtle flex flex-wrap items-center justify-between gap-2 bg-surface-card rounded-t-xl">
+      <div className="flex flex-wrap items-center gap-2 min-w-0 w-full sm:w-auto">
         {onToggleLeft && (
           <button
             type="button"
@@ -75,7 +75,7 @@ export function WorkflowEditorToolbar({
           aria-label="工作流名称"
           value={draft.name}
           onChange={(e) => onNameChange(e.target.value)}
-          className="h-11 lg:h-8 w-40 sm:w-56 rounded-md border border-control-border hover:border-control-border-hover bg-surface-subtle px-2.5 text-xs font-semibold text-ink-primary focus:border-ink-success focus:outline-none transition-colors"
+          className="h-11 lg:h-8 flex-1 min-w-[120px] sm:flex-initial sm:w-56 rounded-md border border-control-border hover:border-control-border-hover bg-surface-subtle px-2.5 text-base lg:text-xs font-semibold text-ink-primary focus:border-ink-success focus:outline-none transition-colors"
         />
         <Switch
           checked={draft.enabled}

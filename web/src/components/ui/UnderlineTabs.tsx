@@ -71,18 +71,25 @@ export function UnderlineTabs<T extends string>({
     return () => observer.disconnect();
   }, [active, measureIndicator]);
 
+  useEffect(() => {
+    const activeEl = triggerRefs.current.get(active);
+    if (activeEl && typeof activeEl.scrollIntoView === 'function') {
+      activeEl.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+    }
+  }, [active]);
+
   return (
     <Tabs.Root
       value={active}
       onValueChange={(nextValue) => onChange(nextValue as T)}
       activationMode="automatic"
-      className="flex flex-wrap items-center justify-between gap-3 border-b border-border-default"
+      className="w-full min-w-0 max-w-full flex flex-wrap items-center justify-between gap-3 border-b border-border-default"
     >
       <Tabs.List
         ref={listRef}
         loop
         aria-label={ariaLabel}
-        className="relative flex flex-nowrap items-center gap-4 sm:gap-5 overflow-x-auto sf-no-scrollbar max-w-full"
+        className="relative flex flex-nowrap items-center gap-4 sm:gap-5 overflow-x-auto sf-no-scrollbar sf-tabs-fade w-full sm:w-auto min-w-0 max-w-full"
       >
         {tabs.map((t) => {
           const isAct = active === t.key;
@@ -169,7 +176,13 @@ export function TabPanel({
 }) {
   if (hidden) return null;
   return (
-    <div id={id} role="tabpanel" aria-labelledby={labelledBy} tabIndex={0} className={className}>
+    <div
+      id={id}
+      role="tabpanel"
+      aria-labelledby={labelledBy}
+      tabIndex={0}
+      className={`min-w-0 w-full max-w-full ${className}`.trim()}
+    >
       {children}
     </div>
   );

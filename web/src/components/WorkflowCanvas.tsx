@@ -310,7 +310,7 @@ export function WorkflowCanvas({
         </div>
       )}
 
-      <div className="pointer-events-none absolute bottom-3 left-3 z-20 max-w-[calc(100%-1.5rem)] rounded-md bg-surface-elevated/90 border border-border-default px-2.5 py-1 text-[11px] text-ink-muted shadow-sm backdrop-blur-sm">
+      <div className="hidden sm:block pointer-events-none absolute bottom-3 left-3 z-20 max-w-[calc(100%-1.5rem)] rounded-md bg-surface-elevated/90 border border-border-default px-2.5 py-1 text-[11px] text-ink-muted shadow-sm backdrop-blur-sm">
         方向键平移画布或微调节点 · 点击或拖拽端口连线 · Delete 删除选中项
       </div>
 

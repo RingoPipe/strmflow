@@ -10,7 +10,7 @@ import {
   useState,
 } from 'react';
 import * as Dialog from '@radix-ui/react-dialog';
-import { Database, X } from 'lucide-react';
+import { Database, LogOut, Moon, Sun, X } from 'lucide-react';
 import { authApi } from '../../api/auth';
 import type { ModuleTabKey, UpdateStatusSnapshot } from '../../types';
 import { useOverview } from '../../stores/overviewStore';
@@ -85,6 +85,10 @@ interface SidebarBodyProps {
   hasUnsavedChanges?: boolean;
   onNavigate: (tab: ModuleTabKey) => void;
   onSelectTab?: () => void;
+  dark?: boolean;
+  onToggleDark?: () => void;
+  authEnabled?: boolean;
+  onLogout?: () => void;
 }
 
 const SidebarBody = memo(function SidebarBody({
@@ -95,6 +99,10 @@ const SidebarBody = memo(function SidebarBody({
   hasUnsavedChanges = false,
   onNavigate,
   onSelectTab,
+  dark,
+  onToggleDark,
+  authEnabled,
+  onLogout,
 }: SidebarBodyProps) {
   const navRef = useRef<HTMLElement>(null);
   const itemRefs = useRef<Record<string, HTMLButtonElement | null>>({});
@@ -278,12 +286,47 @@ const SidebarBody = memo(function SidebarBody({
         )}
       </nav>
 
-      <div className="shrink-0 px-4 py-3 border-t border-border-subtle space-y-1.5 text-xs">
+      <div
+        className={`shrink-0 px-4 py-3 border-t border-border-subtle space-y-2 text-xs ${
+          scope === 'mobile' ? 'pb-[calc(0.75rem+env(safe-area-inset-bottom,0px))]' : ''
+        }`}
+      >
         <div className="flex items-center justify-between">
           <SseStatusBadge />
           <span className="font-mono text-[10.5px] text-ink-muted">SQLite</span>
         </div>
         <SidebarIndexedNodes />
+        {scope === 'mobile' && (onToggleDark || (authEnabled && onLogout)) && (
+          <div className="sm:hidden pt-2 border-t border-border-subtle flex items-center gap-2">
+            {onToggleDark && (
+              <button
+                type="button"
+                onClick={onToggleDark}
+                className="flex-1 inline-flex items-center justify-center gap-1.5 min-h-[40px] rounded-lg border border-border-default bg-surface-card hover:bg-surface-subtle text-xs font-medium text-ink-secondary hover:text-ink-primary transition-colors"
+              >
+                {dark ? (
+                  <Sun className="h-3.5 w-3.5 text-amber-400" aria-hidden="true" />
+                ) : (
+                  <Moon className="h-3.5 w-3.5 text-ink-muted" aria-hidden="true" />
+                )}
+                <span>{dark ? '切换浅色' : '切换深色'}</span>
+              </button>
+            )}
+            {authEnabled && onLogout && (
+              <button
+                type="button"
+                onClick={() => {
+                  onSelectTab?.();
+                  onLogout();
+                }}
+                className="flex-1 inline-flex items-center justify-center gap-1.5 min-h-[40px] rounded-lg border border-border-default bg-surface-card hover:bg-surface-danger hover:border-border-danger text-xs font-medium text-ink-secondary hover:text-ink-danger transition-colors"
+              >
+                <LogOut className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>退出登录</span>
+              </button>
+            )}
+          </div>
+        )}
       </div>
     </>
   );
@@ -300,6 +343,10 @@ interface AppNavigationProps {
   driveCount: number;
   taskCount: number;
   approvalCount: number;
+  dark?: boolean;
+  onToggleDark?: () => void;
+  authEnabled?: boolean;
+  onLogout?: () => void;
 }
 
 export const AppNavigation = memo(function AppNavigation({
@@ -313,6 +360,10 @@ export const AppNavigation = memo(function AppNavigation({
   driveCount,
   taskCount,
   approvalCount,
+  dark,
+  onToggleDark,
+  authEnabled,
+  onLogout,
 }: AppNavigationProps) {
   const navGroupIdBase = useId();
   const navGroups = useMemo(
@@ -355,7 +406,7 @@ export const AppNavigation = memo(function AppNavigation({
               event.preventDefault();
               mobileMenuBtnRef.current?.focus();
             }}
-            className="fixed inset-y-0 left-0 z-50 w-[280px] max-w-[82vw] border-r border-border-default surface-sidebar shadow-modal flex flex-col focus:outline-none lg:hidden data-[state=open]:animate-drawer-in data-[state=closed]:animate-drawer-out"
+            className="fixed inset-y-0 left-0 z-50 w-[280px] max-w-[85vw] sf-safe-top border-r border-border-default surface-sidebar shadow-modal flex flex-col focus:outline-none lg:hidden data-[state=open]:animate-drawer-in data-[state=closed]:animate-drawer-out"
           >
             <Dialog.Title className="sr-only">导航菜单</Dialog.Title>
             <SidebarBody
@@ -366,6 +417,10 @@ export const AppNavigation = memo(function AppNavigation({
               hasUnsavedChanges={hasUnsavedChanges}
               onNavigate={onNavigate}
               onSelectTab={handleCloseMobileNav}
+              dark={dark}
+              onToggleDark={onToggleDark}
+              authEnabled={authEnabled}
+              onLogout={onLogout}
             />
           </Dialog.Content>
         </Dialog.Portal>

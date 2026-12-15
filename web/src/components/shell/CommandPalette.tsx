@@ -113,7 +113,7 @@ export function CommandPalette({
             event.preventDefault();
             inputRef.current?.focus();
           }}
-          className="fixed inset-x-0 mx-auto top-[14vh] z-50 w-[min(520px,calc(100vw-2rem))] rounded-2xl border border-border-default surface-elevated shadow-modal overflow-hidden focus:outline-none data-[state=open]:animate-modal-content-in data-[state=closed]:animate-modal-content-out"
+          className="fixed inset-x-0 mx-auto top-[max(3.5rem,calc(10dvh+env(safe-area-inset-top,0px)))] z-50 w-[min(520px,calc(100vw-1.5rem))] rounded-2xl border border-border-default surface-elevated shadow-modal overflow-hidden focus:outline-none data-[state=open]:animate-modal-content-in data-[state=closed]:animate-modal-content-out"
         >
           <Dialog.Title className="sr-only">全局命令面板</Dialog.Title>
           <div className="flex items-center gap-2.5 border-b border-border-subtle px-4 py-3">
@@ -139,7 +139,7 @@ export function CommandPalette({
               }}
               placeholder="搜索模块、切换主题或快捷操作..."
               aria-label="搜索命令"
-              className="w-full bg-transparent text-[13.5px] text-ink-primary placeholder:text-ink-subtle focus:outline-none"
+              className="w-full bg-transparent text-[13.5px] max-lg:text-base text-ink-primary placeholder:text-ink-subtle focus:outline-none"
             />
             <kbd className="sf-kbd shrink-0">ESC</kbd>
           </div>

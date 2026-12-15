@@ -131,8 +131,8 @@ export function MediaPosterWall({
             ref={stripRef}
             className={
               wallExpanded
-                ? 'grid grid-cols-3 sm:grid-cols-5 md:grid-cols-6 lg:grid-cols-8 xl:grid-cols-10 gap-3.5'
-                : 'flex gap-3.5 overflow-x-auto sf-no-scrollbar pb-0.5'
+                ? 'grid grid-cols-2 sm:grid-cols-4 md:grid-cols-6 lg:grid-cols-8 xl:grid-cols-10 gap-3 sm:gap-3.5'
+                : 'flex gap-3 sm:gap-3.5 overflow-x-auto sf-no-scrollbar pb-0.5'
             }
           >
             {visibleWall.map((item) => {
