@@ -235,6 +235,16 @@ impl ParsedMediaSpecs {
         tokens
     }
 
+    /// MoviePilot-style quality label combining source and resolution (e.g. `WEB-DL 1080p`, `REMUX 2160p`).
+    pub fn quality_label(&self) -> String {
+        match (self.source.is_empty(), self.resolution.is_empty()) {
+            (false, false) => format!("{} {}", self.source, self.resolution),
+            (false, true) => self.source.clone(),
+            (true, false) => self.resolution.clone(),
+            (true, true) => String::new(),
+        }
+    }
+
     pub fn video_summary_line(&self) -> String {
         self.video_tokens().join(" ")
     }
