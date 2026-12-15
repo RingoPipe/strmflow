@@ -309,6 +309,32 @@ fn build_poster_item(
     Some((item, title_entries))
 }
 
+fn dedup_poster_wall_items(items: Vec<EmbyPosterItem>) -> Vec<EmbyPosterItem> {
+    let mut out: Vec<EmbyPosterItem> = Vec::with_capacity(items.len());
+    let mut seen: HashMap<(String, String), usize> = HashMap::with_capacity(items.len());
+    for item in items {
+        let title_key = normalize_media_title_key(&item.name);
+        let dedup_key = (
+            if title_key.is_empty() {
+                item.item_id.clone()
+            } else {
+                title_key
+            },
+            item.item_type.trim().to_ascii_lowercase(),
+        );
+        if let Some(&existing_idx) = seen.get(&dedup_key) {
+            if !out[existing_idx].has_primary_image && item.has_primary_image {
+                out[existing_idx].has_primary_image = true;
+                out[existing_idx].poster_url = item.poster_url;
+            }
+            continue;
+        }
+        seen.insert(dedup_key, out.len());
+        out.push(item);
+    }
+    out
+}
+
 async fn fetch_single_server_snapshot(
     dispatcher: &IntegrationDispatcher,
     srv: EmbyServerConfig,
@@ -379,6 +405,7 @@ async fn fetch_single_server_snapshot(
                 server_wall.push(poster);
             }
         }
+        server_wall = dedup_poster_wall_items(server_wall);
         server_wall.sort_by_key(|a| !a.has_primary_image);
         server_wall.truncate(limit_per_server);
     }
@@ -401,6 +428,19 @@ fn build_snapshot_cache_key(servers: &[EmbyServerConfig], limit_per_server: usiz
         }
     }
     parts.join(";")
+}
+
+pub(super) fn peek_cached_emby_title_posters(
+    dispatcher: &IntegrationDispatcher,
+    servers: &[EmbyServerConfig],
+    limit_per_server: usize,
+) -> Option<HashMap<String, (String, Option<String>)>> {
+    let cache_key = build_snapshot_cache_key(servers, limit_per_server);
+    dispatcher
+        .dashboard_snapshot_cache
+        .lock()
+        .get_fresh(&cache_key)
+        .map(|(_, _, title_posters)| title_posters)
 }
 
 pub(super) async fn fetch_emby_dashboard_snapshot_cached(
@@ -460,6 +500,7 @@ pub(super) async fn fetch_emby_dashboard_snapshot(
             title_poster_map.entry(k).or_insert(v);
         }
     }
+    latest_items = dedup_poster_wall_items(latest_items);
     (summaries, latest_items, title_poster_map)
 }
 
@@ -750,4 +791,50 @@ pub(super) fn normalize_media_title_key(raw: &str) -> String {
         })
         .flat_map(|c| c.to_lowercase())
         .collect()
+}
+
+#[cfg(test)]
+mod poster_wall_dedup_tests {
+    use super::{dedup_poster_wall_items, EmbyPosterItem};
+
+    fn make_item(id: &str, name: &str, item_type: &str, has_img: bool) -> EmbyPosterItem {
+        EmbyPosterItem {
+            server_id: "srv1".into(),
+            server_name: "Emby".into(),
+            emby_server_uid: "uid".into(),
+            item_id: id.into(),
+            name: name.into(),
+            item_type: item_type.into(),
+            year: Some(2020),
+            rating: Some(8.3),
+            child_count: Some(12),
+            library_id: "lib1".into(),
+            library_name: "国漫".into(),
+            date_created: "2026-12-15T00:00:00Z".into(),
+            has_primary_image: has_img,
+            poster_url: has_img.then(|| format!("/api/emby/poster/srv1/{}", id)),
+            emby_web_url: None,
+        }
+    }
+
+    #[test]
+    fn dedup_keeps_newest_and_upgrades_missing_poster() {
+        let items = vec![
+            make_item("new-1", "武神主宰", "Series", false),
+            make_item("other-1", "永夜之王", "Series", true),
+            make_item("old-2", "武神主宰 (2020)", "Series", true),
+            make_item("old-3", "武神主宰", "Series", true),
+            make_item("movie-1", "武神主宰", "Movie", true),
+        ];
+        let deduped = dedup_poster_wall_items(items);
+        assert_eq!(deduped.len(), 3);
+        assert_eq!(deduped[0].item_id, "new-1");
+        assert!(deduped[0].has_primary_image);
+        assert_eq!(
+            deduped[0].poster_url.as_deref(),
+            Some("/api/emby/poster/srv1/old-2")
+        );
+        assert_eq!(deduped[1].item_id, "other-1");
+        assert_eq!(deduped[2].item_id, "movie-1");
+    }
 }

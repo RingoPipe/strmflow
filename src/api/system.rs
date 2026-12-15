@@ -325,7 +325,7 @@ async fn get_dashboard_media(
     Query(query): Query<DashboardMediaQuery>,
 ) -> ApiResult<DashboardMediaResp> {
     if !query.include_emby {
-        let (recent_added, recent_deleted) = st
+        let (mut recent_added, mut recent_deleted) = st
             .coord
             .db
             .run_blocking(|db| {
@@ -336,6 +336,22 @@ async fn get_dashboard_media(
             })
             .await
             .map_err(internal_err)?;
+
+        if let Ok(cfg) = st.coord.db.load_config() {
+            if let Some(title_poster_map) = st
+                .coord
+                .dispatcher
+                .peek_cached_emby_title_posters(&cfg.emby_servers, 16)
+            {
+                for rec in recent_added.iter_mut().chain(recent_deleted.iter_mut()) {
+                    let key = IntegrationDispatcher::normalize_media_title_key(&rec.media_title);
+                    if let Some((poster, web_url)) = title_poster_map.get(&key) {
+                        rec.poster_url = Some(poster.clone());
+                        rec.emby_web_url = web_url.clone();
+                    }
+                }
+            }
+        }
 
         return Ok(Json(DashboardMediaResp {
             emby_connected: false,

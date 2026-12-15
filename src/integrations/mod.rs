@@ -321,6 +321,14 @@ impl IntegrationDispatcher {
         emby_dashboard::fetch_emby_dashboard_snapshot(self, servers, limit_per_server).await
     }
 
+    pub fn peek_cached_emby_title_posters(
+        &self,
+        servers: &[EmbyServerConfig],
+        limit_per_server: usize,
+    ) -> Option<HashMap<String, (String, Option<String>)>> {
+        emby_dashboard::peek_cached_emby_title_posters(self, servers, limit_per_server)
+    }
+
     pub async fn fetch_emby_dashboard_snapshot_cached(
         &self,
         servers: &[EmbyServerConfig],

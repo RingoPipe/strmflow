@@ -39,52 +39,88 @@ export function ExecutionRecordsView({ notify }: { notify: LogsNotifyFn }) {
   const [loading, setLoading] = useState(true);
   const [hasLoaded, setHasLoaded] = useState(false);
   const abortControllerRef = useRef<AbortController | null>(null);
+  const mediaEnrichAbortRef = useRef<AbortController | null>(null);
+  const mediaEnrichedRef = useRef(false);
   const requestSeqRef = useRef(0);
 
-  const loadRecords = useCallback(() => {
-    abortControllerRef.current?.abort();
-    const controller = new AbortController();
-    abortControllerRef.current = controller;
-    const requestId = ++requestSeqRef.current;
+  const loadRecords = useCallback(
+    (includeEmbyMedia = false) => {
+      abortControllerRef.current?.abort();
+      mediaEnrichAbortRef.current?.abort();
+      const controller = new AbortController();
+      abortControllerRef.current = controller;
+      const requestId = ++requestSeqRef.current;
 
-    setLoading(true);
+      setLoading(true);
 
-    void logsApi
-      .listHistory({ signal: controller.signal })
-      .then((hist) => {
-        if (controller.signal.aborted || requestSeqRef.current !== requestId) return;
-        setHistory(hist);
-      })
-      .catch((e: unknown) => {
-        if (controller.signal.aborted || requestSeqRef.current !== requestId || isAbortError(e)) {
-          return;
-        }
-        notify('error', getErrorMessage(e));
-      })
-      .finally(() => {
-        if (controller.signal.aborted || requestSeqRef.current !== requestId) return;
-        setLoading(false);
-        setHasLoaded(true);
-      });
+      void logsApi
+        .listHistory({ signal: controller.signal })
+        .then((hist) => {
+          if (controller.signal.aborted || requestSeqRef.current !== requestId) return;
+          setHistory(hist);
+        })
+        .catch((e: unknown) => {
+          if (controller.signal.aborted || requestSeqRef.current !== requestId || isAbortError(e)) {
+            return;
+          }
+          notify('error', getErrorMessage(e));
+        })
+        .finally(() => {
+          if (controller.signal.aborted || requestSeqRef.current !== requestId) return;
+          setLoading(false);
+          setHasLoaded(true);
+        });
 
-    void authApi
-      .getDashboardMedia({ includeEmby: false, signal: controller.signal })
-      .then((media) => {
-        if (controller.signal.aborted || requestSeqRef.current !== requestId) return;
-        setMediaData(media);
-      })
-      .catch(() => {
-        // Tolerate media endpoint failure gracefully; keep previous snapshot
-      });
-  }, [notify]);
+      const fetchMedia = includeEmbyMedia
+        ? authApi.getDashboardMedia({ signal: controller.signal })
+        : authApi.getDashboardMedia({ includeEmby: false, signal: controller.signal });
+      void fetchMedia
+        .then((media) => {
+          if (controller.signal.aborted || requestSeqRef.current !== requestId) return;
+          if (includeEmbyMedia) {
+            mediaEnrichedRef.current = true;
+          }
+          setMediaData(media);
+        })
+        .catch(() => {
+          // Tolerate media endpoint failure gracefully; keep previous snapshot
+        });
+    },
+    [notify]
+  );
 
   useEffect(() => {
-    loadRecords();
+    loadRecords(false);
     return () => {
       abortControllerRef.current?.abort();
       abortControllerRef.current = null;
+      mediaEnrichAbortRef.current?.abort();
+      mediaEnrichAbortRef.current = null;
     };
   }, [loadRecords]);
+
+  useEffect(() => {
+    if (recordTab !== 'media' || mediaEnrichedRef.current || mediaData?.emby_connected) {
+      return;
+    }
+    const allRecs = [...(mediaData?.recent_added ?? []), ...(mediaData?.recent_deleted ?? [])];
+    if (allRecs.length === 0 || allRecs.some((r) => Boolean(r.poster_url))) {
+      return;
+    }
+    mediaEnrichedRef.current = true;
+    mediaEnrichAbortRef.current?.abort();
+    const controller = new AbortController();
+    mediaEnrichAbortRef.current = controller;
+    void authApi
+      .getDashboardMedia({ signal: controller.signal })
+      .then((media) => {
+        if (controller.signal.aborted) return;
+        setMediaData(media);
+      })
+      .catch(() => {
+        mediaEnrichedRef.current = false;
+      });
+  }, [recordTab, mediaData]);
 
   const taskNames = useMemo(
     () => Array.from(new Set(history.map(([, s]) => s.task_name).filter(Boolean))),
@@ -137,7 +173,11 @@ export function ExecutionRecordsView({ notify }: { notify: LogsNotifyFn }) {
           },
         ]}
         right={
-          <button type="button" onClick={loadRecords} className={btnSecondaryCls}>
+          <button
+            type="button"
+            onClick={() => loadRecords(recordTab === 'media')}
+            className={btnSecondaryCls}
+          >
             <RefreshCw className={`h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`} /> 刷新
           </button>
         }
