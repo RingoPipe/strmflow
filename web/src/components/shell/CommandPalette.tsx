@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { type RefObject, useEffect, useId, useMemo, useRef, useState } from 'react';
 import * as Dialog from '@radix-ui/react-dialog';
 import { Palette, Search, ShieldAlert } from 'lucide-react';
 import type { ModuleTabKey } from '../../types';
@@ -24,6 +24,7 @@ export interface CommandPaletteProps {
   onNavigate: (tab: ModuleTabKey) => void;
   onSelectTheme: (theme: ThemeId) => void;
   onOpenApprovalsModal: () => void;
+  returnFocusRef?: RefObject<HTMLButtonElement>;
 }
 
 export function CommandPalette({
@@ -35,15 +36,23 @@ export function CommandPalette({
   onNavigate,
   onSelectTheme,
   onOpenApprovalsModal,
+  returnFocusRef,
 }: CommandPaletteProps) {
   const [query, setQuery] = useState('');
   const [selectedIndex, setSelectedIndex] = useState(0);
   const inputRef = useRef<HTMLInputElement>(null);
+  const optionRefs = useRef<Array<HTMLButtonElement | null>>([]);
+  const previousFocusRef = useRef<HTMLElement | null>(null);
+  const skipReturnFocusRef = useRef(false);
+  const paletteId = useId();
+  const listboxId = `${paletteId}-listbox`;
+  const getOptionId = (index: number) => `${paletteId}-option-${index}`;
 
   useEffect(() => {
     if (open) {
       setQuery('');
       setSelectedIndex(0);
+      skipReturnFocusRef.current = false;
     }
   }, [open]);
 
@@ -94,11 +103,22 @@ export function CommandPalette({
     );
   }, [commands, query]);
 
+  const hasResults = filtered.length > 0;
+  const activeIndex = hasResults ? Math.min(selectedIndex, filtered.length - 1) : -1;
+  const activeOptionId = activeIndex >= 0 ? getOptionId(activeIndex) : undefined;
+
   useEffect(() => {
     setSelectedIndex(0);
   }, [query]);
 
+  useEffect(() => {
+    if (!open || activeIndex < 0) return;
+    optionRefs.current[activeIndex]?.scrollIntoView?.({ block: 'nearest' });
+  }, [activeIndex, open]);
+
   const executeItem = (item: CommandItem) => {
+    // Skip returning focus to the palette trigger when opening another modal.
+    skipReturnFocusRef.current = item.id === 'action:approvals';
     onOpenChange(false);
     item.run();
   };
@@ -111,8 +131,31 @@ export function CommandPalette({
           <Dialog.Content
             aria-describedby={undefined}
             onOpenAutoFocus={(event) => {
+              const active = document.activeElement;
+              if (
+                active instanceof HTMLElement &&
+                active !== document.body &&
+                !(event.currentTarget instanceof Node && event.currentTarget.contains(active))
+              ) {
+                previousFocusRef.current = active;
+              } else {
+                previousFocusRef.current = null;
+              }
               event.preventDefault();
               inputRef.current?.focus();
+            }}
+            onCloseAutoFocus={(event) => {
+              event.preventDefault();
+              const shouldSkip = skipReturnFocusRef.current;
+              skipReturnFocusRef.current = false;
+              const prev = previousFocusRef.current;
+              previousFocusRef.current = null;
+              if (shouldSkip) return;
+              if (prev?.isConnected) {
+                prev.focus();
+                return;
+              }
+              returnFocusRef?.current?.focus();
             }}
             className="pointer-events-auto w-full max-w-[520px] rounded-2xl border border-border-default surface-elevated shadow-modal overflow-hidden focus:outline-none data-[state=open]:animate-modal-content-in data-[state=closed]:animate-modal-content-out"
           >
@@ -122,8 +165,16 @@ export function CommandPalette({
               <input
                 ref={inputRef}
                 type="text"
+                role="combobox"
+                aria-autocomplete="list"
+                aria-expanded={hasResults}
+                aria-controls={hasResults ? listboxId : undefined}
+                aria-activedescendant={activeOptionId}
                 value={query}
-                onChange={(e) => setQuery(e.target.value)}
+                onChange={(e) => {
+                  setQuery(e.target.value);
+                  setSelectedIndex(0);
+                }}
                 onKeyDown={(e) => {
                   if (e.key === 'ArrowDown') {
                     e.preventDefault();
@@ -135,9 +186,9 @@ export function CommandPalette({
                     setSelectedIndex((prev) =>
                       filtered.length ? (prev - 1 + filtered.length) % filtered.length : 0
                     );
-                  } else if (e.key === 'Enter' && filtered[selectedIndex]) {
+                  } else if (e.key === 'Enter' && activeIndex >= 0 && filtered[activeIndex]) {
                     e.preventDefault();
-                    executeItem(filtered[selectedIndex]);
+                    executeItem(filtered[activeIndex]);
                   }
                 }}
                 placeholder="搜索模块、切换主题或快捷操作..."
@@ -147,56 +198,68 @@ export function CommandPalette({
               <kbd className="sf-kbd shrink-0">ESC</kbd>
             </div>
 
-            <div
-              className="max-h-[min(340px,55dvh)] overflow-y-auto p-1.5 space-y-0.5"
-              role="listbox"
-              aria-label="命令结果列表"
-            >
-              {filtered.length === 0 ? (
-                <div className="py-8 text-center text-xs text-ink-muted">
-                  未找到匹配的模块或命令
-                </div>
-              ) : (
-                filtered.map((item, idx) => {
-                  const isSelected = idx === selectedIndex;
-                  return (
-                    <button
-                      key={item.id}
-                      type="button"
-                      role="option"
-                      aria-selected={isSelected}
-                      onMouseEnter={() => setSelectedIndex(idx)}
-                      onClick={() => executeItem(item)}
-                      className={`w-full flex items-center justify-between gap-2 rounded-lg px-2.5 min-h-[44px] lg:min-h-0 py-2 text-left text-[13px] transition-colors duration-100 ${
-                        isSelected
-                          ? 'bg-surface-subtle text-ink-primary'
-                          : 'text-ink-secondary hover:bg-surface-subtle/60 hover:text-ink-primary'
-                      }`}
-                    >
-                      <span className="flex items-center gap-2 min-w-0">
-                        {item.id.startsWith('theme:') ? (
-                          <Palette
-                            className="h-3.5 w-3.5 shrink-0 text-ink-muted"
-                            aria-hidden="true"
-                          />
-                        ) : item.id.startsWith('action:') ? (
-                          <ShieldAlert
-                            className="h-3.5 w-3.5 shrink-0 text-ink-warning"
-                            aria-hidden="true"
-                          />
-                        ) : null}
-                        <MetaTag>{item.group}</MetaTag>
-                        <span className="truncate font-medium">{item.label}</span>
-                      </span>
-                      {item.badge && (
-                        <span className="font-mono text-[11px] text-ink-success shrink-0">
-                          {item.badge}
+            <div className="max-h-[min(340px,55dvh)] overflow-y-auto p-1.5">
+              {hasResults && (
+                <div
+                  id={listboxId}
+                  role="listbox"
+                  aria-label="命令结果列表"
+                  className="space-y-0.5"
+                >
+                  {filtered.map((item, idx) => {
+                    const isSelected = idx === activeIndex;
+                    return (
+                      <button
+                        key={item.id}
+                        ref={(el) => {
+                          optionRefs.current[idx] = el;
+                        }}
+                        id={getOptionId(idx)}
+                        type="button"
+                        role="option"
+                        tabIndex={-1}
+                        aria-selected={isSelected}
+                        onMouseEnter={() => setSelectedIndex(idx)}
+                        onClick={() => executeItem(item)}
+                        className={`w-full flex items-center justify-between gap-2 rounded-lg px-2.5 min-h-[44px] lg:min-h-0 py-2 text-left text-[13px] transition-colors duration-100 ${
+                          isSelected
+                            ? 'bg-surface-subtle text-ink-primary'
+                            : 'text-ink-secondary hover:bg-surface-subtle/60 hover:text-ink-primary'
+                        }`}
+                      >
+                        <span className="flex items-center gap-2 min-w-0">
+                          {item.id.startsWith('theme:') ? (
+                            <Palette
+                              className="h-3.5 w-3.5 shrink-0 text-ink-muted"
+                              aria-hidden="true"
+                            />
+                          ) : item.id.startsWith('action:') ? (
+                            <ShieldAlert
+                              className="h-3.5 w-3.5 shrink-0 text-ink-warning"
+                              aria-hidden="true"
+                            />
+                          ) : null}
+                          <MetaTag>{item.group}</MetaTag>
+                          <span className="truncate font-medium">{item.label}</span>
                         </span>
-                      )}
-                    </button>
-                  );
-                })
+                        {item.badge && (
+                          <span className="font-mono text-[11px] text-ink-success shrink-0">
+                            {item.badge}
+                          </span>
+                        )}
+                      </button>
+                    );
+                  })}
+                </div>
               )}
+              <div
+                role="status"
+                aria-live="polite"
+                aria-atomic="true"
+                className={hasResults ? 'sr-only' : 'py-8 text-center text-xs text-ink-muted'}
+              >
+                {hasResults ? '' : '未找到匹配的模块或命令'}
+              </div>
             </div>
           </Dialog.Content>
         </div>

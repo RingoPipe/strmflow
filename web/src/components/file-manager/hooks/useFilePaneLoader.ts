@@ -44,6 +44,13 @@ export function useFilePaneLoader({
     activeMedium && activeMedium.medium === 'local' && activeMedium.exists === false
   );
 
+  const cancelGlobalSearch = useCallback(() => {
+    searchAbortRef.current?.abort();
+    searchAbortRef.current = null;
+    setSearchingGlobal(false);
+    setGlobalResults(null);
+  }, []);
+
   useEffect(() => {
     return () => {
       loadDirAbortRef.current?.abort();
@@ -54,7 +61,7 @@ export function useFilePaneLoader({
   const loadDirectory = useCallback(
     async (m: FmStorageMedium, opts?: { path?: string; folderId?: string; live?: boolean }) => {
       loadDirAbortRef.current?.abort();
-      setGlobalResults(null);
+      cancelGlobalSearch();
       onResetSelection();
 
       if (m.medium === 'local' && m.exists === false) {
@@ -105,7 +112,7 @@ export function useFilePaneLoader({
         }
       }
     },
-    [liveMode, onLocationChange, onResetSelection]
+    [cancelGlobalSearch, liveMode, onLocationChange, onResetSelection]
   );
 
   const activeMediumId = activeMedium?.id;
@@ -121,6 +128,7 @@ export function useFilePaneLoader({
 
   // Reload when active medium switches or its existence changes
   useEffect(() => {
+    cancelGlobalSearch();
     const medium = activeMediumRef.current;
     if (
       activeMediumId &&
@@ -131,14 +139,13 @@ export function useFilePaneLoader({
       setLiveMode(false);
       setSearchInput('');
       setSearchMode('local');
-      setGlobalResults(null);
       void loadDirectoryRef.current(medium, {
         path: medium.medium === 'local' ? medium.root_path : '',
         folderId: '',
         live: false,
       });
     }
-  }, [activeMediumId, activeMediumExists]);
+  }, [activeMediumId, activeMediumExists, cancelGlobalSearch]);
 
   // Reload when signaled by peer/self transfer
   useEffect(() => {
@@ -191,8 +198,7 @@ export function useFilePaneLoader({
     if (!activeMedium || isMissingRoot) return;
     const q = searchInput.trim();
     if (!q) {
-      searchAbortRef.current?.abort();
-      setGlobalResults(null);
+      cancelGlobalSearch();
       return;
     }
     searchAbortRef.current?.abort();
@@ -220,7 +226,9 @@ export function useFilePaneLoader({
       });
     } catch (err: unknown) {
       if (isAbortError(err)) return;
-      notify('error', getErrorMessage(err, '全局搜索失败'));
+      if (searchAbortRef.current === ctrl) {
+        notify('error', getErrorMessage(err, '全局搜索失败'));
+      }
     } finally {
       if (searchAbortRef.current === ctrl) {
         setSearchingGlobal(false);

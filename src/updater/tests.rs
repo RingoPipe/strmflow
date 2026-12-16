@@ -1725,6 +1725,120 @@ mod docker_mock_socket_tests {
         );
         assert_eq!(polls.load(std::sync::atomic::Ordering::SeqCst), 6);
     }
+
+    #[tokio::test]
+    async fn test_pull_image_streams_multi_thousand_line_chunked_response() {
+        let mut ndjson = Vec::new();
+        for idx in 0..4000usize {
+            let line = format!(
+                "{{\"status\":\"Downloading\",\"id\":\"layer{:04}\",\"progressDetail\":{{\"current\":{},\"total\":4000}}}}\n",
+                idx % 16,
+                idx
+            );
+            ndjson.extend_from_slice(line.as_bytes());
+        }
+        // Append a final progress line without trailing newline to verify flush on completion.
+        ndjson.extend_from_slice(b"{\"status\":\"Status: Downloaded newer image\"}");
+
+        let mut pull_fragments =
+            vec![b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n".to_vec()];
+        // Split into uneven 373-byte HTTP chunks so NDJSON lines routinely straddle chunk boundaries.
+        for slice in ndjson.chunks(373) {
+            let mut frame = format!("{:x}\r\n", slice.len()).into_bytes();
+            frame.extend_from_slice(slice);
+            frame.extend_from_slice(b"\r\n");
+            pull_fragments.push(frame);
+        }
+        pull_fragments.push(b"0\r\n\r\n".to_vec());
+
+        let inspect_body = serde_json::to_vec(&json!({ "Id": "sha256:streamed4000" })).unwrap();
+        let inspect_resp = vec![format!(
+            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n",
+            inspect_body.len()
+        )
+        .into_bytes()
+        .into_iter()
+        .chain(inspect_body)
+        .collect()];
+
+        let (_tmp, sock, handle) =
+            spawn_raw_socket_server(vec![pull_fragments, inspect_resp]).await;
+
+        let image_id = docker::pull_image(&sock, "ghcr.io/ringopipe/strmflow:latest")
+            .await
+            .expect("multi-thousand-line chunked pull stream should succeed");
+        assert_eq!(image_id, "sha256:streamed4000");
+        handle.abort();
+    }
+
+    #[tokio::test]
+    async fn test_pull_image_detects_mid_stream_and_final_line_errors_across_chunks() {
+        let frame = |data: &[u8]| {
+            let mut out = format!("{:x}\r\n", data.len()).into_bytes();
+            out.extend_from_slice(data);
+            out.extend_from_slice(b"\r\n");
+            out
+        };
+
+        let mid_stream_chunks = vec![
+            b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n".to_vec(),
+            frame(b"{\"status\":\"Pulling\"}\n"),
+            frame(b"{\"error\":\"m"),
+            frame(b"anifest not found\"}\n"),
+            frame(b"{\"status\":\"ignored\"}\n"),
+            b"0\r\n\r\n".to_vec(),
+        ];
+        let (_tmp1, sock1, handle1) = spawn_raw_socket_server(vec![mid_stream_chunks]).await;
+        let err1 = docker::pull_image(&sock1, "ghcr.io/ringopipe/strmflow:missing")
+            .await
+            .expect_err("mid-stream split NDJSON error must fail pull_image");
+        assert!(
+            err1.to_string().contains("manifest not found"),
+            "unexpected error: {}",
+            err1
+        );
+        handle1.abort();
+
+        let final_no_nl_chunks = vec![
+            b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n".to_vec(),
+            frame(b"{\"status\":\"Pulling\"}\n"),
+            frame(b"{\"error\":\"rate limit hit\"}"),
+            b"0\r\n\r\n".to_vec(),
+        ];
+        let (_tmp2, sock2, handle2) = spawn_raw_socket_server(vec![final_no_nl_chunks]).await;
+        let err2 = docker::pull_image(&sock2, "ghcr.io/ringopipe/strmflow:ratelimited")
+            .await
+            .expect_err("final NDJSON error without trailing newline must fail pull_image");
+        assert!(
+            err2.to_string().contains("rate limit hit"),
+            "unexpected error: {}",
+            err2
+        );
+        handle2.abort();
+    }
+
+    #[tokio::test]
+    async fn test_pull_image_caps_non_2xx_error_body() {
+        let oversized_err = vec![b'E'; docker::MAX_PULL_ERROR_BODY_BYTES + 32 * 1024];
+        let head = format!(
+            "HTTP/1.1 500 Internal Server Error\r\nContent-Length: {}\r\n\r\n",
+            oversized_err.len()
+        );
+        let (_tmp, sock, handle) =
+            spawn_raw_socket_server(vec![vec![head.into_bytes(), oversized_err]]).await;
+
+        let err = docker::pull_image(&sock, "ghcr.io/ringopipe/strmflow:broken")
+            .await
+            .expect_err("HTTP 500 pull response must fail");
+        let msg = err.to_string();
+        assert!(msg.contains("HTTP 500"), "missing HTTP 500 status: {}", msg);
+        assert!(
+            msg.len() <= docker::MAX_PULL_ERROR_BODY_BYTES + 256,
+            "error body should be capped at 64 KiB, got {} bytes",
+            msg.len()
+        );
+        handle.abort();
+    }
 }
 
 #[tokio::test]

@@ -566,22 +566,44 @@ fn test_staged_overlay_path_memoization_backfill_and_delete_invalidation() {
         shortcut_target_mime: String::new(),
         trashed: false,
     };
-    bdb.replace_drive_tree(&drive, &[make_node("dir_a", "drv1", "DirA", true)])
-        .unwrap();
+    bdb.replace_drive_tree(
+        &drive,
+        &[
+            make_node("dir_a", "drv1", "DirA", true),
+            make_node("dir_a_sub", "dir_a", "Sub", true),
+            make_node("dir_dup_1", "drv1", "DupName", true),
+            make_node("dir_dup_2", "drv1", "DupName", true),
+            make_node("dir_uncached", "drv1", "Uncached", true),
+        ],
+    )
+    .unwrap();
 
     let mut overlay = StagedTreeOverlay::default();
     overlay.upsert(make_node("file_1", "dir_a", "file1.mkv", false));
+    overlay.upsert(make_node("file_1_deep", "dir_a_sub", "deep.mkv", false));
+    overlay.upsert(make_node("file_dup_1", "dir_dup_1", "ep1.mkv", false));
+    overlay.upsert(make_node("file_dup_2", "dir_dup_2", "ep2.mkv", false));
     overlay.upsert(make_node("file_orphan", "dir_missing", "orphan.mkv", false));
 
     let ids = vec![
         Some("file_1".to_string()),
+        Some("file_1_deep".to_string()),
+        Some("file_dup_1".to_string()),
+        Some("file_dup_2".to_string()),
         Some("file_orphan".to_string()),
         None,
     ];
     let initial = overlay.resolve_node_paths_batch_cached(&bdb, &ids).unwrap();
     assert_eq!(
         initial,
-        vec![Some("/gd/DirA/file1.mkv".to_string()), None, None]
+        vec![
+            Some("/gd/DirA/file1.mkv".to_string()),
+            Some("/gd/DirA/Sub/deep.mkv".to_string()),
+            Some("/gd/DupName/ep1.mkv".to_string()),
+            Some("/gd/DupName/ep2.mkv".to_string()),
+            None,
+            None,
+        ]
     );
     assert_eq!(
         overlay.resolved_paths.get("file_1"),
@@ -606,16 +628,210 @@ fn test_staged_overlay_path_memoization_backfill_and_delete_invalidation() {
         after_backfill,
         vec![
             Some("/gd/DirA/file1.mkv".to_string()),
+            Some("/gd/DirA/Sub/deep.mkv".to_string()),
+            Some("/gd/DupName/ep1.mkv".to_string()),
+            Some("/gd/DupName/ep2.mkv".to_string()),
             Some("/gd/MissingDir/orphan.mkv".to_string()),
-            None
+            None,
         ]
     );
 
-    // Deleting dir_a invalidates file_1 while preserving file_orphan
+    // Deleting an uncached directory must preserve existing resolved_paths entries
+    let cached_before_uncached_delete = overlay.resolved_paths.len();
+    overlay.mark_deleted_dir("dir_uncached".into());
+    assert_eq!(
+        overlay.resolved_paths.len(),
+        cached_before_uncached_delete,
+        "deleting an uncached directory must not wipe resolved_paths"
+    );
+    assert_eq!(
+        overlay.resolved_paths.get("file_1"),
+        Some(&Some("/gd/DirA/file1.mkv".to_string()))
+    );
+
+    // Deleting dir_dup_1 must evict only dir_dup_1 and its descendants, preserving same-name sibling dir_dup_2
+    overlay.mark_deleted_dir("dir_dup_1".into());
+    assert!(!overlay.resolved_paths.contains_key("dir_dup_1"));
+    assert!(!overlay.resolved_paths.contains_key("file_dup_1"));
+    assert_eq!(
+        overlay.resolved_paths.get("dir_dup_2"),
+        Some(&Some("/gd/DupName".to_string())),
+        "same-name sibling folder must remain cached"
+    );
+    assert_eq!(
+        overlay.resolved_paths.get("file_dup_2"),
+        Some(&Some("/gd/DupName/ep2.mkv".to_string())),
+        "descendant of same-name sibling folder must remain cached"
+    );
+
+    // Deleting dir_a invalidates file_1 and nested file_1_deep while preserving file_orphan and file_dup_2
     overlay.mark_deleted_dir("dir_a".into());
+    assert!(!overlay.resolved_paths.contains_key("dir_a"));
+    assert!(!overlay.resolved_paths.contains_key("dir_a_sub"));
+    assert!(!overlay.resolved_paths.contains_key("file_1"));
+    assert!(!overlay.resolved_paths.contains_key("file_1_deep"));
+    assert_eq!(
+        overlay.resolved_paths.get("file_orphan"),
+        Some(&Some("/gd/MissingDir/orphan.mkv".to_string()))
+    );
+
     let after_delete = overlay.resolve_node_paths_batch_cached(&bdb, &ids).unwrap();
     assert_eq!(
         after_delete,
-        vec![None, Some("/gd/MissingDir/orphan.mkv".to_string()), None]
+        vec![
+            None,
+            None,
+            None,
+            Some("/gd/DupName/ep2.mkv".to_string()),
+            Some("/gd/MissingDir/orphan.mkv".to_string()),
+            None,
+        ]
     );
+}
+
+#[test]
+fn test_staged_overlay_list_subtree_nested_moves_trashed_and_cycles() {
+    let _tmp_dir_guard = tempfile::TempDir::new().unwrap();
+    let tmp_dir = _tmp_dir_guard.path().to_path_buf();
+    let _ = std::fs::create_dir_all(&tmp_dir);
+    let db = Database::open(&tmp_dir.join("ov_subtree.db")).unwrap();
+
+    let drive = DriveRecord {
+        drive_id: "drv1".into(),
+        account_id: "a1".into(),
+        watch_account_id: String::new(),
+        pool_id: String::new(),
+        pull_concurrency_mode: "auto".into(),
+        pull_concurrency: 0,
+        pull_stream_cap: 0,
+        pull_calibrated_at: None,
+        drive_name: "gd".into(),
+        remark: String::new(),
+        is_team_drive: true,
+        start_page_token: "tok_1".into(),
+        watch_channel_id: String::new(),
+        watch_resource_id: String::new(),
+        watch_expiration: None,
+        total_nodes: 0,
+        last_full_sync_at: None,
+        last_inc_sync_at: None,
+    };
+    let bdb = db.blocking();
+    bdb.upsert_drive(&drive).unwrap();
+
+    let make_node =
+        |id: &str, parent_id: &str, name: &str, is_dir: bool, trashed: bool| CloudNode {
+            id: id.into(),
+            drive_id: "drv1".into(),
+            parent_id: parent_id.into(),
+            name: name.into(),
+            mime_type: if is_dir {
+                "application/vnd.google-apps.folder".into()
+            } else {
+                "video/x-matroska".into()
+            },
+            is_dir,
+            size: 100,
+            md5_checksum: String::new(),
+            modified_time: 10,
+            shortcut_target_id: String::new(),
+            shortcut_target_mime: String::new(),
+            trashed,
+        };
+
+    bdb.replace_drive_tree(
+        &drive,
+        &[
+            make_node("root_dir", "drv1", "Root", true, false),
+            make_node("nested_d1", "root_dir", "D1", true, false),
+            make_node("nested_d2", "nested_d1", "D2", true, false),
+            make_node("nested_file", "nested_d2", "ep1.mkv", false, false),
+            make_node("db_trashed_file", "nested_d1", "db_trash.mkv", false, true),
+            make_node("ov_trashed_file", "nested_d1", "ov_trash.mkv", false, false),
+            make_node("dir_moved_out", "root_dir", "MovedOut", true, false),
+            make_node("file_moved_out", "dir_moved_out", "gone.mkv", false, false),
+            make_node("dir_deleted", "root_dir", "DeletedDir", true, false),
+            make_node("file_under_deleted", "dir_deleted", "del.mkv", false, false),
+            make_node("file_deleted", "root_dir", "del_file.mkv", false, false),
+            make_node("outside_sink", "drv1", "Sink", true, false),
+            make_node("outside_dir", "drv1", "MovedIn", true, false),
+            make_node("outside_sub", "outside_dir", "Sub", true, false),
+            make_node("outside_leaf", "outside_sub", "in1.mkv", false, false),
+            make_node("outside_dir2", "drv1", "MovedIn2", true, false),
+            make_node("outside_leaf2", "outside_dir2", "in2.mkv", false, false),
+            make_node("cyc_a", "root_dir", "CycA", true, false),
+            make_node("cyc_b", "cyc_a", "CycB", true, false),
+            make_node("cyc_file", "cyc_b", "cyc.mkv", false, false),
+        ],
+    )
+    .unwrap();
+
+    let mut overlay = StagedTreeOverlay::default();
+    // Move outside_dir into nested_d1 and outside_dir2 into outside_sub to verify batched multi-hop discovery
+    overlay.upsert(make_node(
+        "outside_dir",
+        "nested_d1",
+        "MovedIn",
+        true,
+        false,
+    ));
+    overlay.upsert(make_node(
+        "outside_dir2",
+        "outside_sub",
+        "MovedIn2",
+        true,
+        false,
+    ));
+    // Move dir_moved_out outside root_dir
+    overlay.upsert(make_node(
+        "dir_moved_out",
+        "outside_sink",
+        "MovedOut",
+        true,
+        false,
+    ));
+    // Trash ov_trashed_file and delete dir_deleted and file_deleted in overlay
+    overlay.upsert(make_node(
+        "ov_trashed_file",
+        "nested_d1",
+        "ov_trash.mkv",
+        false,
+        true,
+    ));
+    overlay.mark_deleted_dir("dir_deleted".into());
+    overlay.mark_deleted_file("file_deleted".into());
+    // Introduce a reachable cycle root_dir -> cyc_a -> cyc_b -> root_dir in overlay
+    overlay.upsert(make_node("root_dir", "cyc_b", "Root", true, false));
+
+    let items = overlay
+        .list_subtree_files_with_rel_path(&bdb, "drv1", "root_dir")
+        .unwrap();
+    let files_by_id: std::collections::HashMap<String, String> = items
+        .iter()
+        .filter(|(n, _)| !n.is_dir)
+        .map(|(n, rel)| (n.id.clone(), rel.clone()))
+        .collect();
+
+    assert_eq!(
+        files_by_id.get("nested_file").map(String::as_str),
+        Some("D1/D2/ep1.mkv")
+    );
+    assert_eq!(
+        files_by_id.get("outside_leaf").map(String::as_str),
+        Some("D1/MovedIn/Sub/in1.mkv")
+    );
+    assert_eq!(
+        files_by_id.get("outside_leaf2").map(String::as_str),
+        Some("D1/MovedIn/Sub/MovedIn2/in2.mkv")
+    );
+    assert_eq!(
+        files_by_id.get("cyc_file").map(String::as_str),
+        Some("CycA/CycB/cyc.mkv")
+    );
+    assert!(!files_by_id.contains_key("db_trashed_file"));
+    assert!(!files_by_id.contains_key("ov_trashed_file"));
+    assert!(!files_by_id.contains_key("file_moved_out"));
+    assert!(!files_by_id.contains_key("file_under_deleted"));
+    assert!(!files_by_id.contains_key("file_deleted"));
+    assert_eq!(files_by_id.len(), 4);
 }
