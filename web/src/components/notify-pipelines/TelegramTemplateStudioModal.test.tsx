@@ -693,4 +693,43 @@ describe('TelegramTemplateStudioModal', () => {
       expect(onClose).toHaveBeenCalledTimes(1);
     });
   });
+
+  it('applies poster style switches live without marking the studio dirty and uses theme-independent light link contrast', async () => {
+    const user = userEvent.setup();
+    const onPosterStyleChange = vi.fn();
+    const onClose = vi.fn();
+
+    render(
+      <ConfirmProvider>
+        <TelegramTemplateStudioModal
+          open
+          event="emby_event"
+          initialTab="standard"
+          telegramConfig={makeTelegramConfig({
+            custom_templates: {
+              emby_event: '<b>新片入库</b> <a href="https://example.com">立即观看</a>',
+            },
+          })}
+          onPosterStyleChange={onPosterStyleChange}
+          onApply={vi.fn()}
+          onClose={onClose}
+        />
+      </ConfirmProvider>
+    );
+
+    const lightLink = screen.getByRole('link', { name: '立即观看' });
+    expect(lightLink.className).toContain('text-emerald-700');
+    expect(lightLink.className).not.toContain('text-ink-info');
+
+    await user.click(screen.getByRole('button', { name: '切换暗色气泡' }));
+    const darkLink = screen.getByRole('link', { name: '立即观看' });
+    expect(darkLink.className).toContain('text-emerald-300');
+
+    await user.click(screen.getByRole('button', { name: '竖版' }));
+    expect(onPosterStyleChange).toHaveBeenCalledWith('poster');
+
+    await user.click(screen.getByRole('button', { name: '取消' }));
+    expect(screen.queryByText('放弃未保存的修改？')).not.toBeInTheDocument();
+    expect(onClose).toHaveBeenCalledTimes(1);
+  });
 });

@@ -287,7 +287,6 @@ export function useTelegramTemplateStudio(params: UseTelegramTemplateStudioParam
     stdDraft,
     richDraft,
     buttonsDraft,
-    posterStyleDraft,
     templateName,
     detachedNew,
   });

@@ -413,7 +413,7 @@ function renderDomNode(
         target="_blank"
         rel="noreferrer"
         onClick={(e) => e.preventDefault()}
-        className={`hover:underline ${ctx.isDark ? 'text-emerald-300' : 'text-ink-info'}`}
+        className={`hover:underline ${ctx.isDark ? 'text-emerald-300' : 'text-emerald-700'}`}
       >
         {renderChildren()}
       </a>

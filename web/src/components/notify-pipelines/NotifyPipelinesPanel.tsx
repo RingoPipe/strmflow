@@ -1,4 +1,4 @@
-import { Suspense, useId, useState } from 'react';
+import { useId, useState } from 'react';
 import { Plus, Save, Send } from 'lucide-react';
 import type { OutboundWebhookConfig } from '../../types';
 import { integrationsApi } from '../../api/integrations';
@@ -14,6 +14,7 @@ import { useSubPageTitle } from '../../stores/pageTitleStore';
 import { runMutation } from '../../utils/runMutation';
 import { UnsavedChangesBar } from '../shared/UnsavedChangesBar';
 import { createRetryableLazy } from '../shell/retryableLazy';
+import { LazyChunkBoundary } from '../ui/LazyChunkBoundary';
 import {
   DeliveryDotMatrix,
   LazyModalPresence,
@@ -303,37 +304,37 @@ export function NotifyPipelinesPanel({ config, onSaveConfig, notify }: NotifyPip
       />
 
       <TabPanel id={`${tabsPrefix}-panel-${tab}`} labelledBy={`${tabsPrefix}-tab-${tab}`}>
-        {tab === 'telegram' &&
-          (() => {
-            const TelegramChannelTab = telegramChannelTabLoader.getComponent();
-            return (
-              <Suspense
-                fallback={
-                  <div
-                    className="space-y-3 py-2"
-                    role="status"
-                    aria-busy="true"
-                    aria-label="正在加载 Telegram 通道配置"
-                  >
-                    <Skeleton className="h-24 w-full rounded-xl" />
-                    <Skeleton className="h-48 w-full rounded-xl" />
-                  </div>
-                }
+        {tab === 'telegram' && (
+          <LazyChunkBoundary
+            loader={telegramChannelTabLoader}
+            label="Telegram 通道配置"
+            fallback={
+              <div
+                className="space-y-3 py-2"
+                role="status"
+                aria-busy="true"
+                aria-label="正在加载 Telegram 通道配置"
               >
-                <TelegramChannelTab
-                  value={channelDraft.telegram}
-                  fieldErrors={{ chat_id: channelErrors.errors['telegram.chat_id'] }}
-                  onChange={(telegram) => {
-                    if (telegram.chat_id !== channelDraft.telegram.chat_id || !telegram.enabled) {
-                      channelErrors.clearField('telegram.chat_id');
-                    }
-                    setChannelDraft((prev) => ({ ...prev, telegram }));
-                  }}
-                  notify={notify}
-                />
-              </Suspense>
-            );
-          })()}
+                <Skeleton className="h-24 w-full rounded-xl" />
+                <Skeleton className="h-48 w-full rounded-xl" />
+              </div>
+            }
+            resetKey={tab}
+            render={(TelegramChannelTab) => (
+              <TelegramChannelTab
+                value={channelDraft.telegram}
+                fieldErrors={{ chat_id: channelErrors.errors['telegram.chat_id'] }}
+                onChange={(telegram) => {
+                  if (telegram.chat_id !== channelDraft.telegram.chat_id || !telegram.enabled) {
+                    channelErrors.clearField('telegram.chat_id');
+                  }
+                  setChannelDraft((prev) => ({ ...prev, telegram }));
+                }}
+                notify={notify}
+              />
+            )}
+          />
+        )}
 
         {tab === 'wechat' && (
           <WeChatChannelTab

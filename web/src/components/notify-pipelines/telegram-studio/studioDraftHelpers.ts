@@ -40,7 +40,6 @@ export interface StudioDraftSnapshot {
   stdDraft: string;
   richDraft: string;
   buttonsKey: string;
-  posterStyleDraft: TelegramPosterStyle;
   templateName: string;
   detachedNew: boolean;
 }
@@ -127,7 +126,6 @@ export function toDraftSnapshot(draft: {
   stdDraft: string;
   richDraft: string;
   buttonsDraft: TelegramInlineButtonTemplate[][];
-  posterStyleDraft: TelegramPosterStyle;
   templateName: string;
   detachedNew: boolean;
 }): StudioDraftSnapshot {
@@ -135,7 +133,6 @@ export function toDraftSnapshot(draft: {
     stdDraft: draft.stdDraft,
     richDraft: draft.richDraft,
     buttonsKey: serializeButtons(draft.buttonsDraft),
-    posterStyleDraft: draft.posterStyleDraft,
     templateName: draft.templateName,
     detachedNew: draft.detachedNew,
   };
