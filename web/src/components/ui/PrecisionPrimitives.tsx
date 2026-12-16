@@ -1,5 +1,7 @@
+import { useLayoutEffect, useRef } from 'react';
 import type React from 'react';
 import { MoreHorizontal } from 'lucide-react';
+import { useAnimatedPresence } from '../../hooks/useAnimatedPresence';
 import { PathDisplay } from './PathDisplay';
 import { PopoverMenu, PopoverMenuItem, PopoverMenuSeparator } from './PopoverMenu';
 
@@ -489,15 +491,57 @@ export function FloatingActionDock({
   children: React.ReactNode;
   className?: string;
 }) {
-  if (!visible) return null;
+  const { mounted, state, onAnimationEnd } = useAnimatedPresence(visible);
+  const lastChildrenRef = useRef<React.ReactNode>(children);
+  const containerRef = useRef<HTMLDivElement | null>(null);
+  const isClosing = state === 'closed';
+
+  if (visible) {
+    lastChildrenRef.current = children;
+  }
+
+  useLayoutEffect(() => {
+    const node = containerRef.current;
+    if (!node) return;
+    node.inert = isClosing;
+    if (isClosing) {
+      node.setAttribute('inert', '');
+      if (node.contains(document.activeElement)) {
+        (document.activeElement as HTMLElement).blur();
+      }
+    } else {
+      node.removeAttribute('inert');
+    }
+  }, [isClosing]);
+
+  if (!mounted) return null;
+
+  const renderedChildren = visible ? children : lastChildrenRef.current;
+
   return (
-    <div className="fixed inset-x-0 bottom-[calc(1rem+env(safe-area-inset-bottom,0px))] z-40 flex justify-center px-3 sm:px-4 pointer-events-none">
+    <div
+      ref={containerRef}
+      aria-hidden={isClosing || undefined}
+      className="fixed inset-x-0 bottom-[calc(1rem+env(safe-area-inset-bottom,0px))] z-40 flex justify-center px-3 sm:px-4 pointer-events-none"
+    >
       <div
         role="region"
         aria-label={label}
-        className={`pointer-events-auto w-full sm:w-auto max-w-full rounded-xl border border-border-strong bg-surface-card/95 backdrop-blur-md px-3.5 py-2 shadow-popover flex flex-wrap items-center justify-center sm:justify-start gap-2 text-xs animate-tab-enter ${className}`.trim()}
+        data-state={state}
+        onAnimationEnd={onAnimationEnd}
+        onClickCapture={
+          isClosing
+            ? (event) => {
+                event.preventDefault();
+                event.stopPropagation();
+              }
+            : undefined
+        }
+        className={`${
+          isClosing ? 'pointer-events-none' : 'pointer-events-auto'
+        } w-full sm:w-auto max-w-full rounded-xl border border-border-strong bg-surface-card/95 backdrop-blur-md px-3.5 py-2 shadow-popover flex flex-wrap items-center justify-center sm:justify-start gap-2 text-xs data-[state=open]:animate-bar-in data-[state=closed]:animate-bar-out ${className}`.trim()}
       >
-        {children}
+        {renderedChildren}
       </div>
     </div>
   );
