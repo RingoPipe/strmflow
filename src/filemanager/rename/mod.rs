@@ -9,6 +9,7 @@ mod tests;
 pub(super) use rules::VIDEO_EXTS;
 pub use rules::{classify_media_kind, compute_batch_rename_preview};
 
+use super::blocking::{run_blocking_fs, BlockingFsTier};
 use super::security::validate_single_name;
 use super::types::{
     FmBatchRenameExecuteReq, FmBatchRenamePreviewReq, FmBatchRenamePreviewRow, FmOpResult,
@@ -43,16 +44,20 @@ pub async fn preview_batch_rename(
     } else {
         None
     };
-    tokio::task::spawn_blocking(move || {
-        rules::compute_batch_rename_preview_with_limit(
-            &items,
-            &rule,
-            &siblings_by_parent,
-            max_name_bytes,
-        )
-    })
+    run_blocking_fs(
+        coord,
+        BlockingFsTier::Interactive,
+        "批量重命名预览计算",
+        move || {
+            rules::compute_batch_rename_preview_with_limit(
+                &items,
+                &rule,
+                &siblings_by_parent,
+                max_name_bytes,
+            )
+        },
+    )
     .await
-    .map_err(|e| anyhow::anyhow!("批量重命名预览任务异常: {}", e))?
 }
 
 pub async fn execute_batch_rename(

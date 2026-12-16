@@ -14,6 +14,7 @@ pub(in crate::api) fn build_test_app() -> (tempfile::TempDir, crate::db::Databas
     let dispatcher = IntegrationDispatcher::new().unwrap();
     let coord = SyncCoordinator::new(db.clone(), gdrive, dispatcher).with_disk_logging_disabled();
     let workflow_webhook_semaphore = coord.workflow_semaphore();
+    let blocking_fs_semaphore = coord.blocking_fs_semaphore();
     let (_shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
     let state = ApiState {
         coord,
@@ -32,7 +33,7 @@ pub(in crate::api) fn build_test_app() -> (tempfile::TempDir, crate::db::Databas
             SYNC_ALL_INCREMENTAL_CONCURRENCY,
         )),
         workflow_webhook_semaphore,
-        blocking_fs_semaphore: Arc::new(tokio::sync::Semaphore::new(BLOCKING_FS_CONCURRENCY)),
+        blocking_fs_semaphore,
         shutdown_rx,
     };
     let app = build_router(state);
@@ -83,6 +84,7 @@ pub(in crate::api) fn build_test_api_state_with_gdrive_urls(
     let import_root =
         crate::path_utils::canonicalize_clean(temp_dir).unwrap_or_else(|_| temp_dir.to_path_buf());
     let workflow_webhook_semaphore = coord.workflow_semaphore();
+    let blocking_fs_semaphore = coord.blocking_fs_semaphore();
     let (_shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
     ApiState {
         coord,
@@ -101,7 +103,7 @@ pub(in crate::api) fn build_test_api_state_with_gdrive_urls(
             SYNC_ALL_INCREMENTAL_CONCURRENCY,
         )),
         workflow_webhook_semaphore,
-        blocking_fs_semaphore: Arc::new(tokio::sync::Semaphore::new(BLOCKING_FS_CONCURRENCY)),
+        blocking_fs_semaphore,
         shutdown_rx,
     }
 }

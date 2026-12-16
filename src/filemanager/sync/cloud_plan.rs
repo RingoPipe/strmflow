@@ -1,3 +1,6 @@
+use super::super::blocking::{
+    check_blocking_fs_cancelled, run_blocking_fs_cancellable, BlockingFsTier,
+};
 use super::super::security::path_to_display_slash;
 use super::super::types::FmSyncSelectedResp;
 use crate::engine::SyncCoordinator;
@@ -12,7 +15,7 @@ use crate::strm::{
     build_strm_content, file_ext_lower, is_bdmv_or_dvd_fragment, is_excluded_by_keywords,
     parse_ext_set, parse_keywords, write_strm_if_changed, ScopedRootValidator, StrmWriteOutcome,
 };
-use anyhow::{anyhow, Result};
+use anyhow::Result;
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -251,84 +254,91 @@ pub(super) fn resolve_candidate_rel_path(
 }
 
 pub(super) async fn plan_strm_and_metadata_ops(input: SyncPlanInput) -> Result<SyncPlanOutput> {
-    tokio::task::spawn_blocking(move || -> Result<SyncPlanOutput> {
-        let filters = SyncFilterSets {
-            strm_exts: parse_ext_set(&input.base_task.strm_exts),
-            meta_exts: parse_ext_set(&input.base_task.meta_exts),
-            upload_exts: parse_ext_set(&input.base_task.upload_meta_whitelist),
-            exclude_kw: parse_keywords(&input.base_task.exclude_keywords),
-            min_bytes: (input.base_task.min_video_size_mb as i64) * 1024 * 1024,
-        };
-        let mut plan_out = SyncPlanOutput {
-            out: FmSyncSelectedResp {
-                dry_run: input.dry_run,
-                output_dir: path_to_display_slash(&input.out_root),
-                succeeded: 0,
-                failed: 0,
-                strm_created: 0,
-                strm_updated: 0,
-                meta_downloaded: 0,
-                meta_uploaded: 0,
-                skipped: 0,
-                messages: Vec::new(),
-                errors: Vec::new(),
-            },
-            events: Vec::new(),
-            pending_dls: Vec::new(),
-            pending_ups: Vec::new(),
-        };
+    let coord = input.coord.clone();
+    run_blocking_fs_cancellable(
+        &coord,
+        BlockingFsTier::Bulk,
+        "同步扫描与 STRM 写入",
+        move |cancel| -> Result<SyncPlanOutput> {
+            check_blocking_fs_cancelled(&cancel, "同步扫描与 STRM 写入")?;
+            let filters = SyncFilterSets {
+                strm_exts: parse_ext_set(&input.base_task.strm_exts),
+                meta_exts: parse_ext_set(&input.base_task.meta_exts),
+                upload_exts: parse_ext_set(&input.base_task.upload_meta_whitelist),
+                exclude_kw: parse_keywords(&input.base_task.exclude_keywords),
+                min_bytes: (input.base_task.min_video_size_mb as i64) * 1024 * 1024,
+            };
+            let mut plan_out = SyncPlanOutput {
+                out: FmSyncSelectedResp {
+                    dry_run: input.dry_run,
+                    output_dir: path_to_display_slash(&input.out_root),
+                    succeeded: 0,
+                    failed: 0,
+                    strm_created: 0,
+                    strm_updated: 0,
+                    meta_downloaded: 0,
+                    meta_uploaded: 0,
+                    skipped: 0,
+                    messages: Vec::new(),
+                    errors: Vec::new(),
+                },
+                events: Vec::new(),
+                pending_dls: Vec::new(),
+                pending_ups: Vec::new(),
+            };
 
-        let candidates = std::mem::take(&mut { input.candidates });
-        let plan_ref = SyncPlanInput {
-            candidates: Vec::new(),
-            ..input
-        };
-        let mut validator = ScopedRootValidator::with_guards(
-            &plan_ref.out_root,
-            Some((*plan_ref.allowed_roots).clone()),
-            plan_ref.coord.db.data_dir().map(Path::to_path_buf),
-        )?;
+            let candidates = std::mem::take(&mut { input.candidates });
+            let plan_ref = SyncPlanInput {
+                candidates: Vec::new(),
+                ..input
+            };
+            let mut validator = ScopedRootValidator::with_guards(
+                &plan_ref.out_root,
+                Some((*plan_ref.allowed_roots).clone()),
+                plan_ref.coord.db.data_dir().map(Path::to_path_buf),
+            )?;
 
-        for (node, full_cp) in candidates {
-            let rel = resolve_candidate_rel_path(
-                &full_cp,
-                &plan_ref.monitor_prefix,
-                &plan_ref.drive_name,
-            );
-            if is_excluded_by_keywords(&rel, &filters.exclude_kw)
-                || (plan_ref.base_task.skip_bdmv_fragments && is_bdmv_or_dvd_fragment(&rel))
-            {
-                plan_out.out.skipped += 1;
-                continue;
-            }
-            let ext = file_ext_lower(&node.name);
-            if filters.strm_exts.contains(&ext) {
-                process_strm_candidate(
-                    &plan_ref,
-                    &mut validator,
-                    filters.min_bytes,
-                    node,
-                    full_cp,
-                    &rel,
-                    &mut plan_out.out,
-                    &mut plan_out.events,
+            for (node, full_cp) in candidates {
+                check_blocking_fs_cancelled(&cancel, "同步扫描与 STRM 写入")?;
+                let rel = resolve_candidate_rel_path(
+                    &full_cp,
+                    &plan_ref.monitor_prefix,
+                    &plan_ref.drive_name,
                 );
-            } else if filters.meta_exts.contains(&ext) {
-                process_meta_candidate(
-                    &plan_ref,
-                    &mut validator,
-                    &filters.upload_exts,
-                    &ext,
-                    node,
-                    full_cp,
-                    rel,
-                    &mut plan_out,
-                );
+                if is_excluded_by_keywords(&rel, &filters.exclude_kw)
+                    || (plan_ref.base_task.skip_bdmv_fragments && is_bdmv_or_dvd_fragment(&rel))
+                {
+                    plan_out.out.skipped += 1;
+                    continue;
+                }
+                let ext = file_ext_lower(&node.name);
+                if filters.strm_exts.contains(&ext) {
+                    process_strm_candidate(
+                        &plan_ref,
+                        &mut validator,
+                        filters.min_bytes,
+                        node,
+                        full_cp,
+                        &rel,
+                        &mut plan_out.out,
+                        &mut plan_out.events,
+                    );
+                } else if filters.meta_exts.contains(&ext) {
+                    process_meta_candidate(
+                        &plan_ref,
+                        &mut validator,
+                        &filters.upload_exts,
+                        &ext,
+                        node,
+                        full_cp,
+                        rel,
+                        &mut plan_out,
+                    );
+                }
             }
-        }
 
-        Ok(plan_out)
-    })
+            Ok(plan_out)
+        },
+    )
     .await
-    .map_err(|e| anyhow!("同步扫描与 STRM 写入任务异常: {}", e))?
 }

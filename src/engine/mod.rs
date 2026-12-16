@@ -53,6 +53,10 @@ use std::time::{Duration, Instant};
 use tokio::sync::{broadcast, Semaphore};
 
 pub const DEFAULT_WORKFLOW_EXECUTION_CONCURRENCY: usize = 16;
+pub const DEFAULT_BLOCKING_FS_CONCURRENCY: usize = 8;
+pub const DEFAULT_BLOCKING_FS_INTERACTIVE_TIMEOUT: Duration = Duration::from_secs(12);
+pub const DEFAULT_BLOCKING_FS_BULK_TIMEOUT: Duration = Duration::from_secs(60);
+const MIN_BLOCKING_FS_TIMEOUT: Duration = Duration::from_millis(10);
 pub(super) const INCREMENTAL_DELETE_WINDOW: Duration = Duration::from_secs(15 * 60);
 pub(super) const MAX_CONSECUTIVE_TOKEN_DEFERRALS: usize = 3;
 type RecentTaskDeletesMap = HashMap<String, VecDeque<(Instant, usize)>>;
@@ -92,6 +96,9 @@ pub struct SyncCoordinator {
     in_flight_approvals: Arc<Mutex<HashSet<String>>>,
     running_workflows: Arc<Mutex<HashSet<String>>>,
     workflow_semaphore: Arc<Semaphore>,
+    blocking_fs_semaphore: Arc<Semaphore>,
+    blocking_fs_interactive_timeout: Duration,
+    blocking_fs_bulk_timeout: Duration,
     drain_notify: Arc<tokio::sync::Notify>,
     _default_shutdown_tx: Option<Arc<tokio::sync::watch::Sender<bool>>>,
     restart_shutdown_tx: Option<Arc<tokio::sync::watch::Sender<bool>>>,
@@ -154,6 +161,9 @@ impl SyncCoordinator {
             in_flight_approvals: Arc::new(Mutex::new(HashSet::new())),
             running_workflows: Arc::new(Mutex::new(HashSet::new())),
             workflow_semaphore: Arc::new(Semaphore::new(DEFAULT_WORKFLOW_EXECUTION_CONCURRENCY)),
+            blocking_fs_semaphore: Arc::new(Semaphore::new(DEFAULT_BLOCKING_FS_CONCURRENCY)),
+            blocking_fs_interactive_timeout: DEFAULT_BLOCKING_FS_INTERACTIVE_TIMEOUT,
+            blocking_fs_bulk_timeout: DEFAULT_BLOCKING_FS_BULK_TIMEOUT,
             drain_notify: Arc::new(tokio::sync::Notify::new()),
             _default_shutdown_tx: Some(Arc::new(default_shutdown_tx)),
             restart_shutdown_tx: None,
@@ -242,6 +252,30 @@ impl SyncCoordinator {
 
     pub fn workflow_semaphore(&self) -> Arc<Semaphore> {
         Arc::clone(&self.workflow_semaphore)
+    }
+
+    pub fn with_blocking_fs_semaphore(mut self, semaphore: Arc<Semaphore>) -> Self {
+        self.blocking_fs_semaphore = semaphore;
+        self
+    }
+
+    pub fn blocking_fs_semaphore(&self) -> Arc<Semaphore> {
+        Arc::clone(&self.blocking_fs_semaphore)
+    }
+
+    pub fn blocking_fs_interactive_timeout(&self) -> Duration {
+        self.blocking_fs_interactive_timeout
+    }
+
+    pub fn blocking_fs_bulk_timeout(&self) -> Duration {
+        self.blocking_fs_bulk_timeout
+    }
+
+    #[doc(hidden)]
+    pub fn with_blocking_fs_timeouts(mut self, interactive: Duration, bulk: Duration) -> Self {
+        self.blocking_fs_interactive_timeout = interactive.max(MIN_BLOCKING_FS_TIMEOUT);
+        self.blocking_fs_bulk_timeout = bulk.max(MIN_BLOCKING_FS_TIMEOUT);
+        self
     }
 
     pub fn try_mark_workflow_running(&self, wf_id: &str) -> bool {

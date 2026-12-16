@@ -1,3 +1,6 @@
+use super::blocking::{
+    check_blocking_fs_cancelled, run_blocking_fs, run_blocking_fs_cancellable, BlockingFsTier,
+};
 use super::security::{
     collect_allowed_local_roots, is_direct_symlink, resolve_allowed_existing_path_with_roots,
 };
@@ -390,8 +393,11 @@ pub async fn open_download_stream(
         let allowed_roots = collect_allowed_local_roots(coord).await?;
         let coord_c = coord.clone();
         let item_id_owned = q.item_id.clone();
-        let (p, name, size) =
-            tokio::task::spawn_blocking(move || -> Result<(PathBuf, String, u64)> {
+        let (p, name, size) = run_blocking_fs(
+            coord,
+            BlockingFsTier::Interactive,
+            "本地文件下载校验",
+            move || -> Result<(PathBuf, String, u64)> {
                 let p = resolve_allowed_existing_path_with_roots(
                     &coord_c,
                     item_id_owned.trim(),
@@ -407,9 +413,9 @@ pub async fn open_download_stream(
                     .filter(|s| !s.is_empty())
                     .unwrap_or_else(|| "download.bin".to_string());
                 Ok((p, name, size))
-            })
-            .await
-            .map_err(|e| anyhow!("本地文件下载校验任务异常: {}", e))??;
+            },
+        )
+        .await?;
 
         let mut file = tokio::fs::File::open(&p).await?;
         let byte_range_hdr = range_header
@@ -573,14 +579,18 @@ pub async fn prepare_archive_plan(
         let allowed_roots = collect_allowed_local_roots(coord).await?;
         let coord_c = coord.clone();
         let item_ids = req.item_ids.clone();
-        let collected = tokio::task::spawn_blocking(
-            move || -> Result<(Vec<ArchiveSourceEntry>, u64, String)> {
+        let collected = run_blocking_fs_cancellable(
+            coord,
+            BlockingFsTier::Bulk,
+            "扫描本地打包文件",
+            move |cancel| -> Result<(Vec<ArchiveSourceEntry>, u64, String)> {
                 let mut out: Vec<ArchiveSourceEntry> = Vec::new();
                 let mut used: HashSet<String> = HashSet::new();
                 let mut sum_bytes: u64 = 0;
                 let mut first_name = String::new();
 
                 for raw_id in &item_ids {
+                    check_blocking_fs_cancelled(&cancel, "扫描本地打包文件")?;
                     let target = resolve_allowed_existing_path_with_roots(
                         &coord_c,
                         raw_id.trim(),
@@ -615,6 +625,7 @@ pub async fn prepare_archive_plan(
                             .into_iter()
                             .flatten()
                         {
+                            check_blocking_fs_cancelled(&cancel, "扫描本地打包文件")?;
                             let p = entry.path();
                             if is_direct_symlink(p) {
                                 continue;
@@ -659,8 +670,7 @@ pub async fn prepare_archive_plan(
                 Ok((out, sum_bytes, first_name))
             },
         )
-        .await
-        .map_err(|e| anyhow!("扫描本地打包文件失败: {}", e))??;
+        .await?;
 
         (collected.0, collected.1, collected.2, None)
     } else {
