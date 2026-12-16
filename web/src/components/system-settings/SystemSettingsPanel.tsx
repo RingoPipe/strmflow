@@ -122,7 +122,7 @@ export function SystemSettingsPanel({ config, onSaveConfig, notify }: SystemSett
                 setSec(s.key);
                 e.currentTarget.scrollIntoView?.({ block: 'nearest', inline: 'nearest' });
               }}
-              className={`shrink-0 lg:shrink lg:w-full flex items-center justify-between gap-2 text-left rounded-md px-3 py-2 min-h-[40px] lg:min-h-0 text-[13px] whitespace-nowrap transition-colors ${
+              className={`relative shrink-0 lg:shrink lg:w-full flex items-center justify-between gap-2 text-left rounded-md px-3 py-2 min-h-[40px] lg:min-h-0 text-[13px] whitespace-nowrap transition-colors ${
                 sec === s.key
                   ? 'bg-surface-card text-ink-primary font-semibold border border-border-subtle lg:sf-row-selected shadow-card lg:shadow-none'
                   : 'text-ink-muted border border-transparent hover:bg-surface-subtle hover:text-ink-primary font-medium'
@@ -136,7 +136,7 @@ export function SystemSettingsPanel({ config, onSaveConfig, notify }: SystemSett
                     title="该分组有未保存的修改"
                     className="h-2 w-2 rounded-full bg-amber-500 ring-2 ring-amber-500/25 shrink-0"
                   />
-                  <span className="sr-only">（有未保存修改）</span>
+                  <span className="sr-only">（有未保存的修改）</span>
                 </>
               )}
             </button>

@@ -102,7 +102,8 @@ describe('AuthSecuritySection', () => {
       expect(radio).toHaveAttribute('type', 'radio');
       expect(radio).toHaveAttribute('name', 'system_theme_preset');
       expect(radio).toHaveClass('sr-only');
-      expect(radio.closest('label')?.className).toContain('focus-within:');
+      expect(radio.closest('label')).toHaveClass('relative');
+      expect(radio.closest('label')?.className).toContain('has-[:focus-visible]:');
     }
 
     for (const radio of brandRadios) {
@@ -110,7 +111,8 @@ describe('AuthSecuritySection', () => {
       expect(radio).toHaveAttribute('type', 'radio');
       expect(radio).toHaveAttribute('name', 'system_brand_icon_preset');
       expect(radio).toHaveClass('sr-only');
-      expect(radio.closest('label')?.className).toContain('focus-within:');
+      expect(radio.closest('label')).toHaveClass('relative');
+      expect(radio.closest('label')?.className).toContain('has-[:focus-visible]:');
     }
 
     // First Tab stop enters the tooltip button, next enters the checked theme radio

@@ -40,17 +40,13 @@ export function AuthSecuritySection({ draft, onChange }: AuthSecuritySectionProp
         tip="4 套低彩度中性主题实时切换，自动保存至当前浏览器本地偏好"
         group
       >
-        <div
-          role="radiogroup"
-          aria-label="界面主题配色"
-          className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 pt-0.5"
-        >
+        <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 pt-0.5">
           {THEME_PRESETS.map((preset) => {
             const selected = theme === preset.id;
             return (
               <label
                 key={preset.id}
-                className={`group block cursor-pointer rounded-lg border p-2.5 text-left transition-colors duration-150 focus-within:outline focus-within:outline-2 focus-within:outline-offset-2 focus-within:outline-[color:var(--focus-ring-color)] ${
+                className={`group relative block cursor-pointer rounded-lg border p-2.5 text-left transition-colors duration-150 has-[:focus-visible]:outline has-[:focus-visible]:outline-2 has-[:focus-visible]:outline-offset-2 has-[:focus-visible]:outline-[color:var(--focus-ring-color)] ${
                   selected
                     ? 'border-ink-primary bg-surface-subtle'
                     : 'border-border-default surface-card hover:border-border-strong'
@@ -112,17 +108,13 @@ export function AuthSecuritySection({ draft, onChange }: AuthSecuritySectionProp
         tip="实时预览并同步至侧栏、顶栏、登录页与浏览器标签页，保存后跨设备生效"
         group
       >
-        <div
-          role="radiogroup"
-          aria-label="品牌图标风格"
-          className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 pt-0.5"
-        >
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 pt-0.5">
           {BRAND_ICON_PRESETS.map((preset) => {
             const selected = activeBrandIcon === preset.id;
             return (
               <label
                 key={preset.id}
-                className={`group flex cursor-pointer items-center gap-3 rounded-lg border px-3 py-2.5 text-left transition-colors duration-150 focus-within:outline focus-within:outline-2 focus-within:outline-offset-2 focus-within:outline-[color:var(--focus-ring-color)] ${
+                className={`group relative flex cursor-pointer items-center gap-3 rounded-lg border px-3 py-2.5 text-left transition-colors duration-150 has-[:focus-visible]:outline has-[:focus-visible]:outline-2 has-[:focus-visible]:outline-offset-2 has-[:focus-visible]:outline-[color:var(--focus-ring-color)] ${
                   selected
                     ? 'border-ink-primary bg-surface-subtle'
                     : 'border-border-default surface-card hover:border-border-strong'
