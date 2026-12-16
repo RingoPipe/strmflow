@@ -1,6 +1,8 @@
 use super::super::{GoogleDriveHub, PoolErrorKind};
+use super::{is_retryable_transfer_status, TRANSFER_MAX_RETRIES};
 use crate::models::{AccountDriveRole, CloudNode, GoogleAccount};
 use anyhow::{anyhow, bail, Result};
+use axum::body::Bytes;
 use chrono::{DateTime, Utc};
 use serde_json::json;
 
@@ -22,8 +24,6 @@ impl GoogleDriveHub {
                 acc.name
             );
         }
-        self.acquire_rate_slot_for(acc).await;
-        let token = self.get_access_token(acc, false).await?;
         let mime = mime_guess::from_path(file_name)
             .first_or_octet_stream()
             .essence_str()
@@ -36,8 +36,8 @@ impl GoogleDriveHub {
             json!({ "name": file_name, "parents": [parent_id] })
         };
 
-        let mut body = Vec::with_capacity(content.len() + 512);
-        body.extend_from_slice(
+        let mut raw_body = Vec::with_capacity(content.len() + 512);
+        raw_body.extend_from_slice(
             format!(
                 "--{b}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n{meta}\r\n--{b}\r\nContent-Type: {mime}\r\n\r\n",
                 b = boundary,
@@ -46,42 +46,122 @@ impl GoogleDriveHub {
             )
             .as_bytes(),
         );
-        body.extend_from_slice(content);
-        body.extend_from_slice(format!("\r\n--{}--\r\n", boundary).as_bytes());
+        raw_body.extend_from_slice(content);
+        raw_body.extend_from_slice(format!("\r\n--{}--\r\n", boundary).as_bytes());
+        let body = Bytes::from(raw_body);
 
-        let client = self.get_client();
-        let req = if let Some(fid) = existing_file_id {
-            client.patch(self.api_url(&format!(
-                "/upload/drive/v3/files/{}?uploadType=multipart&supportsAllDrives=true&fields=id,name,parents,mimeType,size,md5Checksum,modifiedTime",
-                fid
-            )))
+        let content_type = format!("multipart/related; boundary={}", boundary);
+        let (method_label, url) = if let Some(fid) = existing_file_id {
+            (
+                "PATCH",
+                self.api_url(&format!(
+                    "/upload/drive/v3/files/{}?uploadType=multipart&supportsAllDrives=true&fields=id,name,parents,mimeType,size,md5Checksum,modifiedTime",
+                    fid
+                )),
+            )
         } else {
-            client.post(self.api_url(
-                "/upload/drive/v3/files?uploadType=multipart&supportsAllDrives=true&fields=id,name,parents,mimeType,size,md5Checksum,modifiedTime",
-            ))
+            (
+                "POST",
+                self.api_url(
+                    "/upload/drive/v3/files?uploadType=multipart&supportsAllDrives=true&fields=id,name,parents,mimeType,size,md5Checksum,modifiedTime",
+                ),
+            )
         };
 
-        let resp = req
-            .bearer_auth(&token)
-            .header(
-                "Content-Type",
-                format!("multipart/related; boundary={}", boundary),
-            )
-            .body(body)
-            .send()
-            .await?;
+        let client = self.get_client();
+        let mut refreshed_auth = false;
+        for attempt in 0..TRANSFER_MAX_RETRIES {
+            self.acquire_rate_slot_for(acc).await;
+            let token = self.get_access_token(acc, false).await?;
+            let req = if existing_file_id.is_some() {
+                client.patch(&url)
+            } else {
+                client.post(&url)
+            };
 
-        let status = resp.status();
-        let retry_after = self.parse_retry_after_headers(resp.headers());
-        let txt = resp.text().await?;
-        if !status.is_success() {
-            if status == reqwest::StatusCode::TOO_MANY_REQUESTS
-                || (status == reqwest::StatusCode::FORBIDDEN
-                    && super::is_retryable_transfer_status(status, &txt))
+            let resp = match req
+                .bearer_auth(&token)
+                .header("Content-Type", &content_type)
+                .body(body.clone())
+                .send()
+                .await
+            {
+                Ok(r) => r,
+                Err(e) => {
+                    if attempt + 1 < TRANSFER_MAX_RETRIES {
+                        crate::metrics::record_gdrive_retry(method_label, "network");
+                        tokio::time::sleep(self.transfer_backoff_duration(attempt)).await;
+                        continue;
+                    }
+                    return Err(anyhow::Error::new(e)
+                        .context(format!("上传元数据文件 {} network error", file_name)));
+                }
+            };
+
+            let status = resp.status();
+            let retry_after = self.parse_retry_after_headers(resp.headers());
+            let txt = match resp.text().await {
+                Ok(t) => t,
+                Err(e) => {
+                    if attempt + 1 < TRANSFER_MAX_RETRIES {
+                        crate::metrics::record_gdrive_retry(method_label, "network");
+                        tokio::time::sleep(self.transfer_backoff_duration(attempt)).await;
+                        continue;
+                    }
+                    return Err(anyhow::Error::new(e)
+                        .context(format!("上传元数据文件 {} network error", file_name)));
+                }
+            };
+            if status.is_success() {
+                let val: serde_json::Value = serde_json::from_str(&txt)?;
+                return Self::parse_file_json(&val, drive_id)
+                    .ok_or_else(|| anyhow!("解析已上传的元数据节点信息失败"));
+            }
+            if status == reqwest::StatusCode::UNAUTHORIZED
+                && !refreshed_auth
+                && attempt + 1 < TRANSFER_MAX_RETRIES
+            {
+                refreshed_auth = true;
+                crate::metrics::record_gdrive_retry(method_label, "401");
+                match self.get_access_token(acc, true).await {
+                    Ok(_) => continue,
+                    Err(refresh_err) => {
+                        if Self::classify_error(&refresh_err.to_string()) == PoolErrorKind::AuthDead
+                        {
+                            return Err(refresh_err);
+                        }
+                        tracing::warn!(
+                            account_id = %acc.id,
+                            drive_id = %drive_id,
+                            file_name = %file_name,
+                            error = %refresh_err,
+                            "Token refresh failed after HTTP 401 during upload_metadata_file"
+                        );
+                    }
+                }
+            }
+            let is_retryable = is_retryable_transfer_status(status, &txt);
+            if is_retryable
+                && (status == reqwest::StatusCode::TOO_MANY_REQUESTS
+                    || status == reqwest::StatusCode::FORBIDDEN)
             {
                 if let Some(ra) = retry_after {
                     self.apply_retry_after_cooldown(&acc.id, ra);
                 }
+            }
+            if is_retryable && attempt + 1 < TRANSFER_MAX_RETRIES {
+                let reason = if status == reqwest::StatusCode::TOO_MANY_REQUESTS {
+                    "429"
+                } else if status == reqwest::StatusCode::FORBIDDEN {
+                    "403_rate_limit"
+                } else {
+                    "5xx"
+                };
+                crate::metrics::record_gdrive_retry(method_label, reason);
+                let local_dur = self.transfer_backoff_duration(attempt);
+                let dur = Self::compute_rate_limit_delay(local_dur, retry_after);
+                tokio::time::sleep(dur).await;
+                continue;
             }
             tracing::warn!(
                 drive_id = %drive_id,
@@ -97,9 +177,7 @@ impl GoogleDriveHub {
                 None => bail!("上传元数据文件失败 (HTTP {})", status.as_u16()),
             }
         }
-        let val: serde_json::Value = serde_json::from_str(&txt)?;
-        Self::parse_file_json(&val, drive_id)
-            .ok_or_else(|| anyhow!("解析已上传的元数据节点信息失败"))
+        bail!("上传元数据文件失败 ({}): max retries exceeded", file_name)
     }
 
     /// Moves a Drive item from `old_parent_id` into `new_parent_id` (guarded by `read_only_lock`).
