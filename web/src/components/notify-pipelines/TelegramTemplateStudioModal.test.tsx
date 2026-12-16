@@ -1,5 +1,7 @@
+import { useState } from 'react';
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
+import axe from 'axe-core';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { integrationsApi } from '../../api/integrations';
 import { TelegramRichPreview } from './TelegramRichPreview';
@@ -250,5 +252,158 @@ describe('TelegramTemplateStudioModal', () => {
       })
     );
     expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
+  it('allows Tab and Shift+Tab to leave the code editor and supports Ctrl+] / Ctrl+[ indentation', async () => {
+    const user = userEvent.setup();
+
+    render(
+      <TelegramTemplateStudioModal
+        open
+        event="realtime_strm"
+        initialTab="standard"
+        telegramConfig={makeTelegramConfig({
+          custom_templates: { realtime_strm: '<b>line1</b>\n<i>line2</i>' },
+        })}
+        onApply={vi.fn()}
+        onClose={vi.fn()}
+      />
+    );
+
+    expect(screen.getByText('Tab 切换焦点 · Ctrl+] 缩进')).toBeInTheDocument();
+
+    const editor = screen.getByRole('textbox', {
+      name: '普通消息 HTML 源码',
+    }) as HTMLTextAreaElement;
+    editor.focus();
+    expect(document.activeElement).toBe(editor);
+
+    await user.tab();
+    expect(document.activeElement).not.toBe(editor);
+
+    await user.tab({ shift: true });
+    expect(document.activeElement).toBe(editor);
+
+    editor.setSelectionRange(0, editor.value.length);
+    fireEvent.keyDown(editor, { key: ']', ctrlKey: true });
+    expect(editor.value).toBe('  <b>line1</b>\n  <i>line2</i>');
+
+    editor.setSelectionRange(0, editor.value.length);
+    fireEvent.keyDown(editor, { key: '[', ctrlKey: true });
+    expect(editor.value).toBe('<b>line1</b>\n<i>line2</i>');
+  });
+
+  it('closes variable menu or syntax help on Escape before closing modal and restores focus to trigger', async () => {
+    const user = userEvent.setup();
+
+    function Harness() {
+      const [open, setOpen] = useState(false);
+      return (
+        <div>
+          <button type="button" onClick={() => setOpen(true)}>
+            打开工作台
+          </button>
+          <TelegramTemplateStudioModal
+            open={open}
+            event="emby_event"
+            initialTab="rich"
+            telegramConfig={makeTelegramConfig()}
+            onApply={vi.fn()}
+            onClose={() => setOpen(false)}
+          />
+        </div>
+      );
+    }
+
+    render(<Harness />);
+
+    const trigger = screen.getByRole('button', { name: '打开工作台' });
+    await user.click(trigger);
+
+    const dialog = screen.getByRole('dialog', { name: '通知模板工作台' });
+    expect(dialog).toBeInTheDocument();
+    expect(dialog.contains(document.activeElement)).toBe(true);
+
+    const syntaxBtn = screen.getByRole('button', { name: '语法说明' });
+    expect(syntaxBtn).toHaveAttribute('aria-expanded', 'false');
+    await user.click(syntaxBtn);
+    expect(syntaxBtn).toHaveAttribute('aria-expanded', 'true');
+
+    await user.keyboard('{Escape}');
+    expect(screen.getByRole('dialog', { name: '通知模板工作台' })).toBeInTheDocument();
+    expect(syntaxBtn).toHaveAttribute('aria-expanded', 'false');
+
+    const varMenuBtn = screen.getByRole('button', { name: /插入变量/ });
+    await user.click(varMenuBtn);
+    expect(screen.getByRole('menu', { name: '插入模板变量' })).toBeInTheDocument();
+
+    await user.keyboard('{Escape}');
+    expect(screen.queryByRole('menu', { name: '插入模板变量' })).not.toBeInTheDocument();
+    expect(screen.getByRole('dialog', { name: '通知模板工作台' })).toBeInTheDocument();
+
+    await user.keyboard('{Escape}');
+    expect(screen.queryByRole('dialog', { name: '通知模板工作台' })).not.toBeInTheDocument();
+    expect(document.activeElement).toBe(trigger);
+  });
+
+  it('exposes ARIA names on all 19 formatting tools, accessible tabs, toggles, live status, and passes axe checks', async () => {
+    render(
+      <TelegramTemplateStudioModal
+        open
+        event="emby_event"
+        initialTab="rich"
+        telegramConfig={makeTelegramConfig()}
+        onApply={vi.fn()}
+        onClose={vi.fn()}
+      />
+    );
+
+    const statusRegion = screen.getByRole('status');
+    expect(statusRegion).toHaveAttribute('aria-live', 'polite');
+    expect(statusRegion).toHaveAttribute('aria-atomic', 'true');
+
+    await waitFor(() => {
+      expect(statusRegion).toHaveTextContent('语法检测通过');
+    });
+
+    const expectedToolLabels = [
+      '加粗 <b>...</b>',
+      '斜体 <i>...</i>',
+      '下划线 <u>...</u>',
+      '删除线 <s>...</s>',
+      '行内代码 <code>...</code>',
+      '荧光高亮 <mark>...</mark>',
+      '防剧透遮罩 <tg-spoiler>...</tg-spoiler>',
+      '超链接 <a href="...">...</a>',
+      '标题 <h3>...</h3>（任意 Telegram 标题级均可使用）',
+      '段落 <p>...</p>',
+      '换行 <br>',
+      '分隔线 <hr/>',
+      '引用块 <blockquote expandable>...</blockquote>',
+      '紧凑双列表格 <table bordered striped compact>（可自由扩展列数）',
+      '可折叠明细 <details><summary>...</summary>...</details>',
+      'Diff 语法高亮代码块',
+      '本地时区时间 <tg-time>',
+      '内置按钮行 <tg-button-row>',
+      '条件渲染块 {{#if var}}...{{else}}...{{/if}}',
+    ];
+    for (const label of expectedToolLabels) {
+      expect(screen.getByRole('button', { name: label })).toBeInTheDocument();
+    }
+
+    expect(screen.getByRole('tab', { name: /Rich Message/ })).toHaveAttribute(
+      'aria-selected',
+      'true'
+    );
+    expect(screen.getByRole('tab', { name: /普通模板/ })).toHaveAttribute('aria-selected', 'false');
+    expect(screen.getByRole('group', { name: '视图模式' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: '分屏' })).toHaveAttribute('aria-pressed', 'true');
+    expect(screen.getByRole('group', { name: '预览场景' })).toBeInTheDocument();
+
+    const dialog = screen.getByRole('dialog', { name: '通知模板工作台' });
+    const results = await axe.run(dialog, {
+      rules: { 'color-contrast': { enabled: false } },
+    });
+    expect(results.violations).toEqual([]);
   });
 });

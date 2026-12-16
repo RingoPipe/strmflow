@@ -293,6 +293,49 @@ describe('Modal', () => {
 
     expect(screen.getByTestId('unsaved-flag')).toHaveTextContent('false');
   });
+
+  it('supports optional headerIcon, subtitle, layout class overrides, and custom onEscapeKeyDown', async () => {
+    const user = userEvent.setup();
+    const onClose = vi.fn();
+    let blockEscape = true;
+
+    render(
+      <Modal
+        open
+        title="模板工作台"
+        subtitle="实时同步 · 增量变更"
+        headerIcon={<span data-testid="modal-header-icon">icon</span>}
+        contentClassName="studio-custom-content"
+        bodyClassName="studio-custom-body"
+        footerClassName="studio-custom-footer"
+        onEscapeKeyDown={(event) => {
+          if (blockEscape) {
+            event.preventDefault();
+          }
+        }}
+        onClose={onClose}
+        footer={<button type="button">应用</button>}
+      >
+        <div data-testid="studio-body-child">编辑器</div>
+      </Modal>
+    );
+
+    const dialog = screen.getByRole('dialog', { name: '模板工作台' });
+    expect(dialog).toHaveClass('studio-custom-content');
+    expect(screen.getByTestId('modal-header-icon')).toBeInTheDocument();
+    expect(screen.getByText('实时同步 · 增量变更')).toBeInTheDocument();
+    expect(screen.getByTestId('studio-body-child').parentElement).toHaveClass('studio-custom-body');
+    expect(screen.getByRole('button', { name: '应用' }).parentElement).toHaveClass(
+      'studio-custom-footer'
+    );
+
+    await user.keyboard('{Escape}');
+    expect(onClose).not.toHaveBeenCalled();
+
+    blockEscape = false;
+    await user.keyboard('{Escape}');
+    expect(onClose).toHaveBeenCalledTimes(1);
+  });
 });
 
 describe('LazyModalPresence', () => {
