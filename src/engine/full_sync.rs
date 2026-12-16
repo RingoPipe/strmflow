@@ -423,7 +423,7 @@ fn preload_approval_cloud_subtrees(
 fn build_approval_live_snapshot_from_cloud(
     task: &SyncTask,
     subtrees: Vec<ApprovalCloudSubtree>,
-) -> ApprovalLiveSnapshot {
+) -> Result<ApprovalLiveSnapshot> {
     let strm_exts = parse_ext_set(&task.strm_exts);
     let meta_exts = parse_ext_set(&task.meta_exts);
     let exclude_kws = parse_keywords(&task.exclude_keywords);
@@ -435,9 +435,13 @@ fn build_approval_live_snapshot_from_cloud(
         items,
     } in subtrees
     {
-        let Ok(mut validator) = ScopedRootValidator::new(&m_strm_root) else {
-            continue;
-        };
+        let mut validator = ScopedRootValidator::new(&m_strm_root).map_err(|e| {
+            anyhow!(
+                "初始化 STRM 输出目录校验器失败 ({}): {}",
+                m_strm_root.display(),
+                e
+            )
+        })?;
         for (node, rel_path) in items {
             if node.is_dir
                 || is_excluded_by_keywords(&rel_path, &exclude_kws)
@@ -460,7 +464,7 @@ fn build_approval_live_snapshot_from_cloud(
             }
         }
     }
-    snapshot
+    Ok(snapshot)
 }
 
 fn build_approval_live_snapshot_from_local(
@@ -2496,7 +2500,7 @@ impl SyncCoordinator {
                 match preloaded_cloud_subtrees {
                     Some(subtrees) => Some(build_approval_live_snapshot_from_cloud(
                         &live_task, subtrees,
-                    )),
+                    )?),
                     None => Some(build_approval_live_snapshot_from_local(
                         &live_task,
                         &job_ctrl_bg,
