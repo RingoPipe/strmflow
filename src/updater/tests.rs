@@ -138,7 +138,7 @@ fn test_build_recreate_container_payload_preserves_static_ip_and_host_mode() {
 #[test]
 fn test_http_chunked_response_parser() {
     let raw = b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nhello\r\n6\r\n world\r\n0\r\n\r\n";
-    let (status, body) = docker::parse_http_response(raw).expect("parse chunked");
+    let (status, body) = docker::parse_http_response("GET", raw).expect("parse chunked");
     assert_eq!(status, 200);
     assert_eq!(body, b"hello world");
 }
@@ -473,6 +473,7 @@ mod docker_mock_socket_tests {
     struct RecordedRequest {
         method: String,
         path: String,
+        headers: Vec<(String, String)>,
         body: Vec<u8>,
     }
 
@@ -542,12 +543,25 @@ mod docker_mock_socket_tests {
                             return;
                         };
                         let hdr = String::from_utf8_lossy(&buf[..pos]);
-                        let mut first_line = hdr.lines().next().unwrap_or("").split_whitespace();
+                        let mut hdr_lines = hdr.lines();
+                        let mut first_line = hdr_lines.next().unwrap_or("").split_whitespace();
                         let method = first_line.next().unwrap_or("").to_string();
                         let path = first_line.next().unwrap_or("").to_string();
+                        let headers: Vec<(String, String)> = hdr_lines
+                            .filter_map(|line| {
+                                line.split_once(':').map(|(k, v)| {
+                                    (k.trim().to_ascii_lowercase(), v.trim().to_string())
+                                })
+                            })
+                            .collect();
                         let body = buf[pos + 4..].to_vec();
 
-                        let recorded = RecordedRequest { method, path, body };
+                        let recorded = RecordedRequest {
+                            method,
+                            path,
+                            headers,
+                            body,
+                        };
                         let (status, resp_body) = handler(&recorded);
                         reqs.lock().expect("lock recorded requests").push(recorded);
 
@@ -603,6 +617,7 @@ mod docker_mock_socket_tests {
             pre_stop_delay: Duration::ZERO,
             health_poll_interval: Duration::ZERO,
             health_max_attempts: 3,
+            no_healthcheck_consecutive_checks: 3,
         }
     }
 
@@ -1014,6 +1029,316 @@ mod docker_mock_socket_tests {
         assert_eq!(
             create_json.pointer("/HostConfig/Binds"),
             Some(&json!(["/run/user/1000/docker.sock:/var/run/docker.sock"]))
+        );
+
+        let pull_req = reqs
+            .iter()
+            .find(|r| r.method == "POST" && r.path.starts_with("/images/create?"))
+            .expect("pull_image POST request");
+        assert!(
+            pull_req
+                .headers
+                .iter()
+                .any(|(k, v)| k == "content-length" && v == "0"),
+            "bodyless POST must send Content-Length: 0"
+        );
+    }
+
+    async fn spawn_raw_socket_server(
+        responses: Vec<Vec<Vec<u8>>>,
+    ) -> (tempfile::TempDir, String, tokio::task::JoinHandle<()>) {
+        let temp_dir = tempfile::tempdir().expect("create tempdir for raw unix socket");
+        let socket_path = temp_dir.path().join("raw-docker.sock");
+        let listener = UnixListener::bind(&socket_path).expect("bind raw unix socket");
+        let sock_str = socket_path.to_string_lossy().to_string();
+        let handle = tokio::spawn(async move {
+            for fragments in responses {
+                let Ok((mut stream, _)) = listener.accept().await else {
+                    break;
+                };
+                let mut req_buf = [0u8; 2048];
+                let _ = stream.read(&mut req_buf).await;
+                for frag in fragments {
+                    if stream.write_all(&frag).await.is_err() {
+                        break;
+                    }
+                    let _ = stream.flush().await;
+                    tokio::task::yield_now().await;
+                }
+                let _ = stream.shutdown().await;
+            }
+        });
+        (temp_dir, sock_str, handle)
+    }
+
+    #[tokio::test]
+    async fn test_docker_request_fragmented_reads_interim_1xx_and_head() {
+        let interim_chunked = b"HTTP/1.1 100 Continue\r\n\r\nHTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n5;ext=1\r\nhello\r\n6\r\n world\r\n0\r\nX-Trailer: ok\r\n\r\n";
+        let byte_by_byte: Vec<Vec<u8>> = interim_chunked.iter().map(|&b| vec![b]).collect();
+        let head_fragments = vec![
+            b"HTTP/1.1 200 OK\r\nContent-Length: 4096\r\n".to_vec(),
+            b"\r\n".to_vec(),
+        ];
+
+        let (_tmp, sock, handle) =
+            spawn_raw_socket_server(vec![byte_by_byte, head_fragments]).await;
+
+        let (status, body) = docker::docker_request(
+            &sock,
+            "POST",
+            "/test-fragmented",
+            None,
+            Duration::from_secs(5),
+        )
+        .await
+        .expect("fragmented interim + chunked response should succeed");
+        assert_eq!(status, 200);
+        assert_eq!(body, b"hello world");
+
+        let (head_status, head_body) =
+            docker::docker_request(&sock, "HEAD", "/_ping", None, Duration::from_secs(5))
+                .await
+                .expect("HEAD response should complete after headers");
+        assert_eq!(head_status, 200);
+        assert!(head_body.is_empty());
+
+        handle.abort();
+    }
+
+    #[tokio::test]
+    async fn test_pull_image_rejects_premature_eof_streams() {
+        let truncated_chunked = vec![
+            b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n".to_vec(),
+            b"12\r\n{\"status\":\"pull\"}\n\r\n".to_vec(),
+        ];
+        let (_tmp1, sock1, handle1) = spawn_raw_socket_server(vec![truncated_chunked]).await;
+        let err1 = docker::pull_image(&sock1, "ghcr.io/ringopipe/strmflow:latest")
+            .await
+            .expect_err("pull_image must reject unterminated chunked stream on EOF");
+        assert!(
+            err1.to_string().contains("chunked"),
+            "unexpected error: {}",
+            err1
+        );
+        handle1.abort();
+
+        let truncated_cl = vec![
+            b"HTTP/1.1 200 OK\r\nContent-Length: 50\r\n\r\n".to_vec(),
+            b"{\"status\":\"partial\"}".to_vec(),
+        ];
+        let (_tmp2, sock2, handle2) = spawn_raw_socket_server(vec![truncated_cl]).await;
+        let err2 = docker::pull_image(&sock2, "ghcr.io/ringopipe/strmflow:latest")
+            .await
+            .expect_err("pull_image must reject truncated Content-Length stream on EOF");
+        assert!(
+            err2.to_string().contains("truncated"),
+            "unexpected error: {}",
+            err2
+        );
+        handle2.abort();
+    }
+
+    #[tokio::test]
+    async fn test_docker_request_enforces_response_buffer_cap() {
+        let oversized = vec![
+            b"HTTP/1.1 200 OK\r\nContent-Length: 200\r\n\r\n".to_vec(),
+            vec![b'a'; 200],
+        ];
+        let (_tmp, sock, handle) = spawn_raw_socket_server(vec![oversized]).await;
+
+        let err = docker::docker_request_with_limit(
+            &sock,
+            "GET",
+            "/oversized",
+            None,
+            Duration::from_secs(5),
+            64,
+        )
+        .await
+        .expect_err("response exceeding buffer cap must fail");
+        assert!(
+            err.to_string().contains("超过最大缓冲限制"),
+            "unexpected error: {}",
+            err
+        );
+        handle.abort();
+    }
+
+    #[tokio::test]
+    async fn test_helper_no_healthcheck_requires_consecutive_running_checks() {
+        let polls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let polls_srv = Arc::clone(&polls);
+        let server = MockDockerServer::start(Arc::new(move |req| {
+            match (req.method.as_str(), req.path.as_str()) {
+                ("GET", "/containers/oldcid123456/json") => (
+                    200,
+                    serde_json::to_vec(&multi_network_inspect(false)).unwrap(),
+                ),
+                ("POST", "/containers/oldcid123456/stop?t=25") => (204, Vec::new()),
+                ("POST", p) if p.starts_with("/containers/oldcid123456/rename?name=") => {
+                    (204, Vec::new())
+                }
+                ("POST", "/containers/create?name=strmflow") => (
+                    201,
+                    serde_json::to_vec(&json!({ "Id": "newcidcrash" })).unwrap(),
+                ),
+                ("POST", "/networks/alpha%5Fnet/connect")
+                | ("POST", "/networks/zeta%5Fnet/connect") => (200, Vec::new()),
+                ("POST", "/containers/newcidcrash/start") => (204, Vec::new()),
+                ("GET", "/containers/newcidcrash/json") => {
+                    let count = polls_srv.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    let running = count == 0;
+                    (
+                        200,
+                        serde_json::to_vec(&json!({ "State": { "Running": running } })).unwrap(),
+                    )
+                }
+                ("DELETE", "/containers/newcidcrash?force=true") => (204, Vec::new()),
+                ("POST", "/containers/oldcid123456/start") => (204, Vec::new()),
+                other => panic!("unexpected request: {:?}", other),
+            }
+        }))
+        .await;
+
+        let err = docker::run_docker_self_update_helper_with_timings(
+            &server.socket_str(),
+            "oldcid123456",
+            "ghcr.io/ringopipe/strmflow:latest",
+            fast_timings(),
+        )
+        .await
+        .expect_err("container crashing on second poll must fail and rollback");
+        assert!(err.to_string().contains("已自动回滚原容器"));
+        assert_eq!(polls.load(std::sync::atomic::Ordering::SeqCst), 2);
+        assert!(server
+            .recorded()
+            .iter()
+            .any(|r| r.method == "POST" && r.path == "/containers/oldcid123456/start"));
+    }
+
+    #[tokio::test]
+    async fn test_helper_surfaces_rollback_rename_and_start_errors() {
+        let server = MockDockerServer::start(Arc::new(|req| {
+            match (req.method.as_str(), req.path.as_str()) {
+                ("GET", "/containers/oldcid123456/json") => (
+                    200,
+                    serde_json::to_vec(&multi_network_inspect(false)).unwrap(),
+                ),
+                ("POST", "/containers/oldcid123456/stop?t=25") => (204, Vec::new()),
+                ("POST", p)
+                    if p.starts_with(
+                        "/containers/oldcid123456/rename?name=strmflow%2Drollback%2D",
+                    ) =>
+                {
+                    (204, Vec::new())
+                }
+                ("POST", "/containers/create?name=strmflow") => (500, b"create failure".to_vec()),
+                ("POST", "/containers/oldcid123456/rename?name=strmflow") => {
+                    (500, b"rename conflict".to_vec())
+                }
+                ("POST", "/containers/oldcid123456/start") => {
+                    (500, b"start daemon failure".to_vec())
+                }
+                other => panic!("unexpected request: {:?}", other),
+            }
+        }))
+        .await;
+
+        let err = docker::run_docker_self_update_helper_with_timings(
+            &server.socket_str(),
+            "oldcid123456",
+            "ghcr.io/ringopipe/strmflow:latest",
+            fast_timings(),
+        )
+        .await
+        .expect_err("failed deploy with failed rollback must surface both errors");
+        let msg = err.to_string();
+        assert!(
+            msg.contains("创建新容器失败"),
+            "missing deploy error: {}",
+            msg
+        );
+        assert!(
+            msg.contains("自动回滚原容器失败"),
+            "missing rollback error marker: {}",
+            msg
+        );
+        assert!(
+            msg.contains("rename conflict"),
+            "missing rename error: {}",
+            msg
+        );
+        assert!(
+            msg.contains("start daemon failure"),
+            "missing start error: {}",
+            msg
+        );
+    }
+
+    #[tokio::test]
+    async fn test_update_manager_clears_applying_when_helper_exits_early() {
+        let helper_running = Arc::new(std::sync::atomic::AtomicBool::new(true));
+        let running_srv = Arc::clone(&helper_running);
+        let server = MockDockerServer::start(Arc::new(move |req| {
+            match (req.method.as_str(), req.path.as_str()) {
+                ("GET", "/containers/helper%5Fearly%5Fexit/json") => {
+                    if running_srv.load(std::sync::atomic::Ordering::SeqCst) {
+                        (
+                            200,
+                            serde_json::to_vec(&json!({ "State": { "Running": true } })).unwrap(),
+                        )
+                    } else {
+                        (
+                            200,
+                            serde_json::to_vec(
+                                &json!({ "State": { "Running": false, "ExitCode": 1 } }),
+                            )
+                            .unwrap(),
+                        )
+                    }
+                }
+                other => panic!("unexpected request: {:?}", other),
+            }
+        }))
+        .await;
+
+        let mgr = UpdateManager::new()
+            .with_docker_socket_path(server.socket_str())
+            .with_restart_lease(Duration::from_secs(60))
+            .with_helper_poll_interval(Duration::from_millis(15));
+
+        let guard = mgr.try_acquire_apply_guard().expect("acquire apply guard");
+        mgr.finish_apply_with_helper(
+            guard,
+            Ok(UpdateApplyResult {
+                started: true,
+                will_restart: true,
+                capability: UpdateCapability::DockerSocket,
+                target_version: "v9.9.9".to_string(),
+                message: "helper started".to_string(),
+            }),
+            Some("helper_early_exit".to_string()),
+        )
+        .expect("finish_apply_with_helper");
+
+        assert!(mgr.is_applying());
+
+        helper_running.store(false, std::sync::atomic::Ordering::SeqCst);
+        let deadline = std::time::Instant::now() + Duration::from_secs(2);
+        while mgr.is_applying() && std::time::Instant::now() < deadline {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert!(
+            !mgr.is_applying(),
+            "applying guard should clear once helper exits"
+        );
+        let last_err = mgr.last_error.read().clone();
+        assert!(
+            last_err
+                .as_deref()
+                .is_some_and(|e| e.contains("exit code 1")),
+            "expected non-zero helper exit code in last_error, got {:?}",
+            last_err
         );
     }
 

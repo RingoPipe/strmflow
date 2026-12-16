@@ -14,6 +14,7 @@ use std::time::{Duration, Instant};
 pub const DEFAULT_GITHUB_REPO: &str = "RingoPipe/strmflow";
 const DEFAULT_GITHUB_API_BASE: &str = "https://api.github.com";
 const DEFAULT_RESTART_LEASE: Duration = Duration::from_secs(120);
+const DEFAULT_HELPER_POLL_INTERVAL: Duration = Duration::from_secs(2);
 
 pub fn current_version() -> &'static str {
     env!("CARGO_PKG_VERSION")
@@ -92,12 +93,12 @@ struct ApplyGuard<'a> {
 }
 
 impl ApplyGuard<'_> {
-    fn enter_restart_pending(mut self, lease: Duration) {
+    fn enter_restart_pending(mut self, lease: Duration) -> Instant {
+        let expires_at = Instant::now() + lease;
         let mut state = self.state.lock();
-        *state = ApplyLockState::RestartPending {
-            expires_at: Instant::now() + lease,
-        };
+        *state = ApplyLockState::RestartPending { expires_at };
         self.armed = false;
+        expires_at
     }
 }
 
@@ -118,10 +119,11 @@ pub struct UpdateManager {
     github_repo: String,
     docker_socket_path: String,
     cached_check: RwLock<Option<UpdateCheckInfo>>,
-    last_error: RwLock<Option<String>>,
+    last_error: Arc<RwLock<Option<String>>>,
     last_notified_key: RwLock<Option<String>>,
-    apply_state: Mutex<ApplyLockState>,
+    apply_state: Arc<Mutex<ApplyLockState>>,
     restart_lease: Duration,
+    helper_poll_interval: Duration,
 }
 
 impl Default for UpdateManager {
@@ -147,10 +149,11 @@ impl UpdateManager {
             github_repo,
             docker_socket_path,
             cached_check: RwLock::new(None),
-            last_error: RwLock::new(None),
+            last_error: Arc::new(RwLock::new(None)),
             last_notified_key: RwLock::new(None),
-            apply_state: Mutex::new(ApplyLockState::Idle),
+            apply_state: Arc::new(Mutex::new(ApplyLockState::Idle)),
             restart_lease: DEFAULT_RESTART_LEASE,
+            helper_poll_interval: DEFAULT_HELPER_POLL_INTERVAL,
         }
     }
 
@@ -163,6 +166,18 @@ impl UpdateManager {
     #[cfg(test)]
     pub(crate) fn with_restart_lease(mut self, lease: Duration) -> Self {
         self.restart_lease = lease;
+        self
+    }
+
+    #[cfg(all(unix, test))]
+    pub(crate) fn with_docker_socket_path(mut self, path: impl Into<String>) -> Self {
+        self.docker_socket_path = path.into();
+        self
+    }
+
+    #[cfg(all(unix, test))]
+    pub(crate) fn with_helper_poll_interval(mut self, interval: Duration) -> Self {
+        self.helper_poll_interval = interval;
         self
     }
 
@@ -197,15 +212,71 @@ impl UpdateManager {
         })
     }
 
+    fn spawn_helper_exit_monitor(&self, helper_id: String, expires_at: Instant) {
+        let apply_state = Arc::clone(&self.apply_state);
+        let last_error = Arc::clone(&self.last_error);
+        let socket_path = self.docker_socket_path.clone();
+        let poll_interval = self.helper_poll_interval.max(Duration::from_millis(10));
+
+        tokio::spawn(async move {
+            while Instant::now() < expires_at {
+                tokio::time::sleep(poll_interval).await;
+                if *apply_state.lock() != (ApplyLockState::RestartPending { expires_at }) {
+                    return;
+                }
+                if let Some(exit_code) =
+                    docker::inspect_helper_container_exited(&socket_path, &helper_id).await
+                {
+                    let cleared = {
+                        let mut state = apply_state.lock();
+                        if *state == (ApplyLockState::RestartPending { expires_at }) {
+                            *state = ApplyLockState::Idle;
+                            true
+                        } else {
+                            false
+                        }
+                    };
+                    if cleared {
+                        tracing::warn!(
+                            helper_id = %helper_id,
+                            exit_code = ?exit_code,
+                            "Docker self-update helper exited while container stayed running; releasing update lock"
+                        );
+                        if let Some(code) = exit_code.filter(|&c| c != 0) {
+                            *last_error.write() = Some(format!(
+                                "自更新辅助容器异常退出 (exit code {})，已自动解除更新锁定",
+                                code
+                            ));
+                        }
+                    }
+                    return;
+                }
+            }
+        });
+    }
+
+    #[cfg(test)]
     fn finish_apply(
         &self,
         guard: ApplyGuard<'_>,
         res: Result<UpdateApplyResult>,
     ) -> Result<UpdateApplyResult> {
+        self.finish_apply_with_helper(guard, res, None)
+    }
+
+    fn finish_apply_with_helper(
+        &self,
+        guard: ApplyGuard<'_>,
+        res: Result<UpdateApplyResult>,
+        helper_id: Option<String>,
+    ) -> Result<UpdateApplyResult> {
         match res {
             Ok(ok) => {
                 if ok.will_restart {
-                    guard.enter_restart_pending(self.restart_lease);
+                    let expires_at = guard.enter_restart_pending(self.restart_lease);
+                    if let Some(hid) = helper_id {
+                        self.spawn_helper_exit_monitor(hid, expires_at);
+                    }
                 } else {
                     drop(guard);
                 }
@@ -385,7 +456,10 @@ impl UpdateManager {
             )
             .await;
 
-        self.finish_apply(guard, res)
+        match res {
+            Ok((ok, helper_id)) => self.finish_apply_with_helper(guard, Ok(ok), helper_id),
+            Err(err) => self.finish_apply_with_helper(guard, Err(err), None),
+        }
     }
 
     async fn apply_update_inner<F>(
@@ -394,7 +468,7 @@ impl UpdateManager {
         override_channel: Option<&str>,
         allow_channel_switch: bool,
         request_shutdown: F,
-    ) -> Result<UpdateApplyResult>
+    ) -> Result<(UpdateApplyResult, Option<String>)>
     where
         F: FnOnce() + Send + 'static,
     {
@@ -422,28 +496,34 @@ impl UpdateManager {
                     .target_image
                     .clone()
                     .unwrap_or_else(|| runtime.current_image.clone());
-                let outcome = docker::trigger_docker_socket_self_update(
+                let (outcome, helper_id) = docker::trigger_docker_socket_self_update_tracked(
                     &self.docker_socket_path,
                     &runtime,
                     &target_image,
                 )
                 .await?;
-                Ok(build_docker_socket_apply_result(
-                    outcome,
-                    latest.latest_version,
-                    latest.has_update,
-                    &target_image,
+                Ok((
+                    build_docker_socket_apply_result(
+                        outcome,
+                        latest.latest_version,
+                        latest.has_update,
+                        &target_image,
+                    ),
+                    helper_id,
                 ))
             }
             UpdateCapability::WatchtowerApi => {
                 let msg = trigger_watchtower_update(cfg).await?;
-                Ok(UpdateApplyResult {
-                    started: true,
-                    will_restart: true,
-                    capability: UpdateCapability::WatchtowerApi,
-                    target_version: latest.latest_version,
-                    message: msg,
-                })
+                Ok((
+                    UpdateApplyResult {
+                        started: true,
+                        will_restart: true,
+                        capability: UpdateCapability::WatchtowerApi,
+                        target_version: latest.latest_version,
+                        message: msg,
+                    },
+                    None,
+                ))
             }
             UpdateCapability::DockerManual => {
                 bail!("当前 Docker 容器未挂载 /var/run/docker.sock 且未配置 Watchtower API，请在宿主机执行 docker compose pull && docker compose up -d 完成更新")
@@ -453,13 +533,16 @@ impl UpdateManager {
                     bail!("原生二进制部署仅支持稳定版 (stable) 自动下载更新；测试版请使用 Docker :dev 镜像")
                 }
                 if !latest.has_update {
-                    return Ok(UpdateApplyResult {
-                        started: false,
-                        will_restart: false,
-                        capability: UpdateCapability::NativeBinary,
-                        target_version: latest.latest_version,
-                        message: format!("当前已是最新版本 v{}", current_version()),
-                    });
+                    return Ok((
+                        UpdateApplyResult {
+                            started: false,
+                            will_restart: false,
+                            capability: UpdateCapability::NativeBinary,
+                            target_version: latest.latest_version,
+                            message: format!("当前已是最新版本 v{}", current_version()),
+                        },
+                        None,
+                    ));
                 }
                 let (_, binary_name) = binary::current_release_asset_spec()
                     .ok_or_else(|| anyhow!("当前操作系统/架构暂未提供官方预编译二进制包"))?;
@@ -491,13 +574,16 @@ impl UpdateManager {
                     request_shutdown();
                 });
 
-                Ok(UpdateApplyResult {
-                    started: true,
-                    will_restart: true,
-                    capability: UpdateCapability::NativeBinary,
-                    target_version: latest.latest_version,
-                    message: msg,
-                })
+                Ok((
+                    UpdateApplyResult {
+                        started: true,
+                        will_restart: true,
+                        capability: UpdateCapability::NativeBinary,
+                        target_version: latest.latest_version,
+                        message: msg,
+                    },
+                    None,
+                ))
             }
         }
     }
