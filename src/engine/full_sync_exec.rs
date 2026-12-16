@@ -2205,12 +2205,14 @@ impl SyncCoordinator {
             } else {
                 None
             };
-            let task_to_save = task.clone();
+            let task_id = task.id.clone();
+            let last_run_at = task.last_run_at;
+            let last_status = task.last_status.clone();
             let stats_to_save = stats.clone();
             let _ = self
                 .db
                 .run_blocking_write(move |db| {
-                    let _ = db.upsert_task(&task_to_save);
+                    let _ = db.update_task_run_status(&task_id, last_run_at, &last_status);
                     let _ = db.append_history(&stats_to_save);
                     Ok(())
                 })

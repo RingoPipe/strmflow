@@ -87,7 +87,7 @@ async fn generate_oauth_url(
     State(st): State<ApiState>,
     Json(draft): Json<OAuthAppDraft>,
 ) -> ApiResult<serde_json::Value> {
-    let mut cfg = st.coord.db.load_config().map_err(internal_err)?;
+    let cfg = st.coord.db.load_config().map_err(internal_err)?;
     let mut draft = resolve_oauth_draft_secrets(&st, draft, &cfg.oauth_draft).await;
     if draft.redirect_uri.trim().is_empty() {
         if !cfg.server.oauth_redirect_uri.trim().is_empty() {
@@ -105,8 +105,15 @@ async fn generate_oauth_url(
     let is_reauth = !draft.target_account_id.trim().is_empty();
     // Only persist global draft for normal "Add new OAuth account" flow; never pollute it with target_account_id
     if !is_reauth {
-        cfg.oauth_draft = draft.clone();
-        st.coord.db.save_config(&cfg).await.map_err(internal_err)?;
+        let draft_to_save = draft.clone();
+        st.coord
+            .db
+            .update_config(move |live| {
+                live.oauth_draft = draft_to_save;
+                Ok(())
+            })
+            .await
+            .map_err(internal_err)?;
     }
 
     let state_token = Uuid::new_v4().simple().to_string();

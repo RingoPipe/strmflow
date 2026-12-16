@@ -132,6 +132,7 @@ interface WorkspacePresets {
 interface WorkspaceRouterActions {
   onNavigate: (tab: ModuleTabKey) => void;
   onSaveConfig: (next: AppConfig, opts?: { restore?: boolean }) => Promise<void>;
+  onRefreshConfig: () => Promise<void>;
   onTriggerJobPoll: () => void;
   onRefreshDashboard: () => Promise<void>;
   onRefreshAccounts: () => Promise<void>;
@@ -179,6 +180,7 @@ export const WorkspacePanelRouter = memo(function WorkspacePanelRouter({
   const {
     onNavigate,
     onSaveConfig,
+    onRefreshConfig,
     onTriggerJobPoll,
     onRefreshDashboard,
     onRefreshAccounts,
@@ -291,7 +293,7 @@ export const WorkspacePanelRouter = memo(function WorkspacePanelRouter({
               accountDriveRoles={accountDriveRoles}
               drives={drives}
               onTriggerJobPoll={onTriggerJobPoll}
-              onSaveConfig={onSaveConfig}
+              onRefreshConfig={onRefreshConfig}
               onRefreshAll={onRefreshAccounts}
               notify={notify}
             />
@@ -314,6 +316,7 @@ export const WorkspacePanelRouter = memo(function WorkspacePanelRouter({
             <FileManagerPanel
               tasks={tasks}
               drives={drives}
+              onRefreshConfig={onRefreshConfig}
               onRefreshAll={onRefreshFiles}
               notify={notify}
             />
