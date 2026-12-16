@@ -7,9 +7,14 @@ import eslintConfigPrettier from 'eslint-config-prettier';
 
 const FORBIDDEN_DARK_TOKEN_CHECKS = [
   {
-    regex: /\bdark:(?:[a-z-]+:)*bg-zinc-(?:900|950)(?:\/\d+)?\b/g,
+    regex: /\bdark:(?:[a-z-]+:)*bg-zinc-900(?:\/\d+)?\b/g,
     message: (token) =>
       `Avoid hardcoded "${token}". Use semantic surface tokens (bg-surface-canvas, bg-surface-sidebar, bg-surface-card, bg-surface-subtle, bg-surface-elevated, or surface-card / surface-elevated) instead.`,
+  },
+  {
+    regex: /\bdark:(?:(?:[a-z-]+|data-\[[^\]]+\]):)*bg-[a-z]+-950(?:\/\d+)?\b/g,
+    message: (token) =>
+      `Avoid hardcoded dark 950 surface "${token}". Use semantic surface tokens (bg-surface-danger, bg-surface-warning, bg-surface-success, bg-surface-info, bg-surface-scrim, or bg-surface-*) instead.`,
   },
   {
     regex: /\bdark:(?:[a-z-]+:)*text-zinc-50\b/g,

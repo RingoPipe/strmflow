@@ -161,8 +161,8 @@ export function GcpProjectQuotaSection({
                 <span
                   className={`inline-flex items-center rounded-md border px-2.5 text-xs ${
                     ctrl.selectedProject.drive_api_enabled
-                      ? 'border-emerald-200 bg-emerald-50 text-emerald-700 dark:border-emerald-800 dark:bg-emerald-950/40 dark:text-emerald-300'
-                      : 'border-amber-200 bg-amber-50 text-amber-700 dark:border-amber-800 dark:bg-amber-950/40 dark:text-amber-300'
+                      ? 'border-border-success bg-surface-success text-ink-success'
+                      : 'border-border-warning bg-surface-warning text-ink-warning'
                   }`}
                 >
                   Drive API {ctrl.selectedProject.drive_api_enabled ? '已启用' : '将自动启用'}

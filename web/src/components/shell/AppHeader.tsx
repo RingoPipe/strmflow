@@ -74,7 +74,7 @@ export const AppHeader = memo(function AppHeader({
   onLogout,
 }: AppHeaderProps) {
   const subTitle = usePageSubTitle();
-  const activeTheme: ThemeId = theme ?? (dark ? 'carbon-dark' : 'fog-light');
+  const activeTheme: ThemeId = theme ?? (dark ? 'soft-graphite' : 'fog-light');
   const activePreset = getThemePreset(activeTheme);
 
   return (

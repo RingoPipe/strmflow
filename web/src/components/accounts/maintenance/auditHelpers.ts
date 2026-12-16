@@ -31,17 +31,17 @@ export function auditStatusBadge(status: string): AuditStatusBadge {
     case 'ok':
       return {
         label: '正常',
-        cls: 'bg-emerald-50 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300',
+        cls: 'bg-surface-success text-ink-success',
       };
     case 'dead':
       return {
         label: '确定失效',
-        cls: 'bg-red-50 text-red-700 dark:bg-red-950/60 dark:text-red-300',
+        cls: 'bg-surface-danger text-ink-danger',
       };
     case 'no_drive_access':
       return {
         label: '无网盘权限',
-        cls: 'bg-amber-50 text-amber-700 dark:bg-amber-950/60 dark:text-amber-300',
+        cls: 'bg-surface-warning text-ink-warning',
       };
     case 'transient_error':
       return {

@@ -17,19 +17,19 @@ export function AuditSummaryCards({ audit, hasDangling, cleanRes }: AuditSummary
             {audit.total}
           </div>
         </div>
-        <div className="rounded-lg border border-emerald-200/70 dark:border-emerald-900/60 bg-emerald-50/60 dark:bg-emerald-950/30 px-3 py-2">
+        <div className="rounded-lg border border-border-success bg-surface-success/70 px-3 py-2">
           <div className="text-[11px] text-emerald-700 dark:text-emerald-300">正常可用</div>
           <div className="mt-0.5 text-lg font-semibold tabular-nums text-emerald-700 dark:text-emerald-300">
             {audit.ok_count}
           </div>
         </div>
-        <div className="rounded-lg border border-red-200/70 dark:border-red-900/60 bg-red-50/60 dark:bg-red-950/30 px-3 py-2">
+        <div className="rounded-lg border border-border-danger bg-surface-danger/70 px-3 py-2">
           <div className="text-[11px] text-red-700 dark:text-red-300">确定失效 (dead)</div>
           <div className="mt-0.5 text-lg font-semibold tabular-nums text-red-700 dark:text-red-300">
             {audit.dead_count}
           </div>
         </div>
-        <div className="rounded-lg border border-amber-200/70 dark:border-amber-900/60 bg-amber-50/60 dark:bg-amber-950/30 px-3 py-2">
+        <div className="rounded-lg border border-border-warning bg-surface-warning/70 px-3 py-2">
           <div className="text-[11px] text-amber-700 dark:text-amber-300">无共享盘权限</div>
           <div className="mt-0.5 text-lg font-semibold tabular-nums text-amber-700 dark:text-amber-300">
             {audit.no_drive_count}
