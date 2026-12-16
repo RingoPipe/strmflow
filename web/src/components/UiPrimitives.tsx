@@ -48,6 +48,8 @@ export type { UnderlineTabItem } from './ui/UnderlineTabs';
 
 export { ScrollableTable } from './ui/ScrollableTable';
 export type { ScrollableTableProps } from './ui/ScrollableTable';
+export { ScrollableRegion } from './ui/ScrollableRegion';
+export type { ScrollableRegionElement, ScrollableRegionProps } from './ui/ScrollableRegion';
 
 export { DisclosureButton } from './ui/DisclosureButton';
 export type { DisclosureButtonProps } from './ui/DisclosureButton';
