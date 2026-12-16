@@ -12,7 +12,7 @@ import { MetaTag, Switch, tableTdCls } from '../../UiPrimitives';
 import { TaskActionButtons, TaskActionsCell } from './TaskActionsCell';
 import { TaskMappingsCell } from './TaskMappingsCell';
 import { TaskSourceCell } from './TaskSourceCell';
-import { TaskStatusCell } from './TaskStatusCell';
+import { TaskStatusCell, TaskStatusContent } from './TaskStatusCell';
 import { deriveTaskRowState, type TaskListLookupIndexes } from './tasksListHelpers';
 
 export function TaskMobileCard(props: {
@@ -44,6 +44,7 @@ export function TaskMobileCard(props: {
     onCloneTask,
     onRunTask,
     onRefreshAll,
+    onTriggerJobPoll,
     notify,
   } = props;
   const derived = deriveTaskRowState({
@@ -98,9 +99,18 @@ export function TaskMobileCard(props: {
       )}
 
       <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-border-subtle">
-        <span className="text-xs text-ink-muted break-words min-w-0 flex-1">
-          {derived.isTaskBusy ? runningLabel || '同步中...' : derived.shortStatus || '就绪'}
-        </span>
+        <div className="min-w-0 flex-1">
+          <TaskStatusContent
+            task={task}
+            shortStatus={derived.shortStatus}
+            activeJob={derived.activeJob}
+            isTaskBusy={derived.isTaskBusy}
+            runningLabel={runningLabel}
+            onTriggerJobPoll={onTriggerJobPoll}
+            notify={notify}
+            showSparkline={false}
+          />
+        </div>
         <TaskActionButtons
           task={task}
           isTaskBusy={derived.isTaskBusy}

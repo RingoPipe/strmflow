@@ -4,16 +4,18 @@ import { DriveAccountCell } from './DriveAccountCell';
 import { formatCursorToken, getDriveTypeLabel, getWatchStatusLabel } from './driveListHelpers';
 import type { DriveRowActionHandlers, DriveRowViewModel } from './driveListTypes';
 import { DriveRowActionButtons, DriveRowActions } from './DriveRowActions';
-import { DriveSyncProgressCell } from './DriveSyncProgressCell';
+import { DriveSyncProgressCell, DriveSyncProgressContent } from './DriveSyncProgressCell';
 
 export function DriveMobileCard({
   row,
+  jobsFetchedAt,
   actions,
 }: {
   row: DriveRowViewModel;
+  jobsFetchedAt: number;
   actions: DriveRowActionHandlers;
 }) {
-  const { drive, hasWatch, isBusy, busyLabel, carrierMeta } = row;
+  const { drive, hasWatch, activeJob, pendingJob, isBusy, busyLabel, progress, carrierMeta } = row;
   return (
     <div
       className={`p-3.5 space-y-2.5 ${isBusy ? 'sf-row-selected' : ''}`}
@@ -39,6 +41,18 @@ export function DriveMobileCard({
         </div>
         <DriveRowActionButtons row={row} actions={actions} />
       </div>
+
+      {(activeJob || pendingJob) && (
+        <div className="rounded-lg bg-surface-subtle/50 border border-border-subtle px-2.5 py-2 text-xs">
+          <DriveSyncProgressContent
+            totalNodes={drive.total_nodes}
+            activeJob={activeJob}
+            pendingJob={pendingJob}
+            progress={progress}
+            jobsFetchedAt={jobsFetchedAt}
+          />
+        </div>
+      )}
 
       <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5 text-xs text-ink-secondary">
         <StatusDotLabel
