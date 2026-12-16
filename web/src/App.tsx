@@ -143,6 +143,7 @@ function AppShell() {
     bootstrapError,
     bootstrapping,
     refreshOverview,
+    refreshConfig,
     refreshDomains,
     bootstrapAll,
     resetDomains,
@@ -447,6 +448,7 @@ function AppShell() {
     () => ({
       onNavigate: navigateTab,
       onSaveConfig: handleSaveConfig,
+      onRefreshConfig: refreshConfig,
       onTriggerJobPoll: triggerJobPoll,
       onRefreshDashboard: refreshDashboard,
       onRefreshAccounts: refreshAccountsDomain,
@@ -462,6 +464,7 @@ function AppShell() {
     [
       navigateTab,
       handleSaveConfig,
+      refreshConfig,
       triggerJobPoll,
       refreshDashboard,
       refreshAccountsDomain,
@@ -545,10 +548,7 @@ function AppShell() {
           tabIndex={-1}
           className="flex-1 min-w-0 max-w-full overflow-x-hidden overflow-y-auto [scrollbar-gutter:stable] overscroll-y-contain px-3.5 sm:px-6 pt-4 sm:pt-5 sf-safe-main-bottom w-full flex flex-col focus:outline-none scroll-pb-unsaved-bar"
         >
-          <div
-            key={activeTab}
-            className="w-full max-w-full min-w-0 flex-1 min-h-0 flex flex-col animate-view-enter"
-          >
+          <div key={activeTab} className="w-full max-w-full min-w-0 flex-1 min-h-0 flex flex-col">
             <WorkspacePanelRouter
               activeTab={activeTab}
               bootstrap={routerBootstrap}

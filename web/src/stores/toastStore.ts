@@ -1,4 +1,5 @@
 import { useSyncExternalStore } from 'react';
+import { prefersReducedMotion } from '../utils/motion';
 
 export type ToastType = 'success' | 'error' | 'info';
 
@@ -85,6 +86,12 @@ export function dismissToast(id: number): void {
 
   const existing = toastsSnapshot.find((t) => t.id === id);
   if (!existing || existing.closing) {
+    return;
+  }
+
+  if (prefersReducedMotion()) {
+    toastsSnapshot = toastsSnapshot.filter((t) => t.id !== id);
+    emit();
     return;
   }
 

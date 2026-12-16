@@ -178,4 +178,24 @@ describe('UnderlineTabs and TabPanel', () => {
       'auto-tabs-panel-first'
     );
   });
+
+  it('applies animate-tab-enter and preserves custom className on visible TabPanel, and returns null when hidden', () => {
+    const { container, rerender } = render(
+      <TabPanel id="panel-a" labelledBy="tab-a" className="space-y-4">
+        <span>面板内容</span>
+      </TabPanel>
+    );
+
+    const panel = screen.getByRole('tabpanel');
+    expect(panel).toHaveClass('animate-tab-enter', 'space-y-4');
+    expect(panel).toHaveAttribute('tabindex', '0');
+    expect(panel).toHaveAttribute('aria-labelledby', 'tab-a');
+
+    rerender(
+      <TabPanel id="panel-a" labelledBy="tab-a" hidden className="space-y-4">
+        <span>面板内容</span>
+      </TabPanel>
+    );
+    expect(container.firstChild).toBeNull();
+  });
 });

@@ -38,7 +38,7 @@ describe('OAuthStudioPanel local lazy boundaries', () => {
             pools={[makePool({ id: 'pool-1', name: '主力池' })]}
             accountHealth={[]}
             drives={[makeDrive()]}
-            onSaveConfig={vi.fn().mockResolvedValue(undefined)}
+            onRefreshConfig={vi.fn().mockResolvedValue(undefined)}
             onRefreshAll={vi.fn().mockResolvedValue(undefined)}
             notify={vi.fn()}
           />
@@ -125,7 +125,7 @@ describe('OAuthStudioPanel local lazy boundaries', () => {
             pools={[]}
             accountHealth={[]}
             drives={[]}
-            onSaveConfig={vi.fn().mockResolvedValue(undefined)}
+            onRefreshConfig={vi.fn().mockResolvedValue(undefined)}
             onRefreshAll={vi.fn().mockResolvedValue(undefined)}
             notify={vi.fn()}
           />
@@ -187,7 +187,7 @@ describe('OAuthStudioPanel local lazy boundaries', () => {
             pools={[]}
             accountHealth={[]}
             drives={[]}
-            onSaveConfig={vi.fn().mockResolvedValue(undefined)}
+            onRefreshConfig={vi.fn().mockResolvedValue(undefined)}
             onRefreshAll={vi.fn().mockResolvedValue(undefined)}
             notify={vi.fn()}
           />
@@ -258,7 +258,7 @@ describe('OAuthStudioPanel local lazy boundaries', () => {
             pools={[]}
             accountHealth={[]}
             drives={[]}
-            onSaveConfig={vi.fn().mockResolvedValue(undefined)}
+            onRefreshConfig={vi.fn().mockResolvedValue(undefined)}
             onRefreshAll={vi.fn().mockResolvedValue(undefined)}
             notify={vi.fn()}
           />
@@ -303,7 +303,7 @@ describe('OAuthStudioPanel local lazy boundaries', () => {
             pools={[]}
             accountHealth={[]}
             drives={[]}
-            onSaveConfig={vi.fn().mockResolvedValue(undefined)}
+            onRefreshConfig={vi.fn().mockResolvedValue(undefined)}
             onRefreshAll={vi.fn().mockResolvedValue(undefined)}
             notify={vi.fn()}
           />

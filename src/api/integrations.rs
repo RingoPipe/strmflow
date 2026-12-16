@@ -161,12 +161,20 @@ struct TestMoviePilotParseReq {
     pub tv_rename_format: String,
 }
 
+const MAX_MOVIEPILOT_PARSE_SAMPLE_BYTES: usize = 2048;
+
 async fn test_moviepilot_parse(
     Json(req): Json<TestMoviePilotParseReq>,
 ) -> ApiResult<MpTemplateParseResult> {
     let trimmed = req.sample.trim();
     if trimmed.is_empty() {
         return Err(bad_request_err("请输入待测试的文件名或路径"));
+    }
+    if req.sample.len() > MAX_MOVIEPILOT_PARSE_SAMPLE_BYTES {
+        return Err(bad_request_err(format!(
+            "待测试样本长度不能超过 {} 字节",
+            MAX_MOVIEPILOT_PARSE_SAMPLE_BYTES
+        )));
     }
     let res = parse_media_specs_with_templates(
         trimmed,
@@ -1658,6 +1666,47 @@ mod manual_refresh_path_tests {
             assert_eq!(res_q.effective_path, expected_strm);
             assert_eq!(res_q.rewritten_from, Some("云端直链"));
         }
+    }
+}
+
+#[cfg(test)]
+mod moviepilot_parse_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn test_moviepilot_parse_rejects_empty_and_oversized_samples() {
+        let empty_err = test_moviepilot_parse(Json(TestMoviePilotParseReq {
+            sample: "   ".to_string(),
+            media_kind: String::new(),
+            movie_rename_format: String::new(),
+            tv_rename_format: String::new(),
+        }))
+        .await
+        .expect_err("empty sample should be rejected");
+        assert_eq!(empty_err.0, StatusCode::BAD_REQUEST);
+
+        let oversized_err = test_moviepilot_parse(Json(TestMoviePilotParseReq {
+            sample: "a".repeat(MAX_MOVIEPILOT_PARSE_SAMPLE_BYTES + 1),
+            media_kind: "movie".to_string(),
+            movie_rename_format: "{{title}} ({{year}}){{fileExt}}".to_string(),
+            tv_rename_format: String::new(),
+        }))
+        .await
+        .expect_err("oversized sample should be rejected");
+        assert_eq!(oversized_err.0, StatusCode::BAD_REQUEST);
+
+        let boundary_ok = test_moviepilot_parse(Json(TestMoviePilotParseReq {
+            sample: format!(
+                "{} 1080p.mkv",
+                "a".repeat(MAX_MOVIEPILOT_PARSE_SAMPLE_BYTES - 10)
+            ),
+            media_kind: "movie".to_string(),
+            movie_rename_format: String::new(),
+            tv_rename_format: String::new(),
+        }))
+        .await
+        .expect("2048-byte sample should succeed");
+        assert_eq!(boundary_ok.0.specs.resolution, "1080p");
     }
 }
 

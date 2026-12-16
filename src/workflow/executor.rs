@@ -261,6 +261,10 @@ async fn finalize_run_record(
     record
 }
 
+/// Executes a workflow DAG and persists the resulting run record.
+///
+/// Callers must already hold a permit from `coord.workflow_semaphore()` for the duration of the
+/// run; this function does not acquire it internally to avoid deadlocking cron and event callers.
 pub async fn execute_workflow(
     coord: &SyncCoordinator,
     wf: &WorkflowDefinition,

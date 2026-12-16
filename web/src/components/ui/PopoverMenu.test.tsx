@@ -3,7 +3,12 @@ import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import axe from 'axe-core';
 import { describe, expect, it, vi } from 'vitest';
-import { PopoverMenu, PopoverMenuItem } from './PopoverMenu';
+import {
+  PopoverMenu,
+  PopoverMenuItem,
+  PopoverMenuRadioGroup,
+  PopoverMenuRadioItem,
+} from './PopoverMenu';
 
 function MenuHarness({
   initialOpen = false,
@@ -342,5 +347,43 @@ describe('PopoverMenu', () => {
       expect(screen.queryByRole('menu', { name: '变量菜单' })).not.toBeInTheDocument();
       expect(editor).toHaveFocus();
     });
+  });
+
+  it('supports PopoverMenuRadioGroup and PopoverMenuRadioItem with initial focus and arrow-key navigation', async () => {
+    const user = userEvent.setup();
+    const onValueChange = vi.fn();
+
+    render(
+      <PopoverMenu ariaLabel="配色方案" trigger={<button type="button">选择配色</button>}>
+        <PopoverMenuRadioGroup value="fog-light" onValueChange={onValueChange}>
+          <PopoverMenuRadioItem value="fog-light">浅灰白</PopoverMenuRadioItem>
+          <PopoverMenuRadioItem value="carbon-dark">深邃炭</PopoverMenuRadioItem>
+          <PopoverMenuRadioItem value="soft-graphite">石墨暗</PopoverMenuRadioItem>
+        </PopoverMenuRadioGroup>
+      </PopoverMenu>
+    );
+
+    await user.click(screen.getByRole('button', { name: '选择配色' }));
+
+    const menu = screen.getByRole('menu', { name: '配色方案' });
+    expect(menu.className).toContain('animate-popover-out');
+
+    const fogItem = screen.getByRole('menuitemradio', { name: '浅灰白' });
+    const carbonItem = screen.getByRole('menuitemradio', { name: '深邃炭' });
+    const graphiteItem = screen.getByRole('menuitemradio', { name: '石墨暗' });
+
+    expect(fogItem).toHaveAttribute('aria-checked', 'true');
+    expect(carbonItem).toHaveAttribute('aria-checked', 'false');
+    expect(fogItem).toHaveFocus();
+
+    await user.keyboard('{ArrowDown}');
+    expect(carbonItem).toHaveFocus();
+    await user.keyboard('{ArrowDown}');
+    expect(graphiteItem).toHaveFocus();
+    await user.keyboard('{ArrowUp}');
+    expect(carbonItem).toHaveFocus();
+    await user.keyboard('{Enter}');
+
+    expect(onValueChange).toHaveBeenCalledWith('carbon-dark');
   });
 });
