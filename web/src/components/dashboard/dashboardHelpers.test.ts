@@ -1,12 +1,11 @@
 import { describe, expect, it } from 'vitest';
 import type { DashboardMediaResp } from '../../types';
-import { makeConfig, makeTask } from '../../test/fixtures';
+import { makeConfig } from '../../test/fixtures';
 import {
   computeMediaMetrics,
   countActiveIntegrations,
   filterVisibleWall,
   formatDashboardBytes,
-  resolveTaskPaths,
 } from './dashboardHelpers';
 
 function makeMediaResp(overrides: Partial<DashboardMediaResp> = {}): DashboardMediaResp {
@@ -201,34 +200,5 @@ describe('dashboardHelpers', () => {
     });
 
     expect(countActiveIntegrations(cfg)).toBe(4);
-  });
-
-  it('resolves task source and destination paths from folder_mappings or task defaults', () => {
-    const withSubDir = makeTask({
-      cloud_monitor_path: '/Fallback',
-      strm_output_dir: '/data/strm/',
-      folder_mappings: [
-        {
-          cloud_path: '/Anime',
-          cloud_folder_id: 'f-anime',
-          strm_sub_dir: 'AnimeSub',
-          local_mount_path: '/mnt/gd/Anime',
-        },
-      ],
-    });
-    expect(resolveTaskPaths(withSubDir)).toEqual({
-      srcPath: '/Anime',
-      dstPath: '/data/strm/AnimeSub',
-    });
-
-    const withoutMappings = makeTask({
-      cloud_monitor_path: '/Movies',
-      strm_output_dir: '/data/strm/Movies',
-      folder_mappings: [],
-    });
-    expect(resolveTaskPaths(withoutMappings)).toEqual({
-      srcPath: '/Movies',
-      dstPath: '/data/strm/Movies',
-    });
   });
 });

@@ -12,7 +12,6 @@ import { PageHeader } from './UiPrimitives';
 import { DashboardKpiGrid } from './dashboard/DashboardKpiGrid';
 import { MediaActivitySection } from './dashboard/MediaActivitySection';
 import { MediaPosterWall } from './dashboard/MediaPosterWall';
-import { ServiceHealthTasksPanel } from './dashboard/ServiceHealthTasksPanel';
 import { computeMediaMetrics, countActiveIntegrations } from './dashboard/dashboardHelpers';
 import { useDashboardMedia } from './dashboard/useDashboardMedia';
 
@@ -81,15 +80,6 @@ export function DashboardPanel({
       <MediaActivitySection
         mediaData={mediaData}
         loadingMedia={loadingMedia}
-        onNavigate={onNavigate}
-      />
-
-      <ServiceHealthTasksPanel
-        overview={overview}
-        config={config}
-        mediaData={mediaData}
-        drives={drives}
-        tasks={tasks}
         onNavigate={onNavigate}
       />
     </div>

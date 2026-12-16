@@ -333,10 +333,6 @@ describe('DashboardPanel decomposed sections', () => {
     expect(screen.getByRole('link', { name: /Dune/ })).toBeInTheDocument();
     expect(screen.queryByRole('link', { name: /Episode 2/ })).not.toBeInTheDocument();
 
-    // Tasks table resolves folder_mappings and drive info
-    expect(screen.getByText('/Movies → /strm/movies')).toBeInTheDocument();
-    expect(screen.getByText('Media Drive · 4,321')).toBeInTheDocument();
-
     // Hero metric navigation
     await act(async () => {
       screen.getByRole('button', { name: /Push 通道与同步任务/ }).click();

@@ -1,4 +1,4 @@
-import type { AppConfig, DashboardMediaResp, SyncTask } from '../../types';
+import type { AppConfig, DashboardMediaResp } from '../../types';
 import { formatBytes as formatBytesBase } from '../../utils/format';
 
 export function formatDashboardBytes(bytes: number): string {
@@ -69,14 +69,4 @@ export function countActiveIntegrations(config: AppConfig): number {
     config.alist_targets.filter((a) => a.enabled).length +
     config.outbound_webhooks.filter((w) => w.enabled).length
   );
-}
-
-export function resolveTaskPaths(task: SyncTask): { srcPath: string; dstPath: string } {
-  const firstMap = task.folder_mappings?.[0];
-  const srcPath = firstMap?.cloud_path || task.cloud_monitor_path;
-  const dstPath = firstMap?.strm_sub_dir
-    ? `${task.strm_output_dir.replace(/\/$/, '')}/${firstMap.strm_sub_dir}`
-    : task.strm_output_dir;
-
-  return { srcPath, dstPath };
 }
