@@ -10,6 +10,7 @@ interface DeleteApprovalsModalProps {
   approvals: PendingApprovalBatch[];
   onClose: () => void;
   onRefreshApprovals: () => Promise<void>;
+  onTriggerJobPoll?: () => void;
 }
 
 function formatByteSize(bytes: number): string {
@@ -30,6 +31,7 @@ export const DeleteApprovalsModal = memo(function DeleteApprovalsModal({
   approvals,
   onClose,
   onRefreshApprovals,
+  onTriggerJobPoll,
 }: DeleteApprovalsModalProps) {
   const [approvalBusyId, setApprovalBusyId] = useState('');
   const [selectedByBatch, setSelectedByBatch] = useState<Record<string, Record<string, boolean>>>(
@@ -164,16 +166,13 @@ export const DeleteApprovalsModal = memo(function DeleteApprovalsModal({
                         onClick={async () => {
                           setApprovalBusyId(b.id);
                           try {
-                            const rep = await tasksApi.approveBatch(b.id, selectedKeys);
+                            const rep = await tasksApi.startApproveBatch(b.id, selectedKeys);
                             notify(
-                              'success',
-                              `已流式拉取 ${rep.meta_downloaded} 个超大元数据${
-                                (rep.meta_oversize_skipped ?? 0) > 0
-                                  ? `，其余 ${rep.meta_oversize_skipped} 个已忽略`
-                                  : ''
-                              }`
+                              'info',
+                              rep.message ||
+                                `已提交后台流式拉取 ${selectedKeys.length} 个超大元数据，可在顶部任务栏查看实时进度`
                             );
-                            await onRefreshApprovals();
+                            onTriggerJobPoll?.();
                           } catch (e: unknown) {
                             notify('error', getErrorMessage(e));
                           } finally {
@@ -183,7 +182,7 @@ export const DeleteApprovalsModal = memo(function DeleteApprovalsModal({
                         className={btnPrimaryCls}
                       >
                         {approvalBusyId === b.id
-                          ? '拉取中...'
+                          ? '提交中...'
                           : `拉取所选 (${selectedKeys.length})`}
                       </button>
                       <button

@@ -281,15 +281,17 @@ describe('DeleteApprovalsModal', () => {
     expect(screen.getByTestId('toast-status-region')).toHaveTextContent('已忽略全部 2 条待办批次');
   });
 
-  it('supports selective download, ignore-all, and mute for oversized_meta batches', async () => {
+  it('supports selective async download, ignore-all, and mute for oversized_meta batches', async () => {
     const user = userEvent.setup();
     const onClose = vi.fn();
     const onRefreshApprovals = vi.fn().mockResolvedValue(undefined);
+    const onTriggerJobPoll = vi.fn();
 
     const calls = installFetchRouter({
-      'POST /api/approvals/meta-1/approve': () => ({
-        meta_downloaded: 1,
-        meta_oversize_skipped: 1,
+      'POST /api/approvals/meta-1/approve/start': () => ({
+        started: true,
+        job_id: 'job-meta-1',
+        message: '已启动「Anime」后台放行拉取超大元数据，可在顶部进度条查看实时进度或随时停止',
       }),
       'DELETE /api/approvals/meta-1': () => ({ ok: true }),
     });
@@ -327,6 +329,7 @@ describe('DeleteApprovalsModal', () => {
           approvals={[oversizedBatch]}
           onClose={onClose}
           onRefreshApprovals={onRefreshApprovals}
+          onTriggerJobPoll={onTriggerJobPoll}
         />
       </>
     );
@@ -341,15 +344,20 @@ describe('DeleteApprovalsModal', () => {
     await user.click(enabledPullBtn);
 
     await waitFor(() => {
-      expect(onRefreshApprovals).toHaveBeenCalledTimes(1);
+      expect(onTriggerJobPoll).toHaveBeenCalledTimes(1);
     });
     expect(calls[0].method).toBe('POST');
-    expect(calls[0].url).toBe('/api/approvals/meta-1/approve');
+    expect(calls[0].url).toBe('/api/approvals/meta-1/approve/start');
     expect(calls[0].body).toEqual({ selected_keys: ['f-1'] });
+    expect(onRefreshApprovals).not.toHaveBeenCalled();
+    expect(screen.getByTestId('toast-status-region')).toHaveTextContent(
+      '已启动「Anime」后台放行拉取超大元数据'
+    );
+    expect(within(dialog).getByRole('button', { name: '关闭' })).toBeEnabled();
 
     await user.click(within(dialog).getByRole('button', { name: '不再提醒' }));
     await waitFor(() => {
-      expect(onRefreshApprovals).toHaveBeenCalledTimes(2);
+      expect(onRefreshApprovals).toHaveBeenCalledTimes(1);
     });
     expect(calls[1].method).toBe('DELETE');
     expect(calls[1].url).toBe('/api/approvals/meta-1?mute=true');
