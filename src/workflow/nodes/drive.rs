@@ -1,8 +1,29 @@
 use super::NodeExecOutput;
 use crate::engine::{JobControl, SyncCoordinator};
-use crate::models::{DriveDedupeOptions, DuplicateStrmPolicy, SizeMismatchPolicy, SyncTriggerMode};
+use crate::models::{
+    DriveDedupeOptions, DuplicateStrmPolicy, SizeMismatchPolicy, SyncExecutionStats,
+    SyncTriggerMode,
+};
 use anyhow::{anyhow, bail, Result};
 use serde_json::Value;
+
+fn ensure_sync_reports_ok(summary: &str, reps: &[SyncExecutionStats]) -> Result<()> {
+    let total_errors: usize = reps.iter().map(|r| r.errors.len()).sum();
+    let first_error = reps.iter().flat_map(|r| r.errors.iter()).next();
+    let circuit_breaker_triggered = reps.iter().any(|r| r.circuit_breaker_triggered);
+
+    match (circuit_breaker_triggered, first_error) {
+        (false, None) => Ok(()),
+        (false, Some(err)) => bail!("{}（错误 {} 条：{}）", summary, total_errors, err),
+        (true, None) => bail!("{}（触发删除熔断保护，等待人工审批）", summary),
+        (true, Some(err)) => bail!(
+            "{}（触发删除熔断保护；错误 {} 条：{}）",
+            summary,
+            total_errors,
+            err
+        ),
+    }
+}
 
 pub(crate) async fn exec_drive_pull_tree(
     coord: &SyncCoordinator,
@@ -57,14 +78,16 @@ pub(crate) async fn exec_drive_incremental(
         .iter()
         .map(|r| r.meta_downloaded + r.meta_deleted_or_gc + r.strm_updated)
         .sum();
+    let summary = format!(
+        "网盘增量同步完成（{} 个任务）：+{} / -{} STRM{}",
+        reps.len(),
+        c,
+        d,
+        if dry_run { " [演练]" } else { "" }
+    );
+    ensure_sync_reports_ok(&summary, &reps)?;
     Ok(NodeExecOutput {
-        summary: format!(
-            "网盘增量同步完成（{} 个任务）：+{} / -{} STRM{}",
-            reps.len(),
-            c,
-            d,
-            if dry_run { " [演练]" } else { "" }
-        ),
+        summary,
         branch_taken: None,
         strm_created: c,
         strm_deleted: d,
@@ -196,6 +219,12 @@ async fn exec_task_sync_incremental(
             Some(ctrl),
         )
         .await?;
+    let failure_summary = format!(
+        "任务「{}」增量同步{}",
+        task.name,
+        if dry_run { " [演练]" } else { "" }
+    );
+    ensure_sync_reports_ok(&failure_summary, &reps)?;
     let matched = reps.into_iter().find(|r| r.task_id == task.id);
     let (c, d, m) = matched
         .map(|r| {
@@ -263,16 +292,18 @@ async fn exec_task_sync_full(
     } else {
         String::new()
     };
+    let summary = format!(
+        "任务「{}」{}：+{} / -{} STRM{}{}",
+        rep.task_name,
+        mode_label,
+        rep.strm_created,
+        rep.strm_deleted,
+        conflict_note,
+        if dry_run { " [演练]" } else { "" }
+    );
+    ensure_sync_reports_ok(&summary, std::slice::from_ref(&rep))?;
     Ok(NodeExecOutput {
-        summary: format!(
-            "任务「{}」{}：+{} / -{} STRM{}{}",
-            rep.task_name,
-            mode_label,
-            rep.strm_created,
-            rep.strm_deleted,
-            conflict_note,
-            if dry_run { " [演练]" } else { "" }
-        ),
+        summary,
         branch_taken: None,
         strm_created: rep.strm_created,
         strm_deleted: rep.strm_deleted,
