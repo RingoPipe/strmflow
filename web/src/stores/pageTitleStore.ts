@@ -1,10 +1,11 @@
-import { useEffect, useSyncExternalStore } from 'react';
+import { useEffect, useRef, useSyncExternalStore } from 'react';
 import { registerSessionResetHandler } from './sessionResetRegistry';
 
 type Listener = () => void;
 
 const listeners = new Set<Listener>();
 let activeSubTitle: string | null = null;
+let activeOwner: symbol | null = null;
 
 function emit(): void {
   listeners.forEach((fn) => fn());
@@ -15,9 +16,26 @@ export function getPageSubTitle(): string | null {
 }
 
 export function setPageSubTitle(next: string | null): void {
+  activeOwner = null;
   const normalized = next?.trim() || null;
   if (normalized === activeSubTitle) return;
   activeSubTitle = normalized;
+  emit();
+}
+
+function setOwnedPageSubTitle(owner: symbol, next: string | null): void {
+  activeOwner = owner;
+  const normalized = next?.trim() || null;
+  if (normalized === activeSubTitle) return;
+  activeSubTitle = normalized;
+  emit();
+}
+
+function clearOwnedPageSubTitle(owner: symbol): void {
+  if (activeOwner !== owner) return;
+  activeOwner = null;
+  if (activeSubTitle === null) return;
+  activeSubTitle = null;
   emit();
 }
 
@@ -26,6 +44,7 @@ registerSessionResetHandler(() => {
 });
 
 export function resetPageSubTitleForTest(): void {
+  activeOwner = null;
   activeSubTitle = null;
   emit();
 }
@@ -42,13 +61,19 @@ export function usePageSubTitle(): string | null {
 }
 
 export function useSubPageTitle(subTitle?: string | null): void {
+  const ownerRef = useRef<symbol>();
+  if (!ownerRef.current) {
+    ownerRef.current = Symbol('page-sub-title');
+  }
+  const owner = ownerRef.current;
+
   useEffect(() => {
-    setPageSubTitle(subTitle ?? null);
-  }, [subTitle]);
+    setOwnedPageSubTitle(owner, subTitle ?? null);
+  }, [owner, subTitle]);
 
   useEffect(() => {
     return () => {
-      setPageSubTitle(null);
+      clearOwnedPageSubTitle(owner);
     };
-  }, []);
+  }, [owner]);
 }
