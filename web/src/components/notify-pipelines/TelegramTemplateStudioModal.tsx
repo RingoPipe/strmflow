@@ -223,6 +223,7 @@ export function TelegramTemplateStudioModal({
   const [showSaveAsBar, setShowSaveAsBar] = useState(false);
   const [detachedNew, setDetachedNew] = useState(false);
   const [showVarMenu, setShowVarMenu] = useState(false);
+  const [varMenuContainer, setVarMenuContainer] = useState<HTMLDivElement | null>(null);
   const [showSyntaxHelp, setShowSyntaxHelp] = useState(false);
   const [transpiling, setTranspiling] = useState(false);
   const [testingScenario, setTestingScenario] = useState('');
@@ -233,6 +234,7 @@ export function TelegramTemplateStudioModal({
   const studioTabsId = useId();
   const syntaxHelpId = useId();
   const editorRef = useRef<HTMLTextAreaElement | null>(null);
+  const restoreEditorFocusRef = useRef(false);
   const highlightRef = useRef<HTMLPreElement | null>(null);
   const gutterRef = useRef<HTMLDivElement | null>(null);
 
@@ -490,7 +492,7 @@ export function TelegramTemplateStudioModal({
     const text = currentCode;
     const start = el.selectionStart;
     const end = el.selectionEnd;
-    const lineStart = text.lastIndexOf('\n', Math.max(0, start - 1)) + 1;
+    const lineStart = start === 0 ? 0 : text.lastIndexOf('\n', start - 1) + 1;
     const effectiveEnd = end > start && text[end - 1] === '\n' ? end - 1 : end;
     const lineEndIdx = text.indexOf('\n', effectiveEnd);
     const lineEnd = lineEndIdx === -1 ? text.length : lineEndIdx;
@@ -933,7 +935,22 @@ export function TelegramTemplateStudioModal({
 
                 <PopoverMenu
                   open={showVarMenu}
-                  onOpenChange={setShowVarMenu}
+                  onOpenChange={(nextOpen) => {
+                    if (nextOpen) {
+                      restoreEditorFocusRef.current = false;
+                    }
+                    setShowVarMenu(nextOpen);
+                  }}
+                  container={varMenuContainer}
+                  onCloseAutoFocus={(event) => {
+                    if (restoreEditorFocusRef.current) {
+                      restoreEditorFocusRef.current = false;
+                      event.preventDefault();
+                      if (document.activeElement !== editorRef.current) {
+                        editorRef.current?.focus();
+                      }
+                    }
+                  }}
                   align="start"
                   sideOffset={6}
                   ariaLabel="插入模板变量"
@@ -962,6 +979,7 @@ export function TelegramTemplateStudioModal({
                             <PopoverMenuItem
                               key={v.token}
                               onSelect={() => {
+                                restoreEditorFocusRef.current = true;
                                 applyEditAtCursor({ insert: v.token });
                                 setShowVarMenu(false);
                               }}
@@ -1424,6 +1442,7 @@ export function TelegramTemplateStudioModal({
               </button>
             </div>
           )}
+          <div ref={setVarMenuContainer} />
         </>
       ) : null}
     </Modal>

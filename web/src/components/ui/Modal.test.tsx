@@ -336,6 +336,36 @@ describe('Modal', () => {
     await user.keyboard('{Escape}');
     expect(onClose).toHaveBeenCalledTimes(1);
   });
+
+  it('restores focus to the triggering element on close even when a modal child uses React autoFocus', async () => {
+    const user = userEvent.setup();
+
+    function AutoFocusHarness() {
+      const [open, setOpen] = useState(false);
+      return (
+        <div>
+          <button type="button" onClick={() => setOpen(true)}>
+            重命名
+          </button>
+          <Modal open={open} title="重命名项目" onClose={() => setOpen(false)}>
+            <input aria-label="新名称" autoFocus defaultValue="movie.mkv" />
+          </Modal>
+        </div>
+      );
+    }
+
+    render(<AutoFocusHarness />);
+
+    const trigger = screen.getByRole('button', { name: '重命名' });
+    await user.click(trigger);
+
+    const input = screen.getByLabelText('新名称');
+    expect(input).toHaveFocus();
+
+    await user.keyboard('{Escape}');
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    expect(trigger).toHaveFocus();
+  });
 });
 
 describe('LazyModalPresence', () => {

@@ -293,6 +293,77 @@ describe('TelegramTemplateStudioModal', () => {
     expect(editor.value).toBe('<b>line1</b>\n<i>line2</i>');
   });
 
+  it('indents and outdents a template starting with a leading newline at index 0 without corrupting it', () => {
+    render(
+      <TelegramTemplateStudioModal
+        open
+        event="realtime_strm"
+        initialTab="standard"
+        telegramConfig={makeTelegramConfig()}
+        onApply={vi.fn()}
+        onClose={vi.fn()}
+      />
+    );
+
+    const editor = screen.getByRole('textbox', {
+      name: '普通消息 HTML 源码',
+    }) as HTMLTextAreaElement;
+
+    fireEvent.change(editor, { target: { value: '\n<b>line2</b>' } });
+    expect(editor.value).toBe('\n<b>line2</b>');
+
+    // Collapsed cursor at index 0 on a leading-newline template
+    editor.focus();
+    editor.setSelectionRange(0, 0);
+    fireEvent.keyDown(editor, { key: ']', ctrlKey: true });
+    expect(editor.value).toBe('  \n<b>line2</b>');
+
+    editor.setSelectionRange(0, 0);
+    fireEvent.keyDown(editor, { key: '[', ctrlKey: true });
+    expect(editor.value).toBe('\n<b>line2</b>');
+
+    // Full selection starting at index 0 on a leading-newline template
+    editor.setSelectionRange(0, editor.value.length);
+    fireEvent.keyDown(editor, { key: ']', ctrlKey: true });
+    expect(editor.value).toBe('  \n  <b>line2</b>');
+
+    editor.setSelectionRange(0, editor.value.length);
+    fireEvent.keyDown(editor, { key: '[', ctrlKey: true });
+    expect(editor.value).toBe('\n<b>line2</b>');
+  });
+
+  it('portals variable menu inside the modal dialog and keeps focus in the editor after inserting a variable', async () => {
+    const user = userEvent.setup();
+
+    render(
+      <TelegramTemplateStudioModal
+        open
+        event="emby_event"
+        initialTab="rich"
+        telegramConfig={makeTelegramConfig()}
+        onApply={vi.fn()}
+        onClose={vi.fn()}
+      />
+    );
+
+    const dialog = screen.getByRole('dialog', { name: '通知模板工作台' });
+    const editor = screen.getByRole('textbox', {
+      name: 'Rich Message HTML 源码',
+    }) as HTMLTextAreaElement;
+    const varMenuBtn = screen.getByRole('button', { name: /插入变量/ });
+
+    await user.click(varMenuBtn);
+    const menu = screen.getByRole('menu', { name: '插入模板变量' });
+    expect(dialog.contains(menu)).toBe(true);
+
+    await user.click(screen.getByText('制作组 / 字幕组'));
+
+    await waitFor(() => {
+      expect(screen.queryByRole('menu', { name: '插入模板变量' })).not.toBeInTheDocument();
+      expect(document.activeElement).toBe(editor);
+    });
+  });
+
   it('closes variable menu or syntax help on Escape before closing modal and restores focus to trigger', async () => {
     const user = userEvent.setup();
 

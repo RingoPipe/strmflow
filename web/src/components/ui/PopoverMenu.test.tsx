@@ -300,4 +300,47 @@ describe('PopoverMenu', () => {
       noopFocus.mockRestore();
     }
   });
+
+  it('supports rendering inside a custom portal container and custom onCloseAutoFocus handling', async () => {
+    const user = userEvent.setup();
+
+    function CustomContainerHarness() {
+      const [container, setContainer] = useState<HTMLDivElement | null>(null);
+      const [textareaEl, setTextareaEl] = useState<HTMLTextAreaElement | null>(null);
+
+      return (
+        <div>
+          <div data-testid="custom-portal-host" ref={setContainer} />
+          <textarea aria-label="代码编辑器" ref={setTextareaEl} />
+          <PopoverMenu
+            container={container}
+            onCloseAutoFocus={(event) => {
+              event.preventDefault();
+              textareaEl?.focus();
+            }}
+            ariaLabel="变量菜单"
+            trigger={<button type="button">插入变量</button>}
+          >
+            <PopoverMenuItem>标题变量</PopoverMenuItem>
+          </PopoverMenu>
+        </div>
+      );
+    }
+
+    render(<CustomContainerHarness />);
+
+    const host = screen.getByTestId('custom-portal-host');
+    const editor = screen.getByLabelText('代码编辑器');
+    const trigger = screen.getByRole('button', { name: '插入变量' });
+
+    await user.click(trigger);
+    const menu = screen.getByRole('menu', { name: '变量菜单' });
+    expect(host.contains(menu)).toBe(true);
+
+    await user.click(screen.getByRole('menuitem', { name: '标题变量' }));
+    await waitFor(() => {
+      expect(screen.queryByRole('menu', { name: '变量菜单' })).not.toBeInTheDocument();
+      expect(editor).toHaveFocus();
+    });
+  });
 });

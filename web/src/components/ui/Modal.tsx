@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useRef } from 'react';
+import React, { useCallback, useEffect, useLayoutEffect, useRef } from 'react';
 import * as Dialog from '@radix-ui/react-dialog';
 import { X } from 'lucide-react';
 import { useUnsavedChangesGuard } from '../../hooks/useUnsavedChangesGuard';
@@ -60,6 +60,21 @@ export function Modal({
   const mountedRef = useRef(true);
   const contentRef = useRef<HTMLDivElement | null>(null);
   const previousFocusRef = useRef<HTMLElement | null>(null);
+  const prevOpenRef = useRef(false);
+
+  if (open && !prevOpenRef.current) {
+    const active = typeof document !== 'undefined' ? document.activeElement : null;
+    previousFocusRef.current =
+      active instanceof HTMLElement &&
+      active !== document.body &&
+      !contentRef.current?.contains(active)
+        ? active
+        : null;
+  }
+
+  useLayoutEffect(() => {
+    prevOpenRef.current = open;
+  }, [open]);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -123,7 +138,12 @@ export function Modal({
             aria-describedby={undefined}
             onOpenAutoFocus={() => {
               const active = document.activeElement;
-              if (active instanceof HTMLElement && active !== document.body) {
+              if (
+                !previousFocusRef.current &&
+                active instanceof HTMLElement &&
+                active !== document.body &&
+                !contentRef.current?.contains(active)
+              ) {
                 previousFocusRef.current = active;
               }
             }}
