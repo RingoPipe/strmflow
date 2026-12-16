@@ -203,10 +203,15 @@ fn copy_local_recursive_inner(
             path_to_display_slash(&resolved_dst)
         );
     }
-    if let Some(p) = resolved_dst.parent() {
-        std::fs::create_dir_all(p)?;
+    if let Err(err) = crate::path_utils::atomic_copy_file_no_clobber(&canon_src, &resolved_dst) {
+        if err.kind() == std::io::ErrorKind::AlreadyExists {
+            bail!(
+                "目标路径 '{}' 已存在，拒绝覆盖",
+                path_to_display_slash(&resolved_dst)
+            );
+        }
+        return Err(err.into());
     }
-    std::fs::copy(&canon_src, &resolved_dst)?;
     Ok(())
 }
 

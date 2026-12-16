@@ -26,6 +26,97 @@ use uuid::Uuid;
 
 pub(super) const META_STAGE_DIR_PREFIX: &str = ".strmflow_stage_";
 
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct StrmArtifactCleanupReport {
+    pub removed_stage_dirs: usize,
+    pub removed_tmp_files: usize,
+}
+
+/// Collects deduplicated STRM root directories configured across sync tasks.
+pub fn collect_task_strm_roots(tasks: &[SyncTask]) -> Vec<PathBuf> {
+    let mut seen = HashSet::new();
+    let mut roots = Vec::new();
+    for task in tasks {
+        let raw = task.strm_output_dir.trim();
+        if raw.is_empty() {
+            continue;
+        }
+        let path = PathBuf::from(raw);
+        let key = crate::path_utils::canonicalize_clean(&path).unwrap_or_else(|_| path.clone());
+        if seen.insert(key) {
+            roots.push(path);
+        }
+    }
+    roots
+}
+
+/// Best-effort startup cleanup for orphaned `.strmflow_stage_*` directories and
+/// `.strmflow_meta_*.tmp` sibling files left behind under configured STRM roots.
+pub fn cleanup_orphaned_strm_artifacts(roots: &[PathBuf]) -> StrmArtifactCleanupReport {
+    let mut report = StrmArtifactCleanupReport::default();
+    let mut seen = HashSet::new();
+    for root in roots {
+        let key = crate::path_utils::canonicalize_clean(root).unwrap_or_else(|_| root.clone());
+        if !seen.insert(key) {
+            continue;
+        }
+        if !std::fs::symlink_metadata(root).is_ok_and(|meta| meta.file_type().is_dir()) {
+            continue;
+        }
+        let mut iter = walkdir::WalkDir::new(root).follow_links(false).into_iter();
+        while let Some(entry_res) = iter.next() {
+            let entry = match entry_res {
+                Ok(e) => e,
+                Err(err) => {
+                    tracing::warn!(
+                        root = %root.display(),
+                        error = %err,
+                        "Failed to traverse STRM root during startup artifact cleanup"
+                    );
+                    continue;
+                }
+            };
+            if entry.depth() == 0 {
+                continue;
+            }
+            let fname = entry.file_name().to_string_lossy();
+            let ftype = entry.file_type();
+            if ftype.is_dir() && fname.starts_with(META_STAGE_DIR_PREFIX) {
+                match std::fs::remove_dir_all(entry.path()) {
+                    Ok(()) => report.removed_stage_dirs += 1,
+                    Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+                    Err(err) => {
+                        tracing::warn!(
+                            path = %entry.path().display(),
+                            error = %err,
+                            "Failed to remove orphaned metadata stage directory on startup"
+                        );
+                    }
+                }
+                iter.skip_current_dir();
+                continue;
+            }
+            if ftype.is_file()
+                && fname.starts_with(crate::path_utils::ATOMIC_TMP_FILE_PREFIX)
+                && fname.ends_with(crate::path_utils::ATOMIC_TMP_FILE_SUFFIX)
+            {
+                match std::fs::remove_file(entry.path()) {
+                    Ok(()) => report.removed_tmp_files += 1,
+                    Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+                    Err(err) => {
+                        tracing::warn!(
+                            path = %entry.path().display(),
+                            error = %err,
+                            "Failed to remove orphaned atomic temp file on startup"
+                        );
+                    }
+                }
+            }
+        }
+    }
+    report
+}
+
 pub(super) struct StagedMetaDownloadReq<'a> {
     pub(super) stage_parent: &'a Path,
     pub(super) lock_roots: Option<&'a [PathBuf]>,
@@ -2283,5 +2374,44 @@ impl SyncCoordinator {
             }
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod startup_cleanup_tests {
+    use super::*;
+
+    #[test]
+    fn test_cleanup_orphaned_strm_artifacts_removes_stage_dirs_and_meta_tmps() {
+        let tmp = tempfile::tempdir().unwrap();
+        let strm_root = tmp.path().join("strm");
+        let movie_dir = strm_root.join("Movies");
+        let stage_dir = strm_root.join(format!("{}deadbeef", META_STAGE_DIR_PREFIX));
+        std::fs::create_dir_all(&movie_dir).unwrap();
+        std::fs::create_dir_all(stage_dir.join("nested")).unwrap();
+
+        let keep_strm = movie_dir.join("Inception.strm");
+        let keep_nfo = movie_dir.join("Inception.nfo");
+        let orphan_tmp = movie_dir.join(format!(
+            "{}123456{}",
+            crate::path_utils::ATOMIC_TMP_FILE_PREFIX,
+            crate::path_utils::ATOMIC_TMP_FILE_SUFFIX
+        ));
+        let keep_other_tmp = movie_dir.join("notes.tmp");
+        std::fs::write(&keep_strm, "http://example.com/inception.mkv").unwrap();
+        std::fs::write(&keep_nfo, "<movie/>").unwrap();
+        std::fs::write(&orphan_tmp, "partial").unwrap();
+        std::fs::write(&keep_other_tmp, "user").unwrap();
+        std::fs::write(stage_dir.join("nested/poster.jpg"), "partial").unwrap();
+
+        let report = cleanup_orphaned_strm_artifacts(&[strm_root.clone(), strm_root]);
+        assert_eq!(report.removed_stage_dirs, 1);
+        assert_eq!(report.removed_tmp_files, 1);
+
+        assert!(!stage_dir.exists());
+        assert!(!orphan_tmp.exists());
+        assert!(keep_strm.exists());
+        assert!(keep_nfo.exists());
+        assert!(keep_other_tmp.exists());
     }
 }
