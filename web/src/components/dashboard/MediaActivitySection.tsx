@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { memo, useState } from 'react';
 import { ArrowRight, ExternalLink, Film, ShieldCheck, Trash2 } from 'lucide-react';
 import type { DashboardMediaResp, MediaActivityRecord, ModuleTabKey } from '../../types';
 import { formatShortTime } from '../../utils/format';
@@ -231,7 +231,7 @@ interface MediaActivitySectionProps {
   onNavigate: (tab: ModuleTabKey) => void;
 }
 
-export function MediaActivitySection({
+export const MediaActivitySection = memo(function MediaActivitySection({
   mediaData,
   loadingMedia,
   onNavigate,
@@ -262,4 +262,4 @@ export function MediaActivitySection({
       />
     </div>
   );
-}
+});

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { memo, useEffect, useMemo, useRef, useState } from 'react';
 import { ExternalLink, Film, Star } from 'lucide-react';
 import type { DashboardMediaResp, ModuleTabKey } from '../../types';
 import { Skeleton, btnSecondaryCls } from '../UiPrimitives';
@@ -11,7 +11,7 @@ interface MediaPosterWallProps {
   onNavigate: (tab: ModuleTabKey) => void;
 }
 
-export function MediaPosterWall({
+export const MediaPosterWall = memo(function MediaPosterWall({
   mediaData,
   loadingMedia,
   allLibraries,
@@ -22,7 +22,10 @@ export function MediaPosterWall({
   const [posterErrIds, setPosterErrIds] = useState<Record<string, boolean>>({});
   const stripRef = useRef<HTMLDivElement>(null);
 
-  const visibleWall = filterVisibleWall(mediaData, selectedLib);
+  const visibleWall = useMemo(
+    () => filterVisibleWall(mediaData, selectedLib),
+    [mediaData, selectedLib]
+  );
   const canExpand = visibleWall.length > 8;
   const isExpanded = wallExpanded && canExpand;
 
@@ -248,4 +251,4 @@ export function MediaPosterWall({
       </div>
     </section>
   );
-}
+});
