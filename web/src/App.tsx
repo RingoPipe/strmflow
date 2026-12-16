@@ -60,6 +60,7 @@ function AppShell() {
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
 
   const mobileMenuBtnRef = useRef<HTMLButtonElement>(null);
+  const commandPaletteBtnRef = useRef<HTMLButtonElement>(null);
   const mainRef = useRef<HTMLElement>(null);
   const activeTabRef = useRef<ModuleTabKey>(activeTab);
   activeTabRef.current = activeTab;
@@ -536,6 +537,7 @@ function AppShell() {
           onSelectTheme={setTheme}
           onToggleDark={handleToggleDark}
           onOpenCommandPalette={handleOpenCommandPalette}
+          commandPaletteBtnRef={commandPaletteBtnRef}
           authEnabled={Boolean(config?.auth.enabled)}
           onLogout={handleLogout}
         />
@@ -576,6 +578,7 @@ function AppShell() {
         onNavigate={navigateTab}
         onSelectTheme={setTheme}
         onOpenApprovalsModal={handleOpenApprovalsModal}
+        returnFocusRef={commandPaletteBtnRef}
       />
     </div>
   );
