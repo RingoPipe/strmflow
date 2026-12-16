@@ -56,7 +56,7 @@ pub(super) async fn rename_cloud_item(
     let outcome = coord
         .reconcile_drive_after_cloud_mutation(&drive.drive_id, "FileManagerRename", 1)
         .await?;
-    if !matches!(outcome, ReconcileOutcome::Committed) {
+    if outcome.requires_fallback() {
         let item_id_w = old_node.id.clone();
         let new_name_w = new_name.clone();
         let new_path = {
@@ -217,7 +217,7 @@ async fn collect_cloud_rename_results(
         )
         .await
     {
-        Ok(ReconcileOutcome::Committed) => {}
+        Ok(ReconcileOutcome::Committed | ReconcileOutcome::PendingCatchup) => {}
         Ok(ReconcileOutcome::FallbackRequired | ReconcileOutcome::Untokenized) => {
             let updates: Vec<(String, String)> = succeeded_items
                 .iter()
@@ -301,11 +301,14 @@ mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     #[tokio::test]
-    async fn test_cloud_rename_and_batch_rename_run_fallback_on_empty_changes_lag() {
+    async fn test_cloud_rename_and_batch_rename_run_fallback_on_cas_exhaustion() {
         let tmp = tempfile::TempDir::new().unwrap();
         let db = Database::open(&tmp.path().join("fm_rename_fallback.db")).unwrap();
         let rclone_hits = Arc::new(AtomicUsize::new(0));
         let rclone_hits_c = Arc::clone(&rclone_hits);
+        let cas_seq = Arc::new(AtomicUsize::new(0));
+        let cas_seq_c = Arc::clone(&cas_seq);
+        let db_c = db.clone();
 
         let app = Router::new()
             .route(
@@ -316,11 +319,31 @@ mod tests {
             )
             .route(
                 "/drive/v3/changes",
-                get(|| async {
-                    Json(serde_json::json!({
-                        "newStartPageToken": "tok_ren_1",
-                        "changes": []
-                    }))
+                get(move || {
+                    let cas_seq = Arc::clone(&cas_seq_c);
+                    let db = db_c.clone();
+                    async move {
+                        let seq = cas_seq.fetch_add(1, Ordering::SeqCst) + 1;
+                        let bumped = format!("tok_ren_race_{}", seq);
+                        let _ = db.refresh_drive_stats_and_token("drv_ren", &bumped).await;
+                        Json(serde_json::json!({
+                            "newStartPageToken": format!("tok_ren_next_{}", seq),
+                            "changes": [{
+                                "fileId": "f_cas",
+                                "removed": false,
+                                "file": {
+                                    "id": "f_cas",
+                                    "name": "Cas.mkv",
+                                    "mimeType": "video/x-matroska",
+                                    "parents": ["drv_ren"],
+                                    "size": "1024",
+                                    "md5Checksum": "md5_cas",
+                                    "modifiedTime": "2026-01-01T00:00:00Z",
+                                    "trashed": false
+                                }
+                            }]
+                        }))
+                    }
                 }),
             )
             .route(

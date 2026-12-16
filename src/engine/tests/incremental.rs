@@ -6107,14 +6107,14 @@ async fn test_reconcile_drive_after_cloud_mutation_typed_outcomes() {
         ReconcileOutcome::Committed
     );
 
-    // Empty Changes API response when mutated_count > 0 requires fallback.
+    // Empty Changes API response on a tokenized drive preserves single-writer ownership.
     mode.store(0, Ordering::SeqCst);
     assert_eq!(
         coord
             .reconcile_drive_after_cloud_mutation("drv_rec", "Test", 1)
             .await
             .unwrap(),
-        ReconcileOutcome::FallbackRequired
+        ReconcileOutcome::PendingCatchup
     );
 
     // CAS retry exhaustion requires fallback.

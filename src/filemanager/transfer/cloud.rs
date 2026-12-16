@@ -64,7 +64,7 @@ pub(super) async fn mkdir_cloud(
     let outcome = coord
         .reconcile_drive_after_cloud_mutation(&drive.drive_id, "FileManagerMkdir", 1)
         .await?;
-    let full_p_opt = if matches!(outcome, ReconcileOutcome::Committed) {
+    let full_p_opt = if !outcome.requires_fallback() {
         let node_id_q = node.id.clone();
         coord
             .db
@@ -204,7 +204,7 @@ pub(super) async fn delete_cloud_items(
             )
             .await
         {
-            Ok(ReconcileOutcome::Committed) => {}
+            Ok(ReconcileOutcome::Committed | ReconcileOutcome::PendingCatchup) => {}
             Ok(ReconcileOutcome::FallbackRequired | ReconcileOutcome::Untokenized) => {
                 let db_res = {
                     let drive_lock = coord.lock_for_drive(&drive.drive_id);
@@ -473,7 +473,7 @@ async fn move_cloud_items_same_drive_batch(
         )
         .await
     {
-        Ok(ReconcileOutcome::Committed) => {}
+        Ok(ReconcileOutcome::Committed | ReconcileOutcome::PendingCatchup) => {}
         Ok(ReconcileOutcome::FallbackRequired | ReconcileOutcome::Untokenized) => {
             let mut db_batch = CloudTransferDbBatch {
                 parent_updates: Vec::with_capacity(succeeded_moves.len()),
@@ -801,7 +801,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn test_cloud_mutations_run_fallback_and_rclone_on_empty_changes_lag() {
+    async fn test_cloud_mutations_run_fallback_and_rclone_on_cas_exhaustion() {
         use crate::db::Database;
         use crate::gdrive::GoogleDriveHub;
         use crate::integrations::IntegrationDispatcher;
@@ -818,6 +818,9 @@ mod tests {
         let db = Database::open(&tmp.path().join("fm_cloud_fallback.db")).unwrap();
         let rclone_hits = Arc::new(AtomicUsize::new(0));
         let rclone_hits_c = Arc::clone(&rclone_hits);
+        let cas_seq = Arc::new(AtomicUsize::new(0));
+        let cas_seq_c = Arc::clone(&cas_seq);
+        let db_c = db.clone();
 
         let app = Router::new()
             .route(
@@ -856,11 +859,31 @@ mod tests {
             )
             .route(
                 "/drive/v3/changes",
-                get(|| async {
-                    Json(serde_json::json!({
-                        "newStartPageToken": "tok_fb_1",
-                        "changes": []
-                    }))
+                get(move || {
+                    let cas_seq = Arc::clone(&cas_seq_c);
+                    let db = db_c.clone();
+                    async move {
+                        let seq = cas_seq.fetch_add(1, Ordering::SeqCst) + 1;
+                        let bumped = format!("tok_fb_race_{}", seq);
+                        let _ = db.refresh_drive_stats_and_token("drv_fb", &bumped).await;
+                        Json(serde_json::json!({
+                            "newStartPageToken": format!("tok_fb_next_{}", seq),
+                            "changes": [{
+                                "fileId": "f_cas",
+                                "removed": false,
+                                "file": {
+                                    "id": "f_cas",
+                                    "name": "Cas.mkv",
+                                    "mimeType": "video/x-matroska",
+                                    "parents": ["drv_fb"],
+                                    "size": "1024",
+                                    "md5Checksum": "md5_cas",
+                                    "modifiedTime": "2026-01-01T00:00:00Z",
+                                    "trashed": false
+                                }
+                            }]
+                        }))
+                    }
                 }),
             )
             .route(

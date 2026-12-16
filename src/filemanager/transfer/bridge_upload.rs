@@ -117,7 +117,7 @@ async fn reconcile_uploaded_items(
         )
         .await
     {
-        Ok(ReconcileOutcome::Committed) => true,
+        Ok(ReconcileOutcome::Committed | ReconcileOutcome::PendingCatchup) => true,
         Ok(ReconcileOutcome::FallbackRequired | ReconcileOutcome::Untokenized) => {
             let nodes_to_commit: Vec<CloudNode> =
                 uploaded_items.iter().map(|(_, _, n)| n.clone()).collect();
@@ -314,11 +314,13 @@ mod tests {
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
     fn build_upload_mock_router(
+        db: Database,
         fail_changes: Arc<AtomicBool>,
         rclone_hits: Arc<AtomicUsize>,
     ) -> Router {
         let upload_seq = Arc::new(AtomicUsize::new(0));
         let upload_seq_c = Arc::clone(&upload_seq);
+        let cas_seq = Arc::new(AtomicUsize::new(0));
         Router::new()
             .route(
                 "/upload/drive/v3/files",
@@ -355,6 +357,8 @@ mod tests {
                 "/drive/v3/changes",
                 get(move || {
                     let fail = Arc::clone(&fail_changes);
+                    let cas_seq = Arc::clone(&cas_seq);
+                    let db = db.clone();
                     async move {
                         if fail.load(Ordering::SeqCst) {
                             return (
@@ -363,9 +367,25 @@ mod tests {
                             )
                                 .into_response();
                         }
+                        let seq = cas_seq.fetch_add(1, Ordering::SeqCst) + 1;
+                        let bumped = format!("tok_up_race_{}", seq);
+                        let _ = db.refresh_drive_stats_and_token("drv_up", &bumped).await;
                         Json(serde_json::json!({
-                            "newStartPageToken": "tok_1",
-                            "changes": []
+                            "newStartPageToken": format!("tok_up_next_{}", seq),
+                            "changes": [{
+                                "fileId": "f_cas",
+                                "removed": false,
+                                "file": {
+                                    "id": "f_cas",
+                                    "name": "Cas.mkv",
+                                    "mimeType": "video/x-matroska",
+                                    "parents": ["drv_up"],
+                                    "size": "1024",
+                                    "md5Checksum": "md5_cas",
+                                    "modifiedTime": "2026-01-01T00:00:00Z",
+                                    "trashed": false
+                                }
+                            }]
                         }))
                         .into_response()
                     }
@@ -399,7 +419,7 @@ mod tests {
         std::fs::create_dir_all(&media_root).unwrap();
         let db = Database::open(&tmp_dir.path().join("bridge_upload.db")).unwrap();
 
-        let app = build_upload_mock_router(fail_changes, rclone_hits);
+        let app = build_upload_mock_router(db.clone(), fail_changes, rclone_hits);
 
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let base_url = format!("http://{}", listener.local_addr().unwrap());
@@ -501,7 +521,7 @@ mod tests {
         let (_tmp, _media_tmp, media_root, coord, srv) =
             setup_upload_fixture(Arc::clone(&fail_changes), Arc::clone(&rclone_hits)).await;
 
-        // Empty Changes API lag on tokenized drive runs fallback SQLite commit, Rclone hint, and unlinks source.
+        // CAS exhaustion on tokenized drive runs fallback SQLite commit, Rclone hint, and unlinks source.
         let src_ok = media_root.join("ok.srt");
         std::fs::write(&src_ok, b"hello").unwrap();
         let req_ok = FmTransferReq {
