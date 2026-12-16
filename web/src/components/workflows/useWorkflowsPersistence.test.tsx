@@ -777,4 +777,258 @@ describe('useWorkflowsPersistence', () => {
     expect(result.current.activeRun?.id).toBe('run-wf2');
     expect(result.current.runs.map((r) => r.id)).toEqual(['run-wf2']);
   });
+
+  it('polls async runs across multiple backoff attempts until the returned run ID appears', async () => {
+    vi.useFakeTimers();
+    try {
+      const notify = vi.fn();
+      const onShowRuns = vi.fn();
+      const onTriggerJobPoll = vi.fn();
+      let wf = makeWorkflow({ id: 'wf-1', name: 'Async Poll Flow', last_status: '' });
+      let runListCalls = 0;
+
+      const calls = installFetchRouter({
+        'GET /api/workflows': () => [wf],
+        'GET /api/workflows/wf-1/runs': () => {
+          runListCalls += 1;
+          if (runListCalls === 1) return [];
+          if (runListCalls === 2) return [];
+          if (runListCalls === 3) {
+            return [makeRun({ id: 'run-older', workflow_id: 'wf-1', status: 'success' })];
+          }
+          wf = { ...wf, last_status: 'success: 成功 2 / 失败 0 / 跳过 0（3400ms）' };
+          return [
+            makeRun({
+              id: 'run-async-42',
+              workflow_id: 'wf-1',
+              status: 'success',
+              summary: '成功 2 / 失败 0 / 跳过 0（3400ms）',
+            }),
+            makeRun({ id: 'run-older', workflow_id: 'wf-1', status: 'success' }),
+          ];
+        },
+        'POST /api/workflows/wf-1/run': () =>
+          makeRun({
+            id: 'run-async-42',
+            workflow_id: 'wf-1',
+            status: 'running',
+            summary: '启动中',
+          }),
+      });
+
+      const { result } = renderHook(
+        () =>
+          useWorkflowsPersistence({
+            onTriggerJobPoll,
+            notify,
+            onResetSelection: vi.fn(),
+            onWorkflowCreated: vi.fn(),
+            onShowRuns,
+          }),
+        { wrapper }
+      );
+
+      await act(async () => {
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      expect(result.current.activeId).toBe('wf-1');
+
+      await act(async () => {
+        await result.current.runCurrentWorkflow();
+      });
+      expect(onShowRuns).not.toHaveBeenCalled();
+
+      // First poll at 1000ms: run not persisted yet.
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(1000);
+      });
+      expect(result.current.activeRun).toBeNull();
+      expect(onShowRuns).not.toHaveBeenCalled();
+
+      // Second poll at +1500ms: only older run present.
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(1500);
+      });
+      expect(onShowRuns).not.toHaveBeenCalled();
+
+      // Third poll at +2000ms: matching run ID appears.
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(2000);
+      });
+      expect(result.current.activeRun?.id).toBe('run-async-42');
+      expect(result.current.runs.map((r) => r.id)).toEqual(['run-async-42', 'run-older']);
+      expect(result.current.workflows[0]?.last_status).toContain('成功 2');
+      expect(onShowRuns).toHaveBeenCalledTimes(1);
+      expect(notify).toHaveBeenCalledWith(
+        'success',
+        '工作流「Async Poll Flow」运行完成：成功 2 / 失败 0 / 跳过 0（3400ms）'
+      );
+
+      // No further polls after the matching run is found.
+      const runPollCountAfterFound = calls.filter(
+        (c) => c.method === 'GET' && c.url === '/api/workflows/wf-1/runs'
+      ).length;
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(20000);
+      });
+      expect(
+        calls.filter((c) => c.method === 'GET' && c.url === '/api/workflows/wf-1/runs')
+      ).toHaveLength(runPollCountAfterFound);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('aborts in-flight async poll on workflow switch and unmount without overwriting active runs', async () => {
+    vi.useFakeTimers();
+    try {
+      const wf1 = makeWorkflow({ id: 'wf-1', name: 'Flow One' });
+      const wf2 = makeWorkflow({ id: 'wf-2', name: 'Flow Two' });
+      const onShowRuns = vi.fn();
+      let wf1RunsCount = 0;
+      let resolveInFlightPoll!: (value: WorkflowRunRecord[]) => void;
+
+      const calls = installFetchRouter({
+        'GET /api/workflows': () => [wf1, wf2],
+        'GET /api/workflows/wf-1/runs': () => {
+          wf1RunsCount += 1;
+          if (wf1RunsCount === 1) return [];
+          return new Promise<WorkflowRunRecord[]>((resolve) => {
+            resolveInFlightPoll = resolve;
+          });
+        },
+        'GET /api/workflows/wf-2/runs': () => [makeRun({ id: 'run-wf2', workflow_id: 'wf-2' })],
+        'POST /api/workflows/wf-1/run': () =>
+          makeRun({ id: 'run-bg-1', workflow_id: 'wf-1', status: 'running' }),
+        'POST /api/workflows/wf-2/run': () =>
+          makeRun({ id: 'run-bg-2', workflow_id: 'wf-2', status: 'running' }),
+      });
+
+      const { result, unmount } = renderHook(
+        () =>
+          useWorkflowsPersistence({
+            onTriggerJobPoll: vi.fn(),
+            notify: vi.fn(),
+            onResetSelection: vi.fn(),
+            onWorkflowCreated: vi.fn(),
+            onShowRuns,
+          }),
+        { wrapper }
+      );
+
+      await act(async () => {
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+
+      await act(async () => {
+        await result.current.runCurrentWorkflow();
+      });
+
+      // Trigger the first poll so a GET /api/workflows/wf-1/runs request is in flight.
+      await act(async () => {
+        vi.advanceTimersByTime(1000);
+        await Promise.resolve();
+      });
+      expect(wf1RunsCount).toBe(2);
+
+      // Capture the AbortSignal passed to the in-flight poll request.
+      const fetchCalls = vi.mocked(globalThis.fetch).mock.calls;
+      const inFlightInit = fetchCalls[fetchCalls.length - 1]?.[1] as RequestInit | undefined;
+      expect(inFlightInit?.signal).toBeDefined();
+      expect(inFlightInit?.signal?.aborted).toBe(false);
+
+      // Switch to wf-2 while wf-1's poll is in flight.
+      await act(async () => {
+        await result.current.selectWorkflow(wf2);
+      });
+      expect(inFlightInit?.signal?.aborted).toBe(true);
+      expect(result.current.activeId).toBe('wf-2');
+      expect(result.current.activeRun?.id).toBe('run-wf2');
+
+      // Even if the stale poll promise later resolves, wf-2's runs must not be overwritten.
+      await act(async () => {
+        resolveInFlightPoll([makeRun({ id: 'run-bg-1', workflow_id: 'wf-1', status: 'success' })]);
+        await Promise.resolve();
+      });
+      expect(result.current.activeRun?.id).toBe('run-wf2');
+      expect(onShowRuns).not.toHaveBeenCalled();
+
+      // Trigger async run on wf-2 and unmount before poll fires; no further polls should happen.
+      const wf2RunsBefore = calls.filter(
+        (c) => c.method === 'GET' && c.url === '/api/workflows/wf-2/runs'
+      ).length;
+      await act(async () => {
+        await result.current.runCurrentWorkflow();
+      });
+      unmount();
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(15000);
+      });
+      expect(
+        calls.filter((c) => c.method === 'GET' && c.url === '/api/workflows/wf-2/runs')
+      ).toHaveLength(wf2RunsBefore);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('stops async run polling cleanly once the bounded backoff budget expires', async () => {
+    vi.useFakeTimers();
+    try {
+      const wf = makeWorkflow({ id: 'wf-1', name: 'Long Running Flow' });
+      const calls = installFetchRouter({
+        'GET /api/workflows': () => [wf],
+        'GET /api/workflows/wf-1/runs': () => [],
+        'POST /api/workflows/wf-1/run': () =>
+          makeRun({ id: 'run-never-finishes', workflow_id: 'wf-1', status: 'running' }),
+      });
+
+      const { result } = renderHook(
+        () =>
+          useWorkflowsPersistence({
+            onTriggerJobPoll: vi.fn(),
+            notify: vi.fn(),
+            onResetSelection: vi.fn(),
+            onWorkflowCreated: vi.fn(),
+            onShowRuns: vi.fn(),
+          }),
+        { wrapper }
+      );
+
+      await act(async () => {
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+
+      const initialRunCalls = calls.filter(
+        (c) => c.method === 'GET' && c.url === '/api/workflows/wf-1/runs'
+      ).length;
+
+      await act(async () => {
+        await result.current.runCurrentWorkflow();
+      });
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(120000);
+      });
+
+      const totalPollCalls =
+        calls.filter((c) => c.method === 'GET' && c.url === '/api/workflows/wf-1/runs').length -
+        initialRunCalls;
+      expect(totalPollCalls).toBe(12);
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(60000);
+      });
+      expect(
+        calls.filter((c) => c.method === 'GET' && c.url === '/api/workflows/wf-1/runs').length -
+          initialRunCalls
+      ).toBe(12);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });

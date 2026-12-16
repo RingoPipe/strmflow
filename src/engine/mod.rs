@@ -254,6 +254,18 @@ impl SyncCoordinator {
         self.drain_notify.notify_waiters();
     }
 
+    pub fn try_reserve_workflow_run(&self, wf_id: &str) -> Option<WorkflowRunGuard> {
+        if self.running_workflows.lock().insert(wf_id.to_string()) {
+            Some(WorkflowRunGuard {
+                running_workflows: Arc::clone(&self.running_workflows),
+                drain_notify: Arc::clone(&self.drain_notify),
+                wf_id: wf_id.to_string(),
+            })
+        } else {
+            None
+        }
+    }
+
     pub(crate) fn try_claim_pending_approval(
         &self,
         batch_id: &str,
@@ -333,5 +345,18 @@ pub(crate) struct InFlightApprovalGuard {
 impl Drop for InFlightApprovalGuard {
     fn drop(&mut self) {
         self.set.lock().remove(&self.batch_id);
+    }
+}
+
+pub struct WorkflowRunGuard {
+    running_workflows: Arc<Mutex<HashSet<String>>>,
+    drain_notify: Arc<tokio::sync::Notify>,
+    wf_id: String,
+}
+
+impl Drop for WorkflowRunGuard {
+    fn drop(&mut self) {
+        self.running_workflows.lock().remove(&self.wf_id);
+        self.drain_notify.notify_waiters();
     }
 }

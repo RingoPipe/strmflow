@@ -18,6 +18,10 @@ interface UseWorkflowsPersistenceOptions {
   onShowRuns: () => void;
 }
 
+const ASYNC_RUN_POLL_DELAYS_MS = [
+  1000, 1500, 2000, 3000, 4000, 5000, 5000, 5000, 5000, 5000, 5000, 5000,
+] as const;
+
 export function useWorkflowsPersistence({
   onTriggerJobPoll,
   notify,
@@ -54,14 +58,119 @@ export function useWorkflowsPersistence({
   const [activeRunId, setActiveRunId] = useState<string>('');
   const runsAbortRef = useRef<AbortController | null>(null);
   const workflowsAbortRef = useRef<AbortController | null>(null);
+  const runPollAbortRef = useRef<AbortController | null>(null);
   const pendingRunTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const jobPollTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const runPollTokenRef = useRef(0);
+  const mountedRef = useRef(true);
 
-  const clearPendingRunTimer = useCallback(() => {
+  const clearJobPollTimer = useCallback(() => {
+    if (jobPollTimerRef.current !== null) {
+      clearTimeout(jobPollTimerRef.current);
+      jobPollTimerRef.current = null;
+    }
+  }, []);
+
+  const cancelRunPolling = useCallback(() => {
+    runPollTokenRef.current += 1;
     if (pendingRunTimerRef.current !== null) {
       clearTimeout(pendingRunTimerRef.current);
       pendingRunTimerRef.current = null;
     }
-  }, []);
+    clearJobPollTimer();
+    runPollAbortRef.current?.abort();
+    runPollAbortRef.current = null;
+  }, [clearJobPollTimer]);
+
+  const startRunPolling = useCallback(
+    (wfId: string, wfName: string, runId: string) => {
+      const pollToken = ++runPollTokenRef.current;
+      if (pendingRunTimerRef.current !== null) {
+        clearTimeout(pendingRunTimerRef.current);
+        pendingRunTimerRef.current = null;
+      }
+      runPollAbortRef.current?.abort();
+      runPollAbortRef.current = null;
+
+      const scheduleAttempt = (attempt: number) => {
+        if (
+          attempt >= ASYNC_RUN_POLL_DELAYS_MS.length ||
+          !mountedRef.current ||
+          pollToken !== runPollTokenRef.current ||
+          activeIdRef.current !== wfId
+        ) {
+          return;
+        }
+        pendingRunTimerRef.current = setTimeout(() => {
+          pendingRunTimerRef.current = null;
+          void pollAttempt(attempt);
+        }, ASYNC_RUN_POLL_DELAYS_MS[attempt]);
+      };
+
+      const pollAttempt = async (attempt: number) => {
+        if (
+          !mountedRef.current ||
+          pollToken !== runPollTokenRef.current ||
+          activeIdRef.current !== wfId
+        ) {
+          return;
+        }
+        const ctrl = new AbortController();
+        runPollAbortRef.current = ctrl;
+        try {
+          const list = await workflowsApi.listWorkflowRuns(wfId, { signal: ctrl.signal });
+          if (
+            !mountedRef.current ||
+            pollToken !== runPollTokenRef.current ||
+            runPollAbortRef.current !== ctrl ||
+            activeIdRef.current !== wfId
+          ) {
+            return;
+          }
+          const matched = list.find((r) => r.id === runId);
+          if (matched) {
+            setRuns(list);
+            setActiveRunId(matched.id);
+            onShowRuns();
+            notify(
+              matched.status === 'success' ? 'success' : 'info',
+              `工作流「${wfName}」运行完成：${matched.summary}`
+            );
+            onTriggerJobPoll();
+            try {
+              const updatedWorkflows = await workflowsApi.listWorkflows({ signal: ctrl.signal });
+              if (
+                mountedRef.current &&
+                pollToken === runPollTokenRef.current &&
+                runPollAbortRef.current === ctrl
+              ) {
+                setWorkflows(updatedWorkflows);
+              }
+            } catch (refreshErr: unknown) {
+              if (!isAbortError(refreshErr)) {
+                notify('error', getErrorMessage(refreshErr));
+              }
+            }
+            return;
+          }
+          scheduleAttempt(attempt + 1);
+        } catch (e: unknown) {
+          if (isAbortError(e)) return;
+          if (
+            mountedRef.current &&
+            pollToken === runPollTokenRef.current &&
+            runPollAbortRef.current === ctrl &&
+            activeIdRef.current === wfId
+          ) {
+            scheduleAttempt(attempt + 1);
+          }
+        }
+      };
+
+      scheduleAttempt(0);
+    },
+    [notify, onShowRuns, onTriggerJobPoll]
+  );
 
   useUnsavedChangesGuard(dirty, {
     label: '工作流编排',
@@ -137,13 +246,15 @@ export function useWorkflowsPersistence({
   loadWorkflowsRef.current = loadWorkflows;
 
   useEffect(() => {
+    mountedRef.current = true;
     void loadWorkflowsRef.current();
     return () => {
-      clearPendingRunTimer();
+      mountedRef.current = false;
+      cancelRunPolling();
       runsAbortRef.current?.abort();
       workflowsAbortRef.current?.abort();
     };
-  }, [clearPendingRunTimer]);
+  }, [cancelRunPolling]);
 
   const activeRun = useMemo(
     () => runs.find((r) => r.id === activeRunId) || runs[0] || null,
@@ -169,7 +280,7 @@ export function useWorkflowsPersistence({
     ) {
       return;
     }
-    clearPendingRunTimer();
+    cancelRunPolling();
     activeIdRef.current = wf.id;
     setActiveId(wf.id);
     resetHistory(wf);
@@ -190,6 +301,7 @@ export function useWorkflowsPersistence({
     ) {
       return;
     }
+    cancelRunPolling();
     const payload = template || buildBlankWorkflowPayload(workflows.length);
     try {
       const created = await workflowsApi.createWorkflow({
@@ -237,37 +349,37 @@ export function useWorkflowsPersistence({
 
   const runCurrentWorkflow = async () => {
     if (!draft) return;
+    const targetId = draft.id;
+    const targetName = draft.name;
     if (dirty) {
       const ok = await saveDraft();
       if (!ok) return;
     }
+    cancelRunPolling();
     setRunning(true);
-    setTimeout(onTriggerJobPoll, 250);
+    jobPollTimerRef.current = setTimeout(() => {
+      jobPollTimerRef.current = null;
+      onTriggerJobPoll();
+    }, 250);
     try {
-      const rec = await workflowsApi.runWorkflow(draft.id);
+      const rec = await workflowsApi.runWorkflow(targetId);
       if (rec.status === 'running') {
         notify(
           'info',
-          `工作流「${draft.name}」已在后台启动，关闭页面也不会中断，可在运行日志和执行历史查看进度`
+          `工作流「${targetName}」已在后台启动，关闭页面也不会中断，可在运行日志和执行历史查看进度`
         );
         onTriggerJobPoll();
-        clearPendingRunTimer();
-        if (activeIdRef.current === draft.id) {
-          pendingRunTimerRef.current = setTimeout(() => {
-            pendingRunTimerRef.current = null;
-            if (activeIdRef.current === draft.id) {
-              void loadRuns(draft.id);
-            }
-          }, 1200);
+        if (mountedRef.current && activeIdRef.current === targetId) {
+          startRunPolling(targetId, targetName, rec.id);
         }
       } else {
         notify(
           rec.status === 'success' ? 'success' : 'info',
-          `工作流「${draft.name}」运行完成：${rec.summary}`
+          `工作流「${targetName}」运行完成：${rec.summary}`
         );
-        if (activeIdRef.current === draft.id) {
-          await loadRuns(draft.id);
-          if (activeIdRef.current === draft.id) {
+        if (activeIdRef.current === targetId) {
+          await loadRuns(targetId);
+          if (activeIdRef.current === targetId) {
             setActiveRunId(rec.id);
             onShowRuns();
           }
@@ -278,7 +390,10 @@ export function useWorkflowsPersistence({
     } catch (e: unknown) {
       notify('error', getErrorMessage(e));
     } finally {
-      setRunning(false);
+      clearJobPollTimer();
+      if (mountedRef.current) {
+        setRunning(false);
+      }
       onTriggerJobPoll();
     }
   };
@@ -319,6 +434,7 @@ export function useWorkflowsPersistence({
     ) {
       return;
     }
+    cancelRunPolling();
     await runMutation(async () => {
       await workflowsApi.deleteWorkflow(draft.id);
       notify('info', '已删除工作流');
