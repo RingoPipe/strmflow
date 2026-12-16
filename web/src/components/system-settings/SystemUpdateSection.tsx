@@ -17,6 +17,7 @@ import {
   FieldSelect,
   FormRow,
   MetaTag,
+  ScrollableRegion,
   Switch,
   btnSecondaryCls,
   btnPrimaryCls,
@@ -326,9 +327,13 @@ export function SystemUpdateSection({ draft, onChange, notify }: SystemUpdateSec
                 <Copy className="h-3 w-3" /> 复制命令
               </button>
             </div>
-            <code className="block rounded-md border border-border-subtle bg-surface-card text-ink-primary px-3 py-2 text-[11px] font-mono overflow-x-auto">
+            <ScrollableRegion
+              as="code"
+              label="宿主机一键升级命令"
+              className="block rounded-md border border-border-subtle bg-surface-card text-ink-primary px-3 py-2 text-[11px] font-mono overflow-x-auto"
+            >
               {status.manual_command}
-            </code>
+            </ScrollableRegion>
           </div>
         )}
 
