@@ -126,6 +126,13 @@ impl GoogleDriveHub {
                 match self.get_access_token(acc, true).await {
                     Ok(_) => continue,
                     Err(refresh_err) => {
+                        tracing::warn!(
+                            account_id = %acc.id,
+                            drive_id = %drive_id,
+                            file_name = %file_name,
+                            error = %refresh_err,
+                            "Token refresh failed after HTTP 401 during upload_metadata_file"
+                        );
                         if matches!(
                             Self::classify_error(&format!("{:#}", refresh_err)),
                             PoolErrorKind::AuthDead
@@ -134,13 +141,6 @@ impl GoogleDriveHub {
                         ) {
                             return Err(refresh_err);
                         }
-                        tracing::warn!(
-                            account_id = %acc.id,
-                            drive_id = %drive_id,
-                            file_name = %file_name,
-                            error = %refresh_err,
-                            "Token refresh failed after HTTP 401 during upload_metadata_file"
-                        );
                     }
                 }
             }

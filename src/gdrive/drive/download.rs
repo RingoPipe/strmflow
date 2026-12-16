@@ -97,6 +97,12 @@ impl GoogleDriveHub {
                     match self.get_access_token(acc, true).await {
                         Ok(_) => continue,
                         Err(refresh_err) => {
+                            tracing::warn!(
+                                account_id = %acc.id,
+                                file_id = %file_id,
+                                error = %refresh_err,
+                                "Token refresh failed after HTTP 401 during download_file_bytes"
+                            );
                             if matches!(
                                 Self::classify_error(&format!("{:#}", refresh_err)),
                                 PoolErrorKind::AuthDead
@@ -105,12 +111,6 @@ impl GoogleDriveHub {
                             ) {
                                 return Err(refresh_err);
                             }
-                            tracing::warn!(
-                                account_id = %acc.id,
-                                file_id = %file_id,
-                                error = %refresh_err,
-                                "Token refresh failed after HTTP 401 during download_file_bytes"
-                            );
                         }
                     }
                 }
