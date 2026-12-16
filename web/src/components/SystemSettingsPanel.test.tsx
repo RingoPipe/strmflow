@@ -270,17 +270,17 @@ describe('SystemSettingsPanel', () => {
     const { onSaveConfig } = renderSettings();
 
     const defaultCobaltRadio = screen.getByRole('radio', { name: /翡翠阶梯流/ });
-    expect(defaultCobaltRadio).toHaveAttribute('aria-checked', 'true');
+    expect(defaultCobaltRadio).toBeChecked();
 
     const splitRadio = screen.getByRole('radio', { name: /负空间双折 S/ });
-    expect(splitRadio).toHaveAttribute('aria-checked', 'false');
+    expect(splitRadio).not.toBeChecked();
     await user.click(splitRadio);
-    expect(splitRadio).toHaveAttribute('aria-checked', 'true');
+    expect(splitRadio).toBeChecked();
 
     const stickyBar = screen.getByRole('region', { name: '未保存修改操作栏' });
     await user.click(within(stickyBar).getByRole('button', { name: '放弃修改' }));
-    expect(splitRadio).toHaveAttribute('aria-checked', 'false');
-    expect(defaultCobaltRadio).toHaveAttribute('aria-checked', 'true');
+    expect(splitRadio).not.toBeChecked();
+    expect(defaultCobaltRadio).toBeChecked();
 
     const loopRadio = screen.getByRole('radio', { name: /几何双折环/ });
     await user.click(loopRadio);
