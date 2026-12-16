@@ -91,28 +91,12 @@ export function DrivesPanel({
             <>
               <button
                 type="button"
-                onClick={() => {
-                  ctrl.setImportForm((f) => ({
-                    ...f,
-                    account_id: f.account_id || accounts[0]?.id || '',
-                  }));
-                  ctrl.setShowImportModal(true);
-                }}
+                onClick={ctrl.openImportBenchDbModal}
                 className={btnSecondaryCls}
               >
                 <Upload className="h-3.5 w-3.5" aria-hidden="true" /> 导入快照
               </button>
-              <button
-                type="button"
-                onClick={() => {
-                  ctrl.setNewDrive((d) => ({
-                    ...d,
-                    account_id: d.account_id || accounts[0]?.id || '',
-                  }));
-                  ctrl.setShowAddModal(true);
-                }}
-                className={btnPrimaryCls}
-              >
+              <button type="button" onClick={ctrl.openAddDriveModal} className={btnPrimaryCls}>
                 <Plus className="h-3.5 w-3.5" aria-hidden="true" /> 添加网盘
               </button>
             </>

@@ -38,18 +38,17 @@ export function useAddAccountModal({
   const [addTab, setAddTab] = useState<AddAccountTab>('oauth');
   const [busy, setBusy] = useState<AddAccountBusyState>('');
 
+  const [initialOAuthBaseline] = useState(() => ({
+    draft: buildInitialOAuthDraft(config, oauthAccounts, initialScopeMode, window.location.origin),
+    perms: scopeModeToOAuthPerms(initialScopeMode || config.oauth_draft?.scope_mode || 'readonly'),
+  }));
+
   const [draft, setDraftState] = useState<OAuthAppDraft>(() => {
-    const initial = buildInitialOAuthDraft(
-      config,
-      oauthAccounts,
-      initialScopeMode,
-      window.location.origin
-    );
     if (!oauthSession) {
-      return initial;
+      return initialOAuthBaseline.draft;
     }
     return {
-      ...initial,
+      ...initialOAuthBaseline.draft,
       account_remark: oauthSession.account_remark,
       reuse_account_id: oauthSession.reuse_account_id,
       redirect_uri: oauthSession.redirect_uri,
@@ -57,9 +56,7 @@ export function useAddAccountModal({
     };
   });
   const [addPerms, setAddPerms] = useState<OAuthPermSelection>(() =>
-    oauthSession
-      ? oauthSession.perms
-      : scopeModeToOAuthPerms(initialScopeMode || config.oauth_draft?.scope_mode || 'readonly')
+    oauthSession ? oauthSession.perms : initialOAuthBaseline.perms
   );
   const [oauthState, setOauthState] = useState<string>(() => oauthSession?.oauthState || '');
   const [callbackUrlInput, setCallbackUrlInputState] = useState(
@@ -71,6 +68,30 @@ export function useAddAccountModal({
   const [rcloneAutoDrives, setRcloneAutoDrives] = useState(true);
 
   const [manualAcc, setManualAcc] = useState<ManualAccountForm>(createInitialManualAccount);
+
+  const hasLiftedActiveOAuth = Boolean(oauthState && onOAuthSessionChange);
+  const hasOAuthClientCredentialEdits =
+    draft.client_id !== initialOAuthBaseline.draft.client_id ||
+    draft.client_secret !== initialOAuthBaseline.draft.client_secret;
+  const hasOAuthDraftEdits =
+    draft.account_remark !== initialOAuthBaseline.draft.account_remark ||
+    (draft.reuse_account_id || '') !== (initialOAuthBaseline.draft.reuse_account_id || '') ||
+    draft.redirect_uri !== initialOAuthBaseline.draft.redirect_uri ||
+    addPerms.driveScope !== initialOAuthBaseline.perms.driveScope ||
+    addPerms.gcpSaBuilder !== initialOAuthBaseline.perms.gcpSaBuilder ||
+    addPerms.orgGroupAdmin !== initialOAuthBaseline.perms.orgGroupAdmin ||
+    callbackUrlInput.trim() !== '';
+  const isOAuthDirty =
+    hasOAuthClientCredentialEdits || (!hasLiftedActiveOAuth && hasOAuthDraftEdits);
+  const isRcloneDirty =
+    rcloneConf.trim() !== '' || rcloneReadonly !== true || rcloneAutoDrives !== true;
+  const isManualDirty =
+    manualAcc.name !== '' ||
+    manualAcc.client_id !== '' ||
+    manualAcc.client_secret !== '' ||
+    manualAcc.refresh_token !== '' ||
+    manualAcc.read_only_lock !== true;
+  const isDirty = isOAuthDirty || isRcloneDirty || isManualDirty;
 
   const syncLiftedSession = (
     nextDraft: OAuthAppDraft,
@@ -206,6 +227,7 @@ export function useAddAccountModal({
     addTab,
     setAddTab,
     isBusy: busy !== '',
+    isDirty,
     draft,
     setDraft,
     addPerms,
