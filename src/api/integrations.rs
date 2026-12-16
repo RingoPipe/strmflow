@@ -957,11 +957,11 @@ async fn handle_emby_inbound_webhook(
                 .map(|e| e.eq_ignore_ascii_case("strm"))
                 .unwrap_or(false);
             if is_strm_candidate {
-                let Ok(_fs_permit) = Arc::clone(&st.blocking_fs_semaphore).acquire_owned().await
-                else {
-                    return StatusCode::SERVICE_UNAVAILABLE;
-                };
-                match st.coord.handle_emby_strm_delete(&cfg, &pb).await {
+                match st
+                    .coord
+                    .handle_emby_strm_delete(&cfg, &pb, &st.blocking_fs_semaphore)
+                    .await
+                {
                     Ok(crate::engine::EmbyDeleteOutcome::Deleted(canonical_strm)) => {
                         st.coord.emit_log(
                             "INFO",
@@ -978,6 +978,9 @@ async fn handle_emby_inbound_webhook(
                             "EmbyDeleteSync",
                             format!("已拒绝删除未落在配置 STRM 根目录内的路径：{}", local_p),
                         );
+                    }
+                    Ok(crate::engine::EmbyDeleteOutcome::SemaphoreClosed) => {
+                        return StatusCode::SERVICE_UNAVAILABLE;
                     }
                     Ok(
                         crate::engine::EmbyDeleteOutcome::CircuitBreakerTriggered { .. }

@@ -1,9 +1,11 @@
-use super::{SyncCoordinator, INCREMENTAL_DELETE_WINDOW};
+use super::{CircuitBreakerScanRequirement, SyncCoordinator, INCREMENTAL_DELETE_WINDOW};
+use crate::db::EMBY_DELETE_APPROVAL_REASON_PREFIX;
 use crate::metadata::gc_after_strm_deleted;
 use crate::models::{AppConfig, ApprovalBatchKind, PendingApprovalBatch, SyncTask};
 use anyhow::{anyhow, Result};
 use chrono::Utc;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::Instant;
 use uuid::Uuid;
 
@@ -13,6 +15,7 @@ pub enum EmbyDeleteOutcome {
     CircuitBreakerTriggered { path: PathBuf, batch_id: String },
     NotFound,
     Rejected,
+    SemaphoreClosed,
 }
 
 struct MatchedEmbyTarget {
@@ -141,21 +144,91 @@ impl SyncCoordinator {
         entries.push_back((now, count));
     }
 
+    async fn check_emby_circuit_breaker(
+        &self,
+        task: &SyncTask,
+        canonical_strm: &Path,
+        blocking_fs_semaphore: &Arc<tokio::sync::Semaphore>,
+    ) -> Result<Option<EmbyDeleteOutcome>> {
+        if !task.circuit_breaker_enabled {
+            return Ok(None);
+        }
+        let recent = self.recent_emby_delete_count_at(&task.id, Instant::now());
+        let effective_deletes = recent.saturating_add(1);
+        let scan_req = Self::circuit_breaker_scan_requirement(
+            task.circuit_breaker_enabled,
+            task.max_delete_count,
+            task.max_delete_ratio,
+            effective_deletes,
+            0,
+        );
+        let disk_existing_strms = if matches!(scan_req, CircuitBreakerScanRequirement::NotNeeded) {
+            0
+        } else {
+            let Ok(_fs_permit) = Arc::clone(blocking_fs_semaphore).acquire_owned().await else {
+                return Ok(Some(EmbyDeleteOutcome::SemaphoreClosed));
+            };
+            Self::count_existing_strms_for_breaker(
+                scan_req,
+                recent,
+                Self::collect_task_strm_roots(task),
+            )
+            .await?
+        };
+        let total_existing_strms = disk_existing_strms.saturating_add(recent);
+        let Some(trigger) = Self::should_trigger_circuit_breaker(
+            task.circuit_breaker_enabled,
+            task.max_delete_count,
+            task.max_delete_ratio,
+            effective_deletes,
+            0,
+            total_existing_strms,
+        ) else {
+            return Ok(None);
+        };
+
+        let batch = PendingApprovalBatch {
+            id: Uuid::new_v4().to_string(),
+            kind: ApprovalBatchKind::DeleteCircuitBreaker,
+            task_id: task.id.clone(),
+            task_name: task.name.clone(),
+            created_at: Utc::now(),
+            reason: format!("{}{}", EMBY_DELETE_APPROVAL_REASON_PREFIX, trigger.message),
+            delete_strm_paths: vec![canonical_strm.to_string_lossy().to_string()],
+            delete_folder_paths: Vec::new(),
+            delete_meta_paths: Vec::new(),
+            oversized_meta_items: Vec::new(),
+        };
+        let batch_id = self.db.save_or_merge_emby_pending_approval(&batch).await?;
+        crate::metrics::record_circuit_breaker_trigger("emby_webhook", trigger.reason.as_str());
+        self.emit_log("WARN", "DeleteGuard", &batch.reason);
+        Ok(Some(EmbyDeleteOutcome::CircuitBreakerTriggered {
+            path: canonical_strm.to_path_buf(),
+            batch_id,
+        }))
+    }
+
     /// Executes a task-aware, lock-serialized, circuit-breaker-guarded STRM deletion for
     /// inbound Emby `library.deleted` webhooks.
     pub async fn handle_emby_strm_delete(
         &self,
         cfg: &AppConfig,
         candidate: &Path,
+        blocking_fs_semaphore: &Arc<tokio::sync::Semaphore>,
     ) -> Result<EmbyDeleteOutcome> {
         let tasks = self.db.list_tasks().await.unwrap_or_default();
         let cfg_bg = cfg.clone();
         let cand_bg = candidate.to_path_buf();
-        let resolution = tokio::task::spawn_blocking(move || {
-            resolve_emby_delete_target(&cand_bg, &cfg_bg, &tasks)
-        })
-        .await
-        .map_err(|e| anyhow!("解析 Emby 删除路径任务异常: {}", e))?;
+        let resolution = {
+            let Ok(_fs_permit) = Arc::clone(blocking_fs_semaphore).acquire_owned().await else {
+                return Ok(EmbyDeleteOutcome::SemaphoreClosed);
+            };
+            tokio::task::spawn_blocking(move || {
+                resolve_emby_delete_target(&cand_bg, &cfg_bg, &tasks)
+            })
+            .await
+            .map_err(|e| anyhow!("解析 Emby 删除路径任务异常: {}", e))?
+        };
 
         let matched = match resolution {
             EmbyTargetResolution::Matched(m) => m,
@@ -172,57 +245,11 @@ impl SyncCoordinator {
             .await?;
 
         if let Some(ref task) = matched.task {
-            if task.circuit_breaker_enabled {
-                let recent = self.recent_emby_delete_count_at(&task.id, Instant::now());
-                let effective_deletes = recent.saturating_add(1);
-                let scan_req = Self::circuit_breaker_scan_requirement(
-                    task.circuit_breaker_enabled,
-                    task.max_delete_count,
-                    task.max_delete_ratio,
-                    effective_deletes,
-                    0,
-                );
-                let disk_existing_strms = Self::count_existing_strms_for_breaker(
-                    scan_req,
-                    recent,
-                    Self::collect_task_strm_roots(task),
-                )
-                .await?;
-                let total_existing_strms = disk_existing_strms.saturating_add(recent);
-                if let Some(trigger) = Self::should_trigger_circuit_breaker(
-                    task.circuit_breaker_enabled,
-                    task.max_delete_count,
-                    task.max_delete_ratio,
-                    effective_deletes,
-                    0,
-                    total_existing_strms,
-                ) {
-                    let batch = PendingApprovalBatch {
-                        id: Uuid::new_v4().to_string(),
-                        kind: ApprovalBatchKind::DeleteCircuitBreaker,
-                        task_id: task.id.clone(),
-                        task_name: task.name.clone(),
-                        created_at: Utc::now(),
-                        reason: format!("Emby Webhook 删除同步：{}", trigger.message),
-                        delete_strm_paths: vec![matched
-                            .canonical_strm
-                            .to_string_lossy()
-                            .to_string()],
-                        delete_folder_paths: Vec::new(),
-                        delete_meta_paths: Vec::new(),
-                        oversized_meta_items: Vec::new(),
-                    };
-                    self.db.save_pending_approval(&batch).await?;
-                    crate::metrics::record_circuit_breaker_trigger(
-                        "emby_webhook",
-                        trigger.reason.as_str(),
-                    );
-                    self.emit_log("WARN", "DeleteGuard", &batch.reason);
-                    return Ok(EmbyDeleteOutcome::CircuitBreakerTriggered {
-                        path: matched.canonical_strm,
-                        batch_id: batch.id,
-                    });
-                }
+            if let Some(early_outcome) = self
+                .check_emby_circuit_breaker(task, &matched.canonical_strm, blocking_fs_semaphore)
+                .await?
+            {
+                return Ok(early_outcome);
             }
         }
 
@@ -236,42 +263,48 @@ impl SyncCoordinator {
         };
         let candidate_exec = candidate.to_path_buf();
         let canonical_root = matched.canonical_root.clone();
-        let outcome = tokio::task::spawn_blocking(move || {
-            let meta = match std::fs::symlink_metadata(&candidate_exec) {
-                Ok(m) => m,
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                    return EmbyDeleteOutcome::NotFound;
-                }
-                Err(_) => return EmbyDeleteOutcome::Rejected,
+        let outcome = {
+            let Ok(_fs_permit) = Arc::clone(blocking_fs_semaphore).acquire_owned().await else {
+                return Ok(EmbyDeleteOutcome::SemaphoreClosed);
             };
-            if meta.file_type().is_symlink() || !meta.is_file() {
-                return EmbyDeleteOutcome::Rejected;
-            }
-            let Ok(canonical_strm) = crate::path_utils::canonicalize_clean(&candidate_exec) else {
-                return EmbyDeleteOutcome::Rejected;
-            };
-            if !canonical_strm.is_file()
-                || !crate::path_utils::path_strictly_within(&canonical_strm, &canonical_root)
-            {
-                return EmbyDeleteOutcome::Rejected;
-            }
-            if std::fs::remove_file(&canonical_strm).is_ok() {
-                if enable_gc {
-                    let _ = gc_after_strm_deleted(
-                        &canonical_root,
-                        &canonical_strm,
-                        protect_subs,
-                        clean_empty,
-                        false,
-                    );
+            tokio::task::spawn_blocking(move || {
+                let meta = match std::fs::symlink_metadata(&candidate_exec) {
+                    Ok(m) => m,
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                        return EmbyDeleteOutcome::NotFound;
+                    }
+                    Err(_) => return EmbyDeleteOutcome::Rejected,
+                };
+                if meta.file_type().is_symlink() || !meta.is_file() {
+                    return EmbyDeleteOutcome::Rejected;
                 }
-                EmbyDeleteOutcome::Deleted(canonical_strm)
-            } else {
-                EmbyDeleteOutcome::NotFound
-            }
-        })
-        .await
-        .map_err(|e| anyhow!("执行 Emby 删除本地 STRM 任务异常: {}", e))?;
+                let Ok(canonical_strm) = crate::path_utils::canonicalize_clean(&candidate_exec)
+                else {
+                    return EmbyDeleteOutcome::Rejected;
+                };
+                if !canonical_strm.is_file()
+                    || !crate::path_utils::path_strictly_within(&canonical_strm, &canonical_root)
+                {
+                    return EmbyDeleteOutcome::Rejected;
+                }
+                if std::fs::remove_file(&canonical_strm).is_ok() {
+                    if enable_gc {
+                        let _ = gc_after_strm_deleted(
+                            &canonical_root,
+                            &canonical_strm,
+                            protect_subs,
+                            clean_empty,
+                            false,
+                        );
+                    }
+                    EmbyDeleteOutcome::Deleted(canonical_strm)
+                } else {
+                    EmbyDeleteOutcome::NotFound
+                }
+            })
+            .await
+            .map_err(|e| anyhow!("执行 Emby 删除本地 STRM 任务异常: {}", e))?
+        };
 
         if matches!(outcome, EmbyDeleteOutcome::Deleted(_)) {
             if let Some(ref task) = matched.task {

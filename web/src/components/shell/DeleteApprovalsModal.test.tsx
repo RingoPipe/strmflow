@@ -95,6 +95,58 @@ describe('DeleteApprovalsModal', () => {
     expect(onClose).toHaveBeenCalledTimes(2);
   });
 
+  it('previews queued delete_meta_paths and reports deleted metadata count on approve', async () => {
+    const user = userEvent.setup();
+    const onClose = vi.fn();
+    const onRefreshApprovals = vi.fn().mockResolvedValue(undefined);
+
+    installFetchRouter({
+      'POST /api/approvals/batch-meta/approve': () => ({
+        strm_deleted: 2,
+        meta_deleted_or_gc: 3,
+      }),
+    });
+
+    const approval = makeApproval({
+      id: 'batch-meta',
+      task_name: 'Anime Sync',
+      reason: '净删除数量超过阈值',
+      delete_folder_paths: [],
+      delete_strm_paths: ['/data/strm/Anime/Ep01.strm', '/data/strm/Anime/Ep02.strm'],
+      delete_meta_paths: [
+        '/data/strm/Anime/Ep01.nfo',
+        '/data/strm/Anime/poster.jpg',
+        '/data/strm/Anime/Ep01.zh.srt',
+      ],
+    });
+
+    render(
+      <>
+        <ToastViewport />
+        <DeleteApprovalsModal
+          open
+          approvals={[approval]}
+          onClose={onClose}
+          onRefreshApprovals={onRefreshApprovals}
+        />
+      </>
+    );
+
+    const dialog = await screen.findByRole('dialog', { name: '防炸库熔断 · 待确认删除 (1)' });
+    const summary = within(dialog).getByText('查看拟删除路径明细 (5 项)');
+    await user.click(summary);
+    expect(within(dialog).getByText('[STRM] /data/strm/Anime/Ep01.strm')).toBeInTheDocument();
+    expect(within(dialog).getByText('[元数据] /data/strm/Anime/Ep01.nfo')).toBeInTheDocument();
+    expect(within(dialog).getByText('[元数据] /data/strm/Anime/poster.jpg')).toBeInTheDocument();
+    expect(within(dialog).getByText('[元数据] /data/strm/Anime/Ep01.zh.srt')).toBeInTheDocument();
+
+    await user.click(within(dialog).getByRole('button', { name: '放行执行' }));
+    await waitFor(() => {
+      expect(onRefreshApprovals).toHaveBeenCalledTimes(1);
+    });
+    expect(await screen.findByText('已放行删除 2 个 STRM、3 个元数据')).toBeInTheDocument();
+  });
+
   it('approves a pending batch, disables controls and blocks closing while busy, and refreshes approvals', async () => {
     const user = userEvent.setup();
     const onClose = vi.fn();

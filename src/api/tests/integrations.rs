@@ -2105,11 +2105,13 @@ async fn test_emby_delete_webhook_guards_locks_subtitles_and_circuit_breaker() {
     let ep1_srt = mapping_override.join("Show").join("Ep01.zh.srt");
     let ep2_strm = mapping_override.join("Show").join("Ep02.strm");
     let ep3_strm = mapping_override.join("Show").join("Ep03.strm");
+    let ep4_strm = mapping_override.join("Show").join("Ep04.strm");
     std::fs::write(&ep1_strm, "/mnt/Show/Ep01.mkv").unwrap();
     std::fs::write(&ep1_nfo, "<episodedetails/>").unwrap();
     std::fs::write(&ep1_srt, "1\n00:00:01,000 --> 00:00:02,000\nsub\n").unwrap();
     std::fs::write(&ep2_strm, "/mnt/Show/Ep02.mkv").unwrap();
     std::fs::write(&ep3_strm, "/mnt/Show/Ep03.mkv").unwrap();
+    std::fs::write(&ep4_strm, "/mnt/Show/Ep04.mkv").unwrap();
 
     let mut cfg = AppConfig::default();
     cfg.logging.log_save_enabled = false;
@@ -2140,7 +2142,8 @@ async fn test_emby_delete_webhook_guards_locks_subtitles_and_circuit_breaker() {
         ],
     });
 
-    let state = build_test_api_state(tmp.path(), &cfg);
+    let mut state = build_test_api_state(tmp.path(), &cfg);
+    state.blocking_fs_semaphore = Arc::new(tokio::sync::Semaphore::new(1));
     let mut task = sample_sync_task("t_emby_guard", &task_base.to_string_lossy());
     task.folder_mappings = vec![TaskFolderMapping {
         cloud_path: "/Drive/Anime".into(),
@@ -2199,6 +2202,13 @@ async fn test_emby_delete_webhook_guards_locks_subtitles_and_circuit_breaker() {
         "Emby delete webhook must wait while strm_dir_locks is held"
     );
     assert!(ep1_strm.exists());
+    // While waiting on strm_dir_locks, the webhook must NOT hold blocking_fs_semaphore.
+    let free_permit = state.blocking_fs_semaphore.try_acquire();
+    assert!(
+        free_permit.is_ok(),
+        "Emby delete webhook must release blocking_fs_semaphore before awaiting strm_dir_locks"
+    );
+    drop(free_permit);
 
     drop(held_guard);
     let status1 = tokio::time::timeout(Duration::from_secs(2), ep1_handle)
@@ -2242,13 +2252,78 @@ async fn test_emby_delete_webhook_guards_locks_subtitles_and_circuit_breaker() {
         "third Emby delete exceeding task max_delete_count must be halted by circuit breaker"
     );
 
+    let pending_after_ep3 = state.coord.db.list_pending_approvals().await.unwrap();
+    assert_eq!(pending_after_ep3.len(), 1);
+    let emby_batch_id = pending_after_ep3[0].id.clone();
+
+    // Seed an unrelated sync DeleteCircuitBreaker batch for the same task; Emby coalescing must not overwrite it.
+    let sync_batch = PendingApprovalBatch {
+        id: "sync-batch-keep".into(),
+        kind: ApprovalBatchKind::DeleteCircuitBreaker,
+        task_id: task.id.clone(),
+        task_name: task.name.clone(),
+        created_at: chrono::Utc::now(),
+        reason: "全量同步触发防炸库熔断".into(),
+        delete_strm_paths: vec!["/other/sync_item.strm".into()],
+        delete_folder_paths: Vec::new(),
+        delete_meta_paths: Vec::new(),
+        oversized_meta_items: Vec::new(),
+    };
+    state
+        .coord
+        .db
+        .save_pending_approval(&sync_batch)
+        .await
+        .unwrap();
+
+    // Fourth delete and a duplicate third delete must coalesce into the existing open Emby batch.
+    for (name, path) in [
+        ("Ep04", "/emby_mapped/Show/Ep04.strm"),
+        ("Ep03", "/emby_mapped/Show/Ep03.strm"),
+    ] {
+        let status = send_emby_webhook_request(
+            state.clone(),
+            "/api/webhook/emby?token=guard-secret",
+            json!({
+                "Event": "library.deleted",
+                "Item": { "Name": name, "Path": path }
+            }),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+    }
+    assert!(
+        ep4_strm.exists(),
+        "fourth Emby delete while circuit breaker is tripped must also be halted"
+    );
+
     let pending = state.coord.db.list_pending_approvals().await.unwrap();
-    assert_eq!(pending.len(), 1);
-    assert_eq!(pending[0].task_id, task.id);
-    assert_eq!(pending[0].delete_strm_paths.len(), 1);
     assert_eq!(
-        PathBuf::from(&pending[0].delete_strm_paths[0]),
-        crate::path_utils::canonicalize_clean(&ep3_strm).unwrap()
+        pending.len(),
+        2,
+        "bulk Emby deletes must coalesce into one open Emby batch while keeping sync batch intact"
+    );
+    let emby_batch = pending
+        .iter()
+        .find(|b| b.id == emby_batch_id)
+        .expect("coalesced Emby batch must keep its original ID");
+    assert_eq!(emby_batch.task_id, task.id);
+    assert_eq!(
+        emby_batch.delete_strm_paths,
+        vec![
+            crate::path_utils::canonicalize_clean(&ep3_strm)
+                .unwrap()
+                .to_string_lossy()
+                .to_string(),
+            crate::path_utils::canonicalize_clean(&ep4_strm)
+                .unwrap()
+                .to_string_lossy()
+                .to_string(),
+        ]
+    );
+    assert!(
+        pending.iter().any(|b| b.id == "sync-batch-keep"),
+        "non-Emby circuit-breaker batch for the same task must remain separate"
     );
     let has_delete_guard_warn = state
         .coord
