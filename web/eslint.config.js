@@ -174,6 +174,88 @@ function isInsideIndicatorBarProp(node) {
   return false;
 }
 
+const MENU_ITEM_COMPONENTS = new Set([
+  'PopoverMenuItem',
+  'DropdownMenu.Item',
+  'DropdownMenu.SubTrigger',
+]);
+
+const FORBIDDEN_MENUITEM_OUTLINE_NONE_REGEX =
+  /(?<![a-zA-Z0-9:-])(?:(?:focus|focus-visible):)?outline-none\b/g;
+
+function getJsxFullTagName(openingElement) {
+  if (!openingElement || !openingElement.name) return null;
+  if (openingElement.name.type === 'JSXIdentifier') {
+    return openingElement.name.name;
+  }
+  if (
+    openingElement.name.type === 'JSXMemberExpression' &&
+    openingElement.name.object?.type === 'JSXIdentifier' &&
+    openingElement.name.property?.type === 'JSXIdentifier'
+  ) {
+    return `${openingElement.name.object.name}.${openingElement.name.property.name}`;
+  }
+  return null;
+}
+
+function getStaticJsxAttrString(attr) {
+  if (!attr || !attr.value) return null;
+  if (attr.value.type === 'Literal' && typeof attr.value.value === 'string') {
+    return attr.value.value;
+  }
+  if (attr.value.type === 'JSXExpressionContainer') {
+    const expr = attr.value.expression;
+    if (expr.type === 'Literal' && typeof expr.value === 'string') {
+      return expr.value;
+    }
+    if (expr.type === 'TemplateLiteral' && expr.expressions.length === 0) {
+      return expr.quasis[0]?.value?.cooked ?? null;
+    }
+  }
+  return null;
+}
+
+function isMenuItemOpeningElement(openingElement) {
+  if (!openingElement || openingElement.type !== 'JSXOpeningElement') return false;
+  const fullName = getJsxFullTagName(openingElement);
+  if (fullName && MENU_ITEM_COMPONENTS.has(fullName)) {
+    return true;
+  }
+  for (const attr of openingElement.attributes || []) {
+    if (
+      attr.type === 'JSXAttribute' &&
+      attr.name?.type === 'JSXIdentifier' &&
+      attr.name.name === 'role' &&
+      getStaticJsxAttrString(attr) === 'menuitem'
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function isInsideMenuItemClassName(node) {
+  let current = node.parent;
+  while (current) {
+    if (current.type === 'JSXAttribute') {
+      if (current.name?.type !== 'JSXIdentifier' || current.name.name !== 'className') {
+        return false;
+      }
+      return isMenuItemOpeningElement(current.parent);
+    }
+    if (
+      current.type === 'VariableDeclarator' ||
+      current.type === 'FunctionDeclaration' ||
+      current.type === 'ArrowFunctionExpression' ||
+      current.type === 'Program'
+    ) {
+      return false;
+    }
+    current = current.parent;
+  }
+  return false;
+}
+
 const strmflowTokensPlugin = {
   rules: {
     'no-hardcoded-dark-tokens': {
@@ -289,6 +371,42 @@ const strmflowTokensPlugin = {
         };
       },
     },
+    'no-menuitem-outline-none': {
+      meta: {
+        type: 'problem',
+        docs: {
+          description:
+            'Disallow outline-none or focus:outline-none on menu items so keyboard focus indicators remain visible per WCAG 2.2 SC 2.4.7',
+        },
+        schema: [],
+      },
+      create(context) {
+        function checkText(node, text) {
+          if (!isInsideMenuItemClassName(node)) return;
+          FORBIDDEN_MENUITEM_OUTLINE_NONE_REGEX.lastIndex = 0;
+          let match;
+          while ((match = FORBIDDEN_MENUITEM_OUTLINE_NONE_REGEX.exec(text)) !== null) {
+            context.report({
+              node,
+              message: `Avoid "${match[0]}" on menu items. Preserve the global :focus-visible outline and use PopoverMenuItem with focus-visible:outline-offset-[-2px] instead.`,
+            });
+          }
+        }
+
+        return {
+          Literal(node) {
+            if (typeof node.value === 'string') {
+              checkText(node, node.value);
+            }
+          },
+          TemplateElement(node) {
+            if (typeof node.value?.raw === 'string') {
+              checkText(node, node.value.raw);
+            }
+          },
+        };
+      },
+    },
   },
 };
 
@@ -330,6 +448,7 @@ export default tseslint.config(
     rules: {
       'strmflow-tokens/no-low-contrast-status-text': 'error',
       'strmflow-tokens/no-low-contrast-indicator-fill': 'error',
+      'strmflow-tokens/no-menuitem-outline-none': 'error',
     },
   },
   eslintConfigPrettier,
