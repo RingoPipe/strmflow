@@ -6380,12 +6380,689 @@ async fn test_incremental_cas_mismatch_retries_without_deleting_local_strms_or_r
         "CAS mismatch retry must not write to task_delete_events before commit succeeds"
     );
     assert!(target_strm.exists());
+    assert!(
+        !show_dir.join("hook.nfo").exists(),
+        "CAS mismatch retry must not move staged metadata into final target path before commit"
+    );
     assert_eq!(
         coord
             .recent_task_delete_count("task_cas_del")
             .await
             .unwrap(),
         0
+    );
+
+    coord.shutdown_log_writer().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn test_incremental_same_path_meta_and_folder_replace_survive_post_commit_deletes() {
+    use axum::{
+        routing::{get, post},
+        Json, Router,
+    };
+    use serde_json::json;
+
+    let tmp_dir = tempfile::tempdir().unwrap();
+    let db = Database::open(&tmp_dir.path().join("same_path_meta_replace.db")).unwrap();
+    let strm_dir = tmp_dir.path().join("strm");
+    let mount_dir = tmp_dir.path().join("mount");
+    let show_a = strm_dir.join("ShowA");
+    let show_b = strm_dir.join("ShowB");
+    std::fs::create_dir_all(&show_a).unwrap();
+    std::fs::create_dir_all(&show_b).unwrap();
+    std::fs::create_dir_all(&mount_dir).unwrap();
+
+    // Seed old metadata files that will be deleted and replaced at the exact same paths.
+    std::fs::write(show_a.join("poster.nfo"), "<old-poster/>").unwrap();
+    std::fs::write(show_b.join("tvshow.nfo"), "<old-tvshow/>").unwrap();
+    std::fs::write(show_b.join("Ep01.strm"), "/mnt/ReplaceDrive/ShowB/Ep01.mp4").unwrap();
+
+    let app = Router::new()
+        .route(
+            "/token",
+            post(|| async { Json(json!({ "access_token": "tok_rep", "expires_in": 3600 })) }),
+        )
+        .route(
+            "/drive/v3/files/f_poster_new",
+            get(|| async { "<new-poster/>" }),
+        )
+        .route(
+            "/drive/v3/files/f_tvshow_new",
+            get(|| async { "<new-tvshow/>" }),
+        );
+
+    struct AbortOnDrop(tokio::task::JoinHandle<()>);
+    impl Drop for AbortOnDrop {
+        fn drop(&mut self) {
+            self.0.abort();
+        }
+    }
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base_url = format!("http://{}", listener.local_addr().unwrap());
+    let _srv = AbortOnDrop(tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    }));
+
+    let coord = SyncCoordinator::new(
+        db.clone(),
+        GoogleDriveHub::new_with_base_urls("", 200.0, &base_url, &base_url).unwrap(),
+        IntegrationDispatcher::new().unwrap(),
+    );
+    coord
+        .gdrive
+        .set_test_token_uri_override(format!("{}/token", base_url));
+
+    let acc = make_test_sa_account_with_token_uri("acc_rep", format!("{}/token", base_url));
+    db.upsert_account(&acc).await.unwrap();
+    let drive = make_cb_test_drive("drv_rep", &acc.id, "ReplaceDrive");
+    db.upsert_drive(&drive).await.unwrap();
+
+    // KeepLocal would skip downloading if stale pre-delete disk state were inspected.
+    let mut task = make_test_meta_task("drv_rep", &strm_dir, &mount_dir);
+    task.id = "task_rep".into();
+    task.cloud_monitor_path = "/ReplaceDrive".into();
+    task.download_missing_meta = true;
+    task.conflict_policy = MetaConflictPolicy::KeepLocal;
+    task.local_only_policy = MetaLocalOnlyPolicy::DeleteLocal;
+    task.enable_paired_orphan_gc = false;
+    task.num_threads = 1;
+    db.upsert_task(&task).await.unwrap();
+
+    let new_poster_node = CloudNode {
+        id: "f_poster_new".into(),
+        drive_id: drive.drive_id.clone(),
+        parent_id: "dir_a".into(),
+        name: "poster.nfo".into(),
+        mime_type: "text/xml".into(),
+        is_dir: false,
+        size: 13,
+        md5_checksum: "md5_poster_new".into(),
+        modified_time: 200,
+        shortcut_target_id: String::new(),
+        shortcut_target_mime: String::new(),
+        trashed: false,
+    };
+    let new_tvshow_node = CloudNode {
+        id: "f_tvshow_new".into(),
+        drive_id: drive.drive_id.clone(),
+        parent_id: "dir_b_new".into(),
+        name: "tvshow.nfo".into(),
+        mime_type: "text/xml".into(),
+        is_dir: false,
+        size: 13,
+        md5_checksum: "md5_tvshow_new".into(),
+        modified_time: 200,
+        shortcut_target_id: String::new(),
+        shortcut_target_mime: String::new(),
+        trashed: false,
+    };
+    let new_ep01_node = CloudNode {
+        id: "f_ep01_new".into(),
+        drive_id: drive.drive_id.clone(),
+        parent_id: "dir_b_new".into(),
+        name: "Ep01.mkv".into(),
+        mime_type: "video/x-matroska".into(),
+        is_dir: false,
+        size: 1024 * 1024 * 50,
+        md5_checksum: "md5_ep01_new".into(),
+        modified_time: 200,
+        shortcut_target_id: String::new(),
+        shortcut_target_mime: String::new(),
+        trashed: false,
+    };
+
+    let mut overlay = StagedTreeOverlay::default();
+    overlay.upsert(CloudNode {
+        id: "dir_b_new".into(),
+        drive_id: drive.drive_id.clone(),
+        parent_id: drive.drive_id.clone(),
+        name: "ShowB".into(),
+        mime_type: "application/vnd.google-apps.folder".into(),
+        is_dir: true,
+        size: 0,
+        md5_checksum: String::new(),
+        modified_time: 200,
+        shortcut_target_id: String::new(),
+        shortcut_target_mime: String::new(),
+        trashed: false,
+    });
+    overlay.upsert(new_tvshow_node);
+    overlay.upsert(new_ep01_node);
+
+    let changes = vec![
+        ResolvedCloudChange {
+            file_id: "f_poster_old".into(),
+            is_dir: false,
+            old_path: Some("/ReplaceDrive/ShowA/poster.nfo".into()),
+            new_path: None,
+            old_parent_id: "dir_a".into(),
+            old_name: "poster.nfo".into(),
+            old_md5: "md5_poster_old".into(),
+            old_size: 13,
+            new_node: None,
+            deleted_subtree_files: 0,
+        },
+        ResolvedCloudChange {
+            file_id: "f_poster_new".into(),
+            is_dir: false,
+            old_path: None,
+            new_path: Some("/ReplaceDrive/ShowA/poster.nfo".into()),
+            old_parent_id: String::new(),
+            old_name: String::new(),
+            old_md5: String::new(),
+            old_size: 0,
+            new_node: Some(new_poster_node),
+            deleted_subtree_files: 0,
+        },
+        ResolvedCloudChange {
+            file_id: "dir_b_old".into(),
+            is_dir: true,
+            old_path: Some("/ReplaceDrive/ShowB".into()),
+            new_path: None,
+            old_parent_id: "old_parent_b".into(),
+            old_name: "ShowB".into(),
+            old_md5: String::new(),
+            old_size: 0,
+            new_node: None,
+            deleted_subtree_files: 2,
+        },
+        ResolvedCloudChange {
+            file_id: "dir_b_new".into(),
+            is_dir: true,
+            old_path: None,
+            new_path: Some("/ReplaceDrive/ShowB".into()),
+            old_parent_id: String::new(),
+            old_name: String::new(),
+            old_md5: String::new(),
+            old_size: 0,
+            new_node: None,
+            deleted_subtree_files: 0,
+        },
+    ];
+
+    let cfg = AppConfig::default();
+    let (stats, _) = coord
+        .apply_changes_to_task(&task, &acc, &drive, &changes, &overlay, &cfg, "inc", false)
+        .await
+        .unwrap();
+
+    assert!(
+        stats.errors.is_empty(),
+        "unexpected errors: {:?}",
+        stats.errors
+    );
+    assert_eq!(stats.meta_downloaded, 2);
+    assert_eq!(
+        std::fs::read_to_string(show_a.join("poster.nfo")).unwrap(),
+        "<new-poster/>"
+    );
+    assert_eq!(
+        std::fs::read_to_string(show_b.join("tvshow.nfo")).unwrap(),
+        "<new-tvshow/>"
+    );
+    assert!(std::fs::read_to_string(show_b.join("Ep01.strm"))
+        .unwrap()
+        .contains("Ep01.mkv"));
+    let leftover_stage = std::fs::read_dir(&strm_dir).unwrap().flatten().any(|e| {
+        e.file_name()
+            .to_string_lossy()
+            .starts_with(".strmflow_stage_")
+    });
+    assert!(!leftover_stage, "staging directory must be cleaned up");
+
+    coord.shutdown_log_writer().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn test_incremental_extension_wash_with_paired_orphan_gc_preserves_updated_nfo() {
+    use axum::{
+        routing::{get, post},
+        Json, Router,
+    };
+    use serde_json::json;
+
+    let tmp_dir = tempfile::tempdir().unwrap();
+    let db = Database::open(&tmp_dir.path().join("wash_gc_nfo.db")).unwrap();
+    let strm_dir = tmp_dir.path().join("strm");
+    let mount_dir = tmp_dir.path().join("mount");
+    let show_a = strm_dir.join("ShowA");
+    std::fs::create_dir_all(&show_a).unwrap();
+    std::fs::create_dir_all(&mount_dir).unwrap();
+
+    std::fs::write(show_a.join("Ep01.strm"), "/mnt/GcDrive/ShowA/Ep01.mp4").unwrap();
+    std::fs::write(show_a.join("Ep01.nfo"), "<old-ep01/>").unwrap();
+
+    let app = Router::new()
+        .route(
+            "/token",
+            post(|| async { Json(json!({ "access_token": "tok_gc", "expires_in": 3600 })) }),
+        )
+        .route(
+            "/drive/v3/files/f_ep01_nfo",
+            get(|| async { "<updated-ep01-nfo/>" }),
+        );
+
+    struct AbortOnDrop(tokio::task::JoinHandle<()>);
+    impl Drop for AbortOnDrop {
+        fn drop(&mut self) {
+            self.0.abort();
+        }
+    }
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base_url = format!("http://{}", listener.local_addr().unwrap());
+    let _srv = AbortOnDrop(tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    }));
+
+    let coord = SyncCoordinator::new(
+        db.clone(),
+        GoogleDriveHub::new_with_base_urls("", 200.0, &base_url, &base_url).unwrap(),
+        IntegrationDispatcher::new().unwrap(),
+    );
+    coord
+        .gdrive
+        .set_test_token_uri_override(format!("{}/token", base_url));
+
+    let acc = make_test_sa_account_with_token_uri("acc_gc", format!("{}/token", base_url));
+    db.upsert_account(&acc).await.unwrap();
+    let drive = make_cb_test_drive("drv_gc", &acc.id, "GcDrive");
+    db.upsert_drive(&drive).await.unwrap();
+
+    let mut task = make_test_meta_task("drv_gc", &strm_dir, &mount_dir);
+    task.id = "task_gc".into();
+    task.cloud_monitor_path = "/GcDrive".into();
+    task.strm_exts = ".mp4,.mkv".into();
+    task.download_missing_meta = true;
+    task.conflict_policy = MetaConflictPolicy::CloudOverwrite;
+    task.enable_paired_orphan_gc = true;
+    task.protect_subtitles_on_delete = false;
+    task.num_threads = 1;
+    db.upsert_task(&task).await.unwrap();
+
+    let overlay = StagedTreeOverlay::default();
+    let changes = vec![
+        ResolvedCloudChange {
+            file_id: "f_ep01".into(),
+            is_dir: false,
+            old_path: Some("/GcDrive/ShowA/Ep01.mp4".into()),
+            new_path: Some("/GcDrive/ShowA/Ep01.mkv".into()),
+            old_parent_id: "dir_a".into(),
+            old_name: "Ep01.mp4".into(),
+            old_md5: "md5_mp4".into(),
+            old_size: 1024 * 1024 * 40,
+            new_node: Some(CloudNode {
+                id: "f_ep01".into(),
+                drive_id: drive.drive_id.clone(),
+                parent_id: "dir_a".into(),
+                name: "Ep01.mkv".into(),
+                mime_type: "video/x-matroska".into(),
+                is_dir: false,
+                size: 1024 * 1024 * 50,
+                md5_checksum: "md5_mkv".into(),
+                modified_time: 200,
+                shortcut_target_id: String::new(),
+                shortcut_target_mime: String::new(),
+                trashed: false,
+            }),
+            deleted_subtree_files: 0,
+        },
+        ResolvedCloudChange {
+            file_id: "f_ep01_nfo".into(),
+            is_dir: false,
+            old_path: Some("/GcDrive/ShowA/Ep01.nfo".into()),
+            new_path: Some("/GcDrive/ShowA/Ep01.nfo".into()),
+            old_parent_id: "dir_a".into(),
+            old_name: "Ep01.nfo".into(),
+            old_md5: "md5_old_nfo".into(),
+            old_size: 11,
+            new_node: Some(CloudNode {
+                id: "f_ep01_nfo".into(),
+                drive_id: drive.drive_id.clone(),
+                parent_id: "dir_a".into(),
+                name: "Ep01.nfo".into(),
+                mime_type: "text/xml".into(),
+                is_dir: false,
+                size: 19,
+                md5_checksum: "md5_new_nfo".into(),
+                modified_time: 200,
+                shortcut_target_id: String::new(),
+                shortcut_target_mime: String::new(),
+                trashed: false,
+            }),
+            deleted_subtree_files: 0,
+        },
+    ];
+
+    let cfg = AppConfig::default();
+    let (stats, _) = coord
+        .apply_changes_to_task(&task, &acc, &drive, &changes, &overlay, &cfg, "inc", false)
+        .await
+        .unwrap();
+
+    assert!(
+        stats.errors.is_empty(),
+        "unexpected errors: {:?}",
+        stats.errors
+    );
+    assert!(!stats.circuit_breaker_triggered);
+    assert_eq!(stats.strm_deleted, 1);
+    assert_eq!(stats.strm_created, 1);
+    assert_eq!(stats.meta_downloaded, 1);
+    assert!(std::fs::read_to_string(show_a.join("Ep01.strm"))
+        .unwrap()
+        .contains("Ep01.mkv"));
+    assert_eq!(
+        std::fs::read_to_string(show_a.join("Ep01.nfo")).unwrap(),
+        "<updated-ep01-nfo/>",
+        "paired orphan GC must not wipe freshly downloaded Ep01.nfo"
+    );
+
+    coord.shutdown_log_writer().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn test_circuit_breaker_batch_extension_wash_same_path_strm_zero_net_deletes() {
+    let tmp_dir = tempfile::tempdir().unwrap();
+    let db = Database::open(&tmp_dir.path().join("cb_batch_wash.db")).unwrap();
+    let strm_dir = tmp_dir.path().join("strm");
+    let mount_dir = tmp_dir.path().join("mount");
+    let show_dir = strm_dir.join("ShowA");
+    std::fs::create_dir_all(&show_dir).unwrap();
+    std::fs::create_dir_all(&mount_dir).unwrap();
+
+    let mut changes = Vec::with_capacity(20);
+    for i in 1..=20 {
+        let ep = format!("Ep{:02}", i);
+        std::fs::write(
+            show_dir.join(format!("{}.strm", ep)),
+            format!("/mnt/WashDrive/ShowA/{}.mp4", ep),
+        )
+        .unwrap();
+        changes.push(ResolvedCloudChange {
+            file_id: format!("f_ep_{:02}", i),
+            is_dir: false,
+            old_path: Some(format!("/WashDrive/ShowA/{}.mp4", ep)),
+            new_path: Some(format!("/WashDrive/ShowA/{}.mkv", ep)),
+            old_parent_id: "dir_show".into(),
+            old_name: format!("{}.mp4", ep),
+            old_md5: format!("md5_mp4_{:02}", i),
+            old_size: 1024 * 1024 * 40,
+            new_node: Some(CloudNode {
+                id: format!("f_ep_{:02}", i),
+                drive_id: "drv_wash".into(),
+                parent_id: "dir_show".into(),
+                name: format!("{}.mkv", ep),
+                mime_type: "video/x-matroska".into(),
+                is_dir: false,
+                size: 1024 * 1024 * 60,
+                md5_checksum: format!("md5_mkv_{:02}", i),
+                modified_time: 200,
+                shortcut_target_id: String::new(),
+                shortcut_target_mime: String::new(),
+                trashed: false,
+            }),
+            deleted_subtree_files: 0,
+        });
+    }
+
+    let coord = SyncCoordinator::new(
+        db.clone(),
+        GoogleDriveHub::new("", 10.0).unwrap(),
+        IntegrationDispatcher::new().unwrap(),
+    );
+    let acc = make_test_sa_account("acc_wash", "proj-wash", true);
+    let drive = make_cb_test_drive("drv_wash", &acc.id, "WashDrive");
+    let mut task = make_test_meta_task("drv_wash", &strm_dir, &mount_dir);
+    task.id = "task_wash".into();
+    task.cloud_monitor_path = "/WashDrive".into();
+    task.strm_exts = ".mp4,.mkv".into();
+    task.circuit_breaker_enabled = true;
+    task.max_delete_count = 5;
+    task.max_delete_ratio = 0.2;
+    task.enable_paired_orphan_gc = false;
+
+    let overlay = StagedTreeOverlay::default();
+    let cfg = AppConfig::default();
+    let (stats, _) = coord
+        .apply_changes_to_task(&task, &acc, &drive, &changes, &overlay, &cfg, "inc", false)
+        .await
+        .unwrap();
+
+    assert!(
+        !stats.circuit_breaker_triggered,
+        "batch extension wash of 20 same-path STRMs must have 0 net deletes and not trip circuit breaker"
+    );
+    assert_eq!(stats.strm_deleted, 20);
+    assert_eq!(stats.strm_created, 20);
+    assert_eq!(
+        coord.recent_task_delete_count(&task.id).await.unwrap(),
+        0,
+        "zero net deletes must record 0 in delete ledger"
+    );
+    for i in 1..=20 {
+        let ep_strm = show_dir.join(format!("Ep{:02}.strm", i));
+        assert!(ep_strm.exists());
+        assert!(std::fs::read_to_string(&ep_strm)
+            .unwrap()
+            .contains(&format!("Ep{:02}.mkv", i)));
+    }
+
+    coord.shutdown_log_writer().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn test_incremental_post_commit_cancellation_completes_committed_task_apply() {
+    use axum::{
+        extract::State,
+        routing::{get, post},
+        Json, Router,
+    };
+    use serde_json::json;
+
+    #[derive(Clone)]
+    struct CancelPostCommitState {
+        coord: SyncCoordinator,
+        strm_dir: PathBuf,
+        held_guard: Arc<parking_lot::Mutex<Option<crate::engine::locks::StrmDirLockGuard>>>,
+    }
+
+    let tmp_dir = tempfile::tempdir().unwrap();
+    let db = Database::open(&tmp_dir.path().join("inc_post_commit_cancel.db")).unwrap();
+    let strm_dir = tmp_dir.path().join("strm");
+    let mount_dir = tmp_dir.path().join("mount");
+    let show_dir = strm_dir.join("ShowA");
+    std::fs::create_dir_all(&show_dir).unwrap();
+    std::fs::create_dir_all(&mount_dir).unwrap();
+    let doomed_strm = show_dir.join("OldEp.strm");
+    std::fs::write(&doomed_strm, "/mnt/PostCancelDrive/ShowA/OldEp.mkv").unwrap();
+
+    let held_guard = Arc::new(parking_lot::Mutex::new(None));
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base_url = format!("http://{}", listener.local_addr().unwrap());
+
+    let coord = SyncCoordinator::new(
+        db.clone(),
+        GoogleDriveHub::new_with_base_urls("", 200.0, &base_url, &base_url).unwrap(),
+        IntegrationDispatcher::new().unwrap(),
+    );
+    coord
+        .gdrive
+        .set_test_token_uri_override(format!("{}/token", base_url));
+
+    let st = CancelPostCommitState {
+        coord: coord.clone(),
+        strm_dir: strm_dir.clone(),
+        held_guard: Arc::clone(&held_guard),
+    };
+
+    let app = Router::new()
+        .route(
+            "/token",
+            post(|| async { Json(json!({ "access_token": "tok_pc", "expires_in": 3600 })) }),
+        )
+        .route(
+            "/drive/v3/changes",
+            get(|| async {
+                Json(json!({
+                    "newStartPageToken": "tok_2",
+                    "changes": [
+                        { "fileId": "f_old_ep", "removed": true },
+                        {
+                            "fileId": "f_meta_hook",
+                            "removed": false,
+                            "file": {
+                                "id": "f_meta_hook",
+                                "name": "hook.nfo",
+                                "mimeType": "text/xml",
+                                "parents": ["dir_show"],
+                                "size": "7",
+                                "md5Checksum": "md5_hook",
+                                "modifiedTime": "2026-01-02T00:00:00Z",
+                                "trashed": false
+                            }
+                        }
+                    ]
+                }))
+            }),
+        )
+        .route(
+            "/drive/v3/files/f_meta_hook",
+            get(|State(st): State<CancelPostCommitState>| async move {
+                // Acquire strm_dir_locks during pre-commit download (when task released it)
+                // so post-commit apply must wait on contended strm_dir_locks after CAS commit.
+                let guard = st
+                    .coord
+                    .try_lock_strm_dir(&st.strm_dir)
+                    .expect("strm_dir_locks must be free during pre-commit metadata download");
+                *st.held_guard.lock() = Some(guard);
+                "<hook/>"
+            }),
+        )
+        .with_state(st);
+
+    struct AbortOnDrop(tokio::task::JoinHandle<()>);
+    impl Drop for AbortOnDrop {
+        fn drop(&mut self) {
+            self.0.abort();
+        }
+    }
+
+    let _srv = AbortOnDrop(tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    }));
+
+    let acc = make_test_sa_account_with_token_uri("acc_pc", format!("{}/token", base_url));
+    db.upsert_account(&acc).await.unwrap();
+    let mut drive = make_cb_test_drive("drv_pc", &acc.id, "PostCancelDrive");
+    drive.start_page_token = "tok_1".into();
+    drive.total_nodes = 2;
+    db.upsert_drive(&drive).await.unwrap();
+    db.replace_drive_tree(
+        &drive,
+        &[
+            CloudNode {
+                id: "dir_show".into(),
+                drive_id: "drv_pc".into(),
+                parent_id: "drv_pc".into(),
+                name: "ShowA".into(),
+                mime_type: "application/vnd.google-apps.folder".into(),
+                is_dir: true,
+                size: 0,
+                md5_checksum: String::new(),
+                modified_time: 100,
+                shortcut_target_id: String::new(),
+                shortcut_target_mime: String::new(),
+                trashed: false,
+            },
+            CloudNode {
+                id: "f_old_ep".into(),
+                drive_id: "drv_pc".into(),
+                parent_id: "dir_show".into(),
+                name: "OldEp.mkv".into(),
+                mime_type: "video/x-matroska".into(),
+                is_dir: false,
+                size: 1024 * 1024 * 50,
+                md5_checksum: "md5_old_ep".into(),
+                modified_time: 100,
+                shortcut_target_id: String::new(),
+                shortcut_target_mime: String::new(),
+                trashed: false,
+            },
+        ],
+    )
+    .await
+    .unwrap();
+
+    let mut task = make_test_meta_task("drv_pc", &strm_dir, &mount_dir);
+    task.id = "task_pc".into();
+    task.cloud_monitor_path = "/PostCancelDrive".into();
+    task.download_missing_meta = true;
+    task.num_threads = 1;
+    task.circuit_breaker_enabled = true;
+    task.max_delete_count = 10;
+    task.max_delete_ratio = 0.99;
+    db.upsert_task(&task).await.unwrap();
+
+    let ctrl = Arc::new(JobControl::new());
+    let coord_bg = coord.clone();
+    let ctrl_bg = Arc::clone(&ctrl);
+    let handle = tokio::spawn(async move {
+        coord_bg
+            .run_drive_incremental_sync_with_control(
+                "drv_pc",
+                "ManualIncremental",
+                false,
+                Some(&ctrl_bg),
+            )
+            .await
+    });
+
+    // Wait until CAS commit has advanced start_page_token to tok_2 while post-commit apply
+    // is blocked on our held strm_dir_locks guard.
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            if let Ok(Some(d)) = db.get_drive("drv_pc").await {
+                if d.start_page_token == "tok_2" {
+                    break;
+                }
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("CAS commit must advance start_page_token to tok_2");
+
+    // Trigger cancellation after cursor commit, then release strm_dir_locks.
+    ctrl.cancel();
+    tokio::task::yield_now().await;
+    drop(held_guard.lock().take());
+
+    let reports = tokio::time::timeout(Duration::from_secs(5), handle)
+        .await
+        .expect("post-commit apply must complete after lock release")
+        .unwrap()
+        .expect("post-commit cancellation must not abort already-committed task apply");
+
+    assert_eq!(reports.len(), 1);
+    assert_eq!(reports[0].strm_deleted, 1);
+    assert_eq!(reports[0].meta_downloaded, 1);
+    assert!(
+        !doomed_strm.exists(),
+        "committed local delete must complete"
+    );
+    assert_eq!(
+        std::fs::read_to_string(show_dir.join("hook.nfo")).unwrap(),
+        "<hook/>",
+        "committed staged metadata must be moved into place"
+    );
+    assert_eq!(
+        coord.recent_task_delete_count("task_pc").await.unwrap(),
+        1,
+        "committed delete ledger update must be recorded"
     );
 
     coord.shutdown_log_writer().await;

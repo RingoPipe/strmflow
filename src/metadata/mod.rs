@@ -15,7 +15,7 @@ pub use gc::{
 pub use matcher::{
     count_surviving_main_strms, count_surviving_main_strms_up_to,
     extract_shared_episode_or_base_prefix, has_any_surviving_main_strm, has_surviving_main_strm,
-    is_paired_to_stem, is_stream_tech_cache,
+    is_paired_to_stem, is_stream_tech_cache, is_subtitle_file,
 };
 #[cfg(test)]
 pub(crate) use matcher::{

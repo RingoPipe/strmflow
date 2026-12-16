@@ -1,4 +1,6 @@
-use super::full_sync::{PendingMetaDl, StageCloudMetaItemReq, StagedMetaDownloadReq};
+use super::full_sync::{
+    PendingMetaDl, StageCloudMetaItemReq, StagedMetaDownloadBatch, StagedMetaDownloadReq,
+};
 use super::incremental::{PendingBroadcast, PendingTaskDownstream};
 use super::locks::StrmDirLockManager;
 #[cfg(test)]
@@ -123,8 +125,10 @@ pub(super) struct TaskLocalApplyOutput {
     pending_meta_dls: Vec<PendingMetaDl>,
     pending_meta_ups: Vec<MetaUploadItem>,
     pending_oversized_meta: Vec<PendingOversizedMetaItem>,
+    staged_meta_downloads: Option<StagedMetaDownloadBatch>,
     deferred_pending_approval: Option<PendingApprovalBatch>,
     triggered_cb_log: Option<(CircuitBreakerReason, String)>,
+    oversized_meta_log: Option<String>,
     strms_applied_pre_commit: bool,
     t0: Instant,
 }
@@ -282,7 +286,7 @@ impl SyncCoordinator {
                 dry_run,
             )
             .await?;
-        let (prepared, maybe_batch, uploaded_nodes) = self
+        let (prepared, approval_batches, uploaded_nodes) = self
             .run_task_pre_commit_transfers(
                 TaskDeferredTransferCtx {
                     task,
@@ -300,7 +304,12 @@ impl SyncCoordinator {
         let (stats, pending_downstream) = self
             .apply_committed_task_local_changes(task, drive, cfg, dry_run, prepared)
             .await?;
-        Ok((stats, pending_downstream, maybe_batch, uploaded_nodes))
+        Ok((
+            stats,
+            pending_downstream,
+            approval_batches.into_iter().next(),
+            uploaded_nodes,
+        ))
     }
 
     /// Pre-commit planning and guard phase (run under per-task `strm_dir_locks`):
@@ -348,8 +357,13 @@ impl SyncCoordinator {
             .await?;
         }
 
-        let mut prevalidated_strms =
-            Self::prevalidate_strm_create_candidates(&plan.create_candidates, &rules).await?;
+        let mut prevalidated_strms = Self::prevalidate_strm_create_candidates(
+            &plan.create_candidates,
+            &rules,
+            &plan.pending_strm_deletes,
+            &plan.pending_folder_deletes,
+        )
+        .await?;
         let (deferred_pending_approval, triggered_cb_log) = self
             .evaluate_planned_deletes_circuit_breaker(
                 task,
@@ -368,7 +382,7 @@ impl SyncCoordinator {
             Self::stage_create_candidates(
                 &env,
                 &mut stats,
-                &plan.create_candidates,
+                &plan,
                 &prevalidated_strms.strm_slot_by_cand,
             )
             .await?;
@@ -406,16 +420,18 @@ impl SyncCoordinator {
             pending_meta_dls,
             pending_meta_ups,
             pending_oversized_meta,
+            staged_meta_downloads: None,
             deferred_pending_approval,
             triggered_cb_log,
+            oversized_meta_log: None,
             strms_applied_pre_commit,
             t0,
         })
     }
 
     /// Pre-commit deferred metadata transfers (run OUTSIDE `strm_dir_locks`):
-    /// downloads/uploads queued metadata before CAS commit so cancellation or retryable
-    /// transfer errors preserve the drive cursor and uploaded CloudNodes commit atomically.
+    /// downloads metadata into a temp staging directory and uploads queued metadata before CAS
+    /// commit without mutating final local target paths or SQLite `pending_approvals`.
     pub(super) async fn run_task_pre_commit_transfers(
         &self,
         ctx: TaskDeferredTransferCtx<'_>,
@@ -423,53 +439,47 @@ impl SyncCoordinator {
         cached_read_pool: &mut Option<ResolvedReadPool>,
     ) -> Result<(
         TaskLocalApplyOutput,
-        Option<PendingApprovalBatch>,
+        Vec<PendingApprovalBatch>,
         Vec<CloudNode>,
     )> {
         let pending_meta_dls = std::mem::take(&mut local_out.pending_meta_dls);
-        self.flush_pending_meta_downloads(
-            &ctx,
-            pending_meta_dls,
-            &mut local_out.candidate_events,
-            cached_read_pool,
-            &mut local_out.stats,
-        )
-        .await?;
+        local_out.staged_meta_downloads = self
+            .stage_pending_meta_downloads(
+                &ctx,
+                pending_meta_dls,
+                cached_read_pool,
+                &mut local_out.stats,
+            )
+            .await?;
 
         let pending_meta_ups = std::mem::take(&mut local_out.pending_meta_ups);
         let deferred_uploaded_nodes = self
             .flush_pending_meta_uploads(&ctx, pending_meta_ups, &mut local_out.stats)
             .await?;
 
-        let pending_oversized_meta = std::mem::take(&mut local_out.pending_oversized_meta);
-        if !ctx.dry_run && !pending_oversized_meta.is_empty() {
-            if let Some(batch_id) = self
-                .enqueue_oversized_meta_approval_if_needed(
-                    ctx.task,
-                    pending_oversized_meta,
-                    ctx.dry_run,
-                    false,
-                    ctx.task_ctrl,
-                )
-                .await?
-            {
-                if local_out.stats.pending_approval_id.is_none() {
-                    local_out.stats.pending_approval_id = Some(batch_id);
-                }
-            }
+        let mut approval_batches = Vec::new();
+        if let Some(cb_batch) = local_out.deferred_pending_approval.take() {
+            approval_batches.push(cb_batch);
         }
 
-        let deferred_pending_approval = local_out.deferred_pending_approval.take();
-        Ok((
-            local_out,
-            deferred_pending_approval,
-            deferred_uploaded_nodes,
-        ))
+        let pending_oversized_meta = std::mem::take(&mut local_out.pending_oversized_meta);
+        if let Some(oversized_batch) = self
+            .build_oversized_meta_approval_batch(ctx.task, pending_oversized_meta, ctx.dry_run)
+            .await
+        {
+            if local_out.stats.pending_approval_id.is_none() {
+                local_out.stats.pending_approval_id = Some(oversized_batch.id.clone());
+            }
+            local_out.oversized_meta_log = Some(oversized_batch.reason.clone());
+            approval_batches.push(oversized_batch);
+        }
+
+        Ok((local_out, approval_batches, deferred_uploaded_nodes))
     }
 
     /// Post-commit local apply phase (run under per-task `strm_dir_locks` only after CAS commit
-    /// succeeds): executes local deletes before STRM creates, records actual net deletes in the
-    /// SQLite ledger, and builds downstream notifications.
+    /// succeeds): executes local deletes, then STRM creates, then moves staged metadata downloads
+    /// into place, records actual net deletes in the SQLite ledger, and builds downstream events.
     pub(super) async fn apply_committed_task_local_changes(
         &self,
         task: &SyncTask,
@@ -481,6 +491,9 @@ impl SyncCoordinator {
         if let Some((reason, msg)) = local_out.triggered_cb_log.take() {
             crate::metrics::record_circuit_breaker_trigger("incremental", reason.as_str());
             self.emit_log("WARN", "DeleteGuard", &msg);
+        }
+        if let Some(msg) = local_out.oversized_meta_log.take() {
+            self.emit_log("WARN", "OversizedMetaGuard", &msg);
         }
 
         let has_local_deletes = !local_out.plan.pending_folder_deletes.is_empty()
@@ -524,6 +537,13 @@ impl SyncCoordinator {
             Self::resolve_strm_candidate_slots(&mut local_out.candidate_events, strm_events);
         }
 
+        if let Some(staged_batch) = local_out.staged_meta_downloads.take() {
+            let dl_outcome = Self::commit_staged_meta_downloads(staged_batch).await;
+            local_out.stats.meta_downloaded += dl_outcome.downloaded;
+            local_out.stats.errors.extend(dl_outcome.errors);
+            Self::resolve_meta_candidate_slots(&mut local_out.candidate_events, dl_outcome.events);
+        }
+
         for slot in local_out.candidate_events {
             if let CandidateEventSlot::Ready(ev) = slot {
                 local_out.plan.downstream_events.push(ev);
@@ -535,8 +555,17 @@ impl SyncCoordinator {
                 .stats
                 .strm_deleted
                 .saturating_sub(local_out.stats.strm_created);
-            self.record_task_deletes(&task.id, actual_net_deletes)
-                .await?;
+            if let Err(e) = self.record_task_deletes(&task.id, actual_net_deletes).await {
+                tracing::error!(
+                    task_id = %task.id,
+                    error = %e,
+                    "Failed to record post-commit task delete ledger event"
+                );
+                local_out
+                    .stats
+                    .errors
+                    .push(format!("记录删除熔断台账失败: {}", e));
+            }
         }
 
         Self::append_created_or_moved_dir_events(&mut local_out.plan).await?;
@@ -1188,6 +1217,8 @@ impl SyncCoordinator {
     async fn prevalidate_strm_create_candidates(
         candidates: &[CreateCandidate],
         rules: &TaskApplyRules,
+        pending_strm_deletes: &[PendingStrmDelete],
+        pending_folder_deletes: &[PendingFolderDelete],
     ) -> Result<PrevalidatedStrmCreates> {
         let mut strm_batch_inputs: Vec<(PathBuf, String)> = Vec::new();
         let mut strm_slot_by_cand: Vec<Option<usize>> = Vec::with_capacity(candidates.len());
@@ -1219,13 +1250,30 @@ impl SyncCoordinator {
             }
         }
 
+        let planned_strm_delete_paths: Vec<PathBuf> = pending_strm_deletes
+            .iter()
+            .map(|d| d.local_path.clone())
+            .collect();
+        let planned_folder_delete_paths: Vec<PathBuf> = pending_folder_deletes
+            .iter()
+            .map(|d| d.local_path.clone())
+            .collect();
+
         let verified_planned_creates = if unique_valid_paths.is_empty() {
             0
         } else {
             tokio::task::spawn_blocking(move || {
                 unique_valid_paths
                     .into_iter()
-                    .filter(|p| !p.exists())
+                    .filter(|p| {
+                        !p.exists()
+                            || planned_strm_delete_paths
+                                .iter()
+                                .any(|d| crate::path_utils::path_eq(p, d))
+                            || planned_folder_delete_paths
+                                .iter()
+                                .any(|f| crate::path_utils::path_eq_or_starts_with(p, f))
+                    })
                     .count()
             })
             .await
@@ -1399,14 +1447,20 @@ impl SyncCoordinator {
                 if !item.local_path.exists() {
                     continue;
                 }
-                let f_res = smart_delete_local_folder_subtree(
+                let f_res = match smart_delete_local_folder_subtree(
                     &item.mapping_strm_root,
                     &item.local_path,
                     &cfg.meta_exts,
                     cfg.protect_subs,
                     cfg.direct_fastpath,
                     cfg.dry_run,
-                )?;
+                ) {
+                    Ok(res) => res,
+                    Err(e) => {
+                        errors.push(format!("删除本地目录失败 {}: {}", item.rel_label, e));
+                        continue;
+                    }
+                };
                 if f_res.used_direct_fastpath {
                     folders_fast_deleted += 1;
                 }
@@ -1599,7 +1653,7 @@ impl SyncCoordinator {
     async fn stage_create_candidates(
         env: &TaskApplyEnv<'_>,
         stats: &mut SyncExecutionStats,
-        candidates: &[CreateCandidate],
+        plan: &TaskApplyPlan,
         strm_slot_by_cand: &[Option<usize>],
     ) -> Result<(
         Vec<CandidateEventSlot>,
@@ -1612,8 +1666,23 @@ impl SyncCoordinator {
         let mut pending_meta_ups: Vec<MetaUploadItem> = Vec::new();
         let mut pending_oversized_meta: Vec<PendingOversizedMetaItem> = Vec::new();
         let mut staged_meta_dsts: HashSet<PathBuf> = HashSet::new();
+        let planned_delete_files: Vec<PathBuf> = plan
+            .pending_meta_deletes
+            .iter()
+            .map(|d| d.local_path.clone())
+            .collect();
+        let planned_delete_folders: Vec<PathBuf> = plan
+            .pending_folder_deletes
+            .iter()
+            .map(|d| d.local_path.clone())
+            .collect();
+        let planned_delete_strms: Vec<PathBuf> = plan
+            .pending_strm_deletes
+            .iter()
+            .map(|d| d.local_path.clone())
+            .collect();
 
-        for (cand, strm_slot) in candidates.iter().zip(strm_slot_by_cand.iter()) {
+        for (cand, strm_slot) in plan.create_candidates.iter().zip(strm_slot_by_cand.iter()) {
             if let Some(slot_idx) = strm_slot {
                 candidate_events.push(CandidateEventSlot::PendingStrm(*slot_idx));
                 continue;
@@ -1637,6 +1706,9 @@ impl SyncCoordinator {
                         rel_path: &cand.rel_path,
                         strm_root: &cand.mapping_strm_root,
                         upload_exts: &env.rules.upload_exts,
+                        planned_delete_files: &planned_delete_files,
+                        planned_delete_folders: &planned_delete_folders,
+                        planned_delete_strms: &planned_delete_strms,
                         dry_run: env.dry_run,
                     },
                     stats,
@@ -1695,13 +1767,22 @@ impl SyncCoordinator {
                 }
             };
             let link = build_strm_content(&cand.scoped_task, &cand.full_cloud_path, &cand.rel_path);
-            let outcome = write_strm_if_changed_async(
+            let outcome = match write_strm_if_changed_async(
                 strm_path.clone(),
                 link,
                 cand.scoped_task.force_overwrite_strm,
                 dry_run,
             )
-            .await?;
+            .await
+            {
+                Ok(outcome) => outcome,
+                Err(e) => {
+                    stats
+                        .errors
+                        .push(format!("写入本地 STRM 失败 {}: {}", cand.rel_path, e));
+                    continue;
+                }
+            };
             let mut single = Vec::new();
             Self::record_strm_write_outcome(
                 outcome,
@@ -1778,19 +1859,35 @@ impl SyncCoordinator {
         }
     }
 
-    async fn flush_pending_meta_downloads(
+    fn resolve_meta_candidate_slots(
+        candidate_events: &mut Vec<CandidateEventSlot>,
+        mut meta_events: Vec<Option<DownstreamChangeEvent>>,
+    ) {
+        let existing = std::mem::take(candidate_events);
+        for slot in existing {
+            match slot {
+                CandidateEventSlot::PendingMeta(idx) => {
+                    if let Some(ev) = meta_events.get_mut(idx).and_then(Option::take) {
+                        candidate_events.push(CandidateEventSlot::Ready(ev));
+                    }
+                }
+                other => candidate_events.push(other),
+            }
+        }
+    }
+
+    async fn stage_pending_meta_downloads(
         &self,
         ctx: &TaskDeferredTransferCtx<'_>,
         pending_meta_dls: Vec<PendingMetaDl>,
-        candidate_events: &mut Vec<CandidateEventSlot>,
         cached_read_pool: &mut Option<ResolvedReadPool>,
         stats: &mut SyncExecutionStats,
-    ) -> Result<()> {
+    ) -> Result<Option<StagedMetaDownloadBatch>> {
         if ctx.task_ctrl.map(|c| c.is_cancelled()).unwrap_or(false) {
             bail!("任务已取消");
         }
         if pending_meta_dls.is_empty() {
-            return Ok(());
+            return Ok(None);
         }
 
         if cached_read_pool.is_none() {
@@ -1801,8 +1898,8 @@ impl SyncCoordinator {
         }
         let read_pool = cached_read_pool.as_ref().expect("cached read pool");
         let stage_parent = PathBuf::from(&ctx.task.strm_output_dir);
-        let mut dl_outcome = self
-            .run_staged_meta_downloads(
+        let mut batch = self
+            .download_meta_to_stage(
                 pending_meta_dls,
                 StagedMetaDownloadReq {
                     stage_parent: &stage_parent,
@@ -1816,23 +1913,12 @@ impl SyncCoordinator {
                 },
             )
             .await;
-        if dl_outcome.was_cancelled {
+        if batch.was_cancelled {
+            batch.cleanup_async().await;
             bail!("任务已取消");
         }
-        stats.meta_downloaded += dl_outcome.downloaded;
-        stats.errors.extend(dl_outcome.errors);
-        let existing = std::mem::take(candidate_events);
-        for slot in existing {
-            match slot {
-                CandidateEventSlot::PendingMeta(idx) => {
-                    if let Some(ev) = dl_outcome.events.get_mut(idx).and_then(|o| o.take()) {
-                        candidate_events.push(CandidateEventSlot::Ready(ev));
-                    }
-                }
-                other => candidate_events.push(other),
-            }
-        }
-        Ok(())
+        stats.errors.extend(std::mem::take(&mut batch.errors));
+        Ok(Some(batch))
     }
 
     async fn flush_pending_meta_uploads(

@@ -485,6 +485,11 @@ impl SyncCoordinator {
                 .plan_incremental_tasks_before_commit(&run_ctx, &window, &apply_snapshot)
                 .await?;
 
+            let pre_commit_total_errors: usize = pre_commit
+                .planned_tasks
+                .iter()
+                .map(|pt| pt.local_out.stats.errors.len())
+                .sum();
             let retryable_apply_errors: usize = pre_commit
                 .planned_tasks
                 .iter()
@@ -534,6 +539,20 @@ impl SyncCoordinator {
                 .await?;
 
             if !dry_run {
+                let post_commit_total_errors: usize =
+                    agg.all_reports.iter().map(|r| r.errors.len()).sum();
+                let new_post_commit_errors =
+                    post_commit_total_errors.saturating_sub(pre_commit_total_errors);
+                if new_post_commit_errors > 0 && !window.defer_token_advance {
+                    self.emit_log(
+                        "ERROR",
+                        trigger_source,
+                        format!(
+                            "网盘 '{}' 游标已推进至 {} 后本地落盘阶段出现 {} 项错误（请检查磁盘权限/空间并按需执行全量对账）",
+                            window.drive.drive_name, window.new_token, new_post_commit_errors
+                        ),
+                    );
+                }
                 if force_advance_on_cap {
                     self.clear_token_deferral(drive_id);
                     self.emit_log(
@@ -1695,7 +1714,7 @@ impl SyncCoordinator {
         } else {
             None
         };
-        let (local_out, maybe_batch, mut up_nodes) = self
+        let (local_out, approval_batches, mut up_nodes) = self
             .run_task_pre_commit_transfers(
                 TaskDeferredTransferCtx {
                     task: &task,
@@ -1711,9 +1730,7 @@ impl SyncCoordinator {
             )
             .await?;
 
-        if let Some(batch) = maybe_batch {
-            agg.pending_approval_batches.push(batch);
-        }
+        agg.pending_approval_batches.extend(approval_batches);
         agg.uploaded_meta_nodes.append(&mut up_nodes);
         agg.planned_tasks.push(PlannedIncrementalTask {
             task,
@@ -1736,7 +1753,6 @@ impl SyncCoordinator {
         };
         let mut task_updates: Vec<(SyncTask, SyncExecutionStats)> = Vec::new();
         let mut contended_tasks: Vec<PlannedIncrementalTask> = Vec::new();
-        let effective_ctrl = ctx.ctrl_ref();
 
         for item in planned_tasks {
             if ctx.dry_run || item.task_roots.is_empty() {
@@ -1748,7 +1764,7 @@ impl SyncCoordinator {
                     &mut task_updates,
                     &mut agg,
                 )
-                .await?;
+                .await;
                 continue;
             }
             if let Some(fs_guard) = self.try_lock_for_strm_dirs(&item.task_roots) {
@@ -1760,16 +1776,16 @@ impl SyncCoordinator {
                     &mut task_updates,
                     &mut agg,
                 )
-                .await?;
+                .await;
             } else {
                 contended_tasks.push(item);
             }
         }
 
+        // Already-committed cursor work must not abort on cancellation; acquire locks
+        // non-cancellably and continue across tasks so no committed updates are dropped.
         for item in contended_tasks {
-            let fs_guard = self
-                .lock_for_strm_dirs_cancellable(&item.task_roots, effective_ctrl)
-                .await?;
+            let fs_guard = self.lock_for_strm_dirs(&item.task_roots).await;
             self.apply_single_committed_incremental_task(
                 ctx,
                 window,
@@ -1778,12 +1794,20 @@ impl SyncCoordinator {
                 &mut task_updates,
                 &mut agg,
             )
-            .await?;
+            .await;
         }
 
         if !ctx.dry_run && !task_updates.is_empty() {
-            self.persist_incremental_task_updates(task_updates, skip_history)
-                .await?;
+            if let Err(e) = self
+                .persist_incremental_task_updates(task_updates, skip_history)
+                .await
+            {
+                tracing::error!(
+                    drive_id = %ctx.drive_id,
+                    error = %e,
+                    "Failed to persist post-commit incremental task status updates"
+                );
+            }
         }
 
         Ok(agg)
@@ -1819,13 +1843,13 @@ impl SyncCoordinator {
         fs_guard: Option<StrmDirLockGuard>,
         task_updates: &mut Vec<(SyncTask, SyncExecutionStats)>,
         agg: &mut TaskApplyAggregate,
-    ) -> Result<()> {
+    ) {
         let PlannedIncrementalTask {
             mut task,
             local_out,
             ..
         } = item;
-        let (rep, pd) = self
+        let (rep, pd) = match self
             .apply_committed_task_local_changes(
                 &task,
                 &window.drive,
@@ -1833,7 +1857,27 @@ impl SyncCoordinator {
                 ctx.dry_run,
                 local_out,
             )
-            .await?;
+            .await
+        {
+            Ok(pair) => pair,
+            Err(e) => {
+                let err_msg = format!("提交后本地落盘失败: {}", e);
+                self.emit_log(
+                    "ERROR",
+                    ctx.trigger_source,
+                    format!("任务 '{}' {}", task.name, err_msg),
+                );
+                let mut fallback = SyncExecutionStats {
+                    task_id: task.id.clone(),
+                    task_name: task.name.clone(),
+                    mode: ctx.trigger_source.to_string(),
+                    dry_run: ctx.dry_run,
+                    ..Default::default()
+                };
+                fallback.errors.push(err_msg);
+                (fallback, None)
+            }
+        };
         drop(fs_guard);
 
         if let Some(pd) = pd {
@@ -1859,7 +1903,6 @@ impl SyncCoordinator {
             task_updates.push((task, rep.clone()));
         }
         agg.all_reports.push(rep);
-        Ok(())
     }
 
     async fn commit_incremental_batch_cas(
