@@ -484,12 +484,14 @@ export function FloatingActionDock({
 }) {
   if (!visible) return null;
   return (
-    <div
-      role="region"
-      aria-label={label}
-      className={`fixed bottom-[calc(1rem+env(safe-area-inset-bottom,0px))] left-1/2 -translate-x-1/2 z-40 w-[calc(100vw-1.5rem)] sm:w-auto max-w-[calc(100vw-1.5rem)] rounded-xl border border-border-strong bg-surface-card/95 backdrop-blur-md px-3.5 py-2 shadow-popover flex flex-wrap items-center justify-center sm:justify-start gap-2 text-xs animate-tab-enter ${className}`.trim()}
-    >
-      {children}
+    <div className="fixed inset-x-0 bottom-[calc(1rem+env(safe-area-inset-bottom,0px))] z-40 flex justify-center px-3 sm:px-4 pointer-events-none">
+      <div
+        role="region"
+        aria-label={label}
+        className={`pointer-events-auto w-full sm:w-auto max-w-full rounded-xl border border-border-strong bg-surface-card/95 backdrop-blur-md px-3.5 py-2 shadow-popover flex flex-wrap items-center justify-center sm:justify-start gap-2 text-xs animate-tab-enter ${className}`.trim()}
+      >
+        {children}
+      </div>
     </div>
   );
 }

@@ -317,4 +317,38 @@ describe('toastStore timer tracking and cleanup', () => {
     expect(getPendingToastTimerCount()).toBe(0);
     expect(vi.getTimerCount()).toBe(0);
   });
+
+  it('removes dismissed toasts synchronously with zero close timers when prefers-reduced-motion: reduce is active', () => {
+    const originalMatchMedia = window.matchMedia;
+    Object.defineProperty(window, 'matchMedia', {
+      writable: true,
+      configurable: true,
+      value: vi.fn().mockReturnValue({ matches: true }),
+    });
+
+    try {
+      render(<ToastViewport />);
+
+      let id = 0;
+      act(() => {
+        id = notify('info', '立即关闭提示');
+      });
+      expect(screen.getByText('立即关闭提示')).toBeInTheDocument();
+      expect(getPendingToastTimerCount()).toBe(1);
+
+      act(() => {
+        dismissToast(id);
+      });
+
+      expect(screen.queryByText('立即关闭提示')).not.toBeInTheDocument();
+      expect(getPendingToastTimerCount()).toBe(0);
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      Object.defineProperty(window, 'matchMedia', {
+        writable: true,
+        configurable: true,
+        value: originalMatchMedia,
+      });
+    }
+  });
 });
