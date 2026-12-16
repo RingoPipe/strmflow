@@ -1,4 +1,5 @@
 import { type SetStateAction, useCallback, useEffect, useRef, useState } from 'react';
+import { flushSync } from 'react-dom';
 import { getBrandIcon, syncDocumentFavicon } from '../stores/brandIconStore';
 
 export type ThemeId = 'fog-light' | 'mist-light' | 'carbon-dark' | 'soft-graphite';
@@ -159,7 +160,9 @@ function runWithViewTransition(commit: () => void): void {
     !matchesMediaQuery(REDUCED_MOTION_MEDIA_QUERY)
   ) {
     try {
-      const transition = doc.startViewTransition(commit);
+      const transition = doc.startViewTransition(() => {
+        flushSync(commit);
+      });
       if (transition && typeof transition === 'object' && transition.finished) {
         void transition.finished.catch(() => {});
       }
@@ -192,6 +195,9 @@ export function useTheme() {
     return getSystemDarkPreference() ? 'soft-graphite' : 'fog-light';
   });
 
+  const themeRef = useRef<ThemeId>(theme);
+  themeRef.current = theme;
+
   const dark = isDarkTheme(theme);
 
   useEffect(() => {
@@ -206,6 +212,7 @@ export function useTheme() {
       const next = parseStoredTheme((event as CustomEvent<ThemeId>).detail ?? null);
       if (!next) return;
       hasExplicitPreferenceRef.current = true;
+      themeRef.current = next;
       setThemeState(next);
     };
     window.addEventListener(THEME_SYNC_EVENT, handleSync);
@@ -237,7 +244,9 @@ export function useTheme() {
       if (hasExplicitPreferenceRef.current || readStoredTheme() !== null) {
         return;
       }
-      setThemeState(event.matches ? 'soft-graphite' : 'fog-light');
+      const next: ThemeId = event.matches ? 'soft-graphite' : 'fog-light';
+      themeRef.current = next;
+      setThemeState(next);
     };
 
     mediaQuery.addEventListener('change', handleChange);
@@ -248,9 +257,10 @@ export function useTheme() {
 
   const setTheme = useCallback((nextTheme: ThemeId) => {
     hasExplicitPreferenceRef.current = true;
+    themeRef.current = nextTheme;
+    writeStoredTheme(nextTheme);
     const commit = () => {
       setThemeState(nextTheme);
-      writeStoredTheme(nextTheme);
       applyThemeToDocument(nextTheme);
       if (typeof window !== 'undefined') {
         window.dispatchEvent(new CustomEvent<ThemeId>(THEME_SYNC_EVENT, { detail: nextTheme }));
@@ -261,17 +271,16 @@ export function useTheme() {
 
   const setDark = useCallback((value: SetStateAction<boolean>) => {
     hasExplicitPreferenceRef.current = true;
+    const nextIsDark = typeof value === 'function' ? value(isDarkTheme(themeRef.current)) : value;
+    const nextTheme = readRememberedVariant(nextIsDark ? 'dark' : 'light');
+    themeRef.current = nextTheme;
+    writeStoredTheme(nextTheme);
     const commit = () => {
-      setThemeState((prev) => {
-        const nextIsDark = typeof value === 'function' ? value(isDarkTheme(prev)) : value;
-        const nextTheme = readRememberedVariant(nextIsDark ? 'dark' : 'light');
-        writeStoredTheme(nextTheme);
-        applyThemeToDocument(nextTheme);
-        if (typeof window !== 'undefined') {
-          window.dispatchEvent(new CustomEvent<ThemeId>(THEME_SYNC_EVENT, { detail: nextTheme }));
-        }
-        return nextTheme;
-      });
+      setThemeState(nextTheme);
+      applyThemeToDocument(nextTheme);
+      if (typeof window !== 'undefined') {
+        window.dispatchEvent(new CustomEvent<ThemeId>(THEME_SYNC_EVENT, { detail: nextTheme }));
+      }
     };
     runWithViewTransition(commit);
   }, []);
