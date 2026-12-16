@@ -1,5 +1,7 @@
 use super::http::{
-    send_measured_deferred, validate_target_url, IntegrationOutcome, IntegrationTarget,
+    classify_reqwest_error, drain_and_discard, outcome_for_body_error, read_bounded_json,
+    read_bounded_text, send_measured_deferred, validate_target_url, IntegrationOutcome,
+    IntegrationTarget, MAX_DRAIN_BYTES, MAX_JSON_RESPONSE_BYTES,
 };
 use super::IntegrationDispatcher;
 use crate::models::{parse_specs_from_text, MoviePilotConfig, ParsedMediaSpecs};
@@ -107,7 +109,20 @@ pub(super) async fn fetch_rename_formats(
             anyhow!("连接 MoviePilot 失败：{}", sanitized)
         })?;
     let status = resp.status();
-    let body = resp.text().await.unwrap_or_default();
+    let body = match read_bounded_text(resp, MAX_JSON_RESPONSE_BYTES).await {
+        Ok(text) => text,
+        Err(e) => {
+            if let Some(m) = pending_metric.take() {
+                m.record(classify_reqwest_error(&e));
+            }
+            tracing::warn!(
+                status = status.as_u16(),
+                error = %e,
+                "MoviePilot rename formats response body read failed"
+            );
+            return Err(anyhow!("读取 MoviePilot 响应失败：{}", e));
+        }
+    };
     if status == reqwest::StatusCode::UNAUTHORIZED || status == reqwest::StatusCode::FORBIDDEN {
         tracing::warn!(
             status = status.as_u16(),
@@ -373,8 +388,10 @@ pub(crate) async fn recognize_media_fallback(
         match send_measured_deferred(IntegrationTarget::MoviePilot, req).await {
             Ok((r, pending)) if r.status().is_success() => (r, pending),
             Ok((r, _)) => {
+                let status = r.status().as_u16();
+                drain_and_discard(r, MAX_DRAIN_BYTES).await;
                 tracing::warn!(
-                    status = r.status().as_u16(),
+                    status,
                     "MoviePilot recognize fallback returned non-success status"
                 );
                 return None;
@@ -389,15 +406,15 @@ pub(crate) async fn recognize_media_fallback(
         };
 
     let status = resp.status();
-    let json = match resp.json::<Value>().await {
+    let json = match read_bounded_json::<Value>(resp, MAX_JSON_RESPONSE_BYTES).await {
         Ok(val) => val,
         Err(e) => {
             if let Some(m) = pending_metric.take() {
-                m.record(IntegrationOutcome::AppError);
+                m.record(outcome_for_body_error(&e));
             }
             tracing::warn!(
                 status = status.as_u16(),
-                error = %e.without_url(),
+                error = %e,
                 "MoviePilot recognize fallback returned invalid JSON"
             );
             return None;

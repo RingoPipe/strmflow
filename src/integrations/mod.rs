@@ -79,7 +79,11 @@ pub struct IntegrationDispatcher {
     tmdb_api_base: Option<String>,
     #[cfg(test)]
     tmdb_image_base: Option<String>,
+    #[cfg(test)]
+    workflow_http_timeout: Option<Duration>,
 }
+
+const DEFAULT_WORKFLOW_HTTP_TIMEOUT: Duration = Duration::from_secs(30);
 
 impl IntegrationDispatcher {
     #[allow(dead_code)]
@@ -141,6 +145,8 @@ impl IntegrationDispatcher {
             tmdb_api_base: None,
             #[cfg(test)]
             tmdb_image_base: None,
+            #[cfg(test)]
+            workflow_http_timeout: None,
         })
     }
 
@@ -188,6 +194,8 @@ impl IntegrationDispatcher {
             tmdb_api_base: self.tmdb_api_base.clone(),
             #[cfg(test)]
             tmdb_image_base: self.tmdb_image_base.clone(),
+            #[cfg(test)]
+            workflow_http_timeout: self.workflow_http_timeout,
         }
     }
 
@@ -238,6 +246,12 @@ impl IntegrationDispatcher {
         self
     }
 
+    #[cfg(test)]
+    pub(super) fn with_workflow_http_timeout(mut self, timeout: Duration) -> Self {
+        self.workflow_http_timeout = Some(timeout);
+        self
+    }
+
     pub fn update_outbound_policy(&self, block_private_outbound: bool, allowlist: &[String]) {
         *self.outbound_policy.write() =
             OutboundPolicy::from_config_and_env(block_private_outbound, allowlist);
@@ -267,12 +281,19 @@ impl IntegrationDispatcher {
                 );
             },
         )?;
+        #[cfg(test)]
+        let req_timeout = self
+            .workflow_http_timeout
+            .unwrap_or(DEFAULT_WORKFLOW_HTTP_TIMEOUT);
+        #[cfg(not(test))]
+        let req_timeout = DEFAULT_WORKFLOW_HTTP_TIMEOUT;
         let mut req = match method {
             "GET" => self.lan_client.get(url),
             "PUT" => self.lan_client.put(url),
             "DELETE" => self.lan_client.delete(url),
             _ => self.lan_client.post(url),
-        };
+        }
+        .timeout(req_timeout);
         for &(k, v) in headers {
             req = req.header(k, v);
         }
@@ -281,19 +302,39 @@ impl IntegrationDispatcher {
                 req = req.header("Content-Type", "application/json").body(b);
             }
         }
-        let resp = http::send_measured(http::IntegrationTarget::WorkflowHttp, req)
-            .await
-            .map_err(|e| {
-                let sanitized = e.without_url();
+        let (resp, mut pending_metric) =
+            http::send_measured_deferred(http::IntegrationTarget::WorkflowHttp, req)
+                .await
+                .map_err(|e| {
+                    let sanitized = e.without_url();
+                    tracing::warn!(
+                        method = %method,
+                        error = %sanitized,
+                        "Workflow HTTP request failed"
+                    );
+                    sanitized
+                })?;
+        let status = resp.status();
+        let text = match http::read_bounded_text(resp, http::MAX_WORKFLOW_RESPONSE_BYTES).await {
+            Ok(text) => {
+                if let Some(m) = pending_metric.take() {
+                    m.record(http::IntegrationOutcome::Success);
+                }
+                text
+            }
+            Err(e) => {
+                if let Some(m) = pending_metric.take() {
+                    m.record(http::classify_reqwest_error(&e));
+                }
                 tracing::warn!(
                     method = %method,
-                    error = %sanitized,
-                    "Workflow HTTP request failed"
+                    status = status.as_u16(),
+                    error = %e,
+                    "Workflow HTTP response body read failed"
                 );
-                sanitized
-            })?;
-        let status = resp.status();
-        let text = resp.text().await.unwrap_or_default();
+                return Err(e.into());
+            }
+        };
         Ok((status, text))
     }
 

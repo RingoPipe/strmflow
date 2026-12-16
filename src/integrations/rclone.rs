@@ -7,7 +7,9 @@ use serde_json::json;
 use std::collections::{HashMap, HashSet};
 
 use super::http::{
-    clamp_timeout_secs, join_url, send_measured, validate_target_url, IntegrationTarget,
+    clamp_timeout_secs, classify_reqwest_error, drain_and_discard, join_url, read_bounded_text,
+    send_measured_deferred, validate_target_url, IntegrationOutcome, IntegrationTarget,
+    MAX_CONTROL_RESPONSE_BYTES, MAX_DRAIN_BYTES,
 };
 use super::mapping::{
     compile_regex_rules, parent_dir_str, CompiledPathMappings, CompiledRegexRule,
@@ -16,6 +18,63 @@ use super::IntegrationDispatcher;
 
 pub const MAX_RCLONE_REFRESH_DIRS: usize = 40;
 pub const MAX_CONCURRENT_RCLONE_TARGETS: usize = 8;
+
+fn redact_rclone_secret(raw: &str, password: &str) -> String {
+    let trimmed = password.trim();
+    if trimmed.is_empty() {
+        raw.to_string()
+    } else {
+        raw.replace(trimmed, "***")
+    }
+}
+
+fn inspect_rclone_json_body(body: &str, password: &str) -> std::result::Result<(), String> {
+    if body.trim().is_empty() {
+        return Ok(());
+    }
+    let val: serde_json::Value = match serde_json::from_str(body) {
+        Ok(v) => v,
+        Err(_) => {
+            return Err(redact_rclone_secret(
+                &format!("invalid JSON: {}", truncate_body_for_log(body, 128)),
+                password,
+            ));
+        }
+    };
+    if let Some(err_msg) = val
+        .get("error")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        return Err(redact_rclone_secret(
+            &truncate_body_for_log(err_msg, 160),
+            password,
+        ));
+    }
+    if let Some(result_map) = val.get("result").and_then(|v| v.as_object()) {
+        let mut failed = Vec::new();
+        for (path, status_val) in result_map {
+            let status_str = status_val.as_str().unwrap_or_default();
+            if status_str != "OK" {
+                let detail = if status_str.is_empty() {
+                    status_val.to_string()
+                } else {
+                    status_str.to_string()
+                };
+                failed.push(format!("{}={}", path, detail));
+            }
+        }
+        if !failed.is_empty() {
+            failed.sort();
+            return Err(redact_rclone_secret(
+                &truncate_body_for_log(&failed.join(", "), 160),
+                password,
+            ));
+        }
+    }
+    Ok(())
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RcloneRefreshHint {
@@ -205,13 +264,51 @@ pub(super) async fn notify_rclone(
                             if !t_user.is_empty() {
                                 req = req.basic_auth(&t_user, Some(&t_pass));
                             }
-                            match send_measured(IntegrationTarget::Rclone, req).await {
-                                Ok(r) if r.status().is_success() => format!(
-                                    "Rclone [{}] 刷新成功 dir='{}' (recursive={}, sync={})",
-                                    t_name, dir, recursive, sync_mode
-                                ),
-                                Ok(r) => {
-                                    format!("Rclone [{}] HTTP {} dir='{}'", t_name, r.status(), dir)
+                            match send_measured_deferred(IntegrationTarget::Rclone, req).await {
+                                Ok((r, mut pending_metric)) if r.status().is_success() => {
+                                    let status = r.status();
+                                    let body = match read_bounded_text(
+                                        r,
+                                        MAX_CONTROL_RESPONSE_BYTES,
+                                    )
+                                    .await
+                                    {
+                                        Ok(text) => text,
+                                        Err(e) => {
+                                            if let Some(m) = pending_metric.take() {
+                                                m.record(classify_reqwest_error(&e));
+                                            }
+                                            return format!("Rclone [{}] 请求异常: {}", t_name, e);
+                                        }
+                                    };
+                                    if let Err(detail) = inspect_rclone_json_body(&body, &t_pass) {
+                                        if let Some(m) = pending_metric.take() {
+                                            m.record(IntegrationOutcome::AppError);
+                                        }
+                                        tracing::warn!(
+                                            target_name = %t_name,
+                                            status = status.as_u16(),
+                                            dir = %dir,
+                                            detail = %detail,
+                                            "Rclone refresh returned application error on HTTP 2xx"
+                                        );
+                                        return format!(
+                                            "Rclone [{}] 刷新失败 dir='{}' (应用层错误)",
+                                            t_name, dir
+                                        );
+                                    }
+                                    if let Some(m) = pending_metric.take() {
+                                        m.record(IntegrationOutcome::Success);
+                                    }
+                                    format!(
+                                        "Rclone [{}] 刷新成功 dir='{}' (recursive={}, sync={})",
+                                        t_name, dir, recursive, sync_mode
+                                    )
+                                }
+                                Ok((r, _)) => {
+                                    let status = r.status();
+                                    drain_and_discard(r, MAX_DRAIN_BYTES).await;
+                                    format!("Rclone [{}] HTTP {} dir='{}'", t_name, status, dir)
                                 }
                                 Err(e) => {
                                     format!("Rclone [{}] 请求异常: {}", t_name, e.without_url())
@@ -284,16 +381,24 @@ pub(super) async fn test_or_full_refresh_rclone(
     if !target.username.is_empty() {
         req = req.basic_auth(&target.username, Some(&target.password));
     }
-    let resp = send_measured(IntegrationTarget::Rclone, req)
+    let (resp, mut pending_metric) = send_measured_deferred(IntegrationTarget::Rclone, req)
         .await
         .map_err(|e| e.without_url())?;
     let status = resp.status();
-    let txt = resp.text().await.unwrap_or_default();
+    let txt = match read_bounded_text(resp, MAX_CONTROL_RESPONSE_BYTES).await {
+        Ok(text) => text,
+        Err(e) => {
+            if let Some(m) = pending_metric.take() {
+                m.record(classify_reqwest_error(&e));
+            }
+            return Err(e.into());
+        }
+    };
     if !status.is_success() {
         tracing::warn!(
             target_name = %target.name,
             status = status.as_u16(),
-            body_snippet = %truncate_body_for_log(&txt, 256),
+            body_snippet = %redact_rclone_secret(&truncate_body_for_log(&txt, 256), &target.password),
             "Rclone request returned non-success status"
         );
         bail!(
@@ -301,6 +406,21 @@ pub(super) async fn test_or_full_refresh_rclone(
             target.name,
             status.as_u16()
         );
+    }
+    if let Err(detail) = inspect_rclone_json_body(&txt, &target.password) {
+        if let Some(m) = pending_metric.take() {
+            m.record(IntegrationOutcome::AppError);
+        }
+        tracing::warn!(
+            target_name = %target.name,
+            status = status.as_u16(),
+            detail = %detail,
+            "Rclone request returned application error on HTTP 2xx"
+        );
+        bail!("Rclone [{}] 返回应用层错误", target.name);
+    }
+    if let Some(m) = pending_metric.take() {
+        m.record(IntegrationOutcome::Success);
     }
     Ok(if full_refresh {
         format!("Rclone [{}] 已触发全盘强制刷新", target.name)

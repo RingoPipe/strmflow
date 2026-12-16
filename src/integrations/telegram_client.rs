@@ -1,4 +1,8 @@
-use super::http::{normalize_base_url, send_measured, validate_target_url, IntegrationTarget};
+use super::http::{
+    classify_reqwest_error, normalize_base_url, read_bounded_text, send_measured_deferred,
+    validate_target_url, IntegrationOutcome, IntegrationTarget, PendingMeasurement,
+    MAX_CONTROL_RESPONSE_BYTES,
+};
 use super::telegram_fmt::{
     split_telegram_html_chunks, split_telegram_markdown_v2_chunks, strip_telegram_html,
     strip_telegram_markdown_v2, TELEGRAM_CAPTION_SAFE_CHARS, TELEGRAM_MESSAGE_SAFE_CHARS,
@@ -80,11 +84,18 @@ pub(crate) enum TelegramSendError {
     EntityParseFailed(String),
     ClientError(u16, String),
     Transient(String),
+    PartialDelivery(String),
 }
 
 impl TelegramSendError {
-    pub(crate) fn is_rate_limited(&self) -> bool {
-        matches!(self, Self::RateLimited { .. })
+    pub(crate) fn allows_format_fallback(&self) -> bool {
+        match self {
+            Self::EntityParseFailed(_) => true,
+            Self::ClientError(code, _) => {
+                (400..500).contains(code) && !matches!(code, 401 | 403 | 429)
+            }
+            Self::RateLimited { .. } | Self::Transient(_) | Self::PartialDelivery(_) => false,
+        }
     }
 
     pub(crate) fn into_anyhow(self) -> anyhow::Error {
@@ -100,6 +111,7 @@ impl TelegramSendError {
             Self::EntityParseFailed(d) => anyhow!("Telegram 富文本格式校验失败: {}", d),
             Self::ClientError(code, d) => anyhow!("Telegram 推送失败 (HTTP {}): {}", code, d),
             Self::Transient(d) => anyhow!("Telegram 请求异常: {}", d),
+            Self::PartialDelivery(d) => anyhow!("{}", d),
         }
     }
 }
@@ -159,6 +171,64 @@ fn classify_telegram_http_failure(
     TelegramSendError::ClientError(status.as_u16(), safe_body)
 }
 
+async fn handle_telegram_response(
+    endpoint: &str,
+    resp: reqwest::Response,
+    mut pending_metric: Option<PendingMeasurement>,
+    token: &str,
+) -> std::result::Result<(), TelegramSendError> {
+    let status = resp.status();
+    let headers = resp.headers().clone();
+    let body = match read_bounded_text(resp, MAX_CONTROL_RESPONSE_BYTES).await {
+        Ok(text) => text,
+        Err(e) => {
+            if let Some(m) = pending_metric.take() {
+                m.record(classify_reqwest_error(&e));
+            }
+            return Err(TelegramSendError::Transient(redact_bot_token(
+                &e.to_string(),
+                token,
+            )));
+        }
+    };
+    if status.is_success() {
+        if let Ok(val) = serde_json::from_str::<Value>(&body) {
+            if val.get("ok").and_then(|v| v.as_bool()) == Some(false) {
+                if let Some(m) = pending_metric.take() {
+                    m.record(IntegrationOutcome::AppError);
+                }
+                let effective_status = val
+                    .get("error_code")
+                    .and_then(|v| v.as_u64())
+                    .and_then(|c| u16::try_from(c).ok())
+                    .and_then(|c| StatusCode::from_u16(c).ok())
+                    .unwrap_or(StatusCode::BAD_REQUEST);
+                let err = classify_telegram_http_failure(effective_status, &headers, &body, token);
+                tracing::warn!(
+                    endpoint,
+                    http_status = status.as_u16(),
+                    error_code = effective_status.as_u16(),
+                    body_snippet = %redact_bot_token(&truncate_body_for_log(&body, 256), token),
+                    "Telegram API returned ok=false on HTTP 2xx"
+                );
+                return Err(err);
+            }
+        }
+        if let Some(m) = pending_metric.take() {
+            m.record(IntegrationOutcome::Success);
+        }
+        return Ok(());
+    }
+    let err = classify_telegram_http_failure(status, &headers, &body, token);
+    tracing::warn!(
+        endpoint,
+        status = status.as_u16(),
+        body_snippet = %redact_bot_token(&truncate_body_for_log(&body, 256), token),
+        "Telegram API returned non-success status"
+    );
+    Err(err)
+}
+
 async fn post_telegram_message_once(
     client: &Client,
     url: &str,
@@ -192,24 +262,12 @@ async fn post_telegram_message_once(
         .post(url)
         .timeout(Duration::from_secs(20))
         .json(&payload);
-    let resp = send_measured(IntegrationTarget::Telegram, req)
+    let (resp, pending_metric) = send_measured_deferred(IntegrationTarget::Telegram, req)
         .await
         .map_err(|e| {
             TelegramSendError::Transient(redact_bot_token(&e.without_url().to_string(), token))
         })?;
-    let status = resp.status();
-    let headers = resp.headers().clone();
-    let body = resp.text().await.unwrap_or_default();
-    if status.is_success() {
-        return Ok(());
-    }
-    let err = classify_telegram_http_failure(status, &headers, &body, token);
-    tracing::warn!(
-        status = status.as_u16(),
-        body_snippet = %redact_bot_token(&truncate_body_for_log(&body, 256), token),
-        "Telegram sendMessage returned non-success status"
-    );
-    Err(err)
+    handle_telegram_response("sendMessage", resp, pending_metric, token).await
 }
 
 async fn send_message_with_retry(
@@ -413,24 +471,12 @@ async fn post_telegram_photo_once(
             format!("multipart/form-data; boundary={}", boundary),
         )
         .body(multipart_body);
-    let resp = send_measured(IntegrationTarget::Telegram, req)
+    let (resp, pending_metric) = send_measured_deferred(IntegrationTarget::Telegram, req)
         .await
         .map_err(|e| {
             TelegramSendError::Transient(redact_bot_token(&e.without_url().to_string(), token))
         })?;
-    let status = resp.status();
-    let headers = resp.headers().clone();
-    let body = resp.text().await.unwrap_or_default();
-    if status.is_success() {
-        return Ok(());
-    }
-    let err = classify_telegram_http_failure(status, &headers, &body, token);
-    tracing::warn!(
-        status = status.as_u16(),
-        body_snippet = %redact_bot_token(&truncate_body_for_log(&body, 256), token),
-        "Telegram sendPhoto returned non-success status"
-    );
-    Err(err)
+    handle_telegram_response("sendPhoto", resp, pending_metric, token).await
 }
 
 pub(crate) async fn send_telegram_rich_photo(
@@ -545,7 +591,7 @@ pub(crate) async fn send_telegram_rich_photo(
             } else {
                 None
             };
-            let _ = send_message_with_retry(
+            if let Err(err) = send_message_with_retry(
                 client,
                 &msg_url,
                 token,
@@ -554,7 +600,18 @@ pub(crate) async fn send_telegram_rich_photo(
                 photo.parse_mode,
                 markup,
             )
-            .await;
+            .await
+            {
+                tracing::warn!(
+                    chunk_index = idx,
+                    total_chunks = chunks.len(),
+                    error = ?err,
+                    "Telegram sendPhoto overflow continuation chunk failed"
+                );
+                return Err(TelegramSendError::PartialDelivery(
+                    err.into_anyhow().to_string(),
+                ));
+            }
         }
     }
 
@@ -750,24 +807,12 @@ async fn post_telegram_rich_document_once(
             .json(&payload)
     };
 
-    let resp = send_measured(IntegrationTarget::Telegram, req)
+    let (resp, pending_metric) = send_measured_deferred(IntegrationTarget::Telegram, req)
         .await
         .map_err(|e| {
             TelegramSendError::Transient(redact_bot_token(&e.without_url().to_string(), token))
         })?;
-    let status = resp.status();
-    let headers = resp.headers().clone();
-    let body = resp.text().await.unwrap_or_default();
-    if status.is_success() {
-        return Ok(());
-    }
-    let err = classify_telegram_http_failure(status, &headers, &body, token);
-    tracing::warn!(
-        status = status.as_u16(),
-        body_snippet = %redact_bot_token(&truncate_body_for_log(&body, 256), token),
-        "Telegram sendRichMessage returned non-success status"
-    );
-    Err(err)
+    handle_telegram_response("sendRichMessage", resp, pending_metric, token).await
 }
 
 pub(crate) async fn send_telegram_rich_document(

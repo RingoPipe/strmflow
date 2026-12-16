@@ -11,7 +11,10 @@ use reqwest::Client;
 use std::time::Duration;
 
 use super::emby_dashboard::fetch_cached_image_url;
-use super::http::{attach_custom_headers, send_measured, validate_target_url, IntegrationTarget};
+use super::http::{
+    attach_custom_headers, drain_and_discard, read_bounded_text, send_measured,
+    validate_target_url, IntegrationTarget, MAX_CONTROL_RESPONSE_BYTES, MAX_DRAIN_BYTES,
+};
 use super::telegram_client::{
     send_telegram_rich_document, send_telegram_rich_message, send_telegram_rich_photo,
     TelegramPhotoPayload, TelegramRichDocumentPayload,
@@ -361,7 +364,7 @@ pub(super) async fn broadcast_notification(
             };
             match send_telegram_rich_document(dispatcher, cli, tg, category, &doc).await {
                 Ok(m) => return Some(m),
-                Err(err) if err.is_rate_limited() => {
+                Err(err) if !err.allows_format_fallback() => {
                     return Some(format!("Telegram 发送失败: {}", err.into_anyhow()));
                 }
                 Err(err) => {
@@ -519,7 +522,7 @@ pub(super) async fn broadcast_sync_notification(
             };
             match send_telegram_rich_document(dispatcher, cli, tg, category, &doc).await {
                 Ok(m) => return Some(m),
-                Err(err) if err.is_rate_limited() => {
+                Err(err) if !err.allows_format_fallback() => {
                     return Some(format!("Telegram 发送失败: {}", err.into_anyhow()));
                 }
                 Err(err) => {
@@ -686,7 +689,7 @@ pub(super) async fn broadcast_emby_media_notification(
             };
             match send_telegram_rich_document(dispatcher, cli, tg, "emby_event", &doc).await {
                 Ok(m) => return Some(m),
-                Err(err) if err.is_rate_limited() => {
+                Err(err) if !err.allows_format_fallback() => {
                     return Some(format!("Telegram 发送失败: {}", err.into_anyhow()));
                 }
                 Err(err) => {
@@ -728,8 +731,8 @@ pub(super) async fn broadcast_emby_media_notification(
             .await
             {
                 Ok(m) => return Some(m),
-                Err(err) if err.is_rate_limited() => {
-                    // Never fall back to sendMessage on HTTP 429 rate-limiting.
+                Err(err) if !err.allows_format_fallback() => {
+                    // Never fall back to sendMessage on rate-limiting or transient transport errors.
                     return Some(format!("Telegram 发送失败: {}", err.into_anyhow()));
                 }
                 Err(err) => {
@@ -809,7 +812,7 @@ pub(super) async fn send_telegram_test(
         };
         match send_telegram_rich_document(dispatcher, client, tg, "test", &doc).await {
             Ok(m) => return Ok(m),
-            Err(err) if err.is_rate_limited() => return Err(err.into_anyhow()),
+            Err(err) if !err.allows_format_fallback() => return Err(err.into_anyhow()),
             Err(err) => {
                 tracing::warn!(
                     error = %err.into_anyhow(),
@@ -886,7 +889,7 @@ pub(super) async fn send_telegram_studio_test(
                     .await
                 {
                     Ok(m) => return Ok(format!("{}（{} · Rich）", m, sample.label)),
-                    Err(err) if err.is_rate_limited() => return Err(err.into_anyhow()),
+                    Err(err) if !err.allows_format_fallback() => return Err(err.into_anyhow()),
                     Err(err) => {
                         tracing::warn!(
                             error = %err.into_anyhow(),
@@ -993,7 +996,7 @@ pub(super) async fn send_telegram_studio_test(
                     .await
                 {
                     Ok(m) => return Ok(format!("{}（{} · Rich）", m, sample.label)),
-                    Err(err) if err.is_rate_limited() => return Err(err.into_anyhow()),
+                    Err(err) if !err.allows_format_fallback() => return Err(err.into_anyhow()),
                     Err(err) => {
                         tracing::warn!(
                             error = %err.into_anyhow(),
@@ -1019,7 +1022,7 @@ pub(super) async fn send_telegram_studio_test(
                                 Ok(m) => {
                                     return Ok(format!("{}（{} · 已降级图文）", m, sample.label))
                                 }
-                                Err(photo_err) if photo_err.is_rate_limited() => {
+                                Err(photo_err) if !photo_err.allows_format_fallback() => {
                                     return Err(photo_err.into_anyhow());
                                 }
                                 Err(photo_err) => {
@@ -1069,7 +1072,7 @@ pub(super) async fn send_telegram_studio_test(
                 .await
                 {
                     Ok(m) => return Ok(format!("{}（{} · 普通图文）", m, sample.label)),
-                    Err(err) if err.is_rate_limited() => return Err(err.into_anyhow()),
+                    Err(err) if !err.allows_format_fallback() => return Err(err.into_anyhow()),
                     Err(err) => {
                         tracing::warn!(
                             error = %err.into_anyhow(),
@@ -1114,7 +1117,7 @@ pub(super) async fn send_telegram_studio_test(
                     .await
                 {
                     Ok(m) => return Ok(format!("{}（{} · Rich）", m, sample.label)),
-                    Err(err) if err.is_rate_limited() => return Err(err.into_anyhow()),
+                    Err(err) if !err.allows_format_fallback() => return Err(err.into_anyhow()),
                     Err(err) => {
                         tracing::warn!(
                             error = %err.into_anyhow(),
@@ -1218,7 +1221,9 @@ pub(super) async fn send_custom_notify(
         .map_err(|e| e.without_url())?;
     let status = r.status();
     if !status.is_success() {
-        let body = r.text().await.unwrap_or_default();
+        let body = read_bounded_text(r, MAX_CONTROL_RESPONSE_BYTES)
+            .await
+            .unwrap_or_default();
         tracing::warn!(
             channel_name = %cm.name,
             status = status.as_u16(),
@@ -1231,5 +1236,6 @@ pub(super) async fn send_custom_notify(
             status.as_u16()
         );
     }
+    drain_and_discard(r, MAX_DRAIN_BYTES).await;
     Ok(format!("{} 推送成功", cm.name))
 }
