@@ -29,7 +29,7 @@ describe('Modal', () => {
     const dialog = screen.getByRole('dialog', { name: '编辑同步配置' });
     expect(dialog).toBeInTheDocument();
     expect(dialog).toHaveAttribute('aria-modal', 'true');
-    expect(dialog).toHaveClass('max-w-lg');
+    expect(dialog).toHaveClass('max-w-lg', 'rounded-xl');
     expect(screen.getByRole('heading', { level: 3, name: '编辑同步配置' })).toBeInTheDocument();
     expect(screen.getByText('弹窗正文内容')).toBeInTheDocument();
     expect(screen.getByRole('button', { name: '保存配置' })).toBeInTheDocument();
@@ -305,6 +305,7 @@ describe('Modal', () => {
         title="模板工作台"
         subtitle="实时同步 · 增量变更"
         headerIcon={<span data-testid="modal-header-icon">icon</span>}
+        radiusCls="rounded-none sm:rounded-2xl"
         contentClassName="studio-custom-content"
         bodyClassName="studio-custom-body"
         footerClassName="studio-custom-footer"
@@ -321,7 +322,8 @@ describe('Modal', () => {
     );
 
     const dialog = screen.getByRole('dialog', { name: '模板工作台' });
-    expect(dialog).toHaveClass('studio-custom-content');
+    expect(dialog).toHaveClass('rounded-none', 'sm:rounded-2xl', 'studio-custom-content');
+    expect(dialog).not.toHaveClass('rounded-xl');
     expect(screen.getByTestId('modal-header-icon')).toBeInTheDocument();
     expect(screen.getByText('实时同步 · 增量变更')).toBeInTheDocument();
     expect(screen.getByTestId('studio-body-child').parentElement).toHaveClass('studio-custom-body');

@@ -332,6 +332,49 @@ describe('TelegramTemplateStudioModal', () => {
     expect(editor.value).toBe('\n<b>line2</b>');
   });
 
+  it('handles indentSelection edge cases: no-op outdent, trailing newline selection, and single-line without newline', () => {
+    render(
+      <TelegramTemplateStudioModal
+        open
+        event="realtime_strm"
+        initialTab="standard"
+        telegramConfig={makeTelegramConfig()}
+        onApply={vi.fn()}
+        onClose={vi.fn()}
+      />
+    );
+
+    const editor = screen.getByRole('textbox', {
+      name: '普通消息 HTML 源码',
+    }) as HTMLTextAreaElement;
+
+    // Single-line template without '\n': cursor mid-line, outdent no-op (totalDelta === 0), indent, and tab outdent
+    fireEvent.change(editor, { target: { value: '<b>single</b>' } });
+    editor.focus();
+    editor.setSelectionRange(3, 3);
+    fireEvent.keyDown(editor, { key: '[', ctrlKey: true });
+    expect(editor.value).toBe('<b>single</b>');
+
+    editor.setSelectionRange(3, 3);
+    fireEvent.keyDown(editor, { key: ']', ctrlKey: true });
+    expect(editor.value).toBe('  <b>single</b>');
+
+    fireEvent.change(editor, { target: { value: '\t<b>tab</b>' } });
+    editor.setSelectionRange(2, 2);
+    fireEvent.keyDown(editor, { key: '[', ctrlKey: true });
+    expect(editor.value).toBe('<b>tab</b>');
+
+    // Trailing newline selection: only the first line before '\n' is indented/outdented
+    fireEvent.change(editor, { target: { value: '<b>line1</b>\n<i>line2</i>' } });
+    editor.setSelectionRange(0, '<b>line1</b>\n'.length);
+    fireEvent.keyDown(editor, { key: ']', ctrlKey: true });
+    expect(editor.value).toBe('  <b>line1</b>\n<i>line2</i>');
+
+    editor.setSelectionRange(0, '  <b>line1</b>\n'.length);
+    fireEvent.keyDown(editor, { key: '[', ctrlKey: true });
+    expect(editor.value).toBe('<b>line1</b>\n<i>line2</i>');
+  });
+
   it('portals variable menu inside the modal dialog and keeps focus in the editor after inserting a variable', async () => {
     const user = userEvent.setup();
 

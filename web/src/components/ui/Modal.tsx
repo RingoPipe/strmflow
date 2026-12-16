@@ -23,6 +23,7 @@ export function Modal({
   headerIcon,
   widthCls = 'max-w-3xl',
   heightCls = '',
+  radiusCls = 'rounded-xl',
   contentClassName = '',
   bodyClassName = 'flex-1 min-w-0 min-h-0 overflow-y-auto overflow-x-hidden [scrollbar-gutter:stable] overscroll-contain p-4 sm:p-5',
   footerClassName = 'shrink-0 flex flex-wrap items-center justify-end gap-2 px-4 sm:px-5 py-3 border-t border-slate-200/80 dark:border-zinc-800/90 bg-surface-subtle/75',
@@ -42,6 +43,7 @@ export function Modal({
   headerIcon?: React.ReactNode;
   widthCls?: string;
   heightCls?: string;
+  radiusCls?: string;
   contentClassName?: string;
   bodyClassName?: string;
   footerClassName?: string;
@@ -173,7 +175,7 @@ export function Modal({
               event.preventDefault();
               requestClose();
             }}
-            className={`w-full ${widthCls} ${heightCls} max-h-[calc(100dvh-1rem-env(safe-area-inset-top,0px)-env(safe-area-inset-bottom,0px))] sm:max-h-[90dvh] flex flex-col rounded-xl border border-slate-200/90 dark:border-zinc-800 surface-elevated text-slate-900 dark:text-zinc-100 shadow-modal overflow-hidden focus:outline-none data-[state=open]:animate-modal-content-in data-[state=closed]:animate-modal-content-out ${contentClassName}`.trim()}
+            className={`w-full ${widthCls} ${heightCls} max-h-[calc(100dvh-1rem-env(safe-area-inset-top,0px)-env(safe-area-inset-bottom,0px))] sm:max-h-[90dvh] flex flex-col ${radiusCls} border border-slate-200/90 dark:border-zinc-800 surface-elevated text-slate-900 dark:text-zinc-100 shadow-modal overflow-hidden focus:outline-none data-[state=open]:animate-modal-content-in data-[state=closed]:animate-modal-content-out ${contentClassName}`.trim()}
           >
             <div className="shrink-0 flex items-center justify-between gap-2 px-4 sm:px-5 py-3 sm:py-3.5 border-b border-slate-200/80 dark:border-zinc-800/90">
               {headerIcon || subtitle ? (
