@@ -3,32 +3,21 @@ use super::super::types::{FmEntry, FmOpResult, FmTransferReq};
 use super::super::{
     ensure_cloud_item_mutable_in_drive, ensure_cloud_node_belongs_to_drive, notify_rclone_paths,
     resolve_cloud_folder_in_drive, resolve_drive_writable_pool_or_err, validate_cloud_id,
+    CloudWritePool,
 };
 use super::cloud_copy::copy_cloud_items_batch;
 use crate::db::CloudTransferDbBatch;
 use crate::engine::SyncCoordinator;
-use crate::gdrive::PoolCallCtx;
 use crate::integrations::RcloneRefreshHint;
-use crate::models::{CloudNode, DriveRecord, GoogleAccount, PoolScheduleStrategy};
+use crate::models::{CloudNode, DriveRecord};
 use anyhow::{anyhow, bail, Result};
 use futures::stream::{self, StreamExt};
 use std::collections::{HashMap, HashSet};
-use std::sync::Arc;
-use tokio::sync::Semaphore;
-
-#[derive(Clone)]
-pub(super) struct WritablePool {
-    pub(super) drive_id: String,
-    pub(super) accts: Vec<GoogleAccount>,
-    pub(super) pool_key: String,
-    pub(super) strategy: PoolScheduleStrategy,
-    pub(super) cooldown_secs: u64,
-}
 
 pub(super) struct CloudTransferContext {
     pub(super) dst_drive: DriveRecord,
-    pub(super) dst_write_pool: WritablePool,
-    pub(super) src_trash_pool: Option<WritablePool>,
+    pub(super) dst_write_pool: CloudWritePool,
+    pub(super) src_trash_pool: Option<CloudWritePool>,
     pub(super) dst_fid: String,
     pub(super) same_drive: bool,
 }
@@ -54,12 +43,19 @@ pub(super) async fn mkdir_cloud(
             Ok((drive, acc, pid))
         })
         .await?;
-    let (write_accts, _, _, _) =
+    let write_pool =
         resolve_drive_writable_pool_or_err(coord, &drive, &acc, false, "创建云端文件夹").await?;
-    let write_acc = &write_accts[0];
     let node = coord
         .gdrive
-        .create_folder(write_acc, &drive.drive_id, &pid, &name)
+        .create_folder_pooled(
+            &write_pool.accts,
+            &write_pool.pool_key,
+            write_pool.strategy,
+            write_pool.cooldown_secs,
+            &write_pool.drive_id,
+            &pid,
+            &name,
+        )
         .await?;
     let reconciled = coord
         .reconcile_drive_after_cloud_mutation(&drive.drive_id, "FileManagerMkdir", 1)
@@ -139,34 +135,42 @@ pub(super) async fn delete_cloud_items(
             Ok((drive, acc, item_meta))
         })
         .await?;
-    let (write_pool, _, _, _) =
+    let write_pool =
         resolve_drive_writable_pool_or_err(coord, &drive, &acc, true, "删除云端文件").await?;
-    let streams =
-        crate::gdrive::auto_cloud_write_streams(write_pool.len(), 0).min(item_meta.len().max(1));
-    let sem = Arc::new(Semaphore::new(streams));
-    let write_pool = Arc::new(write_pool);
+    let streams = crate::gdrive::auto_cloud_write_streams(write_pool.accts.len(), 0)
+        .min(item_meta.len())
+        .max(1);
 
-    let mut handles = Vec::with_capacity(item_meta.len());
-    for (idx, (node_owned, old_p)) in item_meta.into_iter().enumerate() {
-        let permit = sem.clone().acquire_owned().await?;
-        let gdrive = coord.gdrive.clone();
-        let w_acc = write_pool[idx % write_pool.len()].clone();
-        handles.push(tokio::spawn(async move {
-            let _permit = permit;
-            let id_owned = node_owned.id.clone();
-            match gdrive.trash_file(&w_acc, &id_owned).await {
-                Ok(_) => Ok((node_owned, old_p)),
-                Err(e) => Err(format!("回收 '{}' 失败: {}", id_owned, e)),
+    let mut trash_stream = stream::iter(item_meta)
+        .map(|(node_owned, old_p)| {
+            let write_pool = &write_pool;
+            async move {
+                let id_owned = node_owned.id.clone();
+                match coord
+                    .gdrive
+                    .trash_file_pooled(
+                        &write_pool.accts,
+                        &write_pool.pool_key,
+                        write_pool.strategy,
+                        write_pool.cooldown_secs,
+                        &write_pool.drive_id,
+                        &id_owned,
+                    )
+                    .await
+                {
+                    Ok(_) => Ok((node_owned, old_p)),
+                    Err(e) => Err(format!("回收 '{}' 失败: {}", id_owned, e)),
+                }
             }
-        }));
-    }
+        })
+        .buffer_unordered(streams);
 
     let mut hints = Vec::new();
     let mut deleted_dir_ids = Vec::new();
     let mut deleted_file_ids = Vec::new();
-    for h in handles {
-        match h.await {
-            Ok(Ok((node, old_p))) => {
+    while let Some(res) = trash_stream.next().await {
+        match res {
+            Ok((node, old_p)) => {
                 if node.is_dir {
                     deleted_dir_ids.push(node.id.clone());
                 } else {
@@ -184,13 +188,9 @@ pub(super) async fn delete_cloud_items(
                 }
                 out.succeeded += 1;
             }
-            Ok(Err(e)) => {
-                out.failed += 1;
-                out.errors.push(e);
-            }
             Err(e) => {
                 out.failed += 1;
-                out.errors.push(format!("回收任务异常: {}", e));
+                out.errors.push(e);
             }
         }
     }
@@ -284,22 +284,14 @@ async fn resolve_cloud_transfer_context(
     } else {
         "复制云端文件"
     };
-    let (dst_write_accts, dst_pool_key, dst_strategy, dst_cooldown_secs) =
-        resolve_drive_writable_pool_or_err(
-            coord,
-            &dst_drive,
-            &dst_acc,
-            dst_require_trash_move,
-            action_desc,
-        )
-        .await?;
-    let dst_write_pool = WritablePool {
-        drive_id: dst_drive.drive_id.clone(),
-        accts: dst_write_accts,
-        pool_key: dst_pool_key,
-        strategy: dst_strategy,
-        cooldown_secs: dst_cooldown_secs,
-    };
+    let dst_write_pool = resolve_drive_writable_pool_or_err(
+        coord,
+        &dst_drive,
+        &dst_acc,
+        dst_require_trash_move,
+        action_desc,
+    )
+    .await?;
 
     let src_trash_pool = if !mutates_source {
         None
@@ -307,16 +299,10 @@ async fn resolve_cloud_transfer_context(
         Some(dst_write_pool.clone())
     } else {
         let (src_drive, src_acc) = src_pair.ok_or_else(|| anyhow!("源网盘不存在"))?;
-        let (src_write_accts, src_pool_key, src_strategy, src_cooldown_secs) =
+        Some(
             resolve_drive_writable_pool_or_err(coord, &src_drive, &src_acc, true, "删除源云端文件")
-                .await?;
-        Some(WritablePool {
-            drive_id: src_drive.drive_id.clone(),
-            accts: src_write_accts,
-            pool_key: src_pool_key,
-            strategy: src_strategy,
-            cooldown_secs: src_cooldown_secs,
-        })
+                .await?,
+        )
     };
     Ok(CloudTransferContext {
         dst_drive,
@@ -420,12 +406,7 @@ async fn move_cloud_items_same_drive_batch(
     let max_streams =
         crate::gdrive::auto_cloud_write_streams(ctx.dst_write_pool.accts.len(), 0).max(1);
     let concurrency = max_streams.min(move_jobs.len()).max(1);
-    let pool_ctx = PoolCallCtx {
-        candidates: &ctx.dst_write_pool.accts,
-        pool_key: &ctx.dst_write_pool.pool_key,
-        strategy: ctx.dst_write_pool.strategy,
-        cooldown_base_secs: ctx.dst_write_pool.cooldown_secs,
-    };
+    let pool_ctx = ctx.dst_write_pool.call_ctx();
 
     let mut move_stream = stream::iter(move_jobs)
         .map(|(node, old_p)| async move {
@@ -561,7 +542,7 @@ pub(super) async fn transfer_cloud_to_cloud(
 mod tests {
     use super::*;
     use crate::db::Database;
-    use crate::models::{AccountPool, GoogleAuthType};
+    use crate::models::{AccountPool, GoogleAccount, GoogleAuthType, PoolScheduleStrategy};
     use axum::{
         extract::Path as AxumPath,
         http::{HeaderMap, StatusCode},
@@ -570,6 +551,7 @@ mod tests {
     };
     use parking_lot::Mutex;
     use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Arc;
     use std::time::Duration;
 
     #[tokio::test]
