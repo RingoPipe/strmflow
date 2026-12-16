@@ -157,7 +157,7 @@ describe('Config panels draft tracking, sticky bar, discard, and JSON backup res
     );
     const notifySaveBtn = screen.getByRole('button', { name: /保存配置/ });
     expect(notifySaveBtn).toBeDisabled();
-    const chatIdInput = screen.getByLabelText(/Chat ID/);
+    const chatIdInput = await screen.findByLabelText(/Chat ID/);
     await user.type(chatIdInput, '-100999');
     expect(notifySaveBtn).toBeEnabled();
     const notifyBar = screen.getByRole('region', { name: '未保存修改操作栏' });
