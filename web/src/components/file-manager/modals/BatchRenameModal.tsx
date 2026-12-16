@@ -50,6 +50,22 @@ export function BatchRenameModal({
       open={open}
       title={`智能批量重命名（已选 ${items.length} 项 · ${medium === 'gdrive' ? 'Google Drive' : '本地文件'}）`}
       widthCls="max-w-4xl"
+      heightCls="sm:h-[min(680px,84dvh)]"
+      subheader={
+        <UnderlineTabs
+          ariaLabel="批量重命名规则模式"
+          idPrefix={tabsPrefix}
+          active={ruleState.mode}
+          onChange={(nextMode) => setRuleField('mode', nextMode)}
+          tabs={[
+            { key: 'episode', label: '剧集智能格式化' },
+            { key: 'template', label: '积木模板' },
+            { key: 'replace', label: '查找替换 / 正则' },
+            { key: 'affix', label: '前后缀与裁剪' },
+            { key: 'sequence', label: '序号重排' },
+          ]}
+        />
+      }
       onClose={onClose}
       footer={
         <div className="flex w-full flex-wrap items-center justify-between gap-2">
@@ -93,20 +109,6 @@ export function BatchRenameModal({
       }
     >
       <div className="space-y-4">
-        <UnderlineTabs
-          ariaLabel="批量重命名规则模式"
-          idPrefix={tabsPrefix}
-          active={ruleState.mode}
-          onChange={(nextMode) => setRuleField('mode', nextMode)}
-          tabs={[
-            { key: 'episode', label: '剧集智能格式化' },
-            { key: 'template', label: '积木模板' },
-            { key: 'replace', label: '查找替换 / 正则' },
-            { key: 'affix', label: '前后缀与裁剪' },
-            { key: 'sequence', label: '序号重排' },
-          ]}
-        />
-
         <TabPanel
           id={`${tabsPrefix}-panel-${ruleState.mode}`}
           labelledBy={`${tabsPrefix}-tab-${ruleState.mode}`}

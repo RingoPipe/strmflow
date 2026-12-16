@@ -458,4 +458,30 @@ describe('LazyModalPresence', () => {
     expect(screen.getByLabelText('审计备注')).toHaveValue('pool:p1');
     expect(onDataMount).toHaveBeenCalledTimes(2);
   });
+
+  it('applies heightCls and renders subheader outside the scrollable body with stable scrollbar gutter', () => {
+    render(
+      <Modal
+        open
+        title="多标签弹窗"
+        heightCls="sm:h-[min(640px,82dvh)]"
+        subheader={<div data-testid="pinned-tabs">Tab Strip</div>}
+        onClose={vi.fn()}
+      >
+        <div data-testid="scroll-body-child">Body</div>
+      </Modal>
+    );
+
+    const dialog = screen.getByRole('dialog', { name: '多标签弹窗' });
+    expect(dialog).toHaveClass('sm:h-[min(640px,82dvh)]');
+    const subheader = screen.getByTestId('pinned-tabs');
+    const bodyChild = screen.getByTestId('scroll-body-child');
+    const scrollBody = bodyChild.parentElement;
+    expect(scrollBody).toHaveClass(
+      'overflow-y-auto',
+      '[scrollbar-gutter:stable]',
+      'overscroll-contain'
+    );
+    expect(scrollBody?.contains(subheader)).toBe(false);
+  });
 });

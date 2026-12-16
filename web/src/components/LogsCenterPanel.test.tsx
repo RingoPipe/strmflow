@@ -365,7 +365,7 @@ describe('LogsCenterPanel ARIA live log and execution record tabs', () => {
     const firstRow = logRegion.querySelector('[data-index]');
     expect(firstRow).not.toBeNull();
     const timestampSpan = firstRow?.querySelector('span');
-    expect(timestampSpan).toHaveClass('text-slate-400');
+    expect(timestampSpan).toHaveClass('text-slate-600', 'dark:text-slate-400');
     expect(timestampSpan).not.toHaveClass('text-slate-500');
 
     // Switch to chronological order -> enables auto-scroll lock

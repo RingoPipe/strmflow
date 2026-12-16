@@ -72,9 +72,16 @@ export function UnderlineTabs<T extends string>({
   }, [active, measureIndicator]);
 
   useEffect(() => {
+    const listEl = listRef.current;
     const activeEl = triggerRefs.current.get(active);
-    if (activeEl && typeof activeEl.scrollIntoView === 'function') {
-      activeEl.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+    if (!listEl || !activeEl) return;
+    if (listEl.scrollWidth <= listEl.clientWidth) return;
+    const itemLeft = activeEl.offsetLeft;
+    const itemRight = itemLeft + activeEl.offsetWidth;
+    if (itemLeft < listEl.scrollLeft) {
+      listEl.scrollLeft = itemLeft;
+    } else if (itemRight > listEl.scrollLeft + listEl.clientWidth) {
+      listEl.scrollLeft = itemRight - listEl.clientWidth;
     }
   }, [active]);
 

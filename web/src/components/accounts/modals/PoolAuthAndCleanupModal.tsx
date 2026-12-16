@@ -123,14 +123,8 @@ export function PoolAuthAndCleanupModal({
       open={open}
       title={`号池授权与全链路清理 · ${pool.name}`}
       widthCls="max-w-5xl"
-      onClose={() => !busy && onClose()}
-      footer={
-        <button type="button" disabled={busy} onClick={onClose} className={btnSecondaryCls}>
-          关闭
-        </button>
-      }
-    >
-      <div className="space-y-4">
+      heightCls="sm:h-[min(640px,82dvh)]"
+      subheader={
         <UnderlineTabs
           ariaLabel="号池授权与清理视图"
           idPrefix={tabsPrefix}
@@ -143,7 +137,15 @@ export function PoolAuthAndCleanupModal({
             { key: 'cleanup', label: '全链路安全清理（授权 / 群组 / SA / 本地）' },
           ]}
         />
-
+      }
+      onClose={() => !busy && onClose()}
+      footer={
+        <button type="button" disabled={busy} onClick={onClose} className={btnSecondaryCls}>
+          关闭
+        </button>
+      }
+    >
+      <div className="space-y-4">
         <TabPanel id={`${tabsPrefix}-panel-${tab}`} labelledBy={`${tabsPrefix}-tab-${tab}`}>
           {tab === 'grant' ? (
             <div className="space-y-3">
