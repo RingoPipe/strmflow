@@ -180,7 +180,7 @@ mod tests {
     }
 
     #[test]
-    fn test_sync_task_legacy_empty_and_unknown_enum_defaults() {
+    fn test_sync_task_legacy_empty_defaults_and_rejects_unknown_enums() {
         let task: SyncTask =
             serde_json::from_str("{}").expect("empty SyncTask JSON should deserialize");
         assert!(task.enabled);
@@ -192,23 +192,23 @@ mod tests {
         assert_eq!(task.max_delete_count, 200);
         assert!((task.max_delete_ratio - 0.15).abs() < f64::EPSILON);
 
-        let unknown_enums_raw = r#"{
-            "id": "legacy-task",
-            "name": "Legacy",
-            "strm_mode": "future_mode",
-            "cloud_link_type": "future_link",
-            "meta_download_source": "future_source",
-            "conflict_policy": "future_conflict",
-            "local_only_policy": "future_local_policy"
-        }"#;
-        let parsed: SyncTask = serde_json::from_str(unknown_enums_raw)
-            .expect("SyncTask with unknown enum values should deserialize to defaults");
-        assert_eq!(parsed.id, "legacy-task");
-        assert_eq!(parsed.strm_mode, StrmMode::Cloud);
-        assert_eq!(parsed.cloud_link_type, CloudLinkType::Cd2);
-        assert_eq!(parsed.meta_download_source, MetaDownloadSource::DriveApi);
-        assert_eq!(parsed.conflict_policy, MetaConflictPolicy::KeepLocal);
-        assert_eq!(parsed.local_only_policy, MetaLocalOnlyPolicy::KeepLocal);
+        for bad_payload in [
+            r#"{"strm_mode":"future_mode"}"#,
+            r#"{"cloud_link_type":"future_link"}"#,
+            r#"{"meta_download_source":"future_source"}"#,
+            r#"{"conflict_policy":"future_conflict"}"#,
+            r#"{"local_only_policy":"future_local_policy"}"#,
+        ] {
+            assert!(
+                serde_json::from_str::<SyncTask>(bad_payload).is_err(),
+                "unknown enum variant in {bad_payload} must be rejected instead of coerced"
+            );
+        }
+
+        assert!(
+            serde_json::from_str::<PendingApprovalBatch>(r#"{"kind":"unknown_kind"}"#).is_err(),
+            "unknown ApprovalBatchKind variant must be rejected instead of coerced"
+        );
     }
 
     #[test]

@@ -67,7 +67,6 @@ pub struct CloudNode {
 pub enum StrmMode {
     Local,
     #[default]
-    #[serde(other)]
     Cloud,
 }
 
@@ -78,7 +77,6 @@ pub enum CloudLinkType {
     FastembyRedia,
     Custom,
     #[default]
-    #[serde(other)]
     Cd2,
 }
 
@@ -87,7 +85,6 @@ pub enum CloudLinkType {
 pub enum MetaDownloadSource {
     LocalMount,
     #[default]
-    #[serde(other)]
     DriveApi,
 }
 
@@ -98,7 +95,6 @@ pub enum MetaConflictPolicy {
     LocalUpload,
     NewerWins,
     #[default]
-    #[serde(other)]
     KeepLocal,
 }
 
@@ -109,7 +105,6 @@ pub enum MetaLocalOnlyPolicy {
     KeepUnlessCloudDeleted,
     UploadToCloud,
     #[default]
-    #[serde(other)]
     KeepLocal,
 }
 
@@ -384,7 +379,6 @@ pub struct DownstreamChangeEvent {
 pub enum ApprovalBatchKind {
     OversizedMeta,
     #[default]
-    #[serde(other)]
     DeleteCircuitBreaker,
 }
 

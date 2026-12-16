@@ -383,7 +383,7 @@ fn test_cleanup_delete_accounts_tx_preserves_unparsed_account_pool_links() {
 }
 
 #[test]
-fn test_get_overview_counts_matches_list_queries_with_unparsed_rows() {
+fn test_get_overview_counts_uses_sql_aggregates_without_deserializing_corrupt_rows() {
     let tmp = TempDir::new().unwrap();
     let db = Database::open(&tmp.path().join("overview_unparsed.db")).unwrap();
     let bdb = db.blocking();
@@ -414,20 +414,25 @@ fn test_get_overview_counts_matches_list_queries_with_unparsed_rows() {
         .unwrap();
     }
 
-    let counts = bdb.get_overview_counts().unwrap();
-    let accounts = bdb.list_accounts().unwrap();
-    let tasks = bdb.list_tasks().unwrap();
-    let approvals = bdb.list_pending_approvals().unwrap();
+    let buf = CaptureBuf::default();
+    let subscriber = tracing_subscriber::registry()
+        .with(EnvFilter::new("warn"))
+        .with(
+            tracing_subscriber::fmt::layer()
+                .json()
+                .with_writer(buf.clone()),
+        );
+    let _guard = tracing::subscriber::set_default(subscriber);
 
-    assert_eq!(counts.total_accounts, accounts.len());
-    assert_eq!(counts.total_accounts, 2);
-    assert_eq!(counts.total_tasks, tasks.len());
-    assert_eq!(counts.total_tasks, 2);
-    assert_eq!(
-        counts.enabled_tasks,
-        tasks.iter().filter(|t| t.enabled).count()
-    );
+    let counts = bdb.get_overview_counts().unwrap();
+    let logs = String::from_utf8(buf.0.lock().clone()).unwrap();
+
+    assert_eq!(counts.total_accounts, 3);
+    assert_eq!(counts.total_tasks, 3);
     assert_eq!(counts.enabled_tasks, 1);
-    assert_eq!(counts.pending_approvals, approvals.len());
-    assert_eq!(counts.pending_approvals, 1);
+    assert_eq!(counts.pending_approvals, 2);
+    assert!(
+        logs.trim().is_empty(),
+        "get_overview_counts must use SQLite aggregates without deserializing rows or spamming WARN logs: {logs}"
+    );
 }

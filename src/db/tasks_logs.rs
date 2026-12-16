@@ -298,19 +298,8 @@ impl BlockingReadDb {
 
     pub fn get_overview_counts(&self) -> Result<OverviewCounts> {
         let conn = self.read_conn();
-        let mut total_accounts = 0usize;
-        {
-            let mut stmt = conn.prepare("SELECT id, json FROM gd_accounts")?;
-            let rows =
-                stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?;
-            for r in rows {
-                let (id, raw) = r?;
-                if super::deserialize_json_row::<GoogleAccount>("gd_accounts", &id, &raw).is_some()
-                {
-                    total_accounts += 1;
-                }
-            }
-        }
+        let total_accounts: i64 =
+            conn.query_row("SELECT COUNT(*) FROM gd_accounts", [], |r| r.get(0))?;
         let (total_drives, total_indexed_nodes, active_watches): (i64, i64, i64) = conn.query_row(
             "SELECT
                 COUNT(*),
@@ -320,41 +309,25 @@ impl BlockingReadDb {
             [],
             |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
         )?;
-        let mut total_tasks = 0usize;
-        let mut enabled_tasks = 0usize;
-        {
-            let mut stmt = conn.prepare("SELECT id, json FROM sync_tasks")?;
-            let rows =
-                stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?;
-            for r in rows {
-                let (id, raw) = r?;
-                if let Some(task) = super::deserialize_json_row::<SyncTask>("sync_tasks", &id, &raw)
-                {
-                    total_tasks += 1;
-                    if task.enabled {
-                        enabled_tasks += 1;
-                    }
-                }
-            }
-        }
-        let mut pending_approvals = 0usize;
-        {
-            let mut stmt = conn.prepare("SELECT id, json FROM pending_approvals")?;
-            let rows =
-                stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?;
-            for r in rows {
-                let (id, raw) = r?;
-                if super::deserialize_json_row::<PendingApprovalBatch>(
-                    "pending_approvals",
-                    &id,
-                    &raw,
+        let (total_tasks, enabled_tasks): (i64, i64) = conn.query_row(
+            "SELECT
+                COUNT(*),
+                COALESCE(
+                    SUM(
+                        CASE
+                            WHEN json_valid(json) AND COALESCE(json_extract(json, '$.enabled'), 1) != 0
+                            THEN 1
+                            ELSE 0
+                        END
+                    ),
+                    0
                 )
-                .is_some()
-                {
-                    pending_approvals += 1;
-                }
-            }
-        }
+             FROM sync_tasks",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )?;
+        let pending_approvals: i64 =
+            conn.query_row("SELECT COUNT(*) FROM pending_approvals", [], |r| r.get(0))?;
         let (today_completed_tasks, history_completed_tasks) =
             match count_completed_runs_on_conn(&conn, Utc::now()) {
                 Ok(counts) => counts,
@@ -368,13 +341,13 @@ impl BlockingReadDb {
             };
 
         Ok(OverviewCounts {
-            total_accounts,
+            total_accounts: total_accounts.max(0) as usize,
             total_drives: total_drives.max(0) as usize,
             total_indexed_nodes,
-            total_tasks,
-            enabled_tasks,
+            total_tasks: total_tasks.max(0) as usize,
+            enabled_tasks: enabled_tasks.max(0) as usize,
             active_watches: active_watches.max(0) as usize,
-            pending_approvals,
+            pending_approvals: pending_approvals.max(0) as usize,
             today_completed_tasks,
             history_completed_tasks,
         })
@@ -926,7 +899,7 @@ mod tests {
             .unwrap();
         }
         let counts_with_malformed = bdb.get_overview_counts().unwrap();
-        assert_eq!(counts_with_malformed.total_tasks, 3);
+        assert_eq!(counts_with_malformed.total_tasks, 4);
         assert_eq!(counts_with_malformed.enabled_tasks, 2);
     }
 }
