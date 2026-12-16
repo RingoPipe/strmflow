@@ -84,7 +84,7 @@ describe('useTaskEditor', () => {
     expect(result.current.editing?.drive_id).toBe('drv-1');
     expect(result.current.editing?.strm_output_dir).toBe('/data/strm');
 
-    // openEditTask clones deeply and backfills empty folder_mappings from legacy fields
+    // openEditTask clones deeply and keeps synthesized local_mount_path empty for legacy tasks
     const legacyTask = makeTask({
       id: 'task-legacy',
       name: 'Legacy',
@@ -104,7 +104,7 @@ describe('useTaskEditor', () => {
         cloud_path: '/Legacy',
         cloud_folder_id: 'fld-legacy',
         strm_sub_dir: '',
-        local_mount_path: '/mnt/legacy',
+        local_mount_path: '',
       },
     ]);
 
