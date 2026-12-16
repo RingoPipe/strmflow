@@ -1,4 +1,5 @@
-import { useMemo, useState } from 'react';
+import { useId, useMemo, useState } from 'react';
+import * as Tabs from '@radix-ui/react-tabs';
 import {
   Check,
   ChevronDown,
@@ -13,11 +14,14 @@ import {
 import type { TelegramInlineButtonTemplate, TelegramSavedTemplate } from '../../types';
 import { copyToClipboard } from '../../utils/clipboard';
 import {
+  DisclosureButton,
   FieldInput,
   FormRow,
   Panel,
   SecretInput,
   Switch,
+  ToggleButton,
+  ToggleButtonGroup,
   btnPrimaryCls,
   inputCls,
 } from '../UiPrimitives';
@@ -53,6 +57,8 @@ export function TelegramChannelTab({
   notify?: NotifyToastFn;
 }) {
   const [activeEvent, setActiveEvent] = useState<TelegramTemplateEventKey>('realtime_strm');
+  const eventTabsId = useId();
+  const advancedPanelId = useId();
   const [scenarioMap, setScenarioMap] = useState<Record<string, string>>({});
   const [studioOpen, setStudioOpen] = useState(false);
   const [studioStartBlank, setStudioStartBlank] = useState(false);
@@ -493,41 +499,60 @@ export function TelegramChannelTab({
           <div className="grid grid-cols-1 lg:grid-cols-[minmax(0,1fr)_416px] gap-4 items-stretch">
             <div className="flex flex-col space-y-3 min-w-0">
               <div className="flex flex-wrap items-center justify-between gap-2 min-h-[30px]">
-                <div className="flex flex-wrap items-center gap-1.5">
-                  {TELEGRAM_TEMPLATE_EVENTS.map((ev) => {
-                    const isCustom = Boolean(
-                      customTemplates[ev.key]?.trim() ||
-                      customRichTemplates[ev.key]?.trim() ||
-                      customInlineButtons[ev.key] !== undefined
-                    );
-                    return (
-                      <button
-                        key={ev.key}
-                        type="button"
-                        onClick={() => setActiveEvent(ev.key)}
-                        className={`rounded-md border px-2.5 min-h-[36px] lg:min-h-0 py-1 text-xs font-medium transition-colors ${
-                          activeEvent === ev.key
-                            ? 'border-border-info bg-surface-info text-ink-info'
-                            : 'border-transparent bg-surface-subtle text-ink-secondary hover:text-ink-primary'
-                        }`}
-                      >
-                        {ev.label}
-                        {isCustom && <span className="ml-1 opacity-80">•</span>}
-                      </button>
-                    );
-                  })}
-                </div>
+                <Tabs.Root
+                  value={activeEvent}
+                  onValueChange={(nextValue) =>
+                    setActiveEvent(nextValue as TelegramTemplateEventKey)
+                  }
+                  activationMode="automatic"
+                >
+                  <Tabs.List
+                    loop
+                    aria-label="通知事件类型"
+                    className="flex flex-wrap items-center gap-1.5"
+                  >
+                    {TELEGRAM_TEMPLATE_EVENTS.map((ev) => {
+                      const isCustom = Boolean(
+                        customTemplates[ev.key]?.trim() ||
+                        customRichTemplates[ev.key]?.trim() ||
+                        customInlineButtons[ev.key] !== undefined
+                      );
+                      const isAct = activeEvent === ev.key;
+                      return (
+                        <Tabs.Trigger
+                          key={ev.key}
+                          value={ev.key}
+                          id={`${eventTabsId}-tab-${ev.key}`}
+                          aria-controls={isAct ? `${eventTabsId}-panel` : undefined}
+                          className={`rounded-md border px-2.5 min-h-[36px] lg:min-h-[28px] py-1 text-xs font-medium transition-colors ${
+                            isAct
+                              ? 'border-border-info bg-surface-info text-ink-info'
+                              : 'border-transparent bg-surface-subtle text-ink-secondary hover:text-ink-primary'
+                          }`}
+                        >
+                          {ev.label}
+                          {isCustom && <span className="ml-1 opacity-80">•</span>}
+                        </Tabs.Trigger>
+                      );
+                    })}
+                  </Tabs.List>
+                </Tabs.Root>
                 <button
                   type="button"
                   onClick={openStudioForBlank}
-                  className="inline-flex items-center gap-1 rounded-md border border-dashed border-border-strong bg-surface-card px-2.5 py-1 text-xs font-medium text-ink-secondary hover:bg-surface-subtle hover:text-ink-primary transition-colors"
+                  className="inline-flex min-h-[28px] items-center gap-1 rounded-md border border-dashed border-border-strong bg-surface-card px-2.5 py-1 text-xs font-medium text-ink-secondary hover:bg-surface-subtle hover:text-ink-primary transition-colors"
                 >
-                  <Plus className="h-3.5 w-3.5" />
+                  <Plus className="h-3.5 w-3.5" aria-hidden="true" />
                   新建模板
                 </button>
               </div>
 
-              <div className="flex-1 flex flex-col rounded-xl border border-border-subtle bg-surface-subtle/35 p-4 space-y-3.5">
+              <div
+                id={`${eventTabsId}-panel`}
+                role="tabpanel"
+                aria-labelledby={`${eventTabsId}-tab-${activeEvent}`}
+                className="flex-1 flex flex-col rounded-xl border border-border-subtle bg-surface-subtle/35 p-4 space-y-3.5"
+              >
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="space-y-0.5 min-w-0">
                     <div className="flex items-center gap-2 flex-wrap">
@@ -573,7 +598,7 @@ export function TelegramChannelTab({
                       <button
                         type="button"
                         onClick={openStudioForBlank}
-                        className="text-ink-info hover:underline"
+                        className="inline-flex min-h-[24px] items-center text-ink-info hover:underline"
                       >
                         从空白创建一个
                       </button>
@@ -657,12 +682,16 @@ export function TelegramChannelTab({
                     <button
                       type="button"
                       onClick={openStudioForCurrent}
-                      className="text-ink-info hover:underline"
+                      className="inline-flex min-h-[24px] items-center text-ink-info hover:underline"
                     >
                       全屏编辑与实发测试 →
                     </button>
                   </div>
-                  <pre className="flex-1 min-h-[280px] max-h-[440px] overflow-auto rounded-lg border border-border-subtle bg-surface-canvas/90 p-3 font-mono text-[11.5px] leading-[1.6] text-ink-primary whitespace-pre">
+                  <pre
+                    tabIndex={0}
+                    aria-label={`当前源码速览（${parseMode === 'rich' ? 'Rich HTML' : '普通 HTML'}）`}
+                    className="flex-1 min-h-[280px] max-h-[440px] overflow-auto rounded-lg border border-border-subtle bg-surface-canvas/90 p-3 font-mono text-[11.5px] leading-[1.6] text-ink-primary whitespace-pre"
+                  >
                     {highlightTelegramTemplate(effectiveTpl)}
                   </pre>
                 </div>
@@ -674,7 +703,7 @@ export function TelegramChannelTab({
                       <button
                         type="button"
                         onClick={openStudioForCurrent}
-                        className="text-ink-info hover:underline"
+                        className="inline-flex min-h-[24px] items-center text-ink-info hover:underline"
                       >
                         全部 {TELEGRAM_EVENT_VARIABLES[activeEvent].length} 项 →
                       </button>
@@ -687,7 +716,7 @@ export function TelegramChannelTab({
                         type="button"
                         onClick={() => void handleCopyToken(v.token)}
                         title={`${v.desc}（示例：${v.sample}，点击复制）`}
-                        className="inline-flex items-center gap-1 rounded-md border border-border-subtle bg-surface-card px-2 py-0.5 text-[11px] text-ink-secondary hover:border-border-strong hover:text-ink-primary transition-colors"
+                        className="inline-flex min-h-[24px] items-center gap-1 rounded-md border border-border-subtle bg-surface-card px-2 py-0.5 text-[11px] text-ink-secondary hover:border-border-strong hover:text-ink-primary transition-colors"
                       >
                         <span>{v.label}</span>
                         <code className="font-mono text-[10px] text-ink-muted">{v.token}</code>
@@ -701,22 +730,25 @@ export function TelegramChannelTab({
             <div className="flex flex-col gap-3 min-w-0 h-full">
               <div className="flex items-center justify-between gap-2 min-h-[30px] text-xs font-medium text-ink-muted">
                 <span>Telegram 实时预览</span>
-                <div className="inline-flex items-center rounded-md border border-border-subtle bg-surface-canvas p-0.5">
+                <ToggleButtonGroup
+                  ariaLabel="预览场景"
+                  className="inline-flex items-center rounded-md border border-border-subtle bg-surface-canvas p-0.5"
+                >
                   {scenarios.map((sc) => (
-                    <button
+                    <ToggleButton
                       key={sc.key}
-                      type="button"
+                      pressed={activeScenario.key === sc.key}
                       onClick={() => setScenarioMap((prev) => ({ ...prev, [activeEvent]: sc.key }))}
-                      className={`rounded px-2 py-0.5 text-[11px] font-medium transition-colors ${
+                      className={`inline-flex min-h-[24px] items-center rounded px-2 py-0.5 text-[11px] font-medium transition-colors ${
                         activeScenario.key === sc.key
                           ? 'bg-surface-card text-ink-primary shadow-2xs'
                           : 'text-ink-muted hover:text-ink-primary'
                       }`}
                     >
                       {sc.label}
-                    </button>
+                    </ToggleButton>
                   ))}
-                </div>
+                </ToggleButtonGroup>
               </div>
               <TelegramRichPreview
                 htmlText={previewHtml}
@@ -741,8 +773,9 @@ export function TelegramChannelTab({
       </Panel>
 
       <Panel>
-        <button
-          type="button"
+        <DisclosureButton
+          expanded={showAdvanced}
+          controlsId={advancedPanelId}
           onClick={() => setShowAdvanced((prev) => !prev)}
           className="flex w-full items-center justify-between text-left"
         >
@@ -755,14 +788,17 @@ export function TelegramChannelTab({
             </div>
           </div>
           {showAdvanced ? (
-            <ChevronDown className="h-4 w-4 text-ink-muted" />
+            <ChevronDown className="h-4 w-4 text-ink-muted" aria-hidden="true" />
           ) : (
-            <ChevronRight className="h-4 w-4 text-ink-muted" />
+            <ChevronRight className="h-4 w-4 text-ink-muted" aria-hidden="true" />
           )}
-        </button>
+        </DisclosureButton>
 
         {showAdvanced && (
-          <div className="mt-4 pt-4 border-t border-border-subtle max-w-2xl space-y-1">
+          <div
+            id={advancedPanelId}
+            className="mt-4 pt-4 border-t border-border-subtle max-w-2xl space-y-1"
+          >
             <FormRow
               label="API 代理地址"
               tip="留空默认 https://api.telegram.org；切换域名时须重新填写 Bot Token"

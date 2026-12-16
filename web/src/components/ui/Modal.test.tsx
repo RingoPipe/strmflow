@@ -29,7 +29,7 @@ describe('Modal', () => {
     const dialog = screen.getByRole('dialog', { name: '编辑同步配置' });
     expect(dialog).toBeInTheDocument();
     expect(dialog).toHaveAttribute('aria-modal', 'true');
-    expect(dialog).toHaveClass('max-w-lg');
+    expect(dialog).toHaveClass('max-w-lg', 'rounded-xl');
     expect(screen.getByRole('heading', { level: 3, name: '编辑同步配置' })).toBeInTheDocument();
     expect(screen.getByText('弹窗正文内容')).toBeInTheDocument();
     expect(screen.getByRole('button', { name: '保存配置' })).toBeInTheDocument();
@@ -292,6 +292,81 @@ describe('Modal', () => {
     );
 
     expect(screen.getByTestId('unsaved-flag')).toHaveTextContent('false');
+  });
+
+  it('supports optional headerIcon, subtitle, layout class overrides, and custom onEscapeKeyDown', async () => {
+    const user = userEvent.setup();
+    const onClose = vi.fn();
+    let blockEscape = true;
+
+    render(
+      <Modal
+        open
+        title="模板工作台"
+        subtitle="实时同步 · 增量变更"
+        headerIcon={<span data-testid="modal-header-icon">icon</span>}
+        radiusCls="rounded-none sm:rounded-2xl"
+        contentClassName="studio-custom-content"
+        bodyClassName="studio-custom-body"
+        footerClassName="studio-custom-footer"
+        onEscapeKeyDown={(event) => {
+          if (blockEscape) {
+            event.preventDefault();
+          }
+        }}
+        onClose={onClose}
+        footer={<button type="button">应用</button>}
+      >
+        <div data-testid="studio-body-child">编辑器</div>
+      </Modal>
+    );
+
+    const dialog = screen.getByRole('dialog', { name: '模板工作台' });
+    expect(dialog).toHaveClass('rounded-none', 'sm:rounded-2xl', 'studio-custom-content');
+    expect(dialog).not.toHaveClass('rounded-xl');
+    expect(screen.getByTestId('modal-header-icon')).toBeInTheDocument();
+    expect(screen.getByText('实时同步 · 增量变更')).toBeInTheDocument();
+    expect(screen.getByTestId('studio-body-child').parentElement).toHaveClass('studio-custom-body');
+    expect(screen.getByRole('button', { name: '应用' }).parentElement).toHaveClass(
+      'studio-custom-footer'
+    );
+
+    await user.keyboard('{Escape}');
+    expect(onClose).not.toHaveBeenCalled();
+
+    blockEscape = false;
+    await user.keyboard('{Escape}');
+    expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
+  it('restores focus to the triggering element on close even when a modal child uses React autoFocus', async () => {
+    const user = userEvent.setup();
+
+    function AutoFocusHarness() {
+      const [open, setOpen] = useState(false);
+      return (
+        <div>
+          <button type="button" onClick={() => setOpen(true)}>
+            重命名
+          </button>
+          <Modal open={open} title="重命名项目" onClose={() => setOpen(false)}>
+            <input aria-label="新名称" autoFocus defaultValue="movie.mkv" />
+          </Modal>
+        </div>
+      );
+    }
+
+    render(<AutoFocusHarness />);
+
+    const trigger = screen.getByRole('button', { name: '重命名' });
+    await user.click(trigger);
+
+    const input = screen.getByLabelText('新名称');
+    expect(input).toHaveFocus();
+
+    await user.keyboard('{Escape}');
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    expect(trigger).toHaveFocus();
   });
 });
 

@@ -11,6 +11,8 @@ export interface PopoverMenuProps {
   align?: 'start' | 'center' | 'end';
   sideOffset?: number;
   collisionPadding?: number;
+  container?: HTMLElement | null;
+  onCloseAutoFocus?: (event: Event) => void;
   className?: string;
   children: React.ReactNode;
 }
@@ -78,6 +80,8 @@ export function PopoverMenu({
   align = 'end',
   sideOffset = 4,
   collisionPadding = 8,
+  container,
+  onCloseAutoFocus,
   className = '',
   children,
 }: PopoverMenuProps) {
@@ -106,7 +110,7 @@ export function PopoverMenu({
       <DropdownMenu.Trigger ref={triggerRef} disabled={disabled} asChild>
         {trigger}
       </DropdownMenu.Trigger>
-      <DropdownMenu.Portal>
+      <DropdownMenu.Portal container={container}>
         <DropdownMenuContent
           ref={contentRef}
           side={side}
@@ -125,6 +129,11 @@ export function PopoverMenu({
             }
           }}
           onCloseAutoFocus={(e) => {
+            onCloseAutoFocus?.(e);
+            if (e.defaultPrevented) {
+              tabDirectionRef.current = null;
+              return;
+            }
             const direction = tabDirectionRef.current;
             tabDirectionRef.current = null;
             if (direction !== null) {

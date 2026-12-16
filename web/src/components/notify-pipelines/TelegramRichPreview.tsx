@@ -10,6 +10,7 @@ import {
   Smartphone,
   Sun,
 } from 'lucide-react';
+import { ToggleButton, ToggleButtonGroup } from '../UiPrimitives';
 import type { PreviewInlineButton, TelegramRenderMode } from './telegramTemplateHelpers';
 
 const FRIEREN_BACKDROP_URL = 'https://image.tmdb.org/t/p/w1280/rBOnrVlck7BIlGeWVlzYiZeg4l2.jpg';
@@ -779,18 +780,19 @@ export function TelegramRichPreview({
     >
       {showToolbar && (
         <div className="mb-2.5 shrink-0 flex flex-wrap items-center justify-between gap-1.5">
-          <div
+          <ToggleButtonGroup
+            ariaLabel="预览设备宽度"
             className={`inline-flex items-center rounded-lg border p-0.5 text-[11px] ${
               isDark
                 ? 'border-white/10 bg-[#16221c]/90 text-zinc-300'
                 : 'border-emerald-950/10 bg-white/80 text-zinc-600'
             }`}
           >
-            <button
-              type="button"
+            <ToggleButton
+              pressed={device === 'desktop'}
               onClick={() => setDevice('desktop')}
               title="桌面端宽度预览"
-              className={`inline-flex items-center gap-1 rounded-md px-2 py-0.5 font-medium transition-colors ${
+              className={`inline-flex min-h-[24px] items-center gap-1 rounded-md px-2 py-0.5 font-medium transition-colors ${
                 device === 'desktop'
                   ? isDark
                     ? 'bg-white/15 text-white'
@@ -798,14 +800,14 @@ export function TelegramRichPreview({
                   : 'opacity-75 hover:opacity-100'
               }`}
             >
-              <Monitor className="h-3 w-3" />
+              <Monitor className="h-3 w-3" aria-hidden="true" />
               桌面
-            </button>
-            <button
-              type="button"
+            </ToggleButton>
+            <ToggleButton
+              pressed={device === 'mobile'}
               onClick={() => setDevice('mobile')}
               title="手机端 360px 预览"
-              className={`inline-flex items-center gap-1 rounded-md px-2 py-0.5 font-medium transition-colors ${
+              className={`inline-flex min-h-[24px] items-center gap-1 rounded-md px-2 py-0.5 font-medium transition-colors ${
                 device === 'mobile'
                   ? isDark
                     ? 'bg-white/15 text-white'
@@ -813,25 +815,26 @@ export function TelegramRichPreview({
                   : 'opacity-75 hover:opacity-100'
               }`}
             >
-              <Smartphone className="h-3 w-3" />
+              <Smartphone className="h-3 w-3" aria-hidden="true" />
               手机
-            </button>
-          </div>
+            </ToggleButton>
+          </ToggleButtonGroup>
 
           <div className="flex items-center gap-1.5">
             {isEmbyEvent && onPosterStyleChange && (
-              <div
+              <ToggleButtonGroup
+                ariaLabel="媒体封面比例"
                 className={`inline-flex items-center rounded-lg border p-0.5 text-[11px] ${
                   isDark
                     ? 'border-white/10 bg-[#16221c]/90 text-zinc-300'
                     : 'border-emerald-950/10 bg-white/80 text-zinc-600'
                 }`}
               >
-                <button
-                  type="button"
+                <ToggleButton
+                  pressed={isBackdrop}
                   onClick={() => onPosterStyleChange('backdrop')}
                   title="16:9 横版背景优先（全宽无黑边）"
-                  className={`inline-flex items-center gap-1 rounded-md px-2 py-0.5 font-medium transition-colors ${
+                  className={`inline-flex min-h-[24px] items-center gap-1 rounded-md px-2 py-0.5 font-medium transition-colors ${
                     isBackdrop
                       ? isDark
                         ? 'bg-white/15 text-white'
@@ -839,14 +842,14 @@ export function TelegramRichPreview({
                       : 'opacity-75 hover:opacity-100'
                   }`}
                 >
-                  <RectangleHorizontal className="h-3 w-3" />
+                  <RectangleHorizontal className="h-3 w-3" aria-hidden="true" />
                   横版
-                </button>
-                <button
-                  type="button"
+                </ToggleButton>
+                <ToggleButton
+                  pressed={!isBackdrop}
                   onClick={() => onPosterStyleChange('poster')}
                   title="2:3 竖版海报优先"
-                  className={`inline-flex items-center gap-1 rounded-md px-2 py-0.5 font-medium transition-colors ${
+                  className={`inline-flex min-h-[24px] items-center gap-1 rounded-md px-2 py-0.5 font-medium transition-colors ${
                     !isBackdrop
                       ? isDark
                         ? 'bg-white/15 text-white'
@@ -854,23 +857,27 @@ export function TelegramRichPreview({
                       : 'opacity-75 hover:opacity-100'
                   }`}
                 >
-                  <RectangleVertical className="h-3 w-3" />
+                  <RectangleVertical className="h-3 w-3" aria-hidden="true" />
                   竖版
-                </button>
-              </div>
+                </ToggleButton>
+              </ToggleButtonGroup>
             )}
             <button
               type="button"
               onClick={() => setPreviewTheme(isDark ? 'light' : 'dark')}
               title={isDark ? '切换为 Telegram 浅色气泡' : '切换为 Telegram 暗色气泡'}
               aria-label={isDark ? '切换浅色气泡' : '切换暗色气泡'}
-              className={`inline-flex h-6 w-6 items-center justify-center rounded-lg border transition-colors ${
+              className={`inline-flex h-6 w-6 min-h-[24px] min-w-[24px] items-center justify-center rounded-lg border transition-colors ${
                 isDark
                   ? 'border-white/10 bg-[#16221c]/90 text-amber-300 hover:bg-[#1e2f26]'
                   : 'border-emerald-950/10 bg-white/80 text-zinc-600 hover:bg-white'
               }`}
             >
-              {isDark ? <Sun className="h-3.5 w-3.5" /> : <Moon className="h-3.5 w-3.5" />}
+              {isDark ? (
+                <Sun className="h-3.5 w-3.5" aria-hidden="true" />
+              ) : (
+                <Moon className="h-3.5 w-3.5" aria-hidden="true" />
+              )}
             </button>
           </div>
         </div>
