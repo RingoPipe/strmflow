@@ -282,7 +282,10 @@ impl BlockingReadDb {
             "WITH RECURSIVE sub(id, is_dir) AS (
                 SELECT id, is_dir FROM gd_nodes WHERE id = ?1
                 UNION
-                SELECT g.id, g.is_dir FROM gd_nodes g JOIN sub s ON g.parent_id = s.id
+                SELECT g.id, g.is_dir
+                FROM sub s
+                CROSS JOIN gd_nodes g
+                WHERE s.is_dir = 1 AND g.parent_id = s.id
              )
              SELECT COUNT(*) FROM sub WHERE is_dir = 0",
             params![folder_id],
@@ -373,22 +376,24 @@ impl BlockingReadDb {
     ) -> Result<Vec<(CloudNode, String)>> {
         let conn = self.read_conn();
         let mut stmt = conn.prepare(
-            "WITH RECURSIVE sub(id, drive_id, parent_id, name, mime_type, is_dir, size,
-                               md5_checksum, modified_time, shortcut_target_id, shortcut_target_mime, trashed) AS (
-                SELECT g.id, g.drive_id, g.parent_id, g.name, g.mime_type, g.is_dir, g.size,
-                       g.md5_checksum, g.modified_time, g.shortcut_target_id, g.shortcut_target_mime, g.trashed
+            "WITH RECURSIVE sub(id, is_dir) AS (
+                SELECT g.id, g.is_dir
                 FROM gd_nodes g
                 WHERE g.drive_id = ?1 AND g.parent_id = ?2 AND g.trashed = 0
                 UNION
-                SELECT c.id, c.drive_id, c.parent_id, c.name, c.mime_type, c.is_dir, c.size,
-                       c.md5_checksum, c.modified_time, c.shortcut_target_id, c.shortcut_target_mime, c.trashed
-                FROM gd_nodes c
-                JOIN sub s ON c.parent_id = s.id
-                WHERE c.trashed = 0
+                SELECT c.id, c.is_dir
+                FROM sub s
+                CROSS JOIN gd_nodes c
+                WHERE s.is_dir = 1
+                  AND c.drive_id = ?1
+                  AND c.parent_id = s.id
+                  AND c.trashed = 0
             )
-            SELECT id, drive_id, parent_id, name, mime_type, is_dir, size,
-                   md5_checksum, modified_time, shortcut_target_id, shortcut_target_mime, trashed
-            FROM sub",
+            SELECT n.id, n.drive_id, n.parent_id, n.name, n.mime_type, n.is_dir, n.size,
+                   n.md5_checksum, n.modified_time, n.shortcut_target_id, n.shortcut_target_mime, n.trashed
+            FROM sub s
+            CROSS JOIN gd_nodes n
+            WHERE n.id = s.id",
         )?;
         let rows = stmt.query_map(params![drive_id, root_folder_id], map_cloud_node_row)?;
         let mut by_parent: HashMap<String, Vec<CloudNode>> = HashMap::new();
