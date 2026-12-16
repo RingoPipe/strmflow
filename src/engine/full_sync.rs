@@ -5,7 +5,7 @@ use super::locks::{lock_mutex_cancellable, lock_mutex_owned_cancellable, sleep_c
 use super::overlay::StagedTreeOverlay;
 use super::pool::ResolvedReadPool;
 use super::tree_pull::TreeRebuildOutcome;
-use super::SyncCoordinator;
+use super::{ApprovalBatchInFlightError, SyncCoordinator};
 use crate::job_control::JobControl;
 use crate::metadata::*;
 use crate::metadata_transfer::{
@@ -1836,6 +1836,9 @@ impl SyncCoordinator {
         batch_id: &str,
         mute_task_reminder: bool,
     ) -> Result<()> {
+        let _claim_guard = self
+            .try_claim_pending_approval(batch_id)
+            .ok_or_else(|| ApprovalBatchInFlightError::new(batch_id))?;
         let Some(batch) = self.db.take_pending_approval(batch_id).await? else {
             return Ok(());
         };

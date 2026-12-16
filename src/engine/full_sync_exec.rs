@@ -2603,4 +2603,141 @@ mod tests {
         let updated_task = db.get_task(&task.id).await.unwrap().unwrap();
         assert!(!updated_task.oversized_meta_approval_enabled);
     }
+
+    #[tokio::test]
+    async fn test_reject_pending_batch_returns_conflict_while_claimed() {
+        let tmp = tempfile::tempdir().unwrap();
+        let data_dir = tmp.path().join("data");
+        let strm_root = tmp.path().join("strm");
+        std::fs::create_dir_all(&data_dir).unwrap();
+        std::fs::create_dir_all(&strm_root).unwrap();
+
+        let db = Database::open(&data_dir.join("test.db")).unwrap();
+        let gdrive = GoogleDriveHub::new("", 4.0).unwrap();
+        let dispatcher = IntegrationDispatcher::new().unwrap();
+        let coord = SyncCoordinator::new(db.clone(), gdrive, dispatcher)
+            .with_allowed_local_roots(vec![strm_root.clone()]);
+
+        let mut task = make_orphan_test_task(&strm_root);
+        task.id = "task-oversize-conflict".into();
+        task.name = "Oversized Conflict Test".into();
+        task.oversized_meta_approval_enabled = true;
+        db.upsert_task(&task).await.unwrap();
+
+        let oversized_batch = PendingApprovalBatch {
+            id: "batch-oversized-conflict".into(),
+            kind: ApprovalBatchKind::OversizedMeta,
+            task_id: task.id.clone(),
+            task_name: task.name.clone(),
+            created_at: Utc::now(),
+            reason: "oversized meta awaiting approval".into(),
+            delete_strm_paths: Vec::new(),
+            delete_folder_paths: Vec::new(),
+            oversized_meta_items: vec![PendingOversizedMetaItem {
+                item_key: "big.nfo".into(),
+                drive_id: task.drive_id.clone(),
+                file_id: "file-big-1".into(),
+                rel_path: "big.nfo".into(),
+                full_cloud_path: "/big.nfo".into(),
+                dst_path: strm_root.join("big.nfo").to_string_lossy().to_string(),
+                local_mount_root: String::new(),
+                use_local_mount: false,
+                file_size: 2 * 1024 * 1024,
+                limit_mb: 1,
+            }],
+        };
+        db.save_pending_approval(&oversized_batch).await.unwrap();
+
+        let delete_batch = PendingApprovalBatch {
+            id: "batch-delete-conflict".into(),
+            kind: ApprovalBatchKind::DeleteCircuitBreaker,
+            task_id: task.id.clone(),
+            task_name: task.name.clone(),
+            created_at: Utc::now(),
+            reason: "delete circuit breaker awaiting approval".into(),
+            delete_strm_paths: vec![strm_root.join("movie.strm").to_string_lossy().to_string()],
+            delete_folder_paths: Vec::new(),
+            oversized_meta_items: Vec::new(),
+        };
+        db.save_pending_approval(&delete_batch).await.unwrap();
+
+        let oversized_guard = coord
+            .try_claim_pending_approval(&oversized_batch.id)
+            .expect("claim guard for oversized batch");
+        let delete_guard = coord
+            .try_claim_pending_approval(&delete_batch.id)
+            .expect("claim guard for delete batch");
+
+        let oversized_err = coord
+            .reject_pending_batch(&oversized_batch.id, true)
+            .await
+            .expect_err("rejecting claimed oversized batch must fail");
+        assert_eq!(
+            oversized_err.downcast_ref::<crate::engine::ApprovalBatchInFlightError>(),
+            Some(&crate::engine::ApprovalBatchInFlightError::new(
+                &oversized_batch.id
+            ))
+        );
+
+        let delete_err = coord
+            .reject_pending_batch(&delete_batch.id, false)
+            .await
+            .expect_err("rejecting claimed delete batch must fail");
+        assert_eq!(
+            delete_err.downcast_ref::<crate::engine::ApprovalBatchInFlightError>(),
+            Some(&crate::engine::ApprovalBatchInFlightError::new(
+                &delete_batch.id
+            ))
+        );
+
+        assert!(db
+            .get_pending_approval(&oversized_batch.id)
+            .await
+            .unwrap()
+            .is_some());
+        assert!(db
+            .get_pending_approval(&delete_batch.id)
+            .await
+            .unwrap()
+            .is_some());
+        assert!(db
+            .list_ignored_oversized_meta(&task.id)
+            .await
+            .unwrap()
+            .is_empty());
+        assert!(
+            db.get_task(&task.id)
+                .await
+                .unwrap()
+                .unwrap()
+                .oversized_meta_approval_enabled
+        );
+
+        drop(oversized_guard);
+        drop(delete_guard);
+
+        coord
+            .reject_pending_batch(&oversized_batch.id, true)
+            .await
+            .unwrap();
+        coord
+            .reject_pending_batch(&delete_batch.id, false)
+            .await
+            .unwrap();
+        assert!(db.list_pending_approvals().await.unwrap().is_empty());
+        assert_eq!(
+            db.list_ignored_oversized_meta(&task.id)
+                .await
+                .unwrap()
+                .get("big.nfo"),
+            Some(&(2 * 1024 * 1024))
+        );
+        assert!(
+            !db.get_task(&task.id)
+                .await
+                .unwrap()
+                .unwrap()
+                .oversized_meta_approval_enabled
+        );
+    }
 }
