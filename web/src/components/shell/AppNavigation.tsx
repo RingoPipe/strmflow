@@ -52,7 +52,7 @@ const SidebarVersionBadge = memo(function SidebarVersionBadge({
           ? `发现新版本 ${status.latest.latest_version}，点击前往版本与系统更新`
           : '查看版本与系统更新'
       }
-      className="relative inline-flex items-center gap-1.5 rounded-md bg-black/[0.045] dark:bg-white/[0.06] px-1.5 py-0.5 font-mono text-[11px] leading-tight text-ink-secondary hover:bg-black/[0.08] dark:hover:bg-white/[0.1] hover:text-ink-primary transition-colors"
+      className="relative inline-flex items-center gap-1.5 rounded-md bg-black/[0.045] dark:bg-white/[0.06] min-h-6 px-2 py-1 font-mono text-[11px] leading-tight text-ink-secondary hover:bg-black/[0.08] dark:hover:bg-white/[0.1] hover:text-ink-primary transition-colors"
     >
       <span>{versionLabel}</span>
       {hasUpdate && (
@@ -244,12 +244,15 @@ const SidebarBody = memo(function SidebarBody({
                         </span>
                         <span className="flex items-center gap-1.5 shrink-0">
                           {active && hasUnsavedChanges && (
-                            <span
-                              aria-hidden="true"
-                              title="有未保存的修改"
-                              data-testid="sidebar-unsaved-dot"
-                              className="h-2 w-2 rounded-full bg-amber-500 ring-2 ring-amber-200/70 dark:ring-amber-500/30"
-                            />
+                            <>
+                              <span
+                                aria-hidden="true"
+                                title="有未保存的修改"
+                                data-testid="sidebar-unsaved-dot"
+                                className="h-2 w-2 rounded-full bg-amber-500 ring-2 ring-amber-200/70 dark:ring-amber-500/30"
+                              />
+                              <span className="sr-only">（有未保存的修改）</span>
+                            </>
                           )}
                           {item.badge !== undefined && item.badge > 0 && (
                             <span

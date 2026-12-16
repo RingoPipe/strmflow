@@ -338,3 +338,133 @@ async fn test_workflow_rclone_refresh_node_runs_targets_in_parallel_when_one_del
 
     let _ = std::fs::remove_dir_all(&tmp_dir);
 }
+
+#[tokio::test]
+async fn test_action_notify_message_delivers_title_and_body_to_telegram() {
+    use axum::{routing::post, Json, Router};
+
+    let last_msg = Arc::new(Mutex::new(Value::Null));
+    let last_rich = Arc::new(Mutex::new(Value::Null));
+
+    let app = Router::new()
+        .route(
+            "/botWF_TG_TOK/sendMessage",
+            post({
+                let out = last_msg.clone();
+                move |Json(body): Json<Value>| async move {
+                    *out.lock().unwrap() = body;
+                    Json(json!({ "ok": true }))
+                }
+            }),
+        )
+        .route(
+            "/botWF_TG_TOK/sendRichMessage",
+            post({
+                let out = last_rich.clone();
+                move |Json(body): Json<Value>| async move {
+                    *out.lock().unwrap() = body;
+                    Json(json!({ "ok": true }))
+                }
+            }),
+        );
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let srv_handle = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+
+    let tmp_dir =
+        std::env::temp_dir().join(format!("strmflow_wf_notify_tg_{}", Uuid::new_v4().simple()));
+    std::fs::create_dir_all(&tmp_dir).unwrap();
+    let db = Database::open(&tmp_dir.join("test.db")).unwrap();
+    let gdrive = GoogleDriveHub::new("", 10.0).unwrap();
+    let dispatcher = IntegrationDispatcher::new()
+        .unwrap()
+        .with_telegram_api_base(format!("http://{}", addr));
+    let coord = SyncCoordinator::new(db, gdrive, dispatcher);
+
+    let ctx = UpstreamContext {
+        ok: true,
+        strm_created: 7,
+        summaries: vec!["同步完成".into()],
+        ..Default::default()
+    };
+    let node = make_test_node(
+        "nt_tg",
+        "notify_message",
+        json!({
+            "title": "[{{workflow_name}}] +{{strm_created}}",
+            "body": "{{summary}}"
+        }),
+    );
+
+    let mut app_cfg = coord.db.load_config().unwrap();
+    app_cfg.telegram.enabled = true;
+    app_cfg.telegram.bot_token = "WF_TG_TOK".into();
+    app_cfg.telegram.chat_id = "-100777".into();
+    app_cfg.telegram.use_google_proxy = false;
+    app_cfg.telegram.notify_sync_task = true;
+    app_cfg
+        .telegram
+        .custom_templates
+        .insert("sync_task".into(), "<b>SYNC {{task_name}}</b>".into());
+    app_cfg.telegram.custom_rich_templates.insert(
+        "sync_task".into(),
+        "<p><b>RICH SYNC {{task_name}}</b></p>".into(),
+    );
+
+    for (parse_mode, is_rich, rich_field) in [
+        ("html", false, ""),
+        ("rich_html", true, "html"),
+        ("markdown", false, ""),
+        ("rich_markdown", true, "markdown"),
+        ("plain", false, ""),
+    ] {
+        app_cfg.telegram.parse_mode = parse_mode.into();
+        coord.db.save_config(&app_cfg).await.unwrap();
+
+        let out = execute_single_node(
+            coord.clone(),
+            "DailyFlow".into(),
+            "Cron".into(),
+            node.clone(),
+            ctx.clone(),
+            Arc::new(JobControl::new()),
+        )
+        .await;
+        assert_eq!(
+            out.run.status, "success",
+            "mode {} failed: {:?}",
+            parse_mode, out.run.error
+        );
+
+        let rendered = if is_rich {
+            last_rich.lock().unwrap()["rich_message"][rich_field]
+                .as_str()
+                .unwrap_or_default()
+                .to_string()
+        } else {
+            last_msg.lock().unwrap()["text"]
+                .as_str()
+                .unwrap_or_default()
+                .to_string()
+        };
+
+        assert!(
+            rendered.contains("DailyFlow") && rendered.contains("7"),
+            "mode {} missing rendered title: {}",
+            parse_mode,
+            rendered
+        );
+        assert!(
+            rendered.contains("同步完成"),
+            "mode {} missing rendered body: {}",
+            parse_mode,
+            rendered
+        );
+    }
+
+    srv_handle.abort();
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+}

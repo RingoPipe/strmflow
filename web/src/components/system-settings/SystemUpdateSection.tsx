@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useId, useRef, useState } from 'react';
 import {
   AlertTriangle,
   ArrowUpCircle,
@@ -12,6 +12,7 @@ import { authApi } from '../../api/auth';
 import type { AppConfig, UpdateCapability, UpdateConfig, UpdateStatusSnapshot } from '../../types';
 import { getErrorMessage } from '../../utils/error';
 import {
+  DisclosureButton,
   FieldInput,
   FieldSelect,
   FormRow,
@@ -49,6 +50,7 @@ export function SystemUpdateSection({ draft, onChange, notify }: SystemUpdateSec
   const [showWatchtower, setShowWatchtower] = useState(() =>
     Boolean(updateCfg.watchtower_url?.trim())
   );
+  const watchtowerPanelId = useId();
   const pollTimerRef = useRef<number | null>(null);
 
   const patchUpdate = (patch: Partial<UpdateConfig>) => {
@@ -227,19 +229,34 @@ export function SystemUpdateSection({ draft, onChange, notify }: SystemUpdateSec
           </div>
         </div>
 
-        {restarting && (
-          <div className="rounded-md border border-border-default bg-surface-card px-3 py-2 text-xs text-ink-primary">
-            更新已下发，服务正在重启切换中，恢复健康后页面将自动刷新...
+        <div className="!mt-0">
+          <div role="status" aria-live="polite">
+            {restarting && (
+              <div className="mt-3 rounded-md border border-border-default bg-surface-card px-3 py-2 text-xs text-ink-primary">
+                更新已下发，服务正在重启切换中，恢复健康后页面将自动刷新...
+              </div>
+            )}
           </div>
-        )}
 
-        {status?.compose_drift_warning && (
-          <div className="rounded-md border border-border-warning bg-surface-warning/80 px-3 py-2.5 text-xs text-ink-warning space-y-2">
-            <div className="flex items-start gap-2">
-              <AlertTriangle className="h-4 w-4 shrink-0 mt-0.5 text-amber-600 dark:text-amber-400" />
-              <span>{status.compose_drift_warning}</span>
+          <div
+            className={
+              status?.compose_drift_warning
+                ? 'mt-3 rounded-md border border-border-warning bg-surface-warning/80 px-3 py-2.5 text-xs text-ink-warning space-y-2'
+                : undefined
+            }
+          >
+            <div role="status" aria-live="polite">
+              {status?.compose_drift_warning && (
+                <div className="flex items-start gap-2">
+                  <AlertTriangle
+                    aria-hidden="true"
+                    className="h-4 w-4 shrink-0 mt-0.5 text-amber-600 dark:text-amber-400"
+                  />
+                  <span>{status.compose_drift_warning}</span>
+                </div>
+              )}
             </div>
-            {confirmDrift && (
+            {status?.compose_drift_warning && confirmDrift && (
               <div className="flex items-center justify-end gap-2 pt-1">
                 <button
                   type="button"
@@ -259,13 +276,15 @@ export function SystemUpdateSection({ draft, onChange, notify }: SystemUpdateSec
               </div>
             )}
           </div>
-        )}
 
-        {status?.pinned_tag_warning && (
-          <div className="rounded-md border border-border-warning/80 bg-surface-warning/60 px-3 py-2 text-xs text-ink-warning">
-            {status.pinned_tag_warning}
+          <div role="status" aria-live="polite">
+            {status?.pinned_tag_warning && (
+              <div className="mt-3 rounded-md border border-border-warning/80 bg-surface-warning/60 px-3 py-2 text-xs text-ink-warning">
+                {status.pinned_tag_warning}
+              </div>
+            )}
           </div>
-        )}
+        </div>
 
         {latest && (
           <div className="pt-3 border-t border-border-subtle space-y-2">
@@ -380,19 +399,23 @@ export function SystemUpdateSection({ draft, onChange, notify }: SystemUpdateSec
         </FormRow>
 
         <div className="pt-2">
-          <button
-            type="button"
+          <DisclosureButton
+            expanded={showWatchtower}
+            controlsId={watchtowerPanelId}
             onClick={() => setShowWatchtower((prev) => !prev)}
             className="text-xs font-medium text-ink-secondary hover:text-ink-primary underline-offset-4 hover:underline transition-colors"
           >
             {showWatchtower
               ? '收起可选 Watchtower HTTP API 配置'
               : '展开可选 Watchtower HTTP API 配置（不挂 docker.sock 时使用）'}
-          </button>
+          </DisclosureButton>
         </div>
 
         {showWatchtower && (
-          <div className="space-y-1 pt-2 border-t border-slate-200/70 dark:border-zinc-800/80">
+          <div
+            id={watchtowerPanelId}
+            className="space-y-1 pt-2 border-t border-slate-200/70 dark:border-zinc-800/80"
+          >
             <FormRow
               label="Watchtower URL"
               extra="仅在不挂载 /var/run/docker.sock 时需要填写，例如 http://watchtower:8080/v1/update"

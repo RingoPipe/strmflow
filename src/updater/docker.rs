@@ -551,6 +551,22 @@ pub fn resolve_host_socket_path(inspect: &Value, socket_path: &str) -> String {
 /// Uses the currently running image ID (falling back to the running image tag) so cross-channel
 /// switches and downgrades always execute a helper CLI compatible with the triggering binary.
 pub fn build_helper_container_payload(runtime: &DockerRuntimeInfo, target_image: &str) -> Value {
+    let log_format = std::env::var("STRMFLOW_LOG_FORMAT").ok();
+    let log_level = std::env::var("STRMFLOW_LOG_LEVEL").ok();
+    build_helper_container_payload_with_env(
+        runtime,
+        target_image,
+        log_format.as_deref(),
+        log_level.as_deref(),
+    )
+}
+
+pub(crate) fn build_helper_container_payload_with_env(
+    runtime: &DockerRuntimeInfo,
+    target_image: &str,
+    log_format: Option<&str>,
+    log_level: Option<&str>,
+) -> Value {
     let helper_image = if !runtime.current_image_id.trim().is_empty() {
         runtime.current_image_id.trim()
     } else if !runtime.current_image.trim().is_empty() {
@@ -563,9 +579,21 @@ pub fn build_helper_container_payload(runtime: &DockerRuntimeInfo, target_image:
     } else {
         DEFAULT_DOCKER_SOCKET_PATH
     };
+    let effective_log_format = log_format
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("text");
+    let effective_log_level = log_level
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("info");
     json!({
         "Image": helper_image,
         "User": "0:0",
+        "Env": [
+            format!("STRMFLOW_LOG_FORMAT={}", effective_log_format),
+            format!("STRMFLOW_LOG_LEVEL={}", effective_log_level)
+        ],
         "Entrypoint": ["/usr/local/bin/strmflow"],
         "Cmd": [
             "--docker-self-update",
@@ -575,7 +603,7 @@ pub fn build_helper_container_payload(runtime: &DockerRuntimeInfo, target_image:
             target_image
         ],
         "HostConfig": {
-            "AutoRemove": true,
+            "AutoRemove": false,
             "Binds": [format!("{}:{}", host_sock, DEFAULT_DOCKER_SOCKET_PATH)]
         }
     })
@@ -725,6 +753,28 @@ mod unix_impl {
 
     const MAX_HEALTH_POLL_BUDGET: Duration = Duration::from_secs(180);
     const DEFAULT_HEALTH_POLL_INTERVAL: Duration = Duration::from_millis(1500);
+    const MAX_RETAINED_EXITED_HELPERS: usize = 3;
+
+    #[derive(Debug, Default)]
+    struct RollbackOutcome {
+        rename_error: Option<String>,
+        start_error: Option<String>,
+    }
+
+    impl RollbackOutcome {
+        fn is_ok(&self) -> bool {
+            self.rename_error.is_none() && self.start_error.is_none()
+        }
+
+        fn push_errors_into(&self, out: &mut Vec<String>) {
+            if let Some(err) = &self.rename_error {
+                out.push(err.clone());
+            }
+            if let Some(err) = &self.start_error {
+                out.push(err.clone());
+            }
+        }
+    }
 
     async fn send_docker_http_request(
         socket_path: &str,
@@ -1023,6 +1073,131 @@ mod unix_impl {
         Ok(outcome)
     }
 
+    async fn guard_and_prune_helper_containers(socket_path: &str) -> Result<()> {
+        let (list_st, list_body) = match docker_request(
+            socket_path,
+            "GET",
+            "/containers/json?all=1",
+            None,
+            Duration::from_secs(10),
+        )
+        .await
+        {
+            Ok(resp) => resp,
+            Err(err) => {
+                tracing::warn!(
+                    component = "docker_updater",
+                    stage = "list_helpers",
+                    error = %err,
+                    "Failed to list existing updater helper containers; continuing self-update"
+                );
+                return Ok(());
+            }
+        };
+        if list_st != 200 {
+            tracing::warn!(
+                component = "docker_updater",
+                stage = "list_helpers",
+                status = list_st,
+                body = %String::from_utf8_lossy(&list_body).trim(),
+                "Docker returned non-200 while listing updater helper containers; continuing self-update"
+            );
+            return Ok(());
+        }
+        let Ok(Value::Array(items)) = serde_json::from_slice::<Value>(&list_body) else {
+            tracing::warn!(
+                component = "docker_updater",
+                stage = "list_helpers",
+                "Failed to parse updater helper container list JSON; continuing self-update"
+            );
+            return Ok(());
+        };
+
+        let mut exited_helpers: Vec<(i64, String)> = Vec::new();
+        for item in &items {
+            let is_helper = item
+                .get("Names")
+                .and_then(Value::as_array)
+                .is_some_and(|names| {
+                    names.iter().any(|n| {
+                        n.as_str().is_some_and(|s| {
+                            s.trim_start_matches('/').starts_with("strmflow-updater-")
+                        })
+                    })
+                });
+            if !is_helper {
+                continue;
+            }
+            let state = item
+                .get("State")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .trim()
+                .to_ascii_lowercase();
+            if matches!(state.as_str(), "exited" | "dead") {
+                if let Some(stale_id) = item
+                    .get("Id")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
+                    let created = item.get("Created").and_then(Value::as_i64).unwrap_or(0);
+                    exited_helpers.push((created, stale_id.to_string()));
+                }
+            } else if state != "removing" {
+                bail!("上一次自更新助手仍在收尾健康检查，请等待约 15-30 秒后再触发");
+            }
+        }
+
+        // Retain the newest exited helper containers for post-mortem `docker logs` inspection.
+        exited_helpers.sort_by_key(|a| std::cmp::Reverse(a.0));
+        for (_, stale_id) in exited_helpers.into_iter().skip(MAX_RETAINED_EXITED_HELPERS) {
+            let encoded_stale_id = percent_encoding::utf8_percent_encode(
+                &stale_id,
+                percent_encoding::NON_ALPHANUMERIC,
+            );
+            match docker_request(
+                socket_path,
+                "DELETE",
+                &format!("/containers/{}?force=true", encoded_stale_id),
+                None,
+                Duration::from_secs(10),
+            )
+            .await
+            {
+                Ok((del_st, _)) if (200..300).contains(&del_st) || del_st == 404 => {
+                    tracing::info!(
+                        component = "docker_updater",
+                        stage = "prune_exited_helpers",
+                        helper_id = %stale_id,
+                        status = del_st,
+                        "Pruned old exited updater helper container"
+                    );
+                }
+                Ok((del_st, del_body)) => {
+                    tracing::warn!(
+                        component = "docker_updater",
+                        stage = "prune_exited_helpers",
+                        helper_id = %stale_id,
+                        status = del_st,
+                        body = %String::from_utf8_lossy(&del_body).trim(),
+                        "Failed to prune old exited updater helper container; continuing self-update"
+                    );
+                }
+                Err(err) => {
+                    tracing::warn!(
+                        component = "docker_updater",
+                        stage = "prune_exited_helpers",
+                        helper_id = %stale_id,
+                        error = %err,
+                        "Failed to request pruning of old exited updater helper container; continuing self-update"
+                    );
+                }
+            }
+        }
+        Ok(())
+    }
+
     pub(crate) async fn trigger_docker_socket_self_update_tracked(
         socket_path: &str,
         runtime: &DockerRuntimeInfo,
@@ -1036,69 +1211,7 @@ mod unix_impl {
             return Ok((DockerSelfUpdateOutcome::AlreadyCurrentImage, None));
         }
 
-        if let Ok((list_st, list_body)) = docker_request(
-            socket_path,
-            "GET",
-            "/containers/json?all=1",
-            None,
-            Duration::from_secs(10),
-        )
-        .await
-        {
-            if list_st == 200 {
-                if let Ok(Value::Array(items)) = serde_json::from_slice::<Value>(&list_body) {
-                    let mut stale_helper_ids = Vec::new();
-                    for item in &items {
-                        let is_helper =
-                            item.get("Names")
-                                .and_then(Value::as_array)
-                                .is_some_and(|names| {
-                                    names.iter().any(|n| {
-                                        n.as_str().is_some_and(|s| {
-                                            s.trim_start_matches('/')
-                                                .starts_with("strmflow-updater-")
-                                        })
-                                    })
-                                });
-                        if !is_helper {
-                            continue;
-                        }
-                        let state = item
-                            .get("State")
-                            .and_then(Value::as_str)
-                            .unwrap_or("")
-                            .trim()
-                            .to_ascii_lowercase();
-                        if matches!(state.as_str(), "exited" | "dead" | "removing") {
-                            if let Some(stale_id) = item
-                                .get("Id")
-                                .and_then(Value::as_str)
-                                .map(str::trim)
-                                .filter(|s| !s.is_empty())
-                            {
-                                stale_helper_ids.push(stale_id.to_string());
-                            }
-                        } else {
-                            bail!("上一次自更新助手仍在收尾健康检查，请等待约 15-30 秒后再触发");
-                        }
-                    }
-                    for stale_id in stale_helper_ids {
-                        let encoded_stale_id = percent_encoding::utf8_percent_encode(
-                            &stale_id,
-                            percent_encoding::NON_ALPHANUMERIC,
-                        );
-                        let _ = docker_request(
-                            socket_path,
-                            "DELETE",
-                            &format!("/containers/{}?force=true", encoded_stale_id),
-                            None,
-                            Duration::from_secs(10),
-                        )
-                        .await;
-                    }
-                }
-            }
-        }
+        guard_and_prune_helper_containers(socket_path).await?;
 
         let helper_name = format!("strmflow-updater-{}", uuid::Uuid::new_v4().simple());
         let helper_payload = build_helper_container_payload(runtime, target_image);
@@ -1247,12 +1360,119 @@ mod unix_impl {
         .await
     }
 
+    async fn cleanup_failed_replacement(socket_path: &str, new_id: &str) -> Option<String> {
+        let encoded_new_id =
+            percent_encoding::utf8_percent_encode(new_id, percent_encoding::NON_ALPHANUMERIC)
+                .to_string();
+        match docker_request(
+            socket_path,
+            "DELETE",
+            &format!("/containers/{}?force=true", encoded_new_id),
+            None,
+            Duration::from_secs(15),
+        )
+        .await
+        {
+            Ok((del_st, _)) if (200..300).contains(&del_st) || del_st == 404 => {
+                tracing::info!(
+                    component = "docker_updater",
+                    stage = "cleanup_failed_replacement",
+                    new_container_id = %new_id,
+                    status = del_st,
+                    "Removed failed replacement container before rollback"
+                );
+                None
+            }
+            Ok((del_st, del_body)) => {
+                let body_text = String::from_utf8_lossy(&del_body).trim().to_string();
+                tracing::error!(
+                    component = "docker_updater",
+                    stage = "cleanup_failed_replacement",
+                    new_container_id = %new_id,
+                    status = del_st,
+                    body = %body_text,
+                    "Failed to delete failed replacement container before rollback"
+                );
+                Some(format!(
+                    "删除失败的新容器 {} 失败 (HTTP {}): {}",
+                    new_id, del_st, body_text
+                ))
+            }
+            Err(del_err) => {
+                tracing::error!(
+                    component = "docker_updater",
+                    stage = "cleanup_failed_replacement",
+                    new_container_id = %new_id,
+                    error = %del_err,
+                    "Failed to request deletion of failed replacement container before rollback"
+                );
+                Some(format!("删除失败的新容器 {} 请求失败: {}", new_id, del_err))
+            }
+        }
+    }
+
+    async fn cleanup_old_rollback_container(
+        socket_path: &str,
+        container_id: &str,
+        encoded_id: &str,
+        rollback_name: &str,
+    ) {
+        match docker_request(
+            socket_path,
+            "DELETE",
+            &format!("/containers/{}?force=true", encoded_id),
+            None,
+            Duration::from_secs(15),
+        )
+        .await
+        {
+            Ok((del_st, _)) if (200..300).contains(&del_st) || del_st == 404 => {
+                tracing::info!(
+                    component = "docker_updater",
+                    stage = "cleanup_old_container",
+                    container_id = %container_id,
+                    rollback_name = %rollback_name,
+                    status = del_st,
+                    "Removed old rollback container after cutover"
+                );
+            }
+            Ok((del_st, del_body)) => {
+                tracing::warn!(
+                    component = "docker_updater",
+                    stage = "cleanup_old_container",
+                    container_id = %container_id,
+                    rollback_name = %rollback_name,
+                    status = del_st,
+                    body = %String::from_utf8_lossy(&del_body).trim(),
+                    "Failed to remove old rollback container after cutover; manual cleanup may be required"
+                );
+            }
+            Err(del_err) => {
+                tracing::warn!(
+                    component = "docker_updater",
+                    stage = "cleanup_old_container",
+                    container_id = %container_id,
+                    rollback_name = %rollback_name,
+                    error = %del_err,
+                    "Failed to request removal of old rollback container after cutover; manual cleanup may be required"
+                );
+            }
+        }
+    }
+
     pub(crate) async fn run_docker_self_update_helper_with_timings(
         socket_path: &str,
         container_id: &str,
         new_image: &str,
         timings: HelperTimings,
     ) -> Result<()> {
+        tracing::info!(
+            component = "docker_updater",
+            stage = "inspect_target",
+            container_id = %container_id,
+            target_image = %new_image,
+            "Inspecting target container before self-update"
+        );
         let encoded_id =
             percent_encoding::utf8_percent_encode(container_id, percent_encoding::NON_ALPHANUMERIC)
                 .to_string();
@@ -1269,13 +1489,21 @@ mod unix_impl {
         }
         let inspect: Value = serde_json::from_slice(&body)?;
         let plan = build_recreate_container_plan(&inspect, new_image)?;
+        tracing::info!(
+            component = "docker_updater",
+            stage = "inspect_target",
+            container_id = %container_id,
+            container_name = %plan.container_name,
+            secondary_networks = plan.secondary_networks.len(),
+            "Built replacement container plan"
+        );
 
         // Wait briefly so the HTTP response to the Web UI flushes before stopping the old container.
         if !timings.pre_stop_delay.is_zero() {
             tokio::time::sleep(timings.pre_stop_delay).await;
         }
 
-        stop_and_verify_container(socket_path, &encoded_id).await?;
+        stop_and_verify_container(socket_path, container_id, &encoded_id).await?;
 
         let rollback_name = format!(
             "{}-rollback-{}",
@@ -1285,6 +1513,13 @@ mod unix_impl {
         let encoded_rb = percent_encoding::utf8_percent_encode(
             &rollback_name,
             percent_encoding::NON_ALPHANUMERIC,
+        );
+        tracing::info!(
+            component = "docker_updater",
+            stage = "rename_old_container",
+            container_id = %container_id,
+            rollback_name = %rollback_name,
+            "Renaming stopped container to rollback name"
         );
         let rename_res = docker_request(
             socket_path,
@@ -1304,9 +1539,36 @@ mod unix_impl {
             Ok(_) => None,
         };
         if let Some(ren_err) = rename_err {
-            match restart_stopped_container(socket_path, &encoded_id).await {
-                Ok(()) => bail!("{}，已恢复原容器运行", ren_err),
-                Err(start_err) => bail!("{}，且恢复原容器运行失败: {}", ren_err, start_err),
+            tracing::error!(
+                component = "docker_updater",
+                stage = "rename_old_container",
+                container_id = %container_id,
+                rollback_name = %rollback_name,
+                error = %ren_err,
+                "Failed to rename old container; attempting to restart original container"
+            );
+            match restart_stopped_container(socket_path, container_id, &encoded_id).await {
+                Ok(()) => {
+                    tracing::warn!(
+                        component = "docker_updater",
+                        stage = "rename_failure_recovery",
+                        container_id = %container_id,
+                        recovery_state = "old_container_restarted",
+                        "Original container restarted after rename failure"
+                    );
+                    bail!("{}，已恢复原容器运行", ren_err);
+                }
+                Err(start_err) => {
+                    tracing::error!(
+                        component = "docker_updater",
+                        stage = "rename_failure_recovery",
+                        container_id = %container_id,
+                        recovery_state = "old_container_stopped",
+                        error = %start_err,
+                        "Failed to restart original container after rename failure; container remains stopped"
+                    );
+                    bail!("{}，且恢复原容器运行失败: {}", ren_err, start_err);
+                }
             }
         }
 
@@ -1326,45 +1588,43 @@ mod unix_impl {
         .await;
 
         if let Err(err) = deploy_res {
+            tracing::error!(
+                component = "docker_updater",
+                stage = "deploy_replacement",
+                container_id = %container_id,
+                new_container_id = ?created_new_id,
+                error = %err,
+                "Replacement container deployment failed; starting rollback"
+            );
             let mut rollback_errors = Vec::new();
             if let Some(new_id) = created_new_id.as_deref() {
-                let encoded_new_id = percent_encoding::utf8_percent_encode(
-                    new_id,
-                    percent_encoding::NON_ALPHANUMERIC,
-                )
-                .to_string();
-                match docker_request(
-                    socket_path,
-                    "DELETE",
-                    &format!("/containers/{}?force=true", encoded_new_id),
-                    None,
-                    Duration::from_secs(15),
-                )
-                .await
-                {
-                    Ok((del_st, del_body)) if !(200..300).contains(&del_st) && del_st != 404 => {
-                        rollback_errors.push(format!(
-                            "删除失败的新容器 {} 失败 (HTTP {}): {}",
-                            new_id,
-                            del_st,
-                            String::from_utf8_lossy(&del_body).trim()
-                        ));
-                    }
-                    Err(del_err) => {
-                        rollback_errors
-                            .push(format!("删除失败的新容器 {} 请求失败: {}", new_id, del_err));
-                    }
-                    Ok(_) => {}
+                if let Some(cleanup_err) = cleanup_failed_replacement(socket_path, new_id).await {
+                    rollback_errors.push(cleanup_err);
                 }
             }
-            if let Err(rb_err) =
-                rollback_old_container(socket_path, &encoded_id, &encoded_orig).await
-            {
-                rollback_errors.push(rb_err.to_string());
-            }
-            if rollback_errors.is_empty() {
+            let outcome =
+                rollback_old_container(socket_path, container_id, &encoded_id, &encoded_orig).await;
+            outcome.push_errors_into(&mut rollback_errors);
+            if rollback_errors.is_empty() && outcome.is_ok() {
+                tracing::warn!(
+                    component = "docker_updater",
+                    stage = "rollback_old_container",
+                    container_id = %container_id,
+                    recovery_state = "rolled_back",
+                    "Rollback verified: original container renamed and restarted"
+                );
                 bail!("{}，已自动回滚原容器", err);
             }
+            tracing::error!(
+                component = "docker_updater",
+                stage = "rollback_old_container",
+                container_id = %container_id,
+                rename_ok = outcome.rename_error.is_none(),
+                start_ok = outcome.start_error.is_none(),
+                recovery_state = "rollback_failed",
+                errors = %rollback_errors.join("; "),
+                "Rollback failed; manual intervention may be required"
+            );
             bail!(
                 "{}，且自动回滚原容器失败 (old_id={}): {}",
                 err,
@@ -1373,18 +1633,30 @@ mod unix_impl {
             );
         }
 
-        let _ = docker_request(
-            socket_path,
-            "DELETE",
-            &format!("/containers/{}?force=true", encoded_id),
-            None,
-            Duration::from_secs(15),
-        )
-        .await;
+        cleanup_old_rollback_container(socket_path, container_id, &encoded_id, &rollback_name)
+            .await;
+        tracing::info!(
+            component = "docker_updater",
+            stage = "complete",
+            container_id = %container_id,
+            new_container_id = ?created_new_id,
+            target_image = %new_image,
+            "Docker self-update cutover completed"
+        );
         Ok(())
     }
 
-    async fn stop_and_verify_container(socket_path: &str, encoded_id: &str) -> Result<()> {
+    async fn stop_and_verify_container(
+        socket_path: &str,
+        container_id: &str,
+        encoded_id: &str,
+    ) -> Result<()> {
+        tracing::info!(
+            component = "docker_updater",
+            stage = "stop_old_container",
+            container_id = %container_id,
+            "Stopping old container"
+        );
         let (stop_st, stop_body) = docker_request(
             socket_path,
             "POST",
@@ -1429,6 +1701,13 @@ mod unix_impl {
                 running
             );
         }
+        tracing::info!(
+            component = "docker_updater",
+            stage = "stop_old_container",
+            container_id = %container_id,
+            stop_status = stop_st,
+            "Verified old container is stopped"
+        );
         Ok(())
     }
 
@@ -1466,6 +1745,13 @@ mod unix_impl {
             .ok_or_else(|| anyhow!("创建新容器未返回 Id"))?
             .to_string();
         *created_new_id = Some(new_id.clone());
+        tracing::info!(
+            component = "docker_updater",
+            stage = "create_new_container",
+            container_name = %plan.container_name,
+            new_container_id = %new_id,
+            "Created replacement container"
+        );
 
         for attachment in &plan.secondary_networks {
             let encoded_net = percent_encoding::utf8_percent_encode(
@@ -1494,6 +1780,13 @@ mod unix_impl {
                     String::from_utf8_lossy(&conn_body).trim()
                 );
             }
+            tracing::info!(
+                component = "docker_updater",
+                stage = "connect_secondary_networks",
+                new_container_id = %new_id,
+                network = %attachment.network_name,
+                "Connected replacement container to secondary network"
+            );
         }
 
         let encoded_new_id =
@@ -1515,6 +1808,13 @@ mod unix_impl {
                 String::from_utf8_lossy(&s_body).trim()
             );
         }
+        tracing::info!(
+            component = "docker_updater",
+            stage = "start_new_container",
+            new_container_id = %new_id,
+            status = s_st,
+            "Started replacement container; polling health status"
+        );
 
         // Verify the replacement container stays running and passes healthcheck when configured.
         // Extend polling up to MAX_HEALTH_POLL_BUDGET when Config.Healthcheck.StartPeriod is set
@@ -1608,8 +1908,22 @@ mod unix_impl {
         }
 
         if !healthy {
+            tracing::error!(
+                component = "docker_updater",
+                stage = "health_check",
+                new_container_id = %new_id,
+                attempts = attempt,
+                "Replacement container failed startup health verification"
+            );
             bail!("新容器未通过启动健康检查");
         }
+        tracing::info!(
+            component = "docker_updater",
+            stage = "health_check",
+            new_container_id = %new_id,
+            attempts = attempt,
+            "Replacement container passed startup health verification"
+        );
         Ok(())
     }
 
@@ -1632,7 +1946,11 @@ mod unix_impl {
         extended_attempts.max(timings.health_max_attempts)
     }
 
-    async fn restart_stopped_container(socket_path: &str, encoded_id: &str) -> Result<()> {
+    async fn restart_stopped_container(
+        socket_path: &str,
+        container_id: &str,
+        encoded_id: &str,
+    ) -> Result<()> {
         let (st, body) = docker_request(
             socket_path,
             "POST",
@@ -1643,21 +1961,34 @@ mod unix_impl {
         .await
         .context("启动原容器请求失败")?;
         if !(200..300).contains(&st) && st != 304 {
-            bail!(
-                "启动原容器失败 (HTTP {}): {}",
-                st,
-                String::from_utf8_lossy(&body).trim()
+            let body_text = String::from_utf8_lossy(&body).trim().to_string();
+            tracing::error!(
+                component = "docker_updater",
+                stage = "rollback_start",
+                container_id = %container_id,
+                status = st,
+                body = %body_text,
+                "Failed to restart original container"
             );
+            bail!("启动原容器失败 (HTTP {}): {}", st, body_text);
         }
+        tracing::info!(
+            component = "docker_updater",
+            stage = "rollback_start",
+            container_id = %container_id,
+            status = st,
+            "Restarted original container"
+        );
         Ok(())
     }
 
     async fn rollback_old_container(
         socket_path: &str,
+        container_id: &str,
         encoded_old_id: &str,
         encoded_orig: &str,
-    ) -> Result<()> {
-        let mut errors = Vec::new();
+    ) -> RollbackOutcome {
+        let mut outcome = RollbackOutcome::default();
         match docker_request(
             socket_path,
             "POST",
@@ -1671,26 +2002,45 @@ mod unix_impl {
         .await
         {
             Ok((st, body)) if !(200..300).contains(&st) => {
-                errors.push(format!(
-                    "恢复原容器名称失败 (HTTP {}): {}",
-                    st,
-                    String::from_utf8_lossy(&body).trim()
-                ));
+                let body_text = String::from_utf8_lossy(&body).trim().to_string();
+                tracing::error!(
+                    component = "docker_updater",
+                    stage = "rollback_rename",
+                    container_id = %container_id,
+                    status = st,
+                    body = %body_text,
+                    "Failed to restore original container name during rollback"
+                );
+                outcome.rename_error =
+                    Some(format!("恢复原容器名称失败 (HTTP {}): {}", st, body_text));
             }
             Err(err) => {
-                errors.push(format!("恢复原容器名称请求失败: {}", err));
+                tracing::error!(
+                    component = "docker_updater",
+                    stage = "rollback_rename",
+                    container_id = %container_id,
+                    error = %err,
+                    "Failed to request container rename during rollback"
+                );
+                outcome.rename_error = Some(format!("恢复原容器名称请求失败: {}", err));
             }
-            Ok(_) => {}
+            Ok((st, _)) => {
+                tracing::info!(
+                    component = "docker_updater",
+                    stage = "rollback_rename",
+                    container_id = %container_id,
+                    status = st,
+                    "Restored original container name during rollback"
+                );
+            }
         }
 
-        if let Err(err) = restart_stopped_container(socket_path, encoded_old_id).await {
-            errors.push(err.to_string());
+        if let Err(err) = restart_stopped_container(socket_path, container_id, encoded_old_id).await
+        {
+            outcome.start_error = Some(err.to_string());
         }
 
-        if !errors.is_empty() {
-            bail!("{}", errors.join("; "));
-        }
-        Ok(())
+        outcome
     }
 }
 
