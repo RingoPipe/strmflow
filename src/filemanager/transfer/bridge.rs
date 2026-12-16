@@ -19,8 +19,14 @@ struct PendingFmDownload {
     dir_idx: Option<usize>,
 }
 
+struct DirDownloadSummary {
+    name: String,
+    succeeded: usize,
+    failed: usize,
+}
+
 struct DownloadPlan {
-    dir_summaries: Vec<(String, usize)>,
+    dir_summaries: Vec<DirDownloadSummary>,
     jobs: Vec<PendingFmDownload>,
     plan_failed: usize,
     plan_errors: Vec<String>,
@@ -110,7 +116,11 @@ fn plan_folder_download_jobs(
         data_dir.map(Path::to_path_buf),
     )?;
     let d_idx = plan.dir_summaries.len();
-    plan.dir_summaries.push((node.name.clone(), 0));
+    plan.dir_summaries.push(DirDownloadSummary {
+        name: node.name.clone(),
+        succeeded: 0,
+        failed: 0,
+    });
     let mut added = 0usize;
     for (child, rel) in sub {
         if child.is_dir {
@@ -124,6 +134,9 @@ fn plan_folder_download_jobs(
         let Some(target) =
             resolve_safe_download_target(&mut folder_validator, &rel, "文件", &child.id, plan)
         else {
+            if let Some(summary) = plan.dir_summaries.get_mut(d_idx) {
+                summary.failed += 1;
+            }
             continue;
         };
         if let Some(p) = target.parent() {
@@ -225,7 +238,7 @@ async fn execute_cloud_download_jobs(
     src_acc: &GoogleAccount,
     base_dl_streams: usize,
     jobs: Vec<PendingFmDownload>,
-    dir_summaries: &mut [(String, usize)],
+    dir_summaries: &mut [DirDownloadSummary],
     out: &mut FmOpResult,
 ) -> Result<()> {
     if jobs.is_empty() {
@@ -241,7 +254,8 @@ async fn execute_cloud_download_jobs(
         let coord_c = coord.clone();
         let drv_c = src_drive.clone();
         let acc_c = src_acc.clone();
-        handles.push(tokio::spawn(async move {
+        let dir_idx = job.dir_idx;
+        let handle = tokio::spawn(async move {
             let _permit = permit;
             match coord_c
                 .download_cloud_file_to_path(&drv_c, &acc_c, &job.file_id, &job.target)
@@ -250,13 +264,14 @@ async fn execute_cloud_download_jobs(
                 Ok(_) => Ok((job.name, job.dir_idx)),
                 Err(e) => Err((job.name, job.dir_idx, e.to_string())),
             }
-        }));
+        });
+        handles.push((dir_idx, handle));
     }
-    for h in handles {
+    for (dir_idx, h) in handles {
         match h.await {
             Ok(Ok((name, Some(d_idx)))) => {
                 if let Some(entry) = dir_summaries.get_mut(d_idx) {
-                    entry.1 += 1;
+                    entry.succeeded += 1;
                 }
                 let _ = name;
             }
@@ -264,7 +279,11 @@ async fn execute_cloud_download_jobs(
                 out.succeeded += 1;
                 out.messages.push(format!("已下载 {}", name));
             }
-            Ok(Err((name, Some(_), err))) => {
+            Ok(Err((name, Some(d_idx), err))) => {
+                if let Some(entry) = dir_summaries.get_mut(d_idx) {
+                    entry.failed += 1;
+                }
+                out.failed += 1;
                 out.errors.push(format!("下载 '{}' 失败: {}", name, err));
             }
             Ok(Err((name, None, err))) => {
@@ -272,6 +291,11 @@ async fn execute_cloud_download_jobs(
                 out.errors.push(format!("下载 '{}' 失败: {}", name, err));
             }
             Err(e) => {
+                if let Some(d_idx) = dir_idx {
+                    if let Some(entry) = dir_summaries.get_mut(d_idx) {
+                        entry.failed += 1;
+                    }
+                }
                 out.failed += 1;
                 out.errors.push(format!("下载任务异常: {}", e));
             }
@@ -308,10 +332,14 @@ pub(super) async fn transfer_cloud_to_local(
     )
     .await?;
 
-    for (dname, cnt) in plan.dir_summaries {
-        out.succeeded += 1;
-        out.messages
-            .push(format!("已下载目录 {} ({} 文件)", dname, cnt));
+    for summary in plan.dir_summaries {
+        if summary.failed == 0 {
+            out.succeeded += 1;
+            out.messages.push(format!(
+                "已下载目录 {} ({} 文件)",
+                summary.name, summary.succeeded
+            ));
+        }
     }
     Ok(out)
 }
