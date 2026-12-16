@@ -56,10 +56,22 @@ describe('ExecutionDetailModal', () => {
     expect(within(dialog).getByText('3 / 1 / 2')).toBeInTheDocument();
     expect(within(dialog).getByText('network timeout')).toBeInTheDocument();
 
-    expect(within(dialog).getByText('[+STRM] Movies/Dune.strm')).toHaveClass('text-emerald-400');
-    expect(within(dialog).getByText('[-STRM] Movies/Old.strm')).toHaveClass('text-rose-400');
-    expect(within(dialog).getByText('[同名保护] Movies/Dup.strm')).toHaveClass('text-amber-300');
-    expect(within(dialog).getByText('[META] Movies/Dune.nfo')).toHaveClass('text-slate-200');
+    expect(within(dialog).getByText('[+STRM] Movies/Dune.strm')).toHaveClass(
+      'text-emerald-700',
+      'dark:text-emerald-400'
+    );
+    expect(within(dialog).getByText('[-STRM] Movies/Old.strm')).toHaveClass(
+      'text-rose-700',
+      'dark:text-rose-400'
+    );
+    expect(within(dialog).getByText('[同名保护] Movies/Dup.strm')).toHaveClass(
+      'text-amber-700',
+      'dark:text-amber-300'
+    );
+    expect(within(dialog).getByText('[META] Movies/Dune.nfo')).toHaveClass(
+      'text-slate-700',
+      'dark:text-slate-200'
+    );
 
     const results = await axe.run(dialog, {
       rules: { 'color-contrast': { enabled: false } },

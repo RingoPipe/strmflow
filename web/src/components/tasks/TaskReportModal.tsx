@@ -254,11 +254,26 @@ export function TaskReportModal({
           </div>
         )}
 
-        <div className="max-h-56 overflow-y-auto rounded bg-surface-terminal p-3 font-mono text-xs text-zinc-200 space-y-1">
+        <div className="max-h-56 overflow-y-auto rounded-lg border border-border-default bg-surface-terminal p-3 font-mono text-xs text-slate-700 dark:text-zinc-200 space-y-1">
           {report.sample_actions.length ? (
-            report.sample_actions.map((s, i) => <div key={i}>{s}</div>)
+            report.sample_actions.map((s, i) => (
+              <div
+                key={i}
+                className={
+                  s.startsWith('[+STRM]')
+                    ? 'text-emerald-700 dark:text-emerald-400'
+                    : s.startsWith('[-')
+                      ? 'text-rose-700 dark:text-rose-400'
+                      : s.startsWith('[跳过') || s.startsWith('[同名保护]')
+                        ? 'text-amber-700 dark:text-amber-300'
+                        : undefined
+                }
+              >
+                {s}
+              </div>
+            ))
           ) : (
-            <div className="text-zinc-400">无变更</div>
+            <div className="text-ink-muted">无变更</div>
           )}
         </div>
       </div>
