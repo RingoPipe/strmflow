@@ -2281,3 +2281,331 @@ async fn test_bulk_dedupe_reconciles_all_enabled_tasks_and_defers_window_token_u
     run_case(false).await;
     run_case(true).await;
 }
+
+#[tokio::test]
+async fn test_dedupe_cancelled_live_run_still_runs_decoupled_catchup() {
+    use axum::{
+        extract::Path,
+        routing::{get, patch},
+        Json, Router,
+    };
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let tmp_dir = tempfile::TempDir::new().unwrap();
+    let db = Database::open(&tmp_dir.path().join("dedupe_cancel_catchup.db")).unwrap();
+    let acc = GoogleAccount {
+        id: "acc_dc".into(),
+        name: "DedupeCancel".into(),
+        email: "dc@example.com".into(),
+        auth_type: GoogleAuthType::OAuth,
+        client_id: "cid".into(),
+        client_secret: "csec".into(),
+        refresh_token: "rt".into(),
+        sa_private_key: String::new(),
+        sa_project_id: String::new(),
+        sa_token_uri: String::new(),
+        oauth_scopes: String::new(),
+        qps_limit: None,
+        enabled: true,
+        read_only_lock: false,
+        created_at: Utc::now(),
+    };
+    db.upsert_account(&acc).await.unwrap();
+
+    let drive = DriveRecord {
+        drive_id: "drv_dc".into(),
+        account_id: acc.id.clone(),
+        watch_account_id: String::new(),
+        pool_id: String::new(),
+        pull_concurrency_mode: "auto".into(),
+        pull_concurrency: 0,
+        pull_stream_cap: 0,
+        pull_calibrated_at: None,
+        drive_name: "CancelDrive".into(),
+        remark: String::new(),
+        is_team_drive: true,
+        start_page_token: "tok_1".into(),
+        watch_channel_id: String::new(),
+        watch_resource_id: String::new(),
+        watch_expiration: None,
+        total_nodes: 3,
+        last_full_sync_at: None,
+        last_inc_sync_at: None,
+    };
+    db.upsert_drive(&drive).await.unwrap();
+
+    let mk_file = |id: &str, name: &str, mt: i64| CloudNode {
+        id: id.into(),
+        drive_id: "drv_dc".into(),
+        parent_id: "drv_dc".into(),
+        name: name.into(),
+        mime_type: "video/x-matroska".into(),
+        is_dir: false,
+        size: 1024,
+        md5_checksum: "md5_same".into(),
+        modified_time: mt,
+        shortcut_target_id: String::new(),
+        shortcut_target_mime: String::new(),
+        trashed: false,
+    };
+    db.upsert_nodes_batch(&[
+        mk_file("dup_keep", "Movie.mkv", 10),
+        mk_file("dup_trash_1", "Movie.mkv", 20),
+        mk_file("dup_trash_2", "Movie.mkv", 30),
+    ])
+    .await
+    .unwrap();
+
+    let parent_ctrl = Arc::new(JobControl::new());
+    let parent_ctrl_c = Arc::clone(&parent_ctrl);
+    let trashed_ids = Arc::new(parking_lot::Mutex::new(Vec::<String>::new()));
+    let trashed_ids_patch = Arc::clone(&trashed_ids);
+    let trashed_ids_changes = Arc::clone(&trashed_ids);
+    let changes_hits = Arc::new(AtomicUsize::new(0));
+    let changes_hits_c = Arc::clone(&changes_hits);
+
+    let app = Router::new()
+        .route(
+            "/drive/v3/files/:id",
+            patch(move |Path(id): Path<String>| {
+                let ctrl = Arc::clone(&parent_ctrl_c);
+                let trashed = Arc::clone(&trashed_ids_patch);
+                async move {
+                    trashed.lock().push(id.clone());
+                    // Cancel the dedupe run right after the first cloud trash succeeds.
+                    ctrl.cancel();
+                    Json(serde_json::json!({ "id": id, "trashed": true }))
+                }
+            }),
+        )
+        .route(
+            "/drive/v3/changes",
+            get(move || {
+                let trashed = Arc::clone(&trashed_ids_changes);
+                let hits = Arc::clone(&changes_hits_c);
+                async move {
+                    hits.fetch_add(1, Ordering::SeqCst);
+                    let changes: Vec<serde_json::Value> = trashed
+                        .lock()
+                        .iter()
+                        .map(|fid| {
+                            serde_json::json!({
+                                "fileId": fid,
+                                "removed": true
+                            })
+                        })
+                        .collect();
+                    Json(serde_json::json!({
+                        "newStartPageToken": "tok_2",
+                        "changes": changes
+                    }))
+                }
+            }),
+        );
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base_url = format!("http://{}", listener.local_addr().unwrap());
+    let srv = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+
+    let gdrive = GoogleDriveHub::new_with_base_urls("", 1000.0, &base_url, &base_url).unwrap();
+    gdrive.seed_test_access_token(&acc.id, "tok_dc");
+    let coord = SyncCoordinator::new(db.clone(), gdrive, IntegrationDispatcher::new().unwrap());
+
+    let rep = coord
+        .reconcile_drive_duplicates_with_control(
+            "drv_dc",
+            &DriveDedupeOptions {
+                dry_run: false,
+                concurrency: 1,
+                ..Default::default()
+            },
+            Some(&parent_ctrl),
+        )
+        .await
+        .unwrap();
+    srv.abort();
+
+    assert!(parent_ctrl.is_cancelled());
+    assert!(rep.identical_files_trashed >= 1);
+    assert!(
+        changes_hits.load(Ordering::SeqCst) >= 1,
+        "DedupeCatchup must run even when dedupe_ctrl was cancelled"
+    );
+    assert_eq!(
+        db.get_drive("drv_dc")
+            .await
+            .unwrap()
+            .unwrap()
+            .start_page_token,
+        "tok_2"
+    );
+    let trashed_snapshot = trashed_ids.lock().clone();
+    for tid in &trashed_snapshot {
+        assert!(
+            db.get_node(tid).await.unwrap().is_none(),
+            "trashed node {} must be reconciled out of SQLite",
+            tid
+        );
+    }
+
+    coord.shutdown_log_writer().await;
+}
+
+#[tokio::test]
+async fn test_dedupe_untokenized_drive_runs_full_tree_refresh() {
+    use axum::{
+        extract::Path,
+        routing::{get, patch},
+        Json, Router,
+    };
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let tmp_dir = tempfile::TempDir::new().unwrap();
+    let db = Database::open(&tmp_dir.path().join("dedupe_untokenized.db")).unwrap();
+    let acc = GoogleAccount {
+        id: "acc_du".into(),
+        name: "DedupeUntok".into(),
+        email: "du@example.com".into(),
+        auth_type: GoogleAuthType::OAuth,
+        client_id: "cid".into(),
+        client_secret: "csec".into(),
+        refresh_token: "rt".into(),
+        sa_private_key: String::new(),
+        sa_project_id: String::new(),
+        sa_token_uri: String::new(),
+        oauth_scopes: String::new(),
+        qps_limit: None,
+        enabled: true,
+        read_only_lock: false,
+        created_at: Utc::now(),
+    };
+    db.upsert_account(&acc).await.unwrap();
+
+    let drive = DriveRecord {
+        drive_id: "drv_du".into(),
+        account_id: acc.id.clone(),
+        watch_account_id: String::new(),
+        pool_id: String::new(),
+        pull_concurrency_mode: "auto".into(),
+        pull_concurrency: 0,
+        pull_stream_cap: 0,
+        pull_calibrated_at: None,
+        drive_name: "UntokDrive".into(),
+        remark: String::new(),
+        is_team_drive: true,
+        start_page_token: String::new(),
+        watch_channel_id: String::new(),
+        watch_resource_id: String::new(),
+        watch_expiration: None,
+        total_nodes: 2,
+        last_full_sync_at: None,
+        last_inc_sync_at: None,
+    };
+    db.upsert_drive(&drive).await.unwrap();
+
+    let mk_file = |id: &str, mt: i64| CloudNode {
+        id: id.into(),
+        drive_id: "drv_du".into(),
+        parent_id: "drv_du".into(),
+        name: "Same.mkv".into(),
+        mime_type: "video/x-matroska".into(),
+        is_dir: false,
+        size: 1024,
+        md5_checksum: "md5_du".into(),
+        modified_time: mt,
+        shortcut_target_id: String::new(),
+        shortcut_target_mime: String::new(),
+        trashed: false,
+    };
+    db.upsert_nodes_batch(&[mk_file("du_keep", 10), mk_file("du_trash", 20)])
+        .await
+        .unwrap();
+
+    let tree_list_hits = Arc::new(AtomicUsize::new(0));
+    let tree_list_hits_c = Arc::clone(&tree_list_hits);
+
+    let app = Router::new()
+        .route(
+            "/drive/v3/files/:id",
+            patch(|Path(id): Path<String>| async move {
+                Json(serde_json::json!({ "id": id, "trashed": true }))
+            }),
+        )
+        .route(
+            "/drive/v3/changes/startPageToken",
+            get(|| async { Json(serde_json::json!({ "startPageToken": "tok_fresh" })) }),
+        )
+        .route(
+            "/drive/v3/files",
+            get(move || {
+                let hits = Arc::clone(&tree_list_hits_c);
+                async move {
+                    hits.fetch_add(1, Ordering::SeqCst);
+                    Json(serde_json::json!({
+                        "files": [{
+                            "id": "du_keep",
+                            "name": "Same.mkv",
+                            "mimeType": "video/x-matroska",
+                            "parents": ["drv_du"],
+                            "size": "1024",
+                            "md5Checksum": "md5_du",
+                            "modifiedTime": "2026-01-01T00:00:00Z",
+                            "trashed": false
+                        }]
+                    }))
+                }
+            }),
+        )
+        .route(
+            "/drive/v3/changes",
+            get(|| async {
+                Json(serde_json::json!({
+                    "newStartPageToken": "tok_fresh",
+                    "changes": []
+                }))
+            }),
+        );
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base_url = format!("http://{}", listener.local_addr().unwrap());
+    let srv = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+
+    let gdrive = GoogleDriveHub::new_with_base_urls("", 1000.0, &base_url, &base_url).unwrap();
+    gdrive.seed_test_access_token(&acc.id, "tok_du");
+    let coord = SyncCoordinator::new(db.clone(), gdrive, IntegrationDispatcher::new().unwrap());
+
+    let rep = coord
+        .reconcile_drive_duplicates(
+            "drv_du",
+            &DriveDedupeOptions {
+                dry_run: false,
+                concurrency: 1,
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    srv.abort();
+
+    assert_eq!(rep.identical_files_trashed, 1);
+    assert!(
+        tree_list_hits.load(Ordering::SeqCst) >= 1,
+        "untokenized drive must run full-tree refresh after dedupe mutations"
+    );
+    assert_eq!(
+        db.get_drive("drv_du")
+            .await
+            .unwrap()
+            .unwrap()
+            .start_page_token,
+        "tok_fresh"
+    );
+    assert!(db.get_node("du_keep").await.unwrap().is_some());
+    assert!(db.get_node("du_trash").await.unwrap().is_none());
+
+    coord.shutdown_log_writer().await;
+}

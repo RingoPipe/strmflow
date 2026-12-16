@@ -25,6 +25,7 @@ pub use helpers::CircuitBreakerScanRequirement;
 #[allow(unused_imports)]
 pub(crate) use helpers::{is_pure_attribute_touch, should_use_sync_rclone_barrier};
 pub use helpers::{CircuitBreakerReason, CircuitBreakerTrigger};
+pub use incremental::ReconcileOutcome;
 pub use lifecycle::{ActiveJobGuard, ShutdownControlGuard};
 #[allow(unused_imports)]
 pub(crate) use locks::StrmDirLockGuard;

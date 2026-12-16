@@ -391,9 +391,9 @@ impl SyncCoordinator {
                 self.dispatch_pending_downstream(bulk_pending_downstream)
                     .await;
             }
-            // For smaller dedupe runs (<500 ops or non-team-drive), trigger a locked incremental
-            // catchup so SQLite `gd_nodes`, `start_page_token`, and local STRM files stay
-            // atomically in sync without ever mutating `gd_nodes` unlocked during cloud writes.
+            // For smaller dedupe runs (<500 ops, non-team-drive, or cancelled runs with partial
+            // cloud mutations), trigger a catchup decoupled from `dedupe_ctrl` so SQLite `gd_nodes`,
+            // `start_page_token`, and local STRM files stay aligned with completed cloud writes.
             if !did_bulk_tree_refresh && total_ops > 0 {
                 let has_token = self
                     .db
@@ -409,8 +409,8 @@ impl SyncCoordinator {
                             drive_id,
                             "DedupeCatchup",
                             false,
-                            dedupe_job_id.as_deref(),
-                            dedupe_ctrl.as_deref(),
+                            None,
+                            None,
                         )
                         .await
                     {
@@ -422,6 +422,35 @@ impl SyncCoordinator {
                                 drive.drive_name, e
                             ),
                         );
+                    }
+                } else {
+                    match self
+                        .pull_drive_full_tree_two_phase_with_control(
+                            drive_id, None, false, false, false, None,
+                        )
+                        .await
+                    {
+                        Ok(Some(_)) => {}
+                        Ok(None) => {
+                            self.emit_log(
+                                "WARN",
+                                "Dedupe",
+                                format!(
+                                    "网盘 '{}' 整合后全量目录树刷新已停止（可手动执行一次拉取目录树）",
+                                    drive.drive_name
+                                ),
+                            );
+                        }
+                        Err(e) => {
+                            self.emit_log(
+                                "WARN",
+                                "Dedupe",
+                                format!(
+                                    "网盘 '{}' 整合后全量目录树刷新未完成（可手动执行一次拉取目录树）: {}",
+                                    drive.drive_name, e
+                                ),
+                            );
+                        }
                     }
                 }
             }

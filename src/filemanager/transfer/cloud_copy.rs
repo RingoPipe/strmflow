@@ -1,7 +1,7 @@
 use super::super::types::FmOpResult;
 use super::cloud::{CloudTransferContext, WritablePool};
 use crate::db::CloudTransferDbBatch;
-use crate::engine::SyncCoordinator;
+use crate::engine::{ReconcileOutcome, SyncCoordinator};
 use crate::integrations::RcloneRefreshHint;
 use crate::models::{CloudNode, GoogleAccount, PoolScheduleStrategy};
 use anyhow::{anyhow, bail, Result};
@@ -755,8 +755,8 @@ async fn reconcile_copy_batch_drives(
                 )
                 .await
             {
-                Ok(true) => false,
-                Ok(false) => true,
+                Ok(ReconcileOutcome::Committed) => false,
+                Ok(ReconcileOutcome::FallbackRequired | ReconcileOutcome::Untokenized) => true,
                 Err(e) => {
                     out.errors
                         .push(format!("复制后目标网盘同步追平失败: {}", e));
@@ -772,8 +772,8 @@ async fn reconcile_copy_batch_drives(
             .reconcile_drive_after_cloud_mutation(sid, "FileManagerMoveDelete", src_deleted_count)
             .await
         {
-            Ok(true) => false,
-            Ok(false) => true,
+            Ok(ReconcileOutcome::Committed) => false,
+            Ok(ReconcileOutcome::FallbackRequired | ReconcileOutcome::Untokenized) => true,
             Err(e) => {
                 out.errors.push(format!("移动后源网盘同步追平失败: {}", e));
                 false
