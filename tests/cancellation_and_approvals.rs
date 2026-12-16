@@ -246,6 +246,7 @@ async fn test_approve_pending_batch_happy_path_and_partial_failure_retains_row()
         reason: "circuit breaker test".to_string(),
         delete_strm_paths: vec![movie_strm.to_string_lossy().to_string()],
         delete_folder_paths: vec![show_dir.to_string_lossy().to_string()],
+        delete_meta_paths: Vec::new(),
         oversized_meta_items: Vec::new(),
     };
     h.db.save_pending_approval(&happy_batch).await.unwrap();
@@ -289,6 +290,7 @@ async fn test_approve_pending_batch_happy_path_and_partial_failure_retains_row()
             locked_strm.to_string_lossy().to_string(),
         ],
         delete_folder_paths: Vec::new(),
+        delete_meta_paths: Vec::new(),
         oversized_meta_items: Vec::new(),
     };
     h.db.save_pending_approval(&fail_batch).await.unwrap();

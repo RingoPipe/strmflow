@@ -3,7 +3,9 @@ use crate::models::*;
 use anyhow::Result;
 use chrono::{DateTime, Utc};
 use rusqlite::{params, OptionalExtension};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+
+pub(crate) const EMBY_DELETE_APPROVAL_REASON_PREFIX: &str = "Emby Webhook 删除同步：";
 
 fn utc_day_bounds(now: DateTime<Utc>) -> (String, String) {
     let date = now.date_naive();
@@ -99,6 +101,8 @@ impl BlockingWriteDb {
         norm_strms.sort();
         let mut norm_dirs = to_save.delete_folder_paths.clone();
         norm_dirs.sort();
+        let mut norm_metas = to_save.delete_meta_paths.clone();
+        norm_metas.sort();
 
         let mut conn = self.lock_writer();
         let tx = conn.transaction()?;
@@ -117,7 +121,12 @@ impl BlockingWriteDb {
                                 ex_strms.sort();
                                 let mut ex_dirs = existing.delete_folder_paths;
                                 ex_dirs.sort();
-                                if ex_strms == norm_strms && ex_dirs == norm_dirs {
+                                let mut ex_metas = existing.delete_meta_paths;
+                                ex_metas.sort();
+                                if ex_strms == norm_strms
+                                    && ex_dirs == norm_dirs
+                                    && ex_metas == norm_metas
+                                {
                                     duplicate_ids.push(row.0);
                                 }
                             }
@@ -165,6 +174,119 @@ impl BlockingWriteDb {
             .unwrap_or(0);
         crate::metrics::set_pending_approval_batches(pending_count.max(0) as usize);
         Ok(())
+    }
+
+    pub fn save_or_merge_emby_pending_approval(
+        &self,
+        batch: &PendingApprovalBatch,
+    ) -> Result<String> {
+        let mut conn = self.lock_writer();
+        let tx = conn.transaction()?;
+        let mut duplicate_ids: Vec<String> = Vec::new();
+        let mut primary_existing: Option<PendingApprovalBatch> = None;
+        let mut seen_strms: HashSet<String> = HashSet::new();
+        let mut merged_strms: Vec<String> = Vec::new();
+        let mut seen_dirs: HashSet<String> = HashSet::new();
+        let mut merged_dirs: Vec<String> = Vec::new();
+        let mut seen_metas: HashSet<String> = HashSet::new();
+        let mut merged_metas: Vec<String> = Vec::new();
+
+        {
+            let mut stmt =
+                tx.prepare("SELECT id, json FROM pending_approvals ORDER BY rowid DESC")?;
+            let rows =
+                stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?;
+            for row in rows.flatten() {
+                if let Ok(existing) = serde_json::from_str::<PendingApprovalBatch>(&row.1) {
+                    if existing.task_id == batch.task_id
+                        && existing.kind == ApprovalBatchKind::DeleteCircuitBreaker
+                        && existing
+                            .reason
+                            .starts_with(EMBY_DELETE_APPROVAL_REASON_PREFIX)
+                    {
+                        for p in &existing.delete_strm_paths {
+                            if seen_strms.insert(p.clone()) {
+                                merged_strms.push(p.clone());
+                            }
+                        }
+                        for p in &existing.delete_folder_paths {
+                            if seen_dirs.insert(p.clone()) {
+                                merged_dirs.push(p.clone());
+                            }
+                        }
+                        for p in &existing.delete_meta_paths {
+                            if seen_metas.insert(p.clone()) {
+                                merged_metas.push(p.clone());
+                            }
+                        }
+                        if primary_existing.is_none() {
+                            primary_existing = Some(existing);
+                        } else {
+                            duplicate_ids.push(row.0);
+                        }
+                    }
+                }
+            }
+        }
+
+        for p in &batch.delete_strm_paths {
+            if seen_strms.insert(p.clone()) {
+                merged_strms.push(p.clone());
+            }
+        }
+        for p in &batch.delete_folder_paths {
+            if seen_dirs.insert(p.clone()) {
+                merged_dirs.push(p.clone());
+            }
+        }
+        for p in &batch.delete_meta_paths {
+            if seen_metas.insert(p.clone()) {
+                merged_metas.push(p.clone());
+            }
+        }
+
+        let mut to_save = match primary_existing {
+            Some(mut existing) => {
+                existing.task_name = batch.task_name.clone();
+                existing.created_at = batch.created_at;
+                existing.reason = batch.reason.clone();
+                existing.delete_strm_paths = merged_strms;
+                existing.delete_folder_paths = merged_dirs;
+                existing.delete_meta_paths = merged_metas;
+                existing
+            }
+            None => {
+                let mut fresh = batch.clone();
+                fresh.delete_strm_paths = merged_strms;
+                fresh.delete_folder_paths = merged_dirs;
+                fresh.delete_meta_paths = merged_metas;
+                fresh
+            }
+        };
+        let total_items = to_save.delete_strm_paths.len()
+            + to_save.delete_folder_paths.len()
+            + to_save.delete_meta_paths.len();
+        if total_items > 1 {
+            to_save.reason = format!("{}（已累计 {} 项待确认删除）", batch.reason, total_items);
+        }
+
+        let s = serde_json::to_string(&to_save)?;
+        for old_id in duplicate_ids {
+            tx.execute(
+                "DELETE FROM pending_approvals WHERE id = ?1",
+                params![old_id],
+            )?;
+        }
+        tx.execute(
+            "INSERT OR REPLACE INTO pending_approvals (id, json) VALUES (?1, ?2)",
+            params![to_save.id, s],
+        )?;
+        tx.commit()?;
+        let pending_count: i64 = conn
+            .query_row("SELECT COUNT(*) FROM pending_approvals", [], |r| r.get(0))
+            .unwrap_or(0);
+        crate::metrics::set_pending_approval_batches(pending_count.max(0) as usize);
+        Ok(to_save.id)
     }
 
     pub fn record_ignored_oversized_meta(
@@ -526,6 +648,15 @@ impl Database {
             .await
     }
 
+    pub async fn save_or_merge_emby_pending_approval(
+        &self,
+        batch: &PendingApprovalBatch,
+    ) -> Result<String> {
+        let batch = batch.clone();
+        self.run_blocking_write(move |db| db.save_or_merge_emby_pending_approval(&batch))
+            .await
+    }
+
     pub async fn list_pending_approvals(&self) -> Result<Vec<PendingApprovalBatch>> {
         self.run_blocking(|db| db.list_pending_approvals()).await
     }
@@ -854,6 +985,7 @@ mod tests {
             reason: "delete threshold".into(),
             delete_strm_paths: vec!["/tmp/a.strm".into()],
             delete_folder_paths: vec![],
+            delete_meta_paths: vec![],
             oversized_meta_items: Vec::new(),
         })
         .unwrap();

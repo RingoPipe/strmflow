@@ -1,5 +1,6 @@
 mod dedupe;
 mod dedupe_exec;
+mod emby_delete;
 mod full_sync;
 mod full_sync_exec;
 mod helpers;
@@ -19,11 +20,14 @@ mod tests;
 pub use crate::job_control::JobControl;
 #[cfg(test)]
 pub(crate) use crate::metadata_transfer::AdaptiveSlotLimiter;
+pub use emby_delete::EmbyDeleteOutcome;
 pub use helpers::CircuitBreakerScanRequirement;
 #[allow(unused_imports)]
 pub(crate) use helpers::{is_pure_attribute_touch, should_use_sync_rclone_barrier};
 pub use helpers::{CircuitBreakerReason, CircuitBreakerTrigger};
 pub use lifecycle::{ActiveJobGuard, ShutdownControlGuard};
+#[allow(unused_imports)]
+pub(crate) use locks::StrmDirLockGuard;
 #[allow(unused_imports)]
 pub(crate) use overlay::{ResolvedCloudChange, StagedTreeOverlay};
 pub use watch::{
@@ -81,6 +85,7 @@ pub struct SyncCoordinator {
     drive_maintenance_locks: Arc<Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>>,
     drive_incremental_locks: Arc<Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>>,
     recent_task_deletes: Arc<Mutex<RecentTaskDeletesMap>>,
+    recent_emby_deletes: Arc<Mutex<RecentTaskDeletesMap>>,
     consecutive_token_deferrals: Arc<Mutex<HashMap<String, (String, usize)>>>,
     strm_dir_locks: StrmDirLockManager,
     active_jobs: Arc<Mutex<ActiveJobsState>>,
@@ -143,6 +148,7 @@ impl SyncCoordinator {
             drive_maintenance_locks: Arc::new(Mutex::new(HashMap::new())),
             drive_incremental_locks: Arc::new(Mutex::new(HashMap::new())),
             recent_task_deletes: Arc::new(Mutex::new(HashMap::new())),
+            recent_emby_deletes: Arc::new(Mutex::new(HashMap::new())),
             consecutive_token_deferrals: Arc::new(Mutex::new(HashMap::new())),
             strm_dir_locks: StrmDirLockManager::new(),
             active_jobs: Arc::new(Mutex::new(ActiveJobsState::default())),

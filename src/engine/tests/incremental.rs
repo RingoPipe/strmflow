@@ -4242,6 +4242,168 @@ async fn test_apply_changes_to_task_rolling_delete_window_catches_drip_deletions
 }
 
 #[tokio::test]
+async fn test_incremental_circuit_breaker_defers_deleted_and_moved_metadata() {
+    let tmp = tempfile::tempdir().unwrap();
+    let db = Database::open(&tmp.path().join("inc_meta_guard.db")).unwrap();
+    let mut cfg = AppConfig::default();
+    cfg.logging.log_save_enabled = false;
+    db.save_config(&cfg).await.unwrap();
+    let coord = SyncCoordinator::new(
+        db.clone(),
+        GoogleDriveHub::new("", 10.0).unwrap(),
+        IntegrationDispatcher::new().unwrap(),
+    );
+
+    let strm_root = tmp.path().join("strm");
+    let show_dir = strm_root.join("Show");
+    std::fs::create_dir_all(&show_dir).unwrap();
+
+    let ep1_strm = show_dir.join("Ep01.strm");
+    let ep2_strm = show_dir.join("Ep02.strm");
+    let del_nfo = show_dir.join("Ep01.nfo");
+    let moved_jpg = show_dir.join("poster.jpg");
+    std::fs::write(&ep1_strm, "/mnt/Show/Ep01.mkv").unwrap();
+    std::fs::write(&ep2_strm, "/mnt/Show/Ep02.mkv").unwrap();
+    std::fs::write(&del_nfo, "<episodedetails/>").unwrap();
+    std::fs::write(&moved_jpg, b"jpg-bytes").unwrap();
+
+    let drive = DriveRecord {
+        drive_id: "drv_meta_cb".into(),
+        account_id: "acc_meta_cb".into(),
+        watch_account_id: String::new(),
+        pool_id: String::new(),
+        pull_concurrency_mode: "auto".into(),
+        pull_concurrency: 0,
+        pull_stream_cap: 0,
+        pull_calibrated_at: None,
+        drive_name: "MetaCbDrive".into(),
+        remark: String::new(),
+        is_team_drive: true,
+        start_page_token: "100".into(),
+        watch_channel_id: String::new(),
+        watch_resource_id: String::new(),
+        watch_expiration: None,
+        last_full_sync_at: None,
+        last_inc_sync_at: None,
+        total_nodes: 0,
+    };
+    let acc = make_test_sa_account("acc_meta_cb", "proj_meta_cb", true);
+    let mut task = make_test_meta_task(&drive.drive_id, &strm_root, tmp.path());
+    task.id = "task_inc_meta_cb".into();
+    task.name = "IncMetaCb".into();
+    task.cloud_monitor_path = "/MetaCbDrive/Shows".into();
+    task.cloud_monitor_folder_id = "root_meta_cb".into();
+    task.download_missing_meta = false;
+    task.meta_exts = ".nfo;.jpg;.srt".into();
+    task.conflict_policy = MetaConflictPolicy::KeepLocal;
+    task.local_only_policy = MetaLocalOnlyPolicy::DeleteLocal;
+    task.enable_paired_orphan_gc = false;
+    task.clean_empty_folders = false;
+    task.direct_folder_delete_fastpath = false;
+    task.circuit_breaker_enabled = true;
+    task.max_delete_count = 1;
+    task.max_delete_ratio = 0.5;
+    db.upsert_task(&task).await.unwrap();
+
+    let changes = vec![
+        ResolvedCloudChange {
+            file_id: "f_ep1".into(),
+            is_dir: false,
+            old_path: Some("/MetaCbDrive/Shows/Show/Ep01.mkv".into()),
+            new_path: None,
+            old_parent_id: "p_show".into(),
+            old_name: "Ep01.mkv".into(),
+            old_md5: String::new(),
+            old_size: 100,
+            new_node: None,
+            deleted_subtree_files: 0,
+        },
+        ResolvedCloudChange {
+            file_id: "f_ep2".into(),
+            is_dir: false,
+            old_path: Some("/MetaCbDrive/Shows/Show/Ep02.mkv".into()),
+            new_path: None,
+            old_parent_id: "p_show".into(),
+            old_name: "Ep02.mkv".into(),
+            old_md5: String::new(),
+            old_size: 100,
+            new_node: None,
+            deleted_subtree_files: 0,
+        },
+        ResolvedCloudChange {
+            file_id: "f_nfo".into(),
+            is_dir: false,
+            old_path: Some("/MetaCbDrive/Shows/Show/Ep01.nfo".into()),
+            new_path: None,
+            old_parent_id: "p_show".into(),
+            old_name: "Ep01.nfo".into(),
+            old_md5: String::new(),
+            old_size: 16,
+            new_node: None,
+            deleted_subtree_files: 0,
+        },
+        ResolvedCloudChange {
+            file_id: "f_jpg".into(),
+            is_dir: false,
+            old_path: Some("/MetaCbDrive/Shows/Show/poster.jpg".into()),
+            new_path: Some("/MetaCbDrive/Shows/Show/poster_renamed.jpg".into()),
+            old_parent_id: "p_show".into(),
+            old_name: "poster.jpg".into(),
+            old_md5: String::new(),
+            old_size: 9,
+            new_node: None,
+            deleted_subtree_files: 0,
+        },
+    ];
+
+    let overlay = StagedTreeOverlay::default();
+    let (stats, _) = coord
+        .apply_changes_to_task(&task, &acc, &drive, &changes, &overlay, &cfg, "inc", false)
+        .await
+        .unwrap();
+
+    assert!(stats.circuit_breaker_triggered);
+    assert_eq!(stats.strm_deleted, 0);
+    assert_eq!(stats.meta_deleted_or_gc, 0);
+    assert!(ep1_strm.exists());
+    assert!(ep2_strm.exists());
+    assert!(
+        del_nfo.exists(),
+        "deleted cloud metadata must remain on disk when circuit breaker triggers"
+    );
+    assert!(
+        moved_jpg.exists(),
+        "moved cloud metadata old location must remain on disk when circuit breaker triggers"
+    );
+
+    let batch_id = stats
+        .pending_approval_id
+        .expect("pending approval batch id must be recorded");
+    let batch = db
+        .get_pending_approval(&batch_id)
+        .await
+        .unwrap()
+        .expect("pending approval batch must be persisted");
+    assert_eq!(batch.delete_strm_paths.len(), 2);
+    assert!(batch
+        .delete_meta_paths
+        .contains(&del_nfo.to_string_lossy().to_string()));
+    assert!(batch
+        .delete_meta_paths
+        .contains(&moved_jpg.to_string_lossy().to_string()));
+
+    let approved = coord.approve_pending_batch(&batch_id).await.unwrap();
+    assert_eq!(approved.strm_deleted, 2);
+    assert_eq!(approved.meta_deleted_or_gc, 2);
+    assert!(!ep1_strm.exists());
+    assert!(!ep2_strm.exists());
+    assert!(!del_nfo.exists());
+    assert!(!moved_jpg.exists());
+
+    coord.shutdown_log_writer().await;
+}
+
+#[tokio::test]
 async fn test_incremental_backlog_overflow_defers_window_token_until_all_tasks_reconcile() {
     use axum::{
         extract::Query,
