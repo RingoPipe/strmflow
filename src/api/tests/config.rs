@@ -163,6 +163,9 @@ async fn test_api_config_tasks_allowlist_and_unset_roots_policy() {
             WORKFLOW_WEBHOOK_ASYNC_CONCURRENCY,
         )),
         blocking_fs_semaphore: Arc::new(tokio::sync::Semaphore::new(BLOCKING_FS_CONCURRENCY)),
+        archive_download_semaphore: Arc::new(tokio::sync::Semaphore::new(
+            ARCHIVE_DOWNLOAD_CONCURRENCY,
+        )),
         shutdown_rx,
     };
     let app = build_router(state);
@@ -370,6 +373,9 @@ async fn test_api_config_tasks_allowlist_and_unset_roots_policy() {
             WORKFLOW_WEBHOOK_ASYNC_CONCURRENCY,
         )),
         blocking_fs_semaphore: Arc::new(tokio::sync::Semaphore::new(BLOCKING_FS_CONCURRENCY)),
+        archive_download_semaphore: Arc::new(tokio::sync::Semaphore::new(
+            ARCHIVE_DOWNLOAD_CONCURRENCY,
+        )),
         shutdown_rx: shutdown_rx2,
     });
     let listener2 = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -920,6 +926,9 @@ async fn test_put_config_confines_log_dir_and_rejects_unallowed_paths() {
             WORKFLOW_WEBHOOK_ASYNC_CONCURRENCY,
         )),
         blocking_fs_semaphore: Arc::new(tokio::sync::Semaphore::new(BLOCKING_FS_CONCURRENCY)),
+        archive_download_semaphore: Arc::new(tokio::sync::Semaphore::new(
+            ARCHIVE_DOWNLOAD_CONCURRENCY,
+        )),
         shutdown_rx,
     };
 
@@ -1096,6 +1105,9 @@ async fn test_put_config_confines_log_dir_and_rejects_unallowed_paths() {
             WORKFLOW_WEBHOOK_ASYNC_CONCURRENCY,
         )),
         blocking_fs_semaphore: Arc::new(tokio::sync::Semaphore::new(BLOCKING_FS_CONCURRENCY)),
+        archive_download_semaphore: Arc::new(tokio::sync::Semaphore::new(
+            ARCHIVE_DOWNLOAD_CONCURRENCY,
+        )),
         shutdown_rx: rel_rx,
     };
     let mut back_to_default = db_rel.load_config().unwrap();

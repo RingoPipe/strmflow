@@ -783,6 +783,9 @@ async fn test_clear_file_logs_flushes_and_recreates_today_log() {
             WORKFLOW_WEBHOOK_ASYNC_CONCURRENCY,
         )),
         blocking_fs_semaphore: Arc::new(tokio::sync::Semaphore::new(BLOCKING_FS_CONCURRENCY)),
+        archive_download_semaphore: Arc::new(tokio::sync::Semaphore::new(
+            ARCHIVE_DOWNLOAD_CONCURRENCY,
+        )),
         shutdown_rx,
     };
 
@@ -897,6 +900,9 @@ async fn test_clear_file_logs_revalidates_log_dir_and_preserves_non_logs_and_sym
             WORKFLOW_WEBHOOK_ASYNC_CONCURRENCY,
         )),
         blocking_fs_semaphore: Arc::new(tokio::sync::Semaphore::new(BLOCKING_FS_CONCURRENCY)),
+        archive_download_semaphore: Arc::new(tokio::sync::Semaphore::new(
+            ARCHIVE_DOWNLOAD_CONCURRENCY,
+        )),
         shutdown_rx,
     };
 
@@ -996,6 +1002,9 @@ async fn test_healthz_and_readyz_unauthenticated_draining_and_db_failure() {
             WORKFLOW_WEBHOOK_ASYNC_CONCURRENCY,
         )),
         blocking_fs_semaphore: Arc::new(tokio::sync::Semaphore::new(BLOCKING_FS_CONCURRENCY)),
+        archive_download_semaphore: Arc::new(tokio::sync::Semaphore::new(
+            ARCHIVE_DOWNLOAD_CONCURRENCY,
+        )),
         shutdown_rx,
     };
     let mut app = build_router(state);
@@ -1136,6 +1145,9 @@ async fn test_system_status_reports_degraded_on_db_error() {
             WORKFLOW_WEBHOOK_ASYNC_CONCURRENCY,
         )),
         blocking_fs_semaphore: Arc::new(tokio::sync::Semaphore::new(BLOCKING_FS_CONCURRENCY)),
+        archive_download_semaphore: Arc::new(tokio::sync::Semaphore::new(
+            ARCHIVE_DOWNLOAD_CONCURRENCY,
+        )),
         shutdown_rx,
     };
     let mut app = build_router(state);

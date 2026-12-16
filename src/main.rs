@@ -485,6 +485,9 @@ async fn run_server(args: CliArgs) -> Result<(Option<std::time::Instant>, Shutdo
         blocking_fs_semaphore: Arc::new(tokio::sync::Semaphore::new(
             strmflow::api::BLOCKING_FS_CONCURRENCY,
         )),
+        archive_download_semaphore: Arc::new(tokio::sync::Semaphore::new(
+            strmflow::api::ARCHIVE_DOWNLOAD_CONCURRENCY,
+        )),
         shutdown_rx: shutdown_rx.clone(),
     };
 

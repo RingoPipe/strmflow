@@ -16,8 +16,9 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
 use strmflow::api::{
-    build_router, ApiState, LoginRateLimiter, BLOCKING_FS_CONCURRENCY, LOGIN_VERIFY_CONCURRENCY,
-    SYNC_ALL_INCREMENTAL_CONCURRENCY, WORKFLOW_WEBHOOK_ASYNC_CONCURRENCY,
+    build_router, ApiState, LoginRateLimiter, ARCHIVE_DOWNLOAD_CONCURRENCY,
+    BLOCKING_FS_CONCURRENCY, LOGIN_VERIFY_CONCURRENCY, SYNC_ALL_INCREMENTAL_CONCURRENCY,
+    WORKFLOW_WEBHOOK_ASYNC_CONCURRENCY,
 };
 use strmflow::engine::{
     renew_drive_watch_channel, try_renew_drive_watch_channel, JobControl, WatchRenewalOutcome,
@@ -427,6 +428,9 @@ async fn verify_sse_active_clients_and_lagged_dropped_events(handle: &Prometheus
             WORKFLOW_WEBHOOK_ASYNC_CONCURRENCY,
         )),
         blocking_fs_semaphore: Arc::new(tokio::sync::Semaphore::new(BLOCKING_FS_CONCURRENCY)),
+        archive_download_semaphore: Arc::new(tokio::sync::Semaphore::new(
+            ARCHIVE_DOWNLOAD_CONCURRENCY,
+        )),
         shutdown_rx,
     };
     let app = build_router(state.clone());
