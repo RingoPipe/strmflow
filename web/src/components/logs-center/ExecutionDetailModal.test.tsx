@@ -103,4 +103,44 @@ describe('ExecutionDetailModal', () => {
     await user.keyboard('{Escape}');
     expect(onClose).toHaveBeenCalledTimes(1);
   });
+
+  it('renders oversized metadata summary with MB and GB sizes and warning sample lines', async () => {
+    render(
+      <ExecutionDetailModal
+        detail={{
+          ts: '2026-12-16T03:00:00Z',
+          st: makeStats({
+            meta_oversize_skipped: 2,
+            oversized_meta_items: [
+              {
+                rel_path: 'Anime/ep1.mka',
+                file_size: 256 * 1024 * 1024,
+                limit_mb: 100,
+              },
+              {
+                rel_path: 'Movie/track.mka',
+                file_size: 2 * 1024 * 1024 * 1024,
+                limit_mb: 100,
+              },
+            ],
+            sample_actions: ['[跳过超大元数据] Anime/ep1.mka'],
+            errors: [],
+          }),
+        }}
+        onClose={vi.fn()}
+      />
+    );
+
+    const dialog = await screen.findByRole('dialog', { name: '执行明细 · Movies Sync' });
+    expect(within(dialog).getByText('已跳过 2 个超大元数据')).toBeInTheDocument();
+    expect(within(dialog).getByText('2 项明细')).toBeInTheDocument();
+    expect(within(dialog).getByText('Anime/ep1.mka')).toBeInTheDocument();
+    expect(within(dialog).getByText('256.0 MB > 100 MB')).toBeInTheDocument();
+    expect(within(dialog).getByText('Movie/track.mka')).toBeInTheDocument();
+    expect(within(dialog).getByText('2.00 GB > 100 MB')).toBeInTheDocument();
+    expect(within(dialog).getByText('[跳过超大元数据] Anime/ep1.mka')).toHaveClass(
+      'text-amber-700',
+      'dark:text-amber-300'
+    );
+  });
 });
