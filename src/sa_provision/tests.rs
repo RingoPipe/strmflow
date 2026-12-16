@@ -2070,3 +2070,261 @@ async fn test_provision_phase_a_rollback_and_pool_attach_on_upsert_account_error
 
     let _ = std::fs::remove_dir_all(&tmp_dir);
 }
+
+#[tokio::test]
+async fn test_cleanup_stage_2_delete_group_without_member_removal_retains_local_sas_and_pool() {
+    use axum::http::StatusCode;
+    use axum::routing::{delete, get};
+    use axum::{Json, Router};
+    use serde_json::json;
+
+    let router = Router::new()
+        .route(
+            "/admin/directory/v1/groups/:group",
+            delete(|| async { (StatusCode::FORBIDDEN, "delete group denied".to_string()) }),
+        )
+        .route(
+            "/v1/groups:lookup",
+            get(|| async {
+                (
+                    StatusCode::FORBIDDEN,
+                    Json(json!({"error": {"code": 403, "message": "ci lookup denied"}})),
+                )
+            }),
+        );
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base_url = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move {
+        let _ = axum::serve(listener, router).await;
+    });
+
+    let (tmp_dir, _db, bdb, gdrive, svc, _runtime) =
+        new_mock_http_service("strmflow_s2_del_only", &base_url);
+    let org_admin = make_oauth_admin("org_admin", "org@example.com");
+    let sa_1 = make_test_account(
+        "sa_1",
+        "sa-1@demo-proj.iam.gserviceaccount.com",
+        true,
+        "demo-proj",
+    );
+    let sa_2 = make_test_account(
+        "sa_2",
+        "sa-2@demo-proj.iam.gserviceaccount.com",
+        true,
+        "demo-proj",
+    );
+    for a in [&org_admin, &sa_1, &sa_2] {
+        bdb.upsert_account(a).unwrap();
+    }
+    gdrive.seed_test_access_token("org_admin", "mock-token");
+    bdb.upsert_pool(&AccountPool {
+        id: "pool_s2_del".into(),
+        name: "PoolS2DelOnly".into(),
+        description: String::new(),
+        account_ids: vec!["sa_1".into(), "sa_2".into()],
+        strategy: PoolScheduleStrategy::LeastInflight,
+        max_concurrency: 0,
+        cooldown_base_secs: 15,
+        created_at: Utc::now(),
+    })
+    .unwrap();
+
+    // remove_from_org_group = false, delete_org_group = true fails -> retain all local SAs and pool
+    let mut req = blank_cleanup_req();
+    req.dry_run = false;
+    req.pool_id = "pool_s2_del".into();
+    req.group_email = "sa-pool@example.com".into();
+    req.remove_from_org_group = false;
+    req.delete_org_group = true;
+    req.org_group_account_id = "org_admin".into();
+    req.delete_local_sas = true;
+    req.delete_pool = true;
+
+    let rep = svc.run_sa_cleanup(&req).await.unwrap();
+    assert!(!rep.org_group_deleted);
+    assert_eq!(rep.local_sas_deleted, 0);
+    assert!(!rep.pool_deleted);
+    assert!(bdb.get_account("sa_1").unwrap().is_some());
+    assert!(bdb.get_account("sa_2").unwrap().is_some());
+    assert!(bdb.get_pool("pool_s2_del").unwrap().is_some());
+    assert!(rep
+        .steps
+        .iter()
+        .any(|s| s.stage == "org_group_delete" && !s.ok));
+    assert!(rep
+        .steps
+        .iter()
+        .any(|s| s.stage == "local_cleanup" && !s.ok));
+
+    // Even when delete_pool = false, local SAs remain retained and local_cleanup reports ok: false
+    req.delete_pool = false;
+    let rep_no_pool = svc.run_sa_cleanup(&req).await.unwrap();
+    assert_eq!(rep_no_pool.local_sas_deleted, 0);
+    assert!(bdb.get_account("sa_1").unwrap().is_some());
+    assert!(bdb.get_account("sa_2").unwrap().is_some());
+    assert!(rep_no_pool
+        .steps
+        .iter()
+        .any(|s| s.stage == "local_cleanup" && !s.ok));
+
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+}
+
+#[tokio::test]
+async fn test_provision_phase_a_db_write_failure_on_first_sa_skips_phase_b_for_existing_pool() {
+    use axum::extract::Path;
+    use axum::http::StatusCode;
+    use axum::routing::{delete, get, post};
+    use axum::{Json, Router};
+    use serde_json::json;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let deleted_sas: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+    let drive_perm_hits = Arc::new(AtomicUsize::new(0));
+    let deleted_c = Arc::clone(&deleted_sas);
+    let drive_list_hits_c = Arc::clone(&drive_perm_hits);
+    let drive_post_hits_c = Arc::clone(&drive_perm_hits);
+
+    let router = Router::new()
+        .route(
+            "/v1/projects/:pid/services/:svc",
+            get(|| async { (StatusCode::OK, Json(json!({"state": "ENABLED"}))) }),
+        )
+        .route(
+            "/v1/projects/:pid/serviceAccounts",
+            get(|| async { (StatusCode::OK, Json(json!({"accounts": []}))) }).post(
+                |Path(pid): Path<String>, Json(body): Json<serde_json::Value>| async move {
+                    let aid = body
+                        .get("accountId")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("sa");
+                    let email = format!("{}@{}.iam.gserviceaccount.com", aid, pid);
+                    (StatusCode::OK, Json(json!({"email": email})))
+                },
+            ),
+        )
+        .route(
+            "/v1/projects/:pid/serviceAccounts/:email/keys",
+            post(|Path((pid, email)): Path<(String, String)>| async move {
+                let b64 = make_sa_key_b64(&pid, &email, crate::gdrive::test_sa_private_key_pem());
+                (StatusCode::OK, Json(json!({"privateKeyData": b64})))
+            }),
+        )
+        .route(
+            "/v1/projects/:pid/serviceAccounts/:email",
+            delete(move |Path((_pid, email)): Path<(String, String)>| {
+                let del = Arc::clone(&deleted_c);
+                async move {
+                    del.lock().push(email);
+                    (StatusCode::NO_CONTENT, String::new())
+                }
+            }),
+        )
+        .route(
+            "/drive/v3/files/:drive_id/permissions",
+            get(move || {
+                let hits = Arc::clone(&drive_list_hits_c);
+                async move {
+                    hits.fetch_add(1, Ordering::SeqCst);
+                    (StatusCode::OK, Json(json!({"permissions": []})))
+                }
+            })
+            .post(move || {
+                let hits = Arc::clone(&drive_post_hits_c);
+                async move {
+                    hits.fetch_add(1, Ordering::SeqCst);
+                    (StatusCode::OK, Json(json!({"id": "perm_new"})))
+                }
+            }),
+        );
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base_url = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move {
+        let _ = axum::serve(listener, router).await;
+    });
+
+    let (tmp_dir, _db, bdb, gdrive, svc, _runtime) =
+        new_mock_http_service("strmflow_prov_db_err_sa1", &base_url);
+    let gcp_acc = make_oauth_admin("gcp_db1", "gcp@example.com");
+    let drive_admin = make_oauth_admin("drive_admin_db1", "admin@example.com");
+    let existing_sa = make_test_account(
+        "sa_existing",
+        "sa-existing@proj-old.iam.gserviceaccount.com",
+        true,
+        "proj-old",
+    );
+    for a in [&gcp_acc, &drive_admin, &existing_sa] {
+        bdb.upsert_account(a).unwrap();
+    }
+    gdrive.seed_test_access_token("gcp_db1", "mock-token");
+    gdrive.seed_test_access_token("drive_admin_db1", "mock-token");
+    bdb.upsert_pool(&AccountPool {
+        id: "pool_existing".into(),
+        name: "ExistingPool".into(),
+        description: String::new(),
+        account_ids: vec!["sa_existing".into()],
+        strategy: PoolScheduleStrategy::LeastInflight,
+        max_concurrency: 0,
+        cooldown_base_secs: 15,
+        created_at: Utc::now(),
+    })
+    .unwrap();
+    bdb.upsert_drive(&make_test_drive(
+        "drv_direct",
+        "DirectDrive",
+        "drive_admin_db1",
+        "",
+        "pool_existing",
+    ))
+    .unwrap();
+
+    // Fail upsert_account on the very first new SA
+    {
+        let conn = rusqlite::Connection::open(tmp_dir.join("test.db")).unwrap();
+        conn.execute_batch(
+            "CREATE TRIGGER fail_first_sa BEFORE INSERT ON gd_accounts
+             WHEN NEW.json LIKE '%sf-sa-01@%'
+             BEGIN
+                 SELECT RAISE(ABORT, 'injected_first_sa_upsert_failure');
+             END;",
+        )
+        .unwrap();
+    }
+
+    let mut req = blank_provision_req("direct_sa");
+    req.generate_sas = true;
+    req.gcp_account_id = "gcp_db1".into();
+    req.project_id = "proj-db1".into();
+    req.sa_count = 3;
+    req.sa_name_prefix = "sf-sa".into();
+    req.pool_id = "pool_existing".into();
+    req.drive_admin_account_id = "drive_admin_db1".into();
+    req.drive_ids = vec!["drv_direct".into()];
+
+    let report = svc.run_sa_provision(&req).await.unwrap();
+    assert_eq!(report.created_sa_count, 0);
+    assert!(report.target_sa_emails.is_empty());
+    assert_eq!(report.drive_perms_created, 0);
+    assert_eq!(report.drive_perms_updated, 0);
+    assert_eq!(
+        drive_perm_hits.load(Ordering::SeqCst),
+        0,
+        "Phase B must not touch Drive permissions for pre-existing pool SAs after Phase A DB write failure"
+    );
+    assert!(report
+        .errors
+        .iter()
+        .any(|e| e.contains("injected_first_sa_upsert_failure")));
+    assert_eq!(
+        deleted_sas.lock().clone(),
+        vec![
+            "sf-sa-01@proj-db1.iam.gserviceaccount.com".to_string(),
+            "sf-sa-02@proj-db1.iam.gserviceaccount.com".to_string(),
+            "sf-sa-03@proj-db1.iam.gserviceaccount.com".to_string(),
+        ]
+    );
+
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+}

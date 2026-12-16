@@ -589,6 +589,7 @@ impl SaProvisionService {
             self.cleanup_delete_org_group(
                 &org_acc,
                 ge_trimmed,
+                req.remove_from_org_group,
                 req.dry_run,
                 ctx,
                 failure_tracker,
@@ -715,10 +716,12 @@ impl SaProvisionService {
         });
     }
 
+    #[allow(clippy::too_many_arguments)]
     async fn cleanup_delete_org_group(
         &self,
         org_acc: &GoogleAccount,
         ge_trimmed: &str,
+        remove_from_org_group: bool,
         dry_run: bool,
         ctx: &CleanupJobCtx<'_>,
         failure_tracker: &mut CleanupFailureTracker,
@@ -750,7 +753,11 @@ impl SaProvisionService {
                 });
             }
             Err(e) => {
-                failure_tracker.block_pool();
+                if !remove_from_org_group {
+                    failure_tracker.block_all_accounts();
+                } else {
+                    failure_tracker.block_pool();
+                }
                 let msg = format!("删除域名群组 {} 失败: {}", ge_trimmed, e);
                 report.errors.push(msg.clone());
                 report.steps.push(SaProvisionStepLog {
@@ -1024,12 +1031,15 @@ impl SaProvisionService {
             (0, false)
         };
 
-        let pool_blocked =
-            failure_tracker.blocks_pool_deletion() || retained_blocked > 0 || local_delete_failed;
+        let pool_blocked_by_upstream =
+            failure_tracker.blocks_pool_deletion() || retained_blocked > 0;
         let mut pool_skipped_due_to_upstream = false;
+        let mut pool_skipped_due_to_local_error = false;
         if req.delete_pool && pool_opt.is_some() && !is_individual_sa_mode {
-            if pool_blocked {
+            if pool_blocked_by_upstream {
                 pool_skipped_due_to_upstream = true;
+            } else if local_delete_failed {
+                pool_skipped_due_to_local_error = true;
             } else {
                 report.pool_will_delete = true;
                 report.unbound_drives = all_drives
@@ -1053,7 +1063,7 @@ impl SaProvisionService {
 
         let skipped_due_to_upstream = retained_blocked > 0 || pool_skipped_due_to_upstream;
         let stage_ok = !local_delete_failed && !pool_delete_failed && !skipped_due_to_upstream;
-        let upstream_note = if skipped_due_to_upstream {
+        let skip_note = if skipped_due_to_upstream {
             format!(
                 "（因前置云端清理失败，已保留 {} 个本地 SA{}）",
                 retained_blocked,
@@ -1063,6 +1073,8 @@ impl SaProvisionService {
                     ""
                 }
             )
+        } else if pool_skipped_due_to_local_error {
+            "（因删除本地 SA 失败，已跳过删除该号池）".to_string()
         } else {
             String::new()
         };
@@ -1079,7 +1091,7 @@ impl SaProvisionService {
                     } else {
                         ""
                     },
-                    upstream_note
+                    skip_note
                 )
             } else {
                 format!(
@@ -1090,7 +1102,7 @@ impl SaProvisionService {
                     } else {
                         ""
                     },
-                    upstream_note
+                    skip_note
                 )
             },
         });

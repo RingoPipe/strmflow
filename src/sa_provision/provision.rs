@@ -88,31 +88,39 @@ impl SaProvisionService {
         };
 
         // Phase A: Optional GCP SA Generation
-        let created_ids = if req.generate_sas {
+        let (created_ids, phase_a_db_failed) = if req.generate_sas {
             self.provision_phase_a_generate_sas(req, &ctx, &mut report)
                 .await?
         } else {
-            Vec::new()
+            (Vec::new(), false)
         };
 
+        let abort_after_phase_a = report.cancelled || phase_a_db_failed;
+
         // Resolve Target SAs & Target Drives for Authorization
-        let target_accounts = self
-            .resolve_provision_target_sas(req, &created_ids, &mut report)
-            .await?;
-        let all_drives = self.db.list_drives().await?;
-        let target_drives: Vec<DriveRecord> = req
-            .drive_ids
-            .iter()
-            .filter_map(|did| {
-                all_drives
-                    .iter()
-                    .find(|d| d.drive_id == did.trim())
-                    .cloned()
-            })
-            .collect();
+        let target_accounts = if abort_after_phase_a {
+            Vec::new()
+        } else {
+            self.resolve_provision_target_sas(req, &created_ids, &mut report)
+                .await?
+        };
+        let target_drives: Vec<DriveRecord> = if abort_after_phase_a {
+            Vec::new()
+        } else {
+            let all_drives = self.db.list_drives().await?;
+            req.drive_ids
+                .iter()
+                .filter_map(|did| {
+                    all_drives
+                        .iter()
+                        .find(|d| d.drive_id == did.trim())
+                        .cloned()
+                })
+                .collect()
+        };
 
         // Phase B: 3-Mode Shared Drive Authorization
-        let granted_any_drive = if report.cancelled {
+        let granted_any_drive = if abort_after_phase_a {
             false
         } else {
             self.provision_phase_b_authorize(
@@ -128,7 +136,7 @@ impl SaProvisionService {
 
         // Phase C: Auto-Refresh Real Drive Role Cache
         if granted_any_drive
-            && !report.cancelled
+            && !abort_after_phase_a
             && !target_accounts.is_empty()
             && !target_drives.is_empty()
         {
@@ -171,7 +179,7 @@ impl SaProvisionService {
         req: &SaProvisionRunReq,
         ctx: &ProvisionJobCtx<'_>,
         report: &mut SaProvisionRunReport,
-    ) -> Result<Vec<String>> {
+    ) -> Result<(Vec<String>, bool)> {
         let gcp_acc = self
             .db
             .get_account(req.gcp_account_id.trim())
@@ -190,7 +198,7 @@ impl SaProvisionService {
         self.ensure_gcp_project_apis(&gcp_acc, &project_id, sa_count, ctx, report)
             .await;
         if report.cancelled {
-            return Ok(Vec::new());
+            return Ok((Vec::new(), false));
         }
 
         self.update_job_progress(
@@ -225,6 +233,7 @@ impl SaProvisionService {
         );
 
         let mut created_ids: Vec<String> = Vec::new();
+        let mut db_write_failed = false;
         let mut sa_created_cursor = 0usize;
         let mut key_cursor = 0usize;
         for chunk in planned_ids.chunks(SA_PIPELINE_BATCH_SIZE) {
@@ -280,7 +289,11 @@ impl SaProvisionService {
                     report,
                 )
                 .await;
-            if chunk_outcome == ChunkKeyOutcome::DbWriteFailed || report.cancelled {
+            if chunk_outcome == ChunkKeyOutcome::DbWriteFailed {
+                db_write_failed = true;
+                break;
+            }
+            if report.cancelled {
                 break;
             }
         }
@@ -290,7 +303,7 @@ impl SaProvisionService {
                 .await?;
         }
 
-        Ok(created_ids)
+        Ok((created_ids, db_write_failed))
     }
 
     async fn resolve_or_create_gcp_project(
