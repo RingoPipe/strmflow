@@ -4,6 +4,7 @@ use super::super::security::{
 use super::super::types::{FmOpResult, FmTransferReq};
 use super::super::{
     notify_rclone_paths, resolve_cloud_folder_in_drive, resolve_drive_writable_pool_or_err,
+    CloudWritePool,
 };
 use crate::engine::{ReconcileOutcome, SyncCoordinator};
 use crate::integrations::RcloneRefreshHint;
@@ -13,13 +14,6 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 use tokio::sync::Semaphore;
-
-struct CloudWritePool {
-    accts: Vec<GoogleAccount>,
-    pkey: String,
-    strat: PoolScheduleStrategy,
-    cd: u64,
-}
 
 struct LocalUploadTarget {
     accts: Vec<GoogleAccount>,
@@ -173,7 +167,6 @@ async fn reconcile_uploaded_items(
 async fn execute_local_upload_jobs(
     coord: &SyncCoordinator,
     pool: CloudWritePool,
-    dst_drive_id: &str,
     dst_fid: &str,
     is_move: bool,
     upload_jobs: Vec<LocalUploadJob>,
@@ -183,16 +176,17 @@ async fn execute_local_upload_jobs(
     if upload_jobs.is_empty() {
         return Ok(hints);
     }
+    let dst_drive_id = pool.drive_id;
     let eff_streams = crate::gdrive::auto_cloud_write_streams(pool.accts.len(), 0)
         .min(upload_jobs.len())
         .max(1);
     let sem = Arc::new(Semaphore::new(eff_streams));
     let target = Arc::new(LocalUploadTarget {
         accts: pool.accts,
-        pkey: pool.pkey,
-        strat: pool.strat,
-        cd: pool.cd,
-        dst_drive_id: dst_drive_id.to_string(),
+        pkey: pool.pool_key,
+        strat: pool.strategy,
+        cd: pool.cooldown_secs,
+        dst_drive_id: dst_drive_id.clone(),
         dst_fid: dst_fid.to_string(),
     });
     let mut handles = Vec::with_capacity(upload_jobs.len());
@@ -224,7 +218,7 @@ async fn execute_local_upload_jobs(
     }
 
     let sqlite_committed =
-        reconcile_uploaded_items(coord, dst_drive_id, &uploaded_items, &mut hints, out).await;
+        reconcile_uploaded_items(coord, &dst_drive_id, &uploaded_items, &mut hints, out).await;
     if !sqlite_committed {
         out.failed += uploaded_items.len();
         return Ok(hints);
@@ -272,7 +266,7 @@ pub(super) async fn transfer_local_to_cloud(
             Ok((dst_drive, dst_acc, dst_fid))
         })
         .await?;
-    let (w_accts, w_pkey, w_strat, w_cd) =
+    let pool =
         resolve_drive_writable_pool_or_err(coord, &dst_drive, &dst_acc, false, "上传文件").await?;
 
     let (upload_jobs, plan_failed, plan_errors) =
@@ -280,22 +274,8 @@ pub(super) async fn transfer_local_to_cloud(
     out.failed += plan_failed;
     out.errors.extend(plan_errors);
 
-    let pool = CloudWritePool {
-        accts: w_accts,
-        pkey: w_pkey,
-        strat: w_strat,
-        cd: w_cd,
-    };
-    let hints = execute_local_upload_jobs(
-        coord,
-        pool,
-        &dst_drive.drive_id,
-        &dst_fid,
-        is_move,
-        upload_jobs,
-        &mut out,
-    )
-    .await?;
+    let hints =
+        execute_local_upload_jobs(coord, pool, &dst_fid, is_move, upload_jobs, &mut out).await?;
 
     notify_rclone_paths(coord, hints).await;
     Ok(out)
@@ -631,12 +611,12 @@ mod tests {
         let _hints = execute_local_upload_jobs(
             &coord,
             CloudWritePool {
+                drive_id: "drv_up".into(),
                 accts: vec![acc],
-                pkey: "drv_up".into(),
-                strat: PoolScheduleStrategy::RoundRobin,
-                cd: 10,
+                pool_key: "drv_up".into(),
+                strategy: PoolScheduleStrategy::RoundRobin,
+                cooldown_secs: 10,
             },
-            "drv_up",
             "fld_dst",
             true,
             vec![LocalUploadJob {

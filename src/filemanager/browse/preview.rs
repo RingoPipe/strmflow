@@ -264,14 +264,16 @@ async fn save_cloud_file_content(
             Ok((drive, acc, node))
         })
         .await?;
-    let (write_accts, _, _, _) =
+    let write_pool =
         resolve_drive_writable_pool_or_err(coord, &drive, &acc, false, "编辑云端文件").await?;
-    let write_acc = &write_accts[0];
     let updated = coord
         .gdrive
-        .upload_metadata_file(
-            write_acc,
-            &drive.drive_id,
+        .upload_metadata_file_pooled(
+            &write_pool.accts,
+            &write_pool.pool_key,
+            write_pool.strategy,
+            write_pool.cooldown_secs,
+            &write_pool.drive_id,
             &node.parent_id,
             Some(&node.id),
             &node.name,

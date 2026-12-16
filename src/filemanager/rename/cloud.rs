@@ -2,24 +2,18 @@ use super::super::security::validate_single_name;
 use super::super::types::{FmBatchRenamePreviewRow, FmOpResult};
 use super::super::{
     ensure_cloud_item_mutable_in_drive, notify_rclone_paths, resolve_drive_writable_pool_or_err,
+    CloudWritePool,
 };
 use crate::engine::{ReconcileOutcome, SyncCoordinator};
 use crate::integrations::RcloneRefreshHint;
-use crate::models::{CloudNode, GoogleAccount};
+use crate::models::CloudNode;
 use anyhow::{anyhow, Result};
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use tokio::sync::Semaphore;
 use tokio::task::JoinHandle;
 
-type CloudRenameItem = (
-    usize,
-    String,
-    String,
-    String,
-    Option<CloudNode>,
-    Option<String>,
-);
+type CloudRenameItem = (String, String, String, Option<CloudNode>, Option<String>);
 type CloudRenameOutcome =
     std::result::Result<(String, String, String, Option<CloudNode>, Option<String>), String>;
 
@@ -45,13 +39,17 @@ pub(super) async fn rename_cloud_item(
             Ok((drive, acc, node, old_path))
         })
         .await?;
-    let (write_accts, _, _, _) =
+    let write_pool =
         resolve_drive_writable_pool_or_err(coord, &drive, &acc, true, "重命名云端文件").await?;
-    let write_acc = &write_accts[0];
 
     coord
         .gdrive
-        .rename_file(write_acc, &old_node.id, &new_name)
+        .rename_file_pooled(
+            write_pool.call_ctx(),
+            &write_pool.drive_id,
+            &old_node.id,
+            &new_name,
+        )
         .await?;
     let outcome = coord
         .reconcile_drive_after_cloud_mutation(&drive.drive_id, "FileManagerRename", 1)
@@ -129,27 +127,22 @@ async fn prepare_cloud_batch_items(
     out: &mut FmOpResult,
 ) -> Result<Vec<CloudRenameItem>> {
     let mut valid_rows = Vec::new();
-    for (idx, row) in active.iter().enumerate() {
+    for row in active {
         let Ok(clean_new) = validate_single_name(&row.new_name) else {
             out.failed += 1;
             out.errors.push(format!("非法文件名 '{}'", row.new_name));
             continue;
         };
-        valid_rows.push((
-            idx,
-            row.id.trim().to_string(),
-            row.old_name.clone(),
-            clean_new,
-        ));
+        valid_rows.push((row.id.trim().to_string(), row.old_name.clone(), clean_new));
     }
     coord
         .db
         .run_blocking(move |db| {
             let mut prepared = Vec::with_capacity(valid_rows.len());
-            for (idx, id, old_name, clean_new) in valid_rows {
+            for (id, old_name, clean_new) in valid_rows {
                 let old_node = db.get_node(&id).ok().flatten();
                 let old_p = db.resolve_node_path(&id).ok().flatten();
-                prepared.push((idx, id, old_name, clean_new, old_node, old_p));
+                prepared.push((id, old_name, clean_new, old_node, old_p));
             }
             Ok(prepared)
         })
@@ -158,19 +151,22 @@ async fn prepare_cloud_batch_items(
 
 async fn spawn_cloud_rename_tasks(
     coord: &SyncCoordinator,
-    write_pool: Arc<Vec<GoogleAccount>>,
+    write_pool: Arc<CloudWritePool>,
     prepared: Vec<CloudRenameItem>,
     streams: usize,
 ) -> Result<Vec<JoinHandle<CloudRenameOutcome>>> {
     let sem = Arc::new(Semaphore::new(streams));
     let mut handles = Vec::with_capacity(prepared.len());
-    for (idx, id, old_name, clean_new, old_node, old_p) in prepared {
+    for (id, old_name, clean_new, old_node, old_p) in prepared {
         let permit = sem.clone().acquire_owned().await?;
         let gdrive = coord.gdrive.clone();
-        let w_acc = write_pool[idx % write_pool.len()].clone();
+        let pool = Arc::clone(&write_pool);
         handles.push(tokio::spawn(async move {
             let _permit = permit;
-            match gdrive.rename_file(&w_acc, &id, &clean_new).await {
+            match gdrive
+                .rename_file_pooled(pool.call_ctx(), &pool.drive_id, &id, &clean_new)
+                .await
+            {
                 Ok(_) => Ok((id, old_name, clean_new, old_node, old_p)),
                 Err(e) => Err(format!("{} -> {}: {}", old_name, clean_new, e)),
             }
@@ -278,10 +274,11 @@ pub(super) async fn execute_cloud_batch_rename(
             Ok((drive, acc))
         })
         .await?;
-    let (write_pool, _, _, _) =
+    let write_pool =
         resolve_drive_writable_pool_or_err(coord, &drive, &acc, true, "批量重命名云端文件").await?;
-    let streams =
-        crate::gdrive::auto_cloud_write_streams(write_pool.len(), 0).min(active.len().max(1));
+    let streams = crate::gdrive::auto_cloud_write_streams(write_pool.accts.len(), 0)
+        .min(active.len().max(1))
+        .max(1);
     let prepared = prepare_cloud_batch_items(coord, active, &mut out).await?;
     let handles = spawn_cloud_rename_tasks(coord, Arc::new(write_pool), prepared, streams).await?;
     let hints = collect_cloud_rename_results(coord, &drive.drive_id, handles, &mut out).await;
@@ -295,7 +292,7 @@ mod tests {
     use crate::db::Database;
     use crate::gdrive::GoogleDriveHub;
     use crate::integrations::IntegrationDispatcher;
-    use crate::models::{DriveRecord, GoogleAuthType, RcloneTarget};
+    use crate::models::{DriveRecord, GoogleAccount, GoogleAuthType, RcloneTarget};
     use axum::{
         extract::Path,
         routing::{get, patch, post},

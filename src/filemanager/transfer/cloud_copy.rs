@@ -1,5 +1,6 @@
 use super::super::types::FmOpResult;
-use super::cloud::{CloudTransferContext, WritablePool};
+use super::super::CloudWritePool;
+use super::cloud::CloudTransferContext;
 use crate::db::CloudTransferDbBatch;
 use crate::engine::{ReconcileOutcome, SyncCoordinator};
 use crate::integrations::RcloneRefreshHint;
@@ -337,7 +338,7 @@ async fn rollback_partial_folder_copy(
 
 pub(super) async fn copy_cloud_folder_recursive_with_pool(
     coord: &SyncCoordinator,
-    dst_pool: &WritablePool,
+    dst_pool: &CloudWritePool,
     src_folder: &CloudNode,
     dst_parent_id: &str,
 ) -> std::result::Result<(usize, CloudNode), FolderCopyError> {
@@ -471,7 +472,7 @@ pub(super) async fn copy_cloud_folder_recursive(
     let (w_accts, w_pkey, w_strat, w_cd) = coord
         .resolve_drive_write_pool(dst_drive, dst_acc, None, false)
         .await;
-    let dst_pool = WritablePool {
+    let dst_pool = CloudWritePool {
         drive_id: dst_drive.drive_id.clone(),
         accts: w_accts,
         pool_key: w_pkey,
@@ -581,7 +582,7 @@ async fn copy_top_level_files_pooled(
 
 async fn trash_copied_sources_pooled(
     coord: &SyncCoordinator,
-    trash_pool: &WritablePool,
+    trash_pool: &CloudWritePool,
     candidates: Vec<TrashCandidate>,
 ) -> SourceTrashOutcome {
     if candidates.is_empty() {
