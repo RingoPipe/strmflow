@@ -145,9 +145,7 @@ export function SkeletonListRows({
   avatarClassName = 'h-10 w-10 rounded-md shrink-0',
   className,
 }: SkeletonListRowsProps) {
-  const containerCls =
-    className ??
-    (variant === 'card' ? 'space-y-2' : 'divide-y divide-slate-100 dark:divide-zinc-800');
+  const containerCls = className ?? (variant === 'card' ? 'space-y-2' : 'inset-divider-list');
 
   return (
     <div role="status" aria-busy="true" className={containerCls}>
@@ -160,7 +158,7 @@ export function SkeletonListRows({
             <div
               key={idx}
               aria-hidden="true"
-              className="rounded-lg border border-slate-200/80 dark:border-zinc-800/80 surface-card px-3 py-2.5 space-y-2"
+              className="rounded-lg border border-border-default surface-card px-3 py-2.5 space-y-2"
             >
               <div className="flex items-center justify-between gap-2">
                 <div className="flex items-center gap-2 min-w-0 flex-1">
@@ -206,7 +204,7 @@ export function SkeletonKpiCard({
     <div
       role="status"
       aria-busy="true"
-      className={`rounded-xl border border-slate-200/90 dark:border-zinc-800 surface-card px-5 py-4 space-y-3 ${className}`}
+      className={`rounded-xl border border-border-default surface-card px-5 py-4 space-y-3 ${className}`}
     >
       <span className="sr-only">{label}</span>
       <div className="flex items-center justify-between gap-2" aria-hidden="true">
@@ -236,7 +234,7 @@ export function SkeletonTextBlock({
     <div
       role="status"
       aria-busy="true"
-      className={`rounded-lg border border-slate-200/80 dark:border-zinc-800 bg-surface-subtle/40 ${className}`}
+      className={`rounded-lg border border-border-default bg-surface-subtle/40 ${className}`}
     >
       <span className="sr-only">{label}</span>
       {Array.from({ length: lines }, (_, idx) => (

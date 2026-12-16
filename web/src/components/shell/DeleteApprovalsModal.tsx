@@ -1,4 +1,4 @@
-import { memo, useState } from 'react';
+import { memo, useMemo, useState } from 'react';
 import type { PendingApprovalBatch } from '../../types';
 import { tasksApi } from '../../api/tasks';
 import { getErrorMessage } from '../../utils/error';
@@ -12,6 +12,19 @@ interface DeleteApprovalsModalProps {
   onRefreshApprovals: () => Promise<void>;
 }
 
+function formatByteSize(bytes: number): string {
+  const safe = Math.max(0, bytes || 0);
+  const mb = safe / (1024 * 1024);
+  if (mb >= 1024) {
+    return `${(mb / 1024).toFixed(2)} GB`;
+  }
+  if (mb >= 1) {
+    return `${mb.toFixed(1)} MB`;
+  }
+  const kb = safe / 1024;
+  return kb >= 1 ? `${kb.toFixed(0)} KB` : `${safe} B`;
+}
+
 export const DeleteApprovalsModal = memo(function DeleteApprovalsModal({
   open,
   approvals,
@@ -19,17 +32,58 @@ export const DeleteApprovalsModal = memo(function DeleteApprovalsModal({
   onRefreshApprovals,
 }: DeleteApprovalsModalProps) {
   const [approvalBusyId, setApprovalBusyId] = useState('');
+  const [selectedByBatch, setSelectedByBatch] = useState<Record<string, Record<string, boolean>>>(
+    {}
+  );
+
+  const hasOversized = useMemo(
+    () => approvals.some((b) => b.kind === 'oversized_meta'),
+    [approvals]
+  );
+  const hasDelete = useMemo(() => approvals.some((b) => b.kind !== 'oversized_meta'), [approvals]);
+
+  const modalTitle =
+    hasOversized && hasDelete
+      ? `待办审批 (${approvals.length})`
+      : hasOversized
+        ? `超大元数据待办 (${approvals.length})`
+        : `防炸库熔断 · 待确认删除 (${approvals.length})`;
+
+  const toggleItem = (batchId: string, itemKey: string) => {
+    setSelectedByBatch((prev) => {
+      const cur = prev[batchId] ?? {};
+      return {
+        ...prev,
+        [batchId]: {
+          ...cur,
+          [itemKey]: !cur[itemKey],
+        },
+      };
+    });
+  };
+
+  const setBatchAll = (batchId: string, keys: string[], checked: boolean) => {
+    setSelectedByBatch((prev) => {
+      const nextMap: Record<string, boolean> = {};
+      for (const k of keys) {
+        nextMap[k] = checked;
+      }
+      return { ...prev, [batchId]: nextMap };
+    });
+  };
 
   return (
     <Modal
       open={open}
-      title={`防炸库熔断 · 待确认删除 (${approvals.length})`}
-      widthCls="max-w-2xl"
+      title={modalTitle}
+      widthCls="max-w-3xl"
       onClose={() => !approvalBusyId && onClose()}
       footer={
-        <div className="flex w-full items-center justify-between gap-2">
+        <div className="flex flex-wrap w-full items-center justify-between gap-2">
           <span className="text-[11px] text-ink-muted">
-            仅在净删除量触发保护阈值时挂起；确认无误可放行，误报可直接忽略。
+            {hasOversized
+              ? '超大元数据支持逐项勾选流式拉取、全部忽略（不再重复提醒）或直接关闭该任务提醒。'
+              : '仅在净删除量触发保护阈值时挂起；确认无误可放行，误报可直接忽略。'}
           </span>
           <div className="flex items-center gap-2">
             {approvals.length > 1 && (
@@ -42,7 +96,7 @@ export const DeleteApprovalsModal = memo(function DeleteApprovalsModal({
                     for (const b of approvals) {
                       await tasksApi.rejectBatch(b.id);
                     }
-                    notify('info', `已忽略全部 ${approvals.length} 条待确认批次`);
+                    notify('info', `已忽略全部 ${approvals.length} 条待办批次`);
                     onClose();
                     await onRefreshApprovals();
                   } catch (e: unknown) {
@@ -69,10 +123,171 @@ export const DeleteApprovalsModal = memo(function DeleteApprovalsModal({
       }
     >
       {approvals.length === 0 ? (
-        <div className="py-8 text-center text-xs text-ink-muted">暂无待确认的删除批次</div>
+        <div className="py-8 text-center text-xs text-ink-muted">暂无待处理的审批批次</div>
       ) : (
-        <div className="space-y-3 max-h-[60vh] overflow-y-auto">
+        <div className="space-y-3 max-h-[62dvh] overflow-y-auto">
           {approvals.map((b) => {
+            if (b.kind === 'oversized_meta') {
+              const items = b.oversized_meta_items || [];
+              const selMap = selectedByBatch[b.id] ?? {};
+              const selectedKeys = items
+                .filter((it) => Boolean(selMap[it.item_key]))
+                .map((it) => it.item_key);
+              const allSelected = items.length > 0 && selectedKeys.length === items.length;
+              const selectedBytes = items
+                .filter((it) => Boolean(selMap[it.item_key]))
+                .reduce((acc, it) => acc + Math.max(0, it.file_size), 0);
+
+              return (
+                <div
+                  key={b.id}
+                  className="rounded-lg border border-slate-200 dark:border-zinc-800 bg-surface-subtle/70 p-3 space-y-2.5"
+                >
+                  <div className="flex flex-wrap items-start justify-between gap-2">
+                    <div className="min-w-0">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span className="inline-flex items-center rounded border border-border-warning bg-surface-warning px-1.5 py-0.5 text-[10px] font-medium text-ink-warning">
+                          超大元数据
+                        </span>
+                        <span className="text-xs font-semibold text-slate-900 dark:text-zinc-100">
+                          {b.task_name}
+                        </span>
+                      </div>
+                      <div className="mt-1 text-xs text-amber-700 dark:text-amber-300">
+                        {b.reason}
+                      </div>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                      <button
+                        type="button"
+                        disabled={Boolean(approvalBusyId) || selectedKeys.length === 0}
+                        onClick={async () => {
+                          setApprovalBusyId(b.id);
+                          try {
+                            const rep = await tasksApi.approveBatch(b.id, selectedKeys);
+                            notify(
+                              'success',
+                              `已流式拉取 ${rep.meta_downloaded} 个超大元数据${
+                                (rep.meta_oversize_skipped ?? 0) > 0
+                                  ? `，其余 ${rep.meta_oversize_skipped} 个已忽略`
+                                  : ''
+                              }`
+                            );
+                            await onRefreshApprovals();
+                          } catch (e: unknown) {
+                            notify('error', getErrorMessage(e));
+                          } finally {
+                            setApprovalBusyId('');
+                          }
+                        }}
+                        className={btnPrimaryCls}
+                      >
+                        {approvalBusyId === b.id
+                          ? '拉取中...'
+                          : `拉取所选 (${selectedKeys.length})`}
+                      </button>
+                      <button
+                        type="button"
+                        disabled={Boolean(approvalBusyId)}
+                        onClick={async () => {
+                          setApprovalBusyId(b.id);
+                          try {
+                            await tasksApi.rejectBatch(b.id);
+                            notify('info', '已全部忽略（后续不再对这些文件重复提醒）');
+                            await onRefreshApprovals();
+                          } catch (e: unknown) {
+                            notify('error', getErrorMessage(e));
+                          } finally {
+                            setApprovalBusyId('');
+                          }
+                        }}
+                        className={btnSecondaryCls}
+                      >
+                        全部忽略
+                      </button>
+                      <button
+                        type="button"
+                        disabled={Boolean(approvalBusyId)}
+                        onClick={async () => {
+                          setApprovalBusyId(b.id);
+                          try {
+                            await tasksApi.rejectBatch(b.id, { mute: true });
+                            notify('info', `已忽略并关闭任务「${b.task_name}」的超大元数据提醒`);
+                            await onRefreshApprovals();
+                          } catch (e: unknown) {
+                            notify('error', getErrorMessage(e));
+                          } finally {
+                            setApprovalBusyId('');
+                          }
+                        }}
+                        className={btnDangerCls}
+                      >
+                        不再提醒
+                      </button>
+                    </div>
+                  </div>
+
+                  {items.length > 0 && (
+                    <div className="rounded border border-slate-200 dark:border-zinc-800 bg-white dark:bg-surface-canvas overflow-hidden">
+                      <div className="flex flex-wrap items-center justify-between gap-2 px-2.5 py-1.5 border-b border-slate-200 dark:border-zinc-800 bg-surface-subtle/60 text-[11px]">
+                        <label className="inline-flex items-center gap-1.5 cursor-pointer select-none text-ink-secondary">
+                          <input
+                            type="checkbox"
+                            checked={allSelected}
+                            onChange={(e) =>
+                              setBatchAll(
+                                b.id,
+                                items.map((i) => i.item_key),
+                                e.target.checked
+                              )
+                            }
+                            className="h-3.5 w-3.5 rounded border-slate-300 dark:border-zinc-700 accent-emerald-600"
+                          />
+                          <span>
+                            {allSelected ? '取消全选' : '全选'} ({items.length} 项)
+                          </span>
+                        </label>
+                        {selectedKeys.length > 0 && (
+                          <span className="font-mono text-ink-muted">
+                            已选 {selectedKeys.length} 项 · {formatByteSize(selectedBytes)}
+                          </span>
+                        )}
+                      </div>
+                      <div className="max-h-48 overflow-y-auto divide-y divide-slate-100 dark:divide-zinc-800/80">
+                        {items.map((item) => {
+                          const checked = Boolean(selMap[item.item_key]);
+                          return (
+                            <label
+                              key={item.item_key}
+                              className="flex items-center justify-between gap-2 px-2.5 py-1.5 text-[11px] cursor-pointer hover:bg-surface-subtle/50"
+                            >
+                              <span className="flex items-center gap-2 min-w-0">
+                                <input
+                                  type="checkbox"
+                                  checked={checked}
+                                  onChange={() => toggleItem(b.id, item.item_key)}
+                                  className="h-3.5 w-3.5 shrink-0 rounded border-slate-300 dark:border-zinc-700 accent-emerald-600"
+                                />
+                                <span
+                                  className="font-mono text-slate-700 dark:text-zinc-200 truncate"
+                                  title={item.rel_path}
+                                >
+                                  {item.rel_path}
+                                </span>
+                              </span>
+                              <span className="shrink-0 font-mono text-amber-700 dark:text-amber-300 tabular-nums">
+                                {formatByteSize(item.file_size)}
+                              </span>
+                            </label>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  )}
+                </div>
+              );
+            }
+
             const allPaths = [
               ...b.delete_folder_paths.map((p) => `[目录] ${p}`),
               ...b.delete_strm_paths.map((p) => `[STRM] ${p}`),
@@ -84,8 +299,15 @@ export const DeleteApprovalsModal = memo(function DeleteApprovalsModal({
               >
                 <div className="flex flex-wrap items-start justify-between gap-2">
                   <div>
-                    <div className="text-xs font-semibold text-slate-900 dark:text-zinc-100">
-                      {b.task_name}
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      {hasOversized && (
+                        <span className="inline-flex items-center rounded border border-border-danger bg-surface-danger px-1.5 py-0.5 text-[10px] font-medium text-ink-danger">
+                          熔断删除
+                        </span>
+                      )}
+                      <span className="text-xs font-semibold text-slate-900 dark:text-zinc-100">
+                        {b.task_name}
+                      </span>
                     </div>
                     <div className="mt-0.5 text-xs text-amber-700 dark:text-amber-300">
                       {b.reason}

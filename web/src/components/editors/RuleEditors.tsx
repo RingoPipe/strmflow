@@ -19,7 +19,10 @@ export function PathRulesEditor({
   return (
     <div className="space-y-1.5">
       {rules.map((r, idx) => (
-        <div key={idx} className="grid grid-cols-[1fr_auto_1fr_auto] gap-1.5 items-center">
+        <div
+          key={idx}
+          className="grid grid-cols-1 sm:grid-cols-[1fr_auto_1fr_auto] gap-1.5 items-center max-sm:rounded-lg max-sm:border max-sm:border-border-subtle max-sm:bg-surface-subtle/40 max-sm:p-2"
+        >
           <input
             value={r.from_prefix}
             onChange={(e) => {
@@ -29,9 +32,12 @@ export function PathRulesEditor({
             }}
             placeholder={fromPlaceholder}
             aria-label={`${fromPlaceholder} ${idx + 1}`}
-            className={`${inputCls} font-mono text-xs`}
+            className={`${inputCls} font-mono lg:text-xs`}
           />
-          <span className="text-xs text-ink-muted font-mono" aria-hidden="true">
+          <span
+            className="hidden sm:inline text-xs text-ink-muted font-mono text-center"
+            aria-hidden="true"
+          >
             →
           </span>
           <input
@@ -43,14 +49,14 @@ export function PathRulesEditor({
             }}
             placeholder={toPlaceholder}
             aria-label={`${toPlaceholder} ${idx + 1}`}
-            className={`${inputCls} font-mono text-xs`}
+            className={`${inputCls} font-mono lg:text-xs`}
           />
           <button
             type="button"
             aria-label={`删除第 ${idx + 1} 条前缀映射`}
             title="删除前缀映射"
             onClick={() => onChange(rules.filter((_, i) => i !== idx))}
-            className={btnDangerCls}
+            className={`${btnDangerCls} max-sm:justify-self-end`}
           >
             <Trash2 className="h-3.5 w-3.5" />
           </button>
@@ -101,7 +107,10 @@ export function RegexRulesEditor({
   return (
     <div className="space-y-2">
       {rules.map((r, idx) => (
-        <div key={idx} className="grid grid-cols-[1fr_auto_1fr_auto] gap-1.5 items-center">
+        <div
+          key={idx}
+          className="grid grid-cols-1 sm:grid-cols-[1fr_auto_1fr_auto] gap-1.5 items-center max-sm:rounded-lg max-sm:border max-sm:border-border-subtle max-sm:bg-surface-subtle/40 max-sm:p-2"
+        >
           <input
             value={r.regex}
             onChange={(e) => {
@@ -111,9 +120,12 @@ export function RegexRulesEditor({
             }}
             placeholder="正则表达式 (如 ^/my-drive/(.*)$)"
             aria-label={`正则表达式 ${idx + 1}`}
-            className={`${inputCls} font-mono text-xs`}
+            className={`${inputCls} font-mono lg:text-xs`}
           />
-          <span className="text-xs text-ink-muted font-mono" aria-hidden="true">
+          <span
+            className="hidden sm:inline text-xs text-ink-muted font-mono text-center"
+            aria-hidden="true"
+          >
             ⇒
           </span>
           <input
@@ -125,14 +137,14 @@ export function RegexRulesEditor({
             }}
             placeholder="替换值 (如 /gd2/$1)"
             aria-label={`替换值 ${idx + 1}`}
-            className={`${inputCls} font-mono text-xs`}
+            className={`${inputCls} font-mono lg:text-xs`}
           />
           <button
             type="button"
             aria-label={`删除第 ${idx + 1} 条正则规则`}
             title="删除正则规则"
             onClick={() => onChange(rules.filter((_, i) => i !== idx))}
-            className={btnDangerCls}
+            className={`${btnDangerCls} max-sm:justify-self-end`}
           >
             <Trash2 className="h-3.5 w-3.5" />
           </button>
@@ -149,13 +161,13 @@ export function RegexRulesEditor({
 
       {showTester && (
         <div className="rounded-md border border-slate-200 dark:border-zinc-800 bg-slate-50/70 dark:bg-surface-canvas/60 p-2.5 space-y-1.5 max-w-2xl">
-          <div className="flex gap-1.5">
+          <div className="flex flex-col sm:flex-row gap-1.5">
             <input
               value={samplePath}
               onChange={(e) => setSamplePath(e.target.value)}
               placeholder="输入测试路径..."
               aria-label="测试路径"
-              className={`${inputCls} font-mono text-xs flex-1`}
+              className={`${inputCls} font-mono lg:text-xs flex-1`}
             />
             <button type="button" onClick={runPreview} className={btnSecondaryCls}>
               <Play className="h-3.5 w-3.5" /> 测试匹配
@@ -212,20 +224,23 @@ export function HeadersEditor({
   return (
     <div className="space-y-1.5">
       {entries.map(([k, v], i) => (
-        <div key={i} className="grid grid-cols-[1fr_1.5fr_auto] gap-1.5 items-center">
+        <div
+          key={i}
+          className="grid grid-cols-1 sm:grid-cols-[1fr_1.5fr_auto] gap-1.5 items-center max-sm:rounded-lg max-sm:border max-sm:border-border-subtle max-sm:bg-surface-subtle/40 max-sm:p-2"
+        >
           <input
             value={k}
             onChange={(e) => updateKey(k, e.target.value, v)}
             placeholder="Header 名称"
             aria-label={`Header 名称 ${i + 1}`}
-            className={`${inputCls} font-mono text-xs`}
+            className={`${inputCls} font-mono lg:text-xs`}
           />
           <input
             value={v}
             onChange={(e) => onChange({ ...headers, [k]: e.target.value })}
             placeholder="Header 值"
             aria-label={`Header 值 ${i + 1}`}
-            className={`${inputCls} font-mono text-xs`}
+            className={`${inputCls} font-mono lg:text-xs`}
           />
           <button
             type="button"
@@ -236,7 +251,7 @@ export function HeadersEditor({
               delete next[k];
               onChange(next);
             }}
-            className={btnDangerCls}
+            className={`${btnDangerCls} max-sm:justify-self-end`}
           >
             <Trash2 className="h-3.5 w-3.5" />
           </button>

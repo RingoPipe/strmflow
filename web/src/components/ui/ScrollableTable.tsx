@@ -29,7 +29,7 @@ export const ScrollableTable = React.forwardRef<HTMLDivElement, ScrollableTableP
         role="region"
         aria-label={label}
         {...divProps}
-        className={`overflow-x-auto focus-visible:outline-offset-[-2px] ${className}`.trim()}
+        className={`w-full max-w-full min-w-0 overflow-x-auto overscroll-x-contain focus-visible:outline-offset-[-2px] ${className}`.trim()}
       >
         <table className={tableClassName}>
           <caption className="sr-only">{caption ?? label}</caption>

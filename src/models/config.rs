@@ -1,10 +1,13 @@
 use super::integrations::{
     AlistTarget, CustomMessageNotifyConfig, EmbyServerConfig, EmbyWebhookPluginConfig,
-    OutboundWebhookConfig, RcloneTarget, RegexMappingRule, TelegramChannelConfig,
+    MoviePilotConfig, OutboundWebhookConfig, RcloneTarget, RegexMappingRule, TelegramChannelConfig,
     WeChatChannelConfig,
 };
 use super::sync::{CloudLinkType, StrmMode};
-use super::{default_meta_exts, default_strm_exts, default_upload_whitelist};
+use super::{
+    default_max_meta_size_mb, default_meta_exts, default_strm_exts, default_true,
+    default_upload_whitelist,
+};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
@@ -39,6 +42,8 @@ pub struct AppConfig {
     #[serde(default)]
     pub emby_webhook: EmbyWebhookPluginConfig,
     #[serde(default)]
+    pub moviepilot: MoviePilotConfig,
+    #[serde(default)]
     pub outbound_webhooks: Vec<OutboundWebhookConfig>,
     #[serde(default)]
     pub strm_defaults: StrmDefaultsConfig,
@@ -67,6 +72,7 @@ impl AppConfig {
             alist_targets: Vec::new(),
             emby_servers: Vec::new(),
             emby_webhook: EmbyWebhookPluginConfig::default(),
+            moviepilot: MoviePilotConfig::default(),
             outbound_webhooks: Vec::new(),
             strm_defaults: StrmDefaultsConfig::default(),
             file_manager_roots: Vec::new(),
@@ -151,6 +157,12 @@ pub struct StrmDefaultsConfig {
     pub default_exclude_keywords: String,
     #[serde(default = "default_min_size_10")]
     pub default_min_video_size_mb: u64,
+    #[serde(default = "super::default_max_meta_size_mb")]
+    pub default_max_meta_size_mb: u64,
+    #[serde(default = "super::default_true")]
+    pub default_oversized_meta_approval_enabled: bool,
+    #[serde(default = "super::default_true")]
+    pub default_circuit_breaker_enabled: bool,
 }
 
 fn default_strm_root_dir() -> String {
@@ -185,6 +197,9 @@ impl Default for StrmDefaultsConfig {
             default_upload_whitelist: default_upload_whitelist(),
             default_exclude_keywords: default_exclude_kws(),
             default_min_video_size_mb: 10,
+            default_max_meta_size_mb: default_max_meta_size_mb(),
+            default_oversized_meta_approval_enabled: default_true(),
+            default_circuit_breaker_enabled: default_true(),
         }
     }
 }

@@ -22,7 +22,7 @@ export function DriveSyncProgressCell({
       {activeJob ? (
         <div className="space-y-1">
           <div className="flex items-center justify-between gap-2">
-            <span className="font-mono font-semibold text-blue-700 dark:text-blue-300">
+            <span className="font-mono font-semibold text-ink-success">
               {activeJob.processed.toLocaleString()}
               {progress.hasTotal && typeof activeJob.total === 'number' && (
                 <span className="font-normal text-ink-muted">
@@ -46,9 +46,17 @@ export function DriveSyncProgressCell({
                 : activeJob.phase || undefined
             }
             minFillPercent={4}
+            fillClassName={
+              activeJob.state === 'paused'
+                ? 'h-full rounded-full bg-amber-500 transition-all duration-500'
+                : undefined
+            }
+            indeterminateClassName={
+              activeJob.state === 'paused' ? 'h-full w-2/5 rounded-full bg-amber-500/80' : undefined
+            }
           />
           <div
-            className="text-[11px] text-blue-700/90 dark:text-blue-300/90 truncate max-w-[240px]"
+            className="text-[11px] text-ink-secondary truncate max-w-[240px]"
             title={activeJob.phase}
           >
             {activeJob.phase}

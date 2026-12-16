@@ -174,6 +174,8 @@ export function createEmptyTask(
     meta_download_source: 'drive_api',
     meta_exts:
       defs?.default_meta_exts || '.nfo;.jpg;.jpeg;.png;.webp;.tbn;.svg;.ass;.srt;.ssa;.sup',
+    max_meta_size_mb: defs?.default_max_meta_size_mb ?? 100,
+    oversized_meta_approval_enabled: defs?.default_oversized_meta_approval_enabled ?? true,
     conflict_policy: 'keep_local',
     local_only_policy: 'keep_local',
     upload_meta_whitelist:
@@ -182,7 +184,7 @@ export function createEmptyTask(
     protect_subtitles_on_delete: false,
     clean_empty_folders: true,
     direct_folder_delete_fastpath: true,
-    circuit_breaker_enabled: true,
+    circuit_breaker_enabled: defs?.default_circuit_breaker_enabled ?? true,
     max_delete_count: 200,
     max_delete_ratio: 0.15,
     last_run_at: null,

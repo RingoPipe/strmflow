@@ -176,7 +176,7 @@ export function FilePaneContextMenu({ ctrl }: FilePaneContextMenuProps) {
                     onClose(false);
                     handleOpenEntry(entry);
                   }}
-                  className="w-full flex items-center gap-2 px-3 py-1.5 cursor-pointer hover:bg-blue-50 dark:hover:bg-blue-950/50 hover:text-blue-600 dark:hover:text-blue-400 focus:bg-blue-50 dark:focus:bg-blue-950/50 focus:text-blue-600 dark:focus:text-blue-400 data-[highlighted]:bg-blue-50 dark:data-[highlighted]:bg-blue-950/50 data-[highlighted]:text-blue-600 dark:data-[highlighted]:text-blue-400 focus-visible:outline-offset-[-2px] text-left"
+                  className="w-full flex items-center gap-2 px-3 py-1.5 cursor-pointer hover:bg-surface-subtle hover:text-ink-primary focus:bg-surface-subtle focus:text-ink-primary data-[highlighted]:bg-surface-subtle data-[highlighted]:text-ink-primary focus-visible:outline-offset-[-2px] text-left"
                 >
                   {activeMenu.targetEntry.is_dir ? (
                     <>
@@ -223,10 +223,7 @@ export function FilePaneContextMenu({ ctrl }: FilePaneContextMenuProps) {
                         className={`${defaultItemBetweenCls} data-[disabled]:opacity-45 data-[disabled]:cursor-not-allowed`}
                       >
                         <span className="inline-flex items-center gap-2">
-                          <Archive
-                            className="h-3.5 w-3.5 text-blue-600 dark:text-sky-400"
-                            aria-hidden="true"
-                          />
+                          <Archive className="h-3.5 w-3.5 text-ink-secondary" aria-hidden="true" />
                           打包下载
                         </span>
                         <ChevronRight className="h-3.5 w-3.5 opacity-60" aria-hidden="true" />
@@ -244,7 +241,7 @@ export function FilePaneContextMenu({ ctrl }: FilePaneContextMenuProps) {
                                 onClose(false);
                                 void handleDownloadArchive(targets, fmt.value);
                               }}
-                              className="flex flex-col items-start gap-0.5 px-3 py-1.5 cursor-pointer hover:bg-blue-50 dark:hover:bg-blue-950/50 hover:text-blue-600 dark:hover:text-blue-400 focus:bg-blue-50 dark:focus:bg-blue-950/50 data-[highlighted]:bg-blue-50 dark:data-[highlighted]:bg-blue-950/50 data-[disabled]:opacity-45 outline-none"
+                              className="flex flex-col items-start gap-0.5 px-3 py-1.5 cursor-pointer hover:bg-surface-subtle hover:text-ink-primary focus:bg-surface-subtle data-[highlighted]:bg-surface-subtle data-[disabled]:opacity-45 outline-none"
                             >
                               <div className="w-full flex items-center justify-between gap-2">
                                 <span className="font-medium">{fmt.label}</span>
@@ -325,7 +322,7 @@ export function FilePaneContextMenu({ ctrl }: FilePaneContextMenuProps) {
                       }}
                       className={defaultItemCls}
                     >
-                      <MoveRight className="h-3.5 w-3.5 text-indigo-600" aria-hidden="true" />{' '}
+                      <MoveRight className="h-3.5 w-3.5 text-ink-secondary" aria-hidden="true" />{' '}
                       移动到对侧栏
                     </MenuItem>
                   )}
@@ -357,10 +354,7 @@ export function FilePaneContextMenu({ ctrl }: FilePaneContextMenuProps) {
                     }}
                     className={defaultItemCls}
                   >
-                    <Wand2
-                      className="h-3.5 w-3.5 text-blue-600 dark:text-blue-400"
-                      aria-hidden="true"
-                    />{' '}
+                    <Wand2 className="h-3.5 w-3.5 text-ink-secondary" aria-hidden="true" />{' '}
                     智能批量重命名...
                   </MenuItem>
                 </>
@@ -443,7 +437,8 @@ export function FilePaneContextMenu({ ctrl }: FilePaneContextMenuProps) {
                   }}
                   className={defaultItemCls}
                 >
-                  <Radio className="h-3.5 w-3.5 text-blue-500" aria-hidden="true" /> 实时刷新 (API)
+                  <Radio className="h-3.5 w-3.5 text-ink-success" aria-hidden="true" /> 实时刷新
+                  (API)
                 </MenuItem>
               )}
               {!readOnly && (

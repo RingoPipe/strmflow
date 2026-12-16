@@ -31,6 +31,12 @@ export function TaskReportModal({
   const confirmDialog = useConfirm();
   const dupConflicts: DuplicateStrmConflict[] = report.duplicate_conflicts || [];
   const dupSkippedCount = report.duplicate_conflicts_skipped ?? 0;
+  const oversizedItems = report.oversized_meta_items || [];
+  const oversizedSkippedCount = report.meta_oversize_skipped ?? oversizedItems.length;
+  const formatMetaSize = (bytes: number) => {
+    const mb = Math.max(0, bytes) / (1024 * 1024);
+    return mb >= 1024 ? `${(mb / 1024).toFixed(2)} GB` : `${mb.toFixed(1)} MB`;
+  };
   const groupedConflicts = Object.values(
     dupConflicts.reduce<
       Record<
@@ -63,7 +69,7 @@ export function TaskReportModal({
     <Modal
       open={open}
       title={`运行结果 - ${report.task_name} (${report.dry_run ? '演练' : report.mode})`}
-      widthCls={dupConflicts.length > 0 ? 'max-w-3xl' : 'max-w-2xl'}
+      widthCls={dupConflicts.length > 0 || oversizedItems.length > 0 ? 'max-w-3xl' : 'max-w-2xl'}
       onClose={onClose}
       footer={
         dupConflicts.length > 0 ? (
@@ -112,8 +118,8 @@ export function TaskReportModal({
     >
       <div className="space-y-3">
         <div
-          className={`grid grid-cols-4 ${
-            dupSkippedCount > 0 ? 'sm:grid-cols-8' : 'sm:grid-cols-7'
+          className={`grid grid-cols-2 sm:grid-cols-4 ${
+            dupSkippedCount > 0 || oversizedSkippedCount > 0 ? 'lg:grid-cols-8' : 'lg:grid-cols-7'
           } gap-2 text-center`}
         >
           {[
@@ -125,6 +131,9 @@ export function TaskReportModal({
             { k: '上传元数据', v: report.meta_uploaded, warn: false },
             { k: '清理元数据', v: report.meta_deleted_or_gc, warn: false },
             ...(dupSkippedCount > 0 ? [{ k: '跳过重名', v: dupSkippedCount, warn: true }] : []),
+            ...(oversizedSkippedCount > 0
+              ? [{ k: '跳过超大元数据', v: oversizedSkippedCount, warn: true }]
+              : []),
           ].map((x, idx) => (
             <div
               key={idx}
@@ -210,11 +219,61 @@ export function TaskReportModal({
           </div>
         )}
 
-        <div className="max-h-56 overflow-y-auto rounded bg-surface-terminal p-3 font-mono text-xs text-zinc-200 space-y-1">
+        {oversizedItems.length > 0 && (
+          <div className="rounded-md border border-slate-200 dark:border-zinc-800 bg-surface-card overflow-hidden">
+            <div className="flex items-center justify-between gap-2 px-3 py-2 border-b border-slate-200 dark:border-zinc-800 bg-surface-subtle text-xs">
+              <div className="flex items-center gap-1.5 min-w-0 font-medium text-amber-700 dark:text-amber-400">
+                <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
+                <span className="truncate">
+                  已跳过 {oversizedSkippedCount}{' '}
+                  个超过单文件体积上限的元数据（可在仪表盘「需要处理」中按需勾选拉取）
+                </span>
+              </div>
+              <span className="text-[11px] text-ink-muted shrink-0 font-mono">
+                {oversizedItems.length} 项明细
+              </span>
+            </div>
+            <div className="max-h-48 overflow-y-auto divide-y divide-slate-100 dark:divide-zinc-800">
+              {oversizedItems.map((item, idx) => (
+                <div
+                  key={`${item.rel_path}-${idx}`}
+                  className="flex items-center justify-between gap-2 px-3 py-1.5 text-[11px] font-mono"
+                >
+                  <span
+                    className="truncate text-slate-700 dark:text-zinc-200"
+                    title={item.rel_path}
+                  >
+                    {item.rel_path}
+                  </span>
+                  <span className="shrink-0 text-amber-700 dark:text-amber-300 tabular-nums">
+                    {formatMetaSize(item.file_size)} / 上限 {item.limit_mb} MB
+                  </span>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
+
+        <div className="max-h-56 overflow-y-auto rounded-lg border border-border-default bg-surface-terminal p-3 font-mono text-xs text-slate-700 dark:text-zinc-200 space-y-1">
           {report.sample_actions.length ? (
-            report.sample_actions.map((s, i) => <div key={i}>{s}</div>)
+            report.sample_actions.map((s, i) => (
+              <div
+                key={i}
+                className={
+                  s.startsWith('[+STRM]')
+                    ? 'text-emerald-700 dark:text-emerald-400'
+                    : s.startsWith('[-')
+                      ? 'text-rose-700 dark:text-rose-400'
+                      : s.startsWith('[跳过') || s.startsWith('[同名保护]')
+                        ? 'text-amber-700 dark:text-amber-300'
+                        : undefined
+                }
+              >
+                {s}
+              </div>
+            ))
           ) : (
-            <div className="text-zinc-400">无变更</div>
+            <div className="text-ink-muted">无变更</div>
           )}
         </div>
       </div>

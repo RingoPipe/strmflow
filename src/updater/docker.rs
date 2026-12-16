@@ -5,6 +5,12 @@ use serde_json::{json, Value};
 
 pub const DEFAULT_DOCKER_SOCKET_PATH: &str = "/var/run/docker.sock";
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DockerSelfUpdateOutcome {
+    AlreadyCurrentImage,
+    Started(String),
+}
+
 #[derive(Debug, Clone)]
 pub struct DockerRuntimeInfo {
     pub container_id: String,
@@ -628,13 +634,13 @@ mod unix_impl {
         socket_path: &str,
         runtime: &DockerRuntimeInfo,
         target_image: &str,
-    ) -> Result<String> {
+    ) -> Result<DockerSelfUpdateOutcome> {
         let pulled_image_id = pull_image(socket_path, target_image).await?;
         if !pulled_image_id.is_empty()
             && pulled_image_id == runtime.current_image_id
             && target_image == runtime.current_image
         {
-            return Ok(format!("当前容器已是最新镜像 ({})", target_image));
+            return Ok(DockerSelfUpdateOutcome::AlreadyCurrentImage);
         }
 
         if let Ok((list_st, list_body)) = docker_request(
@@ -719,10 +725,10 @@ mod unix_impl {
             );
         }
 
-        Ok(format!(
+        Ok(DockerSelfUpdateOutcome::Started(format!(
             "已拉取镜像 {} 并启动热切换助手，容器即将重启更新（约 10-20 秒后自动恢复）",
             target_image
-        ))
+        )))
     }
 
     #[derive(Debug, Clone, Copy)]
@@ -1086,7 +1092,7 @@ mod unix_impl {
         _socket_path: &str,
         _runtime: &DockerRuntimeInfo,
         _target_image: &str,
-    ) -> Result<String> {
+    ) -> Result<DockerSelfUpdateOutcome> {
         bail!("当前平台不支持 Docker Unix Socket 自更新")
     }
 

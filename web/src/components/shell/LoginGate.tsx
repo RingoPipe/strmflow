@@ -39,18 +39,16 @@ export const LoginGate = memo(function LoginGate({ onLoginSuccess }: LoginGatePr
   };
 
   return (
-    <main className="h-dvh flex items-center justify-center surface-canvas p-4">
+    <main className="sf-app-shell sf-safe-top sf-safe-bottom overflow-y-auto overscroll-y-contain flex items-center justify-center surface-canvas p-4">
       <form
         onSubmit={handleLogin}
         aria-busy={submitting}
-        className="w-full max-w-sm rounded-xl border border-slate-200/90 dark:border-zinc-800 surface-elevated p-6 shadow-modal space-y-4 animate-view-enter"
+        className="w-full max-w-sm rounded-xl border border-border-default surface-elevated p-6 shadow-modal space-y-4 animate-view-enter"
       >
         <div className="flex items-center gap-3">
           <BrandLogo className="h-9 w-9" />
           <div>
-            <h1 className="text-sm font-semibold tracking-tight text-slate-900 dark:text-zinc-100">
-              StrmFlow 登录
-            </h1>
+            <h1 className="text-sm font-semibold tracking-tight text-ink-primary">StrmFlow 登录</h1>
             <div className="text-[11px] text-ink-muted">请输入管理员凭据以继续</div>
           </div>
         </div>
@@ -67,7 +65,7 @@ export const LoginGate = memo(function LoginGate({ onLoginSuccess }: LoginGatePr
           <div>
             <label
               htmlFor={loginUserId}
-              className="block text-xs font-medium text-slate-700 dark:text-zinc-300 mb-1"
+              className="block text-xs font-medium text-ink-secondary mb-1"
             >
               用户名
             </label>
@@ -86,7 +84,7 @@ export const LoginGate = memo(function LoginGate({ onLoginSuccess }: LoginGatePr
           <div>
             <label
               htmlFor={loginPassId}
-              className="block text-xs font-medium text-slate-700 dark:text-zinc-300 mb-1"
+              className="block text-xs font-medium text-ink-secondary mb-1"
             >
               密码
             </label>

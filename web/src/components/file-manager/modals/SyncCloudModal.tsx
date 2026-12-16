@@ -127,15 +127,13 @@ export function SyncCloudModal({
                   onClick={() => applyPreset(p.key)}
                   className={`rounded-lg border p-2.5 text-left transition-all disabled:opacity-40 disabled:cursor-not-allowed ${
                     active
-                      ? 'border-blue-500 bg-blue-50/70 dark:bg-blue-950/35 ring-1 ring-blue-500/30'
+                      ? 'border-ink-primary bg-surface-subtle'
                       : 'border-slate-200 dark:border-zinc-800 bg-surface-card hover:border-slate-300 dark:hover:border-zinc-700'
                   }`}
                 >
                   <div
                     className={`text-xs font-semibold ${
-                      active
-                        ? 'text-blue-700 dark:text-blue-300'
-                        : 'text-slate-800 dark:text-zinc-200'
+                      active ? 'text-ink-primary' : 'text-slate-800 dark:text-zinc-200'
                     }`}
                   >
                     {p.title}
@@ -196,7 +194,7 @@ export function SyncCloudModal({
                 type="checkbox"
                 checked={state.notifyEmby}
                 onChange={(e) => setField('notifyEmby', e.target.checked)}
-                className="rounded border-slate-300 text-blue-600"
+                className="rounded border-control-border accent-emerald-600 dark:accent-emerald-400"
               />
               同步后刷 Emby
             </label>
@@ -205,7 +203,7 @@ export function SyncCloudModal({
                 type="checkbox"
                 checked={state.notifyRclone}
                 onChange={(e) => setField('notifyRclone', e.target.checked)}
-                className="rounded border-slate-300 text-blue-600"
+                className="rounded border-control-border accent-emerald-600 dark:accent-emerald-400"
               />
               同步后刷 Rclone
             </label>
@@ -222,7 +220,7 @@ export function SyncCloudModal({
                 type="checkbox"
                 checked={state.downloadMeta}
                 onChange={(e) => setField('downloadMeta', e.target.checked)}
-                className="rounded border-slate-300 text-blue-600"
+                className="rounded border-control-border accent-emerald-600 dark:accent-emerald-400"
               />
               启用元数据同步
             </label>

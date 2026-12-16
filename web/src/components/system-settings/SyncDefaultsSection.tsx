@@ -1,5 +1,5 @@
 import type { CloudLinkType, StrmDefaultsConfig, StrmMode } from '../../types';
-import { FieldInput, FieldSelect, FormRow, inputCls, selectCls } from '../UiPrimitives';
+import { FieldInput, FieldSelect, FormRow, Switch, inputCls, selectCls } from '../UiPrimitives';
 
 interface SyncDefaultsSectionProps {
   defs: StrmDefaultsConfig;
@@ -75,6 +75,42 @@ export function SyncDefaultsSection({ defs, onPatchDefs }: SyncDefaultsSectionPr
           onChange={(e) => onPatchDefs({ default_min_video_size_mb: Number(e.target.value) || 0 })}
           className={`${inputCls} font-mono text-xs w-40`}
         />
+      </FormRow>
+      <FormRow
+        label="默认元数据上限 (MB)"
+        tip="单文件超过此体积将跳过下载；填 0 表示不限制（默认 100 MB）"
+      >
+        <FieldInput
+          type="number"
+          min={0}
+          value={defs.default_max_meta_size_mb ?? 100}
+          onChange={(e) =>
+            onPatchDefs({ default_max_meta_size_mb: Math.max(0, Number(e.target.value) || 0) })
+          }
+          className={`${inputCls} font-mono text-xs w-40`}
+        />
+      </FormRow>
+      <FormRow
+        label="默认超大元数据待办"
+        tip="开启：超上限文件进入待办供勾选拉取或忽略；关闭：默认静默全忽略"
+      >
+        <div className="pt-1">
+          <Switch
+            checked={defs.default_oversized_meta_approval_enabled ?? true}
+            onChange={(v) => onPatchDefs({ default_oversized_meta_approval_enabled: v })}
+          />
+        </div>
+      </FormRow>
+      <FormRow
+        label="默认删除熔断审批"
+        tip="开启：单次删除超阈值挂起至待办；关闭：默认直接全放行删除"
+      >
+        <div className="pt-1">
+          <Switch
+            checked={defs.default_circuit_breaker_enabled ?? true}
+            onChange={(v) => onPatchDefs({ default_circuit_breaker_enabled: v })}
+          />
+        </div>
       </FormRow>
     </div>
   );

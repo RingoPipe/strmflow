@@ -171,9 +171,9 @@ describe('TasksPanel interactive flows', () => {
     // Close report modal
     await user.keyboard('{Escape}');
 
-    // Open Dry-Run dropdown menu and trigger dry-run incremental sync
-    await user.click(screen.getByRole('button', { name: /演练/ }));
-    await user.click(screen.getByRole('menuitem', { name: /演练 · 增量变更/ }));
+    // Open RowActionMenu and trigger dry-run incremental sync
+    await user.click(screen.getByRole('button', { name: '更多任务操作：4K Movies' }));
+    await user.click(await screen.findByRole('menuitem', { name: '演练：增量同步（不落盘）' }));
 
     expect(await screen.findByText('运行结果 - 4K Movies (演练)')).toBeInTheDocument();
     const startCallsAfter = calls.filter((c) => c.url === '/api/tasks/task-42/run/start');

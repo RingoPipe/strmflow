@@ -21,8 +21,8 @@ export function AuthModeSelector({ variant, authMode, onAuthModeChange }: AuthMo
               onClick={() => onAuthModeChange(m.key)}
               className={`rounded-md border px-2.5 py-1 text-xs font-medium ${
                 authMode === m.key
-                  ? 'border-indigo-500 bg-indigo-50 text-indigo-700 dark:bg-indigo-950/60 dark:text-indigo-300'
-                  : 'border-slate-200 dark:border-zinc-700 text-slate-600 dark:text-zinc-300'
+                  ? 'border-ink-primary bg-surface-subtle text-ink-primary font-semibold'
+                  : 'border-border-default bg-surface-card text-ink-secondary hover:border-border-strong'
               }`}
             >
               {m.label}
@@ -47,8 +47,8 @@ export function AuthModeSelector({ variant, authMode, onAuthModeChange }: AuthMo
             title={m.hint}
             className={`inline-flex items-center gap-2 rounded-md border px-3 py-1.5 text-xs cursor-pointer transition-colors ${
               active
-                ? 'border-blue-500 bg-surface-card text-ink-info font-medium'
-                : 'border-slate-200 dark:border-zinc-800 bg-surface-card text-slate-700 dark:text-zinc-300 hover:border-slate-300 dark:hover:border-zinc-700'
+                ? 'border-ink-primary bg-surface-subtle text-ink-primary font-medium'
+                : 'border-border-default bg-surface-card text-ink-secondary hover:border-border-strong'
             }`}
           >
             <input
@@ -56,7 +56,7 @@ export function AuthModeSelector({ variant, authMode, onAuthModeChange }: AuthMo
               name="sa_auth_mode"
               checked={active}
               onChange={() => onAuthModeChange(m.key)}
-              className="h-3.5 w-3.5 text-blue-600 border-slate-300 dark:border-zinc-600 focus:ring-blue-500"
+              className="h-3.5 w-3.5 accent-emerald-600 dark:accent-emerald-400"
             />
             <span>{m.title}</span>
           </label>

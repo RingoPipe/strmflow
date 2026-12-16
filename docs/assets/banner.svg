@@ -1,59 +1,41 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1280" height="320" viewBox="0 0 1280 320" role="img" aria-label="StrmFlow Banner">
   <defs>
-    <linearGradient id="bg" x1="0%" y1="0%" x2="100%" y2="100%">
-      <stop offset="0%" stop-color="#0b1220"/>
-      <stop offset="55%" stop-color="#111c36"/>
-      <stop offset="100%" stop-color="#0f2942"/>
-    </linearGradient>
-    <radialGradient id="orb1" cx="18%" cy="28%" r="48%">
-      <stop offset="0%" stop-color="#3b82f6" stop-opacity="0.34"/>
-      <stop offset="100%" stop-color="#3b82f6" stop-opacity="0"/>
-    </radialGradient>
-    <radialGradient id="orb2" cx="84%" cy="76%" r="46%">
-      <stop offset="0%" stop-color="#06b6d4" stop-opacity="0.28"/>
-      <stop offset="100%" stop-color="#06b6d4" stop-opacity="0"/>
-    </radialGradient>
-    <linearGradient id="logoGrad" x1="0%" y1="0%" x2="100%" y2="100%">
-      <stop offset="0%" stop-color="#3b82f6"/>
-      <stop offset="100%" stop-color="#06b6d4"/>
-    </linearGradient>
-    <linearGradient id="titleGrad" x1="0%" y1="0%" x2="100%" y2="0%">
-      <stop offset="0%" stop-color="#ffffff"/>
-      <stop offset="100%" stop-color="#bae6fd"/>
-    </linearGradient>
-    <pattern id="grid" width="32" height="32" patternUnits="userSpaceOnUse">
-      <path d="M 32 0 L 0 0 0 32" fill="none" stroke="#94a3b8" stroke-opacity="0.08" stroke-width="1"/>
+    <pattern id="swiss-grid" width="32" height="32" patternUnits="userSpaceOnUse">
+      <path d="M 32 0 L 0 0 0 32" fill="none" stroke="#94A3B8" stroke-opacity="0.06" stroke-width="1"/>
     </pattern>
   </defs>
 
-  <rect width="1280" height="320" rx="20" fill="url(#bg)"/>
-  <rect width="1280" height="320" rx="20" fill="url(#grid)"/>
-  <rect width="1280" height="320" rx="20" fill="url(#orb1)"/>
-  <rect width="1280" height="320" rx="20" fill="url(#orb2)"/>
-  <rect x="1" y="1" width="1278" height="318" rx="19" fill="none" stroke="#38bdf8" stroke-opacity="0.22" stroke-width="1.5"/>
+  <rect width="1280" height="320" rx="20" fill="#0A0A0C"/>
+  <rect width="1280" height="320" rx="20" fill="url(#swiss-grid)"/>
+  <rect x="1" y="1" width="1278" height="318" rx="19" fill="none" stroke="#1F2428" stroke-width="1.5"/>
 
-  <g transform="translate(88, 96)">
-    <rect x="0" y="0" width="128" height="128" rx="30" fill="url(#logoGrad)"/>
-    <rect x="1" y="1" width="126" height="126" rx="29" fill="none" stroke="#ffffff" stroke-opacity="0.28" stroke-width="1.5"/>
-    <path d="M64 31 L98 48 L64 65 L30 48 Z" fill="#ffffff" fill-opacity="0.96"/>
-    <path d="M30 64 L64 81 L98 64" fill="none" stroke="#e0f2fe" stroke-width="7.5" stroke-linecap="round" stroke-linejoin="round"/>
-    <path d="M30 82 L64 99 L98 82" fill="none" stroke="#bae6fd" stroke-width="7.5" stroke-linecap="round" stroke-linejoin="round"/>
+  <g opacity="0.08" transform="translate(960, 44) scale(3.6)">
+    <path d="M15 15H41L35 24H15V15Z" fill="#34D399"/>
+    <path d="M23 28H49L43 37H17L23 28Z" fill="#FFFFFF"/>
+    <path d="M15 41H36L30 50H15V41Z" fill="#34D399"/>
   </g>
 
-  <text x="256" y="148" fill="url(#titleGrad)" font-family="Inter, Segoe UI, -apple-system, BlinkMacSystemFont, sans-serif" font-size="66" font-weight="800" letter-spacing="-1.5">StrmFlow</text>
-  <text x="258" y="194" fill="#cbd5e1" font-family="Inter, Segoe UI, -apple-system, BlinkMacSystemFont, sans-serif" font-size="22" font-weight="500">Cloud Drive Tree Monitor &amp; High-Speed .strm Orchestration Engine</text>
+  <g transform="translate(88, 96) scale(2)">
+    <rect width="64" height="64" rx="15" fill="#059669"/>
+    <path d="M15 15H41L35 24H15V15Z" fill="#FFFFFF"/>
+    <path d="M23 28H49L43 37H17L23 28Z" fill="#FFFFFF"/>
+    <path d="M15 41H36L30 50H15V41Z" fill="#A7F3D0"/>
+  </g>
+
+  <text x="256" y="148" fill="#F8FAFC" font-family="Inter, Segoe UI, -apple-system, BlinkMacSystemFont, sans-serif" font-size="64" font-weight="800" letter-spacing="-1.6">StrmFlow</text>
+  <text x="258" y="192" fill="#94A3B8" font-family="Inter, Segoe UI, -apple-system, BlinkMacSystemFont, sans-serif" font-size="21" font-weight="500">Cloud Drive Tree Monitor &amp; High-Speed .strm Orchestration Engine</text>
 
   <g transform="translate(258, 218)" font-family="Inter, Segoe UI, sans-serif" font-size="13.5" font-weight="600">
-    <rect x="0" y="0" width="128" height="32" rx="16" fill="#1e293b" stroke="#38bdf8" stroke-opacity="0.38"/>
-    <text x="64" y="21" text-anchor="middle" fill="#e0f2fe">Rust + React</text>
+    <rect x="0" y="0" width="124" height="32" rx="8" fill="#141417" stroke="#27272A" stroke-width="1"/>
+    <text x="62" y="21" text-anchor="middle" fill="#D4D4D8">Rust + React</text>
 
-    <rect x="142" y="0" width="152" height="32" rx="16" fill="#1e293b" stroke="#38bdf8" stroke-opacity="0.38"/>
-    <text x="218" y="21" text-anchor="middle" fill="#e0f2fe">Single Binary</text>
+    <rect x="136" y="0" width="146" height="32" rx="8" fill="#141417" stroke="#27272A" stroke-width="1"/>
+    <text x="209" y="21" text-anchor="middle" fill="#D4D4D8">Single Binary</text>
 
-    <rect x="308" y="0" width="176" height="32" rx="16" fill="#1e293b" stroke="#38bdf8" stroke-opacity="0.38"/>
-    <text x="396" y="21" text-anchor="middle" fill="#e0f2fe">SQLite WAL Tree</text>
+    <rect x="294" y="0" width="168" height="32" rx="8" fill="#141417" stroke="#27272A" stroke-width="1"/>
+    <text x="378" y="21" text-anchor="middle" fill="#D4D4D8">SQLite WAL Tree</text>
 
-    <rect x="498" y="0" width="212" height="32" rx="16" fill="#1e293b" stroke="#38bdf8" stroke-opacity="0.38"/>
-    <text x="604" y="21" text-anchor="middle" fill="#e0f2fe">Emby · Rclone · DAG</text>
+    <rect x="474" y="0" width="204" height="32" rx="8" fill="#141417" stroke="#27272A" stroke-width="1"/>
+    <text x="576" y="21" text-anchor="middle" fill="#D4D4D8">Emby · Rclone · DAG</text>
   </g>
 </svg>

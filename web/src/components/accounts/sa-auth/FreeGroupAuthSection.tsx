@@ -88,8 +88,8 @@ export function FreeGroupAuthSection({
                     onClick={() => onGroupEmailChange(fg.email)}
                     className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-[11px] transition-colors ${
                       active
-                        ? 'border-indigo-500 bg-indigo-50 dark:bg-indigo-950/60 text-indigo-700 dark:text-indigo-200 font-medium'
-                        : 'border-slate-200 dark:border-zinc-700 bg-surface-card text-slate-700 dark:text-zinc-300 hover:border-indigo-300'
+                        ? 'border-ink-primary bg-surface-subtle text-ink-primary font-medium'
+                        : 'border-border-default bg-surface-card text-ink-secondary hover:border-border-strong'
                     }`}
                   >
                     <span className="font-mono">{fg.email}</span>
