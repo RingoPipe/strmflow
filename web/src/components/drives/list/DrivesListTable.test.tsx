@@ -79,7 +79,8 @@ describe('DrivesListTable', () => {
     expect(screen.getByText('TV Drive')).toBeInTheDocument();
     expect(screen.getByText('4K 库')).toBeInTheDocument();
 
-    await user.click(screen.getByRole('button', { name: '移除网盘 TV Drive' }));
+    await user.click(screen.getByRole('button', { name: '更多网盘操作：TV Drive' }));
+    await user.click(await screen.findByRole('menuitem', { name: '移除网盘' }));
     expect(actions.onDeleteDrive).toHaveBeenCalledWith(driveB);
 
     const results = await axe.run(container, {

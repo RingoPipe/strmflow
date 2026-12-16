@@ -252,7 +252,8 @@ describe('AccountPoolTab grant & six-stage dry-run cleanup flows', () => {
     );
 
     // Open Pool Auth & Cleanup modal (lazy-loaded)
-    await user.click(screen.getByRole('button', { name: /授权与清理/ }));
+    await user.click(screen.getByRole('button', { name: '更多号池操作：Main SA Pool' }));
+    await user.click(await screen.findByRole('menuitem', { name: '授权与清理' }));
 
     // Switch to direct SA mode, select admin account, and run grant
     await user.click(await screen.findByRole('button', { name: /模式 3 · 管理员直加 SA/ }));

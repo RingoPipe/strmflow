@@ -138,7 +138,7 @@ fn test_build_recreate_container_payload_preserves_static_ip_and_host_mode() {
 #[test]
 fn test_http_chunked_response_parser() {
     let raw = b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nhello\r\n6\r\n world\r\n0\r\n\r\n";
-    let (status, body) = docker::parse_http_response(raw).expect("parse chunked");
+    let (status, body) = docker::parse_http_response("GET", raw).expect("parse chunked");
     assert_eq!(status, 200);
     assert_eq!(body, b"hello world");
 }
@@ -473,6 +473,7 @@ mod docker_mock_socket_tests {
     struct RecordedRequest {
         method: String,
         path: String,
+        headers: Vec<(String, String)>,
         body: Vec<u8>,
     }
 
@@ -542,12 +543,25 @@ mod docker_mock_socket_tests {
                             return;
                         };
                         let hdr = String::from_utf8_lossy(&buf[..pos]);
-                        let mut first_line = hdr.lines().next().unwrap_or("").split_whitespace();
+                        let mut hdr_lines = hdr.lines();
+                        let mut first_line = hdr_lines.next().unwrap_or("").split_whitespace();
                         let method = first_line.next().unwrap_or("").to_string();
                         let path = first_line.next().unwrap_or("").to_string();
+                        let headers: Vec<(String, String)> = hdr_lines
+                            .filter_map(|line| {
+                                line.split_once(':').map(|(k, v)| {
+                                    (k.trim().to_ascii_lowercase(), v.trim().to_string())
+                                })
+                            })
+                            .collect();
                         let body = buf[pos + 4..].to_vec();
 
-                        let recorded = RecordedRequest { method, path, body };
+                        let recorded = RecordedRequest {
+                            method,
+                            path,
+                            headers,
+                            body,
+                        };
                         let (status, resp_body) = handler(&recorded);
                         reqs.lock().expect("lock recorded requests").push(recorded);
 
@@ -603,6 +617,7 @@ mod docker_mock_socket_tests {
             pre_stop_delay: Duration::ZERO,
             health_poll_interval: Duration::ZERO,
             health_max_attempts: 3,
+            no_healthcheck_consecutive_checks: 3,
         }
     }
 
@@ -988,13 +1003,17 @@ mod docker_mock_socket_tests {
             compose_project: None,
         };
 
-        docker::trigger_docker_socket_self_update(
+        let outcome = docker::trigger_docker_socket_self_update(
             &server.socket_str(),
             &runtime,
             "ghcr.io/ringopipe/strmflow:0.1.0",
         )
         .await
         .expect("trigger self-update should succeed");
+        assert!(matches!(
+            outcome,
+            docker::DockerSelfUpdateOutcome::Started(_)
+        ));
 
         let reqs = server.recorded();
         let create_req = reqs
@@ -1010,6 +1029,352 @@ mod docker_mock_socket_tests {
         assert_eq!(
             create_json.pointer("/HostConfig/Binds"),
             Some(&json!(["/run/user/1000/docker.sock:/var/run/docker.sock"]))
+        );
+
+        let pull_req = reqs
+            .iter()
+            .find(|r| r.method == "POST" && r.path.starts_with("/images/create?"))
+            .expect("pull_image POST request");
+        assert!(
+            pull_req
+                .headers
+                .iter()
+                .any(|(k, v)| k == "content-length" && v == "0"),
+            "bodyless POST must send Content-Length: 0"
+        );
+    }
+
+    async fn spawn_raw_socket_server(
+        responses: Vec<Vec<Vec<u8>>>,
+    ) -> (tempfile::TempDir, String, tokio::task::JoinHandle<()>) {
+        let temp_dir = tempfile::tempdir().expect("create tempdir for raw unix socket");
+        let socket_path = temp_dir.path().join("raw-docker.sock");
+        let listener = UnixListener::bind(&socket_path).expect("bind raw unix socket");
+        let sock_str = socket_path.to_string_lossy().to_string();
+        let handle = tokio::spawn(async move {
+            for fragments in responses {
+                let Ok((mut stream, _)) = listener.accept().await else {
+                    break;
+                };
+                let mut req_buf = [0u8; 2048];
+                let _ = stream.read(&mut req_buf).await;
+                for frag in fragments {
+                    if stream.write_all(&frag).await.is_err() {
+                        break;
+                    }
+                    let _ = stream.flush().await;
+                    tokio::task::yield_now().await;
+                }
+                let _ = stream.shutdown().await;
+            }
+        });
+        (temp_dir, sock_str, handle)
+    }
+
+    #[tokio::test]
+    async fn test_docker_request_fragmented_reads_interim_1xx_and_head() {
+        let interim_chunked = b"HTTP/1.1 100 Continue\r\n\r\nHTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n5;ext=1\r\nhello\r\n6\r\n world\r\n0\r\nX-Trailer: ok\r\n\r\n";
+        let byte_by_byte: Vec<Vec<u8>> = interim_chunked.iter().map(|&b| vec![b]).collect();
+        let head_fragments = vec![
+            b"HTTP/1.1 200 OK\r\nContent-Length: 4096\r\n".to_vec(),
+            b"\r\n".to_vec(),
+        ];
+
+        let (_tmp, sock, handle) =
+            spawn_raw_socket_server(vec![byte_by_byte, head_fragments]).await;
+
+        let (status, body) = docker::docker_request(
+            &sock,
+            "POST",
+            "/test-fragmented",
+            None,
+            Duration::from_secs(5),
+        )
+        .await
+        .expect("fragmented interim + chunked response should succeed");
+        assert_eq!(status, 200);
+        assert_eq!(body, b"hello world");
+
+        let (head_status, head_body) =
+            docker::docker_request(&sock, "HEAD", "/_ping", None, Duration::from_secs(5))
+                .await
+                .expect("HEAD response should complete after headers");
+        assert_eq!(head_status, 200);
+        assert!(head_body.is_empty());
+
+        handle.abort();
+    }
+
+    #[tokio::test]
+    async fn test_pull_image_rejects_premature_eof_streams() {
+        let truncated_chunked = vec![
+            b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n".to_vec(),
+            b"12\r\n{\"status\":\"pull\"}\n\r\n".to_vec(),
+        ];
+        let (_tmp1, sock1, handle1) = spawn_raw_socket_server(vec![truncated_chunked]).await;
+        let err1 = docker::pull_image(&sock1, "ghcr.io/ringopipe/strmflow:latest")
+            .await
+            .expect_err("pull_image must reject unterminated chunked stream on EOF");
+        assert!(
+            err1.to_string().contains("chunked"),
+            "unexpected error: {}",
+            err1
+        );
+        handle1.abort();
+
+        let truncated_cl = vec![
+            b"HTTP/1.1 200 OK\r\nContent-Length: 50\r\n\r\n".to_vec(),
+            b"{\"status\":\"partial\"}".to_vec(),
+        ];
+        let (_tmp2, sock2, handle2) = spawn_raw_socket_server(vec![truncated_cl]).await;
+        let err2 = docker::pull_image(&sock2, "ghcr.io/ringopipe/strmflow:latest")
+            .await
+            .expect_err("pull_image must reject truncated Content-Length stream on EOF");
+        assert!(
+            err2.to_string().contains("truncated"),
+            "unexpected error: {}",
+            err2
+        );
+        handle2.abort();
+    }
+
+    #[tokio::test]
+    async fn test_docker_request_enforces_response_buffer_cap() {
+        let oversized = vec![
+            b"HTTP/1.1 200 OK\r\nContent-Length: 200\r\n\r\n".to_vec(),
+            vec![b'a'; 200],
+        ];
+        let (_tmp, sock, handle) = spawn_raw_socket_server(vec![oversized]).await;
+
+        let err = docker::docker_request_with_limit(
+            &sock,
+            "GET",
+            "/oversized",
+            None,
+            Duration::from_secs(5),
+            64,
+        )
+        .await
+        .expect_err("response exceeding buffer cap must fail");
+        assert!(
+            err.to_string().contains("超过最大缓冲限制"),
+            "unexpected error: {}",
+            err
+        );
+        handle.abort();
+    }
+
+    #[tokio::test]
+    async fn test_helper_no_healthcheck_requires_consecutive_running_checks() {
+        let polls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let polls_srv = Arc::clone(&polls);
+        let server = MockDockerServer::start(Arc::new(move |req| {
+            match (req.method.as_str(), req.path.as_str()) {
+                ("GET", "/containers/oldcid123456/json") => (
+                    200,
+                    serde_json::to_vec(&multi_network_inspect(false)).unwrap(),
+                ),
+                ("POST", "/containers/oldcid123456/stop?t=25") => (204, Vec::new()),
+                ("POST", p) if p.starts_with("/containers/oldcid123456/rename?name=") => {
+                    (204, Vec::new())
+                }
+                ("POST", "/containers/create?name=strmflow") => (
+                    201,
+                    serde_json::to_vec(&json!({ "Id": "newcidcrash" })).unwrap(),
+                ),
+                ("POST", "/networks/alpha%5Fnet/connect")
+                | ("POST", "/networks/zeta%5Fnet/connect") => (200, Vec::new()),
+                ("POST", "/containers/newcidcrash/start") => (204, Vec::new()),
+                ("GET", "/containers/newcidcrash/json") => {
+                    let count = polls_srv.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    let running = count == 0;
+                    (
+                        200,
+                        serde_json::to_vec(&json!({ "State": { "Running": running } })).unwrap(),
+                    )
+                }
+                ("DELETE", "/containers/newcidcrash?force=true") => (204, Vec::new()),
+                ("POST", "/containers/oldcid123456/start") => (204, Vec::new()),
+                other => panic!("unexpected request: {:?}", other),
+            }
+        }))
+        .await;
+
+        let err = docker::run_docker_self_update_helper_with_timings(
+            &server.socket_str(),
+            "oldcid123456",
+            "ghcr.io/ringopipe/strmflow:latest",
+            fast_timings(),
+        )
+        .await
+        .expect_err("container crashing on second poll must fail and rollback");
+        assert!(err.to_string().contains("已自动回滚原容器"));
+        assert_eq!(polls.load(std::sync::atomic::Ordering::SeqCst), 2);
+        assert!(server
+            .recorded()
+            .iter()
+            .any(|r| r.method == "POST" && r.path == "/containers/oldcid123456/start"));
+    }
+
+    #[tokio::test]
+    async fn test_helper_surfaces_rollback_rename_and_start_errors() {
+        let server = MockDockerServer::start(Arc::new(|req| {
+            match (req.method.as_str(), req.path.as_str()) {
+                ("GET", "/containers/oldcid123456/json") => (
+                    200,
+                    serde_json::to_vec(&multi_network_inspect(false)).unwrap(),
+                ),
+                ("POST", "/containers/oldcid123456/stop?t=25") => (204, Vec::new()),
+                ("POST", p)
+                    if p.starts_with(
+                        "/containers/oldcid123456/rename?name=strmflow%2Drollback%2D",
+                    ) =>
+                {
+                    (204, Vec::new())
+                }
+                ("POST", "/containers/create?name=strmflow") => (500, b"create failure".to_vec()),
+                ("POST", "/containers/oldcid123456/rename?name=strmflow") => {
+                    (500, b"rename conflict".to_vec())
+                }
+                ("POST", "/containers/oldcid123456/start") => {
+                    (500, b"start daemon failure".to_vec())
+                }
+                other => panic!("unexpected request: {:?}", other),
+            }
+        }))
+        .await;
+
+        let err = docker::run_docker_self_update_helper_with_timings(
+            &server.socket_str(),
+            "oldcid123456",
+            "ghcr.io/ringopipe/strmflow:latest",
+            fast_timings(),
+        )
+        .await
+        .expect_err("failed deploy with failed rollback must surface both errors");
+        let msg = err.to_string();
+        assert!(
+            msg.contains("创建新容器失败"),
+            "missing deploy error: {}",
+            msg
+        );
+        assert!(
+            msg.contains("自动回滚原容器失败"),
+            "missing rollback error marker: {}",
+            msg
+        );
+        assert!(
+            msg.contains("rename conflict"),
+            "missing rename error: {}",
+            msg
+        );
+        assert!(
+            msg.contains("start daemon failure"),
+            "missing start error: {}",
+            msg
+        );
+    }
+
+    #[tokio::test]
+    async fn test_update_manager_clears_applying_when_helper_exits_early() {
+        let helper_running = Arc::new(std::sync::atomic::AtomicBool::new(true));
+        let running_srv = Arc::clone(&helper_running);
+        let server = MockDockerServer::start(Arc::new(move |req| {
+            match (req.method.as_str(), req.path.as_str()) {
+                ("GET", "/containers/helper%5Fearly%5Fexit/json") => {
+                    if running_srv.load(std::sync::atomic::Ordering::SeqCst) {
+                        (
+                            200,
+                            serde_json::to_vec(&json!({ "State": { "Running": true } })).unwrap(),
+                        )
+                    } else {
+                        (
+                            200,
+                            serde_json::to_vec(
+                                &json!({ "State": { "Running": false, "ExitCode": 1 } }),
+                            )
+                            .unwrap(),
+                        )
+                    }
+                }
+                other => panic!("unexpected request: {:?}", other),
+            }
+        }))
+        .await;
+
+        let mgr = UpdateManager::new()
+            .with_docker_socket_path(server.socket_str())
+            .with_restart_lease(Duration::from_secs(60))
+            .with_helper_poll_interval(Duration::from_millis(15));
+
+        let guard = mgr.try_acquire_apply_guard().expect("acquire apply guard");
+        mgr.finish_apply_with_helper(
+            guard,
+            Ok(UpdateApplyResult {
+                started: true,
+                will_restart: true,
+                capability: UpdateCapability::DockerSocket,
+                target_version: "v9.9.9".to_string(),
+                message: "helper started".to_string(),
+            }),
+            Some("helper_early_exit".to_string()),
+        )
+        .expect("finish_apply_with_helper");
+
+        assert!(mgr.is_applying());
+
+        helper_running.store(false, std::sync::atomic::Ordering::SeqCst);
+        let deadline = std::time::Instant::now() + Duration::from_secs(2);
+        while mgr.is_applying() && std::time::Instant::now() < deadline {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert!(
+            !mgr.is_applying(),
+            "applying guard should clear once helper exits"
+        );
+        let last_err = mgr.last_error.read().clone();
+        assert!(
+            last_err
+                .as_deref()
+                .is_some_and(|e| e.contains("exit code 1")),
+            "expected non-zero helper exit code in last_error, got {:?}",
+            last_err
+        );
+    }
+
+    #[tokio::test]
+    async fn test_trigger_docker_socket_self_update_returns_already_current_when_digest_matches() {
+        let server = MockDockerServer::start(Arc::new(|req| {
+            match (req.method.as_str(), req.path.as_str()) {
+                ("POST", p) if p.starts_with("/images/create?") => (200, b"{}\n".to_vec()),
+                ("GET", p) if p.starts_with("/images/") && p.ends_with("/json") => (
+                    200,
+                    serde_json::to_vec(&json!({ "Id": "sha256:currentimage0001" })).unwrap(),
+                ),
+                other => panic!("unexpected request: {:?}", other),
+            }
+        }))
+        .await;
+
+        let runtime = docker::DockerRuntimeInfo {
+            container_id: "old_cid_123456".to_string(),
+            container_name: "strmflow".to_string(),
+            current_image: "ghcr.io/ringopipe/strmflow:dev".to_string(),
+            current_image_id: "sha256:currentimage0001".to_string(),
+            host_socket_path: "/var/run/docker.sock".to_string(),
+            compose_project: None,
+        };
+
+        let outcome = docker::trigger_docker_socket_self_update(
+            &server.socket_str(),
+            &runtime,
+            "ghcr.io/ringopipe/strmflow:dev",
+        )
+        .await
+        .expect("same-digest pull should succeed without creating helper");
+        assert_eq!(
+            outcome,
+            docker::DockerSelfUpdateOutcome::AlreadyCurrentImage
         );
     }
 }
@@ -1253,4 +1618,294 @@ async fn test_apply_update_recovers_after_restart_lease_expires() {
     }
     assert_eq!(requests.load(Ordering::SeqCst), 1);
     assert!(!mgr.is_applying());
+}
+
+#[test]
+fn test_build_github_client_enforces_proxy_outbound_policy() {
+    let base_cfg = AppConfig::default();
+
+    let mut strict_cfg = base_cfg.clone();
+    strict_cfg.server.block_private_outbound = true;
+
+    let blocked_proxies = [
+        "http://127.0.0.1:7890",
+        "http://[::1]:7890",
+        "http://localhost:7890",
+        "http://10.0.0.5:8080",
+        "socks5://192.168.1.10:1080",
+        "http://169.254.169.254:80",
+        "http://metadata.google.internal:80",
+    ];
+    for proxy in blocked_proxies {
+        let mut cfg = strict_cfg.clone();
+        cfg.google.proxy_url = proxy.to_string();
+        let err = build_github_client(&cfg)
+            .expect_err(&format!("strict mode should reject proxy {}", proxy));
+        assert!(
+            err.to_string().contains("Outbound request blocked"),
+            "unexpected error for proxy {}: {}",
+            proxy,
+            err
+        );
+    }
+
+    let mut bad_scheme_cfg = strict_cfg.clone();
+    bad_scheme_cfg.google.proxy_url = "ftp://proxy.example.com:21".to_string();
+    let err = build_github_client(&bad_scheme_cfg).expect_err("ftp proxy must be rejected");
+    assert!(
+        err.to_string().contains("scheme is not allowed"),
+        "unexpected scheme error: {}",
+        err
+    );
+
+    let mut cred_cfg = strict_cfg.clone();
+    cred_cfg.google.proxy_url = "http://secret_user:secret_pass@127.0.0.1:7890".to_string();
+    let err = build_github_client(&cred_cfg).expect_err("loopback proxy with creds must fail");
+    let err_msg = err.to_string();
+    assert!(err_msg.contains("Outbound request blocked"));
+    assert!(
+        !err_msg.contains("secret_pass") && !err_msg.contains("secret_user"),
+        "proxy credentials must not leak into error message: {}",
+        err_msg
+    );
+
+    let allowed_proxies = [
+        "http://proxy.example.com:8080",
+        "https://proxy.example.com:8443",
+        "socks5://proxy.example.com:1080",
+        "socks5h://user:pass@proxy.example.com:1080",
+    ];
+    for proxy in allowed_proxies {
+        let mut cfg = strict_cfg.clone();
+        cfg.google.proxy_url = proxy.to_string();
+        build_github_client(&cfg)
+            .unwrap_or_else(|e| panic!("allowed proxy {} should succeed: {}", proxy, e));
+    }
+
+    let mut allowlisted_cfg = strict_cfg.clone();
+    allowlisted_cfg.server.outbound_allowlist = vec!["192.168.1.10".to_string()];
+    allowlisted_cfg.google.proxy_url = "socks5h://192.168.1.10:1080".to_string();
+    build_github_client(&allowlisted_cfg).expect("allowlisted private proxy should succeed");
+
+    let mut allowlisted_meta_cfg = strict_cfg;
+    allowlisted_meta_cfg.server.outbound_allowlist = vec!["169.254.169.254".to_string()];
+    allowlisted_meta_cfg.google.proxy_url = "http://169.254.169.254:80".to_string();
+    let err =
+        build_github_client(&allowlisted_meta_cfg).expect_err("metadata IP must never be allowed");
+    assert!(err.to_string().contains("Outbound request blocked"));
+}
+
+#[tokio::test]
+async fn test_build_github_client_blocks_dns_loopback_and_disallowed_redirects() {
+    use axum::response::Redirect;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let hits = Arc::new(AtomicUsize::new(0));
+    let hits_srv = hits.clone();
+
+    let app = Router::new()
+        .route(
+            "/final",
+            get(move || {
+                let hits = hits_srv.clone();
+                async move {
+                    hits.fetch_add(1, Ordering::SeqCst);
+                    "ok"
+                }
+            }),
+        )
+        .route(
+            "/redirect-ok",
+            get(|| async { Redirect::temporary("/final") }),
+        )
+        .route(
+            "/redirect-meta",
+            get(|| async { Redirect::temporary("http://169.254.169.254/latest/meta-data/") }),
+        );
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+
+    let base_cfg = AppConfig::default();
+
+    let mut strict_cfg = base_cfg.clone();
+    strict_cfg.server.block_private_outbound = true;
+    let strict_client = build_github_client(&strict_cfg).expect("build strict client");
+
+    let err = strict_client
+        .get(format!("http://localhost:{}/final", addr.port()))
+        .send()
+        .await
+        .expect_err("localhost must be blocked by ValidatingDnsResolver in strict mode");
+    let formatted = format_request_error("test request failed", err);
+    assert!(
+        formatted.to_string().contains("Outbound request blocked"),
+        "expected outbound policy error, got: {}",
+        formatted
+    );
+    assert_eq!(
+        hits.load(Ordering::SeqCst),
+        0,
+        "local listener must receive zero connections when blocked"
+    );
+
+    let mgr = UpdateManager::new().with_github_api_base(format!("http://{}", addr));
+    let check_err = mgr
+        .check_for_updates(&strict_cfg, Some("stable"))
+        .await
+        .expect_err("check_for_updates must reject literal loopback in strict mode");
+    assert!(
+        check_err.to_string().contains("Outbound request blocked"),
+        "expected outbound policy error from check_for_updates, got: {}",
+        check_err
+    );
+    assert_eq!(hits.load(Ordering::SeqCst), 0);
+
+    let default_client = build_github_client(&base_cfg).expect("build default client");
+    let ok_body = default_client
+        .get(format!("http://{}/redirect-ok", addr))
+        .send()
+        .await
+        .expect("legitimate redirect within MAX_REDIRECT_HOPS should succeed")
+        .text()
+        .await
+        .unwrap();
+    assert_eq!(ok_body, "ok");
+    assert_eq!(hits.load(Ordering::SeqCst), 1);
+
+    let redir_err = default_client
+        .get(format!("http://{}/redirect-meta", addr))
+        .send()
+        .await
+        .expect_err("redirect to metadata endpoint must be blocked");
+    let redir_formatted = format_request_error("redirect test failed", redir_err);
+    assert!(
+        redir_formatted
+            .to_string()
+            .contains("Outbound request blocked"),
+        "expected outbound policy redirect error, got: {}",
+        redir_formatted
+    );
+
+    server.abort();
+}
+
+#[tokio::test]
+async fn test_apply_native_binary_update_validates_download_urls() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let hits = Arc::new(AtomicUsize::new(0));
+    let hits_srv = hits.clone();
+    let app = Router::new().fallback(get(move || {
+        let hits = hits_srv.clone();
+        async move {
+            hits.fetch_add(1, Ordering::SeqCst);
+            "unexpected"
+        }
+    }));
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+
+    let mut strict_cfg = AppConfig::default();
+    strict_cfg.server.block_private_outbound = true;
+    let policy = OutboundPolicy::from_options(true, &[]);
+    let client = build_github_client_with_policy(&strict_cfg, policy.clone())
+        .expect("build strict github client");
+
+    let err = binary::apply_native_binary_update(
+        &client,
+        &policy,
+        "strmflow-linux-amd64.tar.gz",
+        "https://github.com/RingoPipe/strmflow/releases/download/v9.9.9/strmflow-linux-amd64.tar.gz",
+        &format!("http://{}/SHA256SUMS.txt", addr),
+        "strmflow",
+    )
+    .await
+    .expect_err("loopback checksums_url must be rejected");
+    assert!(
+        err.to_string().contains("Outbound request blocked"),
+        "unexpected checksums_url error: {}",
+        err
+    );
+
+    let err = binary::apply_native_binary_update(
+        &client,
+        &policy,
+        "strmflow-linux-amd64.tar.gz",
+        "http://169.254.169.254/latest/meta-data/",
+        "https://github.com/RingoPipe/strmflow/releases/download/v9.9.9/SHA256SUMS.txt",
+        "strmflow",
+    )
+    .await
+    .expect_err("metadata asset_url must be rejected");
+    assert!(
+        err.to_string().contains("Outbound request blocked"),
+        "unexpected asset_url error: {}",
+        err
+    );
+
+    let err = binary::apply_native_binary_update(
+        &client,
+        &policy,
+        "strmflow-linux-amd64.tar.gz",
+        "file:///etc/passwd",
+        "https://github.com/RingoPipe/strmflow/releases/download/v9.9.9/SHA256SUMS.txt",
+        "strmflow",
+    )
+    .await
+    .expect_err("non-http scheme must be rejected");
+    assert!(
+        err.to_string().contains("scheme is not allowed"),
+        "unexpected scheme error: {}",
+        err
+    );
+
+    assert_eq!(
+        hits.load(Ordering::SeqCst),
+        0,
+        "local listener must receive zero requests when download URLs are rejected"
+    );
+
+    server.abort();
+}
+
+#[test]
+fn test_build_docker_socket_apply_result_distinguishes_building_lag_from_up_to_date() {
+    let lagging = build_docker_socket_apply_result(
+        docker::DockerSelfUpdateOutcome::AlreadyCurrentImage,
+        "dev-afd9fc1".to_string(),
+        true,
+        "ghcr.io/ringopipe/strmflow:dev",
+    );
+    assert!(!lagging.started);
+    assert!(!lagging.will_restart);
+    assert!(lagging.message.contains("dev-afd9fc1"));
+    assert!(lagging.message.contains("构建发布中"));
+
+    let latest = build_docker_socket_apply_result(
+        docker::DockerSelfUpdateOutcome::AlreadyCurrentImage,
+        "dev-afd9fc1".to_string(),
+        false,
+        "ghcr.io/ringopipe/strmflow:dev",
+    );
+    assert!(!latest.started);
+    assert!(!latest.will_restart);
+    assert!(latest.message.contains("当前容器已是最新镜像"));
+
+    let started = build_docker_socket_apply_result(
+        docker::DockerSelfUpdateOutcome::Started("正在热切换".to_string()),
+        "dev-afd9fc1".to_string(),
+        true,
+        "ghcr.io/ringopipe/strmflow:dev",
+    );
+    assert!(started.started);
+    assert!(started.will_restart);
+    assert_eq!(started.message, "正在热切换");
 }

@@ -1,4 +1,7 @@
-use super::super::{GoogleDriveHub, PoolErrorKind, RampDecision, RampUpCalibrator};
+use super::super::pool::{PoolBeginOutcome, MAX_RATE_LIMIT_FAILOVER_HITS};
+use super::super::{
+    AbortReason, GoogleDriveHub, PoolErrorKind, RampDecision, RampUpCalibrator, RequestAbortCtx,
+};
 use super::shard::{ShardPullOutcome, ShardSplitCtx, TimeShard};
 use super::PooledPullResult;
 use crate::models::{CloudNode, GoogleAccount, PoolScheduleStrategy};
@@ -195,9 +198,17 @@ impl ShardedPullRuntime {
     ) -> bool {
         let mut tried = HashSet::new();
         let max_try = self.pool_accounts.len().clamp(1, 5);
+        let mut attempts = 0usize;
+        let mut cooldown_waits = 0usize;
+        let mut rate_limit_hits = 0usize;
         let mut last_e = anyhow!("号池内无可用账号");
+        let abort_ctx = RequestAbortCtx::new(
+            self.control.as_deref(),
+            Some(self.done_flag.as_ref()),
+            Some(self.done_notify.as_ref()),
+        );
 
-        for _ in 0..max_try {
+        while attempts < max_try {
             if let Some(ref c) = self.control {
                 if c.wait_if_paused_or_cancelled().await {
                     self.signal_cancelled();
@@ -207,16 +218,37 @@ impl ShardedPullRuntime {
             if self.is_stopping() {
                 return false;
             }
-            let Some((idx, call_guard)) = self.hub.select_and_begin_from_pool(
+            let (idx, call_guard) = match self.hub.select_and_begin_from_pool(
                 &self.pool_key,
                 self.strategy,
                 &self.pool_accounts,
                 &self.drive_id,
                 &tried,
                 false,
-            ) else {
-                break;
+            ) {
+                PoolBeginOutcome::Ready(idx, call_guard) => (idx, call_guard),
+                PoolBeginOutcome::AllCooling { earliest_until } => {
+                    let remaining = earliest_until.saturating_duration_since(Instant::now());
+                    if cooldown_waits == 0 && remaining <= self.hub.max_pool_cooldown_wait() {
+                        cooldown_waits += 1;
+                        if let Some(reason) =
+                            abort_ctx.sleep_until_interruptible(earliest_until).await
+                        {
+                            if reason == AbortReason::UserCancelled {
+                                self.signal_cancelled();
+                            }
+                            return false;
+                        }
+                        continue;
+                    }
+                    if attempts == 0 {
+                        last_e = GoogleDriveHub::format_all_cooling_error(remaining);
+                    }
+                    break;
+                }
+                PoolBeginOutcome::Unavailable => break,
             };
+            attempts += 1;
             let acc = &self.pool_accounts[idx];
             tried.insert(acc.id.clone());
             let res = self
@@ -256,6 +288,7 @@ impl ShardedPullRuntime {
                     let kind = GoogleDriveHub::classify_error(&msg);
                     if kind == PoolErrorKind::RateLimited {
                         self.rate_limit_counter.fetch_add(1, Ordering::Relaxed);
+                        rate_limit_hits += 1;
                     }
                     call_guard.mark_error();
                     self.hub.record_pool_error(
@@ -266,7 +299,9 @@ impl ShardedPullRuntime {
                         &msg,
                     );
                     last_e = e;
-                    if kind == PoolErrorKind::Fatal {
+                    if kind == PoolErrorKind::Fatal
+                        || rate_limit_hits >= MAX_RATE_LIMIT_FAILOVER_HITS
+                    {
                         break;
                     }
                 }

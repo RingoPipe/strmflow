@@ -5,7 +5,6 @@ use crate::integrations::IntegrationDispatcher;
 use crate::models::*;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use uuid::Uuid;
 
 #[test]
 fn test_four_quadrant_monitor_scope_stripping() {
@@ -74,6 +73,8 @@ fn test_multi_folder_mapping_roots_and_mount_derivation() {
         download_missing_meta: true,
         meta_download_source: MetaDownloadSource::DriveApi,
         meta_exts: ".nfo".into(),
+        max_meta_size_mb: 100,
+        oversized_meta_approval_enabled: true,
         conflict_policy: MetaConflictPolicy::KeepLocal,
         local_only_policy: MetaLocalOnlyPolicy::KeepLocal,
         upload_meta_whitelist: ".nfo".into(),
@@ -353,9 +354,8 @@ fn test_circuit_breaker_scan_requirement_exact_equivalence_across_boundaries() {
 
 #[test]
 fn test_slash_in_drive_node_name_sanitized_like_rclone() {
-    let tmp_dir =
-        std::env::temp_dir().join(format!("strmflow_slash_test_{}", Uuid::new_v4().simple()));
-    std::fs::create_dir_all(&tmp_dir).unwrap();
+    let _tmp_dir_guard = tempfile::TempDir::new().unwrap();
+    let tmp_dir = _tmp_dir_guard.path().to_path_buf();
     let db = Database::open(&tmp_dir.join("test.db")).unwrap();
     let drive = DriveRecord {
         drive_id: "drv1".into(),
@@ -425,8 +425,6 @@ fn test_slash_in_drive_node_name_sanitized_like_rclone() {
         rel,
         "《星球大战：愿景》／第九位绝地武士 (2026)/《星球大战：愿景》／第九位绝地武士 S01E01.mkv"
     );
-
-    let _ = std::fs::remove_dir_all(&tmp_dir);
 }
 
 #[test]

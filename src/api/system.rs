@@ -104,7 +104,30 @@ pub(super) async fn http_metrics_middleware(req: Request<Body>, next: Next) -> R
     }
 
     let method = req.method().clone();
-    record_http_metrics_for_future(&method, route, next.run(req)).await
+    let mut resp = record_http_metrics_for_future(&method, route, next.run(req)).await;
+    let build_id = current_server_build_header();
+    resp.headers_mut().insert(
+        axum::http::header::HeaderName::from_static("x-strmflow-build"),
+        build_id,
+    );
+    resp
+}
+
+fn current_server_build_header() -> axum::http::HeaderValue {
+    static BUILD_HEADER: std::sync::OnceLock<axum::http::HeaderValue> = std::sync::OnceLock::new();
+    BUILD_HEADER
+        .get_or_init(|| {
+            let ver = env!("CARGO_PKG_VERSION");
+            let commit = crate::updater::current_build_commit();
+            let raw = if commit.is_empty() || commit == "unknown" {
+                ver.to_string()
+            } else {
+                format!("{}-{}", ver, commit)
+            };
+            axum::http::HeaderValue::from_str(&raw)
+                .unwrap_or_else(|_| axum::http::HeaderValue::from_static(ver))
+        })
+        .clone()
 }
 
 async fn get_metrics(
@@ -340,6 +363,13 @@ async fn get_dashboard_media(
 
         let mut emby_cache_hit = false;
         if let Ok(cfg) = st.coord.db.load_config() {
+            for rec in recent_added.iter_mut().chain(recent_deleted.iter_mut()) {
+                rec.release_summary = crate::models::build_activity_release_summary(
+                    rec,
+                    &cfg.moviepilot.movie_rename_format,
+                    &cfg.moviepilot.tv_rename_format,
+                );
+            }
             if let Some(title_poster_map) = st
                 .coord
                 .dispatcher
@@ -388,6 +418,11 @@ async fn get_dashboard_media(
         .map_err(internal_err)?;
 
     for rec in recent_added.iter_mut().chain(recent_deleted.iter_mut()) {
+        rec.release_summary = crate::models::build_activity_release_summary(
+            rec,
+            &cfg.moviepilot.movie_rename_format,
+            &cfg.moviepilot.tv_rename_format,
+        );
         let key = IntegrationDispatcher::normalize_media_title_key(&rec.media_title);
         if let Some((poster, web_url)) = title_poster_map.get(&key) {
             rec.poster_url = Some(poster.clone());

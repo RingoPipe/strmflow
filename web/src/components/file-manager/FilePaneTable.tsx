@@ -16,8 +16,9 @@ import {
   btnPrimaryCls,
   btnSecondaryCls,
 } from '../UiPrimitives';
+import { useIsMobile } from '../../hooks/useMediaQuery';
 import { stickyHeaderScrollCls } from '../ui/styles';
-import { FilePaneRow } from './FilePaneRow';
+import { FilePaneMobileRow, FilePaneRow } from './FilePaneRow';
 import { FilePaneSelectionBar } from './FilePaneSelectionBar';
 import type { FilePaneController } from './hooks/useFilePaneState';
 import {
@@ -156,6 +157,8 @@ export function FilePaneTable({ ctrl }: { ctrl: FilePaneController }) {
       ? Math.max(0, rowVirtualizer.getTotalSize() - virtualItems[virtualItems.length - 1].end)
       : 0;
 
+  const isMobile = useIsMobile();
+
   return (
     <>
       <div className="relative flex-1 min-w-0">
@@ -170,84 +173,172 @@ export function FilePaneTable({ ctrl }: { ctrl: FilePaneController }) {
             <span className="truncate">{dropHighlight.label}</span>
           </div>
         )}
-        <ScrollableTable
-          ref={scrollContainerRef}
-          label="文件列表"
-          tableClassName="w-full min-w-[580px] table-fixed border-collapse text-left"
-          onContextMenu={openBlankContextMenu}
-          onKeyDown={(e) => {
-            if ((e.shiftKey && e.key === 'F10') || e.key === 'ContextMenu') {
-              e.preventDefault();
-              const trigger = e.target instanceof HTMLElement ? e.target : e.currentTarget;
-              openBlankContextMenuFromElement(trigger);
-            }
-          }}
-          onDragOver={(e) => {
-            if (listing && dragPayload && dragPayload.srcPaneId !== paneId) {
-              handleDragOverTarget(e, '__pane__', listing.current_path, listing.current_id);
-            }
-          }}
-          onDragLeave={(e) => {
-            if (!e.currentTarget.contains(e.relatedTarget as Node)) {
-              clearDropHighlightForKey('__pane__');
-            }
-          }}
-          onDrop={(e) => {
-            if (listing && dragPayload && dragPayload.srcPaneId !== paneId) {
-              handleDropOnTarget(e, listing.current_path, listing.current_id);
-            }
-          }}
-          className={`max-h-[62vh] min-h-[260px] overflow-y-auto select-none ${stickyHeaderScrollCls}`}
-        >
-          <thead className="sticky top-0 z-10 bg-surface-subtle/95 border-b border-slate-200 dark:border-zinc-800">
-            <tr className="text-[11px] font-semibold text-ink-muted">
-              <th scope="col" className="w-11 lg:w-10 px-0 lg:px-2 py-0 lg:py-1.5 text-center">
-                <Checkbox
-                  aria-label="全选当前目录"
-                  checked={
-                    displayedEntries.length > 0 && selectedIds.size === displayedEntries.length
-                  }
-                  onChange={toggleSelectAll}
-                />
-              </th>
-              <th scope="col" className="w-auto px-2 py-1 lg:py-1.5">
+        {isMobile ? (
+          <div
+            ref={scrollContainerRef}
+            className="max-h-[62dvh] min-h-[240px] overflow-y-auto overflow-x-hidden select-none"
+          >
+            <div className="sticky top-0 z-10 flex items-center justify-between gap-2 px-2.5 py-1 bg-surface-subtle/95 border-b border-border-subtle text-[11.5px] font-medium text-ink-muted">
+              <Checkbox
+                aria-label="全选当前目录"
+                checked={
+                  displayedEntries.length > 0 && selectedIds.size === displayedEntries.length
+                }
+                onChange={toggleSelectAll}
+                label={<span className="ml-1.5">全选</span>}
+                wrapperClassName="-ml-1"
+              />
+              <div className="inline-flex items-center gap-1">
                 <button
                   type="button"
                   onClick={() => toggleSort('name')}
-                  className="inline-flex items-center gap-1 min-h-[44px] min-w-[44px] lg:min-h-6 lg:min-w-6 hover:text-slate-800 dark:hover:text-zinc-200"
+                  className="inline-flex items-center gap-1 min-h-[36px] px-2 rounded hover:text-ink-primary"
                 >
                   名称
-                  {sortKey === 'name' ? (
-                    sortAsc ? (
-                      <ArrowUp className="h-3 w-3" />
-                    ) : (
-                      <ArrowDown className="h-3 w-3" />
-                    )
-                  ) : (
-                    <ArrowUpDown className="h-3 w-3 opacity-40" />
-                  )}
+                  {sortKey === 'name' &&
+                    (sortAsc ? <ArrowUp className="h-3 w-3" /> : <ArrowDown className="h-3 w-3" />)}
                 </button>
-              </th>
-              <th scope="col" className="w-24 px-3 py-1 lg:py-1.5 text-right whitespace-nowrap">
                 <button
                   type="button"
                   onClick={() => toggleSort('size')}
-                  className="inline-flex items-center justify-end gap-1 min-h-[44px] min-w-[44px] lg:min-h-6 lg:min-w-6 hover:text-slate-800 dark:hover:text-zinc-200"
+                  className="inline-flex items-center gap-1 min-h-[36px] px-2 rounded hover:text-ink-primary"
                 >
                   大小
                   {sortKey === 'size' &&
                     (sortAsc ? <ArrowUp className="h-3 w-3" /> : <ArrowDown className="h-3 w-3" />)}
                 </button>
-              </th>
-              {!compact && (
-                <th scope="col" className="w-40 px-4 py-1 lg:py-1.5 text-center whitespace-nowrap">
+              </div>
+            </div>
+            {loading && displayedEntries.length === 0 ? (
+              <div className="p-3 space-y-2.5">
+                {[0, 1, 2, 3].map((idx) => (
+                  <Skeleton key={`m-skel-${idx}`} className="h-12 w-full rounded-lg" />
+                ))}
+              </div>
+            ) : isMissingRoot && activeMedium ? (
+              <div className="py-10 px-4 text-center space-y-3">
+                <div className="mx-auto flex h-10 w-10 items-center justify-center rounded-xl bg-amber-50 dark:bg-amber-950/50 border border-amber-200/80 dark:border-amber-800/60 text-amber-600 dark:text-amber-400">
+                  <FolderPlus className="h-5 w-5" />
+                </div>
+                <div className="text-sm font-semibold text-ink-primary">本地目录尚未创建</div>
+                <p className="text-xs text-ink-muted leading-relaxed break-all">
+                  {activeMedium.root_path}
+                </p>
+                <div className="flex flex-wrap items-center justify-center gap-2">
                   <button
                     type="button"
-                    onClick={() => toggleSort('modified_time')}
-                    className="inline-flex items-center justify-center gap-1 min-h-[44px] min-w-[44px] lg:min-h-6 lg:min-w-6 hover:text-slate-800 dark:hover:text-zinc-200"
+                    disabled={initializingRoot}
+                    onClick={() => void handleInitMissingRoot()}
+                    className={btnPrimaryCls}
                   >
-                    修改时间
-                    {sortKey === 'modified_time' &&
+                    {initializingRoot ? '正在创建...' : '初始化并创建目录'}
+                  </button>
+                  {onOpenAddRoot && (
+                    <button type="button" onClick={onOpenAddRoot} className={btnSecondaryCls}>
+                      选择其他本地目录
+                    </button>
+                  )}
+                </div>
+              </div>
+            ) : error && displayedEntries.length === 0 ? (
+              <div className="py-10 px-4 text-center space-y-2.5">
+                <div className="text-xs text-ink-secondary">目录列表加载失败，请重试。</div>
+                <button
+                  type="button"
+                  onClick={() => void refreshCurrent(false)}
+                  className={btnSecondaryCls}
+                >
+                  <RefreshCw className="h-3.5 w-3.5" />
+                  重新加载
+                </button>
+              </div>
+            ) : displayedEntries.length === 0 ? (
+              <div className="py-12 px-4 text-center text-xs text-ink-muted">
+                {searchInput.trim() ? '没有匹配的文件或文件夹' : '当前目录为空'}
+              </div>
+            ) : (
+              <div className="divide-y divide-border-subtle">
+                {displayedEntries.map((entry, idx) => (
+                  <FilePaneMobileRow
+                    key={entry.id}
+                    idx={idx}
+                    entry={entry}
+                    checked={selectedIds.has(entry.id)}
+                    isMenuOpen={ctxMenu?.kind === 'item' && ctxMenu.targetEntry?.id === entry.id}
+                    viewFlags={rowViewFlags}
+                    handlers={rowHandlers}
+                  />
+                ))}
+              </div>
+            )}
+          </div>
+        ) : (
+          <ScrollableTable
+            ref={scrollContainerRef}
+            label="文件列表"
+            tableClassName="w-full min-w-[580px] table-fixed border-collapse text-left"
+            onContextMenu={openBlankContextMenu}
+            onKeyDown={(e) => {
+              if ((e.shiftKey && e.key === 'F10') || e.key === 'ContextMenu') {
+                e.preventDefault();
+                const trigger = e.target instanceof HTMLElement ? e.target : e.currentTarget;
+                openBlankContextMenuFromElement(trigger);
+              }
+            }}
+            onDragOver={(e) => {
+              if (listing && dragPayload && dragPayload.srcPaneId !== paneId) {
+                handleDragOverTarget(e, '__pane__', listing.current_path, listing.current_id);
+              }
+            }}
+            onDragLeave={(e) => {
+              if (!e.currentTarget.contains(e.relatedTarget as Node)) {
+                clearDropHighlightForKey('__pane__');
+              }
+            }}
+            onDrop={(e) => {
+              if (listing && dragPayload && dragPayload.srcPaneId !== paneId) {
+                handleDropOnTarget(e, listing.current_path, listing.current_id);
+              }
+            }}
+            className={`max-h-[62dvh] min-h-[260px] overflow-y-auto select-none ${stickyHeaderScrollCls}`}
+          >
+            <thead className="sticky top-0 z-10 bg-surface-subtle/95 border-b border-border-subtle">
+              <tr className="text-[11px] font-medium text-ink-muted">
+                <th scope="col" className="w-11 lg:w-10 px-0 lg:px-2 py-0 lg:py-1.5 text-center">
+                  <Checkbox
+                    aria-label="全选当前目录"
+                    checked={
+                      displayedEntries.length > 0 && selectedIds.size === displayedEntries.length
+                    }
+                    onChange={toggleSelectAll}
+                  />
+                </th>
+                <th scope="col" className="w-auto px-2 py-1 lg:py-1.5">
+                  <button
+                    type="button"
+                    onClick={() => toggleSort('name')}
+                    className="inline-flex items-center gap-1 min-h-[44px] min-w-[44px] lg:min-h-6 lg:min-w-6 hover:text-ink-primary"
+                  >
+                    名称
+                    {sortKey === 'name' ? (
+                      sortAsc ? (
+                        <ArrowUp className="h-3 w-3" />
+                      ) : (
+                        <ArrowDown className="h-3 w-3" />
+                      )
+                    ) : (
+                      <ArrowUpDown className="h-3 w-3 opacity-40" />
+                    )}
+                  </button>
+                </th>
+                <th scope="col" className="w-24 px-3 py-1 lg:py-1.5 text-right whitespace-nowrap">
+                  <button
+                    type="button"
+                    onClick={() => toggleSort('size')}
+                    className="inline-flex items-center justify-end gap-1 min-h-[44px] min-w-[44px] lg:min-h-6 lg:min-w-6 hover:text-ink-primary"
+                  >
+                    大小
+                    {sortKey === 'size' &&
                       (sortAsc ? (
                         <ArrowUp className="h-3 w-3" />
                       ) : (
@@ -255,157 +346,182 @@ export function FilePaneTable({ ctrl }: { ctrl: FilePaneController }) {
                       ))}
                   </button>
                 </th>
-              )}
-              <th scope="col" className="w-48 px-3 py-2 text-center whitespace-nowrap">
-                操作
-              </th>
-            </tr>
-          </thead>
-          <tbody className="text-[13px]">
-            {loading && displayedEntries.length === 0 ? (
-              <>
-                {[0, 1, 2, 3, 4].map((idx) => (
-                  <tr key={`skel-${idx}`}>
-                    <td className="px-3 py-2.5">
-                      <Skeleton className="h-3.5 w-3.5 rounded" />
-                    </td>
-                    <td className="px-2 py-2.5">
-                      <div className="flex items-center gap-2">
-                        <Skeleton className="h-4 w-4 rounded shrink-0" />
-                        <Skeleton className={`h-3.5 ${idx % 2 === 0 ? 'w-48' : 'w-36'}`} />
-                      </div>
-                    </td>
-                    <td className="px-3 py-2.5">
-                      <Skeleton className="h-3 w-12 ml-auto" />
-                    </td>
-                    {!compact && (
-                      <td className="px-4 py-2.5">
-                        <Skeleton className="h-3 w-24 mx-auto" />
-                      </td>
-                    )}
-                    <td className="px-3 py-2.5">
-                      <Skeleton className="h-5 w-28 mx-auto rounded-md" />
-                    </td>
-                  </tr>
-                ))}
-              </>
-            ) : isMissingRoot && activeMedium ? (
-              <tr>
-                <td colSpan={compact ? 4 : 5} className="py-12 px-4 text-center">
-                  <div className="mx-auto max-w-md space-y-3">
-                    <div className="mx-auto flex h-10 w-10 items-center justify-center rounded-xl bg-amber-50 dark:bg-amber-950/50 border border-amber-200/80 dark:border-amber-800/60 text-amber-600 dark:text-amber-400">
-                      <FolderPlus className="h-5 w-5" />
-                    </div>
-                    <div className="space-y-1">
-                      <div className="text-sm font-semibold text-slate-800 dark:text-zinc-100">
-                        本地目录尚未创建
-                      </div>
-                      <p className="text-xs text-ink-muted leading-relaxed">
-                        当前根目录{' '}
-                        <code className="rounded bg-slate-100 dark:bg-zinc-800 px-1.5 py-0.5 font-mono text-[11px] text-slate-700 dark:text-zinc-200">
-                          {activeMedium.root_path}
-                        </code>{' '}
-                        在磁盘上不存在。您可以立即初始化该目录，或选择添加其他本地目录。
-                      </p>
-                    </div>
-                    <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
-                      <button
-                        type="button"
-                        disabled={initializingRoot}
-                        onClick={() => void handleInitMissingRoot()}
-                        className={`${btnPrimaryCls} h-8 text-xs`}
-                      >
-                        {initializingRoot ? (
-                          <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                {!compact && (
+                  <th
+                    scope="col"
+                    className="w-40 px-4 py-1 lg:py-1.5 text-center whitespace-nowrap"
+                  >
+                    <button
+                      type="button"
+                      onClick={() => toggleSort('modified_time')}
+                      className="inline-flex items-center justify-center gap-1 min-h-[44px] min-w-[44px] lg:min-h-6 lg:min-w-6 hover:text-ink-primary"
+                    >
+                      修改时间
+                      {sortKey === 'modified_time' &&
+                        (sortAsc ? (
+                          <ArrowUp className="h-3 w-3" />
                         ) : (
-                          <FolderPlus className="h-3.5 w-3.5" />
-                        )}
-                        {initializingRoot ? '正在创建...' : '初始化并创建目录'}
-                      </button>
-                      {onOpenAddRoot && (
+                          <ArrowDown className="h-3 w-3" />
+                        ))}
+                    </button>
+                  </th>
+                )}
+                <th scope="col" className="w-48 px-3 py-2 text-center whitespace-nowrap">
+                  操作
+                </th>
+              </tr>
+            </thead>
+            <tbody className="text-[13px]">
+              {loading && displayedEntries.length === 0 ? (
+                <>
+                  {[0, 1, 2, 3, 4].map((idx) => (
+                    <tr key={`skel-${idx}`}>
+                      <td className="px-3 py-2.5">
+                        <Skeleton className="h-3.5 w-3.5 rounded" />
+                      </td>
+                      <td className="px-2 py-2.5">
+                        <div className="flex items-center gap-2">
+                          <Skeleton className="h-4 w-4 rounded shrink-0" />
+                          <Skeleton className={`h-3.5 ${idx % 2 === 0 ? 'w-48' : 'w-36'}`} />
+                        </div>
+                      </td>
+                      <td className="px-3 py-2.5">
+                        <Skeleton className="h-3 w-12 ml-auto" />
+                      </td>
+                      {!compact && (
+                        <td className="px-4 py-2.5">
+                          <Skeleton className="h-3 w-24 mx-auto" />
+                        </td>
+                      )}
+                      <td className="px-3 py-2.5">
+                        <Skeleton className="h-5 w-28 mx-auto rounded-md" />
+                      </td>
+                    </tr>
+                  ))}
+                </>
+              ) : isMissingRoot && activeMedium ? (
+                <tr>
+                  <td colSpan={compact ? 4 : 5} className="py-12 px-4 text-center">
+                    <div className="mx-auto max-w-md space-y-3">
+                      <div className="mx-auto flex h-10 w-10 items-center justify-center rounded-xl bg-amber-50 dark:bg-amber-950/50 border border-amber-200/80 dark:border-amber-800/60 text-amber-600 dark:text-amber-400">
+                        <FolderPlus className="h-5 w-5" />
+                      </div>
+                      <div className="space-y-1">
+                        <div className="text-sm font-semibold text-ink-primary">
+                          本地目录尚未创建
+                        </div>
+                        <p className="text-xs text-ink-muted leading-relaxed">
+                          当前根目录{' '}
+                          <code className="rounded bg-surface-subtle border border-border-subtle px-1.5 py-0.5 font-mono text-[11px] text-ink-secondary">
+                            {activeMedium.root_path}
+                          </code>{' '}
+                          在磁盘上不存在。您可以立即初始化该目录，或选择添加其他本地目录。
+                        </p>
+                      </div>
+                      <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
                         <button
                           type="button"
-                          onClick={onOpenAddRoot}
-                          className={`${btnSecondaryCls} h-8 text-xs`}
+                          disabled={initializingRoot}
+                          onClick={() => void handleInitMissingRoot()}
+                          className={`${btnPrimaryCls} h-8 text-xs`}
                         >
-                          选择其他本地目录
+                          {initializingRoot ? (
+                            <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                          ) : (
+                            <FolderPlus className="h-3.5 w-3.5" />
+                          )}
+                          {initializingRoot ? '正在创建...' : '初始化并创建目录'}
                         </button>
-                      )}
+                        {onOpenAddRoot && (
+                          <button
+                            type="button"
+                            onClick={onOpenAddRoot}
+                            className={`${btnSecondaryCls} h-8 text-xs`}
+                          >
+                            选择其他本地目录
+                          </button>
+                        )}
+                      </div>
                     </div>
-                  </div>
-                </td>
-              </tr>
-            ) : error && displayedEntries.length === 0 ? (
-              <tr>
-                <td colSpan={compact ? 4 : 5} className="py-12 px-4 text-center">
-                  <div className="mx-auto max-w-md space-y-2.5">
-                    <div className="mx-auto flex h-9 w-9 items-center justify-center rounded-xl bg-red-50 dark:bg-red-950/50 text-red-500 dark:text-red-400">
-                      <AlertCircle className="h-4.5 w-4.5" />
+                  </td>
+                </tr>
+              ) : error && displayedEntries.length === 0 ? (
+                <tr>
+                  <td colSpan={compact ? 4 : 5} className="py-12 px-4 text-center">
+                    <div className="mx-auto max-w-md space-y-2.5">
+                      <div className="mx-auto flex h-9 w-9 items-center justify-center rounded-xl bg-red-50 dark:bg-red-950/50 text-red-500 dark:text-red-400">
+                        <AlertCircle className="h-4.5 w-4.5" />
+                      </div>
+                      <div className="text-xs text-slate-600 dark:text-zinc-300">
+                        目录列表加载失败，请检查权限或目录状态后重试。
+                      </div>
+                      <div>
+                        <button
+                          type="button"
+                          onClick={() => void refreshCurrent(false)}
+                          className={`${btnSecondaryCls} h-7 text-xs`}
+                        >
+                          <RefreshCw className="h-3 w-3" />
+                          重新加载
+                        </button>
+                      </div>
                     </div>
-                    <div className="text-xs text-slate-600 dark:text-zinc-300">
-                      目录列表加载失败，请检查权限或目录状态后重试。
-                    </div>
-                    <div>
-                      <button
-                        type="button"
-                        onClick={() => void refreshCurrent(false)}
-                        className={`${btnSecondaryCls} h-7 text-xs`}
-                      >
-                        <RefreshCw className="h-3 w-3" />
-                        重新加载
-                      </button>
-                    </div>
-                  </div>
-                </td>
-              </tr>
-            ) : displayedEntries.length === 0 ? (
-              <tr>
-                <td colSpan={compact ? 4 : 5} className="py-14 text-center text-xs text-ink-muted">
-                  {searchInput.trim()
-                    ? '没有匹配的文件或文件夹'
-                    : '当前目录为空（右键可新建文件夹）'}
-                </td>
-              </tr>
-            ) : (
-              <>
-                {paddingTop > 0 && (
-                  <tr aria-hidden="true">
-                    <td
-                      colSpan={colSpan}
-                      style={{ height: `${paddingTop}px`, padding: 0, border: 0 }}
-                    />
-                  </tr>
-                )}
-                {virtualItems.map((virtualRow) => {
-                  const idx = virtualRow.index;
-                  const entry = displayedEntries[idx];
-                  if (!entry) return null;
-                  const rowKey = `dir:${entry.id}`;
-                  return (
-                    <FilePaneRow
-                      key={virtualRow.key}
-                      idx={idx}
-                      entry={entry}
-                      checked={selectedIds.has(entry.id)}
-                      isDropFolder={entry.is_dir && dropHighlight?.targetKey === rowKey}
-                      isMenuOpen={ctxMenu?.kind === 'item' && ctxMenu.targetEntry?.id === entry.id}
-                      viewFlags={rowViewFlags}
-                      handlers={rowHandlers}
-                    />
-                  );
-                })}
-                {paddingBottom > 0 && (
-                  <tr aria-hidden="true">
-                    <td
-                      colSpan={colSpan}
-                      style={{ height: `${paddingBottom}px`, padding: 0, border: 0 }}
-                    />
-                  </tr>
-                )}
-              </>
-            )}
-          </tbody>
-        </ScrollableTable>
+                  </td>
+                </tr>
+              ) : displayedEntries.length === 0 ? (
+                <tr>
+                  <td
+                    colSpan={compact ? 4 : 5}
+                    className="py-14 text-center text-xs text-ink-muted"
+                  >
+                    {searchInput.trim()
+                      ? '没有匹配的文件或文件夹'
+                      : '当前目录为空（右键可新建文件夹）'}
+                  </td>
+                </tr>
+              ) : (
+                <>
+                  {paddingTop > 0 && (
+                    <tr aria-hidden="true">
+                      <td
+                        colSpan={colSpan}
+                        style={{ height: `${paddingTop}px`, padding: 0, border: 0 }}
+                      />
+                    </tr>
+                  )}
+                  {virtualItems.map((virtualRow) => {
+                    const idx = virtualRow.index;
+                    const entry = displayedEntries[idx];
+                    if (!entry) return null;
+                    const rowKey = `dir:${entry.id}`;
+                    return (
+                      <FilePaneRow
+                        key={virtualRow.key}
+                        idx={idx}
+                        entry={entry}
+                        checked={selectedIds.has(entry.id)}
+                        isDropFolder={entry.is_dir && dropHighlight?.targetKey === rowKey}
+                        isMenuOpen={
+                          ctxMenu?.kind === 'item' && ctxMenu.targetEntry?.id === entry.id
+                        }
+                        viewFlags={rowViewFlags}
+                        handlers={rowHandlers}
+                      />
+                    );
+                  })}
+                  {paddingBottom > 0 && (
+                    <tr aria-hidden="true">
+                      <td
+                        colSpan={colSpan}
+                        style={{ height: `${paddingBottom}px`, padding: 0, border: 0 }}
+                      />
+                    </tr>
+                  )}
+                </>
+              )}
+            </tbody>
+          </ScrollableTable>
+        )}
       </div>
 
       <FilePaneSelectionBar ctrl={ctrl} />

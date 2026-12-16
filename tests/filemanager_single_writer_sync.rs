@@ -519,7 +519,8 @@ impl TestEnv {
         let gdrive = GoogleDriveHub::new_with_base_urls("", 200.0, &base_url, &base_url).unwrap();
         gdrive.seed_access_token(&acc.id, "tok_rw");
         let dispatcher = IntegrationDispatcher::new().unwrap();
-        let coord = SyncCoordinator::new(db.clone(), gdrive, dispatcher);
+        let coord =
+            SyncCoordinator::new(db.clone(), gdrive, dispatcher).with_disk_logging_disabled();
 
         let env = Self {
             coord,
@@ -601,6 +602,8 @@ impl TestEnv {
             download_missing_meta: true,
             meta_download_source: MetaDownloadSource::DriveApi,
             meta_exts: ".nfo;.srt".into(),
+            max_meta_size_mb: 100,
+            oversized_meta_approval_enabled: true,
             conflict_policy: MetaConflictPolicy::CloudOverwrite,
             local_only_policy: MetaLocalOnlyPolicy::KeepLocal,
             upload_meta_whitelist: String::new(),

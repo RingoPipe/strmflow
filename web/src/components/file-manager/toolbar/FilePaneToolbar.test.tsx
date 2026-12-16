@@ -236,7 +236,7 @@ describe('FilePaneToolbar', () => {
 
       render(<FilePaneToolbar ctrl={ctrl} />);
       const rootCrumb = screen.getByRole('button', { name: '本地 STRM' });
-      expect(rootCrumb.className).toContain('ring-2 ring-blue-500');
+      expect(rootCrumb.className).toContain('ring-2 ring-emerald-500/50');
 
       fireEvent.dragOver(rootCrumb);
       expect(ctrl.handleDragOverTarget).toHaveBeenCalledWith(

@@ -248,6 +248,8 @@ async fn test_api_config_tasks_allowlist_and_unset_roots_policy() {
         download_missing_meta: false,
         meta_download_source: MetaDownloadSource::DriveApi,
         meta_exts: ".nfo".into(),
+        max_meta_size_mb: 100,
+        oversized_meta_approval_enabled: true,
         conflict_policy: MetaConflictPolicy::KeepLocal,
         local_only_policy: MetaLocalOnlyPolicy::KeepLocal,
         upload_meta_whitelist: String::new(),
@@ -2467,7 +2469,7 @@ async fn test_brand_icon_normalization_and_auth_status_exposure() {
     assert_eq!(put_invalid.status(), StatusCode::OK);
     assert_eq!(
         state.coord.db.load_config().unwrap().server.brand_icon,
-        "split-s"
+        "swiss-cobalt"
     );
 
     let mut valid_cfg = redact_config(cfg);

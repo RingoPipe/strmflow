@@ -1,5 +1,14 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="none">
-  <rect width="64" height="64" rx="15" fill="#111318" />
-  <path d="M48 12H27A11 11 0 0 0 27 34L31 26H27A3 3 0 0 1 27 20H43L48 12Z" fill="#FFFFFF" />
-  <path d="M16 52H37A11 11 0 0 0 37 30L33 38H37A3 3 0 0 1 37 44H21L16 52Z" fill="#3B82F6" />
+  <style>
+    .bg { fill: #059669; }
+    .sub { fill: #A7F3D0; }
+    @media (prefers-color-scheme: dark) {
+      .bg { fill: #10B981; }
+      .sub { fill: #D1FAE5; }
+    }
+  </style>
+  <rect class="bg" width="64" height="64" rx="15" />
+  <path d="M15 15H41L35 24H15V15Z" fill="#FFFFFF" />
+  <path d="M23 28H49L43 37H17L23 28Z" fill="#FFFFFF" />
+  <path class="sub" d="M15 41H36L30 50H15V41Z" />
 </svg>

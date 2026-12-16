@@ -13,11 +13,11 @@ use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
-use uuid::Uuid;
 
 #[tokio::test]
 async fn test_apply_changes_to_task_lazy_delete_guard_skips_walk_when_zero_deletes() {
-    let tmp_dir = std::env::temp_dir().join(format!("strmflow_lazy_del_guard_{}", Uuid::new_v4()));
+    let _tmp_dir_guard = tempfile::TempDir::new().unwrap();
+    let tmp_dir = _tmp_dir_guard.path().to_path_buf();
     let strm_dir = tmp_dir.join("strm");
     std::fs::create_dir_all(strm_dir.join("ShowA")).unwrap();
     // Seed an existing STRM file
@@ -101,6 +101,8 @@ async fn test_apply_changes_to_task_lazy_delete_guard_skips_walk_when_zero_delet
         download_missing_meta: false,
         meta_download_source: MetaDownloadSource::DriveApi,
         meta_exts: ".nfo".into(),
+        max_meta_size_mb: 100,
+        oversized_meta_approval_enabled: true,
         conflict_policy: MetaConflictPolicy::KeepLocal,
         local_only_policy: MetaLocalOnlyPolicy::KeepLocal,
         upload_meta_whitelist: String::new(),
@@ -236,13 +238,12 @@ async fn test_apply_changes_to_task_lazy_delete_guard_skips_walk_when_zero_delet
         .unwrap();
     assert_eq!(del_stats2.strm_deleted, 1);
     assert_eq!(test_count_surviving_calls_for_dir(&strm_dir), 0);
-
-    let _ = std::fs::remove_dir_all(&tmp_dir);
 }
 
 #[tokio::test]
 async fn test_apply_changes_to_task_bounded_delete_guard_scans_when_threshold_reachable() {
-    let tmp_dir = std::env::temp_dir().join(format!("strmflow_bounded_guard_{}", Uuid::new_v4()));
+    let _tmp_dir_guard = tempfile::TempDir::new().unwrap();
+    let tmp_dir = _tmp_dir_guard.path().to_path_buf();
     let strm_dir = tmp_dir.join("strm");
     let show_a_root = strm_dir.join("ShowA");
     let show_b_root = strm_dir.join("ShowB");
@@ -353,6 +354,8 @@ async fn test_apply_changes_to_task_bounded_delete_guard_scans_when_threshold_re
         download_missing_meta: false,
         meta_download_source: MetaDownloadSource::DriveApi,
         meta_exts: ".nfo".into(),
+        max_meta_size_mb: 100,
+        oversized_meta_approval_enabled: true,
         conflict_policy: MetaConflictPolicy::KeepLocal,
         local_only_policy: MetaLocalOnlyPolicy::KeepLocal,
         upload_meta_whitelist: String::new(),
@@ -407,8 +410,6 @@ async fn test_apply_changes_to_task_bounded_delete_guard_scans_when_threshold_re
     assert_eq!(stats.strm_deleted, 20);
     assert_eq!(test_count_surviving_calls_for_dir(&show_a_root), 1);
     assert_eq!(test_count_surviving_calls_for_dir(&show_b_root), 0);
-
-    let _ = std::fs::remove_dir_all(&tmp_dir);
 }
 
 #[tokio::test]
@@ -458,7 +459,8 @@ async fn test_apply_changes_to_task_concurrent_meta_downloads_o1_pool_and_orderi
         let _ = axum::serve(listener, app).await;
     });
 
-    let tmp_dir = std::env::temp_dir().join(format!("strmflow_inc_meta_conc_{}", Uuid::new_v4()));
+    let _tmp_dir_guard = tempfile::TempDir::new().unwrap();
+    let tmp_dir = _tmp_dir_guard.path().to_path_buf();
     let strm_dir = tmp_dir.join("strm");
     let strm_dir_2 = tmp_dir.join("strm2");
     let mount_dir = tmp_dir.join("mnt");
@@ -713,12 +715,12 @@ async fn test_apply_changes_to_task_concurrent_meta_downloads_o1_pool_and_orderi
     assert_eq!(batch_qstats.get_account_calls, 0);
 
     server_handle.abort();
-    let _ = std::fs::remove_dir_all(&tmp_dir);
 }
 
 #[tokio::test]
 async fn test_apply_changes_to_task_dry_run_and_local_mount_metadata() {
-    let tmp_dir = std::env::temp_dir().join(format!("strmflow_inc_meta_modes_{}", Uuid::new_v4()));
+    let _tmp_dir_guard = tempfile::TempDir::new().unwrap();
+    let tmp_dir = _tmp_dir_guard.path().to_path_buf();
     let strm_dir = tmp_dir.join("strm");
     let mount_dir = tmp_dir.join("mnt");
     std::fs::create_dir_all(mount_dir.join("ShowB")).unwrap();
@@ -836,8 +838,6 @@ async fn test_apply_changes_to_task_dry_run_and_local_mount_metadata() {
         std::fs::read(strm_dir.join("ShowB/movie.nfo")).unwrap(),
         b"<movie/>"
     );
-
-    let _ = std::fs::remove_dir_all(&tmp_dir);
 }
 
 #[tokio::test]
@@ -890,7 +890,8 @@ async fn test_concurrent_meta_downloads_429_backoff_and_pool_rotation() {
         let _ = axum::serve(listener, app).await;
     });
 
-    let tmp_dir = std::env::temp_dir().join(format!("strmflow_rl_backoff_{}", Uuid::new_v4()));
+    let _tmp_dir_guard = tempfile::TempDir::new().unwrap();
+    let tmp_dir = _tmp_dir_guard.path().to_path_buf();
     let strm_dir = tmp_dir.join("strm");
     std::fs::create_dir_all(&strm_dir).unwrap();
     let db = Database::open(&tmp_dir.join("rl.db")).unwrap();
@@ -972,7 +973,6 @@ async fn test_concurrent_meta_downloads_429_backoff_and_pool_rotation() {
     );
 
     server_handle.abort();
-    let _ = std::fs::remove_dir_all(&tmp_dir);
 }
 
 #[tokio::test]
@@ -1013,7 +1013,8 @@ async fn test_duplicate_meta_dst_deduplicates_downloads_and_writes_atomically() 
         let _ = axum::serve(listener, app).await;
     });
 
-    let tmp_dir = std::env::temp_dir().join(format!("strmflow_dup_meta_dst_{}", Uuid::new_v4()));
+    let _tmp_dir_guard = tempfile::TempDir::new().unwrap();
+    let tmp_dir = _tmp_dir_guard.path().to_path_buf();
     let strm_dir = tmp_dir.join("strm");
     let mount_dir = tmp_dir.join("mnt");
     std::fs::create_dir_all(&strm_dir).unwrap();
@@ -1179,7 +1180,6 @@ async fn test_duplicate_meta_dst_deduplicates_downloads_and_writes_atomically() 
     );
 
     server_handle.abort();
-    let _ = std::fs::remove_dir_all(&tmp_dir);
 }
 
 #[tokio::test]
@@ -1190,14 +1190,24 @@ async fn test_dispatch_pending_downstream_runs_stages_concurrently() {
     let emby_hits = Arc::new(AtomicUsize::new(0));
     let webhook_hits = Arc::new(AtomicUsize::new(0));
     let notify_hits = Arc::new(AtomicUsize::new(0));
+    let in_flight = Arc::new(AtomicUsize::new(0));
+    let max_in_flight = Arc::new(AtomicUsize::new(0));
+    // All three downstream stages must reach the barrier simultaneously to prove concurrency.
+    let concurrency_barrier = Arc::new(tokio::sync::Barrier::new(3));
 
     let app = Router::new()
         .route(
             "/emby/Library/Media/Updated",
             post({
                 let h = emby_hits.clone();
+                let cur = in_flight.clone();
+                let max = max_in_flight.clone();
+                let barrier = concurrency_barrier.clone();
                 move || async move {
-                    tokio::time::sleep(Duration::from_millis(180)).await;
+                    let active = cur.fetch_add(1, Ordering::SeqCst) + 1;
+                    max.fetch_max(active, Ordering::SeqCst);
+                    let _ = tokio::time::timeout(Duration::from_secs(5), barrier.wait()).await;
+                    cur.fetch_sub(1, Ordering::SeqCst);
                     h.fetch_add(1, Ordering::SeqCst);
                     StatusCode::NO_CONTENT
                 }
@@ -1207,8 +1217,14 @@ async fn test_dispatch_pending_downstream_runs_stages_concurrently() {
             "/webhook",
             post({
                 let h = webhook_hits.clone();
+                let cur = in_flight.clone();
+                let max = max_in_flight.clone();
+                let barrier = concurrency_barrier.clone();
                 move || async move {
-                    tokio::time::sleep(Duration::from_millis(180)).await;
+                    let active = cur.fetch_add(1, Ordering::SeqCst) + 1;
+                    max.fetch_max(active, Ordering::SeqCst);
+                    let _ = tokio::time::timeout(Duration::from_secs(5), barrier.wait()).await;
+                    cur.fetch_sub(1, Ordering::SeqCst);
                     h.fetch_add(1, Ordering::SeqCst);
                     StatusCode::OK
                 }
@@ -1218,8 +1234,14 @@ async fn test_dispatch_pending_downstream_runs_stages_concurrently() {
             "/notify",
             post({
                 let h = notify_hits.clone();
+                let cur = in_flight.clone();
+                let max = max_in_flight.clone();
+                let barrier = concurrency_barrier.clone();
                 move || async move {
-                    tokio::time::sleep(Duration::from_millis(180)).await;
+                    let active = cur.fetch_add(1, Ordering::SeqCst) + 1;
+                    max.fetch_max(active, Ordering::SeqCst);
+                    let _ = tokio::time::timeout(Duration::from_secs(5), barrier.wait()).await;
+                    cur.fetch_sub(1, Ordering::SeqCst);
                     h.fetch_add(1, Ordering::SeqCst);
                     StatusCode::OK
                 }
@@ -1233,12 +1255,8 @@ async fn test_dispatch_pending_downstream_runs_stages_concurrently() {
     });
     let base_url = format!("http://{}", addr);
 
-    let tmp_dir = std::env::temp_dir().join(format!(
-        "strmflow_dispatch_concurrent_{}",
-        uuid::Uuid::new_v4()
-    ));
-    std::fs::create_dir_all(&tmp_dir).unwrap();
-    let db = Database::open(&tmp_dir.join("test.db")).unwrap();
+    let tmp_dir = tempfile::TempDir::new().unwrap();
+    let db = Database::open(&tmp_dir.path().join("test.db")).unwrap();
     let coord = SyncCoordinator::new(
         db,
         GoogleDriveHub::new("", 10.0).unwrap(),
@@ -1306,16 +1324,19 @@ async fn test_dispatch_pending_downstream_runs_stages_concurrently() {
         extra_broadcasts: Vec::new(),
     };
 
-    let t0 = Instant::now();
-    coord.dispatch_pending_downstream(vec![item]).await;
-    let elapsed = t0.elapsed();
+    tokio::time::timeout(
+        Duration::from_secs(5),
+        coord.dispatch_pending_downstream(vec![item]),
+    )
+    .await
+    .expect("post-sync Emby, webhook, and notification stages must run concurrently");
 
     server_handle.abort();
 
-    assert!(
-        elapsed < Duration::from_millis(380),
-        "post-sync Emby, webhook, and notification stages (180ms each) must run concurrently (<380ms), took {:?}",
-        elapsed
+    assert_eq!(
+        max_in_flight.load(Ordering::SeqCst),
+        3,
+        "Emby, webhook, and notification stages must all overlap in flight"
     );
     assert_eq!(emby_hits.load(Ordering::SeqCst), 1);
     assert_eq!(webhook_hits.load(Ordering::SeqCst), 1);
@@ -1334,8 +1355,6 @@ async fn test_dispatch_pending_downstream_runs_stages_concurrently() {
         emby_pos < webhook_pos,
         "Emby logs must be emitted before Webhook logs"
     );
-
-    let _ = std::fs::remove_dir_all(&tmp_dir);
 }
 
 #[tokio::test]
@@ -1513,11 +1532,8 @@ async fn test_dispatch_pending_downstream_preserves_emby_raw_count_and_webhook_p
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn test_incremental_sync_releases_drive_lock_during_fetch_while_holding_inc_lock() {
-    let tmp_dir = std::env::temp_dir().join(format!(
-        "strmflow_inc_lock_narrow_test_{}",
-        Uuid::new_v4().simple()
-    ));
-    std::fs::create_dir_all(&tmp_dir).unwrap();
+    let _tmp_dir_guard = tempfile::TempDir::new().unwrap();
+    let tmp_dir = _tmp_dir_guard.path().to_path_buf();
     let (base_url, entered, release) = spawn_barrier_http_server().await;
     let db = Database::open(&tmp_dir.join("test.db")).unwrap();
 
@@ -1589,16 +1605,12 @@ async fn test_incremental_sync_releases_drive_lock_during_fetch_while_holding_in
         .await
         .expect("incremental sync must exit after barrier release")
         .unwrap();
-
-    let _ = std::fs::remove_dir_all(&tmp_dir);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn test_apply_changes_to_task_with_pool_defers_pending_approval_until_cas_commit() {
-    let tmp_dir = std::env::temp_dir().join(format!(
-        "strmflow_defer_batch_test_{}",
-        Uuid::new_v4().simple()
-    ));
+    let _tmp_dir_guard = tempfile::TempDir::new().unwrap();
+    let tmp_dir = _tmp_dir_guard.path().to_path_buf();
     let strm_dir = tmp_dir.join("strm");
     std::fs::create_dir_all(&strm_dir).unwrap();
     std::fs::write(strm_dir.join("A.strm"), "/mount/A.mkv").unwrap();
@@ -1658,6 +1670,8 @@ async fn test_apply_changes_to_task_with_pool_defers_pending_approval_until_cas_
         download_missing_meta: false,
         meta_download_source: MetaDownloadSource::DriveApi,
         meta_exts: ".nfo".into(),
+        max_meta_size_mb: 100,
+        oversized_meta_approval_enabled: true,
         conflict_policy: MetaConflictPolicy::KeepLocal,
         local_only_policy: MetaLocalOnlyPolicy::KeepLocal,
         upload_meta_whitelist: ".nfo".into(),
@@ -1753,8 +1767,6 @@ async fn test_apply_changes_to_task_with_pool_defers_pending_approval_until_cas_
         cb_before,
         cb_after
     );
-
-    let _ = std::fs::remove_dir_all(&tmp_dir);
 }
 
 #[tokio::test]
@@ -2286,6 +2298,8 @@ async fn test_apply_changes_to_task_with_pool_snapshot_offloads_path_validation(
         download_missing_meta: false,
         meta_download_source: MetaDownloadSource::DriveApi,
         meta_exts: ".nfo".into(),
+        max_meta_size_mb: 100,
+        oversized_meta_approval_enabled: true,
         conflict_policy: MetaConflictPolicy::KeepLocal,
         local_only_policy: MetaLocalOnlyPolicy::KeepUnlessCloudDeleted,
         upload_meta_whitelist: String::new(),
@@ -3357,8 +3371,8 @@ async fn test_incremental_cancel_stops_backfill_rclone_barrier_and_meta_download
         Json, Router,
     };
 
-    let tmp_dir =
-        std::env::temp_dir().join(format!("strmflow_inc_cancel_{}", Uuid::new_v4().simple()));
+    let _tmp_dir_guard = tempfile::TempDir::new().unwrap();
+    let tmp_dir = _tmp_dir_guard.path().to_path_buf();
     let strm_dir = tmp_dir.join("strm");
     let mount_dir = tmp_dir.join("mount");
     std::fs::create_dir_all(&strm_dir).unwrap();
@@ -3449,6 +3463,8 @@ async fn test_incremental_cancel_stops_backfill_rclone_barrier_and_meta_download
         download_missing_meta: download_meta,
         meta_download_source: meta_source,
         meta_exts: ".nfo".into(),
+        max_meta_size_mb: 100,
+        oversized_meta_approval_enabled: true,
         conflict_policy: MetaConflictPolicy::KeepLocal,
         local_only_policy: MetaLocalOnlyPolicy::KeepLocal,
         upload_meta_whitelist: String::new(),
@@ -3751,7 +3767,6 @@ async fn test_incremental_cancel_stops_backfill_rclone_barrier_and_meta_download
     rc_srv.abort();
     gd_srv.abort();
     coord.shutdown_log_writer().await;
-    let _ = std::fs::remove_dir_all(&tmp_dir);
 }
 
 fn make_hardening_test_fixture(
@@ -3826,6 +3841,8 @@ fn make_hardening_test_fixture(
         download_missing_meta: false,
         meta_download_source: MetaDownloadSource::DriveApi,
         meta_exts: ".nfo".into(),
+        max_meta_size_mb: 100,
+        oversized_meta_approval_enabled: true,
         conflict_policy: MetaConflictPolicy::KeepLocal,
         local_only_policy: MetaLocalOnlyPolicy::KeepLocal,
         upload_meta_whitelist: String::new(),

@@ -257,6 +257,8 @@ pub(super) fn redact_config(mut cfg: AppConfig) -> AppConfig {
     cfg.server.gd_webhook_secret.clear();
     cfg.google.proxy_url = redact_proxy_url(&cfg.google.proxy_url);
     cfg.emby_webhook.callback_secret.clear();
+    cfg.moviepilot.api_key.clear();
+    cfg.moviepilot.clear_api_key = false;
     cfg.telegram.bot_token.clear();
     cfg.telegram.tmdb_api_key.clear();
     cfg.telegram.clear_tmdb_api_key = false;
@@ -387,6 +389,14 @@ fn prepare_preserved_config_secrets(
     if incoming.emby_webhook.callback_secret.trim().is_empty() {
         incoming.emby_webhook.callback_secret = Uuid::new_v4().simple().to_string();
     }
+    if incoming.moviepilot.clear_api_key {
+        incoming.moviepilot.api_key.clear();
+    } else if incoming.moviepilot.api_key.trim().is_empty()
+        && target_origin_matches(&incoming.moviepilot.host, &existing.moviepilot.host)
+    {
+        incoming.moviepilot.api_key = existing.moviepilot.api_key.clone();
+    }
+    incoming.moviepilot.clear_api_key = false;
     if incoming.server.metrics_token.trim().is_empty() {
         incoming.server.metrics_token = existing.server.metrics_token.clone();
     }

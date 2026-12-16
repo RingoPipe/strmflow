@@ -69,10 +69,8 @@ export function CopySaEmailsBox({
           共{' '}
           <span className="font-semibold text-slate-900 dark:text-zinc-100">{emails.length}</span>{' '}
           个 SA 邮箱，已按 Google 免费群组单次上限拆分为{' '}
-          <span className="font-semibold text-indigo-600 dark:text-indigo-400">
-            {chunks.length}
-          </span>{' '}
-          批（每批最多 10 个，英文逗号分隔，可直接粘贴至添加成员框）。
+          <span className="font-semibold text-ink-primary">{chunks.length}</span> 批（每批最多 10
+          个，英文逗号分隔，可直接粘贴至添加成员框）。
         </div>
         <div className="flex items-center gap-2">
           <button
@@ -139,7 +137,7 @@ export function CopySaEmailsBox({
                   onClick={() =>
                     void copyText(key, joined, `第 ${idx + 1} 批 (${chunk.length} 个)`)
                   }
-                  className="inline-flex items-center gap-1 rounded border border-slate-200 dark:border-zinc-700 bg-surface-card px-2 py-0.5 text-[11px] font-medium text-slate-700 dark:text-zinc-200 hover:border-indigo-400"
+                  className="inline-flex items-center gap-1 rounded border border-border-default bg-surface-card px-2 py-0.5 text-[11px] font-medium text-ink-secondary hover:border-border-strong hover:text-ink-primary"
                 >
                   {copiedKey === key ? (
                     <Check className="h-3 w-3 text-emerald-600" />
@@ -155,7 +153,7 @@ export function CopySaEmailsBox({
                 rows={3}
                 value={joined}
                 onFocus={(e) => e.currentTarget.select()}
-                className="w-full rounded border border-control-border hover:border-control-border-hover bg-white dark:bg-surface-canvas px-2 py-1.5 font-mono text-[11px] text-slate-600 dark:text-zinc-300 resize-none focus:border-blue-600"
+                className="w-full rounded border border-control-border hover:border-control-border-hover bg-surface-canvas px-2 py-1.5 font-mono text-[11px] text-ink-secondary resize-none focus:border-ink-success"
               />
             </div>
           );

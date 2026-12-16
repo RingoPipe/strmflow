@@ -103,8 +103,8 @@ export function OrgGroupAuthSection({
                     onClick={() => onGroupEmailChange(g.email)}
                     className={`rounded-full border px-2 py-0.5 text-[11px] font-mono transition-colors ${
                       trimmedGroupEmail.toLowerCase() === g.email.toLowerCase()
-                        ? 'border-indigo-500 bg-indigo-50 text-indigo-700 dark:bg-indigo-950/60 dark:text-indigo-300'
-                        : 'border-slate-200 dark:border-zinc-700 bg-surface-subtle text-slate-600 dark:text-zinc-300 hover:border-indigo-400'
+                        ? 'border-ink-primary bg-surface-subtle text-ink-primary font-medium'
+                        : 'border-border-default bg-surface-card text-ink-secondary hover:border-border-strong'
                     }`}
                   >
                     {g.email}

@@ -129,6 +129,7 @@ impl SyncCoordinator {
         for ch in changes {
             if ch.is_dir
                 && ch.new_path.is_some()
+                && ch.old_path != ch.new_path
                 && !snapshot.dir_subtrees.contains_key(&ch.file_id)
             {
                 if let Ok(descendants) =

@@ -317,7 +317,7 @@ describe('DashboardPanel decomposed sections', () => {
     // Wait for media data to load
     expect(await screen.findByText('洗版更新')).toBeInTheDocument();
     expect(screen.getByText('同名保护')).toBeInTheDocument();
-    expect(screen.getByText('GC 2')).toBeInTheDocument();
+    expect(screen.getByText(/GC 2/)).toBeInTheDocument();
 
     // Expand/collapse poster wall when > 8 items
     const expandBtn = screen.getByRole('button', { name: '展开全部 (9)' });
@@ -333,19 +333,9 @@ describe('DashboardPanel decomposed sections', () => {
     expect(screen.getByRole('link', { name: /Dune/ })).toBeInTheDocument();
     expect(screen.queryByRole('link', { name: /Episode 2/ })).not.toBeInTheDocument();
 
-    // Tasks table resolves folder_mappings and drive info
-    expect(screen.getByText('/Movies → /strm/movies')).toBeInTheDocument();
-    expect(screen.getByText('Media Drive · 4,321')).toBeInTheDocument();
-
-    // Quick action: Rclone refresh
+    // Hero metric navigation
     await act(async () => {
-      screen.getByRole('button', { name: /刷新 Rclone/ }).click();
-    });
-    expect(notify).toHaveBeenCalledWith('success', 'rclone-1: ok');
-
-    // KPI card navigation
-    await act(async () => {
-      screen.getByRole('button', { name: /同步任务与联动/ }).click();
+      screen.getByRole('button', { name: /Push 通道与同步任务/ }).click();
     });
     expect(onNavigate).toHaveBeenCalledWith('tasks');
   });

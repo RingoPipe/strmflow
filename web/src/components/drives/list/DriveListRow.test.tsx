@@ -80,7 +80,7 @@ describe('DriveListRow', () => {
     expect(screen.getByText('4K Cinema')).toBeInTheDocument();
     expect(screen.getByText('共享盘')).toBeInTheDocument();
     expect(screen.getByText('drv-1')).toBeInTheDocument();
-    expect(screen.getByText('Push号：Push Watcher')).toBeInTheDocument();
+    expect(screen.getByText('Push：Push Watcher')).toBeInTheDocument();
     expect(screen.getByText(/载体：SA Pool 1/)).toBeInTheDocument();
     expect(screen.getByText('4,321')).toBeInTheDocument();
     expect(screen.getByText('Push监听')).toBeInTheDocument();
@@ -89,22 +89,27 @@ describe('DriveListRow', () => {
     await user.click(screen.getByRole('button', { name: '添加备注' }));
     expect(actions.onEditDrive).toHaveBeenCalledWith(drive);
 
-    await user.click(screen.getByRole('button', { name: '浏览目录' }));
+    await user.click(screen.getByRole('button', { name: '更多网盘操作：4K Cinema' }));
+    await user.click(await screen.findByRole('menuitem', { name: '浏览目录树' }));
     expect(actions.onBrowse).toHaveBeenCalledWith(drive);
 
-    await user.click(screen.getByRole('button', { name: '增量' }));
-    expect(actions.onIncrementalSync).toHaveBeenCalledWith(drive);
-
-    await user.click(screen.getByRole('button', { name: '全量拉取' }));
+    await user.click(screen.getByRole('button', { name: '全量' }));
     expect(actions.onFullTreePull).toHaveBeenCalledWith(drive);
 
-    await user.click(screen.getByRole('button', { name: '停用Push' }));
+    await user.click(screen.getByRole('button', { name: '更多网盘操作：4K Cinema' }));
+    await user.click(await screen.findByRole('menuitem', { name: '增量同步' }));
+    expect(actions.onIncrementalSync).toHaveBeenCalledWith(drive);
+
+    await user.click(screen.getByRole('button', { name: '更多网盘操作：4K Cinema' }));
+    await user.click(await screen.findByRole('menuitem', { name: '停用 Push 监听' }));
     expect(actions.onToggleWatch).toHaveBeenCalledWith(drive, true);
 
-    await user.click(screen.getByRole('button', { name: '重名检测' }));
+    await user.click(screen.getByRole('button', { name: '更多网盘操作：4K Cinema' }));
+    await user.click(await screen.findByRole('menuitem', { name: '重名检测与整合' }));
     expect(actions.onLoadDuplicates).toHaveBeenCalledWith('drv-1');
 
-    await user.click(screen.getByRole('button', { name: '移除网盘 4K Cinema' }));
+    await user.click(screen.getByRole('button', { name: '更多网盘操作：4K Cinema' }));
+    await user.click(await screen.findByRole('menuitem', { name: '移除网盘' }));
     expect(actions.onDeleteDrive).toHaveBeenCalledWith(drive);
   });
 
@@ -131,8 +136,13 @@ describe('DriveListRow', () => {
     expect(screen.getByText('500')).toBeInTheDocument();
     expect(screen.getByText(/\/ ~1,000/)).toBeInTheDocument();
     expect(screen.getByText('拉取目录节点中')).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: '增量' })).toBeDisabled();
-    expect(screen.getByRole('button', { name: '移除网盘 Media Team Drive' })).toBeDisabled();
+    expect(screen.queryByRole('button', { name: '全量' })).not.toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: '更多网盘操作：Media Team Drive' }));
+    expect(await screen.findByRole('menuitem', { name: '移除网盘' })).toHaveAttribute(
+      'aria-disabled',
+      'true'
+    );
+    await user.keyboard('{Escape}');
 
     await user.click(screen.getByRole('button', { name: /继续/ }));
     expect(actions.onControlJob).toHaveBeenCalledWith(pausedJob, 'resume');
@@ -141,15 +151,23 @@ describe('DriveListRow', () => {
     expect(actions.onControlJob).toHaveBeenCalledWith(pausedJob, 'cancel');
   });
 
-  it('renders pending full pull state and disables destructive actions', () => {
+  it('renders pending full pull state and disables destructive actions', async () => {
+    const user = userEvent.setup();
     renderRow({
       pendingJob: { label: '全量拉取目录树', startedAt: Date.now() },
     });
 
     expect(screen.getByText('正在启动全量拉取目录树...')).toBeInTheDocument();
     expect(screen.getByRole('button', { name: /拉取中/ })).toBeDisabled();
-    expect(screen.getByRole('button', { name: '增量' })).toBeDisabled();
-    expect(screen.getByRole('button', { name: '移除网盘 Media Team Drive' })).toBeDisabled();
+    await user.click(screen.getByRole('button', { name: '更多网盘操作：Media Team Drive' }));
+    expect(await screen.findByRole('menuitem', { name: '增量同步' })).toHaveAttribute(
+      'aria-disabled',
+      'true'
+    );
+    expect(screen.getByRole('menuitem', { name: '移除网盘' })).toHaveAttribute(
+      'aria-disabled',
+      'true'
+    );
   });
 
   it('disables cancel button and hides pause when active job is cancelling', () => {

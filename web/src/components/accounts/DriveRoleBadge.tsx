@@ -35,6 +35,8 @@ export function normalizeDriveRole(role?: string | null): CanonicalDriveRole {
   }
 }
 
+const NEUTRAL_ROLE_CLS = 'bg-surface-subtle border-border-default text-ink-secondary';
+
 export function driveRoleMeta(role?: AccountDriveRole): {
   label: string;
   cls: string;
@@ -43,7 +45,7 @@ export function driveRoleMeta(role?: AccountDriveRole): {
   if (!role) {
     return {
       label: '未检测',
-      cls: 'bg-slate-100 dark:bg-zinc-800 border-slate-200 dark:border-zinc-700 text-ink-muted',
+      cls: 'bg-surface-subtle border-border-subtle text-ink-muted',
       title: '尚未检测该账号在目标网盘的权限，点击上方「检测网盘权限」即可识别',
     };
   }
@@ -52,31 +54,31 @@ export function driveRoleMeta(role?: AccountDriveRole): {
     case 'manager':
       return {
         label: '管理员',
-        cls: 'bg-purple-50 dark:bg-purple-950/50 border-purple-200/80 dark:border-purple-800/70 text-purple-700 dark:text-purple-300',
+        cls: NEUTRAL_ROLE_CLS,
         title: `Google 共享盘管理员（完全读写/管理/去重）${checkedAt ? ` · 检测于 ${checkedAt}` : ''}`,
       };
     case 'content_manager':
       return {
         label: '内容管理员',
-        cls: 'bg-emerald-50 dark:bg-emerald-950/50 border-emerald-200/80 dark:border-emerald-800/70 text-emerald-700 dark:text-emerald-300',
+        cls: NEUTRAL_ROLE_CLS,
         title: `Google 共享盘内容管理员（可读/上传/移动/回收去重）${checkedAt ? ` · 检测于 ${checkedAt}` : ''}`,
       };
     case 'contributor':
       return {
         label: '贡献者',
-        cls: 'bg-sky-50 dark:bg-sky-950/50 border-sky-200/80 dark:border-sky-800/70 text-sky-700 dark:text-sky-300',
+        cls: NEUTRAL_ROLE_CLS,
         title: `Google 共享盘贡献者（可读/上传，不能移动或回收去重）${checkedAt ? ` · 检测于 ${checkedAt}` : ''}`,
       };
     case 'commenter':
       return {
         label: '评论者',
-        cls: 'bg-slate-100 dark:bg-zinc-800 border-slate-200 dark:border-zinc-700 text-slate-600 dark:text-zinc-300',
+        cls: 'bg-surface-subtle border-border-subtle text-ink-muted',
         title: `Google 共享盘评论者（只读）${checkedAt ? ` · 检测于 ${checkedAt}` : ''}`,
       };
     case 'viewer':
       return {
         label: '查看者',
-        cls: 'bg-indigo-50 dark:bg-indigo-950/50 border-indigo-200/80 dark:border-indigo-800/70 text-indigo-700 dark:text-indigo-300',
+        cls: NEUTRAL_ROLE_CLS,
         title: `Google 共享盘查看者（只读，适合全量拉树与并发拉元数据）${checkedAt ? ` · 检测于 ${checkedAt}` : ''}`,
       };
     case 'no_access':
@@ -99,42 +101,42 @@ export function formatDriveRoleBadge(role?: string): { label: string; cls: strin
     case 'manager':
       return {
         label: '管理员',
-        cls: 'bg-purple-50 text-purple-700 dark:bg-purple-950/60 dark:text-purple-300',
+        cls: 'border border-border-default bg-surface-subtle text-ink-primary',
       };
     case 'content_manager':
       return {
         label: '内容管理员',
-        cls: 'bg-blue-50 text-blue-700 dark:bg-blue-950/60 dark:text-blue-300',
+        cls: 'border border-border-default bg-surface-subtle text-ink-secondary',
       };
     case 'contributor':
       return {
         label: '贡献者',
-        cls: 'bg-cyan-50 text-cyan-700 dark:bg-cyan-950/60 dark:text-cyan-300',
+        cls: 'border border-border-default bg-surface-subtle text-ink-secondary',
       };
     case 'commenter':
       return {
         label: '评论者',
-        cls: 'bg-slate-100 text-slate-600 dark:bg-zinc-800 dark:text-zinc-300',
+        cls: 'border border-border-subtle bg-surface-subtle text-ink-muted',
       };
     case 'viewer':
       return {
         label: '查看者',
-        cls: 'bg-surface-success text-ink-success',
+        cls: 'border border-border-default bg-surface-subtle text-ink-secondary',
       };
     case 'no_access':
       return {
         label: '无权限',
-        cls: 'bg-surface-danger text-ink-danger',
+        cls: 'border border-border-danger bg-surface-danger text-ink-danger',
       };
     case 'error':
       return {
         label: '探测异常',
-        cls: 'bg-surface-warning text-ink-warning',
+        cls: 'border border-border-warning bg-surface-warning text-ink-warning',
       };
     default:
       return {
         label: '未探测',
-        cls: 'bg-slate-100 text-ink-muted dark:bg-zinc-800',
+        cls: 'border border-border-subtle bg-surface-subtle text-ink-muted',
       };
   }
 }
@@ -154,7 +156,9 @@ export function DriveRoleBadge({
     const rawRole = typeof role === 'string' ? role : role?.role;
     const badge = formatDriveRoleBadge(rawRole);
     return (
-      <span className={`shrink-0 rounded px-1.5 py-0.5 text-[10px] font-medium ${badge.cls}`}>
+      <span
+        className={`shrink-0 rounded-[5px] px-1.5 py-0.5 font-mono text-[10.5px] font-medium ${badge.cls}`}
+      >
         {prefix ? `${prefix}${badge.label}` : badge.label}
       </span>
     );
@@ -166,19 +170,19 @@ export function DriveRoleBadge({
     <div className="inline-flex flex-wrap items-center gap-1">
       <span
         title={m.title}
-        className={`inline-flex items-center rounded-full border px-2 py-0.5 text-[11px] font-medium ${m.cls}`}
+        className={`inline-flex items-center rounded-[5px] border px-1.5 py-0.5 font-mono text-[11px] font-medium ${m.cls}`}
       >
         {m.label}
       </span>
       {cloudWritable && readOnlyLock ? (
         <span
           title="已开启本地只读锁，需写入请在账号管理关闭"
-          className="inline-flex items-center rounded border border-border-warning bg-surface-warning px-1.5 py-0.5 text-[10px] font-medium text-ink-warning"
+          className="inline-flex items-center rounded-[5px] border border-border-warning bg-surface-warning px-1.5 py-0.5 text-[10px] font-medium text-ink-warning"
         >
           本地只读锁
         </span>
       ) : cloudWritable && !readOnlyLock ? (
-        <span className="inline-flex items-center rounded border border-border-success bg-surface-success px-1.5 py-0.5 text-[10px] font-medium text-ink-success">
+        <span className="inline-flex items-center rounded-[5px] border border-border-default bg-surface-subtle px-1.5 py-0.5 text-[10px] font-medium text-ink-success">
           可写入
         </span>
       ) : readOnlyLock ? (

@@ -5,6 +5,7 @@ import type {
   AccountHealthSnapshot,
   AccountPool,
   AppConfig,
+  PendingApprovalBatch,
   DriveRecord,
   GoogleAccount,
   ModuleTabKey,
@@ -83,7 +84,7 @@ export function ViewSkeleton() {
         {[0, 1, 2, 3].map((idx) => (
           <div
             key={idx}
-            className="rounded-xl border border-slate-200/80 dark:border-zinc-800/90 surface-card p-5 space-y-3"
+            className="rounded-xl border border-border-default surface-card p-5 space-y-3"
           >
             <div className="flex items-center justify-between">
               <Skeleton className="h-3.5 w-24" />
@@ -94,7 +95,7 @@ export function ViewSkeleton() {
           </div>
         ))}
       </div>
-      <div className="rounded-xl border border-slate-200/80 dark:border-zinc-800/90 surface-card p-5 space-y-3.5">
+      <div className="rounded-xl border border-border-default surface-card p-5 space-y-3.5">
         <Skeleton className="h-4 w-44" />
         <div className="space-y-2.5 pt-1">
           <Skeleton className="h-10 w-full rounded-lg" />
@@ -120,6 +121,7 @@ interface WorkspaceDomainData {
   accountDriveRoles: AccountDriveRole[];
   drives: DriveRecord[];
   tasks: SyncTask[];
+  approvals?: PendingApprovalBatch[];
 }
 
 interface WorkspacePresets {
@@ -141,6 +143,7 @@ interface WorkspaceRouterActions {
   onCreateTaskFromFolders: (driveId: string, selectedFolders: TaskFolderMapping[]) => void;
   onClearPresetDraft: () => void;
   onOpenDriveDuplicates: (driveId: string) => void;
+  onOpenApprovalsModal?: () => void;
 }
 
 interface WorkspacePanelRouterProps {
@@ -164,7 +167,15 @@ export const WorkspacePanelRouter = memo(function WorkspacePanelRouter({
     loading: bootstrapping,
     onRetry: onRetryBootstrap,
   } = bootstrap;
-  const { accounts, pools, accountHealth, accountDriveRoles, drives, tasks } = domainData;
+  const {
+    accounts,
+    pools,
+    accountHealth,
+    accountDriveRoles,
+    drives,
+    tasks,
+    approvals = [],
+  } = domainData;
   const { taskDraft: presetTaskDraft, dupDriveId: presetDupDriveId } = presets;
   const {
     onNavigate,
@@ -180,6 +191,7 @@ export const WorkspacePanelRouter = memo(function WorkspacePanelRouter({
     onCreateTaskFromFolders,
     onClearPresetDraft,
     onOpenDriveDuplicates,
+    onOpenApprovalsModal,
   } = actions;
   const [retryNonce, setRetryNonce] = useState(0);
 
@@ -257,13 +269,16 @@ export const WorkspacePanelRouter = memo(function WorkspacePanelRouter({
       <Suspense fallback={<ViewSkeleton />}>
         <div
           key={`${activeTab}-${retryNonce}`}
-          className="animate-view-enter flex-1 min-h-0 flex flex-col"
+          className="w-full max-w-full min-w-0 flex-1 min-h-0 flex flex-col"
         >
           {activeTab === 'dashboard' && (
             <DashboardPanel
               config={config}
               drives={drives}
               tasks={tasks}
+              approvals={approvals}
+              accountHealth={accountHealth}
+              onOpenApprovalsModal={onOpenApprovalsModal}
               onNavigate={onNavigate}
               onRefreshAll={onRefreshDashboard}
               notify={notify}

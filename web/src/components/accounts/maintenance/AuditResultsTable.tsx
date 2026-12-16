@@ -76,7 +76,7 @@ export function AuditResultsTable({
                       lockedPrimary ? '该账号正在充当网盘主账号，受保护禁止批量删除' : '勾选清理'
                     }
                     onChange={(e) => onToggleAccount(it.account_id, e.target.checked)}
-                    className="rounded border-slate-300 text-red-600 focus:ring-red-500 disabled:opacity-40"
+                    className="rounded border-control-border text-red-600 focus:ring-red-500 disabled:opacity-40"
                   />
                 </td>
                 <td className={`${tableTdCls} whitespace-nowrap`}>
@@ -85,7 +85,7 @@ export function AuditResultsTable({
                     <span
                       className={`rounded px-1.5 py-0.5 text-[10px] font-medium ${
                         isSa
-                          ? 'bg-indigo-50 text-indigo-700 dark:bg-indigo-950/60 dark:text-indigo-300'
+                          ? 'border border-border-default bg-surface-subtle text-ink-secondary'
                           : 'bg-slate-100 text-slate-600 dark:bg-zinc-800 dark:text-zinc-300'
                       }`}
                     >

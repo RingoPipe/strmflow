@@ -1,3 +1,4 @@
+use crate::outbound::OutboundPolicy;
 use anyhow::{anyhow, bail, Context, Result};
 use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
@@ -201,18 +202,26 @@ pub fn replace_executable_atomically(target_exe: &Path, new_binary: &Path) -> Re
 
 pub async fn apply_native_binary_update(
     client: &reqwest::Client,
+    policy: &OutboundPolicy,
     asset_name: &str,
     asset_url: &str,
     checksums_url: &str,
     binary_name: &str,
 ) -> Result<String> {
+    let validated_checksums_url = policy
+        .validate_url(checksums_url)
+        .map_err(|e| anyhow!("SHA256SUMS.txt 下载地址无效: {}", e))?;
+    let validated_asset_url = policy
+        .validate_url(asset_url)
+        .map_err(|e| anyhow!("更新包 {} 下载地址无效: {}", asset_name, e))?;
+
     let current_exe = std::env::current_exe().context("无法获取当前可执行文件路径")?;
 
     let sums_resp = client
-        .get(checksums_url)
+        .get(validated_checksums_url)
         .send()
         .await
-        .context("下载 SHA256SUMS.txt 失败")?;
+        .map_err(|e| super::format_request_error("下载 SHA256SUMS.txt 失败", e))?;
     if !sums_resp.status().is_success() {
         bail!(
             "下载 SHA256SUMS.txt 失败 (HTTP {})",
@@ -221,11 +230,10 @@ pub async fn apply_native_binary_update(
     }
     let sums_text = sums_resp.text().await.context("读取 SHA256SUMS.txt 失败")?;
 
-    let asset_resp = client
-        .get(asset_url)
-        .send()
-        .await
-        .with_context(|| format!("下载更新包 {} 失败", asset_name))?;
+    let asset_resp =
+        client.get(validated_asset_url).send().await.map_err(|e| {
+            super::format_request_error(&format!("下载更新包 {} 失败", asset_name), e)
+        })?;
     if !asset_resp.status().is_success() {
         bail!(
             "下载更新包 {} 失败 (HTTP {})",
