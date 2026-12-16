@@ -535,7 +535,9 @@ fn execute_approval_strm_deletes(
         let Ok(meta) = std::fs::symlink_metadata(&sp) else {
             continue;
         };
-        if meta.file_type().is_symlink() || !meta.is_file() {
+        // Reject symlinks so confinement cannot be bypassed, while still letting
+        // confined non-file entries (e.g. a blocking directory) fail in remove_file.
+        if meta.file_type().is_symlink() {
             continue;
         }
         let Some(root) = resolve_matching_root(&sp, &ctx.effective_roots, canonical_roots) else {
