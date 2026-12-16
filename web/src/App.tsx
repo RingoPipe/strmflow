@@ -635,6 +635,7 @@ function AppShell() {
                 approvals={approvals}
                 onClose={handleCloseApprovalsModal}
                 onRefreshApprovals={refreshApprovalsDomain}
+                onTriggerJobPoll={triggerJobPoll}
               />
             )}
           />

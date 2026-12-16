@@ -5,6 +5,7 @@ use crate::models::{CloudNode, DownstreamChangeEvent, GoogleAccount, PoolSchedul
 use crate::path_utils::join_rel_path;
 use anyhow::{anyhow, Result};
 use std::collections::HashSet;
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
@@ -150,13 +151,63 @@ pub(crate) fn atomic_write_file(dst: &Path, bytes: &[u8]) -> Result<()> {
     Ok(())
 }
 
-pub(crate) fn atomic_copy_file(src: &Path, dst: &Path) -> Result<()> {
+const COPY_CHUNK_BYTES: usize = 256 * 1024;
+
+pub(crate) struct CancelOnDrop {
+    ctrl: Option<Arc<JobControl>>,
+}
+
+impl CancelOnDrop {
+    pub(crate) fn new(ctrl: Arc<JobControl>) -> Self {
+        Self { ctrl: Some(ctrl) }
+    }
+
+    pub(crate) fn disarm(&mut self) {
+        self.ctrl = None;
+    }
+}
+
+impl Drop for CancelOnDrop {
+    fn drop(&mut self) {
+        if let Some(ctrl) = self.ctrl.take() {
+            ctrl.cancel();
+        }
+    }
+}
+
+pub(crate) fn atomic_copy_file(src: &Path, dst: &Path, ctrl: Option<&JobControl>) -> Result<()> {
+    if ctrl.is_some_and(JobControl::is_cancelled) {
+        anyhow::bail!("任务已取消");
+    }
     if let Some(p) = dst.parent() {
         std::fs::create_dir_all(p)?;
     }
     let tmp_path = unique_sibling_tmp_path(dst);
     let res = (|| -> std::io::Result<()> {
-        std::fs::copy(src, &tmp_path)?;
+        let mut reader = std::fs::File::open(src)?;
+        let mut writer = std::fs::File::create(&tmp_path)?;
+        let mut buf = vec![0u8; COPY_CHUNK_BYTES];
+        loop {
+            if ctrl.is_some_and(JobControl::is_cancelled) {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::Interrupted,
+                    "任务已取消",
+                ));
+            }
+            let n = reader.read(&mut buf)?;
+            if n == 0 {
+                break;
+            }
+            writer.write_all(&buf[..n])?;
+        }
+        writer.flush()?;
+        drop(writer);
+        if ctrl.is_some_and(JobControl::is_cancelled) {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::Interrupted,
+                "任务已取消",
+            ));
+        }
         replace_file_atomically(&tmp_path, dst)
     })();
     if res.is_err() {
@@ -290,11 +341,18 @@ impl MetadataTransferPipeline {
             .control
             .as_deref()
             .unwrap_or_else(|| default_ctrl.as_ref().unwrap());
+        let batch_ctrl = Arc::new(JobControl::new());
+        if let Some(ref parent) = opts.control {
+            parent.link_child(&batch_ctrl);
+        }
         let done_cnt = Arc::new(AtomicUsize::new(0));
         let read_accts = read_pool.accounts.clone();
         let read_strat = read_pool.strategy;
         let read_cd = read_pool.cooldown_base_secs;
-        let mut handles = Vec::with_capacity(dl_total);
+        let mut join_set = tokio::task::JoinSet::new();
+        // Declare cancel_guard after join_set so dropping download_batch cancels
+        // batch_ctrl (stopping blocking chunked copies) before aborting JoinSet tasks.
+        let mut cancel_guard = CancelOnDrop::new(Arc::clone(&batch_ctrl));
 
         for (idx, item) in unique_dls {
             let Some(slot_guard) = limiter.acquire(effective_ctrl).await else {
@@ -306,16 +364,16 @@ impl MetadataTransferPipeline {
             let pkey = read_pool.pool_key.clone();
             let did = opts.drive_id.clone();
             let dc = done_cnt.clone();
-            let ctrl_opt = opts.control.clone();
+            let ctrl = Arc::clone(&batch_ctrl);
             let lim = limiter.clone();
             let stream_to_path = opts.stream_to_path;
             let local_mount_resolver = opts.local_mount_resolver.clone();
             let on_rl = opts.on_rate_limit_backoff.clone();
             let on_prog = opts.on_progress.clone();
 
-            handles.push(tokio::spawn(async move {
+            join_set.spawn(async move {
                 let _slot_guard = slot_guard;
-                if ctrl_opt.as_ref().is_some_and(|c| c.is_cancelled()) {
+                if ctrl.is_cancelled() {
                     return None;
                 }
                 let res: Result<()> = async {
@@ -323,13 +381,14 @@ impl MetadataTransferPipeline {
                         let local_mount_root = item.local_mount_root.clone();
                         let rel_path = item.rel_path.clone();
                         let dst = item.dst.clone();
+                        let ctrl_bg = Arc::clone(&ctrl);
                         tokio::task::spawn_blocking(move || -> Result<()> {
                             let raw_src = join_rel_path(Path::new(&local_mount_root), &rel_path)?;
                             let src = match local_mount_resolver {
                                 Some(ref resolver) => resolver(&raw_src)?,
                                 None => raw_src,
                             };
-                            atomic_copy_file(&src, &dst)
+                            atomic_copy_file(&src, &dst, Some(ctrl_bg.as_ref()))
                         })
                         .await
                         .map_err(|e| anyhow!("元数据本地复制任务异常: {}", e))??;
@@ -343,14 +402,10 @@ impl MetadataTransferPipeline {
                             &item.node.id,
                             &item.dst,
                         );
-                        if let Some(ref c) = ctrl_opt {
-                            tokio::select! {
-                                biased;
-                                _ = c.cancelled() => return Err(anyhow!("任务已取消")),
-                                r = dl_fut => { r?; }
-                            }
-                        } else {
-                            dl_fut.await?;
+                        tokio::select! {
+                            biased;
+                            _ = ctrl.cancelled() => return Err(anyhow!("任务已取消")),
+                            r = dl_fut => { r?; }
                         }
                     } else {
                         let dl_fut = hub.download_file_bytes_pooled(
@@ -361,16 +416,12 @@ impl MetadataTransferPipeline {
                             &did,
                             &item.node.id,
                         );
-                        let bytes = if let Some(ref c) = ctrl_opt {
-                            tokio::select! {
-                                biased;
-                                _ = c.cancelled() => return Err(anyhow!("任务已取消")),
-                                r = dl_fut => r?,
-                            }
-                        } else {
-                            dl_fut.await?
+                        let bytes = tokio::select! {
+                            biased;
+                            _ = ctrl.cancelled() => return Err(anyhow!("任务已取消")),
+                            r = dl_fut => r?,
                         };
-                        if ctrl_opt.as_ref().is_some_and(|c| c.is_cancelled()) {
+                        if ctrl.is_cancelled() {
                             return Err(anyhow!("任务已取消"));
                         }
                         let dst = item.dst.clone();
@@ -384,7 +435,7 @@ impl MetadataTransferPipeline {
                 }
                 .await;
 
-                if ctrl_opt.as_ref().is_some_and(|c| c.is_cancelled()) && res.is_err() {
+                if ctrl.is_cancelled() && res.is_err() {
                     return None;
                 }
 
@@ -411,11 +462,11 @@ impl MetadataTransferPipeline {
                     cb(done, dl_total, lim.current_cap());
                 }
                 Some((idx, item, res))
-            }));
+            });
         }
 
-        for h in handles {
-            if let Ok(Some((idx, item, res))) = h.await {
+        while let Some(join_res) = join_set.join_next().await {
+            if let Ok(Some((idx, item, res))) = join_res {
                 match res {
                     Ok(()) => {
                         downloaded += 1;
@@ -437,6 +488,8 @@ impl MetadataTransferPipeline {
                 }
             }
         }
+        cancel_guard.disarm();
+        succeeded_items.sort_by_key(|(idx, _)| *idx);
 
         if effective_ctrl.is_cancelled() {
             was_cancelled = true;
@@ -997,5 +1050,146 @@ mod tests {
             !latencies_us.is_empty(),
             "2ms sleep probe should tick while local-mount download_batch runs"
         );
+    }
+
+    #[test]
+    fn test_atomic_copy_file_cancellable_stops_and_cleans_tmp() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let src = tmp.path().join("big.bin");
+        let dst = tmp.path().join("out").join("big.bin");
+        std::fs::write(&src, vec![0xABu8; COPY_CHUNK_BYTES * 3 + 17]).unwrap();
+
+        let ctrl = JobControl::new();
+        ctrl.cancel();
+
+        let err = atomic_copy_file(&src, &dst, Some(&ctrl)).expect_err("cancelled copy must fail");
+        assert!(
+            err.to_string().contains("取消"),
+            "unexpected error: {}",
+            err
+        );
+        assert!(
+            !dst.exists(),
+            "destination file must not exist after cancel"
+        );
+
+        let ok_ctrl = JobControl::new();
+        atomic_copy_file(&src, &dst, Some(&ok_ctrl)).unwrap();
+        assert_eq!(
+            std::fs::read(&dst).unwrap().len(),
+            COPY_CHUNK_BYTES * 3 + 17
+        );
+
+        let leftover_tmps: Vec<_> = std::fs::read_dir(dst.parent().unwrap())
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .filter(|e| {
+                e.file_name()
+                    .to_string_lossy()
+                    .starts_with(".strmflow_meta_")
+            })
+            .collect();
+        assert!(
+            leftover_tmps.is_empty(),
+            "no temporary files should remain: {:?}",
+            leftover_tmps
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn test_download_batch_drop_aborts_join_set_tasks_and_cancels_copy() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let db = Database::open(&tmp.path().join("meta_drop.db")).unwrap();
+        let hub = GoogleDriveHub::new("", 20.0).unwrap();
+        let pipeline = MetadataTransferPipeline::new(hub, db);
+
+        let mount_root = tmp.path().join("mount");
+        let dst_root = tmp.path().join("dst");
+        std::fs::create_dir_all(&mount_root).unwrap();
+        for i in 0..4 {
+            std::fs::write(
+                mount_root.join(format!("item_{}.nfo", i)),
+                vec![0x55u8; COPY_CHUNK_BYTES * 2],
+            )
+            .unwrap();
+        }
+
+        let items: Vec<MetaDownloadItem> = (0..4)
+            .map(|i| {
+                let rel_path = format!("item_{}.nfo", i);
+                let dst = dst_root.join(&rel_path);
+                MetaDownloadItem {
+                    node: sample_node(&format!("f_{}", i), &rel_path),
+                    full_cp: format!("/Drive/{}", rel_path),
+                    rel_path,
+                    dst: dst.clone(),
+                    dst_display: dst.to_string_lossy().to_string(),
+                    local_mount_root: mount_root.to_string_lossy().to_string(),
+                    use_local_mount: true,
+                    is_overwrite: false,
+                }
+            })
+            .collect();
+
+        let read_pool = MetaReadPool {
+            accounts: Arc::new(Vec::new()),
+            pool_key: "pool_drop".into(),
+            strategy: PoolScheduleStrategy::RoundRobin,
+            cooldown_base_secs: 5,
+        };
+
+        let entered = Arc::new(tokio::sync::Notify::new());
+        let entered_cb = Arc::clone(&entered);
+        let release = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let release_cb = Arc::clone(&release);
+        let completed_count = Arc::new(AtomicUsize::new(0));
+        let completed_cb = Arc::clone(&completed_count);
+
+        let dl_fut = pipeline.download_batch(
+            items,
+            &read_pool,
+            MetaDownloadOptions {
+                drive_id: "drv_test".into(),
+                concurrency: 1,
+                control: None,
+                stream_to_path: false,
+                local_mount_resolver: Some(Arc::new(move |p| {
+                    entered_cb.notify_one();
+                    while !release_cb.load(Ordering::Acquire) {
+                        std::thread::sleep(Duration::from_millis(5));
+                    }
+                    Ok(p.to_path_buf())
+                })),
+                on_rate_limit_backoff: None,
+                on_progress: Some(Arc::new(move |_done, _total, _cap| {
+                    completed_cb.fetch_add(1, Ordering::SeqCst);
+                })),
+            },
+        );
+
+        let mut pinned = Box::pin(dl_fut);
+        tokio::select! {
+            _ = &mut pinned => panic!("download_batch should still be waiting on resolver"),
+            _ = entered.notified() => {}
+        }
+
+        // Drop the download_batch future mid-transfer; JoinSet must abort remaining
+        // tasks and CancelOnDrop must cancel batch_ctrl before atomic_copy_file runs.
+        drop(pinned);
+        release.store(true, Ordering::Release);
+        tokio::time::sleep(Duration::from_millis(120)).await;
+
+        assert_eq!(
+            completed_count.load(Ordering::SeqCst),
+            0,
+            "aborted JoinSet tasks must not report progress after drop"
+        );
+        for i in 0..4 {
+            assert!(
+                !dst_root.join(format!("item_{}.nfo", i)).exists(),
+                "item_{}.nfo must not be published after download_batch drop",
+                i
+            );
+        }
     }
 }

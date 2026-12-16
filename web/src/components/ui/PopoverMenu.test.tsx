@@ -465,4 +465,37 @@ describe('PopoverMenu', () => {
     await user.click(screen.getByRole('button', { name: '选择配色' }));
     expect(screen.getByRole('menuitemradio', { name: '浅灰白' })).toHaveFocus();
   });
+
+  it('applies inset focus-visible classes and danger outline variant on PopoverMenuItem without outline-none', async () => {
+    const user = userEvent.setup();
+
+    render(
+      <PopoverMenu
+        ariaLabel="焦点样式测试"
+        className="z-[95] rounded-xl"
+        trigger={<button type="button">打开样式菜单</button>}
+      >
+        <PopoverMenuItem>默认操作</PopoverMenuItem>
+        <PopoverMenuItem variant="danger">危险操作</PopoverMenuItem>
+      </PopoverMenu>
+    );
+
+    await user.click(screen.getByRole('button', { name: '打开样式菜单' }));
+
+    const menu = screen.getByRole('menu', { name: '焦点样式测试' });
+    expect(menu).toHaveClass('z-[95]');
+    expect(menu).not.toHaveClass('z-[80]');
+
+    const defaultItem = screen.getByRole('menuitem', { name: '默认操作' });
+    const dangerItem = screen.getByRole('menuitem', { name: '危险操作' });
+
+    for (const item of [defaultItem, dangerItem]) {
+      expect(item).toHaveClass('focus-visible:outline-offset-[-2px]');
+      expect(item).not.toHaveClass('outline-none');
+      expect(item).not.toHaveClass('focus:outline-none');
+    }
+
+    expect(defaultItem).not.toHaveClass('focus-visible:outline-focus-ring-danger');
+    expect(dangerItem).toHaveClass('focus-visible:outline-focus-ring-danger');
+  });
 });

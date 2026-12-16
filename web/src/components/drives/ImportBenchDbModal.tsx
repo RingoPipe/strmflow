@@ -1,3 +1,4 @@
+import { useRef, useState } from 'react';
 import { drivesApi } from '../../api/drives';
 import {
   FieldInput,
@@ -8,7 +9,7 @@ import {
   inputCls,
   selectCls,
 } from '../UiPrimitives';
-import type { DriveTreeController } from './useDriveTree';
+import { createDefaultImportForm, type DriveTreeController } from './useDriveTree';
 import { getErrorMessage } from '../../utils/error';
 
 export function ImportBenchDbModal({ ctrl }: { ctrl: DriveTreeController }) {
@@ -20,33 +21,59 @@ export function ImportBenchDbModal({ ctrl }: { ctrl: DriveTreeController }) {
     setShowImportModal,
     importForm,
     setImportForm,
+    closeImportBenchDbModal,
   } = ctrl;
+
+  const [importing, setImporting] = useState(false);
+  const importingRef = useRef(false);
+
+  const defaultAccountId = accounts[0]?.id || '';
+  const isDirty =
+    showImportModal &&
+    (importForm.sqlite_path !== '' || importForm.account_id !== defaultAccountId);
+
+  const closeAndReset = () => {
+    if (closeImportBenchDbModal) {
+      closeImportBenchDbModal();
+    } else {
+      setShowImportModal(false);
+      setImportForm(createDefaultImportForm(defaultAccountId));
+    }
+  };
+
+  const handleImport = async () => {
+    if (importingRef.current) return;
+    importingRef.current = true;
+    setImporting(true);
+    try {
+      const res = await drivesApi.importBenchDb(importForm.sqlite_path, importForm.account_id);
+      closeAndReset();
+      notify('success', `导入 ${res.drives_imported} 个盘，${res.nodes_imported} 节点`);
+      await onRefreshAll();
+    } catch (e: unknown) {
+      notify('error', getErrorMessage(e));
+    } finally {
+      importingRef.current = false;
+      setImporting(false);
+    }
+  };
 
   return (
     <Modal
       open={showImportModal}
       title="导入外部 SQLite 目录树快照"
       widthCls="max-w-lg"
-      onClose={() => setShowImportModal(false)}
+      dirty={isDirty}
+      busy={importing}
+      onClose={() => !importing && closeAndReset()}
       footer={
         <button
           type="button"
-          onClick={async () => {
-            try {
-              const res = await drivesApi.importBenchDb(
-                importForm.sqlite_path,
-                importForm.account_id
-              );
-              setShowImportModal(false);
-              notify('success', `导入 ${res.drives_imported} 个盘，${res.nodes_imported} 节点`);
-              await onRefreshAll();
-            } catch (e: unknown) {
-              notify('error', getErrorMessage(e));
-            }
-          }}
+          disabled={importing}
+          onClick={() => void handleImport()}
           className={btnPrimaryCls}
         >
-          开始导入
+          {importing ? '导入中...' : '开始导入'}
         </button>
       }
     >

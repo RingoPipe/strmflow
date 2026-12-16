@@ -13,6 +13,7 @@ export function AddAccountModal(props: AddAccountModalProps) {
     addTab,
     setAddTab,
     isBusy,
+    isDirty,
     draft,
     setDraft,
     addPerms,
@@ -40,6 +41,8 @@ export function AddAccountModal(props: AddAccountModalProps) {
       title="添加 Google 账号凭证"
       widthCls="max-w-2xl"
       heightCls="sm:h-[min(580px,82dvh)]"
+      dirty={isDirty}
+      busy={isBusy}
       subheader={
         <UnderlineTabs
           ariaLabel="添加 Google 账号方式"
@@ -49,7 +52,7 @@ export function AddAccountModal(props: AddAccountModalProps) {
           onChange={setAddTab}
         />
       }
-      onClose={props.onClose}
+      onClose={() => !isBusy && props.onClose()}
     >
       <TabPanel id={`${tabsPrefix}-panel-${addTab}`} labelledBy={`${tabsPrefix}-tab-${addTab}`}>
         {addTab === 'oauth' && (

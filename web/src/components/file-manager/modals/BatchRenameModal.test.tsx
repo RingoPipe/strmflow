@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { fileManagerApi } from '../../../api/filemanager';
 import { installFetchRouter, makeFmEntry } from '../../../test/fixtures';
 import type { FmOpResult } from '../../../types';
+import { ConfirmProvider } from '../../UiPrimitives';
 import { BatchRenameModal } from './BatchRenameModal';
 
 afterEach(() => {
@@ -428,5 +429,65 @@ describe('BatchRenameModal', () => {
     expect(insertTrigger).toHaveFocus();
     expect(onClose).not.toHaveBeenCalled();
     expect(screen.getByRole('dialog')).toBeInTheDocument();
+  });
+
+  it('confirms dirty close when idle and allows immediate background close while executing', async () => {
+    const user = userEvent.setup();
+    const onClose = vi.fn();
+    vi.spyOn(fileManagerApi, 'fmBatchRenamePreview').mockResolvedValue([
+      {
+        id: 'f1',
+        old_name: 'a.mkv',
+        new_name: 'Show S01E01.mkv',
+        changed: true,
+        conflict: null,
+      },
+    ]);
+
+    let resolveExec!: (res: FmOpResult) => void;
+    vi.spyOn(fileManagerApi, 'fmBatchRenameExecute').mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          resolveExec = resolve;
+        })
+    );
+
+    render(
+      <ConfirmProvider>
+        <BatchRenameModal
+          medium="local"
+          driveId=""
+          items={[makeFmEntry({ id: 'f1', name: 'a.mkv' })]}
+          onClose={onClose}
+          onDone={vi.fn()}
+          notify={vi.fn()}
+        />
+      </ConfirmProvider>
+    );
+
+    await user.type(screen.getByPlaceholderText(/例如：葬送的芙莉莲/), 'Frieren');
+    const execBtn = await screen.findByRole('button', { name: /执行重命名 \(1\)/ });
+    await waitFor(() => expect(execBtn).toBeEnabled());
+
+    await user.keyboard('{Escape}');
+    expect(await screen.findByRole('heading', { name: '放弃未保存的修改？' })).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: '继续编辑' }));
+    expect(onClose).not.toHaveBeenCalled();
+
+    await user.click(screen.getByRole('button', { name: '取消' }));
+    expect(await screen.findByRole('heading', { name: '放弃未保存的修改？' })).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: '继续编辑' }));
+    expect(onClose).not.toHaveBeenCalled();
+
+    await user.click(execBtn);
+    const bgCloseBtn = screen.getByRole('button', { name: '后台运行并关闭' });
+    await user.click(bgCloseBtn);
+    expect(screen.queryByRole('heading', { name: '放弃未保存的修改？' })).not.toBeInTheDocument();
+    expect(onClose).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      resolveExec({ succeeded: 1, failed: 0, messages: [], errors: [] });
+      await Promise.resolve();
+    });
   });
 });

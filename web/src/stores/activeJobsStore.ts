@@ -24,6 +24,7 @@ let activeJobsStateSnapshot: ActiveJobsState = {
 let hasActiveJobsSnapshot = false;
 let jobAnnouncementSnapshot = '';
 
+let sessionEpoch = 0;
 let reqSeq = 0;
 let prevActiveJobsMap = new Map<string, TrackedJobSnapshot>();
 let prevJobsSig = '';
@@ -135,8 +136,33 @@ export async function pollActiveJobs(options: {
   }
 }
 
+export function trackStartedJob(job: {
+  id: string;
+  kind: string;
+  targetName: string;
+  actionLabel: string;
+  state?: ActiveJob['state'];
+}): void {
+  if (!job.id) {
+    return;
+  }
+  reqSeq += 1;
+  if (!prevActiveJobsMap.has(job.id)) {
+    prevActiveJobsMap.set(job.id, {
+      kind: job.kind,
+      targetName: job.targetName,
+      actionLabel: job.actionLabel,
+      state: job.state ?? 'running',
+    });
+  }
+}
+
 export function setActiveJobsSnapshot(jobs: ActiveJob[]): string[] {
   return applyJobsSnapshot(jobs);
+}
+
+export function getActiveJobsSessionEpoch(): number {
+  return sessionEpoch;
 }
 
 export function getHasActiveJobs(): boolean {
@@ -147,6 +173,7 @@ export function resetActiveJobsStore(): void {
   const hadJobs = activeJobsSnapshot.length > 0 || prevJobsSig !== '';
   const hadAnnouncement = jobAnnouncementSnapshot !== '';
 
+  sessionEpoch += 1;
   reqSeq += 1;
   prevActiveJobsMap = new Map();
   prevJobsSig = '';

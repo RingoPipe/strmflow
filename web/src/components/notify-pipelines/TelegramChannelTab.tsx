@@ -18,6 +18,7 @@ import {
   FieldInput,
   FormRow,
   Panel,
+  ScrollableRegion,
   SecretInput,
   Switch,
   ToggleButton,
@@ -687,13 +688,13 @@ export function TelegramChannelTab({
                       全屏编辑与实发测试 →
                     </button>
                   </div>
-                  <pre
-                    tabIndex={0}
-                    aria-label={`当前源码速览（${parseMode === 'rich' ? 'Rich HTML' : '普通 HTML'}）`}
+                  <ScrollableRegion
+                    as="pre"
+                    label={`当前源码速览（${parseMode === 'rich' ? 'Rich HTML' : '普通 HTML'}）`}
                     className="flex-1 min-h-[280px] max-h-[440px] overflow-auto rounded-lg border border-border-subtle bg-surface-canvas/90 p-3 font-mono text-[11.5px] leading-[1.6] text-ink-primary whitespace-pre"
                   >
                     {highlightTelegramTemplate(effectiveTpl)}
-                  </pre>
+                  </ScrollableRegion>
                 </div>
 
                 <div className="border-t border-border-subtle/70 pt-3 space-y-1.5">

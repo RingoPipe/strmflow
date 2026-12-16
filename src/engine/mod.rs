@@ -25,6 +25,7 @@ pub use helpers::CircuitBreakerScanRequirement;
 #[allow(unused_imports)]
 pub(crate) use helpers::{is_pure_attribute_touch, should_use_sync_rclone_barrier};
 pub use helpers::{CircuitBreakerReason, CircuitBreakerTrigger};
+pub use incremental::ReconcileOutcome;
 pub use lifecycle::{ActiveJobGuard, ShutdownControlGuard};
 #[allow(unused_imports)]
 pub(crate) use locks::StrmDirLockGuard;
@@ -381,6 +382,27 @@ impl std::fmt::Display for ApprovalBatchInFlightError {
 }
 
 impl std::error::Error for ApprovalBatchInFlightError {}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ApprovalBatchNotFoundError {
+    pub batch_id: String,
+}
+
+impl ApprovalBatchNotFoundError {
+    pub fn new(batch_id: impl Into<String>) -> Self {
+        Self {
+            batch_id: batch_id.into(),
+        }
+    }
+}
+
+impl std::fmt::Display for ApprovalBatchNotFoundError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "Pending approval batch '{}' not found", self.batch_id)
+    }
+}
+
+impl std::error::Error for ApprovalBatchNotFoundError {}
 
 pub(crate) struct InFlightApprovalGuard {
     set: Arc<Mutex<HashSet<String>>>,

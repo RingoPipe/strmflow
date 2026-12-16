@@ -2,6 +2,8 @@ import { render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import axe from 'axe-core';
 import { describe, expect, it, vi } from 'vitest';
+import { domainsForCompletedJobs } from '../../hooks/useAppDomains';
+import { pollActiveJobs, resetActiveJobsStore } from '../../stores/activeJobsStore';
 import { installFetchRouter, jsonResponse, makeApproval } from '../../test/fixtures';
 import { DeleteApprovalsModal } from './DeleteApprovalsModal';
 import { ToastViewport } from './ToastViewport';
@@ -281,15 +283,17 @@ describe('DeleteApprovalsModal', () => {
     expect(screen.getByTestId('toast-status-region')).toHaveTextContent('已忽略全部 2 条待办批次');
   });
 
-  it('supports selective download, ignore-all, and mute for oversized_meta batches', async () => {
+  it('supports selective async download, ignore-all, and mute for oversized_meta batches', async () => {
     const user = userEvent.setup();
     const onClose = vi.fn();
     const onRefreshApprovals = vi.fn().mockResolvedValue(undefined);
+    const onTriggerJobPoll = vi.fn();
 
     const calls = installFetchRouter({
-      'POST /api/approvals/meta-1/approve': () => ({
-        meta_downloaded: 1,
-        meta_oversize_skipped: 1,
+      'POST /api/approvals/meta-1/approve/start': () => ({
+        started: true,
+        job_id: 'job-meta-1',
+        message: '已启动「Anime」后台放行拉取超大元数据，可在顶部进度条查看实时进度或随时停止',
       }),
       'DELETE /api/approvals/meta-1': () => ({ ok: true }),
     });
@@ -327,6 +331,7 @@ describe('DeleteApprovalsModal', () => {
           approvals={[oversizedBatch]}
           onClose={onClose}
           onRefreshApprovals={onRefreshApprovals}
+          onTriggerJobPoll={onTriggerJobPoll}
         />
       </>
     );
@@ -341,15 +346,20 @@ describe('DeleteApprovalsModal', () => {
     await user.click(enabledPullBtn);
 
     await waitFor(() => {
-      expect(onRefreshApprovals).toHaveBeenCalledTimes(1);
+      expect(onTriggerJobPoll).toHaveBeenCalledTimes(1);
     });
     expect(calls[0].method).toBe('POST');
-    expect(calls[0].url).toBe('/api/approvals/meta-1/approve');
+    expect(calls[0].url).toBe('/api/approvals/meta-1/approve/start');
     expect(calls[0].body).toEqual({ selected_keys: ['f-1'] });
+    expect(onRefreshApprovals).not.toHaveBeenCalled();
+    expect(screen.getByTestId('toast-status-region')).toHaveTextContent(
+      '已启动「Anime」后台放行拉取超大元数据'
+    );
+    expect(within(dialog).getByRole('button', { name: '关闭' })).toBeEnabled();
 
     await user.click(within(dialog).getByRole('button', { name: '不再提醒' }));
     await waitFor(() => {
-      expect(onRefreshApprovals).toHaveBeenCalledTimes(2);
+      expect(onRefreshApprovals).toHaveBeenCalledTimes(1);
     });
     expect(calls[1].method).toBe('DELETE');
     expect(calls[1].url).toBe('/api/approvals/meta-1?mute=true');
@@ -411,5 +421,138 @@ describe('DeleteApprovalsModal', () => {
 
     await user.click(within(dialog).getByLabelText(/取消全选 \(2 项\)/));
     expect(within(dialog).getByRole('button', { name: '拉取所选 (0)' })).toBeDisabled();
+  });
+
+  it('refreshes approvals when a background oversized approval finishes before GET /api/jobs/active observes it', async () => {
+    resetActiveJobsStore();
+    const user = userEvent.setup();
+    const onRefreshApprovals = vi.fn().mockResolvedValue(undefined);
+
+    installFetchRouter({
+      'POST /api/approvals/meta-fast/approve/start': () => ({
+        started: true,
+        job_id: 'job-meta-fast',
+        message: '已启动「FastAnime」后台放行拉取超大元数据',
+      }),
+      'GET /api/jobs/active': () => [],
+    });
+
+    const oversizedBatch = makeApproval({
+      id: 'meta-fast',
+      kind: 'oversized_meta',
+      task_name: 'FastAnime',
+      reason: '发现 1 个超限元数据',
+      delete_strm_paths: [],
+      delete_folder_paths: [],
+      oversized_meta_items: [
+        {
+          item_key: 'f-fast',
+          rel_path: 'Show/fast.mka',
+          dst_path: '/E/FastAnime/Show/fast.mka',
+          file_size: 120 * 1024 * 1024,
+          limit_mb: 100,
+        },
+      ],
+    });
+
+    render(
+      <>
+        <ToastViewport />
+        <DeleteApprovalsModal
+          open
+          approvals={[oversizedBatch]}
+          onClose={vi.fn()}
+          onRefreshApprovals={onRefreshApprovals}
+          onTriggerJobPoll={() => {
+            void pollActiveJobs({
+              onCompletedJobs: (kinds) => {
+                if (domainsForCompletedJobs(kinds).includes('approvals')) {
+                  void onRefreshApprovals();
+                }
+              },
+            });
+          }}
+        />
+      </>
+    );
+
+    const dialog = await screen.findByRole('dialog', { name: '超大元数据待办 (1)' });
+    await user.click(within(dialog).getByText('Show/fast.mka'));
+    await user.click(within(dialog).getByRole('button', { name: '拉取所选 (1)' }));
+
+    await waitFor(() => {
+      expect(onRefreshApprovals).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  it('does not leak job tracking when unmounted or session resets while startApproveBatch is in flight', async () => {
+    resetActiveJobsStore();
+    const user = userEvent.setup();
+    const onTriggerJobPoll = vi.fn();
+
+    let resolveStart!: (value: { started: boolean; job_id: string; message: string }) => void;
+    const pendingStart = new Promise<{ started: boolean; job_id: string; message: string }>(
+      (resolve) => {
+        resolveStart = resolve;
+      }
+    );
+
+    installFetchRouter({
+      'POST /api/approvals/meta-stale/approve/start': () => pendingStart,
+      'GET /api/jobs/active': () => [],
+    });
+
+    const oversizedBatch = makeApproval({
+      id: 'meta-stale',
+      kind: 'oversized_meta',
+      task_name: 'StaleAnime',
+      reason: '发现 1 个超限元数据',
+      delete_strm_paths: [],
+      delete_folder_paths: [],
+      oversized_meta_items: [
+        {
+          item_key: 'f-stale',
+          rel_path: 'Show/stale.mka',
+          dst_path: '/E/StaleAnime/Show/stale.mka',
+          file_size: 120 * 1024 * 1024,
+          limit_mb: 100,
+        },
+      ],
+    });
+
+    const { unmount } = render(
+      <>
+        <ToastViewport />
+        <DeleteApprovalsModal
+          open
+          approvals={[oversizedBatch]}
+          onClose={vi.fn()}
+          onRefreshApprovals={vi.fn().mockResolvedValue(undefined)}
+          onTriggerJobPoll={onTriggerJobPoll}
+        />
+      </>
+    );
+
+    const dialog = await screen.findByRole('dialog', { name: '超大元数据待办 (1)' });
+    await user.click(within(dialog).getByText('Show/stale.mka'));
+    await user.click(within(dialog).getByRole('button', { name: '拉取所选 (1)' }));
+
+    // Simulate logout/401 clearing activeJobsStore and unmounting the modal mid-flight
+    resetActiveJobsStore();
+    unmount();
+
+    resolveStart({
+      started: true,
+      job_id: 'job-stale-session',
+      message: '已启动后台任务',
+    });
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(onTriggerJobPoll).not.toHaveBeenCalled();
+
+    const onCompletedJobs = vi.fn();
+    await pollActiveJobs({ onCompletedJobs });
+    expect(onCompletedJobs).not.toHaveBeenCalled();
   });
 });

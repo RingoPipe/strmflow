@@ -983,7 +983,7 @@ export function TelegramTemplateStudioModal({
                                 applyEditAtCursor({ insert: v.token });
                                 setShowVarMenu(false);
                               }}
-                              className="flex w-full cursor-pointer items-start justify-between gap-2 rounded-lg px-2 py-1.5 text-left outline-none data-[highlighted]:bg-surface-subtle hover:bg-surface-subtle transition-colors"
+                              className="flex w-full items-start justify-between gap-2 rounded-lg px-2 py-1.5 text-left data-[highlighted]:bg-surface-subtle hover:bg-surface-subtle transition-colors"
                             >
                               <div className="min-w-0">
                                 <div className="text-xs font-medium text-ink-primary">
