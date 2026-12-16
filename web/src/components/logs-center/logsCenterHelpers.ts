@@ -26,39 +26,39 @@ export const EXECUTION_MODE_BADGE_MAP: Record<string, { label: string; cls: stri
   oversized_meta_approved: { label: '超大元数据放行', cls: NEUTRAL_MODE_CLS },
   FileManagerSaveContent: {
     label: '文件管理保存',
-    cls: 'bg-teal-50 dark:bg-teal-950/60 text-teal-700 dark:text-teal-400 border-teal-200/70 dark:border-teal-900',
+    cls: 'bg-surface-info text-ink-info border-border-info',
   },
   FileManagerRename: {
     label: '文件管理重命名',
-    cls: 'bg-teal-50 dark:bg-teal-950/60 text-teal-700 dark:text-teal-400 border-teal-200/70 dark:border-teal-900',
+    cls: 'bg-surface-info text-ink-info border-border-info',
   },
   FileManagerBatchRename: {
     label: '文件管理批量重命名',
-    cls: 'bg-teal-50 dark:bg-teal-950/60 text-teal-700 dark:text-teal-400 border-teal-200/70 dark:border-teal-900',
+    cls: 'bg-surface-info text-ink-info border-border-info',
   },
   FileManagerUpload: {
     label: '文件管理上传',
-    cls: 'bg-teal-50 dark:bg-teal-950/60 text-teal-700 dark:text-teal-400 border-teal-200/70 dark:border-teal-900',
+    cls: 'bg-surface-info text-ink-info border-border-info',
   },
   FileManagerMkdir: {
     label: '文件管理建目录',
-    cls: 'bg-teal-50 dark:bg-teal-950/60 text-teal-700 dark:text-teal-400 border-teal-200/70 dark:border-teal-900',
+    cls: 'bg-surface-info text-ink-info border-border-info',
   },
   FileManagerDelete: {
     label: '文件管理删除',
-    cls: 'bg-rose-50 dark:bg-rose-950/60 text-rose-700 dark:text-rose-400 border-rose-200/70 dark:border-rose-900',
+    cls: 'bg-surface-danger text-ink-danger border-border-danger',
   },
   FileManagerMove: {
     label: '文件管理移动',
-    cls: 'bg-teal-50 dark:bg-teal-950/60 text-teal-700 dark:text-teal-400 border-teal-200/70 dark:border-teal-900',
+    cls: 'bg-surface-info text-ink-info border-border-info',
   },
   FileManagerTransfer: {
     label: '文件管理传输',
-    cls: 'bg-teal-50 dark:bg-teal-950/60 text-teal-700 dark:text-teal-400 border-teal-200/70 dark:border-teal-900',
+    cls: 'bg-surface-info text-ink-info border-border-info',
   },
   FileManagerMoveDelete: {
     label: '文件管理移出清理',
-    cls: 'bg-rose-50 dark:bg-rose-950/60 text-rose-700 dark:text-rose-400 border-rose-200/70 dark:border-rose-900',
+    cls: 'bg-surface-danger text-ink-danger border-border-danger',
   },
 };
 

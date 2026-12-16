@@ -47,7 +47,7 @@ export function OAuthScopeReauthSection({
           </p>
         </div>
         {editPermsChanged && (
-          <span className="rounded-full bg-amber-100 dark:bg-amber-950/70 px-2 py-0.5 text-[11px] font-medium text-amber-800 dark:text-amber-300">
+          <span className="rounded-full bg-surface-warning px-2 py-0.5 text-[11px] font-medium text-ink-warning">
             权限已变更 · 需重新授权
           </span>
         )}

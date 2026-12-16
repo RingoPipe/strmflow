@@ -79,9 +79,9 @@ export function WorkflowRunsPanel({
                 <span
                   className={`rounded px-1.5 py-0.5 font-mono text-[10px] ${
                     nr.status === 'success'
-                      ? 'bg-emerald-50 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300'
+                      ? 'bg-surface-success text-ink-success'
                       : nr.status === 'failed'
-                        ? 'bg-rose-50 text-rose-700 dark:bg-rose-950/60 dark:text-rose-300'
+                        ? 'bg-surface-danger text-ink-danger'
                         : 'bg-slate-200/70 text-ink-muted dark:bg-zinc-800'
                   }`}
                 >

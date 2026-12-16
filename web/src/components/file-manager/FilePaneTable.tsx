@@ -217,7 +217,7 @@ export function FilePaneTable({ ctrl }: { ctrl: FilePaneController }) {
               </div>
             ) : isMissingRoot && activeMedium ? (
               <div className="py-10 px-4 text-center space-y-3">
-                <div className="mx-auto flex h-10 w-10 items-center justify-center rounded-xl bg-amber-50 dark:bg-amber-950/50 border border-amber-200/80 dark:border-amber-800/60 text-amber-600 dark:text-amber-400">
+                <div className="mx-auto flex h-10 w-10 items-center justify-center rounded-xl bg-surface-warning border border-border-warning text-ink-warning">
                   <FolderPlus className="h-5 w-5" />
                 </div>
                 <div className="text-sm font-semibold text-ink-primary">本地目录尚未创建</div>
@@ -403,7 +403,7 @@ export function FilePaneTable({ ctrl }: { ctrl: FilePaneController }) {
                 <tr>
                   <td colSpan={compact ? 4 : 5} className="py-12 px-4 text-center">
                     <div className="mx-auto max-w-md space-y-3">
-                      <div className="mx-auto flex h-10 w-10 items-center justify-center rounded-xl bg-amber-50 dark:bg-amber-950/50 border border-amber-200/80 dark:border-amber-800/60 text-amber-600 dark:text-amber-400">
+                      <div className="mx-auto flex h-10 w-10 items-center justify-center rounded-xl bg-surface-warning border border-border-warning text-ink-warning">
                         <FolderPlus className="h-5 w-5" />
                       </div>
                       <div className="space-y-1">
@@ -449,7 +449,7 @@ export function FilePaneTable({ ctrl }: { ctrl: FilePaneController }) {
                 <tr>
                   <td colSpan={compact ? 4 : 5} className="py-12 px-4 text-center">
                     <div className="mx-auto max-w-md space-y-2.5">
-                      <div className="mx-auto flex h-9 w-9 items-center justify-center rounded-xl bg-red-50 dark:bg-red-950/50 text-red-500 dark:text-red-400">
+                      <div className="mx-auto flex h-9 w-9 items-center justify-center rounded-xl bg-surface-danger text-ink-danger">
                         <AlertCircle className="h-4.5 w-4.5" />
                       </div>
                       <div className="text-xs text-slate-600 dark:text-zinc-300">

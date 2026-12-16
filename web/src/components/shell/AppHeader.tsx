@@ -75,7 +75,7 @@ export const AppHeader = memo(function AppHeader({
   const subTitle = usePageSubTitle();
   const [themeMenuOpen, setThemeMenuOpen] = useState(false);
   const themeMenuRef = useRef<HTMLDivElement>(null);
-  const activeTheme: ThemeId = theme ?? (dark ? 'carbon-dark' : 'fog-light');
+  const activeTheme: ThemeId = theme ?? (dark ? 'soft-graphite' : 'fog-light');
   const activePreset = getThemePreset(activeTheme);
 
   useEffect(() => {
