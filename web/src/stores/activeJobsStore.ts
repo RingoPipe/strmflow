@@ -135,6 +135,27 @@ export async function pollActiveJobs(options: {
   }
 }
 
+export function trackStartedJob(job: {
+  id: string;
+  kind: string;
+  targetName: string;
+  actionLabel: string;
+  state?: ActiveJob['state'];
+}): void {
+  if (!job.id) {
+    return;
+  }
+  reqSeq += 1;
+  if (!prevActiveJobsMap.has(job.id)) {
+    prevActiveJobsMap.set(job.id, {
+      kind: job.kind,
+      targetName: job.targetName,
+      actionLabel: job.actionLabel,
+      state: job.state ?? 'running',
+    });
+  }
+}
+
 export function setActiveJobsSnapshot(jobs: ActiveJob[]): string[] {
   return applyJobsSnapshot(jobs);
 }

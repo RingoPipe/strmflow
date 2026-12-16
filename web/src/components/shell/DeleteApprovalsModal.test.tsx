@@ -2,6 +2,8 @@ import { render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import axe from 'axe-core';
 import { describe, expect, it, vi } from 'vitest';
+import { domainsForCompletedJobs } from '../../hooks/useAppDomains';
+import { pollActiveJobs, resetActiveJobsStore } from '../../stores/activeJobsStore';
 import { installFetchRouter, jsonResponse, makeApproval } from '../../test/fixtures';
 import { DeleteApprovalsModal } from './DeleteApprovalsModal';
 import { ToastViewport } from './ToastViewport';
@@ -419,5 +421,67 @@ describe('DeleteApprovalsModal', () => {
 
     await user.click(within(dialog).getByLabelText(/取消全选 \(2 项\)/));
     expect(within(dialog).getByRole('button', { name: '拉取所选 (0)' })).toBeDisabled();
+  });
+
+  it('refreshes approvals when a background oversized approval finishes before GET /api/jobs/active observes it', async () => {
+    resetActiveJobsStore();
+    const user = userEvent.setup();
+    const onRefreshApprovals = vi.fn().mockResolvedValue(undefined);
+
+    installFetchRouter({
+      'POST /api/approvals/meta-fast/approve/start': () => ({
+        started: true,
+        job_id: 'job-meta-fast',
+        message: '已启动「FastAnime」后台放行拉取超大元数据',
+      }),
+      'GET /api/jobs/active': () => [],
+    });
+
+    const oversizedBatch = makeApproval({
+      id: 'meta-fast',
+      kind: 'oversized_meta',
+      task_name: 'FastAnime',
+      reason: '发现 1 个超限元数据',
+      delete_strm_paths: [],
+      delete_folder_paths: [],
+      oversized_meta_items: [
+        {
+          item_key: 'f-fast',
+          rel_path: 'Show/fast.mka',
+          dst_path: '/E/FastAnime/Show/fast.mka',
+          file_size: 120 * 1024 * 1024,
+          limit_mb: 100,
+        },
+      ],
+    });
+
+    render(
+      <>
+        <ToastViewport />
+        <DeleteApprovalsModal
+          open
+          approvals={[oversizedBatch]}
+          onClose={vi.fn()}
+          onRefreshApprovals={onRefreshApprovals}
+          onTriggerJobPoll={() => {
+            void pollActiveJobs({
+              onCompletedJobs: (kinds) => {
+                if (domainsForCompletedJobs(kinds).includes('approvals')) {
+                  void onRefreshApprovals();
+                }
+              },
+            });
+          }}
+        />
+      </>
+    );
+
+    const dialog = await screen.findByRole('dialog', { name: '超大元数据待办 (1)' });
+    await user.click(within(dialog).getByText('Show/fast.mka'));
+    await user.click(within(dialog).getByRole('button', { name: '拉取所选 (1)' }));
+
+    await waitFor(() => {
+      expect(onRefreshApprovals).toHaveBeenCalledTimes(1);
+    });
   });
 });

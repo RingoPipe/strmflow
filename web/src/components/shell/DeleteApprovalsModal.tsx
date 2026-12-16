@@ -2,6 +2,7 @@ import { memo, useMemo, useState } from 'react';
 import type { PendingApprovalBatch } from '../../types';
 import { tasksApi } from '../../api/tasks';
 import { getErrorMessage } from '../../utils/error';
+import { trackStartedJob } from '../../stores/activeJobsStore';
 import { notify } from '../../stores/toastStore';
 import { Modal, btnDangerCls, btnPrimaryCls, btnSecondaryCls } from '../UiPrimitives';
 
@@ -167,6 +168,14 @@ export const DeleteApprovalsModal = memo(function DeleteApprovalsModal({
                           setApprovalBusyId(b.id);
                           try {
                             const rep = await tasksApi.startApproveBatch(b.id, selectedKeys);
+                            if (rep.started && rep.job_id) {
+                              trackStartedJob({
+                                id: rep.job_id,
+                                kind: 'approval_execute',
+                                targetName: b.task_name,
+                                actionLabel: '放行拉取超大元数据',
+                              });
+                            }
                             notify(
                               'info',
                               rep.message ||
