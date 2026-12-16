@@ -237,6 +237,9 @@ export interface StrmDefaultsConfig {
   default_upload_whitelist: string;
   default_exclude_keywords: string;
   default_min_video_size_mb: number;
+  default_max_meta_size_mb?: number;
+  default_oversized_meta_approval_enabled?: boolean;
+  default_circuit_breaker_enabled?: boolean;
 }
 
 export interface FileManagerRoot {

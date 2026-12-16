@@ -183,7 +183,7 @@ describe('App auth gate, SSE connection, logout, and circuit-breaker approvals',
     );
 
     // Pending approval badge appears in header
-    const badgeBtn = await screen.findByRole('button', { name: /待确认删除/ });
+    const badgeBtn = await screen.findByRole('button', { name: /待办审批/ });
     expect(badgeBtn).toHaveTextContent('2');
     await user.click(badgeBtn);
 
@@ -211,7 +211,7 @@ describe('App auth gate, SSE connection, logout, and circuit-breaker approvals',
         true
       );
     });
-    expect(await screen.findByText('暂无待确认的删除批次')).toBeInTheDocument();
+    expect(await screen.findByText('暂无待处理的审批批次')).toBeInTheDocument();
   });
 
   it('closes SSE, resets stores, shows LoginGate on mid-session 401, and restores workspace after re-login', async () => {
@@ -314,7 +314,7 @@ describe('App auth gate, SSE connection, logout, and circuit-breaker approvals',
       </ConfirmProvider>
     );
 
-    const badgeBtn = await screen.findByRole('button', { name: /待确认删除/ });
+    const badgeBtn = await screen.findByRole('button', { name: /待办审批/ });
     await user.click(badgeBtn);
     expect(await screen.findByText('超限保护')).toBeInTheDocument();
 
@@ -335,7 +335,7 @@ describe('App auth gate, SSE connection, logout, and circuit-breaker approvals',
     // Subsequent valid request succeeds cleanly
     rejectWithCsrf = false;
     await user.click(screen.getByRole('button', { name: '放行执行' }));
-    expect(await screen.findByText('暂无待确认的删除批次')).toBeInTheDocument();
+    expect(await screen.findByText('暂无待处理的审批批次')).toBeInTheDocument();
   });
 
   it('transitions to LoginGate and closes SSE when a panel saveConfig request returns HTTP 401', async () => {
@@ -454,7 +454,7 @@ describe('App auth gate, SSE connection, logout, and circuit-breaker approvals',
     );
 
     expect(await screen.findByRole('heading', { level: 1, name: '仪表盘' })).toBeInTheDocument();
-    expect(await screen.findByRole('button', { name: /待确认删除/ })).toHaveTextContent('1');
+    expect(await screen.findByRole('button', { name: /待办审批/ })).toHaveTextContent('1');
     expect(screen.getByTestId('sse-log-count')).toHaveTextContent('1');
 
     act(() => {
@@ -480,14 +480,14 @@ describe('App auth gate, SSE connection, logout, and circuit-breaker approvals',
     });
     expect(screen.getByRole('heading', { level: 1, name: 'StrmFlow 登录' })).toBeInTheDocument();
     expect(screen.getByRole('button', { name: '登录中...' })).toBeDisabled();
-    expect(screen.queryByRole('button', { name: /待确认删除/ })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /待办审批/ })).not.toBeInTheDocument();
 
     resolveReloginConfig!(
       makeConfig({ auth: { enabled: true, username: 'admin', password: '', api_token: '' } })
     );
 
     expect(await screen.findByRole('heading', { level: 1, name: '仪表盘' })).toBeInTheDocument();
-    expect(screen.queryByRole('button', { name: /待确认删除/ })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /待办审批/ })).not.toBeInTheDocument();
     expect(screen.getByTestId('sse-log-count')).toHaveTextContent('0');
   });
 
@@ -553,7 +553,7 @@ describe('App auth gate, SSE connection, logout, and circuit-breaker approvals',
     );
 
     expect(await screen.findByRole('heading', { level: 1, name: '仪表盘' })).toBeInTheDocument();
-    expect(await screen.findByRole('button', { name: /待确认删除/ })).toHaveTextContent('1');
+    expect(await screen.findByRole('button', { name: /待办审批/ })).toHaveTextContent('1');
     expect(screen.getByTestId('sse-log-count')).toHaveTextContent('1');
 
     act(() => {
@@ -587,7 +587,7 @@ describe('App auth gate, SSE connection, logout, and circuit-breaker approvals',
     );
 
     expect(await screen.findByRole('heading', { level: 1, name: '同步任务' })).toBeInTheDocument();
-    expect(screen.queryByRole('button', { name: /待确认删除/ })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /待办审批/ })).not.toBeInTheDocument();
     expect(screen.getByTestId('sse-log-count')).toHaveTextContent('0');
   });
 

@@ -289,7 +289,7 @@ function AppShell() {
     [refreshDomains]
   );
   const refreshApprovalsDomain = useCallback(
-    () => refreshDomains(['approvals', 'overview']),
+    () => refreshDomains(['approvals', 'overview', 'tasks']),
     [refreshDomains]
   );
 

@@ -143,12 +143,16 @@ export function useTaskEditor({
           const rep = outcome.stats;
           setReport(rep);
           setReportCtx({ task: current.task, mode: current.mode, dryRun: current.dryRun });
-          const skipSuffix =
-            (rep.duplicate_conflicts_skipped ?? 0) > 0
-              ? `，跳过重名冲突 ${rep.duplicate_conflicts_skipped}`
-              : '';
+          const skipParts: string[] = [];
+          if ((rep.duplicate_conflicts_skipped ?? 0) > 0) {
+            skipParts.push(`跳过重名冲突 ${rep.duplicate_conflicts_skipped}`);
+          }
+          if ((rep.meta_oversize_skipped ?? 0) > 0) {
+            skipParts.push(`跳过超大元数据 ${rep.meta_oversize_skipped}`);
+          }
+          const skipSuffix = skipParts.length > 0 ? `，${skipParts.join('，')}` : '';
           callbacksRef.current.notify(
-            (rep.duplicate_conflicts_skipped ?? 0) > 0 ? 'info' : 'success',
+            skipParts.length > 0 ? 'info' : 'success',
             `${current.task.name}: +${rep.strm_created} / -${rep.strm_deleted}${skipSuffix} (${rep.duration_ms}ms)`
           );
         } else if (outcome.status === 'failed') {

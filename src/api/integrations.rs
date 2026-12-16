@@ -1459,6 +1459,8 @@ mod manual_refresh_path_tests {
             download_missing_meta: true,
             meta_download_source: MetaDownloadSource::DriveApi,
             meta_exts: ".nfo;.jpg;.ass;.srt".into(),
+            max_meta_size_mb: 100,
+            oversized_meta_approval_enabled: true,
             conflict_policy: MetaConflictPolicy::KeepLocal,
             local_only_policy: MetaLocalOnlyPolicy::KeepLocal,
             upload_meta_whitelist: ".nfo;.ass".into(),

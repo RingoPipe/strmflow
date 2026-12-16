@@ -181,6 +181,11 @@ export function ExecutionBatchesTab({
                           -{st.strm_deleted.toLocaleString()} 删除
                         </span>
                       )}
+                      {(st.meta_oversize_skipped ?? 0) > 0 && (
+                        <MetaTag className="border-border-warning bg-surface-warning text-ink-warning">
+                          超大跳过 {st.meta_oversize_skipped}
+                        </MetaTag>
+                      )}
                       {(st.errors?.length ?? 0) > 0 && (
                         <MetaTag className="border-border-danger bg-surface-danger text-ink-danger">
                           异常 {st.errors.length}
@@ -304,6 +309,11 @@ export function ExecutionBatchesTab({
                           )}
                           {st.duplicate_siblings_spared > 0 && (
                             <MetaTag>同名保护×{st.duplicate_siblings_spared}</MetaTag>
+                          )}
+                          {(st.meta_oversize_skipped ?? 0) > 0 && (
+                            <MetaTag className="border-border-warning bg-surface-warning text-ink-warning">
+                              超大跳过 {st.meta_oversize_skipped}
+                            </MetaTag>
                           )}
                           {(st.errors?.length ?? 0) > 0 && (
                             <MetaTag className="border-border-danger bg-surface-danger text-ink-danger">

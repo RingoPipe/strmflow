@@ -77,10 +77,24 @@ function buildAttentionItems({
   const items: AttentionItem[] = [];
 
   if (approvals.length > 0) {
+    const oversizedCount = approvals.filter((b) => b.kind === 'oversized_meta').length;
+    const deleteCount = approvals.length - oversizedCount;
+    const title =
+      oversizedCount > 0 && deleteCount > 0
+        ? '待办审批处理'
+        : oversizedCount > 0
+          ? '超大元数据待办审批'
+          : '防炸库熔断审批';
+    const detail =
+      oversizedCount > 0 && deleteCount > 0
+        ? `${deleteCount} 个熔断删除 · ${oversizedCount} 个超大元数据等待处理`
+        : oversizedCount > 0
+          ? `${oversizedCount} 个超大元数据批次等待勾选拉取或忽略`
+          : `${deleteCount} 个熔断拦截批次等待放行`;
     items.push({
       key: 'approvals',
-      title: '防炸库熔断审批',
-      detail: `${approvals.length} 个熔断拦截批次等待放行`,
+      title,
+      detail,
       tone: 'warn',
       onAction: () => {
         if (onOpenApprovalsModal) {

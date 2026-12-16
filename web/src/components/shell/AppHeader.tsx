@@ -138,12 +138,12 @@ export const AppHeader = memo(function AppHeader({
           {approvalCount > 0 && (
             <button
               type="button"
-              aria-label={`待确认删除 (${approvalCount})`}
+              aria-label={`待办审批 (${approvalCount})`}
               onClick={onOpenApprovalsModal}
               className="inline-flex items-center justify-center gap-1 sm:gap-1.5 min-h-[38px] min-w-[38px] sm:min-h-[44px] sm:min-w-[44px] lg:min-h-0 lg:min-w-0 lg:h-8 rounded-full border border-border-warning bg-surface-warning px-2 sm:px-3 text-xs leading-none font-medium text-ink-warning hover:bg-surface-warning-hover active:scale-[0.98] transition-[background-color,transform] duration-150"
             >
               <ShieldAlert className="h-3.5 w-3.5 shrink-0" />
-              <span className="hidden sm:inline">待确认删除</span>
+              <span className="hidden sm:inline">待办审批</span>
               <span className="rounded-full bg-surface-warning-solid text-white px-1.5 py-0.5 font-mono text-[10px] leading-none tabular-nums">
                 {approvalCount}
               </span>

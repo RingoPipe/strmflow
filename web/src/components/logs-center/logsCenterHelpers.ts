@@ -23,6 +23,7 @@ export const EXECUTION_MODE_BADGE_MAP: Record<string, { label: string; cls: stri
   full_local: { label: '本地全量', cls: NEUTRAL_MODE_CLS },
   TreeRebuildReconcile: { label: '重建目录树对齐', cls: NEUTRAL_MODE_CLS },
   delete_approved: { label: '熔断放行', cls: NEUTRAL_MODE_CLS },
+  oversized_meta_approved: { label: '超大元数据放行', cls: NEUTRAL_MODE_CLS },
   FileManagerSaveContent: {
     label: '文件管理保存',
     cls: 'bg-teal-50 dark:bg-teal-950/60 text-teal-700 dark:text-teal-400 border-teal-200/70 dark:border-teal-900',
@@ -76,6 +77,7 @@ export const EXECUTION_MODE_FILTER_OPTIONS: { value: string; label: string }[] =
   { value: 'full_local', label: '本地全量' },
   { value: 'TreeRebuildReconcile', label: '重建目录树对齐' },
   { value: 'delete_approved', label: '熔断放行' },
+  { value: 'oversized_meta_approved', label: '超大元数据放行' },
   { value: 'FileManagerSaveContent', label: '文件管理保存' },
   { value: 'FileManagerRename', label: '文件管理重命名' },
   { value: 'FileManagerBatchRename', label: '文件管理批量重命名' },
@@ -100,6 +102,7 @@ export function hasEffectiveChanges(st: SyncExecutionStats): boolean {
     st.meta_downloaded > 0 ||
     st.meta_uploaded > 0 ||
     st.meta_deleted_or_gc > 0 ||
+    (st.meta_oversize_skipped ?? 0) > 0 ||
     st.duplicate_siblings_spared > 0 ||
     st.wash_upgrades_refreshed > 0 ||
     st.circuit_breaker_triggered ||
