@@ -773,6 +773,7 @@ async fn test_http_reject_approval_batch_conflict_while_claimed() {
         reason: "oversized meta awaiting approval".into(),
         delete_strm_paths: Vec::new(),
         delete_folder_paths: Vec::new(),
+        delete_meta_paths: Vec::new(),
         oversized_meta_items: vec![PendingOversizedMetaItem {
             item_key: "big-http.nfo".into(),
             drive_id: task.drive_id.clone(),

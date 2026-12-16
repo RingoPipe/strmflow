@@ -2667,6 +2667,7 @@ mod tests {
             reason: "oversized meta awaiting approval".into(),
             delete_strm_paths: Vec::new(),
             delete_folder_paths: Vec::new(),
+            delete_meta_paths: Vec::new(),
             oversized_meta_items: vec![PendingOversizedMetaItem {
                 item_key: "big.nfo".into(),
                 drive_id: task.drive_id.clone(),
@@ -2691,6 +2692,7 @@ mod tests {
             reason: "delete circuit breaker awaiting approval".into(),
             delete_strm_paths: vec![strm_root.join("movie.strm").to_string_lossy().to_string()],
             delete_folder_paths: Vec::new(),
+            delete_meta_paths: Vec::new(),
             oversized_meta_items: Vec::new(),
         };
         db.save_pending_approval(&delete_batch).await.unwrap();
