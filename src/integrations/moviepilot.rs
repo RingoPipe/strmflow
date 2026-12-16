@@ -377,7 +377,7 @@ pub(crate) async fn recognize_media_fallback(
         .await
         .ok()?;
 
-    let timeout = Duration::from_secs(cfg.timeout_seconds.clamp(1, 10));
+    let timeout = recognize_timeout(cfg.timeout_seconds);
     let mut req = dispatcher
         .lan_client
         .get(&url)
@@ -444,6 +444,10 @@ pub(crate) async fn recognize_media_fallback(
     let parsed = parse_recognize_payload(&json)?;
     write_cached_moviepilot_recognize(dispatcher, cache_key, parsed.clone());
     Some(parsed)
+}
+
+fn recognize_timeout(timeout_seconds: u64) -> Duration {
+    Duration::from_secs(timeout_seconds.clamp(1, 15))
 }
 
 #[cfg(test)]
@@ -600,6 +604,16 @@ mod tests {
         );
 
         server.abort();
+    }
+
+    #[test]
+    fn test_recognize_timeout_clamps_to_configured_1_to_15_seconds() {
+        assert_eq!(recognize_timeout(0), Duration::from_secs(1));
+        assert_eq!(recognize_timeout(1), Duration::from_secs(1));
+        assert_eq!(recognize_timeout(10), Duration::from_secs(10));
+        assert_eq!(recognize_timeout(11), Duration::from_secs(11));
+        assert_eq!(recognize_timeout(15), Duration::from_secs(15));
+        assert_eq!(recognize_timeout(30), Duration::from_secs(15));
     }
 
     #[test]

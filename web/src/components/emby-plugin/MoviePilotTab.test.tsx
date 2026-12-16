@@ -204,6 +204,8 @@ describe('MoviePilotTab', () => {
     await user.click(clearKeyBtn);
     const pendingClearBtn = screen.getByRole('button', { name: '保存时清空' });
     expect(pendingClearBtn).toHaveAttribute('aria-pressed', 'true');
+    expect(pendingClearBtn.className).toContain('max-lg:min-h-[44px]');
+    expect(pendingClearBtn.className).toContain('focus-visible:outline-focus-ring-danger');
     expect(observed[observed.length - 1]).toMatchObject({
       api_key: '',
       clear_api_key: true,

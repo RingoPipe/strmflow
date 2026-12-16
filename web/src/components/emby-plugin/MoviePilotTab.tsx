@@ -9,6 +9,7 @@ import {
   Panel,
   SegmentedControl,
   Switch,
+  btnDangerToolbarCls,
   btnSecondaryCls,
   inputCls,
 } from '../UiPrimitives';
@@ -252,11 +253,7 @@ export function MoviePilotTab({
                     clear_api_key: !mpCfg.clear_api_key,
                   })
                 }
-                className={
-                  mpCfg.clear_api_key
-                    ? 'inline-flex items-center justify-center gap-1.5 min-h-[34px] rounded-lg border border-border-danger bg-surface-danger px-3 py-1.5 text-xs font-medium text-ink-danger hover:bg-surface-danger-hover transition-colors shrink-0'
-                    : btnSecondaryCls
-                }
+                className={mpCfg.clear_api_key ? btnDangerToolbarCls : btnSecondaryCls}
               >
                 {mpCfg.clear_api_key ? '保存时清空' : '清空密钥'}
               </button>
