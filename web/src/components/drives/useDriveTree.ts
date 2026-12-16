@@ -14,6 +14,24 @@ import { useCloudTreeBrowser } from '../shared/useCloudTreeBrowser';
 import { useDriveDedupe } from './useDriveDedupe';
 import { useDriveJobs } from './useDriveJobs';
 
+export function createDefaultNewDrive(defaultAccountId = '') {
+  return {
+    drive_id: '',
+    account_id: defaultAccountId,
+    watch_account_id: '',
+    drive_name: '',
+    remark: '',
+    is_team_drive: true,
+  };
+}
+
+export function createDefaultImportForm(defaultAccountId = '') {
+  return {
+    sqlite_path: '',
+    account_id: defaultAccountId,
+  };
+}
+
 export interface UseDriveTreeParams {
   drives: DriveRecord[];
   accounts: GoogleAccount[];
@@ -60,18 +78,37 @@ export function useDriveTree({
   } | null>(null);
   const [savingEdit, setSavingEdit] = useState(false);
 
-  const [newDrive, setNewDrive] = useState({
-    drive_id: '',
-    account_id: accounts[0]?.id || '',
-    watch_account_id: '',
-    drive_name: '',
-    remark: '',
-    is_team_drive: true,
-  });
-  const [importForm, setImportForm] = useState({
-    sqlite_path: '',
-    account_id: accounts[0]?.id || '',
-  });
+  const defaultAccountId = accounts[0]?.id || '';
+  const [newDrive, setNewDrive] = useState(() => createDefaultNewDrive(defaultAccountId));
+  const [importForm, setImportForm] = useState(() => createDefaultImportForm(defaultAccountId));
+
+  const resetNewDrive = () => {
+    setNewDrive(createDefaultNewDrive(accounts[0]?.id || ''));
+  };
+
+  const resetImportForm = () => {
+    setImportForm(createDefaultImportForm(accounts[0]?.id || ''));
+  };
+
+  const openAddDriveModal = () => {
+    resetNewDrive();
+    setShowAddModal(true);
+  };
+
+  const closeAddDriveModal = () => {
+    setShowAddModal(false);
+    resetNewDrive();
+  };
+
+  const openImportBenchDbModal = () => {
+    resetImportForm();
+    setShowImportModal(true);
+  };
+
+  const closeImportBenchDbModal = () => {
+    setShowImportModal(false);
+    resetImportForm();
+  };
 
   const { triggerNow: triggerJobPoll, schedulePoll: scheduleJobPoll } =
     useJobPollTrigger(onTriggerJobPoll);
@@ -170,8 +207,14 @@ export function useDriveTree({
     setSavingEdit,
     newDrive,
     setNewDrive,
+    resetNewDrive,
+    openAddDriveModal,
+    closeAddDriveModal,
     importForm,
     setImportForm,
+    resetImportForm,
+    openImportBenchDbModal,
+    closeImportBenchDbModal,
     browserDriveId,
     setBrowserDriveId,
     currentPath,
