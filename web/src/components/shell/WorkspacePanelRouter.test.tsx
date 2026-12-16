@@ -390,7 +390,9 @@ describe('WorkspacePanelRouter', () => {
     for (const c of cases) {
       c.spy.mockClear();
       rerender(<WorkspacePanelRouter {...baseProps} activeTab={c.tab} />);
-      expect(await screen.findByTestId(c.testId)).toBeInTheDocument();
+      const panelEl = await screen.findByTestId(c.testId);
+      expect(panelEl).toBeInTheDocument();
+      expect(panelEl.parentElement).toHaveClass('animate-view-enter');
       expect(c.spy).toHaveBeenCalledTimes(1);
       expect(c.spy.mock.calls[0][0]).toEqual(c.expectedProps);
     }

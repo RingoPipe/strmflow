@@ -19,6 +19,7 @@ import {
 } from '../accountFilters';
 import { useActiveJobPolling } from '../useActiveJobPolling';
 import { getErrorMessage } from '../../../utils/error';
+import { prefersReducedMotion } from '../../../utils/motion';
 
 interface FreeGroupItem {
   email: string;
@@ -277,7 +278,10 @@ export function useSaCleanupState({
       scrollTimerRef.current = window.setTimeout(() => {
         scrollTimerRef.current = null;
         if (typeof resultRef.current?.scrollIntoView === 'function') {
-          resultRef.current.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+          resultRef.current.scrollIntoView({
+            behavior: prefersReducedMotion() ? 'auto' : 'smooth',
+            block: 'nearest',
+          });
         }
       }, 60);
       if (dryRun) {
