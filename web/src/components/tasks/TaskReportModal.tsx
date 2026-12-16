@@ -8,6 +8,7 @@ import type {
 } from '../../types';
 import {
   Modal,
+  PathDisplay,
   ScrollableRegion,
   btnPrimaryCls,
   btnSecondaryCls,
@@ -196,12 +197,12 @@ export function TaskReportModal({
                           ? `同名文件夹 ×${g.duplicate_count}`
                           : `同名文件 ×${g.duplicate_count}`}
                       </span>
-                      <span
-                        className="font-mono text-[11px] font-medium text-slate-800 dark:text-zinc-200 truncate"
-                        title={g.conflict_target}
-                      >
-                        {g.conflict_target}
-                      </span>
+                      <div className="min-w-0 flex-1">
+                        <PathDisplay
+                          value={g.conflict_target}
+                          className="text-[11px] font-medium text-ink-primary"
+                        />
+                      </div>
                     </div>
                     <span className="text-[11px] text-ink-muted shrink-0">
                       影响 {g.items.length} 个 STRM
@@ -211,11 +212,14 @@ export function TaskReportModal({
                     {g.items.map((item, idx) => (
                       <div
                         key={`${item.rel_path}-${idx}`}
-                        className="flex items-center justify-between gap-2 text-[11px] font-mono text-slate-600 dark:text-zinc-300"
+                        className="flex items-center justify-between gap-2 text-[11px] font-mono text-ink-secondary"
                       >
-                        <span className="truncate" title={item.rel_path}>
-                          {item.rel_path}
-                        </span>
+                        <div className="min-w-0 flex-1">
+                          <PathDisplay
+                            value={item.rel_path}
+                            className="text-[11px] text-ink-secondary"
+                          />
+                        </div>
                         <span className="shrink-0 text-[10px] font-sans text-ink-muted">
                           {item.skipped ? '已跳过' : '已强制生成'}
                         </span>
@@ -251,12 +255,9 @@ export function TaskReportModal({
                   key={`${item.rel_path}-${idx}`}
                   className="flex items-center justify-between gap-2 px-3 py-1.5 text-[11px] font-mono"
                 >
-                  <span
-                    className="truncate text-slate-700 dark:text-zinc-200"
-                    title={item.rel_path}
-                  >
-                    {item.rel_path}
-                  </span>
+                  <div className="min-w-0 flex-1">
+                    <PathDisplay value={item.rel_path} className="text-[11px] text-ink-primary" />
+                  </div>
                   <span className="shrink-0 text-amber-700 dark:text-amber-300 tabular-nums">
                     {formatMetaSize(item.file_size)} / 上限 {item.limit_mb} MB
                   </span>

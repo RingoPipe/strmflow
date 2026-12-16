@@ -3,6 +3,7 @@ import type { MediaActivityRecord } from '../../types';
 import { formatCompactTime } from '../../utils/format';
 import {
   MetaTag,
+  PathDisplay,
   SearchField,
   SkeletonListRows,
   StatusDotLabel,
@@ -157,8 +158,11 @@ export function MediaActivitiesTab({
                         <MetaTag>同步回收 {rec.meta_gc_count} 个孤儿元数据</MetaTag>
                       )}
                     </div>
-                    <div className="font-mono text-xs text-ink-muted truncate">
-                      {rec.rel_path || rec.file_name}
+                    <div className="min-w-0">
+                      <PathDisplay
+                        value={rec.rel_path || rec.file_name}
+                        className="text-xs text-ink-muted"
+                      />
                     </div>
                   </div>
 

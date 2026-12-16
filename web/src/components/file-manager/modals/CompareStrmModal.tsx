@@ -8,6 +8,7 @@ import {
   FieldSelect,
   FormField,
   Modal,
+  PathDisplay,
   TabPanel,
   UnderlineTabs,
   btnDangerCls,
@@ -281,9 +282,9 @@ export function CompareStrmModal({
                       key={m.node_id}
                       className="flex items-center justify-between gap-2 px-3.5 py-2 text-xs"
                     >
-                      <span className="truncate font-mono text-slate-700 dark:text-zinc-300">
-                        {m.rel_path}
-                      </span>
+                      <div className="min-w-0 flex-1">
+                        <PathDisplay value={m.rel_path} className="text-ink-primary" />
+                      </div>
                       <span className="font-mono text-ink-muted shrink-0">
                         {formatBytes(m.size)}
                       </span>
@@ -300,9 +301,9 @@ export function CompareStrmModal({
                     key={o.local_path}
                     className="flex items-center justify-between gap-2 px-3.5 py-2 text-xs"
                   >
-                    <span className="truncate font-mono text-slate-700 dark:text-zinc-300">
-                      {o.rel_path}
-                    </span>
+                    <div className="min-w-0 flex-1">
+                      <PathDisplay value={o.rel_path} className="text-ink-primary" />
+                    </div>
                     <span className="text-[11px] text-ink-danger shrink-0">仅本地存在</span>
                   </div>
                 ))

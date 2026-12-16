@@ -2,7 +2,7 @@ import React, { memo } from 'react';
 import { Download, Edit3, Eye, FolderOpen, MoreVertical, Trash2 } from 'lucide-react';
 import type { FmEntry } from '../../types';
 import { formatBytes } from '../../utils/format';
-import { Checkbox } from '../UiPrimitives';
+import { Checkbox, PathDisplay } from '../UiPrimitives';
 import { EntryIcon, formatUnixTime } from './fileManagerTypes';
 
 interface FilePaneRowViewFlags {
@@ -166,30 +166,29 @@ export const FilePaneRow = memo(function FilePaneRow({
             <EntryIcon kind={entry.media_kind} isDir={entry.is_dir} />
           </span>
           <span className="min-w-0 flex-1 overflow-hidden">
-            <span
-              className={`block truncate font-medium transition-colors ${
-                checked
-                  ? 'text-ink-primary'
-                  : 'text-ink-primary/90 group-hover/row:text-ink-primary'
-              }`}
-              title={`${entry.name}（双击或聚焦行按 Enter ${entry.is_dir ? '进入' : '预览'} · 右键更多操作）`}
-            >
-              {entry.name}
+            <span className="block min-w-0">
+              <PathDisplay
+                value={entry.name}
+                mono={false}
+                className={`font-medium transition-colors ${
+                  checked
+                    ? 'text-ink-primary'
+                    : 'text-ink-primary/90 group-hover/row:text-ink-primary'
+                }`}
+              />
             </span>
             {showGlobalPath && (
-              <span
-                className="block truncate text-[11px] font-mono text-ink-muted"
-                title={entry.path}
-              >
-                {entry.path}
+              <span className="block min-w-0">
+                <PathDisplay value={entry.path} className="text-[11px] text-ink-muted" />
               </span>
             )}
             {!showGlobalPath && entry.strm_target && (
-              <span
-                className="block truncate text-[11px] font-mono text-ink-success"
-                title={entry.strm_target}
-              >
-                → {entry.strm_target}
+              <span className="block min-w-0">
+                <PathDisplay
+                  value={entry.strm_target}
+                  prefix="→ "
+                  className="text-[11px] text-ink-success"
+                />
               </span>
             )}
           </span>
@@ -316,34 +315,45 @@ export const FilePaneMobileRow = memo(function FilePaneMobileRow({
         }
         wrapperClassName="-ml-1"
       />
-      <button
-        type="button"
-        onClick={() => onOpenEntry(entry)}
-        className="flex items-start gap-2.5 flex-1 min-w-0 text-left py-0.5"
-      >
-        <span className="mt-0.5 shrink-0" aria-hidden="true">
-          <EntryIcon kind={entry.media_kind} isDir={entry.is_dir} />
-        </span>
-        <span className="min-w-0 flex-1">
-          <span className="block text-[13.5px] font-medium text-ink-primary break-words leading-snug">
-            {entry.name}
+      <div className="flex-1 min-w-0">
+        <button
+          type="button"
+          onClick={() => onOpenEntry(entry)}
+          className="flex items-start gap-2.5 w-full min-w-0 text-left py-0.5"
+        >
+          <span className="mt-0.5 shrink-0" aria-hidden="true">
+            <EntryIcon kind={entry.media_kind} isDir={entry.is_dir} />
           </span>
-          <span className="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] font-mono text-ink-muted tabular-nums">
-            <span>{entry.is_dir ? '文件夹' : formatBytes(entry.size)}</span>
-            {entry.modified_time ? <span>{formatUnixTime(entry.modified_time)}</span> : null}
+          <span className="min-w-0 flex-1">
+            <span className="block text-[13.5px] font-medium text-ink-primary break-words leading-snug">
+              {entry.name}
+            </span>
+            <span className="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] font-mono text-ink-muted tabular-nums">
+              <span>{entry.is_dir ? '文件夹' : formatBytes(entry.size)}</span>
+              {entry.modified_time ? <span>{formatUnixTime(entry.modified_time)}</span> : null}
+            </span>
           </span>
-          {showGlobalPath && (
-            <span className="mt-0.5 block truncate text-[11px] font-mono text-ink-muted">
-              {entry.path}
-            </span>
-          )}
-          {!showGlobalPath && entry.strm_target && (
-            <span className="mt-0.5 block truncate text-[11px] font-mono text-ink-success">
-              → {entry.strm_target}
-            </span>
-          )}
-        </span>
-      </button>
+        </button>
+        {showGlobalPath && (
+          <div className="mt-0.5 pl-[26px] min-w-0">
+            <PathDisplay
+              value={entry.path}
+              stopPropagation
+              className="text-[11px] text-ink-muted"
+            />
+          </div>
+        )}
+        {!showGlobalPath && entry.strm_target && (
+          <div className="mt-0.5 pl-[26px] min-w-0">
+            <PathDisplay
+              value={entry.strm_target}
+              prefix="→ "
+              stopPropagation
+              className="text-[11px] text-ink-success"
+            />
+          </div>
+        )}
+      </div>
       <button
         type="button"
         data-ctx-menu-trigger="true"

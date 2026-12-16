@@ -1,5 +1,6 @@
 import type React from 'react';
 import { MoreHorizontal } from 'lucide-react';
+import { PathDisplay } from './PathDisplay';
 import { PopoverMenu, PopoverMenuItem, PopoverMenuSeparator } from './PopoverMenu';
 
 export interface MetaTagProps {
@@ -398,21 +399,27 @@ export function FormattedPath({ path, className = '' }: { path: string; classNam
   const normalized = path || '/';
   const idx = normalized.lastIndexOf('/');
   if (idx <= 0 || idx === normalized.length - 1) {
-    return <span className={`font-mono ${className}`.trim()}>{normalized}</span>;
+    return <PathDisplay value={normalized} className={className} />;
   }
   const parentParts = normalized.slice(0, idx).split('/');
   const leaf = normalized.slice(idx + 1);
   return (
-    <span className={`font-mono ${className}`.trim()}>
-      {parentParts.map((part, i) => (
-        <span key={`${part}-${i}`}>
-          {i > 0 && <span className="text-ink-subtle/60">/</span>}
-          <span className="text-ink-muted">{part}</span>
+    <PathDisplay value={normalized} className={className}>
+      <span className="inline-flex min-w-0 max-w-full items-baseline">
+        <span className="min-w-0 truncate" data-path-head="">
+          {parentParts.map((part, i) => (
+            <span key={`${part}-${i}`}>
+              {i > 0 && <span className="text-ink-subtle/60">/</span>}
+              <span className="text-ink-muted">{part}</span>
+            </span>
+          ))}
         </span>
-      ))}
-      <span className="text-ink-subtle/60">/</span>
-      <span className="text-ink-primary">{leaf}</span>
-    </span>
+        <span className="shrink-0 text-ink-subtle/60">/</span>
+        <span className="shrink-0 whitespace-nowrap text-ink-primary" data-path-tail="">
+          {leaf}
+        </span>
+      </span>
+    </PathDisplay>
   );
 }
 

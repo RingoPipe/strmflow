@@ -177,4 +177,29 @@ describe('CloudTreeBreadcrumbs and CloudDirTree', () => {
     const emptyCell = screen.getByText('当前目录无子文件夹');
     expect(emptyCell).toHaveAttribute('colspan', '2');
   });
+
+  it('reveals long CJK directory names via PathDisplay without toggling selection checkbox', async () => {
+    const user = userEvent.setup();
+    const onToggleSelect = vi.fn();
+    const longDirName = '[Sakurato] 葬送的芙莉莲 Sousou no Frieren [BDrip 1080p HEVC-10bit 收藏版]';
+
+    render(
+      <CloudDirTree
+        breadcrumbs={BREADCRUMBS}
+        onNavigateBreadcrumb={vi.fn()}
+        items={[{ id: 'dir-cjk', name: longDirName, is_dir: true }]}
+        isItemSelected={() => false}
+        onToggleSelect={onToggleSelect}
+        onEnterDir={vi.fn()}
+      />
+    );
+
+    const nameBtn = screen.getByRole('button', { name: longDirName });
+    await user.click(nameBtn);
+    expect(await screen.findByRole('tooltip')).toHaveTextContent(longDirName);
+    expect(onToggleSelect).not.toHaveBeenCalled();
+
+    await user.click(screen.getByRole('checkbox', { name: `选择 ${longDirName}` }));
+    expect(onToggleSelect).toHaveBeenCalledTimes(1);
+  });
 });
