@@ -983,7 +983,7 @@ mod docker_mock_socket_tests {
                     200,
                     serde_json::to_vec(&json!({ "Id": "sha256:pulledtarget0002" })).unwrap(),
                 ),
-                ("GET", "/containers/json") => (200, b"[]".to_vec()),
+                ("GET", "/containers/json?all=1") => (200, b"[]".to_vec()),
                 ("POST", p) if p.starts_with("/containers/create?name=strmflow-updater-") => (
                     201,
                     serde_json::to_vec(&json!({ "Id": "helper_cid_001" })).unwrap(),
@@ -1376,6 +1376,354 @@ mod docker_mock_socket_tests {
             outcome,
             docker::DockerSelfUpdateOutcome::AlreadyCurrentImage
         );
+    }
+
+    #[tokio::test]
+    async fn test_trigger_docker_socket_self_update_all1_rejects_running_and_cleans_stale_exited() {
+        let runtime = docker::DockerRuntimeInfo {
+            container_id: "old_cid_123456".to_string(),
+            container_name: "strmflow".to_string(),
+            current_image: "ghcr.io/ringopipe/strmflow:dev".to_string(),
+            current_image_id: "sha256:currentimage0001".to_string(),
+            host_socket_path: "/var/run/docker.sock".to_string(),
+            compose_project: None,
+        };
+
+        // Running helper must reject concurrent trigger.
+        let running_server = MockDockerServer::start(Arc::new(|req| {
+            match (req.method.as_str(), req.path.as_str()) {
+                ("POST", p) if p.starts_with("/images/create?") => (200, b"{}\n".to_vec()),
+                ("GET", p) if p.starts_with("/images/") && p.ends_with("/json") => (
+                    200,
+                    serde_json::to_vec(&json!({ "Id": "sha256:newimage0002" })).unwrap(),
+                ),
+                ("GET", "/containers/json?all=1") => (
+                    200,
+                    serde_json::to_vec(&json!([
+                        {
+                            "Id": "active_helper_1",
+                            "Names": ["/strmflow-updater-active"],
+                            "State": "running"
+                        }
+                    ]))
+                    .unwrap(),
+                ),
+                other => panic!("unexpected request when helper is running: {:?}", other),
+            }
+        }))
+        .await;
+
+        let err = docker::trigger_docker_socket_self_update(
+            &running_server.socket_str(),
+            &runtime,
+            "ghcr.io/ringopipe/strmflow:dev",
+        )
+        .await
+        .expect_err("running helper must block concurrent self-update");
+        assert!(err.to_string().contains("上一次自更新助手仍在收尾健康检查"));
+
+        // Stale exited helper must be removed before creating a new UUID-named helper.
+        let stale_server = MockDockerServer::start(Arc::new(|req| {
+            match (req.method.as_str(), req.path.as_str()) {
+                ("POST", p) if p.starts_with("/images/create?") => (200, b"{}\n".to_vec()),
+                ("GET", p) if p.starts_with("/images/") && p.ends_with("/json") => (
+                    200,
+                    serde_json::to_vec(&json!({ "Id": "sha256:newimage0003" })).unwrap(),
+                ),
+                ("GET", "/containers/json?all=1") => (
+                    200,
+                    serde_json::to_vec(&json!([
+                        {
+                            "Id": "stalehelper99",
+                            "Names": ["/strmflow-updater-stale"],
+                            "State": "exited"
+                        }
+                    ]))
+                    .unwrap(),
+                ),
+                ("DELETE", "/containers/stalehelper99?force=true") => (204, Vec::new()),
+                ("POST", p) if p.starts_with("/containers/create?name=strmflow-updater-") => (
+                    201,
+                    serde_json::to_vec(&json!({ "Id": "fresh_helper_001" })).unwrap(),
+                ),
+                ("POST", "/containers/fresh_helper_001/start") => (204, Vec::new()),
+                other => panic!("unexpected request during stale cleanup: {:?}", other),
+            }
+        }))
+        .await;
+
+        let outcome = docker::trigger_docker_socket_self_update(
+            &stale_server.socket_str(),
+            &runtime,
+            "ghcr.io/ringopipe/strmflow:dev",
+        )
+        .await
+        .expect("stale exited helper should be cleaned up and new helper started");
+        assert!(matches!(
+            outcome,
+            docker::DockerSelfUpdateOutcome::Started(_)
+        ));
+
+        let reqs = stale_server.recorded();
+        let delete_idx = reqs
+            .iter()
+            .position(|r| r.method == "DELETE" && r.path == "/containers/stalehelper99?force=true")
+            .expect("stale helper must be deleted");
+        let create_idx = reqs
+            .iter()
+            .position(|r| {
+                r.method == "POST"
+                    && r.path
+                        .starts_with("/containers/create?name=strmflow-updater-")
+            })
+            .expect("new helper must be created");
+        assert!(
+            delete_idx < create_idx,
+            "stale helper must be deleted before creating new helper"
+        );
+        let helper_suffix = reqs[create_idx]
+            .path
+            .strip_prefix("/containers/create?name=strmflow-updater-")
+            .expect("helper suffix");
+        assert_eq!(
+            helper_suffix.len(),
+            32,
+            "helper name suffix should be a 32-char UUID simple hex string, got {}",
+            helper_suffix
+        );
+        assert!(helper_suffix.chars().all(|c| c.is_ascii_hexdigit()));
+    }
+
+    #[tokio::test]
+    async fn test_trigger_docker_socket_self_update_cleans_up_on_start_transport_error() {
+        let temp_dir = tempfile::tempdir().expect("create tempdir");
+        let socket_path = temp_dir.path().join("transport-fail.sock");
+        let listener = UnixListener::bind(&socket_path).expect("bind unix socket");
+        let sock_str = socket_path.to_string_lossy().to_string();
+        let requests = Arc::new(Mutex::new(Vec::<(String, String)>::new()));
+        let reqs_srv = Arc::clone(&requests);
+
+        let handle = tokio::spawn(async move {
+            while let Ok((mut stream, _)) = listener.accept().await {
+                let reqs = Arc::clone(&reqs_srv);
+                tokio::spawn(async move {
+                    let mut buf = [0u8; 4096];
+                    let Ok(n) = stream.read(&mut buf).await else {
+                        return;
+                    };
+                    if n == 0 {
+                        return;
+                    }
+                    let req_text = String::from_utf8_lossy(&buf[..n]);
+                    let mut first = req_text.lines().next().unwrap_or("").split_whitespace();
+                    let method = first.next().unwrap_or("").to_string();
+                    let path = first.next().unwrap_or("").to_string();
+                    reqs.lock().unwrap().push((method.clone(), path.clone()));
+
+                    if method == "POST" && path == "/containers/helper_transport_01/start" {
+                        // Drop the connection immediately without writing any HTTP response.
+                        let _ = stream.shutdown().await;
+                        return;
+                    }
+
+                    let (status, body): (u16, Vec<u8>) = match (method.as_str(), path.as_str()) {
+                        ("POST", p) if p.starts_with("/images/create?") => (200, b"{}\n".to_vec()),
+                        ("GET", p) if p.starts_with("/images/") && p.ends_with("/json") => (
+                            200,
+                            serde_json::to_vec(&json!({ "Id": "sha256:newimage9999" })).unwrap(),
+                        ),
+                        ("GET", "/containers/json?all=1") => (200, b"[]".to_vec()),
+                        ("POST", p)
+                            if p.starts_with("/containers/create?name=strmflow-updater-") =>
+                        {
+                            (
+                                201,
+                                serde_json::to_vec(&json!({ "Id": "helper_transport_01" }))
+                                    .unwrap(),
+                            )
+                        }
+                        ("DELETE", "/containers/helper_transport_01?force=true") => {
+                            (204, Vec::new())
+                        }
+                        other => panic!("unexpected request: {:?}", other),
+                    };
+                    let resp = if status == 204 {
+                        "HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n".to_string()
+                    } else {
+                        format!(
+                            "HTTP/1.1 {} OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                            status,
+                            body.len()
+                        )
+                    };
+                    let _ = stream.write_all(resp.as_bytes()).await;
+                    if !body.is_empty() {
+                        let _ = stream.write_all(&body).await;
+                    }
+                    let _ = stream.shutdown().await;
+                });
+            }
+        });
+
+        let runtime = docker::DockerRuntimeInfo {
+            container_id: "old_cid_123456".to_string(),
+            container_name: "strmflow".to_string(),
+            current_image: "ghcr.io/ringopipe/strmflow:dev".to_string(),
+            current_image_id: "sha256:currentimage0001".to_string(),
+            host_socket_path: "/var/run/docker.sock".to_string(),
+            compose_project: None,
+        };
+
+        let err = docker::trigger_docker_socket_self_update(
+            &sock_str,
+            &runtime,
+            "ghcr.io/ringopipe/strmflow:dev",
+        )
+        .await
+        .expect_err("/start transport error must fail");
+        assert!(
+            err.to_string().contains("启动自更新辅助容器请求失败"),
+            "unexpected error: {}",
+            err
+        );
+
+        let recorded = requests.lock().unwrap().clone();
+        assert!(
+            recorded
+                .iter()
+                .any(|(m, p)| m == "DELETE" && p == "/containers/helper_transport_01?force=true"),
+            "helper container must be deleted after /start transport failure; recorded={:?}",
+            recorded
+        );
+        handle.abort();
+    }
+
+    #[tokio::test]
+    async fn test_helper_surfaces_rollback_delete_new_container_failure() {
+        let server = MockDockerServer::start(Arc::new(|req| {
+            match (req.method.as_str(), req.path.as_str()) {
+                ("GET", "/containers/oldcid123456/json") => (
+                    200,
+                    serde_json::to_vec(&multi_network_inspect(false)).unwrap(),
+                ),
+                ("POST", "/containers/oldcid123456/stop?t=25") => (204, Vec::new()),
+                ("POST", p)
+                    if p.starts_with(
+                        "/containers/oldcid123456/rename?name=strmflow%2Drollback%2D",
+                    ) =>
+                {
+                    (204, Vec::new())
+                }
+                ("POST", "/containers/create?name=strmflow") => (
+                    201,
+                    serde_json::to_vec(&json!({ "Id": "newciddelfail" })).unwrap(),
+                ),
+                ("POST", "/networks/alpha%5Fnet/connect")
+                | ("POST", "/networks/zeta%5Fnet/connect") => (200, Vec::new()),
+                ("POST", "/containers/newciddelfail/start") => (204, Vec::new()),
+                ("GET", "/containers/newciddelfail/json") => (
+                    200,
+                    serde_json::to_vec(&json!({
+                        "State": { "Running": true, "Health": { "Status": "unhealthy" } }
+                    }))
+                    .unwrap(),
+                ),
+                ("DELETE", "/containers/newciddelfail?force=true") => {
+                    (500, b"device or resource busy".to_vec())
+                }
+                ("POST", "/containers/oldcid123456/rename?name=strmflow") => (204, Vec::new()),
+                ("POST", "/containers/oldcid123456/start") => (204, Vec::new()),
+                other => panic!("unexpected request: {:?}", other),
+            }
+        }))
+        .await;
+
+        let err = docker::run_docker_self_update_helper_with_timings(
+            &server.socket_str(),
+            "oldcid123456",
+            "ghcr.io/ringopipe/strmflow:latest",
+            fast_timings(),
+        )
+        .await
+        .expect_err("DELETE failure during rollback must not report rollback success");
+        let msg = err.to_string();
+        assert!(
+            !msg.contains("已自动回滚原容器"),
+            "must not claim clean rollback when DELETE failed: {}",
+            msg
+        );
+        assert!(
+            msg.contains("自动回滚原容器失败")
+                && msg.contains("newciddelfail")
+                && msg.contains("device or resource busy"),
+            "expected DELETE failure details in error, got: {}",
+            msg
+        );
+    }
+
+    #[tokio::test]
+    async fn test_helper_healthcheck_respects_start_period_before_becoming_healthy() {
+        let polls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let polls_srv = Arc::clone(&polls);
+        let server = MockDockerServer::start(Arc::new(move |req| {
+            match (req.method.as_str(), req.path.as_str()) {
+                ("GET", "/containers/oldcid123456/json") => (
+                    200,
+                    serde_json::to_vec(&multi_network_inspect(false)).unwrap(),
+                ),
+                ("POST", "/containers/oldcid123456/stop?t=25") => (204, Vec::new()),
+                ("POST", p)
+                    if p.starts_with(
+                        "/containers/oldcid123456/rename?name=strmflow%2Drollback%2D",
+                    ) =>
+                {
+                    (204, Vec::new())
+                }
+                ("POST", "/containers/create?name=strmflow") => (
+                    201,
+                    serde_json::to_vec(&json!({ "Id": "newcidstartperiod" })).unwrap(),
+                ),
+                ("POST", "/networks/alpha%5Fnet/connect")
+                | ("POST", "/networks/zeta%5Fnet/connect") => (200, Vec::new()),
+                ("POST", "/containers/newcidstartperiod/start") => (204, Vec::new()),
+                ("GET", "/containers/newcidstartperiod/json") => {
+                    let count = polls_srv.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    let health_status = if count < 5 { "starting" } else { "healthy" };
+                    (
+                        200,
+                        serde_json::to_vec(&json!({
+                            "Config": {
+                                "Healthcheck": {
+                                    "StartPeriod": 6_000_000_000u64
+                                }
+                            },
+                            "State": {
+                                "Running": true,
+                                "Health": { "Status": health_status }
+                            }
+                        }))
+                        .unwrap(),
+                    )
+                }
+                ("DELETE", "/containers/oldcid123456?force=true") => (204, Vec::new()),
+                other => panic!("unexpected request: {:?}", other),
+            }
+        }))
+        .await;
+
+        // fast_timings() has health_max_attempts = 3, so reaching healthy on poll 6 proves
+        // Config.Healthcheck.StartPeriod extended the polling budget while starting.
+        docker::run_docker_self_update_helper_with_timings(
+            &server.socket_str(),
+            "oldcid123456",
+            "ghcr.io/ringopipe/strmflow:latest",
+            fast_timings(),
+        )
+        .await
+        .expect(
+            "StartPeriod should allow starting container to become healthy after base attempts",
+        );
+        assert_eq!(polls.load(std::sync::atomic::Ordering::SeqCst), 6);
     }
 }
 
@@ -1908,4 +2256,377 @@ fn test_build_docker_socket_apply_result_distinguishes_building_lag_from_up_to_d
     assert!(started.started);
     assert!(started.will_restart);
     assert_eq!(started.message, "正在热切换");
+}
+
+#[tokio::test]
+async fn test_binary_download_streaming_sha256_and_size_caps() {
+    use axum::body::Body;
+    use axum::response::IntoResponse;
+
+    let payload = b"chunk-one-chunk-two-chunk-three-strmflow-binary".to_vec();
+    let payload_for_ok = payload.clone();
+    let app = Router::new()
+        .route("/sums-big", get(|| async { "a".repeat(256) }))
+        .route(
+            "/archive-stream-ok",
+            get(move || {
+                let data = payload_for_ok.clone();
+                async move {
+                    let chunks: Vec<Result<Vec<u8>, std::io::Error>> =
+                        data.chunks(7).map(|c| Ok(c.to_vec())).collect();
+                    Body::from_stream(futures::stream::iter(chunks)).into_response()
+                }
+            }),
+        )
+        .route(
+            "/archive-stream-overflow",
+            get(|| async {
+                let chunks: Vec<Result<Vec<u8>, std::io::Error>> =
+                    (0..10).map(|_| Ok(vec![b'x'; 32])).collect();
+                Body::from_stream(futures::stream::iter(chunks)).into_response()
+            }),
+        );
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+
+    let cfg = AppConfig::default();
+    let policy = OutboundPolicy::from_options(false, &[]);
+    let client = build_binary_download_client_with_policy(&cfg, policy)
+        .expect("build binary download client");
+
+    // SHA256SUMS.txt size cap enforcement.
+    let sums_resp = client
+        .get(format!("http://{}/sums-big", addr))
+        .send()
+        .await
+        .unwrap();
+    let sums_err = binary::download_text_with_limit(sums_resp, 64, "SHA256SUMS.txt")
+        .await
+        .expect_err("oversized checksums response must fail");
+    assert!(sums_err.to_string().contains("超过上限"));
+
+    // Streaming archive download with incremental SHA-256 verification.
+    let tmp_dir = tempfile::tempdir().unwrap();
+    let ok_path = tmp_dir.path().join("archive.tar.gz");
+    let ok_resp = client
+        .get(format!("http://{}/archive-stream-ok", addr))
+        .send()
+        .await
+        .unwrap();
+    let actual_hex = binary::download_file_with_sha256(ok_resp, &ok_path, 1024, "test archive")
+        .await
+        .expect("streaming download should succeed");
+    assert_eq!(std::fs::read(&ok_path).unwrap(), payload);
+
+    let sums_text = format!("{}  strmflow-test.tar.gz\n", actual_hex);
+    binary::verify_sha256_hex(&sums_text, "strmflow-test.tar.gz", &actual_hex)
+        .expect("matching streaming SHA-256 must pass");
+    assert!(
+        binary::verify_sha256_hex(&sums_text, "strmflow-test.tar.gz", &"0".repeat(64)).is_err()
+    );
+
+    // Chunked archive exceeding max_bytes mid-stream without Content-Length must fail.
+    let overflow_path = tmp_dir.path().join("overflow.tar.gz");
+    let overflow_resp = client
+        .get(format!("http://{}/archive-stream-overflow", addr))
+        .send()
+        .await
+        .unwrap();
+    let overflow_err =
+        binary::download_file_with_sha256(overflow_resp, &overflow_path, 100, "test archive")
+            .await
+            .expect_err("streaming archive over cap must fail");
+    assert!(overflow_err.to_string().contains("超过上限"));
+
+    server.abort();
+}
+
+#[test]
+fn test_extract_binary_from_tar_gz_and_zip_guards_traversal_symlinks_and_size() {
+    use std::io::Write;
+
+    let tmp_dir = tempfile::tempdir().unwrap();
+
+    // Valid tar.gz extraction (nested directory).
+    let valid_tgz = tmp_dir.path().join("valid.tar.gz");
+    {
+        let file = std::fs::File::create(&valid_tgz).unwrap();
+        let gz = flate2::write::GzEncoder::new(file, flate2::Compression::default());
+        let mut builder = tar::Builder::new(gz);
+        let data = b"#!/bin/sh\necho strmflow\n";
+        let mut header = tar::Header::new_gnu();
+        header.set_size(data.len() as u64);
+        header.set_mode(0o755);
+        header.set_cksum();
+        builder
+            .append_data(&mut header, "release/strmflow", &data[..])
+            .unwrap();
+        builder.into_inner().unwrap().finish().unwrap();
+    }
+    let out_tgz = tmp_dir.path().join("out_tgz");
+    let bin_path =
+        binary::extract_binary_from_archive_with_limit(&valid_tgz, &out_tgz, "strmflow", 1024)
+            .expect("valid tar.gz should extract");
+    assert_eq!(
+        std::fs::read(&bin_path).unwrap(),
+        b"#!/bin/sh\necho strmflow\n"
+    );
+
+    // tar.gz with oversized payload must be rejected.
+    let out_tgz_small = tmp_dir.path().join("out_tgz_small");
+    let size_err =
+        binary::extract_binary_from_archive_with_limit(&valid_tgz, &out_tgz_small, "strmflow", 8)
+            .expect_err("oversized tar.gz extraction must fail");
+    assert!(size_err.to_string().contains("超过上限"));
+
+    // tar.gz with symlink entry must be rejected.
+    let symlink_tgz = tmp_dir.path().join("symlink.tar.gz");
+    {
+        let file = std::fs::File::create(&symlink_tgz).unwrap();
+        let gz = flate2::write::GzEncoder::new(file, flate2::Compression::default());
+        let mut builder = tar::Builder::new(gz);
+        let mut header = tar::Header::new_gnu();
+        header.set_entry_type(tar::EntryType::Symlink);
+        header.set_size(0);
+        header.set_mode(0o777);
+        header.set_cksum();
+        builder
+            .append_link(&mut header, "strmflow", "/etc/passwd")
+            .unwrap();
+        builder.into_inner().unwrap().finish().unwrap();
+    }
+    let sym_err = binary::extract_binary_from_archive_with_limit(
+        &symlink_tgz,
+        &tmp_dir.path().join("out_sym_tgz"),
+        "strmflow",
+        1024,
+    )
+    .expect_err("tar.gz symlink must be rejected");
+    assert!(sym_err.to_string().contains("符号链接"));
+
+    // tar.gz with hardlink entry must be rejected.
+    let hardlink_tgz = tmp_dir.path().join("hardlink.tar.gz");
+    {
+        let file = std::fs::File::create(&hardlink_tgz).unwrap();
+        let gz = flate2::write::GzEncoder::new(file, flate2::Compression::default());
+        let mut builder = tar::Builder::new(gz);
+        let mut header = tar::Header::new_gnu();
+        header.set_entry_type(tar::EntryType::Link);
+        header.set_size(0);
+        header.set_mode(0o755);
+        header.set_cksum();
+        builder
+            .append_link(&mut header, "strmflow", "/etc/passwd")
+            .unwrap();
+        builder.into_inner().unwrap().finish().unwrap();
+    }
+    let hl_err = binary::extract_binary_from_archive_with_limit(
+        &hardlink_tgz,
+        &tmp_dir.path().join("out_hl_tgz"),
+        "strmflow",
+        1024,
+    )
+    .expect_err("tar.gz hardlink must be rejected");
+    assert!(hl_err.to_string().contains("硬链接"));
+
+    // tar.gz with raw Zip-Slip `../evil` path (crafted directly in tar header bytes) must fail.
+    let traversal_tgz = tmp_dir.path().join("traversal.tar.gz");
+    {
+        let mut tar_bytes = Vec::new();
+        let mut header = tar::Header::new_gnu();
+        let raw_name = b"../evil-strmflow";
+        header.as_gnu_mut().unwrap().name[..raw_name.len()].copy_from_slice(raw_name);
+        header.set_size(4);
+        header.set_mode(0o755);
+        header.set_entry_type(tar::EntryType::Regular);
+        header.set_cksum();
+        tar_bytes.extend_from_slice(header.as_bytes());
+        let mut block = [0u8; 512];
+        block[..4].copy_from_slice(b"evil");
+        tar_bytes.extend_from_slice(&block);
+        tar_bytes.extend_from_slice(&[0u8; 1024]);
+
+        let file = std::fs::File::create(&traversal_tgz).unwrap();
+        let mut gz = flate2::write::GzEncoder::new(file, flate2::Compression::default());
+        gz.write_all(&tar_bytes).unwrap();
+        gz.finish().unwrap();
+    }
+    let trav_err = binary::extract_binary_from_archive_with_limit(
+        &traversal_tgz,
+        &tmp_dir.path().join("out_trav_tgz"),
+        "strmflow",
+        1024,
+    )
+    .expect_err("tar.gz path traversal must be rejected");
+    assert!(
+        trav_err.to_string().contains("路径穿越") || trav_err.to_string().contains(".."),
+        "unexpected traversal error: {}",
+        trav_err
+    );
+
+    // Valid zip extraction.
+    let valid_zip = tmp_dir.path().join("valid.zip");
+    {
+        let file = std::fs::File::create(&valid_zip).unwrap();
+        let mut writer = zip::ZipWriter::new(file);
+        let opts = zip::write::SimpleFileOptions::default()
+            .compression_method(zip::CompressionMethod::Deflated);
+        writer.start_file("nested/strmflow.exe", opts).unwrap();
+        writer.write_all(b"MZ-strmflow-binary").unwrap();
+        writer.finish().unwrap();
+    }
+    let out_zip = tmp_dir.path().join("out_zip");
+    let zip_bin =
+        binary::extract_binary_from_archive_with_limit(&valid_zip, &out_zip, "strmflow.exe", 1024)
+            .expect("valid zip should extract");
+    assert_eq!(std::fs::read(&zip_bin).unwrap(), b"MZ-strmflow-binary");
+
+    // zip with oversized payload must be rejected.
+    let zip_size_err = binary::extract_binary_from_archive_with_limit(
+        &valid_zip,
+        &tmp_dir.path().join("out_zip_small"),
+        "strmflow.exe",
+        4,
+    )
+    .expect_err("oversized zip extraction must fail");
+    assert!(zip_size_err.to_string().contains("超过上限"));
+
+    // zip with Zip-Slip `../escape.exe` must be rejected.
+    let slip_zip = tmp_dir.path().join("slip.zip");
+    {
+        let file = std::fs::File::create(&slip_zip).unwrap();
+        let mut writer = zip::ZipWriter::new(file);
+        let opts = zip::write::SimpleFileOptions::default()
+            .compression_method(zip::CompressionMethod::Stored);
+        writer.start_file("../escape.exe", opts).unwrap();
+        writer.write_all(b"evil").unwrap();
+        writer.finish().unwrap();
+    }
+    let slip_err = binary::extract_binary_from_archive_with_limit(
+        &slip_zip,
+        &tmp_dir.path().join("out_slip_zip"),
+        "strmflow.exe",
+        1024,
+    )
+    .expect_err("zip-slip entry must be rejected");
+    assert!(
+        slip_err.to_string().contains("非法路径") || slip_err.to_string().contains("路径穿越"),
+        "unexpected zip-slip error: {}",
+        slip_err
+    );
+
+    // zip with absolute path `/etc/strmflow` must be rejected.
+    let abs_zip = tmp_dir.path().join("abs.zip");
+    {
+        let file = std::fs::File::create(&abs_zip).unwrap();
+        let mut writer = zip::ZipWriter::new(file);
+        let opts = zip::write::SimpleFileOptions::default()
+            .compression_method(zip::CompressionMethod::Stored);
+        writer.start_file("/etc/strmflow", opts).unwrap();
+        writer.write_all(b"evil").unwrap();
+        writer.finish().unwrap();
+    }
+    assert!(binary::extract_binary_from_archive_with_limit(
+        &abs_zip,
+        &tmp_dir.path().join("out_abs_zip"),
+        "strmflow",
+        1024,
+    )
+    .is_err());
+
+    // zip with Unix symlink entry must be rejected.
+    let sym_zip = tmp_dir.path().join("sym.zip");
+    {
+        let file = std::fs::File::create(&sym_zip).unwrap();
+        let mut writer = zip::ZipWriter::new(file);
+        let opts = zip::write::SimpleFileOptions::default()
+            .compression_method(zip::CompressionMethod::Stored);
+        writer.add_symlink("strmflow", "/etc/passwd", opts).unwrap();
+        writer.finish().unwrap();
+    }
+    let sym_zip_err = binary::extract_binary_from_archive_with_limit(
+        &sym_zip,
+        &tmp_dir.path().join("out_sym_zip"),
+        "strmflow",
+        1024,
+    )
+    .expect_err("zip symlink must be rejected");
+    assert!(sym_zip_err.to_string().contains("符号链接"));
+}
+
+#[test]
+fn test_replace_executable_atomically_and_rollback_retry_handling() {
+    let tmp_dir = tempfile::tempdir().unwrap();
+    let target = tmp_dir.path().join("strmflow");
+    let new_bin = tmp_dir.path().join("strmflow-new");
+    let backup = tmp_dir.path().join("strmflow.bak");
+
+    std::fs::write(&target, b"old-binary-v1").unwrap();
+    std::fs::write(&new_bin, b"new-binary-v2").unwrap();
+
+    binary::replace_executable_atomically(&target, &new_bin)
+        .expect("atomic replacement should succeed");
+    assert_eq!(std::fs::read(&target).unwrap(), b"new-binary-v2");
+    assert_eq!(std::fs::read(&backup).unwrap(), b"old-binary-v1");
+
+    // On Unix, backup creation failure (e.g. .bak path blocked by a directory) must fail explicitly
+    // instead of silently ignoring backup errors.
+    #[cfg(unix)]
+    {
+        let fail_dir = tempfile::tempdir().unwrap();
+        let fail_target = fail_dir.path().join("strmflow");
+        let fail_new = fail_dir.path().join("strmflow-new");
+        let blocking_bak_dir = fail_dir.path().join("strmflow.bak");
+        std::fs::write(&fail_target, b"old-v1").unwrap();
+        std::fs::write(&fail_new, b"new-v2").unwrap();
+        std::fs::create_dir(&blocking_bak_dir).unwrap();
+
+        let err = binary::replace_executable_atomically(&fail_target, &fail_new)
+            .expect_err("Unix backup failure must return explicit error");
+        assert!(
+            err.to_string().contains("备份当前可执行文件失败"),
+            "unexpected backup error: {}",
+            err
+        );
+        assert_eq!(std::fs::read(&fail_target).unwrap(), b"old-v1");
+        assert!(!fail_dir.path().join(".strmflow.update.tmp").exists());
+    }
+
+    // Transient lock errors during rollback rename should retry and succeed.
+    let mut attempts = 0usize;
+    binary::rollback_rename_with_retry(&backup, &target, 4, Duration::ZERO, |_, _| {
+        attempts += 1;
+        if attempts < 3 {
+            Err(std::io::Error::new(
+                std::io::ErrorKind::PermissionDenied,
+                "simulated file lock",
+            ))
+        } else {
+            Ok(())
+        }
+    })
+    .expect("transient lock errors should succeed on retry");
+    assert_eq!(attempts, 3);
+
+    // Exhausted rollback retries must return an actionable error containing the .bak path.
+    let mut failed_attempts = 0usize;
+    let rb_err = binary::rollback_rename_with_retry(&backup, &target, 3, Duration::ZERO, |_, _| {
+        failed_attempts += 1;
+        Err(std::io::Error::new(
+            std::io::ErrorKind::PermissionDenied,
+            "persistent file lock",
+        ))
+    })
+    .expect_err("exhausted rollback retries must fail");
+    assert_eq!(failed_attempts, 3);
+    let msg = rb_err.to_string();
+    assert!(
+        msg.contains("strmflow.bak") && msg.contains("请手动重命名"),
+        "expected actionable .bak recovery message, got: {}",
+        msg
+    );
 }

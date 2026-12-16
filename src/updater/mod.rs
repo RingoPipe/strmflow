@@ -567,7 +567,7 @@ impl UpdateManager {
                     cfg.server.block_private_outbound,
                     &cfg.server.outbound_allowlist,
                 );
-                let client = build_github_client_with_policy(cfg, policy.clone())?;
+                let client = build_binary_download_client_with_policy(cfg, policy.clone())?;
                 let msg = binary::apply_native_binary_update(
                     &client,
                     &policy,
@@ -786,10 +786,10 @@ fn build_github_client(cfg: &AppConfig) -> Result<reqwest::Client> {
     build_github_client_with_policy(cfg, policy)
 }
 
-fn build_github_client_with_policy(
+fn build_outbound_client_builder(
     cfg: &AppConfig,
     policy: OutboundPolicy,
-) -> Result<reqwest::Client> {
+) -> Result<reqwest::ClientBuilder> {
     let proxy_url = cfg.google.proxy_url.trim();
     if !proxy_url.is_empty() {
         policy
@@ -801,15 +801,34 @@ fn build_github_client_with_policy(
         .user_agent(format!("StrmFlow/{}", current_version()))
         .dns_resolver(Arc::new(ValidatingDnsResolver::new(shared_policy.clone())))
         .redirect(build_redirect_policy(shared_policy))
-        .connect_timeout(Duration::from_secs(10))
-        .timeout(Duration::from_secs(60));
+        .connect_timeout(Duration::from_secs(10));
     if !proxy_url.is_empty() {
         builder = builder.proxy(
             reqwest::Proxy::all(proxy_url)
                 .map_err(|e| anyhow!("代理地址无效: {}", e.without_url()))?,
         );
     }
-    builder.build().context("初始化更新 HTTP 客户端失败")
+    Ok(builder)
+}
+
+fn build_github_client_with_policy(
+    cfg: &AppConfig,
+    policy: OutboundPolicy,
+) -> Result<reqwest::Client> {
+    build_outbound_client_builder(cfg, policy)?
+        .timeout(Duration::from_secs(60))
+        .build()
+        .context("初始化更新 HTTP 客户端失败")
+}
+
+fn build_binary_download_client_with_policy(
+    cfg: &AppConfig,
+    policy: OutboundPolicy,
+) -> Result<reqwest::Client> {
+    build_outbound_client_builder(cfg, policy)?
+        .read_timeout(Duration::from_secs(30))
+        .build()
+        .context("初始化二进制下载 HTTP 客户端失败")
 }
 
 async fn trigger_watchtower_update(cfg: &AppConfig) -> Result<String> {
