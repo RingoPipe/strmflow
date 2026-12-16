@@ -543,7 +543,7 @@ function AppShell() {
           ref={mainRef}
           id="main-content"
           tabIndex={-1}
-          className="flex-1 min-w-0 max-w-full overflow-x-hidden overflow-y-auto overscroll-y-contain px-3.5 sm:px-6 pt-4 sm:pt-5 sf-safe-main-bottom w-full flex flex-col focus:outline-none scroll-pb-unsaved-bar"
+          className="flex-1 min-w-0 max-w-full overflow-x-hidden overflow-y-auto [scrollbar-gutter:stable] overscroll-y-contain px-3.5 sm:px-6 pt-4 sm:pt-5 sf-safe-main-bottom w-full flex flex-col focus:outline-none scroll-pb-unsaved-bar"
         >
           <div
             key={activeTab}
