@@ -172,6 +172,14 @@ async fn run_workflow_manual(
         .map_err(internal_err)?
         .ok_or_else(|| err_resp(StatusCode::NOT_FOUND, "工作流不存在"))?;
     let req = body.map(|b| b.0).unwrap_or_default();
+    let permit = Arc::clone(&st.workflow_webhook_semaphore)
+        .try_acquire_owned()
+        .map_err(|_| {
+            err_resp(
+                StatusCode::TOO_MANY_REQUESTS,
+                "Too many concurrent workflow runs",
+            )
+        })?;
 
     if req.r#async {
         let coord = st.coord.clone();
@@ -179,6 +187,7 @@ async fn run_workflow_manual(
         let entry_ids = req.entry_node_ids;
         let payload = req.payload;
         let spawned = st.spawn_background_task(async move {
+            let _permit = permit;
             if let Err(err) =
                 crate::workflow::execute_workflow(&coord, &wf_bg, "ManualRun", entry_ids, payload)
                     .await
@@ -223,6 +232,7 @@ async fn run_workflow_manual(
             req.payload,
         )
         .await;
+        drop(permit);
         let _ = tx.send(res);
     });
     if !spawned {
@@ -315,21 +325,16 @@ async fn trigger_workflow_webhook(
         .map(|n| n.id.clone())
         .collect();
 
+    let permit = Arc::clone(&st.workflow_webhook_semaphore)
+        .try_acquire_owned()
+        .map_err(|_| {
+            err_resp(
+                StatusCode::TOO_MANY_REQUESTS,
+                "Too many concurrent workflow runs",
+            )
+        })?;
+
     if q.r#async {
-        if st.is_shutting_down() {
-            return Err(err_resp(
-                StatusCode::SERVICE_UNAVAILABLE,
-                "Server is shutting down",
-            ));
-        }
-        let permit = Arc::clone(&st.workflow_webhook_semaphore)
-            .try_acquire_owned()
-            .map_err(|_| {
-                err_resp(
-                    StatusCode::TOO_MANY_REQUESTS,
-                    "Too many concurrent async workflow webhook runs",
-                )
-            })?;
         let coord = st.coord.clone();
         let shutdown_rx = st.shutdown_rx.clone();
         let spawned = st.spawn_background_task(async move {
@@ -357,6 +362,7 @@ async fn trigger_workflow_webhook(
         let res =
             crate::workflow::execute_workflow(&coord, &wf, "WebhookAPI", entry_nodes, payload)
                 .await;
+        drop(permit);
         let _ = tx.send(res);
     });
     if !spawned {
