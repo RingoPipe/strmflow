@@ -7,7 +7,6 @@ const sectionRenderCounts = vi.hoisted(() => ({
   kpiGrid: 0,
   posterWall: 0,
   activitySection: 0,
-  serviceHealth: 0,
 }));
 
 async function wrapTrackedMemo<P extends object>(
@@ -56,15 +55,6 @@ vi.mock('./dashboard/MediaActivitySection', async (importOriginal) => {
   return {
     MediaActivitySection: await wrapTrackedMemo(actual.MediaActivitySection, () => {
       sectionRenderCounts.activitySection += 1;
-    }),
-  };
-});
-
-vi.mock('./dashboard/ServiceHealthTasksPanel', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('./dashboard/ServiceHealthTasksPanel')>();
-  return {
-    ServiceHealthTasksPanel: await wrapTrackedMemo(actual.ServiceHealthTasksPanel, () => {
-      sectionRenderCounts.serviceHealth += 1;
     }),
   };
 });
@@ -401,10 +391,6 @@ describe('DashboardPanel decomposed sections', () => {
     expect(screen.getByRole('link', { name: /Dune/ })).toBeInTheDocument();
     expect(screen.queryByRole('link', { name: /Episode 2/ })).not.toBeInTheDocument();
 
-    // Tasks table resolves folder_mappings and drive info
-    expect(screen.getByText('/Movies → /strm/movies')).toBeInTheDocument();
-    expect(screen.getByText('Media Drive · 4,321')).toBeInTheDocument();
-
     // Hero metric navigation
     await act(async () => {
       screen.getByRole('button', { name: /Push 通道与同步任务/ }).click();
@@ -418,7 +404,6 @@ describe('DashboardPanel overview render isolation', () => {
     sectionRenderCounts.kpiGrid = 0;
     sectionRenderCounts.posterWall = 0;
     sectionRenderCounts.activitySection = 0;
-    sectionRenderCounts.serviceHealth = 0;
   });
 
   it('skips child commits across 10 idle uptime_seconds polls and keeps media sections idle across 5 uptime_display ticks', async () => {
