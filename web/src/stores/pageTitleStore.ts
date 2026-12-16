@@ -1,4 +1,5 @@
 import { useEffect, useSyncExternalStore } from 'react';
+import { registerSessionResetHandler } from './sessionResetRegistry';
 
 type Listener = () => void;
 
@@ -19,6 +20,10 @@ export function setPageSubTitle(next: string | null): void {
   activeSubTitle = normalized;
   emit();
 }
+
+registerSessionResetHandler(() => {
+  setPageSubTitle(null);
+});
 
 export function resetPageSubTitleForTest(): void {
   activeSubTitle = null;

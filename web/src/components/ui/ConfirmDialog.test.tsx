@@ -1,7 +1,8 @@
 import { useState } from 'react';
-import { render, screen, waitFor } from '@testing-library/react';
+import { act, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { describe, expect, it, vi } from 'vitest';
+import { runSessionResetHandlers } from '../../stores/sessionResetRegistry';
 import { ConfirmModal, ConfirmProvider } from '../UiPrimitives';
 import { useConfirm } from './ConfirmDialog';
 
@@ -114,5 +115,31 @@ describe('ConfirmModal and useConfirm', () => {
       'useConfirm must be used within a ConfirmProvider'
     );
     errorSpy.mockRestore();
+  });
+
+  it('dismisses an open dialog and resolves false when session reset handlers run', async () => {
+    const user = userEvent.setup();
+    render(
+      <ConfirmProvider>
+        <ConfirmHarness
+          options={{
+            title: '高危删除确认',
+            message: '确认删除该媒体库？',
+          }}
+        />
+      </ConfirmProvider>
+    );
+
+    await user.click(screen.getByRole('button', { name: '触发确认' }));
+    expect(await screen.findByRole('heading', { name: '高危删除确认' })).toBeInTheDocument();
+
+    act(() => {
+      runSessionResetHandlers();
+    });
+
+    await waitFor(() => {
+      expect(screen.queryByRole('heading', { name: '高危删除确认' })).not.toBeInTheDocument();
+      expect(screen.getByTestId('confirm-result')).toHaveTextContent('cancelled');
+    });
   });
 });

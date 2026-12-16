@@ -17,6 +17,7 @@ import { setPageSubTitle, usePageSubTitle } from './stores/pageTitleStore';
 import { getHasActiveJobs, pollActiveJobs, resetActiveJobsStore } from './stores/activeJobsStore';
 import { resetOverviewStore } from './stores/overviewStore';
 import { clearAllToasts } from './stores/toastStore';
+import { runSessionResetHandlers } from './stores/sessionResetRegistry';
 import { type AppDomainKey, domainsForCompletedJobs, useAppDomains } from './hooks/useAppDomains';
 import { UnsavedChangesProvider, useUnsavedChanges } from './hooks/useUnsavedChangesGuard';
 import { useTheme } from './hooks/useTheme';
@@ -64,6 +65,7 @@ function AppShell() {
   const activeTabRef = useRef<ModuleTabKey>(activeTab);
   activeTabRef.current = activeTab;
   const pendingNavigationRef = useRef(false);
+  const logoutInFlightRef = useRef(false);
   const pendingHistoryTargetRef = useRef<{ tab: ModuleTabKey; historyIdx: number | null } | null>(
     null
   );
@@ -156,6 +158,7 @@ function AppShell() {
     resetDomains();
     resetOverviewStore();
     resetActiveJobsStore();
+    runSessionResetHandlers();
     setPresetTaskDraft(null);
     setPresetDupDriveId('');
     setShowApprovalsModal(false);
@@ -359,18 +362,25 @@ function AppShell() {
   }, [loadBootstrap]);
 
   const handleLogout = useCallback(() => {
+    if (logoutInFlightRef.current) return;
+    logoutInFlightRef.current = true;
     void (async () => {
       try {
-        await authApi.logout();
-      } catch {
-        // Clear client auth state even if the session was already invalidated
-      } finally {
+        const allowed = await confirmLeave();
+        if (!allowed) return;
         authRequiredRef.current = true;
         resetSessionState();
         setAuthRequired(true);
+        try {
+          await authApi.logout();
+        } catch {
+          // Clear client auth state even if the session was already invalidated
+        }
+      } finally {
+        logoutInFlightRef.current = false;
       }
     })();
-  }, [resetSessionState]);
+  }, [confirmLeave, resetSessionState]);
 
   const handleOpenMobileNav = useCallback(() => {
     setMobileNavOpen(true);
