@@ -99,54 +99,89 @@ export function SystemUpdateSection({ draft, onChange, notify }: SystemUpdateSec
     return () => {
       mountedRef.current = false;
       stopRestartPolling();
+      setRestarting(false);
     };
   }, [stopRestartPolling]);
 
-  const startRestartPolling = useCallback(() => {
-    stopRestartPolling();
-    setRestarting(true);
-    let attempts = 0;
-    let sawOffline = false;
+  const startRestartPolling = useCallback(
+    (initialBootId: string | null) => {
+      stopRestartPolling();
+      setRestarting(true);
+      let attempts = 0;
+      let sawOffline = false;
+      let baselineBootId = initialBootId?.trim() || null;
 
-    const pollOnce = async () => {
-      pollTimerRef.current = null;
-      if (!mountedRef.current) return;
-      attempts += 1;
-      const ctrl = new AbortController();
-      pollAbortRef.current = ctrl;
-      try {
-        const resp = await fetch('/healthz', { cache: 'no-store', signal: ctrl.signal });
-        if (!mountedRef.current || ctrl.signal.aborted) return;
-        if (resp.ok && (sawOffline || attempts >= 6)) {
+      const pollOnce = async () => {
+        pollTimerRef.current = null;
+        if (!mountedRef.current) return;
+        attempts += 1;
+        const ctrl = new AbortController();
+        pollAbortRef.current = ctrl;
+        try {
+          const resp = await fetch('/healthz', { cache: 'no-store', signal: ctrl.signal });
+          if (!mountedRef.current || ctrl.signal.aborted) return;
+          if (!resp.ok) {
+            sawOffline = true;
+          } else {
+            let bootId: string | null = null;
+            try {
+              const data = (await resp.json()) as { boot_id?: unknown };
+              if (typeof data?.boot_id === 'string' && data.boot_id.trim()) {
+                bootId = data.boot_id.trim();
+              }
+            } catch {
+              // Fall back to /readyz check after an offline transition if /healthz is non-JSON.
+            }
+            if (!mountedRef.current || ctrl.signal.aborted) return;
+
+            if (baselineBootId && bootId) {
+              if (bootId !== baselineBootId) {
+                stopRestartPolling();
+                window.location.reload();
+                return;
+              }
+            } else if (!baselineBootId && !sawOffline && bootId) {
+              baselineBootId = bootId;
+            } else if (sawOffline) {
+              const readyResp = await fetch('/readyz', {
+                cache: 'no-store',
+                signal: ctrl.signal,
+              });
+              if (!mountedRef.current || ctrl.signal.aborted) return;
+              if (readyResp.ok) {
+                stopRestartPolling();
+                window.location.reload();
+                return;
+              }
+            }
+          }
+        } catch {
+          if (!mountedRef.current || ctrl.signal.aborted) return;
+          sawOffline = true;
+        } finally {
+          if (pollAbortRef.current === ctrl) {
+            pollAbortRef.current = null;
+          }
+        }
+
+        if (!mountedRef.current) return;
+        if (attempts >= 45) {
           stopRestartPolling();
-          window.location.reload();
+          setRestarting(false);
+          notify('info', '等待重启超时，请手动刷新页面确认新版本状态');
           return;
         }
-      } catch {
-        if (!mountedRef.current || ctrl.signal.aborted) return;
-        sawOffline = true;
-      } finally {
-        if (pollAbortRef.current === ctrl) {
-          pollAbortRef.current = null;
-        }
-      }
+        pollTimerRef.current = window.setTimeout(() => {
+          void pollOnce();
+        }, 2000);
+      };
 
-      if (!mountedRef.current) return;
-      if (attempts >= 35) {
-        stopRestartPolling();
-        setRestarting(false);
-        notify('info', '等待重启超时，请手动刷新页面确认新版本状态');
-        return;
-      }
       pollTimerRef.current = window.setTimeout(() => {
         void pollOnce();
       }, 2000);
-    };
-
-    pollTimerRef.current = window.setTimeout(() => {
-      void pollOnce();
-    }, 2000);
-  }, [notify, stopRestartPolling]);
+    },
+    [notify, stopRestartPolling]
+  );
 
   const handleCheck = async () => {
     setChecking(true);
@@ -180,7 +215,7 @@ export function SystemUpdateSection({ draft, onChange, notify }: SystemUpdateSec
       });
       notify(res.started ? 'success' : 'info', res.message);
       if (res.will_restart) {
-        startRestartPolling();
+        startRestartPolling(status?.boot_id ?? null);
       } else {
         await loadStatus(updateCfg.channel);
       }
@@ -387,6 +422,7 @@ export function SystemUpdateSection({ draft, onChange, notify }: SystemUpdateSec
         >
           <FieldSelect
             value={updateCfg.channel}
+            disabled={restarting}
             onChange={(e) => patchUpdate({ channel: e.target.value as UpdateConfig['channel'] })}
             className={selectCls}
           >

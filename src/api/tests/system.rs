@@ -1102,6 +1102,72 @@ async fn test_healthz_and_readyz_unauthenticated_draining_and_db_failure() {
 }
 
 #[tokio::test]
+async fn test_healthz_returns_stable_boot_id_and_version() {
+    let tmp = tempfile::TempDir::new().unwrap();
+    let db = crate::db::Database::open(&tmp.path().join("health_boot.db")).unwrap();
+    let coord = SyncCoordinator::new(
+        db,
+        GoogleDriveHub::new("", 4.0).unwrap(),
+        IntegrationDispatcher::new().unwrap(),
+    );
+    let (_shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
+    let state = ApiState {
+        coord,
+        webhook_debouncer: Arc::new(Mutex::new(HashMap::new())),
+        webhook_tasks: Arc::new(Mutex::new(tokio::task::JoinSet::new())),
+        oauth_states: Arc::new(Mutex::new(HashMap::new())),
+        allowed_local_roots: Vec::new(),
+        auth_sessions: Arc::new(Mutex::new(HashMap::new())),
+        login_rate_limiter: Arc::new(Mutex::new(LoginRateLimiter::new())),
+        login_verify_semaphore: Arc::new(tokio::sync::Semaphore::new(LOGIN_VERIFY_CONCURRENCY)),
+        metrics_handle: crate::metrics::install_prometheus_recorder()
+            .expect("install test prometheus recorder"),
+        metrics_overrides: MetricsRuntimeOverrides::default(),
+        import_root: tmp.path().to_path_buf(),
+        sync_all_semaphore: Arc::new(tokio::sync::Semaphore::new(
+            SYNC_ALL_INCREMENTAL_CONCURRENCY,
+        )),
+        workflow_webhook_semaphore: Arc::new(tokio::sync::Semaphore::new(
+            WORKFLOW_WEBHOOK_ASYNC_CONCURRENCY,
+        )),
+        blocking_fs_semaphore: Arc::new(tokio::sync::Semaphore::new(BLOCKING_FS_CONCURRENCY)),
+        shutdown_rx,
+    };
+    let mut app = build_router(state);
+
+    let resp1 = tower::Service::call(
+        &mut app,
+        Request::builder()
+            .method("GET")
+            .uri("/healthz")
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(resp1.status(), StatusCode::OK);
+    let body1 = read_json_body(resp1).await;
+    assert_eq!(body1["status"], "ok");
+    assert_eq!(body1["version"], crate::updater::current_version());
+    let boot1 = body1["boot_id"].as_str().expect("boot_id must be a string");
+    assert!(!boot1.is_empty());
+    assert_eq!(boot1, crate::updater::process_boot_id());
+
+    let resp2 = tower::Service::call(
+        &mut app,
+        Request::builder()
+            .method("GET")
+            .uri("/healthz")
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await
+    .unwrap();
+    let body2 = read_json_body(resp2).await;
+    assert_eq!(body2["boot_id"], boot1);
+}
+
+#[tokio::test]
 async fn test_system_status_reports_degraded_on_db_error() {
     let tmp = tempfile::TempDir::new().unwrap();
     let db_path = tmp.path().join("status_degraded.db");
