@@ -1,11 +1,11 @@
 use super::helpers::{
-    has_retryable_apply_errors, is_pure_attribute_touch, should_use_sync_rclone_barrier,
+    count_retryable_apply_errors, is_pure_attribute_touch, should_use_sync_rclone_barrier,
 };
 use super::incremental::PendingTaskDownstream;
 use super::lifecycle::ActiveJobGuard;
 use super::locks::{lock_mutex_cancellable, lock_mutex_owned_cancellable, sleep_cancellable};
 use super::overlay::StagedTreeOverlay;
-use super::SyncCoordinator;
+use super::{SyncCoordinator, MAX_CONSECUTIVE_TOKEN_DEFERRALS};
 use crate::db::{BlockingReadDb, BlockingWriteDb};
 use crate::gdrive::DriveChangeEntry;
 use crate::integrations::RcloneRefreshHint;
@@ -1241,15 +1241,15 @@ impl SyncCoordinator {
                     if let Some(pd) = pd {
                         pending_downstream.push(pd);
                     }
-                    if has_retryable_apply_errors(&rep) {
+                    let retryable_errs = count_retryable_apply_errors(&rep);
+                    if retryable_errs > 0 {
                         reconcile_all_ok = false;
                         self.emit_log(
                             "WARN",
                             "TreeRebuildReconcile",
                             format!(
                                 "任务 '{}' 建树并发对账存在 {} 项可重试错误，将暂缓推进游标",
-                                rep.task_name,
-                                rep.errors.len()
+                                rep.task_name, retryable_errs
                             ),
                         );
                     } else if rep.strm_created > 0
@@ -1287,7 +1287,8 @@ impl SyncCoordinator {
         }
 
         // Atomic CAS commit of both `deferred_window_changes` and `pending_window_token`
-        // happens only when every healthy task succeeded without retryable errors.
+        // happens when every healthy task succeeded without retryable errors, or as a
+        // bounded escape hatch once consecutive deferrals on `expected_token_before` reach the cap.
         if allow_window_commit
             && (!deferred_window_changes.is_empty() || pending_window_token.is_some())
         {
@@ -1302,16 +1303,49 @@ impl SyncCoordinator {
                         pending_window_token,
                     )
                     .await?;
+                self.clear_token_deferral(drive_id);
             } else {
-                self.emit_log(
-                    "WARN",
-                    "TreeRebuildReconcile",
-                    format!(
-                        "网盘 '{}' 建树窗口期部分任务对账失败，暂缓应用窗口变更与推进游标至 {}，待下轮增量自动补齐",
-                        drive_name,
-                        pending_window_token.unwrap_or(expected_token_before)
-                    ),
-                );
+                let prev_deferrals =
+                    self.consecutive_token_deferral_count(drive_id, expected_token_before);
+                if prev_deferrals >= MAX_CONSECUTIVE_TOKEN_DEFERRALS {
+                    let _guard = lock_mutex_cancellable(&lock, parent_ctrl).await?;
+                    let _ = self
+                        .commit_deferred_window_changes_cas_locked(
+                            drive_id,
+                            drive_name,
+                            expected_token_before,
+                            deferred_window_changes,
+                            pending_window_token,
+                        )
+                        .await?;
+                    self.clear_token_deferral(drive_id);
+                    self.emit_log(
+                        "ERROR",
+                        "TreeRebuildReconcile",
+                        format!(
+                            "网盘 '{}' 建树窗口期在游标 {} 已连续暂缓 {} 次仍存在对账错误，达到暂缓上限，本次强制提交窗口变更并推进游标至 {} 以防永久阻塞",
+                            drive_name,
+                            expected_token_before,
+                            prev_deferrals,
+                            pending_window_token.unwrap_or(expected_token_before)
+                        ),
+                    );
+                } else {
+                    let deferral_count =
+                        self.record_token_deferral(drive_id, expected_token_before);
+                    self.emit_log(
+                        "WARN",
+                        "TreeRebuildReconcile",
+                        format!(
+                            "网盘 '{}' 建树窗口期部分任务对账失败，暂缓应用窗口变更与推进游标至 {}，待下轮增量自动补齐（游标 {} 已连续暂缓 {}/{} 次）",
+                            drive_name,
+                            pending_window_token.unwrap_or(expected_token_before),
+                            expected_token_before,
+                            deferral_count,
+                            MAX_CONSECUTIVE_TOKEN_DEFERRALS
+                        ),
+                    );
+                }
             }
         }
 

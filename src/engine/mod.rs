@@ -49,6 +49,7 @@ use tokio::sync::{broadcast, Semaphore};
 
 pub const DEFAULT_WORKFLOW_EXECUTION_CONCURRENCY: usize = 16;
 pub(super) const INCREMENTAL_DELETE_WINDOW: Duration = Duration::from_secs(15 * 60);
+pub(super) const MAX_CONSECUTIVE_TOKEN_DEFERRALS: usize = 3;
 type RecentTaskDeletesMap = HashMap<String, VecDeque<(Instant, usize)>>;
 
 /// Callback injected at startup (e.g. from `main.rs`) to forward internal engine events
@@ -249,6 +250,18 @@ impl SyncCoordinator {
             })
         } else {
             None
+        }
+    }
+
+    pub(super) fn consecutive_token_deferral_count(
+        &self,
+        drive_id: &str,
+        base_token: &str,
+    ) -> usize {
+        let map = self.consecutive_token_deferrals.lock();
+        match map.get(drive_id) {
+            Some((tok, count)) if tok == base_token => *count,
+            _ => 0,
         }
     }
 

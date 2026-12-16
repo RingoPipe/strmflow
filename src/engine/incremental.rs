@@ -7,7 +7,7 @@ use super::locks::{
 use super::overlay::{IncrementalApplySnapshot, ResolvedCloudChange, StagedTreeOverlay};
 use super::pool::ResolvedReadPool;
 use super::task_apply::TaskDeferredTransferCtx;
-use super::SyncCoordinator;
+use super::{SyncCoordinator, MAX_CONSECUTIVE_TOKEN_DEFERRALS};
 use crate::db::BlockingReadDb;
 use crate::gdrive::DriveChangeEntry;
 use crate::integrations::{optimize_downstream_events, RcloneRefreshHint};
@@ -485,6 +485,20 @@ impl SyncCoordinator {
                 window.defer_token_advance = true;
             }
 
+            let prev_deferrals = if !dry_run {
+                self.consecutive_token_deferral_count(drive_id, &window.base_token)
+            } else {
+                0
+            };
+            let force_advance_on_cap = !dry_run
+                && window.defer_token_advance
+                && prev_deferrals >= MAX_CONSECUTIVE_TOKEN_DEFERRALS;
+            if force_advance_on_cap {
+                window.defer_token_advance = false;
+            }
+            let suppress_deferred_retry_side_effects =
+                !dry_run && window.defer_token_advance && prev_deferrals >= 1;
+
             if !dry_run {
                 let committed = {
                     let _drive_guard = lock_mutex_cancellable(&lock, effective_ctrl_ref).await?;
@@ -494,18 +508,33 @@ impl SyncCoordinator {
                         agg.uploaded_meta_nodes,
                         agg.pending_approval_batches,
                         agg.task_updates,
+                        suppress_deferred_retry_side_effects,
                     )
                     .await?
                 };
                 if !committed {
                     continue;
                 }
-                if window.defer_token_advance {
+                if force_advance_on_cap {
+                    self.clear_token_deferral(drive_id);
+                    self.emit_log(
+                        "ERROR",
+                        trigger_source,
+                        format!(
+                            "网盘 '{}' 在游标 {} 已连续暂缓 {} 次仍存在 {} 项错误或未解析孤儿节点，达到暂缓上限，本次强制提交目录树变更并推进游标至 {} 以防永久阻塞（请排查失败文件并按需执行全量对账）",
+                            window.drive.drive_name,
+                            window.base_token,
+                            prev_deferrals,
+                            retryable_apply_errors,
+                            window.new_token
+                        ),
+                    );
+                } else if window.defer_token_advance {
                     let deferral_count = self.record_token_deferral(drive_id, &window.base_token);
                     let repeat_note = if deferral_count >= 2 {
                         format!(
-                            "（同一游标 {} 已连续暂缓 {} 次）",
-                            window.base_token, deferral_count
+                            "（同一游标 {} 已连续暂缓 {} 次，上限 {} 次）",
+                            window.base_token, deferral_count, MAX_CONSECUTIVE_TOKEN_DEFERRALS
                         )
                     } else {
                         String::new()
@@ -524,24 +553,46 @@ impl SyncCoordinator {
                 } else {
                     self.clear_token_deferral(drive_id);
                 }
-                self.emit_incremental_completion_events(
-                    drive_id,
-                    &window.drive.drive_name,
-                    trigger_source,
-                    &agg.all_reports,
-                );
+                if !suppress_deferred_retry_side_effects {
+                    self.emit_incremental_completion_events(
+                        drive_id,
+                        &window.drive.drive_name,
+                        trigger_source,
+                        &agg.all_reports,
+                    );
+                }
             }
 
             // Release `drive_incremental_locks` before deferred Rclone/Alist and downstream dispatch.
             drop(inc_guard.take());
 
-            self.dispatch_post_commit_incremental_notifications(
-                &cfg,
-                &window,
-                agg.pending_downstream,
-                effective_ctrl_ref,
-            )
-            .await;
+            if !suppress_deferred_retry_side_effects {
+                if force_advance_on_cap {
+                    // The initial deferred attempt already dispatched Rclone/Alist refreshes for
+                    // this delta window; only forward genuinely new downstream events on cap exit.
+                    window.deferred_rclone_alist = false;
+                    let new_downstream: Vec<PendingTaskDownstream> = agg
+                        .pending_downstream
+                        .into_iter()
+                        .filter(|pd| !pd.downstream_events.is_empty())
+                        .collect();
+                    self.dispatch_post_commit_incremental_notifications(
+                        &cfg,
+                        &window,
+                        new_downstream,
+                        effective_ctrl_ref,
+                    )
+                    .await;
+                } else {
+                    self.dispatch_post_commit_incremental_notifications(
+                        &cfg,
+                        &window,
+                        agg.pending_downstream,
+                        effective_ctrl_ref,
+                    )
+                    .await;
+                }
+            }
             return Ok(agg.all_reports);
         }
 
@@ -1433,6 +1484,11 @@ impl SyncCoordinator {
         if ctx.dry_run || rclone_hints.is_empty() {
             return Ok(Some(false));
         }
+        // Consecutive deferred retries replay the same `base_token` delta window; skip
+        // redundant Rclone/Alist refreshes that already ran on the initial attempt.
+        if self.consecutive_token_deferral_count(ctx.drive_id, base_token) >= 1 {
+            return Ok(Some(false));
+        }
         if !should_use_sync_rclone_barrier(ctx.tasks, ctx.cfg) {
             return Ok(Some(true));
         }
@@ -1676,6 +1732,7 @@ impl SyncCoordinator {
         uploaded_meta_nodes: Vec<CloudNode>,
         pending_approval_batches: Vec<PendingApprovalBatch>,
         task_updates: Vec<(SyncTask, SyncExecutionStats)>,
+        skip_history: bool,
     ) -> Result<bool> {
         let cur_token = self
             .db
@@ -1721,7 +1778,9 @@ impl SyncCoordinator {
                 }
                 for (task, rep) in &task_updates {
                     let _ = db.upsert_task(task);
-                    let _ = db.append_history(rep);
+                    if !skip_history {
+                        let _ = db.append_history(rep);
+                    }
                 }
                 Ok(())
             })

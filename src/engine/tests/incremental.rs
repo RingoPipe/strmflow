@@ -4629,14 +4629,34 @@ async fn test_incremental_remove_file_failure_defers_token_preserves_db_and_reco
     std::fs::create_dir_all(&show_dir).unwrap();
     std::fs::create_dir_all(&mount_dir).unwrap();
 
-    // Creating directories at file paths makes `remove_file` fail with a non-NotFound OS error
-    // deterministically on both Linux and Windows.
+    // On Unix/macOS, directories at file paths trigger EISDIR (retryable OS error); on Windows,
+    // holding exclusive handles (`share_mode(0)`) triggers ERROR_SHARING_VIOLATION (os error 32).
     let blocked_strm = show_dir.join("DelTarget.strm");
     let blocked_meta = show_dir.join("del_meta.nfo");
     let blocked_moved_meta = show_dir.join("moved_old.nfo");
-    std::fs::create_dir_all(&blocked_strm).unwrap();
-    std::fs::create_dir_all(&blocked_meta).unwrap();
-    std::fs::create_dir_all(&blocked_moved_meta).unwrap();
+    #[cfg(not(windows))]
+    {
+        std::fs::create_dir_all(&blocked_strm).unwrap();
+        std::fs::create_dir_all(&blocked_meta).unwrap();
+        std::fs::create_dir_all(&blocked_moved_meta).unwrap();
+    }
+    #[cfg(windows)]
+    let mut win_locks: Vec<std::fs::File> = {
+        use std::os::windows::fs::OpenOptionsExt;
+        std::fs::write(&blocked_strm, b"/mnt/ShowA/DelTarget.mkv").unwrap();
+        std::fs::write(&blocked_meta, b"<nfo/>").unwrap();
+        std::fs::write(&blocked_moved_meta, b"<nfo/>").unwrap();
+        [&blocked_strm, &blocked_meta, &blocked_moved_meta]
+            .into_iter()
+            .map(|p| {
+                std::fs::OpenOptions::new()
+                    .read(true)
+                    .share_mode(0)
+                    .open(p)
+                    .unwrap()
+            })
+            .collect()
+    };
 
     let db = Database::open(&tmp_dir.join("test.db")).unwrap();
     let acc = GoogleAccount {
@@ -4843,13 +4863,20 @@ async fn test_incremental_remove_file_failure_defers_token_preserves_db_and_reco
         "repeated deferrals on the same base_token must emit a consecutive deferral warning"
     );
 
-    // Clear the local faults by replacing blocking directories with normal files.
-    std::fs::remove_dir(&blocked_strm).unwrap();
-    std::fs::remove_dir(&blocked_meta).unwrap();
-    std::fs::remove_dir(&blocked_moved_meta).unwrap();
-    std::fs::write(&blocked_strm, b"/mnt/ShowA/DelTarget.mkv").unwrap();
-    std::fs::write(&blocked_meta, b"<nfo/>").unwrap();
-    std::fs::write(&blocked_moved_meta, b"<nfo/>").unwrap();
+    // Clear the local faults so the next retry can delete all three files cleanly.
+    #[cfg(not(windows))]
+    {
+        std::fs::remove_dir(&blocked_strm).unwrap();
+        std::fs::remove_dir(&blocked_meta).unwrap();
+        std::fs::remove_dir(&blocked_moved_meta).unwrap();
+        std::fs::write(&blocked_strm, b"/mnt/ShowA/DelTarget.mkv").unwrap();
+        std::fs::write(&blocked_meta, b"<nfo/>").unwrap();
+        std::fs::write(&blocked_moved_meta, b"<nfo/>").unwrap();
+    }
+    #[cfg(windows)]
+    {
+        win_locks.clear();
+    }
 
     let reports3 = coord
         .run_drive_incremental_sync(drive_id, "IntervalPoll", false)
@@ -5159,6 +5186,598 @@ async fn test_incremental_meta_transfer_errors_defer_token_and_non_retryable_war
             .start_page_token,
         "tok_2",
         "non-retryable missing writable account warning must not wedge start_page_token"
+    );
+
+    coord.shutdown_log_writer().await;
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+}
+
+#[test]
+fn test_classify_non_retryable_apply_errors_http_and_os() {
+    use crate::engine::helpers::is_non_retryable_apply_error;
+
+    // Permanent Google Drive HTTP errors and reasons must not stall start_page_token.
+    for permanent in [
+        "ShowA/poster.nfo: 下载云端文件失败 (HTTP 403)：Forbidden",
+        "ShowA/poster.nfo: 下载云端文件失败 (HTTP 403)：fileNotDownloadable",
+        "ShowA/poster.nfo: Google Drive API 返回错误 (HTTP 403)：insufficientFilePermissions",
+        "ShowA/poster.nfo: 下载云端文件失败 (HTTP 404)：File not found",
+        "ShowA/poster.nfo: 下载云端文件失败 (HTTP 410)：Gone",
+        "ShowA/poster.nfo: 下载云端文件失败 (HTTP 451)：Unavailable For Legal Reasons",
+        "ShowA/poster.nfo: cannotDownloadAbusiveFile",
+        "ShowA/poster.nfo: File name too long (os error 36)",
+        "ShowA/poster.nfo: Invalid argument (os error 22)",
+        "ShowA/poster.nfo: Read-only file system (os error 30)",
+        "ShowA/poster.nfo: Permission denied (os error 13)",
+        "ShowA/poster.nfo: Access is denied. (os error 5)",
+        "ShowA/poster.nfo: No such file or directory (os error 2)",
+        "ShowA/poster.nfo: The system cannot find the file specified. (os error 2)",
+        "元数据回传跳过：无可用可写账号",
+        "账号 'ro' 已开启只读保护，禁止上传元数据至 Google Drive",
+    ] {
+        assert!(
+            is_non_retryable_apply_error(permanent),
+            "expected permanent/non-retryable classification for: {}",
+            permanent
+        );
+    }
+
+    // Transient HTTP rate-limit/5xx and transient OS errors must remain retryable.
+    for retryable in [
+        "ShowA/poster.nfo: 下载云端文件失败 (HTTP 403)：userRateLimitExceeded",
+        "ShowA/poster.nfo: 下载云端文件失败 (HTTP 403)：rateLimitExceeded",
+        "ShowA/poster.nfo: 下载云端文件失败 (HTTP 403)：dailyLimitExceeded",
+        "ShowA/poster.nfo: 下载云端文件失败 (HTTP 403)：downloadQuotaExceeded",
+        "ShowA/poster.nfo: HTTP 429 Too Many Requests",
+        "ShowA/poster.nfo: 下载云端文件失败 (HTTP 500)：Internal Server Error",
+        "ShowA/poster.nfo: 下载云端文件失败 (HTTP 503)：Service Unavailable",
+        "ShowA/poster.nfo: operation timed out",
+        "删除本地 STRM 失败 ShowA/Ep.strm: Is a directory (os error 21)",
+        "删除本地 STRM 失败 ShowA/Ep.strm: sharing violation (os error 32)",
+    ] {
+        assert!(
+            !is_non_retryable_apply_error(retryable),
+            "expected retryable classification for: {}",
+            retryable
+        );
+    }
+}
+
+#[tokio::test]
+async fn test_incremental_permanent_errors_advance_immediately_without_stalling_drive() {
+    use axum::{
+        extract::Path as AxumPath,
+        http::StatusCode,
+        routing::{get, post},
+        Json, Router,
+    };
+
+    let tmp_dir = std::env::temp_dir().join(format!("sf_inc_perm_err_{}", Uuid::new_v4().simple()));
+    let strm_dir = tmp_dir.join("strm");
+    let mount_dir = tmp_dir.join("mount");
+    std::fs::create_dir_all(strm_dir.join("ShowA")).unwrap();
+    std::fs::create_dir_all(mount_dir.join("ShowA")).unwrap();
+
+    let db = Database::open(&tmp_dir.join("test.db")).unwrap();
+    let acc = GoogleAccount {
+        id: "acc_perm".into(),
+        name: "AccPerm".into(),
+        email: "perm@test.local".into(),
+        auth_type: GoogleAuthType::OAuth,
+        client_id: "cid".into(),
+        client_secret: "csec".into(),
+        refresh_token: "rt".into(),
+        sa_private_key: String::new(),
+        sa_project_id: String::new(),
+        sa_token_uri: String::new(),
+        oauth_scopes: String::new(),
+        qps_limit: None,
+        enabled: true,
+        read_only_lock: true,
+        created_at: Utc::now(),
+    };
+    db.upsert_account(&acc).await.unwrap();
+
+    let drive_id = "drv_perm";
+    let drive = DriveRecord {
+        drive_id: drive_id.into(),
+        account_id: acc.id.clone(),
+        watch_account_id: String::new(),
+        pool_id: String::new(),
+        pull_concurrency_mode: "manual".into(),
+        pull_concurrency: 1,
+        pull_stream_cap: 1,
+        pull_calibrated_at: None,
+        drive_name: "MediaDrive".into(),
+        remark: String::new(),
+        is_team_drive: true,
+        start_page_token: "tok_perm_1".into(),
+        watch_channel_id: String::new(),
+        watch_resource_id: String::new(),
+        watch_expiration: None,
+        total_nodes: 0,
+        last_full_sync_at: None,
+        last_inc_sync_at: None,
+    };
+    db.upsert_drive(&drive).await.unwrap();
+    db.replace_drive_tree(
+        &drive,
+        &[CloudNode {
+            id: "show_a".into(),
+            drive_id: drive_id.into(),
+            parent_id: drive_id.into(),
+            name: "ShowA".into(),
+            mime_type: "application/vnd.google-apps.folder".into(),
+            is_dir: true,
+            size: 0,
+            md5_checksum: String::new(),
+            modified_time: 10,
+            shortcut_target_id: String::new(),
+            shortcut_target_mime: String::new(),
+            trashed: false,
+        }],
+    )
+    .await
+    .unwrap();
+
+    let mut api_task = make_test_meta_task(drive_id, &strm_dir, &mount_dir);
+    api_task.id = "task_perm_api".into();
+    api_task.name = "TaskPermApi".into();
+    api_task.download_missing_meta = true;
+    api_task.meta_download_source = MetaDownloadSource::DriveApi;
+    db.upsert_task(&api_task).await.unwrap();
+
+    let mount_strm_dir = tmp_dir.join("strm_mount");
+    std::fs::create_dir_all(mount_strm_dir.join("ShowA")).unwrap();
+    let mut mount_task = make_test_meta_task(drive_id, &mount_strm_dir, &mount_dir);
+    mount_task.id = "task_perm_mount".into();
+    mount_task.name = "TaskPermMount".into();
+    mount_task.download_missing_meta = true;
+    mount_task.meta_download_source = MetaDownloadSource::LocalMount;
+    db.upsert_task(&mount_task).await.unwrap();
+
+    let app = Router::new()
+        .route(
+            "/token",
+            post(|| async {
+                Json(serde_json::json!({
+                    "access_token": "tok_perm",
+                    "expires_in": 3600,
+                    "token_type": "Bearer"
+                }))
+            }),
+        )
+        .route(
+            "/drive/v3/changes",
+            get(|| async {
+                Json(serde_json::json!({
+                    "newStartPageToken": "tok_perm_2",
+                    "changes": [
+                        {
+                            "fileId": "meta_403",
+                            "removed": false,
+                            "file": {
+                                "id": "meta_403",
+                                "name": "forbidden.nfo",
+                                "mimeType": "text/xml",
+                                "parents": ["show_a"],
+                                "size": "24",
+                                "md5Checksum": "md5_403",
+                                "modifiedTime": "2026-01-01T00:00:00Z",
+                                "trashed": false
+                            }
+                        },
+                        {
+                            "fileId": "meta_404",
+                            "removed": false,
+                            "file": {
+                                "id": "meta_404",
+                                "name": "missing.nfo",
+                                "mimeType": "text/xml",
+                                "parents": ["show_a"],
+                                "size": "24",
+                                "md5Checksum": "md5_404",
+                                "modifiedTime": "2026-01-01T00:00:00Z",
+                                "trashed": false
+                            }
+                        }
+                    ]
+                }))
+            }),
+        )
+        .route(
+            "/drive/v3/files/:id",
+            get(|AxumPath(id): AxumPath<String>| async move {
+                if id == "meta_403" {
+                    (
+                        StatusCode::FORBIDDEN,
+                        r#"{"error":{"code":403,"message":"Only files with binary content can be downloaded.","errors":[{"reason":"fileNotDownloadable"}]}}"#,
+                    )
+                } else {
+                    (
+                        StatusCode::NOT_FOUND,
+                        r#"{"error":{"code":404,"message":"File not found"}}"#,
+                    )
+                }
+            }),
+        );
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base_url = format!("http://{}", listener.local_addr().unwrap());
+    let srv = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+
+    let gdrive = GoogleDriveHub::new_with_base_urls("", 1000.0, &base_url, &base_url).unwrap();
+    gdrive.set_test_token_uri_override(format!("{}/token", base_url));
+    let coord = SyncCoordinator::new(db.clone(), gdrive, IntegrationDispatcher::new().unwrap());
+
+    let reports = coord
+        .run_drive_incremental_sync(drive_id, "IntervalPoll", false)
+        .await
+        .unwrap();
+    srv.abort();
+
+    assert_eq!(reports.len(), 2);
+    assert!(
+        reports.iter().all(|r| !r.errors.is_empty()),
+        "permanent HTTP 403/404 and missing local-mount errors must still be reported in stats.errors"
+    );
+    assert_eq!(
+        db.get_drive(drive_id)
+            .await
+            .unwrap()
+            .unwrap()
+            .start_page_token,
+        "tok_perm_2",
+        "permanent per-file errors must not stall start_page_token"
+    );
+
+    coord.shutdown_log_writer().await;
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+}
+
+#[tokio::test]
+async fn test_incremental_deferral_cap_force_advances_and_suppresses_retry_notification_history_storm(
+) {
+    use axum::{
+        http::StatusCode,
+        routing::{get, post},
+        Json, Router,
+    };
+
+    let tmp_dir =
+        std::env::temp_dir().join(format!("sf_inc_cap_storm_{}", Uuid::new_v4().simple()));
+    let strm_dir = tmp_dir.join("strm");
+    let mount_dir = tmp_dir.join("mount");
+    std::fs::create_dir_all(strm_dir.join("ShowA")).unwrap();
+    std::fs::create_dir_all(&mount_dir).unwrap();
+
+    let webhook_hits = Arc::new(AtomicUsize::new(0));
+    let rclone_hits = Arc::new(AtomicUsize::new(0));
+    let alist_hits = Arc::new(AtomicUsize::new(0));
+    let wh_c = webhook_hits.clone();
+    let rc_c = rclone_hits.clone();
+    let al_c = alist_hits.clone();
+
+    let app = Router::new()
+        .route(
+            "/token",
+            post(|| async {
+                Json(serde_json::json!({
+                    "access_token": "tok_cap",
+                    "expires_in": 3600,
+                    "token_type": "Bearer"
+                }))
+            }),
+        )
+        .route(
+            "/drive/v3/changes",
+            get(|| async {
+                Json(serde_json::json!({
+                    "newStartPageToken": "tok_cap_2",
+                    "changes": [
+                        {
+                            "fileId": "vid_ok",
+                            "removed": false,
+                            "file": {
+                                "id": "vid_ok",
+                                "name": "Movie.mkv",
+                                "mimeType": "video/x-matroska",
+                                "parents": ["show_a"],
+                                "size": "104857600",
+                                "md5Checksum": "md5_vid",
+                                "modifiedTime": "2026-01-01T00:00:00Z",
+                                "trashed": false
+                            }
+                        },
+                        {
+                            "fileId": "meta_500",
+                            "removed": false,
+                            "file": {
+                                "id": "meta_500",
+                                "name": "broken.nfo",
+                                "mimeType": "text/xml",
+                                "parents": ["show_a"],
+                                "size": "24",
+                                "md5Checksum": "md5_500",
+                                "modifiedTime": "2026-01-01T00:00:00Z",
+                                "trashed": false
+                            }
+                        }
+                    ]
+                }))
+            }),
+        )
+        .route(
+            "/drive/v3/files/:id",
+            get(|| async {
+                (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "persistent transient-looking 500",
+                )
+            }),
+        )
+        .route(
+            "/webhook",
+            post(move || {
+                let c = wh_c.clone();
+                async move {
+                    c.fetch_add(1, Ordering::SeqCst);
+                    StatusCode::OK
+                }
+            }),
+        )
+        .route(
+            "/vfs/refresh",
+            post(move || {
+                let c = rc_c.clone();
+                async move {
+                    c.fetch_add(1, Ordering::SeqCst);
+                    Json(serde_json::json!({ "result": { "": "OK" } }))
+                }
+            }),
+        )
+        .route(
+            "/api/fs/list",
+            post(move || {
+                let c = al_c.clone();
+                async move {
+                    c.fetch_add(1, Ordering::SeqCst);
+                    Json(serde_json::json!({ "code": 200, "message": "success" }))
+                }
+            }),
+        );
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base_url = format!("http://{}", listener.local_addr().unwrap());
+    let srv = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+
+    let db = Database::open(&tmp_dir.join("test.db")).unwrap();
+    let mut cfg = AppConfig::default();
+    cfg.server.rclone_wait_seconds = 0;
+    cfg.outbound_webhooks.push(OutboundWebhookConfig {
+        id: "wh_1".into(),
+        name: "TestWH".into(),
+        enabled: true,
+        url: format!("{}/webhook", base_url),
+        timeout_seconds: 5,
+        secret: String::new(),
+        clear_secret: false,
+        format: WebhookFormat::NativeJson,
+        notify_unmatched: true,
+        expand_folder_delete: false,
+        headers: HashMap::new(),
+        custom_body_template: String::new(),
+        path_mappings: vec![],
+        regex_mappings: vec![],
+    });
+    cfg.rclone_targets.push(RcloneTarget {
+        id: "rc_1".into(),
+        name: "TestRC".into(),
+        enabled: true,
+        host: base_url.clone(),
+        endpoint: "/vfs/refresh".into(),
+        username: String::new(),
+        password: String::new(),
+        clear_password: false,
+        timeout_seconds: 5,
+        wait_sync: false,
+        regex_mappings: vec![],
+        mappings: vec![PathRule {
+            from_prefix: "/MediaDrive".into(),
+            to_prefix: "MediaDrive".into(),
+        }],
+    });
+    cfg.alist_targets.push(AlistTarget {
+        id: "al_1".into(),
+        name: "TestAL".into(),
+        enabled: true,
+        host: base_url.clone(),
+        token: "tok".into(),
+        timeout_seconds: 5,
+        mappings: vec![],
+        regex_mappings: vec![],
+    });
+    db.save_config(&cfg).await.unwrap();
+
+    let acc = GoogleAccount {
+        id: "acc_cap".into(),
+        name: "AccCap".into(),
+        email: "cap@test.local".into(),
+        auth_type: GoogleAuthType::OAuth,
+        client_id: "cid".into(),
+        client_secret: "csec".into(),
+        refresh_token: "rt".into(),
+        sa_private_key: String::new(),
+        sa_project_id: String::new(),
+        sa_token_uri: String::new(),
+        oauth_scopes: String::new(),
+        qps_limit: None,
+        enabled: true,
+        read_only_lock: true,
+        created_at: Utc::now(),
+    };
+    db.upsert_account(&acc).await.unwrap();
+
+    let drive_id = "drv_cap";
+    let drive = DriveRecord {
+        drive_id: drive_id.into(),
+        account_id: acc.id.clone(),
+        watch_account_id: String::new(),
+        pool_id: String::new(),
+        pull_concurrency_mode: "manual".into(),
+        pull_concurrency: 1,
+        pull_stream_cap: 1,
+        pull_calibrated_at: None,
+        drive_name: "MediaDrive".into(),
+        remark: String::new(),
+        is_team_drive: true,
+        start_page_token: "tok_cap_1".into(),
+        watch_channel_id: String::new(),
+        watch_resource_id: String::new(),
+        watch_expiration: None,
+        total_nodes: 0,
+        last_full_sync_at: None,
+        last_inc_sync_at: None,
+    };
+    db.upsert_drive(&drive).await.unwrap();
+    db.replace_drive_tree(
+        &drive,
+        &[CloudNode {
+            id: "show_a".into(),
+            drive_id: drive_id.into(),
+            parent_id: drive_id.into(),
+            name: "ShowA".into(),
+            mime_type: "application/vnd.google-apps.folder".into(),
+            is_dir: true,
+            size: 0,
+            md5_checksum: String::new(),
+            modified_time: 10,
+            shortcut_target_id: String::new(),
+            shortcut_target_mime: String::new(),
+            trashed: false,
+        }],
+    )
+    .await
+    .unwrap();
+
+    let mut task = make_test_meta_task(drive_id, &strm_dir, &mount_dir);
+    task.id = "task_cap".into();
+    task.name = "TaskCap".into();
+    task.download_missing_meta = true;
+    task.force_overwrite_strm = true;
+    db.upsert_task(&task).await.unwrap();
+
+    let gdrive = GoogleDriveHub::new_with_base_urls("", 1000.0, &base_url, &base_url).unwrap();
+    gdrive.set_test_token_uri_override(format!("{}/token", base_url));
+    let coord = SyncCoordinator::new(db.clone(), gdrive, IntegrationDispatcher::new().unwrap());
+
+    // Initial deferred attempt: records 1 history entry and dispatches downstream once.
+    let _ = coord
+        .run_drive_incremental_sync(drive_id, "IntervalPoll", false)
+        .await
+        .unwrap();
+    assert_eq!(
+        db.get_drive(drive_id)
+            .await
+            .unwrap()
+            .unwrap()
+            .start_page_token,
+        "tok_cap_1"
+    );
+    let hist_after_1 = db.list_history(50).await.unwrap().len();
+    assert_eq!(hist_after_1, 1);
+    let wh_after_1 = webhook_hits.load(Ordering::SeqCst);
+    let rc_after_1 = rclone_hits.load(Ordering::SeqCst);
+    let al_after_1 = alist_hits.load(Ordering::SeqCst);
+    assert!(wh_after_1 >= 1, "initial attempt should notify webhook");
+    assert!(rc_after_1 >= 1, "initial attempt should notify rclone");
+    assert!(al_after_1 >= 1, "initial attempt should notify alist");
+
+    // Consecutive deferred retries (attempts 2 and 3) must keep token deferred while
+    // suppressing duplicate history rows and downstream/Rclone/Alist notifications.
+    for attempt in 2..=crate::engine::MAX_CONSECUTIVE_TOKEN_DEFERRALS {
+        let _ = coord
+            .run_drive_incremental_sync(drive_id, "IntervalPoll", false)
+            .await
+            .unwrap();
+        assert_eq!(
+            db.get_drive(drive_id)
+                .await
+                .unwrap()
+                .unwrap()
+                .start_page_token,
+            "tok_cap_1",
+            "attempt {} should still defer before cap is exceeded",
+            attempt
+        );
+        assert_eq!(
+            db.list_history(50).await.unwrap().len(),
+            hist_after_1,
+            "attempt {} must suppress duplicate history rows",
+            attempt
+        );
+        assert_eq!(
+            webhook_hits.load(Ordering::SeqCst),
+            wh_after_1,
+            "attempt {} must suppress duplicate webhook calls",
+            attempt
+        );
+        assert_eq!(
+            rclone_hits.load(Ordering::SeqCst),
+            rc_after_1,
+            "attempt {} must suppress duplicate rclone refreshes",
+            attempt
+        );
+        assert_eq!(
+            alist_hits.load(Ordering::SeqCst),
+            al_after_1,
+            "attempt {} must suppress duplicate alist refreshes",
+            attempt
+        );
+    }
+
+    // Next attempt exceeds MAX_CONSECUTIVE_TOKEN_DEFERRALS: logs ERROR and force-advances.
+    let _ = coord
+        .run_drive_incremental_sync(drive_id, "IntervalPoll", false)
+        .await
+        .unwrap();
+    srv.abort();
+
+    assert_eq!(
+        db.get_drive(drive_id)
+            .await
+            .unwrap()
+            .unwrap()
+            .start_page_token,
+        "tok_cap_2",
+        "reaching consecutive deferral cap must force-advance start_page_token"
+    );
+    assert!(
+        db.get_node("vid_ok").await.unwrap().is_some(),
+        "force-commit on deferral cap must commit gd_nodes along with new_token"
+    );
+    assert_eq!(
+        rclone_hits.load(Ordering::SeqCst),
+        rc_after_1,
+        "force-advance on deferral cap must not re-fire duplicate rclone refreshes"
+    );
+    assert_eq!(
+        alist_hits.load(Ordering::SeqCst),
+        al_after_1,
+        "force-advance on deferral cap must not re-fire duplicate alist refreshes"
+    );
+    let has_cap_error_log = coord
+        .log_ring
+        .lock()
+        .iter()
+        .any(|ev| ev.level == "ERROR" && ev.message.contains("达到暂缓上限"));
+    assert!(
+        has_cap_error_log,
+        "force-advance on deferral cap must emit an ERROR log"
     );
 
     coord.shutdown_log_writer().await;
