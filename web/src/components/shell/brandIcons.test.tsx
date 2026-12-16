@@ -14,6 +14,7 @@ import {
   getBrandIcon,
   resetBrandIconStoreForTest,
   setBrandIcon,
+  syncDocumentFavicon,
 } from '../../stores/brandIconStore';
 import {
   getPageSubTitle,
@@ -31,29 +32,44 @@ describe('brandIcons and brandIconStore', () => {
   beforeEach(() => {
     resetBrandIconStoreForTest();
     document.head.innerHTML = '';
+    document.documentElement.classList.remove('dark');
   });
 
-  it('normalizes valid presets and falls back to default for unknown values', () => {
+  it('normalizes valid presets and defaults to swiss-cobalt for unknown values', () => {
     expect(BRAND_ICON_PRESETS).toHaveLength(4);
+    expect(DEFAULT_BRAND_ICON).toBe('swiss-cobalt');
+    expect(BRAND_ICON_PRESETS[0].id).toBe('swiss-cobalt');
+    expect(BRAND_ICON_PRESETS[1].id).toBe('monochrome-loop');
     expect(normalizeBrandIcon('kinetic-play')).toBe('kinetic-play');
-    expect(normalizeBrandIcon(' swiss-cobalt ')).toBe('swiss-cobalt');
+    expect(normalizeBrandIcon(' split-s ')).toBe('split-s');
     expect(normalizeBrandIcon('monochrome-loop')).toBe('monochrome-loop');
     expect(normalizeBrandIcon('invalid-id')).toBe(DEFAULT_BRAND_ICON);
     expect(normalizeBrandIcon(undefined)).toBe(DEFAULT_BRAND_ICON);
     expect(getBrandIconPreset('unknown').id).toBe(DEFAULT_BRAND_ICON);
   });
 
-  it('generates flat SVG markup and data URI without gradients', () => {
-    const svg = buildBrandIconSvgString('swiss-cobalt');
-    expect(svg).toContain('fill="#2563EB"');
-    expect(svg).not.toContain('Gradient');
-    const uri = buildBrandIconDataUri('swiss-cobalt');
+  it('generates distinct light and dark flat SVG palettes without gradients', () => {
+    const lightLoop = buildBrandIconSvgString('monochrome-loop', 'light');
+    const darkLoop = buildBrandIconSvgString('monochrome-loop', 'dark');
+    expect(lightLoop).toContain('fill="#F4F4F5"');
+    expect(lightLoop).toContain('stroke="#D4D4D8"');
+    expect(darkLoop).toContain('fill="#1C1E23"');
+    expect(darkLoop).toContain('fill="#F4F4F5"');
+    expect(lightLoop).not.toContain('Gradient');
+
+    const lightCobalt = buildBrandIconSvgString('swiss-cobalt', 'light');
+    const darkCobalt = buildBrandIconSvgString('swiss-cobalt', 'dark');
+    expect(lightCobalt).toContain('fill="#059669"');
+    expect(darkCobalt).toContain('fill="#10B981"');
+
+    const uri = buildBrandIconDataUri('swiss-cobalt', 'dark');
     expect(uri.startsWith('data:image/svg+xml,')).toBe(true);
   });
 
-  it('updates store, localStorage, BrandLogo SVG, and document favicon', () => {
+  it('updates store, localStorage, adaptive BrandLogo SVG, and theme-aware favicon', () => {
     const { container, rerender } = render(<BrandLogo />);
-    expect(container.querySelector('svg')?.getAttribute('data-brand-icon')).toBe('split-s');
+    expect(container.querySelector('svg')?.getAttribute('data-brand-icon')).toBe('swiss-cobalt');
+    expect(container.querySelectorAll('svg > g')).toHaveLength(2);
 
     act(() => {
       setBrandIcon('monochrome-loop');
@@ -61,19 +77,21 @@ describe('brandIcons and brandIconStore', () => {
     expect(getBrandIcon()).toBe('monochrome-loop');
     expect(localStorage.getItem(BRAND_ICON_STORAGE_KEY)).toBe('monochrome-loop');
     const fav = document.getElementById('strmflow-favicon-svg') as HTMLLinkElement | null;
-    expect(fav?.href).toContain(encodeURIComponent('#111113'));
+    expect(fav?.href).toContain(encodeURIComponent('#F4F4F5'));
 
-    rerender(<BrandLogo />);
-    expect(container.querySelector('svg')?.getAttribute('data-brand-icon')).toBe('monochrome-loop');
+    syncDocumentFavicon('monochrome-loop', true);
+    expect(fav?.href).toContain(encodeURIComponent('#1C1E23'));
 
+    document.documentElement.classList.add('dark');
     act(() => {
       setBrandIcon('kinetic-play', { persistLocal: false });
     });
     expect(getBrandIcon()).toBe('kinetic-play');
     expect(localStorage.getItem(BRAND_ICON_STORAGE_KEY)).toBe('monochrome-loop');
+    expect(fav?.href).toContain(encodeURIComponent('#14171A'));
 
-    rerender(<BrandLogo variant="swiss-cobalt" />);
-    expect(container.querySelector('svg')?.getAttribute('data-brand-icon')).toBe('swiss-cobalt');
+    rerender(<BrandLogo variant="split-s" />);
+    expect(container.querySelector('svg')?.getAttribute('data-brand-icon')).toBe('split-s');
   });
 });
 

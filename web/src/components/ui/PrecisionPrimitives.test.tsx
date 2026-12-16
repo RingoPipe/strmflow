@@ -1,0 +1,156 @@
+import { render, screen } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import axe from 'axe-core';
+import { describe, expect, it, vi } from 'vitest';
+import {
+  ActivityPulseStrip,
+  CapsuleBar,
+  DeliveryDotMatrix,
+  FloatingActionDock,
+  FormattedPath,
+  MetaTag,
+  MetricStrip,
+  MetricStripCell,
+  MicroSparkline,
+  RingGauge,
+  RowActionMenu,
+  SegmentedControl,
+  StatusDotLabel,
+} from './PrecisionPrimitives';
+
+describe('PrecisionPrimitives', () => {
+  it('renders MetaTag, StatusDotLabel, MetricStrip, CapsuleBar, RingGauge, MicroSparkline, DeliveryDotMatrix, ActivityPulseStrip, and FormattedPath with zero axe violations', async () => {
+    const user = userEvent.setup();
+    const onCellClick = vi.fn();
+
+    const { container } = render(
+      <div>
+        <MetaTag title="协议标签">OAuth</MetaTag>
+        <StatusDotLabel tone="good" label="运行中" pulse />
+        <StatusDotLabel tone="warn" label="冷却" />
+        <StatusDotLabel tone="bad" label="异常" />
+        <StatusDotLabel tone="neutral" label="空闲" />
+
+        <MetricStrip columns={2}>
+          <MetricStripCell
+            label="可点击指标"
+            value="96%"
+            sub="稳定"
+            topRight={<span>实时</span>}
+            right={<RingGauge percent={96} tone="good" title="健康率 96%" />}
+            onClick={onCellClick}
+          />
+          <MetricStripCell
+            label="静态指标"
+            value="50"
+            right={
+              <CapsuleBar
+                title="健康分布"
+                segments={[
+                  { key: 'g', percent: 70, tone: 'good' },
+                  { key: 'w', percent: 20, tone: 'warn' },
+                  { key: 'b', percent: 10, tone: 'bad' },
+                  { key: 'z', percent: 0, tone: 'neutral' },
+                ]}
+              />
+            }
+          />
+        </MetricStrip>
+
+        <RingGauge percent={50} tone="warn" />
+        <RingGauge percent={10} tone="bad" />
+        <RingGauge percent={Number.NaN} tone="neutral" />
+
+        <MicroSparkline values={[1, 4, 2, 8, 5]} active label="活跃趋势" />
+        <MicroSparkline values={[1]} active={false} label="空闲趋势" />
+        <MicroSparkline values={[]} active />
+
+        <DeliveryDotMatrix states={['ok', 'fail', 'idle']} label="投递状态" />
+        <ActivityPulseStrip
+          buckets={[{ count: 0 }, { count: 3 }, { count: 5, hasError: true }]}
+          label="活动节拍"
+        />
+
+        <FormattedPath path="/Media/Anime/Frieren" />
+        <FormattedPath path="/" />
+        <FormattedPath path="" />
+      </div>
+    );
+
+    await user.click(screen.getByRole('button', { name: /可点击指标/ }));
+    expect(onCellClick).toHaveBeenCalledTimes(1);
+    expect(screen.getByText('Frieren')).toBeInTheDocument();
+    expect(screen.getByTestId('delivery-dot-matrix')).toBeInTheDocument();
+    expect(screen.getByTestId('activity-pulse-strip')).toBeInTheDocument();
+
+    const results = await axe.run(container, {
+      rules: { 'color-contrast': { enabled: false } },
+    });
+    expect(results.violations).toEqual([]);
+  });
+
+  it('handles SegmentedControl, FloatingActionDock, and RowActionMenu interactions', async () => {
+    const user = userEvent.setup();
+    const onSegmentChange = vi.fn();
+    const onRun = vi.fn();
+    const onDelete = vi.fn();
+
+    const { rerender } = render(
+      <div>
+        <SegmentedControl
+          ariaLabel="筛选视图"
+          size="xs"
+          value="all"
+          onChange={onSegmentChange}
+          options={[
+            { value: 'all', label: '全部', badge: 10 },
+            { value: 'active', label: '活跃', badge: 4 },
+          ]}
+        />
+        <FloatingActionDock visible={false} label="批量操作">
+          <span>隐藏内容</span>
+        </FloatingActionDock>
+        <RowActionMenu ariaLabel="空菜单" items={[]} />
+        <RowActionMenu
+          ariaLabel="行操作"
+          items={[
+            {
+              key: 'run',
+              label: '立即执行',
+              icon: <span aria-hidden="true">R</span>,
+              onSelect: onRun,
+            },
+            {
+              key: 'del',
+              label: '删除',
+              danger: true,
+              separatorBefore: true,
+              onSelect: onDelete,
+            },
+          ]}
+        />
+      </div>
+    );
+
+    expect(screen.queryByText('隐藏内容')).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: '空菜单' })).not.toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: /活跃/ }));
+    expect(onSegmentChange).toHaveBeenCalledWith('active');
+
+    await user.click(screen.getByRole('button', { name: '行操作' }));
+    await user.click(await screen.findByRole('menuitem', { name: '立即执行' }));
+    expect(onRun).toHaveBeenCalledTimes(1);
+
+    await user.click(screen.getByRole('button', { name: '行操作' }));
+    await user.click(await screen.findByRole('menuitem', { name: '删除' }));
+    expect(onDelete).toHaveBeenCalledTimes(1);
+
+    rerender(
+      <FloatingActionDock visible label="批量操作">
+        <span>已选 2 项</span>
+      </FloatingActionDock>
+    );
+    expect(screen.getByRole('region', { name: '批量操作' })).toHaveTextContent('已选 2 项');
+  });
+});

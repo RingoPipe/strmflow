@@ -30,7 +30,7 @@ export function SaSourceConfigPanel({
             onClick={() => ctrl.setSourceMode('generate')}
             className={`rounded-md px-2.5 py-1 font-medium transition-colors ${
               ctrl.sourceMode === 'generate'
-                ? 'bg-white dark:bg-zinc-800 text-indigo-600 dark:text-indigo-400 shadow-xs'
+                ? 'bg-surface-card text-ink-primary shadow-card'
                 : 'text-ink-muted'
             }`}
           >
@@ -41,7 +41,7 @@ export function SaSourceConfigPanel({
             onClick={() => ctrl.setSourceMode('existing_pool')}
             className={`rounded-md px-2.5 py-1 font-medium transition-colors ${
               ctrl.sourceMode === 'existing_pool'
-                ? 'bg-white dark:bg-zinc-800 text-indigo-600 dark:text-indigo-400 shadow-xs'
+                ? 'bg-surface-card text-ink-primary shadow-card'
                 : 'text-ink-muted'
             }`}
           >

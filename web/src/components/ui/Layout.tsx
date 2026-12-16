@@ -17,12 +17,10 @@ export function Toolbar({
         {(title !== undefined || count !== undefined) && (
           <div className="flex items-center gap-2 mr-1">
             {title && (
-              <h2 className="text-base font-semibold tracking-tight text-slate-900 dark:text-zinc-100">
-                {title}
-              </h2>
+              <h2 className="text-base font-semibold tracking-tight text-ink-primary">{title}</h2>
             )}
             {count !== undefined && (
-              <span className="inline-flex items-center rounded-full bg-slate-100 dark:bg-zinc-800 px-2 py-0.5 text-xs font-medium text-slate-600 dark:text-zinc-300 tabular-nums">
+              <span className="inline-flex items-center rounded-full bg-surface-badge px-2 py-0.5 text-xs font-medium text-ink-badge tabular-nums">
                 {count} 条
               </span>
             )}
@@ -54,20 +52,20 @@ export function Panel({
 }) {
   const headingId = useId();
   const HeadingTag = headingLevel;
-  const containerClass = `w-full rounded-xl border border-slate-200/85 dark:border-zinc-800/90 surface-card transition-shadow duration-200 ${className}`;
+  const containerClass = `w-full rounded-xl border border-border-default surface-card transition-shadow duration-200 ${className}`;
 
   const content = (
     <>
       {(title || right) && (
         <div
           className={`flex flex-wrap items-center justify-between gap-2.5 px-5 py-3.5 ${
-            collapsed ? '' : 'border-b border-slate-200/75 dark:border-zinc-800/85'
+            collapsed ? '' : 'border-b border-border-subtle'
           }`}
         >
           {title && (
             <HeadingTag
               id={headingId}
-              className="text-[13.5px] font-semibold leading-snug tracking-tight text-slate-800 dark:text-zinc-100"
+              className="text-[13.5px] font-semibold leading-snug tracking-tight text-ink-primary"
             >
               {title}
             </HeadingTag>

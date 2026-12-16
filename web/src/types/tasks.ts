@@ -44,6 +44,8 @@ export interface SyncTask {
   download_missing_meta: boolean;
   meta_download_source: MetaDownloadSource;
   meta_exts: string;
+  max_meta_size_mb?: number;
+  oversized_meta_approval_enabled?: boolean;
   conflict_policy: MetaConflictPolicy;
   local_only_policy: MetaLocalOnlyPolicy;
   upload_meta_whitelist: string;
@@ -68,6 +70,12 @@ export interface DuplicateStrmConflict {
   skipped: boolean;
 }
 
+export interface OversizedMetaSummary {
+  rel_path: string;
+  file_size: number;
+  limit_mb: number;
+}
+
 export interface SyncExecutionStats {
   task_id: string;
   task_name: string;
@@ -81,24 +89,43 @@ export interface SyncExecutionStats {
   meta_downloaded: number;
   meta_uploaded: number;
   meta_deleted_or_gc: number;
+  meta_oversize_skipped?: number;
   duplicate_siblings_spared: number;
   wash_upgrades_refreshed: number;
   circuit_breaker_triggered: boolean;
   pending_approval_id: string | null;
   duplicate_conflicts_skipped?: number;
   duplicate_conflicts?: DuplicateStrmConflict[];
+  oversized_meta_items?: OversizedMetaSummary[];
   sample_actions: string[];
   errors: string[];
 }
 
+export type ApprovalBatchKind = 'delete_circuit_breaker' | 'oversized_meta';
+
+export interface PendingOversizedMetaItem {
+  item_key: string;
+  drive_id?: string;
+  file_id?: string;
+  rel_path: string;
+  full_cloud_path?: string;
+  dst_path: string;
+  local_mount_root?: string;
+  use_local_mount?: boolean;
+  file_size: number;
+  limit_mb: number;
+}
+
 export interface PendingApprovalBatch {
   id: string;
+  kind?: ApprovalBatchKind;
   task_id: string;
   task_name: string;
   created_at: string;
   reason: string;
   delete_strm_paths: string[];
   delete_folder_paths: string[];
+  oversized_meta_items?: PendingOversizedMetaItem[];
 }
 
 export interface TaskRunStartResponse {

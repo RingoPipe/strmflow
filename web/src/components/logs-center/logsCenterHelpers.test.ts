@@ -93,9 +93,9 @@ describe('logsCenterHelpers', () => {
     expect(logLevelBadgeClass('WARN')).toContain('amber');
     expect(logLevelBadgeClass('WARNING')).toContain('amber');
     expect(logLevelBadgeClass('SUCCESS')).toContain('emerald');
-    expect(logLevelBadgeClass('DEBUG')).toContain('violet');
+    expect(logLevelBadgeClass('DEBUG')).toContain('zinc');
     expect(logLevelBadgeClass('TRACE')).toContain('zinc');
-    expect(logLevelBadgeClass('INFO')).toContain('sky');
+    expect(logLevelBadgeClass('INFO')).toContain('teal');
     expect(buildLogExportFilename(new Date(2026, 0, 2, 3, 4, 5))).toBe(
       'strmflow-logs-20260102-030405.log'
     );

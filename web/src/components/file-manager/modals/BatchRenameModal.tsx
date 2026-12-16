@@ -180,7 +180,7 @@ export function BatchRenameModal({
                     type="checkbox"
                     checked={ruleState.keepTags}
                     onChange={(e) => setRuleField('keepTags', e.target.checked)}
-                    className="rounded border-slate-300 text-blue-600"
+                    className="rounded border-control-border accent-emerald-600 dark:accent-emerald-400"
                   />
                   保留尾部分辨率/字幕标签
                 </label>
@@ -212,7 +212,7 @@ export function BatchRenameModal({
                     type="checkbox"
                     checked={ruleState.useRegex}
                     onChange={(e) => setRuleField('useRegex', e.target.checked)}
-                    className="rounded border-slate-300 text-blue-600"
+                    className="rounded border-control-border accent-emerald-600 dark:accent-emerald-400"
                   />
                   启用正则表达式
                 </label>
@@ -221,7 +221,7 @@ export function BatchRenameModal({
                     type="checkbox"
                     checked={ruleState.caseSensitive}
                     onChange={(e) => setRuleField('caseSensitive', e.target.checked)}
-                    className="rounded border-slate-300 text-blue-600"
+                    className="rounded border-control-border accent-emerald-600 dark:accent-emerald-400"
                   />
                   区分大小写
                 </label>
@@ -230,7 +230,7 @@ export function BatchRenameModal({
                     type="checkbox"
                     checked={ruleState.includeExt}
                     onChange={(e) => setRuleField('includeExt', e.target.checked)}
-                    className="rounded border-slate-300 text-blue-600"
+                    className="rounded border-control-border accent-emerald-600 dark:accent-emerald-400"
                   />
                   同时匹配扩展名
                 </label>

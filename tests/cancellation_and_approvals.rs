@@ -4,7 +4,7 @@ use chrono::Utc;
 use common::{drive_folder_json, drive_video_json, MockResponse, TestHarness};
 use serde_json::json;
 use std::time::Duration;
-use strmflow::models::{CloudNode, PendingApprovalBatch, SyncTriggerMode};
+use strmflow::models::{ApprovalBatchKind, CloudNode, PendingApprovalBatch, SyncTriggerMode};
 
 #[tokio::test]
 async fn test_mid_sync_cancellation_during_tree_pull_preserves_existing_state() {
@@ -239,12 +239,14 @@ async fn test_approve_pending_batch_happy_path_and_partial_failure_retains_row()
 
     let happy_batch = PendingApprovalBatch {
         id: "batch_happy".to_string(),
+        kind: ApprovalBatchKind::DeleteCircuitBreaker,
         task_id: "task_app".to_string(),
         task_name: "Task-task_app".to_string(),
         created_at: Utc::now(),
         reason: "circuit breaker test".to_string(),
         delete_strm_paths: vec![movie_strm.to_string_lossy().to_string()],
         delete_folder_paths: vec![show_dir.to_string_lossy().to_string()],
+        oversized_meta_items: Vec::new(),
     };
     h.db.save_pending_approval(&happy_batch).await.unwrap();
 
@@ -277,6 +279,7 @@ async fn test_approve_pending_batch_happy_path_and_partial_failure_retains_row()
 
     let fail_batch = PendingApprovalBatch {
         id: "batch_partial_fail".to_string(),
+        kind: ApprovalBatchKind::DeleteCircuitBreaker,
         task_id: "task_app".to_string(),
         task_name: "Task-task_app".to_string(),
         created_at: Utc::now(),
@@ -286,6 +289,7 @@ async fn test_approve_pending_batch_happy_path_and_partial_failure_retains_row()
             locked_strm.to_string_lossy().to_string(),
         ],
         delete_folder_paths: Vec::new(),
+        oversized_meta_items: Vec::new(),
     };
     h.db.save_pending_approval(&fail_batch).await.unwrap();
 

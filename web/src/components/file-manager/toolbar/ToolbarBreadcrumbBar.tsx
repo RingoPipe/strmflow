@@ -46,7 +46,7 @@ export function ToolbarBreadcrumbBar({
   onRefresh,
 }: ToolbarBreadcrumbBarProps) {
   return (
-    <div className="flex items-center justify-between gap-2 px-3.5 py-2 border-b border-slate-100 dark:border-zinc-800/80 bg-surface-card">
+    <div className="flex items-center justify-between gap-2 px-3.5 py-2 border-b border-border-subtle bg-surface-card">
       <div className="flex items-center gap-1.5 min-w-0 flex-1">
         <button
           type="button"
@@ -54,9 +54,9 @@ export function ToolbarBreadcrumbBar({
           onClick={onGoParent}
           title="返回上一级"
           aria-label="返回上一级"
-          className="h-11 w-11 lg:h-7 lg:w-7 inline-flex items-center justify-center rounded border border-slate-200 dark:border-zinc-700/80 text-slate-600 dark:text-zinc-300 hover:bg-slate-50 dark:hover:bg-zinc-800 disabled:opacity-40 shrink-0"
+          className="h-11 w-11 lg:h-7 lg:w-7 inline-flex items-center justify-center rounded-md border border-border-default text-ink-secondary hover:bg-surface-subtle hover:text-ink-primary disabled:opacity-40 shrink-0 transition-colors"
         >
-          <CornerLeftUp className="h-3.5 w-3.5" />
+          <CornerLeftUp className="h-3.5 w-3.5" aria-hidden="true" />
         </button>
 
         {editingPath && !isGdrive ? (
@@ -77,7 +77,7 @@ export function ToolbarBreadcrumbBar({
               aria-label="输入目录路径"
               autoFocus
               onBlur={() => onEditingPathChange(false)}
-              className="flex-1 h-11 lg:h-7 rounded border border-blue-400 bg-white dark:bg-surface-canvas px-2 text-xs font-mono text-slate-800 dark:text-zinc-100 focus-visible:border-blue-600 dark:focus-visible:border-blue-500"
+              className="flex-1 h-11 lg:h-7 rounded-md border border-border-default bg-surface-card px-2 text-xs font-mono text-ink-primary focus-visible:border-ink-success"
             />
           </form>
         ) : (
@@ -87,19 +87,24 @@ export function ToolbarBreadcrumbBar({
               const isDropOver = dropTargetKey === bcKey;
               return (
                 <React.Fragment key={`${b.id}-${idx}`}>
-                  {idx > 0 && <ChevronRight className="h-3 w-3 text-ink-muted shrink-0" />}
+                  {idx > 0 && (
+                    <ChevronRight
+                      className="h-3 w-3 text-ink-subtle/60 shrink-0"
+                      aria-hidden="true"
+                    />
+                  )}
                   <button
                     type="button"
                     onClick={() => onSelectBreadcrumb(b.path, b.id)}
                     onDragOver={(e) => onDragOverBreadcrumb(e, bcKey, b.path, b.id)}
                     onDragLeave={() => onDragLeaveBreadcrumb(bcKey)}
                     onDrop={(e) => onDropBreadcrumb(e, b.path, b.id)}
-                    className={`inline-flex items-center justify-center rounded px-2 lg:px-1.5 py-2.5 lg:py-0.5 min-h-[44px] min-w-[44px] lg:min-h-6 lg:min-w-6 truncate max-w-[180px] transition-all ${
+                    className={`inline-flex items-center justify-center rounded px-2 lg:px-1.5 py-2.5 lg:py-0.5 min-h-[44px] min-w-[44px] lg:min-h-6 lg:min-w-6 truncate max-w-[180px] transition-colors ${
                       isDropOver
-                        ? 'ring-2 ring-blue-500 bg-blue-50 dark:bg-blue-950/60 text-blue-700 dark:text-blue-300 font-semibold'
+                        ? 'ring-2 ring-emerald-500/50 bg-surface-success text-ink-success font-semibold'
                         : idx === arr.length - 1
-                          ? 'font-semibold text-slate-800 dark:text-zinc-100 bg-slate-100 dark:bg-zinc-800'
-                          : 'text-ink-muted hover:text-blue-600 dark:hover:text-blue-400 hover:bg-slate-50 dark:hover:bg-zinc-800/60'
+                          ? 'font-semibold text-ink-primary bg-surface-subtle'
+                          : 'text-ink-muted hover:text-ink-primary hover:bg-surface-subtle/60'
                     }`}
                     title={b.path}
                   >
@@ -118,7 +123,7 @@ export function ToolbarBreadcrumbBar({
             type="button"
             onClick={onToggleEditingPath}
             title="手动输入路径跳转"
-            className="h-11 lg:h-7 px-2.5 lg:px-2 rounded text-xs lg:text-[11px] text-ink-muted hover:text-blue-600 hover:bg-slate-50 dark:hover:bg-zinc-800"
+            className="h-11 lg:h-7 px-2.5 lg:px-2 rounded-md text-xs lg:text-[11px] text-ink-muted hover:text-ink-primary hover:bg-surface-subtle transition-colors"
           >
             跳转路径
           </button>
@@ -129,9 +134,12 @@ export function ToolbarBreadcrumbBar({
           onClick={onRefresh}
           title="刷新当前列表"
           aria-label="刷新当前列表"
-          className="h-11 w-11 lg:h-7 lg:w-7 inline-flex items-center justify-center rounded border border-slate-200 dark:border-zinc-700/80 text-slate-600 dark:text-zinc-300 hover:bg-slate-50 dark:hover:bg-zinc-800"
+          className="h-11 w-11 lg:h-7 lg:w-7 inline-flex items-center justify-center rounded-md border border-border-default text-ink-secondary hover:bg-surface-subtle hover:text-ink-primary transition-colors"
         >
-          <RefreshCw className={`h-3.5 w-3.5 ${loading ? 'animate-spin text-blue-500' : ''}`} />
+          <RefreshCw
+            className={`h-3.5 w-3.5 ${loading ? 'animate-spin text-ink-success' : ''}`}
+            aria-hidden="true"
+          />
         </button>
       </div>
     </div>

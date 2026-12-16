@@ -1,6 +1,6 @@
 import { act, renderHook } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { useTheme } from './useTheme';
+import { broadcastThemeChange, useTheme } from './useTheme';
 
 interface MockMediaQueryController {
   dispatchChange: (matches: boolean) => void;
@@ -64,7 +64,7 @@ describe('useTheme', () => {
   beforeEach(() => {
     themeColorMeta = document.createElement('meta');
     themeColorMeta.setAttribute('name', 'theme-color');
-    themeColorMeta.setAttribute('content', '#f4f6f9');
+    themeColorMeta.setAttribute('content', '#fafafa');
     document.head.appendChild(themeColorMeta);
     installMatchMediaMock(false);
   });
@@ -73,6 +73,7 @@ describe('useTheme', () => {
     vi.restoreAllMocks();
     localStorage.clear();
     document.documentElement.classList.remove('dark');
+    document.documentElement.removeAttribute('data-theme');
     themeColorMeta.remove();
     Object.defineProperty(window, 'matchMedia', {
       configurable: true,
@@ -81,21 +82,68 @@ describe('useTheme', () => {
     });
   });
 
-  it('initializes from localStorage and toggles dark class + storage persistence', () => {
+  it('migrates legacy dark storage and toggles between light and dark presets', () => {
     localStorage.setItem('strmflow_theme', 'dark');
     const { result } = renderHook(() => useTheme());
 
     expect(result.current.dark).toBe(true);
+    expect(result.current.theme).toBe('carbon-dark');
     expect(document.documentElement.classList.contains('dark')).toBe(true);
-    expect(themeColorMeta.getAttribute('content')).toBe('#16181d');
+    expect(document.documentElement.getAttribute('data-theme')).toBe('carbon-dark');
+    expect(themeColorMeta.getAttribute('content')).toBe('#0a0a0c');
 
     act(() => {
       result.current.toggleDark();
     });
     expect(result.current.dark).toBe(false);
+    expect(result.current.theme).toBe('fog-light');
     expect(document.documentElement.classList.contains('dark')).toBe(false);
-    expect(themeColorMeta.getAttribute('content')).toBe('#f4f6f9');
-    expect(localStorage.getItem('strmflow_theme')).toBe('light');
+    expect(document.documentElement.getAttribute('data-theme')).toBe('fog-light');
+    expect(themeColorMeta.getAttribute('content')).toBe('#fafafa');
+    expect(localStorage.getItem('strmflow_theme')).toBe('fog-light');
+  });
+
+  it('migrates legacy warm-alabaster storage to fog-light default', () => {
+    localStorage.setItem('strmflow_theme', 'warm-alabaster');
+    const { result } = renderHook(() => useTheme());
+
+    expect(result.current.dark).toBe(false);
+    expect(result.current.theme).toBe('fog-light');
+    expect(document.documentElement.getAttribute('data-theme')).toBe('fog-light');
+    expect(themeColorMeta.getAttribute('content')).toBe('#fafafa');
+  });
+
+  it('supports selecting all 4 theme presets and remembers preferred light/dark variants on toggle', () => {
+    const { result } = renderHook(() => useTheme());
+
+    act(() => {
+      result.current.setTheme('mist-light');
+    });
+    expect(result.current.theme).toBe('mist-light');
+    expect(result.current.dark).toBe(false);
+    expect(themeColorMeta.getAttribute('content')).toBe('#f7faf8');
+
+    act(() => {
+      result.current.setTheme('soft-graphite');
+    });
+    expect(result.current.theme).toBe('soft-graphite');
+    expect(result.current.dark).toBe(true);
+    expect(themeColorMeta.getAttribute('content')).toBe('#131417');
+
+    act(() => {
+      result.current.toggleDark();
+    });
+    expect(result.current.theme).toBe('mist-light');
+
+    act(() => {
+      result.current.toggleDark();
+    });
+    expect(result.current.theme).toBe('soft-graphite');
+
+    act(() => {
+      broadcastThemeChange('carbon-dark');
+    });
+    expect(result.current.theme).toBe('carbon-dark');
   });
 
   it('defaults to dark OS preference when localStorage is empty without writing to storage', () => {
@@ -103,8 +151,9 @@ describe('useTheme', () => {
     const { result } = renderHook(() => useTheme());
 
     expect(result.current.dark).toBe(true);
+    expect(result.current.theme).toBe('carbon-dark');
     expect(document.documentElement.classList.contains('dark')).toBe(true);
-    expect(themeColorMeta.getAttribute('content')).toBe('#16181d');
+    expect(themeColorMeta.getAttribute('content')).toBe('#0a0a0c');
     expect(localStorage.getItem('strmflow_theme')).toBeNull();
   });
 
@@ -113,8 +162,9 @@ describe('useTheme', () => {
     const { result } = renderHook(() => useTheme());
 
     expect(result.current.dark).toBe(false);
+    expect(result.current.theme).toBe('fog-light');
     expect(document.documentElement.classList.contains('dark')).toBe(false);
-    expect(themeColorMeta.getAttribute('content')).toBe('#f4f6f9');
+    expect(themeColorMeta.getAttribute('content')).toBe('#fafafa');
     expect(localStorage.getItem('strmflow_theme')).toBeNull();
   });
 
@@ -140,7 +190,7 @@ describe('useTheme', () => {
     });
     expect(result.current.dark).toBe(true);
     expect(document.documentElement.classList.contains('dark')).toBe(true);
-    expect(themeColorMeta.getAttribute('content')).toBe('#16181d');
+    expect(themeColorMeta.getAttribute('content')).toBe('#0a0a0c');
     expect(localStorage.getItem('strmflow_theme')).toBeNull();
 
     act(() => {
@@ -148,13 +198,13 @@ describe('useTheme', () => {
     });
     expect(result.current.dark).toBe(false);
     expect(document.documentElement.classList.contains('dark')).toBe(false);
-    expect(themeColorMeta.getAttribute('content')).toBe('#f4f6f9');
+    expect(themeColorMeta.getAttribute('content')).toBe('#fafafa');
 
     act(() => {
       result.current.toggleDark();
     });
     expect(result.current.dark).toBe(true);
-    expect(localStorage.getItem('strmflow_theme')).toBe('dark');
+    expect(localStorage.getItem('strmflow_theme')).toBe('carbon-dark');
 
     act(() => {
       media.dispatchChange(false);
@@ -174,7 +224,7 @@ describe('useTheme', () => {
       result.current.setDark(true);
     });
     expect(result.current.dark).toBe(true);
-    expect(localStorage.getItem('strmflow_theme')).toBe('dark');
+    expect(localStorage.getItem('strmflow_theme')).toBe('carbon-dark');
   });
 
   it('falls back safely when localStorage and matchMedia are unavailable or throw', () => {
@@ -213,5 +263,59 @@ describe('useTheme', () => {
     const { result } = renderHook(() => useTheme());
     expect(result.current.dark).toBe(false);
     expect(document.documentElement.classList.contains('dark')).toBe(false);
+  });
+
+  it('uses View Transitions API on toggle when supported and falls back on reduced motion or error', () => {
+    const originalDescriptor = Object.getOwnPropertyDescriptor(document, 'startViewTransition');
+    const startViewTransition = vi.fn((cb: () => void) => {
+      cb();
+      return { finished: Promise.reject(new Error('aborted')) };
+    });
+    Object.defineProperty(document, 'startViewTransition', {
+      configurable: true,
+      writable: true,
+      value: startViewTransition,
+    });
+    installMatchMediaMock(false);
+
+    try {
+      const { result } = renderHook(() => useTheme());
+      act(() => {
+        result.current.toggleDark();
+      });
+      expect(startViewTransition).toHaveBeenCalledTimes(1);
+      expect(result.current.dark).toBe(true);
+
+      Object.defineProperty(window, 'matchMedia', {
+        configurable: true,
+        writable: true,
+        value: vi.fn((query: string) => ({
+          matches: query === '(prefers-reduced-motion: reduce)',
+          media: query,
+          addEventListener: vi.fn(),
+          removeEventListener: vi.fn(),
+        })),
+      });
+      act(() => {
+        result.current.toggleDark();
+      });
+      expect(startViewTransition).toHaveBeenCalledTimes(1);
+      expect(result.current.dark).toBe(false);
+
+      installMatchMediaMock(false);
+      startViewTransition.mockImplementationOnce(() => {
+        throw new Error('transition unsupported');
+      });
+      act(() => {
+        result.current.toggleDark();
+      });
+      expect(result.current.dark).toBe(true);
+    } finally {
+      if (originalDescriptor) {
+        Object.defineProperty(document, 'startViewTransition', originalDescriptor);
+      } else {
+        Reflect.deleteProperty(document, 'startViewTransition');
+      }
+    }
   });
 });

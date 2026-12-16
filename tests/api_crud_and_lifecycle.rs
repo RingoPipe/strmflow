@@ -158,6 +158,8 @@ fn sample_sync_task(drive_id: &str, strm_output_dir: &str) -> SyncTask {
         download_missing_meta: true,
         meta_download_source: MetaDownloadSource::DriveApi,
         meta_exts: ".nfo;.srt".to_string(),
+        max_meta_size_mb: 100,
+        oversized_meta_approval_enabled: true,
         conflict_policy: MetaConflictPolicy::CloudOverwrite,
         local_only_policy: MetaLocalOnlyPolicy::KeepLocal,
         upload_meta_whitelist: ".nfo".to_string(),

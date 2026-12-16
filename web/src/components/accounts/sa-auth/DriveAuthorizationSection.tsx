@@ -163,7 +163,7 @@ export function DriveAuthorizationSection({
               {checkingDrives ? (
                 <Loader2 className="h-3.5 w-3.5 animate-spin" />
               ) : (
-                <ShieldCheck className="h-3.5 w-3.5 text-indigo-600" />
+                <ShieldCheck className="h-3.5 w-3.5 text-ink-success" />
               )}
               预检共享盘成员水位
             </button>
@@ -182,7 +182,7 @@ export function DriveAuthorizationSection({
                   onClick={() => onDriveRoleChange(r.key)}
                   className={`rounded-md border px-2.5 py-1 text-xs font-medium transition-colors ${
                     driveRole === r.key
-                      ? 'border-indigo-500 bg-indigo-50 text-indigo-700 dark:bg-indigo-950/60 dark:text-indigo-300'
+                      ? 'border-ink-primary bg-surface-subtle text-ink-primary font-semibold'
                       : 'border-slate-200 dark:border-zinc-700 bg-surface-card text-slate-600 dark:text-zinc-300'
                   }`}
                 >
@@ -207,7 +207,7 @@ export function DriveAuthorizationSection({
                       key={d.drive_id}
                       className={`flex items-start gap-2.5 rounded-lg border px-3 py-2 cursor-pointer transition-colors ${
                         checked
-                          ? 'border-indigo-400 bg-indigo-50/40 dark:border-indigo-700 dark:bg-indigo-950/25'
+                          ? 'border-border-strong bg-surface-subtle sf-row-selected'
                           : 'border-slate-200 dark:border-zinc-800 hover:bg-surface-subtle/50'
                       }`}
                     >
@@ -215,7 +215,7 @@ export function DriveAuthorizationSection({
                         type="checkbox"
                         checked={checked}
                         onChange={() => onToggleDrive(d.drive_id)}
-                        className="mt-0.5 rounded border-slate-300 text-indigo-600 focus:ring-indigo-500"
+                        className="mt-0.5 rounded border-control-border accent-emerald-600 dark:accent-emerald-400"
                       />
                       <div className="flex-1 min-w-0 space-y-0.5">
                         <div className="flex items-center justify-between gap-2">

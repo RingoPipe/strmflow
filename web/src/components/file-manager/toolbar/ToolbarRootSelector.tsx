@@ -1,6 +1,6 @@
 import { Cloud, HardDrive, Lock, Radio, X } from 'lucide-react';
 import type { FmListResp, FmStorageMedium } from '../../../types';
-import { FilterSelect, btnGhostCls, selectInlineCls } from '../../UiPrimitives';
+import { FilterSelect, MetaTag, btnGhostCls, selectInlineCls } from '../../UiPrimitives';
 import { formatMediumOptionLabel } from './toolbarHelpers';
 
 interface ToolbarRootSelectorProps {
@@ -39,14 +39,14 @@ export function ToolbarRootSelector({
   onLiveModeChange,
 }: ToolbarRootSelectorProps) {
   return (
-    <div className="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2.5 border-b border-slate-200/80 dark:border-zinc-800 bg-surface-subtle/70">
+    <div className="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2.5 border-b border-border-subtle bg-surface-subtle/60">
       <div className="flex items-center gap-2 min-w-0 flex-1">
         {paneLabel && (
           <span
-            className={`rounded px-1.5 py-0.5 text-[11px] font-semibold shrink-0 ${
+            className={`rounded-[5px] px-1.5 py-0.5 text-[11px] font-semibold shrink-0 ${
               isActivePane
-                ? 'bg-blue-600 text-white'
-                : 'bg-slate-200/80 dark:bg-zinc-800 text-slate-600 dark:text-zinc-300'
+                ? 'bg-surface-accent text-ink-accent'
+                : 'border border-border-default bg-surface-card text-ink-muted'
             }`}
           >
             {paneLabel}
@@ -54,9 +54,9 @@ export function ToolbarRootSelector({
         )}
         <div className="flex items-center gap-1.5 min-w-0 flex-1 max-w-md">
           {isGdrive ? (
-            <Cloud className="h-4 w-4 text-blue-500 shrink-0" />
+            <Cloud className="h-4 w-4 text-ink-secondary shrink-0" aria-hidden="true" />
           ) : (
-            <HardDrive className="h-4 w-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
+            <HardDrive className="h-4 w-4 text-ink-success shrink-0" aria-hidden="true" />
           )}
           <FilterSelect
             label="选择网盘或目录"
@@ -98,9 +98,9 @@ export function ToolbarRootSelector({
               title="移除该自定义快捷目录"
               aria-label="移除该自定义快捷目录"
               onClick={onRemoveCustomRoot}
-              className="h-11 w-11 lg:h-8 lg:w-8 inline-flex items-center justify-center rounded-md border border-slate-200 dark:border-zinc-700 text-ink-muted hover:text-red-500 hover:border-red-200 dark:hover:border-red-800 transition-colors shrink-0"
+              className="h-11 w-11 lg:h-8 lg:w-8 inline-flex items-center justify-center rounded-md border border-border-default bg-surface-card text-ink-muted hover:text-ink-danger hover:border-border-danger transition-colors shrink-0"
             >
-              <X className="h-3.5 w-3.5" />
+              <X className="h-3.5 w-3.5" aria-hidden="true" />
             </button>
           )}
         </div>
@@ -108,21 +108,15 @@ export function ToolbarRootSelector({
 
       <div className="flex flex-wrap items-center gap-1.5 shrink-0">
         {readOnly && (
-          <span className="inline-flex items-center gap-1 rounded-full bg-amber-50 dark:bg-amber-950/50 border border-amber-200/80 dark:border-amber-800/60 px-2 py-0.5 text-[11px] font-medium text-amber-700 dark:text-amber-300">
-            <Lock className="h-3 w-3" /> 只读
-          </span>
+          <MetaTag className="border-border-warning bg-surface-warning text-ink-warning">
+            <Lock className="h-3 w-3" aria-hidden="true" /> 只读
+          </MetaTag>
         )}
         {isGdrive && listing && (
           <>
-            <span
-              className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-medium border ${
-                listing.source === 'live_api'
-                  ? 'bg-blue-50 dark:bg-blue-950/50 border-blue-200 dark:border-blue-800/70 text-blue-700 dark:text-blue-300'
-                  : 'bg-slate-100 dark:bg-zinc-800 border-slate-200 dark:border-zinc-700 text-slate-600 dark:text-zinc-300'
-              }`}
-            >
+            <MetaTag className={listing.source === 'live_api' ? 'text-ink-success' : ''}>
               {listing.source === 'live_api' ? '实时 API' : '目录树'}
-            </span>
+            </MetaTag>
             <button
               type="button"
               disabled={loading}
@@ -130,18 +124,18 @@ export function ToolbarRootSelector({
               title="实时拉取当前目录并同步本地树"
               className={`${btnGhostCls} lg:h-7 text-[11px]`}
             >
-              <Radio className="h-3 w-3 text-blue-500" />
+              <Radio className="h-3 w-3 text-ink-success" aria-hidden="true" />
               实时刷新
             </button>
             <label
-              className="inline-flex items-center gap-1 text-[11px] text-ink-muted cursor-pointer select-none pl-1"
+              className="inline-flex items-center gap-1.5 text-[11px] text-ink-muted cursor-pointer select-none pl-1"
               title="进入云端目录时实时查询 API"
             >
               <input
                 type="checkbox"
                 checked={liveMode}
                 onChange={(e) => onLiveModeChange(e.target.checked)}
-                className="rounded border-slate-300 text-blue-600 h-3.5 w-3.5"
+                className="rounded border-control-border accent-emerald-600 dark:accent-emerald-400 h-3.5 w-3.5"
               />
               实时模式
             </label>

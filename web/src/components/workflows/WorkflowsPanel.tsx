@@ -1,6 +1,6 @@
 import { useCallback, useMemo, useState } from 'react';
 import { copyToClipboard } from '../../utils/clipboard';
-import { Skeleton, SkeletonListRows } from '../UiPrimitives';
+import { PageHeader, Skeleton, SkeletonListRows } from '../UiPrimitives';
 import { WorkflowCanvas } from '../WorkflowCanvas';
 import type { WorkflowRightMode, WorkflowsPanelProps } from './types';
 import { useWorkflowGraphActions } from './useWorkflowGraphActions';
@@ -40,9 +40,9 @@ function WorkflowWorkspaceSkeleton() {
         className="flex-1 min-h-0 flex flex-col xl:flex-row xl:overflow-hidden rounded-b-xl"
       >
         <div
-          className="h-[380px] sm:h-[420px] xl:h-auto xl:flex-1 xl:min-h-0 relative flex items-center justify-center p-6 overflow-hidden bg-surface-canvas"
+          className="h-[380px] sm:h-[420px] xl:h-auto xl:flex-1 xl:min-h-0 relative flex items-center justify-center p-6 overflow-hidden sf-workflow-canvas"
           style={{
-            backgroundImage: 'radial-gradient(rgba(148, 163, 184, 0.35) 1px, transparent 1px)',
+            backgroundImage: 'radial-gradient(rgba(16, 185, 129, 0.22) 1.05px, transparent 1.05px)',
             backgroundSize: '20px 20px',
           }}
         >
@@ -126,6 +126,8 @@ export function WorkflowsPanel({
   const [selectedEdgeId, setSelectedEdgeId] = useState<string | null>(null);
   const [showTemplates, setShowTemplates] = useState(false);
   const [rightMode, setRightMode] = useState<WorkflowRightMode>('inspector');
+  const [leftCollapsed, setLeftCollapsed] = useState(false);
+  const [rightCollapsed, setRightCollapsed] = useState(false);
 
   const handleResetSelection = useCallback(() => {
     setSelectedNodeId(null);
@@ -216,111 +218,129 @@ export function WorkflowsPanel({
     : '';
 
   return (
-    <div className="flex flex-col lg:flex-row gap-4 h-auto xl:h-full xl:min-h-[600px]">
-      <WorkflowListSidebar
-        workflows={workflows}
-        activeId={activeId}
-        loading={loadingWorkflows}
-        showTemplates={showTemplates}
-        drives={drives}
-        tasks={tasks}
-        onToggleTemplates={() => setShowTemplates((v) => !v)}
-        onSelectWorkflow={selectWorkflow}
-        onCreateWorkflow={createNewWorkflow}
+    <div className="flex flex-col gap-4 h-auto xl:h-full xl:min-h-[600px]">
+      <PageHeader
+        title="工作流编排"
+        description="以事件、定时与 Webhook 驱动的可视化同步与联动流水线"
       />
-
-      {!draft ? (
-        loadingWorkflows ? (
-          <WorkflowWorkspaceSkeleton />
-        ) : (
-          <WorkflowEmptyState drives={drives} tasks={tasks} onCreateWorkflow={createNewWorkflow} />
-        )
-      ) : (
-        <div className="flex-1 min-w-0 flex flex-col rounded-xl border border-slate-200 dark:border-zinc-800 surface-card">
-          <WorkflowEditorToolbar
-            draft={draft}
-            dirty={dirty}
-            saving={saving}
-            running={running}
-            canUndo={canUndo}
-            canRedo={canRedo}
-            onNameChange={(name) =>
-              commitHistory((prev) => ({ ...prev, name }), { coalesceKey: 'workflow:name' })
-            }
-            onEnabledChange={(enabled) => commitHistory((prev) => ({ ...prev, enabled }))}
-            onUndo={undo}
-            onRedo={redo}
-            onAddNode={addNodeToDraft}
-            onSave={saveDraft}
-            onRun={runCurrentWorkflow}
-            onDeleteWorkflow={deleteCurrentWorkflow}
+      <div className="flex-1 min-h-0 flex flex-col lg:flex-row gap-4">
+        {!leftCollapsed && (
+          <WorkflowListSidebar
+            workflows={workflows}
+            activeId={activeId}
+            loading={loadingWorkflows}
+            showTemplates={showTemplates}
+            drives={drives}
+            tasks={tasks}
+            onToggleTemplates={() => setShowTemplates((v) => !v)}
+            onSelectWorkflow={selectWorkflow}
+            onCreateWorkflow={createNewWorkflow}
           />
+        )}
 
-          <div className="flex-1 min-h-0 flex flex-col xl:flex-row xl:overflow-hidden rounded-b-xl">
-            <div className="h-[380px] sm:h-[420px] xl:h-auto xl:flex-1 xl:min-h-0 relative">
-              <WorkflowCanvas
-                key={draft.id}
-                nodes={draft.nodes}
-                edges={draft.edges}
-                selectedNodeId={selectedNodeId}
-                selectedEdgeId={selectedEdgeId}
-                nodeRunMap={nodeRunMap}
-                driveNameById={driveNameById}
-                taskNameById={taskNameById}
-                onSelectNode={(id) => {
-                  setSelectedNodeId(id);
-                  if (id) setRightMode('inspector');
-                }}
-                onSelectEdge={setSelectedEdgeId}
-                onMoveNode={moveNode}
-                onConnect={connectNodes}
-                onDeleteNode={deleteNodeById}
-                onDeleteEdge={deleteEdgeById}
-                onAutoLayout={handleAutoLayout}
-              />
-            </div>
-
-            <WorkflowInspector
-              draft={draft}
-              selectedNode={selectedNode}
-              rightMode={rightMode}
-              runs={runs}
-              loadingRuns={loadingRuns}
-              activeRun={activeRun}
-              config={config}
+        {!draft ? (
+          loadingWorkflows ? (
+            <WorkflowWorkspaceSkeleton />
+          ) : (
+            <WorkflowEmptyState
               drives={drives}
               tasks={tasks}
-              webhookUrl={webhookUrl}
-              visibleWebhookToken={visibleWebhookToken}
-              rotatingToken={rotatingToken}
-              onSetRightMode={setRightMode}
-              onRefreshRuns={() => void loadRuns(draft.id)}
-              onSelectRun={setActiveRunId}
-              onSelectNode={(id) => setSelectedNodeId(id)}
-              onDescriptionChange={(description) =>
-                commitHistory((prev) => ({ ...prev, description }), {
-                  coalesceKey: 'workflow:description',
-                })
-              }
-              onCopyWebhook={(msg) => {
-                void copyToClipboard(webhookUrl).then((ok) => {
-                  if (ok) {
-                    notify('success', msg);
-                  } else {
-                    notify('error', '复制 Webhook 地址失败，请手动复制');
-                  }
-                });
-              }}
-              onRotateWebhookToken={rotateWebhookToken}
-              onUpdateSelectedNode={updateSelectedNode}
-              onUpdateSelectedNodeConfig={updateSelectedNodeConfig}
-              onConnectNodes={connectNodes}
-              onDeleteNode={deleteNodeById}
-              onDeleteEdge={deleteEdgeById}
+              onCreateWorkflow={createNewWorkflow}
             />
+          )
+        ) : (
+          <div className="flex-1 min-w-0 flex flex-col rounded-xl border border-border-subtle surface-card">
+            <WorkflowEditorToolbar
+              draft={draft}
+              dirty={dirty}
+              saving={saving}
+              running={running}
+              canUndo={canUndo}
+              canRedo={canRedo}
+              leftCollapsed={leftCollapsed}
+              rightCollapsed={rightCollapsed}
+              onToggleLeft={() => setLeftCollapsed((v) => !v)}
+              onToggleRight={() => setRightCollapsed((v) => !v)}
+              onNameChange={(name) =>
+                commitHistory((prev) => ({ ...prev, name }), { coalesceKey: 'workflow:name' })
+              }
+              onEnabledChange={(enabled) => commitHistory((prev) => ({ ...prev, enabled }))}
+              onUndo={undo}
+              onRedo={redo}
+              onAddNode={addNodeToDraft}
+              onSave={saveDraft}
+              onRun={runCurrentWorkflow}
+              onDeleteWorkflow={deleteCurrentWorkflow}
+            />
+
+            <div className="flex-1 min-h-0 flex flex-col xl:flex-row xl:overflow-hidden rounded-b-xl">
+              <div className="h-[380px] sm:h-[420px] xl:h-auto xl:flex-1 xl:min-h-0 relative overflow-hidden">
+                <WorkflowCanvas
+                  key={draft.id}
+                  nodes={draft.nodes}
+                  edges={draft.edges}
+                  selectedNodeId={selectedNodeId}
+                  selectedEdgeId={selectedEdgeId}
+                  nodeRunMap={nodeRunMap}
+                  driveNameById={driveNameById}
+                  taskNameById={taskNameById}
+                  onSelectNode={(id) => {
+                    setSelectedNodeId(id);
+                    if (id) setRightMode('inspector');
+                  }}
+                  onSelectEdge={setSelectedEdgeId}
+                  onMoveNode={moveNode}
+                  onConnect={connectNodes}
+                  onDeleteNode={deleteNodeById}
+                  onDeleteEdge={deleteEdgeById}
+                  onAutoLayout={handleAutoLayout}
+                />
+              </div>
+
+              {!rightCollapsed && (
+                <WorkflowInspector
+                  draft={draft}
+                  selectedNode={selectedNode}
+                  rightMode={rightMode}
+                  runs={runs}
+                  loadingRuns={loadingRuns}
+                  activeRun={activeRun}
+                  config={config}
+                  drives={drives}
+                  tasks={tasks}
+                  webhookUrl={webhookUrl}
+                  visibleWebhookToken={visibleWebhookToken}
+                  rotatingToken={rotatingToken}
+                  onSetRightMode={setRightMode}
+                  onRefreshRuns={() => void loadRuns(draft.id)}
+                  onSelectRun={setActiveRunId}
+                  onSelectNode={(id) => setSelectedNodeId(id)}
+                  onDescriptionChange={(description) =>
+                    commitHistory((prev) => ({ ...prev, description }), {
+                      coalesceKey: 'workflow:description',
+                    })
+                  }
+                  onCopyWebhook={(msg) => {
+                    void copyToClipboard(webhookUrl).then((ok) => {
+                      if (ok) {
+                        notify('success', msg);
+                      } else {
+                        notify('error', '复制 Webhook 地址失败，请手动复制');
+                      }
+                    });
+                  }}
+                  onRotateWebhookToken={rotateWebhookToken}
+                  onUpdateSelectedNode={updateSelectedNode}
+                  onUpdateSelectedNodeConfig={updateSelectedNodeConfig}
+                  onConnectNodes={connectNodes}
+                  onDeleteNode={deleteNodeById}
+                  onDeleteEdge={deleteEdgeById}
+                />
+              )}
+            </div>
           </div>
-        </div>
-      )}
+        )}
+      </div>
     </div>
   );
 }
