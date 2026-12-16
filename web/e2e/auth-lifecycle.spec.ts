@@ -75,7 +75,7 @@ test.describe('Authentication lifecycle and 403 CSRF recovery', () => {
     await expect(page.getByRole('heading', { level: 1, name: '仪表盘' })).toBeVisible();
 
     // 2. Trigger 403 CSRF validation failed on approval mutation and recover cleanly
-    await page.getByRole('button', { name: /待确认删除/ }).click();
+    await page.getByRole('button', { name: /待办审批/ }).click();
     await expect(page.getByText('净删除数量超过熔断阈值')).toBeVisible();
 
     await page.getByRole('button', { name: '放行执行' }).click();
@@ -84,7 +84,7 @@ test.describe('Authentication lifecycle and 403 CSRF recovery', () => {
 
     rejectApprovalWithCsrf = false;
     await page.getByRole('button', { name: '放行执行' }).click();
-    await expect(page.getByText('暂无待确认的删除批次')).toBeVisible();
+    await expect(page.getByText('暂无待处理的审批批次')).toBeVisible();
     await page.keyboard.press('Escape');
 
     // 3. Expire session mid-session; switching tabs triggers 401 -> LoginGate -> re-login recovery
