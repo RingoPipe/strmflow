@@ -4757,7 +4757,9 @@ async fn test_local_to_cloud_move_reports_unlink_failure_and_preserves_uploaded_
     assert_eq!(res.failed, 1);
     assert_eq!(res.errors.len(), 1);
     assert!(
-        res.errors[0].contains("已上传") && res.errors[0].contains("删除本地源文件失败"),
+        res.errors[0].contains("已上传")
+            && res.errors[0].contains("删除本地源文件")
+            && res.errors[0].contains("失败"),
         "expected explicit local unlink failure message, got: {:?}",
         res.errors
     );

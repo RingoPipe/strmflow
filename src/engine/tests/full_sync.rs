@@ -2922,6 +2922,182 @@ async fn test_full_tree_refresh_and_self_heal_reconcile_sibling_tasks_before_adv
     run_scenario(Scenario::Http410SelfHeal).await;
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn test_stage_dir_guard_drop_removes_dir_via_spawn_blocking() {
+    let tmp = tempfile::TempDir::new().unwrap();
+    let stage_dir = tmp.path().join(".strmflow_stage_drop_test");
+    std::fs::create_dir_all(stage_dir.join("nested")).unwrap();
+    std::fs::write(stage_dir.join("nested").join("file.stage"), b"payload").unwrap();
+
+    let guard = super::super::full_sync::StageDirGuard::new(stage_dir.clone());
+    drop(guard);
+
+    tokio::time::timeout(Duration::from_secs(2), async {
+        while stage_dir.exists() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("StageDirGuard::drop must remove staging directory via spawn_blocking");
+    assert!(!stage_dir.exists());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn test_spawn_approve_oversized_meta_background_and_graceful_shutdown() {
+    let tmp = tempfile::TempDir::new().unwrap();
+    let strm_dir = tmp.path().join("strm");
+    let mount_dir = tmp.path().join("mount");
+    std::fs::create_dir_all(&strm_dir).unwrap();
+    std::fs::create_dir_all(&mount_dir).unwrap();
+    std::fs::write(mount_dir.join("big1.mka"), b"audio-track-1").unwrap();
+    std::fs::write(mount_dir.join("big2.mka"), b"audio-track-2").unwrap();
+
+    let db = Database::open(&tmp.path().join("bg_approval.db")).unwrap();
+    let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
+    let coord = SyncCoordinator::new(
+        db.clone(),
+        GoogleDriveHub::new("", 10.0).unwrap(),
+        IntegrationDispatcher::new().unwrap(),
+    )
+    .with_shutdown_rx(shutdown_rx)
+    .with_shutdown_tx(shutdown_tx.clone());
+
+    let mut task = make_test_meta_task("drv_bg_appr", &strm_dir, &mount_dir);
+    task.id = "task_bg_appr".into();
+    task.oversized_meta_approval_enabled = true;
+    db.upsert_task(&task).await.unwrap();
+
+    let make_batch = |id: &str| PendingApprovalBatch {
+        id: id.into(),
+        kind: ApprovalBatchKind::OversizedMeta,
+        task_id: task.id.clone(),
+        task_name: task.name.clone(),
+        created_at: Utc::now(),
+        reason: "oversized meta batch".into(),
+        delete_strm_paths: Vec::new(),
+        delete_folder_paths: Vec::new(),
+        delete_meta_paths: Vec::new(),
+        oversized_meta_items: vec![
+            PendingOversizedMetaItem {
+                item_key: "big1.mka".into(),
+                drive_id: task.drive_id.clone(),
+                file_id: "f1".into(),
+                rel_path: "big1.mka".into(),
+                full_cloud_path: "/big1.mka".into(),
+                dst_path: strm_dir.join("big1.mka").to_string_lossy().to_string(),
+                local_mount_root: mount_dir.to_string_lossy().to_string(),
+                use_local_mount: true,
+                file_size: 200 * 1024 * 1024,
+                limit_mb: 100,
+            },
+            PendingOversizedMetaItem {
+                item_key: "big2.mka".into(),
+                drive_id: task.drive_id.clone(),
+                file_id: "f2".into(),
+                rel_path: "big2.mka".into(),
+                full_cloud_path: "/big2.mka".into(),
+                dst_path: strm_dir.join("big2.mka").to_string_lossy().to_string(),
+                local_mount_root: mount_dir.to_string_lossy().to_string(),
+                use_local_mount: true,
+                file_size: 300 * 1024 * 1024,
+                limit_mb: 100,
+            },
+        ],
+    };
+
+    // Hold strm_dir_locks so the background job parks right before moving staged files,
+    // allowing us to verify duplicate-claim rejection and active job registration.
+    let fs_guard = coord
+        .lock_for_strm_dirs_cancellable(std::slice::from_ref(&strm_dir), None)
+        .await
+        .unwrap();
+    let batch1 = make_batch("batch_bg_ok");
+    db.save_pending_approval(&batch1).await.unwrap();
+
+    let start_resp = coord
+        .spawn_approve_pending_batch_with_selection(&batch1.id, Some(vec!["big1.mka".into()]))
+        .await
+        .expect("background approval should start immediately");
+    assert!(start_resp.started);
+    assert!(!start_resp.job_id.is_empty());
+
+    let dup_err = coord
+        .spawn_approve_pending_batch_with_selection(&batch1.id, Some(vec!["big1.mka".into()]))
+        .await
+        .expect_err("duplicate concurrent background approval must fail");
+    assert!(dup_err
+        .downcast_ref::<super::super::ApprovalBatchInFlightError>()
+        .is_some());
+
+    drop(fs_guard);
+    assert!(coord.drain_background_tasks(Duration::from_secs(5)).await);
+
+    assert_eq!(
+        std::fs::read_to_string(strm_dir.join("big1.mka")).unwrap(),
+        "audio-track-1"
+    );
+    assert!(!strm_dir.join("big2.mka").exists());
+    assert!(db.get_pending_approval(&batch1.id).await.unwrap().is_none());
+    assert_eq!(
+        db.list_ignored_oversized_meta(&task.id)
+            .await
+            .unwrap()
+            .get("big2.mka"),
+        Some(&(300 * 1024 * 1024))
+    );
+
+    // Park a second background approval on strm_dir_locks and verify graceful shutdown
+    // cancels and drains it cleanly without leaking .strmflow_stage_* directories.
+    let fs_guard_2 = coord
+        .lock_for_strm_dirs_cancellable(std::slice::from_ref(&strm_dir), None)
+        .await
+        .unwrap();
+    let batch2 = make_batch("batch_bg_shutdown");
+    db.save_pending_approval(&batch2).await.unwrap();
+
+    let start_resp_2 = coord
+        .spawn_approve_pending_batch_with_selection(&batch2.id, Some(vec!["big2.mka".into()]))
+        .await
+        .expect("second background approval should start");
+    assert!(start_resp_2.started);
+
+    let _ = shutdown_tx.send(true);
+    assert!(
+        coord.shutdown_drain(Duration::from_secs(3)).await,
+        "shutdown_drain must cancel and drain active approval job"
+    );
+    assert!(
+        coord.drain_background_tasks(Duration::from_secs(3)).await,
+        "drain_background_tasks must complete cleanly"
+    );
+    drop(fs_guard_2);
+
+    tokio::time::timeout(Duration::from_secs(2), async {
+        loop {
+            let leaked = std::fs::read_dir(&strm_dir)
+                .unwrap()
+                .filter_map(|e| e.ok())
+                .any(|e| {
+                    e.file_name()
+                        .to_string_lossy()
+                        .starts_with(super::super::full_sync::META_STAGE_DIR_PREFIX)
+                });
+            if !leaked {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("zero .strmflow_stage_* directories should remain after shutdown");
+
+    assert!(
+        db.get_pending_approval(&batch2.id).await.unwrap().is_some(),
+        "cancelled approval batch must remain pending in database"
+    );
+    coord.shutdown_log_writer().await;
+}
+
 #[tokio::test]
 async fn test_full_sync_and_incremental_share_sqlite_delete_ledger_budget() {
     let tmp = tempfile::tempdir().unwrap();

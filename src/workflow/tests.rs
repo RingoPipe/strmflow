@@ -1623,3 +1623,222 @@ async fn test_dispatch_internal_event_gates_on_shutdown_and_drains_in_flight() {
         "dispatch_internal_event must not spawn workflows after shutdown"
     );
 }
+
+#[tokio::test]
+async fn test_workflow_sync_mount_drop_respects_stop_policy() {
+    use crate::models::{DriveRecord, SyncTask};
+
+    let (tmp_dir, db, coord) = make_test_coord("wf_sync_stop");
+    let mount_dir = tmp_dir.join("mount");
+    let strm_dir = tmp_dir.join("strm");
+    std::fs::create_dir_all(&mount_dir).unwrap();
+    std::fs::create_dir_all(&strm_dir).unwrap();
+
+    let drive = DriveRecord {
+        drive_id: "drv_wf_stop".into(),
+        account_id: "acc_unused".into(),
+        watch_account_id: String::new(),
+        pool_id: String::new(),
+        pull_concurrency_mode: "auto".into(),
+        pull_concurrency: 0,
+        pull_stream_cap: 0,
+        pull_calibrated_at: None,
+        drive_name: "WfStopDrive".into(),
+        remark: String::new(),
+        is_team_drive: true,
+        start_page_token: "tok_1".into(),
+        watch_channel_id: String::new(),
+        watch_resource_id: String::new(),
+        watch_expiration: None,
+        total_nodes: 0,
+        last_full_sync_at: None,
+        last_inc_sync_at: None,
+    };
+    db.upsert_drive(&drive).await.unwrap();
+
+    let task: SyncTask = serde_json::from_value(json!({
+        "id": "task_wf_stop",
+        "name": "StopMountTask",
+        "enabled": true,
+        "drive_id": "drv_wf_stop",
+        "cloud_monitor_path": "/",
+        "cloud_monitor_folder_id": "",
+        "local_mount_root": mount_dir.to_string_lossy(),
+        "strm_output_dir": strm_dir.to_string_lossy(),
+        "strm_mode": "local",
+        "cloud_link_type": "custom",
+        "meta_download_source": "local_mount",
+        "conflict_policy": "keep_local",
+        "local_only_policy": "keep_local",
+        "mount_check_group_id": "missing_rule_stop",
+        "last_run_at": null,
+        "last_status": ""
+    }))
+    .unwrap();
+    db.upsert_task(&task).await.unwrap();
+
+    let mut sync_node = mk_node(
+        "inc",
+        "drive_incremental",
+        "Drive Sync",
+        json!({"drive_id": "drv_wf_stop", "dry_run": false}),
+    );
+    sync_node.on_error = WorkflowErrorPolicy::Stop;
+
+    let wf = WorkflowDefinition {
+        id: "wf_sync_stop_policy".into(),
+        name: "SyncStopPolicy".into(),
+        description: String::new(),
+        enabled: true,
+        webhook_token: String::new(),
+        nodes: vec![
+            mk_node("trig", "trigger_manual", "Manual", json!({})),
+            sync_node,
+            mk_node("downstream", "delay", "Downstream", json!({"seconds": 0})),
+        ],
+        edges: vec![
+            mk_edge("e1", "trig", "out", "inc"),
+            mk_edge("e2", "inc", "out", "downstream"),
+        ],
+        created_at: Utc::now(),
+        updated_at: Utc::now(),
+        last_run_at: None,
+        last_status: String::new(),
+    };
+    db.upsert_workflow(&wf).await.unwrap();
+
+    let rec = execute_workflow(&coord, &wf, "Manual", vec!["trig".into()], json!({}))
+        .await
+        .unwrap();
+
+    assert!(
+        rec.status == "partial" || rec.status == "failed",
+        "expected partial or failed run status, got {}",
+        rec.status
+    );
+    let inc_run = rec.node_runs.iter().find(|r| r.node_id == "inc").unwrap();
+    assert_eq!(inc_run.status, "failed");
+    assert!(inc_run
+        .error
+        .as_deref()
+        .unwrap_or("")
+        .contains("掉盘检测规则"));
+    let ds_run = rec
+        .node_runs
+        .iter()
+        .find(|r| r.node_id == "downstream")
+        .unwrap();
+    assert_eq!(ds_run.status, "skipped");
+
+    coord.shutdown_log_writer().await;
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+}
+
+#[tokio::test]
+async fn test_workflow_sync_failure_respects_continue_policy_and_prev_errors_empty() {
+    use crate::models::SyncTask;
+
+    let (tmp_dir, db, coord) = make_test_coord("wf_sync_continue");
+    let media_dir = std::env::temp_dir().join(format!(
+        "strmflow_wf_sync_cont_media_{}",
+        Uuid::new_v4().simple()
+    ));
+    let mount_dir = media_dir.join("mount");
+    let strm_dir = media_dir.join("strm");
+    std::fs::create_dir_all(&mount_dir).unwrap();
+    std::fs::create_dir_all(&strm_dir).unwrap();
+    std::fs::write(strm_dir.join("stale1.strm"), "/mount/stale1.mkv").unwrap();
+    std::fs::write(strm_dir.join("stale2.strm"), "/mount/stale2.mkv").unwrap();
+
+    let task: SyncTask = serde_json::from_value(json!({
+        "id": "task_wf_cont",
+        "name": "ContinueCircuitTask",
+        "enabled": true,
+        "drive_id": "",
+        "cloud_monitor_path": "/",
+        "cloud_monitor_folder_id": "",
+        "local_mount_root": mount_dir.to_string_lossy(),
+        "strm_output_dir": strm_dir.to_string_lossy(),
+        "strm_mode": "local",
+        "cloud_link_type": "custom",
+        "meta_download_source": "local_mount",
+        "conflict_policy": "keep_local",
+        "local_only_policy": "keep_local",
+        "circuit_breaker_enabled": true,
+        "max_delete_count": 1,
+        "max_delete_ratio": 0.5,
+        "last_run_at": null,
+        "last_status": ""
+    }))
+    .unwrap();
+    db.upsert_task(&task).await.unwrap();
+
+    let mut sync_node = mk_node(
+        "sync",
+        "task_sync",
+        "Full Local Sync",
+        json!({"task_id": "task_wf_cont", "mode": "full_local", "dry_run": false}),
+    );
+    sync_node.on_error = WorkflowErrorPolicy::Continue;
+
+    let wf = WorkflowDefinition {
+        id: "wf_sync_continue_policy".into(),
+        name: "SyncContinuePolicy".into(),
+        description: String::new(),
+        enabled: true,
+        webhook_token: String::new(),
+        nodes: vec![
+            mk_node("trig", "trigger_manual", "Manual", json!({})),
+            sync_node,
+            mk_node(
+                "cond",
+                "condition",
+                "Check Prev Ok",
+                json!({"rule": "prev_errors_empty"}),
+            ),
+            mk_node("on_ok", "delay", "On Ok", json!({"seconds": 0})),
+            mk_node("on_err", "delay", "On Err", json!({"seconds": 0})),
+        ],
+        edges: vec![
+            mk_edge("e1", "trig", "out", "sync"),
+            mk_edge("e2", "sync", "out", "cond"),
+            mk_edge("e3", "cond", "true", "on_ok"),
+            mk_edge("e4", "cond", "false", "on_err"),
+        ],
+        created_at: Utc::now(),
+        updated_at: Utc::now(),
+        last_run_at: None,
+        last_status: String::new(),
+    };
+    db.upsert_workflow(&wf).await.unwrap();
+
+    let rec = execute_workflow(&coord, &wf, "Manual", vec!["trig".into()], json!({}))
+        .await
+        .unwrap();
+
+    assert_eq!(rec.status, "partial");
+    let sync_run = rec.node_runs.iter().find(|r| r.node_id == "sync").unwrap();
+    assert_eq!(sync_run.status, "failed");
+    assert!(sync_run
+        .error
+        .as_deref()
+        .unwrap_or("")
+        .contains("触发删除熔断保护"));
+
+    let cond_run = rec.node_runs.iter().find(|r| r.node_id == "cond").unwrap();
+    assert_eq!(cond_run.status, "success");
+    assert_eq!(cond_run.branch_taken.as_deref(), Some("false"));
+
+    let on_ok_run = rec.node_runs.iter().find(|r| r.node_id == "on_ok").unwrap();
+    assert_eq!(on_ok_run.status, "skipped");
+    let on_err_run = rec
+        .node_runs
+        .iter()
+        .find(|r| r.node_id == "on_err")
+        .unwrap();
+    assert_eq!(on_err_run.status, "success");
+
+    coord.shutdown_log_writer().await;
+    let _ = std::fs::remove_dir_all(&media_dir);
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+}

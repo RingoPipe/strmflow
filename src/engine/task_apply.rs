@@ -538,7 +538,7 @@ impl SyncCoordinator {
         }
 
         if let Some(staged_batch) = local_out.staged_meta_downloads.take() {
-            let dl_outcome = Self::commit_staged_meta_downloads(staged_batch).await;
+            let dl_outcome = Self::commit_staged_meta_downloads(staged_batch, None).await;
             local_out.stats.meta_downloaded += dl_outcome.downloaded;
             local_out.stats.errors.extend(dl_outcome.errors);
             Self::resolve_meta_candidate_slots(&mut local_out.candidate_events, dl_outcome.events);

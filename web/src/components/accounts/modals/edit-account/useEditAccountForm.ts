@@ -179,6 +179,27 @@ export function useEditAccountForm({
 
   const editPermsChanged = hasOAuthPermsChanged(editingAcc);
   const isBusy = isEditModalBusy(busy);
+  const defaultRedirectUri =
+    defaultOAuthRedirectUri?.trim() || `${window.location.origin}/api/oauth/callback`;
+  const hasLiftedActiveReauth = Boolean(hasActiveReauth && onReauthSessionChange);
+  const hasLocalCredentialEdits =
+    editingAcc.name !== account.name ||
+    editingAcc.client_id !== '' ||
+    editingAcc.client_secret !== '' ||
+    editingAcc.refresh_token !== '' ||
+    editingAcc.sa_private_key !== '' ||
+    editingAcc.qps_limit !== (account.qps_limit ? String(account.qps_limit) : '') ||
+    editingAcc.enabled !== (account.enabled !== false) ||
+    (editingAcc.readOnlyLockTouched && editingAcc.read_only_lock !== account.read_only_lock);
+  const hasUnsavedReauthEdits =
+    editingAcc.auth_type === 'oauth' &&
+    !hasLiftedActiveReauth &&
+    (editPermsChanged ||
+      editingAcc.reauthRedirectUri !== defaultRedirectUri ||
+      editingAcc.reauthCallbackInput.trim() !== '');
+  const hasUnsavedRoleSelection =
+    editingAcc.roleSelectedDriveIds.length > 0 && editingAcc.roleResults.length === 0;
+  const isDirty = hasLocalCredentialEdits || hasUnsavedReauthEdits || hasUnsavedRoleSelection;
 
   const selectedScopes = useMemo(
     () =>
@@ -361,6 +382,7 @@ export function useEditAccountForm({
     driveRoleMap,
     busy,
     isBusy,
+    isDirty,
     editingAcc,
     editPermsChanged,
     hasNoOAuthScopes: selectedScopes.length === 0,

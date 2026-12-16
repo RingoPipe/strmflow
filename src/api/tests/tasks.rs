@@ -195,6 +195,7 @@ async fn test_http_approvals_routes_auth_csrf_and_handler() {
     for (method, uri) in [
         ("GET", "/api/approvals"),
         ("POST", "/api/approvals/batch-1/approve"),
+        ("POST", "/api/approvals/batch-1/approve/start"),
         ("DELETE", "/api/approvals/batch-1"),
     ] {
         let resp = app
@@ -220,6 +221,7 @@ async fn test_http_approvals_routes_auth_csrf_and_handler() {
     // Cookie-authenticated mutations without valid CSRF -> 403
     for (method, uri) in [
         ("POST", "/api/approvals/batch-1/approve"),
+        ("POST", "/api/approvals/batch-1/approve/start"),
         ("DELETE", "/api/approvals/batch-1"),
     ] {
         let resp = app
@@ -1030,5 +1032,117 @@ async fn test_http_task_mount_path_trimming_and_field_error_diagnostics() {
         "expected failing field name in error, got: {}",
         bad_root_err
     );
+    coord.shutdown_log_writer().await;
+}
+
+#[tokio::test]
+async fn test_http_async_approval_start_duplicate_and_background_completion() {
+    use std::time::Duration;
+    use tower::ServiceExt;
+
+    let data_tmp = tempfile::TempDir::new().unwrap();
+    let media_tmp = tempfile::TempDir::new().unwrap();
+    let strm_dir = media_tmp.path().join("strm_out");
+    let mount_dir = media_tmp.path().join("mount_src");
+    std::fs::create_dir_all(&strm_dir).unwrap();
+    std::fs::create_dir_all(&mount_dir).unwrap();
+    std::fs::write(mount_dir.join("ep1.mka"), b"oversized-meta-payload").unwrap();
+
+    let cfg = AppConfig::default();
+    let token = cfg.auth.api_token.clone();
+    let state = build_test_api_state(data_tmp.path(), &cfg);
+    let coord = state.coord.clone();
+    let db = coord.db.clone();
+    let app = crate::api::build_router(state);
+
+    // Missing batch -> 404
+    let missing_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/approvals/missing-batch/approve/start")
+                .header(header::AUTHORIZATION, format!("Bearer {}", token))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(missing_resp.status(), StatusCode::NOT_FOUND);
+
+    let mut task = sample_valid_sync_task(&strm_dir);
+    task.id = "task-async-appr".into();
+    task.oversized_meta_approval_enabled = true;
+    db.upsert_task(&task).await.unwrap();
+
+    let batch = PendingApprovalBatch {
+        id: "batch-async-meta".into(),
+        kind: ApprovalBatchKind::OversizedMeta,
+        task_id: task.id.clone(),
+        task_name: task.name.clone(),
+        created_at: chrono::Utc::now(),
+        reason: "oversized meta batch".into(),
+        delete_strm_paths: Vec::new(),
+        delete_folder_paths: Vec::new(),
+        delete_meta_paths: Vec::new(),
+        oversized_meta_items: vec![PendingOversizedMetaItem {
+            item_key: "ep1.mka".into(),
+            drive_id: task.drive_id.clone(),
+            file_id: "file-ep1".into(),
+            rel_path: "ep1.mka".into(),
+            full_cloud_path: "/ep1.mka".into(),
+            dst_path: strm_dir.join("ep1.mka").to_string_lossy().to_string(),
+            local_mount_root: mount_dir.to_string_lossy().to_string(),
+            use_local_mount: true,
+            file_size: 256 * 1024 * 1024,
+            limit_mb: 100,
+        }],
+    };
+    db.save_pending_approval(&batch).await.unwrap();
+
+    // Already claimed batch -> 409 Conflict
+    let claim_guard = coord
+        .try_claim_pending_approval(&batch.id)
+        .expect("claim guard");
+    let conflict_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri(format!("/api/approvals/{}/approve/start", batch.id))
+                .header(header::CONTENT_TYPE, "application/json")
+                .header(header::AUTHORIZATION, format!("Bearer {}", token))
+                .body(Body::from(r#"{"selected_keys":["ep1.mka"]}"#))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(conflict_resp.status(), StatusCode::CONFLICT);
+    drop(claim_guard);
+
+    // Start async approval and verify immediate job_id response + background completion
+    let start_resp = app
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri(format!("/api/approvals/{}/approve/start", batch.id))
+                .header(header::CONTENT_TYPE, "application/json")
+                .header(header::AUTHORIZATION, format!("Bearer {}", token))
+                .body(Body::from(r#"{"selected_keys":["ep1.mka"]}"#))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(start_resp.status(), StatusCode::OK);
+    let start_json = read_json_body(start_resp).await;
+    assert_eq!(start_json["started"], true);
+    assert!(!start_json["job_id"].as_str().unwrap_or_default().is_empty());
+
+    assert!(coord.drain_background_tasks(Duration::from_secs(5)).await);
+    assert_eq!(
+        std::fs::read_to_string(strm_dir.join("ep1.mka")).unwrap(),
+        "oversized-meta-payload"
+    );
+    assert!(db.get_pending_approval(&batch.id).await.unwrap().is_none());
     coord.shutdown_log_writer().await;
 }

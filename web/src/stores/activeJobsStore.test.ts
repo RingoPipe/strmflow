@@ -2,7 +2,12 @@ import { describe, expect, it, vi } from 'vitest';
 import type { ActiveJob } from '../types';
 import { fetchMock } from '../test/setup';
 import { jsonResponse } from '../test/fixtures';
-import { getHasActiveJobs, pollActiveJobs, resetActiveJobsStore } from './activeJobsStore';
+import {
+  getHasActiveJobs,
+  pollActiveJobs,
+  resetActiveJobsStore,
+  trackStartedJob,
+} from './activeJobsStore';
 
 function makeJob(overrides: Partial<ActiveJob> = {}): ActiveJob {
   return {
@@ -45,5 +50,57 @@ describe('activeJobsStore', () => {
 
     expect(getHasActiveJobs()).toBe(false);
     expect(onCompletedJobs).not.toHaveBeenCalled();
+  });
+
+  it('emits completion when a tracked started job finishes before GET /api/jobs/active observes it', async () => {
+    resetActiveJobsStore();
+
+    trackStartedJob({
+      id: 'job-fast-approval',
+      kind: 'approval_execute',
+      targetName: 'Anime',
+      actionLabel: '放行拉取超大元数据',
+    });
+
+    fetchMock.mockResolvedValueOnce(jsonResponse([]));
+    const onCompletedJobs = vi.fn();
+    await pollActiveJobs({ onCompletedJobs });
+
+    expect(onCompletedJobs).toHaveBeenCalledTimes(1);
+    expect(onCompletedJobs).toHaveBeenCalledWith(['approval_execute']);
+
+    fetchMock.mockResolvedValueOnce(jsonResponse([]));
+    await pollActiveJobs({ onCompletedJobs });
+    expect(onCompletedJobs).toHaveBeenCalledTimes(1);
+  });
+
+  it('ignores stale pre-start polls that resolve after trackStartedJob', async () => {
+    resetActiveJobsStore();
+
+    let resolveStalePoll!: (resp: Response) => void;
+    fetchMock.mockImplementationOnce(
+      () =>
+        new Promise<Response>((resolve) => {
+          resolveStalePoll = resolve;
+        })
+    );
+
+    const onCompletedJobs = vi.fn();
+    const stalePoll = pollActiveJobs({ onCompletedJobs });
+
+    trackStartedJob({
+      id: 'job-new',
+      kind: 'approval_execute',
+      targetName: 'Anime',
+      actionLabel: '放行拉取超大元数据',
+    });
+
+    resolveStalePoll(jsonResponse([]));
+    await stalePoll;
+    expect(onCompletedJobs).not.toHaveBeenCalled();
+
+    fetchMock.mockResolvedValueOnce(jsonResponse([]));
+    await pollActiveJobs({ onCompletedJobs });
+    expect(onCompletedJobs).toHaveBeenCalledWith(['approval_execute']);
   });
 });

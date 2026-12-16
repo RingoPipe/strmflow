@@ -1,10 +1,11 @@
 import { useState } from 'react';
-import { render, screen, waitFor, within } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import type { GoogleAccount } from '../../types';
+import type { DriveRecord, GoogleAccount } from '../../types';
 import { drivesApi } from '../../api/drives';
 import { makeAccount, makeDrive } from '../../test/fixtures';
+import { ConfirmProvider } from '../UiPrimitives';
 import type { DriveTreeController } from './useDriveTree';
 import { AddDriveModal } from './AddDriveModal';
 
@@ -145,5 +146,64 @@ describe('AddDriveModal', () => {
     expect(screen.getByRole('dialog', { name: '手动添加网盘' })).toBeInTheDocument();
     await user.keyboard('{Escape}');
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+  });
+
+  it('confirms before discarding dirty edits and resets fields after confirmed close', async () => {
+    const user = userEvent.setup();
+    render(
+      <ConfirmProvider>
+        <AddDriveHarness />
+      </ConfirmProvider>
+    );
+
+    const dialog = screen.getByRole('dialog', { name: '手动添加网盘' });
+    await user.type(within(dialog).getByRole('textbox', { name: /Drive ID/ }), '0ADirtyDrive');
+
+    await user.click(within(dialog).getByRole('button', { name: '取消' }));
+    expect(await screen.findByRole('heading', { name: '放弃未保存的修改？' })).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: '继续编辑' }));
+    expect(screen.getByRole('dialog', { name: '手动添加网盘' })).toBeInTheDocument();
+
+    await user.keyboard('{Escape}');
+    expect(await screen.findByRole('heading', { name: '放弃未保存的修改？' })).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: '放弃修改' }));
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+  });
+
+  it('prevents duplicate submissions and blocks close while saveDrive is in flight', async () => {
+    const user = userEvent.setup();
+    let resolveSave!: (value: DriveRecord) => void;
+    const saveSpy = vi.spyOn(drivesApi, 'saveDrive').mockImplementation(
+      () =>
+        new Promise<DriveRecord>((resolve) => {
+          resolveSave = resolve;
+        })
+    );
+
+    render(
+      <ConfirmProvider>
+        <AddDriveHarness />
+      </ConfirmProvider>
+    );
+
+    const dialog = screen.getByRole('dialog', { name: '手动添加网盘' });
+    await user.type(within(dialog).getByRole('textbox', { name: /Drive ID/ }), '0ASubmitOnce');
+    const submitBtn = within(dialog).getByRole('button', { name: '确定' });
+
+    fireEvent.click(submitBtn);
+    fireEvent.click(submitBtn);
+
+    expect(saveSpy).toHaveBeenCalledTimes(1);
+    expect(within(dialog).getByRole('button', { name: '提交中...' })).toBeDisabled();
+    expect(within(dialog).getByRole('button', { name: '取消' })).toBeDisabled();
+    expect(within(dialog).getByRole('button', { name: '关闭弹窗' })).toBeDisabled();
+
+    await user.keyboard('{Escape}');
+    expect(screen.getByRole('dialog', { name: '手动添加网盘' })).toBeInTheDocument();
+
+    resolveSave(makeDrive());
+    await waitFor(() => {
+      expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    });
   });
 });

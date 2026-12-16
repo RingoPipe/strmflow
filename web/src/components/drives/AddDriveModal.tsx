@@ -1,3 +1,4 @@
+import { useRef, useState } from 'react';
 import { drivesApi } from '../../api/drives';
 import {
   FieldInput,
@@ -10,42 +11,88 @@ import {
   inputCls,
   selectCls,
 } from '../UiPrimitives';
-import type { DriveTreeController } from './useDriveTree';
+import { createDefaultNewDrive, type DriveTreeController } from './useDriveTree';
 import { getErrorMessage } from '../../utils/error';
 
 export function AddDriveModal({ ctrl }: { ctrl: DriveTreeController }) {
-  const { accounts, onRefreshAll, notify, showAddModal, setShowAddModal, newDrive, setNewDrive } =
-    ctrl;
+  const {
+    accounts,
+    onRefreshAll,
+    notify,
+    showAddModal,
+    setShowAddModal,
+    newDrive,
+    setNewDrive,
+    closeAddDriveModal,
+  } = ctrl;
+
+  const [submitting, setSubmitting] = useState(false);
+  const submittingRef = useRef(false);
+
+  const defaultAccountId = accounts[0]?.id || '';
+  const isDirty =
+    showAddModal &&
+    (newDrive.drive_id !== '' ||
+      newDrive.account_id !== defaultAccountId ||
+      newDrive.watch_account_id !== '' ||
+      newDrive.drive_name !== '' ||
+      newDrive.remark !== '' ||
+      newDrive.is_team_drive !== true);
+
+  const closeAndReset = () => {
+    if (closeAddDriveModal) {
+      closeAddDriveModal();
+    } else {
+      setShowAddModal(false);
+      setNewDrive(createDefaultNewDrive(defaultAccountId));
+    }
+  };
+
+  const handleSubmit = async () => {
+    if (submittingRef.current) return;
+    submittingRef.current = true;
+    setSubmitting(true);
+    try {
+      await drivesApi.saveDrive(newDrive);
+      closeAndReset();
+      notify('success', '已添加网盘');
+      await onRefreshAll();
+    } catch (e: unknown) {
+      notify('error', getErrorMessage(e));
+    } finally {
+      submittingRef.current = false;
+      setSubmitting(false);
+    }
+  };
 
   return (
     <Modal
       open={showAddModal}
       title="手动添加网盘"
       widthCls="max-w-lg"
-      onClose={() => setShowAddModal(false)}
-      footer={
+      dirty={isDirty}
+      busy={submitting}
+      onClose={() => !submitting && closeAndReset()}
+      footer={({ requestClose }) => (
         <>
-          <button type="button" onClick={() => setShowAddModal(false)} className={btnSecondaryCls}>
+          <button
+            type="button"
+            disabled={submitting}
+            onClick={requestClose}
+            className={btnSecondaryCls}
+          >
             取消
           </button>
           <button
             type="button"
-            onClick={async () => {
-              try {
-                await drivesApi.saveDrive(newDrive);
-                setShowAddModal(false);
-                notify('success', '已添加网盘');
-                await onRefreshAll();
-              } catch (e: unknown) {
-                notify('error', getErrorMessage(e));
-              }
-            }}
+            disabled={submitting}
+            onClick={() => void handleSubmit()}
             className={btnPrimaryCls}
           >
-            确定
+            {submitting ? '提交中...' : '确定'}
           </button>
         </>
-      }
+      )}
     >
       <FormRow label="授权账号" required>
         <FieldSelect

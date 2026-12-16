@@ -1,7 +1,8 @@
-import { memo, useMemo, useState } from 'react';
+import { memo, useEffect, useMemo, useRef, useState } from 'react';
 import type { PendingApprovalBatch } from '../../types';
 import { tasksApi } from '../../api/tasks';
 import { getErrorMessage } from '../../utils/error';
+import { getActiveJobsSessionEpoch, trackStartedJob } from '../../stores/activeJobsStore';
 import { notify } from '../../stores/toastStore';
 import { Modal, btnDangerCls, btnPrimaryCls, btnSecondaryCls } from '../UiPrimitives';
 
@@ -10,6 +11,7 @@ interface DeleteApprovalsModalProps {
   approvals: PendingApprovalBatch[];
   onClose: () => void;
   onRefreshApprovals: () => Promise<void>;
+  onTriggerJobPoll?: () => void;
 }
 
 function formatByteSize(bytes: number): string {
@@ -30,11 +32,20 @@ export const DeleteApprovalsModal = memo(function DeleteApprovalsModal({
   approvals,
   onClose,
   onRefreshApprovals,
+  onTriggerJobPoll,
 }: DeleteApprovalsModalProps) {
   const [approvalBusyId, setApprovalBusyId] = useState('');
   const [selectedByBatch, setSelectedByBatch] = useState<Record<string, Record<string, boolean>>>(
     {}
   );
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   const hasOversized = useMemo(
     () => approvals.some((b) => b.kind === 'oversized_meta'),
@@ -162,28 +173,48 @@ export const DeleteApprovalsModal = memo(function DeleteApprovalsModal({
                         type="button"
                         disabled={Boolean(approvalBusyId) || selectedKeys.length === 0}
                         onClick={async () => {
+                          const sessionEpoch = getActiveJobsSessionEpoch();
                           setApprovalBusyId(b.id);
                           try {
-                            const rep = await tasksApi.approveBatch(b.id, selectedKeys);
+                            const rep = await tasksApi.startApproveBatch(b.id, selectedKeys);
+                            if (
+                              !mountedRef.current ||
+                              getActiveJobsSessionEpoch() !== sessionEpoch
+                            ) {
+                              return;
+                            }
+                            if (rep.started && rep.job_id) {
+                              trackStartedJob({
+                                id: rep.job_id,
+                                kind: 'approval_execute',
+                                targetName: b.task_name,
+                                actionLabel: '放行拉取超大元数据',
+                              });
+                            }
                             notify(
-                              'success',
-                              `已流式拉取 ${rep.meta_downloaded} 个超大元数据${
-                                (rep.meta_oversize_skipped ?? 0) > 0
-                                  ? `，其余 ${rep.meta_oversize_skipped} 个已忽略`
-                                  : ''
-                              }`
+                              'info',
+                              rep.message ||
+                                `已提交后台流式拉取 ${selectedKeys.length} 个超大元数据，可在顶部任务栏查看实时进度`
                             );
-                            await onRefreshApprovals();
+                            onTriggerJobPoll?.();
                           } catch (e: unknown) {
+                            if (
+                              !mountedRef.current ||
+                              getActiveJobsSessionEpoch() !== sessionEpoch
+                            ) {
+                              return;
+                            }
                             notify('error', getErrorMessage(e));
                           } finally {
-                            setApprovalBusyId('');
+                            if (mountedRef.current) {
+                              setApprovalBusyId('');
+                            }
                           }
                         }}
                         className={btnPrimaryCls}
                       >
                         {approvalBusyId === b.id
-                          ? '拉取中...'
+                          ? '提交中...'
                           : `拉取所选 (${selectedKeys.length})`}
                       </button>
                       <button

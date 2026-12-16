@@ -147,7 +147,22 @@ describe('PrecisionPrimitives', () => {
     expect(onSegmentChange).toHaveBeenCalledWith('active');
 
     await user.click(screen.getByRole('button', { name: '行操作' }));
-    await user.click(await screen.findByRole('menuitem', { name: '立即执行' }));
+    const runItem = await screen.findByRole('menuitem', { name: '立即执行' });
+    const deleteItem = screen.getByRole('menuitem', { name: '删除' });
+
+    expect(runItem).toHaveClass('focus-visible:outline-offset-[-2px]');
+    expect(runItem).not.toHaveClass('outline-none');
+    expect(runItem).not.toHaveClass('focus:outline-none');
+    expect(runItem).not.toHaveClass('focus-visible:outline-focus-ring-danger');
+
+    expect(deleteItem).toHaveClass(
+      'focus-visible:outline-offset-[-2px]',
+      'focus-visible:outline-focus-ring-danger'
+    );
+    expect(deleteItem).not.toHaveClass('outline-none');
+    expect(deleteItem).not.toHaveClass('focus:outline-none');
+
+    await user.click(runItem);
     expect(onRun).toHaveBeenCalledTimes(1);
 
     await user.click(screen.getByRole('button', { name: '行操作' }));
