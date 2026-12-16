@@ -1,30 +1,66 @@
 const LEGACY_TOKEN_KEY = 'strmflow_token';
 const BUILD_RELOAD_GUARD_KEY = 'strmflow_auto_reloaded_build';
+const MAX_TRACKED_SERVER_BUILDS = 16;
 
 let observedServerBuildId: string | null = null;
-let reloadScheduled = false;
+const seenServerBuilds = new Set<string>();
+const serverBuildChangeListeners = new Set<(nextBuild: string) => void>();
 
-function handleServerBuildHeader(buildHeader: string | null | undefined): void {
-  const nextBuild = buildHeader?.trim();
-  if (!nextBuild) return;
-  if (observedServerBuildId === null) {
-    observedServerBuildId = nextBuild;
-    return;
+function readPersistedSeenBuilds(): string[] {
+  if (typeof window === 'undefined') return [];
+  try {
+    const raw = window.sessionStorage?.getItem(BUILD_RELOAD_GUARD_KEY);
+    if (!raw) return [];
+    try {
+      const parsed: unknown = JSON.parse(raw);
+      if (Array.isArray(parsed)) {
+        return parsed
+          .filter((item): item is string => typeof item === 'string' && item.trim().length > 0)
+          .map((item) => item.trim())
+          .slice(-MAX_TRACKED_SERVER_BUILDS);
+      }
+    } catch {
+      // Support legacy single-string sessionStorage value from earlier builds.
+    }
+    const trimmed = raw.trim();
+    return trimmed ? [trimmed] : [];
+  } catch {
+    // Ignore storage access errors in restricted browsing contexts.
+    return [];
   }
-  if (observedServerBuildId === nextBuild || reloadScheduled) {
-    return;
+}
+
+function trackSeenBuild(buildId: string): void {
+  if (seenServerBuilds.has(buildId)) {
+    seenServerBuilds.delete(buildId);
   }
+  seenServerBuilds.add(buildId);
+  while (seenServerBuilds.size > MAX_TRACKED_SERVER_BUILDS) {
+    const oldest = seenServerBuilds.values().next().value;
+    if (oldest === undefined) break;
+    seenServerBuilds.delete(oldest);
+  }
+}
+
+function persistSeenBuilds(): void {
   if (typeof window === 'undefined') return;
   try {
-    if (window.sessionStorage?.getItem(BUILD_RELOAD_GUARD_KEY) === nextBuild) {
-      observedServerBuildId = nextBuild;
-      return;
-    }
-    window.sessionStorage?.setItem(BUILD_RELOAD_GUARD_KEY, nextBuild);
+    const list = Array.from(seenServerBuilds).slice(-MAX_TRACKED_SERVER_BUILDS);
+    window.sessionStorage?.setItem(BUILD_RELOAD_GUARD_KEY, JSON.stringify(list));
   } catch {
     // Ignore storage access errors in restricted browsing contexts.
   }
-  reloadScheduled = true;
+}
+
+export function subscribeServerBuildChange(listener: (nextBuild: string) => void): () => void {
+  serverBuildChangeListeners.add(listener);
+  return () => {
+    serverBuildChangeListeners.delete(listener);
+  };
+}
+
+export function reloadForServerBuild(): void {
+  if (typeof window === 'undefined') return;
   const doReload = () => {
     window.location.reload();
   };
@@ -43,9 +79,38 @@ function handleServerBuildHeader(buildHeader: string | null | undefined): void {
   doReload();
 }
 
+function handleServerBuildHeader(buildHeader: string | null | undefined): void {
+  const nextBuild = buildHeader?.trim();
+  if (!nextBuild) return;
+  if (observedServerBuildId === null) {
+    for (const persisted of readPersistedSeenBuilds()) {
+      trackSeenBuild(persisted);
+    }
+    observedServerBuildId = nextBuild;
+    trackSeenBuild(nextBuild);
+    return;
+  }
+  if (observedServerBuildId === nextBuild) {
+    return;
+  }
+  observedServerBuildId = nextBuild;
+  if (seenServerBuilds.has(nextBuild)) {
+    return;
+  }
+  trackSeenBuild(nextBuild);
+  persistSeenBuilds();
+  for (const listener of Array.from(serverBuildChangeListeners)) {
+    try {
+      listener(nextBuild);
+    } catch {
+      // Isolate listener errors so successful API responses still resolve.
+    }
+  }
+}
+
 export function resetServerBuildTrackerForTest(): void {
   observedServerBuildId = null;
-  reloadScheduled = false;
+  seenServerBuilds.clear();
 }
 
 export function purgeLegacyStoredToken(): void {
@@ -190,7 +255,6 @@ export async function req<T>(path: string, init?: ReqInit): Promise<T> {
     ...fetchInit,
     headers,
   });
-  handleServerBuildHeader(res.headers?.get?.('x-strmflow-build'));
   if (res.status === 401) {
     if (!skipUnauthorizedHandler) {
       notifyUnauthorized();
@@ -240,5 +304,6 @@ export async function req<T>(path: string, init?: ReqInit): Promise<T> {
       text
     );
   }
+  handleServerBuildHeader(res.headers?.get?.('x-strmflow-build'));
   return data as T;
 }
