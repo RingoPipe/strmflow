@@ -92,7 +92,7 @@ describe('ImportBenchDbModal', () => {
     ).not.toBeInTheDocument();
   });
 
-  it('notifies error and keeps modal open when import fails, and closes on close button', async () => {
+  it('shows inline validation on empty submit, displays API error in modal banner, and closes on close button', async () => {
     const user = userEvent.setup();
     const onRefreshAll = vi.fn().mockResolvedValue(undefined);
     const notify = vi.fn();
@@ -103,10 +103,17 @@ describe('ImportBenchDbModal', () => {
 
     render(<Harness onRefreshAll={onRefreshAll} notify={notify} />);
 
+    // Empty submit surfaces inline validation without calling API
+    const pathInput = screen.getByRole('textbox', { name: /SQLite 路径/ });
+    await user.clear(pathInput);
+    await user.click(screen.getByRole('button', { name: '开始导入' }));
+    expect(screen.getByRole('alert')).toHaveTextContent('请填写 SQLite 文件路径');
+
+    await user.type(pathInput, '/data/missing.sqlite');
     await user.click(screen.getByRole('button', { name: '开始导入' }));
 
     await waitFor(() => {
-      expect(notify).toHaveBeenCalledWith('error', 'SQLite 文件不存在');
+      expect(screen.getByRole('alert')).toHaveTextContent('SQLite 文件不存在');
     });
     expect(onRefreshAll).not.toHaveBeenCalled();
     expect(screen.getByRole('dialog', { name: '导入外部 SQLite 目录树快照' })).toBeInTheDocument();

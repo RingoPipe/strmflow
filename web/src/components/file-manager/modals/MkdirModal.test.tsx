@@ -21,7 +21,14 @@ describe('MkdirModal', () => {
     );
 
     expect(screen.getByText('新建文件夹')).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: '创建' })).toBeDisabled();
+    const createBtnInitial = screen.getByRole('button', { name: '创建' });
+    expect(createBtnInitial).toBeEnabled();
+
+    // Submitting whitespace-only name surfaces inline validation without calling onSubmit
+    await user.click(createBtnInitial);
+    expect(onSubmit).not.toHaveBeenCalled();
+    expect(screen.getByRole('alert')).toHaveTextContent('请输入文件夹名称');
+    expect(screen.getByPlaceholderText('输入名称')).toHaveAttribute('aria-invalid', 'true');
 
     await user.type(screen.getByPlaceholderText('输入名称'), 'Season 1');
     expect(onNameChange).toHaveBeenCalled();

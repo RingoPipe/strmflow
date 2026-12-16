@@ -56,6 +56,7 @@ export function SaSourceConfigPanel({
         <ExistingPoolSourceSection
           pools={pools}
           existingPoolId={ctrl.existingPoolId}
+          existingPoolError={ctrl.fieldErrors.existingPoolId}
           onExistingPoolChange={ctrl.handleExistingPoolChange}
           poolEmailsPreview={ctrl.poolEmailsPreview}
           loadingPoolEmails={ctrl.loadingPoolEmails}

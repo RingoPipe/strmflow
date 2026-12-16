@@ -1,6 +1,7 @@
 import { useId } from 'react';
 import { ChevronDown, ChevronRight, ExternalLink } from 'lucide-react';
 import {
+  AlertBanner,
   CopyButton,
   DisclosureButton,
   Switch,
@@ -115,9 +116,9 @@ export function OAuthScopeReauthSection({
       </div>
 
       {hasNoOAuthScopes && (
-        <div className="rounded-md bg-surface-danger px-2.5 py-1.5 text-[11px] text-ink-danger">
+        <AlertBanner variant="danger" compact>
           请至少保留一项授权权限，否则无法生成有效的 Google OAuth 链接。
-        </div>
+        </AlertBanner>
       )}
 
       {editingAcc.reauthUrl && (

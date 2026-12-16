@@ -1,17 +1,20 @@
 import type { CloudLinkType, StrmMode, SyncTask } from '../../types';
 import { FieldInput, FieldSelect, FormRow, inputCls, selectCls } from '../UiPrimitives';
 import { previewStrmLine } from './taskFormHelpers';
+import type { TaskFieldErrors } from './useTaskEditor';
 
 export function TaskStrmTab({
   editing,
+  fieldErrors = {},
   onChange,
 }: {
   editing: SyncTask;
+  fieldErrors?: TaskFieldErrors;
   onChange: (next: SyncTask) => void;
 }) {
   return (
     <div className="space-y-1">
-      <FormRow label="内容生成模式" required>
+      <FormRow label="内容生成模式" required error={fieldErrors.strm_mode}>
         <FieldSelect
           value={editing.strm_mode}
           onChange={(e) => onChange({ ...editing, strm_mode: e.target.value as StrmMode })}
@@ -40,7 +43,7 @@ export function TaskStrmTab({
               <option value="custom">自定义前缀拼接</option>
             </FieldSelect>
           </FormRow>
-          <FormRow label="服务地址 (Base URL)" required>
+          <FormRow label="服务地址 (Base URL)" required error={fieldErrors.cloud_base_url}>
             <FieldInput
               value={editing.cloud_base_url}
               onChange={(e) => onChange({ ...editing, cloud_base_url: e.target.value })}

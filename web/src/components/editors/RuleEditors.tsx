@@ -3,6 +3,7 @@ import { Play, Plus, Trash2 } from 'lucide-react';
 import type { PathRule, RegexMappingRule } from '../../types';
 import { integrationsApi } from '../../api/integrations';
 import { getErrorMessage } from '../../utils/error';
+import { AlertBanner } from '../ui/AlertBanner';
 import { btnDangerCls, btnSecondaryCls, inputCls } from '../ui/styles';
 
 export function PathRulesEditor({
@@ -173,7 +174,11 @@ export function RegexRulesEditor({
               <Play className="h-3.5 w-3.5" /> 测试匹配
             </button>
           </div>
-          {previewErr && <div className="text-xs text-ink-danger">{previewErr}</div>}
+          {previewErr && (
+            <AlertBanner variant="danger" compact>
+              {previewErr}
+            </AlertBanner>
+          )}
           {previewOut && (
             <div className="text-xs font-mono flex items-center gap-2">
               <span

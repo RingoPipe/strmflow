@@ -7,6 +7,7 @@ interface RcloneImportTabPanelProps {
   onRcloneReadonlyChange: (value: boolean) => void;
   rcloneAutoDrives: boolean;
   onRcloneAutoDrivesChange: (value: boolean) => void;
+  fieldErrors?: Partial<Record<'rcloneConf', string>>;
   isBusy: boolean;
   onSubmit: () => void;
 }
@@ -18,14 +19,23 @@ export function RcloneImportTabPanel({
   onRcloneReadonlyChange,
   rcloneAutoDrives,
   onRcloneAutoDrivesChange,
+  fieldErrors = {},
   isBusy,
   onSubmit,
 }: RcloneImportTabPanelProps) {
   return (
-    <div className="space-y-3">
+    <form
+      noValidate
+      onSubmit={(e) => {
+        e.preventDefault();
+        onSubmit();
+      }}
+      className="space-y-3"
+    >
       <FormRow
         label="配置内容"
         required
+        error={fieldErrors.rcloneConf}
         tip="粘贴 rclone.conf 自动提取配置"
         extra="支持粘贴完整 rclone.conf，自动提取密钥、Token 与共享盘。"
       >
@@ -52,10 +62,10 @@ export function RcloneImportTabPanel({
         </div>
       </FormRow>
       <div className="flex justify-end pt-2">
-        <button type="button" disabled={isBusy} onClick={onSubmit} className={btnPrimaryCls}>
+        <button type="submit" disabled={isBusy} className={btnPrimaryCls}>
           解析并导入
         </button>
       </div>
-    </div>
+    </form>
   );
 }

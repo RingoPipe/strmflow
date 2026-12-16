@@ -182,7 +182,15 @@ describe('OAuthStudioPanel local lazy boundaries', () => {
       <ConfirmProvider>
         <TooltipProvider>
           <OAuthStudioPanel
-            config={makeConfig()}
+            config={makeConfig({
+              oauth_draft: {
+                account_remark: '',
+                client_id: 'saved-client-id',
+                client_secret: '',
+                redirect_uri: 'http://localhost:8686/api/oauth/callback',
+                scope_mode: 'readonly',
+              },
+            })}
             accounts={[]}
             pools={[]}
             accountHealth={[]}

@@ -14,6 +14,10 @@ export function AddAccountModal(props: AddAccountModalProps) {
     setAddTab,
     isBusy,
     isDirty,
+    submitError,
+    oauthErrors,
+    rcloneErrors,
+    manualErrors,
     draft,
     setDraft,
     addPerms,
@@ -43,6 +47,7 @@ export function AddAccountModal(props: AddAccountModalProps) {
       heightCls="sm:h-[min(580px,82dvh)]"
       dirty={isDirty}
       busy={isBusy}
+      error={submitError || undefined}
       subheader={
         <UnderlineTabs
           ariaLabel="添加 Google 账号方式"
@@ -65,6 +70,7 @@ export function AddAccountModal(props: AddAccountModalProps) {
             onPermsChange={handlePermsChange}
             callbackUrlInput={callbackUrlInput}
             onCallbackUrlChange={setCallbackUrlInput}
+            fieldErrors={oauthErrors}
             isBusy={isBusy}
             onOpenOAuth={handleOpenOAuth}
             onExchangeCode={handleExchangeCode}
@@ -79,6 +85,7 @@ export function AddAccountModal(props: AddAccountModalProps) {
             onRcloneReadonlyChange={setRcloneReadonly}
             rcloneAutoDrives={rcloneAutoDrives}
             onRcloneAutoDrivesChange={setRcloneAutoDrives}
+            fieldErrors={rcloneErrors}
             isBusy={isBusy}
             onSubmit={handleImportRclone}
           />
@@ -88,6 +95,7 @@ export function AddAccountModal(props: AddAccountModalProps) {
           <ManualTokenTabPanel
             manualAcc={manualAcc}
             onChange={setManualAcc}
+            fieldErrors={manualErrors}
             isBusy={isBusy}
             onSubmit={handleSaveManual}
           />
