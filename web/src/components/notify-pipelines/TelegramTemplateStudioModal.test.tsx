@@ -4,6 +4,7 @@ import userEvent from '@testing-library/user-event';
 import axe from 'axe-core';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { integrationsApi } from '../../api/integrations';
+import { ConfirmProvider } from '../UiPrimitives';
 import { btnPrimaryCls } from '../ui/styles';
 import { highlightTelegramTemplate } from './telegramCodeHighlight';
 import { TelegramRichPreview } from './TelegramRichPreview';
@@ -598,5 +599,98 @@ describe('TelegramTemplateStudioModal', () => {
       rules: { 'color-contrast': { enabled: false } },
     });
     expect(results.violations).toEqual([]);
+  });
+
+  it('prompts ConfirmDialog on Escape, backdrop click, and Cancel when dirty, while preserving popover Escape precedence and clean reset', async () => {
+    const user = userEvent.setup();
+    const onClose = vi.fn();
+
+    render(
+      <ConfirmProvider>
+        <TelegramTemplateStudioModal
+          open
+          event="emby_event"
+          initialTab="rich"
+          telegramConfig={makeTelegramConfig()}
+          onApply={vi.fn()}
+          onClose={onClose}
+        />
+      </ConfirmProvider>
+    );
+
+    const dialog = screen.getByRole('dialog', { name: '通知模板工作台' });
+    const editor = screen.getByRole('textbox', {
+      name: 'Rich Message HTML 源码',
+    }) as HTMLTextAreaElement;
+
+    const previewImg = screen.getByAltText('Emby 媒体封面预览') as HTMLImageElement;
+    expect(previewImg.getAttribute('src')).toMatch(/^data:image\/svg\+xml;/);
+    expect(previewImg.getAttribute('src')).not.toMatch(/^https?:\/\//);
+
+    fireEvent.change(editor, { target: { value: `${editor.value}\n<p>未保存草稿</p>` } });
+
+    const syntaxBtn = screen.getByRole('button', { name: '语法说明' });
+    await user.click(syntaxBtn);
+    expect(syntaxBtn).toHaveAttribute('aria-expanded', 'true');
+    await user.keyboard('{Escape}');
+    expect(syntaxBtn).toHaveAttribute('aria-expanded', 'false');
+    expect(screen.queryByText('放弃未保存的修改？')).not.toBeInTheDocument();
+
+    const varMenuBtn = screen.getByRole('button', { name: /插入变量/ });
+    await user.click(varMenuBtn);
+    expect(screen.getByRole('menu', { name: '插入模板变量' })).toBeInTheDocument();
+    await user.keyboard('{Escape}');
+    expect(screen.queryByRole('menu', { name: '插入模板变量' })).not.toBeInTheDocument();
+    expect(screen.queryByText('放弃未保存的修改？')).not.toBeInTheDocument();
+
+    await user.keyboard('{Escape}');
+    expect(await screen.findByText('放弃未保存的修改？')).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: '继续编辑' }));
+    await waitFor(() => {
+      expect(screen.queryByText('放弃未保存的修改？')).not.toBeInTheDocument();
+    });
+    expect(onClose).not.toHaveBeenCalled();
+    expect(editor.value).toContain('未保存草稿');
+
+    await user.click(screen.getByRole('button', { name: '取消' }));
+    expect(await screen.findByText('放弃未保存的修改？')).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: '继续编辑' }));
+    await waitFor(() => {
+      expect(screen.queryByText('放弃未保存的修改？')).not.toBeInTheDocument();
+    });
+
+    await user.click(screen.getByRole('button', { name: '恢复预设' }));
+    await user.click(screen.getByRole('button', { name: '取消' }));
+    expect(screen.queryByText('放弃未保存的修改？')).not.toBeInTheDocument();
+    expect(onClose).toHaveBeenCalledTimes(1);
+    expect(dialog).toBeInTheDocument();
+  });
+
+  it('confirms discard via ConfirmDialog when closing a dirty studio via Cancel', async () => {
+    const user = userEvent.setup();
+    const onClose = vi.fn();
+
+    render(
+      <ConfirmProvider>
+        <TelegramTemplateStudioModal
+          open
+          event="realtime_strm"
+          initialTab="standard"
+          telegramConfig={makeTelegramConfig()}
+          onApply={vi.fn()}
+          onClose={onClose}
+        />
+      </ConfirmProvider>
+    );
+
+    const editor = screen.getByRole('textbox', { name: '普通消息 HTML 源码' });
+    fireEvent.change(editor, { target: { value: '<b>edited</b>' } });
+
+    await user.click(screen.getByRole('button', { name: '取消' }));
+    expect(await screen.findByText('放弃未保存的修改？')).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: '放弃修改' }));
+    await waitFor(() => {
+      expect(onClose).toHaveBeenCalledTimes(1);
+    });
   });
 });

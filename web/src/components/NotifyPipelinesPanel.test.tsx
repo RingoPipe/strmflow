@@ -67,7 +67,7 @@ describe('NotifyPipelinesPanel', () => {
     const saveBtn = screen.getByRole('button', { name: /保存配置/ });
     expect(saveBtn).toBeDisabled();
 
-    await user.type(screen.getByLabelText(/Chat ID/), '-100123456');
+    await user.type(await screen.findByLabelText(/Chat ID/), '-100123456');
     await user.click(screen.getByRole('switch', { name: '增量变更' }));
 
     expect(saveBtn).toBeEnabled();
@@ -320,9 +320,9 @@ describe('NotifyPipelinesPanel', () => {
     const { onSaveConfig } = renderNotifyPanel();
 
     // Switch preset to detailed and open Template Studio modal
-    await user.click(screen.getByRole('button', { name: /完整详情/ }));
+    await user.click(await screen.findByRole('button', { name: /完整详情/ }));
     await user.click(screen.getByRole('button', { name: /打开模板工作台/ }));
-    const tplBox = screen.getByLabelText(/HTML 源码/);
+    const tplBox = await screen.findByLabelText(/HTML 源码/);
     await user.type(tplBox, '\n<p>custom-marker</p>');
     expect((tplBox as HTMLTextAreaElement).value).toContain('custom-marker');
     const applyBtn = screen.getByRole('button', { name: '应用模板' });

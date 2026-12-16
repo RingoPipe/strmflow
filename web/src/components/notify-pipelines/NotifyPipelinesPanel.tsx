@@ -1,4 +1,4 @@
-import { useId, useState } from 'react';
+import { Suspense, useId, useState } from 'react';
 import { Plus, Save, Send } from 'lucide-react';
 import type { OutboundWebhookConfig } from '../../types';
 import { integrationsApi } from '../../api/integrations';
@@ -8,12 +8,14 @@ import { useUnsavedChangesGuard } from '../../hooks/useUnsavedChangesGuard';
 import { useSubPageTitle } from '../../stores/pageTitleStore';
 import { runMutation } from '../../utils/runMutation';
 import { UnsavedChangesBar } from '../shared/UnsavedChangesBar';
+import { createRetryableLazy } from '../shell/retryableLazy';
 import {
   DeliveryDotMatrix,
   LazyModalPresence,
   MetricStrip,
   MetricStripCell,
   PageHeader,
+  Skeleton,
   TabPanel,
   UnderlineTabs,
   btnPrimaryCls,
@@ -23,10 +25,13 @@ import {
 import { CustomNotifyTab } from './CustomNotifyTab';
 import { OutboundWebhookModal } from './OutboundWebhookModal';
 import { OutboundWebhooksTab } from './OutboundWebhooksTab';
-import { TelegramChannelTab } from './TelegramChannelTab';
 import { WeChatChannelTab } from './WeChatChannelTab';
 import { createDefaultOutboundWebhook, removeWebhookAt, toggleWebhookEnabledAt } from './helpers';
 import type { NotifyChannel, NotifyPipelinesPanelProps, NotifyTab } from './types';
+
+const telegramChannelTabLoader = createRetryableLazy(() =>
+  import('./TelegramChannelTab').then((m) => ({ default: m.TelegramChannelTab }))
+);
 
 export function NotifyPipelinesPanel({ config, onSaveConfig, notify }: NotifyPipelinesPanelProps) {
   const [tab, setTab] = useState<NotifyTab>('telegram');
@@ -218,13 +223,31 @@ export function NotifyPipelinesPanel({ config, onSaveConfig, notify }: NotifyPip
       />
 
       <TabPanel id={`${tabsPrefix}-panel-${tab}`} labelledBy={`${tabsPrefix}-tab-${tab}`}>
-        {tab === 'telegram' && (
-          <TelegramChannelTab
-            value={channelDraft.telegram}
-            onChange={(telegram) => setChannelDraft((prev) => ({ ...prev, telegram }))}
-            notify={notify}
-          />
-        )}
+        {tab === 'telegram' &&
+          (() => {
+            const TelegramChannelTab = telegramChannelTabLoader.getComponent();
+            return (
+              <Suspense
+                fallback={
+                  <div
+                    className="space-y-3 py-2"
+                    role="status"
+                    aria-busy="true"
+                    aria-label="正在加载 Telegram 通道配置"
+                  >
+                    <Skeleton className="h-24 w-full rounded-xl" />
+                    <Skeleton className="h-48 w-full rounded-xl" />
+                  </div>
+                }
+              >
+                <TelegramChannelTab
+                  value={channelDraft.telegram}
+                  onChange={(telegram) => setChannelDraft((prev) => ({ ...prev, telegram }))}
+                  notify={notify}
+                />
+              </Suspense>
+            );
+          })()}
 
         {tab === 'wechat' && (
           <WeChatChannelTab

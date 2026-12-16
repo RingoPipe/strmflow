@@ -494,6 +494,12 @@ def close_dialog(page) -> None:
         else:
             page.keyboard.press("Escape")
     page.wait_for_timeout(250)
+    discard_btn = page.locator(
+        "[role='alertdialog'] button, [role='dialog'] button", has_text="放弃修改"
+    ).first
+    if discard_btn.count() > 0:
+        discard_btn.click()
+        page.wait_for_timeout(250)
 
 
 def audit_extra_states(page, axe_source: str, theme: str, tab_key: str, screenshot_dir: str) -> list[dict]:
