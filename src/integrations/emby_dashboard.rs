@@ -6,7 +6,7 @@ use std::path::Path;
 use std::time::{Duration, Instant};
 
 use super::emby::{EmbyClient, EmbyLibraryBrief, MAX_CONCURRENT_EMBY_SERVERS};
-use super::http::normalize_base_url;
+use super::http::{normalize_base_url, send_measured, validate_target_url, IntegrationTarget};
 use super::IntegrationDispatcher;
 
 pub const MAX_EMBY_POSTER_BYTES: usize = 5 * 1024 * 1024;
@@ -629,17 +629,16 @@ pub(super) async fn proxy_emby_image_variant(
 pub(super) async fn fetch_cached_image_url(
     dispatcher: &IntegrationDispatcher,
     client: &reqwest::Client,
+    target: IntegrationTarget,
     cache_key: &str,
     url: &str,
 ) -> Result<(Vec<u8>, &'static str)> {
     if let Some(hit) = dispatcher.poster_cache.lock().get_fresh(cache_key) {
         return Ok(hit);
     }
-    dispatcher.validate_outbound_url(url)?;
-    let mut resp = client
-        .get(url)
-        .timeout(Duration::from_secs(10))
-        .send()
+    validate_target_url(dispatcher, target, url)?;
+    let req = client.get(url).timeout(Duration::from_secs(10));
+    let mut resp = send_measured(target, req)
         .await
         .map_err(|e| anyhow::anyhow!("远端图片请求失败: {}", e.without_url()))?;
     if !resp.status().is_success() {
