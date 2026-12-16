@@ -84,6 +84,7 @@ pub(crate) enum TelegramSendError {
     EntityParseFailed(String),
     ClientError(u16, String),
     Transient(String),
+    PartialDelivery(String),
 }
 
 impl TelegramSendError {
@@ -93,7 +94,7 @@ impl TelegramSendError {
             Self::ClientError(code, _) => {
                 (400..500).contains(code) && !matches!(code, 401 | 403 | 429)
             }
-            Self::RateLimited { .. } | Self::Transient(_) => false,
+            Self::RateLimited { .. } | Self::Transient(_) | Self::PartialDelivery(_) => false,
         }
     }
 
@@ -110,6 +111,7 @@ impl TelegramSendError {
             Self::EntityParseFailed(d) => anyhow!("Telegram 富文本格式校验失败: {}", d),
             Self::ClientError(code, d) => anyhow!("Telegram 推送失败 (HTTP {}): {}", code, d),
             Self::Transient(d) => anyhow!("Telegram 请求异常: {}", d),
+            Self::PartialDelivery(d) => anyhow!("{}", d),
         }
     }
 }
@@ -606,7 +608,9 @@ pub(crate) async fn send_telegram_rich_photo(
                     error = ?err,
                     "Telegram sendPhoto overflow continuation chunk failed"
                 );
-                return Err(err);
+                return Err(TelegramSendError::PartialDelivery(
+                    err.into_anyhow().to_string(),
+                ));
             }
         }
     }

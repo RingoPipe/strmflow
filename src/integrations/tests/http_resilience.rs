@@ -1,4 +1,6 @@
-use super::super::http::{drain_and_discard, read_bounded_json, read_bounded_text};
+use super::super::http::{
+    drain_and_discard, read_bounded_json, read_bounded_text, MAX_JSON_RESPONSE_BYTES,
+};
 use super::super::telegram_client::{
     send_telegram_rich_document, send_telegram_rich_photo, TelegramPhotoPayload,
     TelegramRichDocumentPayload,
@@ -53,7 +55,7 @@ fn integration_req_count(snapshot: &str, target: &str, outcome: &str) -> f64 {
 }
 
 #[tokio::test]
-async fn test_lan_client_read_timeout_aborts_stalled_body_and_records_metric() {
+async fn test_per_request_timeout_aborts_stalled_body_and_records_metric() {
     let handle =
         crate::metrics::install_prometheus_recorder().expect("install prometheus recorder");
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -73,8 +75,9 @@ async fn test_lan_client_read_timeout_aborts_stalled_body_and_records_metric() {
     let snap_before = handle.render();
     let timeout_before = integration_req_count(&snap_before, "workflow_http", "timeout");
 
-    let dispatcher = IntegrationDispatcher::new_with_read_timeout(Duration::from_millis(150))
-        .expect("build dispatcher with short read timeout");
+    let dispatcher = IntegrationDispatcher::new()
+        .expect("build dispatcher")
+        .with_workflow_http_timeout(Duration::from_millis(150));
     let started = Instant::now();
     let err = dispatcher
         .send_workflow_http_request("GET", &format!("http://{}/stall", addr), &[], None)
@@ -84,7 +87,7 @@ async fn test_lan_client_read_timeout_aborts_stalled_body_and_records_metric() {
 
     assert!(
         elapsed < Duration::from_secs(5),
-        "read_timeout should abort stalled body promptly, took {:?}",
+        "per-request timeout should abort stalled body promptly, took {:?}",
         elapsed
     );
     let req_err = err
@@ -189,6 +192,10 @@ async fn test_bounded_http_body_helpers_enforce_caps_and_drain() {
             "/large-json",
             get(|| async { Json(json!({ "data": "x".repeat(2048) })) }),
         )
+        .route(
+            "/emby-large-json",
+            get(|| async { Json(json!({ "Items": [{ "Path": "p".repeat(3 * 1024 * 1024) }] })) }),
+        )
         .route("/small", get(|| async { "hello" }));
 
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -219,6 +226,24 @@ async fn test_bounded_http_body_helpers_enforce_caps_and_drain() {
             .await
             .is_err(),
         "read_bounded_json must reject payloads exceeding max_bytes"
+    );
+
+    let resp_emby_large = dispatcher
+        .lan_client
+        .get(format!("{}/emby-large-json", base_url))
+        .send()
+        .await
+        .unwrap();
+    let parsed_large =
+        read_bounded_json::<serde_json::Value>(resp_emby_large, MAX_JSON_RESPONSE_BYTES)
+            .await
+            .expect("MAX_JSON_RESPONSE_BYTES must accommodate large >2 MiB Emby payloads");
+    assert_eq!(
+        parsed_large["Items"][0]["Path"]
+            .as_str()
+            .map(str::len)
+            .unwrap_or(0),
+        3 * 1024 * 1024
     );
 
     let resp_small = dispatcher
@@ -496,7 +521,7 @@ async fn test_telegram_http200_ok_false_and_overflow_chunk_error() {
         ..Default::default()
     };
     let long_caption = format!("{}\n{}", "a".repeat(900), "b".repeat(400));
-    let overflow_res = send_telegram_rich_photo(
+    let overflow_err = send_telegram_rich_photo(
         &dispatcher,
         &dispatcher.lan_client,
         &tg_overflow,
@@ -509,10 +534,11 @@ async fn test_telegram_http200_ok_false_and_overflow_chunk_error() {
             photo_content_type: "image/jpeg",
         },
     )
-    .await;
+    .await
+    .expect_err("overflow chunk delivery failure must be propagated");
     assert!(
-        overflow_res.is_err(),
-        "overflow chunk delivery failure must be propagated"
+        !overflow_err.allows_format_fallback(),
+        "post-sendPhoto overflow failure must not allow format fallback resend"
     );
 
     let snap_after = handle.render();
@@ -577,6 +603,7 @@ async fn test_alist_http200_non200_code_reports_failure_and_app_error_metric() {
     assert_eq!(logs.len(), 1);
     assert!(logs[0].contains("code=401"), "unexpected log: {}", logs[0]);
     assert!(!logs[0].contains("ALIST_SECRET"));
+    assert!(!logs[0].contains("expired"));
 
     let test_err = dispatcher.test_alist(&target).await.unwrap_err();
     assert!(
@@ -585,6 +612,7 @@ async fn test_alist_http200_non200_code_reports_failure_and_app_error_metric() {
         test_err
     );
     assert!(!test_err.to_string().contains("ALIST_SECRET"));
+    assert!(!test_err.to_string().contains("backend down"));
 
     let snap_after = handle.render();
     assert!(
@@ -673,24 +701,31 @@ async fn test_rclone_http200_error_and_failed_result_report_failure_and_app_erro
         .notify_rclone(&[], &[err_target.clone(), partial_target], &hints, true)
         .await;
     assert_eq!(logs.len(), 2);
-    assert!(logs[0].contains("刷新失败"), "unexpected log: {}", logs[0]);
-    assert!(!logs[0].contains("RC_SECRET"));
     assert!(
-        logs[1].contains("TV=file does not exist"),
+        logs[0].contains("刷新失败") && logs[0].contains("应用层错误"),
+        "unexpected log: {}",
+        logs[0]
+    );
+    assert!(!logs[0].contains("RC_SECRET"));
+    assert!(!logs[0].contains("directory not found"));
+    assert!(
+        logs[1].contains("刷新失败") && logs[1].contains("应用层错误"),
         "unexpected log: {}",
         logs[1]
     );
+    assert!(!logs[1].contains("file does not exist"));
 
     let test_err = dispatcher
         .test_or_full_refresh_rclone(&err_target, false)
         .await
         .unwrap_err();
     assert!(
-        test_err.to_string().contains("返回错误"),
+        test_err.to_string().contains("返回应用层错误"),
         "unexpected error: {}",
         test_err
     );
     assert!(!test_err.to_string().contains("RC_SECRET"));
+    assert!(!test_err.to_string().contains("auth failed"));
 
     let snap_after = handle.render();
     assert!(

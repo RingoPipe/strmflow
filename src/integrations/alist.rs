@@ -181,17 +181,10 @@ pub(super) async fn notify_alist(
                                                 message = %safe_msg,
                                                 "Alist refresh returned non-200 application code"
                                             );
-                                            return if safe_msg.is_empty() {
-                                                format!(
-                                                    "Alist [{}] 刷新失败 (code={}) on '{}'",
-                                                    t_name, code, dir
-                                                )
-                                            } else {
-                                                format!(
-                                                    "Alist [{}] 刷新失败 (code={}) on '{}': {}",
-                                                    t_name, code, dir, safe_msg
-                                                )
-                                            };
+                                            return format!(
+                                                "Alist [{}] 刷新失败 (code={}) on '{}'",
+                                                t_name, code, dir
+                                            );
                                         }
                                     }
                                     if let Some(m) = pending_metric.take() {
@@ -273,15 +266,7 @@ pub(super) async fn test_alist(
             message = %safe_msg,
             "Alist test returned non-200 application code"
         );
-        if safe_msg.is_empty() {
-            bail!("Alist [{}] 返回错误 (code {})", target.name, code);
-        }
-        bail!(
-            "Alist [{}] 返回错误 (code {}): {}",
-            target.name,
-            code,
-            safe_msg
-        );
+        bail!("Alist [{}] 返回错误 (code {})", target.name, code);
     }
     if let Some(m) = pending_metric.take() {
         m.record(IntegrationOutcome::Success);

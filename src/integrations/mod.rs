@@ -79,9 +79,10 @@ pub struct IntegrationDispatcher {
     tmdb_api_base: Option<String>,
     #[cfg(test)]
     tmdb_image_base: Option<String>,
+    #[cfg(test)]
+    workflow_http_timeout: Option<Duration>,
 }
 
-const DEFAULT_LAN_READ_TIMEOUT: Duration = Duration::from_secs(30);
 const DEFAULT_WORKFLOW_HTTP_TIMEOUT: Duration = Duration::from_secs(30);
 
 impl IntegrationDispatcher {
@@ -104,23 +105,6 @@ impl IntegrationDispatcher {
     }
 
     pub fn new_with_policy(block_private_outbound: bool, allowlist: &[String]) -> Result<Self> {
-        Self::new_with_policy_and_read_timeout(
-            block_private_outbound,
-            allowlist,
-            DEFAULT_LAN_READ_TIMEOUT,
-        )
-    }
-
-    #[cfg(test)]
-    pub(super) fn new_with_read_timeout(read_timeout: Duration) -> Result<Self> {
-        Self::new_with_policy_and_read_timeout(false, &[], read_timeout)
-    }
-
-    fn new_with_policy_and_read_timeout(
-        block_private_outbound: bool,
-        allowlist: &[String],
-        read_timeout: Duration,
-    ) -> Result<Self> {
         let outbound_policy = Arc::new(RwLock::new(OutboundPolicy::from_config_and_env(
             block_private_outbound,
             allowlist,
@@ -131,7 +115,6 @@ impl IntegrationDispatcher {
             .redirect(build_redirect_policy(outbound_policy.clone()))
             .dns_resolver(resolver)
             .connect_timeout(Duration::from_secs(10))
-            .read_timeout(read_timeout)
             .timeout(Duration::from_secs(60))
             .user_agent("StrmFlow-Dispatcher/0.2.0")
             .build()?;
@@ -162,6 +145,8 @@ impl IntegrationDispatcher {
             tmdb_api_base: None,
             #[cfg(test)]
             tmdb_image_base: None,
+            #[cfg(test)]
+            workflow_http_timeout: None,
         })
     }
 
@@ -209,6 +194,8 @@ impl IntegrationDispatcher {
             tmdb_api_base: self.tmdb_api_base.clone(),
             #[cfg(test)]
             tmdb_image_base: self.tmdb_image_base.clone(),
+            #[cfg(test)]
+            workflow_http_timeout: self.workflow_http_timeout,
         }
     }
 
@@ -259,6 +246,12 @@ impl IntegrationDispatcher {
         self
     }
 
+    #[cfg(test)]
+    pub(super) fn with_workflow_http_timeout(mut self, timeout: Duration) -> Self {
+        self.workflow_http_timeout = Some(timeout);
+        self
+    }
+
     pub fn update_outbound_policy(&self, block_private_outbound: bool, allowlist: &[String]) {
         *self.outbound_policy.write() =
             OutboundPolicy::from_config_and_env(block_private_outbound, allowlist);
@@ -288,13 +281,19 @@ impl IntegrationDispatcher {
                 );
             },
         )?;
+        #[cfg(test)]
+        let req_timeout = self
+            .workflow_http_timeout
+            .unwrap_or(DEFAULT_WORKFLOW_HTTP_TIMEOUT);
+        #[cfg(not(test))]
+        let req_timeout = DEFAULT_WORKFLOW_HTTP_TIMEOUT;
         let mut req = match method {
             "GET" => self.lan_client.get(url),
             "PUT" => self.lan_client.put(url),
             "DELETE" => self.lan_client.delete(url),
             _ => self.lan_client.post(url),
         }
-        .timeout(DEFAULT_WORKFLOW_HTTP_TIMEOUT);
+        .timeout(req_timeout);
         for &(k, v) in headers {
             req = req.header(k, v);
         }

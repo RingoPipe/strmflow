@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 
 pub(super) const MAX_CONTROL_RESPONSE_BYTES: usize = 256 * 1024;
 pub(super) const MAX_WORKFLOW_RESPONSE_BYTES: usize = 1024 * 1024;
-pub(super) const MAX_JSON_RESPONSE_BYTES: usize = 2 * 1024 * 1024;
+pub(super) const MAX_JSON_RESPONSE_BYTES: usize = 16 * 1024 * 1024;
 pub(super) const MAX_DRAIN_BYTES: usize = 64 * 1024;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

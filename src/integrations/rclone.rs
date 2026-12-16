@@ -293,8 +293,8 @@ pub(super) async fn notify_rclone(
                                             "Rclone refresh returned application error on HTTP 2xx"
                                         );
                                         return format!(
-                                            "Rclone [{}] 刷新失败 dir='{}': {}",
-                                            t_name, dir, detail
+                                            "Rclone [{}] 刷新失败 dir='{}' (应用层错误)",
+                                            t_name, dir
                                         );
                                     }
                                     if let Some(m) = pending_metric.take() {
@@ -417,7 +417,7 @@ pub(super) async fn test_or_full_refresh_rclone(
             detail = %detail,
             "Rclone request returned application error on HTTP 2xx"
         );
-        bail!("Rclone [{}] 返回错误: {}", target.name, detail);
+        bail!("Rclone [{}] 返回应用层错误", target.name);
     }
     if let Some(m) = pending_metric.take() {
         m.record(IntegrationOutcome::Success);

@@ -136,7 +136,18 @@ impl<'a> EmbyClient<'a> {
             drain_and_discard(resp, MAX_DRAIN_BYTES).await;
             return None;
         }
-        read_bounded_json(resp, MAX_JSON_RESPONSE_BYTES).await.ok()
+        match read_bounded_json(resp, MAX_JSON_RESPONSE_BYTES).await {
+            Ok(val) => Some(val),
+            Err(err) => {
+                tracing::warn!(
+                    server_id = %self.server_id,
+                    path = %path,
+                    error = %err,
+                    "Emby JSON response read or parse failed"
+                );
+                None
+            }
+        }
     }
 
     pub(super) async fn post_json(
