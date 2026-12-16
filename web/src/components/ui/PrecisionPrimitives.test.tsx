@@ -248,6 +248,55 @@ describe('PrecisionPrimitives', () => {
     expect(container).toBeEmptyDOMElement();
   });
 
+  it('sets inert, blurs focused descendants, and has zero axe violations while FloatingActionDock is closing', async () => {
+    const { container, rerender } = render(
+      <FloatingActionDock visible label="批量操作">
+        <span>已选 2 项</span>
+        <button type="button">清空选择</button>
+      </FloatingActionDock>
+    );
+
+    const clearButton = screen.getByRole('button', { name: '清空选择' });
+    clearButton.focus();
+    expect(document.activeElement).toBe(clearButton);
+
+    const openWrapper = screen.getByRole('region', { name: '批量操作' })
+      .parentElement as HTMLElement;
+    expect(openWrapper.inert).toBe(false);
+    expect(openWrapper).not.toHaveAttribute('inert');
+
+    rerender(
+      <FloatingActionDock visible={false} label="批量操作">
+        <span>已选 0 项</span>
+        <button type="button">清空选择</button>
+      </FloatingActionDock>
+    );
+
+    const closingDock = container.querySelector('[data-state="closed"]') as HTMLElement | null;
+    expect(closingDock).not.toBeNull();
+    const closingWrapper = closingDock!.parentElement as HTMLElement;
+    expect(closingWrapper).toHaveAttribute('aria-hidden', 'true');
+    expect(closingWrapper.inert).toBe(true);
+    expect(closingWrapper).toHaveAttribute('inert');
+    expect(closingWrapper.contains(document.activeElement)).toBe(false);
+
+    const results = await axe.run(container, {
+      rules: { 'color-contrast': { enabled: false } },
+    });
+    expect(results.violations).toEqual([]);
+
+    rerender(
+      <FloatingActionDock visible label="批量操作">
+        <span>已选 1 项</span>
+        <button type="button">清空选择</button>
+      </FloatingActionDock>
+    );
+    const reopenedWrapper = screen.getByRole('region', { name: '批量操作' })
+      .parentElement as HTMLElement;
+    expect(reopenedWrapper.inert).toBe(false);
+    expect(reopenedWrapper).not.toHaveAttribute('inert');
+  });
+
   it('unmounts FloatingActionDock immediately when prefers-reduced-motion: reduce matches', () => {
     const originalMatchMedia = window.matchMedia;
     window.matchMedia = vi.fn().mockReturnValue({

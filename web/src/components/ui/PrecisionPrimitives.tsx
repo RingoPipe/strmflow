@@ -1,4 +1,4 @@
-import { useRef } from 'react';
+import { useLayoutEffect, useRef } from 'react';
 import type React from 'react';
 import { MoreHorizontal } from 'lucide-react';
 import { useAnimatedPresence } from '../../hooks/useAnimatedPresence';
@@ -486,17 +486,34 @@ export function FloatingActionDock({
 }) {
   const { mounted, state, onAnimationEnd } = useAnimatedPresence(visible);
   const lastChildrenRef = useRef<React.ReactNode>(children);
+  const containerRef = useRef<HTMLDivElement | null>(null);
+  const isClosing = state === 'closed';
+
   if (visible) {
     lastChildrenRef.current = children;
   }
 
+  useLayoutEffect(() => {
+    const node = containerRef.current;
+    if (!node) return;
+    node.inert = isClosing;
+    if (isClosing) {
+      node.setAttribute('inert', '');
+      if (node.contains(document.activeElement)) {
+        (document.activeElement as HTMLElement).blur();
+      }
+    } else {
+      node.removeAttribute('inert');
+    }
+  }, [isClosing]);
+
   if (!mounted) return null;
 
-  const isClosing = state === 'closed';
   const renderedChildren = visible ? children : lastChildrenRef.current;
 
   return (
     <div
+      ref={containerRef}
       aria-hidden={isClosing || undefined}
       className="fixed inset-x-0 bottom-[calc(1rem+env(safe-area-inset-bottom,0px))] z-40 flex justify-center px-3 sm:px-4 pointer-events-none"
     >
