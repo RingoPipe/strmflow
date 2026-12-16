@@ -40,7 +40,7 @@ services:
       # - STRMFLOW_OUTBOUND_ALLOWLIST=192.168.1.0/24,emby.local
       # （可选）限制文件管理、同步任务、挂载检测及自定义日志目录可访问的本地根目录白名单（逗号分隔；默认 ./logs 即 /app/logs 始终允许）；留空时仅拦截系统目录与数据目录
       # - STRMFLOW_ALLOWED_LOCAL_ROOTS=/Media,/mnt/rclone
-      # （可选）指定运行进程的 UID/GID（未设置时：挂载目录可写则自动降权为 1000:1000，否则保持 root 以兼容现有 root 权限挂载）
+      # （可选）指定运行进程的 UID/GID（未设置时：挂载目录及已挂载 Docker Socket 可访问则自动降权为 1000:1000，否则保持 root 以兼容现有 root 权限挂载；降权时自动保留非零 group_add 附加组，且若 Docker Socket 为非零 GID 的组可写套接字会自动加入该组，绝不自动加入 GID 0）
       # - PUID=1000
       # - PGID=1000
       # （可选）面板检测更新与容器热自更新运行时覆盖配置（默认自动探测 /var/run/docker.sock 与官方仓库 RingoPipe/strmflow；构建元数据由镜像内置）
@@ -48,12 +48,15 @@ services:
       # - STRMFLOW_UPDATE_REPO=RingoPipe/strmflow
       # - STRMFLOW_BUILD_COMMIT=
       # - STRMFLOW_BUILD_CHANNEL=stable
+    # （可选）为非 root 容器显式附加宿主机组（如宿主机 docker 组 GID）；与 no-new-privileges:true 兼容，entrypoint 降权时会保留所有非零附加组
+    # group_add:
+    #   - "999"
     volumes:
       # SQLite 目录树与配置文件持久化目录
       - ./data:/app/data
       # 本地生成的 STRM 与元数据媒体库目录
       - /path/to/local/Media:/Media
-      # （可选）挂载 Docker Socket 以开启面板一键更新与空闲自动更新（含失败自动回滚）
+      # （可选）挂载 Docker Socket 以开启面板一键更新与空闲自动更新（含失败自动回滚；非 root 模式下自动附加非零组可写 socket GID，或通过上方 group_add 指定）
       # - /var/run/docker.sock:/var/run/docker.sock
       # （可选）仅在使用本地目录扫描或本地路径 STRM 模式时挂载 Rclone/CD2 目录
       # - /mnt/rclone:/mnt/rclone:rslave
