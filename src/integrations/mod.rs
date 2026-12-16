@@ -51,6 +51,43 @@ use std::sync::Arc;
 use std::time::Duration;
 use wechat::{CachedWeChatToken, WeChatTokenKey};
 
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct DispatchReport {
+    pub logs: Vec<String>,
+    pub succeeded: usize,
+    pub failed: Vec<String>,
+}
+
+impl DispatchReport {
+    pub fn record_success(&mut self, msg: String) {
+        self.succeeded += 1;
+        self.logs.push(msg);
+    }
+
+    pub fn record_failure(&mut self, msg: String) {
+        self.failed.push(msg.clone());
+        self.logs.push(msg);
+    }
+
+    pub fn merge(&mut self, other: Self) {
+        self.succeeded += other.succeeded;
+        self.logs.extend(other.logs);
+        self.failed.extend(other.failed);
+    }
+
+    pub fn has_failures(&self) -> bool {
+        !self.failed.is_empty()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.logs.is_empty()
+    }
+
+    pub fn into_logs(self) -> Vec<String> {
+        self.logs
+    }
+}
+
 #[derive(Clone)]
 pub struct IntegrationDispatcher {
     pub lan_client: Client,
@@ -399,6 +436,16 @@ impl IntegrationDispatcher {
         rclone::plan_rclone_refreshes(shared_regex, target, hints)
     }
 
+    pub async fn notify_rclone_report(
+        &self,
+        shared_regex: &[RegexMappingRule],
+        targets: &[RcloneTarget],
+        hints: &[RcloneRefreshHint],
+        force_sync_wait: bool,
+    ) -> DispatchReport {
+        rclone::notify_rclone_report(self, shared_regex, targets, hints, force_sync_wait).await
+    }
+
     pub async fn notify_rclone(
         &self,
         shared_regex: &[RegexMappingRule],
@@ -415,6 +462,13 @@ impl IntegrationDispatcher {
         full_refresh: bool,
     ) -> Result<String> {
         rclone::test_or_full_refresh_rclone(self, target, full_refresh).await
+    }
+
+    pub async fn full_refresh_rclone_targets_report(
+        &self,
+        targets: &[RcloneTarget],
+    ) -> DispatchReport {
+        rclone::full_refresh_rclone_targets_report(self, targets).await
     }
 
     pub async fn full_refresh_rclone_targets(&self, targets: &[RcloneTarget]) -> Vec<String> {
@@ -614,6 +668,25 @@ impl IntegrationDispatcher {
         events: &[DownstreamChangeEvent],
     ) -> String {
         notifications::format_tree_summary(title, stats, events)
+    }
+
+    pub async fn broadcast_notification_report(
+        &self,
+        cfg: &AppConfig,
+        proxy_client: &Client,
+        category: &str,
+        title: &str,
+        content: &str,
+    ) -> DispatchReport {
+        notifications::broadcast_notification_report(
+            self,
+            cfg,
+            proxy_client,
+            category,
+            title,
+            content,
+        )
+        .await
     }
 
     pub async fn broadcast_notification(
