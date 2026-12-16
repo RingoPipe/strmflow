@@ -538,8 +538,9 @@ export function RowActionMenu({
           {item.separatorBefore && <PopoverMenuSeparator className="my-1 h-px bg-border-subtle" />}
           <PopoverMenuItem
             disabled={item.disabled}
+            variant={item.danger ? 'danger' : 'default'}
             onSelect={() => item.onSelect()}
-            className={`flex w-full cursor-pointer select-none items-center gap-2 rounded-lg px-2.5 py-1.5 text-xs font-medium outline-none transition-colors data-[disabled]:pointer-events-none data-[disabled]:opacity-40 ${
+            className={`flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-xs font-medium transition-colors ${
               item.danger
                 ? 'text-ink-danger hover:bg-surface-danger focus:bg-surface-danger'
                 : 'text-ink-secondary hover:bg-surface-subtle hover:text-ink-primary focus:bg-surface-subtle focus:text-ink-primary'

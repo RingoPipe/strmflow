@@ -122,3 +122,68 @@ describe('strmflow-tokens/no-low-contrast-indicator-fill ESLint guardrail', () =
     expect(messages).toHaveLength(0);
   });
 });
+
+describe('strmflow-tokens/no-menuitem-outline-none ESLint guardrail', () => {
+  const ruleId = 'strmflow-tokens/no-menuitem-outline-none';
+
+  it('flags outline-none and focus:outline-none on PopoverMenuItem, DropdownMenu.Item, DropdownMenu.SubTrigger, and role="menuitem"', async () => {
+    const code = `
+      import * as DropdownMenu from '@radix-ui/react-dropdown-menu';
+      import { PopoverMenuItem } from './ui/PopoverMenu';
+      export function BadMenu({ active }: { active: boolean }) {
+        return (
+          <DropdownMenu.Root>
+            <DropdownMenu.Content className="focus:outline-none">
+              <PopoverMenuItem className="flex outline-none">Action A</PopoverMenuItem>
+              <DropdownMenu.Item className={\`flex \${active ? 'focus:outline-none' : ''}\`}>
+                Action B
+              </DropdownMenu.Item>
+              <DropdownMenu.SubTrigger className="flex outline-none">More</DropdownMenu.SubTrigger>
+              <button type="button" role="menuitem" className="focus:outline-none">
+                Action C
+              </button>
+            </DropdownMenu.Content>
+          </DropdownMenu.Root>
+        );
+      }
+    `;
+    const messages = await lintSnippet(code, ruleId);
+    expect(messages).toHaveLength(4);
+    expect(messages.map((m) => m.message)).toEqual([
+      expect.stringContaining('outline-none'),
+      expect.stringContaining('focus:outline-none'),
+      expect.stringContaining('outline-none'),
+      expect.stringContaining('focus:outline-none'),
+    ]);
+  });
+
+  it('allows focus:outline-none on menu containers and valid inset focus-visible classes on menu items', async () => {
+    const code = `
+      import * as DropdownMenu from '@radix-ui/react-dropdown-menu';
+      import { PopoverMenu, PopoverMenuItem } from './ui/PopoverMenu';
+      export function GoodMenu() {
+        return (
+          <PopoverMenu
+            className="focus:outline-none"
+            trigger={<button type="button">Open</button>}
+          >
+            <PopoverMenuItem className="flex focus-visible:outline-offset-[-2px]">
+              Default Action
+            </PopoverMenuItem>
+            <PopoverMenuItem variant="danger" className="flex">
+              Danger Action
+            </PopoverMenuItem>
+            <DropdownMenu.Item className="flex focus-visible:outline-offset-[-2px]">
+              Raw Item
+            </DropdownMenu.Item>
+            <button type="button" role="menuitem" className="focus-visible:outline-offset-[-2px]">
+              Custom Item
+            </button>
+          </PopoverMenu>
+        );
+      }
+    `;
+    const messages = await lintSnippet(code, ruleId);
+    expect(messages).toHaveLength(0);
+  });
+});
