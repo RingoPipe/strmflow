@@ -139,6 +139,41 @@ function isExemptFromLowContrastTextCheck(node) {
   return false;
 }
 
+const INDICATOR_BAR_COMPONENTS = new Set(['ProgressBar', 'CapsuleBar']);
+
+const FORBIDDEN_INDICATOR_FILL_CHECKS = [
+  {
+    regex: /(?<![a-zA-Z0-9:-])bg-emerald-500(?:\/\d+)?\b/g,
+    replacement: 'tone="good" or bg-indicator-good',
+  },
+  {
+    regex: /(?<![a-zA-Z0-9:-])bg-amber-500(?:\/\d+)?\b/g,
+    replacement: 'tone="warn" or bg-indicator-warn',
+  },
+];
+
+function isInsideIndicatorBarProp(node) {
+  let current = node.parent;
+  while (current) {
+    if (current.type === 'JSXAttribute') {
+      const opening = current.parent;
+      if (!opening || opening.type !== 'JSXOpeningElement') return false;
+      const tagName = getJsxTagName(opening);
+      return Boolean(tagName && INDICATOR_BAR_COMPONENTS.has(tagName));
+    }
+    if (
+      current.type === 'VariableDeclarator' ||
+      current.type === 'FunctionDeclaration' ||
+      current.type === 'ArrowFunctionExpression' ||
+      current.type === 'Program'
+    ) {
+      return false;
+    }
+    current = current.parent;
+  }
+  return false;
+}
+
 const strmflowTokensPlugin = {
   rules: {
     'no-hardcoded-dark-tokens': {
@@ -216,6 +251,44 @@ const strmflowTokensPlugin = {
         };
       },
     },
+    'no-low-contrast-indicator-fill': {
+      meta: {
+        type: 'problem',
+        docs: {
+          description:
+            'Disallow raw bg-emerald-500 and bg-amber-500 fill overrides on ProgressBar and CapsuleBar in favor of semantic tone props or bg-indicator-* tokens',
+        },
+        schema: [],
+      },
+      create(context) {
+        function checkText(node, text) {
+          if (!isInsideIndicatorBarProp(node)) return;
+          for (const check of FORBIDDEN_INDICATOR_FILL_CHECKS) {
+            check.regex.lastIndex = 0;
+            let match;
+            while ((match = check.regex.exec(text)) !== null) {
+              context.report({
+                node,
+                message: `Avoid raw low-contrast indicator fill "${match[0]}" on ProgressBar/CapsuleBar. Use ${check.replacement} instead.`,
+              });
+            }
+          }
+        }
+
+        return {
+          Literal(node) {
+            if (typeof node.value === 'string') {
+              checkText(node, node.value);
+            }
+          },
+          TemplateElement(node) {
+            if (typeof node.value?.raw === 'string') {
+              checkText(node, node.value.raw);
+            }
+          },
+        };
+      },
+    },
   },
 };
 
@@ -256,6 +329,7 @@ export default tseslint.config(
     ignores: ['src/components/**/*.test.tsx'],
     rules: {
       'strmflow-tokens/no-low-contrast-status-text': 'error',
+      'strmflow-tokens/no-low-contrast-indicator-fill': 'error',
     },
   },
   eslintConfigPrettier,

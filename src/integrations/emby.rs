@@ -2362,11 +2362,11 @@ pub(super) async fn enrich_emby_media_card_with_options(
                 {
                     IntegrationTarget::Tmdb
                 } else {
-                    IntegrationTarget::Emby
+                    IntegrationTarget::MoviePilot
                 };
                 (mp_cover_url.clone(), target)
             } else {
-                (String::new(), IntegrationTarget::Emby)
+                (String::new(), IntegrationTarget::MoviePilot)
             };
             if !resolved_url.is_empty() {
                 let cache_key = format!("mp_cover:{}", resolved_url);

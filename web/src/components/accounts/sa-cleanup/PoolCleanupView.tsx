@@ -373,8 +373,9 @@ export function PoolCleanupView({ ctrl }: { ctrl: SaCleanupController }) {
                 label={busy === 'execute' ? '号池全链路清理进度' : '号池清理演练扫描进度'}
                 value={Math.min(100, Math.round((activeJob.processed / activeJob.total) * 100))}
                 valueText={`已完成 ${activeJob.processed} / ${activeJob.total}`}
+                tone="good"
                 trackClassName="h-2 w-full overflow-hidden rounded-full bg-surface-subtle"
-                fillClassName="h-full rounded-full bg-emerald-500 transition-all duration-300"
+                fillClassName="h-full rounded-full bg-indicator-good transition-all duration-300"
               />
               <div className="flex justify-between font-mono text-[10px] text-ink-muted">
                 <span>
@@ -390,8 +391,9 @@ export function PoolCleanupView({ ctrl }: { ctrl: SaCleanupController }) {
               label={busy === 'execute' ? '号池全链路清理进度' : '号池清理演练扫描进度'}
               value={null}
               valueText={activeJob?.phase || (busy === 'execute' ? '正在执行清理' : '正在扫描')}
+              tone="good"
               trackClassName="h-1.5 w-full overflow-hidden rounded-full bg-surface-subtle"
-              indeterminateClassName="h-full w-1/3 rounded-full bg-emerald-500 animate-pulse"
+              indeterminateClassName="h-full w-1/3 rounded-full bg-indicator-good animate-pulse"
             />
           )}
         </div>

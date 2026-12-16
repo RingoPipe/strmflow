@@ -56,7 +56,7 @@ export { ToggleButtonGroup, ToggleButton } from './ui/ToggleButtonGroup';
 export type { ToggleButtonGroupProps, ToggleButtonProps } from './ui/ToggleButtonGroup';
 
 export { ProgressBar } from './ui/ProgressBar';
-export type { ProgressBarProps } from './ui/ProgressBar';
+export type { ProgressBarProps, ProgressBarTone } from './ui/ProgressBar';
 
 export { Tooltip, TooltipProvider } from './ui/Tooltip';
 

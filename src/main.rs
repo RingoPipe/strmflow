@@ -361,6 +361,11 @@ fn main() -> Result<()> {
     }
 
     if args.docker_self_update {
+        let rust_log_env = std::env::var(EnvFilter::DEFAULT_ENV).ok();
+        let (_, initial_filter) =
+            resolve_startup_log_level_override(rust_log_env.as_deref(), args.log_level.as_deref());
+        let _log_filter_reloader = strmflow::logging::init_tracing(args.log_format, initial_filter);
+
         let cid = args
             .container_id
             .as_deref()
@@ -377,11 +382,27 @@ fn main() -> Result<()> {
             .ok()
             .filter(|s| !s.trim().is_empty())
             .unwrap_or_else(|| strmflow::updater::docker::DEFAULT_DOCKER_SOCKET_PATH.to_string());
+        tracing::info!(
+            component = "docker_updater",
+            stage = "helper_start",
+            container_id = %cid,
+            target_image = %img,
+            socket_path = %sock,
+            "Starting Docker self-update helper"
+        );
         let res = runtime.block_on(strmflow::updater::docker::run_docker_self_update_helper(
             &sock, cid, img,
         ));
         let _ = shutdown_runtime_bounded(runtime, SHUTDOWN_RUNTIME_TEARDOWN_BUFFER, None);
         if let Err(err) = res {
+            tracing::error!(
+                component = "docker_updater",
+                stage = "helper_failed",
+                container_id = %cid,
+                target_image = %img,
+                error = %err,
+                "StrmFlow docker self-update helper failed"
+            );
             eprintln!("StrmFlow docker self-update helper failed: {}", err);
             std::process::exit(1);
         }
