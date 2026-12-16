@@ -109,8 +109,7 @@ export function SystemSettingsPanel({ config, onSaveConfig, notify }: SystemSett
         description="界面外观、登录鉴权、网络代理、默认同步策略与系统版本更新"
       />
       <div className="grid grid-cols-1 lg:grid-cols-[210px_1fr] gap-4 lg:gap-5 items-start min-w-0">
-        <div
-          role="navigation"
+        <nav
           aria-label="系统设置分组"
           className="rounded-lg border border-border-subtle bg-surface-sidebar p-1.5 flex lg:flex-col gap-1 lg:gap-0.5 overflow-x-auto lg:overflow-x-visible sf-no-scrollbar max-w-full"
         >
@@ -118,6 +117,7 @@ export function SystemSettingsPanel({ config, onSaveConfig, notify }: SystemSett
             <button
               key={s.key}
               type="button"
+              aria-current={sec === s.key ? 'page' : undefined}
               onClick={(e) => {
                 setSec(s.key);
                 e.currentTarget.scrollIntoView?.({ block: 'nearest', inline: 'nearest' });
@@ -130,15 +130,18 @@ export function SystemSettingsPanel({ config, onSaveConfig, notify }: SystemSett
             >
               <span>{s.label}</span>
               {sectionDirty[s.key] && (
-                <span
-                  aria-hidden="true"
-                  title="该分组有未保存的修改"
-                  className="h-2 w-2 rounded-full bg-amber-500 ring-2 ring-amber-500/25 shrink-0"
-                />
+                <>
+                  <span
+                    aria-hidden="true"
+                    title="该分组有未保存的修改"
+                    className="h-2 w-2 rounded-full bg-amber-500 ring-2 ring-amber-500/25 shrink-0"
+                  />
+                  <span className="sr-only">（有未保存修改）</span>
+                </>
               )}
             </button>
           ))}
-        </div>
+        </nav>
 
         <Panel
           title={SETTINGS_SECTIONS.find((s) => s.key === sec)?.label}
