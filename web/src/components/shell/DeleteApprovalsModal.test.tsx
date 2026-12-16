@@ -302,4 +302,62 @@ describe('DeleteApprovalsModal', () => {
     expect(calls[1].method).toBe('DELETE');
     expect(calls[1].url).toBe('/api/approvals/meta-1?mute=true');
   });
+
+  it('supports select-all toggle and renders mixed batch badges when circuit-breaker and oversized_meta coexist', async () => {
+    const user = userEvent.setup();
+    const oversizedBatch = makeApproval({
+      id: 'meta-mix',
+      kind: 'oversized_meta',
+      task_name: 'Anime Mix',
+      reason: '发现 2 个超限元数据',
+      delete_strm_paths: [],
+      delete_folder_paths: [],
+      oversized_meta_items: [
+        {
+          item_key: 'f-a',
+          rel_path: 'Show/a.mka',
+          dst_path: '/E/Show/a.mka',
+          file_size: 200 * 1024 * 1024,
+          limit_mb: 100,
+        },
+        {
+          item_key: 'f-b',
+          rel_path: 'Show/b.mka',
+          dst_path: '/E/Show/b.mka',
+          file_size: 300 * 1024 * 1024,
+          limit_mb: 100,
+        },
+      ],
+    });
+    const deleteBatch = makeApproval({
+      id: 'del-mix',
+      kind: 'delete_circuit_breaker',
+      task_name: 'Movie Mix',
+      reason: '触发防炸库熔断',
+    });
+
+    render(
+      <>
+        <ToastViewport />
+        <DeleteApprovalsModal
+          open
+          approvals={[oversizedBatch, deleteBatch]}
+          onClose={vi.fn()}
+          onRefreshApprovals={vi.fn().mockResolvedValue(undefined)}
+        />
+      </>
+    );
+
+    const dialog = await screen.findByRole('dialog', { name: '待办审批 (2)' });
+    expect(within(dialog).getByText('超大元数据')).toBeInTheDocument();
+    expect(within(dialog).getByText('熔断删除')).toBeInTheDocument();
+
+    const selectAll = within(dialog).getByLabelText(/全选 \(2 项\)/);
+    await user.click(selectAll);
+    expect(within(dialog).getByRole('button', { name: '拉取所选 (2)' })).toBeEnabled();
+    expect(within(dialog).getByText(/已选 2 项 · 500\.0 MB/)).toBeInTheDocument();
+
+    await user.click(within(dialog).getByLabelText(/取消全选 \(2 项\)/));
+    expect(within(dialog).getByRole('button', { name: '拉取所选 (0)' })).toBeDisabled();
+  });
 });
