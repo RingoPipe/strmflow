@@ -904,20 +904,28 @@ fn drain_out_buf_blocking(
 
 fn recv_msg_blocking<T>(
     rx: &mut mpsc::Receiver<T>,
+    tx: &mpsc::Sender<std::result::Result<Bytes, std::io::Error>>,
     cancel: Option<&JobControl>,
 ) -> std::io::Result<Option<T>> {
     check_cancelled(cancel)?;
+    if tx.is_closed() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::BrokenPipe,
+            "下载连接已关闭",
+        ));
+    }
     match rx.try_recv() {
         Ok(msg) => Ok(Some(msg)),
         Err(mpsc::error::TryRecvError::Disconnected) => Ok(None),
         Err(mpsc::error::TryRecvError::Empty) => {
-            let Some(ctrl) = cancel else {
-                return Ok(rx.blocking_recv());
-            };
             tokio::runtime::Handle::current().block_on(async {
                 tokio::select! {
                     biased;
-                    _ = ctrl.cancelled() => Err(cancelled_io_error()),
+                    _ = wait_cancelled(cancel) => Err(cancelled_io_error()),
+                    _ = tx.closed() => Err(std::io::Error::new(
+                        std::io::ErrorKind::BrokenPipe,
+                        "下载连接已关闭",
+                    )),
                     msg = rx.recv() => Ok(msg),
                 }
             })
@@ -1284,7 +1292,7 @@ fn run_zip_encoder_blocking(
     let mut central: Vec<ZipCentralEntry> = Vec::with_capacity(entry_count);
     let mut active: Option<ActiveZipEntry> = None;
 
-    while let Some(msg) = recv_msg_blocking(&mut raw_rx, cancel_ref)? {
+    while let Some(msg) = recv_msg_blocking(&mut raw_rx, &tx, cancel_ref)? {
         match msg {
             ZipEncoderMsg::StartEntry { name, use_deflate } => {
                 let mut sink = out.take().ok_or_else(|| {
@@ -1393,7 +1401,7 @@ fn run_tar_gz_encoder_blocking(
     let cancel_ref = cancel.as_deref();
     let mut gz = GzEncoder::new(BufferedOut::new(), Compression::fast());
 
-    while let Some(msg) = recv_msg_blocking(&mut raw_rx, cancel_ref)? {
+    while let Some(msg) = recv_msg_blocking(&mut raw_rx, &tx, cancel_ref)? {
         match msg {
             TarGzEncoderMsg::StartEntry { archive_path, size } => {
                 write_tar_entry_header(&mut gz, &archive_path, size, mtime)?;
@@ -2081,7 +2089,11 @@ fn spawn_archive_producer(
         {
             if !cancel.is_cancelled() {
                 tracing::warn!(error = %err, "{}", log_label);
-                let _ = err_tx.try_send(Err(std::io::Error::other(err.to_string())));
+                tokio::select! {
+                    biased;
+                    _ = cancel.cancelled() => {}
+                    _ = err_tx.send(Err(std::io::Error::other(err.to_string()))) => {}
+                }
             }
         }
     });
@@ -2717,5 +2729,175 @@ mod tests {
             layout,
             cloned_plan.tar_layout.as_ref().unwrap()
         ));
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn test_client_disconnect_wakes_blocking_workers_while_feeder_stalled() {
+        let small_payload = Bytes::from_static(b"highly compressible subtitle text\n");
+
+        // ZIP deflate and ZIP store workers must exit with BrokenPipe and close raw_tx
+        // when the downstream client drops rx while the feeder is stalled.
+        for use_deflate in [true, false] {
+            let (raw_tx, raw_rx) = mpsc::channel::<ZipEncoderMsg>(ARCHIVE_CHANNEL_CAPACITY);
+            let (tx, rx) = mpsc::channel::<std::result::Result<Bytes, std::io::Error>>(
+                ARCHIVE_CHANNEL_CAPACITY,
+            );
+            let worker = tokio::task::spawn_blocking(move || {
+                run_zip_encoder_blocking(raw_rx, tx, false, 1, None)
+            });
+
+            raw_tx
+                .send(ZipEncoderMsg::StartEntry {
+                    name: b"subs/ep01.srt".to_vec(),
+                    use_deflate,
+                })
+                .await
+                .unwrap();
+            raw_tx
+                .send(ZipEncoderMsg::Data(small_payload.clone()))
+                .await
+                .unwrap();
+
+            // Drop client receiver while keeping raw_tx alive (simulating stalled feeder).
+            drop(rx);
+
+            tokio::time::timeout(std::time::Duration::from_secs(5), raw_tx.closed())
+                .await
+                .expect("ZIP blocking worker must drop raw_rx on client disconnect");
+            let err = tokio::time::timeout(std::time::Duration::from_secs(5), worker)
+                .await
+                .expect("ZIP blocking worker must exit promptly on client disconnect")
+                .unwrap()
+                .expect_err("ZIP blocking worker must return BrokenPipe on client disconnect");
+            assert_eq!(err.kind(), std::io::ErrorKind::BrokenPipe);
+        }
+
+        // TAR.GZ worker must likewise exit with BrokenPipe and close raw_tx on disconnect.
+        let (raw_tx, raw_rx) = mpsc::channel::<TarGzEncoderMsg>(ARCHIVE_CHANNEL_CAPACITY);
+        let (tx, rx) =
+            mpsc::channel::<std::result::Result<Bytes, std::io::Error>>(ARCHIVE_CHANNEL_CAPACITY);
+        let worker = tokio::task::spawn_blocking(move || {
+            run_tar_gz_encoder_blocking(raw_rx, tx, 1_700_000_000, None)
+        });
+
+        raw_tx
+            .send(TarGzEncoderMsg::StartEntry {
+                archive_path: "subs/ep01.nfo".to_string(),
+                size: 1024 * 1024,
+            })
+            .await
+            .unwrap();
+        raw_tx
+            .send(TarGzEncoderMsg::Data(small_payload))
+            .await
+            .unwrap();
+
+        drop(rx);
+
+        tokio::time::timeout(std::time::Duration::from_secs(5), raw_tx.closed())
+            .await
+            .expect("TAR.GZ blocking worker must drop raw_rx on client disconnect");
+        let err = tokio::time::timeout(std::time::Duration::from_secs(5), worker)
+            .await
+            .expect("TAR.GZ blocking worker must exit promptly on client disconnect")
+            .unwrap()
+            .expect_err("TAR.GZ blocking worker must return BrokenPipe on client disconnect");
+        assert_eq!(err.kind(), std::io::ErrorKind::BrokenPipe);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn test_mid_stream_error_delivered_under_channel_backpressure() {
+        let tmp = tempfile::tempdir().unwrap();
+        let data_dir = tmp.path().join("data");
+        let media_dir = tmp.path().join("media");
+        std::fs::create_dir_all(&data_dir).unwrap();
+        std::fs::create_dir_all(&media_dir).unwrap();
+
+        // Fill all 8 channel slots before hitting a missing second entry:
+        // 1 chunk (entry1 header) + 6 chunks (entry1 data) + 1 chunk (entry2 header) = 8 chunks.
+        let first_file = media_dir.join("part1.bin");
+        let first_len = (ARCHIVE_CHANNEL_CAPACITY - 2) * DOWNLOAD_CHUNK_BYTES;
+        std::fs::write(&first_file, vec![0x5Au8; first_len]).unwrap();
+        let missing_file = media_dir.join("missing.bin");
+
+        let entries = vec![
+            ArchiveSourceEntry::Local {
+                archive_path: "part1.bin".to_string(),
+                disk_path: first_file,
+                size: first_len as u64,
+            },
+            ArchiveSourceEntry::Local {
+                archive_path: "missing.bin".to_string(),
+                disk_path: missing_file,
+                size: 512,
+            },
+        ];
+        let mtime = 1_700_000_000u64;
+        let layout = Arc::new(build_tar_virtual_layout(&entries, mtime));
+        let plan = Arc::new(PreparedArchivePlan {
+            filename: "backpressure.tar".to_string(),
+            format: FmArchiveFormat::Tar,
+            use_zip64: false,
+            created_mtime: mtime,
+            file_count: 2,
+            total_bytes: (first_len + 512) as u64,
+            entries,
+            tar_layout: Some(layout),
+            cloud_ctx: None,
+        });
+
+        let db = crate::db::Database::open(&data_dir.join("bp.db")).unwrap();
+        let gdrive = crate::gdrive::GoogleDriveHub::new("", 4.0).unwrap();
+        let dispatcher = crate::integrations::IntegrationDispatcher::new().unwrap();
+        let coord = SyncCoordinator::new(db, gdrive, dispatcher)
+            .with_disk_logging_disabled()
+            .with_allowed_local_roots(vec![media_dir]);
+
+        let sem = Arc::new(tokio::sync::Semaphore::new(1));
+        let permit = sem.clone().try_acquire_owned().unwrap();
+        let mut rx = spawn_archive_producer(
+            coord.clone(),
+            plan,
+            None,
+            Some(permit),
+            "backpressure test stream failed",
+        )
+        .expect("producer must spawn");
+
+        // Wait until the bounded channel is completely full so err_tx.send faces backpressure.
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            while rx.len() < ARCHIVE_CHANNEL_CAPACITY {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("producer must fill bounded channel");
+
+        let mut ok_chunks = 0usize;
+        let mut saw_err = false;
+        while let Some(item) = tokio::time::timeout(std::time::Duration::from_secs(5), rx.recv())
+            .await
+            .expect("stream must not stall while draining")
+        {
+            match item {
+                Ok(_) => ok_chunks += 1,
+                Err(_) => {
+                    saw_err = true;
+                    break;
+                }
+            }
+        }
+        assert_eq!(ok_chunks, ARCHIVE_CHANNEL_CAPACITY);
+        assert!(
+            saw_err,
+            "mid-stream error must be delivered after buffered chunks instead of clean EOF"
+        );
+        assert!(
+            coord
+                .drain_background_tasks(std::time::Duration::from_secs(5))
+                .await,
+            "background tasks must drain promptly after mid-stream error"
+        );
+        assert_eq!(sem.available_permits(), 1);
     }
 }
