@@ -1,4 +1,5 @@
-import { act, renderHook } from '@testing-library/react';
+import { StrictMode } from 'react';
+import { act, render, renderHook, screen } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { broadcastThemeChange, useTheme } from './useTheme';
 
@@ -317,6 +318,151 @@ describe('useTheme', () => {
       } else {
         Reflect.deleteProperty(document, 'startViewTransition');
       }
+    }
+  });
+
+  it('flushes React DOM updates synchronously inside startViewTransition across concurrent consumers', () => {
+    const originalDescriptor = Object.getOwnPropertyDescriptor(document, 'startViewTransition');
+    const snapshotThemes: Array<{
+      primary: string | null;
+      secondary: string | null;
+      attr: string | null;
+    }> = [];
+
+    const startViewTransition = vi.fn((cb: () => void) => {
+      cb();
+      snapshotThemes.push({
+        primary: screen.getByTestId('theme-primary').textContent,
+        secondary: screen.getByTestId('theme-secondary').textContent,
+        attr: document.documentElement.getAttribute('data-theme'),
+      });
+      return { finished: Promise.resolve() };
+    });
+
+    Object.defineProperty(document, 'startViewTransition', {
+      configurable: true,
+      writable: true,
+      value: startViewTransition,
+    });
+    installMatchMediaMock(false);
+
+    function PrimaryThemeConsumer() {
+      const { theme, toggleDark, setTheme } = useTheme();
+      return (
+        <div>
+          <span data-testid="theme-primary">{theme}</span>
+          <button type="button" onClick={toggleDark}>
+            toggle
+          </button>
+          <button type="button" onClick={() => setTheme('carbon-dark')}>
+            carbon
+          </button>
+        </div>
+      );
+    }
+
+    function SecondaryThemeConsumer() {
+      const { theme } = useTheme();
+      return <span data-testid="theme-secondary">{theme}</span>;
+    }
+
+    try {
+      render(
+        <>
+          <PrimaryThemeConsumer />
+          <SecondaryThemeConsumer />
+        </>
+      );
+
+      expect(screen.getByTestId('theme-primary')).toHaveTextContent('fog-light');
+      expect(screen.getByTestId('theme-secondary')).toHaveTextContent('fog-light');
+
+      act(() => {
+        screen.getByRole('button', { name: 'toggle' }).click();
+      });
+
+      expect(snapshotThemes[0]).toEqual({
+        primary: 'soft-graphite',
+        secondary: 'soft-graphite',
+        attr: 'soft-graphite',
+      });
+
+      act(() => {
+        screen.getByRole('button', { name: 'carbon' }).click();
+      });
+
+      expect(snapshotThemes[1]).toEqual({
+        primary: 'carbon-dark',
+        secondary: 'carbon-dark',
+        attr: 'carbon-dark',
+      });
+    } finally {
+      if (originalDescriptor) {
+        Object.defineProperty(document, 'startViewTransition', originalDescriptor);
+      } else {
+        Reflect.deleteProperty(document, 'startViewTransition');
+      }
+    }
+  });
+
+  it('keeps setDark and toggleDark pure under React StrictMode without duplicate storage or event side effects', () => {
+    installMatchMediaMock(false);
+    const setItemSpy = vi.spyOn(localStorage, 'setItem');
+    const themeEvents: string[] = [];
+    const onThemeChange = (event: Event) => {
+      themeEvents.push((event as CustomEvent<string>).detail);
+    };
+    window.addEventListener('strmflow:theme-change', onThemeChange);
+
+    function StrictThemeControl() {
+      const { theme, toggleDark, setDark } = useTheme();
+      return (
+        <div>
+          <span data-testid="strict-theme">{theme}</span>
+          <button type="button" onClick={toggleDark}>
+            strict-toggle
+          </button>
+          <button type="button" onClick={() => setDark(false)}>
+            strict-light
+          </button>
+        </div>
+      );
+    }
+
+    try {
+      render(
+        <StrictMode>
+          <StrictThemeControl />
+        </StrictMode>
+      );
+
+      setItemSpy.mockClear();
+      themeEvents.length = 0;
+
+      act(() => {
+        screen.getByRole('button', { name: 'strict-toggle' }).click();
+      });
+
+      expect(screen.getByTestId('strict-theme')).toHaveTextContent('soft-graphite');
+      expect(setItemSpy).toHaveBeenCalledTimes(2);
+      expect(setItemSpy).toHaveBeenNthCalledWith(1, 'strmflow_theme', 'soft-graphite');
+      expect(setItemSpy).toHaveBeenNthCalledWith(2, 'strmflow_theme_last_dark', 'soft-graphite');
+      expect(themeEvents).toEqual(['soft-graphite']);
+
+      setItemSpy.mockClear();
+      themeEvents.length = 0;
+
+      act(() => {
+        screen.getByRole('button', { name: 'strict-light' }).click();
+      });
+
+      expect(screen.getByTestId('strict-theme')).toHaveTextContent('fog-light');
+      expect(setItemSpy).toHaveBeenCalledTimes(2);
+      expect(setItemSpy).toHaveBeenNthCalledWith(1, 'strmflow_theme', 'fog-light');
+      expect(setItemSpy).toHaveBeenNthCalledWith(2, 'strmflow_theme_last_light', 'fog-light');
+      expect(themeEvents).toEqual(['fog-light']);
+    } finally {
+      window.removeEventListener('strmflow:theme-change', onThemeChange);
     }
   });
 });

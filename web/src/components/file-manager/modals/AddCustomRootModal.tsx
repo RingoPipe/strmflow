@@ -1,6 +1,7 @@
-import React, { useState } from 'react';
+import React, { useRef, useState } from 'react';
 import { FolderPlus, Loader2 } from 'lucide-react';
 import { fileManagerApi } from '../../../api/filemanager';
+import { useFieldErrors } from '../../../hooks/useFieldErrors';
 import {
   FieldInput,
   FormField,
@@ -22,13 +23,19 @@ export function AddCustomRootModal({
   onAdded: () => void;
   notify: (type: 'success' | 'error' | 'info', text: string) => void;
 }) {
+  const formRef = useRef<HTMLFormElement | null>(null);
+  const { errors: fieldErrors, validate, clearError } = useFieldErrors<'path'>(formRef);
   const [name, setName] = useState('');
   const [path, setPath] = useState('/Media');
+  const [submitError, setSubmitError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
 
   const handleAdd = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!path.trim()) return;
+    setSubmitError(null);
+    if (!validate({ path: !path.trim() ? '请填写容器内绝对路径' : undefined })) {
+      return;
+    }
     setSaving(true);
     try {
       await fileManagerApi.fmAddRoot(name.trim(), path.trim());
@@ -36,7 +43,7 @@ export function AddCustomRootModal({
       onAdded();
       onClose();
     } catch (err: unknown) {
-      notify('error', getErrorMessage(err, '添加失败'));
+      setSubmitError(getErrorMessage(err, '添加失败'));
     } finally {
       setSaving(false);
     }
@@ -47,6 +54,7 @@ export function AddCustomRootModal({
       open={open}
       title="添加本地常用目录"
       widthCls="max-w-md"
+      error={submitError}
       onClose={() => !saving && onClose()}
       footer={
         <>
@@ -55,7 +63,7 @@ export function AddCustomRootModal({
           </button>
           <button
             type="button"
-            disabled={saving || !path.trim()}
+            disabled={saving}
             onClick={(e) => void handleAdd(e)}
             className={btnPrimaryCls}
           >
@@ -69,22 +77,31 @@ export function AddCustomRootModal({
         </>
       }
     >
-      <form onSubmit={(e) => void handleAdd(e)} className="space-y-3.5">
+      <form ref={formRef} noValidate onSubmit={(e) => void handleAdd(e)} className="space-y-3.5">
         <FormField label="显示名称（选填）">
           <FieldInput
             value={name}
-            onChange={(e) => setName(e.target.value)}
+            onChange={(e) => {
+              setSubmitError(null);
+              setName(e.target.value);
+            }}
             placeholder="例如：下载目录 / 媒体库"
             className={inputCls}
           />
         </FormField>
         <FormField
           label="容器内绝对路径"
+          required
+          error={fieldErrors.path}
           extra="系统目录（如 `/`、`/etc`、`/usr`）仅可浏览，禁止删除或移动。"
         >
           <FieldInput
             value={path}
-            onChange={(e) => setPath(e.target.value)}
+            onChange={(e) => {
+              clearError('path');
+              setSubmitError(null);
+              setPath(e.target.value);
+            }}
             placeholder="/Media 或 /data"
             className={`${inputCls} font-mono`}
           />

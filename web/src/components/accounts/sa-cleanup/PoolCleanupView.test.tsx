@@ -91,6 +91,7 @@ function makeController(overrides: Partial<SaCleanupController> = {}): SaCleanup
     isFreeGroupEmailInput: false,
     freeGroupManageUrl: 'https://groups.google.com/my-groups',
     saEmailsText: '',
+    fieldErrors: {},
     handleLoadOrgGroups: vi.fn().mockResolvedValue(undefined),
     handlePreview: vi.fn().mockResolvedValue(undefined),
     handleExecute: vi.fn().mockResolvedValue(undefined),

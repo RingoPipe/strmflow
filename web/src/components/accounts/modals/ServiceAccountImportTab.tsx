@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { FolderUp, Loader2, ShieldCheck } from 'lucide-react';
 import type { AccountPool } from '../../../types';
 import { accountsApi } from '../../../api/accounts';
+import { useFieldErrors } from '../../../hooks/useFieldErrors';
 import {
   FieldInput,
   FieldTextarea,
@@ -34,6 +35,7 @@ export function ServiceAccountImportTab({
   const [targetPoolId, setTargetPoolId] = useState(pools[0]?.id || '');
   const [newPoolName, setNewPoolName] = useState('SA 并发只读池');
   const [busy, setBusy] = useState(false);
+  const fieldErrors = useFieldErrors<'saText'>();
 
   const handleFilesSelected = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const files = Array.from(e.target.files || []);
@@ -47,6 +49,7 @@ export function ServiceAccountImportTab({
         else parsedObjs.push(obj);
       }
       setSaText(JSON.stringify(parsedObjs, null, 2));
+      fieldErrors.clearField('saText');
       setLoadedFileCount(files.length);
       notify('info', `已读取 ${files.length} 个 SA JSON 文件，共 ${parsedObjs.length} 条记录`);
     } catch (err: unknown) {
@@ -57,7 +60,11 @@ export function ServiceAccountImportTab({
   };
 
   const handleImport = async () => {
-    if (!saText.trim()) {
+    if (
+      !fieldErrors.validate(() => ({
+        saText: !saText.trim() ? '请先选择 SA JSON 文件或粘贴 JSON 内容' : undefined,
+      }))
+    ) {
       notify('error', '请先选择 SA JSON 文件或粘贴 JSON 内容');
       return;
     }
@@ -117,13 +124,17 @@ export function ServiceAccountImportTab({
         <FormRow
           label="SA JSON 内容"
           required
+          error={fieldErrors.errors.saText}
           tip="支持单对象、数组或多段 JSON"
           extra="导入前自动校验私钥格式。"
         >
           <FieldTextarea
             rows={7}
             value={saText}
-            onChange={(e) => setSaText(e.target.value)}
+            onChange={(e) => {
+              setSaText(e.target.value);
+              fieldErrors.clearField('saText');
+            }}
             placeholder={`{\n  "type": "service_account",\n  "project_id": "my-gcp-project",\n  "client_email": "sa-01@my-gcp-project.iam.gserviceaccount.com",\n  "private_key": "-----BEGIN PRIVATE KEY-----\\n...\\n-----END PRIVATE KEY-----\\n"\n}`}
             className={`${textareaCls} font-mono text-xs`}
           />
@@ -229,7 +240,7 @@ export function ServiceAccountImportTab({
         <div className="flex justify-end pt-3">
           <button
             type="button"
-            disabled={busy || !saText.trim()}
+            disabled={busy}
             onClick={() => void handleImport()}
             className={btnPrimaryCls}
           >

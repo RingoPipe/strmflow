@@ -78,10 +78,12 @@ export function useFilePaneState(props: FilePaneProps) {
   const [showMkdir, setShowMkdir] = useState(false);
   const [mkdirName, setMkdirName] = useState('');
   const [mkdirBusy, setMkdirBusy] = useState(false);
+  const [mkdirError, setMkdirError] = useState('');
 
   const [renameTarget, setRenameTarget] = useState<FmEntry | null>(null);
   const [renameDraft, setRenameDraft] = useState('');
   const [renameBusy, setRenameBusy] = useState(false);
+  const [renameError, setRenameError] = useState('');
 
   const [previewTarget, setPreviewTarget] = useState<FmEntry | null>(null);
   const [showBatchRename, setShowBatchRename] = useState(false);
@@ -190,6 +192,7 @@ export function useFilePaneState(props: FilePaneProps) {
   const handleStartRename = useCallback((entry: FmEntry) => {
     setRenameTarget(entry);
     setRenameDraft(entry.name);
+    setRenameError('');
   }, []);
 
   const { loadDirectory } = loader;
@@ -236,11 +239,13 @@ export function useFilePaneState(props: FilePaneProps) {
     mkdirName,
     setMkdirName,
     setMkdirBusy,
+    setMkdirError,
     setShowMkdir,
     renameTarget,
     renameDraft,
     setRenameTarget,
     setRenameBusy,
+    setRenameError,
     setBusyAction,
     onAnyPaneShouldReload,
     onMediaChanged,
@@ -331,11 +336,15 @@ export function useFilePaneState(props: FilePaneProps) {
     mkdirName,
     setMkdirName,
     mkdirBusy,
+    mkdirError,
+    setMkdirError,
     renameTarget,
     setRenameTarget,
     renameDraft,
     setRenameDraft,
     renameBusy,
+    renameError,
+    setRenameError,
     previewTarget,
     setPreviewTarget,
     showBatchRename,

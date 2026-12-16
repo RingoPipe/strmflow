@@ -18,7 +18,7 @@ import {
 } from './utils/router';
 import { clearSseLogs, syncSseConnection } from './stores/sseLogStore';
 import { setBrandIcon } from './stores/brandIconStore';
-import { setPageSubTitle, usePageSubTitle } from './stores/pageTitleStore';
+import { usePageSubTitle } from './stores/pageTitleStore';
 import { getHasActiveJobs, pollActiveJobs, resetActiveJobsStore } from './stores/activeJobsStore';
 import { resetOverviewStore } from './stores/overviewStore';
 import { clearAllToasts } from './stores/toastStore';
@@ -240,10 +240,6 @@ function AppShell() {
   const configRef = useRef(config);
   configRef.current = config;
   const pageSubTitle = usePageSubTitle();
-
-  useEffect(() => {
-    setPageSubTitle(null);
-  }, [activeTab]);
 
   useEffect(() => {
     if (config?.server.brand_icon) {

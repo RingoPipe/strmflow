@@ -14,6 +14,7 @@ import type { AppConfig, UpdateCapability, UpdateConfig, UpdateStatusSnapshot } 
 import { copyToClipboard } from '../../utils/clipboard';
 import { getErrorMessage } from '../../utils/error';
 import {
+  AlertBanner,
   DisclosureButton,
   FieldInput,
   FieldSelect,
@@ -373,7 +374,9 @@ export function SystemUpdateSection({ draft, onChange, notify }: SystemUpdateSec
         )}
 
         {status?.last_error && (
-          <div className="text-xs text-ink-danger">最近一次检查/更新异常：{status.last_error}</div>
+          <AlertBanner variant="danger" compact>
+            最近一次检查/更新异常：{status.last_error}
+          </AlertBanner>
         )}
       </div>
 

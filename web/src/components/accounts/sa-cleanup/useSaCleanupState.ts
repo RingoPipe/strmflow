@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { accountsApi } from '../../../api/accounts';
 import { useAbortableRequest } from '../../../hooks/useAbortableRequest';
+import { useFieldErrors } from '../../../hooks/useFieldErrors';
 import type {
   AccountPool,
   ActiveJob,
@@ -115,13 +116,13 @@ export function useSaCleanupState({
     return sharedDrives.map((d) => d.drive_id);
   }, [isPoolMode, pool, sharedDrives]);
 
-  const [revokeDrive, setRevokeDrive] = useState(true);
-  const [driveAdminId, setDriveAdminId] = useState(defaultDriveAdminId);
-  const [selectedDriveIds, setSelectedDriveIds] = useState<string[]>(initialDriveIds);
-  const [removeOrgMembers, setRemoveOrgMembers] = useState(false);
-  const [deleteOrgGroup, setDeleteOrgGroup] = useState(false);
-  const [groupEmail, setGroupEmail] = useState('');
-  const [orgGroupAdminId, setOrgGroupAdminId] = useState(() => defaultOrgGroupAdminId);
+  const [revokeDrive, setRevokeDriveState] = useState(true);
+  const [driveAdminId, setDriveAdminIdState] = useState(defaultDriveAdminId);
+  const [selectedDriveIds, setSelectedDriveIdsState] = useState<string[]>(initialDriveIds);
+  const [removeOrgMembers, setRemoveOrgMembersState] = useState(false);
+  const [deleteOrgGroup, setDeleteOrgGroupState] = useState(false);
+  const [groupEmail, setGroupEmailState] = useState('');
+  const [orgGroupAdminId, setOrgGroupAdminIdState] = useState(() => defaultOrgGroupAdminId);
   const orgGroupAdminIdRef = useRef(orgGroupAdminId);
   orgGroupAdminIdRef.current = orgGroupAdminId;
   const [orgGroups, setOrgGroups] = useState<OrgGroupBrief[]>([]);
@@ -132,10 +133,59 @@ export function useSaCleanupState({
   } = useAbortableRequest();
   const [freeGroups, setFreeGroups] = useState<FreeGroupItem[]>([]);
   const [freeGroupsError, setFreeGroupsError] = useState<string | null>(null);
-  const [deleteGcpSas, setDeleteGcpSas] = useState(!isPoolMode);
-  const [gcpAccountId, setGcpAccountId] = useState(() => defaultGcpAccountId);
+  const [deleteGcpSas, setDeleteGcpSasState] = useState(!isPoolMode);
+  const [gcpAccountId, setGcpAccountIdState] = useState(() => defaultGcpAccountId);
   const [deleteLocalSas, setDeleteLocalSas] = useState(!isPoolMode);
   const [deletePool, setDeletePool] = useState(false);
+  const fieldErrors = useFieldErrors<
+    'driveAdminId' | 'selectedDriveIds' | 'orgGroupAdminId' | 'groupEmail' | 'gcpAccountId'
+  >();
+
+  const setRevokeDrive = (next: boolean) => {
+    setRevokeDriveState(next);
+    if (!next) {
+      fieldErrors.clearField('driveAdminId');
+      fieldErrors.clearField('selectedDriveIds');
+    }
+  };
+  const setDriveAdminId = (next: React.SetStateAction<string>) => {
+    setDriveAdminIdState(next);
+    fieldErrors.clearField('driveAdminId');
+  };
+  const setSelectedDriveIds = (next: React.SetStateAction<string[]>) => {
+    setSelectedDriveIdsState(next);
+    fieldErrors.clearField('selectedDriveIds');
+  };
+  const setRemoveOrgMembers = (next: boolean) => {
+    setRemoveOrgMembersState(next);
+    if (!next && !deleteOrgGroup) {
+      fieldErrors.clearField('orgGroupAdminId');
+      fieldErrors.clearField('groupEmail');
+    }
+  };
+  const setDeleteOrgGroup = (next: boolean) => {
+    setDeleteOrgGroupState(next);
+    if (!next && !removeOrgMembers) {
+      fieldErrors.clearField('orgGroupAdminId');
+      fieldErrors.clearField('groupEmail');
+    }
+  };
+  const setGroupEmail = (next: string) => {
+    setGroupEmailState(next);
+    fieldErrors.clearField('groupEmail');
+  };
+  const setOrgGroupAdminId = (next: React.SetStateAction<string>) => {
+    setOrgGroupAdminIdState(next);
+    fieldErrors.clearField('orgGroupAdminId');
+  };
+  const setDeleteGcpSas = (next: boolean) => {
+    setDeleteGcpSasState(next);
+    if (!next) fieldErrors.clearField('gcpAccountId');
+  };
+  const setGcpAccountId = (next: React.SetStateAction<string>) => {
+    setGcpAccountIdState(next);
+    fieldErrors.clearField('gcpAccountId');
+  };
 
   const [busy, setBusy] = useState<'' | 'preview' | 'execute'>('');
   const [report, setReport] = useState<SaCleanupReport | null>(null);
@@ -159,15 +209,15 @@ export function useSaCleanupState({
       setOrgGroups([]);
     }
 
-    setDriveAdminId((prev) => {
+    setDriveAdminIdState((prev) => {
       if (prev) return validIds.has(prev) ? prev : defaultDriveAdminId;
       return transitionedFromEmpty ? defaultDriveAdminId : prev;
     });
-    setOrgGroupAdminId((prev) => {
+    setOrgGroupAdminIdState((prev) => {
       if (prev) return validIds.has(prev) ? prev : defaultOrgGroupAdminId;
       return transitionedFromEmpty ? defaultOrgGroupAdminId : prev;
     });
-    setGcpAccountId((prev) => {
+    setGcpAccountIdState((prev) => {
       if (prev) return validIds.has(prev) ? prev : defaultGcpAccountId;
       return transitionedFromEmpty ? defaultGcpAccountId : prev;
     });
@@ -190,7 +240,7 @@ export function useSaCleanupState({
     prevSharedDriveIdsKeyRef.current = sharedDriveIdsKey;
 
     if (poolChanged) {
-      setSelectedDriveIds(initialDriveIds);
+      setSelectedDriveIdsState(initialDriveIds);
       setReport(null);
       return;
     }
@@ -202,7 +252,7 @@ export function useSaCleanupState({
     const validDriveIds = new Set(sharedDriveIdsKey ? sharedDriveIdsKey.split('\0') : []);
     const transitionedFromEmpty = prevDriveKey === '' && sharedDriveIdsKey !== '';
 
-    setSelectedDriveIds((prev) => {
+    setSelectedDriveIdsState((prev) => {
       if (prev.length === 0) {
         return transitionedFromEmpty ? initialDriveIds : prev;
       }
@@ -295,11 +345,12 @@ export function useSaCleanupState({
   const handleOrgGroupAdminChange = useCallback(
     (nextAdminId: string) => {
       cancelLoadOrgGroups();
-      setOrgGroupAdminId(nextAdminId);
+      setOrgGroupAdminIdState(nextAdminId);
+      fieldErrors.clearField('orgGroupAdminId');
       setOrgGroups([]);
       setReport(null);
     },
-    [cancelLoadOrgGroups]
+    [cancelLoadOrgGroups, fieldErrors]
   );
 
   const handleLoadOrgGroups = async (accId: string) => {
@@ -335,24 +386,37 @@ export function useSaCleanupState({
       notify('error', '请至少勾选 1 个清理阶段');
       return;
     }
-    if (revokeDrive) {
-      if (!driveAdminId) {
+    const ok = fieldErrors.validate(() => ({
+      driveAdminId: revokeDrive && !driveAdminId ? '共享盘收回：请选择共享盘管理员账号' : undefined,
+      selectedDriveIds:
+        revokeDrive && selectedDriveIds.length === 0
+          ? '共享盘收回：请至少勾选 1 个目标共享盘'
+          : undefined,
+      orgGroupAdminId:
+        (removeOrgMembers || deleteOrgGroup) && !isFreeGroupEmailInput && !orgGroupAdminId
+          ? '请选择域名群组管理员账号'
+          : undefined,
+      groupEmail:
+        (removeOrgMembers || deleteOrgGroup) && !isFreeGroupEmailInput && !groupEmail.trim()
+          ? '请填写群组邮箱'
+          : undefined,
+      gcpAccountId:
+        deleteGcpSas && !gcpAccountId ? 'GCP 云端 SA 清理：请选择 GCP 建号账号' : undefined,
+    }));
+    if (!ok) {
+      if (revokeDrive && !driveAdminId) {
         notify('error', '共享盘收回：请选择共享盘管理员账号');
-        return;
-      }
-      if (selectedDriveIds.length === 0) {
+      } else if (revokeDrive && selectedDriveIds.length === 0) {
         notify('error', '共享盘收回：请至少勾选 1 个目标共享盘');
-        return;
-      }
-    }
-    if ((removeOrgMembers || deleteOrgGroup) && !isFreeGroupEmailInput) {
-      if (!orgGroupAdminId || !groupEmail.trim()) {
+      } else if (
+        (removeOrgMembers || deleteOrgGroup) &&
+        !isFreeGroupEmailInput &&
+        (!orgGroupAdminId || !groupEmail.trim())
+      ) {
         notify('error', '域名群组清理：请选择域名群组管理员账号并填写群组邮箱');
-        return;
+      } else if (deleteGcpSas && !gcpAccountId) {
+        notify('error', 'GCP 云端 SA 清理：请选择 GCP 建号账号');
       }
-    }
-    if (deleteGcpSas && !gcpAccountId) {
-      notify('error', 'GCP 云端 SA 清理：请选择 GCP 建号账号');
       return;
     }
     if (!dryRun && (!report || !report.dry_run || report.total_matched === 0)) {
@@ -542,6 +606,7 @@ export function useSaCleanupState({
     isFreeGroupEmailInput,
     freeGroupManageUrl,
     saEmailsText,
+    fieldErrors: fieldErrors.errors,
     handleLoadOrgGroups,
     handlePreview,
     handleExecute,

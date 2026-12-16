@@ -119,6 +119,10 @@ describe('AddAccountModal', () => {
     });
     const { notify, onClose, onRefreshAll } = renderModal();
 
+    // Fill required OAuth client credentials
+    await user.type(screen.getByPlaceholderText('xxx.apps.googleusercontent.com'), 'client-id-123');
+    await user.type(screen.getByLabelText(/Client Secret/), 'client-secret-456');
+
     // Switch Drive scope to readwrite and enable Org Group Admin switch
     await user.click(screen.getByRole('button', { name: '读写与共享盘管理' }));
     const switches = screen.getAllByRole('switch');

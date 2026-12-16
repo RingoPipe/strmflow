@@ -34,7 +34,7 @@ use super::wechat::{
     build_wechat_emby_payload, build_wechat_generic_payload, build_wechat_sync_payload,
     send_wechat_payload,
 };
-use super::IntegrationDispatcher;
+use super::{DispatchReport, IntegrationDispatcher};
 
 #[cfg(test)]
 const TELEGRAM_CAPTION_MAX_CHARS: usize = 1024;
@@ -298,14 +298,99 @@ fn telegram_format_mode(tg: &TelegramChannelConfig) -> TelegramFormatMode {
     TelegramFormatMode::from_config(&tg.parse_mode)
 }
 
-pub(super) async fn broadcast_notification(
+async fn dispatch_telegram_generic_notification(
+    dispatcher: &IntegrationDispatcher,
+    proxy_client: &Client,
+    tg: &TelegramChannelConfig,
+    category: &str,
+    title: &str,
+    content: &str,
+    full_text: &str,
+) -> std::result::Result<String, String> {
+    let cli = if tg.use_google_proxy {
+        proxy_client
+    } else {
+        &dispatcher.lan_client
+    };
+    let mode = telegram_format_mode(tg);
+    let reply_markup = build_generic_event_inline_keyboard(tg, category, title, content);
+    if mode.is_rich() {
+        let rich_body = if mode == TelegramFormatMode::RichMarkdown {
+            render_generic_telegram_rich_markdown(category, title, content)
+        } else {
+            render_generic_telegram_rich_html(tg, category, title, content)
+        };
+        let doc = TelegramRichDocumentPayload {
+            is_markdown: mode == TelegramFormatMode::RichMarkdown,
+            content: &rich_body,
+            reply_markup: reply_markup.as_ref(),
+            inline_photo: None,
+        };
+        match send_telegram_rich_document(dispatcher, cli, tg, category, &doc).await {
+            Ok(m) => return Ok(m),
+            Err(err) if !err.allows_format_fallback() => {
+                return Err(format!("Telegram 发送失败: {}", err.into_anyhow()));
+            }
+            Err(err) => {
+                tracing::warn!(
+                    error = %err.into_anyhow(),
+                    "Telegram sendRichMessage failed, falling back to downgraded HTML sendMessage"
+                );
+                if mode == TelegramFormatMode::RichHtml
+                    && !is_structured_telegram_category(category)
+                    && tg
+                        .custom_rich_templates
+                        .get(category)
+                        .is_some_and(|s| !s.trim().is_empty())
+                {
+                    let downgraded = downgrade_rich_html_to_legacy_html(&rich_body);
+                    return send_telegram_rich_message(
+                        dispatcher,
+                        cli,
+                        tg,
+                        category,
+                        &downgraded,
+                        Some("HTML"),
+                        reply_markup.as_ref(),
+                    )
+                    .await
+                    .map_err(|e| format!("Telegram 发送失败: {}", e));
+                }
+            }
+        }
+    }
+    let (payload_text, parse_mode) = match mode {
+        TelegramFormatMode::MarkdownV2 => (
+            render_generic_telegram_markdown_v2(tg, category, title, content),
+            Some("MarkdownV2"),
+        ),
+        TelegramFormatMode::Plain => (full_text.to_string(), None),
+        _ => (
+            render_generic_telegram_html(tg, category, title, content),
+            Some("HTML"),
+        ),
+    };
+    send_telegram_rich_message(
+        dispatcher,
+        cli,
+        tg,
+        category,
+        &payload_text,
+        parse_mode,
+        reply_markup.as_ref(),
+    )
+    .await
+    .map_err(|e| format!("Telegram 发送失败: {}", e))
+}
+
+pub(super) async fn broadcast_notification_report(
     dispatcher: &IntegrationDispatcher,
     cfg: &AppConfig,
     proxy_client: &Client,
     category: &str,
     title: &str,
     content: &str,
-) -> Vec<String> {
+) -> DispatchReport {
     let trimmed_title = title.trim();
     let trimmed_content = content.trim();
     let full_text = if trimmed_title.is_empty() || trimmed_content.starts_with(trimmed_title) {
@@ -343,89 +428,17 @@ pub(super) async fn broadcast_notification(
         if !tg_eligible {
             return None;
         }
-        let cli = if tg.use_google_proxy {
-            proxy_client
-        } else {
-            &dispatcher.lan_client
-        };
-        let mode = telegram_format_mode(tg);
-        let reply_markup = build_generic_event_inline_keyboard(tg, category, title, content);
-        if mode.is_rich() {
-            let rich_body = if mode == TelegramFormatMode::RichMarkdown {
-                render_generic_telegram_rich_markdown(category, title, content)
-            } else {
-                render_generic_telegram_rich_html(tg, category, title, content)
-            };
-            let doc = TelegramRichDocumentPayload {
-                is_markdown: mode == TelegramFormatMode::RichMarkdown,
-                content: &rich_body,
-                reply_markup: reply_markup.as_ref(),
-                inline_photo: None,
-            };
-            match send_telegram_rich_document(dispatcher, cli, tg, category, &doc).await {
-                Ok(m) => return Some(m),
-                Err(err) if !err.allows_format_fallback() => {
-                    return Some(format!("Telegram 发送失败: {}", err.into_anyhow()));
-                }
-                Err(err) => {
-                    tracing::warn!(
-                        error = %err.into_anyhow(),
-                        "Telegram sendRichMessage failed, falling back to downgraded HTML sendMessage"
-                    );
-                    if mode == TelegramFormatMode::RichHtml
-                        && !is_structured_telegram_category(category)
-                        && tg
-                            .custom_rich_templates
-                            .get(category)
-                            .is_some_and(|s| !s.trim().is_empty())
-                    {
-                        let downgraded = downgrade_rich_html_to_legacy_html(&rich_body);
-                        return Some(
-                            match send_telegram_rich_message(
-                                dispatcher,
-                                cli,
-                                tg,
-                                category,
-                                &downgraded,
-                                Some("HTML"),
-                                reply_markup.as_ref(),
-                            )
-                            .await
-                            {
-                                Ok(m) => m,
-                                Err(e) => format!("Telegram 发送失败: {}", e),
-                            },
-                        );
-                    }
-                }
-            }
-        }
-        let (payload_text, parse_mode) = match mode {
-            TelegramFormatMode::MarkdownV2 => (
-                render_generic_telegram_markdown_v2(tg, category, title, content),
-                Some("MarkdownV2"),
-            ),
-            TelegramFormatMode::Plain => (full_text.clone(), None),
-            _ => (
-                render_generic_telegram_html(tg, category, title, content),
-                Some("HTML"),
-            ),
-        };
         Some(
-            match send_telegram_rich_message(
+            dispatch_telegram_generic_notification(
                 dispatcher,
-                cli,
+                proxy_client,
                 tg,
                 category,
-                &payload_text,
-                parse_mode,
-                reply_markup.as_ref(),
+                title,
+                content,
+                &full_text,
             )
-            .await
-            {
-                Ok(m) => m,
-                Err(e) => format!("Telegram 发送失败: {}", e),
-            },
+            .await,
         )
     };
 
@@ -434,10 +447,11 @@ pub(super) async fn broadcast_notification(
             return None;
         }
         let payload = build_wechat_generic_payload(wc, category, title, content, &full_text);
-        Some(match send_wechat_payload(dispatcher, wc, &payload).await {
-            Ok(m) => m,
-            Err(e) => format!("企业微信发送失败: {}", e),
-        })
+        Some(
+            send_wechat_payload(dispatcher, wc, &payload)
+                .await
+                .map_err(|e| format!("企业微信发送失败: {}", e)),
+        )
     };
 
     let cm_fut = async {
@@ -445,15 +459,34 @@ pub(super) async fn broadcast_notification(
             return None;
         }
         Some(
-            match send_custom_notify(dispatcher, cm, title, content).await {
-                Ok(m) => m,
-                Err(e) => format!("自定义通知发送失败: {}", e),
-            },
+            send_custom_notify(dispatcher, cm, title, content)
+                .await
+                .map_err(|e| format!("自定义通知发送失败: {}", e)),
         )
     };
 
     let (tg_res, wc_res, cm_res) = tokio::join!(tg_fut, wc_fut, cm_fut);
-    [tg_res, wc_res, cm_res].into_iter().flatten().collect()
+    let mut report = DispatchReport::default();
+    for outcome in [tg_res, wc_res, cm_res].into_iter().flatten() {
+        match outcome {
+            Ok(msg) => report.record_success(msg),
+            Err(err) => report.record_failure(err),
+        }
+    }
+    report
+}
+
+pub(super) async fn broadcast_notification(
+    dispatcher: &IntegrationDispatcher,
+    cfg: &AppConfig,
+    proxy_client: &Client,
+    category: &str,
+    title: &str,
+    content: &str,
+) -> Vec<String> {
+    broadcast_notification_report(dispatcher, cfg, proxy_client, category, title, content)
+        .await
+        .into_logs()
 }
 
 pub(super) async fn broadcast_sync_notification(

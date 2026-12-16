@@ -11,7 +11,7 @@ use super::cloud_transfer::{
 use crate::db::Database;
 use crate::engine::SyncCoordinator;
 use crate::integrations::RcloneRefreshHint;
-use crate::metadata_transfer::MetadataTransferPipeline;
+use crate::metadata_transfer::{MetaWritePool, MetadataTransferPipeline};
 use crate::models::*;
 use anyhow::{anyhow, bail, Result};
 use std::collections::HashSet;
@@ -347,6 +347,15 @@ pub async fn sync_selected_from_cloud(
     .await?;
 
     let (candidates, rclone_hints) = collect_sync_candidates(coord, &drive, req).await?;
+    let (w_accts, w_pkey, w_strat, w_cd) = coord
+        .resolve_drive_write_pool(&drive, &acc, None, false)
+        .await;
+    let write_pool = MetaWritePool {
+        accounts: Arc::new(w_accts),
+        pool_key: w_pkey,
+        strategy: w_strat,
+        cooldown_base_secs: w_cd,
+    };
     let mut plan = plan_strm_and_metadata_ops(SyncPlanInput {
         coord: coord.clone(),
         allowed_roots: Arc::clone(&allowed_roots),
@@ -354,7 +363,7 @@ pub async fn sync_selected_from_cloud(
         base_task: base_task.clone(),
         drive_name: drive.drive_name.clone(),
         monitor_prefix,
-        acc_read_only_lock: acc.read_only_lock,
+        has_writable_account: !write_pool.accounts.is_empty(),
         dry_run: req.dry_run,
         candidates,
     })
@@ -380,7 +389,7 @@ pub async fn sync_selected_from_cloud(
         .await;
     }
     if !req.dry_run && !plan.pending_ups.is_empty() {
-        run_pooled_meta_uploads(&transfer_ctx, plan.pending_ups, &mut plan.out).await;
+        run_pooled_meta_uploads(&transfer_ctx, &write_pool, plan.pending_ups, &mut plan.out).await;
     }
 
     emit_sync_notifications(coord, &cfg, req, &rclone_hints, &plan.events, &out_root).await;

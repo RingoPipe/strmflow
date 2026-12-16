@@ -50,10 +50,12 @@ function makeSavedTemplateId(): string {
 
 export function TelegramChannelTab({
   value,
+  fieldErrors = {},
   onChange,
   notify,
 }: {
   value: TelegramConfig;
+  fieldErrors?: Partial<Record<'chat_id', string>>;
   onChange: (next: TelegramConfig) => void;
   notify?: NotifyToastFn;
 }) {
@@ -374,7 +376,7 @@ export function TelegramChannelTab({
               placeholder="留空保持不变"
             />
           </FormRow>
-          <FormRow label="Chat ID" required>
+          <FormRow label="Chat ID" required error={fieldErrors.chat_id}>
             <FieldInput
               value={value.chat_id}
               onChange={(e) => onChange({ ...value, chat_id: e.target.value })}

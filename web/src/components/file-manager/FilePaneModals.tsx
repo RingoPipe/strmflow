@@ -37,11 +37,15 @@ export function FilePaneModals({ ctrl }: { ctrl: FilePaneController }) {
     mkdirName,
     setMkdirName,
     mkdirBusy,
+    mkdirError,
+    setMkdirError,
     renameTarget,
     setRenameTarget,
     renameDraft,
     setRenameDraft,
     renameBusy,
+    renameError,
+    setRenameError,
     previewTarget,
     setPreviewTarget,
     showBatchRename,
@@ -72,9 +76,16 @@ export function FilePaneModals({ ctrl }: { ctrl: FilePaneController }) {
             open={open}
             name={mkdirName}
             busy={mkdirBusy}
-            onNameChange={setMkdirName}
+            error={mkdirError || undefined}
+            onNameChange={(val) => {
+              setMkdirName(val);
+              if (mkdirError) setMkdirError('');
+            }}
             onSubmit={handleMkdir}
-            onClose={() => setShowMkdir(false)}
+            onClose={() => {
+              setShowMkdir(false);
+              setMkdirError('');
+            }}
           />
         )}
       </LazyModalPresence>
@@ -86,9 +97,16 @@ export function FilePaneModals({ ctrl }: { ctrl: FilePaneController }) {
             originalName={target.name}
             draft={renameDraft}
             busy={renameBusy}
-            onDraftChange={setRenameDraft}
+            error={renameError || undefined}
+            onDraftChange={(val) => {
+              setRenameDraft(val);
+              if (renameError) setRenameError('');
+            }}
             onSubmit={handleSingleRename}
-            onClose={() => setRenameTarget(null)}
+            onClose={() => {
+              setRenameTarget(null);
+              setRenameError('');
+            }}
           />
         )}
       </LazyModalPresence>
