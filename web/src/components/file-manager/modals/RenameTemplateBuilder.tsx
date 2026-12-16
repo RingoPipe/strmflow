@@ -160,7 +160,17 @@ export function RenameTemplateBuilder({
   };
 
   const moveToken = (from: number, to: number) => {
-    if (to < 0 || to >= tokens.length || from === to) return;
+    if (
+      !Number.isInteger(from) ||
+      !Number.isInteger(to) ||
+      from < 0 ||
+      from >= tokens.length ||
+      to < 0 ||
+      to >= tokens.length ||
+      from === to
+    ) {
+      return;
+    }
     const next = [...tokens];
     const [moved] = next.splice(from, 1);
     next.splice(to, 0, moved);
@@ -229,10 +239,15 @@ export function RenameTemplateBuilder({
                 onDragOver={(e) => e.preventDefault()}
                 onDrop={(e) => {
                   e.preventDefault();
-                  const raw = e.dataTransfer?.getData('text/plain');
+                  const raw = e.dataTransfer?.getData('text/plain')?.trim();
                   const parsed = raw ? Number(raw) : Number.NaN;
                   const fromIdx = dragIdx ?? (Number.isInteger(parsed) ? parsed : null);
-                  if (fromIdx !== null && fromIdx !== idx) {
+                  if (
+                    fromIdx !== null &&
+                    fromIdx >= 0 &&
+                    fromIdx < tokens.length &&
+                    fromIdx !== idx
+                  ) {
                     moveToken(fromIdx, idx);
                   }
                   setDragIdx(null);
@@ -290,7 +305,7 @@ export function RenameTemplateBuilder({
               <ChevronDown className="h-3 w-3 opacity-70" aria-hidden="true" />
             </button>
             {menuOpen && (
-              <div className="absolute left-0 top-full mt-1.5 z-30 w-64 rounded-lg border border-slate-200 dark:border-zinc-700 bg-surface-elevated p-1.5 shadow-lg grid grid-cols-2 gap-1">
+              <div className="absolute left-0 top-full mt-1.5 z-30 w-[min(16rem,calc(100vw-2rem))] rounded-lg border border-border-default bg-surface-elevated p-1.5 shadow-lg grid grid-cols-2 gap-1">
                 {RENAME_TEMPLATE_FIELDS.map((field) => (
                   <button
                     key={field.key}

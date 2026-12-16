@@ -197,6 +197,34 @@ describe('RenameTemplateBuilder', () => {
     expect(afterDrop.map((t) => t.value)).toEqual(['year', 'ext', 'title']);
   });
 
+  it('ignores out-of-bounds or invalid external drag-drop payloads without crashing', () => {
+    render(
+      <BuilderHarness
+        initialTokens={[
+          { kind: 'field', value: 'title', prefix: '', suffix: '', optional: false },
+          { kind: 'field', value: 'year', prefix: ' (', suffix: ')', optional: true },
+          { kind: 'field', value: 'ext', prefix: '', suffix: '', optional: false },
+        ]}
+      />
+    );
+
+    const yearChip = screen.getByRole('button', { name: '变量积木：年份（可选）' });
+    for (const payload of ['99', '-1', '   ', 'not-a-number', '1.5']) {
+      fireEvent.drop(yearChip, {
+        dataTransfer: { getData: () => payload },
+      });
+    }
+
+    const afterDrops = JSON.parse(
+      screen.getByTestId('tokens-json').textContent ?? '[]'
+    ) as FmRenameTemplateToken[];
+    expect(afterDrops.map((t) => t.value)).toEqual(['title', 'year', 'ext']);
+    expect(screen.getByRole('button', { name: '变量积木：标题（必填）' })).toBeInTheDocument();
+    expect(
+      screen.getByRole('button', { name: '变量积木：文件扩展名（必填）' })
+    ).toBeInTheDocument();
+  });
+
   it('updates field overrides, clears overrides, adjusts episode offset/pad, and passes axe-core', async () => {
     const user = userEvent.setup();
     const { container } = render(<BuilderHarness />);

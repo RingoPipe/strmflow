@@ -332,16 +332,6 @@ fn mark_rename_conflicts(
             row.conflict = Some("目标文件名不合法".into());
             continue;
         }
-        if let Some(limit) = max_name_bytes {
-            if row.new_name.len() > limit {
-                row.conflict = Some(format!(
-                    "目标文件名过长（{} 字节，本地存储上限 {} 字节）",
-                    row.new_name.len(),
-                    limit
-                ));
-                continue;
-            }
-        }
         let count = target_counts
             .get(&(parent_id.clone(), row.new_name.clone()))
             .copied()
@@ -352,6 +342,16 @@ fn mark_rename_conflicts(
         }
         if !row.changed {
             continue;
+        }
+        if let Some(limit) = max_name_bytes {
+            if row.new_name.len() > limit {
+                row.conflict = Some(format!(
+                    "目标文件名过长（{} 字节，本地存储上限 {} 字节）",
+                    row.new_name.len(),
+                    limit
+                ));
+                continue;
+            }
         }
         let exists_on_parent = existing_sibling_names
             .get(parent_id)
@@ -564,6 +564,46 @@ mod unit_tests {
             compute_batch_rename_preview_with_limit(&items[1..], &rule_long, &siblings, None)
                 .unwrap();
         assert!(rows_cloud[0].conflict.is_none());
+    }
+
+    #[test]
+    fn test_local_212_byte_limit_ignores_unchanged_220_byte_file() {
+        let unchanged_220 = format!("{}.mkv", "a".repeat(216));
+        assert_eq!(unchanged_220.len(), 220);
+
+        let items = [
+            FmBatchRenameItemInput {
+                id: "1".into(),
+                name: unchanged_220.clone(),
+                is_dir: false,
+                parent_id: "p1".into(),
+            },
+            FmBatchRenameItemInput {
+                id: "2".into(),
+                name: "old_ep.mkv".into(),
+                is_dir: false,
+                parent_id: "p1".into(),
+            },
+        ];
+        let mut rule = base_rule("replace");
+        rule.find = "old_".into();
+        rule.replace = "new_".into();
+
+        let rows = compute_batch_rename_preview_with_limit(
+            &items,
+            &rule,
+            &HashMap::new(),
+            Some(LOCAL_MAX_FILENAME_BYTES),
+        )
+        .unwrap();
+
+        assert_eq!(rows[0].new_name, unchanged_220);
+        assert!(!rows[0].changed);
+        assert!(rows[0].conflict.is_none());
+
+        assert_eq!(rows[1].new_name, "new_ep.mkv");
+        assert!(rows[1].changed);
+        assert!(rows[1].conflict.is_none());
     }
 
     #[test]
