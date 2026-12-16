@@ -129,6 +129,9 @@ export function useWorkflowsPersistence({
           }
           const matched = list.find((r) => r.id === runId);
           if (matched) {
+            runsAbortRef.current?.abort();
+            runsAbortRef.current = null;
+            setLoadingRuns(false);
             setRuns(list);
             setActiveRunId(matched.id);
             onShowRuns();
@@ -355,7 +358,7 @@ export function useWorkflowsPersistence({
       const ok = await saveDraft();
       if (!ok) return;
     }
-    cancelRunPolling();
+    clearJobPollTimer();
     setRunning(true);
     jobPollTimerRef.current = setTimeout(() => {
       jobPollTimerRef.current = null;
@@ -378,6 +381,7 @@ export function useWorkflowsPersistence({
           `工作流「${targetName}」运行完成：${rec.summary}`
         );
         if (activeIdRef.current === targetId) {
+          cancelRunPolling();
           await loadRuns(targetId);
           if (activeIdRef.current === targetId) {
             setActiveRunId(rec.id);

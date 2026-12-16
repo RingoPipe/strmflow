@@ -1031,4 +1031,96 @@ describe('useWorkflowsPersistence', () => {
       vi.useRealTimers();
     }
   });
+
+  it('keeps active async run polling alive when a duplicate run trigger is rejected with HTTP 409', async () => {
+    vi.useFakeTimers();
+    try {
+      const notify = vi.fn();
+      const onShowRuns = vi.fn();
+      const onTriggerJobPoll = vi.fn();
+      let wf = makeWorkflow({ id: 'wf-1', name: 'Conflict Poll Flow', last_status: '' });
+      let runPostCalls = 0;
+      let runListCalls = 0;
+
+      installFetchRouter({
+        'GET /api/workflows': () => [wf],
+        'GET /api/workflows/wf-1/runs': () => {
+          runListCalls += 1;
+          if (runListCalls <= 2) return [];
+          wf = { ...wf, last_status: 'success: 完成 2 个节点' };
+          return [
+            makeRun({
+              id: 'run-first',
+              workflow_id: 'wf-1',
+              status: 'success',
+              summary: '完成 2 个节点',
+            }),
+          ];
+        },
+        'POST /api/workflows/wf-1/run': () => {
+          runPostCalls += 1;
+          if (runPostCalls === 1) {
+            return makeRun({
+              id: 'run-first',
+              workflow_id: 'wf-1',
+              status: 'running',
+              summary: '启动中',
+            });
+          }
+          return jsonResponse({ error: '工作流已在运行中' }, 409);
+        },
+      });
+
+      const { result } = renderHook(
+        () =>
+          useWorkflowsPersistence({
+            onTriggerJobPoll,
+            notify,
+            onResetSelection: vi.fn(),
+            onWorkflowCreated: vi.fn(),
+            onShowRuns,
+          }),
+        { wrapper }
+      );
+
+      await act(async () => {
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      expect(result.current.activeId).toBe('wf-1');
+
+      // Start the first async run.
+      await act(async () => {
+        await result.current.runCurrentWorkflow();
+      });
+      expect(result.current.running).toBe(false);
+
+      // First poll at 1000ms: run is still executing.
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(1000);
+      });
+      expect(result.current.activeRun).toBeNull();
+      expect(onShowRuns).not.toHaveBeenCalled();
+
+      // Duplicate manual run click returns HTTP 409 and must not cancel polling for run-first.
+      await act(async () => {
+        await result.current.runCurrentWorkflow();
+      });
+      expect(notify).toHaveBeenCalledWith('error', '工作流已在运行中');
+
+      // Second poll at +1500ms still fires and completes run-first.
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(1500);
+      });
+      expect(result.current.activeRun?.id).toBe('run-first');
+      expect(result.current.workflows[0]?.last_status).toBe('success: 完成 2 个节点');
+      expect(onShowRuns).toHaveBeenCalledTimes(1);
+      expect(notify).toHaveBeenCalledWith(
+        'success',
+        '工作流「Conflict Poll Flow」运行完成：完成 2 个节点'
+      );
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });
