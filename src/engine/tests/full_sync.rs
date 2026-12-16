@@ -2212,6 +2212,8 @@ async fn test_full_sync_commit_preserves_concurrent_task_edit_and_does_not_resur
         download_missing_meta: false,
         meta_download_source: MetaDownloadSource::DriveApi,
         meta_exts: ".nfo".into(),
+        max_meta_size_mb: 100,
+        oversized_meta_approval_enabled: true,
         conflict_policy: MetaConflictPolicy::KeepLocal,
         local_only_policy: MetaLocalOnlyPolicy::KeepLocal,
         upload_meta_whitelist: String::new(),

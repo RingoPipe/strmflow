@@ -887,12 +887,15 @@ async fn put_config_with_query(
         }
     }
 
-    let fm_roots: Vec<String> = cfg
-        .file_manager_roots
-        .iter()
-        .map(|root| root.path.clone())
-        .filter(|path| !path.trim().is_empty())
-        .collect();
+    let fm_roots: Vec<String> = if query.restore {
+        cfg.file_manager_roots
+            .iter()
+            .map(|root| root.path.clone())
+            .filter(|path| !path.trim().is_empty())
+            .collect()
+    } else {
+        Vec::new()
+    };
     let new_default_strm = cfg
         .strm_defaults
         .default_strm_output_root

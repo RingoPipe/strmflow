@@ -175,7 +175,7 @@ async fn test_api_config_tasks_allowlist_and_unset_roots_policy() {
     let base = format!("http://{}", addr);
     let client = reqwest::Client::new();
 
-    // 1. PUT /api/config rejects file_manager_roots outside allowlist
+    // PUT /api/config?restore=true rejects file_manager_roots outside allowlist
     let mut bad_cfg = db.load_config().unwrap();
     bad_cfg.file_manager_roots.push(FileManagerRoot {
         id: "r-out".into(),
@@ -183,7 +183,7 @@ async fn test_api_config_tasks_allowlist_and_unset_roots_policy() {
         path: outside_dir.to_string_lossy().to_string(),
     });
     let r_cfg_out = client
-        .put(format!("{}/api/config", base))
+        .put(format!("{}/api/config?restore=true", base))
         .json(&bad_cfg)
         .send()
         .await
@@ -2607,6 +2607,11 @@ async fn test_put_config_preserves_file_manager_roots_from_fm_api_and_restore_up
         .unwrap();
     assert_eq!(del_resp.status(), StatusCode::OK);
 
+    // Replacing the removed directory with a regular file makes it a broken root on disk;
+    // a stale PUT /api/config (!restore) must skip FS validation and succeed
+    std::fs::remove_dir_all(&custom_root).unwrap();
+    std::fs::write(&custom_root, b"not-a-directory").unwrap();
+
     let mut stale_with_deleted_root = save_cfg_resp.clone();
     stale_with_deleted_root.google.qps_limit = 7.0;
     let save_after_del = app
@@ -2628,6 +2633,24 @@ async fn test_put_config_preserves_file_manager_roots_from_fm_api_and_restore_up
     let after_del_save = state.coord.db.load_config().unwrap();
     assert_eq!(after_del_save.google.qps_limit, 7.0);
     assert!(after_del_save.file_manager_roots.is_empty());
+
+    // Restoring a missing root via ?restore=true must still validate on disk and return 400
+    let broken_restore_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("PUT")
+                .uri("/api/config?restore=true")
+                .header(header::CONTENT_TYPE, "application/json")
+                .header(header::AUTHORIZATION, "Bearer fm-roots-guard-token")
+                .body(Body::from(
+                    serde_json::to_string(&stale_with_deleted_root).unwrap(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(broken_restore_resp.status(), StatusCode::BAD_REQUEST);
 
     // Explicit backup restore (?restore=true) still replaces file_manager_roots
     let mut restore_cfg = redact_config(after_del_save);
