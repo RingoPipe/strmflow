@@ -53,7 +53,7 @@ export function DashboardPanel({
   const activeIntegrations = useMemo(() => countActiveIntegrations(config), [config]);
 
   return (
-    <div className="space-y-7">
+    <div className="space-y-7 pb-6 sm:pb-8">
       <PageHeader
         title="仪表盘"
         description="实时监控云盘目录树索引、STRM 编排任务与 Emby 媒体入库动态"

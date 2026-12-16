@@ -2111,4 +2111,69 @@ mod tests {
         }
         assert_eq!(reassembled, full);
     }
+
+    #[test]
+    fn test_deduplicate_entry_path_edge_cases() {
+        let mut used = HashSet::new();
+        assert_eq!(
+            deduplicate_entry_path("notes.txt".to_string(), &mut used),
+            "notes.txt"
+        );
+        assert_eq!(
+            deduplicate_entry_path("notes.txt".to_string(), &mut used),
+            "notes (2).txt"
+        );
+        assert_eq!(
+            deduplicate_entry_path("notes.txt".to_string(), &mut used),
+            "notes (3).txt"
+        );
+
+        assert_eq!(
+            deduplicate_entry_path("dir/sub/README".to_string(), &mut used),
+            "dir/sub/README"
+        );
+        assert_eq!(
+            deduplicate_entry_path("dir/sub/README".to_string(), &mut used),
+            "dir/sub/README (2)"
+        );
+
+        assert_eq!(
+            deduplicate_entry_path("dir/.gitignore".to_string(), &mut used),
+            "dir/.gitignore"
+        );
+        assert_eq!(
+            deduplicate_entry_path("dir/.gitignore".to_string(), &mut used),
+            "dir/.gitignore (2)"
+        );
+
+        assert_eq!(
+            deduplicate_entry_path("dir/archive.tar.gz".to_string(), &mut used),
+            "dir/archive.tar.gz"
+        );
+        assert_eq!(
+            deduplicate_entry_path("dir/archive.tar.gz".to_string(), &mut used),
+            "dir/archive.tar (2).gz"
+        );
+    }
+
+    #[test]
+    fn test_sanitize_archive_base_name_edge_cases() {
+        assert_eq!(
+            sanitize_archive_base_name("  .. /\\:*?\"<>|\x00\x1f ..  "),
+            "___________"
+        );
+        assert_eq!(sanitize_archive_base_name(""), "strmflow-download");
+        assert_eq!(sanitize_archive_base_name("   ...  "), "strmflow-download");
+        assert_eq!(
+            sanitize_archive_base_name("  动漫合集:第1季  "),
+            "动漫合集_第1季"
+        );
+        let long_name = "a".repeat(120);
+        assert_eq!(sanitize_archive_base_name(&long_name).len(), 80);
+        let long_unicode = "影".repeat(100);
+        assert_eq!(
+            sanitize_archive_base_name(&long_unicode).chars().count(),
+            80
+        );
+    }
 }

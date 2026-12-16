@@ -8,7 +8,6 @@ use chrono::Utc;
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
-use uuid::Uuid;
 
 #[tokio::test]
 async fn test_job_control_pause_resume_and_cancel_wakes_immediately() {
@@ -191,7 +190,8 @@ async fn test_job_control_cancelled_wakeup_and_already_cancelled() {
 
 #[tokio::test]
 async fn test_emit_log_buffered_writer_persists_and_rotates() {
-    let tmp_dir = std::env::temp_dir().join(format!("strmflow_log_writer_{}", Uuid::new_v4()));
+    let _tmp_dir_guard = tempfile::TempDir::new().unwrap();
+    let tmp_dir = _tmp_dir_guard.path().to_path_buf();
     let data_dir = tmp_dir.join("data");
     let log_dir = tmp_dir.join("logs");
     std::fs::create_dir_all(&data_dir).unwrap();
@@ -308,8 +308,6 @@ async fn test_emit_log_buffered_writer_persists_and_rotates() {
         final_content
     );
     assert!(coord.log_writer.is_stopped());
-
-    let _ = std::fs::remove_dir_all(&tmp_dir);
 }
 
 #[test]
@@ -527,11 +525,8 @@ async fn test_shutdown_drain_cancels_active_jobs_and_waits_for_workflows() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn test_unified_job_state_concurrent_stress_no_deadlock_or_orphans() {
-    let tmp_dir = std::env::temp_dir().join(format!(
-        "strmflow_job_stress_test_{}",
-        Uuid::new_v4().simple()
-    ));
-    std::fs::create_dir_all(&tmp_dir).unwrap();
+    let _tmp_dir_guard = tempfile::TempDir::new().unwrap();
+    let tmp_dir = _tmp_dir_guard.path().to_path_buf();
     let db = Database::open(&tmp_dir.join("test.db")).unwrap();
     // Silence noisy log output during high-frequency stress test.
     let mut cfg = db.load_config().unwrap();
@@ -640,13 +635,12 @@ async fn test_unified_job_state_concurrent_stress_no_deadlock_or_orphans() {
         coord.active_jobs.lock().controls.is_empty(),
         "no orphaned JobControl entries may remain after all ActiveJobGuards drop"
     );
-
-    let _ = std::fs::remove_dir_all(&tmp_dir);
 }
 
 #[tokio::test]
 async fn test_log_level_override_blocks_reloads_and_controls_emit_log_quiet_mode() {
-    let tmp_dir = std::env::temp_dir().join(format!("strmflow_log_override_{}", Uuid::new_v4()));
+    let _tmp_dir_guard = tempfile::TempDir::new().unwrap();
+    let tmp_dir = _tmp_dir_guard.path().to_path_buf();
     let data_dir = tmp_dir.join("data");
     std::fs::create_dir_all(&data_dir).unwrap();
     let db = Database::open(&data_dir.join("log.db")).unwrap();
@@ -762,13 +756,12 @@ async fn test_log_level_override_blocks_reloads_and_controls_emit_log_quiet_mode
     coord_debug.shutdown_log_writer().await;
     coord_quiet.shutdown_log_writer().await;
     coord_sqlite_quiet.shutdown_log_writer().await;
-    let _ = std::fs::remove_dir_all(&tmp_dir);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn test_try_begin_unique_job_concurrent_and_shutdown_rejection() {
-    let tmp_dir = std::env::temp_dir().join(format!("strmflow_unique_job_{}", Uuid::new_v4()));
-    std::fs::create_dir_all(&tmp_dir).unwrap();
+    let _tmp_dir_guard = tempfile::TempDir::new().unwrap();
+    let tmp_dir = _tmp_dir_guard.path().to_path_buf();
     let db = Database::open(&tmp_dir.join("unique.db")).unwrap();
     let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
     let coord = SyncCoordinator::new(
@@ -841,16 +834,12 @@ async fn test_try_begin_unique_job_concurrent_and_shutdown_rejection() {
     );
 
     coord.shutdown_log_writer().await;
-    let _ = std::fs::remove_dir_all(&tmp_dir);
 }
 
 #[tokio::test]
 async fn test_sa_cleanup_job_supports_pause_resume_and_cancel() {
-    let tmp_dir = std::env::temp_dir().join(format!(
-        "strmflow_sa_cleanup_lifecycle_{}",
-        Uuid::new_v4().simple()
-    ));
-    std::fs::create_dir_all(&tmp_dir).unwrap();
+    let _tmp_dir_guard = tempfile::TempDir::new().unwrap();
+    let tmp_dir = _tmp_dir_guard.path().to_path_buf();
     let db = Database::open(&tmp_dir.join("test.db")).unwrap();
     let coord = SyncCoordinator::new(
         db,
@@ -905,5 +894,4 @@ async fn test_sa_cleanup_job_supports_pause_resume_and_cancel() {
 
     drop(guard);
     coord.shutdown_log_writer().await;
-    let _ = std::fs::remove_dir_all(&tmp_dir);
 }

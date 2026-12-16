@@ -436,6 +436,7 @@ impl BlockingReadDb {
                 meta_gc_count: r.get::<_, i64>(10)?.max(0) as usize,
                 poster_url: None,
                 emby_web_url: None,
+                release_summary: None,
             })
         })?;
         let mut out = Vec::new();

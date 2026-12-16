@@ -22,6 +22,8 @@ pub struct MediaActivityRecord {
     pub poster_url: Option<String>,
     #[serde(default)]
     pub emby_web_url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub release_summary: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

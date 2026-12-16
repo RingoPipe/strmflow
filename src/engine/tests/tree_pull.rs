@@ -5,12 +5,11 @@ use crate::integrations::IntegrationDispatcher;
 use crate::models::*;
 use chrono::Utc;
 use std::time::Instant;
-use uuid::Uuid;
 
 #[test]
 fn test_apply_window_changes_to_db_handles_create_rename_and_unresolved_delete() {
-    let tmp_dir = std::env::temp_dir().join(format!("sf_win_test_{}", Uuid::new_v4()));
-    std::fs::create_dir_all(&tmp_dir).unwrap();
+    let _tmp_dir_guard = tempfile::TempDir::new().unwrap();
+    let tmp_dir = _tmp_dir_guard.path().to_path_buf();
     let db = Database::open(&tmp_dir.join("test.db")).unwrap();
 
     let drive = DriveRecord {
@@ -154,8 +153,6 @@ fn test_apply_window_changes_to_db_handles_create_rename_and_unresolved_delete()
     assert!(hints
         .iter()
         .any(|h| h.path == "/pilipili2/_strmflow_e2e_test/NewShow" && h.is_dir && !h.is_deleted));
-
-    let _ = std::fs::remove_dir_all(&tmp_dir);
 }
 
 #[test]
@@ -227,8 +224,8 @@ fn test_select_affected_tasks_for_window_changes_scopes_precisely() {
 
 #[tokio::test]
 async fn test_stage_window_changes_is_read_only_and_cas_prevents_backwards_token_overwrite() {
-    let tmp_dir = std::env::temp_dir().join(format!("sf_window_cas_{}", Uuid::new_v4()));
-    std::fs::create_dir_all(&tmp_dir).unwrap();
+    let _tmp_dir_guard = tempfile::TempDir::new().unwrap();
+    let tmp_dir = _tmp_dir_guard.path().to_path_buf();
     let db = Database::open(&tmp_dir.join("test.db")).unwrap();
 
     let drive = DriveRecord {
@@ -385,13 +382,12 @@ async fn test_stage_window_changes_is_read_only_and_cas_prevents_backwards_token
     );
     assert!(db.get_node("file_new").await.unwrap().is_some());
     assert!(db.get_node("file_old").await.unwrap().is_none());
-
-    let _ = std::fs::remove_dir_all(&tmp_dir);
 }
 
 #[tokio::test]
 async fn test_tree_rebuild_reconciles_healthy_tasks_even_when_cursor_already_advanced() {
-    let tmp_dir = std::env::temp_dir().join(format!("sf_tree_rec_adv_{}", Uuid::new_v4()));
+    let _tmp_dir_guard = tempfile::TempDir::new().unwrap();
+    let tmp_dir = _tmp_dir_guard.path().to_path_buf();
     let mount_dir = tmp_dir.join("mount");
     let strm_dir = tmp_dir.join("strm");
     std::fs::create_dir_all(&mount_dir).unwrap();
@@ -602,13 +598,12 @@ async fn test_tree_rebuild_reconciles_healthy_tasks_even_when_cursor_already_adv
         !old_strm.exists(),
         "orphaned Old.strm must be deleted even when CAS returned applied=false"
     );
-
-    let _ = std::fs::remove_dir_all(&tmp_dir);
 }
 
 #[tokio::test]
 async fn test_tree_rebuild_does_not_advance_token_when_task_reconcile_fails() {
-    let tmp_dir = std::env::temp_dir().join(format!("sf_tree_rec_fail_{}", Uuid::new_v4()));
+    let _tmp_dir_guard = tempfile::TempDir::new().unwrap();
+    let tmp_dir = _tmp_dir_guard.path().to_path_buf();
     let mount_dir = tmp_dir.join("mount");
     let valid_strm_dir = tmp_dir.join("strm_ok");
     // A regular file path used as `strm_output_dir` causes `run_task_full_sync_body_locked`
@@ -848,13 +843,12 @@ async fn test_tree_rebuild_does_not_advance_token_when_task_reconcile_fails() {
         "tok_150",
         "start_page_token must advance to pending_window_token once all healthy tasks succeed"
     );
-
-    let _ = std::fs::remove_dir_all(&tmp_dir);
 }
 
 #[tokio::test]
 async fn test_resolve_drive_read_pool_uses_o1_sqlite_queries_and_preserves_order() {
-    let tmp_dir = std::env::temp_dir().join(format!("strmflow_o1_pool_{}", Uuid::new_v4()));
+    let _tmp_dir_guard = tempfile::TempDir::new().unwrap();
+    let tmp_dir = _tmp_dir_guard.path().to_path_buf();
     let db = Database::open(&tmp_dir.join("pool.db")).unwrap();
     let coord = SyncCoordinator::new(
         db.clone(),
@@ -936,17 +930,12 @@ async fn test_resolve_drive_read_pool_uses_o1_sqlite_queries_and_preserves_order
     );
     assert_eq!(qstats.get_drive_calls, 0);
     assert_eq!(qstats.list_drives_calls, 0);
-
-    let _ = std::fs::remove_dir_all(&tmp_dir);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn test_commit_tree_pull_window_cas_prevents_regression_and_commits_on_match() {
-    let tmp_dir = std::env::temp_dir().join(format!(
-        "strmflow_tree_pull_cas_test_{}",
-        Uuid::new_v4().simple()
-    ));
-    std::fs::create_dir_all(&tmp_dir).unwrap();
+    let _tmp_dir_guard = tempfile::TempDir::new().unwrap();
+    let tmp_dir = _tmp_dir_guard.path().to_path_buf();
     let db = Database::open(&tmp_dir.join("test.db")).unwrap();
 
     let drive = DriveRecord {
@@ -1044,17 +1033,13 @@ async fn test_commit_tree_pull_window_cas_prevents_regression_and_commits_on_mat
     assert_eq!(committed.window_change_count, 1);
     assert_eq!(committed.drive.start_page_token, "tok_250");
     assert!(db.get_node("file_win_1").await.unwrap().is_some());
-
-    let _ = std::fs::remove_dir_all(&tmp_dir);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn test_reconcile_tree_rebuild_window_no_split_brain_on_failure_and_atomic_commit_on_success()
 {
-    let tmp_dir = std::env::temp_dir().join(format!(
-        "strmflow_rec_nosb_test_{}",
-        Uuid::new_v4().simple()
-    ));
+    let _tmp_dir_guard = tempfile::TempDir::new().unwrap();
+    let tmp_dir = _tmp_dir_guard.path().to_path_buf();
     let mount_dir = tmp_dir.join("mount");
     let valid_strm_dir = tmp_dir.join("strm_ok");
     let blocking_file = tmp_dir.join("not_a_dir");
@@ -1281,8 +1266,6 @@ async fn test_reconcile_tree_rebuild_window_no_split_brain_on_failure_and_atomic
             .start_page_token,
         "tok_150"
     );
-
-    let _ = std::fs::remove_dir_all(&tmp_dir);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -1290,12 +1273,8 @@ async fn test_pull_drive_full_tree_two_phase_concurrent_sync_applies_window_atom
     use axum::{routing::get, routing::post, Json, Router};
 
     async fn run_scenario(fail_phase_1b: bool) {
-        let tmp_dir = std::env::temp_dir().join(format!(
-            "sf_conc_pull_{}_{}",
-            fail_phase_1b,
-            Uuid::new_v4().simple()
-        ));
-        std::fs::create_dir_all(&tmp_dir).unwrap();
+        let _tmp_dir_guard = tempfile::TempDir::new().unwrap();
+        let tmp_dir = _tmp_dir_guard.path().to_path_buf();
         let db = Database::open(&tmp_dir.join("test.db")).unwrap();
         let drive_id = if fail_phase_1b {
             "drv_conc_err"
@@ -1522,7 +1501,6 @@ async fn test_pull_drive_full_tree_two_phase_concurrent_sync_applies_window_atom
                 "listed_file from Phase 1a must be present in gd_nodes"
             );
         }
-        let _ = std::fs::remove_dir_all(&tmp_dir);
     }
 
     run_scenario(false).await;
@@ -1538,7 +1516,8 @@ async fn test_spawn_pull_drive_full_tree_cancels_maint_lock_wait_and_rclone_slee
     use std::sync::Arc;
     use std::time::Duration;
 
-    let tmp_dir = std::env::temp_dir().join(format!("sf_tp_cancel_{}", Uuid::new_v4()));
+    let _tmp_dir_guard = tempfile::TempDir::new().unwrap();
+    let tmp_dir = _tmp_dir_guard.path().to_path_buf();
     let strm_dir = tmp_dir.join("strm");
     let mount_dir = tmp_dir.join("mount");
     std::fs::create_dir_all(&strm_dir).unwrap();
@@ -1813,5 +1792,4 @@ async fn test_spawn_pull_drive_full_tree_cancels_maint_lock_wait_and_rclone_slee
     rc_srv.abort();
     gd_srv.abort();
     coord.shutdown_log_writer().await;
-    let _ = std::fs::remove_dir_all(&tmp_dir);
 }

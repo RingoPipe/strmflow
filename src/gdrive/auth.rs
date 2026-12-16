@@ -461,7 +461,7 @@ impl GoogleDriveHub {
 
     pub async fn fetch_account_email(&self, acc: &GoogleAccount) -> Result<String> {
         let about_url = self.api_url("/drive/v3/about");
-        if let Ok(val) = self
+        match self
             .get_json_with_retry(
                 acc,
                 &about_url,
@@ -469,13 +469,20 @@ impl GoogleDriveHub {
             )
             .await
         {
-            let email = val
-                .pointer("/user/emailAddress")
-                .and_then(|v| v.as_str())
-                .unwrap_or_default()
-                .to_string();
-            if !email.is_empty() {
-                return Ok(email);
+            Ok(val) => {
+                let email = val
+                    .pointer("/user/emailAddress")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or_default()
+                    .to_string();
+                if !email.is_empty() {
+                    return Ok(email);
+                }
+            }
+            Err(e) => {
+                if Self::classify_error(&e.to_string()) == super::PoolErrorKind::RateLimited {
+                    return Err(e);
+                }
             }
         }
         // Fallback for non-Drive scopes (e.g. gcp_sa_builder / org_group_admin with userinfo.email)
