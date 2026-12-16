@@ -18,17 +18,17 @@ function WorkflowWorkspaceSkeleton() {
       role="status"
       aria-busy="true"
       aria-label="加载工作流"
-      className="flex-1 min-w-0 flex flex-col rounded-xl border border-slate-200 dark:border-zinc-800 surface-card"
+      className="flex-1 min-w-0 flex flex-col rounded-xl border border-slate-200 dark:border-zinc-800 surface-card overflow-hidden"
     >
       <div
         aria-hidden="true"
-        className="px-4 py-2.5 border-b border-slate-200 dark:border-zinc-800 flex items-center justify-between gap-3"
+        className="px-4 py-2.5 border-b border-slate-200 dark:border-zinc-800 flex flex-wrap items-center justify-between gap-3"
       >
-        <div className="flex items-center gap-3">
-          <Skeleton className="h-6 w-44 rounded-full" />
-          <Skeleton className="h-5 w-16 rounded-full" />
+        <div className="flex items-center gap-3 min-w-0">
+          <Skeleton className="h-6 w-32 sm:w-44 rounded-full" />
+          <Skeleton className="h-5 w-16 rounded-full shrink-0" />
         </div>
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-2 shrink-0">
           <Skeleton className="h-7 w-20 rounded-lg" />
           <Skeleton className="h-7 w-20 rounded-lg" />
           <Skeleton className="h-7 w-7 rounded-lg" />
