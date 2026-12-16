@@ -282,6 +282,8 @@
     --hero-grid: rgba(255, 255, 255, 0.025);
     --skeleton-base: #23262e;
     --skeleton-highlight: #2e323d;
+    --control-border: 122 126 138;
+    --control-track-off: 122 126 138;
     --indicator-neutral: 148 156 172;
     --focus-ring-color: #eaedf2;
   }

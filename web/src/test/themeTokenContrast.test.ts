@@ -84,19 +84,31 @@ describe('Four-theme WCAG 2.2 SC 1.4.11 non-text contrast tokens', () => {
   const themeNames: ThemeName[] = ['fog-light', 'mist-light', 'carbon-dark', 'soft-graphite'];
 
   it.each(themeNames)(
-    'meets >= 3:1 contrast for --control-border and --control-border-hover vs --surface-card in %s',
+    'meets >= 3:1 contrast for --control-border, --control-border-hover, and --control-track-off vs --surface-card and --surface-elevated in %s',
     (theme) => {
       const tokens = themes[theme];
       const surfaceCard = parseRgbTriplet(tokens['--surface-card'], '--surface-card', theme);
+      const surfaceElevated = parseRgbTriplet(
+        tokens['--surface-elevated'],
+        '--surface-elevated',
+        theme
+      );
       const controlBorder = parseRgbTriplet(tokens['--control-border'], '--control-border', theme);
       const controlBorderHover = parseRgbTriplet(
         tokens['--control-border-hover'],
         '--control-border-hover',
         theme
       );
+      const controlTrackOff = parseRgbTriplet(
+        tokens['--control-track-off'],
+        '--control-track-off',
+        theme
+      );
 
       expect(contrastRatio(controlBorder, surfaceCard)).toBeGreaterThanOrEqual(3.7);
       expect(contrastRatio(controlBorderHover, surfaceCard)).toBeGreaterThanOrEqual(6.5);
+      expect(contrastRatio(controlBorder, surfaceElevated)).toBeGreaterThanOrEqual(3.0);
+      expect(contrastRatio(controlTrackOff, surfaceElevated)).toBeGreaterThanOrEqual(3.0);
     }
   );
 
