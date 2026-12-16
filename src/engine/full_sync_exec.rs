@@ -1816,16 +1816,20 @@ impl SyncCoordinator {
         state: &mut FullSyncRunState,
     ) -> Result<Option<(PendingApprovalBatch, crate::engine::CircuitBreakerReason)>> {
         let dry_run = ctx.dry_run;
-        let total_existing = expected_strm_count + stale_strms.len();
-        let cb_reason = if dry_run || state.was_cancelled {
+        let current_net_deletes = stale_strms.len().saturating_sub(state.stats.strm_created);
+        let cb_reason = if dry_run || state.was_cancelled || current_net_deletes == 0 {
             None
         } else {
+            let recent_net_deletes = self.recent_task_delete_count(&task.id).await?;
+            let effective_net_deletes = current_net_deletes.saturating_add(recent_net_deletes);
+            let total_existing =
+                (expected_strm_count + stale_strms.len()).saturating_add(recent_net_deletes);
             Self::should_trigger_circuit_breaker(
                 task.circuit_breaker_enabled,
                 task.max_delete_count,
                 task.max_delete_ratio,
-                stale_strms.len(),
-                state.stats.strm_created,
+                effective_net_deletes,
+                0,
                 total_existing,
             )
         };
@@ -1909,6 +1913,11 @@ impl SyncCoordinator {
         state.stats.meta_deleted_or_gc += gc_cnt;
         state.stats.sample_actions.extend(sample_actions);
         state.downstream_events.extend(del_events);
+        if !dry_run {
+            let actual_net_deletes = deleted_cnt.saturating_sub(state.stats.strm_created);
+            self.record_task_deletes(&task.id, actual_net_deletes)
+                .await?;
+        }
         Ok(None)
     }
 

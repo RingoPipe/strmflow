@@ -84,7 +84,6 @@ pub struct SyncCoordinator {
     drive_locks: Arc<Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>>,
     drive_maintenance_locks: Arc<Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>>,
     drive_incremental_locks: Arc<Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>>,
-    recent_task_deletes: Arc<Mutex<RecentTaskDeletesMap>>,
     recent_emby_deletes: Arc<Mutex<RecentTaskDeletesMap>>,
     consecutive_token_deferrals: Arc<Mutex<HashMap<String, (String, usize)>>>,
     strm_dir_locks: StrmDirLockManager,
@@ -147,7 +146,6 @@ impl SyncCoordinator {
             drive_locks: Arc::new(Mutex::new(HashMap::new())),
             drive_maintenance_locks: Arc::new(Mutex::new(HashMap::new())),
             drive_incremental_locks: Arc::new(Mutex::new(HashMap::new())),
-            recent_task_deletes: Arc::new(Mutex::new(HashMap::new())),
             recent_emby_deletes: Arc::new(Mutex::new(HashMap::new())),
             consecutive_token_deferrals: Arc::new(Mutex::new(HashMap::new())),
             strm_dir_locks: StrmDirLockManager::new(),
@@ -297,6 +295,53 @@ impl SyncCoordinator {
 
     pub(super) fn clear_token_deferral(&self, drive_id: &str) {
         self.consecutive_token_deferrals.lock().remove(drive_id);
+    }
+
+    pub(super) async fn recent_task_delete_count(&self, task_id: &str) -> anyhow::Result<usize> {
+        self.recent_task_delete_count_at(task_id, chrono::Utc::now().timestamp())
+            .await
+    }
+
+    pub(super) async fn recent_task_delete_count_at(
+        &self,
+        task_id: &str,
+        now_epoch_secs: i64,
+    ) -> anyhow::Result<usize> {
+        self.db
+            .sum_recent_task_deletes_at(
+                task_id,
+                now_epoch_secs,
+                INCREMENTAL_DELETE_WINDOW.as_secs() as i64,
+            )
+            .await
+    }
+
+    pub(super) async fn record_task_deletes(
+        &self,
+        task_id: &str,
+        count: usize,
+    ) -> anyhow::Result<()> {
+        self.record_task_deletes_at(task_id, count, chrono::Utc::now().timestamp())
+            .await
+    }
+
+    pub(super) async fn record_task_deletes_at(
+        &self,
+        task_id: &str,
+        count: usize,
+        now_epoch_secs: i64,
+    ) -> anyhow::Result<()> {
+        if count == 0 {
+            return Ok(());
+        }
+        self.db
+            .record_task_delete_event_at(
+                task_id,
+                count,
+                now_epoch_secs,
+                INCREMENTAL_DELETE_WINDOW.as_secs() as i64,
+            )
+            .await
     }
 }
 
