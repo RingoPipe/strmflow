@@ -254,7 +254,7 @@ impl SyncCoordinator {
         self.drain_notify.notify_waiters();
     }
 
-    pub(super) fn try_claim_pending_approval(
+    pub(crate) fn try_claim_pending_approval(
         &self,
         batch_id: &str,
     ) -> Option<InFlightApprovalGuard> {
@@ -300,7 +300,32 @@ impl SyncCoordinator {
     }
 }
 
-pub(super) struct InFlightApprovalGuard {
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ApprovalBatchInFlightError {
+    pub batch_id: String,
+}
+
+impl ApprovalBatchInFlightError {
+    pub fn new(batch_id: impl Into<String>) -> Self {
+        Self {
+            batch_id: batch_id.into(),
+        }
+    }
+}
+
+impl std::fmt::Display for ApprovalBatchInFlightError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "Pending approval batch '{}' is already being processed",
+            self.batch_id
+        )
+    }
+}
+
+impl std::error::Error for ApprovalBatchInFlightError {}
+
+pub(crate) struct InFlightApprovalGuard {
     set: Arc<Mutex<HashSet<String>>>,
     batch_id: String,
 }
