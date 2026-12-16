@@ -81,9 +81,9 @@ export function ReleaseNotesMarkdown({ markdown }: { markdown: string }) {
         <ScrollableRegion
           key={`pre-${blockKey++}`}
           as="pre"
-          role={undefined}
+          role="group"
           label="版本更新代码块"
-          className="overflow-x-auto rounded bg-slate-900/90 dark:bg-surface-canvas p-2 font-mono text-[11px] text-slate-100 leading-relaxed"
+          className="overflow-x-auto rounded border border-border-subtle bg-surface-terminal p-2 font-mono text-[11px] text-ink-primary leading-relaxed"
         >
           <code>{codeLines.join('\n')}</code>
         </ScrollableRegion>
