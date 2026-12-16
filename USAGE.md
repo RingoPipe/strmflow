@@ -124,7 +124,7 @@ services:
 - **Prometheus 指标 `GET /metrics`**：输出标准 Prometheus 文本格式（`text/plain; version=0.0.4; charset=utf-8`），默认开启且仅允许回环地址抓取。鉴权优先级为：
   1. 若已配置 `metrics_token`（或 `STRMFLOW_METRICS_TOKEN`），所有抓取请求均须携带 `Authorization: Bearer <metrics_token>`；
   2. 未配置专用令牌但面板鉴权开启时，所有接口（含回环地址）均须携带 `Authorization: Bearer <auth.api_token>`；
-  3. 暴露指标涵盖 HTTP 请求量与耗时（`strmflow_http_*`）、Google Drive API 调用/限流等待/重试/号池错误（`strmflow_gdrive_*`）、同步与工作流执行（`strmflow_sync_*`、`strmflow_workflow_*`）、活跃任务与待审批删除批次（`strmflow_active_jobs`、`strmflow_pending_approval_batches`）、SQLite 读写等待与 WAL 体积（`strmflow_sqlite_*`）以及进程运行时长（`strmflow_process_uptime_seconds`）。
+  3. 暴露指标涵盖 HTTP 请求量与耗时（`strmflow_http_*`）、Google Drive API 调用/限流等待/重试/号池错误与内存下载体积超限拒绝（`strmflow_gdrive_*`、`strmflow_gdrive_download_size_limit_rejections_total`）、同步与工作流执行（`strmflow_sync_*`、`strmflow_workflow_*`）、活跃任务、待审批删除批次与超大元数据护栏（`strmflow_active_jobs`、`strmflow_pending_approval_batches`、`strmflow_pending_oversized_meta_batches`、`strmflow_oversized_meta_skipped_total`、`strmflow_oversized_meta_actions_total`）、SQLite 读写等待与 WAL 体积（`strmflow_sqlite_*`）以及进程运行时长（`strmflow_process_uptime_seconds`）。
 - **优雅停机**：进程收到 `SIGTERM` / `SIGINT` 后会立即切换 `/readyz` 为 `draining`、向活跃同步/工作流任务发送协作取消信号，并等待最多 25 秒完成任务与后台调度排空；容器入口脚本（`docker-entrypoint.sh`）全程通过 `exec` / `exec setpriv` 以 PID 1 启动主进程，确保信号直达。
 
 ---

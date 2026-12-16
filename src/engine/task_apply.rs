@@ -128,7 +128,7 @@ pub(super) struct TaskLocalApplyOutput {
     staged_meta_downloads: Option<StagedMetaDownloadBatch>,
     deferred_pending_approval: Option<PendingApprovalBatch>,
     triggered_cb_log: Option<(CircuitBreakerReason, String)>,
-    oversized_meta_log: Option<String>,
+    oversized_meta_log: Option<(String, usize, String)>,
     strms_applied_pre_commit: bool,
     t0: Instant,
 }
@@ -470,7 +470,11 @@ impl SyncCoordinator {
             if local_out.stats.pending_approval_id.is_none() {
                 local_out.stats.pending_approval_id = Some(oversized_batch.id.clone());
             }
-            local_out.oversized_meta_log = Some(oversized_batch.reason.clone());
+            local_out.oversized_meta_log = Some((
+                oversized_batch.id.clone(),
+                oversized_batch.oversized_meta_items.len(),
+                oversized_batch.reason.clone(),
+            ));
             approval_batches.push(oversized_batch);
         }
 
@@ -492,8 +496,35 @@ impl SyncCoordinator {
             crate::metrics::record_circuit_breaker_trigger("incremental", reason.as_str());
             self.emit_log("WARN", "DeleteGuard", &msg);
         }
-        if let Some(msg) = local_out.oversized_meta_log.take() {
+        if let Some((batch_id, item_count, msg)) = local_out.oversized_meta_log.take() {
+            crate::metrics::record_oversized_meta_action("enqueued");
+            tracing::warn!(
+                task_id = %task.id,
+                batch_id = %batch_id,
+                item_count,
+                limit_mb = task.max_meta_size_mb,
+                "Enqueued oversized metadata approval batch"
+            );
             self.emit_log("WARN", "OversizedMetaGuard", &msg);
+        } else if !dry_run
+            && local_out.stats.meta_oversize_skipped > 0
+            && !task.oversized_meta_approval_enabled
+        {
+            crate::metrics::record_oversized_meta_action("silent_ignored");
+            tracing::info!(
+                task_id = %task.id,
+                skipped = local_out.stats.meta_oversize_skipped,
+                limit_mb = task.max_meta_size_mb,
+                "Silently ignored oversized metadata files because approval reminders are disabled"
+            );
+            self.emit_log(
+                "INFO",
+                "OversizedMetaGuard",
+                format!(
+                    "任务 '{}' 跳过了 {} 个超过 {} MB 上限的元数据文件（已关闭待办提醒，自动静默忽略）",
+                    task.name, local_out.stats.meta_oversize_skipped, task.max_meta_size_mb
+                ),
+            );
         }
 
         let has_local_deletes = !local_out.plan.pending_folder_deletes.is_empty()

@@ -1455,6 +1455,14 @@ impl SyncCoordinator {
         } else {
             self.db.save_pending_approval(&batch).await?;
         }
+        crate::metrics::record_oversized_meta_action("enqueued");
+        tracing::warn!(
+            task_id = %task.id,
+            batch_id = %batch.id,
+            item_count = batch.oversized_meta_items.len(),
+            limit_mb = task.max_meta_size_mb,
+            "Enqueued oversized metadata approval batch"
+        );
         self.emit_log("WARN", "OversizedMetaGuard", &batch.reason);
         Ok(Some(batch.id))
     }
@@ -1553,6 +1561,27 @@ impl SyncCoordinator {
                 if task.max_meta_size_mb > 0 {
                     let max_bytes = (task.max_meta_size_mb as i64).saturating_mul(1024 * 1024);
                     if node.size > max_bytes {
+                        let use_local_mount = task.meta_download_source
+                            == MetaDownloadSource::LocalMount
+                            && !task.local_mount_root.trim().is_empty();
+                        if !dry_run {
+                            let source = if use_local_mount {
+                                "local_mount"
+                            } else {
+                                "cloud"
+                            };
+                            crate::metrics::record_oversized_meta_skipped("incremental", source);
+                            tracing::warn!(
+                                task_id = %task.id,
+                                rel_path = %rel_path,
+                                file_id = %node.id,
+                                file_size = node.size,
+                                limit_mb = task.max_meta_size_mb,
+                                mode = "incremental",
+                                source = source,
+                                "Skipped oversized metadata file"
+                            );
+                        }
                         stats.meta_oversize_skipped += 1;
                         if stats.oversized_meta_items.len() < 200 {
                             stats.oversized_meta_items.push(OversizedMetaSummary {
@@ -1572,9 +1601,6 @@ impl SyncCoordinator {
                             && task.oversized_meta_approval_enabled
                             && pending_oversized_meta.len() < 200
                         {
-                            let use_local_mount = task.meta_download_source
-                                == MetaDownloadSource::LocalMount
-                                && !task.local_mount_root.trim().is_empty();
                             pending_oversized_meta.push(PendingOversizedMetaItem {
                                 item_key: if !node.id.is_empty() {
                                     node.id.clone()
@@ -2215,6 +2241,15 @@ impl SyncCoordinator {
         }
         stats.duration_ms = t0.elapsed().as_millis();
         self.db.append_history(&stats).await?;
+        crate::metrics::record_oversized_meta_action("approved");
+        tracing::info!(
+            task_id = %batch.task_id,
+            batch_id = %batch.id,
+            downloaded = stats.meta_downloaded,
+            ignored = to_ignore.len(),
+            errors = stats.errors.len(),
+            "Executed oversized metadata approval batch"
+        );
         self.emit_log(
             if stats.errors.is_empty() {
                 "SUCCESS"
@@ -2262,6 +2297,13 @@ impl SyncCoordinator {
                         task.oversized_meta_approval_enabled = false;
                         self.db.upsert_task(&task).await?;
                     }
+                    crate::metrics::record_oversized_meta_action("muted");
+                    tracing::info!(
+                        task_id = %batch.task_id,
+                        batch_id = %batch.id,
+                        item_count = cnt,
+                        "Muted oversized metadata approval reminders for task"
+                    );
                     self.emit_log(
                         "INFO",
                         "OversizedMetaGuard",
@@ -2271,6 +2313,13 @@ impl SyncCoordinator {
                         ),
                     );
                 } else {
+                    crate::metrics::record_oversized_meta_action("rejected");
+                    tracing::info!(
+                        task_id = %batch.task_id,
+                        batch_id = %batch.id,
+                        item_count = cnt,
+                        "Rejected oversized metadata approval batch"
+                    );
                     self.emit_log(
                         "INFO",
                         "OversizedMetaGuard",
