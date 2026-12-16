@@ -15,6 +15,7 @@ import {
   makeApproval,
   makeConfig,
   makeDrive,
+  makeMedium,
   makeOverview,
   makeTask,
   makeWorkflow,
@@ -877,4 +878,138 @@ describe('App shell ARIA landmarks, skip link, headings, and persistent live reg
       expect(screen.queryByLabelText('工作流名称')).not.toBeInTheDocument();
     });
   });
+
+  it('refreshes shared config after FileManager root add/delete and OAuth URL generation', async () => {
+    const user = userEvent.setup();
+    window.history.replaceState({}, '', '/');
+
+    let serverConfig = makeConfig({
+      auth: { enabled: false, username: 'admin', password: '', api_token: '' },
+      file_manager_roots: [],
+    });
+    let mediaList = [
+      makeMedium({
+        id: 'local-default',
+        medium: 'local',
+        group: 'local',
+        label: '本地默认',
+        subtitle: '/data/default',
+        drive_id: '',
+        root_path: '/data/default',
+        read_only: false,
+        removable: false,
+      }),
+    ];
+
+    const calls = installFetchRouter(
+      buildBootstrapRoutes({
+        'GET /api/config': () => serverConfig,
+        'GET /api/fm/media': () => mediaList,
+        'GET /api/fm/list': () => ({
+          medium: 'local',
+          drive_id: '',
+          root_path: '/data/default',
+          current_path: '/',
+          read_only: false,
+          breadcrumbs: [{ name: '根目录', path: '/' }],
+          entries: [],
+        }),
+        'POST /api/fm/roots': (req: { body: { name: string; path: string } }) => {
+          const added = {
+            id: 'fmroot-custom',
+            name: req.body.name || 'Media',
+            path: req.body.path,
+          };
+          serverConfig = {
+            ...serverConfig,
+            file_manager_roots: [...(serverConfig.file_manager_roots ?? []), added],
+          };
+          mediaList = [
+            ...mediaList,
+            makeMedium({
+              id: added.id,
+              medium: 'local',
+              group: 'local',
+              label: added.name,
+              subtitle: added.path,
+              drive_id: '',
+              root_path: added.path,
+              read_only: false,
+              removable: true,
+            }),
+          ];
+          return added;
+        },
+        'DELETE /api/fm/roots/fmroot-custom': () => {
+          serverConfig = { ...serverConfig, file_manager_roots: [] };
+          mediaList = mediaList.filter((m) => m.id !== 'fmroot-custom');
+          return { ok: true };
+        },
+        'POST /api/oauth/url': (req: { body: { redirect_uri?: string } }) => {
+          serverConfig = {
+            ...serverConfig,
+            oauth_draft: {
+              ...serverConfig.oauth_draft,
+              redirect_uri: req.body.redirect_uri || 'http://127.0.0.1:53682/',
+            },
+          };
+          return {
+            url: 'https://accounts.google.com/o/oauth2/v2/auth?state=sync-cfg',
+            state: 'sync-cfg',
+          };
+        },
+      })
+    );
+
+    render(
+      <ConfirmProvider>
+        <App />
+      </ConfirmProvider>
+    );
+
+    await waitFor(() => {
+      expect(calls.filter((c) => c.method === 'GET' && c.url === '/api/config')).toHaveLength(1);
+    });
+
+    // Navigate to FileManager and add a custom local root
+    await user.click(await screen.findByRole('button', { name: /文件管理/ }));
+    await user.click(
+      await screen.findByRole('button', { name: /添加本地目录/ }, { timeout: 10000 })
+    );
+    const addDialog = await screen.findByRole('dialog', {}, { timeout: 10000 });
+    await user.type(within(addDialog).getByPlaceholderText(/下载目录/), 'MoviesRoot');
+    await user.click(within(addDialog).getByRole('button', { name: '添加' }));
+
+    await waitFor(() => {
+      expect(calls.some((c) => c.method === 'POST' && c.url === '/api/fm/roots')).toBe(true);
+      expect(calls.filter((c) => c.method === 'GET' && c.url === '/api/config')).toHaveLength(2);
+    });
+
+    // Select the removable custom root and delete it
+    const mediumSelect = await screen.findByLabelText('选择网盘或目录');
+    await user.selectOptions(mediumSelect, 'fmroot-custom');
+    await user.click(await screen.findByRole('button', { name: '移除该自定义快捷目录' }));
+    await user.click(await screen.findByRole('button', { name: '确认移除' }));
+
+    await waitFor(() => {
+      expect(
+        calls.some((c) => c.method === 'DELETE' && c.url === '/api/fm/roots/fmroot-custom')
+      ).toBe(true);
+      expect(calls.filter((c) => c.method === 'GET' && c.url === '/api/config')).toHaveLength(3);
+    });
+
+    // Navigate to Accounts and generate an OAuth URL
+    await user.click(screen.getByRole('button', { name: /账号授权/ }));
+    await user.click(
+      await screen.findByRole('button', { name: /添加 OAuth 账号/ }, { timeout: 10000 })
+    );
+    await user.click(
+      await screen.findByRole('button', { name: /打开 Google 授权页/ }, { timeout: 10000 })
+    );
+
+    await waitFor(() => {
+      expect(calls.some((c) => c.method === 'POST' && c.url === '/api/oauth/url')).toBe(true);
+      expect(calls.filter((c) => c.method === 'GET' && c.url === '/api/config')).toHaveLength(4);
+    });
+  }, 20000);
 });

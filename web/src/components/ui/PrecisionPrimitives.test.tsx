@@ -151,6 +151,15 @@ describe('PrecisionPrimitives', () => {
         <span>已选 2 项</span>
       </FloatingActionDock>
     );
-    expect(screen.getByRole('region', { name: '批量操作' })).toHaveTextContent('已选 2 项');
+    const dock = screen.getByRole('region', { name: '批量操作' });
+    expect(dock).toHaveTextContent('已选 2 项');
+    expect(dock.className).toContain('animate-tab-enter');
+    expect(dock.className).toContain('pointer-events-auto');
+    expect(dock.className).not.toContain('-translate-x-1/2');
+    expect(dock.className).not.toContain('left-1/2');
+    expect(dock.parentElement?.className).toContain('fixed');
+    expect(dock.parentElement?.className).toContain('flex');
+    expect(dock.parentElement?.className).toContain('justify-center');
+    expect(dock.parentElement?.className).toContain('pointer-events-none');
   });
 });

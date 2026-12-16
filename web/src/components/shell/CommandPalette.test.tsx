@@ -69,4 +69,28 @@ describe('CommandPalette', () => {
 
     expect(screen.queryByText(/查看防炸库熔断审批/)).not.toBeInTheDocument();
   });
+
+  it('centers Dialog.Content inside a pointer-events-none flex wrapper without translate-x transforms', () => {
+    render(
+      <CommandPalette
+        open
+        onOpenChange={vi.fn()}
+        activeTab="dashboard"
+        theme="fog-light"
+        approvalCount={0}
+        onNavigate={vi.fn()}
+        onSelectTheme={vi.fn()}
+        onOpenApprovalsModal={vi.fn()}
+      />
+    );
+
+    const dialog = screen.getByRole('dialog');
+    expect(dialog.className).toContain('pointer-events-auto');
+    expect(dialog.className).not.toContain('-translate-x-1/2');
+    expect(dialog.className).not.toContain('left-1/2');
+    expect(dialog.parentElement?.className).toContain('fixed');
+    expect(dialog.parentElement?.className).toContain('flex');
+    expect(dialog.parentElement?.className).toContain('justify-center');
+    expect(dialog.parentElement?.className).toContain('pointer-events-none');
+  });
 });
