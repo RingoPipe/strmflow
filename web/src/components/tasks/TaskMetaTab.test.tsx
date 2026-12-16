@@ -132,4 +132,37 @@ describe('TaskMetaTab', () => {
     expect(lastTask.meta_exts).toBe('.nfo;.srt');
     expect(lastTask.upload_meta_whitelist).toBe('.srt');
   });
+
+  it('updates max_meta_size_mb and toggles oversized_meta_approval_enabled switch', async () => {
+    const user = userEvent.setup();
+    const onChangeSpy = vi.fn();
+
+    render(
+      <Harness
+        initialTask={makeTask({
+          download_missing_meta: true,
+          max_meta_size_mb: 100,
+          oversized_meta_approval_enabled: true,
+        })}
+        onChangeSpy={onChangeSpy}
+      />
+    );
+
+    const limitInput = screen.getByLabelText(/元数据单文件上限/, { selector: 'input' });
+    await user.clear(limitInput);
+    await user.type(limitInput, '250');
+    expect(onChangeSpy).toHaveBeenLastCalledWith(
+      expect.objectContaining({ max_meta_size_mb: 250 })
+    );
+
+    const approvalSwitch = screen.getByRole('switch', { name: /超大元数据待办提醒/ });
+    await user.click(approvalSwitch);
+    expect(onChangeSpy).toHaveBeenLastCalledWith(
+      expect.objectContaining({ oversized_meta_approval_enabled: false })
+    );
+
+    // Setting limit to 0 hides the approval toggle
+    await user.clear(limitInput);
+    expect(screen.queryByRole('switch', { name: /超大元数据待办提醒/ })).not.toBeInTheDocument();
+  });
 });

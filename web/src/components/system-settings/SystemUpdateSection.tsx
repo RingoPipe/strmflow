@@ -139,7 +139,7 @@ export function SystemUpdateSection({ draft, onChange, notify }: SystemUpdateSec
         channel: updateCfg.channel,
         allow_channel_switch: allowDrift,
       });
-      notify('success', res.message);
+      notify(res.started ? 'success' : 'info', res.message);
       if (res.will_restart) {
         startRestartPolling();
       } else {
