@@ -25,7 +25,8 @@ pub use emby::{EmbyCoverFetchOptions, EmbyLibraryBrief, EmbyManualRefreshOptions
 pub use events::{optimize_deep_refresh_paths, optimize_downstream_events};
 pub(crate) use mapping::{
     extract_emby_webhook_server_hints, resolve_emby_aggregate_server_key,
-    resolve_emby_enrichment_server, reverse_map_emby_path, EmbyServerResolution,
+    resolve_emby_enrichment_server, resolve_emby_webhook_server, reverse_map_emby_path,
+    EmbyServerResolution,
 };
 pub use moviepilot::MoviePilotTestResult;
 pub use notifications::EmbyMediaNotifyCard;

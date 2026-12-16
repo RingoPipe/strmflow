@@ -435,18 +435,29 @@ pub(crate) fn reverse_map_emby_path(
         return item_path.replace('\\', "/");
     }
 
+    let has_explicit_server_id = server_id_hint.map(str::trim).is_some_and(|s| !s.is_empty());
+
     let hints = EmbyWebhookServerHints {
         server_id_hint,
         payload_server_id,
         payload_server_name,
         item_path: Some(item_path),
     };
-    if let EmbyServerResolution::Matched(srv) = resolve_emby_webhook_server(servers, hints) {
-        if let Some((_, mapped)) =
-            reverse_apply_prefix_rules_with_score(item_path, &srv.path_mappings)
-        {
-            return mapped;
+    match resolve_emby_webhook_server(servers, hints) {
+        EmbyServerResolution::ExplicitServerUnknown => {
+            return item_path.replace('\\', "/");
         }
+        EmbyServerResolution::Matched(srv) => {
+            if let Some((_, mapped)) =
+                reverse_apply_prefix_rules_with_score(item_path, &srv.path_mappings)
+            {
+                return mapped;
+            }
+            if has_explicit_server_id {
+                return item_path.replace('\\', "/");
+            }
+        }
+        EmbyServerResolution::None => {}
     }
 
     let mut best: Option<(usize, String)> = None;

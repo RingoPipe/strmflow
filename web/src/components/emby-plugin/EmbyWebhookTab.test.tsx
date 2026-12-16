@@ -137,7 +137,9 @@ describe('EmbyWebhookTab', () => {
       />
     );
 
-    expect(screen.getByText('按服务器专属回调 URL')).toBeInTheDocument();
+    const perServerGroup = screen.getByRole('group', { name: '按服务器专属回调 URL' });
+    expect(perServerGroup.tagName).toBe('FIELDSET');
+    expect(screen.getByTitle('主 Emby')).toBeInTheDocument();
     expect(screen.getByLabelText('主 Emby 回调接收 URL')).toHaveValue(
       serverUrlsVisible[0].inboundUrl
     );
@@ -184,7 +186,7 @@ describe('EmbyWebhookTab', () => {
       />
     );
 
-    expect(screen.getByText('按服务器专属回调 URL')).toBeInTheDocument();
+    expect(screen.getByRole('group', { name: '按服务器专属回调 URL' }).tagName).toBe('FIELDSET');
     expect(screen.queryByRole('button', { name: '复制' })).not.toBeInTheDocument();
   });
 });

@@ -2913,3 +2913,156 @@ async fn test_emby_library_new_multi_server_routing_and_unknown_server_guard() {
     secondary_handle.abort();
     notify_handle.abort();
 }
+
+#[tokio::test]
+async fn test_emby_library_deleted_ignores_unknown_disabled_and_mismatched_explicit_server_id() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let strm_root_primary = tmp.path().join("strm_primary");
+    let strm_root_secondary = tmp.path().join("strm_secondary");
+    std::fs::create_dir_all(strm_root_primary.join("Anime")).unwrap();
+    std::fs::create_dir_all(strm_root_secondary.join("Movies")).unwrap();
+
+    let primary_mapped_strm = strm_root_primary.join("Anime").join("mapped.strm");
+    let primary_direct_strm = strm_root_primary.join("Anime").join("direct.strm");
+    std::fs::write(&primary_mapped_strm, "/mnt/primary/Anime/mapped.mkv").unwrap();
+    std::fs::write(&primary_direct_strm, "/mnt/primary/Anime/direct.mkv").unwrap();
+
+    let mut cfg = AppConfig::default();
+    cfg.emby_webhook.callback_secret = "delete-guard-secret".into();
+    cfg.emby_webhook.sync_delete_enabled = true;
+    cfg.emby_servers = vec![
+        EmbyServerConfig {
+            id: "emby-primary".into(),
+            name: "PrimaryEmby".into(),
+            enabled: true,
+            host: "http://127.0.0.1:8096".into(),
+            public_host: String::new(),
+            api_key: String::new(),
+            time_delay: 1,
+            refresh_on_strm: true,
+            refresh_on_metadata: true,
+            refresh_on_wash: true,
+            sync_subtitles_via_strm_assistant: false,
+            path_mappings: vec![PathRule {
+                from_prefix: format!("{}/", strm_root_primary.to_string_lossy()),
+                to_prefix: "/media/primary/".into(),
+            }],
+        },
+        EmbyServerConfig {
+            id: "emby-secondary".into(),
+            name: "SecondaryEmby".into(),
+            enabled: true,
+            host: "http://127.0.0.1:8097".into(),
+            public_host: String::new(),
+            api_key: String::new(),
+            time_delay: 1,
+            refresh_on_strm: true,
+            refresh_on_metadata: true,
+            refresh_on_wash: true,
+            sync_subtitles_via_strm_assistant: false,
+            path_mappings: vec![PathRule {
+                from_prefix: format!("{}/", strm_root_secondary.to_string_lossy()),
+                to_prefix: "/media/secondary/".into(),
+            }],
+        },
+        EmbyServerConfig {
+            id: "emby-disabled".into(),
+            name: "DisabledEmby".into(),
+            enabled: false,
+            host: "http://127.0.0.1:8098".into(),
+            public_host: String::new(),
+            api_key: String::new(),
+            time_delay: 1,
+            refresh_on_strm: true,
+            refresh_on_metadata: true,
+            refresh_on_wash: true,
+            sync_subtitles_via_strm_assistant: false,
+            path_mappings: vec![PathRule {
+                from_prefix: format!("{}/", strm_root_primary.to_string_lossy()),
+                to_prefix: "/media/primary/".into(),
+            }],
+        },
+    ];
+
+    let state = build_test_api_state(tmp.path(), &cfg);
+    let task_primary = sample_sync_task("t_pri_guard", &strm_root_primary.to_string_lossy());
+    let task_secondary = sample_sync_task("t_sec_guard", &strm_root_secondary.to_string_lossy());
+    state.coord.db.upsert_task(&task_primary).await.unwrap();
+    state.coord.db.upsert_task(&task_secondary).await.unwrap();
+
+    let direct_path_str = primary_direct_strm.to_string_lossy().replace('\\', "/");
+
+    for (server_id, item_path, label) in [
+        (
+            "unknown-node",
+            "/media/primary/Anime/mapped.strm",
+            "unknown server_id with mapped path",
+        ),
+        (
+            "unknown-node",
+            direct_path_str.as_str(),
+            "unknown server_id with direct STRM-root path",
+        ),
+        (
+            "emby-disabled",
+            "/media/primary/Anime/mapped.strm",
+            "disabled server_id with mapped path",
+        ),
+        (
+            "emby-disabled",
+            direct_path_str.as_str(),
+            "disabled server_id with direct STRM-root path",
+        ),
+        (
+            "emby-secondary",
+            "/media/primary/Anime/mapped.strm",
+            "explicit enabled secondary server_id with primary-only mapped path",
+        ),
+    ] {
+        let uri = format!(
+            "/api/webhook/emby?token=delete-guard-secret&server_id={}",
+            server_id
+        );
+        let status = send_emby_webhook_request(
+            state.clone(),
+            &uri,
+            json!({
+                "Event": "library.deleted",
+                "Item": { "Name": "GuardedItem", "Path": item_path }
+            }),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "failed case: {}", label);
+        assert!(
+            primary_mapped_strm.exists(),
+            "primary mapped .strm must not be deleted for {}",
+            label
+        );
+        assert!(
+            primary_direct_strm.exists(),
+            "primary direct .strm must not be deleted for {}",
+            label
+        );
+    }
+
+    let warn_logs: Vec<String> = state
+        .coord
+        .log_ring
+        .lock()
+        .iter()
+        .filter(|l| l.level == "WARN" && l.scope == "EmbyDeleteSync")
+        .map(|l| l.message.clone())
+        .collect();
+    assert!(
+        warn_logs.iter().any(|m| m.contains("unknown-node")),
+        "expected EmbyDeleteSync WARN log for unknown-node, got: {:?}",
+        warn_logs
+    );
+    assert!(
+        warn_logs.iter().any(|m| m.contains("emby-disabled")),
+        "expected EmbyDeleteSync WARN log for emby-disabled, got: {:?}",
+        warn_logs
+    );
+
+    state.coord.shutdown_log_writer().await;
+}

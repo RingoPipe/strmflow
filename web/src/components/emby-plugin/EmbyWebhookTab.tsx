@@ -51,6 +51,7 @@ export function EmbyWebhookTab({
         </FormRow>
         {serverWebhookUrls.length >= 2 && (
           <FormRow
+            group
             label="按服务器专属回调 URL"
             tip="多节点推荐：填入对应 Emby 服务器，精准绑定来源节点"
           >
@@ -63,7 +64,10 @@ export function EmbyWebhookTab({
                     className="p-3 border-b border-border-default last:border-b-0 flex flex-col sm:flex-row sm:items-center gap-2.5"
                   >
                     <div className="flex items-center gap-2 shrink-0 sm:min-w-[136px]">
-                      <span className="text-xs font-medium text-ink-primary truncate max-w-[110px]">
+                      <span
+                        title={displayName}
+                        className="text-xs font-medium text-ink-primary truncate max-w-[110px]"
+                      >
                         {displayName}
                       </span>
                       <MetaTag>{item.enabled ? '已启用' : '已停用'}</MetaTag>
@@ -74,7 +78,7 @@ export function EmbyWebhookTab({
                         readOnly
                         aria-label={`${displayName} 回调接收 URL`}
                         value={item.inboundUrl}
-                        className={`${inputCls} font-mono text-xs flex-1 min-w-0 bg-slate-50 dark:bg-surface-canvas`}
+                        className={`${inputCls} font-mono text-xs flex-1 min-w-0 bg-surface-subtle dark:bg-surface-canvas`}
                       />
                       {webhookUrlInfo.hasVisibleSecret && <CopyButton text={item.inboundUrl} />}
                     </div>

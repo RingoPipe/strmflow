@@ -833,6 +833,38 @@ fn test_prefix_mapping_trailing_slashes_sibling_boundaries_and_windows_roots() {
         reverse_map_emby_path("/shared2/anime/ep1.strm", &servers, None, None, None),
         "/shared2/anime/ep1.strm"
     );
+    // Unknown or disabled explicit server_id must not fall through to enabled servers' path_mappings.
+    assert_eq!(
+        reverse_map_emby_path(
+            "/shared/anime/ep1.strm",
+            &servers,
+            Some("unknown-node"),
+            None,
+            None
+        ),
+        "/shared/anime/ep1.strm"
+    );
+    assert_eq!(
+        reverse_map_emby_path(
+            "/shared/anime/ep1.strm",
+            &servers,
+            Some("srv-disabled"),
+            None,
+            None
+        ),
+        "/shared/anime/ep1.strm"
+    );
+    // Explicit enabled server_id whose path_mappings do not match must not fall through to other servers.
+    assert_eq!(
+        reverse_map_emby_path(
+            "/shared/movies/film.strm",
+            &servers,
+            Some("srv-2"),
+            None,
+            None
+        ),
+        "/shared/movies/film.strm"
+    );
 }
 
 #[test]

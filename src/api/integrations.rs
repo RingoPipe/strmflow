@@ -944,6 +944,21 @@ async fn handle_emby_inbound_webhook(
         // Reverse map Emby path back to StrmFlow local STRM path across all enabled Emby servers.
         let hints =
             crate::integrations::extract_emby_webhook_server_hints(&payload, server_id_hint);
+        if matches!(
+            crate::integrations::resolve_emby_webhook_server(&cfg.emby_servers, hints),
+            crate::integrations::EmbyServerResolution::ExplicitServerUnknown
+        ) {
+            st.coord.emit_log(
+                "WARN",
+                "EmbyDeleteSync",
+                format!(
+                    "已忽略未知或已停用服务器 '{}' 的 Emby 删除事件：{}",
+                    server_id_hint.unwrap_or_default(),
+                    item_path
+                ),
+            );
+            return StatusCode::OK;
+        }
         let local_p = reverse_map_emby_path(
             item_path,
             &cfg.emby_servers,
