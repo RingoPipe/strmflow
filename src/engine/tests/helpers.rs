@@ -92,6 +92,42 @@ fn test_multi_folder_mapping_roots_and_mount_derivation() {
         SyncCoordinator::resolve_mapping_mount_root(&task, "pilipili2", &m),
         "/mnt/rclone/pilipili2/2026新番"
     );
+
+    // Whitespace-only local_mount_path falls back to task.local_mount_root on Unix and Windows
+    let whitespace_override = TaskFolderMapping {
+        local_mount_path: "   ".into(),
+        ..m.clone()
+    };
+    assert_eq!(
+        SyncCoordinator::resolve_mapping_mount_root(&task, "pilipili2", &whitespace_override),
+        "/mnt/rclone/pilipili2/2026新番"
+    );
+
+    let mut win_task = task.clone();
+    win_task.local_mount_root = r"D:\Rclone\pilipili2\".into();
+    assert_eq!(
+        SyncCoordinator::resolve_mapping_mount_root(&win_task, "pilipili2", &whitespace_override),
+        r"D:\Rclone\pilipili2\2026新番"
+    );
+
+    // Explicit per-mapping local_mount_path overrides task.local_mount_root
+    let explicit_unix = TaskFolderMapping {
+        local_mount_path: " /mnt/custom/anime ".into(),
+        ..m.clone()
+    };
+    assert_eq!(
+        SyncCoordinator::resolve_mapping_mount_root(&task, "pilipili2", &explicit_unix),
+        "/mnt/custom/anime"
+    );
+
+    let explicit_win = TaskFolderMapping {
+        local_mount_path: r"E:\Mounts\Anime".into(),
+        ..m
+    };
+    assert_eq!(
+        SyncCoordinator::resolve_mapping_mount_root(&win_task, "pilipili2", &explicit_win),
+        r"E:\Mounts\Anime"
+    );
 }
 
 #[test]
@@ -911,32 +947,87 @@ fn test_dedupe_and_prune_strm_roots_normalizes_and_drops_descendants() {
 #[tokio::test]
 async fn test_rolling_task_delete_window_prunes_expired_entries() {
     let tmp = tempfile::tempdir().unwrap();
-    let db = crate::db::Database::open(&tmp.path().join("window.db")).unwrap();
+    let db_path = tmp.path().join("window.db");
+    let db = crate::db::Database::open(&db_path).unwrap();
     let coord = SyncCoordinator::new(
         db,
         crate::gdrive::GoogleDriveHub::new("", 4.0).unwrap(),
         IntegrationDispatcher::new().unwrap(),
     );
 
-    let t0 = std::time::Instant::now();
-    coord.record_task_deletes_at("task_a", 0, t0);
-    assert_eq!(coord.recent_task_delete_count_at("task_a", t0), 0);
+    let t0 = 1_700_000_000i64;
+    let window_secs = crate::engine::INCREMENTAL_DELETE_WINDOW.as_secs() as i64;
+    coord.record_task_deletes_at("task_a", 0, t0).await.unwrap();
+    assert_eq!(
+        coord
+            .recent_task_delete_count_at("task_a", t0)
+            .await
+            .unwrap(),
+        0
+    );
 
-    coord.record_task_deletes_at("task_a", 7, t0);
-    coord.record_task_deletes_at("task_b", 4, t0);
-    let t1 = t0 + std::time::Duration::from_secs(10 * 60);
-    coord.record_task_deletes_at("task_a", 5, t1);
-    assert_eq!(coord.recent_task_delete_count_at("task_a", t1), 12);
-    assert_eq!(coord.recent_task_delete_count_at("task_b", t1), 4);
-
-    // At exactly 15 minutes after t0, the first entry expires while the t1 entry stays active.
-    let t2 = t0 + crate::engine::INCREMENTAL_DELETE_WINDOW;
-    assert_eq!(coord.recent_task_delete_count_at("task_a", t2), 5);
-    assert_eq!(coord.recent_task_delete_count_at("task_b", t2), 0);
-
-    // Once the remaining entry also expires, the window resets to zero.
-    let t3 = t1 + crate::engine::INCREMENTAL_DELETE_WINDOW;
-    assert_eq!(coord.recent_task_delete_count_at("task_a", t3), 0);
+    coord.record_task_deletes_at("task_a", 7, t0).await.unwrap();
+    coord.record_task_deletes_at("task_b", 4, t0).await.unwrap();
+    let t1 = t0 + 10 * 60;
+    coord.record_task_deletes_at("task_a", 5, t1).await.unwrap();
+    assert_eq!(
+        coord
+            .recent_task_delete_count_at("task_a", t1)
+            .await
+            .unwrap(),
+        12
+    );
+    assert_eq!(
+        coord
+            .recent_task_delete_count_at("task_b", t1)
+            .await
+            .unwrap(),
+        4
+    );
 
     coord.shutdown_log_writer().await;
+
+    // Reopening the database on a fresh SyncCoordinator must preserve the active delete ledger.
+    let reopened_db = crate::db::Database::open(&db_path).unwrap();
+    let restarted_coord = SyncCoordinator::new(
+        reopened_db,
+        crate::gdrive::GoogleDriveHub::new("", 4.0).unwrap(),
+        IntegrationDispatcher::new().unwrap(),
+    );
+    assert_eq!(
+        restarted_coord
+            .recent_task_delete_count_at("task_a", t1)
+            .await
+            .unwrap(),
+        12
+    );
+
+    // At exactly 15 minutes after t0, the first entry expires while the t1 entry stays active.
+    let t2 = t0 + window_secs;
+    assert_eq!(
+        restarted_coord
+            .recent_task_delete_count_at("task_a", t2)
+            .await
+            .unwrap(),
+        5
+    );
+    assert_eq!(
+        restarted_coord
+            .recent_task_delete_count_at("task_b", t2)
+            .await
+            .unwrap(),
+        0
+    );
+
+    // Once the remaining entry also expires, the window resets to zero.
+    let t3 = t1 + window_secs;
+    assert_eq!(
+        restarted_coord
+            .recent_task_delete_count_at("task_a", t3)
+            .await
+            .unwrap(),
+        0
+    );
+
+    restarted_coord.shutdown_log_writer().await;
 }

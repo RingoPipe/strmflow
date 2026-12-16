@@ -1,5 +1,5 @@
 import { formatDuration } from '../../utils/format';
-import { Modal } from '../UiPrimitives';
+import { Modal, ScrollableRegion } from '../UiPrimitives';
 import { ExecutionModeBadge } from './ExecutionModeBadge';
 import type { ExecutionDetailItem } from './logsCenterTypes';
 
@@ -75,7 +75,10 @@ export function ExecutionDetailModal({
               <span className="font-mono text-[11px]">{oversizedItems.length} 项明细</span>
             </div>
             {oversizedItems.length > 0 && (
-              <div className="max-h-44 overflow-y-auto divide-y divide-border-subtle bg-surface-card">
+              <ScrollableRegion
+                label="已跳过超大元数据明细"
+                className="max-h-44 overflow-y-auto divide-y divide-border-subtle bg-surface-card"
+              >
                 {oversizedItems.map((item, i) => (
                   <div
                     key={`${item.rel_path}-${i}`}
@@ -89,12 +92,15 @@ export function ExecutionDetailModal({
                     </span>
                   </div>
                 ))}
-              </div>
+              </ScrollableRegion>
             )}
           </div>
         )}
 
-        <div className="max-h-80 overflow-y-auto rounded-lg border border-border-default bg-surface-terminal p-3.5 font-mono text-xs space-y-1.5">
+        <ScrollableRegion
+          label="文件变更样本"
+          className="max-h-80 overflow-y-auto rounded-lg border border-border-default bg-surface-terminal p-3.5 font-mono text-xs space-y-1.5"
+        >
           {detail.st.sample_actions?.length ? (
             detail.st.sample_actions.map((line, idx) => (
               <div
@@ -115,7 +121,7 @@ export function ExecutionDetailModal({
           ) : (
             <div className="py-6 text-center text-ink-muted">该批次无文件变更样本</div>
           )}
-        </div>
+        </ScrollableRegion>
       </div>
     </Modal>
   );

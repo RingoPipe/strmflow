@@ -4,7 +4,7 @@ use anyhow::Result;
 use rusqlite::{params, Connection, Transaction, TransactionBehavior};
 use std::collections::HashSet;
 
-pub(super) const SCHEMA_VERSION: i32 = 3;
+pub(super) const SCHEMA_VERSION: i32 = 4;
 
 pub(super) struct SchemaMigration {
     pub(super) version: i32,
@@ -52,8 +52,12 @@ const SCHEMA_MIGRATIONS: &[SchemaMigration] = &[
         apply: Database::apply_incremental_column_migrations,
     },
     SchemaMigration {
-        version: SCHEMA_VERSION,
+        version: 3,
         apply: Database::backfill_media_activity,
+    },
+    SchemaMigration {
+        version: SCHEMA_VERSION,
+        apply: Database::apply_task_delete_events_migration,
     },
 ];
 
@@ -395,6 +399,20 @@ impl Database {
                 row.meta_gc_count
             ])?;
         }
+        Ok(())
+    }
+
+    fn apply_task_delete_events_migration(tx: &Transaction<'_>) -> Result<()> {
+        tx.execute_batch(
+            "CREATE TABLE IF NOT EXISTS task_delete_events (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                task_id TEXT NOT NULL,
+                net_deletes INTEGER NOT NULL,
+                recorded_at INTEGER NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_task_delete_events_task_recorded
+                ON task_delete_events(task_id, recorded_at);",
+        )?;
         Ok(())
     }
 

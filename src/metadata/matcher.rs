@@ -125,7 +125,7 @@ pub fn extract_shared_episode_or_base_prefix(stem: &str) -> Option<String> {
     None
 }
 
-pub(super) fn is_subtitle_file(name: &str) -> bool {
+pub fn is_subtitle_file(name: &str) -> bool {
     let ext = file_ext_lower(name);
     SUBTITLE_EXTS.contains(&ext.as_str())
 }

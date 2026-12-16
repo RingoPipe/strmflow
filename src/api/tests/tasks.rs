@@ -880,3 +880,155 @@ async fn test_http_reject_approval_batch_conflict_while_claimed() {
     assert_eq!(idempotent_body["ok"], true);
     coord.shutdown_log_writer().await;
 }
+
+#[tokio::test]
+async fn test_http_task_mount_path_trimming_and_field_error_diagnostics() {
+    use tower::ServiceExt;
+
+    let data_tmp = tempfile::TempDir::new().unwrap();
+    let allowed_tmp = tempfile::TempDir::new().unwrap();
+    let outside_tmp = tempfile::TempDir::new().unwrap();
+
+    let allowed_root = allowed_tmp.path().join("allowed");
+    let strm_dir = allowed_root.join("strm_out");
+    let mount_root_dir = allowed_root.join("mounts").join("root");
+    let override_mount_dir = allowed_root.join("mounts").join("override");
+    let outside_dir = outside_tmp.path().join("outside");
+    std::fs::create_dir_all(&strm_dir).unwrap();
+    std::fs::create_dir_all(&mount_root_dir).unwrap();
+    std::fs::create_dir_all(&override_mount_dir).unwrap();
+    std::fs::create_dir_all(&outside_dir).unwrap();
+
+    let cfg = AppConfig::default();
+    let token = cfg.auth.api_token.clone();
+    let mut state = build_test_api_state(data_tmp.path(), &cfg);
+    state.allowed_local_roots = vec![allowed_root.clone()];
+    state.coord.allowed_local_roots = vec![allowed_root.clone()];
+    let coord = state.coord.clone();
+    let app = crate::api::build_router(state);
+
+    let mut create_task = sample_valid_sync_task(&strm_dir);
+    create_task.id = "task-trim-1".into();
+    create_task.local_mount_root = format!("  {}  ", mount_root_dir.to_string_lossy());
+    create_task.folder_mappings = vec![
+        TaskFolderMapping {
+            cloud_path: "/Anime".into(),
+            cloud_folder_id: "fld-1".into(),
+            strm_sub_dir: "Anime".into(),
+            local_mount_path: "   \t  ".into(),
+        },
+        TaskFolderMapping {
+            cloud_path: "/Movies".into(),
+            cloud_folder_id: "fld-2".into(),
+            strm_sub_dir: "Movies".into(),
+            local_mount_path: format!("  {}  ", override_mount_dir.to_string_lossy()),
+        },
+    ];
+
+    let create_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/tasks")
+                .header(header::CONTENT_TYPE, "application/json")
+                .header(header::AUTHORIZATION, format!("Bearer {}", token))
+                .body(Body::from(serde_json::to_string(&create_task).unwrap()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(create_resp.status(), StatusCode::OK);
+    let created_body = read_json_body(create_resp).await;
+    assert_eq!(
+        created_body["local_mount_root"],
+        mount_root_dir.to_string_lossy().as_ref()
+    );
+    assert_eq!(created_body["folder_mappings"][0]["local_mount_path"], "");
+    assert_eq!(
+        created_body["folder_mappings"][1]["local_mount_path"],
+        override_mount_dir.to_string_lossy().as_ref()
+    );
+
+    // PUT trims whitespace-only local_mount_root and local_mount_path cleanly
+    let mut update_task = create_task.clone();
+    update_task.local_mount_root = "   ".into();
+    update_task.folder_mappings[1].local_mount_path = " \n ".into();
+    let update_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("PUT")
+                .uri("/api/tasks/task-trim-1")
+                .header(header::CONTENT_TYPE, "application/json")
+                .header(header::AUTHORIZATION, format!("Bearer {}", token))
+                .body(Body::from(serde_json::to_string(&update_task).unwrap()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(update_resp.status(), StatusCode::OK);
+    let updated_body = read_json_body(update_resp).await;
+    assert_eq!(updated_body["local_mount_root"], "");
+    assert_eq!(updated_body["folder_mappings"][1]["local_mount_path"], "");
+
+    let stored = coord.db.get_task("task-trim-1").await.unwrap().unwrap();
+    assert_eq!(stored.local_mount_root, "");
+    assert_eq!(stored.folder_mappings[0].local_mount_path, "");
+    assert_eq!(stored.folder_mappings[1].local_mount_path, "");
+
+    // Error responses include the failing field name while preserving 403 status
+    let mut bad_mapping_task = create_task.clone();
+    bad_mapping_task.local_mount_root = mount_root_dir.to_string_lossy().to_string();
+    bad_mapping_task.folder_mappings[0].local_mount_path =
+        outside_dir.to_string_lossy().to_string();
+    let bad_mapping_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("PUT")
+                .uri("/api/tasks/task-trim-1")
+                .header(header::CONTENT_TYPE, "application/json")
+                .header(header::AUTHORIZATION, format!("Bearer {}", token))
+                .body(Body::from(
+                    serde_json::to_string(&bad_mapping_task).unwrap(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(bad_mapping_resp.status(), StatusCode::FORBIDDEN);
+    let bad_mapping_body = read_json_body(bad_mapping_resp).await;
+    let bad_mapping_err = bad_mapping_body["error"].as_str().unwrap_or_default();
+    assert!(
+        bad_mapping_err.contains("folder_mappings[0].local_mount_path"),
+        "expected failing field name in error, got: {}",
+        bad_mapping_err
+    );
+
+    let mut bad_root_task = create_task;
+    bad_root_task.local_mount_root = outside_dir.to_string_lossy().to_string();
+    bad_root_task.folder_mappings[0].local_mount_path.clear();
+    bad_root_task.folder_mappings[1].local_mount_path.clear();
+    let bad_root_resp = app
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/tasks")
+                .header(header::CONTENT_TYPE, "application/json")
+                .header(header::AUTHORIZATION, format!("Bearer {}", token))
+                .body(Body::from(serde_json::to_string(&bad_root_task).unwrap()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(bad_root_resp.status(), StatusCode::FORBIDDEN);
+    let bad_root_body = read_json_body(bad_root_resp).await;
+    let bad_root_err = bad_root_body["error"].as_str().unwrap_or_default();
+    assert!(
+        bad_root_err.contains("local_mount_root"),
+        "expected failing field name in error, got: {}",
+        bad_root_err
+    );
+    coord.shutdown_log_writer().await;
+}

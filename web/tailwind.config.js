@@ -48,6 +48,10 @@ export default {
         'control-border': 'rgb(var(--control-border) / <alpha-value>)',
         'control-border-hover': 'rgb(var(--control-border-hover) / <alpha-value>)',
         'control-track-off': 'rgb(var(--control-track-off) / <alpha-value>)',
+        'indicator-good': 'rgb(var(--indicator-good) / <alpha-value>)',
+        'indicator-warn': 'rgb(var(--indicator-warn) / <alpha-value>)',
+        'indicator-bad': 'rgb(var(--indicator-bad) / <alpha-value>)',
+        'indicator-neutral': 'rgb(var(--indicator-neutral) / <alpha-value>)',
         'focus-ring-danger': 'rgb(var(--focus-ring-danger) / <alpha-value>)',
       },
       fontFamily: {

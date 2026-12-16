@@ -98,6 +98,12 @@
     --control-border-hover: 82 82 91;
     --control-track-off: 118 118 128;
 
+    /* Semantic graphical indicator fill tokens (WCAG 2.2 SC 1.4.11 >= 3:1 vs surface-subtle) */
+    --indicator-good: 5 150 105;
+    --indicator-warn: 180 83 9;
+    --indicator-bad: 220 38 38;
+    --indicator-neutral: 106 106 116;
+
     /* Global focus indicator (WCAG 2.2 SC 2.4.7 / 1.4.11 >= 3:1) */
     --focus-ring-color: #18181b;
     --focus-ring-danger: 220 38 38;
@@ -140,6 +146,7 @@
     --skeleton-base: #e7eeea;
     --skeleton-highlight: #f3f7f5;
     --surface-terminal: 241 246 243;
+    --indicator-neutral: 102 112 107;
     --focus-ring-color: #141816;
   }
 
@@ -226,6 +233,12 @@
     --control-border-hover: 162 162 174;
     --control-track-off: 118 118 130;
 
+    /* Desaturated dark-mode graphical indicator fill tokens (WCAG 2.2 SC 1.4.11 >= 3:1 vs surface-subtle) */
+    --indicator-good: 52 199 144;
+    --indicator-warn: 232 182 88;
+    --indicator-bad: 235 112 112;
+    --indicator-neutral: 146 146 158;
+
     /* Global focus indicator (WCAG 2.2 SC 2.4.7 / 1.4.11 >= 3:1) */
     --focus-ring-color: #ededef;
     --focus-ring-danger: 232 136 136;
@@ -269,6 +282,9 @@
     --hero-grid: rgba(255, 255, 255, 0.025);
     --skeleton-base: #23262e;
     --skeleton-highlight: #2e323d;
+    --control-border: 122 126 138;
+    --control-track-off: 122 126 138;
+    --indicator-neutral: 148 156 172;
     --focus-ring-color: #eaedf2;
   }
 

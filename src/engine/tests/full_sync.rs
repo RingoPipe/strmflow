@@ -2921,3 +2921,182 @@ async fn test_full_tree_refresh_and_self_heal_reconcile_sibling_tasks_before_adv
     run_scenario(Scenario::BacklogOverflowSelfHeal).await;
     run_scenario(Scenario::Http410SelfHeal).await;
 }
+
+#[tokio::test]
+async fn test_full_sync_and_incremental_share_sqlite_delete_ledger_budget() {
+    let tmp = tempfile::tempdir().unwrap();
+    let db = Database::open(&tmp.path().join("shared_budget.db")).unwrap();
+    let mut cfg = AppConfig::default();
+    cfg.logging.log_save_enabled = false;
+    db.save_config(&cfg).await.unwrap();
+    let coord = SyncCoordinator::new(
+        db.clone(),
+        GoogleDriveHub::new("", 10.0).unwrap(),
+        IntegrationDispatcher::new().unwrap(),
+    );
+
+    let strm_dir = tmp.path().join("strm");
+    let mount_dir = tmp.path().join("mount");
+    let show_dir = strm_dir.join("ShowA");
+    std::fs::create_dir_all(&show_dir).unwrap();
+    std::fs::create_dir_all(&mount_dir).unwrap();
+
+    // Create 1 surviving STRM plus 16 local STRMs (10 for incremental delete, 6 for full-sync orphan cleanup)
+    std::fs::write(
+        show_dir.join("Keep01.strm"),
+        "/mnt/SharedDrive/Movies/ShowA/Keep01.mkv",
+    )
+    .unwrap();
+    for i in 1..=16 {
+        std::fs::write(
+            show_dir.join(format!("Ep{:02}.strm", i)),
+            format!("/mnt/SharedDrive/Movies/ShowA/Ep{:02}.mkv", i),
+        )
+        .unwrap();
+    }
+
+    let acc = make_test_sa_account("acc_shared", "proj-shared", true);
+    db.upsert_account(&acc).await.unwrap();
+    let drive = DriveRecord {
+        drive_id: "drv_shared".into(),
+        account_id: acc.id.clone(),
+        watch_account_id: String::new(),
+        pool_id: String::new(),
+        pull_concurrency_mode: "auto".into(),
+        pull_concurrency: 0,
+        pull_stream_cap: 0,
+        pull_calibrated_at: None,
+        drive_name: "SharedDrive".into(),
+        remark: String::new(),
+        is_team_drive: true,
+        start_page_token: "tok_1".into(),
+        watch_channel_id: String::new(),
+        watch_resource_id: String::new(),
+        watch_expiration: None,
+        total_nodes: 3,
+        last_full_sync_at: None,
+        last_inc_sync_at: None,
+    };
+    db.upsert_drive(&drive).await.unwrap();
+    db.replace_drive_tree(
+        &drive,
+        &[
+            CloudNode {
+                id: "dir_movies".into(),
+                drive_id: "drv_shared".into(),
+                parent_id: "drv_shared".into(),
+                name: "Movies".into(),
+                mime_type: "application/vnd.google-apps.folder".into(),
+                is_dir: true,
+                size: 0,
+                md5_checksum: String::new(),
+                modified_time: 100,
+                shortcut_target_id: String::new(),
+                shortcut_target_mime: String::new(),
+                trashed: false,
+            },
+            CloudNode {
+                id: "dir_show".into(),
+                drive_id: "drv_shared".into(),
+                parent_id: "dir_movies".into(),
+                name: "ShowA".into(),
+                mime_type: "application/vnd.google-apps.folder".into(),
+                is_dir: true,
+                size: 0,
+                md5_checksum: String::new(),
+                modified_time: 100,
+                shortcut_target_id: String::new(),
+                shortcut_target_mime: String::new(),
+                trashed: false,
+            },
+            CloudNode {
+                id: "f_keep".into(),
+                drive_id: "drv_shared".into(),
+                parent_id: "dir_show".into(),
+                name: "Keep01.mkv".into(),
+                mime_type: "video/x-matroska".into(),
+                is_dir: false,
+                size: 1024 * 1024 * 100,
+                md5_checksum: "md5_keep".into(),
+                modified_time: 100,
+                shortcut_target_id: String::new(),
+                shortcut_target_mime: String::new(),
+                trashed: false,
+            },
+        ],
+    )
+    .await
+    .unwrap();
+
+    let mut task = make_test_meta_task("drv_shared", &strm_dir, &mount_dir);
+    task.id = "task_shared".into();
+    task.cloud_monitor_path = "/SharedDrive/Movies".into();
+    task.cloud_monitor_folder_id = "dir_movies".into();
+    task.strm_mode = StrmMode::Local;
+    task.local_mount_root = "/mnt".into();
+    task.download_missing_meta = false;
+    task.circuit_breaker_enabled = true;
+    task.max_delete_count = 15;
+    task.max_delete_ratio = 0.99;
+    db.upsert_task(&task).await.unwrap();
+
+    // Incremental sync deletes 10 STRMs and records 10 in SQLite task_delete_events
+    let inc_changes: Vec<ResolvedCloudChange> = (1..=10)
+        .map(|i| ResolvedCloudChange {
+            file_id: format!("ep_{}", i),
+            is_dir: false,
+            old_path: Some(format!("/SharedDrive/Movies/ShowA/Ep{:02}.mkv", i)),
+            new_path: None,
+            old_name: format!("Ep{:02}.mkv", i),
+            old_parent_id: "dir_show".into(),
+            old_md5: String::new(),
+            old_size: 0,
+            new_node: None,
+            deleted_subtree_files: 0,
+        })
+        .collect();
+    let (inc_stats, _) = coord
+        .apply_changes_to_task(
+            &task,
+            &acc,
+            &drive,
+            &inc_changes,
+            &StagedTreeOverlay::default(),
+            &cfg,
+            "inc",
+            false,
+        )
+        .await
+        .unwrap();
+    assert!(!inc_stats.circuit_breaker_triggered);
+    assert_eq!(inc_stats.strm_deleted, 10);
+    assert_eq!(coord.recent_task_delete_count(&task.id).await.unwrap(), 10);
+
+    // Full sync encounters 6 remaining orphan STRMs; 10 + 6 = 16 > 15 must trigger full-sync breaker
+    let full_stats = coord
+        .run_task_full_sync(&task.id, SyncTriggerMode::FullTree, false, false)
+        .await
+        .unwrap();
+    assert!(
+        full_stats.circuit_breaker_triggered,
+        "full sync orphan cleanup must combine SQLite 15-minute ledger with current orphans"
+    );
+    assert_eq!(full_stats.strm_deleted, 0);
+    assert!(show_dir.join("Ep11.strm").exists());
+    assert!(show_dir.join("Ep16.strm").exists());
+    assert_eq!(coord.recent_task_delete_count(&task.id).await.unwrap(), 10);
+
+    // Raise threshold so full sync deletes the 6 orphans and records them into the shared SQLite ledger
+    task.max_delete_count = 20;
+    db.upsert_task(&task).await.unwrap();
+    let full_stats_ok = coord
+        .run_task_full_sync(&task.id, SyncTriggerMode::FullTree, false, false)
+        .await
+        .unwrap();
+    assert!(!full_stats_ok.circuit_breaker_triggered);
+    assert_eq!(full_stats_ok.strm_deleted, 6);
+    assert!(!show_dir.join("Ep11.strm").exists());
+    assert_eq!(coord.recent_task_delete_count(&task.id).await.unwrap(), 16);
+
+    coord.shutdown_log_writer().await;
+}

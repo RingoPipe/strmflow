@@ -83,6 +83,14 @@ describe('PrecisionPrimitives', () => {
     expect(screen.getByTestId('delivery-dot-matrix')).toBeInTheDocument();
     expect(screen.getByTestId('activity-pulse-strip')).toBeInTheDocument();
 
+    const capsule = screen.getByRole('img', { name: '健康分布' });
+    const segmentClasses = Array.from(capsule.children).map((el) => el.className);
+    expect(segmentClasses).toEqual([
+      expect.stringContaining('bg-indicator-good'),
+      expect.stringContaining('bg-indicator-warn'),
+      expect.stringContaining('bg-indicator-bad'),
+    ]);
+
     const results = await axe.run(container, {
       rules: { 'color-contrast': { enabled: false } },
     });
