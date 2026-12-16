@@ -122,6 +122,8 @@ export function useSaCleanupState({
   const [deleteOrgGroup, setDeleteOrgGroup] = useState(false);
   const [groupEmail, setGroupEmail] = useState('');
   const [orgGroupAdminId, setOrgGroupAdminId] = useState(() => defaultOrgGroupAdminId);
+  const orgGroupAdminIdRef = useRef(orgGroupAdminId);
+  orgGroupAdminIdRef.current = orgGroupAdminId;
   const [orgGroups, setOrgGroups] = useState<OrgGroupBrief[]>([]);
   const {
     loading: loadingOrgGroups,
@@ -151,17 +153,18 @@ export function useSaCleanupState({
     const validIds = new Set(oauthAccountIdsKey ? oauthAccountIdsKey.split('\0') : []);
     const transitionedFromEmpty = prevKey === '' && oauthAccountIdsKey !== '';
 
+    const currentOrgAdminId = orgGroupAdminIdRef.current;
+    if (currentOrgAdminId && !validIds.has(currentOrgAdminId)) {
+      cancelLoadOrgGroups();
+      setOrgGroups([]);
+    }
+
     setDriveAdminId((prev) => {
       if (prev) return validIds.has(prev) ? prev : defaultDriveAdminId;
       return transitionedFromEmpty ? defaultDriveAdminId : prev;
     });
     setOrgGroupAdminId((prev) => {
-      if (prev) {
-        if (validIds.has(prev)) return prev;
-        cancelLoadOrgGroups();
-        setOrgGroups([]);
-        return defaultOrgGroupAdminId;
-      }
+      if (prev) return validIds.has(prev) ? prev : defaultOrgGroupAdminId;
       return transitionedFromEmpty ? defaultOrgGroupAdminId : prev;
     });
     setGcpAccountId((prev) => {

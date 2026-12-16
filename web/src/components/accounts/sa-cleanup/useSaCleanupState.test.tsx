@@ -942,4 +942,68 @@ describe('useSaCleanupState', () => {
     );
     expect(result.current.selectedDriveIds).toEqual(['drv-extra']);
   });
+
+  it('cancels in-flight org group loading and clears orgGroups cleanly under React.StrictMode when selected admin is removed', async () => {
+    const consoleErrorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    let resolveGroups!: (
+      list: { email: string; name: string; direct_members_count?: number }[]
+    ) => void;
+    let capturedSignal: AbortSignal | undefined;
+    vi.spyOn(accountsApi, 'listOrgGroups').mockImplementation((_accId, opts) => {
+      capturedSignal = opts?.signal;
+      return new Promise((resolve) => {
+        resolveGroups = resolve;
+      });
+    });
+
+    function StrictWrapper({ children }: { children: React.ReactNode }) {
+      return (
+        <React.StrictMode>
+          <ConfirmProvider>{children}</ConfirmProvider>
+        </React.StrictMode>
+      );
+    }
+
+    const notify = vi.fn();
+    const { result, rerender } = renderHook(
+      (props: SaCleanupFlowProps) => useSaCleanupState(props),
+      {
+        wrapper: StrictWrapper,
+        initialProps: makePoolProps({ notify }),
+      }
+    );
+
+    act(() => {
+      result.current.setOrgGroups([{ email: 'existing@example.com', name: 'Existing' }]);
+    });
+
+    let loadPromise!: Promise<void>;
+    act(() => {
+      loadPromise = result.current.handleLoadOrgGroups('acc-org');
+    });
+    expect(result.current.loadingOrgGroups).toBe(true);
+    expect(capturedSignal?.aborted).toBe(false);
+
+    // Removing the currently selected org group admin cancels the request and clears groups
+    rerender(
+      makePoolProps({
+        notify,
+        accounts: [driveAdmin, gcpAdmin, sa1, sa2],
+      })
+    );
+
+    expect(capturedSignal?.aborted).toBe(true);
+    expect(result.current.orgGroupAdminId).toBe('');
+    expect(result.current.orgGroups).toEqual([]);
+    expect(result.current.loadingOrgGroups).toBe(false);
+
+    await act(async () => {
+      resolveGroups([{ email: 'stale@example.com', name: 'Stale' }]);
+      await loadPromise;
+    });
+
+    expect(result.current.orgGroups).toEqual([]);
+    expect(notify).not.toHaveBeenCalled();
+    expect(consoleErrorSpy).not.toHaveBeenCalled();
+  });
 });
