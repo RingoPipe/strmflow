@@ -155,14 +155,14 @@
     --surface-subtle: 34 36 42;
     --surface-elevated: 43 45 53;
 
-    /* Calibrated high-legibility off-white ladder (primary ~16:1, secondary ~8.7:1, muted >= 5.0:1) */
+    /* Calibrated high-legibility off-white ladder (primary ~16:1, secondary ~8.7:1, muted >= 4.99:1 on elevated) */
     --ink-primary: 235 236 240;
     --ink-secondary: 180 180 190;
-    --ink-muted: 146 146 158;
-    --ink-subtle: 146 146 158;
-    --surface-badge: 30 30 36;
+    --ink-muted: 154 155 168;
+    --ink-subtle: 154 155 168;
+    --surface-badge: 36 38 46;
     --ink-badge: 210 210 218;
-    --border-badge: 50 50 60;
+    --border-badge: 56 58 68;
 
     /* Desaturated semantic status tokens (WCAG 2.2 AA >= 4.5:1) */
     --ink-danger: 248 130 130;
@@ -196,7 +196,7 @@
     --btn-primary-fg: #ecfdf5;
     --btn-primary-border: rgba(52, 211, 153, 0.28);
     --workflow-canvas-bg: #0d1210;
-    --surface-terminal: 17 18 22;
+    --surface-terminal: 12 12 15;
     --surface-scrim: 0 0 0;
 
     /* Crisp hairline borders calibrated for dark surfaces */
@@ -218,8 +218,8 @@
     --hero-grid: rgba(255, 255, 255, 0.025);
 
     /* Skeleton shimmer colors */
-    --skeleton-base: #1b1b20;
-    --skeleton-highlight: #26262d;
+    --skeleton-base: #22242b;
+    --skeleton-highlight: #2d303a;
 
     /* Semantic control contrast tokens (WCAG 2.2 SC 1.4.11 >= 3:1) */
     --control-border: 118 118 130;
