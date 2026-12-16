@@ -1278,3 +1278,124 @@ async fn test_commit_cloud_transfer_batch_atomic_mutations_counts_and_paths() {
         4
     );
 }
+
+#[test]
+fn test_list_active_descendants_for_dirs_nested_trashed_cycles_and_single_reader() {
+    let tmp = TempDir::new().unwrap();
+    let db_full = Database::open(&tmp.path().join("descendants_batch.db")).unwrap();
+    let db = db_full.blocking();
+    let drive = sample_drive("drv_desc", "DescDrive");
+    let other_drive = sample_drive("drv_other", "OtherDrive");
+    db.upsert_drive(&drive).unwrap();
+    db.upsert_drive(&other_drive).unwrap();
+
+    let mut trashed_dir = sample_node("dir_trashed", "drv_desc", "dir_a", "TrashedDir", true);
+    trashed_dir.trashed = true;
+    let mut trashed_file = sample_node("file_trashed", "drv_desc", "dir_a", "old.mkv", false);
+    trashed_file.trashed = true;
+
+    let nodes = vec![
+        sample_node("dir_a", "drv_desc", "drv_desc", "A", true),
+        sample_node("dir_a1", "drv_desc", "dir_a", "A1", true),
+        sample_node("file_a1", "drv_desc", "dir_a1", "a1.mkv", false),
+        trashed_dir,
+        sample_node(
+            "file_under_trashed",
+            "drv_desc",
+            "dir_trashed",
+            "hidden.mkv",
+            false,
+        ),
+        trashed_file,
+        sample_node("dir_b", "drv_desc", "drv_desc", "B", true),
+        sample_node("file_b", "drv_desc", "dir_b", "b.mkv", false),
+        sample_node("dir_unrequested", "drv_desc", "drv_desc", "Other", true),
+        sample_node(
+            "file_unrequested",
+            "drv_desc",
+            "dir_unrequested",
+            "skip.mkv",
+            false,
+        ),
+        sample_node("cyc_1", "drv_desc", "dir_b", "Cyc1", true),
+        sample_node("cyc_2", "drv_desc", "cyc_1", "Cyc2", true),
+        sample_node("cyc_file", "drv_desc", "cyc_2", "loop.mkv", false),
+    ];
+    db.replace_drive_tree(&drive, &nodes).unwrap();
+    db.replace_drive_tree(
+        &other_drive,
+        &[sample_node(
+            "other_child",
+            "drv_other",
+            "dir_a",
+            "cross_drive.mkv",
+            false,
+        )],
+    )
+    .unwrap();
+
+    // Introduce a cycle cyc_1 -> cyc_2 -> cyc_back -> cyc_1.
+    {
+        let conn = db_full.lock_writer_raw();
+        conn.execute(
+            "INSERT INTO gd_nodes (id, drive_id, parent_id, name, mime_type, is_dir, size,
+                                   md5_checksum, modified_time, shortcut_target_id, shortcut_target_mime, trashed)
+             VALUES ('cyc_back', 'drv_desc', 'cyc_2', 'Back', 'application/vnd.google-apps.folder', 1, 0, '', 0, '', '', 0)",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "UPDATE gd_nodes SET parent_id = 'cyc_back' WHERE id = 'cyc_1'",
+            [],
+        )
+        .unwrap();
+    }
+
+    assert!(db
+        .list_active_descendants_for_dirs("drv_desc", &[])
+        .unwrap()
+        .is_empty());
+
+    // Hold READER_POOL_SIZE - 1 connections so only one reader remains available.
+    let _held_readers: Vec<_> = (0..(READER_POOL_SIZE - 1))
+        .map(|_| db.read_conn())
+        .collect();
+
+    let desc_ids: HashSet<String> = db
+        .list_active_descendants_for_dirs(
+            "drv_desc",
+            &[
+                "dir_a".to_string(),
+                "dir_b".to_string(),
+                "cyc_1".to_string(),
+            ],
+        )
+        .unwrap()
+        .into_iter()
+        .map(|n| n.id)
+        .collect();
+
+    let expected: HashSet<String> = [
+        "dir_a1", "file_a1", "file_b", "cyc_1", "cyc_2", "cyc_file", "cyc_back",
+    ]
+    .into_iter()
+    .map(String::from)
+    .collect();
+    assert_eq!(desc_ids, expected);
+
+    // Verify cached prepared statement path for list_direct_children_alive across repeated calls.
+    let first_direct: HashSet<String> = db
+        .list_direct_children_alive("drv_desc", "dir_a")
+        .unwrap()
+        .into_iter()
+        .map(|n| n.id)
+        .collect();
+    let second_direct: HashSet<String> = db
+        .list_direct_children_alive("drv_desc", "dir_a")
+        .unwrap()
+        .into_iter()
+        .map(|n| n.id)
+        .collect();
+    assert_eq!(first_direct, HashSet::from(["dir_a1".to_string()]));
+    assert_eq!(second_direct, first_direct);
+}

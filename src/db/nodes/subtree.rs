@@ -318,7 +318,7 @@ impl BlockingReadDb {
         parent_id: &str,
     ) -> Result<Vec<CloudNode>> {
         let conn = self.read_conn();
-        let mut stmt = conn.prepare(
+        let mut stmt = conn.prepare_cached(
             "SELECT id, drive_id, parent_id, name, mime_type, is_dir, size,
                     md5_checksum, modified_time, shortcut_target_id, shortcut_target_mime, trashed
              FROM gd_nodes
@@ -330,6 +330,18 @@ impl BlockingReadDb {
             out.push(r?);
         }
         Ok(out)
+    }
+
+    pub fn list_active_descendants_for_dirs(
+        &self,
+        drive_id: &str,
+        dir_ids: &[String],
+    ) -> Result<Vec<CloudNode>> {
+        if dir_ids.is_empty() {
+            return Ok(Vec::new());
+        }
+        let conn = self.read_conn();
+        query_active_descendants_for_dirs(&conn, drive_id, dir_ids)
     }
 
     #[allow(dead_code)]
