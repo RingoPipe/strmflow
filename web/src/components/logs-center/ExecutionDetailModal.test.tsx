@@ -139,7 +139,8 @@ describe('ExecutionDetailModal', () => {
     expect(within(dialog).getByText('Movies/Dune/pack.iso')).toBeInTheDocument();
     expect(within(dialog).getByText('2.00 GB > 100 MB')).toBeInTheDocument();
     expect(within(dialog).getByText('[跳过超大元数据] Movies/Dune/poster.png')).toHaveClass(
-      'text-amber-300'
+      'text-amber-700',
+      'dark:text-amber-300'
     );
   });
 });
