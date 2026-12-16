@@ -67,7 +67,7 @@ function makeParams(overrides: Partial<UseTaskEditorParams> = {}): UseTaskEditor
 }
 
 describe('useTaskEditor', () => {
-  it('initializes drafts for create, edit (with legacy mapping backfill), clone, and presetDraft', () => {
+  it('initializes drafts for create, edit (preserving empty legacy mappings), clone, and presetDraft', () => {
     const params = makeParams();
     const { result, rerender } = renderHook((props: UseTaskEditorParams) => useTaskEditor(props), {
       initialProps: params,
@@ -84,7 +84,7 @@ describe('useTaskEditor', () => {
     expect(result.current.editing?.drive_id).toBe('drv-1');
     expect(result.current.editing?.strm_output_dir).toBe('/data/strm');
 
-    // openEditTask clones deeply and keeps synthesized local_mount_path empty for legacy tasks
+    // openEditTask clones deeply and preserves empty folder_mappings for legacy tasks
     const legacyTask = makeTask({
       id: 'task-legacy',
       name: 'Legacy',
@@ -99,14 +99,7 @@ describe('useTaskEditor', () => {
     });
     expect(result.current.editTab).toBe('dirs');
     expect(result.current.editing).not.toBe(legacyTask);
-    expect(result.current.editing?.folder_mappings).toEqual([
-      {
-        cloud_path: '/Legacy',
-        cloud_folder_id: 'fld-legacy',
-        strm_sub_dir: '',
-        local_mount_path: '',
-      },
-    ]);
+    expect(result.current.editing?.folder_mappings).toEqual([]);
 
     // openCloneTask clears id and appends _copy
     act(() => {
@@ -287,6 +280,54 @@ describe('useTaskEditor', () => {
     });
     expect(result.current.editing).not.toBeNull();
     expect(params.notify).toHaveBeenCalledWith('error', expect.stringContaining('output dir'));
+  });
+
+  it('preserves empty folder_mappings when saving unrelated edits on a legacy task', async () => {
+    const legacyTask = makeTask({
+      id: 'task-legacy',
+      name: 'Anime Legacy',
+      folder_mappings: [],
+      cloud_monitor_path: '/EMBY/EMBY/Anime',
+      cloud_monitor_folder_id: 'fld-anime',
+      local_mount_root: '/Y/Anime',
+      poll_interval_seconds: 60,
+    });
+    const params = makeParams({ tasks: [legacyTask] });
+    const calls = installFetchRouter({
+      'PUT /api/tasks/task-legacy': (req) => req.body,
+    });
+
+    const { result } = renderHook(() => useTaskEditor(params));
+
+    act(() => {
+      result.current.openEditTask(legacyTask);
+    });
+    expect(result.current.editing?.folder_mappings).toEqual([]);
+
+    act(() => {
+      result.current.setEditing({
+        ...result.current.editing!,
+        name: 'Anime Legacy Updated',
+        poll_interval_seconds: 120,
+        local_mount_root: '/Z/Anime',
+      });
+    });
+
+    await act(async () => {
+      await result.current.saveEditing();
+    });
+
+    expect(calls).toHaveLength(1);
+    expect(calls[0].method).toBe('PUT');
+    expect(calls[0].url).toBe('/api/tasks/task-legacy');
+    expect(calls[0].body).toMatchObject({
+      id: 'task-legacy',
+      name: 'Anime Legacy Updated',
+      poll_interval_seconds: 120,
+      local_mount_root: '/Z/Anime',
+      cloud_monitor_path: '/EMBY/EMBY/Anime',
+      folder_mappings: [],
+    });
   });
 
   it('runs tasks asynchronously across modes, reports duplicate skips, resolves pickerDrive, and cleans up on errors', async () => {
