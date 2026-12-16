@@ -90,6 +90,7 @@ function makeController(overrides: Partial<SaCleanupController> = {}): SaCleanup
     setGroupEmail: vi.fn(),
     orgGroupAdminId: '',
     setOrgGroupAdminId: vi.fn(),
+    handleOrgGroupAdminChange: vi.fn(),
     orgGroups: [],
     setOrgGroups: vi.fn(),
     loadingOrgGroups: false,

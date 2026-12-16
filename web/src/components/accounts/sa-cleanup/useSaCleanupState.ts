@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { accountsApi } from '../../../api/accounts';
+import { useAbortableRequest } from '../../../hooks/useAbortableRequest';
 import type {
   AccountPool,
   ActiveJob,
@@ -82,7 +83,23 @@ export function useSaCleanupState({
         : rwAdminAccounts[0]?.id || oauthAccounts[0]?.id || '',
     [isPoolMode, accounts, rwAdminAccounts, oauthAccounts]
   );
+  const defaultOrgGroupAdminId = useMemo(() => orgGroupAccounts[0]?.id || '', [orgGroupAccounts]);
+  const defaultGcpAccountId = useMemo(
+    () =>
+      isPoolMode ? gcpAccounts[0]?.id || '' : gcpAccounts[0]?.id || oauthAccounts[0]?.id || '',
+    [isPoolMode, gcpAccounts, oauthAccounts]
+  );
   const sharedDrives = useMemo(() => filterSharedDrives(drives, isPoolMode), [drives, isPoolMode]);
+
+  const oauthAccountIdsKey = useMemo(
+    () => oauthAccounts.map((a) => a.id).join('\0'),
+    [oauthAccounts]
+  );
+  const sharedDriveIdsKey = useMemo(
+    () => sharedDrives.map((d) => d.drive_id).join('\0'),
+    [sharedDrives]
+  );
+  const selectedSaIdsKey = useMemo(() => selectedSas.map((s) => s.id).join('\0'), [selectedSas]);
 
   const affectedPools = useMemo(() => {
     if (isPoolMode) return [];
@@ -104,15 +121,17 @@ export function useSaCleanupState({
   const [removeOrgMembers, setRemoveOrgMembers] = useState(false);
   const [deleteOrgGroup, setDeleteOrgGroup] = useState(false);
   const [groupEmail, setGroupEmail] = useState('');
-  const [orgGroupAdminId, setOrgGroupAdminId] = useState(() => orgGroupAccounts[0]?.id || '');
+  const [orgGroupAdminId, setOrgGroupAdminId] = useState(() => defaultOrgGroupAdminId);
   const [orgGroups, setOrgGroups] = useState<OrgGroupBrief[]>([]);
-  const [loadingOrgGroups, setLoadingOrgGroups] = useState(false);
+  const {
+    loading: loadingOrgGroups,
+    run: runLoadOrgGroups,
+    cancel: cancelLoadOrgGroups,
+  } = useAbortableRequest();
   const [freeGroups, setFreeGroups] = useState<FreeGroupItem[]>([]);
   const [freeGroupsError, setFreeGroupsError] = useState<string | null>(null);
   const [deleteGcpSas, setDeleteGcpSas] = useState(!isPoolMode);
-  const [gcpAccountId, setGcpAccountId] = useState(() =>
-    isPoolMode ? gcpAccounts[0]?.id || '' : gcpAccounts[0]?.id || oauthAccounts[0]?.id || ''
-  );
+  const [gcpAccountId, setGcpAccountId] = useState(() => defaultGcpAccountId);
   const [deleteLocalSas, setDeleteLocalSas] = useState(!isPoolMode);
   const [deletePool, setDeletePool] = useState(false);
 
@@ -120,6 +139,80 @@ export function useSaCleanupState({
   const [report, setReport] = useState<SaCleanupReport | null>(null);
   const resultRef = useRef<HTMLDivElement | null>(null);
   const scrollTimerRef = useRef<number | null>(null);
+  const prevOauthIdsKeyRef = useRef(oauthAccountIdsKey);
+  const prevSharedDriveIdsKeyRef = useRef(sharedDriveIdsKey);
+  const prevPoolIdRef = useRef(pool?.id);
+  const prevSelectedSaIdsKeyRef = useRef(selectedSaIdsKey);
+
+  // Reconcile account selections when the accounts prop changes
+  useEffect(() => {
+    const prevKey = prevOauthIdsKeyRef.current;
+    prevOauthIdsKeyRef.current = oauthAccountIdsKey;
+    const validIds = new Set(oauthAccountIdsKey ? oauthAccountIdsKey.split('\0') : []);
+    const transitionedFromEmpty = prevKey === '' && oauthAccountIdsKey !== '';
+
+    setDriveAdminId((prev) => {
+      if (prev) return validIds.has(prev) ? prev : defaultDriveAdminId;
+      return transitionedFromEmpty ? defaultDriveAdminId : prev;
+    });
+    setOrgGroupAdminId((prev) => {
+      if (prev) {
+        if (validIds.has(prev)) return prev;
+        cancelLoadOrgGroups();
+        setOrgGroups([]);
+        return defaultOrgGroupAdminId;
+      }
+      return transitionedFromEmpty ? defaultOrgGroupAdminId : prev;
+    });
+    setGcpAccountId((prev) => {
+      if (prev) return validIds.has(prev) ? prev : defaultGcpAccountId;
+      return transitionedFromEmpty ? defaultGcpAccountId : prev;
+    });
+  }, [
+    oauthAccountIdsKey,
+    defaultDriveAdminId,
+    defaultOrgGroupAdminId,
+    defaultGcpAccountId,
+    cancelLoadOrgGroups,
+  ]);
+
+  // Reconcile selected drives and report when pool, selected SAs, or drives change
+  useEffect(() => {
+    const poolChanged = isPoolMode && prevPoolIdRef.current !== pool?.id;
+    const selectedSasChanged = !isPoolMode && prevSelectedSaIdsKeyRef.current !== selectedSaIdsKey;
+    const prevDriveKey = prevSharedDriveIdsKeyRef.current;
+
+    prevPoolIdRef.current = pool?.id;
+    prevSelectedSaIdsKeyRef.current = selectedSaIdsKey;
+    prevSharedDriveIdsKeyRef.current = sharedDriveIdsKey;
+
+    if (poolChanged) {
+      setSelectedDriveIds(initialDriveIds);
+      setReport(null);
+      return;
+    }
+
+    if (selectedSasChanged) {
+      setReport(null);
+    }
+
+    const validDriveIds = new Set(sharedDriveIdsKey ? sharedDriveIdsKey.split('\0') : []);
+    const transitionedFromEmpty = prevDriveKey === '' && sharedDriveIdsKey !== '';
+
+    setSelectedDriveIds((prev) => {
+      if (prev.length === 0) {
+        return transitionedFromEmpty ? initialDriveIds : prev;
+      }
+      const next = prev.filter((id) => validDriveIds.has(id));
+      if (next.length === 0) {
+        return initialDriveIds;
+      }
+      if (next.length === prev.length) {
+        return prev;
+      }
+      return next;
+    });
+  }, [isPoolMode, pool?.id, selectedSaIdsKey, sharedDriveIdsKey, initialDriveIds]);
 
   const clearScrollTimer = useCallback(() => {
     if (scrollTimerRef.current !== null) {
@@ -196,25 +289,34 @@ export function useSaCleanupState({
     [selectedSas]
   );
 
+  const handleOrgGroupAdminChange = useCallback(
+    (nextAdminId: string) => {
+      cancelLoadOrgGroups();
+      setOrgGroupAdminId(nextAdminId);
+      setOrgGroups([]);
+      setReport(null);
+    },
+    [cancelLoadOrgGroups]
+  );
+
   const handleLoadOrgGroups = async (accId: string) => {
     if (!accId) {
       notify('error', '请先选择域名群组管理员账号');
       return;
     }
-    setLoadingOrgGroups(true);
-    try {
-      const list = await accountsApi.listOrgGroups(accId);
-      setOrgGroups(list);
-      if (list.length === 0) {
-        notify('info', '该域名下暂未查询到现有群组（可在批量授权模式一中直接自动创建）');
-      } else {
-        notify('success', `已读取 ${list.length} 个域名群组`);
-      }
-    } catch (e: unknown) {
-      notify('error', getErrorMessage(e, '读取域名群组失败'));
-    } finally {
-      setLoadingOrgGroups(false);
-    }
+    await runLoadOrgGroups((signal) => accountsApi.listOrgGroups(accId, { signal }), {
+      onSuccess: (list) => {
+        setOrgGroups(list);
+        if (list.length === 0) {
+          notify('info', '该域名下暂未查询到现有群组（可在批量授权模式一中直接自动创建）');
+        } else {
+          notify('success', `已读取 ${list.length} 个域名群组`);
+        }
+      },
+      onError: (e) => {
+        notify('error', getErrorMessage(e, '读取域名群组失败'));
+      },
+    });
   };
 
   const runPoolCleanup = async (dryRun: boolean) => {
@@ -414,6 +516,7 @@ export function useSaCleanupState({
     setGroupEmail,
     orgGroupAdminId,
     setOrgGroupAdminId,
+    handleOrgGroupAdminChange,
     orgGroups,
     setOrgGroups,
     loadingOrgGroups,

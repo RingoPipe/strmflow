@@ -30,9 +30,8 @@ export function PoolCleanupView({ ctrl }: { ctrl: SaCleanupController }) {
     groupEmail,
     setGroupEmail,
     orgGroupAdminId,
-    setOrgGroupAdminId,
+    handleOrgGroupAdminChange,
     orgGroups,
-    setOrgGroups,
     loadingOrgGroups,
     deleteGcpSas,
     setDeleteGcpSas,
@@ -130,11 +129,7 @@ export function PoolCleanupView({ ctrl }: { ctrl: SaCleanupController }) {
                   <div className="flex gap-2">
                     <FieldSelect
                       value={orgGroupAdminId}
-                      onChange={(e) => {
-                        setOrgGroupAdminId(e.target.value);
-                        setOrgGroups([]);
-                        setReport(null);
-                      }}
+                      onChange={(e) => handleOrgGroupAdminChange(e.target.value)}
                       className={selectCls}
                     >
                       <option value="">-- 可选：域名群组管理员账号 --</option>
