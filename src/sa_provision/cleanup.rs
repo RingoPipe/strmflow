@@ -17,6 +17,45 @@ struct CleanupJobCtx<'a> {
     ctrl: Option<&'a Arc<JobControl>>,
 }
 
+#[derive(Default)]
+struct CleanupFailureTracker {
+    blocked_account_emails: HashSet<String>,
+    block_all_local_sas: bool,
+    block_pool_deletion: bool,
+}
+
+impl CleanupFailureTracker {
+    fn block_email(&mut self, email: &str) {
+        let normalized = email.trim().to_lowercase();
+        if !normalized.is_empty() {
+            self.blocked_account_emails.insert(normalized);
+        }
+        self.block_pool_deletion = true;
+    }
+
+    fn block_all_accounts(&mut self) {
+        self.block_all_local_sas = true;
+        self.block_pool_deletion = true;
+    }
+
+    fn block_pool(&mut self) {
+        self.block_pool_deletion = true;
+    }
+
+    fn is_email_blocked(&self, email: &str) -> bool {
+        self.block_all_local_sas
+            || self
+                .blocked_account_emails
+                .contains(&email.trim().to_lowercase())
+    }
+
+    fn blocks_pool_deletion(&self) -> bool {
+        self.block_pool_deletion
+            || self.block_all_local_sas
+            || !self.blocked_account_emails.is_empty()
+    }
+}
+
 impl CleanupJobCtx<'_> {
     async fn is_cancelled(&self) -> bool {
         if let Some(c) = self.ctrl {
@@ -110,6 +149,8 @@ impl SaProvisionService {
             ctrl: ctrl.as_ref(),
         };
 
+        let mut failure_tracker = CleanupFailureTracker::default();
+
         // Stage 1: Shared Drive Permission Revoke
         if req.revoke_drive_permissions {
             self.cleanup_stage_1_revoke_drives(
@@ -119,6 +160,7 @@ impl SaProvisionService {
                 &target_sa_accounts,
                 &target_sa_emails_lower,
                 &ctx,
+                &mut failure_tracker,
                 &mut report,
             )
             .await?;
@@ -135,6 +177,7 @@ impl SaProvisionService {
                 target_sa_accounts.len(),
                 &target_sa_emails_lower,
                 &ctx,
+                &mut failure_tracker,
                 &mut report,
             )
             .await?;
@@ -142,8 +185,14 @@ impl SaProvisionService {
 
         // Stage 3: GCP Cloud SA Deletion (keeps GCP Project)
         if !report.cancelled && req.delete_gcp_sas {
-            self.cleanup_stage_3_gcp_sas(req, &target_sa_accounts, &ctx, &mut report)
-                .await?;
+            self.cleanup_stage_3_gcp_sas(
+                req,
+                &target_sa_accounts,
+                &ctx,
+                &mut failure_tracker,
+                &mut report,
+            )
+            .await?;
         }
 
         // Stage 4: Local StrmFlow Record Cleanup
@@ -153,6 +202,7 @@ impl SaProvisionService {
                 pool_opt.as_ref(),
                 is_individual_sa_mode,
                 &target_sa_accounts,
+                &failure_tracker,
                 &mut report,
             )
             .await?;
@@ -249,8 +299,10 @@ impl SaProvisionService {
         target_sa_accounts: &[GoogleAccount],
         target_sa_emails_lower: &HashSet<String>,
         ctx: &CleanupJobCtx<'_>,
+        failure_tracker: &mut CleanupFailureTracker,
         report: &mut SaCleanupReport,
     ) -> Result<()> {
+        let errors_before = report.errors.len();
         let admin_acc = self
             .db
             .get_account(req.drive_admin_account_id.trim())
@@ -302,16 +354,20 @@ impl SaProvisionService {
                 &admin_acc,
                 drv,
                 &drive_targets,
+                ge_trimmed,
+                is_individual_sa_mode,
                 req.dry_run,
                 ctx,
+                failure_tracker,
                 report,
             )
             .await;
         }
 
+        let stage_ok = report.errors.len() == errors_before;
         report.steps.push(SaProvisionStepLog {
             stage: "drive_revoke".into(),
-            ok: true,
+            ok: stage_ok,
             message: if req.dry_run {
                 format!(
                     "共享盘权限预览：共匹配 {} 条待收回权限",
@@ -345,13 +401,17 @@ impl SaProvisionService {
         Ok(())
     }
 
+    #[allow(clippy::too_many_arguments)]
     async fn cleanup_revoke_single_drive(
         &self,
         admin_acc: &GoogleAccount,
         drv: &DriveRecord,
         drive_targets: &HashSet<String>,
+        ge_trimmed: &str,
+        is_individual_sa_mode: bool,
         dry_run: bool,
         ctx: &CleanupJobCtx<'_>,
+        failure_tracker: &mut CleanupFailureTracker,
         report: &mut SaCleanupReport,
     ) {
         let perms = match self
@@ -361,6 +421,7 @@ impl SaProvisionService {
         {
             Ok(p) => p,
             Err(e) => {
+                failure_tracker.block_all_accounts();
                 report
                     .errors
                     .push(format!("获取网盘「{}」成员列表失败: {}", drv.drive_name, e));
@@ -370,7 +431,17 @@ impl SaProvisionService {
         let matched = GoogleDriveHub::match_permissions_for_revoke(&perms, drive_targets);
         for perm in matched {
             if !self
-                .cleanup_revoke_single_permission(admin_acc, drv, perm, dry_run, ctx, report)
+                .cleanup_revoke_single_permission(
+                    admin_acc,
+                    drv,
+                    perm,
+                    ge_trimmed,
+                    is_individual_sa_mode,
+                    dry_run,
+                    ctx,
+                    failure_tracker,
+                    report,
+                )
                 .await
             {
                 break;
@@ -378,13 +449,17 @@ impl SaProvisionService {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     async fn cleanup_revoke_single_permission(
         &self,
         admin_acc: &GoogleAccount,
         drv: &DriveRecord,
         perm: DrivePermissionBrief,
+        ge_trimmed: &str,
+        is_individual_sa_mode: bool,
         dry_run: bool,
         ctx: &CleanupJobCtx<'_>,
+        failure_tracker: &mut CleanupFailureTracker,
         report: &mut SaCleanupReport,
     ) -> bool {
         report.drive_matched += 1;
@@ -424,6 +499,15 @@ impl SaProvisionService {
                 });
             }
             Err(e) => {
+                let is_shared_group = !ge_trimmed.is_empty()
+                    && !is_individual_sa_mode
+                    && (perm.perm_type.eq_ignore_ascii_case("group")
+                        || perm.email_address.trim().eq_ignore_ascii_case(ge_trimmed));
+                if is_shared_group {
+                    failure_tracker.block_all_accounts();
+                } else {
+                    failure_tracker.block_email(&perm.email_address);
+                }
                 let emsg = e.to_string();
                 report.errors.push(format!(
                     "从「{}」收回 {} 失败: {}",
@@ -457,6 +541,7 @@ impl SaProvisionService {
         target_sa_count: usize,
         target_sa_emails_lower: &HashSet<String>,
         ctx: &CleanupJobCtx<'_>,
+        failure_tracker: &mut CleanupFailureTracker,
         report: &mut SaCleanupReport,
     ) -> Result<()> {
         if ge_trimmed.is_empty() {
@@ -494,18 +579,27 @@ impl SaProvisionService {
                 target_sa_emails_lower,
                 req.dry_run,
                 ctx,
+                failure_tracker,
                 report,
             )
             .await;
         }
 
         if !report.cancelled && req.delete_org_group && !is_individual_sa_mode {
-            self.cleanup_delete_org_group(&org_acc, ge_trimmed, req.dry_run, ctx, report)
-                .await;
+            self.cleanup_delete_org_group(
+                &org_acc,
+                ge_trimmed,
+                req.dry_run,
+                ctx,
+                failure_tracker,
+                report,
+            )
+            .await;
         }
         Ok(())
     }
 
+    #[allow(clippy::too_many_arguments)]
     async fn cleanup_remove_org_group_members(
         &self,
         org_acc: &GoogleAccount,
@@ -513,8 +607,10 @@ impl SaProvisionService {
         target_sa_emails_lower: &HashSet<String>,
         dry_run: bool,
         ctx: &CleanupJobCtx<'_>,
+        failure_tracker: &mut CleanupFailureTracker,
         report: &mut SaCleanupReport,
     ) {
+        let errors_before = report.errors.len();
         ctx.update_progress(
             self,
             format!("阶段 2 · 查询域名群组 {} 成员列表...", ge_trimmed),
@@ -528,6 +624,7 @@ impl SaProvisionService {
         {
             Ok(m) => m,
             Err(e) => {
+                failure_tracker.block_all_accounts();
                 let msg = format!("查询域名群组 {} 成员失败: {}", ge_trimmed, e);
                 report.errors.push(msg.clone());
                 report.steps.push(SaProvisionStepLog {
@@ -584,6 +681,7 @@ impl SaProvisionService {
                     });
                 }
                 Err(e) => {
+                    failure_tracker.block_email(mem);
                     let emsg = e.to_string();
                     report
                         .errors
@@ -599,9 +697,10 @@ impl SaProvisionService {
             gentle_throttle_sleep(400, 150).await;
         }
 
+        let stage_ok = report.errors.len() == errors_before;
         report.steps.push(SaProvisionStepLog {
             stage: "org_group_members".into(),
-            ok: true,
+            ok: stage_ok,
             message: if dry_run {
                 format!(
                     "域名群组 {} 成员预览：匹配到 {} 个池内 SA 待移出",
@@ -622,6 +721,7 @@ impl SaProvisionService {
         ge_trimmed: &str,
         dry_run: bool,
         ctx: &CleanupJobCtx<'_>,
+        failure_tracker: &mut CleanupFailureTracker,
         report: &mut SaCleanupReport,
     ) {
         report.org_group_will_delete = true;
@@ -650,6 +750,7 @@ impl SaProvisionService {
                 });
             }
             Err(e) => {
+                failure_tracker.block_pool();
                 let msg = format!("删除域名群组 {} 失败: {}", ge_trimmed, e);
                 report.errors.push(msg.clone());
                 report.steps.push(SaProvisionStepLog {
@@ -668,8 +769,10 @@ impl SaProvisionService {
         req: &SaCleanupReq,
         target_sa_accounts: &[GoogleAccount],
         ctx: &CleanupJobCtx<'_>,
+        failure_tracker: &mut CleanupFailureTracker,
         report: &mut SaCleanupReport,
     ) -> Result<()> {
+        let errors_before = report.errors.len();
         let gcp_acc = self
             .db
             .get_account(req.gcp_account_id.trim())
@@ -679,8 +782,10 @@ impl SaProvisionService {
             bail!("阶段 3（GCP 云端 SA 清理）未找到任何目标 Service Account");
         }
 
-        let by_project = Self::group_user_managed_sas_by_project(target_sa_accounts, report);
-        let mut existing_by_project: HashMap<String, HashSet<String>> = HashMap::new();
+        let by_project =
+            Self::group_user_managed_sas_by_project(target_sa_accounts, failure_tracker, report);
+        let mut existing_by_project: HashMap<String, Result<HashSet<String>, String>> =
+            HashMap::new();
         for pid in by_project.keys() {
             match self
                 .gdrive
@@ -690,13 +795,15 @@ impl SaProvisionService {
                 Ok(list) => {
                     existing_by_project.insert(
                         pid.clone(),
-                        list.into_iter().map(|s| s.trim().to_lowercase()).collect(),
+                        Ok(list.into_iter().map(|s| s.trim().to_lowercase()).collect()),
                     );
                 }
                 Err(e) => {
+                    let emsg = e.to_string();
                     report
                         .errors
-                        .push(format!("查询 GCP 项目 {} 内 SA 列表失败: {}", pid, e));
+                        .push(format!("查询 GCP 项目 {} 内 SA 列表失败: {}", pid, emsg));
+                    existing_by_project.insert(pid.clone(), Err(emsg));
                 }
             }
         }
@@ -704,26 +811,52 @@ impl SaProvisionService {
         let total_gcp_targets: usize = by_project.values().map(|v| v.len()).sum();
         let mut done_gcp = 0usize;
         for (pid, emails) in by_project {
-            let cloud_set = existing_by_project.get(&pid);
-            for em in emails {
-                let exists = cloud_set
-                    .map(|s| s.contains(&em.to_lowercase()))
-                    .unwrap_or(false);
-                if !self
-                    .cleanup_delete_single_gcp_sa(
-                        &gcp_acc,
-                        &pid,
-                        em,
-                        exists,
-                        req.dry_run,
-                        total_gcp_targets,
-                        &mut done_gcp,
-                        ctx,
-                        report,
-                    )
-                    .await
-                {
-                    break;
+            match existing_by_project.get(&pid) {
+                Some(Ok(cloud_set)) => {
+                    for em in emails {
+                        let exists = cloud_set.contains(&em.to_lowercase());
+                        if !self
+                            .cleanup_delete_single_gcp_sa(
+                                &gcp_acc,
+                                &pid,
+                                em,
+                                exists,
+                                req.dry_run,
+                                total_gcp_targets,
+                                &mut done_gcp,
+                                ctx,
+                                failure_tracker,
+                                report,
+                            )
+                            .await
+                        {
+                            break;
+                        }
+                    }
+                }
+                Some(Err(list_err)) => {
+                    for em in emails {
+                        failure_tracker.block_email(&em);
+                        report.gcp_sas.push(GcpSaCleanupItem {
+                            project_id: pid.clone(),
+                            sa_email: em,
+                            exists_in_gcp: true,
+                            deleted: false,
+                            error: format!("查询项目 SA 列表失败，云端状态未知: {}", list_err),
+                        });
+                    }
+                }
+                None => {
+                    for em in emails {
+                        failure_tracker.block_email(&em);
+                        report.gcp_sas.push(GcpSaCleanupItem {
+                            project_id: pid.clone(),
+                            sa_email: em,
+                            exists_in_gcp: true,
+                            deleted: false,
+                            error: "未能获取项目 SA 列表，云端状态未知".into(),
+                        });
+                    }
                 }
             }
             if report.cancelled {
@@ -731,9 +864,10 @@ impl SaProvisionService {
             }
         }
 
+        let stage_ok = report.errors.len() == errors_before;
         report.steps.push(SaProvisionStepLog {
             stage: "gcp_sa_delete".into(),
-            ok: true,
+            ok: stage_ok,
             message: if req.dry_run {
                 format!(
                     "GCP 云端 SA 预览：确认云端存在 {} 个待删除 SA（保留 GCP 项目本身不动）",
@@ -751,12 +885,14 @@ impl SaProvisionService {
 
     fn group_user_managed_sas_by_project(
         target_sa_accounts: &[GoogleAccount],
+        failure_tracker: &mut CleanupFailureTracker,
         report: &mut SaCleanupReport,
     ) -> HashMap<String, Vec<String>> {
         let mut by_project: HashMap<String, Vec<String>> = HashMap::new();
         for acc in target_sa_accounts {
             let em = acc.email.trim().to_string();
             if !GoogleDriveHub::is_user_managed_sa_email(&em) {
+                failure_tracker.block_email(&em);
                 report.errors.push(format!(
                     "安全跳过非用户自建 SA（{}），避免误删 Google 系统账号",
                     em
@@ -768,6 +904,7 @@ impl SaProvisionService {
             } else if let Some(inferred) = GoogleDriveHub::extract_gcp_project_from_sa_email(&em) {
                 inferred
             } else {
+                failure_tracker.block_email(&em);
                 report
                     .errors
                     .push(format!("无法推断 SA {} 所属的 GCP 项目 ID，已跳过", em));
@@ -789,6 +926,7 @@ impl SaProvisionService {
         total_gcp_targets: usize,
         done_gcp: &mut usize,
         ctx: &CleanupJobCtx<'_>,
+        failure_tracker: &mut CleanupFailureTracker,
         report: &mut SaCleanupReport,
     ) -> bool {
         if exists {
@@ -835,6 +973,7 @@ impl SaProvisionService {
                 });
             }
             Err(e) => {
+                failure_tracker.block_email(&em);
                 let emsg = e.to_string();
                 report
                     .errors
@@ -860,6 +999,7 @@ impl SaProvisionService {
         pool_opt: Option<&AccountPool>,
         is_individual_sa_mode: bool,
         target_sa_accounts: &[GoogleAccount],
+        failure_tracker: &CleanupFailureTracker,
         report: &mut SaCleanupReport,
     ) -> Result<()> {
         let (all_pools, all_drives) = self
@@ -868,16 +1008,7 @@ impl SaProvisionService {
             .await?;
         let target_pid = req.pool_id.trim();
 
-        if req.delete_pool && pool_opt.is_some() && !is_individual_sa_mode {
-            report.pool_will_delete = true;
-            report.unbound_drives = all_drives
-                .iter()
-                .filter(|d| d.pool_id == target_pid)
-                .map(|d| d.drive_name.clone())
-                .collect();
-        }
-
-        if req.delete_local_sas {
+        let (retained_blocked, local_delete_failed) = if req.delete_local_sas {
             self.cleanup_local_sa_accounts(
                 target_pid,
                 req.dry_run,
@@ -885,40 +1016,81 @@ impl SaProvisionService {
                 target_sa_accounts,
                 &all_pools,
                 &all_drives,
+                failure_tracker,
                 report,
             )
-            .await;
-        }
+            .await
+        } else {
+            (0, false)
+        };
 
-        if !req.dry_run && report.pool_will_delete {
-            match self.db.delete_pool(target_pid).await {
-                Ok(()) => report.pool_deleted = true,
-                Err(e) => report.errors.push(format!("删除本地号池失败: {}", e)),
+        let pool_blocked =
+            failure_tracker.blocks_pool_deletion() || retained_blocked > 0 || local_delete_failed;
+        let mut pool_skipped_due_to_upstream = false;
+        if req.delete_pool && pool_opt.is_some() && !is_individual_sa_mode {
+            if pool_blocked {
+                pool_skipped_due_to_upstream = true;
+            } else {
+                report.pool_will_delete = true;
+                report.unbound_drives = all_drives
+                    .iter()
+                    .filter(|d| d.pool_id == target_pid)
+                    .map(|d| d.drive_name.clone())
+                    .collect();
             }
         }
 
+        let mut pool_delete_failed = false;
+        if !req.dry_run && report.pool_will_delete {
+            match self.db.delete_pool(target_pid).await {
+                Ok(()) => report.pool_deleted = true,
+                Err(e) => {
+                    pool_delete_failed = true;
+                    report.errors.push(format!("删除本地号池失败: {}", e));
+                }
+            }
+        }
+
+        let skipped_due_to_upstream = retained_blocked > 0 || pool_skipped_due_to_upstream;
+        let stage_ok = !local_delete_failed && !pool_delete_failed && !skipped_due_to_upstream;
+        let upstream_note = if skipped_due_to_upstream {
+            format!(
+                "（因前置云端清理失败，已保留 {} 个本地 SA{}）",
+                retained_blocked,
+                if pool_skipped_due_to_upstream {
+                    "并跳过删除该号池"
+                } else {
+                    ""
+                }
+            )
+        } else {
+            String::new()
+        };
+
         report.steps.push(SaProvisionStepLog {
             stage: "local_cleanup".into(),
-            ok: true,
+            ok: stage_ok,
             message: if req.dry_run {
                 format!(
-                    "本地清理预览：待删本地 SA {} 个{}（已自动跳过被其他号池或网盘主账号引用的记录）",
+                    "本地清理预览：待删本地 SA {} 个{}（已自动跳过被其他号池或网盘主账号引用的记录）{}",
                     report.local_sas_matched,
                     if report.pool_will_delete {
                         " + 删除该号池"
                     } else {
                         ""
-                    }
+                    },
+                    upstream_note
                 )
             } else {
                 format!(
-                    "本地清理完成：已删本地 SA {} 个{}",
+                    "本地清理完成：已删本地 SA {} 个{}{}",
                     report.local_sas_deleted,
                     if report.pool_deleted {
                         " + 已删除该号池"
                     } else {
                         ""
-                    }
+                    },
+                    upstream_note
                 )
             },
         });
@@ -934,8 +1106,9 @@ impl SaProvisionService {
         target_sa_accounts: &[GoogleAccount],
         all_pools: &[AccountPool],
         all_drives: &[DriveRecord],
+        failure_tracker: &CleanupFailureTracker,
         report: &mut SaCleanupReport,
-    ) {
+    ) -> (usize, bool) {
         let other_pool_members: HashSet<String> = all_pools
             .iter()
             .filter(|p| p.id != target_pid)
@@ -954,13 +1127,18 @@ impl SaProvisionService {
 
         let mut targets: HashSet<String> = HashSet::new();
         let mut items: Vec<LocalSaCleanupItem> = Vec::with_capacity(target_sa_accounts.len());
+        let mut retained_blocked = 0usize;
         for acc in target_sa_accounts {
             // When cleaning a whole pool, skip SAs shared with OTHER pools.
             // When the user explicitly selected individual SA account_ids (no pool_id),
             // delete them and cascade-unlink from all pools via cleanup_delete_accounts_tx.
             let shared = !is_individual_sa_mode && other_pool_members.contains(&acc.id);
             let is_primary = primary_drive_accounts.contains(&acc.id);
-            let will_delete = !shared && !is_primary;
+            let blocked = failure_tracker.is_email_blocked(&acc.email);
+            if !shared && !is_primary && blocked {
+                retained_blocked += 1;
+            }
+            let will_delete = !shared && !is_primary && !blocked;
             if will_delete {
                 report.local_sas_matched += 1;
                 targets.insert(acc.id.clone());
@@ -976,6 +1154,7 @@ impl SaProvisionService {
             });
         }
 
+        let mut db_failed = false;
         if !dry_run && !targets.is_empty() {
             match self
                 .db
@@ -996,11 +1175,13 @@ impl SaProvisionService {
                     }
                 }
                 Err(e) => {
+                    db_failed = true;
                     report.errors.push(format!("批量删除本地 SA 失败: {}", e));
                 }
             }
         }
 
         report.local_sas.extend(items);
+        (retained_blocked, db_failed)
     }
 }

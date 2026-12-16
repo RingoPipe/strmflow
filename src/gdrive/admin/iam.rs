@@ -11,10 +11,7 @@ impl GoogleDriveHub {
         acc: &GoogleAccount,
         project_id: &str,
     ) -> Result<Vec<String>> {
-        let url = format!(
-            "https://iam.googleapis.com/v1/projects/{}/serviceAccounts",
-            project_id
-        );
+        let url = self.iam_v1_url(&format!("/projects/{}/serviceAccounts", project_id));
         let mut emails = Vec::new();
         let mut pt = String::new();
         for _ in 0..10 {
@@ -49,10 +46,7 @@ impl GoogleDriveHub {
         account_id: &str,
         display_name: &str,
     ) -> Result<String> {
-        let url = format!(
-            "https://iam.googleapis.com/v1/projects/{}/serviceAccounts",
-            project_id
-        );
+        let url = self.iam_v1_url(&format!("/projects/{}/serviceAccounts", project_id));
         let body = json!({
             "accountId": account_id,
             "serviceAccount": {
@@ -74,10 +68,10 @@ impl GoogleDriveHub {
         project_id: &str,
         sa_email: &str,
     ) -> Result<ParsedServiceAccountJson> {
-        let url = format!(
-            "https://iam.googleapis.com/v1/projects/{}/serviceAccounts/{}/keys",
+        let url = self.iam_v1_url(&format!(
+            "/projects/{}/serviceAccounts/{}/keys",
             project_id, sa_email
-        );
+        ));
         let body = json!({
             "privateKeyType": "TYPE_GOOGLE_CREDENTIALS_FILE",
             "keyAlgorithm": "KEY_ALG_RSA_2048",
@@ -108,10 +102,7 @@ impl GoogleDriveHub {
             bail!("安全拦截：拒绝删除非用户自建的 Service Account（{}）", em);
         }
         let encoded_em: String = url::form_urlencoded::byte_serialize(em.as_bytes()).collect();
-        let url = format!(
-            "https://iam.googleapis.com/v1/projects/{}/serviceAccounts/{}",
-            pid, encoded_em
-        );
+        let url = self.iam_v1_url(&format!("/projects/{}/serviceAccounts/{}", pid, encoded_em));
         self.delete_generic_with_retry(acc, &url, &[]).await
     }
 }
