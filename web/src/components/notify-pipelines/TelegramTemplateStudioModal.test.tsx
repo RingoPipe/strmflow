@@ -4,6 +4,8 @@ import userEvent from '@testing-library/user-event';
 import axe from 'axe-core';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { integrationsApi } from '../../api/integrations';
+import { btnPrimaryCls } from '../ui/styles';
+import { highlightTelegramTemplate } from './telegramCodeHighlight';
 import { TelegramRichPreview } from './TelegramRichPreview';
 import { TelegramTemplateStudioModal } from './TelegramTemplateStudioModal';
 import type { TelegramConfig } from './types';
@@ -106,6 +108,83 @@ describe('TelegramRichPreview', () => {
     await user.click(screen.getByRole('button', { name: /桌面/ }));
     await user.click(screen.getByRole('button', { name: /切换暗色气泡/ }));
     expect(screen.getByRole('button', { name: /切换浅色气泡/ })).toBeInTheDocument();
+  });
+
+  it('uses WCAG AA contrast classes for muted metadata and empty fallback in light and dark themes', async () => {
+    const user = userEvent.setup();
+    const html = [
+      '<p><s>旧版本</s></p>',
+      '<pre><code class="language-diff">+ added.strm</code></pre>',
+      '<footer>2026-12-15 · Emby</footer>',
+    ].join('\n');
+
+    const { rerender } = render(
+      <TelegramRichPreview
+        htmlText={html}
+        parseMode="rich"
+        isEmbyEvent={false}
+        showEmbyButtons={false}
+      />
+    );
+
+    expect(screen.getByText('diff')).toHaveClass('text-slate-600');
+    expect(screen.getByText('旧版本')).toHaveClass('text-slate-600');
+    expect(screen.getByText('2026-12-15 · Emby')).toHaveClass('text-slate-600');
+    expect(screen.getByText('09:46').parentElement).toHaveClass('text-slate-600');
+
+    await user.click(screen.getByRole('button', { name: /切换暗色气泡/ }));
+    expect(screen.getByText('diff')).toHaveClass('text-[#7a90a8]');
+    expect(screen.getByText('旧版本')).toHaveClass('text-slate-400');
+    expect(screen.getByText('2026-12-15 · Emby')).toHaveClass('text-[#7b93ab]');
+    expect(screen.getByText('09:46').parentElement).toHaveClass('text-[#8ea5bc]');
+
+    rerender(
+      <TelegramRichPreview
+        htmlText="   "
+        parseMode="rich"
+        isEmbyEvent={false}
+        showEmbyButtons={false}
+      />
+    );
+    const darkFallback = screen.getByText('模板内容为空');
+    expect(darkFallback).toHaveClass('text-[#8ea5bc]');
+    expect(darkFallback).not.toHaveClass('opacity-60');
+
+    await user.click(screen.getByRole('button', { name: /切换浅色气泡/ }));
+    const lightFallback = screen.getByText('模板内容为空');
+    expect(lightFallback).toHaveClass('text-slate-600');
+    expect(lightFallback).not.toHaveClass('opacity-60');
+  });
+});
+
+describe('highlightTelegramTemplate and btnPrimaryCls contrast tokens', () => {
+  it('applies WCAG AA contrast classes to tag delimiters, tag names, and control-flow tokens', () => {
+    const source = '{{#if title}}<a href="https://example.com">{{title}}</a>{{/if}}';
+    const { container } = render(<pre>{highlightTelegramTemplate(source)}</pre>);
+
+    const spans = Array.from(container.querySelectorAll('span'));
+    const openDelim = spans.find((el) => el.textContent === '<');
+    const closeDelim = spans.find((el) => el.textContent === '>');
+    const tagName = spans.find((el) => el.textContent === 'a');
+    const attrName = spans.find((el) => el.textContent === 'href');
+    const attrValue = spans.find((el) => el.textContent === '"https://example.com"');
+    const ctrlOpen = spans.find((el) => el.textContent === '{{#if title}}');
+    const ctrlClose = spans.find((el) => el.textContent === '{{/if}}');
+    const variable = spans.find((el) => el.textContent === '{{title}}');
+
+    expect(openDelim).toHaveClass('text-slate-600', 'dark:text-slate-400');
+    expect(closeDelim).toHaveClass('text-slate-600', 'dark:text-slate-400');
+    expect(tagName).toHaveClass('text-sky-700', 'dark:text-sky-400');
+    expect(attrName).toHaveClass('text-violet-600', 'dark:text-violet-300');
+    expect(attrValue).toHaveClass('text-emerald-700', 'dark:text-emerald-300');
+    expect(ctrlOpen).toHaveClass('text-fuchsia-700', 'dark:text-fuchsia-400');
+    expect(ctrlClose).toHaveClass('text-fuchsia-700', 'dark:text-fuchsia-400');
+    expect(variable).toHaveClass('text-amber-700', 'dark:text-amber-300');
+  });
+
+  it('keeps btnPrimaryCls free of transition-all so opacity snaps immediately when enabled', () => {
+    expect(btnPrimaryCls).not.toContain('transition-all');
+    expect(btnPrimaryCls).not.toMatch(/transition-\[[^\]]*opacity[^\]]*\]/);
   });
 });
 

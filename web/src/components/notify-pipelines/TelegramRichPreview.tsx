@@ -180,7 +180,7 @@ function renderPreCode(lang: string, text: string, key: string, isDark: boolean)
       {lang && (
         <div
           className={`mb-1 text-[10px] font-semibold uppercase tracking-wider ${
-            isDark ? 'text-[#7a90a8]' : 'text-slate-400'
+            isDark ? 'text-[#7a90a8]' : 'text-slate-600'
           }`}
         >
           {lang}
@@ -370,7 +370,7 @@ function renderDomNode(
     return (
       <span
         key={key}
-        className={`line-through ${ctx.isDark ? 'text-slate-400' : 'text-slate-400'}`}
+        className={`line-through ${ctx.isDark ? 'text-slate-400' : 'text-slate-600'}`}
       >
         {renderChildren()}
       </span>
@@ -636,7 +636,7 @@ function renderDomNode(
     return (
       <div
         key={key}
-        className={`pt-0.5 text-[11px] ${ctx.isDark ? 'text-[#7b93ab]' : 'text-slate-400'}`}
+        className={`pt-0.5 text-[11px] ${ctx.isDark ? 'text-[#7b93ab]' : 'text-slate-600'}`}
       >
         {renderChildren(false)}
       </div>
@@ -932,11 +932,13 @@ export function TelegramRichPreview({
             {renderedNodes.length > 0 ? (
               renderedNodes
             ) : (
-              <div className="text-xs italic opacity-60">模板内容为空</div>
+              <div className={`text-xs italic ${isDark ? 'text-[#8ea5bc]' : 'text-slate-600'}`}>
+                模板内容为空
+              </div>
             )}
             <div
               className={`flex items-center justify-end gap-1.5 pt-0.5 text-[10.5px] tabular-nums ${
-                isDark ? 'text-[#6e869e]' : 'text-slate-400'
+                isDark ? 'text-[#8ea5bc]' : 'text-slate-600'
               }`}
             >
               <span>{parseMode === 'rich' ? 'Rich' : 'HTML'}</span>
