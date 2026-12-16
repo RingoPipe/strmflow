@@ -1,5 +1,6 @@
 use super::config::validate_sync_task;
 use super::{bad_request_err, err_resp, fm_err, internal_err, ApiResult, ApiState};
+use crate::engine::ApprovalBatchInFlightError;
 use crate::filemanager;
 use crate::models::*;
 use axum::{
@@ -288,7 +289,13 @@ async fn reject_batch(
     st.coord
         .reject_pending_batch(&id, q.mute)
         .await
-        .map_err(internal_err)?;
+        .map_err(|err| {
+            if let Some(conflict) = err.downcast_ref::<ApprovalBatchInFlightError>() {
+                err_resp(StatusCode::CONFLICT, conflict.to_string())
+            } else {
+                internal_err(err)
+            }
+        })?;
     Ok(Json(json!({ "ok": true })))
 }
 

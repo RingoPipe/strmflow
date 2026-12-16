@@ -367,13 +367,13 @@ describe('NotifyPipelinesPanel', () => {
     });
     const { onSaveConfig } = renderNotifyPanel();
 
-    await user.click(screen.getByRole('button', { name: 'Emby 入库' }));
+    await user.click(screen.getByRole('tab', { name: 'Emby 入库' }));
     await user.click(screen.getByRole('button', { name: '竖版' }));
     await user.click(screen.getByRole('button', { name: '横版' }));
 
     await user.click(screen.getByRole('button', { name: /打开模板工作台/ }));
     const studio = await screen.findByRole('dialog', { name: /通知模板工作台/ });
-    await user.click(within(studio).getByRole('button', { name: /底部按钮/ }));
+    await user.click(within(studio).getByRole('tab', { name: /底部按钮/ }));
 
     await user.click(within(studio).getByRole('button', { name: /添加一行/ }));
     fireEvent.change(within(studio).getByLabelText('第 3 行按钮 1 文字'), {

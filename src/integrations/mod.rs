@@ -19,12 +19,14 @@ mod tests;
 
 #[allow(unused_imports)]
 pub use crate::path_utils::{is_strict_descendant_path, norm_slash_path, parent_slash_path};
+pub(crate) use emby::{parse_emby_media_card_from_payload, select_emby_public_link};
 pub use emby::{EmbyCoverFetchOptions, EmbyLibraryBrief, EmbyManualRefreshOptions, EmbyTestResult};
 #[allow(unused_imports)]
 pub use events::{optimize_deep_refresh_paths, optimize_downstream_events};
 pub(crate) use mapping::reverse_map_emby_path;
 pub use moviepilot::MoviePilotTestResult;
 pub use notifications::EmbyMediaNotifyCard;
+pub(crate) use notify_queue::{resolve_emby_local_roots, DeferredEmbyBatchInput};
 pub use rclone::RcloneRefreshHint;
 pub use telegram_fmt::{
     transpile_standard_to_rich_html, validate_telegram_template_draft,
@@ -34,8 +36,14 @@ pub use telegram_fmt::{
 use crate::models::*;
 use crate::outbound::{build_redirect_policy, OutboundPolicy, ValidatingDnsResolver};
 use anyhow::Result;
-use emby_dashboard::{DashboardSnapshotCache, EmbyPosterCache};
+use emby::{CachedEmbyLibraryFolders, EmbyLibraryFoldersKey};
+use emby_dashboard::{
+    DashboardSnapshotCache, EmbyPosterCache, MAX_CONCURRENT_REMOTE_COVER_FETCHES,
+};
 use mapping::InFlightLocalProbes;
+use moviepilot::{
+    CachedMoviePilotRecognize, MoviePilotRecognizeKey, MAX_CONCURRENT_MOVIEPILOT_RECOGNIZE,
+};
 use parking_lot::{Mutex, RwLock};
 use reqwest::Client;
 use std::collections::HashMap;
@@ -50,7 +58,18 @@ pub struct IntegrationDispatcher {
     outbound_policy: Arc<RwLock<OutboundPolicy>>,
     wechat_token_cache: Arc<RwLock<HashMap<WeChatTokenKey, CachedWeChatToken>>>,
     wechat_token_locks: Arc<Mutex<HashMap<WeChatTokenKey, Arc<tokio::sync::Mutex<()>>>>>,
+    emby_library_folders_cache:
+        Arc<RwLock<HashMap<EmbyLibraryFoldersKey, CachedEmbyLibraryFolders>>>,
+    emby_library_folders_locks:
+        Arc<Mutex<HashMap<EmbyLibraryFoldersKey, Arc<tokio::sync::Mutex<()>>>>>,
+    moviepilot_recognize_cache:
+        Arc<RwLock<HashMap<MoviePilotRecognizeKey, CachedMoviePilotRecognize>>>,
+    moviepilot_recognize_locks:
+        Arc<Mutex<HashMap<MoviePilotRecognizeKey, Arc<tokio::sync::Mutex<()>>>>>,
+    moviepilot_recognize_semaphore: Arc<tokio::sync::Semaphore>,
     poster_cache: Arc<Mutex<EmbyPosterCache>>,
+    poster_fetch_locks: Arc<Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>>,
+    remote_cover_semaphore: Arc<tokio::sync::Semaphore>,
     dashboard_snapshot_cache: Arc<Mutex<DashboardSnapshotCache>>,
     pub(crate) notify_runtime: Arc<notify_queue::NotifyRuntime>,
     deferred_subtitle_tasks: Arc<Mutex<tokio::task::JoinSet<()>>>,
@@ -101,7 +120,18 @@ impl IntegrationDispatcher {
             outbound_policy,
             wechat_token_cache: Arc::new(RwLock::new(HashMap::new())),
             wechat_token_locks: Arc::new(Mutex::new(HashMap::new())),
+            emby_library_folders_cache: Arc::new(RwLock::new(HashMap::new())),
+            emby_library_folders_locks: Arc::new(Mutex::new(HashMap::new())),
+            moviepilot_recognize_cache: Arc::new(RwLock::new(HashMap::new())),
+            moviepilot_recognize_locks: Arc::new(Mutex::new(HashMap::new())),
+            moviepilot_recognize_semaphore: Arc::new(tokio::sync::Semaphore::new(
+                MAX_CONCURRENT_MOVIEPILOT_RECOGNIZE,
+            )),
             poster_cache: Arc::new(Mutex::new(EmbyPosterCache::default())),
+            poster_fetch_locks: Arc::new(Mutex::new(HashMap::new())),
+            remote_cover_semaphore: Arc::new(tokio::sync::Semaphore::new(
+                MAX_CONCURRENT_REMOTE_COVER_FETCHES,
+            )),
             dashboard_snapshot_cache: Arc::new(Mutex::new(DashboardSnapshotCache::default())),
             notify_runtime: Arc::new(notify_queue::NotifyRuntime::new()),
             deferred_subtitle_tasks: Arc::new(Mutex::new(tokio::task::JoinSet::new())),
@@ -141,7 +171,14 @@ impl IntegrationDispatcher {
             outbound_policy: Arc::clone(&self.outbound_policy),
             wechat_token_cache: Arc::clone(&self.wechat_token_cache),
             wechat_token_locks: Arc::clone(&self.wechat_token_locks),
+            emby_library_folders_cache: Arc::clone(&self.emby_library_folders_cache),
+            emby_library_folders_locks: Arc::clone(&self.emby_library_folders_locks),
+            moviepilot_recognize_cache: Arc::clone(&self.moviepilot_recognize_cache),
+            moviepilot_recognize_locks: Arc::clone(&self.moviepilot_recognize_locks),
+            moviepilot_recognize_semaphore: Arc::clone(&self.moviepilot_recognize_semaphore),
             poster_cache: Arc::clone(&self.poster_cache),
+            poster_fetch_locks: Arc::clone(&self.poster_fetch_locks),
+            remote_cover_semaphore: Arc::clone(&self.remote_cover_semaphore),
             dashboard_snapshot_cache: Arc::clone(&self.dashboard_snapshot_cache),
             notify_runtime: Arc::new(notify_queue::NotifyRuntime::new_closed()),
             deferred_subtitle_tasks: Arc::new(Mutex::new(tokio::task::JoinSet::new())),
@@ -206,6 +243,8 @@ impl IntegrationDispatcher {
             OutboundPolicy::from_config_and_env(block_private_outbound, allowlist);
         self.poster_cache.lock().clear();
         self.dashboard_snapshot_cache.lock().clear();
+        self.emby_library_folders_cache.write().clear();
+        self.moviepilot_recognize_cache.write().clear();
     }
 
     pub fn validate_outbound_url(&self, raw_url: &str) -> Result<url::Url> {
@@ -558,6 +597,10 @@ impl IntegrationDispatcher {
         card: EmbyMediaNotifyCard,
     ) {
         notify_queue::enqueue_emby_media_with_debounce(self, cfg, proxy_client, card);
+    }
+
+    pub(crate) fn enqueue_deferred_emby_media_notification(&self, input: DeferredEmbyBatchInput) {
+        notify_queue::enqueue_deferred_emby_media_with_debounce(self, input);
     }
 
     #[allow(dead_code)]

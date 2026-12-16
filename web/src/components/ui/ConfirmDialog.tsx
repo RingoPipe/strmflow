@@ -2,6 +2,7 @@ import React, { createContext, useCallback, useContext, useEffect, useRef, useSt
 import * as Dialog from '@radix-ui/react-dialog';
 import { AlertTriangle, X } from 'lucide-react';
 import { btnPrimaryCls, btnSecondaryCls } from './styles';
+import { registerSessionResetHandler } from '../../stores/sessionResetRegistry';
 
 export interface ConfirmOptions {
   title?: string;
@@ -133,6 +134,18 @@ export function ConfirmProvider({ children }: { children: React.ReactNode }) {
     setState((prev) => (prev ? { ...prev, open: false } : null));
     if (resolve) resolve(result);
   }, []);
+
+  const dismiss = useCallback(() => {
+    const resolve = resolverRef.current;
+    resolverRef.current = null;
+    triggerRef.current = null;
+    setState(null);
+    if (resolve) resolve(false);
+  }, []);
+
+  useEffect(() => {
+    return registerSessionResetHandler(dismiss);
+  }, [dismiss]);
 
   useEffect(() => {
     return () => {

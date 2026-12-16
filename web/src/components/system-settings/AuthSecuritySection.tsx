@@ -35,28 +35,33 @@ export function AuthSecuritySection({ draft, onChange }: AuthSecuritySectionProp
 
   return (
     <div className="max-w-2xl space-y-1">
-      <FormRow label="界面主题配色" tip="4 套低彩度中性主题实时切换，自动保存至当前浏览器本地偏好">
-        <div
-          role="radiogroup"
-          aria-label="界面主题配色"
-          className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 pt-0.5"
-        >
+      <FormRow
+        label="界面主题配色"
+        tip="4 套低彩度中性主题实时切换，自动保存至当前浏览器本地偏好"
+        group
+      >
+        <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 pt-0.5">
           {THEME_PRESETS.map((preset) => {
             const selected = theme === preset.id;
             return (
-              <button
+              <label
                 key={preset.id}
-                type="button"
-                role="radio"
-                aria-checked={selected}
-                onClick={() => setTheme(preset.id)}
-                className={`group rounded-lg border p-2.5 text-left transition-colors duration-150 ${
+                className={`group relative block cursor-pointer rounded-lg border p-2.5 text-left transition-colors duration-150 has-[:focus-visible]:outline has-[:focus-visible]:outline-2 has-[:focus-visible]:outline-offset-2 has-[:focus-visible]:outline-[color:var(--focus-ring-color)] ${
                   selected
                     ? 'border-ink-primary bg-surface-subtle'
                     : 'border-border-default surface-card hover:border-border-strong'
                 }`}
               >
+                <input
+                  type="radio"
+                  name="system_theme_preset"
+                  value={preset.id}
+                  checked={selected}
+                  onChange={() => setTheme(preset.id)}
+                  className="sr-only"
+                />
                 <div
+                  aria-hidden="true"
                   className="h-10 rounded-md border mb-2 flex overflow-hidden"
                   style={{
                     backgroundColor: preset.swatches.bg,
@@ -93,7 +98,7 @@ export function AuthSecuritySection({ draft, onChange }: AuthSecuritySectionProp
                     </span>
                   )}
                 </div>
-              </button>
+              </label>
             );
           })}
         </div>
@@ -101,27 +106,28 @@ export function AuthSecuritySection({ draft, onChange }: AuthSecuritySectionProp
       <FormRow
         label="品牌图标风格"
         tip="实时预览并同步至侧栏、顶栏、登录页与浏览器标签页，保存后跨设备生效"
+        group
       >
-        <div
-          role="radiogroup"
-          aria-label="品牌图标风格"
-          className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 pt-0.5"
-        >
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 pt-0.5">
           {BRAND_ICON_PRESETS.map((preset) => {
             const selected = activeBrandIcon === preset.id;
             return (
-              <button
+              <label
                 key={preset.id}
-                type="button"
-                role="radio"
-                aria-checked={selected}
-                onClick={() => handleSelectBrandIcon(preset.id)}
-                className={`group flex items-center gap-3 rounded-lg border px-3 py-2.5 text-left transition-colors duration-150 ${
+                className={`group relative flex cursor-pointer items-center gap-3 rounded-lg border px-3 py-2.5 text-left transition-colors duration-150 has-[:focus-visible]:outline has-[:focus-visible]:outline-2 has-[:focus-visible]:outline-offset-2 has-[:focus-visible]:outline-[color:var(--focus-ring-color)] ${
                   selected
                     ? 'border-ink-primary bg-surface-subtle'
                     : 'border-border-default surface-card hover:border-border-strong'
                 }`}
               >
+                <input
+                  type="radio"
+                  name="system_brand_icon_preset"
+                  value={preset.id}
+                  checked={selected}
+                  onChange={() => handleSelectBrandIcon(preset.id)}
+                  className="sr-only"
+                />
                 <BrandLogo variant={preset.id} className="h-8 w-8 shrink-0" />
                 <span className="min-w-0 flex-1 text-xs font-semibold text-ink-primary">
                   {preset.name}
@@ -131,7 +137,7 @@ export function AuthSecuritySection({ draft, onChange }: AuthSecuritySectionProp
                     <Check className="h-2.5 w-2.5" aria-hidden="true" />
                   </span>
                 )}
-              </button>
+              </label>
             );
           })}
         </div>

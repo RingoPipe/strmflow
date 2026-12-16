@@ -51,6 +51,7 @@ interface AppHeaderProps {
   onSelectTheme?: (theme: ThemeId) => void;
   onToggleDark: () => void;
   onOpenCommandPalette?: () => void;
+  commandPaletteBtnRef?: React.RefObject<HTMLButtonElement>;
   authEnabled: boolean;
   onLogout: () => void;
 }
@@ -70,6 +71,7 @@ export const AppHeader = memo(function AppHeader({
   onSelectTheme,
   onToggleDark,
   onOpenCommandPalette,
+  commandPaletteBtnRef,
   authEnabled,
   onLogout,
 }: AppHeaderProps) {
@@ -136,16 +138,19 @@ export const AppHeader = memo(function AppHeader({
 
           {onOpenCommandPalette && (
             <button
+              ref={commandPaletteBtnRef}
               type="button"
               onClick={onOpenCommandPalette}
-              aria-label="打开命令面板"
+              aria-keyshortcuts="Meta+K Control+K"
               className="inline-flex items-center justify-center sm:justify-between gap-2 sm:gap-4 min-h-[38px] min-w-[38px] sm:min-h-[44px] sm:min-w-[44px] lg:min-h-0 lg:min-w-0 lg:h-8 rounded-lg border border-border-default bg-surface-card hover:bg-surface-subtle hover:border-border-strong px-2 sm:px-2.5 text-xs leading-none text-ink-muted hover:text-ink-primary active:scale-[0.98] transition-[color,background-color,border-color,transform] duration-150"
             >
               <span className="inline-flex items-center gap-1.5">
                 <Search className="h-3.5 w-3.5" aria-hidden="true" />
-                <span className="hidden xl:inline">跳转或执行命令...</span>
+                <span className="sr-only xl:not-sr-only">跳转或执行命令...</span>
               </span>
-              <kbd className="hidden sm:inline-flex sf-kbd">⌘K</kbd>
+              <kbd aria-hidden="true" className="hidden sm:inline-flex sf-kbd">
+                ⌘K
+              </kbd>
             </button>
           )}
 
@@ -158,11 +163,11 @@ export const AppHeader = memo(function AppHeader({
               trigger={
                 <button
                   type="button"
-                  aria-label={`选择主题配色（当前：${activePreset.name}）`}
                   className="inline-flex items-center justify-center gap-1.5 min-h-[38px] min-w-[38px] sm:min-h-[44px] sm:min-w-[44px] lg:min-h-0 lg:min-w-0 lg:h-8 rounded-lg border border-border-default bg-surface-card hover:bg-surface-subtle hover:border-border-strong px-2 sm:px-2.5 text-xs leading-none font-medium text-ink-secondary hover:text-ink-primary active:scale-[0.97] transition-[color,background-color,border-color,transform] duration-150"
                 >
                   <Palette className="h-3.5 w-3.5 text-ink-muted" aria-hidden="true" />
-                  <span className="hidden sm:inline">{activePreset.name}</span>
+                  <span className="sr-only sm:not-sr-only">{activePreset.name}</span>
+                  <span className="sr-only">，选择主题配色</span>
                 </button>
               }
             >
@@ -176,7 +181,7 @@ export const AppHeader = memo(function AppHeader({
                     <PopoverMenuRadioItem
                       key={preset.id}
                       value={preset.id}
-                      className={`w-full flex items-center justify-between gap-2 rounded-lg px-2.5 min-h-[40px] lg:min-h-0 py-2 text-left text-xs outline-none cursor-pointer transition-colors duration-100 data-[highlighted]:bg-surface-subtle data-[highlighted]:text-ink-primary ${
+                      className={`w-full flex items-center justify-between gap-2 rounded-lg px-2.5 min-h-[40px] lg:min-h-0 py-2 text-left text-xs focus:outline-none focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-[var(--focus-ring-color)] cursor-pointer transition-colors duration-100 data-[highlighted]:bg-surface-subtle data-[highlighted]:text-ink-primary ${
                         selected
                           ? 'bg-surface-subtle text-ink-primary font-medium'
                           : 'text-ink-secondary hover:bg-surface-subtle/70 hover:text-ink-primary'

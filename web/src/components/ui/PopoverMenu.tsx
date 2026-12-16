@@ -11,6 +11,8 @@ export interface PopoverMenuProps {
   align?: 'start' | 'center' | 'end';
   sideOffset?: number;
   collisionPadding?: number;
+  container?: HTMLElement | null;
+  onCloseAutoFocus?: (event: Event) => void;
   className?: string;
   children: React.ReactNode;
 }
@@ -78,6 +80,8 @@ export function PopoverMenu({
   align = 'end',
   sideOffset = 4,
   collisionPadding = 8,
+  container,
+  onCloseAutoFocus,
   className = '',
   children,
 }: PopoverMenuProps) {
@@ -106,7 +110,7 @@ export function PopoverMenu({
       <DropdownMenu.Trigger ref={triggerRef} disabled={disabled} asChild>
         {trigger}
       </DropdownMenu.Trigger>
-      <DropdownMenu.Portal>
+      <DropdownMenu.Portal container={container}>
         <DropdownMenuContent
           ref={contentRef}
           side={side}
@@ -116,15 +120,25 @@ export function PopoverMenu({
           loop
           {...(ariaLabel ? { 'aria-label': ariaLabel, 'aria-labelledby': undefined } : {})}
           onOpenAutoFocus={(e) => {
-            const firstItem = contentRef.current?.querySelector<HTMLElement>(
-              '[role="menuitem"]:not([data-disabled]):not([aria-disabled="true"]):not(:disabled), [role="menuitemradio"]:not([data-disabled]):not([aria-disabled="true"]):not(:disabled)'
-            );
-            if (firstItem) {
+            const content = contentRef.current;
+            const targetItem =
+              content?.querySelector<HTMLElement>(
+                '[role="menuitemradio"][aria-checked="true"]:not([data-disabled]):not([aria-disabled="true"]):not(:disabled)'
+              ) ??
+              content?.querySelector<HTMLElement>(
+                '[role="menuitem"]:not([data-disabled]):not([aria-disabled="true"]):not(:disabled), [role="menuitemradio"]:not([data-disabled]):not([aria-disabled="true"]):not(:disabled), [role="menuitemcheckbox"]:not([data-disabled]):not([aria-disabled="true"]):not(:disabled)'
+              );
+            if (targetItem) {
               e.preventDefault();
-              firstItem.focus({ preventScroll: true });
+              targetItem.focus({ preventScroll: true });
             }
           }}
           onCloseAutoFocus={(e) => {
+            onCloseAutoFocus?.(e);
+            if (e.defaultPrevented) {
+              tabDirectionRef.current = null;
+              return;
+            }
             const direction = tabDirectionRef.current;
             tabDirectionRef.current = null;
             if (direction !== null) {

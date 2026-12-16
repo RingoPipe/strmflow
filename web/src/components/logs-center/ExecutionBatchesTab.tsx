@@ -44,6 +44,51 @@ interface ExecutionBatchesTabProps {
   onSelectDetail: (detail: ExecutionDetailItem) => void;
 }
 
+export function BatchChangeBadges({
+  stats,
+  hasAny,
+}: {
+  stats: SyncExecutionStats;
+  hasAny: boolean;
+}) {
+  return (
+    <>
+      {stats.strm_created > 0 && (
+        <span className="font-semibold text-ink-success">
+          +{stats.strm_created.toLocaleString()} 新增
+        </span>
+      )}
+      {stats.strm_updated > 0 && (
+        <span className="font-medium text-ink-secondary">
+          ~{stats.strm_updated.toLocaleString()} 改写
+        </span>
+      )}
+      {stats.strm_deleted > 0 && (
+        <span className="font-semibold text-ink-danger">
+          -{stats.strm_deleted.toLocaleString()} 删除
+        </span>
+      )}
+      {stats.folders_fast_deleted > 0 && <MetaTag>整目录×{stats.folders_fast_deleted}</MetaTag>}
+      {stats.meta_downloaded > 0 && <MetaTag>元数据 +{stats.meta_downloaded}</MetaTag>}
+      {stats.meta_deleted_or_gc > 0 && <MetaTag>GC {stats.meta_deleted_or_gc}</MetaTag>}
+      {stats.duplicate_siblings_spared > 0 && (
+        <MetaTag>同名保护×{stats.duplicate_siblings_spared}</MetaTag>
+      )}
+      {(stats.meta_oversize_skipped ?? 0) > 0 && (
+        <MetaTag className="border-border-warning bg-surface-warning text-ink-warning">
+          超大跳过 {stats.meta_oversize_skipped}
+        </MetaTag>
+      )}
+      {(stats.errors?.length ?? 0) > 0 && (
+        <MetaTag className="border-border-danger bg-surface-danger text-ink-danger">
+          异常 {stats.errors.length}
+        </MetaTag>
+      )}
+      {!hasAny && <span className="text-ink-muted">无变更</span>}
+    </>
+  );
+}
+
 export function ExecutionBatchesTab({
   panelId,
   labelledBy,
@@ -166,32 +211,7 @@ export function ExecutionBatchesTab({
                       </button>
                     </div>
                     <div className="flex flex-wrap items-center gap-1.5 font-mono text-xs tabular-nums">
-                      {st.strm_created > 0 && (
-                        <span className="font-semibold text-ink-success">
-                          +{st.strm_created.toLocaleString()} 新增
-                        </span>
-                      )}
-                      {st.strm_updated > 0 && (
-                        <span className="font-medium text-ink-secondary">
-                          ~{st.strm_updated.toLocaleString()} 改写
-                        </span>
-                      )}
-                      {st.strm_deleted > 0 && (
-                        <span className="font-semibold text-ink-danger">
-                          -{st.strm_deleted.toLocaleString()} 删除
-                        </span>
-                      )}
-                      {(st.meta_oversize_skipped ?? 0) > 0 && (
-                        <MetaTag className="border-border-warning bg-surface-warning text-ink-warning">
-                          超大跳过 {st.meta_oversize_skipped}
-                        </MetaTag>
-                      )}
-                      {(st.errors?.length ?? 0) > 0 && (
-                        <MetaTag className="border-border-danger bg-surface-danger text-ink-danger">
-                          异常 {st.errors.length}
-                        </MetaTag>
-                      )}
-                      {!hasAny && <span className="text-ink-muted">无变更</span>}
+                      <BatchChangeBadges stats={st} hasAny={hasAny} />
                       <span className="ml-auto inline-flex items-center gap-1 text-[11px] text-ink-muted">
                         <Clock className="h-3 w-3 opacity-60" aria-hidden="true" />
                         {formatDuration(st.duration_ms)}
@@ -283,44 +303,7 @@ export function ExecutionBatchesTab({
 
                       <td className={`${tableTdCls} border-b-0`}>
                         <div className="flex flex-wrap items-center gap-1.5 font-mono text-xs tabular-nums">
-                          {st.strm_created > 0 && (
-                            <span className="font-semibold text-ink-success">
-                              +{st.strm_created.toLocaleString()} 新增
-                            </span>
-                          )}
-                          {st.strm_updated > 0 && (
-                            <span className="font-medium text-ink-secondary">
-                              ~{st.strm_updated.toLocaleString()} 改写
-                            </span>
-                          )}
-                          {st.strm_deleted > 0 && (
-                            <span className="font-semibold text-ink-danger">
-                              -{st.strm_deleted.toLocaleString()} 删除
-                            </span>
-                          )}
-                          {st.folders_fast_deleted > 0 && (
-                            <MetaTag>整目录×{st.folders_fast_deleted}</MetaTag>
-                          )}
-                          {st.meta_downloaded > 0 && (
-                            <MetaTag>元数据 +{st.meta_downloaded}</MetaTag>
-                          )}
-                          {st.meta_deleted_or_gc > 0 && (
-                            <MetaTag>GC {st.meta_deleted_or_gc}</MetaTag>
-                          )}
-                          {st.duplicate_siblings_spared > 0 && (
-                            <MetaTag>同名保护×{st.duplicate_siblings_spared}</MetaTag>
-                          )}
-                          {(st.meta_oversize_skipped ?? 0) > 0 && (
-                            <MetaTag className="border-border-warning bg-surface-warning text-ink-warning">
-                              超大跳过 {st.meta_oversize_skipped}
-                            </MetaTag>
-                          )}
-                          {(st.errors?.length ?? 0) > 0 && (
-                            <MetaTag className="border-border-danger bg-surface-danger text-ink-danger">
-                              异常 {st.errors.length}
-                            </MetaTag>
-                          )}
-                          {!hasAny && <span className="text-ink-muted">无变更</span>}
+                          <BatchChangeBadges stats={st} hasAny={hasAny} />
                         </div>
                       </td>
 

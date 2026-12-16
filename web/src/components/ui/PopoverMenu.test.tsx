@@ -8,7 +8,7 @@ import {
   PopoverMenuItem,
   PopoverMenuRadioGroup,
   PopoverMenuRadioItem,
-} from './PopoverMenu';
+} from '../UiPrimitives';
 
 function MenuHarness({
   initialOpen = false,
@@ -306,6 +306,49 @@ describe('PopoverMenu', () => {
     }
   });
 
+  it('supports rendering inside a custom portal container and custom onCloseAutoFocus handling', async () => {
+    const user = userEvent.setup();
+
+    function CustomContainerHarness() {
+      const [container, setContainer] = useState<HTMLDivElement | null>(null);
+      const [textareaEl, setTextareaEl] = useState<HTMLTextAreaElement | null>(null);
+
+      return (
+        <div>
+          <div data-testid="custom-portal-host" ref={setContainer} />
+          <textarea aria-label="代码编辑器" ref={setTextareaEl} />
+          <PopoverMenu
+            container={container}
+            onCloseAutoFocus={(event) => {
+              event.preventDefault();
+              textareaEl?.focus();
+            }}
+            ariaLabel="变量菜单"
+            trigger={<button type="button">插入变量</button>}
+          >
+            <PopoverMenuItem>标题变量</PopoverMenuItem>
+          </PopoverMenu>
+        </div>
+      );
+    }
+
+    render(<CustomContainerHarness />);
+
+    const host = screen.getByTestId('custom-portal-host');
+    const editor = screen.getByLabelText('代码编辑器');
+    const trigger = screen.getByRole('button', { name: '插入变量' });
+
+    await user.click(trigger);
+    const menu = screen.getByRole('menu', { name: '变量菜单' });
+    expect(host.contains(menu)).toBe(true);
+
+    await user.click(screen.getByRole('menuitem', { name: '标题变量' }));
+    await waitFor(() => {
+      expect(screen.queryByRole('menu', { name: '变量菜单' })).not.toBeInTheDocument();
+      expect(editor).toHaveFocus();
+    });
+  });
+
   it('supports PopoverMenuRadioGroup and PopoverMenuRadioItem with initial focus and arrow-key navigation', async () => {
     const user = userEvent.setup();
     const onValueChange = vi.fn();
@@ -342,5 +385,84 @@ describe('PopoverMenu', () => {
     await user.keyboard('{Enter}');
 
     expect(onValueChange).toHaveBeenCalledWith('carbon-dark');
+    await waitFor(() => {
+      expect(screen.queryByRole('menu')).not.toBeInTheDocument();
+      expect(screen.getByRole('button', { name: '选择配色' })).toHaveFocus();
+    });
+  });
+
+  it('focuses the checked non-first menuitemradio on Enter, supports Escape and selection focus restoration, and passes axe', async () => {
+    const user = userEvent.setup();
+    const onValueChange = vi.fn();
+
+    render(
+      <PopoverMenu ariaLabel="配色方案" trigger={<button type="button">选择配色</button>}>
+        <PopoverMenuRadioGroup value="soft-graphite" onValueChange={onValueChange}>
+          <PopoverMenuRadioItem value="fog-light">浅灰白</PopoverMenuRadioItem>
+          <PopoverMenuRadioItem value="carbon-dark">深邃炭</PopoverMenuRadioItem>
+          <PopoverMenuRadioItem value="soft-graphite">石墨暗</PopoverMenuRadioItem>
+        </PopoverMenuRadioGroup>
+      </PopoverMenu>
+    );
+
+    const trigger = screen.getByRole('button', { name: '选择配色' });
+    trigger.focus();
+    await user.keyboard('{Enter}');
+
+    const menu = screen.getByRole('menu', { name: '配色方案' });
+    const fogItem = screen.getByRole('menuitemradio', { name: '浅灰白' });
+    const carbonItem = screen.getByRole('menuitemradio', { name: '深邃炭' });
+    const graphiteItem = screen.getByRole('menuitemradio', { name: '石墨暗' });
+
+    expect(graphiteItem).toHaveAttribute('aria-checked', 'true');
+    expect(carbonItem).toHaveAttribute('aria-checked', 'false');
+    expect(graphiteItem).toHaveFocus();
+
+    const results = await axe.run(menu, {
+      rules: { 'color-contrast': { enabled: false } },
+    });
+    expect(results.violations).toEqual([]);
+
+    await user.keyboard('{ArrowDown}');
+    expect(fogItem).toHaveFocus();
+    await user.keyboard('{ArrowUp}');
+    expect(graphiteItem).toHaveFocus();
+    await user.keyboard('{Escape}');
+
+    await waitFor(() => {
+      expect(screen.queryByRole('menu')).not.toBeInTheDocument();
+      expect(trigger).toHaveFocus();
+    });
+
+    await user.keyboard('{Enter}');
+    expect(screen.getByRole('menuitemradio', { name: '石墨暗' })).toHaveFocus();
+    await user.keyboard('{ArrowUp}');
+    expect(screen.getByRole('menuitemradio', { name: '深邃炭' })).toHaveFocus();
+    await user.keyboard('{Enter}');
+
+    expect(onValueChange).toHaveBeenCalledWith('carbon-dark');
+    await waitFor(() => {
+      expect(screen.queryByRole('menu')).not.toBeInTheDocument();
+      expect(trigger).toHaveFocus();
+    });
+  });
+
+  it('falls back to the first enabled menuitemradio when no radio item is checked', async () => {
+    const user = userEvent.setup();
+
+    render(
+      <PopoverMenu ariaLabel="配色方案" trigger={<button type="button">选择配色</button>}>
+        <PopoverMenuRadioGroup value="" onValueChange={vi.fn()}>
+          <PopoverMenuRadioItem value="disabled-opt" disabled>
+            禁用主题
+          </PopoverMenuRadioItem>
+          <PopoverMenuRadioItem value="fog-light">浅灰白</PopoverMenuRadioItem>
+          <PopoverMenuRadioItem value="soft-graphite">石墨暗</PopoverMenuRadioItem>
+        </PopoverMenuRadioGroup>
+      </PopoverMenu>
+    );
+
+    await user.click(screen.getByRole('button', { name: '选择配色' }));
+    expect(screen.getByRole('menuitemradio', { name: '浅灰白' })).toHaveFocus();
   });
 });

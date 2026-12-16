@@ -1308,3 +1308,274 @@ async fn test_cloud_delete_and_rename_sync_local_strm_immediately() {
 
     fx.harness.coord.shutdown_log_writer().await;
 }
+
+#[tokio::test]
+async fn test_transfer_cloud_to_local_folder_child_errors_surface_failed_and_exclude_folder_success(
+) {
+    let fx = BridgeFixture::new().await;
+    fx.seed_writable_drive("drv_dl_err", "acc_dl_err").await;
+
+    fx.upsert_node(make_cloud_node(
+        "file_ok",
+        "drv_dl_err",
+        "drv_dl_err",
+        "standalone.nfo",
+        false,
+        8,
+    ))
+    .await;
+    fx.harness
+        .mock
+        .set_file_media("file_ok", StatusCode::OK, b"OK_ALONE".to_vec());
+
+    fx.upsert_node(make_cloud_node(
+        "fld_healthy",
+        "drv_dl_err",
+        "drv_dl_err",
+        "HealthyFolder",
+        true,
+        0,
+    ))
+    .await;
+    fx.upsert_node(make_cloud_node(
+        "healthy_1",
+        "drv_dl_err",
+        "fld_healthy",
+        "good_a.nfo",
+        false,
+        6,
+    ))
+    .await;
+    fx.harness
+        .mock
+        .set_file_media("healthy_1", StatusCode::OK, b"GOOD_A".to_vec());
+
+    fx.upsert_node(make_cloud_node(
+        "fld_partial",
+        "drv_dl_err",
+        "drv_dl_err",
+        "PartialFolder",
+        true,
+        0,
+    ))
+    .await;
+    fx.upsert_node(make_cloud_node(
+        "partial_ok",
+        "drv_dl_err",
+        "fld_partial",
+        "child_ok.nfo",
+        false,
+        7,
+    ))
+    .await;
+    fx.harness
+        .mock
+        .set_file_media("partial_ok", StatusCode::OK, b"CHILD_1".to_vec());
+    fx.upsert_node(make_cloud_node(
+        "partial_fail_1",
+        "drv_dl_err",
+        "fld_partial",
+        "child_fail_1.nfo",
+        false,
+        10,
+    ))
+    .await;
+    fx.harness.mock.set_file_media(
+        "partial_fail_1",
+        StatusCode::INTERNAL_SERVER_ERROR,
+        b"upstream error 1".to_vec(),
+    );
+    fx.upsert_node(make_cloud_node(
+        "partial_fail_2",
+        "drv_dl_err",
+        "fld_partial",
+        "child_fail_2.nfo",
+        false,
+        10,
+    ))
+    .await;
+    fx.harness.mock.set_file_media(
+        "partial_fail_2",
+        StatusCode::INTERNAL_SERVER_ERROR,
+        b"upstream error 2".to_vec(),
+    );
+
+    let dst_dir = fx.media_root.join("dl_partial_out");
+    std::fs::create_dir_all(&dst_dir).unwrap();
+    let req = FmTransferReq {
+        src_medium: "gdrive".into(),
+        src_drive_id: "drv_dl_err".into(),
+        item_ids: vec!["file_ok".into(), "fld_healthy".into(), "fld_partial".into()],
+        dst_medium: "local".into(),
+        dst_drive_id: String::new(),
+        dst_path: dst_dir.to_string_lossy().to_string(),
+        dst_folder_id: String::new(),
+        delete_source: false,
+    };
+
+    let out = transfer_items(&fx.harness.coord, &req, false)
+        .await
+        .expect("transfer_items must return structured FmOpResult");
+
+    assert_eq!(
+        out.failed, 2,
+        "each failed child file must increment out.failed; errors: {:?}",
+        out.errors
+    );
+    assert_eq!(
+        out.succeeded, 2,
+        "only standalone file and healthy folder should count as succeeded; messages: {:?}",
+        out.messages
+    );
+    assert!(
+        out.errors.iter().any(|e| e.contains("child_fail_1.nfo")),
+        "expected error for child_fail_1.nfo, got {:?}",
+        out.errors
+    );
+    assert!(
+        out.errors.iter().any(|e| e.contains("child_fail_2.nfo")),
+        "expected error for child_fail_2.nfo, got {:?}",
+        out.errors
+    );
+    assert!(
+        !out.messages.iter().any(|m| m.contains("PartialFolder")),
+        "folder with failed children must not report success in messages: {:?}",
+        out.messages
+    );
+    assert_eq!(
+        std::fs::read_to_string(dst_dir.join("HealthyFolder/good_a.nfo")).unwrap(),
+        "GOOD_A"
+    );
+
+    fx.harness.coord.shutdown_log_writer().await;
+}
+
+#[tokio::test]
+async fn test_stream_prepared_archive_cloud_truncation_aborts_without_footer() {
+    use flate2::read::GzDecoder;
+    use std::io::Read;
+    use strmflow::filemanager::{
+        prepare_archive_plan, stream_prepared_archive, FmDownloadArchiveReq,
+    };
+
+    let fx = BridgeFixture::new().await;
+    fx.seed_writable_drive("drv_arch", "acc_arch").await;
+
+    fx.upsert_node(make_cloud_node(
+        "cloud_short",
+        "drv_arch",
+        "drv_arch",
+        "short.txt",
+        false,
+        4096,
+    ))
+    .await;
+    fx.harness
+        .mock
+        .set_file_media_stream("cloud_short", StatusCode::OK, 300, true);
+
+    fx.upsert_node(make_cloud_node(
+        "cloud_drop",
+        "drv_arch",
+        "drv_arch",
+        "drop.txt",
+        false,
+        4096,
+    ))
+    .await;
+    fx.harness
+        .mock
+        .set_file_media_mid_stream_error("cloud_drop", vec![0x42; 300]);
+
+    for item_id in ["cloud_short", "cloud_drop"] {
+        for (format, range_hdr) in [
+            ("zip", None),
+            ("zip_store", None),
+            ("tar", None),
+            ("tar", Some("bytes=0-2047")),
+            ("tar_gz", None),
+        ] {
+            let plan = prepare_archive_plan(
+                &fx.harness.coord,
+                &FmDownloadArchiveReq {
+                    medium: "gdrive".into(),
+                    drive_id: "drv_arch".into(),
+                    item_ids: vec![item_id.into()],
+                    archive_name: Some("fault-test".into()),
+                    format: format.into(),
+                },
+            )
+            .await
+            .expect("prepare_archive_plan should succeed");
+
+            let dl = stream_prepared_archive(
+                fx.harness.coord.clone(),
+                std::sync::Arc::new(plan),
+                range_hdr,
+                false,
+                None,
+            )
+            .expect("archive stream should spawn");
+            let mut body_stream = dl.body.into_data_stream();
+            let mut emitted = Vec::new();
+            let mut saw_err = false;
+            while let Some(chunk_res) = body_stream.next().await {
+                match chunk_res {
+                    Ok(chunk) => emitted.extend_from_slice(&chunk),
+                    Err(_) => {
+                        saw_err = true;
+                        break;
+                    }
+                }
+            }
+
+            assert!(
+                saw_err,
+                "item={} format={} range={:?} must abort HTTP body stream on upstream truncation",
+                item_id, format, range_hdr
+            );
+            match format {
+                "zip" | "zip_store" => {
+                    assert!(
+                        !emitted
+                            .windows(4)
+                            .any(|w| w == 0x0605_4b50u32.to_le_bytes()),
+                        "item={} format={} must not emit ZIP EOCD",
+                        item_id,
+                        format
+                    );
+                    assert!(
+                        !emitted
+                            .windows(4)
+                            .any(|w| w == 0x0201_4b50u32.to_le_bytes()),
+                        "item={} format={} must not emit ZIP Central Directory",
+                        item_id,
+                        format
+                    );
+                }
+                "tar" => {
+                    if let Some(expected_len) = dl.content_length {
+                        assert!(
+                            (emitted.len() as u64) < expected_len,
+                            "item={} format=tar range={:?} must abort before emitting full length",
+                            item_id,
+                            range_hdr
+                        );
+                    }
+                }
+                "tar_gz" => {
+                    let mut dec = GzDecoder::new(&emitted[..]);
+                    let mut raw_tar = Vec::new();
+                    assert!(
+                        dec.read_to_end(&mut raw_tar).is_err(),
+                        "item={} format=tar_gz must not emit a valid Gzip trailer",
+                        item_id
+                    );
+                }
+                _ => unreachable!(),
+            }
+        }
+    }
+
+    fx.harness.coord.shutdown_log_writer().await;
+}

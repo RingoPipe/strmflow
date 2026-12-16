@@ -3,6 +3,7 @@ use anyhow::{bail, Result};
 use futures::stream::{self, StreamExt};
 use std::collections::{HashMap, VecDeque};
 use std::path::Path;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use super::emby::{EmbyClient, EmbyLibraryBrief, MAX_CONCURRENT_EMBY_SERVERS};
@@ -14,6 +15,7 @@ const MAX_POSTER_CACHE_ENTRIES: usize = 256;
 const MAX_POSTER_CACHE_BYTES: usize = 16 * 1024 * 1024;
 const POSTER_CACHE_TTL: Duration = Duration::from_secs(1800);
 const DASHBOARD_SNAPSHOT_TTL: Duration = Duration::from_secs(20);
+pub(super) const MAX_CONCURRENT_REMOTE_COVER_FETCHES: usize = 6;
 
 type TitlePosterEntry = (String, (String, Option<String>));
 type ServerSnapshot = (
@@ -546,6 +548,21 @@ pub(super) async fn proxy_emby_poster_cached(
     proxy_emby_poster_with_options(dispatcher, srv, item_id, tag, prefer_webp).await
 }
 
+pub(super) fn get_poster_fetch_lock(
+    dispatcher: &IntegrationDispatcher,
+    cache_key: &str,
+) -> Arc<tokio::sync::Mutex<()>> {
+    let mut locks = dispatcher.poster_fetch_locks.lock();
+    if locks.len() >= MAX_POSTER_CACHE_ENTRIES {
+        locks.retain(|_, lock| Arc::strong_count(lock) > 1);
+    }
+    Arc::clone(
+        locks
+            .entry(cache_key.to_string())
+            .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(()))),
+    )
+}
+
 pub(super) async fn proxy_emby_image_variant(
     dispatcher: &IntegrationDispatcher,
     srv: &EmbyServerConfig,
@@ -579,6 +596,18 @@ pub(super) async fn proxy_emby_image_variant(
     if let Some(hit) = dispatcher.poster_cache.lock().get_fresh(&cache_key) {
         return Ok(hit);
     }
+
+    let key_lock = get_poster_fetch_lock(dispatcher, &cache_key);
+    let _flight_guard = key_lock.lock().await;
+    if let Some(hit) = dispatcher.poster_cache.lock().get_fresh(&cache_key) {
+        return Ok(hit);
+    }
+
+    let _permit = dispatcher
+        .remote_cover_semaphore
+        .acquire()
+        .await
+        .map_err(|_| anyhow::anyhow!("远端封面并发控制已关闭"))?;
 
     let client = EmbyClient::from_server(dispatcher, srv);
     let path = format!("/emby/Items/{}/Images/{}", item_id, clean_variant);
@@ -626,16 +655,13 @@ pub(super) async fn proxy_emby_image_variant(
     Ok((bytes, ctype))
 }
 
-pub(super) async fn fetch_cached_image_url(
+pub(super) async fn fetch_cached_image_url_unlocked(
     dispatcher: &IntegrationDispatcher,
     client: &reqwest::Client,
     target: IntegrationTarget,
     cache_key: &str,
     url: &str,
 ) -> Result<(Vec<u8>, &'static str)> {
-    if let Some(hit) = dispatcher.poster_cache.lock().get_fresh(cache_key) {
-        return Ok(hit);
-    }
     validate_target_url(dispatcher, target, url)?;
     let req = client.get(url).timeout(Duration::from_secs(10));
     let mut resp = send_measured(target, req)
@@ -677,6 +703,30 @@ pub(super) async fn fetch_cached_image_url(
         .lock()
         .insert(cache_key.to_string(), bytes.clone(), ctype);
     Ok((bytes, ctype))
+}
+
+pub(super) async fn fetch_cached_image_url(
+    dispatcher: &IntegrationDispatcher,
+    client: &reqwest::Client,
+    target: IntegrationTarget,
+    cache_key: &str,
+    url: &str,
+) -> Result<(Vec<u8>, &'static str)> {
+    if let Some(hit) = dispatcher.poster_cache.lock().get_fresh(cache_key) {
+        return Ok(hit);
+    }
+    validate_target_url(dispatcher, target, url)?;
+    let key_lock = get_poster_fetch_lock(dispatcher, cache_key);
+    let _flight_guard = key_lock.lock().await;
+    if let Some(hit) = dispatcher.poster_cache.lock().get_fresh(cache_key) {
+        return Ok(hit);
+    }
+    let _permit = dispatcher
+        .remote_cover_semaphore
+        .acquire()
+        .await
+        .map_err(|_| anyhow::anyhow!("远端封面并发控制已关闭"))?;
+    fetch_cached_image_url_unlocked(dispatcher, client, target, cache_key, url).await
 }
 
 async fn proxy_emby_poster_with_options(

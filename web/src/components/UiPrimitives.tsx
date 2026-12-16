@@ -60,8 +60,19 @@ export type { ProgressBarProps } from './ui/ProgressBar';
 
 export { Tooltip, TooltipProvider } from './ui/Tooltip';
 
-export { PopoverMenu, PopoverMenuItem, PopoverMenuSeparator } from './ui/PopoverMenu';
-export type { PopoverMenuProps, PopoverMenuItemProps } from './ui/PopoverMenu';
+export {
+  PopoverMenu,
+  PopoverMenuItem,
+  PopoverMenuSeparator,
+  PopoverMenuRadioGroup,
+  PopoverMenuRadioItem,
+} from './ui/PopoverMenu';
+export type {
+  PopoverMenuProps,
+  PopoverMenuItemProps,
+  PopoverMenuRadioGroupProps,
+  PopoverMenuRadioItemProps,
+} from './ui/PopoverMenu';
 
 export {
   FormFieldContext,

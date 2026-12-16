@@ -18,7 +18,7 @@ test.describe('Overlay centering and motion normalization', () => {
     const viewEnterCount = await page.locator('#main-content .animate-view-enter').count();
     expect(viewEnterCount).toBe(1);
 
-    await page.getByRole('button', { name: '打开命令面板' }).click();
+    await page.getByRole('button', { name: '跳转或执行命令...' }).click();
     const dialog = page.getByRole('dialog');
     await expect(dialog).toBeVisible();
 

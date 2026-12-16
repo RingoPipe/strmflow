@@ -746,3 +746,137 @@ async fn test_http_async_task_run_start_and_status() {
     coord.drain_background_tasks(Duration::from_secs(2)).await;
     coord.shutdown_log_writer().await;
 }
+
+#[tokio::test]
+async fn test_http_reject_approval_batch_conflict_while_claimed() {
+    use tower::ServiceExt;
+
+    let data_tmp = tempfile::TempDir::new().unwrap();
+    let strm_tmp = tempfile::TempDir::new().unwrap();
+    let cfg = AppConfig::default();
+    let token = cfg.auth.api_token.clone();
+    let state = build_test_api_state(data_tmp.path(), &cfg);
+    let coord = state.coord.clone();
+    let db = coord.db.clone();
+    let app = crate::api::build_router(state);
+
+    let mut task = sample_valid_sync_task(strm_tmp.path());
+    task.oversized_meta_approval_enabled = true;
+    db.upsert_task(&task).await.unwrap();
+
+    let batch = PendingApprovalBatch {
+        id: "batch-http-conflict".into(),
+        kind: ApprovalBatchKind::OversizedMeta,
+        task_id: task.id.clone(),
+        task_name: task.name.clone(),
+        created_at: chrono::Utc::now(),
+        reason: "oversized meta awaiting approval".into(),
+        delete_strm_paths: Vec::new(),
+        delete_folder_paths: Vec::new(),
+        delete_meta_paths: Vec::new(),
+        oversized_meta_items: vec![PendingOversizedMetaItem {
+            item_key: "big-http.nfo".into(),
+            drive_id: task.drive_id.clone(),
+            file_id: "file-http-1".into(),
+            rel_path: "big-http.nfo".into(),
+            full_cloud_path: "/big-http.nfo".into(),
+            dst_path: strm_tmp
+                .path()
+                .join("big-http.nfo")
+                .to_string_lossy()
+                .to_string(),
+            local_mount_root: String::new(),
+            use_local_mount: false,
+            file_size: 3 * 1024 * 1024,
+            limit_mb: 1,
+        }],
+    };
+    db.save_pending_approval(&batch).await.unwrap();
+
+    let claim_guard = coord
+        .try_claim_pending_approval(&batch.id)
+        .expect("claim guard");
+
+    let conflict_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("DELETE")
+                .uri(format!("/api/approvals/{}?mute=true", batch.id))
+                .header(header::AUTHORIZATION, format!("Bearer {}", token))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(conflict_resp.status(), StatusCode::CONFLICT);
+    let conflict_body = read_json_body(conflict_resp).await;
+    assert_eq!(
+        conflict_body["error"],
+        crate::engine::ApprovalBatchInFlightError::new(&batch.id).to_string()
+    );
+
+    assert!(db.get_pending_approval(&batch.id).await.unwrap().is_some());
+    assert!(db
+        .list_ignored_oversized_meta(&task.id)
+        .await
+        .unwrap()
+        .is_empty());
+    assert!(
+        db.get_task(&task.id)
+            .await
+            .unwrap()
+            .unwrap()
+            .oversized_meta_approval_enabled
+    );
+
+    drop(claim_guard);
+
+    let ok_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("DELETE")
+                .uri(format!("/api/approvals/{}?mute=true", batch.id))
+                .header(header::AUTHORIZATION, format!("Bearer {}", token))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(ok_resp.status(), StatusCode::OK);
+    let ok_body = read_json_body(ok_resp).await;
+    assert_eq!(ok_body["ok"], true);
+
+    assert!(db.get_pending_approval(&batch.id).await.unwrap().is_none());
+    assert_eq!(
+        db.list_ignored_oversized_meta(&task.id)
+            .await
+            .unwrap()
+            .get("big-http.nfo"),
+        Some(&(3 * 1024 * 1024))
+    );
+    assert!(
+        !db.get_task(&task.id)
+            .await
+            .unwrap()
+            .unwrap()
+            .oversized_meta_approval_enabled
+    );
+
+    let idempotent_resp = app
+        .oneshot(
+            Request::builder()
+                .method("DELETE")
+                .uri(format!("/api/approvals/{}", batch.id))
+                .header(header::AUTHORIZATION, format!("Bearer {}", token))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(idempotent_resp.status(), StatusCode::OK);
+    let idempotent_body = read_json_body(idempotent_resp).await;
+    assert_eq!(idempotent_body["ok"], true);
+    coord.shutdown_log_writer().await;
+}

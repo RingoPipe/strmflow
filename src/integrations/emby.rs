@@ -12,11 +12,12 @@ use regex::Regex;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::collections::HashSet;
-use std::sync::OnceLock;
-use std::time::Duration;
+use std::sync::{Arc, OnceLock};
+use std::time::{Duration, Instant};
 
 use super::emby_dashboard::{
-    fetch_cached_image_url, parse_virtual_folders, proxy_emby_image_variant, MAX_EMBY_POSTER_BYTES,
+    fetch_cached_image_url, fetch_cached_image_url_unlocked, get_poster_fetch_lock,
+    parse_virtual_folders, proxy_emby_image_variant, MAX_EMBY_POSTER_BYTES,
 };
 use super::events::{optimize_deep_refresh_paths, optimize_downstream_events};
 use super::http::{
@@ -31,6 +32,22 @@ const MAX_CONCURRENT_EMBY_DEEP_REFRESHES: usize = 4;
 const MAX_CONCURRENT_EMBY_ITEM_REFRESHES: usize = 4;
 const MAX_DEFERRED_SUBTITLE_RECHECK_ITEMS: usize = 64;
 const DEFERRED_SUBTITLE_RECHECK_DELAY: Duration = Duration::from_secs(30);
+const EMBY_LIBRARY_FOLDERS_CACHE_MAX_ENTRIES: usize = 64;
+const EMBY_LIBRARY_FOLDERS_CACHE_TTL: Duration = Duration::from_secs(60);
+const DEFAULT_LOCAL_COVER_TIMEOUT: Duration = Duration::from_secs(2);
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub(super) struct EmbyLibraryFoldersKey {
+    pub(super) server_id: String,
+    pub(super) base_host: String,
+}
+
+#[derive(Debug, Clone)]
+pub(super) struct CachedEmbyLibraryFolders {
+    pub(super) selectable: Option<Vec<(String, String)>>,
+    pub(super) virtual_folders: Option<Vec<(String, String)>>,
+    pub(super) cached_at: Instant,
+}
 
 const EXTERNAL_SUBTITLE_EXTS: &[&str] = &["ass", "srt", "ssa", "sup", "vtt", "sub", "idx"];
 
@@ -52,6 +69,7 @@ pub struct EmbyTestResult {
 
 pub(super) struct EmbyClient<'a> {
     dispatcher: &'a IntegrationDispatcher,
+    server_id: &'a str,
     base: &'a str,
     api_key: &'a str,
 }
@@ -63,6 +81,7 @@ impl<'a> EmbyClient<'a> {
     ) -> Self {
         Self {
             dispatcher,
+            server_id: srv.id.trim(),
             base: normalize_base_url(&srv.host),
             api_key: srv.api_key.trim(),
         }
@@ -1463,49 +1482,165 @@ fn match_library_name_for_path(item_path: &str, folders: &[(String, String)]) ->
     best.map(|(_, name)| name.to_string()).unwrap_or_default()
 }
 
-async fn resolve_emby_library_name(client: &EmbyClient<'_>, item_path: &str) -> String {
+fn get_emby_library_folders_lock(
+    dispatcher: &IntegrationDispatcher,
+    key: &EmbyLibraryFoldersKey,
+) -> Arc<tokio::sync::Mutex<()>> {
+    let mut locks = dispatcher.emby_library_folders_locks.lock();
+    if locks.len() >= EMBY_LIBRARY_FOLDERS_CACHE_MAX_ENTRIES {
+        locks.retain(|_, lock| Arc::strong_count(lock) > 1);
+    }
+    Arc::clone(
+        locks
+            .entry(key.clone())
+            .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(()))),
+    )
+}
+
+fn read_cached_emby_library_folders(
+    dispatcher: &IntegrationDispatcher,
+    key: &EmbyLibraryFoldersKey,
+) -> Option<CachedEmbyLibraryFolders> {
+    let guard = dispatcher.emby_library_folders_cache.read();
+    guard.get(key).and_then(|entry| {
+        if entry.cached_at.elapsed() <= EMBY_LIBRARY_FOLDERS_CACHE_TTL {
+            Some(entry.clone())
+        } else {
+            None
+        }
+    })
+}
+
+fn write_cached_emby_library_folders(
+    dispatcher: &IntegrationDispatcher,
+    key: EmbyLibraryFoldersKey,
+    selectable: Option<Vec<(String, String)>>,
+    virtual_folders: Option<Vec<(String, String)>>,
+) {
+    let mut guard = dispatcher.emby_library_folders_cache.write();
+    guard.retain(|_, entry| entry.cached_at.elapsed() <= EMBY_LIBRARY_FOLDERS_CACHE_TTL);
+    while !guard.contains_key(&key) && guard.len() >= EMBY_LIBRARY_FOLDERS_CACHE_MAX_ENTRIES {
+        let Some(oldest_key) = guard
+            .iter()
+            .min_by_key(|(_, entry)| entry.cached_at)
+            .map(|(k, _)| k.clone())
+        else {
+            break;
+        };
+        guard.remove(&oldest_key);
+    }
+    let now = Instant::now();
+    let entry = guard
+        .entry(key)
+        .or_insert_with(|| CachedEmbyLibraryFolders {
+            selectable: None,
+            virtual_folders: None,
+            cached_at: now,
+        });
+    if let Some(s) = selectable {
+        entry.selectable = Some(s);
+    }
+    if let Some(v) = virtual_folders {
+        entry.virtual_folders = Some(v);
+    }
+    entry.cached_at = now;
+}
+
+fn match_from_cached_folders(item_path: &str, cached: &CachedEmbyLibraryFolders) -> Option<String> {
+    if let Some(pairs) = cached.selectable.as_ref() {
+        let matched = match_library_name_for_path(item_path, pairs);
+        if !matched.is_empty() {
+            return Some(matched);
+        }
+    }
+    if let Some(vpairs) = cached.virtual_folders.as_ref() {
+        return Some(match_library_name_for_path(item_path, vpairs));
+    }
+    None
+}
+
+pub(super) async fn resolve_emby_library_name(client: &EmbyClient<'_>, item_path: &str) -> String {
     if item_path.trim().is_empty() {
         return String::new();
     }
-    if let Some(arr) = client
-        .get_json_opt::<Vec<serde_json::Value>>(
-            "/emby/Library/SelectableMediaFolders",
-            &[],
-            Duration::from_secs(5),
-        )
-        .await
-    {
-        let mut pairs = Vec::new();
-        for lib in &arr {
-            let name = lib.get("Name").and_then(|v| v.as_str()).unwrap_or_default();
-            if let Some(subs) = lib.get("SubFolders").and_then(|v| v.as_array()) {
-                for sub in subs {
-                    if let Some(p) = sub.get("Path").and_then(|v| v.as_str()) {
-                        pairs.push((p.to_string(), name.to_string()));
-                    }
-                }
-            }
-        }
-        let matched = match_library_name_for_path(item_path, &pairs);
-        if !matched.is_empty() {
+    let cache_key = EmbyLibraryFoldersKey {
+        server_id: client.server_id.to_string(),
+        base_host: client.base.to_string(),
+    };
+
+    if let Some(cached) = read_cached_emby_library_folders(client.dispatcher, &cache_key) {
+        if let Some(matched) = match_from_cached_folders(item_path, &cached) {
             return matched;
         }
     }
 
-    if let Some(arr) = client
-        .get_json_opt::<Vec<serde_json::Value>>(
-            "/emby/Library/VirtualFolders",
-            &[],
-            Duration::from_secs(5),
-        )
-        .await
-    {
-        let (_, loc_pairs) = parse_virtual_folders(arr);
-        let pairs: Vec<(String, String)> = loc_pairs
-            .into_iter()
-            .map(|(loc, _, name)| (loc, name))
-            .collect();
-        return match_library_name_for_path(item_path, &pairs);
+    let key_lock = get_emby_library_folders_lock(client.dispatcher, &cache_key);
+    let _flight_guard = key_lock.lock().await;
+
+    let cached_after_lock = read_cached_emby_library_folders(client.dispatcher, &cache_key);
+    if let Some(ref cached) = cached_after_lock {
+        if let Some(matched) = match_from_cached_folders(item_path, cached) {
+            return matched;
+        }
+    }
+
+    let has_selectable = cached_after_lock
+        .as_ref()
+        .is_some_and(|c| c.selectable.is_some());
+    if !has_selectable {
+        if let Some(arr) = client
+            .get_json_opt::<Vec<serde_json::Value>>(
+                "/emby/Library/SelectableMediaFolders",
+                &[],
+                Duration::from_secs(5),
+            )
+            .await
+        {
+            let mut pairs = Vec::new();
+            for lib in &arr {
+                let name = lib.get("Name").and_then(|v| v.as_str()).unwrap_or_default();
+                if let Some(subs) = lib.get("SubFolders").and_then(|v| v.as_array()) {
+                    for sub in subs {
+                        if let Some(p) = sub.get("Path").and_then(|v| v.as_str()) {
+                            pairs.push((p.to_string(), name.to_string()));
+                        }
+                    }
+                }
+            }
+            let matched = match_library_name_for_path(item_path, &pairs);
+            write_cached_emby_library_folders(
+                client.dispatcher,
+                cache_key.clone(),
+                Some(pairs),
+                None,
+            );
+            if !matched.is_empty() {
+                return matched;
+            }
+        }
+    }
+
+    let has_virtual = cached_after_lock
+        .as_ref()
+        .is_some_and(|c| c.virtual_folders.is_some());
+    if !has_virtual {
+        if let Some(arr) = client
+            .get_json_opt::<Vec<serde_json::Value>>(
+                "/emby/Library/VirtualFolders",
+                &[],
+                Duration::from_secs(5),
+            )
+            .await
+        {
+            let (_, loc_pairs) = parse_virtual_folders(arr);
+            let pairs: Vec<(String, String)> = loc_pairs
+                .into_iter()
+                .map(|(loc, _, name)| (loc, name))
+                .collect();
+            let matched = match_library_name_for_path(item_path, &pairs);
+            write_cached_emby_library_folders(client.dispatcher, cache_key, None, Some(pairs));
+            return matched;
+        }
     }
     String::new()
 }
@@ -1548,6 +1683,63 @@ pub struct EmbyCoverFetchOptions<'a> {
     pub tmdb_api_key: &'a str,
     pub local_roots: &'a [String],
     pub moviepilot: Option<&'a MoviePilotConfig>,
+    pub blocking_fs_semaphore: Option<Arc<tokio::sync::Semaphore>>,
+    pub local_cover_timeout: Option<Duration>,
+}
+
+pub(crate) fn select_emby_public_link(servers: &[EmbyServerConfig]) -> &str {
+    servers
+        .iter()
+        .find(|s| s.enabled && !s.host.trim().is_empty() && !s.api_key.trim().is_empty())
+        .or_else(|| {
+            servers
+                .iter()
+                .find(|s| !s.host.trim().is_empty() && !s.api_key.trim().is_empty())
+        })
+        .map(|s| s.public_host.as_str())
+        .or_else(|| servers.first().map(|s| s.public_host.as_str()))
+        .unwrap_or("")
+}
+
+async fn read_local_cover_with_guard(
+    item_path: String,
+    local_roots: Vec<String>,
+    prefer_backdrop: bool,
+    blocking_fs_semaphore: Option<Arc<tokio::sync::Semaphore>>,
+    timeout: Duration,
+) -> Option<(Vec<u8>, &'static str)> {
+    let deadline = tokio::time::Instant::now() + timeout;
+    let permit = match blocking_fs_semaphore {
+        Some(sem) => match tokio::time::timeout_at(deadline, sem.acquire_owned()).await {
+            Ok(Ok(permit)) => Some(permit),
+            Ok(Err(_)) => return None,
+            Err(_) => {
+                tracing::debug!(
+                    "Local cover scan timed out waiting for blocking_fs_semaphore; falling back to remote cover"
+                );
+                return None;
+            }
+        },
+        None => None,
+    };
+
+    let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+    if remaining.is_zero() {
+        return None;
+    }
+
+    let join = tokio::task::spawn_blocking(move || {
+        let _permit = permit;
+        try_read_local_cover_bytes(&item_path, &local_roots, prefer_backdrop)
+    });
+    match tokio::time::timeout(remaining, join).await {
+        Ok(Ok(res)) => res,
+        Ok(Err(_)) => None,
+        Err(_) => {
+            tracing::debug!("Local cover scan timed out; falling back to remote cover");
+            None
+        }
+    }
 }
 
 fn image_content_type_for_ext(ext: &str) -> Option<&'static str> {
@@ -1760,6 +1952,13 @@ pub(super) async fn fetch_tmdb_cover_bytes(
         return Some(hit);
     }
 
+    let key_lock = get_poster_fetch_lock(dispatcher, &cache_key);
+    let _flight_guard = key_lock.lock().await;
+    if let Some(hit) = dispatcher.poster_cache.lock().get_fresh(&cache_key) {
+        return Some(hit);
+    }
+    let _permit = dispatcher.remote_cover_semaphore.acquire().await.ok()?;
+
     #[cfg(test)]
     let (tmdb_api_base, tmdb_image_base) = (
         dispatcher
@@ -1810,7 +2009,7 @@ pub(super) async fn fetch_tmdb_cover_bytes(
             .or_else(|| backdrop_path.map(|p| format!("{}/t/p/w1280{}", tmdb_image_base, p)))
     }?;
 
-    fetch_cached_image_url(
+    fetch_cached_image_url_unlocked(
         dispatcher,
         http_client,
         IntegrationTarget::Tmdb,
@@ -2109,10 +2308,17 @@ pub(super) async fn enrich_emby_media_card_with_options(
         .map(|o| o.local_roots.to_vec())
         .unwrap_or_default();
     if !local_roots_owned.is_empty() && !card.item_path.trim().is_empty() {
-        let item_path_owned = card.item_path.clone();
-        if let Ok(Some((bytes, ctype))) = tokio::task::spawn_blocking(move || {
-            try_read_local_cover_bytes(&item_path_owned, &local_roots_owned, prefer_backdrop)
-        })
+        let sem = cover_opts.and_then(|o| o.blocking_fs_semaphore.clone());
+        let timeout = cover_opts
+            .and_then(|o| o.local_cover_timeout)
+            .unwrap_or(DEFAULT_LOCAL_COVER_TIMEOUT);
+        if let Some((bytes, ctype)) = read_local_cover_with_guard(
+            card.item_path.clone(),
+            local_roots_owned,
+            prefer_backdrop,
+            sem,
+            timeout,
+        )
         .await
         {
             card.poster_bytes = Some(bytes);
@@ -2269,5 +2475,308 @@ mod cover_pipeline_tests {
         )
         .expect("should resolve via local_roots suffix");
         assert_eq!(mapped, b"BACKDROP_BYTES");
+    }
+
+    #[tokio::test]
+    async fn test_local_cover_respects_blocking_fs_semaphore_and_falls_back_to_remote_on_timeout() {
+        use super::{enrich_emby_media_card_with_options, EmbyCoverFetchOptions};
+        use crate::integrations::IntegrationDispatcher;
+        use crate::models::EmbyServerConfig;
+        use axum::{http::header, routing::get, Router};
+        use serde_json::json;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::sync::Arc;
+        use std::time::{Duration, Instant};
+
+        let tmp = tempfile::tempdir().unwrap();
+        let series_dir = tmp.path().join("Anime").join("Frieren");
+        let season_dir = series_dir.join("Season 01");
+        std::fs::create_dir_all(&season_dir).unwrap();
+        let strm = season_dir.join("ep01.strm");
+        std::fs::write(&strm, "http://example/ep01").unwrap();
+        std::fs::write(series_dir.join("fanart.jpg"), b"LOCAL_BACKDROP").unwrap();
+
+        let remote_hits = Arc::new(AtomicUsize::new(0));
+        let remote_hits_srv = Arc::clone(&remote_hits);
+        let app = Router::new().route(
+            "/emby/Items/series-1/Images/Backdrop/0",
+            get(move || {
+                let hits = Arc::clone(&remote_hits_srv);
+                async move {
+                    hits.fetch_add(1, Ordering::SeqCst);
+                    (
+                        [(header::CONTENT_TYPE, "image/jpeg")],
+                        b"REMOTE_BACKDROP".to_vec(),
+                    )
+                }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let dispatcher = IntegrationDispatcher::new().unwrap();
+        let srv = EmbyServerConfig {
+            id: "emby-local-guard".into(),
+            name: "MockEmby".into(),
+            enabled: true,
+            host: format!("http://{}", addr),
+            public_host: String::new(),
+            api_key: "secret".into(),
+            time_delay: 1,
+            refresh_on_strm: true,
+            refresh_on_metadata: true,
+            refresh_on_wash: true,
+            sync_subtitles_via_strm_assistant: false,
+            path_mappings: vec![],
+        };
+        let payload = json!({
+            "Event": "library.new",
+            "Item": {
+                "Id": "ep-1",
+                "SeriesId": "series-1",
+                "Type": "Episode",
+                "Name": "Ep 01",
+                "SeriesName": "Frieren",
+                "ParentIndexNumber": 1,
+                "IndexNumber": 1,
+                "Path": strm.to_string_lossy().to_string(),
+                "Overview": "Already filled",
+                "CommunityRating": 9.1,
+                "ProviderIds": { "Tmdb": "12345", "Imdb": "tt12345" },
+                "LibraryName": "Anime"
+            }
+        });
+
+        let sem = Arc::new(tokio::sync::Semaphore::new(1));
+        let held_permit = sem.clone().acquire_owned().await.unwrap();
+        let roots = vec![tmp.path().to_string_lossy().to_string()];
+        let opts_blocked = EmbyCoverFetchOptions {
+            poster_style: "backdrop",
+            tmdb_api_key: "",
+            local_roots: &roots,
+            moviepilot: None,
+            blocking_fs_semaphore: Some(Arc::clone(&sem)),
+            local_cover_timeout: Some(Duration::from_millis(80)),
+        };
+
+        let started = Instant::now();
+        let card_fallback = enrich_emby_media_card_with_options(
+            &dispatcher,
+            std::slice::from_ref(&srv),
+            &payload,
+            None,
+            Some(&dispatcher.lan_client),
+            Some(&opts_blocked),
+        )
+        .await;
+        assert!(
+            started.elapsed() < Duration::from_secs(1),
+            "exhausted blocking_fs_semaphore must time out promptly instead of stalling"
+        );
+        assert_eq!(
+            card_fallback.poster_bytes.as_deref(),
+            Some(b"REMOTE_BACKDROP".as_slice()),
+            "local cover timeout must degrade cleanly to remote Emby cover"
+        );
+        assert_eq!(remote_hits.load(Ordering::SeqCst), 1);
+
+        drop(held_permit);
+        let opts_open = EmbyCoverFetchOptions {
+            poster_style: "backdrop",
+            tmdb_api_key: "",
+            local_roots: &roots,
+            moviepilot: None,
+            blocking_fs_semaphore: Some(Arc::clone(&sem)),
+            local_cover_timeout: Some(Duration::from_secs(1)),
+        };
+        let card_local = enrich_emby_media_card_with_options(
+            &dispatcher,
+            &[srv],
+            &payload,
+            None,
+            Some(&dispatcher.lan_client),
+            Some(&opts_open),
+        )
+        .await;
+        assert_eq!(
+            card_local.poster_bytes.as_deref(),
+            Some(b"LOCAL_BACKDROP".as_slice()),
+            "available permit should read local cover directly"
+        );
+        assert_eq!(remote_hits.load(Ordering::SeqCst), 1);
+
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn test_resolve_emby_library_name_caches_and_coalesces_concurrent_requests() {
+        use super::{resolve_emby_library_name, EmbyClient};
+        use crate::integrations::IntegrationDispatcher;
+        use crate::models::EmbyServerConfig;
+        use axum::{routing::get, Json, Router};
+        use serde_json::json;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::sync::Arc;
+        use std::time::Duration;
+
+        let hits = Arc::new(AtomicUsize::new(0));
+        let hits_srv = Arc::clone(&hits);
+        let app = Router::new().route(
+            "/emby/Library/SelectableMediaFolders",
+            get(move || {
+                let hits = Arc::clone(&hits_srv);
+                async move {
+                    hits.fetch_add(1, Ordering::SeqCst);
+                    tokio::time::sleep(Duration::from_millis(60)).await;
+                    Json(json!([
+                        {
+                            "Name": "AnimeLib",
+                            "SubFolders": [
+                                { "Path": "/media/anime" }
+                            ]
+                        }
+                    ]))
+                }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let dispatcher = IntegrationDispatcher::new().unwrap();
+        let srv = EmbyServerConfig {
+            id: "emby-cache-1".into(),
+            name: "MockEmby".into(),
+            enabled: true,
+            host: format!("http://{}", addr),
+            public_host: String::new(),
+            api_key: "secret".into(),
+            time_delay: 1,
+            refresh_on_strm: true,
+            refresh_on_metadata: true,
+            refresh_on_wash: true,
+            sync_subtitles_via_strm_assistant: false,
+            path_mappings: vec![],
+        };
+
+        let mut joins = Vec::new();
+        for ep in 1..=6u32 {
+            let disp = dispatcher.clone();
+            let srv_c = srv.clone();
+            joins.push(tokio::spawn(async move {
+                let client = EmbyClient::from_server(&disp, &srv_c);
+                resolve_emby_library_name(&client, &format!("/media/anime/Show/S01E{:02}.strm", ep))
+                    .await
+            }));
+        }
+        for j in joins {
+            assert_eq!(j.await.unwrap(), "AnimeLib");
+        }
+        assert_eq!(
+            hits.load(Ordering::SeqCst),
+            1,
+            "concurrent library folder lookups should coalesce into a single Emby request"
+        );
+
+        let client = EmbyClient::from_server(&dispatcher, &srv);
+        assert_eq!(
+            resolve_emby_library_name(&client, "/media/anime/Other/S01E01.strm").await,
+            "AnimeLib"
+        );
+        assert_eq!(
+            hits.load(Ordering::SeqCst),
+            1,
+            "subsequent lookup within TTL should hit cache"
+        );
+
+        dispatcher.update_outbound_policy(false, &[]);
+        assert_eq!(
+            resolve_emby_library_name(&client, "/media/anime/Other/S01E02.strm").await,
+            "AnimeLib"
+        );
+        assert_eq!(
+            hits.load(Ordering::SeqCst),
+            2,
+            "update_outbound_policy must invalidate Emby library folders cache"
+        );
+
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn test_proxy_emby_image_variant_coalesces_concurrent_requests() {
+        use super::super::emby_dashboard::proxy_emby_image_variant;
+        use crate::integrations::IntegrationDispatcher;
+        use crate::models::EmbyServerConfig;
+        use axum::{http::header, routing::get, Router};
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::sync::Arc;
+        use std::time::Duration;
+
+        let hits = Arc::new(AtomicUsize::new(0));
+        let hits_srv = Arc::clone(&hits);
+        let app = Router::new().route(
+            "/emby/Items/series-9/Images/Backdrop/0",
+            get(move || {
+                let hits = Arc::clone(&hits_srv);
+                async move {
+                    hits.fetch_add(1, Ordering::SeqCst);
+                    tokio::time::sleep(Duration::from_millis(60)).await;
+                    (
+                        [(header::CONTENT_TYPE, "image/jpeg")],
+                        b"IMG_BYTES".to_vec(),
+                    )
+                }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let dispatcher = IntegrationDispatcher::new().unwrap();
+        let srv = EmbyServerConfig {
+            id: "emby-img-1".into(),
+            name: "MockEmby".into(),
+            enabled: true,
+            host: format!("http://{}", addr),
+            public_host: String::new(),
+            api_key: "secret".into(),
+            time_delay: 1,
+            refresh_on_strm: true,
+            refresh_on_metadata: true,
+            refresh_on_wash: true,
+            sync_subtitles_via_strm_assistant: false,
+            path_mappings: vec![],
+        };
+
+        let mut joins = Vec::new();
+        for _ in 0..5 {
+            let disp = dispatcher.clone();
+            let srv_c = srv.clone();
+            joins.push(tokio::spawn(async move {
+                proxy_emby_image_variant(&disp, &srv_c, "series-9", "Backdrop/0", 1280, 88)
+                    .await
+                    .unwrap()
+            }));
+        }
+        for j in joins {
+            let (bytes, ctype) = j.await.unwrap();
+            assert_eq!(bytes, b"IMG_BYTES");
+            assert_eq!(ctype, "image/jpeg");
+        }
+        assert_eq!(
+            hits.load(Ordering::SeqCst),
+            1,
+            "concurrent identical remote cover fetches must coalesce via singleflight lock"
+        );
+
+        server.abort();
     }
 }

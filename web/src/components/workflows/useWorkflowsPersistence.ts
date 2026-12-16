@@ -28,6 +28,8 @@ export function useWorkflowsPersistence({
   const [workflows, setWorkflows] = useState<WorkflowDefinition[]>([]);
   const [loadingWorkflows, setLoadingWorkflows] = useState(true);
   const [activeId, setActiveId] = useState<string>('');
+  const activeIdRef = useRef<string>(activeId);
+  activeIdRef.current = activeId;
   const {
     draft,
     dirty,
@@ -52,6 +54,14 @@ export function useWorkflowsPersistence({
   const [activeRunId, setActiveRunId] = useState<string>('');
   const runsAbortRef = useRef<AbortController | null>(null);
   const workflowsAbortRef = useRef<AbortController | null>(null);
+  const pendingRunTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const clearPendingRunTimer = useCallback(() => {
+    if (pendingRunTimerRef.current !== null) {
+      clearTimeout(pendingRunTimerRef.current);
+      pendingRunTimerRef.current = null;
+    }
+  }, []);
 
   useUnsavedChangesGuard(dirty, {
     label: '工作流编排',
@@ -74,12 +84,12 @@ export function useWorkflowsPersistence({
     setLoadingRuns(true);
     try {
       const list = await workflowsApi.listWorkflowRuns(wfId, { signal: ctrl.signal });
-      if (runsAbortRef.current !== ctrl) return;
+      if (runsAbortRef.current !== ctrl || activeIdRef.current !== wfId) return;
       setRuns(list);
       setActiveRunId(list[0]?.id || '');
     } catch (e: unknown) {
       if (isAbortError(e)) return;
-      if (runsAbortRef.current === ctrl) {
+      if (runsAbortRef.current === ctrl && activeIdRef.current === wfId) {
         setRuns([]);
       }
     } finally {
@@ -101,10 +111,12 @@ export function useWorkflowsPersistence({
         setWorkflows(list);
         const target = list.find((w) => w.id === (preferId || activeId)) || list[0] || null;
         if (target) {
+          activeIdRef.current = target.id;
           setActiveId(target.id);
           resetHistory(target);
           void loadRuns(target.id);
         } else {
+          activeIdRef.current = '';
           setActiveId('');
           resetHistory(null);
           setRuns([]);
@@ -127,10 +139,11 @@ export function useWorkflowsPersistence({
   useEffect(() => {
     void loadWorkflowsRef.current();
     return () => {
+      clearPendingRunTimer();
       runsAbortRef.current?.abort();
       workflowsAbortRef.current?.abort();
     };
-  }, []);
+  }, [clearPendingRunTimer]);
 
   const activeRun = useMemo(
     () => runs.find((r) => r.id === activeRunId) || runs[0] || null,
@@ -156,6 +169,8 @@ export function useWorkflowsPersistence({
     ) {
       return;
     }
+    clearPendingRunTimer();
+    activeIdRef.current = wf.id;
     setActiveId(wf.id);
     resetHistory(wf);
     setRuns([]);
@@ -236,17 +251,27 @@ export function useWorkflowsPersistence({
           `工作流「${draft.name}」已在后台启动，关闭页面也不会中断，可在运行日志和执行历史查看进度`
         );
         onTriggerJobPoll();
-        setTimeout(() => {
-          void loadRuns(draft.id);
-        }, 1200);
+        clearPendingRunTimer();
+        if (activeIdRef.current === draft.id) {
+          pendingRunTimerRef.current = setTimeout(() => {
+            pendingRunTimerRef.current = null;
+            if (activeIdRef.current === draft.id) {
+              void loadRuns(draft.id);
+            }
+          }, 1200);
+        }
       } else {
         notify(
           rec.status === 'success' ? 'success' : 'info',
           `工作流「${draft.name}」运行完成：${rec.summary}`
         );
-        await loadRuns(draft.id);
-        setActiveRunId(rec.id);
-        onShowRuns();
+        if (activeIdRef.current === draft.id) {
+          await loadRuns(draft.id);
+          if (activeIdRef.current === draft.id) {
+            setActiveRunId(rec.id);
+            onShowRuns();
+          }
+        }
         const list = await workflowsApi.listWorkflows();
         setWorkflows(list);
       }

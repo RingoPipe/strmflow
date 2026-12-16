@@ -1427,16 +1427,17 @@ fn run_tar_gz_encoder_blocking(
 }
 
 async fn feed_local_chunks<T, F>(
-    disk_path: &Path,
-    mut remaining: Option<u64>,
+    file: &mut tokio::fs::File,
+    limit: Option<u64>,
     raw_tx: &mpsc::Sender<T>,
     cancel: Option<&JobControl>,
     mut wrap: F,
-) -> Result<Option<u64>>
+) -> Result<u64>
 where
     F: FnMut(Bytes) -> T,
 {
-    let mut file = tokio::fs::File::open(disk_path).await?;
+    let mut written: u64 = 0;
+    let mut remaining = limit;
     let mut buf = vec![0u8; DOWNLOAD_CHUNK_BYTES];
     loop {
         check_cancelled(cancel)?;
@@ -1455,6 +1456,7 @@ where
         };
         if take > 0 {
             send_raw_msg(raw_tx, wrap(Bytes::copy_from_slice(&buf[..take])), cancel).await?;
+            written = written.saturating_add(take as u64);
             if let Some(rem) = remaining.as_mut() {
                 *rem = rem.saturating_sub(take as u64);
             }
@@ -1463,19 +1465,21 @@ where
             break;
         }
     }
-    Ok(remaining)
+    Ok(written)
 }
 
 async fn feed_cloud_stream_chunks<T, F>(
     resp: reqwest::Response,
-    mut remaining: Option<u64>,
+    limit: Option<u64>,
     raw_tx: &mpsc::Sender<T>,
     cancel: Option<&JobControl>,
     mut wrap: F,
-) -> Result<Option<u64>>
+) -> Result<u64>
 where
     F: FnMut(Bytes) -> T,
 {
+    let mut written: u64 = 0;
+    let mut remaining = limit;
     let mut stream = resp.bytes_stream();
     loop {
         check_cancelled(cancel)?;
@@ -1495,6 +1499,7 @@ where
         };
         if take > 0 {
             send_raw_msg(raw_tx, wrap(chunk.slice(0..take)), cancel).await?;
+            written = written.saturating_add(take as u64);
             if let Some(rem) = remaining.as_mut() {
                 *rem = rem.saturating_sub(take as u64);
             }
@@ -1503,31 +1508,7 @@ where
             break;
         }
     }
-    Ok(remaining)
-}
-
-async fn feed_zero_padding<T, F>(
-    mut remaining: u64,
-    raw_tx: &mpsc::Sender<T>,
-    cancel: Option<&JobControl>,
-    mut wrap: F,
-) -> Result<()>
-where
-    F: FnMut(Bytes) -> T,
-{
-    if remaining == 0 {
-        return Ok(());
-    }
-    let zeros = Bytes::from(vec![
-        0u8;
-        remaining.min(DOWNLOAD_CHUNK_BYTES as u64) as usize
-    ]);
-    while remaining > 0 {
-        let n = remaining.min(zeros.len() as u64) as usize;
-        send_raw_msg(raw_tx, wrap(zeros.slice(0..n)), cancel).await?;
-        remaining -= n as u64;
-    }
-    Ok(())
+    Ok(written)
 }
 
 async fn feed_zip_entry(
@@ -1536,18 +1517,30 @@ async fn feed_zip_entry(
     exact_size: Option<u64>,
     raw_tx: &mpsc::Sender<ZipEncoderMsg>,
 ) -> Result<()> {
-    let remaining = match entry {
-        ArchiveSourceEntry::Local { disk_path, .. } => {
-            feed_local_chunks(
-                disk_path,
+    let (archive_path, expected_min, written) = match entry {
+        ArchiveSourceEntry::Local {
+            archive_path,
+            disk_path,
+            size,
+        } => {
+            let mut file = tokio::fs::File::open(disk_path).await?;
+            let file_len = file.metadata().await?.len();
+            let expected_min = exact_size.unwrap_or_else(|| file_len.max(*size));
+            let written = feed_local_chunks(
+                &mut file,
                 exact_size,
                 raw_tx,
                 ctx.cancel,
                 ZipEncoderMsg::Data,
             )
-            .await?
+            .await?;
+            (archive_path.as_str(), Some(expected_min), written)
         }
-        ArchiveSourceEntry::Cloud { node_id, .. } => {
+        ArchiveSourceEntry::Cloud {
+            archive_path,
+            node_id,
+            size,
+        } => {
             let Some(coord) = ctx.coord else {
                 bail!("缺少云端调度上下文");
             };
@@ -1560,12 +1553,24 @@ async fn feed_zip_entry(
                 _ = raw_tx.closed() => bail!("下载连接已关闭"),
                 res = coord.download_cloud_file_stream(drive, acc, node_id) => res?,
             };
-            feed_cloud_stream_chunks(resp, exact_size, raw_tx, ctx.cancel, ZipEncoderMsg::Data)
-                .await?
+            let expected_min = exact_size
+                .or_else(|| resp.content_length())
+                .or((*size > 0).then_some(*size));
+            let written =
+                feed_cloud_stream_chunks(resp, exact_size, raw_tx, ctx.cancel, ZipEncoderMsg::Data)
+                    .await?;
+            (archive_path.as_str(), expected_min, written)
         }
     };
-    if let Some(rem) = remaining.filter(|&r| r > 0) {
-        feed_zero_padding(rem, raw_tx, ctx.cancel, ZipEncoderMsg::Data).await?;
+    if let Some(expected) = expected_min {
+        if written < expected {
+            bail!(
+                "归档条目 '{}' 读取提前结束（预期 {} 字节，实际 {} 字节）",
+                archive_path,
+                expected,
+                written
+            );
+        }
     }
     Ok(())
 }
@@ -1579,9 +1584,11 @@ async fn feed_tar_gz_entry(
         ArchiveSourceEntry::Local {
             archive_path,
             disk_path,
-            ..
+            size,
         } => {
-            let actual_size = tokio::fs::metadata(disk_path).await?.len();
+            let mut file = tokio::fs::File::open(disk_path).await?;
+            let file_len = file.metadata().await?.len();
+            let actual_size = file_len.max(*size);
             send_raw_msg(
                 raw_tx,
                 TarGzEncoderMsg::StartEntry {
@@ -1591,16 +1598,22 @@ async fn feed_tar_gz_entry(
                 ctx.cancel,
             )
             .await?;
-            let remaining = feed_local_chunks(
-                disk_path,
+            let written = feed_local_chunks(
+                &mut file,
                 Some(actual_size),
                 raw_tx,
                 ctx.cancel,
                 TarGzEncoderMsg::Data,
             )
             .await?;
-            if let Some(rem) = remaining.filter(|&r| r > 0) {
-                feed_zero_padding(rem, raw_tx, ctx.cancel, TarGzEncoderMsg::Data).await?;
+            let remaining = actual_size.saturating_sub(written);
+            if remaining > 0 {
+                bail!(
+                    "归档条目 '{}' 读取提前结束（预期 {} 字节，缺少 {} 字节）",
+                    archive_path,
+                    actual_size,
+                    remaining
+                );
             }
             send_raw_msg(
                 raw_tx,
@@ -1636,7 +1649,7 @@ async fn feed_tar_gz_entry(
                 ctx.cancel,
             )
             .await?;
-            let remaining = feed_cloud_stream_chunks(
+            let written = feed_cloud_stream_chunks(
                 resp,
                 Some(actual_size),
                 raw_tx,
@@ -1644,8 +1657,14 @@ async fn feed_tar_gz_entry(
                 TarGzEncoderMsg::Data,
             )
             .await?;
-            if let Some(rem) = remaining.filter(|&r| r > 0) {
-                feed_zero_padding(rem, raw_tx, ctx.cancel, TarGzEncoderMsg::Data).await?;
+            let remaining = actual_size.saturating_sub(written);
+            if remaining > 0 {
+                bail!(
+                    "云端归档条目 '{}' 读取提前结束（预期 {} 字节，缺少 {} 字节）",
+                    archive_path,
+                    actual_size,
+                    remaining
+                );
             }
             send_raw_msg(
                 raw_tx,
@@ -1741,23 +1760,6 @@ fn build_tar_virtual_layout(entries: &[ArchiveSourceEntry], mtime: u64) -> TarVi
     }
 }
 
-async fn send_zero_bytes(
-    mut remaining: u64,
-    tx: &mpsc::Sender<std::result::Result<Bytes, std::io::Error>>,
-    cancel: Option<&JobControl>,
-) -> Result<()> {
-    if remaining == 0 {
-        return Ok(());
-    }
-    let zeros = Bytes::from(vec![0u8; DOWNLOAD_CHUNK_BYTES]);
-    while remaining > 0 {
-        let n = remaining.min(zeros.len() as u64) as usize;
-        send_stream_chunk(tx, zeros.slice(0..n), cancel).await?;
-        remaining -= n as u64;
-    }
-    Ok(())
-}
-
 async fn produce_tar_range_entries(
     ctx: &ArchiveSourceCtx<'_>,
     entries: &[ArchiveSourceEntry],
@@ -1797,7 +1799,11 @@ async fn produce_tar_range_entries(
                 }
             }
             TarVirtualSegment::Entry { entry_idx, .. } => match &entries[*entry_idx] {
-                ArchiveSourceEntry::Local { disk_path, .. } => {
+                ArchiveSourceEntry::Local {
+                    archive_path,
+                    disk_path,
+                    ..
+                } => {
                     let mut file = tokio::fs::File::open(disk_path).await?;
                     if slice_start > 0 {
                         file.seek(SeekFrom::Start(slice_start)).await?;
@@ -1820,9 +1826,20 @@ async fn produce_tar_range_entries(
                             .await?;
                         remaining -= n as u64;
                     }
-                    send_zero_bytes(remaining, &tx, ctx.cancel).await?;
+                    if remaining > 0 {
+                        bail!(
+                            "归档条目 '{}' 读取提前结束（预期 {} 字节，缺少 {} 字节）",
+                            archive_path,
+                            want_len,
+                            remaining
+                        );
+                    }
                 }
-                ArchiveSourceEntry::Cloud { node_id, .. } => {
+                ArchiveSourceEntry::Cloud {
+                    archive_path,
+                    node_id,
+                    ..
+                } => {
                     let Some(coord) = ctx.coord else {
                         bail!("缺少云端调度上下文");
                     };
@@ -1876,7 +1893,14 @@ async fn produce_tar_range_entries(
                             remaining -= take as u64;
                         }
                     }
-                    send_zero_bytes(remaining, &tx, ctx.cancel).await?;
+                    if remaining > 0 {
+                        bail!(
+                            "云端归档条目 '{}' 读取提前结束（预期 {} 字节，缺少 {} 字节）",
+                            archive_path,
+                            want_len,
+                            remaining
+                        );
+                    }
                 }
             },
         }
@@ -2899,5 +2923,136 @@ mod tests {
             "background tasks must drain promptly after mid-stream error"
         );
         assert_eq!(sem.available_permits(), 1);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn test_truncated_local_archive_entries_fail_fast_without_zero_padding() {
+        let dir = tempfile::tempdir().unwrap();
+        let actual_payload = vec![0x5Au8; 512 + 77];
+        let planned_size = 4096u64;
+
+        let text_file = dir.path().join("notes.txt");
+        let media_file = dir.path().join("video.mkv");
+        std::fs::write(&text_file, &actual_payload).unwrap();
+        std::fs::write(&media_file, &actual_payload).unwrap();
+
+        let text_entries = vec![ArchiveSourceEntry::Local {
+            archive_path: "Pack/notes.txt".to_string(),
+            disk_path: text_file,
+            size: planned_size,
+        }];
+        let media_entries = vec![ArchiveSourceEntry::Local {
+            archive_path: "Pack/video.mkv".to_string(),
+            disk_path: media_file,
+            size: planned_size,
+        }];
+
+        for (format, entries) in [
+            (FmArchiveFormat::Zip, &text_entries),
+            (FmArchiveFormat::Zip, &media_entries),
+            (FmArchiveFormat::ZipStore, &text_entries),
+            (FmArchiveFormat::Tar, &text_entries),
+            (FmArchiveFormat::TarGz, &text_entries),
+        ] {
+            let (tx, mut rx) = mpsc::channel(ARCHIVE_CHANNEL_CAPACITY);
+            let entries_clone = entries.clone();
+            let producer = tokio::spawn(async move {
+                let ctx = ArchiveSourceCtx {
+                    coord: None,
+                    cloud_ctx: &None,
+                    cancel: None,
+                };
+                produce_archive_entries(
+                    &ctx,
+                    ArchiveProduceSpec {
+                        format,
+                        use_zip64: false,
+                        mtime: 1_700_000_000,
+                        entries: &entries_clone,
+                        tar_layout: None,
+                    },
+                    tx,
+                    None,
+                )
+                .await
+            });
+            let mut emitted = Vec::new();
+            while let Some(item) = rx.recv().await {
+                emitted.extend_from_slice(&item.unwrap());
+            }
+            let res = producer.await.unwrap();
+            assert!(
+                res.is_err(),
+                "format {:?} must fail fast when local source is shorter than planned size",
+                format
+            );
+            match format {
+                FmArchiveFormat::Zip | FmArchiveFormat::ZipStore => {
+                    assert!(
+                        !emitted
+                            .windows(4)
+                            .any(|w| w == 0x0605_4b50u32.to_le_bytes()),
+                        "format {:?} must not emit ZIP EOCD after truncation",
+                        format
+                    );
+                    assert!(
+                        !emitted
+                            .windows(4)
+                            .any(|w| w == 0x0201_4b50u32.to_le_bytes()),
+                        "format {:?} must not emit ZIP Central Directory after truncation",
+                        format
+                    );
+                }
+                FmArchiveFormat::Tar => {
+                    let full_size =
+                        compute_exact_archive_size(FmArchiveFormat::Tar, entries, false).unwrap();
+                    assert!(
+                        (emitted.len() as u64) < full_size,
+                        "truncated TAR must abort before padding or trailer"
+                    );
+                    assert_eq!(
+                        emitted.len(),
+                        512 + actual_payload.len(),
+                        "truncated TAR must emit only header + real bytes with zero fabricated padding"
+                    );
+                }
+                FmArchiveFormat::TarGz => {
+                    let mut dec = GzDecoder::new(&emitted[..]);
+                    let mut raw_tar = Vec::new();
+                    assert!(
+                        dec.read_to_end(&mut raw_tar).is_err(),
+                        "truncated TAR.GZ must not contain a valid Gzip trailer"
+                    );
+                }
+            }
+        }
+
+        // Verify TAR byte-range streaming also fails fast without zero-padding
+        let range_start = 512u64;
+        let range_end = 512 + planned_size - 1;
+        let (tx, mut rx) = mpsc::channel(ARCHIVE_CHANNEL_CAPACITY);
+        let entries_clone = text_entries.clone();
+        let producer = tokio::spawn(async move {
+            let ctx = ArchiveSourceCtx {
+                coord: None,
+                cloud_ctx: &None,
+                cancel: None,
+            };
+            let layout = build_tar_virtual_layout(&entries_clone, 1_700_000_000);
+            produce_tar_range_entries(&ctx, &entries_clone, &layout, (range_start, range_end), tx)
+                .await
+        });
+        let mut emitted = Vec::new();
+        while let Some(item) = rx.recv().await {
+            emitted.extend_from_slice(&item.unwrap());
+        }
+        assert!(
+            producer.await.unwrap().is_err(),
+            "produce_tar_range_entries must fail fast on truncated local entry"
+        );
+        assert_eq!(
+            emitted, actual_payload,
+            "TAR range stream must not append zero-padding bytes after EOF"
+        );
     }
 }

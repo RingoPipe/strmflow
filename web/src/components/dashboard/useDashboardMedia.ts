@@ -3,12 +3,15 @@ import type { DashboardMediaResp } from '../../types';
 import { authApi } from '../../api/auth';
 import { isAbortError, isUnauthorizedError } from '../../api/client';
 import { useVisibilityPolling } from '../../hooks/useVisibilityPolling';
+import { registerSessionResetHandler } from '../../stores/sessionResetRegistry';
 
 let cachedDashboardMedia: DashboardMediaResp | null = null;
 
 export function resetDashboardMediaCache() {
   cachedDashboardMedia = null;
 }
+
+registerSessionResetHandler(resetDashboardMediaCache);
 
 export function useDashboardMedia() {
   const [mediaData, setMediaData] = useState<DashboardMediaResp | null>(() => cachedDashboardMedia);
