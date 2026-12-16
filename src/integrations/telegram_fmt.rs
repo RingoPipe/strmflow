@@ -2141,6 +2141,15 @@ fn generic_raw_html_vars() -> HashSet<&'static str> {
     HashSet::from(["timestamp_html", "tg_time", "alert_table_html"])
 }
 
+/// Categories whose preset/custom templates expect structured sync or Emby variables
+/// rather than generic `{{title}}` and `{{content}}` fields.
+pub(crate) fn is_structured_telegram_category(category: &str) -> bool {
+    matches!(
+        category.trim(),
+        "sync_task" | "realtime_strm" | "emby_event"
+    )
+}
+
 pub(crate) fn render_generic_telegram_html(
     tg: &TelegramChannelConfig,
     category: &str,
@@ -2149,13 +2158,22 @@ pub(crate) fn render_generic_telegram_html(
 ) -> String {
     let (vars, _) = build_generic_vars(title, content);
     let raw_html_vars = generic_raw_html_vars();
-    let custom = tg
-        .custom_templates
-        .get(category)
-        .map(String::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty());
-    let tpl = custom.unwrap_or_else(|| preset_template_for(&tg.template_preset, category));
+    let allow_category_template = !is_structured_telegram_category(category);
+    let custom = if allow_category_template {
+        tg.custom_templates
+            .get(category)
+            .map(String::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+    } else {
+        None
+    };
+    let preset_category = if allow_category_template {
+        category
+    } else {
+        ""
+    };
+    let tpl = custom.unwrap_or_else(|| preset_template_for(&tg.template_preset, preset_category));
     render_template_str(tpl, &vars, &raw_html_vars)
 }
 
@@ -2167,21 +2185,30 @@ pub(crate) fn render_generic_telegram_rich_html(
 ) -> String {
     let (vars, _) = build_generic_vars(title, content);
     let raw_html_vars = generic_raw_html_vars();
-    let custom = tg
-        .custom_rich_templates
-        .get(category)
-        .map(String::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .or_else(|| {
-            tg.custom_templates
-                .get(category)
-                .map(String::as_str)
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-        });
-    let tpl =
-        custom.unwrap_or_else(|| rich_html_preset_template_for(&tg.template_preset, category));
+    let allow_category_template = !is_structured_telegram_category(category);
+    let custom = if allow_category_template {
+        tg.custom_rich_templates
+            .get(category)
+            .map(String::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .or_else(|| {
+                tg.custom_templates
+                    .get(category)
+                    .map(String::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+            })
+    } else {
+        None
+    };
+    let preset_category = if allow_category_template {
+        category
+    } else {
+        ""
+    };
+    let tpl = custom
+        .unwrap_or_else(|| rich_html_preset_template_for(&tg.template_preset, preset_category));
     render_template_str(tpl, &vars, &raw_html_vars)
 }
 
@@ -2208,16 +2235,18 @@ pub(crate) fn render_generic_telegram_markdown_v2(
     title: &str,
     content: &str,
 ) -> String {
-    if let Some(custom) = tg
-        .custom_templates
-        .get(category)
-        .map(String::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-    {
-        if custom.contains('<') && custom.contains('>') {
-            let rendered_html = render_generic_telegram_html(tg, category, title, content);
-            return html_to_telegram_markdown_v2(&rendered_html);
+    if !is_structured_telegram_category(category) {
+        if let Some(custom) = tg
+            .custom_templates
+            .get(category)
+            .map(String::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            if custom.contains('<') && custom.contains('>') {
+                let rendered_html = render_generic_telegram_html(tg, category, title, content);
+                return html_to_telegram_markdown_v2(&rendered_html);
+            }
         }
     }
     let (vars, unix_ts) = build_generic_vars(title, content);
@@ -2416,7 +2445,7 @@ pub(crate) fn build_generic_event_inline_keyboard(
     title: &str,
     content: &str,
 ) -> Option<Value> {
-    if !tg.enable_inline_buttons {
+    if !tg.enable_inline_buttons || is_structured_telegram_category(category) {
         return None;
     }
     let custom_rows = tg.custom_inline_buttons.get(category)?;
@@ -3660,5 +3689,82 @@ mod tests {
         assert!(legacy.contains("4K"));
         assert!(legacy.contains(r#"<span class="tg-spoiler">剧透</span>"#));
         assert_eq!(legacy.matches("</span>").count(), 1);
+    }
+
+    #[test]
+    fn test_generic_renderers_guard_structured_categories_and_preserve_circuit_breaker() {
+        let mut tg = TelegramChannelConfig {
+            parse_mode: "rich".into(),
+            template_preset: "detailed".into(),
+            enable_inline_buttons: true,
+            ..Default::default()
+        };
+        for structured in ["sync_task", "realtime_strm", "emby_event"] {
+            tg.custom_templates
+                .insert(structured.into(), "<b>STRUCTURED {{task_name}}</b>".into());
+            tg.custom_rich_templates.insert(
+                structured.into(),
+                "<p><b>RICH STRUCTURED {{task_name}}</b></p>".into(),
+            );
+            tg.custom_inline_buttons.insert(
+                structured.into(),
+                vec![vec![TelegramInlineButtonTemplate {
+                    text: "Open".into(),
+                    url: "https://example.com".into(),
+                    style: "primary".into(),
+                }]],
+            );
+
+            let html = render_generic_telegram_html(&tg, structured, "Workflow Title", "Body text");
+            assert!(html.contains("<b>🔔 Workflow Title</b>"));
+            assert!(html.contains("Body text"));
+            assert!(!html.contains("STRUCTURED"));
+
+            let rich =
+                render_generic_telegram_rich_html(&tg, structured, "Workflow Title", "Body text");
+            assert!(rich.contains("<p><b>🔔 Workflow Title</b></p>"));
+            assert!(rich.contains("Body text"));
+            assert!(!rich.contains("RICH STRUCTURED"));
+
+            let md =
+                render_generic_telegram_markdown_v2(&tg, structured, "Workflow Title", "Body text");
+            assert!(md.contains("Workflow Title"));
+            assert!(md.contains("Body text"));
+            assert!(!md.contains("STRUCTURED"));
+
+            assert!(build_generic_event_inline_keyboard(
+                &tg,
+                structured,
+                "Workflow Title",
+                "Body text"
+            )
+            .is_none());
+        }
+
+        // Circuit breaker keeps alert preset and custom template/button support.
+        let cb_default =
+            render_generic_telegram_html(&tg, "circuit_breaker", "熔断告警", "待删超限");
+        assert!(cb_default.contains("<b>🚨 熔断告警</b>"));
+        assert!(cb_default.contains("待删超限"));
+
+        tg.custom_templates.insert(
+            "circuit_breaker".into(),
+            "<b>CB {{title}}</b>: {{content}}".into(),
+        );
+        tg.custom_inline_buttons.insert(
+            "circuit_breaker".into(),
+            vec![vec![TelegramInlineButtonTemplate {
+                text: "Check {{title}}".into(),
+                url: "https://example.com/alerts".into(),
+                style: "danger".into(),
+            }]],
+        );
+        let cb_custom =
+            render_generic_telegram_html(&tg, "circuit_breaker", "熔断告警", "待删超限");
+        assert_eq!(cb_custom, "<b>CB 熔断告警</b>: 待删超限");
+        let cb_kb =
+            build_generic_event_inline_keyboard(&tg, "circuit_breaker", "熔断告警", "待删超限")
+                .expect("circuit_breaker custom keyboard");
+        assert_eq!(cb_kb["inline_keyboard"][0][0]["text"], "Check 熔断告警");
     }
 }

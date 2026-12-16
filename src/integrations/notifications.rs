@@ -19,8 +19,8 @@ use super::telegram_client::{
 use super::telegram_fmt::{
     build_emby_event_inline_keyboard, build_generic_event_inline_keyboard,
     build_sync_event_inline_keyboard, build_telegram_studio_samples,
-    downgrade_rich_html_to_legacy_html, format_tree_summary_plain, render_emby_telegram_html,
-    render_emby_telegram_markdown_v2, render_emby_telegram_rich_html,
+    downgrade_rich_html_to_legacy_html, format_tree_summary_plain, is_structured_telegram_category,
+    render_emby_telegram_html, render_emby_telegram_markdown_v2, render_emby_telegram_rich_html,
     render_emby_telegram_rich_markdown, render_generic_telegram_html,
     render_generic_telegram_markdown_v2, render_generic_telegram_rich_html,
     render_generic_telegram_rich_markdown, render_sync_telegram_html,
@@ -370,6 +370,7 @@ pub(super) async fn broadcast_notification(
                         "Telegram sendRichMessage failed, falling back to downgraded HTML sendMessage"
                     );
                     if mode == TelegramFormatMode::RichHtml
+                        && !is_structured_telegram_category(category)
                         && tg
                             .custom_rich_templates
                             .get(category)
