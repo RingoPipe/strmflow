@@ -29,7 +29,7 @@ export function SaProvisionReceipt({
       <div className="space-y-4">
         <div className="flex flex-wrap gap-2 text-xs">
           {report.created_sa_count > 0 && (
-            <span className="rounded-full border border-emerald-200 bg-emerald-50 dark:border-emerald-800 dark:bg-emerald-950/40 px-2.5 py-1 text-emerald-700 dark:text-emerald-300 font-medium">
+            <span className="rounded-full border border-border-success bg-surface-success px-2.5 py-1 text-ink-success font-medium">
               新签发 SA：{report.created_sa_count}
             </span>
           )}
@@ -50,7 +50,7 @@ export function SaProvisionReceipt({
             </span>
           )}
           {report.errors.length > 0 && (
-            <span className="rounded-full border border-red-200 bg-red-50 dark:border-red-800 dark:bg-red-950/40 px-2.5 py-1 text-red-700 dark:text-red-300 font-medium">
+            <span className="rounded-full border border-border-danger bg-surface-danger px-2.5 py-1 text-ink-danger font-medium">
               告警/错误：{report.errors.length}
             </span>
           )}
@@ -90,7 +90,7 @@ export function SaProvisionReceipt({
         )}
 
         {report.errors.length > 0 && (
-          <div className="rounded-lg border border-red-200/80 dark:border-red-800/70 bg-red-50/50 dark:bg-red-950/30 p-3 space-y-1">
+          <div className="rounded-lg border border-border-danger bg-surface-danger/70 p-3 space-y-1">
             <div className="text-xs font-semibold text-red-700 dark:text-red-300">
               错误与跳过的条目
             </div>

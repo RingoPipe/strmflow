@@ -39,8 +39,8 @@ export const THEME_PRESETS: readonly ThemePresetMeta[] = [
     name: '深邃炭',
     desc: '中性深黑曜，高对比低眩光',
     isDark: true,
-    themeColor: '#0a0a0c',
-    swatches: { bg: '#0a0a0c', rail: '#0f0f12', card: '#141417', accent: '#ededef' },
+    themeColor: '#0f1013',
+    swatches: { bg: '#0f1013', rail: '#141519', card: '#1a1b20', accent: '#ebecf0' },
   },
   {
     id: 'soft-graphite',
@@ -92,7 +92,7 @@ function parseStoredTheme(raw: string | null): ThemeId | null {
     return raw;
   }
   if (raw === 'dark') {
-    return 'carbon-dark';
+    return 'soft-graphite';
   }
   if (raw === 'light' || raw === 'warm-alabaster') {
     return 'fog-light';
@@ -120,7 +120,7 @@ function readRememberedVariant(kind: 'light' | 'dark'): ThemeId {
   } catch {
     // Ignore storage access errors in restricted contexts
   }
-  return kind === 'dark' ? 'carbon-dark' : 'fog-light';
+  return kind === 'dark' ? 'soft-graphite' : 'fog-light';
 }
 
 function writeStoredTheme(theme: ThemeId): void {
@@ -189,7 +189,7 @@ export function useTheme() {
     if (saved !== null) {
       return saved;
     }
-    return getSystemDarkPreference() ? 'carbon-dark' : 'fog-light';
+    return getSystemDarkPreference() ? 'soft-graphite' : 'fog-light';
   });
 
   const dark = isDarkTheme(theme);
@@ -237,7 +237,7 @@ export function useTheme() {
       if (hasExplicitPreferenceRef.current || readStoredTheme() !== null) {
         return;
       }
-      setThemeState(event.matches ? 'carbon-dark' : 'fog-light');
+      setThemeState(event.matches ? 'soft-graphite' : 'fog-light');
     };
 
     mediaQuery.addEventListener('change', handleChange);

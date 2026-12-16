@@ -152,7 +152,7 @@ export function SyncCloudAdvancedSection({
             className={`flex flex-wrap items-center justify-between gap-2 px-3.5 py-2 text-xs font-medium border-b border-slate-200 dark:border-zinc-800 ${
               state.result.dry_run
                 ? 'bg-surface-subtle text-ink-primary font-medium'
-                : 'bg-emerald-50/70 dark:bg-emerald-950/30 text-emerald-700 dark:text-emerald-300'
+                : 'bg-surface-success/70 text-ink-success'
             }`}
           >
             <span>

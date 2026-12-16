@@ -37,6 +37,14 @@ struct PendingFolderDelete {
     cloud_full_path: String,
 }
 
+struct PendingMetaDelete {
+    local_path: PathBuf,
+    rel_label: String,
+    error_prefix: &'static str,
+    sample_action: Option<String>,
+    downstream_event: Option<DownstreamChangeEvent>,
+}
+
 struct CreateCandidate {
     node: CloudNode,
     full_cloud_path: String,
@@ -74,6 +82,7 @@ impl TaskApplyRules {
 struct TaskApplyPlan {
     pending_strm_deletes: Vec<PendingStrmDelete>,
     pending_folder_deletes: Vec<PendingFolderDelete>,
+    pending_meta_deletes: Vec<PendingMetaDelete>,
     create_candidates: Vec<CreateCandidate>,
     created_or_moved_dirs: Vec<(PathBuf, String)>,
     protected_roots: Vec<String>,
@@ -592,32 +601,21 @@ impl SyncCoordinator {
                 },
             );
             if dec == AliveMetaDecision::DeleteLocal && local_meta_exists {
-                let deleted = if !ctx.dry_run {
-                    match tokio::fs::remove_file(&local_meta).await {
-                        Ok(()) => true,
-                        Err(e) if e.kind() == std::io::ErrorKind::NotFound => false,
-                        Err(e) => {
-                            stats
-                                .errors
-                                .push(format!("删除本地元数据失败 {}: {}", o_rel, e));
-                            false
-                        }
-                    }
-                } else {
-                    true
-                };
-                if deleted {
-                    stats.meta_deleted_or_gc += 1;
-                    stats.sample_actions.push(format!("[-元数据] {}", o_rel));
-                    plan.downstream_events.push(DownstreamChangeEvent {
+                let local_path_str = local_meta.to_string_lossy().to_string();
+                plan.pending_meta_deletes.push(PendingMetaDelete {
+                    local_path: local_meta,
+                    rel_label: o_rel.clone(),
+                    error_prefix: "删除本地元数据失败",
+                    sample_action: Some(format!("[-元数据] {}", o_rel)),
+                    downstream_event: Some(DownstreamChangeEvent {
                         action: "delete".into(),
                         media_kind: "metadata".into(),
                         is_dir: false,
                         cloud_rel_path: ch.old_path.clone().unwrap_or_default(),
-                        local_path: local_meta.to_string_lossy().to_string(),
+                        local_path: local_path_str,
                         file_size: 0,
-                    });
-                }
+                    }),
+                });
             }
         }
         Ok(())
@@ -811,32 +809,14 @@ impl SyncCoordinator {
                         return Ok(());
                     }
                 };
-            let dry_run = ctx.dry_run;
-            let removed = tokio::task::spawn_blocking(move || -> std::io::Result<bool> {
-                if !old_meta.exists() {
-                    return Ok(false);
-                }
-                if !dry_run {
-                    match std::fs::remove_file(&old_meta) {
-                        Ok(()) => return Ok(true),
-                        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
-                        Err(e) => return Err(e),
-                    }
-                }
-                Ok(true)
-            })
-            .await
-            .map_err(|e| anyhow!("清理迁移旧元数据任务异常: {}", e))?;
-            match removed {
-                Ok(true) => {
-                    stats.meta_deleted_or_gc += 1;
-                }
-                Ok(false) => {}
-                Err(e) => {
-                    stats
-                        .errors
-                        .push(format!("清理迁移旧元数据失败 {}: {}", o_rel, e));
-                }
+            if tokio::fs::try_exists(&old_meta).await.unwrap_or(false) {
+                plan.pending_meta_deletes.push(PendingMetaDelete {
+                    local_path: old_meta,
+                    rel_label: o_rel,
+                    error_prefix: "清理迁移旧元数据失败",
+                    sample_action: None,
+                    downstream_event: None,
+                });
             }
         }
         Ok(())
@@ -1108,7 +1088,7 @@ impl SyncCoordinator {
         entries.push_back((now, count));
     }
 
-    async fn count_existing_strms_for_breaker(
+    pub(super) async fn count_existing_strms_for_breaker(
         scan_req: CircuitBreakerScanRequirement,
         recent_net_deletes: usize,
         raw_roots: Vec<PathBuf>,
@@ -1207,6 +1187,13 @@ impl SyncCoordinator {
         };
 
         if let Some(trigger) = trigger_reason {
+            let mut seen_meta = HashSet::new();
+            let delete_meta_paths: Vec<String> = plan
+                .pending_meta_deletes
+                .iter()
+                .map(|d| d.local_path.to_string_lossy().to_string())
+                .filter(|p| seen_meta.insert(p.clone()))
+                .collect();
             let batch = PendingApprovalBatch {
                 id: Uuid::new_v4().to_string(),
                 kind: ApprovalBatchKind::DeleteCircuitBreaker,
@@ -1224,6 +1211,7 @@ impl SyncCoordinator {
                     .iter()
                     .map(|d| d.local_path.to_string_lossy().to_string())
                     .collect(),
+                delete_meta_paths,
                 oversized_meta_items: Vec::new(),
             };
             stats.circuit_breaker_triggered = true;
@@ -1241,6 +1229,7 @@ impl SyncCoordinator {
         let del_res = Self::run_blocking_local_deletes(
             std::mem::take(&mut plan.pending_folder_deletes),
             std::mem::take(&mut plan.pending_strm_deletes),
+            std::mem::take(&mut plan.pending_meta_deletes),
             LocalDeleteConfig {
                 meta_exts: rules.meta_exts.clone(),
                 protect_subs: task.protect_subtitles_on_delete,
@@ -1269,6 +1258,7 @@ impl SyncCoordinator {
     async fn run_blocking_local_deletes(
         pending_folder_deletes: Vec<PendingFolderDelete>,
         pending_strm_deletes: Vec<PendingStrmDelete>,
+        pending_meta_deletes: Vec<PendingMetaDelete>,
         cfg: LocalDeleteConfig,
     ) -> Result<LocalDeleteOutcome> {
         tokio::task::spawn_blocking(move || -> Result<LocalDeleteOutcome> {
@@ -1359,6 +1349,34 @@ impl SyncCoordinator {
                     cfg.dry_run,
                 ) {
                     meta_deleted_or_gc += gc_paths.len();
+                }
+            }
+            for item in &pending_meta_deletes {
+                if covered_folders
+                    .iter()
+                    .any(|cf| crate::path_utils::path_eq_or_starts_with(&item.local_path, cf))
+                {
+                    continue;
+                }
+                if !item.local_path.exists() {
+                    continue;
+                }
+                if !cfg.dry_run {
+                    match std::fs::remove_file(&item.local_path) {
+                        Ok(()) => {}
+                        Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+                        Err(e) => {
+                            errors.push(format!("{} {}: {}", item.error_prefix, item.rel_label, e));
+                            continue;
+                        }
+                    }
+                }
+                meta_deleted_or_gc += 1;
+                if let Some(ref action) = item.sample_action {
+                    sample_actions.push(action.clone());
+                }
+                if let Some(ref ev) = item.downstream_event {
+                    events.push(ev.clone());
                 }
             }
 

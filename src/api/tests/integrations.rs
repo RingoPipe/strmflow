@@ -2083,6 +2083,262 @@ async fn test_emby_delete_webhook_supports_secondary_server_trailing_slash_and_c
     state.coord.shutdown_log_writer().await;
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn test_emby_delete_webhook_guards_locks_subtitles_and_circuit_breaker() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let default_root = tmp.path().join("default_root");
+    let task_base = tmp.path().join("task_base");
+    let mapping_override = tmp.path().join("mapped_anime");
+    std::fs::create_dir_all(default_root.join("Movie")).unwrap();
+    std::fs::create_dir_all(&task_base).unwrap();
+    std::fs::create_dir_all(mapping_override.join("Show")).unwrap();
+
+    let default_strm = default_root.join("Movie").join("Film.strm");
+    let default_nfo = default_root.join("Movie").join("Film.nfo");
+    let default_srt = default_root.join("Movie").join("Film.zh.srt");
+    std::fs::write(&default_strm, "/mnt/Movie/Film.mkv").unwrap();
+    std::fs::write(&default_nfo, "<movie/>").unwrap();
+    std::fs::write(&default_srt, "1\n00:00:01,000 --> 00:00:02,000\nhi\n").unwrap();
+
+    let ep1_strm = mapping_override.join("Show").join("Ep01.strm");
+    let ep1_nfo = mapping_override.join("Show").join("Ep01.nfo");
+    let ep1_srt = mapping_override.join("Show").join("Ep01.zh.srt");
+    let ep2_strm = mapping_override.join("Show").join("Ep02.strm");
+    let ep3_strm = mapping_override.join("Show").join("Ep03.strm");
+    let ep4_strm = mapping_override.join("Show").join("Ep04.strm");
+    std::fs::write(&ep1_strm, "/mnt/Show/Ep01.mkv").unwrap();
+    std::fs::write(&ep1_nfo, "<episodedetails/>").unwrap();
+    std::fs::write(&ep1_srt, "1\n00:00:01,000 --> 00:00:02,000\nsub\n").unwrap();
+    std::fs::write(&ep2_strm, "/mnt/Show/Ep02.mkv").unwrap();
+    std::fs::write(&ep3_strm, "/mnt/Show/Ep03.mkv").unwrap();
+    std::fs::write(&ep4_strm, "/mnt/Show/Ep04.mkv").unwrap();
+
+    let mut cfg = AppConfig::default();
+    cfg.logging.log_save_enabled = false;
+    cfg.strm_defaults.default_strm_output_root = default_root.to_string_lossy().to_string();
+    cfg.emby_webhook.callback_secret = "guard-secret".into();
+    cfg.emby_webhook.sync_delete_enabled = true;
+    cfg.emby_servers.push(EmbyServerConfig {
+        id: "emby-guard".into(),
+        name: "GuardEmby".into(),
+        enabled: true,
+        host: "http://127.0.0.1:8096".into(),
+        public_host: String::new(),
+        api_key: String::new(),
+        time_delay: 1,
+        refresh_on_strm: true,
+        refresh_on_metadata: true,
+        refresh_on_wash: true,
+        sync_subtitles_via_strm_assistant: false,
+        path_mappings: vec![
+            PathRule {
+                from_prefix: default_root.to_string_lossy().to_string(),
+                to_prefix: "/emby_default".into(),
+            },
+            PathRule {
+                from_prefix: mapping_override.to_string_lossy().to_string(),
+                to_prefix: "/emby_mapped".into(),
+            },
+        ],
+    });
+
+    let mut state = build_test_api_state(tmp.path(), &cfg);
+    state.blocking_fs_semaphore = Arc::new(tokio::sync::Semaphore::new(1));
+    let mut task = sample_sync_task("t_emby_guard", &task_base.to_string_lossy());
+    task.folder_mappings = vec![TaskFolderMapping {
+        cloud_path: "/Drive/Anime".into(),
+        cloud_folder_id: "fid_anime".into(),
+        strm_sub_dir: mapping_override.to_string_lossy().to_string(),
+        local_mount_path: String::new(),
+    }];
+    task.enable_paired_orphan_gc = true;
+    task.protect_subtitles_on_delete = true;
+    task.clean_empty_folders = false;
+    task.circuit_breaker_enabled = true;
+    task.max_delete_count = 2;
+    task.max_delete_ratio = 0.9;
+    state.coord.db.upsert_task(&task).await.unwrap();
+
+    // Global default root match must protect subtitles by default.
+    let status_default = send_emby_webhook_request(
+        state.clone(),
+        "/api/webhook/emby?token=guard-secret",
+        json!({
+            "Event": "library.deleted",
+            "Item": { "Name": "Film", "Path": "/emby_default/Movie/Film.strm" }
+        }),
+    )
+    .await;
+    assert_eq!(status_default, StatusCode::OK);
+    assert!(!default_strm.exists());
+    assert!(!default_nfo.exists(), "paired .nfo should be GC'd");
+    assert!(
+        default_srt.exists(),
+        "global default root delete must protect subtitles by default"
+    );
+
+    // Hold strm_dir_locks on the mapped folder root and verify library.deleted waits.
+    let held_guard = state
+        .coord
+        .lock_for_strm_dirs_cancellable(std::slice::from_ref(&mapping_override), None)
+        .await
+        .unwrap();
+    let state_bg = state.clone();
+    let mut ep1_handle = tokio::spawn(async move {
+        send_emby_webhook_request(
+            state_bg,
+            "/api/webhook/emby?token=guard-secret",
+            json!({
+                "Event": "library.deleted",
+                "Item": { "Name": "Ep01", "Path": "/emby_mapped/Show/Ep01.strm" }
+            }),
+        )
+        .await
+    });
+    assert!(
+        tokio::time::timeout(Duration::from_millis(80), &mut ep1_handle)
+            .await
+            .is_err(),
+        "Emby delete webhook must wait while strm_dir_locks is held"
+    );
+    assert!(ep1_strm.exists());
+    // While waiting on strm_dir_locks, the webhook must NOT hold blocking_fs_semaphore.
+    let free_permit = state.blocking_fs_semaphore.try_acquire();
+    assert!(
+        free_permit.is_ok(),
+        "Emby delete webhook must release blocking_fs_semaphore before awaiting strm_dir_locks"
+    );
+    drop(free_permit);
+
+    drop(held_guard);
+    let status1 = tokio::time::timeout(Duration::from_secs(2), ep1_handle)
+        .await
+        .expect("Emby delete webhook must complete once strm_dir_locks is released")
+        .unwrap();
+    assert_eq!(status1, StatusCode::OK);
+    assert!(!ep1_strm.exists());
+    assert!(!ep1_nfo.exists());
+    assert!(
+        ep1_srt.exists(),
+        "matched task with protect_subtitles_on_delete=true must preserve paired subtitle"
+    );
+
+    // Second delete is still within max_delete_count = 2.
+    let status2 = send_emby_webhook_request(
+        state.clone(),
+        "/api/webhook/emby?token=guard-secret",
+        json!({
+            "Event": "library.deleted",
+            "Item": { "Name": "Ep02", "Path": "/emby_mapped/Show/Ep02.strm" }
+        }),
+    )
+    .await;
+    assert_eq!(status2, StatusCode::OK);
+    assert!(!ep2_strm.exists());
+
+    // Third delete in the sliding window exceeds max_delete_count = 2 and must trip breaker.
+    let status3 = send_emby_webhook_request(
+        state.clone(),
+        "/api/webhook/emby?token=guard-secret",
+        json!({
+            "Event": "library.deleted",
+            "Item": { "Name": "Ep03", "Path": "/emby_mapped/Show/Ep03.strm" }
+        }),
+    )
+    .await;
+    assert_eq!(status3, StatusCode::OK);
+    assert!(
+        ep3_strm.exists(),
+        "third Emby delete exceeding task max_delete_count must be halted by circuit breaker"
+    );
+
+    let pending_after_ep3 = state.coord.db.list_pending_approvals().await.unwrap();
+    assert_eq!(pending_after_ep3.len(), 1);
+    let emby_batch_id = pending_after_ep3[0].id.clone();
+
+    // Seed an unrelated sync DeleteCircuitBreaker batch for the same task; Emby coalescing must not overwrite it.
+    let sync_batch = PendingApprovalBatch {
+        id: "sync-batch-keep".into(),
+        kind: ApprovalBatchKind::DeleteCircuitBreaker,
+        task_id: task.id.clone(),
+        task_name: task.name.clone(),
+        created_at: chrono::Utc::now(),
+        reason: "全量同步触发防炸库熔断".into(),
+        delete_strm_paths: vec!["/other/sync_item.strm".into()],
+        delete_folder_paths: Vec::new(),
+        delete_meta_paths: Vec::new(),
+        oversized_meta_items: Vec::new(),
+    };
+    state
+        .coord
+        .db
+        .save_pending_approval(&sync_batch)
+        .await
+        .unwrap();
+
+    // Fourth delete and a duplicate third delete must coalesce into the existing open Emby batch.
+    for (name, path) in [
+        ("Ep04", "/emby_mapped/Show/Ep04.strm"),
+        ("Ep03", "/emby_mapped/Show/Ep03.strm"),
+    ] {
+        let status = send_emby_webhook_request(
+            state.clone(),
+            "/api/webhook/emby?token=guard-secret",
+            json!({
+                "Event": "library.deleted",
+                "Item": { "Name": name, "Path": path }
+            }),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+    }
+    assert!(
+        ep4_strm.exists(),
+        "fourth Emby delete while circuit breaker is tripped must also be halted"
+    );
+
+    let pending = state.coord.db.list_pending_approvals().await.unwrap();
+    assert_eq!(
+        pending.len(),
+        2,
+        "bulk Emby deletes must coalesce into one open Emby batch while keeping sync batch intact"
+    );
+    let emby_batch = pending
+        .iter()
+        .find(|b| b.id == emby_batch_id)
+        .expect("coalesced Emby batch must keep its original ID");
+    assert_eq!(emby_batch.task_id, task.id);
+    assert_eq!(
+        emby_batch.delete_strm_paths,
+        vec![
+            crate::path_utils::canonicalize_clean(&ep3_strm)
+                .unwrap()
+                .to_string_lossy()
+                .to_string(),
+            crate::path_utils::canonicalize_clean(&ep4_strm)
+                .unwrap()
+                .to_string_lossy()
+                .to_string(),
+        ]
+    );
+    assert!(
+        pending.iter().any(|b| b.id == "sync-batch-keep"),
+        "non-Emby circuit-breaker batch for the same task must remain separate"
+    );
+    let has_delete_guard_warn = state
+        .coord
+        .log_ring
+        .lock()
+        .iter()
+        .any(|l| l.level == "WARN" && l.scope == "DeleteGuard");
+    assert!(
+        has_delete_guard_warn,
+        "circuit breaker trip on Emby webhook must emit a DeleteGuard WARN log"
+    );
+
+    state.coord.shutdown_log_writer().await;
+}
+
 #[tokio::test]
 async fn test_emby_debounced_season_drop_defers_enrichment_and_runs_single_pass_on_flush() {
     use std::sync::atomic::{AtomicUsize, Ordering};

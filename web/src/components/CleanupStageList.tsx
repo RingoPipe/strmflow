@@ -84,7 +84,7 @@ export function CleanupStepRows({
         </div>
       ))}
       {errors.length > 0 && (
-        <div className="mt-1.5 rounded border border-red-200 dark:border-red-800/70 bg-red-50/70 dark:bg-red-950/30 p-2 space-y-1 text-[11px] text-red-700 dark:text-red-300">
+        <div className="mt-1.5 rounded border border-border-danger bg-surface-danger/70 p-2 space-y-1 text-[11px] text-ink-danger">
           {errors.map((err, idx) => (
             <div key={`e-${idx}`} className="flex items-start gap-1.5">
               <X className="h-3.5 w-3.5 shrink-0 mt-0.5" />

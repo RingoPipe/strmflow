@@ -156,7 +156,7 @@ export function LocalOrganizeModal({
             </div>
 
             {!report.dry_run && (
-              <div className="rounded-md border border-emerald-200 dark:border-emerald-900/60 bg-emerald-50/70 dark:bg-emerald-950/30 px-3 py-2 text-xs text-emerald-700 dark:text-emerald-300">
+              <div className="rounded-md border border-border-success bg-surface-success/70 px-3 py-2 text-xs text-ink-success">
                 已实际清理 {report.deleted_total} 个项目。
               </div>
             )}
@@ -183,8 +183,8 @@ export function LocalOrganizeModal({
                         it.kind === 'empty_dir'
                           ? 'bg-slate-100 dark:bg-zinc-800 text-slate-600 dark:text-zinc-300'
                           : it.kind === 'orphan_meta'
-                            ? 'bg-amber-50 dark:bg-amber-950/40 text-amber-700 dark:text-amber-300'
-                            : 'bg-red-50 dark:bg-red-950/40 text-red-700 dark:text-red-300'
+                            ? 'bg-surface-warning text-ink-warning'
+                            : 'bg-surface-danger text-ink-danger'
                       }`}
                     >
                       {it.detail}

@@ -73,7 +73,7 @@ pub(super) struct StrmDirLockManager {
     notify: Arc<tokio::sync::Notify>,
 }
 
-pub(super) struct StrmDirLockGuard {
+pub(crate) struct StrmDirLockGuard {
     manager: StrmDirLockManager,
     keys: Vec<String>,
 }
@@ -321,7 +321,7 @@ impl SyncCoordinator {
     /// Collects all effective local STRM root directories for a task, including `task.strm_output_dir`
     /// and every `folder_mappings[*].strm_sub_dir` resolved via `resolve_mapping_strm_root`
     /// (covering absolute `strm_sub_dir` overrides).
-    pub(super) fn collect_task_strm_roots(task: &SyncTask) -> Vec<PathBuf> {
+    pub(crate) fn collect_task_strm_roots(task: &SyncTask) -> Vec<PathBuf> {
         let base_strm_root = PathBuf::from(&task.strm_output_dir);
         let mut roots = Vec::new();
         if !task.strm_output_dir.trim().is_empty() {
@@ -366,7 +366,7 @@ impl SyncCoordinator {
     /// Atomically acquires `strm_dir_locks` for a set of output directories (deduplicated,
     /// parent-collapsed, and overlap-checked against active parent/child locks) with cooperative
     /// `JobControl` cancellation.
-    pub(super) async fn lock_for_strm_dirs_cancellable(
+    pub(crate) async fn lock_for_strm_dirs_cancellable(
         &self,
         dirs: &[PathBuf],
         ctrl: Option<&JobControl>,

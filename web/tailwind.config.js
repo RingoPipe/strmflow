@@ -41,6 +41,7 @@ export default {
         'surface-accent-hover': 'rgb(var(--surface-accent-hover) / <alpha-value>)',
         'ink-accent': 'rgb(var(--ink-accent) / <alpha-value>)',
         'surface-terminal': 'rgb(var(--surface-terminal) / <alpha-value>)',
+        'surface-scrim': 'rgb(var(--surface-scrim) / <alpha-value>)',
         'border-subtle': 'var(--border-subtle)',
         'border-default': 'var(--border-default)',
         'border-strong': 'var(--border-strong)',
