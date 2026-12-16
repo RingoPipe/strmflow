@@ -24,6 +24,7 @@ const panelCalls = vi.hoisted(() => ({
   storage: vi.fn(),
   emby: vi.fn(),
   notify: vi.fn(),
+  records: vi.fn(),
   logs: vi.fn(),
   settings: vi.fn(),
 }));
@@ -85,10 +86,16 @@ vi.mock('../notify-pipelines', () => ({
     return <div data-testid="panel-notify">NotifyPipelinesPanel</div>;
   },
 }));
-vi.mock('../LogsCenterPanel', () => ({
-  LogsCenterPanel: (props: Record<string, unknown>) => {
+vi.mock('../logs-center/ExecutionRecordsView', () => ({
+  ExecutionRecordsView: (props: Record<string, unknown>) => {
+    panelCalls.records(props);
+    return <div data-testid="panel-records">ExecutionRecordsView</div>;
+  },
+}));
+vi.mock('../logs-center/LiveLogsView', () => ({
+  LiveLogsView: (props: Record<string, unknown>) => {
     panelCalls.logs(props);
-    return <div data-testid={`panel-logs-${String(props.mode)}`}>LogsCenterPanel</div>;
+    return <div data-testid="panel-logs">LiveLogsView</div>;
   },
 }));
 vi.mock('../system-settings', () => ({
@@ -328,10 +335,9 @@ describe('WorkspacePanelRouter', () => {
       },
       {
         tab: 'records',
-        testId: 'panel-logs-records',
-        spy: panelCalls.logs,
+        testId: 'panel-records',
+        spy: panelCalls.records,
         expectedProps: {
-          mode: 'records',
           notify,
         },
       },
@@ -378,10 +384,9 @@ describe('WorkspacePanelRouter', () => {
       },
       {
         tab: 'logs',
-        testId: 'panel-logs-logs',
+        testId: 'panel-logs',
         spy: panelCalls.logs,
         expectedProps: {
-          mode: 'logs',
           notify,
         },
       },

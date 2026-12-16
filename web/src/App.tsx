@@ -22,15 +22,52 @@ import { type AppDomainKey, domainsForCompletedJobs, useAppDomains } from './hoo
 import { UnsavedChangesProvider, useUnsavedChanges } from './hooks/useUnsavedChangesGuard';
 import { useTheme } from './hooks/useTheme';
 import { useVisibilityPolling } from './hooks/useVisibilityPolling';
-import { LoginGate } from './components/shell/LoginGate';
 import { AppNavigation } from './components/shell/AppNavigation';
 import { AppHeader } from './components/shell/AppHeader';
-import { CommandPalette } from './components/shell/CommandPalette';
 import { ActiveJobsBanner, JobStatusAnnouncer } from './components/shell/ActiveJobsBanner';
 import { ToastViewport } from './components/shell/ToastViewport';
-import { DeleteApprovalsModal } from './components/shell/DeleteApprovalsModal';
 import { WorkspacePanelRouter } from './components/shell/WorkspacePanelRouter';
 import { getActiveNavMeta, MODULE_TAB_LABELS } from './components/shell/navConfig';
+import { createRetryableLazy } from './components/shell/retryableLazy';
+import { LazyModalPresence, Skeleton } from './components/UiPrimitives';
+import { LazyChunkBoundary } from './components/ui/LazyChunkBoundary';
+import { LazyModalSlot } from './components/ui/LazyModalSlot';
+
+const loginGateLoader = createRetryableLazy(() =>
+  import('./components/shell/LoginGate').then((m) => ({ default: m.LoginGate }))
+);
+const commandPaletteLoader = createRetryableLazy(() =>
+  import('./components/shell/CommandPalette').then((m) => ({ default: m.CommandPalette }))
+);
+const deleteApprovalsModalLoader = createRetryableLazy(() =>
+  import('./components/shell/DeleteApprovalsModal').then((m) => ({
+    default: m.DeleteApprovalsModal,
+  }))
+);
+
+function LoginGateFallback() {
+  return (
+    <main
+      className="sf-app-shell sf-safe-top sf-safe-bottom overflow-y-auto overscroll-y-contain flex items-center justify-center surface-canvas p-4"
+      role="status"
+      aria-busy="true"
+      aria-label="正在加载登录页面"
+    >
+      <div className="w-full max-w-sm rounded-xl border border-border-default surface-elevated p-6 shadow-modal space-y-4">
+        <div className="flex items-center gap-3">
+          <Skeleton className="h-9 w-9 rounded-lg" />
+          <div className="space-y-1.5 flex-1">
+            <Skeleton className="h-4 w-28" />
+            <Skeleton className="h-3 w-40" />
+          </div>
+        </div>
+        <Skeleton className="h-9 w-full rounded-lg" />
+        <Skeleton className="h-9 w-full rounded-lg" />
+        <Skeleton className="h-9 w-full rounded-lg" />
+      </div>
+    </main>
+  );
+}
 
 const OVERVIEW_POLL_INTERVAL_MS = 8000;
 
@@ -391,6 +428,10 @@ function AppShell() {
     setCommandPaletteOpen(true);
   }, []);
 
+  const handleCloseCommandPalette = useCallback(() => {
+    setCommandPaletteOpen(false);
+  }, []);
+
   const handleOpenApprovalsModal = useCallback(() => {
     setShowApprovalsModal(true);
   }, []);
@@ -491,7 +532,15 @@ function AppShell() {
   );
 
   if (authRequired) {
-    return <LoginGate onLoginSuccess={handleLoginSuccess} />;
+    return (
+      <LazyChunkBoundary
+        loader={loginGateLoader}
+        label="登录页面"
+        description="登录模块加载失败，请重试加载。"
+        fallback={<LoginGateFallback />}
+        render={(LoginGate) => <LoginGate onLoginSuccess={handleLoginSuccess} />}
+      />
+    );
   }
 
   const activeNav = getActiveNavMeta(activeTab);
@@ -572,24 +621,50 @@ function AppShell() {
         </main>
       </div>
 
-      <DeleteApprovalsModal
-        open={showApprovalsModal}
-        approvals={approvals}
-        onClose={handleCloseApprovalsModal}
-        onRefreshApprovals={refreshApprovalsDomain}
-      />
+      <LazyModalPresence open={showApprovalsModal}>
+        {(open) => (
+          <LazyModalSlot
+            loader={deleteApprovalsModalLoader}
+            open={open}
+            label="待办审批"
+            contextDescription="当前工作区状态已保留"
+            onClose={handleCloseApprovalsModal}
+            render={(DeleteApprovalsModal) => (
+              <DeleteApprovalsModal
+                open={open}
+                approvals={approvals}
+                onClose={handleCloseApprovalsModal}
+                onRefreshApprovals={refreshApprovalsDomain}
+              />
+            )}
+          />
+        )}
+      </LazyModalPresence>
 
-      <CommandPalette
-        open={commandPaletteOpen}
-        onOpenChange={setCommandPaletteOpen}
-        activeTab={activeTab}
-        theme={theme}
-        approvalCount={approvals.length}
-        onNavigate={navigateTab}
-        onSelectTheme={setTheme}
-        onOpenApprovalsModal={handleOpenApprovalsModal}
-        returnFocusRef={commandPaletteBtnRef}
-      />
+      <LazyModalPresence open={commandPaletteOpen}>
+        {(open) => (
+          <LazyModalSlot
+            loader={commandPaletteLoader}
+            open={open}
+            label="全局命令面板"
+            contextDescription="当前工作区状态已保留"
+            onClose={handleCloseCommandPalette}
+            render={(CommandPalette) => (
+              <CommandPalette
+                open={open}
+                onOpenChange={setCommandPaletteOpen}
+                activeTab={activeTab}
+                theme={theme}
+                approvalCount={approvals.length}
+                onNavigate={navigateTab}
+                onSelectTheme={setTheme}
+                onOpenApprovalsModal={handleOpenApprovalsModal}
+                returnFocusRef={commandPaletteBtnRef}
+              />
+            )}
+          />
+        )}
+      </LazyModalPresence>
     </div>
   );
 }

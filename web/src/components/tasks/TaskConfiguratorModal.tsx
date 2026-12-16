@@ -7,15 +7,45 @@ import type {
   SyncTask,
   TaskFolderMapping,
 } from '../../types';
-import { Modal, TabPanel, UnderlineTabs, btnPrimaryCls, btnSecondaryCls } from '../UiPrimitives';
-import { TaskCleanTab } from './TaskCleanTab';
+import {
+  Modal,
+  Skeleton,
+  TabPanel,
+  UnderlineTabs,
+  btnPrimaryCls,
+  btnSecondaryCls,
+} from '../UiPrimitives';
+import { createRetryableLazy } from '../shell/retryableLazy';
+import { LazyChunkBoundary } from '../ui/LazyChunkBoundary';
 import { TaskDirsTab } from './TaskDirsTab';
-import { TaskFilterTab } from './TaskFilterTab';
-import { TaskMetaTab } from './TaskMetaTab';
-import { TaskScheduleTab } from './TaskScheduleTab';
-import { TaskStrmTab } from './TaskStrmTab';
 import { type TaskEditTab, getEffectiveMappings } from './taskFormHelpers';
 import type { TaskFieldErrors } from './useTaskEditor';
+
+const taskScheduleTabLoader = createRetryableLazy(() =>
+  import('./TaskScheduleTab').then((m) => ({ default: m.TaskScheduleTab }))
+);
+const taskStrmTabLoader = createRetryableLazy(() =>
+  import('./TaskStrmTab').then((m) => ({ default: m.TaskStrmTab }))
+);
+const taskFilterTabLoader = createRetryableLazy(() =>
+  import('./TaskFilterTab').then((m) => ({ default: m.TaskFilterTab }))
+);
+const taskMetaTabLoader = createRetryableLazy(() =>
+  import('./TaskMetaTab').then((m) => ({ default: m.TaskMetaTab }))
+);
+const taskCleanTabLoader = createRetryableLazy(() =>
+  import('./TaskCleanTab').then((m) => ({ default: m.TaskCleanTab }))
+);
+
+function ConfigTabLoadingFallback() {
+  return (
+    <div className="space-y-3 py-3" role="status" aria-busy="true" aria-label="加载中">
+      <Skeleton className="h-8 w-48" />
+      <Skeleton className="h-24 w-full" />
+      <Skeleton className="h-24 w-full" />
+    </div>
+  );
+}
 
 export function TaskConfiguratorModal({
   open = true,
@@ -114,26 +144,66 @@ export function TaskConfiguratorModal({
           />
         )}
         {editTab === 'schedule' && (
-          <TaskScheduleTab
-            editing={editing}
-            drives={drives}
-            pools={pools}
-            accounts={accounts}
-            onChange={onChange}
+          <LazyChunkBoundary
+            loader={taskScheduleTabLoader}
+            label="调度触发"
+            fallback={<ConfigTabLoadingFallback />}
+            resetKey={editTab}
+            render={(TaskScheduleTab) => (
+              <TaskScheduleTab
+                editing={editing}
+                drives={drives}
+                pools={pools}
+                accounts={accounts}
+                onChange={onChange}
+              />
+            )}
           />
         )}
-        {editTab === 'strm' && <TaskStrmTab editing={editing} onChange={onChange} />}
-        {editTab === 'filter' && <TaskFilterTab editing={editing} onChange={onChange} />}
+        {editTab === 'strm' && (
+          <LazyChunkBoundary
+            loader={taskStrmTabLoader}
+            label="STRM 规则"
+            fallback={<ConfigTabLoadingFallback />}
+            resetKey={editTab}
+            render={(TaskStrmTab) => <TaskStrmTab editing={editing} onChange={onChange} />}
+          />
+        )}
+        {editTab === 'filter' && (
+          <LazyChunkBoundary
+            loader={taskFilterTabLoader}
+            label="过滤条件"
+            fallback={<ConfigTabLoadingFallback />}
+            resetKey={editTab}
+            render={(TaskFilterTab) => <TaskFilterTab editing={editing} onChange={onChange} />}
+          />
+        )}
         {editTab === 'meta' && (
-          <TaskMetaTab
-            editing={editing}
-            drives={drives}
-            pools={pools}
-            accounts={accounts}
-            onChange={onChange}
+          <LazyChunkBoundary
+            loader={taskMetaTabLoader}
+            label="元数据同步"
+            fallback={<ConfigTabLoadingFallback />}
+            resetKey={editTab}
+            render={(TaskMetaTab) => (
+              <TaskMetaTab
+                editing={editing}
+                drives={drives}
+                pools={pools}
+                accounts={accounts}
+                onChange={onChange}
+              />
+            )}
           />
         )}
-        {editTab === 'clean' && <TaskCleanTab editing={editing} onChange={onChange} />}
+        {editTab === 'clean' && (
+          <LazyChunkBoundary
+            loader={taskCleanTabLoader}
+            label="清理与保护"
+            fallback={<ConfigTabLoadingFallback />}
+            resetKey={editTab}
+            render={(TaskCleanTab) => <TaskCleanTab editing={editing} onChange={onChange} />}
+          />
+        )}
       </TabPanel>
     </Modal>
   );
