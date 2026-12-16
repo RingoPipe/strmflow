@@ -194,4 +194,46 @@ describe('TaskReportModal', () => {
     await user.click(screen.getByRole('button', { name: '关闭' }));
     expect(onClose).toHaveBeenCalledTimes(1);
   });
+
+  it('renders oversized metadata warning counter and detail list with MB and GB sizes', () => {
+    const report = makeReport({
+      meta_oversize_skipped: 2,
+      oversized_meta_items: [
+        {
+          rel_path: 'Movies/Avatar/fanart.png',
+          file_size: 32 * 1024 * 1024,
+          limit_mb: 20,
+        },
+        {
+          rel_path: 'Movies/Avatar/archive.iso',
+          file_size: 2.25 * 1024 * 1024 * 1024,
+          limit_mb: 50,
+        },
+      ],
+    });
+
+    render(
+      <ConfirmProvider>
+        <TaskReportModal
+          report={report}
+          taskForReport={makeTask()}
+          onClose={vi.fn()}
+          onOpenDriveDuplicates={vi.fn()}
+          onRunTask={vi.fn().mockResolvedValue(undefined)}
+        />
+      </ConfirmProvider>
+    );
+
+    expect(screen.getByText('跳过超大元数据')).toBeInTheDocument();
+    expect(
+      screen.getByText(
+        /已跳过 2 个超过单文件体积上限的元数据（可在仪表盘「需要处理」中按需勾选拉取）/
+      )
+    ).toBeInTheDocument();
+    expect(screen.getByText('2 项明细')).toBeInTheDocument();
+    expect(screen.getByText('Movies/Avatar/fanart.png')).toBeInTheDocument();
+    expect(screen.getByText('32.0 MB / 上限 20 MB')).toBeInTheDocument();
+    expect(screen.getByText('Movies/Avatar/archive.iso')).toBeInTheDocument();
+    expect(screen.getByText('2.25 GB / 上限 50 MB')).toBeInTheDocument();
+  });
 });
