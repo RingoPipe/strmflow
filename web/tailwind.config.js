@@ -135,6 +135,22 @@ export default {
           '0%': { opacity: '1', transform: 'translateX(0) scale(1)' },
           '100%': { opacity: '0', transform: 'translateX(16px) scale(0.97)' },
         },
+        'bar-in': {
+          '0%': { opacity: '0', transform: 'translateY(6px) scale(0.98)' },
+          '100%': { opacity: '1', transform: 'translateY(0) scale(1)' },
+        },
+        'bar-out': {
+          '0%': { opacity: '1', transform: 'translateY(0) scale(1)' },
+          '100%': { opacity: '0', transform: 'translateY(6px) scale(0.98)' },
+        },
+        'banner-in': {
+          '0%': { opacity: '0', transform: 'translateY(-4px)' },
+          '100%': { opacity: '1', transform: 'translateY(0)' },
+        },
+        'banner-out': {
+          '0%': { opacity: '1', transform: 'translateY(0)' },
+          '100%': { opacity: '0', transform: 'translateY(-4px)' },
+        },
       },
       animation: {
         'view-enter': 'view-enter 220ms var(--ease-out-expo) backwards',
@@ -149,6 +165,10 @@ export default {
         'popover-out': 'popover-out 120ms var(--ease-standard) both',
         'toast-in': 'toast-in 220ms var(--ease-out-expo) both',
         'toast-out': 'toast-out 180ms var(--ease-standard) both',
+        'bar-in': 'bar-in 180ms var(--ease-out-expo) both',
+        'bar-out': 'bar-out 150ms var(--ease-standard) both',
+        'banner-in': 'banner-in 180ms var(--ease-out-expo) both',
+        'banner-out': 'banner-out 150ms var(--ease-standard) both',
       },
     },
   },
