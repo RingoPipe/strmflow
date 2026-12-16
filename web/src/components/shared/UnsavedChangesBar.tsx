@@ -26,9 +26,9 @@ export function UnsavedChangesBar({
     <div
       role="region"
       aria-label="未保存修改操作栏"
-      className="sticky bottom-0 z-20 mt-6 pointer-events-none"
+      className="sticky bottom-0 pb-[env(safe-area-inset-bottom,0px)] z-20 mt-6 pointer-events-none"
     >
-      <div className="pointer-events-auto w-full rounded-xl border border-slate-200/90 dark:border-zinc-800 bg-surface-elevated/95 backdrop-blur-sm shadow-[0_8px_24px_-4px_rgba(15,23,42,0.10)] dark:shadow-[0_8px_24px_-4px_rgba(0,0,0,0.45)] px-4 sm:px-5 py-3 flex flex-wrap items-center justify-between gap-3">
+      <div className="pointer-events-auto w-full rounded-xl border border-slate-200/90 dark:border-zinc-800 bg-surface-elevated/95 backdrop-blur-sm shadow-[0_8px_24px_-4px_rgba(15,23,42,0.10)] dark:shadow-[0_8px_24px_-4px_rgba(0,0,0,0.45)] px-3.5 sm:px-5 py-3 flex flex-wrap items-center justify-between gap-3">
         <div
           role="status"
           aria-live="polite"

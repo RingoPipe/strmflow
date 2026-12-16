@@ -110,6 +110,7 @@ pub(super) struct TaskLocalApplyOutput {
     candidate_events: Vec<CandidateEventSlot>,
     pending_meta_dls: Vec<PendingMetaDl>,
     pending_meta_ups: Vec<MetaUploadItem>,
+    pending_oversized_meta: Vec<PendingOversizedMetaItem>,
     deferred_pending_approval: Option<PendingApprovalBatch>,
     t0: Instant,
 }
@@ -333,7 +334,7 @@ impl SyncCoordinator {
             .execute_or_guard_planned_deletes(task, &rules, dry_run, &mut stats, &mut plan)
             .await?;
 
-        let (candidate_events, pending_meta_dls, pending_meta_ups) = self
+        let (candidate_events, pending_meta_dls, pending_meta_ups, pending_oversized_meta) = self
             .execute_create_candidates(&env, &mut stats, &mut plan)
             .await?;
 
@@ -343,6 +344,7 @@ impl SyncCoordinator {
             candidate_events,
             pending_meta_dls,
             pending_meta_ups,
+            pending_oversized_meta,
             deferred_pending_approval,
             t0,
         })
@@ -378,6 +380,23 @@ impl SyncCoordinator {
         let deferred_uploaded_nodes = self
             .flush_pending_meta_uploads(&ctx, local_out.pending_meta_ups, &mut local_out.stats)
             .await?;
+
+        if !ctx.dry_run && !local_out.pending_oversized_meta.is_empty() {
+            if let Some(batch_id) = self
+                .enqueue_oversized_meta_approval_if_needed(
+                    ctx.task,
+                    local_out.pending_oversized_meta,
+                    ctx.dry_run,
+                    false,
+                    ctx.task_ctrl,
+                )
+                .await?
+            {
+                if local_out.stats.pending_approval_id.is_none() {
+                    local_out.stats.pending_approval_id = Some(batch_id);
+                }
+            }
+        }
 
         local_out.stats.duration_ms = local_out.t0.elapsed().as_millis();
 
@@ -1160,6 +1179,7 @@ impl SyncCoordinator {
                 .collect();
             let batch = PendingApprovalBatch {
                 id: Uuid::new_v4().to_string(),
+                kind: ApprovalBatchKind::DeleteCircuitBreaker,
                 task_id: task.id.clone(),
                 task_name: task.name.clone(),
                 created_at: Utc::now(),
@@ -1175,6 +1195,7 @@ impl SyncCoordinator {
                     .map(|d| d.local_path.to_string_lossy().to_string())
                     .collect(),
                 delete_meta_paths,
+                oversized_meta_items: Vec::new(),
             };
             stats.circuit_breaker_triggered = true;
             crate::metrics::record_circuit_breaker_trigger("incremental", trigger.reason.as_str());
@@ -1347,10 +1368,12 @@ impl SyncCoordinator {
         Vec<CandidateEventSlot>,
         Vec<PendingMetaDl>,
         Vec<MetaUploadItem>,
+        Vec<PendingOversizedMetaItem>,
     )> {
         let mut candidate_events: Vec<CandidateEventSlot> = Vec::new();
         let mut pending_meta_dls: Vec<PendingMetaDl> = Vec::new();
         let mut pending_meta_ups: Vec<MetaUploadItem> = Vec::new();
+        let mut pending_oversized_meta: Vec<PendingOversizedMetaItem> = Vec::new();
         let mut staged_meta_dsts: HashSet<PathBuf> = HashSet::new();
 
         let candidates = std::mem::take(&mut plan.create_candidates);
@@ -1437,6 +1460,7 @@ impl SyncCoordinator {
                     &mut pending_meta_dls,
                     &mut staged_meta_dsts,
                     &mut pending_meta_ups,
+                    &mut pending_oversized_meta,
                 )
                 .await
                 {
@@ -1445,7 +1469,12 @@ impl SyncCoordinator {
             }
         }
 
-        Ok((candidate_events, pending_meta_dls, pending_meta_ups))
+        Ok((
+            candidate_events,
+            pending_meta_dls,
+            pending_meta_ups,
+            pending_oversized_meta,
+        ))
     }
 
     fn record_strm_write_outcome(

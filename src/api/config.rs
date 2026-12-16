@@ -1,13 +1,19 @@
 use super::{err_resp, fm_err, internal_err, ApiResult, ApiState};
 use crate::filemanager;
 use crate::models::*;
-use axum::{extract::State, http::StatusCode, routing::get, Json, Router};
+use axum::{
+    extract::{Query, State},
+    http::StatusCode,
+    routing::get,
+    Json, Router,
+};
+use serde::Deserialize;
 use std::collections::HashMap;
 use std::path::Path;
 use uuid::Uuid;
 
 pub(super) fn router() -> Router<ApiState> {
-    Router::new().route("/config", get(get_config).put(put_config))
+    Router::new().route("/config", get(get_config).put(put_config_with_query))
 }
 
 pub(super) fn redact_account(mut acc: GoogleAccount) -> GoogleAccount {
@@ -251,6 +257,8 @@ pub(super) fn redact_config(mut cfg: AppConfig) -> AppConfig {
     cfg.server.gd_webhook_secret.clear();
     cfg.google.proxy_url = redact_proxy_url(&cfg.google.proxy_url);
     cfg.emby_webhook.callback_secret.clear();
+    cfg.moviepilot.api_key.clear();
+    cfg.moviepilot.clear_api_key = false;
     cfg.telegram.bot_token.clear();
     cfg.telegram.tmdb_api_key.clear();
     cfg.telegram.clear_tmdb_api_key = false;
@@ -330,6 +338,7 @@ struct PreparedConfigSecrets {
 fn prepare_preserved_config_secrets(
     mut incoming: AppConfig,
     existing: &AppConfig,
+    preserve_oauth_draft: bool,
 ) -> PreparedConfigSecrets {
     let auth_enabled_transition = !existing.auth.enabled && incoming.auth.enabled;
     let username_changed = incoming.auth.username != existing.auth.username;
@@ -361,7 +370,11 @@ fn prepare_preserved_config_secrets(
             incoming.auth.api_token = Uuid::new_v4().to_string();
         }
     }
-    incoming.oauth_draft = merge_oauth_draft_secrets(incoming.oauth_draft, &existing.oauth_draft);
+    incoming.oauth_draft = if preserve_oauth_draft {
+        existing.oauth_draft.clone()
+    } else {
+        merge_oauth_draft_secrets(incoming.oauth_draft, &existing.oauth_draft)
+    };
     if incoming.server.gd_webhook_secret.trim().is_empty() {
         incoming.server.gd_webhook_secret = existing.server.gd_webhook_secret.clone();
     }
@@ -376,6 +389,14 @@ fn prepare_preserved_config_secrets(
     if incoming.emby_webhook.callback_secret.trim().is_empty() {
         incoming.emby_webhook.callback_secret = Uuid::new_v4().simple().to_string();
     }
+    if incoming.moviepilot.clear_api_key {
+        incoming.moviepilot.api_key.clear();
+    } else if incoming.moviepilot.api_key.trim().is_empty()
+        && target_origin_matches(&incoming.moviepilot.host, &existing.moviepilot.host)
+    {
+        incoming.moviepilot.api_key = existing.moviepilot.api_key.clone();
+    }
+    incoming.moviepilot.clear_api_key = false;
     if incoming.server.metrics_token.trim().is_empty() {
         incoming.server.metrics_token = existing.server.metrics_token.clone();
     }
@@ -479,7 +500,7 @@ pub(super) fn merge_preserved_config_secrets(
     incoming: AppConfig,
     existing: &AppConfig,
 ) -> AppConfig {
-    let mut prepared = prepare_preserved_config_secrets(incoming, existing);
+    let mut prepared = prepare_preserved_config_secrets(incoming, existing, true);
     if let Some(raw_password) = prepared.pending_plaintext_password {
         prepared.config.auth.password = hash_password(&raw_password);
     }
@@ -804,13 +825,29 @@ async fn get_config(State(st): State<ApiState>) -> ApiResult<AppConfig> {
     Ok(Json(redact_config(cfg)))
 }
 
+#[derive(Deserialize, Default)]
+struct PutConfigQuery {
+    #[serde(default)]
+    restore: bool,
+}
+
+#[cfg(test)]
 async fn put_config(
     State(st): State<ApiState>,
     Json(incoming): Json<AppConfig>,
 ) -> ApiResult<AppConfig> {
+    put_config_with_query(State(st), Query(PutConfigQuery::default()), Json(incoming)).await
+}
+
+async fn put_config_with_query(
+    State(st): State<ApiState>,
+    Query(query): Query<PutConfigQuery>,
+    Json(incoming): Json<AppConfig>,
+) -> ApiResult<AppConfig> {
     let existing = st.coord.db.load_config().map_err(internal_err)?;
-    let prepared = prepare_preserved_config_secrets(incoming, &existing);
+    let prepared = prepare_preserved_config_secrets(incoming, &existing, !query.restore);
     let mut cfg = prepared.config;
+    cfg.server.brand_icon = normalize_brand_icon(&cfg.server.brand_icon);
     validate_app_config(&cfg).map_err(|msg| err_resp(StatusCode::BAD_REQUEST, msg))?;
 
     if let Some(raw_password) = prepared.pending_plaintext_password {

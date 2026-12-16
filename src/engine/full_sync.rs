@@ -1,6 +1,6 @@
 use super::full_sync_exec::{record_full_sync_metrics, FullSyncBodyArgs};
 use super::incremental::PendingTaskDownstream;
-use super::locks::lock_mutex_owned_cancellable;
+use super::locks::{lock_mutex_cancellable, lock_mutex_owned_cancellable};
 use super::pool::ResolvedReadPool;
 use super::SyncCoordinator;
 use crate::job_control::JobControl;
@@ -11,6 +11,7 @@ use crate::metadata_transfer::{
 use crate::models::*;
 use crate::strm::*;
 use anyhow::{anyhow, bail, Result};
+use chrono::Utc;
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -880,7 +881,7 @@ impl SyncCoordinator {
                     drive_id: drive_id.to_string(),
                     concurrency: dl_conc,
                     control: task_ctrl.cloned(),
-                    stream_to_path: false,
+                    stream_to_path: true,
                     local_mount_resolver: None,
                     on_rate_limit_backoff: Some(Arc::new(move |prev, next| {
                         coord_rl.emit_log(
@@ -1058,12 +1059,70 @@ impl SyncCoordinator {
         }
     }
 
+    pub(super) async fn enqueue_oversized_meta_approval_if_needed(
+        &self,
+        task: &SyncTask,
+        items: Vec<PendingOversizedMetaItem>,
+        dry_run: bool,
+        drive_lock_held: bool,
+        task_ctrl: Option<&Arc<JobControl>>,
+    ) -> Result<Option<String>> {
+        if dry_run || !task.oversized_meta_approval_enabled || items.is_empty() {
+            return Ok(None);
+        }
+        let ignored = self
+            .db
+            .list_ignored_oversized_meta(&task.id)
+            .await
+            .unwrap_or_default();
+        let mut filtered: Vec<PendingOversizedMetaItem> = items
+            .into_iter()
+            .filter(|item| ignored.get(&item.item_key).copied() != Some(item.file_size))
+            .collect();
+        if filtered.is_empty() {
+            return Ok(None);
+        }
+        filtered.sort_by(|a, b| {
+            b.file_size
+                .cmp(&a.file_size)
+                .then_with(|| a.rel_path.cmp(&b.rel_path))
+        });
+        filtered.truncate(200);
+        let total_bytes: i64 = filtered.iter().map(|i| i.file_size.max(0)).sum();
+        let limit_mb = filtered
+            .first()
+            .map(|i| i.limit_mb)
+            .unwrap_or(task.max_meta_size_mb);
+        let batch = PendingApprovalBatch {
+            id: Uuid::new_v4().to_string(),
+            kind: ApprovalBatchKind::OversizedMeta,
+            task_id: task.id.clone(),
+            task_name: task.name.clone(),
+            created_at: Utc::now(),
+            reason: format_oversized_meta_reason(filtered.len(), total_bytes, limit_mb),
+            delete_strm_paths: Vec::new(),
+            delete_folder_paths: Vec::new(),
+            delete_meta_paths: Vec::new(),
+            oversized_meta_items: filtered,
+        };
+        if !task.drive_id.is_empty() && !drive_lock_held {
+            let lock = self.lock_for_drive(&task.drive_id);
+            let _guard = lock_mutex_cancellable(&lock, task_ctrl.map(|v| &**v)).await?;
+            self.db.save_pending_approval(&batch).await?;
+        } else {
+            self.db.save_pending_approval(&batch).await?;
+        }
+        self.emit_log("WARN", "OversizedMetaGuard", &batch.reason);
+        Ok(Some(batch.id))
+    }
+
     pub(super) async fn stage_or_upload_cloud_meta_item(
         req: StageCloudMetaItemReq<'_>,
         stats: &mut SyncExecutionStats,
         pending_meta_dls: &mut Vec<PendingMetaDl>,
         staged_meta_dsts: &mut HashSet<PathBuf>,
         pending_meta_ups: &mut Vec<MetaUploadItem>,
+        pending_oversized_meta: &mut Vec<PendingOversizedMetaItem>,
     ) -> Option<usize> {
         let task = req.task;
         let node = req.node;
@@ -1118,6 +1177,51 @@ impl SyncCoordinator {
                 if !staged_meta_dsts.insert(dst.clone()) {
                     return None;
                 }
+                if task.max_meta_size_mb > 0 {
+                    let max_bytes = (task.max_meta_size_mb as i64).saturating_mul(1024 * 1024);
+                    if node.size > max_bytes {
+                        stats.meta_oversize_skipped += 1;
+                        if stats.oversized_meta_items.len() < 200 {
+                            stats.oversized_meta_items.push(OversizedMetaSummary {
+                                rel_path: rel_path.to_string(),
+                                file_size: node.size,
+                                limit_mb: task.max_meta_size_mb,
+                            });
+                        }
+                        if stats.sample_actions.len() < 40 {
+                            let size_mb = node.size as f64 / (1024.0 * 1024.0);
+                            stats.sample_actions.push(format!(
+                                "[跳过超大元数据] {} ({:.1} MB > {} MB)",
+                                rel_path, size_mb, task.max_meta_size_mb
+                            ));
+                        }
+                        if !dry_run
+                            && task.oversized_meta_approval_enabled
+                            && pending_oversized_meta.len() < 200
+                        {
+                            let use_local_mount = task.meta_download_source
+                                == MetaDownloadSource::LocalMount
+                                && !task.local_mount_root.trim().is_empty();
+                            pending_oversized_meta.push(PendingOversizedMetaItem {
+                                item_key: if !node.id.is_empty() {
+                                    node.id.clone()
+                                } else {
+                                    rel_path.to_string()
+                                },
+                                drive_id: node.drive_id.clone(),
+                                file_id: node.id.clone(),
+                                rel_path: rel_path.to_string(),
+                                full_cloud_path: full_cp.to_string(),
+                                dst_path: dst.to_string_lossy().to_string(),
+                                local_mount_root: task.local_mount_root.clone(),
+                                use_local_mount,
+                                file_size: node.size,
+                                limit_mb: task.max_meta_size_mb,
+                            });
+                        }
+                        return None;
+                    }
+                }
                 if dry_run {
                     stats.meta_downloaded += 1;
                     if stats.sample_actions.len() < 40 {
@@ -1159,6 +1263,15 @@ impl SyncCoordinator {
     }
 
     pub async fn approve_pending_batch(&self, batch_id: &str) -> Result<SyncExecutionStats> {
+        self.approve_pending_batch_with_selection(batch_id, None)
+            .await
+    }
+
+    pub async fn approve_pending_batch_with_selection(
+        &self,
+        batch_id: &str,
+        selected_keys: Option<Vec<String>>,
+    ) -> Result<SyncExecutionStats> {
         let _claim_guard = self.try_claim_pending_approval(batch_id).ok_or_else(|| {
             anyhow!(
                 "Pending approval batch '{}' is already being executed",
@@ -1171,6 +1284,11 @@ impl SyncCoordinator {
             .get_pending_approval(batch_id)
             .await?
             .ok_or_else(|| anyhow!("Pending approval batch '{}' not found", batch_id))?;
+        if batch.kind == ApprovalBatchKind::OversizedMeta {
+            return self
+                .execute_oversized_meta_approval_batch(batch, selected_keys, t0)
+                .await;
+        }
         let task = self.db.get_task(&batch.task_id).await?;
         let job_guard = self.begin_job(
             "approval_execute",
@@ -1444,5 +1562,232 @@ impl SyncCoordinator {
             ),
         );
         Ok(stats)
+    }
+
+    async fn execute_oversized_meta_approval_batch(
+        &self,
+        batch: PendingApprovalBatch,
+        selected_keys: Option<Vec<String>>,
+        t0: Instant,
+    ) -> Result<SyncExecutionStats> {
+        let task = self
+            .db
+            .get_task(&batch.task_id)
+            .await?
+            .ok_or_else(|| anyhow!("关联同步任务 '{}' 不存在", batch.task_id))?;
+        let job_guard = self.begin_job(
+            "approval_execute",
+            &batch.task_id,
+            &batch.task_name,
+            "放行拉取超大元数据",
+            "正在准备流式下载...",
+        );
+        let job_id = job_guard.id().to_string();
+        let job_ctrl = job_guard.control();
+
+        let selected_set: Option<HashSet<String>> = selected_keys
+            .filter(|keys| !keys.is_empty())
+            .map(|keys| keys.into_iter().collect());
+
+        let mut to_download: Vec<PendingOversizedMetaItem> = Vec::new();
+        let mut to_ignore: Vec<(String, i64)> = Vec::new();
+        for item in batch.oversized_meta_items {
+            let picked = match &selected_set {
+                Some(set) => set.contains(&item.item_key),
+                None => true,
+            };
+            if picked {
+                to_download.push(item);
+            } else {
+                to_ignore.push((item.item_key, item.file_size));
+            }
+        }
+
+        let mut stats = SyncExecutionStats {
+            task_id: batch.task_id.clone(),
+            task_name: batch.task_name.clone(),
+            mode: "oversized_meta_approved".into(),
+            ..Default::default()
+        };
+
+        let task_strm_roots = Self::collect_task_strm_roots(&task);
+        let base_strm_root = PathBuf::from(&task.strm_output_dir);
+        let mut pending_dls: Vec<PendingMetaDl> = Vec::with_capacity(to_download.len());
+        for item in &to_download {
+            let dst_path = PathBuf::from(&item.dst_path);
+            let within_root = task_strm_roots
+                .iter()
+                .any(|r| !r.as_os_str().is_empty() && dst_path.starts_with(r))
+                || (!base_strm_root.as_os_str().is_empty()
+                    && dst_path.starts_with(&base_strm_root));
+            if !within_root {
+                stats.errors.push(format!(
+                    "{}: 目标路径超出任务输出目录，已拒绝下载",
+                    item.rel_path
+                ));
+                continue;
+            }
+            let file_name = Path::new(&item.rel_path)
+                .file_name()
+                .map(|n| n.to_string_lossy().to_string())
+                .unwrap_or_else(|| item.rel_path.clone());
+            pending_dls.push(PendingMetaDl {
+                node: CloudNode {
+                    id: item.file_id.clone(),
+                    drive_id: if item.drive_id.is_empty() {
+                        task.drive_id.clone()
+                    } else {
+                        item.drive_id.clone()
+                    },
+                    parent_id: String::new(),
+                    name: file_name,
+                    mime_type: String::new(),
+                    is_dir: false,
+                    size: item.file_size,
+                    md5_checksum: String::new(),
+                    modified_time: 0,
+                    shortcut_target_id: String::new(),
+                    shortcut_target_mime: String::new(),
+                    trashed: false,
+                },
+                full_cp: item.full_cloud_path.clone(),
+                rel_path: item.rel_path.clone(),
+                dst: dst_path,
+                local_mount_root: item.local_mount_root.clone(),
+                use_local_mount: item.use_local_mount,
+                is_overwrite: false,
+            });
+        }
+
+        if !pending_dls.is_empty() {
+            let needs_drive_api = pending_dls.iter().any(|d| !d.use_local_mount);
+            let read_pool = if needs_drive_api {
+                let drive = self
+                    .db
+                    .get_drive(&task.drive_id)
+                    .await?
+                    .ok_or_else(|| anyhow!("关联网盘 '{}' 不存在", task.drive_id))?;
+                let acc = self
+                    .db
+                    .get_account(&drive.account_id)
+                    .await?
+                    .ok_or_else(|| anyhow!("关联 Google 账号 '{}' 不存在", drive.account_id))?;
+                self.resolve_drive_read_pool_cached(&drive, &acc).await
+            } else {
+                ResolvedReadPool {
+                    accounts: Arc::new(Vec::new()),
+                    pool_key: String::new(),
+                    strategy: PoolScheduleStrategy::RoundRobin,
+                    cooldown_base_secs: 60,
+                }
+            };
+            let lock_roots = if task_strm_roots.is_empty() {
+                None
+            } else {
+                Some(task_strm_roots.as_slice())
+            };
+            let dl_outcome = self
+                .run_staged_meta_downloads(
+                    pending_dls,
+                    StagedMetaDownloadReq {
+                        stage_parent: &base_strm_root,
+                        lock_roots,
+                        drive_id: &task.drive_id,
+                        read_pool: &read_pool,
+                        num_threads: task.num_threads,
+                        meta_download_cap: task.meta_download_cap,
+                        job_id: Some(&job_id),
+                        task_ctrl: Some(&job_ctrl),
+                    },
+                )
+                .await;
+            if dl_outcome.was_cancelled {
+                bail!("任务已取消");
+            }
+            stats.meta_downloaded = dl_outcome.downloaded;
+            stats.errors.extend(dl_outcome.errors);
+            for item in to_download.iter().take(40) {
+                stats
+                    .sample_actions
+                    .push(format!("[放行超大元数据] {}", item.rel_path));
+            }
+        }
+
+        if !to_ignore.is_empty() {
+            self.db
+                .record_ignored_oversized_meta(&batch.task_id, to_ignore.clone())
+                .await?;
+            stats.meta_oversize_skipped = to_ignore.len();
+        }
+        if stats.errors.is_empty() {
+            let _ = self.db.take_pending_approval(&batch.id).await?;
+        }
+        stats.duration_ms = t0.elapsed().as_millis();
+        self.db.append_history(&stats).await?;
+        self.emit_log(
+            if stats.errors.is_empty() {
+                "SUCCESS"
+            } else {
+                "WARN"
+            },
+            "OversizedMetaGuard",
+            format!(
+                "已处理任务 '{}' 的超大元数据待办：流式拉取 {} 个，忽略 {} 个",
+                batch.task_name,
+                stats.meta_downloaded,
+                to_ignore.len()
+            ),
+        );
+        Ok(stats)
+    }
+
+    pub async fn reject_pending_batch(
+        &self,
+        batch_id: &str,
+        mute_task_reminder: bool,
+    ) -> Result<()> {
+        let Some(batch) = self.db.take_pending_approval(batch_id).await? else {
+            return Ok(());
+        };
+        match batch.kind {
+            ApprovalBatchKind::DeleteCircuitBreaker => {
+                self.emit_log("INFO", "CircuitBreaker", "已丢弃挂起的批量删除批次");
+            }
+            ApprovalBatchKind::OversizedMeta => {
+                let pairs: Vec<(String, i64)> = batch
+                    .oversized_meta_items
+                    .iter()
+                    .map(|i| (i.item_key.clone(), i.file_size))
+                    .collect();
+                let cnt = pairs.len();
+                self.db
+                    .record_ignored_oversized_meta(&batch.task_id, pairs)
+                    .await?;
+                if mute_task_reminder {
+                    if let Some(mut task) = self.db.get_task(&batch.task_id).await? {
+                        task.oversized_meta_approval_enabled = false;
+                        self.db.upsert_task(&task).await?;
+                    }
+                    self.emit_log(
+                        "INFO",
+                        "OversizedMetaGuard",
+                        format!(
+                            "已忽略任务 '{}' 的 {} 个超大元数据并关闭该任务的超大元数据提醒",
+                            batch.task_name, cnt
+                        ),
+                    );
+                } else {
+                    self.emit_log(
+                        "INFO",
+                        "OversizedMetaGuard",
+                        format!(
+                            "已忽略任务 '{}' 的 {} 个超大元数据（后续不再重复提醒）",
+                            batch.task_name, cnt
+                        ),
+                    );
+                }
+            }
+        }
+        Ok(())
     }
 }

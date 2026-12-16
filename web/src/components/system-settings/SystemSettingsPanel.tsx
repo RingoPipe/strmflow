@@ -1,10 +1,12 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { Save } from 'lucide-react';
 import type { AppConfig, StrmDefaultsConfig } from '../../types';
 import { useConfigDraft } from '../../hooks/useConfigDraft';
 import { useUnsavedChangesGuard } from '../../hooks/useUnsavedChangesGuard';
+import { setBrandIcon } from '../../stores/brandIconStore';
+import { useSubPageTitle } from '../../stores/pageTitleStore';
 import { UnsavedChangesBar } from '../shared/UnsavedChangesBar';
-import { Panel, btnPrimaryCls } from '../UiPrimitives';
+import { PageHeader, Panel, btnPrimaryCls } from '../UiPrimitives';
 import { getErrorMessage } from '../../utils/error';
 import { AuthSecuritySection } from './AuthSecuritySection';
 import { BackupRestoreSection } from './BackupRestoreSection';
@@ -38,8 +40,17 @@ export function SystemSettingsPanel({ config, onSaveConfig, notify }: SystemSett
     },
   });
   const [saving, setSaving] = useState(false);
+  const savedBrandIconRef = useRef(config.server.brand_icon);
+  savedBrandIconRef.current = config.server.brand_icon;
 
+  useSubPageTitle(SETTINGS_SECTIONS.find((s) => s.key === sec)?.label ?? null);
   useUnsavedChangesGuard(isDirty, { label: '系统设置' });
+
+  useEffect(() => {
+    return () => {
+      setBrandIcon(savedBrandIconRef.current, { persistLocal: false });
+    };
+  }, []);
 
   useEffect(() => {
     const handler = (ev: Event) => {
@@ -73,6 +84,7 @@ export function SystemSettingsPanel({ config, onSaveConfig, notify }: SystemSett
     setSaving(true);
     try {
       await runSave(() => onSaveConfig(draft));
+      setBrandIcon(draft.server.brand_icon);
       notify('success', '系统设置已保存');
     } catch (e: unknown) {
       notify('error', getErrorMessage(e));
@@ -81,23 +93,39 @@ export function SystemSettingsPanel({ config, onSaveConfig, notify }: SystemSett
     }
   };
 
+  const handleDiscard = () => {
+    reset();
+    setBrandIcon(config.server.brand_icon, { persistLocal: false });
+  };
+
   const handleRestoreConfig = async (parsed: AppConfig) => {
-    await runSave(() => onSaveConfig(parsed));
+    await runSave(() => onSaveConfig(parsed, { restore: true }));
   };
 
   return (
     <div className="space-y-4">
-      <div className="grid grid-cols-1 lg:grid-cols-[210px_1fr] gap-5 items-start">
-        <div className="rounded-lg border border-slate-200 dark:border-zinc-800 bg-surface-sidebar p-2 space-y-1 shadow-sm">
+      <PageHeader
+        title="系统设置"
+        description="界面外观、登录鉴权、网络代理、默认同步策略与系统版本更新"
+      />
+      <div className="grid grid-cols-1 lg:grid-cols-[210px_1fr] gap-4 lg:gap-5 items-start min-w-0">
+        <div
+          role="navigation"
+          aria-label="系统设置分组"
+          className="rounded-lg border border-border-subtle bg-surface-sidebar p-1.5 flex lg:flex-col gap-1 lg:gap-0.5 overflow-x-auto lg:overflow-x-visible sf-no-scrollbar max-w-full"
+        >
           {SETTINGS_SECTIONS.map((s) => (
             <button
               key={s.key}
               type="button"
-              onClick={() => setSec(s.key)}
-              className={`w-full flex items-center justify-between text-left rounded-md px-3 py-2.5 lg:py-2 min-h-[44px] lg:min-h-0 text-[13px] font-medium transition-colors ${
+              onClick={(e) => {
+                setSec(s.key);
+                e.currentTarget.scrollIntoView?.({ block: 'nearest', inline: 'nearest' });
+              }}
+              className={`shrink-0 lg:shrink lg:w-full flex items-center justify-between gap-2 text-left rounded-md px-3 py-2 min-h-[40px] lg:min-h-0 text-[13px] whitespace-nowrap transition-colors ${
                 sec === s.key
-                  ? 'bg-surface-info text-ink-info font-semibold'
-                  : 'text-ink-muted hover:bg-slate-50 dark:hover:bg-zinc-800'
+                  ? 'bg-surface-card text-ink-primary font-semibold border border-border-subtle lg:sf-row-selected shadow-card lg:shadow-none'
+                  : 'text-ink-muted border border-transparent hover:bg-surface-subtle hover:text-ink-primary font-medium'
               }`}
             >
               <span>{s.label}</span>
@@ -105,7 +133,7 @@ export function SystemSettingsPanel({ config, onSaveConfig, notify }: SystemSett
                 <span
                   aria-hidden="true"
                   title="该分组有未保存的修改"
-                  className="h-2 w-2 rounded-full bg-amber-500 ring-2 ring-amber-200/70 dark:ring-amber-500/30 shrink-0"
+                  className="h-2 w-2 rounded-full bg-amber-500 ring-2 ring-amber-500/25 shrink-0"
                 />
               )}
             </button>
@@ -163,7 +191,7 @@ export function SystemSettingsPanel({ config, onSaveConfig, notify }: SystemSett
       <UnsavedChangesBar
         dirty={isDirty}
         saving={saving}
-        onDiscard={reset}
+        onDiscard={handleDiscard}
         onSave={handleSave}
         saveLabel="保存当前设置"
       />

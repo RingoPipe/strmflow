@@ -5,10 +5,15 @@ import { integrationsApi } from '../../api/integrations';
 import { useConfigArrayModal } from '../../hooks/useConfigArrayModal';
 import { useConfigDraft } from '../../hooks/useConfigDraft';
 import { useUnsavedChangesGuard } from '../../hooks/useUnsavedChangesGuard';
+import { useSubPageTitle } from '../../stores/pageTitleStore';
 import { runMutation } from '../../utils/runMutation';
 import { UnsavedChangesBar } from '../shared/UnsavedChangesBar';
 import {
+  DeliveryDotMatrix,
   LazyModalPresence,
+  MetricStrip,
+  MetricStripCell,
+  PageHeader,
   TabPanel,
   UnderlineTabs,
   btnPrimaryCls,
@@ -42,6 +47,13 @@ export function NotifyPipelinesPanel({ config, onSaveConfig, notify }: NotifyPip
   const [saving, setSaving] = useState(false);
   const [testing, setTesting] = useState('');
   const tabsPrefix = useId();
+  const tabLabels: Record<NotifyTab, string> = {
+    telegram: 'Telegram',
+    wechat: '企业微信',
+    custom: '自定义推送',
+    webhook: '下游业务 Webhook',
+  };
+  useSubPageTitle(tabLabels[tab]);
 
   useUnsavedChangesGuard(isDirty, { label: '消息与 Webhook' });
 
@@ -100,24 +112,27 @@ export function NotifyPipelinesPanel({ config, onSaveConfig, notify }: NotifyPip
     }
   };
 
+  const activeChannels = [
+    channelDraft.telegram.enabled,
+    channelDraft.wechat.enabled,
+    channelDraft.custom_notify.enabled,
+  ].filter(Boolean).length;
+  const enabledWebhooks = config.outbound_webhooks.filter((w) => w.enabled).length;
+  const channelHealthStates: Array<'ok' | 'fail' | 'idle'> = [
+    channelDraft.telegram.enabled ? 'ok' : 'idle',
+    channelDraft.wechat.enabled ? 'ok' : 'idle',
+    channelDraft.custom_notify.enabled ? 'ok' : 'idle',
+    ...config.outbound_webhooks
+      .slice(0, 7)
+      .map((w) => (w.enabled ? ('ok' as const) : ('idle' as const))),
+  ];
+
   return (
     <div className="space-y-4">
-      <UnderlineTabs
-        ariaLabel="消息与 Webhook 通道视图"
-        idPrefix={tabsPrefix}
-        tabs={[
-          { key: 'telegram', label: 'Telegram' },
-          { key: 'wechat', label: '企业微信' },
-          { key: 'custom', label: '自定义推送' },
-          {
-            key: 'webhook',
-            label: '下游业务 Webhook',
-            count: config.outbound_webhooks.length,
-          },
-        ]}
-        active={tab}
-        onChange={setTab}
-        right={
+      <PageHeader
+        title="消息与 Webhook"
+        description="通知通道、消息模板工作台与下游业务 Webhook 投递管理"
+        actions={
           tab === 'webhook' ? (
             <button
               type="button"
@@ -152,6 +167,54 @@ export function NotifyPipelinesPanel({ config, onSaveConfig, notify }: NotifyPip
             </div>
           )
         }
+      />
+
+      <MetricStrip columns={3}>
+        <MetricStripCell
+          label="已启用消息通道"
+          value={
+            <>
+              {activeChannels}
+              <span className="text-sm font-normal text-ink-muted"> / 3</span>
+            </>
+          }
+          sub="Telegram · 企业微信 · 自定义"
+        />
+        <MetricStripCell
+          label="下游业务 Webhook"
+          value={
+            <>
+              {enabledWebhooks}
+              <span className="text-sm font-normal text-ink-muted">
+                {' '}
+                / {config.outbound_webhooks.length}
+              </span>
+            </>
+          }
+          sub="启用 / 已配置"
+        />
+        <MetricStripCell
+          label="通道与端点就绪矩阵"
+          value={<DeliveryDotMatrix states={channelHealthStates} />}
+          sub={`共 ${activeChannels + enabledWebhooks} 个活跃目标`}
+        />
+      </MetricStrip>
+
+      <UnderlineTabs
+        ariaLabel="消息与 Webhook 通道视图"
+        idPrefix={tabsPrefix}
+        tabs={[
+          { key: 'telegram', label: 'Telegram' },
+          { key: 'wechat', label: '企业微信' },
+          { key: 'custom', label: '自定义推送' },
+          {
+            key: 'webhook',
+            label: '下游业务 Webhook',
+            count: config.outbound_webhooks.length,
+          },
+        ]}
+        active={tab}
+        onChange={setTab}
       />
 
       <TabPanel id={`${tabsPrefix}-panel-${tab}`} labelledBy={`${tabsPrefix}-tab-${tab}`}>

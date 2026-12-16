@@ -149,6 +149,8 @@ async fn test_full_tree_detects_duplicate_dir_and_file_conflicts_skip_vs_force()
         download_missing_meta: false,
         meta_download_source: MetaDownloadSource::DriveApi,
         meta_exts: ".nfo".into(),
+        max_meta_size_mb: 100,
+        oversized_meta_approval_enabled: true,
         conflict_policy: MetaConflictPolicy::KeepLocal,
         local_only_policy: MetaLocalOnlyPolicy::KeepLocal,
         upload_meta_whitelist: ".nfo".into(),
@@ -280,6 +282,8 @@ async fn test_full_local_sync_offloads_to_blocking_pool() {
         download_missing_meta: true,
         meta_download_source: MetaDownloadSource::LocalMount,
         meta_exts: ".nfo".into(),
+        max_meta_size_mb: 100,
+        oversized_meta_approval_enabled: true,
         conflict_policy: MetaConflictPolicy::CloudOverwrite,
         local_only_policy: MetaLocalOnlyPolicy::KeepLocal,
         upload_meta_whitelist: String::new(),
@@ -398,6 +402,8 @@ async fn test_task_sync_releases_drive_lock_before_slow_downstream_webhook() {
         download_missing_meta: false,
         meta_download_source: MetaDownloadSource::DriveApi,
         meta_exts: ".nfo".into(),
+        max_meta_size_mb: 100,
+        oversized_meta_approval_enabled: true,
         conflict_policy: MetaConflictPolicy::KeepLocal,
         local_only_policy: MetaLocalOnlyPolicy::KeepLocal,
         upload_meta_whitelist: ".nfo".into(),
@@ -504,6 +510,8 @@ async fn test_approve_pending_batch_waits_for_drive_lock() {
         download_missing_meta: false,
         meta_download_source: MetaDownloadSource::DriveApi,
         meta_exts: ".nfo".into(),
+        max_meta_size_mb: 100,
+        oversized_meta_approval_enabled: true,
         conflict_policy: MetaConflictPolicy::KeepLocal,
         local_only_policy: MetaLocalOnlyPolicy::KeepLocal,
         upload_meta_whitelist: ".nfo".into(),
@@ -521,6 +529,7 @@ async fn test_approve_pending_batch_waits_for_drive_lock() {
 
     let batch = PendingApprovalBatch {
         id: "batch_lock_1".into(),
+        kind: ApprovalBatchKind::DeleteCircuitBreaker,
         task_id: task.id.clone(),
         task_name: task.name.clone(),
         created_at: Utc::now(),
@@ -528,6 +537,7 @@ async fn test_approve_pending_batch_waits_for_drive_lock() {
         delete_strm_paths: vec![strm_file.to_string_lossy().to_string()],
         delete_folder_paths: vec![],
         delete_meta_paths: vec![],
+        oversized_meta_items: Vec::new(),
     };
     db.save_pending_approval(&batch).await.unwrap();
 
@@ -796,6 +806,8 @@ async fn test_full_sync_releases_drive_lock_for_dedupe_snapshot_and_emby_webhook
         download_missing_meta: true,
         meta_download_source: MetaDownloadSource::DriveApi,
         meta_exts: ".nfo".into(),
+        max_meta_size_mb: 100,
+        oversized_meta_approval_enabled: true,
         conflict_policy: MetaConflictPolicy::KeepLocal,
         local_only_policy: MetaLocalOnlyPolicy::KeepLocal,
         upload_meta_whitelist: ".nfo".into(),
@@ -968,6 +980,8 @@ async fn test_approve_pending_batch_serializes_on_strm_dir_lock_while_keeping_dr
         download_missing_meta: false,
         meta_download_source: MetaDownloadSource::DriveApi,
         meta_exts: ".nfo".into(),
+        max_meta_size_mb: 100,
+        oversized_meta_approval_enabled: true,
         conflict_policy: MetaConflictPolicy::KeepLocal,
         local_only_policy: MetaLocalOnlyPolicy::KeepLocal,
         upload_meta_whitelist: ".nfo".into(),
@@ -984,6 +998,7 @@ async fn test_approve_pending_batch_serializes_on_strm_dir_lock_while_keeping_dr
     db.upsert_task(&task).await.unwrap();
     let batch = PendingApprovalBatch {
         id: "batch_fs_1".into(),
+        kind: ApprovalBatchKind::DeleteCircuitBreaker,
         task_id: task.id.clone(),
         task_name: task.name.clone(),
         created_at: Utc::now(),
@@ -991,6 +1006,7 @@ async fn test_approve_pending_batch_serializes_on_strm_dir_lock_while_keeping_dr
         delete_strm_paths: vec![target.to_string_lossy().to_string()],
         delete_folder_paths: vec![],
         delete_meta_paths: vec![],
+        oversized_meta_items: Vec::new(),
     };
     db.save_pending_approval(&batch).await.unwrap();
 
@@ -1166,6 +1182,7 @@ async fn test_approve_pending_batch_rejects_concurrent_duplicate_and_tracks_acti
     db.upsert_task(&task).await.unwrap();
     let batch = PendingApprovalBatch {
         id: "batch_dup_1".into(),
+        kind: ApprovalBatchKind::DeleteCircuitBreaker,
         task_id: task.id.clone(),
         task_name: task.name.clone(),
         created_at: Utc::now(),
@@ -1173,6 +1190,7 @@ async fn test_approve_pending_batch_rejects_concurrent_duplicate_and_tracks_acti
         delete_strm_paths: vec![target.to_string_lossy().to_string()],
         delete_folder_paths: vec![],
         delete_meta_paths: vec![],
+        oversized_meta_items: Vec::new(),
     };
     db.save_pending_approval(&batch).await.unwrap();
 
@@ -1252,6 +1270,7 @@ async fn test_approve_pending_batch_cancels_cleanly_on_strm_and_drive_locks() {
     db.upsert_task(&task).await.unwrap();
     let batch = PendingApprovalBatch {
         id: "batch_cancel_1".into(),
+        kind: ApprovalBatchKind::DeleteCircuitBreaker,
         task_id: task.id.clone(),
         task_name: task.name.clone(),
         created_at: Utc::now(),
@@ -1259,6 +1278,7 @@ async fn test_approve_pending_batch_cancels_cleanly_on_strm_and_drive_locks() {
         delete_strm_paths: vec![target.to_string_lossy().to_string()],
         delete_folder_paths: vec![],
         delete_meta_paths: vec![],
+        oversized_meta_items: Vec::new(),
     };
     db.save_pending_approval(&batch).await.unwrap();
 
@@ -2050,6 +2070,8 @@ async fn test_full_sync_circuit_breaker_records_prometheus_metric() {
         download_missing_meta: false,
         meta_download_source: MetaDownloadSource::DriveApi,
         meta_exts: ".nfo".into(),
+        max_meta_size_mb: 100,
+        oversized_meta_approval_enabled: true,
         conflict_policy: MetaConflictPolicy::KeepLocal,
         local_only_policy: MetaLocalOnlyPolicy::KeepLocal,
         upload_meta_whitelist: ".nfo".into(),
@@ -2194,6 +2216,8 @@ async fn test_full_sync_circuit_breaker_preserves_local_metadata_and_approval_de
         download_missing_meta: false,
         meta_download_source: MetaDownloadSource::DriveApi,
         meta_exts: ".nfo;.jpg;.srt".into(),
+        max_meta_size_mb: 100,
+        oversized_meta_approval_enabled: true,
         conflict_policy: MetaConflictPolicy::KeepLocal,
         local_only_policy: MetaLocalOnlyPolicy::DeleteLocal,
         upload_meta_whitelist: ".nfo".into(),
@@ -2321,6 +2345,7 @@ async fn test_approve_pending_batch_confines_meta_paths_and_deserializes_legacy_
 
     let batch = PendingApprovalBatch {
         id: "batch_meta_confine".into(),
+        kind: ApprovalBatchKind::DeleteCircuitBreaker,
         task_id: task.id.clone(),
         task_name: task.name.clone(),
         created_at: Utc::now(),
@@ -2331,6 +2356,7 @@ async fn test_approve_pending_batch_confines_meta_paths_and_deserializes_legacy_
             confined_meta.to_string_lossy().to_string(),
             outside_meta.to_string_lossy().to_string(),
         ],
+        oversized_meta_items: Vec::new(),
     };
     db.save_pending_approval(&batch).await.unwrap();
 

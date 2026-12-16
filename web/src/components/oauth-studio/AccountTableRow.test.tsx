@@ -77,16 +77,19 @@ describe('AccountTableRow', () => {
     expect(screen.queryByRole('button', { name: /清理流/ })).not.toBeInTheDocument();
     expect(screen.queryByTitle('重置冷却/异常状态')).not.toBeInTheDocument();
 
-    await user.click(screen.getByRole('button', { name: '扫描共享盘' }));
+    await user.click(screen.getByRole('button', { name: '更多操作：Studio Admin' }));
+    await user.click(await screen.findByRole('menuitem', { name: '扫描共享盘' }));
     expect(props.onScanDrives).toHaveBeenCalledWith('oauth-1');
 
-    await user.click(screen.getByRole('button', { name: '+ 个人盘' }));
+    await user.click(screen.getByRole('button', { name: '更多操作：Studio Admin' }));
+    await user.click(await screen.findByRole('menuitem', { name: '挂载个人盘' }));
     expect(props.onAddPersonalDrive).toHaveBeenCalledWith('oauth-1');
 
     await user.click(screen.getByRole('button', { name: '编辑' }));
     expect(props.onEdit).toHaveBeenCalledWith(oauthAccount);
 
-    await user.click(screen.getByRole('button', { name: '删除账号 Studio Admin' }));
+    await user.click(screen.getByRole('button', { name: '更多操作：Studio Admin' }));
+    await user.click(await screen.findByRole('menuitem', { name: '删除本地账号' }));
     expect(props.onDelete).toHaveBeenCalledWith(oauthAccount);
   });
 
@@ -115,9 +118,13 @@ describe('AccountTableRow', () => {
     expect(screen.getByText('-')).toBeInTheDocument();
     expect(screen.getByText('只读')).toBeInTheDocument();
     expect(screen.getByText('全局 QPS')).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: '扫描中...' })).toBeDisabled();
+    await user.click(screen.getByRole('button', { name: '更多操作：ReadOnly OAuth' }));
+    expect(await screen.findByRole('menuitem', { name: '扫描共享盘中...' })).toHaveAttribute(
+      'aria-disabled',
+      'true'
+    );
 
-    await user.click(screen.getByRole('button', { name: '移除个人盘' }));
+    await user.click(screen.getByRole('menuitem', { name: '移除个人盘' }));
     expect(props.onRemovePersonalDrive).toHaveBeenCalledWith(personalDrive);
   });
 
@@ -151,7 +158,8 @@ describe('AccountTableRow', () => {
     await user.click(screen.getByTitle('重置冷却/异常状态'));
     expect(props.onResetHealth).toHaveBeenCalledWith(saAccount);
 
-    await user.click(screen.getByRole('button', { name: /清理流/ }));
+    await user.click(screen.getByRole('button', { name: '更多操作：sf-sa-01' }));
+    await user.click(await screen.findByRole('menuitem', { name: /清理流/ }));
     expect(props.onDirectCleanup).toHaveBeenCalledWith(saAccount);
   });
 });

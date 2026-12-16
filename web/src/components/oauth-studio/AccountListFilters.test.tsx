@@ -28,8 +28,8 @@ describe('AccountListFilters', () => {
     const oauthBtn = screen.getByRole('button', { name: /OAuth\s*3/ });
     const saBtn = screen.getByRole('button', { name: /SA\s*9/ });
 
-    expect(oauthBtn.className).toContain('bg-blue-600');
-    expect(allBtn.className).not.toContain('bg-blue-600');
+    expect(oauthBtn).toHaveAttribute('aria-pressed', 'true');
+    expect(allBtn).toHaveAttribute('aria-pressed', 'false');
     expect(screen.queryByLabelText('按号池筛选')).not.toBeInTheDocument();
 
     await user.click(allBtn);

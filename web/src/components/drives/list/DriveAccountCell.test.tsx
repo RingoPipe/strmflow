@@ -31,7 +31,7 @@ describe('DriveAccountCell', () => {
     });
 
     expect(screen.getByText('Primary OAuth')).toBeInTheDocument();
-    const watchBadge = screen.getByText('Push号：Dedicated Watcher');
+    const watchBadge = screen.getByText('Push：Dedicated Watcher');
     expect(watchBadge).toHaveAttribute('title', '专用 Webhook / 增量通知监听账号');
 
     const poolBadge = screen.getByText('载体：SA Pool 1 (4 账号)');
@@ -53,7 +53,7 @@ describe('DriveAccountCell', () => {
     });
 
     expect(screen.getByText('Solo OAuth')).toBeInTheDocument();
-    expect(screen.queryByText(/Push号：/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/Push：/)).not.toBeInTheDocument();
 
     const singleBadge = screen.getByText('载体：单账号');
     expect(singleBadge).toHaveAttribute('title', '单账号串行/低并发');
@@ -70,7 +70,7 @@ describe('DriveAccountCell', () => {
     });
 
     expect(screen.getByText('Minimal Account')).toBeInTheDocument();
-    expect(screen.queryByText(/Push号：/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/Push：/)).not.toBeInTheDocument();
     expect(screen.queryByText(/载体：/)).not.toBeInTheDocument();
   });
 });

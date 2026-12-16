@@ -1,6 +1,6 @@
 use super::{SyncCoordinator, INCREMENTAL_DELETE_WINDOW};
 use crate::metadata::gc_after_strm_deleted;
-use crate::models::{AppConfig, PendingApprovalBatch, SyncTask};
+use crate::models::{AppConfig, ApprovalBatchKind, PendingApprovalBatch, SyncTask};
 use anyhow::{anyhow, Result};
 use chrono::Utc;
 use std::path::{Path, PathBuf};
@@ -199,6 +199,7 @@ impl SyncCoordinator {
                 ) {
                     let batch = PendingApprovalBatch {
                         id: Uuid::new_v4().to_string(),
+                        kind: ApprovalBatchKind::DeleteCircuitBreaker,
                         task_id: task.id.clone(),
                         task_name: task.name.clone(),
                         created_at: Utc::now(),
@@ -209,6 +210,7 @@ impl SyncCoordinator {
                             .to_string()],
                         delete_folder_paths: Vec::new(),
                         delete_meta_paths: Vec::new(),
+                        oversized_meta_items: Vec::new(),
                     };
                     self.db.save_pending_approval(&batch).await?;
                     crate::metrics::record_circuit_breaker_trigger(

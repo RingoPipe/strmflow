@@ -777,6 +777,7 @@ mod tests {
             handles.push(std::thread::spawn(move || {
                 let batch = PendingApprovalBatch {
                     id: format!("batch_{}", i),
+                    kind: ApprovalBatchKind::DeleteCircuitBreaker,
                     task_id: "task_tx".into(),
                     task_name: "TxTask".into(),
                     created_at: Utc::now(),
@@ -784,6 +785,7 @@ mod tests {
                     delete_strm_paths: vec!["/a/b.strm".into(), "/a/a.strm".into()],
                     delete_folder_paths: vec![],
                     delete_meta_paths: vec![],
+                    oversized_meta_items: Vec::new(),
                 };
                 bar.wait();
                 db_c.save_pending_approval(&batch).unwrap();

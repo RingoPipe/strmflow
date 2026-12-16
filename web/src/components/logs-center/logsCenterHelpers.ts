@@ -2,78 +2,63 @@ import type { DashboardMediaResp, MediaActivityRecord, SyncExecutionStats } from
 import type { DisplayLogEvent } from '../../stores/sseLogStore';
 import type { ExecutionSummaryStats, MediaKindFilter } from './logsCenterTypes';
 
+const NEUTRAL_MODE_CLS = 'bg-surface-subtle text-ink-secondary border-border-default';
+
 export const EXECUTION_MODE_BADGE_MAP: Record<string, { label: string; cls: string }> = {
-  RealtimeWebhook: {
-    label: 'GD 实时推送',
-    cls: 'bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-400 border-emerald-200/70 dark:border-emerald-900',
-  },
-  realtime_webhook: {
-    label: 'GD 实时推送',
-    cls: 'bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-400 border-emerald-200/70 dark:border-emerald-900',
-  },
-  ScheduledIncremental: {
-    label: '定时增量',
-    cls: 'bg-sky-50 dark:bg-sky-950/60 text-sky-700 dark:text-sky-400 border-sky-200/70 dark:border-sky-900',
-  },
-  WebhookFallbackPoll: {
-    label: '兜底轮询',
-    cls: 'bg-slate-100 dark:bg-zinc-800 text-slate-600 dark:text-zinc-300 border-slate-200 dark:border-zinc-700',
-  },
-  ManualIncremental: {
-    label: '手动增量',
-    cls: 'bg-cyan-50 dark:bg-cyan-950/60 text-cyan-700 dark:text-cyan-400 border-cyan-200/70 dark:border-cyan-900',
-  },
-  TaskIncremental: {
-    label: '任务增量',
-    cls: 'bg-cyan-50 dark:bg-cyan-950/60 text-cyan-700 dark:text-cyan-400 border-cyan-200/70 dark:border-cyan-900',
-  },
-  QuickActionSyncAll: {
-    label: '快捷增量',
-    cls: 'bg-cyan-50 dark:bg-cyan-950/60 text-cyan-700 dark:text-cyan-400 border-cyan-200/70 dark:border-cyan-900',
-  },
-  WorkflowIncremental: {
-    label: '工作流增量',
-    cls: 'bg-violet-50 dark:bg-violet-950/60 text-violet-700 dark:text-violet-400 border-violet-200/70 dark:border-violet-900',
-  },
-  PreTreeSyncCatchup: {
-    label: '树同步前追平',
+  RealtimeWebhook: { label: 'GD 实时推送', cls: NEUTRAL_MODE_CLS },
+  realtime_webhook: { label: 'GD 实时推送', cls: NEUTRAL_MODE_CLS },
+  ScheduledIncremental: { label: '定时增量', cls: NEUTRAL_MODE_CLS },
+  WebhookFallbackPoll: { label: '兜底轮询', cls: NEUTRAL_MODE_CLS },
+  ManualIncremental: { label: '手动增量', cls: NEUTRAL_MODE_CLS },
+  TaskIncremental: { label: '任务增量', cls: NEUTRAL_MODE_CLS },
+  QuickActionSyncAll: { label: '快捷增量', cls: NEUTRAL_MODE_CLS },
+  WorkflowIncremental: { label: '工作流增量', cls: NEUTRAL_MODE_CLS },
+  PreTreeSyncCatchup: { label: '树同步前追平', cls: NEUTRAL_MODE_CLS },
+  DedupeCatchup: { label: '去重后追平', cls: NEUTRAL_MODE_CLS },
+  incremental_api: { label: '增量同步', cls: NEUTRAL_MODE_CLS },
+  incremental: { label: '增量同步', cls: NEUTRAL_MODE_CLS },
+  Incremental: { label: '增量同步', cls: NEUTRAL_MODE_CLS },
+  full_tree: { label: '目录树全量', cls: NEUTRAL_MODE_CLS },
+  FullTreeSync: { label: '目录树全量', cls: NEUTRAL_MODE_CLS },
+  full_local: { label: '本地全量', cls: NEUTRAL_MODE_CLS },
+  TreeRebuildReconcile: { label: '重建目录树对齐', cls: NEUTRAL_MODE_CLS },
+  delete_approved: { label: '熔断放行', cls: NEUTRAL_MODE_CLS },
+  oversized_meta_approved: { label: '超大元数据放行', cls: NEUTRAL_MODE_CLS },
+  FileManagerSaveContent: {
+    label: '文件管理保存',
     cls: 'bg-teal-50 dark:bg-teal-950/60 text-teal-700 dark:text-teal-400 border-teal-200/70 dark:border-teal-900',
   },
-  DedupeCatchup: {
-    label: '去重后追平',
+  FileManagerRename: {
+    label: '文件管理重命名',
     cls: 'bg-teal-50 dark:bg-teal-950/60 text-teal-700 dark:text-teal-400 border-teal-200/70 dark:border-teal-900',
   },
-  incremental_api: {
-    label: '增量同步',
-    cls: 'bg-sky-50 dark:bg-sky-950/60 text-sky-700 dark:text-sky-400 border-sky-200/70 dark:border-sky-900',
+  FileManagerBatchRename: {
+    label: '文件管理批量重命名',
+    cls: 'bg-teal-50 dark:bg-teal-950/60 text-teal-700 dark:text-teal-400 border-teal-200/70 dark:border-teal-900',
   },
-  incremental: {
-    label: '增量同步',
-    cls: 'bg-sky-50 dark:bg-sky-950/60 text-sky-700 dark:text-sky-400 border-sky-200/70 dark:border-sky-900',
+  FileManagerUpload: {
+    label: '文件管理上传',
+    cls: 'bg-teal-50 dark:bg-teal-950/60 text-teal-700 dark:text-teal-400 border-teal-200/70 dark:border-teal-900',
   },
-  Incremental: {
-    label: '增量同步',
-    cls: 'bg-sky-50 dark:bg-sky-950/60 text-sky-700 dark:text-sky-400 border-sky-200/70 dark:border-sky-900',
+  FileManagerMkdir: {
+    label: '文件管理建目录',
+    cls: 'bg-teal-50 dark:bg-teal-950/60 text-teal-700 dark:text-teal-400 border-teal-200/70 dark:border-teal-900',
   },
-  full_tree: {
-    label: '目录树全量',
-    cls: 'bg-blue-50 dark:bg-blue-950/60 text-blue-700 dark:text-blue-400 border-blue-200/70 dark:border-blue-900',
+  FileManagerDelete: {
+    label: '文件管理删除',
+    cls: 'bg-rose-50 dark:bg-rose-950/60 text-rose-700 dark:text-rose-400 border-rose-200/70 dark:border-rose-900',
   },
-  FullTreeSync: {
-    label: '目录树全量',
-    cls: 'bg-blue-50 dark:bg-blue-950/60 text-blue-700 dark:text-blue-400 border-blue-200/70 dark:border-blue-900',
+  FileManagerMove: {
+    label: '文件管理移动',
+    cls: 'bg-teal-50 dark:bg-teal-950/60 text-teal-700 dark:text-teal-400 border-teal-200/70 dark:border-teal-900',
   },
-  full_local: {
-    label: '本地全量',
-    cls: 'bg-indigo-50 dark:bg-indigo-950/60 text-indigo-700 dark:text-indigo-400 border-indigo-200/70 dark:border-indigo-900',
+  FileManagerTransfer: {
+    label: '文件管理传输',
+    cls: 'bg-teal-50 dark:bg-teal-950/60 text-teal-700 dark:text-teal-400 border-teal-200/70 dark:border-teal-900',
   },
-  TreeRebuildReconcile: {
-    label: '重建目录树对齐',
-    cls: 'bg-blue-50 dark:bg-blue-950/60 text-blue-700 dark:text-blue-400 border-blue-200/70 dark:border-blue-900',
-  },
-  delete_approved: {
-    label: '熔断放行',
-    cls: 'bg-amber-50 dark:bg-amber-950/60 text-amber-700 dark:text-amber-300 border-amber-200/70 dark:border-amber-900',
+  FileManagerMoveDelete: {
+    label: '文件管理移出清理',
+    cls: 'bg-rose-50 dark:bg-rose-950/60 text-rose-700 dark:text-rose-400 border-rose-200/70 dark:border-rose-900',
   },
 };
 
@@ -92,6 +77,16 @@ export const EXECUTION_MODE_FILTER_OPTIONS: { value: string; label: string }[] =
   { value: 'full_local', label: '本地全量' },
   { value: 'TreeRebuildReconcile', label: '重建目录树对齐' },
   { value: 'delete_approved', label: '熔断放行' },
+  { value: 'oversized_meta_approved', label: '超大元数据放行' },
+  { value: 'FileManagerSaveContent', label: '文件管理保存' },
+  { value: 'FileManagerRename', label: '文件管理重命名' },
+  { value: 'FileManagerBatchRename', label: '文件管理批量重命名' },
+  { value: 'FileManagerUpload', label: '文件管理上传' },
+  { value: 'FileManagerMkdir', label: '文件管理建目录' },
+  { value: 'FileManagerDelete', label: '文件管理删除' },
+  { value: 'FileManagerMove', label: '文件管理移动' },
+  { value: 'FileManagerTransfer', label: '文件管理传输' },
+  { value: 'FileManagerMoveDelete', label: '文件管理移出清理' },
 ];
 
 export function getExecutionModeLabel(mode: string): string {
@@ -107,6 +102,7 @@ export function hasEffectiveChanges(st: SyncExecutionStats): boolean {
     st.meta_downloaded > 0 ||
     st.meta_uploaded > 0 ||
     st.meta_deleted_or_gc > 0 ||
+    (st.meta_oversize_skipped ?? 0) > 0 ||
     st.duplicate_siblings_spared > 0 ||
     st.wash_upgrades_refreshed > 0 ||
     st.circuit_breaker_triggered ||
@@ -136,11 +132,11 @@ export function logLevelBadgeClass(level: string): string {
     case 'SUCCESS':
       return 'bg-emerald-400/15 text-emerald-300';
     case 'DEBUG':
-      return 'bg-violet-400/15 text-violet-300';
-    case 'TRACE':
       return 'bg-zinc-400/15 text-zinc-300';
+    case 'TRACE':
+      return 'bg-zinc-500/15 text-zinc-400';
     default:
-      return 'bg-sky-400/15 text-sky-300';
+      return 'bg-teal-400/15 text-teal-300';
   }
 }
 

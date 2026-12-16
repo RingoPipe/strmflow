@@ -8,9 +8,16 @@ import type {
   GoogleAccount,
   TaskFolderMapping,
 } from '../types';
-import { TabPanel, UnderlineTabs, btnPrimaryCls, btnSecondaryCls } from './UiPrimitives';
+import {
+  PageHeader,
+  TabPanel,
+  UnderlineTabs,
+  btnPrimaryCls,
+  btnSecondaryCls,
+} from './UiPrimitives';
 import type { AppDomainKey } from '../hooks/useAppDomains';
 import { useActiveJobsState } from '../stores/activeJobsStore';
+import { useSubPageTitle } from '../stores/pageTitleStore';
 import { AddDriveModal } from './drives/AddDriveModal';
 import { DriveDedupeModal } from './drives/DriveDedupeModal';
 import { DriveDuplicatesTab } from './drives/DriveDuplicatesTab';
@@ -66,9 +73,53 @@ export function DrivesPanel({
   });
 
   const tabsPrefix = useId();
+  const subTabLabels: Record<string, string> = {
+    list: '网盘列表',
+    tree: '目录树浏览与选目录',
+    duplicates: '重名检测与整合',
+  };
+  useSubPageTitle(subTabLabels[ctrl.subTab] ?? null);
 
   return (
-    <div className="space-y-4">
+    <div className="space-y-5">
+      <PageHeader
+        title="网盘与目录树"
+        count={drives.length}
+        description="管理 Google Drive 共享盘与个人盘，维护本地 SQLite 目录树索引与实时 Push 推送通道"
+        actions={
+          ctrl.subTab === 'list' ? (
+            <>
+              <button
+                type="button"
+                onClick={() => {
+                  ctrl.setImportForm((f) => ({
+                    ...f,
+                    account_id: f.account_id || accounts[0]?.id || '',
+                  }));
+                  ctrl.setShowImportModal(true);
+                }}
+                className={btnSecondaryCls}
+              >
+                <Upload className="h-3.5 w-3.5" aria-hidden="true" /> 导入快照
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  ctrl.setNewDrive((d) => ({
+                    ...d,
+                    account_id: d.account_id || accounts[0]?.id || '',
+                  }));
+                  ctrl.setShowAddModal(true);
+                }}
+                className={btnPrimaryCls}
+              >
+                <Plus className="h-3.5 w-3.5" aria-hidden="true" /> 添加网盘
+              </button>
+            </>
+          ) : undefined
+        }
+      />
+
       <UnderlineTabs
         ariaLabel="网盘管理视图"
         idPrefix={tabsPrefix}
@@ -91,38 +142,6 @@ export function DrivesPanel({
             ctrl.loadDuplicates(drives[0].drive_id);
           }
         }}
-        right={
-          ctrl.subTab === 'list' ? (
-            <>
-              <button
-                type="button"
-                onClick={() => {
-                  ctrl.setImportForm((f) => ({
-                    ...f,
-                    account_id: f.account_id || accounts[0]?.id || '',
-                  }));
-                  ctrl.setShowImportModal(true);
-                }}
-                className={btnSecondaryCls}
-              >
-                <Upload className="h-3.5 w-3.5" /> 导入快照
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  ctrl.setNewDrive((d) => ({
-                    ...d,
-                    account_id: d.account_id || accounts[0]?.id || '',
-                  }));
-                  ctrl.setShowAddModal(true);
-                }}
-                className={btnPrimaryCls}
-              >
-                <Plus className="h-3.5 w-3.5" /> 添加网盘
-              </button>
-            </>
-          ) : undefined
-        }
       />
 
       <TabPanel

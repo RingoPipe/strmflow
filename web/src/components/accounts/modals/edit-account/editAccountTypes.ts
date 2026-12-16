@@ -10,6 +10,18 @@ import type { DriveScopeChoice } from '../../oauthScopeHelpers';
 export type EditAccountBusyAction =
   '' | 'edit' | 'edit_reauth' | 'edit_exchange' | 'edit_drive_roles';
 
+export interface EditReauthSessionState {
+  accountId: string;
+  driveScope: DriveScopeChoice;
+  gcpSaBuilder: boolean;
+  orgGroupAdmin: boolean;
+  reauthRedirectUri: string;
+  reauthUrl: string;
+  reauthState: string;
+  reauthCallbackInput: string;
+  showAdvancedReauth: boolean;
+}
+
 export interface EditingAccountState {
   id: string;
   name: string;
@@ -22,6 +34,7 @@ export interface EditingAccountState {
   qps_limit: string;
   enabled: boolean;
   read_only_lock: boolean;
+  readOnlyLockTouched: boolean;
   origDriveScope: DriveScopeChoice;
   origGcpSaBuilder: boolean;
   origOrgGroupAdmin: boolean;
@@ -30,6 +43,7 @@ export interface EditingAccountState {
   orgGroupAdmin: boolean;
   reauthRedirectUri: string;
   reauthUrl: string;
+  reauthState: string;
   reauthCallbackInput: string;
   showAdvancedReauth: boolean;
   roleAdminId: string;
@@ -45,6 +59,9 @@ export interface EditAccountModalProps {
   accounts: GoogleAccount[];
   drives: DriveRecord[];
   accountDriveRoles: AccountDriveRole[];
+  reauthSession?: EditReauthSessionState | null;
+  onReauthSessionChange?: (session: EditReauthSessionState) => void;
+  onClearReauthSession?: () => void;
   onClose: () => void;
   onRefreshAll: () => Promise<void>;
   notify: (type: 'success' | 'error' | 'info', msg: string) => void;

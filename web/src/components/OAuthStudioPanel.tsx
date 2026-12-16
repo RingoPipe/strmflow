@@ -1,8 +1,19 @@
-import { useId, useState } from 'react';
+import { useId, useMemo, useState } from 'react';
 import type { GoogleAccount, OAuthAppDraft } from '../types';
-import { Skeleton, TabPanel, UnderlineTabs } from './UiPrimitives';
+import { Plus, ShieldOff } from 'lucide-react';
+import {
+  PageHeader,
+  Skeleton,
+  TabPanel,
+  UnderlineTabs,
+  btnPrimaryCls,
+  btnSecondaryCls,
+} from './UiPrimitives';
 import type { DiscoveredDrivesData } from './accounts/modals/DiscoveredDrivesModal';
+import type { AddOAuthSessionState } from './accounts/modals/add-account/types';
+import type { EditReauthSessionState } from './accounts/modals/edit-account/editAccountTypes';
 import { useActiveJobs } from '../stores/activeJobsStore';
+import { useSubPageTitle } from '../stores/pageTitleStore';
 import { AccountsListTab } from './oauth-studio/AccountsListTab';
 import { OAuthStudioModals } from './oauth-studio/OAuthStudioModals';
 import { useAccountListState } from './oauth-studio/useAccountListState';
@@ -53,16 +64,70 @@ export function OAuthStudioPanel({
   const [addInitialScopeMode, setAddInitialScopeMode] = useState<
     OAuthAppDraft['scope_mode'] | undefined
   >(undefined);
+  const [addOAuthSession, setAddOAuthSession] = useState<AddOAuthSessionState | null>(null);
+  const [editReauthSession, setEditReauthSession] = useState<EditReauthSessionState | null>(null);
   const [showAuditModal, setShowAuditModal] = useState(false);
   const [directCleanupSas, setDirectCleanupSas] = useState<GoogleAccount[] | null>(null);
-  const [editingAccount, setEditingAccount] = useState<GoogleAccount | null>(null);
+  const [editingAccountId, setEditingAccountId] = useState<string | null>(null);
   const [discovered, setDiscovered] = useState<DiscoveredDrivesData | null>(null);
+
+  const editingAccount = useMemo(
+    () => (editingAccountId ? (accounts.find((a) => a.id === editingAccountId) ?? null) : null),
+    [accounts, editingAccountId]
+  );
+
+  const handleOpenEditAccount = (acc: GoogleAccount) => {
+    if (editReauthSession && editReauthSession.accountId !== acc.id) {
+      setEditReauthSession(null);
+    }
+    setEditingAccountId(acc.id);
+  };
 
   const listState = useAccountListState(accounts, pools);
   const tabsPrefix = useId();
+  const sectionTabLabels: Record<OAuthStudioSectionTab, string> = {
+    accounts: '账号列表',
+    pools: '号池与调度',
+    auto_sa: '全自动 SA 向导',
+    import_sa: '批量导入 SA',
+  };
+  useSubPageTitle(sectionTabLabels[sectionTab]);
 
   return (
-    <div className="space-y-4">
+    <div className="space-y-5 min-w-0 w-full max-w-full">
+      <PageHeader
+        title="账号授权"
+        count={accounts.length}
+        description={`已绑定 ${accounts.length} 个 Google 授权凭证（OAuth ${listState.oauthAccountsCount} · SA ${listState.saAccountsCount}），支持混编号池并发调度与自动故障冷却`}
+        actions={
+          sectionTab === 'accounts' ? (
+            <>
+              <button
+                type="button"
+                disabled={accounts.length === 0}
+                onClick={() => setShowAuditModal(true)}
+                className={btnSecondaryCls}
+                title="并发检测全部账号令牌状态并清理"
+              >
+                <ShieldOff className="h-3.5 w-3.5 text-ink-warning" aria-hidden="true" />
+                检测无效账号
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setAddInitialScopeMode(undefined);
+                  setShowAddModal(true);
+                }}
+                className={btnPrimaryCls}
+              >
+                <Plus className="h-3.5 w-3.5" aria-hidden="true" />
+                添加 OAuth 账号
+              </button>
+            </>
+          ) : undefined
+        }
+      />
+
       <UnderlineTabs
         ariaLabel="账号与号池管理视图"
         idPrefix={tabsPrefix}
@@ -114,6 +179,9 @@ export function OAuthStudioPanel({
                 pools={pools}
                 drives={drives}
                 onOpenAddOAuth={(scopeMode) => {
+                  if (scopeMode && addOAuthSession && addOAuthSession.scope_mode !== scopeMode) {
+                    setAddOAuthSession(null);
+                  }
                   setAddInitialScopeMode(scopeMode);
                   setShowAddModal(true);
                 }}
@@ -156,7 +224,7 @@ export function OAuthStudioPanel({
               setShowAddModal(true);
             }}
             onOpenAuditModal={() => setShowAuditModal(true)}
-            onEditAccount={setEditingAccount}
+            onEditAccount={handleOpenEditAccount}
             onOpenDirectCleanup={setDirectCleanupSas}
             onDiscoveredDrives={setDiscovered}
             onRefreshAll={onRefreshAll}
@@ -179,14 +247,20 @@ export function OAuthStudioPanel({
           editingAccount,
           showAddModal,
           addInitialScopeMode,
+          addOAuthSession,
+          editReauthSession,
           showAuditModal,
           directCleanupSas,
         }}
         actions={{
           onTriggerJobPoll,
           onCloseDiscovered: () => setDiscovered(null),
-          onCloseEdit: () => setEditingAccount(null),
+          onCloseEdit: () => setEditingAccountId(null),
           onCloseAdd: () => setShowAddModal(false),
+          onAddOAuthSessionChange: setAddOAuthSession,
+          onClearAddOAuthSession: () => setAddOAuthSession(null),
+          onEditReauthSessionChange: setEditReauthSession,
+          onClearEditReauthSession: () => setEditReauthSession(null),
           onCloseAudit: () => setShowAuditModal(false),
           onCloseDirectCleanup: () => setDirectCleanupSas(null),
           onDirectCleanupCompleted: async () => {

@@ -321,22 +321,27 @@ describe('PoolListSection', () => {
     await user.click(screen.getByRole('button', { name: /检测网盘权限/ }));
     expect(ctrl.handleProbePoolRoles).toHaveBeenCalledWith(pool);
 
-    await user.click(screen.getByRole('button', { name: /授权与清理/ }));
+    await user.click(screen.getByRole('button', { name: '更多号池操作：Action Pool' }));
+    await user.click(await screen.findByRole('menuitem', { name: '授权与清理' }));
     expect(ctrl.handleOpenAuthModal).toHaveBeenCalledWith(pool, 'grant');
 
-    await user.click(screen.getByRole('button', { name: /复制 SA 邮箱/ }));
+    await user.click(screen.getByRole('button', { name: '更多号池操作：Action Pool' }));
+    await user.click(await screen.findByRole('menuitem', { name: '复制 SA 邮箱' }));
     expect(ctrl.handleOpenCopyEmails).toHaveBeenCalledWith(pool);
 
     await user.click(screen.getByRole('button', { name: /批量测活/ }));
     expect(ctrl.handleTestPool).toHaveBeenCalledWith('pool-1');
 
-    await user.click(screen.getByRole('button', { name: /清理无效号/ }));
+    await user.click(screen.getByRole('button', { name: '更多号池操作：Action Pool' }));
+    await user.click(await screen.findByRole('menuitem', { name: '清理无效号' }));
     expect(ctrl.setAuditingPool).toHaveBeenCalledWith(pool);
 
-    await user.click(screen.getByRole('button', { name: /重置冷却/ }));
+    await user.click(screen.getByRole('button', { name: '更多号池操作：Action Pool' }));
+    await user.click(await screen.findByRole('menuitem', { name: '重置冷却' }));
     expect(ctrl.handleResetPoolHealth).toHaveBeenCalledWith(pool);
 
-    await user.click(screen.getByRole('button', { name: /编辑/ }));
+    await user.click(screen.getByRole('button', { name: '更多号池操作：Action Pool' }));
+    await user.click(await screen.findByRole('menuitem', { name: '编辑号池' }));
     expect(ctrl.setEditingPool).toHaveBeenCalledWith({
       id: pool.id,
       name: pool.name,
@@ -346,12 +351,14 @@ describe('PoolListSection', () => {
       cooldown_base_secs: pool.cooldown_base_secs,
     });
 
-    await user.click(screen.getByTitle('删除号池或前往云端清理'));
+    await user.click(screen.getByRole('button', { name: '更多号池操作：Action Pool' }));
+    await user.click(await screen.findByRole('menuitem', { name: '删除号池' }));
     expect(ctrl.setDeletingPool).toHaveBeenCalledWith(pool);
     expect(ctrl.setDeletePoolIncludeLocalSas).toHaveBeenCalledWith(false);
   });
 
-  it('keeps 清理无效号 enabled for dangling account_ids while disabling member-dependent actions', () => {
+  it('keeps 清理无效号 enabled for dangling account_ids while disabling member-dependent actions', async () => {
+    const user = userEvent.setup();
     const pool = makePool({ id: 'pool-dangling', account_ids: ['deleted-acc-id'] });
     const ctrl = createMockController({
       accounts: [],
@@ -366,9 +373,20 @@ describe('PoolListSection', () => {
       within(table).getByText('该号池尚未勾选成员账号，请点击「编辑」添加')
     ).toBeInTheDocument();
     expect(screen.getByRole('button', { name: /检测网盘权限/ })).toBeDisabled();
-    expect(screen.getByRole('button', { name: /授权与清理/ })).toBeDisabled();
-    expect(screen.getByRole('button', { name: /复制 SA 邮箱/ })).toBeDisabled();
     expect(screen.getByRole('button', { name: /批量测活/ })).toBeDisabled();
-    expect(screen.getByRole('button', { name: /清理无效号/ })).toBeEnabled();
+
+    await user.click(screen.getByRole('button', { name: `更多号池操作：${pool.name}` }));
+    expect(await screen.findByRole('menuitem', { name: '授权与清理' })).toHaveAttribute(
+      'aria-disabled',
+      'true'
+    );
+    expect(screen.getByRole('menuitem', { name: '复制 SA 邮箱' })).toHaveAttribute(
+      'aria-disabled',
+      'true'
+    );
+    expect(screen.getByRole('menuitem', { name: '清理无效号' })).not.toHaveAttribute(
+      'aria-disabled',
+      'true'
+    );
   });
 });

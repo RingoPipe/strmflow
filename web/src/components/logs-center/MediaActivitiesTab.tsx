@@ -1,10 +1,11 @@
-import { ExternalLink, Film, FolderMinus, FolderPlus, ShieldCheck, Trash2 } from 'lucide-react';
+import { ExternalLink, Film, ShieldCheck, Trash2 } from 'lucide-react';
 import type { MediaActivityRecord } from '../../types';
 import { formatCompactTime } from '../../utils/format';
 import {
-  Panel,
+  MetaTag,
   SearchField,
   SkeletonListRows,
+  StatusDotLabel,
   TabPanel,
   ToggleButton,
   ToggleButtonGroup,
@@ -43,20 +44,20 @@ export function MediaActivitiesTab({
     <TabPanel id={panelId} labelledBy={labelledBy} className="space-y-4">
       <Toolbar
         left={
-          <div className="flex flex-wrap items-center gap-2.5">
+          <div className="flex flex-col sm:flex-row sm:flex-wrap sm:items-center gap-2.5 w-full sm:w-auto">
             <ToggleButtonGroup
               ariaLabel="按媒体动态类型筛选"
-              className="inline-flex rounded-lg border border-slate-200 dark:border-zinc-700 bg-surface-card p-0.5"
+              className="inline-flex flex-wrap w-full sm:w-auto rounded-lg border border-border-default bg-surface-subtle p-0.5"
             >
               {MEDIA_KIND_OPTIONS.map(([k, lbl]) => (
                 <ToggleButton
                   key={k}
                   pressed={mediaKindFilter === k}
                   onClick={() => onMediaKindFilterChange(k)}
-                  className={`rounded-md px-3 py-1.5 text-xs font-medium transition-colors ${
+                  className={`flex-1 sm:flex-initial rounded-[6px] px-2.5 sm:px-3 min-h-[40px] lg:min-h-0 py-1 text-xs font-medium transition-[color,background-color,box-shadow] duration-150 ${
                     mediaKindFilter === k
-                      ? 'bg-blue-600 text-white'
-                      : 'text-slate-600 dark:text-zinc-300 hover:bg-slate-100 dark:hover:bg-zinc-800'
+                      ? 'bg-surface-card dark:bg-surface-elevated text-ink-primary shadow-card'
+                      : 'text-ink-secondary hover:text-ink-primary'
                   }`}
                 >
                   {lbl}
@@ -68,14 +69,14 @@ export function MediaActivitiesTab({
               onChange={onMediaSearchChange}
               label="按剧名、文件名或任务搜索"
               placeholder="按剧名、文件名或任务搜索..."
-              className="w-64"
+              className="w-full sm:w-64"
             />
           </div>
         }
       />
 
-      <Panel noPad>
-        <div className="divide-y divide-slate-100 dark:divide-zinc-800">
+      <div className="rounded-[14px] border border-border-default surface-card overflow-hidden">
+        <div className="inset-divider-list">
           {loading ? (
             <SkeletonListRows
               rows={5}
@@ -92,34 +93,43 @@ export function MediaActivitiesTab({
               const isFolderDel = rec.action === 'folder_deleted';
               const posterSrc = rec.poster_url || undefined;
               const t = formatCompactTime(rec.created_at);
+              const tone = isAdd
+                ? rec.action === 'updated'
+                  ? 'neutral'
+                  : 'good'
+                : isSpared
+                  ? 'warn'
+                  : 'bad';
+              const actionText = isAdd
+                ? rec.action === 'updated'
+                  ? '洗版更新'
+                  : '新增入库'
+                : isSpared
+                  ? '同名保护'
+                  : isFolderDel
+                    ? '整目录合并移除'
+                    : '单集移除';
+
               return (
                 <div
                   key={rec.id}
-                  className="flex items-center gap-4 px-5 py-3.5 hover:bg-slate-50/90 dark:hover:bg-zinc-800/50 transition-colors"
+                  className="flex items-center gap-3 sm:gap-4 px-3.5 sm:px-5 py-3 sm:py-3.5 hover:bg-surface-subtle/55 transition-colors duration-100"
                 >
                   {posterSrc ? (
                     <img
                       src={posterSrc}
                       alt={rec.media_title}
                       loading="lazy"
-                      className="h-14 w-10 rounded-md object-cover border border-slate-200 dark:border-zinc-700 shrink-0"
+                      className="h-14 w-10 rounded-md object-cover border border-border-default shrink-0"
                     />
                   ) : (
-                    <div
-                      className={`h-14 w-10 rounded-md border flex items-center justify-center shrink-0 ${
-                        isAdd
-                          ? 'bg-emerald-50 dark:bg-emerald-950/50 text-emerald-600 border-emerald-200/70 dark:border-emerald-900'
-                          : isSpared
-                            ? 'bg-amber-50 dark:bg-amber-950/50 text-amber-600 border-amber-200/70 dark:border-amber-900'
-                            : 'bg-rose-50 dark:bg-rose-950/50 text-rose-600 border-rose-200/70 dark:border-rose-900'
-                      }`}
-                    >
+                    <div className="h-14 w-10 rounded-md border border-border-default bg-surface-subtle text-ink-muted flex items-center justify-center shrink-0">
                       {isAdd ? (
-                        <Film className="h-4 w-4" />
+                        <Film className="h-4 w-4" aria-hidden="true" />
                       ) : isSpared ? (
-                        <ShieldCheck className="h-4 w-4" />
+                        <ShieldCheck className="h-4 w-4" aria-hidden="true" />
                       ) : (
-                        <Trash2 className="h-4 w-4" />
+                        <Trash2 className="h-4 w-4" aria-hidden="true" />
                       )}
                     </div>
                   )}
@@ -131,42 +141,20 @@ export function MediaActivitiesTab({
                           href={rec.emby_web_url}
                           target="_blank"
                           rel="noreferrer"
-                          className="font-semibold text-sm text-slate-900 dark:text-zinc-100 hover:text-blue-600 inline-flex items-center gap-1"
+                          className="font-semibold text-sm text-ink-primary hover:underline inline-flex items-center gap-1"
                         >
                           <span>{rec.media_title || rec.file_name}</span>
-                          <ExternalLink className="h-3 w-3 opacity-60" />
+                          <ExternalLink className="h-3 w-3 opacity-60" aria-hidden="true" />
                         </a>
                       ) : (
-                        <span className="font-semibold text-sm text-slate-900 dark:text-zinc-100">
+                        <span className="font-semibold text-sm text-ink-primary">
                           {rec.media_title || rec.file_name}
                         </span>
                       )}
-                      {rec.episode_label && (
-                        <span className="rounded bg-slate-100 dark:bg-zinc-800 px-2 py-0.5 font-mono text-xs text-slate-600 dark:text-zinc-300">
-                          {rec.episode_label}
-                        </span>
-                      )}
-                      {isAdd ? (
-                        <span className="inline-flex items-center gap-1 rounded bg-emerald-50 dark:bg-emerald-950/60 px-2 py-0.5 text-xs font-medium text-emerald-700 dark:text-emerald-400">
-                          <FolderPlus className="h-3 w-3" />
-                          {rec.action === 'updated' ? '洗版更新' : '新增入库'}
-                        </span>
-                      ) : (
-                        <span
-                          className={`inline-flex items-center gap-1 rounded px-2 py-0.5 text-xs font-medium ${
-                            isSpared
-                              ? 'bg-amber-50 dark:bg-amber-950/60 text-amber-700 dark:text-amber-300'
-                              : 'bg-rose-50 dark:bg-rose-950/60 text-rose-700 dark:text-rose-400'
-                          }`}
-                        >
-                          <FolderMinus className="h-3 w-3" />
-                          {isSpared ? '同名保护' : isFolderDel ? '整目录合并移除' : '单集移除'}
-                        </span>
-                      )}
+                      {rec.episode_label && <MetaTag>{rec.episode_label}</MetaTag>}
+                      <StatusDotLabel tone={tone} label={actionText} />
                       {rec.meta_gc_count > 0 && (
-                        <span className="rounded bg-violet-50 dark:bg-violet-950/60 px-2 py-0.5 font-mono text-xs text-violet-700 dark:text-violet-400">
-                          同步回收 {rec.meta_gc_count} 个孤儿元数据
-                        </span>
+                        <MetaTag>同步回收 {rec.meta_gc_count} 个孤儿元数据</MetaTag>
                       )}
                     </div>
                     <div className="font-mono text-xs text-ink-muted truncate">
@@ -175,10 +163,8 @@ export function MediaActivitiesTab({
                   </div>
 
                   <div className="text-right shrink-0 space-y-0.5">
-                    <div className="text-xs font-medium text-slate-600 dark:text-zinc-300">
-                      {rec.task_name}
-                    </div>
-                    <div className="font-mono text-[11.5px] text-ink-muted">
+                    <div className="text-xs font-medium text-ink-secondary">{rec.task_name}</div>
+                    <div className="font-mono text-[11.5px] text-ink-muted tabular-nums">
                       {t.main} · {t.rel}
                     </div>
                   </div>
@@ -187,7 +173,7 @@ export function MediaActivitiesTab({
             })
           )}
         </div>
-      </Panel>
+      </div>
     </TabPanel>
   );
 }

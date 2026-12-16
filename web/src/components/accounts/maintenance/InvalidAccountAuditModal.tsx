@@ -60,7 +60,7 @@ export function InvalidAccountAuditModal({
       <div className="space-y-3 text-xs">
         {loading && !audit ? (
           <div className="flex flex-col items-center justify-center gap-2 py-12 text-ink-muted">
-            <Loader2 className="h-6 w-6 animate-spin text-blue-600" />
+            <Loader2 className="h-6 w-6 animate-spin text-ink-success" />
             <div>正在并发实测每个账号的 Google 令牌签发状态（12 并发，通常 2–4 秒完成）...</div>
           </div>
         ) : audit ? (

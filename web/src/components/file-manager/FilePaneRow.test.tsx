@@ -272,7 +272,7 @@ describe('FilePaneRow', () => {
 
     expect(screen.queryByRole('button', { name: '重命名 Pilot.mkv' })).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: /删除 Pilot\.mkv/ })).not.toBeInTheDocument();
-    expect(screen.getByRole('row').className).toContain('outline-blue-500');
+    expect(screen.getByRole('row').className).toContain('outline-emerald-500/60');
     expect(screen.getByRole('row')).toHaveAttribute('draggable', 'false');
 
     const openMoreBtn = screen.getByRole('button', { name: '更多操作 Pilot.mkv' });

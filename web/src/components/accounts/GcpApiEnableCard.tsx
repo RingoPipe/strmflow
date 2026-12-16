@@ -171,7 +171,7 @@ export function GcpApiEnableCard({
                   className={`group flex items-center justify-between gap-2 rounded-md border px-2.5 py-2 transition-colors ${
                     isFailed
                       ? 'border-red-300 dark:border-red-700 bg-red-50/90 dark:bg-red-950/50 hover:bg-red-100/80 dark:hover:bg-red-950/70'
-                      : 'border-slate-200/90 dark:border-zinc-700/80 bg-surface-subtle/50 hover:border-blue-400 dark:hover:border-blue-600'
+                      : 'border-border-default bg-surface-subtle/50 hover:border-border-strong'
                   }`}
                 >
                   <div className="min-w-0">

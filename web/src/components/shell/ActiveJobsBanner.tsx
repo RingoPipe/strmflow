@@ -10,7 +10,7 @@ import { useConfirm } from '../UiPrimitives';
 
 function JobElapsedSec({ job, fetchedAt }: { job: ActiveJob; fetchedAt: number }) {
   const elapsedSec = useJobElapsed(job, fetchedAt);
-  return <span className="font-mono text-[11px] text-ink-info">{elapsedSec}s</span>;
+  return <span className="font-mono text-[11px] text-ink-muted tabular-nums">{elapsedSec}s</span>;
 }
 
 export const JobStatusAnnouncer = memo(function JobStatusAnnouncer() {
@@ -77,9 +77,9 @@ export const ActiveJobsBanner = memo(function ActiveJobsBanner({
   return (
     <section
       aria-label="后台运行任务"
-      className="shrink-0 border-b border-border-info bg-surface-info px-4 sm:px-6 py-2 animate-tab-enter"
+      className="shrink-0 border-b border-border-default bg-surface-subtle/90 px-4 sm:px-6 py-2 animate-tab-enter"
     >
-      <div className="flex flex-wrap items-center gap-x-5 gap-y-1.5 text-xs text-ink-info">
+      <div className="flex flex-wrap items-center gap-x-5 gap-y-1.5 text-xs text-ink-secondary">
         {activeJobs.map((job) => {
           const isPaused = job.state === 'paused';
           const isCancelling = job.state === 'cancelling';
@@ -90,26 +90,26 @@ export const ActiveJobsBanner = memo(function ActiveJobsBanner({
               ) : (
                 <Loader2
                   aria-hidden="true"
-                  className="h-3.5 w-3.5 animate-spin text-ink-info shrink-0"
+                  className="h-3.5 w-3.5 animate-spin text-ink-success shrink-0"
                 />
               )}
-              <span className="font-semibold">{job.target_name}</span>
+              <span className="font-semibold text-ink-primary">{job.target_name}</span>
               <span
-                className={`rounded-md px-1.5 py-0.5 text-[11px] font-medium ${
+                className={`rounded-[5px] border px-1.5 py-0.5 font-mono text-[11px] leading-none font-medium ${
                   isPaused
-                    ? 'bg-surface-warning-hover text-ink-warning'
-                    : 'bg-surface-info-hover text-ink-info'
+                    ? 'border-border-warning bg-surface-warning text-ink-warning'
+                    : 'border-border-default bg-surface-card text-ink-secondary'
                 }`}
               >
                 {isPaused ? '已暂停' : isCancelling ? '停止中' : job.action_label}
               </span>
-              <span className="text-ink-info">{job.phase}</span>
+              <span className="text-ink-muted">{job.phase}</span>
               <JobElapsedSec job={job} fetchedAt={jobsFetchedAt} />
               {!isCancelling && job.can_pause && (
                 <button
                   type="button"
                   onClick={() => void handleJobControl(job, isPaused ? 'resume' : 'pause')}
-                  className="inline-flex items-center justify-center gap-1 min-h-[44px] min-w-[44px] lg:min-h-6 lg:min-w-6 rounded-md border border-border-info bg-surface-card px-2 lg:px-1.5 py-0.5 text-[11px] font-medium text-ink-info hover:bg-surface-info-hover active:scale-[0.97] transition-all duration-150"
+                  className="inline-flex items-center justify-center gap-1 min-h-[44px] min-w-[44px] lg:min-h-6 lg:min-w-6 rounded-md border border-border-default bg-surface-card px-2 lg:px-1.5 py-0.5 text-[11px] font-medium text-ink-secondary hover:bg-surface-subtle hover:border-border-strong hover:text-ink-primary active:scale-[0.97] transition-all duration-150"
                 >
                   {isPaused ? (
                     <>

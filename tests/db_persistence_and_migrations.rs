@@ -5,8 +5,8 @@ use std::collections::HashSet;
 use std::path::PathBuf;
 use strmflow::db::{BlockingReadDb, Database, ServiceAccountImportItem};
 use strmflow::models::{
-    AccountDriveRole, AccountPool, CloudLinkType, CloudNode, DriveRecord, GoogleAccount,
-    GoogleAuthType, MediaActivityRecord, MetaConflictPolicy, MetaDownloadSource,
+    AccountDriveRole, AccountPool, ApprovalBatchKind, CloudLinkType, CloudNode, DriveRecord,
+    GoogleAccount, GoogleAuthType, MediaActivityRecord, MetaConflictPolicy, MetaDownloadSource,
     MetaLocalOnlyPolicy, PendingApprovalBatch, PoolScheduleStrategy, StrmMode, SyncExecutionStats,
     SyncTask, TaskFolderMapping, WorkflowDefinition, WorkflowEdge, WorkflowErrorPolicy,
     WorkflowNode, WorkflowNodeRun, WorkflowRunRecord,
@@ -95,6 +95,8 @@ fn make_task(id: &str, name: &str, drive_id: &str, strm_dir: &str) -> SyncTask {
         download_missing_meta: true,
         meta_download_source: MetaDownloadSource::DriveApi,
         meta_exts: ".nfo,.srt".to_string(),
+        max_meta_size_mb: 100,
+        oversized_meta_approval_enabled: true,
         conflict_policy: MetaConflictPolicy::CloudOverwrite,
         local_only_policy: MetaLocalOnlyPolicy::KeepLocal,
         upload_meta_whitelist: ".nfo".to_string(),
@@ -1303,6 +1305,7 @@ async fn test_pending_approval_queue_dedup_ordering_and_take_transitions() {
 
     let batch_1 = PendingApprovalBatch {
         id: "appr_1".to_string(),
+        kind: ApprovalBatchKind::DeleteCircuitBreaker,
         task_id: "task_a".to_string(),
         task_name: "Task A".to_string(),
         created_at: Utc::now(),
@@ -1310,6 +1313,7 @@ async fn test_pending_approval_queue_dedup_ordering_and_take_transitions() {
         delete_strm_paths: vec!["/strm/b.strm".to_string(), "/strm/a.strm".to_string()],
         delete_folder_paths: vec!["/strm/dir2".to_string(), "/strm/dir1".to_string()],
         delete_meta_paths: Vec::new(),
+        oversized_meta_items: Vec::new(),
     };
     db.save_pending_approval(&batch_1)
         .await
@@ -1319,6 +1323,7 @@ async fn test_pending_approval_queue_dedup_ordering_and_take_transitions() {
     // must deduplicate and replace batch_1.
     let batch_1_dup = PendingApprovalBatch {
         id: "appr_1_replaced".to_string(),
+        kind: ApprovalBatchKind::DeleteCircuitBreaker,
         task_id: "task_a".to_string(),
         task_name: "Task A".to_string(),
         created_at: Utc::now(),
@@ -1326,6 +1331,7 @@ async fn test_pending_approval_queue_dedup_ordering_and_take_transitions() {
         delete_strm_paths: vec!["/strm/a.strm".to_string(), "/strm/b.strm".to_string()],
         delete_folder_paths: vec!["/strm/dir1".to_string(), "/strm/dir2".to_string()],
         delete_meta_paths: Vec::new(),
+        oversized_meta_items: Vec::new(),
     };
     db.save_pending_approval(&batch_1_dup)
         .await
@@ -1344,6 +1350,7 @@ async fn test_pending_approval_queue_dedup_ordering_and_take_transitions() {
     // Distinct task_id with the same paths is NOT a duplicate; distinct paths for task_a is NOT a duplicate.
     let batch_other_task = PendingApprovalBatch {
         id: "appr_other_task".to_string(),
+        kind: ApprovalBatchKind::DeleteCircuitBreaker,
         task_id: "task_b".to_string(),
         task_name: "Task B".to_string(),
         created_at: Utc::now(),
@@ -1351,9 +1358,11 @@ async fn test_pending_approval_queue_dedup_ordering_and_take_transitions() {
         delete_strm_paths: vec!["/strm/a.strm".to_string(), "/strm/b.strm".to_string()],
         delete_folder_paths: vec!["/strm/dir1".to_string(), "/strm/dir2".to_string()],
         delete_meta_paths: Vec::new(),
+        oversized_meta_items: Vec::new(),
     };
     let batch_diff_paths = PendingApprovalBatch {
         id: "appr_diff_paths".to_string(),
+        kind: ApprovalBatchKind::DeleteCircuitBreaker,
         task_id: "task_a".to_string(),
         task_name: "Task A".to_string(),
         created_at: Utc::now(),
@@ -1361,6 +1370,7 @@ async fn test_pending_approval_queue_dedup_ordering_and_take_transitions() {
         delete_strm_paths: vec!["/strm/c.strm".to_string()],
         delete_folder_paths: Vec::new(),
         delete_meta_paths: Vec::new(),
+        oversized_meta_items: Vec::new(),
     };
     db.save_pending_approval(&batch_other_task).await.unwrap();
     db.save_pending_approval(&batch_diff_paths).await.unwrap();
@@ -1377,6 +1387,7 @@ async fn test_pending_approval_queue_dedup_ordering_and_take_transitions() {
     // while identical sorted delete_meta_paths MUST deduplicate.
     let batch_with_meta_a = PendingApprovalBatch {
         id: "appr_meta_a".to_string(),
+        kind: ApprovalBatchKind::DeleteCircuitBreaker,
         task_id: "task_a".to_string(),
         task_name: "Task A".to_string(),
         created_at: Utc::now(),
@@ -1384,6 +1395,7 @@ async fn test_pending_approval_queue_dedup_ordering_and_take_transitions() {
         delete_strm_paths: vec!["/strm/a.strm".to_string(), "/strm/b.strm".to_string()],
         delete_folder_paths: vec!["/strm/dir1".to_string(), "/strm/dir2".to_string()],
         delete_meta_paths: vec!["/strm/b.nfo".to_string(), "/strm/a.nfo".to_string()],
+        oversized_meta_items: Vec::new(),
     };
     db.save_pending_approval(&batch_with_meta_a).await.unwrap();
     assert!(
@@ -1396,6 +1408,7 @@ async fn test_pending_approval_queue_dedup_ordering_and_take_transitions() {
 
     let batch_with_meta_a_dup = PendingApprovalBatch {
         id: "appr_meta_a_replaced".to_string(),
+        kind: ApprovalBatchKind::DeleteCircuitBreaker,
         task_id: "task_a".to_string(),
         task_name: "Task A".to_string(),
         created_at: Utc::now(),
@@ -1403,6 +1416,7 @@ async fn test_pending_approval_queue_dedup_ordering_and_take_transitions() {
         delete_strm_paths: vec!["/strm/b.strm".to_string(), "/strm/a.strm".to_string()],
         delete_folder_paths: vec!["/strm/dir2".to_string(), "/strm/dir1".to_string()],
         delete_meta_paths: vec!["/strm/a.nfo".to_string(), "/strm/b.nfo".to_string()],
+        oversized_meta_items: Vec::new(),
     };
     db.save_pending_approval(&batch_with_meta_a_dup)
         .await

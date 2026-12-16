@@ -5,7 +5,12 @@ use anyhow::{anyhow, bail, Result};
 use futures::StreamExt;
 use std::io::SeekFrom;
 use std::path::{Path, PathBuf};
-use tokio::io::{AsyncSeekExt, AsyncWriteExt};
+use tokio::io::{AsyncSeekExt, AsyncWriteExt, BufWriter};
+
+/// Hard safety ceiling for in-memory `download_file_bytes` calls (64 MiB).
+/// Any larger file must stream directly to disk via `download_file_to_path`.
+pub const MAX_DOWNLOAD_FILE_BYTES: usize = 64 * 1024 * 1024;
+const STREAM_FILE_WRITE_BUF_BYTES: usize = 64 * 1024;
 
 fn remove_part_file_with_retry(path: &Path) {
     // On Windows, if a task is aborted while `tokio::fs::File::write_all` is
@@ -77,7 +82,32 @@ impl GoogleDriveHub {
                 None => bail!("下载云端文件失败 (HTTP {})", status.as_u16()),
             }
         }
-        Ok(resp.bytes().await?.to_vec())
+        if let Some(len) = resp.content_length() {
+            if len > MAX_DOWNLOAD_FILE_BYTES as u64 {
+                bail!(
+                    "文件体积 ({} 字节) 超过内存下载安全上限 ({} MiB)，请改用流式落盘下载",
+                    len,
+                    MAX_DOWNLOAD_FILE_BYTES / (1024 * 1024)
+                );
+            }
+        }
+        let mut buf = Vec::with_capacity(
+            resp.content_length()
+                .map(|n| (n as usize).min(MAX_DOWNLOAD_FILE_BYTES))
+                .unwrap_or(0),
+        );
+        let mut stream = resp.bytes_stream();
+        while let Some(chunk) = stream.next().await {
+            let chunk = chunk?;
+            if buf.len().saturating_add(chunk.len()) > MAX_DOWNLOAD_FILE_BYTES {
+                bail!(
+                    "文件下载体积超过内存安全上限 ({} MiB)，已中断以防止内存溢出",
+                    MAX_DOWNLOAD_FILE_BYTES / (1024 * 1024)
+                );
+            }
+            buf.extend_from_slice(&chunk);
+        }
+        Ok(buf)
     }
 
     pub async fn download_file_stream(
@@ -236,7 +266,8 @@ impl GoogleDriveHub {
         let mut guard = PartFileGuard::new(part_path.clone());
 
         let write_result: Result<u64> = async {
-            let mut file = tokio::fs::File::create(&part_path).await?;
+            let file = tokio::fs::File::create(&part_path).await?;
+            let mut writer = BufWriter::with_capacity(STREAM_FILE_WRITE_BUF_BYTES, file);
             let mut total_bytes: u64 = 0;
             let mut current_resp = initial_resp;
 
@@ -247,7 +278,7 @@ impl GoogleDriveHub {
                 while let Some(chunk_res) = stream.next().await {
                     match chunk_res {
                         Ok(chunk) => {
-                            file.write_all(&chunk).await?;
+                            writer.write_all(&chunk).await?;
                             total_bytes += chunk.len() as u64;
                         }
                         Err(e) => {
@@ -277,7 +308,7 @@ impl GoogleDriveHub {
                     if stream_attempt + 1 >= TRANSFER_MAX_RETRIES {
                         return Err(err);
                     }
-                    let _ = file.flush().await;
+                    let _ = writer.flush().await;
                     crate::metrics::record_gdrive_retry("GET", "stream_resume");
                     tokio::time::sleep(self.transfer_backoff_duration(stream_attempt)).await;
 
@@ -288,8 +319,9 @@ impl GoogleDriveHub {
                     {
                         Ok(next_resp) => {
                             if next_resp.status() != reqwest::StatusCode::PARTIAL_CONTENT {
-                                file.set_len(0).await?;
-                                file.seek(SeekFrom::Start(0)).await?;
+                                writer.flush().await?;
+                                writer.get_mut().set_len(0).await?;
+                                writer.seek(SeekFrom::Start(0)).await?;
                                 total_bytes = 0;
                                 expected_len = next_resp.content_length();
                             }
@@ -300,8 +332,9 @@ impl GoogleDriveHub {
                             if range_start.is_some()
                                 && retry_err.to_string().contains("(416")
                             {
-                                file.set_len(0).await?;
-                                file.seek(SeekFrom::Start(0)).await?;
+                                writer.flush().await?;
+                                writer.get_mut().set_len(0).await?;
+                                writer.seek(SeekFrom::Start(0)).await?;
                                 total_bytes = 0;
                                 let fresh_resp = self
                                     .download_file_stream_from_url_with_range(
@@ -317,8 +350,8 @@ impl GoogleDriveHub {
                     }
                 }
 
-                file.flush().await?;
-                drop(file);
+                writer.flush().await?;
+                drop(writer);
                 tokio::fs::rename(&part_path, target).await?;
                 return Ok(total_bytes);
             }
