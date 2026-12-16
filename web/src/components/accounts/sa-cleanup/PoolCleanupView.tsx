@@ -49,6 +49,7 @@ export function PoolCleanupView({ ctrl }: { ctrl: SaCleanupController }) {
     elapsedSec,
     isFreeGroupEmailInput,
     freeGroupManageUrl,
+    fieldErrors,
     handleLoadOrgGroups,
     handlePreview,
     handleConfirmPoolExecute,
@@ -73,7 +74,7 @@ export function PoolCleanupView({ ctrl }: { ctrl: SaCleanupController }) {
             },
             children: revokeDrive ? (
               <div className="space-y-2.5">
-                <FormRow label="共享盘管理员" required>
+                <FormRow label="共享盘管理员" required error={fieldErrors.driveAdminId}>
                   <FieldSelect
                     value={driveAdminId}
                     onChange={(e) => {
@@ -90,7 +91,7 @@ export function PoolCleanupView({ ctrl }: { ctrl: SaCleanupController }) {
                     ))}
                   </FieldSelect>
                 </FormRow>
-                <FormRow label="目标共享盘" group>
+                <FormRow label="目标共享盘" error={fieldErrors.selectedDriveIds} group>
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
                     {sharedDrives.map((d) => {
                       const checked = selectedDriveIds.includes(d.drive_id);
@@ -125,7 +126,11 @@ export function PoolCleanupView({ ctrl }: { ctrl: SaCleanupController }) {
             title: '群组清理（可选填关联群组邮箱）',
             children: (
               <div className="space-y-2.5">
-                <FormRow label="域名群组管理员" tip="清理域名群组时必填，免费群组可不选">
+                <FormRow
+                  label="域名群组管理员"
+                  error={fieldErrors.orgGroupAdminId}
+                  tip="清理域名群组时必填，免费群组可不选"
+                >
                   <div className="flex gap-2">
                     <FieldSelect
                       value={orgGroupAdminId}
@@ -157,6 +162,7 @@ export function PoolCleanupView({ ctrl }: { ctrl: SaCleanupController }) {
 
                 <FormRow
                   label="群组邮箱 (选填)"
+                  error={fieldErrors.groupEmail}
                   tip="将从共享盘移出该群组，域名群可删成员"
                   extra="收回共享盘权限时会一并移出该群组；自有域名群组可在下方勾选移出成员或删除群组。"
                 >
@@ -253,7 +259,7 @@ export function PoolCleanupView({ ctrl }: { ctrl: SaCleanupController }) {
                 <div className="text-[11px] text-ink-muted">
                   云端 SA 删除后本地私钥立即失效，建议同时勾选本地记录清理。
                 </div>
-                <FormRow label="GCP 建号账号" required>
+                <FormRow label="GCP 建号账号" required error={fieldErrors.gcpAccountId}>
                   <FieldSelect
                     value={gcpAccountId}
                     onChange={(e) => {

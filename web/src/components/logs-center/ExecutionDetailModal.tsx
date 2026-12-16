@@ -1,5 +1,5 @@
 import { formatDuration } from '../../utils/format';
-import { Modal, ScrollableRegion } from '../UiPrimitives';
+import { AlertBanner, Modal, ScrollableRegion } from '../UiPrimitives';
 import { ExecutionModeBadge } from './ExecutionModeBadge';
 import type { ExecutionDetailItem } from './logsCenterTypes';
 
@@ -60,13 +60,7 @@ export function ExecutionDetailModal({
           </div>
         </div>
 
-        {detail.st.errors?.length > 0 && (
-          <div className="rounded-lg border border-border-danger bg-surface-danger p-3 text-xs text-ink-danger space-y-1">
-            {detail.st.errors.map((err, i) => (
-              <div key={i}>{err}</div>
-            ))}
-          </div>
-        )}
+        {detail.st.errors?.length > 0 && <AlertBanner variant="danger" items={detail.st.errors} />}
 
         {oversizedCount > 0 && (
           <div className="rounded-lg border border-border-warning bg-surface-warning/50 overflow-hidden">

@@ -45,7 +45,12 @@ describe('OAuthStudioPanel authorization & rclone import flows', () => {
     await user.click(screen.getByRole('button', { name: /添加 OAuth 账号/ }));
 
     // Generate OAuth URL -> opens Google auth page in new window
-    await user.click(await screen.findByRole('button', { name: /打开 Google 授权页/ }));
+    await user.type(
+      await screen.findByPlaceholderText('xxx.apps.googleusercontent.com'),
+      'client-id-flow'
+    );
+    await user.type(screen.getByLabelText(/Client Secret/), 'client-secret-flow');
+    await user.click(screen.getByRole('button', { name: /打开 Google 授权页/ }));
     await waitFor(() => {
       const urlCall = calls.find((c) => c.url === '/api/oauth/url');
       expect(urlCall?.method).toBe('POST');

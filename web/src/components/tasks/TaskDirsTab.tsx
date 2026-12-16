@@ -123,6 +123,7 @@ export function TaskDirsTab({
       <FormRow
         label="监控目录列表"
         required
+        error={fieldErrors.folder_mappings}
         fullWidth
         tip="勾选需同步的云端目录，子目录留空输出至根目录"
         group
@@ -152,6 +153,7 @@ export function TaskDirsTab({
                     <td className="p-2 border-b border-border-subtle">
                       <input
                         aria-label={`第 ${idx + 1} 条网盘源目录路径`}
+                        aria-invalid={idx === 0 && fieldErrors.folder_mappings ? true : undefined}
                         value={m.cloud_path}
                         onChange={(e) => {
                           const list = [...mappings];

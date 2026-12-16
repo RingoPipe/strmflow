@@ -41,6 +41,24 @@ describe('Modal', () => {
     expect(results.violations).toEqual([]);
   });
 
+  it('renders an assertive AlertBanner at the top of dialog body when error prop is provided', async () => {
+    render(
+      <Modal open title="保存设置" error="服务器拒绝了该配置" onClose={vi.fn()}>
+        <p>表单内容</p>
+      </Modal>
+    );
+
+    const dialog = screen.getByRole('dialog', { name: '保存设置' });
+    const alert = screen.getByRole('alert');
+    expect(dialog).toContainElement(alert);
+    expect(alert).toHaveTextContent('服务器拒绝了该配置');
+
+    const results = await axe.run(dialog, {
+      rules: { 'color-contrast': { enabled: false } },
+    });
+    expect(results.violations).toEqual([]);
+  });
+
   it('does not render dialog content when open is false', () => {
     render(
       <Modal open={false} title="隐藏弹窗" onClose={vi.fn()}>
