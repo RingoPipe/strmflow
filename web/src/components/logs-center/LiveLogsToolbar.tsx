@@ -40,10 +40,10 @@ interface LiveLogsToolbarProps {
 }
 
 const compactBtnCls =
-  'inline-flex items-center justify-center gap-1.5 min-h-[40px] lg:min-h-0 lg:h-8 rounded-lg border border-border-default bg-surface-card hover:bg-surface-subtle hover:border-border-strong active:scale-[0.98] disabled:opacity-45 disabled:cursor-not-allowed px-2.5 text-xs leading-none font-medium text-ink-secondary hover:text-ink-primary transition-colors duration-150 shrink-0';
+  'inline-flex items-center justify-center gap-1.5 lg:h-8 max-lg:h-auto max-lg:min-h-[44px] max-lg:min-w-[44px] rounded-lg border border-border-default bg-surface-card hover:bg-surface-subtle hover:border-border-strong active:scale-[0.98] disabled:opacity-45 disabled:cursor-not-allowed px-2.5 text-xs leading-none font-medium text-ink-secondary hover:text-ink-primary transition-colors duration-150 shrink-0';
 
 const compactDangerBtnCls =
-  'inline-flex items-center justify-center gap-1.5 min-h-[40px] lg:min-h-0 lg:h-8 rounded-lg border border-border-default bg-surface-card hover:border-border-danger hover:bg-surface-danger hover:text-ink-danger active:scale-[0.98] disabled:opacity-45 disabled:cursor-not-allowed px-2.5 text-xs leading-none font-medium text-ink-muted transition-colors duration-150 shrink-0';
+  'inline-flex items-center justify-center gap-1.5 lg:h-8 max-lg:h-auto max-lg:min-h-[44px] max-lg:min-w-[44px] rounded-lg border border-border-default bg-surface-card hover:border-border-danger hover:bg-surface-danger hover:text-ink-danger active:scale-[0.98] disabled:opacity-45 disabled:cursor-not-allowed px-2.5 text-xs leading-none font-medium text-ink-muted transition-colors duration-150 shrink-0';
 
 export function LiveLogsToolbar({
   count,
@@ -79,7 +79,7 @@ export function LiveLogsToolbar({
         description="实时流式订阅后端同步引擎、Webhook 推送与外部服务联动日志"
         meta={
           sseStatus !== 'connected' ? (
-            <div className="flex items-center gap-1.5">
+            <div className="flex flex-wrap items-center gap-1.5">
               <SseStatusBadge status={sseStatus} variant="pill" />
               {onReconnect && (
                 <button type="button" onClick={onReconnect} className={compactBtnCls}>
@@ -127,7 +127,7 @@ export function LiveLogsToolbar({
             label="按日志级别筛选"
             value={level}
             onChange={(e) => onLevelChange(e.target.value)}
-            className="h-10 lg:h-8 rounded-lg border border-border-default hover:border-border-strong bg-surface-card px-2.5 text-base lg:text-xs leading-normal text-ink-primary w-28 shrink-0"
+            className="lg:h-8 max-lg:min-h-[44px] rounded-lg border border-border-default hover:border-border-strong bg-surface-card px-2.5 text-base lg:text-xs leading-normal text-ink-primary w-28 shrink-0"
           >
             <option value="ALL">全部级别</option>
             <option value="DEBUG">DEBUG</option>
@@ -152,7 +152,7 @@ export function LiveLogsToolbar({
               onClick={() => onChangeRuntimeLogLevel(isDebugActive ? 'info' : 'debug')}
               className={
                 isDebugActive
-                  ? 'inline-flex items-center justify-center gap-1.5 min-h-[40px] lg:min-h-0 lg:h-8 rounded-lg border border-border-strong bg-surface-accent hover:bg-surface-accent-hover disabled:opacity-50 disabled:cursor-not-allowed px-2.5 text-xs leading-none font-medium text-ink-accent transition-colors duration-150 shrink-0'
+                  ? 'inline-flex items-center justify-center gap-1.5 lg:h-8 max-lg:h-auto max-lg:min-h-[44px] max-lg:min-w-[44px] rounded-lg border border-border-strong bg-surface-accent hover:bg-surface-accent-hover disabled:opacity-50 disabled:cursor-not-allowed px-2.5 text-xs leading-none font-medium text-ink-accent transition-colors duration-150 shrink-0'
                   : compactBtnCls
               }
             >
@@ -171,7 +171,7 @@ export function LiveLogsToolbar({
             onChange={onKeywordChange}
             label="筛选模块或关键字"
             placeholder="筛选模块或关键字..."
-            className="w-full sm:flex-1 sm:min-w-[160px] sm:max-w-xs [&_input]:h-10 [&_input]:lg:h-8 [&_input]:text-base [&_input]:lg:text-xs"
+            className="w-full sm:flex-1 sm:min-w-[160px] sm:max-w-xs lg:[&_input]:h-8 [&_input]:max-lg:min-h-[44px] [&_input]:text-base [&_input]:lg:text-xs"
           />
         </div>
 
@@ -187,7 +187,7 @@ export function LiveLogsToolbar({
               onClick={onToggleAutoScrollLock}
               className={
                 autoScrollLock
-                  ? 'inline-flex items-center justify-center gap-1.5 min-h-[40px] lg:min-h-0 lg:h-8 rounded-lg border border-border-strong bg-surface-accent hover:bg-surface-accent-hover px-2.5 text-xs leading-none font-medium text-ink-accent transition-colors duration-150 shrink-0'
+                  ? 'inline-flex items-center justify-center gap-1.5 lg:h-8 max-lg:h-auto max-lg:min-h-[44px] max-lg:min-w-[44px] rounded-lg border border-border-strong bg-surface-accent hover:bg-surface-accent-hover px-2.5 text-xs leading-none font-medium text-ink-accent transition-colors duration-150 shrink-0'
                   : compactBtnCls
               }
             >
@@ -201,7 +201,7 @@ export function LiveLogsToolbar({
             onClick={onTogglePause}
             className={
               paused
-                ? 'inline-flex items-center justify-center gap-1.5 min-h-[40px] lg:min-h-0 lg:h-8 rounded-lg border border-border-warning bg-surface-warning hover:bg-surface-warning-hover px-2.5 text-xs leading-none font-medium text-ink-warning transition-colors duration-150 shrink-0'
+                ? 'inline-flex items-center justify-center gap-1.5 lg:h-8 max-lg:h-auto max-lg:min-h-[44px] max-lg:min-w-[44px] rounded-lg border border-border-warning bg-surface-warning hover:bg-surface-warning-hover px-2.5 text-xs leading-none font-medium text-ink-warning transition-colors duration-150 shrink-0'
                 : compactBtnCls
             }
           >
@@ -229,7 +229,7 @@ export function LiveLogsToolbar({
                 <button
                   type="button"
                   aria-label="更多日志操作"
-                  className="inline-flex items-center justify-center h-10 w-10 rounded-lg border border-border-default bg-surface-card hover:bg-surface-subtle text-ink-secondary transition-colors"
+                  className="inline-flex items-center justify-center max-lg:h-11 max-lg:w-11 lg:h-8 lg:w-8 rounded-lg border border-border-default bg-surface-card hover:bg-surface-subtle text-ink-secondary transition-colors"
                 >
                   <MoreHorizontal className="h-4 w-4" aria-hidden="true" />
                 </button>
@@ -243,7 +243,7 @@ export function LiveLogsToolbar({
                   <DropdownMenu.Item
                     disabled={count === 0}
                     onSelect={onCopyVisible}
-                    className="flex items-center gap-2 rounded-lg px-2.5 py-2 outline-none cursor-pointer data-[highlighted]:bg-surface-subtle data-[disabled]:opacity-40"
+                    className="flex items-center gap-2 rounded-lg px-2.5 py-2 max-lg:min-h-[44px] cursor-pointer data-[highlighted]:bg-surface-info data-[highlighted]:text-ink-info data-[disabled]:opacity-40"
                   >
                     <Copy className="h-3.5 w-3.5 text-ink-muted" aria-hidden="true" />
                     <span>复制可见日志</span>
@@ -251,7 +251,7 @@ export function LiveLogsToolbar({
                   <DropdownMenu.Item
                     disabled={count === 0}
                     onSelect={onExportLogs}
-                    className="flex items-center gap-2 rounded-lg px-2.5 py-2 outline-none cursor-pointer data-[highlighted]:bg-surface-subtle data-[disabled]:opacity-40"
+                    className="flex items-center gap-2 rounded-lg px-2.5 py-2 max-lg:min-h-[44px] cursor-pointer data-[highlighted]:bg-surface-info data-[highlighted]:text-ink-info data-[disabled]:opacity-40"
                   >
                     <Download className="h-3.5 w-3.5 text-ink-muted" aria-hidden="true" />
                     <span>导出 .log</span>
@@ -259,7 +259,7 @@ export function LiveLogsToolbar({
                   <DropdownMenu.Separator className="my-1 h-px bg-border-subtle" />
                   <DropdownMenu.Item
                     onSelect={onClearBuffer}
-                    className="flex items-center gap-2 rounded-lg px-2.5 py-2 text-ink-danger outline-none cursor-pointer data-[highlighted]:bg-surface-danger"
+                    className="flex items-center gap-2 rounded-lg px-2.5 py-2 max-lg:min-h-[44px] text-ink-danger cursor-pointer data-[highlighted]:bg-surface-danger focus-visible:outline-focus-ring-danger"
                   >
                     <Eraser className="h-3.5 w-3.5" aria-hidden="true" />
                     <span>清空缓冲</span>
