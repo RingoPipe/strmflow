@@ -1,6 +1,6 @@
 use super::config::validate_sync_task;
 use super::{bad_request_err, err_resp, fm_err, internal_err, ApiResult, ApiState};
-use crate::engine::ApprovalBatchInFlightError;
+use crate::engine::{ApprovalBatchInFlightError, ApprovalBatchNotFoundError};
 use crate::filemanager;
 use crate::models::*;
 use axum::{
@@ -23,6 +23,7 @@ pub(super) fn router() -> Router<ApiState> {
         .route("/tasks/runs/:job_id", get(get_task_run_status))
         .route("/approvals", get(list_approvals))
         .route("/approvals/:id/approve", post(approve_batch))
+        .route("/approvals/:id/approve/start", post(start_approve_batch))
         .route("/approvals/:id", delete(reject_batch))
 }
 
@@ -298,6 +299,28 @@ async fn approve_batch(
         .await
         .map_err(bad_request_err)?;
     Ok(Json(rep))
+}
+
+async fn start_approve_batch(
+    State(st): State<ApiState>,
+    AxumPath(id): AxumPath<String>,
+    body: Option<Json<ApproveBatchReq>>,
+) -> ApiResult<TaskRunStartResponse> {
+    let selected_keys = body.and_then(|Json(req)| req.selected_keys);
+    let resp = st
+        .coord
+        .spawn_approve_pending_batch_with_selection(&id, selected_keys)
+        .await
+        .map_err(|err| {
+            if let Some(conflict) = err.downcast_ref::<ApprovalBatchInFlightError>() {
+                err_resp(StatusCode::CONFLICT, conflict.to_string())
+            } else if let Some(not_found) = err.downcast_ref::<ApprovalBatchNotFoundError>() {
+                err_resp(StatusCode::NOT_FOUND, not_found.to_string())
+            } else {
+                bad_request_err(err)
+            }
+        })?;
+    Ok(Json(resp))
 }
 
 async fn reject_batch(

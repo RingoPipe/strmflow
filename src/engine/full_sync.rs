@@ -5,11 +5,14 @@ use super::locks::{lock_mutex_cancellable, lock_mutex_owned_cancellable, sleep_c
 use super::overlay::StagedTreeOverlay;
 use super::pool::ResolvedReadPool;
 use super::tree_pull::TreeRebuildOutcome;
-use super::{ApprovalBatchInFlightError, SyncCoordinator};
+use super::{
+    ActiveJobGuard, ApprovalBatchInFlightError, ApprovalBatchNotFoundError, SyncCoordinator,
+};
 use crate::job_control::JobControl;
 use crate::metadata::*;
 use crate::metadata_transfer::{
-    MetaDownloadItem, MetaDownloadOptions, MetaReadPool, MetaUploadItem, MetadataTransferPipeline,
+    CancelOnDrop, MetaDownloadItem, MetaDownloadOptions, MetaReadPool, MetaUploadItem,
+    MetadataTransferPipeline,
 };
 use crate::models::*;
 use crate::strm::*;
@@ -45,6 +48,30 @@ pub(super) struct StageCloudMetaItemReq<'a> {
     pub(super) planned_delete_folders: &'a [PathBuf],
     pub(super) planned_delete_strms: &'a [PathBuf],
     pub(super) dry_run: bool,
+}
+
+fn remove_stage_dir_with_retry(dir: &Path) {
+    // On Unix (ENOTEMPTY) or Windows (ERROR_SHARING_VIOLATION), aborted child tasks
+    // may still be closing or unlinking files in spawn_blocking. Retry briefly off
+    // the Tokio worker thread until handles are released.
+    for attempt in 0..10u32 {
+        match std::fs::remove_dir_all(dir) {
+            Ok(()) => return,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return,
+            Err(_) if attempt < 9 => {
+                let delay_ms = (5u64 << attempt.min(5)).min(50);
+                std::thread::sleep(std::time::Duration::from_millis(delay_ms));
+            }
+            Err(e) => {
+                tracing::warn!(
+                    path = %dir.display(),
+                    error = %e,
+                    "Failed to remove metadata staging directory after retries"
+                );
+                return;
+            }
+        }
+    }
 }
 
 pub(super) struct StagedMetaDownloadBatch {
@@ -93,21 +120,18 @@ fn is_doomed_by_paired_strm_gc(
     })
 }
 
-struct StageDirGuard {
+pub(super) struct StageDirGuard {
     dir: Option<PathBuf>,
 }
 
 impl StageDirGuard {
-    fn new(dir: PathBuf) -> Self {
+    pub(super) fn new(dir: PathBuf) -> Self {
         Self { dir: Some(dir) }
     }
 
     async fn cleanup_async(&mut self) {
         if let Some(dir) = self.dir.take() {
-            let _ = tokio::task::spawn_blocking(move || {
-                let _ = std::fs::remove_dir_all(&dir);
-            })
-            .await;
+            let _ = tokio::task::spawn_blocking(move || remove_stage_dir_with_retry(&dir)).await;
         }
     }
 }
@@ -115,19 +139,26 @@ impl StageDirGuard {
 impl Drop for StageDirGuard {
     fn drop(&mut self) {
         if let Some(dir) = self.dir.take() {
-            let _ = std::fs::remove_dir_all(&dir);
+            if let Ok(handle) = tokio::runtime::Handle::try_current() {
+                handle.spawn_blocking(move || remove_stage_dir_with_retry(&dir));
+            } else {
+                remove_stage_dir_with_retry(&dir);
+            }
         }
     }
 }
 
-fn move_staged_file(src: &Path, dst: &Path) -> Result<()> {
+fn move_staged_file(src: &Path, dst: &Path, ctrl: Option<&JobControl>) -> Result<()> {
+    if ctrl.is_some_and(JobControl::is_cancelled) {
+        bail!("任务已取消");
+    }
     if let Some(parent) = dst.parent() {
         std::fs::create_dir_all(parent)?;
     }
     match std::fs::rename(src, dst) {
         Ok(()) => Ok(()),
         Err(_) => {
-            crate::metadata_transfer::atomic_copy_file(src, dst)?;
+            crate::metadata_transfer::atomic_copy_file(src, dst, ctrl)?;
             let _ = std::fs::remove_file(src);
             Ok(())
         }
@@ -1138,6 +1169,13 @@ impl SyncCoordinator {
             };
         }
         let stage_guard = StageDirGuard::new(stage_dir.clone());
+        let stage_ctrl = Arc::new(JobControl::new());
+        if let Some(parent) = req.task_ctrl {
+            parent.link_child(&stage_ctrl);
+        }
+        // Declare stage_cancel_guard after stage_guard so early drop cancels
+        // stage_ctrl before StageDirGuard::drop runs.
+        let mut stage_cancel_guard = CancelOnDrop::new(Arc::clone(&stage_ctrl));
 
         let mut seen_dsts: HashSet<PathBuf> = HashSet::with_capacity(orig_len);
         let mut staged_items: Vec<PendingMetaDl> = Vec::with_capacity(orig_len);
@@ -1162,7 +1200,7 @@ impl SyncCoordinator {
                 req.num_threads,
                 req.meta_download_cap,
                 req.job_id,
-                req.task_ctrl,
+                Some(&stage_ctrl),
             )
             .await;
 
@@ -1180,6 +1218,8 @@ impl SyncCoordinator {
             }
         }
 
+        stage_cancel_guard.disarm();
+
         StagedMetaDownloadBatch {
             stage_guard: Some(stage_guard),
             orig_len,
@@ -1193,18 +1233,37 @@ impl SyncCoordinator {
     /// staging directory. Caller should hold `strm_dir_locks` when applicable.
     pub(super) async fn commit_staged_meta_downloads(
         mut batch: StagedMetaDownloadBatch,
+        ctrl: Option<&JobControl>,
     ) -> MetaDownloadBatchOutcome {
         let mut final_events: Vec<Option<DownstreamChangeEvent>> = vec![None; batch.orig_len];
         let mut moved_count = 0usize;
         let mut errors = std::mem::take(&mut batch.errors);
+        let mut was_cancelled = batch.was_cancelled;
         let ready_moves = std::mem::take(&mut batch.ready_moves);
 
+        // Declare cancel_guard after `batch` so dropping this future cancels in-flight
+        // cross-device fallback copies before `batch`'s StageDirGuard::drop runs.
+        let (move_ctrl, mut cancel_guard) = match ctrl {
+            Some(parent) => {
+                let child = Arc::new(JobControl::new());
+                parent.link_child(&child);
+                let guard = CancelOnDrop::new(Arc::clone(&child));
+                (Some(child), Some(guard))
+            }
+            None => (None, None),
+        };
+
         if !ready_moves.is_empty() {
+            let move_ctrl_blocking = move_ctrl.clone();
             let move_results = tokio::task::spawn_blocking(move || {
                 ready_moves
                     .into_iter()
                     .map(|(orig_idx, staged_path, final_dst, rel_path, mut ev)| {
-                        let res = move_staged_file(&staged_path, &final_dst);
+                        let res = move_staged_file(
+                            &staged_path,
+                            &final_dst,
+                            move_ctrl_blocking.as_deref(),
+                        );
                         ev.local_path = final_dst.to_string_lossy().to_string();
                         (orig_idx, rel_path, ev, res)
                     })
@@ -1220,7 +1279,11 @@ impl SyncCoordinator {
                                 final_events[orig_idx] = Some(ev);
                             }
                             Err(e) => {
-                                errors.push(format!("{}: {}", rel_path, e));
+                                if move_ctrl.as_ref().is_some_and(|c| c.is_cancelled()) {
+                                    was_cancelled = true;
+                                } else {
+                                    errors.push(format!("{}: {}", rel_path, e));
+                                }
                             }
                         }
                     }
@@ -1231,10 +1294,13 @@ impl SyncCoordinator {
             }
         }
 
+        if let Some(guard) = cancel_guard.as_mut() {
+            guard.disarm();
+        }
         batch.cleanup_async().await;
 
         MetaDownloadBatchOutcome {
-            was_cancelled: batch.was_cancelled,
+            was_cancelled,
             downloaded: moved_count,
             events: final_events,
             errors,
@@ -1260,8 +1326,17 @@ impl SyncCoordinator {
         }
 
         let lock_roots = req.lock_roots;
-        let cancel_ctrl = req.task_ctrl.map(|c| c.as_ref());
-        let mut batch = self.download_meta_to_stage(pending_meta_dls, req).await;
+        let stage_ctrl = Arc::new(JobControl::new());
+        if let Some(parent) = req.task_ctrl {
+            parent.link_child(&stage_ctrl);
+        }
+        let stage_req = StagedMetaDownloadReq {
+            task_ctrl: Some(&stage_ctrl),
+            ..req
+        };
+        let mut batch = self
+            .download_meta_to_stage(pending_meta_dls, stage_req)
+            .await;
 
         if batch.ready_moves.is_empty() {
             let orig_len = batch.orig_len;
@@ -1276,7 +1351,7 @@ impl SyncCoordinator {
             };
         }
 
-        if cancel_ctrl.map(|c| c.is_cancelled()).unwrap_or(false) {
+        if stage_ctrl.is_cancelled() {
             let orig_len = batch.orig_len;
             let errors = std::mem::take(&mut batch.errors);
             batch.cleanup_async().await;
@@ -1290,13 +1365,15 @@ impl SyncCoordinator {
 
         let reacquire_res = match lock_roots {
             Some(roots) if !roots.is_empty() => self
-                .lock_for_strm_dirs_cancellable(roots, cancel_ctrl)
+                .lock_for_strm_dirs_cancellable(roots, Some(stage_ctrl.as_ref()))
                 .await
                 .map(Some),
             _ => Ok(None),
         };
         match reacquire_res {
-            Ok(_fs_guard) => Self::commit_staged_meta_downloads(batch).await,
+            Ok(_fs_guard) => {
+                Self::commit_staged_meta_downloads(batch, Some(stage_ctrl.as_ref())).await
+            }
             Err(_) => {
                 let orig_len = batch.orig_len;
                 let errors = std::mem::take(&mut batch.errors);
@@ -1558,6 +1635,96 @@ impl SyncCoordinator {
         }
     }
 
+    /// Claims a pending approval batch and spawns its execution in a tracked background job,
+    /// returning the `job_id` immediately to avoid HTTP reverse-proxy timeouts.
+    pub async fn spawn_approve_pending_batch_with_selection(
+        &self,
+        batch_id: &str,
+        selected_keys: Option<Vec<String>>,
+    ) -> Result<TaskRunStartResponse> {
+        if self.is_shutting_down() {
+            bail!("服务正在关闭，无法启动审批任务");
+        }
+        let claim_guard = self
+            .try_claim_pending_approval(batch_id)
+            .ok_or_else(|| ApprovalBatchInFlightError::new(batch_id))?;
+        let batch = self
+            .db
+            .get_pending_approval(batch_id)
+            .await?
+            .ok_or_else(|| ApprovalBatchNotFoundError::new(batch_id))?;
+
+        let (action_label, initial_phase) = match batch.kind {
+            ApprovalBatchKind::OversizedMeta => {
+                self.db
+                    .get_task(&batch.task_id)
+                    .await?
+                    .ok_or_else(|| anyhow!("关联同步任务 '{}' 不存在", batch.task_id))?;
+                ("放行拉取超大元数据", "正在准备流式下载...")
+            }
+            ApprovalBatchKind::DeleteCircuitBreaker => ("放行挂起删除批次", "正在等待目录锁..."),
+        };
+
+        let job_guard = self.begin_job(
+            "approval_execute",
+            &batch.task_id,
+            &batch.task_name,
+            action_label,
+            initial_phase,
+        );
+        let job_id = job_guard.id().to_string();
+        let task_name = batch.task_name.clone();
+        let coord = self.clone();
+        let t0 = Instant::now();
+
+        let spawned = self.spawn_background_task(async move {
+            let _claim_guard = claim_guard;
+            let batch_kind = batch.kind;
+            let batch_task_name = batch.task_name.clone();
+            let res = match batch_kind {
+                ApprovalBatchKind::OversizedMeta => {
+                    coord
+                        .execute_oversized_meta_approval_batch_with_job(
+                            batch,
+                            selected_keys,
+                            t0,
+                            job_guard,
+                        )
+                        .await
+                }
+                ApprovalBatchKind::DeleteCircuitBreaker => {
+                    coord
+                        .execute_delete_approval_batch_with_job(batch, t0, job_guard)
+                        .await
+                }
+            };
+            if let Err(err) = res {
+                let scope = match batch_kind {
+                    ApprovalBatchKind::OversizedMeta => "OversizedMetaGuard",
+                    ApprovalBatchKind::DeleteCircuitBreaker => "DeleteGuard",
+                };
+                coord.emit_log(
+                    "ERROR",
+                    scope,
+                    format!("后台执行任务 '{}' 的审批批次失败: {}", batch_task_name, err),
+                );
+            }
+        });
+
+        if !spawned {
+            bail!("服务正在关闭，无法启动审批任务");
+        }
+
+        Ok(TaskRunStartResponse {
+            started: true,
+            job_id,
+            message: format!(
+                "已启动「{}」后台{}，可在顶部进度条查看实时进度或随时停止",
+                task_name, action_label
+            ),
+        })
+    }
+
     pub async fn approve_pending_batch(&self, batch_id: &str) -> Result<SyncExecutionStats> {
         self.approve_pending_batch_with_selection(batch_id, None)
             .await
@@ -1585,7 +1752,6 @@ impl SyncCoordinator {
                 .execute_oversized_meta_approval_batch(batch, selected_keys, t0)
                 .await;
         }
-        let task = self.db.get_task(&batch.task_id).await?;
         let job_guard = self.begin_job(
             "approval_execute",
             &batch.task_id,
@@ -1593,6 +1759,18 @@ impl SyncCoordinator {
             "放行挂起删除批次",
             "正在等待目录锁...",
         );
+        self.execute_delete_approval_batch_with_job(batch, t0, job_guard)
+            .await
+    }
+
+    async fn execute_delete_approval_batch_with_job(
+        &self,
+        batch: PendingApprovalBatch,
+        t0: Instant,
+        job_guard: ActiveJobGuard,
+    ) -> Result<SyncExecutionStats> {
+        let batch_id = batch.id.as_str();
+        let task = self.db.get_task(&batch.task_id).await?;
         let job_id = job_guard.id().to_string();
         let job_ctrl = job_guard.control();
         let strm_root = task
@@ -1866,11 +2044,6 @@ impl SyncCoordinator {
         selected_keys: Option<Vec<String>>,
         t0: Instant,
     ) -> Result<SyncExecutionStats> {
-        let task = self
-            .db
-            .get_task(&batch.task_id)
-            .await?
-            .ok_or_else(|| anyhow!("关联同步任务 '{}' 不存在", batch.task_id))?;
         let job_guard = self.begin_job(
             "approval_execute",
             &batch.task_id,
@@ -1878,6 +2051,22 @@ impl SyncCoordinator {
             "放行拉取超大元数据",
             "正在准备流式下载...",
         );
+        self.execute_oversized_meta_approval_batch_with_job(batch, selected_keys, t0, job_guard)
+            .await
+    }
+
+    async fn execute_oversized_meta_approval_batch_with_job(
+        &self,
+        batch: PendingApprovalBatch,
+        selected_keys: Option<Vec<String>>,
+        t0: Instant,
+        job_guard: ActiveJobGuard,
+    ) -> Result<SyncExecutionStats> {
+        let task = self
+            .db
+            .get_task(&batch.task_id)
+            .await?
+            .ok_or_else(|| anyhow!("关联同步任务 '{}' 不存在", batch.task_id))?;
         let job_id = job_guard.id().to_string();
         let job_ctrl = job_guard.control();
 
@@ -1982,8 +2171,8 @@ impl SyncCoordinator {
             } else {
                 Some(task_strm_roots.as_slice())
             };
-            let dl_outcome = self
-                .run_staged_meta_downloads(
+            let dl_outcome = {
+                let dl_fut = self.run_staged_meta_downloads(
                     pending_dls,
                     StagedMetaDownloadReq {
                         stage_parent: &base_strm_root,
@@ -1995,8 +2184,14 @@ impl SyncCoordinator {
                         job_id: Some(&job_id),
                         task_ctrl: Some(&job_ctrl),
                     },
-                )
-                .await;
+                );
+                // Declare cancel_guard after dl_fut so dropping this future cancels
+                // job_ctrl before dl_fut's StageDirGuard::drop runs.
+                let mut cancel_guard = CancelOnDrop::new(Arc::clone(&job_ctrl));
+                let outcome = dl_fut.await;
+                cancel_guard.disarm();
+                outcome
+            };
             if dl_outcome.was_cancelled {
                 bail!("任务已取消");
             }
