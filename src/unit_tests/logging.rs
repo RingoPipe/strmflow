@@ -180,10 +180,12 @@ fn test_should_run_log_retention_cleanup_matches_and_dedups_minute() {
 fn test_dropped_events_counter_increments_when_channel_full() {
     let (tx, _rx) = mpsc::channel(1);
     let writer = AsyncLogWriter {
-        tx,
-        handle: Arc::new(Mutex::new(None)),
-        dropped_events: Arc::new(AtomicU64::new(0)),
-        write_errors: Arc::new(AtomicU64::new(0)),
+        inner: Arc::new(AsyncLogWriterInner {
+            tx: Some(tx),
+            handle: Mutex::new(None),
+            dropped_events: AtomicU64::new(0),
+            write_errors: Arc::new(AtomicU64::new(0)),
+        }),
     };
 
     let entry = LogWriteEntry {
@@ -287,10 +289,12 @@ async fn test_async_log_writer_shutdown_bounds_blocked_worker_join() {
         .unwrap();
 
     let writer = AsyncLogWriter {
-        tx,
-        handle: Arc::new(Mutex::new(Some(worker_handle))),
-        dropped_events: Arc::new(AtomicU64::new(0)),
-        write_errors: Arc::new(AtomicU64::new(0)),
+        inner: Arc::new(AsyncLogWriterInner {
+            tx: Some(tx),
+            handle: Mutex::new(Some(worker_handle)),
+            dropped_events: AtomicU64::new(0),
+            write_errors: Arc::new(AtomicU64::new(0)),
+        }),
     };
 
     let buf = SharedBuf::default();
@@ -354,10 +358,12 @@ fn test_async_log_writer_stalled_worker_does_not_hang_runtime_drop() {
         .unwrap();
 
     let writer = AsyncLogWriter {
-        tx,
-        handle: Arc::new(Mutex::new(Some(worker_handle))),
-        dropped_events: Arc::new(AtomicU64::new(0)),
-        write_errors: Arc::new(AtomicU64::new(0)),
+        inner: Arc::new(AsyncLogWriterInner {
+            tx: Some(tx),
+            handle: Mutex::new(Some(worker_handle)),
+            dropped_events: AtomicU64::new(0),
+            write_errors: Arc::new(AtomicU64::new(0)),
+        }),
     };
 
     let shutdown_started = std::time::Instant::now();
@@ -761,4 +767,52 @@ fn test_disk_log_error_tracker_counts_and_rate_limits_io_failures() {
             rename_out
         );
     }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn test_async_log_writer_final_drop_flushes_joins_and_releases_file_handle() {
+    let tmp = tempfile::tempdir().unwrap();
+    let log_dir = tmp.path().join("drop_logs");
+    let log_file = log_dir.join("strmflow-2026-03-25.log");
+
+    let writer = AsyncLogWriter::spawn(64);
+    let clone = writer.clone();
+    assert!(writer.try_write(LogWriteEntry {
+        log_dir: log_dir.clone(),
+        date: "2026-03-25".to_string(),
+        line: "first-line-before-drop".to_string(),
+        max_size_bytes: 0,
+    }));
+    // Dropping a non-final clone must keep the writer alive for remaining clones.
+    drop(writer);
+    assert!(!clone.is_stopped());
+    assert!(clone.try_write(LogWriteEntry {
+        log_dir: log_dir.clone(),
+        date: "2026-03-25".to_string(),
+        line: "second-line-before-final-drop".to_string(),
+        max_size_bytes: 0,
+    }));
+
+    // Dropping the final clone on a Tokio worker thread must flush pending logs,
+    // join strmflow-log-writer, and release the file handle without deadlocking.
+    drop(clone);
+
+    let content = std::fs::read_to_string(&log_file)
+        .expect("final drop of AsyncLogWriter must flush pending logs to disk");
+    assert!(content.contains("first-line-before-drop"));
+    assert!(content.contains("second-line-before-final-drop"));
+
+    // Removing the log file and directory immediately verifies no open handle remains.
+    std::fs::remove_file(&log_file).expect("log file handle must be released on final drop");
+    std::fs::remove_dir(&log_dir).expect("log directory must be removable after final drop");
+
+    // Dropping after an explicit shutdown_with_timeout must also be a fast no-op.
+    let writer_after_shutdown = AsyncLogWriter::spawn(16);
+    assert!(
+        writer_after_shutdown
+            .shutdown_with_timeout(Duration::from_secs(2))
+            .await
+    );
+    assert!(writer_after_shutdown.is_stopped());
+    drop(writer_after_shutdown);
 }

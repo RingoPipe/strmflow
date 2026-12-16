@@ -1198,6 +1198,7 @@ impl TestHarness {
             .expect("create GoogleDriveHub");
         let dispatcher = IntegrationDispatcher::new().expect("create IntegrationDispatcher");
         let mut coord = SyncCoordinator::new(db.clone(), gdrive.clone(), dispatcher)
+            .with_disk_logging_disabled()
             .with_internal_event_sink(strmflow::workflow_internal_event_sink());
         if !allowed_local_roots.is_empty() {
             coord = coord.with_allowed_local_roots(allowed_local_roots);
