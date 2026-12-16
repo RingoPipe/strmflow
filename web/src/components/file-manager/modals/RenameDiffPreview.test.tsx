@@ -1,0 +1,110 @@
+import { render, screen } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import axe from 'axe-core';
+import { describe, expect, it } from 'vitest';
+import type { FmBatchRenamePreviewRow } from '../../../types';
+import { RenameDiffPreview } from './RenameDiffPreview';
+
+describe('RenameDiffPreview', () => {
+  it('renders empty state when there are no preview rows', () => {
+    render(<RenameDiffPreview rows={[]} loading={false} />);
+    expect(screen.getByText('暂无预览项')).toBeInTheDocument();
+  });
+
+  it('renders changed, unchanged, and conflict rows with accessible badges and loading state', async () => {
+    const rows: FmBatchRenamePreviewRow[] = [
+      {
+        id: '1',
+        old_name: 'Show S01E01.mkv',
+        new_name: 'Show S02E01.mkv',
+        changed: true,
+        conflict: null,
+      },
+      {
+        id: '2',
+        old_name: 'Keep.mkv',
+        new_name: 'Keep.mkv',
+        changed: false,
+        conflict: null,
+      },
+      {
+        id: '3',
+        old_name: 'Bad.mkv',
+        new_name: 'Dup.mkv',
+        changed: true,
+        conflict: '同目录已存在同名文件',
+      },
+    ];
+
+    const { container } = render(<RenameDiffPreview rows={rows} loading />);
+
+    expect(screen.getByRole('status')).toHaveTextContent('正在生成重命名预览');
+    expect(screen.getByText('Show S01E01.mkv')).toBeInTheDocument();
+    expect(screen.getByText('Show S02E01.mkv')).toBeInTheDocument();
+    expect(screen.getByText('同目录已存在同名文件')).toBeInTheDocument();
+
+    const newBadges = screen.getAllByText('新');
+    const unchangedBadge = newBadges[1];
+    expect(unchangedBadge.className).toContain('text-ink-muted');
+    expect(unchangedBadge.className).not.toContain('dark:text-zinc-500');
+
+    const results = await axe.run(container, {
+      rules: { 'color-contrast': { enabled: false } },
+    });
+    expect(results.violations).toEqual([]);
+  });
+
+  it('never traps the user in an empty filtered state when changedCount drops to zero', async () => {
+    const user = userEvent.setup();
+    const initialRows: FmBatchRenamePreviewRow[] = [
+      {
+        id: '1',
+        old_name: 'a.mkv',
+        new_name: 'a-new.mkv',
+        changed: true,
+        conflict: null,
+      },
+      {
+        id: '2',
+        old_name: 'b.mkv',
+        new_name: 'b.mkv',
+        changed: false,
+        conflict: null,
+      },
+    ];
+
+    const { rerender } = render(<RenameDiffPreview rows={initialRows} loading={false} />);
+
+    const onlyChangedCheckbox = screen.getByRole('checkbox', { name: /仅看变更 \(1\)/ });
+    await user.click(onlyChangedCheckbox);
+    expect(onlyChangedCheckbox).toBeChecked();
+    expect(screen.queryByText('b.mkv')).not.toBeInTheDocument();
+
+    const zeroChangedRows: FmBatchRenamePreviewRow[] = [
+      {
+        id: '1',
+        old_name: 'a.mkv',
+        new_name: 'a.mkv',
+        changed: false,
+        conflict: null,
+      },
+      {
+        id: '2',
+        old_name: 'b.mkv',
+        new_name: 'b.mkv',
+        changed: false,
+        conflict: null,
+      },
+    ];
+    rerender(<RenameDiffPreview rows={zeroChangedRows} loading={false} />);
+
+    expect(screen.getByText('当前过滤条件下没有发生名称变更的项目')).toBeInTheDocument();
+    const keptCheckbox = screen.getByRole('checkbox', { name: /仅看变更 \(0\)/ });
+    expect(keptCheckbox).toBeChecked();
+
+    await user.click(screen.getByRole('button', { name: /显示全部项目 \(2\)/ }));
+    expect(screen.getAllByText('a.mkv').length).toBeGreaterThan(0);
+    expect(screen.getAllByText('b.mkv').length).toBeGreaterThan(0);
+    expect(screen.queryByRole('checkbox', { name: /仅看变更/ })).not.toBeInTheDocument();
+  });
+});

@@ -6,13 +6,11 @@ use crate::models::*;
 use chrono::Utc;
 use std::collections::HashMap;
 use std::sync::Arc;
-use uuid::Uuid;
 
 #[tokio::test]
 async fn test_reconcile_drive_duplicates_all_edge_cases_and_policies() {
-    let tmp_dir =
-        std::env::temp_dir().join(format!("strmflow_dedupe_test_{}", Uuid::new_v4().simple()));
-    std::fs::create_dir_all(&tmp_dir).unwrap();
+    let _tmp_dir_guard = tempfile::TempDir::new().unwrap();
+    let tmp_dir = _tmp_dir_guard.path().to_path_buf();
     let db = Database::open(&tmp_dir.join("test.db")).unwrap();
     let gdrive = GoogleDriveHub::new("", 4.0).unwrap();
     let dispatcher = IntegrationDispatcher::new().unwrap();
@@ -198,17 +196,12 @@ async fn test_reconcile_drive_duplicates_all_edge_cases_and_policies() {
     assert_eq!(rep_skip.mismatch_files_trashed, 0);
     assert_eq!(rep_skip.mismatch_groups_skipped, 1);
     assert_eq!(rep_skip.remaining_duplicate_groups, 1);
-
-    let _ = std::fs::remove_dir_all(&tmp_dir);
 }
 
 #[tokio::test]
 async fn test_dedupe_deterministic_primary_tiebreak_and_empty_dir_layer_order() {
-    let tmp_dir = std::env::temp_dir().join(format!(
-        "strmflow_dedupe_order_test_{}",
-        Uuid::new_v4().simple()
-    ));
-    std::fs::create_dir_all(&tmp_dir).unwrap();
+    let _tmp_dir_guard = tempfile::TempDir::new().unwrap();
+    let tmp_dir = _tmp_dir_guard.path().to_path_buf();
     let db = Database::open(&tmp_dir.join("test.db")).unwrap();
     let gdrive = GoogleDriveHub::new("", 4.0).unwrap();
     let dispatcher = IntegrationDispatcher::new().unwrap();
@@ -342,8 +335,6 @@ async fn test_dedupe_deterministic_primary_tiebreak_and_empty_dir_layer_order() 
             "/OrderDrive/EmptyB",
         ]
     );
-
-    let _ = std::fs::remove_dir_all(&tmp_dir);
 }
 
 #[test]
@@ -476,9 +467,8 @@ fn test_resolve_path_cached_matches_resolve_path_in_map_on_cycles_and_deep_chain
 
 #[tokio::test]
 async fn test_dedupe_large_tree_50k_nodes_500_dup_groups_linear_scaling() {
-    let tmp_dir =
-        std::env::temp_dir().join(format!("strmflow_dedupe_bench_{}", Uuid::new_v4().simple()));
-    std::fs::create_dir_all(&tmp_dir).unwrap();
+    let _tmp_dir_guard = tempfile::TempDir::new().unwrap();
+    let tmp_dir = _tmp_dir_guard.path().to_path_buf();
     let db = Database::open(&tmp_dir.join("test.db")).unwrap();
     let gdrive = GoogleDriveHub::new("", 4.0).unwrap();
     let dispatcher = IntegrationDispatcher::new().unwrap();
@@ -709,17 +699,12 @@ async fn test_dedupe_large_tree_50k_nodes_500_dup_groups_linear_scaling() {
         rep_50k.duration_ms,
         rep_10k.duration_ms
     );
-
-    let _ = std::fs::remove_dir_all(&tmp_dir);
 }
 
 #[tokio::test]
 async fn test_dedupe_keep_newest_valid_smart_by_type_and_write_pool_filter() {
-    let tmp_dir = std::env::temp_dir().join(format!(
-        "strmflow_newest_policy_test_{}",
-        Uuid::new_v4().simple()
-    ));
-    std::fs::create_dir_all(&tmp_dir).unwrap();
+    let _tmp_dir_guard = tempfile::TempDir::new().unwrap();
+    let tmp_dir = _tmp_dir_guard.path().to_path_buf();
     let db = Database::open(&tmp_dir.join("test.db")).unwrap();
     let gdrive = GoogleDriveHub::new("", 4.0).unwrap();
     let dispatcher = IntegrationDispatcher::new().unwrap();
@@ -896,19 +881,14 @@ async fn test_dedupe_keep_newest_valid_smart_by_type_and_write_pool_filter() {
         .actions
         .iter()
         .any(|a| a.kind == "trash_smaller_file" && a.node_id == "vid_new_small"));
-
-    let _ = std::fs::remove_dir_all(&tmp_dir);
 }
 
 #[tokio::test]
 async fn test_spawn_reconcile_drive_duplicates_cancels_maint_lock_and_is_tracked() {
     use std::time::{Duration, Instant};
 
-    let tmp_dir = std::env::temp_dir().join(format!(
-        "strmflow_dedupe_cancel_{}",
-        Uuid::new_v4().simple()
-    ));
-    std::fs::create_dir_all(&tmp_dir).unwrap();
+    let _tmp_dir_guard = tempfile::TempDir::new().unwrap();
+    let tmp_dir = _tmp_dir_guard.path().to_path_buf();
     let db = Database::open(&tmp_dir.join("test.db")).unwrap();
     let coord = SyncCoordinator::new(
         db.clone(),
@@ -996,7 +976,6 @@ async fn test_spawn_reconcile_drive_duplicates_cancels_maint_lock_and_is_tracked
 
     drop(maint_guard);
     coord.shutdown_log_writer().await;
-    let _ = std::fs::remove_dir_all(&tmp_dir);
 }
 
 #[tokio::test]
@@ -1114,9 +1093,8 @@ async fn test_dedupe_acquire_permit_cancellable_pauses_without_holding_permit() 
 
 #[tokio::test]
 async fn test_scoped_dedupe_matches_full_drive_across_all_policies() {
-    let tmp_dir =
-        std::env::temp_dir().join(format!("strmflow_dedupe_equiv_{}", Uuid::new_v4().simple()));
-    std::fs::create_dir_all(&tmp_dir).unwrap();
+    let _tmp_dir_guard = tempfile::TempDir::new().unwrap();
+    let tmp_dir = _tmp_dir_guard.path().to_path_buf();
     let db = Database::open(&tmp_dir.join("test.db")).unwrap();
     let gdrive = GoogleDriveHub::new("", 4.0).unwrap();
     let dispatcher = IntegrationDispatcher::new().unwrap();
@@ -1360,15 +1338,12 @@ async fn test_scoped_dedupe_matches_full_drive_across_all_policies() {
             );
         }
     }
-
-    let _ = std::fs::remove_dir_all(&tmp_dir);
 }
 
 #[tokio::test]
 async fn test_scoped_dedupe_loads_only_target_subtree_from_50k_drive() {
-    let tmp_dir =
-        std::env::temp_dir().join(format!("strmflow_dedupe_50k_{}", Uuid::new_v4().simple()));
-    std::fs::create_dir_all(&tmp_dir).unwrap();
+    let _tmp_dir_guard = tempfile::TempDir::new().unwrap();
+    let tmp_dir = _tmp_dir_guard.path().to_path_buf();
     let db = Database::open(&tmp_dir.join("test.db")).unwrap();
     let gdrive = GoogleDriveHub::new("", 4.0).unwrap();
     let dispatcher = IntegrationDispatcher::new().unwrap();
@@ -1582,6 +1557,323 @@ async fn test_scoped_dedupe_loads_only_target_subtree_from_50k_drive() {
         scoped_report.remaining_duplicate_groups,
         full_report.remaining_duplicate_groups
     );
+}
 
-    let _ = std::fs::remove_dir_all(&tmp_dir);
+#[tokio::test]
+async fn test_bulk_dedupe_reconciles_all_enabled_tasks_and_defers_window_token_until_healthy() {
+    use axum::{
+        routing::{get, patch, post},
+        Json, Router,
+    };
+
+    async fn run_case(fail_task_b_mount: bool) {
+        let tmp_dir = std::env::temp_dir().join(format!(
+            "sf_bulk_dedupe_reconcile_{}_{}",
+            fail_task_b_mount,
+            Uuid::new_v4().simple()
+        ));
+        let strm_a = tmp_dir.join("strm_a");
+        let strm_b = tmp_dir.join("strm_b");
+        let mount_a = tmp_dir.join("mount_a");
+        let mount_b = tmp_dir.join("mount_b");
+        std::fs::create_dir_all(strm_a.join("ShowA")).unwrap();
+        std::fs::create_dir_all(strm_b.join("ShowB")).unwrap();
+        std::fs::create_dir_all(&mount_a).unwrap();
+        std::fs::create_dir_all(&mount_b).unwrap();
+
+        let stale_a = strm_a.join("ShowA").join("StaleA.strm");
+        let stale_b = strm_b.join("ShowB").join("StaleB.strm");
+        std::fs::write(&stale_a, "/mnt/ShowA/StaleA.mkv").unwrap();
+        std::fs::write(&stale_b, "/mnt/ShowB/StaleB.mkv").unwrap();
+
+        let db = Database::open(&tmp_dir.join("test.db")).unwrap();
+        let mut cfg = AppConfig::default();
+        if fail_task_b_mount {
+            cfg.mount_checks.push(CloudStatusRule {
+                id: "mc_broken_b".into(),
+                name: "BrokenMountB".into(),
+                enabled: true,
+                sign_file: tmp_dir
+                    .join("missing_sign_file.txt")
+                    .to_string_lossy()
+                    .to_string(),
+                sign_file_url: String::new(),
+            });
+            db.save_config(&cfg).await.unwrap();
+        }
+
+        let acc = GoogleAccount {
+            id: "acc_bulk_dedupe".into(),
+            name: "WritableBulkAcc".into(),
+            email: "bulk@test.local".into(),
+            auth_type: GoogleAuthType::OAuth,
+            client_id: "cid".into(),
+            client_secret: "csec".into(),
+            refresh_token: "rt".into(),
+            sa_private_key: String::new(),
+            sa_project_id: String::new(),
+            sa_token_uri: String::new(),
+            oauth_scopes: String::new(),
+            qps_limit: None,
+            enabled: true,
+            read_only_lock: false,
+            created_at: Utc::now(),
+        };
+        db.upsert_account(&acc).await.unwrap();
+
+        let drive_id = "drv_bulk_dedupe";
+        let drive = DriveRecord {
+            drive_id: drive_id.into(),
+            account_id: acc.id.clone(),
+            watch_account_id: String::new(),
+            pool_id: String::new(),
+            pull_concurrency_mode: "manual".into(),
+            pull_concurrency: 1,
+            pull_stream_cap: 1,
+            pull_calibrated_at: None,
+            drive_name: "BulkTeamDrive".into(),
+            remark: String::new(),
+            is_team_drive: true,
+            start_page_token: "tok_init".into(),
+            watch_channel_id: String::new(),
+            watch_resource_id: String::new(),
+            watch_expiration: None,
+            total_nodes: 0,
+            last_full_sync_at: None,
+            last_inc_sync_at: None,
+        };
+        db.upsert_drive(&drive).await.unwrap();
+
+        let mk_dir = |id: &str, pid: &str, name: &str| CloudNode {
+            id: id.into(),
+            drive_id: drive_id.into(),
+            parent_id: pid.into(),
+            name: name.into(),
+            mime_type: "application/vnd.google-apps.folder".into(),
+            is_dir: true,
+            size: 0,
+            md5_checksum: String::new(),
+            modified_time: 10,
+            shortcut_target_id: String::new(),
+            shortcut_target_mime: String::new(),
+            trashed: false,
+        };
+        let mk_file = |id: &str, pid: &str, name: &str, md5: &str| CloudNode {
+            id: id.into(),
+            drive_id: drive_id.into(),
+            parent_id: pid.into(),
+            name: name.into(),
+            mime_type: "video/x-matroska".into(),
+            is_dir: false,
+            size: 20 * 1024 * 1024,
+            md5_checksum: md5.into(),
+            modified_time: 10,
+            shortcut_target_id: String::new(),
+            shortcut_target_mime: String::new(),
+            trashed: false,
+        };
+
+        let mut initial_nodes = vec![
+            mk_dir("dir_a", drive_id, "LibA"),
+            mk_dir("show_a", "dir_a", "ShowA"),
+            mk_dir("dir_b", drive_id, "LibB"),
+            mk_dir("show_b", "dir_b", "ShowB"),
+            mk_dir("dir_dup", drive_id, "DupPool"),
+        ];
+        // 500 identical duplicate pairs trigger the bulk >=500 ops tree-rebuild path.
+        for i in 0..500 {
+            let name = format!("Dup{:03}.mkv", i);
+            let md5 = format!("md5_dup_{:03}", i);
+            initial_nodes.push(mk_file(&format!("keep_{:03}", i), "dir_dup", &name, &md5));
+            initial_nodes.push(mk_file(&format!("trash_{:03}", i), "dir_dup", &name, &md5));
+        }
+        db.replace_drive_tree(&drive, &initial_nodes).await.unwrap();
+
+        let mut task_a = make_test_meta_task(drive_id, &strm_a, &mount_a);
+        task_a.id = "task_bulk_a".into();
+        task_a.name = "BulkTaskA".into();
+        task_a.cloud_monitor_path = "/BulkTeamDrive/LibA".into();
+        task_a.cloud_monitor_folder_id = "dir_a".into();
+        task_a.download_missing_meta = false;
+
+        let mut task_b = make_test_meta_task(drive_id, &strm_b, &mount_b);
+        task_b.id = "task_bulk_b".into();
+        task_b.name = "BulkTaskB".into();
+        task_b.cloud_monitor_path = "/BulkTeamDrive/LibB".into();
+        task_b.cloud_monitor_folder_id = "dir_b".into();
+        task_b.download_missing_meta = false;
+        if fail_task_b_mount {
+            task_b.mount_check_group_id = "mc_broken_b".into();
+        }
+        db.upsert_task(&task_a).await.unwrap();
+        db.upsert_task(&task_b).await.unwrap();
+
+        let app = Router::new()
+            .route(
+                "/token",
+                post(|| async {
+                    Json(serde_json::json!({
+                        "access_token": "tok_bulk",
+                        "expires_in": 3600,
+                        "token_type": "Bearer"
+                    }))
+                }),
+            )
+            .route(
+                "/drive/v3/files/:id",
+                patch(|| async { Json(serde_json::json!({ "id": "ok", "trashed": true })) }),
+            )
+            .route(
+                "/drive/v3/changes/startPageToken",
+                get(|| async { Json(serde_json::json!({ "startPageToken": "tok_500" })) }),
+            )
+            .route(
+                "/drive/v3/files",
+                get(move || async move {
+                    Json(serde_json::json!({
+                        "files": [
+                            {
+                                "id": "dir_a",
+                                "name": "LibA",
+                                "mimeType": "application/vnd.google-apps.folder",
+                                "parents": [drive_id],
+                                "modifiedTime": "2026-01-01T00:00:00Z",
+                                "trashed": false
+                            },
+                            {
+                                "id": "show_a",
+                                "name": "ShowA",
+                                "mimeType": "application/vnd.google-apps.folder",
+                                "parents": ["dir_a"],
+                                "modifiedTime": "2026-01-01T00:00:00Z",
+                                "trashed": false
+                            },
+                            {
+                                "id": "ep_a_new",
+                                "name": "CleanA.mkv",
+                                "mimeType": "video/x-matroska",
+                                "parents": ["show_a"],
+                                "size": "20971520",
+                                "md5Checksum": "md5_a_new",
+                                "modifiedTime": "2026-01-01T00:00:00Z",
+                                "trashed": false
+                            },
+                            {
+                                "id": "dir_b",
+                                "name": "LibB",
+                                "mimeType": "application/vnd.google-apps.folder",
+                                "parents": [drive_id],
+                                "modifiedTime": "2026-01-01T00:00:00Z",
+                                "trashed": false
+                            },
+                            {
+                                "id": "show_b",
+                                "name": "ShowB",
+                                "mimeType": "application/vnd.google-apps.folder",
+                                "parents": ["dir_b"],
+                                "modifiedTime": "2026-01-01T00:00:00Z",
+                                "trashed": false
+                            },
+                            {
+                                "id": "ep_b_new",
+                                "name": "CleanB.mkv",
+                                "mimeType": "video/x-matroska",
+                                "parents": ["show_b"],
+                                "size": "20971520",
+                                "md5Checksum": "md5_b_new",
+                                "modifiedTime": "2026-01-01T00:00:00Z",
+                                "trashed": false
+                            }
+                        ]
+                    }))
+                }),
+            )
+            .route(
+                "/drive/v3/changes",
+                get(|| async {
+                    Json(serde_json::json!({
+                        "newStartPageToken": "tok_505",
+                        "changes": [{
+                            "fileId": "ep_b_win",
+                            "removed": false,
+                            "file": {
+                                "id": "ep_b_win",
+                                "name": "WindowB.mkv",
+                                "mimeType": "video/x-matroska",
+                                "parents": ["show_b"],
+                                "size": "20971520",
+                                "md5Checksum": "md5_b_win",
+                                "modifiedTime": "2026-01-01T00:01:00Z",
+                                "trashed": false
+                            }
+                        }]
+                    }))
+                }),
+            );
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let base_url = format!("http://{}", addr);
+        let srv = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let gdrive = GoogleDriveHub::new_with_base_urls("", 1000.0, &base_url, &base_url).unwrap();
+        gdrive.set_test_token_uri_override(format!("{}/token", base_url));
+        let coord = SyncCoordinator::new(db.clone(), gdrive, IntegrationDispatcher::new().unwrap());
+
+        let rep = coord
+            .reconcile_drive_duplicates(
+                drive_id,
+                &DriveDedupeOptions {
+                    dry_run: false,
+                    concurrency: 16,
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+        srv.abort();
+
+        assert_eq!(rep.identical_files_trashed, 500);
+        assert!(
+            strm_a.join("ShowA").join("CleanA.strm").exists(),
+            "healthy task A must be reconciled after bulk dedupe"
+        );
+        assert!(
+            !stale_a.exists(),
+            "stale STRM in task A must be removed during bulk dedupe reconciliation"
+        );
+
+        let drv_after = db.get_drive(drive_id).await.unwrap().unwrap();
+        if fail_task_b_mount {
+            assert_eq!(
+                drv_after.start_page_token, "tok_500",
+                "pending_window_token must stay deferred when a sibling task fails mount health"
+            );
+            assert!(
+                stale_b.exists(),
+                "unhealthy task B must not be modified when mount check fails"
+            );
+            assert!(
+                db.get_node("ep_b_win").await.unwrap().is_none(),
+                "deferred window change must not be committed to gd_nodes when task B failed"
+            );
+        } else {
+            assert_eq!(
+                drv_after.start_page_token, "tok_505",
+                "pending_window_token must commit after all enabled tasks reconcile cleanly"
+            );
+            assert!(strm_b.join("ShowB").join("CleanB.strm").exists());
+            assert!(strm_b.join("ShowB").join("WindowB.strm").exists());
+            assert!(!stale_b.exists());
+            assert!(db.get_node("ep_b_win").await.unwrap().is_some());
+        }
+
+        coord.shutdown_log_writer().await;
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+    }
+
+    run_case(false).await;
+    run_case(true).await;
 }

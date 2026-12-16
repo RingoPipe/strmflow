@@ -215,6 +215,23 @@ fn register_metric_descriptions() {
         Unit::Count,
         "Total SSE log events dropped due to broadcast channel lag"
     );
+
+    // Notification dispatch queue metrics
+    describe_gauge!(
+        "strmflow_notify_queue_depth",
+        Unit::Count,
+        "Current number of queued notifications waiting in the async notification dispatch queue"
+    );
+    describe_counter!(
+        "strmflow_notify_dropped_total",
+        Unit::Count,
+        "Total notifications dropped before delivery grouped by drop reason"
+    );
+    describe_counter!(
+        "strmflow_notify_delivery_total",
+        Unit::Count,
+        "Total queued notification jobs processed by the notification worker grouped by job kind and outcome"
+    );
 }
 
 /// Normalizes an HTTP method string to a strictly bounded label set.
@@ -523,4 +540,21 @@ pub fn record_sse_dropped_events(skipped: u64) {
     if skipped > 0 {
         counter!("strmflow_sse_dropped_events_total").increment(skipped);
     }
+}
+
+pub fn set_notify_queue_depth(depth: usize) {
+    gauge!("strmflow_notify_queue_depth").set(depth as f64);
+}
+
+pub fn record_notify_dropped(reason: &'static str) {
+    counter!("strmflow_notify_dropped_total", "reason" => reason).increment(1);
+}
+
+pub fn record_notify_delivery(job_kind: &'static str, outcome: &'static str) {
+    counter!(
+        "strmflow_notify_delivery_total",
+        "job_kind" => job_kind,
+        "outcome" => outcome
+    )
+    .increment(1);
 }

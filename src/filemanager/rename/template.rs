@@ -148,6 +148,8 @@ fn extract_release_group(stem: &str) -> String {
 }
 
 fn clean_detected_title(raw_title: &str) -> String {
+    let trimmed_raw = raw_title.trim();
+    let is_dotfile = trimmed_raw.starts_with('.') && !trimmed_raw.starts_with("..");
     let mut s = raw_title.to_string();
     if let Some(c) = leading_fansub_group_regex().captures(&s) {
         s = s[c.get(0).map(|m| m.end()).unwrap_or(0)..].to_string();
@@ -166,9 +168,15 @@ fn clean_detected_title(raw_title: &str) -> String {
             }
         }
     }
-    let cleaned = s.trim_matches(['.', ' ', '-', '_']).to_string();
+    let cleaned = if is_dotfile {
+        s.trim_start_matches([' ', '-', '_'])
+            .trim_end_matches(['.', ' ', '-', '_'])
+            .to_string()
+    } else {
+        s.trim_matches(['.', ' ', '-', '_']).to_string()
+    };
     if cleaned.is_empty() {
-        raw_title.trim().to_string()
+        trimmed_raw.to_string()
     } else {
         cleaned
     }
@@ -196,19 +204,29 @@ fn extract_media_fields(
         .field_overrides
         .get("season")
         .and_then(|v| v.trim().trim_start_matches(['S', 's']).parse::<u32>().ok());
-    let season_num = override_season.or(rule.season).or(det_season);
+    let season_num = override_season.or(det_season);
     let season = season_num.map(|s| format!("{:02}", s)).unwrap_or_default();
     let episode = det_ep
-        .map(|e| format!("{:0width$}", (e + rule.ep_offset).max(0), width = pad))
+        .map(|e| {
+            format!(
+                "{:0width$}",
+                e.saturating_add(rule.ep_offset).max(0),
+                width = pad
+            )
+        })
         .unwrap_or_default();
     let season_episode = match (season_num, det_ep) {
         (Some(s), Some(e)) => format!(
             "S{:02}E{:0width$}",
             s,
-            (e + rule.ep_offset).max(0),
+            e.saturating_add(rule.ep_offset).max(0),
             width = pad
         ),
-        (None, Some(e)) => format!("S01E{:0width$}", (e + rule.ep_offset).max(0), width = pad),
+        (None, Some(e)) => format!(
+            "S01E{:0width$}",
+            e.saturating_add(rule.ep_offset).max(0),
+            width = pad
+        ),
         _ => String::new(),
     };
     let resolution = resolution_regex()
@@ -232,7 +250,9 @@ fn extract_media_fields(
         .captures(stem)
         .map(|c| c[1].to_string())
         .unwrap_or_default();
-    let seq_num = rule.start_num + idx * rule.step.max(1);
+    let seq_num = rule
+        .start_num
+        .saturating_add(idx.saturating_mul(rule.step.max(1)));
     let index = format!("{:0width$}", seq_num, width = pad);
 
     HashMap::from([
@@ -422,5 +442,60 @@ mod tests {
         ]);
         let out = apply_template_tokens_rule("Spirited Away (2001) 1080p", ".mp4", 0, &rule);
         assert_eq!(out, "Spirited Away (2001) - 1080p.mp4");
+    }
+
+    #[test]
+    fn test_template_mode_preserves_detected_season_and_honors_override() {
+        let mut rule = base_template_rule(vec![
+            tok_field("title", "", "", false),
+            tok_field("season_episode", " - ", "", true),
+            tok_field("ext", "", "", false),
+        ]);
+        // Even if a stale caller sends episode-tab season=1, template mode keeps detected S02
+        rule.season = Some(1);
+        let kept = apply_template_tokens_rule("Show S02E05", ".mkv", 0, &rule);
+        assert_eq!(kept, "Show - S02E05.mkv");
+
+        // Explicit field_overrides["season"] overrides detected season
+        rule.field_overrides.insert("season".into(), "S03".into());
+        let overridden = apply_template_tokens_rule("Show S02E05", ".mkv", 0, &rule);
+        assert_eq!(overridden, "Show - S03E05.mkv");
+    }
+
+    #[test]
+    fn test_template_mode_saturating_arithmetic_handles_extreme_values() {
+        let mut rule = base_template_rule(vec![
+            tok_field("title", "", "", false),
+            tok_field("season_episode", " - ", "", true),
+            tok_field("index", " #", "", false),
+            tok_field("ext", "", "", false),
+        ]);
+        rule.ep_offset = i32::MAX;
+        rule.start_num = usize::MAX;
+        rule.step = usize::MAX;
+        let out = apply_template_tokens_rule("Show S01E05", ".mkv", 2, &rule);
+        assert_eq!(out, format!("Show - S01E{} #{}.mkv", i32::MAX, usize::MAX));
+
+        rule.ep_offset = i32::MIN;
+        let out_neg = apply_template_tokens_rule("Show S01E05", ".mkv", 0, &rule);
+        assert_eq!(out_neg, format!("Show - S01E00 #{}.mkv", usize::MAX));
+    }
+
+    #[test]
+    fn test_template_mode_preserves_dotfiles_and_bracketed_years() {
+        let rule = base_template_rule(vec![
+            tok_field("title", "", "", false),
+            tok_field("year", " (", ")", true),
+            tok_field("season_episode", " - ", "", true),
+            tok_field("ext", "", "", false),
+        ]);
+        assert_eq!(
+            apply_template_tokens_rule(".gitignore", "", 0, &rule),
+            ".gitignore"
+        );
+        assert_eq!(
+            apply_template_tokens_rule("Spirited Away [2001] 1080p", ".mkv", 0, &rule),
+            "Spirited Away (2001).mkv"
+        );
     }
 }

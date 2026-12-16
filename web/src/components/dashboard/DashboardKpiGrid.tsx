@@ -1,3 +1,4 @@
+import { memo } from 'react';
 import { ArrowRight, Check } from 'lucide-react';
 import type {
   AccountHealthSnapshot,
@@ -165,7 +166,7 @@ function buildAttentionItems({
   return items;
 }
 
-export function DashboardKpiGrid({
+export const DashboardKpiGrid = memo(function DashboardKpiGrid({
   overview,
   config,
   mediaData,
@@ -391,4 +392,4 @@ export function DashboardKpiGrid({
       </div>
     </section>
   );
-}
+});

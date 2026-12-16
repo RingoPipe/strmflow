@@ -32,6 +32,7 @@ export interface MediaActivityRecord {
   meta_gc_count: number;
   poster_url?: string | null;
   emby_web_url?: string | null;
+  release_summary?: string | null;
 }
 
 interface EmbyLibrarySummary {
@@ -61,6 +62,7 @@ interface EmbyPosterItem {
   has_primary_image: boolean;
   poster_url?: string | null;
   emby_web_url?: string | null;
+  release_summary?: string | null;
 }
 
 export interface DashboardMediaResp {

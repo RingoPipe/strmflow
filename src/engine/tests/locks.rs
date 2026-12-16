@@ -8,13 +8,11 @@ use std::path::Path;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
-use uuid::Uuid;
 
 #[tokio::test]
 async fn test_maintenance_lock_does_not_block_drive_lock_during_phase1_or_dedupe() {
-    let tmp_dir = std::env::temp_dir().join(format!("sf_maint_lock_{}", Uuid::new_v4()));
-    std::fs::create_dir_all(&tmp_dir).unwrap();
-    let db = Database::open(&tmp_dir.join("test.db")).unwrap();
+    let tmp_dir = tempfile::TempDir::new().unwrap();
+    let db = Database::open(&tmp_dir.path().join("test.db")).unwrap();
     let coord = SyncCoordinator::new(
         db,
         GoogleDriveHub::new("", 10.0).unwrap(),
@@ -42,15 +40,12 @@ async fn test_maintenance_lock_does_not_block_drive_lock_during_phase1_or_dedupe
 
     drop(maint_guard);
     assert!(maint_lock_2.try_lock().is_ok());
-
-    let _ = std::fs::remove_dir_all(&tmp_dir);
 }
 
 #[tokio::test]
 async fn test_incremental_lock_serializes_concurrent_syncs_without_blocking_drive_lock() {
-    let tmp_dir = std::env::temp_dir().join(format!("sf_inc_lock_{}", Uuid::new_v4()));
-    std::fs::create_dir_all(&tmp_dir).unwrap();
-    let db = Database::open(&tmp_dir.join("test.db")).unwrap();
+    let tmp_dir = tempfile::TempDir::new().unwrap();
+    let db = Database::open(&tmp_dir.path().join("test.db")).unwrap();
     let coord = SyncCoordinator::new(
         db,
         GoogleDriveHub::new("", 10.0).unwrap(),
@@ -79,18 +74,12 @@ async fn test_incremental_lock_serializes_concurrent_syncs_without_blocking_driv
 
     drop(inc_guard);
     assert!(inc_lock_2.try_lock().is_ok());
-
-    let _ = std::fs::remove_dir_all(&tmp_dir);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn test_drive_locks_mutual_exclusion_and_cross_drive_parallelism() {
-    let tmp_dir = std::env::temp_dir().join(format!(
-        "strmflow_drive_locks_test_{}",
-        Uuid::new_v4().simple()
-    ));
-    std::fs::create_dir_all(&tmp_dir).unwrap();
-    let db = Database::open(&tmp_dir.join("test.db")).unwrap();
+    let tmp_dir = tempfile::TempDir::new().unwrap();
+    let db = Database::open(&tmp_dir.path().join("test.db")).unwrap();
     let coord = SyncCoordinator::new(
         db,
         GoogleDriveHub::new("", 10.0).unwrap(),
@@ -148,8 +137,6 @@ async fn test_drive_locks_mutual_exclusion_and_cross_drive_parallelism() {
     })
     .await
     .expect("locks for distinct drives must not block each other");
-
-    let _ = std::fs::remove_dir_all(&tmp_dir);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -194,9 +181,8 @@ async fn test_strm_dir_locks_normalization_overlap_mapping_roots_and_cancellatio
         "//server/share/dir"
     );
 
-    let tmp_dir = std::env::temp_dir().join(format!("sf_strm_locks_{}", Uuid::new_v4().simple()));
-    std::fs::create_dir_all(&tmp_dir).unwrap();
-    let db = Database::open(&tmp_dir.join("test.db")).unwrap();
+    let tmp_dir = tempfile::TempDir::new().unwrap();
+    let db = Database::open(&tmp_dir.path().join("test.db")).unwrap();
     let coord = SyncCoordinator::new(
         db,
         GoogleDriveHub::new("", 10.0).unwrap(),
@@ -376,8 +362,6 @@ async fn test_strm_dir_locks_normalization_overlap_mapping_roots_and_cancellatio
         drv_res.is_err(),
         "cancelled drive_locks wait must return Err"
     );
-
-    let _ = std::fs::remove_dir_all(&tmp_dir);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

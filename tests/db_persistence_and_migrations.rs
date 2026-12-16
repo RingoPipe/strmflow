@@ -150,6 +150,7 @@ fn make_media_activity(
         meta_gc_count: 1,
         poster_url: None,
         emby_web_url: None,
+        release_summary: None,
     }
 }
 

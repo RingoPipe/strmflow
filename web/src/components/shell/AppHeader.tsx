@@ -2,18 +2,19 @@ import type React from 'react';
 import { memo, useEffect, useRef, useState } from 'react';
 import { Check, LogOut, Menu, Moon, Palette, Search, ShieldAlert, Sun } from 'lucide-react';
 import { THEME_PRESETS, getThemePreset, type ThemeId } from '../../hooks/useTheme';
-import { useOverview } from '../../stores/overviewStore';
+import { useOverviewSelector } from '../../stores/overviewStore';
 import { usePageSubTitle } from '../../stores/pageTitleStore';
 import { BrandLogo } from './BrandLogo';
 
-const HeaderStatusMetrics = memo(function HeaderStatusMetrics({
+export const HeaderStatusMetrics = memo(function HeaderStatusMetrics({
   driveCount,
   taskCount,
 }: {
   driveCount: number;
   taskCount: number;
 }) {
-  const overview = useOverview();
+  const enabledTasks = useOverviewSelector((ov) => ov?.enabled_tasks ?? 0);
+  const uptimeDisplay = useOverviewSelector((ov) => ov?.uptime_display || '-');
   return (
     <div className="hidden md:flex items-center gap-3 pr-1 text-xs leading-none text-ink-muted tabular-nums">
       <span>
@@ -23,12 +24,12 @@ const HeaderStatusMetrics = memo(function HeaderStatusMetrics({
       <span>
         任务{' '}
         <b className="font-medium text-ink-primary">
-          {overview?.enabled_tasks ?? 0}/{taskCount}
+          {enabledTasks}/{taskCount}
         </b>
       </span>
       <span aria-hidden="true" className="h-3 w-px bg-border-default" />
       <span>
-        运行 <b className="font-medium text-ink-primary">{overview?.uptime_display || '-'}</b>
+        运行 <b className="font-medium text-ink-primary">{uptimeDisplay}</b>
       </span>
     </div>
   );

@@ -38,8 +38,18 @@ pub async fn preview_batch_rename(
     };
     let items = req.items.clone();
     let rule = req.rule.clone();
+    let max_name_bytes = if req.medium == "local" {
+        Some(rules::LOCAL_MAX_FILENAME_BYTES)
+    } else {
+        None
+    };
     tokio::task::spawn_blocking(move || {
-        compute_batch_rename_preview(&items, &rule, &siblings_by_parent)
+        rules::compute_batch_rename_preview_with_limit(
+            &items,
+            &rule,
+            &siblings_by_parent,
+            max_name_bytes,
+        )
     })
     .await
     .map_err(|e| anyhow::anyhow!("批量重命名预览任务异常: {}", e))?

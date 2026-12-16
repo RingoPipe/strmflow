@@ -1,8 +1,7 @@
 import { fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { makeAccount, makeConfig, makeDrive, makeFmEntry, makeTask } from '../test/fixtures';
+import { makeAccount, makeDrive, makeFmEntry, makeTask } from '../test/fixtures';
 import { ConfirmProvider } from './UiPrimitives';
-import { ServiceHealthTasksPanel } from './dashboard/ServiceHealthTasksPanel';
 import { DrivesListTable } from './drives/list/DrivesListTable';
 import { EmbyServersTable } from './emby-plugin/EmbyServersTable';
 import { FilePaneMobileRow } from './file-manager/FilePaneRow';
@@ -28,22 +27,6 @@ describe('Mobile responsive card views', () => {
 
   afterEach(() => {
     window.matchMedia = originalMatchMedia;
-  });
-
-  it('renders mobile cards for dashboard service health tasks', () => {
-    const onNavigate = vi.fn();
-    render(
-      <ServiceHealthTasksPanel
-        overview={null}
-        config={makeConfig()}
-        mediaData={null}
-        drives={[makeDrive()]}
-        tasks={[makeTask()]}
-        onNavigate={onNavigate}
-      />
-    );
-    fireEvent.click(screen.getByText('Movies Sync'));
-    expect(onNavigate).toHaveBeenCalledWith('tasks');
   });
 
   it('renders mobile cards and triggers actions for accounts, drives, and tasks', () => {

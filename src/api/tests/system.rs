@@ -1835,6 +1835,7 @@ async fn test_dashboard_media_include_emby_false_skips_emby_fanout() {
                 meta_gc_count: 0,
                 poster_url: None,
                 emby_web_url: None,
+                release_summary: None,
             },
             MediaActivityRecord {
                 id: 0,
@@ -1850,6 +1851,7 @@ async fn test_dashboard_media_include_emby_false_skips_emby_fanout() {
                 meta_gc_count: 1,
                 poster_url: None,
                 emby_web_url: None,
+                release_summary: None,
             },
         ])
         .unwrap();

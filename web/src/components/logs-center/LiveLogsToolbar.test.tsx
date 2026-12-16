@@ -231,4 +231,123 @@ describe('LiveLogsToolbar', () => {
     );
     expect(screen.getByRole('button', { name: /CLI: quiet/ })).toBeDisabled();
   });
+
+  it('opens the mobile overflow menu, invokes actions, preserves focus ring and highlight styles, and passes axe', async () => {
+    const user = userEvent.setup();
+    const { container, onCopyVisible, onExportLogs, onClearBuffer } = renderToolbar({ count: 12 });
+
+    const trigger = screen.getByRole('button', { name: '更多日志操作' });
+    expect(trigger).toHaveClass('max-lg:h-11', 'max-lg:w-11', 'lg:h-8', 'lg:w-8');
+
+    await user.click(trigger);
+
+    const menu = screen.getByRole('menu');
+    const copyItem = screen.getByRole('menuitem', { name: '复制可见日志' });
+    const exportItem = screen.getByRole('menuitem', { name: '导出 .log' });
+    const clearItem = screen.getByRole('menuitem', { name: '清空缓冲' });
+
+    for (const item of [copyItem, exportItem, clearItem]) {
+      expect(item).not.toHaveClass('outline-none');
+      expect(item).toHaveClass('max-lg:min-h-[44px]');
+    }
+    expect(copyItem).toHaveClass(
+      'data-[highlighted]:bg-surface-info',
+      'data-[highlighted]:text-ink-info'
+    );
+    expect(exportItem).toHaveClass(
+      'data-[highlighted]:bg-surface-info',
+      'data-[highlighted]:text-ink-info'
+    );
+    expect(clearItem).toHaveClass(
+      'data-[highlighted]:bg-surface-danger',
+      'focus-visible:outline-focus-ring-danger'
+    );
+
+    const toolbarAxe = await axe.run(container, {
+      rules: { 'color-contrast': { enabled: false } },
+    });
+    expect(toolbarAxe.violations).toEqual([]);
+
+    const menuAxe = await axe.run(menu, {
+      rules: { 'color-contrast': { enabled: false } },
+    });
+    expect(menuAxe.violations).toEqual([]);
+
+    await user.click(copyItem);
+    expect(onCopyVisible).toHaveBeenCalledTimes(1);
+
+    await user.click(trigger);
+    await user.click(screen.getByRole('menuitem', { name: '导出 .log' }));
+    expect(onExportLogs).toHaveBeenCalledTimes(1);
+
+    await user.click(trigger);
+    await user.click(screen.getByRole('menuitem', { name: '清空缓冲' }));
+    expect(onClearBuffer).toHaveBeenCalledTimes(1);
+  });
+
+  it('disables copy and export items in the mobile overflow menu when count is 0 while keeping clear buffer enabled', async () => {
+    const user = userEvent.setup();
+    const { onCopyVisible, onExportLogs, onClearBuffer } = renderToolbar({ count: 0 });
+
+    await user.click(screen.getByRole('button', { name: '更多日志操作' }));
+
+    const copyItem = screen.getByRole('menuitem', { name: '复制可见日志' });
+    const exportItem = screen.getByRole('menuitem', { name: '导出 .log' });
+    const clearItem = screen.getByRole('menuitem', { name: '清空缓冲' });
+
+    expect(copyItem).toHaveAttribute('aria-disabled', 'true');
+    expect(copyItem).toHaveClass('data-[disabled]:opacity-40');
+    expect(exportItem).toHaveAttribute('aria-disabled', 'true');
+    expect(exportItem).toHaveClass('data-[disabled]:opacity-40');
+
+    await user.click(copyItem);
+    await user.click(exportItem);
+    expect(onCopyVisible).not.toHaveBeenCalled();
+    expect(onExportLogs).not.toHaveBeenCalled();
+
+    await user.click(clearItem);
+    expect(onClearBuffer).toHaveBeenCalledTimes(1);
+  });
+
+  it('applies flex-wrap to Row 1 groups during disconnected SSE states and 44px mobile touch target classes to toolbar controls', () => {
+    renderToolbar({
+      newestFirst: false,
+      autoScrollLock: true,
+      paused: true,
+      pausedDelta: 3,
+      sseStatus: 'disconnected',
+      onReconnect: vi.fn(),
+      logLevelStatus: { configured_level: 'debug', effective_level: 'debug', overridden: false },
+      onChangeRuntimeLogLevel: vi.fn(),
+    });
+
+    const heading = screen.getByRole('heading', { level: 2, name: '运行日志' });
+    expect(heading.parentElement).toHaveClass('flex-wrap');
+
+    const reconnectBtn = screen.getByRole('button', { name: /重新连接/ });
+    expect(reconnectBtn.parentElement).toHaveClass('flex-wrap');
+    expect(reconnectBtn).toHaveClass('lg:h-8', 'max-lg:min-h-[44px]', 'max-lg:min-w-[44px]');
+
+    const sortBtn = screen.getByRole('button', { name: /最早在前/ });
+    expect(sortBtn.parentElement).toHaveClass('flex-wrap');
+    expect(sortBtn).toHaveClass('lg:h-8', 'max-lg:min-h-[44px]', 'max-lg:min-w-[44px]');
+
+    const lockBtn = screen.getByRole('button', { name: /锁定滚动/ });
+    expect(lockBtn).toHaveClass('lg:h-8', 'max-lg:min-h-[44px]', 'max-lg:min-w-[44px]');
+
+    const pauseBtn = screen.getByRole('button', { name: /继续/ });
+    expect(pauseBtn).toHaveClass('lg:h-8', 'max-lg:min-h-[44px]', 'max-lg:min-w-[44px]');
+
+    const debugBtn = screen.getByRole('button', { name: /Debug 已开/ });
+    expect(debugBtn).toHaveClass('lg:h-8', 'max-lg:min-h-[44px]', 'max-lg:min-w-[44px]');
+
+    const levelSelect = screen.getByLabelText('按日志级别筛选');
+    expect(levelSelect).toHaveClass('lg:h-8', 'max-lg:min-h-[44px]');
+
+    const searchInput = screen.getByLabelText('筛选模块或关键字');
+    expect(searchInput.parentElement).toHaveClass(
+      'lg:[&_input]:h-8',
+      '[&_input]:max-lg:min-h-[44px]'
+    );
+  });
 });

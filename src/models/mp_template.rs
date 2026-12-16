@@ -406,6 +406,72 @@ pub fn parse_media_specs_with_templates(
     }
 }
 
+/// Builds a concise, deduplicated release/spec summary for a dashboard media activity row.
+/// Uses configured MoviePilot/NEO rename templates first, then falls back to built-in regex
+/// extraction so users without MP templates still get clean release summaries.
+pub fn build_activity_release_summary(
+    rec: &super::media::MediaActivityRecord,
+    movie_template: &str,
+    tv_template: &str,
+) -> Option<String> {
+    if rec.action == "folder_deleted" {
+        return None;
+    }
+    let source_name = if !rec.file_name.trim().is_empty() {
+        rec.file_name.as_str()
+    } else if !rec.rel_path.trim().is_empty() {
+        rec.rel_path.as_str()
+    } else {
+        return None;
+    };
+
+    let ep_low = rec.episode_label.to_ascii_lowercase();
+    let media_kind = if rec
+        .episode_label
+        .as_bytes()
+        .windows(2)
+        .any(|w| w[0].eq_ignore_ascii_case(&b's') && w[1].is_ascii_digit())
+    {
+        "episode"
+    } else {
+        "movie"
+    };
+
+    let parsed =
+        parse_media_specs_with_templates(source_name, media_kind, movie_template, tv_template);
+    let specs = parsed.specs;
+
+    let mut parts: Vec<String> = Vec::new();
+    let mut push_unique = |val: &str| {
+        let trimmed = val.trim();
+        if trimmed.is_empty() {
+            return;
+        }
+        if !parts.iter().any(|p| p.eq_ignore_ascii_case(trimmed)) {
+            parts.push(trimmed.to_string());
+        }
+    };
+
+    if !specs.resolution.is_empty() && !ep_low.contains(&specs.resolution.to_ascii_lowercase()) {
+        push_unique(&specs.resolution);
+    }
+    push_unique(&specs.source);
+    push_unique(&specs.video_codec);
+    if !specs.hdr_range.is_empty() {
+        push_unique(&specs.hdr_range);
+    } else if !specs.bit_depth.is_empty() {
+        push_unique(&specs.bit_depth);
+    }
+    push_unique(&specs.language);
+    push_unique(&specs.release_group);
+
+    if parts.is_empty() {
+        None
+    } else {
+        Some(parts.join(" · "))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -478,5 +544,66 @@ mod tests {
         assert_eq!(res.specs.resolution, "1080p");
         assert_eq!(res.specs.source, "WEB-DL");
         assert_eq!(res.specs.release_group, "LINETV");
+    }
+
+    #[test]
+    fn test_build_activity_release_summary_uses_mp_template_and_graceful_fallback() {
+        let make_rec =
+            |action: &str, ep: &str, fname: &str| super::super::media::MediaActivityRecord {
+                id: 1,
+                created_at: "2026-12-16T07:00:00Z".into(),
+                task_id: "t-1".into(),
+                task_name: "新番连载2".into(),
+                action: action.into(),
+                media_title: "学生会也有洞!".into(),
+                episode_label: ep.into(),
+                file_name: fname.into(),
+                rel_path: format!("新番连载2/{}", fname),
+                file_size: 300_000_000,
+                meta_gc_count: 0,
+                poster_url: None,
+                emby_web_url: None,
+                release_summary: None,
+            };
+
+        // 1. MP template configured: skips duplicate 1080p already in episode_label
+        let rec_mp = make_rec(
+            "added",
+            "S01E10 · 1080p",
+            "学生会也有洞! S01E10 1080p.简繁内封.桜都字幕组.mkv",
+        );
+        assert_eq!(
+            build_activity_release_summary(&rec_mp, P_SERVER_MOVIE_TPL, P_SERVER_TV_TPL).as_deref(),
+            Some("简繁内封 · 桜都字幕组")
+        );
+
+        // 2. Unconfigured MP templates: falls back to built-in regex parser
+        let rec_fallback = make_rec(
+            "added",
+            "S01E10 · 1080p",
+            "FX战士久留美 S01E10 1080p.WEB-DL.Crunchyroll.mkv",
+        );
+        assert_eq!(
+            build_activity_release_summary(&rec_fallback, "", "").as_deref(),
+            Some("WEB-DL · Crunchyroll")
+        );
+
+        // 3. Movie without resolution in episode_label includes resolution in summary
+        let rec_movie = make_rec("added", "", "Dune (2024) 2160p.REMUX.DV.WiKi.mkv");
+        assert_eq!(
+            build_activity_release_summary(&rec_movie, "", "").as_deref(),
+            Some("2160p · REMUX · DoVi · WiKi")
+        );
+
+        // 4. Folder deletion returns None so directory name stays intact
+        let rec_folder = make_rec("folder_deleted", "", "Season 7");
+        assert_eq!(
+            build_activity_release_summary(&rec_folder, P_SERVER_MOVIE_TPL, P_SERVER_TV_TPL),
+            None
+        );
+
+        // 5. Plain filename without recognizable specs returns None for frontend dedup fallback
+        let rec_plain = make_rec("added", "", "extras.mkv");
+        assert_eq!(build_activity_release_summary(&rec_plain, "", ""), None);
     }
 }

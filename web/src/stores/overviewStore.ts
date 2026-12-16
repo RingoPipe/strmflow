@@ -14,7 +14,8 @@ function emit() {
 
 function serializeOverview(ov: OverviewResp | null): string {
   if (!ov) return '';
-  return JSON.stringify(ov);
+  const { uptime_seconds: _uptimeSeconds, ...rest } = ov;
+  return JSON.stringify(rest);
 }
 
 export function setOverviewSnapshot(next: OverviewResp | null): void {
@@ -49,4 +50,21 @@ function subscribe(listener: () => void) {
 
 export function useOverview(): OverviewResp | null {
   return useSyncExternalStore(subscribe, getOverviewSnapshot, getOverviewSnapshot);
+}
+
+export type OverviewPrimitive = string | number | boolean | null | undefined;
+
+/**
+ * Subscribe to a primitive slice of the overview store.
+ *
+ * `useSyncExternalStore` compares snapshots with `Object.is`, so `T` is
+ * constrained to primitives to prevent callers from returning fresh objects or
+ * arrays that would trigger infinite re-renders. For multiple fields, prefer
+ * separate primitive selectors or `useOverview()`.
+ */
+export function useOverviewSelector<T extends OverviewPrimitive>(
+  selector: (ov: OverviewResp | null) => T
+): T {
+  const getSelectedSnapshot = () => selector(overviewSnapshot);
+  return useSyncExternalStore(subscribe, getSelectedSnapshot, getSelectedSnapshot);
 }

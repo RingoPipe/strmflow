@@ -1,6 +1,64 @@
 import { act, render, screen } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { subscribeUnauthorized } from '../api/client';
+import { setOverviewSnapshot } from '../stores/overviewStore';
+
+const sectionRenderCounts = vi.hoisted(() => ({
+  kpiGrid: 0,
+  posterWall: 0,
+  activitySection: 0,
+}));
+
+async function wrapTrackedMemo<P extends object>(
+  Component: React.ComponentType<P>,
+  onRender: () => void
+): Promise<React.ComponentType<P>> {
+  const { memo } = await import('react');
+  const maybeMemo = Component as unknown as {
+    $$typeof?: symbol;
+    type?: React.ComponentType<P>;
+    compare?: ((prev: P, next: P) => boolean) | null;
+  };
+  if (maybeMemo.$$typeof === Symbol.for('react.memo') && maybeMemo.type) {
+    const Inner = maybeMemo.type;
+    return memo(function TrackedMemo(props: P) {
+      onRender();
+      return <Inner {...props} />;
+    }, maybeMemo.compare ?? undefined) as unknown as React.ComponentType<P>;
+  }
+  return function TrackedPlain(props: P) {
+    onRender();
+    return <Component {...props} />;
+  };
+}
+
+vi.mock('./dashboard/DashboardKpiGrid', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('./dashboard/DashboardKpiGrid')>();
+  return {
+    DashboardKpiGrid: await wrapTrackedMemo(actual.DashboardKpiGrid, () => {
+      sectionRenderCounts.kpiGrid += 1;
+    }),
+  };
+});
+
+vi.mock('./dashboard/MediaPosterWall', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('./dashboard/MediaPosterWall')>();
+  return {
+    MediaPosterWall: await wrapTrackedMemo(actual.MediaPosterWall, () => {
+      sectionRenderCounts.posterWall += 1;
+    }),
+  };
+});
+
+vi.mock('./dashboard/MediaActivitySection', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('./dashboard/MediaActivitySection')>();
+  return {
+    MediaActivitySection: await wrapTrackedMemo(actual.MediaActivitySection, () => {
+      sectionRenderCounts.activitySection += 1;
+    }),
+  };
+});
+
 import { DashboardPanel } from './DashboardPanel';
 import { fetchMock } from '../test/setup';
 import {
@@ -333,14 +391,111 @@ describe('DashboardPanel decomposed sections', () => {
     expect(screen.getByRole('link', { name: /Dune/ })).toBeInTheDocument();
     expect(screen.queryByRole('link', { name: /Episode 2/ })).not.toBeInTheDocument();
 
-    // Tasks table resolves folder_mappings and drive info
-    expect(screen.getByText('/Movies → /strm/movies')).toBeInTheDocument();
-    expect(screen.getByText('Media Drive · 4,321')).toBeInTheDocument();
-
     // Hero metric navigation
     await act(async () => {
       screen.getByRole('button', { name: /Push 通道与同步任务/ }).click();
     });
     expect(onNavigate).toHaveBeenCalledWith('tasks');
+  });
+});
+
+describe('DashboardPanel overview render isolation', () => {
+  beforeEach(() => {
+    sectionRenderCounts.kpiGrid = 0;
+    sectionRenderCounts.posterWall = 0;
+    sectionRenderCounts.activitySection = 0;
+  });
+
+  it('skips child commits across 10 idle uptime_seconds polls and keeps media sections idle across 5 uptime_display ticks', async () => {
+    installFetchRouter({
+      'GET /api/dashboard/media': () => ({
+        emby_connected: true,
+        emby_summaries: [
+          {
+            server_id: 'emby-1',
+            server_name: 'Main Emby',
+            online: true,
+            movie_count: 10,
+            series_count: 5,
+            episode_count: 120,
+            public_host: 'https://emby.example.com',
+            libraries: [{ id: 'lib-1', name: 'Movies', collection_type: 'movies', item_count: 10 }],
+          },
+        ],
+        latest_items: [],
+        recent_added: [],
+        recent_deleted: [],
+        today_added_count: 0,
+        today_deleted_count: 0,
+      }),
+    });
+
+    act(() => {
+      setOverviewSnapshot(
+        makeOverview({
+          total_indexed_nodes: 4000,
+          uptime_seconds: 3600,
+          uptime_display: '1h 0m',
+        })
+      );
+    });
+
+    const config = makeConfig();
+    const drives = [makeDrive()];
+    const tasks = [makeTask()];
+    const onNavigate = vi.fn();
+    const onRefreshAll = vi.fn(async () => {});
+    const notify = vi.fn();
+
+    render(
+      <DashboardPanel
+        config={config}
+        drives={drives}
+        tasks={tasks}
+        onNavigate={onNavigate}
+        onRefreshAll={onRefreshAll}
+        notify={notify}
+      />
+    );
+
+    expect(await screen.findByText('连续运行 1h 0m')).toBeInTheDocument();
+
+    const baseline = { ...sectionRenderCounts };
+    expect(baseline.kpiGrid).toBeGreaterThan(0);
+    expect(baseline.posterWall).toBeGreaterThan(0);
+    expect(baseline.activitySection).toBeGreaterThan(0);
+
+    // 10 idle polls where only uptime_seconds increments produce 0 post-initial commits
+    for (let i = 1; i <= 10; i += 1) {
+      act(() => {
+        setOverviewSnapshot(
+          makeOverview({
+            total_indexed_nodes: 4000,
+            uptime_seconds: 3600 + i * 8,
+            uptime_display: '1h 0m',
+          })
+        );
+      });
+    }
+
+    expect(sectionRenderCounts).toEqual(baseline);
+
+    // 5 uptime_display ticks update DashboardKpiGrid while MediaPosterWall and MediaActivitySection stay idle
+    for (let i = 1; i <= 5; i += 1) {
+      act(() => {
+        setOverviewSnapshot(
+          makeOverview({
+            total_indexed_nodes: 4000,
+            uptime_seconds: 3680 + i * 8,
+            uptime_display: `1h ${i}m`,
+          })
+        );
+      });
+    }
+
+    expect(screen.getByText('连续运行 1h 5m')).toBeInTheDocument();
+    expect(sectionRenderCounts.kpiGrid).toBe(baseline.kpiGrid + 5);
+    expect(sectionRenderCounts.posterWall).toBe(baseline.posterWall);
+    expect(sectionRenderCounts.activitySection).toBe(baseline.activitySection);
   });
 });

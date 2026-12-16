@@ -6,9 +6,10 @@ pub(in crate::gdrive) use runtime::ShardedPullRuntime;
 pub(in crate::gdrive) use shard::ShardPullOutcome;
 pub use shard::{PooledPullPlan, PooledPullResult, TimeShard};
 
+use super::pool::{PoolBeginOutcome, MAX_RATE_LIMIT_FAILOVER_HITS};
 use super::{
     count_distinct_projects, hard_tree_stream_cap, recommended_tree_stream_cap,
-    ControlledJsonOutcome, GoogleDriveHub, RampUpCalibrator, RequestAbortCtx,
+    ControlledJsonOutcome, GoogleDriveHub, PoolErrorKind, RampUpCalibrator, RequestAbortCtx,
 };
 use crate::models::{CloudNode, GoogleAccount, PoolScheduleStrategy};
 use anyhow::{anyhow, bail, Result};
@@ -203,7 +204,7 @@ impl GoogleDriveHub {
             }
         }
 
-        let (start_token, probe_acc) = self
+        let Some((start_token, probe_acc)) = self
             .probe_start_page_token_pooled(
                 primary_acc,
                 &active_pool,
@@ -212,8 +213,12 @@ impl GoogleDriveHub {
                 cooldown_base_secs,
                 drive_id,
                 is_team_drive,
+                control.as_deref(),
             )
-            .await?;
+            .await?
+        else {
+            return Ok(None);
+        };
 
         let Some((lo, shards)) = self
             .init_sharded_pull_shards(
@@ -222,8 +227,9 @@ impl GoogleDriveHub {
                 is_team_drive,
                 plan.calibrate,
                 effective_initial,
+                cooldown_base_secs,
             )
-            .await
+            .await?
         else {
             return self
                 .pull_single_stream_fallback(
@@ -311,22 +317,52 @@ impl GoogleDriveHub {
         cooldown_base_secs: u64,
         drive_id: &str,
         is_team_drive: bool,
-    ) -> Result<(String, GoogleAccount)> {
+        control: Option<&crate::job_control::JobControl>,
+    ) -> Result<Option<(String, GoogleAccount)>> {
         let mut tried_probe_ids = HashSet::new();
         let mut last_probe_err: Option<anyhow::Error> = None;
+        let mut rate_limit_hits = 0usize;
+        let mut cooldown_waits = 0usize;
+        let mut attempts = 0usize;
+        let mut hit_all_cooling = false;
         let max_probe_attempts = active_pool.len().clamp(1, 8);
+        let abort_ctx = RequestAbortCtx::from_control(control);
 
-        for _ in 0..max_probe_attempts {
-            let Some((idx, call_guard)) = self.select_and_begin_from_pool(
+        while attempts < max_probe_attempts {
+            if abort_ctx.check_aborted().is_some() {
+                return Ok(None);
+            }
+            let (idx, call_guard) = match self.select_and_begin_from_pool(
                 pool_key,
                 strategy,
                 active_pool,
                 drive_id,
                 &tried_probe_ids,
                 false,
-            ) else {
-                break;
+            ) {
+                PoolBeginOutcome::Ready(idx, call_guard) => (idx, call_guard),
+                PoolBeginOutcome::AllCooling { earliest_until } => {
+                    let remaining = earliest_until.saturating_duration_since(Instant::now());
+                    if cooldown_waits == 0 && remaining <= self.max_pool_cooldown_wait() {
+                        cooldown_waits += 1;
+                        if abort_ctx
+                            .sleep_until_interruptible(earliest_until)
+                            .await
+                            .is_some()
+                        {
+                            return Ok(None);
+                        }
+                        continue;
+                    }
+                    hit_all_cooling = true;
+                    if last_probe_err.is_none() {
+                        last_probe_err = Some(Self::format_all_cooling_error(remaining));
+                    }
+                    break;
+                }
+                PoolBeginOutcome::Unavailable => break,
             };
+            attempts += 1;
             let cand = &active_pool[idx];
             tried_probe_ids.insert(cand.id.clone());
             match self
@@ -335,7 +371,7 @@ impl GoogleDriveHub {
             {
                 Ok(tok) => {
                     call_guard.mark_success();
-                    return Ok((tok, cand.clone()));
+                    return Ok(Some((tok, cand.clone())));
                 }
                 Err(e) => {
                     let msg = e.to_string();
@@ -343,15 +379,25 @@ impl GoogleDriveHub {
                     call_guard.mark_error();
                     self.record_pool_error(&cand.id, drive_id, kind, cooldown_base_secs, &msg);
                     last_probe_err = Some(e);
+                    if kind == PoolErrorKind::RateLimited {
+                        rate_limit_hits += 1;
+                        if rate_limit_hits >= MAX_RATE_LIMIT_FAILOVER_HITS {
+                            break;
+                        }
+                    }
                 }
             }
         }
 
-        if !tried_probe_ids.contains(&primary_acc.id) {
+        if !hit_all_cooling
+            && rate_limit_hits < MAX_RATE_LIMIT_FAILOVER_HITS
+            && !tried_probe_ids.contains(&primary_acc.id)
+            && !self.is_account_cooling(&primary_acc.id)
+        {
             let tok = self
                 .get_start_page_token(primary_acc, drive_id, is_team_drive)
                 .await?;
-            return Ok((tok, primary_acc.clone()));
+            return Ok(Some((tok, primary_acc.clone())));
         }
         Err(last_probe_err.unwrap_or_else(|| {
             anyhow!("号池内暂无可用账号获取 startPageToken，请检查账号授权状态")
@@ -365,17 +411,50 @@ impl GoogleDriveHub {
         is_team_drive: bool,
         calibrate: bool,
         effective_initial: usize,
-    ) -> Option<(i64, Vec<TimeShard>)> {
-        let min_ts = self
+        cooldown_base_secs: u64,
+    ) -> Result<Option<(i64, Vec<TimeShard>)>> {
+        let min_ts = match self
             .probe_drive_modified_time(probe_acc, drive_id, is_team_drive, true)
             .await
-            .ok()
-            .flatten()?;
-        let max_ts = self
+        {
+            Ok(Some(ts)) => ts,
+            Ok(None) => return Ok(None),
+            Err(e) => {
+                let msg = e.to_string();
+                if Self::classify_error(&msg) == PoolErrorKind::RateLimited {
+                    self.record_pool_error(
+                        &probe_acc.id,
+                        drive_id,
+                        PoolErrorKind::RateLimited,
+                        cooldown_base_secs,
+                        &msg,
+                    );
+                    return Err(e);
+                }
+                return Ok(None);
+            }
+        };
+        let max_ts = match self
             .probe_drive_modified_time(probe_acc, drive_id, is_team_drive, false)
             .await
-            .ok()
-            .flatten()?;
+        {
+            Ok(Some(ts)) => ts,
+            Ok(None) => return Ok(None),
+            Err(e) => {
+                let msg = e.to_string();
+                if Self::classify_error(&msg) == PoolErrorKind::RateLimited {
+                    self.record_pool_error(
+                        &probe_acc.id,
+                        drive_id,
+                        PoolErrorKind::RateLimited,
+                        cooldown_base_secs,
+                        &msg,
+                    );
+                    return Err(e);
+                }
+                return Ok(None);
+            }
+        };
         let init_shard_count = if calibrate {
             (effective_initial * 3).clamp(6, 64)
         } else {
@@ -383,8 +462,8 @@ impl GoogleDriveHub {
         };
         let shards = Self::build_time_shards(min_ts, max_ts, init_shard_count);
         if shards.len() <= 1 {
-            return None;
+            return Ok(None);
         }
-        Some((min_ts, shards))
+        Ok(Some((min_ts, shards)))
     }
 }

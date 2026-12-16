@@ -53,6 +53,7 @@ use tokio::sync::{broadcast, Semaphore};
 
 pub const DEFAULT_WORKFLOW_EXECUTION_CONCURRENCY: usize = 16;
 pub(super) const INCREMENTAL_DELETE_WINDOW: Duration = Duration::from_secs(15 * 60);
+pub(super) const MAX_CONSECUTIVE_TOKEN_DEFERRALS: usize = 3;
 type RecentTaskDeletesMap = HashMap<String, VecDeque<(Instant, usize)>>;
 
 /// Callback injected at startup (e.g. from `main.rs`) to forward internal engine events
@@ -78,12 +79,14 @@ pub struct SyncCoordinator {
     log_dir_warning_emitted: Arc<AtomicBool>,
     log_filter_reloader: Arc<Mutex<Option<LogFilterReloader>>>,
     log_level_override: Option<String>,
+    block_default_log_dir: bool,
     pub started_at: Instant,
     drive_locks: Arc<Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>>,
     drive_maintenance_locks: Arc<Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>>,
     drive_incremental_locks: Arc<Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>>,
     recent_task_deletes: Arc<Mutex<RecentTaskDeletesMap>>,
     recent_emby_deletes: Arc<Mutex<RecentTaskDeletesMap>>,
+    consecutive_token_deferrals: Arc<Mutex<HashMap<String, (String, usize)>>>,
     strm_dir_locks: StrmDirLockManager,
     active_jobs: Arc<Mutex<ActiveJobsState>>,
     in_flight_approvals: Arc<Mutex<HashSet<String>>>,
@@ -113,7 +116,14 @@ pub async fn wait_for_shutdown(rx: &mut tokio::sync::watch::Receiver<bool>) {
 impl SyncCoordinator {
     pub fn new(db: Database, gdrive: GoogleDriveHub, dispatcher: IntegrationDispatcher) -> Self {
         let (log_tx, _) = broadcast::channel(512);
-        let initial_logging = db.load_config().map(|c| c.logging).unwrap_or_default();
+        #[cfg_attr(not(test), allow(unused_mut))]
+        let mut initial_logging = db.load_config().map(|c| c.logging).unwrap_or_default();
+        // Prevent parallel unit tests from contending on the shared workspace `./logs`
+        // directory while preserving explicit TempDir log_dir configurations.
+        #[cfg(test)]
+        if initial_logging.log_dir == "./logs" {
+            initial_logging.log_save_enabled = false;
+        }
         let log_writer = AsyncLogWriter::spawn(LOG_WRITER_CHANNEL_CAPACITY);
         let (default_shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
         let coord = Self {
@@ -132,12 +142,14 @@ impl SyncCoordinator {
             log_dir_warning_emitted: Arc::new(AtomicBool::new(false)),
             log_filter_reloader: Arc::new(Mutex::new(None)),
             log_level_override: None,
+            block_default_log_dir: cfg!(test),
             started_at: Instant::now(),
             drive_locks: Arc::new(Mutex::new(HashMap::new())),
             drive_maintenance_locks: Arc::new(Mutex::new(HashMap::new())),
             drive_incremental_locks: Arc::new(Mutex::new(HashMap::new())),
             recent_task_deletes: Arc::new(Mutex::new(HashMap::new())),
             recent_emby_deletes: Arc::new(Mutex::new(HashMap::new())),
+            consecutive_token_deferrals: Arc::new(Mutex::new(HashMap::new())),
             strm_dir_locks: StrmDirLockManager::new(),
             active_jobs: Arc::new(Mutex::new(ActiveJobsState::default())),
             in_flight_approvals: Arc::new(Mutex::new(HashSet::new())),
@@ -157,6 +169,7 @@ impl SyncCoordinator {
 
     pub fn with_shutdown_rx(mut self, shutdown_rx: tokio::sync::watch::Receiver<bool>) -> Self {
         self._default_shutdown_tx = None;
+        self.dispatcher.set_shutdown_rx(shutdown_rx.clone());
         self.shutdown_rx = shutdown_rx;
         self
     }
@@ -254,6 +267,36 @@ impl SyncCoordinator {
         } else {
             None
         }
+    }
+
+    pub(super) fn consecutive_token_deferral_count(
+        &self,
+        drive_id: &str,
+        base_token: &str,
+    ) -> usize {
+        let map = self.consecutive_token_deferrals.lock();
+        match map.get(drive_id) {
+            Some((tok, count)) if tok == base_token => *count,
+            _ => 0,
+        }
+    }
+
+    pub(super) fn record_token_deferral(&self, drive_id: &str, base_token: &str) -> usize {
+        let mut map = self.consecutive_token_deferrals.lock();
+        match map.get_mut(drive_id) {
+            Some((tok, count)) if tok == base_token => {
+                *count = count.saturating_add(1);
+                *count
+            }
+            _ => {
+                map.insert(drive_id.to_string(), (base_token.to_string(), 1));
+                1
+            }
+        }
+    }
+
+    pub(super) fn clear_token_deferral(&self, drive_id: &str) {
+        self.consecutive_token_deferrals.lock().remove(drive_id);
     }
 }
 
