@@ -1559,6 +1559,410 @@ async fn test_scoped_dedupe_loads_only_target_subtree_from_50k_drive() {
     );
 }
 
+#[tokio::test(flavor = "current_thread")]
+async fn test_dedupe_dry_run_50k_tree_does_not_starve_async_heartbeat() {
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+    let _tmp_dir_guard = tempfile::TempDir::new().unwrap();
+    let tmp_dir = _tmp_dir_guard.path().to_path_buf();
+    let db = Database::open(&tmp_dir.join("test.db")).unwrap();
+    let gdrive = GoogleDriveHub::new("", 4.0).unwrap();
+    let dispatcher = IntegrationDispatcher::new().unwrap();
+    let coord = SyncCoordinator::new(db.clone(), gdrive, dispatcher);
+
+    let acc = GoogleAccount {
+        id: "acc_hb".into(),
+        name: "ReadOnlyHb".into(),
+        email: "rohb@test.local".into(),
+        auth_type: GoogleAuthType::OAuth,
+        client_id: "cid".into(),
+        client_secret: "csec".into(),
+        refresh_token: "rt".into(),
+        sa_private_key: String::new(),
+        sa_project_id: String::new(),
+        sa_token_uri: String::new(),
+        oauth_scopes: String::new(),
+        qps_limit: None,
+        enabled: true,
+        read_only_lock: true,
+        created_at: Utc::now(),
+    };
+    let drive = DriveRecord {
+        drive_id: "drv_hb".into(),
+        account_id: "acc_hb".into(),
+        watch_account_id: String::new(),
+        pool_id: String::new(),
+        pull_concurrency_mode: "auto".into(),
+        pull_concurrency: 0,
+        pull_stream_cap: 0,
+        pull_calibrated_at: None,
+        drive_name: "HeartbeatDrive".into(),
+        remark: String::new(),
+        is_team_drive: true,
+        start_page_token: "100".into(),
+        watch_channel_id: String::new(),
+        watch_resource_id: String::new(),
+        watch_expiration: None,
+        total_nodes: 0,
+        last_full_sync_at: None,
+        last_inc_sync_at: None,
+    };
+
+    let mk_dir = |id: String, pid: String, name: String| CloudNode {
+        id,
+        drive_id: "drv_hb".into(),
+        parent_id: pid,
+        name,
+        mime_type: "application/vnd.google-apps.folder".into(),
+        is_dir: true,
+        size: 0,
+        md5_checksum: String::new(),
+        modified_time: 100,
+        shortcut_target_id: String::new(),
+        shortcut_target_mime: String::new(),
+        trashed: false,
+    };
+    let mk_file = |id: String, pid: String, name: String, size: i64, md5: &str| CloudNode {
+        id,
+        drive_id: "drv_hb".into(),
+        parent_id: pid,
+        name,
+        mime_type: "video/x-matroska".into(),
+        is_dir: false,
+        size,
+        md5_checksum: md5.into(),
+        modified_time: 100,
+        shortcut_target_id: String::new(),
+        shortcut_target_mime: String::new(),
+        trashed: false,
+    };
+
+    let mut nodes = Vec::with_capacity(50_600);
+    nodes.push(mk_dir(
+        "drv_hb".into(),
+        String::new(),
+        "HeartbeatDrive".into(),
+    ));
+    nodes.push(mk_dir("d_root".into(), "drv_hb".into(), "Library".into()));
+    let groups = 100usize;
+    let unique_files_per_group = 496usize;
+    for g in 0..groups {
+        let dir_a = format!("grp_{g}_a");
+        let dir_b = format!("grp_{g}_b");
+        let dir_name = format!("Show_{g:03}");
+        nodes.push(mk_dir(dir_a.clone(), "d_root".into(), dir_name.clone()));
+        nodes.push(mk_dir(dir_b.clone(), "d_root".into(), dir_name));
+        nodes.push(mk_dir(
+            format!("empty_{g}"),
+            dir_a.clone(),
+            "EmptySub".into(),
+        ));
+        nodes.push(mk_file(
+            format!("dup_{g}_a"),
+            dir_a.clone(),
+            "episode_dup.mkv".into(),
+            4096,
+            "md5_same",
+        ));
+        nodes.push(mk_file(
+            format!("dup_{g}_b"),
+            dir_b.clone(),
+            "episode_dup.mkv".into(),
+            4096,
+            "md5_same",
+        ));
+        nodes.push(mk_file(
+            format!("zero_{g}"),
+            dir_b.clone(),
+            "broken.mkv".into(),
+            0,
+            "",
+        ));
+        for f in 0..unique_files_per_group {
+            let parent = if f % 2 == 0 { &dir_a } else { &dir_b };
+            nodes.push(mk_file(
+                format!("f_{g}_{f}"),
+                parent.clone(),
+                format!("ep_{f:03}.mkv"),
+                2048 + f as i64,
+                "md5_u",
+            ));
+        }
+    }
+    assert!(nodes.len() >= 50_000);
+
+    let opts = DriveDedupeOptions {
+        dry_run: true,
+        path_prefix: "/".into(),
+        merge_duplicate_dirs: true,
+        dedupe_identical_files: true,
+        clean_zero_byte_files: true,
+        clean_empty_dirs: true,
+        ..Default::default()
+    };
+
+    let stop = Arc::new(AtomicBool::new(false));
+    let ticks = Arc::new(AtomicUsize::new(0));
+    let stop_bg = Arc::clone(&stop);
+    let ticks_bg = Arc::clone(&ticks);
+    let heartbeat = tokio::spawn(async move {
+        let mut interval = tokio::time::interval(std::time::Duration::from_millis(1));
+        while !stop_bg.load(Ordering::Relaxed) {
+            interval.tick().await;
+            ticks_bg.fetch_add(1, Ordering::Relaxed);
+        }
+    });
+
+    // Let the heartbeat task start before kicking off the 50k-node dry-run.
+    tokio::task::yield_now().await;
+    let ticks_before = ticks.load(Ordering::Relaxed);
+
+    let (report, _) = coord
+        .execute_dedupe_on_nodes(
+            &drive,
+            Arc::new(vec![acc]),
+            String::new(),
+            PoolScheduleStrategy::LeastInflight,
+            60,
+            Arc::new(Vec::new()),
+            String::new(),
+            PoolScheduleStrategy::LeastInflight,
+            60,
+            1,
+            nodes,
+            &opts,
+            None,
+            None,
+        )
+        .await
+        .unwrap();
+
+    stop.store(true, Ordering::Relaxed);
+    heartbeat.await.unwrap();
+    let ticks_during = ticks.load(Ordering::Relaxed).saturating_sub(ticks_before);
+
+    assert!(
+        ticks_during >= 1,
+        "concurrent async heartbeat must continue ticking during 50k-node dry_run (ticks_during={ticks_during})"
+    );
+    assert_eq!(report.dirs_merged, groups);
+    assert_eq!(report.duplicate_dirs_trashed, groups);
+    assert_eq!(report.identical_files_trashed, groups);
+    assert_eq!(report.zero_byte_files_trashed, groups);
+    assert_eq!(report.empty_dirs_trashed, groups);
+    assert_eq!(report.remaining_duplicate_groups, 0);
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn test_dedupe_dry_run_respects_linked_job_control_cancellation() {
+    let _tmp_dir_guard = tempfile::TempDir::new().unwrap();
+    let tmp_dir = _tmp_dir_guard.path().to_path_buf();
+    let db = Database::open(&tmp_dir.join("test.db")).unwrap();
+    let gdrive = GoogleDriveHub::new("", 4.0).unwrap();
+    let dispatcher = IntegrationDispatcher::new().unwrap();
+    let coord = SyncCoordinator::new(db.clone(), gdrive, dispatcher);
+
+    let acc = GoogleAccount {
+        id: "acc_cancel".into(),
+        name: "ReadOnlyCancel".into(),
+        email: "rocancel@test.local".into(),
+        auth_type: GoogleAuthType::OAuth,
+        client_id: "cid".into(),
+        client_secret: "csec".into(),
+        refresh_token: "rt".into(),
+        sa_private_key: String::new(),
+        sa_project_id: String::new(),
+        sa_token_uri: String::new(),
+        oauth_scopes: String::new(),
+        qps_limit: None,
+        enabled: true,
+        read_only_lock: true,
+        created_at: Utc::now(),
+    };
+    let drive = DriveRecord {
+        drive_id: "drv_cancel".into(),
+        account_id: "acc_cancel".into(),
+        watch_account_id: String::new(),
+        pool_id: String::new(),
+        pull_concurrency_mode: "auto".into(),
+        pull_concurrency: 0,
+        pull_stream_cap: 0,
+        pull_calibrated_at: None,
+        drive_name: "CancelDrive".into(),
+        remark: String::new(),
+        is_team_drive: true,
+        start_page_token: "100".into(),
+        watch_channel_id: String::new(),
+        watch_resource_id: String::new(),
+        watch_expiration: None,
+        total_nodes: 0,
+        last_full_sync_at: None,
+        last_inc_sync_at: None,
+    };
+
+    let mk_dir = |id: String, pid: String, name: String| CloudNode {
+        id,
+        drive_id: "drv_cancel".into(),
+        parent_id: pid,
+        name,
+        mime_type: "application/vnd.google-apps.folder".into(),
+        is_dir: true,
+        size: 0,
+        md5_checksum: String::new(),
+        modified_time: 100,
+        shortcut_target_id: String::new(),
+        shortcut_target_mime: String::new(),
+        trashed: false,
+    };
+    let mk_file = |id: String, pid: String, name: String, size: i64, md5: &str| CloudNode {
+        id,
+        drive_id: "drv_cancel".into(),
+        parent_id: pid,
+        name,
+        mime_type: "video/x-matroska".into(),
+        is_dir: false,
+        size,
+        md5_checksum: md5.into(),
+        modified_time: 100,
+        shortcut_target_id: String::new(),
+        shortcut_target_mime: String::new(),
+        trashed: false,
+    };
+
+    let mut nodes = Vec::with_capacity(10_200);
+    nodes.push(mk_dir(
+        "drv_cancel".into(),
+        String::new(),
+        "CancelDrive".into(),
+    ));
+    nodes.push(mk_dir("d_root".into(), "drv_cancel".into(), "Media".into()));
+    for g in 0..50usize {
+        let dir_a = format!("dir_{g}_a");
+        let dir_b = format!("dir_{g}_b");
+        let name = format!("Folder_{g:03}");
+        nodes.push(mk_dir(dir_a.clone(), "d_root".into(), name.clone()));
+        nodes.push(mk_dir(dir_b.clone(), "d_root".into(), name));
+        nodes.push(mk_dir(
+            format!("empty_{g}"),
+            dir_a.clone(),
+            "EmptyDir".into(),
+        ));
+        nodes.push(mk_file(
+            format!("dup_{g}_1"),
+            dir_a.clone(),
+            "dup.mkv".into(),
+            4096,
+            "md5_dup",
+        ));
+        nodes.push(mk_file(
+            format!("dup_{g}_2"),
+            dir_b.clone(),
+            "dup.mkv".into(),
+            4096,
+            "md5_dup",
+        ));
+        nodes.push(mk_file(
+            format!("zero_{g}"),
+            dir_b.clone(),
+            "zero.mkv".into(),
+            0,
+            "",
+        ));
+        for f in 0..195usize {
+            nodes.push(mk_file(
+                format!("f_{g}_{f}"),
+                dir_a.clone(),
+                format!("item_{f:03}.mkv"),
+                1024,
+                "md5_item",
+            ));
+        }
+    }
+
+    let opts = DriveDedupeOptions {
+        dry_run: true,
+        path_prefix: "/".into(),
+        merge_duplicate_dirs: true,
+        dedupe_identical_files: true,
+        clean_zero_byte_files: true,
+        clean_empty_dirs: true,
+        ..Default::default()
+    };
+
+    // Cancelling the parent JobControl before execution must propagate through the linked child
+    // and abort all dry-run phases immediately.
+    let parent_ctrl = Arc::new(JobControl::new());
+    let child_ctrl = Arc::new(JobControl::new());
+    parent_ctrl.link_child(&child_ctrl);
+    parent_ctrl.cancel();
+
+    let (report, _) = coord
+        .execute_dedupe_on_nodes(
+            &drive,
+            Arc::new(vec![acc.clone()]),
+            String::new(),
+            PoolScheduleStrategy::LeastInflight,
+            60,
+            Arc::new(Vec::new()),
+            String::new(),
+            PoolScheduleStrategy::LeastInflight,
+            60,
+            1,
+            nodes.clone(),
+            &opts,
+            Some(child_ctrl.as_ref()),
+            None,
+        )
+        .await
+        .unwrap();
+
+    assert_eq!(report.dirs_merged, 0);
+    assert_eq!(report.children_moved, 0);
+    assert_eq!(report.identical_files_trashed, 0);
+    assert_eq!(report.zero_byte_files_trashed, 0);
+    assert_eq!(report.empty_dirs_trashed, 0);
+    assert!(report.remaining_duplicate_groups > 0);
+    assert!(
+        report.actions.iter().any(|a| a.kind == "cancelled"),
+        "cancelled dry_run must record a cancelled action"
+    );
+
+    // Cancelling the parent JobControl concurrently while dry_run is running on spawn_blocking
+    // must propagate to the internal linked child and stop without error.
+    let live_parent = Arc::new(JobControl::new());
+    let canceller_ctrl = Arc::clone(&live_parent);
+    let canceller = tokio::spawn(async move {
+        tokio::task::yield_now().await;
+        canceller_ctrl.cancel();
+    });
+
+    let (mid_report, _) = coord
+        .execute_dedupe_on_nodes(
+            &drive,
+            Arc::new(vec![acc]),
+            String::new(),
+            PoolScheduleStrategy::LeastInflight,
+            60,
+            Arc::new(Vec::new()),
+            String::new(),
+            PoolScheduleStrategy::LeastInflight,
+            60,
+            1,
+            nodes,
+            &opts,
+            Some(live_parent.as_ref()),
+            None,
+        )
+        .await
+        .unwrap();
+    canceller.await.unwrap();
+
+    assert!(
+        mid_report.actions.iter().any(|a| a.kind == "cancelled"),
+        "concurrently cancelled dry_run must record a cancelled action"
+    );
+}
+
 #[tokio::test]
 async fn test_bulk_dedupe_reconciles_all_enabled_tasks_and_defers_window_token_until_healthy() {
     use axum::{
