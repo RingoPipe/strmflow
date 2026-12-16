@@ -1,12 +1,36 @@
 use super::{AbortReason, ControlledJsonOutcome, GoogleDriveHub, RequestAbortCtx};
 use crate::models::GoogleAccount;
 use anyhow::{bail, Result};
+use chrono::{DateTime, Utc};
 use rand::Rng;
+use reqwest::header::HeaderMap;
 use reqwest::{Method, StatusCode};
 use serde_json::json;
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
+
+pub(in crate::gdrive) const DEFAULT_MAX_RETRY_AFTER: Duration = Duration::from_secs(300);
+
+pub(in crate::gdrive) fn parse_retry_after_at(
+    raw: &str,
+    now: DateTime<Utc>,
+    max_cap: Duration,
+) -> Option<Duration> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if let Ok(secs) = trimmed.parse::<u64>() {
+        return Some(Duration::from_secs(secs).min(max_cap));
+    }
+    if let Ok(dt) = DateTime::parse_from_rfc2822(trimmed) {
+        let delta = dt.with_timezone(&Utc).signed_duration_since(now);
+        let dur = delta.to_std().unwrap_or(Duration::ZERO);
+        return Some(dur.min(max_cap));
+    }
+    None
+}
 
 pub(in crate::gdrive) enum RetryResponseMode {
     /// Expect HTTP 200 OK and strictly parse JSON body.
@@ -109,6 +133,21 @@ impl GoogleDriveHub {
         Duration::from_millis(default_ms)
     }
 
+    pub(in crate::gdrive) fn parse_retry_after_headers(
+        &self,
+        headers: &HeaderMap,
+    ) -> Option<Duration> {
+        let raw = headers.get(reqwest::header::RETRY_AFTER)?.to_str().ok()?;
+        parse_retry_after_at(raw, Utc::now(), self.retry_after_cap())
+    }
+
+    pub(in crate::gdrive) fn compute_rate_limit_delay(
+        local_backoff: Duration,
+        retry_after: Option<Duration>,
+    ) -> Duration {
+        retry_after.map_or(local_backoff, |ra| local_backoff.max(ra))
+    }
+
     async fn sleep_retry_backoff(
         &self,
         dur: Duration,
@@ -195,6 +234,7 @@ impl GoogleDriveHub {
                         _ => {}
                     }
 
+                    let retry_after = self.parse_retry_after_headers(resp.headers());
                     let err_text = resp.text().await.unwrap_or_default();
                     if status == StatusCode::UNAUTHORIZED && attempt < 2 {
                         crate::metrics::record_gdrive_retry(method_label, "401");
@@ -206,6 +246,9 @@ impl GoogleDriveHub {
                             || err_text.contains("userRateLimitExceeded")
                             || status == StatusCode::TOO_MANY_REQUESTS)
                     {
+                        if let Some(ra) = retry_after {
+                            self.apply_retry_after_cooldown(&acc.id, ra);
+                        }
                         let reason = if status == StatusCode::TOO_MANY_REQUESTS {
                             last_retry_label = Some("HTTP 429".to_string());
                             "429"
@@ -217,7 +260,8 @@ impl GoogleDriveHub {
                         if attempt + 1 < max_attempts {
                             let jitter = rand::thread_rng().gen_range(200..850);
                             let backoff_ms = ((1u64 << attempt.min(5)) * 1000).min(32_000) + jitter;
-                            let dur = self.compute_backoff_duration(backoff_ms);
+                            let local_dur = self.compute_backoff_duration(backoff_ms);
+                            let dur = Self::compute_rate_limit_delay(local_dur, retry_after);
                             if let Some(reason) =
                                 self.sleep_retry_backoff(dur, spec.abort_ctx).await
                             {

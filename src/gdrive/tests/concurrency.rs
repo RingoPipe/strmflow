@@ -202,7 +202,7 @@ fn test_select_and_begin_from_pool_fuses_selection_and_inflight_tracking() {
     let accounts = vec![make_acc("f1", false), make_acc("f2", false)];
     let empty = HashSet::new();
 
-    let (idx1, guard1) = hub
+    let crate::gdrive::pool::PoolBeginOutcome::Ready(idx1, guard1) = hub
         .select_and_begin_from_pool(
             "fused-pool",
             PoolScheduleStrategy::LeastInflight,
@@ -211,11 +211,13 @@ fn test_select_and_begin_from_pool_fuses_selection_and_inflight_tracking() {
             &empty,
             false,
         )
-        .expect("first selection should succeed");
+    else {
+        panic!("first selection should succeed");
+    };
     assert_eq!(accounts[idx1].id, "f1");
 
     // Because inflight was atomically incremented, second LeastInflight picks f2
-    let (idx2, guard2) = hub
+    let crate::gdrive::pool::PoolBeginOutcome::Ready(idx2, guard2) = hub
         .select_and_begin_from_pool(
             "fused-pool",
             PoolScheduleStrategy::LeastInflight,
@@ -224,7 +226,9 @@ fn test_select_and_begin_from_pool_fuses_selection_and_inflight_tracking() {
             &empty,
             false,
         )
-        .expect("second selection should succeed");
+    else {
+        panic!("second selection should succeed");
+    };
     assert_eq!(accounts[idx2].id, "f2");
 
     let snaps = hub.get_account_health_snapshots(&accounts);
@@ -297,7 +301,7 @@ async fn bench_hub_warm_path_contention() {
             let mut latencies_us = Vec::with_capacity(ITERS_PER_WORKER);
             for _ in 0..ITERS_PER_WORKER {
                 let t0 = Instant::now();
-                let (idx, guard) = hub
+                let crate::gdrive::pool::PoolBeginOutcome::Ready(idx, guard) = hub
                     .select_and_begin_from_pool(
                         "bench-pool",
                         PoolScheduleStrategy::LeastInflight,
@@ -306,7 +310,9 @@ async fn bench_hub_warm_path_contention() {
                         &empty,
                         false,
                     )
-                    .unwrap();
+                else {
+                    panic!("benchmark pool selection should succeed");
+                };
                 let acc = &accounts[idx];
                 let _url = hub.drive_v3_url("/files");
                 let _client = hub.get_client();

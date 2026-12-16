@@ -12,7 +12,6 @@ import { PageHeader } from './UiPrimitives';
 import { DashboardKpiGrid } from './dashboard/DashboardKpiGrid';
 import { MediaActivitySection } from './dashboard/MediaActivitySection';
 import { MediaPosterWall } from './dashboard/MediaPosterWall';
-import { ServiceHealthTasksPanel } from './dashboard/ServiceHealthTasksPanel';
 import { computeMediaMetrics, countActiveIntegrations } from './dashboard/dashboardHelpers';
 import { useDashboardMedia } from './dashboard/useDashboardMedia';
 
@@ -47,7 +46,7 @@ export function DashboardPanel({
   const activeIntegrations = countActiveIntegrations(config);
 
   return (
-    <div className="space-y-7">
+    <div className="space-y-7 pb-6 sm:pb-8">
       <PageHeader
         title="仪表盘"
         description="实时监控云盘目录树索引、STRM 编排任务与 Emby 媒体入库动态"
@@ -81,15 +80,6 @@ export function DashboardPanel({
       <MediaActivitySection
         mediaData={mediaData}
         loadingMedia={loadingMedia}
-        onNavigate={onNavigate}
-      />
-
-      <ServiceHealthTasksPanel
-        overview={overview}
-        config={config}
-        mediaData={mediaData}
-        drives={drives}
-        tasks={tasks}
         onNavigate={onNavigate}
       />
     </div>

@@ -153,4 +153,47 @@ describe('MediaActivitySection', () => {
     });
     expect(results.violations).toEqual([]);
   });
+
+  it('displays MP release_summary and expands full path on click', async () => {
+    const user = userEvent.setup();
+    const rec = makeRecord({
+      id: 42,
+      media_title: '学生会也有洞!',
+      episode_label: 'S01E10 · 1080p',
+      file_name: '学生会也有洞! S01E10 1080p.简繁内封.桜都字幕组.mkv',
+      rel_path: '新番连载2/学生会也有洞! S01E10 1080p.简繁内封.桜都字幕组.mkv',
+      release_summary: '简繁内封 · 桜都字幕组',
+    });
+
+    render(
+      <MediaActivitySection
+        mediaData={{
+          emby_connected: true,
+          emby_summaries: [],
+          latest_items: [],
+          recent_added: [rec],
+          recent_deleted: [],
+          today_added_count: 1,
+          today_deleted_count: 0,
+        }}
+        loadingMedia={false}
+        onNavigate={vi.fn()}
+      />
+    );
+
+    const summaryBtn = screen.getByRole('button', { name: '简繁内封 · 桜都字幕组' });
+    expect(summaryBtn).toHaveAttribute('aria-expanded', 'false');
+    expect(
+      screen.queryByText('新番连载2/学生会也有洞! S01E10 1080p.简繁内封.桜都字幕组.mkv')
+    ).not.toBeInTheDocument();
+
+    await user.click(summaryBtn);
+    expect(summaryBtn).toHaveAttribute('aria-expanded', 'true');
+    expect(
+      screen.getByText('新番连载2/学生会也有洞! S01E10 1080p.简繁内封.桜都字幕组.mkv')
+    ).toBeInTheDocument();
+
+    await user.click(summaryBtn);
+    expect(summaryBtn).toHaveAttribute('aria-expanded', 'false');
+  });
 });

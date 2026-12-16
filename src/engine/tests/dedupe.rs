@@ -6,13 +6,11 @@ use crate::models::*;
 use chrono::Utc;
 use std::collections::HashMap;
 use std::sync::Arc;
-use uuid::Uuid;
 
 #[tokio::test]
 async fn test_reconcile_drive_duplicates_all_edge_cases_and_policies() {
-    let tmp_dir =
-        std::env::temp_dir().join(format!("strmflow_dedupe_test_{}", Uuid::new_v4().simple()));
-    std::fs::create_dir_all(&tmp_dir).unwrap();
+    let _tmp_dir_guard = tempfile::TempDir::new().unwrap();
+    let tmp_dir = _tmp_dir_guard.path().to_path_buf();
     let db = Database::open(&tmp_dir.join("test.db")).unwrap();
     let gdrive = GoogleDriveHub::new("", 4.0).unwrap();
     let dispatcher = IntegrationDispatcher::new().unwrap();
@@ -198,17 +196,12 @@ async fn test_reconcile_drive_duplicates_all_edge_cases_and_policies() {
     assert_eq!(rep_skip.mismatch_files_trashed, 0);
     assert_eq!(rep_skip.mismatch_groups_skipped, 1);
     assert_eq!(rep_skip.remaining_duplicate_groups, 1);
-
-    let _ = std::fs::remove_dir_all(&tmp_dir);
 }
 
 #[tokio::test]
 async fn test_dedupe_deterministic_primary_tiebreak_and_empty_dir_layer_order() {
-    let tmp_dir = std::env::temp_dir().join(format!(
-        "strmflow_dedupe_order_test_{}",
-        Uuid::new_v4().simple()
-    ));
-    std::fs::create_dir_all(&tmp_dir).unwrap();
+    let _tmp_dir_guard = tempfile::TempDir::new().unwrap();
+    let tmp_dir = _tmp_dir_guard.path().to_path_buf();
     let db = Database::open(&tmp_dir.join("test.db")).unwrap();
     let gdrive = GoogleDriveHub::new("", 4.0).unwrap();
     let dispatcher = IntegrationDispatcher::new().unwrap();
@@ -342,8 +335,6 @@ async fn test_dedupe_deterministic_primary_tiebreak_and_empty_dir_layer_order() 
             "/OrderDrive/EmptyB",
         ]
     );
-
-    let _ = std::fs::remove_dir_all(&tmp_dir);
 }
 
 #[test]
@@ -476,9 +467,8 @@ fn test_resolve_path_cached_matches_resolve_path_in_map_on_cycles_and_deep_chain
 
 #[tokio::test]
 async fn test_dedupe_large_tree_50k_nodes_500_dup_groups_linear_scaling() {
-    let tmp_dir =
-        std::env::temp_dir().join(format!("strmflow_dedupe_bench_{}", Uuid::new_v4().simple()));
-    std::fs::create_dir_all(&tmp_dir).unwrap();
+    let _tmp_dir_guard = tempfile::TempDir::new().unwrap();
+    let tmp_dir = _tmp_dir_guard.path().to_path_buf();
     let db = Database::open(&tmp_dir.join("test.db")).unwrap();
     let gdrive = GoogleDriveHub::new("", 4.0).unwrap();
     let dispatcher = IntegrationDispatcher::new().unwrap();
@@ -709,17 +699,12 @@ async fn test_dedupe_large_tree_50k_nodes_500_dup_groups_linear_scaling() {
         rep_50k.duration_ms,
         rep_10k.duration_ms
     );
-
-    let _ = std::fs::remove_dir_all(&tmp_dir);
 }
 
 #[tokio::test]
 async fn test_dedupe_keep_newest_valid_smart_by_type_and_write_pool_filter() {
-    let tmp_dir = std::env::temp_dir().join(format!(
-        "strmflow_newest_policy_test_{}",
-        Uuid::new_v4().simple()
-    ));
-    std::fs::create_dir_all(&tmp_dir).unwrap();
+    let _tmp_dir_guard = tempfile::TempDir::new().unwrap();
+    let tmp_dir = _tmp_dir_guard.path().to_path_buf();
     let db = Database::open(&tmp_dir.join("test.db")).unwrap();
     let gdrive = GoogleDriveHub::new("", 4.0).unwrap();
     let dispatcher = IntegrationDispatcher::new().unwrap();
@@ -896,19 +881,14 @@ async fn test_dedupe_keep_newest_valid_smart_by_type_and_write_pool_filter() {
         .actions
         .iter()
         .any(|a| a.kind == "trash_smaller_file" && a.node_id == "vid_new_small"));
-
-    let _ = std::fs::remove_dir_all(&tmp_dir);
 }
 
 #[tokio::test]
 async fn test_spawn_reconcile_drive_duplicates_cancels_maint_lock_and_is_tracked() {
     use std::time::{Duration, Instant};
 
-    let tmp_dir = std::env::temp_dir().join(format!(
-        "strmflow_dedupe_cancel_{}",
-        Uuid::new_v4().simple()
-    ));
-    std::fs::create_dir_all(&tmp_dir).unwrap();
+    let _tmp_dir_guard = tempfile::TempDir::new().unwrap();
+    let tmp_dir = _tmp_dir_guard.path().to_path_buf();
     let db = Database::open(&tmp_dir.join("test.db")).unwrap();
     let coord = SyncCoordinator::new(
         db.clone(),
@@ -996,7 +976,6 @@ async fn test_spawn_reconcile_drive_duplicates_cancels_maint_lock_and_is_tracked
 
     drop(maint_guard);
     coord.shutdown_log_writer().await;
-    let _ = std::fs::remove_dir_all(&tmp_dir);
 }
 
 #[tokio::test]
@@ -1114,9 +1093,8 @@ async fn test_dedupe_acquire_permit_cancellable_pauses_without_holding_permit() 
 
 #[tokio::test]
 async fn test_scoped_dedupe_matches_full_drive_across_all_policies() {
-    let tmp_dir =
-        std::env::temp_dir().join(format!("strmflow_dedupe_equiv_{}", Uuid::new_v4().simple()));
-    std::fs::create_dir_all(&tmp_dir).unwrap();
+    let _tmp_dir_guard = tempfile::TempDir::new().unwrap();
+    let tmp_dir = _tmp_dir_guard.path().to_path_buf();
     let db = Database::open(&tmp_dir.join("test.db")).unwrap();
     let gdrive = GoogleDriveHub::new("", 4.0).unwrap();
     let dispatcher = IntegrationDispatcher::new().unwrap();
@@ -1360,15 +1338,12 @@ async fn test_scoped_dedupe_matches_full_drive_across_all_policies() {
             );
         }
     }
-
-    let _ = std::fs::remove_dir_all(&tmp_dir);
 }
 
 #[tokio::test]
 async fn test_scoped_dedupe_loads_only_target_subtree_from_50k_drive() {
-    let tmp_dir =
-        std::env::temp_dir().join(format!("strmflow_dedupe_50k_{}", Uuid::new_v4().simple()));
-    std::fs::create_dir_all(&tmp_dir).unwrap();
+    let _tmp_dir_guard = tempfile::TempDir::new().unwrap();
+    let tmp_dir = _tmp_dir_guard.path().to_path_buf();
     let db = Database::open(&tmp_dir.join("test.db")).unwrap();
     let gdrive = GoogleDriveHub::new("", 4.0).unwrap();
     let dispatcher = IntegrationDispatcher::new().unwrap();
@@ -1582,6 +1557,4 @@ async fn test_scoped_dedupe_loads_only_target_subtree_from_50k_drive() {
         scoped_report.remaining_duplicate_groups,
         full_report.remaining_duplicate_groups
     );
-
-    let _ = std::fs::remove_dir_all(&tmp_dir);
 }

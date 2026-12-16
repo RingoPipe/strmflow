@@ -1,4 +1,5 @@
-import { fireEvent, render } from '@testing-library/react';
+import { fireEvent, render, screen } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
 import { describe, expect, it, vi } from 'vitest';
 import type { DashboardMediaResp } from '../../types';
 import { MediaPosterWall } from './MediaPosterWall';
@@ -77,5 +78,31 @@ describe('MediaPosterWall horizontal wheel scroll', () => {
     // No-overflow strip ignores wheel events
     Object.defineProperty(strip, 'scrollWidth', { configurable: true, value: 400 });
     fireEvent.wheel(strip, { deltaY: 100, deltaX: 0 });
+  });
+
+  it('keeps library filter bar left-anchored in a dedicated toolbar and preserves stable height on empty libraries', async () => {
+    const user = userEvent.setup();
+    render(
+      <MediaPosterWall
+        mediaData={makeMediaResp()}
+        loadingMedia={false}
+        allLibraries={['Anime', 'Music']}
+        onNavigate={vi.fn()}
+      />
+    );
+
+    const toolbar = screen.getByTestId('poster-wall-toolbar');
+    expect(toolbar).toHaveClass('justify-between', 'min-h-[34px]');
+    expect(screen.getByRole('button', { name: '展开全部 (10)' })).toBeInTheDocument();
+
+    // Switching to an empty library hides the expand button without unmounting the toolbar or collapsing card height
+    await user.click(screen.getByRole('button', { name: 'Music' }));
+    expect(screen.queryByRole('button', { name: /展开全部|收起为单行/ })).not.toBeInTheDocument();
+    expect(screen.getByTestId('poster-wall-toolbar')).toBeInTheDocument();
+    expect(screen.getByText('该媒体库暂无入库项目')).toHaveClass('min-h-[214px]');
+
+    // Switching back restores the expand button on the right side
+    await user.click(screen.getByRole('button', { name: '全部' }));
+    expect(screen.getByRole('button', { name: '展开全部 (10)' })).toBeInTheDocument();
   });
 });

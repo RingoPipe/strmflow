@@ -8,14 +8,11 @@ use std::collections::HashMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
-use uuid::Uuid;
 
 #[tokio::test]
 async fn test_full_tree_detects_duplicate_dir_and_file_conflicts_skip_vs_force() {
-    let tmp_dir = std::env::temp_dir().join(format!(
-        "strmflow_dup_guard_test_{}",
-        Uuid::new_v4().simple()
-    ));
+    let _tmp_dir_guard = tempfile::TempDir::new().unwrap();
+    let tmp_dir = _tmp_dir_guard.path().to_path_buf();
     let strm_dir = tmp_dir.join("strm");
     let mount_dir = tmp_dir.join("mount");
     std::fs::create_dir_all(&strm_dir).unwrap();
@@ -230,13 +227,12 @@ async fn test_full_tree_detects_duplicate_dir_and_file_conflicts_skip_vs_force()
         .join("E02.strm")
         .exists());
     assert!(strm_dir.join("正常番剧").join("E05.strm").exists());
-
-    let _ = std::fs::remove_dir_all(&tmp_dir);
 }
 
 #[tokio::test(flavor = "current_thread")]
 async fn test_full_local_sync_offloads_to_blocking_pool() {
-    let tmp_dir = std::env::temp_dir().join(format!("strmflow_full_local_bg_{}", Uuid::new_v4()));
+    let _tmp_dir_guard = tempfile::TempDir::new().unwrap();
+    let tmp_dir = _tmp_dir_guard.path().to_path_buf();
     let mount_dir = tmp_dir.join("mount");
     let strm_dir = tmp_dir.join("strm");
     std::fs::create_dir_all(mount_dir.join("MovieA")).unwrap();
@@ -310,16 +306,14 @@ async fn test_full_local_sync_offloads_to_blocking_pool() {
         std::fs::read_to_string(strm_dir.join("MovieA/Film.nfo")).unwrap(),
         "<movie/>"
     );
-
-    let _ = std::fs::remove_dir_all(&tmp_dir);
 }
 
 #[tokio::test]
 async fn test_task_sync_releases_drive_lock_before_slow_downstream_webhook() {
     use axum::{routing::post, Router};
 
-    let tmp_dir = std::env::temp_dir().join(format!("sf_lock_webhook_{}", Uuid::new_v4()));
-    std::fs::create_dir_all(&tmp_dir).unwrap();
+    let _tmp_dir_guard = tempfile::TempDir::new().unwrap();
+    let tmp_dir = _tmp_dir_guard.path().to_path_buf();
     let mount_dir = tmp_dir.join("mount");
     let strm_dir = tmp_dir.join("strm");
     std::fs::create_dir_all(mount_dir.join("Movies")).unwrap();
@@ -464,15 +458,12 @@ async fn test_task_sync_releases_drive_lock_before_slow_downstream_webhook() {
     assert!(strm_dir.join("Movies").join("Demo.strm").exists());
 
     server_handle.abort();
-    let _ = std::fs::remove_dir_all(&tmp_dir);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn test_approve_pending_batch_waits_for_drive_lock() {
-    let tmp_dir = std::env::temp_dir().join(format!(
-        "strmflow_approve_lock_test_{}",
-        Uuid::new_v4().simple()
-    ));
+    let _tmp_dir_guard = tempfile::TempDir::new().unwrap();
+    let tmp_dir = _tmp_dir_guard.path().to_path_buf();
     let strm_dir = tmp_dir.join("strm");
     std::fs::create_dir_all(&strm_dir).unwrap();
     let strm_file = strm_dir.join("Movie.strm");
@@ -577,8 +568,6 @@ async fn test_approve_pending_batch_waits_for_drive_lock() {
         !strm_file.exists(),
         "local STRM file must be deleted once drive lock is released"
     );
-
-    let _ = std::fs::remove_dir_all(&tmp_dir);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -701,10 +690,8 @@ async fn test_full_sync_releases_drive_lock_for_dedupe_snapshot_and_emby_webhook
     use axum::http::{header, Request, StatusCode};
     use tower::ServiceExt;
 
-    let tmp_dir = std::env::temp_dir().join(format!(
-        "strmflow_full_sync_conc_test_{}",
-        Uuid::new_v4().simple()
-    ));
+    let _tmp_dir_guard = tempfile::TempDir::new().unwrap();
+    let tmp_dir = _tmp_dir_guard.path().to_path_buf();
     let strm_dir = tmp_dir.join("strm");
     std::fs::create_dir_all(&strm_dir).unwrap();
     let webhook_target = strm_dir.join("OldMovie.strm");
@@ -932,16 +919,12 @@ async fn test_full_sync_releases_drive_lock_for_dedupe_snapshot_and_emby_webhook
         .expect("full sync must complete after barrier release")
         .unwrap()
         .unwrap();
-
-    let _ = std::fs::remove_dir_all(&tmp_dir);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn test_approve_pending_batch_serializes_on_strm_dir_lock_while_keeping_drive_lock_free() {
-    let tmp_dir = std::env::temp_dir().join(format!(
-        "strmflow_approve_fs_lock_test_{}",
-        Uuid::new_v4().simple()
-    ));
+    let _tmp_dir_guard = tempfile::TempDir::new().unwrap();
+    let tmp_dir = _tmp_dir_guard.path().to_path_buf();
     let strm_dir = tmp_dir.join("strm");
     std::fs::create_dir_all(&strm_dir).unwrap();
     let target = strm_dir.join("ToDelete.strm");
@@ -1045,8 +1028,6 @@ async fn test_approve_pending_batch_serializes_on_strm_dir_lock_while_keeping_dr
         .unwrap();
     assert_eq!(stats.strm_deleted, 1);
     assert!(!target.exists());
-
-    let _ = std::fs::remove_dir_all(&tmp_dir);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

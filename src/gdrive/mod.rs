@@ -94,6 +94,8 @@ struct HubInner {
     calibration_interval: RwLock<Duration>,
     drive_denial_ttl: RwLock<Duration>,
     retry_backoff_override_ms: RwLock<Option<u64>>,
+    retry_after_cap: RwLock<Duration>,
+    max_pool_cooldown_wait: RwLock<Duration>,
     reconfigure_lock: Mutex<()>,
     // Auth subsystem
     tokens: RwLock<HashMap<String, CachedToken>>,
@@ -221,6 +223,25 @@ impl<'a> RequestAbortCtx<'a> {
             _ = tokio::time::sleep(dur) => None,
         }
     }
+
+    async fn sleep_until_interruptible(&self, deadline: Instant) -> Option<AbortReason> {
+        if let Some(reason) = self.check_aborted() {
+            return Some(reason);
+        }
+        if deadline <= Instant::now() {
+            return None;
+        }
+        let target = tokio::time::Instant::from_std(deadline);
+        if !self.is_active() {
+            tokio::time::sleep_until(target).await;
+            return None;
+        }
+        tokio::select! {
+            biased;
+            reason = self.wait_aborted() => Some(reason),
+            _ = tokio::time::sleep_until(target) => None,
+        }
+    }
 }
 
 enum ControlledJsonOutcome {
@@ -320,6 +341,8 @@ impl GoogleDriveHub {
                 calibration_interval: RwLock::new(DEFAULT_CALIBRATION_INTERVAL),
                 drive_denial_ttl: RwLock::new(DEFAULT_DRIVE_DENIAL_TTL),
                 retry_backoff_override_ms: RwLock::new(None),
+                retry_after_cap: RwLock::new(http::DEFAULT_MAX_RETRY_AFTER),
+                max_pool_cooldown_wait: RwLock::new(pool::DEFAULT_MAX_POOL_COOLDOWN_WAIT),
                 reconfigure_lock: Mutex::new(()),
                 tokens: RwLock::new(HashMap::new()),
                 sa_signing_keys: RwLock::new(HashMap::new()),
@@ -658,6 +681,34 @@ impl GoogleDriveHub {
     #[cfg(test)]
     pub(in crate::gdrive) fn set_test_retry_backoff_ms(&self, ms: u64) {
         self.set_retry_backoff_ms(ms);
+    }
+
+    #[doc(hidden)]
+    pub fn set_retry_after_cap(&self, cap: Duration) {
+        *self.inner.retry_after_cap.write() = cap;
+    }
+
+    pub(in crate::gdrive) fn retry_after_cap(&self) -> Duration {
+        *self.inner.retry_after_cap.read()
+    }
+
+    #[doc(hidden)]
+    pub fn set_max_pool_cooldown_wait(&self, wait: Duration) {
+        *self.inner.max_pool_cooldown_wait.write() = wait;
+    }
+
+    pub(in crate::gdrive) fn max_pool_cooldown_wait(&self) -> Duration {
+        *self.inner.max_pool_cooldown_wait.read()
+    }
+
+    #[cfg(test)]
+    pub(in crate::gdrive) fn account_cooldown_until(&self, account_id: &str) -> Option<Instant> {
+        self.inner
+            .pool
+            .lock()
+            .health
+            .get(account_id)
+            .and_then(|s| s.cooldown_until)
     }
 }
 
