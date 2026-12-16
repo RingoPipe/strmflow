@@ -94,5 +94,48 @@ describe('pathTruncate', () => {
     expect(truncatedSub).toContain('…');
     expect(truncatedSub.startsWith('/Shows/')).toBe(true);
     expect(truncatedSub.endsWith('.chs.srt')).toBe(true);
+
+    const tightMultiDot = '/Media/Anime/VeryLongSubtitleName.zh-Hans.ass';
+    const tightTruncated = truncatePathMiddle(tightMultiDot, 14);
+    expect(measureVisualWidth(tightTruncated)).toBeLessThanOrEqual(14);
+  });
+
+  it('supports Windows backslash separators and avoids mid-word episode regex false positives', () => {
+    const winPath =
+      'D:\\Media\\Anime\\2025_Spring\\[Sakurato] 葬送的芙莉莲 - S01E27 [CHS_JPN].strm';
+    const winSplit = splitMiddlePath(winPath);
+    expect(winSplit.head + winSplit.tail).toBe(winPath);
+    expect(winSplit.tail).toContain('S01E27');
+    expect(winSplit.tail.endsWith('.strm')).toBe(true);
+
+    const winTrailing = 'D:\\Media\\Anime\\VeryLongDirectoryNameForSeasonOne\\';
+    const winTrailingSplit = splitMiddlePath(winTrailing);
+    expect(winTrailingSplit.head + winTrailingSplit.tail).toBe(winTrailing);
+    expect(winTrailingSplit.tail.endsWith('\\')).toBe(true);
+
+    const moviePath = '/Media/Movies/2025/Collection/Movie2025.mkv';
+    const movieSplit = splitMiddlePath(moviePath);
+    expect(movieSplit.head + movieSplit.tail).toBe(moviePath);
+    expect(movieSplit.tail).toBe('Movie2025.mkv');
+
+    const downloadPath = '/Media/Downloads/2025/Download_Archive_Final.mkv';
+    const downloadSplit = splitMiddlePath(downloadPath);
+    expect(downloadSplit.head + downloadSplit.tail).toBe(downloadPath);
+    expect(downloadSplit.tail.startsWith('oad')).toBe(false);
+
+    const supernovaPath = '/Media/SciFi/2025/Supernova_Directors_Cut.mkv';
+    const supernovaSplit = splitMiddlePath(supernovaPath);
+    expect(supernovaSplit.head + supernovaSplit.tail).toBe(supernovaPath);
+    expect(supernovaSplit.tail.startsWith('ova')).toBe(false);
+
+    const ovalPath = '/Media/Docs/2025/Oval_Office_Documentary_2025.mkv';
+    const ovalSplit = splitMiddlePath(ovalPath);
+    expect(ovalSplit.head + ovalSplit.tail).toBe(ovalPath);
+    expect(ovalSplit.tail.startsWith('Oval')).toBe(false);
+
+    const validOvaPath = '/Media/Anime/Frieren/Season 01/Frieren - OVA01 [1080p].mkv';
+    const validOvaSplit = splitMiddlePath(validOvaPath);
+    expect(validOvaSplit.head + validOvaSplit.tail).toBe(validOvaPath);
+    expect(validOvaSplit.tail).toContain('OVA01');
   });
 });

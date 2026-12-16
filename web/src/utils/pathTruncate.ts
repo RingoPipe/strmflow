@@ -7,7 +7,7 @@ const MULTI_DOT_SUFFIX_RE =
   /(?:\.(?:tar\.(?:gz|bz2|xz|zst)|(?:zh|chs|cht|sc|tc|jpn|eng|en|ja|ko|fr|de|es|ru)(?:[-_][a-zA-Z0-9]+)?\.(?:srt|ass|ssa|vtt|sub|sup|idx)|(?:default|forced|sdh|hi)\.(?:srt|ass|ssa|vtt|sub))|\.[a-zA-Z0-9]{1,8})$/i;
 
 const EPISODE_OR_TAIL_TOKEN_RE =
-  /(?:[-_\s.]*(?:S\d{1,2}E\d{1,4}(?:[-–]E?\d{1,4})?|EP?\d{1,4}|第\d{1,4}[话話集期回]|SP\d{1,2}|OVA\d{0,2}|OAD\d{0,2})[^/]*)$/i;
+  /(?:^|([-_\s.[(（【]+))((?:S\d{1,2}E\d{1,4}(?:[-–]E?\d{1,4})?|EP?\d{1,4}|第\d{1,4}[话話集期回]|SP\d{1,2}|OVA\d{0,2}|OAD\d{0,2})(?=$|[-_\s.\])）】/\\])[^/\\]*)$/i;
 
 const MIN_SPLIT_VISUAL_UNITS = 20;
 const MIN_HEAD_VISUAL_UNITS = 6;
@@ -70,8 +70,8 @@ function takeLeftByVisualWidth(text: string, maxUnits: number): string {
 }
 
 function extractPreservedTail(value: string, maxTailUnits: number): string {
-  const lastSlash = value.lastIndexOf('/');
-  const leaf = lastSlash >= 0 ? value.slice(lastSlash + 1) : value;
+  const lastSep = Math.max(value.lastIndexOf('/'), value.lastIndexOf('\\'));
+  const leaf = lastSep >= 0 ? value.slice(lastSep + 1) : value;
 
   if (!leaf) {
     return takeRightByVisualWidth(value, Math.min(DEFAULT_TAIL_VISUAL_UNITS, maxTailUnits));
@@ -99,9 +99,12 @@ function extractPreservedTail(value: string, maxTailUnits: number): string {
 
   if (ext) {
     const extUnits = measureVisualWidth(ext);
-    const stemBudget = Math.max(4, Math.min(DEFAULT_TAIL_VISUAL_UNITS, maxTailUnits) - extUnits);
-    const tailStem = takeRightByVisualWidth(stem, stemBudget);
-    return `${tailStem}${ext}`;
+    if (extUnits <= maxTailUnits) {
+      const tailBudget = Math.min(DEFAULT_TAIL_VISUAL_UNITS, maxTailUnits);
+      const stemBudget = Math.max(0, tailBudget - extUnits);
+      const tailStem = stemBudget > 0 ? takeRightByVisualWidth(stem, stemBudget) : '';
+      return `${tailStem}${ext}`;
+    }
   }
 
   return takeRightByVisualWidth(leaf, Math.min(DEFAULT_TAIL_VISUAL_UNITS, maxTailUnits));
@@ -150,8 +153,11 @@ export function truncatePathMiddle(value: string, maxUnits: number): string {
 
   const ellipsisUnits = 1;
   const available = maxUnits - ellipsisUnits;
-  const maxTailUnits = Math.max(4, Math.min(MAX_TAIL_VISUAL_UNITS, Math.floor(available * 0.55)));
-  const tail = extractPreservedTail(value, maxTailUnits);
+  const maxTailUnits = Math.max(1, Math.min(MAX_TAIL_VISUAL_UNITS, Math.floor(available * 0.55)));
+  let tail = extractPreservedTail(value, maxTailUnits);
+  if (measureVisualWidth(tail) > available - 1) {
+    tail = takeRightByVisualWidth(value, Math.max(1, available - 1));
+  }
   const tailUnits = measureVisualWidth(tail);
   const headBudget = Math.max(1, available - tailUnits);
   const head = takeLeftByVisualWidth(value.slice(0, value.length - tail.length), headBudget);

@@ -49,9 +49,11 @@ describe('TaskMappingsCell', () => {
     expect(container.querySelector('[title]')).toBeNull();
 
     const cloudTrigger = screen.getByRole('button', { name: longCloudPath });
-    expect(cloudTrigger.querySelector('.text-ink-primary')).toHaveTextContent(
-      '[Sakurato] 葬送的芙莉莲 Sousou no Frieren'
-    );
+    const leafEl = cloudTrigger.querySelector('.text-ink-primary');
+    expect(leafEl).toHaveTextContent('[Sakurato] 葬送的芙莉莲 Sousou no Frieren');
+    expect(leafEl?.className).toContain('max-w-[65%]');
+    expect(leafEl?.className).toContain('overflow-hidden');
+    expect(cloudTrigger.querySelector('[data-path-tail]')).not.toBeNull();
     await user.click(cloudTrigger);
     expect(await screen.findByRole('tooltip')).toHaveTextContent(longCloudPath);
     await user.keyboard('{Escape}');

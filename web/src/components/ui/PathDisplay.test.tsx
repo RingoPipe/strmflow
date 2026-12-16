@@ -20,6 +20,8 @@ describe('PathDisplay', () => {
     expect(trigger.querySelector('[data-path-tail]')).toBeNull();
     expect(trigger.className).toContain('min-h-[44px]');
     expect(trigger.className).toContain('min-w-[44px]');
+    expect(trigger.className).toContain('overflow-hidden');
+    expect(trigger.className).not.toContain('-my-2.5');
   });
 
   it('splits long CJK paths into head and preserved episode/extension tail and passes axe', async () => {
@@ -37,6 +39,8 @@ describe('PathDisplay', () => {
     expect(tail).not.toBeNull();
     expect(tail?.textContent).toContain('S01E27');
     expect(tail?.textContent?.endsWith('.strm')).toBe(true);
+    expect(tail?.className).toContain('max-w-[65%]');
+    expect(tail?.className).toContain('whitespace-pre');
     expect(`${head?.textContent}${tail?.textContent}`).toBe(LONG_CJK_PATH);
 
     const results = await axe.run(container, {
@@ -108,5 +112,30 @@ describe('PathDisplay', () => {
     await waitFor(() => {
       expect(screen.queryByRole('tooltip')).not.toBeInTheDocument();
     });
+  });
+
+  it('respects pinOnClick={false} for mouse clicks while still pinning on touch and stopping double-click when stopPropagation is set', async () => {
+    const user = userEvent.setup();
+    const onDoubleClick = vi.fn();
+
+    render(
+      <div onDoubleClick={onDoubleClick}>
+        <PathDisplay value={LONG_CJK_PATH} pinOnClick={false} />
+        <PathDisplay value="Secondary.strm" stopPropagation />
+      </div>
+    );
+
+    const noPinTrigger = screen.getByRole('button', { name: LONG_CJK_PATH });
+    fireEvent.pointerDown(noPinTrigger, { pointerType: 'mouse' });
+    await user.click(noPinTrigger);
+    expect(screen.queryByRole('tooltip')).not.toBeInTheDocument();
+
+    fireEvent.touchStart(noPinTrigger);
+    fireEvent.click(noPinTrigger, { detail: 1 });
+    expect(await screen.findByRole('tooltip')).toHaveTextContent(LONG_CJK_PATH);
+
+    const stopPropTrigger = screen.getByRole('button', { name: 'Secondary.strm' });
+    fireEvent.doubleClick(stopPropTrigger);
+    expect(onDoubleClick).not.toHaveBeenCalled();
   });
 });

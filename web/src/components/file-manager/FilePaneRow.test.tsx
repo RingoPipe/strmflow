@@ -1,4 +1,4 @@
-import { fireEvent, render, screen } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import axe from 'axe-core';
 import { describe, expect, it, vi } from 'vitest';
@@ -296,7 +296,7 @@ describe('FilePaneRow', () => {
       strm_target: longTarget,
     });
 
-    renderRow({
+    const { handlers: desktopHandlers } = renderRow({
       entry: longEntry,
       viewFlags: {
         compact: false,
@@ -309,8 +309,22 @@ describe('FilePaneRow', () => {
 
     const desktopNameTrigger = screen.getByRole('button', { name: longName });
     expect(desktopNameTrigger.querySelector('[data-path-tail]')?.textContent).toContain('S01E27');
-    await user.click(desktopNameTrigger);
+    await user.hover(desktopNameTrigger);
     expect(await screen.findByRole('tooltip')).toHaveTextContent(longName);
+
+    await user.click(desktopNameTrigger);
+    expect(desktopHandlers.onRowSelect).toHaveBeenCalledTimes(1);
+    await waitFor(() => {
+      expect(screen.queryByRole('tooltip')).not.toBeInTheDocument();
+    });
+
+    const desktopTargetTrigger = screen.getByRole('button', { name: longTarget });
+    await user.click(desktopTargetTrigger);
+    expect(await screen.findByRole('tooltip')).toHaveTextContent(longTarget);
+    expect(desktopHandlers.onRowSelect).toHaveBeenCalledTimes(1);
+
+    fireEvent.doubleClick(desktopTargetTrigger);
+    expect(desktopHandlers.onOpenEntry).not.toHaveBeenCalled();
 
     const mobileHandlers = makeHandlers();
     const { rerender: rerenderMobile } = render(

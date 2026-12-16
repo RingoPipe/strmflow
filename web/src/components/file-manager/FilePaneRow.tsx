@@ -170,6 +170,7 @@ export const FilePaneRow = memo(function FilePaneRow({
               <PathDisplay
                 value={entry.name}
                 mono={false}
+                pinOnClick={false}
                 className={`font-medium transition-colors ${
                   checked
                     ? 'text-ink-primary'
@@ -179,7 +180,11 @@ export const FilePaneRow = memo(function FilePaneRow({
             </span>
             {showGlobalPath && (
               <span className="block min-w-0">
-                <PathDisplay value={entry.path} className="text-[11px] text-ink-muted" />
+                <PathDisplay
+                  value={entry.path}
+                  stopPropagation
+                  className="text-[11px] text-ink-muted"
+                />
               </span>
             )}
             {!showGlobalPath && entry.strm_target && (
@@ -187,6 +192,7 @@ export const FilePaneRow = memo(function FilePaneRow({
                 <PathDisplay
                   value={entry.strm_target}
                   prefix="→ "
+                  stopPropagation
                   className="text-[11px] text-ink-success"
                 />
               </span>
