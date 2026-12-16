@@ -158,36 +158,38 @@ export function SystemSettingsPanel({ config, onSaveConfig, notify }: SystemSett
             ) : undefined
           }
         >
-          {sec === 'auth' && <AuthSecuritySection draft={draft} onChange={setDraft} />}
+          <div key={sec} className="min-w-0 animate-tab-enter">
+            {sec === 'auth' && <AuthSecuritySection draft={draft} onChange={setDraft} />}
 
-          {sec === 'network' && (
-            <NetworkProxySection
-              draft={draft}
-              allowlistText={allowlistText}
-              onAllowlistTextChange={handleAllowlistTextChange}
-              onChange={setDraft}
-            />
-          )}
+            {sec === 'network' && (
+              <NetworkProxySection
+                draft={draft}
+                allowlistText={allowlistText}
+                onAllowlistTextChange={handleAllowlistTextChange}
+                onChange={setDraft}
+              />
+            )}
 
-          {sec === 'webhook' && <WebhookWatchSection draft={draft} onChange={setDraft} />}
+            {sec === 'webhook' && <WebhookWatchSection draft={draft} onChange={setDraft} />}
 
-          {sec === 'defaults' && <SyncDefaultsSection defs={defs} onPatchDefs={setDefs} />}
+            {sec === 'defaults' && <SyncDefaultsSection defs={defs} onPatchDefs={setDefs} />}
 
-          {sec === 'logging' && (
-            <LoggingPolicySection draft={draft} onChange={setDraft} notify={notify} />
-          )}
+            {sec === 'logging' && (
+              <LoggingPolicySection draft={draft} onChange={setDraft} notify={notify} />
+            )}
 
-          {sec === 'update' && (
-            <SystemUpdateSection draft={draft} onChange={setDraft} notify={notify} />
-          )}
+            {sec === 'update' && (
+              <SystemUpdateSection draft={draft} onChange={setDraft} notify={notify} />
+            )}
 
-          {sec === 'backup' && (
-            <BackupRestoreSection
-              draft={draft}
-              onRestoreConfig={handleRestoreConfig}
-              notify={notify}
-            />
-          )}
+            {sec === 'backup' && (
+              <BackupRestoreSection
+                draft={draft}
+                onRestoreConfig={handleRestoreConfig}
+                notify={notify}
+              />
+            )}
+          </div>
         </Panel>
       </div>
 
