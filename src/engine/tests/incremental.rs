@@ -4278,6 +4278,29 @@ async fn test_incremental_circuit_breaker_defers_deleted_and_moved_metadata() {
         last_inc_sync_at: None,
         total_nodes: 0,
     };
+    db.upsert_drive(&drive).await.unwrap();
+    db.replace_drive_tree(
+        &drive,
+        &[CloudNode {
+            id: "root_meta_cb".into(),
+            drive_id: drive.drive_id.clone(),
+            parent_id: drive.drive_id.clone(),
+            name: "Shows".into(),
+            mime_type: "application/vnd.google-apps.folder".into(),
+            is_dir: true,
+            size: 0,
+            md5_checksum: String::new(),
+            modified_time: 1_700_000_000,
+            shortcut_target_id: String::new(),
+            shortcut_target_mime: String::new(),
+            trashed: false,
+        }],
+    )
+    .await
+    .unwrap();
+    db.refresh_drive_stats_and_token(&drive.drive_id, "100")
+        .await
+        .unwrap();
     let acc = make_test_sa_account("acc_meta_cb", "proj_meta_cb", true);
     let mut task = make_test_meta_task(&drive.drive_id, &strm_root, tmp.path());
     task.id = "task_inc_meta_cb".into();
