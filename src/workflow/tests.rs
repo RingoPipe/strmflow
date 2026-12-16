@@ -1842,3 +1842,295 @@ async fn test_workflow_sync_failure_respects_continue_policy_and_prev_errors_emp
     let _ = std::fs::remove_dir_all(&media_dir);
     let _ = std::fs::remove_dir_all(&tmp_dir);
 }
+
+#[tokio::test]
+async fn test_dag_rclone_refresh_failure_respects_stop_and_continue_policies() {
+    use axum::{http::StatusCode, routing::post, Router};
+
+    let downstream_hits = Arc::new(AtomicUsize::new(0));
+    let app = Router::new()
+        .route(
+            "/vfs/refresh",
+            post(|| async { (StatusCode::INTERNAL_SERVER_ERROR, "rclone failed") }),
+        )
+        .route(
+            "/downstream",
+            post({
+                let hits = downstream_hits.clone();
+                move || async move {
+                    hits.fetch_add(1, Ordering::SeqCst);
+                    StatusCode::OK
+                }
+            }),
+        );
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+
+    let tmp_dir = std::env::temp_dir().join(format!(
+        "strmflow_wf_rclone_dag_{}",
+        Uuid::new_v4().simple()
+    ));
+    std::fs::create_dir_all(&tmp_dir).unwrap();
+    let db = Database::open(&tmp_dir.join("test.db")).unwrap();
+    let coord = SyncCoordinator::new(
+        db.clone(),
+        GoogleDriveHub::new("", 4.0).unwrap(),
+        IntegrationDispatcher::new().unwrap(),
+    );
+
+    let mut app_cfg = db.load_config().unwrap();
+    app_cfg.rclone_targets.push(crate::models::RcloneTarget {
+        id: "rc_dag".into(),
+        name: "DagRC".into(),
+        enabled: true,
+        host: format!("http://{}", addr),
+        endpoint: "/vfs/refresh".into(),
+        username: String::new(),
+        password: String::new(),
+        clear_password: false,
+        timeout_seconds: 10,
+        wait_sync: true,
+        mappings: vec![],
+        regex_mappings: vec![],
+    });
+    db.save_config(&app_cfg).await.unwrap();
+
+    let downstream_url = format!("http://{}/downstream", addr);
+    let build_wf = |id: &str, policy: WorkflowErrorPolicy| {
+        let mut rc_node = mk_node("rc", "rclone_refresh", "Refresh Rclone", json!({}));
+        rc_node.on_error = policy;
+        WorkflowDefinition {
+            id: id.into(),
+            name: id.into(),
+            description: String::new(),
+            enabled: true,
+            webhook_token: String::new(),
+            nodes: vec![
+                mk_node("trig", "trigger_manual", "Manual", json!({})),
+                rc_node,
+                mk_node(
+                    "down",
+                    "http_request",
+                    "Downstream",
+                    json!({"url": downstream_url, "method": "POST"}),
+                ),
+            ],
+            edges: vec![
+                mk_edge("e1", "trig", "out", "rc"),
+                mk_edge("e2", "rc", "out", "down"),
+            ],
+            created_at: Utc::now(),
+            updated_at: Utc::now(),
+            last_run_at: None,
+            last_status: String::new(),
+        }
+    };
+
+    let wf_stop = build_wf("wf_rc_stop", WorkflowErrorPolicy::Stop);
+    db.upsert_workflow(&wf_stop).await.unwrap();
+    let rec_stop = execute_workflow(&coord, &wf_stop, "Manual", vec!["trig".into()], json!({}))
+        .await
+        .unwrap();
+    assert_eq!(rec_stop.status, "partial");
+    let rc_stop = rec_stop
+        .node_runs
+        .iter()
+        .find(|r| r.node_id == "rc")
+        .unwrap();
+    assert_eq!(rc_stop.status, "failed");
+    assert!(rc_stop.error.as_deref().unwrap_or("").contains("DagRC"));
+    let down_stop = rec_stop
+        .node_runs
+        .iter()
+        .find(|r| r.node_id == "down")
+        .unwrap();
+    assert_eq!(down_stop.status, "skipped");
+    assert_eq!(downstream_hits.load(Ordering::SeqCst), 0);
+
+    let wf_cont = build_wf("wf_rc_continue", WorkflowErrorPolicy::Continue);
+    db.upsert_workflow(&wf_cont).await.unwrap();
+    let rec_cont = execute_workflow(&coord, &wf_cont, "Manual", vec!["trig".into()], json!({}))
+        .await
+        .unwrap();
+    assert_eq!(rec_cont.status, "partial");
+    let down_cont = rec_cont
+        .node_runs
+        .iter()
+        .find(|r| r.node_id == "down")
+        .unwrap();
+    assert_eq!(down_cont.status, "success");
+    assert_eq!(downstream_hits.load(Ordering::SeqCst), 1);
+
+    let wf_only_rc = WorkflowDefinition {
+        id: "wf_rc_only".into(),
+        name: "Only RC".into(),
+        description: String::new(),
+        enabled: true,
+        webhook_token: String::new(),
+        nodes: vec![mk_node("rc", "rclone_refresh", "Refresh Rclone", json!({}))],
+        edges: vec![],
+        created_at: Utc::now(),
+        updated_at: Utc::now(),
+        last_run_at: None,
+        last_status: String::new(),
+    };
+    db.upsert_workflow(&wf_only_rc).await.unwrap();
+    let rec_failed = execute_workflow(&coord, &wf_only_rc, "Manual", vec!["rc".into()], json!({}))
+        .await
+        .unwrap();
+    assert_eq!(rec_failed.status, "failed");
+
+    server.abort();
+    coord.shutdown_log_writer().await;
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+}
+
+#[tokio::test]
+async fn test_dag_notify_message_failure_respects_stop_and_continue_policies() {
+    use axum::{http::StatusCode, routing::post, Router};
+
+    let downstream_hits = Arc::new(AtomicUsize::new(0));
+    let app = Router::new()
+        .route(
+            "/notify-fail",
+            post(|| async { (StatusCode::INTERNAL_SERVER_ERROR, "notify failed") }),
+        )
+        .route(
+            "/downstream",
+            post({
+                let hits = downstream_hits.clone();
+                move || async move {
+                    hits.fetch_add(1, Ordering::SeqCst);
+                    StatusCode::OK
+                }
+            }),
+        );
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+
+    let tmp_dir = std::env::temp_dir().join(format!(
+        "strmflow_wf_notify_dag_{}",
+        Uuid::new_v4().simple()
+    ));
+    std::fs::create_dir_all(&tmp_dir).unwrap();
+    let db = Database::open(&tmp_dir.join("test.db")).unwrap();
+    let coord = SyncCoordinator::new(
+        db.clone(),
+        GoogleDriveHub::new("", 4.0).unwrap(),
+        IntegrationDispatcher::new().unwrap(),
+    );
+
+    let mut app_cfg = db.load_config().unwrap();
+    app_cfg.custom_notify.enabled = true;
+    app_cfg.custom_notify.url = format!("http://{}/notify-fail", addr);
+    db.save_config(&app_cfg).await.unwrap();
+
+    let downstream_url = format!("http://{}/downstream", addr);
+    let build_wf = |id: &str, policy: WorkflowErrorPolicy| {
+        let mut nt_node = mk_node(
+            "nt",
+            "notify_message",
+            "Notify",
+            json!({"title": "WF Alert", "body": "Done"}),
+        );
+        nt_node.on_error = policy;
+        WorkflowDefinition {
+            id: id.into(),
+            name: id.into(),
+            description: String::new(),
+            enabled: true,
+            webhook_token: String::new(),
+            nodes: vec![
+                mk_node("trig", "trigger_manual", "Manual", json!({})),
+                nt_node,
+                mk_node(
+                    "down",
+                    "http_request",
+                    "Downstream",
+                    json!({"url": downstream_url, "method": "POST"}),
+                ),
+            ],
+            edges: vec![
+                mk_edge("e1", "trig", "out", "nt"),
+                mk_edge("e2", "nt", "out", "down"),
+            ],
+            created_at: Utc::now(),
+            updated_at: Utc::now(),
+            last_run_at: None,
+            last_status: String::new(),
+        }
+    };
+
+    let wf_stop = build_wf("wf_nt_stop", WorkflowErrorPolicy::Stop);
+    db.upsert_workflow(&wf_stop).await.unwrap();
+    let rec_stop = execute_workflow(&coord, &wf_stop, "Manual", vec!["trig".into()], json!({}))
+        .await
+        .unwrap();
+    assert_eq!(rec_stop.status, "partial");
+    let nt_stop = rec_stop
+        .node_runs
+        .iter()
+        .find(|r| r.node_id == "nt")
+        .unwrap();
+    assert_eq!(nt_stop.status, "failed");
+    assert!(nt_stop
+        .error
+        .as_deref()
+        .unwrap_or("")
+        .contains("自定义通知发送失败"));
+    let down_stop = rec_stop
+        .node_runs
+        .iter()
+        .find(|r| r.node_id == "down")
+        .unwrap();
+    assert_eq!(down_stop.status, "skipped");
+    assert_eq!(downstream_hits.load(Ordering::SeqCst), 0);
+
+    let wf_cont = build_wf("wf_nt_continue", WorkflowErrorPolicy::Continue);
+    db.upsert_workflow(&wf_cont).await.unwrap();
+    let rec_cont = execute_workflow(&coord, &wf_cont, "Manual", vec!["trig".into()], json!({}))
+        .await
+        .unwrap();
+    assert_eq!(rec_cont.status, "partial");
+    let down_cont = rec_cont
+        .node_runs
+        .iter()
+        .find(|r| r.node_id == "down")
+        .unwrap();
+    assert_eq!(down_cont.status, "success");
+    assert_eq!(downstream_hits.load(Ordering::SeqCst), 1);
+
+    let wf_only_nt = WorkflowDefinition {
+        id: "wf_nt_only".into(),
+        name: "Only Notify".into(),
+        description: String::new(),
+        enabled: true,
+        webhook_token: String::new(),
+        nodes: vec![mk_node(
+            "nt",
+            "notify_message",
+            "Notify",
+            json!({"title": "WF Alert", "body": "Done"}),
+        )],
+        edges: vec![],
+        created_at: Utc::now(),
+        updated_at: Utc::now(),
+        last_run_at: None,
+        last_status: String::new(),
+    };
+    db.upsert_workflow(&wf_only_nt).await.unwrap();
+    let rec_failed = execute_workflow(&coord, &wf_only_nt, "Manual", vec!["nt".into()], json!({}))
+        .await
+        .unwrap();
+    assert_eq!(rec_failed.status, "failed");
+
+    server.abort();
+    coord.shutdown_log_writer().await;
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+}
