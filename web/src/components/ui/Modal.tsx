@@ -20,6 +20,8 @@ export function Modal({
   open,
   title,
   widthCls = 'max-w-3xl',
+  heightCls = '',
+  subheader,
   onClose,
   closeLabel = '关闭弹窗',
   dirty = false,
@@ -31,6 +33,8 @@ export function Modal({
   open: boolean;
   title: string;
   widthCls?: string;
+  heightCls?: string;
+  subheader?: React.ReactNode;
   onClose: () => void;
   closeLabel?: string;
   dirty?: boolean;
@@ -120,9 +124,9 @@ export function Modal({
               event.preventDefault();
               requestClose();
             }}
-            className={`w-full ${widthCls} max-h-[calc(100dvh-1rem-env(safe-area-inset-top,0px)-env(safe-area-inset-bottom,0px))] sm:max-h-[90dvh] flex flex-col rounded-xl border border-slate-200/90 dark:border-zinc-800 surface-elevated text-slate-900 dark:text-zinc-100 shadow-modal overflow-hidden focus:outline-none data-[state=open]:animate-modal-content-in data-[state=closed]:animate-modal-content-out`}
+            className={`w-full ${widthCls} ${heightCls} max-h-[calc(100dvh-1rem-env(safe-area-inset-top,0px)-env(safe-area-inset-bottom,0px))] sm:max-h-[90dvh] flex flex-col rounded-xl border border-slate-200/90 dark:border-zinc-800 surface-elevated text-slate-900 dark:text-zinc-100 shadow-modal overflow-hidden focus:outline-none data-[state=open]:animate-modal-content-in data-[state=closed]:animate-modal-content-out`}
           >
-            <div className="flex items-center justify-between gap-2 px-4 sm:px-5 py-3 sm:py-3.5 border-b border-slate-200/80 dark:border-zinc-800/90">
+            <div className="shrink-0 flex items-center justify-between gap-2 px-4 sm:px-5 py-3 sm:py-3.5 border-b border-slate-200/80 dark:border-zinc-800/90">
               <Dialog.Title asChild>
                 <h3 className="text-sm font-semibold tracking-tight text-slate-900 dark:text-zinc-100 min-w-0 truncate">
                   {title}
@@ -138,11 +142,14 @@ export function Modal({
                 <X className="h-4 w-4" aria-hidden="true" />
               </button>
             </div>
-            <div className="flex-1 min-w-0 overflow-y-auto overflow-x-hidden p-4 sm:p-5">
+            {subheader && (
+              <div className="shrink-0 px-4 sm:px-5 pt-2.5 bg-surface-elevated">{subheader}</div>
+            )}
+            <div className="flex-1 min-w-0 min-h-0 overflow-y-auto overflow-x-hidden [scrollbar-gutter:stable] overscroll-contain p-4 sm:p-5">
               {children}
             </div>
             {resolvedFooter && (
-              <div className="flex flex-wrap items-center justify-end gap-2 px-4 sm:px-5 py-3 border-t border-slate-200/80 dark:border-zinc-800/90 bg-surface-subtle/75">
+              <div className="shrink-0 flex flex-wrap items-center justify-end gap-2 px-4 sm:px-5 py-3 border-t border-slate-200/80 dark:border-zinc-800/90 bg-surface-subtle/75">
                 {resolvedFooter}
               </div>
             )}

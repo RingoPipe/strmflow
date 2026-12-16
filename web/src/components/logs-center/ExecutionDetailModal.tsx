@@ -94,26 +94,26 @@ export function ExecutionDetailModal({
           </div>
         )}
 
-        <div className="max-h-80 overflow-y-auto rounded-lg bg-surface-terminal p-3.5 font-mono text-xs space-y-1.5">
+        <div className="max-h-80 overflow-y-auto rounded-lg border border-border-default bg-surface-terminal p-3.5 font-mono text-xs space-y-1.5">
           {detail.st.sample_actions?.length ? (
             detail.st.sample_actions.map((line, idx) => (
               <div
                 key={idx}
                 className={
                   line.startsWith('[+STRM]')
-                    ? 'text-emerald-400'
+                    ? 'text-emerald-700 dark:text-emerald-400'
                     : line.startsWith('[-')
-                      ? 'text-rose-400'
+                      ? 'text-rose-700 dark:text-rose-400'
                       : line.startsWith('[同名保护]') || line.startsWith('[跳过超大元数据]')
-                        ? 'text-amber-300'
-                        : 'text-slate-200'
+                        ? 'text-amber-700 dark:text-amber-300'
+                        : 'text-slate-700 dark:text-slate-200'
                 }
               >
                 {line}
               </div>
             ))
           ) : (
-            <div className="py-6 text-center text-zinc-400">该批次无文件变更样本</div>
+            <div className="py-6 text-center text-ink-muted">该批次无文件变更样本</div>
           )}
         </div>
       </div>
