@@ -9,6 +9,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::Instant;
 use tokio::sync::Semaphore;
+use tokio::task::JoinSet;
 
 const MAX_REPORT_ACTIONS: usize = 300;
 
@@ -86,7 +87,6 @@ struct DedupePoolConfig {
 struct DedupeRunCtx<'a> {
     drive: &'a DriveRecord,
     pool: &'a DedupePoolConfig,
-    opts: &'a DriveDedupeOptions,
     control: Option<&'a JobControl>,
     job_id: Option<&'a str>,
 }
@@ -200,6 +200,100 @@ impl DedupeGraphState {
 
     fn resolve_path(&mut self, node_id: &str) -> (String, usize) {
         SyncCoordinator::resolve_path_cached(&self.nodes_map, &mut self.path_cache, node_id)
+    }
+
+    fn init_dir_merge_work(&mut self) -> DirMergeWork {
+        let mut dir_groups: HashMap<(String, String), HashSet<String>> = HashMap::new();
+        for n in self.nodes_map.values() {
+            if n.id == self.drive_id || !n.is_dir || self.failed_dirs.contains(&n.id) {
+                continue;
+            }
+            dir_groups
+                .entry((n.parent_id.clone(), n.name.clone()))
+                .or_default()
+                .insert(n.id.clone());
+        }
+
+        // Depth-ordered worklist keyed by (pdepth, ppath, name, pid)
+        let mut worklist: BTreeSet<(usize, String, String, String)> = BTreeSet::new();
+        for ((pid, name), ids) in &dir_groups {
+            if ids.len() <= 1 {
+                continue;
+            }
+            let (ppath, pdepth) = self.resolve_path(pid);
+            let group_path = format!("{}/{}", ppath.trim_end_matches('/'), name);
+            if !self.in_scope(&group_path) {
+                continue;
+            }
+            worklist.insert((pdepth, ppath, name.clone(), pid.clone()));
+        }
+
+        DirMergeWork {
+            dir_groups,
+            worklist,
+        }
+    }
+
+    fn init_empty_dirs_by_depth(&mut self) -> BTreeMap<usize, BTreeSet<(String, String)>> {
+        let mut empty_by_depth: BTreeMap<usize, BTreeSet<(String, String)>> = BTreeMap::new();
+        let candidate_ids: Vec<String> = self
+            .nodes_map
+            .values()
+            .filter(|n| {
+                n.is_dir
+                    && n.id != self.drive_id
+                    && !self.failed_dirs.contains(&n.id)
+                    && self.children_by_parent.get(&n.id).map_or(0, HashSet::len) == 0
+            })
+            .map(|n| n.id.clone())
+            .collect();
+        for nid in candidate_ids {
+            let (dpath, depth) = self.resolve_path(&nid);
+            if self.strictly_under_scope(&dpath) {
+                empty_by_depth
+                    .entry(depth)
+                    .or_default()
+                    .insert((dpath, nid));
+            }
+        }
+        empty_by_depth
+    }
+
+    fn sort_dir_merge_candidates(&self, ids: &mut [String]) {
+        ids.sort_by(|a, b| {
+            let ca = self.children_by_parent.get(a).map_or(0, HashSet::len);
+            let cb = self.children_by_parent.get(b).map_or(0, HashSet::len);
+            let ma = self.nodes_map.get(a).map(|n| n.modified_time).unwrap_or(0);
+            let mb = self.nodes_map.get(b).map(|n| n.modified_time).unwrap_or(0);
+            cb.cmp(&ca).then_with(|| mb.cmp(&ma)).then_with(|| a.cmp(b))
+        });
+    }
+
+    fn finalize_merged_secondary_dir(
+        &mut self,
+        target: &DirMergeTarget<'_>,
+        sec_id: String,
+        work: &mut DirMergeWork,
+    ) {
+        self.nodes_map.remove(&sec_id);
+        self.path_cache.remove(&sec_id);
+        self.children_by_parent.remove(&sec_id);
+        if let Some(parent_children) = self.children_by_parent.get_mut(target.pid) {
+            parent_children.remove(&sec_id);
+        }
+        if let Some(g) = work
+            .dir_groups
+            .get_mut(&(target.pid.to_string(), target.name.to_string()))
+        {
+            g.remove(&sec_id);
+        }
+        self.report.duplicate_dirs_trashed += 1;
+        self.push_action(
+            "trash_dup_dir",
+            target.group_path.to_string(),
+            sec_id,
+            format!("已合并进主目录 {} 并移入回收站", target.primary_id),
+        );
     }
 
     /// Shared in-memory graph update for a moved child in Step 1 (used by both dry-run and live paths).
@@ -409,6 +503,23 @@ impl SyncCoordinator {
         job_id: Option<&str>,
     ) -> Result<(DriveDedupeReport, Vec<RcloneRefreshHint>)> {
         let t0 = Instant::now();
+        if opts.dry_run {
+            let drive_bg = drive.clone();
+            let opts_bg = opts.clone();
+            let dry_ctrl = control.map(|c| {
+                let child = Arc::new(JobControl::new());
+                c.link_child(&child);
+                child
+            });
+            let (mut report, rclone_hints) = tokio::task::spawn_blocking(move || {
+                Self::execute_dedupe_dry_run(&drive_bg, nodes_vec, &opts_bg, dry_ctrl.as_deref())
+            })
+            .await
+            .map_err(|e| anyhow::anyhow!("执行去重预览异常: {}", e))?;
+            report.duration_ms = t0.elapsed().as_millis();
+            return Ok((report, rclone_hints));
+        }
+
         let drive_bg = drive.clone();
         let opts_bg = opts.clone();
         let mut state = tokio::task::spawn_blocking(move || {
@@ -431,13 +542,12 @@ impl SyncCoordinator {
         let ctx = DedupeRunCtx {
             drive,
             pool: &pool,
-            opts,
             control,
             job_id,
         };
 
         if opts.merge_duplicate_dirs {
-            self.run_dedupe_merge_dirs(&ctx, &mut state).await?;
+            state = self.run_dedupe_merge_dirs(&ctx, state).await?;
         }
 
         let opts_bg = opts.clone();
@@ -468,7 +578,8 @@ impl SyncCoordinator {
         }
 
         if opts.clean_empty_dirs {
-            self.run_dedupe_prune_empty_dirs(drive, &pool, opts, control, &mut state)
+            state = self
+                .run_dedupe_prune_empty_dirs(drive, &pool, control, state)
                 .await?;
         }
 
@@ -492,6 +603,165 @@ impl SyncCoordinator {
         Ok((state.report, state.rclone_hints))
     }
 
+    fn execute_dedupe_dry_run(
+        drive: &DriveRecord,
+        nodes_vec: Vec<CloudNode>,
+        opts: &DriveDedupeOptions,
+        control: Option<&JobControl>,
+    ) -> (DriveDedupeReport, Vec<RcloneRefreshHint>) {
+        let mut state = DedupeGraphState::new(drive, nodes_vec, opts);
+
+        if opts.merge_duplicate_dirs && !Self::is_dedupe_cancelled(control) {
+            Self::run_dedupe_merge_dirs_dry_run(control, &mut state);
+        }
+
+        if !Self::is_dedupe_cancelled(control) {
+            let (mut planned_file_ops, planned_removed_ids) =
+                Self::plan_duplicate_file_ops(opts, control, &mut state);
+            if opts.clean_zero_byte_files && !Self::is_dedupe_cancelled(control) {
+                Self::plan_standalone_zero_byte_ops(
+                    &planned_removed_ids,
+                    &mut planned_file_ops,
+                    &mut state,
+                );
+            }
+            for op in planned_file_ops {
+                if Self::is_dedupe_cancelled(control) {
+                    break;
+                }
+                state.apply_file_op_success(op);
+            }
+        }
+
+        if opts.clean_empty_dirs && !Self::is_dedupe_cancelled(control) {
+            Self::run_dedupe_prune_empty_dirs_dry_run(control, &mut state);
+        }
+
+        if Self::is_dedupe_cancelled(control) {
+            state.push_action(
+                "cancelled",
+                drive.drive_name.clone(),
+                String::new(),
+                "整合任务已手动停止，已完成的操作已保留并同步刷新 Rclone".to_string(),
+            );
+        }
+
+        state.report.remaining_duplicate_groups = state.count_remaining_duplicate_groups();
+        (state.report, state.rclone_hints)
+    }
+
+    fn run_dedupe_merge_dirs_dry_run(control: Option<&JobControl>, state: &mut DedupeGraphState) {
+        let mut work = state.init_dir_merge_work();
+        let mut passes = 0usize;
+        while passes < 20_000 {
+            if Self::is_dedupe_cancelled(control) {
+                break;
+            }
+            let Some((_depth, ppath, name, pid)) = work.worklist.pop_first() else {
+                break;
+            };
+            let mut ids: Vec<String> = match work.dir_groups.get(&(pid.clone(), name.clone())) {
+                Some(set) if set.len() > 1 => set
+                    .iter()
+                    .filter(|id| {
+                        !state.failed_dirs.contains(*id) && state.nodes_map.contains_key(*id)
+                    })
+                    .cloned()
+                    .collect(),
+                _ => continue,
+            };
+            if ids.len() <= 1 {
+                continue;
+            }
+            passes += 1;
+
+            let group_path = format!("{}/{}", ppath.trim_end_matches('/'), name);
+            state.sort_dir_merge_candidates(&mut ids);
+
+            let primary_id = ids[0].clone();
+            let secondary_ids: Vec<String> = ids[1..].to_vec();
+            let mut merged_any_secondary = false;
+            let target = DirMergeTarget {
+                pid: &pid,
+                name: &name,
+                group_path: &group_path,
+                primary_id: &primary_id,
+            };
+
+            for sec_id in secondary_ids {
+                if Self::is_dedupe_cancelled(control) {
+                    break;
+                }
+                let sec_children: Vec<CloudNode> = state
+                    .children_by_parent
+                    .get(&sec_id)
+                    .map(|cids| {
+                        cids.iter()
+                            .filter_map(|cid| state.nodes_map.get(cid).cloned())
+                            .collect()
+                    })
+                    .unwrap_or_default();
+
+                for child in sec_children {
+                    let child_path = format!("{}/{}", target.group_path, child.name);
+                    state.apply_moved_child(
+                        MovedChild {
+                            id: child.id,
+                            name: child.name,
+                            is_dir: child.is_dir,
+                            path: child_path,
+                        },
+                        &sec_id,
+                        target.primary_id,
+                        &mut work,
+                    );
+                }
+
+                state.finalize_merged_secondary_dir(&target, sec_id, &mut work);
+                merged_any_secondary = true;
+            }
+
+            if merged_any_secondary {
+                state.report.dirs_merged += 1;
+                state.rclone_hints.push(RcloneRefreshHint {
+                    path: group_path.clone(),
+                    is_dir: true,
+                    is_deleted: false,
+                });
+                state.push_action(
+                    "merge_dir",
+                    group_path,
+                    primary_id,
+                    "同名目录已整合为主目录".to_string(),
+                );
+            }
+        }
+    }
+
+    fn run_dedupe_prune_empty_dirs_dry_run(
+        control: Option<&JobControl>,
+        state: &mut DedupeGraphState,
+    ) {
+        let mut empty_by_depth = state.init_empty_dirs_by_depth();
+        for _pass in 0..20_000usize {
+            if Self::is_dedupe_cancelled(control) {
+                break;
+            }
+            let Some((_max_depth, layer_set)) = empty_by_depth.pop_last() else {
+                break;
+            };
+            if layer_set.is_empty() {
+                break;
+            }
+            for (dpath, did) in layer_set {
+                if Self::is_dedupe_cancelled(control) {
+                    break;
+                }
+                state.apply_pruned_empty_dir(did, dpath, &mut empty_by_depth);
+            }
+        }
+    }
+
     fn is_dedupe_cancelled(control: Option<&JobControl>) -> bool {
         control.map(|c| c.is_cancelled()).unwrap_or(false)
     }
@@ -499,37 +769,18 @@ impl SyncCoordinator {
     async fn run_dedupe_merge_dirs(
         &self,
         ctx: &DedupeRunCtx<'_>,
-        state: &mut DedupeGraphState,
-    ) -> Result<()> {
-        let mut dir_groups: HashMap<(String, String), HashSet<String>> = HashMap::new();
-        for n in state.nodes_map.values() {
-            if n.id == state.drive_id || !n.is_dir || state.failed_dirs.contains(&n.id) {
-                continue;
-            }
-            dir_groups
-                .entry((n.parent_id.clone(), n.name.clone()))
-                .or_default()
-                .insert(n.id.clone());
+        mut state: DedupeGraphState,
+    ) -> Result<DedupeGraphState> {
+        if Self::is_dedupe_cancelled(ctx.control) {
+            return Ok(state);
         }
+        let (mut state, mut work) = tokio::task::spawn_blocking(move || {
+            let work = state.init_dir_merge_work();
+            (state, work)
+        })
+        .await
+        .map_err(|e| anyhow::anyhow!("扫描重复目录分组异常: {}", e))?;
 
-        // Depth-ordered worklist keyed by (pdepth, ppath, name, pid)
-        let mut worklist: BTreeSet<(usize, String, String, String)> = BTreeSet::new();
-        for ((pid, name), ids) in &dir_groups {
-            if ids.len() <= 1 {
-                continue;
-            }
-            let (ppath, pdepth) = state.resolve_path(pid);
-            let group_path = format!("{}/{}", ppath.trim_end_matches('/'), name);
-            if !state.in_scope(&group_path) {
-                continue;
-            }
-            worklist.insert((pdepth, ppath, name.clone(), pid.clone()));
-        }
-
-        let mut work = DirMergeWork {
-            dir_groups,
-            worklist,
-        };
         let mut passes = 0usize;
         while passes < 20_000 {
             let Some((_depth, ppath, name, pid)) = work.worklist.pop_first() else {
@@ -560,13 +811,7 @@ impl SyncCoordinator {
             }
 
             let group_path = format!("{}/{}", ppath.trim_end_matches('/'), name);
-            ids.sort_by(|a, b| {
-                let ca = state.children_by_parent.get(a).map_or(0, HashSet::len);
-                let cb = state.children_by_parent.get(b).map_or(0, HashSet::len);
-                let ma = state.nodes_map.get(a).map(|n| n.modified_time).unwrap_or(0);
-                let mb = state.nodes_map.get(b).map(|n| n.modified_time).unwrap_or(0);
-                cb.cmp(&ca).then_with(|| mb.cmp(&ma)).then_with(|| a.cmp(b))
-            });
+            state.sort_dir_merge_candidates(&mut ids);
 
             let primary_id = ids[0].clone();
             let secondary_ids: Vec<String> = ids[1..].to_vec();
@@ -580,7 +825,7 @@ impl SyncCoordinator {
 
             for sec_id in secondary_ids {
                 if self
-                    .merge_single_secondary_dir(ctx, &target, sec_id, &mut work, state)
+                    .merge_single_secondary_dir(ctx, &target, sec_id, &mut work, &mut state)
                     .await?
                 {
                     merged_any_secondary = true;
@@ -602,7 +847,7 @@ impl SyncCoordinator {
                 );
             }
         }
-        Ok(())
+        Ok(state)
     }
 
     async fn merge_single_secondary_dir(
@@ -623,23 +868,7 @@ impl SyncCoordinator {
             })
             .unwrap_or_default();
 
-        let all_moved_ok = if ctx.opts.dry_run {
-            for child in sec_children {
-                let child_path = format!("{}/{}", target.group_path, child.name);
-                state.apply_moved_child(
-                    MovedChild {
-                        id: child.id,
-                        name: child.name,
-                        is_dir: child.is_dir,
-                        path: child_path,
-                    },
-                    &sec_id,
-                    target.primary_id,
-                    work,
-                );
-            }
-            true
-        } else if !sec_children.is_empty() {
+        let all_moved_ok = if !sec_children.is_empty() {
             self.move_secondary_dir_children_live(ctx, target, &sec_id, sec_children, work, state)
                 .await?
         } else {
@@ -657,16 +886,9 @@ impl SyncCoordinator {
             return Ok(false);
         }
 
-        if !ctx.opts.dry_run
-            && !self
-                .verify_and_trash_secondary_dir(
-                    ctx.drive,
-                    ctx.pool,
-                    target.group_path,
-                    &sec_id,
-                    state,
-                )
-                .await
+        if !self
+            .verify_and_trash_secondary_dir(ctx.drive, ctx.pool, target.group_path, &sec_id, state)
+            .await
         {
             state.failed_dirs.insert(sec_id.clone());
             if let Some(g) = work
@@ -678,25 +900,7 @@ impl SyncCoordinator {
             return Ok(false);
         }
 
-        state.nodes_map.remove(&sec_id);
-        state.path_cache.remove(&sec_id);
-        state.children_by_parent.remove(&sec_id);
-        if let Some(parent_children) = state.children_by_parent.get_mut(target.pid) {
-            parent_children.remove(&sec_id);
-        }
-        if let Some(g) = work
-            .dir_groups
-            .get_mut(&(target.pid.to_string(), target.name.to_string()))
-        {
-            g.remove(&sec_id);
-        }
-        state.report.duplicate_dirs_trashed += 1;
-        state.push_action(
-            "trash_dup_dir",
-            target.group_path.to_string(),
-            sec_id,
-            format!("已合并进主目录 {} 并移入回收站", target.primary_id),
-        );
+        state.finalize_merged_secondary_dir(target, sec_id, work);
         Ok(true)
     }
 
@@ -711,8 +915,44 @@ impl SyncCoordinator {
     ) -> Result<bool> {
         let mut all_moved_ok = true;
         let sem = Arc::new(Semaphore::new(ctx.pool.eff_conc.min(sec_children.len())));
-        let mut handles = Vec::with_capacity(sec_children.len());
+        let mut join_set = JoinSet::new();
+        let apply_result =
+            |res: Result<(String, String, bool, String, Result<()>), tokio::task::JoinError>,
+             state: &mut DedupeGraphState,
+             work: &mut DirMergeWork,
+             all_moved_ok: &mut bool| {
+                let Ok((cid, child_name, child_is_dir, child_path, res)) = res else {
+                    *all_moved_ok = false;
+                    return;
+                };
+                match res {
+                    Ok(()) => {
+                        state.apply_moved_child(
+                            MovedChild {
+                                id: cid,
+                                name: child_name,
+                                is_dir: child_is_dir,
+                                path: child_path,
+                            },
+                            sec_id,
+                            target.primary_id,
+                            work,
+                        );
+                    }
+                    Err(e) => {
+                        *all_moved_ok = false;
+                        state.report.errors.push(format!(
+                            "移动子节点 '{}' ({}) 到主目录 {} 失败: {}",
+                            child_path, cid, target.primary_id, e
+                        ));
+                    }
+                }
+            };
+
         for child in sec_children {
+            while let Some(res) = join_set.try_join_next() {
+                apply_result(res, state, work, &mut all_moved_ok);
+            }
             let Some(permit) = acquire_permit_cancellable(&sem, ctx.control).await? else {
                 all_moved_ok = false;
                 break;
@@ -728,7 +968,7 @@ impl SyncCoordinator {
             let gp = target.group_path.to_string();
             let child_is_dir = child.is_dir;
             let child_name = child.name.clone();
-            handles.push(tokio::spawn(async move {
+            join_set.spawn(async move {
                 let _permit = permit;
                 let child_path = format!("{}/{}", gp, child_name);
                 let res = hub
@@ -746,34 +986,10 @@ impl SyncCoordinator {
                     )
                     .await;
                 (child.id, child_name, child_is_dir, child_path, res)
-            }));
+            });
         }
-        for h in handles {
-            let Ok((cid, child_name, child_is_dir, child_path, res)) = h.await else {
-                continue;
-            };
-            match res {
-                Ok(()) => {
-                    state.apply_moved_child(
-                        MovedChild {
-                            id: cid,
-                            name: child_name,
-                            is_dir: child_is_dir,
-                            path: child_path,
-                        },
-                        sec_id,
-                        target.primary_id,
-                        work,
-                    );
-                }
-                Err(e) => {
-                    all_moved_ok = false;
-                    state.report.errors.push(format!(
-                        "移动子节点 '{}' ({}) 到主目录 {} 失败: {}",
-                        child_path, cid, target.primary_id, e
-                    ));
-                }
-            }
+        while let Some(res) = join_set.join_next().await {
+            apply_result(res, state, work, &mut all_moved_ok);
         }
         Ok(all_moved_ok)
     }
@@ -1202,13 +1418,6 @@ impl SyncCoordinator {
         planned_file_ops: Vec<PlannedFileOp>,
         state: &mut DedupeGraphState,
     ) -> Result<()> {
-        if ctx.opts.dry_run {
-            for op in planned_file_ops {
-                state.apply_file_op_success(op);
-            }
-            return Ok(());
-        }
-
         let total_ops = planned_file_ops.len();
         let batch_conc = ctx.pool.eff_conc.min(total_ops);
         let w_count = ctx.pool.write_accts.len();
@@ -1226,9 +1435,22 @@ impl SyncCoordinator {
 
         let sem = Arc::new(Semaphore::new(batch_conc));
         let done_cnt = Arc::new(AtomicUsize::new(0));
-        let mut handles = Vec::with_capacity(total_ops);
+        let mut join_set = JoinSet::new();
+        let apply_result = |res: Result<(PlannedFileOp, Result<()>), tokio::task::JoinError>,
+                            state: &mut DedupeGraphState| {
+            let Ok((op, res)) = res else {
+                return;
+            };
+            match res {
+                Ok(()) => state.apply_file_op_success(op),
+                Err(e) => Self::record_file_op_error(op, &e, state),
+            }
+        };
 
         for op in planned_file_ops {
+            while let Some(res) = join_set.try_join_next() {
+                apply_result(res, state);
+            }
             let Some(permit) = acquire_permit_cancellable(&sem, ctx.control).await? else {
                 break;
             };
@@ -1242,7 +1464,7 @@ impl SyncCoordinator {
             let jid_owned = ctx.job_id.map(|s| s.to_string());
             let dc = done_cnt.clone();
 
-            handles.push(tokio::spawn(async move {
+            join_set.spawn(async move {
                 let _permit = permit;
                 let res = match &op {
                     PlannedFileOp::Trash { node_id, .. } => {
@@ -1277,17 +1499,11 @@ impl SyncCoordinator {
                     }
                 }
                 (op, res)
-            }));
+            });
         }
 
-        for h in handles {
-            let Ok((op, res)) = h.await else {
-                continue;
-            };
-            match res {
-                Ok(()) => state.apply_file_op_success(op),
-                Err(e) => Self::record_file_op_error(op, &e, state),
-            }
+        while let Some(res) = join_set.join_next().await {
+            apply_result(res, state);
         }
         Ok(())
     }
@@ -1323,31 +1539,18 @@ impl SyncCoordinator {
         &self,
         drive: &DriveRecord,
         pool: &DedupePoolConfig,
-        opts: &DriveDedupeOptions,
         control: Option<&JobControl>,
-        state: &mut DedupeGraphState,
-    ) -> Result<()> {
-        let mut empty_by_depth: BTreeMap<usize, BTreeSet<(String, String)>> = BTreeMap::new();
-        let candidate_ids: Vec<String> = state
-            .nodes_map
-            .values()
-            .filter(|n| {
-                n.is_dir
-                    && n.id != state.drive_id
-                    && !state.failed_dirs.contains(&n.id)
-                    && state.children_by_parent.get(&n.id).map_or(0, HashSet::len) == 0
-            })
-            .map(|n| n.id.clone())
-            .collect();
-        for nid in candidate_ids {
-            let (dpath, depth) = state.resolve_path(&nid);
-            if state.strictly_under_scope(&dpath) {
-                empty_by_depth
-                    .entry(depth)
-                    .or_default()
-                    .insert((dpath, nid));
-            }
+        mut state: DedupeGraphState,
+    ) -> Result<DedupeGraphState> {
+        if Self::is_dedupe_cancelled(control) {
+            return Ok(state);
         }
+        let (mut state, mut empty_by_depth) = tokio::task::spawn_blocking(move || {
+            let empty_by_depth = state.init_empty_dirs_by_depth();
+            (state, empty_by_depth)
+        })
+        .await
+        .map_err(|e| anyhow::anyhow!("扫描空目录列表异常: {}", e))?;
 
         for _pass in 0..20_000usize {
             if Self::is_dedupe_cancelled(control) {
@@ -1358,28 +1561,21 @@ impl SyncCoordinator {
             };
             let layer: Vec<(String, String)> = layer_set.into_iter().collect();
 
-            let progressed = if opts.dry_run {
-                let any = !layer.is_empty();
-                for (dpath, did) in layer {
-                    state.apply_pruned_empty_dir(did, dpath, &mut empty_by_depth);
-                }
-                any
-            } else {
-                self.prune_empty_dir_layer_live(
+            let progressed = self
+                .prune_empty_dir_layer_live(
                     drive,
                     pool,
                     control,
                     layer,
                     &mut empty_by_depth,
-                    state,
+                    &mut state,
                 )
-                .await?
-            };
+                .await?;
             if !progressed {
                 break;
             }
         }
-        Ok(())
+        Ok(state)
     }
 
     async fn prune_empty_dir_layer_live(
@@ -1393,8 +1589,34 @@ impl SyncCoordinator {
     ) -> Result<bool> {
         let mut progressed = false;
         let sem = Arc::new(Semaphore::new(pool.eff_conc.min(layer.len())));
-        let mut handles = Vec::with_capacity(layer.len());
+        let mut join_set = JoinSet::new();
+        let apply_result =
+            |res: Result<(String, String, Result<(), String>), tokio::task::JoinError>,
+             state: &mut DedupeGraphState,
+             empty_by_depth: &mut BTreeMap<usize, BTreeSet<(String, String)>>,
+             progressed: &mut bool| {
+                let Ok((did, dpath, res)) = res else {
+                    return;
+                };
+                match res {
+                    Ok(()) => {
+                        state.apply_pruned_empty_dir(did, dpath, empty_by_depth);
+                        *progressed = true;
+                    }
+                    Err(reason) => {
+                        state.failed_dirs.insert(did.clone());
+                        state
+                            .report
+                            .errors
+                            .push(format!("跳过回收空目录 '{}' ({})：{}", dpath, did, reason));
+                    }
+                }
+            };
+
         for (dpath, did) in layer {
+            while let Some(res) = join_set.try_join_next() {
+                apply_result(res, state, empty_by_depth, &mut progressed);
+            }
             let Some(permit) = acquire_permit_cancellable(&sem, control).await? else {
                 break;
             };
@@ -1409,7 +1631,7 @@ impl SyncCoordinator {
             let w_cd = pool.write_cd;
             let drv_id = drive.drive_id.clone();
             let is_td = drive.is_team_drive;
-            handles.push(tokio::spawn(async move {
+            join_set.spawn(async move {
                 let _permit = permit;
                 let res = match hub
                     .has_any_live_child_pooled(
@@ -1433,25 +1655,10 @@ impl SyncCoordinator {
                     Err(e) => Err(format!("校验云端内容失败: {}", e)),
                 };
                 (did, dpath, res)
-            }));
+            });
         }
-        for h in handles {
-            let Ok((did, dpath, res)) = h.await else {
-                continue;
-            };
-            match res {
-                Ok(()) => {
-                    state.apply_pruned_empty_dir(did, dpath, empty_by_depth);
-                    progressed = true;
-                }
-                Err(reason) => {
-                    state.failed_dirs.insert(did.clone());
-                    state
-                        .report
-                        .errors
-                        .push(format!("跳过回收空目录 '{}' ({})：{}", dpath, did, reason));
-                }
-            }
+        while let Some(res) = join_set.join_next().await {
+            apply_result(res, state, empty_by_depth, &mut progressed);
         }
         Ok(progressed)
     }
