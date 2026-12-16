@@ -1721,6 +1721,93 @@ async fn test_status_snapshot_unix_socket_probe_gated_by_in_docker() {
 }
 
 #[test]
+fn test_container_environment_detection_signals() {
+    // Native Linux host with an overlay root and host-side /var/lib/docker mounts is not a container.
+    let host_mountinfo = "\
+29 1 0:23 / / rw,relatime shared:1 - overlay overlay rw,lowerdir=/mnt/lower,upperdir=/mnt/overlay/upper,workdir=/mnt/overlay/work\n\
+32 29 254:0 /var-lib-docker /var/lib/docker rw,relatime shared:14 - ext4 /dev/vda rw\n\
+33 29 254:0 /var-lib-containerd /var/lib/containerd rw,relatime shared:15 - ext4 /dev/vda rw\n\
+512 28 0:55 / /var/lib/docker/containers/0123456789abcdef0123456789abcdef/mounts/shm rw - tmpfs shm rw\n";
+    let host_cgroup = "0::/init.scope\n";
+
+    assert!(!docker::is_container_environment_from_signals(
+        false,
+        false,
+        Some(host_cgroup),
+        Some(host_mountinfo),
+        None,
+    ));
+    assert!(!docker::is_container_environment_from_signals(
+        false,
+        false,
+        Some(host_cgroup),
+        Some(host_mountinfo),
+        Some("   "),
+    ));
+
+    // Classic /.dockerenv marker.
+    assert!(docker::is_container_environment_from_signals(
+        true, false, None, None, None
+    ));
+
+    // Podman /run/.containerenv marker.
+    assert!(docker::is_container_environment_from_signals(
+        false, true, None, None, None
+    ));
+
+    // Explicit STRMFLOW_DOCKER_SOCKET override.
+    assert!(docker::is_container_environment_from_signals(
+        false,
+        false,
+        Some(host_cgroup),
+        Some(host_mountinfo),
+        Some("/run/user/1000/podman/podman.sock"),
+    ));
+
+    // Cgroup markers for Docker, containerd, Podman/libpod, and Kubernetes.
+    for cgroup in [
+        "0::/system.slice/docker-0123456789abcdef.scope\n",
+        "0::/system.slice/containerd.service/kubepods\n",
+        "0::/machine.slice/libpod-0123456789abcdef.scope/container\n",
+    ] {
+        assert!(
+            docker::is_container_environment_from_signals(
+                false,
+                false,
+                Some(cgroup),
+                Some(host_mountinfo),
+                None,
+            ),
+            "expected container detection for cgroup: {}",
+            cgroup
+        );
+    }
+
+    // Cgroup v2 container without /.dockerenv detected via /proc/self/mountinfo.
+    let cgroupv2_docker_mountinfo = "\
+101 80 0:42 / / rw,relatime - overlay overlay rw,lowerdir=/var/lib/docker/overlay2/l/abc,upperdir=/var/lib/docker/overlay2/def/diff,workdir=/var/lib/docker/overlay2/def/work\n\
+102 101 254:1 /var/lib/docker/containers/0123456789abcdef/hostname /etc/hostname rw,relatime - ext4 /dev/sda1 rw\n";
+    assert!(docker::is_container_environment_from_signals(
+        false,
+        false,
+        Some("0::/\n"),
+        Some(cgroupv2_docker_mountinfo),
+        None,
+    ));
+
+    // Podman container without /run/.containerenv detected via /proc/self/mountinfo.
+    let podman_mountinfo = "\
+201 80 254:1 /home/user/.local/share/containers/storage/overlay-containers/abcdef123456/userdata/hosts /etc/hosts rw - ext4 /dev/sda1 rw\n";
+    assert!(docker::is_container_environment_from_signals(
+        false,
+        false,
+        Some("0::/\n"),
+        Some(podman_mountinfo),
+        None,
+    ));
+}
+
+#[test]
 fn test_build_github_client_enforces_proxy_outbound_policy() {
     let base_cfg = AppConfig::default();
 
