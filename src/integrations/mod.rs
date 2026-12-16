@@ -81,6 +81,9 @@ pub struct IntegrationDispatcher {
     tmdb_image_base: Option<String>,
 }
 
+const DEFAULT_LAN_READ_TIMEOUT: Duration = Duration::from_secs(30);
+const DEFAULT_WORKFLOW_HTTP_TIMEOUT: Duration = Duration::from_secs(30);
+
 impl IntegrationDispatcher {
     #[allow(dead_code)]
     pub const MAX_RCLONE_REFRESH_DIRS: usize = rclone::MAX_RCLONE_REFRESH_DIRS;
@@ -101,6 +104,23 @@ impl IntegrationDispatcher {
     }
 
     pub fn new_with_policy(block_private_outbound: bool, allowlist: &[String]) -> Result<Self> {
+        Self::new_with_policy_and_read_timeout(
+            block_private_outbound,
+            allowlist,
+            DEFAULT_LAN_READ_TIMEOUT,
+        )
+    }
+
+    #[cfg(test)]
+    pub(super) fn new_with_read_timeout(read_timeout: Duration) -> Result<Self> {
+        Self::new_with_policy_and_read_timeout(false, &[], read_timeout)
+    }
+
+    fn new_with_policy_and_read_timeout(
+        block_private_outbound: bool,
+        allowlist: &[String],
+        read_timeout: Duration,
+    ) -> Result<Self> {
         let outbound_policy = Arc::new(RwLock::new(OutboundPolicy::from_config_and_env(
             block_private_outbound,
             allowlist,
@@ -111,6 +131,7 @@ impl IntegrationDispatcher {
             .redirect(build_redirect_policy(outbound_policy.clone()))
             .dns_resolver(resolver)
             .connect_timeout(Duration::from_secs(10))
+            .read_timeout(read_timeout)
             .timeout(Duration::from_secs(60))
             .user_agent("StrmFlow-Dispatcher/0.2.0")
             .build()?;
@@ -272,7 +293,8 @@ impl IntegrationDispatcher {
             "PUT" => self.lan_client.put(url),
             "DELETE" => self.lan_client.delete(url),
             _ => self.lan_client.post(url),
-        };
+        }
+        .timeout(DEFAULT_WORKFLOW_HTTP_TIMEOUT);
         for &(k, v) in headers {
             req = req.header(k, v);
         }
@@ -281,19 +303,39 @@ impl IntegrationDispatcher {
                 req = req.header("Content-Type", "application/json").body(b);
             }
         }
-        let resp = http::send_measured(http::IntegrationTarget::WorkflowHttp, req)
-            .await
-            .map_err(|e| {
-                let sanitized = e.without_url();
+        let (resp, mut pending_metric) =
+            http::send_measured_deferred(http::IntegrationTarget::WorkflowHttp, req)
+                .await
+                .map_err(|e| {
+                    let sanitized = e.without_url();
+                    tracing::warn!(
+                        method = %method,
+                        error = %sanitized,
+                        "Workflow HTTP request failed"
+                    );
+                    sanitized
+                })?;
+        let status = resp.status();
+        let text = match http::read_bounded_text(resp, http::MAX_WORKFLOW_RESPONSE_BYTES).await {
+            Ok(text) => {
+                if let Some(m) = pending_metric.take() {
+                    m.record(http::IntegrationOutcome::Success);
+                }
+                text
+            }
+            Err(e) => {
+                if let Some(m) = pending_metric.take() {
+                    m.record(http::classify_reqwest_error(&e));
+                }
                 tracing::warn!(
                     method = %method,
-                    error = %sanitized,
-                    "Workflow HTTP request failed"
+                    status = status.as_u16(),
+                    error = %e,
+                    "Workflow HTTP response body read failed"
                 );
-                sanitized
-            })?;
-        let status = resp.status();
-        let text = resp.text().await.unwrap_or_default();
+                return Err(e.into());
+            }
+        };
         Ok((status, text))
     }
 
