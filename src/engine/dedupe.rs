@@ -296,6 +296,7 @@ impl SyncCoordinator {
                 .as_deref()
                 .map(|c| c.is_cancelled())
                 .unwrap_or(false);
+            let mut bulk_pending_downstream = Vec::new();
             let did_bulk_tree_refresh =
                 total_ops >= 500 && drive.is_team_drive && !dedupe_cancelled;
             if did_bulk_tree_refresh {
@@ -314,7 +315,7 @@ impl SyncCoordinator {
                     "INFO",
                     "Dedupe",
                     format!(
-                        "网盘 '{}' 本次整合产生 {} 项云端变更，自动并发刷新目录树并推进游标以避免后续增量回放积压...",
+                        "网盘 '{}' 本次整合产生 {} 项云端变更，自动并发刷新目录树并对账本地任务后再推进游标...",
                         drive.drive_name, total_ops
                     ),
                 );
@@ -323,13 +324,46 @@ impl SyncCoordinator {
                         drive_id,
                         dedupe_job_id.as_deref(),
                         false,
-                        false,
+                        true,
                         true,
                         dedupe_ctrl.as_deref(),
                     )
                     .await
                 {
-                    Ok(Some(_)) => {}
+                    Ok(Some(outcome)) => {
+                        let cfg = self.db.load_config()?;
+                        let tasks: Vec<SyncTask> = self
+                            .db
+                            .list_tasks()
+                            .await?
+                            .into_iter()
+                            .filter(|t| t.enabled && t.drive_id == drive_id)
+                            .collect();
+                        match self
+                            .reconcile_tasks_after_tree_rebuild(
+                                drive_id,
+                                outcome,
+                                tasks,
+                                &cfg,
+                                dedupe_ctrl.as_deref(),
+                            )
+                            .await
+                        {
+                            Ok((_, _, mut pd)) => {
+                                bulk_pending_downstream.append(&mut pd);
+                            }
+                            Err(e) => {
+                                self.emit_log(
+                                    "WARN",
+                                    "Dedupe",
+                                    format!(
+                                        "网盘 '{}' 整合后多任务本地对账未完成（游标已暂缓推进）: {}",
+                                        drive.drive_name, e
+                                    ),
+                                );
+                            }
+                        }
+                    }
                     Ok(None) => {
                         self.emit_log(
                             "WARN",
@@ -353,6 +387,10 @@ impl SyncCoordinator {
                 }
             }
             drop(_maint_guard);
+            if !bulk_pending_downstream.is_empty() {
+                self.dispatch_pending_downstream(bulk_pending_downstream)
+                    .await;
+            }
             // For smaller dedupe runs (<500 ops or non-team-drive), trigger a locked incremental
             // catchup so SQLite `gd_nodes`, `start_page_token`, and local STRM files stay
             // atomically in sync without ever mutating `gd_nodes` unlocked during cloud writes.

@@ -53,8 +53,13 @@ pub struct IntegrationDispatcher {
     poster_cache: Arc<Mutex<EmbyPosterCache>>,
     dashboard_snapshot_cache: Arc<Mutex<DashboardSnapshotCache>>,
     pub(crate) notify_runtime: Arc<notify_queue::NotifyRuntime>,
+    deferred_subtitle_tasks: Arc<Mutex<tokio::task::JoinSet<()>>>,
     #[cfg(test)]
     telegram_api_base: Option<String>,
+    #[cfg(test)]
+    tmdb_api_base: Option<String>,
+    #[cfg(test)]
+    tmdb_image_base: Option<String>,
 }
 
 impl IntegrationDispatcher {
@@ -98,15 +103,101 @@ impl IntegrationDispatcher {
             wechat_token_locks: Arc::new(Mutex::new(HashMap::new())),
             poster_cache: Arc::new(Mutex::new(EmbyPosterCache::default())),
             dashboard_snapshot_cache: Arc::new(Mutex::new(DashboardSnapshotCache::default())),
-            notify_runtime: Arc::new(notify_queue::NotifyRuntime::default()),
+            notify_runtime: Arc::new(notify_queue::NotifyRuntime::new()),
+            deferred_subtitle_tasks: Arc::new(Mutex::new(tokio::task::JoinSet::new())),
             #[cfg(test)]
             telegram_api_base: None,
+            #[cfg(test)]
+            tmdb_api_base: None,
+            #[cfg(test)]
+            tmdb_image_base: None,
         })
+    }
+
+    pub fn with_shutdown_rx(self, shutdown_rx: tokio::sync::watch::Receiver<bool>) -> Self {
+        self.notify_runtime.set_shutdown_rx(shutdown_rx);
+        self
+    }
+
+    pub fn set_shutdown_rx(&self, shutdown_rx: tokio::sync::watch::Receiver<bool>) {
+        self.notify_runtime.set_shutdown_rx(shutdown_rx);
+    }
+
+    pub(crate) fn shutdown_rx(&self) -> tokio::sync::watch::Receiver<bool> {
+        self.notify_runtime.shutdown_rx()
+    }
+
+    pub(crate) fn is_notify_closed(&self) -> bool {
+        self.notify_runtime.is_closed()
+    }
+
+    /// Returns a clone sharing HTTP/cache state without holding a strong reference to the
+    /// live `NotifyRuntime` or `deferred_subtitle_tasks`, preventing `Arc` / `mpsc::Sender`
+    /// reference cycles in background workers.
+    pub(crate) fn detached_for_delivery(&self) -> Self {
+        Self {
+            lan_client: self.lan_client.clone(),
+            in_flight_local_probes: Arc::clone(&self.in_flight_local_probes),
+            outbound_policy: Arc::clone(&self.outbound_policy),
+            wechat_token_cache: Arc::clone(&self.wechat_token_cache),
+            wechat_token_locks: Arc::clone(&self.wechat_token_locks),
+            poster_cache: Arc::clone(&self.poster_cache),
+            dashboard_snapshot_cache: Arc::clone(&self.dashboard_snapshot_cache),
+            notify_runtime: Arc::new(notify_queue::NotifyRuntime::new_closed()),
+            deferred_subtitle_tasks: Arc::new(Mutex::new(tokio::task::JoinSet::new())),
+            #[cfg(test)]
+            telegram_api_base: self.telegram_api_base.clone(),
+            #[cfg(test)]
+            tmdb_api_base: self.tmdb_api_base.clone(),
+            #[cfg(test)]
+            tmdb_image_base: self.tmdb_image_base.clone(),
+        }
+    }
+
+    pub(crate) fn spawn_deferred_subtitle_task<F>(&self, fut: F) -> bool
+    where
+        F: std::future::Future<Output = ()> + Send + 'static,
+    {
+        let mut tasks = self.deferred_subtitle_tasks.lock();
+        crate::metrics::reap_join_set_finished(&mut tasks, "emby_subtitle_recheck", None);
+        if self.notify_runtime.is_shutting_down() || self.notify_runtime.is_closed() {
+            return false;
+        }
+        tasks.spawn(fut);
+        true
+    }
+
+    pub async fn shutdown_drain(&self, timeout: Duration) -> bool {
+        let notify_fut = self.notify_runtime.shutdown_drain(self, timeout);
+        let subtitle_fut = async {
+            let mut pending = std::mem::take(&mut *self.deferred_subtitle_tasks.lock());
+            crate::metrics::drain_join_set(&mut pending, timeout, "emby_subtitle_recheck", None)
+                .await
+        };
+        let (notify_ok, subtitle_ok) = tokio::join!(notify_fut, subtitle_fut);
+        notify_ok && subtitle_ok
     }
 
     #[cfg(test)]
     pub(super) fn with_telegram_api_base(mut self, base: impl Into<String>) -> Self {
         self.telegram_api_base = Some(base.into());
+        self
+    }
+
+    #[cfg(test)]
+    pub(super) fn with_tmdb_bases(
+        mut self,
+        api_base: impl Into<String>,
+        image_base: impl Into<String>,
+    ) -> Self {
+        self.tmdb_api_base = Some(api_base.into());
+        self.tmdb_image_base = Some(image_base.into());
+        self
+    }
+
+    #[cfg(test)]
+    pub(super) fn with_notify_queue_capacity(mut self, capacity: usize) -> Self {
+        self.notify_runtime = Arc::new(notify_queue::NotifyRuntime::with_capacity(capacity));
         self
     }
 

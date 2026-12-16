@@ -824,36 +824,12 @@ async fn sync_external_subtitles_for_events(
     };
 
     if !deferred_recheck.is_empty() && !summary.unsupported_404 {
-        let dispatcher_bg = dispatcher.clone();
-        let srv_bg = srv.clone();
-        tokio::spawn(async move {
-            tokio::time::sleep(DEFERRED_SUBTITLE_RECHECK_DELAY).await;
-            let bg_client = EmbyClient::from_server(&dispatcher_bg, &srv_bg);
-            for (emby_strm, sub_expectations) in deferred_recheck {
-                let items = query_emby_items_by_path(&bg_client, &emby_strm).await;
-                for it in items {
-                    let Some(target) = parse_emby_video_target(&it) else {
-                        continue;
-                    };
-                    if !target.has_media_streams {
-                        continue;
-                    }
-                    let needs_sync = sub_expectations.iter().any(|(sub_p, is_del)| {
-                        if *is_del {
-                            target.ext_sub_paths.contains(sub_p)
-                        } else {
-                            !target.ext_sub_paths.contains(sub_p)
-                        }
-                    });
-                    if needs_sync {
-                        let _ = sync_single_item_via_strm_assistant(
-                            &bg_client, &target.id, true, false,
-                        )
-                        .await;
-                    }
-                }
-            }
-        });
+        spawn_deferred_subtitle_recheck(
+            dispatcher,
+            srv.clone(),
+            deferred_recheck,
+            DEFERRED_SUBTITLE_RECHECK_DELAY,
+        );
     }
 
     if summary.unsupported_404 {
@@ -875,6 +851,60 @@ async fn sync_external_subtitles_for_events(
             String::new()
         }
     ))
+}
+
+pub(super) fn spawn_deferred_subtitle_recheck(
+    dispatcher: &IntegrationDispatcher,
+    srv: EmbyServerConfig,
+    deferred_recheck: Vec<(String, Vec<(String, bool)>)>,
+    delay: Duration,
+) -> bool {
+    let mut shutdown_rx = dispatcher.shutdown_rx();
+    if *shutdown_rx.borrow() || dispatcher.is_notify_closed() {
+        return false;
+    }
+    let dispatcher_bg = dispatcher.detached_for_delivery();
+    dispatcher.spawn_deferred_subtitle_task(async move {
+        tokio::select! {
+            _ = tokio::time::sleep(delay) => {}
+            _ = crate::engine::wait_for_shutdown(&mut shutdown_rx) => {
+                return;
+            }
+        }
+        if *shutdown_rx.borrow() {
+            return;
+        }
+        let bg_client = EmbyClient::from_server(&dispatcher_bg, &srv);
+        for (emby_strm, sub_expectations) in deferred_recheck {
+            if *shutdown_rx.borrow() {
+                return;
+            }
+            let items = query_emby_items_by_path(&bg_client, &emby_strm).await;
+            for it in items {
+                if *shutdown_rx.borrow() {
+                    return;
+                }
+                let Some(target) = parse_emby_video_target(&it) else {
+                    continue;
+                };
+                if !target.has_media_streams {
+                    continue;
+                }
+                let needs_sync = sub_expectations.iter().any(|(sub_p, is_del)| {
+                    if *is_del {
+                        target.ext_sub_paths.contains(sub_p)
+                    } else {
+                        !target.ext_sub_paths.contains(sub_p)
+                    }
+                });
+                if needs_sync {
+                    let _ =
+                        sync_single_item_via_strm_assistant(&bg_client, &target.id, true, false)
+                            .await;
+                }
+            }
+        }
+    })
 }
 
 async fn force_refresh_single_server(
@@ -1698,7 +1728,7 @@ fn try_read_local_cover_bytes(
     None
 }
 
-async fn fetch_tmdb_cover_bytes(
+pub(super) async fn fetch_tmdb_cover_bytes(
     dispatcher: &IntegrationDispatcher,
     http_client: &reqwest::Client,
     tmdb_api_key: &str,
@@ -1730,15 +1760,31 @@ async fn fetch_tmdb_cover_bytes(
         return Some(hit);
     }
 
+    #[cfg(test)]
+    let (tmdb_api_base, tmdb_image_base) = (
+        dispatcher
+            .tmdb_api_base
+            .as_deref()
+            .unwrap_or("https://api.themoviedb.org")
+            .trim_end_matches('/'),
+        dispatcher
+            .tmdb_image_base
+            .as_deref()
+            .unwrap_or("https://image.tmdb.org")
+            .trim_end_matches('/'),
+    );
+    #[cfg(not(test))]
+    let (tmdb_api_base, tmdb_image_base) = ("https://api.themoviedb.org", "https://image.tmdb.org");
+
     let is_bearer_token = key.starts_with("eyJ") || key.len() > 64;
-    let meta_url = format!("https://api.themoviedb.org/3/{}/{}", kind, tid);
+    let meta_url = format!("{}/3/{}/{}", tmdb_api_base, kind, tid);
     let mut req = http_client.get(&meta_url).timeout(Duration::from_secs(8));
     if is_bearer_token {
         req = req.bearer_auth(key);
     } else {
         req = req.query(&[("api_key", key)]);
     }
-    let resp = req.send().await.ok()?;
+    let resp = send_measured(IntegrationTarget::Tmdb, req).await.ok()?;
     if !resp.status().is_success() {
         return None;
     }
@@ -1756,17 +1802,23 @@ async fn fetch_tmdb_cover_bytes(
 
     let image_url = if prefer_backdrop {
         backdrop_path
-            .map(|p| format!("https://image.tmdb.org/t/p/w1280{}", p))
-            .or_else(|| poster_path.map(|p| format!("https://image.tmdb.org/t/p/w780{}", p)))
+            .map(|p| format!("{}/t/p/w1280{}", tmdb_image_base, p))
+            .or_else(|| poster_path.map(|p| format!("{}/t/p/w780{}", tmdb_image_base, p)))
     } else {
         poster_path
-            .map(|p| format!("https://image.tmdb.org/t/p/w780{}", p))
-            .or_else(|| backdrop_path.map(|p| format!("https://image.tmdb.org/t/p/w1280{}", p)))
+            .map(|p| format!("{}/t/p/w780{}", tmdb_image_base, p))
+            .or_else(|| backdrop_path.map(|p| format!("{}/t/p/w1280{}", tmdb_image_base, p)))
     }?;
 
-    fetch_cached_image_url(dispatcher, http_client, &cache_key, &image_url)
-        .await
-        .ok()
+    fetch_cached_image_url(
+        dispatcher,
+        http_client,
+        IntegrationTarget::Tmdb,
+        &cache_key,
+        &image_url,
+    )
+    .await
+    .ok()
 }
 
 pub(super) async fn enrich_emby_media_card(
@@ -2088,20 +2140,33 @@ pub(super) async fn enrich_emby_media_card_with_options(
 
     if card.poster_bytes.is_none() && !mp_cover_url.is_empty() {
         if let Some(cli) = http_client {
-            let resolved_url = if mp_cover_url.starts_with('/')
+            let (resolved_url, image_target) = if mp_cover_url.starts_with('/')
                 && is_safe_tmdb_image_path(&mp_cover_url)
             {
                 let size = if prefer_backdrop { "w1280" } else { "w780" };
-                format!("https://image.tmdb.org/t/p/{}{}", size, mp_cover_url)
+                (
+                    format!("https://image.tmdb.org/t/p/{}{}", size, mp_cover_url),
+                    IntegrationTarget::Tmdb,
+                )
             } else if mp_cover_url.starts_with("http://") || mp_cover_url.starts_with("https://") {
-                mp_cover_url.clone()
+                let target = if url::Url::parse(&mp_cover_url)
+                    .ok()
+                    .and_then(|u| u.host_str().map(str::to_ascii_lowercase))
+                    .is_some_and(|h| h == "image.tmdb.org" || h.ends_with(".tmdb.org"))
+                {
+                    IntegrationTarget::Tmdb
+                } else {
+                    IntegrationTarget::Emby
+                };
+                (mp_cover_url.clone(), target)
             } else {
-                String::new()
+                (String::new(), IntegrationTarget::Emby)
             };
             if !resolved_url.is_empty() {
                 let cache_key = format!("mp_cover:{}", resolved_url);
                 if let Ok((bytes, ctype)) =
-                    fetch_cached_image_url(dispatcher, cli, &cache_key, &resolved_url).await
+                    fetch_cached_image_url(dispatcher, cli, image_target, &cache_key, &resolved_url)
+                        .await
                 {
                     if !bytes.is_empty() {
                         card.poster_bytes = Some(bytes);
