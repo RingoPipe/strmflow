@@ -374,6 +374,7 @@ describe('BatchRenameModal', () => {
         .reverse()
         .find((c) => c.url === '/api/fm/batch-rename/preview');
       expect(lastPreview?.body.rule.mode).toBe('template');
+      expect(lastPreview?.body.rule.season).toBeNull();
       expect(Array.isArray(lastPreview?.body.rule.template_tokens)).toBe(true);
       expect(lastPreview?.body.rule.field_overrides).toMatchObject({
         year: '2025',
@@ -389,5 +390,43 @@ describe('BatchRenameModal', () => {
       rules: { 'color-contrast': { enabled: false } },
     });
     expect(results.violations).toEqual([]);
+  });
+
+  it('closes only the variable popover on Escape without closing BatchRenameModal', async () => {
+    const user = userEvent.setup();
+    const onClose = vi.fn();
+    installFetchRouter({
+      'POST /api/fm/batch-rename/preview': () => [
+        {
+          id: 'f1',
+          old_name: 'Show S02E05.mkv',
+          new_name: 'Show - S02E05.mkv',
+          changed: true,
+          conflict: null,
+        },
+      ],
+    });
+
+    render(
+      <BatchRenameModal
+        medium="local"
+        driveId=""
+        items={[makeFmEntry({ id: 'f1', name: 'Show S02E05.mkv' })]}
+        onClose={onClose}
+        onDone={vi.fn()}
+        notify={vi.fn()}
+      />
+    );
+
+    await user.click(screen.getByRole('tab', { name: '积木模板' }));
+    const insertTrigger = screen.getByRole('button', { name: /插入变量/ });
+    await user.click(insertTrigger);
+    expect(insertTrigger).toHaveAttribute('aria-expanded', 'true');
+
+    await user.keyboard('{Escape}');
+    expect(insertTrigger).toHaveAttribute('aria-expanded', 'false');
+    expect(insertTrigger).toHaveFocus();
+    expect(onClose).not.toHaveBeenCalled();
+    expect(screen.getByRole('dialog')).toBeInTheDocument();
   });
 });
