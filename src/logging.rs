@@ -798,12 +798,39 @@ fn run_log_writer_loop(mut rx: mpsc::Receiver<LogWriterCommand>, tracker: DiskLo
     flush_and_drop_log_writer(&mut state, &tracker);
 }
 
+struct AsyncLogWriterInner {
+    tx: Option<mpsc::Sender<LogWriterCommand>>,
+    handle: Mutex<Option<std::thread::JoinHandle<()>>>,
+    dropped_events: AtomicU64,
+    write_errors: Arc<AtomicU64>,
+}
+
+impl Drop for AsyncLogWriterInner {
+    fn drop(&mut self) {
+        // Close the command channel before joining so run_log_writer_loop drains
+        // pending writes, flushes the open file handle, and exits promptly.
+        self.tx.take();
+        let Some(handle) = self.handle.lock().take() else {
+            return;
+        };
+        if handle.thread().id() == std::thread::current().id() {
+            return;
+        }
+        if let Ok(rt) = tokio::runtime::Handle::try_current() {
+            if rt.runtime_flavor() == tokio::runtime::RuntimeFlavor::MultiThread {
+                tokio::task::block_in_place(|| {
+                    let _ = handle.join();
+                });
+                return;
+            }
+        }
+        let _ = handle.join();
+    }
+}
+
 #[derive(Clone)]
 pub struct AsyncLogWriter {
-    tx: mpsc::Sender<LogWriterCommand>,
-    handle: Arc<Mutex<Option<std::thread::JoinHandle<()>>>>,
-    dropped_events: Arc<AtomicU64>,
-    write_errors: Arc<AtomicU64>,
+    inner: Arc<AsyncLogWriterInner>,
 }
 
 impl AsyncLogWriter {
@@ -816,18 +843,25 @@ impl AsyncLogWriter {
             .spawn(move || run_log_writer_loop(rx, tracker))
             .ok();
         Self {
-            tx,
-            handle: Arc::new(Mutex::new(handle)),
-            dropped_events: Arc::new(AtomicU64::new(0)),
-            write_errors,
+            inner: Arc::new(AsyncLogWriterInner {
+                tx: Some(tx),
+                handle: Mutex::new(handle),
+                dropped_events: AtomicU64::new(0),
+                write_errors,
+            }),
         }
     }
 
     pub(crate) fn try_write(&self, entry: LogWriteEntry) -> bool {
-        match self.tx.try_send(LogWriterCommand::Write(entry)) {
+        let Some(tx) = self.inner.tx.as_ref() else {
+            self.inner.dropped_events.fetch_add(1, Ordering::Relaxed);
+            crate::metrics::record_log_dropped_event();
+            return false;
+        };
+        match tx.try_send(LogWriterCommand::Write(entry)) {
             Ok(()) => true,
             Err(_) => {
-                self.dropped_events.fetch_add(1, Ordering::Relaxed);
+                self.inner.dropped_events.fetch_add(1, Ordering::Relaxed);
                 crate::metrics::record_log_dropped_event();
                 false
             }
@@ -835,18 +869,21 @@ impl AsyncLogWriter {
     }
 
     pub fn dropped_count(&self) -> u64 {
-        self.dropped_events.load(Ordering::Relaxed)
+        self.inner.dropped_events.load(Ordering::Relaxed)
     }
 
     pub fn write_error_count(&self) -> u64 {
-        self.write_errors.load(Ordering::Relaxed)
+        self.inner.write_errors.load(Ordering::Relaxed)
     }
 
     pub async fn flush_and_close(&self) {
+        let Some(tx_cmd) = self.inner.tx.as_ref() else {
+            return;
+        };
         let (tx, rx) = oneshot::channel();
         if tokio::time::timeout(
             Duration::from_secs(5),
-            self.tx.send(LogWriterCommand::FlushAndClose(tx)),
+            tx_cmd.send(LogWriterCommand::FlushAndClose(tx)),
         )
         .await
         .is_ok_and(|res| res.is_ok())
@@ -856,11 +893,13 @@ impl AsyncLogWriter {
     }
 
     pub async fn clear_files(&self, log_dir: PathBuf) -> usize {
+        let Some(tx_cmd) = self.inner.tx.as_ref() else {
+            return 0;
+        };
         let (tx, rx) = oneshot::channel();
         if tokio::time::timeout(
             Duration::from_secs(5),
-            self.tx
-                .send(LogWriterCommand::ClearFiles { log_dir, ack: tx }),
+            tx_cmd.send(LogWriterCommand::ClearFiles { log_dir, ack: tx }),
         )
         .await
         .is_ok_and(|res| res.is_ok())
@@ -873,10 +912,13 @@ impl AsyncLogWriter {
     }
 
     pub async fn cleanup_expired(&self, log_dir: PathBuf, retention_days: u64) -> usize {
+        let Some(tx_cmd) = self.inner.tx.as_ref() else {
+            return 0;
+        };
         let (tx, rx) = oneshot::channel();
         if tokio::time::timeout(
             Duration::from_secs(5),
-            self.tx.send(LogWriterCommand::CleanupExpired {
+            tx_cmd.send(LogWriterCommand::CleanupExpired {
                 log_dir,
                 retention_days,
                 now: Utc::now(),
@@ -904,29 +946,32 @@ impl AsyncLogWriter {
         let remaining = || deadline.saturating_duration_since(tokio::time::Instant::now());
         let mut timed_out = false;
 
-        let (tx, rx) = oneshot::channel();
-        match tokio::time::timeout(remaining(), self.tx.send(LogWriterCommand::Shutdown(tx))).await
-        {
-            Ok(Ok(())) => {
-                if tokio::time::timeout(remaining(), rx).await.is_err() {
+        if let Some(tx_cmd) = self.inner.tx.as_ref() {
+            let (tx, rx) = oneshot::channel();
+            match tokio::time::timeout(remaining(), tx_cmd.send(LogWriterCommand::Shutdown(tx)))
+                .await
+            {
+                Ok(Ok(())) => {
+                    if tokio::time::timeout(remaining(), rx).await.is_err() {
+                        timed_out = true;
+                        tracing::warn!(
+                            "Timed out waiting for AsyncLogWriter shutdown acknowledgment after {:?}",
+                            timeout
+                        );
+                    }
+                }
+                Ok(Err(_)) => {}
+                Err(_) => {
                     timed_out = true;
                     tracing::warn!(
-                        "Timed out waiting for AsyncLogWriter shutdown acknowledgment after {:?}",
+                        "Timed out sending shutdown command to AsyncLogWriter after {:?}",
                         timeout
                     );
                 }
             }
-            Ok(Err(_)) => {}
-            Err(_) => {
-                timed_out = true;
-                tracing::warn!(
-                    "Timed out sending shutdown command to AsyncLogWriter after {:?}",
-                    timeout
-                );
-            }
         }
 
-        let handle = self.handle.lock().take();
+        let handle = self.inner.handle.lock().take();
         if let Some(handle) = handle {
             let join_budget = remaining();
             if join_budget.is_zero() {
@@ -975,7 +1020,7 @@ impl AsyncLogWriter {
 
     #[cfg(test)]
     pub(crate) fn is_stopped(&self) -> bool {
-        self.handle.lock().is_none()
+        self.inner.handle.lock().is_none()
     }
 }
 

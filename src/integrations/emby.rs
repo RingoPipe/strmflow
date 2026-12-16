@@ -1,5 +1,8 @@
 pub use crate::models::EmbyLibraryBrief;
-use crate::models::{parse_media_specs, DownstreamChangeEvent, EmbyServerConfig, ParsedMediaSpecs};
+use crate::models::{
+    parse_media_specs, parse_media_specs_with_templates, DownstreamChangeEvent, EmbyServerConfig,
+    MoviePilotConfig, ParsedMediaSpecs,
+};
 use crate::outbound::truncate_body_for_log;
 use crate::path_utils::parent_slash_path;
 use anyhow::{bail, Result};
@@ -1380,6 +1383,58 @@ fn extract_media_specs_from_emby_item(item: &serde_json::Value) -> ParsedMediaSp
             };
         }
     }
+
+    if specs.language.is_empty() {
+        let mut sub_sc = false;
+        let mut sub_tc = false;
+        let mut audio_lang = String::new();
+        for st in streams {
+            let st_type = st.get("Type").and_then(|v| v.as_str()).unwrap_or_default();
+            let lang = st
+                .get("Language")
+                .and_then(|v| v.as_str())
+                .unwrap_or_default()
+                .to_ascii_lowercase();
+            let title = st
+                .get("DisplayTitle")
+                .and_then(|v| v.as_str())
+                .unwrap_or_default()
+                .to_ascii_lowercase();
+            if st_type.eq_ignore_ascii_case("Subtitle") {
+                if title.contains("简")
+                    || title.contains("chs")
+                    || title.contains("simplified")
+                    || lang == "zh-cn"
+                {
+                    sub_sc = true;
+                } else if title.contains("繁")
+                    || title.contains("cht")
+                    || title.contains("traditional")
+                    || lang == "zh-tw"
+                {
+                    sub_tc = true;
+                } else if matches!(lang.as_str(), "chi" | "zho" | "zh") {
+                    sub_sc = true;
+                }
+            } else if st_type.eq_ignore_ascii_case("Audio") && audio_lang.is_empty() {
+                audio_lang = match lang.as_str() {
+                    "jpn" | "ja" => "日语".to_string(),
+                    "chi" | "zho" | "zh" | "cmn" => "国语".to_string(),
+                    "yue" => "粤语".to_string(),
+                    "eng" | "en" => "英语".to_string(),
+                    "kor" | "ko" => "韩语".to_string(),
+                    _ => String::new(),
+                };
+            }
+        }
+        specs.language = match (sub_sc, sub_tc) {
+            (true, true) => "简繁字幕".to_string(),
+            (true, false) => "简中字幕".to_string(),
+            (false, true) => "繁中字幕".to_string(),
+            (false, false) => audio_lang,
+        };
+    }
+
     specs
 }
 
@@ -1492,6 +1547,7 @@ pub struct EmbyCoverFetchOptions<'a> {
     pub poster_style: &'a str,
     pub tmdb_api_key: &'a str,
     pub local_roots: &'a [String],
+    pub moviepilot: Option<&'a MoviePilotConfig>,
 }
 
 fn image_content_type_for_ext(ext: &str) -> Option<&'static str> {
@@ -1801,24 +1857,64 @@ pub(super) async fn enrich_emby_media_card_with_options(
     } else {
         item_id.as_str()
     };
+    let mp_cfg = cover_opts.and_then(|o| o.moviepilot);
+    let mp_movie_tpl = mp_cfg
+        .map(|m| m.movie_rename_format.as_str())
+        .unwrap_or_default();
+    let mp_tv_tpl = mp_cfg
+        .map(|m| m.tv_rename_format.as_str())
+        .unwrap_or_default();
+
+    let mut cur_specs = ParsedMediaSpecs {
+        resolution: card.resolution.clone(),
+        source: card.media_source.clone(),
+        video_codec: card.video_codec.clone(),
+        hdr_range: card.hdr_range.clone(),
+        bit_depth: card.bit_depth.clone(),
+        audio_codec: card.audio_codec.clone(),
+        release_group: card.release_group.clone(),
+        language: card.language.clone(),
+    };
+    if !card.item_path.trim().is_empty() {
+        let tpl_parsed = parse_media_specs_with_templates(
+            &card.item_path,
+            &card.media_kind,
+            mp_movie_tpl,
+            mp_tv_tpl,
+        );
+        cur_specs.merge_fallback(tpl_parsed.specs);
+    }
 
     if let Some(srv) = srv_opt {
         let client = EmbyClient::from_server(dispatcher, srv);
 
-        let needs_meta = !primary_id.is_empty()
+        let needs_specs = cur_specs.resolution.is_empty()
+            || cur_specs.video_codec.is_empty()
+            || cur_specs.audio_codec.is_empty()
+            || cur_specs.release_group.is_empty();
+        let needs_meta = (!primary_id.is_empty() || !item_id.is_empty())
             && (card.overview.is_empty()
                 || card.rating.is_none()
                 || card.tmdb_id.is_empty()
                 || card.imdb_id.is_empty()
                 || card.item_path.is_empty()
+                || needs_specs
                 || (card.media_kind == "episode" && !series_id.is_empty()));
 
         if needs_meta {
+            let mut query_ids: Vec<&str> = Vec::with_capacity(2);
+            if !primary_id.is_empty() {
+                query_ids.push(primary_id);
+            }
+            if !item_id.is_empty() && item_id.as_str() != primary_id {
+                query_ids.push(item_id.as_str());
+            }
+            let ids_param = query_ids.join(",");
             if let Some(body) = client
                 .get_json_opt::<serde_json::Value>(
                     "/emby/Items",
                     &[
-                        ("Ids", primary_id),
+                        ("Ids", ids_param.as_str()),
                         (
                             "Fields",
                             "Overview,ProviderIds,Path,CommunityRating,ProductionYear,MediaSources",
@@ -1828,70 +1924,101 @@ pub(super) async fn enrich_emby_media_card_with_options(
                 )
                 .await
             {
-                if let Some(it) = body
-                    .get("Items")
-                    .and_then(|v| v.as_array())
-                    .and_then(|a| a.first())
-                {
-                    let fetched_overview = it
-                        .get("Overview")
-                        .and_then(|v| v.as_str())
-                        .map(str::trim)
-                        .unwrap_or_default();
-                    if !fetched_overview.is_empty()
-                        && (card.overview.is_empty() || !series_id.is_empty())
-                    {
-                        card.overview = fetched_overview.to_string();
-                    }
-                    if let Some(r) = it.get("CommunityRating").and_then(|v| v.as_f64()) {
-                        if card.rating.is_none() || !series_id.is_empty() {
-                            card.rating = Some(r);
-                        }
-                    }
-                    let fetched_tmdb = provider_id_ci(it, "Tmdb");
-                    if !fetched_tmdb.is_empty()
-                        && (card.tmdb_id.is_empty() || !series_id.is_empty())
-                    {
-                        card.tmdb_id = fetched_tmdb;
-                    }
-                    let fetched_imdb = provider_id_ci(it, "Imdb");
-                    if !fetched_imdb.is_empty()
-                        && (card.imdb_id.is_empty() || !series_id.is_empty())
-                    {
-                        card.imdb_id = fetched_imdb;
-                    }
-                    if card.year.is_none() {
-                        card.year = it
-                            .get("ProductionYear")
-                            .and_then(|v| v.as_u64())
-                            .and_then(|n| u32::try_from(n).ok());
-                    }
-                    if card.item_path.is_empty() {
-                        if let Some(p) = it.get("Path").and_then(|v| v.as_str()) {
-                            card.item_path = p.trim().to_string();
-                        }
-                    }
-                    let mut fetched_specs = extract_media_specs_from_emby_item(it);
-                    fetched_specs.merge_fallback(parse_media_specs(&card.item_path));
-                    let mut cur_specs = ParsedMediaSpecs {
-                        resolution: card.resolution.clone(),
-                        source: card.media_source.clone(),
-                        video_codec: card.video_codec.clone(),
-                        hdr_range: card.hdr_range.clone(),
-                        bit_depth: card.bit_depth.clone(),
-                        audio_codec: card.audio_codec.clone(),
-                        release_group: card.release_group.clone(),
-                        language: card.language.clone(),
+                if let Some(items) = body.get("Items").and_then(|v| v.as_array()) {
+                    let meta_item = items
+                        .iter()
+                        .find(|it| {
+                            it.get("Id")
+                                .and_then(|v| v.as_str())
+                                .is_some_and(|id| id == primary_id)
+                        })
+                        .or_else(|| items.first());
+                    let media_item = if !item_id.is_empty() && item_id.as_str() != primary_id {
+                        items
+                            .iter()
+                            .find(|it| {
+                                it.get("Id")
+                                    .and_then(|v| v.as_str())
+                                    .is_some_and(|id| id == item_id)
+                            })
+                            .or(meta_item)
+                    } else {
+                        meta_item
                     };
-                    cur_specs.merge_fallback(fetched_specs);
-                    card.resolution = cur_specs.resolution;
-                    card.media_source = cur_specs.source;
-                    card.video_codec = cur_specs.video_codec;
-                    card.hdr_range = cur_specs.hdr_range;
-                    card.bit_depth = cur_specs.bit_depth;
-                    card.audio_codec = cur_specs.audio_codec;
-                    card.release_group = cur_specs.release_group;
-                    card.language = cur_specs.language;
+
+                    if let Some(it) = meta_item {
+                        let fetched_overview = it
+                            .get("Overview")
+                            .and_then(|v| v.as_str())
+                            .map(str::trim)
+                            .unwrap_or_default();
+                        if !fetched_overview.is_empty()
+                            && (card.overview.is_empty() || !series_id.is_empty())
+                        {
+                            card.overview = fetched_overview.to_string();
+                        }
+                        if let Some(r) = it.get("CommunityRating").and_then(|v| v.as_f64()) {
+                            if card.rating.is_none() || !series_id.is_empty() {
+                                card.rating = Some(r);
+                            }
+                        }
+                        let fetched_tmdb = provider_id_ci(it, "Tmdb");
+                        if !fetched_tmdb.is_empty()
+                            && (card.tmdb_id.is_empty() || !series_id.is_empty())
+                        {
+                            card.tmdb_id = fetched_tmdb;
+                        }
+                        let fetched_imdb = provider_id_ci(it, "Imdb");
+                        if !fetched_imdb.is_empty()
+                            && (card.imdb_id.is_empty() || !series_id.is_empty())
+                        {
+                            card.imdb_id = fetched_imdb;
+                        }
+                        if card.year.is_none() {
+                            card.year = it
+                                .get("ProductionYear")
+                                .and_then(|v| v.as_u64())
+                                .and_then(|n| u32::try_from(n).ok());
+                        }
+                    }
+
+                    if let Some(mit) = media_item {
+                        if let Some(p) = mit.get("Path").and_then(|v| v.as_str()) {
+                            let trimmed_p = p.trim();
+                            if !trimmed_p.is_empty()
+                                && (card.item_path.is_empty()
+                                    || (!card.item_path.contains('.') && trimmed_p.contains('.')))
+                            {
+                                card.item_path = trimmed_p.to_string();
+                            }
+                        }
+                        let mut fetched_specs = extract_media_specs_from_emby_item(mit);
+                        if !card.item_path.is_empty() {
+                            let tpl_res = parse_media_specs_with_templates(
+                                &card.item_path,
+                                &card.media_kind,
+                                mp_movie_tpl,
+                                mp_tv_tpl,
+                            );
+                            fetched_specs.merge_fallback(tpl_res.specs);
+                        }
+                        // Prefer real Emby MediaStreams for video/audio codecs while keeping parsed group/source.
+                        let prev_group = cur_specs.release_group.clone();
+                        let prev_source = cur_specs.source.clone();
+                        let prev_lang = cur_specs.language.clone();
+                        let mut merged = fetched_specs;
+                        if !prev_group.is_empty() && merged.release_group.is_empty() {
+                            merged.release_group = prev_group;
+                        }
+                        if !prev_source.is_empty() && merged.source.is_empty() {
+                            merged.source = prev_source;
+                        }
+                        if !prev_lang.is_empty() {
+                            merged.language = prev_lang;
+                        }
+                        merged.merge_fallback(cur_specs);
+                        cur_specs = merged;
+                    }
                 }
             }
         }
@@ -1911,6 +2038,66 @@ pub(super) async fn enrich_emby_media_card_with_options(
             }
         }
     }
+
+    let mut mp_cover_url = String::new();
+    if let Some(mp) = mp_cfg {
+        let missing_any = card.rating.is_none()
+            || cur_specs.release_group.is_empty()
+            || cur_specs.resolution.is_empty()
+            || card.tmdb_id.is_empty()
+            || card.overview.is_empty();
+        if mp.enabled && mp.enable_recognize_fallback && missing_any {
+            let query_name = if !card.item_path.trim().is_empty() {
+                card.item_path
+                    .rsplit(['/', '\\'])
+                    .next()
+                    .unwrap_or(&card.item_path)
+                    .trim()
+            } else {
+                card.title.trim()
+            };
+            if let Some(rec) =
+                super::moviepilot::recognize_media_fallback(dispatcher, mp, query_name).await
+            {
+                cur_specs.merge_fallback(rec.specs);
+                if card.rating.is_none() {
+                    card.rating = rec.rating;
+                }
+                if card.tmdb_id.is_empty() && !rec.tmdb_id.is_empty() {
+                    card.tmdb_id = rec.tmdb_id;
+                }
+                if card.imdb_id.is_empty() && !rec.imdb_id.is_empty() {
+                    card.imdb_id = rec.imdb_id;
+                }
+                if card.overview.is_empty() && !rec.overview.is_empty() {
+                    card.overview = rec.overview;
+                }
+                if card.year.is_none() {
+                    card.year = rec.year;
+                }
+                mp_cover_url = if prefer_backdrop {
+                    if !rec.backdrop_url.is_empty() {
+                        rec.backdrop_url
+                    } else {
+                        rec.poster_url
+                    }
+                } else if !rec.poster_url.is_empty() {
+                    rec.poster_url
+                } else {
+                    rec.backdrop_url
+                };
+            }
+        }
+    }
+
+    card.resolution = cur_specs.resolution;
+    card.media_source = cur_specs.source;
+    card.video_codec = cur_specs.video_codec;
+    card.hdr_range = cur_specs.hdr_range;
+    card.bit_depth = cur_specs.bit_depth;
+    card.audio_codec = cur_specs.audio_codec;
+    card.release_group = cur_specs.release_group;
+    card.language = cur_specs.language;
 
     let local_roots_owned: Vec<String> = cover_opts
         .map(|o| o.local_roots.to_vec())
@@ -1941,6 +2128,32 @@ pub(super) async fn enrich_emby_media_card_with_options(
             {
                 card.poster_bytes = Some(bytes);
                 card.poster_content_type = Some(ctype);
+            }
+        }
+    }
+
+    if card.poster_bytes.is_none() && !mp_cover_url.is_empty() {
+        if let Some(cli) = http_client {
+            let resolved_url = if mp_cover_url.starts_with('/')
+                && is_safe_tmdb_image_path(&mp_cover_url)
+            {
+                let size = if prefer_backdrop { "w1280" } else { "w780" };
+                format!("https://image.tmdb.org/t/p/{}{}", size, mp_cover_url)
+            } else if mp_cover_url.starts_with("http://") || mp_cover_url.starts_with("https://") {
+                mp_cover_url.clone()
+            } else {
+                String::new()
+            };
+            if !resolved_url.is_empty() {
+                let cache_key = format!("mp_cover:{}", resolved_url);
+                if let Ok((bytes, ctype)) =
+                    fetch_cached_image_url(dispatcher, cli, &cache_key, &resolved_url).await
+                {
+                    if !bytes.is_empty() {
+                        card.poster_bytes = Some(bytes);
+                        card.poster_content_type = Some(ctype);
+                    }
+                }
             }
         }
     }

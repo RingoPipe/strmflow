@@ -50,6 +50,22 @@ export function BatchRenameModal({
       open={open}
       title={`智能批量重命名（已选 ${items.length} 项 · ${medium === 'gdrive' ? 'Google Drive' : '本地文件'}）`}
       widthCls="max-w-4xl"
+      heightCls="sm:h-[min(680px,84dvh)]"
+      subheader={
+        <UnderlineTabs
+          ariaLabel="批量重命名规则模式"
+          idPrefix={tabsPrefix}
+          active={ruleState.mode}
+          onChange={(nextMode) => setRuleField('mode', nextMode)}
+          tabs={[
+            { key: 'episode', label: '剧集智能格式化' },
+            { key: 'template', label: '积木模板' },
+            { key: 'replace', label: '查找替换 / 正则' },
+            { key: 'affix', label: '前后缀与裁剪' },
+            { key: 'sequence', label: '序号重排' },
+          ]}
+        />
+      }
       onClose={onClose}
       footer={
         <div className="flex w-full flex-wrap items-center justify-between gap-2">
@@ -93,20 +109,6 @@ export function BatchRenameModal({
       }
     >
       <div className="space-y-4">
-        <UnderlineTabs
-          ariaLabel="批量重命名规则模式"
-          idPrefix={tabsPrefix}
-          active={ruleState.mode}
-          onChange={(nextMode) => setRuleField('mode', nextMode)}
-          tabs={[
-            { key: 'episode', label: '剧集智能格式化' },
-            { key: 'template', label: '积木模板' },
-            { key: 'replace', label: '查找替换 / 正则' },
-            { key: 'affix', label: '前后缀与裁剪' },
-            { key: 'sequence', label: '序号重排' },
-          ]}
-        />
-
         <TabPanel
           id={`${tabsPrefix}-panel-${ruleState.mode}`}
           labelledBy={`${tabsPrefix}-tab-${ruleState.mode}`}
@@ -180,7 +182,7 @@ export function BatchRenameModal({
                     type="checkbox"
                     checked={ruleState.keepTags}
                     onChange={(e) => setRuleField('keepTags', e.target.checked)}
-                    className="rounded border-slate-300 text-blue-600"
+                    className="rounded border-control-border accent-emerald-600 dark:accent-emerald-400"
                   />
                   保留尾部分辨率/字幕标签
                 </label>
@@ -212,7 +214,7 @@ export function BatchRenameModal({
                     type="checkbox"
                     checked={ruleState.useRegex}
                     onChange={(e) => setRuleField('useRegex', e.target.checked)}
-                    className="rounded border-slate-300 text-blue-600"
+                    className="rounded border-control-border accent-emerald-600 dark:accent-emerald-400"
                   />
                   启用正则表达式
                 </label>
@@ -221,7 +223,7 @@ export function BatchRenameModal({
                     type="checkbox"
                     checked={ruleState.caseSensitive}
                     onChange={(e) => setRuleField('caseSensitive', e.target.checked)}
-                    className="rounded border-slate-300 text-blue-600"
+                    className="rounded border-control-border accent-emerald-600 dark:accent-emerald-400"
                   />
                   区分大小写
                 </label>
@@ -230,7 +232,7 @@ export function BatchRenameModal({
                     type="checkbox"
                     checked={ruleState.includeExt}
                     onChange={(e) => setRuleField('includeExt', e.target.checked)}
-                    className="rounded border-slate-300 text-blue-600"
+                    className="rounded border-control-border accent-emerald-600 dark:accent-emerald-400"
                   />
                   同时匹配扩展名
                 </label>

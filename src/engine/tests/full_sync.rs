@@ -8,14 +8,11 @@ use std::collections::HashMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
-use uuid::Uuid;
 
 #[tokio::test]
 async fn test_full_tree_detects_duplicate_dir_and_file_conflicts_skip_vs_force() {
-    let tmp_dir = std::env::temp_dir().join(format!(
-        "strmflow_dup_guard_test_{}",
-        Uuid::new_v4().simple()
-    ));
+    let _tmp_dir_guard = tempfile::TempDir::new().unwrap();
+    let tmp_dir = _tmp_dir_guard.path().to_path_buf();
     let strm_dir = tmp_dir.join("strm");
     let mount_dir = tmp_dir.join("mount");
     std::fs::create_dir_all(&strm_dir).unwrap();
@@ -149,6 +146,8 @@ async fn test_full_tree_detects_duplicate_dir_and_file_conflicts_skip_vs_force()
         download_missing_meta: false,
         meta_download_source: MetaDownloadSource::DriveApi,
         meta_exts: ".nfo".into(),
+        max_meta_size_mb: 100,
+        oversized_meta_approval_enabled: true,
         conflict_policy: MetaConflictPolicy::KeepLocal,
         local_only_policy: MetaLocalOnlyPolicy::KeepLocal,
         upload_meta_whitelist: ".nfo".into(),
@@ -228,13 +227,12 @@ async fn test_full_tree_detects_duplicate_dir_and_file_conflicts_skip_vs_force()
         .join("E02.strm")
         .exists());
     assert!(strm_dir.join("正常番剧").join("E05.strm").exists());
-
-    let _ = std::fs::remove_dir_all(&tmp_dir);
 }
 
 #[tokio::test(flavor = "current_thread")]
 async fn test_full_local_sync_offloads_to_blocking_pool() {
-    let tmp_dir = std::env::temp_dir().join(format!("strmflow_full_local_bg_{}", Uuid::new_v4()));
+    let _tmp_dir_guard = tempfile::TempDir::new().unwrap();
+    let tmp_dir = _tmp_dir_guard.path().to_path_buf();
     let mount_dir = tmp_dir.join("mount");
     let strm_dir = tmp_dir.join("strm");
     std::fs::create_dir_all(mount_dir.join("MovieA")).unwrap();
@@ -280,6 +278,8 @@ async fn test_full_local_sync_offloads_to_blocking_pool() {
         download_missing_meta: true,
         meta_download_source: MetaDownloadSource::LocalMount,
         meta_exts: ".nfo".into(),
+        max_meta_size_mb: 100,
+        oversized_meta_approval_enabled: true,
         conflict_policy: MetaConflictPolicy::CloudOverwrite,
         local_only_policy: MetaLocalOnlyPolicy::KeepLocal,
         upload_meta_whitelist: String::new(),
@@ -306,16 +306,14 @@ async fn test_full_local_sync_offloads_to_blocking_pool() {
         std::fs::read_to_string(strm_dir.join("MovieA/Film.nfo")).unwrap(),
         "<movie/>"
     );
-
-    let _ = std::fs::remove_dir_all(&tmp_dir);
 }
 
 #[tokio::test]
 async fn test_task_sync_releases_drive_lock_before_slow_downstream_webhook() {
     use axum::{routing::post, Router};
 
-    let tmp_dir = std::env::temp_dir().join(format!("sf_lock_webhook_{}", Uuid::new_v4()));
-    std::fs::create_dir_all(&tmp_dir).unwrap();
+    let _tmp_dir_guard = tempfile::TempDir::new().unwrap();
+    let tmp_dir = _tmp_dir_guard.path().to_path_buf();
     let mount_dir = tmp_dir.join("mount");
     let strm_dir = tmp_dir.join("strm");
     std::fs::create_dir_all(mount_dir.join("Movies")).unwrap();
@@ -398,6 +396,8 @@ async fn test_task_sync_releases_drive_lock_before_slow_downstream_webhook() {
         download_missing_meta: false,
         meta_download_source: MetaDownloadSource::DriveApi,
         meta_exts: ".nfo".into(),
+        max_meta_size_mb: 100,
+        oversized_meta_approval_enabled: true,
         conflict_policy: MetaConflictPolicy::KeepLocal,
         local_only_policy: MetaLocalOnlyPolicy::KeepLocal,
         upload_meta_whitelist: ".nfo".into(),
@@ -458,15 +458,12 @@ async fn test_task_sync_releases_drive_lock_before_slow_downstream_webhook() {
     assert!(strm_dir.join("Movies").join("Demo.strm").exists());
 
     server_handle.abort();
-    let _ = std::fs::remove_dir_all(&tmp_dir);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn test_approve_pending_batch_waits_for_drive_lock() {
-    let tmp_dir = std::env::temp_dir().join(format!(
-        "strmflow_approve_lock_test_{}",
-        Uuid::new_v4().simple()
-    ));
+    let _tmp_dir_guard = tempfile::TempDir::new().unwrap();
+    let tmp_dir = _tmp_dir_guard.path().to_path_buf();
     let strm_dir = tmp_dir.join("strm");
     std::fs::create_dir_all(&strm_dir).unwrap();
     let strm_file = strm_dir.join("Movie.strm");
@@ -504,6 +501,8 @@ async fn test_approve_pending_batch_waits_for_drive_lock() {
         download_missing_meta: false,
         meta_download_source: MetaDownloadSource::DriveApi,
         meta_exts: ".nfo".into(),
+        max_meta_size_mb: 100,
+        oversized_meta_approval_enabled: true,
         conflict_policy: MetaConflictPolicy::KeepLocal,
         local_only_policy: MetaLocalOnlyPolicy::KeepLocal,
         upload_meta_whitelist: ".nfo".into(),
@@ -521,12 +520,14 @@ async fn test_approve_pending_batch_waits_for_drive_lock() {
 
     let batch = PendingApprovalBatch {
         id: "batch_lock_1".into(),
+        kind: ApprovalBatchKind::DeleteCircuitBreaker,
         task_id: task.id.clone(),
         task_name: task.name.clone(),
         created_at: Utc::now(),
         reason: "circuit breaker test".into(),
         delete_strm_paths: vec![strm_file.to_string_lossy().to_string()],
         delete_folder_paths: vec![],
+        oversized_meta_items: Vec::new(),
     };
     db.save_pending_approval(&batch).await.unwrap();
 
@@ -567,8 +568,6 @@ async fn test_approve_pending_batch_waits_for_drive_lock() {
         !strm_file.exists(),
         "local STRM file must be deleted once drive lock is released"
     );
-
-    let _ = std::fs::remove_dir_all(&tmp_dir);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -691,10 +690,8 @@ async fn test_full_sync_releases_drive_lock_for_dedupe_snapshot_and_emby_webhook
     use axum::http::{header, Request, StatusCode};
     use tower::ServiceExt;
 
-    let tmp_dir = std::env::temp_dir().join(format!(
-        "strmflow_full_sync_conc_test_{}",
-        Uuid::new_v4().simple()
-    ));
+    let _tmp_dir_guard = tempfile::TempDir::new().unwrap();
+    let tmp_dir = _tmp_dir_guard.path().to_path_buf();
     let strm_dir = tmp_dir.join("strm");
     std::fs::create_dir_all(&strm_dir).unwrap();
     let webhook_target = strm_dir.join("OldMovie.strm");
@@ -795,6 +792,8 @@ async fn test_full_sync_releases_drive_lock_for_dedupe_snapshot_and_emby_webhook
         download_missing_meta: true,
         meta_download_source: MetaDownloadSource::DriveApi,
         meta_exts: ".nfo".into(),
+        max_meta_size_mb: 100,
+        oversized_meta_approval_enabled: true,
         conflict_policy: MetaConflictPolicy::KeepLocal,
         local_only_policy: MetaLocalOnlyPolicy::KeepLocal,
         upload_meta_whitelist: ".nfo".into(),
@@ -920,16 +919,12 @@ async fn test_full_sync_releases_drive_lock_for_dedupe_snapshot_and_emby_webhook
         .expect("full sync must complete after barrier release")
         .unwrap()
         .unwrap();
-
-    let _ = std::fs::remove_dir_all(&tmp_dir);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn test_approve_pending_batch_serializes_on_strm_dir_lock_while_keeping_drive_lock_free() {
-    let tmp_dir = std::env::temp_dir().join(format!(
-        "strmflow_approve_fs_lock_test_{}",
-        Uuid::new_v4().simple()
-    ));
+    let _tmp_dir_guard = tempfile::TempDir::new().unwrap();
+    let tmp_dir = _tmp_dir_guard.path().to_path_buf();
     let strm_dir = tmp_dir.join("strm");
     std::fs::create_dir_all(&strm_dir).unwrap();
     let target = strm_dir.join("ToDelete.strm");
@@ -967,6 +962,8 @@ async fn test_approve_pending_batch_serializes_on_strm_dir_lock_while_keeping_dr
         download_missing_meta: false,
         meta_download_source: MetaDownloadSource::DriveApi,
         meta_exts: ".nfo".into(),
+        max_meta_size_mb: 100,
+        oversized_meta_approval_enabled: true,
         conflict_policy: MetaConflictPolicy::KeepLocal,
         local_only_policy: MetaLocalOnlyPolicy::KeepLocal,
         upload_meta_whitelist: ".nfo".into(),
@@ -983,12 +980,14 @@ async fn test_approve_pending_batch_serializes_on_strm_dir_lock_while_keeping_dr
     db.upsert_task(&task).await.unwrap();
     let batch = PendingApprovalBatch {
         id: "batch_fs_1".into(),
+        kind: ApprovalBatchKind::DeleteCircuitBreaker,
         task_id: task.id.clone(),
         task_name: task.name.clone(),
         created_at: Utc::now(),
         reason: "test fs lock".into(),
         delete_strm_paths: vec![target.to_string_lossy().to_string()],
         delete_folder_paths: vec![],
+        oversized_meta_items: Vec::new(),
     };
     db.save_pending_approval(&batch).await.unwrap();
 
@@ -1029,8 +1028,6 @@ async fn test_approve_pending_batch_serializes_on_strm_dir_lock_while_keeping_dr
         .unwrap();
     assert_eq!(stats.strm_deleted, 1);
     assert!(!target.exists());
-
-    let _ = std::fs::remove_dir_all(&tmp_dir);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -1164,12 +1161,14 @@ async fn test_approve_pending_batch_rejects_concurrent_duplicate_and_tracks_acti
     db.upsert_task(&task).await.unwrap();
     let batch = PendingApprovalBatch {
         id: "batch_dup_1".into(),
+        kind: ApprovalBatchKind::DeleteCircuitBreaker,
         task_id: task.id.clone(),
         task_name: task.name.clone(),
         created_at: Utc::now(),
         reason: "duplicate approval test".into(),
         delete_strm_paths: vec![target.to_string_lossy().to_string()],
         delete_folder_paths: vec![],
+        oversized_meta_items: Vec::new(),
     };
     db.save_pending_approval(&batch).await.unwrap();
 
@@ -1249,12 +1248,14 @@ async fn test_approve_pending_batch_cancels_cleanly_on_strm_and_drive_locks() {
     db.upsert_task(&task).await.unwrap();
     let batch = PendingApprovalBatch {
         id: "batch_cancel_1".into(),
+        kind: ApprovalBatchKind::DeleteCircuitBreaker,
         task_id: task.id.clone(),
         task_name: task.name.clone(),
         created_at: Utc::now(),
         reason: "cancel approval test".into(),
         delete_strm_paths: vec![target.to_string_lossy().to_string()],
         delete_folder_paths: vec![],
+        oversized_meta_items: Vec::new(),
     };
     db.save_pending_approval(&batch).await.unwrap();
 
@@ -2046,6 +2047,8 @@ async fn test_full_sync_circuit_breaker_records_prometheus_metric() {
         download_missing_meta: false,
         meta_download_source: MetaDownloadSource::DriveApi,
         meta_exts: ".nfo".into(),
+        max_meta_size_mb: 100,
+        oversized_meta_approval_enabled: true,
         conflict_policy: MetaConflictPolicy::KeepLocal,
         local_only_policy: MetaLocalOnlyPolicy::KeepLocal,
         upload_meta_whitelist: ".nfo".into(),

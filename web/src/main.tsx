@@ -3,6 +3,7 @@ import ReactDOM from 'react-dom/client';
 import { App } from './App';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { ConfirmProvider, TooltipProvider } from './components/UiPrimitives';
+import './styles/fonts.css';
 import './index.css';
 
 const CHUNK_RELOAD_KEY = 'strmflow_chunk_reload_at';

@@ -299,6 +299,7 @@ impl SyncCoordinator {
                 meta_gc_count: gc_for_row,
                 poster_url: None,
                 emby_web_url: None,
+                release_summary: None,
             });
             if records.len() >= 60 {
                 break;

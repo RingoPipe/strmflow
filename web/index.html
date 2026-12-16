@@ -2,22 +2,41 @@
 <html lang="zh-CN">
   <head>
     <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <link id="strmflow-favicon-svg" rel="icon" type="image/svg+xml" href="/favicon.svg?v=2" />
-    <link rel="icon" type="image/png" sizes="32x32" href="/favicon-32x32.png?v=2" />
-    <link rel="shortcut icon" href="/favicon.ico?v=2" />
-    <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png?v=2" />
-    <meta name="theme-color" content="#f4f6f9" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+    <meta name="mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="default" />
+    <link
+      id="strmflow-favicon-svg"
+      rel="icon"
+      type="image/svg+xml"
+      sizes="any"
+      href="/favicon.svg?v=4"
+    />
+    <link rel="icon" type="image/png" sizes="32x32" href="/favicon-32x32.png?v=4" />
+    <link rel="shortcut icon" href="/favicon.ico?v=4" />
+    <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png?v=4" />
+    <meta name="theme-color" content="#fafafa" />
     <title>StrmFlow</title>
     <style>
       html,
       body {
-        background-color: #f4f6f9;
+        background-color: #fafafa;
+        color-scheme: light;
+      }
+      html[data-theme='mist-light'],
+      html[data-theme='mist-light'] body {
+        background-color: #f7faf8;
         color-scheme: light;
       }
       html.dark,
       html.dark body {
-        background-color: #16181d;
+        background-color: #0a0a0c;
+        color-scheme: dark;
+      }
+      html[data-theme='soft-graphite'],
+      html[data-theme='soft-graphite'] body {
+        background-color: #131417;
         color-scheme: dark;
       }
     </style>
@@ -27,37 +46,68 @@
         try {
           saved = localStorage.getItem('strmflow_theme');
         } catch (e) {}
-        var isDark = false;
-        if (saved === 'dark') {
-          isDark = true;
-        } else if (saved === 'light') {
-          isDark = false;
+        var theme = 'fog-light';
+        if (
+          saved === 'fog-light' ||
+          saved === 'mist-light' ||
+          saved === 'carbon-dark' ||
+          saved === 'soft-graphite'
+        ) {
+          theme = saved;
+        } else if (saved === 'dark') {
+          theme = 'carbon-dark';
+        } else if (saved === 'light' || saved === 'warm-alabaster') {
+          theme = 'fog-light';
         } else {
           try {
-            isDark =
+            if (
               typeof window.matchMedia === 'function' &&
-              window.matchMedia('(prefers-color-scheme: dark)').matches;
+              window.matchMedia('(prefers-color-scheme: dark)').matches
+            ) {
+              theme = 'carbon-dark';
+            }
           } catch (e) {}
         }
+        var isDark = theme === 'carbon-dark' || theme === 'soft-graphite';
+        var bgMap = {
+          'fog-light': '#fafafa',
+          'mist-light': '#f7faf8',
+          'carbon-dark': '#0a0a0c',
+          'soft-graphite': '#131417',
+        };
         document.documentElement.classList.toggle('dark', isDark);
+        document.documentElement.setAttribute('data-theme', theme);
         var meta = document.querySelector('meta[name="theme-color"]');
         if (meta) {
-          meta.setAttribute('content', isDark ? '#16181d' : '#f4f6f9');
+          meta.setAttribute('content', bgMap[theme] || '#fafafa');
         }
         try {
-          var iconKey = localStorage.getItem('strmflow_brand_icon');
+          var iconKey = localStorage.getItem('strmflow_brand_icon') || 'swiss-cobalt';
           var iconMap = {
-            'kinetic-play':
-              '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="none"><rect width="64" height="64" rx="15" fill="#0F1115"/><path d="M16 14L32 23H16V14Z" fill="#FFFFFF"/><path d="M21 27H42L50 32L42 37H21V27Z" fill="#3B82F6"/><path d="M16 41H32L16 50V41Z" fill="#FFFFFF"/></svg>',
-            'swiss-cobalt':
-              '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="none"><rect width="64" height="64" rx="15" fill="#2563EB"/><path d="M15 15H41L35 24H15V15Z" fill="#FFFFFF"/><path d="M23 28H49L43 37H17L23 28Z" fill="#FFFFFF"/><path d="M15 41H36L30 50H15V41Z" fill="#BFDBFE"/></svg>',
-            'monochrome-loop':
-              '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="none"><rect width="64" height="64" rx="15" fill="#111113"/><path d="M25 14H48V24H34L25 33H16V23L25 14Z" fill="#FFFFFF"/><path d="M39 50H16V40H30L39 31H48V41L39 50Z" fill="#A1A1AA"/></svg>',
+            'swiss-cobalt': isDark
+              ? '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="none"><rect width="64" height="64" rx="15" fill="#10B981"/><path d="M15 15H41L35 24H15V15Z" fill="#FFFFFF"/><path d="M23 28H49L43 37H17L23 28Z" fill="#FFFFFF"/><path d="M15 41H36L30 50H15V41Z" fill="#D1FAE5"/></svg>'
+              : '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="none"><rect width="64" height="64" rx="15" fill="#059669"/><path d="M15 15H41L35 24H15V15Z" fill="#FFFFFF"/><path d="M23 28H49L43 37H17L23 28Z" fill="#FFFFFF"/><path d="M15 41H36L30 50H15V41Z" fill="#A7F3D0"/></svg>',
+            'monochrome-loop': isDark
+              ? '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="none"><rect x="1" y="1" width="62" height="62" rx="14" fill="#18181B" stroke="#27272A" stroke-width="2"/><path d="M25 14H48V24H34L25 33H16V23L25 14Z" fill="#F4F4F5"/><path d="M39 50H16V40H30L39 31H48V41L39 50Z" fill="#34D399"/></svg>'
+              : '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="none"><rect x="1" y="1" width="62" height="62" rx="14" fill="#F4F4F5" stroke="#E4E4E7" stroke-width="2"/><path d="M25 14H48V24H34L25 33H16V23L25 14Z" fill="#18181B"/><path d="M39 50H16V40H30L39 31H48V41L39 50Z" fill="#059669"/></svg>',
+            'split-s': isDark
+              ? '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="none"><rect x="1" y="1" width="62" height="62" rx="14" fill="#0F1F18" stroke="#1E3A2F" stroke-width="2"/><path d="M48 12H27A11 11 0 0 0 27 34L31 26H27A3 3 0 0 1 27 20H43L48 12Z" fill="#F4F4F5"/><path d="M16 52H37A11 11 0 0 0 37 30L33 38H37A3 3 0 0 1 37 44H21L16 52Z" fill="#34D399"/></svg>'
+              : '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="none"><rect x="1" y="1" width="62" height="62" rx="14" fill="#ECFDF5" stroke="#A7F3D0" stroke-width="2"/><path d="M48 12H27A11 11 0 0 0 27 34L31 26H27A3 3 0 0 1 27 20H43L48 12Z" fill="#065F46"/><path d="M16 52H37A11 11 0 0 0 37 30L33 38H37A3 3 0 0 1 37 44H21L16 52Z" fill="#10B981"/></svg>',
+            'kinetic-play': isDark
+              ? '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="none"><rect x="1" y="1" width="62" height="62" rx="14" fill="#18181B" stroke="#27272A" stroke-width="2"/><path d="M16 14L32 23H16V14Z" fill="#F4F4F5"/><path d="M21 27H42L50 32L42 37H21V27Z" fill="#34D399"/><path d="M16 41H32L16 50V41Z" fill="#F4F4F5"/></svg>'
+              : '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="none"><rect x="1" y="1" width="62" height="62" rx="14" fill="#F4F4F5" stroke="#E4E4E7" stroke-width="2"/><path d="M16 14L32 23H16V14Z" fill="#18181B"/><path d="M21 27H42L50 32L42 37H21V27Z" fill="#059669"/><path d="M16 41H32L16 50V41Z" fill="#18181B"/></svg>',
           };
-          var svg = iconKey && iconMap[iconKey];
+          var svg = iconMap[iconKey] || iconMap['swiss-cobalt'];
           var link = document.getElementById('strmflow-favicon-svg');
           if (svg && link) {
-            link.setAttribute('href', 'data:image/svg+xml,' + encodeURIComponent(svg));
+            var dataUri = 'data:image/svg+xml,' + encodeURIComponent(svg);
+            link.setAttribute('href', dataUri);
+            var others = document.querySelectorAll(
+              'link[rel="icon"]:not(#strmflow-favicon-svg), link[rel="shortcut icon"]'
+            );
+            for (var i = 0; i < others.length; i++) {
+              others[i].parentNode && others[i].parentNode.removeChild(others[i]);
+            }
           }
         } catch (e) {}
       })();

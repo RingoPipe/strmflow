@@ -22,11 +22,12 @@ pub const BULK_WAL_CHECKPOINT_TIMEOUT: std::time::Duration = std::time::Duration
 use crate::models::*;
 use anyhow::{Context, Result};
 use parking_lot::{Condvar, Mutex, RwLock};
-use rusqlite::{Connection, OpenFlags, OptionalExtension, TransactionBehavior};
+use rusqlite::{Connection, InterruptHandle, OpenFlags, OptionalExtension, TransactionBehavior};
 use std::ops::{Deref, DerefMut};
 use std::path::{Path, PathBuf};
 #[cfg(test)]
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::AtomicUsize;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -34,6 +35,8 @@ use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
 const READER_POOL_SIZE: usize = 6;
 const SQLITE_IN_CHUNK_SIZE: usize = 500;
+const SQLITE_WRITER_BUSY_TIMEOUT: std::time::Duration = std::time::Duration::from_millis(5000);
+const WAL_CHECKPOINT_INTERRUPT_GRACE: std::time::Duration = std::time::Duration::from_millis(500);
 
 #[cfg(test)]
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
@@ -157,8 +160,33 @@ impl Drop for ActiveReaderGuard {
     }
 }
 
+struct ActiveWalCheckpointGuard<'a> {
+    state: &'a Mutex<Option<u64>>,
+    id: u64,
+}
+
+impl Drop for ActiveWalCheckpointGuard<'_> {
+    fn drop(&mut self) {
+        let mut guard = self.state.lock();
+        if *guard == Some(self.id) {
+            *guard = None;
+        }
+    }
+}
+
+struct RestoreBusyTimeoutGuard<'a>(&'a Connection);
+
+impl Drop for RestoreBusyTimeoutGuard<'_> {
+    fn drop(&mut self) {
+        let _ = self.0.busy_timeout(SQLITE_WRITER_BUSY_TIMEOUT);
+    }
+}
+
 struct DatabaseInner {
     writer: Mutex<Connection>,
+    writer_interrupt: InterruptHandle,
+    wal_checkpoint_seq: AtomicU64,
+    wal_checkpoint_state: Mutex<Option<u64>>,
     readers: ReaderPool,
     reader_sem: Arc<Semaphore>,
     writer_sem: Arc<Semaphore>,
@@ -321,9 +349,14 @@ impl Database {
                     .unwrap_or_else(|_| crate::filemanager::strip_windows_verbatim_prefix(p))
             });
 
+        let writer_interrupt = writer.get_interrupt_handle();
+
         Ok(Self {
             inner: Arc::new(DatabaseInner {
                 writer: Mutex::new(writer),
+                writer_interrupt,
+                wal_checkpoint_seq: AtomicU64::new(1),
+                wal_checkpoint_state: Mutex::new(None),
                 readers: ReaderPool::new(reader_conns),
                 reader_sem: Arc::new(Semaphore::new(READER_POOL_SIZE)),
                 writer_sem: Arc::new(Semaphore::new(1)),
@@ -611,9 +644,117 @@ impl Database {
         &self,
         timeout: std::time::Duration,
     ) -> Result<(i64, i64, i64)> {
-        tokio::time::timeout(timeout, self.checkpoint_wal())
-            .await
-            .map_err(|_| anyhow::anyhow!("SQLite WAL checkpoint timed out after {:?}", timeout))?
+        let deadline = tokio::time::Instant::now() + timeout;
+        let wait_start = Instant::now();
+        let permit = match tokio::time::timeout(
+            timeout,
+            self.inner.writer_sem.clone().acquire_owned(),
+        )
+        .await
+        {
+            Ok(Ok(permit)) => permit,
+            Ok(Err(_)) => anyhow::bail!("SQLite writer semaphore closed"),
+            Err(_) => {
+                anyhow::bail!("SQLite WAL checkpoint timed out after {:?}", timeout);
+            }
+        };
+        crate::metrics::record_sqlite_writer_wait(wait_start.elapsed());
+        #[cfg(test)]
+        self.inner
+            .query_stats
+            .blocking_write_calls
+            .fetch_add(1, Ordering::Relaxed);
+
+        let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+        if remaining.is_zero() {
+            drop(permit);
+            anyhow::bail!("SQLite WAL checkpoint timed out after {:?}", timeout);
+        }
+
+        let checkpoint_id = self
+            .inner
+            .wal_checkpoint_seq
+            .fetch_add(1, Ordering::Relaxed);
+        let cancelled = Arc::new(AtomicBool::new(false));
+        let cancelled_worker = Arc::clone(&cancelled);
+        let db = BlockingWriteDb {
+            read: BlockingReadDb {
+                inner: Arc::clone(&self.inner),
+                source: ReadConnSource::WriterConn {
+                    writer_permit_held: true,
+                },
+            },
+            writer_permit_held: true,
+        };
+
+        let mut join_handle = tokio::task::spawn_blocking(move || {
+            let _permit = permit;
+            if cancelled_worker.load(Ordering::Acquire) {
+                anyhow::bail!("SQLite WAL checkpoint cancelled before execution");
+            }
+            let mut conn = db.lock_writer();
+            {
+                let mut state = db.read.inner.wal_checkpoint_state.lock();
+                if cancelled_worker.load(Ordering::Acquire) {
+                    anyhow::bail!("SQLite WAL checkpoint cancelled before execution");
+                }
+                *state = Some(checkpoint_id);
+            }
+            let _active_guard = ActiveWalCheckpointGuard {
+                state: &db.read.inner.wal_checkpoint_state,
+                id: checkpoint_id,
+            };
+            // SQLite's default busy_timeout handler does not check sqlite3_interrupt
+            // while waiting on WAL read-mark locks, so install a cancellable handler
+            // that exits promptly once the timeout fires and restore busy_timeout on drop.
+            let cancelled_busy = Arc::clone(&cancelled_worker);
+            let _ = conn.busy_handler(Some(move |tries: i32| {
+                if cancelled_busy.load(Ordering::Acquire) {
+                    return false;
+                }
+                let step_ms: u64 = match tries {
+                    0 => 1,
+                    1 => 2,
+                    2 => 5,
+                    3 => 10,
+                    _ => 20,
+                };
+                std::thread::sleep(std::time::Duration::from_millis(step_ms));
+                !cancelled_busy.load(Ordering::Acquire)
+            }));
+            let _restore_busy_timeout = RestoreBusyTimeoutGuard(&conn);
+            let (busy, log_frames, checkpointed_frames): (i64, i64, i64) =
+                conn.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |row| {
+                    Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+                })?;
+            Ok((busy, log_frames, checkpointed_frames))
+        });
+
+        match tokio::time::timeout(remaining, &mut join_handle).await {
+            Ok(join_res) => join_res
+                .map_err(|e| anyhow::anyhow!("Database blocking write task failed: {}", e))?,
+            Err(_) => {
+                cancelled.store(true, Ordering::Release);
+                {
+                    let state = self.inner.wal_checkpoint_state.lock();
+                    if *state == Some(checkpoint_id) {
+                        self.inner.writer_interrupt.interrupt();
+                    }
+                }
+                // Wait briefly for the interrupted blocking task to unwind so writer_sem
+                // and SQLite WAL/SHM handles release promptly before returning.
+                if tokio::time::timeout(WAL_CHECKPOINT_INTERRUPT_GRACE, &mut join_handle)
+                    .await
+                    .is_err()
+                {
+                    tracing::warn!(
+                        "Interrupted SQLite WAL checkpoint task did not exit within {:?}",
+                        WAL_CHECKPOINT_INTERRUPT_GRACE
+                    );
+                }
+                anyhow::bail!("SQLite WAL checkpoint timed out after {:?}", timeout)
+            }
+        }
     }
 
     pub async fn checkpoint_wal_best_effort(

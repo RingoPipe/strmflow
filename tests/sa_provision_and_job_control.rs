@@ -305,7 +305,8 @@ impl SaTestHarness {
         let gdrive = GoogleDriveHub::new_with_base_urls("", 200.0, &mock.base_url, &mock.base_url)
             .expect("create GoogleDriveHub");
         let dispatcher = IntegrationDispatcher::new().expect("create IntegrationDispatcher");
-        let coord = SyncCoordinator::new(db.clone(), gdrive.clone(), dispatcher);
+        let coord = SyncCoordinator::new(db.clone(), gdrive.clone(), dispatcher)
+            .with_disk_logging_disabled();
         let sa_provision = SaProvisionService::from_coordinator(&coord);
         Self {
             db,

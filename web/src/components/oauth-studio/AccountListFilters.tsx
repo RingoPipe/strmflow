@@ -29,11 +29,11 @@ export function AccountListFilters({
   onSearchChange,
 }: AccountListFiltersProps) {
   return (
-    <div className="flex flex-wrap items-center justify-between gap-2.5 border-b border-slate-100 dark:border-zinc-800 px-4 py-2.5 bg-surface-subtle/50">
-      <div className="flex flex-wrap items-center gap-2">
+    <div className="flex flex-col sm:flex-row sm:flex-wrap sm:items-center justify-between gap-2.5">
+      <div className="flex flex-col sm:flex-row sm:flex-wrap sm:items-center gap-2 w-full sm:w-auto">
         <ToggleButtonGroup
           ariaLabel="按账号类型筛选"
-          className="inline-flex items-center rounded-lg border border-slate-200 dark:border-zinc-700 bg-surface-card p-0.5 text-xs"
+          className="inline-flex w-full sm:w-auto items-center rounded-lg border border-border-default bg-surface-subtle p-0.5 text-xs"
         >
           {(
             [
@@ -48,18 +48,14 @@ export function AccountListFilters({
                 key={item.key}
                 pressed={active}
                 onClick={() => onTypeFilterChange(item.key)}
-                className={`inline-flex items-center justify-center gap-1 rounded-md px-2.5 py-2.5 lg:py-1 min-h-[44px] min-w-[44px] lg:min-h-6 lg:min-w-6 font-medium transition-colors ${
+                className={`flex-1 sm:flex-initial inline-flex items-center justify-center gap-1 rounded-[6px] px-2.5 py-2.5 lg:py-1 min-h-[44px] min-w-[44px] lg:min-h-6 lg:min-w-6 font-medium transition-[color,background-color,box-shadow] duration-150 ${
                   active
-                    ? 'bg-blue-600 text-white shadow-xs'
-                    : 'text-slate-600 dark:text-zinc-300 hover:bg-slate-100 dark:hover:bg-zinc-800'
+                    ? 'bg-surface-card dark:bg-surface-elevated text-ink-primary shadow-card'
+                    : 'text-ink-secondary hover:text-ink-primary'
                 }`}
               >
                 <span>{item.label}</span>
-                <span
-                  className={`tabular-nums text-[11px] ${
-                    active ? 'text-blue-100' : 'text-ink-muted'
-                  }`}
-                >
+                <span className="font-mono tabular-nums text-[11px] text-ink-muted">
                   {item.count}
                 </span>
               </ToggleButton>
@@ -71,7 +67,7 @@ export function AccountListFilters({
           <select
             value={poolFilter}
             onChange={(e) => onPoolFilterChange(e.target.value)}
-            className="h-11 lg:h-8 max-w-[220px] shrink-0 rounded-md border border-control-border hover:border-control-border-hover bg-surface-card px-2.5 text-xs text-slate-700 dark:text-zinc-200 focus:border-blue-600"
+            className="w-full sm:w-auto sm:max-w-[220px] h-11 lg:h-8 shrink-0 rounded-lg border border-border-default hover:border-border-strong bg-surface-card px-2.5 text-base lg:text-xs text-ink-secondary focus:border-ink-success"
             aria-label="按号池筛选"
           >
             <option value="all">全部号池归属</option>
@@ -85,7 +81,7 @@ export function AccountListFilters({
         )}
       </div>
 
-      <div className="relative flex-1 min-w-[190px] max-w-xs">
+      <div className="relative w-full sm:flex-1 sm:min-w-[190px] sm:max-w-xs">
         <Search className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-ink-muted" />
         <input
           type="text"
@@ -93,7 +89,7 @@ export function AccountListFilters({
           value={search}
           onChange={(e) => onSearchChange(e.target.value)}
           placeholder="搜索备注 / 邮箱 / GCP 项目..."
-          className={`${inputCls} lg:h-8 pl-8 ${search ? 'pr-11 lg:pr-8' : 'pr-3'} py-1 text-xs`}
+          className={`${inputCls} lg:h-8 pl-8 ${search ? 'pr-11 lg:pr-8' : 'pr-3'} py-1 lg:text-xs`}
         />
         {search && (
           <button

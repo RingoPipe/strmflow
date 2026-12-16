@@ -1301,3 +1301,117 @@ async fn fm_raw_file_sandboxes_svg_and_preserves_raster_images() {
 
     let _ = std::fs::remove_dir_all(&root);
 }
+
+#[test]
+fn test_build_attachment_disposition_edge_cases() {
+    let basic = build_attachment_disposition("movie.mkv")
+        .to_str()
+        .unwrap()
+        .to_string();
+    assert_eq!(
+        basic,
+        "attachment; filename=\"movie.mkv\"; filename*=UTF-8''movie%2Emkv"
+    );
+
+    let special = build_attachment_disposition("a\"b\\c;d/e\r\n\x07.txt")
+        .to_str()
+        .unwrap()
+        .to_string();
+    assert!(
+        special.starts_with("attachment; filename=\"a_b_c_d_e___.txt\"; filename*=UTF-8''"),
+        "unexpected disposition: {}",
+        special
+    );
+    assert!(!special.contains('\r') && !special.contains('\n'));
+
+    let unicode = build_attachment_disposition("剧集 01.mkv")
+        .to_str()
+        .unwrap()
+        .to_string();
+    assert!(
+        unicode.starts_with(
+            "attachment; filename=\"___01.mkv\"; filename*=UTF-8''%E5%89%A7%E9%9B%86%2001%2Emkv"
+        ),
+        "unexpected unicode disposition: {}",
+        unicode
+    );
+
+    let empty = build_attachment_disposition("   ")
+        .to_str()
+        .unwrap()
+        .to_string();
+    assert_eq!(
+        empty,
+        "attachment; filename=\"download.bin\"; filename*=UTF-8''download%2Ebin"
+    );
+
+    let long_name = "x".repeat(220);
+    let truncated = build_attachment_disposition(&long_name)
+        .to_str()
+        .unwrap()
+        .to_string();
+    let expected_prefix = format!("attachment; filename=\"{}\";", "x".repeat(180));
+    assert!(truncated.starts_with(&expected_prefix));
+}
+
+#[tokio::test]
+async fn test_archive_token_store_prunes_expired_and_evicts_oldest() {
+    let tmp = tempfile::tempdir().unwrap();
+    let data_dir = tmp.path().join("data");
+    let media_dir = tmp.path().join("media");
+    std::fs::create_dir_all(&data_dir).unwrap();
+    std::fs::create_dir_all(&media_dir).unwrap();
+    let sample_file = media_dir.join("clip.txt");
+    std::fs::write(&sample_file, b"payload").unwrap();
+
+    let mut cfg = AppConfig::default();
+    cfg.logging.log_save_enabled = false;
+    cfg.file_manager_roots.push(FileManagerRoot {
+        id: "r-token".into(),
+        name: "Media".into(),
+        path: media_dir.to_string_lossy().to_string(),
+    });
+    let mut state = build_test_api_state(&data_dir, &cfg);
+    state.coord.allowed_local_roots = vec![media_dir.clone()];
+
+    let plan = Arc::new(
+        crate::filemanager::prepare_archive_plan(
+            &state.coord,
+            &crate::filemanager::FmDownloadArchiveReq {
+                medium: "local".into(),
+                drive_id: String::new(),
+                item_ids: vec![sample_file.to_string_lossy().to_string()],
+                format: "zip".into(),
+                archive_name: Some("pack".into()),
+            },
+        )
+        .await
+        .expect("prepare plan"),
+    );
+
+    let store = ArchiveTokenStore::new(Duration::from_secs(10), 2);
+    let t0 = Instant::now();
+    store.insert_at("tok-1".into(), Arc::clone(&plan), t0);
+    store.insert_at("tok-2".into(), Arc::clone(&plan), t0);
+    assert_eq!(store.len(), 2);
+
+    // Inserting at capacity with identical Instant deterministically evicts tok-1 via seq.
+    store.insert_at("tok-3".into(), Arc::clone(&plan), t0);
+    assert_eq!(store.len(), 2);
+    assert!(store.get_at("tok-1", t0).is_none());
+    assert!(store.get_at("tok-2", t0).is_some());
+    assert!(store.get_at("tok-3", t0).is_some());
+
+    // After TTL elapses, expired entries are pruned before capacity eviction.
+    let t_expired = t0 + Duration::from_secs(11);
+    assert!(store.get_at("tok-2", t_expired).is_none());
+    assert_eq!(store.len(), 0);
+
+    // Capacity 0 clamps to 1 so inserts remain bounded and functional.
+    let clamped = ArchiveTokenStore::new(Duration::from_secs(10), 0);
+    clamped.insert_at("a".into(), Arc::clone(&plan), t0);
+    clamped.insert_at("b".into(), Arc::clone(&plan), t0);
+    assert_eq!(clamped.len(), 1);
+    assert!(clamped.get_at("a", t0).is_none());
+    assert!(clamped.get_at("b", t0).is_some());
+}

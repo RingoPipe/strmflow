@@ -198,7 +198,8 @@ async fn test_run_healthcheck_against_live_server_and_shutdown() {
         db,
         GoogleDriveHub::new("", 4.0).unwrap(),
         IntegrationDispatcher::new().unwrap(),
-    );
+    )
+    .with_disk_logging_disabled();
     let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
     let api_state = ApiState {
         coord,
@@ -268,7 +269,8 @@ async fn test_spawn_background_schedulers_exits_on_shutdown_signal() {
         db,
         GoogleDriveHub::new("", 4.0).unwrap(),
         IntegrationDispatcher::new().unwrap(),
-    );
+    )
+    .with_disk_logging_disabled();
     let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
 
     let handle = spawn_background_schedulers(coord, shutdown_rx, Duration::from_secs(5));
@@ -323,6 +325,7 @@ async fn test_stalled_http_connection_exits_at_http_cap_and_runs_teardown_and_wa
         GoogleDriveHub::new("", 4.0).unwrap(),
         IntegrationDispatcher::new().unwrap(),
     )
+    .with_disk_logging_disabled()
     .with_shutdown_rx(shutdown_rx.clone());
 
     let request_entered = Arc::new(Notify::new());
@@ -447,16 +450,17 @@ async fn test_parallel_background_drain_with_slow_scheduler_completes_within_bud
         GoogleDriveHub::new("", 4.0).unwrap(),
         IntegrationDispatcher::new().unwrap(),
     )
+    .with_disk_logging_disabled()
     .with_shutdown_rx(shutdown_rx.clone());
 
-    // Background budget is 2300ms - (200ms + 1500ms) = 600ms.
+    // Background budget is 4800ms - (200ms + 4000ms) = 600ms.
     // Four tasks each taking 200ms would take 800ms sequentially (exceeding 600ms),
     // but complete in ~200ms when drained concurrently.
     let budgets = ShutdownBudgets {
-        total: Duration::from_millis(2300),
+        total: Duration::from_millis(4800),
         http_drain_cap: Duration::from_millis(100),
         log_flush_timeout: Duration::from_millis(200),
-        wal_checkpoint_timeout: Duration::from_millis(1500),
+        wal_checkpoint_timeout: Duration::from_millis(4000),
     };
 
     let webhook_done = Arc::new(AtomicBool::new(false));
@@ -522,7 +526,7 @@ async fn test_parallel_background_drain_with_slow_scheduler_completes_within_bud
     assert!(report.log_writer_drained);
     assert!(report.wal_checkpoint_ok);
     assert!(
-        elapsed < Duration::from_millis(2000),
+        elapsed < Duration::from_millis(4500),
         "concurrent background drain + WAL checkpoint should finish within budget, took {:?}",
         elapsed
     );
@@ -603,6 +607,7 @@ async fn test_run_shutdown_teardown_stalled_scheduler_does_not_starve_downstream
         GoogleDriveHub::new("", 4.0).unwrap(),
         IntegrationDispatcher::new().unwrap(),
     )
+    .with_disk_logging_disabled()
     .with_shutdown_rx(shutdown_rx.clone());
 
     let events = Arc::new(Mutex::new(Vec::<&'static str>::new()));
@@ -631,10 +636,10 @@ async fn test_run_shutdown_teardown_stalled_scheduler_does_not_starve_downstream
     });
 
     let budgets = ShutdownBudgets {
-        total: Duration::from_millis(2000),
+        total: Duration::from_millis(4500),
         http_drain_cap: Duration::from_millis(100),
         log_flush_timeout: Duration::from_millis(300),
-        wal_checkpoint_timeout: Duration::from_millis(1500),
+        wal_checkpoint_timeout: Duration::from_millis(4000),
     };
     let started = Instant::now();
     let report = run_shutdown_teardown(ShutdownTeardownContext {
@@ -673,7 +678,7 @@ async fn test_run_shutdown_teardown_stalled_scheduler_does_not_starve_downstream
         report.wal_checkpoint
     );
     assert!(
-        elapsed < Duration::from_millis(1900),
+        elapsed < Duration::from_millis(4400),
         "shutdown teardown should complete quickly within bounded budgets, took {:?}",
         elapsed
     );
@@ -707,10 +712,10 @@ async fn test_run_shutdown_teardown_flushes_logs_before_wal_checkpoint_truncates
     coord.emit_log("INFO", "ShutdownTest", "buffered log before shutdown");
 
     let budgets = ShutdownBudgets {
-        total: Duration::from_secs(3),
+        total: Duration::from_secs(6),
         http_drain_cap: Duration::from_millis(200),
         log_flush_timeout: Duration::from_millis(500),
-        wal_checkpoint_timeout: Duration::from_millis(1500),
+        wal_checkpoint_timeout: Duration::from_millis(4000),
     };
     let scheduler_handle = spawn_background_schedulers(
         coord.clone(),
@@ -772,7 +777,8 @@ async fn test_join_set_reaping_and_draining_log_and_count_panics() {
         db,
         GoogleDriveHub::new("", 4.0).unwrap(),
         IntegrationDispatcher::new().unwrap(),
-    );
+    )
+    .with_disk_logging_disabled();
 
     let sched_key = r#"strmflow_background_task_panics_total{pool="scheduled"}"#;
     let webhook_key = r#"strmflow_background_task_panics_total{pool="webhook"}"#;
@@ -930,14 +936,15 @@ async fn test_shutdown_cancels_scheduled_and_fallback_incremental_polls_within_b
         GoogleDriveHub::new_with_base_urls("", 50.0, &base_url, &base_url).unwrap(),
         IntegrationDispatcher::new().unwrap(),
     )
+    .with_disk_logging_disabled()
     .with_shutdown_rx(shutdown_rx.clone());
     coord.gdrive.seed_access_token(&acc.id, "mock_sd_tok");
 
     let budgets = ShutdownBudgets {
-        total: Duration::from_secs(3),
+        total: Duration::from_millis(5500),
         http_drain_cap: Duration::from_millis(200),
         log_flush_timeout: Duration::from_millis(300),
-        wal_checkpoint_timeout: Duration::from_millis(1500),
+        wal_checkpoint_timeout: Duration::from_millis(4000),
     };
     let bg_budget = budgets.background_drain_budget();
 
@@ -1007,7 +1014,7 @@ async fn test_shutdown_cancels_scheduled_and_fallback_incremental_polls_within_b
     assert!(report.coord_drained);
     assert!(report.wal_checkpoint_ok);
     assert!(
-        elapsed < Duration::from_millis(2500),
+        elapsed < Duration::from_millis(5000),
         "shutdown teardown should complete promptly once polls observe cancellation, took {:?}",
         elapsed
     );

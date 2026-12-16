@@ -23,14 +23,21 @@ use strmflow::models::{
 use tempfile::TempDir;
 
 struct ApiTestServer {
-    harness: TestHarness,
+    _server_handle: tokio::task::JoinHandle<()>,
+    shutdown_tx: tokio::sync::watch::Sender<bool>,
     base_url: String,
     origin: String,
     client: Client,
-    shutdown_tx: tokio::sync::watch::Sender<bool>,
-    _media_dir: TempDir,
     media_root: PathBuf,
-    _server_handle: tokio::task::JoinHandle<()>,
+    harness: TestHarness,
+    _media_dir: TempDir,
+}
+
+impl Drop for ApiTestServer {
+    fn drop(&mut self) {
+        let _ = self.shutdown_tx.send(true);
+        self._server_handle.abort();
+    }
 }
 
 impl ApiTestServer {
@@ -1281,6 +1288,8 @@ async fn test_health_metrics_and_crud_smoke() {
         download_missing_meta: false,
         meta_download_source: MetaDownloadSource::DriveApi,
         meta_exts: ".nfo,.srt".to_string(),
+        max_meta_size_mb: 100,
+        oversized_meta_approval_enabled: true,
         conflict_policy: MetaConflictPolicy::CloudOverwrite,
         local_only_policy: MetaLocalOnlyPolicy::KeepLocal,
         upload_meta_whitelist: ".nfo".to_string(),

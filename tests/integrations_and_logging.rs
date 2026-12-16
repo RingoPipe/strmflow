@@ -104,7 +104,9 @@ fn make_coordinator(temp_dir: &TempDir, allowed_roots: Vec<std::path::PathBuf>) 
         GoogleDriveHub::new_with_base_urls("", 100.0, "http://127.0.0.1:1", "http://127.0.0.1:1")
             .expect("create GoogleDriveHub");
     let dispatcher = IntegrationDispatcher::new().expect("create IntegrationDispatcher");
-    SyncCoordinator::new(db, gdrive, dispatcher).with_allowed_local_roots(allowed_roots)
+    SyncCoordinator::new(db, gdrive, dispatcher)
+        .with_disk_logging_disabled()
+        .with_allowed_local_roots(allowed_roots)
 }
 
 // ===========================================================================

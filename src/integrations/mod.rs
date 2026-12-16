@@ -4,6 +4,7 @@ mod emby_dashboard;
 mod events;
 mod http;
 mod mapping;
+mod moviepilot;
 mod notifications;
 mod notify_queue;
 mod rclone;
@@ -22,6 +23,7 @@ pub use emby::{EmbyCoverFetchOptions, EmbyLibraryBrief, EmbyManualRefreshOptions
 #[allow(unused_imports)]
 pub use events::{optimize_deep_refresh_paths, optimize_downstream_events};
 pub(crate) use mapping::reverse_map_emby_path;
+pub use moviepilot::MoviePilotTestResult;
 pub use notifications::EmbyMediaNotifyCard;
 pub use rclone::RcloneRefreshHint;
 pub use telegram_fmt::{
@@ -692,5 +694,12 @@ impl IntegrationDispatcher {
         content: &str,
     ) -> Result<String> {
         notifications::send_custom_notify(self, cm, title, content).await
+    }
+
+    pub async fn test_moviepilot_connection(
+        &self,
+        cfg: &MoviePilotConfig,
+    ) -> Result<MoviePilotTestResult> {
+        moviepilot::fetch_rename_formats(self, cfg).await
     }
 }

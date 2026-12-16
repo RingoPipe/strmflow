@@ -85,6 +85,7 @@ struct FullSyncRules {
     upload_exts: HashSet<String>,
     exclude_kws: Vec<String>,
     min_bytes: i64,
+    max_meta_bytes: Option<i64>,
 }
 
 impl FullSyncRules {
@@ -95,6 +96,8 @@ impl FullSyncRules {
             upload_exts: parse_ext_set(&task.upload_meta_whitelist),
             exclude_kws: parse_keywords(&task.exclude_keywords),
             min_bytes: (task.min_video_size_mb as i64) * 1024 * 1024,
+            max_meta_bytes: (task.max_meta_size_mb > 0)
+                .then(|| (task.max_meta_size_mb as i64).saturating_mul(1024 * 1024)),
         }
     }
 }
@@ -123,6 +126,7 @@ struct FullSyncRunState {
     folder_id_cache: HashMap<String, Option<String>>,
     cached_read_pool: Option<ResolvedReadPool>,
     pending_meta_dls: Vec<PendingMetaDl>,
+    pending_oversized_meta: Vec<PendingOversizedMetaItem>,
     pending_overwrite_meta_ups: Vec<MetaUploadItem>,
     pending_local_meta_ups: Vec<MetaUploadItem>,
 }
@@ -134,6 +138,9 @@ struct FullLocalScanOutcome {
     strm_created: usize,
     strm_updated: usize,
     meta_downloaded: usize,
+    meta_oversize_skipped: usize,
+    oversized_meta_items: Vec<OversizedMetaSummary>,
+    pending_oversized_meta: Vec<PendingOversizedMetaItem>,
     sample_actions: Vec<String>,
     errors: Vec<String>,
     downstream_events: Vec<DownstreamChangeEvent>,
@@ -153,14 +160,17 @@ struct FullTreeReconcileOutcome {
     strm_updated: usize,
     meta_downloaded: usize,
     meta_uploaded: usize,
+    meta_oversize_skipped: usize,
     duplicate_conflicts_skipped: usize,
     duplicate_conflicts: Vec<DuplicateStrmConflict>,
+    oversized_meta_items: Vec<OversizedMetaSummary>,
     sample_actions: Vec<String>,
     errors: Vec<String>,
     downstream_events: Vec<DownstreamChangeEvent>,
     expected_strm_paths: HashSet<PathBuf>,
     expected_meta_paths: HashSet<PathBuf>,
     pending_meta_dls: Vec<PendingMetaDl>,
+    pending_oversized_meta: Vec<PendingOversizedMetaItem>,
     pending_meta_ups: Vec<MetaUploadItem>,
 }
 
@@ -345,6 +355,7 @@ impl SyncCoordinator {
             folder_id_cache: HashMap::new(),
             cached_read_pool: None,
             pending_meta_dls: Vec::new(),
+            pending_oversized_meta: Vec::new(),
             pending_overwrite_meta_ups: Vec::new(),
             pending_local_meta_ups: Vec::new(),
         };
@@ -879,6 +890,21 @@ impl SyncCoordinator {
         state.stats.strm_created += scan_res.strm_created;
         state.stats.strm_updated += scan_res.strm_updated;
         state.stats.meta_downloaded += scan_res.meta_downloaded;
+        state.stats.meta_oversize_skipped += scan_res.meta_oversize_skipped;
+        let oversize_room = 200usize.saturating_sub(state.stats.oversized_meta_items.len());
+        state.stats.oversized_meta_items.extend(
+            scan_res
+                .oversized_meta_items
+                .into_iter()
+                .take(oversize_room),
+        );
+        let pending_room = 200usize.saturating_sub(state.pending_oversized_meta.len());
+        state.pending_oversized_meta.extend(
+            scan_res
+                .pending_oversized_meta
+                .into_iter()
+                .take(pending_room),
+        );
         state.stats.sample_actions.extend(scan_res.sample_actions);
         state.stats.errors.extend(scan_res.errors);
         state.downstream_events.extend(scan_res.downstream_events);
@@ -899,6 +925,9 @@ impl SyncCoordinator {
         let mut local_strm_created = 0usize;
         let mut local_strm_updated = 0usize;
         let mut local_meta_downloaded = 0usize;
+        let mut local_meta_oversize_skipped = 0usize;
+        let mut local_oversized_meta_items: Vec<OversizedMetaSummary> = Vec::new();
+        let mut local_pending_oversized_meta: Vec<PendingOversizedMetaItem> = Vec::new();
         let mut local_sample_actions: Vec<String> = Vec::new();
         let mut local_errors: Vec<String> = Vec::new();
         let mut local_downstream_events: Vec<DownstreamChangeEvent> = Vec::new();
@@ -996,6 +1025,10 @@ impl SyncCoordinator {
                     &entry,
                     fsize,
                     &mut local_expected_meta_paths,
+                    &mut local_meta_oversize_skipped,
+                    &mut local_oversized_meta_items,
+                    &mut local_pending_oversized_meta,
+                    &mut local_sample_actions,
                     &mut local_errors,
                 )?;
                 if copied {
@@ -1011,6 +1044,9 @@ impl SyncCoordinator {
             strm_created: local_strm_created,
             strm_updated: local_strm_updated,
             meta_downloaded: local_meta_downloaded,
+            meta_oversize_skipped: local_meta_oversize_skipped,
+            oversized_meta_items: local_oversized_meta_items,
+            pending_oversized_meta: local_pending_oversized_meta,
             sample_actions: local_sample_actions,
             errors: local_errors,
             downstream_events: local_downstream_events,
@@ -1019,12 +1055,17 @@ impl SyncCoordinator {
         })
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn reconcile_full_local_meta_file(
         ctx: &LocalScanCtx,
         rel_path: &str,
         entry: &walkdir::DirEntry,
         fsize: i64,
         expected_meta_paths: &mut HashSet<PathBuf>,
+        meta_oversize_skipped: &mut usize,
+        oversized_meta_items: &mut Vec<OversizedMetaSummary>,
+        pending_oversized_meta: &mut Vec<PendingOversizedMetaItem>,
+        sample_actions: &mut Vec<String>,
         errors: &mut Vec<String>,
     ) -> Result<bool> {
         let dst_meta = match Self::join_rel(&ctx.m_strm_root, rel_path) {
@@ -1070,6 +1111,43 @@ impl SyncCoordinator {
             dec,
             AliveMetaDecision::DownloadFromCloud | AliveMetaDecision::OverwriteLocalFromCloud
         ) {
+            if let Some(max_bytes) = ctx.rules.max_meta_bytes {
+                if fsize > max_bytes {
+                    *meta_oversize_skipped += 1;
+                    if oversized_meta_items.len() < 200 {
+                        oversized_meta_items.push(OversizedMetaSummary {
+                            rel_path: rel_path.to_string(),
+                            file_size: fsize,
+                            limit_mb: ctx.scoped_task.max_meta_size_mb,
+                        });
+                    }
+                    if sample_actions.len() < ctx.sample_room {
+                        let size_mb = fsize as f64 / (1024.0 * 1024.0);
+                        sample_actions.push(format!(
+                            "[跳过超大元数据] {} ({:.1} MB > {} MB)",
+                            rel_path, size_mb, ctx.scoped_task.max_meta_size_mb
+                        ));
+                    }
+                    if !ctx.dry_run
+                        && ctx.scoped_task.oversized_meta_approval_enabled
+                        && pending_oversized_meta.len() < 200
+                    {
+                        pending_oversized_meta.push(PendingOversizedMetaItem {
+                            item_key: rel_path.to_string(),
+                            drive_id: ctx.scoped_task.drive_id.clone(),
+                            file_id: String::new(),
+                            rel_path: rel_path.to_string(),
+                            full_cloud_path: rel_path.to_string(),
+                            dst_path: dst_meta.to_string_lossy().to_string(),
+                            local_mount_root: ctx.scoped_task.local_mount_root.clone(),
+                            use_local_mount: true,
+                            file_size: fsize,
+                            limit_mb: ctx.scoped_task.max_meta_size_mb,
+                        });
+                    }
+                    return Ok(false);
+                }
+            }
             if !ctx.dry_run {
                 if let Some(p) = dst_meta.parent() {
                     std::fs::create_dir_all(p)?;
@@ -1084,9 +1162,32 @@ impl SyncCoordinator {
     fn build_subtree_duplicate_index(
         subtree_items: &[(CloudNode, String)],
     ) -> SubtreeDuplicateIndex {
+        enum GroupSlot {
+            Single(String, String),
+            Multi(Vec<(String, String)>),
+        }
+        fn insert_slot(
+            map: &mut HashMap<(String, String), GroupSlot>,
+            key: (String, String),
+            id: String,
+            rp: String,
+        ) {
+            match map.entry(key) {
+                std::collections::hash_map::Entry::Vacant(v) => {
+                    v.insert(GroupSlot::Single(id, rp));
+                }
+                std::collections::hash_map::Entry::Occupied(mut o) => match o.get_mut() {
+                    GroupSlot::Multi(vec) => vec.push((id, rp)),
+                    GroupSlot::Single(prev_id, prev_rp) => {
+                        let first = (std::mem::take(prev_id), std::mem::take(prev_rp));
+                        *o.get_mut() = GroupSlot::Multi(vec![first, (id, rp)]);
+                    }
+                },
+            }
+        }
         let mut parent_of: HashMap<String, String> = HashMap::with_capacity(subtree_items.len());
-        let mut dir_groups: HashMap<(String, String), Vec<(String, String)>> = HashMap::new();
-        let mut file_groups: HashMap<(String, String), Vec<(String, String)>> = HashMap::new();
+        let mut dir_groups: HashMap<(String, String), GroupSlot> = HashMap::new();
+        let mut file_groups: HashMap<(String, String), GroupSlot> = HashMap::new();
         for (n, rp) in subtree_items {
             parent_of.insert(n.id.clone(), n.parent_id.clone());
             let key = (
@@ -1094,32 +1195,26 @@ impl SyncCoordinator {
                 Database::sanitize_drive_segment(&n.name),
             );
             if n.is_dir {
-                dir_groups
-                    .entry(key)
-                    .or_default()
-                    .push((n.id.clone(), rp.clone()));
+                insert_slot(&mut dir_groups, key, n.id.clone(), rp.clone());
             } else {
-                file_groups
-                    .entry(key)
-                    .or_default()
-                    .push((n.id.clone(), rp.clone()));
+                insert_slot(&mut file_groups, key, n.id.clone(), rp.clone());
             }
         }
         let mut dup_dir_by_id: HashMap<String, (String, usize)> = HashMap::new();
-        for entries in dir_groups.values() {
-            if entries.len() > 1 {
+        for slot in dir_groups.into_values() {
+            if let GroupSlot::Multi(entries) = slot {
                 let cnt = entries.len();
                 for (id, rp) in entries {
-                    dup_dir_by_id.insert(id.clone(), (rp.clone(), cnt));
+                    dup_dir_by_id.insert(id, (rp, cnt));
                 }
             }
         }
         let mut dup_file_by_id: HashMap<String, (String, usize)> = HashMap::new();
-        for entries in file_groups.values() {
-            if entries.len() > 1 {
+        for slot in file_groups.into_values() {
+            if let GroupSlot::Multi(entries) = slot {
                 let cnt = entries.len();
                 for (id, rp) in entries {
-                    dup_file_by_id.insert(id.clone(), (rp.clone(), cnt));
+                    dup_file_by_id.insert(id, (rp, cnt));
                 }
             }
         }
@@ -1192,17 +1287,32 @@ impl SyncCoordinator {
         state.stats.strm_updated += reconcile.strm_updated;
         state.stats.meta_downloaded += reconcile.meta_downloaded;
         state.stats.meta_uploaded += reconcile.meta_uploaded;
+        state.stats.meta_oversize_skipped += reconcile.meta_oversize_skipped;
         state.stats.duplicate_conflicts_skipped += reconcile.duplicate_conflicts_skipped;
         state
             .stats
             .duplicate_conflicts
             .extend(reconcile.duplicate_conflicts);
+        let oversize_room = 200usize.saturating_sub(state.stats.oversized_meta_items.len());
+        state.stats.oversized_meta_items.extend(
+            reconcile
+                .oversized_meta_items
+                .into_iter()
+                .take(oversize_room),
+        );
         state.stats.sample_actions.extend(reconcile.sample_actions);
         state.stats.errors.extend(reconcile.errors);
         state.downstream_events.extend(reconcile.downstream_events);
         state.expected_strm_paths = reconcile.expected_strm_paths;
         state.expected_meta_paths = reconcile.expected_meta_paths;
         state.pending_meta_dls.extend(reconcile.pending_meta_dls);
+        let pending_room = 200usize.saturating_sub(state.pending_oversized_meta.len());
+        state.pending_oversized_meta.extend(
+            reconcile
+                .pending_oversized_meta
+                .into_iter()
+                .take(pending_room),
+        );
         state
             .pending_overwrite_meta_ups
             .extend(reconcile.pending_meta_ups);
@@ -1224,14 +1334,17 @@ impl SyncCoordinator {
             strm_updated: 0,
             meta_downloaded: 0,
             meta_uploaded: 0,
+            meta_oversize_skipped: 0,
             duplicate_conflicts_skipped: 0,
             duplicate_conflicts: Vec::new(),
+            oversized_meta_items: Vec::new(),
             sample_actions: Vec::new(),
             errors: Vec::new(),
             downstream_events: Vec::new(),
             expected_strm_paths: exp_strms,
             expected_meta_paths: exp_metas,
             pending_meta_dls: Vec::new(),
+            pending_oversized_meta: Vec::new(),
             pending_meta_ups: Vec::new(),
         };
 
@@ -1395,6 +1508,50 @@ impl SyncCoordinator {
         );
         match dec {
             AliveMetaDecision::DownloadFromCloud | AliveMetaDecision::OverwriteLocalFromCloud => {
+                if let Some(max_bytes) = ctx.rules.max_meta_bytes {
+                    if node.size > max_bytes {
+                        out.meta_oversize_skipped += 1;
+                        if out.oversized_meta_items.len() < 200 {
+                            out.oversized_meta_items.push(OversizedMetaSummary {
+                                rel_path: rel_path.clone(),
+                                file_size: node.size,
+                                limit_mb: ctx.scoped_task.max_meta_size_mb,
+                            });
+                        }
+                        if out.sample_actions.len() < ctx.sample_room {
+                            let size_mb = node.size as f64 / (1024.0 * 1024.0);
+                            out.sample_actions.push(format!(
+                                "[跳过超大元数据] {} ({:.1} MB > {} MB)",
+                                rel_path, size_mb, ctx.scoped_task.max_meta_size_mb
+                            ));
+                        }
+                        if !ctx.dry_run
+                            && ctx.scoped_task.oversized_meta_approval_enabled
+                            && out.pending_oversized_meta.len() < 200
+                        {
+                            let use_local_mount = ctx.scoped_task.meta_download_source
+                                == MetaDownloadSource::LocalMount
+                                && !ctx.scoped_task.local_mount_root.trim().is_empty();
+                            out.pending_oversized_meta.push(PendingOversizedMetaItem {
+                                item_key: if !node.id.is_empty() {
+                                    node.id.clone()
+                                } else {
+                                    rel_path.clone()
+                                },
+                                drive_id: node.drive_id.clone(),
+                                file_id: node.id.clone(),
+                                rel_path,
+                                full_cloud_path: full_cp,
+                                dst_path: dst_meta.to_string_lossy().to_string(),
+                                local_mount_root: ctx.scoped_task.local_mount_root.clone(),
+                                use_local_mount,
+                                file_size: node.size,
+                                limit_mb: ctx.scoped_task.max_meta_size_mb,
+                            });
+                        }
+                        return;
+                    }
+                }
                 if ctx.dry_run {
                     out.meta_downloaded += 1;
                     if out.sample_actions.len() < ctx.sample_room {
@@ -1666,6 +1823,7 @@ impl SyncCoordinator {
         if let Some(trigger) = cb_reason {
             let batch = PendingApprovalBatch {
                 id: Uuid::new_v4().to_string(),
+                kind: ApprovalBatchKind::DeleteCircuitBreaker,
                 task_id: task.id.clone(),
                 task_name: task.name.clone(),
                 created_at: Utc::now(),
@@ -1675,6 +1833,7 @@ impl SyncCoordinator {
                     .map(|(p, _)| p.to_string_lossy().to_string())
                     .collect(),
                 delete_folder_paths: Vec::new(),
+                oversized_meta_items: Vec::new(),
             };
             if !task.drive_id.is_empty() && !drive_lock_held {
                 let lock = self.lock_for_drive(&task.drive_id);
@@ -1929,9 +2088,37 @@ impl SyncCoordinator {
         task: &mut SyncTask,
         cfg: AppConfig,
         ctx: &FullSyncRunCtx<'_>,
-        state: FullSyncRunState,
+        mut state: FullSyncRunState,
     ) -> Result<(SyncExecutionStats, Option<PendingTaskDownstream>)> {
+        if !ctx.dry_run && !state.was_cancelled && !state.pending_oversized_meta.is_empty() {
+            let pending_items = std::mem::take(&mut state.pending_oversized_meta);
+            if let Some(batch_id) = self
+                .enqueue_oversized_meta_approval_if_needed(
+                    task,
+                    pending_items,
+                    ctx.dry_run,
+                    ctx.drive_lock_held,
+                    Some(ctx.task_ctrl),
+                )
+                .await?
+            {
+                if state.stats.pending_approval_id.is_none() {
+                    state.stats.pending_approval_id = Some(batch_id);
+                }
+            }
+        }
         let stats = state.stats;
+        if !ctx.dry_run && stats.meta_oversize_skipped > 0 && !task.oversized_meta_approval_enabled
+        {
+            self.emit_log(
+                "INFO",
+                "OversizedMetaGuard",
+                format!(
+                    "任务 '{}' 跳过了 {} 个超过 {} MB 上限的元数据文件（已关闭待办提醒，自动静默忽略）",
+                    task.name, stats.meta_oversize_skipped, task.max_meta_size_mb
+                ),
+            );
+        }
         if !ctx.dry_run && stats.duplicate_conflicts_skipped > 0 {
             self.emit_log(
                 "WARN",
@@ -1954,6 +2141,7 @@ impl SyncCoordinator {
             || stats.meta_downloaded > 0
             || stats.meta_uploaded > 0
             || stats.meta_deleted_or_gc > 0
+            || stats.meta_oversize_skipped > 0
             || stats.duplicate_conflicts_skipped > 0
             || stats.circuit_breaker_triggered
             || !stats.errors.is_empty();
@@ -2150,6 +2338,8 @@ mod tests {
             download_missing_meta: true,
             meta_download_source: MetaDownloadSource::DriveApi,
             meta_exts: ".nfo,.jpg".into(),
+            max_meta_size_mb: 100,
+            oversized_meta_approval_enabled: true,
             conflict_policy: MetaConflictPolicy::CloudOverwrite,
             local_only_policy: MetaLocalOnlyPolicy::KeepLocal,
             upload_meta_whitelist: ".nfo".into(),
@@ -2183,6 +2373,7 @@ mod tests {
             folder_id_cache: HashMap::new(),
             cached_read_pool: None,
             pending_meta_dls: Vec::new(),
+            pending_oversized_meta: Vec::new(),
             pending_overwrite_meta_ups: Vec::new(),
             pending_local_meta_ups: Vec::new(),
         }
@@ -2319,5 +2510,95 @@ mod tests {
         assert!(state_b.stats.pending_approval_id.is_some());
         assert_eq!(state_b.stats.strm_deleted, 0);
         assert!(stale_paths_b.iter().all(|p| p.exists()));
+    }
+
+    #[tokio::test]
+    async fn test_oversized_meta_guard_selective_approval_ignore_and_mute() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mount_root = tmp.path().join("mount");
+        let strm_root = tmp.path().join("strm");
+        std::fs::create_dir_all(&mount_root).unwrap();
+        std::fs::create_dir_all(&strm_root).unwrap();
+
+        std::fs::write(mount_root.join("small.nfo"), b"small-meta").unwrap();
+        std::fs::write(mount_root.join("big1.nfo"), vec![b'A'; 2 * 1024 * 1024]).unwrap();
+        std::fs::write(mount_root.join("big2.nfo"), vec![b'B'; 3 * 1024 * 1024]).unwrap();
+
+        let data_dir = tmp.path().join("data");
+        std::fs::create_dir_all(&data_dir).unwrap();
+        let db = Database::open(&data_dir.join("test.db")).unwrap();
+        let gdrive = GoogleDriveHub::new("", 4.0).unwrap();
+        let dispatcher = IntegrationDispatcher::new().unwrap();
+        let coord = SyncCoordinator::new(db.clone(), gdrive, dispatcher)
+            .with_allowed_local_roots(vec![mount_root.clone(), strm_root.clone()]);
+
+        let mut task = make_orphan_test_task(&strm_root);
+        task.id = "task-oversize-1".into();
+        task.name = "OversizeTest".into();
+        task.strm_mode = StrmMode::Local;
+        task.meta_download_source = MetaDownloadSource::LocalMount;
+        task.local_mount_root = mount_root.to_string_lossy().to_string();
+        task.meta_exts = ".nfo".into();
+        task.max_meta_size_mb = 1;
+        task.oversized_meta_approval_enabled = true;
+        db.upsert_task(&task).await.unwrap();
+
+        let rep = coord
+            .run_task_full_sync(&task.id, SyncTriggerMode::FullLocal, false, false)
+            .await
+            .unwrap();
+        assert_eq!(rep.meta_downloaded, 1);
+        assert_eq!(rep.meta_oversize_skipped, 2);
+        assert_eq!(rep.oversized_meta_items.len(), 2);
+        assert!(strm_root.join("small.nfo").exists());
+        assert!(!strm_root.join("big1.nfo").exists());
+        assert!(!strm_root.join("big2.nfo").exists());
+
+        let approvals = db.list_pending_approvals().await.unwrap();
+        assert_eq!(approvals.len(), 1);
+        let batch = &approvals[0];
+        assert_eq!(batch.kind, ApprovalBatchKind::OversizedMeta);
+        assert_eq!(batch.oversized_meta_items.len(), 2);
+
+        // Select only big1.nfo to pull; big2.nfo should be remembered as ignored
+        let approved = coord
+            .approve_pending_batch_with_selection(&batch.id, Some(vec!["big1.nfo".into()]))
+            .await
+            .unwrap();
+        assert_eq!(approved.meta_downloaded, 1);
+        assert_eq!(approved.meta_oversize_skipped, 1);
+        assert!(strm_root.join("big1.nfo").exists());
+        assert!(!strm_root.join("big2.nfo").exists());
+        assert!(db.list_pending_approvals().await.unwrap().is_empty());
+
+        // Re-run: big1.nfo is preserved (not orphan-deleted!), big2.nfo is still skipped
+        // and does NOT re-create a pending approval batch.
+        let rep2 = coord
+            .run_task_full_sync(&task.id, SyncTriggerMode::FullLocal, false, false)
+            .await
+            .unwrap();
+        assert_eq!(rep2.meta_oversize_skipped, 1);
+        assert!(strm_root.join("big1.nfo").exists());
+        assert!(db.list_pending_approvals().await.unwrap().is_empty());
+
+        // Add a brand-new oversized file big3.nfo -> creates a fresh batch, then mute it
+        std::fs::write(mount_root.join("big3.nfo"), vec![b'C'; 2 * 1024 * 1024]).unwrap();
+        let rep3 = coord
+            .run_task_full_sync(&task.id, SyncTriggerMode::FullLocal, false, false)
+            .await
+            .unwrap();
+        assert_eq!(rep3.meta_oversize_skipped, 2);
+        let approvals3 = db.list_pending_approvals().await.unwrap();
+        assert_eq!(approvals3.len(), 1);
+        assert_eq!(approvals3[0].oversized_meta_items.len(), 1);
+        assert_eq!(approvals3[0].oversized_meta_items[0].item_key, "big3.nfo");
+
+        coord
+            .reject_pending_batch(&approvals3[0].id, true)
+            .await
+            .unwrap();
+        assert!(db.list_pending_approvals().await.unwrap().is_empty());
+        let updated_task = db.get_task(&task.id).await.unwrap().unwrap();
+        assert!(!updated_task.oversized_meta_approval_enabled);
     }
 }

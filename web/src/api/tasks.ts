@@ -45,7 +45,13 @@ export const tasksApi = {
 
   listApprovals: (opts?: ApiRequestOptions) =>
     req<PendingApprovalBatch[]>('/api/approvals', { signal: opts?.signal }),
-  approveBatch: (id: string) =>
-    req<SyncExecutionStats>(`/api/approvals/${id}/approve`, { method: 'POST' }),
-  rejectBatch: (id: string) => req(`/api/approvals/${id}`, { method: 'DELETE' }),
+  approveBatch: (id: string, selectedKeys?: string[]) =>
+    req<SyncExecutionStats>(`/api/approvals/${id}/approve`, {
+      method: 'POST',
+      ...(selectedKeys !== undefined
+        ? { body: JSON.stringify({ selected_keys: selectedKeys }) }
+        : {}),
+    }),
+  rejectBatch: (id: string, opts?: { mute?: boolean }) =>
+    req(`/api/approvals/${id}${opts?.mute ? '?mute=true' : ''}`, { method: 'DELETE' }),
 };

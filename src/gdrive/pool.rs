@@ -1,4 +1,4 @@
-use super::{GoogleDriveHub, PoolState};
+use super::{AccountRuntimeState, GoogleDriveHub, PoolState};
 use crate::models::{CloudNode, GoogleAccount, PoolScheduleStrategy};
 use anyhow::{anyhow, bail, Result};
 use parking_lot::Mutex;
@@ -69,6 +69,21 @@ pub struct PoolCallCtx<'a> {
 }
 
 pub const DEFAULT_DRIVE_DENIAL_TTL: Duration = Duration::from_secs(15 * 60);
+pub(in crate::gdrive) const DEFAULT_MAX_POOL_COOLDOWN_WAIT: Duration = Duration::from_secs(15);
+pub(in crate::gdrive) const MAX_RATE_LIMIT_FAILOVER_HITS: usize = 2;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(in crate::gdrive) enum PoolSelectionOutcome {
+    Ready(usize),
+    AllCooling { earliest_until: Instant },
+    Unavailable,
+}
+
+pub(in crate::gdrive) enum PoolBeginOutcome {
+    Ready(usize, AccountCallGuard),
+    AllCooling { earliest_until: Instant },
+    Unavailable,
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PoolErrorKind {
@@ -169,6 +184,38 @@ impl GoogleDriveHub {
         PoolErrorKind::Fatal
     }
 
+    fn extend_cooldown_until(st: &mut AccountRuntimeState, candidate: Instant) {
+        st.cooldown_until = Some(match st.cooldown_until {
+            Some(existing) => existing.max(candidate),
+            None => candidate,
+        });
+    }
+
+    pub(in crate::gdrive) fn apply_retry_after_cooldown(
+        &self,
+        account_id: &str,
+        retry_after: Duration,
+    ) {
+        if retry_after.is_zero() {
+            return;
+        }
+        let deadline = Instant::now() + retry_after;
+        let mut pool = self.inner.pool.lock();
+        let st = pool.health.entry(account_id.to_string()).or_default();
+        Self::extend_cooldown_until(st, deadline);
+    }
+
+    pub(in crate::gdrive) fn is_account_cooling(&self, account_id: &str) -> bool {
+        let now = Instant::now();
+        self.inner
+            .pool
+            .lock()
+            .health
+            .get(account_id)
+            .and_then(|s| s.cooldown_until)
+            .is_some_and(|until| until > now)
+    }
+
     pub fn record_pool_error(
         &self,
         account_id: &str,
@@ -188,13 +235,13 @@ impl GoogleDriveHub {
                 PoolErrorKind::RateLimited => {
                     let shift = st.consecutive_failures.saturating_sub(1).min(2);
                     let secs = (base * (1u64 << (shift * 2))).min(300);
-                    st.cooldown_until = Some(now + Duration::from_secs(secs));
+                    Self::extend_cooldown_until(st, now + Duration::from_secs(secs));
                 }
                 PoolErrorKind::DailyQuota => {
-                    st.cooldown_until = Some(now + Duration::from_secs(3600));
+                    Self::extend_cooldown_until(st, now + Duration::from_secs(3600));
                 }
                 PoolErrorKind::DownloadQuota => {
-                    st.cooldown_until = Some(now + Duration::from_secs(base * 2));
+                    Self::extend_cooldown_until(st, now + Duration::from_secs(base * 2));
                 }
                 PoolErrorKind::AuthDead => {
                     st.dead_reason = Some(raw_err.chars().take(180).collect());
@@ -215,7 +262,7 @@ impl GoogleDriveHub {
                 }
                 PoolErrorKind::Transient => {
                     if st.consecutive_failures >= 3 {
-                        st.cooldown_until = Some(now + Duration::from_secs(30));
+                        Self::extend_cooldown_until(st, now + Duration::from_secs(30));
                     }
                 }
                 PoolErrorKind::Fatal => {}
@@ -252,7 +299,7 @@ impl GoogleDriveHub {
         drive_id: &str,
         exclude_ids: &HashSet<String>,
         require_write: bool,
-    ) -> Option<usize> {
+    ) -> PoolSelectionOutcome {
         let now = Instant::now();
 
         let eligible: Vec<usize> = candidates
@@ -278,7 +325,7 @@ impl GoogleDriveHub {
             .collect();
 
         if eligible.is_empty() {
-            return None;
+            return PoolSelectionOutcome::Unavailable;
         }
 
         let healthy: Vec<usize> = eligible
@@ -294,13 +341,16 @@ impl GoogleDriveHub {
             .collect();
 
         if healthy.is_empty() {
-            // All eligible accounts are temporarily cooling: pick the one whose cooldown expires soonest
-            return eligible.into_iter().min_by_key(|&idx| {
-                pool.health
-                    .get(&candidates[idx].id)
-                    .and_then(|s| s.cooldown_until)
-                    .unwrap_or(now)
-            });
+            let earliest_until = eligible
+                .iter()
+                .filter_map(|&idx| {
+                    pool.health
+                        .get(&candidates[idx].id)
+                        .and_then(|s| s.cooldown_until)
+                })
+                .min()
+                .unwrap_or(now);
+            return PoolSelectionOutcome::AllCooling { earliest_until };
         }
 
         let chosen_idx = match strategy {
@@ -332,11 +382,11 @@ impl GoogleDriveHub {
             }
         };
 
-        Some(chosen_idx)
+        PoolSelectionOutcome::Ready(chosen_idx)
     }
 
     /// Selects the best healthy account from `candidates` using the pool's scheduling strategy.
-    /// Falls back to the earliest-cooling non-dead account if all candidates are temporarily cooling.
+    /// Returns `None` when all eligible candidates are cooling down or unavailable.
     pub fn select_from_pool(
         &self,
         pool_key: &str,
@@ -346,7 +396,7 @@ impl GoogleDriveHub {
         exclude_ids: &HashSet<String>,
         require_write: bool,
     ) -> Option<GoogleAccount> {
-        let idx = {
+        let outcome = {
             let mut pool = self.inner.pool.lock();
             Self::select_candidate_index_locked(
                 &mut pool,
@@ -357,8 +407,11 @@ impl GoogleDriveHub {
                 exclude_ids,
                 require_write,
             )
-        }?;
-        Some(candidates[idx].clone())
+        };
+        match outcome {
+            PoolSelectionOutcome::Ready(idx) => Some(candidates[idx].clone()),
+            PoolSelectionOutcome::AllCooling { .. } | PoolSelectionOutcome::Unavailable => None,
+        }
     }
 
     /// Selects the best candidate index and increments its `inflight` counter in one lock
@@ -371,10 +424,10 @@ impl GoogleDriveHub {
         drive_id: &str,
         exclude_ids: &HashSet<String>,
         require_write: bool,
-    ) -> Option<(usize, AccountCallGuard)> {
+    ) -> PoolBeginOutcome {
         let idx = {
             let mut pool = self.inner.pool.lock();
-            let idx = Self::select_candidate_index_locked(
+            match Self::select_candidate_index_locked(
                 &mut pool,
                 pool_key,
                 strategy,
@@ -382,10 +435,17 @@ impl GoogleDriveHub {
                 drive_id,
                 exclude_ids,
                 require_write,
-            )?;
-            let st = pool.health.entry(candidates[idx].id.clone()).or_default();
-            st.inflight += 1;
-            idx
+            ) {
+                PoolSelectionOutcome::Ready(idx) => {
+                    let st = pool.health.entry(candidates[idx].id.clone()).or_default();
+                    st.inflight += 1;
+                    idx
+                }
+                PoolSelectionOutcome::AllCooling { earliest_until } => {
+                    return PoolBeginOutcome::AllCooling { earliest_until };
+                }
+                PoolSelectionOutcome::Unavailable => return PoolBeginOutcome::Unavailable,
+            }
         };
         let guard = AccountCallGuard {
             pool: self.inner.pool.clone(),
@@ -393,7 +453,14 @@ impl GoogleDriveHub {
             started_at: Instant::now(),
             completed: false,
         };
-        Some((idx, guard))
+        PoolBeginOutcome::Ready(idx, guard)
+    }
+
+    pub(in crate::gdrive) fn format_all_cooling_error(remaining: Duration) -> anyhow::Error {
+        anyhow!(
+            "号池内所有可用账号均处于限流冷却中（预计 {} 秒后恢复，HTTP 429 rateLimitExceeded）",
+            remaining.as_secs().max(1)
+        )
     }
 
     pub(in crate::gdrive) async fn execute_pooled<T, F, Fut>(
@@ -408,21 +475,43 @@ impl GoogleDriveHub {
     {
         let mut tried = HashSet::new();
         let mut download_quota_hits = 0usize;
+        let mut rate_limit_hits = 0usize;
         let mut write_not_found_hits = 0usize;
+        let mut cooldown_waits = 0usize;
+        let mut attempts = 0usize;
         let max_attempts = candidates.len().clamp(1, opts.max_attempt_cap.max(1));
         let mut last_err = anyhow!("{}", opts.empty_pool_msg);
 
-        for _ in 0..max_attempts {
-            let Some((idx, guard)) = self.select_and_begin_from_pool(
+        while attempts < max_attempts {
+            let (idx, guard) = match self.select_and_begin_from_pool(
                 opts.pool_key,
                 opts.strategy,
                 candidates,
                 opts.drive_id,
                 &tried,
                 opts.require_writable,
-            ) else {
-                break;
+            ) {
+                PoolBeginOutcome::Ready(idx, guard) => (idx, guard),
+                PoolBeginOutcome::AllCooling { earliest_until } => {
+                    let remaining = earliest_until.saturating_duration_since(Instant::now());
+                    if cooldown_waits == 0 && remaining <= self.max_pool_cooldown_wait() {
+                        cooldown_waits += 1;
+                        if !remaining.is_zero() {
+                            tokio::time::sleep_until(tokio::time::Instant::from_std(
+                                earliest_until,
+                            ))
+                            .await;
+                        }
+                        continue;
+                    }
+                    if attempts == 0 {
+                        last_err = Self::format_all_cooling_error(remaining);
+                    }
+                    break;
+                }
+                PoolBeginOutcome::Unavailable => break,
             };
+            attempts += 1;
             let acc_id = &candidates[idx].id;
             tried.insert(acc_id.clone());
             match op(candidates[idx].clone()).await {
@@ -459,6 +548,12 @@ impl GoogleDriveHub {
                                 );
                             }
                             continue;
+                        }
+                    }
+                    if kind == PoolErrorKind::RateLimited {
+                        rate_limit_hits += 1;
+                        if rate_limit_hits >= MAX_RATE_LIMIT_FAILOVER_HITS {
+                            return Err(last_err);
                         }
                     }
                     if opts.require_writable

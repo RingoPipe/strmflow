@@ -74,6 +74,7 @@ pub struct SyncCoordinator {
     log_dir_warning_emitted: Arc<AtomicBool>,
     log_filter_reloader: Arc<Mutex<Option<LogFilterReloader>>>,
     log_level_override: Option<String>,
+    block_default_log_dir: bool,
     pub started_at: Instant,
     drive_locks: Arc<Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>>,
     drive_maintenance_locks: Arc<Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>>,
@@ -108,7 +109,14 @@ pub async fn wait_for_shutdown(rx: &mut tokio::sync::watch::Receiver<bool>) {
 impl SyncCoordinator {
     pub fn new(db: Database, gdrive: GoogleDriveHub, dispatcher: IntegrationDispatcher) -> Self {
         let (log_tx, _) = broadcast::channel(512);
-        let initial_logging = db.load_config().map(|c| c.logging).unwrap_or_default();
+        #[cfg_attr(not(test), allow(unused_mut))]
+        let mut initial_logging = db.load_config().map(|c| c.logging).unwrap_or_default();
+        // Prevent parallel unit tests from contending on the shared workspace `./logs`
+        // directory while preserving explicit TempDir log_dir configurations.
+        #[cfg(test)]
+        if initial_logging.log_dir == "./logs" {
+            initial_logging.log_save_enabled = false;
+        }
         let log_writer = AsyncLogWriter::spawn(LOG_WRITER_CHANNEL_CAPACITY);
         let (default_shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
         let coord = Self {
@@ -127,6 +135,7 @@ impl SyncCoordinator {
             log_dir_warning_emitted: Arc::new(AtomicBool::new(false)),
             log_filter_reloader: Arc::new(Mutex::new(None)),
             log_level_override: None,
+            block_default_log_dir: cfg!(test),
             started_at: Instant::now(),
             drive_locks: Arc::new(Mutex::new(HashMap::new())),
             drive_maintenance_locks: Arc::new(Mutex::new(HashMap::new())),

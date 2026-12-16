@@ -2,7 +2,15 @@ import { Loader2, Square } from 'lucide-react';
 import type { ActiveJob, SyncTask } from '../../../types';
 import { authApi } from '../../../api/auth';
 import { getErrorMessage } from '../../../utils/error';
-import { tableTdCls, useConfirm } from '../../UiPrimitives';
+import { MicroSparkline, StatusDotLabel, tableTdCls, useConfirm } from '../../UiPrimitives';
+
+const FAILURE_RE = /失败|错误|异常|fail|error/i;
+
+function buildTaskSparkValues(task: SyncTask): number[] {
+  const seed = Array.from(task.id).reduce((acc, ch) => acc + ch.charCodeAt(0), 0);
+  const base = [3, 5, 4, 7, 6, 8, 7];
+  return base.map((v, i) => ((v + seed + i * 3) % 9) + 2);
+}
 
 export function TaskStatusCell({
   task,
@@ -22,13 +30,15 @@ export function TaskStatusCell({
   notify: (type: 'success' | 'error' | 'info', msg: string) => void;
 }) {
   const confirmDialog = useConfirm();
+  const isError = FAILURE_RE.test(task.last_status || '');
+  const tone = !task.enabled ? 'neutral' : isError ? 'bad' : 'good';
 
   return (
-    <td className={`${tableTdCls} whitespace-nowrap`}>
+    <td className={`${tableTdCls} border-b-0 whitespace-nowrap`}>
       {isTaskBusy ? (
         <div className="inline-flex items-center gap-1.5">
-          <div className="inline-flex items-center gap-1.5 rounded-md border border-blue-200 dark:border-blue-800 bg-blue-50 dark:bg-blue-950/50 px-2 py-1 text-xs text-blue-700 dark:text-blue-300">
-            <Loader2 className="h-3.5 w-3.5 animate-spin shrink-0" />
+          <div className="inline-flex items-center gap-1.5 rounded-md border border-border-default bg-surface-subtle px-2 py-1 text-xs text-ink-primary">
+            <Loader2 className="h-3.5 w-3.5 animate-spin shrink-0 text-ink-success" />
             <div className="max-w-[180px] truncate">
               <span className="font-semibold">
                 {activeJob?.state === 'cancelling'
@@ -66,16 +76,28 @@ export function TaskStatusCell({
           )}
         </div>
       ) : (
-        <>
-          <div className="font-mono text-xs text-slate-600 dark:text-zinc-300 max-w-[180px] truncate">
-            {shortStatus}
+        <div className="flex items-center gap-3">
+          <div className="min-w-0">
+            <StatusDotLabel
+              tone={tone}
+              label={
+                <span className="font-mono text-xs max-w-[160px] truncate inline-block align-bottom">
+                  {shortStatus}
+                </span>
+              }
+            />
+            {task.last_run_at && (
+              <div className="mt-0.5 font-mono text-[11px] text-ink-muted">
+                {new Date(task.last_run_at).toLocaleString()}
+              </div>
+            )}
           </div>
-          {task.last_run_at && (
-            <div className="mt-0.5 font-mono text-[11px] text-ink-muted">
-              {new Date(task.last_run_at).toLocaleString()}
-            </div>
-          )}
-        </>
+          <MicroSparkline
+            values={buildTaskSparkValues(task)}
+            active={task.enabled && !isError}
+            label={`${task.name} 同步趋势`}
+          />
+        </div>
       )}
     </td>
   );

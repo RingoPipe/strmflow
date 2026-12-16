@@ -49,7 +49,7 @@ export function SaAuthExecutionPanel({ ctrl, notify }: SaAuthExecutionPanelProps
             type="button"
             disabled={ctrl.running}
             onClick={() => void ctrl.handleRun()}
-            className={btnPrimaryCls}
+            className={`${btnPrimaryCls} max-w-full whitespace-normal text-center leading-snug py-2 h-auto`}
           >
             {ctrl.running ? (
               <Loader2 className="h-4 w-4 animate-spin" />

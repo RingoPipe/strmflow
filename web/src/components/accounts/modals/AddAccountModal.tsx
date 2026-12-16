@@ -39,16 +39,18 @@ export function AddAccountModal(props: AddAccountModalProps) {
       open={props.open ?? true}
       title="添加 Google 账号凭证"
       widthCls="max-w-2xl"
+      heightCls="sm:h-[min(580px,82dvh)]"
+      subheader={
+        <UnderlineTabs
+          ariaLabel="添加 Google 账号方式"
+          idPrefix={tabsPrefix}
+          tabs={ADD_ACCOUNT_TABS}
+          active={addTab}
+          onChange={setAddTab}
+        />
+      }
       onClose={props.onClose}
     >
-      <UnderlineTabs
-        ariaLabel="添加 Google 账号方式"
-        idPrefix={tabsPrefix}
-        tabs={ADD_ACCOUNT_TABS}
-        active={addTab}
-        onChange={setAddTab}
-      />
-
       <TabPanel id={`${tabsPrefix}-panel-${addTab}`} labelledBy={`${tabsPrefix}-tab-${addTab}`}>
         {addTab === 'oauth' && (
           <OAuthTabPanel
