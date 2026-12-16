@@ -15,6 +15,7 @@ export {
 } from './ui/styles';
 
 export { Toolbar, Panel } from './ui/Layout';
+export type { PanelProps } from './ui/Layout';
 export { PageHeader } from './ui/PageHeader';
 export type { PageHeaderProps } from './ui/PageHeader';
 export {

@@ -29,7 +29,7 @@ export function AlistTargetsTab({
   const isMobile = useIsMobile();
 
   return (
-    <Panel noPad>
+    <Panel noPad title="Alist 缓存实例" count={targets.length}>
       {isMobile ? (
         targets.length === 0 ? (
           <div className="py-10 text-center text-xs text-ink-muted">暂无 Alist 实例</div>

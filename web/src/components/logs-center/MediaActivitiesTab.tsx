@@ -43,6 +43,8 @@ export function MediaActivitiesTab({
   return (
     <TabPanel id={panelId} labelledBy={labelledBy} className="space-y-4">
       <Toolbar
+        title="媒体增删动态"
+        count={activities.length}
         left={
           <div className="flex flex-col sm:flex-row sm:flex-wrap sm:items-center gap-2.5 w-full sm:w-auto">
             <ToggleButtonGroup

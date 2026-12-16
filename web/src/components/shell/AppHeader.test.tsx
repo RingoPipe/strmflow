@@ -47,7 +47,10 @@ describe('AppHeader', () => {
 
     expect(screen.getByRole('banner')).toBeInTheDocument();
     expect(screen.getByText('STRM 同步')).toBeInTheDocument();
-    expect(screen.getByRole('heading', { level: 1, name: '同步任务' })).toBeInTheDocument();
+    expect(screen.queryByRole('heading', { level: 1 })).not.toBeInTheDocument();
+    const activeRouteLabel = screen.getByText('同步任务');
+    expect(activeRouteLabel.tagName).toBe('SPAN');
+    expect(activeRouteLabel).toHaveAttribute('aria-current', 'page');
 
     // Overview store is null -> enabled_tasks falls back to 0 and uptime falls back to '-'
     expect(screen.getByText('0/8')).toBeInTheDocument();

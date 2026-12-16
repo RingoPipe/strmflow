@@ -25,7 +25,7 @@ export function OutboundWebhooksTab({
   const isMobile = useIsMobile();
 
   return (
-    <Panel noPad>
+    <Panel noPad title="下游 Webhook" count={webhooks.length}>
       {isMobile ? (
         webhooks.length === 0 ? (
           <div className="py-10 text-center text-xs text-ink-muted">暂无下游 Webhook</div>
