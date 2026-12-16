@@ -52,9 +52,9 @@ chmod +x ./strmflow
 | *(无)* | `STRMFLOW_BLOCK_PRIVATE_OUTBOUND` | `false`（未设置时跟随配置） | 设为 `true` 时严格拦截出站请求访问私网/LAN/Docker/CGNAT/回环地址（优先级高于配置文件 `server.block_private_outbound`） |
 | *(无)* | `STRMFLOW_OUTBOUND_ALLOWLIST` | *(留空)* | 逗号或分号分隔的受信任出站主机名、域名后缀或 CIDR 列表（与 `server.outbound_allowlist` 合并生效） |
 | *(无)* | `STRMFLOW_ADMIN_PASSWORD` | *(留空，首次启动自动生成随机密码)* | 首次初始化数据库时指定管理员 `admin` 的初始密码；未设置时自动生成高强度随机初始密码并在启动日志中打印一次 |
-| *(无)* | `PUID` | `1000`（仅 Docker 容器） | 容器内运行进程的 UID（非负整数）；显式设置时若受限挂载（如 NAS、NFS `root_squash`、SMB 或 rootless 卷）导致 `chown` 失败，只要数据目录及现有 SQLite 文件对目标 `PUID:PGID` 可写仍会告警并继续启动，缺少写权限则报权限错误并中止启动；与 `PGID` 均未设置时，挂载目录可写则自动降权为 `1000:1000`，否则保持 `root` 以兼容现有权限挂载 |
-| *(无)* | `PGID` | `1000`（仅 Docker 容器，若仅设 `PUID` 则跟随 `PUID`） | 容器内运行进程的 GID（非负整数）；与 `PUID` 配合控制容器内文件读写权限及启动前的数据目录写权限校验（受限挂载 `chown` 失败时：可写则告警后继续，不可写则报错退出） |
-| *(无)* | `STRMFLOW_DOCKER_SOCKET` | `/var/run/docker.sock` | 面板内 Docker 热自更新连接的 Docker Engine Unix Socket 路径（挂载后自动启用面板一键更新与空闲自动更新，失败自动回滚） |
+| *(无)* | `PUID` | `1000`（仅 Docker 容器） | 容器内运行进程的 UID（非负整数）；降权时会保留容器通过 `group_add` 注入的非零附加组，若挂载的 Docker Socket 为非零 GID 的组可写套接字也会自动加入该 GID（绝不自动加入 GID `0`）。显式设置时若受限挂载（如 NAS、NFS `root_squash`、SMB 或 rootless 卷）导致 `chown` 失败，只要数据目录及现有 SQLite 文件对目标 `PUID:PGID` 可写仍会告警并继续启动，缺少写权限则报权限错误并中止启动；若已挂载的 Docker Socket 对目标 `PUID:PGID` 与附加组不可读写，启动时会输出告警日志。与 `PGID` 均未设置时，挂载目录及已挂载 Docker Socket 均可访问则自动降权为 `1000:1000`，否则保持 `root` 并打印说明以兼容现有权限挂载 |
+| *(无)* | `PGID` | `1000`（仅 Docker 容器，若仅设 `PUID` 则跟随 `PUID`） | 容器内运行进程的 GID（非负整数）；与 `PUID` 及容器非零 `group_add` 附加组配合控制容器内文件、Docker Socket 读写权限及启动前的数据目录写权限校验（受限挂载 `chown` 失败时：可写则告警后继续，不可写则报错退出） |
+| *(无)* | `STRMFLOW_DOCKER_SOCKET` | `/var/run/docker.sock` | 面板内 Docker 热自更新连接的 Docker Engine Unix Socket 路径（挂载后自动启用面板一键更新与空闲自动更新，失败自动回滚；非 root 运行且配合 `no-new-privileges:true` 时，入口脚本会自动加入该套接字的非零组可写 GID 并保留 `group_add` 附加组，若因权限不足导致 `/_ping` 失败会在启动和探测日志中输出告警） |
 | *(无)* | `STRMFLOW_UPDATE_REPO` | `RingoPipe/strmflow` | 检测更新时查询的 GitHub 仓库（`owner/repo`） |
 | *(构建期)* | `STRMFLOW_BUILD_COMMIT` | `unknown` | 编译期注入的 Git 提交短哈希，用于 `:dev` 测试通道比对远端更新 |
 | *(构建期)* | `STRMFLOW_BUILD_CHANNEL` | `stable` | 编译期注入的发布通道标识（`stable` 或 `dev`），用于无容器标签时的默认通道回退 |
