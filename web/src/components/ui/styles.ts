@@ -1,23 +1,23 @@
 export const inputCls =
-  'w-full h-9 max-lg:h-11 rounded-lg border border-border-default hover:border-border-strong bg-surface-card px-3 text-[13.5px] max-lg:text-base leading-normal text-ink-primary placeholder:text-ink-subtle focus:border-ink-success focus:ring-2 focus:ring-emerald-500/15 transition-[border-color,box-shadow,background-color] duration-150';
+  'w-full h-9 max-lg:h-11 rounded-lg border border-control-border hover:border-control-border-hover bg-surface-card px-3 text-[13.5px] max-lg:text-base leading-normal text-ink-primary placeholder:text-ink-subtle focus:border-ink-success focus:ring-2 focus:ring-emerald-500/15 transition-[border-color,box-shadow,background-color] duration-150';
 
 export const textareaCls =
-  'w-full rounded-lg border border-border-default hover:border-border-strong bg-surface-card p-3 text-[13.5px] max-lg:text-base leading-relaxed text-ink-primary placeholder:text-ink-subtle focus:border-ink-success focus:ring-2 focus:ring-emerald-500/15 transition-[border-color,box-shadow,background-color] duration-150';
+  'w-full rounded-lg border border-control-border hover:border-control-border-hover bg-surface-card p-3 text-[13.5px] max-lg:text-base leading-relaxed text-ink-primary placeholder:text-ink-subtle focus:border-ink-success focus:ring-2 focus:ring-emerald-500/15 transition-[border-color,box-shadow,background-color] duration-150';
 
 export const selectCls =
-  'w-full h-9 max-lg:h-11 rounded-lg border border-border-default hover:border-border-strong bg-surface-card px-3 text-[13.5px] max-lg:text-base leading-normal text-ink-primary focus:border-ink-success focus:ring-2 focus:ring-emerald-500/15 transition-[border-color,box-shadow,background-color] duration-150';
+  'w-full h-9 max-lg:h-11 rounded-lg border border-control-border hover:border-control-border-hover bg-surface-card px-3 text-[13.5px] max-lg:text-base leading-normal text-ink-primary focus:border-ink-success focus:ring-2 focus:ring-emerald-500/15 transition-[border-color,box-shadow,background-color] duration-150';
 
 export const selectInlineCls =
-  'h-9 max-lg:h-11 rounded-lg border border-border-default hover:border-border-strong bg-surface-card px-3 text-[13.5px] max-lg:text-base leading-normal text-ink-primary focus:border-ink-success focus:ring-2 focus:ring-emerald-500/15 transition-[border-color,box-shadow,background-color] duration-150 shrink-0';
+  'h-9 max-lg:h-11 rounded-lg border border-control-border hover:border-control-border-hover bg-surface-card px-3 text-[13.5px] max-lg:text-base leading-normal text-ink-primary focus:border-ink-success focus:ring-2 focus:ring-emerald-500/15 transition-[border-color,box-shadow,background-color] duration-150 shrink-0';
 
 export const btnPrimaryCls =
   'inline-flex items-center justify-center gap-1.5 h-9 max-lg:h-auto max-lg:min-h-[44px] max-lg:min-w-[44px] rounded-lg border sf-btn-primary active:scale-[0.98] disabled:opacity-50 disabled:cursor-not-allowed disabled:active:scale-100 px-3.5 text-[13px] leading-none font-medium transition-[background-color,border-color,transform] duration-150 ease-[var(--ease-spring)] shrink-0';
 
 export const btnSecondaryCls =
-  'inline-flex items-center justify-center gap-1.5 h-9 max-lg:h-auto max-lg:min-h-[44px] max-lg:min-w-[44px] rounded-lg border border-border-default bg-surface-card hover:bg-surface-subtle hover:border-border-strong active:scale-[0.98] disabled:opacity-50 disabled:cursor-not-allowed disabled:active:scale-100 px-3.5 text-[13px] leading-none font-medium text-ink-secondary hover:text-ink-primary transition-[color,background-color,border-color,transform] duration-150 ease-[var(--ease-spring)] shrink-0';
+  'inline-flex items-center justify-center gap-1.5 h-9 max-lg:h-auto max-lg:min-h-[44px] max-lg:min-w-[44px] rounded-lg border border-control-border bg-surface-card hover:bg-surface-subtle hover:border-control-border-hover active:scale-[0.98] disabled:opacity-50 disabled:cursor-not-allowed disabled:active:scale-100 px-3.5 text-[13px] leading-none font-medium text-ink-secondary hover:text-ink-primary transition-[color,background-color,border-color,transform] duration-150 ease-[var(--ease-spring)] shrink-0';
 
 export const btnGhostCls =
-  'inline-flex items-center justify-center gap-1 h-7 max-lg:h-auto max-lg:min-h-[44px] max-lg:min-w-[44px] rounded-md border border-border-default bg-surface-card hover:bg-surface-subtle hover:border-border-strong hover:text-ink-primary active:scale-[0.97] disabled:opacity-40 disabled:active:scale-100 px-2.5 text-xs leading-none font-medium text-ink-secondary transition-[color,background-color,border-color,transform] duration-150 shrink-0';
+  'inline-flex items-center justify-center gap-1 h-7 max-lg:h-auto max-lg:min-h-[44px] max-lg:min-w-[44px] rounded-md border border-control-border bg-surface-card hover:bg-surface-subtle hover:border-control-border-hover hover:text-ink-primary active:scale-[0.97] disabled:opacity-40 disabled:active:scale-100 px-2.5 text-xs leading-none font-medium text-ink-secondary transition-[color,background-color,border-color,transform] duration-150 shrink-0';
 
 export const btnDangerCls =
   'inline-flex items-center justify-center gap-1 h-7 max-lg:h-auto max-lg:min-h-[44px] max-lg:min-w-[44px] rounded-md border border-border-danger bg-surface-danger hover:bg-surface-danger-hover active:scale-[0.97] disabled:opacity-40 disabled:active:scale-100 px-2.5 text-xs leading-none font-medium text-ink-danger focus-visible:outline-focus-ring-danger transition-[color,background-color,border-color,transform] duration-150 shrink-0';
