@@ -1,12 +1,37 @@
-import { render, screen, waitFor, within } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import axe from 'axe-core';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { authApi } from '../../api/auth';
 import { installFetchRouter, makeConfig } from '../../test/fixtures';
+import type { UpdateStatusSnapshot } from '../../types';
+import * as clipboardUtils from '../../utils/clipboard';
 import { SystemUpdateSection } from './SystemUpdateSection';
+
+function makeSnapshot(overrides: Partial<UpdateStatusSnapshot> = {}): UpdateStatusSnapshot {
+  return {
+    current_version: '0.3.3',
+    current_commit: '958231e',
+    current_channel: 'stable',
+    effective_channel: 'stable',
+    capability: 'docker_socket',
+    can_self_update: true,
+    in_docker: true,
+    container_image: 'ghcr.io/ringopipe/strmflow:latest',
+    target_image: 'ghcr.io/ringopipe/strmflow:latest',
+    compose_drift_warning: null,
+    pinned_tag_warning: null,
+    manual_command: null,
+    applying: false,
+    last_error: null,
+    latest: null,
+    ...overrides,
+  };
+}
 
 describe('SystemUpdateSection', () => {
   afterEach(() => {
+    vi.useRealTimers();
     vi.restoreAllMocks();
   });
 
@@ -271,5 +296,206 @@ describe('SystemUpdateSection', () => {
       rules: { 'color-contrast': { enabled: false } },
     });
     expect(axeResults.violations).toEqual([]);
+  });
+
+  it('aborts prior status request and ignores stale responses on out-of-order channel switches', async () => {
+    let resolveStable!: (snap: UpdateStatusSnapshot) => void;
+    let resolveDev!: (snap: UpdateStatusSnapshot) => void;
+    const signals: (AbortSignal | undefined)[] = [];
+
+    vi.spyOn(authApi, 'getUpdateStatus').mockImplementation((opts) => {
+      signals.push(opts?.signal);
+      if (opts?.channel === 'dev') {
+        return new Promise<UpdateStatusSnapshot>((resolve) => {
+          resolveDev = resolve;
+        });
+      }
+      return new Promise<UpdateStatusSnapshot>((resolve) => {
+        resolveStable = resolve;
+      });
+    });
+
+    const notify = vi.fn();
+    const initialDraft = makeConfig();
+    const { rerender } = render(
+      <SystemUpdateSection
+        draft={{ ...initialDraft, update: { ...initialDraft.update!, channel: 'stable' } }}
+        onChange={vi.fn()}
+        notify={notify}
+      />
+    );
+
+    expect(signals).toHaveLength(1);
+    expect(signals[0]?.aborted).toBe(false);
+
+    rerender(
+      <SystemUpdateSection
+        draft={{ ...initialDraft, update: { ...initialDraft.update!, channel: 'dev' } }}
+        onChange={vi.fn()}
+        notify={notify}
+      />
+    );
+
+    expect(signals).toHaveLength(2);
+    expect(signals[0]?.aborted).toBe(true);
+    expect(signals[1]?.aborted).toBe(false);
+
+    await act(async () => {
+      resolveDev(
+        makeSnapshot({
+          current_version: '0.4.0-dev',
+          current_channel: 'dev',
+          effective_channel: 'dev',
+        })
+      );
+      await Promise.resolve();
+    });
+
+    expect(screen.getByText(/当前版本 v0\.4\.0-dev/)).toBeInTheDocument();
+
+    // Late resolution from the canceled stable request must not overwrite dev status
+    await act(async () => {
+      resolveStable(
+        makeSnapshot({
+          current_version: '0.1.0-stale',
+          current_channel: 'stable',
+          effective_channel: 'stable',
+        })
+      );
+      await Promise.resolve();
+    });
+
+    expect(screen.getByText(/当前版本 v0\.4\.0-dev/)).toBeInTheDocument();
+    expect(screen.queryByText(/0\.1\.0-stale/)).not.toBeInTheDocument();
+    expect(notify).not.toHaveBeenCalledWith('error', expect.anything());
+  });
+
+  it('polls /healthz single-flight without overlap, survives channel switches, and cleans up on unmount', async () => {
+    vi.useFakeTimers();
+
+    vi.spyOn(authApi, 'getUpdateStatus').mockResolvedValue(
+      makeSnapshot({
+        can_self_update: true,
+        latest: {
+          channel: 'stable',
+          latest_version: 'v0.3.4',
+          latest_commit: '1234567',
+          has_update: true,
+          published_at: '2026-12-16T06:00:00Z',
+          release_url: 'https://github.com/RingoPipe/strmflow/releases/v0.3.4',
+          release_notes: '',
+          checked_at: '2026-12-16T06:01:00Z',
+        },
+      })
+    );
+    vi.spyOn(authApi, 'applyUpdate').mockResolvedValue({
+      started: true,
+      will_restart: true,
+      capability: 'docker_socket',
+      target_version: 'v0.3.4',
+      message: '已触发重启更新',
+    });
+
+    const healthzResolvers: Array<(resp: Response) => void> = [];
+    const healthzSignals: Array<AbortSignal | undefined> = [];
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation((input, init) => {
+      if (String(input) === '/healthz') {
+        healthzSignals.push(init?.signal ?? undefined);
+        return new Promise<Response>((resolve) => {
+          healthzResolvers.push(resolve);
+        });
+      }
+      return Promise.reject(new Error(`Unexpected fetch: ${String(input)}`));
+    });
+
+    const notify = vi.fn();
+    const initialDraft = makeConfig();
+    const { rerender, unmount } = render(
+      <SystemUpdateSection
+        draft={{ ...initialDraft, update: { ...initialDraft.update!, channel: 'stable' } }}
+        onChange={vi.fn()}
+        notify={notify}
+      />
+    );
+
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    const applyBtn = screen.getByRole('button', { name: /立即更新/ });
+    await act(async () => {
+      fireEvent.click(applyBtn);
+      await Promise.resolve();
+    });
+
+    expect(
+      screen.getByText('更新已下发，服务正在重启切换中，恢复健康后页面将自动刷新...')
+    ).toBeInTheDocument();
+
+    // Advance 2000ms to fire the first /healthz probe
+    await act(async () => {
+      vi.advanceTimersByTime(2000);
+    });
+    expect(fetchSpy).toHaveBeenCalledTimes(1);
+
+    // Advancing another 6000ms while the first /healthz is still pending must not overlap
+    await act(async () => {
+      vi.advanceTimersByTime(6000);
+    });
+    expect(fetchSpy).toHaveBeenCalledTimes(1);
+
+    // Switching channel must not abort or cancel the active restart poll
+    rerender(
+      <SystemUpdateSection
+        draft={{ ...initialDraft, update: { ...initialDraft.update!, channel: 'dev' } }}
+        onChange={vi.fn()}
+        notify={notify}
+      />
+    );
+    expect(healthzSignals[0]?.aborted).toBe(false);
+
+    // Settle the first probe with 503 (still restarting), then advance 2000ms for probe 2
+    await act(async () => {
+      healthzResolvers[0](new Response('', { status: 503 }));
+      await Promise.resolve();
+    });
+    await act(async () => {
+      vi.advanceTimersByTime(2000);
+    });
+    expect(fetchSpy).toHaveBeenCalledTimes(2);
+
+    // Unmounting aborts the in-flight probe and prevents further polling
+    unmount();
+    expect(healthzSignals[1]?.aborted).toBe(true);
+    await act(async () => {
+      vi.advanceTimersByTime(10000);
+    });
+    expect(fetchSpy).toHaveBeenCalledTimes(2);
+  });
+
+  it('delegates manual command copying to copyToClipboard and notifies success or error', async () => {
+    const user = userEvent.setup();
+    vi.spyOn(authApi, 'getUpdateStatus').mockResolvedValue(
+      makeSnapshot({
+        capability: 'docker_manual',
+        can_self_update: false,
+        manual_command: 'docker compose pull && docker compose up -d',
+      })
+    );
+    const copySpy = vi
+      .spyOn(clipboardUtils, 'copyToClipboard')
+      .mockResolvedValueOnce(true)
+      .mockResolvedValueOnce(false);
+
+    const notify = vi.fn();
+    render(<SystemUpdateSection draft={makeConfig()} onChange={vi.fn()} notify={notify} />);
+
+    const copyBtn = await screen.findByRole('button', { name: /复制命令/ });
+    await user.click(copyBtn);
+    expect(copySpy).toHaveBeenCalledWith('docker compose pull && docker compose up -d');
+    expect(notify).toHaveBeenCalledWith('success', '更新命令已复制到剪贴板');
+
+    await user.click(copyBtn);
+    expect(notify).toHaveBeenCalledWith('error', '复制失败，请手动选中复制');
   });
 });

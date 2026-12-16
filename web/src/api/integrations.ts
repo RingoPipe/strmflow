@@ -11,7 +11,7 @@ import type {
   OutboundWebhookConfig,
   RcloneTarget,
 } from '../types/config';
-import { req } from './client';
+import { type ApiRequestOptions, req } from './client';
 
 export interface TelegramTemplateDiagnostic {
   line: number;
@@ -40,10 +40,11 @@ export interface TelegramTemplateValidationResult {
 
 export const integrationsApi = {
   // Emby Plugin & Testers
-  testEmbyServer: (srv: EmbyServerConfig) =>
+  testEmbyServer: (srv: EmbyServerConfig, opts?: ApiRequestOptions) =>
     req<EmbyTestResult>('/api/emby/test', {
       method: 'POST',
       body: JSON.stringify(srv),
+      signal: opts?.signal,
     }),
   embyForceRefresh: (payload: {
     server_id?: string;
@@ -62,10 +63,11 @@ export const integrationsApi = {
       method: 'POST',
       body: JSON.stringify(cfg),
     }),
-  syncMoviePilotTemplates: (cfg: MoviePilotConfig) =>
+  syncMoviePilotTemplates: (cfg: MoviePilotConfig, opts?: ApiRequestOptions) =>
     req<MoviePilotTestResult>('/api/moviepilot/sync-templates', {
       method: 'POST',
       body: JSON.stringify(cfg),
+      signal: opts?.signal,
     }),
   testMoviePilotParse: (payload: {
     sample: string;

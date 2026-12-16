@@ -1,5 +1,6 @@
 import { useMemo, useState } from 'react';
 import { accountsApi } from '../../../api/accounts';
+import { useAbortableRequest } from '../../../hooks/useAbortableRequest';
 import type {
   AccountPool,
   DriveRecord,
@@ -54,7 +55,11 @@ export function useSaAutoProvision({
   );
   const selectedGcpHasScope = Boolean(selectedGcpAccount && hasGcpScope(selectedGcpAccount));
   const [projects, setProjects] = useState<GcpProjectBrief[]>([]);
-  const [loadingProjects, setLoadingProjects] = useState(false);
+  const {
+    loading: loadingProjects,
+    run: runLoadProjects,
+    cancel: cancelLoadProjects,
+  } = useAbortableRequest();
   const [gcpApiError, setGcpApiError] = useState('');
   const [showHostApiLinks, setShowHostApiLinks] = useState(false);
   const [createNewProject, setCreateNewProject] = useState(false);
@@ -69,7 +74,11 @@ export function useSaAutoProvision({
   // Existing pool mode
   const [existingPoolId, setExistingPoolId] = useState(pools[0]?.id || '');
   const [poolEmailsPreview, setPoolEmailsPreview] = useState<string[] | null>(null);
-  const [loadingPoolEmails, setLoadingPoolEmails] = useState(false);
+  const {
+    loading: loadingPoolEmails,
+    run: runLoadPoolEmails,
+    cancel: cancelLoadPoolEmails,
+  } = useAbortableRequest();
 
   const [authMode, setAuthMode] = useState<SaProvisionAuthMode>('free_group');
   const [orgGroupAccountId, setOrgGroupAccountId] = useState<string>(
@@ -106,27 +115,31 @@ export function useSaAutoProvision({
       notify('error', '请先选择一个 GCP OAuth 账号');
       return;
     }
-    setLoadingProjects(true);
     setGcpApiError('');
-    try {
-      const list = await accountsApi.listGcpProjects(gcpAccountId, inspectPid);
-      setProjects(list);
-      if (!inspectPid && list.length > 0 && !projectId) {
-        setProjectId(list[0].project_id);
+    const targetAccountId = gcpAccountId;
+    await runLoadProjects(
+      (signal) => accountsApi.listGcpProjects(targetAccountId, inspectPid, { signal }),
+      {
+        onSuccess: (list) => {
+          setProjects(list);
+          if (!inspectPid && list.length > 0) {
+            setProjectId((prev) => prev || list[0].project_id);
+          }
+          notify('success', `已读取 ${list.length} 个活跃 GCP 项目`);
+        },
+        onError: (e) => {
+          const msg = getErrorMessage(e, '读取 GCP 项目失败');
+          if (isGcpApiDisabledError(msg)) {
+            setGcpApiError(msg);
+          }
+          notify('error', msg);
+        },
       }
-      notify('success', `已读取 ${list.length} 个活跃 GCP 项目`);
-    } catch (e: unknown) {
-      const msg = getErrorMessage(e, '读取 GCP 项目失败');
-      if (isGcpApiDisabledError(msg)) {
-        setGcpApiError(msg);
-      }
-      notify('error', msg);
-    } finally {
-      setLoadingProjects(false);
-    }
+    );
   };
 
   const handleGcpAccountChange = (nextAccountId: string) => {
+    cancelLoadProjects();
     setGcpAccountId(nextAccountId);
     setProjects([]);
     setProjectId('');
@@ -141,21 +154,21 @@ export function useSaAutoProvision({
   };
 
   const handleExistingPoolChange = (nextPoolId: string) => {
+    cancelLoadPoolEmails();
     setExistingPoolId(nextPoolId);
     setPoolEmailsPreview(null);
   };
 
   const handleLoadExistingPoolEmails = async (pid: string) => {
     if (!pid) return;
-    setLoadingPoolEmails(true);
-    try {
-      const res = await accountsApi.getPoolSaEmails(pid);
-      setPoolEmailsPreview(res.emails);
-    } catch (e: unknown) {
-      notify('error', getErrorMessage(e));
-    } finally {
-      setLoadingPoolEmails(false);
-    }
+    await runLoadPoolEmails((signal) => accountsApi.getPoolSaEmails(pid, { signal }), {
+      onSuccess: (res) => {
+        setPoolEmailsPreview(res.emails);
+      },
+      onError: (e) => {
+        notify('error', getErrorMessage(e));
+      },
+    });
   };
 
   const handleRun = async () => {
