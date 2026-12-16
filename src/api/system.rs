@@ -363,6 +363,13 @@ async fn get_dashboard_media(
 
         let mut emby_cache_hit = false;
         if let Ok(cfg) = st.coord.db.load_config() {
+            for rec in recent_added.iter_mut().chain(recent_deleted.iter_mut()) {
+                rec.release_summary = crate::models::build_activity_release_summary(
+                    rec,
+                    &cfg.moviepilot.movie_rename_format,
+                    &cfg.moviepilot.tv_rename_format,
+                );
+            }
             if let Some(title_poster_map) = st
                 .coord
                 .dispatcher
@@ -411,6 +418,11 @@ async fn get_dashboard_media(
         .map_err(internal_err)?;
 
     for rec in recent_added.iter_mut().chain(recent_deleted.iter_mut()) {
+        rec.release_summary = crate::models::build_activity_release_summary(
+            rec,
+            &cfg.moviepilot.movie_rename_format,
+            &cfg.moviepilot.tv_rename_format,
+        );
         let key = IntegrationDispatcher::normalize_media_title_key(&rec.media_title);
         if let Some((poster, web_url)) = title_poster_map.get(&key) {
             rec.poster_url = Some(poster.clone());

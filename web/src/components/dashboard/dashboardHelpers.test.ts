@@ -1,10 +1,11 @@
 import { describe, expect, it } from 'vitest';
-import type { DashboardMediaResp } from '../../types';
+import type { DashboardMediaResp, MediaActivityRecord } from '../../types';
 import { makeConfig } from '../../test/fixtures';
 import {
   computeMediaMetrics,
   countActiveIntegrations,
   filterVisibleWall,
+  formatActivitySecondaryLabel,
   formatDashboardBytes,
 } from './dashboardHelpers';
 
@@ -200,5 +201,69 @@ describe('dashboardHelpers', () => {
     });
 
     expect(countActiveIntegrations(cfg)).toBe(4);
+  });
+
+  it('formats activity secondary label using MP release_summary first, with prefix-dedup and middle-ellipsis fallback', () => {
+    const baseRec = (overrides: Partial<MediaActivityRecord>): MediaActivityRecord => ({
+      id: 1,
+      created_at: '2026-12-16T07:00:00Z',
+      task_id: 't-1',
+      task_name: '新番连载2',
+      action: 'added',
+      media_title: '学生会也有洞!',
+      episode_label: 'S01E10 · 1080p',
+      file_name: '学生会也有洞! S01E10 1080p.简繁内封.桜都字幕组.mkv',
+      rel_path: '新番连载2/学生会也有洞! S01E10 1080p.简繁内封.桜都字幕组.mkv',
+      file_size: 300_000_000,
+      meta_gc_count: 0,
+      ...overrides,
+    });
+
+    // 1. Prefers backend MP/regex release_summary when available
+    expect(
+      formatActivitySecondaryLabel(baseRec({ release_summary: '简繁内封 · 桜都字幕组' }))
+    ).toBe('简繁内封 · 桜都字幕组');
+
+    // 2. Fallback strips duplicate title + episode + resolution tokens when release_summary is absent
+    expect(formatActivitySecondaryLabel(baseRec({ release_summary: null }))).toBe(
+      '简繁内封.桜都字幕组'
+    );
+
+    // 3. Preserves original filename when stripping removes everything except extension
+    expect(
+      formatActivitySecondaryLabel(
+        baseRec({
+          media_title: 'Frieren',
+          episode_label: 'S01E01',
+          file_name: 'Frieren.S01E01.mkv',
+          release_summary: null,
+        })
+      )
+    ).toBe('Frieren.S01E01.mkv');
+
+    // 4. Middle-truncates very long unparsed fallback names while keeping tail
+    const longFallback = formatActivitySecondaryLabel(
+      baseRec({
+        media_title: 'Test',
+        episode_label: '',
+        file_name: '这是一个非常非常非常非常长而且没有任何模板规律的自定义特别篇终极剪辑版2026.mkv',
+        release_summary: null,
+      })
+    );
+    expect(longFallback).toContain('…');
+    expect(longFallback.endsWith('终极剪辑版2026')).toBe(true);
+
+    // 5. Keeps directory name intact on folder_deleted
+    expect(
+      formatActivitySecondaryLabel(
+        baseRec({
+          action: 'folder_deleted',
+          media_title: '我的英雄学院',
+          episode_label: '',
+          file_name: 'Season 7',
+          release_summary: null,
+        })
+      )
+    ).toBe('Season 7');
   });
 });

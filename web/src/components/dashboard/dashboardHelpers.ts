@@ -1,4 +1,4 @@
-import type { AppConfig, DashboardMediaResp } from '../../types';
+import type { AppConfig, DashboardMediaResp, MediaActivityRecord } from '../../types';
 import { formatBytes as formatBytesBase } from '../../utils/format';
 
 export function formatDashboardBytes(bytes: number): string {
@@ -69,4 +69,50 @@ export function countActiveIntegrations(config: AppConfig): number {
     config.alist_targets.filter((a) => a.enabled).length +
     config.outbound_webhooks.filter((w) => w.enabled).length
   );
+}
+
+const VIDEO_OR_STRM_EXT_RE = /\.(mkv|mp4|strm|ts|m2ts|avi|mov|wmv|flv|webm|iso)$/i;
+
+function escapeRegExp(s: string): string {
+  return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+function middleTruncate(text: string, maxLen = 34): string {
+  const chars = Array.from(text);
+  if (chars.length <= maxLen) return text;
+  const tailLen = Math.min(14, Math.floor((maxLen - 1) / 2));
+  const headLen = maxLen - 1 - tailLen;
+  return `${chars.slice(0, headLen).join('')}…${chars.slice(chars.length - tailLen).join('')}`;
+}
+
+export function formatActivitySecondaryLabel(rec: MediaActivityRecord): string {
+  const summary = rec.release_summary?.trim();
+  if (summary) return summary;
+
+  const raw = (rec.file_name || rec.rel_path || '').trim();
+  if (!raw) return '';
+  if (rec.action === 'folder_deleted') {
+    return middleTruncate(raw, 34);
+  }
+
+  let trimmed = raw.replace(VIDEO_OR_STRM_EXT_RE, '').trim();
+  const title = rec.media_title?.trim();
+  if (title && trimmed.toLowerCase().startsWith(title.toLowerCase())) {
+    trimmed = trimmed.slice(title.length).replace(/^[\s._\-–—·]+/, '');
+  }
+
+  const epTokens = (rec.episode_label || '')
+    .split(/[·\s]+/)
+    .map((t) => t.trim())
+    .filter(Boolean);
+  for (const tok of epTokens) {
+    const re = new RegExp(`^${escapeRegExp(tok)}(?:[\\s._\\-–—·]+|$)`, 'i');
+    if (re.test(trimmed)) {
+      trimmed = trimmed.replace(re, '');
+    }
+  }
+
+  const cleaned = trimmed.replace(/^[\s._\-–—·]+|[\s._\-–—·]+$/g, '');
+  const candidate = cleaned.length > 0 ? cleaned : raw;
+  return middleTruncate(candidate, 34);
 }

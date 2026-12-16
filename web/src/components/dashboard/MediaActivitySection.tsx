@@ -3,7 +3,7 @@ import { ArrowRight, ExternalLink, Film, ShieldCheck, Trash2 } from 'lucide-reac
 import type { DashboardMediaResp, MediaActivityRecord, ModuleTabKey } from '../../types';
 import { formatShortTime } from '../../utils/format';
 import { Skeleton } from '../UiPrimitives';
-import { formatDashboardBytes } from './dashboardHelpers';
+import { formatActivitySecondaryLabel, formatDashboardBytes } from './dashboardHelpers';
 
 function PosterThumb({
   url,
@@ -41,10 +41,14 @@ function PosterThumb({
 }
 
 function ActivityRow({ rec, kind }: { rec: MediaActivityRecord; kind: 'added' | 'deleted' }) {
+  const [expanded, setExpanded] = useState(false);
   const isFolderDel = rec.action === 'folder_deleted';
   const isSpared = rec.action === 'spared';
   const isWash = rec.action === 'updated';
   const tone: 'add' | 'del' | 'warn' = kind === 'added' ? 'add' : isSpared ? 'warn' : 'del';
+  const secondaryLabel = formatActivitySecondaryLabel(rec);
+  const fullPathLabel = rec.rel_path || rec.file_name;
+  const canExpandPath = Boolean(fullPathLabel && fullPathLabel !== secondaryLabel);
 
   const statusLabel =
     kind === 'added'
@@ -104,11 +108,21 @@ function ActivityRow({ rec, kind }: { rec: MediaActivityRecord; kind: 'added' | 
         </div>
         <div
           className="mt-0.5 flex items-center gap-1.5 text-xs text-ink-muted min-w-0 tabular-nums"
-          title={rec.rel_path || rec.file_name}
+          title={fullPathLabel}
         >
-          {(rec.file_name || rec.rel_path) && (
-            <span className="truncate">{rec.file_name || rec.rel_path}</span>
-          )}
+          {secondaryLabel &&
+            (canExpandPath ? (
+              <button
+                type="button"
+                aria-expanded={expanded}
+                onClick={() => setExpanded((v) => !v)}
+                className="truncate text-left hover:text-ink-secondary transition-colors cursor-pointer focus-visible:outline-none focus-visible:underline"
+              >
+                {secondaryLabel}
+              </button>
+            ) : (
+              <span className="truncate">{secondaryLabel}</span>
+            ))}
           {rec.task_name && (
             <>
               <span aria-hidden="true" className="shrink-0">
@@ -126,6 +140,11 @@ function ActivityRow({ rec, kind }: { rec: MediaActivityRecord; kind: 'added' | 
             </>
           )}
         </div>
+        {expanded && fullPathLabel && (
+          <div className="mt-1 rounded-md border border-border-subtle bg-surface-subtle/70 px-2 py-1 font-mono text-[11px] text-ink-secondary break-all select-all">
+            {fullPathLabel}
+          </div>
+        )}
       </div>
 
       <div className="shrink-0 text-right pl-1">
