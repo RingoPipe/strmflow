@@ -13,7 +13,7 @@ import * as Dialog from '@radix-ui/react-dialog';
 import { Database, LogOut, Moon, Sun, X } from 'lucide-react';
 import { authApi } from '../../api/auth';
 import type { ModuleTabKey, UpdateStatusSnapshot } from '../../types';
-import { useOverview } from '../../stores/overviewStore';
+import { useOverviewSelector } from '../../stores/overviewStore';
 import { SseStatusBadge } from '../SseStatusBadge';
 import { BrandLogo } from './BrandLogo';
 import { buildNavGroups, type NavGroup } from './navConfig';
@@ -65,14 +65,12 @@ const SidebarVersionBadge = memo(function SidebarVersionBadge({
   );
 });
 
-const SidebarIndexedNodes = memo(function SidebarIndexedNodes() {
-  const overview = useOverview();
+export const SidebarIndexedNodes = memo(function SidebarIndexedNodes() {
+  const totalIndexedNodes = useOverviewSelector((ov) => ov?.total_indexed_nodes ?? 0);
   return (
     <div className="flex items-center gap-1.5 text-[11px] leading-normal text-ink-muted font-mono tabular-nums">
       <Database className="h-3.5 w-3.5 shrink-0 text-ink-muted" />
-      <span className="truncate">
-        已索引 {(overview?.total_indexed_nodes ?? 0).toLocaleString()} 节点
-      </span>
+      <span className="truncate">已索引 {totalIndexedNodes.toLocaleString()} 节点</span>
     </div>
   );
 });

@@ -966,10 +966,15 @@ pub(super) async fn send_telegram_studio_test(
                     "https://image.tmdb.org/t/p/w1280/rBOnrVlck7BIlGeWVlzYiZeg4l2.jpg",
                 ),
             };
-            let fetched_sample_photo =
-                fetch_cached_image_url(dispatcher, client, sample_cover_key, sample_cover_url)
-                    .await
-                    .ok();
+            let fetched_sample_photo = fetch_cached_image_url(
+                dispatcher,
+                client,
+                IntegrationTarget::Tmdb,
+                sample_cover_key,
+                sample_cover_url,
+            )
+            .await
+            .ok();
             let inline_photo = fetched_sample_photo
                 .as_ref()
                 .map(|(b, ct)| (b.as_slice(), *ct));

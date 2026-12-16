@@ -14,6 +14,7 @@ pub(super) enum IntegrationTarget {
     Telegram,
     Wechat,
     CustomNotify,
+    Tmdb,
 }
 
 impl IntegrationTarget {
@@ -26,6 +27,7 @@ impl IntegrationTarget {
             Self::Telegram => "telegram",
             Self::Wechat => "wechat",
             Self::CustomNotify => "custom_notify",
+            Self::Tmdb => "tmdb",
         }
     }
 }

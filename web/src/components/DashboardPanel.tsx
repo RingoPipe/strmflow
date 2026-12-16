@@ -1,3 +1,4 @@
+import { useMemo } from 'react';
 import type {
   AccountHealthSnapshot,
   AppConfig,
@@ -14,6 +15,9 @@ import { MediaActivitySection } from './dashboard/MediaActivitySection';
 import { MediaPosterWall } from './dashboard/MediaPosterWall';
 import { computeMediaMetrics, countActiveIntegrations } from './dashboard/dashboardHelpers';
 import { useDashboardMedia } from './dashboard/useDashboardMedia';
+
+const EMPTY_APPROVALS: PendingApprovalBatch[] = [];
+const EMPTY_ACCOUNT_HEALTH: AccountHealthSnapshot[] = [];
 
 interface DashboardPanelProps {
   overview?: OverviewResp | null;
@@ -33,8 +37,8 @@ export function DashboardPanel({
   config,
   drives,
   tasks,
-  approvals = [],
-  accountHealth = [],
+  approvals = EMPTY_APPROVALS,
+  accountHealth = EMPTY_ACCOUNT_HEALTH,
   onOpenApprovalsModal,
   onNavigate,
 }: DashboardPanelProps) {
@@ -42,8 +46,11 @@ export function DashboardPanel({
   const overview = overviewProp !== undefined ? overviewProp : storeOverview;
   const { mediaData, loadingMedia } = useDashboardMedia();
 
-  const { totalSeries, totalEpisodes, totalMovies, allLibraries } = computeMediaMetrics(mediaData);
-  const activeIntegrations = countActiveIntegrations(config);
+  const { totalSeries, totalEpisodes, totalMovies, allLibraries } = useMemo(
+    () => computeMediaMetrics(mediaData),
+    [mediaData]
+  );
+  const activeIntegrations = useMemo(() => countActiveIntegrations(config), [config]);
 
   return (
     <div className="space-y-7 pb-6 sm:pb-8">

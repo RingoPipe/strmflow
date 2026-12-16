@@ -238,7 +238,7 @@ async fn test_cached_episode_regex_case_insensitive_literal_and_async_preview() 
                 is_dir: false,
                 parent_id: root.to_string_lossy().to_string(),
             }],
-            rule: lit_rule,
+            rule: lit_rule.clone(),
         },
     )
     .await
@@ -246,4 +246,35 @@ async fn test_cached_episode_regex_case_insensitive_literal_and_async_preview() 
     assert_eq!(lit_rows[0].new_name, "My_Series_Title.mkv");
     assert!(lit_rows[0].changed);
     assert!(lit_rows[0].conflict.is_none());
+
+    // Local preview enforces the 212-byte UTF-8 ceiling for two-phase temp renames
+    let long_rule = FmBatchRenameRule {
+        mode: "replace".into(),
+        find: "My.SHOW.Title".into(),
+        replace: format!("{}ab", "测".repeat(69)),
+        use_regex: false,
+        case_sensitive: true,
+        ..lit_rule
+    };
+    let long_rows = preview_batch_rename(
+        &coord,
+        &FmBatchRenamePreviewReq {
+            medium: "local".into(),
+            drive_id: String::new(),
+            items: vec![FmBatchRenameItemInput {
+                id: ep_lit.to_string_lossy().to_string(),
+                name: "My.SHOW.Title.mkv".into(),
+                is_dir: false,
+                parent_id: root.to_string_lossy().to_string(),
+            }],
+            rule: long_rule,
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(long_rows[0].new_name.len(), 213);
+    assert!(long_rows[0]
+        .conflict
+        .as_deref()
+        .is_some_and(|c| c.contains("212")));
 }
