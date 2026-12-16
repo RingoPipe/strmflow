@@ -316,6 +316,12 @@ async fn test_tmdb_cover_and_cached_image_record_tmdb_metrics() {
         &[("target", "tmdb"), ("outcome", "http_5xx")],
     );
 
+    let emby_ok_before = parse_metric_value(
+        &snap_before,
+        "strmflow_integration_requests_total",
+        &[("target", "emby"), ("outcome", "success")],
+    );
+
     let dispatcher = IntegrationDispatcher::new()
         .unwrap()
         .with_tmdb_bases(base_url.clone(), base_url.clone());
@@ -334,11 +340,22 @@ async fn test_tmdb_cover_and_cached_image_record_tmdb_metrics() {
     let direct = emby_dashboard::fetch_cached_image_url(
         &dispatcher,
         &dispatcher.lan_client,
+        IntegrationTarget::Tmdb,
         "tmdb_direct_test",
         &format!("{}/direct.png", base_url),
     )
     .await;
     assert!(direct.is_ok());
+
+    let emby_direct = emby_dashboard::fetch_cached_image_url(
+        &dispatcher,
+        &dispatcher.lan_client,
+        IntegrationTarget::Emby,
+        "emby_direct_test",
+        &format!("{}/direct.png", base_url),
+    )
+    .await;
+    assert!(emby_direct.is_ok());
 
     let failed = emby::fetch_tmdb_cover_bytes(
         &dispatcher,
@@ -367,6 +384,11 @@ async fn test_tmdb_cover_and_cached_image_record_tmdb_metrics() {
         "strmflow_integration_requests_total",
         &[("target", "tmdb"), ("outcome", "http_5xx")],
     );
+    let emby_ok_after = parse_metric_value(
+        &snap_after,
+        "strmflow_integration_requests_total",
+        &[("target", "emby"), ("outcome", "success")],
+    );
 
     assert!(
         tmdb_ok_after - tmdb_ok_before >= 3.0,
@@ -374,6 +396,10 @@ async fn test_tmdb_cover_and_cached_image_record_tmdb_metrics() {
     );
     assert!(tmdb_ok_hist_after - tmdb_ok_hist_before >= 3.0);
     assert!(tmdb_5xx_after - tmdb_5xx_before >= 1.0);
+    assert!(
+        emby_ok_after - emby_ok_before >= 1.0,
+        "expected >= 1 successful emby integration request when target is Emby"
+    );
 }
 
 #[tokio::test]

@@ -629,15 +629,16 @@ pub(super) async fn proxy_emby_image_variant(
 pub(super) async fn fetch_cached_image_url(
     dispatcher: &IntegrationDispatcher,
     client: &reqwest::Client,
+    target: IntegrationTarget,
     cache_key: &str,
     url: &str,
 ) -> Result<(Vec<u8>, &'static str)> {
     if let Some(hit) = dispatcher.poster_cache.lock().get_fresh(cache_key) {
         return Ok(hit);
     }
-    validate_target_url(dispatcher, IntegrationTarget::Tmdb, url)?;
+    validate_target_url(dispatcher, target, url)?;
     let req = client.get(url).timeout(Duration::from_secs(10));
-    let mut resp = send_measured(IntegrationTarget::Tmdb, req)
+    let mut resp = send_measured(target, req)
         .await
         .map_err(|e| anyhow::anyhow!("远端图片请求失败: {}", e.without_url()))?;
     if !resp.status().is_success() {

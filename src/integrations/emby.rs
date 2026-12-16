@@ -1810,9 +1810,15 @@ pub(super) async fn fetch_tmdb_cover_bytes(
             .or_else(|| backdrop_path.map(|p| format!("{}/t/p/w1280{}", tmdb_image_base, p)))
     }?;
 
-    fetch_cached_image_url(dispatcher, http_client, &cache_key, &image_url)
-        .await
-        .ok()
+    fetch_cached_image_url(
+        dispatcher,
+        http_client,
+        IntegrationTarget::Tmdb,
+        &cache_key,
+        &image_url,
+    )
+    .await
+    .ok()
 }
 
 pub(super) async fn enrich_emby_media_card(
@@ -2134,20 +2140,33 @@ pub(super) async fn enrich_emby_media_card_with_options(
 
     if card.poster_bytes.is_none() && !mp_cover_url.is_empty() {
         if let Some(cli) = http_client {
-            let resolved_url = if mp_cover_url.starts_with('/')
+            let (resolved_url, image_target) = if mp_cover_url.starts_with('/')
                 && is_safe_tmdb_image_path(&mp_cover_url)
             {
                 let size = if prefer_backdrop { "w1280" } else { "w780" };
-                format!("https://image.tmdb.org/t/p/{}{}", size, mp_cover_url)
+                (
+                    format!("https://image.tmdb.org/t/p/{}{}", size, mp_cover_url),
+                    IntegrationTarget::Tmdb,
+                )
             } else if mp_cover_url.starts_with("http://") || mp_cover_url.starts_with("https://") {
-                mp_cover_url.clone()
+                let target = if url::Url::parse(&mp_cover_url)
+                    .ok()
+                    .and_then(|u| u.host_str().map(str::to_ascii_lowercase))
+                    .is_some_and(|h| h == "image.tmdb.org" || h.ends_with(".tmdb.org"))
+                {
+                    IntegrationTarget::Tmdb
+                } else {
+                    IntegrationTarget::Emby
+                };
+                (mp_cover_url.clone(), target)
             } else {
-                String::new()
+                (String::new(), IntegrationTarget::Emby)
             };
             if !resolved_url.is_empty() {
                 let cache_key = format!("mp_cover:{}", resolved_url);
                 if let Ok((bytes, ctype)) =
-                    fetch_cached_image_url(dispatcher, cli, &cache_key, &resolved_url).await
+                    fetch_cached_image_url(dispatcher, cli, image_target, &cache_key, &resolved_url)
+                        .await
                 {
                     if !bytes.is_empty() {
                         card.poster_bytes = Some(bytes);

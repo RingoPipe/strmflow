@@ -379,27 +379,30 @@ pub(crate) fn enqueue_notify_job(dispatcher: &IntegrationDispatcher, job: Queued
         tracing::warn!("Notification dispatch queue is closed; dropping incoming message");
         return;
     };
-    match tx.try_send(job) {
-        Ok(()) => {
+    match tx.try_reserve() {
+        Ok(permit) => {
+            // Increment depth before publishing the job so the worker's fetch_sub(1)
+            // cannot observe the job first and underflow 0 -> usize::MAX.
             let depth = dispatcher
                 .notify_runtime
                 .queue_depth
                 .fetch_add(1, Ordering::AcqRel)
                 + 1;
             crate::metrics::set_notify_queue_depth(depth);
+            permit.send(job);
         }
-        Err(mpsc::error::TrySendError::Full(_)) => {
+        Err(mpsc::error::TrySendError::Full(())) => {
             crate::metrics::record_notify_dropped("queue_full");
             tracing::warn!(
                 capacity = dispatcher.notify_runtime.queue_capacity,
                 "Notification dispatch queue is full; dropping incoming message"
             );
         }
-        Err(mpsc::error::TrySendError::Closed(_)) => {
+        Err(mpsc::error::TrySendError::Closed(())) => {
             crate::metrics::record_notify_dropped("queue_closed");
             tracing::warn!("Notification dispatch queue is closed; dropping incoming message");
         }
-    }
+    };
 }
 
 fn emby_aggregate_key(card: &EmbyMediaNotifyCard) -> Option<EmbyAggregateKey> {
@@ -962,5 +965,50 @@ mod tests {
         release_tx.send(true).unwrap();
         assert!(dispatcher.shutdown_drain(Duration::from_secs(2)).await);
         assert_eq!(delivered.load(Ordering::SeqCst), 2);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn test_notify_queue_depth_never_underflows_under_concurrent_send_and_recv() {
+        let dispatcher = IntegrationDispatcher::new()
+            .unwrap()
+            .with_notify_queue_capacity(64);
+        let cfg = AppConfig::default();
+
+        let mut producers = tokio::task::JoinSet::new();
+        for producer_id in 0..4usize {
+            let disp = dispatcher.clone();
+            let cfg = cfg.clone();
+            producers.spawn(async move {
+                for i in 0..100usize {
+                    disp.enqueue_notification(
+                        cfg.clone(),
+                        disp.lan_client.clone(),
+                        "sync_task".into(),
+                        format!("P{}-{}", producer_id, i),
+                        "Body".into(),
+                    );
+                    let observed = disp.notify_runtime.queue_depth.load(Ordering::Acquire);
+                    assert!(
+                        observed <= disp.notify_runtime.queue_capacity + 4,
+                        "queue_depth underflowed or corrupted: {}",
+                        observed
+                    );
+                    tokio::task::yield_now().await;
+                }
+            });
+        }
+
+        while let Some(res) = producers.join_next().await {
+            res.unwrap();
+        }
+
+        assert!(dispatcher.shutdown_drain(Duration::from_secs(5)).await);
+        assert_eq!(
+            dispatcher
+                .notify_runtime
+                .queue_depth
+                .load(Ordering::Acquire),
+            0
+        );
     }
 }
