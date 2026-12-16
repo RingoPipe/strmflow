@@ -46,13 +46,11 @@ export function DriveSyncProgressCell({
                 : activeJob.phase || undefined
             }
             minFillPercent={4}
-            fillClassName={
-              activeJob.state === 'paused'
-                ? 'h-full rounded-full bg-amber-500 transition-all duration-500'
-                : undefined
-            }
+            tone={activeJob.state === 'paused' ? 'warn' : 'good'}
             indeterminateClassName={
-              activeJob.state === 'paused' ? 'h-full w-2/5 rounded-full bg-amber-500/80' : undefined
+              activeJob.state === 'paused'
+                ? 'h-full w-2/5 rounded-full bg-indicator-warn'
+                : undefined
             }
           />
           <div
