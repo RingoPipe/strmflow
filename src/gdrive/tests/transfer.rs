@@ -771,3 +771,367 @@ async fn test_resumable_chunked_upload_multi_chunk_empty_and_readonly_guard() {
     let _tc2 = hub.get_transfer_client();
     hub.reconfigure("", 10.0, false, &[]).unwrap();
 }
+
+#[tokio::test]
+async fn test_download_and_metadata_upload_honor_retry_after_and_update_cooldown() {
+    use axum::http::{HeaderMap, HeaderValue, StatusCode};
+    use axum::routing::{get, post};
+
+    let stream_times = Arc::new(Mutex::new(Vec::<Instant>::new()));
+    let stream_times_srv = stream_times.clone();
+
+    let router = axum::Router::new()
+        .route(
+            "/dl-stream",
+            get(move || {
+                let times = stream_times_srv.clone();
+                async move {
+                    let mut guard = times.lock();
+                    let idx = guard.len();
+                    guard.push(Instant::now());
+                    drop(guard);
+                    if idx == 0 {
+                        let mut hdrs = HeaderMap::new();
+                        hdrs.insert(
+                            axum::http::header::RETRY_AFTER,
+                            HeaderValue::from_static("5"),
+                        );
+                        (StatusCode::TOO_MANY_REQUESTS, hdrs, "rate limited")
+                    } else {
+                        (StatusCode::OK, HeaderMap::new(), "stream-ok")
+                    }
+                }
+            }),
+        )
+        .route(
+            "/drive/v3/files/f-bytes",
+            get(|| async {
+                let mut hdrs = HeaderMap::new();
+                hdrs.insert(
+                    axum::http::header::RETRY_AFTER,
+                    HeaderValue::from_static("60"),
+                );
+                (StatusCode::TOO_MANY_REQUESTS, hdrs, "rate limited")
+            }),
+        )
+        .route(
+            "/upload/drive/v3/files",
+            post(|| async {
+                let mut hdrs = HeaderMap::new();
+                hdrs.insert(
+                    axum::http::header::RETRY_AFTER,
+                    HeaderValue::from_static("60"),
+                );
+                (StatusCode::TOO_MANY_REQUESTS, hdrs, "rate limited")
+            }),
+        );
+
+    let base_url = spawn_axum_mock_server(router).await;
+
+    // Streaming download honors capped Retry-After and updates cooldown_until
+    let hub = GoogleDriveHub::new_with_base_urls("", 100.0, &base_url, &base_url).unwrap();
+    hub.set_test_retry_backoff_ms(5);
+    hub.set_retry_after_cap(Duration::from_millis(120));
+    let mut acc = make_acc("dl-ra-1", false);
+    acc.qps_limit = Some(100.0);
+    hub.seed_test_access_token(&acc.id, "tok");
+
+    let resp = hub
+        .download_file_stream_from_url(&acc, &format!("{}/dl-stream", base_url), "f-stream")
+        .await
+        .expect("stream download should recover after Retry-After");
+    assert_eq!(resp.text().await.unwrap(), "stream-ok");
+    let times = stream_times.lock().clone();
+    assert_eq!(times.len(), 2);
+    assert!(
+        times[1].saturating_duration_since(times[0]) >= Duration::from_millis(100),
+        "stream download must honor Retry-After delay"
+    );
+    assert!(hub.account_cooldown_until(&acc.id).is_some());
+
+    // Single-shot download_file_bytes and upload_metadata_file propagate Retry-After cooldown
+    let hub_single = GoogleDriveHub::new_with_base_urls("", 100.0, &base_url, &base_url).unwrap();
+    let acc_bytes = make_acc("dl-bytes-ra", false);
+    let acc_meta = make_acc("meta-up-ra", false);
+    hub_single.seed_test_access_token(&acc_bytes.id, "tok");
+    hub_single.seed_test_access_token(&acc_meta.id, "tok");
+
+    let _ = hub_single
+        .download_file_bytes(&acc_bytes, "f-bytes")
+        .await
+        .expect_err("429 download_file_bytes must error");
+    let bytes_snap = hub_single
+        .get_account_health_snapshots(std::slice::from_ref(&acc_bytes))
+        .pop()
+        .unwrap();
+    assert!(
+        bytes_snap.cooldown_remaining_secs >= 50,
+        "download_file_bytes must propagate Retry-After cooldown, got {}s",
+        bytes_snap.cooldown_remaining_secs
+    );
+
+    let _ = hub_single
+        .upload_metadata_file(&acc_meta, "drv1", "p1", None, "movie.nfo", b"<movie/>")
+        .await
+        .expect_err("429 upload_metadata_file must error");
+    let meta_snap = hub_single
+        .get_account_health_snapshots(std::slice::from_ref(&acc_meta))
+        .pop()
+        .unwrap();
+    assert!(
+        meta_snap.cooldown_remaining_secs >= 50,
+        "upload_metadata_file must propagate Retry-After cooldown, got {}s",
+        meta_snap.cooldown_remaining_secs
+    );
+}
+
+#[tokio::test]
+async fn test_resumable_upload_honors_retry_after_and_blocks_429_status_query() {
+    use axum::extract::State as AxState;
+    use axum::http::{HeaderMap, HeaderValue, StatusCode};
+    use axum::response::IntoResponse;
+    use axum::routing::{post, put};
+
+    #[derive(Clone, Default)]
+    struct Upload429State {
+        init_times: Arc<Mutex<Vec<Instant>>>,
+        empty_times: Arc<Mutex<Vec<Instant>>>,
+        chunk_times: Arc<Mutex<Vec<Instant>>>,
+        chunk_status_queries: Arc<AtomicUsize>,
+        reconcile_times: Arc<Mutex<Vec<Instant>>>,
+    }
+
+    async fn handle_init(AxState(st): AxState<Upload429State>) -> impl IntoResponse {
+        let mut guard = st.init_times.lock();
+        let idx = guard.len();
+        guard.push(Instant::now());
+        drop(guard);
+        let mut hdrs = HeaderMap::new();
+        if idx == 0 {
+            hdrs.insert(
+                axum::http::header::RETRY_AFTER,
+                HeaderValue::from_static("5"),
+            );
+            return (StatusCode::TOO_MANY_REQUESTS, hdrs, "rate limited");
+        }
+        hdrs.insert(
+            axum::http::header::LOCATION,
+            HeaderValue::from_static("/session/empty"),
+        );
+        (StatusCode::OK, hdrs, "")
+    }
+
+    async fn handle_empty(AxState(st): AxState<Upload429State>) -> impl IntoResponse {
+        let mut guard = st.empty_times.lock();
+        let idx = guard.len();
+        guard.push(Instant::now());
+        drop(guard);
+        let mut hdrs = HeaderMap::new();
+        if idx == 0 {
+            hdrs.insert(
+                axum::http::header::RETRY_AFTER,
+                HeaderValue::from_static("5"),
+            );
+            return (
+                StatusCode::TOO_MANY_REQUESTS,
+                hdrs,
+                "rate limited".to_string(),
+            );
+        }
+        (
+            StatusCode::OK,
+            hdrs,
+            r#"{"id":"empty-ok","name":"empty.txt","mimeType":"text/plain","size":"0"}"#
+                .to_string(),
+        )
+    }
+
+    async fn handle_init_chunk(
+        axum::extract::Path(kind): axum::extract::Path<String>,
+    ) -> impl IntoResponse {
+        let mut hdrs = HeaderMap::new();
+        let loc = format!("/session/{}", kind);
+        hdrs.insert(
+            axum::http::header::LOCATION,
+            HeaderValue::from_str(&loc).unwrap(),
+        );
+        (StatusCode::OK, hdrs, "")
+    }
+
+    async fn handle_chunk_429(
+        AxState(st): AxState<Upload429State>,
+        headers: HeaderMap,
+    ) -> impl IntoResponse {
+        let cr = headers
+            .get("content-range")
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("");
+        if cr.starts_with("bytes */") {
+            st.chunk_status_queries.fetch_add(1, Ordering::SeqCst);
+            return (
+                StatusCode::PERMANENT_REDIRECT,
+                HeaderMap::new(),
+                String::new(),
+            );
+        }
+        let mut guard = st.chunk_times.lock();
+        let idx = guard.len();
+        guard.push(Instant::now());
+        drop(guard);
+        let mut hdrs = HeaderMap::new();
+        if idx == 0 {
+            hdrs.insert(
+                axum::http::header::RETRY_AFTER,
+                HeaderValue::from_static("5"),
+            );
+            return (
+                StatusCode::TOO_MANY_REQUESTS,
+                hdrs,
+                "rate limited".to_string(),
+            );
+        }
+        (
+            StatusCode::OK,
+            hdrs,
+            r#"{"id":"chunk-ok","name":"data.bin","mimeType":"application/octet-stream","size":"16"}"#
+                .to_string(),
+        )
+    }
+
+    async fn handle_chunk_503_then_query_429(
+        AxState(st): AxState<Upload429State>,
+        headers: HeaderMap,
+    ) -> impl IntoResponse {
+        let cr = headers
+            .get("content-range")
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("");
+        let mut guard = st.reconcile_times.lock();
+        let idx = guard.len();
+        guard.push(Instant::now());
+        drop(guard);
+        if cr.starts_with("bytes */") {
+            let mut hdrs = HeaderMap::new();
+            hdrs.insert(
+                axum::http::header::RETRY_AFTER,
+                HeaderValue::from_static("5"),
+            );
+            return (
+                StatusCode::TOO_MANY_REQUESTS,
+                hdrs,
+                "query rate limited".to_string(),
+            );
+        }
+        if idx == 0 {
+            return (
+                StatusCode::SERVICE_UNAVAILABLE,
+                HeaderMap::new(),
+                "transient 503".to_string(),
+            );
+        }
+        (
+            StatusCode::OK,
+            HeaderMap::new(),
+            r#"{"id":"reconcile-ok","name":"data.bin","mimeType":"application/octet-stream","size":"16"}"#
+                .to_string(),
+        )
+    }
+
+    let state = Upload429State::default();
+    let router = axum::Router::new()
+        .route("/init-empty", post(handle_init))
+        .route("/session/empty", put(handle_empty))
+        .route("/init-chunk/:kind", post(handle_init_chunk))
+        .route("/session/chunk429", put(handle_chunk_429))
+        .route("/session/query429", put(handle_chunk_503_then_query_429))
+        .with_state(state.clone());
+
+    let base_url = spawn_axum_mock_server(router).await;
+    let hub = GoogleDriveHub::new("", 100.0).unwrap();
+    hub.set_test_retry_backoff_ms(5);
+    hub.set_retry_after_cap(Duration::from_millis(120));
+
+    let mut rw_acc = make_acc("up-ra-1", false);
+    rw_acc.qps_limit = Some(100.0);
+    hub.seed_test_access_token(&rw_acc.id, "tok");
+
+    let tmp = tempfile::tempdir().unwrap();
+    let empty_path = tmp.path().join("empty.txt");
+    std::fs::write(&empty_path, b"").unwrap();
+    let data_path = tmp.path().join("data.bin");
+    std::fs::write(&data_path, b"0123456789abcdef").unwrap();
+
+    // Initiation 429 and empty-file upload 429 both honor Retry-After
+    let empty_node = hub
+        .upload_file_resumable_to_url(
+            &rw_acc,
+            ResumableUploadRequest {
+                init_url: &format!("{}/init-empty", base_url),
+                drive_id: "drv1",
+                parent_id: "p1",
+                existing_file_id: None,
+                file_name: "empty.txt",
+                source_path: &empty_path,
+                chunk_size: 16,
+            },
+        )
+        .await
+        .expect("empty upload should recover after Retry-After");
+    assert_eq!(empty_node.id, "empty-ok");
+    let init_t = state.init_times.lock().clone();
+    assert_eq!(init_t.len(), 2);
+    assert!(init_t[1].saturating_duration_since(init_t[0]) >= Duration::from_millis(100));
+    let empty_t = state.empty_times.lock().clone();
+    assert_eq!(empty_t.len(), 2);
+    assert!(empty_t[1].saturating_duration_since(empty_t[0]) >= Duration::from_millis(100));
+
+    // Chunk 429 honors Retry-After and does NOT issue a status query
+    let chunk_node = hub
+        .upload_file_resumable_to_url(
+            &rw_acc,
+            ResumableUploadRequest {
+                init_url: &format!("{}/init-chunk/chunk429", base_url),
+                drive_id: "drv1",
+                parent_id: "p1",
+                existing_file_id: None,
+                file_name: "data.bin",
+                source_path: &data_path,
+                chunk_size: 16,
+            },
+        )
+        .await
+        .expect("chunk upload should recover after Retry-After");
+    assert_eq!(chunk_node.id, "chunk-ok");
+    assert_eq!(
+        state.chunk_status_queries.load(Ordering::SeqCst),
+        0,
+        "send_resumable_chunk must not call query_resumable_upload_offset on 429"
+    );
+    let chunk_t = state.chunk_times.lock().clone();
+    assert_eq!(chunk_t.len(), 2);
+    assert!(chunk_t[1].saturating_duration_since(chunk_t[0]) >= Duration::from_millis(100));
+
+    // Status query 429 after 503 sleeps for Retry-After instead of zero-sleep retrying
+    let rec_node = hub
+        .upload_file_resumable_to_url(
+            &rw_acc,
+            ResumableUploadRequest {
+                init_url: &format!("{}/init-chunk/query429", base_url),
+                drive_id: "drv1",
+                parent_id: "p1",
+                existing_file_id: None,
+                file_name: "data.bin",
+                source_path: &data_path,
+                chunk_size: 16,
+            },
+        )
+        .await
+        .expect("chunk upload should sleep on status-query 429 and recover");
+    assert_eq!(rec_node.id, "reconcile-ok");
+    let rec_t = state.reconcile_times.lock().clone();
+    assert_eq!(rec_t.len(), 3);
+    assert!(
+        rec_t[2].saturating_duration_since(rec_t[1]) >= Duration::from_millis(100),
+        "429 from query_resumable_upload_offset must sleep for Retry-After before retrying chunk"
+    );
+}

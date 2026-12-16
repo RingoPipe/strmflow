@@ -1103,3 +1103,207 @@ fn test_gdrive_hub_enforces_outbound_policy_on_proxy_and_reconfigure() {
         )
         .is_ok());
 }
+
+#[test]
+fn test_parse_retry_after_delta_seconds_http_date_past_invalid_and_cap() {
+    use crate::gdrive::http::{parse_retry_after_at, DEFAULT_MAX_RETRY_AFTER};
+    use chrono::{TimeZone, Utc};
+
+    let now = Utc.with_ymd_and_hms(2026, 6, 15, 12, 0, 0).unwrap();
+
+    assert_eq!(
+        parse_retry_after_at("0", now, DEFAULT_MAX_RETRY_AFTER),
+        Some(Duration::ZERO)
+    );
+    assert_eq!(
+        parse_retry_after_at(" 45 ", now, DEFAULT_MAX_RETRY_AFTER),
+        Some(Duration::from_secs(45))
+    );
+    assert_eq!(
+        parse_retry_after_at("999", now, DEFAULT_MAX_RETRY_AFTER),
+        Some(Duration::from_secs(300))
+    );
+    assert_eq!(
+        parse_retry_after_at("5", now, Duration::from_millis(150)),
+        Some(Duration::from_millis(150))
+    );
+
+    // Future RFC 2822 / IMF-fixdate HTTP-date
+    assert_eq!(
+        parse_retry_after_at(
+            "Mon, 15 Jun 2026 12:01:30 GMT",
+            now,
+            DEFAULT_MAX_RETRY_AFTER
+        ),
+        Some(Duration::from_secs(90))
+    );
+    // Future HTTP-date beyond cap is clamped
+    assert_eq!(
+        parse_retry_after_at(
+            "Mon, 15 Jun 2026 12:20:00 GMT",
+            now,
+            DEFAULT_MAX_RETRY_AFTER
+        ),
+        Some(Duration::from_secs(300))
+    );
+    // Past HTTP-date clamps to zero
+    assert_eq!(
+        parse_retry_after_at(
+            "Mon, 15 Jun 2026 11:55:00 GMT",
+            now,
+            DEFAULT_MAX_RETRY_AFTER
+        ),
+        Some(Duration::ZERO)
+    );
+
+    for invalid in ["", "   ", "-10", "not-a-date", "12.5"] {
+        assert_eq!(
+            parse_retry_after_at(invalid, now, DEFAULT_MAX_RETRY_AFTER),
+            None,
+            "expected None for invalid Retry-After header {:?}",
+            invalid
+        );
+    }
+}
+
+#[tokio::test]
+async fn test_http_retry_429_honors_retry_after_and_updates_cooldown() {
+    use axum::http::{HeaderMap, HeaderValue, StatusCode as AxumStatus};
+    use axum::routing::get;
+
+    let hit_times = Arc::new(Mutex::new(Vec::<Instant>::new()));
+    let hit_times_srv = hit_times.clone();
+
+    let router = axum::Router::new().route(
+        "/rl-header",
+        get(move || {
+            let times = hit_times_srv.clone();
+            async move {
+                let mut guard = times.lock();
+                let idx = guard.len();
+                guard.push(Instant::now());
+                drop(guard);
+                if idx == 0 {
+                    let mut hdrs = HeaderMap::new();
+                    hdrs.insert(
+                        axum::http::header::RETRY_AFTER,
+                        HeaderValue::from_static("5"),
+                    );
+                    (
+                        AxumStatus::TOO_MANY_REQUESTS,
+                        hdrs,
+                        r#"{"error":{"message":"rateLimitExceeded"}}"#,
+                    )
+                } else {
+                    (AxumStatus::OK, HeaderMap::new(), r#"{"ok":true}"#)
+                }
+            }
+        }),
+    );
+
+    let base_url = spawn_axum_mock_server(router).await;
+    let hub = GoogleDriveHub::new("", 100.0).unwrap();
+    hub.set_test_retry_backoff_ms(5);
+    hub.set_retry_after_cap(Duration::from_millis(120));
+
+    let mut acc = make_acc("ra-http-1", false);
+    acc.qps_limit = Some(100.0);
+    hub.seed_test_access_token(&acc.id, "tok");
+
+    let val = hub
+        .get_json_with_retry(&acc, &format!("{}/rl-header", base_url), &[])
+        .await
+        .expect("429 with Retry-After should recover on second attempt");
+    assert_eq!(val["ok"], true);
+
+    let times = hit_times.lock().clone();
+    assert_eq!(times.len(), 2);
+    let gap = times[1].saturating_duration_since(times[0]);
+    assert!(
+        gap >= Duration::from_millis(100),
+        "expected retry gap >= 100ms honoring capped Retry-After, got {:?}",
+        gap
+    );
+    assert!(
+        hub.account_cooldown_until(&acc.id).is_some(),
+        "429 Retry-After must update AccountRuntimeState::cooldown_until"
+    );
+}
+
+#[tokio::test]
+async fn test_fetch_account_email_blocks_userinfo_fallback_on_429() {
+    use axum::http::StatusCode as AxumStatus;
+    use axum::routing::get;
+
+    let about_hits = Arc::new(AtomicUsize::new(0));
+    let about_hits_srv = about_hits.clone();
+    let userinfo_hits = Arc::new(AtomicUsize::new(0));
+    let userinfo_hits_srv = userinfo_hits.clone();
+    let mode_429 = Arc::new(AtomicBool::new(true));
+    let mode_429_srv = mode_429.clone();
+
+    let router = axum::Router::new()
+        .route(
+            "/drive/v3/about",
+            get(move || {
+                let hits = about_hits_srv.clone();
+                let is_429 = mode_429_srv.clone();
+                async move {
+                    hits.fetch_add(1, Ordering::SeqCst);
+                    if is_429.load(Ordering::SeqCst) {
+                        (
+                            AxumStatus::TOO_MANY_REQUESTS,
+                            r#"{"error":{"message":"rateLimitExceeded"}}"#,
+                        )
+                    } else {
+                        (
+                            AxumStatus::FORBIDDEN,
+                            r#"{"error":{"message":"ACCESS_TOKEN_SCOPE_INSUFFICIENT"}}"#,
+                        )
+                    }
+                }
+            }),
+        )
+        .route(
+            "/oauth2/v2/userinfo",
+            get(move || {
+                let hits = userinfo_hits_srv.clone();
+                async move {
+                    hits.fetch_add(1, Ordering::SeqCst);
+                    (AxumStatus::OK, r#"{"email":"fallback@example.com"}"#)
+                }
+            }),
+        );
+
+    let base_url = spawn_axum_mock_server(router).await;
+    let hub = GoogleDriveHub::new_with_base_urls("", 100.0, &base_url, &base_url).unwrap();
+    hub.set_test_retry_backoff_ms(1);
+
+    let mut acc = make_acc("email-429-1", false);
+    acc.qps_limit = Some(100.0);
+    hub.seed_test_access_token(&acc.id, "tok");
+
+    let err = hub
+        .fetch_account_email(&acc)
+        .await
+        .expect_err("429 on /drive/v3/about must propagate without calling userinfo");
+    assert_eq!(
+        GoogleDriveHub::classify_error(&err.to_string()),
+        PoolErrorKind::RateLimited
+    );
+    assert!(about_hits.load(Ordering::SeqCst) >= 1);
+    assert_eq!(
+        userinfo_hits.load(Ordering::SeqCst),
+        0,
+        "fetch_account_email must not call /oauth2/v2/userinfo after 429"
+    );
+
+    // Non-rate-limit scope failure still falls back to /oauth2/v2/userinfo
+    mode_429.store(false, Ordering::SeqCst);
+    let email = hub
+        .fetch_account_email(&acc)
+        .await
+        .expect("non-429 scope error should fall back to userinfo");
+    assert_eq!(email, "fallback@example.com");
+    assert_eq!(userinfo_hits.load(Ordering::SeqCst), 1);
+}
