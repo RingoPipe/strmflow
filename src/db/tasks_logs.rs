@@ -92,7 +92,60 @@ impl BlockingWriteDb {
             "DELETE FROM ignored_oversized_meta WHERE task_id = ?1",
             params![id],
         );
+        let _ = conn.execute(
+            "DELETE FROM task_delete_events WHERE task_id = ?1",
+            params![id],
+        );
         Ok(())
+    }
+
+    pub fn sum_recent_task_deletes_at(
+        &self,
+        task_id: &str,
+        now_epoch_secs: i64,
+        window_secs: i64,
+    ) -> Result<usize> {
+        let cutoff = now_epoch_secs.saturating_sub(window_secs.max(0));
+        self.with_immediate_tx(|tx| {
+            tx.execute(
+                "DELETE FROM task_delete_events WHERE task_id = ?1 AND recorded_at <= ?2",
+                params![task_id, cutoff],
+            )?;
+            let total: i64 = tx.query_row(
+                "SELECT COALESCE(SUM(net_deletes), 0)
+                 FROM task_delete_events
+                 WHERE task_id = ?1 AND recorded_at > ?2",
+                params![task_id, cutoff],
+                |r| r.get(0),
+            )?;
+            Ok(total.max(0) as usize)
+        })
+    }
+
+    pub fn record_task_delete_event_at(
+        &self,
+        task_id: &str,
+        net_deletes: usize,
+        now_epoch_secs: i64,
+        window_secs: i64,
+    ) -> Result<()> {
+        if net_deletes == 0 {
+            return Ok(());
+        }
+        let cutoff = now_epoch_secs.saturating_sub(window_secs.max(0));
+        let count_i64 = net_deletes.min(i64::MAX as usize) as i64;
+        self.with_immediate_tx(|tx| {
+            tx.execute(
+                "DELETE FROM task_delete_events WHERE task_id = ?1 AND recorded_at <= ?2",
+                params![task_id, cutoff],
+            )?;
+            tx.execute(
+                "INSERT INTO task_delete_events (task_id, net_deletes, recorded_at)
+                 VALUES (?1, ?2, ?3)",
+                params![task_id, count_i64, now_epoch_secs],
+            )?;
+            Ok(())
+        })
     }
 
     pub fn save_pending_approval(&self, batch: &PendingApprovalBatch) -> Result<()> {
@@ -730,6 +783,33 @@ impl Database {
         self.run_blocking(|db| db.count_today_media_activities())
             .await
     }
+
+    pub async fn sum_recent_task_deletes_at(
+        &self,
+        task_id: &str,
+        now_epoch_secs: i64,
+        window_secs: i64,
+    ) -> Result<usize> {
+        let task_id = task_id.to_string();
+        self.run_blocking_write(move |db| {
+            db.sum_recent_task_deletes_at(&task_id, now_epoch_secs, window_secs)
+        })
+        .await
+    }
+
+    pub async fn record_task_delete_event_at(
+        &self,
+        task_id: &str,
+        net_deletes: usize,
+        now_epoch_secs: i64,
+        window_secs: i64,
+    ) -> Result<()> {
+        let task_id = task_id.to_string();
+        self.run_blocking_write(move |db| {
+            db.record_task_delete_event_at(&task_id, net_deletes, now_epoch_secs, window_secs)
+        })
+        .await
+    }
 }
 
 #[cfg(test)]
@@ -1119,5 +1199,87 @@ mod tests {
             .unwrap();
         assert!(!updated_missing);
         assert!(bdb.get_task("task-scoped-1").unwrap().is_none());
+    }
+
+    #[test]
+    fn test_task_delete_events_ledger_prune_index_plan_and_delete_task_cleanup() {
+        let tmp = TempDir::new().unwrap();
+        let db = Database::open(&tmp.path().join("delete_ledger.db")).unwrap();
+        let bdb = db.blocking();
+        let window_secs = 15 * 60;
+        let t0 = 1_700_000_000i64;
+
+        bdb.record_task_delete_event_at("task-a", 0, t0, window_secs)
+            .unwrap();
+        assert_eq!(
+            bdb.sum_recent_task_deletes_at("task-a", t0, window_secs)
+                .unwrap(),
+            0
+        );
+
+        bdb.record_task_delete_event_at("task-a", 6, t0, window_secs)
+            .unwrap();
+        bdb.record_task_delete_event_at("task-b", 4, t0, window_secs)
+            .unwrap();
+        let t1 = t0 + 600;
+        bdb.record_task_delete_event_at("task-a", 5, t1, window_secs)
+            .unwrap();
+        assert_eq!(
+            bdb.sum_recent_task_deletes_at("task-a", t1, window_secs)
+                .unwrap(),
+            11
+        );
+        assert_eq!(
+            bdb.sum_recent_task_deletes_at("task-b", t1, window_secs)
+                .unwrap(),
+            4
+        );
+
+        // Verify EXPLAIN QUERY PLAN uses idx_task_delete_events_task_recorded
+        {
+            let conn = bdb.read_conn();
+            let mut stmt = conn
+                .prepare(
+                    "EXPLAIN QUERY PLAN
+                     SELECT COALESCE(SUM(net_deletes), 0)
+                     FROM task_delete_events
+                     WHERE task_id = ?1 AND recorded_at > ?2",
+                )
+                .unwrap();
+            let plan: Vec<String> = stmt
+                .query_map(params!["task-a", t1 - window_secs], |r| {
+                    r.get::<_, String>(3)
+                })
+                .unwrap()
+                .map(|r| r.unwrap())
+                .collect();
+            let joined = plan.join(" | ");
+            assert!(
+                joined.contains("idx_task_delete_events_task_recorded"),
+                "delete ledger sum must use idx_task_delete_events_task_recorded; plan: {}",
+                joined
+            );
+        }
+
+        // At t0 + window_secs, the t0 entry expires while t1 remains active
+        let t2 = t0 + window_secs;
+        assert_eq!(
+            bdb.sum_recent_task_deletes_at("task-a", t2, window_secs)
+                .unwrap(),
+            5
+        );
+        assert_eq!(
+            bdb.sum_recent_task_deletes_at("task-b", t2, window_secs)
+                .unwrap(),
+            0
+        );
+
+        // Deleting a task removes its task_delete_events rows
+        bdb.delete_task("task-a").unwrap();
+        assert_eq!(
+            bdb.sum_recent_task_deletes_at("task-a", t2, window_secs)
+                .unwrap(),
+            0
+        );
     }
 }
