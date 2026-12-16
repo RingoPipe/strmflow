@@ -1,8 +1,8 @@
-import { memo, useMemo, useState } from 'react';
+import { memo, useEffect, useMemo, useRef, useState } from 'react';
 import type { PendingApprovalBatch } from '../../types';
 import { tasksApi } from '../../api/tasks';
 import { getErrorMessage } from '../../utils/error';
-import { trackStartedJob } from '../../stores/activeJobsStore';
+import { getActiveJobsSessionEpoch, trackStartedJob } from '../../stores/activeJobsStore';
 import { notify } from '../../stores/toastStore';
 import { Modal, btnDangerCls, btnPrimaryCls, btnSecondaryCls } from '../UiPrimitives';
 
@@ -38,6 +38,14 @@ export const DeleteApprovalsModal = memo(function DeleteApprovalsModal({
   const [selectedByBatch, setSelectedByBatch] = useState<Record<string, Record<string, boolean>>>(
     {}
   );
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   const hasOversized = useMemo(
     () => approvals.some((b) => b.kind === 'oversized_meta'),
@@ -165,9 +173,16 @@ export const DeleteApprovalsModal = memo(function DeleteApprovalsModal({
                         type="button"
                         disabled={Boolean(approvalBusyId) || selectedKeys.length === 0}
                         onClick={async () => {
+                          const sessionEpoch = getActiveJobsSessionEpoch();
                           setApprovalBusyId(b.id);
                           try {
                             const rep = await tasksApi.startApproveBatch(b.id, selectedKeys);
+                            if (
+                              !mountedRef.current ||
+                              getActiveJobsSessionEpoch() !== sessionEpoch
+                            ) {
+                              return;
+                            }
                             if (rep.started && rep.job_id) {
                               trackStartedJob({
                                 id: rep.job_id,
@@ -183,9 +198,17 @@ export const DeleteApprovalsModal = memo(function DeleteApprovalsModal({
                             );
                             onTriggerJobPoll?.();
                           } catch (e: unknown) {
+                            if (
+                              !mountedRef.current ||
+                              getActiveJobsSessionEpoch() !== sessionEpoch
+                            ) {
+                              return;
+                            }
                             notify('error', getErrorMessage(e));
                           } finally {
-                            setApprovalBusyId('');
+                            if (mountedRef.current) {
+                              setApprovalBusyId('');
+                            }
                           }
                         }}
                         className={btnPrimaryCls}

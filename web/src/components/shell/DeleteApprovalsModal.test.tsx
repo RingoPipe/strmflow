@@ -484,4 +484,75 @@ describe('DeleteApprovalsModal', () => {
       expect(onRefreshApprovals).toHaveBeenCalledTimes(1);
     });
   });
+
+  it('does not leak job tracking when unmounted or session resets while startApproveBatch is in flight', async () => {
+    resetActiveJobsStore();
+    const user = userEvent.setup();
+    const onTriggerJobPoll = vi.fn();
+
+    let resolveStart!: (value: { started: boolean; job_id: string; message: string }) => void;
+    const pendingStart = new Promise<{ started: boolean; job_id: string; message: string }>(
+      (resolve) => {
+        resolveStart = resolve;
+      }
+    );
+
+    installFetchRouter({
+      'POST /api/approvals/meta-stale/approve/start': () => pendingStart,
+      'GET /api/jobs/active': () => [],
+    });
+
+    const oversizedBatch = makeApproval({
+      id: 'meta-stale',
+      kind: 'oversized_meta',
+      task_name: 'StaleAnime',
+      reason: '发现 1 个超限元数据',
+      delete_strm_paths: [],
+      delete_folder_paths: [],
+      oversized_meta_items: [
+        {
+          item_key: 'f-stale',
+          rel_path: 'Show/stale.mka',
+          dst_path: '/E/StaleAnime/Show/stale.mka',
+          file_size: 120 * 1024 * 1024,
+          limit_mb: 100,
+        },
+      ],
+    });
+
+    const { unmount } = render(
+      <>
+        <ToastViewport />
+        <DeleteApprovalsModal
+          open
+          approvals={[oversizedBatch]}
+          onClose={vi.fn()}
+          onRefreshApprovals={vi.fn().mockResolvedValue(undefined)}
+          onTriggerJobPoll={onTriggerJobPoll}
+        />
+      </>
+    );
+
+    const dialog = await screen.findByRole('dialog', { name: '超大元数据待办 (1)' });
+    await user.click(within(dialog).getByText('Show/stale.mka'));
+    await user.click(within(dialog).getByRole('button', { name: '拉取所选 (1)' }));
+
+    // Simulate logout/401 clearing activeJobsStore and unmounting the modal mid-flight
+    resetActiveJobsStore();
+    unmount();
+
+    resolveStart({
+      started: true,
+      job_id: 'job-stale-session',
+      message: '已启动后台任务',
+    });
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(onTriggerJobPoll).not.toHaveBeenCalled();
+
+    const onCompletedJobs = vi.fn();
+    await pollActiveJobs({ onCompletedJobs });
+    expect(onCompletedJobs).not.toHaveBeenCalled();
+  });
 });

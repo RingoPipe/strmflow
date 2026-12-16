@@ -24,6 +24,7 @@ let activeJobsStateSnapshot: ActiveJobsState = {
 let hasActiveJobsSnapshot = false;
 let jobAnnouncementSnapshot = '';
 
+let sessionEpoch = 0;
 let reqSeq = 0;
 let prevActiveJobsMap = new Map<string, TrackedJobSnapshot>();
 let prevJobsSig = '';
@@ -160,6 +161,10 @@ export function setActiveJobsSnapshot(jobs: ActiveJob[]): string[] {
   return applyJobsSnapshot(jobs);
 }
 
+export function getActiveJobsSessionEpoch(): number {
+  return sessionEpoch;
+}
+
 export function getHasActiveJobs(): boolean {
   return hasActiveJobsSnapshot;
 }
@@ -168,6 +173,7 @@ export function resetActiveJobsStore(): void {
   const hadJobs = activeJobsSnapshot.length > 0 || prevJobsSig !== '';
   const hadAnnouncement = jobAnnouncementSnapshot !== '';
 
+  sessionEpoch += 1;
   reqSeq += 1;
   prevActiveJobsMap = new Map();
   prevJobsSig = '';
