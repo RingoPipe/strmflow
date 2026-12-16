@@ -1,13 +1,71 @@
 use super::media::{
     extract_language_from_text, parse_media_specs, parse_specs_from_text, ParsedMediaSpecs,
 };
+use parking_lot::Mutex;
 use regex::{Regex, RegexBuilder};
 use serde::Serialize;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::Path;
+use std::sync::{Arc, OnceLock};
 
 const MAX_TEMPLATE_LEN: usize = 1024;
 const MAX_COMPILED_REGEX_BYTES: usize = 256 * 1024;
+const TEMPLATE_REGEX_CACHE_CAP: usize = 64;
+
+struct TemplateRegexCache {
+    entries: HashMap<String, Option<Arc<Regex>>>,
+    order: VecDeque<String>,
+    cap: usize,
+}
+
+impl TemplateRegexCache {
+    fn new(cap: usize) -> Self {
+        Self {
+            entries: HashMap::with_capacity(cap),
+            order: VecDeque::with_capacity(cap),
+            cap,
+        }
+    }
+
+    fn get(&mut self, key: &str) -> Option<Option<Arc<Regex>>> {
+        let value = self.entries.get(key)?.clone();
+        self.touch(key);
+        Some(value)
+    }
+
+    fn insert(&mut self, key: String, value: Option<Arc<Regex>>) -> Option<Arc<Regex>> {
+        if self.cap == 0 {
+            return value;
+        }
+        if let Some(existing) = self.entries.get(&key).cloned() {
+            self.touch(&key);
+            return existing;
+        }
+        while self.entries.len() >= self.cap {
+            if let Some(evicted) = self.order.pop_front() {
+                self.entries.remove(&evicted);
+            } else {
+                break;
+            }
+        }
+        self.order.push_back(key.clone());
+        self.entries.insert(key, value.clone());
+        value
+    }
+
+    fn touch(&mut self, key: &str) {
+        if let Some(pos) = self.order.iter().position(|k| k == key) {
+            if let Some(existing) = self.order.remove(pos) {
+                self.order.push_back(existing);
+            }
+        }
+    }
+}
+
+fn template_regex_cache() -> &'static Mutex<TemplateRegexCache> {
+    static CACHE: OnceLock<Mutex<TemplateRegexCache>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(TemplateRegexCache::new(TEMPLATE_REGEX_CACHE_CAP)))
+}
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 pub struct MpTemplateParseResult {
@@ -246,12 +304,8 @@ fn emit_nodes(
     }
 }
 
-fn compile_filename_template(raw: &str) -> Option<Regex> {
-    let filename_tpl = extract_filename_template(raw);
-    if filename_tpl.is_empty() || filename_tpl.len() > MAX_TEMPLATE_LEN {
-        return None;
-    }
-    let nodes = parse_template_nodes(&filename_tpl);
+fn compile_filename_template_uncached(filename_tpl: &str) -> Option<Arc<Regex>> {
+    let nodes = parse_template_nodes(filename_tpl);
     if nodes.is_empty() {
         return None;
     }
@@ -265,6 +319,27 @@ fn compile_filename_template(raw: &str) -> Option<Regex> {
         .size_limit(MAX_COMPILED_REGEX_BYTES)
         .build()
         .ok()
+        .map(Arc::new)
+}
+
+fn compile_filename_template_with_cache(
+    cache: &Mutex<TemplateRegexCache>,
+    raw: &str,
+) -> Option<Arc<Regex>> {
+    let filename_tpl = extract_filename_template(raw);
+    if filename_tpl.is_empty() || filename_tpl.len() > MAX_TEMPLATE_LEN {
+        return None;
+    }
+    if let Some(cached) = cache.lock().get(&filename_tpl) {
+        return cached;
+    }
+    // Compile outside the cache lock so concurrent workers do not block each other.
+    let compiled = compile_filename_template_uncached(&filename_tpl);
+    cache.lock().insert(filename_tpl, compiled)
+}
+
+fn compile_filename_template(raw: &str) -> Option<Arc<Regex>> {
+    compile_filename_template_with_cache(template_regex_cache(), raw)
 }
 
 fn extract_stem(path_or_name: &str) -> &str {
@@ -605,5 +680,87 @@ mod tests {
         // 5. Plain filename without recognizable specs returns None for frontend dedup fallback
         let rec_plain = make_rec("added", "", "extras.mkv");
         assert_eq!(build_activity_release_summary(&rec_plain, "", ""), None);
+    }
+
+    #[test]
+    fn test_compile_filename_template_reuses_cached_arc_handle() {
+        let first = compile_filename_template(P_SERVER_MOVIE_TPL).expect("valid movie template");
+        let second = compile_filename_template(P_SERVER_MOVIE_TPL).expect("cached movie template");
+        assert!(Arc::ptr_eq(&first, &second));
+
+        // Different directory prefix and whitespace normalize to the same cache key.
+        let variant = format!(
+            "  CustomDir/SubDir/{}  ",
+            extract_filename_template(P_SERVER_MOVIE_TPL)
+        );
+        let third = compile_filename_template(&variant).expect("normalized template hit");
+        assert!(Arc::ptr_eq(&first, &third));
+    }
+
+    #[test]
+    fn test_compile_filename_template_caches_negative_results() {
+        let cache = Mutex::new(TemplateRegexCache::new(TEMPLATE_REGEX_CACHE_CAP));
+
+        // Empty AST template produces None and is stored in the cache.
+        assert!(compile_filename_template_with_cache(&cache, "{{}}").is_none());
+        {
+            let guard = cache.lock();
+            assert_eq!(guard.entries.len(), 1);
+            assert!(matches!(guard.entries.get("{{}}"), Some(None)));
+        }
+        assert!(compile_filename_template_with_cache(&cache, "dir/{{}}{{fileExt}}").is_none());
+        assert_eq!(cache.lock().entries.len(), 1);
+
+        // Oversized compiled regex (> 256 KiB) also caches None.
+        let oversized_regex_tpl = "{{audioCodec}}".repeat(40);
+        assert!(oversized_regex_tpl.len() <= MAX_TEMPLATE_LEN);
+        assert!(compile_filename_template_with_cache(&cache, &oversized_regex_tpl).is_none());
+        {
+            let guard = cache.lock();
+            assert_eq!(guard.entries.len(), 2);
+            assert!(matches!(
+                guard.entries.get(&oversized_regex_tpl),
+                Some(None)
+            ));
+        }
+    }
+
+    #[test]
+    fn test_compile_filename_template_evicts_at_64_entry_cap() {
+        let cache = Mutex::new(TemplateRegexCache::new(TEMPLATE_REGEX_CACHE_CAP));
+        let mut handles = Vec::with_capacity(TEMPLATE_REGEX_CACHE_CAP);
+
+        for i in 0..TEMPLATE_REGEX_CACHE_CAP {
+            let tpl = format!("{{{{title}}}} ({}) {{{{videoFormat}}}}{{{{fileExt}}}}", i);
+            let re = compile_filename_template_with_cache(&cache, &tpl).expect("compiled");
+            handles.push((tpl, re));
+        }
+        assert_eq!(cache.lock().entries.len(), TEMPLATE_REGEX_CACHE_CAP);
+        assert_eq!(cache.lock().order.len(), TEMPLATE_REGEX_CACHE_CAP);
+
+        // Access entry 0 so entry 1 becomes the least-recently-used key.
+        let refreshed_0 = compile_filename_template_with_cache(&cache, &handles[0].0)
+            .expect("entry 0 still cached");
+        assert!(Arc::ptr_eq(&handles[0].1, &refreshed_0));
+
+        // Inserting a 65th distinct template evicts entry 1 and keeps the cache capped at 64.
+        let extra_tpl = "{{title}} (extra) {{videoFormat}}{{fileExt}}";
+        assert!(compile_filename_template_with_cache(&cache, extra_tpl).is_some());
+        {
+            let guard = cache.lock();
+            assert_eq!(guard.entries.len(), TEMPLATE_REGEX_CACHE_CAP);
+            assert_eq!(guard.order.len(), TEMPLATE_REGEX_CACHE_CAP);
+            assert!(guard
+                .entries
+                .contains_key(&extract_filename_template(&handles[0].0)));
+            assert!(!guard
+                .entries
+                .contains_key(&extract_filename_template(&handles[1].0)));
+        }
+
+        // Recompiling the evicted entry produces a fresh Arc instance.
+        let recompiled_1 =
+            compile_filename_template_with_cache(&cache, &handles[1].0).expect("recompiled");
+        assert!(!Arc::ptr_eq(&handles[1].1, &recompiled_1));
     }
 }

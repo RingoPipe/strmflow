@@ -69,6 +69,7 @@ interface OAuthStudioModalsActions {
   onCloseAudit: () => void;
   onCloseDirectCleanup: () => void;
   onDirectCleanupCompleted: () => Promise<void>;
+  onRefreshConfig?: () => Promise<void>;
   onRefreshAll: () => Promise<void>;
   notify: NotifyFn;
 }
@@ -103,6 +104,7 @@ export function OAuthStudioModals({ domain, modalState, actions }: OAuthStudioMo
     onCloseAudit,
     onCloseDirectCleanup,
     onDirectCleanupCompleted,
+    onRefreshConfig,
     onRefreshAll,
     notify,
   } = actions;
@@ -179,6 +181,7 @@ export function OAuthStudioModals({ domain, modalState, actions }: OAuthStudioMo
                 onOAuthSessionChange={onAddOAuthSessionChange}
                 onClearOAuthSession={onClearAddOAuthSession}
                 onClose={onCloseAdd}
+                onRefreshConfig={onRefreshConfig}
                 onRefreshAll={onRefreshAll}
                 notify={notify}
               />

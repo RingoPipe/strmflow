@@ -25,7 +25,7 @@ export interface OAuthStudioPanelProps {
   drives: DriveRecord[];
   activeJobs?: ActiveJob[];
   onTriggerJobPoll?: () => void;
-  onSaveConfig: (next: AppConfig) => Promise<void>;
+  onRefreshConfig?: () => Promise<void>;
   onRefreshAll: () => Promise<void>;
   notify: NotifyFn;
 }

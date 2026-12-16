@@ -2356,6 +2356,235 @@ async fn test_approve_pending_batch_confines_meta_paths_and_deserializes_legacy_
 }
 
 #[tokio::test]
+async fn test_full_sync_commit_preserves_concurrent_task_edit_and_does_not_resurrect_deleted() {
+    let tmp = tempfile::TempDir::new().unwrap();
+    let db = Database::open(&tmp.path().join("full_sync_scoped_status.db")).unwrap();
+    let mut cfg = db.load_config().unwrap();
+    cfg.logging.log_save_enabled = false;
+    db.save_config(&cfg).await.unwrap();
+
+    let coord = SyncCoordinator::new(
+        db.clone(),
+        GoogleDriveHub::new("", 5.0).unwrap(),
+        IntegrationDispatcher::new().unwrap(),
+    );
+
+    let drive = DriveRecord {
+        drive_id: "drv_fs_scoped".into(),
+        account_id: "acc_fs_scoped".into(),
+        watch_account_id: String::new(),
+        pool_id: String::new(),
+        pull_concurrency_mode: "auto".into(),
+        pull_concurrency: 0,
+        pull_stream_cap: 0,
+        pull_calibrated_at: None,
+        drive_name: "Movies".into(),
+        remark: String::new(),
+        is_team_drive: true,
+        start_page_token: "1".into(),
+        last_full_sync_at: None,
+        last_inc_sync_at: None,
+        watch_channel_id: String::new(),
+        watch_resource_id: String::new(),
+        watch_expiration: None,
+        total_nodes: 2,
+    };
+    db.upsert_account(&GoogleAccount {
+        id: "acc_fs_scoped".into(),
+        name: "Acc".into(),
+        email: "fs@example.com".into(),
+        auth_type: GoogleAuthType::OAuth,
+        client_id: "cid".into(),
+        client_secret: "csec".into(),
+        refresh_token: "rt".into(),
+        sa_private_key: String::new(),
+        sa_project_id: String::new(),
+        sa_token_uri: String::new(),
+        oauth_scopes: String::new(),
+        qps_limit: None,
+        enabled: true,
+        read_only_lock: false,
+        created_at: Utc::now(),
+    })
+    .await
+    .unwrap();
+    db.upsert_drive(&drive).await.unwrap();
+    db.upsert_node(&CloudNode {
+        drive_id: drive.drive_id.clone(),
+        id: "dir_movies".into(),
+        parent_id: drive.drive_id.clone(),
+        name: "Movies".into(),
+        mime_type: "application/vnd.google-apps.folder".into(),
+        is_dir: true,
+        size: 0,
+        md5_checksum: String::new(),
+        modified_time: 100,
+        trashed: false,
+        shortcut_target_id: String::new(),
+        shortcut_target_mime: String::new(),
+    })
+    .await
+    .unwrap();
+    db.upsert_node(&CloudNode {
+        drive_id: drive.drive_id.clone(),
+        id: "vid_1".into(),
+        parent_id: "dir_movies".into(),
+        name: "Film.mkv".into(),
+        mime_type: "video/x-matroska".into(),
+        is_dir: false,
+        size: 1024,
+        md5_checksum: "abc".into(),
+        modified_time: 100,
+        trashed: false,
+        shortcut_target_id: String::new(),
+        shortcut_target_mime: String::new(),
+    })
+    .await
+    .unwrap();
+
+    let strm_dir_edit = tmp.path().join("strm_edit");
+    std::fs::create_dir_all(&strm_dir_edit).unwrap();
+    let task_edit = SyncTask {
+        id: "task_fs_edit".into(),
+        name: "Before Edit".into(),
+        enabled: true,
+        drive_id: drive.drive_id.clone(),
+        cloud_monitor_path: "/Movies".into(),
+        cloud_monitor_folder_id: "dir_movies".into(),
+        local_mount_root: String::new(),
+        strm_output_dir: strm_dir_edit.to_string_lossy().to_string(),
+        folder_mappings: vec![],
+        mount_check_group_id: String::new(),
+        realtime_webhook_enabled: false,
+        poll_interval_seconds: 300,
+        full_sync_interval_hours: 24,
+        num_threads: 2,
+        meta_download_cap: 2,
+        meta_upload_streams: 1,
+        meta_upload_cap: 1,
+        strm_mode: StrmMode::Cloud,
+        cloud_link_type: CloudLinkType::Custom,
+        cloud_base_url: "https://cdn.example.com".into(),
+        cloud_url_suffix: String::new(),
+        strm_strip_prefix: String::new(),
+        strm_exts: ".mkv".into(),
+        min_video_size_mb: 0,
+        exclude_keywords: String::new(),
+        skip_bdmv_fragments: true,
+        force_overwrite_strm: false,
+        download_missing_meta: false,
+        meta_download_source: MetaDownloadSource::DriveApi,
+        meta_exts: ".nfo".into(),
+        max_meta_size_mb: 100,
+        oversized_meta_approval_enabled: true,
+        conflict_policy: MetaConflictPolicy::KeepLocal,
+        local_only_policy: MetaLocalOnlyPolicy::KeepLocal,
+        upload_meta_whitelist: String::new(),
+        enable_paired_orphan_gc: false,
+        protect_subtitles_on_delete: false,
+        clean_empty_folders: false,
+        direct_folder_delete_fastpath: false,
+        circuit_breaker_enabled: false,
+        max_delete_count: 100,
+        max_delete_ratio: 0.5,
+        last_run_at: None,
+        last_status: String::new(),
+    };
+    db.upsert_task(&task_edit).await.unwrap();
+
+    // Hold drive commit lock so full sync finishes scanning and pauses right before status commit
+    let commit_guard = coord.lock_for_drive(&drive.drive_id).lock_owned().await;
+    let coord_bg = coord.clone();
+    let edit_handle = tokio::spawn(async move {
+        coord_bg
+            .run_task_full_sync_locked(super::super::full_sync::FullSyncLockedReq {
+                task_id: "task_fs_edit",
+                mode: SyncTriggerMode::FullTree,
+                refresh_cloud_tree_first: false,
+                dry_run: false,
+                duplicate_policy: DuplicateStrmPolicy::Skip,
+                mode_override: None,
+                skip_empty_history: false,
+            })
+            .await
+    });
+
+    tokio::time::timeout(Duration::from_secs(3), async {
+        while !coord
+            .list_active_jobs()
+            .iter()
+            .any(|j| j.target_name == "Before Edit")
+        {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("full sync should load task snapshot and register job before blocking on drive lock");
+
+    let mut edited_live = task_edit.clone();
+    edited_live.name = "After Concurrent Edit".into();
+    edited_live.cloud_base_url = "https://updated.example.com".into();
+    db.upsert_task(&edited_live).await.unwrap();
+
+    drop(commit_guard);
+    let edit_stats = edit_handle.await.unwrap().unwrap();
+    assert_eq!(edit_stats.strm_created, 1);
+
+    let live_after_edit = db.get_task("task_fs_edit").await.unwrap().unwrap();
+    assert_eq!(live_after_edit.name, "After Concurrent Edit");
+    assert_eq!(
+        live_after_edit.cloud_base_url,
+        "https://updated.example.com"
+    );
+    assert!(live_after_edit.last_run_at.is_some());
+    assert!(live_after_edit.last_status.contains("+1"));
+
+    // Repeat with task deletion while full sync is paused before commit
+    let strm_dir_del = tmp.path().join("strm_del");
+    std::fs::create_dir_all(&strm_dir_del).unwrap();
+    let mut task_del = task_edit;
+    task_del.id = "task_fs_del".into();
+    task_del.name = "Will Delete".into();
+    task_del.strm_output_dir = strm_dir_del.to_string_lossy().to_string();
+    db.upsert_task(&task_del).await.unwrap();
+
+    let commit_guard_del = coord.lock_for_drive(&drive.drive_id).lock_owned().await;
+    let coord_bg_del = coord.clone();
+    let del_handle = tokio::spawn(async move {
+        coord_bg_del
+            .run_task_full_sync_locked(super::super::full_sync::FullSyncLockedReq {
+                task_id: "task_fs_del",
+                mode: SyncTriggerMode::FullTree,
+                refresh_cloud_tree_first: false,
+                dry_run: false,
+                duplicate_policy: DuplicateStrmPolicy::Skip,
+                mode_override: None,
+                skip_empty_history: false,
+            })
+            .await
+    });
+
+    tokio::time::timeout(Duration::from_secs(3), async {
+        while !coord
+            .list_active_jobs()
+            .iter()
+            .any(|j| j.target_name == "Will Delete")
+        {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("full sync should load task snapshot and register job before blocking on drive lock");
+
+    db.delete_task("task_fs_del").await.unwrap();
+    drop(commit_guard_del);
+    let _ = del_handle.await.unwrap().unwrap();
+    assert!(db.get_task("task_fs_del").await.unwrap().is_none());
+
+    coord.shutdown_log_writer().await;
+}
+
+#[tokio::test]
 async fn test_full_tree_refresh_and_self_heal_reconcile_sibling_tasks_before_advancing_token() {
     use axum::{
         extract::Query,

@@ -30,6 +30,7 @@ export function useAddAccountModal({
   onOAuthSessionChange,
   onClearOAuthSession,
   onClose,
+  onRefreshConfig,
   onRefreshAll,
   notify,
 }: AddAccountModalProps) {
@@ -130,7 +131,7 @@ export function useAddAccountModal({
       syncLiftedSession(submissionDraft, addPerms, nextState, callbackUrlInput);
       window.open(res.url, '_blank', 'noopener,noreferrer');
       notify('info', '已打开 Google 授权窗口');
-      await onRefreshAll();
+      await Promise.all([onRefreshAll(), onRefreshConfig?.()]);
     } catch (e: unknown) {
       notify('error', getErrorMessage(e));
     } finally {
