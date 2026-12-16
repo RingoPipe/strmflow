@@ -1281,14 +1281,15 @@ async fn test_mark_success_clears_cooldown_and_single_account_retries_vs_fast_fa
     let acc = make_acc("single-a1", false);
     let single = vec![acc.clone()];
 
-    // AccountCallGuard::mark_success clears any stale cooldown_until timestamp
-    hub.apply_retry_after_cooldown(&acc.id, Duration::from_secs(120));
+    // AccountCallGuard::mark_success clears an already-expired cooldown_until timestamp
+    hub.apply_retry_after_cooldown(&acc.id, Duration::from_millis(15));
     assert!(hub.account_cooldown_until(&acc.id).is_some());
+    tokio::time::sleep(Duration::from_millis(25)).await;
     let guard = hub.begin_account_call(&acc.id);
     guard.mark_success();
     assert!(
         hub.account_cooldown_until(&acc.id).is_none(),
-        "mark_success must clear stale cooldown_until"
+        "mark_success must clear already-expired cooldown_until"
     );
 
     // Single-account pool retries RateLimited after waiting for bounded cooldown
@@ -1470,4 +1471,96 @@ async fn test_mark_success_clears_cooldown_and_single_account_retries_vs_fast_fa
             label
         );
     }
+}
+
+#[tokio::test]
+async fn test_mark_success_does_not_wipe_newer_active_cooldown() {
+    let hub = GoogleDriveHub::new("", 100.0).unwrap();
+    let acc = make_acc("concurrent-cd-a1", false);
+    let single = vec![acc.clone()];
+
+    // Concurrent in-flight 200 OK must not wipe a newer 429 Retry-After cooldown
+    let req_a_started = Arc::new(tokio::sync::Notify::new());
+    let req_b_cooled = Arc::new(tokio::sync::Notify::new());
+
+    let hub_a = hub.clone();
+    let acc_id_a = acc.id.clone();
+    let started_a = req_a_started.clone();
+    let cooled_a = req_b_cooled.clone();
+    let task_a = tokio::spawn(async move {
+        let guard_a = hub_a.begin_account_call(&acc_id_a);
+        started_a.notify_one();
+        cooled_a.notified().await;
+        guard_a.mark_success();
+    });
+
+    req_a_started.notified().await;
+    let guard_b = hub.begin_account_call(&acc.id);
+    hub.apply_retry_after_cooldown(&acc.id, Duration::from_secs(60));
+    guard_b.mark_error();
+    hub.record_pool_error(
+        &acc.id,
+        "drv1",
+        PoolErrorKind::RateLimited,
+        15,
+        "HTTP 429 rateLimitExceeded",
+    );
+    let active_deadline = hub
+        .account_cooldown_until(&acc.id)
+        .expect("429 Retry-After must set active cooldown_until");
+    req_b_cooled.notify_one();
+    task_a.await.unwrap();
+
+    assert_eq!(
+        hub.account_cooldown_until(&acc.id),
+        Some(active_deadline),
+        "older in-flight 200 OK must not wipe newer active 429 cooldown"
+    );
+    assert!(hub.is_account_cooling(&acc.id));
+    assert!(
+        hub.select_from_pool(
+            "concurrent-cd-pool",
+            PoolScheduleStrategy::Failover,
+            &single,
+            "drv1",
+            &HashSet::new(),
+            false,
+        )
+        .is_none(),
+        "account with active cooldown must remain unselectable after older 200 OK"
+    );
+
+    // Concurrent in-flight 200 OK must not wipe a 3600s DailyQuota cooldown either
+    hub.reset_accounts_health(std::slice::from_ref(&acc.id));
+    let guard_c = hub.begin_account_call(&acc.id);
+    let guard_d = hub.begin_account_call(&acc.id);
+    guard_d.mark_error();
+    hub.record_pool_error(
+        &acc.id,
+        "drv1",
+        PoolErrorKind::DailyQuota,
+        15,
+        "HTTP 403 dailyLimitExceeded",
+    );
+    let daily_deadline = hub
+        .account_cooldown_until(&acc.id)
+        .expect("DailyQuota must set 3600s cooldown");
+    guard_c.mark_success();
+    assert_eq!(
+        hub.account_cooldown_until(&acc.id),
+        Some(daily_deadline),
+        "older in-flight 200 OK must not wipe active DailyQuota cooldown"
+    );
+    assert!(hub.is_account_cooling(&acc.id));
+
+    // Once a cooldown has actually expired, mark_success cleans up the stale timestamp
+    hub.reset_accounts_health(std::slice::from_ref(&acc.id));
+    hub.apply_retry_after_cooldown(&acc.id, Duration::from_millis(20));
+    tokio::time::sleep(Duration::from_millis(35)).await;
+    let guard_e = hub.begin_account_call(&acc.id);
+    guard_e.mark_success();
+    assert!(
+        hub.account_cooldown_until(&acc.id).is_none(),
+        "mark_success must clear expired cooldown_until"
+    );
 }

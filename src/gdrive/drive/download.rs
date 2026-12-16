@@ -1,4 +1,4 @@
-use super::super::GoogleDriveHub;
+use super::super::{GoogleDriveHub, PoolErrorKind};
 use super::{is_retryable_transfer_status, TRANSFER_MAX_RETRIES};
 use crate::models::GoogleAccount;
 use anyhow::{anyhow, bail, Result};
@@ -97,9 +97,12 @@ impl GoogleDriveHub {
                     match self.get_access_token(acc, true).await {
                         Ok(_) => continue,
                         Err(refresh_err) => {
-                            if Self::classify_error(&refresh_err.to_string())
-                                == super::super::PoolErrorKind::AuthDead
-                            {
+                            if matches!(
+                                Self::classify_error(&format!("{:#}", refresh_err)),
+                                PoolErrorKind::AuthDead
+                                    | PoolErrorKind::RateLimited
+                                    | PoolErrorKind::Transient
+                            ) {
                                 return Err(refresh_err);
                             }
                             tracing::warn!(

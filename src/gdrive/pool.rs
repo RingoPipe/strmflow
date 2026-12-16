@@ -26,7 +26,10 @@ impl AccountCallGuard {
         st.inflight = st.inflight.saturating_sub(1);
         st.total_requests += 1;
         st.consecutive_failures = 0;
-        st.cooldown_until = None;
+        let now = Instant::now();
+        if st.cooldown_until.is_some_and(|u| u <= now) {
+            st.cooldown_until = None;
+        }
         st.dead_reason = None;
         st.avg_latency_ms = if st.avg_latency_ms <= 0.1 {
             ms

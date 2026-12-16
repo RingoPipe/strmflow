@@ -1493,3 +1493,193 @@ async fn test_download_file_bytes_401_refresh_retries_and_size_limit() {
         "MAX_DOWNLOAD_FILE_BYTES violation must not be retried"
     );
 }
+
+#[tokio::test]
+async fn test_401_transient_oauth_refresh_failure_does_not_poison_auth_dead() {
+    use axum::extract::State as AxState;
+    use axum::http::StatusCode;
+    use axum::response::IntoResponse;
+    use axum::routing::{get, post};
+
+    #[derive(Clone, Default)]
+    struct RefreshFailState {
+        token_status: Arc<Mutex<StatusCode>>,
+        token_body: Arc<Mutex<String>>,
+    }
+
+    async fn handle_token(AxState(st): AxState<RefreshFailState>) -> impl IntoResponse {
+        let code = *st.token_status.lock();
+        let body = st.token_body.lock().clone();
+        (code, body)
+    }
+
+    async fn handle_401() -> impl IntoResponse {
+        (
+            StatusCode::UNAUTHORIZED,
+            r#"{"error":{"code":401,"message":"Invalid Credentials"}}"#,
+        )
+    }
+
+    let state = RefreshFailState {
+        token_status: Arc::new(Mutex::new(StatusCode::SERVICE_UNAVAILABLE)),
+        token_body: Arc::new(Mutex::new(
+            r#"{"error":"temporarily_unavailable"}"#.to_string(),
+        )),
+    };
+    let router = axum::Router::new()
+        .route("/token", post(handle_token))
+        .route("/drive/v3/files/:id", get(handle_401))
+        .route("/upload/drive/v3/files", post(handle_401))
+        .with_state(state.clone());
+    let base_url = spawn_axum_mock_server(router).await;
+
+    let hub = GoogleDriveHub::new_with_base_urls("", 100.0, &base_url, &base_url).unwrap();
+    hub.set_test_retry_backoff_ms(1);
+    hub.set_test_token_uri_override(format!("{}/token", base_url));
+    hub.set_test_rate_limit_cooldown(Duration::from_secs(60));
+    hub.set_max_pool_cooldown_wait(Duration::from_millis(50));
+
+    let acc_dl = make_sa_account_with_token_uri("oauth-503-dl", true, String::new());
+    let acc_up = make_sa_account_with_token_uri("oauth-503-up", false, String::new());
+
+    // HTTP 503 from OAuth token endpoint must classify as Transient, not AuthDead
+    hub.seed_test_access_token(&acc_dl.id, "stale-tok");
+    let dl_err = hub
+        .download_file_bytes_pooled(
+            std::slice::from_ref(&acc_dl),
+            "pool-oauth-503-dl",
+            crate::models::PoolScheduleStrategy::Failover,
+            10,
+            "drv1",
+            "f1",
+        )
+        .await
+        .expect_err("503 OAuth refresh failure must surface error");
+    assert_eq!(
+        GoogleDriveHub::classify_error(&format!("{:#}", dl_err)),
+        PoolErrorKind::Transient
+    );
+    let dl_snap = hub
+        .get_account_health_snapshots(std::slice::from_ref(&acc_dl))
+        .pop()
+        .unwrap();
+    assert_ne!(dl_snap.status, "dead");
+    assert!(dl_snap.dead_reason.is_none());
+
+    hub.seed_test_access_token(&acc_up.id, "stale-tok");
+    let up_err = hub
+        .upload_metadata_file_pooled(
+            std::slice::from_ref(&acc_up),
+            "pool-oauth-503-up",
+            crate::models::PoolScheduleStrategy::Failover,
+            10,
+            "drv1",
+            "p1",
+            None,
+            "movie.nfo",
+            b"<movie/>",
+        )
+        .await
+        .expect_err("503 OAuth refresh failure must surface error on upload");
+    assert_eq!(
+        GoogleDriveHub::classify_error_for_op(&format!("{:#}", up_err), true),
+        PoolErrorKind::Transient
+    );
+    let up_snap = hub
+        .get_account_health_snapshots(std::slice::from_ref(&acc_up))
+        .pop()
+        .unwrap();
+    assert_ne!(up_snap.status, "dead");
+    assert!(up_snap.dead_reason.is_none());
+
+    // HTTP 429 from OAuth token endpoint must classify as RateLimited, not AuthDead
+    *state.token_status.lock() = StatusCode::TOO_MANY_REQUESTS;
+    *state.token_body.lock() = r#"{"error":"rate_limit_exceeded"}"#.to_string();
+    let acc_rl = make_sa_account_with_token_uri("oauth-429-dl", true, String::new());
+    hub.seed_test_access_token(&acc_rl.id, "stale-tok");
+    let rl_err = hub
+        .download_file_bytes_pooled(
+            std::slice::from_ref(&acc_rl),
+            "pool-oauth-429-dl",
+            crate::models::PoolScheduleStrategy::Failover,
+            10,
+            "drv1",
+            "f1",
+        )
+        .await
+        .expect_err("429 OAuth refresh failure must surface error");
+    assert_eq!(
+        GoogleDriveHub::classify_error(&format!("{:#}", rl_err)),
+        PoolErrorKind::RateLimited
+    );
+    let rl_snap = hub
+        .get_account_health_snapshots(std::slice::from_ref(&acc_rl))
+        .pop()
+        .unwrap();
+    assert_eq!(rl_snap.status, "cooling");
+    assert!(rl_snap.dead_reason.is_none());
+
+    // Transport disconnect on OAuth token endpoint must classify as Transient via error chain
+    let drop_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let drop_addr = drop_listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        while let Ok((stream, _)) = drop_listener.accept().await {
+            drop(stream);
+        }
+    });
+    hub.set_test_token_uri_override(format!("http://{}/token", drop_addr));
+    let acc_net = make_sa_account_with_token_uri("oauth-net-up", false, String::new());
+    hub.seed_test_access_token(&acc_net.id, "stale-tok");
+    let net_err = hub
+        .upload_metadata_file_pooled(
+            std::slice::from_ref(&acc_net),
+            "pool-oauth-net-up",
+            crate::models::PoolScheduleStrategy::Failover,
+            10,
+            "drv1",
+            "p1",
+            None,
+            "movie.nfo",
+            b"<movie/>",
+        )
+        .await
+        .expect_err("transport reset during OAuth refresh must surface error");
+    assert_eq!(
+        GoogleDriveHub::classify_error_for_op(&format!("{:#}", net_err), true),
+        PoolErrorKind::Transient
+    );
+    let net_snap = hub
+        .get_account_health_snapshots(std::slice::from_ref(&acc_net))
+        .pop()
+        .unwrap();
+    assert_ne!(net_snap.status, "dead");
+    assert!(net_snap.dead_reason.is_none());
+
+    // Genuine HTTP 400 invalid_grant from OAuth token endpoint must still mark AuthDead
+    hub.set_test_token_uri_override(format!("{}/token", base_url));
+    *state.token_status.lock() = StatusCode::BAD_REQUEST;
+    *state.token_body.lock() = r#"{"error":"invalid_grant"}"#.to_string();
+    let acc_dead = make_sa_account_with_token_uri("oauth-400-dl", true, String::new());
+    hub.seed_test_access_token(&acc_dead.id, "stale-tok");
+    let dead_err = hub
+        .download_file_bytes_pooled(
+            std::slice::from_ref(&acc_dead),
+            "pool-oauth-400-dl",
+            crate::models::PoolScheduleStrategy::Failover,
+            10,
+            "drv1",
+            "f1",
+        )
+        .await
+        .expect_err("400 OAuth refresh failure must fail");
+    assert_eq!(
+        GoogleDriveHub::classify_error(&format!("{:#}", dead_err)),
+        PoolErrorKind::AuthDead
+    );
+    let dead_snap = hub
+        .get_account_health_snapshots(std::slice::from_ref(&acc_dead))
+        .pop()
+        .unwrap();
+    assert_eq!(dead_snap.status, "dead");
+    assert!(dead_snap.dead_reason.is_some());
+}

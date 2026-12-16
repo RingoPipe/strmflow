@@ -126,8 +126,12 @@ impl GoogleDriveHub {
                 match self.get_access_token(acc, true).await {
                     Ok(_) => continue,
                     Err(refresh_err) => {
-                        if Self::classify_error(&refresh_err.to_string()) == PoolErrorKind::AuthDead
-                        {
+                        if matches!(
+                            Self::classify_error(&format!("{:#}", refresh_err)),
+                            PoolErrorKind::AuthDead
+                                | PoolErrorKind::RateLimited
+                                | PoolErrorKind::Transient
+                        ) {
                             return Err(refresh_err);
                         }
                         tracing::warn!(
