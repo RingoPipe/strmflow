@@ -28,7 +28,8 @@ use super::telegram_fmt::{
     render_generic_telegram_markdown_v2, render_generic_telegram_rich_html,
     render_generic_telegram_rich_markdown, render_sync_telegram_html,
     render_sync_telegram_markdown_v2, render_sync_telegram_rich_html,
-    render_sync_telegram_rich_markdown, render_test_telegram_message, TelegramFormatMode,
+    render_sync_telegram_rich_markdown, render_test_telegram_message, strip_telegram_html,
+    strip_telegram_markdown_v2, TelegramFormatMode,
 };
 use super::wechat::{
     build_wechat_emby_payload, build_wechat_generic_payload, build_wechat_sync_payload,
@@ -665,6 +666,11 @@ pub(super) async fn broadcast_emby_media_notification(
         TelegramFormatMode::Plain => (plain_full.clone(), None),
         _ => (render_emby_telegram_html(tg, card), Some("HTML")),
     };
+    let tg_visible_caption = match tg_parse_mode {
+        Some("HTML") => strip_telegram_html(&tg_caption),
+        Some("MarkdownV2") => strip_telegram_markdown_v2(&tg_caption),
+        _ => tg_caption.clone(),
+    };
     let reply_markup = build_emby_event_inline_keyboard(tg, card);
 
     let tg_eligible = should_dispatch_category(
@@ -677,7 +683,7 @@ pub(super) async fn broadcast_emby_media_notification(
     ) && !tg.bot_token.trim().is_empty()
         && !telegram_effective_chat_id(tg, "emby_event").is_empty()
         && !hit_filter_words(&plain_full, &tg.filter_words)
-        && !hit_filter_words(&tg_caption, &tg.filter_words);
+        && !hit_filter_words(&tg_visible_caption, &tg.filter_words);
 
     let wc = &cfg.wechat;
     let wc_eligible = should_dispatch_category(
@@ -1271,4 +1277,71 @@ pub(super) async fn send_custom_notify(
     }
     drain_and_discard(r, MAX_DRAIN_BYTES).await;
     Ok(format!("{} 推送成功", cm.name))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::{routing::post, Json, Router};
+    use serde_json::json;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Arc;
+
+    #[tokio::test]
+    async fn test_broadcast_emby_filter_words_ignore_html_tags_and_match_visible_text() {
+        let tg_hits = Arc::new(AtomicUsize::new(0));
+        let app = Router::new().route(
+            "/botTEST_TOKEN/sendMessage",
+            post({
+                let hits = Arc::clone(&tg_hits);
+                move || async move {
+                    hits.fetch_add(1, Ordering::SeqCst);
+                    Json(json!({ "ok": true }))
+                }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server_handle = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let dispatcher = IntegrationDispatcher::new()
+            .unwrap()
+            .with_telegram_api_base(format!("http://{}", addr));
+
+        let mut cfg = AppConfig::default();
+        cfg.telegram.enabled = true;
+        cfg.telegram.notify_emby_event = true;
+        cfg.telegram.bot_token = "TEST_TOKEN".to_string();
+        cfg.telegram.chat_id = "12345".to_string();
+        cfg.telegram.parse_mode = "html".to_string();
+        cfg.telegram.use_google_proxy = false;
+        cfg.telegram.filter_words = "code,href".to_string();
+
+        let card = EmbyMediaNotifyCard {
+            media_kind: "movie".to_string(),
+            title: "Spirited Away".to_string(),
+            library_name: "Movies".to_string(),
+            tmdb_id: "129".to_string(),
+            public_link: "https://emby.example.com".to_string(),
+            item_id: "99".to_string(),
+            ..Default::default()
+        };
+
+        let results =
+            broadcast_emby_media_notification(&dispatcher, &cfg, &dispatcher.lan_client, &card)
+                .await;
+        assert_eq!(tg_hits.load(Ordering::SeqCst), 1);
+        assert_eq!(results.len(), 1);
+
+        cfg.telegram.filter_words = "Spirited".to_string();
+        let filtered_results =
+            broadcast_emby_media_notification(&dispatcher, &cfg, &dispatcher.lan_client, &card)
+                .await;
+        assert_eq!(tg_hits.load(Ordering::SeqCst), 1);
+        assert!(filtered_results.is_empty());
+
+        server_handle.abort();
+    }
 }

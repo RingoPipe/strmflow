@@ -39,4 +39,53 @@ describe('ReleaseNotesMarkdown', () => {
     });
     expect(results.violations).toEqual([]);
   });
+
+  it('parses links with balanced parentheses and rejects non-http schemes', () => {
+    const markdown = [
+      'See [Spec](https://example.com/wiki/Foo_(bar)) and [Nested](https://example.com/a_(b_(c))).',
+      '',
+      'Unsafe [Click](javascript:alert(1)) stays plain text.',
+    ].join('\n');
+
+    render(<ReleaseNotesMarkdown markdown={markdown} />);
+
+    const specLink = screen.getByRole('link', { name: 'Spec' });
+    expect(specLink).toHaveAttribute('href', 'https://example.com/wiki/Foo_(bar)');
+    expect(specLink).toHaveAttribute('target', '_blank');
+    expect(specLink).toHaveAttribute('rel', 'noreferrer');
+
+    const nestedLink = screen.getByRole('link', { name: 'Nested' });
+    expect(nestedLink).toHaveAttribute('href', 'https://example.com/a_(b_(c))');
+
+    expect(screen.queryByRole('link', { name: 'Click' })).not.toBeInTheDocument();
+    expect(screen.getByText(/Unsafe \[Click\]\(javascript:alert\(1\)\)/)).toBeInTheDocument();
+  });
+
+  it('renders numbered lines as an ordered list and separates them from paragraphs', () => {
+    const markdown = ['Upgrade steps:', '1. **Backup** config', '2. Run `strmflow --version`'].join(
+      '\n'
+    );
+
+    const { container } = render(<ReleaseNotesMarkdown markdown={markdown} />);
+
+    expect(screen.getByText('Upgrade steps:').tagName).toBe('P');
+    const ol = container.querySelector('ol');
+    expect(ol).not.toBeNull();
+    const items = ol?.querySelectorAll('li') ?? [];
+    expect(items).toHaveLength(2);
+    expect(items[0]).toHaveTextContent('Backup config');
+    expect(items[0].querySelector('strong')).toHaveTextContent('Backup');
+    expect(items[1]).toHaveTextContent('Run strmflow --version');
+    expect(items[1].querySelector('code')).toHaveTextContent('strmflow --version');
+  });
+
+  it('returns null for empty or whitespace-only markdown', () => {
+    const { container: whitespaceContainer } = render(
+      <ReleaseNotesMarkdown markdown={'   \n  '} />
+    );
+    expect(whitespaceContainer).toBeEmptyDOMElement();
+
+    const { container: emptyContainer } = render(<ReleaseNotesMarkdown markdown="" />);
+    expect(emptyContainer).toBeEmptyDOMElement();
+  });
 });
