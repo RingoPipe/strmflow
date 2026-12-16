@@ -116,12 +116,17 @@ export function PopoverMenu({
           loop
           {...(ariaLabel ? { 'aria-label': ariaLabel, 'aria-labelledby': undefined } : {})}
           onOpenAutoFocus={(e) => {
-            const firstItem = contentRef.current?.querySelector<HTMLElement>(
-              '[role="menuitem"]:not([data-disabled]):not([aria-disabled="true"]):not(:disabled), [role="menuitemradio"]:not([data-disabled]):not([aria-disabled="true"]):not(:disabled)'
-            );
-            if (firstItem) {
+            const content = contentRef.current;
+            const targetItem =
+              content?.querySelector<HTMLElement>(
+                '[role="menuitemradio"][aria-checked="true"]:not([data-disabled]):not([aria-disabled="true"]):not(:disabled)'
+              ) ??
+              content?.querySelector<HTMLElement>(
+                '[role="menuitem"]:not([data-disabled]):not([aria-disabled="true"]):not(:disabled), [role="menuitemradio"]:not([data-disabled]):not([aria-disabled="true"]):not(:disabled), [role="menuitemcheckbox"]:not([data-disabled]):not([aria-disabled="true"]):not(:disabled)'
+              );
+            if (targetItem) {
               e.preventDefault();
-              firstItem.focus({ preventScroll: true });
+              targetItem.focus({ preventScroll: true });
             }
           }}
           onCloseAutoFocus={(e) => {
