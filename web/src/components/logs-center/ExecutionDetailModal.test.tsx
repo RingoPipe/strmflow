@@ -91,4 +91,43 @@ describe('ExecutionDetailModal', () => {
     await user.keyboard('{Escape}');
     expect(onClose).toHaveBeenCalledTimes(1);
   });
+
+  it('renders oversized metadata section with MB/GB sizes and warning sample action styling', async () => {
+    render(
+      <ExecutionDetailModal
+        detail={{
+          ts: '2026-01-02T12:00:00Z',
+          st: makeStats({
+            meta_oversize_skipped: 2,
+            oversized_meta_items: [
+              {
+                rel_path: 'Movies/Poster.png',
+                file_size: 80 * 1024 * 1024,
+                limit_mb: 50,
+              },
+              {
+                rel_path: 'Movies/Extra.bif',
+                file_size: 2 * 1024 * 1024 * 1024,
+                limit_mb: 50,
+              },
+            ],
+            sample_actions: ['[跳过超大元数据] Movies/Poster.png'],
+            errors: [],
+          }),
+        }}
+        onClose={vi.fn()}
+      />
+    );
+
+    const dialog = await screen.findByRole('dialog', { name: '执行明细 · Movies Sync' });
+    expect(within(dialog).getByText('已跳过 2 个超大元数据')).toBeInTheDocument();
+    expect(within(dialog).getByText('2 项明细')).toBeInTheDocument();
+    expect(within(dialog).getByText('Movies/Poster.png')).toBeInTheDocument();
+    expect(within(dialog).getByText('80.0 MB > 50 MB')).toBeInTheDocument();
+    expect(within(dialog).getByText('Movies/Extra.bif')).toBeInTheDocument();
+    expect(within(dialog).getByText('2.00 GB > 50 MB')).toBeInTheDocument();
+    expect(within(dialog).getByText('[跳过超大元数据] Movies/Poster.png')).toHaveClass(
+      'text-amber-300'
+    );
+  });
 });
