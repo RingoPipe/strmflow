@@ -540,7 +540,7 @@ test.describe('Workflows panel E2E flows', () => {
     // Add a node via toolbar popover, test undo/redo, then save
     await page.getByRole('button', { name: '添加节点' }).click();
     await page.getByRole('menuitem', { name: 'Emby 强制刷新' }).click();
-    await expect(page.getByText('未保存')).toBeVisible();
+    await expect(page.getByText('未保存', { exact: true })).toBeVisible();
     await expect(canvas.getByRole('button', { name: /节点：Emby 强制刷新/ })).toBeVisible();
 
     const undoBtn = page.getByRole('button', { name: '撤销' });
@@ -553,9 +553,9 @@ test.describe('Workflows panel E2E flows', () => {
     await redoBtn.click();
     await expect(canvas.getByRole('button', { name: /节点：Emby 强制刷新/ })).toBeVisible();
 
-    await page.getByRole('button', { name: '保存' }).click();
+    await page.getByRole('button', { name: '保存', exact: true }).click();
     await expect(page.getByTestId('toast-status-region')).toContainText('工作流已保存');
-    await expect(page.getByText('未保存')).toHaveCount(0);
+    await expect(page.getByText('未保存', { exact: true })).toHaveCount(0);
 
     // Run workflow from toolbar and verify toast + runs panel feedback
     await page.getByRole('button', { name: '立即运行' }).click();
