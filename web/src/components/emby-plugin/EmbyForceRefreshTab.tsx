@@ -123,7 +123,7 @@ export function EmbyForceRefreshTab({
           </button>
         </FormRow>
         {forceLogs.length > 0 && (
-          <div className="mt-2 rounded bg-surface-terminal p-2.5 font-mono text-xs text-emerald-400 space-y-1">
+          <div className="mt-2 rounded-lg border border-border-default bg-surface-terminal p-2.5 font-mono text-xs text-emerald-700 dark:text-emerald-400 space-y-1">
             {forceLogs.map((l, i) => (
               <div key={i}>{l}</div>
             ))}

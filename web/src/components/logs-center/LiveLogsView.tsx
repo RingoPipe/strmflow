@@ -313,7 +313,7 @@ export function LiveLogsView({ notify }: { notify: LogsNotifyFn }) {
         className="flex-1 min-h-[240px] overflow-y-auto rounded-xl border border-border-default bg-surface-terminal p-2.5 sm:p-4 font-mono text-xs"
       >
         {filteredLogs.length === 0 ? (
-          <div className="py-16 text-center text-[#8b95a8]">暂无日志</div>
+          <div className="py-16 text-center text-ink-muted">暂无日志</div>
         ) : (
           <div
             style={{
@@ -337,10 +337,10 @@ export function LiveLogsView({ notify }: { notify: LogsNotifyFn }) {
                     width: '100%',
                     transform: `translateY(${virtualRow.start}px)`,
                   }}
-                  className="flex flex-col sm:flex-row sm:items-start gap-1 sm:gap-2.5 px-2 py-2 sm:py-0.5 rounded-md border-b border-white/[0.045] sm:border-b-0 leading-relaxed text-[#d6dce6] hover:bg-white/[0.035]"
+                  className="flex flex-col sm:flex-row sm:items-start gap-1 sm:gap-2.5 px-2 py-2 sm:py-0.5 rounded-md border-b border-border-subtle sm:border-b-0 leading-relaxed text-slate-700 dark:text-[#d6dce6] hover:bg-black/[0.03] dark:hover:bg-white/[0.035]"
                 >
                   <div className="flex items-center gap-1.5 sm:contents min-w-0">
-                    <span className="shrink-0 text-[11px] sm:text-xs text-slate-400 tabular-nums select-none">
+                    <span className="shrink-0 text-[11px] sm:text-xs text-slate-600 dark:text-slate-400 tabular-nums select-none">
                       {l.formattedTime}
                     </span>
                     <span
@@ -350,11 +350,11 @@ export function LiveLogsView({ notify }: { notify: LogsNotifyFn }) {
                     >
                       [{l.level}]
                     </span>
-                    <span className="truncate sm:shrink-0 text-[11px] sm:text-xs text-[#9db4e6]">
+                    <span className="truncate sm:shrink-0 text-[11px] sm:text-xs text-emerald-700 dark:text-emerald-300">
                       [{l.scope}]
                     </span>
                   </div>
-                  <span className="break-words text-[12.5px] sm:text-xs leading-[1.6] text-[#d6dce6] sm:min-w-0 sm:flex-1">
+                  <span className="break-words [overflow-wrap:anywhere] text-[12.5px] sm:text-xs leading-[1.6] text-slate-800 dark:text-[#d6dce6] sm:min-w-0 sm:flex-1">
                     {l.message}
                   </span>
                 </div>

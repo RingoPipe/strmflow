@@ -160,6 +160,45 @@ interface EmbyWebhookPluginConfig {
   sync_delete_exclude_dirs: string;
 }
 
+export interface MoviePilotConfig {
+  enabled: boolean;
+  host: string;
+  api_key: string;
+  clear_api_key?: boolean;
+  movie_rename_format: string;
+  tv_rename_format: string;
+  enable_recognize_fallback: boolean;
+  timeout_seconds: number;
+}
+
+export interface MoviePilotTestResult {
+  connected: boolean;
+  movie_rename_format: string;
+  tv_rename_format: string;
+  message: string;
+}
+
+export interface ParsedMediaSpecs {
+  resolution: string;
+  source: string;
+  video_codec: string;
+  hdr_range: string;
+  bit_depth: string;
+  audio_codec: string;
+  release_group: string;
+  language: string;
+}
+
+export interface MpTemplateParseResult {
+  matched_by: 'movie_template' | 'tv_template' | 'regex_fallback' | string;
+  specs: ParsedMediaSpecs;
+  title: string;
+  year: string;
+  season_episode: string;
+  quality: string;
+  media_specs: string;
+}
+
 export type WebhookFormat = 'native_json' | 'clouddrive2_compat' | 'custom_template';
 
 export interface OutboundWebhookConfig {
@@ -198,6 +237,9 @@ export interface StrmDefaultsConfig {
   default_upload_whitelist: string;
   default_exclude_keywords: string;
   default_min_video_size_mb: number;
+  default_max_meta_size_mb?: number;
+  default_oversized_meta_approval_enabled?: boolean;
+  default_circuit_breaker_enabled?: boolean;
 }
 
 export interface FileManagerRoot {
@@ -281,6 +323,7 @@ export interface AppConfig {
     fallback_poll_minutes: number;
     block_private_outbound?: boolean;
     outbound_allowlist?: string[];
+    brand_icon?: string;
   };
   google: {
     proxy_url: string;
@@ -299,6 +342,7 @@ export interface AppConfig {
   alist_targets: AlistTarget[];
   emby_servers: EmbyServerConfig[];
   emby_webhook: EmbyWebhookPluginConfig;
+  moviepilot?: MoviePilotConfig;
   outbound_webhooks: OutboundWebhookConfig[];
   strm_defaults?: StrmDefaultsConfig;
   file_manager_roots?: FileManagerRoot[];

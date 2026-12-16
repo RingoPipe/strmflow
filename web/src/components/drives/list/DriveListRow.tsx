@@ -1,10 +1,74 @@
 import { Loader2 } from 'lucide-react';
-import { StatusDot, tableTdCls } from '../../UiPrimitives';
+import { MetaTag, StatusDotLabel, tableTdCls } from '../../UiPrimitives';
 import { DriveAccountCell } from './DriveAccountCell';
 import { formatCursorToken, getDriveTypeLabel, getWatchStatusLabel } from './driveListHelpers';
 import type { DriveRowActionHandlers, DriveRowViewModel } from './driveListTypes';
-import { DriveRowActions } from './DriveRowActions';
+import { DriveRowActionButtons, DriveRowActions } from './DriveRowActions';
 import { DriveSyncProgressCell } from './DriveSyncProgressCell';
+
+export function DriveMobileCard({
+  row,
+  actions,
+}: {
+  row: DriveRowViewModel;
+  actions: DriveRowActionHandlers;
+}) {
+  const { drive, hasWatch, isBusy, busyLabel, carrierMeta } = row;
+  return (
+    <div
+      className={`p-3.5 space-y-2.5 ${isBusy ? 'sf-row-selected' : ''}`}
+      data-testid={`drive-mobile-card-${drive.drive_id}`}
+    >
+      <div className="flex items-start justify-between gap-2">
+        <div className="min-w-0">
+          <div className="flex flex-wrap items-center gap-1.5">
+            <span className="font-semibold text-sm text-ink-primary break-words">
+              {drive.drive_name}
+            </span>
+            <MetaTag>{getDriveTypeLabel(drive.is_team_drive)}</MetaTag>
+            {isBusy && (
+              <MetaTag className="text-ink-success">
+                <Loader2 className="h-2.5 w-2.5 animate-spin" aria-hidden="true" />
+                {busyLabel}
+              </MetaTag>
+            )}
+          </div>
+          <div className="mt-0.5 font-mono text-[11px] text-ink-muted break-all">
+            {drive.drive_id}
+          </div>
+        </div>
+        <DriveRowActionButtons row={row} actions={actions} />
+      </div>
+
+      <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5 text-xs text-ink-secondary">
+        <StatusDotLabel
+          tone={hasWatch ? 'good' : 'neutral'}
+          pulse={hasWatch}
+          label={getWatchStatusLabel(hasWatch)}
+        />
+        <span className="font-mono tabular-nums text-ink-primary">
+          {drive.total_nodes.toLocaleString()} 节点
+        </span>
+        <span className="font-mono text-[11px] text-ink-muted">
+          游标 {formatCursorToken(drive.start_page_token)}
+        </span>
+        {carrierMeta.accountName && (
+          <span className="text-ink-muted truncate max-w-full">{carrierMeta.accountName}</span>
+        )}
+      </div>
+
+      {drive.remark && (
+        <button
+          type="button"
+          onClick={() => actions.onEditDrive(drive)}
+          className="text-xs text-ink-muted hover:text-ink-primary underline-offset-2 hover:underline text-left"
+        >
+          备注：{drive.remark}
+        </button>
+      )}
+    </div>
+  );
+}
 
 export function DriveListRow({
   row,
@@ -19,25 +83,19 @@ export function DriveListRow({
 
   return (
     <tr
-      className={`group/row transition-colors ${
-        isBusy
-          ? 'bg-blue-50/40 dark:bg-blue-950/20 hover:bg-blue-50/70 dark:hover:bg-blue-950/30'
-          : 'hover:bg-slate-50 dark:hover:bg-zinc-800'
+      className={`group/row transition-colors duration-100 ${
+        isBusy ? 'sf-row-selected' : 'hover:bg-surface-subtle/55'
       }`}
     >
-      <td className={`${tableTdCls} whitespace-nowrap`}>
+      <td className={`${tableTdCls} border-b-0 whitespace-nowrap`}>
         <div className="flex items-center gap-2">
-          <span className="font-semibold text-slate-900 dark:text-zinc-100">
-            {drive.drive_name}
-          </span>
-          <span className="rounded bg-slate-100 dark:bg-zinc-800 px-1.5 py-0.5 text-[11px] text-ink-muted">
-            {getDriveTypeLabel(drive.is_team_drive)}
-          </span>
+          <span className="font-semibold text-ink-primary">{drive.drive_name}</span>
+          <MetaTag>{getDriveTypeLabel(drive.is_team_drive)}</MetaTag>
           {isBusy && (
-            <span className="inline-flex items-center gap-1 rounded bg-blue-100 dark:bg-blue-900/70 px-1.5 py-0.5 text-[10px] font-medium text-blue-700 dark:text-blue-200">
-              <Loader2 className="h-2.5 w-2.5 animate-spin" />
+            <MetaTag className="text-ink-success">
+              <Loader2 className="h-2.5 w-2.5 animate-spin" aria-hidden="true" />
               {busyLabel}
-            </span>
+            </MetaTag>
           )}
         </div>
         <div className="mt-0.5 font-mono text-[11px] text-ink-muted">{drive.drive_id}</div>
@@ -50,19 +108,23 @@ export function DriveListRow({
         progress={progress}
         jobsFetchedAt={jobsFetchedAt}
       />
-      <td className={tableTdCls}>
+      <td className={`${tableTdCls} border-b-0`}>
         <div className="flex items-center gap-2">
-          <StatusDot on={hasWatch} label={getWatchStatusLabel(hasWatch)} />
+          <StatusDotLabel
+            tone={hasWatch ? 'good' : 'neutral'}
+            pulse={hasWatch}
+            label={getWatchStatusLabel(hasWatch)}
+          />
           <span className="font-mono text-[11px] text-ink-muted">
             {formatCursorToken(drive.start_page_token)}
           </span>
         </div>
       </td>
-      <td className={`${tableTdCls} text-xs text-ink-muted`}>
+      <td className={`${tableTdCls} border-b-0 text-xs text-ink-muted`}>
         <button
           type="button"
           onClick={() => actions.onEditDrive(drive)}
-          className="hover:text-blue-600 hover:underline"
+          className="hover:text-ink-primary hover:underline"
         >
           {drive.remark || '添加备注'}
         </button>

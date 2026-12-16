@@ -1,8 +1,25 @@
-import { Loader2, Pause, Pencil, Play, Square, Trash2 } from 'lucide-react';
-import { btnDangerCls, btnGhostCls, stickyActionTdCls } from '../../UiPrimitives';
+import {
+  CopyCheck,
+  FolderTree,
+  Loader2,
+  Pause,
+  Pencil,
+  Play,
+  Radio,
+  RefreshCw,
+  Square,
+  Trash2,
+} from 'lucide-react';
+import {
+  RowActionMenu,
+  type RowActionItem,
+  btnDangerCls,
+  btnGhostCls,
+  stickyActionTdCls,
+} from '../../UiPrimitives';
 import type { DriveRowActionHandlers, DriveRowViewModel } from './driveListTypes';
 
-export function DriveRowActions({
+export function DriveRowActionButtons({
   row,
   actions,
 }: {
@@ -11,111 +28,124 @@ export function DriveRowActions({
 }) {
   const { drive, hasWatch, activeJob, pendingJob, isBusy } = row;
 
+  const menuItems: RowActionItem[] = [
+    {
+      key: 'browse',
+      label: '浏览目录树',
+      icon: <FolderTree className="h-3.5 w-3.5" aria-hidden="true" />,
+      onSelect: () => actions.onBrowse(drive),
+    },
+    {
+      key: 'incremental',
+      label: '增量同步',
+      icon: <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />,
+      disabled: isBusy,
+      onSelect: () => {
+        void actions.onIncrementalSync(drive);
+      },
+    },
+    {
+      key: 'watch',
+      label: hasWatch ? '停用 Push 监听' : '注册 Push 监听',
+      icon: <Radio className="h-3.5 w-3.5" aria-hidden="true" />,
+      onSelect: () => {
+        void actions.onToggleWatch(drive, hasWatch);
+      },
+    },
+    {
+      key: 'duplicates',
+      label: '重名检测与整合',
+      icon: <CopyCheck className="h-3.5 w-3.5" aria-hidden="true" />,
+      onSelect: () => actions.onLoadDuplicates(drive.drive_id),
+    },
+    {
+      key: 'edit',
+      label: '编辑网盘',
+      icon: <Pencil className="h-3.5 w-3.5" aria-hidden="true" />,
+      separatorBefore: true,
+      onSelect: () => actions.onEditDrive(drive),
+    },
+    {
+      key: 'delete',
+      label: '移除网盘',
+      icon: <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />,
+      danger: true,
+      disabled: isBusy,
+      onSelect: () => {
+        void actions.onDeleteDrive(drive);
+      },
+    },
+  ];
+
   return (
-    <td
-      className={`${stickyActionTdCls} ${
-        isBusy
-          ? '!bg-blue-50 dark:!bg-blue-950/60 group-hover/row:!bg-blue-50 dark:group-hover/row:!bg-blue-950/70'
-          : ''
-      }`}
-    >
-      <div className="inline-flex items-center gap-1.5">
-        <button type="button" onClick={() => actions.onBrowse(drive)} className={btnGhostCls}>
-          浏览目录
-        </button>
+    <div className="inline-flex items-center justify-center gap-1.5">
+      {activeJob && (activeJob.can_pause || activeJob.can_cancel) ? (
+        <>
+          {activeJob.can_pause && activeJob.state !== 'cancelling' && (
+            <button
+              type="button"
+              onClick={() =>
+                void actions.onControlJob(
+                  activeJob,
+                  activeJob.state === 'paused' ? 'resume' : 'pause'
+                )
+              }
+              className={btnGhostCls}
+            >
+              {activeJob.state === 'paused' ? (
+                <>
+                  <Play className="h-3 w-3 text-ink-success" aria-hidden="true" /> 继续
+                </>
+              ) : (
+                <>
+                  <Pause className="h-3 w-3 text-ink-warning" aria-hidden="true" /> 暂停
+                </>
+              )}
+            </button>
+          )}
+          {activeJob.can_cancel && (
+            <button
+              type="button"
+              disabled={activeJob.state === 'cancelling'}
+              onClick={() => void actions.onControlJob(activeJob, 'cancel')}
+              className={btnDangerCls}
+            >
+              <Square className="h-3 w-3" aria-hidden="true" />
+              {activeJob.state === 'cancelling' ? '停止中' : '停止'}
+            </button>
+          )}
+        </>
+      ) : (
         <button
           type="button"
           disabled={isBusy}
-          onClick={() => void actions.onIncrementalSync(drive)}
+          onClick={() => void actions.onFullTreePull(drive)}
           className={btnGhostCls}
         >
-          增量
+          {pendingJob?.label === '全量拉取目录树' ? (
+            <>
+              <Loader2 className="h-3 w-3 animate-spin" aria-hidden="true" /> 拉取中
+            </>
+          ) : (
+            '全量'
+          )}
         </button>
-        {activeJob && (activeJob.can_pause || activeJob.can_cancel) ? (
-          <>
-            {activeJob.can_pause && activeJob.state !== 'cancelling' && (
-              <button
-                type="button"
-                onClick={() =>
-                  void actions.onControlJob(
-                    activeJob,
-                    activeJob.state === 'paused' ? 'resume' : 'pause'
-                  )
-                }
-                className={btnGhostCls}
-              >
-                {activeJob.state === 'paused' ? (
-                  <>
-                    <Play className="h-3 w-3 text-blue-600" /> 继续
-                  </>
-                ) : (
-                  <>
-                    <Pause className="h-3 w-3 text-amber-600" /> 暂停
-                  </>
-                )}
-              </button>
-            )}
-            {activeJob.can_cancel && (
-              <button
-                type="button"
-                disabled={activeJob.state === 'cancelling'}
-                onClick={() => void actions.onControlJob(activeJob, 'cancel')}
-                className={btnDangerCls}
-              >
-                <Square className="h-3 w-3" />{' '}
-                {activeJob.state === 'cancelling' ? '停止中' : '停止'}
-              </button>
-            )}
-          </>
-        ) : (
-          <button
-            type="button"
-            disabled={isBusy}
-            onClick={() => void actions.onFullTreePull(drive)}
-            className={btnGhostCls}
-          >
-            {pendingJob?.label === '全量拉取目录树' ? (
-              <>
-                <Loader2 className="h-3 w-3 animate-spin" /> 拉取中
-              </>
-            ) : (
-              '全量拉取'
-            )}
-          </button>
-        )}
-        <button
-          type="button"
-          onClick={() => void actions.onToggleWatch(drive, hasWatch)}
-          className={btnGhostCls}
-        >
-          {hasWatch ? '停用Push' : '注册Push'}
-        </button>
-        <button
-          type="button"
-          onClick={() => actions.onLoadDuplicates(drive.drive_id)}
-          className={btnGhostCls}
-        >
-          重名检测
-        </button>
-        <button
-          type="button"
-          title="编辑网盘（换绑账号 / 改名 / 改备注）"
-          onClick={() => actions.onEditDrive(drive)}
-          className={btnGhostCls}
-        >
-          <Pencil className="h-3.5 w-3.5" /> 编辑
-        </button>
-        <button
-          type="button"
-          disabled={isBusy}
-          aria-label={`移除网盘 ${drive.drive_name}`}
-          title="移除网盘"
-          onClick={() => void actions.onDeleteDrive(drive)}
-          className={btnDangerCls}
-        >
-          <Trash2 className="h-3.5 w-3.5" />
-        </button>
-      </div>
+      )}
+      <RowActionMenu ariaLabel={`更多网盘操作：${drive.drive_name}`} items={menuItems} />
+    </div>
+  );
+}
+
+export function DriveRowActions({
+  row,
+  actions,
+}: {
+  row: DriveRowViewModel;
+  actions: DriveRowActionHandlers;
+}) {
+  return (
+    <td className={`${stickyActionTdCls} border-b-0`}>
+      <DriveRowActionButtons row={row} actions={actions} />
     </td>
   );
 }

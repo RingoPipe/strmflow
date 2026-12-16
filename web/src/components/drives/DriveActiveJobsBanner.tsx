@@ -23,10 +23,10 @@ export function DriveActiveJobsBanner({
   }
 
   return (
-    <div className="rounded-xl border border-border-info bg-surface-info p-3.5 space-y-2.5 animate-tab-enter">
+    <div className="rounded-xl border border-border-default bg-surface-subtle/60 p-3.5 space-y-2.5 animate-tab-enter">
       <div className="flex items-center justify-between gap-2 text-xs">
-        <div className="flex items-center gap-2 font-semibold text-ink-info">
-          <Loader2 className="h-3.5 w-3.5 animate-spin text-ink-info" />
+        <div className="flex items-center gap-2 font-semibold text-ink-primary">
+          <Loader2 className="h-3.5 w-3.5 animate-spin text-ink-success" />
           <span>
             网盘同步进行中（
             {
@@ -36,7 +36,9 @@ export function DriveActiveJobsBanner({
             个活跃任务）
           </span>
         </div>
-        <span className="text-[11px] text-ink-info">每页实时刷新 · 完成后自动更新节点数与游标</span>
+        <span className="text-[11px] text-ink-muted">
+          每页实时刷新 · 完成后自动更新节点数与游标
+        </span>
       </div>
 
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-2.5">
@@ -54,9 +56,7 @@ export function DriveActiveJobsBanner({
             <div
               key={job.id}
               className={`rounded-lg border surface-card p-3 space-y-2 transition-colors duration-150 ${
-                isPaused
-                  ? 'border-amber-300/90 dark:border-amber-700/80'
-                  : 'border-blue-200/85 dark:border-blue-800/70'
+                isPaused ? 'border-amber-500/40' : 'border-border-default'
               }`}
             >
               <div className="flex items-center justify-between gap-2 text-xs">
@@ -91,7 +91,7 @@ export function DriveActiveJobsBanner({
                     <button
                       type="button"
                       onClick={() => void controlDriveJob(job, isPaused ? 'resume' : 'pause')}
-                      className="inline-flex items-center gap-1 rounded border border-slate-200 dark:border-zinc-700 bg-slate-50 dark:bg-zinc-800 px-1.5 py-0.5 text-[11px] font-medium text-slate-700 dark:text-zinc-200 hover:border-blue-400 hover:text-blue-600 transition-colors"
+                      className="inline-flex items-center gap-1 rounded border border-border-default bg-surface-subtle px-1.5 py-0.5 text-[11px] font-medium text-ink-secondary hover:border-border-strong hover:text-ink-primary transition-colors"
                     >
                       {isPaused ? (
                         <>
@@ -129,13 +129,13 @@ export function DriveActiveJobsBanner({
                 valueText={pct !== null ? `${pct}% · ${job.phase}` : job.phase}
                 minFillPercent={4}
                 trackClassName={`h-1.5 w-full overflow-hidden rounded-full ${
-                  isPaused ? 'bg-amber-100 dark:bg-zinc-800' : 'bg-blue-100 dark:bg-zinc-800'
+                  isPaused ? 'bg-surface-warning' : 'bg-surface-subtle'
                 }`}
                 fillClassName={`h-full rounded-full transition-all duration-500 ${
-                  isPaused ? 'bg-amber-500 dark:bg-amber-400' : 'bg-blue-600 dark:bg-blue-500'
+                  isPaused ? 'bg-amber-500' : 'bg-emerald-500'
                 }`}
                 indeterminateClassName={`h-full w-2/5 rounded-full ${
-                  isPaused ? 'bg-amber-500/90' : 'bg-blue-500/90 animate-pulse'
+                  isPaused ? 'bg-amber-500/90' : 'bg-emerald-500/85 animate-pulse'
                 }`}
               />
             </div>
@@ -148,15 +148,13 @@ export function DriveActiveJobsBanner({
             return (
               <div
                 key={`pending-${did}`}
-                className="rounded-md border border-blue-200/80 dark:border-blue-800/70 bg-surface-card/95 p-2.5 space-y-1.5"
+                className="rounded-md border border-border-default bg-surface-card p-2.5 space-y-1.5"
               >
                 <div className="flex items-center justify-between gap-2 text-xs">
                   <div className="flex items-center gap-1.5">
-                    <Loader2 className="h-3.5 w-3.5 animate-spin text-blue-600" />
-                    <span className="font-semibold text-slate-900 dark:text-zinc-100">
-                      {drv?.drive_name || did}
-                    </span>
-                    <span className="rounded bg-blue-100 dark:bg-blue-900/70 px-1.5 py-0.5 text-[10px] font-medium text-blue-700 dark:text-blue-200">
+                    <Loader2 className="h-3.5 w-3.5 animate-spin text-ink-success" />
+                    <span className="font-semibold text-ink-primary">{drv?.drive_name || did}</span>
+                    <span className="rounded border border-border-subtle bg-surface-subtle px-1.5 py-0.5 text-[10px] font-medium text-ink-secondary">
                       {info.label}
                     </span>
                   </div>
@@ -166,7 +164,7 @@ export function DriveActiveJobsBanner({
                   label={`${drv?.drive_name || did} ${info.label}进度`}
                   value={null}
                   valueText="启动中"
-                  indeterminateClassName="h-full w-1/4 rounded-full bg-blue-500/80 animate-pulse"
+                  indeterminateClassName="h-full w-1/4 rounded-full bg-emerald-500/80 animate-pulse"
                 />
               </div>
             );

@@ -194,4 +194,48 @@ describe('TaskReportModal', () => {
     await user.click(screen.getByRole('button', { name: '关闭' }));
     expect(onClose).toHaveBeenCalledTimes(1);
   });
+
+  it('renders skipped oversized metadata list and color-coded sample actions', () => {
+    const report = makeReport({
+      meta_oversize_skipped: 2,
+      oversized_meta_items: [
+        {
+          rel_path: 'Anime/ep1.mka',
+          file_size: 150 * 1024 * 1024,
+          limit_mb: 100,
+        },
+        {
+          rel_path: 'Movie/audio.mka',
+          file_size: 1536 * 1024 * 1024,
+          limit_mb: 100,
+        },
+      ],
+      sample_actions: [
+        '[+STRM] Movie/A.strm',
+        '[-STRM] Movie/Old.strm',
+        '[跳过超大元数据] Anime/ep1.mka',
+        '[META] Movie/A.nfo',
+      ],
+    });
+
+    render(
+      <ConfirmProvider>
+        <TaskReportModal
+          report={report}
+          taskForReport={makeTask()}
+          onClose={vi.fn()}
+          onOpenDriveDuplicates={vi.fn()}
+          onRunTask={vi.fn().mockResolvedValue(undefined)}
+        />
+      </ConfirmProvider>
+    );
+
+    expect(screen.getByText(/已跳过 2 个超过单文件体积上限的元数据/)).toBeInTheDocument();
+    expect(screen.getByText('2 项明细')).toBeInTheDocument();
+    expect(screen.getByText('150.0 MB / 上限 100 MB')).toBeInTheDocument();
+    expect(screen.getByText('1.50 GB / 上限 100 MB')).toBeInTheDocument();
+    expect(screen.getByText('[+STRM] Movie/A.strm')).toHaveClass('text-emerald-700');
+    expect(screen.getByText('[-STRM] Movie/Old.strm')).toHaveClass('text-rose-700');
+    expect(screen.getByText('[跳过超大元数据] Anime/ep1.mka')).toHaveClass('text-amber-700');
+  });
 });

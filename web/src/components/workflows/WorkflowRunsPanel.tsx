@@ -41,7 +41,7 @@ export function WorkflowRunsPanel({
             onClick={() => onSelectRun(r.id)}
             className={`w-full text-left rounded-lg border px-2.5 py-2 transition-colors ${
               activeRun?.id === r.id
-                ? 'border-blue-500 bg-blue-50/50 dark:bg-blue-950/30'
+                ? 'border-ink-primary bg-surface-subtle sf-row-selected'
                 : 'border-slate-200 dark:border-zinc-800 hover:border-slate-300'
             }`}
           >
@@ -72,7 +72,7 @@ export function WorkflowRunsPanel({
               key={`${nr.node_id}-${i}`}
               type="button"
               onClick={() => onSelectNode(nr.node_id)}
-              className="w-full text-left rounded-md border border-slate-200/80 dark:border-zinc-800 bg-slate-50/60 dark:bg-surface-canvas/60 p-2 hover:border-blue-400 transition-colors"
+              className="w-full text-left rounded-md border border-border-subtle bg-surface-subtle/50 p-2 hover:border-border-strong transition-colors"
             >
               <div className="flex items-center justify-between gap-2">
                 <span className="font-medium text-slate-800 dark:text-zinc-100">{nr.label}</span>

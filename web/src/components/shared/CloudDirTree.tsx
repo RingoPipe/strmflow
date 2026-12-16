@@ -157,7 +157,7 @@ export function CloudDirTree<TNode extends CloudDirTreeNode>(props: CloudDirTree
                       type="checkbox"
                       checked={checked}
                       onChange={() => onToggleSelect(dir)}
-                      className="h-3.5 w-3.5 rounded border-slate-300 text-blue-600"
+                      className="h-3.5 w-3.5 rounded border-control-border accent-emerald-600 dark:accent-emerald-400"
                     />
                     <Folder className="h-4 w-4 text-amber-500 shrink-0" />
                     <span className="text-[13px] truncate">{dir.name}</span>

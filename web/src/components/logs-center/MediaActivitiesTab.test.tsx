@@ -60,7 +60,10 @@ describe('MediaActivitiesTab', () => {
     );
     expect(screen.getByText('暂无匹配的媒体增删记录')).toBeInTheDocument();
 
-    expect(screen.getByRole('button', { name: '全部动态' })).toHaveClass('bg-blue-600');
+    expect(screen.getByRole('button', { name: '全部动态' })).toHaveAttribute(
+      'aria-pressed',
+      'true'
+    );
     await user.click(screen.getByRole('button', { name: '仅新增/洗版' }));
     expect(onMediaKindFilterChange).toHaveBeenCalledWith('added');
 

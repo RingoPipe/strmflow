@@ -1,5 +1,5 @@
 import type { SyncTask, TaskFolderMapping } from '../../../types';
-import { tableTdCls } from '../../UiPrimitives';
+import { FormattedPath, MetaTag, tableTdCls } from '../../UiPrimitives';
 
 export function TaskMappingsCell({
   task,
@@ -9,28 +9,23 @@ export function TaskMappingsCell({
   mappings: TaskFolderMapping[];
 }) {
   return (
-    <td className={`${tableTdCls} max-w-md`}>
-      <div className="flex flex-wrap gap-1">
+    <td className={`${tableTdCls} border-b-0 max-w-md`}>
+      <div className="flex flex-wrap items-center gap-1.5">
         {mappings.slice(0, 2).map((m, idx) => (
-          <span
-            key={idx}
-            className="inline-flex items-center rounded border border-slate-200 dark:border-zinc-700 bg-slate-50 dark:bg-zinc-800 px-1.5 py-0.5 font-mono text-xs text-slate-700 dark:text-zinc-300 max-w-xs truncate"
-          >
-            {m.cloud_path || '/'}
-            {m.strm_sub_dir ? ` → ${m.strm_sub_dir}` : ''}
+          <span key={idx} className="text-[11.5px] max-w-xs truncate">
+            <FormattedPath path={m.cloud_path || '/'} />
+            {m.strm_sub_dir ? (
+              <span className="font-mono text-ink-muted"> → {m.strm_sub_dir}</span>
+            ) : null}
           </span>
         ))}
-        {mappings.length > 2 && (
-          <span className="rounded bg-surface-info px-1.5 py-0.5 text-xs text-ink-info">
-            +{mappings.length - 2}
-          </span>
-        )}
+        {mappings.length > 2 && <MetaTag>+{mappings.length - 2}</MetaTag>}
       </div>
       <div
         title={task.strm_output_dir}
         className="mt-1 font-mono text-[11px] text-ink-muted truncate max-w-sm"
       >
-        输出: {task.strm_output_dir}
+        → {task.strm_output_dir}
       </div>
     </td>
   );

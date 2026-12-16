@@ -7,7 +7,7 @@
 </p>
 
 <p>
-  <a href="https://github.com/RingoPipe/strmflow/releases"><img src="https://img.shields.io/github/v/release/RingoPipe/strmflow?style=flat-square&color=2563eb" alt="Release" /></a>
+  <a href="https://github.com/RingoPipe/strmflow/releases"><img src="https://img.shields.io/github/v/release/RingoPipe/strmflow?style=flat-square&color=059669" alt="Release" /></a>
   <a href="https://github.com/RingoPipe/strmflow/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/RingoPipe/strmflow/ci.yml?branch=main&style=flat-square&label=CI" alt="CI" /></a>
   <a href="https://github.com/RingoPipe/strmflow/actions/workflows/docker.yml"><img src="https://img.shields.io/github/actions/workflow/status/RingoPipe/strmflow/docker.yml?branch=main&style=flat-square&label=Docker%20amd64%2Farm64" alt="Docker" /></a>
   <img src="https://img.shields.io/badge/Rust-1.100%2B-orange?style=flat-square&logo=rust" alt="Rust" />

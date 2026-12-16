@@ -208,7 +208,10 @@ async fn fallback_router(
             .first_or_octet_stream()
             .essence_str()
             .to_string();
-        let cache_control = if asset_key == "index.html" {
+        let cache_control = if asset_key == "index.html"
+            || asset_key.starts_with("favicon")
+            || asset_key == "apple-touch-icon.png"
+        {
             "no-cache, no-store, must-revalidate"
         } else if asset_key.starts_with("assets/") {
             "public, max-age=31536000, immutable"

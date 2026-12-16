@@ -85,6 +85,47 @@ describe('editAccountHelpers', () => {
       expect(state.qps_limit).toBe('');
       expect(state.email).toBe('');
     });
+
+    it('restores matching reauthSession fields while keeping orig scopes from live account', () => {
+      const acc = makeAccount({
+        id: 'acc-1',
+        oauth_scopes: 'https://www.googleapis.com/auth/drive.readonly',
+      });
+      const restored = createInitialEditingAccountState(acc, '', 'https://app.example.com', '', {
+        accountId: 'acc-1',
+        driveScope: 'readwrite',
+        gcpSaBuilder: true,
+        orgGroupAdmin: false,
+        reauthRedirectUri: 'http://127.0.0.1:53682/',
+        reauthUrl: 'https://accounts.google.com/o/oauth2/auth?state=st-1',
+        reauthState: 'st-1',
+        reauthCallbackInput: '4/raw',
+        showAdvancedReauth: true,
+      });
+      expect(restored.origDriveScope).toBe('readonly');
+      expect(restored.driveScope).toBe('readwrite');
+      expect(restored.gcpSaBuilder).toBe(true);
+      expect(restored.reauthRedirectUri).toBe('http://127.0.0.1:53682/');
+      expect(restored.reauthUrl).toBe('https://accounts.google.com/o/oauth2/auth?state=st-1');
+      expect(restored.reauthState).toBe('st-1');
+      expect(restored.reauthCallbackInput).toBe('4/raw');
+      expect(restored.showAdvancedReauth).toBe(true);
+
+      const ignored = createInitialEditingAccountState(acc, '', 'https://app.example.com', '', {
+        accountId: 'acc-other',
+        driveScope: 'readwrite',
+        gcpSaBuilder: true,
+        orgGroupAdmin: false,
+        reauthRedirectUri: 'http://127.0.0.1:53682/',
+        reauthUrl: 'https://accounts.google.com/o/oauth2/auth?state=st-other',
+        reauthState: 'st-other',
+        reauthCallbackInput: '',
+        showAdvancedReauth: true,
+      });
+      expect(ignored.driveScope).toBe('readonly');
+      expect(ignored.reauthState).toBe('');
+      expect(ignored.showAdvancedReauth).toBe(false);
+    });
   });
 
   describe('hasOAuthPermsChanged', () => {
@@ -127,7 +168,7 @@ describe('editAccountHelpers', () => {
   });
 
   describe('buildSaveAccountPayload', () => {
-    it('maps editing state to saveAccount payload', () => {
+    it('omits read_only_lock when untouched on existing account and includes it when toggled', () => {
       const state = createInitialEditingAccountState(makeAccount(), '', 'http://localhost');
       state.name = '更新后名称';
       state.qps_limit = '8.5';
@@ -143,7 +184,21 @@ describe('editAccountHelpers', () => {
         sa_private_key: '',
         qps_limit: 8.5,
         enabled: false,
-        read_only_lock: true,
+      });
+
+      state.read_only_lock = false;
+      state.readOnlyLockTouched = true;
+      expect(buildSaveAccountPayload(state)).toEqual({
+        id: 'acc-1',
+        name: '更新后名称',
+        auth_type: 'oauth',
+        client_id: 'new-cid',
+        client_secret: '',
+        refresh_token: '',
+        sa_private_key: '',
+        qps_limit: 8.5,
+        enabled: false,
+        read_only_lock: false,
       });
     });
   });
