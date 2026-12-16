@@ -37,9 +37,11 @@ const WECHAT_MSG_TYPES = [
 
 export function WeChatChannelTab({
   value,
+  fieldErrors = {},
   onChange,
 }: {
   value: WeChatConfig;
+  fieldErrors?: Partial<Record<'corpid' | 'agentid', string>>;
   onChange: (next: WeChatConfig) => void;
 }) {
   const [previewTab, setPreviewTab] = useState<'emby' | 'sync'>('emby');
@@ -71,7 +73,7 @@ export function WeChatChannelTab({
           </FormRow>
           {value.mode !== 'webhook_bot' ? (
             <>
-              <FormRow label="CorpID" required>
+              <FormRow label="CorpID" required error={fieldErrors.corpid}>
                 <FieldInput
                   value={value.corpid}
                   onChange={(e) => onChange({ ...value, corpid: e.target.value })}
@@ -85,7 +87,7 @@ export function WeChatChannelTab({
                   placeholder="留空保持不变"
                 />
               </FormRow>
-              <FormRow label="AgentId" required>
+              <FormRow label="AgentId" required error={fieldErrors.agentid}>
                 <FieldInput
                   value={value.agentid}
                   onChange={(e) => onChange({ ...value, agentid: e.target.value })}

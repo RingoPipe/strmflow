@@ -112,14 +112,11 @@ pub(super) async fn run_pooled_meta_downloads(
 
 pub(super) async fn run_pooled_meta_uploads(
     ctx: &SyncTransferContext<'_>,
+    write_pool: &MetaWritePool,
     pending_ups: Vec<MetaUploadItem>,
     out: &mut FmSyncSelectedResp,
 ) {
-    let (w_accts, w_pkey, w_strat, w_cd) = ctx
-        .coord
-        .resolve_drive_write_pool(ctx.drive, ctx.acc, None, false)
-        .await;
-    if w_accts.is_empty() {
+    if write_pool.accounts.is_empty() {
         for item in pending_ups {
             out.failed += 1;
             out.errors.push(format!(
@@ -131,21 +128,15 @@ pub(super) async fn run_pooled_meta_uploads(
     }
     let up_conc = SyncCoordinator::resolve_meta_upload_streams(
         ctx.base_task.meta_upload_streams,
-        w_accts.len(),
+        write_pool.accounts.len(),
         ctx.base_task.meta_upload_cap,
         pending_ups.len(),
     );
-    let write_pool = MetaWritePool {
-        accounts: Arc::new(w_accts),
-        pool_key: w_pkey,
-        strategy: w_strat,
-        cooldown_base_secs: w_cd,
-    };
     let up_outcome = ctx
         .pipeline
         .upload_batch(
             pending_ups,
-            &write_pool,
+            write_pool,
             MetaUploadOptions {
                 concurrency: up_conc,
                 use_resumable: true,

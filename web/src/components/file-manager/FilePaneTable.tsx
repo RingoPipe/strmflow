@@ -1,15 +1,8 @@
 import { useEffect, useMemo, useRef } from 'react';
 import { useVirtualizer } from '@tanstack/react-virtual';
+import { ArrowDown, ArrowUp, ArrowUpDown, FolderPlus, Loader2, RefreshCw } from 'lucide-react';
 import {
-  AlertCircle,
-  ArrowDown,
-  ArrowUp,
-  ArrowUpDown,
-  FolderPlus,
-  Loader2,
-  RefreshCw,
-} from 'lucide-react';
-import {
+  AlertBanner,
   Checkbox,
   ScrollableTable,
   Skeleton,
@@ -255,16 +248,23 @@ export function FilePaneTable({ ctrl }: { ctrl: FilePaneController }) {
                 </div>
               </div>
             ) : error && displayedEntries.length === 0 ? (
-              <div className="py-10 px-4 text-center space-y-2.5">
-                <div className="text-xs text-ink-secondary">目录列表加载失败，请重试。</div>
-                <button
-                  type="button"
-                  onClick={() => void refreshCurrent(false)}
-                  className={btnSecondaryCls}
+              <div className="py-10 px-4">
+                <AlertBanner
+                  variant="danger"
+                  className="mx-auto max-w-md text-left"
+                  action={
+                    <button
+                      type="button"
+                      onClick={() => void refreshCurrent(false)}
+                      className={btnSecondaryCls}
+                    >
+                      <RefreshCw className="h-3.5 w-3.5" />
+                      重新加载
+                    </button>
+                  }
                 >
-                  <RefreshCw className="h-3.5 w-3.5" />
-                  重新加载
-                </button>
+                  目录列表加载失败，请重试。
+                </AlertBanner>
               </div>
             ) : displayedEntries.length === 0 ? (
               <div className="py-12 px-4 text-center text-xs text-ink-muted">
@@ -474,15 +474,11 @@ export function FilePaneTable({ ctrl }: { ctrl: FilePaneController }) {
                 </tr>
               ) : error && displayedEntries.length === 0 ? (
                 <tr>
-                  <td colSpan={compact ? 4 : 5} className="py-12 px-4 text-center">
-                    <div className="mx-auto max-w-md space-y-2.5">
-                      <div className="mx-auto flex h-9 w-9 items-center justify-center rounded-xl bg-surface-danger text-ink-danger">
-                        <AlertCircle className="h-4.5 w-4.5" />
-                      </div>
-                      <div className="text-xs text-slate-600 dark:text-zinc-300">
-                        目录列表加载失败，请检查权限或目录状态后重试。
-                      </div>
-                      <div>
+                  <td colSpan={compact ? 4 : 5} className="py-12 px-4">
+                    <AlertBanner
+                      variant="danger"
+                      className="mx-auto max-w-md text-left"
+                      action={
                         <button
                           type="button"
                           onClick={() => void refreshCurrent(false)}
@@ -491,8 +487,10 @@ export function FilePaneTable({ ctrl }: { ctrl: FilePaneController }) {
                           <RefreshCw className="h-3 w-3" />
                           重新加载
                         </button>
-                      </div>
-                    </div>
+                      }
+                    >
+                      目录列表加载失败，请检查权限或目录状态后重试。
+                    </AlertBanner>
                   </td>
                 </tr>
               ) : displayedEntries.length === 0 ? (
