@@ -9,6 +9,9 @@ use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::watch;
 
+use super::http::{
+    send_measured_deferred, validate_target_url, IntegrationOutcome, IntegrationTarget,
+};
 use super::IntegrationDispatcher;
 
 #[derive(Clone, Debug)]
@@ -493,18 +496,43 @@ pub(super) async fn check_mount_rule_with_policy_and_timeout(
     }
     if !rule.sign_file_url.trim().is_empty() {
         let sign_url = rule.sign_file_url.trim();
-        dispatcher.validate_outbound_url(sign_url)?;
-        let resp = dispatcher
+        validate_target_url(dispatcher, IntegrationTarget::MountProbe, sign_url).inspect_err(
+            |e| {
+                tracing::warn!(
+                    rule = %rule.name,
+                    error = %e,
+                    "Remote mount probe blocked by outbound policy"
+                );
+            },
+        )?;
+        let req = dispatcher
             .lan_client
             .get(sign_url)
-            .timeout(Duration::from_secs(12))
-            .send()
+            .timeout(Duration::from_secs(12));
+        let (resp, mut pending_metric) = send_measured_deferred(IntegrationTarget::MountProbe, req)
             .await
-            .map_err(|e| e.without_url())?;
-        if !resp.status().is_success() && !resp.status().is_redirection() {
-            bail!("远程标志 URL 探活失败 HTTP {}", resp.status());
+            .map_err(|e| {
+                let sanitized = e.without_url();
+                tracing::warn!(
+                    rule = %rule.name,
+                    error = %sanitized,
+                    "Remote mount probe request failed"
+                );
+                sanitized
+            })?;
+        let status = resp.status();
+        if !status.is_success() && !status.is_redirection() {
+            tracing::warn!(
+                rule = %rule.name,
+                status = status.as_u16(),
+                "Remote mount probe returned unhealthy status"
+            );
+            bail!("远程标志 URL 探活失败 HTTP {}", status);
         }
-        checks.push(format!("远程标志 URL 正常 (HTTP {})", resp.status()));
+        if let Some(m) = pending_metric.take() {
+            m.record(IntegrationOutcome::Success);
+        }
+        checks.push(format!("远程标志 URL 正常 (HTTP {})", status));
     }
     if checks.is_empty() {
         bail!("掉盘检测规则 '{}' 未填写标志文件路径或 URL", rule.name);

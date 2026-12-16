@@ -1,4 +1,4 @@
-use super::super::http::{send_measured, IntegrationTarget};
+use super::super::http::{send_measured, send_measured_deferred, IntegrationTarget};
 use super::super::*;
 use axum::{http::StatusCode, routing::get, routing::post, Json, Router};
 use serde_json::json;
@@ -467,4 +467,412 @@ async fn test_deferred_subtitle_recheck_exits_immediately_on_shutdown() {
         0,
         "cancelled deferred subtitle recheck must not query Emby after shutdown"
     );
+}
+
+#[test]
+fn test_integration_target_as_str_includes_new_variants() {
+    assert_eq!(IntegrationTarget::MoviePilot.as_str(), "moviepilot");
+    assert_eq!(IntegrationTarget::WorkflowHttp.as_str(), "workflow_http");
+    assert_eq!(IntegrationTarget::MountProbe.as_str(), "mount_probe");
+}
+
+#[tokio::test]
+async fn test_moviepilot_rename_recognize_and_cover_metrics() {
+    use axum::http::header;
+
+    let handle =
+        crate::metrics::install_prometheus_recorder().expect("install prometheus recorder");
+
+    let app = Router::new()
+        .route(
+            "/ok/api/v1/system/env",
+            get(|| async {
+                Json(json!({
+                    "success": true,
+                    "data": { "MOVIE_RENAME_FORMAT": "{{title}}{{fileExt}}" }
+                }))
+            }),
+        )
+        .route(
+            "/auth/api/v1/system/env",
+            get(|| async { StatusCode::UNAUTHORIZED }),
+        )
+        .route(
+            "/err/api/v1/system/env",
+            get(|| async { StatusCode::INTERNAL_SERVER_ERROR }),
+        )
+        .route(
+            "/false/api/v1/system/env",
+            get(|| async { Json(json!({ "success": false, "message": "rejected" })) }),
+        )
+        .route(
+            "/badjson/api/v1/system/env",
+            get(|| async { (StatusCode::OK, "not-json") }),
+        )
+        .route(
+            "/ok/api/v1/media/recognize",
+            get(|| async {
+                Json(json!({
+                    "meta_info": { "resource_pix": "1080p" },
+                    "media_info": { "tmdb_id": 12345 }
+                }))
+            }),
+        )
+        .route(
+            "/err/api/v1/media/recognize",
+            get(|| async { StatusCode::INTERNAL_SERVER_ERROR }),
+        )
+        .route(
+            "/badjson/api/v1/media/recognize",
+            get(|| async { (StatusCode::OK, "not-json") }),
+        )
+        .route(
+            "/cover-ok.jpg",
+            get(|| async {
+                (
+                    [(header::CONTENT_TYPE, "image/jpeg")],
+                    vec![0xFFu8, 0xD8, 0xFF],
+                )
+            }),
+        )
+        .route(
+            "/cover-bad-type",
+            get(|| async { ([(header::CONTENT_TYPE, "text/html")], "<html>nope</html>") }),
+        )
+        .route(
+            "/cover-empty.jpg",
+            get(|| async { ([(header::CONTENT_TYPE, "image/jpeg")], Vec::<u8>::new()) }),
+        )
+        .route(
+            "/slow",
+            get(|| async {
+                tokio::time::sleep(Duration::from_millis(250)).await;
+                StatusCode::OK
+            }),
+        );
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let _server = AbortOnDrop(tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    }));
+    let base_url = format!("http://{}", addr);
+
+    let snap_before = handle.render();
+    let req_before = |outcome: &str| {
+        parse_metric_value(
+            &snap_before,
+            "strmflow_integration_requests_total",
+            &[("target", "moviepilot"), ("outcome", outcome)],
+        )
+    };
+    let hist_before = |outcome: &str| {
+        parse_metric_value(
+            &snap_before,
+            "strmflow_integration_request_duration_seconds_count",
+            &[("target", "moviepilot"), ("outcome", outcome)],
+        )
+    };
+
+    let ok_before = req_before("success");
+    let ok_hist_before = hist_before("success");
+    let c4xx_before = req_before("http_4xx");
+    let c5xx_before = req_before("http_5xx");
+    let app_err_before = req_before("app_error");
+    let blocked_before = req_before("policy_blocked");
+    let timeout_before = req_before("timeout");
+
+    let dispatcher = IntegrationDispatcher::new().unwrap();
+    let strict_dispatcher = IntegrationDispatcher::new_with_policy(true, &[]).unwrap();
+
+    let mp_cfg = |prefix: &str| MoviePilotConfig {
+        enabled: true,
+        host: format!("{}{}", base_url, prefix),
+        api_key: "secret-mp-key".into(),
+        enable_recognize_fallback: true,
+        timeout_seconds: 5,
+        ..Default::default()
+    };
+
+    dispatcher
+        .test_moviepilot_connection(&mp_cfg("/ok"))
+        .await
+        .unwrap();
+    assert!(dispatcher
+        .test_moviepilot_connection(&mp_cfg("/auth"))
+        .await
+        .is_err());
+    assert!(dispatcher
+        .test_moviepilot_connection(&mp_cfg("/err"))
+        .await
+        .is_err());
+    assert!(dispatcher
+        .test_moviepilot_connection(&mp_cfg("/false"))
+        .await
+        .is_err());
+    assert!(dispatcher
+        .test_moviepilot_connection(&mp_cfg("/badjson"))
+        .await
+        .is_err());
+    assert!(strict_dispatcher
+        .test_moviepilot_connection(&mp_cfg("/ok"))
+        .await
+        .is_err());
+
+    assert!(
+        moviepilot::recognize_media_fallback(&dispatcher, &mp_cfg("/ok"), "Movie.2025.mkv")
+            .await
+            .is_some()
+    );
+    assert!(
+        moviepilot::recognize_media_fallback(&dispatcher, &mp_cfg("/err"), "Movie.Err.mkv")
+            .await
+            .is_none()
+    );
+    assert!(moviepilot::recognize_media_fallback(
+        &dispatcher,
+        &mp_cfg("/badjson"),
+        "Movie.Bad.mkv"
+    )
+    .await
+    .is_none());
+    assert!(moviepilot::recognize_media_fallback(
+        &strict_dispatcher,
+        &mp_cfg("/ok"),
+        "Movie.Blocked.mkv"
+    )
+    .await
+    .is_none());
+
+    assert!(emby_dashboard::fetch_cached_image_url(
+        &dispatcher,
+        &dispatcher.lan_client,
+        IntegrationTarget::MoviePilot,
+        "mp_cover_ok_test",
+        &format!("{}/cover-ok.jpg", base_url),
+    )
+    .await
+    .is_ok());
+    assert!(emby_dashboard::fetch_cached_image_url(
+        &dispatcher,
+        &dispatcher.lan_client,
+        IntegrationTarget::MoviePilot,
+        "mp_cover_bad_type_test",
+        &format!("{}/cover-bad-type", base_url),
+    )
+    .await
+    .is_err());
+    assert!(emby_dashboard::fetch_cached_image_url(
+        &dispatcher,
+        &dispatcher.lan_client,
+        IntegrationTarget::MoviePilot,
+        "mp_cover_empty_test",
+        &format!("{}/cover-empty.jpg", base_url),
+    )
+    .await
+    .is_err());
+
+    let timeout_req = dispatcher
+        .lan_client
+        .get(format!("{}/slow", base_url))
+        .timeout(Duration::from_millis(50));
+    assert!(
+        send_measured_deferred(IntegrationTarget::MoviePilot, timeout_req)
+            .await
+            .unwrap_err()
+            .is_timeout()
+    );
+
+    let snap_after = handle.render();
+    let req_after = |outcome: &str| {
+        parse_metric_value(
+            &snap_after,
+            "strmflow_integration_requests_total",
+            &[("target", "moviepilot"), ("outcome", outcome)],
+        )
+    };
+    let hist_after = |outcome: &str| {
+        parse_metric_value(
+            &snap_after,
+            "strmflow_integration_request_duration_seconds_count",
+            &[("target", "moviepilot"), ("outcome", outcome)],
+        )
+    };
+
+    assert!(req_after("success") - ok_before >= 3.0);
+    assert!(hist_after("success") - ok_hist_before >= 3.0);
+    assert!(req_after("http_4xx") - c4xx_before >= 1.0);
+    assert!(req_after("http_5xx") - c5xx_before >= 2.0);
+    assert!(req_after("app_error") - app_err_before >= 5.0);
+    assert!(req_after("policy_blocked") - blocked_before >= 2.0);
+    assert!(req_after("timeout") - timeout_before >= 1.0);
+}
+
+#[tokio::test]
+async fn test_workflow_http_and_mount_probe_metrics() {
+    let handle =
+        crate::metrics::install_prometheus_recorder().expect("install prometheus recorder");
+
+    let app = Router::new()
+        .route("/ok", get(|| async { StatusCode::OK }))
+        .route("/redirect", get(|| async { StatusCode::FOUND }))
+        .route("/not-found", get(|| async { StatusCode::NOT_FOUND }))
+        .route(
+            "/server-error",
+            get(|| async { StatusCode::INTERNAL_SERVER_ERROR }),
+        )
+        .route(
+            "/slow",
+            get(|| async {
+                tokio::time::sleep(Duration::from_millis(250)).await;
+                StatusCode::OK
+            }),
+        );
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let _server = AbortOnDrop(tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    }));
+    let base_url = format!("http://{}", addr);
+
+    let snap_before = handle.render();
+    let req_before = |target: &str, outcome: &str| {
+        parse_metric_value(
+            &snap_before,
+            "strmflow_integration_requests_total",
+            &[("target", target), ("outcome", outcome)],
+        )
+    };
+    let hist_before = |target: &str, outcome: &str| {
+        parse_metric_value(
+            &snap_before,
+            "strmflow_integration_request_duration_seconds_count",
+            &[("target", target), ("outcome", outcome)],
+        )
+    };
+
+    let wf_ok_before = req_before("workflow_http", "success");
+    let wf_ok_hist_before = hist_before("workflow_http", "success");
+    let wf_4xx_before = req_before("workflow_http", "http_4xx");
+    let wf_5xx_before = req_before("workflow_http", "http_5xx");
+    let wf_timeout_before = req_before("workflow_http", "timeout");
+    let wf_blocked_before = req_before("workflow_http", "policy_blocked");
+
+    let mp_ok_before = req_before("mount_probe", "success");
+    let mp_ok_hist_before = hist_before("mount_probe", "success");
+    let mp_4xx_before = req_before("mount_probe", "http_4xx");
+    let mp_5xx_before = req_before("mount_probe", "http_5xx");
+    let mp_timeout_before = req_before("mount_probe", "timeout");
+    let mp_blocked_before = req_before("mount_probe", "policy_blocked");
+
+    let dispatcher = IntegrationDispatcher::new().unwrap();
+    let strict_dispatcher = IntegrationDispatcher::new_with_policy(true, &[]).unwrap();
+
+    assert_eq!(
+        dispatcher
+            .send_workflow_http_request("GET", &format!("{}/ok", base_url), &[], None)
+            .await
+            .unwrap()
+            .0,
+        StatusCode::OK
+    );
+    assert_eq!(
+        dispatcher
+            .send_workflow_http_request("GET", &format!("{}/not-found", base_url), &[], None)
+            .await
+            .unwrap()
+            .0,
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        dispatcher
+            .send_workflow_http_request("GET", &format!("{}/server-error", base_url), &[], None)
+            .await
+            .unwrap()
+            .0,
+        StatusCode::INTERNAL_SERVER_ERROR
+    );
+    assert!(strict_dispatcher
+        .send_workflow_http_request("GET", &format!("{}/ok", base_url), &[], None)
+        .await
+        .is_err());
+    let wf_timeout_req = dispatcher
+        .lan_client
+        .get(format!("{}/slow", base_url))
+        .timeout(Duration::from_millis(50));
+    assert!(
+        send_measured(IntegrationTarget::WorkflowHttp, wf_timeout_req)
+            .await
+            .unwrap_err()
+            .is_timeout()
+    );
+
+    let make_rule = |path: &str| CloudStatusRule {
+        id: format!("r-{}", path),
+        name: format!("Rule-{}", path),
+        enabled: true,
+        sign_file: String::new(),
+        sign_file_url: format!("{}{}", base_url, path),
+    };
+    dispatcher
+        .check_mount_rule(&make_rule("/ok"))
+        .await
+        .unwrap();
+    dispatcher
+        .check_mount_rule(&make_rule("/redirect"))
+        .await
+        .unwrap();
+    assert!(dispatcher
+        .check_mount_rule(&make_rule("/not-found"))
+        .await
+        .is_err());
+    assert!(dispatcher
+        .check_mount_rule(&make_rule("/server-error"))
+        .await
+        .is_err());
+    assert!(strict_dispatcher
+        .check_mount_rule(&make_rule("/ok"))
+        .await
+        .is_err());
+    let probe_timeout_req = dispatcher
+        .lan_client
+        .get(format!("{}/slow", base_url))
+        .timeout(Duration::from_millis(50));
+    assert!(
+        send_measured_deferred(IntegrationTarget::MountProbe, probe_timeout_req)
+            .await
+            .unwrap_err()
+            .is_timeout()
+    );
+
+    let snap_after = handle.render();
+    let req_after = |target: &str, outcome: &str| {
+        parse_metric_value(
+            &snap_after,
+            "strmflow_integration_requests_total",
+            &[("target", target), ("outcome", outcome)],
+        )
+    };
+    let hist_after = |target: &str, outcome: &str| {
+        parse_metric_value(
+            &snap_after,
+            "strmflow_integration_request_duration_seconds_count",
+            &[("target", target), ("outcome", outcome)],
+        )
+    };
+
+    assert!(req_after("workflow_http", "success") - wf_ok_before >= 1.0);
+    assert!(hist_after("workflow_http", "success") - wf_ok_hist_before >= 1.0);
+    assert!(req_after("workflow_http", "http_4xx") - wf_4xx_before >= 1.0);
+    assert!(req_after("workflow_http", "http_5xx") - wf_5xx_before >= 1.0);
+    assert!(req_after("workflow_http", "timeout") - wf_timeout_before >= 1.0);
+    assert!(req_after("workflow_http", "policy_blocked") - wf_blocked_before >= 1.0);
+
+    assert!(req_after("mount_probe", "success") - mp_ok_before >= 2.0);
+    assert!(hist_after("mount_probe", "success") - mp_ok_hist_before >= 2.0);
+    assert!(req_after("mount_probe", "http_4xx") - mp_4xx_before >= 1.0);
+    assert!(req_after("mount_probe", "http_5xx") - mp_5xx_before >= 1.0);
+    assert!(req_after("mount_probe", "timeout") - mp_timeout_before >= 1.0);
+    assert!(req_after("mount_probe", "policy_blocked") - mp_blocked_before >= 1.0);
 }

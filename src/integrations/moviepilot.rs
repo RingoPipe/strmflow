@@ -1,3 +1,6 @@
+use super::http::{
+    send_measured_deferred, validate_target_url, IntegrationOutcome, IntegrationTarget,
+};
 use super::IntegrationDispatcher;
 use crate::models::{parse_specs_from_text, MoviePilotConfig, ParsedMediaSpecs};
 use anyhow::{anyhow, bail, Result};
@@ -76,7 +79,12 @@ pub(super) async fn fetch_rename_formats(
 ) -> Result<MoviePilotTestResult> {
     let base = normalized_base_url(&cfg.host)?;
     let url = format!("{}/api/v1/system/env", base);
-    dispatcher.validate_outbound_url(&url)?;
+    validate_target_url(dispatcher, IntegrationTarget::MoviePilot, &url).inspect_err(|e| {
+        tracing::warn!(
+            error = %e,
+            "MoviePilot rename formats request blocked by outbound policy"
+        );
+    })?;
 
     let timeout = Duration::from_secs(cfg.timeout_seconds.clamp(3, 15));
     let mut req = dispatcher
@@ -88,19 +96,33 @@ pub(super) async fn fetch_rename_formats(
         req = req.header("X-API-KEY", cfg.api_key.trim());
     }
 
-    let resp = req
-        .send()
+    let (resp, mut pending_metric) = send_measured_deferred(IntegrationTarget::MoviePilot, req)
         .await
-        .map_err(|e| anyhow!("连接 MoviePilot 失败：{}", e.without_url()))?;
+        .map_err(|e| {
+            let sanitized = e.without_url();
+            tracing::warn!(
+                error = %sanitized,
+                "MoviePilot rename formats request failed"
+            );
+            anyhow!("连接 MoviePilot 失败：{}", sanitized)
+        })?;
     let status = resp.status();
     let body = resp.text().await.unwrap_or_default();
     if status == reqwest::StatusCode::UNAUTHORIZED || status == reqwest::StatusCode::FORBIDDEN {
+        tracing::warn!(
+            status = status.as_u16(),
+            "MoviePilot rename formats authentication failed"
+        );
         bail!(
             "MoviePilot 鉴权失败 (HTTP {})，请检查 API Key (API_TOKEN)",
             status.as_u16()
         );
     }
     if !status.is_success() {
+        tracing::warn!(
+            status = status.as_u16(),
+            "MoviePilot rename formats returned non-success status"
+        );
         bail!(
             "MoviePilot 返回异常状态 HTTP {}：{}",
             status.as_u16(),
@@ -108,14 +130,37 @@ pub(super) async fn fetch_rename_formats(
         );
     }
 
-    let json: Value =
-        serde_json::from_str(&body).map_err(|e| anyhow!("解析 MoviePilot 响应失败：{}", e))?;
+    let json: Value = match serde_json::from_str(&body) {
+        Ok(val) => val,
+        Err(e) => {
+            if let Some(m) = pending_metric.take() {
+                m.record(IntegrationOutcome::AppError);
+            }
+            tracing::warn!(
+                status = status.as_u16(),
+                error = %e,
+                "MoviePilot rename formats returned invalid JSON"
+            );
+            return Err(anyhow!("解析 MoviePilot 响应失败：{}", e));
+        }
+    };
     if json.get("success").and_then(|v| v.as_bool()) == Some(false) {
+        if let Some(m) = pending_metric.take() {
+            m.record(IntegrationOutcome::AppError);
+        }
         let msg = json
             .get("message")
             .and_then(|v| v.as_str())
             .unwrap_or("接口返回失败");
+        tracing::warn!(
+            status = status.as_u16(),
+            reason = %msg,
+            "MoviePilot rename formats API returned success=false"
+        );
         bail!("MoviePilot 接口拒绝：{}", msg);
+    }
+    if let Some(m) = pending_metric.take() {
+        m.record(IntegrationOutcome::Success);
     }
 
     let movie_fmt = extract_env_string(&json, "MOVIE_RENAME_FORMAT");
@@ -286,7 +331,11 @@ pub(crate) async fn recognize_media_fallback(
     let base = normalized_base_url(&cfg.host).ok()?;
     let encoded = url::form_urlencoded::byte_serialize(query_title.as_bytes()).collect::<String>();
     let url = format!("{}/api/v1/media/recognize?title={}", base, encoded);
-    if dispatcher.validate_outbound_url(&url).is_err() {
+    if let Err(e) = validate_target_url(dispatcher, IntegrationTarget::MoviePilot, &url) {
+        tracing::warn!(
+            error = %e,
+            "MoviePilot recognize fallback blocked by outbound policy"
+        );
         return None;
     }
 
@@ -320,25 +369,58 @@ pub(crate) async fn recognize_media_fallback(
         req = req.header("X-API-KEY", cfg.api_key.trim());
     }
 
-    let resp = match req.send().await {
-        Ok(r) if r.status().is_success() => r,
-        Ok(r) => {
-            tracing::debug!(
-                status = r.status().as_u16(),
-                "MoviePilot recognize fallback returned non-success status"
-            );
-            return None;
-        }
+    let (resp, mut pending_metric) =
+        match send_measured_deferred(IntegrationTarget::MoviePilot, req).await {
+            Ok((r, pending)) if r.status().is_success() => (r, pending),
+            Ok((r, _)) => {
+                tracing::warn!(
+                    status = r.status().as_u16(),
+                    "MoviePilot recognize fallback returned non-success status"
+                );
+                return None;
+            }
+            Err(e) => {
+                tracing::warn!(
+                    error = %e.without_url(),
+                    "MoviePilot recognize fallback request failed, degrading gracefully"
+                );
+                return None;
+            }
+        };
+
+    let status = resp.status();
+    let json = match resp.json::<Value>().await {
+        Ok(val) => val,
         Err(e) => {
-            tracing::debug!(
+            if let Some(m) = pending_metric.take() {
+                m.record(IntegrationOutcome::AppError);
+            }
+            tracing::warn!(
+                status = status.as_u16(),
                 error = %e.without_url(),
-                "MoviePilot recognize fallback request failed, degrading gracefully"
+                "MoviePilot recognize fallback returned invalid JSON"
             );
             return None;
         }
     };
-
-    let json = resp.json::<Value>().await.ok()?;
+    if json.get("success").and_then(|v| v.as_bool()) == Some(false) {
+        if let Some(m) = pending_metric.take() {
+            m.record(IntegrationOutcome::AppError);
+        }
+        let reason = json
+            .get("message")
+            .and_then(|v| v.as_str())
+            .unwrap_or("unknown");
+        tracing::warn!(
+            status = status.as_u16(),
+            reason = %reason,
+            "MoviePilot recognize fallback API returned success=false"
+        );
+        return None;
+    }
+    if let Some(m) = pending_metric.take() {
+        m.record(IntegrationOutcome::Success);
+    }
     let parsed = parse_recognize_payload(&json)?;
     write_cached_moviepilot_recognize(dispatcher, cache_key, parsed.clone());
     Some(parsed)

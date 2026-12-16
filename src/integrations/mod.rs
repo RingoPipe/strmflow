@@ -258,7 +258,15 @@ impl IntegrationDispatcher {
         headers: &[(&str, &str)],
         body: Option<String>,
     ) -> Result<(reqwest::StatusCode, String)> {
-        self.validate_outbound_url(url)?;
+        http::validate_target_url(self, http::IntegrationTarget::WorkflowHttp, url).inspect_err(
+            |e| {
+                tracing::warn!(
+                    method = %method,
+                    error = %e,
+                    "Workflow HTTP request blocked by outbound policy"
+                );
+            },
+        )?;
         let mut req = match method {
             "GET" => self.lan_client.get(url),
             "PUT" => self.lan_client.put(url),
@@ -273,7 +281,17 @@ impl IntegrationDispatcher {
                 req = req.header("Content-Type", "application/json").body(b);
             }
         }
-        let resp = req.send().await.map_err(|e| e.without_url())?;
+        let resp = http::send_measured(http::IntegrationTarget::WorkflowHttp, req)
+            .await
+            .map_err(|e| {
+                let sanitized = e.without_url();
+                tracing::warn!(
+                    method = %method,
+                    error = %sanitized,
+                    "Workflow HTTP request failed"
+                );
+                sanitized
+            })?;
         let status = resp.status();
         let text = resp.text().await.unwrap_or_default();
         Ok((status, text))
