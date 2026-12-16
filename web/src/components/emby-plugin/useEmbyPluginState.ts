@@ -1,5 +1,10 @@
-import { useState } from 'react';
-import type { EmbyServerConfig, EmbyTestResult } from '../../types';
+import { useMemo, useState } from 'react';
+import type {
+  EmbyServerConfig,
+  EmbyTestResult,
+  MoviePilotConfig,
+  MpTemplateParseResult,
+} from '../../types';
 import { integrationsApi } from '../../api/integrations';
 import { useConfigArrayModal } from '../../hooks/useConfigArrayModal';
 import { useConfigDraft } from '../../hooks/useConfigDraft';
@@ -16,6 +21,16 @@ import {
   validateEmbyServerFields,
   validateForceRefreshPath,
 } from './embyPluginHelpers';
+
+const DEFAULT_MOVIEPILOT_CONFIG: MoviePilotConfig = {
+  enabled: false,
+  host: '',
+  api_key: '',
+  movie_rename_format: '',
+  tv_rename_format: '',
+  enable_recognize_fallback: false,
+  timeout_seconds: 3,
+};
 
 export function useEmbyPluginState({
   config,
@@ -63,7 +78,24 @@ export function useEmbyPluginState({
   } = useConfigDraft(config.emby_webhook);
   const [savingWebhook, setSavingWebhook] = useState(false);
 
-  useUnsavedChangesGuard(isDirty, { label: '媒体服务器' });
+  const normalizedMp = useMemo<MoviePilotConfig>(
+    () => ({ ...DEFAULT_MOVIEPILOT_CONFIG, ...(config.moviepilot ?? {}) }),
+    [config.moviepilot]
+  );
+  const {
+    draft: mpCfg,
+    setDraft: setMpCfg,
+    isDirty: isMpDirty,
+    reset: resetMpDraft,
+    runSave: runSaveMp,
+  } = useConfigDraft(normalizedMp);
+  const [savingMp, setSavingMp] = useState(false);
+  const [testingMp, setTestingMp] = useState(false);
+  const [syncingMp, setSyncingMp] = useState(false);
+  const [testingParse, setTestingParse] = useState(false);
+  const [parseResult, setParseResult] = useState<MpTemplateParseResult | null>(null);
+
+  useUnsavedChangesGuard(isDirty || isMpDirty, { label: '媒体服务器' });
 
   const openAddServer = () => {
     setTestInfo(null);
@@ -189,6 +221,66 @@ export function useEmbyPluginState({
     });
   };
 
+  const saveMpConfig = async () => {
+    setSavingMp(true);
+    try {
+      await runSaveMp(() => onSaveConfig({ ...config, moviepilot: mpCfg }));
+      notify('success', '识别模板与 MoviePilot 配置已保存');
+    } catch (e: unknown) {
+      notify('error', getErrorMessage(e));
+    } finally {
+      setSavingMp(false);
+    }
+  };
+
+  const testMpConnection = async () => {
+    setTestingMp(true);
+    try {
+      const res = await integrationsApi.testMoviePilot(mpCfg);
+      notify('success', res.message);
+    } catch (e: unknown) {
+      notify('error', getErrorMessage(e));
+    } finally {
+      setTestingMp(false);
+    }
+  };
+
+  const syncMpTemplates = async () => {
+    setSyncingMp(true);
+    try {
+      const res = await integrationsApi.syncMoviePilotTemplates(mpCfg);
+      if (res.movie_rename_format || res.tv_rename_format) {
+        setMpCfg({
+          ...mpCfg,
+          movie_rename_format: res.movie_rename_format || mpCfg.movie_rename_format,
+          tv_rename_format: res.tv_rename_format || mpCfg.tv_rename_format,
+        });
+      }
+      notify('success', `${res.message}（请点击保存使其生效）`);
+    } catch (e: unknown) {
+      notify('error', getErrorMessage(e));
+    } finally {
+      setSyncingMp(false);
+    }
+  };
+
+  const testMpParse = async (sample: string, mediaKind: string) => {
+    setTestingParse(true);
+    try {
+      const res = await integrationsApi.testMoviePilotParse({
+        sample,
+        media_kind: mediaKind,
+        movie_rename_format: mpCfg.movie_rename_format,
+        tv_rename_format: mpCfg.tv_rename_format,
+      });
+      setParseResult(res);
+    } catch (e: unknown) {
+      notify('error', getErrorMessage(e));
+    } finally {
+      setTestingParse(false);
+    }
+  };
+
   const webhookUrlInfo = buildEmbyWebhookUrl(
     config.server.public_url,
     window.location.origin,
@@ -236,5 +328,18 @@ export function useEmbyPluginState({
     resetWebhookDraft,
     saveWebhookConfig,
     resetWebhookSecret,
+    mpCfg,
+    setMpCfg,
+    isMpDirty,
+    savingMp,
+    resetMpDraft,
+    saveMpConfig,
+    testingMp,
+    syncingMp,
+    testingParse,
+    parseResult,
+    testMpConnection,
+    syncMpTemplates,
+    testMpParse,
   };
 }

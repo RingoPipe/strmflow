@@ -19,7 +19,7 @@ import {
 } from '../../UiPrimitives';
 import type { DriveRowActionHandlers, DriveRowViewModel } from './driveListTypes';
 
-export function DriveRowActions({
+export function DriveRowActionButtons({
   row,
   actions,
 }: {
@@ -36,17 +36,12 @@ export function DriveRowActions({
       onSelect: () => actions.onBrowse(drive),
     },
     {
-      key: 'full-pull',
-      label: pendingJob?.label === '全量拉取目录树' ? '全量拉取中...' : '全量拉取目录树',
-      icon:
-        pendingJob?.label === '全量拉取目录树' ? (
-          <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
-        ) : (
-          <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
-        ),
+      key: 'incremental',
+      label: '增量同步',
+      icon: <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />,
       disabled: isBusy,
       onSelect: () => {
-        void actions.onFullTreePull(drive);
+        void actions.onIncrementalSync(drive);
       },
     },
     {
@@ -83,56 +78,74 @@ export function DriveRowActions({
   ];
 
   return (
+    <div className="inline-flex items-center justify-center gap-1.5">
+      {activeJob && (activeJob.can_pause || activeJob.can_cancel) ? (
+        <>
+          {activeJob.can_pause && activeJob.state !== 'cancelling' && (
+            <button
+              type="button"
+              onClick={() =>
+                void actions.onControlJob(
+                  activeJob,
+                  activeJob.state === 'paused' ? 'resume' : 'pause'
+                )
+              }
+              className={btnGhostCls}
+            >
+              {activeJob.state === 'paused' ? (
+                <>
+                  <Play className="h-3 w-3 text-ink-success" aria-hidden="true" /> 继续
+                </>
+              ) : (
+                <>
+                  <Pause className="h-3 w-3 text-ink-warning" aria-hidden="true" /> 暂停
+                </>
+              )}
+            </button>
+          )}
+          {activeJob.can_cancel && (
+            <button
+              type="button"
+              disabled={activeJob.state === 'cancelling'}
+              onClick={() => void actions.onControlJob(activeJob, 'cancel')}
+              className={btnDangerCls}
+            >
+              <Square className="h-3 w-3" aria-hidden="true" />
+              {activeJob.state === 'cancelling' ? '停止中' : '停止'}
+            </button>
+          )}
+        </>
+      ) : (
+        <button
+          type="button"
+          disabled={isBusy}
+          onClick={() => void actions.onFullTreePull(drive)}
+          className={btnGhostCls}
+        >
+          {pendingJob?.label === '全量拉取目录树' ? (
+            <>
+              <Loader2 className="h-3 w-3 animate-spin" aria-hidden="true" /> 拉取中
+            </>
+          ) : (
+            '全量'
+          )}
+        </button>
+      )}
+      <RowActionMenu ariaLabel={`更多网盘操作：${drive.drive_name}`} items={menuItems} />
+    </div>
+  );
+}
+
+export function DriveRowActions({
+  row,
+  actions,
+}: {
+  row: DriveRowViewModel;
+  actions: DriveRowActionHandlers;
+}) {
+  return (
     <td className={`${stickyActionTdCls} border-b-0`}>
-      <div className="inline-flex items-center justify-center gap-1.5">
-        {activeJob && (activeJob.can_pause || activeJob.can_cancel) ? (
-          <>
-            {activeJob.can_pause && activeJob.state !== 'cancelling' && (
-              <button
-                type="button"
-                onClick={() =>
-                  void actions.onControlJob(
-                    activeJob,
-                    activeJob.state === 'paused' ? 'resume' : 'pause'
-                  )
-                }
-                className={btnGhostCls}
-              >
-                {activeJob.state === 'paused' ? (
-                  <>
-                    <Play className="h-3 w-3 text-ink-success" aria-hidden="true" /> 继续
-                  </>
-                ) : (
-                  <>
-                    <Pause className="h-3 w-3 text-ink-warning" aria-hidden="true" /> 暂停
-                  </>
-                )}
-              </button>
-            )}
-            {activeJob.can_cancel && (
-              <button
-                type="button"
-                disabled={activeJob.state === 'cancelling'}
-                onClick={() => void actions.onControlJob(activeJob, 'cancel')}
-                className={btnDangerCls}
-              >
-                <Square className="h-3 w-3" aria-hidden="true" />
-                {activeJob.state === 'cancelling' ? '停止中' : '停止'}
-              </button>
-            )}
-          </>
-        ) : (
-          <button
-            type="button"
-            disabled={isBusy}
-            onClick={() => void actions.onIncrementalSync(drive)}
-            className={btnGhostCls}
-          >
-            增量
-          </button>
-        )}
-        <RowActionMenu ariaLabel={`更多网盘操作：${drive.drive_name}`} items={menuItems} />
-      </div>
+      <DriveRowActionButtons row={row} actions={actions} />
     </td>
   );
 }

@@ -19,7 +19,7 @@ export function SaProvisionReceipt({
             耗时 {(report.duration_ms / 1000).toFixed(1)}s
           </span>
           {report.cancelled && (
-            <span className="rounded-full bg-amber-100 text-amber-800 px-2 py-0.5 text-[11px]">
+            <span className="rounded-full bg-surface-warning text-ink-warning px-2 py-0.5 text-[11px]">
               已手动停止
             </span>
           )}

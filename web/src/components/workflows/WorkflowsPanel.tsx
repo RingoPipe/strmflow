@@ -40,9 +40,9 @@ function WorkflowWorkspaceSkeleton() {
         className="flex-1 min-h-0 flex flex-col xl:flex-row xl:overflow-hidden rounded-b-xl"
       >
         <div
-          className="h-[380px] sm:h-[420px] xl:h-auto xl:flex-1 xl:min-h-0 relative flex items-center justify-center p-6 overflow-hidden bg-surface-canvas"
+          className="h-[380px] sm:h-[420px] xl:h-auto xl:flex-1 xl:min-h-0 relative flex items-center justify-center p-6 overflow-hidden sf-workflow-canvas"
           style={{
-            backgroundImage: 'radial-gradient(rgba(148, 163, 184, 0.35) 1px, transparent 1px)',
+            backgroundImage: 'radial-gradient(rgba(16, 185, 129, 0.22) 1.05px, transparent 1.05px)',
             backgroundSize: '20px 20px',
           }}
         >
@@ -126,6 +126,8 @@ export function WorkflowsPanel({
   const [selectedEdgeId, setSelectedEdgeId] = useState<string | null>(null);
   const [showTemplates, setShowTemplates] = useState(false);
   const [rightMode, setRightMode] = useState<WorkflowRightMode>('inspector');
+  const [leftCollapsed, setLeftCollapsed] = useState(false);
+  const [rightCollapsed, setRightCollapsed] = useState(false);
 
   const handleResetSelection = useCallback(() => {
     setSelectedNodeId(null);
@@ -222,17 +224,19 @@ export function WorkflowsPanel({
         description="以事件、定时与 Webhook 驱动的可视化同步与联动流水线"
       />
       <div className="flex-1 min-h-0 flex flex-col lg:flex-row gap-4">
-        <WorkflowListSidebar
-          workflows={workflows}
-          activeId={activeId}
-          loading={loadingWorkflows}
-          showTemplates={showTemplates}
-          drives={drives}
-          tasks={tasks}
-          onToggleTemplates={() => setShowTemplates((v) => !v)}
-          onSelectWorkflow={selectWorkflow}
-          onCreateWorkflow={createNewWorkflow}
-        />
+        {!leftCollapsed && (
+          <WorkflowListSidebar
+            workflows={workflows}
+            activeId={activeId}
+            loading={loadingWorkflows}
+            showTemplates={showTemplates}
+            drives={drives}
+            tasks={tasks}
+            onToggleTemplates={() => setShowTemplates((v) => !v)}
+            onSelectWorkflow={selectWorkflow}
+            onCreateWorkflow={createNewWorkflow}
+          />
+        )}
 
         {!draft ? (
           loadingWorkflows ? (
@@ -253,6 +257,10 @@ export function WorkflowsPanel({
               running={running}
               canUndo={canUndo}
               canRedo={canRedo}
+              leftCollapsed={leftCollapsed}
+              rightCollapsed={rightCollapsed}
+              onToggleLeft={() => setLeftCollapsed((v) => !v)}
+              onToggleRight={() => setRightCollapsed((v) => !v)}
               onNameChange={(name) =>
                 commitHistory((prev) => ({ ...prev, name }), { coalesceKey: 'workflow:name' })
               }
@@ -266,7 +274,7 @@ export function WorkflowsPanel({
             />
 
             <div className="flex-1 min-h-0 flex flex-col xl:flex-row xl:overflow-hidden rounded-b-xl">
-              <div className="h-[380px] sm:h-[420px] xl:h-auto xl:flex-1 xl:min-h-0 relative">
+              <div className="h-[380px] sm:h-[420px] xl:h-auto xl:flex-1 xl:min-h-0 relative overflow-hidden">
                 <WorkflowCanvas
                   key={draft.id}
                   nodes={draft.nodes}
@@ -289,44 +297,46 @@ export function WorkflowsPanel({
                 />
               </div>
 
-              <WorkflowInspector
-                draft={draft}
-                selectedNode={selectedNode}
-                rightMode={rightMode}
-                runs={runs}
-                loadingRuns={loadingRuns}
-                activeRun={activeRun}
-                config={config}
-                drives={drives}
-                tasks={tasks}
-                webhookUrl={webhookUrl}
-                visibleWebhookToken={visibleWebhookToken}
-                rotatingToken={rotatingToken}
-                onSetRightMode={setRightMode}
-                onRefreshRuns={() => void loadRuns(draft.id)}
-                onSelectRun={setActiveRunId}
-                onSelectNode={(id) => setSelectedNodeId(id)}
-                onDescriptionChange={(description) =>
-                  commitHistory((prev) => ({ ...prev, description }), {
-                    coalesceKey: 'workflow:description',
-                  })
-                }
-                onCopyWebhook={(msg) => {
-                  void copyToClipboard(webhookUrl).then((ok) => {
-                    if (ok) {
-                      notify('success', msg);
-                    } else {
-                      notify('error', '复制 Webhook 地址失败，请手动复制');
-                    }
-                  });
-                }}
-                onRotateWebhookToken={rotateWebhookToken}
-                onUpdateSelectedNode={updateSelectedNode}
-                onUpdateSelectedNodeConfig={updateSelectedNodeConfig}
-                onConnectNodes={connectNodes}
-                onDeleteNode={deleteNodeById}
-                onDeleteEdge={deleteEdgeById}
-              />
+              {!rightCollapsed && (
+                <WorkflowInspector
+                  draft={draft}
+                  selectedNode={selectedNode}
+                  rightMode={rightMode}
+                  runs={runs}
+                  loadingRuns={loadingRuns}
+                  activeRun={activeRun}
+                  config={config}
+                  drives={drives}
+                  tasks={tasks}
+                  webhookUrl={webhookUrl}
+                  visibleWebhookToken={visibleWebhookToken}
+                  rotatingToken={rotatingToken}
+                  onSetRightMode={setRightMode}
+                  onRefreshRuns={() => void loadRuns(draft.id)}
+                  onSelectRun={setActiveRunId}
+                  onSelectNode={(id) => setSelectedNodeId(id)}
+                  onDescriptionChange={(description) =>
+                    commitHistory((prev) => ({ ...prev, description }), {
+                      coalesceKey: 'workflow:description',
+                    })
+                  }
+                  onCopyWebhook={(msg) => {
+                    void copyToClipboard(webhookUrl).then((ok) => {
+                      if (ok) {
+                        notify('success', msg);
+                      } else {
+                        notify('error', '复制 Webhook 地址失败，请手动复制');
+                      }
+                    });
+                  }}
+                  onRotateWebhookToken={rotateWebhookToken}
+                  onUpdateSelectedNode={updateSelectedNode}
+                  onUpdateSelectedNodeConfig={updateSelectedNodeConfig}
+                  onConnectNodes={connectNodes}
+                  onDeleteNode={deleteNodeById}
+                  onDeleteEdge={deleteEdgeById}
+                />
+              )}
             </div>
           </div>
         )}

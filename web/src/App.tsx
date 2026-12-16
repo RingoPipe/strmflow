@@ -289,7 +289,7 @@ function AppShell() {
     [refreshDomains]
   );
   const refreshApprovalsDomain = useCallback(
-    () => refreshDomains(['approvals', 'overview']),
+    () => refreshDomains(['approvals', 'overview', 'tasks']),
     [refreshDomains]
   );
 
@@ -483,7 +483,7 @@ function AppShell() {
   const activeNav = getActiveNavMeta(activeTab);
 
   return (
-    <div className="h-dvh w-full max-w-full overflow-x-hidden overflow-y-hidden flex surface-canvas text-ink-primary">
+    <div className="sf-app-shell w-full max-w-full overflow-hidden flex surface-canvas text-ink-primary">
       <a
         href="#main-content"
         onClick={(e) => {
@@ -511,9 +511,13 @@ function AppShell() {
         driveCount={drives.length}
         taskCount={tasks.length}
         approvalCount={approvals.length}
+        dark={dark}
+        onToggleDark={handleToggleDark}
+        authEnabled={Boolean(config?.auth.enabled)}
+        onLogout={handleLogout}
       />
 
-      <div className="flex-1 flex flex-col min-w-0 h-full">
+      <div className="flex-1 flex flex-col min-w-0 max-w-full h-full">
         <AppHeader
           activeNavGroup={activeNav.group}
           activeNavLabel={activeNav.label}
@@ -539,9 +543,12 @@ function AppShell() {
           ref={mainRef}
           id="main-content"
           tabIndex={-1}
-          className="flex-1 min-w-0 overflow-y-auto px-4 sm:px-6 py-5 w-full flex flex-col focus:outline-none scroll-pb-unsaved-bar"
+          className="flex-1 min-w-0 max-w-full overflow-x-hidden overflow-y-auto [scrollbar-gutter:stable] overscroll-y-contain px-3.5 sm:px-6 pt-4 sm:pt-5 sf-safe-main-bottom w-full flex flex-col focus:outline-none scroll-pb-unsaved-bar"
         >
-          <div key={activeTab} className="w-full flex-1 min-h-0 flex flex-col animate-view-enter">
+          <div
+            key={activeTab}
+            className="w-full max-w-full min-w-0 flex-1 min-h-0 flex flex-col animate-view-enter"
+          >
             <WorkspacePanelRouter
               activeTab={activeTab}
               bootstrap={routerBootstrap}

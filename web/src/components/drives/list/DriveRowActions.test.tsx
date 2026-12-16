@@ -87,12 +87,12 @@ describe('DriveRowActions', () => {
     await user.click(await screen.findByRole('menuitem', { name: '浏览目录树' }));
     expect(actions.onBrowse).toHaveBeenCalledWith(drive);
 
-    await user.click(screen.getByRole('button', { name: '增量' }));
-    expect(actions.onIncrementalSync).toHaveBeenCalledWith(drive);
+    await user.click(screen.getByRole('button', { name: '全量' }));
+    expect(actions.onFullTreePull).toHaveBeenCalledWith(drive);
 
     await user.click(screen.getByRole('button', { name: '更多网盘操作：Movies Drive' }));
-    await user.click(await screen.findByRole('menuitem', { name: '全量拉取目录树' }));
-    expect(actions.onFullTreePull).toHaveBeenCalledWith(drive);
+    await user.click(await screen.findByRole('menuitem', { name: '增量同步' }));
+    expect(actions.onIncrementalSync).toHaveBeenCalledWith(drive);
 
     await user.click(screen.getByRole('button', { name: '更多网盘操作：Movies Drive' }));
     await user.click(await screen.findByRole('menuitem', { name: '注册 Push 监听' }));
@@ -121,7 +121,7 @@ describe('DriveRowActions', () => {
     const runningJob = makeActiveJob({ state: 'running', can_pause: true, can_cancel: true });
     const { actions, unmount } = renderActions({ activeJob: runningJob });
 
-    expect(screen.queryByRole('button', { name: '增量' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: '全量' })).not.toBeInTheDocument();
     await user.click(screen.getByRole('button', { name: '更多网盘操作：Movies Drive' }));
     expect(await screen.findByRole('menuitem', { name: '移除网盘' })).toHaveAttribute(
       'aria-disabled',
@@ -154,9 +154,9 @@ describe('DriveRowActions', () => {
 
     const nonControllableJob = makeActiveJob({ can_pause: false, can_cancel: false });
     const second = renderActions({ activeJob: nonControllableJob });
-    expect(screen.getByRole('button', { name: '增量' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: '全量' })).toBeDisabled();
     await user.click(screen.getByRole('button', { name: '更多网盘操作：Movies Drive' }));
-    expect(await screen.findByRole('menuitem', { name: '全量拉取目录树' })).toHaveAttribute(
+    expect(await screen.findByRole('menuitem', { name: '增量同步' })).toHaveAttribute(
       'aria-disabled',
       'true'
     );
@@ -165,9 +165,9 @@ describe('DriveRowActions', () => {
     renderActions({
       pendingJob: { label: '全量拉取目录树', startedAt: Date.now() },
     });
-    expect(screen.getByRole('button', { name: '增量' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: /拉取中/ })).toBeDisabled();
     await user.click(screen.getByRole('button', { name: '更多网盘操作：Movies Drive' }));
-    expect(await screen.findByRole('menuitem', { name: '全量拉取中...' })).toHaveAttribute(
+    expect(await screen.findByRole('menuitem', { name: '增量同步' })).toHaveAttribute(
       'aria-disabled',
       'true'
     );

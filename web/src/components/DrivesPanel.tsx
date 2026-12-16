@@ -145,10 +145,8 @@ export function DrivesPanel({
       />
 
       <TabPanel
-        key={ctrl.subTab}
         id={`${tabsPrefix}-panel-${ctrl.subTab}`}
         labelledBy={`${tabsPrefix}-tab-${ctrl.subTab}`}
-        className="animate-tab-enter"
       >
         {ctrl.subTab === 'list' && <DrivesListTab ctrl={ctrl} />}
         {ctrl.subTab === 'tree' && <DriveTreeTab ctrl={ctrl} />}

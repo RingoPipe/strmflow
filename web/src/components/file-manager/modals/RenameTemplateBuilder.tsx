@@ -227,7 +227,7 @@ export function RenameTemplateBuilder({
               <ChevronDown className="h-3 w-3 opacity-70" />
             </button>
             {menuOpen && (
-              <div className="absolute left-0 top-full mt-1.5 z-30 w-64 rounded-lg border border-slate-200 dark:border-zinc-700 bg-surface-elevated p-1.5 shadow-lg grid grid-cols-2 gap-1">
+              <div className="absolute left-0 top-full mt-1.5 z-30 w-[min(16rem,calc(100vw-2rem))] rounded-lg border border-border-default bg-surface-elevated p-1.5 shadow-lg grid grid-cols-2 gap-1">
                 {RENAME_TEMPLATE_FIELDS.map((field) => (
                   <button
                     key={field.key}

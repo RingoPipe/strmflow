@@ -26,22 +26,37 @@ export const MediaPosterWall = memo(function MediaPosterWall({
     () => filterVisibleWall(mediaData, selectedLib),
     [mediaData, selectedLib]
   );
+  const canExpand = visibleWall.length > 8;
+  const isExpanded = wallExpanded && canExpand;
+
+  useEffect(() => {
+    if (stripRef.current) {
+      stripRef.current.scrollLeft = 0;
+    }
+  }, [selectedLib]);
 
   useEffect(() => {
     const el = stripRef.current;
-    if (!el || wallExpanded) return;
+    if (!el || isExpanded) return;
     const handleWheel = (event: WheelEvent) => {
       if (el.scrollWidth <= el.clientWidth) return;
       if (Math.abs(event.deltaY) <= Math.abs(event.deltaX)) return;
-      const atStart = el.scrollLeft <= 0;
-      const atEnd = el.scrollLeft + el.clientWidth >= el.scrollWidth - 1;
-      if ((event.deltaY < 0 && atStart) || (event.deltaY > 0 && atEnd)) return;
       event.preventDefault();
       el.scrollLeft += event.deltaY;
     };
     el.addEventListener('wheel', handleWheel, { passive: false });
     return () => el.removeEventListener('wheel', handleWheel);
-  }, [wallExpanded, visibleWall.length]);
+  }, [isExpanded, visibleWall.length]);
+
+  const expandButton = canExpand ? (
+    <button
+      type="button"
+      onClick={() => setWallExpanded((v) => !v)}
+      className="inline-flex items-center justify-center min-h-[44px] min-w-[44px] lg:min-h-0 lg:min-w-0 lg:h-7 rounded-md border border-border-default bg-surface-card px-2.5 py-1 text-xs font-medium text-ink-secondary hover:bg-surface-subtle hover:text-ink-primary transition-colors tabular-nums shrink-0"
+    >
+      {isExpanded ? '收起为单行' : `展开全部 (${visibleWall.length})`}
+    </button>
+  ) : null;
 
   return (
     <section className="space-y-3">
@@ -51,59 +66,21 @@ export const MediaPosterWall = memo(function MediaPosterWall({
             媒体库海报墙
           </h2>
           {mediaData?.emby_connected && (
-            <span className="rounded-full bg-surface-subtle px-2 py-0.5 font-mono text-[11px] font-normal text-ink-secondary tabular-nums">
+            <span className="min-w-[26px] text-center rounded-full bg-surface-subtle px-2 py-0.5 font-mono text-[11px] font-normal text-ink-secondary tabular-nums">
               {visibleWall.length}
             </span>
           )}
         </div>
 
-        <div className="flex flex-wrap items-center gap-2">
-          {allLibraries.length > 1 && (
-            <div className="inline-flex flex-wrap items-center rounded-lg border border-border-default bg-surface-subtle p-0.5 text-xs">
-              <button
-                type="button"
-                onClick={() => setSelectedLib('ALL')}
-                className={`inline-flex items-center justify-center min-h-[44px] min-w-[44px] lg:min-h-0 lg:min-w-0 rounded-md px-2.5 py-1 font-medium transition-colors duration-150 ${
-                  selectedLib === 'ALL'
-                    ? 'bg-surface-card dark:bg-surface-elevated text-ink-primary border border-border-default'
-                    : 'border border-transparent text-ink-muted hover:text-ink-primary'
-                }`}
-              >
-                全部
-              </button>
-              {allLibraries.map((lib) => (
-                <button
-                  key={lib}
-                  type="button"
-                  onClick={() => setSelectedLib(lib)}
-                  className={`inline-flex items-center justify-center min-h-[44px] min-w-[44px] lg:min-h-0 lg:min-w-0 rounded-md px-2.5 py-1 font-medium transition-colors duration-150 ${
-                    selectedLib === lib
-                      ? 'bg-surface-card dark:bg-surface-elevated text-ink-primary border border-border-default'
-                      : 'border border-transparent text-ink-muted hover:text-ink-primary'
-                  }`}
-                >
-                  {lib}
-                </button>
-              ))}
-            </div>
-          )}
-
-          {visibleWall.length > 8 && (
-            <button
-              type="button"
-              onClick={() => setWallExpanded((v) => !v)}
-              className="inline-flex items-center justify-center min-h-[44px] min-w-[44px] lg:min-h-0 lg:min-w-0 lg:h-7 rounded-md border border-border-default bg-surface-card px-2.5 py-1 text-xs font-medium text-ink-secondary hover:bg-surface-subtle hover:text-ink-primary transition-colors"
-            >
-              {wallExpanded ? '收起为单行' : `展开全部 (${visibleWall.length})`}
-            </button>
-          )}
+        <div className="flex items-center gap-3 shrink-0">
+          {allLibraries.length <= 1 && expandButton}
 
           {mediaData?.emby_summaries?.[0]?.public_host && (
             <a
               href={mediaData.emby_summaries[0].public_host}
               target="_blank"
               rel="noreferrer"
-              className="ml-1 inline-flex items-center gap-1 text-xs font-medium text-ink-secondary hover:text-ink-primary transition-colors"
+              className="inline-flex items-center gap-1 text-xs font-medium text-ink-secondary hover:text-ink-primary transition-colors shrink-0"
             >
               <span>打开 Emby</span>
               <ExternalLink className="h-3 w-3" aria-hidden="true" />
@@ -111,6 +88,43 @@ export const MediaPosterWall = memo(function MediaPosterWall({
           )}
         </div>
       </div>
+
+      {allLibraries.length > 1 && (
+        <div
+          data-testid="poster-wall-toolbar"
+          className="flex flex-wrap items-center justify-between gap-2 min-h-[34px]"
+        >
+          <div className="inline-flex flex-wrap items-center rounded-lg border border-border-default bg-surface-subtle p-0.5 text-xs">
+            <button
+              type="button"
+              onClick={() => setSelectedLib('ALL')}
+              className={`inline-flex items-center justify-center min-h-[44px] min-w-[44px] lg:min-h-0 lg:min-w-0 rounded-md px-2.5 py-1 font-medium transition-colors duration-150 ${
+                selectedLib === 'ALL'
+                  ? 'bg-surface-card dark:bg-surface-elevated text-ink-primary border border-border-default'
+                  : 'border border-transparent text-ink-muted hover:text-ink-primary'
+              }`}
+            >
+              全部
+            </button>
+            {allLibraries.map((lib) => (
+              <button
+                key={lib}
+                type="button"
+                onClick={() => setSelectedLib(lib)}
+                className={`inline-flex items-center justify-center min-h-[44px] min-w-[44px] lg:min-h-0 lg:min-w-0 rounded-md px-2.5 py-1 font-medium transition-colors duration-150 ${
+                  selectedLib === lib
+                    ? 'bg-surface-card dark:bg-surface-elevated text-ink-primary border border-border-default'
+                    : 'border border-transparent text-ink-muted hover:text-ink-primary'
+                }`}
+              >
+                {lib}
+              </button>
+            ))}
+          </div>
+
+          <div className="shrink-0">{expandButton}</div>
+        </div>
+      )}
 
       <div className="rounded-[14px] border border-border-default surface-card p-4">
         {loadingMedia && !mediaData ? (
@@ -124,21 +138,23 @@ export const MediaPosterWall = memo(function MediaPosterWall({
             ))}
           </div>
         ) : !mediaData?.emby_connected ? (
-          <div className="py-8 text-center space-y-2.5">
+          <div className="min-h-[214px] flex flex-col items-center justify-center text-center space-y-2.5">
             <div className="text-sm text-ink-muted">暂未连接到 Emby 媒体服务器</div>
             <button type="button" onClick={() => onNavigate('emby')} className={btnSecondaryCls}>
               前往配置 Emby
             </button>
           </div>
         ) : visibleWall.length === 0 ? (
-          <div className="py-8 text-center text-sm text-ink-muted">该媒体库暂无入库项目</div>
+          <div className="min-h-[214px] flex items-center justify-center text-center text-sm text-ink-muted">
+            该媒体库暂无入库项目
+          </div>
         ) : (
           <div
             ref={stripRef}
             className={
-              wallExpanded
-                ? 'grid grid-cols-3 sm:grid-cols-5 md:grid-cols-6 lg:grid-cols-8 xl:grid-cols-10 gap-3.5'
-                : 'flex gap-3.5 overflow-x-auto sf-no-scrollbar pb-0.5'
+              isExpanded
+                ? 'grid grid-cols-2 sm:grid-cols-4 md:grid-cols-6 lg:grid-cols-8 xl:grid-cols-10 gap-3 sm:gap-3.5'
+                : 'flex gap-3 sm:gap-3.5 overflow-x-auto sf-no-scrollbar pb-0.5'
             }
           >
             {visibleWall.map((item) => {
@@ -152,7 +168,7 @@ export const MediaPosterWall = memo(function MediaPosterWall({
                   target="_blank"
                   rel="noreferrer"
                   className={`group block space-y-1.5 rounded-lg ${
-                    wallExpanded ? 'min-w-0' : 'w-[116px] shrink-0'
+                    isExpanded ? 'min-w-0' : 'w-[116px] shrink-0'
                   }`}
                 >
                   <div className="relative aspect-[2/3] w-full overflow-hidden rounded-[9px] border border-border-subtle bg-surface-subtle transition-transform duration-200 ease-[var(--ease-out-expo)] group-hover:-translate-y-0.5">

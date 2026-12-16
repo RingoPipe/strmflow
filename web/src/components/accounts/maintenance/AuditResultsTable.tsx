@@ -76,7 +76,7 @@ export function AuditResultsTable({
                       lockedPrimary ? '该账号正在充当网盘主账号，受保护禁止批量删除' : '勾选清理'
                     }
                     onChange={(e) => onToggleAccount(it.account_id, e.target.checked)}
-                    className="rounded border-slate-300 text-red-600 focus:ring-red-500 disabled:opacity-40"
+                    className="rounded border-control-border text-red-600 focus:ring-red-500 disabled:opacity-40"
                   />
                 </td>
                 <td className={`${tableTdCls} whitespace-nowrap`}>

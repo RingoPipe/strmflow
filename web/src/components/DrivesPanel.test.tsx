@@ -249,7 +249,8 @@ describe('DrivesPanel', () => {
     expect(notify).toHaveBeenCalledWith('success', '已保存网盘配置');
 
     // Incremental sync
-    await user.click(screen.getByRole('button', { name: '增量' }));
+    await user.click(screen.getByRole('button', { name: '更多网盘操作：Media Team Drive' }));
+    await user.click(await screen.findByRole('menuitem', { name: '增量同步' }));
     await waitFor(() => {
       expect(notify).toHaveBeenCalledWith('success', '增量完成，触发 1 个任务');
     });
@@ -279,8 +280,7 @@ describe('DrivesPanel', () => {
     expect(onRefreshAll).toHaveBeenCalledWith(['accounts']);
 
     // Full tree pull with confirmation sets pending busy state and disables remove item
-    await user.click(screen.getByRole('button', { name: '更多网盘操作：Media Team Drive' }));
-    await user.click(await screen.findByRole('menuitem', { name: '全量拉取目录树' }));
+    await user.click(screen.getByRole('button', { name: '全量' }));
     expect(await screen.findByText('全量拉取目录树')).toBeInTheDocument();
     await user.click(screen.getByRole('button', { name: '确认拉取' }));
     await waitFor(() => {

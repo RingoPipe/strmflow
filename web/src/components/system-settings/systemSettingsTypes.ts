@@ -48,4 +48,7 @@ export const DEFAULT_STRM_DEFS: StrmDefaultsConfig = {
   default_upload_whitelist: '.nfo;.jpg;.jpeg;.png;.svg;.ass;.srt;.sup',
   default_exclude_keywords: 'sample;预告;@eaDir',
   default_min_video_size_mb: 10,
+  default_max_meta_size_mb: 100,
+  default_oversized_meta_approval_enabled: true,
+  default_circuit_breaker_enabled: true,
 };

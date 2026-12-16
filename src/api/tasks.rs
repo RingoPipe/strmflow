@@ -3,7 +3,7 @@ use super::{bad_request_err, err_resp, fm_err, internal_err, ApiResult, ApiState
 use crate::filemanager;
 use crate::models::*;
 use axum::{
-    extract::{Path as AxumPath, State},
+    extract::{Path as AxumPath, Query, State},
     http::StatusCode,
     routing::{delete, get, post, put},
     Json, Router,
@@ -254,13 +254,27 @@ async fn list_approvals(State(st): State<ApiState>) -> ApiResult<Vec<PendingAppr
     ))
 }
 
+#[derive(Debug, Default, Deserialize)]
+struct ApproveBatchReq {
+    #[serde(default)]
+    selected_keys: Option<Vec<String>>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct RejectBatchQuery {
+    #[serde(default)]
+    mute: bool,
+}
+
 async fn approve_batch(
     State(st): State<ApiState>,
     AxumPath(id): AxumPath<String>,
+    body: Option<Json<ApproveBatchReq>>,
 ) -> ApiResult<SyncExecutionStats> {
+    let selected_keys = body.and_then(|Json(req)| req.selected_keys);
     let rep = st
         .coord
-        .approve_pending_batch(&id)
+        .approve_pending_batch_with_selection(&id, selected_keys)
         .await
         .map_err(bad_request_err)?;
     Ok(Json(rep))
@@ -269,15 +283,12 @@ async fn approve_batch(
 async fn reject_batch(
     State(st): State<ApiState>,
     AxumPath(id): AxumPath<String>,
+    Query(q): Query<RejectBatchQuery>,
 ) -> ApiResult<serde_json::Value> {
-    let _ = st
-        .coord
-        .db
-        .take_pending_approval(&id)
+    st.coord
+        .reject_pending_batch(&id, q.mute)
         .await
         .map_err(internal_err)?;
-    st.coord
-        .emit_log("INFO", "CircuitBreaker", "已丢弃挂起的批量删除批次");
     Ok(Json(json!({ "ok": true })))
 }
 

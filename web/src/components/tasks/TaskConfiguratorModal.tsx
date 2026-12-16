@@ -60,26 +60,8 @@ export function TaskConfiguratorModal({
       open={open}
       title={editing.id ? `编辑任务 - ${editing.name}` : '新建同步任务'}
       widthCls="max-w-4xl"
-      dirty={dirty}
-      busy={saving}
-      onClose={onClose}
-      footer={({ requestClose }) => (
-        <>
-          <button
-            type="button"
-            disabled={saving}
-            onClick={requestClose}
-            className={btnSecondaryCls}
-          >
-            取消
-          </button>
-          <button type="button" disabled={saving} onClick={onSave} className={btnPrimaryCls}>
-            {saving ? '保存中...' : '保存任务'}
-          </button>
-        </>
-      )}
-    >
-      <div className="mb-4">
+      heightCls="sm:h-[min(640px,82dvh)]"
+      subheader={
         <UnderlineTabs
           ariaLabel="任务配置分组"
           idPrefix={tabsPrefix}
@@ -99,14 +81,27 @@ export function TaskConfiguratorModal({
           active={editTab}
           onChange={onTabChange}
         />
-      </div>
-
-      <TabPanel
-        key={editTab}
-        id={`${tabsPrefix}-panel-${editTab}`}
-        labelledBy={`${tabsPrefix}-tab-${editTab}`}
-        className="animate-tab-enter"
-      >
+      }
+      dirty={dirty}
+      busy={saving}
+      onClose={onClose}
+      footer={({ requestClose }) => (
+        <>
+          <button
+            type="button"
+            disabled={saving}
+            onClick={requestClose}
+            className={btnSecondaryCls}
+          >
+            取消
+          </button>
+          <button type="button" disabled={saving} onClick={onSave} className={btnPrimaryCls}>
+            {saving ? '保存中...' : '保存任务'}
+          </button>
+        </>
+      )}
+    >
+      <TabPanel id={`${tabsPrefix}-panel-${editTab}`} labelledBy={`${tabsPrefix}-tab-${editTab}`}>
         {editTab === 'dirs' && (
           <TaskDirsTab
             editing={editing}

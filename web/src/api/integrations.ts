@@ -5,6 +5,9 @@ import type {
   CloudStatusRule,
   EmbyServerConfig,
   EmbyTestResult,
+  MoviePilotConfig,
+  MoviePilotTestResult,
+  MpTemplateParseResult,
   OutboundWebhookConfig,
   RcloneTarget,
 } from '../types/config';
@@ -51,6 +54,26 @@ export const integrationsApi = {
     extract_missing_media_info?: boolean;
   }) =>
     req<{ results: string[] }>('/api/emby/force-refresh', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  testMoviePilot: (cfg: MoviePilotConfig) =>
+    req<MoviePilotTestResult>('/api/moviepilot/test', {
+      method: 'POST',
+      body: JSON.stringify(cfg),
+    }),
+  syncMoviePilotTemplates: (cfg: MoviePilotConfig) =>
+    req<MoviePilotTestResult>('/api/moviepilot/sync-templates', {
+      method: 'POST',
+      body: JSON.stringify(cfg),
+    }),
+  testMoviePilotParse: (payload: {
+    sample: string;
+    media_kind?: string;
+    movie_rename_format: string;
+    tv_rename_format: string;
+  }) =>
+    req<MpTemplateParseResult>('/api/moviepilot/test-parse', {
       method: 'POST',
       body: JSON.stringify(payload),
     }),

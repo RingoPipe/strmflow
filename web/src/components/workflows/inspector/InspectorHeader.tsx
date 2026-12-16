@@ -79,7 +79,7 @@ export function InspectorHeader({
         <IconButton
           label="刷新运行记录"
           onClick={onRefreshRuns}
-          className="p-1 text-ink-muted hover:text-slate-600"
+          className="p-1 text-ink-muted hover:text-ink-primary"
         >
           <RefreshCw
             className={`h-3.5 w-3.5 ${loadingRuns ? 'animate-spin' : ''}`}

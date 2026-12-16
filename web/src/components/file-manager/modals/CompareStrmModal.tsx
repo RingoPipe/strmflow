@@ -128,6 +128,7 @@ export function CompareStrmModal({
       open={open}
       title={`网盘 ↔ 本地 STRM 对照 · ${cloudPath}`}
       widthCls="max-w-4xl"
+      heightCls="sm:h-[min(660px,84dvh)]"
       onClose={onClose}
       footer={
         <button type="button" onClick={onClose} className={btnSecondaryCls}>
@@ -181,7 +182,7 @@ export function CompareStrmModal({
 
         {result && (
           <>
-            <div className="grid grid-cols-3 gap-3">
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 sm:gap-3">
               <div className="rounded-lg border border-border-success bg-surface-success px-4 py-3">
                 <div className="text-xs text-ink-muted">已匹配正常</div>
                 <div className="text-xl font-bold text-ink-success mt-0.5">

@@ -96,7 +96,7 @@ describe('AppHeader', () => {
     expect(screen.getByText('5/10')).toBeInTheDocument();
     expect(screen.getByText('3d 4h')).toBeInTheDocument();
 
-    const approvalsBtn = screen.getByRole('button', { name: '待确认删除 (4)' });
+    const approvalsBtn = screen.getByRole('button', { name: '待办审批 (4)' });
     await user.click(approvalsBtn);
     expect(props.onOpenApprovalsModal).toHaveBeenCalledTimes(1);
 

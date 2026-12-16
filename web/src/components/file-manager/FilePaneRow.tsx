@@ -281,3 +281,80 @@ export const FilePaneRow = memo(function FilePaneRow({
     </tr>
   );
 });
+
+export const FilePaneMobileRow = memo(function FilePaneMobileRow({
+  idx,
+  entry,
+  checked,
+  isMenuOpen,
+  viewFlags,
+  handlers,
+}: Omit<FilePaneRowProps, 'isDropFolder'>) {
+  const { showGlobalPath } = viewFlags;
+  const { onRowSelect, onOpenEntry, onOpenRowContextMenuFromElement, onCloseContextMenu } =
+    handlers;
+
+  return (
+    <div
+      className={`flex items-center gap-2 px-2.5 py-2.5 transition-colors ${
+        checked ? 'sf-row-selected' : 'hover:bg-surface-subtle/50 active:bg-surface-subtle'
+      }`}
+    >
+      <Checkbox
+        aria-label={`选择 ${entry.name}`}
+        checked={checked}
+        onWrapperClick={(e) => e.stopPropagation()}
+        onChange={() =>
+          onRowSelect(idx, entry, { ctrlKey: false, metaKey: false, shiftKey: false }, true)
+        }
+        wrapperClassName="-ml-1"
+      />
+      <button
+        type="button"
+        onClick={() => onOpenEntry(entry)}
+        className="flex items-start gap-2.5 flex-1 min-w-0 text-left py-0.5"
+      >
+        <span className="mt-0.5 shrink-0" aria-hidden="true">
+          <EntryIcon kind={entry.media_kind} isDir={entry.is_dir} />
+        </span>
+        <span className="min-w-0 flex-1">
+          <span className="block text-[13.5px] font-medium text-ink-primary break-words leading-snug">
+            {entry.name}
+          </span>
+          <span className="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] font-mono text-ink-muted tabular-nums">
+            <span>{entry.is_dir ? '文件夹' : formatBytes(entry.size)}</span>
+            {entry.modified_time ? <span>{formatUnixTime(entry.modified_time)}</span> : null}
+          </span>
+          {showGlobalPath && (
+            <span className="mt-0.5 block truncate text-[11px] font-mono text-ink-muted">
+              {entry.path}
+            </span>
+          )}
+          {!showGlobalPath && entry.strm_target && (
+            <span className="mt-0.5 block truncate text-[11px] font-mono text-ink-success">
+              → {entry.strm_target}
+            </span>
+          )}
+        </span>
+      </button>
+      <button
+        type="button"
+        data-ctx-menu-trigger="true"
+        aria-label={`更多操作 ${entry.name}`}
+        aria-haspopup="menu"
+        aria-expanded={isMenuOpen}
+        onClick={(e) => {
+          e.stopPropagation();
+          if (isMenuOpen) {
+            onCloseContextMenu(true);
+          } else {
+            onOpenRowContextMenuFromElement(e.currentTarget, idx, entry);
+          }
+        }}
+        className="h-11 w-11 shrink-0 inline-flex items-center justify-center rounded-lg text-ink-muted hover:bg-surface-subtle hover:text-ink-primary active:scale-95 transition-colors"
+      >
+        <MoreVertical className="h-4 w-4" aria-hidden="true" />
+      </button>
+    </div>
+  );
+});

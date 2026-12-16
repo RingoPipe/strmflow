@@ -18,8 +18,8 @@ export function ProgressBar({
   max = 100,
   minFillPercent = 0,
   trackClassName = 'h-1.5 w-full overflow-hidden rounded-full bg-surface-subtle',
-  fillClassName = 'h-full rounded-full bg-surface-accent transition-all duration-500',
-  indeterminateClassName = 'h-full w-2/5 rounded-full bg-surface-accent/80 animate-pulse',
+  fillClassName = 'h-full rounded-full bg-emerald-500 transition-all duration-500',
+  indeterminateClassName = 'h-full w-2/5 rounded-full bg-emerald-500/80 animate-pulse',
 }: ProgressBarProps) {
   const isDeterminate = typeof value === 'number' && Number.isFinite(value);
   const clamped = isDeterminate ? Math.min(max, Math.max(min, value)) : undefined;

@@ -1,4 +1,5 @@
-import { fireEvent, render } from '@testing-library/react';
+import { fireEvent, render, screen } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
 import { describe, expect, it, vi } from 'vitest';
 import type { DashboardMediaResp } from '../../types';
 import { MediaPosterWall } from './MediaPosterWall';
@@ -32,7 +33,7 @@ function makeMediaResp(): DashboardMediaResp {
 }
 
 describe('MediaPosterWall horizontal wheel scroll', () => {
-  it('hides native scrollbar and converts vertical mouse wheel into horizontal scroll with boundary release', () => {
+  it('hides native scrollbar and locks vertical wheel to horizontal scroll even at edges', () => {
     const { container } = render(
       <MediaPosterWall
         mediaData={makeMediaResp()}
@@ -50,13 +51,14 @@ describe('MediaPosterWall horizontal wheel scroll', () => {
     Object.defineProperty(strip, 'scrollWidth', { configurable: true, value: 1200 });
     strip.scrollLeft = 0;
 
-    // At start edge, scrolling up releases to vertical page scroll
+    // Even at start edge, wheel stays locked to horizontal scroll
     const upAtStart = new WheelEvent('wheel', { deltaY: -100, deltaX: 0, cancelable: true });
     strip.dispatchEvent(upAtStart);
-    expect(upAtStart.defaultPrevented).toBe(false);
-    expect(strip.scrollLeft).toBe(0);
+    expect(upAtStart.defaultPrevented).toBe(true);
+    expect(strip.scrollLeft).toBeLessThanOrEqual(0);
 
     // Scrolling down translates to horizontal scrollRight
+    strip.scrollLeft = 0;
     const downInside = new WheelEvent('wheel', { deltaY: 120, deltaX: 0, cancelable: true });
     strip.dispatchEvent(downInside);
     expect(downInside.defaultPrevented).toBe(true);
@@ -67,14 +69,40 @@ describe('MediaPosterWall horizontal wheel scroll', () => {
     strip.dispatchEvent(horizEvent);
     expect(horizEvent.defaultPrevented).toBe(false);
 
-    // At end edge, scrolling down releases to vertical page scroll
+    // At end edge, wheel stays locked rather than leaking into vertical page scroll
     strip.scrollLeft = 800;
     const downAtEnd = new WheelEvent('wheel', { deltaY: 100, deltaX: 0, cancelable: true });
     strip.dispatchEvent(downAtEnd);
-    expect(downAtEnd.defaultPrevented).toBe(false);
+    expect(downAtEnd.defaultPrevented).toBe(true);
 
     // No-overflow strip ignores wheel events
     Object.defineProperty(strip, 'scrollWidth', { configurable: true, value: 400 });
     fireEvent.wheel(strip, { deltaY: 100, deltaX: 0 });
+  });
+
+  it('keeps library filter bar left-anchored in a dedicated toolbar and preserves stable height on empty libraries', async () => {
+    const user = userEvent.setup();
+    render(
+      <MediaPosterWall
+        mediaData={makeMediaResp()}
+        loadingMedia={false}
+        allLibraries={['Anime', 'Music']}
+        onNavigate={vi.fn()}
+      />
+    );
+
+    const toolbar = screen.getByTestId('poster-wall-toolbar');
+    expect(toolbar).toHaveClass('justify-between', 'min-h-[34px]');
+    expect(screen.getByRole('button', { name: '展开全部 (10)' })).toBeInTheDocument();
+
+    // Switching to an empty library hides the expand button without unmounting the toolbar or collapsing card height
+    await user.click(screen.getByRole('button', { name: 'Music' }));
+    expect(screen.queryByRole('button', { name: /展开全部|收起为单行/ })).not.toBeInTheDocument();
+    expect(screen.getByTestId('poster-wall-toolbar')).toBeInTheDocument();
+    expect(screen.getByText('该媒体库暂无入库项目')).toHaveClass('min-h-[214px]');
+
+    // Switching back restores the expand button on the right side
+    await user.click(screen.getByRole('button', { name: '全部' }));
+    expect(screen.getByRole('button', { name: '展开全部 (10)' })).toBeInTheDocument();
   });
 });
