@@ -1,11 +1,11 @@
 use super::media::{
-    extract_language_from_text, parse_media_specs, parse_specs_from_text, ParsedMediaSpecs,
+    contains_season_episode_token, extract_language_from_text, parse_media_specs,
+    parse_specs_from_text, strip_known_media_extension, ParsedMediaSpecs,
 };
 use parking_lot::Mutex;
 use regex::{Regex, RegexBuilder};
 use serde::Serialize;
 use std::collections::{HashMap, HashSet, VecDeque};
-use std::path::Path;
 use std::sync::{Arc, OnceLock};
 
 const MAX_TEMPLATE_LEN: usize = 1024;
@@ -86,27 +86,73 @@ enum TemplateNode {
     Optional(Vec<TemplateNode>),
 }
 
-/// Extracts the filename stem portion (after the last `/`, excluding trailing `{{fileExt}}`)
-/// from a MoviePilot/NEO Jinja2 rename template.
+fn strip_jinja_trim_markers(inner: &str) -> &str {
+    let inner = inner.strip_prefix('-').unwrap_or(inner);
+    let inner = inner.strip_suffix('-').unwrap_or(inner);
+    inner.trim()
+}
+
+fn find_last_path_slash_outside_jinja(input: &str) -> Option<usize> {
+    let bytes = input.as_bytes();
+    let mut i = 0;
+    let mut closing: Option<&[u8]> = None;
+    let mut last_slash = None;
+    while i < bytes.len() {
+        if let Some(end_delim) = closing {
+            if bytes[i..].starts_with(end_delim) {
+                closing = None;
+                i += end_delim.len();
+                continue;
+            }
+            i += 1;
+            continue;
+        }
+        if bytes[i..].starts_with(b"{{") {
+            closing = Some(b"}}");
+            i += 2;
+        } else if bytes[i..].starts_with(b"{%") {
+            closing = Some(b"%}");
+            i += 2;
+        } else {
+            if bytes[i] == b'/' {
+                last_slash = Some(i);
+            }
+            i += 1;
+        }
+    }
+    last_slash
+}
+
+fn strip_trailing_file_ext_var(input: &str) -> &str {
+    let trimmed = input.trim_end();
+    if let Some(before_close) = trimmed.strip_suffix("}}") {
+        if let Some(open_pos) = before_close.rfind("{{") {
+            let expr = strip_jinja_trim_markers(&before_close[open_pos + 2..]);
+            let norm: String = expr
+                .chars()
+                .filter(|c| c.is_ascii_alphanumeric())
+                .map(|c| c.to_ascii_lowercase())
+                .collect();
+            if norm == "fileext" {
+                return before_close[..open_pos].trim();
+            }
+        }
+    }
+    trimmed
+}
+
+/// Extracts the filename stem portion (after the last `/` outside Jinja2 delimiters,
+/// excluding trailing `{{fileExt}}`) from a MoviePilot/NEO Jinja2 rename template.
 fn extract_filename_template(raw: &str) -> String {
     let normalized = raw.trim().replace('\\', "/");
     if normalized.is_empty() {
         return String::new();
     }
-    let last_seg = normalized.rsplit('/').next().unwrap_or(&normalized).trim();
-    let mut out = last_seg.to_string();
-    for suffix in [
-        "{{fileExt}}",
-        "{{ fileExt }}",
-        "{{file_ext}}",
-        "{{ file_ext }}",
-    ] {
-        if let Some(stripped) = out.strip_suffix(suffix) {
-            out = stripped.to_string();
-            break;
-        }
-    }
-    out.trim().to_string()
+    let last_seg = match find_last_path_slash_outside_jinja(&normalized) {
+        Some(pos) => normalized[pos + 1..].trim(),
+        None => normalized.as_str(),
+    };
+    strip_trailing_file_ext_var(last_seg).trim().to_string()
 }
 
 fn parse_template_nodes(input: &str) -> Vec<TemplateNode> {
@@ -140,7 +186,7 @@ fn parse_template_nodes(input: &str) -> Vec<TemplateNode> {
                 }
                 break;
             };
-            let expr = rest[2..end].trim();
+            let expr = strip_jinja_trim_markers(&rest[2..end]);
             let var_name = expr
                 .split('|')
                 .next()
@@ -162,7 +208,7 @@ fn parse_template_nodes(input: &str) -> Vec<TemplateNode> {
                 }
                 break;
             };
-            let tag = rest[2..end].trim();
+            let tag = strip_jinja_trim_markers(&rest[2..end]);
             let low = tag.to_ascii_lowercase();
             if low.starts_with("if ") || low.starts_with("if(") {
                 stack.push(Vec::new());
@@ -348,11 +394,7 @@ fn extract_stem(path_or_name: &str) -> &str {
         .rsplit(['/', '\\'])
         .next()
         .unwrap_or(path_or_name.trim());
-    Path::new(file_name)
-        .file_stem()
-        .and_then(|s| s.to_str())
-        .unwrap_or(file_name)
-        .trim()
+    strip_known_media_extension(file_name)
 }
 
 fn try_apply_template(
@@ -430,11 +472,16 @@ pub fn parse_media_specs_with_templates(
     let stem = extract_stem(path_or_name);
     let fallback_specs = parse_media_specs(path_or_name);
 
-    let prefer_tv = media_kind.eq_ignore_ascii_case("episode")
+    let prefer_tv = if media_kind.eq_ignore_ascii_case("movie") {
+        false
+    } else if media_kind.eq_ignore_ascii_case("episode")
         || media_kind.eq_ignore_ascii_case("series")
         || media_kind.eq_ignore_ascii_case("tv")
-        || stem.to_ascii_uppercase().contains("S0")
-        || stem.to_ascii_uppercase().contains("S1");
+    {
+        true
+    } else {
+        contains_season_episode_token(stem)
+    };
 
     let order: [(&str, &str); 2] = if prefer_tv {
         [
@@ -762,5 +809,58 @@ mod tests {
         let recompiled_1 =
             compile_filename_template_with_cache(&cache, &handles[1].0).expect("recompiled");
         assert!(!Arc::ptr_eq(&handles[1].1, &recompiled_1));
+    }
+
+    #[test]
+    fn test_mp_template_preserves_extensionless_release_group_and_handles_jinja_edge_cases() {
+        let extensionless = parse_media_specs_with_templates(
+            "Dune Part Two (2024) 1080p.Moozzi2",
+            "movie",
+            P_SERVER_MOVIE_TPL,
+            P_SERVER_TV_TPL,
+        );
+        assert_eq!(extensionless.matched_by, "movie_template");
+        assert_eq!(extensionless.specs.resolution, "1080p");
+        assert_eq!(extensionless.specs.release_group, "Moozzi2");
+
+        let trim_tpl = "{{title}} ({{year}})/{{title | replace('/', '-')}} ({{year}}) {{- videoFormat -}}{%- if resourceType -%}.{{- resourceType -}}{%- endif -%}{%- if releaseGroup -%}.{{- releaseGroup -}}{%- endif -%}{{- fileExt -}}";
+        let trimmed = parse_media_specs_with_templates(
+            "Interstellar (2014) 2160p.WEB-DL.WiKi.mkv",
+            "movie",
+            trim_tpl,
+            "",
+        );
+        assert_eq!(trimmed.matched_by, "movie_template");
+        assert_eq!(trimmed.title, "Interstellar");
+        assert_eq!(trimmed.year, "2014");
+        assert_eq!(trimmed.specs.resolution, "2160p");
+        assert_eq!(trimmed.specs.source, "WEB-DL");
+        assert_eq!(trimmed.specs.release_group, "WiKi");
+
+        let movie_with_s1 = parse_media_specs_with_templates(
+            "MS08 Team S10 Special (2025) 1080p.Moozzi2.strm",
+            "movie",
+            P_SERVER_MOVIE_TPL,
+            "{{title}} {{videoFormat}}.{{releaseGroup}}{{fileExt}}",
+        );
+        assert_eq!(movie_with_s1.matched_by, "movie_template");
+        assert_eq!(movie_with_s1.specs.release_group, "Moozzi2");
+
+        let auto_movie = parse_media_specs_with_templates(
+            "Galaxy S10 Documentary (2025) 1080p.Moozzi2.strm",
+            "",
+            P_SERVER_MOVIE_TPL,
+            "{{title}} {{videoFormat}}.{{releaseGroup}}{{fileExt}}",
+        );
+        assert_eq!(auto_movie.matched_by, "movie_template");
+
+        let auto_tv = parse_media_specs_with_templates(
+            "药屋少女的呢喃 S01E59 1080p.WEB-DL.Baha.strm",
+            "",
+            P_SERVER_MOVIE_TPL,
+            P_SERVER_TV_TPL,
+        );
+        assert_eq!(auto_tv.matched_by, "tv_template");
+        assert_eq!(auto_tv.season_episode, "S01E59");
     }
 }

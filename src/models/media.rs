@@ -75,6 +75,41 @@ pub struct DashboardMediaResp {
     pub today_deleted_count: usize,
 }
 
+const KNOWN_MEDIA_OR_SUB_EXTS: &[&str] = &[
+    "strm", "mkv", "mp4", "avi", "ts", "m2ts", "mts", "iso", "mov", "wmv", "flv", "rmvb", "rm",
+    "webm", "m4v", "mpg", "mpeg", "vob", "ogm", "divx", "ass", "srt", "ssa", "sup", "sub", "idx",
+    "vtt", "smi",
+];
+
+pub(super) fn strip_known_media_extension(file_name: &str) -> &str {
+    let trimmed = file_name.trim();
+    if let Some((stem, ext)) = trimmed.rsplit_once('.') {
+        if !stem.is_empty()
+            && KNOWN_MEDIA_OR_SUB_EXTS
+                .iter()
+                .any(|known| ext.eq_ignore_ascii_case(known))
+        {
+            return stem.trim();
+        }
+    }
+    trimmed
+}
+
+pub(super) fn is_season_episode_token(seg: &str) -> bool {
+    static RE_SEASON_EP_EXACT: OnceLock<Regex> = OnceLock::new();
+    let re = RE_SEASON_EP_EXACT
+        .get_or_init(|| Regex::new(r"(?i)^S\d{1,2}E\d{1,4}(?:[-~]E?\d{1,4})?$").unwrap());
+    re.is_match(seg.trim())
+}
+
+pub(super) fn contains_season_episode_token(text: &str) -> bool {
+    static RE_SEASON_EP_TOKEN: OnceLock<Regex> = OnceLock::new();
+    let re = RE_SEASON_EP_TOKEN.get_or_init(|| {
+        Regex::new(r"(?i)(?:^|[^A-Za-z0-9])S\d{1,2}E\d{1,4}(?:[^A-Za-z0-9]|$)").unwrap()
+    });
+    re.is_match(text)
+}
+
 fn is_season_folder(seg: &str) -> bool {
     let low = seg.to_lowercase();
     low.starts_with("season")
@@ -542,8 +577,7 @@ fn extract_release_group_from_stem(stem: &str) -> String {
             let prev_is_anchor = !prev_seg.is_empty()
                 && (!parse_specs_from_text(prev_seg, false).is_empty()
                     || !extract_language_from_text(prev_seg).is_empty()
-                    || prev_seg.to_ascii_lowercase().starts_with("s0")
-                    || prev_seg.to_ascii_lowercase().starts_with("s1"));
+                    || is_season_episode_token(prev_seg));
             if prev_is_anchor {
                 return candidate.to_string();
             }
@@ -820,10 +854,7 @@ pub fn parse_media_specs(path_or_name: &str) -> ParsedMediaSpecs {
     let Some(&file_name) = parts.last() else {
         return ParsedMediaSpecs::default();
     };
-    let stem = Path::new(file_name)
-        .file_stem()
-        .and_then(|s| s.to_str())
-        .unwrap_or(file_name);
+    let stem = strip_known_media_extension(file_name);
 
     let mut specs = parse_specs_from_text(stem, true);
     if parts.len() >= 2 {
@@ -1035,5 +1066,18 @@ mod tests {
 
         let s5 = parse_media_specs("Dr.Strange.strm");
         assert_eq!(s5.release_group, "");
+
+        let s6 = parse_media_specs("Dune (2024) 1080p.Moozzi2");
+        assert_eq!(s6.resolution, "1080p");
+        assert_eq!(s6.release_group, "Moozzi2");
+
+        let s7 = parse_media_specs("Show S01E05.Moozzi2.mkv");
+        assert_eq!(s7.release_group, "Moozzi2");
+
+        let s8 = parse_media_specs("Galaxy S10.Ultra.mkv");
+        assert_eq!(s8.release_group, "");
+
+        let s9 = parse_media_specs("Model S0.Edition.strm");
+        assert_eq!(s9.release_group, "");
     }
 }
