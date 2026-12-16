@@ -1,9 +1,10 @@
 import type React from 'react';
-import { memo, useEffect, useRef, useState } from 'react';
+import { memo } from 'react';
 import { Check, LogOut, Menu, Moon, Palette, Search, ShieldAlert, Sun } from 'lucide-react';
 import { THEME_PRESETS, getThemePreset, type ThemeId } from '../../hooks/useTheme';
 import { useOverviewSelector } from '../../stores/overviewStore';
 import { usePageSubTitle } from '../../stores/pageTitleStore';
+import { PopoverMenu, PopoverMenuRadioGroup, PopoverMenuRadioItem } from '../ui/PopoverMenu';
 import { BrandLogo } from './BrandLogo';
 
 export const HeaderStatusMetrics = memo(function HeaderStatusMetrics({
@@ -73,30 +74,8 @@ export const AppHeader = memo(function AppHeader({
   onLogout,
 }: AppHeaderProps) {
   const subTitle = usePageSubTitle();
-  const [themeMenuOpen, setThemeMenuOpen] = useState(false);
-  const themeMenuRef = useRef<HTMLDivElement>(null);
   const activeTheme: ThemeId = theme ?? (dark ? 'soft-graphite' : 'fog-light');
   const activePreset = getThemePreset(activeTheme);
-
-  useEffect(() => {
-    if (!themeMenuOpen) return;
-    const handlePointerDown = (event: MouseEvent) => {
-      if (themeMenuRef.current && !themeMenuRef.current.contains(event.target as Node)) {
-        setThemeMenuOpen(false);
-      }
-    };
-    const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') {
-        setThemeMenuOpen(false);
-      }
-    };
-    document.addEventListener('mousedown', handlePointerDown);
-    document.addEventListener('keydown', handleKeyDown);
-    return () => {
-      document.removeEventListener('mousedown', handlePointerDown);
-      document.removeEventListener('keydown', handleKeyDown);
-    };
-  }, [themeMenuOpen]);
 
   return (
     <header className="shrink-0 border-b border-border-subtle surface-header sf-safe-top">
@@ -171,63 +150,57 @@ export const AppHeader = memo(function AppHeader({
           )}
 
           {onSelectTheme && (
-            <div ref={themeMenuRef} className="relative">
-              <button
-                type="button"
-                aria-label={`选择主题配色（当前：${activePreset.name}）`}
-                aria-haspopup="menu"
-                aria-expanded={themeMenuOpen}
-                onClick={() => setThemeMenuOpen((prev) => !prev)}
-                className="inline-flex items-center justify-center gap-1.5 min-h-[38px] min-w-[38px] sm:min-h-[44px] sm:min-w-[44px] lg:min-h-0 lg:min-w-0 lg:h-8 rounded-lg border border-border-default bg-surface-card hover:bg-surface-subtle hover:border-border-strong px-2 sm:px-2.5 text-xs leading-none font-medium text-ink-secondary hover:text-ink-primary active:scale-[0.97] transition-[color,background-color,border-color,transform] duration-150"
-              >
-                <Palette className="h-3.5 w-3.5 text-ink-muted" aria-hidden="true" />
-                <span className="hidden sm:inline">{activePreset.name}</span>
-              </button>
-
-              {themeMenuOpen && (
-                <div
-                  role="menu"
-                  aria-label="界面主题配色"
-                  className="absolute right-0 mt-1.5 w-48 max-w-[calc(100vw-1.5rem)] rounded-xl border border-border-default surface-elevated p-1.5 z-40 animate-popover-in"
+            <PopoverMenu
+              ariaLabel="界面主题配色"
+              align="end"
+              sideOffset={6}
+              className="w-48 max-w-[calc(100vw-1.5rem)] rounded-xl border border-border-default surface-elevated p-1.5 shadow-popover"
+              trigger={
+                <button
+                  type="button"
+                  aria-label={`选择主题配色（当前：${activePreset.name}）`}
+                  className="inline-flex items-center justify-center gap-1.5 min-h-[38px] min-w-[38px] sm:min-h-[44px] sm:min-w-[44px] lg:min-h-0 lg:min-w-0 lg:h-8 rounded-lg border border-border-default bg-surface-card hover:bg-surface-subtle hover:border-border-strong px-2 sm:px-2.5 text-xs leading-none font-medium text-ink-secondary hover:text-ink-primary active:scale-[0.97] transition-[color,background-color,border-color,transform] duration-150"
                 >
-                  {THEME_PRESETS.map((preset) => {
-                    const selected = preset.id === activeTheme;
-                    return (
-                      <button
-                        key={preset.id}
-                        type="button"
-                        role="menuitemradio"
-                        aria-checked={selected}
-                        onClick={() => {
-                          onSelectTheme(preset.id);
-                          setThemeMenuOpen(false);
-                        }}
-                        className={`w-full flex items-center justify-between gap-2 rounded-lg px-2.5 min-h-[40px] lg:min-h-0 py-2 text-left text-xs transition-colors duration-100 ${
-                          selected
-                            ? 'bg-surface-subtle text-ink-primary font-medium'
-                            : 'text-ink-secondary hover:bg-surface-subtle/70 hover:text-ink-primary'
-                        }`}
-                      >
-                        <span className="flex items-center gap-2 min-w-0">
-                          <span
-                            aria-hidden="true"
-                            className="h-3.5 w-3.5 rounded-full border border-border-strong shrink-0"
-                            style={{ backgroundColor: preset.swatches.bg }}
-                          />
-                          <span className="truncate">{preset.name}</span>
-                        </span>
-                        {selected && (
-                          <Check
-                            className="h-3.5 w-3.5 text-ink-primary shrink-0"
-                            aria-hidden="true"
-                          />
-                        )}
-                      </button>
-                    );
-                  })}
-                </div>
-              )}
-            </div>
+                  <Palette className="h-3.5 w-3.5 text-ink-muted" aria-hidden="true" />
+                  <span className="hidden sm:inline">{activePreset.name}</span>
+                </button>
+              }
+            >
+              <PopoverMenuRadioGroup
+                value={activeTheme}
+                onValueChange={(next) => onSelectTheme(next as ThemeId)}
+              >
+                {THEME_PRESETS.map((preset) => {
+                  const selected = preset.id === activeTheme;
+                  return (
+                    <PopoverMenuRadioItem
+                      key={preset.id}
+                      value={preset.id}
+                      className={`w-full flex items-center justify-between gap-2 rounded-lg px-2.5 min-h-[40px] lg:min-h-0 py-2 text-left text-xs outline-none cursor-pointer transition-colors duration-100 data-[highlighted]:bg-surface-subtle data-[highlighted]:text-ink-primary ${
+                        selected
+                          ? 'bg-surface-subtle text-ink-primary font-medium'
+                          : 'text-ink-secondary hover:bg-surface-subtle/70 hover:text-ink-primary'
+                      }`}
+                    >
+                      <span className="flex items-center gap-2 min-w-0">
+                        <span
+                          aria-hidden="true"
+                          className="h-3.5 w-3.5 rounded-full border border-border-strong shrink-0"
+                          style={{ backgroundColor: preset.swatches.bg }}
+                        />
+                        <span className="truncate">{preset.name}</span>
+                      </span>
+                      {selected && (
+                        <Check
+                          className="h-3.5 w-3.5 text-ink-primary shrink-0"
+                          aria-hidden="true"
+                        />
+                      )}
+                    </PopoverMenuRadioItem>
+                  );
+                })}
+              </PopoverMenuRadioGroup>
+            </PopoverMenu>
           )}
 
           <button

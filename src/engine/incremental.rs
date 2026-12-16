@@ -1,11 +1,13 @@
-use super::helpers::{is_pure_attribute_touch, should_use_sync_rclone_barrier};
+use super::helpers::{
+    count_retryable_apply_errors, is_pure_attribute_touch, should_use_sync_rclone_barrier,
+};
 use super::locks::{
     lock_mutex_cancellable, lock_mutex_owned_cancellable, sleep_cancellable, StrmDirLockGuard,
 };
 use super::overlay::{IncrementalApplySnapshot, ResolvedCloudChange, StagedTreeOverlay};
 use super::pool::ResolvedReadPool;
 use super::task_apply::TaskDeferredTransferCtx;
-use super::SyncCoordinator;
+use super::{SyncCoordinator, MAX_CONSECUTIVE_TOKEN_DEFERRALS};
 use crate::db::BlockingReadDb;
 use crate::gdrive::DriveChangeEntry;
 use crate::integrations::{optimize_downstream_events, RcloneRefreshHint};
@@ -292,16 +294,17 @@ impl SyncCoordinator {
                 "INFO",
                 trigger_source,
                 format!(
-                    "网盘 '{}' 本次文件管理操作产生 {} 项云端变更，自动并发刷新目录树并推进游标...",
+                    "网盘 '{}' 本次文件管理操作产生 {} 项云端变更，自动并发刷新目录树并对账本地任务后再推进游标...",
                     drive.drive_name, mutated_count
                 ),
             );
-            let _ = self
+            let outcome = self
                 .pull_drive_full_tree_two_phase_with_control(
-                    drive_id, None, false, false, false, None,
+                    drive_id, None, false, true, false, None,
                 )
                 .await?
                 .ok_or_else(|| anyhow!("全量拉取目录树已手动停止"))?;
+            let cfg = self.db.load_config()?;
             let tasks: Vec<SyncTask> = self
                 .db
                 .list_tasks()
@@ -309,18 +312,11 @@ impl SyncCoordinator {
                 .into_iter()
                 .filter(|t| t.enabled && t.drive_id == drive_id)
                 .collect();
-            for task in tasks {
-                let _ = Box::pin(self.run_task_full_sync_core(
-                    &task.id,
-                    SyncTriggerMode::FullTree,
-                    false,
-                    false,
-                    DuplicateStrmPolicy::Skip,
-                    Some(trigger_source),
-                    true,
-                    None,
-                ))
+            let (_, _, pending_downstream) = self
+                .reconcile_tasks_after_tree_rebuild(drive_id, outcome, tasks, &cfg, None)
                 .await?;
+            if !pending_downstream.is_empty() {
+                self.dispatch_pending_downstream(pending_downstream).await;
             }
             return Ok(true);
         }
@@ -480,6 +476,29 @@ impl SyncCoordinator {
                 .apply_changes_to_all_tasks(&run_ctx, &window, &apply_snapshot)
                 .await?;
 
+            let retryable_apply_errors: usize = agg
+                .all_reports
+                .iter()
+                .map(count_retryable_apply_errors)
+                .sum();
+            if retryable_apply_errors > 0 {
+                window.defer_token_advance = true;
+            }
+
+            let prev_deferrals = if !dry_run {
+                self.consecutive_token_deferral_count(drive_id, &window.base_token)
+            } else {
+                0
+            };
+            let force_advance_on_cap = !dry_run
+                && window.defer_token_advance
+                && prev_deferrals >= MAX_CONSECUTIVE_TOKEN_DEFERRALS;
+            if force_advance_on_cap {
+                window.defer_token_advance = false;
+            }
+            let suppress_deferred_retry_side_effects =
+                !dry_run && window.defer_token_advance && prev_deferrals >= 1;
+
             if !dry_run {
                 let committed = {
                     let _drive_guard = lock_mutex_cancellable(&lock, effective_ctrl_ref).await?;
@@ -489,30 +508,91 @@ impl SyncCoordinator {
                         agg.uploaded_meta_nodes,
                         agg.pending_approval_batches,
                         agg.task_updates,
+                        suppress_deferred_retry_side_effects,
                     )
                     .await?
                 };
                 if !committed {
                     continue;
                 }
-                self.emit_incremental_completion_events(
-                    drive_id,
-                    &window.drive.drive_name,
-                    trigger_source,
-                    &agg.all_reports,
-                );
+                if force_advance_on_cap {
+                    self.clear_token_deferral(drive_id);
+                    self.emit_log(
+                        "ERROR",
+                        trigger_source,
+                        format!(
+                            "网盘 '{}' 在游标 {} 已连续暂缓 {} 次仍存在 {} 项错误或未解析孤儿节点，达到暂缓上限，本次强制提交目录树变更并推进游标至 {} 以防永久阻塞（请排查失败文件并按需执行全量对账）",
+                            window.drive.drive_name,
+                            window.base_token,
+                            prev_deferrals,
+                            retryable_apply_errors,
+                            window.new_token
+                        ),
+                    );
+                } else if window.defer_token_advance {
+                    let deferral_count = self.record_token_deferral(drive_id, &window.base_token);
+                    let repeat_note = if deferral_count >= 2 {
+                        format!(
+                            "（同一游标 {} 已连续暂缓 {} 次，上限 {} 次）",
+                            window.base_token, deferral_count, MAX_CONSECUTIVE_TOKEN_DEFERRALS
+                        )
+                    } else {
+                        String::new()
+                    };
+                    self.emit_log(
+                        "WARN",
+                        trigger_source,
+                        format!(
+                            "网盘 '{}' 本轮增量同步存在 {} 项可重试错误或未解析孤儿节点，已暂缓推进游标与提交目录树变更，保持在 {} 等待下轮重试{}",
+                            window.drive.drive_name,
+                            retryable_apply_errors,
+                            window.base_token,
+                            repeat_note
+                        ),
+                    );
+                } else {
+                    self.clear_token_deferral(drive_id);
+                }
+                if !suppress_deferred_retry_side_effects {
+                    self.emit_incremental_completion_events(
+                        drive_id,
+                        &window.drive.drive_name,
+                        trigger_source,
+                        &agg.all_reports,
+                    );
+                }
             }
 
             // Release `drive_incremental_locks` before deferred Rclone/Alist and downstream dispatch.
             drop(inc_guard.take());
 
-            self.dispatch_post_commit_incremental_notifications(
-                &cfg,
-                &window,
-                agg.pending_downstream,
-                effective_ctrl_ref,
-            )
-            .await;
+            if !suppress_deferred_retry_side_effects {
+                if force_advance_on_cap {
+                    // The initial deferred attempt already dispatched Rclone/Alist refreshes for
+                    // this delta window; only forward genuinely new downstream events on cap exit.
+                    window.deferred_rclone_alist = false;
+                    let new_downstream: Vec<PendingTaskDownstream> = agg
+                        .pending_downstream
+                        .into_iter()
+                        .filter(|pd| !pd.downstream_events.is_empty())
+                        .collect();
+                    self.dispatch_post_commit_incremental_notifications(
+                        &cfg,
+                        &window,
+                        new_downstream,
+                        effective_ctrl_ref,
+                    )
+                    .await;
+                } else {
+                    self.dispatch_post_commit_incremental_notifications(
+                        &cfg,
+                        &window,
+                        agg.pending_downstream,
+                        effective_ctrl_ref,
+                    )
+                    .await;
+                }
+            }
             return Ok(agg.all_reports);
         }
 
@@ -933,60 +1013,39 @@ impl SyncCoordinator {
                 None,
             );
         }
-        let _ = self
+        let outcome = self
             .pull_drive_full_tree_two_phase_with_control(
                 ctx.drive_id,
                 ctx.inc_job_id,
                 false,
-                false,
+                true,
                 false,
                 ctx.ctrl_ref(),
             )
             .await?
             .ok_or_else(|| anyhow!("全量拉取目录树已手动停止"))?;
 
-        let mut reconciled = Vec::new();
-        for t in ctx.tasks {
-            if ctx.ctrl_ref().map(|c| c.is_cancelled()).unwrap_or(false) {
-                bail!("任务已取消");
-            }
-            if let Some(jid) = ctx.inc_job_id {
-                self.update_job_progress(
-                    jid,
-                    format!("目录树重建完成，正在对账任务「{}」...", t.name),
-                    0,
-                    None,
-                );
-            }
-            let task_existing_job = ctx.inc_job_id.and_then(|jid| {
-                self.get_job_control(jid)
-                    .or_else(|| ctx.effective_ctrl.cloned())
-                    .map(|c| (jid.to_string(), c))
-            });
-            match Box::pin(self.run_task_full_sync_core(
-                &t.id,
-                SyncTriggerMode::FullTree,
-                false,
-                false,
-                DuplicateStrmPolicy::Skip,
-                Some("TreeRebuildReconcile"),
-                true,
-                task_existing_job,
-            ))
-            .await
-            {
-                Ok(st) => reconciled.push(st),
-                Err(err) => {
-                    self.emit_log(
-                        "WARN",
-                        ctx.trigger_source,
-                        format!(
-                            "网盘 '{}' 溢出重建后对账任务 '{}' 失败: {}",
-                            drive_name, t.name, err
-                        ),
-                    );
-                }
-            }
+        if let Some(jid) = ctx.inc_job_id {
+            self.update_job_progress(
+                jid,
+                format!("目录树重建完成，正在对账 {} 个任务...", ctx.tasks.len()),
+                0,
+                None,
+            );
+        }
+
+        let (_, reconciled, pending_downstream) = self
+            .reconcile_tasks_after_tree_rebuild(
+                ctx.drive_id,
+                outcome,
+                ctx.tasks.to_vec(),
+                ctx.cfg,
+                ctx.ctrl_ref(),
+            )
+            .await?;
+
+        if !pending_downstream.is_empty() {
+            self.dispatch_pending_downstream(pending_downstream).await;
         }
         Ok(reconciled)
     }
@@ -1425,6 +1484,11 @@ impl SyncCoordinator {
         if ctx.dry_run || rclone_hints.is_empty() {
             return Ok(Some(false));
         }
+        // Consecutive deferred retries replay the same `base_token` delta window; skip
+        // redundant Rclone/Alist refreshes that already ran on the initial attempt.
+        if self.consecutive_token_deferral_count(ctx.drive_id, base_token) >= 1 {
+            return Ok(Some(false));
+        }
         if !should_use_sync_rclone_barrier(ctx.tasks, ctx.cfg) {
             return Ok(Some(true));
         }
@@ -1668,6 +1732,7 @@ impl SyncCoordinator {
         uploaded_meta_nodes: Vec<CloudNode>,
         pending_approval_batches: Vec<PendingApprovalBatch>,
         task_updates: Vec<(SyncTask, SyncExecutionStats)>,
+        skip_history: bool,
     ) -> Result<bool> {
         let cur_token = self
             .db
@@ -1678,34 +1743,45 @@ impl SyncCoordinator {
         if cur_token != window.base_token {
             return Ok(false);
         }
-        let mut overlay = std::mem::take(&mut window.overlay);
-        for up_node in uploaded_meta_nodes {
-            overlay.upsert(up_node);
-        }
-        let ordered_upserts = overlay.ordered_upserts();
-        let deleted_dir_ids = overlay.deleted_dir_ids;
-        let deleted_file_ids = overlay.deleted_file_ids;
-        let drive_id_owned = drive_id.to_string();
-        let token_opt = if window.defer_token_advance {
-            None
+        let defer_token_advance = window.defer_token_advance;
+        let (ordered_upserts, deleted_dir_ids, deleted_file_ids, token_opt) = if defer_token_advance
+        {
+            // Keep `gd_nodes` and `start_page_token` aligned at `base_token` when deferring
+            // so retries replay the full delta without split-brain path resolution loss.
+            (Vec::new(), Vec::new(), Vec::new(), None)
         } else {
-            Some(window.new_token.clone())
+            let mut overlay = std::mem::take(&mut window.overlay);
+            for up_node in uploaded_meta_nodes {
+                overlay.upsert(up_node);
+            }
+            (
+                overlay.ordered_upserts(),
+                overlay.deleted_dir_ids,
+                overlay.deleted_file_ids,
+                Some(window.new_token.clone()),
+            )
         };
+        let drive_id_owned = drive_id.to_string();
         self.db
             .run_blocking_write(move |db| {
-                db.commit_incremental_batch(
-                    &drive_id_owned,
-                    &ordered_upserts,
-                    &deleted_dir_ids,
-                    &deleted_file_ids,
-                    token_opt.as_deref(),
-                )?;
+                if !defer_token_advance {
+                    db.commit_incremental_batch(
+                        &drive_id_owned,
+                        &ordered_upserts,
+                        &deleted_dir_ids,
+                        &deleted_file_ids,
+                        token_opt.as_deref(),
+                    )?;
+                }
                 for batch in &pending_approval_batches {
                     db.save_pending_approval(batch)?;
                 }
                 for (task, rep) in &task_updates {
-                    let _ = db.upsert_task(task);
-                    let _ = db.append_history(rep);
+                    let _ =
+                        db.update_task_run_status(&task.id, task.last_run_at, &task.last_status);
+                    if !skip_history {
+                        let _ = db.append_history(rep);
+                    }
                 }
                 Ok(())
             })
@@ -2010,5 +2086,182 @@ mod ancestor_pruning_bench {
             "BENCH_RESULTS optimize_downstream_events={:.3}ms optimize_deep_refresh_paths={:.3}ms plan_rclone_refreshes={:.3}ms resolve_staged_changes_pass3={:.3}ms",
             events_ms, deep_ms, rclone_ms, pass3_ms
         );
+    }
+
+    #[tokio::test]
+    async fn test_commit_incremental_batch_cas_preserves_task_edit_and_non_resurrection() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let db = crate::db::Database::open(&tmp.path().join("inc_commit.db")).unwrap();
+        let mut cfg = db.load_config().unwrap();
+        cfg.logging.log_save_enabled = false;
+        db.save_config(&cfg).await.unwrap();
+        let coord = SyncCoordinator::new(
+            db.clone(),
+            crate::gdrive::GoogleDriveHub::new("", 5.0).unwrap(),
+            crate::integrations::IntegrationDispatcher::new().unwrap(),
+        );
+
+        let acc = GoogleAccount {
+            id: "acc-inc-commit".into(),
+            name: "Acc".into(),
+            email: "inc@example.com".into(),
+            auth_type: GoogleAuthType::OAuth,
+            client_id: "cid".into(),
+            client_secret: "csec".into(),
+            refresh_token: "rt".into(),
+            sa_private_key: String::new(),
+            sa_project_id: String::new(),
+            sa_token_uri: String::new(),
+            oauth_scopes: String::new(),
+            qps_limit: None,
+            enabled: true,
+            read_only_lock: false,
+            created_at: Utc::now(),
+        };
+        let drive = DriveRecord {
+            drive_id: "drv-inc-commit".into(),
+            account_id: acc.id.clone(),
+            watch_account_id: String::new(),
+            pool_id: String::new(),
+            pull_concurrency_mode: "auto".into(),
+            pull_concurrency: 0,
+            pull_stream_cap: 0,
+            pull_calibrated_at: None,
+            drive_name: "Movies".into(),
+            remark: String::new(),
+            is_team_drive: true,
+            start_page_token: "tok-1".into(),
+            last_full_sync_at: None,
+            last_inc_sync_at: None,
+            watch_channel_id: String::new(),
+            watch_resource_id: String::new(),
+            watch_expiration: None,
+            total_nodes: 0,
+        };
+        db.upsert_account(&acc).await.unwrap();
+        db.upsert_drive(&drive).await.unwrap();
+
+        let make_task = |id: &str, name: &str| SyncTask {
+            id: id.into(),
+            name: name.into(),
+            enabled: true,
+            drive_id: drive.drive_id.clone(),
+            cloud_monitor_path: "/Movies".into(),
+            cloud_monitor_folder_id: drive.drive_id.clone(),
+            local_mount_root: String::new(),
+            strm_output_dir: tmp.path().join("strm-orig").to_string_lossy().to_string(),
+            folder_mappings: vec![],
+            mount_check_group_id: String::new(),
+            realtime_webhook_enabled: false,
+            poll_interval_seconds: 300,
+            full_sync_interval_hours: 24,
+            num_threads: 4,
+            meta_download_cap: 4,
+            meta_upload_streams: 2,
+            meta_upload_cap: 2,
+            strm_mode: StrmMode::Cloud,
+            cloud_link_type: CloudLinkType::Custom,
+            cloud_base_url: "https://example.com".into(),
+            cloud_url_suffix: String::new(),
+            strm_strip_prefix: String::new(),
+            strm_exts: ".mkv".into(),
+            min_video_size_mb: 0,
+            exclude_keywords: String::new(),
+            skip_bdmv_fragments: true,
+            force_overwrite_strm: false,
+            download_missing_meta: false,
+            meta_download_source: MetaDownloadSource::DriveApi,
+            meta_exts: ".nfo".into(),
+            max_meta_size_mb: 100,
+            oversized_meta_approval_enabled: true,
+            conflict_policy: MetaConflictPolicy::KeepLocal,
+            local_only_policy: MetaLocalOnlyPolicy::KeepLocal,
+            upload_meta_whitelist: String::new(),
+            enable_paired_orphan_gc: true,
+            protect_subtitles_on_delete: false,
+            clean_empty_folders: true,
+            direct_folder_delete_fastpath: true,
+            circuit_breaker_enabled: true,
+            max_delete_count: 200,
+            max_delete_ratio: 0.15,
+            last_run_at: None,
+            last_status: String::new(),
+        };
+
+        let mut stale_edited = make_task("task-edited", "Original Name");
+        let mut stale_deleted = make_task("task-deleted", "To Be Deleted");
+        db.upsert_task(&stale_edited).await.unwrap();
+        db.upsert_task(&stale_deleted).await.unwrap();
+
+        // Simulate concurrent user edit on task-edited and deletion of task-deleted before commit
+        let mut live_edited = stale_edited.clone();
+        live_edited.name = "Concurrently Edited Name".into();
+        live_edited.strm_output_dir = tmp.path().join("strm-edited").to_string_lossy().to_string();
+        db.upsert_task(&live_edited).await.unwrap();
+        db.delete_task(&stale_deleted.id).await.unwrap();
+
+        let run_at = Utc::now();
+        stale_edited.last_run_at = Some(run_at);
+        stale_edited.last_status = "ManualIncremental: +3 / ~0 / -0 STRM".into();
+        stale_deleted.last_run_at = Some(run_at);
+        stale_deleted.last_status = "ManualIncremental: +1 / ~0 / -0 STRM".into();
+
+        let mut window = StagedIncrementalWindow {
+            drive: drive.clone(),
+            acc,
+            base_token: "tok-1".into(),
+            new_token: "tok-2".into(),
+            overlay: StagedTreeOverlay::default(),
+            resolved_changes: vec![],
+            defer_token_advance: false,
+            rclone_hints: vec![],
+            alist_refresh_paths: vec![],
+            deferred_rclone_alist: false,
+        };
+        let committed = coord
+            .commit_incremental_batch_cas(
+                &drive.drive_id,
+                &mut window,
+                vec![],
+                vec![],
+                vec![
+                    (
+                        stale_edited,
+                        SyncExecutionStats {
+                            task_id: "task-edited".into(),
+                            task_name: "Original Name".into(),
+                            mode: "ManualIncremental".into(),
+                            strm_created: 3,
+                            ..Default::default()
+                        },
+                    ),
+                    (
+                        stale_deleted,
+                        SyncExecutionStats {
+                            task_id: "task-deleted".into(),
+                            task_name: "To Be Deleted".into(),
+                            mode: "ManualIncremental".into(),
+                            strm_created: 1,
+                            ..Default::default()
+                        },
+                    ),
+                ],
+                false,
+            )
+            .await
+            .unwrap();
+        assert!(committed);
+
+        let after_edit = db.get_task("task-edited").await.unwrap().unwrap();
+        assert_eq!(after_edit.name, "Concurrently Edited Name");
+        assert_eq!(after_edit.strm_output_dir, live_edited.strm_output_dir);
+        assert_eq!(after_edit.last_run_at, Some(run_at));
+        assert_eq!(
+            after_edit.last_status,
+            "ManualIncremental: +3 / ~0 / -0 STRM"
+        );
+        assert!(db.get_task("task-deleted").await.unwrap().is_none());
+
+        coord.shutdown_log_writer().await;
     }
 }

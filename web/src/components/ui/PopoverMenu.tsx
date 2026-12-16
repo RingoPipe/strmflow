@@ -117,7 +117,7 @@ export function PopoverMenu({
           {...(ariaLabel ? { 'aria-label': ariaLabel, 'aria-labelledby': undefined } : {})}
           onOpenAutoFocus={(e) => {
             const firstItem = contentRef.current?.querySelector<HTMLElement>(
-              '[role="menuitem"]:not([data-disabled]):not([aria-disabled="true"]):not(:disabled)'
+              '[role="menuitem"]:not([data-disabled]):not([aria-disabled="true"]):not(:disabled), [role="menuitemradio"]:not([data-disabled]):not([aria-disabled="true"]):not(:disabled)'
             );
             if (firstItem) {
               e.preventDefault();
@@ -178,4 +178,51 @@ export function PopoverMenuItem({
 
 export function PopoverMenuSeparator({ className = '' }: { className?: string }) {
   return <DropdownMenu.Separator className={className} />;
+}
+
+export interface PopoverMenuRadioGroupProps {
+  value: string;
+  onValueChange: (value: string) => void;
+  className?: string;
+  children: React.ReactNode;
+}
+
+export function PopoverMenuRadioGroup({
+  value,
+  onValueChange,
+  className = '',
+  children,
+}: PopoverMenuRadioGroupProps) {
+  return (
+    <DropdownMenu.RadioGroup value={value} onValueChange={onValueChange} className={className}>
+      {children}
+    </DropdownMenu.RadioGroup>
+  );
+}
+
+export interface PopoverMenuRadioItemProps {
+  value: string;
+  disabled?: boolean;
+  onSelect?: (event: Event) => void;
+  className?: string;
+  children: React.ReactNode;
+}
+
+export function PopoverMenuRadioItem({
+  value,
+  disabled,
+  onSelect,
+  className = '',
+  children,
+}: PopoverMenuRadioItemProps) {
+  return (
+    <DropdownMenu.RadioItem
+      value={value}
+      disabled={disabled}
+      onSelect={onSelect}
+      className={className}
+    >
+      {children}
+    </DropdownMenu.RadioItem>
+  );
 }

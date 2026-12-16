@@ -103,6 +103,7 @@ struct ShutdownTeardownReport {
     webhooks_drained: bool,
     background_tasks_drained: bool,
     coord_drained: bool,
+    notify_drained: bool,
     log_writer_drained: bool,
     wal_checkpoint_ok: bool,
     wal_checkpoint: Option<(i64, i64, i64)>,
@@ -219,6 +220,11 @@ async fn run_shutdown_teardown(ctx: ShutdownTeardownContext) -> ShutdownTeardown
     let (scheduler_drained, webhooks_drained, background_tasks_drained, coord_drained) =
         tokio::join!(scheduler_fut, webhook_fut, bg_tasks_fut, coord_drain_fut);
 
+    // Flush buffered Emby batches, close the notification queue, and drain queued deliveries
+    // within the remaining pre-finalization budget before flushing logs and checkpointing WAL.
+    let notify_budget = bg_deadline.saturating_duration_since(Instant::now());
+    let notify_drained = ctx.coord.dispatcher.shutdown_drain(notify_budget).await;
+
     // Reserve finalization budget for buffered log writer and SQLite WAL checkpoint.
     let remaining = || drain_deadline.saturating_duration_since(Instant::now());
     let log_budget = ctx.budgets.log_flush_timeout.min(remaining());
@@ -233,6 +239,7 @@ async fn run_shutdown_teardown(ctx: ShutdownTeardownContext) -> ShutdownTeardown
         webhooks_drained,
         background_tasks_drained,
         coord_drained,
+        notify_drained,
         log_writer_drained,
         wal_checkpoint_ok,
         wal_checkpoint,
@@ -327,6 +334,7 @@ fn shutdown_runtime_bounded(
             webhooks_drained = report.map(|r| r.webhooks_drained),
             background_tasks_drained = report.map(|r| r.background_tasks_drained),
             coord_drained = report.map(|r| r.coord_drained),
+            notify_drained = report.map(|r| r.notify_drained),
             log_writer_drained = report.map(|r| r.log_writer_drained),
             wal_checkpoint_ok = report.map(|r| r.wal_checkpoint_ok),
             "Tokio runtime teardown reached grace cap with stalled blocking tasks still active; proceeding with process exit"
@@ -425,11 +433,12 @@ async fn run_server(args: CliArgs) -> Result<(Option<std::time::Instant>, Shutdo
         cfg.server.block_private_outbound,
         &cfg.server.outbound_allowlist,
     )?;
+    let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
     let dispatcher = IntegrationDispatcher::new_with_policy(
         cfg.server.block_private_outbound,
         &cfg.server.outbound_allowlist,
-    )?;
-    let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
+    )?
+    .with_shutdown_rx(shutdown_rx.clone());
     let budgets = ShutdownBudgets::default();
 
     let mut coord = SyncCoordinator::new(db.clone(), gdrive, dispatcher)
