@@ -217,6 +217,14 @@ impl Database {
                 json TEXT NOT NULL
             );
 
+            CREATE TABLE IF NOT EXISTS ignored_oversized_meta (
+                task_id TEXT NOT NULL,
+                item_key TEXT NOT NULL,
+                file_size INTEGER NOT NULL DEFAULT 0,
+                ignored_at TEXT NOT NULL,
+                PRIMARY KEY (task_id, item_key)
+            );
+
             CREATE TABLE IF NOT EXISTS sync_history (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 created_at TEXT NOT NULL,

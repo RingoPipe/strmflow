@@ -312,7 +312,8 @@ describe('AccountPoolTab', () => {
     expect(onRefreshAll).toHaveBeenCalledTimes(1);
 
     // 2. Edit existing pool
-    await user.click(screen.getByRole('button', { name: /编辑/ }));
+    await user.click(screen.getByRole('button', { name: '更多号池操作：旧号池' }));
+    await user.click(await screen.findByRole('menuitem', { name: '编辑号池' }));
     const editDialog = screen.getByRole('dialog');
     expect(within(editDialog).getByText('编辑号池 - 旧号池')).toBeInTheDocument();
     const editNameInput = within(editDialog).getByDisplayValue('旧号池');
@@ -331,7 +332,8 @@ describe('AccountPoolTab', () => {
     expect(notify).toHaveBeenCalledWith('success', '号池「主力号池 v2」已保存');
 
     // 3. Delete pool with local SA deletion option enabled
-    await user.click(screen.getByTitle(/删除号池/));
+    await user.click(screen.getByRole('button', { name: '更多号池操作：旧号池' }));
+    await user.click(await screen.findByRole('menuitem', { name: '删除号池' }));
     const deleteDialog = screen.getByRole('dialog');
     expect(within(deleteDialog).getByText('删除号池 · 旧号池')).toBeInTheDocument();
     await user.click(within(deleteDialog).getByLabelText(/删除号池 \+ 同步删除池内本地 SA 记录/));
@@ -437,7 +439,8 @@ describe('AccountPoolTab', () => {
     );
 
     // Reset health
-    await user.click(screen.getByRole('button', { name: /重置冷却/ }));
+    await user.click(screen.getByRole('button', { name: '更多号池操作：测活号池' }));
+    await user.click(await screen.findByRole('menuitem', { name: '重置冷却' }));
     await waitFor(() => {
       expect(
         calls.some((c) => c.method === 'POST' && c.url === '/api/pools/pool-1/reset-health')
@@ -446,7 +449,8 @@ describe('AccountPoolTab', () => {
     expect(notify).toHaveBeenCalledWith('info', '已重置「测活号池」内全部账号的冷却与异常状态');
 
     // Copy SA emails opens modal
-    await user.click(screen.getByRole('button', { name: /复制 SA 邮箱/ }));
+    await user.click(screen.getByRole('button', { name: '更多号池操作：测活号池' }));
+    await user.click(await screen.findByRole('menuitem', { name: '复制 SA 邮箱' }));
     expect(await screen.findByText('复制 SA 邮箱（每批 10 个） - 测活号池')).toBeInTheDocument();
     await user.click(screen.getByRole('button', { name: '关闭' }));
   });
@@ -500,7 +504,8 @@ describe('AccountPoolTab', () => {
     });
 
     // Failed reset health
-    await user.click(screen.getByRole('button', { name: /重置冷却/ }));
+    await user.click(screen.getByRole('button', { name: '更多号池操作：故障池' }));
+    await user.click(await screen.findByRole('menuitem', { name: '重置冷却' }));
     await waitFor(() => {
       expect(notify).toHaveBeenCalledWith('error', '重置冷却失败');
     });
@@ -512,7 +517,8 @@ describe('AccountPoolTab', () => {
     });
 
     // Failed delete
-    await user.click(screen.getByTitle(/删除号池/));
+    await user.click(screen.getByRole('button', { name: '更多号池操作：故障池' }));
+    await user.click(await screen.findByRole('menuitem', { name: '删除号池' }));
     await user.click(screen.getByRole('button', { name: /确认删除号池/ }));
     await waitFor(() => {
       expect(notify).toHaveBeenCalledWith('error', '数据库写入锁定');

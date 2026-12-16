@@ -156,7 +156,7 @@ export function TargetDirPickerModal({
                 <button
                   type="button"
                   onClick={() => activeMedium && void loadDir(activeMedium, b.path, b.id)}
-                  className="hover:text-blue-600 dark:hover:text-blue-400 font-medium text-slate-700 dark:text-zinc-300"
+                  className="hover:text-ink-success font-medium text-ink-secondary"
                 >
                   {b.name}
                 </button>

@@ -354,7 +354,7 @@ export function LiveLogsView({ notify }: { notify: LogsNotifyFn }) {
                       [{l.scope}]
                     </span>
                   </div>
-                  <span className="break-words text-[12.5px] sm:text-xs leading-[1.6] text-[#d6dce6] sm:min-w-0 sm:flex-1">
+                  <span className="break-words [overflow-wrap:anywhere] text-[12.5px] sm:text-xs leading-[1.6] text-[#d6dce6] sm:min-w-0 sm:flex-1">
                     {l.message}
                   </span>
                 </div>

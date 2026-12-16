@@ -34,7 +34,7 @@ describe('DeleteApprovalsModal', () => {
 
     const dialog = await screen.findByRole('dialog', { name: '防炸库熔断 · 待确认删除 (0)' });
     expect(dialog).toHaveAttribute('aria-modal', 'true');
-    expect(within(dialog).getByText('暂无待确认的删除批次')).toBeInTheDocument();
+    expect(within(dialog).getByText('暂无待处理的审批批次')).toBeInTheDocument();
     expect(within(dialog).queryByRole('button', { name: '全部忽略' })).not.toBeInTheDocument();
 
     const axeResults = await axe.run(dialog, {
@@ -226,8 +226,80 @@ describe('DeleteApprovalsModal', () => {
       'DELETE /api/approvals/batch-1',
       'DELETE /api/approvals/batch-2',
     ]);
-    expect(screen.getByTestId('toast-status-region')).toHaveTextContent(
-      '已忽略全部 2 条待确认批次'
+    expect(screen.getByTestId('toast-status-region')).toHaveTextContent('已忽略全部 2 条待办批次');
+  });
+
+  it('supports selective download, ignore-all, and mute for oversized_meta batches', async () => {
+    const user = userEvent.setup();
+    const onClose = vi.fn();
+    const onRefreshApprovals = vi.fn().mockResolvedValue(undefined);
+
+    const calls = installFetchRouter({
+      'POST /api/approvals/meta-1/approve': () => ({
+        meta_downloaded: 1,
+        meta_oversize_skipped: 1,
+      }),
+      'DELETE /api/approvals/meta-1': () => ({ ok: true }),
+    });
+
+    const oversizedBatch = makeApproval({
+      id: 'meta-1',
+      kind: 'oversized_meta',
+      task_name: 'Anime',
+      reason: '发现 2 个超过 100 MB 上限的元数据文件（合计 1.50 GB）',
+      delete_strm_paths: [],
+      delete_folder_paths: [],
+      oversized_meta_items: [
+        {
+          item_key: 'f-1',
+          rel_path: 'Show/ep1.mka',
+          dst_path: '/E/Anime/Show/ep1.mka',
+          file_size: 1024 * 1024 * 1024,
+          limit_mb: 100,
+        },
+        {
+          item_key: 'f-2',
+          rel_path: 'Show/ep2.mka',
+          dst_path: '/E/Anime/Show/ep2.mka',
+          file_size: 512 * 1024 * 1024,
+          limit_mb: 100,
+        },
+      ],
+    });
+
+    render(
+      <>
+        <ToastViewport />
+        <DeleteApprovalsModal
+          open
+          approvals={[oversizedBatch]}
+          onClose={onClose}
+          onRefreshApprovals={onRefreshApprovals}
+        />
+      </>
     );
+
+    const dialog = await screen.findByRole('dialog', { name: '超大元数据待办 (1)' });
+    const pullBtn = within(dialog).getByRole('button', { name: '拉取所选 (0)' });
+    expect(pullBtn).toBeDisabled();
+
+    await user.click(within(dialog).getByText('Show/ep1.mka'));
+    const enabledPullBtn = within(dialog).getByRole('button', { name: '拉取所选 (1)' });
+    expect(enabledPullBtn).toBeEnabled();
+    await user.click(enabledPullBtn);
+
+    await waitFor(() => {
+      expect(onRefreshApprovals).toHaveBeenCalledTimes(1);
+    });
+    expect(calls[0].method).toBe('POST');
+    expect(calls[0].url).toBe('/api/approvals/meta-1/approve');
+    expect(calls[0].body).toEqual({ selected_keys: ['f-1'] });
+
+    await user.click(within(dialog).getByRole('button', { name: '不再提醒' }));
+    await waitFor(() => {
+      expect(onRefreshApprovals).toHaveBeenCalledTimes(2);
+    });
+    expect(calls[1].method).toBe('DELETE');
+    expect(calls[1].url).toBe('/api/approvals/meta-1?mute=true');
   });
 });

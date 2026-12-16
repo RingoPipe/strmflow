@@ -371,12 +371,14 @@ async fn test_metrics_exposition_covers_all_subsystems_and_naming() {
     let _ = state.coord.db.list_drives().await.unwrap();
     let batch = PendingApprovalBatch {
         id: "batch-metrics-test".into(),
+        kind: ApprovalBatchKind::DeleteCircuitBreaker,
         task_id: "task-1".into(),
         task_name: "Task 1".into(),
         created_at: Utc::now(),
         reason: "test".into(),
         delete_strm_paths: vec!["/tmp/a.strm".into()],
         delete_folder_paths: vec![],
+        oversized_meta_items: Vec::new(),
     };
     state.coord.db.save_pending_approval(&batch).await.unwrap();
 
@@ -2010,6 +2012,8 @@ async fn test_get_overview_uses_aggregates_and_supports_summary_mode() {
             download_missing_meta: false,
             meta_download_source: MetaDownloadSource::DriveApi,
             meta_exts: ".nfo".into(),
+            max_meta_size_mb: 100,
+            oversized_meta_approval_enabled: true,
             conflict_policy: MetaConflictPolicy::KeepLocal,
             local_only_policy: MetaLocalOnlyPolicy::KeepLocal,
             upload_meta_whitelist: String::new(),
@@ -2028,12 +2032,14 @@ async fn test_get_overview_uses_aggregates_and_supports_summary_mode() {
 
         bdb.save_pending_approval(&PendingApprovalBatch {
             id: "appr-ov-1".into(),
+            kind: ApprovalBatchKind::DeleteCircuitBreaker,
             task_id: "task-ov-1".into(),
             task_name: "Task task-ov-1".into(),
             created_at: Utc::now(),
             reason: "delete threshold".into(),
             delete_strm_paths: vec!["/tmp/a.strm".into()],
             delete_folder_paths: vec![],
+            oversized_meta_items: Vec::new(),
         })
         .unwrap();
 
@@ -2201,6 +2207,8 @@ async fn bench_get_overview_seeded_latency_and_bytes() {
                 download_missing_meta: false,
                 meta_download_source: MetaDownloadSource::DriveApi,
                 meta_exts: ".nfo,.jpg".into(),
+                max_meta_size_mb: 100,
+                oversized_meta_approval_enabled: true,
                 conflict_policy: MetaConflictPolicy::KeepLocal,
                 local_only_policy: MetaLocalOnlyPolicy::KeepLocal,
                 upload_meta_whitelist: String::new(),
@@ -2219,6 +2227,7 @@ async fn bench_get_overview_seeded_latency_and_bytes() {
         for i in 0..50usize {
             bdb.save_pending_approval(&PendingApprovalBatch {
                 id: format!("appr-{}", i),
+                kind: ApprovalBatchKind::DeleteCircuitBreaker,
                 task_id: format!("task-{}", i),
                 task_name: format!("Task {}", i),
                 created_at: Utc::now(),
@@ -2227,6 +2236,7 @@ async fn bench_get_overview_seeded_latency_and_bytes() {
                     .map(|j| format!("/tmp/strm/{}/Movie_{}.strm", i, j))
                     .collect(),
                 delete_folder_paths: vec![format!("/tmp/strm/{}/OldFolder", i)],
+                oversized_meta_items: Vec::new(),
             })
             .unwrap();
         }

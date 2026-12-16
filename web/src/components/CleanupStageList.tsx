@@ -29,7 +29,7 @@ export function CleanupStageList({ stages }: { stages: CleanupStageItem[] }) {
                     type="checkbox"
                     checked={stage.checked}
                     onChange={(e) => stage.onToggle?.(e.target.checked)}
-                    className="rounded border-slate-300 dark:border-zinc-600 text-blue-600 focus:ring-blue-500"
+                    className="rounded border-control-border accent-emerald-600 dark:accent-emerald-400"
                   />
                   <span>{stage.title}</span>
                 </label>

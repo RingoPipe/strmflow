@@ -1,6 +1,6 @@
-import type { AppConfig, EmbyServerConfig, SyncTask } from '../../types';
+import type { AppConfig, EmbyServerConfig, MoviePilotConfig, SyncTask } from '../../types';
 
-export type EmbyPluginTab = 'servers' | 'refresh' | 'webhook';
+export type EmbyPluginTab = 'servers' | 'refresh' | 'webhook' | 'moviepilot';
 
 type EmbyNotifyFn = (type: 'success' | 'error' | 'info', msg: string) => void;
 
@@ -20,3 +20,5 @@ export interface EmbyWebhookUrlInfo {
 export type EmbyPathMapping = EmbyServerConfig['path_mappings'][number];
 
 export type EmbyWebhookConfig = AppConfig['emby_webhook'];
+
+export type EmbyMoviePilotConfig = MoviePilotConfig;

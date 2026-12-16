@@ -201,6 +201,13 @@ pub struct SyncTask {
     pub meta_download_source: MetaDownloadSource,
     #[serde(default = "super::default_meta_exts")]
     pub meta_exts: String,
+    /// Per-file metadata download size limit in MB (`0` = unlimited).
+    #[serde(default = "super::default_max_meta_size_mb")]
+    pub max_meta_size_mb: u64,
+    /// When true, oversized metadata files are queued into pending approvals for manual
+    /// selective download or dismissal; when false, they are silently ignored.
+    #[serde(default = "super::default_true")]
+    pub oversized_meta_approval_enabled: bool,
     pub conflict_policy: MetaConflictPolicy,
     pub local_only_policy: MetaLocalOnlyPolicy,
     #[serde(default = "super::default_upload_whitelist")]
@@ -259,6 +266,8 @@ impl Default for SyncTask {
             download_missing_meta: super::default_true(),
             meta_download_source: MetaDownloadSource::default(),
             meta_exts: super::default_meta_exts(),
+            max_meta_size_mb: super::default_max_meta_size_mb(),
+            oversized_meta_approval_enabled: super::default_true(),
             conflict_policy: MetaConflictPolicy::default(),
             local_only_policy: MetaLocalOnlyPolicy::default(),
             upload_meta_whitelist: super::default_upload_whitelist(),
@@ -319,6 +328,14 @@ pub struct DuplicateStrmConflict {
     pub skipped: bool,
 }
 
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(default)]
+pub struct OversizedMetaSummary {
+    pub rel_path: String,
+    pub file_size: i64,
+    pub limit_mb: u64,
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct SyncExecutionStats {
@@ -334,6 +351,8 @@ pub struct SyncExecutionStats {
     pub meta_downloaded: usize,
     pub meta_uploaded: usize,
     pub meta_deleted_or_gc: usize,
+    #[serde(default)]
+    pub meta_oversize_skipped: usize,
     pub duplicate_siblings_spared: usize,
     pub wash_upgrades_refreshed: usize,
     pub circuit_breaker_triggered: bool,
@@ -342,6 +361,8 @@ pub struct SyncExecutionStats {
     pub duplicate_conflicts_skipped: usize,
     #[serde(default)]
     pub duplicate_conflicts: Vec<DuplicateStrmConflict>,
+    #[serde(default)]
+    pub oversized_meta_items: Vec<OversizedMetaSummary>,
     #[serde(default)]
     pub sample_actions: Vec<String>,
     #[serde(default)]
@@ -358,16 +379,64 @@ pub struct DownstreamChangeEvent {
     pub file_size: i64,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ApprovalBatchKind {
+    OversizedMeta,
+    #[default]
+    #[serde(other)]
+    DeleteCircuitBreaker,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(default)]
+pub struct PendingOversizedMetaItem {
+    pub item_key: String,
+    #[serde(default)]
+    pub drive_id: String,
+    #[serde(default)]
+    pub file_id: String,
+    pub rel_path: String,
+    #[serde(default)]
+    pub full_cloud_path: String,
+    pub dst_path: String,
+    #[serde(default)]
+    pub local_mount_root: String,
+    #[serde(default)]
+    pub use_local_mount: bool,
+    pub file_size: i64,
+    pub limit_mb: u64,
+}
+
+pub fn format_oversized_meta_reason(count: usize, total_bytes: i64, limit_mb: u64) -> String {
+    let mb = total_bytes.max(0) as f64 / (1024.0 * 1024.0);
+    let size_label = if mb >= 1024.0 {
+        format!("{:.2} GB", mb / 1024.0)
+    } else {
+        format!("{:.1} MB", mb)
+    };
+    format!(
+        "发现 {} 个超过 {} MB 上限的元数据文件（合计 {}），已跳过下载，可按需勾选拉取或忽略",
+        count, limit_mb, size_label
+    )
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct PendingApprovalBatch {
     pub id: String,
+    #[serde(default)]
+    pub kind: ApprovalBatchKind,
     pub task_id: String,
     pub task_name: String,
     pub created_at: DateTime<Utc>,
     pub reason: String,
+    #[serde(default)]
     pub delete_strm_paths: Vec<String>,
+    #[serde(default)]
     pub delete_folder_paths: Vec<String>,
+    #[serde(default)]
+    pub oversized_meta_items: Vec<PendingOversizedMetaItem>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

@@ -352,7 +352,8 @@ test.describe('Tasks panel E2E flows', () => {
 
     // Inspect task details via configurator modal and tabs
     const moviesRow = tableBody.locator('tr', { hasText: 'Movies 4K Sync' });
-    await moviesRow.getByRole('button', { name: '编辑' }).click();
+    await moviesRow.getByRole('button', { name: '更多任务操作：Movies 4K Sync' }).click();
+    await page.getByRole('menuitem', { name: '编辑任务配置' }).click();
     const editDialog = page.getByRole('dialog');
     await expect(editDialog.getByText('编辑任务 - Movies 4K Sync')).toBeVisible();
     await editDialog.getByRole('tab', { name: 'STRM 规则' }).click();
@@ -375,7 +376,8 @@ test.describe('Tasks panel E2E flows', () => {
     await expect(reportDialog).toHaveCount(0);
 
     // Trigger failing incremental action and verify API error toast feedback
-    await moviesRow.getByRole('button', { name: '增量' }).click();
+    await moviesRow.getByRole('button', { name: '更多任务操作：Movies 4K Sync' }).click();
+    await page.getByRole('menuitem', { name: '增量同步（拉取最新变更）' }).click();
     await expect(page.getByTestId('toast-alert-region')).toContainText(
       'Google Drive API quota exceeded'
     );

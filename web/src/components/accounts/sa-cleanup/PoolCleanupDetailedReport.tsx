@@ -302,7 +302,7 @@ export function PoolCleanupDetailedReport({
                   ) : ls.will_delete ? (
                     <span className={waitPillCls}>待删除</span>
                   ) : ls.used_as_drive_primary ? (
-                    <span className="inline-flex items-center whitespace-nowrap rounded-full bg-blue-50 dark:bg-blue-950/60 px-2 py-0.5 text-[11px] text-blue-700 dark:text-blue-300">
+                    <span className="inline-flex items-center whitespace-nowrap rounded border border-border-default bg-surface-subtle px-2 py-0.5 text-[11px] text-ink-secondary">
                       保护跳过（网盘主号/Push号）
                     </span>
                   ) : (

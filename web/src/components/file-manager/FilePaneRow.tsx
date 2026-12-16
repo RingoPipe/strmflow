@@ -121,12 +121,12 @@ export const FilePaneRow = memo(function FilePaneRow({
           onDropOnTarget(e, entry.path, entry.id);
         }
       }}
-      className={`group/row cursor-pointer border-b border-slate-100 dark:border-zinc-800/70 transition-colors focus-visible:outline-offset-[-2px] ${
+      className={`group/row cursor-pointer border-b border-border-subtle transition-colors duration-100 focus-visible:outline-offset-[-2px] ${
         isDropFolder
-          ? 'bg-blue-100/80 dark:bg-blue-900/50 outline outline-2 -outline-offset-2 outline-blue-500'
+          ? 'bg-surface-success outline outline-2 -outline-offset-2 outline-emerald-500/60'
           : checked
-            ? 'bg-blue-50/70 dark:bg-blue-950/35'
-            : 'hover:bg-slate-50/80 dark:hover:bg-zinc-800/50'
+            ? 'sf-row-selected'
+            : 'hover:bg-surface-subtle/55'
       }`}
     >
       <td
@@ -169,8 +169,8 @@ export const FilePaneRow = memo(function FilePaneRow({
             <span
               className={`block truncate font-medium transition-colors ${
                 checked
-                  ? 'text-blue-700 dark:text-blue-300'
-                  : 'text-slate-800 dark:text-zinc-200 group-hover/row:text-blue-600 dark:group-hover/row:text-blue-400'
+                  ? 'text-ink-primary'
+                  : 'text-ink-primary/90 group-hover/row:text-ink-primary'
               }`}
               title={`${entry.name}（双击或聚焦行按 Enter ${entry.is_dir ? '进入' : '预览'} · 右键更多操作）`}
             >
@@ -208,13 +208,13 @@ export const FilePaneRow = memo(function FilePaneRow({
         onClick={(e) => e.stopPropagation()}
         onDoubleClick={(e) => e.stopPropagation()}
       >
-        <div className="inline-flex items-center justify-center gap-0.5 rounded-lg px-1 py-0.5 transition-colors group-hover/row:bg-surface-subtle/75">
+        <div className="inline-flex items-center justify-center gap-0.5 rounded-lg px-1 py-0.5 transition-opacity opacity-70 group-hover/row:opacity-100 focus-within:opacity-100">
           <button
             type="button"
             onClick={() => onOpenEntry(entry)}
             title={entry.is_dir ? '进入文件夹' : '预览 / 编辑'}
             aria-label={entry.is_dir ? `进入文件夹 ${entry.name}` : `预览或编辑 ${entry.name}`}
-            className="h-7 w-7 inline-flex items-center justify-center rounded-md border border-transparent hover:border-border-subtle hover:bg-surface-card text-ink-muted hover:text-blue-600 dark:hover:text-sky-400 transition-colors"
+            className="h-7 w-7 inline-flex items-center justify-center rounded-md border border-transparent hover:border-border-default hover:bg-surface-subtle text-ink-muted hover:text-ink-primary transition-colors"
           >
             {entry.is_dir ? (
               <FolderOpen className="h-3.5 w-3.5" aria-hidden="true" />
@@ -229,7 +229,7 @@ export const FilePaneRow = memo(function FilePaneRow({
               onClick={() => onDownloadEntry(entry)}
               title={entry.is_dir ? '打包下载文件夹 (.zip)' : '下载文件'}
               aria-label={entry.is_dir ? `打包下载文件夹 ${entry.name}` : `下载 ${entry.name}`}
-              className="h-7 w-7 inline-flex items-center justify-center rounded-md border border-transparent hover:border-border-subtle hover:bg-surface-card text-ink-muted hover:text-emerald-600 dark:hover:text-emerald-400 transition-colors disabled:opacity-40"
+              className="h-7 w-7 inline-flex items-center justify-center rounded-md border border-transparent hover:border-border-default hover:bg-surface-subtle text-ink-muted hover:text-ink-primary transition-colors disabled:opacity-40"
             >
               <Download className="h-3.5 w-3.5" aria-hidden="true" />
             </button>
@@ -241,7 +241,7 @@ export const FilePaneRow = memo(function FilePaneRow({
                 onClick={() => onStartRename(entry)}
                 title="重命名 (F2)"
                 aria-label={`重命名 ${entry.name}`}
-                className="h-7 w-7 inline-flex items-center justify-center rounded-md border border-transparent hover:border-border-subtle hover:bg-surface-card text-ink-muted hover:text-blue-600 dark:hover:text-sky-400 transition-colors"
+                className="h-7 w-7 inline-flex items-center justify-center rounded-md border border-transparent hover:border-border-default hover:bg-surface-subtle text-ink-muted hover:text-ink-primary transition-colors"
               >
                 <Edit3 className="h-3.5 w-3.5" aria-hidden="true" />
               </button>
@@ -250,7 +250,7 @@ export const FilePaneRow = memo(function FilePaneRow({
                 onClick={() => void onDeleteEntry([entry])}
                 title={isGdrive ? '移入回收站 (Del)' : '删除 (Del)'}
                 aria-label={isGdrive ? `将 ${entry.name} 移入回收站` : `删除 ${entry.name}`}
-                className="h-7 w-7 inline-flex items-center justify-center rounded-md border border-transparent hover:border-red-200 dark:hover:border-red-900 hover:bg-red-50 dark:hover:bg-red-950/40 text-ink-muted hover:text-red-600 dark:hover:text-red-400 focus-visible:outline-focus-ring-danger transition-colors"
+                className="h-7 w-7 inline-flex items-center justify-center rounded-md border border-transparent hover:border-border-danger hover:bg-surface-danger text-ink-muted hover:text-ink-danger focus-visible:outline-focus-ring-danger transition-colors"
               >
                 <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
               </button>
@@ -272,12 +272,89 @@ export const FilePaneRow = memo(function FilePaneRow({
                 onOpenRowContextMenuFromElement(e.currentTarget, idx, entry);
               }
             }}
-            className="h-7 w-7 inline-flex items-center justify-center rounded-md border border-transparent hover:border-border-subtle hover:bg-surface-card text-ink-muted hover:text-blue-600 dark:hover:text-sky-400 transition-colors"
+            className="h-7 w-7 inline-flex items-center justify-center rounded-md border border-transparent hover:border-border-default hover:bg-surface-subtle text-ink-muted hover:text-ink-primary transition-colors"
           >
             <MoreVertical className="h-3.5 w-3.5" aria-hidden="true" />
           </button>
         </div>
       </td>
     </tr>
+  );
+});
+
+export const FilePaneMobileRow = memo(function FilePaneMobileRow({
+  idx,
+  entry,
+  checked,
+  isMenuOpen,
+  viewFlags,
+  handlers,
+}: Omit<FilePaneRowProps, 'isDropFolder'>) {
+  const { showGlobalPath } = viewFlags;
+  const { onRowSelect, onOpenEntry, onOpenRowContextMenuFromElement, onCloseContextMenu } =
+    handlers;
+
+  return (
+    <div
+      className={`flex items-center gap-2 px-2.5 py-2.5 transition-colors ${
+        checked ? 'sf-row-selected' : 'hover:bg-surface-subtle/50 active:bg-surface-subtle'
+      }`}
+    >
+      <Checkbox
+        aria-label={`选择 ${entry.name}`}
+        checked={checked}
+        onWrapperClick={(e) => e.stopPropagation()}
+        onChange={() =>
+          onRowSelect(idx, entry, { ctrlKey: false, metaKey: false, shiftKey: false }, true)
+        }
+        wrapperClassName="-ml-1"
+      />
+      <button
+        type="button"
+        onClick={() => onOpenEntry(entry)}
+        className="flex items-start gap-2.5 flex-1 min-w-0 text-left py-0.5"
+      >
+        <span className="mt-0.5 shrink-0" aria-hidden="true">
+          <EntryIcon kind={entry.media_kind} isDir={entry.is_dir} />
+        </span>
+        <span className="min-w-0 flex-1">
+          <span className="block text-[13.5px] font-medium text-ink-primary break-words leading-snug">
+            {entry.name}
+          </span>
+          <span className="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] font-mono text-ink-muted tabular-nums">
+            <span>{entry.is_dir ? '文件夹' : formatBytes(entry.size)}</span>
+            {entry.modified_time ? <span>{formatUnixTime(entry.modified_time)}</span> : null}
+          </span>
+          {showGlobalPath && (
+            <span className="mt-0.5 block truncate text-[11px] font-mono text-ink-muted">
+              {entry.path}
+            </span>
+          )}
+          {!showGlobalPath && entry.strm_target && (
+            <span className="mt-0.5 block truncate text-[11px] font-mono text-ink-success">
+              → {entry.strm_target}
+            </span>
+          )}
+        </span>
+      </button>
+      <button
+        type="button"
+        data-ctx-menu-trigger="true"
+        aria-label={`更多操作 ${entry.name}`}
+        aria-haspopup="menu"
+        aria-expanded={isMenuOpen}
+        onClick={(e) => {
+          e.stopPropagation();
+          if (isMenuOpen) {
+            onCloseContextMenu(true);
+          } else {
+            onOpenRowContextMenuFromElement(e.currentTarget, idx, entry);
+          }
+        }}
+        className="h-11 w-11 shrink-0 inline-flex items-center justify-center rounded-lg text-ink-muted hover:bg-surface-subtle hover:text-ink-primary active:scale-95 transition-colors"
+      >
+        <MoreVertical className="h-4 w-4" aria-hidden="true" />
+      </button>
+    </div>
   );
 });

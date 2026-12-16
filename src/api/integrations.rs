@@ -8,7 +8,7 @@ use crate::engine::SyncCoordinator;
 use crate::filemanager;
 use crate::integrations::{
     reverse_map_emby_path, transpile_standard_to_rich_html, validate_telegram_template_draft,
-    EmbyManualRefreshOptions, EmbyTestResult, IntegrationDispatcher,
+    EmbyManualRefreshOptions, EmbyTestResult, IntegrationDispatcher, MoviePilotTestResult,
     TelegramTemplateValidationResult,
 };
 use crate::metadata::gc_after_strm_deleted;
@@ -33,6 +33,12 @@ pub(super) fn router() -> Router<ApiState> {
     Router::new()
         .route("/emby/test", post(test_emby_connection))
         .route("/emby/force-refresh", post(emby_force_refresh))
+        .route("/moviepilot/test", post(test_moviepilot_connection))
+        .route(
+            "/moviepilot/sync-templates",
+            post(sync_moviepilot_templates),
+        )
+        .route("/moviepilot/test-parse", post(test_moviepilot_parse))
         .route("/test/rclone", post(test_rclone_target))
         .route(
             "/actions/rclone-full-refresh",
@@ -91,6 +97,82 @@ async fn test_emby_connection(
             res.version,
             res.libraries.len()
         ),
+    );
+    Ok(Json(res))
+}
+
+fn hydrate_moviepilot_api_key(st: &ApiState, cfg: &mut MoviePilotConfig) {
+    if cfg.clear_api_key {
+        cfg.api_key.clear();
+        return;
+    }
+    if cfg.api_key.trim().is_empty() {
+        if let Ok(existing) = st.coord.db.load_config() {
+            if target_origin_matches(&cfg.host, &existing.moviepilot.host) {
+                cfg.api_key = existing.moviepilot.api_key;
+            }
+        }
+    }
+}
+
+async fn test_moviepilot_connection(
+    State(st): State<ApiState>,
+    Json(mut cfg): Json<MoviePilotConfig>,
+) -> ApiResult<MoviePilotTestResult> {
+    hydrate_moviepilot_api_key(&st, &mut cfg);
+    let res = st
+        .coord
+        .dispatcher
+        .test_moviepilot_connection(&cfg)
+        .await
+        .map_err(bad_request_err)?;
+    st.coord
+        .emit_log("SUCCESS", "MoviePilot", res.message.clone());
+    Ok(Json(res))
+}
+
+async fn sync_moviepilot_templates(
+    State(st): State<ApiState>,
+    Json(mut cfg): Json<MoviePilotConfig>,
+) -> ApiResult<MoviePilotTestResult> {
+    hydrate_moviepilot_api_key(&st, &mut cfg);
+    let res = st
+        .coord
+        .dispatcher
+        .test_moviepilot_connection(&cfg)
+        .await
+        .map_err(bad_request_err)?;
+    st.coord.emit_log(
+        "SUCCESS",
+        "MoviePilot",
+        format!("已同步 MoviePilot 命名模板：{}", res.message),
+    );
+    Ok(Json(res))
+}
+
+#[derive(Deserialize)]
+struct TestMoviePilotParseReq {
+    pub sample: String,
+    #[serde(default)]
+    pub media_kind: String,
+    #[serde(default)]
+    pub movie_rename_format: String,
+    #[serde(default)]
+    pub tv_rename_format: String,
+}
+
+async fn test_moviepilot_parse(
+    Json(req): Json<TestMoviePilotParseReq>,
+) -> ApiResult<MpTemplateParseResult> {
+    let trimmed = req.sample.trim();
+    if trimmed.is_empty() {
+        return Err(bad_request_err("请输入待测试的文件名或路径"));
+    }
+    let res = parse_media_specs_with_templates(
+        trimmed,
+        &req.media_kind,
+        &req.movie_rename_format,
+        &req.tv_rename_format,
     );
     Ok(Json(res))
 }
@@ -782,6 +864,7 @@ async fn handle_emby_inbound_webhook(
             poster_style: &cfg.telegram.emby_poster_style,
             tmdb_api_key: &cfg.telegram.tmdb_api_key,
             local_roots: &local_roots,
+            moviepilot: Some(&cfg.moviepilot),
         };
         let http_cli = if cfg.telegram.use_google_proxy {
             st.coord.gdrive.get_client()
@@ -1376,6 +1459,8 @@ mod manual_refresh_path_tests {
             download_missing_meta: true,
             meta_download_source: MetaDownloadSource::DriveApi,
             meta_exts: ".nfo;.jpg;.ass;.srt".into(),
+            max_meta_size_mb: 100,
+            oversized_meta_approval_enabled: true,
             conflict_policy: MetaConflictPolicy::KeepLocal,
             local_only_policy: MetaLocalOnlyPolicy::KeepLocal,
             upload_meta_whitelist: ".nfo;.ass".into(),

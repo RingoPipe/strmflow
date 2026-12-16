@@ -3,6 +3,7 @@ use crate::models::*;
 use anyhow::Result;
 use chrono::{DateTime, Utc};
 use rusqlite::{params, OptionalExtension};
+use std::collections::HashMap;
 
 fn utc_day_bounds(now: DateTime<Utc>) -> (String, String) {
     let date = now.date_naive();
@@ -57,20 +58,24 @@ impl BlockingWriteDb {
     pub fn delete_task(&self, id: &str) -> Result<()> {
         let conn = self.lock_writer();
         conn.execute("DELETE FROM sync_tasks WHERE id = ?1", params![id])?;
+        let _ = conn.execute(
+            "DELETE FROM ignored_oversized_meta WHERE task_id = ?1",
+            params![id],
+        );
         Ok(())
     }
 
     pub fn save_pending_approval(&self, batch: &PendingApprovalBatch) -> Result<()> {
-        let mut norm_strms = batch.delete_strm_paths.clone();
+        let mut to_save = batch.clone();
+        let mut norm_strms = to_save.delete_strm_paths.clone();
         norm_strms.sort();
-        let mut norm_dirs = batch.delete_folder_paths.clone();
+        let mut norm_dirs = to_save.delete_folder_paths.clone();
         norm_dirs.sort();
-        let s = serde_json::to_string(batch)?;
 
         let mut conn = self.lock_writer();
         let tx = conn.transaction()?;
-        // Deduplicate identical pending batches for the same task and paths
         let mut duplicate_ids: Vec<String> = Vec::new();
+        let mut merged_oversized: HashMap<String, PendingOversizedMetaItem> = HashMap::new();
         {
             let mut stmt = tx.prepare("SELECT id, json FROM pending_approvals")?;
             let rows =
@@ -82,18 +87,45 @@ impl BlockingWriteDb {
                     &row_id,
                     &raw,
                 ) {
-                    if existing.task_id == batch.task_id {
-                        let mut ex_strms = existing.delete_strm_paths;
-                        ex_strms.sort();
-                        let mut ex_dirs = existing.delete_folder_paths;
-                        ex_dirs.sort();
-                        if ex_strms == norm_strms && ex_dirs == norm_dirs {
-                            duplicate_ids.push(row_id);
+                    if existing.task_id == to_save.task_id && existing.kind == to_save.kind {
+                        match to_save.kind {
+                            ApprovalBatchKind::DeleteCircuitBreaker => {
+                                let mut ex_strms = existing.delete_strm_paths;
+                                ex_strms.sort();
+                                let mut ex_dirs = existing.delete_folder_paths;
+                                ex_dirs.sort();
+                                if ex_strms == norm_strms && ex_dirs == norm_dirs {
+                                    duplicate_ids.push(row_id);
+                                }
+                            }
+                            ApprovalBatchKind::OversizedMeta => {
+                                for item in existing.oversized_meta_items {
+                                    merged_oversized.insert(item.item_key.clone(), item);
+                                }
+                                duplicate_ids.push(row_id);
+                            }
                         }
                     }
                 }
             }
         }
+        if to_save.kind == ApprovalBatchKind::OversizedMeta {
+            for item in to_save.oversized_meta_items {
+                merged_oversized.insert(item.item_key.clone(), item);
+            }
+            let mut items: Vec<PendingOversizedMetaItem> = merged_oversized.into_values().collect();
+            items.sort_by(|a, b| {
+                b.file_size
+                    .cmp(&a.file_size)
+                    .then_with(|| a.rel_path.cmp(&b.rel_path))
+            });
+            items.truncate(200);
+            let total_bytes: i64 = items.iter().map(|i| i.file_size.max(0)).sum();
+            let limit_mb = items.first().map(|i| i.limit_mb).unwrap_or(0);
+            to_save.reason = format_oversized_meta_reason(items.len(), total_bytes, limit_mb);
+            to_save.oversized_meta_items = items;
+        }
+        let s = serde_json::to_string(&to_save)?;
         for old_id in duplicate_ids {
             tx.execute(
                 "DELETE FROM pending_approvals WHERE id = ?1",
@@ -102,13 +134,36 @@ impl BlockingWriteDb {
         }
         tx.execute(
             "INSERT OR REPLACE INTO pending_approvals (id, json) VALUES (?1, ?2)",
-            params![batch.id, s],
+            params![to_save.id, s],
         )?;
         tx.commit()?;
         let pending_count: i64 = conn
             .query_row("SELECT COUNT(*) FROM pending_approvals", [], |r| r.get(0))
             .unwrap_or(0);
         crate::metrics::set_pending_approval_batches(pending_count.max(0) as usize);
+        Ok(())
+    }
+
+    pub fn record_ignored_oversized_meta(
+        &self,
+        task_id: &str,
+        items: &[(String, i64)],
+    ) -> Result<()> {
+        if items.is_empty() {
+            return Ok(());
+        }
+        let now = Utc::now().to_rfc3339();
+        let mut conn = self.lock_writer();
+        let tx = conn.transaction()?;
+        {
+            let mut stmt = tx.prepare(
+                "INSERT OR REPLACE INTO ignored_oversized_meta (task_id, item_key, file_size, ignored_at) VALUES (?1, ?2, ?3, ?4)",
+            )?;
+            for (item_key, file_size) in items {
+                stmt.execute(params![task_id, item_key, file_size, &now])?;
+            }
+        }
+        tx.commit()?;
         Ok(())
     }
 }
@@ -140,6 +195,21 @@ impl BlockingReadDb {
             )
             .optional()?;
         Ok(raw.and_then(|s| super::deserialize_json_row("pending_approvals", id, &s)))
+    }
+
+    pub fn list_ignored_oversized_meta(&self, task_id: &str) -> Result<HashMap<String, i64>> {
+        let conn = self.read_conn();
+        let mut stmt = conn
+            .prepare("SELECT item_key, file_size FROM ignored_oversized_meta WHERE task_id = ?1")?;
+        let rows = stmt.query_map(params![task_id], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?))
+        })?;
+        let mut out = HashMap::new();
+        for row in rows {
+            let (k, sz) = row?;
+            out.insert(k, sz);
+        }
+        Ok(out)
     }
 }
 
@@ -493,6 +563,22 @@ impl Database {
             .await
     }
 
+    pub async fn list_ignored_oversized_meta(&self, task_id: &str) -> Result<HashMap<String, i64>> {
+        let task_id = task_id.to_string();
+        self.run_blocking(move |db| db.list_ignored_oversized_meta(&task_id))
+            .await
+    }
+
+    pub async fn record_ignored_oversized_meta(
+        &self,
+        task_id: &str,
+        items: Vec<(String, i64)>,
+    ) -> Result<()> {
+        let task_id = task_id.to_string();
+        self.run_blocking_write(move |db| db.record_ignored_oversized_meta(&task_id, &items))
+            .await
+    }
+
     pub async fn append_history(&self, stats: &SyncExecutionStats) -> Result<()> {
         let stats = stats.clone();
         self.run_blocking_write(move |db| db.append_history(&stats))
@@ -749,6 +835,8 @@ mod tests {
             download_missing_meta: false,
             meta_download_source: MetaDownloadSource::DriveApi,
             meta_exts: ".nfo".into(),
+            max_meta_size_mb: 100,
+            oversized_meta_approval_enabled: true,
             conflict_policy: MetaConflictPolicy::KeepLocal,
             local_only_policy: MetaLocalOnlyPolicy::KeepLocal,
             upload_meta_whitelist: String::new(),
@@ -780,12 +868,14 @@ mod tests {
 
         bdb.save_pending_approval(&PendingApprovalBatch {
             id: "appr-1".into(),
+            kind: ApprovalBatchKind::DeleteCircuitBreaker,
             task_id: "task-enabled".into(),
             task_name: "Task task-enabled".into(),
             created_at: Utc::now(),
             reason: "delete threshold".into(),
             delete_strm_paths: vec!["/tmp/a.strm".into()],
             delete_folder_paths: vec![],
+            oversized_meta_items: Vec::new(),
         })
         .unwrap();
 

@@ -247,7 +247,7 @@ export function WeChatChannelTab({
                   </pre>
                 ) : showNewsCard ? (
                   <>
-                    <div className="flex items-end justify-between bg-gradient-to-br from-emerald-800 via-teal-800 to-slate-800 px-3.5 py-5 text-white">
+                    <div className="flex items-end justify-between bg-zinc-900 border-b-2 border-emerald-500/80 px-3.5 py-5 text-white">
                       <div className="min-w-0">
                         <div className="text-[10px] uppercase tracking-wider text-white/70">
                           WeCom News Card

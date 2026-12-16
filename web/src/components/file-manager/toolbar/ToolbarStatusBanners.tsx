@@ -22,7 +22,7 @@ export function ToolbarStatusBanners({
         <div
           role="status"
           aria-live="polite"
-          className="flex items-center justify-between gap-2 px-3.5 py-1.5 border-b border-indigo-100 dark:border-indigo-900/50 bg-indigo-50/50 dark:bg-indigo-950/20 text-xs text-indigo-700 dark:text-indigo-300"
+          className="flex items-center justify-between gap-2 px-3.5 py-1.5 border-b border-border-subtle bg-surface-subtle/60 text-xs text-ink-secondary"
         >
           <span>
             {formatGlobalSearchSummary(

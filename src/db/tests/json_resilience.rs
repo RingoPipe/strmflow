@@ -89,6 +89,7 @@ fn sample_approval(id: &str) -> PendingApprovalBatch {
         reason: "delete guard".into(),
         delete_strm_paths: vec!["/tmp/a.strm".into()],
         delete_folder_paths: vec![],
+        ..Default::default()
     }
 }
 

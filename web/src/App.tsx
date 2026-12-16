@@ -24,6 +24,7 @@ import { useVisibilityPolling } from './hooks/useVisibilityPolling';
 import { LoginGate } from './components/shell/LoginGate';
 import { AppNavigation } from './components/shell/AppNavigation';
 import { AppHeader } from './components/shell/AppHeader';
+import { CommandPalette } from './components/shell/CommandPalette';
 import { ActiveJobsBanner, JobStatusAnnouncer } from './components/shell/ActiveJobsBanner';
 import { ToastViewport } from './components/shell/ToastViewport';
 import { DeleteApprovalsModal } from './components/shell/DeleteApprovalsModal';
@@ -46,7 +47,7 @@ export function App() {
 
 function AppShell() {
   const { hasUnsavedChanges, confirmLeave } = useUnsavedChanges();
-  const { dark, toggleDark: handleToggleDark } = useTheme();
+  const { dark, theme, setTheme, toggleDark: handleToggleDark } = useTheme();
 
   const [activeTab, setActiveTab] = useState<ModuleTabKey>(() => getInitialTab());
   const [authRequired, setAuthRequired] = useState(false);
@@ -55,6 +56,7 @@ function AppShell() {
   const [presetTaskDraft, setPresetTaskDraft] = useState<SyncTask | null>(null);
   const [presetDupDriveId, setPresetDupDriveId] = useState<string>('');
   const [showApprovalsModal, setShowApprovalsModal] = useState(false);
+  const [commandPaletteOpen, setCommandPaletteOpen] = useState(false);
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
 
   const mobileMenuBtnRef = useRef<HTMLButtonElement>(null);
@@ -156,6 +158,7 @@ function AppShell() {
     setPresetTaskDraft(null);
     setPresetDupDriveId('');
     setShowApprovalsModal(false);
+    setCommandPaletteOpen(false);
     setMobileNavOpen(false);
   }, [resetDomains]);
 
@@ -231,6 +234,18 @@ function AppShell() {
   }, []);
 
   useEffect(() => {
+    if (authRequired) return;
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'k') {
+        event.preventDefault();
+        setCommandPaletteOpen((prev) => !prev);
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [authRequired]);
+
+  useEffect(() => {
     return () => {
       clearAllToasts();
     };
@@ -274,7 +289,7 @@ function AppShell() {
     [refreshDomains]
   );
   const refreshApprovalsDomain = useCallback(
-    () => refreshDomains(['approvals', 'overview']),
+    () => refreshDomains(['approvals', 'overview', 'tasks']),
     [refreshDomains]
   );
 
@@ -360,6 +375,10 @@ function AppShell() {
     setMobileNavOpen(true);
   }, []);
 
+  const handleOpenCommandPalette = useCallback(() => {
+    setCommandPaletteOpen(true);
+  }, []);
+
   const handleOpenApprovalsModal = useCallback(() => {
     setShowApprovalsModal(true);
   }, []);
@@ -411,8 +430,9 @@ function AppShell() {
       accountDriveRoles,
       drives,
       tasks,
+      approvals,
     }),
-    [accounts, pools, accountHealth, accountDriveRoles, drives, tasks]
+    [accounts, pools, accountHealth, accountDriveRoles, drives, tasks, approvals]
   );
 
   const routerPresets = useMemo(
@@ -437,6 +457,7 @@ function AppShell() {
       onCreateTaskFromFolders: handleCreateTaskFromFolders,
       onClearPresetDraft: handleClearPresetDraft,
       onOpenDriveDuplicates: handleOpenDriveDuplicates,
+      onOpenApprovalsModal: handleOpenApprovalsModal,
     }),
     [
       navigateTab,
@@ -451,6 +472,7 @@ function AppShell() {
       handleCreateTaskFromFolders,
       handleClearPresetDraft,
       handleOpenDriveDuplicates,
+      handleOpenApprovalsModal,
     ]
   );
 
@@ -461,7 +483,7 @@ function AppShell() {
   const activeNav = getActiveNavMeta(activeTab);
 
   return (
-    <div className="h-dvh w-full max-w-full overflow-x-hidden overflow-y-hidden flex surface-canvas text-slate-900 dark:text-zinc-100">
+    <div className="sf-app-shell w-full max-w-full overflow-hidden flex surface-canvas text-ink-primary">
       <a
         href="#main-content"
         onClick={(e) => {
@@ -469,7 +491,7 @@ function AppShell() {
           mainRef.current?.focus();
           mainRef.current?.scrollIntoView?.({ block: 'start' });
         }}
-        className="sr-only focus:not-sr-only focus:fixed focus:top-3 focus:left-3 focus:z-[80] focus:rounded-lg focus:bg-blue-600 focus:px-3.5 focus:py-2 focus:text-xs focus:font-semibold focus:text-white focus:shadow-popover"
+        className="sr-only focus:not-sr-only focus:fixed focus:top-3 focus:left-3 focus:z-[80] focus:rounded-lg focus:bg-surface-accent focus:px-3.5 focus:py-2 focus:text-xs focus:font-semibold focus:text-ink-accent focus:shadow-popover"
       >
         跳至主内容
       </a>
@@ -489,9 +511,13 @@ function AppShell() {
         driveCount={drives.length}
         taskCount={tasks.length}
         approvalCount={approvals.length}
+        dark={dark}
+        onToggleDark={handleToggleDark}
+        authEnabled={Boolean(config?.auth.enabled)}
+        onLogout={handleLogout}
       />
 
-      <div className="flex-1 flex flex-col min-w-0 h-full">
+      <div className="flex-1 flex flex-col min-w-0 max-w-full h-full">
         <AppHeader
           activeNavGroup={activeNav.group}
           activeNavLabel={activeNav.label}
@@ -503,7 +529,10 @@ function AppShell() {
           driveCount={drives.length}
           taskCount={tasks.length}
           dark={dark}
+          theme={theme}
+          onSelectTheme={setTheme}
           onToggleDark={handleToggleDark}
+          onOpenCommandPalette={handleOpenCommandPalette}
           authEnabled={Boolean(config?.auth.enabled)}
           onLogout={handleLogout}
         />
@@ -514,9 +543,12 @@ function AppShell() {
           ref={mainRef}
           id="main-content"
           tabIndex={-1}
-          className="flex-1 min-w-0 overflow-y-auto px-4 sm:px-6 py-5 w-full flex flex-col focus:outline-none scroll-pb-unsaved-bar"
+          className="flex-1 min-w-0 max-w-full overflow-x-hidden overflow-y-auto overscroll-y-contain px-3.5 sm:px-6 pt-4 sm:pt-5 sf-safe-main-bottom w-full flex flex-col focus:outline-none scroll-pb-unsaved-bar"
         >
-          <div className="w-full flex-1 min-h-0 flex flex-col">
+          <div
+            key={activeTab}
+            className="w-full max-w-full min-w-0 flex-1 min-h-0 flex flex-col animate-view-enter"
+          >
             <WorkspacePanelRouter
               activeTab={activeTab}
               bootstrap={routerBootstrap}
@@ -533,6 +565,17 @@ function AppShell() {
         approvals={approvals}
         onClose={handleCloseApprovalsModal}
         onRefreshApprovals={refreshApprovalsDomain}
+      />
+
+      <CommandPalette
+        open={commandPaletteOpen}
+        onOpenChange={setCommandPaletteOpen}
+        activeTab={activeTab}
+        theme={theme}
+        approvalCount={approvals.length}
+        onNavigate={navigateTab}
+        onSelectTheme={setTheme}
+        onOpenApprovalsModal={handleOpenApprovalsModal}
       />
     </div>
   );

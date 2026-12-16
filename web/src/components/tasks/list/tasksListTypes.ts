@@ -32,6 +32,8 @@ export interface TasksListTableProps {
   onStatusFilterChange: (value: TaskStatusFilter) => void;
   onDriveFilterChange: (value: string) => void;
   onCreateNew: () => void;
+  onSyncAllIncremental?: () => void;
+  syncingAll?: boolean;
   onEditTask: (task: SyncTask) => void;
   onCloneTask: (task: SyncTask) => void;
   onRunTask: (task: SyncTask, mode: SyncTriggerMode, dryRun: boolean) => void;

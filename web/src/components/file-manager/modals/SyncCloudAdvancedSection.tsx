@@ -126,7 +126,7 @@ export function SyncCloudAdvancedSection({
                   type="checkbox"
                   checked={state.forceOverwriteStrm}
                   onChange={(e) => setField('forceOverwriteStrm', e.target.checked)}
-                  className="rounded border-slate-300 text-blue-600"
+                  className="rounded border-control-border accent-emerald-600 dark:accent-emerald-400"
                 />
                 强制覆盖已存在的同名 STRM
               </label>
@@ -135,7 +135,7 @@ export function SyncCloudAdvancedSection({
                   type="checkbox"
                   checked={state.skipBdmv}
                   onChange={(e) => setField('skipBdmv', e.target.checked)}
-                  className="rounded border-slate-300 text-blue-600"
+                  className="rounded border-control-border accent-emerald-600 dark:accent-emerald-400"
                 />
                 跳过 BDMV / DVD 碎片文件
               </label>
@@ -151,7 +151,7 @@ export function SyncCloudAdvancedSection({
             aria-live="polite"
             className={`flex flex-wrap items-center justify-between gap-2 px-3.5 py-2 text-xs font-medium border-b border-slate-200 dark:border-zinc-800 ${
               state.result.dry_run
-                ? 'bg-blue-50/70 dark:bg-blue-950/30 text-blue-700 dark:text-blue-300'
+                ? 'bg-surface-subtle text-ink-primary font-medium'
                 : 'bg-emerald-50/70 dark:bg-emerald-950/30 text-emerald-700 dark:text-emerald-300'
             }`}
           >

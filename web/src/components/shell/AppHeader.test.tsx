@@ -96,7 +96,7 @@ describe('AppHeader', () => {
     expect(screen.getByText('5/10')).toBeInTheDocument();
     expect(screen.getByText('3d 4h')).toBeInTheDocument();
 
-    const approvalsBtn = screen.getByRole('button', { name: '待确认删除 (4)' });
+    const approvalsBtn = screen.getByRole('button', { name: '待办审批 (4)' });
     await user.click(approvalsBtn);
     expect(props.onOpenApprovalsModal).toHaveBeenCalledTimes(1);
 
@@ -127,5 +127,18 @@ describe('AppHeader', () => {
     act(() => {
       resetPageSubTitleForTest();
     });
+  });
+
+  it('opens the 4-theme preset menu and selects a theme cleanly', async () => {
+    const user = userEvent.setup();
+    const onSelectTheme = vi.fn();
+    renderHeader({
+      theme: 'fog-light',
+      onSelectTheme,
+    });
+
+    await user.click(screen.getByRole('button', { name: /选择主题配色/ }));
+    await user.click(screen.getByRole('menuitemradio', { name: '石墨暗' }));
+    expect(onSelectTheme).toHaveBeenCalledWith('soft-graphite');
   });
 });
