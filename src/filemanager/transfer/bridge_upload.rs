@@ -117,8 +117,12 @@ async fn reconcile_uploaded_items(
         )
         .await
     {
-        Ok(ReconcileOutcome::Committed | ReconcileOutcome::PendingCatchup) => true,
-        Ok(ReconcileOutcome::FallbackRequired | ReconcileOutcome::Untokenized) => {
+        Ok(
+            ReconcileOutcome::Committed
+            | ReconcileOutcome::Deferred
+            | ReconcileOutcome::FallbackRequired,
+        ) => true,
+        Ok(ReconcileOutcome::Untokenized) => {
             let nodes_to_commit: Vec<CloudNode> =
                 uploaded_items.iter().map(|(_, _, n)| n.clone()).collect();
             let dst_drive_id_w = dst_drive_id.to_string();
@@ -521,7 +525,8 @@ mod tests {
         let (_tmp, _media_tmp, media_root, coord, srv) =
             setup_upload_fixture(Arc::clone(&fail_changes), Arc::clone(&rclone_hits)).await;
 
-        // CAS exhaustion on tokenized drive runs fallback SQLite commit, Rclone hint, and unlinks source.
+        // Tokenized drive with CAS exhaustion preserves single-writer ownership (no gd_nodes write)
+        // while unlinking local move source after reconciliation completes without hard error.
         let src_ok = media_root.join("ok.srt");
         std::fs::write(&src_ok, b"hello").unwrap();
         let req_ok = FmTransferReq {
@@ -550,8 +555,8 @@ mod tests {
         assert_eq!(out_ok.succeeded, 1, "errors: {:?}", out_ok.errors);
         assert_eq!(out_ok.failed, 0);
         assert!(!src_ok.exists());
-        assert!(coord.db.get_node("up_node_1").await.unwrap().is_some());
-        assert!(rclone_hits.load(Ordering::SeqCst) >= 1);
+        assert!(coord.db.get_node("up_node_1").await.unwrap().is_none());
+        assert_eq!(rclone_hits.load(Ordering::SeqCst), 0);
 
         // Reconciliation error preserves local move source on disk and increments failed count.
         fail_changes.store(true, Ordering::SeqCst);
@@ -559,7 +564,7 @@ mod tests {
         std::fs::write(&src_keep, b"hello").unwrap();
         let req_err = FmTransferReq {
             item_ids: vec![src_keep.to_string_lossy().to_string()],
-            ..req_ok
+            ..req_ok.clone()
         };
         let out_err = transfer_local_to_cloud(
             &coord,
@@ -582,8 +587,37 @@ mod tests {
             "local move source must remain on disk when reconciliation fails"
         );
 
-        // Unlink error after SQLite commit increments out.failed and records error in out.errors.
+        // Untokenized drive runs locked SQLite fallback, emits Rclone hint, and unlinks source.
         fail_changes.store(false, Ordering::SeqCst);
+        let mut drive = coord.db.get_drive("drv_up").await.unwrap().unwrap();
+        drive.start_page_token = String::new();
+        coord.db.upsert_drive(&drive).await.unwrap();
+        let src_untok = media_root.join("untok.srt");
+        std::fs::write(&src_untok, b"hello").unwrap();
+        let req_untok = FmTransferReq {
+            item_ids: vec![src_untok.to_string_lossy().to_string()],
+            ..req_ok
+        };
+        let out_untok = transfer_local_to_cloud(
+            &coord,
+            &req_untok,
+            true,
+            FmOpResult {
+                succeeded: 0,
+                failed: 0,
+                messages: Vec::new(),
+                errors: Vec::new(),
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(out_untok.succeeded, 1, "errors: {:?}", out_untok.errors);
+        assert_eq!(out_untok.failed, 0);
+        assert!(!src_untok.exists());
+        assert!(coord.db.get_node("up_node_3").await.unwrap().is_some());
+        assert!(rclone_hits.load(Ordering::SeqCst) >= 1);
+
+        // Unlink error after SQLite commit increments out.failed and records error in out.errors.
         let read_src = media_root.join("readable.srt");
         std::fs::write(&read_src, b"hello").unwrap();
         let missing_unlink_path = media_root.join("already_missing_unlink_target.srt");
@@ -624,7 +658,7 @@ mod tests {
             "unlink error must be surfaced in out.errors, got: {:?}",
             out_unlink.errors
         );
-        assert!(coord.db.get_node("up_node_3").await.unwrap().is_some());
+        assert!(coord.db.get_node("up_node_4").await.unwrap().is_some());
 
         srv.abort();
         coord.shutdown_log_writer().await;

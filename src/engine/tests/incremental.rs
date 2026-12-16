@@ -7224,15 +7224,18 @@ async fn test_reconcile_drive_after_cloud_mutation_typed_outcomes() {
         ReconcileOutcome::Committed
     );
 
-    // Empty Changes API response on a tokenized drive preserves single-writer ownership.
+    // Empty Changes API response on a tokenized drive returns FallbackRequired without allowing
+    // callers to fabricate gd_nodes writes.
     mode.store(0, Ordering::SeqCst);
-    assert_eq!(
-        coord
-            .reconcile_drive_after_cloud_mutation("drv_rec", "Test", 1)
-            .await
-            .unwrap(),
-        ReconcileOutcome::PendingCatchup
-    );
+    let empty_outcome = coord
+        .reconcile_drive_after_cloud_mutation("drv_rec", "Test", 1)
+        .await
+        .unwrap();
+    assert_eq!(empty_outcome, ReconcileOutcome::FallbackRequired);
+    assert!(!empty_outcome.should_write_sqlite_fallback());
+    assert!(!ReconcileOutcome::Committed.should_write_sqlite_fallback());
+    assert!(!ReconcileOutcome::Deferred.should_write_sqlite_fallback());
+    assert!(ReconcileOutcome::Untokenized.should_write_sqlite_fallback());
 
     // CAS retry exhaustion requires fallback.
     mode.store(1, Ordering::SeqCst);

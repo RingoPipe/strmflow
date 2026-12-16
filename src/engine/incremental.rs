@@ -31,23 +31,25 @@ fn is_cancelled_error(err: &anyhow::Error) -> bool {
 pub enum ReconcileOutcome {
     /// Cloud mutations were committed to SQLite (via Changes API catchup or bulk tree rebuild).
     Committed,
-    /// Drive is tokenized and Changes API returned zero changes due to eventual consistency lag.
-    /// Single-writer sync ownership is preserved: callers must not fabricate `gd_nodes` writes,
-    /// and the next incremental sync will reconcile SQLite and local `.strm` files.
-    PendingCatchup,
-    /// Incremental sync aborted or failed to commit (e.g. mount health abort, CAS retry
-    /// exhaustion, or deferred token advance), so the caller must run its locked SQLite fallback
-    /// and Rclone refresh hints.
+    /// Drive is tokenized and incremental sync deferred advancing `start_page_token` (e.g.
+    /// retryable apply errors). `gd_nodes` remains aligned at `base_token` and Rclone refresh
+    /// was already dispatched on attempt 1; callers must not mutate `gd_nodes` or re-send Rclone hints.
+    Deferred,
+    /// Drive is tokenized and incremental sync did not commit (e.g. `changes.list` eventual
+    /// consistency lag, mount health abort, or CAS retry exhaustion). Single-writer sync
+    /// ownership is preserved: callers must not mutate `gd_nodes` so the next incremental sync
+    /// atomically reconciles `gd_nodes`, `.strm`, metadata, and Emby.
     FallbackRequired,
     /// Drive has no `start_page_token` (or does not exist), so the caller must run its locked
-    /// SQLite fallback directly.
+    /// SQLite `gd_nodes` fallback and Rclone refresh hints directly.
     Untokenized,
 }
 
 impl ReconcileOutcome {
-    /// Returns `true` when the caller should execute its locked SQLite fallback and Rclone hints.
-    pub fn requires_fallback(self) -> bool {
-        matches!(self, Self::FallbackRequired | Self::Untokenized)
+    /// Returns `true` only when the drive is untokenized and the caller should execute its
+    /// locked SQLite `gd_nodes` fallback directly.
+    pub fn should_write_sqlite_fallback(self) -> bool {
+        matches!(self, Self::Untokenized)
     }
 }
 
@@ -308,11 +310,15 @@ impl SyncCoordinator {
     /// File Manager cloud mutations complete.
     ///
     /// Returns `Ok(ReconcileOutcome::Untokenized)` when the drive is missing or has an empty
-    /// `start_page_token`, and `Ok(ReconcileOutcome::FallbackRequired)` when incremental sync did
-    /// not commit changes (mount health abort, CAS exhaustion, deferred commit, or empty Changes
-    /// API lag while `mutated_count > 0`). On tokenized drives, runs a two-phase full-tree refresh
-    /// plus per-task reconciliation for bulk Shared Drive mutations (>= 500 ops), or a locked
-    /// incremental catchup otherwise, returning `Ok(ReconcileOutcome::Committed)` when committed.
+    /// `start_page_token` (the only case where callers may write `gd_nodes` directly),
+    /// `Ok(ReconcileOutcome::Deferred)` when incremental sync deferred advancing `start_page_token`,
+    /// and `Ok(ReconcileOutcome::FallbackRequired)` when incremental sync did not commit changes
+    /// (empty Changes API lag while `mutated_count > 0`, mount health abort, or CAS exhaustion).
+    /// On tokenized drives, callers must leave `gd_nodes` untouched so the next incremental sync
+    /// reconciles `gd_nodes`, `.strm`, metadata, and Emby atomically. Runs a two-phase full-tree
+    /// refresh plus per-task reconciliation for bulk Shared Drive mutations (>= 500 ops), or a
+    /// locked incremental catchup otherwise, returning `Ok(ReconcileOutcome::Committed)` when
+    /// committed.
     ///
     /// Caller MUST NOT hold `drive_locks`, `drive_incremental_locks`, `drive_maintenance_locks`,
     /// or `strm_dir_locks`.
@@ -349,10 +355,10 @@ impl SyncCoordinator {
             .await?;
         match outcome.status {
             IncrementalSyncStatus::Committed => Ok(ReconcileOutcome::Committed),
-            IncrementalSyncStatus::EmptyChanges => Ok(ReconcileOutcome::PendingCatchup),
-            IncrementalSyncStatus::MountHealthAborted
-            | IncrementalSyncStatus::CasExhausted
-            | IncrementalSyncStatus::Deferred => Ok(ReconcileOutcome::FallbackRequired),
+            IncrementalSyncStatus::Deferred => Ok(ReconcileOutcome::Deferred),
+            IncrementalSyncStatus::EmptyChanges
+            | IncrementalSyncStatus::MountHealthAborted
+            | IncrementalSyncStatus::CasExhausted => Ok(ReconcileOutcome::FallbackRequired),
         }
     }
 

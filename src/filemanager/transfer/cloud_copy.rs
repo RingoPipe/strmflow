@@ -755,8 +755,12 @@ async fn reconcile_copy_batch_drives(
                 )
                 .await
             {
-                Ok(ReconcileOutcome::Committed | ReconcileOutcome::PendingCatchup) => false,
-                Ok(ReconcileOutcome::FallbackRequired | ReconcileOutcome::Untokenized) => true,
+                Ok(
+                    ReconcileOutcome::Committed
+                    | ReconcileOutcome::Deferred
+                    | ReconcileOutcome::FallbackRequired,
+                ) => false,
+                Ok(ReconcileOutcome::Untokenized) => true,
                 Err(e) => {
                     out.errors
                         .push(format!("复制后目标网盘同步追平失败: {}", e));
@@ -772,8 +776,12 @@ async fn reconcile_copy_batch_drives(
             .reconcile_drive_after_cloud_mutation(sid, "FileManagerMoveDelete", src_deleted_count)
             .await
         {
-            Ok(ReconcileOutcome::Committed | ReconcileOutcome::PendingCatchup) => false,
-            Ok(ReconcileOutcome::FallbackRequired | ReconcileOutcome::Untokenized) => true,
+            Ok(
+                ReconcileOutcome::Committed
+                | ReconcileOutcome::Deferred
+                | ReconcileOutcome::FallbackRequired,
+            ) => false,
+            Ok(ReconcileOutcome::Untokenized) => true,
             Err(e) => {
                 out.errors.push(format!("移动后源网盘同步追平失败: {}", e));
                 false

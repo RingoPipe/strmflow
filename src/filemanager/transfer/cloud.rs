@@ -64,7 +64,7 @@ pub(super) async fn mkdir_cloud(
     let outcome = coord
         .reconcile_drive_after_cloud_mutation(&drive.drive_id, "FileManagerMkdir", 1)
         .await?;
-    let full_p_opt = if !outcome.requires_fallback() {
+    let full_p_opt = if !outcome.should_write_sqlite_fallback() {
         let node_id_q = node.id.clone();
         coord
             .db
@@ -204,8 +204,12 @@ pub(super) async fn delete_cloud_items(
             )
             .await
         {
-            Ok(ReconcileOutcome::Committed | ReconcileOutcome::PendingCatchup) => {}
-            Ok(ReconcileOutcome::FallbackRequired | ReconcileOutcome::Untokenized) => {
+            Ok(
+                ReconcileOutcome::Committed
+                | ReconcileOutcome::Deferred
+                | ReconcileOutcome::FallbackRequired,
+            ) => {}
+            Ok(ReconcileOutcome::Untokenized) => {
                 let db_res = {
                     let drive_lock = coord.lock_for_drive(&drive.drive_id);
                     let _guard = drive_lock.lock().await;
@@ -473,8 +477,12 @@ async fn move_cloud_items_same_drive_batch(
         )
         .await
     {
-        Ok(ReconcileOutcome::Committed | ReconcileOutcome::PendingCatchup) => {}
-        Ok(ReconcileOutcome::FallbackRequired | ReconcileOutcome::Untokenized) => {
+        Ok(
+            ReconcileOutcome::Committed
+            | ReconcileOutcome::Deferred
+            | ReconcileOutcome::FallbackRequired,
+        ) => {}
+        Ok(ReconcileOutcome::Untokenized) => {
             let mut db_batch = CloudTransferDbBatch {
                 parent_updates: Vec::with_capacity(succeeded_moves.len()),
                 refresh_drive_ids: vec![ctx.dst_drive.drive_id.clone()],
@@ -801,7 +809,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn test_cloud_mutations_run_fallback_and_rclone_on_cas_exhaustion() {
+    async fn test_cloud_mutations_preserve_tokenized_single_writer_and_update_untokenized() {
         use crate::db::Database;
         use crate::gdrive::GoogleDriveHub;
         use crate::integrations::IntegrationDispatcher;
@@ -993,17 +1001,14 @@ mod tests {
         gdrive.seed_test_access_token(&acc.id, "tok_fb");
         let coord = SyncCoordinator::new(db.clone(), gdrive, IntegrationDispatcher::new().unwrap());
 
-        // mkdir_cloud fallback on FallbackRequired
-        let before = rclone_hits.load(Ordering::SeqCst);
+        // Tokenized drive with CAS exhaustion must leave gd_nodes untouched.
         let created = mkdir_cloud(&coord, "drv_fb", "drv_fb", "CreatedDir".into())
             .await
             .unwrap();
         assert_eq!(created.id, "new_dir_1");
-        assert!(db.get_node("new_dir_1").await.unwrap().is_some());
-        assert!(rclone_hits.load(Ordering::SeqCst) > before);
+        assert!(db.get_node("new_dir_1").await.unwrap().is_none());
+        assert_eq!(rclone_hits.load(Ordering::SeqCst), 0);
 
-        // delete_cloud_items fallback on FallbackRequired
-        let before = rclone_hits.load(Ordering::SeqCst);
         let del_out = delete_cloud_items(
             &coord,
             "drv_fb",
@@ -1018,11 +1023,9 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(del_out.succeeded, 1);
-        assert!(db.get_node("f_del").await.unwrap().is_none());
-        assert!(rclone_hits.load(Ordering::SeqCst) > before);
+        assert!(db.get_node("f_del").await.unwrap().is_some());
+        assert_eq!(rclone_hits.load(Ordering::SeqCst), 0);
 
-        // move_cloud_items_same_drive_batch fallback on FallbackRequired
-        let before = rclone_hits.load(Ordering::SeqCst);
         let mv_req = FmTransferReq {
             src_medium: "gdrive".into(),
             src_drive_id: "drv_fb".into(),
@@ -1049,15 +1052,13 @@ mod tests {
         assert_eq!(mv_out.succeeded, 1);
         assert_eq!(
             db.get_node("f_mov").await.unwrap().unwrap().parent_id,
-            "dir_dst"
+            "dir_src"
         );
-        assert!(rclone_hits.load(Ordering::SeqCst) > before);
+        assert_eq!(rclone_hits.load(Ordering::SeqCst), 0);
 
-        // copy_cloud_items_batch fallback on FallbackRequired
-        let before = rclone_hits.load(Ordering::SeqCst);
         let cp_req = FmTransferReq {
             item_ids: vec!["f_cpy".into()],
-            ..mv_req
+            ..mv_req.clone()
         };
         let cp_out = transfer_cloud_to_cloud(
             &coord,
@@ -1073,6 +1074,76 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(cp_out.succeeded, 1);
+        assert!(db.get_node("copied_file_1").await.unwrap().is_none());
+        assert_eq!(rclone_hits.load(Ordering::SeqCst), 0);
+
+        // Untokenized drive runs locked SQLite fallback and Rclone refresh hints.
+        let mut drive = db.get_drive("drv_fb").await.unwrap().unwrap();
+        drive.start_page_token = String::new();
+        db.upsert_drive(&drive).await.unwrap();
+
+        let before = rclone_hits.load(Ordering::SeqCst);
+        let created_u = mkdir_cloud(&coord, "drv_fb", "drv_fb", "CreatedDir".into())
+            .await
+            .unwrap();
+        assert_eq!(created_u.id, "new_dir_1");
+        assert!(db.get_node("new_dir_1").await.unwrap().is_some());
+        assert!(rclone_hits.load(Ordering::SeqCst) > before);
+
+        let before = rclone_hits.load(Ordering::SeqCst);
+        let del_out_u = delete_cloud_items(
+            &coord,
+            "drv_fb",
+            &["f_del".into()],
+            FmOpResult {
+                succeeded: 0,
+                failed: 0,
+                messages: Vec::new(),
+                errors: Vec::new(),
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(del_out_u.succeeded, 1);
+        assert!(db.get_node("f_del").await.unwrap().is_none());
+        assert!(rclone_hits.load(Ordering::SeqCst) > before);
+
+        let before = rclone_hits.load(Ordering::SeqCst);
+        let mv_out_u = transfer_cloud_to_cloud(
+            &coord,
+            &mv_req,
+            true,
+            FmOpResult {
+                succeeded: 0,
+                failed: 0,
+                messages: Vec::new(),
+                errors: Vec::new(),
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(mv_out_u.succeeded, 1);
+        assert_eq!(
+            db.get_node("f_mov").await.unwrap().unwrap().parent_id,
+            "dir_dst"
+        );
+        assert!(rclone_hits.load(Ordering::SeqCst) > before);
+
+        let before = rclone_hits.load(Ordering::SeqCst);
+        let cp_out_u = transfer_cloud_to_cloud(
+            &coord,
+            &cp_req,
+            false,
+            FmOpResult {
+                succeeded: 0,
+                failed: 0,
+                messages: Vec::new(),
+                errors: Vec::new(),
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(cp_out_u.succeeded, 1);
         assert!(db.get_node("copied_file_1").await.unwrap().is_some());
         assert!(rclone_hits.load(Ordering::SeqCst) > before);
 

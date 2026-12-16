@@ -281,7 +281,7 @@ async fn save_cloud_file_content(
     let outcome = coord
         .reconcile_drive_after_cloud_mutation(&drive.drive_id, "FileManagerSaveContent", 1)
         .await?;
-    if outcome.requires_fallback() {
+    if outcome.should_write_sqlite_fallback() {
         let np_opt = {
             let drive_lock = coord.lock_for_drive(&drive.drive_id);
             let _guard = drive_lock.lock().await;
@@ -450,7 +450,8 @@ mod tests {
     use std::sync::Arc;
 
     #[tokio::test]
-    async fn test_save_cloud_file_content_runs_fallback_on_cas_exhaustion() {
+    async fn test_save_cloud_file_content_preserves_tokenized_single_writer_and_updates_untokenized(
+    ) {
         let tmp = tempfile::TempDir::new().unwrap();
         let db = Database::open(&tmp.path().join("fm_preview_fallback.db")).unwrap();
         let rclone_hits = Arc::new(AtomicUsize::new(0));
@@ -598,6 +599,26 @@ mod tests {
         let gdrive = GoogleDriveHub::new_with_base_urls("", 1000.0, &base_url, &base_url).unwrap();
         gdrive.seed_test_access_token(&acc.id, "tok_prev");
         let coord = SyncCoordinator::new(db.clone(), gdrive, IntegrationDispatcher::new().unwrap());
+
+        // Tokenized drive with CAS exhaustion must not fabricate gd_nodes writes.
+        save_cloud_file_content(
+            &coord,
+            "drv_prev",
+            "nfo_1",
+            "<movie><title>New</title></movie>",
+        )
+        .await
+        .unwrap();
+
+        let untouched = db.get_node("nfo_1").await.unwrap().unwrap();
+        assert_eq!(untouched.size, 10);
+        assert_eq!(untouched.md5_checksum, "md5_old");
+        assert_eq!(rclone_hits.load(Ordering::SeqCst), 0);
+
+        // Untokenized drive runs locked SQLite fallback and Rclone refresh hint.
+        let mut drive = db.get_drive("drv_prev").await.unwrap().unwrap();
+        drive.start_page_token = String::new();
+        db.upsert_drive(&drive).await.unwrap();
 
         save_cloud_file_content(
             &coord,

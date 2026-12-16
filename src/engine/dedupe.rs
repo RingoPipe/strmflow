@@ -392,9 +392,11 @@ impl SyncCoordinator {
                     .await;
             }
             // For smaller dedupe runs (<500 ops, non-team-drive, or cancelled runs with partial
-            // cloud mutations), trigger a catchup decoupled from `dedupe_ctrl` so SQLite `gd_nodes`,
-            // `start_page_token`, and local STRM files stay aligned with completed cloud writes.
-            if !did_bulk_tree_refresh && total_ops > 0 {
+            // cloud mutations), trigger a catchup decoupled from `dedupe_ctrl` (but still bound to
+            // server shutdown) so SQLite `gd_nodes`, `start_page_token`, and local STRM files stay
+            // aligned with completed cloud writes.
+            if !did_bulk_tree_refresh && total_ops > 0 && !self.is_shutting_down() {
+                let sd = self.shutdown_linked_control();
                 let has_token = self
                     .db
                     .get_drive(drive_id)
@@ -410,7 +412,7 @@ impl SyncCoordinator {
                             "DedupeCatchup",
                             false,
                             None,
-                            None,
+                            Some(sd.control()),
                         )
                         .await
                     {
@@ -426,11 +428,51 @@ impl SyncCoordinator {
                 } else {
                     match self
                         .pull_drive_full_tree_two_phase_with_control(
-                            drive_id, None, false, false, false, None,
+                            drive_id,
+                            None,
+                            false,
+                            true,
+                            false,
+                            Some(sd.control()),
                         )
                         .await
                     {
-                        Ok(Some(_)) => {}
+                        Ok(Some(outcome)) => {
+                            let cfg = self.db.load_config()?;
+                            let tasks: Vec<SyncTask> = self
+                                .db
+                                .list_tasks()
+                                .await?
+                                .into_iter()
+                                .filter(|t| t.enabled && t.drive_id == drive_id)
+                                .collect();
+                            match self
+                                .reconcile_tasks_after_tree_rebuild(
+                                    drive_id,
+                                    outcome,
+                                    tasks,
+                                    &cfg,
+                                    Some(sd.control()),
+                                )
+                                .await
+                            {
+                                Ok((_, _, pending_downstream)) => {
+                                    if !pending_downstream.is_empty() {
+                                        self.dispatch_pending_downstream(pending_downstream).await;
+                                    }
+                                }
+                                Err(e) => {
+                                    self.emit_log(
+                                        "WARN",
+                                        "Dedupe",
+                                        format!(
+                                            "网盘 '{}' 整合后多任务本地对账未完成（游标已暂缓推进）: {}",
+                                            drive.drive_name, e
+                                        ),
+                                    );
+                                }
+                            }
+                        }
                         Ok(None) => {
                             self.emit_log(
                                 "WARN",

@@ -56,7 +56,7 @@ pub(super) async fn rename_cloud_item(
     let outcome = coord
         .reconcile_drive_after_cloud_mutation(&drive.drive_id, "FileManagerRename", 1)
         .await?;
-    if outcome.requires_fallback() {
+    if outcome.should_write_sqlite_fallback() {
         let item_id_w = old_node.id.clone();
         let new_name_w = new_name.clone();
         let new_path = {
@@ -217,8 +217,12 @@ async fn collect_cloud_rename_results(
         )
         .await
     {
-        Ok(ReconcileOutcome::Committed | ReconcileOutcome::PendingCatchup) => {}
-        Ok(ReconcileOutcome::FallbackRequired | ReconcileOutcome::Untokenized) => {
+        Ok(
+            ReconcileOutcome::Committed
+            | ReconcileOutcome::Deferred
+            | ReconcileOutcome::FallbackRequired,
+        ) => {}
+        Ok(ReconcileOutcome::Untokenized) => {
             let updates: Vec<(String, String)> = succeeded_items
                 .iter()
                 .map(|(id, _, clean_new, _, _)| (id.clone(), clean_new.clone()))
@@ -301,7 +305,7 @@ mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     #[tokio::test]
-    async fn test_cloud_rename_and_batch_rename_run_fallback_on_cas_exhaustion() {
+    async fn test_cloud_rename_preserves_tokenized_single_writer_and_updates_untokenized() {
         let tmp = tempfile::TempDir::new().unwrap();
         let db = Database::open(&tmp.path().join("fm_rename_fallback.db")).unwrap();
         let rclone_hits = Arc::new(AtomicUsize::new(0));
@@ -446,17 +450,16 @@ mod tests {
         gdrive.seed_test_access_token(&acc.id, "tok_ren");
         let coord = SyncCoordinator::new(db.clone(), gdrive, IntegrationDispatcher::new().unwrap());
 
-        let before = rclone_hits.load(Ordering::SeqCst);
+        // Tokenized drive with CAS exhaustion must leave gd_nodes untouched.
         rename_cloud_item(&coord, "drv_ren", "ren_1", "NewOne.mkv".into())
             .await
             .unwrap();
         assert_eq!(
             db.get_node("ren_1").await.unwrap().unwrap().name,
-            "NewOne.mkv"
+            "OldOne.mkv"
         );
-        assert!(rclone_hits.load(Ordering::SeqCst) > before);
+        assert_eq!(rclone_hits.load(Ordering::SeqCst), 0);
 
-        let before = rclone_hits.load(Ordering::SeqCst);
         let row = FmBatchRenamePreviewRow {
             id: "ren_2".into(),
             old_name: "OldTwo.mkv".into(),
@@ -478,6 +481,42 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(batch_out.succeeded, 1);
+        assert_eq!(
+            db.get_node("ren_2").await.unwrap().unwrap().name,
+            "OldTwo.mkv"
+        );
+        assert_eq!(rclone_hits.load(Ordering::SeqCst), 0);
+
+        // Untokenized drive runs locked SQLite fallback and Rclone refresh hints.
+        let mut drive = db.get_drive("drv_ren").await.unwrap().unwrap();
+        drive.start_page_token = String::new();
+        db.upsert_drive(&drive).await.unwrap();
+
+        let before = rclone_hits.load(Ordering::SeqCst);
+        rename_cloud_item(&coord, "drv_ren", "ren_1", "NewOne.mkv".into())
+            .await
+            .unwrap();
+        assert_eq!(
+            db.get_node("ren_1").await.unwrap().unwrap().name,
+            "NewOne.mkv"
+        );
+        assert!(rclone_hits.load(Ordering::SeqCst) > before);
+
+        let before = rclone_hits.load(Ordering::SeqCst);
+        let batch_out_untok = execute_cloud_batch_rename(
+            &coord,
+            "drv_ren",
+            &[&row],
+            FmOpResult {
+                succeeded: 0,
+                failed: 0,
+                messages: Vec::new(),
+                errors: Vec::new(),
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(batch_out_untok.succeeded, 1);
         assert_eq!(
             db.get_node("ren_2").await.unwrap().unwrap().name,
             "NewTwo.mkv"
