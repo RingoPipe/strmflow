@@ -88,5 +88,61 @@ describe('SystemUpdateSection', () => {
       const applyCall = calls.find((c) => c.url === '/api/system/update/apply');
       expect(applyCall?.body).toMatchObject({ allow_channel_switch: true });
     });
+    expect(notify).toHaveBeenCalledWith('success', '已触发更新');
+  });
+
+  it('notifies with info level when remote image matches current container while CI is building', async () => {
+    const user = userEvent.setup();
+    installFetchRouter({
+      'GET /api/system/update/status': () => ({
+        current_version: '0.3.3',
+        current_commit: '958231e',
+        current_channel: 'dev',
+        effective_channel: 'dev',
+        capability: 'docker_socket',
+        can_self_update: true,
+        in_docker: true,
+        container_image: 'ghcr.io/ringopipe/strmflow:dev',
+        target_image: 'ghcr.io/ringopipe/strmflow:dev',
+        compose_drift_warning: null,
+        pinned_tag_warning: null,
+        manual_command: null,
+        applying: false,
+        last_error: null,
+        latest: {
+          channel: 'dev',
+          latest_version: 'dev-afd9fc1',
+          latest_commit: 'afd9fc1',
+          has_update: true,
+          published_at: '2026-12-16T05:59:28Z',
+          release_url: 'https://github.com/RingoPipe/strmflow/commit/afd9fc1',
+          release_notes: 'fix(web): unify tabbed modal heights',
+          checked_at: '2026-12-16T06:01:00Z',
+        },
+      }),
+      'POST /api/system/update/apply': () => ({
+        started: false,
+        will_restart: false,
+        capability: 'docker_socket',
+        target_version: 'dev-afd9fc1',
+        message:
+          '已检测到新版本 dev-afd9fc1，但远端镜像 (ghcr.io/ringopipe/strmflow:dev) 与当前容器一致；CI 镜像可能仍在构建发布中，请 3–5 分钟后重试',
+      }),
+    });
+
+    const notify = vi.fn();
+    render(<SystemUpdateSection draft={makeConfig()} onChange={vi.fn()} notify={notify} />);
+
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: /立即更新/ })).toBeInTheDocument();
+    });
+
+    await user.click(screen.getByRole('button', { name: /立即更新/ }));
+    await waitFor(() => {
+      expect(notify).toHaveBeenCalledWith(
+        'info',
+        expect.stringContaining('CI 镜像可能仍在构建发布中')
+      );
+    });
   });
 });
