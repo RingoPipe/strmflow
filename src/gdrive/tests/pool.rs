@@ -1366,6 +1366,59 @@ async fn test_mark_success_clears_cooldown_and_single_account_retries_vs_fast_fa
     assert_eq!(tr_ok, acc.id);
     assert_eq!(tr_attempts.load(Ordering::SeqCst), 3);
 
+    // Exhausting single-account Transient retries in one pooled call must count as one
+    // consecutive failure rather than self-tripping the 3-failure 30s cooldown.
+    let exhausted_hits = Arc::new(AtomicUsize::new(0));
+    let exhausted_hits_cb = exhausted_hits.clone();
+    let exhausted_res = hub
+        .execute_pooled::<String, _, _>(
+            &single,
+            PooledCallOptions {
+                pool_key: "single-tr-exhaust",
+                strategy: PoolScheduleStrategy::Failover,
+                cooldown_base_secs: 5,
+                drive_id: "drv1",
+                max_attempt_cap: 5,
+                require_writable: false,
+                record_drive_denied: true,
+                empty_pool_msg: "empty",
+                download_quota_file_id: None,
+            },
+            move |_| {
+                let c = exhausted_hits_cb.clone();
+                async move {
+                    c.fetch_add(1, Ordering::SeqCst);
+                    Err(anyhow!("Google Drive API hard error HTTP 500"))
+                }
+            },
+        )
+        .await;
+    assert!(exhausted_res.is_err());
+    assert_eq!(exhausted_hits.load(Ordering::SeqCst), 3);
+    assert!(
+        hub.account_cooldown_until(&acc.id).is_none(),
+        "single failed pooled call must not self-trip 30s transient cooldown"
+    );
+    let immediate_recovery = hub
+        .execute_pooled(
+            &single,
+            PooledCallOptions {
+                pool_key: "single-tr-recover",
+                strategy: PoolScheduleStrategy::Failover,
+                cooldown_base_secs: 5,
+                drive_id: "drv1",
+                max_attempt_cap: 5,
+                require_writable: false,
+                record_drive_denied: true,
+                empty_pool_msg: "empty",
+                download_quota_file_id: None,
+            },
+            |a| async move { Ok(a.id) },
+        )
+        .await
+        .expect("follow-up call after one failed pooled transient call must recover immediately");
+    assert_eq!(immediate_recovery, acc.id);
+
     // Single-account pool fast-fails on Fatal, AuthDead, DriveDenied, WriteDenied, and DailyQuota
     let fast_fail_cases = [
         ("fatal", "unexpected fatal parse error", false),

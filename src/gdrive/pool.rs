@@ -35,7 +35,11 @@ impl AccountCallGuard {
         };
     }
 
-    pub fn mark_error(mut self) {
+    pub fn mark_error(self) {
+        self.mark_error_with_streak(true);
+    }
+
+    pub(in crate::gdrive) fn mark_error_with_streak(mut self, count_failure_streak: bool) {
         self.completed = true;
         let elapsed = self.started_at.elapsed();
         crate::metrics::record_gdrive_api_call("error", elapsed);
@@ -44,7 +48,9 @@ impl AccountCallGuard {
         st.inflight = st.inflight.saturating_sub(1);
         st.total_requests += 1;
         st.total_errors += 1;
-        st.consecutive_failures = st.consecutive_failures.saturating_add(1);
+        if count_failure_streak {
+            st.consecutive_failures = st.consecutive_failures.saturating_add(1);
+        }
     }
 }
 
@@ -513,6 +519,7 @@ impl GoogleDriveHub {
         Fut: std::future::Future<Output = Result<T>>,
     {
         let mut tried = HashSet::new();
+        let mut failure_counted_accounts = HashSet::new();
         let mut download_quota_hits = 0usize;
         let mut rate_limit_hits = 0usize;
         let mut write_not_found_hits = 0usize;
@@ -591,7 +598,10 @@ impl GoogleDriveHub {
                     let msg = format!("{:#}", e);
                     let kind = Self::classify_error_for_op(&msg, opts.require_writable);
                     last_error_kind = Some(kind);
-                    guard.mark_error();
+                    // Count at most one consecutive-failure increment per account per pooled call
+                    // so internal single-account retries do not self-trip the 3-failure cooldown.
+                    let count_streak = failure_counted_accounts.insert(acc_id.clone());
+                    guard.mark_error_with_streak(count_streak);
                     let error_drive_id = if opts.record_drive_denied {
                         opts.drive_id
                     } else {
