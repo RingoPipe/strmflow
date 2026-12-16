@@ -599,7 +599,7 @@ fn test_pool_scheduling_strategies_inflight_guards_and_cooldown_fallback() {
         0
     );
 
-    // When all eligible accounts are cooling down, select_from_pool picks the earliest-expiring one.
+    // When all eligible accounts are cooling down, select_from_pool must not bypass active cooldowns.
     hub.record_pool_error(
         "a1",
         "drv_1",
@@ -615,19 +615,17 @@ fn test_pool_scheduling_strategies_inflight_guards_and_cooldown_fallback() {
         15,
         "dailyLimitExceeded",
     );
-    let earliest = hub
-        .select_from_pool(
-            "pool_cool",
-            PoolScheduleStrategy::Failover,
-            &accts,
-            "drv_1",
-            &empty,
-            false,
-        )
-        .unwrap();
-    assert_eq!(
-        earliest.id, "a2",
-        "must fall back to account with shortest remaining cooldown"
+    let selected = hub.select_from_pool(
+        "pool_cool",
+        PoolScheduleStrategy::Failover,
+        &accts,
+        "drv_1",
+        &empty,
+        false,
+    );
+    assert!(
+        selected.is_none(),
+        "must not dispatch to a cooling account while all eligible accounts are in cooldown"
     );
 }
 

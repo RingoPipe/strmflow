@@ -96,16 +96,16 @@ describe('SaAuthSections', () => {
       const { rerender } = render(
         <DriveCheckStatusBadge check={makeDriveCheck({ error: '403 Forbidden' })} />
       );
-      expect(screen.getByText('检测失败')).toHaveClass('text-red-700');
+      expect(screen.getByText('检测失败')).toHaveClass('text-ink-danger');
 
       rerender(<DriveCheckStatusBadge check={makeDriveCheck({ can_manage_members: false })} />);
-      expect(screen.getByText('非管理员').parentElement).toHaveClass('text-red-700');
+      expect(screen.getByText('非管理员').parentElement).toHaveClass('text-ink-danger');
 
       rerender(<DriveCheckStatusBadge check={makeDriveCheck({ total_members: 575 })} />);
-      expect(screen.getByText('· 575/600').parentElement).toHaveClass('text-amber-700');
+      expect(screen.getByText('· 575/600').parentElement).toHaveClass('text-ink-warning');
 
       rerender(<DriveCheckStatusBadge check={makeDriveCheck({ total_members: 120 })} />);
-      expect(screen.getByText('· 120/600').parentElement).toHaveClass('text-emerald-700');
+      expect(screen.getByText('· 120/600').parentElement).toHaveClass('text-ink-success');
     });
 
     it('renders manual drive grant notice copy', () => {

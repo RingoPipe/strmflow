@@ -378,6 +378,7 @@ async fn test_metrics_exposition_covers_all_subsystems_and_naming() {
         reason: "test".into(),
         delete_strm_paths: vec!["/tmp/a.strm".into()],
         delete_folder_paths: vec![],
+        delete_meta_paths: vec![],
         oversized_meta_items: Vec::new(),
     };
     state.coord.db.save_pending_approval(&batch).await.unwrap();
@@ -1834,6 +1835,7 @@ async fn test_dashboard_media_include_emby_false_skips_emby_fanout() {
                 meta_gc_count: 0,
                 poster_url: None,
                 emby_web_url: None,
+                release_summary: None,
             },
             MediaActivityRecord {
                 id: 0,
@@ -1849,6 +1851,7 @@ async fn test_dashboard_media_include_emby_false_skips_emby_fanout() {
                 meta_gc_count: 1,
                 poster_url: None,
                 emby_web_url: None,
+                release_summary: None,
             },
         ])
         .unwrap();
@@ -2039,6 +2042,7 @@ async fn test_get_overview_uses_aggregates_and_supports_summary_mode() {
             reason: "delete threshold".into(),
             delete_strm_paths: vec!["/tmp/a.strm".into()],
             delete_folder_paths: vec![],
+            delete_meta_paths: vec![],
             oversized_meta_items: Vec::new(),
         })
         .unwrap();
@@ -2236,6 +2240,7 @@ async fn bench_get_overview_seeded_latency_and_bytes() {
                     .map(|j| format!("/tmp/strm/{}/Movie_{}.strm", i, j))
                     .collect(),
                 delete_folder_paths: vec![format!("/tmp/strm/{}/OldFolder", i)],
+                delete_meta_paths: vec![],
                 oversized_meta_items: Vec::new(),
             })
             .unwrap();

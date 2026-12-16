@@ -770,4 +770,56 @@ describe('useSaCleanupState', () => {
     expect(result.current.busy).toBe('');
     expect(result.current.activeJob).toBeNull();
   });
+
+  it('uses auto scrollIntoView behavior under prefers-reduced-motion: reduce and smooth otherwise', async () => {
+    vi.useFakeTimers();
+    const originalMatchMedia = window.matchMedia;
+    const scrollIntoView = vi.fn();
+    vi.spyOn(accountsApi, 'cleanupSaProvision').mockResolvedValue(
+      makeCleanupReport({ dry_run: true, total_matched: 2 })
+    );
+
+    try {
+      Object.defineProperty(window, 'matchMedia', {
+        writable: true,
+        configurable: true,
+        value: vi.fn().mockReturnValue({ matches: true }),
+      });
+
+      const { result } = renderHook(() => useSaCleanupState(makePoolProps()), {
+        wrapper: Wrapper,
+      });
+      const resultNode = document.createElement('div');
+      resultNode.scrollIntoView = scrollIntoView;
+      (result.current.resultRef as { current: HTMLDivElement | null }).current = resultNode;
+
+      await act(async () => {
+        await result.current.handlePreview();
+      });
+      act(() => {
+        vi.advanceTimersByTime(60);
+      });
+      expect(scrollIntoView).toHaveBeenLastCalledWith({ behavior: 'auto', block: 'nearest' });
+
+      Object.defineProperty(window, 'matchMedia', {
+        writable: true,
+        configurable: true,
+        value: vi.fn().mockReturnValue({ matches: false }),
+      });
+
+      await act(async () => {
+        await result.current.handlePreview();
+      });
+      act(() => {
+        vi.advanceTimersByTime(60);
+      });
+      expect(scrollIntoView).toHaveBeenLastCalledWith({ behavior: 'smooth', block: 'nearest' });
+    } finally {
+      Object.defineProperty(window, 'matchMedia', {
+        writable: true,
+        configurable: true,
+        value: originalMatchMedia,
+      });
+    }
+  });
 });

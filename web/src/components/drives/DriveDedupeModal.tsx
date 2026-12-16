@@ -156,7 +156,7 @@ export function DriveDedupeModal({ ctrl }: { ctrl: DriveTreeController }) {
               <>
                 <span
                   title={writeSourceDesc}
-                  className="inline-flex items-center gap-1 rounded-full border border-amber-200/80 dark:border-amber-800/70 bg-amber-50/70 dark:bg-amber-950/40 px-2 py-0.5 text-amber-700 dark:text-amber-300 font-medium"
+                  className="inline-flex items-center gap-1 rounded-full border border-border-warning bg-surface-warning/80 px-2 py-0.5 text-ink-warning font-medium"
                 >
                   <AlertTriangle className="h-3 w-3 shrink-0" />
                   无可用可写账号 · 仅预览
@@ -367,7 +367,7 @@ export function DriveDedupeModal({ ctrl }: { ctrl: DriveTreeController }) {
                   <div className="text-xs font-semibold text-slate-900 dark:text-zinc-100">
                     {opt.title}
                   </div>
-                  <div className="mt-0.5 text-[11px] text-ink-muted">{opt.desc}</div>
+                  <div className="mt-0.5 text-[11px] text-ink-secondary">{opt.desc}</div>
                 </button>
               );
             })}

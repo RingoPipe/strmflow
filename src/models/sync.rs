@@ -430,6 +430,8 @@ pub struct PendingApprovalBatch {
     #[serde(default)]
     pub delete_folder_paths: Vec<String>,
     #[serde(default)]
+    pub delete_meta_paths: Vec<String>,
+    #[serde(default)]
     pub oversized_meta_items: Vec<PendingOversizedMetaItem>,
 }
 

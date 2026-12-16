@@ -40,7 +40,7 @@ export function ConfirmDialog({
       }}
     >
       <Dialog.Portal>
-        <Dialog.Overlay className="fixed inset-0 z-[60] flex items-center justify-center bg-slate-950/50 dark:bg-black/70 backdrop-blur-[2px] p-4 data-[state=open]:animate-modal-overlay-in data-[state=closed]:animate-modal-overlay-out">
+        <Dialog.Overlay className="fixed inset-0 z-[60] flex items-center justify-center bg-surface-scrim/50 dark:bg-surface-scrim/70 backdrop-blur-[2px] p-4 data-[state=open]:animate-modal-overlay-in data-[state=closed]:animate-modal-overlay-out">
           <Dialog.Content
             aria-modal="true"
             onCloseAutoFocus={onCloseAutoFocus}
@@ -60,7 +60,7 @@ export function ConfirmDialog({
                   aria-hidden="true"
                   className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-lg ${
                     danger
-                      ? 'bg-red-50 dark:bg-red-950/60 text-red-600 dark:text-red-400'
+                      ? 'bg-surface-danger text-ink-danger'
                       : 'bg-surface-subtle text-ink-primary'
                   }`}
                 >

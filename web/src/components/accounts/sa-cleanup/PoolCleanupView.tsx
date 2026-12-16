@@ -322,7 +322,7 @@ export function PoolCleanupView({ ctrl }: { ctrl: SaCleanupController }) {
           {busy === 'preview' ? `正在 Dry-Run 预览 (${elapsedSec}s)...` : '演练预览 (Dry-Run)'}
         </button>
         {report && !report.dry_run && report.errors.length === 0 ? (
-          <span className="inline-flex items-center gap-1.5 h-7 rounded-md border border-emerald-300 dark:border-emerald-700 bg-emerald-50 dark:bg-emerald-950/50 px-3 text-xs font-semibold text-emerald-700 dark:text-emerald-300">
+          <span className="inline-flex items-center gap-1.5 h-7 rounded-md border border-border-success bg-surface-success px-3 text-xs font-semibold text-ink-success">
             <CheckCircle2 className="h-3.5 w-3.5" />
             本次清理已执行完毕 ({report.total_executed}/{report.total_matched})
           </span>

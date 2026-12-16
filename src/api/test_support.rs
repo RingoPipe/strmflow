@@ -12,7 +12,8 @@ pub(in crate::api) fn build_test_app() -> (tempfile::TempDir, crate::db::Databas
     let db = crate::db::Database::open(&tmp.path().join("api_test.db")).unwrap();
     let gdrive = GoogleDriveHub::new("", 4.0).unwrap();
     let dispatcher = IntegrationDispatcher::new().unwrap();
-    let coord = SyncCoordinator::new(db.clone(), gdrive, dispatcher);
+    let coord = SyncCoordinator::new(db.clone(), gdrive, dispatcher).with_disk_logging_disabled();
+    let workflow_webhook_semaphore = coord.workflow_semaphore();
     let (_shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
     let state = ApiState {
         coord,
@@ -30,9 +31,7 @@ pub(in crate::api) fn build_test_app() -> (tempfile::TempDir, crate::db::Databas
         sync_all_semaphore: Arc::new(tokio::sync::Semaphore::new(
             SYNC_ALL_INCREMENTAL_CONCURRENCY,
         )),
-        workflow_webhook_semaphore: Arc::new(tokio::sync::Semaphore::new(
-            WORKFLOW_WEBHOOK_ASYNC_CONCURRENCY,
-        )),
+        workflow_webhook_semaphore,
         blocking_fs_semaphore: Arc::new(tokio::sync::Semaphore::new(BLOCKING_FS_CONCURRENCY)),
         shutdown_rx,
     };
@@ -76,9 +75,14 @@ pub(in crate::api) fn build_test_api_state_with_gdrive_urls(
         &cfg.server.outbound_allowlist,
     )
     .expect("init dispatcher");
-    let coord = SyncCoordinator::new(db, gdrive, dispatcher);
+    let coord = if cfg.logging.log_dir == "./logs" {
+        SyncCoordinator::new(db, gdrive, dispatcher).with_disk_logging_disabled()
+    } else {
+        SyncCoordinator::new(db, gdrive, dispatcher)
+    };
     let import_root =
         crate::path_utils::canonicalize_clean(temp_dir).unwrap_or_else(|_| temp_dir.to_path_buf());
+    let workflow_webhook_semaphore = coord.workflow_semaphore();
     let (_shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
     ApiState {
         coord,
@@ -96,9 +100,7 @@ pub(in crate::api) fn build_test_api_state_with_gdrive_urls(
         sync_all_semaphore: Arc::new(tokio::sync::Semaphore::new(
             SYNC_ALL_INCREMENTAL_CONCURRENCY,
         )),
-        workflow_webhook_semaphore: Arc::new(tokio::sync::Semaphore::new(
-            WORKFLOW_WEBHOOK_ASYNC_CONCURRENCY,
-        )),
+        workflow_webhook_semaphore,
         blocking_fs_semaphore: Arc::new(tokio::sync::Semaphore::new(BLOCKING_FS_CONCURRENCY)),
         shutdown_rx,
     }

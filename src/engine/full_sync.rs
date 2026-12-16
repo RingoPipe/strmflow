@@ -1,7 +1,10 @@
 use super::full_sync_exec::{record_full_sync_metrics, FullSyncBodyArgs};
+use super::helpers::{has_retryable_apply_errors, should_use_sync_rclone_barrier};
 use super::incremental::PendingTaskDownstream;
-use super::locks::{lock_mutex_cancellable, lock_mutex_owned_cancellable};
+use super::locks::{lock_mutex_cancellable, lock_mutex_owned_cancellable, sleep_cancellable};
+use super::overlay::StagedTreeOverlay;
 use super::pool::ResolvedReadPool;
+use super::tree_pull::TreeRebuildOutcome;
 use super::SyncCoordinator;
 use crate::job_control::JobControl;
 use crate::metadata::*;
@@ -428,6 +431,7 @@ impl SyncCoordinator {
     /// Runs mount checks, two-phase lockless tree refreshes, `PreTreeSyncCatchup`, Rclone barriers,
     /// and downstream Emby/webhook/broadcast dispatch OUTSIDE `drive_locks`, acquiring `drive_locks`
     /// ONLY for `run_task_full_sync_body_locked`.
+    #[cfg(test)]
     #[allow(clippy::too_many_arguments)]
     pub(super) async fn run_task_full_sync_core(
         &self,
@@ -519,6 +523,7 @@ impl SyncCoordinator {
         };
 
         let mut pre_sync_tree_notice: Option<String> = None;
+        let mut deferred_tree_outcome: Option<TreeRebuildOutcome> = None;
 
         if mode == SyncTriggerMode::FullTree
             && refresh_cloud_tree_first
@@ -535,41 +540,21 @@ impl SyncCoordinator {
                     &task.drive_id,
                     Some(&task_job_id),
                     false,
-                    false,
+                    !dry_run,
                     false,
                     Some(&task_ctrl),
                 )
                 .await?
                 .ok_or_else(|| anyhow!("全量拉取目录树已手动停止"))?;
-            if !dry_run && outcome.window_change_count > 0 && !outcome.rclone_hints.is_empty() {
-                let need_sync_rclone = task.strm_mode == StrmMode::Local
-                    || task.meta_download_source == MetaDownloadSource::LocalMount;
-                let rc_logs = self
-                    .dispatcher
-                    .notify_rclone(
-                        &cfg.rclone_shared_mappings,
-                        &cfg.rclone_targets,
-                        &outcome.rclone_hints,
-                        need_sync_rclone,
-                    )
-                    .await;
-                let did_rclone = !rc_logs.is_empty();
-                for msg in rc_logs {
-                    self.emit_log("INFO", "Rclone", msg);
-                }
-                if did_rclone && need_sync_rclone && cfg.server.rclone_wait_seconds > 0 {
-                    tokio::time::sleep(Duration::from_secs(
-                        cfg.server.rclone_wait_seconds.min(120),
-                    ))
-                    .await;
-                }
+            if !dry_run {
+                deferred_tree_outcome = Some(outcome);
             }
         } else if mode == SyncTriggerMode::FullTree
             && !refresh_cloud_tree_first
             && !task.drive_id.is_empty()
             && mode_override != Some("TreeRebuildReconcile")
         {
-            // Ensure local SQLite tree is fresh before reconciling!
+            // Ensure local SQLite tree is fresh before reconciling.
             if let Ok(Some(drv)) = self.db.get_drive(&task.drive_id).await {
                 if !dry_run {
                     if drv.total_nodes == 0 || drv.start_page_token.trim().is_empty() {
@@ -624,17 +609,18 @@ impl SyncCoordinator {
                                 0,
                                 None,
                             );
-                            let _ = self
+                            let outcome = self
                                 .pull_drive_full_tree_two_phase_with_control(
                                     &task.drive_id,
                                     Some(&task_job_id),
                                     false,
-                                    false,
+                                    true,
                                     false,
                                     Some(&task_ctrl),
                                 )
                                 .await?
                                 .ok_or_else(|| anyhow!("全量拉取目录树已手动停止"))?;
+                            deferred_tree_outcome = Some(outcome);
                         } else if es.contains("HTTP 400")
                             || es.contains("HTTP 410")
                             || es.contains("pageToken")
@@ -653,17 +639,18 @@ impl SyncCoordinator {
                                 0,
                                 None,
                             );
-                            let _ = self
+                            let outcome = self
                                 .pull_drive_full_tree_two_phase_with_control(
                                     &task.drive_id,
                                     Some(&task_job_id),
                                     false,
-                                    false,
+                                    true,
                                     false,
                                     Some(&task_ctrl),
                                 )
                                 .await?
                                 .ok_or_else(|| anyhow!("全量拉取目录树已手动停止"))?;
+                            deferred_tree_outcome = Some(outcome);
                         } else {
                             self.emit_log(
                                 "WARN",
@@ -720,6 +707,157 @@ impl SyncCoordinator {
                     }
                 }
             }
+        }
+
+        if let Some(outcome) = deferred_tree_outcome {
+            let sibling_tasks: Vec<SyncTask> = self
+                .db
+                .list_tasks()
+                .await?
+                .into_iter()
+                .filter(|t| t.enabled && t.drive_id == task.drive_id && t.id != task.id)
+                .collect();
+
+            if !outcome.rclone_hints.is_empty() {
+                let mut all_drive_tasks = Vec::with_capacity(sibling_tasks.len() + 1);
+                all_drive_tasks.push(task.clone());
+                all_drive_tasks.extend(sibling_tasks.iter().cloned());
+                let need_sync_rclone = should_use_sync_rclone_barrier(&all_drive_tasks, &cfg);
+                let notify_fut = self.dispatcher.notify_rclone(
+                    &cfg.rclone_shared_mappings,
+                    &cfg.rclone_targets,
+                    &outcome.rclone_hints,
+                    need_sync_rclone,
+                );
+                let rc_logs = tokio::select! {
+                    biased;
+                    _ = task_ctrl.cancelled() => bail!("任务已取消"),
+                    logs = notify_fut => logs,
+                };
+                let did_rclone = !rc_logs.is_empty();
+                for msg in rc_logs {
+                    self.emit_log("INFO", "Rclone", msg);
+                }
+                if did_rclone && need_sync_rclone && cfg.server.rclone_wait_seconds > 0 {
+                    sleep_cancellable(
+                        Duration::from_secs(cfg.server.rclone_wait_seconds.min(120)),
+                        Some(task_ctrl.as_ref()),
+                    )
+                    .await?;
+                }
+            }
+
+            let mut all_siblings_healthy = true;
+            let mut healthy_siblings = Vec::with_capacity(sibling_tasks.len());
+            for sibling in sibling_tasks {
+                if let Err(e) = self.ensure_task_mount_healthy(&sibling, &cfg).await {
+                    all_siblings_healthy = false;
+                    self.emit_log(
+                        "ERROR",
+                        "TreeRebuildReconcile",
+                        format!("同盘任务 '{}' 建树并发对账失败: {}", sibling.name, e),
+                    );
+                } else {
+                    healthy_siblings.push(sibling);
+                }
+            }
+
+            let trigger_window_overlay: Option<StagedTreeOverlay> =
+                if all_siblings_healthy && !outcome.deferred_window_changes.is_empty() {
+                    let lock = self.lock_for_drive(&task.drive_id);
+                    let _guard = lock_mutex_cancellable(&lock, Some(task_ctrl.as_ref())).await?;
+                    let cur_token = self
+                        .db
+                        .get_drive(&task.drive_id)
+                        .await?
+                        .map(|d| d.start_page_token)
+                        .unwrap_or_default();
+                    if cur_token == outcome.token_before {
+                        let preview_input = outcome.deferred_window_changes.clone();
+                        let (overlay, _, _, _) = self
+                            .db
+                            .run_blocking(move |db| Self::stage_window_changes(&db, preview_input))
+                            .await?;
+                        Some(overlay)
+                    } else {
+                        None
+                    }
+                } else {
+                    None
+                };
+
+            let drive_id = task.drive_id.clone();
+            let (stats, pending_downstream, was_cancelled) = self
+                .run_task_full_sync_body_unmetered(FullSyncBodyArgs {
+                    task,
+                    cfg: cfg.clone(),
+                    mode,
+                    dry_run,
+                    duplicate_policy,
+                    mode_override,
+                    skip_empty_history,
+                    existing_job: Some((task_job_id, task_ctrl.clone())),
+                    pre_sync_tree_notice,
+                    drive_lock_held: false,
+                    window_overlay: trigger_window_overlay
+                        .as_ref()
+                        .map(|ov| (outcome.token_before.as_str(), ov)),
+                })
+                .await?;
+
+            let mut all_downstream = Vec::new();
+            if let Some(pd) = pending_downstream {
+                all_downstream.push(pd);
+            }
+
+            if !was_cancelled {
+                let trigger_ok = !has_retryable_apply_errors(&stats);
+                let allow_window_commit = all_siblings_healthy && trigger_ok;
+                let has_deferred = !outcome.deferred_window_changes.is_empty()
+                    || outcome.pending_window_token.is_some();
+                if !allow_window_commit && has_deferred {
+                    self.emit_log(
+                        "WARN",
+                        "TreeRebuildReconcile",
+                        format!(
+                            "网盘 '{}' 建树窗口期存在任务失败或挂载校验异常，暂缓应用窗口变更与推进游标至 {}，待下轮增量自动补齐",
+                            outcome.drive.drive_name,
+                            outcome
+                                .pending_window_token
+                                .as_deref()
+                                .unwrap_or(&outcome.token_before)
+                        ),
+                    );
+                }
+                let (_, mut sibling_downstream) = self
+                    .reconcile_tree_rebuild_window_with_control(
+                        &drive_id,
+                        &outcome.drive.drive_name,
+                        &outcome.token_before,
+                        if allow_window_commit {
+                            outcome.deferred_window_changes
+                        } else {
+                            Vec::new()
+                        },
+                        if allow_window_commit {
+                            outcome.pending_window_token.as_deref()
+                        } else {
+                            None
+                        },
+                        healthy_siblings,
+                        &cfg,
+                        allow_window_commit,
+                        Some(task_ctrl.as_ref()),
+                    )
+                    .await?;
+                all_downstream.append(&mut sibling_downstream);
+            }
+
+            if !all_downstream.is_empty() {
+                self.dispatch_pending_downstream(all_downstream).await;
+            }
+
+            return Ok((stats, was_cancelled));
         }
 
         let (stats, pending_downstream, was_cancelled) = self
@@ -1102,6 +1240,7 @@ impl SyncCoordinator {
             reason: format_oversized_meta_reason(filtered.len(), total_bytes, limit_mb),
             delete_strm_paths: Vec::new(),
             delete_folder_paths: Vec::new(),
+            delete_meta_paths: Vec::new(),
             oversized_meta_items: filtered,
         };
         if !task.drive_id.is_empty() && !drive_lock_held {
@@ -1367,6 +1506,7 @@ impl SyncCoordinator {
 
         let delete_folder_paths = batch.delete_folder_paths;
         let delete_strm_paths = batch.delete_strm_paths;
+        let delete_meta_paths = batch.delete_meta_paths;
         let batch_id_owned = batch_id.to_string();
         let effective_roots: Vec<PathBuf> = if !task_strm_roots.is_empty() {
             task_strm_roots.clone()
@@ -1381,12 +1521,28 @@ impl SyncCoordinator {
                 let mut meta_deleted_or_gc = 0usize;
                 let mut folders_fast_deleted = 0usize;
                 let mut sample_actions: Vec<String> = Vec::new();
+                let canonical_roots: Vec<PathBuf> = effective_roots
+                    .iter()
+                    .filter(|r| !r.as_os_str().is_empty())
+                    .filter_map(|r| crate::path_utils::canonicalize_clean(r).ok())
+                    .filter(|r| r.is_dir())
+                    .collect();
                 let matching_root = |path: &Path| -> Option<&Path> {
                     effective_roots
                         .iter()
-                        .filter(|r| !r.as_os_str().is_empty() && path.starts_with(r))
+                        .filter(|r| {
+                            !r.as_os_str().is_empty()
+                                && crate::path_utils::path_eq_or_starts_with(path, r)
+                        })
                         .max_by_key(|r| r.as_os_str().len())
                         .map(PathBuf::as_path)
+                        .or_else(|| {
+                            canonical_roots
+                                .iter()
+                                .filter(|r| crate::path_utils::path_eq_or_starts_with(path, r))
+                                .max_by_key(|r| r.as_os_str().len())
+                                .map(PathBuf::as_path)
+                        })
                 };
                 let rel_label = |path: &Path| -> String {
                     let rel = matching_root(path)
@@ -1474,6 +1630,36 @@ impl SyncCoordinator {
                                 sample_actions.push(format!("[-元数据] {}", rel_label(g)));
                             }
                         }
+                    }
+                }
+                for mp_s in &delete_meta_paths {
+                    let mp = PathBuf::from(mp_s);
+                    let Ok(meta) = std::fs::symlink_metadata(&mp) else {
+                        continue;
+                    };
+                    if meta.file_type().is_symlink() || !meta.is_file() {
+                        continue;
+                    }
+                    let Ok(canonical_mp) = crate::path_utils::canonicalize_clean(&mp) else {
+                        continue;
+                    };
+                    if !canonical_roots
+                        .iter()
+                        .any(|root| crate::path_utils::path_strictly_within(&canonical_mp, root))
+                    {
+                        continue;
+                    }
+                    std::fs::remove_file(&canonical_mp).map_err(|e| {
+                        anyhow!(
+                            "删除挂起批准批次 '{}' 的元数据文件失败 ({}): {}",
+                            batch_id_owned,
+                            canonical_mp.display(),
+                            e
+                        )
+                    })?;
+                    meta_deleted_or_gc += 1;
+                    if sample_actions.len() < 40 {
+                        sample_actions.push(format!("[-元数据] {}", rel_label(&mp)));
                     }
                 }
                 Ok((

@@ -72,7 +72,7 @@ impl LocalFmEnv {
 
         let gdrive = GoogleDriveHub::new("", 20.0).expect("create gdrive hub");
         let dispatcher = IntegrationDispatcher::new().expect("create dispatcher");
-        let mut coord = SyncCoordinator::new(db, gdrive, dispatcher);
+        let mut coord = SyncCoordinator::new(db, gdrive, dispatcher).with_disk_logging_disabled();
         if operator_allowlist {
             coord = coord.with_allowed_local_roots(vec![allowed_root.clone()]);
         }

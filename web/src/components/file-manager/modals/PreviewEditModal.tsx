@@ -157,9 +157,9 @@ export function PreviewEditModal({
             <div
               className={`flex items-center justify-between gap-2 rounded-md border px-3 py-2 text-xs ${
                 data.strm_target_exists === true
-                  ? 'border-emerald-200 dark:border-emerald-900/60 bg-emerald-50/70 dark:bg-emerald-950/30 text-emerald-700 dark:text-emerald-300'
+                  ? 'border-border-success bg-surface-success/70 text-ink-success'
                   : data.strm_target_exists === false
-                    ? 'border-amber-200 dark:border-amber-900/60 bg-amber-50/70 dark:bg-amber-950/30 text-amber-700 dark:text-amber-300'
+                    ? 'border-border-warning bg-surface-warning/70 text-ink-warning'
                     : 'border-slate-200 dark:border-zinc-800 bg-surface-subtle text-slate-600 dark:text-zinc-300'
               }`}
             >

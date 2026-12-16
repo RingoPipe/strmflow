@@ -2,7 +2,7 @@ use super::{err_resp, fm_err, internal_err, ApiResult, ApiState};
 use crate::filemanager;
 use crate::models::FileManagerRoot;
 use axum::{
-    extract::{Path as AxumPath, Query, State},
+    extract::{Extension, Path as AxumPath, Query, State},
     http::{header, HeaderMap, HeaderName, HeaderValue, Method, StatusCode},
     response::{IntoResponse, Response},
     routing::{delete, get, post, put},
@@ -12,18 +12,86 @@ use parking_lot::Mutex;
 use percent_encoding::{utf8_percent_encode, NON_ALPHANUMERIC};
 use serde_json::json;
 use std::collections::HashMap;
-use std::sync::{Arc, OnceLock};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 use uuid::Uuid;
+
+pub const DEFAULT_ARCHIVE_TOKEN_TTL: Duration = Duration::from_secs(1800);
+pub const DEFAULT_ARCHIVE_TOKEN_CAPACITY: usize = 256;
 
 struct PendingArchiveToken {
     plan: Arc<filemanager::PreparedArchivePlan>,
     expires_at: Instant,
+    seq: u64,
 }
 
-fn archive_token_store() -> &'static Mutex<HashMap<String, PendingArchiveToken>> {
-    static STORE: OnceLock<Mutex<HashMap<String, PendingArchiveToken>>> = OnceLock::new();
-    STORE.get_or_init(|| Mutex::new(HashMap::new()))
+struct ArchiveTokenStoreInner {
+    entries: HashMap<String, PendingArchiveToken>,
+    next_seq: u64,
+}
+
+pub struct ArchiveTokenStore {
+    ttl: Duration,
+    capacity: usize,
+    inner: Mutex<ArchiveTokenStoreInner>,
+}
+
+impl ArchiveTokenStore {
+    pub fn new(ttl: Duration, capacity: usize) -> Self {
+        Self {
+            ttl,
+            capacity: capacity.max(1),
+            inner: Mutex::new(ArchiveTokenStoreInner {
+                entries: HashMap::new(),
+                next_seq: 0,
+            }),
+        }
+    }
+
+    pub fn insert(&self, token: String, plan: Arc<filemanager::PreparedArchivePlan>) {
+        self.insert_at(token, plan, Instant::now());
+    }
+
+    pub fn get(&self, token: &str) -> Option<Arc<filemanager::PreparedArchivePlan>> {
+        self.get_at(token, Instant::now())
+    }
+
+    fn insert_at(&self, token: String, plan: Arc<filemanager::PreparedArchivePlan>, now: Instant) {
+        let mut inner = self.inner.lock();
+        inner.entries.retain(|_, v| v.expires_at > now);
+        while !inner.entries.contains_key(&token) && inner.entries.len() >= self.capacity {
+            let Some(oldest_key) = inner
+                .entries
+                .iter()
+                .min_by_key(|(_, v)| (v.expires_at, v.seq))
+                .map(|(k, _)| k.clone())
+            else {
+                break;
+            };
+            inner.entries.remove(&oldest_key);
+        }
+        let seq = inner.next_seq;
+        inner.next_seq = inner.next_seq.wrapping_add(1);
+        inner.entries.insert(
+            token,
+            PendingArchiveToken {
+                plan,
+                expires_at: now + self.ttl,
+                seq,
+            },
+        );
+    }
+
+    fn get_at(&self, token: &str, now: Instant) -> Option<Arc<filemanager::PreparedArchivePlan>> {
+        let mut inner = self.inner.lock();
+        inner.entries.retain(|_, v| v.expires_at > now);
+        inner.entries.get(token).map(|p| Arc::clone(&p.plan))
+    }
+
+    #[cfg(test)]
+    fn len(&self) -> usize {
+        self.inner.lock().entries.len()
+    }
 }
 
 fn build_attachment_disposition(filename: &str) -> HeaderValue {
@@ -66,7 +134,7 @@ fn build_attachment_disposition(filename: &str) -> HeaderValue {
     HeaderValue::from_str(&value).unwrap_or_else(|_| HeaderValue::from_static("attachment"))
 }
 
-pub(super) fn router() -> Router<ApiState> {
+pub(super) fn router(archive_tokens: Arc<ArchiveTokenStore>) -> Router<ApiState> {
     Router::new()
         .route("/fm/media", get(fm_list_media))
         .route("/fm/roots", post(fm_add_root))
@@ -92,6 +160,7 @@ pub(super) fn router() -> Router<ApiState> {
         .route("/fm/compare-strm", post(fm_compare_strm))
         .route("/fm/notify-refresh", post(fm_notify_refresh))
         .route("/fm/local-organize", post(fm_local_organize))
+        .layer(Extension(archive_tokens))
 }
 
 async fn fm_list_media(State(st): State<ApiState>) -> ApiResult<Vec<filemanager::FmStorageMedium>> {
@@ -128,22 +197,32 @@ async fn fm_add_root(
         req.name.trim().to_string()
     };
 
-    let mut cfg = st.coord.db.load_config().map_err(internal_err)?;
-    if cfg.file_manager_roots.iter().any(|r| {
-        filemanager::strip_windows_verbatim_prefix_str(&r.path).replace('\\', "/") == norm_path
-    }) {
+    let (_, added) = st
+        .coord
+        .db
+        .update_config_if_changed(move |cfg| {
+            if cfg.file_manager_roots.iter().any(|r| {
+                filemanager::strip_windows_verbatim_prefix_str(&r.path).replace('\\', "/")
+                    == norm_path
+            }) {
+                return Ok((false, None));
+            }
+            let item = FileManagerRoot {
+                id: format!("fmroot-{}", Uuid::new_v4().simple()),
+                name: label,
+                path: norm_path,
+            };
+            cfg.file_manager_roots.push(item.clone());
+            Ok((true, Some(item)))
+        })
+        .await
+        .map_err(internal_err)?;
+    let Some(item) = added else {
         return Err(err_resp(
             StatusCode::BAD_REQUEST,
             "该目录已存在于收藏根目录中",
         ));
-    }
-    let item = FileManagerRoot {
-        id: format!("fmroot-{}", Uuid::new_v4().simple()),
-        name: label,
-        path: norm_path,
     };
-    cfg.file_manager_roots.push(item.clone());
-    st.coord.db.save_config(&cfg).await.map_err(internal_err)?;
     Ok(Json(item))
 }
 
@@ -161,12 +240,15 @@ async fn fm_delete_root(
     State(st): State<ApiState>,
     AxumPath(id): AxumPath<String>,
 ) -> ApiResult<serde_json::Value> {
-    let mut cfg = st.coord.db.load_config().map_err(internal_err)?;
-    let before = cfg.file_manager_roots.len();
-    cfg.file_manager_roots.retain(|r| r.id != id);
-    if cfg.file_manager_roots.len() != before {
-        st.coord.db.save_config(&cfg).await.map_err(internal_err)?;
-    }
+    st.coord
+        .db
+        .update_config_if_changed(move |cfg| {
+            let before = cfg.file_manager_roots.len();
+            cfg.file_manager_roots.retain(|r| r.id != id);
+            Ok((cfg.file_manager_roots.len() != before, ()))
+        })
+        .await
+        .map_err(internal_err)?;
     Ok(Json(json!({ "ok": true })))
 }
 
@@ -371,6 +453,7 @@ async fn fm_download_file(
 
 async fn fm_prepare_archive(
     State(st): State<ApiState>,
+    Extension(archive_tokens): Extension<Arc<ArchiveTokenStore>>,
     Json(req): Json<filemanager::FmDownloadArchiveReq>,
 ) -> ApiResult<filemanager::FmDownloadArchivePrepareResp> {
     let plan = filemanager::prepare_archive_plan(&st.coord, &req)
@@ -385,41 +468,18 @@ async fn fm_prepare_archive(
         file_count: plan.file_count,
         total_bytes: plan.total_bytes,
     };
-    let now = Instant::now();
-    let mut store = archive_token_store().lock();
-    store.retain(|_, v| v.expires_at > now);
-    if store.len() >= 256 {
-        if let Some(oldest_key) = store
-            .iter()
-            .min_by_key(|(_, v)| v.expires_at)
-            .map(|(k, _)| k.clone())
-        {
-            store.remove(&oldest_key);
-        }
-    }
-    store.insert(
-        token,
-        PendingArchiveToken {
-            plan: Arc::new(plan),
-            expires_at: now + Duration::from_secs(1800),
-        },
-    );
+    archive_tokens.insert(token, Arc::new(plan));
     Ok(Json(resp))
 }
 
 async fn fm_download_archive(
     State(st): State<ApiState>,
+    Extension(archive_tokens): Extension<Arc<ArchiveTokenStore>>,
     method: Method,
     headers: HeaderMap,
     AxumPath(token): AxumPath<String>,
 ) -> Response {
-    let now = Instant::now();
-    let plan_opt = {
-        let mut store = archive_token_store().lock();
-        store.retain(|_, v| v.expires_at > now);
-        store.get(&token).map(|p| Arc::clone(&p.plan))
-    };
-    let Some(plan) = plan_opt else {
+    let Some(plan) = archive_tokens.get(&token) else {
         return err_resp(
             StatusCode::NOT_FOUND,
             "下载链接已失效或已使用，请重新发起打包",

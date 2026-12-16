@@ -171,10 +171,8 @@ export const RENAME_TEMPLATE_PRESETS: Array<{
     label: '电影标准',
     tokens: [
       { kind: 'field', value: 'title', prefix: '', suffix: '', optional: false },
-      { kind: 'text', value: ' (' },
-      { kind: 'field', value: 'year', prefix: '', suffix: '', optional: false },
-      { kind: 'text', value: ') - ' },
-      { kind: 'field', value: 'resolution', prefix: '', suffix: '', optional: true },
+      { kind: 'field', value: 'year', prefix: ' (', suffix: ')', optional: true },
+      { kind: 'field', value: 'resolution', prefix: ' - ', suffix: '', optional: true },
       { kind: 'field', value: 'video_codec', prefix: '.', suffix: '', optional: true },
       { kind: 'field', value: 'audio_codec', prefix: '.', suffix: '', optional: true },
       { kind: 'field', value: 'custom', prefix: '.', suffix: '', optional: true },

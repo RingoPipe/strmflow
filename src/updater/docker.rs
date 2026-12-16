@@ -34,150 +34,324 @@ pub struct RecreateContainerPlan {
     pub secondary_networks: Vec<SecondaryNetworkAttachment>,
 }
 
+#[cfg(any(unix, test))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum FramingState {
+    Incomplete,
+    Complete,
+    Invalid,
+}
+
+#[cfg(unix)]
+pub(crate) const MAX_DOCKER_CONTROL_RESPONSE_BYTES: usize = 4 * 1024 * 1024;
+#[cfg(unix)]
+pub(crate) const MAX_DOCKER_PULL_RESPONSE_BYTES: usize = 16 * 1024 * 1024;
+
+#[cfg(any(unix, test))]
+fn find_crlf(slice: &[u8]) -> Option<usize> {
+    slice.windows(2).position(|w| w == b"\r\n")
+}
+
+#[cfg(any(unix, test))]
+fn parse_chunk_size(line: &[u8]) -> Result<usize> {
+    let text = std::str::from_utf8(line).context("invalid UTF-8 in HTTP chunk size")?;
+    let size_token = text.split(';').next().unwrap_or("").trim();
+    if size_token.is_empty() || !size_token.bytes().all(|b| b.is_ascii_hexdigit()) {
+        bail!("invalid hex chunk size '{}'", size_token);
+    }
+    usize::from_str_radix(size_token, 16)
+        .with_context(|| format!("invalid hex chunk size '{}'", size_token))
+}
+
+#[cfg(any(unix, test))]
+fn check_chunked_trailers(rest: &[u8]) -> FramingState {
+    if rest.is_empty() {
+        return FramingState::Incomplete;
+    }
+    if rest.starts_with(b"\r\n") {
+        return FramingState::Complete;
+    }
+    let mut pos = 0usize;
+    while pos < rest.len() {
+        let Some(rel_end) = find_crlf(&rest[pos..]) else {
+            return FramingState::Incomplete;
+        };
+        if rel_end == 0 {
+            return FramingState::Complete;
+        }
+        let line = &rest[pos..pos + rel_end];
+        let Ok(line_str) = std::str::from_utf8(line) else {
+            return FramingState::Invalid;
+        };
+        let Some((name, _)) = line_str.split_once(':') else {
+            return FramingState::Invalid;
+        };
+        if name.trim().is_empty() {
+            return FramingState::Invalid;
+        }
+        let Some(next_pos) = pos.checked_add(rel_end).and_then(|v| v.checked_add(2)) else {
+            return FramingState::Invalid;
+        };
+        pos = next_pos;
+    }
+    FramingState::Incomplete
+}
+
 /// Decodes an HTTP/1.1 `Transfer-Encoding: chunked` body into raw bytes.
 #[cfg(any(unix, test))]
 pub(crate) fn decode_chunked_body(raw: &[u8]) -> Result<Vec<u8>> {
     let mut out = Vec::new();
     let mut pos = 0usize;
     while pos < raw.len() {
-        let Some(rel_end) = raw[pos..].windows(2).position(|w| w == b"\r\n") else {
-            break;
+        let Some(rel_end) = find_crlf(&raw[pos..]) else {
+            bail!("unterminated HTTP chunked body");
         };
-        let size_line = std::str::from_utf8(&raw[pos..pos + rel_end])
-            .context("invalid UTF-8 in HTTP chunk size")?
-            .split(';')
-            .next()
-            .unwrap_or("")
-            .trim();
-        let chunk_len = usize::from_str_radix(size_line, 16)
-            .with_context(|| format!("invalid hex chunk size '{}'", size_line))?;
-        pos += rel_end + 2;
+        let chunk_len = parse_chunk_size(&raw[pos..pos + rel_end])?;
+        let data_start = pos
+            .checked_add(rel_end)
+            .and_then(|v| v.checked_add(2))
+            .ok_or_else(|| anyhow!("HTTP chunk offset overflow"))?;
         if chunk_len == 0 {
-            break;
+            return match check_chunked_trailers(&raw[data_start..]) {
+                FramingState::Complete => Ok(out),
+                FramingState::Incomplete => bail!("unterminated HTTP chunked trailer"),
+                FramingState::Invalid => bail!("malformed HTTP chunked trailer"),
+            };
         }
-        if pos + chunk_len > raw.len() {
-            out.extend_from_slice(&raw[pos..]);
-            break;
+        let data_end = data_start
+            .checked_add(chunk_len)
+            .ok_or_else(|| anyhow!("HTTP chunk length overflow"))?;
+        let next_pos = data_end
+            .checked_add(2)
+            .ok_or_else(|| anyhow!("HTTP chunk offset overflow"))?;
+        if next_pos > raw.len() {
+            bail!("truncated HTTP chunked body");
         }
-        out.extend_from_slice(&raw[pos..pos + chunk_len]);
-        pos += chunk_len;
-        if raw.get(pos..pos + 2) == Some(b"\r\n") {
-            pos += 2;
+        if &raw[data_end..next_pos] != b"\r\n" {
+            bail!("malformed HTTP chunk terminator");
         }
+        out.extend_from_slice(&raw[data_start..data_end]);
+        pos = next_pos;
     }
-    Ok(out)
+    bail!("unterminated HTTP chunked body")
 }
 
 #[cfg(any(unix, test))]
-pub(crate) fn is_chunked_body_complete(raw: &[u8]) -> bool {
+pub(crate) fn is_chunked_body_complete(raw: &[u8]) -> FramingState {
     let mut pos = 0usize;
     while pos < raw.len() {
-        let Some(rel_end) = raw[pos..].windows(2).position(|w| w == b"\r\n") else {
-            return false;
+        let Some(rel_end) = find_crlf(&raw[pos..]) else {
+            return FramingState::Incomplete;
         };
-        let Ok(size_str) = std::str::from_utf8(&raw[pos..pos + rel_end]) else {
-            return false;
+        let Ok(chunk_len) = parse_chunk_size(&raw[pos..pos + rel_end]) else {
+            return FramingState::Invalid;
         };
-        let size_token = size_str.split(';').next().unwrap_or("").trim();
-        let Ok(chunk_len) = usize::from_str_radix(size_token, 16) else {
-            return false;
+        let Some(data_start) = pos.checked_add(rel_end).and_then(|v| v.checked_add(2)) else {
+            return FramingState::Invalid;
         };
-        pos += rel_end + 2;
         if chunk_len == 0 {
-            return raw.get(pos..pos + 2) == Some(b"\r\n")
-                || raw[pos..].windows(4).any(|w| w == b"\r\n\r\n");
+            return check_chunked_trailers(&raw[data_start..]);
         }
-        if pos + chunk_len + 2 > raw.len() {
-            return false;
+        let Some(data_end) = data_start.checked_add(chunk_len) else {
+            return FramingState::Invalid;
+        };
+        let Some(next_pos) = data_end.checked_add(2) else {
+            return FramingState::Invalid;
+        };
+        if next_pos > raw.len() {
+            if raw.get(data_end).is_some_and(|&b| b != b'\r') {
+                return FramingState::Invalid;
+            }
+            return FramingState::Incomplete;
         }
-        pos += chunk_len + 2;
+        if &raw[data_end..next_pos] != b"\r\n" {
+            return FramingState::Invalid;
+        }
+        pos = next_pos;
     }
-    false
+    FramingState::Incomplete
 }
 
-/// Returns true as soon as a complete HTTP/1.1 response has been buffered,
-/// avoiding deadlocks when Docker Engine or a socket proxy keeps the stream open.
 #[cfg(any(unix, test))]
-pub(crate) fn http_response_is_complete(raw: &[u8]) -> bool {
-    let Some(header_end) = raw.windows(4).position(|w| w == b"\r\n\r\n") else {
-        return false;
-    };
-    let Ok(header_text) = std::str::from_utf8(&raw[..header_end]) else {
-        return false;
-    };
-    let body = &raw[header_end + 4..];
-    let mut lines = header_text.lines();
-    let status = lines
-        .next()
-        .and_then(|l| l.split_whitespace().nth(1))
-        .and_then(|s| s.parse::<u16>().ok())
-        .unwrap_or(0);
-    if status == 204 || status == 304 || (100..200).contains(&status) {
-        return true;
-    }
-    let mut content_length: Option<usize> = None;
-    let mut is_chunked = false;
-    for line in lines {
-        if let Some((k, v)) = line.split_once(':') {
-            if k.trim().eq_ignore_ascii_case("content-length") {
-                content_length = v.trim().parse::<usize>().ok();
-            } else if k.trim().eq_ignore_ascii_case("transfer-encoding")
-                && v.to_ascii_lowercase().contains("chunked")
-            {
-                is_chunked = true;
-            }
-        }
-    }
-    if is_chunked {
-        return is_chunked_body_complete(body);
-    }
-    if let Some(expected) = content_length {
-        return body.len() >= expected;
-    }
-    false
+struct ParsedHttpHead<'a> {
+    status: u16,
+    content_length: Option<usize>,
+    is_chunked: bool,
+    body: &'a [u8],
 }
 
-/// Parses a raw HTTP/1.1 response (status code + body), supporting both `Content-Length`
-/// and `Transfer-Encoding: chunked`.
 #[cfg(any(unix, test))]
-pub(crate) fn parse_http_response(raw: &[u8]) -> Result<(u16, Vec<u8>)> {
-    let header_end = raw
-        .windows(4)
-        .position(|w| w == b"\r\n\r\n")
-        .ok_or_else(|| anyhow!("malformed HTTP response from Docker Engine"))?;
-    let header_bytes = &raw[..header_end];
-    let body_bytes = &raw[header_end + 4..];
-    let header_text =
-        std::str::from_utf8(header_bytes).context("invalid UTF-8 in Docker HTTP response")?;
+enum HeadParseOutcome<'a> {
+    Incomplete,
+    Invalid(anyhow::Error),
+    Ready(ParsedHttpHead<'a>),
+}
 
-    let mut lines = header_text.lines();
-    let status_line = lines
-        .next()
-        .ok_or_else(|| anyhow!("missing HTTP status line from Docker Engine"))?;
-    let status: u16 = status_line
-        .split_whitespace()
-        .nth(1)
-        .ok_or_else(|| anyhow!("missing HTTP status code in '{}'", status_line))?
-        .parse()
-        .with_context(|| format!("invalid HTTP status code in '{}'", status_line))?;
+#[cfg(any(unix, test))]
+fn parse_final_http_head(raw: &[u8]) -> HeadParseOutcome<'_> {
+    let mut offset = 0usize;
+    loop {
+        let Some(rel_end) = raw[offset..].windows(4).position(|w| w == b"\r\n\r\n") else {
+            return HeadParseOutcome::Incomplete;
+        };
+        let Some(header_end) = offset.checked_add(rel_end) else {
+            return HeadParseOutcome::Invalid(anyhow!("HTTP header offset overflow"));
+        };
+        let Some(next_offset) = header_end.checked_add(4) else {
+            return HeadParseOutcome::Invalid(anyhow!("HTTP header offset overflow"));
+        };
+        let header_text = match std::str::from_utf8(&raw[offset..header_end]) {
+            Ok(s) => s,
+            Err(err) => {
+                return HeadParseOutcome::Invalid(
+                    anyhow!(err).context("invalid UTF-8 in Docker HTTP response"),
+                );
+            }
+        };
+        let mut lines = header_text.split("\r\n");
+        let Some(status_line) = lines.next() else {
+            return HeadParseOutcome::Invalid(anyhow!(
+                "missing HTTP status line from Docker Engine"
+            ));
+        };
+        let mut status_parts = status_line.split_whitespace();
+        let version = status_parts.next().unwrap_or("");
+        let Some(status_str) = status_parts.next() else {
+            return HeadParseOutcome::Invalid(anyhow!(
+                "missing HTTP status code in '{}'",
+                status_line
+            ));
+        };
+        if !version.starts_with("HTTP/") {
+            return HeadParseOutcome::Invalid(anyhow!(
+                "invalid HTTP version in status line '{}'",
+                status_line
+            ));
+        }
+        let status: u16 = match status_str.parse() {
+            Ok(code) => code,
+            Err(err) => {
+                return HeadParseOutcome::Invalid(
+                    anyhow!(err).context(format!("invalid HTTP status code in '{}'", status_line)),
+                );
+            }
+        };
 
-    let mut is_chunked = false;
-    for line in lines {
-        if let Some((k, v)) = line.split_once(':') {
-            if k.trim().eq_ignore_ascii_case("transfer-encoding")
-                && v.to_ascii_lowercase().contains("chunked")
-            {
-                is_chunked = true;
+        // Strip leading 1xx interim header blocks (e.g. 100 Continue) before evaluating the final response.
+        if (100..200).contains(&status) {
+            offset = next_offset;
+            continue;
+        }
+
+        let mut content_length: Option<usize> = None;
+        let mut is_chunked = false;
+        for line in lines {
+            if line.is_empty() {
+                continue;
+            }
+            if let Some((k, v)) = line.split_once(':') {
+                let name = k.trim();
+                let val = v.trim();
+                if name.eq_ignore_ascii_case("content-length") {
+                    if val.is_empty() || !val.bytes().all(|b| b.is_ascii_digit()) {
+                        return HeadParseOutcome::Invalid(anyhow!(
+                            "invalid Content-Length header '{}'",
+                            val
+                        ));
+                    }
+                    let parsed = match val.parse::<usize>() {
+                        Ok(len) => len,
+                        Err(err) => {
+                            return HeadParseOutcome::Invalid(
+                                anyhow!(err)
+                                    .context(format!("invalid Content-Length header '{}'", val)),
+                            );
+                        }
+                    };
+                    if let Some(prev) = content_length {
+                        if prev != parsed {
+                            return HeadParseOutcome::Invalid(anyhow!(
+                                "conflicting Content-Length headers ({} vs {})",
+                                prev,
+                                parsed
+                            ));
+                        }
+                    }
+                    content_length = Some(parsed);
+                } else if name.eq_ignore_ascii_case("transfer-encoding")
+                    && val.to_ascii_lowercase().contains("chunked")
+                {
+                    is_chunked = true;
+                }
             }
         }
+
+        return HeadParseOutcome::Ready(ParsedHttpHead {
+            status,
+            content_length,
+            is_chunked,
+            body: &raw[next_offset..],
+        });
+    }
+}
+
+/// Evaluates HTTP/1.1 response framing state so the socket reader can finish as soon as
+/// a complete response arrives, fail fast on invalid framing, or keep reading.
+#[cfg(any(unix, test))]
+pub(crate) fn http_response_is_complete(method: &str, raw: &[u8]) -> FramingState {
+    match parse_final_http_head(raw) {
+        HeadParseOutcome::Incomplete => FramingState::Incomplete,
+        HeadParseOutcome::Invalid(_) => FramingState::Invalid,
+        HeadParseOutcome::Ready(head) => {
+            if method.eq_ignore_ascii_case("HEAD") || head.status == 204 || head.status == 304 {
+                return FramingState::Complete;
+            }
+            if head.is_chunked {
+                return is_chunked_body_complete(head.body);
+            }
+            if let Some(expected) = head.content_length {
+                return if head.body.len() >= expected {
+                    FramingState::Complete
+                } else {
+                    FramingState::Incomplete
+                };
+            }
+            FramingState::Incomplete
+        }
+    }
+}
+
+/// Parses a raw HTTP/1.1 response (status code + body), supporting `HEAD`, `Content-Length`,
+/// leading `1xx` interim blocks, and `Transfer-Encoding: chunked`.
+#[cfg(any(unix, test))]
+pub(crate) fn parse_http_response(method: &str, raw: &[u8]) -> Result<(u16, Vec<u8>)> {
+    let head = match parse_final_http_head(raw) {
+        HeadParseOutcome::Incomplete => {
+            bail!("malformed or incomplete HTTP response from Docker Engine")
+        }
+        HeadParseOutcome::Invalid(err) => return Err(err),
+        HeadParseOutcome::Ready(head) => head,
+    };
+
+    if method.eq_ignore_ascii_case("HEAD") || head.status == 204 || head.status == 304 {
+        return Ok((head.status, Vec::new()));
     }
 
-    let body = if is_chunked {
-        decode_chunked_body(body_bytes)?
+    let body = if head.is_chunked {
+        decode_chunked_body(head.body)?
+    } else if let Some(expected) = head.content_length {
+        if head.body.len() < expected {
+            bail!(
+                "truncated HTTP response body from Docker Engine: expected {} bytes, got {}",
+                expected,
+                head.body.len()
+            );
+        }
+        head.body[..expected].to_vec()
     } else {
-        body_bytes.to_vec()
+        head.body.to_vec()
     };
-    Ok((status, body))
+    Ok((head.status, body))
 }
 
 fn normalize_posix_path(path: &str) -> String {
@@ -404,9 +578,12 @@ pub fn build_recreate_container_payload(
 mod unix_impl {
     use super::*;
     use std::path::Path;
-    use std::time::{Duration, SystemTime, UNIX_EPOCH};
+    use std::time::Duration;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::UnixStream;
+
+    const MAX_HEALTH_POLL_BUDGET: Duration = Duration::from_secs(180);
+    const DEFAULT_HEALTH_POLL_INTERVAL: Duration = Duration::from_millis(1500);
 
     pub async fn docker_request(
         socket_path: &str,
@@ -414,6 +591,25 @@ mod unix_impl {
         path: &str,
         body: Option<&Value>,
         timeout: Duration,
+    ) -> Result<(u16, Vec<u8>)> {
+        docker_request_with_limit(
+            socket_path,
+            method,
+            path,
+            body,
+            timeout,
+            MAX_DOCKER_CONTROL_RESPONSE_BYTES,
+        )
+        .await
+    }
+
+    pub(crate) async fn docker_request_with_limit(
+        socket_path: &str,
+        method: &str,
+        path: &str,
+        body: Option<&Value>,
+        timeout: Duration,
+        max_response_bytes: usize,
     ) -> Result<(u16, Vec<u8>)> {
         tokio::time::timeout(timeout, async {
             let mut stream = UnixStream::connect(socket_path)
@@ -430,6 +626,8 @@ mod unix_impl {
             if body.is_some() {
                 req.push_str("Content-Type: application/json\r\n");
                 req.push_str(&format!("Content-Length: {}\r\n", payload_bytes.len()));
+            } else if method.eq_ignore_ascii_case("POST") {
+                req.push_str("Content-Length: 0\r\n");
             }
             req.push_str("\r\n");
             stream.write_all(req.as_bytes()).await?;
@@ -443,14 +641,48 @@ mod unix_impl {
             loop {
                 let n = stream.read(&mut chunk).await?;
                 if n == 0 {
+                    if resp_buf.is_empty() {
+                        bail!(
+                            "Docker Engine 提前关闭连接，未返回 HTTP 响应 ({} {})",
+                            method,
+                            path
+                        );
+                    }
+                    if http_response_is_complete(method, &resp_buf) == FramingState::Invalid {
+                        bail!(
+                            "Docker Engine 返回了格式无效的 HTTP 响应 ({} {})",
+                            method,
+                            path
+                        );
+                    }
                     break;
+                }
+                let next_len = resp_buf
+                    .len()
+                    .checked_add(n)
+                    .ok_or_else(|| anyhow!("Docker Engine 响应大小溢出 ({} {})", method, path))?;
+                if next_len > max_response_bytes {
+                    bail!(
+                        "Docker Engine 响应超过最大缓冲限制 {} 字节 ({} {})",
+                        max_response_bytes,
+                        method,
+                        path
+                    );
                 }
                 resp_buf.extend_from_slice(&chunk[..n]);
-                if http_response_is_complete(&resp_buf) {
-                    break;
+                match http_response_is_complete(method, &resp_buf) {
+                    FramingState::Complete => break,
+                    FramingState::Invalid => {
+                        bail!(
+                            "Docker Engine 返回了格式无效的 HTTP 响应 ({} {})",
+                            method,
+                            path
+                        );
+                    }
+                    FramingState::Incomplete => {}
                 }
             }
-            parse_http_response(&resp_buf)
+            parse_http_response(method, &resp_buf)
         })
         .await
         .map_err(|_| anyhow!("Docker Engine 请求超时 ({} {})", method, path))?
@@ -583,12 +815,13 @@ mod unix_impl {
             "/images/create?fromImage={}&tag={}",
             encoded_repo, encoded_tag
         );
-        let (status, body) = docker_request(
+        let (status, body) = docker_request_with_limit(
             socket_path,
             "POST",
             &pull_path,
             None,
             Duration::from_secs(300),
+            MAX_DOCKER_PULL_RESPONSE_BYTES,
         )
         .await?;
         if !(200..300).contains(&status) {
@@ -635,18 +868,28 @@ mod unix_impl {
         runtime: &DockerRuntimeInfo,
         target_image: &str,
     ) -> Result<DockerSelfUpdateOutcome> {
+        let (outcome, _) =
+            trigger_docker_socket_self_update_tracked(socket_path, runtime, target_image).await?;
+        Ok(outcome)
+    }
+
+    pub(crate) async fn trigger_docker_socket_self_update_tracked(
+        socket_path: &str,
+        runtime: &DockerRuntimeInfo,
+        target_image: &str,
+    ) -> Result<(DockerSelfUpdateOutcome, Option<String>)> {
         let pulled_image_id = pull_image(socket_path, target_image).await?;
         if !pulled_image_id.is_empty()
             && pulled_image_id == runtime.current_image_id
             && target_image == runtime.current_image
         {
-            return Ok(DockerSelfUpdateOutcome::AlreadyCurrentImage);
+            return Ok((DockerSelfUpdateOutcome::AlreadyCurrentImage, None));
         }
 
         if let Ok((list_st, list_body)) = docker_request(
             socket_path,
             "GET",
-            "/containers/json",
+            "/containers/json?all=1",
             None,
             Duration::from_secs(10),
         )
@@ -654,29 +897,60 @@ mod unix_impl {
         {
             if list_st == 200 {
                 if let Ok(Value::Array(items)) = serde_json::from_slice::<Value>(&list_body) {
-                    let has_active_helper = items.iter().any(|item| {
-                        item.get("Names")
-                            .and_then(Value::as_array)
-                            .is_some_and(|names| {
-                                names.iter().any(|n| {
-                                    n.as_str().is_some_and(|s| {
-                                        s.trim_start_matches('/').starts_with("strmflow-updater-")
+                    let mut stale_helper_ids = Vec::new();
+                    for item in &items {
+                        let is_helper =
+                            item.get("Names")
+                                .and_then(Value::as_array)
+                                .is_some_and(|names| {
+                                    names.iter().any(|n| {
+                                        n.as_str().is_some_and(|s| {
+                                            s.trim_start_matches('/')
+                                                .starts_with("strmflow-updater-")
+                                        })
                                     })
-                                })
-                            })
-                    });
-                    if has_active_helper {
-                        bail!("上一次自更新助手仍在收尾健康检查，请等待约 15-30 秒后再触发");
+                                });
+                        if !is_helper {
+                            continue;
+                        }
+                        let state = item
+                            .get("State")
+                            .and_then(Value::as_str)
+                            .unwrap_or("")
+                            .trim()
+                            .to_ascii_lowercase();
+                        if matches!(state.as_str(), "exited" | "dead" | "removing") {
+                            if let Some(stale_id) = item
+                                .get("Id")
+                                .and_then(Value::as_str)
+                                .map(str::trim)
+                                .filter(|s| !s.is_empty())
+                            {
+                                stale_helper_ids.push(stale_id.to_string());
+                            }
+                        } else {
+                            bail!("上一次自更新助手仍在收尾健康检查，请等待约 15-30 秒后再触发");
+                        }
+                    }
+                    for stale_id in stale_helper_ids {
+                        let encoded_stale_id = percent_encoding::utf8_percent_encode(
+                            &stale_id,
+                            percent_encoding::NON_ALPHANUMERIC,
+                        );
+                        let _ = docker_request(
+                            socket_path,
+                            "DELETE",
+                            &format!("/containers/{}?force=true", encoded_stale_id),
+                            None,
+                            Duration::from_secs(10),
+                        )
+                        .await;
                     }
                 }
             }
         }
 
-        let ts = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_secs();
-        let helper_name = format!("strmflow-updater-{}", ts);
+        let helper_name = format!("strmflow-updater-{}", uuid::Uuid::new_v4().simple());
         let helper_payload = build_helper_container_payload(runtime, target_image);
 
         let create_path = format!("/containers/create?name={}", helper_name);
@@ -699,36 +973,95 @@ mod unix_impl {
         let helper_id = created
             .get("Id")
             .and_then(Value::as_str)
-            .ok_or_else(|| anyhow!("Docker 创建辅助容器未返回 Id"))?;
+            .ok_or_else(|| anyhow!("Docker 创建辅助容器未返回 Id"))?
+            .to_string();
 
-        let (start_st, start_body) = docker_request(
+        let start_res = docker_request(
             socket_path,
             "POST",
             &format!("/containers/{}/start", helper_id),
             None,
             Duration::from_secs(30),
         )
-        .await?;
-        if !(200..300).contains(&start_st) {
-            let _ = docker_request(
-                socket_path,
-                "DELETE",
-                &format!("/containers/{}?force=true", helper_id),
-                None,
-                Duration::from_secs(10),
-            )
-            .await;
-            bail!(
-                "启动自更新辅助容器失败 (HTTP {}): {}",
-                start_st,
-                String::from_utf8_lossy(&start_body).trim()
-            );
+        .await;
+        match start_res {
+            Ok((start_st, _)) if (200..300).contains(&start_st) => {}
+            Ok((start_st, start_body)) => {
+                let _ = docker_request(
+                    socket_path,
+                    "DELETE",
+                    &format!("/containers/{}?force=true", helper_id),
+                    None,
+                    Duration::from_secs(10),
+                )
+                .await;
+                bail!(
+                    "启动自更新辅助容器失败 (HTTP {}): {}",
+                    start_st,
+                    String::from_utf8_lossy(&start_body).trim()
+                );
+            }
+            Err(err) => {
+                let _ = docker_request(
+                    socket_path,
+                    "DELETE",
+                    &format!("/containers/{}?force=true", helper_id),
+                    None,
+                    Duration::from_secs(10),
+                )
+                .await;
+                return Err(err).context("启动自更新辅助容器请求失败");
+            }
         }
 
-        Ok(DockerSelfUpdateOutcome::Started(format!(
-            "已拉取镜像 {} 并启动热切换助手，容器即将重启更新（约 10-20 秒后自动恢复）",
-            target_image
-        )))
+        Ok((
+            DockerSelfUpdateOutcome::Started(format!(
+                "已拉取镜像 {} 并启动热切换助手，容器即将重启更新（约 10-20 秒后自动恢复）",
+                target_image
+            )),
+            Some(helper_id),
+        ))
+    }
+
+    /// Inspects a helper container to check whether it has already exited or been auto-removed.
+    /// Returns `Some(exit_code)` once the helper is no longer running, or `None` while running
+    /// or when the Docker daemon cannot be reached.
+    pub(crate) async fn inspect_helper_container_exited(
+        socket_path: &str,
+        helper_id: &str,
+    ) -> Option<Option<i64>> {
+        let encoded_id =
+            percent_encoding::utf8_percent_encode(helper_id, percent_encoding::NON_ALPHANUMERIC);
+        let Ok((status, body)) = docker_request(
+            socket_path,
+            "GET",
+            &format!("/containers/{}/json", encoded_id),
+            None,
+            Duration::from_secs(5),
+        )
+        .await
+        else {
+            return None;
+        };
+        if status == 404 {
+            return Some(None);
+        }
+        if status != 200 {
+            return None;
+        }
+        let Ok(inspect) = serde_json::from_slice::<Value>(&body) else {
+            return None;
+        };
+        let running = inspect
+            .pointer("/State/Running")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        if running {
+            None
+        } else {
+            let exit_code = inspect.pointer("/State/ExitCode").and_then(Value::as_i64);
+            Some(exit_code)
+        }
     }
 
     #[derive(Debug, Clone, Copy)]
@@ -736,6 +1069,7 @@ mod unix_impl {
         pub pre_stop_delay: Duration,
         pub health_poll_interval: Duration,
         pub health_max_attempts: usize,
+        pub no_healthcheck_consecutive_checks: usize,
     }
 
     impl Default for HelperTimings {
@@ -744,6 +1078,7 @@ mod unix_impl {
                 pre_stop_delay: Duration::from_millis(1200),
                 health_poll_interval: Duration::from_millis(1500),
                 health_max_attempts: 40,
+                no_healthcheck_consecutive_checks: 3,
             }
         }
     }
@@ -792,37 +1127,37 @@ mod unix_impl {
 
         stop_and_verify_container(socket_path, &encoded_id).await?;
 
-        let ts = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_secs();
-        let rollback_name = format!("{}-rollback-{}", plan.container_name, ts);
+        let rollback_name = format!(
+            "{}-rollback-{}",
+            plan.container_name,
+            uuid::Uuid::new_v4().simple()
+        );
         let encoded_rb = percent_encoding::utf8_percent_encode(
             &rollback_name,
             percent_encoding::NON_ALPHANUMERIC,
         );
-        let (ren_st, ren_body) = docker_request(
+        let rename_res = docker_request(
             socket_path,
             "POST",
             &format!("/containers/{}/rename?name={}", encoded_id, encoded_rb),
             None,
             Duration::from_secs(15),
         )
-        .await?;
-        if !(200..300).contains(&ren_st) {
-            let _ = docker_request(
-                socket_path,
-                "POST",
-                &format!("/containers/{}/start", encoded_id),
-                None,
-                Duration::from_secs(20),
-            )
-            .await;
-            bail!(
-                "重命名旧容器失败，已尝试恢复原容器 (HTTP {}): {}",
+        .await;
+        let rename_err = match rename_res {
+            Ok((ren_st, ren_body)) if !(200..300).contains(&ren_st) => Some(format!(
+                "重命名旧容器失败 (HTTP {}): {}",
                 ren_st,
                 String::from_utf8_lossy(&ren_body).trim()
-            );
+            )),
+            Err(err) => Some(format!("重命名旧容器请求失败: {}", err)),
+            Ok(_) => None,
+        };
+        if let Some(ren_err) = rename_err {
+            match restart_stopped_container(socket_path, &encoded_id).await {
+                Ok(()) => bail!("{}，已恢复原容器运行", ren_err),
+                Err(start_err) => bail!("{}，且恢复原容器运行失败: {}", ren_err, start_err),
+            }
         }
 
         let encoded_orig = percent_encoding::utf8_percent_encode(
@@ -841,23 +1176,51 @@ mod unix_impl {
         .await;
 
         if let Err(err) = deploy_res {
+            let mut rollback_errors = Vec::new();
             if let Some(new_id) = created_new_id.as_deref() {
                 let encoded_new_id = percent_encoding::utf8_percent_encode(
                     new_id,
                     percent_encoding::NON_ALPHANUMERIC,
                 )
                 .to_string();
-                let _ = docker_request(
+                match docker_request(
                     socket_path,
                     "DELETE",
                     &format!("/containers/{}?force=true", encoded_new_id),
                     None,
                     Duration::from_secs(15),
                 )
-                .await;
+                .await
+                {
+                    Ok((del_st, del_body)) if !(200..300).contains(&del_st) && del_st != 404 => {
+                        rollback_errors.push(format!(
+                            "删除失败的新容器 {} 失败 (HTTP {}): {}",
+                            new_id,
+                            del_st,
+                            String::from_utf8_lossy(&del_body).trim()
+                        ));
+                    }
+                    Err(del_err) => {
+                        rollback_errors
+                            .push(format!("删除失败的新容器 {} 请求失败: {}", new_id, del_err));
+                    }
+                    Ok(_) => {}
+                }
             }
-            rollback_old_container(socket_path, &encoded_id, &encoded_orig).await;
-            bail!("{}，已自动回滚原容器", err);
+            if let Err(rb_err) =
+                rollback_old_container(socket_path, &encoded_id, &encoded_orig).await
+            {
+                rollback_errors.push(rb_err.to_string());
+            }
+            if rollback_errors.is_empty() {
+                bail!("{}，已自动回滚原容器", err);
+            }
+            bail!(
+                "{}，且自动回滚原容器失败 (old_id={}): {}",
+                err,
+                container_id,
+                rollback_errors.join("; ")
+            );
         }
 
         let _ = docker_request(
@@ -881,7 +1244,7 @@ mod unix_impl {
         )
         .await
         .context("停止旧容器请求失败")?;
-        if stop_st != 204 && stop_st != 304 {
+        if !(200..300).contains(&stop_st) && stop_st != 304 {
             bail!(
                 "停止旧容器失败 (HTTP {}): {}",
                 stop_st,
@@ -1004,9 +1367,21 @@ mod unix_impl {
         }
 
         // Verify the replacement container stays running and passes healthcheck when configured.
-        // Wait up to 60s so containers with HEALTHCHECK --interval=30s always complete a probe.
+        // Extend polling up to MAX_HEALTH_POLL_BUDGET when Config.Healthcheck.StartPeriod is set
+        // and the container remains running in the "starting" state.
+        let required_running_checks = timings.no_healthcheck_consecutive_checks.max(1);
+        let base_attempts = timings.health_max_attempts;
+        let mut start_period_ns = plan
+            .create_payload
+            .pointer("/Healthcheck/StartPeriod")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let mut max_attempts = base_attempts;
+        let mut consecutive_running = 0usize;
         let mut healthy = false;
-        for _ in 0..timings.health_max_attempts {
+        let mut attempt = 0usize;
+        while attempt < max_attempts {
+            attempt += 1;
             if !timings.health_poll_interval.is_zero() {
                 tokio::time::sleep(timings.health_poll_interval).await;
             }
@@ -1019,14 +1394,33 @@ mod unix_impl {
             )
             .await
             else {
+                consecutive_running = 0;
+                if attempt >= base_attempts {
+                    break;
+                }
                 continue;
             };
             if i_st != 200 {
+                consecutive_running = 0;
+                if attempt >= base_attempts {
+                    break;
+                }
                 continue;
             }
             let Ok(v) = serde_json::from_slice::<Value>(&i_body) else {
+                consecutive_running = 0;
+                if attempt >= base_attempts {
+                    break;
+                }
                 continue;
             };
+            if let Some(sp) = v
+                .pointer("/Config/Healthcheck/StartPeriod")
+                .and_then(Value::as_u64)
+                .filter(|&ns| ns > 0)
+            {
+                start_period_ns = sp;
+            }
             let running = v
                 .pointer("/State/Running")
                 .and_then(Value::as_bool)
@@ -1038,11 +1432,27 @@ mod unix_impl {
                 .pointer("/State/Health/Status")
                 .and_then(Value::as_str)
                 .unwrap_or("none");
-            if health_status == "healthy" || health_status == "none" {
+            if health_status == "healthy" {
                 healthy = true;
                 break;
             }
+            if health_status == "none" {
+                consecutive_running += 1;
+                if consecutive_running >= required_running_checks {
+                    healthy = true;
+                    break;
+                }
+                if attempt >= base_attempts {
+                    break;
+                }
+                continue;
+            }
             if health_status == "unhealthy" {
+                break;
+            }
+            if health_status == "starting" && start_period_ns > 0 {
+                max_attempts = compute_start_period_attempts(timings, start_period_ns);
+            } else if attempt >= base_attempts {
                 break;
             }
         }
@@ -1053,8 +1463,52 @@ mod unix_impl {
         Ok(())
     }
 
-    async fn rollback_old_container(socket_path: &str, encoded_old_id: &str, encoded_orig: &str) {
-        let _ = docker_request(
+    fn compute_start_period_attempts(timings: HelperTimings, start_period_ns: u64) -> usize {
+        if start_period_ns == 0 {
+            return timings.health_max_attempts;
+        }
+        let step = if timings.health_poll_interval.is_zero() {
+            DEFAULT_HEALTH_POLL_INTERVAL
+        } else {
+            timings.health_poll_interval
+        };
+        let base_budget =
+            step.saturating_mul(timings.health_max_attempts.min(u32::MAX as usize) as u32);
+        let extended_budget = base_budget
+            .saturating_add(Duration::from_nanos(start_period_ns))
+            .min(MAX_HEALTH_POLL_BUDGET);
+        let step_nanos = step.as_nanos().max(1);
+        let extended_attempts = extended_budget.as_nanos().div_ceil(step_nanos) as usize;
+        extended_attempts.max(timings.health_max_attempts)
+    }
+
+    async fn restart_stopped_container(socket_path: &str, encoded_id: &str) -> Result<()> {
+        let (st, body) = docker_request(
+            socket_path,
+            "POST",
+            &format!("/containers/{}/start", encoded_id),
+            None,
+            Duration::from_secs(20),
+        )
+        .await
+        .context("启动原容器请求失败")?;
+        if !(200..300).contains(&st) && st != 304 {
+            bail!(
+                "启动原容器失败 (HTTP {}): {}",
+                st,
+                String::from_utf8_lossy(&body).trim()
+            );
+        }
+        Ok(())
+    }
+
+    async fn rollback_old_container(
+        socket_path: &str,
+        encoded_old_id: &str,
+        encoded_orig: &str,
+    ) -> Result<()> {
+        let mut errors = Vec::new();
+        match docker_request(
             socket_path,
             "POST",
             &format!(
@@ -1064,15 +1518,29 @@ mod unix_impl {
             None,
             Duration::from_secs(15),
         )
-        .await;
-        let _ = docker_request(
-            socket_path,
-            "POST",
-            &format!("/containers/{}/start", encoded_old_id),
-            None,
-            Duration::from_secs(20),
-        )
-        .await;
+        .await
+        {
+            Ok((st, body)) if !(200..300).contains(&st) => {
+                errors.push(format!(
+                    "恢复原容器名称失败 (HTTP {}): {}",
+                    st,
+                    String::from_utf8_lossy(&body).trim()
+                ));
+            }
+            Err(err) => {
+                errors.push(format!("恢复原容器名称请求失败: {}", err));
+            }
+            Ok(_) => {}
+        }
+
+        if let Err(err) = restart_stopped_container(socket_path, encoded_old_id).await {
+            errors.push(err.to_string());
+        }
+
+        if !errors.is_empty() {
+            bail!("{}", errors.join("; "));
+        }
+        Ok(())
     }
 }
 
@@ -1096,6 +1564,21 @@ mod unix_impl {
         bail!("当前平台不支持 Docker Unix Socket 自更新")
     }
 
+    pub(crate) async fn trigger_docker_socket_self_update_tracked(
+        _socket_path: &str,
+        _runtime: &DockerRuntimeInfo,
+        _target_image: &str,
+    ) -> Result<(DockerSelfUpdateOutcome, Option<String>)> {
+        bail!("当前平台不支持 Docker Unix Socket 自更新")
+    }
+
+    pub(crate) async fn inspect_helper_container_exited(
+        _socket_path: &str,
+        _helper_id: &str,
+    ) -> Option<Option<i64>> {
+        None
+    }
+
     pub async fn run_docker_self_update_helper(
         _socket_path: &str,
         _container_id: &str,
@@ -1110,8 +1593,15 @@ pub use unix_impl::{
     trigger_docker_socket_self_update,
 };
 
+pub(crate) use unix_impl::{
+    inspect_helper_container_exited, trigger_docker_socket_self_update_tracked,
+};
+
 #[cfg(all(unix, test))]
-pub(crate) use unix_impl::{run_docker_self_update_helper_with_timings, HelperTimings};
+pub(crate) use unix_impl::{
+    docker_request, docker_request_with_limit, pull_image,
+    run_docker_self_update_helper_with_timings, HelperTimings,
+};
 
 #[cfg(test)]
 mod http_framing_tests {
@@ -1120,19 +1610,160 @@ mod http_framing_tests {
     #[test]
     fn test_http_response_is_complete_without_eof() {
         let partial = b"HTTP/1.1 201 Created\r\nContent-Length: 10\r\n\r\n{\"Id\":\"1";
-        assert!(!http_response_is_complete(partial));
+        assert_eq!(
+            http_response_is_complete("POST", partial),
+            FramingState::Incomplete
+        );
 
         let complete = b"HTTP/1.1 201 Created\r\nContent-Length: 10\r\n\r\n{\"Id\":\"1\"}";
-        assert!(http_response_is_complete(complete));
+        assert_eq!(
+            http_response_is_complete("POST", complete),
+            FramingState::Complete
+        );
 
         let no_content = b"HTTP/1.1 204 No Content\r\n\r\n";
-        assert!(http_response_is_complete(no_content));
+        assert_eq!(
+            http_response_is_complete("POST", no_content),
+            FramingState::Complete
+        );
+
+        let not_modified = b"HTTP/1.1 304 Not Modified\r\n\r\n";
+        assert_eq!(
+            http_response_is_complete("POST", not_modified),
+            FramingState::Complete
+        );
 
         let chunked_partial = b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n2\r\nok\r\n";
-        assert!(!http_response_is_complete(chunked_partial));
+        assert_eq!(
+            http_response_is_complete("GET", chunked_partial),
+            FramingState::Incomplete
+        );
 
         let chunked_done =
             b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n2\r\nok\r\n0\r\n\r\n";
-        assert!(http_response_is_complete(chunked_done));
+        assert_eq!(
+            http_response_is_complete("GET", chunked_done),
+            FramingState::Complete
+        );
+    }
+
+    #[test]
+    fn test_chunked_overflow_and_malformed_hex_rejected() {
+        let huge_hex = b"ffffffffffffffffffffffff\r\nabc\r\n0\r\n\r\n";
+        assert_eq!(is_chunked_body_complete(huge_hex), FramingState::Invalid);
+        assert!(decode_chunked_body(huge_hex).is_err());
+
+        let usize_max_hex = format!("{:x}\r\nabc\r\n0\r\n\r\n", usize::MAX);
+        assert_eq!(
+            is_chunked_body_complete(usize_max_hex.as_bytes()),
+            FramingState::Invalid
+        );
+        assert!(decode_chunked_body(usize_max_hex.as_bytes()).is_err());
+
+        let malformed_hex = b"zz\r\nok\r\n0\r\n\r\n";
+        assert_eq!(
+            is_chunked_body_complete(malformed_hex),
+            FramingState::Invalid
+        );
+        assert!(decode_chunked_body(malformed_hex).is_err());
+
+        let signed_hex = b"+2\r\nok\r\n0\r\n\r\n";
+        assert_eq!(is_chunked_body_complete(signed_hex), FramingState::Invalid);
+        assert!(decode_chunked_body(signed_hex).is_err());
+
+        let bad_chunk_terminator = b"2\r\nokXX0\r\n\r\n";
+        assert_eq!(
+            is_chunked_body_complete(bad_chunk_terminator),
+            FramingState::Invalid
+        );
+        assert!(decode_chunked_body(bad_chunk_terminator).is_err());
+
+        let unterminated = b"2\r\nok\r\n";
+        assert_eq!(
+            is_chunked_body_complete(unterminated),
+            FramingState::Incomplete
+        );
+        assert!(decode_chunked_body(unterminated).is_err());
+    }
+
+    #[test]
+    fn test_chunked_extensions_and_trailers() {
+        let with_ext = b"5;ext=foo;bar=1\r\nhello\r\n6;next\r\n world\r\n0;final=true\r\n\r\n";
+        assert_eq!(is_chunked_body_complete(with_ext), FramingState::Complete);
+        assert_eq!(decode_chunked_body(with_ext).unwrap(), b"hello world");
+
+        let with_trailers = b"2\r\nok\r\n0\r\nX-Docker-Checksum: sha256:abc\r\nX-Extra: 1\r\n\r\n";
+        assert_eq!(
+            is_chunked_body_complete(with_trailers),
+            FramingState::Complete
+        );
+        assert_eq!(decode_chunked_body(with_trailers).unwrap(), b"ok");
+
+        let incomplete_trailers = b"2\r\nok\r\n0\r\nX-Docker-Checksum: sha256:abc\r\n";
+        assert_eq!(
+            is_chunked_body_complete(incomplete_trailers),
+            FramingState::Incomplete
+        );
+        assert!(decode_chunked_body(incomplete_trailers).is_err());
+
+        let invalid_trailers = b"2\r\nok\r\n0\r\nmalformed-trailer-line\r\n\r\n";
+        assert_eq!(
+            is_chunked_body_complete(invalid_trailers),
+            FramingState::Invalid
+        );
+        assert!(decode_chunked_body(invalid_trailers).is_err());
+    }
+
+    #[test]
+    fn test_interim_1xx_and_head_and_content_length_bounds() {
+        let interim_only = b"HTTP/1.1 100 Continue\r\n\r\n";
+        assert_eq!(
+            http_response_is_complete("POST", interim_only),
+            FramingState::Incomplete
+        );
+        assert!(parse_http_response("POST", interim_only).is_err());
+
+        let interim_then_ok =
+            b"HTTP/1.1 100 Continue\r\n\r\nHTTP/1.1 102 Processing\r\n\r\nHTTP/1.1 200 OK\r\nContent-Length: 4\r\n\r\ndone";
+        assert_eq!(
+            http_response_is_complete("POST", interim_then_ok),
+            FramingState::Complete
+        );
+        let (status, body) = parse_http_response("POST", interim_then_ok).unwrap();
+        assert_eq!(status, 200);
+        assert_eq!(body, b"done");
+
+        let head_resp = b"HTTP/1.1 200 OK\r\nContent-Length: 1024\r\n\r\n";
+        assert_eq!(
+            http_response_is_complete("HEAD", head_resp),
+            FramingState::Complete
+        );
+        let (head_status, head_body) = parse_http_response("HEAD", head_resp).unwrap();
+        assert_eq!(head_status, 200);
+        assert!(head_body.is_empty());
+
+        let trailing_bytes = b"HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nhelloEXTRA_GARBAGE";
+        assert_eq!(
+            http_response_is_complete("GET", trailing_bytes),
+            FramingState::Complete
+        );
+        let (st, truncated_body) = parse_http_response("GET", trailing_bytes).unwrap();
+        assert_eq!(st, 200);
+        assert_eq!(truncated_body, b"hello");
+
+        let short_body = b"HTTP/1.1 200 OK\r\nContent-Length: 10\r\n\r\nshort";
+        assert_eq!(
+            http_response_is_complete("GET", short_body),
+            FramingState::Incomplete
+        );
+        assert!(parse_http_response("GET", short_body).is_err());
+
+        let conflicting_cl =
+            b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nContent-Length: 4\r\n\r\nabcd";
+        assert_eq!(
+            http_response_is_complete("GET", conflicting_cl),
+            FramingState::Invalid
+        );
+        assert!(parse_http_response("GET", conflicting_cl).is_err());
     }
 }

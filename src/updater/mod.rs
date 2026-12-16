@@ -14,6 +14,7 @@ use std::time::{Duration, Instant};
 pub const DEFAULT_GITHUB_REPO: &str = "RingoPipe/strmflow";
 const DEFAULT_GITHUB_API_BASE: &str = "https://api.github.com";
 const DEFAULT_RESTART_LEASE: Duration = Duration::from_secs(120);
+const DEFAULT_HELPER_POLL_INTERVAL: Duration = Duration::from_secs(2);
 
 pub fn current_version() -> &'static str {
     env!("CARGO_PKG_VERSION")
@@ -92,12 +93,12 @@ struct ApplyGuard<'a> {
 }
 
 impl ApplyGuard<'_> {
-    fn enter_restart_pending(mut self, lease: Duration) {
+    fn enter_restart_pending(mut self, lease: Duration) -> Instant {
+        let expires_at = Instant::now() + lease;
         let mut state = self.state.lock();
-        *state = ApplyLockState::RestartPending {
-            expires_at: Instant::now() + lease,
-        };
+        *state = ApplyLockState::RestartPending { expires_at };
         self.armed = false;
+        expires_at
     }
 }
 
@@ -118,10 +119,11 @@ pub struct UpdateManager {
     github_repo: String,
     docker_socket_path: String,
     cached_check: RwLock<Option<UpdateCheckInfo>>,
-    last_error: RwLock<Option<String>>,
+    last_error: Arc<RwLock<Option<String>>>,
     last_notified_key: RwLock<Option<String>>,
-    apply_state: Mutex<ApplyLockState>,
+    apply_state: Arc<Mutex<ApplyLockState>>,
     restart_lease: Duration,
+    helper_poll_interval: Duration,
 }
 
 impl Default for UpdateManager {
@@ -147,10 +149,11 @@ impl UpdateManager {
             github_repo,
             docker_socket_path,
             cached_check: RwLock::new(None),
-            last_error: RwLock::new(None),
+            last_error: Arc::new(RwLock::new(None)),
             last_notified_key: RwLock::new(None),
-            apply_state: Mutex::new(ApplyLockState::Idle),
+            apply_state: Arc::new(Mutex::new(ApplyLockState::Idle)),
             restart_lease: DEFAULT_RESTART_LEASE,
+            helper_poll_interval: DEFAULT_HELPER_POLL_INTERVAL,
         }
     }
 
@@ -163,6 +166,18 @@ impl UpdateManager {
     #[cfg(test)]
     pub(crate) fn with_restart_lease(mut self, lease: Duration) -> Self {
         self.restart_lease = lease;
+        self
+    }
+
+    #[cfg(all(unix, test))]
+    pub(crate) fn with_docker_socket_path(mut self, path: impl Into<String>) -> Self {
+        self.docker_socket_path = path.into();
+        self
+    }
+
+    #[cfg(all(unix, test))]
+    pub(crate) fn with_helper_poll_interval(mut self, interval: Duration) -> Self {
+        self.helper_poll_interval = interval;
         self
     }
 
@@ -197,15 +212,71 @@ impl UpdateManager {
         })
     }
 
+    fn spawn_helper_exit_monitor(&self, helper_id: String, expires_at: Instant) {
+        let apply_state = Arc::clone(&self.apply_state);
+        let last_error = Arc::clone(&self.last_error);
+        let socket_path = self.docker_socket_path.clone();
+        let poll_interval = self.helper_poll_interval.max(Duration::from_millis(10));
+
+        tokio::spawn(async move {
+            while Instant::now() < expires_at {
+                tokio::time::sleep(poll_interval).await;
+                if *apply_state.lock() != (ApplyLockState::RestartPending { expires_at }) {
+                    return;
+                }
+                if let Some(exit_code) =
+                    docker::inspect_helper_container_exited(&socket_path, &helper_id).await
+                {
+                    let cleared = {
+                        let mut state = apply_state.lock();
+                        if *state == (ApplyLockState::RestartPending { expires_at }) {
+                            *state = ApplyLockState::Idle;
+                            true
+                        } else {
+                            false
+                        }
+                    };
+                    if cleared {
+                        tracing::warn!(
+                            helper_id = %helper_id,
+                            exit_code = ?exit_code,
+                            "Docker self-update helper exited while container stayed running; releasing update lock"
+                        );
+                        if let Some(code) = exit_code.filter(|&c| c != 0) {
+                            *last_error.write() = Some(format!(
+                                "自更新辅助容器异常退出 (exit code {})，已自动解除更新锁定",
+                                code
+                            ));
+                        }
+                    }
+                    return;
+                }
+            }
+        });
+    }
+
+    #[cfg(test)]
     fn finish_apply(
         &self,
         guard: ApplyGuard<'_>,
         res: Result<UpdateApplyResult>,
     ) -> Result<UpdateApplyResult> {
+        self.finish_apply_with_helper(guard, res, None)
+    }
+
+    fn finish_apply_with_helper(
+        &self,
+        guard: ApplyGuard<'_>,
+        res: Result<UpdateApplyResult>,
+        helper_id: Option<String>,
+    ) -> Result<UpdateApplyResult> {
         match res {
             Ok(ok) => {
                 if ok.will_restart {
-                    guard.enter_restart_pending(self.restart_lease);
+                    let expires_at = guard.enter_restart_pending(self.restart_lease);
+                    if let Some(hid) = helper_id {
+                        self.spawn_helper_exit_monitor(hid, expires_at);
+                    }
                 } else {
                     drop(guard);
                 }
@@ -337,11 +408,15 @@ impl UpdateManager {
         override_channel: Option<&str>,
     ) -> Result<UpdateStatusSnapshot> {
         let base_snap = self.status_snapshot(cfg, override_channel).await;
-        let client = build_github_client(cfg)?;
+        let policy = OutboundPolicy::from_config_and_env(
+            cfg.server.block_private_outbound,
+            &cfg.server.outbound_allowlist,
+        );
+        let client = build_github_client_with_policy(cfg, policy.clone())?;
         let check_res = if base_snap.effective_channel == "dev" {
-            self.fetch_latest_dev(&client).await
+            self.fetch_latest_dev(&client, &policy).await
         } else {
-            self.fetch_latest_stable(&client).await
+            self.fetch_latest_stable(&client, &policy).await
         };
 
         match check_res {
@@ -385,7 +460,10 @@ impl UpdateManager {
             )
             .await;
 
-        self.finish_apply(guard, res)
+        match res {
+            Ok((ok, helper_id)) => self.finish_apply_with_helper(guard, Ok(ok), helper_id),
+            Err(err) => self.finish_apply_with_helper(guard, Err(err), None),
+        }
     }
 
     async fn apply_update_inner<F>(
@@ -394,7 +472,7 @@ impl UpdateManager {
         override_channel: Option<&str>,
         allow_channel_switch: bool,
         request_shutdown: F,
-    ) -> Result<UpdateApplyResult>
+    ) -> Result<(UpdateApplyResult, Option<String>)>
     where
         F: FnOnce() + Send + 'static,
     {
@@ -422,28 +500,34 @@ impl UpdateManager {
                     .target_image
                     .clone()
                     .unwrap_or_else(|| runtime.current_image.clone());
-                let outcome = docker::trigger_docker_socket_self_update(
+                let (outcome, helper_id) = docker::trigger_docker_socket_self_update_tracked(
                     &self.docker_socket_path,
                     &runtime,
                     &target_image,
                 )
                 .await?;
-                Ok(build_docker_socket_apply_result(
-                    outcome,
-                    latest.latest_version,
-                    latest.has_update,
-                    &target_image,
+                Ok((
+                    build_docker_socket_apply_result(
+                        outcome,
+                        latest.latest_version,
+                        latest.has_update,
+                        &target_image,
+                    ),
+                    helper_id,
                 ))
             }
             UpdateCapability::WatchtowerApi => {
                 let msg = trigger_watchtower_update(cfg).await?;
-                Ok(UpdateApplyResult {
-                    started: true,
-                    will_restart: true,
-                    capability: UpdateCapability::WatchtowerApi,
-                    target_version: latest.latest_version,
-                    message: msg,
-                })
+                Ok((
+                    UpdateApplyResult {
+                        started: true,
+                        will_restart: true,
+                        capability: UpdateCapability::WatchtowerApi,
+                        target_version: latest.latest_version,
+                        message: msg,
+                    },
+                    None,
+                ))
             }
             UpdateCapability::DockerManual => {
                 bail!("当前 Docker 容器未挂载 /var/run/docker.sock 且未配置 Watchtower API，请在宿主机执行 docker compose pull && docker compose up -d 完成更新")
@@ -453,13 +537,16 @@ impl UpdateManager {
                     bail!("原生二进制部署仅支持稳定版 (stable) 自动下载更新；测试版请使用 Docker :dev 镜像")
                 }
                 if !latest.has_update {
-                    return Ok(UpdateApplyResult {
-                        started: false,
-                        will_restart: false,
-                        capability: UpdateCapability::NativeBinary,
-                        target_version: latest.latest_version,
-                        message: format!("当前已是最新版本 v{}", current_version()),
-                    });
+                    return Ok((
+                        UpdateApplyResult {
+                            started: false,
+                            will_restart: false,
+                            capability: UpdateCapability::NativeBinary,
+                            target_version: latest.latest_version,
+                            message: format!("当前已是最新版本 v{}", current_version()),
+                        },
+                        None,
+                    ));
                 }
                 let (_, binary_name) = binary::current_release_asset_spec()
                     .ok_or_else(|| anyhow!("当前操作系统/架构暂未提供官方预编译二进制包"))?;
@@ -476,9 +563,14 @@ impl UpdateManager {
                     .as_deref()
                     .ok_or_else(|| anyhow!("缺少 SHA256SUMS.txt 校验文件，为安全起见已拒绝更新"))?;
 
-                let client = build_github_client(cfg)?;
+                let policy = OutboundPolicy::from_config_and_env(
+                    cfg.server.block_private_outbound,
+                    &cfg.server.outbound_allowlist,
+                );
+                let client = build_binary_download_client_with_policy(cfg, policy.clone())?;
                 let msg = binary::apply_native_binary_update(
                     &client,
+                    &policy,
                     asset_name,
                     asset_url,
                     checksums_url,
@@ -491,29 +583,39 @@ impl UpdateManager {
                     request_shutdown();
                 });
 
-                Ok(UpdateApplyResult {
-                    started: true,
-                    will_restart: true,
-                    capability: UpdateCapability::NativeBinary,
-                    target_version: latest.latest_version,
-                    message: msg,
-                })
+                Ok((
+                    UpdateApplyResult {
+                        started: true,
+                        will_restart: true,
+                        capability: UpdateCapability::NativeBinary,
+                        target_version: latest.latest_version,
+                        message: msg,
+                    },
+                    None,
+                ))
             }
         }
     }
 
-    async fn fetch_latest_stable(&self, client: &reqwest::Client) -> Result<UpdateCheckInfo> {
+    async fn fetch_latest_stable(
+        &self,
+        client: &reqwest::Client,
+        policy: &OutboundPolicy,
+    ) -> Result<UpdateCheckInfo> {
         let url = format!(
             "{}/repos/{}/releases/latest",
             self.github_api_base.trim_end_matches('/'),
             self.github_repo
         );
+        let validated_url = policy
+            .validate_url(&url)
+            .map_err(|e| anyhow!("请求 GitHub Releases 接口失败: {}", e))?;
         let resp = client
-            .get(&url)
+            .get(validated_url)
             .header("Accept", "application/vnd.github+json")
             .send()
             .await
-            .context("请求 GitHub Releases 接口失败")?;
+            .map_err(|e| format_request_error("请求 GitHub Releases 接口失败", e))?;
         if !resp.status().is_success() {
             bail!(
                 "GitHub Releases 返回异常状态 HTTP {}",
@@ -593,18 +695,25 @@ impl UpdateManager {
         })
     }
 
-    async fn fetch_latest_dev(&self, client: &reqwest::Client) -> Result<UpdateCheckInfo> {
+    async fn fetch_latest_dev(
+        &self,
+        client: &reqwest::Client,
+        policy: &OutboundPolicy,
+    ) -> Result<UpdateCheckInfo> {
         let url = format!(
             "{}/repos/{}/commits/dev",
             self.github_api_base.trim_end_matches('/'),
             self.github_repo
         );
+        let validated_url = policy
+            .validate_url(&url)
+            .map_err(|e| anyhow!("请求 GitHub dev 分支提交失败: {}", e))?;
         let resp = client
-            .get(&url)
+            .get(validated_url)
             .header("Accept", "application/vnd.github+json")
             .send()
             .await
-            .context("请求 GitHub dev 分支提交失败")?;
+            .map_err(|e| format_request_error("请求 GitHub dev 分支提交失败", e))?;
         if !resp.status().is_success() {
             bail!(
                 "GitHub dev 提交查询返回异常状态 HTTP {}",
@@ -656,19 +765,70 @@ impl UpdateManager {
     }
 }
 
+pub(crate) fn format_request_error(context_msg: &str, err: reqwest::Error) -> anyhow::Error {
+    let sanitized = err.without_url();
+    let mut chain = sanitized.to_string();
+    let mut source = std::error::Error::source(&sanitized);
+    while let Some(cause) = source {
+        chain.push_str(": ");
+        chain.push_str(&cause.to_string());
+        source = cause.source();
+    }
+    anyhow!("{}: {}", context_msg, chain)
+}
+
+#[cfg_attr(not(test), allow(dead_code))]
 fn build_github_client(cfg: &AppConfig) -> Result<reqwest::Client> {
+    let policy = OutboundPolicy::from_config_and_env(
+        cfg.server.block_private_outbound,
+        &cfg.server.outbound_allowlist,
+    );
+    build_github_client_with_policy(cfg, policy)
+}
+
+fn build_outbound_client_builder(
+    cfg: &AppConfig,
+    policy: OutboundPolicy,
+) -> Result<reqwest::ClientBuilder> {
+    let proxy_url = cfg.google.proxy_url.trim();
+    if !proxy_url.is_empty() {
+        policy
+            .validate_proxy_url(proxy_url)
+            .map_err(|e| anyhow!("代理地址无效: {}", e))?;
+    }
+    let shared_policy = Arc::new(RwLock::new(policy));
     let mut builder = reqwest::Client::builder()
         .user_agent(format!("StrmFlow/{}", current_version()))
-        .connect_timeout(Duration::from_secs(10))
-        .timeout(Duration::from_secs(60));
-    let proxy_url = cfg.google.proxy_url.trim();
+        .dns_resolver(Arc::new(ValidatingDnsResolver::new(shared_policy.clone())))
+        .redirect(build_redirect_policy(shared_policy))
+        .connect_timeout(Duration::from_secs(10));
     if !proxy_url.is_empty() {
         builder = builder.proxy(
             reqwest::Proxy::all(proxy_url)
-                .with_context(|| format!("代理地址无效: {}", proxy_url))?,
+                .map_err(|e| anyhow!("代理地址无效: {}", e.without_url()))?,
         );
     }
-    builder.build().context("初始化更新 HTTP 客户端失败")
+    Ok(builder)
+}
+
+fn build_github_client_with_policy(
+    cfg: &AppConfig,
+    policy: OutboundPolicy,
+) -> Result<reqwest::Client> {
+    build_outbound_client_builder(cfg, policy)?
+        .timeout(Duration::from_secs(60))
+        .build()
+        .context("初始化更新 HTTP 客户端失败")
+}
+
+fn build_binary_download_client_with_policy(
+    cfg: &AppConfig,
+    policy: OutboundPolicy,
+) -> Result<reqwest::Client> {
+    build_outbound_client_builder(cfg, policy)?
+        .read_timeout(Duration::from_secs(30))
+        .build()
+        .context("初始化二进制下载 HTTP 客户端失败")
 }
 
 async fn trigger_watchtower_update(cfg: &AppConfig) -> Result<String> {

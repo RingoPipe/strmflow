@@ -3,7 +3,9 @@ use crate::models::*;
 use anyhow::Result;
 use chrono::{DateTime, Utc};
 use rusqlite::{params, OptionalExtension};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+
+pub(crate) const EMBY_DELETE_APPROVAL_REASON_PREFIX: &str = "Emby Webhook 删除同步：";
 
 fn utc_day_bounds(now: DateTime<Utc>) -> (String, String) {
     let date = now.date_naive();
@@ -55,6 +57,36 @@ impl BlockingWriteDb {
         Ok(())
     }
 
+    pub fn update_task_run_status(
+        &self,
+        task_id: &str,
+        last_run_at: Option<DateTime<Utc>>,
+        last_status: &str,
+    ) -> Result<bool> {
+        self.with_immediate_tx(|tx| {
+            let raw: Option<String> = tx
+                .query_row(
+                    "SELECT json FROM sync_tasks WHERE id = ?1",
+                    params![task_id],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            let Some(raw_json) = raw else {
+                return Ok(false);
+            };
+            let mut live_task: SyncTask =
+                super::deserialize_json_row_strict("sync_tasks", task_id, &raw_json)?;
+            live_task.last_run_at = last_run_at;
+            live_task.last_status = last_status.to_string();
+            let updated_json = serde_json::to_string(&live_task)?;
+            let affected = tx.execute(
+                "UPDATE sync_tasks SET json = ?2 WHERE id = ?1",
+                params![task_id, updated_json],
+            )?;
+            Ok(affected > 0)
+        })
+    }
+
     pub fn delete_task(&self, id: &str) -> Result<()> {
         let conn = self.lock_writer();
         conn.execute("DELETE FROM sync_tasks WHERE id = ?1", params![id])?;
@@ -71,6 +103,8 @@ impl BlockingWriteDb {
         norm_strms.sort();
         let mut norm_dirs = to_save.delete_folder_paths.clone();
         norm_dirs.sort();
+        let mut norm_metas = to_save.delete_meta_paths.clone();
+        norm_metas.sort();
 
         let mut conn = self.lock_writer();
         let tx = conn.transaction()?;
@@ -94,7 +128,12 @@ impl BlockingWriteDb {
                                 ex_strms.sort();
                                 let mut ex_dirs = existing.delete_folder_paths;
                                 ex_dirs.sort();
-                                if ex_strms == norm_strms && ex_dirs == norm_dirs {
+                                let mut ex_metas = existing.delete_meta_paths;
+                                ex_metas.sort();
+                                if ex_strms == norm_strms
+                                    && ex_dirs == norm_dirs
+                                    && ex_metas == norm_metas
+                                {
                                     duplicate_ids.push(row_id);
                                 }
                             }
@@ -142,6 +181,124 @@ impl BlockingWriteDb {
             .unwrap_or(0);
         crate::metrics::set_pending_approval_batches(pending_count.max(0) as usize);
         Ok(())
+    }
+
+    pub fn save_or_merge_emby_pending_approval(
+        &self,
+        batch: &PendingApprovalBatch,
+    ) -> Result<String> {
+        let mut conn = self.lock_writer();
+        let tx = conn.transaction()?;
+        let mut duplicate_ids: Vec<String> = Vec::new();
+        let mut primary_existing: Option<PendingApprovalBatch> = None;
+        let mut seen_strms: HashSet<String> = HashSet::new();
+        let mut merged_strms: Vec<String> = Vec::new();
+        let mut seen_dirs: HashSet<String> = HashSet::new();
+        let mut merged_dirs: Vec<String> = Vec::new();
+        let mut seen_metas: HashSet<String> = HashSet::new();
+        let mut merged_metas: Vec<String> = Vec::new();
+
+        {
+            let mut stmt =
+                tx.prepare("SELECT id, json FROM pending_approvals ORDER BY rowid DESC")?;
+            let rows =
+                stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?;
+            for row in rows {
+                let (row_id, raw) = row?;
+                if let Some(existing) = super::deserialize_json_row::<PendingApprovalBatch>(
+                    "pending_approvals",
+                    &row_id,
+                    &raw,
+                ) {
+                    if existing.task_id == batch.task_id
+                        && existing.kind == ApprovalBatchKind::DeleteCircuitBreaker
+                        && existing
+                            .reason
+                            .starts_with(EMBY_DELETE_APPROVAL_REASON_PREFIX)
+                    {
+                        for p in &existing.delete_strm_paths {
+                            if seen_strms.insert(p.clone()) {
+                                merged_strms.push(p.clone());
+                            }
+                        }
+                        for p in &existing.delete_folder_paths {
+                            if seen_dirs.insert(p.clone()) {
+                                merged_dirs.push(p.clone());
+                            }
+                        }
+                        for p in &existing.delete_meta_paths {
+                            if seen_metas.insert(p.clone()) {
+                                merged_metas.push(p.clone());
+                            }
+                        }
+                        if primary_existing.is_none() {
+                            primary_existing = Some(existing);
+                        } else {
+                            duplicate_ids.push(row_id);
+                        }
+                    }
+                }
+            }
+        }
+
+        for p in &batch.delete_strm_paths {
+            if seen_strms.insert(p.clone()) {
+                merged_strms.push(p.clone());
+            }
+        }
+        for p in &batch.delete_folder_paths {
+            if seen_dirs.insert(p.clone()) {
+                merged_dirs.push(p.clone());
+            }
+        }
+        for p in &batch.delete_meta_paths {
+            if seen_metas.insert(p.clone()) {
+                merged_metas.push(p.clone());
+            }
+        }
+
+        let mut to_save = match primary_existing {
+            Some(mut existing) => {
+                existing.task_name = batch.task_name.clone();
+                existing.created_at = batch.created_at;
+                existing.reason = batch.reason.clone();
+                existing.delete_strm_paths = merged_strms;
+                existing.delete_folder_paths = merged_dirs;
+                existing.delete_meta_paths = merged_metas;
+                existing
+            }
+            None => {
+                let mut fresh = batch.clone();
+                fresh.delete_strm_paths = merged_strms;
+                fresh.delete_folder_paths = merged_dirs;
+                fresh.delete_meta_paths = merged_metas;
+                fresh
+            }
+        };
+        let total_items = to_save.delete_strm_paths.len()
+            + to_save.delete_folder_paths.len()
+            + to_save.delete_meta_paths.len();
+        if total_items > 1 {
+            to_save.reason = format!("{}（已累计 {} 项待确认删除）", batch.reason, total_items);
+        }
+
+        let s = serde_json::to_string(&to_save)?;
+        for old_id in duplicate_ids {
+            tx.execute(
+                "DELETE FROM pending_approvals WHERE id = ?1",
+                params![old_id],
+            )?;
+        }
+        tx.execute(
+            "INSERT OR REPLACE INTO pending_approvals (id, json) VALUES (?1, ?2)",
+            params![to_save.id, s],
+        )?;
+        tx.commit()?;
+        let pending_count: i64 = conn
+            .query_row("SELECT COUNT(*) FROM pending_approvals", [], |r| r.get(0))
+            .unwrap_or(0);
+        crate::metrics::set_pending_approval_batches(pending_count.max(0) as usize);
+        Ok(to_save.id)
     }
 
     pub fn record_ignored_oversized_meta(
@@ -460,6 +617,7 @@ impl BlockingReadDb {
                 meta_gc_count: r.get::<_, i64>(10)?.max(0) as usize,
                 poster_url: None,
                 emby_web_url: None,
+                release_summary: None,
             })
         })?;
         let mut out = Vec::new();
@@ -517,6 +675,15 @@ impl Database {
     pub async fn save_pending_approval(&self, batch: &PendingApprovalBatch) -> Result<()> {
         let batch = batch.clone();
         self.run_blocking_write(move |db| db.save_pending_approval(&batch))
+            .await
+    }
+
+    pub async fn save_or_merge_emby_pending_approval(
+        &self,
+        batch: &PendingApprovalBatch,
+    ) -> Result<String> {
+        let batch = batch.clone();
+        self.run_blocking_write(move |db| db.save_or_merge_emby_pending_approval(&batch))
             .await
     }
 
@@ -848,6 +1015,7 @@ mod tests {
             reason: "delete threshold".into(),
             delete_strm_paths: vec!["/tmp/a.strm".into()],
             delete_folder_paths: vec![],
+            delete_meta_paths: vec![],
             oversized_meta_items: Vec::new(),
         })
         .unwrap();
@@ -901,5 +1069,85 @@ mod tests {
         let counts_with_malformed = bdb.get_overview_counts().unwrap();
         assert_eq!(counts_with_malformed.total_tasks, 4);
         assert_eq!(counts_with_malformed.enabled_tasks, 2);
+    }
+
+    #[test]
+    fn test_update_task_run_status_preserves_concurrent_edits_and_never_resurrects_deleted() {
+        let tmp = TempDir::new().unwrap();
+        let db = Database::open(&tmp.path().join("task_status.db")).unwrap();
+        let bdb = db.blocking();
+
+        let mut task = SyncTask {
+            id: "task-scoped-1".into(),
+            name: "Initial Name".into(),
+            enabled: true,
+            drive_id: "drv-1".into(),
+            cloud_monitor_path: "/Movies".into(),
+            cloud_monitor_folder_id: "drv-1".into(),
+            local_mount_root: String::new(),
+            strm_output_dir: "/tmp/strm".into(),
+            folder_mappings: vec![],
+            mount_check_group_id: String::new(),
+            realtime_webhook_enabled: false,
+            poll_interval_seconds: 300,
+            full_sync_interval_hours: 24,
+            num_threads: 4,
+            meta_download_cap: 4,
+            meta_upload_streams: 2,
+            meta_upload_cap: 2,
+            strm_mode: StrmMode::Cloud,
+            cloud_link_type: CloudLinkType::Custom,
+            cloud_base_url: "https://example.com".into(),
+            cloud_url_suffix: String::new(),
+            strm_strip_prefix: String::new(),
+            strm_exts: ".mkv".into(),
+            min_video_size_mb: 0,
+            exclude_keywords: String::new(),
+            skip_bdmv_fragments: true,
+            force_overwrite_strm: false,
+            download_missing_meta: false,
+            meta_download_source: MetaDownloadSource::DriveApi,
+            meta_exts: ".nfo".into(),
+            max_meta_size_mb: 100,
+            oversized_meta_approval_enabled: true,
+            conflict_policy: MetaConflictPolicy::KeepLocal,
+            local_only_policy: MetaLocalOnlyPolicy::KeepLocal,
+            upload_meta_whitelist: String::new(),
+            enable_paired_orphan_gc: true,
+            protect_subtitles_on_delete: false,
+            clean_empty_folders: true,
+            direct_folder_delete_fastpath: true,
+            circuit_breaker_enabled: true,
+            max_delete_count: 200,
+            max_delete_ratio: 0.15,
+            last_run_at: None,
+            last_status: String::new(),
+        };
+        bdb.upsert_task(&task).unwrap();
+
+        // Simulate a concurrent user edit modifying task name and output directory
+        task.name = "User Edited Name".into();
+        task.strm_output_dir = "/tmp/strm-edited".into();
+        bdb.upsert_task(&task).unwrap();
+
+        let run_at = Utc::now();
+        let updated = bdb
+            .update_task_run_status("task-scoped-1", Some(run_at), "FullSync: +2 / -0 STRM")
+            .unwrap();
+        assert!(updated);
+
+        let live = bdb.get_task("task-scoped-1").unwrap().unwrap();
+        assert_eq!(live.name, "User Edited Name");
+        assert_eq!(live.strm_output_dir, "/tmp/strm-edited");
+        assert_eq!(live.last_run_at, Some(run_at));
+        assert_eq!(live.last_status, "FullSync: +2 / -0 STRM");
+
+        // Deleting the task before a sync commits must not resurrect it
+        bdb.delete_task("task-scoped-1").unwrap();
+        let updated_missing = bdb
+            .update_task_run_status("task-scoped-1", Some(Utc::now()), "Incremental: +1 STRM")
+            .unwrap();
+        assert!(!updated_missing);
+        assert!(bdb.get_task("task-scoped-1").unwrap().is_none());
     }
 }

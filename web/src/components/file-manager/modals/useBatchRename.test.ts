@@ -448,4 +448,70 @@ describe('useBatchRename', () => {
     });
     expect(result.current.executing).toBe(false);
   });
+
+  it('sends season: null in template mode unless fieldOverrides.season is set and sanitizes numeric fields', async () => {
+    vi.useFakeTimers();
+    const previewSpy = vi
+      .spyOn(fileManagerApi, 'fmBatchRenamePreview')
+      .mockResolvedValue([makePreviewRow()]);
+    const items = [makeFmEntry({ id: 'f1', name: 'Show S02E05.mkv' })];
+
+    const { result } = renderHook(() =>
+      useBatchRename({
+        medium: 'local',
+        driveId: '',
+        items,
+        onClose: vi.fn(),
+        onDone: vi.fn(),
+        notify: vi.fn(),
+      })
+    );
+
+    act(() => {
+      result.current.setRuleField('mode', 'template');
+      result.current.setRuleField('trimStart', -3.7);
+      result.current.setRuleField('trimEnd', 2.9);
+      result.current.setRuleField('epOffset', -2.8);
+      result.current.setRuleField('epPad', 0);
+      result.current.setRuleField('startNum', 0);
+      result.current.setRuleField('step', -5);
+    });
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(180);
+    });
+
+    expect(previewSpy).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        rule: expect.objectContaining({
+          mode: 'template',
+          season: null,
+          trim_start: 0,
+          trim_end: 2,
+          ep_offset: -2,
+          ep_pad: 1,
+          start_num: 0,
+          step: 1,
+        }),
+      })
+    );
+
+    act(() => {
+      result.current.setRuleField('fieldOverrides', { season: 'S03' });
+    });
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(180);
+    });
+
+    expect(previewSpy).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        rule: expect.objectContaining({
+          mode: 'template',
+          season: 3,
+          field_overrides: { season: 'S03' },
+        }),
+      })
+    );
+  });
 });

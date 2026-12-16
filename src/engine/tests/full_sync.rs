@@ -8,14 +8,11 @@ use std::collections::HashMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
-use uuid::Uuid;
 
 #[tokio::test]
 async fn test_full_tree_detects_duplicate_dir_and_file_conflicts_skip_vs_force() {
-    let tmp_dir = std::env::temp_dir().join(format!(
-        "strmflow_dup_guard_test_{}",
-        Uuid::new_v4().simple()
-    ));
+    let _tmp_dir_guard = tempfile::TempDir::new().unwrap();
+    let tmp_dir = _tmp_dir_guard.path().to_path_buf();
     let strm_dir = tmp_dir.join("strm");
     let mount_dir = tmp_dir.join("mount");
     std::fs::create_dir_all(&strm_dir).unwrap();
@@ -230,13 +227,12 @@ async fn test_full_tree_detects_duplicate_dir_and_file_conflicts_skip_vs_force()
         .join("E02.strm")
         .exists());
     assert!(strm_dir.join("正常番剧").join("E05.strm").exists());
-
-    let _ = std::fs::remove_dir_all(&tmp_dir);
 }
 
 #[tokio::test(flavor = "current_thread")]
 async fn test_full_local_sync_offloads_to_blocking_pool() {
-    let tmp_dir = std::env::temp_dir().join(format!("strmflow_full_local_bg_{}", Uuid::new_v4()));
+    let _tmp_dir_guard = tempfile::TempDir::new().unwrap();
+    let tmp_dir = _tmp_dir_guard.path().to_path_buf();
     let mount_dir = tmp_dir.join("mount");
     let strm_dir = tmp_dir.join("strm");
     std::fs::create_dir_all(mount_dir.join("MovieA")).unwrap();
@@ -310,16 +306,14 @@ async fn test_full_local_sync_offloads_to_blocking_pool() {
         std::fs::read_to_string(strm_dir.join("MovieA/Film.nfo")).unwrap(),
         "<movie/>"
     );
-
-    let _ = std::fs::remove_dir_all(&tmp_dir);
 }
 
 #[tokio::test]
 async fn test_task_sync_releases_drive_lock_before_slow_downstream_webhook() {
     use axum::{routing::post, Router};
 
-    let tmp_dir = std::env::temp_dir().join(format!("sf_lock_webhook_{}", Uuid::new_v4()));
-    std::fs::create_dir_all(&tmp_dir).unwrap();
+    let _tmp_dir_guard = tempfile::TempDir::new().unwrap();
+    let tmp_dir = _tmp_dir_guard.path().to_path_buf();
     let mount_dir = tmp_dir.join("mount");
     let strm_dir = tmp_dir.join("strm");
     std::fs::create_dir_all(mount_dir.join("Movies")).unwrap();
@@ -464,15 +458,12 @@ async fn test_task_sync_releases_drive_lock_before_slow_downstream_webhook() {
     assert!(strm_dir.join("Movies").join("Demo.strm").exists());
 
     server_handle.abort();
-    let _ = std::fs::remove_dir_all(&tmp_dir);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn test_approve_pending_batch_waits_for_drive_lock() {
-    let tmp_dir = std::env::temp_dir().join(format!(
-        "strmflow_approve_lock_test_{}",
-        Uuid::new_v4().simple()
-    ));
+    let _tmp_dir_guard = tempfile::TempDir::new().unwrap();
+    let tmp_dir = _tmp_dir_guard.path().to_path_buf();
     let strm_dir = tmp_dir.join("strm");
     std::fs::create_dir_all(&strm_dir).unwrap();
     let strm_file = strm_dir.join("Movie.strm");
@@ -536,6 +527,7 @@ async fn test_approve_pending_batch_waits_for_drive_lock() {
         reason: "circuit breaker test".into(),
         delete_strm_paths: vec![strm_file.to_string_lossy().to_string()],
         delete_folder_paths: vec![],
+        delete_meta_paths: vec![],
         oversized_meta_items: Vec::new(),
     };
     db.save_pending_approval(&batch).await.unwrap();
@@ -577,8 +569,6 @@ async fn test_approve_pending_batch_waits_for_drive_lock() {
         !strm_file.exists(),
         "local STRM file must be deleted once drive lock is released"
     );
-
-    let _ = std::fs::remove_dir_all(&tmp_dir);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -701,10 +691,8 @@ async fn test_full_sync_releases_drive_lock_for_dedupe_snapshot_and_emby_webhook
     use axum::http::{header, Request, StatusCode};
     use tower::ServiceExt;
 
-    let tmp_dir = std::env::temp_dir().join(format!(
-        "strmflow_full_sync_conc_test_{}",
-        Uuid::new_v4().simple()
-    ));
+    let _tmp_dir_guard = tempfile::TempDir::new().unwrap();
+    let tmp_dir = _tmp_dir_guard.path().to_path_buf();
     let strm_dir = tmp_dir.join("strm");
     std::fs::create_dir_all(&strm_dir).unwrap();
     let webhook_target = strm_dir.join("OldMovie.strm");
@@ -932,16 +920,12 @@ async fn test_full_sync_releases_drive_lock_for_dedupe_snapshot_and_emby_webhook
         .expect("full sync must complete after barrier release")
         .unwrap()
         .unwrap();
-
-    let _ = std::fs::remove_dir_all(&tmp_dir);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn test_approve_pending_batch_serializes_on_strm_dir_lock_while_keeping_drive_lock_free() {
-    let tmp_dir = std::env::temp_dir().join(format!(
-        "strmflow_approve_fs_lock_test_{}",
-        Uuid::new_v4().simple()
-    ));
+    let _tmp_dir_guard = tempfile::TempDir::new().unwrap();
+    let tmp_dir = _tmp_dir_guard.path().to_path_buf();
     let strm_dir = tmp_dir.join("strm");
     std::fs::create_dir_all(&strm_dir).unwrap();
     let target = strm_dir.join("ToDelete.strm");
@@ -1004,6 +988,7 @@ async fn test_approve_pending_batch_serializes_on_strm_dir_lock_while_keeping_dr
         reason: "test fs lock".into(),
         delete_strm_paths: vec![target.to_string_lossy().to_string()],
         delete_folder_paths: vec![],
+        delete_meta_paths: vec![],
         oversized_meta_items: Vec::new(),
     };
     db.save_pending_approval(&batch).await.unwrap();
@@ -1045,8 +1030,6 @@ async fn test_approve_pending_batch_serializes_on_strm_dir_lock_while_keeping_dr
         .unwrap();
     assert_eq!(stats.strm_deleted, 1);
     assert!(!target.exists());
-
-    let _ = std::fs::remove_dir_all(&tmp_dir);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -1187,6 +1170,7 @@ async fn test_approve_pending_batch_rejects_concurrent_duplicate_and_tracks_acti
         reason: "duplicate approval test".into(),
         delete_strm_paths: vec![target.to_string_lossy().to_string()],
         delete_folder_paths: vec![],
+        delete_meta_paths: vec![],
         oversized_meta_items: Vec::new(),
     };
     db.save_pending_approval(&batch).await.unwrap();
@@ -1274,6 +1258,7 @@ async fn test_approve_pending_batch_cancels_cleanly_on_strm_and_drive_locks() {
         reason: "cancel approval test".into(),
         delete_strm_paths: vec![target.to_string_lossy().to_string()],
         delete_folder_paths: vec![],
+        delete_meta_paths: vec![],
         oversized_meta_items: Vec::new(),
     };
     db.save_pending_approval(&batch).await.unwrap();
@@ -2109,4 +2094,830 @@ async fn test_full_sync_circuit_breaker_records_prometheus_metric() {
     );
 
     coord.shutdown_log_writer().await;
+}
+
+#[tokio::test]
+async fn test_full_sync_circuit_breaker_preserves_local_metadata_and_approval_deletes_it() {
+    let tmp = tempfile::tempdir().unwrap();
+    let db = Database::open(&tmp.path().join("fs_meta_cb.db")).unwrap();
+    let mut cfg = AppConfig::default();
+    cfg.logging.log_save_enabled = false;
+    db.save_config(&cfg).await.unwrap();
+    let coord = SyncCoordinator::new(
+        db.clone(),
+        GoogleDriveHub::new("", 10.0).unwrap(),
+        IntegrationDispatcher::new().unwrap(),
+    );
+
+    let strm_dir = tmp.path().join("strm");
+    let show_dir = strm_dir.join("Show");
+    std::fs::create_dir_all(&show_dir).unwrap();
+    let stale1 = show_dir.join("stale1.strm");
+    let stale2 = show_dir.join("stale2.strm");
+    let nfo = show_dir.join("stale1.nfo");
+    let poster = show_dir.join("poster.jpg");
+    let sub = show_dir.join("stale1.zh.srt");
+    std::fs::write(&stale1, "/mnt/Show/stale1.mkv").unwrap();
+    std::fs::write(&stale2, "/mnt/Show/stale2.mkv").unwrap();
+    std::fs::write(&nfo, "<movie/>").unwrap();
+    std::fs::write(&poster, b"poster-data").unwrap();
+    std::fs::write(&sub, "1\n00:00:01,000 --> 00:00:02,000\nhi\n").unwrap();
+
+    let acc = make_test_sa_account("acc_fs_meta_cb", "proj_fs_meta_cb", true);
+    db.upsert_account(&acc).await.unwrap();
+    let drive = DriveRecord {
+        drive_id: "drv_fs_meta_cb".into(),
+        account_id: acc.id.clone(),
+        watch_account_id: String::new(),
+        pool_id: String::new(),
+        pull_concurrency_mode: "auto".into(),
+        pull_concurrency: 0,
+        pull_stream_cap: 0,
+        pull_calibrated_at: None,
+        drive_name: "FsMetaCbDrive".into(),
+        remark: String::new(),
+        is_team_drive: true,
+        start_page_token: "1".into(),
+        watch_channel_id: String::new(),
+        watch_resource_id: String::new(),
+        watch_expiration: None,
+        last_full_sync_at: None,
+        last_inc_sync_at: None,
+        total_nodes: 1,
+    };
+    db.upsert_drive(&drive).await.unwrap();
+    db.replace_drive_tree(
+        &drive,
+        &[CloudNode {
+            id: "root_fs_meta_cb".into(),
+            drive_id: "drv_fs_meta_cb".into(),
+            parent_id: "drv_fs_meta_cb".into(),
+            name: "Shows".into(),
+            mime_type: "application/vnd.google-apps.folder".into(),
+            is_dir: true,
+            size: 0,
+            md5_checksum: String::new(),
+            modified_time: 1000,
+            trashed: false,
+            shortcut_target_id: String::new(),
+            shortcut_target_mime: String::new(),
+        }],
+    )
+    .await
+    .unwrap();
+
+    let task = SyncTask {
+        id: "task_fs_meta_cb".into(),
+        name: "FsMetaCbTask".into(),
+        enabled: true,
+        drive_id: "drv_fs_meta_cb".into(),
+        cloud_monitor_path: "/FsMetaCbDrive/Shows".into(),
+        cloud_monitor_folder_id: "root_fs_meta_cb".into(),
+        local_mount_root: tmp.path().to_string_lossy().to_string(),
+        strm_output_dir: strm_dir.to_string_lossy().to_string(),
+        folder_mappings: vec![],
+        mount_check_group_id: String::new(),
+        realtime_webhook_enabled: true,
+        poll_interval_seconds: 0,
+        full_sync_interval_hours: 0,
+        num_threads: 4,
+        meta_download_cap: 0,
+        meta_upload_streams: 0,
+        meta_upload_cap: 0,
+        strm_mode: StrmMode::Local,
+        cloud_link_type: CloudLinkType::Cd2,
+        cloud_base_url: String::new(),
+        cloud_url_suffix: String::new(),
+        strm_strip_prefix: String::new(),
+        strm_exts: ".mkv".into(),
+        min_video_size_mb: 0,
+        exclude_keywords: String::new(),
+        skip_bdmv_fragments: true,
+        force_overwrite_strm: false,
+        download_missing_meta: false,
+        meta_download_source: MetaDownloadSource::DriveApi,
+        meta_exts: ".nfo;.jpg;.srt".into(),
+        max_meta_size_mb: 100,
+        oversized_meta_approval_enabled: true,
+        conflict_policy: MetaConflictPolicy::KeepLocal,
+        local_only_policy: MetaLocalOnlyPolicy::DeleteLocal,
+        upload_meta_whitelist: ".nfo".into(),
+        enable_paired_orphan_gc: false,
+        protect_subtitles_on_delete: true,
+        clean_empty_folders: false,
+        direct_folder_delete_fastpath: false,
+        circuit_breaker_enabled: true,
+        max_delete_count: 1,
+        max_delete_ratio: 0.5,
+        last_run_at: None,
+        last_status: String::new(),
+    };
+    db.upsert_task(&task).await.unwrap();
+
+    let stats = coord
+        .run_task_full_sync_locked(super::super::full_sync::FullSyncLockedReq {
+            task_id: "task_fs_meta_cb",
+            mode: SyncTriggerMode::FullTree,
+            refresh_cloud_tree_first: false,
+            dry_run: false,
+            duplicate_policy: DuplicateStrmPolicy::Skip,
+            mode_override: Some("TreeRebuildReconcile"),
+            skip_empty_history: false,
+        })
+        .await
+        .unwrap();
+
+    assert!(stats.circuit_breaker_triggered);
+    assert_eq!(stats.strm_deleted, 0);
+    assert_eq!(stats.meta_deleted_or_gc, 0);
+    assert!(stale1.exists());
+    assert!(stale2.exists());
+    assert!(
+        nfo.exists(),
+        "local .nfo must be preserved when breaker triggers"
+    );
+    assert!(
+        poster.exists(),
+        "local artwork must be preserved when breaker triggers"
+    );
+    assert!(
+        sub.exists(),
+        "local subtitle must be preserved when breaker triggers"
+    );
+
+    let batch_id = stats
+        .pending_approval_id
+        .expect("pending approval id must be set");
+    let batch = db
+        .get_pending_approval(&batch_id)
+        .await
+        .unwrap()
+        .expect("pending approval batch must exist");
+    assert_eq!(batch.delete_strm_paths.len(), 2);
+    assert_eq!(batch.delete_meta_paths.len(), 3);
+    assert!(batch
+        .delete_meta_paths
+        .contains(&nfo.to_string_lossy().to_string()));
+    assert!(batch
+        .delete_meta_paths
+        .contains(&poster.to_string_lossy().to_string()));
+    assert!(batch
+        .delete_meta_paths
+        .contains(&sub.to_string_lossy().to_string()));
+
+    let approved = coord.approve_pending_batch(&batch_id).await.unwrap();
+    assert_eq!(approved.strm_deleted, 2);
+    assert_eq!(approved.meta_deleted_or_gc, 3);
+    assert!(!stale1.exists());
+    assert!(!stale2.exists());
+    assert!(!nfo.exists());
+    assert!(!poster.exists());
+    assert!(!sub.exists());
+
+    coord.shutdown_log_writer().await;
+}
+
+#[tokio::test]
+async fn test_approve_pending_batch_confines_meta_paths_and_deserializes_legacy_batch() {
+    let legacy_json = serde_json::json!({
+        "id": "legacy-1",
+        "task_id": "t1",
+        "task_name": "Legacy",
+        "created_at": Utc::now().to_rfc3339(),
+        "reason": "legacy",
+        "delete_strm_paths": ["/tmp/a.strm"],
+        "delete_folder_paths": []
+    });
+    let legacy_batch: PendingApprovalBatch = serde_json::from_value(legacy_json)
+        .expect("legacy batch without delete_meta_paths must deserialize");
+    assert!(legacy_batch.delete_meta_paths.is_empty());
+
+    let tmp = tempfile::tempdir().unwrap();
+    let db = Database::open(&tmp.path().join("approve_meta_confine.db")).unwrap();
+    let mut cfg = AppConfig::default();
+    cfg.logging.log_save_enabled = false;
+    db.save_config(&cfg).await.unwrap();
+    let coord = SyncCoordinator::new(
+        db.clone(),
+        GoogleDriveHub::new("", 10.0).unwrap(),
+        IntegrationDispatcher::new().unwrap(),
+    );
+
+    let strm_dir = tmp.path().join("strm");
+    let outside_dir = tmp.path().join("outside");
+    let folder_dir = strm_dir.join("OldShow");
+    std::fs::create_dir_all(&folder_dir).unwrap();
+    std::fs::create_dir_all(&outside_dir).unwrap();
+
+    let strm_file = strm_dir.join("Movie.strm");
+    let folder_strm = folder_dir.join("Ep01.strm");
+    let confined_meta = strm_dir.join("Movie.nfo");
+    let outside_meta = outside_dir.join("secret.nfo");
+    std::fs::write(&strm_file, "/mnt/Movie.mkv").unwrap();
+    std::fs::write(&folder_strm, "/mnt/OldShow/Ep01.mkv").unwrap();
+    std::fs::write(&confined_meta, "<movie/>").unwrap();
+    std::fs::write(&outside_meta, "<secret/>").unwrap();
+
+    let mut task = make_test_meta_task("", &strm_dir, tmp.path());
+    task.id = "t_confine".into();
+    task.name = "ConfineTask".into();
+    task.enable_paired_orphan_gc = false;
+    db.upsert_task(&task).await.unwrap();
+
+    let batch = PendingApprovalBatch {
+        id: "batch_meta_confine".into(),
+        kind: ApprovalBatchKind::DeleteCircuitBreaker,
+        task_id: task.id.clone(),
+        task_name: task.name.clone(),
+        created_at: Utc::now(),
+        reason: "approval meta confinement test".into(),
+        delete_strm_paths: vec![strm_file.to_string_lossy().to_string()],
+        delete_folder_paths: vec![folder_dir.to_string_lossy().to_string()],
+        delete_meta_paths: vec![
+            confined_meta.to_string_lossy().to_string(),
+            outside_meta.to_string_lossy().to_string(),
+        ],
+        oversized_meta_items: Vec::new(),
+    };
+    db.save_pending_approval(&batch).await.unwrap();
+
+    let stats = coord.approve_pending_batch(&batch.id).await.unwrap();
+    assert_eq!(stats.strm_deleted, 2);
+    assert_eq!(stats.meta_deleted_or_gc, 1);
+    assert!(!strm_file.exists());
+    assert!(!folder_dir.exists());
+    assert!(!confined_meta.exists());
+    assert!(
+        outside_meta.exists(),
+        "out-of-root metadata path must never be deleted by approve_pending_batch"
+    );
+
+    coord.shutdown_log_writer().await;
+}
+
+#[tokio::test]
+async fn test_full_sync_commit_preserves_concurrent_task_edit_and_does_not_resurrect_deleted() {
+    let tmp = tempfile::TempDir::new().unwrap();
+    let db = Database::open(&tmp.path().join("full_sync_scoped_status.db")).unwrap();
+    let mut cfg = db.load_config().unwrap();
+    cfg.logging.log_save_enabled = false;
+    db.save_config(&cfg).await.unwrap();
+
+    let coord = SyncCoordinator::new(
+        db.clone(),
+        GoogleDriveHub::new("", 5.0).unwrap(),
+        IntegrationDispatcher::new().unwrap(),
+    );
+
+    let drive = DriveRecord {
+        drive_id: "drv_fs_scoped".into(),
+        account_id: "acc_fs_scoped".into(),
+        watch_account_id: String::new(),
+        pool_id: String::new(),
+        pull_concurrency_mode: "auto".into(),
+        pull_concurrency: 0,
+        pull_stream_cap: 0,
+        pull_calibrated_at: None,
+        drive_name: "Movies".into(),
+        remark: String::new(),
+        is_team_drive: true,
+        start_page_token: "1".into(),
+        last_full_sync_at: None,
+        last_inc_sync_at: None,
+        watch_channel_id: String::new(),
+        watch_resource_id: String::new(),
+        watch_expiration: None,
+        total_nodes: 2,
+    };
+    db.upsert_account(&GoogleAccount {
+        id: "acc_fs_scoped".into(),
+        name: "Acc".into(),
+        email: "fs@example.com".into(),
+        auth_type: GoogleAuthType::OAuth,
+        client_id: "cid".into(),
+        client_secret: "csec".into(),
+        refresh_token: "rt".into(),
+        sa_private_key: String::new(),
+        sa_project_id: String::new(),
+        sa_token_uri: String::new(),
+        oauth_scopes: String::new(),
+        qps_limit: None,
+        enabled: true,
+        read_only_lock: false,
+        created_at: Utc::now(),
+    })
+    .await
+    .unwrap();
+    db.upsert_drive(&drive).await.unwrap();
+    db.upsert_node(&CloudNode {
+        drive_id: drive.drive_id.clone(),
+        id: "dir_movies".into(),
+        parent_id: drive.drive_id.clone(),
+        name: "Movies".into(),
+        mime_type: "application/vnd.google-apps.folder".into(),
+        is_dir: true,
+        size: 0,
+        md5_checksum: String::new(),
+        modified_time: 100,
+        trashed: false,
+        shortcut_target_id: String::new(),
+        shortcut_target_mime: String::new(),
+    })
+    .await
+    .unwrap();
+    db.upsert_node(&CloudNode {
+        drive_id: drive.drive_id.clone(),
+        id: "vid_1".into(),
+        parent_id: "dir_movies".into(),
+        name: "Film.mkv".into(),
+        mime_type: "video/x-matroska".into(),
+        is_dir: false,
+        size: 1024,
+        md5_checksum: "abc".into(),
+        modified_time: 100,
+        trashed: false,
+        shortcut_target_id: String::new(),
+        shortcut_target_mime: String::new(),
+    })
+    .await
+    .unwrap();
+
+    let strm_dir_edit = tmp.path().join("strm_edit");
+    std::fs::create_dir_all(&strm_dir_edit).unwrap();
+    let task_edit = SyncTask {
+        id: "task_fs_edit".into(),
+        name: "Before Edit".into(),
+        enabled: true,
+        drive_id: drive.drive_id.clone(),
+        cloud_monitor_path: "/Movies".into(),
+        cloud_monitor_folder_id: "dir_movies".into(),
+        local_mount_root: String::new(),
+        strm_output_dir: strm_dir_edit.to_string_lossy().to_string(),
+        folder_mappings: vec![],
+        mount_check_group_id: String::new(),
+        realtime_webhook_enabled: false,
+        poll_interval_seconds: 300,
+        full_sync_interval_hours: 24,
+        num_threads: 2,
+        meta_download_cap: 2,
+        meta_upload_streams: 1,
+        meta_upload_cap: 1,
+        strm_mode: StrmMode::Cloud,
+        cloud_link_type: CloudLinkType::Custom,
+        cloud_base_url: "https://cdn.example.com".into(),
+        cloud_url_suffix: String::new(),
+        strm_strip_prefix: String::new(),
+        strm_exts: ".mkv".into(),
+        min_video_size_mb: 0,
+        exclude_keywords: String::new(),
+        skip_bdmv_fragments: true,
+        force_overwrite_strm: false,
+        download_missing_meta: false,
+        meta_download_source: MetaDownloadSource::DriveApi,
+        meta_exts: ".nfo".into(),
+        max_meta_size_mb: 100,
+        oversized_meta_approval_enabled: true,
+        conflict_policy: MetaConflictPolicy::KeepLocal,
+        local_only_policy: MetaLocalOnlyPolicy::KeepLocal,
+        upload_meta_whitelist: String::new(),
+        enable_paired_orphan_gc: false,
+        protect_subtitles_on_delete: false,
+        clean_empty_folders: false,
+        direct_folder_delete_fastpath: false,
+        circuit_breaker_enabled: false,
+        max_delete_count: 100,
+        max_delete_ratio: 0.5,
+        last_run_at: None,
+        last_status: String::new(),
+    };
+    db.upsert_task(&task_edit).await.unwrap();
+
+    // Hold drive commit lock so full sync finishes scanning and pauses right before status commit
+    let commit_guard = coord.lock_for_drive(&drive.drive_id).lock_owned().await;
+    let coord_bg = coord.clone();
+    let edit_handle = tokio::spawn(async move {
+        coord_bg
+            .run_task_full_sync_locked(super::super::full_sync::FullSyncLockedReq {
+                task_id: "task_fs_edit",
+                mode: SyncTriggerMode::FullTree,
+                refresh_cloud_tree_first: false,
+                dry_run: false,
+                duplicate_policy: DuplicateStrmPolicy::Skip,
+                mode_override: None,
+                skip_empty_history: false,
+            })
+            .await
+    });
+
+    tokio::time::timeout(Duration::from_secs(3), async {
+        while !coord
+            .list_active_jobs()
+            .iter()
+            .any(|j| j.target_name == "Before Edit")
+        {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("full sync should load task snapshot and register job before blocking on drive lock");
+
+    let mut edited_live = task_edit.clone();
+    edited_live.name = "After Concurrent Edit".into();
+    edited_live.cloud_base_url = "https://updated.example.com".into();
+    db.upsert_task(&edited_live).await.unwrap();
+
+    drop(commit_guard);
+    let edit_stats = edit_handle.await.unwrap().unwrap();
+    assert_eq!(edit_stats.strm_created, 1);
+
+    let live_after_edit = db.get_task("task_fs_edit").await.unwrap().unwrap();
+    assert_eq!(live_after_edit.name, "After Concurrent Edit");
+    assert_eq!(
+        live_after_edit.cloud_base_url,
+        "https://updated.example.com"
+    );
+    assert!(live_after_edit.last_run_at.is_some());
+    assert!(live_after_edit.last_status.contains("+1"));
+
+    // Repeat with task deletion while full sync is paused before commit
+    let strm_dir_del = tmp.path().join("strm_del");
+    std::fs::create_dir_all(&strm_dir_del).unwrap();
+    let mut task_del = task_edit;
+    task_del.id = "task_fs_del".into();
+    task_del.name = "Will Delete".into();
+    task_del.strm_output_dir = strm_dir_del.to_string_lossy().to_string();
+    db.upsert_task(&task_del).await.unwrap();
+
+    let commit_guard_del = coord.lock_for_drive(&drive.drive_id).lock_owned().await;
+    let coord_bg_del = coord.clone();
+    let del_handle = tokio::spawn(async move {
+        coord_bg_del
+            .run_task_full_sync_locked(super::super::full_sync::FullSyncLockedReq {
+                task_id: "task_fs_del",
+                mode: SyncTriggerMode::FullTree,
+                refresh_cloud_tree_first: false,
+                dry_run: false,
+                duplicate_policy: DuplicateStrmPolicy::Skip,
+                mode_override: None,
+                skip_empty_history: false,
+            })
+            .await
+    });
+
+    tokio::time::timeout(Duration::from_secs(3), async {
+        while !coord
+            .list_active_jobs()
+            .iter()
+            .any(|j| j.target_name == "Will Delete")
+        {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("full sync should load task snapshot and register job before blocking on drive lock");
+
+    db.delete_task("task_fs_del").await.unwrap();
+    drop(commit_guard_del);
+    let _ = del_handle.await.unwrap().unwrap();
+    assert!(db.get_task("task_fs_del").await.unwrap().is_none());
+
+    coord.shutdown_log_writer().await;
+}
+
+#[tokio::test]
+async fn test_full_tree_refresh_and_self_heal_reconcile_sibling_tasks_before_advancing_token() {
+    use axum::{
+        extract::Query,
+        routing::{get, post},
+        Json, Router,
+    };
+
+    #[derive(Clone, Copy)]
+    enum Scenario {
+        RefreshHealthy,
+        RefreshSiblingMountBroken,
+        BacklogOverflowSelfHeal,
+        Http410SelfHeal,
+    }
+
+    async fn run_scenario(scenario: Scenario) {
+        let tmp_dir = std::env::temp_dir().join(format!(
+            "sf_fs_sibling_reconcile_{}",
+            Uuid::new_v4().simple()
+        ));
+        let strm_a = tmp_dir.join("strm_a");
+        let strm_b = tmp_dir.join("strm_b");
+        let mount_a = tmp_dir.join("mount_a");
+        let mount_b = tmp_dir.join("mount_b");
+        std::fs::create_dir_all(strm_a.join("ShowA")).unwrap();
+        std::fs::create_dir_all(strm_b.join("ShowB")).unwrap();
+        std::fs::create_dir_all(&mount_a).unwrap();
+        std::fs::create_dir_all(&mount_b).unwrap();
+
+        let stale_b = strm_b.join("ShowB").join("StaleB.strm");
+        std::fs::write(&stale_b, "/mnt/ShowB/StaleB.mkv").unwrap();
+
+        let db = Database::open(&tmp_dir.join("test.db")).unwrap();
+        if matches!(scenario, Scenario::RefreshSiblingMountBroken) {
+            let mut cfg = AppConfig::default();
+            cfg.mount_checks.push(CloudStatusRule {
+                id: "mc_sib_broken".into(),
+                name: "BrokenSiblingMount".into(),
+                enabled: true,
+                sign_file: tmp_dir
+                    .join("no_such_sign.txt")
+                    .to_string_lossy()
+                    .to_string(),
+                sign_file_url: String::new(),
+            });
+            db.save_config(&cfg).await.unwrap();
+        }
+
+        let acc = GoogleAccount {
+            id: "acc_fs_sib".into(),
+            name: "AccFsSib".into(),
+            email: "fs_sib@test.local".into(),
+            auth_type: GoogleAuthType::OAuth,
+            client_id: "cid".into(),
+            client_secret: "csec".into(),
+            refresh_token: "rt".into(),
+            sa_private_key: String::new(),
+            sa_project_id: String::new(),
+            sa_token_uri: String::new(),
+            oauth_scopes: String::new(),
+            qps_limit: None,
+            enabled: true,
+            read_only_lock: false,
+            created_at: Utc::now(),
+        };
+        db.upsert_account(&acc).await.unwrap();
+
+        let drive_id = "drv_fs_sib";
+        let drive = DriveRecord {
+            drive_id: drive_id.into(),
+            account_id: acc.id.clone(),
+            watch_account_id: String::new(),
+            pool_id: String::new(),
+            pull_concurrency_mode: "manual".into(),
+            pull_concurrency: 1,
+            pull_stream_cap: 1,
+            pull_calibrated_at: None,
+            drive_name: "SharedMedia".into(),
+            remark: String::new(),
+            is_team_drive: true,
+            start_page_token: "tok_old".into(),
+            watch_channel_id: String::new(),
+            watch_resource_id: String::new(),
+            watch_expiration: None,
+            total_nodes: 0,
+            last_full_sync_at: None,
+            last_inc_sync_at: None,
+        };
+        db.upsert_drive(&drive).await.unwrap();
+
+        let seed_dir = CloudNode {
+            id: "dir_a".into(),
+            drive_id: drive_id.into(),
+            parent_id: drive_id.into(),
+            name: "LibA".into(),
+            mime_type: "application/vnd.google-apps.folder".into(),
+            is_dir: true,
+            size: 0,
+            md5_checksum: String::new(),
+            modified_time: 10,
+            shortcut_target_id: String::new(),
+            shortcut_target_mime: String::new(),
+            trashed: false,
+        };
+        db.replace_drive_tree(&drive, &[seed_dir]).await.unwrap();
+
+        let mut task_a = make_test_meta_task(drive_id, &strm_a, &mount_a);
+        task_a.id = "task_a".into();
+        task_a.name = "TaskA".into();
+        task_a.cloud_monitor_path = "/SharedMedia/LibA".into();
+        task_a.cloud_monitor_folder_id = "dir_a".into();
+        task_a.download_missing_meta = false;
+
+        let mut task_b = make_test_meta_task(drive_id, &strm_b, &mount_b);
+        task_b.id = "task_b".into();
+        task_b.name = "TaskB".into();
+        task_b.cloud_monitor_path = "/SharedMedia/LibB".into();
+        task_b.cloud_monitor_folder_id = "dir_b".into();
+        task_b.download_missing_meta = false;
+        if matches!(scenario, Scenario::RefreshSiblingMountBroken) {
+            task_b.mount_check_group_id = "mc_sib_broken".into();
+        }
+        db.upsert_task(&task_a).await.unwrap();
+        db.upsert_task(&task_b).await.unwrap();
+
+        let overflow_pages = Arc::new(AtomicUsize::new(0));
+        let overflow_pages_srv = overflow_pages.clone();
+        let app = Router::new()
+            .route(
+                "/token",
+                post(|| async {
+                    Json(serde_json::json!({
+                        "access_token": "tok_fs_sib",
+                        "expires_in": 3600,
+                        "token_type": "Bearer"
+                    }))
+                }),
+            )
+            .route(
+                "/changes/startPageToken",
+                get(|| async { Json(serde_json::json!({ "startPageToken": "tok_rebuilt" })) }),
+            )
+            .route(
+                "/files",
+                get(move || async move {
+                    Json(serde_json::json!({
+                        "files": [
+                            {
+                                "id": "dir_a",
+                                "name": "LibA",
+                                "mimeType": "application/vnd.google-apps.folder",
+                                "parents": [drive_id],
+                                "modifiedTime": "2026-01-01T00:00:00Z",
+                                "trashed": false
+                            },
+                            {
+                                "id": "show_a",
+                                "name": "ShowA",
+                                "mimeType": "application/vnd.google-apps.folder",
+                                "parents": ["dir_a"],
+                                "modifiedTime": "2026-01-01T00:00:00Z",
+                                "trashed": false
+                            },
+                            {
+                                "id": "ep_a",
+                                "name": "EpA.mkv",
+                                "mimeType": "video/x-matroska",
+                                "parents": ["show_a"],
+                                "size": "20971520",
+                                "md5Checksum": "md5_a",
+                                "modifiedTime": "2026-01-01T00:00:00Z",
+                                "trashed": false
+                            },
+                            {
+                                "id": "dir_b",
+                                "name": "LibB",
+                                "mimeType": "application/vnd.google-apps.folder",
+                                "parents": [drive_id],
+                                "modifiedTime": "2026-01-01T00:00:00Z",
+                                "trashed": false
+                            },
+                            {
+                                "id": "show_b",
+                                "name": "ShowB",
+                                "mimeType": "application/vnd.google-apps.folder",
+                                "parents": ["dir_b"],
+                                "modifiedTime": "2026-01-01T00:00:00Z",
+                                "trashed": false
+                            },
+                            {
+                                "id": "ep_b",
+                                "name": "EpB.mkv",
+                                "mimeType": "video/x-matroska",
+                                "parents": ["show_b"],
+                                "size": "20971520",
+                                "md5Checksum": "md5_b",
+                                "modifiedTime": "2026-01-01T00:00:00Z",
+                                "trashed": false
+                            }
+                        ]
+                    }))
+                }),
+            )
+            .route(
+                "/changes",
+                get(move |Query(params): Query<HashMap<String, String>>| {
+                    let overflow_pages_req = overflow_pages_srv.clone();
+                    async move {
+                        let pt = params.get("pageToken").cloned().unwrap_or_default();
+                        if pt == "tok_rebuilt" {
+                            return (
+                                axum::http::StatusCode::OK,
+                                Json(serde_json::json!({
+                                    "newStartPageToken": "tok_win_final",
+                                    "changes": [{
+                                        "fileId": "ep_b_win",
+                                        "removed": false,
+                                        "file": {
+                                            "id": "ep_b_win",
+                                            "name": "WindowEpB.mkv",
+                                            "mimeType": "video/x-matroska",
+                                            "parents": ["show_b"],
+                                            "size": "20971520",
+                                            "md5Checksum": "md5_b_win",
+                                            "modifiedTime": "2026-01-01T00:02:00Z",
+                                            "trashed": false
+                                        }
+                                    }]
+                                })),
+                            );
+                        }
+                        match scenario {
+                            Scenario::Http410SelfHeal => (
+                                axum::http::StatusCode::GONE,
+                                Json(serde_json::json!({
+                                    "error": { "code": 410, "message": "Invalid pageToken" }
+                                })),
+                            ),
+                            Scenario::BacklogOverflowSelfHeal => {
+                                let p = overflow_pages_req.fetch_add(1, Ordering::SeqCst) + 1;
+                                (
+                                    axum::http::StatusCode::OK,
+                                    Json(serde_json::json!({
+                                        "nextPageToken": format!("overflow_page_{}", p),
+                                        "changes": []
+                                    })),
+                                )
+                            }
+                            _ => (
+                                axum::http::StatusCode::OK,
+                                Json(serde_json::json!({
+                                    "newStartPageToken": "tok_old",
+                                    "changes": []
+                                })),
+                            ),
+                        }
+                    }
+                }),
+            );
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let base_url = format!("http://{}", addr);
+        let srv = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let gdrive = GoogleDriveHub::new("", 1000.0).unwrap();
+        gdrive.set_test_token_uri_override(format!("{}/token", base_url));
+        gdrive.set_test_drive_api_base(base_url);
+        let coord = SyncCoordinator::new(db.clone(), gdrive, IntegrationDispatcher::new().unwrap());
+
+        let refresh_first = matches!(
+            scenario,
+            Scenario::RefreshHealthy | Scenario::RefreshSiblingMountBroken
+        );
+        let stats = coord
+            .run_task_full_sync_locked(super::super::full_sync::FullSyncLockedReq {
+                task_id: "task_a",
+                mode: SyncTriggerMode::FullTree,
+                refresh_cloud_tree_first: refresh_first,
+                dry_run: false,
+                duplicate_policy: DuplicateStrmPolicy::Skip,
+                mode_override: None,
+                skip_empty_history: false,
+            })
+            .await
+            .unwrap();
+        srv.abort();
+
+        assert_eq!(stats.strm_created, 1);
+        assert!(strm_a.join("ShowA").join("EpA.strm").exists());
+
+        let drv_after = db.get_drive(drive_id).await.unwrap().unwrap();
+        if matches!(scenario, Scenario::RefreshSiblingMountBroken) {
+            assert_eq!(
+                drv_after.start_page_token, "tok_rebuilt",
+                "pending_window_token must remain deferred when sibling mount health check fails"
+            );
+            assert!(
+                stale_b.exists(),
+                "unhealthy sibling task must remain untouched"
+            );
+            assert!(
+                db.get_node("ep_b_win").await.unwrap().is_none(),
+                "deferred window change must not commit when sibling failed"
+            );
+        } else {
+            assert_eq!(
+                drv_after.start_page_token, "tok_win_final",
+                "pending_window_token must commit after triggering task and sibling reconcile"
+            );
+            assert!(
+                strm_b.join("ShowB").join("EpB.strm").exists(),
+                "sibling task B must be reconciled against rebuilt tree"
+            );
+            assert!(
+                strm_b.join("ShowB").join("WindowEpB.strm").exists(),
+                "sibling task B must receive deferred window changes"
+            );
+            assert!(
+                !stale_b.exists(),
+                "stale STRM in sibling task B must be cleaned up"
+            );
+            assert!(db.get_node("ep_b_win").await.unwrap().is_some());
+        }
+
+        coord.shutdown_log_writer().await;
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+    }
+
+    run_scenario(Scenario::RefreshHealthy).await;
+    run_scenario(Scenario::RefreshSiblingMountBroken).await;
+    run_scenario(Scenario::BacklogOverflowSelfHeal).await;
+    run_scenario(Scenario::Http410SelfHeal).await;
 }

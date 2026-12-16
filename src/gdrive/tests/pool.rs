@@ -2,6 +2,7 @@ use super::helpers::*;
 use crate::gdrive::*;
 use crate::models::PoolScheduleStrategy;
 use anyhow::anyhow;
+use std::sync::atomic::AtomicUsize;
 
 #[test]
 fn test_pool_scheduler_strategies_cooldown_and_drive_denial() {
@@ -940,6 +941,243 @@ async fn test_pooled_write_wrappers_http_403_and_404_do_not_poison_reads() {
             op_name
         );
     }
+}
+
+#[tokio::test]
+async fn test_pool_cooldown_gate_select_execute_and_deadline_preservation() {
+    use crate::gdrive::pool::PooledCallOptions;
+
+    let hub = GoogleDriveHub::new("", 100.0).unwrap();
+    let a1 = make_acc("cool-a1", false);
+    let a2 = make_acc("cool-a2", false);
+    let candidates = vec![a1.clone(), a2.clone()];
+    let empty = HashSet::new();
+
+    // Server Retry-After deadline must not be shortened by a smaller local cooldown
+    hub.apply_retry_after_cooldown(&a1.id, Duration::from_secs(120));
+    let before = hub.account_cooldown_until(&a1.id).unwrap();
+    hub.record_pool_error(&a1.id, "drv1", PoolErrorKind::RateLimited, 5, "HTTP 429");
+    let after = hub.account_cooldown_until(&a1.id).unwrap();
+    assert!(
+        after >= before,
+        "record_pool_error must preserve longer server Retry-After deadline"
+    );
+
+    // Put a2 into long cooldown as well -> select_from_pool returns None
+    hub.record_pool_error(&a2.id, "drv1", PoolErrorKind::RateLimited, 60, "HTTP 429");
+    assert!(
+        hub.select_from_pool(
+            "pool-cool-gate",
+            PoolScheduleStrategy::Failover,
+            &candidates,
+            "drv1",
+            &empty,
+            false
+        )
+        .is_none(),
+        "select_from_pool must return None when all accounts are cooling"
+    );
+
+    // execute_pooled fails fast without dispatching when all cooldowns exceed max wait
+    hub.set_max_pool_cooldown_wait(Duration::from_millis(200));
+    let dispatched = Arc::new(AtomicUsize::new(0));
+    let dispatched_cb = dispatched.clone();
+    let err = hub
+        .execute_pooled::<String, _, _>(
+            &candidates,
+            PooledCallOptions {
+                pool_key: "pool-cool-gate",
+                strategy: PoolScheduleStrategy::Failover,
+                cooldown_base_secs: 60,
+                drive_id: "drv1",
+                max_attempt_cap: 5,
+                require_writable: false,
+                record_drive_denied: true,
+                empty_pool_msg: "empty",
+                download_quota_file_id: None,
+            },
+            move |acc| {
+                let c = dispatched_cb.clone();
+                async move {
+                    c.fetch_add(1, Ordering::SeqCst);
+                    Ok(acc.id)
+                }
+            },
+        )
+        .await
+        .expect_err("execute_pooled must fail fast when all cooldowns exceed wait budget");
+    assert_eq!(
+        GoogleDriveHub::classify_error(&err.to_string()),
+        PoolErrorKind::RateLimited
+    );
+    assert_eq!(
+        dispatched.load(Ordering::SeqCst),
+        0,
+        "cooling accounts must not be dispatched before cooldown expires"
+    );
+
+    // When earliest cooldown is within wait budget, execute_pooled waits until expiry then dispatches
+    hub.reset_accounts_health(&[a1.id.clone(), a2.id.clone()]);
+    hub.apply_retry_after_cooldown(&a1.id, Duration::from_millis(120));
+    hub.apply_retry_after_cooldown(&a2.id, Duration::from_secs(60));
+    let deadline_a1 = hub.account_cooldown_until(&a1.id).unwrap();
+    let dispatched_at = Arc::new(Mutex::new(None::<Instant>));
+    let dispatched_at_cb = dispatched_at.clone();
+
+    let picked = hub
+        .execute_pooled(
+            &candidates,
+            PooledCallOptions {
+                pool_key: "pool-cool-wait",
+                strategy: PoolScheduleStrategy::Failover,
+                cooldown_base_secs: 5,
+                drive_id: "drv1",
+                max_attempt_cap: 5,
+                require_writable: false,
+                record_drive_denied: true,
+                empty_pool_msg: "empty",
+                download_quota_file_id: None,
+            },
+            move |acc| {
+                let slot = dispatched_at_cb.clone();
+                async move {
+                    *slot.lock() = Some(Instant::now());
+                    Ok(acc.id)
+                }
+            },
+        )
+        .await
+        .expect("execute_pooled should wait for short cooldown and succeed");
+    assert_eq!(picked, a1.id);
+    let actual_dispatch = dispatched_at.lock().expect("dispatch timestamp recorded");
+    assert!(
+        actual_dispatch >= deadline_a1,
+        "request must not dispatch before account cooldown_until expires"
+    );
+}
+
+#[tokio::test]
+async fn test_execute_pooled_bounds_rate_limit_failover_amplification() {
+    use crate::gdrive::pool::{PooledCallOptions, MAX_RATE_LIMIT_FAILOVER_HITS};
+
+    let hub = GoogleDriveHub::new("", 100.0).unwrap();
+    let candidates: Vec<_> = (1..=5)
+        .map(|i| make_acc(&format!("amp-a{}", i), false))
+        .collect();
+    let tried = Arc::new(Mutex::new(Vec::<String>::new()));
+    let tried_cb = tried.clone();
+
+    let err = hub
+        .execute_pooled::<String, _, _>(
+            &candidates,
+            PooledCallOptions {
+                pool_key: "pool-amp",
+                strategy: PoolScheduleStrategy::RoundRobin,
+                cooldown_base_secs: 30,
+                drive_id: "drv1",
+                max_attempt_cap: 5,
+                require_writable: false,
+                record_drive_denied: true,
+                empty_pool_msg: "empty",
+                download_quota_file_id: None,
+            },
+            move |acc| {
+                let t = tried_cb.clone();
+                async move {
+                    t.lock().push(acc.id);
+                    Err(anyhow!("Google Drive API max retries exceeded (HTTP 429)"))
+                }
+            },
+        )
+        .await
+        .expect_err("all-429 pool must fail");
+    assert_eq!(
+        GoogleDriveHub::classify_error(&err.to_string()),
+        PoolErrorKind::RateLimited
+    );
+    assert_eq!(
+        tried.lock().len(),
+        MAX_RATE_LIMIT_FAILOVER_HITS,
+        "outer pool failover must cap RateLimited retries at {}",
+        MAX_RATE_LIMIT_FAILOVER_HITS
+    );
+}
+
+#[tokio::test]
+async fn test_pull_full_drive_tree_pooled_propagates_shard_init_429_without_fallback() {
+    use axum::extract::Query;
+    use axum::http::StatusCode as AxumStatus;
+    use axum::routing::get;
+    use std::collections::HashMap as StdHashMap;
+
+    let probe_hits = Arc::new(AtomicUsize::new(0));
+    let probe_hits_srv = probe_hits.clone();
+    let fallback_hits = Arc::new(AtomicUsize::new(0));
+    let fallback_hits_srv = fallback_hits.clone();
+
+    let router = axum::Router::new()
+        .route(
+            "/drive/v3/changes/startPageToken",
+            get(|| async { (AxumStatus::OK, r#"{"startPageToken":"tok-init-429"}"#) }),
+        )
+        .route(
+            "/drive/v3/files",
+            get(move |Query(params): Query<StdHashMap<String, String>>| {
+                let probes = probe_hits_srv.clone();
+                let fallbacks = fallback_hits_srv.clone();
+                async move {
+                    if params.contains_key("orderBy") {
+                        probes.fetch_add(1, Ordering::SeqCst);
+                        (
+                            AxumStatus::TOO_MANY_REQUESTS,
+                            r#"{"error":{"message":"rateLimitExceeded"}}"#,
+                        )
+                    } else {
+                        fallbacks.fetch_add(1, Ordering::SeqCst);
+                        (AxumStatus::OK, r#"{"files":[]}"#)
+                    }
+                }
+            }),
+        );
+
+    let base_url = spawn_axum_mock_server(router).await;
+    let hub = GoogleDriveHub::new_with_base_urls("", 100.0, &base_url, &base_url).unwrap();
+    hub.set_test_retry_backoff_ms(1);
+
+    let mut acc = make_acc("tree-429-1", false);
+    acc.qps_limit = Some(100.0);
+    hub.seed_test_access_token(&acc.id, "tok");
+
+    let err = hub
+        .pull_full_drive_tree_pooled(
+            &acc,
+            std::slice::from_ref(&acc),
+            "pool-tree-429",
+            PoolScheduleStrategy::Failover,
+            PooledPullPlan {
+                fixed_workers: 4,
+                max_streams: 4,
+                calibrate: false,
+            },
+            30,
+            "drv-shared-1",
+            true,
+            None,
+            |_, _, _, _| {},
+            |_| {},
+        )
+        .await
+        .expect_err("429 during shard init must propagate instead of falling back");
+    assert_eq!(
+        GoogleDriveHub::classify_error(&err.to_string()),
+        PoolErrorKind::RateLimited
+    );
+    assert!(probe_hits.load(Ordering::SeqCst) >= 1);
+    assert_eq!(
+        fallback_hits.load(Ordering::SeqCst),
+        0,
+        "pull_single_stream_fallback must not be called when shard init fails with 429"
+    );
 }
 
 #[tokio::test]
