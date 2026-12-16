@@ -1,5 +1,6 @@
-import { render, screen } from '@testing-library/react';
+import { render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
+import axe from 'axe-core';
 import { describe, expect, it, vi } from 'vitest';
 import type { MoviePilotConfig, MpTemplateParseResult } from '../../types';
 import { MoviePilotTab } from './MoviePilotTab';
@@ -41,7 +42,7 @@ describe('MoviePilotTab', () => {
       },
     };
 
-    const { rerender } = render(
+    const { container, rerender } = render(
       <MoviePilotTab
         mpCfg={{ ...BASE_MP, host: 'http://127.0.0.1:3000', enabled: true }}
         testingMp={false}
@@ -53,6 +54,38 @@ describe('MoviePilotTab', () => {
         onSyncTemplates={onSyncTemplates}
         onTestParse={onTestParse}
       />
+    );
+
+    const movieTextarea = screen.getByLabelText('电影重命名模板');
+    const tvTextarea = screen.getByLabelText('剧集 / 动漫模板');
+    expect(movieTextarea.tagName).toBe('TEXTAREA');
+    expect(tvTextarea.tagName).toBe('TEXTAREA');
+    expect(movieTextarea).toHaveAttribute('id');
+    expect(tvTextarea).toHaveAttribute('id');
+
+    const statusRegion = screen.getByRole('status');
+    expect(statusRegion).toHaveAttribute('aria-live', 'polite');
+    expect(statusRegion).toHaveAttribute('aria-atomic', 'true');
+    expect(statusRegion).toBeEmptyDOMElement();
+
+    const mediaKindGroup = screen.getByRole('group', { name: '测试媒体类型' });
+    const episodeBtn = within(mediaKindGroup).getByRole('button', { name: '剧集' });
+    const movieBtn = within(mediaKindGroup).getByRole('button', { name: '电影' });
+    expect(episodeBtn).toHaveAttribute('aria-pressed', 'true');
+    expect(movieBtn).toHaveAttribute('aria-pressed', 'false');
+
+    await user.type(movieTextarea, 'M');
+    expect(onChangeMpCfg).toHaveBeenCalledWith(
+      expect.objectContaining({
+        movie_rename_format: 'M',
+      })
+    );
+
+    await user.type(tvTextarea, 'T');
+    expect(onChangeMpCfg).toHaveBeenCalledWith(
+      expect.objectContaining({
+        tv_rename_format: 'T',
+      })
     );
 
     await user.click(screen.getByRole('button', { name: /点号风格示例/ }));
@@ -70,7 +103,10 @@ describe('MoviePilotTab', () => {
       })
     );
 
-    await user.click(screen.getByRole('button', { name: '电影' }));
+    await user.click(movieBtn);
+    expect(episodeBtn).toHaveAttribute('aria-pressed', 'false');
+    expect(movieBtn).toHaveAttribute('aria-pressed', 'true');
+
     await user.click(screen.getByRole('button', { name: /测试解析/ }));
     expect(onTestParse).toHaveBeenCalledWith(expect.stringContaining('药屋少女的呢喃'), 'movie');
 
@@ -99,8 +135,14 @@ describe('MoviePilotTab', () => {
       />
     );
 
-    expect(screen.getByText('剧集模板反解')).toBeInTheDocument();
-    expect(screen.getByText('制作组: 喵萌奶茶屋')).toBeInTheDocument();
-    expect(screen.getByText('语言: 简日双语')).toBeInTheDocument();
+    expect(screen.getByRole('status')).toBe(statusRegion);
+    expect(within(statusRegion).getByText('剧集模板反解')).toBeInTheDocument();
+    expect(within(statusRegion).getByText('制作组: 喵萌奶茶屋')).toBeInTheDocument();
+    expect(within(statusRegion).getByText('语言: 简日双语')).toBeInTheDocument();
+
+    const results = await axe.run(container, {
+      rules: { 'color-contrast': { enabled: false } },
+    });
+    expect(results.violations).toEqual([]);
   });
 });
