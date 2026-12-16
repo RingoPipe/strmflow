@@ -3,9 +3,11 @@ import { Download, FlaskConical, Loader2, PlugZap } from 'lucide-react';
 import type { MoviePilotConfig, MpTemplateParseResult } from '../../types';
 import {
   FieldInput,
+  FieldTextarea,
   FormRow,
   MetaTag,
   Panel,
+  SegmentedControl,
   Switch,
   btnSecondaryCls,
   inputCls,
@@ -40,6 +42,11 @@ const MATCHED_BY_LABEL: Record<string, string> = {
   tv_template: '剧集模板反解',
   regex_fallback: '通用正则兜底',
 };
+
+const SAMPLE_KIND_OPTIONS = [
+  { value: 'episode', label: '剧集' },
+  { value: 'movie', label: '电影' },
+] as const;
 
 export function MoviePilotTab({
   mpCfg,
@@ -102,7 +109,7 @@ export function MoviePilotTab({
             label="电影重命名模板"
             tip="对应 MOVIE_RENAME_FORMAT，支持 Jinja2 变量与 {% if %} 可选段"
           >
-            <textarea
+            <FieldTextarea
               rows={2}
               value={mpCfg.movie_rename_format}
               onChange={(e) => onChangeMpCfg({ ...mpCfg, movie_rename_format: e.target.value })}
@@ -115,7 +122,7 @@ export function MoviePilotTab({
             label="剧集 / 动漫模板"
             tip="对应 TV_RENAME_FORMAT，支持 {{season_episode}}、{{releaseGroup}} 等变量"
           >
-            <textarea
+            <FieldTextarea
               rows={2}
               value={mpCfg.tv_rename_format}
               onChange={(e) => onChangeMpCfg({ ...mpCfg, tv_rename_format: e.target.value })}
@@ -127,30 +134,12 @@ export function MoviePilotTab({
           <div className="pt-2 border-t border-border-subtle space-y-2.5">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <span className="text-xs font-medium text-ink-secondary">实时文件名解析测试</span>
-              <div className="inline-flex items-center rounded-lg border border-border-default bg-surface-subtle p-0.5 text-xs">
-                <button
-                  type="button"
-                  onClick={() => setSampleKind('episode')}
-                  className={`rounded-md px-2.5 py-0.5 font-medium transition-colors ${
-                    sampleKind === 'episode'
-                      ? 'bg-surface-card text-ink-primary border border-border-default'
-                      : 'border border-transparent text-ink-muted hover:text-ink-primary'
-                  }`}
-                >
-                  剧集
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setSampleKind('movie')}
-                  className={`rounded-md px-2.5 py-0.5 font-medium transition-colors ${
-                    sampleKind === 'movie'
-                      ? 'bg-surface-card text-ink-primary border border-border-default'
-                      : 'border border-transparent text-ink-muted hover:text-ink-primary'
-                  }`}
-                >
-                  电影
-                </button>
-              </div>
+              <SegmentedControl
+                value={sampleKind}
+                onChange={setSampleKind}
+                ariaLabel="测试媒体类型"
+                options={SAMPLE_KIND_OPTIONS}
+              />
             </div>
 
             <div className="flex flex-col sm:flex-row gap-2">
@@ -176,26 +165,31 @@ export function MoviePilotTab({
               </button>
             </div>
 
-            {parseResult && (
-              <div className="rounded-lg border border-border-subtle bg-surface-subtle/60 p-3 space-y-2">
-                <div className="flex flex-wrap items-center gap-2 text-xs">
-                  <span className="inline-flex items-center gap-1.5 font-medium text-ink-success">
-                    <span className="h-1.5 w-1.5 rounded-full bg-emerald-500" aria-hidden="true" />
-                    {MATCHED_BY_LABEL[parseResult.matched_by] ?? parseResult.matched_by}
-                  </span>
-                  {parseResult.season_episode && (
-                    <MetaTag>{`季集: ${parseResult.season_episode}`}</MetaTag>
-                  )}
-                  {parseResult.year && <MetaTag>{`年份: ${parseResult.year}`}</MetaTag>}
+            <div role="status" aria-live="polite" aria-atomic="true">
+              {parseResult && (
+                <div className="rounded-lg border border-border-subtle bg-surface-subtle/60 p-3 space-y-2">
+                  <div className="flex flex-wrap items-center gap-2 text-xs">
+                    <span className="inline-flex items-center gap-1.5 font-medium text-ink-success">
+                      <span
+                        className="h-1.5 w-1.5 rounded-full bg-emerald-500"
+                        aria-hidden="true"
+                      />
+                      {MATCHED_BY_LABEL[parseResult.matched_by] ?? parseResult.matched_by}
+                    </span>
+                    {parseResult.season_episode && (
+                      <MetaTag>{`季集: ${parseResult.season_episode}`}</MetaTag>
+                    )}
+                    {parseResult.year && <MetaTag>{`年份: ${parseResult.year}`}</MetaTag>}
+                  </div>
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <MetaTag>{`质量: ${parseResult.quality || '未命中'}`}</MetaTag>
+                    <MetaTag>{`规格: ${parseResult.media_specs || '无'}`}</MetaTag>
+                    <MetaTag>{`制作组: ${parseResult.specs.release_group || '未命中'}`}</MetaTag>
+                    <MetaTag>{`语言: ${parseResult.specs.language || '未命中'}`}</MetaTag>
+                  </div>
                 </div>
-                <div className="flex flex-wrap items-center gap-1.5">
-                  <MetaTag>{`质量: ${parseResult.quality || '未命中'}`}</MetaTag>
-                  <MetaTag>{`规格: ${parseResult.media_specs || '无'}`}</MetaTag>
-                  <MetaTag>{`制作组: ${parseResult.specs.release_group || '未命中'}`}</MetaTag>
-                  <MetaTag>{`语言: ${parseResult.specs.language || '未命中'}`}</MetaTag>
-                </div>
-              </div>
-            )}
+              )}
+            </div>
           </div>
         </div>
       </Panel>
