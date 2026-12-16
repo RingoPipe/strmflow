@@ -220,22 +220,32 @@ async fn fm_add_root(
         req.name.trim().to_string()
     };
 
-    let mut cfg = st.coord.db.load_config().map_err(internal_err)?;
-    if cfg.file_manager_roots.iter().any(|r| {
-        filemanager::strip_windows_verbatim_prefix_str(&r.path).replace('\\', "/") == norm_path
-    }) {
+    let (_, added) = st
+        .coord
+        .db
+        .update_config_if_changed(move |cfg| {
+            if cfg.file_manager_roots.iter().any(|r| {
+                filemanager::strip_windows_verbatim_prefix_str(&r.path).replace('\\', "/")
+                    == norm_path
+            }) {
+                return Ok((false, None));
+            }
+            let item = FileManagerRoot {
+                id: format!("fmroot-{}", Uuid::new_v4().simple()),
+                name: label,
+                path: norm_path,
+            };
+            cfg.file_manager_roots.push(item.clone());
+            Ok((true, Some(item)))
+        })
+        .await
+        .map_err(internal_err)?;
+    let Some(item) = added else {
         return Err(err_resp(
             StatusCode::BAD_REQUEST,
             "该目录已存在于收藏根目录中",
         ));
-    }
-    let item = FileManagerRoot {
-        id: format!("fmroot-{}", Uuid::new_v4().simple()),
-        name: label,
-        path: norm_path,
     };
-    cfg.file_manager_roots.push(item.clone());
-    st.coord.db.save_config(&cfg).await.map_err(internal_err)?;
     Ok(Json(item))
 }
 
@@ -253,12 +263,15 @@ async fn fm_delete_root(
     State(st): State<ApiState>,
     AxumPath(id): AxumPath<String>,
 ) -> ApiResult<serde_json::Value> {
-    let mut cfg = st.coord.db.load_config().map_err(internal_err)?;
-    let before = cfg.file_manager_roots.len();
-    cfg.file_manager_roots.retain(|r| r.id != id);
-    if cfg.file_manager_roots.len() != before {
-        st.coord.db.save_config(&cfg).await.map_err(internal_err)?;
-    }
+    st.coord
+        .db
+        .update_config_if_changed(move |cfg| {
+            let before = cfg.file_manager_roots.len();
+            cfg.file_manager_roots.retain(|r| r.id != id);
+            Ok((cfg.file_manager_roots.len() != before, ()))
+        })
+        .await
+        .map_err(internal_err)?;
     Ok(Json(json!({ "ok": true })))
 }
 

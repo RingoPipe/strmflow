@@ -1,7 +1,7 @@
 use super::{BlockingReadDb, BlockingWriteDb, Database};
 use crate::models::{AppConfig, AuthConfig};
 use anyhow::{Context, Result};
-use rusqlite::{params, Connection, OptionalExtension};
+use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
 use std::path::Path;
 use uuid::Uuid;
 
@@ -146,6 +146,43 @@ impl BlockingWriteDb {
         *self.inner.config_cache.write() = Ok(cfg.clone());
         Ok(())
     }
+
+    pub fn update_config_if_changed<T, F>(&self, mutate: F) -> Result<(AppConfig, T)>
+    where
+        F: FnOnce(&mut AppConfig) -> Result<(bool, T)>,
+    {
+        let mut conn = self.lock_writer();
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let raw: Option<String> = tx
+            .query_row("SELECT val FROM app_kv WHERE key = 'config'", [], |r| {
+                r.get(0)
+            })
+            .optional()?;
+        let Some(s) = raw else {
+            anyhow::bail!("Persisted config entry missing from app_kv");
+        };
+        let mut cfg = serde_json::from_str::<AppConfig>(&s)
+            .context("Failed to deserialize persisted AppConfig from app_kv")?;
+        let normalized = normalize_loaded_config_secrets(&mut cfg);
+        let (changed, out) = mutate(&mut cfg)?;
+        if changed || normalized {
+            let serialized = serde_json::to_string(&cfg)?;
+            tx.execute(
+                "INSERT OR REPLACE INTO app_kv (key, val) VALUES ('config', ?1)",
+                params![serialized],
+            )?;
+            tx.commit()?;
+            *self.inner.config_cache.write() = Ok(cfg.clone());
+        }
+        Ok((cfg, out))
+    }
+
+    pub fn update_config<T, F>(&self, mutate: F) -> Result<(AppConfig, T)>
+    where
+        F: FnOnce(&mut AppConfig) -> Result<T>,
+    {
+        self.update_config_if_changed(|cfg| Ok((true, mutate(cfg)?)))
+    }
 }
 
 impl BlockingReadDb {
@@ -205,6 +242,24 @@ impl Database {
     pub async fn save_config(&self, cfg: &AppConfig) -> Result<()> {
         let cfg = cfg.clone();
         self.run_blocking_write(move |db| db.save_config(&cfg))
+            .await
+    }
+
+    pub async fn update_config<T, F>(&self, mutate: F) -> Result<(AppConfig, T)>
+    where
+        T: Send + 'static,
+        F: FnOnce(&mut AppConfig) -> Result<T> + Send + 'static,
+    {
+        self.run_blocking_write(move |db| db.update_config(mutate))
+            .await
+    }
+
+    pub async fn update_config_if_changed<T, F>(&self, mutate: F) -> Result<(AppConfig, T)>
+    where
+        T: Send + 'static,
+        F: FnOnce(&mut AppConfig) -> Result<(bool, T)> + Send + 'static,
+    {
+        self.run_blocking_write(move |db| db.update_config_if_changed(mutate))
             .await
     }
 
@@ -408,6 +463,49 @@ mod tests {
         assert_eq!(
             loaded_again.emby_webhook.callback_secret,
             emby_secret_after_first_open
+        );
+    }
+
+    #[test]
+    fn test_update_config_is_atomic_and_respects_no_change_and_error_rollback() {
+        let tmp = TempDir::new().unwrap();
+        let db_path = tmp.path().join("atomic_cfg.db");
+        let db = Database::open(&db_path).unwrap().blocking();
+
+        let (updated, tag) = db
+            .update_config(|cfg| {
+                cfg.logging.log_level = "debug".to_string();
+                Ok("updated-level")
+            })
+            .unwrap();
+        assert_eq!(tag, "updated-level");
+        assert_eq!(updated.logging.log_level, "debug");
+        assert_eq!(db.load_config().unwrap().logging.log_level, "debug");
+
+        let raw_before = db.get_kv("config").unwrap().unwrap();
+        let (unchanged, skipped) = db
+            .update_config_if_changed(|cfg| {
+                cfg.logging.log_level = "trace".to_string();
+                Ok((false, "skipped"))
+            })
+            .unwrap();
+        assert_eq!(skipped, "skipped");
+        assert_eq!(unchanged.logging.log_level, "trace");
+        assert_eq!(db.load_config().unwrap().logging.log_level, "debug");
+        assert_eq!(
+            db.get_kv("config").unwrap().as_deref(),
+            Some(raw_before.as_str())
+        );
+
+        let err: Result<(AppConfig, ())> = db.update_config(|cfg| {
+            cfg.logging.log_level = "warn".to_string();
+            anyhow::bail!("simulated mutation failure")
+        });
+        assert!(err.is_err());
+        assert_eq!(db.load_config().unwrap().logging.log_level, "debug");
+        assert_eq!(
+            db.get_kv("config").unwrap().as_deref(),
+            Some(raw_before.as_str())
         );
     }
 }

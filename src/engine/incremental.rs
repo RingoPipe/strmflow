@@ -1777,7 +1777,8 @@ impl SyncCoordinator {
                     db.save_pending_approval(batch)?;
                 }
                 for (task, rep) in &task_updates {
-                    let _ = db.upsert_task(task);
+                    let _ =
+                        db.update_task_run_status(&task.id, task.last_run_at, &task.last_status);
                     if !skip_history {
                         let _ = db.append_history(rep);
                     }
@@ -2085,5 +2086,182 @@ mod ancestor_pruning_bench {
             "BENCH_RESULTS optimize_downstream_events={:.3}ms optimize_deep_refresh_paths={:.3}ms plan_rclone_refreshes={:.3}ms resolve_staged_changes_pass3={:.3}ms",
             events_ms, deep_ms, rclone_ms, pass3_ms
         );
+    }
+
+    #[tokio::test]
+    async fn test_commit_incremental_batch_cas_preserves_task_edit_and_non_resurrection() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let db = crate::db::Database::open(&tmp.path().join("inc_commit.db")).unwrap();
+        let mut cfg = db.load_config().unwrap();
+        cfg.logging.log_save_enabled = false;
+        db.save_config(&cfg).await.unwrap();
+        let coord = SyncCoordinator::new(
+            db.clone(),
+            crate::gdrive::GoogleDriveHub::new("", 5.0).unwrap(),
+            crate::integrations::IntegrationDispatcher::new().unwrap(),
+        );
+
+        let acc = GoogleAccount {
+            id: "acc-inc-commit".into(),
+            name: "Acc".into(),
+            email: "inc@example.com".into(),
+            auth_type: GoogleAuthType::OAuth,
+            client_id: "cid".into(),
+            client_secret: "csec".into(),
+            refresh_token: "rt".into(),
+            sa_private_key: String::new(),
+            sa_project_id: String::new(),
+            sa_token_uri: String::new(),
+            oauth_scopes: String::new(),
+            qps_limit: None,
+            enabled: true,
+            read_only_lock: false,
+            created_at: Utc::now(),
+        };
+        let drive = DriveRecord {
+            drive_id: "drv-inc-commit".into(),
+            account_id: acc.id.clone(),
+            watch_account_id: String::new(),
+            pool_id: String::new(),
+            pull_concurrency_mode: "auto".into(),
+            pull_concurrency: 0,
+            pull_stream_cap: 0,
+            pull_calibrated_at: None,
+            drive_name: "Movies".into(),
+            remark: String::new(),
+            is_team_drive: true,
+            start_page_token: "tok-1".into(),
+            last_full_sync_at: None,
+            last_inc_sync_at: None,
+            watch_channel_id: String::new(),
+            watch_resource_id: String::new(),
+            watch_expiration: None,
+            total_nodes: 0,
+        };
+        db.upsert_account(&acc).await.unwrap();
+        db.upsert_drive(&drive).await.unwrap();
+
+        let make_task = |id: &str, name: &str| SyncTask {
+            id: id.into(),
+            name: name.into(),
+            enabled: true,
+            drive_id: drive.drive_id.clone(),
+            cloud_monitor_path: "/Movies".into(),
+            cloud_monitor_folder_id: drive.drive_id.clone(),
+            local_mount_root: String::new(),
+            strm_output_dir: tmp.path().join("strm-orig").to_string_lossy().to_string(),
+            folder_mappings: vec![],
+            mount_check_group_id: String::new(),
+            realtime_webhook_enabled: false,
+            poll_interval_seconds: 300,
+            full_sync_interval_hours: 24,
+            num_threads: 4,
+            meta_download_cap: 4,
+            meta_upload_streams: 2,
+            meta_upload_cap: 2,
+            strm_mode: StrmMode::Cloud,
+            cloud_link_type: CloudLinkType::Custom,
+            cloud_base_url: "https://example.com".into(),
+            cloud_url_suffix: String::new(),
+            strm_strip_prefix: String::new(),
+            strm_exts: ".mkv".into(),
+            min_video_size_mb: 0,
+            exclude_keywords: String::new(),
+            skip_bdmv_fragments: true,
+            force_overwrite_strm: false,
+            download_missing_meta: false,
+            meta_download_source: MetaDownloadSource::DriveApi,
+            meta_exts: ".nfo".into(),
+            max_meta_size_mb: 100,
+            oversized_meta_approval_enabled: true,
+            conflict_policy: MetaConflictPolicy::KeepLocal,
+            local_only_policy: MetaLocalOnlyPolicy::KeepLocal,
+            upload_meta_whitelist: String::new(),
+            enable_paired_orphan_gc: true,
+            protect_subtitles_on_delete: false,
+            clean_empty_folders: true,
+            direct_folder_delete_fastpath: true,
+            circuit_breaker_enabled: true,
+            max_delete_count: 200,
+            max_delete_ratio: 0.15,
+            last_run_at: None,
+            last_status: String::new(),
+        };
+
+        let mut stale_edited = make_task("task-edited", "Original Name");
+        let mut stale_deleted = make_task("task-deleted", "To Be Deleted");
+        db.upsert_task(&stale_edited).await.unwrap();
+        db.upsert_task(&stale_deleted).await.unwrap();
+
+        // Simulate concurrent user edit on task-edited and deletion of task-deleted before commit
+        let mut live_edited = stale_edited.clone();
+        live_edited.name = "Concurrently Edited Name".into();
+        live_edited.strm_output_dir = tmp.path().join("strm-edited").to_string_lossy().to_string();
+        db.upsert_task(&live_edited).await.unwrap();
+        db.delete_task(&stale_deleted.id).await.unwrap();
+
+        let run_at = Utc::now();
+        stale_edited.last_run_at = Some(run_at);
+        stale_edited.last_status = "ManualIncremental: +3 / ~0 / -0 STRM".into();
+        stale_deleted.last_run_at = Some(run_at);
+        stale_deleted.last_status = "ManualIncremental: +1 / ~0 / -0 STRM".into();
+
+        let mut window = StagedIncrementalWindow {
+            drive: drive.clone(),
+            acc,
+            base_token: "tok-1".into(),
+            new_token: "tok-2".into(),
+            overlay: StagedTreeOverlay::default(),
+            resolved_changes: vec![],
+            defer_token_advance: false,
+            rclone_hints: vec![],
+            alist_refresh_paths: vec![],
+            deferred_rclone_alist: false,
+        };
+        let committed = coord
+            .commit_incremental_batch_cas(
+                &drive.drive_id,
+                &mut window,
+                vec![],
+                vec![],
+                vec![
+                    (
+                        stale_edited,
+                        SyncExecutionStats {
+                            task_id: "task-edited".into(),
+                            task_name: "Original Name".into(),
+                            mode: "ManualIncremental".into(),
+                            strm_created: 3,
+                            ..Default::default()
+                        },
+                    ),
+                    (
+                        stale_deleted,
+                        SyncExecutionStats {
+                            task_id: "task-deleted".into(),
+                            task_name: "To Be Deleted".into(),
+                            mode: "ManualIncremental".into(),
+                            strm_created: 1,
+                            ..Default::default()
+                        },
+                    ),
+                ],
+                false,
+            )
+            .await
+            .unwrap();
+        assert!(committed);
+
+        let after_edit = db.get_task("task-edited").await.unwrap().unwrap();
+        assert_eq!(after_edit.name, "Concurrently Edited Name");
+        assert_eq!(after_edit.strm_output_dir, live_edited.strm_output_dir);
+        assert_eq!(after_edit.last_run_at, Some(run_at));
+        assert_eq!(
+            after_edit.last_status,
+            "ManualIncremental: +3 / ~0 / -0 STRM"
+        );
+        assert!(db.get_task("task-deleted").await.unwrap().is_none());
+
+        coord.shutdown_log_writer().await;
     }
 }

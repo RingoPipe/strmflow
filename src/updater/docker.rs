@@ -43,7 +43,9 @@ pub(crate) enum FramingState {
 }
 
 #[cfg(unix)]
-pub(crate) const MAX_DOCKER_RESPONSE_BYTES: usize = 32 * 1024 * 1024;
+pub(crate) const MAX_DOCKER_CONTROL_RESPONSE_BYTES: usize = 4 * 1024 * 1024;
+#[cfg(unix)]
+pub(crate) const MAX_DOCKER_PULL_RESPONSE_BYTES: usize = 16 * 1024 * 1024;
 
 #[cfg(any(unix, test))]
 fn find_crlf(slice: &[u8]) -> Option<usize> {
@@ -576,9 +578,12 @@ pub fn build_recreate_container_payload(
 mod unix_impl {
     use super::*;
     use std::path::Path;
-    use std::time::{Duration, SystemTime, UNIX_EPOCH};
+    use std::time::Duration;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::UnixStream;
+
+    const MAX_HEALTH_POLL_BUDGET: Duration = Duration::from_secs(180);
+    const DEFAULT_HEALTH_POLL_INTERVAL: Duration = Duration::from_millis(1500);
 
     pub async fn docker_request(
         socket_path: &str,
@@ -593,7 +598,7 @@ mod unix_impl {
             path,
             body,
             timeout,
-            MAX_DOCKER_RESPONSE_BYTES,
+            MAX_DOCKER_CONTROL_RESPONSE_BYTES,
         )
         .await
     }
@@ -810,12 +815,13 @@ mod unix_impl {
             "/images/create?fromImage={}&tag={}",
             encoded_repo, encoded_tag
         );
-        let (status, body) = docker_request(
+        let (status, body) = docker_request_with_limit(
             socket_path,
             "POST",
             &pull_path,
             None,
             Duration::from_secs(300),
+            MAX_DOCKER_PULL_RESPONSE_BYTES,
         )
         .await?;
         if !(200..300).contains(&status) {
@@ -883,7 +889,7 @@ mod unix_impl {
         if let Ok((list_st, list_body)) = docker_request(
             socket_path,
             "GET",
-            "/containers/json",
+            "/containers/json?all=1",
             None,
             Duration::from_secs(10),
         )
@@ -891,29 +897,60 @@ mod unix_impl {
         {
             if list_st == 200 {
                 if let Ok(Value::Array(items)) = serde_json::from_slice::<Value>(&list_body) {
-                    let has_active_helper = items.iter().any(|item| {
-                        item.get("Names")
-                            .and_then(Value::as_array)
-                            .is_some_and(|names| {
-                                names.iter().any(|n| {
-                                    n.as_str().is_some_and(|s| {
-                                        s.trim_start_matches('/').starts_with("strmflow-updater-")
+                    let mut stale_helper_ids = Vec::new();
+                    for item in &items {
+                        let is_helper =
+                            item.get("Names")
+                                .and_then(Value::as_array)
+                                .is_some_and(|names| {
+                                    names.iter().any(|n| {
+                                        n.as_str().is_some_and(|s| {
+                                            s.trim_start_matches('/')
+                                                .starts_with("strmflow-updater-")
+                                        })
                                     })
-                                })
-                            })
-                    });
-                    if has_active_helper {
-                        bail!("上一次自更新助手仍在收尾健康检查，请等待约 15-30 秒后再触发");
+                                });
+                        if !is_helper {
+                            continue;
+                        }
+                        let state = item
+                            .get("State")
+                            .and_then(Value::as_str)
+                            .unwrap_or("")
+                            .trim()
+                            .to_ascii_lowercase();
+                        if matches!(state.as_str(), "exited" | "dead" | "removing") {
+                            if let Some(stale_id) = item
+                                .get("Id")
+                                .and_then(Value::as_str)
+                                .map(str::trim)
+                                .filter(|s| !s.is_empty())
+                            {
+                                stale_helper_ids.push(stale_id.to_string());
+                            }
+                        } else {
+                            bail!("上一次自更新助手仍在收尾健康检查，请等待约 15-30 秒后再触发");
+                        }
+                    }
+                    for stale_id in stale_helper_ids {
+                        let encoded_stale_id = percent_encoding::utf8_percent_encode(
+                            &stale_id,
+                            percent_encoding::NON_ALPHANUMERIC,
+                        );
+                        let _ = docker_request(
+                            socket_path,
+                            "DELETE",
+                            &format!("/containers/{}?force=true", encoded_stale_id),
+                            None,
+                            Duration::from_secs(10),
+                        )
+                        .await;
                     }
                 }
             }
         }
 
-        let ts = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_secs();
-        let helper_name = format!("strmflow-updater-{}", ts);
+        let helper_name = format!("strmflow-updater-{}", uuid::Uuid::new_v4().simple());
         let helper_payload = build_helper_container_payload(runtime, target_image);
 
         let create_path = format!("/containers/create?name={}", helper_name);
@@ -939,28 +976,42 @@ mod unix_impl {
             .ok_or_else(|| anyhow!("Docker 创建辅助容器未返回 Id"))?
             .to_string();
 
-        let (start_st, start_body) = docker_request(
+        let start_res = docker_request(
             socket_path,
             "POST",
             &format!("/containers/{}/start", helper_id),
             None,
             Duration::from_secs(30),
         )
-        .await?;
-        if !(200..300).contains(&start_st) {
-            let _ = docker_request(
-                socket_path,
-                "DELETE",
-                &format!("/containers/{}?force=true", helper_id),
-                None,
-                Duration::from_secs(10),
-            )
-            .await;
-            bail!(
-                "启动自更新辅助容器失败 (HTTP {}): {}",
-                start_st,
-                String::from_utf8_lossy(&start_body).trim()
-            );
+        .await;
+        match start_res {
+            Ok((start_st, _)) if (200..300).contains(&start_st) => {}
+            Ok((start_st, start_body)) => {
+                let _ = docker_request(
+                    socket_path,
+                    "DELETE",
+                    &format!("/containers/{}?force=true", helper_id),
+                    None,
+                    Duration::from_secs(10),
+                )
+                .await;
+                bail!(
+                    "启动自更新辅助容器失败 (HTTP {}): {}",
+                    start_st,
+                    String::from_utf8_lossy(&start_body).trim()
+                );
+            }
+            Err(err) => {
+                let _ = docker_request(
+                    socket_path,
+                    "DELETE",
+                    &format!("/containers/{}?force=true", helper_id),
+                    None,
+                    Duration::from_secs(10),
+                )
+                .await;
+                return Err(err).context("启动自更新辅助容器请求失败");
+            }
         }
 
         Ok((
@@ -1076,11 +1127,11 @@ mod unix_impl {
 
         stop_and_verify_container(socket_path, &encoded_id).await?;
 
-        let ts = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_secs();
-        let rollback_name = format!("{}-rollback-{}", plan.container_name, ts);
+        let rollback_name = format!(
+            "{}-rollback-{}",
+            plan.container_name,
+            uuid::Uuid::new_v4().simple()
+        );
         let encoded_rb = percent_encoding::utf8_percent_encode(
             &rollback_name,
             percent_encoding::NON_ALPHANUMERIC,
@@ -1125,25 +1176,51 @@ mod unix_impl {
         .await;
 
         if let Err(err) = deploy_res {
+            let mut rollback_errors = Vec::new();
             if let Some(new_id) = created_new_id.as_deref() {
                 let encoded_new_id = percent_encoding::utf8_percent_encode(
                     new_id,
                     percent_encoding::NON_ALPHANUMERIC,
                 )
                 .to_string();
-                let _ = docker_request(
+                match docker_request(
                     socket_path,
                     "DELETE",
                     &format!("/containers/{}?force=true", encoded_new_id),
                     None,
                     Duration::from_secs(15),
                 )
-                .await;
+                .await
+                {
+                    Ok((del_st, del_body)) if !(200..300).contains(&del_st) && del_st != 404 => {
+                        rollback_errors.push(format!(
+                            "删除失败的新容器 {} 失败 (HTTP {}): {}",
+                            new_id,
+                            del_st,
+                            String::from_utf8_lossy(&del_body).trim()
+                        ));
+                    }
+                    Err(del_err) => {
+                        rollback_errors
+                            .push(format!("删除失败的新容器 {} 请求失败: {}", new_id, del_err));
+                    }
+                    Ok(_) => {}
+                }
             }
-            match rollback_old_container(socket_path, &encoded_id, &encoded_orig).await {
-                Ok(()) => bail!("{}，已自动回滚原容器", err),
-                Err(rb_err) => bail!("{}，且自动回滚原容器失败: {}", err, rb_err),
+            if let Err(rb_err) =
+                rollback_old_container(socket_path, &encoded_id, &encoded_orig).await
+            {
+                rollback_errors.push(rb_err.to_string());
             }
+            if rollback_errors.is_empty() {
+                bail!("{}，已自动回滚原容器", err);
+            }
+            bail!(
+                "{}，且自动回滚原容器失败 (old_id={}): {}",
+                err,
+                container_id,
+                rollback_errors.join("; ")
+            );
         }
 
         let _ = docker_request(
@@ -1290,13 +1367,21 @@ mod unix_impl {
         }
 
         // Verify the replacement container stays running and passes healthcheck when configured.
-        // Wait up to 60s so containers with HEALTHCHECK --interval=30s always complete a probe.
-        // Containers without a HEALTHCHECK must remain running across consecutive checks before
-        // removing the rollback container.
+        // Extend polling up to MAX_HEALTH_POLL_BUDGET when Config.Healthcheck.StartPeriod is set
+        // and the container remains running in the "starting" state.
         let required_running_checks = timings.no_healthcheck_consecutive_checks.max(1);
+        let base_attempts = timings.health_max_attempts;
+        let mut start_period_ns = plan
+            .create_payload
+            .pointer("/Healthcheck/StartPeriod")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let mut max_attempts = base_attempts;
         let mut consecutive_running = 0usize;
         let mut healthy = false;
-        for _ in 0..timings.health_max_attempts {
+        let mut attempt = 0usize;
+        while attempt < max_attempts {
+            attempt += 1;
             if !timings.health_poll_interval.is_zero() {
                 tokio::time::sleep(timings.health_poll_interval).await;
             }
@@ -1310,16 +1395,32 @@ mod unix_impl {
             .await
             else {
                 consecutive_running = 0;
+                if attempt >= base_attempts {
+                    break;
+                }
                 continue;
             };
             if i_st != 200 {
                 consecutive_running = 0;
+                if attempt >= base_attempts {
+                    break;
+                }
                 continue;
             }
             let Ok(v) = serde_json::from_slice::<Value>(&i_body) else {
                 consecutive_running = 0;
+                if attempt >= base_attempts {
+                    break;
+                }
                 continue;
             };
+            if let Some(sp) = v
+                .pointer("/Config/Healthcheck/StartPeriod")
+                .and_then(Value::as_u64)
+                .filter(|&ns| ns > 0)
+            {
+                start_period_ns = sp;
+            }
             let running = v
                 .pointer("/State/Running")
                 .and_then(Value::as_bool)
@@ -1341,9 +1442,17 @@ mod unix_impl {
                     healthy = true;
                     break;
                 }
+                if attempt >= base_attempts {
+                    break;
+                }
                 continue;
             }
             if health_status == "unhealthy" {
+                break;
+            }
+            if health_status == "starting" && start_period_ns > 0 {
+                max_attempts = compute_start_period_attempts(timings, start_period_ns);
+            } else if attempt >= base_attempts {
                 break;
             }
         }
@@ -1352,6 +1461,25 @@ mod unix_impl {
             bail!("新容器未通过启动健康检查");
         }
         Ok(())
+    }
+
+    fn compute_start_period_attempts(timings: HelperTimings, start_period_ns: u64) -> usize {
+        if start_period_ns == 0 {
+            return timings.health_max_attempts;
+        }
+        let step = if timings.health_poll_interval.is_zero() {
+            DEFAULT_HEALTH_POLL_INTERVAL
+        } else {
+            timings.health_poll_interval
+        };
+        let base_budget =
+            step.saturating_mul(timings.health_max_attempts.min(u32::MAX as usize) as u32);
+        let extended_budget = base_budget
+            .saturating_add(Duration::from_nanos(start_period_ns))
+            .min(MAX_HEALTH_POLL_BUDGET);
+        let step_nanos = step.as_nanos().max(1);
+        let extended_attempts = extended_budget.as_nanos().div_ceil(step_nanos) as usize;
+        extended_attempts.max(timings.health_max_attempts)
     }
 
     async fn restart_stopped_container(socket_path: &str, encoded_id: &str) -> Result<()> {

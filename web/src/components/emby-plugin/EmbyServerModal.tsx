@@ -205,7 +205,7 @@ export function EmbyServerModal({
       </FormRow>
 
       {testInfo && (
-        <div className="mt-3 rounded border border-emerald-200 dark:border-emerald-900 bg-emerald-50/50 dark:bg-emerald-950/30 p-3 text-xs space-y-1.5">
+        <div className="mt-3 rounded border border-border-success bg-surface-success/70 p-3 text-xs space-y-1.5">
           <div className="font-medium text-emerald-800 dark:text-emerald-300">
             {testInfo.server_name} · v{testInfo.version} ({testInfo.operating_system})
           </div>

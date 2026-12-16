@@ -784,6 +784,7 @@ mod tests {
                     reason: "tx test".into(),
                     delete_strm_paths: vec!["/a/b.strm".into(), "/a/a.strm".into()],
                     delete_folder_paths: vec![],
+                    delete_meta_paths: vec![],
                     oversized_meta_items: Vec::new(),
                 };
                 bar.wait();

@@ -263,7 +263,7 @@ export function FilePaneContextMenu({ ctrl }: FilePaneContextMenuProps) {
                     onClose(false);
                     setShowSyncModal(true);
                   }}
-                  className="w-full flex items-center gap-2 px-3 py-1.5 cursor-pointer hover:bg-emerald-50 dark:hover:bg-emerald-950/40 focus:bg-emerald-50 dark:focus:bg-emerald-950/40 data-[highlighted]:bg-emerald-50 dark:data-[highlighted]:bg-emerald-950/40 focus-visible:outline-offset-[-2px] text-emerald-700 dark:text-emerald-300 text-left font-medium"
+                  className="w-full flex items-center gap-2 px-3 py-1.5 cursor-pointer hover:bg-surface-success focus:bg-surface-success data-[highlighted]:bg-surface-success focus-visible:outline-offset-[-2px] text-ink-success text-left font-medium"
                 >
                   <FolderSync className="h-3.5 w-3.5" aria-hidden="true" /> 同步到本地...
                 </MenuItem>

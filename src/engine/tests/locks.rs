@@ -569,6 +569,7 @@ async fn test_multi_operation_overlapping_strm_roots_stress_under_pause_resume_c
             reason: "stress test".into(),
             delete_strm_paths: vec![p.to_string_lossy().to_string()],
             delete_folder_paths: vec![],
+            delete_meta_paths: vec![],
             oversized_meta_items: Vec::new(),
         };
         db.save_pending_approval(&batch).await.unwrap();

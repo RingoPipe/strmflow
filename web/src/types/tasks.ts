@@ -125,6 +125,7 @@ export interface PendingApprovalBatch {
   reason: string;
   delete_strm_paths: string[];
   delete_folder_paths: string[];
+  delete_meta_paths?: string[];
   oversized_meta_items?: PendingOversizedMetaItem[];
 }
 

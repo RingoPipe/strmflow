@@ -129,7 +129,7 @@ describe('AppHeader', () => {
     });
   });
 
-  it('opens the 4-theme preset menu and selects a theme cleanly', async () => {
+  it('opens the 4-theme preset menu via PopoverMenu with exit transition and arrow-key navigation', async () => {
     const user = userEvent.setup();
     const onSelectTheme = vi.fn();
     renderHeader({
@@ -138,7 +138,25 @@ describe('AppHeader', () => {
     });
 
     await user.click(screen.getByRole('button', { name: /选择主题配色/ }));
-    await user.click(screen.getByRole('menuitemradio', { name: '石墨暗' }));
+
+    const menu = screen.getByRole('menu', { name: '界面主题配色' });
+    expect(menu.className).toContain('animate-popover-in');
+    expect(menu.className).toContain('animate-popover-out');
+
+    const fogItem = screen.getByRole('menuitemradio', { name: '浅灰白' });
+    const mistItem = screen.getByRole('menuitemradio', { name: '柔雾白' });
+    const graphiteItem = screen.getByRole('menuitemradio', { name: '石墨暗' });
+
+    expect(fogItem).toHaveAttribute('aria-checked', 'true');
+    expect(graphiteItem).toHaveAttribute('aria-checked', 'false');
+    expect(fogItem).toHaveFocus();
+
+    await user.keyboard('{ArrowDown}');
+    expect(mistItem).toHaveFocus();
+    await user.keyboard('{ArrowUp}');
+    expect(fogItem).toHaveFocus();
+
+    await user.click(graphiteItem);
     expect(onSelectTheme).toHaveBeenCalledWith('soft-graphite');
   });
 });
