@@ -418,8 +418,29 @@ pub const ATOMIC_TMP_FILE_PREFIX: &str = ".strmflow_meta_";
 pub const ATOMIC_TMP_FILE_SUFFIX: &str = ".tmp";
 pub(crate) const ATOMIC_COPY_CHUNK_BYTES: usize = 256 * 1024;
 
+fn non_empty_parent(path: &Path) -> Option<&Path> {
+    path.parent().filter(|p| !p.as_os_str().is_empty())
+}
+
+#[cfg(unix)]
+fn sync_parent_dir(dst: &Path) {
+    let parent = non_empty_parent(dst).unwrap_or_else(|| Path::new("."));
+    if let Ok(dir) = std::fs::File::open(parent) {
+        let _ = dir.sync_all();
+    }
+}
+
+#[cfg(not(unix))]
+fn sync_parent_dir(_dst: &Path) {}
+
+#[cfg(windows)]
+fn is_windows_retryable_rename_err(err: &std::io::Error) -> bool {
+    err.kind() == std::io::ErrorKind::PermissionDenied
+        || matches!(err.raw_os_error(), Some(5 | 32 | 33))
+}
+
 pub fn unique_sibling_tmp_path(dst: &Path) -> PathBuf {
-    let parent = dst.parent().unwrap_or_else(|| Path::new("."));
+    let parent = non_empty_parent(dst).unwrap_or_else(|| Path::new("."));
     parent.join(format!(
         "{}{}{}",
         ATOMIC_TMP_FILE_PREFIX,
@@ -434,26 +455,56 @@ pub fn replace_file_atomically(tmp_path: &Path, dst: &Path) -> std::io::Result<(
         Err(first_err) => {
             #[cfg(windows)]
             {
-                if dst.exists() {
-                    let _ = std::fs::remove_file(dst);
-                    if std::fs::rename(tmp_path, dst).is_ok() {
-                        return Ok(());
+                let mut last_err = first_err;
+                let retryable = is_windows_retryable_rename_err(&last_err)
+                    || std::fs::symlink_metadata(dst).is_ok();
+                if retryable {
+                    for delay_ms in [10u64, 20, 40, 80, 100] {
+                        std::thread::sleep(std::time::Duration::from_millis(delay_ms));
+                        match std::fs::rename(tmp_path, dst) {
+                            Ok(()) => return Ok(()),
+                            Err(err) => {
+                                last_err = err;
+                                if !is_windows_retryable_rename_err(&last_err)
+                                    && std::fs::symlink_metadata(dst).is_err()
+                                {
+                                    break;
+                                }
+                            }
+                        }
                     }
                 }
+                Err(last_err)
             }
-            Err(first_err)
+            #[cfg(not(windows))]
+            {
+                Err(first_err)
+            }
         }
     }
 }
 
-pub fn atomic_write_file(dst: &Path, bytes: &[u8]) -> Result<()> {
-    if let Some(p) = dst.parent() {
+fn atomic_write_file_inner(dst: &Path, bytes: &[u8], sync: bool) -> Result<()> {
+    if let Some(p) = non_empty_parent(dst) {
         std::fs::create_dir_all(p)?;
     }
     let tmp_path = unique_sibling_tmp_path(dst);
     let res = (|| -> std::io::Result<()> {
-        std::fs::write(&tmp_path, bytes)?;
-        replace_file_atomically(&tmp_path, dst)
+        let mut file = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&tmp_path)?;
+        file.write_all(bytes)?;
+        file.flush()?;
+        if sync {
+            file.sync_all()?;
+        }
+        drop(file);
+        replace_file_atomically(&tmp_path, dst)?;
+        if sync {
+            sync_parent_dir(dst);
+        }
+        Ok(())
     })();
     if res.is_err() {
         let _ = std::fs::remove_file(&tmp_path);
@@ -462,17 +513,30 @@ pub fn atomic_write_file(dst: &Path, bytes: &[u8]) -> Result<()> {
     Ok(())
 }
 
+pub fn atomic_write_file(dst: &Path, bytes: &[u8]) -> Result<()> {
+    atomic_write_file_inner(dst, bytes, false)
+}
+
+/// Atomically writes `bytes` to `dst` via a freshly created sibling temp file, fsyncing the
+/// file (and parent directory on Unix) before/after rename for crash-recovery durability.
+pub fn atomic_write_file_synced(dst: &Path, bytes: &[u8]) -> Result<()> {
+    atomic_write_file_inner(dst, bytes, true)
+}
+
 pub fn atomic_copy_file(src: &Path, dst: &Path, ctrl: Option<&JobControl>) -> Result<()> {
     if ctrl.is_some_and(JobControl::is_cancelled) {
         anyhow::bail!("任务已取消");
     }
-    if let Some(p) = dst.parent() {
+    if let Some(p) = non_empty_parent(dst) {
         std::fs::create_dir_all(p)?;
     }
     let tmp_path = unique_sibling_tmp_path(dst);
     let res = (|| -> std::io::Result<()> {
         let mut reader = std::fs::File::open(src)?;
-        let mut writer = std::fs::File::create(&tmp_path)?;
+        let mut writer = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&tmp_path)?;
         let mut buf = vec![0u8; ATOMIC_COPY_CHUNK_BYTES];
         loop {
             if ctrl.is_some_and(JobControl::is_cancelled) {
@@ -512,7 +576,7 @@ pub fn atomic_copy_file_no_clobber(src: &Path, dst: &Path) -> std::io::Result<()
             "destination already exists",
         ));
     }
-    if let Some(p) = dst.parent() {
+    if let Some(p) = non_empty_parent(dst) {
         std::fs::create_dir_all(p)?;
     }
     let tmp_path = unique_sibling_tmp_path(dst);
@@ -931,5 +995,39 @@ mod tests {
                 Path::new(r"c:\media\strm")
             ));
         }
+    }
+
+    #[test]
+    fn test_non_empty_parent_and_unique_sibling_tmp_path_for_bare_relative_path() {
+        let bare = Path::new("foo.strm");
+        assert_eq!(non_empty_parent(bare), None);
+        let tmp = unique_sibling_tmp_path(bare);
+        assert_eq!(tmp.parent(), Some(Path::new(".")));
+        let name = tmp.file_name().unwrap().to_string_lossy();
+        assert!(name.starts_with(ATOMIC_TMP_FILE_PREFIX));
+        assert!(name.ends_with(ATOMIC_TMP_FILE_SUFFIX));
+    }
+
+    #[test]
+    fn test_atomic_write_file_synced_writes_and_replaces_cleanly() {
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("nested").join("journal.json");
+
+        atomic_write_file_synced(&target, b"{\"v\":1}").unwrap();
+        assert_eq!(std::fs::read(&target).unwrap(), b"{\"v\":1}");
+
+        atomic_write_file_synced(&target, b"{\"v\":2}").unwrap();
+        assert_eq!(std::fs::read(&target).unwrap(), b"{\"v\":2}");
+
+        let leftovers: Vec<_> = std::fs::read_dir(target.parent().unwrap())
+            .unwrap()
+            .flatten()
+            .filter(|e| {
+                e.file_name()
+                    .to_string_lossy()
+                    .starts_with(ATOMIC_TMP_FILE_PREFIX)
+            })
+            .collect();
+        assert!(leftovers.is_empty());
     }
 }

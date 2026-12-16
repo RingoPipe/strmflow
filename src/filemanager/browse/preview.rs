@@ -233,7 +233,7 @@ async fn save_local_file_content(
         {
             bail!("目标路径 '{}' 是目录，无法写入内容", item_id_owned);
         }
-        crate::path_utils::atomic_write_file(&p, content_owned.as_bytes())?;
+        crate::path_utils::atomic_write_file_synced(&p, content_owned.as_bytes())?;
         Ok(())
     })
     .await
