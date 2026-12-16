@@ -361,14 +361,6 @@ fn is_non_group_token(token: &str) -> bool {
             | "ass"
             | "srt"
             | "sub"
-            | "baha"
-            | "bilibili"
-            | "b-global"
-            | "cr"
-            | "nf"
-            | "netflix"
-            | "amzn"
-            | "dsnp"
             | "fin"
             | "end"
             | "ova"
@@ -523,10 +515,43 @@ fn extract_release_group_from_stem(stem: &str) -> String {
         }
     }
 
+    // Dot-separated MP/NEO tail group after a known media spec or language anchor,
+    // e.g. `... 1080p.Moozzi2`, `... 1080p.简日双语.喵萌奶茶屋`, `... 1080p.WEB-DL.LINETV`.
+    if let Some((before_dot, raw_tail)) = stripped_bracket_tail.rsplit_once('.') {
+        let candidate = raw_tail.trim();
+        let cand_chars = candidate.chars().count();
+        let has_letter_or_cjk = candidate
+            .chars()
+            .any(|c| c.is_ascii_alphabetic() || !c.is_ascii());
+        let valid_chars = candidate.chars().all(|c| {
+            c.is_ascii_alphanumeric() || !c.is_ascii() || matches!(c, '_' | '-' | '&' | '@' | '+')
+        });
+        if (2..=36).contains(&cand_chars)
+            && has_letter_or_cjk
+            && valid_chars
+            && !candidate.contains(' ')
+            && !is_non_group_token(candidate)
+        {
+            let prev_seg = before_dot
+                .rsplit(['.', ' ', '_', ']'])
+                .next()
+                .unwrap_or("")
+                .trim();
+            let prev_is_anchor = !prev_seg.is_empty()
+                && (!parse_specs_from_text(prev_seg, false).is_empty()
+                    || !extract_language_from_text(prev_seg).is_empty()
+                    || prev_seg.to_ascii_lowercase().starts_with("s0")
+                    || prev_seg.to_ascii_lowercase().starts_with("s1"));
+            if prev_is_anchor {
+                return candidate.to_string();
+            }
+        }
+    }
+
     String::new()
 }
 
-fn extract_language_from_text(scan: &str) -> String {
+pub(crate) fn extract_language_from_text(scan: &str) -> String {
     static RE_CJK_LANG: OnceLock<Regex> = OnceLock::new();
     static RE_BRACKET_SEG: OnceLock<Regex> = OnceLock::new();
 
@@ -592,7 +617,7 @@ fn extract_language_from_text(scan: &str) -> String {
     }
 }
 
-fn parse_specs_from_text(scan: &str, extract_group: bool) -> ParsedMediaSpecs {
+pub(crate) fn parse_specs_from_text(scan: &str, extract_group: bool) -> ParsedMediaSpecs {
     static RE_RES: OnceLock<Regex> = OnceLock::new();
     static RE_HDR: OnceLock<Regex> = OnceLock::new();
     static RE_BIT: OnceLock<Regex> = OnceLock::new();
@@ -983,5 +1008,30 @@ mod tests {
 
         let s7 = parse_media_specs("/media/Show [1080p WEB-DL]/Season 1/S01E01.strm");
         assert_eq!(s7.quality_label(), "WEB-DL 1080p");
+    }
+
+    #[test]
+    fn test_parse_dot_separated_mp_release_groups_and_cjk_groups() {
+        let s1 = parse_media_specs(
+            "僕のヒーローアカデミア THE MOVIE ユアネクスト《A PIECE OF CAKE》 (2025) 1080p.Moozzi2.strm",
+        );
+        assert_eq!(s1.resolution, "1080p");
+        assert_eq!(s1.release_group, "Moozzi2");
+
+        let s2 = parse_media_specs("药屋少女的呢喃 S01E59 1080p.简日双语.喵萌奶茶屋.strm");
+        assert_eq!(s2.resolution, "1080p");
+        assert_eq!(s2.language, "简日双语");
+        assert_eq!(s2.release_group, "喵萌奶茶屋");
+
+        let s3 = parse_media_specs("弹珠汽水瓶里的千岁同学 S01E23 1080p.WEB-DL.Baha.strm");
+        assert_eq!(s3.resolution, "1080p");
+        assert_eq!(s3.source, "WEB-DL");
+        assert_eq!(s3.release_group, "Baha");
+
+        let s4 = parse_media_specs("幻想水浒传 S01E11 1080p.WEB-DL.LINETV.strm");
+        assert_eq!(s4.release_group, "LINETV");
+
+        let s5 = parse_media_specs("Dr.Strange.strm");
+        assert_eq!(s5.release_group, "");
     }
 }

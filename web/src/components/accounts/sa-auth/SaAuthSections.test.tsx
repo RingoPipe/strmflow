@@ -67,7 +67,8 @@ describe('SaAuthSections', () => {
       );
 
       expect(screen.getByRole('button', { name: '模式 1 · 域名组织群组 API' })).toHaveClass(
-        'text-indigo-700'
+        'border-ink-primary',
+        'text-ink-primary'
       );
       await user.click(screen.getByRole('button', { name: '模式 2 · 免费群组 (@googlegroups)' }));
       expect(onAuthModeChange).toHaveBeenCalledWith('free_group');

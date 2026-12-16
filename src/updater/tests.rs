@@ -1003,13 +1003,17 @@ mod docker_mock_socket_tests {
             compose_project: None,
         };
 
-        docker::trigger_docker_socket_self_update(
+        let outcome = docker::trigger_docker_socket_self_update(
             &server.socket_str(),
             &runtime,
             "ghcr.io/ringopipe/strmflow:0.1.0",
         )
         .await
         .expect("trigger self-update should succeed");
+        assert!(matches!(
+            outcome,
+            docker::DockerSelfUpdateOutcome::Started(_)
+        ));
 
         let reqs = server.recorded();
         let create_req = reqs
@@ -1337,6 +1341,42 @@ mod docker_mock_socket_tests {
             last_err
         );
     }
+
+    #[tokio::test]
+    async fn test_trigger_docker_socket_self_update_returns_already_current_when_digest_matches() {
+        let server = MockDockerServer::start(Arc::new(|req| {
+            match (req.method.as_str(), req.path.as_str()) {
+                ("POST", p) if p.starts_with("/images/create?") => (200, b"{}\n".to_vec()),
+                ("GET", p) if p.starts_with("/images/") && p.ends_with("/json") => (
+                    200,
+                    serde_json::to_vec(&json!({ "Id": "sha256:currentimage0001" })).unwrap(),
+                ),
+                other => panic!("unexpected request: {:?}", other),
+            }
+        }))
+        .await;
+
+        let runtime = docker::DockerRuntimeInfo {
+            container_id: "old_cid_123456".to_string(),
+            container_name: "strmflow".to_string(),
+            current_image: "ghcr.io/ringopipe/strmflow:dev".to_string(),
+            current_image_id: "sha256:currentimage0001".to_string(),
+            host_socket_path: "/var/run/docker.sock".to_string(),
+            compose_project: None,
+        };
+
+        let outcome = docker::trigger_docker_socket_self_update(
+            &server.socket_str(),
+            &runtime,
+            "ghcr.io/ringopipe/strmflow:dev",
+        )
+        .await
+        .expect("same-digest pull should succeed without creating helper");
+        assert_eq!(
+            outcome,
+            docker::DockerSelfUpdateOutcome::AlreadyCurrentImage
+        );
+    }
 }
 
 #[tokio::test]
@@ -1578,4 +1618,38 @@ async fn test_apply_update_recovers_after_restart_lease_expires() {
     }
     assert_eq!(requests.load(Ordering::SeqCst), 1);
     assert!(!mgr.is_applying());
+}
+
+#[test]
+fn test_build_docker_socket_apply_result_distinguishes_building_lag_from_up_to_date() {
+    let lagging = build_docker_socket_apply_result(
+        docker::DockerSelfUpdateOutcome::AlreadyCurrentImage,
+        "dev-afd9fc1".to_string(),
+        true,
+        "ghcr.io/ringopipe/strmflow:dev",
+    );
+    assert!(!lagging.started);
+    assert!(!lagging.will_restart);
+    assert!(lagging.message.contains("dev-afd9fc1"));
+    assert!(lagging.message.contains("构建发布中"));
+
+    let latest = build_docker_socket_apply_result(
+        docker::DockerSelfUpdateOutcome::AlreadyCurrentImage,
+        "dev-afd9fc1".to_string(),
+        false,
+        "ghcr.io/ringopipe/strmflow:dev",
+    );
+    assert!(!latest.started);
+    assert!(!latest.will_restart);
+    assert!(latest.message.contains("当前容器已是最新镜像"));
+
+    let started = build_docker_socket_apply_result(
+        docker::DockerSelfUpdateOutcome::Started("正在热切换".to_string()),
+        "dev-afd9fc1".to_string(),
+        true,
+        "ghcr.io/ringopipe/strmflow:dev",
+    );
+    assert!(started.started);
+    assert!(started.will_restart);
+    assert_eq!(started.message, "正在热切换");
 }

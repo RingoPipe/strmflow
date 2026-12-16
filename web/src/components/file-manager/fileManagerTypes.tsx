@@ -44,13 +44,13 @@ export function EntryIcon({ kind, isDir }: { kind: string; isDir: boolean }) {
   }
   switch (kind) {
     case 'video':
-      return <Film className="h-4 w-4 text-indigo-500 shrink-0" />;
+      return <Film className="h-4 w-4 text-ink-secondary shrink-0" />;
     case 'strm':
       return <FileCode2 className="h-4 w-4 text-emerald-500 shrink-0" />;
     case 'subtitle':
-      return <Subtitles className="h-4 w-4 text-cyan-500 shrink-0" />;
+      return <Subtitles className="h-4 w-4 text-ink-muted shrink-0" />;
     case 'image':
-      return <ImageIcon className="h-4 w-4 text-pink-500 shrink-0" />;
+      return <ImageIcon className="h-4 w-4 text-ink-muted shrink-0" />;
     case 'text':
       return <FileText className="h-4 w-4 text-ink-muted shrink-0" />;
     default:

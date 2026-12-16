@@ -26,7 +26,7 @@ export const CanvasControls = React.memo(function CanvasControls({
   return (
     <div
       onPointerDown={(e) => e.stopPropagation()}
-      className="absolute top-3 right-3 z-20 flex items-center gap-1 rounded-lg border border-slate-200 dark:border-zinc-800 bg-surface-elevated/95 px-1.5 py-1 shadow-sm text-xs backdrop-blur-sm"
+      className="absolute top-3 right-3 z-20 max-w-[calc(100%-1.5rem)] flex flex-wrap items-center justify-end gap-1 rounded-lg border border-border-default bg-surface-elevated/95 px-1.5 py-1 shadow-sm text-xs backdrop-blur-sm"
     >
       <button
         type="button"
@@ -69,8 +69,8 @@ export const CanvasControls = React.memo(function CanvasControls({
         <LayoutGrid className="h-3.5 w-3.5" />
         <span>排版</span>
       </button>
-      <span className="h-3.5 w-px bg-slate-200 dark:bg-zinc-700 mx-0.5" />
-      <div className="flex items-center gap-1" role="group" aria-label="画布平移控制">
+      <span className="hidden sm:inline-block h-3.5 w-px bg-slate-200 dark:bg-zinc-700 mx-0.5" />
+      <div className="hidden sm:flex items-center gap-1" role="group" aria-label="画布平移控制">
         <button
           type="button"
           title="向上平移画布"

@@ -6,7 +6,13 @@ import { isAbortError } from '../../api/client';
 import { logsApi } from '../../api/logs';
 import { useSubPageTitle } from '../../stores/pageTitleStore';
 import { getErrorMessage } from '../../utils/error';
-import { LazyModalPresence, UnderlineTabs, btnSecondaryCls } from '../UiPrimitives';
+import {
+  ActivityPulseStrip,
+  LazyModalPresence,
+  PageHeader,
+  UnderlineTabs,
+  btnSecondaryCls,
+} from '../UiPrimitives';
 import { ExecutionBatchesTab } from './ExecutionBatchesTab';
 import { ExecutionDetailModal } from './ExecutionDetailModal';
 import { ExecutionSummaryCards } from './ExecutionSummaryCards';
@@ -176,8 +182,47 @@ export function ExecutionRecordsView({ notify }: { notify: LogsNotifyFn }) {
 
   const initialLoading = !hasLoaded && loading;
 
+  const activityBuckets = useMemo(() => {
+    const slots = 16;
+    const recent = history.slice(0, slots).reverse();
+    const padded = Array.from({ length: slots }, (_, idx) => {
+      const entry = recent[idx - (slots - recent.length)];
+      if (!entry) return { count: 0, hasError: false };
+      const [, st] = entry;
+      return {
+        count: st.strm_created + st.strm_updated + st.strm_deleted + (st.errors?.length ?? 0),
+        hasError: (st.errors?.length ?? 0) > 0,
+      };
+    });
+    return padded;
+  }, [history]);
+
   return (
     <div className="space-y-5">
+      <PageHeader
+        title="执行记录"
+        count={history.length}
+        description="追踪每次同步批次的变更统计、执行耗时与媒体入库/回收明细"
+        meta={
+          history.length > 0 ? (
+            <ActivityPulseStrip buckets={activityBuckets} label="近期同步批次变更节拍" />
+          ) : undefined
+        }
+        actions={
+          <button
+            type="button"
+            onClick={() => loadRecords(recordTab === 'media')}
+            className={btnSecondaryCls}
+          >
+            <RefreshCw
+              className={`h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`}
+              aria-hidden="true"
+            />
+            刷新
+          </button>
+        }
+      />
+
       <ExecutionSummaryCards summaryStats={summaryStats} loading={initialLoading} />
 
       <UnderlineTabs
@@ -199,15 +244,6 @@ export function ExecutionRecordsView({ notify }: { notify: LogsNotifyFn }) {
             panelId: mediaPanelId,
           },
         ]}
-        right={
-          <button
-            type="button"
-            onClick={() => loadRecords(recordTab === 'media')}
-            className={btnSecondaryCls}
-          >
-            <RefreshCw className={`h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`} /> 刷新
-          </button>
-        }
       />
 
       {recordTab === 'batches' ? (

@@ -2,6 +2,7 @@ pub mod config;
 pub mod google;
 pub mod integrations;
 pub mod media;
+pub mod mp_template;
 pub mod sa;
 pub mod sync;
 pub mod workflow;
@@ -10,6 +11,7 @@ pub use config::*;
 pub use google::*;
 pub use integrations::*;
 pub use media::*;
+pub use mp_template::*;
 pub use sa::*;
 pub use sync::*;
 pub use workflow::*;
@@ -28,6 +30,10 @@ pub(super) fn default_meta_exts() -> String {
 
 pub(super) fn default_upload_whitelist() -> String {
     ".nfo;.jpg;.jpeg;.png;.svg;.ass;.srt;.sup".to_string()
+}
+
+pub fn default_max_meta_size_mb() -> u64 {
+    100
 }
 
 #[cfg(test)]
@@ -60,6 +66,12 @@ mod tests {
         );
         assert_eq!(cfg.strm_defaults.default_strm_exts, default_strm_exts());
         assert_eq!(cfg.strm_defaults.default_meta_exts, default_meta_exts());
+        assert_eq!(
+            cfg.strm_defaults.default_max_meta_size_mb,
+            default_max_meta_size_mb()
+        );
+        assert!(cfg.strm_defaults.default_oversized_meta_approval_enabled);
+        assert!(cfg.strm_defaults.default_circuit_breaker_enabled);
         assert_eq!(
             cfg.strm_defaults.default_upload_whitelist,
             default_upload_whitelist()
@@ -161,6 +173,8 @@ mod tests {
         assert!(task.clean_empty_folders);
         assert!(task.direct_folder_delete_fastpath);
         assert!(task.circuit_breaker_enabled);
+        assert_eq!(task.max_meta_size_mb, default_max_meta_size_mb());
+        assert!(task.oversized_meta_approval_enabled);
         assert_eq!(task.max_delete_count, 200);
         assert!((task.max_delete_ratio - 0.15).abs() < f64::EPSILON);
     }

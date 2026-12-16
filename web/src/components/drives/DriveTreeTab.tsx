@@ -1,5 +1,6 @@
 import { File, Folder, FolderPlus } from 'lucide-react';
 import {
+  Checkbox,
   Panel,
   Toolbar,
   btnGhostCls,
@@ -37,7 +38,7 @@ export function DriveTreeTab({ ctrl }: { ctrl: DriveTreeController }) {
     <div className="space-y-3">
       <Toolbar
         left={
-          <div className="flex flex-wrap items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto">
             <select
               aria-label="选择浏览网盘"
               value={browserDriveId}
@@ -46,7 +47,7 @@ export function DriveTreeTab({ ctrl }: { ctrl: DriveTreeController }) {
                 setSelectedMap({});
                 if (drv) browseDrive(drv);
               }}
-              className={`${selectInlineCls} w-52`}
+              className={`${selectInlineCls} w-full sm:w-52`}
             >
               {drives.map((d) => (
                 <option key={d.drive_id} value={d.drive_id}>
@@ -58,7 +59,7 @@ export function DriveTreeTab({ ctrl }: { ctrl: DriveTreeController }) {
             <CloudTreeBreadcrumbs
               breadcrumbs={breadcrumbs}
               onNavigate={(b) => currentDrive && browseDrive(currentDrive, b.id, b.name)}
-              className="flex flex-wrap items-center gap-1 text-xs bg-surface-card border border-slate-200 dark:border-zinc-800 rounded-md px-3 h-8"
+              className="flex flex-wrap items-center gap-1 text-xs bg-surface-card border border-slate-200 dark:border-zinc-800 rounded-md px-3 py-1.5 min-h-[36px] max-w-full"
             />
           </div>
         }
@@ -79,7 +80,7 @@ export function DriveTreeTab({ ctrl }: { ctrl: DriveTreeController }) {
         <CloudDirTree
           variant="table"
           hideBreadcrumbs
-          scrollContainerClassName={`h-[calc(100vh-210px)] min-h-[420px] overflow-y-auto ${stickyActionScrollCls}`}
+          scrollContainerClassName={`h-[calc(100dvh-230px)] min-h-[360px] overflow-y-auto ${stickyActionScrollCls}`}
           breadcrumbs={breadcrumbs}
           onNavigateBreadcrumb={(b) => currentDrive && browseDrive(currentDrive, b.id, b.name)}
           items={treeItems}
@@ -98,7 +99,7 @@ export function DriveTreeTab({ ctrl }: { ctrl: DriveTreeController }) {
               <th scope="col" className={`${tableThCls} w-32`}>
                 大小
               </th>
-              <th scope="col" className={`${tableThCls} w-64`}>
+              <th scope="col" className={`${tableThCls} hidden md:table-cell w-64`}>
                 Node ID
               </th>
               <th scope="col" className={stickyActionThCls}>
@@ -111,14 +112,12 @@ export function DriveTreeTab({ ctrl }: { ctrl: DriveTreeController }) {
             const fullPath = currentPath === '/' ? `/${item.name}` : `${currentPath}/${item.name}`;
             return (
               <tr key={item.id} className="group/row hover:bg-slate-50 dark:hover:bg-zinc-800/60">
-                <td className={tableTdCls}>
+                <td className={`${tableTdCls} !px-1 lg:!px-4 !py-0 lg:!py-3`}>
                   {item.is_dir && (
-                    <input
-                      type="checkbox"
+                    <Checkbox
                       aria-label={`选择文件夹 ${item.name}`}
                       checked={checked}
                       onChange={() => toggleSelectFolder(item)}
-                      className="h-3.5 w-3.5 rounded border-control-border text-blue-600 cursor-pointer"
                     />
                   )}
                 </td>
@@ -127,7 +126,7 @@ export function DriveTreeTab({ ctrl }: { ctrl: DriveTreeController }) {
                     <button
                       type="button"
                       onClick={() => currentDrive && browseDrive(currentDrive, item.id, item.name)}
-                      className="inline-flex items-center gap-2 text-left cursor-pointer hover:text-blue-600 dark:hover:text-blue-400 font-medium rounded transition-colors"
+                      className="inline-flex items-center gap-2 text-left cursor-pointer hover:text-ink-success font-medium rounded transition-colors"
                     >
                       <Folder className="h-4 w-4 text-amber-500 shrink-0" aria-hidden="true" />
                       <span>{item.name}</span>
@@ -142,7 +141,11 @@ export function DriveTreeTab({ ctrl }: { ctrl: DriveTreeController }) {
                 <td className={`${tableTdCls} font-mono text-xs text-ink-muted`}>
                   {item.is_dir ? '-' : formatBytes(item.size)}
                 </td>
-                <td className={`${tableTdCls} font-mono text-xs text-ink-muted`}>{item.id}</td>
+                <td
+                  className={`${tableTdCls} hidden md:table-cell font-mono text-xs text-ink-muted`}
+                >
+                  {item.id}
+                </td>
                 <td className={stickyActionTdCls}>
                   {item.is_dir && (
                     <button

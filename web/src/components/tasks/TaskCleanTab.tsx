@@ -42,7 +42,10 @@ export function TaskCleanTab({
           />
         </div>
       </FormRow>
-      <FormRow label="删除阈值拦截" tip="单次删除超阈值时挂起，需人工确认">
+      <FormRow
+        label="删除阈值拦截"
+        tip="开启：单次删除超阈值时挂起至待办审批；关闭：默认直接全放行删除"
+      >
         <div className="pt-1">
           <Switch
             checked={editing.circuit_breaker_enabled}

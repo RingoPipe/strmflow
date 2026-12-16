@@ -4,6 +4,7 @@ import {
   DEFAULT_BRAND_ICON,
   normalizeBrandIcon,
   type BrandIconId,
+  type BrandIconTheme,
 } from '../components/shell/brandIcons';
 
 export const BRAND_ICON_STORAGE_KEY = 'strmflow_brand_icon';
@@ -20,11 +21,21 @@ function readStoredBrandIcon(): BrandIconId {
   }
 }
 
+function resolveActiveTheme(isDark?: boolean): BrandIconTheme {
+  if (typeof isDark === 'boolean') {
+    return isDark ? 'dark' : 'light';
+  }
+  if (typeof document !== 'undefined' && document.documentElement?.classList.contains('dark')) {
+    return 'dark';
+  }
+  return 'light';
+}
+
 let currentBrandIcon: BrandIconId = readStoredBrandIcon();
 
-export function syncDocumentFavicon(id: BrandIconId): void {
+export function syncDocumentFavicon(id: BrandIconId, isDark?: boolean): void {
   if (typeof document === 'undefined' || !document.head) return;
-  const href = buildBrandIconDataUri(id);
+  const href = buildBrandIconDataUri(id, resolveActiveTheme(isDark));
   let link = document.getElementById('strmflow-favicon-svg') as HTMLLinkElement | null;
   if (!link) {
     link = document.querySelector<HTMLLinkElement>('link[rel="icon"][type="image/svg+xml"]');
@@ -34,9 +45,15 @@ export function syncDocumentFavicon(id: BrandIconId): void {
     link.id = 'strmflow-favicon-svg';
     link.rel = 'icon';
     link.type = 'image/svg+xml';
+    link.setAttribute('sizes', 'any');
     document.head.appendChild(link);
   }
   link.href = href;
+  document
+    .querySelectorAll<HTMLLinkElement>(
+      'link[rel="icon"]:not(#strmflow-favicon-svg), link[rel="shortcut icon"]'
+    )
+    .forEach((stale) => stale.remove());
 }
 
 export function getBrandIcon(): BrandIconId {

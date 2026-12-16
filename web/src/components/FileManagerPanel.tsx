@@ -5,6 +5,7 @@ import { isAbortError } from '../api/client';
 import { fileManagerApi } from '../api/filemanager';
 import {
   LazyModalPresence,
+  PageHeader,
   Skeleton,
   ToggleButton,
   ToggleButtonGroup,
@@ -105,73 +106,72 @@ export const FileManagerPanel = memo(function FileManagerPanel({
   }, [loadMedia]);
 
   return (
-    <div className="space-y-4">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div>
-          <h2 className="text-base font-semibold text-slate-900 dark:text-zinc-100">文件管理</h2>
-          <p className="text-xs text-ink-muted mt-0.5">
-            统一管理本地目录、挂载目录与 Google Drive，支持右键菜单、Ctrl/Shift
-            多选、拖放传档、批量重命名与完整同步。
-          </p>
-        </div>
-
-        <div className="flex flex-wrap items-center gap-2">
-          <ToggleButtonGroup
-            ariaLabel="文件浏览布局"
-            className="inline-flex rounded-lg border border-slate-200/95 dark:border-zinc-700/90 p-0.5 surface-card shadow-card"
-          >
-            <ToggleButton
-              pressed={!dualPane}
-              onClick={() => {
-                setDualPane(false);
-                setActivePaneId('left');
-              }}
-              className={`inline-flex items-center gap-1.5 h-11 lg:h-7 px-3 rounded-md text-xs font-medium transition-all duration-150 active:scale-[0.98] ${
-                !dualPane
-                  ? 'bg-blue-600 text-white shadow-sm shadow-blue-600/20'
-                  : 'text-slate-600 dark:text-zinc-300 hover:bg-slate-100/80 dark:hover:bg-zinc-800/80'
-              }`}
+    <div className="space-y-5 min-w-0 w-full max-w-full">
+      <PageHeader
+        title="文件管理"
+        description="统一管理本地目录、挂载目录与 Google Drive，支持右键菜单、Ctrl/Shift 多选、拖放传档、批量重命名与完整同步"
+        actions={
+          <>
+            <ToggleButtonGroup
+              ariaLabel="文件浏览布局"
+              className="hidden xl:inline-flex rounded-lg border border-border-default bg-surface-subtle p-0.5"
             >
-              <PanelTop className="h-3.5 w-3.5" />
-              单栏浏览
-            </ToggleButton>
-            <ToggleButton
-              pressed={dualPane}
-              onClick={() => setDualPane(true)}
-              className={`inline-flex items-center gap-1.5 h-11 lg:h-7 px-3 rounded-md text-xs font-medium transition-all duration-150 active:scale-[0.98] ${
-                dualPane
-                  ? 'bg-blue-600 text-white shadow-sm shadow-blue-600/20'
-                  : 'text-slate-600 dark:text-zinc-300 hover:bg-slate-100/80 dark:hover:bg-zinc-800/80'
-              }`}
+              <ToggleButton
+                pressed={!dualPane}
+                onClick={() => {
+                  setDualPane(false);
+                  setActivePaneId('left');
+                }}
+                className={`inline-flex items-center gap-1.5 h-11 lg:h-7 px-3 rounded-[6px] text-xs font-medium transition-[color,background-color,box-shadow] duration-150 ${
+                  !dualPane
+                    ? 'bg-surface-card dark:bg-surface-elevated text-ink-primary shadow-card'
+                    : 'text-ink-secondary hover:text-ink-primary'
+                }`}
+              >
+                <PanelTop className="h-3.5 w-3.5" aria-hidden="true" />
+                单栏浏览
+              </ToggleButton>
+              <ToggleButton
+                pressed={dualPane}
+                onClick={() => setDualPane(true)}
+                className={`inline-flex items-center gap-1.5 h-11 lg:h-7 px-3 rounded-[6px] text-xs font-medium transition-[color,background-color,box-shadow] duration-150 ${
+                  dualPane
+                    ? 'bg-surface-card dark:bg-surface-elevated text-ink-primary shadow-card'
+                    : 'text-ink-secondary hover:text-ink-primary'
+                }`}
+              >
+                <Columns2 className="h-3.5 w-3.5" aria-hidden="true" />
+                双栏分屏
+              </ToggleButton>
+            </ToggleButtonGroup>
+
+            <button
+              type="button"
+              onClick={handleOpenAddRoot}
+              className={`${btnSecondaryCls} lg:h-8 text-xs`}
             >
-              <Columns2 className="h-3.5 w-3.5" />
-              双栏分屏
-            </ToggleButton>
-          </ToggleButtonGroup>
+              <FolderPlus className="h-3.5 w-3.5" aria-hidden="true" />
+              添加本地目录
+            </button>
 
-          <button
-            type="button"
-            onClick={handleOpenAddRoot}
-            className={`${btnSecondaryCls} lg:h-8 text-xs`}
-          >
-            <FolderPlus className="h-3.5 w-3.5" />
-            添加本地目录
-          </button>
-
-          <button
-            type="button"
-            disabled={loadingMedia}
-            onClick={() => void loadMedia()}
-            className={`${btnSecondaryCls} lg:h-8 text-xs`}
-          >
-            <RefreshCw className={`h-3.5 w-3.5 ${loadingMedia ? 'animate-spin' : ''}`} />
-            刷新介质
-          </button>
-        </div>
-      </div>
+            <button
+              type="button"
+              disabled={loadingMedia}
+              onClick={() => void loadMedia()}
+              className={`${btnSecondaryCls} lg:h-8 text-xs`}
+            >
+              <RefreshCw
+                className={`h-3.5 w-3.5 ${loadingMedia ? 'animate-spin' : ''}`}
+                aria-hidden="true"
+              />
+              刷新介质
+            </button>
+          </>
+        }
+      />
 
       {loadingMedia && media.length === 0 ? (
-        <div className="rounded-xl border border-slate-200/85 dark:border-zinc-800/90 surface-card p-5 space-y-3">
+        <div className="rounded-[14px] border border-border-default surface-card p-5 space-y-3">
           <div className="flex items-center gap-2.5">
             <Skeleton className="h-8 w-64 rounded-lg" />
             <Skeleton className="h-8 w-24 rounded-lg ml-auto" />
@@ -183,12 +183,16 @@ export const FileManagerPanel = memo(function FileManagerPanel({
           </div>
         </div>
       ) : media.length === 0 ? (
-        <div className="rounded-xl border border-slate-200/85 dark:border-zinc-800/90 surface-card p-10 text-center text-xs text-ink-muted">
+        <div className="rounded-[14px] border border-border-default surface-card p-10 text-center text-xs text-ink-muted">
           暂未检测到可用存储介质，请先添加本地目录或接入 Google Drive 网盘。
         </div>
       ) : (
         <div
-          className={dualPane ? 'grid grid-cols-1 xl:grid-cols-2 gap-4' : 'grid grid-cols-1 gap-4'}
+          className={
+            dualPane
+              ? 'grid grid-cols-1 xl:grid-cols-[minmax(0,1fr)_12px_minmax(0,1fr)] gap-y-4 xl:gap-x-2 items-stretch'
+              : 'grid grid-cols-1 gap-4'
+          }
         >
           <FilePaneView
             paneId="left"
@@ -209,6 +213,25 @@ export const FileManagerPanel = memo(function FileManagerPanel({
             onOpenAddRoot={handleOpenAddRoot}
             notify={notify}
           />
+          {dualPane && (
+            <div
+              aria-hidden="true"
+              className="hidden xl:flex items-center justify-center rounded-lg border border-border-subtle bg-surface-subtle/50"
+            >
+              <svg
+                className="w-[5px] h-[18px] text-ink-subtle/70"
+                viewBox="0 0 5 18"
+                fill="currentColor"
+              >
+                <circle cx="1.2" cy="3" r="1" />
+                <circle cx="3.8" cy="3" r="1" />
+                <circle cx="1.2" cy="9" r="1" />
+                <circle cx="3.8" cy="9" r="1" />
+                <circle cx="1.2" cy="15" r="1" />
+                <circle cx="3.8" cy="15" r="1" />
+              </svg>
+            </div>
+          )}
           {dualPane && (
             <FilePaneView
               paneId="right"

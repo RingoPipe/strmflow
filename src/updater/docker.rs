@@ -5,6 +5,12 @@ use serde_json::{json, Value};
 
 pub const DEFAULT_DOCKER_SOCKET_PATH: &str = "/var/run/docker.sock";
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DockerSelfUpdateOutcome {
+    AlreadyCurrentImage,
+    Started(String),
+}
+
 #[derive(Debug, Clone)]
 pub struct DockerRuntimeInfo {
     pub container_id: String,
@@ -855,23 +861,23 @@ mod unix_impl {
         socket_path: &str,
         runtime: &DockerRuntimeInfo,
         target_image: &str,
-    ) -> Result<String> {
-        let (msg, _) =
+    ) -> Result<DockerSelfUpdateOutcome> {
+        let (outcome, _) =
             trigger_docker_socket_self_update_tracked(socket_path, runtime, target_image).await?;
-        Ok(msg)
+        Ok(outcome)
     }
 
     pub(crate) async fn trigger_docker_socket_self_update_tracked(
         socket_path: &str,
         runtime: &DockerRuntimeInfo,
         target_image: &str,
-    ) -> Result<(String, Option<String>)> {
+    ) -> Result<(DockerSelfUpdateOutcome, Option<String>)> {
         let pulled_image_id = pull_image(socket_path, target_image).await?;
         if !pulled_image_id.is_empty()
             && pulled_image_id == runtime.current_image_id
             && target_image == runtime.current_image
         {
-            return Ok((format!("当前容器已是最新镜像 ({})", target_image), None));
+            return Ok((DockerSelfUpdateOutcome::AlreadyCurrentImage, None));
         }
 
         if let Ok((list_st, list_body)) = docker_request(
@@ -958,10 +964,10 @@ mod unix_impl {
         }
 
         Ok((
-            format!(
+            DockerSelfUpdateOutcome::Started(format!(
                 "已拉取镜像 {} 并启动热切换助手，容器即将重启更新（约 10-20 秒后自动恢复）",
                 target_image
-            ),
+            )),
             Some(helper_id),
         ))
     }
@@ -1426,7 +1432,7 @@ mod unix_impl {
         _socket_path: &str,
         _runtime: &DockerRuntimeInfo,
         _target_image: &str,
-    ) -> Result<String> {
+    ) -> Result<DockerSelfUpdateOutcome> {
         bail!("当前平台不支持 Docker Unix Socket 自更新")
     }
 
@@ -1434,7 +1440,7 @@ mod unix_impl {
         _socket_path: &str,
         _runtime: &DockerRuntimeInfo,
         _target_image: &str,
-    ) -> Result<(String, Option<String>)> {
+    ) -> Result<(DockerSelfUpdateOutcome, Option<String>)> {
         bail!("当前平台不支持 Docker Unix Socket 自更新")
     }
 

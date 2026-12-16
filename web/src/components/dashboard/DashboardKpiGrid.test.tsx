@@ -2,8 +2,8 @@ import { render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import axe from 'axe-core';
 import { describe, expect, it, vi } from 'vitest';
-import type { DashboardMediaResp } from '../../types';
-import { makeConfig, makeOverview } from '../../test/fixtures';
+import type { AccountHealthSnapshot, DashboardMediaResp, PendingApprovalBatch } from '../../types';
+import { makeConfig, makeDrive, makeOverview, makeTask } from '../../test/fixtures';
 import { DashboardKpiGrid } from './DashboardKpiGrid';
 
 const CONNECTED_MEDIA: DashboardMediaResp = {
@@ -31,7 +31,7 @@ const CONNECTED_MEDIA: DashboardMediaResp = {
 };
 
 describe('DashboardKpiGrid', () => {
-  it('renders connected Emby metrics, overview stats, navigates on card clicks, and passes axe', async () => {
+  it('renders hero metrics, all-clear attention state, navigates on clicks, and passes axe', async () => {
     const user = userEvent.setup();
     const onNavigate = vi.fn();
     const overview = makeOverview({
@@ -68,6 +68,8 @@ describe('DashboardKpiGrid', () => {
         overview={overview}
         config={config}
         mediaData={CONNECTED_MEDIA}
+        drives={[makeDrive()]}
+        tasks={[makeTask()]}
         totalSeries={42}
         totalEpisodes={1234}
         totalMovies={98}
@@ -76,15 +78,15 @@ describe('DashboardKpiGrid', () => {
       />
     );
 
+    expect(screen.getByText('运行正常')).toBeInTheDocument();
     expect(screen.getByText('1,234')).toBeInTheDocument();
     expect(screen.getByText('剧集 42 部 · 电影 98 部')).toBeInTheDocument();
     expect(screen.getByText('+14')).toBeInTheDocument();
     expect(screen.getByText('-3')).toBeInTheDocument();
     expect(screen.getByText('近期待查：新增 1 · 删除 0')).toBeInTheDocument();
-    expect(screen.getByText('2 / 4')).toBeInTheDocument();
-    expect(screen.getByText('授权账号 6 · 防抖 12s')).toBeInTheDocument();
-    expect(screen.getByText('3 / 5')).toBeInTheDocument();
-    expect(screen.getByText('联动组件 3 项（Emby 1 · Rclone 0）')).toBeInTheDocument();
+    expect(screen.getByText('防抖 12s · 授权账号 6')).toBeInTheDocument();
+    expect(screen.getByText('任务 3/5 · 联动 3 项')).toBeInTheDocument();
+    expect(screen.getByText('当前没有需要处理的事项')).toBeInTheDocument();
 
     await user.click(screen.getByRole('button', { name: /Emby 媒体库规模/ }));
     expect(onNavigate).toHaveBeenCalledWith('emby');
@@ -92,16 +94,112 @@ describe('DashboardKpiGrid', () => {
     await user.click(screen.getByRole('button', { name: /今日媒体变更/ }));
     expect(onNavigate).toHaveBeenCalledWith('records');
 
-    await user.click(screen.getByRole('button', { name: /实时推送与网盘/ }));
-    expect(onNavigate).toHaveBeenCalledWith('drives');
-
-    await user.click(screen.getByRole('button', { name: /同步任务与联动/ }));
+    await user.click(screen.getByRole('button', { name: /Push 通道与同步任务/ }));
     expect(onNavigate).toHaveBeenCalledWith('tasks');
 
     const results = await axe.run(container, {
       rules: { 'color-contrast': { enabled: false } },
     });
     expect(results.violations).toEqual([]);
+  });
+
+  it('surfaces real attention items for approvals, unhealthy accounts, failed tasks, offline Emby, and empty drives', async () => {
+    const user = userEvent.setup();
+    const onNavigate = vi.fn();
+    const onOpenApprovalsModal = vi.fn();
+
+    const approvals: PendingApprovalBatch[] = [
+      {
+        id: 'batch-1',
+        task_id: 't1',
+        task_name: 'Anime',
+        created_at: '2026-05-01T10:00:00Z',
+        reason: 'circuit_breaker',
+        delete_strm_paths: ['/Anime/a.strm'],
+        delete_folder_paths: [],
+      },
+    ];
+    const accountHealth: AccountHealthSnapshot[] = [
+      {
+        account_id: 'a1',
+        status: 'dead',
+        inflight: 0,
+        total_requests: 10,
+        total_errors: 5,
+        avg_latency_ms: 100,
+        consecutive_failures: 5,
+        cooldown_remaining_secs: 0,
+        denied_drives: [],
+      },
+      {
+        account_id: 'a2',
+        status: 'cooling',
+        inflight: 0,
+        total_requests: 10,
+        total_errors: 2,
+        avg_latency_ms: 100,
+        consecutive_failures: 1,
+        cooldown_remaining_secs: 30,
+        denied_drives: [],
+      },
+    ];
+
+    const config = makeConfig({
+      emby_servers: [
+        {
+          id: 'e1',
+          name: 'Emby 1',
+          enabled: true,
+          host: 'http://emby:8096',
+          public_host: '',
+          api_key: 'key',
+          time_delay: 0,
+          refresh_on_strm: true,
+          refresh_on_metadata: true,
+          refresh_on_wash: true,
+          path_mappings: [],
+        },
+      ],
+    });
+
+    render(
+      <DashboardKpiGrid
+        overview={makeOverview({ total_drives: 0 })}
+        config={config}
+        mediaData={{ ...CONNECTED_MEDIA, emby_connected: false }}
+        drives={[]}
+        tasks={[makeTask({ enabled: true, last_status: '同步失败: timeout' })]}
+        approvals={approvals}
+        accountHealth={accountHealth}
+        totalSeries={0}
+        totalEpisodes={0}
+        totalMovies={0}
+        activeIntegrations={1}
+        onNavigate={onNavigate}
+        onOpenApprovalsModal={onOpenApprovalsModal}
+      />
+    );
+
+    expect(screen.getByText('存在异常需处理')).toBeInTheDocument();
+    expect(screen.getByText('6 项')).toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: /防炸库熔断审批/ }));
+    expect(onOpenApprovalsModal).toHaveBeenCalledTimes(1);
+
+    await user.click(screen.getByRole('button', { name: /Google 账号授权异常/ }));
+    expect(onNavigate).toHaveBeenCalledWith('accounts');
+
+    await user.click(screen.getByRole('button', { name: /账号触发限流冷却/ }));
+    expect(onNavigate).toHaveBeenCalledWith('accounts');
+
+    await user.click(screen.getByRole('button', { name: /同步任务执行异常/ }));
+    expect(onNavigate).toHaveBeenCalledWith('tasks');
+
+    await user.click(screen.getByRole('button', { name: /Emby 服务器未连通/ }));
+    expect(onNavigate).toHaveBeenCalledWith('emby');
+
+    await user.click(screen.getByRole('button', { name: /尚未配置云盘目录树/ }));
+    expect(onNavigate).toHaveBeenCalledWith('drives');
   });
 
   it('renders fallback placeholders when Emby is disconnected and overview/mediaData are null', () => {
@@ -122,7 +220,7 @@ describe('DashboardKpiGrid', () => {
     expect(screen.getByText('暂未接入 Emby 服务器')).toBeInTheDocument();
     expect(screen.getByText('+0')).toBeInTheDocument();
     expect(screen.getByText('-0')).toBeInTheDocument();
-    expect(screen.getAllByText('0 / 0')).toHaveLength(2);
+    expect(screen.getByText('任务 0/0 · 联动 0 项')).toBeInTheDocument();
   });
 
   it('renders shimmer metric skeletons when loadingMedia or loadingOverview is true with null data', async () => {
@@ -142,12 +240,11 @@ describe('DashboardKpiGrid', () => {
     );
 
     const statuses = screen.getAllByRole('status');
-    expect(statuses).toHaveLength(4);
+    expect(statuses).toHaveLength(3);
     statuses.forEach((el) => expect(el).toHaveAttribute('aria-busy', 'true'));
     expect(screen.queryByText('暂未接入 Emby 服务器')).not.toBeInTheDocument();
     expect(screen.queryByText('+0')).not.toBeInTheDocument();
-    expect(screen.queryByText('0 / 0')).not.toBeInTheDocument();
-    expect(container.querySelectorAll('.skeleton-shimmer').length).toBeGreaterThanOrEqual(8);
+    expect(container.querySelectorAll('.skeleton-shimmer').length).toBeGreaterThanOrEqual(6);
 
     const results = await axe.run(container, {
       rules: { 'color-contrast': { enabled: false } },

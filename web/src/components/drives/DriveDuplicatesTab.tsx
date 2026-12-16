@@ -107,7 +107,7 @@ export function DriveDuplicatesTab({ ctrl }: { ctrl: DriveTreeController }) {
           <button
             type="button"
             onClick={() => setDupFilter('dir_duplicate')}
-            className="text-left rounded-lg border border-slate-200 dark:border-zinc-800 bg-surface-card px-3 py-2 hover:border-blue-400 transition-colors"
+            className="text-left rounded-lg border border-border-subtle bg-surface-card px-3 py-2 hover:border-border-strong transition-colors"
           >
             <div className="text-[11px] text-ink-muted">同名目录（优先合并）</div>
             <div className="mt-0.5 font-mono text-lg font-semibold text-ink-info">

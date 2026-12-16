@@ -496,21 +496,19 @@ impl UpdateManager {
                     .target_image
                     .clone()
                     .unwrap_or_else(|| runtime.current_image.clone());
-                let (msg, helper_id) = docker::trigger_docker_socket_self_update_tracked(
+                let (outcome, helper_id) = docker::trigger_docker_socket_self_update_tracked(
                     &self.docker_socket_path,
                     &runtime,
                     &target_image,
                 )
                 .await?;
-                let will_restart = helper_id.is_some() && !msg.contains("已是最新镜像");
                 Ok((
-                    UpdateApplyResult {
-                        started: true,
-                        will_restart,
-                        capability: UpdateCapability::DockerSocket,
-                        target_version: latest.latest_version,
-                        message: msg,
-                    },
+                    build_docker_socket_apply_result(
+                        outcome,
+                        latest.latest_version,
+                        latest.has_update,
+                        &target_image,
+                    ),
                     helper_id,
                 ))
             }
@@ -913,6 +911,40 @@ pub fn pinned_tag_warning_for_image(
         ));
     }
     None
+}
+
+pub(crate) fn build_docker_socket_apply_result(
+    outcome: docker::DockerSelfUpdateOutcome,
+    latest_version: String,
+    has_update: bool,
+    target_image: &str,
+) -> UpdateApplyResult {
+    match outcome {
+        docker::DockerSelfUpdateOutcome::AlreadyCurrentImage => {
+            let message = if has_update {
+                format!(
+                    "已检测到新版本 {}，但远端镜像 ({}) 与当前容器一致；CI 镜像可能仍在构建发布中，请 3–5 分钟后重试",
+                    latest_version, target_image
+                )
+            } else {
+                format!("当前容器已是最新镜像 ({})", target_image)
+            };
+            UpdateApplyResult {
+                started: false,
+                will_restart: false,
+                capability: UpdateCapability::DockerSocket,
+                target_version: latest_version,
+                message,
+            }
+        }
+        docker::DockerSelfUpdateOutcome::Started(message) => UpdateApplyResult {
+            started: true,
+            will_restart: true,
+            capability: UpdateCapability::DockerSocket,
+            target_version: latest_version,
+            message,
+        },
+    }
 }
 
 #[cfg(test)]
