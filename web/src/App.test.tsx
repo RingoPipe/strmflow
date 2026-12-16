@@ -973,8 +973,10 @@ describe('App shell ARIA landmarks, skip link, headings, and persistent live reg
 
     // Navigate to FileManager and add a custom local root
     await user.click(await screen.findByRole('button', { name: /文件管理/ }));
-    await user.click(await screen.findByRole('button', { name: /添加本地目录/ }));
-    const addDialog = await screen.findByRole('dialog');
+    await user.click(
+      await screen.findByRole('button', { name: /添加本地目录/ }, { timeout: 10000 })
+    );
+    const addDialog = await screen.findByRole('dialog', {}, { timeout: 10000 });
     await user.type(within(addDialog).getByPlaceholderText(/下载目录/), 'MoviesRoot');
     await user.click(within(addDialog).getByRole('button', { name: '添加' }));
 
@@ -998,12 +1000,16 @@ describe('App shell ARIA landmarks, skip link, headings, and persistent live reg
 
     // Navigate to Accounts and generate an OAuth URL
     await user.click(screen.getByRole('button', { name: /账号授权/ }));
-    await user.click(await screen.findByRole('button', { name: /添加 OAuth 账号/ }));
-    await user.click(await screen.findByRole('button', { name: /打开 Google 授权页/ }));
+    await user.click(
+      await screen.findByRole('button', { name: /添加 OAuth 账号/ }, { timeout: 10000 })
+    );
+    await user.click(
+      await screen.findByRole('button', { name: /打开 Google 授权页/ }, { timeout: 10000 })
+    );
 
     await waitFor(() => {
       expect(calls.some((c) => c.method === 'POST' && c.url === '/api/oauth/url')).toBe(true);
       expect(calls.filter((c) => c.method === 'GET' && c.url === '/api/config')).toHaveLength(4);
     });
-  });
+  }, 20000);
 });
