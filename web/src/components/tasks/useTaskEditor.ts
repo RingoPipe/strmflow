@@ -338,11 +338,7 @@ export function useTaskEditor({
   };
 
   const openEditTask = (t: SyncTask) => {
-    const cloned = structuredClone(t);
-    if (!cloned.folder_mappings || cloned.folder_mappings.length === 0) {
-      cloned.folder_mappings = getEffectiveMappings(cloned);
-    }
-    openDraft(cloned);
+    openDraft(structuredClone(t));
   };
 
   const openCloneTask = (t: SyncTask) => {

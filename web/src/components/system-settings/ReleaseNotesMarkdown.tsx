@@ -1,4 +1,5 @@
 import type { ReactNode } from 'react';
+import { ScrollableRegion } from '../UiPrimitives';
 
 function renderInlineMarkdown(text: string): ReactNode[] {
   const nodes: ReactNode[] = [];
@@ -77,12 +78,15 @@ export function ReleaseNotesMarkdown({ markdown }: { markdown: string }) {
       }
       if (i < lines.length) i += 1;
       blocks.push(
-        <pre
+        <ScrollableRegion
           key={`pre-${blockKey++}`}
-          className="overflow-x-auto rounded bg-slate-900/90 dark:bg-surface-canvas p-2 font-mono text-[11px] text-slate-100 leading-relaxed"
+          as="pre"
+          role="group"
+          label="版本更新代码块"
+          className="overflow-x-auto rounded border border-border-subtle bg-surface-terminal p-2 font-mono text-[11px] text-ink-primary leading-relaxed"
         >
           <code>{codeLines.join('\n')}</code>
-        </pre>
+        </ScrollableRegion>
       );
       continue;
     }
@@ -143,8 +147,11 @@ export function ReleaseNotesMarkdown({ markdown }: { markdown: string }) {
   }
 
   return (
-    <div className="max-h-52 overflow-y-auto rounded bg-slate-50 dark:bg-surface-canvas/60 p-3 space-y-2 break-words">
+    <ScrollableRegion
+      label="版本更新说明"
+      className="max-h-52 overflow-y-auto rounded bg-slate-50 dark:bg-surface-canvas/60 p-3 space-y-2 break-words"
+    >
       {blocks}
-    </div>
+    </ScrollableRegion>
   );
 }

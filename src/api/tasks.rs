@@ -31,27 +31,43 @@ async fn list_tasks(State(st): State<ApiState>) -> ApiResult<Vec<SyncTask>> {
     Ok(Json(st.coord.db.list_tasks().await.map_err(internal_err)?))
 }
 
+fn normalize_task_mount_paths(task: &mut SyncTask) {
+    task.local_mount_root = task.local_mount_root.trim().to_string();
+    for mapping in &mut task.folder_mappings {
+        mapping.local_mount_path = mapping.local_mount_path.trim().to_string();
+    }
+}
+
 async fn validate_task_local_roots(
     st: &ApiState,
     task: &SyncTask,
 ) -> Result<(), (StatusCode, Json<serde_json::Value>)> {
-    let mut paths_to_validate: Vec<String> = Vec::new();
+    let mut paths_to_validate: Vec<(String, String)> = Vec::new();
     if !task.strm_output_dir.trim().is_empty() {
-        paths_to_validate.push(task.strm_output_dir.clone());
+        paths_to_validate.push(("strm_output_dir".to_string(), task.strm_output_dir.clone()));
     }
     if !task.local_mount_root.trim().is_empty() {
-        paths_to_validate.push(task.local_mount_root.clone());
+        paths_to_validate.push((
+            "local_mount_root".to_string(),
+            task.local_mount_root.clone(),
+        ));
     }
-    for m in &task.folder_mappings {
+    for (idx, m) in task.folder_mappings.iter().enumerate() {
         let sub = m.strm_sub_dir.trim();
         if !sub.is_empty()
             && (Path::new(sub).is_absolute() || Path::new(sub).has_root() || sub.contains(':'))
         {
-            paths_to_validate.push(sub.to_string());
+            paths_to_validate.push((
+                format!("folder_mappings[{}].strm_sub_dir", idx),
+                sub.to_string(),
+            ));
         }
         let mount_path = m.local_mount_path.trim();
         if !mount_path.is_empty() {
-            paths_to_validate.push(mount_path.to_string());
+            paths_to_validate.push((
+                format!("folder_mappings[{}].local_mount_path", idx),
+                mount_path.to_string(),
+            ));
         }
     }
     if paths_to_validate.is_empty() {
@@ -69,8 +85,9 @@ async fn validate_task_local_roots(
         })?;
         match tokio::task::spawn_blocking(move || -> anyhow::Result<()> {
             let _permit = fs_permit;
-            for path in &paths_to_validate {
-                filemanager::validate_configured_local_root(&coord_bg, path, false)?;
+            for (field, path) in &paths_to_validate {
+                filemanager::validate_configured_local_root(&coord_bg, path, false)
+                    .map_err(|err| anyhow::anyhow!("{} ({})", err, field))?;
             }
             Ok(())
         })
@@ -100,6 +117,7 @@ async fn create_task(
     State(st): State<ApiState>,
     Json(mut task): Json<SyncTask>,
 ) -> ApiResult<SyncTask> {
+    normalize_task_mount_paths(&mut task);
     validate_sync_task(&task).map_err(|msg| err_resp(StatusCode::BAD_REQUEST, msg))?;
     validate_task_local_roots(&st, &task).await?;
     if task.id.trim().is_empty() {
@@ -116,6 +134,7 @@ async fn update_task(
     AxumPath(id): AxumPath<String>,
     Json(mut task): Json<SyncTask>,
 ) -> ApiResult<SyncTask> {
+    normalize_task_mount_paths(&mut task);
     validate_sync_task(&task).map_err(|msg| err_resp(StatusCode::BAD_REQUEST, msg))?;
     validate_task_local_roots(&st, &task).await?;
     task.id = id;

@@ -92,6 +92,42 @@ fn test_multi_folder_mapping_roots_and_mount_derivation() {
         SyncCoordinator::resolve_mapping_mount_root(&task, "pilipili2", &m),
         "/mnt/rclone/pilipili2/2026新番"
     );
+
+    // Whitespace-only local_mount_path falls back to task.local_mount_root on Unix and Windows
+    let whitespace_override = TaskFolderMapping {
+        local_mount_path: "   ".into(),
+        ..m.clone()
+    };
+    assert_eq!(
+        SyncCoordinator::resolve_mapping_mount_root(&task, "pilipili2", &whitespace_override),
+        "/mnt/rclone/pilipili2/2026新番"
+    );
+
+    let mut win_task = task.clone();
+    win_task.local_mount_root = r"D:\Rclone\pilipili2\".into();
+    assert_eq!(
+        SyncCoordinator::resolve_mapping_mount_root(&win_task, "pilipili2", &whitespace_override),
+        r"D:\Rclone\pilipili2\2026新番"
+    );
+
+    // Explicit per-mapping local_mount_path overrides task.local_mount_root
+    let explicit_unix = TaskFolderMapping {
+        local_mount_path: " /mnt/custom/anime ".into(),
+        ..m.clone()
+    };
+    assert_eq!(
+        SyncCoordinator::resolve_mapping_mount_root(&task, "pilipili2", &explicit_unix),
+        "/mnt/custom/anime"
+    );
+
+    let explicit_win = TaskFolderMapping {
+        local_mount_path: r"E:\Mounts\Anime".into(),
+        ..m
+    };
+    assert_eq!(
+        SyncCoordinator::resolve_mapping_mount_root(&win_task, "pilipili2", &explicit_win),
+        r"E:\Mounts\Anime"
+    );
 }
 
 #[test]
