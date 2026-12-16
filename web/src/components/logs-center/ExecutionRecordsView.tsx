@@ -13,8 +13,9 @@ import {
   UnderlineTabs,
   btnSecondaryCls,
 } from '../UiPrimitives';
+import { createRetryableLazy } from '../shell/retryableLazy';
+import { LazyModalSlot } from '../ui/LazyModalSlot';
 import { ExecutionBatchesTab } from './ExecutionBatchesTab';
-import { ExecutionDetailModal } from './ExecutionDetailModal';
 import { ExecutionSummaryCards } from './ExecutionSummaryCards';
 import { MediaActivitiesTab } from './MediaActivitiesTab';
 import {
@@ -29,6 +30,10 @@ import type {
   MediaKindFilter,
   RecordTabKey,
 } from './logsCenterTypes';
+
+const executionDetailModalLoader = createRetryableLazy(() =>
+  import('./ExecutionDetailModal').then((m) => ({ default: m.ExecutionDetailModal }))
+);
 
 export function ExecutionRecordsView({ notify }: { notify: LogsNotifyFn }) {
   const [recordTab, setRecordTab] = useState<RecordTabKey>('batches');
@@ -278,7 +283,20 @@ export function ExecutionRecordsView({ notify }: { notify: LogsNotifyFn }) {
 
       <LazyModalPresence data={detail}>
         {(activeDetail, open) => (
-          <ExecutionDetailModal open={open} detail={activeDetail} onClose={() => setDetail(null)} />
+          <LazyModalSlot
+            loader={executionDetailModalLoader}
+            open={open}
+            label="执行明细"
+            contextDescription="当前执行记录筛选状态已保留"
+            onClose={() => setDetail(null)}
+            render={(ExecutionDetailModal) => (
+              <ExecutionDetailModal
+                open={open}
+                detail={activeDetail}
+                onClose={() => setDetail(null)}
+              />
+            )}
+          />
         )}
       </LazyModalPresence>
     </div>

@@ -17,10 +17,10 @@ vi.mock('./components/workflows', () => ({
   },
 }));
 
-vi.mock('./components/LogsCenterPanel', () => ({
-  LogsCenterPanel: function MockLogsCenterPanel({ mode }: { mode: string }) {
+vi.mock('./components/logs-center/LiveLogsView', () => ({
+  LiveLogsView: function MockLiveLogsView() {
     renderCounts.logs += 1;
-    return <div data-testid="mock-logs-panel">Logs Mock ({mode})</div>;
+    return <div data-testid="mock-logs-panel">Logs Mock</div>;
   },
 }));
 

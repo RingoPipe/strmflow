@@ -9,7 +9,9 @@ import type {
   TaskFolderMapping,
 } from '../types';
 import {
+  LazyModalPresence,
   PageHeader,
+  Skeleton,
   TabPanel,
   UnderlineTabs,
   btnPrimaryCls,
@@ -18,14 +20,39 @@ import {
 import type { AppDomainKey } from '../hooks/useAppDomains';
 import { useActiveJobsState } from '../stores/activeJobsStore';
 import { useSubPageTitle } from '../stores/pageTitleStore';
-import { AddDriveModal } from './drives/AddDriveModal';
-import { DriveDedupeModal } from './drives/DriveDedupeModal';
-import { DriveDuplicatesTab } from './drives/DriveDuplicatesTab';
 import { DrivesListTab } from './drives/DrivesListTab';
-import { DriveTreeTab } from './drives/DriveTreeTab';
-import { EditDriveModal } from './drives/EditDriveModal';
-import { ImportBenchDbModal } from './drives/ImportBenchDbModal';
 import { useDriveTree } from './drives/useDriveTree';
+import { createRetryableLazy } from './shell/retryableLazy';
+import { LazyChunkBoundary } from './ui/LazyChunkBoundary';
+import { LazyModalSlot } from './ui/LazyModalSlot';
+
+const driveTreeTabLoader = createRetryableLazy(() =>
+  import('./drives/DriveTreeTab').then((m) => ({ default: m.DriveTreeTab }))
+);
+const driveDuplicatesTabLoader = createRetryableLazy(() =>
+  import('./drives/DriveDuplicatesTab').then((m) => ({ default: m.DriveDuplicatesTab }))
+);
+const addDriveModalLoader = createRetryableLazy(() =>
+  import('./drives/AddDriveModal').then((m) => ({ default: m.AddDriveModal }))
+);
+const importBenchDbModalLoader = createRetryableLazy(() =>
+  import('./drives/ImportBenchDbModal').then((m) => ({ default: m.ImportBenchDbModal }))
+);
+const editDriveModalLoader = createRetryableLazy(() =>
+  import('./drives/EditDriveModal').then((m) => ({ default: m.EditDriveModal }))
+);
+const driveDedupeModalLoader = createRetryableLazy(() =>
+  import('./drives/DriveDedupeModal').then((m) => ({ default: m.DriveDedupeModal }))
+);
+
+function TabLoadingFallback() {
+  return (
+    <div className="space-y-3 py-4" role="status" aria-busy="true" aria-label="加载中">
+      <Skeleton className="h-9 w-64" />
+      <Skeleton className="h-36 w-full" />
+    </div>
+  );
+}
 
 export function DrivesPanel({
   drives,
@@ -133,14 +160,77 @@ export function DrivesPanel({
         labelledBy={`${tabsPrefix}-tab-${ctrl.subTab}`}
       >
         {ctrl.subTab === 'list' && <DrivesListTab ctrl={ctrl} />}
-        {ctrl.subTab === 'tree' && <DriveTreeTab ctrl={ctrl} />}
-        {ctrl.subTab === 'duplicates' && <DriveDuplicatesTab ctrl={ctrl} />}
+        {ctrl.subTab === 'tree' && (
+          <LazyChunkBoundary
+            loader={driveTreeTabLoader}
+            label="目录树浏览与选目录"
+            fallback={<TabLoadingFallback />}
+            resetKey={ctrl.subTab}
+            render={(DriveTreeTab) => <DriveTreeTab ctrl={ctrl} />}
+          />
+        )}
+        {ctrl.subTab === 'duplicates' && (
+          <LazyChunkBoundary
+            loader={driveDuplicatesTabLoader}
+            label="重名检测与整合"
+            fallback={<TabLoadingFallback />}
+            resetKey={ctrl.subTab}
+            render={(DriveDuplicatesTab) => <DriveDuplicatesTab ctrl={ctrl} />}
+          />
+        )}
       </TabPanel>
 
-      <AddDriveModal ctrl={ctrl} />
-      <ImportBenchDbModal ctrl={ctrl} />
-      <EditDriveModal ctrl={ctrl} />
-      <DriveDedupeModal ctrl={ctrl} />
+      <LazyModalPresence open={ctrl.showAddModal}>
+        {(open) => (
+          <LazyModalSlot
+            loader={addDriveModalLoader}
+            open={open}
+            label="手动添加网盘"
+            contextDescription="当前网盘列表状态已保留"
+            onClose={ctrl.closeAddDriveModal}
+            render={(AddDriveModal) => <AddDriveModal ctrl={ctrl} />}
+          />
+        )}
+      </LazyModalPresence>
+
+      <LazyModalPresence open={ctrl.showImportModal}>
+        {(open) => (
+          <LazyModalSlot
+            loader={importBenchDbModalLoader}
+            open={open}
+            label="导入快照"
+            contextDescription="当前网盘列表状态已保留"
+            onClose={ctrl.closeImportBenchDbModal}
+            render={(ImportBenchDbModal) => <ImportBenchDbModal ctrl={ctrl} />}
+          />
+        )}
+      </LazyModalPresence>
+
+      <LazyModalPresence data={ctrl.editDrive}>
+        {(_activeDrive, open) => (
+          <LazyModalSlot
+            loader={editDriveModalLoader}
+            open={open}
+            label="编辑网盘"
+            contextDescription="当前网盘列表状态已保留"
+            onClose={() => !ctrl.savingEdit && ctrl.setEditDrive(null)}
+            render={(EditDriveModal) => <EditDriveModal ctrl={ctrl} />}
+          />
+        )}
+      </LazyModalPresence>
+
+      <LazyModalPresence open={ctrl.showDedupeModal}>
+        {(open) => (
+          <LazyModalSlot
+            loader={driveDedupeModalLoader}
+            open={open}
+            label="一键整合"
+            contextDescription="当前重名检测结果已保留"
+            onClose={() => ctrl.setShowDedupeModal(false)}
+            render={(DriveDedupeModal) => <DriveDedupeModal ctrl={ctrl} />}
+          />
+        )}
+      </LazyModalPresence>
     </div>
   );
 }
