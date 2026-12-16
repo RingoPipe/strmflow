@@ -169,14 +169,14 @@ class LocalModalErrorBoundary extends React.Component<
       >
         <div role="alert" className="space-y-4">
           <div className="flex items-start gap-3.5">
-            <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg border border-red-100 dark:border-red-900/50 bg-red-50 dark:bg-red-950/60 text-red-600 dark:text-red-400">
+            <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg border border-border-danger/60 bg-surface-danger text-ink-danger">
               <AlertTriangle className="h-5 w-5" aria-hidden="true" />
             </div>
             <p className="pt-0.5 text-[13.5px] leading-relaxed text-slate-800 dark:text-zinc-200">
               该窗口模块加载失败，{this.props.contextDescription}。
             </p>
           </div>
-          <div className="rounded-lg border border-red-200/70 dark:border-red-900/50 bg-red-50/70 dark:bg-red-950/35 px-3.5 py-2.5 font-mono text-xs leading-relaxed text-red-700 dark:text-red-300 break-words">
+          <div className="rounded-lg border border-border-danger/70 bg-surface-danger/70 px-3.5 py-2.5 font-mono text-xs leading-relaxed text-ink-danger break-words">
             {this.state.errorMessage}
           </div>
         </div>

@@ -52,7 +52,7 @@ const SidebarVersionBadge = memo(function SidebarVersionBadge({
           ? `发现新版本 ${status.latest.latest_version}，点击前往版本与系统更新`
           : '查看版本与系统更新'
       }
-      className="relative inline-flex items-center gap-1.5 rounded-md bg-black/[0.045] dark:bg-white/[0.06] px-1.5 py-0.5 font-mono text-[11px] leading-tight text-ink-muted hover:bg-black/[0.08] dark:hover:bg-white/[0.1] hover:text-ink-primary transition-colors"
+      className="relative inline-flex items-center gap-1.5 rounded-md bg-black/[0.045] dark:bg-white/[0.06] px-1.5 py-0.5 font-mono text-[11px] leading-tight text-ink-secondary hover:bg-black/[0.08] dark:hover:bg-white/[0.1] hover:text-ink-primary transition-colors"
     >
       <span>{versionLabel}</span>
       {hasUpdate && (
@@ -203,7 +203,7 @@ const SidebarBody = memo(function SidebarBody({
             <div key={grp.group} role="group" aria-labelledby={groupLabelId}>
               <div
                 id={groupLabelId}
-                className="px-2.5 mb-1.5 text-[11px] font-medium tracking-wide text-ink-muted/85"
+                className="px-2.5 mb-1.5 text-[11px] font-medium tracking-wide text-ink-muted"
               >
                 {grp.group}
               </div>
@@ -395,7 +395,7 @@ export const AppNavigation = memo(function AppNavigation({
 
       <Dialog.Root open={mobileNavOpen} onOpenChange={onMobileNavOpenChange}>
         <Dialog.Portal>
-          <Dialog.Overlay className="fixed inset-0 z-50 bg-slate-950/45 dark:bg-black/65 backdrop-blur-[2px] lg:hidden data-[state=open]:animate-modal-overlay-in data-[state=closed]:animate-modal-overlay-out" />
+          <Dialog.Overlay className="fixed inset-0 z-50 bg-surface-scrim/45 dark:bg-surface-scrim/65 backdrop-blur-[2px] lg:hidden data-[state=open]:animate-modal-overlay-in data-[state=closed]:animate-modal-overlay-out" />
           <Dialog.Content
             id="mobile-nav-drawer"
             aria-modal="true"

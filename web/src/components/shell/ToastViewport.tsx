@@ -77,9 +77,9 @@ function ToastItem({ toast }: { toast: ToastMsg }) {
         toast.closing ? 'animate-toast-out' : 'animate-toast-in'
       } ${
         toast.type === 'error'
-          ? 'bg-red-50/95 dark:bg-red-950/90 border-red-200/90 dark:border-red-800/80 text-red-700 dark:text-red-200'
+          ? 'bg-surface-danger/95 border-border-danger text-ink-danger'
           : toast.type === 'success'
-            ? 'bg-emerald-50/95 dark:bg-emerald-950/90 border-emerald-200/90 dark:border-emerald-800/80 text-emerald-700 dark:text-emerald-200'
+            ? 'bg-surface-success/95 border-border-success text-ink-success'
             : 'bg-surface-elevated/95 border-slate-200/90 dark:border-zinc-700/90 text-slate-800 dark:text-zinc-100'
       }`}
     >

@@ -109,7 +109,7 @@ export function GcpApiEnableCard({
     <div
       className={`rounded-lg border px-3.5 py-2.5 text-xs ${
         mode === 'error'
-          ? 'border-amber-300 dark:border-amber-700/80 bg-amber-50/75 dark:bg-amber-950/30 text-amber-900 dark:text-amber-100'
+          ? 'border-border-warning bg-surface-warning/80 text-ink-warning'
           : 'border-slate-200 dark:border-zinc-800 bg-surface-card text-slate-700 dark:text-zinc-200'
       }`}
     >
@@ -170,7 +170,7 @@ export function GcpApiEnableCard({
                   rel="noreferrer"
                   className={`group flex items-center justify-between gap-2 rounded-md border px-2.5 py-2 transition-colors ${
                     isFailed
-                      ? 'border-red-300 dark:border-red-700 bg-red-50/90 dark:bg-red-950/50 hover:bg-red-100/80 dark:hover:bg-red-950/70'
+                      ? 'border-border-danger bg-surface-danger hover:bg-surface-danger-hover'
                       : 'border-border-default bg-surface-subtle/50 hover:border-border-strong'
                   }`}
                 >

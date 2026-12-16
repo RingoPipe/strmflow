@@ -121,7 +121,7 @@ export function AuditResultsTable({
                     {it.bound_drives.map((bd) => (
                       <span
                         key={bd}
-                        className="rounded bg-amber-100 dark:bg-amber-950/60 px-1.5 py-0.5 text-[10px] font-medium text-amber-800 dark:text-amber-300"
+                        className="rounded bg-surface-warning px-1.5 py-0.5 text-[10px] font-medium text-ink-warning"
                       >
                         绑定：{bd}
                       </span>

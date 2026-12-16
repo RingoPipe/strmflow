@@ -87,10 +87,10 @@ describe('useTheme', () => {
     const { result } = renderHook(() => useTheme());
 
     expect(result.current.dark).toBe(true);
-    expect(result.current.theme).toBe('carbon-dark');
+    expect(result.current.theme).toBe('soft-graphite');
     expect(document.documentElement.classList.contains('dark')).toBe(true);
-    expect(document.documentElement.getAttribute('data-theme')).toBe('carbon-dark');
-    expect(themeColorMeta.getAttribute('content')).toBe('#0a0a0c');
+    expect(document.documentElement.getAttribute('data-theme')).toBe('soft-graphite');
+    expect(themeColorMeta.getAttribute('content')).toBe('#131417');
 
     act(() => {
       result.current.toggleDark();
@@ -144,6 +144,7 @@ describe('useTheme', () => {
       broadcastThemeChange('carbon-dark');
     });
     expect(result.current.theme).toBe('carbon-dark');
+    expect(themeColorMeta.getAttribute('content')).toBe('#0f1013');
   });
 
   it('defaults to dark OS preference when localStorage is empty without writing to storage', () => {
@@ -151,9 +152,9 @@ describe('useTheme', () => {
     const { result } = renderHook(() => useTheme());
 
     expect(result.current.dark).toBe(true);
-    expect(result.current.theme).toBe('carbon-dark');
+    expect(result.current.theme).toBe('soft-graphite');
     expect(document.documentElement.classList.contains('dark')).toBe(true);
-    expect(themeColorMeta.getAttribute('content')).toBe('#0a0a0c');
+    expect(themeColorMeta.getAttribute('content')).toBe('#131417');
     expect(localStorage.getItem('strmflow_theme')).toBeNull();
   });
 
@@ -190,7 +191,7 @@ describe('useTheme', () => {
     });
     expect(result.current.dark).toBe(true);
     expect(document.documentElement.classList.contains('dark')).toBe(true);
-    expect(themeColorMeta.getAttribute('content')).toBe('#0a0a0c');
+    expect(themeColorMeta.getAttribute('content')).toBe('#131417');
     expect(localStorage.getItem('strmflow_theme')).toBeNull();
 
     act(() => {
@@ -204,7 +205,7 @@ describe('useTheme', () => {
       result.current.toggleDark();
     });
     expect(result.current.dark).toBe(true);
-    expect(localStorage.getItem('strmflow_theme')).toBe('carbon-dark');
+    expect(localStorage.getItem('strmflow_theme')).toBe('soft-graphite');
 
     act(() => {
       media.dispatchChange(false);
@@ -224,7 +225,7 @@ describe('useTheme', () => {
       result.current.setDark(true);
     });
     expect(result.current.dark).toBe(true);
-    expect(localStorage.getItem('strmflow_theme')).toBe('carbon-dark');
+    expect(localStorage.getItem('strmflow_theme')).toBe('soft-graphite');
   });
 
   it('falls back safely when localStorage and matchMedia are unavailable or throw', () => {

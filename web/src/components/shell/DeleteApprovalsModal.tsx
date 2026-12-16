@@ -291,6 +291,7 @@ export const DeleteApprovalsModal = memo(function DeleteApprovalsModal({
             const allPaths = [
               ...b.delete_folder_paths.map((p) => `[目录] ${p}`),
               ...b.delete_strm_paths.map((p) => `[STRM] ${p}`),
+              ...(b.delete_meta_paths ?? []).map((p) => `[元数据] ${p}`),
             ];
             return (
               <div
@@ -321,7 +322,13 @@ export const DeleteApprovalsModal = memo(function DeleteApprovalsModal({
                         setApprovalBusyId(b.id);
                         try {
                           const rep = await tasksApi.approveBatch(b.id);
-                          notify('success', `已放行删除 ${rep.strm_deleted} 个 STRM`);
+                          const metaDeleted = rep.meta_deleted_or_gc ?? 0;
+                          notify(
+                            'success',
+                            metaDeleted > 0
+                              ? `已放行删除 ${rep.strm_deleted} 个 STRM、${metaDeleted} 个元数据`
+                              : `已放行删除 ${rep.strm_deleted} 个 STRM`
+                          );
                           await onRefreshApprovals();
                         } catch (e: unknown) {
                           notify('error', getErrorMessage(e));
