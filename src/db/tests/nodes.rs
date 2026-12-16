@@ -975,6 +975,71 @@ fn test_recursive_subtree_ctes_terminate_on_cycles_and_self_parent() {
 }
 
 #[test]
+fn test_delete_node_subtree_counts_and_deletes_mixed_active_and_trashed_nodes() {
+    let tmp = TempDir::new().unwrap();
+    let db = Database::open(&tmp.path().join("subtree_mixed_trashed.db"))
+        .unwrap()
+        .blocking();
+    let drive = sample_drive("drv_mix", "MixedDrive");
+    db.upsert_drive(&drive).unwrap();
+
+    let mut trashed_file_root = sample_node("f_root_tr", "drv_mix", "dir_root", "tr.mkv", false);
+    trashed_file_root.trashed = true;
+
+    let mut trashed_file_sub = sample_node("f_sub_tr", "drv_mix", "dir_sub", "sub_tr.mkv", false);
+    trashed_file_sub.trashed = true;
+
+    let mut trashed_dir = sample_node("dir_tr", "drv_mix", "dir_root", "TrashedDir", true);
+    trashed_dir.trashed = true;
+
+    let mut trashed_nested_file =
+        sample_node("f_tr_nested", "drv_mix", "dir_tr", "nested_tr.mkv", false);
+    trashed_nested_file.trashed = true;
+
+    let nodes = vec![
+        sample_node("dir_root", "drv_mix", "drv_mix", "Root", true),
+        sample_node("f_root_active", "drv_mix", "dir_root", "a.mkv", false),
+        trashed_file_root,
+        sample_node("dir_sub", "drv_mix", "dir_root", "Sub", true),
+        sample_node("f_sub_active", "drv_mix", "dir_sub", "b.mkv", false),
+        trashed_file_sub,
+        trashed_dir,
+        sample_node("f_tr_active", "drv_mix", "dir_tr", "c.mkv", false),
+        trashed_nested_file,
+        sample_node("f_sibling_keep", "drv_mix", "drv_mix", "keep.mkv", false),
+    ];
+    db.replace_drive_tree(&drive, &nodes).unwrap();
+
+    // All 6 files under dir_root (3 active + 3 trashed) must be counted and deleted.
+    assert_eq!(db.count_subtree_files("dir_root").unwrap(), 6);
+    assert_eq!(db.delete_node_subtree("dir_root").unwrap(), 6);
+
+    for deleted_id in [
+        "dir_root",
+        "f_root_active",
+        "f_root_tr",
+        "dir_sub",
+        "f_sub_active",
+        "f_sub_tr",
+        "dir_tr",
+        "f_tr_active",
+        "f_tr_nested",
+    ] {
+        assert!(
+            db.get_node(deleted_id).unwrap().is_none(),
+            "subtree node {} should be deleted",
+            deleted_id
+        );
+    }
+
+    assert!(
+        db.get_node("f_sibling_keep").unwrap().is_some(),
+        "unrelated sibling must survive subtree deletion"
+    );
+    assert_eq!(db.delete_node_subtree("missing_folder").unwrap(), 0);
+}
+
+#[test]
 fn test_list_drive_nodes_for_scope_edge_cases() {
     let tmp = TempDir::new().unwrap();
     let db = Database::open(&tmp.path().join("scoped_snapshot.db"))
