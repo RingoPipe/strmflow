@@ -14,6 +14,26 @@ use tokio::sync::{mpsc, watch};
 
 const NOTIFY_QUEUE_CAPACITY: usize = 512;
 const AGGREGATOR_MAX_WAIT: Duration = Duration::from_secs(45);
+const MAX_CONCURRENT_EMBY_BATCH_ENRICHMENTS: usize = 4;
+
+pub struct DeferredEmbyBatchInput {
+    pub cfg: AppConfig,
+    pub proxy_client: Client,
+    pub card: EmbyMediaNotifyCard,
+    pub payload: serde_json::Value,
+    pub uploaded_image: Option<(Vec<u8>, &'static str)>,
+    pub db: Option<crate::db::Database>,
+    pub blocking_fs_semaphore: Option<Arc<tokio::sync::Semaphore>>,
+    pub local_cover_timeout: Option<Duration>,
+}
+
+struct DeferredEmbyEnrichment {
+    payload: serde_json::Value,
+    uploaded_image: Option<(Vec<u8>, &'static str)>,
+    db: Option<crate::db::Database>,
+    blocking_fs_semaphore: Option<Arc<tokio::sync::Semaphore>>,
+    local_cover_timeout: Option<Duration>,
+}
 
 pub(crate) enum QueuedNotifyJob {
     Generic {
@@ -52,6 +72,7 @@ struct PendingEmbyBatch {
     first_seen: Instant,
     deadline: Instant,
     generation: u64,
+    enrichment: Option<DeferredEmbyEnrichment>,
 }
 
 struct NotifyWorkerState {
@@ -66,6 +87,7 @@ pub(crate) struct NotifyRuntime {
     queue_capacity: usize,
     emby_batches: Arc<Mutex<HashMap<EmbyAggregateKey, PendingEmbyBatch>>>,
     debounce_tasks: Mutex<tokio::task::JoinSet<()>>,
+    enrichment_semaphore: Arc<tokio::sync::Semaphore>,
     flush_tx: watch::Sender<bool>,
     shutdown_rx: RwLock<watch::Receiver<bool>>,
     _default_shutdown_tx: Mutex<Option<watch::Sender<bool>>>,
@@ -104,6 +126,9 @@ impl NotifyRuntime {
             queue_capacity,
             emby_batches: Arc::new(Mutex::new(HashMap::new())),
             debounce_tasks: Mutex::new(tokio::task::JoinSet::new()),
+            enrichment_semaphore: Arc::new(tokio::sync::Semaphore::new(
+                MAX_CONCURRENT_EMBY_BATCH_ENRICHMENTS,
+            )),
             flush_tx,
             shutdown_rx: RwLock::new(shutdown_rx),
             _default_shutdown_tx: Mutex::new(Some(default_shutdown_tx)),
@@ -133,6 +158,14 @@ impl NotifyRuntime {
             map.drain().collect()
         };
         for (key, mut batch) in pending_batches {
+            if batch.card.poster_bytes.is_none() {
+                if let Some((bytes, ctype)) = batch.enrichment.and_then(|e| e.uploaded_image) {
+                    if !bytes.is_empty() {
+                        batch.card.poster_bytes = Some(bytes);
+                        batch.card.poster_content_type = Some(ctype);
+                    }
+                }
+            }
             if !batch.episodes.is_empty() {
                 batch.card.episode_label = format_episode_set(key.season_number, &batch.episodes);
                 batch.card.episode_numbers = batch.episodes.into_iter().collect();
@@ -428,11 +461,129 @@ fn emby_aggregate_key(card: &EmbyMediaNotifyCard) -> Option<EmbyAggregateKey> {
     })
 }
 
+pub(crate) async fn resolve_emby_local_roots(
+    db: Option<&crate::db::Database>,
+    cfg: &AppConfig,
+) -> Vec<String> {
+    let mut local_roots: Vec<String> = match db {
+        Some(db) => db
+            .list_tasks()
+            .await
+            .unwrap_or_default()
+            .into_iter()
+            .map(|t| t.strm_output_dir.trim().to_string())
+            .filter(|d| !d.is_empty())
+            .collect(),
+        None => Vec::new(),
+    };
+    let default_root = cfg.strm_defaults.default_strm_output_root.trim();
+    if !default_root.is_empty() && !local_roots.iter().any(|r| r == default_root) {
+        local_roots.push(default_root.to_string());
+    }
+    local_roots.sort();
+    local_roots.dedup();
+    local_roots
+}
+
+async fn finalize_flushed_emby_batch(
+    disp: &IntegrationDispatcher,
+    key: &EmbyAggregateKey,
+    mut batch: PendingEmbyBatch,
+    shutdown_triggered: bool,
+) -> (AppConfig, Client, EmbyMediaNotifyCard) {
+    let mut final_card = if let Some(ctx) = batch.enrichment.take() {
+        if shutdown_triggered || disp.notify_runtime.is_shutting_down() {
+            if batch.card.poster_bytes.is_none() {
+                if let Some((bytes, ctype)) = ctx.uploaded_image {
+                    if !bytes.is_empty() {
+                        batch.card.poster_bytes = Some(bytes);
+                        batch.card.poster_content_type = Some(ctype);
+                    }
+                }
+            }
+            batch.card
+        } else {
+            let _permit = disp
+                .notify_runtime
+                .enrichment_semaphore
+                .acquire()
+                .await
+                .ok();
+            let local_roots = resolve_emby_local_roots(ctx.db.as_ref(), &batch.cfg).await;
+            let cover_opts = super::EmbyCoverFetchOptions {
+                poster_style: &batch.cfg.telegram.emby_poster_style,
+                tmdb_api_key: &batch.cfg.telegram.tmdb_api_key,
+                local_roots: &local_roots,
+                moviepilot: Some(&batch.cfg.moviepilot),
+                blocking_fs_semaphore: ctx.blocking_fs_semaphore,
+                local_cover_timeout: ctx.local_cover_timeout,
+            };
+            let http_cli = if batch.cfg.telegram.use_google_proxy {
+                batch.proxy_client.clone()
+            } else {
+                disp.lan_client.clone()
+            };
+            let mut enriched = disp
+                .enrich_emby_media_card_with_options(
+                    &batch.cfg.emby_servers,
+                    &ctx.payload,
+                    ctx.uploaded_image,
+                    Some(&http_cli),
+                    Some(&cover_opts),
+                )
+                .await;
+            merge_emby_cards(&mut enriched, &batch.card);
+            if enriched.year.is_none() && batch.card.year.is_some() {
+                enriched.year = batch.card.year;
+            }
+            enriched
+        }
+    } else {
+        batch.card
+    };
+
+    if !batch.episodes.is_empty() {
+        final_card.episode_label = format_episode_set(key.season_number, &batch.episodes);
+        final_card.episode_numbers = batch.episodes.into_iter().collect();
+    }
+    (batch.cfg, batch.proxy_client, final_card)
+}
+
 pub(crate) fn enqueue_emby_media_with_debounce(
     dispatcher: &IntegrationDispatcher,
     cfg: AppConfig,
     proxy_client: Client,
     card: EmbyMediaNotifyCard,
+) {
+    enqueue_emby_batch_inner(dispatcher, cfg, proxy_client, card, None);
+}
+
+pub(crate) fn enqueue_deferred_emby_media_with_debounce(
+    dispatcher: &IntegrationDispatcher,
+    input: DeferredEmbyBatchInput,
+) {
+    let enrichment = DeferredEmbyEnrichment {
+        payload: input.payload,
+        uploaded_image: input.uploaded_image,
+        db: input.db,
+        blocking_fs_semaphore: input.blocking_fs_semaphore,
+        local_cover_timeout: input.local_cover_timeout,
+    };
+    enqueue_emby_batch_inner(
+        dispatcher,
+        input.cfg,
+        input.proxy_client,
+        input.card,
+        Some(enrichment),
+    );
+}
+
+fn enqueue_emby_batch_inner(
+    dispatcher: &IntegrationDispatcher,
+    cfg: AppConfig,
+    proxy_client: Client,
+    mut card: EmbyMediaNotifyCard,
+    enrichment: Option<DeferredEmbyEnrichment>,
 ) {
     if dispatcher.notify_runtime.is_closed() {
         crate::metrics::record_notify_dropped("queue_closed");
@@ -445,6 +596,14 @@ pub(crate) fn enqueue_emby_media_with_debounce(
         .then(|| emby_aggregate_key(&card))
         .flatten()
     else {
+        if card.poster_bytes.is_none() {
+            if let Some((bytes, ctype)) = enrichment.and_then(|e| e.uploaded_image) {
+                if !bytes.is_empty() {
+                    card.poster_bytes = Some(bytes);
+                    card.poster_content_type = Some(ctype);
+                }
+            }
+        }
         enqueue_notify_job(
             dispatcher,
             QueuedNotifyJob::EmbyMedia {
@@ -465,6 +624,17 @@ pub(crate) fn enqueue_emby_media_with_debounce(
         };
         let card_to_send = if let Some(ref mut existing) = batch {
             merge_emby_cards(&mut existing.card, &card);
+            if existing.card.poster_bytes.is_none() {
+                if let Some((bytes, ctype)) = enrichment
+                    .and_then(|e| e.uploaded_image)
+                    .or_else(|| existing.enrichment.take().and_then(|e| e.uploaded_image))
+                {
+                    if !bytes.is_empty() {
+                        existing.card.poster_bytes = Some(bytes);
+                        existing.card.poster_content_type = Some(ctype);
+                    }
+                }
+            }
             for &ep in &card.episode_numbers {
                 existing.episodes.insert(ep);
             }
@@ -475,6 +645,14 @@ pub(crate) fn enqueue_emby_media_with_debounce(
             }
             existing.card.clone()
         } else {
+            if card.poster_bytes.is_none() {
+                if let Some((bytes, ctype)) = enrichment.and_then(|e| e.uploaded_image) {
+                    if !bytes.is_empty() {
+                        card.poster_bytes = Some(bytes);
+                        card.poster_content_type = Some(ctype);
+                    }
+                }
+            }
             card
         };
         enqueue_notify_job(
@@ -500,10 +678,32 @@ pub(crate) fn enqueue_emby_media_with_debounce(
             first_seen: now,
             deadline: now + window,
             generation: 0,
+            enrichment: None,
         });
         entry.cfg = cfg;
         entry.proxy_client = proxy_client;
         merge_emby_cards(&mut entry.card, &card);
+        if let Some(incoming_enrichment) = enrichment {
+            match entry.enrichment.as_mut() {
+                None => entry.enrichment = Some(incoming_enrichment),
+                Some(existing_enrichment) => {
+                    if existing_enrichment.uploaded_image.is_none()
+                        && incoming_enrichment.uploaded_image.is_some()
+                    {
+                        existing_enrichment.uploaded_image = incoming_enrichment.uploaded_image;
+                    }
+                    if existing_enrichment.db.is_none() && incoming_enrichment.db.is_some() {
+                        existing_enrichment.db = incoming_enrichment.db;
+                    }
+                    if existing_enrichment.blocking_fs_semaphore.is_none()
+                        && incoming_enrichment.blocking_fs_semaphore.is_some()
+                    {
+                        existing_enrichment.blocking_fs_semaphore =
+                            incoming_enrichment.blocking_fs_semaphore;
+                    }
+                }
+            }
+        }
         for &ep in &card.episode_numbers {
             entry.episodes.insert(ep);
         }
@@ -546,17 +746,15 @@ pub(crate) fn enqueue_emby_media_with_debounce(
                 None
             }
         };
-        if let Some(mut batch) = ready {
-            if !batch.episodes.is_empty() {
-                batch.card.episode_label = format_episode_set(key.season_number, &batch.episodes);
-                batch.card.episode_numbers = batch.episodes.into_iter().collect();
-            }
+        if let Some(batch) = ready {
+            let (cfg, proxy_client, card) =
+                finalize_flushed_emby_batch(&disp, &key, batch, shutdown_triggered).await;
             enqueue_notify_job(
                 &disp,
                 QueuedNotifyJob::EmbyMedia {
-                    cfg: batch.cfg,
-                    proxy_client: batch.proxy_client,
-                    card: Box::new(batch.card),
+                    cfg,
+                    proxy_client,
+                    card: Box::new(card),
                 },
             );
         }

@@ -3,7 +3,24 @@ use crate::models::{parse_specs_from_text, MoviePilotConfig, ParsedMediaSpecs};
 use anyhow::{anyhow, bail, Result};
 use serde::Serialize;
 use serde_json::Value;
-use std::time::Duration;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+pub(super) const MOVIEPILOT_RECOGNIZE_CACHE_MAX_ENTRIES: usize = 256;
+pub(super) const MOVIEPILOT_RECOGNIZE_CACHE_TTL: Duration = Duration::from_secs(60);
+pub(super) const MAX_CONCURRENT_MOVIEPILOT_RECOGNIZE: usize = 4;
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub(super) struct MoviePilotRecognizeKey {
+    pub(super) base_url: String,
+    pub(super) query_title: String,
+}
+
+#[derive(Debug, Clone)]
+pub(super) struct CachedMoviePilotRecognize {
+    pub(super) value: MoviePilotRecognizeFallback,
+    pub(super) cached_at: Instant,
+}
 
 #[derive(Debug, Clone, Serialize)]
 pub struct MoviePilotTestResult {
@@ -199,6 +216,61 @@ pub(crate) fn parse_recognize_payload(json: &Value) -> Option<MoviePilotRecogniz
     Some(out)
 }
 
+fn get_moviepilot_recognize_lock(
+    dispatcher: &IntegrationDispatcher,
+    key: &MoviePilotRecognizeKey,
+) -> Arc<tokio::sync::Mutex<()>> {
+    let mut locks = dispatcher.moviepilot_recognize_locks.lock();
+    if locks.len() >= MOVIEPILOT_RECOGNIZE_CACHE_MAX_ENTRIES {
+        locks.retain(|_, lock| Arc::strong_count(lock) > 1);
+    }
+    Arc::clone(
+        locks
+            .entry(key.clone())
+            .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(()))),
+    )
+}
+
+fn read_cached_moviepilot_recognize(
+    dispatcher: &IntegrationDispatcher,
+    key: &MoviePilotRecognizeKey,
+) -> Option<MoviePilotRecognizeFallback> {
+    let guard = dispatcher.moviepilot_recognize_cache.read();
+    guard.get(key).and_then(|entry| {
+        if entry.cached_at.elapsed() <= MOVIEPILOT_RECOGNIZE_CACHE_TTL {
+            Some(entry.value.clone())
+        } else {
+            None
+        }
+    })
+}
+
+fn write_cached_moviepilot_recognize(
+    dispatcher: &IntegrationDispatcher,
+    key: MoviePilotRecognizeKey,
+    value: MoviePilotRecognizeFallback,
+) {
+    let mut guard = dispatcher.moviepilot_recognize_cache.write();
+    guard.retain(|_, entry| entry.cached_at.elapsed() <= MOVIEPILOT_RECOGNIZE_CACHE_TTL);
+    while !guard.contains_key(&key) && guard.len() >= MOVIEPILOT_RECOGNIZE_CACHE_MAX_ENTRIES {
+        let Some(oldest_key) = guard
+            .iter()
+            .min_by_key(|(_, entry)| entry.cached_at)
+            .map(|(k, _)| k.clone())
+        else {
+            break;
+        };
+        guard.remove(&oldest_key);
+    }
+    guard.insert(
+        key,
+        CachedMoviePilotRecognize {
+            value,
+            cached_at: Instant::now(),
+        },
+    );
+}
+
 pub(crate) async fn recognize_media_fallback(
     dispatcher: &IntegrationDispatcher,
     cfg: &MoviePilotConfig,
@@ -217,6 +289,26 @@ pub(crate) async fn recognize_media_fallback(
     if dispatcher.validate_outbound_url(&url).is_err() {
         return None;
     }
+
+    let cache_key = MoviePilotRecognizeKey {
+        base_url: base,
+        query_title: query_title.to_string(),
+    };
+    if let Some(hit) = read_cached_moviepilot_recognize(dispatcher, &cache_key) {
+        return Some(hit);
+    }
+
+    let key_lock = get_moviepilot_recognize_lock(dispatcher, &cache_key);
+    let _flight_guard = key_lock.lock().await;
+    if let Some(hit) = read_cached_moviepilot_recognize(dispatcher, &cache_key) {
+        return Some(hit);
+    }
+
+    let _permit = dispatcher
+        .moviepilot_recognize_semaphore
+        .acquire()
+        .await
+        .ok()?;
 
     let timeout = Duration::from_secs(cfg.timeout_seconds.clamp(1, 10));
     let mut req = dispatcher
@@ -247,7 +339,9 @@ pub(crate) async fn recognize_media_fallback(
     };
 
     let json = resp.json::<Value>().await.ok()?;
-    parse_recognize_payload(&json)
+    let parsed = parse_recognize_payload(&json)?;
+    write_cached_moviepilot_recognize(dispatcher, cache_key, parsed.clone());
+    Some(parsed)
 }
 
 #[cfg(test)]
@@ -315,5 +409,94 @@ mod tests {
             parsed.backdrop_url,
             "https://image.tmdb.org/t/p/original/demo.jpg"
         );
+    }
+
+    #[tokio::test]
+    async fn test_recognize_media_fallback_caches_and_coalesces_concurrent_requests() {
+        use axum::{routing::get, Json, Router};
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let hits = Arc::new(AtomicUsize::new(0));
+        let hits_srv = Arc::clone(&hits);
+        let app = Router::new().route(
+            "/api/v1/media/recognize",
+            get(move || {
+                let hits = Arc::clone(&hits_srv);
+                async move {
+                    hits.fetch_add(1, Ordering::SeqCst);
+                    tokio::time::sleep(Duration::from_millis(60)).await;
+                    Json(json!({
+                        "meta_info": {
+                            "resource_pix": "1080p",
+                            "resource_team": "SubGroup"
+                        },
+                        "media_info": {
+                            "tmdb_id": 998877,
+                            "vote_average": 8.4,
+                            "overview": "Recognized overview"
+                        }
+                    }))
+                }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let dispatcher = IntegrationDispatcher::new().unwrap();
+        let cfg = MoviePilotConfig {
+            enabled: true,
+            host: format!("http://{}", addr),
+            api_key: "mp-key".into(),
+            enable_recognize_fallback: true,
+            timeout_seconds: 5,
+            ..Default::default()
+        };
+
+        let mut joins = Vec::new();
+        for _ in 0..6 {
+            let disp = dispatcher.clone();
+            let cfg_c = cfg.clone();
+            joins.push(tokio::spawn(async move {
+                recognize_media_fallback(&disp, &cfg_c, "Show.S01E01.1080p.mkv")
+                    .await
+                    .expect("expected MoviePilot recognize result")
+            }));
+        }
+        for j in joins {
+            let res = j.await.unwrap();
+            assert_eq!(res.tmdb_id, "998877");
+            assert_eq!(res.specs.release_group, "SubGroup");
+        }
+        assert_eq!(
+            hits.load(Ordering::SeqCst),
+            1,
+            "concurrent recognize_media_fallback calls must coalesce into one upstream request"
+        );
+
+        let cached = recognize_media_fallback(&dispatcher, &cfg, "Show.S01E01.1080p.mkv")
+            .await
+            .expect("cached result should be returned");
+        assert_eq!(cached.tmdb_id, "998877");
+        assert_eq!(
+            hits.load(Ordering::SeqCst),
+            1,
+            "repeated recognize_media_fallback call within TTL must hit cache"
+        );
+
+        dispatcher.update_outbound_policy(false, &[]);
+        let refreshed = recognize_media_fallback(&dispatcher, &cfg, "Show.S01E01.1080p.mkv")
+            .await
+            .expect("refreshed result should be returned");
+        assert_eq!(refreshed.tmdb_id, "998877");
+        assert_eq!(
+            hits.load(Ordering::SeqCst),
+            2,
+            "update_outbound_policy must invalidate MoviePilot recognize cache"
+        );
+
+        server.abort();
     }
 }
