@@ -2,16 +2,22 @@ import {
   CopyButton,
   FieldInput,
   FormRow,
+  MetaTag,
   Panel,
   Switch,
   btnSecondaryCls,
   inputCls,
 } from '../UiPrimitives';
-import type { EmbyWebhookConfig, EmbyWebhookUrlInfo } from './embyPluginTypes';
+import type {
+  EmbyServerWebhookUrl,
+  EmbyWebhookConfig,
+  EmbyWebhookUrlInfo,
+} from './embyPluginTypes';
 
 interface EmbyWebhookTabProps {
   webhookCfg: EmbyWebhookConfig;
   webhookUrlInfo: EmbyWebhookUrlInfo;
+  serverWebhookUrls?: EmbyServerWebhookUrl[];
   onChangeWebhookCfg: (next: EmbyWebhookConfig) => void;
   onResetSecret: () => void;
 }
@@ -19,6 +25,7 @@ interface EmbyWebhookTabProps {
 export function EmbyWebhookTab({
   webhookCfg,
   webhookUrlInfo,
+  serverWebhookUrls = [],
   onChangeWebhookCfg,
   onResetSecret,
 }: EmbyWebhookTabProps) {
@@ -27,7 +34,7 @@ export function EmbyWebhookTab({
       <div className="max-w-2xl space-y-1">
         <FormRow
           label="回调接收 URL"
-          tip="在 Emby 添加为 JSON 回调"
+          tip="通用回调地址，兼容单节点或按名称/路径自动匹配"
           extra="请求格式选 application/json；已保存密钥不回显，可点重置密钥生成新地址。"
         >
           <div className="flex gap-1.5">
@@ -42,6 +49,41 @@ export function EmbyWebhookTab({
             </button>
           </div>
         </FormRow>
+        {serverWebhookUrls.length >= 2 && (
+          <FormRow
+            label="按服务器专属回调 URL"
+            tip="多节点推荐：填入对应 Emby 服务器，精准绑定来源节点"
+          >
+            <div className="rounded-lg border border-border-default bg-surface-elevated overflow-hidden">
+              {serverWebhookUrls.map((item) => {
+                const displayName = item.serverName || item.serverId;
+                return (
+                  <div
+                    key={item.serverId}
+                    className="p-3 border-b border-border-default last:border-b-0 flex flex-col sm:flex-row sm:items-center gap-2.5"
+                  >
+                    <div className="flex items-center gap-2 shrink-0 sm:min-w-[136px]">
+                      <span className="text-xs font-medium text-ink-primary truncate max-w-[110px]">
+                        {displayName}
+                      </span>
+                      <MetaTag>{item.enabled ? '已启用' : '已停用'}</MetaTag>
+                    </div>
+                    <div className="flex-1 flex items-center gap-1.5 min-w-0">
+                      <input
+                        type="text"
+                        readOnly
+                        aria-label={`${displayName} 回调接收 URL`}
+                        value={item.inboundUrl}
+                        className={`${inputCls} font-mono text-xs flex-1 min-w-0 bg-slate-50 dark:bg-surface-canvas`}
+                      />
+                      {webhookUrlInfo.hasVisibleSecret && <CopyButton text={item.inboundUrl} />}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </FormRow>
+        )}
         <FormRow label="新入库转发通知" tip="新入库事件转发至已启用消息渠道">
           <div className="pt-1">
             <Switch

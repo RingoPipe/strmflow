@@ -2563,3 +2563,353 @@ async fn test_emby_debounced_season_drop_defers_enrichment_and_runs_single_pass_
     state.coord.shutdown_log_writer().await;
     mock_handle.abort();
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn test_emby_library_new_multi_server_routing_and_unknown_server_guard() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let tmp = tempfile::tempdir().expect("tempdir");
+
+    let primary_items_hits = Arc::new(AtomicUsize::new(0));
+    let primary_folders_hits = Arc::new(AtomicUsize::new(0));
+    let primary_ancestors_hits = Arc::new(AtomicUsize::new(0));
+    let primary_images_hits = Arc::new(AtomicUsize::new(0));
+
+    let p_items = Arc::clone(&primary_items_hits);
+    let p_folders = Arc::clone(&primary_folders_hits);
+    let p_ancestors = Arc::clone(&primary_ancestors_hits);
+    let p_images = Arc::clone(&primary_images_hits);
+
+    let primary_router = Router::new()
+        .route(
+            "/emby/Items",
+            axum::routing::get(move || {
+                let hits = Arc::clone(&p_items);
+                async move {
+                    hits.fetch_add(1, Ordering::SeqCst);
+                    Json(json!({
+                        "Items": [{
+                            "Id": "item-1",
+                            "Type": "Movie",
+                            "Name": "PrimaryWrongMovie",
+                            "Overview": "Primary overview should not be used",
+                            "CommunityRating": 5.0
+                        }]
+                    }))
+                }
+            }),
+        )
+        .route(
+            "/emby/Library/SelectableMediaFolders",
+            axum::routing::get(move || {
+                let hits = Arc::clone(&p_folders);
+                async move {
+                    hits.fetch_add(1, Ordering::SeqCst);
+                    Json(json!([{ "Name": "PrimaryLibrary", "SubFolders": [{ "Path": "/media/primary" }] }]))
+                }
+            }),
+        )
+        .route(
+            "/emby/Items/:id/Ancestors",
+            axum::routing::get(move || {
+                let hits = Arc::clone(&p_ancestors);
+                async move {
+                    hits.fetch_add(1, Ordering::SeqCst);
+                    Json(json!([{ "Type": "CollectionFolder", "Name": "PrimaryAncestorLib" }]))
+                }
+            }),
+        )
+        .route(
+            "/emby/Items/:id/Images/Backdrop/0",
+            axum::routing::get(move || {
+                let hits = Arc::clone(&p_images);
+                async move {
+                    hits.fetch_add(1, Ordering::SeqCst);
+                    (
+                        [(axum::http::header::CONTENT_TYPE, "image/jpeg")],
+                        b"PRIMARY_COVER".to_vec(),
+                    )
+                }
+            }),
+        );
+
+    let secondary_items_hits = Arc::new(AtomicUsize::new(0));
+    let secondary_folders_hits = Arc::new(AtomicUsize::new(0));
+    let secondary_ancestors_hits = Arc::new(AtomicUsize::new(0));
+    let secondary_images_hits = Arc::new(AtomicUsize::new(0));
+
+    let s_items = Arc::clone(&secondary_items_hits);
+    let s_folders = Arc::clone(&secondary_folders_hits);
+    let s_ancestors = Arc::clone(&secondary_ancestors_hits);
+    let s_images = Arc::clone(&secondary_images_hits);
+
+    let secondary_router = Router::new()
+        .route(
+            "/emby/Items",
+            axum::routing::get(move || {
+                let hits = Arc::clone(&s_items);
+                async move {
+                    hits.fetch_add(1, Ordering::SeqCst);
+                    Json(json!({
+                        "Items": [{
+                            "Id": "sec-movie-1",
+                            "Type": "Movie",
+                            "Name": "SecondaryFilm",
+                            "Overview": "Secondary enriched overview",
+                            "CommunityRating": 8.9,
+                            "ProductionYear": 2025
+                        }]
+                    }))
+                }
+            }),
+        )
+        .route(
+            "/emby/Library/SelectableMediaFolders",
+            axum::routing::get(move || {
+                let hits = Arc::clone(&s_folders);
+                async move {
+                    hits.fetch_add(1, Ordering::SeqCst);
+                    Json(json!([]))
+                }
+            }),
+        )
+        .route(
+            "/emby/Items/:id/Ancestors",
+            axum::routing::get(move || {
+                let hits = Arc::clone(&s_ancestors);
+                async move {
+                    hits.fetch_add(1, Ordering::SeqCst);
+                    Json(json!([{ "Type": "CollectionFolder", "Name": "SecondaryCinema" }]))
+                }
+            }),
+        )
+        .route(
+            "/emby/Items/:id/Images/Backdrop/0",
+            axum::routing::get(move || {
+                let hits = Arc::clone(&s_images);
+                async move {
+                    hits.fetch_add(1, Ordering::SeqCst);
+                    (
+                        [(axum::http::header::CONTENT_TYPE, "image/jpeg")],
+                        b"SECONDARY_COVER".to_vec(),
+                    )
+                }
+            }),
+        );
+
+    let captured_custom = Arc::new(parking_lot::Mutex::new(Vec::<serde_json::Value>::new()));
+    let custom_srv = Arc::clone(&captured_custom);
+    let notify_router = Router::new().route(
+        "/notify",
+        axum::routing::post(move |Json(body): Json<serde_json::Value>| {
+            let cap = Arc::clone(&custom_srv);
+            async move {
+                cap.lock().push(body);
+                StatusCode::OK
+            }
+        }),
+    );
+
+    let primary_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let primary_addr = primary_listener.local_addr().unwrap();
+    let primary_handle = tokio::spawn(async move {
+        let _ = axum::serve(primary_listener, primary_router).await;
+    });
+
+    let secondary_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let secondary_addr = secondary_listener.local_addr().unwrap();
+    let secondary_handle = tokio::spawn(async move {
+        let _ = axum::serve(secondary_listener, secondary_router).await;
+    });
+
+    let notify_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let notify_addr = notify_listener.local_addr().unwrap();
+    let notify_handle = tokio::spawn(async move {
+        let _ = axum::serve(notify_listener, notify_router).await;
+    });
+
+    let mut cfg = AppConfig::default();
+    cfg.logging.log_save_enabled = false;
+    cfg.emby_webhook.callback_secret = "multi-new-secret".into();
+    cfg.emby_webhook.push_library_new_to_notify = true;
+    cfg.telegram.emby_aggregate_window_secs = 0;
+    cfg.emby_servers = vec![
+        EmbyServerConfig {
+            id: "emby-1".into(),
+            name: "PrimaryEmby".into(),
+            enabled: true,
+            host: format!("http://{}", primary_addr),
+            public_host: "https://primary.emby.test".into(),
+            api_key: "primary-key".into(),
+            time_delay: 1,
+            refresh_on_strm: true,
+            refresh_on_metadata: true,
+            refresh_on_wash: true,
+            sync_subtitles_via_strm_assistant: false,
+            path_mappings: vec![PathRule {
+                from_prefix: "/strm/primary/".into(),
+                to_prefix: "/media/primary/".into(),
+            }],
+        },
+        EmbyServerConfig {
+            id: "emby-2".into(),
+            name: "SecondaryEmby".into(),
+            enabled: true,
+            host: format!("http://{}", secondary_addr),
+            public_host: "https://secondary.emby.test".into(),
+            api_key: "secondary-key".into(),
+            time_delay: 1,
+            refresh_on_strm: true,
+            refresh_on_metadata: true,
+            refresh_on_wash: true,
+            sync_subtitles_via_strm_assistant: false,
+            path_mappings: vec![PathRule {
+                from_prefix: "/strm/secondary/".into(),
+                to_prefix: "/media/secondary/".into(),
+            }],
+        },
+    ];
+    cfg.custom_notify.enabled = true;
+    cfg.custom_notify.name = "MultiNotify".into();
+    cfg.custom_notify.url = format!("http://{}/notify", notify_addr);
+    cfg.custom_notify.method = "POST".into();
+    cfg.custom_notify.body_template = r#"{"title":"{{title}}","content":"{{content}}"}"#.into();
+
+    let state = build_test_api_state(tmp.path(), &cfg);
+
+    // Explicit query server_id routes /emby/Items, library lookup, ancestors, cover proxy, and public_host to secondary.
+    let status_qid = send_emby_webhook_request(
+        state.clone(),
+        "/api/webhook/emby?token=multi-new-secret&server_id=emby-2",
+        json!({
+            "Event": "library.new",
+            "Item": {
+                "Id": "sec-movie-1",
+                "Type": "Movie",
+                "Name": "SecondaryFilm",
+                "Path": "/unmapped/SecondaryFilm.strm"
+            }
+        }),
+    )
+    .await;
+    assert_eq!(status_qid, StatusCode::OK);
+
+    // Payload Server.Name without server_id routes enrichment to secondary.
+    let status_name = send_emby_webhook_request(
+        state.clone(),
+        "/api/webhook/emby?token=multi-new-secret",
+        json!({
+            "Event": "library.new",
+            "Server": { "Id": "remote-emby-uuid", "Name": "SecondaryEmby" },
+            "Item": {
+                "Id": "sec-movie-2",
+                "Type": "Movie",
+                "Name": "SecondaryByName",
+                "Path": "/unmapped/SecondaryByName.strm"
+            }
+        }),
+    )
+    .await;
+    assert_eq!(status_name, StatusCode::OK);
+
+    // Longest-prefix path_mappings fallback without server_id or payload server metadata routes to secondary.
+    let status_path = send_emby_webhook_request(
+        state.clone(),
+        "/api/webhook/emby?token=multi-new-secret",
+        json!({
+            "Event": "library.new",
+            "Item": {
+                "Id": "sec-movie-3",
+                "Type": "Movie",
+                "Name": "SecondaryByPath",
+                "Path": "/media/secondary/Movies/SecondaryByPath.strm"
+            }
+        }),
+    )
+    .await;
+    assert_eq!(status_path, StatusCode::OK);
+
+    // Explicit unknown server_id must never query the primary Emby server or emit primary public_host.
+    let status_unknown = send_emby_webhook_request(
+        state.clone(),
+        "/api/webhook/emby?token=multi-new-secret&server_id=unknown-node",
+        json!({
+            "Event": "library.new",
+            "Item": {
+                "Id": "foreign-item-99",
+                "Type": "Movie",
+                "Name": "ForeignFilm",
+                "Path": "/media/primary/ForeignFilm.strm"
+            }
+        }),
+    )
+    .await;
+    assert_eq!(status_unknown, StatusCode::OK);
+
+    assert_eq!(
+        primary_items_hits.load(Ordering::SeqCst),
+        0,
+        "primary Emby /emby/Items must never be queried for secondary or unknown server_id requests"
+    );
+    assert_eq!(
+        primary_folders_hits.load(Ordering::SeqCst),
+        0,
+        "primary Emby library folders must never be queried"
+    );
+    assert_eq!(
+        primary_ancestors_hits.load(Ordering::SeqCst),
+        0,
+        "primary Emby ancestors must never be queried"
+    );
+    assert_eq!(
+        primary_images_hits.load(Ordering::SeqCst),
+        0,
+        "primary Emby cover images must never be queried"
+    );
+
+    assert_eq!(secondary_items_hits.load(Ordering::SeqCst), 3);
+    assert!(secondary_folders_hits.load(Ordering::SeqCst) >= 1);
+    assert_eq!(secondary_ancestors_hits.load(Ordering::SeqCst), 3);
+    assert_eq!(secondary_images_hits.load(Ordering::SeqCst), 3);
+
+    let payloads = captured_custom.lock().clone();
+    assert_eq!(payloads.len(), 4);
+    for (idx, payload) in payloads.iter().take(3).enumerate() {
+        let content = payload["content"].as_str().unwrap_or_default();
+        assert!(
+            content.contains("https://secondary.emby.test"),
+            "notification {} must contain secondary public_host, got: {}",
+            idx,
+            content
+        );
+        assert!(
+            content.contains("SecondaryCinema"),
+            "notification {} must contain secondary library name, got: {}",
+            idx,
+            content
+        );
+        assert!(
+            content.contains("Secondary enriched overview"),
+            "notification {} must contain secondary overview, got: {}",
+            idx,
+            content
+        );
+    }
+
+    let unknown_content = payloads[3]["content"].as_str().unwrap_or_default();
+    assert!(
+        !unknown_content.contains("https://primary.emby.test"),
+        "unknown server_id notification must not emit primary public_host, got: {}",
+        unknown_content
+    );
+    assert!(
+        !unknown_content.contains("Primary overview"),
+        "unknown server_id notification must not include primary metadata, got: {}",
+        unknown_content
+    );
+
+    state.coord.shutdown_log_writer().await;
+    primary_handle.abort();
+    secondary_handle.abort();
+    notify_handle.abort();
+}

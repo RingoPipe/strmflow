@@ -14,6 +14,7 @@ import { getErrorMessage } from '../../utils/error';
 import { runMutation } from '../../utils/runMutation';
 import type { EmbyPluginPanelProps, EmbyPluginTab } from './embyPluginTypes';
 import {
+  buildEmbyServerWebhookUrls,
   buildEmbyWebhookUrl,
   createDefaultEmbyServer,
   generateRandomSecretHex,
@@ -286,6 +287,12 @@ export function useEmbyPluginState({
     window.location.origin,
     webhookCfg.callback_secret
   );
+  const serverWebhookUrls = buildEmbyServerWebhookUrls(
+    config.server.public_url,
+    window.location.origin,
+    webhookCfg.callback_secret,
+    config.emby_servers
+  );
 
   return {
     tab,
@@ -323,6 +330,7 @@ export function useEmbyPluginState({
     webhookCfg,
     setWebhookCfg,
     webhookUrlInfo,
+    serverWebhookUrls,
     isWebhookDirty: isDirty,
     savingWebhook,
     resetWebhookDraft,

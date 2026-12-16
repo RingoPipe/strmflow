@@ -856,8 +856,14 @@ async fn handle_emby_inbound_webhook(
         ),
     );
 
+    let server_id_hint = Some(q.server_id.trim()).filter(|s| !s.is_empty());
+
     if event_name == "library.new" && cfg.emby_webhook.push_library_new_to_notify {
-        let public_link = crate::integrations::select_emby_public_link(&cfg.emby_servers);
+        let public_link = crate::integrations::select_emby_public_link_for_webhook(
+            &cfg.emby_servers,
+            &payload,
+            server_id_hint,
+        );
         let (base_card, _, _) =
             crate::integrations::parse_emby_media_card_from_payload(&payload, public_link, None);
         let should_debounce = cfg.telegram.enabled
@@ -879,6 +885,7 @@ async fn handle_emby_inbound_webhook(
                         db: Some(st.coord.db.clone()),
                         blocking_fs_semaphore: Some(Arc::clone(&st.blocking_fs_semaphore)),
                         local_cover_timeout: None,
+                        server_id_hint: server_id_hint.map(str::to_string),
                     },
                 );
             st.coord.emit_log(
@@ -914,6 +921,7 @@ async fn handle_emby_inbound_webhook(
                     uploaded_image,
                     Some(&http_cli),
                     Some(&cover_opts),
+                    server_id_hint,
                 )
                 .await;
             let results = st
@@ -934,20 +942,14 @@ async fn handle_emby_inbound_webhook(
         && !item_path.is_empty()
     {
         // Reverse map Emby path back to StrmFlow local STRM path across all enabled Emby servers.
-        let payload_server_id = payload
-            .pointer("/Server/Id")
-            .and_then(|v| v.as_str())
-            .or_else(|| payload.get("ServerId").and_then(|v| v.as_str()));
-        let payload_server_name = payload
-            .pointer("/Server/Name")
-            .and_then(|v| v.as_str())
-            .or_else(|| payload.get("ServerName").and_then(|v| v.as_str()));
+        let hints =
+            crate::integrations::extract_emby_webhook_server_hints(&payload, server_id_hint);
         let local_p = reverse_map_emby_path(
             item_path,
             &cfg.emby_servers,
-            Some(q.server_id.as_str()),
-            payload_server_id,
-            payload_server_name,
+            hints.server_id_hint,
+            hints.payload_server_id,
+            hints.payload_server_name,
         );
         let excluded = cfg
             .emby_webhook
