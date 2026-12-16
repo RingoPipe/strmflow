@@ -37,7 +37,7 @@ export function UnsavedChangesBar({
         >
           <span
             aria-hidden="true"
-            className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-amber-50 dark:bg-amber-950/60 border border-amber-200/70 dark:border-amber-800/70 text-amber-600 dark:text-amber-400"
+            className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-surface-warning border border-border-warning text-ink-warning"
           >
             <AlertTriangle className="h-4 w-4" />
           </span>

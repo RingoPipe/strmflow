@@ -51,6 +51,7 @@ interface AppHeaderProps {
   onSelectTheme?: (theme: ThemeId) => void;
   onToggleDark: () => void;
   onOpenCommandPalette?: () => void;
+  commandPaletteBtnRef?: React.RefObject<HTMLButtonElement>;
   authEnabled: boolean;
   onLogout: () => void;
 }
@@ -70,11 +71,12 @@ export const AppHeader = memo(function AppHeader({
   onSelectTheme,
   onToggleDark,
   onOpenCommandPalette,
+  commandPaletteBtnRef,
   authEnabled,
   onLogout,
 }: AppHeaderProps) {
   const subTitle = usePageSubTitle();
-  const activeTheme: ThemeId = theme ?? (dark ? 'carbon-dark' : 'fog-light');
+  const activeTheme: ThemeId = theme ?? (dark ? 'soft-graphite' : 'fog-light');
   const activePreset = getThemePreset(activeTheme);
 
   return (
@@ -136,6 +138,7 @@ export const AppHeader = memo(function AppHeader({
 
           {onOpenCommandPalette && (
             <button
+              ref={commandPaletteBtnRef}
               type="button"
               onClick={onOpenCommandPalette}
               aria-label="打开命令面板"

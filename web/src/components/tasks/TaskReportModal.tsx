@@ -103,7 +103,7 @@ export function TaskReportModal({
                     onClose();
                     void onRunTask(taskForReport, 'full_tree', false, 'force_generate');
                   }}
-                  className="inline-flex items-center justify-center gap-1.5 min-h-[44px] min-w-[44px] lg:min-h-0 lg:min-w-0 lg:h-8 rounded-md border border-amber-300 dark:border-amber-700 bg-amber-50 dark:bg-amber-950/50 px-3 text-xs font-medium text-amber-800 dark:text-amber-200 hover:bg-amber-100 dark:hover:bg-amber-900/60 transition-colors"
+                  className="inline-flex items-center justify-center gap-1.5 min-h-[44px] min-w-[44px] lg:min-h-0 lg:min-w-0 lg:h-8 rounded-md border border-border-warning bg-surface-warning px-3 text-xs font-medium text-ink-warning hover:bg-surface-warning-hover transition-colors"
                 >
                   忽视警告，强制生成 ({dupSkippedCount})
                 </button>
@@ -139,7 +139,7 @@ export function TaskReportModal({
               key={idx}
               className={`rounded border p-2 ${
                 x.warn
-                  ? 'border-amber-300 dark:border-amber-700 bg-amber-50/70 dark:bg-amber-950/30'
+                  ? 'border-border-warning bg-surface-warning/70'
                   : 'border-slate-200 dark:border-zinc-800'
               }`}
             >

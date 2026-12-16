@@ -1,56 +1,95 @@
-import { render, screen } from '@testing-library/react';
+import { useRef, useState } from 'react';
+import { fireEvent, render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
+import axe from 'axe-core';
 import { describe, expect, it, vi } from 'vitest';
 import { CommandPalette } from './CommandPalette';
 
 describe('CommandPalette', () => {
-  it('filters commands, navigates via keyboard and mouse, switches themes, and opens approvals', async () => {
+  it('filters commands, wires combobox ARIA and scrollIntoView, switches themes, and opens approvals', async () => {
     const user = userEvent.setup();
     const onOpenChange = vi.fn();
     const onNavigate = vi.fn();
     const onSelectTheme = vi.fn();
     const onOpenApprovalsModal = vi.fn();
+    const scrollIntoViewMock = vi.fn();
+    const originalScrollIntoView = HTMLElement.prototype.scrollIntoView;
+    HTMLElement.prototype.scrollIntoView = scrollIntoViewMock;
 
-    render(
-      <CommandPalette
-        open
-        onOpenChange={onOpenChange}
-        activeTab="dashboard"
-        theme="fog-light"
-        approvalCount={3}
-        onNavigate={onNavigate}
-        onSelectTheme={onSelectTheme}
-        onOpenApprovalsModal={onOpenApprovalsModal}
-      />
-    );
+    try {
+      render(
+        <CommandPalette
+          open
+          onOpenChange={onOpenChange}
+          activeTab="dashboard"
+          theme="fog-light"
+          approvalCount={3}
+          onNavigate={onNavigate}
+          onSelectTheme={onSelectTheme}
+          onOpenApprovalsModal={onOpenApprovalsModal}
+        />
+      );
 
-    const input = screen.getByRole('textbox', { name: '搜索命令' });
-    expect(input).toHaveFocus();
-    expect(screen.getByText('当前')).toBeInTheDocument();
-    expect(screen.getByText('使用中')).toBeInTheDocument();
+      const input = screen.getByRole('combobox', { name: '搜索命令' });
+      const listbox = screen.getByRole('listbox', { name: '命令结果列表' });
+      const options = screen.getAllByRole('option');
+      const statusRegion = screen.getByRole('status');
 
-    await user.keyboard('{ArrowDown}{ArrowUp}');
-    await user.type(input, '同步任务');
-    await user.keyboard('{Enter}');
-    expect(onOpenChange).toHaveBeenCalledWith(false);
-    expect(onNavigate).toHaveBeenCalledWith('tasks');
+      expect(input).toHaveFocus();
+      expect(input).toHaveAttribute('aria-autocomplete', 'list');
+      expect(input).toHaveAttribute('aria-expanded', 'true');
+      expect(input).toHaveAttribute('aria-controls', listbox.id);
+      expect(input).toHaveAttribute('aria-activedescendant', options[0].id);
+      expect(listbox.id).not.toBe('');
+      expect(statusRegion).toHaveAttribute('aria-live', 'polite');
+      expect(statusRegion).toHaveAttribute('aria-atomic', 'true');
+      expect(statusRegion).toHaveTextContent('');
+      for (const option of options) {
+        expect(option).toHaveAttribute('tabindex', '-1');
+        expect(option.id).not.toBe('');
+      }
 
-    await user.clear(input);
-    await user.type(input, '深邃炭');
-    const darkOption = screen.getByRole('option', { name: /切换主题：深邃炭/ });
-    await user.hover(darkOption);
-    await user.click(darkOption);
-    expect(onSelectTheme).toHaveBeenCalledWith('carbon-dark');
+      expect(screen.getByText('当前')).toBeInTheDocument();
+      expect(screen.getByText('使用中')).toBeInTheDocument();
 
-    await user.clear(input);
-    await user.type(input, '熔断');
-    await user.click(screen.getByRole('option', { name: /查看防炸库熔断审批 \(3\)/ }));
-    expect(onOpenApprovalsModal).toHaveBeenCalledTimes(1);
+      scrollIntoViewMock.mockClear();
+      await user.keyboard('{ArrowDown}');
+      expect(input).toHaveAttribute('aria-activedescendant', options[1].id);
+      expect(options[1]).toHaveAttribute('aria-selected', 'true');
+      expect(scrollIntoViewMock).toHaveBeenCalledWith({ block: 'nearest' });
 
-    await user.clear(input);
-    await user.type(input, '不存在的命令xyz');
-    expect(screen.getByText('未找到匹配的模块或命令')).toBeInTheDocument();
-    await user.keyboard('{ArrowDown}{ArrowUp}{Enter}');
+      await user.keyboard('{ArrowUp}');
+      expect(input).toHaveAttribute('aria-activedescendant', options[0].id);
+      expect(options[0]).toHaveAttribute('aria-selected', 'true');
+
+      await user.type(input, '同步任务');
+      await user.keyboard('{Enter}');
+      expect(onOpenChange).toHaveBeenCalledWith(false);
+      expect(onNavigate).toHaveBeenCalledWith('tasks');
+
+      await user.clear(input);
+      await user.type(input, '深邃炭');
+      const darkOption = screen.getByRole('option', { name: /切换主题：深邃炭/ });
+      await user.hover(darkOption);
+      await user.click(darkOption);
+      expect(onSelectTheme).toHaveBeenCalledWith('carbon-dark');
+
+      await user.clear(input);
+      await user.type(input, '熔断');
+      await user.click(screen.getByRole('option', { name: /查看防炸库熔断审批 \(3\)/ }));
+      expect(onOpenApprovalsModal).toHaveBeenCalledTimes(1);
+
+      await user.clear(input);
+      await user.type(input, '不存在的命令xyz');
+      expect(screen.queryByRole('listbox')).not.toBeInTheDocument();
+      expect(input).toHaveAttribute('aria-expanded', 'false');
+      expect(input).not.toHaveAttribute('aria-controls');
+      expect(input).not.toHaveAttribute('aria-activedescendant');
+      expect(statusRegion).toHaveTextContent('未找到匹配的模块或命令');
+      await user.keyboard('{ArrowDown}{ArrowUp}{Enter}');
+    } finally {
+      HTMLElement.prototype.scrollIntoView = originalScrollIntoView;
+    }
   });
 
   it('omits approvals quick action when approvalCount is 0', () => {
@@ -68,6 +107,108 @@ describe('CommandPalette', () => {
     );
 
     expect(screen.queryByText(/查看防炸库熔断审批/)).not.toBeInTheDocument();
+  });
+
+  it('restores focus to trigger on Escape and skips return focus when opening approvals modal', async () => {
+    const user = userEvent.setup();
+
+    function PaletteHarness() {
+      const [open, setOpen] = useState(false);
+      const [approvalsOpen, setApprovalsOpen] = useState(false);
+      const triggerRef = useRef<HTMLButtonElement>(null);
+      const secondaryModalBtnRef = useRef<HTMLButtonElement>(null);
+
+      return (
+        <div>
+          <button ref={triggerRef} type="button" onClick={() => setOpen(true)}>
+            打开命令面板
+          </button>
+          <button type="button" onClick={() => setOpen(true)}>
+            快捷键打开
+          </button>
+          <CommandPalette
+            open={open}
+            onOpenChange={setOpen}
+            activeTab="dashboard"
+            theme="fog-light"
+            approvalCount={2}
+            onNavigate={vi.fn()}
+            onSelectTheme={vi.fn()}
+            onOpenApprovalsModal={() => {
+              setApprovalsOpen(true);
+              queueMicrotask(() => secondaryModalBtnRef.current?.focus());
+            }}
+            returnFocusRef={triggerRef}
+          />
+          {approvalsOpen && (
+            <div role="dialog" aria-label="熔断审批弹窗">
+              <button ref={secondaryModalBtnRef} type="button">
+                关闭审批弹窗
+              </button>
+            </div>
+          )}
+        </div>
+      );
+    }
+
+    render(<PaletteHarness />);
+
+    const trigger = screen.getByRole('button', { name: '打开命令面板' });
+    await user.click(trigger);
+    expect(screen.getByRole('combobox', { name: '搜索命令' })).toHaveFocus();
+
+    await user.keyboard('{Escape}');
+    expect(trigger).toHaveFocus();
+
+    const secondaryBtn = screen.getByRole('button', { name: '快捷键打开' });
+    secondaryBtn.focus();
+    secondaryBtn.blur();
+    expect(document.activeElement).toBe(document.body);
+    fireEvent.click(secondaryBtn);
+    expect(await screen.findByRole('combobox', { name: '搜索命令' })).toHaveFocus();
+
+    await user.keyboard('{Escape}');
+    expect(trigger).toHaveFocus();
+
+    await user.click(trigger);
+    const input = screen.getByRole('combobox', { name: '搜索命令' });
+    await user.type(input, '熔断');
+    await user.keyboard('{Enter}');
+
+    const secondaryCloseBtn = screen.getByRole('button', { name: '关闭审批弹窗' });
+    expect(secondaryCloseBtn).toHaveFocus();
+    expect(trigger).not.toHaveFocus();
+  });
+
+  it('passes axe-core checks in both populated and empty result states', async () => {
+    const user = userEvent.setup();
+    render(
+      <CommandPalette
+        open
+        onOpenChange={vi.fn()}
+        activeTab="dashboard"
+        theme="fog-light"
+        approvalCount={1}
+        onNavigate={vi.fn()}
+        onSelectTheme={vi.fn()}
+        onOpenApprovalsModal={vi.fn()}
+      />
+    );
+
+    const dialog = screen.getByRole('dialog');
+    const populatedResults = await axe.run(dialog, {
+      rules: { 'color-contrast': { enabled: false } },
+    });
+    expect(populatedResults.violations).toEqual([]);
+
+    const input = screen.getByRole('combobox', { name: '搜索命令' });
+    await user.type(input, '无匹配结果xyz');
+    expect(screen.getByRole('status')).toHaveTextContent('未找到匹配的模块或命令');
+
+    const emptyResults = await axe.run(dialog, {
+      rules: { 'color-contrast': { enabled: false } },
+    });
+    expect(emptyResults.violations).toEqual([]);
   });
 
   it('centers Dialog.Content inside a pointer-events-none flex wrapper without translate-x transforms', () => {

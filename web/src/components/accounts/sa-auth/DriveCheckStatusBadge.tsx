@@ -3,9 +3,9 @@ import type { DriveAdminCheckItem } from '../../../types';
 import { getDriveCheckBadgeTone } from './saAuthHelpers';
 
 const TONE_CLASS_MAP = {
-  error: 'bg-red-50 text-red-700 dark:bg-red-950/50 dark:text-red-300',
-  warning: 'bg-amber-50 text-amber-700 dark:bg-amber-950/50 dark:text-amber-300',
-  ok: 'bg-emerald-50 text-emerald-700 dark:bg-emerald-950/50 dark:text-emerald-300',
+  error: 'bg-surface-danger text-ink-danger',
+  warning: 'bg-surface-warning text-ink-warning',
+  ok: 'bg-surface-success text-ink-success',
 } as const;
 
 export function DriveCheckStatusBadge({ check }: { check: DriveAdminCheckItem }) {

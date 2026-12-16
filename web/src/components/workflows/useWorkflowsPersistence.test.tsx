@@ -619,4 +619,162 @@ describe('useWorkflowsPersistence', () => {
     });
     expect(result.current.runs[0].id).toBe('fresh-run');
   });
+
+  it('clears the 1200ms background refresh timer on workflow switch and unmount', async () => {
+    vi.useFakeTimers();
+    try {
+      const wf1 = makeWorkflow({ id: 'wf-1', name: 'Background Flow A' });
+      const wf2 = makeWorkflow({ id: 'wf-2', name: 'Background Flow B' });
+
+      const calls = installFetchRouter({
+        'GET /api/workflows': () => [wf1, wf2],
+        'GET /api/workflows/wf-1/runs': () => [],
+        'GET /api/workflows/wf-2/runs': () => [makeRun({ id: 'run-b', workflow_id: 'wf-2' })],
+        'POST /api/workflows/wf-1/run': () =>
+          makeRun({ id: 'run-bg-1', workflow_id: 'wf-1', status: 'running' }),
+        'POST /api/workflows/wf-2/run': () =>
+          makeRun({ id: 'run-bg-2', workflow_id: 'wf-2', status: 'running' }),
+      });
+
+      const { result, unmount } = renderHook(
+        () =>
+          useWorkflowsPersistence({
+            onTriggerJobPoll: vi.fn(),
+            notify: vi.fn(),
+            onResetSelection: vi.fn(),
+            onWorkflowCreated: vi.fn(),
+            onShowRuns: vi.fn(),
+          }),
+        { wrapper }
+      );
+
+      await act(async () => {
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      expect(result.current.activeId).toBe('wf-1');
+
+      const wf1RunsBefore = calls.filter(
+        (c) => c.method === 'GET' && c.url === '/api/workflows/wf-1/runs'
+      ).length;
+
+      // Start wf-1 in background (schedules 1200ms timer), then switch to wf-2 before it fires
+      await act(async () => {
+        await result.current.runCurrentWorkflow();
+      });
+      await act(async () => {
+        await result.current.selectWorkflow(wf2);
+      });
+
+      await act(async () => {
+        vi.advanceTimersByTime(1500);
+        await Promise.resolve();
+      });
+
+      // The cancelled wf-1 timer must not fire another GET /api/workflows/wf-1/runs
+      const wf1RunsAfterSwitch = calls.filter(
+        (c) => c.method === 'GET' && c.url === '/api/workflows/wf-1/runs'
+      ).length;
+      expect(wf1RunsAfterSwitch).toBe(wf1RunsBefore);
+      expect(result.current.activeId).toBe('wf-2');
+      expect(result.current.runs[0]?.id).toBe('run-b');
+
+      // Start wf-2 in background, then unmount before the 1200ms timer fires
+      const wf2RunsBefore = calls.filter(
+        (c) => c.method === 'GET' && c.url === '/api/workflows/wf-2/runs'
+      ).length;
+      await act(async () => {
+        await result.current.runCurrentWorkflow();
+      });
+      unmount();
+
+      await act(async () => {
+        vi.advanceTimersByTime(1500);
+        await Promise.resolve();
+      });
+
+      const wf2RunsAfterUnmount = calls.filter(
+        (c) => c.method === 'GET' && c.url === '/api/workflows/wf-2/runs'
+      ).length;
+      expect(wf2RunsAfterUnmount).toBe(wf2RunsBefore);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('ignores stale runWorkflow and loadRuns completions after switching to another workflow', async () => {
+    const wf1 = makeWorkflow({ id: 'wf-1', name: 'Slow Run Flow' });
+    const wf2 = makeWorkflow({ id: 'wf-2', name: 'Active Flow' });
+    const onShowRuns = vi.fn();
+    let resolveRunWf1!: (value: WorkflowRunRecord) => void;
+    let resolveManualStaleLoad!: (value: WorkflowRunRecord[]) => void;
+    let wf1RunsCallCount = 0;
+
+    installFetchRouter({
+      'GET /api/workflows': () => [wf1, wf2],
+      'GET /api/workflows/wf-1/runs': () => {
+        wf1RunsCallCount += 1;
+        if (wf1RunsCallCount === 1) return [];
+        return new Promise<WorkflowRunRecord[]>((resolve) => {
+          resolveManualStaleLoad = resolve;
+        });
+      },
+      'GET /api/workflows/wf-2/runs': () => [makeRun({ id: 'run-wf2', workflow_id: 'wf-2' })],
+      'POST /api/workflows/wf-1/run': () =>
+        new Promise<WorkflowRunRecord>((resolve) => {
+          resolveRunWf1 = resolve;
+        }),
+    });
+
+    const { result } = renderHook(
+      () =>
+        useWorkflowsPersistence({
+          onTriggerJobPoll: vi.fn(),
+          notify: vi.fn(),
+          onResetSelection: vi.fn(),
+          onWorkflowCreated: vi.fn(),
+          onShowRuns,
+        }),
+      { wrapper }
+    );
+
+    await waitFor(() => {
+      expect(result.current.activeId).toBe('wf-1');
+    });
+
+    // Start wf-1 run and switch to wf-2 while POST /run is still in flight
+    let runPromise!: Promise<void>;
+    act(() => {
+      runPromise = result.current.runCurrentWorkflow();
+    });
+
+    await act(async () => {
+      await result.current.selectWorkflow(wf2);
+    });
+    await waitFor(() => {
+      expect(result.current.activeId).toBe('wf-2');
+      expect(result.current.activeRun?.id).toBe('run-wf2');
+    });
+
+    // Resolve wf-1 run after user switched to wf-2 -> must not overwrite wf-2 runs or open runs panel
+    await act(async () => {
+      resolveRunWf1(makeRun({ id: 'stale-run-wf1', workflow_id: 'wf-1', status: 'success' }));
+      await runPromise;
+    });
+    expect(result.current.activeId).toBe('wf-2');
+    expect(result.current.activeRun?.id).toBe('run-wf2');
+    expect(onShowRuns).not.toHaveBeenCalled();
+
+    // Direct stale loadRuns('wf-1') completion while wf-2 is active is also ignored
+    let staleLoadPromise!: Promise<void>;
+    act(() => {
+      staleLoadPromise = result.current.loadRuns('wf-1');
+    });
+    await act(async () => {
+      resolveManualStaleLoad([makeRun({ id: 'stale-load-wf1', workflow_id: 'wf-1' })]);
+      await staleLoadPromise;
+    });
+    expect(result.current.activeRun?.id).toBe('run-wf2');
+    expect(result.current.runs.map((r) => r.id)).toEqual(['run-wf2']);
+  });
 });
