@@ -857,56 +857,30 @@ async fn handle_emby_inbound_webhook(
     );
 
     if event_name == "library.new" && cfg.emby_webhook.push_library_new_to_notify {
-        let mut local_roots: Vec<String> = st
-            .coord
-            .db
-            .list_tasks()
-            .await
-            .unwrap_or_default()
-            .into_iter()
-            .map(|t| t.strm_output_dir.trim().to_string())
-            .filter(|d| !d.is_empty())
-            .collect();
-        let default_root = cfg.strm_defaults.default_strm_output_root.trim();
-        if !default_root.is_empty() && !local_roots.iter().any(|r| r == default_root) {
-            local_roots.push(default_root.to_string());
-        }
-        local_roots.sort();
-        local_roots.dedup();
-        let cover_opts = crate::integrations::EmbyCoverFetchOptions {
-            poster_style: &cfg.telegram.emby_poster_style,
-            tmdb_api_key: &cfg.telegram.tmdb_api_key,
-            local_roots: &local_roots,
-            moviepilot: Some(&cfg.moviepilot),
-        };
-        let http_cli = if cfg.telegram.use_google_proxy {
-            st.coord.gdrive.get_client()
-        } else {
-            st.coord.dispatcher.lan_client.clone()
-        };
-        let card = st
-            .coord
-            .dispatcher
-            .enrich_emby_media_card_with_options(
-                &cfg.emby_servers,
-                &payload,
-                uploaded_image,
-                Some(&http_cli),
-                Some(&cover_opts),
-            )
-            .await;
+        let public_link = crate::integrations::select_emby_public_link(&cfg.emby_servers);
+        let (base_card, _, _) =
+            crate::integrations::parse_emby_media_card_from_payload(&payload, public_link, None);
         let should_debounce = cfg.telegram.enabled
             && cfg.telegram.notify_emby_event
             && cfg.telegram.emby_aggregate_window_secs > 0
-            && card.media_kind == "episode"
-            && card.season_number.is_some()
-            && !card.episode_numbers.is_empty();
+            && base_card.media_kind == "episode"
+            && base_card.season_number.is_some()
+            && !base_card.episode_numbers.is_empty();
         if should_debounce {
-            st.coord.dispatcher.enqueue_emby_media_notification(
-                cfg.clone(),
-                st.coord.gdrive.get_client(),
-                card,
-            );
+            st.coord
+                .dispatcher
+                .enqueue_deferred_emby_media_notification(
+                    crate::integrations::DeferredEmbyBatchInput {
+                        cfg: cfg.clone(),
+                        proxy_client: st.coord.gdrive.get_client(),
+                        card: base_card,
+                        payload,
+                        uploaded_image,
+                        db: Some(st.coord.db.clone()),
+                        blocking_fs_semaphore: Some(Arc::clone(&st.blocking_fs_semaphore)),
+                        local_cover_timeout: None,
+                    },
+                );
             st.coord.emit_log(
                 "INFO",
                 "EmbyWebhook",
@@ -916,6 +890,32 @@ async fn handle_emby_inbound_webhook(
                 ),
             );
         } else {
+            let local_roots =
+                crate::integrations::resolve_emby_local_roots(Some(&st.coord.db), &cfg).await;
+            let cover_opts = crate::integrations::EmbyCoverFetchOptions {
+                poster_style: &cfg.telegram.emby_poster_style,
+                tmdb_api_key: &cfg.telegram.tmdb_api_key,
+                local_roots: &local_roots,
+                moviepilot: Some(&cfg.moviepilot),
+                blocking_fs_semaphore: Some(Arc::clone(&st.blocking_fs_semaphore)),
+                local_cover_timeout: None,
+            };
+            let http_cli = if cfg.telegram.use_google_proxy {
+                st.coord.gdrive.get_client()
+            } else {
+                st.coord.dispatcher.lan_client.clone()
+            };
+            let card = st
+                .coord
+                .dispatcher
+                .enrich_emby_media_card_with_options(
+                    &cfg.emby_servers,
+                    &payload,
+                    uploaded_image,
+                    Some(&http_cli),
+                    Some(&cover_opts),
+                )
+                .await;
             let results = st
                 .coord
                 .dispatcher

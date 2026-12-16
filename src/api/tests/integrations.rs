@@ -2338,3 +2338,228 @@ async fn test_emby_delete_webhook_guards_locks_subtitles_and_circuit_breaker() {
 
     state.coord.shutdown_log_writer().await;
 }
+
+#[tokio::test]
+async fn test_emby_debounced_season_drop_defers_enrichment_and_runs_single_pass_on_flush() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let tmp = tempfile::TempDir::new().unwrap();
+    let emby_items_hits = Arc::new(AtomicUsize::new(0));
+    let emby_folders_hits = Arc::new(AtomicUsize::new(0));
+    let mp_hits = Arc::new(AtomicUsize::new(0));
+    let captured_custom = Arc::new(parking_lot::Mutex::new(Vec::<serde_json::Value>::new()));
+    let (delivered_tx, mut delivered_rx) = tokio::sync::watch::channel(false);
+
+    let items_srv = Arc::clone(&emby_items_hits);
+    let folders_srv = Arc::clone(&emby_folders_hits);
+    let mp_srv = Arc::clone(&mp_hits);
+    let custom_srv = Arc::clone(&captured_custom);
+    let done_tx = delivered_tx.clone();
+
+    let mock_router = axum::Router::new()
+        .route(
+            "/emby/Items",
+            axum::routing::get(move || {
+                let hits = Arc::clone(&items_srv);
+                async move {
+                    hits.fetch_add(1, Ordering::SeqCst);
+                    Json(json!({
+                        "Items": [
+                            {
+                                "Id": "series-season-drop",
+                                "Type": "Series",
+                                "Name": "Frieren",
+                                "Overview": "Enriched series overview",
+                                "CommunityRating": 9.2,
+                                "ProductionYear": 2023,
+                                "ProviderIds": { "Tmdb": "209867" }
+                            }
+                        ]
+                    }))
+                }
+            }),
+        )
+        .route(
+            "/emby/Library/SelectableMediaFolders",
+            axum::routing::get(move || {
+                let hits = Arc::clone(&folders_srv);
+                async move {
+                    hits.fetch_add(1, Ordering::SeqCst);
+                    Json(json!([
+                        {
+                            "Name": "AnimeLibrary",
+                            "SubFolders": [{ "Path": "/media/anime" }]
+                        }
+                    ]))
+                }
+            }),
+        )
+        .route(
+            "/api/v1/media/recognize",
+            axum::routing::get(move || {
+                let hits = Arc::clone(&mp_srv);
+                async move {
+                    hits.fetch_add(1, Ordering::SeqCst);
+                    Json(json!({
+                        "meta_info": { "resource_pix": "1080p" },
+                        "media_info": { "tmdb_id": 209867 }
+                    }))
+                }
+            }),
+        )
+        .route(
+            "/notify",
+            axum::routing::post(move |Json(body): Json<serde_json::Value>| {
+                let cap = Arc::clone(&custom_srv);
+                let tx = done_tx.clone();
+                async move {
+                    cap.lock().push(body);
+                    let _ = tx.send(true);
+                    StatusCode::OK
+                }
+            }),
+        );
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let mock_handle = tokio::spawn(async move {
+        let _ = axum::serve(listener, mock_router).await;
+    });
+
+    let mut cfg = AppConfig::default();
+    cfg.emby_webhook.callback_secret = "debounce-secret".into();
+    cfg.emby_webhook.push_library_new_to_notify = true;
+    cfg.telegram.enabled = true;
+    cfg.telegram.notify_emby_event = true;
+    cfg.telegram.emby_aggregate_window_secs = 1;
+    cfg.emby_servers.push(EmbyServerConfig {
+        id: "emby-debounce".into(),
+        name: "MockEmby".into(),
+        enabled: true,
+        host: format!("http://{}", addr),
+        public_host: String::new(),
+        api_key: "emby-key".into(),
+        time_delay: 1,
+        refresh_on_strm: true,
+        refresh_on_metadata: true,
+        refresh_on_wash: true,
+        sync_subtitles_via_strm_assistant: false,
+        path_mappings: vec![],
+    });
+    cfg.moviepilot.enabled = true;
+    cfg.moviepilot.host = format!("http://{}", addr);
+    cfg.moviepilot.enable_recognize_fallback = true;
+    cfg.custom_notify.enabled = true;
+    cfg.custom_notify.name = "MockNotify".into();
+    cfg.custom_notify.url = format!("http://{}/notify", addr);
+    cfg.custom_notify.method = "POST".into();
+    cfg.custom_notify.body_template = r#"{"title":"{{title}}","content":"{{content}}"}"#.into();
+
+    let state = build_test_api_state(tmp.path(), &cfg);
+
+    for (ep, path, provider_ids) in [
+        (1u32, "/media/anime/Frieren/Season 1/S01E01.strm", json!({})),
+        (
+            2u32,
+            "/media/anime/Frieren/Season 1/S01E02.strm",
+            json!({ "Imdb": "tt22248376" }),
+        ),
+        (3u32, "/media/anime/Frieren/Season 1/S01E03.strm", json!({})),
+    ] {
+        let status = send_emby_webhook_request(
+            state.clone(),
+            "/api/webhook/emby?token=debounce-secret",
+            json!({
+                "Event": "library.new",
+                "Item": {
+                    "Id": format!("ep-{}", ep),
+                    "SeriesId": "series-season-drop",
+                    "Type": "Episode",
+                    "Name": format!("Episode {}", ep),
+                    "SeriesName": "Frieren",
+                    "ParentIndexNumber": 1,
+                    "IndexNumber": ep,
+                    "Path": path,
+                    "ProviderIds": provider_ids
+                }
+            }),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+    }
+
+    assert_eq!(
+        emby_items_hits.load(Ordering::SeqCst),
+        0,
+        "debounced webhooks must return HTTP 200 without inline Emby item enrichment"
+    );
+    assert_eq!(
+        emby_folders_hits.load(Ordering::SeqCst),
+        0,
+        "debounced webhooks must return HTTP 200 without inline Emby library lookup"
+    );
+    assert_eq!(
+        mp_hits.load(Ordering::SeqCst),
+        0,
+        "debounced webhooks must return HTTP 200 without inline MoviePilot calls"
+    );
+
+    tokio::time::timeout(Duration::from_secs(5), delivered_rx.wait_for(|&done| done))
+        .await
+        .expect("debounced season batch should flush and deliver notification")
+        .unwrap();
+
+    assert_eq!(
+        emby_items_hits.load(Ordering::SeqCst),
+        1,
+        "flushed season batch must run Emby item enrichment once"
+    );
+    assert_eq!(
+        emby_folders_hits.load(Ordering::SeqCst),
+        1,
+        "flushed season batch must run Emby library lookup once"
+    );
+    assert!(
+        mp_hits.load(Ordering::SeqCst) <= 1,
+        "flushed season batch must run MoviePilot recognize at most once"
+    );
+
+    let payloads = captured_custom.lock().clone();
+    assert_eq!(payloads.len(), 1);
+    let content = payloads[0]["content"].as_str().unwrap_or_default();
+    assert!(
+        content.contains("S01 E01-E03"),
+        "expected merged episode range S01 E01-E03, got: {}",
+        content
+    );
+    assert!(
+        content.contains("9.2/10"),
+        "expected enriched rating, got: {}",
+        content
+    );
+    assert!(
+        content.contains("AnimeLibrary"),
+        "expected enriched library name, got: {}",
+        content
+    );
+    assert!(
+        content.contains("Enriched series overview"),
+        "expected enriched overview, got: {}",
+        content
+    );
+    assert!(
+        content.contains("tt22248376"),
+        "expected episode 2 fallback imdb_id to be preserved via merge_emby_cards, got: {}",
+        content
+    );
+
+    assert!(
+        state
+            .coord
+            .dispatcher
+            .shutdown_drain(Duration::from_secs(2))
+            .await
+    );
+    state.coord.shutdown_log_writer().await;
+    mock_handle.abort();
+}
