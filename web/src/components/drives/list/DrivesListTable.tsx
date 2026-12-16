@@ -53,7 +53,14 @@ export function DrivesListTable({
                 pendingJobs,
                 carrierMetaByDriveId.get(drive.drive_id)
               );
-              return <DriveMobileCard key={drive.drive_id} row={row} actions={actions} />;
+              return (
+                <DriveMobileCard
+                  key={drive.drive_id}
+                  row={row}
+                  jobsFetchedAt={jobsFetchedAt}
+                  actions={actions}
+                />
+              );
             })}
           </div>
         )

@@ -1,14 +1,16 @@
 import { ESLint } from 'eslint';
 import { describe, expect, it } from 'vitest';
 
-async function lintSnippet(code: string, filePath = 'src/components/SampleStatus.tsx') {
+async function lintSnippet(
+  code: string,
+  ruleId = 'strmflow-tokens/no-low-contrast-status-text',
+  filePath = 'src/components/SampleStatus.tsx'
+) {
   const eslint = new ESLint({
     overrideConfigFile: 'eslint.config.js',
   });
   const results = await eslint.lintText(code, { filePath });
-  return results[0]?.messages.filter(
-    (m) => m.ruleId === 'strmflow-tokens/no-low-contrast-status-text'
-  );
+  return results[0]?.messages.filter((m) => m.ruleId === ruleId);
 }
 
 describe('strmflow-tokens/no-low-contrast-status-text ESLint guardrail', () => {
@@ -57,6 +59,66 @@ describe('strmflow-tokens/no-low-contrast-status-text ESLint guardrail', () => {
       }
     `;
     const messages = await lintSnippet(code);
+    expect(messages).toHaveLength(0);
+  });
+});
+
+describe('strmflow-tokens/no-low-contrast-indicator-fill ESLint guardrail', () => {
+  const ruleId = 'strmflow-tokens/no-low-contrast-indicator-fill';
+
+  it('flags raw bg-emerald-500 and bg-amber-500 overrides on ProgressBar and CapsuleBar', async () => {
+    const code = `
+      import { ProgressBar, CapsuleBar } from './UiPrimitives';
+      export function SampleIndicators({ paused }: { paused: boolean }) {
+        return (
+          <div>
+            <ProgressBar
+              label="Sync"
+              value={50}
+              fillClassName={paused ? 'h-full bg-amber-500' : 'h-full bg-emerald-500'}
+              indeterminateClassName={\`h-full w-2/5 \${paused ? 'bg-amber-500/90' : 'bg-emerald-500/80'}\`}
+            />
+            <CapsuleBar
+              className="w-16 bg-emerald-500"
+              segments={[{ key: 'g', percent: 100, tone: 'good' }]}
+            />
+          </div>
+        );
+      }
+    `;
+    const messages = await lintSnippet(code, ruleId);
+    expect(messages).toHaveLength(5);
+    expect(messages.map((m) => m.message)).toEqual([
+      expect.stringContaining('bg-indicator-warn'),
+      expect.stringContaining('bg-indicator-good'),
+      expect.stringContaining('bg-indicator-warn'),
+      expect.stringContaining('bg-indicator-good'),
+      expect.stringContaining('bg-indicator-good'),
+    ]);
+  });
+
+  it('allows semantic tone props and bg-indicator-* tokens on ProgressBar and CapsuleBar', async () => {
+    const code = `
+      import { ProgressBar, CapsuleBar } from './UiPrimitives';
+      export function ValidIndicators({ paused }: { paused: boolean }) {
+        return (
+          <div>
+            <ProgressBar
+              label="Sync"
+              value={50}
+              tone={paused ? 'warn' : 'good'}
+              indeterminateClassName="h-full w-1/4 rounded-full bg-indicator-good animate-pulse"
+            />
+            <CapsuleBar
+              className="w-16"
+              segments={[{ key: 'g', percent: 100, tone: 'good' }]}
+            />
+            <span className="h-2 w-2 rounded-full bg-emerald-500" />
+          </div>
+        );
+      }
+    `;
+    const messages = await lintSnippet(code, ruleId);
     expect(messages).toHaveLength(0);
   });
 });

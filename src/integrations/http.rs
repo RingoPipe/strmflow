@@ -15,6 +15,9 @@ pub(super) enum IntegrationTarget {
     Wechat,
     CustomNotify,
     Tmdb,
+    MoviePilot,
+    WorkflowHttp,
+    MountProbe,
 }
 
 impl IntegrationTarget {
@@ -28,6 +31,9 @@ impl IntegrationTarget {
             Self::Wechat => "wechat",
             Self::CustomNotify => "custom_notify",
             Self::Tmdb => "tmdb",
+            Self::MoviePilot => "moviepilot",
+            Self::WorkflowHttp => "workflow_http",
+            Self::MountProbe => "mount_probe",
         }
     }
 }
@@ -57,6 +63,7 @@ impl IntegrationOutcome {
     }
 }
 
+#[derive(Debug)]
 pub(super) struct PendingMeasurement {
     target: IntegrationTarget,
     started: Instant,
@@ -117,7 +124,9 @@ pub(super) async fn send_measured_deferred(
     let started = Instant::now();
     match req.send().await {
         Ok(resp) => {
-            if resp.status().is_success() {
+            let defer_status = resp.status().is_success()
+                || (target == IntegrationTarget::MountProbe && resp.status().is_redirection());
+            if defer_status {
                 Ok((
                     resp,
                     Some(PendingMeasurement {

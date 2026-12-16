@@ -84,16 +84,19 @@ describe('Widget primitives (DisclosureButton, ToggleButtonGroup, ProgressBar)',
     expect(bar).toHaveAttribute('aria-valuemax', '100');
     expect(bar).toHaveAttribute('aria-valuenow', '42');
     expect(bar).toHaveAttribute('aria-valuetext', '42% · 扫描中');
+    expect(bar.firstElementChild?.className).toContain('bg-indicator-good');
 
     let results = await axe.run(container, {
       rules: { 'color-contrast': { enabled: false } },
     });
     expect(results.violations).toEqual([]);
 
-    rerender(<ProgressBar label="网盘同步进度" value={null} valueText="启动中" />);
+    rerender(<ProgressBar label="网盘同步进度" value={null} valueText="启动中" tone="warn" />);
     const indetBar = screen.getByRole('progressbar', { name: '网盘同步进度' });
     expect(indetBar).not.toHaveAttribute('aria-valuenow');
     expect(indetBar).toHaveAttribute('aria-valuetext', '启动中');
+    expect(indetBar.firstElementChild?.className).toContain('bg-indicator-warn');
+    expect(indetBar.firstElementChild?.className).not.toContain('/80');
 
     results = await axe.run(container, {
       rules: { 'color-contrast': { enabled: false } },

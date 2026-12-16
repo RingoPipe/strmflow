@@ -128,15 +128,13 @@ export function DriveActiveJobsBanner({
                 value={pct}
                 valueText={pct !== null ? `${pct}% · ${job.phase}` : job.phase}
                 minFillPercent={4}
+                tone={isPaused ? 'warn' : 'good'}
                 trackClassName={`h-1.5 w-full overflow-hidden rounded-full ${
                   isPaused ? 'bg-surface-warning' : 'bg-surface-subtle'
                 }`}
-                fillClassName={`h-full rounded-full transition-all duration-500 ${
-                  isPaused ? 'bg-amber-500' : 'bg-emerald-500'
-                }`}
-                indeterminateClassName={`h-full w-2/5 rounded-full ${
-                  isPaused ? 'bg-amber-500/90' : 'bg-emerald-500/85 animate-pulse'
-                }`}
+                indeterminateClassName={
+                  isPaused ? 'h-full w-2/5 rounded-full bg-indicator-warn' : undefined
+                }
               />
             </div>
           );
@@ -164,7 +162,8 @@ export function DriveActiveJobsBanner({
                   label={`${drv?.drive_name || did} ${info.label}进度`}
                   value={null}
                   valueText="启动中"
-                  indeterminateClassName="h-full w-1/4 rounded-full bg-emerald-500/80 animate-pulse"
+                  tone="good"
+                  indeterminateClassName="h-full w-1/4 rounded-full bg-indicator-good animate-pulse"
                 />
               </div>
             );

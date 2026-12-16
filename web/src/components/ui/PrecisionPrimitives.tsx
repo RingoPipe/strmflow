@@ -155,10 +155,10 @@ export interface CapsuleSegment {
 }
 
 const CAPSULE_TONE_CLS: Record<StatusTone, string> = {
-  good: 'bg-emerald-500 dark:bg-emerald-400',
-  warn: 'bg-amber-500 dark:bg-amber-400',
-  bad: 'bg-red-500 dark:bg-red-400',
-  neutral: 'bg-ink-subtle/60',
+  good: 'bg-indicator-good',
+  warn: 'bg-indicator-warn',
+  bad: 'bg-indicator-bad',
+  neutral: 'bg-indicator-neutral',
 };
 
 export function CapsuleBar({
