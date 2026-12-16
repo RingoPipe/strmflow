@@ -408,11 +408,15 @@ impl UpdateManager {
         override_channel: Option<&str>,
     ) -> Result<UpdateStatusSnapshot> {
         let base_snap = self.status_snapshot(cfg, override_channel).await;
-        let client = build_github_client(cfg)?;
+        let policy = OutboundPolicy::from_config_and_env(
+            cfg.server.block_private_outbound,
+            &cfg.server.outbound_allowlist,
+        );
+        let client = build_github_client_with_policy(cfg, policy.clone())?;
         let check_res = if base_snap.effective_channel == "dev" {
-            self.fetch_latest_dev(&client).await
+            self.fetch_latest_dev(&client, &policy).await
         } else {
-            self.fetch_latest_stable(&client).await
+            self.fetch_latest_stable(&client, &policy).await
         };
 
         match check_res {
@@ -559,9 +563,14 @@ impl UpdateManager {
                     .as_deref()
                     .ok_or_else(|| anyhow!("缺少 SHA256SUMS.txt 校验文件，为安全起见已拒绝更新"))?;
 
-                let client = build_github_client(cfg)?;
+                let policy = OutboundPolicy::from_config_and_env(
+                    cfg.server.block_private_outbound,
+                    &cfg.server.outbound_allowlist,
+                );
+                let client = build_github_client_with_policy(cfg, policy.clone())?;
                 let msg = binary::apply_native_binary_update(
                     &client,
+                    &policy,
                     asset_name,
                     asset_url,
                     checksums_url,
@@ -588,18 +597,25 @@ impl UpdateManager {
         }
     }
 
-    async fn fetch_latest_stable(&self, client: &reqwest::Client) -> Result<UpdateCheckInfo> {
+    async fn fetch_latest_stable(
+        &self,
+        client: &reqwest::Client,
+        policy: &OutboundPolicy,
+    ) -> Result<UpdateCheckInfo> {
         let url = format!(
             "{}/repos/{}/releases/latest",
             self.github_api_base.trim_end_matches('/'),
             self.github_repo
         );
+        let validated_url = policy
+            .validate_url(&url)
+            .map_err(|e| anyhow!("请求 GitHub Releases 接口失败: {}", e))?;
         let resp = client
-            .get(&url)
+            .get(validated_url)
             .header("Accept", "application/vnd.github+json")
             .send()
             .await
-            .context("请求 GitHub Releases 接口失败")?;
+            .map_err(|e| format_request_error("请求 GitHub Releases 接口失败", e))?;
         if !resp.status().is_success() {
             bail!(
                 "GitHub Releases 返回异常状态 HTTP {}",
@@ -679,18 +695,25 @@ impl UpdateManager {
         })
     }
 
-    async fn fetch_latest_dev(&self, client: &reqwest::Client) -> Result<UpdateCheckInfo> {
+    async fn fetch_latest_dev(
+        &self,
+        client: &reqwest::Client,
+        policy: &OutboundPolicy,
+    ) -> Result<UpdateCheckInfo> {
         let url = format!(
             "{}/repos/{}/commits/dev",
             self.github_api_base.trim_end_matches('/'),
             self.github_repo
         );
+        let validated_url = policy
+            .validate_url(&url)
+            .map_err(|e| anyhow!("请求 GitHub dev 分支提交失败: {}", e))?;
         let resp = client
-            .get(&url)
+            .get(validated_url)
             .header("Accept", "application/vnd.github+json")
             .send()
             .await
-            .context("请求 GitHub dev 分支提交失败")?;
+            .map_err(|e| format_request_error("请求 GitHub dev 分支提交失败", e))?;
         if !resp.status().is_success() {
             bail!(
                 "GitHub dev 提交查询返回异常状态 HTTP {}",
@@ -742,16 +765,48 @@ impl UpdateManager {
     }
 }
 
+pub(crate) fn format_request_error(context_msg: &str, err: reqwest::Error) -> anyhow::Error {
+    let sanitized = err.without_url();
+    let mut chain = sanitized.to_string();
+    let mut source = std::error::Error::source(&sanitized);
+    while let Some(cause) = source {
+        chain.push_str(": ");
+        chain.push_str(&cause.to_string());
+        source = cause.source();
+    }
+    anyhow!("{}: {}", context_msg, chain)
+}
+
+#[cfg_attr(not(test), allow(dead_code))]
 fn build_github_client(cfg: &AppConfig) -> Result<reqwest::Client> {
+    let policy = OutboundPolicy::from_config_and_env(
+        cfg.server.block_private_outbound,
+        &cfg.server.outbound_allowlist,
+    );
+    build_github_client_with_policy(cfg, policy)
+}
+
+fn build_github_client_with_policy(
+    cfg: &AppConfig,
+    policy: OutboundPolicy,
+) -> Result<reqwest::Client> {
+    let proxy_url = cfg.google.proxy_url.trim();
+    if !proxy_url.is_empty() {
+        policy
+            .validate_proxy_url(proxy_url)
+            .map_err(|e| anyhow!("代理地址无效: {}", e))?;
+    }
+    let shared_policy = Arc::new(RwLock::new(policy));
     let mut builder = reqwest::Client::builder()
         .user_agent(format!("StrmFlow/{}", current_version()))
+        .dns_resolver(Arc::new(ValidatingDnsResolver::new(shared_policy.clone())))
+        .redirect(build_redirect_policy(shared_policy))
         .connect_timeout(Duration::from_secs(10))
         .timeout(Duration::from_secs(60));
-    let proxy_url = cfg.google.proxy_url.trim();
     if !proxy_url.is_empty() {
         builder = builder.proxy(
             reqwest::Proxy::all(proxy_url)
-                .with_context(|| format!("代理地址无效: {}", proxy_url))?,
+                .map_err(|e| anyhow!("代理地址无效: {}", e.without_url()))?,
         );
     }
     builder.build().context("初始化更新 HTTP 客户端失败")
