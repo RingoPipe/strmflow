@@ -1,5 +1,6 @@
 import { useLayoutEffect, useRef } from 'react';
 import type React from 'react';
+import { createPortal } from 'react-dom';
 import { MoreHorizontal } from 'lucide-react';
 import { useAnimatedPresence } from '../../hooks/useAnimatedPresence';
 import { PopoverMenu, PopoverMenuItem, PopoverMenuSeparator } from './PopoverMenu';
@@ -511,7 +512,7 @@ export function FloatingActionDock({
 
   const renderedChildren = visible ? children : lastChildrenRef.current;
 
-  return (
+  return createPortal(
     <div
       ref={containerRef}
       aria-hidden={isClosing || undefined}
@@ -536,7 +537,8 @@ export function FloatingActionDock({
       >
         {renderedChildren}
       </div>
-    </div>
+    </div>,
+    document.body
   );
 }
 
