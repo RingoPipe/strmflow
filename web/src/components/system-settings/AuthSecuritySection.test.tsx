@@ -75,8 +75,54 @@ describe('AuthSecuritySection', () => {
     }
   });
 
-  it('supports arrow-key navigation, single-Tab-stop grouping, fieldset legends, and passes axe for theme and brand icon selectors', async () => {
+  it('defaults to system mode with separate daytime/nighttime preset selectors and passes axe', async () => {
     const user = userEvent.setup();
+    let latest: AppConfig = makeConfig();
+
+    function Harness() {
+      const [draft, setDraft] = useState<AppConfig>(latest);
+      latest = draft;
+      return <AuthSecuritySection draft={draft} onChange={setDraft} />;
+    }
+
+    const { container } = render(<Harness />);
+
+    const themeFieldset = screen.getByRole('group', { name: '界面主题配色' });
+    expect(themeFieldset.tagName).toBe('FIELDSET');
+
+    const systemBtn = within(themeFieldset).getByRole('button', { name: '跟随系统' });
+    const fixedBtn = within(themeFieldset).getByRole('button', { name: '固定主题' });
+    expect(systemBtn).toHaveAttribute('aria-pressed', 'true');
+    expect(fixedBtn).toHaveAttribute('aria-pressed', 'false');
+    expect(within(themeFieldset).getByText('当前系统：日间')).toBeInTheDocument();
+
+    const dayGroup = within(themeFieldset).getByRole('group', { name: '日间预设' });
+    const nightGroup = within(themeFieldset).getByRole('group', { name: '夜间预设' });
+    expect(within(dayGroup).getByText('当前生效')).toBeInTheDocument();
+    expect(within(nightGroup).queryByText('当前生效')).not.toBeInTheDocument();
+
+    const mistRadio = within(dayGroup).getByRole('radio', { name: '柔雾白' });
+    await user.click(mistRadio);
+    expect(mistRadio).toBeChecked();
+    expect(document.documentElement.getAttribute('data-theme')).toBe('mist-light');
+    expect(localStorage.getItem('strmflow_theme_last_light')).toBe('mist-light');
+
+    const carbonRadio = within(nightGroup).getByRole('radio', { name: '深邃炭' });
+    await user.click(carbonRadio);
+    expect(carbonRadio).toBeChecked();
+    expect(localStorage.getItem('strmflow_theme_last_dark')).toBe('carbon-dark');
+    // Still daytime in OS, so active theme stays mist-light
+    expect(document.documentElement.getAttribute('data-theme')).toBe('mist-light');
+
+    const axeResults = await axe.run(container, {
+      rules: { 'color-contrast': { enabled: false } },
+    });
+    expect(axeResults.violations).toEqual([]);
+  });
+
+  it('supports fixed theme mode arrow-key navigation, single-Tab-stop grouping, fieldset legends, and passes axe for theme and brand icon selectors', async () => {
+    const user = userEvent.setup();
+    localStorage.setItem('strmflow_theme', 'fog-light');
     let latest: AppConfig = makeConfig();
 
     function Harness() {
@@ -91,6 +137,10 @@ describe('AuthSecuritySection', () => {
     const brandFieldset = screen.getByRole('group', { name: '品牌图标风格' });
     expect(themeFieldset.tagName).toBe('FIELDSET');
     expect(brandFieldset.tagName).toBe('FIELDSET');
+    expect(within(themeFieldset).getByRole('button', { name: '固定主题' })).toHaveAttribute(
+      'aria-pressed',
+      'true'
+    );
 
     const themeRadios = within(themeFieldset).getAllByRole('radio');
     const brandRadios = within(brandFieldset).getAllByRole('radio');
