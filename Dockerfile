@@ -3,7 +3,7 @@
 # =============================================================================
 # Stage 1: Build SaaS Frontend (Node 22 + pnpm + Vite + Tailwind)
 # =============================================================================
-FROM node:22-alpine AS web-builder
+FROM --platform=$BUILDPLATFORM node:22-alpine AS web-builder
 WORKDIR /build/web
 RUN corepack enable && corepack prepare pnpm@10.12.1 --activate
 COPY web/package.json web/pnpm-lock.yaml web/pnpm-workspace.yaml ./
@@ -34,14 +34,15 @@ RUN mkdir -p src \
         /build/target/release/deps/libstrmflow* \
         /build/target/release/.fingerprint/strmflow-*
 
+COPY build.rs ./
+COPY src ./src
+COPY --from=web-builder /build/web/dist ./web/dist
+
 ARG STRMFLOW_BUILD_COMMIT=unknown
 ARG STRMFLOW_BUILD_CHANNEL=stable
 ENV STRMFLOW_BUILD_COMMIT=${STRMFLOW_BUILD_COMMIT} \
     STRMFLOW_BUILD_CHANNEL=${STRMFLOW_BUILD_CHANNEL}
 
-COPY build.rs ./
-COPY src ./src
-COPY --from=web-builder /build/web/dist ./web/dist
 RUN touch src/lib.rs src/main.rs \
     && cargo build --release --locked \
     && cp /build/target/release/strmflow /build/strmflow \
