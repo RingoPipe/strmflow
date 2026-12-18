@@ -19,11 +19,17 @@ mod tests;
 
 #[allow(unused_imports)]
 pub use crate::path_utils::{is_strict_descendant_path, norm_slash_path, parent_slash_path};
-pub(crate) use emby::{parse_emby_media_card_from_payload_with_mp, select_emby_public_link};
+pub(crate) use emby::{
+    parse_emby_media_card_from_payload_with_mp, select_emby_public_link_for_webhook,
+};
 pub use emby::{EmbyCoverFetchOptions, EmbyLibraryBrief, EmbyManualRefreshOptions, EmbyTestResult};
 #[allow(unused_imports)]
 pub use events::{optimize_deep_refresh_paths, optimize_downstream_events};
-pub(crate) use mapping::reverse_map_emby_path;
+pub(crate) use mapping::{
+    extract_emby_webhook_server_hints, resolve_emby_aggregate_server_key,
+    resolve_emby_enrichment_server, resolve_emby_webhook_server, reverse_map_emby_path,
+    EmbyServerResolution,
+};
 pub use moviepilot::MoviePilotTestResult;
 pub use notifications::EmbyMediaNotifyCard;
 pub(crate) use notify_queue::{resolve_emby_local_roots, DeferredEmbyBatchInput};
@@ -817,6 +823,7 @@ impl IntegrationDispatcher {
         uploaded_image: Option<(Vec<u8>, &'static str)>,
         http_client: Option<&Client>,
         cover_opts: Option<&emby::EmbyCoverFetchOptions<'_>>,
+        server_id_hint: Option<&str>,
     ) -> EmbyMediaNotifyCard {
         emby::enrich_emby_media_card_with_options(
             self,
@@ -825,6 +832,7 @@ impl IntegrationDispatcher {
             uploaded_image,
             http_client,
             cover_opts,
+            server_id_hint,
         )
         .await
     }
