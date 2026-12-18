@@ -222,10 +222,7 @@ impl BlockingWriteDb {
             params![to_save.id, s],
         )?;
         tx.commit()?;
-        let pending_count: i64 = conn
-            .query_row("SELECT COUNT(*) FROM pending_approvals", [], |r| r.get(0))
-            .unwrap_or(0);
-        crate::metrics::set_pending_approval_batches(pending_count.max(0) as usize);
+        refresh_pending_approval_metrics_on_conn(&conn);
         Ok(())
     }
 
@@ -339,10 +336,7 @@ impl BlockingWriteDb {
             params![to_save.id, s],
         )?;
         tx.commit()?;
-        let pending_count: i64 = conn
-            .query_row("SELECT COUNT(*) FROM pending_approvals", [], |r| r.get(0))
-            .unwrap_or(0);
-        crate::metrics::set_pending_approval_batches(pending_count.max(0) as usize);
+        refresh_pending_approval_metrics_on_conn(&conn);
         Ok(to_save.id)
     }
 
@@ -423,10 +417,7 @@ impl BlockingWriteDb {
             .optional()?;
         if raw.is_some() {
             conn.execute("DELETE FROM pending_approvals WHERE id = ?1", params![id])?;
-            let pending_count: i64 = conn
-                .query_row("SELECT COUNT(*) FROM pending_approvals", [], |r| r.get(0))
-                .unwrap_or(0);
-            crate::metrics::set_pending_approval_batches(pending_count.max(0) as usize);
+            refresh_pending_approval_metrics_on_conn(&conn);
         }
         Ok(raw.and_then(|s| serde_json::from_str(&s).ok()))
     }
@@ -461,6 +452,40 @@ pub struct OverviewCounts {
     pub pending_approvals: usize,
     pub today_completed_tasks: usize,
     pub history_completed_tasks: usize,
+}
+
+#[derive(serde::Deserialize)]
+struct PendingApprovalKindRow {
+    #[serde(default)]
+    kind: ApprovalBatchKind,
+}
+
+pub(crate) fn count_pending_approvals_by_kind_on_conn(
+    conn: &rusqlite::Connection,
+) -> (usize, usize) {
+    let mut delete_batches = 0usize;
+    let mut oversized_meta_batches = 0usize;
+    let Ok(mut stmt) = conn.prepare("SELECT json FROM pending_approvals") else {
+        return (0, 0);
+    };
+    let Ok(rows) = stmt.query_map([], |r| r.get::<_, String>(0)) else {
+        return (0, 0);
+    };
+    for raw in rows.flatten() {
+        if let Ok(parsed) = serde_json::from_str::<PendingApprovalKindRow>(&raw) {
+            match parsed.kind {
+                ApprovalBatchKind::DeleteCircuitBreaker => delete_batches += 1,
+                ApprovalBatchKind::OversizedMeta => oversized_meta_batches += 1,
+            }
+        }
+    }
+    (delete_batches, oversized_meta_batches)
+}
+
+pub(crate) fn refresh_pending_approval_metrics_on_conn(conn: &rusqlite::Connection) {
+    let (delete_batches, oversized_meta_batches) = count_pending_approvals_by_kind_on_conn(conn);
+    crate::metrics::set_pending_approval_batches(delete_batches);
+    crate::metrics::set_pending_oversized_meta_batches(oversized_meta_batches);
 }
 
 fn count_completed_runs_on_conn(
@@ -1286,5 +1311,89 @@ mod tests {
                 .unwrap(),
             0
         );
+    }
+
+    #[test]
+    fn test_count_pending_approvals_by_kind_and_legacy_rows() {
+        let tmp = TempDir::new().unwrap();
+        let db = Database::open(&tmp.path().join("approval_counts.db")).unwrap();
+        let bdb = db.blocking();
+
+        assert_eq!(
+            count_pending_approvals_by_kind_on_conn(&bdb.read_conn()),
+            (0, 0)
+        );
+
+        let oversized = PendingApprovalBatch {
+            id: "ov-1".into(),
+            kind: ApprovalBatchKind::OversizedMeta,
+            task_id: "t1".into(),
+            task_name: "Task 1".into(),
+            created_at: Utc::now(),
+            reason: "oversized".into(),
+            delete_strm_paths: Vec::new(),
+            delete_folder_paths: Vec::new(),
+            delete_meta_paths: Vec::new(),
+            oversized_meta_items: vec![PendingOversizedMetaItem {
+                item_key: "big.nfo".into(),
+                drive_id: "drv-1".into(),
+                file_id: "f-1".into(),
+                rel_path: "big.nfo".into(),
+                full_cloud_path: "/big.nfo".into(),
+                dst_path: "/tmp/big.nfo".into(),
+                local_mount_root: String::new(),
+                use_local_mount: false,
+                file_size: 20 * 1024 * 1024,
+                limit_mb: 10,
+            }],
+        };
+        bdb.save_pending_approval(&oversized).unwrap();
+        assert_eq!(
+            count_pending_approvals_by_kind_on_conn(&bdb.read_conn()),
+            (0, 1)
+        );
+        assert_eq!(bdb.get_overview_counts().unwrap().pending_approvals, 1);
+
+        let del = PendingApprovalBatch {
+            id: "del-1".into(),
+            kind: ApprovalBatchKind::DeleteCircuitBreaker,
+            task_id: "t1".into(),
+            task_name: "Task 1".into(),
+            created_at: Utc::now(),
+            reason: "delete stop".into(),
+            delete_strm_paths: vec!["/tmp/a.strm".into()],
+            delete_folder_paths: Vec::new(),
+            delete_meta_paths: Vec::new(),
+            oversized_meta_items: Vec::new(),
+        };
+        bdb.save_pending_approval(&del).unwrap();
+        assert_eq!(
+            count_pending_approvals_by_kind_on_conn(&bdb.read_conn()),
+            (1, 1)
+        );
+
+        // Legacy row without `kind` must default to DeleteCircuitBreaker.
+        {
+            let conn = bdb.lock_writer();
+            let legacy_json = serde_json::json!({
+                "id": "legacy-1",
+                "task_id": "t-legacy",
+                "task_name": "Legacy",
+                "created_at": Utc::now().to_rfc3339(),
+                "reason": "legacy",
+                "delete_strm_paths": ["/tmp/legacy.strm"]
+            })
+            .to_string();
+            conn.execute(
+                "INSERT INTO pending_approvals (id, json) VALUES (?1, ?2)",
+                params!["legacy-1", legacy_json],
+            )
+            .unwrap();
+        }
+        assert_eq!(
+            count_pending_approvals_by_kind_on_conn(&bdb.read_conn()),
+            (2, 1)
+        );
+        assert_eq!(bdb.get_overview_counts().unwrap().pending_approvals, 3);
     }
 }
