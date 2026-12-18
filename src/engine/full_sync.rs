@@ -204,6 +204,583 @@ pub(super) struct MetaDownloadBatchOutcome {
     pub(super) errors: Vec<String>,
 }
 
+#[derive(Default)]
+struct ApprovalLiveSnapshot {
+    expected_strm_keys: HashSet<String>,
+    expected_strm_paths: Vec<PathBuf>,
+    expected_meta_keys: HashSet<String>,
+}
+
+impl ApprovalLiveSnapshot {
+    fn normalize_path_key(path: &Path) -> String {
+        #[allow(unused_mut)]
+        let mut key = SyncCoordinator::normalize_strm_dir_key(path);
+        #[cfg(target_os = "macos")]
+        {
+            key = key.to_lowercase();
+        }
+        key
+    }
+
+    fn insert_expected_strm(&mut self, path: PathBuf) {
+        let key = Self::normalize_path_key(&path);
+        if !key.is_empty() && self.expected_strm_keys.insert(key) {
+            self.expected_strm_paths.push(path.clone());
+        }
+        if let Ok(canon) = crate::path_utils::canonicalize_clean(&path) {
+            let canon_key = Self::normalize_path_key(&canon);
+            if !canon_key.is_empty() && self.expected_strm_keys.insert(canon_key) {
+                self.expected_strm_paths.push(canon);
+            }
+        }
+    }
+
+    fn insert_expected_meta(&mut self, path: PathBuf) {
+        let key = Self::normalize_path_key(&path);
+        if !key.is_empty() {
+            self.expected_meta_keys.insert(key);
+        }
+        if let Ok(canon) = crate::path_utils::canonicalize_clean(&path) {
+            let canon_key = Self::normalize_path_key(&canon);
+            if !canon_key.is_empty() {
+                self.expected_meta_keys.insert(canon_key);
+            }
+        }
+    }
+
+    fn is_strm_expected(&self, raw: &Path, canonical: &Path) -> bool {
+        self.expected_strm_keys
+            .contains(&Self::normalize_path_key(raw))
+            || self
+                .expected_strm_keys
+                .contains(&Self::normalize_path_key(canonical))
+    }
+
+    fn is_meta_expected(&self, raw: &Path, canonical: &Path) -> bool {
+        self.expected_meta_keys
+            .contains(&Self::normalize_path_key(raw))
+            || self
+                .expected_meta_keys
+                .contains(&Self::normalize_path_key(canonical))
+    }
+
+    fn folder_has_expected_media(&self, raw: &Path, canonical: &Path) -> bool {
+        self.expected_strm_paths.iter().any(|exp| {
+            crate::path_utils::path_eq_or_starts_with(exp, raw)
+                || crate::path_utils::path_eq_or_starts_with(exp, canonical)
+        })
+    }
+}
+
+struct ApprovalDeleteContext {
+    batch_id: String,
+    effective_roots: Vec<PathBuf>,
+    delete_folder_paths: Vec<String>,
+    delete_strm_paths: Vec<String>,
+    delete_meta_paths: Vec<String>,
+    meta_exts: HashSet<String>,
+    protect_subs: bool,
+    enable_orphan_gc: bool,
+    clean_empty_folders: bool,
+    direct_folder_delete_fastpath: bool,
+    live_snapshot: Option<ApprovalLiveSnapshot>,
+}
+
+fn normalized_strm_root_keys(roots: &[PathBuf]) -> std::collections::BTreeSet<String> {
+    roots
+        .iter()
+        .map(|r| SyncCoordinator::normalize_strm_dir_key(r))
+        .filter(|k| !k.is_empty())
+        .collect()
+}
+
+fn inspect_approval_target(
+    batch_id: &str,
+    path: &Path,
+    kind_label: &str,
+) -> Result<Option<(std::fs::Metadata, PathBuf)>> {
+    let meta = match std::fs::symlink_metadata(path) {
+        Ok(m) => m,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => bail!(
+            "读取挂起批准批次 '{}' 的{}元数据失败 ({}): {}",
+            batch_id,
+            kind_label,
+            path.display(),
+            e
+        ),
+    };
+    if meta.file_type().is_symlink() {
+        return Ok(None);
+    }
+    let canonical = match crate::path_utils::canonicalize_clean(path) {
+        Ok(c) => c,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => bail!(
+            "解析挂起批准批次 '{}' 的{}规范路径失败 ({}): {}",
+            batch_id,
+            kind_label,
+            path.display(),
+            e
+        ),
+    };
+    Ok(Some((meta, canonical)))
+}
+
+#[derive(Default)]
+struct ApprovalDeleteOutcome {
+    strm_deleted: usize,
+    meta_deleted_or_gc: usize,
+    folders_fast_deleted: usize,
+    sample_actions: Vec<String>,
+}
+
+fn resolve_matching_root<'a>(
+    path: &Path,
+    effective_roots: &'a [PathBuf],
+    canonical_roots: &'a [PathBuf],
+) -> Option<&'a Path> {
+    effective_roots
+        .iter()
+        .filter(|r| !r.as_os_str().is_empty() && crate::path_utils::path_eq_or_starts_with(path, r))
+        .max_by_key(|r| r.as_os_str().len())
+        .map(PathBuf::as_path)
+        .or_else(|| {
+            canonical_roots
+                .iter()
+                .filter(|r| crate::path_utils::path_eq_or_starts_with(path, r))
+                .max_by_key(|r| r.as_os_str().len())
+                .map(PathBuf::as_path)
+        })
+}
+
+fn format_approval_rel_label(
+    path: &Path,
+    effective_roots: &[PathBuf],
+    canonical_roots: &[PathBuf],
+) -> String {
+    let rel = resolve_matching_root(path, effective_roots, canonical_roots)
+        .and_then(|root| path.strip_prefix(root).ok())
+        .unwrap_or(path);
+    rel.to_string_lossy().replace('\\', "/")
+}
+
+struct ApprovalCloudSubtree {
+    strm_root: PathBuf,
+    items: Vec<(CloudNode, String)>,
+}
+
+fn preload_approval_cloud_subtrees(
+    db: &crate::db::BlockingReadDb,
+    task: &SyncTask,
+) -> Result<Vec<ApprovalCloudSubtree>> {
+    let drive = db.get_drive(&task.drive_id)?.ok_or_else(|| {
+        anyhow!(
+            "关联同步任务 '{}' 绑定的网盘 '{}' 不存在，已拒绝执行挂起删除批次",
+            task.name,
+            task.drive_id
+        )
+    })?;
+    if drive.total_nodes == 0 {
+        bail!(
+            "网盘 '{}' 本地尚未建立目录树，已拒绝执行挂起删除批次，请先执行全量拉取目录树",
+            drive.drive_name
+        );
+    }
+    let mappings = task.effective_mappings();
+    if mappings.is_empty() {
+        bail!(
+            "关联同步任务 '{}' 未配置有效的云端映射目录，已拒绝执行挂起删除批次",
+            task.name
+        );
+    }
+    let base_strm_root = PathBuf::from(&task.strm_output_dir);
+    let mut subtrees = Vec::with_capacity(mappings.len());
+    for mapping in mappings {
+        let m_strm_root =
+            SyncCoordinator::resolve_mapping_strm_root(&base_strm_root, &mapping.strm_sub_dir);
+        let root_id = if !mapping.cloud_folder_id.trim().is_empty() {
+            mapping.cloud_folder_id.trim().to_string()
+        } else {
+            db.find_folder_id_by_path(&task.drive_id, &mapping.cloud_path)?
+                .ok_or_else(|| {
+                    anyhow!(
+                        "网盘 '{}' 中未找到映射目录 '{}'，已拒绝执行挂起删除批次",
+                        drive.drive_name,
+                        mapping.cloud_path
+                    )
+                })?
+        };
+        let items = db.list_subtree_files_with_rel_path(&task.drive_id, &root_id)?;
+        subtrees.push(ApprovalCloudSubtree {
+            strm_root: m_strm_root,
+            items,
+        });
+    }
+    Ok(subtrees)
+}
+
+fn build_approval_live_snapshot_from_cloud(
+    task: &SyncTask,
+    subtrees: Vec<ApprovalCloudSubtree>,
+) -> Result<ApprovalLiveSnapshot> {
+    let strm_exts = parse_ext_set(&task.strm_exts);
+    let meta_exts = parse_ext_set(&task.meta_exts);
+    let exclude_kws = parse_keywords(&task.exclude_keywords);
+    let min_bytes = (task.min_video_size_mb as i64).saturating_mul(1024 * 1024);
+    let mut snapshot = ApprovalLiveSnapshot::default();
+
+    for ApprovalCloudSubtree {
+        strm_root: m_strm_root,
+        items,
+    } in subtrees
+    {
+        let mut validator = ScopedRootValidator::new(&m_strm_root).map_err(|e| {
+            anyhow!(
+                "初始化 STRM 输出目录校验器失败 ({}): {}",
+                m_strm_root.display(),
+                e
+            )
+        })?;
+        for (node, rel_path) in items {
+            if node.is_dir
+                || is_excluded_by_keywords(&rel_path, &exclude_kws)
+                || (task.skip_bdmv_fragments && is_bdmv_or_dvd_fragment(&rel_path))
+            {
+                continue;
+            }
+            let ext = file_ext_lower(&node.name);
+            if strm_exts.contains(&ext) {
+                if node.size > 0 && node.size < min_bytes {
+                    continue;
+                }
+                if let Ok(sp) = validator.target_strm_path(&rel_path) {
+                    snapshot.insert_expected_strm(sp);
+                }
+            } else if meta_exts.contains(&ext) {
+                if let Ok(mp) = SyncCoordinator::join_rel(&m_strm_root, &rel_path) {
+                    snapshot.insert_expected_meta(mp);
+                }
+            }
+        }
+    }
+    Ok(snapshot)
+}
+
+fn build_approval_live_snapshot_from_local(
+    task: &SyncTask,
+    job_ctrl: &JobControl,
+) -> Result<ApprovalLiveSnapshot> {
+    let mappings = task.effective_mappings();
+    if mappings.is_empty() {
+        bail!(
+            "纯本地同步任务 '{}' 未配置有效的映射目录，已拒绝执行挂起删除批次",
+            task.name
+        );
+    }
+    let base_strm_root = PathBuf::from(&task.strm_output_dir);
+    let strm_exts = parse_ext_set(&task.strm_exts);
+    let meta_exts = parse_ext_set(&task.meta_exts);
+    let exclude_kws = parse_keywords(&task.exclude_keywords);
+    let min_bytes = (task.min_video_size_mb as i64).saturating_mul(1024 * 1024);
+    let mut snapshot = ApprovalLiveSnapshot::default();
+
+    for mapping in mappings {
+        if job_ctrl.is_cancelled() {
+            bail!("任务已取消");
+        }
+        let mount_root_str = SyncCoordinator::resolve_mapping_mount_root(task, "", &mapping);
+        if mount_root_str.is_empty() {
+            bail!(
+                "纯本地同步任务 '{}' 未配置有效的本地挂载目录，已拒绝执行挂起删除批次",
+                task.name
+            );
+        }
+        let mount_root = PathBuf::from(&mount_root_str);
+        if !mount_root.is_dir() {
+            bail!(
+                "本地挂载目录 '{}' 不存在或不可访问，已拒绝执行挂起删除批次",
+                mount_root.display()
+            );
+        }
+        let m_strm_root =
+            SyncCoordinator::resolve_mapping_strm_root(&base_strm_root, &mapping.strm_sub_dir);
+        let mut validator = ScopedRootValidator::new(&m_strm_root).map_err(|e| {
+            anyhow!(
+                "初始化 STRM 输出目录校验器失败 ({}): {}",
+                m_strm_root.display(),
+                e
+            )
+        })?;
+        for entry_res in walkdir::WalkDir::new(&mount_root) {
+            if job_ctrl.is_cancelled() {
+                bail!("任务已取消");
+            }
+            let entry = entry_res.map_err(|e| {
+                anyhow!(
+                    "扫描本地挂载目录 '{}' 时发生 I/O 错误，已拒绝执行挂起删除批次: {}",
+                    mount_root.display(),
+                    e
+                )
+            })?;
+            if !entry.file_type().is_file() {
+                continue;
+            }
+            let Ok(rel_os) = entry.path().strip_prefix(&mount_root) else {
+                continue;
+            };
+            let rel_path = rel_os.to_string_lossy().replace('\\', "/");
+            if is_excluded_by_keywords(&rel_path, &exclude_kws)
+                || (task.skip_bdmv_fragments && is_bdmv_or_dvd_fragment(&rel_path))
+            {
+                continue;
+            }
+            let fname = entry.file_name().to_string_lossy();
+            let ext = file_ext_lower(&fname);
+            let fsize = entry
+                .metadata()
+                .map_err(|e| {
+                    anyhow!(
+                        "读取本地挂载文件元数据失败 ({})，已拒绝执行挂起删除批次: {}",
+                        entry.path().display(),
+                        e
+                    )
+                })?
+                .len() as i64;
+            if strm_exts.contains(&ext) {
+                if fsize > 0 && fsize < min_bytes {
+                    continue;
+                }
+                if let Ok(sp) = validator.target_strm_path(&rel_path) {
+                    snapshot.insert_expected_strm(sp);
+                }
+            } else if meta_exts.contains(&ext) {
+                if let Ok(mp) = SyncCoordinator::join_rel(&m_strm_root, &rel_path) {
+                    snapshot.insert_expected_meta(mp);
+                }
+            }
+        }
+    }
+    Ok(snapshot)
+}
+
+fn execute_approval_folder_deletes(
+    ctx: &ApprovalDeleteContext,
+    canonical_roots: &[PathBuf],
+    outcome: &mut ApprovalDeleteOutcome,
+) -> Result<()> {
+    for fp in &ctx.delete_folder_paths {
+        let p = PathBuf::from(fp);
+        let Some((meta, canonical_p)) = inspect_approval_target(&ctx.batch_id, &p, "目录")?
+        else {
+            continue;
+        };
+        let Some(canon_root) = canonical_roots
+            .iter()
+            .filter(|r| crate::path_utils::path_strictly_within(&canonical_p, r))
+            .max_by_key(|r| r.as_os_str().len())
+        else {
+            continue;
+        };
+        if !meta.is_dir() {
+            bail!(
+                "挂起批准批次 '{}' 的待删目录路径不是目录 ({})",
+                ctx.batch_id,
+                canonical_p.display()
+            );
+        }
+        if ctx
+            .live_snapshot
+            .as_ref()
+            .is_some_and(|snap| snap.folder_has_expected_media(&p, &canonical_p))
+        {
+            if outcome.sample_actions.len() < super::MAX_SAMPLE_ACTIONS {
+                outcome.sample_actions.push(format!(
+                    "[跳过已恢复目录] {}",
+                    format_approval_rel_label(&canonical_p, &ctx.effective_roots, canonical_roots)
+                ));
+            }
+            continue;
+        }
+        let r = smart_delete_local_folder_subtree(
+            canon_root,
+            &canonical_p,
+            &ctx.meta_exts,
+            ctx.protect_subs,
+            ctx.direct_folder_delete_fastpath,
+            false,
+        )?;
+        outcome.strm_deleted += r.deleted_strm_count;
+        outcome.meta_deleted_or_gc += r.deleted_meta_count;
+        if r.used_direct_fastpath {
+            outcome.folders_fast_deleted += 1;
+        }
+        if (r.deleted_strm_count > 0 || r.deleted_meta_count > 0 || r.used_direct_fastpath)
+            && outcome.sample_actions.len() < super::MAX_SAMPLE_ACTIONS
+        {
+            outcome.sample_actions.push(format!(
+                "[-目录] {} (-{} STRM{})",
+                format_approval_rel_label(&canonical_p, &ctx.effective_roots, canonical_roots),
+                r.deleted_strm_count,
+                if r.deleted_meta_count > 0 {
+                    format!(", -{} 元数据", r.deleted_meta_count)
+                } else {
+                    String::new()
+                }
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn execute_approval_strm_deletes(
+    ctx: &ApprovalDeleteContext,
+    canonical_roots: &[PathBuf],
+    outcome: &mut ApprovalDeleteOutcome,
+) -> Result<()> {
+    let mut deleted_by_root: std::collections::HashMap<PathBuf, Vec<PathBuf>> =
+        std::collections::HashMap::new();
+    for sp_s in &ctx.delete_strm_paths {
+        let sp = PathBuf::from(sp_s);
+        let Some((_meta, canonical_sp)) = inspect_approval_target(&ctx.batch_id, &sp, "STRM")?
+        else {
+            continue;
+        };
+        let Some(canon_root) = canonical_roots
+            .iter()
+            .filter(|r| crate::path_utils::path_strictly_within(&canonical_sp, r))
+            .max_by_key(|r| r.as_os_str().len())
+        else {
+            continue;
+        };
+        if ctx
+            .live_snapshot
+            .as_ref()
+            .is_some_and(|snap| snap.is_strm_expected(&sp, &canonical_sp))
+        {
+            if outcome.sample_actions.len() < super::MAX_SAMPLE_ACTIONS {
+                outcome.sample_actions.push(format!(
+                    "[跳过已恢复 STRM] {}",
+                    format_approval_rel_label(&canonical_sp, &ctx.effective_roots, canonical_roots)
+                ));
+            }
+            continue;
+        }
+        // Confined non-symlink non-file entries (e.g. a blocking directory) intentionally
+        // fail in `remove_file` so the batch errors out and retains the pending approval row.
+        std::fs::remove_file(&canonical_sp).map_err(|e| {
+            anyhow!(
+                "删除挂起批准批次 '{}' 的 STRM 文件失败 ({}): {}",
+                ctx.batch_id,
+                canonical_sp.display(),
+                e
+            )
+        })?;
+        outcome.strm_deleted += 1;
+        if outcome.sample_actions.len() < super::MAX_SAMPLE_ACTIONS {
+            outcome.sample_actions.push(format!(
+                "[-STRM] {}",
+                format_approval_rel_label(&canonical_sp, &ctx.effective_roots, canonical_roots)
+            ));
+        }
+        deleted_by_root
+            .entry(canon_root.to_path_buf())
+            .or_default()
+            .push(canonical_sp);
+    }
+    if ctx.enable_orphan_gc {
+        for (root, deleted_strms) in &deleted_by_root {
+            if let Ok(gc) = gc_after_strms_deleted_batch(
+                root,
+                deleted_strms,
+                ctx.protect_subs,
+                ctx.clean_empty_folders,
+                false,
+            ) {
+                outcome.meta_deleted_or_gc += gc.len();
+                for g in &gc {
+                    if outcome.sample_actions.len() >= super::MAX_SAMPLE_ACTIONS {
+                        break;
+                    }
+                    outcome.sample_actions.push(format!(
+                        "[-元数据] {}",
+                        format_approval_rel_label(g, &ctx.effective_roots, canonical_roots)
+                    ));
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+fn execute_approval_meta_deletes(
+    ctx: &ApprovalDeleteContext,
+    canonical_roots: &[PathBuf],
+    outcome: &mut ApprovalDeleteOutcome,
+) -> Result<()> {
+    for mp_s in &ctx.delete_meta_paths {
+        let mp = PathBuf::from(mp_s);
+        let Some((_meta, canonical_mp)) = inspect_approval_target(&ctx.batch_id, &mp, "元数据")?
+        else {
+            continue;
+        };
+        if !canonical_roots
+            .iter()
+            .any(|root| crate::path_utils::path_strictly_within(&canonical_mp, root))
+        {
+            continue;
+        }
+        if ctx
+            .live_snapshot
+            .as_ref()
+            .is_some_and(|snap| snap.is_meta_expected(&mp, &canonical_mp))
+        {
+            if outcome.sample_actions.len() < super::MAX_SAMPLE_ACTIONS {
+                outcome.sample_actions.push(format!(
+                    "[跳过已恢复元数据] {}",
+                    format_approval_rel_label(&canonical_mp, &ctx.effective_roots, canonical_roots)
+                ));
+            }
+            continue;
+        }
+        // Confined non-symlink non-file entries intentionally fail in `remove_file`
+        // so obstructed deletes return Err and retain the pending approval row.
+        std::fs::remove_file(&canonical_mp).map_err(|e| {
+            anyhow!(
+                "删除挂起批准批次 '{}' 的元数据文件失败 ({}): {}",
+                ctx.batch_id,
+                canonical_mp.display(),
+                e
+            )
+        })?;
+        outcome.meta_deleted_or_gc += 1;
+        if outcome.sample_actions.len() < super::MAX_SAMPLE_ACTIONS {
+            outcome.sample_actions.push(format!(
+                "[-元数据] {}",
+                format_approval_rel_label(&canonical_mp, &ctx.effective_roots, canonical_roots)
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn execute_approval_deletions_blocking(
+    ctx: ApprovalDeleteContext,
+) -> Result<ApprovalDeleteOutcome> {
+    let canonical_roots: Vec<PathBuf> = ctx
+        .effective_roots
+        .iter()
+        .filter(|r| !r.as_os_str().is_empty())
+        .filter_map(|r| crate::path_utils::canonicalize_clean(r).ok())
+        .filter(|r| r.is_dir())
+        .collect();
+    let mut outcome = ApprovalDeleteOutcome::default();
+    execute_approval_folder_deletes(&ctx, &canonical_roots, &mut outcome)?;
+    execute_approval_strm_deletes(&ctx, &canonical_roots, &mut outcome)?;
+    execute_approval_meta_deletes(&ctx, &canonical_roots, &mut outcome)?;
+    Ok(outcome)
+}
+
 impl SyncCoordinator {
     pub async fn run_task_full_sync(
         &self,
@@ -1663,7 +2240,21 @@ impl SyncCoordinator {
                     .ok_or_else(|| anyhow!("关联同步任务 '{}' 不存在", batch.task_id))?;
                 ("放行拉取超大元数据", "正在准备流式下载...")
             }
-            ApprovalBatchKind::DeleteCircuitBreaker => ("放行挂起删除批次", "正在等待目录锁..."),
+            ApprovalBatchKind::DeleteCircuitBreaker => {
+                let task = self.db.get_task(&batch.task_id).await?.ok_or_else(|| {
+                    anyhow!(
+                        "关联同步任务 '{}' 不存在，已拒绝执行挂起删除批次",
+                        batch.task_id
+                    )
+                })?;
+                if Self::collect_task_strm_roots(&task).is_empty() {
+                    bail!(
+                        "关联同步任务 '{}' 未配置有效的 STRM 输出目录，已拒绝执行挂起删除批次",
+                        task.name
+                    );
+                }
+                ("放行挂起删除批次", "正在等待目录锁...")
+            }
         };
 
         let job_guard = self.begin_job(
@@ -1764,6 +2355,47 @@ impl SyncCoordinator {
             .await
     }
 
+    async fn reverify_approval_batch_and_task(
+        &self,
+        batch_id: &str,
+        locked_root_keys: &std::collections::BTreeSet<String>,
+        expected_drive_id: Option<&str>,
+    ) -> Result<(PendingApprovalBatch, SyncTask, Vec<PathBuf>)> {
+        let batch = self
+            .db
+            .get_pending_approval(batch_id)
+            .await?
+            .ok_or_else(|| anyhow!("Pending approval batch '{}' not found", batch_id))?;
+        let live_task = self.db.get_task(&batch.task_id).await?.ok_or_else(|| {
+            anyhow!(
+                "关联同步任务 '{}' 不存在，已拒绝执行挂起删除批次",
+                batch.task_id
+            )
+        })?;
+        let effective_roots = Self::collect_task_strm_roots(&live_task);
+        if effective_roots.is_empty() {
+            bail!(
+                "关联同步任务 '{}' 未配置有效的 STRM 输出目录，已拒绝执行挂起删除批次",
+                live_task.name
+            );
+        }
+        if normalized_strm_root_keys(&effective_roots) != *locked_root_keys {
+            bail!(
+                "关联同步任务 '{}' 的 STRM 输出目录在等待锁期间发生变更，已拒绝执行挂起删除批次，请重试",
+                live_task.name
+            );
+        }
+        if let Some(drive_id) = expected_drive_id {
+            if live_task.drive_id != drive_id {
+                bail!(
+                    "关联同步任务 '{}' 的绑定网盘在等待锁期间发生变更，已拒绝执行挂起删除批次，请重试",
+                    live_task.name
+                );
+            }
+        }
+        Ok((batch, live_task, effective_roots))
+    }
+
     async fn execute_delete_approval_batch_with_job(
         &self,
         batch: PendingApprovalBatch,
@@ -1771,68 +2403,84 @@ impl SyncCoordinator {
         job_guard: ActiveJobGuard,
     ) -> Result<SyncExecutionStats> {
         let batch_id = batch.id.as_str();
-        let task = self.db.get_task(&batch.task_id).await?;
+        let initial_task = self.db.get_task(&batch.task_id).await?.ok_or_else(|| {
+            anyhow!(
+                "关联同步任务 '{}' 不存在，已拒绝执行挂起删除批次",
+                batch.task_id
+            )
+        })?;
+        let task_strm_roots = Self::collect_task_strm_roots(&initial_task);
+        if task_strm_roots.is_empty() {
+            bail!(
+                "关联同步任务 '{}' 未配置有效的 STRM 输出目录，已拒绝执行挂起删除批次",
+                initial_task.name
+            );
+        }
+        let locked_root_keys = normalized_strm_root_keys(&task_strm_roots);
+        let cfg = self.db.load_config()?;
+        self.ensure_task_mount_healthy(&initial_task, &cfg).await?;
+
         let job_id = job_guard.id().to_string();
         let job_ctrl = job_guard.control();
-        let strm_root = task
-            .as_ref()
-            .map(|t| PathBuf::from(&t.strm_output_dir))
-            .unwrap_or_default();
-        let protect_subs = task
-            .as_ref()
-            .map(|t| t.protect_subtitles_on_delete)
-            .unwrap_or(false);
-        let enable_orphan_gc = task
-            .as_ref()
-            .map(|t| t.enable_paired_orphan_gc)
-            .unwrap_or(true);
-        let clean_empty_folders = task.as_ref().map(|t| t.clean_empty_folders).unwrap_or(true);
-        let meta_exts = task
-            .as_ref()
-            .map(|t| parse_ext_set(&t.meta_exts))
-            .unwrap_or_default();
 
-        let drive_id = task
-            .as_ref()
-            .map(|t| t.drive_id.clone())
-            .unwrap_or_default();
-        // Acquire `strm_dir_locks` for ALL effective task STRM roots (including absolute
-        // `folder_mappings[*].strm_sub_dir` overrides and overlapping parent/child subtrees) FIRST
-        // (strict ordering: `strm_dir_locks` -> `drive_locks`) and hold it across the ENTIRE
-        // `spawn_blocking` deletion loop so local deletions are serialized against concurrent full
-        // syncs and incremental syncs.
-        let task_strm_roots: Vec<PathBuf> = task
-            .as_ref()
-            .map(Self::collect_task_strm_roots)
-            .unwrap_or_default();
-        let _fs_guard = if !task_strm_roots.is_empty() {
-            Some(
-                self.lock_for_strm_dirs_cancellable(&task_strm_roots, Some(&job_ctrl))
-                    .await?,
-            )
+        // Acquire `strm_dir_locks` for ALL effective task STRM roots FIRST
+        // (strict ordering: `strm_dir_locks` -> `drive_locks`) and hold it across
+        // live-state verification and local deletions.
+        let _fs_guard = self
+            .lock_for_strm_dirs_cancellable(&task_strm_roots, Some(&job_ctrl))
+            .await?;
+        if job_ctrl.is_cancelled() {
+            bail!("任务已取消");
+        }
+
+        // Re-verify batch and task immediately after acquiring `_fs_guard` so edits while
+        // waiting on `strm_dir_locks` cannot run against unlocked roots or a stale drive_id.
+        let (mut batch, mut live_task, mut effective_roots) = self
+            .reverify_approval_batch_and_task(batch_id, &locked_root_keys, None)
+            .await?;
+        if live_task.mount_check_group_id != initial_task.mount_check_group_id {
+            self.ensure_task_mount_healthy(&live_task, &cfg).await?;
+        }
+        let mut is_emby_delete_batch = batch
+            .reason
+            .starts_with(crate::db::EMBY_DELETE_APPROVAL_REASON_PREFIX);
+
+        // Briefly acquire `drive_locks` as a write-barrier and snapshot indexed cloud
+        // nodes from SQLite without holding `drive_locks` across any disk I/O.
+        let preloaded_cloud_subtrees = if !live_task.drive_id.trim().is_empty() {
+            let locked_drive_id = live_task.drive_id.clone();
+            let lock = self.lock_for_drive(&locked_drive_id);
+            let _drive_guard = lock_mutex_owned_cancellable(lock, Some(&job_ctrl)).await?;
+            if job_ctrl.is_cancelled() {
+                bail!("任务已取消");
+            }
+            (batch, live_task, effective_roots) = self
+                .reverify_approval_batch_and_task(
+                    batch_id,
+                    &locked_root_keys,
+                    Some(&locked_drive_id),
+                )
+                .await?;
+            is_emby_delete_batch = batch
+                .reason
+                .starts_with(crate::db::EMBY_DELETE_APPROVAL_REASON_PREFIX);
+            if is_emby_delete_batch {
+                None
+            } else {
+                let task_for_db = live_task.clone();
+                Some(
+                    self.db
+                        .run_blocking(move |db| preload_approval_cloud_subtrees(&db, &task_for_db))
+                        .await?,
+                )
+            }
         } else {
             None
         };
-        // Briefly acquire and release `drive_locks` as a write-barrier so any in-flight locked SQLite
-        // commit on this drive finishes before local deletions begin, without holding `drive_locks` across disk I/O.
-        if !drive_id.is_empty() {
-            let lock = self.lock_for_drive(&drive_id);
-            let _drive_guard = lock_mutex_owned_cancellable(lock, Some(&job_ctrl)).await?;
-        }
         if job_ctrl.is_cancelled() {
             bail!("任务已取消");
         }
-
-        // Re-verify the batch is still present after acquiring locks in case it was rejected while waiting.
-        let batch = self
-            .db
-            .get_pending_approval(batch_id)
-            .await?
-            .ok_or_else(|| anyhow!("Pending approval batch '{}' not found", batch_id))?;
-        if job_ctrl.is_cancelled() {
-            bail!("任务已取消");
-        }
-        self.update_job_progress(&job_id, "正在执行挂起删除...", 0, None);
+        self.update_job_progress(&job_id, "正在校验最新状态并执行挂起删除...", 0, None);
 
         let mut stats = SyncExecutionStats {
             task_id: batch.task_id.clone(),
@@ -1841,191 +2489,62 @@ impl SyncCoordinator {
             ..Default::default()
         };
 
+        let batch_id_owned = batch_id.to_string();
         let delete_folder_paths = batch.delete_folder_paths;
         let delete_strm_paths = batch.delete_strm_paths;
         let delete_meta_paths = batch.delete_meta_paths;
-        let batch_id_owned = batch_id.to_string();
-        let effective_roots: Vec<PathBuf> = if !task_strm_roots.is_empty() {
-            task_strm_roots.clone()
-        } else if !strm_root.as_os_str().is_empty() {
-            vec![strm_root.clone()]
-        } else {
-            Vec::new()
-        };
-        let (strm_deleted, meta_deleted_or_gc, folders_fast_deleted, sample_actions) =
-            tokio::task::spawn_blocking(move || -> Result<(usize, usize, usize, Vec<String>)> {
-                let mut strm_deleted = 0usize;
-                let mut meta_deleted_or_gc = 0usize;
-                let mut folders_fast_deleted = 0usize;
-                let mut sample_actions: Vec<String> = Vec::new();
-                let canonical_roots: Vec<PathBuf> = effective_roots
-                    .iter()
-                    .filter(|r| !r.as_os_str().is_empty())
-                    .filter_map(|r| crate::path_utils::canonicalize_clean(r).ok())
-                    .filter(|r| r.is_dir())
-                    .collect();
-                let matching_root = |path: &Path| -> Option<&Path> {
-                    effective_roots
-                        .iter()
-                        .filter(|r| {
-                            !r.as_os_str().is_empty()
-                                && crate::path_utils::path_eq_or_starts_with(path, r)
-                        })
-                        .max_by_key(|r| r.as_os_str().len())
-                        .map(PathBuf::as_path)
-                        .or_else(|| {
-                            canonical_roots
-                                .iter()
-                                .filter(|r| crate::path_utils::path_eq_or_starts_with(path, r))
-                                .max_by_key(|r| r.as_os_str().len())
-                                .map(PathBuf::as_path)
-                        })
-                };
-                let rel_label = |path: &Path| -> String {
-                    let rel = matching_root(path)
-                        .and_then(|root| path.strip_prefix(root).ok())
-                        .unwrap_or(path);
-                    rel.to_string_lossy().replace('\\', "/")
-                };
-
-                for fp in &delete_folder_paths {
-                    let p = PathBuf::from(fp);
-                    if p.exists() {
-                        let Some(root) = matching_root(&p) else {
-                            continue;
-                        };
-                        let r = smart_delete_local_folder_subtree(
-                            root,
-                            &p,
-                            &meta_exts,
-                            protect_subs,
-                            clean_empty_folders,
-                            false,
-                        )?;
-                        strm_deleted += r.deleted_strm_count;
-                        meta_deleted_or_gc += r.deleted_meta_count;
-                        if r.used_direct_fastpath {
-                            folders_fast_deleted += 1;
-                        }
-                        if (r.deleted_strm_count > 0
-                            || r.deleted_meta_count > 0
-                            || r.used_direct_fastpath)
-                            && sample_actions.len() < super::MAX_SAMPLE_ACTIONS
-                        {
-                            sample_actions.push(format!(
-                                "[-目录] {} (-{} STRM{})",
-                                rel_label(&p),
-                                r.deleted_strm_count,
-                                if r.deleted_meta_count > 0 {
-                                    format!(", -{} 元数据", r.deleted_meta_count)
-                                } else {
-                                    String::new()
-                                }
-                            ));
-                        }
-                    }
+        let job_ctrl_bg = job_ctrl.clone();
+        let outcome = tokio::task::spawn_blocking(move || -> Result<ApprovalDeleteOutcome> {
+            let live_snapshot = if is_emby_delete_batch {
+                None
+            } else {
+                match preloaded_cloud_subtrees {
+                    Some(subtrees) => Some(build_approval_live_snapshot_from_cloud(
+                        &live_task, subtrees,
+                    )?),
+                    None => Some(build_approval_live_snapshot_from_local(
+                        &live_task,
+                        &job_ctrl_bg,
+                    )?),
                 }
-                let mut deleted_by_root: std::collections::HashMap<PathBuf, Vec<PathBuf>> =
-                    std::collections::HashMap::new();
-                for sp_s in &delete_strm_paths {
-                    let sp = PathBuf::from(sp_s);
-                    if sp.exists() {
-                        std::fs::remove_file(&sp).map_err(|e| {
-                            anyhow!(
-                                "删除挂起批准批次 '{}' 的 STRM 文件失败 ({}): {}",
-                                batch_id_owned,
-                                sp.display(),
-                                e
-                            )
-                        })?;
-                        strm_deleted += 1;
-                        if sample_actions.len() < super::MAX_SAMPLE_ACTIONS {
-                            sample_actions.push(format!("[-STRM] {}", rel_label(&sp)));
-                        }
-                        if let Some(root) = matching_root(&sp) {
-                            deleted_by_root
-                                .entry(root.to_path_buf())
-                                .or_default()
-                                .push(sp);
-                        }
-                    }
-                }
-                if enable_orphan_gc {
-                    for (root, deleted_strms) in &deleted_by_root {
-                        if let Ok(gc) = gc_after_strms_deleted_batch(
-                            root,
-                            deleted_strms,
-                            protect_subs,
-                            clean_empty_folders,
-                            false,
-                        ) {
-                            meta_deleted_or_gc += gc.len();
-                            for g in &gc {
-                                if sample_actions.len() >= super::MAX_SAMPLE_ACTIONS {
-                                    break;
-                                }
-                                sample_actions.push(format!("[-元数据] {}", rel_label(g)));
-                            }
-                        }
-                    }
-                }
-                for mp_s in &delete_meta_paths {
-                    let mp = PathBuf::from(mp_s);
-                    let Ok(meta) = std::fs::symlink_metadata(&mp) else {
-                        continue;
-                    };
-                    if meta.file_type().is_symlink() || !meta.is_file() {
-                        continue;
-                    }
-                    let Ok(canonical_mp) = crate::path_utils::canonicalize_clean(&mp) else {
-                        continue;
-                    };
-                    if !canonical_roots
-                        .iter()
-                        .any(|root| crate::path_utils::path_strictly_within(&canonical_mp, root))
-                    {
-                        continue;
-                    }
-                    std::fs::remove_file(&canonical_mp).map_err(|e| {
-                        anyhow!(
-                            "删除挂起批准批次 '{}' 的元数据文件失败 ({}): {}",
-                            batch_id_owned,
-                            canonical_mp.display(),
-                            e
-                        )
-                    })?;
-                    meta_deleted_or_gc += 1;
-                    if sample_actions.len() < super::MAX_SAMPLE_ACTIONS {
-                        sample_actions.push(format!("[-元数据] {}", rel_label(&mp)));
-                    }
-                }
-                Ok((
-                    strm_deleted,
-                    meta_deleted_or_gc,
-                    folders_fast_deleted,
-                    sample_actions,
-                ))
+            };
+            if job_ctrl_bg.is_cancelled() {
+                bail!("任务已取消");
+            }
+            execute_approval_deletions_blocking(ApprovalDeleteContext {
+                batch_id: batch_id_owned,
+                effective_roots,
+                delete_folder_paths,
+                delete_strm_paths,
+                delete_meta_paths,
+                meta_exts: parse_ext_set(&live_task.meta_exts),
+                protect_subs: live_task.protect_subtitles_on_delete,
+                enable_orphan_gc: live_task.enable_paired_orphan_gc,
+                clean_empty_folders: live_task.clean_empty_folders,
+                direct_folder_delete_fastpath: live_task.direct_folder_delete_fastpath,
+                live_snapshot,
             })
-            .await
-            .map_err(|e| anyhow!("审批删除执行任务异常: {}", e))??;
+        })
+        .await
+        .map_err(|e| anyhow!("审批删除执行任务异常: {}", e))??;
 
-        stats.strm_deleted = strm_deleted;
-        stats.meta_deleted_or_gc = meta_deleted_or_gc;
-        stats.folders_fast_deleted = folders_fast_deleted;
-        stats.sample_actions = sample_actions;
+        stats.strm_deleted = outcome.strm_deleted;
+        stats.meta_deleted_or_gc = outcome.meta_deleted_or_gc;
+        stats.folders_fast_deleted = outcome.folders_fast_deleted;
+        stats.sample_actions = outcome.sample_actions;
         // Only remove the pending approval row once all local deletions succeeded so failed
         // deletes never silently drop the approval batch.
         let _ = self.db.take_pending_approval(batch_id).await?;
         stats.duration_ms = t0.elapsed().as_millis();
         self.db.append_history(&stats).await?;
-        let outcome = if !stats.errors.is_empty() {
+        let outcome_label = if !stats.errors.is_empty() {
             "error"
         } else {
             "success"
         };
         crate::metrics::record_sync_run(
             "approval_execute",
-            outcome,
+            outcome_label,
             stats.duration_ms as f64 / 1000.0,
         );
         self.emit_log(

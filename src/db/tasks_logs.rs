@@ -86,16 +86,26 @@ impl BlockingWriteDb {
     }
 
     pub fn delete_task(&self, id: &str) -> Result<()> {
-        let conn = self.lock_writer();
-        conn.execute("DELETE FROM sync_tasks WHERE id = ?1", params![id])?;
-        let _ = conn.execute(
-            "DELETE FROM ignored_oversized_meta WHERE task_id = ?1",
-            params![id],
-        );
-        let _ = conn.execute(
-            "DELETE FROM task_delete_events WHERE task_id = ?1",
-            params![id],
-        );
+        let pending_count: i64 = self.with_immediate_tx(|tx| {
+            tx.execute("DELETE FROM sync_tasks WHERE id = ?1", params![id])?;
+            tx.execute(
+                "DELETE FROM ignored_oversized_meta WHERE task_id = ?1",
+                params![id],
+            )?;
+            tx.execute(
+                "DELETE FROM task_delete_events WHERE task_id = ?1",
+                params![id],
+            )?;
+            tx.execute(
+                "DELETE FROM pending_approvals
+                 WHERE json_valid(json) AND json_extract(json, '$.task_id') = ?1",
+                params![id],
+            )?;
+            let count: i64 =
+                tx.query_row("SELECT COUNT(*) FROM pending_approvals", [], |r| r.get(0))?;
+            Ok(count)
+        })?;
+        crate::metrics::set_pending_approval_batches(pending_count.max(0) as usize);
         Ok(())
     }
 
@@ -1286,5 +1296,131 @@ mod tests {
                 .unwrap(),
             0
         );
+    }
+
+    #[test]
+    fn test_delete_task_atomically_removes_matching_pending_approvals_and_updates_count() {
+        let tmp = TempDir::new().unwrap();
+        let db = Database::open(&tmp.path().join("delete_task_approvals.db")).unwrap();
+        let bdb = db.blocking();
+
+        let make_task = |id: &str| SyncTask {
+            id: id.into(),
+            name: format!("Task {}", id),
+            enabled: true,
+            drive_id: "drv-1".into(),
+            cloud_monitor_path: "/Movies".into(),
+            cloud_monitor_folder_id: "root-1".into(),
+            local_mount_root: String::new(),
+            strm_output_dir: "/tmp/strm".into(),
+            folder_mappings: vec![],
+            mount_check_group_id: String::new(),
+            realtime_webhook_enabled: false,
+            poll_interval_seconds: 0,
+            full_sync_interval_hours: 0,
+            num_threads: 0,
+            meta_download_cap: 0,
+            meta_upload_streams: 0,
+            meta_upload_cap: 0,
+            strm_mode: StrmMode::Cloud,
+            cloud_link_type: CloudLinkType::Custom,
+            cloud_base_url: "https://example.com".into(),
+            cloud_url_suffix: String::new(),
+            strm_strip_prefix: String::new(),
+            strm_exts: ".mkv".into(),
+            min_video_size_mb: 0,
+            exclude_keywords: String::new(),
+            skip_bdmv_fragments: true,
+            force_overwrite_strm: false,
+            download_missing_meta: false,
+            meta_download_source: MetaDownloadSource::DriveApi,
+            meta_exts: ".nfo".into(),
+            max_meta_size_mb: 100,
+            oversized_meta_approval_enabled: true,
+            conflict_policy: MetaConflictPolicy::KeepLocal,
+            local_only_policy: MetaLocalOnlyPolicy::KeepLocal,
+            upload_meta_whitelist: String::new(),
+            enable_paired_orphan_gc: true,
+            protect_subtitles_on_delete: false,
+            clean_empty_folders: true,
+            direct_folder_delete_fastpath: true,
+            circuit_breaker_enabled: true,
+            max_delete_count: 200,
+            max_delete_ratio: 0.15,
+            last_run_at: None,
+            last_status: String::new(),
+        };
+
+        bdb.upsert_task(&make_task("task-del")).unwrap();
+        bdb.upsert_task(&make_task("task-keep")).unwrap();
+
+        bdb.save_pending_approval(&PendingApprovalBatch {
+            id: "batch-del-1".into(),
+            kind: ApprovalBatchKind::DeleteCircuitBreaker,
+            task_id: "task-del".into(),
+            task_name: "Task task-del".into(),
+            created_at: Utc::now(),
+            reason: "delete breaker".into(),
+            breaker_meta: None,
+            delete_strm_paths: vec!["/tmp/strm/a.strm".into()],
+            delete_folder_paths: vec![],
+            delete_meta_paths: vec![],
+            oversized_meta_items: Vec::new(),
+        })
+        .unwrap();
+        bdb.save_pending_approval(&PendingApprovalBatch {
+            id: "batch-del-2".into(),
+            kind: ApprovalBatchKind::OversizedMeta,
+            task_id: "task-del".into(),
+            task_name: "Task task-del".into(),
+            created_at: Utc::now(),
+            reason: "oversized meta".into(),
+            breaker_meta: None,
+            delete_strm_paths: vec![],
+            delete_folder_paths: vec![],
+            delete_meta_paths: vec![],
+            oversized_meta_items: vec![PendingOversizedMetaItem {
+                item_key: "f1".into(),
+                drive_id: "drv-1".into(),
+                file_id: "f1".into(),
+                rel_path: "big.nfo".into(),
+                full_cloud_path: "/Movies/big.nfo".into(),
+                dst_path: "/tmp/strm/big.nfo".into(),
+                local_mount_root: String::new(),
+                use_local_mount: false,
+                file_size: 200 * 1024 * 1024,
+                limit_mb: 100,
+            }],
+        })
+        .unwrap();
+        bdb.save_pending_approval(&PendingApprovalBatch {
+            id: "batch-keep-1".into(),
+            kind: ApprovalBatchKind::DeleteCircuitBreaker,
+            task_id: "task-keep".into(),
+            task_name: "Task task-keep".into(),
+            created_at: Utc::now(),
+            reason: "other task".into(),
+            breaker_meta: None,
+            delete_strm_paths: vec!["/tmp/strm/b.strm".into()],
+            delete_folder_paths: vec![],
+            delete_meta_paths: vec![],
+            oversized_meta_items: Vec::new(),
+        })
+        .unwrap();
+
+        assert_eq!(bdb.get_overview_counts().unwrap().pending_approvals, 3);
+        assert_eq!(bdb.list_pending_approvals().unwrap().len(), 3);
+
+        bdb.delete_task("task-del").unwrap();
+
+        assert!(bdb.get_task("task-del").unwrap().is_none());
+        assert!(bdb.get_task("task-keep").unwrap().is_some());
+        assert!(bdb.get_pending_approval("batch-del-1").unwrap().is_none());
+        assert!(bdb.get_pending_approval("batch-del-2").unwrap().is_none());
+        assert!(bdb.get_pending_approval("batch-keep-1").unwrap().is_some());
+        assert_eq!(bdb.get_overview_counts().unwrap().pending_approvals, 1);
+        let remaining = bdb.list_pending_approvals().unwrap();
+        assert_eq!(remaining.len(), 1);
+        assert_eq!(remaining[0].id, "batch-keep-1");
     }
 }
