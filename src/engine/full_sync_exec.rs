@@ -888,7 +888,7 @@ impl SyncCoordinator {
             cur_scanned: state.scanned_entries_total,
             cur_last_report: state.last_progress_report,
             base_strm_created: state.stats.strm_created,
-            sample_room: 40usize.saturating_sub(state.stats.sample_actions.len()),
+            sample_room: super::MAX_SAMPLE_ACTIONS.saturating_sub(state.stats.sample_actions.len()),
         };
 
         let scan_res =
@@ -1027,7 +1027,12 @@ impl SyncCoordinator {
                             file_size: fsize,
                         });
                     }
-                    StrmWriteOutcome::Updated => local_strm_updated += 1,
+                    StrmWriteOutcome::Updated => {
+                        local_strm_updated += 1;
+                        if local_sample_actions.len() < ctx.sample_room {
+                            local_sample_actions.push(format!("[~STRM] {}", rel_path));
+                        }
+                    }
                     StrmWriteOutcome::Unchanged => {}
                 }
             } else if ctx.rules.meta_exts.contains(&ext) {
@@ -1268,7 +1273,7 @@ impl SyncCoordinator {
             dry_run: ctx.dry_run,
             duplicate_policy: ctx.duplicate_policy,
             base_strm_created: state.stats.strm_created,
-            sample_room: 40usize.saturating_sub(state.stats.sample_actions.len()),
+            sample_room: super::MAX_SAMPLE_ACTIONS.saturating_sub(state.stats.sample_actions.len()),
             conflict_room: 200usize.saturating_sub(state.stats.duplicate_conflicts.len()),
         };
         let exp_strms_bg = std::mem::take(&mut state.expected_strm_paths);
@@ -1428,7 +1433,12 @@ impl SyncCoordinator {
                             file_size: node.size,
                         });
                     }
-                    StrmWriteOutcome::Updated => out.strm_updated += 1,
+                    StrmWriteOutcome::Updated => {
+                        out.strm_updated += 1;
+                        if out.sample_actions.len() < ctx.sample_room {
+                            out.sample_actions.push(format!("[~STRM] {}", rel_path));
+                        }
+                    }
                     StrmWriteOutcome::Unchanged => {}
                 }
             } else if ctx.rules.meta_exts.contains(&ext) {
@@ -1652,7 +1662,7 @@ impl SyncCoordinator {
         let mut uploaded_nodes = Vec::with_capacity(up_outcome.uploaded_items.len());
         for (rel_s, up_node) in up_outcome.uploaded_items {
             stats.meta_uploaded += 1;
-            if cfg.record_sample_actions && stats.sample_actions.len() < 40 {
+            if cfg.record_sample_actions && stats.sample_actions.len() < super::MAX_SAMPLE_ACTIONS {
                 stats.sample_actions.push(format!("[上传元数据] {}", rel_s));
             }
             uploaded_nodes.push(up_node);
@@ -1816,16 +1826,20 @@ impl SyncCoordinator {
         state: &mut FullSyncRunState,
     ) -> Result<Option<(PendingApprovalBatch, crate::engine::CircuitBreakerReason)>> {
         let dry_run = ctx.dry_run;
-        let total_existing = expected_strm_count + stale_strms.len();
-        let cb_reason = if dry_run || state.was_cancelled {
+        let current_net_deletes = stale_strms.len().saturating_sub(state.stats.strm_created);
+        let cb_reason = if dry_run || state.was_cancelled || current_net_deletes == 0 {
             None
         } else {
-            Self::should_trigger_circuit_breaker(
+            let recent_net_deletes = self.recent_task_delete_count(&task.id).await?;
+            let total_existing =
+                (expected_strm_count + stale_strms.len()).saturating_add(recent_net_deletes);
+            Self::evaluate_circuit_breaker_with_window(
                 task.circuit_breaker_enabled,
                 task.max_delete_count,
                 task.max_delete_ratio,
-                stale_strms.len(),
-                state.stats.strm_created,
+                current_net_deletes,
+                recent_net_deletes,
+                super::INCREMENTAL_DELETE_WINDOW_MINS,
                 total_existing,
             )
         };
@@ -1838,6 +1852,7 @@ impl SyncCoordinator {
                 task_name: task.name.clone(),
                 created_at: Utc::now(),
                 reason: trigger.message,
+                breaker_meta: Some(trigger.meta),
                 delete_strm_paths: stale_strms
                     .iter()
                     .map(|(p, _)| p.to_string_lossy().to_string())
@@ -1858,7 +1873,8 @@ impl SyncCoordinator {
         let enable_gc = task.enable_paired_orphan_gc;
         let protect_subs = task.protect_subtitles_on_delete;
         let clean_empty = task.clean_empty_folders;
-        let sample_room = 40usize.saturating_sub(state.stats.sample_actions.len());
+        let sample_room =
+            super::MAX_SAMPLE_ACTIONS.saturating_sub(state.stats.sample_actions.len());
         let (deleted_cnt, gc_cnt, sample_actions, del_events) =
             tokio::task::spawn_blocking(move || {
                 let mut del_cnt = 0usize;
@@ -1909,6 +1925,11 @@ impl SyncCoordinator {
         state.stats.meta_deleted_or_gc += gc_cnt;
         state.stats.sample_actions.extend(sample_actions);
         state.downstream_events.extend(del_events);
+        if !dry_run {
+            let actual_net_deletes = deleted_cnt.saturating_sub(state.stats.strm_created);
+            self.record_task_deletes(&task.id, actual_net_deletes)
+                .await?;
+        }
         Ok(None)
     }
 
@@ -2053,7 +2074,7 @@ impl SyncCoordinator {
                     };
                     if ctx.dry_run {
                         state.stats.meta_uploaded += 1;
-                        if state.stats.sample_actions.len() < 40 {
+                        if state.stats.sample_actions.len() < super::MAX_SAMPLE_ACTIONS {
                             state
                                 .stats
                                 .sample_actions
@@ -2088,7 +2109,8 @@ impl SyncCoordinator {
                     );
                 }
             } else {
-                let sample_room = 40usize.saturating_sub(state.stats.sample_actions.len());
+                let sample_room =
+                    super::MAX_SAMPLE_ACTIONS.saturating_sub(state.stats.sample_actions.len());
                 let dry_run = ctx.dry_run;
                 let (deleted_cnt, samples) = tokio::task::spawn_blocking(move || {
                     let mut cnt = 0usize;
@@ -2636,5 +2658,146 @@ mod tests {
         assert!(db.list_pending_approvals().await.unwrap().is_empty());
         let updated_task = db.get_task(&task.id).await.unwrap().unwrap();
         assert!(!updated_task.oversized_meta_approval_enabled);
+    }
+
+    #[tokio::test]
+    async fn test_reject_pending_batch_returns_conflict_while_claimed() {
+        let tmp = tempfile::tempdir().unwrap();
+        let data_dir = tmp.path().join("data");
+        let strm_root = tmp.path().join("strm");
+        std::fs::create_dir_all(&data_dir).unwrap();
+        std::fs::create_dir_all(&strm_root).unwrap();
+
+        let db = Database::open(&data_dir.join("test.db")).unwrap();
+        let gdrive = GoogleDriveHub::new("", 4.0).unwrap();
+        let dispatcher = IntegrationDispatcher::new().unwrap();
+        let coord = SyncCoordinator::new(db.clone(), gdrive, dispatcher)
+            .with_allowed_local_roots(vec![strm_root.clone()]);
+
+        let mut task = make_orphan_test_task(&strm_root);
+        task.id = "task-oversize-conflict".into();
+        task.name = "Oversized Conflict Test".into();
+        task.oversized_meta_approval_enabled = true;
+        db.upsert_task(&task).await.unwrap();
+
+        let oversized_batch = PendingApprovalBatch {
+            id: "batch-oversized-conflict".into(),
+            kind: ApprovalBatchKind::OversizedMeta,
+            task_id: task.id.clone(),
+            task_name: task.name.clone(),
+            created_at: Utc::now(),
+            reason: "oversized meta awaiting approval".into(),
+            breaker_meta: None,
+            delete_strm_paths: Vec::new(),
+            delete_folder_paths: Vec::new(),
+            delete_meta_paths: Vec::new(),
+            oversized_meta_items: vec![PendingOversizedMetaItem {
+                item_key: "big.nfo".into(),
+                drive_id: task.drive_id.clone(),
+                file_id: "file-big-1".into(),
+                rel_path: "big.nfo".into(),
+                full_cloud_path: "/big.nfo".into(),
+                dst_path: strm_root.join("big.nfo").to_string_lossy().to_string(),
+                local_mount_root: String::new(),
+                use_local_mount: false,
+                file_size: 2 * 1024 * 1024,
+                limit_mb: 1,
+            }],
+        };
+        db.save_pending_approval(&oversized_batch).await.unwrap();
+
+        let delete_batch = PendingApprovalBatch {
+            id: "batch-delete-conflict".into(),
+            kind: ApprovalBatchKind::DeleteCircuitBreaker,
+            task_id: task.id.clone(),
+            task_name: task.name.clone(),
+            created_at: Utc::now(),
+            reason: "delete circuit breaker awaiting approval".into(),
+            breaker_meta: None,
+            delete_strm_paths: vec![strm_root.join("movie.strm").to_string_lossy().to_string()],
+            delete_folder_paths: Vec::new(),
+            delete_meta_paths: Vec::new(),
+            oversized_meta_items: Vec::new(),
+        };
+        db.save_pending_approval(&delete_batch).await.unwrap();
+
+        let oversized_guard = coord
+            .try_claim_pending_approval(&oversized_batch.id)
+            .expect("claim guard for oversized batch");
+        let delete_guard = coord
+            .try_claim_pending_approval(&delete_batch.id)
+            .expect("claim guard for delete batch");
+
+        let oversized_err = coord
+            .reject_pending_batch(&oversized_batch.id, true)
+            .await
+            .expect_err("rejecting claimed oversized batch must fail");
+        assert_eq!(
+            oversized_err.downcast_ref::<crate::engine::ApprovalBatchInFlightError>(),
+            Some(&crate::engine::ApprovalBatchInFlightError::new(
+                &oversized_batch.id
+            ))
+        );
+
+        let delete_err = coord
+            .reject_pending_batch(&delete_batch.id, false)
+            .await
+            .expect_err("rejecting claimed delete batch must fail");
+        assert_eq!(
+            delete_err.downcast_ref::<crate::engine::ApprovalBatchInFlightError>(),
+            Some(&crate::engine::ApprovalBatchInFlightError::new(
+                &delete_batch.id
+            ))
+        );
+
+        assert!(db
+            .get_pending_approval(&oversized_batch.id)
+            .await
+            .unwrap()
+            .is_some());
+        assert!(db
+            .get_pending_approval(&delete_batch.id)
+            .await
+            .unwrap()
+            .is_some());
+        assert!(db
+            .list_ignored_oversized_meta(&task.id)
+            .await
+            .unwrap()
+            .is_empty());
+        assert!(
+            db.get_task(&task.id)
+                .await
+                .unwrap()
+                .unwrap()
+                .oversized_meta_approval_enabled
+        );
+
+        drop(oversized_guard);
+        drop(delete_guard);
+
+        coord
+            .reject_pending_batch(&oversized_batch.id, true)
+            .await
+            .unwrap();
+        coord
+            .reject_pending_batch(&delete_batch.id, false)
+            .await
+            .unwrap();
+        assert!(db.list_pending_approvals().await.unwrap().is_empty());
+        assert_eq!(
+            db.list_ignored_oversized_meta(&task.id)
+                .await
+                .unwrap()
+                .get("big.nfo"),
+            Some(&(2 * 1024 * 1024))
+        );
+        assert!(
+            !db.get_task(&task.id)
+                .await
+                .unwrap()
+                .unwrap()
+                .oversized_meta_approval_enabled
+        );
     }
 }

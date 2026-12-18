@@ -525,6 +525,7 @@ async fn test_approve_pending_batch_waits_for_drive_lock() {
         task_name: task.name.clone(),
         created_at: Utc::now(),
         reason: "circuit breaker test".into(),
+        breaker_meta: None,
         delete_strm_paths: vec![strm_file.to_string_lossy().to_string()],
         delete_folder_paths: vec![],
         delete_meta_paths: vec![],
@@ -986,6 +987,7 @@ async fn test_approve_pending_batch_serializes_on_strm_dir_lock_while_keeping_dr
         task_name: task.name.clone(),
         created_at: Utc::now(),
         reason: "test fs lock".into(),
+        breaker_meta: None,
         delete_strm_paths: vec![target.to_string_lossy().to_string()],
         delete_folder_paths: vec![],
         delete_meta_paths: vec![],
@@ -1168,6 +1170,7 @@ async fn test_approve_pending_batch_rejects_concurrent_duplicate_and_tracks_acti
         task_name: task.name.clone(),
         created_at: Utc::now(),
         reason: "duplicate approval test".into(),
+        breaker_meta: None,
         delete_strm_paths: vec![target.to_string_lossy().to_string()],
         delete_folder_paths: vec![],
         delete_meta_paths: vec![],
@@ -1256,6 +1259,7 @@ async fn test_approve_pending_batch_cancels_cleanly_on_strm_and_drive_locks() {
         task_name: task.name.clone(),
         created_at: Utc::now(),
         reason: "cancel approval test".into(),
+        breaker_meta: None,
         delete_strm_paths: vec![target.to_string_lossy().to_string()],
         delete_folder_paths: vec![],
         delete_meta_paths: vec![],
@@ -2331,6 +2335,7 @@ async fn test_approve_pending_batch_confines_meta_paths_and_deserializes_legacy_
         task_name: task.name.clone(),
         created_at: Utc::now(),
         reason: "approval meta confinement test".into(),
+        breaker_meta: None,
         delete_strm_paths: vec![strm_file.to_string_lossy().to_string()],
         delete_folder_paths: vec![folder_dir.to_string_lossy().to_string()],
         delete_meta_paths: vec![
@@ -2920,4 +2925,360 @@ async fn test_full_tree_refresh_and_self_heal_reconcile_sibling_tasks_before_adv
     run_scenario(Scenario::RefreshSiblingMountBroken).await;
     run_scenario(Scenario::BacklogOverflowSelfHeal).await;
     run_scenario(Scenario::Http410SelfHeal).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn test_stage_dir_guard_drop_removes_dir_via_spawn_blocking() {
+    let tmp = tempfile::TempDir::new().unwrap();
+    let stage_dir = tmp.path().join(".strmflow_stage_drop_test");
+    std::fs::create_dir_all(stage_dir.join("nested")).unwrap();
+    std::fs::write(stage_dir.join("nested").join("file.stage"), b"payload").unwrap();
+
+    let guard = super::super::full_sync::StageDirGuard::new(stage_dir.clone());
+    drop(guard);
+
+    tokio::time::timeout(Duration::from_secs(2), async {
+        while stage_dir.exists() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("StageDirGuard::drop must remove staging directory via spawn_blocking");
+    assert!(!stage_dir.exists());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn test_spawn_approve_oversized_meta_background_and_graceful_shutdown() {
+    let tmp = tempfile::TempDir::new().unwrap();
+    let strm_dir = tmp.path().join("strm");
+    let mount_dir = tmp.path().join("mount");
+    std::fs::create_dir_all(&strm_dir).unwrap();
+    std::fs::create_dir_all(&mount_dir).unwrap();
+    std::fs::write(mount_dir.join("big1.mka"), b"audio-track-1").unwrap();
+    std::fs::write(mount_dir.join("big2.mka"), b"audio-track-2").unwrap();
+
+    let db = Database::open(&tmp.path().join("bg_approval.db")).unwrap();
+    let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
+    let coord = SyncCoordinator::new(
+        db.clone(),
+        GoogleDriveHub::new("", 10.0).unwrap(),
+        IntegrationDispatcher::new().unwrap(),
+    )
+    .with_shutdown_rx(shutdown_rx)
+    .with_shutdown_tx(shutdown_tx.clone());
+
+    let mut task = make_test_meta_task("drv_bg_appr", &strm_dir, &mount_dir);
+    task.id = "task_bg_appr".into();
+    task.oversized_meta_approval_enabled = true;
+    db.upsert_task(&task).await.unwrap();
+
+    let make_batch = |id: &str| PendingApprovalBatch {
+        id: id.into(),
+        kind: ApprovalBatchKind::OversizedMeta,
+        task_id: task.id.clone(),
+        task_name: task.name.clone(),
+        created_at: Utc::now(),
+        reason: "oversized meta batch".into(),
+        breaker_meta: None,
+        delete_strm_paths: Vec::new(),
+        delete_folder_paths: Vec::new(),
+        delete_meta_paths: Vec::new(),
+        oversized_meta_items: vec![
+            PendingOversizedMetaItem {
+                item_key: "big1.mka".into(),
+                drive_id: task.drive_id.clone(),
+                file_id: "f1".into(),
+                rel_path: "big1.mka".into(),
+                full_cloud_path: "/big1.mka".into(),
+                dst_path: strm_dir.join("big1.mka").to_string_lossy().to_string(),
+                local_mount_root: mount_dir.to_string_lossy().to_string(),
+                use_local_mount: true,
+                file_size: 200 * 1024 * 1024,
+                limit_mb: 100,
+            },
+            PendingOversizedMetaItem {
+                item_key: "big2.mka".into(),
+                drive_id: task.drive_id.clone(),
+                file_id: "f2".into(),
+                rel_path: "big2.mka".into(),
+                full_cloud_path: "/big2.mka".into(),
+                dst_path: strm_dir.join("big2.mka").to_string_lossy().to_string(),
+                local_mount_root: mount_dir.to_string_lossy().to_string(),
+                use_local_mount: true,
+                file_size: 300 * 1024 * 1024,
+                limit_mb: 100,
+            },
+        ],
+    };
+
+    // Hold strm_dir_locks so the background job parks right before moving staged files,
+    // allowing us to verify duplicate-claim rejection and active job registration.
+    let fs_guard = coord
+        .lock_for_strm_dirs_cancellable(std::slice::from_ref(&strm_dir), None)
+        .await
+        .unwrap();
+    let batch1 = make_batch("batch_bg_ok");
+    db.save_pending_approval(&batch1).await.unwrap();
+
+    let start_resp = coord
+        .spawn_approve_pending_batch_with_selection(&batch1.id, Some(vec!["big1.mka".into()]))
+        .await
+        .expect("background approval should start immediately");
+    assert!(start_resp.started);
+    assert!(!start_resp.job_id.is_empty());
+
+    let dup_err = coord
+        .spawn_approve_pending_batch_with_selection(&batch1.id, Some(vec!["big1.mka".into()]))
+        .await
+        .expect_err("duplicate concurrent background approval must fail");
+    assert!(dup_err
+        .downcast_ref::<super::super::ApprovalBatchInFlightError>()
+        .is_some());
+
+    drop(fs_guard);
+    assert!(coord.drain_background_tasks(Duration::from_secs(5)).await);
+
+    assert_eq!(
+        std::fs::read_to_string(strm_dir.join("big1.mka")).unwrap(),
+        "audio-track-1"
+    );
+    assert!(!strm_dir.join("big2.mka").exists());
+    assert!(db.get_pending_approval(&batch1.id).await.unwrap().is_none());
+    assert_eq!(
+        db.list_ignored_oversized_meta(&task.id)
+            .await
+            .unwrap()
+            .get("big2.mka"),
+        Some(&(300 * 1024 * 1024))
+    );
+
+    // Park a second background approval on strm_dir_locks and verify graceful shutdown
+    // cancels and drains it cleanly without leaking .strmflow_stage_* directories.
+    let fs_guard_2 = coord
+        .lock_for_strm_dirs_cancellable(std::slice::from_ref(&strm_dir), None)
+        .await
+        .unwrap();
+    let batch2 = make_batch("batch_bg_shutdown");
+    db.save_pending_approval(&batch2).await.unwrap();
+
+    let start_resp_2 = coord
+        .spawn_approve_pending_batch_with_selection(&batch2.id, Some(vec!["big2.mka".into()]))
+        .await
+        .expect("second background approval should start");
+    assert!(start_resp_2.started);
+
+    let _ = shutdown_tx.send(true);
+    assert!(
+        coord.shutdown_drain(Duration::from_secs(3)).await,
+        "shutdown_drain must cancel and drain active approval job"
+    );
+    assert!(
+        coord.drain_background_tasks(Duration::from_secs(3)).await,
+        "drain_background_tasks must complete cleanly"
+    );
+    drop(fs_guard_2);
+
+    tokio::time::timeout(Duration::from_secs(2), async {
+        loop {
+            let leaked = std::fs::read_dir(&strm_dir)
+                .unwrap()
+                .filter_map(|e| e.ok())
+                .any(|e| {
+                    e.file_name()
+                        .to_string_lossy()
+                        .starts_with(super::super::full_sync::META_STAGE_DIR_PREFIX)
+                });
+            if !leaked {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("zero .strmflow_stage_* directories should remain after shutdown");
+
+    assert!(
+        db.get_pending_approval(&batch2.id).await.unwrap().is_some(),
+        "cancelled approval batch must remain pending in database"
+    );
+    coord.shutdown_log_writer().await;
+}
+
+#[tokio::test]
+async fn test_full_sync_and_incremental_share_sqlite_delete_ledger_budget() {
+    let tmp = tempfile::tempdir().unwrap();
+    let db = Database::open(&tmp.path().join("shared_budget.db")).unwrap();
+    let mut cfg = AppConfig::default();
+    cfg.logging.log_save_enabled = false;
+    db.save_config(&cfg).await.unwrap();
+    let coord = SyncCoordinator::new(
+        db.clone(),
+        GoogleDriveHub::new("", 10.0).unwrap(),
+        IntegrationDispatcher::new().unwrap(),
+    );
+
+    let strm_dir = tmp.path().join("strm");
+    let mount_dir = tmp.path().join("mount");
+    let show_dir = strm_dir.join("ShowA");
+    std::fs::create_dir_all(&show_dir).unwrap();
+    std::fs::create_dir_all(&mount_dir).unwrap();
+
+    // Create 1 surviving STRM plus 16 local STRMs (10 for incremental delete, 6 for full-sync orphan cleanup)
+    std::fs::write(
+        show_dir.join("Keep01.strm"),
+        "/mnt/SharedDrive/Movies/ShowA/Keep01.mkv",
+    )
+    .unwrap();
+    for i in 1..=16 {
+        std::fs::write(
+            show_dir.join(format!("Ep{:02}.strm", i)),
+            format!("/mnt/SharedDrive/Movies/ShowA/Ep{:02}.mkv", i),
+        )
+        .unwrap();
+    }
+
+    let acc = make_test_sa_account("acc_shared", "proj-shared", true);
+    db.upsert_account(&acc).await.unwrap();
+    let drive = DriveRecord {
+        drive_id: "drv_shared".into(),
+        account_id: acc.id.clone(),
+        watch_account_id: String::new(),
+        pool_id: String::new(),
+        pull_concurrency_mode: "auto".into(),
+        pull_concurrency: 0,
+        pull_stream_cap: 0,
+        pull_calibrated_at: None,
+        drive_name: "SharedDrive".into(),
+        remark: String::new(),
+        is_team_drive: true,
+        start_page_token: "tok_1".into(),
+        watch_channel_id: String::new(),
+        watch_resource_id: String::new(),
+        watch_expiration: None,
+        total_nodes: 3,
+        last_full_sync_at: None,
+        last_inc_sync_at: None,
+    };
+    db.upsert_drive(&drive).await.unwrap();
+    db.replace_drive_tree(
+        &drive,
+        &[
+            CloudNode {
+                id: "dir_movies".into(),
+                drive_id: "drv_shared".into(),
+                parent_id: "drv_shared".into(),
+                name: "Movies".into(),
+                mime_type: "application/vnd.google-apps.folder".into(),
+                is_dir: true,
+                size: 0,
+                md5_checksum: String::new(),
+                modified_time: 100,
+                shortcut_target_id: String::new(),
+                shortcut_target_mime: String::new(),
+                trashed: false,
+            },
+            CloudNode {
+                id: "dir_show".into(),
+                drive_id: "drv_shared".into(),
+                parent_id: "dir_movies".into(),
+                name: "ShowA".into(),
+                mime_type: "application/vnd.google-apps.folder".into(),
+                is_dir: true,
+                size: 0,
+                md5_checksum: String::new(),
+                modified_time: 100,
+                shortcut_target_id: String::new(),
+                shortcut_target_mime: String::new(),
+                trashed: false,
+            },
+            CloudNode {
+                id: "f_keep".into(),
+                drive_id: "drv_shared".into(),
+                parent_id: "dir_show".into(),
+                name: "Keep01.mkv".into(),
+                mime_type: "video/x-matroska".into(),
+                is_dir: false,
+                size: 1024 * 1024 * 100,
+                md5_checksum: "md5_keep".into(),
+                modified_time: 100,
+                shortcut_target_id: String::new(),
+                shortcut_target_mime: String::new(),
+                trashed: false,
+            },
+        ],
+    )
+    .await
+    .unwrap();
+
+    let mut task = make_test_meta_task("drv_shared", &strm_dir, &mount_dir);
+    task.id = "task_shared".into();
+    task.cloud_monitor_path = "/SharedDrive/Movies".into();
+    task.cloud_monitor_folder_id = "dir_movies".into();
+    task.strm_mode = StrmMode::Local;
+    task.local_mount_root = "/mnt".into();
+    task.download_missing_meta = false;
+    task.circuit_breaker_enabled = true;
+    task.max_delete_count = 15;
+    task.max_delete_ratio = 0.99;
+    db.upsert_task(&task).await.unwrap();
+
+    // Incremental sync deletes 10 STRMs and records 10 in SQLite task_delete_events
+    let inc_changes: Vec<ResolvedCloudChange> = (1..=10)
+        .map(|i| ResolvedCloudChange {
+            file_id: format!("ep_{}", i),
+            is_dir: false,
+            old_path: Some(format!("/SharedDrive/Movies/ShowA/Ep{:02}.mkv", i)),
+            new_path: None,
+            old_name: format!("Ep{:02}.mkv", i),
+            old_parent_id: "dir_show".into(),
+            old_md5: String::new(),
+            old_size: 0,
+            new_node: None,
+            deleted_subtree_files: 0,
+        })
+        .collect();
+    let (inc_stats, _) = coord
+        .apply_changes_to_task(
+            &task,
+            &acc,
+            &drive,
+            &inc_changes,
+            &StagedTreeOverlay::default(),
+            &cfg,
+            "inc",
+            false,
+        )
+        .await
+        .unwrap();
+    assert!(!inc_stats.circuit_breaker_triggered);
+    assert_eq!(inc_stats.strm_deleted, 10);
+    assert_eq!(coord.recent_task_delete_count(&task.id).await.unwrap(), 10);
+
+    // Full sync encounters 6 remaining orphan STRMs; 10 + 6 = 16 > 15 must trigger full-sync breaker
+    let full_stats = coord
+        .run_task_full_sync(&task.id, SyncTriggerMode::FullTree, false, false)
+        .await
+        .unwrap();
+    assert!(
+        full_stats.circuit_breaker_triggered,
+        "full sync orphan cleanup must combine SQLite 15-minute ledger with current orphans"
+    );
+    assert_eq!(full_stats.strm_deleted, 0);
+    assert!(show_dir.join("Ep11.strm").exists());
+    assert!(show_dir.join("Ep16.strm").exists());
+    assert_eq!(coord.recent_task_delete_count(&task.id).await.unwrap(), 10);
+
+    // Raise threshold so full sync deletes the 6 orphans and records them into the shared SQLite ledger
+    task.max_delete_count = 20;
+    db.upsert_task(&task).await.unwrap();
+    let full_stats_ok = coord
+        .run_task_full_sync(&task.id, SyncTriggerMode::FullTree, false, false)
+        .await
+        .unwrap();
+    assert!(!full_stats_ok.circuit_breaker_triggered);
+    assert_eq!(full_stats_ok.strm_deleted, 6);
+    assert!(!show_dir.join("Ep11.strm").exists());
+    assert_eq!(coord.recent_task_delete_count(&task.id).await.unwrap(), 16);
+
+    coord.shutdown_log_writer().await;
 }

@@ -376,6 +376,7 @@ async fn test_metrics_exposition_covers_all_subsystems_and_naming() {
         task_name: "Task 1".into(),
         created_at: Utc::now(),
         reason: "test".into(),
+        breaker_meta: None,
         delete_strm_paths: vec!["/tmp/a.strm".into()],
         delete_folder_paths: vec![],
         delete_meta_paths: vec![],
@@ -2040,6 +2041,7 @@ async fn test_get_overview_uses_aggregates_and_supports_summary_mode() {
             task_name: "Task task-ov-1".into(),
             created_at: Utc::now(),
             reason: "delete threshold".into(),
+            breaker_meta: None,
             delete_strm_paths: vec!["/tmp/a.strm".into()],
             delete_folder_paths: vec![],
             delete_meta_paths: vec![],
@@ -2236,6 +2238,7 @@ async fn bench_get_overview_seeded_latency_and_bytes() {
                 task_name: format!("Task {}", i),
                 created_at: Utc::now(),
                 reason: "delete threshold exceeded".into(),
+                breaker_meta: None,
                 delete_strm_paths: (0..20)
                     .map(|j| format!("/tmp/strm/{}/Movie_{}.strm", i, j))
                     .collect(),

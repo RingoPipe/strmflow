@@ -1,11 +1,14 @@
-import { act, render, screen, waitFor, within } from '@testing-library/react';
+import { useState } from 'react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { beforeAll, describe, expect, it } from 'vitest';
 import { App } from './App';
-import { ConfirmProvider } from './components/UiPrimitives';
+import { authApi } from './api/auth';
+import { ConfirmProvider, useConfirm } from './components/UiPrimitives';
+import { getPageSubTitle, setPageSubTitle } from './stores/pageTitleStore';
 import { useSseLogs } from './stores/sseLogStore';
 import { notify, useToasts } from './stores/toastStore';
-import type { ActiveJob } from './types';
+import type { ActiveJob, DashboardMediaResp } from './types';
 import { MockEventSource } from './test/setup';
 import {
   installFetchRouter,
@@ -676,6 +679,241 @@ describe('App auth gate, SSE connection, logout, and circuit-breaker approvals',
     expect(screen.getByRole('heading', { level: 1, name: 'StrmFlow 登录' })).toBeInTheDocument();
     expect(screen.getByRole('button', { name: '登录' })).toBeEnabled();
   });
+
+  it('dismisses open ConfirmDialog, clears cachedDashboardMedia, and resets pageTitleStore on HTTP 401', async () => {
+    const user = userEvent.setup();
+    window.history.replaceState({}, '', '/');
+    let sessionIndex = 1;
+    let sessionValid = true;
+    let resolveSession2Media: ((value: DashboardMediaResp) => void) | null = null;
+
+    const session1Media: DashboardMediaResp = {
+      emby_connected: true,
+      emby_summaries: [
+        {
+          server_id: 'emby-1',
+          server_name: 'Session1 Emby Server',
+          public_host: 'http://emby.local:8096',
+          emby_server_uid: 'uid-1',
+          movie_count: 120,
+          series_count: 14,
+          episode_count: 340,
+          libraries: [],
+        },
+      ],
+      latest_items: [
+        {
+          server_id: 'emby-1',
+          server_name: 'Session1 Emby Server',
+          emby_server_uid: 'uid-1',
+          item_id: 'item-1',
+          name: 'Prior Session Film',
+          item_type: 'Movie',
+          year: 2025,
+          library_id: 'lib-1',
+          library_name: 'Movies',
+          date_created: '2026-01-01T00:00:00Z',
+          has_primary_image: false,
+        },
+      ],
+      recent_added: [],
+      recent_deleted: [],
+      today_added_count: 1,
+      today_deleted_count: 0,
+    };
+
+    function ConfirmProbe() {
+      const confirm = useConfirm();
+      const [status, setStatus] = useState('idle');
+      return (
+        <div>
+          <button
+            type="button"
+            onClick={() => {
+              void confirm({
+                title: '敏感删除确认',
+                message: '确认永久删除该媒体库？',
+              }).then((ok) => setStatus(ok ? 'confirmed' : 'cancelled'));
+            }}
+          >
+            打开危险确认框
+          </button>
+          <span data-testid="confirm-probe-status">{status}</span>
+        </div>
+      );
+    }
+
+    installFetchRouter(
+      buildBootstrapRoutes({
+        'GET /api/overview': () =>
+          sessionValid ? makeOverview() : jsonResponse({ error: 'unauthorized' }, 401),
+        'GET /api/dashboard/media': () => {
+          if (sessionIndex === 1) return session1Media;
+          return new Promise<DashboardMediaResp>((resolve) => {
+            resolveSession2Media = resolve;
+          });
+        },
+        'POST /api/auth/login': () => {
+          sessionIndex = 2;
+          sessionValid = true;
+          return { ok: true, username: 'admin' };
+        },
+      })
+    );
+
+    render(
+      <ConfirmProvider>
+        <ConfirmProbe />
+        <App />
+      </ConfirmProvider>
+    );
+
+    expect(await screen.findByText('Prior Session Film')).toBeInTheDocument();
+
+    act(() => {
+      setPageSubTitle('敏感详情页');
+    });
+    expect(getPageSubTitle()).toBe('敏感详情页');
+
+    await user.click(screen.getByRole('button', { name: '打开危险确认框' }));
+    expect(await screen.findByRole('heading', { name: '敏感删除确认' })).toBeInTheDocument();
+
+    // Trigger HTTP 401 while the confirmation dialog is open
+    sessionValid = false;
+    await act(async () => {
+      await authApi.getOverview().catch(() => {});
+    });
+
+    expect(
+      await screen.findByRole('heading', { level: 1, name: 'StrmFlow 登录' })
+    ).toBeInTheDocument();
+    expect(screen.queryByRole('heading', { name: '敏感删除确认' })).not.toBeInTheDocument();
+    await waitFor(() => {
+      expect(screen.getByTestId('confirm-probe-status')).toHaveTextContent('cancelled');
+    });
+    expect(getPageSubTitle()).toBeNull();
+
+    // Re-login with pending media fetch must not flash prior session's cached Emby media
+    await user.type(screen.getByLabelText('密码'), 'next-pass');
+    await user.click(screen.getByRole('button', { name: '登录' }));
+
+    expect(await screen.findByRole('heading', { level: 1, name: '仪表盘' })).toBeInTheDocument();
+    await waitFor(() => {
+      expect(resolveSession2Media).not.toBeNull();
+    });
+    expect(screen.queryByText('Prior Session Film')).not.toBeInTheDocument();
+
+    resolveSession2Media!({
+      emby_connected: false,
+      emby_summaries: [],
+      latest_items: [],
+      recent_added: [],
+      recent_deleted: [],
+      today_added_count: 0,
+      today_deleted_count: 0,
+    });
+  });
+
+  it('guards logout with confirmLeave when dirty, blocks duplicate clicks, tears down immediately, and invalidates server cookie', async () => {
+    const user = userEvent.setup();
+    window.history.replaceState({}, '', '/');
+    const wf = makeWorkflow({ id: 'wf-logout', name: 'Logout Guard Flow' });
+    let resolveLogout: ((value: { ok: boolean }) => void) | null = null;
+
+    const calls = installFetchRouter(
+      buildBootstrapRoutes({
+        'GET /api/workflows': () => [wf],
+        'GET /api/workflows/wf-logout/runs': () => [],
+        'POST /api/auth/logout': () =>
+          new Promise<{ ok: boolean }>((resolve) => {
+            resolveLogout = resolve;
+          }),
+        'POST /api/auth/login': () => ({ ok: true, username: 'admin' }),
+      })
+    );
+
+    render(
+      <ConfirmProvider>
+        <App />
+      </ConfirmProvider>
+    );
+
+    expect(await screen.findByRole('heading', { level: 1, name: '仪表盘' })).toBeInTheDocument();
+    await waitFor(() => {
+      expect(MockEventSource.instances.some((es) => !es.closed)).toBe(true);
+    });
+
+    // Navigate to Workflows and make the draft dirty
+    await user.click(screen.getByRole('button', { name: /工作流编排/ }));
+    const nameInput = await screen.findByLabelText('工作流名称', {}, { timeout: 5000 });
+    await user.type(nameInput, ' edited');
+    expect(screen.getByText('未保存')).toBeInTheDocument();
+
+    // Clicking logout opens unsaved changes confirmation; declining keeps user logged in
+    const logoutBtn = screen.getByRole('button', { name: /退出/ });
+    await user.click(logoutBtn);
+    expect(await screen.findByText('离开工作流编排')).toBeInTheDocument();
+    expect(calls.filter((c) => c.method === 'POST' && c.url === '/api/auth/logout')).toHaveLength(
+      0
+    );
+
+    await user.click(screen.getByRole('button', { name: '取消' }));
+    expect(screen.getByLabelText('工作流名称')).toBeInTheDocument();
+    expect(calls.filter((c) => c.method === 'POST' && c.url === '/api/auth/logout')).toHaveLength(
+      0
+    );
+
+    // Click logout again, confirm leaving -> tears down shell & SSE before POST /api/auth/logout resolves
+    await user.click(screen.getByRole('button', { name: /退出/ }));
+    const confirmLeaveBtn = await screen.findByRole('button', { name: '放弃修改并离开' });
+    const activeEsBeforeLogout = MockEventSource.instances[MockEventSource.instances.length - 1];
+    await user.click(confirmLeaveBtn);
+
+    expect(
+      await screen.findByRole('heading', { level: 1, name: 'StrmFlow 登录' })
+    ).toBeInTheDocument();
+    expect(screen.queryByLabelText('工作流名称')).not.toBeInTheDocument();
+    expect(activeEsBeforeLogout.closed).toBe(true);
+    await waitFor(() => {
+      expect(resolveLogout).not.toBeNull();
+    });
+    expect(calls.filter((c) => c.method === 'POST' && c.url === '/api/auth/logout')).toHaveLength(
+      1
+    );
+
+    // Complete server cookie invalidation
+    await act(async () => {
+      resolveLogout!({ ok: true });
+      await Promise.resolve();
+    });
+    resolveLogout = null;
+
+    // Re-login cleanly and verify rapid duplicate clicks only trigger a single logout call
+    await user.type(screen.getByLabelText('密码'), 'pass');
+    await user.click(screen.getByRole('button', { name: '登录' }));
+    expect(
+      await screen.findByRole('heading', { level: 1, name: '工作流编排' })
+    ).toBeInTheDocument();
+
+    const freshLogoutBtn = screen.getByRole('button', { name: /退出/ });
+    fireEvent.click(freshLogoutBtn);
+    fireEvent.click(freshLogoutBtn);
+
+    expect(
+      await screen.findByRole('heading', { level: 1, name: 'StrmFlow 登录' })
+    ).toBeInTheDocument();
+    await waitFor(() => {
+      expect(resolveLogout).not.toBeNull();
+    });
+    expect(calls.filter((c) => c.method === 'POST' && c.url === '/api/auth/logout')).toHaveLength(
+      2
+    );
+
+    await act(async () => {
+      resolveLogout!({ ok: true });
+      await Promise.resolve();
+    });
+  });
 });
 
 describe('App shell ARIA landmarks, skip link, headings, and persistent live regions', () => {
@@ -1003,6 +1241,11 @@ describe('App shell ARIA landmarks, skip link, headings, and persistent live reg
     await user.click(
       await screen.findByRole('button', { name: /添加 OAuth 账号/ }, { timeout: 10000 })
     );
+    await user.type(
+      await screen.findByPlaceholderText('xxx.apps.googleusercontent.com', {}, { timeout: 10000 }),
+      'client-id-cfg'
+    );
+    await user.type(screen.getByLabelText(/Client Secret/), 'client-secret-cfg');
     await user.click(
       await screen.findByRole('button', { name: /打开 Google 授权页/ }, { timeout: 10000 })
     );

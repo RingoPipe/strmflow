@@ -3,6 +3,7 @@ import { render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import axe from 'axe-core';
 import { describe, expect, it, vi } from 'vitest';
+import { FM_ARCHIVE_FORMATS } from '../../api/filemanager';
 import { makeFmEntry } from '../../test/fixtures';
 import type { ContextMenuState, PaneLocation } from './fileManagerTypes';
 import type { FilePaneController } from './hooks/useFilePaneState';
@@ -40,6 +41,7 @@ function createController(overrides: Partial<FilePaneController> = {}): FilePane
     selectedIds: new Set([fileEntry.id]),
     displayedEntries: [fileEntry, folderEntry, fileEntry, folderEntry, fileEntry],
     readOnly: false,
+    busyAction: false,
     isGdrive: false,
     canTransferToPeer: true,
     peerLocation,
@@ -53,6 +55,8 @@ function createController(overrides: Partial<FilePaneController> = {}): FilePane
     handleNotifyRefresh: vi.fn().mockResolvedValue(undefined),
     handleCopyPath: vi.fn().mockResolvedValue(undefined),
     handleDelete: vi.fn().mockResolvedValue(undefined),
+    handleDownloadDirect: vi.fn().mockResolvedValue(undefined),
+    handleDownloadArchive: vi.fn().mockResolvedValue(undefined),
     refreshCurrent: vi.fn().mockResolvedValue(undefined),
     setMkdirName: vi.fn(),
     setShowMkdir: vi.fn(),
@@ -233,5 +237,42 @@ describe('FilePaneContextMenu', () => {
 
     await user.click(within(menu).getByRole('menuitem', { name: /对照本地 STRM/ }));
     expect(gdBlankCtrl.setShowCompareStrm).toHaveBeenCalledWith(true);
+  });
+
+  it('renders archive submenu items with inset focus-visible ring and without outline-none', async () => {
+    const user = userEvent.setup();
+    const ctrl = createController();
+
+    render(<FilePaneContextMenu ctrl={ctrl} />);
+
+    const menu = await screen.findByRole('menu', { name: '文件操作菜单' });
+    const archiveTrigger = within(menu).getByRole('menuitem', { name: /打包下载/ });
+    expect(archiveTrigger).toHaveClass('focus-visible:outline-offset-[-2px]');
+    expect(archiveTrigger).not.toHaveClass('outline-none');
+    expect(archiveTrigger).not.toHaveClass('focus:outline-none');
+
+    archiveTrigger.focus();
+    await user.keyboard('{ArrowRight}');
+
+    const firstFormatItem = await screen.findByRole('menuitem', {
+      name: new RegExp(FM_ARCHIVE_FORMATS[0].label),
+    });
+    const subMenu = firstFormatItem.closest('[role="menu"]') as HTMLElement;
+    expect(subMenu).not.toBeNull();
+
+    const formatItems = within(subMenu).getAllByRole('menuitem');
+    expect(formatItems).toHaveLength(FM_ARCHIVE_FORMATS.length);
+    for (const item of formatItems) {
+      expect(item).toHaveClass('focus-visible:outline-offset-[-2px]');
+      expect(item).not.toHaveClass('outline-none');
+      expect(item).not.toHaveClass('focus:outline-none');
+    }
+
+    await user.click(formatItems[0]);
+    expect(ctrl.closeContextMenu).toHaveBeenCalledWith(false);
+    expect(ctrl.handleDownloadArchive).toHaveBeenCalledWith(
+      [fileEntry],
+      FM_ARCHIVE_FORMATS[0].value
+    );
   });
 });

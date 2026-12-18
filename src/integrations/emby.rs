@@ -12,15 +12,18 @@ use regex::Regex;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::collections::HashSet;
-use std::sync::OnceLock;
-use std::time::Duration;
+use std::sync::{Arc, OnceLock};
+use std::time::{Duration, Instant};
 
 use super::emby_dashboard::{
-    fetch_cached_image_url, parse_virtual_folders, proxy_emby_image_variant, MAX_EMBY_POSTER_BYTES,
+    fetch_cached_image_url, fetch_cached_image_url_unlocked, get_poster_fetch_lock,
+    parse_virtual_folders, proxy_emby_image_variant, MAX_EMBY_POSTER_BYTES,
 };
 use super::events::{optimize_deep_refresh_paths, optimize_downstream_events};
 use super::http::{
-    join_url, normalize_base_url, send_measured, validate_target_url, IntegrationTarget,
+    drain_and_discard, join_url, normalize_base_url, read_bounded_json, read_bounded_text,
+    send_measured, validate_target_url, IntegrationTarget, MAX_CONTROL_RESPONSE_BYTES,
+    MAX_DRAIN_BYTES, MAX_JSON_RESPONSE_BYTES,
 };
 use super::mapping::apply_prefix_rules;
 use super::notifications::EmbyMediaNotifyCard;
@@ -31,6 +34,25 @@ const MAX_CONCURRENT_EMBY_DEEP_REFRESHES: usize = 4;
 const MAX_CONCURRENT_EMBY_ITEM_REFRESHES: usize = 4;
 const MAX_DEFERRED_SUBTITLE_RECHECK_ITEMS: usize = 64;
 const DEFERRED_SUBTITLE_RECHECK_DELAY: Duration = Duration::from_secs(30);
+const EMBY_LIBRARY_FOLDERS_CACHE_MAX_ENTRIES: usize = 64;
+const EMBY_LIBRARY_FOLDERS_CACHE_TTL: Duration = Duration::from_secs(60);
+const DEFAULT_LOCAL_COVER_TIMEOUT: Duration = Duration::from_secs(2);
+const EMBY_POST_TIMEOUT: Duration = Duration::from_secs(20);
+const EMBY_ITEMS_QUERY_TIMEOUT: Duration = Duration::from_secs(20);
+const EMBY_SYNC_MEDIA_INFO_TIMEOUT: Duration = Duration::from_secs(30);
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub(super) struct EmbyLibraryFoldersKey {
+    pub(super) server_id: String,
+    pub(super) base_host: String,
+}
+
+#[derive(Debug, Clone)]
+pub(super) struct CachedEmbyLibraryFolders {
+    pub(super) selectable: Option<Vec<(String, String)>>,
+    pub(super) virtual_folders: Option<Vec<(String, String)>>,
+    pub(super) cached_at: Instant,
+}
 
 const EXTERNAL_SUBTITLE_EXTS: &[&str] = &["ass", "srt", "ssa", "sup", "vtt", "sub", "idx"];
 
@@ -52,6 +74,7 @@ pub struct EmbyTestResult {
 
 pub(super) struct EmbyClient<'a> {
     dispatcher: &'a IntegrationDispatcher,
+    server_id: &'a str,
     base: &'a str,
     api_key: &'a str,
 }
@@ -63,6 +86,7 @@ impl<'a> EmbyClient<'a> {
     ) -> Self {
         Self {
             dispatcher,
+            server_id: srv.id.trim(),
             base: normalize_base_url(&srv.host),
             api_key: srv.api_key.trim(),
         }
@@ -108,20 +132,31 @@ impl<'a> EmbyClient<'a> {
         timeout: Duration,
     ) -> Option<T> {
         let resp = self.get(path, extra_query, Some(timeout)).await.ok()?;
-        resp.status()
-            .is_success()
-            .then_some(resp)?
-            .json()
-            .await
-            .ok()
+        if !resp.status().is_success() {
+            drain_and_discard(resp, MAX_DRAIN_BYTES).await;
+            return None;
+        }
+        match read_bounded_json(resp, MAX_JSON_RESPONSE_BYTES).await {
+            Ok(val) => Some(val),
+            Err(err) => {
+                tracing::warn!(
+                    server_id = %self.server_id,
+                    path = %path,
+                    error = %err,
+                    "Emby JSON response read or parse failed"
+                );
+                None
+            }
+        }
     }
 
     pub(super) async fn post_json(
         &self,
         path: &str,
         body: &serde_json::Value,
+        timeout: Duration,
     ) -> Result<reqwest::Response> {
-        self.post_json_with_query(path, &[], body).await
+        self.post_json_with_query(path, &[], body, timeout).await
     }
 
     pub(super) async fn post_json_with_query(
@@ -129,12 +164,14 @@ impl<'a> EmbyClient<'a> {
         path: &str,
         extra_query: &[(&str, &str)],
         body: &serde_json::Value,
+        timeout: Duration,
     ) -> Result<reqwest::Response> {
         let url = self.validated_url(path)?;
         let mut req = self
             .dispatcher
             .lan_client
             .post(&url)
+            .timeout(timeout)
             .query(&[("api_key", self.api_key)]);
         if !extra_query.is_empty() {
             req = req.query(extra_query);
@@ -149,12 +186,14 @@ impl<'a> EmbyClient<'a> {
         &self,
         path: &str,
         extra_query: &[(&str, &str)],
+        timeout: Duration,
     ) -> Result<reqwest::Response> {
         let url = self.validated_url(path)?;
         let mut req = self
             .dispatcher
             .lan_client
             .post(&url)
+            .timeout(timeout)
             .query(&[("api_key", self.api_key)]);
         if !extra_query.is_empty() {
             req = req.query(extra_query);
@@ -178,7 +217,9 @@ pub(super) async fn test_emby_server(
         .await?;
     let info_status = info_resp.status();
     if !info_status.is_success() {
-        let txt = info_resp.text().await.unwrap_or_default();
+        let txt = read_bounded_text(info_resp, MAX_CONTROL_RESPONSE_BYTES)
+            .await
+            .unwrap_or_default();
         tracing::warn!(
             server_name = %srv.name,
             status = info_status.as_u16(),
@@ -187,7 +228,7 @@ pub(super) async fn test_emby_server(
         );
         bail!("连接 Emby 失败 (HTTP {})", info_status.as_u16());
     }
-    let info: serde_json::Value = info_resp.json().await.map_err(|e| e.without_url())?;
+    let info: serde_json::Value = read_bounded_json(info_resp, MAX_JSON_RESPONSE_BYTES).await?;
     let server_name = info
         .get("ServerName")
         .and_then(|v| v.as_str())
@@ -213,11 +254,16 @@ pub(super) async fn test_emby_server(
         )
         .await
     {
-        Ok(vf_resp) => vf_resp
-            .json::<Vec<serde_json::Value>>()
-            .await
-            .map(|arr| parse_virtual_folders(arr).0)
-            .unwrap_or_default(),
+        Ok(vf_resp) if vf_resp.status().is_success() => {
+            read_bounded_json::<Vec<serde_json::Value>>(vf_resp, MAX_JSON_RESPONSE_BYTES)
+                .await
+                .map(|arr| parse_virtual_folders(arr).0)
+                .unwrap_or_default()
+        }
+        Ok(vf_resp) => {
+            drain_and_discard(vf_resp, MAX_DRAIN_BYTES).await;
+            Vec::new()
+        }
         Err(_) => Vec::new(),
     };
 
@@ -419,17 +465,25 @@ pub(super) async fn notify_emby_changes_preoptimized(
                         .post_json(
                             "/emby/Library/Media/Updated",
                             &json!({ "Updates": updates }),
+                            EMBY_POST_TIMEOUT,
                         )
                         .await
                     {
-                        Ok(r) if r.status().is_success() => srv_logs.push(format!(
-                            "Emby [{}] 已通知扫库 ({} 条变更 / 原始 {} 条, 延迟 {}s)",
-                            srv.name,
-                            updates.len(),
-                            raw_event_count,
-                            srv.time_delay
-                        )),
-                        Ok(r) => srv_logs.push(format!("Emby [{}] HTTP {}", srv.name, r.status())),
+                        Ok(r) if r.status().is_success() => {
+                            drain_and_discard(r, MAX_DRAIN_BYTES).await;
+                            srv_logs.push(format!(
+                                "Emby [{}] 已通知扫库 ({} 条变更 / 原始 {} 条, 延迟 {}s)",
+                                srv.name,
+                                updates.len(),
+                                raw_event_count,
+                                srv.time_delay
+                            ));
+                        }
+                        Ok(r) => {
+                            let status = r.status();
+                            drain_and_discard(r, MAX_DRAIN_BYTES).await;
+                            srv_logs.push(format!("Emby [{}] HTTP {}", srv.name, status));
+                        }
                         Err(e) => srv_logs.push(format!("Emby [{}] 异常: {}", srv.name, e)),
                     }
                 }
@@ -518,15 +572,37 @@ pub(super) async fn manual_force_refresh_emby_with_options(
     if active.is_empty() {
         bail!("未找到已启用的 Emby 服务器配置，请先在「Emby 媒体库插件」页启用并保存");
     }
-    let outcomes: Vec<Result<String>> = stream::iter(active)
+    let outcomes: Vec<(String, Result<String>)> = stream::iter(active)
         .map(|srv| async move {
+            let srv_name = srv.name.clone();
             let mapped = apply_prefix_rules(target_path, &srv.path_mappings);
-            force_refresh_single_server(dispatcher, &srv, target_path, &mapped, opts).await
+            let res =
+                force_refresh_single_server(dispatcher, &srv, target_path, &mapped, opts).await;
+            (srv_name, res)
         })
         .buffered(MAX_CONCURRENT_EMBY_SERVERS)
         .collect()
         .await;
-    outcomes.into_iter().collect()
+    let mut results = Vec::with_capacity(outcomes.len());
+    let mut errors = Vec::new();
+    let mut succeeded = 0usize;
+    for (srv_name, outcome) in outcomes {
+        match outcome {
+            Ok(msg) => {
+                succeeded += 1;
+                results.push(msg);
+            }
+            Err(e) => {
+                let err_msg = format!("Emby [{}] 刷新失败: {}", srv_name, e);
+                errors.push(err_msg.clone());
+                results.push(err_msg);
+            }
+        }
+    }
+    if succeeded == 0 {
+        bail!("{}", errors.join("；"));
+    }
+    Ok(results)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -594,44 +670,63 @@ async fn sync_single_item_via_strm_assistant(
             return Ok(StrmAssistantSyncOutcome::SkippedNoMediaInfo);
         }
         let resp = client
-            .post_json_with_query("/emby/Items/SyncMediaInfo", &[("Id", item_id)], &json!([]))
+            .post_json_with_query(
+                "/emby/Items/SyncMediaInfo",
+                &[("Id", item_id)],
+                &json!([]),
+                EMBY_SYNC_MEDIA_INFO_TIMEOUT,
+            )
             .await?;
-        if resp.status() == reqwest::StatusCode::NOT_FOUND {
+        let status = resp.status();
+        drain_and_discard(resp, MAX_DRAIN_BYTES).await;
+        if status == reqwest::StatusCode::NOT_FOUND {
             return Ok(StrmAssistantSyncOutcome::Unsupported404);
         }
-        if !resp.status().is_success() {
-            bail!("SyncMediaInfo 提取失败 HTTP {}", resp.status().as_u16());
+        if !status.is_success() {
+            bail!("SyncMediaInfo 提取失败 HTTP {}", status.as_u16());
         }
         return Ok(StrmAssistantSyncOutcome::ExtractedMediaInfo);
     }
 
     let read_resp = client
-        .post_json_with_query("/emby/Items/SyncMediaInfo", &[("Id", item_id)], &json!([]))
+        .post_json_with_query(
+            "/emby/Items/SyncMediaInfo",
+            &[("Id", item_id)],
+            &json!([]),
+            EMBY_SYNC_MEDIA_INFO_TIMEOUT,
+        )
         .await?;
-    if read_resp.status() == reqwest::StatusCode::NOT_FOUND {
+    let read_status = read_resp.status();
+    if read_status == reqwest::StatusCode::NOT_FOUND {
+        drain_and_discard(read_resp, MAX_DRAIN_BYTES).await;
         return Ok(StrmAssistantSyncOutcome::Unsupported404);
     }
-    if !read_resp.status().is_success() {
-        bail!(
-            "SyncMediaInfo 读取失败 HTTP {}",
-            read_resp.status().as_u16()
-        );
+    if !read_status.is_success() {
+        drain_and_discard(read_resp, MAX_DRAIN_BYTES).await;
+        bail!("SyncMediaInfo 读取失败 HTTP {}", read_status.as_u16());
     }
-    let bundles: serde_json::Value = read_resp.json().await.map_err(|e| e.without_url())?;
+    let bundles: serde_json::Value = read_bounded_json(read_resp, MAX_JSON_RESPONSE_BYTES).await?;
     if !bundles.as_array().is_some_and(|arr| !arr.is_empty()) {
         return Ok(StrmAssistantSyncOutcome::SkippedNoMediaInfo);
     }
 
     let write_resp = client
-        .post_json_with_query("/emby/Items/SyncMediaInfo", &[("Id", item_id)], &bundles)
+        .post_json_with_query(
+            "/emby/Items/SyncMediaInfo",
+            &[("Id", item_id)],
+            &bundles,
+            EMBY_SYNC_MEDIA_INFO_TIMEOUT,
+        )
         .await?;
-    if write_resp.status() == reqwest::StatusCode::NOT_FOUND {
+    let write_status = write_resp.status();
+    drain_and_discard(write_resp, MAX_DRAIN_BYTES).await;
+    if write_status == reqwest::StatusCode::NOT_FOUND {
         return Ok(StrmAssistantSyncOutcome::Unsupported404);
     }
-    if !write_resp.status().is_success() {
+    if !write_status.is_success() {
         bail!(
             "SyncMediaInfo 回写外挂字幕失败 HTTP {}",
-            write_resp.status().as_u16()
+            write_status.as_u16()
         );
     }
     Ok(StrmAssistantSyncOutcome::UpdatedSubtitles)
@@ -929,21 +1024,21 @@ async fn force_refresh_single_server(
                     ("Path", emby_path),
                     ("Fields", "Path"),
                 ],
-                None,
+                Some(EMBY_ITEMS_QUERY_TIMEOUT),
             )
             .await?;
 
         let mut native_done = false;
         if resp.status().is_success() {
-            let item_ids: Vec<String> = resp
-                .json::<serde_json::Value>()
-                .await
-                .ok()
-                .and_then(|v| v.get("Items").and_then(|x| x.as_array()).cloned())
-                .unwrap_or_default()
-                .into_iter()
-                .filter_map(|it| it.get("Id").and_then(|v| v.as_str()).map(String::from))
-                .collect();
+            let item_ids: Vec<String> =
+                read_bounded_json::<serde_json::Value>(resp, MAX_JSON_RESPONSE_BYTES)
+                    .await
+                    .ok()
+                    .and_then(|v| v.get("Items").and_then(|x| x.as_array()).cloned())
+                    .unwrap_or_default()
+                    .into_iter()
+                    .filter_map(|it| it.get("Id").and_then(|v| v.as_str()).map(String::from))
+                    .collect();
             if !item_ids.is_empty() {
                 let client_ref = &client;
                 let meta_flag = if opts.replace_all_metadata {
@@ -956,10 +1051,10 @@ async fn force_refresh_single_server(
                 } else {
                     "false"
                 };
-                let outcomes: Vec<Result<Option<String>>> = stream::iter(item_ids)
+                let outcomes: Vec<(String, Result<reqwest::StatusCode>)> = stream::iter(item_ids)
                     .map(|id| async move {
                         let path = format!("/emby/Items/{}/Refresh", id);
-                        let r = client_ref
+                        let res = client_ref
                             .post_empty(
                                 &path,
                                 &[
@@ -969,29 +1064,60 @@ async fn force_refresh_single_server(
                                     ("ReplaceAllMetadata", meta_flag),
                                     ("ReplaceAllImages", img_flag),
                                 ],
+                                EMBY_POST_TIMEOUT,
                             )
-                            .await?;
-                        Ok(r.status().is_success().then_some(id))
+                            .await;
+                        match res {
+                            Ok(r) => {
+                                let status = r.status();
+                                drain_and_discard(r, MAX_DRAIN_BYTES).await;
+                                (id, Ok(status))
+                            }
+                            Err(e) => (id, Err(e)),
+                        }
                     })
                     .buffered(MAX_CONCURRENT_EMBY_ITEM_REFRESHES)
                     .collect()
                     .await;
                 let mut refreshed_ids = Vec::new();
-                for outcome in outcomes {
-                    if let Some(id) = outcome? {
-                        refreshed_ids.push(id);
+                let mut failed_items = Vec::new();
+                for (id, outcome) in outcomes {
+                    match outcome {
+                        Ok(status) if status.is_success() => refreshed_ids.push(id),
+                        Ok(status) => {
+                            failed_items.push(format!("{}(HTTP {})", id, status.as_u16()))
+                        }
+                        Err(e) => failed_items.push(format!("{}({})", id, e)),
                     }
                 }
                 if !refreshed_ids.is_empty() {
-                    parts.push(format!(
-                        "Emby [{}] 深度刷新成功 ItemId=[{}] 路径='{}'",
-                        srv.name,
-                        refreshed_ids.join(","),
-                        emby_path
-                    ));
+                    if failed_items.is_empty() {
+                        parts.push(format!(
+                            "Emby [{}] 深度刷新成功 ItemId=[{}] 路径='{}'",
+                            srv.name,
+                            refreshed_ids.join(","),
+                            emby_path
+                        ));
+                    } else {
+                        parts.push(format!(
+                            "Emby [{}] 深度刷新部分成功 ItemId=[{}] 失败=[{}] 路径='{}'",
+                            srv.name,
+                            refreshed_ids.join(","),
+                            failed_items.join(","),
+                            emby_path
+                        ));
+                    }
                     native_done = true;
+                } else if !failed_items.is_empty() {
+                    bail!(
+                        "Emby [{}] 深度刷新全部失败 [{}]",
+                        srv.name,
+                        failed_items.join(",")
+                    );
                 }
             }
+        } else {
+            drain_and_discard(resp, MAX_DRAIN_BYTES).await;
         }
 
         if !native_done {
@@ -999,11 +1125,14 @@ async fn force_refresh_single_server(
                 .post_json(
                     "/emby/Library/Media/Updated",
                     &json!({ "Updates": [{ "Path": emby_path, "UpdateType": "Modified" }] }),
+                    EMBY_POST_TIMEOUT,
                 )
                 .await?;
-            if !r.status().is_success() {
-                let status = r.status();
-                let body = r.text().await.unwrap_or_default();
+            let status = r.status();
+            if !status.is_success() {
+                let body = read_bounded_text(r, MAX_CONTROL_RESPONSE_BYTES)
+                    .await
+                    .unwrap_or_default();
                 tracing::warn!(
                     server_name = %srv.name,
                     status = status.as_u16(),
@@ -1012,6 +1141,7 @@ async fn force_refresh_single_server(
                 );
                 bail!("Emby [{}] 刷新失败 (HTTP {})", srv.name, status.as_u16());
             }
+            drain_and_discard(r, MAX_DRAIN_BYTES).await;
             parts.push(format!(
                 "Emby [{}] 已通过 /Library/Media/Updated 触发局部扫描 '{}'",
                 srv.name, emby_path
@@ -1109,10 +1239,20 @@ fn extract_grouped_episode_label(text: &str) -> String {
     }
 }
 
+#[cfg(test)]
 pub(crate) fn parse_emby_media_card_from_payload(
     payload: &serde_json::Value,
     public_link: &str,
     uploaded_image: Option<(Vec<u8>, &'static str)>,
+) -> (EmbyMediaNotifyCard, String, String) {
+    parse_emby_media_card_from_payload_with_mp(payload, public_link, uploaded_image, None)
+}
+
+pub(crate) fn parse_emby_media_card_from_payload_with_mp(
+    payload: &serde_json::Value,
+    public_link: &str,
+    uploaded_image: Option<(Vec<u8>, &'static str)>,
+    mp: Option<&MoviePilotConfig>,
 ) -> (EmbyMediaNotifyCard, String, String) {
     let item = payload.get("Item").unwrap_or(&serde_json::Value::Null);
     let item_type = item
@@ -1249,9 +1389,25 @@ pub(crate) fn parse_emby_media_card_from_payload(
         .to_string();
 
     let mut specs = extract_media_specs_from_emby_item(item);
-    specs.merge_fallback(parse_media_specs(&item_path));
-    if specs.release_group.is_empty() {
-        specs.merge_fallback(parse_media_specs(item_name));
+    let (mp_movie_tpl, mp_tv_tpl) = mp
+        .map(|m| (m.movie_rename_format.as_str(), m.tv_rename_format.as_str()))
+        .unwrap_or(("", ""));
+    if !mp_movie_tpl.trim().is_empty() || !mp_tv_tpl.trim().is_empty() {
+        specs.merge_fallback(
+            parse_media_specs_with_templates(&item_path, &media_kind, mp_movie_tpl, mp_tv_tpl)
+                .specs,
+        );
+        if specs.release_group.is_empty() {
+            specs.merge_fallback(
+                parse_media_specs_with_templates(item_name, &media_kind, mp_movie_tpl, mp_tv_tpl)
+                    .specs,
+            );
+        }
+    } else {
+        specs.merge_fallback(parse_media_specs(&item_path));
+        if specs.release_group.is_empty() {
+            specs.merge_fallback(parse_media_specs(item_name));
+        }
     }
 
     let card = EmbyMediaNotifyCard {
@@ -1463,49 +1619,165 @@ fn match_library_name_for_path(item_path: &str, folders: &[(String, String)]) ->
     best.map(|(_, name)| name.to_string()).unwrap_or_default()
 }
 
-async fn resolve_emby_library_name(client: &EmbyClient<'_>, item_path: &str) -> String {
+fn get_emby_library_folders_lock(
+    dispatcher: &IntegrationDispatcher,
+    key: &EmbyLibraryFoldersKey,
+) -> Arc<tokio::sync::Mutex<()>> {
+    let mut locks = dispatcher.emby_library_folders_locks.lock();
+    if locks.len() >= EMBY_LIBRARY_FOLDERS_CACHE_MAX_ENTRIES {
+        locks.retain(|_, lock| Arc::strong_count(lock) > 1);
+    }
+    Arc::clone(
+        locks
+            .entry(key.clone())
+            .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(()))),
+    )
+}
+
+fn read_cached_emby_library_folders(
+    dispatcher: &IntegrationDispatcher,
+    key: &EmbyLibraryFoldersKey,
+) -> Option<CachedEmbyLibraryFolders> {
+    let guard = dispatcher.emby_library_folders_cache.read();
+    guard.get(key).and_then(|entry| {
+        if entry.cached_at.elapsed() <= EMBY_LIBRARY_FOLDERS_CACHE_TTL {
+            Some(entry.clone())
+        } else {
+            None
+        }
+    })
+}
+
+fn write_cached_emby_library_folders(
+    dispatcher: &IntegrationDispatcher,
+    key: EmbyLibraryFoldersKey,
+    selectable: Option<Vec<(String, String)>>,
+    virtual_folders: Option<Vec<(String, String)>>,
+) {
+    let mut guard = dispatcher.emby_library_folders_cache.write();
+    guard.retain(|_, entry| entry.cached_at.elapsed() <= EMBY_LIBRARY_FOLDERS_CACHE_TTL);
+    while !guard.contains_key(&key) && guard.len() >= EMBY_LIBRARY_FOLDERS_CACHE_MAX_ENTRIES {
+        let Some(oldest_key) = guard
+            .iter()
+            .min_by_key(|(_, entry)| entry.cached_at)
+            .map(|(k, _)| k.clone())
+        else {
+            break;
+        };
+        guard.remove(&oldest_key);
+    }
+    let now = Instant::now();
+    let entry = guard
+        .entry(key)
+        .or_insert_with(|| CachedEmbyLibraryFolders {
+            selectable: None,
+            virtual_folders: None,
+            cached_at: now,
+        });
+    if let Some(s) = selectable {
+        entry.selectable = Some(s);
+    }
+    if let Some(v) = virtual_folders {
+        entry.virtual_folders = Some(v);
+    }
+    entry.cached_at = now;
+}
+
+fn match_from_cached_folders(item_path: &str, cached: &CachedEmbyLibraryFolders) -> Option<String> {
+    if let Some(pairs) = cached.selectable.as_ref() {
+        let matched = match_library_name_for_path(item_path, pairs);
+        if !matched.is_empty() {
+            return Some(matched);
+        }
+    }
+    if let Some(vpairs) = cached.virtual_folders.as_ref() {
+        return Some(match_library_name_for_path(item_path, vpairs));
+    }
+    None
+}
+
+pub(super) async fn resolve_emby_library_name(client: &EmbyClient<'_>, item_path: &str) -> String {
     if item_path.trim().is_empty() {
         return String::new();
     }
-    if let Some(arr) = client
-        .get_json_opt::<Vec<serde_json::Value>>(
-            "/emby/Library/SelectableMediaFolders",
-            &[],
-            Duration::from_secs(5),
-        )
-        .await
-    {
-        let mut pairs = Vec::new();
-        for lib in &arr {
-            let name = lib.get("Name").and_then(|v| v.as_str()).unwrap_or_default();
-            if let Some(subs) = lib.get("SubFolders").and_then(|v| v.as_array()) {
-                for sub in subs {
-                    if let Some(p) = sub.get("Path").and_then(|v| v.as_str()) {
-                        pairs.push((p.to_string(), name.to_string()));
-                    }
-                }
-            }
-        }
-        let matched = match_library_name_for_path(item_path, &pairs);
-        if !matched.is_empty() {
+    let cache_key = EmbyLibraryFoldersKey {
+        server_id: client.server_id.to_string(),
+        base_host: client.base.to_string(),
+    };
+
+    if let Some(cached) = read_cached_emby_library_folders(client.dispatcher, &cache_key) {
+        if let Some(matched) = match_from_cached_folders(item_path, &cached) {
             return matched;
         }
     }
 
-    if let Some(arr) = client
-        .get_json_opt::<Vec<serde_json::Value>>(
-            "/emby/Library/VirtualFolders",
-            &[],
-            Duration::from_secs(5),
-        )
-        .await
-    {
-        let (_, loc_pairs) = parse_virtual_folders(arr);
-        let pairs: Vec<(String, String)> = loc_pairs
-            .into_iter()
-            .map(|(loc, _, name)| (loc, name))
-            .collect();
-        return match_library_name_for_path(item_path, &pairs);
+    let key_lock = get_emby_library_folders_lock(client.dispatcher, &cache_key);
+    let _flight_guard = key_lock.lock().await;
+
+    let cached_after_lock = read_cached_emby_library_folders(client.dispatcher, &cache_key);
+    if let Some(ref cached) = cached_after_lock {
+        if let Some(matched) = match_from_cached_folders(item_path, cached) {
+            return matched;
+        }
+    }
+
+    let has_selectable = cached_after_lock
+        .as_ref()
+        .is_some_and(|c| c.selectable.is_some());
+    if !has_selectable {
+        if let Some(arr) = client
+            .get_json_opt::<Vec<serde_json::Value>>(
+                "/emby/Library/SelectableMediaFolders",
+                &[],
+                Duration::from_secs(5),
+            )
+            .await
+        {
+            let mut pairs = Vec::new();
+            for lib in &arr {
+                let name = lib.get("Name").and_then(|v| v.as_str()).unwrap_or_default();
+                if let Some(subs) = lib.get("SubFolders").and_then(|v| v.as_array()) {
+                    for sub in subs {
+                        if let Some(p) = sub.get("Path").and_then(|v| v.as_str()) {
+                            pairs.push((p.to_string(), name.to_string()));
+                        }
+                    }
+                }
+            }
+            let matched = match_library_name_for_path(item_path, &pairs);
+            write_cached_emby_library_folders(
+                client.dispatcher,
+                cache_key.clone(),
+                Some(pairs),
+                None,
+            );
+            if !matched.is_empty() {
+                return matched;
+            }
+        }
+    }
+
+    let has_virtual = cached_after_lock
+        .as_ref()
+        .is_some_and(|c| c.virtual_folders.is_some());
+    if !has_virtual {
+        if let Some(arr) = client
+            .get_json_opt::<Vec<serde_json::Value>>(
+                "/emby/Library/VirtualFolders",
+                &[],
+                Duration::from_secs(5),
+            )
+            .await
+        {
+            let (_, loc_pairs) = parse_virtual_folders(arr);
+            let pairs: Vec<(String, String)> = loc_pairs
+                .into_iter()
+                .map(|(loc, _, name)| (loc, name))
+                .collect();
+            let matched = match_library_name_for_path(item_path, &pairs);
+            write_cached_emby_library_folders(client.dispatcher, cache_key, None, Some(pairs));
+            return matched;
+        }
     }
     String::new()
 }
@@ -1548,6 +1820,63 @@ pub struct EmbyCoverFetchOptions<'a> {
     pub tmdb_api_key: &'a str,
     pub local_roots: &'a [String],
     pub moviepilot: Option<&'a MoviePilotConfig>,
+    pub blocking_fs_semaphore: Option<Arc<tokio::sync::Semaphore>>,
+    pub local_cover_timeout: Option<Duration>,
+}
+
+pub(crate) fn select_emby_public_link(servers: &[EmbyServerConfig]) -> &str {
+    servers
+        .iter()
+        .find(|s| s.enabled && !s.host.trim().is_empty() && !s.api_key.trim().is_empty())
+        .or_else(|| {
+            servers
+                .iter()
+                .find(|s| !s.host.trim().is_empty() && !s.api_key.trim().is_empty())
+        })
+        .map(|s| s.public_host.as_str())
+        .or_else(|| servers.first().map(|s| s.public_host.as_str()))
+        .unwrap_or("")
+}
+
+async fn read_local_cover_with_guard(
+    item_path: String,
+    local_roots: Vec<String>,
+    prefer_backdrop: bool,
+    blocking_fs_semaphore: Option<Arc<tokio::sync::Semaphore>>,
+    timeout: Duration,
+) -> Option<(Vec<u8>, &'static str)> {
+    let deadline = tokio::time::Instant::now() + timeout;
+    let permit = match blocking_fs_semaphore {
+        Some(sem) => match tokio::time::timeout_at(deadline, sem.acquire_owned()).await {
+            Ok(Ok(permit)) => Some(permit),
+            Ok(Err(_)) => return None,
+            Err(_) => {
+                tracing::debug!(
+                    "Local cover scan timed out waiting for blocking_fs_semaphore; falling back to remote cover"
+                );
+                return None;
+            }
+        },
+        None => None,
+    };
+
+    let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+    if remaining.is_zero() {
+        return None;
+    }
+
+    let join = tokio::task::spawn_blocking(move || {
+        let _permit = permit;
+        try_read_local_cover_bytes(&item_path, &local_roots, prefer_backdrop)
+    });
+    match tokio::time::timeout(remaining, join).await {
+        Ok(Ok(res)) => res,
+        Ok(Err(_)) => None,
+        Err(_) => {
+            tracing::debug!("Local cover scan timed out; falling back to remote cover");
+            None
+        }
+    }
 }
 
 fn image_content_type_for_ext(ext: &str) -> Option<&'static str> {
@@ -1760,6 +2089,13 @@ pub(super) async fn fetch_tmdb_cover_bytes(
         return Some(hit);
     }
 
+    let key_lock = get_poster_fetch_lock(dispatcher, &cache_key);
+    let _flight_guard = key_lock.lock().await;
+    if let Some(hit) = dispatcher.poster_cache.lock().get_fresh(&cache_key) {
+        return Some(hit);
+    }
+    let _permit = dispatcher.remote_cover_semaphore.acquire().await.ok()?;
+
     #[cfg(test)]
     let (tmdb_api_base, tmdb_image_base) = (
         dispatcher
@@ -1810,7 +2146,7 @@ pub(super) async fn fetch_tmdb_cover_bytes(
             .or_else(|| backdrop_path.map(|p| format!("{}/t/p/w1280{}", tmdb_image_base, p)))
     }?;
 
-    fetch_cached_image_url(
+    fetch_cached_image_url_unlocked(
         dispatcher,
         http_client,
         IntegrationTarget::Tmdb,
@@ -1855,15 +2191,15 @@ pub(super) async fn enrich_emby_media_card_with_options(
         .or_else(|| servers.first().map(|s| s.public_host.as_str()))
         .unwrap_or("");
 
+    let mp_cfg = cover_opts.and_then(|o| o.moviepilot);
     let (mut card, item_id, series_id) =
-        parse_emby_media_card_from_payload(payload, public_link, None);
+        parse_emby_media_card_from_payload_with_mp(payload, public_link, None, mp_cfg);
 
     let primary_id = if !series_id.is_empty() {
         series_id.as_str()
     } else {
         item_id.as_str()
     };
-    let mp_cfg = cover_opts.and_then(|o| o.moviepilot);
     let mp_movie_tpl = mp_cfg
         .map(|m| m.movie_rename_format.as_str())
         .unwrap_or_default();
@@ -2109,10 +2445,17 @@ pub(super) async fn enrich_emby_media_card_with_options(
         .map(|o| o.local_roots.to_vec())
         .unwrap_or_default();
     if !local_roots_owned.is_empty() && !card.item_path.trim().is_empty() {
-        let item_path_owned = card.item_path.clone();
-        if let Ok(Some((bytes, ctype))) = tokio::task::spawn_blocking(move || {
-            try_read_local_cover_bytes(&item_path_owned, &local_roots_owned, prefer_backdrop)
-        })
+        let sem = cover_opts.and_then(|o| o.blocking_fs_semaphore.clone());
+        let timeout = cover_opts
+            .and_then(|o| o.local_cover_timeout)
+            .unwrap_or(DEFAULT_LOCAL_COVER_TIMEOUT);
+        if let Some((bytes, ctype)) = read_local_cover_with_guard(
+            card.item_path.clone(),
+            local_roots_owned,
+            prefer_backdrop,
+            sem,
+            timeout,
+        )
         .await
         {
             card.poster_bytes = Some(bytes);
@@ -2156,11 +2499,11 @@ pub(super) async fn enrich_emby_media_card_with_options(
                 {
                     IntegrationTarget::Tmdb
                 } else {
-                    IntegrationTarget::Emby
+                    IntegrationTarget::MoviePilot
                 };
                 (mp_cover_url.clone(), target)
             } else {
-                (String::new(), IntegrationTarget::Emby)
+                (String::new(), IntegrationTarget::MoviePilot)
             };
             if !resolved_url.is_empty() {
                 let cache_key = format!("mp_cover:{}", resolved_url);
@@ -2269,5 +2612,308 @@ mod cover_pipeline_tests {
         )
         .expect("should resolve via local_roots suffix");
         assert_eq!(mapped, b"BACKDROP_BYTES");
+    }
+
+    #[tokio::test]
+    async fn test_local_cover_respects_blocking_fs_semaphore_and_falls_back_to_remote_on_timeout() {
+        use super::{enrich_emby_media_card_with_options, EmbyCoverFetchOptions};
+        use crate::integrations::IntegrationDispatcher;
+        use crate::models::EmbyServerConfig;
+        use axum::{http::header, routing::get, Router};
+        use serde_json::json;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::sync::Arc;
+        use std::time::{Duration, Instant};
+
+        let tmp = tempfile::tempdir().unwrap();
+        let series_dir = tmp.path().join("Anime").join("Frieren");
+        let season_dir = series_dir.join("Season 01");
+        std::fs::create_dir_all(&season_dir).unwrap();
+        let strm = season_dir.join("ep01.strm");
+        std::fs::write(&strm, "http://example/ep01").unwrap();
+        std::fs::write(series_dir.join("fanart.jpg"), b"LOCAL_BACKDROP").unwrap();
+
+        let remote_hits = Arc::new(AtomicUsize::new(0));
+        let remote_hits_srv = Arc::clone(&remote_hits);
+        let app = Router::new().route(
+            "/emby/Items/series-1/Images/Backdrop/0",
+            get(move || {
+                let hits = Arc::clone(&remote_hits_srv);
+                async move {
+                    hits.fetch_add(1, Ordering::SeqCst);
+                    (
+                        [(header::CONTENT_TYPE, "image/jpeg")],
+                        b"REMOTE_BACKDROP".to_vec(),
+                    )
+                }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let dispatcher = IntegrationDispatcher::new().unwrap();
+        let srv = EmbyServerConfig {
+            id: "emby-local-guard".into(),
+            name: "MockEmby".into(),
+            enabled: true,
+            host: format!("http://{}", addr),
+            public_host: String::new(),
+            api_key: "secret".into(),
+            time_delay: 1,
+            refresh_on_strm: true,
+            refresh_on_metadata: true,
+            refresh_on_wash: true,
+            sync_subtitles_via_strm_assistant: false,
+            path_mappings: vec![],
+        };
+        let payload = json!({
+            "Event": "library.new",
+            "Item": {
+                "Id": "ep-1",
+                "SeriesId": "series-1",
+                "Type": "Episode",
+                "Name": "Ep 01",
+                "SeriesName": "Frieren",
+                "ParentIndexNumber": 1,
+                "IndexNumber": 1,
+                "Path": strm.to_string_lossy().to_string(),
+                "Overview": "Already filled",
+                "CommunityRating": 9.1,
+                "ProviderIds": { "Tmdb": "12345", "Imdb": "tt12345" },
+                "LibraryName": "Anime"
+            }
+        });
+
+        let sem = Arc::new(tokio::sync::Semaphore::new(1));
+        let held_permit = sem.clone().acquire_owned().await.unwrap();
+        let roots = vec![tmp.path().to_string_lossy().to_string()];
+        let opts_blocked = EmbyCoverFetchOptions {
+            poster_style: "backdrop",
+            tmdb_api_key: "",
+            local_roots: &roots,
+            moviepilot: None,
+            blocking_fs_semaphore: Some(Arc::clone(&sem)),
+            local_cover_timeout: Some(Duration::from_millis(80)),
+        };
+
+        let started = Instant::now();
+        let card_fallback = enrich_emby_media_card_with_options(
+            &dispatcher,
+            std::slice::from_ref(&srv),
+            &payload,
+            None,
+            Some(&dispatcher.lan_client),
+            Some(&opts_blocked),
+        )
+        .await;
+        assert!(
+            started.elapsed() < Duration::from_secs(1),
+            "exhausted blocking_fs_semaphore must time out promptly instead of stalling"
+        );
+        assert_eq!(
+            card_fallback.poster_bytes.as_deref(),
+            Some(b"REMOTE_BACKDROP".as_slice()),
+            "local cover timeout must degrade cleanly to remote Emby cover"
+        );
+        assert_eq!(remote_hits.load(Ordering::SeqCst), 1);
+
+        drop(held_permit);
+        let opts_open = EmbyCoverFetchOptions {
+            poster_style: "backdrop",
+            tmdb_api_key: "",
+            local_roots: &roots,
+            moviepilot: None,
+            blocking_fs_semaphore: Some(Arc::clone(&sem)),
+            local_cover_timeout: Some(Duration::from_secs(1)),
+        };
+        let card_local = enrich_emby_media_card_with_options(
+            &dispatcher,
+            &[srv],
+            &payload,
+            None,
+            Some(&dispatcher.lan_client),
+            Some(&opts_open),
+        )
+        .await;
+        assert_eq!(
+            card_local.poster_bytes.as_deref(),
+            Some(b"LOCAL_BACKDROP".as_slice()),
+            "available permit should read local cover directly"
+        );
+        assert_eq!(remote_hits.load(Ordering::SeqCst), 1);
+
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn test_resolve_emby_library_name_caches_and_coalesces_concurrent_requests() {
+        use super::{resolve_emby_library_name, EmbyClient};
+        use crate::integrations::IntegrationDispatcher;
+        use crate::models::EmbyServerConfig;
+        use axum::{routing::get, Json, Router};
+        use serde_json::json;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::sync::Arc;
+        use std::time::Duration;
+
+        let hits = Arc::new(AtomicUsize::new(0));
+        let hits_srv = Arc::clone(&hits);
+        let app = Router::new().route(
+            "/emby/Library/SelectableMediaFolders",
+            get(move || {
+                let hits = Arc::clone(&hits_srv);
+                async move {
+                    hits.fetch_add(1, Ordering::SeqCst);
+                    tokio::time::sleep(Duration::from_millis(60)).await;
+                    Json(json!([
+                        {
+                            "Name": "AnimeLib",
+                            "SubFolders": [
+                                { "Path": "/media/anime" }
+                            ]
+                        }
+                    ]))
+                }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let dispatcher = IntegrationDispatcher::new().unwrap();
+        let srv = EmbyServerConfig {
+            id: "emby-cache-1".into(),
+            name: "MockEmby".into(),
+            enabled: true,
+            host: format!("http://{}", addr),
+            public_host: String::new(),
+            api_key: "secret".into(),
+            time_delay: 1,
+            refresh_on_strm: true,
+            refresh_on_metadata: true,
+            refresh_on_wash: true,
+            sync_subtitles_via_strm_assistant: false,
+            path_mappings: vec![],
+        };
+
+        let mut joins = Vec::new();
+        for ep in 1..=6u32 {
+            let disp = dispatcher.clone();
+            let srv_c = srv.clone();
+            joins.push(tokio::spawn(async move {
+                let client = EmbyClient::from_server(&disp, &srv_c);
+                resolve_emby_library_name(&client, &format!("/media/anime/Show/S01E{:02}.strm", ep))
+                    .await
+            }));
+        }
+        for j in joins {
+            assert_eq!(j.await.unwrap(), "AnimeLib");
+        }
+        assert_eq!(
+            hits.load(Ordering::SeqCst),
+            1,
+            "concurrent library folder lookups should coalesce into a single Emby request"
+        );
+
+        let client = EmbyClient::from_server(&dispatcher, &srv);
+        assert_eq!(
+            resolve_emby_library_name(&client, "/media/anime/Other/S01E01.strm").await,
+            "AnimeLib"
+        );
+        assert_eq!(
+            hits.load(Ordering::SeqCst),
+            1,
+            "subsequent lookup within TTL should hit cache"
+        );
+
+        dispatcher.update_outbound_policy(false, &[]);
+        assert_eq!(
+            resolve_emby_library_name(&client, "/media/anime/Other/S01E02.strm").await,
+            "AnimeLib"
+        );
+        assert_eq!(
+            hits.load(Ordering::SeqCst),
+            2,
+            "update_outbound_policy must invalidate Emby library folders cache"
+        );
+
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn test_proxy_emby_image_variant_coalesces_concurrent_requests() {
+        use super::super::emby_dashboard::proxy_emby_image_variant;
+        use crate::integrations::IntegrationDispatcher;
+        use crate::models::EmbyServerConfig;
+        use axum::{http::header, routing::get, Router};
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::sync::Arc;
+        use std::time::Duration;
+
+        let hits = Arc::new(AtomicUsize::new(0));
+        let hits_srv = Arc::clone(&hits);
+        let app = Router::new().route(
+            "/emby/Items/series-9/Images/Backdrop/0",
+            get(move || {
+                let hits = Arc::clone(&hits_srv);
+                async move {
+                    hits.fetch_add(1, Ordering::SeqCst);
+                    tokio::time::sleep(Duration::from_millis(60)).await;
+                    (
+                        [(header::CONTENT_TYPE, "image/jpeg")],
+                        b"IMG_BYTES".to_vec(),
+                    )
+                }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let dispatcher = IntegrationDispatcher::new().unwrap();
+        let srv = EmbyServerConfig {
+            id: "emby-img-1".into(),
+            name: "MockEmby".into(),
+            enabled: true,
+            host: format!("http://{}", addr),
+            public_host: String::new(),
+            api_key: "secret".into(),
+            time_delay: 1,
+            refresh_on_strm: true,
+            refresh_on_metadata: true,
+            refresh_on_wash: true,
+            sync_subtitles_via_strm_assistant: false,
+            path_mappings: vec![],
+        };
+
+        let mut joins = Vec::new();
+        for _ in 0..5 {
+            let disp = dispatcher.clone();
+            let srv_c = srv.clone();
+            joins.push(tokio::spawn(async move {
+                proxy_emby_image_variant(&disp, &srv_c, "series-9", "Backdrop/0", 1280, 88)
+                    .await
+                    .unwrap()
+            }));
+        }
+        for j in joins {
+            let (bytes, ctype) = j.await.unwrap();
+            assert_eq!(bytes, b"IMG_BYTES");
+            assert_eq!(ctype, "image/jpeg");
+        }
+        assert_eq!(
+            hits.load(Ordering::SeqCst),
+            1,
+            "concurrent identical remote cover fetches must coalesce via singleflight lock"
+        );
+
+        server.abort();
     }
 }

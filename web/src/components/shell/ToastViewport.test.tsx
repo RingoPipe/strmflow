@@ -135,7 +135,7 @@ describe('ToastViewport', () => {
     render(<ToastViewport />);
 
     act(() => {
-      notify('error', '生成重新授权链接失败');
+      notify('error', '生成重新授权链接失败', { persistent: false });
     });
 
     const toastEl = screen.getByText('生成重新授权链接失败').parentElement as HTMLElement;
@@ -180,6 +180,33 @@ describe('ToastViewport', () => {
     });
     expect(screen.queryByText('生成重新授权链接失败')).not.toBeInTheDocument();
     expect(getPendingToastTimerCount()).toBe(0);
+  });
+
+  it('hides countdown bar and paused badge on persistent error toasts and renders repeatCount badge', () => {
+    vi.useFakeTimers();
+    render(<ToastViewport />);
+
+    act(() => {
+      notify('error', '同步接口返回 500');
+      notify('error', '同步接口返回 500');
+    });
+
+    const toastEl = screen.getByText('同步接口返回 500').parentElement as HTMLElement;
+    expect(toastEl).toHaveAttribute('data-toast-persistent', 'true');
+    expect(within(toastEl).queryByTestId('toast-countdown-track')).not.toBeInTheDocument();
+    expect(within(toastEl).getByText('×2')).toBeInTheDocument();
+
+    fireEvent.mouseEnter(toastEl);
+    expect(within(toastEl).queryByText('已暂停')).not.toBeInTheDocument();
+
+    act(() => {
+      vi.advanceTimersByTime(30000);
+    });
+    expect(screen.getByText('同步接口返回 500')).toBeInTheDocument();
+
+    act(() => {
+      clearAllToasts();
+    });
   });
 
   it('pauses on keyboard focus inside toast and ignores internal blur transitions', () => {
@@ -239,10 +266,9 @@ describe('ToastViewport', () => {
     });
     expect(statusRegion.className).toContain('mt-2');
 
-    // Pause error toast and run axe-core across both active regions
-    const errorToast = screen.getByText('Google OAuth 客户端凭证已过期')
-      .parentElement as HTMLElement;
-    fireEvent.mouseEnter(errorToast);
+    // Pause success toast and run axe-core across both active regions
+    const successToast = screen.getByText('已读取 12 个域名群组').parentElement as HTMLElement;
+    fireEvent.mouseEnter(successToast);
     expect(screen.getByText('已暂停')).toBeInTheDocument();
 
     const results = await axe.run(container, {

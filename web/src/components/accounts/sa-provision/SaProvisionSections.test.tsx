@@ -95,6 +95,7 @@ function makeController(
     report: null,
     selectedProject: undefined,
     projectedProjectSas: 20,
+    fieldErrors: {},
     runButtonLabel: '开始签发 20 个 SA（仅入池不授权）',
     handleLoadProjects: vi.fn().mockResolvedValue(undefined),
     handleLoadExistingPoolEmails: vi.fn().mockResolvedValue(undefined),

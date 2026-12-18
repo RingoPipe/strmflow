@@ -25,6 +25,9 @@ interface OAuthTabPanelProps {
   onPermsChange: (next: OAuthPermSelection) => void;
   callbackUrlInput: string;
   onCallbackUrlChange: (value: string) => void;
+  fieldErrors?: Partial<
+    Record<'client_id' | 'client_secret' | 'redirect_uri' | 'callbackUrlInput', string>
+  >;
   isBusy: boolean;
   onOpenOAuth: () => void;
   onExchangeCode: () => void;
@@ -39,12 +42,19 @@ export function OAuthTabPanel({
   onPermsChange,
   callbackUrlInput,
   onCallbackUrlChange,
+  fieldErrors = {},
   isBusy,
   onOpenOAuth,
   onExchangeCode,
 }: OAuthTabPanelProps) {
   return (
-    <div className="space-y-1">
+    <form
+      noValidate
+      onSubmit={(e) => {
+        e.preventDefault();
+      }}
+      className="space-y-1"
+    >
       <FormRow label="账号备注">
         <FieldInput
           value={draft.account_remark}
@@ -72,7 +82,7 @@ export function OAuthTabPanel({
           </FieldSelect>
         </FormRow>
       )}
-      <FormRow label="Client ID" required={!draft.reuse_account_id}>
+      <FormRow label="Client ID" required={!draft.reuse_account_id} error={fieldErrors.client_id}>
         <FieldInput
           value={draft.client_id}
           onChange={(e) => onDraftChange({ ...draft, client_id: e.target.value })}
@@ -84,7 +94,11 @@ export function OAuthTabPanel({
           className={`${inputCls} font-mono text-xs`}
         />
       </FormRow>
-      <FormRow label="Client Secret" required={!draft.reuse_account_id}>
+      <FormRow
+        label="Client Secret"
+        required={!draft.reuse_account_id}
+        error={fieldErrors.client_secret}
+      >
         <SecretInput
           value={draft.client_secret}
           onChange={(v) => onDraftChange({ ...draft, client_secret: v })}
@@ -96,6 +110,7 @@ export function OAuthTabPanel({
       <FormRow
         label="Redirect URI"
         required
+        error={fieldErrors.redirect_uri}
         tip="Web 选当前域名，桌面端选本地回调"
         extra="Web 客户端点当前域名；rclone 桌面端选 127.0.0.1 后手动换取 Token。"
       >
@@ -160,7 +175,11 @@ export function OAuthTabPanel({
           <ExternalLink className="h-3.5 w-3.5" /> 打开 Google 授权页
         </button>
       </FormRow>
-      <FormRow label="远程换取 Token" tip="远程部署时粘贴完整回调 URL 换取">
+      <FormRow
+        label="远程换取 Token"
+        tip="远程部署时粘贴完整回调 URL 换取"
+        error={fieldErrors.callbackUrlInput}
+      >
         <div className="flex gap-1.5">
           <FieldInput
             value={callbackUrlInput}
@@ -178,6 +197,6 @@ export function OAuthTabPanel({
           </button>
         </div>
       </FormRow>
-    </div>
+    </form>
   );
 }

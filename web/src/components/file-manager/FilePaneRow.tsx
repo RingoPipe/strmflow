@@ -14,7 +14,7 @@ interface FilePaneRowViewFlags {
 }
 
 interface FilePaneRowHandlers {
-  measureElement: (node: HTMLTableRowElement | null) => void;
+  measureElement: (node: HTMLElement | null) => void;
   onRowSelect: (
     idx: number,
     entry: FmEntry,
@@ -291,11 +291,18 @@ export const FilePaneMobileRow = memo(function FilePaneMobileRow({
   handlers,
 }: Omit<FilePaneRowProps, 'isDropFolder'>) {
   const { showGlobalPath } = viewFlags;
-  const { onRowSelect, onOpenEntry, onOpenRowContextMenuFromElement, onCloseContextMenu } =
-    handlers;
+  const {
+    measureElement,
+    onRowSelect,
+    onOpenEntry,
+    onOpenRowContextMenuFromElement,
+    onCloseContextMenu,
+  } = handlers;
 
   return (
     <div
+      data-index={idx}
+      ref={measureElement}
       className={`flex items-center gap-2 px-2.5 py-2.5 transition-colors ${
         checked ? 'sf-row-selected' : 'hover:bg-surface-subtle/50 active:bg-surface-subtle'
       }`}

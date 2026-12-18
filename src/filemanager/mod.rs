@@ -35,9 +35,30 @@ pub use transfer::{delete_items, mkdir, transfer_items};
 pub use types::*;
 
 use crate::engine::SyncCoordinator;
+use crate::gdrive::PoolCallCtx;
 use crate::integrations::RcloneRefreshHint;
 use crate::models::{CloudNode, DriveRecord, GoogleAccount, PoolScheduleStrategy};
 use anyhow::{anyhow, bail, Result};
+
+#[derive(Clone)]
+pub(super) struct CloudWritePool {
+    pub(super) drive_id: String,
+    pub(super) accts: Vec<GoogleAccount>,
+    pub(super) pool_key: String,
+    pub(super) strategy: PoolScheduleStrategy,
+    pub(super) cooldown_secs: u64,
+}
+
+impl CloudWritePool {
+    pub(super) fn call_ctx(&self) -> PoolCallCtx<'_> {
+        PoolCallCtx {
+            candidates: &self.accts,
+            pool_key: &self.pool_key,
+            strategy: self.strategy,
+            cooldown_base_secs: self.cooldown_secs,
+        }
+    }
+}
 
 fn validate_cloud_id(raw_id: &str, label: &str) -> Result<String> {
     let trimmed = raw_id.trim();
@@ -157,8 +178,8 @@ async fn resolve_drive_writable_pool_or_err(
     primary_acc: &GoogleAccount,
     require_trash_move: bool,
     action_desc: &str,
-) -> Result<(Vec<GoogleAccount>, String, PoolScheduleStrategy, u64)> {
-    let (accts, pkey, strat, cd) = coord
+) -> Result<CloudWritePool> {
+    let (accts, pool_key, strategy, cooldown_secs) = coord
         .resolve_drive_write_pool(drive, primary_acc, None, require_trash_move)
         .await;
     if accts.is_empty() {
@@ -169,5 +190,11 @@ async fn resolve_drive_writable_pool_or_err(
             action_desc
         );
     }
-    Ok((accts, pkey, strat, cd))
+    Ok(CloudWritePool {
+        drive_id: drive.drive_id.clone(),
+        accts,
+        pool_key,
+        strategy,
+        cooldown_secs,
+    })
 }

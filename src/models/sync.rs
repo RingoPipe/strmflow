@@ -415,6 +415,25 @@ pub fn format_oversized_meta_reason(count: usize, total_bytes: i64, limit_mb: u6
     )
 }
 
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct CircuitBreakerMeta {
+    /// "count" | "ratio" | "wipeout"
+    pub rule: String,
+    #[serde(default)]
+    pub current_net_deletes: usize,
+    #[serde(default)]
+    pub recent_net_deletes: usize,
+    #[serde(default)]
+    pub window_minutes: u16,
+    #[serde(default)]
+    pub threshold_count: usize,
+    #[serde(default)]
+    pub threshold_ratio: f64,
+    #[serde(default)]
+    pub total_existing_strms: usize,
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct PendingApprovalBatch {
@@ -425,6 +444,8 @@ pub struct PendingApprovalBatch {
     pub task_name: String,
     pub created_at: DateTime<Utc>,
     pub reason: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub breaker_meta: Option<CircuitBreakerMeta>,
     #[serde(default)]
     pub delete_strm_paths: Vec<String>,
     #[serde(default)]

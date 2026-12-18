@@ -1,10 +1,25 @@
 import type React from 'react';
 import { memo } from 'react';
-import { Check, LogOut, Menu, Moon, Palette, Search, ShieldAlert, Sun } from 'lucide-react';
-import { THEME_PRESETS, getThemePreset, type ThemeId } from '../../hooks/useTheme';
+import {
+  Check,
+  LogOut,
+  Menu,
+  Monitor,
+  Moon,
+  Palette,
+  Search,
+  ShieldAlert,
+  Sun,
+} from 'lucide-react';
+import { THEME_PRESETS, getThemePreset, type ThemeId, type ThemeMode } from '../../hooks/useTheme';
 import { useOverviewSelector } from '../../stores/overviewStore';
 import { usePageSubTitle } from '../../stores/pageTitleStore';
-import { PopoverMenu, PopoverMenuRadioGroup, PopoverMenuRadioItem } from '../ui/PopoverMenu';
+import {
+  PopoverMenu,
+  PopoverMenuRadioGroup,
+  PopoverMenuRadioItem,
+  PopoverMenuSeparator,
+} from '../ui/PopoverMenu';
 import { BrandLogo } from './BrandLogo';
 
 export const HeaderStatusMetrics = memo(function HeaderStatusMetrics({
@@ -48,9 +63,12 @@ interface AppHeaderProps {
   taskCount: number;
   dark: boolean;
   theme?: ThemeId;
+  themeMode?: ThemeMode;
   onSelectTheme?: (theme: ThemeId) => void;
+  onSelectSystemTheme?: () => void;
   onToggleDark: () => void;
   onOpenCommandPalette?: () => void;
+  commandPaletteBtnRef?: React.RefObject<HTMLButtonElement>;
   authEnabled: boolean;
   onLogout: () => void;
 }
@@ -67,15 +85,20 @@ export const AppHeader = memo(function AppHeader({
   taskCount,
   dark,
   theme,
+  themeMode,
   onSelectTheme,
+  onSelectSystemTheme,
   onToggleDark,
   onOpenCommandPalette,
+  commandPaletteBtnRef,
   authEnabled,
   onLogout,
 }: AppHeaderProps) {
   const subTitle = usePageSubTitle();
   const activeTheme: ThemeId = theme ?? (dark ? 'soft-graphite' : 'fog-light');
   const activePreset = getThemePreset(activeTheme);
+  const isSystemMode = themeMode === 'system';
+  const menuValue = isSystemMode && onSelectSystemTheme ? 'system' : activeTheme;
 
   return (
     <header className="shrink-0 border-b border-border-subtle surface-header sf-safe-top">
@@ -136,16 +159,19 @@ export const AppHeader = memo(function AppHeader({
 
           {onOpenCommandPalette && (
             <button
+              ref={commandPaletteBtnRef}
               type="button"
               onClick={onOpenCommandPalette}
-              aria-label="打开命令面板"
+              aria-keyshortcuts="Meta+K Control+K"
               className="inline-flex items-center justify-center sm:justify-between gap-2 sm:gap-4 min-h-[38px] min-w-[38px] sm:min-h-[44px] sm:min-w-[44px] lg:min-h-0 lg:min-w-0 lg:h-8 rounded-lg border border-border-default bg-surface-card hover:bg-surface-subtle hover:border-border-strong px-2 sm:px-2.5 text-xs leading-none text-ink-muted hover:text-ink-primary active:scale-[0.98] transition-[color,background-color,border-color,transform] duration-150"
             >
               <span className="inline-flex items-center gap-1.5">
                 <Search className="h-3.5 w-3.5" aria-hidden="true" />
-                <span className="hidden xl:inline">跳转或执行命令...</span>
+                <span className="sr-only xl:not-sr-only">跳转或执行命令...</span>
               </span>
-              <kbd className="hidden sm:inline-flex sf-kbd">⌘K</kbd>
+              <kbd aria-hidden="true" className="hidden sm:inline-flex sf-kbd">
+                ⌘K
+              </kbd>
             </button>
           )}
 
@@ -154,29 +180,71 @@ export const AppHeader = memo(function AppHeader({
               ariaLabel="界面主题配色"
               align="end"
               sideOffset={6}
-              className="w-48 max-w-[calc(100vw-1.5rem)] rounded-xl border border-border-default surface-elevated p-1.5 shadow-popover"
+              className="w-52 max-w-[calc(100vw-1.5rem)] rounded-xl border border-border-default surface-elevated p-1.5 shadow-popover"
               trigger={
                 <button
                   type="button"
-                  aria-label={`选择主题配色（当前：${activePreset.name}）`}
                   className="inline-flex items-center justify-center gap-1.5 min-h-[38px] min-w-[38px] sm:min-h-[44px] sm:min-w-[44px] lg:min-h-0 lg:min-w-0 lg:h-8 rounded-lg border border-border-default bg-surface-card hover:bg-surface-subtle hover:border-border-strong px-2 sm:px-2.5 text-xs leading-none font-medium text-ink-secondary hover:text-ink-primary active:scale-[0.97] transition-[color,background-color,border-color,transform] duration-150"
                 >
-                  <Palette className="h-3.5 w-3.5 text-ink-muted" aria-hidden="true" />
-                  <span className="hidden sm:inline">{activePreset.name}</span>
+                  {isSystemMode ? (
+                    <Monitor className="h-3.5 w-3.5 text-ink-muted" aria-hidden="true" />
+                  ) : (
+                    <Palette className="h-3.5 w-3.5 text-ink-muted" aria-hidden="true" />
+                  )}
+                  <span className="sr-only sm:not-sr-only">
+                    {isSystemMode ? `自动 · ${activePreset.name}` : activePreset.name}
+                  </span>
+                  <span className="sr-only">，选择主题配色</span>
                 </button>
               }
             >
               <PopoverMenuRadioGroup
-                value={activeTheme}
-                onValueChange={(next) => onSelectTheme(next as ThemeId)}
+                value={menuValue}
+                onValueChange={(next) => {
+                  if (next === 'system') {
+                    onSelectSystemTheme?.();
+                  } else {
+                    onSelectTheme(next as ThemeId);
+                  }
+                }}
               >
+                {onSelectSystemTheme && (
+                  <>
+                    <PopoverMenuRadioItem
+                      value="system"
+                      className={`w-full flex items-center justify-between gap-2 rounded-lg px-2.5 min-h-[40px] lg:min-h-0 py-2 text-left text-xs focus:outline-none focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-[var(--focus-ring-color)] cursor-pointer transition-colors duration-100 data-[highlighted]:bg-surface-subtle data-[highlighted]:text-ink-primary ${
+                        isSystemMode
+                          ? 'bg-surface-subtle text-ink-primary font-medium'
+                          : 'text-ink-secondary hover:bg-surface-subtle/70 hover:text-ink-primary'
+                      }`}
+                    >
+                      <span className="flex items-center gap-2 min-w-0">
+                        <Monitor
+                          className="h-3.5 w-3.5 text-ink-muted shrink-0"
+                          aria-hidden="true"
+                        />
+                        <span className="truncate">跟随系统</span>
+                      </span>
+                      <span className="flex items-center gap-1.5 shrink-0">
+                        <span className="text-[11px] text-ink-muted">{activePreset.name}</span>
+                        {isSystemMode && (
+                          <Check
+                            className="h-3.5 w-3.5 text-ink-primary shrink-0"
+                            aria-hidden="true"
+                          />
+                        )}
+                      </span>
+                    </PopoverMenuRadioItem>
+                    <PopoverMenuSeparator className="my-1 h-px bg-border-subtle" />
+                  </>
+                )}
                 {THEME_PRESETS.map((preset) => {
-                  const selected = preset.id === activeTheme;
+                  const selected = !isSystemMode && preset.id === activeTheme;
                   return (
                     <PopoverMenuRadioItem
                       key={preset.id}
                       value={preset.id}
-                      className={`w-full flex items-center justify-between gap-2 rounded-lg px-2.5 min-h-[40px] lg:min-h-0 py-2 text-left text-xs outline-none cursor-pointer transition-colors duration-100 data-[highlighted]:bg-surface-subtle data-[highlighted]:text-ink-primary ${
+                      className={`w-full flex items-center justify-between gap-2 rounded-lg px-2.5 min-h-[40px] lg:min-h-0 py-2 text-left text-xs focus:outline-none focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-[var(--focus-ring-color)] cursor-pointer transition-colors duration-100 data-[highlighted]:bg-surface-subtle data-[highlighted]:text-ink-primary ${
                         selected
                           ? 'bg-surface-subtle text-ink-primary font-medium'
                           : 'text-ink-secondary hover:bg-surface-subtle/70 hover:text-ink-primary'
@@ -207,14 +275,17 @@ export const AppHeader = memo(function AppHeader({
             type="button"
             onClick={onToggleDark}
             aria-label={dark ? '切换浅色主题' : '切换深色主题'}
+            title={
+              dark ? '切换至浅色主题（将固定为浅色预设）' : '切换至深色主题（将固定为深色预设）'
+            }
             className="hidden sm:inline-flex items-center justify-center gap-1.5 min-h-[44px] min-w-[44px] lg:min-h-0 lg:min-w-0 lg:h-8 rounded-lg border border-border-default bg-surface-card hover:bg-surface-subtle hover:border-border-strong px-2.5 text-xs leading-none font-medium text-ink-secondary hover:text-ink-primary active:scale-[0.97] transition-[color,background-color,border-color,transform] duration-150"
           >
             {dark ? (
-              <Sun className="h-3.5 w-3.5 text-amber-400" />
+              <Sun className="h-3.5 w-3.5 text-amber-400" aria-hidden="true" />
             ) : (
-              <Moon className="h-3.5 w-3.5 text-ink-muted" />
+              <Moon className="h-3.5 w-3.5 text-ink-muted" aria-hidden="true" />
             )}
-            <span className="hidden sm:inline">{dark ? '浅色' : '深色'}</span>
+            <span className="hidden sm:inline">{dark ? '切浅色' : '切深色'}</span>
           </button>
 
           {authEnabled && (

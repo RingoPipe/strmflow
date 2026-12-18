@@ -139,6 +139,123 @@ function isExemptFromLowContrastTextCheck(node) {
   return false;
 }
 
+const INDICATOR_BAR_COMPONENTS = new Set(['ProgressBar', 'CapsuleBar']);
+
+const FORBIDDEN_INDICATOR_FILL_CHECKS = [
+  {
+    regex: /(?<![a-zA-Z0-9:-])bg-emerald-500(?:\/\d+)?\b/g,
+    replacement: 'tone="good" or bg-indicator-good',
+  },
+  {
+    regex: /(?<![a-zA-Z0-9:-])bg-amber-500(?:\/\d+)?\b/g,
+    replacement: 'tone="warn" or bg-indicator-warn',
+  },
+];
+
+function isInsideIndicatorBarProp(node) {
+  let current = node.parent;
+  while (current) {
+    if (current.type === 'JSXAttribute') {
+      const opening = current.parent;
+      if (!opening || opening.type !== 'JSXOpeningElement') return false;
+      const tagName = getJsxTagName(opening);
+      return Boolean(tagName && INDICATOR_BAR_COMPONENTS.has(tagName));
+    }
+    if (
+      current.type === 'VariableDeclarator' ||
+      current.type === 'FunctionDeclaration' ||
+      current.type === 'ArrowFunctionExpression' ||
+      current.type === 'Program'
+    ) {
+      return false;
+    }
+    current = current.parent;
+  }
+  return false;
+}
+
+const MENU_ITEM_COMPONENTS = new Set([
+  'PopoverMenuItem',
+  'DropdownMenu.Item',
+  'DropdownMenu.SubTrigger',
+]);
+
+const FORBIDDEN_MENUITEM_OUTLINE_NONE_REGEX =
+  /(?<![a-zA-Z0-9:-])(?:(?:focus|focus-visible):)?outline-none\b/g;
+
+function getJsxFullTagName(openingElement) {
+  if (!openingElement || !openingElement.name) return null;
+  if (openingElement.name.type === 'JSXIdentifier') {
+    return openingElement.name.name;
+  }
+  if (
+    openingElement.name.type === 'JSXMemberExpression' &&
+    openingElement.name.object?.type === 'JSXIdentifier' &&
+    openingElement.name.property?.type === 'JSXIdentifier'
+  ) {
+    return `${openingElement.name.object.name}.${openingElement.name.property.name}`;
+  }
+  return null;
+}
+
+function getStaticJsxAttrString(attr) {
+  if (!attr || !attr.value) return null;
+  if (attr.value.type === 'Literal' && typeof attr.value.value === 'string') {
+    return attr.value.value;
+  }
+  if (attr.value.type === 'JSXExpressionContainer') {
+    const expr = attr.value.expression;
+    if (expr.type === 'Literal' && typeof expr.value === 'string') {
+      return expr.value;
+    }
+    if (expr.type === 'TemplateLiteral' && expr.expressions.length === 0) {
+      return expr.quasis[0]?.value?.cooked ?? null;
+    }
+  }
+  return null;
+}
+
+function isMenuItemOpeningElement(openingElement) {
+  if (!openingElement || openingElement.type !== 'JSXOpeningElement') return false;
+  const fullName = getJsxFullTagName(openingElement);
+  if (fullName && MENU_ITEM_COMPONENTS.has(fullName)) {
+    return true;
+  }
+  for (const attr of openingElement.attributes || []) {
+    if (
+      attr.type === 'JSXAttribute' &&
+      attr.name?.type === 'JSXIdentifier' &&
+      attr.name.name === 'role' &&
+      getStaticJsxAttrString(attr) === 'menuitem'
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function isInsideMenuItemClassName(node) {
+  let current = node.parent;
+  while (current) {
+    if (current.type === 'JSXAttribute') {
+      if (current.name?.type !== 'JSXIdentifier' || current.name.name !== 'className') {
+        return false;
+      }
+      return isMenuItemOpeningElement(current.parent);
+    }
+    if (
+      current.type === 'VariableDeclarator' ||
+      current.type === 'FunctionDeclaration' ||
+      current.type === 'ArrowFunctionExpression' ||
+      current.type === 'Program'
+    ) {
+      return false;
+    }
+    current = current.parent;
+  }
+  return false;
+}
+
 const strmflowTokensPlugin = {
   rules: {
     'no-hardcoded-dark-tokens': {
@@ -216,6 +333,80 @@ const strmflowTokensPlugin = {
         };
       },
     },
+    'no-low-contrast-indicator-fill': {
+      meta: {
+        type: 'problem',
+        docs: {
+          description:
+            'Disallow raw bg-emerald-500 and bg-amber-500 fill overrides on ProgressBar and CapsuleBar in favor of semantic tone props or bg-indicator-* tokens',
+        },
+        schema: [],
+      },
+      create(context) {
+        function checkText(node, text) {
+          if (!isInsideIndicatorBarProp(node)) return;
+          for (const check of FORBIDDEN_INDICATOR_FILL_CHECKS) {
+            check.regex.lastIndex = 0;
+            let match;
+            while ((match = check.regex.exec(text)) !== null) {
+              context.report({
+                node,
+                message: `Avoid raw low-contrast indicator fill "${match[0]}" on ProgressBar/CapsuleBar. Use ${check.replacement} instead.`,
+              });
+            }
+          }
+        }
+
+        return {
+          Literal(node) {
+            if (typeof node.value === 'string') {
+              checkText(node, node.value);
+            }
+          },
+          TemplateElement(node) {
+            if (typeof node.value?.raw === 'string') {
+              checkText(node, node.value.raw);
+            }
+          },
+        };
+      },
+    },
+    'no-menuitem-outline-none': {
+      meta: {
+        type: 'problem',
+        docs: {
+          description:
+            'Disallow outline-none or focus:outline-none on menu items so keyboard focus indicators remain visible per WCAG 2.2 SC 2.4.7',
+        },
+        schema: [],
+      },
+      create(context) {
+        function checkText(node, text) {
+          if (!isInsideMenuItemClassName(node)) return;
+          FORBIDDEN_MENUITEM_OUTLINE_NONE_REGEX.lastIndex = 0;
+          let match;
+          while ((match = FORBIDDEN_MENUITEM_OUTLINE_NONE_REGEX.exec(text)) !== null) {
+            context.report({
+              node,
+              message: `Avoid "${match[0]}" on menu items. Preserve the global :focus-visible outline and use PopoverMenuItem with focus-visible:outline-offset-[-2px] instead.`,
+            });
+          }
+        }
+
+        return {
+          Literal(node) {
+            if (typeof node.value === 'string') {
+              checkText(node, node.value);
+            }
+          },
+          TemplateElement(node) {
+            if (typeof node.value?.raw === 'string') {
+              checkText(node, node.value.raw);
+            }
+          },
+        };
+      },
+    },
   },
 };
 
@@ -256,6 +447,8 @@ export default tseslint.config(
     ignores: ['src/components/**/*.test.tsx'],
     rules: {
       'strmflow-tokens/no-low-contrast-status-text': 'error',
+      'strmflow-tokens/no-low-contrast-indicator-fill': 'error',
+      'strmflow-tokens/no-menuitem-outline-none': 'error',
     },
   },
   eslintConfigPrettier,

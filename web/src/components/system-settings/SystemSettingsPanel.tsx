@@ -109,8 +109,7 @@ export function SystemSettingsPanel({ config, onSaveConfig, notify }: SystemSett
         description="界面外观、登录鉴权、网络代理、默认同步策略与系统版本更新"
       />
       <div className="grid grid-cols-1 lg:grid-cols-[210px_1fr] gap-4 lg:gap-5 items-start min-w-0">
-        <div
-          role="navigation"
+        <nav
           aria-label="系统设置分组"
           className="rounded-lg border border-border-subtle bg-surface-sidebar p-1.5 flex lg:flex-col gap-1 lg:gap-0.5 overflow-x-auto lg:overflow-x-visible sf-no-scrollbar max-w-full"
         >
@@ -118,11 +117,12 @@ export function SystemSettingsPanel({ config, onSaveConfig, notify }: SystemSett
             <button
               key={s.key}
               type="button"
+              aria-current={sec === s.key ? 'page' : undefined}
               onClick={(e) => {
                 setSec(s.key);
                 e.currentTarget.scrollIntoView?.({ block: 'nearest', inline: 'nearest' });
               }}
-              className={`shrink-0 lg:shrink lg:w-full flex items-center justify-between gap-2 text-left rounded-md px-3 py-2 min-h-[40px] lg:min-h-0 text-[13px] whitespace-nowrap transition-colors ${
+              className={`relative shrink-0 lg:shrink lg:w-full flex items-center justify-between gap-2 text-left rounded-md px-3 py-2 min-h-[40px] lg:min-h-0 text-[13px] whitespace-nowrap transition-colors ${
                 sec === s.key
                   ? 'bg-surface-card text-ink-primary font-semibold border border-border-subtle lg:sf-row-selected shadow-card lg:shadow-none'
                   : 'text-ink-muted border border-transparent hover:bg-surface-subtle hover:text-ink-primary font-medium'
@@ -130,15 +130,18 @@ export function SystemSettingsPanel({ config, onSaveConfig, notify }: SystemSett
             >
               <span>{s.label}</span>
               {sectionDirty[s.key] && (
-                <span
-                  aria-hidden="true"
-                  title="该分组有未保存的修改"
-                  className="h-2 w-2 rounded-full bg-amber-500 ring-2 ring-amber-500/25 shrink-0"
-                />
+                <>
+                  <span
+                    aria-hidden="true"
+                    title="该分组有未保存的修改"
+                    className="h-2 w-2 rounded-full bg-amber-500 ring-2 ring-amber-500/25 shrink-0"
+                  />
+                  <span className="sr-only">（有未保存的修改）</span>
+                </>
               )}
             </button>
           ))}
-        </div>
+        </nav>
 
         <Panel
           title={SETTINGS_SECTIONS.find((s) => s.key === sec)?.label}
@@ -155,36 +158,38 @@ export function SystemSettingsPanel({ config, onSaveConfig, notify }: SystemSett
             ) : undefined
           }
         >
-          {sec === 'auth' && <AuthSecuritySection draft={draft} onChange={setDraft} />}
+          <div key={sec} className="min-w-0 animate-tab-enter">
+            {sec === 'auth' && <AuthSecuritySection draft={draft} onChange={setDraft} />}
 
-          {sec === 'network' && (
-            <NetworkProxySection
-              draft={draft}
-              allowlistText={allowlistText}
-              onAllowlistTextChange={handleAllowlistTextChange}
-              onChange={setDraft}
-            />
-          )}
+            {sec === 'network' && (
+              <NetworkProxySection
+                draft={draft}
+                allowlistText={allowlistText}
+                onAllowlistTextChange={handleAllowlistTextChange}
+                onChange={setDraft}
+              />
+            )}
 
-          {sec === 'webhook' && <WebhookWatchSection draft={draft} onChange={setDraft} />}
+            {sec === 'webhook' && <WebhookWatchSection draft={draft} onChange={setDraft} />}
 
-          {sec === 'defaults' && <SyncDefaultsSection defs={defs} onPatchDefs={setDefs} />}
+            {sec === 'defaults' && <SyncDefaultsSection defs={defs} onPatchDefs={setDefs} />}
 
-          {sec === 'logging' && (
-            <LoggingPolicySection draft={draft} onChange={setDraft} notify={notify} />
-          )}
+            {sec === 'logging' && (
+              <LoggingPolicySection draft={draft} onChange={setDraft} notify={notify} />
+            )}
 
-          {sec === 'update' && (
-            <SystemUpdateSection draft={draft} onChange={setDraft} notify={notify} />
-          )}
+            {sec === 'update' && (
+              <SystemUpdateSection draft={draft} onChange={setDraft} notify={notify} />
+            )}
 
-          {sec === 'backup' && (
-            <BackupRestoreSection
-              draft={draft}
-              onRestoreConfig={handleRestoreConfig}
-              notify={notify}
-            />
-          )}
+            {sec === 'backup' && (
+              <BackupRestoreSection
+                draft={draft}
+                onRestoreConfig={handleRestoreConfig}
+                notify={notify}
+              />
+            )}
+          </div>
         </Panel>
       </div>
 

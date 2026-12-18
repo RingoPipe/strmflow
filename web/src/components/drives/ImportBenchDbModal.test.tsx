@@ -1,9 +1,10 @@
 import { useState } from 'react';
-import { render, screen, waitFor } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import axe from 'axe-core';
 import { describe, expect, it, vi } from 'vitest';
 import { installFetchRouter, jsonResponse, makeAccount } from '../../test/fixtures';
+import { ConfirmProvider } from '../UiPrimitives';
 import { ImportBenchDbModal } from './ImportBenchDbModal';
 import type { DriveTreeController } from './useDriveTree';
 
@@ -91,7 +92,7 @@ describe('ImportBenchDbModal', () => {
     ).not.toBeInTheDocument();
   });
 
-  it('notifies error and keeps modal open when import fails, and closes on close button', async () => {
+  it('shows inline validation on empty submit, displays API error in modal banner, and closes on close button', async () => {
     const user = userEvent.setup();
     const onRefreshAll = vi.fn().mockResolvedValue(undefined);
     const notify = vi.fn();
@@ -102,15 +103,62 @@ describe('ImportBenchDbModal', () => {
 
     render(<Harness onRefreshAll={onRefreshAll} notify={notify} />);
 
+    // Empty submit surfaces inline validation without calling API
+    const pathInput = screen.getByRole('textbox', { name: /SQLite 路径/ });
+    await user.clear(pathInput);
+    await user.click(screen.getByRole('button', { name: '开始导入' }));
+    expect(screen.getByRole('alert')).toHaveTextContent('请填写 SQLite 文件路径');
+
+    await user.type(pathInput, '/data/missing.sqlite');
     await user.click(screen.getByRole('button', { name: '开始导入' }));
 
     await waitFor(() => {
-      expect(notify).toHaveBeenCalledWith('error', 'SQLite 文件不存在');
+      expect(screen.getByRole('alert')).toHaveTextContent('SQLite 文件不存在');
     });
     expect(onRefreshAll).not.toHaveBeenCalled();
     expect(screen.getByRole('dialog', { name: '导入外部 SQLite 目录树快照' })).toBeInTheDocument();
 
     await user.click(screen.getByRole('button', { name: '关闭弹窗' }));
+    await waitFor(() => {
+      expect(
+        screen.queryByRole('dialog', { name: '导入外部 SQLite 目录树快照' })
+      ).not.toBeInTheDocument();
+    });
+  });
+
+  it('confirms dirty close and blocks duplicate submissions or dismissal while importing', async () => {
+    const user = userEvent.setup();
+    let resolveImport!: (value: Response) => void;
+    const calls = installFetchRouter({
+      'POST /api/drives/import-bench-db': () =>
+        new Promise<Response>((resolve) => {
+          resolveImport = resolve;
+        }),
+    });
+
+    render(
+      <ConfirmProvider>
+        <Harness />
+      </ConfirmProvider>
+    );
+
+    await user.keyboard('{Escape}');
+    expect(await screen.findByRole('heading', { name: '放弃未保存的修改？' })).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: '继续编辑' }));
+    expect(screen.getByRole('dialog', { name: '导入外部 SQLite 目录树快照' })).toBeInTheDocument();
+
+    const submitBtn = screen.getByRole('button', { name: '开始导入' });
+    fireEvent.click(submitBtn);
+    fireEvent.click(submitBtn);
+
+    expect(calls).toHaveLength(1);
+    expect(screen.getByRole('button', { name: '导入中...' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: '关闭弹窗' })).toBeDisabled();
+
+    await user.keyboard('{Escape}');
+    expect(screen.getByRole('dialog', { name: '导入外部 SQLite 目录树快照' })).toBeInTheDocument();
+
+    resolveImport(jsonResponse({ drives_imported: 1, nodes_imported: 42 }));
     await waitFor(() => {
       expect(
         screen.queryByRole('dialog', { name: '导入外部 SQLite 目录树快照' })

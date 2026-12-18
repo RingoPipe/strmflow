@@ -1,15 +1,8 @@
 import { useEffect, useMemo, useRef } from 'react';
 import { useVirtualizer } from '@tanstack/react-virtual';
+import { ArrowDown, ArrowUp, ArrowUpDown, FolderPlus, Loader2, RefreshCw } from 'lucide-react';
 import {
-  AlertCircle,
-  ArrowDown,
-  ArrowUp,
-  ArrowUpDown,
-  FolderPlus,
-  Loader2,
-  RefreshCw,
-} from 'lucide-react';
-import {
+  AlertBanner,
   Checkbox,
   ScrollableTable,
   Skeleton,
@@ -75,11 +68,18 @@ export function FilePaneTable({ ctrl }: { ctrl: FilePaneController }) {
 
   const scrollContainerRef = useRef<HTMLDivElement | null>(null);
   const colSpan = compact ? 4 : 5;
+  const isMobile = useIsMobile();
 
   const rowVirtualizer = useVirtualizer({
     count: displayedEntries.length,
     getScrollElement: () => scrollContainerRef.current,
-    estimateSize: (index) => (globalResults || displayedEntries[index]?.strm_target ? 52 : 40),
+    estimateSize: (index) => {
+      const hasSubline = Boolean(globalResults || displayedEntries[index]?.strm_target);
+      if (isMobile) {
+        return hasSubline ? 80 : 64;
+      }
+      return hasSubline ? 52 : 40;
+    },
     overscan: 10,
     initialRect: DEFAULT_VIRTUAL_INITIAL_RECT,
     observeElementRect: observeVirtualElementRect,
@@ -157,8 +157,6 @@ export function FilePaneTable({ ctrl }: { ctrl: FilePaneController }) {
       ? Math.max(0, rowVirtualizer.getTotalSize() - virtualItems[virtualItems.length - 1].end)
       : 0;
 
-  const isMobile = useIsMobile();
-
   return (
     <>
       <div className="relative flex-1 min-w-0">
@@ -178,7 +176,7 @@ export function FilePaneTable({ ctrl }: { ctrl: FilePaneController }) {
             ref={scrollContainerRef}
             className="max-h-[62dvh] min-h-[240px] overflow-y-auto overflow-x-hidden select-none"
           >
-            <div className="sticky top-0 z-10 flex items-center justify-between gap-2 px-2.5 py-1 bg-surface-subtle/95 border-b border-border-subtle text-[11.5px] font-medium text-ink-muted">
+            <div className="sticky top-0 z-10 flex flex-wrap items-center justify-between gap-1 px-2.5 py-0.5 bg-surface-subtle/95 border-b border-border-subtle text-[11.5px] font-medium text-ink-muted">
               <Checkbox
                 aria-label="全选当前目录"
                 checked={
@@ -186,13 +184,13 @@ export function FilePaneTable({ ctrl }: { ctrl: FilePaneController }) {
                 }
                 onChange={toggleSelectAll}
                 label={<span className="ml-1.5">全选</span>}
-                wrapperClassName="-ml-1"
+                wrapperClassName="-ml-1 shrink-0"
               />
-              <div className="inline-flex items-center gap-1">
+              <div className="inline-flex items-center gap-0.5 shrink-0">
                 <button
                   type="button"
                   onClick={() => toggleSort('name')}
-                  className="inline-flex items-center gap-1 min-h-[36px] px-2 rounded hover:text-ink-primary"
+                  className="inline-flex items-center justify-center gap-1 min-h-[44px] min-w-[44px] px-1.5 rounded hover:text-ink-primary whitespace-nowrap"
                 >
                   名称
                   {sortKey === 'name' &&
@@ -201,10 +199,19 @@ export function FilePaneTable({ ctrl }: { ctrl: FilePaneController }) {
                 <button
                   type="button"
                   onClick={() => toggleSort('size')}
-                  className="inline-flex items-center gap-1 min-h-[36px] px-2 rounded hover:text-ink-primary"
+                  className="inline-flex items-center justify-center gap-1 min-h-[44px] min-w-[44px] px-1.5 rounded hover:text-ink-primary whitespace-nowrap"
                 >
                   大小
                   {sortKey === 'size' &&
+                    (sortAsc ? <ArrowUp className="h-3 w-3" /> : <ArrowDown className="h-3 w-3" />)}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => toggleSort('modified_time')}
+                  className="inline-flex items-center justify-center gap-1 min-h-[44px] min-w-[44px] px-1.5 rounded hover:text-ink-primary whitespace-nowrap"
+                >
+                  修改时间
+                  {sortKey === 'modified_time' &&
                     (sortAsc ? <ArrowUp className="h-3 w-3" /> : <ArrowDown className="h-3 w-3" />)}
                 </button>
               </div>
@@ -241,34 +248,54 @@ export function FilePaneTable({ ctrl }: { ctrl: FilePaneController }) {
                 </div>
               </div>
             ) : error && displayedEntries.length === 0 ? (
-              <div className="py-10 px-4 text-center space-y-2.5">
-                <div className="text-xs text-ink-secondary">目录列表加载失败，请重试。</div>
-                <button
-                  type="button"
-                  onClick={() => void refreshCurrent(false)}
-                  className={btnSecondaryCls}
+              <div className="py-10 px-4">
+                <AlertBanner
+                  variant="danger"
+                  className="mx-auto max-w-md text-left"
+                  action={
+                    <button
+                      type="button"
+                      onClick={() => void refreshCurrent(false)}
+                      className={btnSecondaryCls}
+                    >
+                      <RefreshCw className="h-3.5 w-3.5" />
+                      重新加载
+                    </button>
+                  }
                 >
-                  <RefreshCw className="h-3.5 w-3.5" />
-                  重新加载
-                </button>
+                  目录列表加载失败，请重试。
+                </AlertBanner>
               </div>
             ) : displayedEntries.length === 0 ? (
               <div className="py-12 px-4 text-center text-xs text-ink-muted">
                 {searchInput.trim() ? '没有匹配的文件或文件夹' : '当前目录为空'}
               </div>
             ) : (
-              <div className="divide-y divide-border-subtle">
-                {displayedEntries.map((entry, idx) => (
-                  <FilePaneMobileRow
-                    key={entry.id}
-                    idx={idx}
-                    entry={entry}
-                    checked={selectedIds.has(entry.id)}
-                    isMenuOpen={ctxMenu?.kind === 'item' && ctxMenu.targetEntry?.id === entry.id}
-                    viewFlags={rowViewFlags}
-                    handlers={rowHandlers}
-                  />
-                ))}
+              <div>
+                {paddingTop > 0 && <div aria-hidden="true" style={{ height: `${paddingTop}px` }} />}
+                <div className="divide-y divide-border-subtle">
+                  {virtualItems.map((virtualRow) => {
+                    const idx = virtualRow.index;
+                    const entry = displayedEntries[idx];
+                    if (!entry) return null;
+                    return (
+                      <FilePaneMobileRow
+                        key={virtualRow.key}
+                        idx={idx}
+                        entry={entry}
+                        checked={selectedIds.has(entry.id)}
+                        isMenuOpen={
+                          ctxMenu?.kind === 'item' && ctxMenu.targetEntry?.id === entry.id
+                        }
+                        viewFlags={rowViewFlags}
+                        handlers={rowHandlers}
+                      />
+                    );
+                  })}
+                </div>
+                {paddingBottom > 0 && (
+                  <div aria-hidden="true" style={{ height: `${paddingBottom}px` }} />
+                )}
               </div>
             )}
           </div>
@@ -447,15 +474,11 @@ export function FilePaneTable({ ctrl }: { ctrl: FilePaneController }) {
                 </tr>
               ) : error && displayedEntries.length === 0 ? (
                 <tr>
-                  <td colSpan={compact ? 4 : 5} className="py-12 px-4 text-center">
-                    <div className="mx-auto max-w-md space-y-2.5">
-                      <div className="mx-auto flex h-9 w-9 items-center justify-center rounded-xl bg-surface-danger text-ink-danger">
-                        <AlertCircle className="h-4.5 w-4.5" />
-                      </div>
-                      <div className="text-xs text-slate-600 dark:text-zinc-300">
-                        目录列表加载失败，请检查权限或目录状态后重试。
-                      </div>
-                      <div>
+                  <td colSpan={compact ? 4 : 5} className="py-12 px-4">
+                    <AlertBanner
+                      variant="danger"
+                      className="mx-auto max-w-md text-left"
+                      action={
                         <button
                           type="button"
                           onClick={() => void refreshCurrent(false)}
@@ -464,8 +487,10 @@ export function FilePaneTable({ ctrl }: { ctrl: FilePaneController }) {
                           <RefreshCw className="h-3 w-3" />
                           重新加载
                         </button>
-                      </div>
-                    </div>
+                      }
+                    >
+                      目录列表加载失败，请检查权限或目录状态后重试。
+                    </AlertBanner>
                   </td>
                 </tr>
               ) : displayedEntries.length === 0 ? (

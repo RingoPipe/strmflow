@@ -24,7 +24,7 @@ pub(super) struct SyncPlanInput {
     pub(super) base_task: SyncTask,
     pub(super) drive_name: String,
     pub(super) monitor_prefix: String,
-    pub(super) acc_read_only_lock: bool,
+    pub(super) has_writable_account: bool,
     pub(super) dry_run: bool,
     pub(super) candidates: Vec<(CloudNode, String)>,
 }
@@ -166,8 +166,9 @@ fn process_meta_candidate(
             return;
         }
     };
-    let can_upload =
-        !input.acc_read_only_lock && upload_exts.contains(ext) && !is_stream_tech_cache(&node.name);
+    let can_upload = input.has_writable_account
+        && upload_exts.contains(ext)
+        && !is_stream_tech_cache(&node.name);
 
     let dec = evaluate_cloud_alive_metadata(
         &input.base_task,

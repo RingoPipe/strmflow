@@ -6,8 +6,8 @@ use super::telegram_rich_validator::{
     TemplateDiagnostic, TELEGRAM_EMBY_CAPTION_MAX_CHARS, TELEGRAM_STANDARD_HTML_MAX_CHARS,
 };
 use crate::models::{
-    parse_media_specs, DownstreamChangeEvent, ParsedMediaSpecs, SyncExecutionStats,
-    TelegramChannelConfig, TelegramInlineButtonTemplate,
+    parse_media_specs_with_templates, DownstreamChangeEvent, MoviePilotConfig, ParsedMediaSpecs,
+    SyncExecutionStats, TelegramChannelConfig, TelegramInlineButtonTemplate,
 };
 use chrono::Local;
 use regex::Regex;
@@ -21,6 +21,21 @@ pub(crate) const TELEGRAM_CAPTION_SAFE_CHARS: usize = 1000;
 pub(crate) const TELEGRAM_MESSAGE_SAFE_CHARS: usize = 3900;
 pub(crate) const TELEGRAM_RICH_SAFE_CHARS: usize = 32000;
 const TELEGRAM_OVERVIEW_MAX_CHARS: usize = 260;
+
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct MpNamingTemplates<'a> {
+    pub movie: &'a str,
+    pub tv: &'a str,
+}
+
+impl<'a> MpNamingTemplates<'a> {
+    pub(crate) fn from_config(mp: &'a MoviePilotConfig) -> Self {
+        Self {
+            movie: mp.movie_rename_format.as_str(),
+            tv: mp.tv_rename_format.as_str(),
+        }
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum TelegramFormatMode {
@@ -1073,6 +1088,7 @@ fn build_sync_common_vars(
     category: &str,
     stats: &SyncExecutionStats,
     events: &[DownstreamChangeEvent],
+    mp: MpNamingTemplates<'_>,
 ) -> (HashMap<&'static str, String>, i64) {
     let is_realtime = category == "realtime_strm";
     let icon = if is_realtime { "⚡" } else { "📦" };
@@ -1119,8 +1135,11 @@ fn build_sync_common_vars(
     let mut specs = ParsedMediaSpecs::default();
     if folder_count <= 1 {
         for ev in events {
-            let mut candidate = parse_media_specs(&ev.cloud_rel_path);
-            candidate.merge_fallback(parse_media_specs(&ev.local_path));
+            let mut candidate =
+                parse_media_specs_with_templates(&ev.cloud_rel_path, "", mp.movie, mp.tv).specs;
+            candidate.merge_fallback(
+                parse_media_specs_with_templates(&ev.local_path, "", mp.movie, mp.tv).specs,
+            );
             if !candidate.is_empty() {
                 specs = candidate;
                 break;
@@ -1240,7 +1259,17 @@ pub(crate) fn render_sync_telegram_html(
     stats: &SyncExecutionStats,
     events: &[DownstreamChangeEvent],
 ) -> String {
-    let (vars, _) = build_sync_common_vars(tg, category, stats, events);
+    render_sync_telegram_html_with_mp(tg, category, stats, events, MpNamingTemplates::default())
+}
+
+pub(crate) fn render_sync_telegram_html_with_mp(
+    tg: &TelegramChannelConfig,
+    category: &str,
+    stats: &SyncExecutionStats,
+    events: &[DownstreamChangeEvent],
+    mp: MpNamingTemplates<'_>,
+) -> String {
+    let (vars, _) = build_sync_common_vars(tg, category, stats, events, mp);
     let raw_html_vars = sync_raw_html_vars();
     let custom = tg
         .custom_templates
@@ -1258,7 +1287,23 @@ pub(crate) fn render_sync_telegram_rich_html(
     stats: &SyncExecutionStats,
     events: &[DownstreamChangeEvent],
 ) -> String {
-    let (vars, _) = build_sync_common_vars(tg, category, stats, events);
+    render_sync_telegram_rich_html_with_mp(
+        tg,
+        category,
+        stats,
+        events,
+        MpNamingTemplates::default(),
+    )
+}
+
+pub(crate) fn render_sync_telegram_rich_html_with_mp(
+    tg: &TelegramChannelConfig,
+    category: &str,
+    stats: &SyncExecutionStats,
+    events: &[DownstreamChangeEvent],
+    mp: MpNamingTemplates<'_>,
+) -> String {
+    let (vars, _) = build_sync_common_vars(tg, category, stats, events, mp);
     let raw_html_vars = sync_raw_html_vars();
     let custom = tg
         .custom_rich_templates
@@ -1278,11 +1323,12 @@ pub(crate) fn render_sync_telegram_rich_html(
     render_template_str(tpl, &vars, &raw_html_vars)
 }
 
-pub(crate) fn render_sync_telegram_rich_markdown(
+pub(crate) fn render_sync_telegram_rich_markdown_with_mp(
     tg: &TelegramChannelConfig,
     category: &str,
     stats: &SyncExecutionStats,
     events: &[DownstreamChangeEvent],
+    mp: MpNamingTemplates<'_>,
 ) -> String {
     if let Some(custom) = tg
         .custom_templates
@@ -1291,7 +1337,7 @@ pub(crate) fn render_sync_telegram_rich_markdown(
         .map(str::trim)
         .filter(|s| !s.is_empty())
     {
-        let (mut vars, _) = build_sync_common_vars(tg, category, stats, events);
+        let (mut vars, _) = build_sync_common_vars(tg, category, stats, events, mp);
         let max_folders = if tg.template_preset == "detailed" {
             12
         } else {
@@ -1386,6 +1432,22 @@ pub(crate) fn render_sync_telegram_markdown_v2(
     stats: &SyncExecutionStats,
     events: &[DownstreamChangeEvent],
 ) -> String {
+    render_sync_telegram_markdown_v2_with_mp(
+        tg,
+        category,
+        stats,
+        events,
+        MpNamingTemplates::default(),
+    )
+}
+
+pub(crate) fn render_sync_telegram_markdown_v2_with_mp(
+    tg: &TelegramChannelConfig,
+    category: &str,
+    stats: &SyncExecutionStats,
+    events: &[DownstreamChangeEvent],
+    mp: MpNamingTemplates<'_>,
+) -> String {
     if let Some(custom) = tg
         .custom_templates
         .get(category)
@@ -1394,10 +1456,10 @@ pub(crate) fn render_sync_telegram_markdown_v2(
         .filter(|s| !s.is_empty())
     {
         if custom.contains('<') && custom.contains('>') {
-            let rendered_html = render_sync_telegram_html(tg, category, stats, events);
+            let rendered_html = render_sync_telegram_html_with_mp(tg, category, stats, events, mp);
             return html_to_telegram_markdown_v2(&rendered_html);
         }
-        let (mut vars, unix_ts) = build_sync_common_vars(tg, category, stats, events);
+        let (mut vars, unix_ts) = build_sync_common_vars(tg, category, stats, events, mp);
         let max_folders = if tg.template_preset == "detailed" {
             12
         } else {
@@ -1563,6 +1625,7 @@ fn resolve_emby_imdb_url(card: &EmbyMediaNotifyCard) -> String {
 fn build_emby_common_vars(
     card: &EmbyMediaNotifyCard,
     include_inline_poster: bool,
+    mp: MpNamingTemplates<'_>,
 ) -> (HashMap<&'static str, String>, i64) {
     let (icon, kind_cn, header_name) = build_emby_header_parts(card);
     let now = Local::now();
@@ -1631,7 +1694,10 @@ fn build_emby_common_vars(
         language: card.language.trim().to_string(),
     };
     if !card.item_path.trim().is_empty() {
-        specs.merge_fallback(parse_media_specs(&card.item_path));
+        specs.merge_fallback(
+            parse_media_specs_with_templates(&card.item_path, &card.media_kind, mp.movie, mp.tv)
+                .specs,
+        );
     }
     let format_spec_pills = |tokens: &[String]| -> String {
         tokens
@@ -1742,7 +1808,15 @@ pub(crate) fn render_emby_telegram_html(
     tg: &TelegramChannelConfig,
     card: &EmbyMediaNotifyCard,
 ) -> String {
-    let (vars, _) = build_emby_common_vars(card, false);
+    render_emby_telegram_html_with_mp(tg, card, MpNamingTemplates::default())
+}
+
+pub(crate) fn render_emby_telegram_html_with_mp(
+    tg: &TelegramChannelConfig,
+    card: &EmbyMediaNotifyCard,
+    mp: MpNamingTemplates<'_>,
+) -> String {
+    let (vars, _) = build_emby_common_vars(card, false, mp);
     let raw_html_vars = emby_raw_html_vars();
     let custom = tg
         .custom_templates
@@ -1759,7 +1833,21 @@ pub(crate) fn render_emby_telegram_rich_html(
     card: &EmbyMediaNotifyCard,
     include_inline_poster: bool,
 ) -> String {
-    let (vars, _) = build_emby_common_vars(card, include_inline_poster);
+    render_emby_telegram_rich_html_with_mp(
+        tg,
+        card,
+        include_inline_poster,
+        MpNamingTemplates::default(),
+    )
+}
+
+pub(crate) fn render_emby_telegram_rich_html_with_mp(
+    tg: &TelegramChannelConfig,
+    card: &EmbyMediaNotifyCard,
+    include_inline_poster: bool,
+    mp: MpNamingTemplates<'_>,
+) -> String {
+    let (vars, _) = build_emby_common_vars(card, include_inline_poster, mp);
     let raw_html_vars = emby_raw_html_vars();
     let custom = tg
         .custom_rich_templates
@@ -1885,6 +1973,14 @@ pub(crate) fn render_emby_telegram_markdown_v2(
     tg: &TelegramChannelConfig,
     card: &EmbyMediaNotifyCard,
 ) -> String {
+    render_emby_telegram_markdown_v2_with_mp(tg, card, MpNamingTemplates::default())
+}
+
+pub(crate) fn render_emby_telegram_markdown_v2_with_mp(
+    tg: &TelegramChannelConfig,
+    card: &EmbyMediaNotifyCard,
+    mp: MpNamingTemplates<'_>,
+) -> String {
     if let Some(custom) = tg
         .custom_templates
         .get("emby_event")
@@ -1893,7 +1989,7 @@ pub(crate) fn render_emby_telegram_markdown_v2(
         .filter(|s| !s.is_empty())
     {
         if custom.contains('<') && custom.contains('>') {
-            let rendered_html = render_emby_telegram_html(tg, card);
+            let rendered_html = render_emby_telegram_html_with_mp(tg, card, mp);
             return html_to_telegram_markdown_v2(&rendered_html);
         }
     }
@@ -2141,6 +2237,15 @@ fn generic_raw_html_vars() -> HashSet<&'static str> {
     HashSet::from(["timestamp_html", "tg_time", "alert_table_html"])
 }
 
+/// Categories whose preset/custom templates expect structured sync or Emby variables
+/// rather than generic `{{title}}` and `{{content}}` fields.
+pub(crate) fn is_structured_telegram_category(category: &str) -> bool {
+    matches!(
+        category.trim(),
+        "sync_task" | "realtime_strm" | "emby_event"
+    )
+}
+
 pub(crate) fn render_generic_telegram_html(
     tg: &TelegramChannelConfig,
     category: &str,
@@ -2149,13 +2254,22 @@ pub(crate) fn render_generic_telegram_html(
 ) -> String {
     let (vars, _) = build_generic_vars(title, content);
     let raw_html_vars = generic_raw_html_vars();
-    let custom = tg
-        .custom_templates
-        .get(category)
-        .map(String::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty());
-    let tpl = custom.unwrap_or_else(|| preset_template_for(&tg.template_preset, category));
+    let allow_category_template = !is_structured_telegram_category(category);
+    let custom = if allow_category_template {
+        tg.custom_templates
+            .get(category)
+            .map(String::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+    } else {
+        None
+    };
+    let preset_category = if allow_category_template {
+        category
+    } else {
+        ""
+    };
+    let tpl = custom.unwrap_or_else(|| preset_template_for(&tg.template_preset, preset_category));
     render_template_str(tpl, &vars, &raw_html_vars)
 }
 
@@ -2167,21 +2281,30 @@ pub(crate) fn render_generic_telegram_rich_html(
 ) -> String {
     let (vars, _) = build_generic_vars(title, content);
     let raw_html_vars = generic_raw_html_vars();
-    let custom = tg
-        .custom_rich_templates
-        .get(category)
-        .map(String::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .or_else(|| {
-            tg.custom_templates
-                .get(category)
-                .map(String::as_str)
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-        });
-    let tpl =
-        custom.unwrap_or_else(|| rich_html_preset_template_for(&tg.template_preset, category));
+    let allow_category_template = !is_structured_telegram_category(category);
+    let custom = if allow_category_template {
+        tg.custom_rich_templates
+            .get(category)
+            .map(String::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .or_else(|| {
+                tg.custom_templates
+                    .get(category)
+                    .map(String::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+            })
+    } else {
+        None
+    };
+    let preset_category = if allow_category_template {
+        category
+    } else {
+        ""
+    };
+    let tpl = custom
+        .unwrap_or_else(|| rich_html_preset_template_for(&tg.template_preset, preset_category));
     render_template_str(tpl, &vars, &raw_html_vars)
 }
 
@@ -2208,16 +2331,18 @@ pub(crate) fn render_generic_telegram_markdown_v2(
     title: &str,
     content: &str,
 ) -> String {
-    if let Some(custom) = tg
-        .custom_templates
-        .get(category)
-        .map(String::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-    {
-        if custom.contains('<') && custom.contains('>') {
-            let rendered_html = render_generic_telegram_html(tg, category, title, content);
-            return html_to_telegram_markdown_v2(&rendered_html);
+    if !is_structured_telegram_category(category) {
+        if let Some(custom) = tg
+            .custom_templates
+            .get(category)
+            .map(String::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            if custom.contains('<') && custom.contains('>') {
+                let rendered_html = render_generic_telegram_html(tg, category, title, content);
+                return html_to_telegram_markdown_v2(&rendered_html);
+            }
         }
     }
     let (vars, unix_ts) = build_generic_vars(title, content);
@@ -2386,11 +2511,19 @@ pub(crate) fn build_emby_event_inline_keyboard(
     tg: &TelegramChannelConfig,
     card: &EmbyMediaNotifyCard,
 ) -> Option<Value> {
+    build_emby_event_inline_keyboard_with_mp(tg, card, MpNamingTemplates::default())
+}
+
+pub(crate) fn build_emby_event_inline_keyboard_with_mp(
+    tg: &TelegramChannelConfig,
+    card: &EmbyMediaNotifyCard,
+    mp: MpNamingTemplates<'_>,
+) -> Option<Value> {
     if !tg.enable_inline_buttons {
         return None;
     }
     if let Some(custom_rows) = tg.custom_inline_buttons.get("emby_event") {
-        let (vars, _) = build_emby_common_vars(card, false);
+        let (vars, _) = build_emby_common_vars(card, false, mp);
         return render_custom_inline_keyboard_rows(custom_rows, &vars);
     }
     build_emby_inline_keyboard(card)
@@ -2402,11 +2535,27 @@ pub(crate) fn build_sync_event_inline_keyboard(
     stats: &SyncExecutionStats,
     events: &[DownstreamChangeEvent],
 ) -> Option<Value> {
+    build_sync_event_inline_keyboard_with_mp(
+        tg,
+        category,
+        stats,
+        events,
+        MpNamingTemplates::default(),
+    )
+}
+
+pub(crate) fn build_sync_event_inline_keyboard_with_mp(
+    tg: &TelegramChannelConfig,
+    category: &str,
+    stats: &SyncExecutionStats,
+    events: &[DownstreamChangeEvent],
+    mp: MpNamingTemplates<'_>,
+) -> Option<Value> {
     if !tg.enable_inline_buttons {
         return None;
     }
     let custom_rows = tg.custom_inline_buttons.get(category)?;
-    let (vars, _) = build_sync_common_vars(tg, category, stats, events);
+    let (vars, _) = build_sync_common_vars(tg, category, stats, events, mp);
     render_custom_inline_keyboard_rows(custom_rows, &vars)
 }
 
@@ -2416,7 +2565,7 @@ pub(crate) fn build_generic_event_inline_keyboard(
     title: &str,
     content: &str,
 ) -> Option<Value> {
-    if !tg.enable_inline_buttons {
+    if !tg.enable_inline_buttons || is_structured_telegram_category(category) {
         return None;
     }
     let custom_rows = tg.custom_inline_buttons.get(category)?;
@@ -3660,5 +3809,130 @@ mod tests {
         assert!(legacy.contains("4K"));
         assert!(legacy.contains(r#"<span class="tg-spoiler">剧透</span>"#));
         assert_eq!(legacy.matches("</span>").count(), 1);
+    }
+
+    #[test]
+    fn test_generic_renderers_guard_structured_categories_and_preserve_circuit_breaker() {
+        let mut tg = TelegramChannelConfig {
+            parse_mode: "rich".into(),
+            template_preset: "detailed".into(),
+            enable_inline_buttons: true,
+            ..Default::default()
+        };
+        for structured in ["sync_task", "realtime_strm", "emby_event"] {
+            tg.custom_templates
+                .insert(structured.into(), "<b>STRUCTURED {{task_name}}</b>".into());
+            tg.custom_rich_templates.insert(
+                structured.into(),
+                "<p><b>RICH STRUCTURED {{task_name}}</b></p>".into(),
+            );
+            tg.custom_inline_buttons.insert(
+                structured.into(),
+                vec![vec![TelegramInlineButtonTemplate {
+                    text: "Open".into(),
+                    url: "https://example.com".into(),
+                    style: "primary".into(),
+                }]],
+            );
+
+            let html = render_generic_telegram_html(&tg, structured, "Workflow Title", "Body text");
+            assert!(html.contains("<b>🔔 Workflow Title</b>"));
+            assert!(html.contains("Body text"));
+            assert!(!html.contains("STRUCTURED"));
+
+            let rich =
+                render_generic_telegram_rich_html(&tg, structured, "Workflow Title", "Body text");
+            assert!(rich.contains("<p><b>🔔 Workflow Title</b></p>"));
+            assert!(rich.contains("Body text"));
+            assert!(!rich.contains("RICH STRUCTURED"));
+
+            let md =
+                render_generic_telegram_markdown_v2(&tg, structured, "Workflow Title", "Body text");
+            assert!(md.contains("Workflow Title"));
+            assert!(md.contains("Body text"));
+            assert!(!md.contains("STRUCTURED"));
+
+            assert!(build_generic_event_inline_keyboard(
+                &tg,
+                structured,
+                "Workflow Title",
+                "Body text"
+            )
+            .is_none());
+        }
+
+        // Circuit breaker keeps alert preset and custom template/button support.
+        let cb_default =
+            render_generic_telegram_html(&tg, "circuit_breaker", "熔断告警", "待删超限");
+        assert!(cb_default.contains("<b>🚨 熔断告警</b>"));
+        assert!(cb_default.contains("待删超限"));
+
+        tg.custom_templates.insert(
+            "circuit_breaker".into(),
+            "<b>CB {{title}}</b>: {{content}}".into(),
+        );
+        tg.custom_inline_buttons.insert(
+            "circuit_breaker".into(),
+            vec![vec![TelegramInlineButtonTemplate {
+                text: "Check {{title}}".into(),
+                url: "https://example.com/alerts".into(),
+                style: "danger".into(),
+            }]],
+        );
+        let cb_custom =
+            render_generic_telegram_html(&tg, "circuit_breaker", "熔断告警", "待删超限");
+        assert_eq!(cb_custom, "<b>CB 熔断告警</b>: 待删超限");
+        let cb_kb =
+            build_generic_event_inline_keyboard(&tg, "circuit_breaker", "熔断告警", "待删超限")
+                .expect("circuit_breaker custom keyboard");
+        assert_eq!(cb_kb["inline_keyboard"][0][0]["text"], "Check 熔断告警");
+    }
+
+    #[test]
+    fn test_sync_and_emby_telegram_renderers_use_moviepilot_templates() {
+        let mut tg = TelegramChannelConfig::default();
+        tg.custom_templates.insert(
+            "realtime_strm".into(),
+            "Q={{quality}}|G={{release_group}}|S={{media_specs}}".into(),
+        );
+        tg.custom_templates.insert(
+            "emby_event".into(),
+            "Q={{quality}}|G={{release_group}}".into(),
+        );
+        let mp = MpNamingTemplates {
+            movie: "{{title}} ({{year}})/{{title}} ({{year}}){% if videoFormat %} - {{videoFormat}}{% endif %}{% if resourceTeam %} [{{resourceTeam}}]{% endif %}{{fileExt}}",
+            tv: "{{title}} ({{year}})/Season {{season}}/{{title}} - {{season_episode}}{% if videoFormat %} - {{videoFormat}}{% endif %}{% if resourceTeam %} [{{resourceTeam}}]{% endif %}{{fileExt}}",
+        };
+        let stats = SyncExecutionStats {
+            task_name: "新番连载".into(),
+            mode: "RealtimeWebhook".into(),
+            strm_created: 1,
+            ..Default::default()
+        };
+        let events = vec![DownstreamChangeEvent {
+            action: "create".into(),
+            media_kind: "strm".into(),
+            is_dir: false,
+            cloud_rel_path:
+                "/Anime/测试番 (2026)/Season 1/测试番 - S01E01 - 1080p [CustomSubTeam].mkv".into(),
+            local_path: "/strm/测试番 (2026)/Season 1/测试番 - S01E01 - 1080p [CustomSubTeam].strm"
+                .into(),
+            file_size: 1024,
+        }];
+        let sync_html =
+            render_sync_telegram_html_with_mp(&tg, "realtime_strm", &stats, &events, mp);
+        assert!(sync_html.contains("Q=1080p"));
+        assert!(sync_html.contains("G=CustomSubTeam"));
+
+        let card = EmbyMediaNotifyCard {
+            media_kind: "episode".into(),
+            title: "测试番".into(),
+            item_path: "/strm/测试番 (2026)/Season 1/测试番 - S01E01 - 2160p [MyFansub].strm"
+                .into(),
+            ..Default::default()
+        };
+        let emby_html = render_emby_telegram_html_with_mp(&tg, &card, mp);
+        assert!(emby_html.contains("Q=2160p"));
+        assert!(emby_html.contains("G=MyFansub"));
     }
 }

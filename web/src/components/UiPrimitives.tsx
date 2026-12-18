@@ -48,6 +48,8 @@ export type { UnderlineTabItem } from './ui/UnderlineTabs';
 
 export { ScrollableTable } from './ui/ScrollableTable';
 export type { ScrollableTableProps } from './ui/ScrollableTable';
+export { ScrollableRegion } from './ui/ScrollableRegion';
+export type { ScrollableRegionElement, ScrollableRegionProps } from './ui/ScrollableRegion';
 
 export { DisclosureButton } from './ui/DisclosureButton';
 export type { DisclosureButtonProps } from './ui/DisclosureButton';
@@ -56,12 +58,23 @@ export { ToggleButtonGroup, ToggleButton } from './ui/ToggleButtonGroup';
 export type { ToggleButtonGroupProps, ToggleButtonProps } from './ui/ToggleButtonGroup';
 
 export { ProgressBar } from './ui/ProgressBar';
-export type { ProgressBarProps } from './ui/ProgressBar';
+export type { ProgressBarProps, ProgressBarTone } from './ui/ProgressBar';
 
 export { Tooltip, TooltipProvider } from './ui/Tooltip';
 
-export { PopoverMenu, PopoverMenuItem, PopoverMenuSeparator } from './ui/PopoverMenu';
-export type { PopoverMenuProps, PopoverMenuItemProps } from './ui/PopoverMenu';
+export {
+  PopoverMenu,
+  PopoverMenuItem,
+  PopoverMenuSeparator,
+  PopoverMenuRadioGroup,
+  PopoverMenuRadioItem,
+} from './ui/PopoverMenu';
+export type {
+  PopoverMenuProps,
+  PopoverMenuItemProps,
+  PopoverMenuRadioGroupProps,
+  PopoverMenuRadioItemProps,
+} from './ui/PopoverMenu';
 
 export {
   FormFieldContext,
@@ -106,6 +119,9 @@ export type {
 
 export { CopyButton } from './ui/CopyButton';
 export { SecretInput } from './ui/SecretInput';
+
+export { AlertBanner } from './ui/AlertBanner';
+export type { AlertBannerProps, AlertBannerVariant, AlertBannerLive } from './ui/AlertBanner';
 
 export { Modal } from './ui/Modal';
 export type { ModalFooterActions } from './ui/Modal';

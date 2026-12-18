@@ -23,6 +23,12 @@ import {
   useSubPageTitle,
 } from '../../stores/pageTitleStore';
 
+const fsModuleName = 'node:fs';
+const { readFileSync } = (await import(/* @vite-ignore */ fsModuleName)) as {
+  readFileSync: (path: string, encoding: 'utf8') => string;
+};
+const INDEX_HTML = readFileSync('index.html', 'utf8');
+
 function SubTitleProbe({ label }: { label?: string | null }) {
   useSubPageTitle(label);
   return null;
@@ -93,6 +99,22 @@ describe('brandIcons and brandIconStore', () => {
     rerender(<BrandLogo variant="split-s" />);
     expect(container.querySelector('svg')?.getAttribute('data-brand-icon')).toBe('split-s');
   });
+
+  it('keeps web/index.html inline iconMap SVGs in sync with BRAND_ICON_PRESETS for light and dark themes', () => {
+    const iconMapMatch = INDEX_HTML.match(/var iconMap = \{([\s\S]*?)\};/);
+    expect(iconMapMatch).not.toBeNull();
+    const iconMapBlock = iconMapMatch?.[1] ?? '';
+
+    for (const preset of BRAND_ICON_PRESETS) {
+      const entryRegex = new RegExp(
+        `'${preset.id}'\\s*:\\s*isDark\\s*\\?\\s*'(<svg[^>]*>[\\s\\S]*?<\\/svg>)'\\s*:\\s*'(<svg[^>]*>[\\s\\S]*?<\\/svg>)'`
+      );
+      const entryMatch = iconMapBlock.match(entryRegex);
+      expect(entryMatch, `Missing iconMap entry for ${preset.id} in web/index.html`).not.toBeNull();
+      expect(entryMatch?.[1]).toBe(buildBrandIconSvgString(preset.id, 'dark'));
+      expect(entryMatch?.[2]).toBe(buildBrandIconSvgString(preset.id, 'light'));
+    }
+  });
 });
 
 describe('pageTitleStore', () => {
@@ -112,5 +134,32 @@ describe('pageTitleStore', () => {
     expect(getPageSubTitle()).toBe('企业微信');
     unmount();
     expect(getPageSubTitle()).toBeNull();
+  });
+
+  it('only clears activeSubTitle on unmount when the unmounting hook still owns it', () => {
+    const first = render(<SubTitleProbe label="网盘列表" />);
+    expect(getPageSubTitle()).toBe('网盘列表');
+
+    const second = render(<SubTitleProbe label="Rclone 挂载" />);
+    expect(getPageSubTitle()).toBe('Rclone 挂载');
+
+    first.unmount();
+    expect(getPageSubTitle()).toBe('Rclone 挂载');
+
+    const third = render(<SubTitleProbe label="Rclone 挂载" />);
+    second.unmount();
+    expect(getPageSubTitle()).toBe('Rclone 挂载');
+
+    third.unmount();
+    expect(getPageSubTitle()).toBeNull();
+  });
+
+  it('does not clear an externally updated subtitle when an older hook unmounts', () => {
+    const probe = render(<SubTitleProbe label="账号管理" />);
+    expect(getPageSubTitle()).toBe('账号管理');
+
+    setPageSubTitle('外部详情页');
+    probe.unmount();
+    expect(getPageSubTitle()).toBe('外部详情页');
   });
 });

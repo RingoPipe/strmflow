@@ -78,8 +78,12 @@ describe('CompareStrmModal', () => {
     expect(screen.getByRole('button', { name: '关闭弹窗' })).toBeInTheDocument();
 
     const compareBtn = screen.getByRole('button', { name: /开始对照/ });
-    expect(compareBtn).toBeDisabled();
+    expect(compareBtn).toBeEnabled();
     expect(compareSpy).not.toHaveBeenCalled();
+
+    await user.click(compareBtn);
+    expect(compareSpy).not.toHaveBeenCalled();
+    expect(screen.getByRole('alert')).toHaveTextContent('请选择关联同步任务或填写本地 STRM 目录');
 
     const dirInput = screen.getByPlaceholderText('/Media/strm/...');
     await user.type(dirInput, '/manual/strm');
@@ -249,7 +253,7 @@ describe('CompareStrmModal', () => {
 
     rejectCompare(new Error('对照接口不可用'));
     await waitFor(() => {
-      expect(notify).toHaveBeenCalledWith('error', '对照接口不可用');
+      expect(screen.getByRole('alert')).toHaveTextContent('对照接口不可用');
       expect(compareBtn).toBeEnabled();
     });
 
@@ -260,7 +264,7 @@ describe('CompareStrmModal', () => {
     // Generate missing fails
     await user.click(screen.getByRole('button', { name: /补生成缺失 STRM/ }));
     await waitFor(() => {
-      expect(notify).toHaveBeenCalledWith('error', '补生成异常');
+      expect(screen.getByRole('alert')).toHaveTextContent('补生成异常');
     });
 
     // Orphan delete fails
@@ -268,7 +272,7 @@ describe('CompareStrmModal', () => {
     await user.click(screen.getByRole('button', { name: /清理全部孤儿/ }));
     await user.click(await screen.findByRole('button', { name: '确认删除' }));
     await waitFor(() => {
-      expect(notify).toHaveBeenCalledWith('error', '删除被拒绝');
+      expect(screen.getByRole('alert')).toHaveTextContent('删除被拒绝');
     });
     expect(compareSpy).toHaveBeenCalledTimes(2);
   });

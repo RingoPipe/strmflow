@@ -18,7 +18,7 @@ import {
   useSseStatus,
   type DisplayLogEvent,
 } from '../../stores/sseLogStore';
-import { useConfirm } from '../UiPrimitives';
+import { ScrollableRegion, useConfirm } from '../UiPrimitives';
 import { LiveLogsToolbar } from './LiveLogsToolbar';
 import {
   buildLogExportFilename,
@@ -303,13 +303,13 @@ export function LiveLogsView({ notify }: { notify: LogsNotifyFn }) {
         </div>
       )}
 
-      <div
+      <ScrollableRegion
         ref={scrollContainerRef}
         onScroll={handleScroll}
         role="log"
         aria-live={paused ? 'off' : 'polite'}
         aria-relevant="additions"
-        aria-label="实时运行日志"
+        label="实时运行日志"
         className="flex-1 min-h-[240px] overflow-y-auto rounded-xl border border-border-default bg-surface-terminal p-2.5 sm:p-4 font-mono text-xs"
       >
         {filteredLogs.length === 0 ? (
@@ -362,7 +362,7 @@ export function LiveLogsView({ notify }: { notify: LogsNotifyFn }) {
             })}
           </div>
         )}
-      </div>
+      </ScrollableRegion>
     </div>
   );
 }

@@ -29,7 +29,7 @@ describe('taskFormHelpers', () => {
       expect(getEffectiveMappings(task)).toEqual(task.folder_mappings);
     });
 
-    it('falls back to legacy monitor fields when folder_mappings is empty', () => {
+    it('falls back to legacy monitor fields without backfilling local_mount_path when folder_mappings is empty', () => {
       const task = makeTask({
         folder_mappings: [],
         cloud_monitor_path: '/Shows',
@@ -42,7 +42,7 @@ describe('taskFormHelpers', () => {
           cloud_path: '/Shows',
           cloud_folder_id: 'fld-shows',
           strm_sub_dir: '',
-          local_mount_path: '/mnt/rclone/Shows',
+          local_mount_path: '',
         },
       ]);
     });

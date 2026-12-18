@@ -6,6 +6,7 @@ import { CopySaEmailsBox } from '../CopySaEmailsBox';
 interface ExistingPoolSourceSectionProps {
   pools: AccountPool[];
   existingPoolId: string;
+  existingPoolError?: string;
   onExistingPoolChange: (poolId: string) => void;
   poolEmailsPreview: string[] | null;
   loadingPoolEmails: boolean;
@@ -17,6 +18,7 @@ interface ExistingPoolSourceSectionProps {
 export function ExistingPoolSourceSection({
   pools,
   existingPoolId,
+  existingPoolError,
   onExistingPoolChange,
   poolEmailsPreview,
   loadingPoolEmails,
@@ -26,7 +28,7 @@ export function ExistingPoolSourceSection({
 }: ExistingPoolSourceSectionProps) {
   return (
     <div className="space-y-3">
-      <FormRow label="选择已有 SA 号池" required>
+      <FormRow label="选择已有 SA 号池" required error={existingPoolError}>
         <div className="flex flex-wrap gap-2">
           <FieldSelect
             value={existingPoolId}

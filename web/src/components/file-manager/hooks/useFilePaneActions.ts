@@ -12,11 +12,13 @@ export function useFilePaneActions({
   mkdirName,
   setMkdirName,
   setMkdirBusy,
+  setMkdirError,
   setShowMkdir,
   renameTarget,
   renameDraft,
   setRenameTarget,
   setRenameBusy,
+  setRenameError,
   setBusyAction,
   onAnyPaneShouldReload,
   onMediaChanged,
@@ -28,11 +30,13 @@ export function useFilePaneActions({
   mkdirName: string;
   setMkdirName: React.Dispatch<React.SetStateAction<string>>;
   setMkdirBusy: React.Dispatch<React.SetStateAction<boolean>>;
+  setMkdirError?: React.Dispatch<React.SetStateAction<string>>;
   setShowMkdir: React.Dispatch<React.SetStateAction<boolean>>;
   renameTarget: FmEntry | null;
   renameDraft: string;
   setRenameTarget: React.Dispatch<React.SetStateAction<FmEntry | null>>;
   setRenameBusy: React.Dispatch<React.SetStateAction<boolean>>;
+  setRenameError?: React.Dispatch<React.SetStateAction<string>>;
   setBusyAction: React.Dispatch<React.SetStateAction<boolean>>;
   onAnyPaneShouldReload: () => void;
   onMediaChanged: () => Promise<void>;
@@ -51,6 +55,7 @@ export function useFilePaneActions({
   const handleMkdir = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!activeMedium || !listing || !mkdirName.trim()) return;
+    setMkdirError?.('');
     setMkdirBusy(true);
     try {
       await fileManagerApi.fmMkdir({
@@ -62,10 +67,13 @@ export function useFilePaneActions({
       });
       notify('success', `已新建文件夹「${mkdirName.trim()}」`);
       setMkdirName('');
+      setMkdirError?.('');
       setShowMkdir(false);
       onAnyPaneShouldReload();
     } catch (err: unknown) {
-      notify('error', getErrorMessage(err, '新建文件夹失败'));
+      const msg = getErrorMessage(err, '新建文件夹失败');
+      setMkdirError?.(msg);
+      notify('error', msg);
     } finally {
       setMkdirBusy(false);
     }
@@ -74,6 +82,7 @@ export function useFilePaneActions({
   const handleSingleRename = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!activeMedium || !renameTarget || !renameDraft.trim()) return;
+    setRenameError?.('');
     setRenameBusy(true);
     try {
       await fileManagerApi.fmRename({
@@ -83,10 +92,13 @@ export function useFilePaneActions({
         new_name: renameDraft.trim(),
       });
       notify('success', `已重命名为「${renameDraft.trim()}」`);
+      setRenameError?.('');
       setRenameTarget(null);
       onAnyPaneShouldReload();
     } catch (err: unknown) {
-      notify('error', getErrorMessage(err, '重命名失败'));
+      const msg = getErrorMessage(err, '重命名失败');
+      setRenameError?.(msg);
+      notify('error', msg);
     } finally {
       setRenameBusy(false);
     }

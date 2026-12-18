@@ -68,6 +68,7 @@ function makeController(overrides: Partial<SaCleanupController> = {}): SaCleanup
     setGroupEmail: vi.fn(),
     orgGroupAdminId: 'acc-2',
     setOrgGroupAdminId: vi.fn(),
+    handleOrgGroupAdminChange: vi.fn(),
     orgGroups: [],
     setOrgGroups: vi.fn(),
     loadingOrgGroups: false,
@@ -90,6 +91,7 @@ function makeController(overrides: Partial<SaCleanupController> = {}): SaCleanup
     isFreeGroupEmailInput: false,
     freeGroupManageUrl: 'https://groups.google.com/my-groups',
     saEmailsText: '',
+    fieldErrors: {},
     handleLoadOrgGroups: vi.fn().mockResolvedValue(undefined),
     handlePreview: vi.fn().mockResolvedValue(undefined),
     handleExecute: vi.fn().mockResolvedValue(undefined),
@@ -123,7 +125,10 @@ describe('PoolCleanupView', () => {
     expect(updater(['drv-1'])).toEqual(['drv-1', 'drv-2']);
     expect(updater(['drv-1', 'drv-2'])).toEqual(['drv-1']);
 
-    // Stage 2: load org groups & click org group chip
+    // Load org groups, switch org admin, and select org group chip
+    await user.selectOptions(screen.getByLabelText('域名群组管理员'), 'acc-1');
+    expect(ctrl.handleOrgGroupAdminChange).toHaveBeenCalledWith('acc-1');
+
     await user.click(screen.getByRole('button', { name: /读取群组/ }));
     expect(ctrl.handleLoadOrgGroups).toHaveBeenCalledWith('acc-2');
 

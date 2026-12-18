@@ -1,6 +1,7 @@
 import { AlertTriangle, Check, Loader2, RefreshCw } from 'lucide-react';
 import type { AccountPool } from '../../../types';
 import {
+  AlertBanner,
   FieldInput,
   FieldSelect,
   FormRow,
@@ -35,7 +36,12 @@ export function GcpProjectQuotaSection({
 
   return (
     <div className="space-y-1">
-      <FormRow label="GCP 建号账号 (A)" required tip="需含 cloud-platform 权限">
+      <FormRow
+        label="GCP 建号账号 (A)"
+        required
+        error={ctrl.fieldErrors.gcpAccountId}
+        tip="需含 cloud-platform 权限"
+      >
         <div className="space-y-2">
           <div className="flex flex-wrap gap-2">
             <FieldSelect
@@ -105,7 +111,7 @@ export function GcpProjectQuotaSection({
         </div>
       </FormRow>
 
-      <FormRow label="目标 GCP 项目" required group>
+      <FormRow label="目标 GCP 项目" required error={ctrl.fieldErrors.projectId} group>
         <div className="space-y-2">
           <div className="flex items-center gap-4">
             <Switch
@@ -136,6 +142,7 @@ export function GcpProjectQuotaSection({
               {ctrl.projects.length > 0 ? (
                 <select
                   aria-label="选择 GCP 项目"
+                  aria-invalid={ctrl.fieldErrors.projectId ? true : undefined}
                   value={ctrl.projectId}
                   onChange={(e) => ctrl.handleProjectSelect(e.target.value)}
                   className={`${selectCls} flex-1 font-mono text-xs`}
@@ -151,6 +158,7 @@ export function GcpProjectQuotaSection({
               ) : (
                 <input
                   aria-label="GCP Project ID"
+                  aria-invalid={ctrl.fieldErrors.projectId ? true : undefined}
                   value={ctrl.projectId}
                   onChange={(e) => ctrl.setProjectId(e.target.value)}
                   placeholder="点击上方「读取 GCP 项目」自动拉取，或直接手填 Project ID"
@@ -173,7 +181,12 @@ export function GcpProjectQuotaSection({
         </div>
       </FormRow>
 
-      <FormRow label="签发数量与风控水位" required tip="单项目上限 100，推荐 20～30 个">
+      <FormRow
+        label="签发数量与风控水位"
+        required
+        error={ctrl.fieldErrors.saCount}
+        tip="单项目上限 100，推荐 20～30 个"
+      >
         <div className="space-y-2">
           <div className="flex flex-wrap items-center gap-2">
             {SA_COUNT_PRESETS.map((n) => (
@@ -204,21 +217,15 @@ export function GcpProjectQuotaSection({
           </div>
 
           {riskLevel === 'high' ? (
-            <div className="inline-flex items-start gap-1.5 text-xs text-red-700 dark:text-red-300">
-              <AlertTriangle className="h-3.5 w-3.5 shrink-0 mt-0.5" />
-              <span>
-                高风控预警：签发后将达 <b>{ctrl.projectedProjectSas} 个</b> SA（超 50
-                个建议线），易触发审查或冻结，建议新建 GCP 项目分摊。
-              </span>
-            </div>
+            <AlertBanner variant="danger" compact>
+              高风控预警：签发后将达 <b>{ctrl.projectedProjectSas} 个</b> SA（超 50
+              个建议线），易触发审查或冻结，建议新建 GCP 项目分摊。
+            </AlertBanner>
           ) : riskLevel === 'medium' ? (
-            <div className="inline-flex items-start gap-1.5 text-xs text-amber-800 dark:text-amber-300">
-              <AlertTriangle className="h-3.5 w-3.5 shrink-0 mt-0.5" />
-              <span>
-                中等水位提示：签发后将达 <b>{ctrl.projectedProjectSas} 个</b> SA（推荐 20～30
-                个，继续扩容建议分项目）。
-              </span>
-            </div>
+            <AlertBanner variant="warning" live="polite" compact>
+              中等水位提示：签发后将达 <b>{ctrl.projectedProjectSas} 个</b> SA（推荐 20～30
+              个，继续扩容建议分项目）。
+            </AlertBanner>
           ) : (
             <div className="inline-flex items-center gap-1.5 text-xs text-emerald-700 dark:text-emerald-400">
               <Check className="h-3.5 w-3.5 shrink-0" />
