@@ -1,3 +1,6 @@
+use super::super::blocking::{
+    check_blocking_fs_cancelled, run_blocking_fs, run_blocking_fs_cancellable, BlockingFsTier,
+};
 use super::super::rename::classify_media_kind;
 use super::super::security::{
     canonicalize_clean, collect_allowed_local_roots, path_to_display_slash,
@@ -9,10 +12,11 @@ use super::super::types::{
 };
 use crate::engine::SyncCoordinator;
 use crate::models::{AppConfig, SyncTask};
-use anyhow::{anyhow, bail, Result};
+use anyhow::{bail, Result};
 use std::collections::HashSet;
 use std::io::{BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::AtomicBool;
 use std::time::UNIX_EPOCH;
 use walkdir::{DirEntry, WalkDir};
 
@@ -63,82 +67,83 @@ fn push_local_medium(
 }
 
 pub(super) async fn collect_local_storage_media(
+    coord: &SyncCoordinator,
     cfg: AppConfig,
     tasks: Vec<SyncTask>,
 ) -> Result<Vec<FmStorageMedium>> {
-    tokio::task::spawn_blocking(move || {
-        let mut media: Vec<FmStorageMedium> = Vec::new();
-        let mut seen_local: HashSet<String> = HashSet::new();
+    run_blocking_fs(
+        coord,
+        BlockingFsTier::Interactive,
+        "探测本地存储介质",
+        move || {
+            let mut media: Vec<FmStorageMedium> = Vec::new();
+            let mut seen_local: HashSet<String> = HashSet::new();
 
-        // 1. User custom local roots first
-        for r in &cfg.file_manager_roots {
-            push_local_medium(
-                &mut media,
-                &mut seen_local,
-                r.id.clone(),
-                "local",
-                r.name.clone(),
-                r.path.clone(),
-                true,
-            );
-        }
-
-        // 2. Common container media root if present
-        if Path::new("/Media").exists() {
-            push_local_medium(
-                &mut media,
-                &mut seen_local,
-                "auto-media".into(),
-                "local",
-                "媒体根目录 (/Media)".into(),
-                "/Media".into(),
-                false,
-            );
-        }
-
-        // 3. Task STRM output dirs & local mount roots
-        for t in &tasks {
-            if !t.strm_output_dir.trim().is_empty() {
+            for r in &cfg.file_manager_roots {
                 push_local_medium(
                     &mut media,
                     &mut seen_local,
-                    format!("task-strm-{}", t.id),
+                    r.id.clone(),
                     "local",
-                    format!("STRM · {}", t.name),
-                    t.strm_output_dir.clone(),
-                    false,
+                    r.name.clone(),
+                    r.path.clone(),
+                    true,
                 );
             }
-            if !t.local_mount_root.trim().is_empty() {
+
+            if Path::new("/Media").exists() {
                 push_local_medium(
                     &mut media,
                     &mut seen_local,
-                    format!("task-mnt-{}", t.id),
-                    "mount",
-                    format!("挂载 · {}", t.name),
-                    t.local_mount_root.clone(),
+                    "auto-media".into(),
+                    "local",
+                    "媒体根目录 (/Media)".into(),
+                    "/Media".into(),
                     false,
                 );
             }
-        }
 
-        // 4. Default STRM output root
-        if !cfg.strm_defaults.default_strm_output_root.trim().is_empty() {
-            push_local_medium(
-                &mut media,
-                &mut seen_local,
-                "default-strm".into(),
-                "local",
-                "默认 STRM 输出目录".into(),
-                cfg.strm_defaults.default_strm_output_root.clone(),
-                false,
-            );
-        }
+            for t in &tasks {
+                if !t.strm_output_dir.trim().is_empty() {
+                    push_local_medium(
+                        &mut media,
+                        &mut seen_local,
+                        format!("task-strm-{}", t.id),
+                        "local",
+                        format!("STRM · {}", t.name),
+                        t.strm_output_dir.clone(),
+                        false,
+                    );
+                }
+                if !t.local_mount_root.trim().is_empty() {
+                    push_local_medium(
+                        &mut media,
+                        &mut seen_local,
+                        format!("task-mnt-{}", t.id),
+                        "mount",
+                        format!("挂载 · {}", t.name),
+                        t.local_mount_root.clone(),
+                        false,
+                    );
+                }
+            }
 
-        media
-    })
+            if !cfg.strm_defaults.default_strm_output_root.trim().is_empty() {
+                push_local_medium(
+                    &mut media,
+                    &mut seen_local,
+                    "default-strm".into(),
+                    "local",
+                    "默认 STRM 输出目录".into(),
+                    cfg.strm_defaults.default_strm_output_root.clone(),
+                    false,
+                );
+            }
+
+            Ok(media)
+        },
+    )
     .await
-    .map_err(|e| anyhow!("探测本地存储介质任务异常: {}", e))
 }
 
 pub(in crate::filemanager) fn build_local_breadcrumbs(dir: &Path) -> Vec<FmBreadcrumb> {
@@ -323,11 +328,13 @@ pub(super) async fn list_local_directory(
     let allowed_roots = collect_allowed_local_roots(coord).await?;
     let data_dir = coord.db.data_dir().map(Path::to_path_buf);
     let req_path = q.path.clone();
-    tokio::task::spawn_blocking(move || {
-        list_local_directory_blocking(data_dir.as_deref(), &req_path, allowed_roots)
-    })
+    run_blocking_fs(
+        coord,
+        BlockingFsTier::Interactive,
+        "本地目录浏览",
+        move || list_local_directory_blocking(data_dir.as_deref(), &req_path, allowed_roots),
+    )
     .await
-    .map_err(|e| anyhow!("本地目录浏览任务异常: {}", e))?
 }
 
 fn matches_search_kind(kind: &str, is_dir: bool, media_kind: &str, ext: &str) -> bool {
@@ -405,7 +412,9 @@ fn search_local_files_blocking(
     kind: &str,
     limit: usize,
     allowed_roots: Vec<PathBuf>,
+    cancel: &AtomicBool,
 ) -> Result<FmSearchResp> {
+    check_blocking_fs_cancelled(cancel, "本地文件搜索")?;
     let root = resolve_allowed_existing_path_with_roots_for_data_dir(
         data_dir,
         root_path.trim(),
@@ -433,6 +442,7 @@ fn search_local_files_blocking(
             confinement.is_canonical_path_allowed(entry.path())
         });
     for entry in walker.flatten() {
+        check_blocking_fs_cancelled(cancel, "本地文件搜索")?;
         if entry.depth() == 0 {
             continue;
         }
@@ -468,18 +478,23 @@ pub(super) async fn search_local_files(
     let root_path = q.root_path.clone();
     let kw_owned = kw.to_string();
     let kind = q.kind.clone();
-    tokio::task::spawn_blocking(move || {
-        search_local_files_blocking(
-            data_dir.as_deref(),
-            &root_path,
-            kw_owned,
-            kind.as_str(),
-            limit,
-            allowed_roots,
-        )
-    })
+    run_blocking_fs_cancellable(
+        coord,
+        BlockingFsTier::Bulk,
+        "本地文件搜索",
+        move |cancel| {
+            search_local_files_blocking(
+                data_dir.as_deref(),
+                &root_path,
+                kw_owned,
+                kind.as_str(),
+                limit,
+                allowed_roots,
+                &cancel,
+            )
+        },
+    )
     .await
-    .map_err(|e| anyhow!("local search task failed: {}", e))?
 }
 
 #[cfg(test)]
@@ -607,6 +622,7 @@ mod tests {
         );
 
         // Search must prune nested data_dir and exclude escaping/dangling/data symlinks
+        let no_cancel = AtomicBool::new(false);
         let secret_search = search_local_files_blocking(
             Some(&nested_data_dir),
             &allowed_root.to_string_lossy(),
@@ -614,6 +630,7 @@ mod tests {
             "all",
             50,
             allowed_roots.clone(),
+            &no_cancel,
         )
         .unwrap();
         assert!(secret_search.entries.is_empty());
@@ -625,6 +642,7 @@ mod tests {
             "all",
             50,
             allowed_roots.clone(),
+            &no_cancel,
         )
         .unwrap();
         assert!(data_search.entries.is_empty());
@@ -638,6 +656,7 @@ mod tests {
                 "all",
                 50,
                 allowed_roots.clone(),
+                &no_cancel,
             )
             .unwrap();
             let link_names: Vec<&str> = link_search
@@ -656,6 +675,7 @@ mod tests {
             "video",
             50,
             allowed_roots.clone(),
+            &no_cancel,
         )
         .unwrap();
         assert_eq!(video_search.entries.len(), 1);
@@ -667,9 +687,27 @@ mod tests {
             "alpha".to_string(),
             "dir",
             50,
-            allowed_roots,
+            allowed_roots.clone(),
+            &no_cancel,
         )
         .unwrap();
         assert!(dir_search.entries.is_empty());
+
+        let cancelled = AtomicBool::new(true);
+        let cancel_err = search_local_files_blocking(
+            Some(&nested_data_dir),
+            &allowed_root.to_string_lossy(),
+            "alpha".to_string(),
+            "all",
+            50,
+            allowed_roots,
+            &cancelled,
+        )
+        .unwrap_err();
+        assert!(
+            super::super::super::blocking::is_blocking_fs_timeout_error(&cancel_err.to_string()),
+            "expected timeout cancellation error, got: {}",
+            cancel_err
+        );
     }
 }

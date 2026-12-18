@@ -1,3 +1,4 @@
+use super::super::blocking::{run_blocking_fs, BlockingFsTier};
 use super::super::rename::classify_media_kind;
 use super::super::security::{
     collect_allowed_local_roots, is_protected_system_path,
@@ -59,24 +60,30 @@ async fn check_local_strm_target(
         return Ok((Some(false), Some("STRM 内容为空".into())));
     }
     let coord_strm = coord.clone();
-    tokio::task::spawn_blocking(move || {
-        if resolve_allowed_target_path_with_roots(&coord_strm, &first, &allowed_roots).is_err() {
-            return (
-                None,
-                Some("指向的本地路径不在允许的根目录范围内，已跳过存在性检测".into()),
-            );
-        }
-        let exists =
-            resolve_allowed_existing_path_with_roots(&coord_strm, &first, &allowed_roots).is_ok();
-        let note = if exists {
-            "指向的本地挂载文件存在，可正常播放"
-        } else {
-            "指向的本地路径当前不存在（请检查 Rclone 挂载或重名目录）"
-        };
-        (Some(exists), Some(note.into()))
-    })
+    run_blocking_fs(
+        coord,
+        BlockingFsTier::Interactive,
+        "STRM 目标检测",
+        move || {
+            if resolve_allowed_target_path_with_roots(&coord_strm, &first, &allowed_roots).is_err()
+            {
+                return Ok((
+                    None,
+                    Some("指向的本地路径不在允许的根目录范围内，已跳过存在性检测".into()),
+                ));
+            }
+            let exists =
+                resolve_allowed_existing_path_with_roots(&coord_strm, &first, &allowed_roots)
+                    .is_ok();
+            let note = if exists {
+                "指向的本地挂载文件存在，可正常播放"
+            } else {
+                "指向的本地路径当前不存在（请检查 Rclone 挂载或重名目录）"
+            };
+            Ok((Some(exists), Some(note.into())))
+        },
+    )
     .await
-    .map_err(|e| anyhow!("STRM 目标检测任务异常: {}", e))
 }
 
 async fn preview_local_file(coord: &SyncCoordinator, item_id: &str) -> Result<FmPreviewResp> {
@@ -84,8 +91,11 @@ async fn preview_local_file(coord: &SyncCoordinator, item_id: &str) -> Result<Fm
     let allowed_roots_c = allowed_roots.clone();
     let coord_c = coord.clone();
     let item_id_owned = item_id.to_string();
-    let (p, name, size, ext, media_kind, path_s) =
-        tokio::task::spawn_blocking(move || -> Result<_> {
+    let (p, name, size, ext, media_kind, path_s) = run_blocking_fs(
+        coord,
+        BlockingFsTier::Interactive,
+        "本地文件预览校验",
+        move || -> Result<_> {
             let p = resolve_allowed_existing_path_with_roots(
                 &coord_c,
                 item_id_owned.trim(),
@@ -102,9 +112,9 @@ async fn preview_local_file(coord: &SyncCoordinator, item_id: &str) -> Result<Fm
             let (ext, media_kind) = classify_media_kind(&name, false);
             let path_s = p.to_string_lossy().replace('\\', "/");
             Ok((p, name, size, ext, media_kind, path_s))
-        })
-        .await
-        .map_err(|e| anyhow!("本地文件预览校验任务异常: {}", e))??;
+        },
+    )
+    .await?;
 
     if media_kind == "image" && ext != ".svg" {
         return Ok(empty_preview_resp(name, path_s, "image", ext, size));
@@ -220,22 +230,29 @@ async fn save_local_file_content(
     let allowed_roots = collect_allowed_local_roots(coord).await?;
     let coord_c = coord.clone();
     let item_id_owned = item_id.to_string();
-    let p = tokio::task::spawn_blocking(move || -> Result<PathBuf> {
-        let p =
-            resolve_allowed_target_path_with_roots(&coord_c, item_id_owned.trim(), &allowed_roots)?;
-        if is_protected_system_path(&p) {
-            bail!("{}禁止写入受保护系统路径", ACCESS_DENIED_PREFIX);
-        }
-        if std::fs::symlink_metadata(&p)
-            .map(|m| m.is_dir())
-            .unwrap_or(false)
-        {
-            bail!("目标路径 '{}' 是目录，无法写入内容", item_id_owned);
-        }
-        Ok(p)
-    })
-    .await
-    .map_err(|e| anyhow!("本地写入路径校验任务异常: {}", e))??;
+    let p = run_blocking_fs(
+        coord,
+        BlockingFsTier::Interactive,
+        "本地写入路径校验",
+        move || -> Result<PathBuf> {
+            let p = resolve_allowed_target_path_with_roots(
+                &coord_c,
+                item_id_owned.trim(),
+                &allowed_roots,
+            )?;
+            if is_protected_system_path(&p) {
+                bail!("{}禁止写入受保护系统路径", ACCESS_DENIED_PREFIX);
+            }
+            if std::fs::symlink_metadata(&p)
+                .map(|m| m.is_dir())
+                .unwrap_or(false)
+            {
+                bail!("目标路径 '{}' 是目录，无法写入内容", item_id_owned);
+            }
+            Ok(p)
+        },
+    )
+    .await?;
     tokio::fs::write(&p, content.as_bytes()).await?;
     Ok(())
 }
@@ -332,27 +349,31 @@ async fn open_local_raw_stream(coord: &SyncCoordinator, item_id: &str) -> Result
     let allowed_roots = collect_allowed_local_roots(coord).await?;
     let coord_c = coord.clone();
     let item_id_owned = item_id.to_string();
-    let (p, name) = tokio::task::spawn_blocking(move || -> Result<(PathBuf, String)> {
-        let p = resolve_allowed_existing_path_with_roots(
-            &coord_c,
-            item_id_owned.trim(),
-            &allowed_roots,
-        )?;
-        if !p.is_file() {
-            bail!("文件不存在或不是普通文件");
-        }
-        let sz = p.metadata().map(|m| m.len()).unwrap_or(0);
-        if sz > MAX_RAW_BYTES {
-            bail!("文件超过 32MB 预览上限");
-        }
-        let name = p
-            .file_name()
-            .map(|n| n.to_string_lossy().to_string())
-            .unwrap_or_default();
-        Ok((p, name))
-    })
-    .await
-    .map_err(|e| anyhow!("本地原始文件校验任务异常: {}", e))??;
+    let (p, name) = run_blocking_fs(
+        coord,
+        BlockingFsTier::Interactive,
+        "本地原始文件校验",
+        move || -> Result<(PathBuf, String)> {
+            let p = resolve_allowed_existing_path_with_roots(
+                &coord_c,
+                item_id_owned.trim(),
+                &allowed_roots,
+            )?;
+            if !p.is_file() {
+                bail!("文件不存在或不是普通文件");
+            }
+            let sz = p.metadata().map(|m| m.len()).unwrap_or(0);
+            if sz > MAX_RAW_BYTES {
+                bail!("文件超过 32MB 预览上限");
+            }
+            let name = p
+                .file_name()
+                .map(|n| n.to_string_lossy().to_string())
+                .unwrap_or_default();
+            Ok((p, name))
+        },
+    )
+    .await?;
 
     let file = tokio::fs::File::open(&p).await?;
     let limited = file.take(MAX_RAW_BYTES);

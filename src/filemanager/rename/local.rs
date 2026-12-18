@@ -1,3 +1,6 @@
+use super::super::blocking::{
+    check_blocking_fs_cancelled, run_blocking_fs, run_blocking_fs_cancellable, BlockingFsTier,
+};
 use super::super::security::{
     collect_allowed_local_roots, is_path_within_allowed_roots, is_protected_system_path,
     resolve_allowed_existing_mutation_path_with_roots, resolve_allowed_existing_path_with_roots,
@@ -8,6 +11,7 @@ use crate::engine::SyncCoordinator;
 use anyhow::{anyhow, bail, Result};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::AtomicBool;
 
 fn resolve_sibling_target_path(
     coord: &SyncCoordinator,
@@ -43,29 +47,33 @@ pub(super) async fn rename_local_item(
     let allowed_roots = collect_allowed_local_roots(coord).await?;
     let coord_c = coord.clone();
     let item_id = item_id.to_string();
-    tokio::task::spawn_blocking(move || -> Result<()> {
-        let src = resolve_allowed_existing_mutation_path_with_roots(
-            &coord_c,
-            item_id.trim(),
-            &allowed_roots,
-        )?
-        .entry_path;
-        if is_protected_system_path(&src) {
-            bail!("{}禁止重命名受保护的系统路径", ACCESS_DENIED_PREFIX);
-        }
-        let parent = src.parent().ok_or_else(|| anyhow!("无法获取父目录"))?;
-        let dst = resolve_sibling_target_path(&coord_c, parent, &new_name, &allowed_roots)?;
-        if dst == src {
-            return Ok(());
-        }
-        if std::fs::symlink_metadata(&dst).is_ok() {
-            bail!("目标名称 '{}' 已存在", new_name);
-        }
-        std::fs::rename(&src, &dst)?;
-        Ok(())
-    })
+    run_blocking_fs(
+        coord,
+        BlockingFsTier::Interactive,
+        "本地重命名",
+        move || -> Result<()> {
+            let src = resolve_allowed_existing_mutation_path_with_roots(
+                &coord_c,
+                item_id.trim(),
+                &allowed_roots,
+            )?
+            .entry_path;
+            if is_protected_system_path(&src) {
+                bail!("{}禁止重命名受保护的系统路径", ACCESS_DENIED_PREFIX);
+            }
+            let parent = src.parent().ok_or_else(|| anyhow!("无法获取父目录"))?;
+            let dst = resolve_sibling_target_path(&coord_c, parent, &new_name, &allowed_roots)?;
+            if dst == src {
+                return Ok(());
+            }
+            if std::fs::symlink_metadata(&dst).is_ok() {
+                bail!("目标名称 '{}' 已存在", new_name);
+            }
+            std::fs::rename(&src, &dst)?;
+            Ok(())
+        },
+    )
     .await
-    .map_err(|e| anyhow!("本地重命名任务异常: {}", e))?
 }
 
 pub(super) async fn collect_local_siblings(
@@ -76,39 +84,45 @@ pub(super) async fn collect_local_siblings(
     let allowed_roots = collect_allowed_local_roots(coord).await?;
     let coord_c = coord.clone();
     let items_c = items.to_vec();
-    tokio::task::spawn_blocking(move || -> Result<_> {
-        let mut map: HashMap<String, HashSet<String>> = HashMap::new();
-        for it in &items_c {
-            if !it.id.trim().is_empty() {
-                let _ = resolve_allowed_existing_path_with_roots(
-                    &coord_c,
-                    it.id.trim(),
-                    &allowed_roots,
-                )?;
-            }
-        }
-        for pid in parent_ids {
-            let p = resolve_allowed_existing_path_with_roots(&coord_c, &pid, &allowed_roots)?;
-            let mut set = HashSet::new();
-            if let Ok(rd) = std::fs::read_dir(&p) {
-                for ent in rd.flatten() {
-                    set.insert(ent.file_name().to_string_lossy().to_string());
+    run_blocking_fs(
+        coord,
+        BlockingFsTier::Interactive,
+        "批量重命名预览",
+        move || -> Result<_> {
+            let mut map: HashMap<String, HashSet<String>> = HashMap::new();
+            for it in &items_c {
+                if !it.id.trim().is_empty() {
+                    let _ = resolve_allowed_existing_path_with_roots(
+                        &coord_c,
+                        it.id.trim(),
+                        &allowed_roots,
+                    )?;
                 }
             }
-            map.insert(pid, set);
-        }
-        Ok(map)
-    })
+            for pid in parent_ids {
+                let p = resolve_allowed_existing_path_with_roots(&coord_c, &pid, &allowed_roots)?;
+                let mut set = HashSet::new();
+                if let Ok(rd) = std::fs::read_dir(&p) {
+                    for ent in rd.flatten() {
+                        set.insert(ent.file_name().to_string_lossy().to_string());
+                    }
+                }
+                map.insert(pid, set);
+            }
+            Ok(map)
+        },
+    )
     .await
-    .map_err(|e| anyhow!("批量重命名预览任务异常: {}", e))?
 }
 
 fn validate_local_batch_items(
     coord: &SyncCoordinator,
     all_items: &[FmBatchRenamePreviewRow],
     allowed_roots: &[PathBuf],
+    cancel: &AtomicBool,
 ) -> Result<Vec<StagedLocalRename>> {
     for row in all_items {
+        check_blocking_fs_cancelled(cancel, "本地批量重命名")?;
         let _ = resolve_allowed_existing_path_with_roots(coord, &row.id, allowed_roots)?;
     }
     let mut validated = Vec::new();
@@ -116,6 +130,7 @@ fn validate_local_batch_items(
         .iter()
         .filter(|r| r.changed && r.conflict.is_none())
     {
+        check_blocking_fs_cancelled(cancel, "本地批量重命名")?;
         let src = resolve_allowed_existing_mutation_path_with_roots(coord, &row.id, allowed_roots)?
             .entry_path;
         if is_protected_system_path(&src) {
@@ -225,13 +240,18 @@ pub(super) async fn execute_local_batch_rename(
     let allowed_roots = collect_allowed_local_roots(coord).await?;
     let coord_c = coord.clone();
     let all_items = items.to_vec();
-    tokio::task::spawn_blocking(move || -> Result<FmOpResult> {
-        let validated = validate_local_batch_items(&coord_c, &all_items, &allowed_roots)?;
-        // Two-phase temp rename to safely handle cyclic shifts like E01 -> E02, E02 -> E03
-        let staged = stage_local_temp_renames(validated, &mut out);
-        commit_staged_local_renames(staged, &mut out);
-        Ok(out)
-    })
+    run_blocking_fs_cancellable(
+        coord,
+        BlockingFsTier::Bulk,
+        "本地批量重命名",
+        move |cancel| -> Result<FmOpResult> {
+            let validated =
+                validate_local_batch_items(&coord_c, &all_items, &allowed_roots, &cancel)?;
+            // Two-phase temp rename to safely handle cyclic shifts like E01 -> E02, E02 -> E03
+            let staged = stage_local_temp_renames(validated, &mut out);
+            commit_staged_local_renames(staged, &mut out);
+            Ok(out)
+        },
+    )
     .await
-    .map_err(|e| anyhow!("本地批量重命名任务异常: {}", e))?
 }
