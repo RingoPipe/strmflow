@@ -844,6 +844,9 @@ async fn test_full_sync_releases_drive_lock_for_dedupe_snapshot_and_emby_webhook
         blocking_fs_semaphore: Arc::new(tokio::sync::Semaphore::new(
             crate::api::BLOCKING_FS_CONCURRENCY,
         )),
+        archive_download_semaphore: Arc::new(tokio::sync::Semaphore::new(
+            crate::api::ARCHIVE_DOWNLOAD_CONCURRENCY,
+        )),
         shutdown_rx,
     };
     let app = crate::api::build_router(api_state);
