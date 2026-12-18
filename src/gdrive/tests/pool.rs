@@ -1268,3 +1268,299 @@ async fn test_write_not_found_bounded_non_poisoning_failover() {
     assert!(err.is_err());
     assert_eq!(all_404_attempts.lock().len(), 2);
 }
+
+#[tokio::test]
+async fn test_mark_success_clears_cooldown_and_single_account_retries_vs_fast_fails() {
+    use crate::gdrive::pool::PooledCallOptions;
+
+    let hub = GoogleDriveHub::new("", 100.0).unwrap();
+    hub.set_test_retry_backoff_ms(5);
+    hub.set_test_rate_limit_cooldown(Duration::from_millis(40));
+    hub.set_max_pool_cooldown_wait(Duration::from_millis(500));
+
+    let acc = make_acc("single-a1", false);
+    let single = vec![acc.clone()];
+
+    // AccountCallGuard::mark_success clears an already-expired cooldown_until timestamp
+    hub.apply_retry_after_cooldown(&acc.id, Duration::from_millis(15));
+    assert!(hub.account_cooldown_until(&acc.id).is_some());
+    tokio::time::sleep(Duration::from_millis(25)).await;
+    let guard = hub.begin_account_call(&acc.id);
+    guard.mark_success();
+    assert!(
+        hub.account_cooldown_until(&acc.id).is_none(),
+        "mark_success must clear already-expired cooldown_until"
+    );
+
+    // Single-account pool retries RateLimited after waiting for bounded cooldown
+    let rl_attempts = Arc::new(AtomicUsize::new(0));
+    let rl_attempts_cb = rl_attempts.clone();
+    let started = Instant::now();
+    let rl_ok = hub
+        .execute_pooled(
+            &single,
+            PooledCallOptions {
+                pool_key: "single-rl",
+                strategy: PoolScheduleStrategy::Failover,
+                cooldown_base_secs: 5,
+                drive_id: "drv1",
+                max_attempt_cap: 5,
+                require_writable: false,
+                record_drive_denied: true,
+                empty_pool_msg: "empty",
+                download_quota_file_id: None,
+            },
+            move |a| {
+                let c = rl_attempts_cb.clone();
+                async move {
+                    if c.fetch_add(1, Ordering::SeqCst) == 0 {
+                        Err(anyhow!("HTTP 429 rateLimitExceeded"))
+                    } else {
+                        Ok(a.id)
+                    }
+                }
+            },
+        )
+        .await
+        .expect("single-account pool should retry RateLimited after cooldown");
+    assert_eq!(rl_ok, acc.id);
+    assert_eq!(rl_attempts.load(Ordering::SeqCst), 2);
+    assert!(
+        started.elapsed() >= Duration::from_millis(30),
+        "single-account RateLimited retry must wait for cooldown before re-dispatching"
+    );
+    assert!(
+        hub.account_cooldown_until(&acc.id).is_none(),
+        "successful retry must clear cooldown_until"
+    );
+
+    // Single-account pool retries Transient errors up to bounded attempts
+    let tr_attempts = Arc::new(AtomicUsize::new(0));
+    let tr_attempts_cb = tr_attempts.clone();
+    let tr_ok = hub
+        .execute_pooled(
+            &single,
+            PooledCallOptions {
+                pool_key: "single-tr",
+                strategy: PoolScheduleStrategy::Failover,
+                cooldown_base_secs: 5,
+                drive_id: "drv1",
+                max_attempt_cap: 5,
+                require_writable: false,
+                record_drive_denied: true,
+                empty_pool_msg: "empty",
+                download_quota_file_id: None,
+            },
+            move |a| {
+                let c = tr_attempts_cb.clone();
+                async move {
+                    if c.fetch_add(1, Ordering::SeqCst) < 2 {
+                        Err(anyhow!("Google Drive API hard error HTTP 503"))
+                    } else {
+                        Ok(a.id)
+                    }
+                }
+            },
+        )
+        .await
+        .expect("single-account pool should recover from transient 503");
+    assert_eq!(tr_ok, acc.id);
+    assert_eq!(tr_attempts.load(Ordering::SeqCst), 3);
+
+    // Exhausting single-account Transient retries in one pooled call must count as one
+    // consecutive failure rather than self-tripping the 3-failure 30s cooldown.
+    let exhausted_hits = Arc::new(AtomicUsize::new(0));
+    let exhausted_hits_cb = exhausted_hits.clone();
+    let exhausted_res = hub
+        .execute_pooled::<String, _, _>(
+            &single,
+            PooledCallOptions {
+                pool_key: "single-tr-exhaust",
+                strategy: PoolScheduleStrategy::Failover,
+                cooldown_base_secs: 5,
+                drive_id: "drv1",
+                max_attempt_cap: 5,
+                require_writable: false,
+                record_drive_denied: true,
+                empty_pool_msg: "empty",
+                download_quota_file_id: None,
+            },
+            move |_| {
+                let c = exhausted_hits_cb.clone();
+                async move {
+                    c.fetch_add(1, Ordering::SeqCst);
+                    Err(anyhow!("Google Drive API hard error HTTP 500"))
+                }
+            },
+        )
+        .await;
+    assert!(exhausted_res.is_err());
+    assert_eq!(exhausted_hits.load(Ordering::SeqCst), 3);
+    assert!(
+        hub.account_cooldown_until(&acc.id).is_none(),
+        "single failed pooled call must not self-trip 30s transient cooldown"
+    );
+    let immediate_recovery = hub
+        .execute_pooled(
+            &single,
+            PooledCallOptions {
+                pool_key: "single-tr-recover",
+                strategy: PoolScheduleStrategy::Failover,
+                cooldown_base_secs: 5,
+                drive_id: "drv1",
+                max_attempt_cap: 5,
+                require_writable: false,
+                record_drive_denied: true,
+                empty_pool_msg: "empty",
+                download_quota_file_id: None,
+            },
+            |a| async move { Ok(a.id) },
+        )
+        .await
+        .expect("follow-up call after one failed pooled transient call must recover immediately");
+    assert_eq!(immediate_recovery, acc.id);
+
+    // Single-account pool fast-fails on Fatal, AuthDead, DriveDenied, WriteDenied, and DailyQuota
+    let fast_fail_cases = [
+        ("fatal", "unexpected fatal parse error", false),
+        ("auth_dead", "Google Drive API hard error HTTP 401", false),
+        (
+            "drive_denied",
+            "Google Drive API hard error HTTP 403",
+            false,
+        ),
+        ("write_denied", "Google Drive API hard error HTTP 403", true),
+        (
+            "daily_quota",
+            "Google Drive API hard error HTTP 403 dailyLimitExceeded",
+            false,
+        ),
+    ];
+    for (label, err_msg, require_writable) in fast_fail_cases {
+        hub.reset_accounts_health(std::slice::from_ref(&acc.id));
+        let hits = Arc::new(AtomicUsize::new(0));
+        let hits_cb = hits.clone();
+        let res = hub
+            .execute_pooled::<String, _, _>(
+                &single,
+                PooledCallOptions {
+                    pool_key: label,
+                    strategy: PoolScheduleStrategy::Failover,
+                    cooldown_base_secs: 5,
+                    drive_id: "drv1",
+                    max_attempt_cap: 5,
+                    require_writable,
+                    record_drive_denied: true,
+                    empty_pool_msg: "empty",
+                    download_quota_file_id: None,
+                },
+                move |_| {
+                    let c = hits_cb.clone();
+                    async move {
+                        c.fetch_add(1, Ordering::SeqCst);
+                        Err(anyhow!("{}", err_msg))
+                    }
+                },
+            )
+            .await;
+        assert!(res.is_err(), "case {} must fail", label);
+        assert_eq!(
+            hits.load(Ordering::SeqCst),
+            1,
+            "case {} must fast-fail after 1 attempt on single-account pool",
+            label
+        );
+    }
+}
+
+#[tokio::test]
+async fn test_mark_success_does_not_wipe_newer_active_cooldown() {
+    let hub = GoogleDriveHub::new("", 100.0).unwrap();
+    let acc = make_acc("concurrent-cd-a1", false);
+    let single = vec![acc.clone()];
+
+    // Concurrent in-flight 200 OK must not wipe a newer 429 Retry-After cooldown
+    let req_a_started = Arc::new(tokio::sync::Notify::new());
+    let req_b_cooled = Arc::new(tokio::sync::Notify::new());
+
+    let hub_a = hub.clone();
+    let acc_id_a = acc.id.clone();
+    let started_a = req_a_started.clone();
+    let cooled_a = req_b_cooled.clone();
+    let task_a = tokio::spawn(async move {
+        let guard_a = hub_a.begin_account_call(&acc_id_a);
+        started_a.notify_one();
+        cooled_a.notified().await;
+        guard_a.mark_success();
+    });
+
+    req_a_started.notified().await;
+    let guard_b = hub.begin_account_call(&acc.id);
+    hub.apply_retry_after_cooldown(&acc.id, Duration::from_secs(60));
+    guard_b.mark_error();
+    hub.record_pool_error(
+        &acc.id,
+        "drv1",
+        PoolErrorKind::RateLimited,
+        15,
+        "HTTP 429 rateLimitExceeded",
+    );
+    let active_deadline = hub
+        .account_cooldown_until(&acc.id)
+        .expect("429 Retry-After must set active cooldown_until");
+    req_b_cooled.notify_one();
+    task_a.await.unwrap();
+
+    assert_eq!(
+        hub.account_cooldown_until(&acc.id),
+        Some(active_deadline),
+        "older in-flight 200 OK must not wipe newer active 429 cooldown"
+    );
+    assert!(hub.is_account_cooling(&acc.id));
+    assert!(
+        hub.select_from_pool(
+            "concurrent-cd-pool",
+            PoolScheduleStrategy::Failover,
+            &single,
+            "drv1",
+            &HashSet::new(),
+            false,
+        )
+        .is_none(),
+        "account with active cooldown must remain unselectable after older 200 OK"
+    );
+
+    // Concurrent in-flight 200 OK must not wipe a 3600s DailyQuota cooldown either
+    hub.reset_accounts_health(std::slice::from_ref(&acc.id));
+    let guard_c = hub.begin_account_call(&acc.id);
+    let guard_d = hub.begin_account_call(&acc.id);
+    guard_d.mark_error();
+    hub.record_pool_error(
+        &acc.id,
+        "drv1",
+        PoolErrorKind::DailyQuota,
+        15,
+        "HTTP 403 dailyLimitExceeded",
+    );
+    let daily_deadline = hub
+        .account_cooldown_until(&acc.id)
+        .expect("DailyQuota must set 3600s cooldown");
+    guard_c.mark_success();
+    assert_eq!(
+        hub.account_cooldown_until(&acc.id),
+        Some(daily_deadline),
+        "older in-flight 200 OK must not wipe active DailyQuota cooldown"
+    );
+    assert!(hub.is_account_cooling(&acc.id));
+
+    // Once a cooldown has actually expired, mark_success cleans up the stale timestamp
+    hub.reset_accounts_health(std::slice::from_ref(&acc.id));
+    hub.apply_retry_after_cooldown(&acc.id, Duration::from_millis(20));
+    tokio::time::sleep(Duration::from_millis(35)).await;
+    let guard_e = hub.begin_account_call(&acc.id);
+    guard_e.mark_success();
+    assert!(
+        hub.account_cooldown_until(&acc.id).is_none(),
+        "mark_success must clear expired cooldown_until"
+    );
+}
