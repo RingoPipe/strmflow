@@ -1693,7 +1693,7 @@ fn build_emby_common_vars(
         release_group: card.release_group.trim().to_string(),
         language: card.language.trim().to_string(),
     };
-    if !card.item_path.trim().is_empty() {
+    if !card.suppress_path_spec_fallback && !card.item_path.trim().is_empty() {
         specs.merge_fallback(
             parse_media_specs_with_templates(&card.item_path, &card.media_kind, mp.movie, mp.tv)
                 .specs,
@@ -3934,5 +3934,19 @@ mod tests {
         let emby_html = render_emby_telegram_html_with_mp(&tg, &card, mp);
         assert!(emby_html.contains("Q=2160p"));
         assert!(emby_html.contains("G=MyFansub"));
+
+        let suppressed_card = EmbyMediaNotifyCard {
+            media_kind: "episode".into(),
+            title: "测试番".into(),
+            item_path: "/strm/测试番 (2026)/Season 1/测试番 - S01E01 - 2160p [MyFansub].strm"
+                .into(),
+            resolution: "1080p".into(),
+            release_group: String::new(),
+            suppress_path_spec_fallback: true,
+            ..Default::default()
+        };
+        let suppressed_html = render_emby_telegram_html_with_mp(&tg, &suppressed_card, mp);
+        assert!(suppressed_html.contains("Q=1080p"));
+        assert!(!suppressed_html.contains("MyFansub"));
     }
 }

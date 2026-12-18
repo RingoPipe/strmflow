@@ -173,6 +173,9 @@ impl NotifyRuntime {
                 batch.card.episode_numbers = batch.episodes.into_iter().collect();
             }
             apply_specs_to_card(&mut batch.card, batch.specs_consensus.resolved_specs());
+            if batch.specs_consensus.has_any_conflict() {
+                batch.card.suppress_path_spec_fallback = true;
+            }
             enqueue_notify_job(
                 dispatcher,
                 QueuedNotifyJob::EmbyMedia {
@@ -505,6 +508,9 @@ async fn finalize_flushed_emby_batch(
                 }
             }
             apply_specs_to_card(&mut batch.card, batch.specs_consensus.resolved_specs());
+            if batch.specs_consensus.has_any_conflict() {
+                batch.card.suppress_path_spec_fallback = true;
+            }
             batch.card
         } else {
             let _permit = disp
@@ -539,6 +545,9 @@ async fn finalize_flushed_emby_batch(
             merge_emby_cards(&mut enriched, &batch.card);
             batch.specs_consensus.fold(&specs_from_card(&enriched));
             apply_specs_to_card(&mut enriched, batch.specs_consensus.resolved_specs());
+            if batch.specs_consensus.has_any_conflict() {
+                enriched.suppress_path_spec_fallback = true;
+            }
             if enriched.year.is_none() && batch.card.year.is_some() {
                 enriched.year = batch.card.year;
             }
@@ -546,6 +555,9 @@ async fn finalize_flushed_emby_batch(
         }
     } else {
         apply_specs_to_card(&mut batch.card, batch.specs_consensus.resolved_specs());
+        if batch.specs_consensus.has_any_conflict() {
+            batch.card.suppress_path_spec_fallback = true;
+        }
         batch.card
     };
 
@@ -636,6 +648,9 @@ fn enqueue_emby_batch_inner(
                 &mut existing.card,
                 existing.specs_consensus.resolved_specs(),
             );
+            if existing.specs_consensus.has_any_conflict() {
+                existing.card.suppress_path_spec_fallback = true;
+            }
             if existing.card.poster_bytes.is_none() {
                 if let Some((bytes, ctype)) = enrichment
                     .and_then(|e| e.uploaded_image)
@@ -698,6 +713,9 @@ fn enqueue_emby_batch_inner(
         merge_emby_cards(&mut entry.card, &card);
         entry.specs_consensus.fold(&specs_from_card(&card));
         apply_specs_to_card(&mut entry.card, entry.specs_consensus.resolved_specs());
+        if entry.specs_consensus.has_any_conflict() {
+            entry.card.suppress_path_spec_fallback = true;
+        }
         if let Some(incoming_enrichment) = enrichment {
             match entry.enrichment.as_mut() {
                 None => entry.enrichment = Some(incoming_enrichment),
@@ -914,6 +932,7 @@ mod tests {
         assert_eq!(out_same.media_source, "WEB-DL");
         assert_eq!(out_same.video_codec, "HEVC");
         assert_eq!(out_same.release_group, "LoliHouse");
+        assert!(!out_same.suppress_path_spec_fallback);
 
         // 2. Mixed release groups, same resolution -> keeps 1080p WEB-DL, omits release_group
         let mut c2 = SpecsConsensus::default();
@@ -937,6 +956,7 @@ mod tests {
         assert_eq!(out_diff_grp.resolution, "1080p");
         assert_eq!(out_diff_grp.media_source, "WEB-DL");
         assert_eq!(out_diff_grp.release_group, "");
+        assert!(out_diff_grp.suppress_path_spec_fallback);
 
         // 3. Mixed resolutions, same group -> clears all quality fields, preserves release_group
         let mut c3 = SpecsConsensus::default();
@@ -961,6 +981,7 @@ mod tests {
         assert_eq!(out_diff_res.media_source, "");
         assert_eq!(out_diff_res.video_codec, "");
         assert_eq!(out_diff_res.release_group, "LoliHouse");
+        assert!(out_diff_res.suppress_path_spec_fallback);
     }
 
     static NOTIFY_QUEUE_TEST_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
