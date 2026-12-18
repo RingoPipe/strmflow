@@ -1,5 +1,5 @@
 import type { DriveDedupeReport } from '../../types';
-import { ScrollableTable } from '../UiPrimitives';
+import { AlertBanner, ScrollableRegion, ScrollableTable } from '../UiPrimitives';
 
 const DEDUPE_ACTION_TAGS: Record<string, { label: string; cls: string }> = {
   merge_dir: { label: '合并目录', cls: 'bg-surface-info text-ink-info' },
@@ -55,11 +55,9 @@ export function DriveDedupeReportCard({ report }: { report: DriveDedupeReport })
       </div>
 
       {report.errors.length > 0 && (
-        <div className="rounded border border-border-danger bg-surface-danger p-2 text-[11px] text-ink-danger space-y-1 max-h-28 overflow-y-auto">
-          {report.errors.map((err, idx) => (
-            <div key={idx}>• {err}</div>
-          ))}
-        </div>
+        <ScrollableRegion label="整合异常信息" className="max-h-28 overflow-y-auto">
+          <AlertBanner variant="danger" compact items={report.errors} />
+        </ScrollableRegion>
       )}
 
       <div className="rounded border border-slate-200 dark:border-zinc-800">

@@ -182,4 +182,34 @@ describe('previewStrmLine', () => {
     });
     expect(previewStrmLine(task)).toBe('D:\\Media\\GD\\Show\\Season 1\\S01E01.mkv');
   });
+
+  it('falls back to local_mount_root when mapping local_mount_path is empty or whitespace on Unix and Windows', () => {
+    const unixFallback = makeTask({
+      strm_mode: 'local',
+      local_mount_root: ' /mnt/rclone/new-gd/ ',
+      folder_mappings: [
+        {
+          cloud_path: '/Movies',
+          cloud_folder_id: 'f1',
+          strm_sub_dir: '',
+          local_mount_path: '   ',
+        },
+      ],
+    });
+    expect(previewStrmLine(unixFallback)).toBe('/mnt/rclone/new-gd/Show/Season 1/S01E01.mkv');
+
+    const windowsFallback = makeTask({
+      strm_mode: 'local',
+      local_mount_root: 'E:\\Rclone\\Anime\\',
+      folder_mappings: [
+        {
+          cloud_path: '/Anime',
+          cloud_folder_id: 'f2',
+          strm_sub_dir: '',
+          local_mount_path: '',
+        },
+      ],
+    });
+    expect(previewStrmLine(windowsFallback)).toBe('E:\\Rclone\\Anime\\Show\\Season 1\\S01E01.mkv');
+  });
 });

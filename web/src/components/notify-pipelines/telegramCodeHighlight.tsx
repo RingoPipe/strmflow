@@ -9,17 +9,17 @@ function highlightTag(tagText: string, keyPrefix: string): ReactNode {
   const m = /^(<\/?)([a-zA-Z][a-zA-Z0-9-]*)([\s\S]*?)(\/?>)$/.exec(tagText);
   if (!m) {
     return (
-      <span key={keyPrefix} className="text-sky-600 dark:text-sky-400">
+      <span key={keyPrefix} className="text-sky-700 dark:text-sky-400">
         {tagText}
       </span>
     );
   }
   const [, openDelim, tagName, attrChunk, closeDelim] = m;
   const parts: ReactNode[] = [
-    <span key={`${keyPrefix}-o`} className="text-slate-400 dark:text-slate-500">
+    <span key={`${keyPrefix}-o`} className="text-slate-600 dark:text-slate-400">
       {openDelim}
     </span>,
-    <span key={`${keyPrefix}-n`} className="text-sky-600 dark:text-sky-400 font-medium">
+    <span key={`${keyPrefix}-n`} className="text-sky-700 dark:text-sky-400 font-medium">
       {tagName}
     </span>,
   ];
@@ -58,7 +58,7 @@ function highlightTag(tagText: string, keyPrefix: string): ReactNode {
   }
 
   parts.push(
-    <span key={`${keyPrefix}-c`} className="text-slate-400 dark:text-slate-500">
+    <span key={`${keyPrefix}-c`} className="text-slate-600 dark:text-slate-400">
       {closeDelim}
     </span>
   );
@@ -85,7 +85,7 @@ export function highlightTelegramTemplate(source: string): ReactNode[] {
           key={`t-${idx}`}
           className={
             isCtrl
-              ? 'text-fuchsia-600 dark:text-fuchsia-400 font-medium'
+              ? 'text-fuchsia-700 dark:text-fuchsia-400 font-medium'
               : 'text-amber-700 dark:text-amber-300 font-medium'
           }
         >

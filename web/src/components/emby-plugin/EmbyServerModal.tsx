@@ -20,6 +20,7 @@ interface EmbyServerModalProps {
   editing: ConfigArrayModalState<EmbyServerConfig>;
   dirty?: boolean;
   saving?: boolean;
+  testing?: boolean;
   fieldErrors?: Record<string, string>;
   tasks: SyncTask[];
   testInfo: EmbyTestResult | null;
@@ -35,6 +36,7 @@ export function EmbyServerModal({
   editing,
   dirty = false,
   saving = false,
+  testing = false,
   fieldErrors = {},
   tasks,
   testInfo,
@@ -79,11 +81,11 @@ export function EmbyServerModal({
           </button>
           <button
             type="button"
-            disabled={saving}
+            disabled={saving || testing}
             onClick={onTestConnection}
             className={btnSecondaryCls}
           >
-            测试连接并获取媒体库
+            {testing ? '测试中...' : '测试连接并获取媒体库'}
           </button>
           <button type="button" disabled={saving} onClick={onSave} className={btnPrimaryCls}>
             {saving ? '保存中...' : '保存'}

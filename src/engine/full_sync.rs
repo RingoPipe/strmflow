@@ -5,11 +5,14 @@ use super::locks::{lock_mutex_cancellable, lock_mutex_owned_cancellable, sleep_c
 use super::overlay::StagedTreeOverlay;
 use super::pool::ResolvedReadPool;
 use super::tree_pull::TreeRebuildOutcome;
-use super::{ApprovalBatchInFlightError, SyncCoordinator};
+use super::{
+    ActiveJobGuard, ApprovalBatchInFlightError, ApprovalBatchNotFoundError, SyncCoordinator,
+};
 use crate::job_control::JobControl;
 use crate::metadata::*;
 use crate::metadata_transfer::{
-    MetaDownloadItem, MetaDownloadOptions, MetaReadPool, MetaUploadItem, MetadataTransferPipeline,
+    CancelOnDrop, MetaDownloadItem, MetaDownloadOptions, MetaReadPool, MetaUploadItem,
+    MetadataTransferPipeline,
 };
 use crate::models::*;
 use crate::strm::*;
@@ -41,24 +44,94 @@ pub(super) struct StageCloudMetaItemReq<'a> {
     pub(super) rel_path: &'a str,
     pub(super) strm_root: &'a Path,
     pub(super) upload_exts: &'a HashSet<String>,
+    pub(super) planned_delete_files: &'a [PathBuf],
+    pub(super) planned_delete_folders: &'a [PathBuf],
+    pub(super) planned_delete_strms: &'a [PathBuf],
     pub(super) dry_run: bool,
 }
 
-struct StageDirGuard {
+fn remove_stage_dir_with_retry(dir: &Path) {
+    // On Unix (ENOTEMPTY) or Windows (ERROR_SHARING_VIOLATION), aborted child tasks
+    // may still be closing or unlinking files in spawn_blocking. Retry briefly off
+    // the Tokio worker thread until handles are released.
+    for attempt in 0..10u32 {
+        match std::fs::remove_dir_all(dir) {
+            Ok(()) => return,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return,
+            Err(_) if attempt < 9 => {
+                let delay_ms = (5u64 << attempt.min(5)).min(50);
+                std::thread::sleep(std::time::Duration::from_millis(delay_ms));
+            }
+            Err(e) => {
+                tracing::warn!(
+                    path = %dir.display(),
+                    error = %e,
+                    "Failed to remove metadata staging directory after retries"
+                );
+                return;
+            }
+        }
+    }
+}
+
+pub(super) struct StagedMetaDownloadBatch {
+    stage_guard: Option<StageDirGuard>,
+    orig_len: usize,
+    ready_moves: Vec<(usize, PathBuf, PathBuf, String, DownstreamChangeEvent)>,
+    pub(super) errors: Vec<String>,
+    pub(super) was_cancelled: bool,
+}
+
+impl StagedMetaDownloadBatch {
+    pub(super) async fn cleanup_async(&mut self) {
+        if let Some(mut guard) = self.stage_guard.take() {
+            guard.cleanup_async().await;
+        }
+    }
+}
+
+fn is_doomed_by_paired_strm_gc(
+    dst: &Path,
+    planned_delete_strms: &[PathBuf],
+    protect_subs: bool,
+) -> bool {
+    if planned_delete_strms.is_empty() {
+        return false;
+    }
+    let (Some(dst_parent), Some(dst_fname)) =
+        (dst.parent(), dst.file_name().and_then(|name| name.to_str()))
+    else {
+        return false;
+    };
+    if protect_subs && is_subtitle_file(dst_fname) {
+        return false;
+    }
+    planned_delete_strms.iter().any(|strm_path| {
+        let Some(strm_parent) = strm_path.parent() else {
+            return false;
+        };
+        if !crate::path_utils::path_eq(dst_parent, strm_parent) {
+            return false;
+        }
+        strm_path
+            .file_stem()
+            .and_then(|stem| stem.to_str())
+            .is_some_and(|stem| is_paired_to_stem(dst_fname, stem))
+    })
+}
+
+pub(super) struct StageDirGuard {
     dir: Option<PathBuf>,
 }
 
 impl StageDirGuard {
-    fn new(dir: PathBuf) -> Self {
+    pub(super) fn new(dir: PathBuf) -> Self {
         Self { dir: Some(dir) }
     }
 
     async fn cleanup_async(&mut self) {
         if let Some(dir) = self.dir.take() {
-            let _ = tokio::task::spawn_blocking(move || {
-                let _ = std::fs::remove_dir_all(&dir);
-            })
-            .await;
+            let _ = tokio::task::spawn_blocking(move || remove_stage_dir_with_retry(&dir)).await;
         }
     }
 }
@@ -66,19 +139,26 @@ impl StageDirGuard {
 impl Drop for StageDirGuard {
     fn drop(&mut self) {
         if let Some(dir) = self.dir.take() {
-            let _ = std::fs::remove_dir_all(&dir);
+            if let Ok(handle) = tokio::runtime::Handle::try_current() {
+                handle.spawn_blocking(move || remove_stage_dir_with_retry(&dir));
+            } else {
+                remove_stage_dir_with_retry(&dir);
+            }
         }
     }
 }
 
-fn move_staged_file(src: &Path, dst: &Path) -> Result<()> {
+fn move_staged_file(src: &Path, dst: &Path, ctrl: Option<&JobControl>) -> Result<()> {
+    if ctrl.is_some_and(JobControl::is_cancelled) {
+        bail!("任务已取消");
+    }
     if let Some(parent) = dst.parent() {
         std::fs::create_dir_all(parent)?;
     }
     match std::fs::rename(src, dst) {
         Ok(()) => Ok(()),
         Err(_) => {
-            crate::metadata_transfer::atomic_copy_file(src, dst)?;
+            crate::metadata_transfer::atomic_copy_file(src, dst, ctrl)?;
             let _ = std::fs::remove_file(src);
             Ok(())
         }
@@ -1049,21 +1129,20 @@ impl SyncCoordinator {
     }
 
     /// Downloads metadata files into a per-run same-filesystem staging directory outside
-    /// `strm_dir_locks`, then briefly re-acquires `strm_dir_locks` (when `req.lock_roots` is
-    /// provided) to atomically rename staged files into their final target paths and removes the
-    /// staging directory on completion, error, or cancellation.
-    pub(super) async fn run_staged_meta_downloads(
+    /// `strm_dir_locks` without mutating any final target paths on disk.
+    pub(super) async fn download_meta_to_stage(
         &self,
         pending_meta_dls: Vec<PendingMetaDl>,
         req: StagedMetaDownloadReq<'_>,
-    ) -> MetaDownloadBatchOutcome {
+    ) -> StagedMetaDownloadBatch {
         let orig_len = pending_meta_dls.len();
         if orig_len == 0 {
-            return MetaDownloadBatchOutcome {
-                was_cancelled: false,
-                downloaded: 0,
-                events: Vec::new(),
+            return StagedMetaDownloadBatch {
+                stage_guard: None,
+                orig_len: 0,
+                ready_moves: Vec::new(),
                 errors: Vec::new(),
+                was_cancelled: false,
             };
         }
 
@@ -1081,14 +1160,22 @@ impl SyncCoordinator {
             Uuid::new_v4().simple()
         ));
         if let Err(e) = tokio::fs::create_dir_all(&stage_dir).await {
-            return MetaDownloadBatchOutcome {
-                was_cancelled: false,
-                downloaded: 0,
-                events: vec![None; orig_len],
+            return StagedMetaDownloadBatch {
+                stage_guard: None,
+                orig_len,
+                ready_moves: Vec::new(),
                 errors: vec![format!("创建元数据暂存目录失败: {}", e)],
+                was_cancelled: false,
             };
         }
-        let mut stage_guard = StageDirGuard::new(stage_dir.clone());
+        let stage_guard = StageDirGuard::new(stage_dir.clone());
+        let stage_ctrl = Arc::new(JobControl::new());
+        if let Some(parent) = req.task_ctrl {
+            parent.link_child(&stage_ctrl);
+        }
+        // Declare stage_cancel_guard after stage_guard so early drop cancels
+        // stage_ctrl before StageDirGuard::drop runs.
+        let mut stage_cancel_guard = CancelOnDrop::new(Arc::clone(&stage_ctrl));
 
         let mut seen_dsts: HashSet<PathBuf> = HashSet::with_capacity(orig_len);
         let mut staged_items: Vec<PendingMetaDl> = Vec::with_capacity(orig_len);
@@ -1113,7 +1200,7 @@ impl SyncCoordinator {
                 req.num_threads,
                 req.meta_download_cap,
                 req.job_id,
-                req.task_ctrl,
+                Some(&stage_ctrl),
             )
             .await;
 
@@ -1131,63 +1218,86 @@ impl SyncCoordinator {
             }
         }
 
-        let mut final_events: Vec<Option<DownstreamChangeEvent>> = vec![None; orig_len];
+        stage_cancel_guard.disarm();
+
+        StagedMetaDownloadBatch {
+            stage_guard: Some(stage_guard),
+            orig_len,
+            ready_moves,
+            errors: dl_outcome.errors,
+            was_cancelled: dl_outcome.was_cancelled,
+        }
+    }
+
+    /// Moves previously staged metadata files into their final target paths and cleans up the
+    /// staging directory. Caller should hold `strm_dir_locks` when applicable.
+    pub(super) async fn commit_staged_meta_downloads(
+        mut batch: StagedMetaDownloadBatch,
+        ctrl: Option<&JobControl>,
+    ) -> MetaDownloadBatchOutcome {
+        let mut final_events: Vec<Option<DownstreamChangeEvent>> = vec![None; batch.orig_len];
         let mut moved_count = 0usize;
-        let mut errors = dl_outcome.errors;
-        let mut was_cancelled = dl_outcome.was_cancelled;
+        let mut errors = std::mem::take(&mut batch.errors);
+        let mut was_cancelled = batch.was_cancelled;
+        let ready_moves = std::mem::take(&mut batch.ready_moves);
+
+        // Declare cancel_guard after `batch` so dropping this future cancels in-flight
+        // cross-device fallback copies before `batch`'s StageDirGuard::drop runs.
+        let (move_ctrl, mut cancel_guard) = match ctrl {
+            Some(parent) => {
+                let child = Arc::new(JobControl::new());
+                parent.link_child(&child);
+                let guard = CancelOnDrop::new(Arc::clone(&child));
+                (Some(child), Some(guard))
+            }
+            None => (None, None),
+        };
 
         if !ready_moves.is_empty() {
-            let cancel_ctrl = req.task_ctrl.map(|c| c.as_ref());
-            if cancel_ctrl.map(|c| c.is_cancelled()).unwrap_or(false) {
-                was_cancelled = true;
-            } else {
-                let reacquire_res = match req.lock_roots {
-                    Some(roots) if !roots.is_empty() => self
-                        .lock_for_strm_dirs_cancellable(roots, cancel_ctrl)
-                        .await
-                        .map(Some),
-                    _ => Ok(None),
-                };
-                match reacquire_res {
-                    Ok(_fs_guard) => {
-                        let move_results = tokio::task::spawn_blocking(move || {
-                            ready_moves
-                                .into_iter()
-                                .map(|(orig_idx, staged_path, final_dst, rel_path, mut ev)| {
-                                    let res = move_staged_file(&staged_path, &final_dst);
-                                    ev.local_path = final_dst.to_string_lossy().to_string();
-                                    (orig_idx, rel_path, ev, res)
-                                })
-                                .collect::<Vec<_>>()
-                        })
-                        .await;
-                        match move_results {
-                            Ok(results) => {
-                                for (orig_idx, rel_path, ev, res) in results {
-                                    match res {
-                                        Ok(()) => {
-                                            moved_count += 1;
-                                            final_events[orig_idx] = Some(ev);
-                                        }
-                                        Err(e) => {
-                                            errors.push(format!("{}: {}", rel_path, e));
-                                        }
-                                    }
-                                }
+            let move_ctrl_blocking = move_ctrl.clone();
+            let move_results = tokio::task::spawn_blocking(move || {
+                ready_moves
+                    .into_iter()
+                    .map(|(orig_idx, staged_path, final_dst, rel_path, mut ev)| {
+                        let res = move_staged_file(
+                            &staged_path,
+                            &final_dst,
+                            move_ctrl_blocking.as_deref(),
+                        );
+                        ev.local_path = final_dst.to_string_lossy().to_string();
+                        (orig_idx, rel_path, ev, res)
+                    })
+                    .collect::<Vec<_>>()
+            })
+            .await;
+            match move_results {
+                Ok(results) => {
+                    for (orig_idx, rel_path, ev, res) in results {
+                        match res {
+                            Ok(()) => {
+                                moved_count += 1;
+                                final_events[orig_idx] = Some(ev);
                             }
                             Err(e) => {
-                                errors.push(format!("元数据暂存落盘任务异常: {}", e));
+                                if move_ctrl.as_ref().is_some_and(|c| c.is_cancelled()) {
+                                    was_cancelled = true;
+                                } else {
+                                    errors.push(format!("{}: {}", rel_path, e));
+                                }
                             }
                         }
                     }
-                    Err(_) => {
-                        was_cancelled = true;
-                    }
+                }
+                Err(e) => {
+                    errors.push(format!("元数据暂存落盘任务异常: {}", e));
                 }
             }
         }
 
-        stage_guard.cleanup_async().await;
+        if let Some(guard) = cancel_guard.as_mut() {
+            guard.disarm();
+        }
+        batch.cleanup_async().await;
 
         MetaDownloadBatchOutcome {
             was_cancelled,
@@ -1197,16 +1307,95 @@ impl SyncCoordinator {
         }
     }
 
-    pub(super) async fn enqueue_oversized_meta_approval_if_needed(
+    /// Downloads metadata files into a per-run same-filesystem staging directory outside
+    /// `strm_dir_locks`, then briefly re-acquires `strm_dir_locks` (when `req.lock_roots` is
+    /// provided) to atomically rename staged files into their final target paths and removes the
+    /// staging directory on completion, error, or cancellation.
+    pub(super) async fn run_staged_meta_downloads(
+        &self,
+        pending_meta_dls: Vec<PendingMetaDl>,
+        req: StagedMetaDownloadReq<'_>,
+    ) -> MetaDownloadBatchOutcome {
+        if pending_meta_dls.is_empty() {
+            return MetaDownloadBatchOutcome {
+                was_cancelled: false,
+                downloaded: 0,
+                events: Vec::new(),
+                errors: Vec::new(),
+            };
+        }
+
+        let lock_roots = req.lock_roots;
+        let stage_ctrl = Arc::new(JobControl::new());
+        if let Some(parent) = req.task_ctrl {
+            parent.link_child(&stage_ctrl);
+        }
+        let stage_req = StagedMetaDownloadReq {
+            task_ctrl: Some(&stage_ctrl),
+            ..req
+        };
+        let mut batch = self
+            .download_meta_to_stage(pending_meta_dls, stage_req)
+            .await;
+
+        if batch.ready_moves.is_empty() {
+            let orig_len = batch.orig_len;
+            let errors = std::mem::take(&mut batch.errors);
+            let was_cancelled = batch.was_cancelled;
+            batch.cleanup_async().await;
+            return MetaDownloadBatchOutcome {
+                was_cancelled,
+                downloaded: 0,
+                events: vec![None; orig_len],
+                errors,
+            };
+        }
+
+        if stage_ctrl.is_cancelled() {
+            let orig_len = batch.orig_len;
+            let errors = std::mem::take(&mut batch.errors);
+            batch.cleanup_async().await;
+            return MetaDownloadBatchOutcome {
+                was_cancelled: true,
+                downloaded: 0,
+                events: vec![None; orig_len],
+                errors,
+            };
+        }
+
+        let reacquire_res = match lock_roots {
+            Some(roots) if !roots.is_empty() => self
+                .lock_for_strm_dirs_cancellable(roots, Some(stage_ctrl.as_ref()))
+                .await
+                .map(Some),
+            _ => Ok(None),
+        };
+        match reacquire_res {
+            Ok(_fs_guard) => {
+                Self::commit_staged_meta_downloads(batch, Some(stage_ctrl.as_ref())).await
+            }
+            Err(_) => {
+                let orig_len = batch.orig_len;
+                let errors = std::mem::take(&mut batch.errors);
+                batch.cleanup_async().await;
+                MetaDownloadBatchOutcome {
+                    was_cancelled: true,
+                    downloaded: 0,
+                    events: vec![None; orig_len],
+                    errors,
+                }
+            }
+        }
+    }
+
+    pub(super) async fn build_oversized_meta_approval_batch(
         &self,
         task: &SyncTask,
         items: Vec<PendingOversizedMetaItem>,
         dry_run: bool,
-        drive_lock_held: bool,
-        task_ctrl: Option<&Arc<JobControl>>,
-    ) -> Result<Option<String>> {
+    ) -> Option<PendingApprovalBatch> {
         if dry_run || !task.oversized_meta_approval_enabled || items.is_empty() {
-            return Ok(None);
+            return None;
         }
         let ignored = self
             .db
@@ -1218,7 +1407,7 @@ impl SyncCoordinator {
             .filter(|item| ignored.get(&item.item_key).copied() != Some(item.file_size))
             .collect();
         if filtered.is_empty() {
-            return Ok(None);
+            return None;
         }
         filtered.sort_by(|a, b| {
             b.file_size
@@ -1231,17 +1420,34 @@ impl SyncCoordinator {
             .first()
             .map(|i| i.limit_mb)
             .unwrap_or(task.max_meta_size_mb);
-        let batch = PendingApprovalBatch {
+        Some(PendingApprovalBatch {
             id: Uuid::new_v4().to_string(),
             kind: ApprovalBatchKind::OversizedMeta,
             task_id: task.id.clone(),
             task_name: task.name.clone(),
             created_at: Utc::now(),
             reason: format_oversized_meta_reason(filtered.len(), total_bytes, limit_mb),
+            breaker_meta: None,
             delete_strm_paths: Vec::new(),
             delete_folder_paths: Vec::new(),
             delete_meta_paths: Vec::new(),
             oversized_meta_items: filtered,
+        })
+    }
+
+    pub(super) async fn enqueue_oversized_meta_approval_if_needed(
+        &self,
+        task: &SyncTask,
+        items: Vec<PendingOversizedMetaItem>,
+        dry_run: bool,
+        drive_lock_held: bool,
+        task_ctrl: Option<&Arc<JobControl>>,
+    ) -> Result<Option<String>> {
+        let Some(batch) = self
+            .build_oversized_meta_approval_batch(task, items, dry_run)
+            .await
+        else {
+            return Ok(None);
         };
         if !task.drive_id.is_empty() && !drive_lock_held {
             let lock = self.lock_for_drive(&task.drive_id);
@@ -1277,19 +1483,49 @@ impl SyncCoordinator {
         let cloud_mtime = node.modified_time;
         let ext = file_ext_lower(&node.name);
         let can_upload = upload_exts.contains(&ext) && !is_stream_tech_cache(&node.name);
+        let planned_delete_files = req.planned_delete_files.to_vec();
+        let planned_delete_folders = req.planned_delete_folders.to_vec();
+        let planned_delete_strms = req.planned_delete_strms.to_vec();
         let (dst, dec) =
             match tokio::task::spawn_blocking(move || -> Result<(PathBuf, AliveMetaDecision)> {
                 let dst = Self::join_rel(&strm_root_owned, &rel_path_owned)?;
-                let dec = evaluate_cloud_alive_metadata(
-                    &task_owned,
-                    CloudAliveMetaInput {
-                        local_path: &dst,
-                        cloud_size: expected_size,
-                        cloud_md5: &expected_md5,
-                        cloud_mtime,
-                        allowed_for_upload: can_upload,
-                    },
-                );
+                let doomed = planned_delete_files
+                    .iter()
+                    .any(|d| crate::path_utils::path_eq(&dst, d))
+                    || planned_delete_folders
+                        .iter()
+                        .any(|f| crate::path_utils::path_eq_or_starts_with(&dst, f))
+                    || (task_owned.enable_paired_orphan_gc
+                        && is_doomed_by_paired_strm_gc(
+                            &dst,
+                            &planned_delete_strms,
+                            task_owned.protect_subtitles_on_delete,
+                        ));
+                let dec = if doomed {
+                    evaluate_alive_metadata(
+                        &task_owned,
+                        AliveMetaInput {
+                            cloud_exists: true,
+                            local_exists: false,
+                            same_content: false,
+                            cloud_mtime,
+                            local_mtime: 0,
+                            cloud_explicitly_deleted_event: false,
+                            allowed_for_upload: can_upload,
+                        },
+                    )
+                } else {
+                    evaluate_cloud_alive_metadata(
+                        &task_owned,
+                        CloudAliveMetaInput {
+                            local_path: &dst,
+                            cloud_size: expected_size,
+                            cloud_md5: &expected_md5,
+                            cloud_mtime,
+                            allowed_for_upload: can_upload,
+                        },
+                    )
+                };
                 Ok((dst, dec))
             })
             .await
@@ -1326,7 +1562,7 @@ impl SyncCoordinator {
                                 limit_mb: task.max_meta_size_mb,
                             });
                         }
-                        if stats.sample_actions.len() < 40 {
+                        if stats.sample_actions.len() < super::MAX_SAMPLE_ACTIONS {
                             let size_mb = node.size as f64 / (1024.0 * 1024.0);
                             stats.sample_actions.push(format!(
                                 "[跳过超大元数据] {} ({:.1} MB > {} MB)",
@@ -1362,7 +1598,7 @@ impl SyncCoordinator {
                 }
                 if dry_run {
                     stats.meta_downloaded += 1;
-                    if stats.sample_actions.len() < 40 {
+                    if stats.sample_actions.len() < super::MAX_SAMPLE_ACTIONS {
                         stats.sample_actions.push(format!("[+元数据] {}", rel_path));
                     }
                     return None;
@@ -1400,6 +1636,96 @@ impl SyncCoordinator {
         }
     }
 
+    /// Claims a pending approval batch and spawns its execution in a tracked background job,
+    /// returning the `job_id` immediately to avoid HTTP reverse-proxy timeouts.
+    pub async fn spawn_approve_pending_batch_with_selection(
+        &self,
+        batch_id: &str,
+        selected_keys: Option<Vec<String>>,
+    ) -> Result<TaskRunStartResponse> {
+        if self.is_shutting_down() {
+            bail!("服务正在关闭，无法启动审批任务");
+        }
+        let claim_guard = self
+            .try_claim_pending_approval(batch_id)
+            .ok_or_else(|| ApprovalBatchInFlightError::new(batch_id))?;
+        let batch = self
+            .db
+            .get_pending_approval(batch_id)
+            .await?
+            .ok_or_else(|| ApprovalBatchNotFoundError::new(batch_id))?;
+
+        let (action_label, initial_phase) = match batch.kind {
+            ApprovalBatchKind::OversizedMeta => {
+                self.db
+                    .get_task(&batch.task_id)
+                    .await?
+                    .ok_or_else(|| anyhow!("关联同步任务 '{}' 不存在", batch.task_id))?;
+                ("放行拉取超大元数据", "正在准备流式下载...")
+            }
+            ApprovalBatchKind::DeleteCircuitBreaker => ("放行挂起删除批次", "正在等待目录锁..."),
+        };
+
+        let job_guard = self.begin_job(
+            "approval_execute",
+            &batch.task_id,
+            &batch.task_name,
+            action_label,
+            initial_phase,
+        );
+        let job_id = job_guard.id().to_string();
+        let task_name = batch.task_name.clone();
+        let coord = self.clone();
+        let t0 = Instant::now();
+
+        let spawned = self.spawn_background_task(async move {
+            let _claim_guard = claim_guard;
+            let batch_kind = batch.kind;
+            let batch_task_name = batch.task_name.clone();
+            let res = match batch_kind {
+                ApprovalBatchKind::OversizedMeta => {
+                    coord
+                        .execute_oversized_meta_approval_batch_with_job(
+                            batch,
+                            selected_keys,
+                            t0,
+                            job_guard,
+                        )
+                        .await
+                }
+                ApprovalBatchKind::DeleteCircuitBreaker => {
+                    coord
+                        .execute_delete_approval_batch_with_job(batch, t0, job_guard)
+                        .await
+                }
+            };
+            if let Err(err) = res {
+                let scope = match batch_kind {
+                    ApprovalBatchKind::OversizedMeta => "OversizedMetaGuard",
+                    ApprovalBatchKind::DeleteCircuitBreaker => "DeleteGuard",
+                };
+                coord.emit_log(
+                    "ERROR",
+                    scope,
+                    format!("后台执行任务 '{}' 的审批批次失败: {}", batch_task_name, err),
+                );
+            }
+        });
+
+        if !spawned {
+            bail!("服务正在关闭，无法启动审批任务");
+        }
+
+        Ok(TaskRunStartResponse {
+            started: true,
+            job_id,
+            message: format!(
+                "已启动「{}」后台{}，可在顶部进度条查看实时进度或随时停止",
+                task_name, action_label
+            ),
+        })
+    }
+
     pub async fn approve_pending_batch(&self, batch_id: &str) -> Result<SyncExecutionStats> {
         self.approve_pending_batch_with_selection(batch_id, None)
             .await
@@ -1427,7 +1753,6 @@ impl SyncCoordinator {
                 .execute_oversized_meta_approval_batch(batch, selected_keys, t0)
                 .await;
         }
-        let task = self.db.get_task(&batch.task_id).await?;
         let job_guard = self.begin_job(
             "approval_execute",
             &batch.task_id,
@@ -1435,6 +1760,18 @@ impl SyncCoordinator {
             "放行挂起删除批次",
             "正在等待目录锁...",
         );
+        self.execute_delete_approval_batch_with_job(batch, t0, job_guard)
+            .await
+    }
+
+    async fn execute_delete_approval_batch_with_job(
+        &self,
+        batch: PendingApprovalBatch,
+        t0: Instant,
+        job_guard: ActiveJobGuard,
+    ) -> Result<SyncExecutionStats> {
+        let batch_id = batch.id.as_str();
+        let task = self.db.get_task(&batch.task_id).await?;
         let job_id = job_guard.id().to_string();
         let job_ctrl = job_guard.control();
         let strm_root = task
@@ -1573,7 +1910,7 @@ impl SyncCoordinator {
                         if (r.deleted_strm_count > 0
                             || r.deleted_meta_count > 0
                             || r.used_direct_fastpath)
-                            && sample_actions.len() < 40
+                            && sample_actions.len() < super::MAX_SAMPLE_ACTIONS
                         {
                             sample_actions.push(format!(
                                 "[-目录] {} (-{} STRM{})",
@@ -1602,7 +1939,7 @@ impl SyncCoordinator {
                             )
                         })?;
                         strm_deleted += 1;
-                        if sample_actions.len() < 40 {
+                        if sample_actions.len() < super::MAX_SAMPLE_ACTIONS {
                             sample_actions.push(format!("[-STRM] {}", rel_label(&sp)));
                         }
                         if let Some(root) = matching_root(&sp) {
@@ -1624,7 +1961,7 @@ impl SyncCoordinator {
                         ) {
                             meta_deleted_or_gc += gc.len();
                             for g in &gc {
-                                if sample_actions.len() >= 40 {
+                                if sample_actions.len() >= super::MAX_SAMPLE_ACTIONS {
                                     break;
                                 }
                                 sample_actions.push(format!("[-元数据] {}", rel_label(g)));
@@ -1658,7 +1995,7 @@ impl SyncCoordinator {
                         )
                     })?;
                     meta_deleted_or_gc += 1;
-                    if sample_actions.len() < 40 {
+                    if sample_actions.len() < super::MAX_SAMPLE_ACTIONS {
                         sample_actions.push(format!("[-元数据] {}", rel_label(&mp)));
                     }
                 }
@@ -1708,11 +2045,6 @@ impl SyncCoordinator {
         selected_keys: Option<Vec<String>>,
         t0: Instant,
     ) -> Result<SyncExecutionStats> {
-        let task = self
-            .db
-            .get_task(&batch.task_id)
-            .await?
-            .ok_or_else(|| anyhow!("关联同步任务 '{}' 不存在", batch.task_id))?;
         let job_guard = self.begin_job(
             "approval_execute",
             &batch.task_id,
@@ -1720,6 +2052,22 @@ impl SyncCoordinator {
             "放行拉取超大元数据",
             "正在准备流式下载...",
         );
+        self.execute_oversized_meta_approval_batch_with_job(batch, selected_keys, t0, job_guard)
+            .await
+    }
+
+    async fn execute_oversized_meta_approval_batch_with_job(
+        &self,
+        batch: PendingApprovalBatch,
+        selected_keys: Option<Vec<String>>,
+        t0: Instant,
+        job_guard: ActiveJobGuard,
+    ) -> Result<SyncExecutionStats> {
+        let task = self
+            .db
+            .get_task(&batch.task_id)
+            .await?
+            .ok_or_else(|| anyhow!("关联同步任务 '{}' 不存在", batch.task_id))?;
         let job_id = job_guard.id().to_string();
         let job_ctrl = job_guard.control();
 
@@ -1824,8 +2172,8 @@ impl SyncCoordinator {
             } else {
                 Some(task_strm_roots.as_slice())
             };
-            let dl_outcome = self
-                .run_staged_meta_downloads(
+            let dl_outcome = {
+                let dl_fut = self.run_staged_meta_downloads(
                     pending_dls,
                     StagedMetaDownloadReq {
                         stage_parent: &base_strm_root,
@@ -1837,8 +2185,14 @@ impl SyncCoordinator {
                         job_id: Some(&job_id),
                         task_ctrl: Some(&job_ctrl),
                     },
-                )
-                .await;
+                );
+                // Declare cancel_guard after dl_fut so dropping this future cancels
+                // job_ctrl before dl_fut's StageDirGuard::drop runs.
+                let mut cancel_guard = CancelOnDrop::new(Arc::clone(&job_ctrl));
+                let outcome = dl_fut.await;
+                cancel_guard.disarm();
+                outcome
+            };
             if dl_outcome.was_cancelled {
                 bail!("任务已取消");
             }

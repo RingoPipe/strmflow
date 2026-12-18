@@ -3,6 +3,7 @@ import { CheckCircle2, FileCode2, FileText, Image as ImageIcon, Loader2, Save } 
 import type { FmEntry, FmPreviewResp } from '../../../types';
 import { fileManagerApi } from '../../../api/filemanager';
 import {
+  AlertBanner,
   Modal,
   SkeletonTextBlock,
   btnPrimaryCls,
@@ -37,11 +38,13 @@ export function PreviewEditModal({
   const [saving, setSaving] = useState(false);
   const savingRef = useRef(false);
   const [err, setErr] = useState('');
+  const [saveErr, setSaveErr] = useState('');
 
   useEffect(() => {
     let cancelled = false;
     setLoading(true);
     setErr('');
+    setSaveErr('');
     fileManagerApi
       .fmPreview({ medium, drive_id: driveId, item_id: item.id })
       .then((res) => {
@@ -66,6 +69,7 @@ export function PreviewEditModal({
   const handleSave = async () => {
     if (!data?.editable || readOnly || savingRef.current) return;
     savingRef.current = true;
+    setSaveErr('');
     setSaving(true);
     try {
       await fileManagerApi.fmSaveContent({
@@ -78,7 +82,9 @@ export function PreviewEditModal({
       onSaved();
       onClose();
     } catch (e: unknown) {
-      notify('error', getErrorMessage(e, '保存失败'));
+      const msg = getErrorMessage(e, '保存失败');
+      setSaveErr(msg);
+      notify('error', msg);
     } finally {
       savingRef.current = false;
       setSaving(false);
@@ -92,6 +98,7 @@ export function PreviewEditModal({
       widthCls="max-w-3xl"
       dirty={canSave}
       busy={saving}
+      error={saveErr || undefined}
       onClose={onClose}
       footer={({ requestClose }) => (
         <div className="flex w-full items-center justify-between gap-2">
@@ -133,9 +140,9 @@ export function PreviewEditModal({
           className="p-4 space-y-2.5 min-h-[220px]"
         />
       ) : err ? (
-        <div className="rounded-md border border-border-danger bg-surface-danger p-4 text-xs text-ink-danger">
+        <AlertBanner variant="danger" className="p-4">
           {err}
-        </div>
+        </AlertBanner>
       ) : data?.preview_kind === 'image' ? (
         <div className="flex flex-col items-center gap-3">
           <div className="w-full rounded-lg border border-slate-200 dark:border-zinc-800 bg-slate-100/70 dark:bg-surface-canvas/60 p-3 flex items-center justify-center min-h-[260px]">
@@ -178,7 +185,10 @@ export function PreviewEditModal({
             aria-label={`文件内容：${item.name}`}
             value={content}
             readOnly={!data.editable || readOnly}
-            onChange={(e) => setContent(e.target.value)}
+            onChange={(e) => {
+              setContent(e.target.value);
+              if (saveErr) setSaveErr('');
+            }}
             rows={data.ext === '.strm' ? 6 : 16}
             spellCheck={false}
             className={`${textareaCls} font-mono text-xs leading-relaxed`}

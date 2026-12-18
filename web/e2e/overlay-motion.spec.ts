@@ -18,7 +18,7 @@ test.describe('Overlay centering and motion normalization', () => {
     const viewEnterCount = await page.locator('#main-content .animate-view-enter').count();
     expect(viewEnterCount).toBe(1);
 
-    await page.getByRole('button', { name: '打开命令面板' }).click();
+    await page.getByRole('button', { name: '跳转或执行命令...' }).click();
     const dialog = page.getByRole('dialog');
     await expect(dialog).toBeVisible();
 
@@ -122,7 +122,7 @@ test.describe('Overlay centering and motion normalization', () => {
     await expect(menu).toBeVisible();
 
     const items = menu.getByRole('menuitemradio');
-    await expect(items).toHaveCount(4);
+    await expect(items).toHaveCount(5);
     await expect(items.first()).toBeFocused();
 
     await page.keyboard.press('ArrowDown');

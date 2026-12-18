@@ -24,11 +24,16 @@ function renderTab(overrides: Partial<React.ComponentProps<typeof ServiceAccount
 }
 
 describe('ServiceAccountImportTab', () => {
-  it('renders defaults, disables submit when JSON is empty, and disables existing pool mode without pools', () => {
+  it('renders defaults, validates empty JSON inline on submit, and disables existing pool mode without pools', async () => {
+    const user = userEvent.setup();
     renderTab({ pools: [] });
 
     expect(screen.getByText('批量导入 Google Service Account (SA) JSON')).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: /校验私钥并批量导入/ })).toBeDisabled();
+    const submitBtn = screen.getByRole('button', { name: /校验私钥并批量导入/ });
+    expect(submitBtn).toBeEnabled();
+
+    await user.click(submitBtn);
+    expect(screen.getByRole('alert')).toHaveTextContent('请先选择 SA JSON 文件或粘贴 JSON 内容');
 
     const radios = screen.getAllByRole('radio');
     expect(radios[0]).toBeChecked(); // new

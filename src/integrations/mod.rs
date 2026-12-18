@@ -19,7 +19,9 @@ mod tests;
 
 #[allow(unused_imports)]
 pub use crate::path_utils::{is_strict_descendant_path, norm_slash_path, parent_slash_path};
-pub(crate) use emby::{parse_emby_media_card_from_payload, select_emby_public_link_for_webhook};
+pub(crate) use emby::{
+    parse_emby_media_card_from_payload_with_mp, select_emby_public_link_for_webhook,
+};
 pub use emby::{EmbyCoverFetchOptions, EmbyLibraryBrief, EmbyManualRefreshOptions, EmbyTestResult};
 #[allow(unused_imports)]
 pub use events::{optimize_deep_refresh_paths, optimize_downstream_events};
@@ -55,6 +57,43 @@ use std::sync::Arc;
 use std::time::Duration;
 use wechat::{CachedWeChatToken, WeChatTokenKey};
 
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct DispatchReport {
+    pub logs: Vec<String>,
+    pub succeeded: usize,
+    pub failed: Vec<String>,
+}
+
+impl DispatchReport {
+    pub fn record_success(&mut self, msg: String) {
+        self.succeeded += 1;
+        self.logs.push(msg);
+    }
+
+    pub fn record_failure(&mut self, msg: String) {
+        self.failed.push(msg.clone());
+        self.logs.push(msg);
+    }
+
+    pub fn merge(&mut self, other: Self) {
+        self.succeeded += other.succeeded;
+        self.logs.extend(other.logs);
+        self.failed.extend(other.failed);
+    }
+
+    pub fn has_failures(&self) -> bool {
+        !self.failed.is_empty()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.logs.is_empty()
+    }
+
+    pub fn into_logs(self) -> Vec<String> {
+        self.logs
+    }
+}
+
 #[derive(Clone)]
 pub struct IntegrationDispatcher {
     pub lan_client: Client,
@@ -83,7 +122,11 @@ pub struct IntegrationDispatcher {
     tmdb_api_base: Option<String>,
     #[cfg(test)]
     tmdb_image_base: Option<String>,
+    #[cfg(test)]
+    workflow_http_timeout: Option<Duration>,
 }
+
+const DEFAULT_WORKFLOW_HTTP_TIMEOUT: Duration = Duration::from_secs(30);
 
 impl IntegrationDispatcher {
     #[allow(dead_code)]
@@ -145,6 +188,8 @@ impl IntegrationDispatcher {
             tmdb_api_base: None,
             #[cfg(test)]
             tmdb_image_base: None,
+            #[cfg(test)]
+            workflow_http_timeout: None,
         })
     }
 
@@ -192,6 +237,8 @@ impl IntegrationDispatcher {
             tmdb_api_base: self.tmdb_api_base.clone(),
             #[cfg(test)]
             tmdb_image_base: self.tmdb_image_base.clone(),
+            #[cfg(test)]
+            workflow_http_timeout: self.workflow_http_timeout,
         }
     }
 
@@ -242,6 +289,12 @@ impl IntegrationDispatcher {
         self
     }
 
+    #[cfg(test)]
+    pub(super) fn with_workflow_http_timeout(mut self, timeout: Duration) -> Self {
+        self.workflow_http_timeout = Some(timeout);
+        self
+    }
+
     pub fn update_outbound_policy(&self, block_private_outbound: bool, allowlist: &[String]) {
         *self.outbound_policy.write() =
             OutboundPolicy::from_config_and_env(block_private_outbound, allowlist);
@@ -262,13 +315,28 @@ impl IntegrationDispatcher {
         headers: &[(&str, &str)],
         body: Option<String>,
     ) -> Result<(reqwest::StatusCode, String)> {
-        self.validate_outbound_url(url)?;
+        http::validate_target_url(self, http::IntegrationTarget::WorkflowHttp, url).inspect_err(
+            |e| {
+                tracing::warn!(
+                    method = %method,
+                    error = %e,
+                    "Workflow HTTP request blocked by outbound policy"
+                );
+            },
+        )?;
+        #[cfg(test)]
+        let req_timeout = self
+            .workflow_http_timeout
+            .unwrap_or(DEFAULT_WORKFLOW_HTTP_TIMEOUT);
+        #[cfg(not(test))]
+        let req_timeout = DEFAULT_WORKFLOW_HTTP_TIMEOUT;
         let mut req = match method {
             "GET" => self.lan_client.get(url),
             "PUT" => self.lan_client.put(url),
             "DELETE" => self.lan_client.delete(url),
             _ => self.lan_client.post(url),
-        };
+        }
+        .timeout(req_timeout);
         for &(k, v) in headers {
             req = req.header(k, v);
         }
@@ -277,9 +345,39 @@ impl IntegrationDispatcher {
                 req = req.header("Content-Type", "application/json").body(b);
             }
         }
-        let resp = req.send().await.map_err(|e| e.without_url())?;
+        let (resp, mut pending_metric) =
+            http::send_measured_deferred(http::IntegrationTarget::WorkflowHttp, req)
+                .await
+                .map_err(|e| {
+                    let sanitized = e.without_url();
+                    tracing::warn!(
+                        method = %method,
+                        error = %sanitized,
+                        "Workflow HTTP request failed"
+                    );
+                    sanitized
+                })?;
         let status = resp.status();
-        let text = resp.text().await.unwrap_or_default();
+        let text = match http::read_bounded_text(resp, http::MAX_WORKFLOW_RESPONSE_BYTES).await {
+            Ok(text) => {
+                if let Some(m) = pending_metric.take() {
+                    m.record(http::IntegrationOutcome::Success);
+                }
+                text
+            }
+            Err(e) => {
+                if let Some(m) = pending_metric.take() {
+                    m.record(http::classify_reqwest_error(&e));
+                }
+                tracing::warn!(
+                    method = %method,
+                    status = status.as_u16(),
+                    error = %e,
+                    "Workflow HTTP response body read failed"
+                );
+                return Err(e.into());
+            }
+        };
         Ok((status, text))
     }
 
@@ -344,6 +442,16 @@ impl IntegrationDispatcher {
         rclone::plan_rclone_refreshes(shared_regex, target, hints)
     }
 
+    pub async fn notify_rclone_report(
+        &self,
+        shared_regex: &[RegexMappingRule],
+        targets: &[RcloneTarget],
+        hints: &[RcloneRefreshHint],
+        force_sync_wait: bool,
+    ) -> DispatchReport {
+        rclone::notify_rclone_report(self, shared_regex, targets, hints, force_sync_wait).await
+    }
+
     pub async fn notify_rclone(
         &self,
         shared_regex: &[RegexMappingRule],
@@ -360,6 +468,13 @@ impl IntegrationDispatcher {
         full_refresh: bool,
     ) -> Result<String> {
         rclone::test_or_full_refresh_rclone(self, target, full_refresh).await
+    }
+
+    pub async fn full_refresh_rclone_targets_report(
+        &self,
+        targets: &[RcloneTarget],
+    ) -> DispatchReport {
+        rclone::full_refresh_rclone_targets_report(self, targets).await
     }
 
     pub async fn full_refresh_rclone_targets(&self, targets: &[RcloneTarget]) -> Vec<String> {
@@ -559,6 +674,25 @@ impl IntegrationDispatcher {
         events: &[DownstreamChangeEvent],
     ) -> String {
         notifications::format_tree_summary(title, stats, events)
+    }
+
+    pub async fn broadcast_notification_report(
+        &self,
+        cfg: &AppConfig,
+        proxy_client: &Client,
+        category: &str,
+        title: &str,
+        content: &str,
+    ) -> DispatchReport {
+        notifications::broadcast_notification_report(
+            self,
+            cfg,
+            proxy_client,
+            category,
+            title,
+            content,
+        )
+        .await
     }
 
     pub async fn broadcast_notification(

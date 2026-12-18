@@ -1,14 +1,16 @@
 import { ESLint } from 'eslint';
 import { describe, expect, it } from 'vitest';
 
-async function lintSnippet(code: string, filePath = 'src/components/SampleStatus.tsx') {
+async function lintSnippet(
+  code: string,
+  ruleId = 'strmflow-tokens/no-low-contrast-status-text',
+  filePath = 'src/components/SampleStatus.tsx'
+) {
   const eslint = new ESLint({
     overrideConfigFile: 'eslint.config.js',
   });
   const results = await eslint.lintText(code, { filePath });
-  return results[0]?.messages.filter(
-    (m) => m.ruleId === 'strmflow-tokens/no-low-contrast-status-text'
-  );
+  return results[0]?.messages.filter((m) => m.ruleId === ruleId);
 }
 
 describe('strmflow-tokens/no-low-contrast-status-text ESLint guardrail', () => {
@@ -57,6 +59,131 @@ describe('strmflow-tokens/no-low-contrast-status-text ESLint guardrail', () => {
       }
     `;
     const messages = await lintSnippet(code);
+    expect(messages).toHaveLength(0);
+  });
+});
+
+describe('strmflow-tokens/no-low-contrast-indicator-fill ESLint guardrail', () => {
+  const ruleId = 'strmflow-tokens/no-low-contrast-indicator-fill';
+
+  it('flags raw bg-emerald-500 and bg-amber-500 overrides on ProgressBar and CapsuleBar', async () => {
+    const code = `
+      import { ProgressBar, CapsuleBar } from './UiPrimitives';
+      export function SampleIndicators({ paused }: { paused: boolean }) {
+        return (
+          <div>
+            <ProgressBar
+              label="Sync"
+              value={50}
+              fillClassName={paused ? 'h-full bg-amber-500' : 'h-full bg-emerald-500'}
+              indeterminateClassName={\`h-full w-2/5 \${paused ? 'bg-amber-500/90' : 'bg-emerald-500/80'}\`}
+            />
+            <CapsuleBar
+              className="w-16 bg-emerald-500"
+              segments={[{ key: 'g', percent: 100, tone: 'good' }]}
+            />
+          </div>
+        );
+      }
+    `;
+    const messages = await lintSnippet(code, ruleId);
+    expect(messages).toHaveLength(5);
+    expect(messages.map((m) => m.message)).toEqual([
+      expect.stringContaining('bg-indicator-warn'),
+      expect.stringContaining('bg-indicator-good'),
+      expect.stringContaining('bg-indicator-warn'),
+      expect.stringContaining('bg-indicator-good'),
+      expect.stringContaining('bg-indicator-good'),
+    ]);
+  });
+
+  it('allows semantic tone props and bg-indicator-* tokens on ProgressBar and CapsuleBar', async () => {
+    const code = `
+      import { ProgressBar, CapsuleBar } from './UiPrimitives';
+      export function ValidIndicators({ paused }: { paused: boolean }) {
+        return (
+          <div>
+            <ProgressBar
+              label="Sync"
+              value={50}
+              tone={paused ? 'warn' : 'good'}
+              indeterminateClassName="h-full w-1/4 rounded-full bg-indicator-good animate-pulse"
+            />
+            <CapsuleBar
+              className="w-16"
+              segments={[{ key: 'g', percent: 100, tone: 'good' }]}
+            />
+            <span className="h-2 w-2 rounded-full bg-emerald-500" />
+          </div>
+        );
+      }
+    `;
+    const messages = await lintSnippet(code, ruleId);
+    expect(messages).toHaveLength(0);
+  });
+});
+
+describe('strmflow-tokens/no-menuitem-outline-none ESLint guardrail', () => {
+  const ruleId = 'strmflow-tokens/no-menuitem-outline-none';
+
+  it('flags outline-none and focus:outline-none on PopoverMenuItem, DropdownMenu.Item, DropdownMenu.SubTrigger, and role="menuitem"', async () => {
+    const code = `
+      import * as DropdownMenu from '@radix-ui/react-dropdown-menu';
+      import { PopoverMenuItem } from './ui/PopoverMenu';
+      export function BadMenu({ active }: { active: boolean }) {
+        return (
+          <DropdownMenu.Root>
+            <DropdownMenu.Content className="focus:outline-none">
+              <PopoverMenuItem className="flex outline-none">Action A</PopoverMenuItem>
+              <DropdownMenu.Item className={\`flex \${active ? 'focus:outline-none' : ''}\`}>
+                Action B
+              </DropdownMenu.Item>
+              <DropdownMenu.SubTrigger className="flex outline-none">More</DropdownMenu.SubTrigger>
+              <button type="button" role="menuitem" className="focus:outline-none">
+                Action C
+              </button>
+            </DropdownMenu.Content>
+          </DropdownMenu.Root>
+        );
+      }
+    `;
+    const messages = await lintSnippet(code, ruleId);
+    expect(messages).toHaveLength(4);
+    expect(messages.map((m) => m.message)).toEqual([
+      expect.stringContaining('outline-none'),
+      expect.stringContaining('focus:outline-none'),
+      expect.stringContaining('outline-none'),
+      expect.stringContaining('focus:outline-none'),
+    ]);
+  });
+
+  it('allows focus:outline-none on menu containers and valid inset focus-visible classes on menu items', async () => {
+    const code = `
+      import * as DropdownMenu from '@radix-ui/react-dropdown-menu';
+      import { PopoverMenu, PopoverMenuItem } from './ui/PopoverMenu';
+      export function GoodMenu() {
+        return (
+          <PopoverMenu
+            className="focus:outline-none"
+            trigger={<button type="button">Open</button>}
+          >
+            <PopoverMenuItem className="flex focus-visible:outline-offset-[-2px]">
+              Default Action
+            </PopoverMenuItem>
+            <PopoverMenuItem variant="danger" className="flex">
+              Danger Action
+            </PopoverMenuItem>
+            <DropdownMenu.Item className="flex focus-visible:outline-offset-[-2px]">
+              Raw Item
+            </DropdownMenu.Item>
+            <button type="button" role="menuitem" className="focus-visible:outline-offset-[-2px]">
+              Custom Item
+            </button>
+          </PopoverMenu>
+        );
+      }
+    `;
+    const messages = await lintSnippet(code, ruleId);
     expect(messages).toHaveLength(0);
   });
 });

@@ -13,7 +13,7 @@ export function getEffectiveMappings(t: SyncTask): TaskFolderMapping[] {
       cloud_path: t.cloud_monitor_path || '/',
       cloud_folder_id: t.cloud_monitor_folder_id || '',
       strm_sub_dir: '',
-      local_mount_path: t.local_mount_root || '',
+      local_mount_path: '',
     },
   ];
 }

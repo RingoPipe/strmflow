@@ -46,8 +46,13 @@ const embyPluginPanelLoader = createRetryableLazy(() =>
 const notifyPipelinesPanelLoader = createRetryableLazy(() =>
   import('../notify-pipelines').then((m) => ({ default: m.NotifyPipelinesPanel }))
 );
-const logsCenterPanelLoader = createRetryableLazy(() =>
-  import('../LogsCenterPanel').then((m) => ({ default: m.LogsCenterPanel }))
+const executionRecordsViewLoader = createRetryableLazy(() =>
+  import('../logs-center/ExecutionRecordsView').then((m) => ({
+    default: m.ExecutionRecordsView,
+  }))
+);
+const liveLogsViewLoader = createRetryableLazy(() =>
+  import('../logs-center/LiveLogsView').then((m) => ({ default: m.LiveLogsView }))
 );
 const systemSettingsPanelLoader = createRetryableLazy(() =>
   import('../system-settings').then((m) => ({ default: m.SystemSettingsPanel }))
@@ -60,12 +65,12 @@ const PANEL_LOADERS_BY_TAB: Record<ModuleTabKey, { reset: () => void }> = {
   files: fileManagerPanelLoader,
   tasks: tasksPanelLoader,
   workflows: workflowsPanelLoader,
-  records: logsCenterPanelLoader,
+  records: executionRecordsViewLoader,
   storage: storagePanelLoader,
   emby: embyPluginPanelLoader,
   notify: notifyPipelinesPanelLoader,
   settings: systemSettingsPanelLoader,
-  logs: logsCenterPanelLoader,
+  logs: liveLogsViewLoader,
 };
 
 function resetPanelLoader(tab: ModuleTabKey): void {
@@ -254,7 +259,8 @@ export const WorkspacePanelRouter = memo(function WorkspacePanelRouter({
   const StoragePanel = storagePanelLoader.getComponent();
   const EmbyPluginPanel = embyPluginPanelLoader.getComponent();
   const NotifyPipelinesPanel = notifyPipelinesPanelLoader.getComponent();
-  const LogsCenterPanel = logsCenterPanelLoader.getComponent();
+  const ExecutionRecordsView = executionRecordsViewLoader.getComponent();
+  const LiveLogsView = liveLogsViewLoader.getComponent();
   const SystemSettingsPanel = systemSettingsPanelLoader.getComponent();
 
   return (
@@ -345,7 +351,7 @@ export const WorkspacePanelRouter = memo(function WorkspacePanelRouter({
               notify={notify}
             />
           )}
-          {activeTab === 'records' && <LogsCenterPanel mode="records" notify={notify} />}
+          {activeTab === 'records' && <ExecutionRecordsView notify={notify} />}
           {activeTab === 'storage' && (
             <StoragePanel config={config} onSaveConfig={onSaveConfig} notify={notify} />
           )}
@@ -363,7 +369,7 @@ export const WorkspacePanelRouter = memo(function WorkspacePanelRouter({
           {activeTab === 'settings' && (
             <SystemSettingsPanel config={config} onSaveConfig={onSaveConfig} notify={notify} />
           )}
-          {activeTab === 'logs' && <LogsCenterPanel mode="logs" notify={notify} />}
+          {activeTab === 'logs' && <LiveLogsView notify={notify} />}
         </div>
       </Suspense>
     </PanelErrorBoundary>

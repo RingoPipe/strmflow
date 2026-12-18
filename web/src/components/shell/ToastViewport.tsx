@@ -73,6 +73,7 @@ function ToastItem({ toast }: { toast: ToastMsg }) {
       onFocus={handleFocus}
       onBlur={handleBlur}
       data-toast-paused={toast.paused ? 'true' : 'false'}
+      data-toast-persistent={toast.persistent ? 'true' : 'false'}
       className={`relative overflow-hidden pointer-events-auto flex items-start gap-2.5 rounded-xl border px-3.5 py-2.5 text-[13px] shadow-popover backdrop-blur-md ${
         toast.closing ? 'animate-toast-out' : 'animate-toast-in'
       } ${
@@ -97,7 +98,16 @@ function ToastItem({ toast }: { toast: ToastMsg }) {
         <Info aria-hidden="true" className="h-4 w-4 shrink-0 mt-0.5 text-ink-success" />
       )}
       <span className="flex-1 min-w-0 leading-snug">{toast.text}</span>
-      {toast.paused && !toast.closing && (
+      {toast.repeatCount > 1 && (
+        <span
+          data-testid="toast-repeat-badge"
+          aria-label={`重复 ${toast.repeatCount} 次`}
+          className="shrink-0 self-start mt-0.5 rounded px-1.5 py-0.5 text-[11px] font-mono font-semibold leading-none bg-surface-danger-hover text-ink-danger tabular-nums"
+        >
+          ×{toast.repeatCount}
+        </span>
+      )}
+      {!toast.persistent && toast.paused && !toast.closing && (
         <span
           aria-hidden="true"
           className={`shrink-0 self-start mt-0.5 rounded px-1.5 py-0.5 text-[11px] font-medium leading-none ${pausedBadgeClasses}`}
@@ -113,18 +123,20 @@ function ToastItem({ toast }: { toast: ToastMsg }) {
       >
         <X className="h-3.5 w-3.5" aria-hidden="true" />
       </button>
-      <div
-        aria-hidden="true"
-        data-testid="toast-countdown-track"
-        className={`toast-countdown-track pointer-events-none absolute inset-x-0 bottom-0 h-0.5 motion-reduce:hidden ${progressTrackClasses}`}
-      >
+      {!toast.persistent && (
         <div
-          key={toast.timerRunId}
-          data-testid="toast-countdown-bar"
-          className={`toast-countdown-bar h-full w-full ${progressBarClasses}`}
-          style={progressStyle}
-        />
-      </div>
+          aria-hidden="true"
+          data-testid="toast-countdown-track"
+          className={`toast-countdown-track pointer-events-none absolute inset-x-0 bottom-0 h-0.5 motion-reduce:hidden ${progressTrackClasses}`}
+        >
+          <div
+            key={toast.timerRunId}
+            data-testid="toast-countdown-bar"
+            className={`toast-countdown-bar h-full w-full ${progressBarClasses}`}
+            style={progressStyle}
+          />
+        </div>
+      )}
     </div>
   );
 }

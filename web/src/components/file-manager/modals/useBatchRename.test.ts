@@ -514,4 +514,48 @@ describe('useBatchRename', () => {
       })
     );
   });
+
+  it('tracks isDirty against default rule fields, overrides, and template tokens', () => {
+    vi.useFakeTimers();
+    vi.spyOn(fileManagerApi, 'fmBatchRenamePreview').mockResolvedValue([]);
+    const items = [makeFmEntry({ id: 'f1', name: 'ep01.mkv' })];
+
+    const { result } = renderHook(() =>
+      useBatchRename({
+        medium: 'local',
+        driveId: '',
+        items,
+        onClose: vi.fn(),
+        onDone: vi.fn(),
+        notify: vi.fn(),
+      })
+    );
+
+    expect(result.current.isDirty).toBe(false);
+
+    act(() => {
+      result.current.setRuleField('title', 'Frieren');
+    });
+    expect(result.current.isDirty).toBe(true);
+
+    act(() => {
+      result.current.setRuleField('title', '');
+    });
+    expect(result.current.isDirty).toBe(false);
+
+    act(() => {
+      result.current.setRuleField('fieldOverrides', { year: '2025' });
+    });
+    expect(result.current.isDirty).toBe(true);
+
+    act(() => {
+      result.current.setRuleField('fieldOverrides', { year: '' });
+    });
+    expect(result.current.isDirty).toBe(false);
+
+    act(() => {
+      result.current.setRuleField('templateTokens', [{ kind: 'text', value: 'Custom' }]);
+    });
+    expect(result.current.isDirty).toBe(true);
+  });
 });

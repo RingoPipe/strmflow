@@ -9,8 +9,9 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use super::http::{
-    join_url, normalize_base_url, send_measured_deferred, validate_target_url, IntegrationOutcome,
-    IntegrationTarget,
+    classify_reqwest_error, join_url, normalize_base_url, read_bounded_text,
+    send_measured_deferred, validate_target_url, IntegrationOutcome, IntegrationTarget,
+    MAX_CONTROL_RESPONSE_BYTES,
 };
 use super::notifications::{
     build_emby_header_parts, format_emby_rating, truncate_chars_with_ellipsis, EmbyMediaNotifyCard,
@@ -27,6 +28,8 @@ pub(super) const WECHAT_TOKEN_CACHE_MAX_ENTRIES: usize = 64;
 const WECHAT_APP_SAFE_BYTES: usize = 1950;
 const WECHAT_BOT_TEXT_SAFE_BYTES: usize = 1950;
 const WECHAT_BOT_MD_SAFE_BYTES: usize = 3900;
+const WECHAT_TOKEN_TIMEOUT: Duration = Duration::from_secs(15);
+const WECHAT_SEND_TIMEOUT: Duration = Duration::from_secs(20);
 
 #[derive(Clone, PartialEq, Eq, Hash)]
 pub(super) struct WeChatTokenKey {
@@ -206,12 +209,21 @@ async fn get_wechat_access_token(
     let tok_req = dispatcher
         .lan_client
         .get(&tok_url)
+        .timeout(WECHAT_TOKEN_TIMEOUT)
         .query(&[("corpid", corpid), ("corpsecret", appsecret)]);
     let (tok_resp, mut pending_metric) = send_measured_deferred(IntegrationTarget::Wechat, tok_req)
         .await
         .map_err(|e| anyhow!("获取企微 access_token 请求失败: {}", e.without_url()))?;
     let tok_status = tok_resp.status();
-    let tok_body = tok_resp.text().await.unwrap_or_default();
+    let tok_body = match read_bounded_text(tok_resp, MAX_CONTROL_RESPONSE_BYTES).await {
+        Ok(text) => text,
+        Err(e) => {
+            if let Some(m) = pending_metric.take() {
+                m.record(classify_reqwest_error(&e));
+            }
+            return Err(anyhow!("读取企微 access_token 响应失败: {}", e));
+        }
+    };
     if !tok_status.is_success() {
         tracing::warn!(
             status = tok_status.as_u16(),
@@ -419,13 +431,22 @@ pub(super) async fn send_wechat_payload(
             let req = dispatcher
                 .lan_client
                 .post(&url)
+                .timeout(WECHAT_SEND_TIMEOUT)
                 .query(&[("key", wc.bot_webhook_key.trim())])
                 .json(&body_json);
             let (r, mut pending_metric) = send_measured_deferred(IntegrationTarget::Wechat, req)
                 .await
                 .map_err(|e| anyhow!("企微机器人请求失败: {}", e.without_url()))?;
             let status = r.status();
-            let body = r.text().await.unwrap_or_default();
+            let body = match read_bounded_text(r, MAX_CONTROL_RESPONSE_BYTES).await {
+                Ok(text) => text,
+                Err(e) => {
+                    if let Some(m) = pending_metric.take() {
+                        m.record(classify_reqwest_error(&e));
+                    }
+                    return Err(anyhow!("读取企微机器人响应失败: {}", e));
+                }
+            };
             if !status.is_success() {
                 tracing::warn!(
                     status = status.as_u16(),
@@ -484,6 +505,7 @@ pub(super) async fn send_wechat_payload(
             let send_req = dispatcher
                 .lan_client
                 .post(&send_url)
+                .timeout(WECHAT_SEND_TIMEOUT)
                 .query(&[("access_token", access_token.as_str())])
                 .json(&body_json);
             let (send_resp, mut pending_metric) =
@@ -491,7 +513,15 @@ pub(super) async fn send_wechat_payload(
                     .await
                     .map_err(|e| anyhow!("企微消息请求失败: {}", e.without_url()))?;
             let send_status = send_resp.status();
-            let send_body = send_resp.text().await.unwrap_or_default();
+            let send_body = match read_bounded_text(send_resp, MAX_CONTROL_RESPONSE_BYTES).await {
+                Ok(text) => text,
+                Err(e) => {
+                    if let Some(m) = pending_metric.take() {
+                        m.record(classify_reqwest_error(&e));
+                    }
+                    return Err(anyhow!("读取企微消息响应失败: {}", e));
+                }
+            };
             if !send_status.is_success() {
                 bail!("企微发送失败 (HTTP {})", send_status.as_u16());
             }
@@ -644,10 +674,20 @@ pub(super) fn build_wechat_sync_payload(
     WeChatPayload::Markdown(lines.join("\n"))
 }
 
+#[cfg(test)]
 pub(super) fn build_wechat_emby_payload(
     wc: &WeChatChannelConfig,
     card: &EmbyMediaNotifyCard,
     plain_fallback: &str,
+) -> WeChatPayload {
+    build_wechat_emby_payload_with_mp(wc, card, plain_fallback, None)
+}
+
+pub(super) fn build_wechat_emby_payload_with_mp(
+    wc: &WeChatChannelConfig,
+    card: &EmbyMediaNotifyCard,
+    plain_fallback: &str,
+    mp: Option<&crate::models::MoviePilotConfig>,
 ) -> WeChatPayload {
     let kind = wechat_mode_kind(wc);
     if kind == "text" {
@@ -700,7 +740,19 @@ pub(super) fn build_wechat_emby_payload(
         language: card.language.trim().to_string(),
     };
     if !card.item_path.trim().is_empty() {
-        specs.merge_fallback(crate::models::parse_media_specs(&card.item_path));
+        let parsed = match mp {
+            Some(cfg) => {
+                crate::models::parse_media_specs_with_templates(
+                    &card.item_path,
+                    &card.media_kind,
+                    &cfg.movie_rename_format,
+                    &cfg.tv_rename_format,
+                )
+                .specs
+            }
+            None => crate::models::parse_media_specs(&card.item_path),
+        };
+        specs.merge_fallback(parsed);
     }
     let quality_line = specs.quality_label();
     let spec_badge = match (quality_line.is_empty(), specs.release_group.is_empty()) {
@@ -860,5 +912,32 @@ mod tests {
         };
         let sync_p = build_wechat_sync_payload(&wc, "realtime_strm", &stats, &[], "plain");
         assert!(matches!(sync_p, WeChatPayload::Markdown(_)));
+    }
+
+    #[test]
+    fn test_wechat_emby_payload_uses_moviepilot_template_for_release_group() {
+        let wc = WeChatChannelConfig::default();
+        let mp = crate::models::MoviePilotConfig {
+            tv_rename_format: "{{title}} ({{year}})/Season {{season}}/{{title}} - {{season_episode}}{% if videoFormat %} - {{videoFormat}}{% endif %}{% if resourceTeam %} [{{resourceTeam}}]{% endif %}{{fileExt}}".into(),
+            ..Default::default()
+        };
+        let card = EmbyMediaNotifyCard {
+            media_kind: "episode".into(),
+            title: "葬送的芙莉莲".into(),
+            episode_label: "S01 E09".into(),
+            public_link: "https://emby.example.com".into(),
+            item_path:
+                "/strm/葬送的芙莉莲 (2023)/Season 1/葬送的芙莉莲 - S01E09 - 1080p [CustomTeam].strm"
+                    .into(),
+            ..Default::default()
+        };
+        let payload = build_wechat_emby_payload_with_mp(&wc, &card, "plain", Some(&mp));
+        match payload {
+            WeChatPayload::News { description, .. } => {
+                assert!(description.contains("1080p"));
+                assert!(description.contains("CustomTeam"));
+            }
+            _ => panic!("expected News payload"),
+        }
     }
 }

@@ -25,6 +25,7 @@ function makeStats(overrides: Partial<SyncExecutionStats> = {}): SyncExecutionSt
     pending_approval_id: null,
     sample_actions: [
       '[+STRM] Movies/Dune.strm',
+      '[~STRM] Movies/Dune2.strm',
       '[-STRM] Movies/Old.strm',
       '[同名保护] Movies/Dup.strm',
       '[META] Movies/Dune.nfo',
@@ -56,10 +57,13 @@ describe('ExecutionDetailModal', () => {
     expect(within(dialog).getByText('3 / 1 / 2')).toBeInTheDocument();
     expect(within(dialog).getByText('network timeout')).toBeInTheDocument();
 
+    expect(within(dialog).getByText('变更样本')).toBeInTheDocument();
+    expect(within(dialog).getByText('5 / 14')).toBeInTheDocument();
     expect(within(dialog).getByText('[+STRM] Movies/Dune.strm')).toHaveClass(
       'text-emerald-700',
       'dark:text-emerald-400'
     );
+    expect(within(dialog).getByText('[~STRM] Movies/Dune2.strm')).toHaveClass('text-ink-info');
     expect(within(dialog).getByText('[-STRM] Movies/Old.strm')).toHaveClass(
       'text-rose-700',
       'dark:text-rose-400'

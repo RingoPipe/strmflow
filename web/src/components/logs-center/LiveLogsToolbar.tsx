@@ -1,4 +1,3 @@
-import * as DropdownMenu from '@radix-ui/react-dropdown-menu';
 import {
   ArrowDownToLine,
   ArrowDownUp,
@@ -14,7 +13,14 @@ import {
 import type { LogLevelStatus } from '../../api/logs';
 import type { SseConnectionStatus } from '../../stores/sseLogStore';
 import { SseStatusBadge } from '../SseStatusBadge';
-import { FilterSelect, PageHeader, SearchField } from '../UiPrimitives';
+import {
+  FilterSelect,
+  PageHeader,
+  PopoverMenu,
+  PopoverMenuItem,
+  PopoverMenuSeparator,
+  SearchField,
+} from '../UiPrimitives';
 
 interface LiveLogsToolbarProps {
   count: number;
@@ -224,8 +230,11 @@ export function LiveLogsToolbar({
           </button>
 
           <div className="md:hidden shrink-0">
-            <DropdownMenu.Root>
-              <DropdownMenu.Trigger asChild>
+            <PopoverMenu
+              align="end"
+              sideOffset={6}
+              className="min-w-[144px] rounded-xl border border-border-default bg-surface-elevated p-1.5 text-xs text-ink-primary shadow-popover"
+              trigger={
                 <button
                   type="button"
                   aria-label="更多日志操作"
@@ -233,40 +242,34 @@ export function LiveLogsToolbar({
                 >
                   <MoreHorizontal className="h-4 w-4" aria-hidden="true" />
                 </button>
-              </DropdownMenu.Trigger>
-              <DropdownMenu.Portal>
-                <DropdownMenu.Content
-                  align="end"
-                  sideOffset={6}
-                  className="z-50 min-w-[144px] rounded-xl border border-border-default bg-surface-elevated p-1.5 text-xs text-ink-primary shadow-popover animate-popover-in"
-                >
-                  <DropdownMenu.Item
-                    disabled={count === 0}
-                    onSelect={onCopyVisible}
-                    className="flex items-center gap-2 rounded-lg px-2.5 py-2 max-lg:min-h-[44px] cursor-pointer data-[highlighted]:bg-surface-info data-[highlighted]:text-ink-info data-[disabled]:opacity-40"
-                  >
-                    <Copy className="h-3.5 w-3.5 text-ink-muted" aria-hidden="true" />
-                    <span>复制可见日志</span>
-                  </DropdownMenu.Item>
-                  <DropdownMenu.Item
-                    disabled={count === 0}
-                    onSelect={onExportLogs}
-                    className="flex items-center gap-2 rounded-lg px-2.5 py-2 max-lg:min-h-[44px] cursor-pointer data-[highlighted]:bg-surface-info data-[highlighted]:text-ink-info data-[disabled]:opacity-40"
-                  >
-                    <Download className="h-3.5 w-3.5 text-ink-muted" aria-hidden="true" />
-                    <span>导出 .log</span>
-                  </DropdownMenu.Item>
-                  <DropdownMenu.Separator className="my-1 h-px bg-border-subtle" />
-                  <DropdownMenu.Item
-                    onSelect={onClearBuffer}
-                    className="flex items-center gap-2 rounded-lg px-2.5 py-2 max-lg:min-h-[44px] text-ink-danger cursor-pointer data-[highlighted]:bg-surface-danger focus-visible:outline-focus-ring-danger"
-                  >
-                    <Eraser className="h-3.5 w-3.5" aria-hidden="true" />
-                    <span>清空缓冲</span>
-                  </DropdownMenu.Item>
-                </DropdownMenu.Content>
-              </DropdownMenu.Portal>
-            </DropdownMenu.Root>
+              }
+            >
+              <PopoverMenuItem
+                disabled={count === 0}
+                onSelect={onCopyVisible}
+                className="flex items-center gap-2 rounded-lg px-2.5 py-2 max-lg:min-h-[44px] data-[highlighted]:bg-surface-info data-[highlighted]:text-ink-info"
+              >
+                <Copy className="h-3.5 w-3.5 text-ink-muted" aria-hidden="true" />
+                <span>复制可见日志</span>
+              </PopoverMenuItem>
+              <PopoverMenuItem
+                disabled={count === 0}
+                onSelect={onExportLogs}
+                className="flex items-center gap-2 rounded-lg px-2.5 py-2 max-lg:min-h-[44px] data-[highlighted]:bg-surface-info data-[highlighted]:text-ink-info"
+              >
+                <Download className="h-3.5 w-3.5 text-ink-muted" aria-hidden="true" />
+                <span>导出 .log</span>
+              </PopoverMenuItem>
+              <PopoverMenuSeparator className="my-1 h-px bg-border-subtle" />
+              <PopoverMenuItem
+                variant="danger"
+                onSelect={onClearBuffer}
+                className="flex items-center gap-2 rounded-lg px-2.5 py-2 max-lg:min-h-[44px] text-ink-danger data-[highlighted]:bg-surface-danger"
+              >
+                <Eraser className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>清空缓冲</span>
+              </PopoverMenuItem>
+            </PopoverMenu>
           </div>
         </div>
       </div>

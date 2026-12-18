@@ -142,7 +142,7 @@ describe('TelegramChannelTab', () => {
 
     const openStudioBtn = screen.getByRole('button', { name: '打开模板工作台' });
     await user.click(openStudioBtn);
-    const dialog = screen.getByRole('dialog', { name: '通知模板工作台' });
+    const dialog = await screen.findByRole('dialog', { name: '通知模板工作台' });
     expect(dialog).toBeInTheDocument();
     expect(dialog.contains(document.activeElement)).toBe(true);
 

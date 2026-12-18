@@ -21,7 +21,9 @@ use super::emby_dashboard::{
 };
 use super::events::{optimize_deep_refresh_paths, optimize_downstream_events};
 use super::http::{
-    join_url, normalize_base_url, send_measured, validate_target_url, IntegrationTarget,
+    drain_and_discard, join_url, normalize_base_url, read_bounded_json, read_bounded_text,
+    send_measured, validate_target_url, IntegrationTarget, MAX_CONTROL_RESPONSE_BYTES,
+    MAX_DRAIN_BYTES, MAX_JSON_RESPONSE_BYTES,
 };
 use super::mapping::apply_prefix_rules;
 use super::notifications::EmbyMediaNotifyCard;
@@ -35,6 +37,9 @@ const DEFERRED_SUBTITLE_RECHECK_DELAY: Duration = Duration::from_secs(30);
 const EMBY_LIBRARY_FOLDERS_CACHE_MAX_ENTRIES: usize = 64;
 const EMBY_LIBRARY_FOLDERS_CACHE_TTL: Duration = Duration::from_secs(60);
 const DEFAULT_LOCAL_COVER_TIMEOUT: Duration = Duration::from_secs(2);
+const EMBY_POST_TIMEOUT: Duration = Duration::from_secs(20);
+const EMBY_ITEMS_QUERY_TIMEOUT: Duration = Duration::from_secs(20);
+const EMBY_SYNC_MEDIA_INFO_TIMEOUT: Duration = Duration::from_secs(30);
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub(super) struct EmbyLibraryFoldersKey {
@@ -127,20 +132,31 @@ impl<'a> EmbyClient<'a> {
         timeout: Duration,
     ) -> Option<T> {
         let resp = self.get(path, extra_query, Some(timeout)).await.ok()?;
-        resp.status()
-            .is_success()
-            .then_some(resp)?
-            .json()
-            .await
-            .ok()
+        if !resp.status().is_success() {
+            drain_and_discard(resp, MAX_DRAIN_BYTES).await;
+            return None;
+        }
+        match read_bounded_json(resp, MAX_JSON_RESPONSE_BYTES).await {
+            Ok(val) => Some(val),
+            Err(err) => {
+                tracing::warn!(
+                    server_id = %self.server_id,
+                    path = %path,
+                    error = %err,
+                    "Emby JSON response read or parse failed"
+                );
+                None
+            }
+        }
     }
 
     pub(super) async fn post_json(
         &self,
         path: &str,
         body: &serde_json::Value,
+        timeout: Duration,
     ) -> Result<reqwest::Response> {
-        self.post_json_with_query(path, &[], body).await
+        self.post_json_with_query(path, &[], body, timeout).await
     }
 
     pub(super) async fn post_json_with_query(
@@ -148,12 +164,14 @@ impl<'a> EmbyClient<'a> {
         path: &str,
         extra_query: &[(&str, &str)],
         body: &serde_json::Value,
+        timeout: Duration,
     ) -> Result<reqwest::Response> {
         let url = self.validated_url(path)?;
         let mut req = self
             .dispatcher
             .lan_client
             .post(&url)
+            .timeout(timeout)
             .query(&[("api_key", self.api_key)]);
         if !extra_query.is_empty() {
             req = req.query(extra_query);
@@ -168,12 +186,14 @@ impl<'a> EmbyClient<'a> {
         &self,
         path: &str,
         extra_query: &[(&str, &str)],
+        timeout: Duration,
     ) -> Result<reqwest::Response> {
         let url = self.validated_url(path)?;
         let mut req = self
             .dispatcher
             .lan_client
             .post(&url)
+            .timeout(timeout)
             .query(&[("api_key", self.api_key)]);
         if !extra_query.is_empty() {
             req = req.query(extra_query);
@@ -197,7 +217,9 @@ pub(super) async fn test_emby_server(
         .await?;
     let info_status = info_resp.status();
     if !info_status.is_success() {
-        let txt = info_resp.text().await.unwrap_or_default();
+        let txt = read_bounded_text(info_resp, MAX_CONTROL_RESPONSE_BYTES)
+            .await
+            .unwrap_or_default();
         tracing::warn!(
             server_name = %srv.name,
             status = info_status.as_u16(),
@@ -206,7 +228,7 @@ pub(super) async fn test_emby_server(
         );
         bail!("连接 Emby 失败 (HTTP {})", info_status.as_u16());
     }
-    let info: serde_json::Value = info_resp.json().await.map_err(|e| e.without_url())?;
+    let info: serde_json::Value = read_bounded_json(info_resp, MAX_JSON_RESPONSE_BYTES).await?;
     let server_name = info
         .get("ServerName")
         .and_then(|v| v.as_str())
@@ -232,11 +254,16 @@ pub(super) async fn test_emby_server(
         )
         .await
     {
-        Ok(vf_resp) => vf_resp
-            .json::<Vec<serde_json::Value>>()
-            .await
-            .map(|arr| parse_virtual_folders(arr).0)
-            .unwrap_or_default(),
+        Ok(vf_resp) if vf_resp.status().is_success() => {
+            read_bounded_json::<Vec<serde_json::Value>>(vf_resp, MAX_JSON_RESPONSE_BYTES)
+                .await
+                .map(|arr| parse_virtual_folders(arr).0)
+                .unwrap_or_default()
+        }
+        Ok(vf_resp) => {
+            drain_and_discard(vf_resp, MAX_DRAIN_BYTES).await;
+            Vec::new()
+        }
         Err(_) => Vec::new(),
     };
 
@@ -438,17 +465,25 @@ pub(super) async fn notify_emby_changes_preoptimized(
                         .post_json(
                             "/emby/Library/Media/Updated",
                             &json!({ "Updates": updates }),
+                            EMBY_POST_TIMEOUT,
                         )
                         .await
                     {
-                        Ok(r) if r.status().is_success() => srv_logs.push(format!(
-                            "Emby [{}] 已通知扫库 ({} 条变更 / 原始 {} 条, 延迟 {}s)",
-                            srv.name,
-                            updates.len(),
-                            raw_event_count,
-                            srv.time_delay
-                        )),
-                        Ok(r) => srv_logs.push(format!("Emby [{}] HTTP {}", srv.name, r.status())),
+                        Ok(r) if r.status().is_success() => {
+                            drain_and_discard(r, MAX_DRAIN_BYTES).await;
+                            srv_logs.push(format!(
+                                "Emby [{}] 已通知扫库 ({} 条变更 / 原始 {} 条, 延迟 {}s)",
+                                srv.name,
+                                updates.len(),
+                                raw_event_count,
+                                srv.time_delay
+                            ));
+                        }
+                        Ok(r) => {
+                            let status = r.status();
+                            drain_and_discard(r, MAX_DRAIN_BYTES).await;
+                            srv_logs.push(format!("Emby [{}] HTTP {}", srv.name, status));
+                        }
                         Err(e) => srv_logs.push(format!("Emby [{}] 异常: {}", srv.name, e)),
                     }
                 }
@@ -537,15 +572,37 @@ pub(super) async fn manual_force_refresh_emby_with_options(
     if active.is_empty() {
         bail!("未找到已启用的 Emby 服务器配置，请先在「Emby 媒体库插件」页启用并保存");
     }
-    let outcomes: Vec<Result<String>> = stream::iter(active)
+    let outcomes: Vec<(String, Result<String>)> = stream::iter(active)
         .map(|srv| async move {
+            let srv_name = srv.name.clone();
             let mapped = apply_prefix_rules(target_path, &srv.path_mappings);
-            force_refresh_single_server(dispatcher, &srv, target_path, &mapped, opts).await
+            let res =
+                force_refresh_single_server(dispatcher, &srv, target_path, &mapped, opts).await;
+            (srv_name, res)
         })
         .buffered(MAX_CONCURRENT_EMBY_SERVERS)
         .collect()
         .await;
-    outcomes.into_iter().collect()
+    let mut results = Vec::with_capacity(outcomes.len());
+    let mut errors = Vec::new();
+    let mut succeeded = 0usize;
+    for (srv_name, outcome) in outcomes {
+        match outcome {
+            Ok(msg) => {
+                succeeded += 1;
+                results.push(msg);
+            }
+            Err(e) => {
+                let err_msg = format!("Emby [{}] 刷新失败: {}", srv_name, e);
+                errors.push(err_msg.clone());
+                results.push(err_msg);
+            }
+        }
+    }
+    if succeeded == 0 {
+        bail!("{}", errors.join("；"));
+    }
+    Ok(results)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -613,44 +670,63 @@ async fn sync_single_item_via_strm_assistant(
             return Ok(StrmAssistantSyncOutcome::SkippedNoMediaInfo);
         }
         let resp = client
-            .post_json_with_query("/emby/Items/SyncMediaInfo", &[("Id", item_id)], &json!([]))
+            .post_json_with_query(
+                "/emby/Items/SyncMediaInfo",
+                &[("Id", item_id)],
+                &json!([]),
+                EMBY_SYNC_MEDIA_INFO_TIMEOUT,
+            )
             .await?;
-        if resp.status() == reqwest::StatusCode::NOT_FOUND {
+        let status = resp.status();
+        drain_and_discard(resp, MAX_DRAIN_BYTES).await;
+        if status == reqwest::StatusCode::NOT_FOUND {
             return Ok(StrmAssistantSyncOutcome::Unsupported404);
         }
-        if !resp.status().is_success() {
-            bail!("SyncMediaInfo 提取失败 HTTP {}", resp.status().as_u16());
+        if !status.is_success() {
+            bail!("SyncMediaInfo 提取失败 HTTP {}", status.as_u16());
         }
         return Ok(StrmAssistantSyncOutcome::ExtractedMediaInfo);
     }
 
     let read_resp = client
-        .post_json_with_query("/emby/Items/SyncMediaInfo", &[("Id", item_id)], &json!([]))
+        .post_json_with_query(
+            "/emby/Items/SyncMediaInfo",
+            &[("Id", item_id)],
+            &json!([]),
+            EMBY_SYNC_MEDIA_INFO_TIMEOUT,
+        )
         .await?;
-    if read_resp.status() == reqwest::StatusCode::NOT_FOUND {
+    let read_status = read_resp.status();
+    if read_status == reqwest::StatusCode::NOT_FOUND {
+        drain_and_discard(read_resp, MAX_DRAIN_BYTES).await;
         return Ok(StrmAssistantSyncOutcome::Unsupported404);
     }
-    if !read_resp.status().is_success() {
-        bail!(
-            "SyncMediaInfo 读取失败 HTTP {}",
-            read_resp.status().as_u16()
-        );
+    if !read_status.is_success() {
+        drain_and_discard(read_resp, MAX_DRAIN_BYTES).await;
+        bail!("SyncMediaInfo 读取失败 HTTP {}", read_status.as_u16());
     }
-    let bundles: serde_json::Value = read_resp.json().await.map_err(|e| e.without_url())?;
+    let bundles: serde_json::Value = read_bounded_json(read_resp, MAX_JSON_RESPONSE_BYTES).await?;
     if !bundles.as_array().is_some_and(|arr| !arr.is_empty()) {
         return Ok(StrmAssistantSyncOutcome::SkippedNoMediaInfo);
     }
 
     let write_resp = client
-        .post_json_with_query("/emby/Items/SyncMediaInfo", &[("Id", item_id)], &bundles)
+        .post_json_with_query(
+            "/emby/Items/SyncMediaInfo",
+            &[("Id", item_id)],
+            &bundles,
+            EMBY_SYNC_MEDIA_INFO_TIMEOUT,
+        )
         .await?;
-    if write_resp.status() == reqwest::StatusCode::NOT_FOUND {
+    let write_status = write_resp.status();
+    drain_and_discard(write_resp, MAX_DRAIN_BYTES).await;
+    if write_status == reqwest::StatusCode::NOT_FOUND {
         return Ok(StrmAssistantSyncOutcome::Unsupported404);
     }
-    if !write_resp.status().is_success() {
+    if !write_status.is_success() {
         bail!(
             "SyncMediaInfo 回写外挂字幕失败 HTTP {}",
-            write_resp.status().as_u16()
+            write_status.as_u16()
         );
     }
     Ok(StrmAssistantSyncOutcome::UpdatedSubtitles)
@@ -948,21 +1024,21 @@ async fn force_refresh_single_server(
                     ("Path", emby_path),
                     ("Fields", "Path"),
                 ],
-                None,
+                Some(EMBY_ITEMS_QUERY_TIMEOUT),
             )
             .await?;
 
         let mut native_done = false;
         if resp.status().is_success() {
-            let item_ids: Vec<String> = resp
-                .json::<serde_json::Value>()
-                .await
-                .ok()
-                .and_then(|v| v.get("Items").and_then(|x| x.as_array()).cloned())
-                .unwrap_or_default()
-                .into_iter()
-                .filter_map(|it| it.get("Id").and_then(|v| v.as_str()).map(String::from))
-                .collect();
+            let item_ids: Vec<String> =
+                read_bounded_json::<serde_json::Value>(resp, MAX_JSON_RESPONSE_BYTES)
+                    .await
+                    .ok()
+                    .and_then(|v| v.get("Items").and_then(|x| x.as_array()).cloned())
+                    .unwrap_or_default()
+                    .into_iter()
+                    .filter_map(|it| it.get("Id").and_then(|v| v.as_str()).map(String::from))
+                    .collect();
             if !item_ids.is_empty() {
                 let client_ref = &client;
                 let meta_flag = if opts.replace_all_metadata {
@@ -975,10 +1051,10 @@ async fn force_refresh_single_server(
                 } else {
                     "false"
                 };
-                let outcomes: Vec<Result<Option<String>>> = stream::iter(item_ids)
+                let outcomes: Vec<(String, Result<reqwest::StatusCode>)> = stream::iter(item_ids)
                     .map(|id| async move {
                         let path = format!("/emby/Items/{}/Refresh", id);
-                        let r = client_ref
+                        let res = client_ref
                             .post_empty(
                                 &path,
                                 &[
@@ -988,29 +1064,60 @@ async fn force_refresh_single_server(
                                     ("ReplaceAllMetadata", meta_flag),
                                     ("ReplaceAllImages", img_flag),
                                 ],
+                                EMBY_POST_TIMEOUT,
                             )
-                            .await?;
-                        Ok(r.status().is_success().then_some(id))
+                            .await;
+                        match res {
+                            Ok(r) => {
+                                let status = r.status();
+                                drain_and_discard(r, MAX_DRAIN_BYTES).await;
+                                (id, Ok(status))
+                            }
+                            Err(e) => (id, Err(e)),
+                        }
                     })
                     .buffered(MAX_CONCURRENT_EMBY_ITEM_REFRESHES)
                     .collect()
                     .await;
                 let mut refreshed_ids = Vec::new();
-                for outcome in outcomes {
-                    if let Some(id) = outcome? {
-                        refreshed_ids.push(id);
+                let mut failed_items = Vec::new();
+                for (id, outcome) in outcomes {
+                    match outcome {
+                        Ok(status) if status.is_success() => refreshed_ids.push(id),
+                        Ok(status) => {
+                            failed_items.push(format!("{}(HTTP {})", id, status.as_u16()))
+                        }
+                        Err(e) => failed_items.push(format!("{}({})", id, e)),
                     }
                 }
                 if !refreshed_ids.is_empty() {
-                    parts.push(format!(
-                        "Emby [{}] 深度刷新成功 ItemId=[{}] 路径='{}'",
-                        srv.name,
-                        refreshed_ids.join(","),
-                        emby_path
-                    ));
+                    if failed_items.is_empty() {
+                        parts.push(format!(
+                            "Emby [{}] 深度刷新成功 ItemId=[{}] 路径='{}'",
+                            srv.name,
+                            refreshed_ids.join(","),
+                            emby_path
+                        ));
+                    } else {
+                        parts.push(format!(
+                            "Emby [{}] 深度刷新部分成功 ItemId=[{}] 失败=[{}] 路径='{}'",
+                            srv.name,
+                            refreshed_ids.join(","),
+                            failed_items.join(","),
+                            emby_path
+                        ));
+                    }
                     native_done = true;
+                } else if !failed_items.is_empty() {
+                    bail!(
+                        "Emby [{}] 深度刷新全部失败 [{}]",
+                        srv.name,
+                        failed_items.join(",")
+                    );
                 }
             }
+        } else {
+            drain_and_discard(resp, MAX_DRAIN_BYTES).await;
         }
 
         if !native_done {
@@ -1018,11 +1125,14 @@ async fn force_refresh_single_server(
                 .post_json(
                     "/emby/Library/Media/Updated",
                     &json!({ "Updates": [{ "Path": emby_path, "UpdateType": "Modified" }] }),
+                    EMBY_POST_TIMEOUT,
                 )
                 .await?;
-            if !r.status().is_success() {
-                let status = r.status();
-                let body = r.text().await.unwrap_or_default();
+            let status = r.status();
+            if !status.is_success() {
+                let body = read_bounded_text(r, MAX_CONTROL_RESPONSE_BYTES)
+                    .await
+                    .unwrap_or_default();
                 tracing::warn!(
                     server_name = %srv.name,
                     status = status.as_u16(),
@@ -1031,6 +1141,7 @@ async fn force_refresh_single_server(
                 );
                 bail!("Emby [{}] 刷新失败 (HTTP {})", srv.name, status.as_u16());
             }
+            drain_and_discard(r, MAX_DRAIN_BYTES).await;
             parts.push(format!(
                 "Emby [{}] 已通过 /Library/Media/Updated 触发局部扫描 '{}'",
                 srv.name, emby_path
@@ -1128,10 +1239,20 @@ fn extract_grouped_episode_label(text: &str) -> String {
     }
 }
 
+#[cfg(test)]
 pub(crate) fn parse_emby_media_card_from_payload(
     payload: &serde_json::Value,
     public_link: &str,
     uploaded_image: Option<(Vec<u8>, &'static str)>,
+) -> (EmbyMediaNotifyCard, String, String) {
+    parse_emby_media_card_from_payload_with_mp(payload, public_link, uploaded_image, None)
+}
+
+pub(crate) fn parse_emby_media_card_from_payload_with_mp(
+    payload: &serde_json::Value,
+    public_link: &str,
+    uploaded_image: Option<(Vec<u8>, &'static str)>,
+    mp: Option<&MoviePilotConfig>,
 ) -> (EmbyMediaNotifyCard, String, String) {
     let item = payload.get("Item").unwrap_or(&serde_json::Value::Null);
     let item_type = item
@@ -1268,9 +1389,25 @@ pub(crate) fn parse_emby_media_card_from_payload(
         .to_string();
 
     let mut specs = extract_media_specs_from_emby_item(item);
-    specs.merge_fallback(parse_media_specs(&item_path));
-    if specs.release_group.is_empty() {
-        specs.merge_fallback(parse_media_specs(item_name));
+    let (mp_movie_tpl, mp_tv_tpl) = mp
+        .map(|m| (m.movie_rename_format.as_str(), m.tv_rename_format.as_str()))
+        .unwrap_or(("", ""));
+    if !mp_movie_tpl.trim().is_empty() || !mp_tv_tpl.trim().is_empty() {
+        specs.merge_fallback(
+            parse_media_specs_with_templates(&item_path, &media_kind, mp_movie_tpl, mp_tv_tpl)
+                .specs,
+        );
+        if specs.release_group.is_empty() {
+            specs.merge_fallback(
+                parse_media_specs_with_templates(item_name, &media_kind, mp_movie_tpl, mp_tv_tpl)
+                    .specs,
+            );
+        }
+    } else {
+        specs.merge_fallback(parse_media_specs(&item_path));
+        if specs.release_group.is_empty() {
+            specs.merge_fallback(parse_media_specs(item_name));
+        }
     }
 
     let card = EmbyMediaNotifyCard {
@@ -2070,15 +2207,15 @@ pub(super) async fn enrich_emby_media_card_with_options(
         .unwrap_or(true);
     let (srv_opt, public_link) = resolve_emby_enrichment_target(servers, payload, server_id_hint);
 
+    let mp_cfg = cover_opts.and_then(|o| o.moviepilot);
     let (mut card, item_id, series_id) =
-        parse_emby_media_card_from_payload(payload, public_link, None);
+        parse_emby_media_card_from_payload_with_mp(payload, public_link, None, mp_cfg);
 
     let primary_id = if !series_id.is_empty() {
         series_id.as_str()
     } else {
         item_id.as_str()
     };
-    let mp_cfg = cover_opts.and_then(|o| o.moviepilot);
     let mp_movie_tpl = mp_cfg
         .map(|m| m.movie_rename_format.as_str())
         .unwrap_or_default();
@@ -2378,11 +2515,11 @@ pub(super) async fn enrich_emby_media_card_with_options(
                 {
                     IntegrationTarget::Tmdb
                 } else {
-                    IntegrationTarget::Emby
+                    IntegrationTarget::MoviePilot
                 };
                 (mp_cover_url.clone(), target)
             } else {
-                (String::new(), IntegrationTarget::Emby)
+                (String::new(), IntegrationTarget::MoviePilot)
             };
             if !resolved_url.is_empty() {
                 let cache_key = format!("mp_cover:{}", resolved_url);

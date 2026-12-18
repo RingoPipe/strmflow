@@ -234,4 +234,32 @@ describe('CommandPalette', () => {
     expect(dialog.parentElement?.className).toContain('justify-center');
     expect(dialog.parentElement?.className).toContain('pointer-events-none');
   });
+
+  it('includes a follow-system theme command and highlights it when themeMode is system', async () => {
+    const user = userEvent.setup();
+    const onSelectSystemTheme = vi.fn();
+    render(
+      <CommandPalette
+        open
+        onOpenChange={vi.fn()}
+        activeTab="dashboard"
+        theme="fog-light"
+        themeMode="system"
+        approvalCount={0}
+        onNavigate={vi.fn()}
+        onSelectTheme={vi.fn()}
+        onSelectSystemTheme={onSelectSystemTheme}
+        onOpenApprovalsModal={vi.fn()}
+      />
+    );
+
+    const input = screen.getByRole('combobox', { name: '搜索命令' });
+    await user.type(input, '跟随系统');
+    const systemOption = screen.getByRole('option', {
+      name: /切换主题：跟随系统（自动日间\/夜间）/,
+    });
+    expect(systemOption).toHaveTextContent('使用中');
+    await user.click(systemOption);
+    expect(onSelectSystemTheme).toHaveBeenCalledTimes(1);
+  });
 });

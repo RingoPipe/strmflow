@@ -7,13 +7,42 @@ use std::collections::HashSet;
 use std::time::Duration;
 
 use super::http::{
-    clamp_timeout_secs, join_url, send_measured, validate_target_url, IntegrationTarget,
+    clamp_timeout_secs, classify_reqwest_error, drain_and_discard, join_url,
+    outcome_for_body_error, read_bounded_json, read_bounded_text, send_measured_deferred,
+    validate_target_url, IntegrationOutcome, IntegrationTarget, MAX_CONTROL_RESPONSE_BYTES,
+    MAX_DRAIN_BYTES,
 };
 use super::mapping::{parent_dir_str, CompiledPathMappings};
 use super::IntegrationDispatcher;
 
 pub const MAX_ALIST_REFRESH_DIRS: usize = 40;
 pub const MAX_CONCURRENT_ALIST_TARGETS: usize = 8;
+
+fn redact_alist_secret(raw: &str, token: &str) -> String {
+    let trimmed = token.trim();
+    if trimmed.is_empty() {
+        raw.to_string()
+    } else {
+        raw.replace(trimmed, "***")
+    }
+}
+
+fn check_alist_json_code(
+    val: &serde_json::Value,
+    token: &str,
+) -> std::result::Result<(), (i64, String)> {
+    if let Some(code) = val.get("code").and_then(|v| v.as_i64()) {
+        if code != 200 {
+            let msg = val
+                .get("message")
+                .and_then(|v| v.as_str())
+                .unwrap_or_default();
+            let safe_msg = redact_alist_secret(&truncate_body_for_log(msg, 128), token);
+            return Err((code, safe_msg));
+        }
+    }
+    Ok(())
+}
 
 pub(super) fn plan_alist_refreshes(
     target: &AlistTarget,
@@ -107,12 +136,66 @@ pub(super) async fn notify_alist(
                             if !t_token.is_empty() {
                                 req = req.header("Authorization", &t_token);
                             }
-                            match send_measured(IntegrationTarget::Alist, req).await {
-                                Ok(r) if r.status().is_success() => {
+                            match send_measured_deferred(IntegrationTarget::Alist, req).await {
+                                Ok((r, mut pending_metric)) if r.status().is_success() => {
+                                    let status = r.status();
+                                    let body = match read_bounded_text(r, MAX_CONTROL_RESPONSE_BYTES)
+                                        .await
+                                    {
+                                        Ok(text) => text,
+                                        Err(e) => {
+                                            if let Some(m) = pending_metric.take() {
+                                                m.record(classify_reqwest_error(&e));
+                                            }
+                                            return format!("Alist [{}] 异常: {}", t_name, e);
+                                        }
+                                    };
+                                    if !body.trim().is_empty() {
+                                        let val: serde_json::Value = match serde_json::from_str(&body) {
+                                            Ok(v) => v,
+                                            Err(_) => {
+                                                if let Some(m) = pending_metric.take() {
+                                                    m.record(IntegrationOutcome::AppError);
+                                                }
+                                                tracing::warn!(
+                                                    target_name = %t_name,
+                                                    status = status.as_u16(),
+                                                    body_snippet = %redact_alist_secret(&truncate_body_for_log(&body, 256), &t_token),
+                                                    "Alist refresh returned non-JSON response"
+                                                );
+                                                return format!(
+                                                    "Alist [{}] 响应解析失败 on '{}'",
+                                                    t_name, dir
+                                                );
+                                            }
+                                        };
+                                        if let Err((code, safe_msg)) =
+                                            check_alist_json_code(&val, &t_token)
+                                        {
+                                            if let Some(m) = pending_metric.take() {
+                                                m.record(IntegrationOutcome::AppError);
+                                            }
+                                            tracing::warn!(
+                                                target_name = %t_name,
+                                                code,
+                                                message = %safe_msg,
+                                                "Alist refresh returned non-200 application code"
+                                            );
+                                            return format!(
+                                                "Alist [{}] 刷新失败 (code={}) on '{}'",
+                                                t_name, code, dir
+                                            );
+                                        }
+                                    }
+                                    if let Some(m) = pending_metric.take() {
+                                        m.record(IntegrationOutcome::Success);
+                                    }
                                     format!("Alist [{}] 刷新目录缓存 '{}'", t_name, dir)
                                 }
-                                Ok(r) => {
-                                    format!("Alist [{}] HTTP {} on '{}'", t_name, r.status(), dir)
+                                Ok((r, _)) => {
+                                    let status = r.status();
+                                    drain_and_discard(r, MAX_DRAIN_BYTES).await;
+                                    format!("Alist [{}] HTTP {} on '{}'", t_name, status, dir)
                                 }
                                 Err(e) => format!("Alist [{}] 异常: {}", t_name, e.without_url()),
                             }
@@ -144,16 +227,18 @@ pub(super) async fn test_alist(
         .lan_client
         .get(&url)
         .timeout(Duration::from_secs(15));
-    let resp = send_measured(IntegrationTarget::Alist, req)
+    let (resp, mut pending_metric) = send_measured_deferred(IntegrationTarget::Alist, req)
         .await
         .map_err(|e| e.without_url())?;
     let status = resp.status();
     if !status.is_success() {
-        let txt = resp.text().await.unwrap_or_default();
+        let txt = read_bounded_text(resp, MAX_CONTROL_RESPONSE_BYTES)
+            .await
+            .unwrap_or_default();
         tracing::warn!(
             target_name = %target.name,
             status = status.as_u16(),
-            body_snippet = %truncate_body_for_log(&txt, 256),
+            body_snippet = %redact_alist_secret(&truncate_body_for_log(&txt, 256), &target.token),
             "Alist test returned non-success status"
         );
         bail!(
@@ -162,7 +247,30 @@ pub(super) async fn test_alist(
             status.as_u16()
         );
     }
-    let val: serde_json::Value = resp.json().await.unwrap_or_default();
+    let val: serde_json::Value = match read_bounded_json(resp, MAX_CONTROL_RESPONSE_BYTES).await {
+        Ok(v) => v,
+        Err(e) => {
+            if let Some(m) = pending_metric.take() {
+                m.record(outcome_for_body_error(&e));
+            }
+            bail!("Alist [{}] 响应解析失败: {}", target.name, e);
+        }
+    };
+    if let Err((code, safe_msg)) = check_alist_json_code(&val, &target.token) {
+        if let Some(m) = pending_metric.take() {
+            m.record(IntegrationOutcome::AppError);
+        }
+        tracing::warn!(
+            target_name = %target.name,
+            code,
+            message = %safe_msg,
+            "Alist test returned non-200 application code"
+        );
+        bail!("Alist [{}] 返回错误 (code {})", target.name, code);
+    }
+    if let Some(m) = pending_metric.take() {
+        m.record(IntegrationOutcome::Success);
+    }
     let ver = val
         .pointer("/data/version")
         .and_then(|v| v.as_str())

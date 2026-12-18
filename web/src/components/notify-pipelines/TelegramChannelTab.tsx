@@ -1,4 +1,4 @@
-import { useId, useMemo, useState } from 'react';
+import { useId, useMemo, useRef, useState } from 'react';
 import * as Tabs from '@radix-ui/react-tabs';
 import {
   Check,
@@ -17,7 +17,9 @@ import {
   DisclosureButton,
   FieldInput,
   FormRow,
+  LazyModalPresence,
   Panel,
+  ScrollableRegion,
   SecretInput,
   Switch,
   ToggleButton,
@@ -25,10 +27,15 @@ import {
   btnPrimaryCls,
   inputCls,
 } from '../UiPrimitives';
+import { createRetryableLazy } from '../shell/retryableLazy';
+import { LazyModalSlot } from '../ui/LazyModalSlot';
 import { highlightTelegramTemplate } from './telegramCodeHighlight';
 import { TelegramRichPreview, type TelegramPosterStyle } from './TelegramRichPreview';
-import { TelegramTemplateStudioModal } from './TelegramTemplateStudioModal';
 import type { NotifyToastFn, TelegramConfig } from './types';
+
+const telegramTemplateStudioModalLoader = createRetryableLazy(() =>
+  import('./TelegramTemplateStudioModal').then((m) => ({ default: m.TelegramTemplateStudioModal }))
+);
 import {
   TELEGRAM_EVENT_SCENARIOS,
   TELEGRAM_EVENT_VARIABLES,
@@ -49,10 +56,12 @@ function makeSavedTemplateId(): string {
 
 export function TelegramChannelTab({
   value,
+  fieldErrors = {},
   onChange,
   notify,
 }: {
   value: TelegramConfig;
+  fieldErrors?: Partial<Record<'chat_id', string>>;
   onChange: (next: TelegramConfig) => void;
   notify?: NotifyToastFn;
 }) {
@@ -63,6 +72,7 @@ export function TelegramChannelTab({
   const [studioOpen, setStudioOpen] = useState(false);
   const [studioStartBlank, setStudioStartBlank] = useState(false);
   const [editingTemplate, setEditingTemplate] = useState<TelegramSavedTemplate | null>(null);
+  const studioTriggerRef = useRef<HTMLElement | null>(null);
   const [showAdvanced, setShowAdvanced] = useState(() =>
     Boolean(
       value.api_base_url?.trim() ||
@@ -136,23 +146,36 @@ export function TelegramChannelTab({
     onChange({ ...value, emby_poster_style: next });
   };
 
-  const openStudioForCurrent = () => {
-    setEditingTemplate(activeSavedTemplate);
-    setStudioStartBlank(false);
-    setStudioOpen(true);
-  };
-
-  const openStudioForBlank = () => {
-    setEditingTemplate(null);
-    setStudioStartBlank(true);
-    setStudioOpen(true);
-  };
-
-  const openStudioForTemplate = (tpl: TelegramSavedTemplate) => {
+  const openStudio = (tpl: TelegramSavedTemplate | null, blank = false) => {
+    const active = typeof document !== 'undefined' ? document.activeElement : null;
+    studioTriggerRef.current =
+      active instanceof HTMLElement && active !== document.body ? active : null;
     setEditingTemplate(tpl);
-    setStudioStartBlank(false);
+    setStudioStartBlank(blank);
     setStudioOpen(true);
   };
+
+  const closeStudio = () => {
+    const target = studioTriggerRef.current;
+    studioTriggerRef.current = null;
+    setStudioOpen(false);
+    setEditingTemplate(null);
+    setStudioStartBlank(false);
+    if (target?.isConnected) {
+      queueMicrotask(() => {
+        if (
+          target.isConnected &&
+          (!document.activeElement || document.activeElement === document.body)
+        ) {
+          target.focus();
+        }
+      });
+    }
+  };
+
+  const openStudioForCurrent = () => openStudio(activeSavedTemplate, false);
+  const openStudioForBlank = () => openStudio(null, true);
+  const openStudioForTemplate = (tpl: TelegramSavedTemplate) => openStudio(tpl, false);
 
   const handleApplyStudio = ({
     standardTemplate,
@@ -373,7 +396,7 @@ export function TelegramChannelTab({
               placeholder="留空保持不变"
             />
           </FormRow>
-          <FormRow label="Chat ID" required>
+          <FormRow label="Chat ID" required error={fieldErrors.chat_id}>
             <FieldInput
               value={value.chat_id}
               onChange={(e) => onChange({ ...value, chat_id: e.target.value })}
@@ -664,7 +687,7 @@ export function TelegramChannelTab({
                                 onClick={() => handleDeleteSavedTemplate(tpl)}
                                 title="删除模板"
                                 aria-label={`删除模板 ${tpl.name}`}
-                                className="inline-flex h-6 w-6 items-center justify-center rounded text-ink-muted hover:bg-rose-500/10 hover:text-rose-600 dark:hover:text-rose-400"
+                                className="inline-flex h-6 w-6 items-center justify-center rounded text-ink-muted hover:bg-surface-danger hover:text-ink-danger transition-colors"
                               >
                                 <Trash2 className="h-3.5 w-3.5" />
                               </button>
@@ -687,13 +710,13 @@ export function TelegramChannelTab({
                       全屏编辑与实发测试 →
                     </button>
                   </div>
-                  <pre
-                    tabIndex={0}
-                    aria-label={`当前源码速览（${parseMode === 'rich' ? 'Rich HTML' : '普通 HTML'}）`}
+                  <ScrollableRegion
+                    as="pre"
+                    label={`当前源码速览（${parseMode === 'rich' ? 'Rich HTML' : '普通 HTML'}）`}
                     className="flex-1 min-h-[280px] max-h-[440px] overflow-auto rounded-lg border border-border-subtle bg-surface-canvas/90 p-3 font-mono text-[11.5px] leading-[1.6] text-ink-primary whitespace-pre"
                   >
                     {highlightTelegramTemplate(effectiveTpl)}
-                  </pre>
+                  </ScrollableRegion>
                 </div>
 
                 <div className="border-t border-border-subtle/70 pt-3 space-y-1.5">
@@ -874,7 +897,7 @@ export function TelegramChannelTab({
                   }
                   className={`shrink-0 rounded-lg border px-2.5 py-1.5 text-xs font-medium transition-colors ${
                     value.clear_tmdb_api_key
-                      ? 'border-rose-500/60 bg-rose-500/10 text-rose-600 dark:text-rose-400'
+                      ? 'border-border-danger bg-surface-danger text-ink-danger'
                       : 'border-border-subtle text-ink-muted hover:text-ink-primary'
                   }`}
                 >
@@ -945,23 +968,32 @@ export function TelegramChannelTab({
         )}
       </Panel>
 
-      <TelegramTemplateStudioModal
-        open={studioOpen}
-        event={activeEvent}
-        initialTab={parseMode === 'rich' ? 'rich' : 'standard'}
-        telegramConfig={value}
-        editingTemplate={editingTemplate}
-        startBlank={studioStartBlank}
-        onPosterStyleChange={handlePosterStyleChange}
-        onApply={handleApplyStudio}
-        onSaveAsTemplate={handleSaveAsTemplate}
-        onClose={() => {
-          setStudioOpen(false);
-          setEditingTemplate(null);
-          setStudioStartBlank(false);
-        }}
-        notify={notify}
-      />
+      <LazyModalPresence open={studioOpen}>
+        {(isOpen) => (
+          <LazyModalSlot
+            loader={telegramTemplateStudioModalLoader}
+            open={isOpen}
+            label="通知模板工作台"
+            contextDescription="当前 Telegram 通道配置已保留"
+            onClose={closeStudio}
+            render={(StudioModal) => (
+              <StudioModal
+                open={isOpen}
+                event={activeEvent}
+                initialTab={parseMode === 'rich' ? 'rich' : 'standard'}
+                telegramConfig={value}
+                editingTemplate={editingTemplate}
+                startBlank={studioStartBlank}
+                onPosterStyleChange={handlePosterStyleChange}
+                onApply={handleApplyStudio}
+                onSaveAsTemplate={handleSaveAsTemplate}
+                onClose={closeStudio}
+                notify={notify}
+              />
+            )}
+          />
+        )}
+      </LazyModalPresence>
     </div>
   );
 }

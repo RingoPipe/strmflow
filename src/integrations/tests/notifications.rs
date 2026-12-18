@@ -16,6 +16,7 @@ async fn test_broadcast_notification_concurrent_and_wechat_token_cache() {
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
     let tg_hits = Arc::new(AtomicUsize::new(0));
+    let last_tg_payload = Arc::new(Mutex::new(serde_json::Value::Null));
     let wc_token_hits = Arc::new(AtomicUsize::new(0));
     let wc_send_hits = Arc::new(AtomicUsize::new(0));
     let cm_hits = Arc::new(AtomicUsize::new(0));
@@ -29,9 +30,11 @@ async fn test_broadcast_notification_concurrent_and_wechat_token_cache() {
             "/botTEST_TOKEN/sendMessage",
             post({
                 let h = tg_hits.clone();
-                move || async move {
+                let payload_out = last_tg_payload.clone();
+                move |Json(body): Json<serde_json::Value>| async move {
                     tokio::time::sleep(Duration::from_millis(150)).await;
                     h.fetch_add(1, Ordering::SeqCst);
+                    *payload_out.lock() = body;
                     Json(json!({ "ok": true }))
                 }
             }),
@@ -134,6 +137,19 @@ async fn test_broadcast_notification_concurrent_and_wechat_token_cache() {
         elapsed
     );
     assert_eq!(tg_hits.load(Ordering::SeqCst), 1);
+    let tg_payload = last_tg_payload.lock().clone();
+    assert_eq!(tg_payload["parse_mode"], "HTML");
+    let tg_text = tg_payload["text"].as_str().unwrap_or_default();
+    assert!(
+        tg_text.contains("<b>🔔 Title</b>"),
+        "expected generic title in Telegram payload, got: {}",
+        tg_text
+    );
+    assert!(
+        tg_text.contains("Body"),
+        "expected generic body in Telegram payload, got: {}",
+        tg_text
+    );
     assert_eq!(wc_token_hits.load(Ordering::SeqCst), 1);
     assert_eq!(wc_send_hits.load(Ordering::SeqCst), 1);
     assert_eq!(cm_hits.load(Ordering::SeqCst), 1);
@@ -838,6 +854,250 @@ async fn test_telegram_send_rich_message_html_and_markdown_succeed() {
         .to_string();
     assert!(rich_md.contains("**实时同步 · Aniup**"));
     assert!(rich_md.contains("+1 STRM"));
+
+    srv_handle.abort();
+}
+
+#[tokio::test]
+async fn test_broadcast_notification_sync_task_preserves_title_and_body_across_modes() {
+    use crate::models::{TelegramInlineButtonTemplate, TelegramTopicRouting};
+    use axum::{http::StatusCode, routing::post, Json, Router};
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    let last_msg = Arc::new(Mutex::new(serde_json::Value::Null));
+    let last_rich = Arc::new(Mutex::new(serde_json::Value::Null));
+    let fail_rich = Arc::new(AtomicBool::new(false));
+
+    let app = Router::new()
+        .route(
+            "/botGEN_TOK/sendMessage",
+            post({
+                let out = last_msg.clone();
+                move |Json(body): Json<serde_json::Value>| async move {
+                    *out.lock() = body;
+                    Json(json!({ "ok": true }))
+                }
+            }),
+        )
+        .route(
+            "/botGEN_TOK/sendRichMessage",
+            post({
+                let out = last_rich.clone();
+                let fail = fail_rich.clone();
+                move |Json(body): Json<serde_json::Value>| async move {
+                    if fail.load(Ordering::SeqCst) {
+                        return (
+                            StatusCode::NOT_FOUND,
+                            Json(json!({ "ok": false, "description": "Not Found" })),
+                        );
+                    }
+                    *out.lock() = body;
+                    (StatusCode::OK, Json(json!({ "ok": true })))
+                }
+            }),
+        );
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let srv_handle = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+
+    let dispatcher = IntegrationDispatcher::new()
+        .unwrap()
+        .with_telegram_api_base(format!("http://{}", addr));
+
+    let mut cfg = AppConfig::default();
+    cfg.telegram.enabled = true;
+    cfg.telegram.bot_token = "GEN_TOK".into();
+    cfg.telegram.chat_id = "-100100".into();
+    cfg.telegram.use_google_proxy = false;
+    cfg.telegram.enable_inline_buttons = true;
+    cfg.telegram.category_routes.insert(
+        "sync_task".into(),
+        TelegramTopicRouting {
+            chat_id: "-100200".into(),
+            message_thread_id: Some(77),
+            disable_notification: Some(true),
+        },
+    );
+    // Structured sync_task custom templates and buttons must be ignored by generic delivery.
+    cfg.telegram.custom_templates.insert(
+        "sync_task".into(),
+        "<b>SYNC_CUSTOM {{task_name}}</b>".into(),
+    );
+    cfg.telegram.custom_rich_templates.insert(
+        "sync_task".into(),
+        "<p><b>SYNC_RICH_CUSTOM {{task_name}}</b></p>".into(),
+    );
+    cfg.telegram.custom_inline_buttons.insert(
+        "sync_task".into(),
+        vec![vec![TelegramInlineButtonTemplate {
+            text: "Sync Button".into(),
+            url: "https://example.com/sync".into(),
+            style: "primary".into(),
+        }]],
+    );
+
+    let title = "Workflow Alert";
+    let body = "Processed 7 items";
+
+    // Html mode
+    cfg.telegram.parse_mode = "html".into();
+    let res = dispatcher
+        .broadcast_notification(&cfg, &dispatcher.lan_client, "sync_task", title, body)
+        .await;
+    assert_eq!(res, vec!["Telegram 消息推送成功".to_string()]);
+    let sent = last_msg.lock().clone();
+    assert_eq!(sent["chat_id"], "-100200");
+    assert_eq!(sent["message_thread_id"], 77);
+    assert_eq!(sent["disable_notification"], true);
+    assert_eq!(sent["parse_mode"], "HTML");
+    assert!(sent.get("reply_markup").is_none());
+    let text = sent["text"].as_str().unwrap_or_default();
+    assert!(text.contains(title), "html missing title: {}", text);
+    assert!(text.contains(body), "html missing body: {}", text);
+    assert!(!text.contains("SYNC_CUSTOM"));
+
+    // RichHtml mode
+    cfg.telegram.parse_mode = "rich_html".into();
+    let res = dispatcher
+        .broadcast_notification(&cfg, &dispatcher.lan_client, "sync_task", title, body)
+        .await;
+    assert_eq!(res, vec!["Telegram Rich 消息推送成功".to_string()]);
+    let sent = last_rich.lock().clone();
+    assert_eq!(sent["chat_id"], "-100200");
+    assert_eq!(sent["message_thread_id"], 77);
+    assert!(sent.get("reply_markup").is_none());
+    let rich_html = sent["rich_message"]["html"].as_str().unwrap_or_default();
+    assert!(
+        rich_html.contains(title),
+        "rich_html missing title: {}",
+        rich_html
+    );
+    assert!(
+        rich_html.contains(body),
+        "rich_html missing body: {}",
+        rich_html
+    );
+    assert!(!rich_html.contains("SYNC_RICH_CUSTOM"));
+
+    // RichHtml fallback when sendRichMessage fails must use generic HTML, not downgrade structured custom rich template.
+    fail_rich.store(true, Ordering::SeqCst);
+    *last_msg.lock() = serde_json::Value::Null;
+    let res = dispatcher
+        .broadcast_notification(&cfg, &dispatcher.lan_client, "sync_task", title, body)
+        .await;
+    assert_eq!(res, vec!["Telegram 消息推送成功".to_string()]);
+    let sent = last_msg.lock().clone();
+    assert_eq!(sent["parse_mode"], "HTML");
+    let fallback_text = sent["text"].as_str().unwrap_or_default();
+    assert!(fallback_text.contains("<b>🔔 Workflow Alert</b>"));
+    assert!(fallback_text.contains(body));
+    assert!(!fallback_text.contains("SYNC_RICH_CUSTOM"));
+    fail_rich.store(false, Ordering::SeqCst);
+
+    // MarkdownV2 mode
+    cfg.telegram.parse_mode = "markdown".into();
+    let res = dispatcher
+        .broadcast_notification(&cfg, &dispatcher.lan_client, "sync_task", title, body)
+        .await;
+    assert_eq!(res, vec!["Telegram 消息推送成功".to_string()]);
+    let sent = last_msg.lock().clone();
+    assert_eq!(sent["parse_mode"], "MarkdownV2");
+    assert!(sent.get("reply_markup").is_none());
+    let md_text = sent["text"].as_str().unwrap_or_default();
+    assert!(
+        md_text.contains(title),
+        "markdown_v2 missing title: {}",
+        md_text
+    );
+    assert!(
+        md_text.contains(body),
+        "markdown_v2 missing body: {}",
+        md_text
+    );
+    assert!(!md_text.contains("SYNC_CUSTOM"));
+
+    // RichMarkdown mode
+    cfg.telegram.parse_mode = "rich_markdown".into();
+    let res = dispatcher
+        .broadcast_notification(&cfg, &dispatcher.lan_client, "sync_task", title, body)
+        .await;
+    assert_eq!(res, vec!["Telegram Rich 消息推送成功".to_string()]);
+    let sent = last_rich.lock().clone();
+    let rich_md = sent["rich_message"]["markdown"]
+        .as_str()
+        .unwrap_or_default();
+    assert!(
+        rich_md.contains(title),
+        "rich_markdown missing title: {}",
+        rich_md
+    );
+    assert!(
+        rich_md.contains(body),
+        "rich_markdown missing body: {}",
+        rich_md
+    );
+
+    // Plain mode
+    cfg.telegram.parse_mode = "plain".into();
+    let res = dispatcher
+        .broadcast_notification(&cfg, &dispatcher.lan_client, "sync_task", title, body)
+        .await;
+    assert_eq!(res, vec!["Telegram 消息推送成功".to_string()]);
+    let sent = last_msg.lock().clone();
+    assert!(sent.get("parse_mode").is_none());
+    let plain_text = sent["text"].as_str().unwrap_or_default();
+    assert!(
+        plain_text.contains(title),
+        "plain missing title: {}",
+        plain_text
+    );
+    assert!(
+        plain_text.contains(body),
+        "plain missing body: {}",
+        plain_text
+    );
+
+    // Circuit breaker keeps alert preset and custom template behavior.
+    cfg.telegram.parse_mode = "html".into();
+    let res = dispatcher
+        .broadcast_notification(
+            &cfg,
+            &dispatcher.lan_client,
+            "circuit_breaker",
+            "熔断触发",
+            "待删 500 项",
+        )
+        .await;
+    assert_eq!(res, vec!["Telegram 消息推送成功".to_string()]);
+    let cb_default_text = last_msg.lock()["text"]
+        .as_str()
+        .unwrap_or_default()
+        .to_string();
+    assert!(cb_default_text.contains("<b>🚨 熔断触发</b>"));
+    assert!(cb_default_text.contains("待删 500 项"));
+
+    cfg.telegram.custom_templates.insert(
+        "circuit_breaker".into(),
+        "<b>ALERT {{title}}</b> | {{content}}".into(),
+    );
+    let res = dispatcher
+        .broadcast_notification(
+            &cfg,
+            &dispatcher.lan_client,
+            "circuit_breaker",
+            "熔断触发",
+            "待删 500 项",
+        )
+        .await;
+    assert_eq!(res, vec!["Telegram 消息推送成功".to_string()]);
+    let cb_custom_text = last_msg.lock()["text"]
+        .as_str()
+        .unwrap_or_default()
+        .to_string();
+    assert_eq!(cb_custom_text, "<b>ALERT 熔断触发</b> | 待删 500 项");
 
     srv_handle.abort();
 }

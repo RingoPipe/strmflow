@@ -2,6 +2,7 @@ mod emby_dashboard_poster;
 mod emby_protective;
 mod emby_refresh;
 mod events_rclone_alist;
+mod http_resilience;
 mod metrics;
 mod mount_probes;
 mod notifications;

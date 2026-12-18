@@ -16,6 +16,7 @@
     <link rel="icon" type="image/png" sizes="32x32" href="/favicon-32x32.png?v=4" />
     <link rel="shortcut icon" href="/favicon.ico?v=4" />
     <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png?v=4" />
+    <meta name="color-scheme" content="light dark" />
     <meta name="theme-color" content="#fafafa" />
     <title>StrmFlow</title>
     <style>
@@ -48,10 +49,17 @@
     <script>
       (function () {
         var saved = null;
+        var savedLight = null;
+        var savedDark = null;
         try {
           saved = localStorage.getItem('strmflow_theme');
+          savedLight = localStorage.getItem('strmflow_theme_last_light');
+          savedDark = localStorage.getItem('strmflow_theme_last_dark');
         } catch (e) {}
-        var theme = 'fog-light';
+        var lightPreset = savedLight === 'mist-light' ? 'mist-light' : 'fog-light';
+        var darkPreset = savedDark === 'carbon-dark' ? 'carbon-dark' : 'soft-graphite';
+        var mode = 'system';
+        var theme = lightPreset;
         if (
           saved === 'fog-light' ||
           saved === 'mist-light' ||
@@ -59,19 +67,21 @@
           saved === 'soft-graphite'
         ) {
           theme = saved;
+          mode = 'fixed';
         } else if (saved === 'dark') {
           theme = 'soft-graphite';
+          mode = 'fixed';
         } else if (saved === 'light' || saved === 'warm-alabaster') {
           theme = 'fog-light';
+          mode = 'fixed';
         } else {
+          var prefersDark = false;
           try {
-            if (
+            prefersDark =
               typeof window.matchMedia === 'function' &&
-              window.matchMedia('(prefers-color-scheme: dark)').matches
-            ) {
-              theme = 'soft-graphite';
-            }
+              window.matchMedia('(prefers-color-scheme: dark)').matches;
           } catch (e) {}
+          theme = prefersDark ? darkPreset : lightPreset;
         }
         var isDark = theme === 'carbon-dark' || theme === 'soft-graphite';
         var bgMap = {
@@ -82,9 +92,17 @@
         };
         document.documentElement.classList.toggle('dark', isDark);
         document.documentElement.setAttribute('data-theme', theme);
+        document.documentElement.setAttribute('data-theme-mode', mode);
         var meta = document.querySelector('meta[name="theme-color"]');
         if (meta) {
           meta.setAttribute('content', bgMap[theme] || '#fafafa');
+        }
+        var schemeMeta = document.querySelector('meta[name="color-scheme"]');
+        if (schemeMeta) {
+          schemeMeta.setAttribute(
+            'content',
+            mode === 'system' ? 'light dark' : isDark ? 'dark' : 'light'
+          );
         }
         try {
           var iconKey = localStorage.getItem('strmflow_brand_icon') || 'swiss-cobalt';
