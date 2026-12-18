@@ -54,6 +54,8 @@ use tokio::sync::{broadcast, Semaphore};
 
 pub const DEFAULT_WORKFLOW_EXECUTION_CONCURRENCY: usize = 16;
 pub(super) const INCREMENTAL_DELETE_WINDOW: Duration = Duration::from_secs(15 * 60);
+pub(super) const INCREMENTAL_DELETE_WINDOW_MINS: u16 = 15;
+pub(super) const MAX_SAMPLE_ACTIONS: usize = 100;
 pub(super) const MAX_CONSECUTIVE_TOKEN_DEFERRALS: usize = 3;
 type RecentTaskDeletesMap = HashMap<String, VecDeque<(Instant, usize)>>;
 

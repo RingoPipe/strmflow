@@ -64,7 +64,7 @@ describe('AppHeader', () => {
 
     // Light mode shows button to switch to dark mode
     const themeBtn = screen.getByRole('button', { name: '切换深色主题' });
-    expect(themeBtn).toHaveTextContent('深色');
+    expect(themeBtn).toHaveTextContent('切深色');
     await user.click(themeBtn);
     expect(props.onToggleDark).toHaveBeenCalledTimes(1);
 
@@ -115,7 +115,7 @@ describe('AppHeader', () => {
     expect(props.onOpenApprovalsModal).toHaveBeenCalledTimes(1);
 
     const themeBtn = screen.getByRole('button', { name: '切换浅色主题' });
-    expect(themeBtn).toHaveTextContent('浅色');
+    expect(themeBtn).toHaveTextContent('切浅色');
     await user.click(themeBtn);
     expect(props.onToggleDark).toHaveBeenCalledTimes(1);
 
@@ -262,5 +262,42 @@ describe('AppHeader', () => {
         Reflect.deleteProperty(document, 'startViewTransition');
       }
     }
+  });
+
+  it('supports system theme mode display and selecting 跟随系统 in the theme menu', async () => {
+    const user = userEvent.setup();
+    const onSelectTheme = vi.fn();
+    const onSelectSystemTheme = vi.fn();
+    renderHeader({
+      theme: 'soft-graphite',
+      themeMode: 'system',
+      dark: true,
+      onSelectTheme,
+      onSelectSystemTheme,
+    });
+
+    const trigger = screen.getByRole('button', { name: /^自动 · 石墨暗\s*，选择主题配色$/ });
+    await user.click(trigger);
+
+    const menu = screen.getByRole('menu', { name: '界面主题配色' });
+    const items = screen.getAllByRole('menuitemradio');
+    expect(items).toHaveLength(5);
+
+    const systemItem = screen.getByRole('menuitemradio', { name: /跟随系统/ });
+    const graphiteItem = screen.getByRole('menuitemradio', { name: '石墨暗' });
+    expect(systemItem).toHaveAttribute('aria-checked', 'true');
+    expect(graphiteItem).toHaveAttribute('aria-checked', 'false');
+
+    const results = await axe.run(menu, {
+      rules: { 'color-contrast': { enabled: false } },
+    });
+    expect(results.violations).toEqual([]);
+
+    await user.click(graphiteItem);
+    expect(onSelectTheme).toHaveBeenCalledWith('soft-graphite');
+
+    await user.click(trigger);
+    await user.click(screen.getByRole('menuitemradio', { name: /跟随系统/ }));
+    expect(onSelectSystemTheme).toHaveBeenCalledTimes(1);
   });
 });

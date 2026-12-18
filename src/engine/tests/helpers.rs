@@ -230,6 +230,19 @@ fn test_circuit_breaker_daily_deletes_vs_real_wipeout() {
     assert!(
         SyncCoordinator::should_trigger_circuit_breaker(false, 200, 0.15, 500, 0, 500).is_none()
     );
+
+    // 8. Sliding-window trigger distinguishes current vs recent deletes in structured meta and reason
+    let win_trigger =
+        SyncCoordinator::evaluate_circuit_breaker_with_window(true, 200, 0.15, 1, 200, 15, 5000)
+            .expect("sliding window count guard must trigger");
+    assert_eq!(win_trigger.reason.as_str(), "count");
+    assert_eq!(win_trigger.meta.rule, "count");
+    assert_eq!(win_trigger.meta.current_net_deletes, 1);
+    assert_eq!(win_trigger.meta.recent_net_deletes, 200);
+    assert_eq!(win_trigger.meta.window_minutes, 15);
+    assert_eq!(win_trigger.meta.threshold_count, 200);
+    assert!(win_trigger.message.contains("15m 累计净删 201/200"));
+    assert!(win_trigger.message.contains("本次 1 / 前序 200"));
 }
 
 #[test]

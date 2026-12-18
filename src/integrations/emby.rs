@@ -1239,10 +1239,20 @@ fn extract_grouped_episode_label(text: &str) -> String {
     }
 }
 
+#[cfg(test)]
 pub(crate) fn parse_emby_media_card_from_payload(
     payload: &serde_json::Value,
     public_link: &str,
     uploaded_image: Option<(Vec<u8>, &'static str)>,
+) -> (EmbyMediaNotifyCard, String, String) {
+    parse_emby_media_card_from_payload_with_mp(payload, public_link, uploaded_image, None)
+}
+
+pub(crate) fn parse_emby_media_card_from_payload_with_mp(
+    payload: &serde_json::Value,
+    public_link: &str,
+    uploaded_image: Option<(Vec<u8>, &'static str)>,
+    mp: Option<&MoviePilotConfig>,
 ) -> (EmbyMediaNotifyCard, String, String) {
     let item = payload.get("Item").unwrap_or(&serde_json::Value::Null);
     let item_type = item
@@ -1379,9 +1389,25 @@ pub(crate) fn parse_emby_media_card_from_payload(
         .to_string();
 
     let mut specs = extract_media_specs_from_emby_item(item);
-    specs.merge_fallback(parse_media_specs(&item_path));
-    if specs.release_group.is_empty() {
-        specs.merge_fallback(parse_media_specs(item_name));
+    let (mp_movie_tpl, mp_tv_tpl) = mp
+        .map(|m| (m.movie_rename_format.as_str(), m.tv_rename_format.as_str()))
+        .unwrap_or(("", ""));
+    if !mp_movie_tpl.trim().is_empty() || !mp_tv_tpl.trim().is_empty() {
+        specs.merge_fallback(
+            parse_media_specs_with_templates(&item_path, &media_kind, mp_movie_tpl, mp_tv_tpl)
+                .specs,
+        );
+        if specs.release_group.is_empty() {
+            specs.merge_fallback(
+                parse_media_specs_with_templates(item_name, &media_kind, mp_movie_tpl, mp_tv_tpl)
+                    .specs,
+            );
+        }
+    } else {
+        specs.merge_fallback(parse_media_specs(&item_path));
+        if specs.release_group.is_empty() {
+            specs.merge_fallback(parse_media_specs(item_name));
+        }
     }
 
     let card = EmbyMediaNotifyCard {
@@ -2165,15 +2191,15 @@ pub(super) async fn enrich_emby_media_card_with_options(
         .or_else(|| servers.first().map(|s| s.public_host.as_str()))
         .unwrap_or("");
 
+    let mp_cfg = cover_opts.and_then(|o| o.moviepilot);
     let (mut card, item_id, series_id) =
-        parse_emby_media_card_from_payload(payload, public_link, None);
+        parse_emby_media_card_from_payload_with_mp(payload, public_link, None, mp_cfg);
 
     let primary_id = if !series_id.is_empty() {
         series_id.as_str()
     } else {
         item_id.as_str()
     };
-    let mp_cfg = cover_opts.and_then(|o| o.moviepilot);
     let mp_movie_tpl = mp_cfg
         .map(|m| m.movie_rename_format.as_str())
         .unwrap_or_default();
