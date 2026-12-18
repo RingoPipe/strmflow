@@ -21,6 +21,9 @@ pub use crate::job_control::JobControl;
 #[cfg(test)]
 pub(crate) use crate::metadata_transfer::AdaptiveSlotLimiter;
 pub use emby_delete::EmbyDeleteOutcome;
+pub use full_sync::{
+    cleanup_orphaned_strm_artifacts, collect_task_strm_roots, StrmArtifactCleanupReport,
+};
 pub use helpers::CircuitBreakerScanRequirement;
 #[allow(unused_imports)]
 pub(crate) use helpers::{is_pure_attribute_touch, should_use_sync_rclone_barrier};
