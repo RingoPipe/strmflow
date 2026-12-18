@@ -29,5 +29,7 @@ jobs:
     uses: ./.github/workflows/ci-checks.yml
     with:
       run_windows: ${{ github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch' }}
+      run_macos: ${{ github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch' }}
+      run_linux_arm64: true
       upload_web_dist: false
       run_coverage: ${{ github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch' }}

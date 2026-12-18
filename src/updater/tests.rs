@@ -2546,6 +2546,193 @@ async fn test_apply_update_recovers_after_restart_lease_expires() {
     assert!(!mgr.is_applying());
 }
 
+#[tokio::test]
+async fn test_status_snapshot_skips_docker_probe_on_non_container_hosts() {
+    let cfg = AppConfig::default();
+    let mgr = UpdateManager::new().with_docker_socket_path("/nonexistent/strmflow-docker.sock");
+
+    let native_snap = mgr
+        .status_snapshot_with_docker_env(&cfg, Some("stable"), false)
+        .await;
+    assert!(!native_snap.in_docker);
+    assert_eq!(native_snap.capability, UpdateCapability::NativeBinary);
+    assert!(native_snap.container_image.is_none());
+
+    let container_snap = mgr
+        .status_snapshot_with_docker_env(&cfg, Some("stable"), true)
+        .await;
+    assert!(container_snap.in_docker);
+    assert_eq!(container_snap.capability, UpdateCapability::DockerManual);
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn test_status_snapshot_unix_socket_probe_gated_by_in_docker() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::UnixListener;
+
+    let tmp_dir = tempfile::tempdir().expect("create tempdir for mock docker socket");
+    let sock_path = tmp_dir.path().join("docker.sock");
+    let listener = UnixListener::bind(&sock_path).expect("bind mock docker unix socket");
+    let connections = Arc::new(AtomicUsize::new(0));
+    let conn_counter = connections.clone();
+
+    let server_task = tokio::spawn(async move {
+        while let Ok((mut stream, _)) = listener.accept().await {
+            conn_counter.fetch_add(1, Ordering::SeqCst);
+            let mut buf = [0u8; 4096];
+            let n = stream.read(&mut buf).await.unwrap_or(0);
+            let req = String::from_utf8_lossy(&buf[..n]);
+            let resp = if req.starts_with("GET /_ping ") {
+                "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nOK".to_string()
+            } else {
+                let body = json!({
+                    "Id": "0123456789abcdef0123456789abcdef",
+                    "Name": "/strmflow",
+                    "Image": "sha256:abcdef",
+                    "Config": {
+                        "Image": "ghcr.io/ringopipe/strmflow:latest"
+                    },
+                    "Mounts": []
+                })
+                .to_string();
+                format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                )
+            };
+            let _ = stream.write_all(resp.as_bytes()).await;
+        }
+    });
+
+    let cfg = AppConfig::default();
+    let mgr = UpdateManager::new().with_docker_socket_path(sock_path.to_string_lossy().to_string());
+
+    // Native hosts must never connect to the Unix socket even when one exists on disk.
+    let native_snap = mgr
+        .status_snapshot_with_docker_env(&cfg, Some("stable"), false)
+        .await;
+    assert!(!native_snap.in_docker);
+    assert_eq!(native_snap.capability, UpdateCapability::NativeBinary);
+    assert_eq!(
+        connections.load(Ordering::SeqCst),
+        0,
+        "status_snapshot must not open Docker Unix socket when not running in Docker"
+    );
+
+    // Container hosts probe the Unix socket and detect DockerSocket when inspect succeeds.
+    let docker_snap = mgr
+        .status_snapshot_with_docker_env(&cfg, Some("stable"), true)
+        .await;
+    assert!(docker_snap.in_docker);
+    assert!(
+        connections.load(Ordering::SeqCst) >= 1,
+        "status_snapshot must probe Docker Unix socket when running inside a container"
+    );
+    if cfg!(target_os = "linux")
+        || std::env::var("HOSTNAME")
+            .ok()
+            .is_some_and(|h| !h.trim().is_empty())
+    {
+        assert_eq!(docker_snap.capability, UpdateCapability::DockerSocket);
+        assert_eq!(
+            docker_snap.container_image.as_deref(),
+            Some("ghcr.io/ringopipe/strmflow:latest")
+        );
+    }
+
+    server_task.abort();
+}
+
+#[test]
+fn test_container_environment_detection_signals() {
+    // Native Linux host with an overlay root and host-side /var/lib/docker mounts is not a container.
+    let host_mountinfo = "\
+29 1 0:23 / / rw,relatime shared:1 - overlay overlay rw,lowerdir=/mnt/lower,upperdir=/mnt/overlay/upper,workdir=/mnt/overlay/work\n\
+32 29 254:0 /var-lib-docker /var/lib/docker rw,relatime shared:14 - ext4 /dev/vda rw\n\
+33 29 254:0 /var-lib-containerd /var/lib/containerd rw,relatime shared:15 - ext4 /dev/vda rw\n\
+512 28 0:55 / /var/lib/docker/containers/0123456789abcdef0123456789abcdef/mounts/shm rw - tmpfs shm rw\n";
+    let host_cgroup = "0::/init.scope\n";
+
+    assert!(!docker::is_container_environment_from_signals(
+        false,
+        false,
+        Some(host_cgroup),
+        Some(host_mountinfo),
+        None,
+    ));
+    assert!(!docker::is_container_environment_from_signals(
+        false,
+        false,
+        Some(host_cgroup),
+        Some(host_mountinfo),
+        Some("   "),
+    ));
+
+    // Classic /.dockerenv marker.
+    assert!(docker::is_container_environment_from_signals(
+        true, false, None, None, None
+    ));
+
+    // Podman /run/.containerenv marker.
+    assert!(docker::is_container_environment_from_signals(
+        false, true, None, None, None
+    ));
+
+    // Explicit STRMFLOW_DOCKER_SOCKET override.
+    assert!(docker::is_container_environment_from_signals(
+        false,
+        false,
+        Some(host_cgroup),
+        Some(host_mountinfo),
+        Some("/run/user/1000/podman/podman.sock"),
+    ));
+
+    // Cgroup markers for Docker, containerd, Podman/libpod, and Kubernetes.
+    for cgroup in [
+        "0::/system.slice/docker-0123456789abcdef.scope\n",
+        "0::/system.slice/containerd.service/kubepods\n",
+        "0::/machine.slice/libpod-0123456789abcdef.scope/container\n",
+    ] {
+        assert!(
+            docker::is_container_environment_from_signals(
+                false,
+                false,
+                Some(cgroup),
+                Some(host_mountinfo),
+                None,
+            ),
+            "expected container detection for cgroup: {}",
+            cgroup
+        );
+    }
+
+    // Cgroup v2 container without /.dockerenv detected via /proc/self/mountinfo.
+    let cgroupv2_docker_mountinfo = "\
+101 80 0:42 / / rw,relatime - overlay overlay rw,lowerdir=/var/lib/docker/overlay2/l/abc,upperdir=/var/lib/docker/overlay2/def/diff,workdir=/var/lib/docker/overlay2/def/work\n\
+102 101 254:1 /var/lib/docker/containers/0123456789abcdef/hostname /etc/hostname rw,relatime - ext4 /dev/sda1 rw\n";
+    assert!(docker::is_container_environment_from_signals(
+        false,
+        false,
+        Some("0::/\n"),
+        Some(cgroupv2_docker_mountinfo),
+        None,
+    ));
+
+    // Podman container without /run/.containerenv detected via /proc/self/mountinfo.
+    let podman_mountinfo = "\
+201 80 254:1 /home/user/.local/share/containers/storage/overlay-containers/abcdef123456/userdata/hosts /etc/hosts rw - ext4 /dev/sda1 rw\n";
+    assert!(docker::is_container_environment_from_signals(
+        false,
+        false,
+        Some("0::/\n"),
+        Some(podman_mountinfo),
+        None,
+    ));
+}
+
 #[test]
 fn test_build_github_client_enforces_proxy_outbound_policy() {
     let base_cfg = AppConfig::default();
