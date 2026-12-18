@@ -9,7 +9,7 @@ export interface ModalFooterActions {
   requestClose: () => void;
 }
 
-const DEFAULT_DIRTY_CONFIRM: Required<ConfirmOptions> = {
+const DEFAULT_DIRTY_CONFIRM: Required<Omit<ConfirmOptions, 'headingLevel'>> = {
   title: '放弃未保存的修改？',
   message: '当前表单有未保存的修改，关闭后这些修改将会丢失。',
   confirmLabel: '放弃修改',
@@ -20,6 +20,7 @@ const DEFAULT_DIRTY_CONFIRM: Required<ConfirmOptions> = {
 export function Modal({
   open,
   title,
+  headingLevel = 'h2',
   subtitle,
   headerIcon,
   widthCls = 'max-w-3xl',
@@ -41,6 +42,7 @@ export function Modal({
 }: {
   open: boolean;
   title: string;
+  headingLevel?: 'h2' | 'h3' | 'h4';
   subtitle?: React.ReactNode;
   headerIcon?: React.ReactNode;
   widthCls?: string;
@@ -127,6 +129,7 @@ export function Modal({
   }, [busy, confirmDialog, dirty, dirtyConfirm, onClose]);
 
   const resolvedFooter = typeof footer === 'function' ? footer({ requestClose }) : footer;
+  const HeadingTag = headingLevel;
 
   return (
     <Dialog.Root
@@ -186,9 +189,9 @@ export function Modal({
                   {headerIcon}
                   <div className="min-w-0">
                     <Dialog.Title asChild>
-                      <h3 className="text-sm font-semibold tracking-tight text-slate-900 dark:text-zinc-100 min-w-0 truncate">
+                      <HeadingTag className="text-sm font-semibold tracking-tight text-slate-900 dark:text-zinc-100 min-w-0 truncate">
                         {title}
-                      </h3>
+                      </HeadingTag>
                     </Dialog.Title>
                     {subtitle && (
                       <div className="text-[11px] text-ink-muted truncate">{subtitle}</div>
@@ -197,9 +200,9 @@ export function Modal({
                 </div>
               ) : (
                 <Dialog.Title asChild>
-                  <h3 className="text-sm font-semibold tracking-tight text-slate-900 dark:text-zinc-100 min-w-0 truncate">
+                  <HeadingTag className="text-sm font-semibold tracking-tight text-slate-900 dark:text-zinc-100 min-w-0 truncate">
                     {title}
-                  </h3>
+                  </HeadingTag>
                 </Dialog.Title>
               )}
               <button

@@ -68,18 +68,18 @@ for (const vp of MOBILE_VIEWPORTS) {
         const main = document.getElementById('main-content');
         const mainSW = main ? main.scrollWidth : 0;
         const mainCW = main ? main.clientWidth : 0;
-        const h1 = document.querySelector('header h1');
-        const h1Rect = h1 ? h1.getBoundingClientRect() : null;
+        const headerTitle = document.querySelector('header [aria-current="page"]');
+        const headerTitleRect = headerTitle ? headerTitle.getBoundingClientRect() : null;
         const header = document.querySelector('header');
         const headerRect = header ? header.getBoundingClientRect() : null;
         const headerButtons = Array.from(document.querySelectorAll('header button')).filter((b) => {
           const r = b.getBoundingClientRect();
           return r.width > 0 && r.height > 0;
         });
-        const h1OverlapsBtn = h1Rect
+        const headerTitleOverlapsBtn = headerTitleRect
           ? headerButtons.some((b) => {
               const br = b.getBoundingClientRect();
-              return br.left < h1Rect.right - 1 && br.right > h1Rect.left + 1;
+              return br.left < headerTitleRect.right - 1 && br.right > headerTitleRect.left + 1;
             })
           : false;
         const tinyInputs = Array.from(
@@ -103,17 +103,20 @@ for (const vp of MOBILE_VIEWPORTS) {
           docSW,
           mainSW,
           mainCW,
-          h1Width: h1Rect ? Math.round(h1Rect.width) : 0,
+          headerTitleWidth: headerTitleRect ? Math.round(headerTitleRect.width) : 0,
           headerRight: headerRect ? Math.round(headerRect.right) : 0,
-          h1OverlapsBtn,
+          headerTitleOverlapsBtn,
           tinyInputs,
         };
       });
 
       expect(metrics.docSW, `${vp.name} ${label} docSW`).toBeLessThanOrEqual(metrics.vw + 1);
       expect(metrics.mainSW, `${vp.name} ${label} mainSW`).toBeLessThanOrEqual(metrics.mainCW + 2);
-      expect(metrics.h1Width, `${vp.name} ${label} header title width`).toBeGreaterThanOrEqual(36);
-      expect(metrics.h1OverlapsBtn, `${vp.name} ${label} header overlap`).toBe(false);
+      expect(
+        metrics.headerTitleWidth,
+        `${vp.name} ${label} header title width`
+      ).toBeGreaterThanOrEqual(36);
+      expect(metrics.headerTitleOverlapsBtn, `${vp.name} ${label} header overlap`).toBe(false);
       expect(metrics.tinyInputs, `${vp.name} ${label} iOS zoom inputs`).toEqual([]);
     }
   });
