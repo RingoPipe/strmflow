@@ -68,6 +68,12 @@ pub type InternalEventSink = Arc<
         + Sync,
 >;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ShutdownReason {
+    Terminate,
+    UpdateRestart,
+}
+
 #[derive(Clone)]
 pub struct SyncCoordinator {
     pub db: Database,
@@ -97,6 +103,7 @@ pub struct SyncCoordinator {
     drain_notify: Arc<tokio::sync::Notify>,
     _default_shutdown_tx: Option<Arc<tokio::sync::watch::Sender<bool>>>,
     restart_shutdown_tx: Option<Arc<tokio::sync::watch::Sender<bool>>>,
+    shutdown_reason: Arc<Mutex<ShutdownReason>>,
     shutdown_rx: tokio::sync::watch::Receiver<bool>,
     background_tasks: Arc<Mutex<tokio::task::JoinSet<()>>>,
     internal_event_sink: Option<InternalEventSink>,
@@ -159,6 +166,7 @@ impl SyncCoordinator {
             drain_notify: Arc::new(tokio::sync::Notify::new()),
             _default_shutdown_tx: Some(Arc::new(default_shutdown_tx)),
             restart_shutdown_tx: None,
+            shutdown_reason: Arc::new(Mutex::new(ShutdownReason::Terminate)),
             shutdown_rx,
             background_tasks: Arc::new(Mutex::new(tokio::task::JoinSet::new())),
             internal_event_sink: None,
@@ -184,6 +192,15 @@ impl SyncCoordinator {
         if let Some(tx) = &self.restart_shutdown_tx {
             let _ = tx.send(true);
         }
+    }
+
+    pub fn request_update_restart(&self) {
+        *self.shutdown_reason.lock() = ShutdownReason::UpdateRestart;
+        self.request_graceful_shutdown();
+    }
+
+    pub fn shutdown_reason(&self) -> ShutdownReason {
+        *self.shutdown_reason.lock()
     }
 
     pub fn shutdown_rx(&self) -> tokio::sync::watch::Receiver<bool> {

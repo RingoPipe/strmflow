@@ -52,7 +52,14 @@ pub(super) fn router() -> Router<ApiState> {
 }
 
 async fn healthz() -> impl IntoResponse {
-    (StatusCode::OK, Json(json!({ "status": "ok" })))
+    (
+        StatusCode::OK,
+        Json(json!({
+            "status": "ok",
+            "boot_id": crate::updater::process_boot_id(),
+            "version": crate::updater::current_version(),
+        })),
+    )
 }
 
 async fn readyz(State(st): State<ApiState>) -> impl IntoResponse {
@@ -810,7 +817,7 @@ async fn apply_system_update(
             req.allow_channel_switch,
             req.force_while_busy,
             has_active_jobs,
-            move || coord_shutdown.request_graceful_shutdown(),
+            move || coord_shutdown.request_update_restart(),
         )
         .await
         .map_err(bad_request_err)?;
