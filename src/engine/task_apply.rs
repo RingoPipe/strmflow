@@ -1373,12 +1373,13 @@ impl SyncCoordinator {
             )
             .await?;
             let total_existing_strms = disk_existing_strms.saturating_add(recent_net_deletes);
-            Self::should_trigger_circuit_breaker(
+            Self::evaluate_circuit_breaker_with_window(
                 task.circuit_breaker_enabled,
                 task.max_delete_count,
                 task.max_delete_ratio,
-                effective_net_deletes,
-                0,
+                current_net_deletes,
+                recent_net_deletes,
+                super::INCREMENTAL_DELETE_WINDOW_MINS,
                 total_existing_strms,
             )
         };
@@ -1398,6 +1399,7 @@ impl SyncCoordinator {
                 task_name: task.name.clone(),
                 created_at: Utc::now(),
                 reason: trigger.message,
+                breaker_meta: Some(trigger.meta),
                 delete_strm_paths: plan
                     .pending_strm_deletes
                     .iter()
@@ -1832,7 +1834,7 @@ impl SyncCoordinator {
         match outcome {
             StrmWriteOutcome::Created => {
                 stats.strm_created += 1;
-                if stats.sample_actions.len() < 40 {
+                if stats.sample_actions.len() < super::MAX_SAMPLE_ACTIONS {
                     stats.sample_actions.push(format!("[+STRM] {}", rel_path));
                 }
                 candidate_events.push(CandidateEventSlot::Ready(DownstreamChangeEvent {
@@ -1846,6 +1848,9 @@ impl SyncCoordinator {
             }
             StrmWriteOutcome::Updated => {
                 stats.strm_updated += 1;
+                if stats.sample_actions.len() < super::MAX_SAMPLE_ACTIONS {
+                    stats.sample_actions.push(format!("[~STRM] {}", rel_path));
+                }
                 candidate_events.push(CandidateEventSlot::Ready(DownstreamChangeEvent {
                     action: "create".into(),
                     media_kind: "strm".into(),

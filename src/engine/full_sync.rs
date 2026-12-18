@@ -1427,6 +1427,7 @@ impl SyncCoordinator {
             task_name: task.name.clone(),
             created_at: Utc::now(),
             reason: format_oversized_meta_reason(filtered.len(), total_bytes, limit_mb),
+            breaker_meta: None,
             delete_strm_paths: Vec::new(),
             delete_folder_paths: Vec::new(),
             delete_meta_paths: Vec::new(),
@@ -1561,7 +1562,7 @@ impl SyncCoordinator {
                                 limit_mb: task.max_meta_size_mb,
                             });
                         }
-                        if stats.sample_actions.len() < 40 {
+                        if stats.sample_actions.len() < super::MAX_SAMPLE_ACTIONS {
                             let size_mb = node.size as f64 / (1024.0 * 1024.0);
                             stats.sample_actions.push(format!(
                                 "[跳过超大元数据] {} ({:.1} MB > {} MB)",
@@ -1597,7 +1598,7 @@ impl SyncCoordinator {
                 }
                 if dry_run {
                     stats.meta_downloaded += 1;
-                    if stats.sample_actions.len() < 40 {
+                    if stats.sample_actions.len() < super::MAX_SAMPLE_ACTIONS {
                         stats.sample_actions.push(format!("[+元数据] {}", rel_path));
                     }
                     return None;
@@ -1909,7 +1910,7 @@ impl SyncCoordinator {
                         if (r.deleted_strm_count > 0
                             || r.deleted_meta_count > 0
                             || r.used_direct_fastpath)
-                            && sample_actions.len() < 40
+                            && sample_actions.len() < super::MAX_SAMPLE_ACTIONS
                         {
                             sample_actions.push(format!(
                                 "[-目录] {} (-{} STRM{})",
@@ -1938,7 +1939,7 @@ impl SyncCoordinator {
                             )
                         })?;
                         strm_deleted += 1;
-                        if sample_actions.len() < 40 {
+                        if sample_actions.len() < super::MAX_SAMPLE_ACTIONS {
                             sample_actions.push(format!("[-STRM] {}", rel_label(&sp)));
                         }
                         if let Some(root) = matching_root(&sp) {
@@ -1960,7 +1961,7 @@ impl SyncCoordinator {
                         ) {
                             meta_deleted_or_gc += gc.len();
                             for g in &gc {
-                                if sample_actions.len() >= 40 {
+                                if sample_actions.len() >= super::MAX_SAMPLE_ACTIONS {
                                     break;
                                 }
                                 sample_actions.push(format!("[-元数据] {}", rel_label(g)));
@@ -1994,7 +1995,7 @@ impl SyncCoordinator {
                         )
                     })?;
                     meta_deleted_or_gc += 1;
-                    if sample_actions.len() < 40 {
+                    if sample_actions.len() < super::MAX_SAMPLE_ACTIONS {
                         sample_actions.push(format!("[-元数据] {}", rel_label(&mp)));
                     }
                 }

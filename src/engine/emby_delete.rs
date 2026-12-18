@@ -176,12 +176,13 @@ impl SyncCoordinator {
             .await?
         };
         let total_existing_strms = disk_existing_strms.saturating_add(recent);
-        let Some(trigger) = Self::should_trigger_circuit_breaker(
+        let Some(trigger) = Self::evaluate_circuit_breaker_with_window(
             task.circuit_breaker_enabled,
             task.max_delete_count,
             task.max_delete_ratio,
-            effective_deletes,
-            0,
+            1,
+            recent,
+            super::INCREMENTAL_DELETE_WINDOW_MINS,
             total_existing_strms,
         ) else {
             return Ok(None);
@@ -194,6 +195,7 @@ impl SyncCoordinator {
             task_name: task.name.clone(),
             created_at: Utc::now(),
             reason: format!("{}{}", EMBY_DELETE_APPROVAL_REASON_PREFIX, trigger.message),
+            breaker_meta: Some(trigger.meta),
             delete_strm_paths: vec![canonical_strm.to_string_lossy().to_string()],
             delete_folder_paths: Vec::new(),
             delete_meta_paths: Vec::new(),
