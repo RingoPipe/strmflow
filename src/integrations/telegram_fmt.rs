@@ -148,24 +148,47 @@ fn escape_rich_markdown_inline(raw: &str) -> String {
 
 pub(crate) fn strip_telegram_html(raw: &str) -> String {
     let mut out = String::with_capacity(raw.len());
-    let mut in_tag = false;
-    for ch in raw.chars() {
-        if ch == '<' {
-            in_tag = true;
+    let mut i = 0usize;
+    while i < raw.len() {
+        let rest = &raw[i..];
+        if let Some(after_lt) = rest.strip_prefix('<') {
+            if let Some(gt_rel) = after_lt.find('>') {
+                if !after_lt[..gt_rel].contains('<') {
+                    i += 1 + gt_rel + 1;
+                    continue;
+                }
+            }
+            out.push('<');
+            i += 1;
             continue;
         }
-        if ch == '>' && in_tag {
-            in_tag = false;
-            continue;
+        if rest.starts_with('&') {
+            if rest.starts_with("&amp;") {
+                out.push('&');
+                i += 5;
+                continue;
+            }
+            if rest.starts_with("&lt;") {
+                out.push('<');
+                i += 4;
+                continue;
+            }
+            if rest.starts_with("&gt;") {
+                out.push('>');
+                i += 4;
+                continue;
+            }
+            if rest.starts_with("&quot;") {
+                out.push('"');
+                i += 6;
+                continue;
+            }
         }
-        if !in_tag {
-            out.push(ch);
-        }
+        let ch = rest.chars().next().expect("non-empty slice");
+        out.push(ch);
+        i += ch.len_utf8();
     }
-    out.replace("&quot;", "\"")
-        .replace("&gt;", ">")
-        .replace("&lt;", "<")
-        .replace("&amp;", "&")
+    out
 }
 
 pub(crate) fn strip_telegram_markdown_v2(raw: &str) -> String {
@@ -3316,7 +3339,7 @@ fn update_tag_stack_for_segment(segment: &str, stack: &mut Vec<OpenHtmlTag>) {
     let bytes = segment.as_bytes();
     let mut i = 0;
     while i < bytes.len() {
-        if bytes[i] == b'<' {
+        if bytes[i] == b'<' && is_html_tag_start(&segment[i..]) {
             if let Some(rel_end) = segment[i..].find('>') {
                 let raw_tag = &segment[i..=i + rel_end];
                 if let Some((is_close, name)) = parse_html_tag_name(raw_tag) {
@@ -3357,6 +3380,33 @@ fn reopen_tags_prefix(stack: &[OpenHtmlTag]) -> String {
         }
     }
     out
+}
+
+fn is_html_tag_start(s: &str) -> bool {
+    let Some(after_lt) = s.strip_prefix('<') else {
+        return false;
+    };
+    let Some(gt_rel) = after_lt.find('>') else {
+        return false;
+    };
+    !after_lt[..gt_rel].contains('<')
+}
+
+fn is_html_entity_start(s: &str) -> bool {
+    let Some(after_amp) = s.strip_prefix('&') else {
+        return false;
+    };
+    let bytes = after_amp.as_bytes();
+    let max_scan = bytes.len().min(12);
+    for (offset, &b) in bytes[..max_scan].iter().enumerate() {
+        if b == b';' {
+            return offset > 0;
+        }
+        if !(b.is_ascii_alphanumeric() || b == b'#') {
+            return false;
+        }
+    }
+    false
 }
 
 /// Splits a Telegram HTML string into balanced chunks without breaking tags or entities.
@@ -3403,11 +3453,16 @@ pub(crate) fn split_telegram_html_chunks(
         let mut last_safe_byte = 0usize;
 
         for (byte_idx, ch) in remaining.char_indices().take(budget) {
-            if ch == '<' {
+            if ch == '<' && !in_tag && is_html_tag_start(&remaining[byte_idx..]) {
                 in_tag = true;
+                in_entity = false;
             } else if ch == '>' && in_tag {
                 in_tag = false;
-            } else if ch == '&' && !in_tag {
+            } else if ch == '&'
+                && !in_tag
+                && !in_entity
+                && is_html_entity_start(&remaining[byte_idx..])
+            {
                 in_entity = true;
             } else if ch == ';' && in_entity {
                 in_entity = false;
@@ -3449,8 +3504,8 @@ pub(crate) fn split_telegram_html_chunks(
                     let last_lt = sub.rfind('<');
                     let last_gt = sub.rfind('>');
                     let inside_tag = match (last_lt, last_gt) {
-                        (Some(lt), Some(gt)) => lt > gt,
-                        (Some(_), None) => true,
+                        (Some(lt), Some(gt)) => lt > gt && is_html_tag_start(&remaining[lt..]),
+                        (Some(lt), None) => is_html_tag_start(&remaining[lt..]),
                         _ => false,
                     };
                     if inside_tag {
@@ -3459,8 +3514,14 @@ pub(crate) fn split_telegram_html_chunks(
                     let last_amp = sub.rfind('&');
                     let last_semi = sub.rfind(';');
                     let inside_entity = match (last_amp, last_semi) {
-                        (Some(amp), Some(semi)) => amp > semi && idx.saturating_sub(amp) <= 12,
-                        (Some(amp), None) => idx.saturating_sub(amp) <= 12,
+                        (Some(amp), Some(semi)) => {
+                            amp > semi
+                                && idx.saturating_sub(amp) <= 12
+                                && is_html_entity_start(&remaining[amp..])
+                        }
+                        (Some(amp), None) => {
+                            idx.saturating_sub(amp) <= 12 && is_html_entity_start(&remaining[amp..])
+                        }
                         _ => false,
                     };
                     !inside_entity
@@ -3886,6 +3947,50 @@ mod tests {
             build_generic_event_inline_keyboard(&tg, "circuit_breaker", "熔断告警", "待删超限")
                 .expect("circuit_breaker custom keyboard");
         assert_eq!(cb_kb["inline_keyboard"][0][0]["text"], "Check 熔断告警");
+    }
+
+    #[test]
+    fn test_strip_telegram_html_preserves_unclosed_lt_and_single_pass_entities() {
+        assert_eq!(
+            strip_telegram_html("<b>Title</b> a < b &amp; c"),
+            "Title a < b & c"
+        );
+        assert_eq!(strip_telegram_html("a < b <b>bold</b>"), "a < b bold");
+        assert_eq!(strip_telegram_html("&amp;lt;b&amp;gt;"), "&lt;b&gt;");
+        assert_eq!(
+            strip_telegram_html("&lt;b&gt;literal&lt;/b&gt; &quot;ok&quot;"),
+            "<b>literal</b> \"ok\""
+        );
+    }
+
+    #[test]
+    fn test_split_telegram_html_chunks_handles_bare_amp_and_unclosed_lt() {
+        let body = format!(
+            "<b>A & B</b>\n{}<b>tail</b>",
+            "line a < b & c <code>item</code>\n".repeat(10)
+        );
+        let chunks = split_telegram_html_chunks(&body, 120, 120);
+        assert!(chunks.len() >= 2);
+        for chunk in &chunks {
+            assert!(chunk.chars().count() <= 120);
+            let mut stack = Vec::new();
+            update_tag_stack_for_segment(chunk, &mut stack);
+            assert!(
+                stack.is_empty(),
+                "unbalanced open tags in chunk: {:?} ({})",
+                stack.iter().map(|t| t.name.as_str()).collect::<Vec<_>>(),
+                chunk
+            );
+            assert!(
+                !chunk.ends_with("<code") && !chunk.ends_with("</code"),
+                "severed HTML tag in chunk: {}",
+                chunk
+            );
+        }
+        let joined = chunks.join("");
+        assert!(joined.contains("A & B"));
+        assert!(joined.contains("a < b & c"));
+        assert!(joined.contains("tail"));
     }
 
     #[test]
