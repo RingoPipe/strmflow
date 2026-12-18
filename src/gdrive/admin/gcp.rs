@@ -6,10 +6,11 @@ use std::time::Duration;
 
 impl GoogleDriveHub {
     pub async fn list_gcp_projects(&self, acc: &GoogleAccount) -> Result<Vec<GcpProjectBrief>> {
+        let url = self.cloud_resource_manager_v1_url("/projects");
         let val = self
             .get_json_with_retry(
                 acc,
-                "https://cloudresourcemanager.googleapis.com/v1/projects",
+                &url,
                 &[
                     ("filter", "lifecycleState:ACTIVE".to_string()),
                     ("pageSize", "100".to_string()),
@@ -148,13 +149,9 @@ impl GoogleDriveHub {
             "projectId": project_id,
             "name": safe_name,
         });
+        let create_url = self.cloud_resource_manager_v1_url("/projects");
         let op = self
-            .post_json_with_retry(
-                acc,
-                "https://cloudresourcemanager.googleapis.com/v1/projects",
-                &[],
-                &body,
-            )
+            .post_json_with_retry(acc, &create_url, &[], &body)
             .await?;
         if op.get("done").and_then(|v| v.as_bool()).unwrap_or(false) {
             return Ok(project_id.to_string());
@@ -165,10 +162,8 @@ impl GoogleDriveHub {
             .unwrap_or_default()
             .to_string();
         if !op_name.is_empty() {
-            let poll_url = format!(
-                "https://cloudresourcemanager.googleapis.com/v1/{}",
-                op_name.trim_start_matches('/')
-            );
+            let poll_url = self
+                .cloud_resource_manager_v1_url(&format!("/{}", op_name.trim_start_matches('/')));
             for _ in 0..25 {
                 tokio::time::sleep(Duration::from_secs(2)).await;
                 let st = self.get_json_with_retry(acc, &poll_url, &[]).await?;
@@ -189,10 +184,10 @@ impl GoogleDriveHub {
         project_id: &str,
         service_name: &str,
     ) -> Result<bool> {
-        let url = format!(
-            "https://serviceusage.googleapis.com/v1/projects/{}/services/{}",
+        let url = self.service_usage_v1_url(&format!(
+            "/projects/{}/services/{}",
             project_id, service_name
-        );
+        ));
         let val = self.get_json_with_retry(acc, &url, &[]).await?;
         Ok(val
             .get("state")
@@ -207,10 +202,10 @@ impl GoogleDriveHub {
         project_id: &str,
         service_name: &str,
     ) -> Result<()> {
-        let url = format!(
-            "https://serviceusage.googleapis.com/v1/projects/{}/services/{}:enable",
+        let url = self.service_usage_v1_url(&format!(
+            "/projects/{}/services/{}:enable",
             project_id, service_name
-        );
+        ));
         let op = self
             .post_json_with_retry(acc, &url, &[], &json!({}))
             .await?;
@@ -218,10 +213,8 @@ impl GoogleDriveHub {
             return Ok(());
         }
         if let Some(op_name) = op.get("name").and_then(|v| v.as_str()) {
-            let poll_url = format!(
-                "https://serviceusage.googleapis.com/v1/{}",
-                op_name.trim_start_matches('/')
-            );
+            let poll_url =
+                self.service_usage_v1_url(&format!("/{}", op_name.trim_start_matches('/')));
             for _ in 0..20 {
                 tokio::time::sleep(Duration::from_secs(2)).await;
                 if let Ok(st) = self.get_json_with_retry(acc, &poll_url, &[]).await {
