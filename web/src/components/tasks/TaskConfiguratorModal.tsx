@@ -83,7 +83,10 @@ export function TaskConfiguratorModal({
   onClose: () => void;
 }) {
   const tabsPrefix = useId();
-  const hasDirsError = Boolean(fieldErrors.name || fieldErrors.strm_output_dir);
+  const hasDirsError = Boolean(
+    fieldErrors.name || fieldErrors.strm_output_dir || fieldErrors.folder_mappings
+  );
+  const hasStrmError = Boolean(fieldErrors.strm_mode || fieldErrors.cloud_base_url);
 
   return (
     <Modal
@@ -103,7 +106,7 @@ export function TaskConfiguratorModal({
               hasError: hasDirsError,
             },
             { key: 'schedule', label: '调度触发' },
-            { key: 'strm', label: 'STRM 规则' },
+            { key: 'strm', label: 'STRM 规则', hasError: hasStrmError },
             { key: 'filter', label: '过滤条件' },
             { key: 'meta', label: '元数据同步' },
             { key: 'clean', label: '清理与保护' },
@@ -166,7 +169,9 @@ export function TaskConfiguratorModal({
             label="STRM 规则"
             fallback={<ConfigTabLoadingFallback />}
             resetKey={editTab}
-            render={(TaskStrmTab) => <TaskStrmTab editing={editing} onChange={onChange} />}
+            render={(TaskStrmTab) => (
+              <TaskStrmTab editing={editing} fieldErrors={fieldErrors} onChange={onChange} />
+            )}
           />
         )}
         {editTab === 'filter' && (

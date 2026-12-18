@@ -1,6 +1,7 @@
 import { useMemo, useState } from 'react';
 import { accountsApi } from '../../../api/accounts';
 import { useAbortableRequest } from '../../../hooks/useAbortableRequest';
+import { useFieldErrors } from '../../../hooks/useFieldErrors';
 import type {
   AccountPool,
   DriveRecord,
@@ -47,8 +48,18 @@ export function useSaAutoProvision({
   const teamDrives = useMemo(() => filterSharedDrives(drives, true), [drives]);
   const gcpCapableAccounts = useMemo(() => filterGcpCapableAccounts(accounts), [accounts]);
 
-  const [sourceMode, setSourceMode] = useState<SaProvisionSourceMode>('generate');
+  const [sourceMode, setSourceModeState] = useState<SaProvisionSourceMode>('generate');
   const [gcpAccountId, setGcpAccountId] = useState<string>(() => gcpCapableAccounts[0]?.id || '');
+  const fieldErrors = useFieldErrors<
+    | 'gcpAccountId'
+    | 'projectId'
+    | 'saCount'
+    | 'existingPoolId'
+    | 'orgGroupAccountId'
+    | 'groupEmail'
+    | 'driveAdminAccountId'
+    | 'selectedDriveIds'
+  >();
   const selectedGcpAccount = useMemo(
     () => oauthAccounts.find((a) => a.id === gcpAccountId),
     [oauthAccounts, gcpAccountId]
@@ -62,10 +73,10 @@ export function useSaAutoProvision({
   } = useAbortableRequest();
   const [gcpApiError, setGcpApiError] = useState('');
   const [showHostApiLinks, setShowHostApiLinks] = useState(false);
-  const [createNewProject, setCreateNewProject] = useState(false);
-  const [projectId, setProjectId] = useState('');
+  const [createNewProject, setCreateNewProjectState] = useState(false);
+  const [projectId, setProjectIdState] = useState('');
   const [newProjectName, setNewProjectName] = useState('StrmFlow SA Pool');
-  const [saCount, setSaCount] = useState(20);
+  const [saCount, setSaCountState] = useState(20);
   const [saPrefix, setSaPrefix] = useState('sf-sa');
   const [readOnlyLock, setReadOnlyLock] = useState(true);
   const [targetPoolId, setTargetPoolId] = useState('');
@@ -80,20 +91,60 @@ export function useSaAutoProvision({
     cancel: cancelLoadPoolEmails,
   } = useAbortableRequest();
 
-  const [authMode, setAuthMode] = useState<SaProvisionAuthMode>('free_group');
-  const [orgGroupAccountId, setOrgGroupAccountId] = useState<string>(
+  const [authMode, setAuthModeState] = useState<SaProvisionAuthMode>('free_group');
+  const [orgGroupAccountId, setOrgGroupAccountIdState] = useState<string>(
     () => filterOrgGroupAccounts(accounts)[0]?.id || ''
   );
-  const [groupEmail, setGroupEmail] = useState('');
+  const [groupEmail, setGroupEmailState] = useState('');
   const [groupName, setGroupName] = useState('StrmFlow SA Pool');
   const [createGroupIfMissing, setCreateGroupIfMissing] = useState(true);
 
   // Drive admin is OPTIONAL for org_group / free_group (empty => manual add group to Shared Drive)
-  const [driveAdminAccountId, setDriveAdminAccountId] = useState('');
-  const [selectedDriveIds, setSelectedDriveIds] = useState<string[]>(() =>
+  const [driveAdminAccountId, setDriveAdminAccountIdState] = useState('');
+  const [selectedDriveIds, setSelectedDriveIdsState] = useState<string[]>(() =>
     teamDrives.map((d) => d.drive_id)
   );
   const [driveRole, setDriveRole] = useState<SaDriveRoleOption>('reader');
+
+  const setSourceMode = (next: SaProvisionSourceMode) => {
+    setSourceModeState(next);
+    fieldErrors.clearAll();
+  };
+  const setCreateNewProject = (next: boolean) => {
+    setCreateNewProjectState(next);
+    if (next) fieldErrors.clearField('projectId');
+  };
+  const setProjectId = (next: string) => {
+    setProjectIdState(next);
+    fieldErrors.clearField('projectId');
+  };
+  const setSaCount = (next: number) => {
+    setSaCountState(next);
+    fieldErrors.clearField('saCount');
+  };
+  const setAuthMode = (next: SaProvisionAuthMode) => {
+    setAuthModeState(next);
+    fieldErrors.clearField('orgGroupAccountId');
+    fieldErrors.clearField('groupEmail');
+    fieldErrors.clearField('driveAdminAccountId');
+    fieldErrors.clearField('selectedDriveIds');
+  };
+  const setOrgGroupAccountId = (next: string) => {
+    setOrgGroupAccountIdState(next);
+    fieldErrors.clearField('orgGroupAccountId');
+  };
+  const setGroupEmail = (next: string) => {
+    setGroupEmailState(next);
+    fieldErrors.clearField('groupEmail');
+  };
+  const setDriveAdminAccountId = (next: string) => {
+    setDriveAdminAccountIdState(next);
+    fieldErrors.clearField('driveAdminAccountId');
+  };
+  const setSelectedDriveIds = (next: string[]) => {
+    setSelectedDriveIdsState(next);
+    fieldErrors.clearField('selectedDriveIds');
+  };
 
   // Execution state
   const [running, setRunning] = useState(false);
@@ -123,7 +174,8 @@ export function useSaAutoProvision({
         onSuccess: (list) => {
           setProjects(list);
           if (!inspectPid && list.length > 0) {
-            setProjectId((prev) => prev || list[0].project_id);
+            setProjectIdState((prev) => prev || list[0].project_id);
+            fieldErrors.clearField('projectId');
           }
           notify('success', `已读取 ${list.length} 个活跃 GCP 项目`);
         },
@@ -141,8 +193,9 @@ export function useSaAutoProvision({
   const handleGcpAccountChange = (nextAccountId: string) => {
     cancelLoadProjects();
     setGcpAccountId(nextAccountId);
+    fieldErrors.clearField('gcpAccountId');
     setProjects([]);
-    setProjectId('');
+    setProjectIdState('');
   };
 
   const handleProjectSelect = (pid: string) => {
@@ -156,6 +209,7 @@ export function useSaAutoProvision({
   const handleExistingPoolChange = (nextPoolId: string) => {
     cancelLoadPoolEmails();
     setExistingPoolId(nextPoolId);
+    fieldErrors.clearField('existingPoolId');
     setPoolEmailsPreview(null);
   };
 
@@ -172,6 +226,38 @@ export function useSaAutoProvision({
   };
 
   const handleRun = async () => {
+    const ok = fieldErrors.validate(() => ({
+      gcpAccountId:
+        sourceMode === 'generate' && !gcpAccountId
+          ? '请选择用于创建 SA 的 GCP OAuth 账号'
+          : undefined,
+      projectId:
+        sourceMode === 'generate' && !createNewProject && !projectId.trim()
+          ? '请先读取并选择一个 GCP 项目，或勾选「新建 GCP 项目」'
+          : undefined,
+      saCount:
+        sourceMode === 'generate' && (saCount < 1 || saCount > 100)
+          ? '签发数量需在 1～100 之间'
+          : undefined,
+      existingPoolId:
+        sourceMode === 'existing_pool' && !existingPoolId ? '请选择一个已有 SA 号池' : undefined,
+      orgGroupAccountId:
+        authMode === 'org_group' && !orgGroupAccountId
+          ? '域名组织群组模式请选择域名群组管理员 OAuth 账号'
+          : undefined,
+      groupEmail:
+        authMode === 'org_group' && !groupEmail.trim()
+          ? '请填写目标域名群组邮箱（例如 sa-pool@your-domain.com）'
+          : undefined,
+      driveAdminAccountId:
+        authMode === 'direct_sa' && !driveAdminAccountId
+          ? '管理员直加 SA 模式必须选择共享盘管理员 OAuth 账号'
+          : undefined,
+      selectedDriveIds:
+        authMode === 'direct_sa' && selectedDriveIds.length === 0
+          ? '请至少勾选 1 个目标共享盘'
+          : undefined,
+    }));
     const validationError = validateSaProvisionInput({
       sourceMode,
       gcpAccountId,
@@ -184,8 +270,8 @@ export function useSaAutoProvision({
       driveAdminAccountId,
       selectedDriveIds,
     });
-    if (validationError) {
-      notify('error', validationError);
+    if (!ok || validationError) {
+      if (validationError) notify('error', validationError);
       return;
     }
 
@@ -306,6 +392,7 @@ export function useSaAutoProvision({
     report,
     selectedProject,
     projectedProjectSas,
+    fieldErrors: fieldErrors.errors,
     runButtonLabel,
     handleLoadProjects,
     handleLoadExistingPoolEmails,

@@ -9,6 +9,7 @@ import { integrationsApi } from '../../api/integrations';
 import { useAbortableRequest } from '../../hooks/useAbortableRequest';
 import { useConfigArrayModal } from '../../hooks/useConfigArrayModal';
 import { useConfigDraft } from '../../hooks/useConfigDraft';
+import { useFieldErrors } from '../../hooks/useFieldErrors';
 import { useUnsavedChangesGuard } from '../../hooks/useUnsavedChangesGuard';
 import { useConfirm } from '../UiPrimitives';
 import { getErrorMessage } from '../../utils/error';
@@ -68,7 +69,12 @@ export function useEmbyPluginState({
 
   // Force refresh form
   const [forceServerId, setForceServerId] = useState('');
-  const [forcePath, setForcePath] = useState('');
+  const [forcePath, setForcePathState] = useState('');
+  const forceFieldErrors = useFieldErrors<'forcePath'>();
+  const setForcePath = (value: string) => {
+    setForcePathState(value);
+    forceFieldErrors.clearField('forcePath');
+  };
   const [replaceAllMeta, setReplaceAllMeta] = useState(false);
   const [replaceAllImages, setReplaceAllImages] = useState(true);
   const [syncExternalSubtitles, setSyncExternalSubtitles] = useState(false);
@@ -210,8 +216,12 @@ export function useEmbyPluginState({
 
   const runForceRefresh = async () => {
     const pathError = validateForceRefreshPath(forcePath);
-    if (pathError) {
-      notify('error', pathError);
+    if (
+      !forceFieldErrors.validate(() => ({
+        forcePath: pathError || undefined,
+      }))
+    ) {
+      if (pathError) notify('error', pathError);
       return;
     }
     setForcing(true);
@@ -382,6 +392,7 @@ export function useEmbyPluginState({
     setForceServerId,
     forcePath,
     setForcePath,
+    forcePathError: forceFieldErrors.errors.forcePath,
     replaceAllMeta,
     setReplaceAllMeta,
     replaceAllImages,

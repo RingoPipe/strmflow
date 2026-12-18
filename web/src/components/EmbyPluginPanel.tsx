@@ -96,6 +96,7 @@ export function EmbyPluginPanel({ config, tasks, onSaveConfig, notify }: EmbyPlu
             servers={config.emby_servers}
             forceServerId={state.forceServerId}
             forcePath={state.forcePath}
+            forcePathError={state.forcePathError}
             replaceAllMeta={state.replaceAllMeta}
             replaceAllImages={state.replaceAllImages}
             syncExternalSubtitles={state.syncExternalSubtitles}

@@ -16,6 +16,8 @@ export function EditAccountModal(props: EditAccountModalProps) {
     busy,
     isBusy,
     isDirty,
+    submitError,
+    fieldErrors,
     editingAcc,
     editPermsChanged,
     hasNoOAuthScopes,
@@ -37,6 +39,7 @@ export function EditAccountModal(props: EditAccountModalProps) {
       widthCls="max-w-2xl"
       dirty={isDirty}
       busy={isBusy}
+      error={submitError || undefined}
       onClose={() => !isBusy && props.onClose()}
       footer={({ requestClose }) => (
         <EditAccountFooter
@@ -52,7 +55,11 @@ export function EditAccountModal(props: EditAccountModalProps) {
       )}
     >
       <div className="space-y-1">
-        <AccountCredentialsSection editingAcc={editingAcc} onPatch={patchEditingAcc} />
+        <AccountCredentialsSection
+          editingAcc={editingAcc}
+          fieldErrors={fieldErrors}
+          onPatch={patchEditingAcc}
+        />
 
         {editingAcc.auth_type === 'oauth' && (
           <OAuthScopeReauthSection

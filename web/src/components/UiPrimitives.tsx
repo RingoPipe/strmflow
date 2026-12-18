@@ -120,6 +120,9 @@ export type {
 export { CopyButton } from './ui/CopyButton';
 export { SecretInput } from './ui/SecretInput';
 
+export { AlertBanner } from './ui/AlertBanner';
+export type { AlertBannerProps, AlertBannerVariant, AlertBannerLive } from './ui/AlertBanner';
+
 export { Modal } from './ui/Modal';
 export type { ModalFooterActions } from './ui/Modal';
 export { LazyModalPresence } from './ui/LazyModalPresence';

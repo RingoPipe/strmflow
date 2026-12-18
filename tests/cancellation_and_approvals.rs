@@ -266,6 +266,7 @@ async fn test_approve_pending_batch_happy_path_and_partial_failure_retains_row()
         task_name: "Task-task_app".to_string(),
         created_at: Utc::now(),
         reason: "circuit breaker test".to_string(),
+        breaker_meta: None,
         delete_strm_paths: vec![movie_strm.to_string_lossy().to_string()],
         delete_folder_paths: vec![show_dir.to_string_lossy().to_string()],
         delete_meta_paths: Vec::new(),
@@ -307,6 +308,7 @@ async fn test_approve_pending_batch_happy_path_and_partial_failure_retains_row()
         task_name: "Task-task_app".to_string(),
         created_at: Utc::now(),
         reason: "partial failure test".to_string(),
+        breaker_meta: None,
         delete_strm_paths: vec![
             removable_strm.to_string_lossy().to_string(),
             locked_strm.to_string_lossy().to_string(),

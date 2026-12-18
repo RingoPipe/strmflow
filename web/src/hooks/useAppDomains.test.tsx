@@ -261,13 +261,15 @@ describe('useAppDomains', () => {
         await result.current.refreshOverview();
       });
       expect(toastsResult.current).toHaveLength(1);
+      expect(toastsResult.current[0].repeatCount).toBe(1);
 
-      // Failure after 10s cooldown window notifies again
+      // Failure after 10s cooldown window notifies again (deduplicated in place on active error toast)
       now += 7_000;
       await act(async () => {
         await result.current.refreshOverview();
       });
-      expect(toastsResult.current).toHaveLength(2);
+      expect(toastsResult.current).toHaveLength(1);
+      expect(toastsResult.current[0].repeatCount).toBe(2);
     } finally {
       nowSpy.mockRestore();
       unsubscribe();

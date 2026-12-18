@@ -782,6 +782,7 @@ mod tests {
                     task_name: "TxTask".into(),
                     created_at: Utc::now(),
                     reason: "tx test".into(),
+                    breaker_meta: None,
                     delete_strm_paths: vec!["/a/b.strm".into(), "/a/a.strm".into()],
                     delete_folder_paths: vec![],
                     delete_meta_paths: vec![],

@@ -93,7 +93,7 @@ describe('toastStore timer tracking and cleanup', () => {
     let id1 = 0;
     act(() => {
       id1 = notify('info', '提示 A');
-      notify('error', '错误 B');
+      notify('success', '成功 B');
       dismissToast(id1); // leaves 1 close timer + 1 auto-dismiss timer
     });
 
@@ -129,15 +129,17 @@ describe('toastStore timer tracking and cleanup', () => {
     expect(vi.getTimerCount()).toBe(0);
   });
 
-  it('uses 8000ms default duration for error toasts and honors explicit duration overrides', () => {
+  it('persists error toasts by default and honors explicit durationMs or persistent: false opt-outs', () => {
     render(<ToastViewport />);
 
     act(() => {
       notify('error', '授权链接生成失败');
       notify('info', '常规提示');
       notify('error', '自定义短错误', { durationMs: 2000 });
+      notify('error', '非持久错误', { persistent: false });
     });
 
+    // Only info, durationMs error, and persistent: false error schedule auto-dismiss timers
     expect(getPendingToastTimerCount()).toBe(3);
 
     act(() => {
@@ -159,30 +161,47 @@ describe('toastStore timer tracking and cleanup', () => {
       vi.advanceTimersByTime(TOAST_AUTO_DISMISS_MS - 2000 - TOAST_CLOSE_ANIMATION_MS);
     });
     expect(screen.getByText('常规提示').parentElement?.className).toContain('animate-toast-out');
-    expect(screen.getByText('授权链接生成失败').parentElement?.className).not.toContain(
-      'animate-toast-out'
-    );
 
     act(() => {
-      vi.advanceTimersByTime(TOAST_ERROR_AUTO_DISMISS_MS - TOAST_AUTO_DISMISS_MS - 1);
+      vi.advanceTimersByTime(TOAST_ERROR_AUTO_DISMISS_MS - TOAST_AUTO_DISMISS_MS);
     });
-    expect(screen.getByText('授权链接生成失败').parentElement?.className).not.toContain(
-      'animate-toast-out'
-    );
+    expect(screen.getByText('非持久错误').parentElement?.className).toContain('animate-toast-out');
 
     act(() => {
-      vi.advanceTimersByTime(1);
+      vi.advanceTimersByTime(TOAST_CLOSE_ANIMATION_MS + 60000);
     });
-    expect(screen.getByText('授权链接生成失败').parentElement?.className).toContain(
-      'animate-toast-out'
-    );
-
-    act(() => {
-      vi.advanceTimersByTime(TOAST_CLOSE_ANIMATION_MS);
-    });
-    expect(screen.queryByText('授权链接生成失败')).not.toBeInTheDocument();
+    expect(screen.queryByText('非持久错误')).not.toBeInTheDocument();
+    // Persistent error toast remains until manually dismissed
+    expect(screen.getByText('授权链接生成失败')).toBeInTheDocument();
     expect(getPendingToastTimerCount()).toBe(0);
     expect(vi.getTimerCount()).toBe(0);
+
+    act(() => {
+      clearAllToasts();
+    });
+  });
+
+  it('deduplicates identical active error toasts in place and increments repeatCount', () => {
+    render(<ToastViewport />);
+
+    let id1 = 0;
+    let id2 = 0;
+    let id3 = 0;
+    act(() => {
+      id1 = notify('error', '网络连接失败');
+      id2 = notify('error', '网络连接失败');
+      id3 = notify('error', '网络连接失败');
+    });
+
+    expect(id2).toBe(id1);
+    expect(id3).toBe(id1);
+    expect(screen.getAllByText('网络连接失败')).toHaveLength(1);
+    expect(screen.getByText('×3')).toBeInTheDocument();
+    expect(getPendingToastTimerCount()).toBe(0);
+
+    act(() => {
+      clearAllToasts();
+    });
   });
 
   it('pauses and resumes countdown with remaining time and enforces 1200ms minimum floor', () => {
@@ -190,7 +209,7 @@ describe('toastStore timer tracking and cleanup', () => {
 
     let id = 0;
     act(() => {
-      id = notify('error', 'OAuth 凭证已过期');
+      id = notify('error', 'OAuth 凭证已过期', { persistent: false });
     });
 
     act(() => {
@@ -255,7 +274,7 @@ describe('toastStore timer tracking and cleanup', () => {
 
     let id = 0;
     act(() => {
-      id = notify('error', '暂停后关闭');
+      id = notify('info', '暂停后关闭');
       pauseToast(id);
     });
     expect(getPendingToastTimerCount()).toBe(0);
@@ -290,8 +309,9 @@ describe('toastStore timer tracking and cleanup', () => {
     expect(screen.getByText('常规消息 2')).toBeInTheDocument();
     expect(screen.getByText('常规消息 3')).toBeInTheDocument();
     expect(screen.getByText('常规消息 4')).toBeInTheDocument();
-    expect(getPendingToastTimerCount()).toBe(4);
-    expect(vi.getTimerCount()).toBe(4);
+    // Persistent error toast has no timer; 3 non-error toasts have timers
+    expect(getPendingToastTimerCount()).toBe(3);
+    expect(vi.getTimerCount()).toBe(3);
 
     // Fill all 4 slots with errors and emit a 5th error to trigger FIFO error eviction
     act(() => {
@@ -308,8 +328,8 @@ describe('toastStore timer tracking and cleanup', () => {
     expect(screen.getByText('错误 C')).toBeInTheDocument();
     expect(screen.getByText('错误 D')).toBeInTheDocument();
     expect(screen.getByText('错误 E')).toBeInTheDocument();
-    expect(getPendingToastTimerCount()).toBe(4);
-    expect(vi.getTimerCount()).toBe(4);
+    expect(getPendingToastTimerCount()).toBe(0);
+    expect(vi.getTimerCount()).toBe(0);
 
     act(() => {
       clearAllToasts();

@@ -122,7 +122,7 @@ test.describe('Overlay centering and motion normalization', () => {
     await expect(menu).toBeVisible();
 
     const items = menu.getByRole('menuitemradio');
-    await expect(items).toHaveCount(4);
+    await expect(items).toHaveCount(5);
     await expect(items.first()).toBeFocused();
 
     await page.keyboard.press('ArrowDown');

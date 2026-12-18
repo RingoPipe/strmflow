@@ -1,7 +1,12 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { RefreshCw } from 'lucide-react';
 import type { AppConfig, ModuleTabKey, SyncTask, TaskFolderMapping } from './types';
 import { authApi } from './api/auth';
-import { subscribeUnauthorized } from './api/client';
+import {
+  reloadForServerBuild,
+  subscribeServerBuildChange,
+  subscribeUnauthorized,
+} from './api/client';
 import { createEmptyTask } from './utils/taskHelpers';
 import {
   commitHistoryNavigation,
@@ -13,7 +18,7 @@ import {
 } from './utils/router';
 import { clearSseLogs, syncSseConnection } from './stores/sseLogStore';
 import { setBrandIcon } from './stores/brandIconStore';
-import { setPageSubTitle, usePageSubTitle } from './stores/pageTitleStore';
+import { usePageSubTitle } from './stores/pageTitleStore';
 import { getHasActiveJobs, pollActiveJobs, resetActiveJobsStore } from './stores/activeJobsStore';
 import { resetOverviewStore } from './stores/overviewStore';
 import { clearAllToasts } from './stores/toastStore';
@@ -85,7 +90,8 @@ export function App() {
 
 function AppShell() {
   const { hasUnsavedChanges, confirmLeave } = useUnsavedChanges();
-  const { dark, theme, setTheme, toggleDark: handleToggleDark } = useTheme();
+  const { dark, theme, mode, setTheme, setMode, toggleDark: handleToggleDark } = useTheme();
+  const handleSelectSystemTheme = useCallback(() => setMode('system'), [setMode]);
 
   const [activeTab, setActiveTab] = useState<ModuleTabKey>(() => getInitialTab());
   const [authRequired, setAuthRequired] = useState(false);
@@ -96,6 +102,11 @@ function AppShell() {
   const [showApprovalsModal, setShowApprovalsModal] = useState(false);
   const [commandPaletteOpen, setCommandPaletteOpen] = useState(false);
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
+  const [pendingServerBuild, setPendingServerBuild] = useState<string | null>(null);
+
+  const hasUnsavedChangesRef = useRef(hasUnsavedChanges);
+  hasUnsavedChangesRef.current = hasUnsavedChanges;
+  const autoReloadTriggeredRef = useRef(false);
 
   const mobileMenuBtnRef = useRef<HTMLButtonElement>(null);
   const commandPaletteBtnRef = useRef<HTMLButtonElement>(null);
@@ -215,13 +226,21 @@ function AppShell() {
     return subscribeUnauthorized(handleUnauthorized);
   }, [handleUnauthorized]);
 
+  useEffect(() => {
+    return subscribeServerBuildChange((nextBuild) => {
+      if (hasUnsavedChangesRef.current) {
+        setPendingServerBuild(nextBuild);
+        return;
+      }
+      if (autoReloadTriggeredRef.current) return;
+      autoReloadTriggeredRef.current = true;
+      reloadForServerBuild();
+    });
+  }, []);
+
   const configRef = useRef(config);
   configRef.current = config;
   const pageSubTitle = usePageSubTitle();
-
-  useEffect(() => {
-    setPageSubTitle(null);
-  }, [activeTab]);
 
   useEffect(() => {
     if (config?.server.brand_icon) {
@@ -593,13 +612,43 @@ function AppShell() {
           taskCount={tasks.length}
           dark={dark}
           theme={theme}
+          themeMode={mode}
           onSelectTheme={setTheme}
+          onSelectSystemTheme={handleSelectSystemTheme}
           onToggleDark={handleToggleDark}
           onOpenCommandPalette={handleOpenCommandPalette}
           commandPaletteBtnRef={commandPaletteBtnRef}
           authEnabled={Boolean(config?.auth.enabled)}
           onLogout={handleLogout}
         />
+
+        {pendingServerBuild && (
+          <section
+            role="status"
+            aria-live="polite"
+            aria-label="版本更新提示"
+            className="shrink-0 border-b border-border-warning bg-surface-warning/90 px-4 sm:px-6 py-2 animate-tab-enter"
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-ink-warning">
+              <div className="inline-flex items-center gap-2 min-w-0">
+                <RefreshCw className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                <span className="leading-snug">
+                  {hasUnsavedChanges
+                    ? '服务端已更新至新版本，当前存在未保存的修改；请先保存或放弃修改后再刷新页面。'
+                    : '服务端已更新至新版本，点击立即刷新以加载最新界面。'}
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={reloadForServerBuild}
+                className="inline-flex items-center justify-center gap-1.5 min-h-[44px] lg:min-h-7 rounded-md border border-border-warning bg-surface-card px-2.5 py-1 text-xs font-medium text-ink-warning hover:bg-surface-warning-hover active:scale-[0.98] transition-colors shrink-0"
+              >
+                <RefreshCw className="h-3 w-3" aria-hidden="true" />
+                立即刷新
+              </button>
+            </div>
+          </section>
+        )}
 
         <ActiveJobsBanner onTriggerJobPoll={triggerJobPoll} />
 
@@ -656,9 +705,11 @@ function AppShell() {
                 onOpenChange={setCommandPaletteOpen}
                 activeTab={activeTab}
                 theme={theme}
+                themeMode={mode}
                 approvalCount={approvals.length}
                 onNavigate={navigateTab}
                 onSelectTheme={setTheme}
+                onSelectSystemTheme={handleSelectSystemTheme}
                 onOpenApprovalsModal={handleOpenApprovalsModal}
                 returnFocusRef={commandPaletteBtnRef}
               />

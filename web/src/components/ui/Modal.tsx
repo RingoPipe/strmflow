@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useLayoutEffect, useRef } from 'react';
 import * as Dialog from '@radix-ui/react-dialog';
 import { X } from 'lucide-react';
 import { useUnsavedChangesGuard } from '../../hooks/useUnsavedChangesGuard';
+import { AlertBanner } from './AlertBanner';
 import { type ConfirmOptions, useOptionalConfirm } from './ConfirmDialog';
 
 export interface ModalFooterActions {
@@ -28,6 +29,7 @@ export function Modal({
   bodyClassName = 'flex-1 min-w-0 min-h-0 overflow-y-auto overflow-x-hidden [scrollbar-gutter:stable] overscroll-contain p-4 sm:p-5',
   footerClassName = 'shrink-0 flex flex-wrap items-center justify-end gap-2 px-4 sm:px-5 py-3 border-t border-slate-200/80 dark:border-zinc-800/90 bg-surface-subtle/75',
   subheader,
+  error,
   onClose,
   onEscapeKeyDown,
   closeLabel = '关闭弹窗',
@@ -48,6 +50,7 @@ export function Modal({
   bodyClassName?: string;
   footerClassName?: string;
   subheader?: React.ReactNode;
+  error?: React.ReactNode;
   onClose: () => void;
   onEscapeKeyDown?: (event: KeyboardEvent) => void;
   closeLabel?: string;
@@ -212,7 +215,14 @@ export function Modal({
             {subheader && (
               <div className="shrink-0 px-4 sm:px-5 pt-2.5 bg-surface-elevated">{subheader}</div>
             )}
-            <div className={bodyClassName}>{children}</div>
+            <div className={bodyClassName}>
+              {error && (
+                <AlertBanner variant="danger" className="mb-3">
+                  {error}
+                </AlertBanner>
+              )}
+              {children}
+            </div>
             {resolvedFooter && <div className={footerClassName}>{resolvedFooter}</div>}
           </Dialog.Content>
         </Dialog.Overlay>

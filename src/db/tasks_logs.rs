@@ -313,6 +313,7 @@ impl BlockingWriteDb {
                 existing.task_name = batch.task_name.clone();
                 existing.created_at = batch.created_at;
                 existing.reason = batch.reason.clone();
+                existing.breaker_meta = batch.breaker_meta.clone();
                 existing.delete_strm_paths = merged_strms;
                 existing.delete_folder_paths = merged_dirs;
                 existing.delete_meta_paths = merged_metas;
@@ -329,6 +330,9 @@ impl BlockingWriteDb {
         let total_items = to_save.delete_strm_paths.len()
             + to_save.delete_folder_paths.len()
             + to_save.delete_meta_paths.len();
+        if let Some(ref mut meta) = to_save.breaker_meta {
+            meta.current_net_deletes = total_items;
+        }
         if total_items > 1 {
             to_save.reason = format!("{}（已累计 {} 项待确认删除）", batch.reason, total_items);
         }
@@ -1073,6 +1077,7 @@ mod tests {
             task_name: "Task task-enabled".into(),
             created_at: Utc::now(),
             reason: "delete threshold".into(),
+            breaker_meta: None,
             delete_strm_paths: vec!["/tmp/a.strm".into()],
             delete_folder_paths: vec![],
             delete_meta_paths: vec![],
@@ -1356,6 +1361,7 @@ mod tests {
             task_name: "Task task-del".into(),
             created_at: Utc::now(),
             reason: "delete breaker".into(),
+            breaker_meta: None,
             delete_strm_paths: vec!["/tmp/strm/a.strm".into()],
             delete_folder_paths: vec![],
             delete_meta_paths: vec![],
@@ -1369,6 +1375,7 @@ mod tests {
             task_name: "Task task-del".into(),
             created_at: Utc::now(),
             reason: "oversized meta".into(),
+            breaker_meta: None,
             delete_strm_paths: vec![],
             delete_folder_paths: vec![],
             delete_meta_paths: vec![],
@@ -1393,6 +1400,7 @@ mod tests {
             task_name: "Task task-keep".into(),
             created_at: Utc::now(),
             reason: "other task".into(),
+            breaker_meta: None,
             delete_strm_paths: vec!["/tmp/strm/b.strm".into()],
             delete_folder_paths: vec![],
             delete_meta_paths: vec![],

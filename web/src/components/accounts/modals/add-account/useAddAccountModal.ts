@@ -1,6 +1,7 @@
 import { useMemo, useState } from 'react';
 import type { OAuthAppDraft } from '../../../../types';
 import { accountsApi } from '../../../../api/accounts';
+import { useFieldErrors } from '../../../../hooks/useFieldErrors';
 import { getErrorMessage } from '../../../../utils/error';
 import { filterOAuthAccounts } from '../../accountFilters';
 import {
@@ -35,8 +36,19 @@ export function useAddAccountModal({
   notify,
 }: AddAccountModalProps) {
   const oauthAccounts = useMemo(() => filterOAuthAccounts(accounts), [accounts]);
-  const [addTab, setAddTab] = useState<AddAccountTab>('oauth');
+  const [addTab, setAddTabState] = useState<AddAccountTab>('oauth');
   const [busy, setBusy] = useState<AddAccountBusyState>('');
+  const [submitError, setSubmitError] = useState('');
+  const oauthErrors = useFieldErrors<
+    'client_id' | 'client_secret' | 'redirect_uri' | 'callbackUrlInput'
+  >();
+  const rcloneErrors = useFieldErrors<'rcloneConf'>();
+  const manualErrors = useFieldErrors<'name' | 'client_id' | 'client_secret' | 'refresh_token'>();
+
+  const setAddTab = (next: AddAccountTab) => {
+    setAddTabState(next);
+    setSubmitError('');
+  };
 
   const [initialOAuthBaseline] = useState(() => ({
     draft: buildInitialOAuthDraft(config, oauthAccounts, initialScopeMode, window.location.origin),
@@ -63,11 +75,26 @@ export function useAddAccountModal({
     () => oauthSession?.callbackUrlInput || ''
   );
 
-  const [rcloneConf, setRcloneConf] = useState('');
+  const [rcloneConf, setRcloneConfState] = useState('');
   const [rcloneReadonly, setRcloneReadonly] = useState(true);
   const [rcloneAutoDrives, setRcloneAutoDrives] = useState(true);
 
-  const [manualAcc, setManualAcc] = useState<ManualAccountForm>(createInitialManualAccount);
+  const [manualAcc, setManualAccState] = useState<ManualAccountForm>(createInitialManualAccount);
+
+  const setRcloneConf = (value: string) => {
+    setRcloneConfState(value);
+    rcloneErrors.clearField('rcloneConf');
+    if (submitError) setSubmitError('');
+  };
+
+  const setManualAcc = (next: ManualAccountForm) => {
+    if (next.name !== manualAcc.name) manualErrors.clearField('name');
+    if (next.client_id !== manualAcc.client_id) manualErrors.clearField('client_id');
+    if (next.client_secret !== manualAcc.client_secret) manualErrors.clearField('client_secret');
+    if (next.refresh_token !== manualAcc.refresh_token) manualErrors.clearField('refresh_token');
+    setManualAccState(next);
+    if (submitError) setSubmitError('');
+  };
 
   const hasLiftedActiveOAuth = Boolean(oauthState && onOAuthSessionChange);
   const hasOAuthClientCredentialEdits =
@@ -118,6 +145,19 @@ export function useAddAccountModal({
       next.client_secret !== draft.client_secret
         ? ''
         : oauthState;
+    if (next.client_id !== draft.client_id || next.reuse_account_id !== draft.reuse_account_id) {
+      oauthErrors.clearField('client_id');
+    }
+    if (
+      next.client_secret !== draft.client_secret ||
+      next.reuse_account_id !== draft.reuse_account_id
+    ) {
+      oauthErrors.clearField('client_secret');
+    }
+    if (next.redirect_uri !== draft.redirect_uri) {
+      oauthErrors.clearField('redirect_uri');
+    }
+    if (submitError) setSubmitError('');
     setDraftState(next);
     if (invalidatedState !== oauthState) {
       setOauthState(invalidatedState);
@@ -127,6 +167,8 @@ export function useAddAccountModal({
 
   const setCallbackUrlInput = (next: string) => {
     setCallbackUrlInputState(next);
+    oauthErrors.clearField('callbackUrlInput');
+    if (submitError) setSubmitError('');
     syncLiftedSession(draft, addPerms, oauthState, next);
   };
 
@@ -143,6 +185,20 @@ export function useAddAccountModal({
       notify('error', '请至少选择一项 OAuth 授权权限');
       return;
     }
+    const reusingSavedDraft = Boolean(
+      config.oauth_draft?.client_id && draft.client_id === config.oauth_draft.client_id
+    );
+    const ok = oauthErrors.validate(() => ({
+      client_id:
+        !draft.reuse_account_id && !draft.client_id.trim() ? '请填写 Client ID' : undefined,
+      client_secret:
+        !draft.reuse_account_id && !reusingSavedDraft && !draft.client_secret.trim()
+          ? '请填写 Client Secret'
+          : undefined,
+      redirect_uri: !draft.redirect_uri.trim() ? '请填写 Redirect URI' : undefined,
+    }));
+    if (!ok) return;
+    setSubmitError('');
     setBusy('oauth');
     try {
       const submissionDraft = buildOAuthSubmissionDraft(draft, addPerms);
@@ -154,17 +210,24 @@ export function useAddAccountModal({
       notify('info', '已打开 Google 授权窗口');
       await Promise.all([onRefreshAll(), onRefreshConfig?.()]);
     } catch (e: unknown) {
-      notify('error', getErrorMessage(e));
+      const msg = getErrorMessage(e);
+      setSubmitError(msg);
+      notify('error', msg);
     } finally {
       setBusy('');
     }
   };
 
   const handleExchangeCode = async () => {
-    if (!callbackUrlInput.trim()) {
+    if (
+      !oauthErrors.validate(() => ({
+        callbackUrlInput: !callbackUrlInput.trim() ? '请粘贴回调 URL 或授权码' : undefined,
+      }))
+    ) {
       notify('error', '请粘贴回调 URL 或授权码');
       return;
     }
+    setSubmitError('');
     setBusy('exchange');
     try {
       const submissionDraft = buildOAuthSubmissionDraft(draft, addPerms);
@@ -178,37 +241,54 @@ export function useAddAccountModal({
       notify('success', `已绑定账号 ${acc.email || acc.name}`);
       await onRefreshAll();
     } catch (e: unknown) {
-      notify('error', getErrorMessage(e));
+      const msg = getErrorMessage(e);
+      setSubmitError(msg);
+      notify('error', msg);
     } finally {
       setBusy('');
     }
   };
 
   const handleImportRclone = async () => {
-    if (!rcloneConf.trim()) {
+    if (
+      !rcloneErrors.validate(() => ({
+        rcloneConf: !rcloneConf.trim() ? '请粘贴 rclone.conf 内容' : undefined,
+      }))
+    ) {
       notify('error', '请粘贴 rclone.conf 内容');
       return;
     }
+    setSubmitError('');
     setBusy('rclone');
     try {
       const res = await accountsApi.importRcloneConf(rcloneConf, rcloneReadonly, rcloneAutoDrives);
-      setRcloneConf('');
+      setRcloneConfState('');
+      rcloneErrors.clearAll();
       onClose();
       notify('success', `导入账号 ${res.accounts_added} 个，共享盘 ${res.drives_added} 个`);
       await onRefreshAll();
     } catch (e: unknown) {
-      notify('error', getErrorMessage(e));
+      const msg = getErrorMessage(e);
+      setSubmitError(msg);
+      notify('error', msg);
     } finally {
       setBusy('');
     }
   };
 
   const handleSaveManual = async () => {
+    const ok = manualErrors.validate(() => ({
+      name: !manualAcc.name.trim() ? '请填写备注名称' : undefined,
+      client_id: !manualAcc.client_id.trim() ? '请填写 Client ID' : undefined,
+      client_secret: !manualAcc.client_secret.trim() ? '请填写 Client Secret' : undefined,
+      refresh_token: !manualAcc.refresh_token.trim() ? '请填写 Refresh Token' : undefined,
+    }));
     const errorMsg = validateManualAccount(manualAcc);
-    if (errorMsg) {
-      notify('error', errorMsg);
+    if (!ok || errorMsg) {
+      if (errorMsg) notify('error', errorMsg);
       return;
     }
+    setSubmitError('');
     setBusy('manual');
     try {
       await accountsApi.saveAccount(manualAcc);
@@ -216,7 +296,9 @@ export function useAddAccountModal({
       notify('success', '账号已保存');
       await onRefreshAll();
     } catch (e: unknown) {
-      notify('error', getErrorMessage(e));
+      const msg = getErrorMessage(e);
+      setSubmitError(msg);
+      notify('error', msg);
     } finally {
       setBusy('');
     }
@@ -228,6 +310,10 @@ export function useAddAccountModal({
     setAddTab,
     isBusy: busy !== '',
     isDirty,
+    submitError,
+    oauthErrors: oauthErrors.errors,
+    rcloneErrors: rcloneErrors.errors,
+    manualErrors: manualErrors.errors,
     draft,
     setDraft,
     addPerms,

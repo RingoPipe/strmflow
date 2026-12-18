@@ -1,7 +1,7 @@
 use super::http::{
-    classify_reqwest_error, drain_and_discard, outcome_for_body_error, read_bounded_json,
-    read_bounded_text, send_measured_deferred, validate_target_url, IntegrationOutcome,
-    IntegrationTarget, MAX_DRAIN_BYTES, MAX_JSON_RESPONSE_BYTES,
+    drain_and_discard, outcome_for_body_error, read_bounded_json, read_bounded_text,
+    send_measured_deferred, validate_target_url, IntegrationOutcome, IntegrationTarget,
+    MAX_DRAIN_BYTES,
 };
 use super::IntegrationDispatcher;
 use crate::models::{parse_specs_from_text, MoviePilotConfig, ParsedMediaSpecs};
@@ -14,6 +14,7 @@ use std::time::{Duration, Instant};
 pub(super) const MOVIEPILOT_RECOGNIZE_CACHE_MAX_ENTRIES: usize = 256;
 pub(super) const MOVIEPILOT_RECOGNIZE_CACHE_TTL: Duration = Duration::from_secs(60);
 pub(super) const MAX_CONCURRENT_MOVIEPILOT_RECOGNIZE: usize = 4;
+const MOVIEPILOT_MAX_RESPONSE_BYTES: usize = 512 * 1024;
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub(super) struct MoviePilotRecognizeKey {
@@ -48,14 +49,26 @@ pub(crate) struct MoviePilotRecognizeFallback {
 }
 
 fn normalized_base_url(raw: &str) -> Result<String> {
-    let trimmed = raw.trim().trim_end_matches('/');
+    let trimmed = raw.trim();
     if trimmed.is_empty() {
         bail!("请先填写 MoviePilot / NEO 服务地址");
     }
-    if !trimmed.starts_with("http://") && !trimmed.starts_with("https://") {
-        bail!("MoviePilot 服务地址必须以 http:// 或 https:// 开头");
+    let mut parsed = url::Url::parse(trimmed)
+        .map_err(|_| anyhow!("MoviePilot 服务地址必须为有效的 http:// 或 https:// URL"))?;
+    match parsed.scheme() {
+        "http" | "https" => {}
+        _ => bail!("MoviePilot 服务地址必须以 http:// 或 https:// 开头"),
     }
-    Ok(trimmed.to_string())
+    if parsed
+        .host_str()
+        .map(|h| h.trim().is_empty())
+        .unwrap_or(true)
+    {
+        bail!("MoviePilot 服务地址缺少有效主机名");
+    }
+    parsed.set_query(None);
+    parsed.set_fragment(None);
+    Ok(parsed.as_str().trim_end_matches('/').to_string())
 }
 
 fn extract_env_string(root: &Value, key: &str) -> String {
@@ -109,21 +122,8 @@ pub(super) async fn fetch_rename_formats(
             anyhow!("连接 MoviePilot 失败：{}", sanitized)
         })?;
     let status = resp.status();
-    let body = match read_bounded_text(resp, MAX_JSON_RESPONSE_BYTES).await {
-        Ok(text) => text,
-        Err(e) => {
-            if let Some(m) = pending_metric.take() {
-                m.record(classify_reqwest_error(&e));
-            }
-            tracing::warn!(
-                status = status.as_u16(),
-                error = %e,
-                "MoviePilot rename formats response body read failed"
-            );
-            return Err(anyhow!("读取 MoviePilot 响应失败：{}", e));
-        }
-    };
     if status == reqwest::StatusCode::UNAUTHORIZED || status == reqwest::StatusCode::FORBIDDEN {
+        drain_and_discard(resp, MAX_DRAIN_BYTES).await;
         tracing::warn!(
             status = status.as_u16(),
             "MoviePilot rename formats authentication failed"
@@ -134,6 +134,9 @@ pub(super) async fn fetch_rename_formats(
         );
     }
     if !status.is_success() {
+        let body = read_bounded_text(resp, MAX_DRAIN_BYTES)
+            .await
+            .unwrap_or_default();
         tracing::warn!(
             status = status.as_u16(),
             "MoviePilot rename formats returned non-success status"
@@ -145,16 +148,16 @@ pub(super) async fn fetch_rename_formats(
         );
     }
 
-    let json: Value = match serde_json::from_str(&body) {
+    let json: Value = match read_bounded_json::<Value>(resp, MOVIEPILOT_MAX_RESPONSE_BYTES).await {
         Ok(val) => val,
         Err(e) => {
             if let Some(m) = pending_metric.take() {
-                m.record(IntegrationOutcome::AppError);
+                m.record(outcome_for_body_error(&e));
             }
             tracing::warn!(
                 status = status.as_u16(),
                 error = %e,
-                "MoviePilot rename formats returned invalid JSON"
+                "MoviePilot rename formats response read or parse failed"
             );
             return Err(anyhow!("解析 MoviePilot 响应失败：{}", e));
         }
@@ -374,7 +377,7 @@ pub(crate) async fn recognize_media_fallback(
         .await
         .ok()?;
 
-    let timeout = Duration::from_secs(cfg.timeout_seconds.clamp(1, 10));
+    let timeout = recognize_timeout(cfg.timeout_seconds);
     let mut req = dispatcher
         .lan_client
         .get(&url)
@@ -406,7 +409,7 @@ pub(crate) async fn recognize_media_fallback(
         };
 
     let status = resp.status();
-    let json = match read_bounded_json::<Value>(resp, MAX_JSON_RESPONSE_BYTES).await {
+    let json = match read_bounded_json::<Value>(resp, MOVIEPILOT_MAX_RESPONSE_BYTES).await {
         Ok(val) => val,
         Err(e) => {
             if let Some(m) = pending_metric.take() {
@@ -441,6 +444,10 @@ pub(crate) async fn recognize_media_fallback(
     let parsed = parse_recognize_payload(&json)?;
     write_cached_moviepilot_recognize(dispatcher, cache_key, parsed.clone());
     Some(parsed)
+}
+
+fn recognize_timeout(timeout_seconds: u64) -> Duration {
+    Duration::from_secs(timeout_seconds.clamp(1, 15))
 }
 
 #[cfg(test)]
@@ -594,6 +601,91 @@ mod tests {
             hits.load(Ordering::SeqCst),
             2,
             "update_outbound_policy must invalidate MoviePilot recognize cache"
+        );
+
+        server.abort();
+    }
+
+    #[test]
+    fn test_recognize_timeout_clamps_to_configured_1_to_15_seconds() {
+        assert_eq!(recognize_timeout(0), Duration::from_secs(1));
+        assert_eq!(recognize_timeout(1), Duration::from_secs(1));
+        assert_eq!(recognize_timeout(10), Duration::from_secs(10));
+        assert_eq!(recognize_timeout(11), Duration::from_secs(11));
+        assert_eq!(recognize_timeout(15), Duration::from_secs(15));
+        assert_eq!(recognize_timeout(30), Duration::from_secs(15));
+    }
+
+    #[test]
+    fn test_normalized_base_url_handles_case_insensitive_scheme_and_strips_query_fragment() {
+        assert_eq!(
+            normalized_base_url("HTTP://127.0.0.1:3000/sub/?a=1#frag").unwrap(),
+            "http://127.0.0.1:3000/sub"
+        );
+        assert_eq!(
+            normalized_base_url("  HTTPS://mp.example.com:8443/?token=abc#top  ").unwrap(),
+            "https://mp.example.com:8443"
+        );
+        assert!(normalized_base_url("").is_err());
+        assert!(normalized_base_url("ftp://127.0.0.1:3000").is_err());
+        assert!(normalized_base_url("http://").is_err());
+    }
+
+    #[tokio::test]
+    async fn test_moviepilot_rejects_oversized_response_bodies_over_512_kib() {
+        use axum::{routing::get, Router};
+
+        let oversized_payload = format!(
+            "{{\"success\":true,\"data\":{{\"MOVIE_RENAME_FORMAT\":\"{}\"}}}}",
+            "a".repeat(MOVIEPILOT_MAX_RESPONSE_BYTES + 1024)
+        );
+        let payload_env = oversized_payload.clone();
+        let payload_rec = oversized_payload;
+
+        let app = Router::new()
+            .route(
+                "/api/v1/system/env",
+                get(move || {
+                    let body = payload_env.clone();
+                    async move { body }
+                }),
+            )
+            .route(
+                "/api/v1/media/recognize",
+                get(move || {
+                    let body = payload_rec.clone();
+                    async move { body }
+                }),
+            );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let dispatcher = IntegrationDispatcher::new().unwrap();
+        let cfg = MoviePilotConfig {
+            enabled: true,
+            host: format!("HTTP://{}/?ignored=1#frag", addr),
+            api_key: "mp-key".into(),
+            enable_recognize_fallback: true,
+            timeout_seconds: 5,
+            ..Default::default()
+        };
+
+        let env_err = fetch_rename_formats(&dispatcher, &cfg)
+            .await
+            .expect_err("responses > 512 KiB must fail in fetch_rename_formats");
+        assert!(
+            env_err.to_string().contains("exceeds"),
+            "unexpected error: {}",
+            env_err
+        );
+
+        let rec = recognize_media_fallback(&dispatcher, &cfg, "Oversized.S01E01.1080p.mkv").await;
+        assert!(
+            rec.is_none(),
+            "responses > 512 KiB must degrade cleanly to None in recognize_media_fallback"
         );
 
         server.abort();

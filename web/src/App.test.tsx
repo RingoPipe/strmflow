@@ -1241,6 +1241,11 @@ describe('App shell ARIA landmarks, skip link, headings, and persistent live reg
     await user.click(
       await screen.findByRole('button', { name: /添加 OAuth 账号/ }, { timeout: 10000 })
     );
+    await user.type(
+      await screen.findByPlaceholderText('xxx.apps.googleusercontent.com', {}, { timeout: 10000 }),
+      'client-id-cfg'
+    );
+    await user.type(screen.getByLabelText(/Client Secret/), 'client-secret-cfg');
     await user.click(
       await screen.findByRole('button', { name: /打开 Google 授权页/ }, { timeout: 10000 })
     );
