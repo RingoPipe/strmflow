@@ -1,10 +1,10 @@
-import { fireEvent, render, screen } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import axe from 'axe-core';
 import { describe, expect, it, vi } from 'vitest';
 import { makeFmEntry } from '../../test/fixtures';
 import { ScrollableTable } from '../UiPrimitives';
-import { FilePaneRow } from './FilePaneRow';
+import { FilePaneMobileRow, FilePaneRow } from './FilePaneRow';
 
 function makeHandlers() {
   return {
@@ -279,5 +279,94 @@ describe('FilePaneRow', () => {
     expect(openMoreBtn).toHaveAttribute('aria-expanded', 'true');
     await user.click(openMoreBtn);
     expect(handlers.onCloseContextMenu).toHaveBeenCalledWith(true);
+  });
+
+  it('reveals full long CJK names via PathDisplay on desktop and isolates mobile disclosure taps from onOpenEntry', async () => {
+    const user = userEvent.setup();
+    const longName =
+      '[Sakurato] 葬送的芙莉莲 Sousou no Frieren [BDrip 1080p HEVC-10bit] - S01E27 [CHS_JPN].strm';
+    const longPath = `/番剧/2025春季新番/${longName}`;
+    const longTarget =
+      'http://127.0.0.1:19798/d/番剧/2025春季新番/[Sakurato] 葬送的芙莉莲 - S01E27 [CHS_JPN].mkv';
+    const longEntry = makeFmEntry({
+      id: 'cjk-1',
+      name: longName,
+      path: longPath,
+      media_kind: 'strm',
+      strm_target: longTarget,
+    });
+
+    const { handlers: desktopHandlers } = renderRow({
+      entry: longEntry,
+      viewFlags: {
+        compact: false,
+        readOnly: false,
+        isGdrive: false,
+        busyAction: false,
+        showGlobalPath: false,
+      },
+    });
+
+    const desktopNameTrigger = screen.getByRole('button', { name: longName });
+    expect(desktopNameTrigger.querySelector('[data-path-tail]')?.textContent).toContain('S01E27');
+    await user.hover(desktopNameTrigger);
+    expect(await screen.findByRole('tooltip')).toHaveTextContent(longName);
+
+    await user.click(desktopNameTrigger);
+    expect(desktopHandlers.onRowSelect).toHaveBeenCalledTimes(1);
+    await waitFor(() => {
+      expect(screen.queryByRole('tooltip')).not.toBeInTheDocument();
+    });
+
+    const desktopTargetTrigger = screen.getByRole('button', { name: longTarget });
+    await user.click(desktopTargetTrigger);
+    expect(await screen.findByRole('tooltip')).toHaveTextContent(longTarget);
+    expect(desktopHandlers.onRowSelect).toHaveBeenCalledTimes(1);
+
+    fireEvent.doubleClick(desktopTargetTrigger);
+    expect(desktopHandlers.onOpenEntry).not.toHaveBeenCalled();
+
+    const mobileHandlers = makeHandlers();
+    const { rerender: rerenderMobile } = render(
+      <FilePaneMobileRow
+        idx={0}
+        entry={longEntry}
+        checked={false}
+        isMenuOpen={false}
+        viewFlags={{
+          compact: false,
+          readOnly: false,
+          isGdrive: false,
+          busyAction: false,
+          showGlobalPath: false,
+        }}
+        handlers={mobileHandlers}
+      />
+    );
+
+    const strmTargetTrigger = screen.getAllByRole('button', { name: longTarget })[1];
+    await user.click(strmTargetTrigger);
+    expect(mobileHandlers.onOpenEntry).not.toHaveBeenCalled();
+
+    rerenderMobile(
+      <FilePaneMobileRow
+        idx={0}
+        entry={longEntry}
+        checked={false}
+        isMenuOpen={false}
+        viewFlags={{
+          compact: false,
+          readOnly: false,
+          isGdrive: false,
+          busyAction: false,
+          showGlobalPath: true,
+        }}
+        handlers={mobileHandlers}
+      />
+    );
+
+    const globalPathTrigger = screen.getByRole('button', { name: longPath });
+    await user.click(globalPathTrigger);
+    expect(mobileHandlers.onOpenEntry).not.toHaveBeenCalled();
   });
 });

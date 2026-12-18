@@ -276,4 +276,43 @@ describe('CompareStrmModal', () => {
     });
     expect(compareSpy).toHaveBeenCalledTimes(2);
   });
+
+  it('middle-truncates long CJK orphan and missing paths with full-path disclosure', async () => {
+    const user = userEvent.setup();
+    const longMissing =
+      '/番剧/2025春季新番/[Sakurato] 葬送的芙莉莲 Sousou no Frieren [BDrip 1080p]/[Sakurato] 葬送的芙莉莲 - S01E28 [CHS_JPN].mkv';
+    const longOrphan =
+      '/番剧/2025春季新番/[Sakurato] 葬送的芙莉莲 Sousou no Frieren [BDrip 1080p]/[Sakurato] 葬送的芙莉莲 - S01E27 [CHS_JPN].strm';
+
+    vi.spyOn(fileManagerApi, 'fmCompareStrm').mockResolvedValueOnce(
+      makeCompareResp({
+        missing_local: [{ node_id: 'n-cjk', rel_path: longMissing, size: 4096 }],
+        orphan_local: [{ local_path: `/data/strm${longOrphan}`, rel_path: longOrphan }],
+      })
+    );
+
+    render(
+      <ConfirmProvider>
+        <CompareStrmModal
+          driveId="drv-1"
+          folderId="folder-1"
+          cloudPath="/番剧"
+          tasks={[makeTask({ id: 't1', drive_id: 'drv-1', strm_output_dir: '/data/strm' })]}
+          onClose={vi.fn()}
+          notify={vi.fn()}
+        />
+      </ConfirmProvider>
+    );
+
+    const missingBtn = await screen.findByRole('button', { name: longMissing });
+    expect(missingBtn.querySelector('[data-path-tail]')?.textContent).toContain('S01E28');
+    await user.click(missingBtn);
+    expect(await screen.findByRole('tooltip')).toHaveTextContent(longMissing);
+
+    await user.click(screen.getByRole('tab', { name: /本地孤儿/ }));
+    const orphanBtn = await screen.findByRole('button', { name: longOrphan });
+    expect(orphanBtn.querySelector('[data-path-tail]')?.textContent).toContain('S01E27');
+    await user.click(orphanBtn);
+    expect(await screen.findByRole('tooltip')).toHaveTextContent(longOrphan);
+  });
 });
