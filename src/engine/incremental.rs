@@ -185,6 +185,46 @@ fn has_monitor_prefix_strictly_inside(ancestor_path: &str, monitor_prefixes: &[S
     })
 }
 
+fn has_prunable_ancestor_id(
+    db: &BlockingReadDb,
+    drive_id: &str,
+    overlay: &StagedTreeOverlay,
+    file_id: &str,
+    prunable_ancestor_ids: &HashSet<&str>,
+    parent_cache: &mut HashMap<String, Option<String>>,
+) -> bool {
+    if prunable_ancestor_ids.is_empty() {
+        return false;
+    }
+    let mut cur = file_id.to_string();
+    let mut visited: HashSet<String> = HashSet::new();
+    visited.insert(cur.clone());
+    loop {
+        let parent = if let Some(cached) = parent_cache.get(&cur) {
+            cached.clone()
+        } else {
+            let resolved = match overlay.get_effective_node(db, &cur) {
+                Ok(Some(node)) if !node.parent_id.is_empty() && node.id != drive_id => {
+                    Some(node.parent_id)
+                }
+                _ => None,
+            };
+            parent_cache.insert(cur.clone(), resolved.clone());
+            resolved
+        };
+        let Some(pid) = parent else {
+            return false;
+        };
+        if prunable_ancestor_ids.contains(pid.as_str()) {
+            return true;
+        }
+        if pid == drive_id || !visited.insert(pid.clone()) {
+            return false;
+        }
+        cur = pid;
+    }
+}
+
 impl SyncCoordinator {
     pub(super) fn collect_enabled_task_monitor_prefixes(
         drive_name: &str,
@@ -257,16 +297,25 @@ impl SyncCoordinator {
             let mut seen_dir_ids: HashSet<&str> = HashSet::with_capacity(eligible_dirs.len());
             if let Some(prefixes) = monitor_prefixes {
                 eligible_dirs.sort_by_key(|(_, path)| path.len());
-                let mut prunable_ancestors = AncestorPrefixSet::new();
+                let mut prunable_ancestor_ids: HashSet<&str> =
+                    HashSet::with_capacity(eligible_dirs.len());
+                let mut parent_cache: HashMap<String, Option<String>> = HashMap::new();
                 for (file_id, new_path) in eligible_dirs {
-                    if prunable_ancestors.has_strict_ancestor(new_path) {
+                    if has_prunable_ancestor_id(
+                        db,
+                        drive_id,
+                        overlay,
+                        file_id,
+                        &prunable_ancestor_ids,
+                        &mut parent_cache,
+                    ) {
                         continue;
                     }
                     if seen_dir_ids.insert(file_id) {
                         dir_root_ids.push(file_id.to_string());
                     }
                     if !has_monitor_prefix_strictly_inside(new_path, prefixes) {
-                        prunable_ancestors.insert(new_path);
+                        prunable_ancestor_ids.insert(file_id);
                     }
                 }
             } else {
@@ -1574,6 +1623,9 @@ impl SyncCoordinator {
             }
             let mut cur_pid = node.parent_id.clone();
             let mut hops = 0usize;
+            let mut local_visited: HashSet<String> = HashSet::new();
+            let mut walk_pids: Vec<(String, bool)> = Vec::new();
+            let mut chain_completed = false;
             while !cur_pid.is_empty()
                 && cur_pid != drive.drive_id
                 && hops < MAX_BACKFILL_HOPS_PER_NODE
@@ -1584,14 +1636,17 @@ impl SyncCoordinator {
                 }
                 if failed_parent_ids.contains(&cur_pid)
                     || overlay.has_resolved_path(&cur_pid)
-                    || !processed_parent_ids.insert(cur_pid.clone())
+                    || processed_parent_ids.contains(&cur_pid)
+                    || !local_visited.insert(cur_pid.clone())
                 {
+                    chain_completed = true;
                     break;
                 }
                 let drive_id_q = drive.drive_id.clone();
                 let cur_pid_q = cur_pid.clone();
                 let failed_q = failed_parent_ids.clone();
                 let remaining_hops = MAX_BACKFILL_HOPS_PER_NODE - hops;
+                let had_full_budget = remaining_hops == MAX_BACKFILL_HOPS_PER_NODE;
                 let (ov_back, missing_pid, walked_hops) = self
                     .db
                     .run_blocking(move |bdb| {
@@ -1608,11 +1663,18 @@ impl SyncCoordinator {
                 overlay = ov_back;
                 hops += walked_hops;
                 let Some(fetch_pid) = missing_pid else {
+                    walk_pids.push((cur_pid.clone(), had_full_budget));
+                    if walked_hops < remaining_hops {
+                        chain_completed = true;
+                    }
                     break;
                 };
                 if failed_parent_ids.contains(&fetch_pid)
-                    || (fetch_pid != cur_pid && !processed_parent_ids.insert(fetch_pid.clone()))
+                    || processed_parent_ids.contains(&fetch_pid)
+                    || (fetch_pid != cur_pid && !local_visited.insert(fetch_pid.clone()))
                 {
+                    walk_pids.push((cur_pid.clone(), had_full_budget));
+                    chain_completed = true;
                     break;
                 }
                 backfill_calls += 1;
@@ -1639,13 +1701,27 @@ impl SyncCoordinator {
                         let next_pid = parent_node.parent_id.clone();
                         overlay.upsert_backfilled_ancestor(parent_node);
                         backfilled_ancestors += 1;
+                        walk_pids.push((cur_pid.clone(), had_full_budget));
+                        if fetch_pid != cur_pid {
+                            walk_pids.push((fetch_pid, false));
+                        }
                         cur_pid = next_pid;
                         hops += 1;
                     }
                     Ok(None) | Err(_) => {
                         failed_parent_ids.insert(fetch_pid);
+                        walk_pids.push((cur_pid.clone(), had_full_budget));
+                        chain_completed = true;
                         break;
                     }
+                }
+            }
+            if cur_pid.is_empty() || cur_pid == drive.drive_id {
+                chain_completed = true;
+            }
+            for (pid, had_full_budget) in walk_pids {
+                if chain_completed || had_full_budget {
+                    processed_parent_ids.insert(pid);
                 }
             }
         }

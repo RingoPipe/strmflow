@@ -1504,3 +1504,317 @@ async fn test_backfill_missing_ancestors_deduplicates_shared_missing_parent() {
         ]
     );
 }
+
+#[test]
+fn test_incremental_apply_snapshot_duplicate_sibling_folder_does_not_prune_unrelated_child() {
+    let _tmp_dir_guard = tempfile::TempDir::new().unwrap();
+    let db = Database::open(&_tmp_dir_guard.path().join("ov_dup_sibling_prune.db")).unwrap();
+    let bdb = db.blocking();
+    let drive = DriveRecord {
+        drive_id: "drv1".into(),
+        account_id: "a1".into(),
+        watch_account_id: String::new(),
+        pool_id: String::new(),
+        pull_concurrency_mode: "auto".into(),
+        pull_concurrency: 0,
+        pull_stream_cap: 0,
+        pull_calibrated_at: None,
+        drive_name: "Drive".into(),
+        remark: String::new(),
+        is_team_drive: true,
+        start_page_token: "tok_1".into(),
+        watch_channel_id: String::new(),
+        watch_resource_id: String::new(),
+        watch_expiration: None,
+        total_nodes: 0,
+        last_full_sync_at: None,
+        last_inc_sync_at: None,
+    };
+    bdb.upsert_drive(&drive).unwrap();
+    let make_node = |id: &str, parent_id: &str, name: &str, is_dir: bool| CloudNode {
+        id: id.into(),
+        drive_id: "drv1".into(),
+        parent_id: parent_id.into(),
+        name: name.into(),
+        mime_type: if is_dir {
+            "application/vnd.google-apps.folder".into()
+        } else {
+            "video/x-matroska".into()
+        },
+        is_dir,
+        size: 100,
+        md5_checksum: String::new(),
+        modified_time: 10,
+        shortcut_target_id: String::new(),
+        shortcut_target_mime: String::new(),
+        trashed: false,
+    };
+
+    // Two distinct sibling folders both named "Anime" under /Drive
+    let dir_anime_1 = make_node("dir_anime_1", "drv1", "Anime", true);
+    let dir_anime_2 = make_node("dir_anime_2", "drv1", "Anime", true);
+    let dir_s2 = make_node("dir_s2", "dir_anime_2", "Season2", true);
+    bdb.replace_drive_tree(
+        &drive,
+        &[
+            dir_anime_2.clone(),
+            make_node("ep_in_anime_1", "dir_anime_1", "E01.mkv", false),
+            make_node("ep_in_s2", "dir_s2", "E02.mkv", false),
+        ],
+    )
+    .unwrap();
+
+    // Stage dir_anime_1 created/moved at /Drive/Anime and dir_s2 moved into dir_anime_2
+    let mut overlay = StagedTreeOverlay::default();
+    overlay.upsert(dir_anime_1.clone());
+    overlay.upsert(dir_s2.clone());
+
+    let changes = vec![
+        ResolvedCloudChange {
+            file_id: "dir_anime_1".into(),
+            is_dir: true,
+            old_path: None,
+            new_path: Some("/Drive/Anime".into()),
+            old_parent_id: String::new(),
+            old_name: String::new(),
+            old_md5: String::new(),
+            old_size: 0,
+            new_node: Some(dir_anime_1),
+            deleted_subtree_files: 0,
+        },
+        ResolvedCloudChange {
+            file_id: "dir_s2".into(),
+            is_dir: true,
+            old_path: Some("/Drive/Inbox/Season2".into()),
+            new_path: Some("/Drive/Anime/Season2".into()),
+            old_parent_id: "dir_inbox".into(),
+            old_name: "Season2".into(),
+            old_md5: String::new(),
+            old_size: 0,
+            new_node: Some(dir_s2),
+            deleted_subtree_files: 0,
+        },
+    ];
+
+    let root_prefixes = vec!["/Drive".to_string()];
+    let snapshot = SyncCoordinator::build_incremental_apply_snapshot_with_prefixes(
+        &bdb,
+        "drv1",
+        &changes,
+        &mut overlay,
+        Some(&root_prefixes),
+    );
+
+    assert!(snapshot.dir_subtrees.contains_key("dir_anime_1"));
+    assert!(
+        snapshot.dir_subtrees.contains_key("dir_s2"),
+        "dir_s2 under dir_anime_2 must NOT be pruned by same-named sibling dir_anime_1"
+    );
+    let s2_files: std::collections::HashMap<&str, &str> = snapshot.dir_subtrees["dir_s2"]
+        .iter()
+        .filter(|(n, _)| !n.is_dir)
+        .map(|(n, rel)| (n.id.as_str(), rel.as_str()))
+        .collect();
+    assert_eq!(s2_files.get("ep_in_s2").copied(), Some("E02.mkv"));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn test_backfill_missing_ancestors_does_not_skip_parent_after_hop_budget_exhaustion() {
+    use axum::extract::{Path as AxumPath, State};
+    use axum::http::StatusCode;
+    use axum::routing::get;
+    use axum::{Json, Router};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Arc;
+
+    #[derive(Clone, Default)]
+    struct HopBudgetMockState {
+        deep_missing_fetches: Arc<AtomicUsize>,
+        top_missing_fetches: Arc<AtomicUsize>,
+    }
+
+    let state = HopBudgetMockState::default();
+    let app = Router::new()
+        .route(
+            "/drive/v3/files/:file_id",
+            get(
+                |State(st): State<HopBudgetMockState>, AxumPath(file_id): AxumPath<String>| async move {
+                    match file_id.as_str() {
+                        "missing_low" => {
+                            st.deep_missing_fetches.fetch_add(1, Ordering::SeqCst);
+                            (
+                                StatusCode::OK,
+                                Json(serde_json::json!({
+                                    "id": "missing_low",
+                                    "driveId": "drv_hop",
+                                    "name": "LowDir",
+                                    "parents": ["chain_0"],
+                                    "mimeType": "application/vnd.google-apps.folder",
+                                    "trashed": false
+                                })),
+                            )
+                        }
+                        "missing_top" => {
+                            st.top_missing_fetches.fetch_add(1, Ordering::SeqCst);
+                            (
+                                StatusCode::OK,
+                                Json(serde_json::json!({
+                                    "id": "missing_top",
+                                    "driveId": "drv_hop",
+                                    "name": "TopDir",
+                                    "parents": ["drv_hop"],
+                                    "mimeType": "application/vnd.google-apps.folder",
+                                    "trashed": false
+                                })),
+                            )
+                        }
+                        _ => (
+                            StatusCode::NOT_FOUND,
+                            Json(serde_json::json!({ "error": { "code": 404 } })),
+                        ),
+                    }
+                },
+            ),
+        )
+        .with_state(state.clone());
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let base_url = format!("http://{}", addr);
+    let srv_handle = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+    struct AbortOnDrop(tokio::task::JoinHandle<()>);
+    impl Drop for AbortOnDrop {
+        fn drop(&mut self) {
+            self.0.abort();
+        }
+    }
+    let _srv_guard = AbortOnDrop(srv_handle);
+
+    let tmp = tempfile::TempDir::new().unwrap();
+    let db = Database::open(&tmp.path().join("bf_hop_budget.db")).unwrap();
+    let acc = make_test_sa_account_with_token_uri("acc_hop", String::new());
+    db.upsert_account(&acc).await.unwrap();
+    let drive = DriveRecord {
+        drive_id: "drv_hop".into(),
+        account_id: acc.id.clone(),
+        watch_account_id: String::new(),
+        pool_id: String::new(),
+        pull_concurrency_mode: "auto".into(),
+        pull_concurrency: 0,
+        pull_stream_cap: 0,
+        pull_calibrated_at: None,
+        drive_name: "DriveHop".into(),
+        remark: String::new(),
+        is_team_drive: true,
+        start_page_token: "tok_1".into(),
+        watch_channel_id: String::new(),
+        watch_resource_id: String::new(),
+        watch_expiration: None,
+        total_nodes: 1,
+        last_full_sync_at: None,
+        last_inc_sync_at: None,
+    };
+    db.upsert_drive(&drive).await.unwrap();
+
+    // Build a 31-node chain: chain_0 -> chain_1 -> ... -> chain_30 -> missing_top.
+    // The deep orphan starts at missing_low (1 hop to fetch missing_low -> chain_0),
+    // leaving 31 remaining hops to walk chain_0..chain_30 and exhausting the 32-hop budget
+    // before reaching missing_top.
+    // The shallower orphan starts directly at chain_0 with the full 32-hop budget and
+    // must still walk chain_0..chain_30 (31 hops) and fetch missing_top.
+    let mut tree_nodes = Vec::with_capacity(31);
+    for i in 0..31usize {
+        let parent_id = if i == 30 {
+            "missing_top".to_string()
+        } else {
+            format!("chain_{}", i + 1)
+        };
+        tree_nodes.push(CloudNode {
+            id: format!("chain_{}", i),
+            drive_id: "drv_hop".into(),
+            parent_id,
+            name: format!("C{}", i),
+            mime_type: "application/vnd.google-apps.folder".into(),
+            is_dir: true,
+            size: 0,
+            md5_checksum: String::new(),
+            modified_time: 10,
+            shortcut_target_id: String::new(),
+            shortcut_target_mime: String::new(),
+            trashed: false,
+        });
+    }
+    db.replace_drive_tree(&drive, &tree_nodes).await.unwrap();
+
+    let hub = GoogleDriveHub::new_with_base_urls("", 100.0, &base_url, &base_url).unwrap();
+    hub.seed_test_access_token(&acc.id, "test-hop-token");
+    let coord = SyncCoordinator::new(db.clone(), hub, IntegrationDispatcher::new().unwrap());
+
+    let make_staged = |id: &str, parent_id: &str, name: &str| {
+        let node = CloudNode {
+            id: id.into(),
+            drive_id: "drv_hop".into(),
+            parent_id: parent_id.into(),
+            name: name.into(),
+            mime_type: "video/x-matroska".into(),
+            is_dir: false,
+            size: 1024,
+            md5_checksum: String::new(),
+            modified_time: 10,
+            shortcut_target_id: String::new(),
+            shortcut_target_mime: String::new(),
+            trashed: false,
+        };
+        crate::engine::incremental::StagedChange {
+            entry: crate::gdrive::DriveChangeEntry {
+                file_id: id.into(),
+                removed_or_trashed: false,
+                node: Some(node),
+            },
+            is_dir: false,
+            old_path: None,
+            old_parent_id: String::new(),
+            old_name: String::new(),
+            old_md5: String::new(),
+            old_size: 0,
+        }
+    };
+
+    let staged_alive = vec![
+        make_staged("deep_orphan", "missing_low", "deep.mkv"),
+        make_staged("shallow_orphan", "chain_0", "shallow.mkv"),
+    ];
+
+    let (mut overlay, node_ids) = coord
+        .backfill_missing_ancestors(&drive, &acc, &staged_alive, true, None)
+        .await
+        .unwrap();
+
+    assert_eq!(state.deep_missing_fetches.load(Ordering::SeqCst), 1);
+    assert_eq!(
+        state.top_missing_fetches.load(Ordering::SeqCst),
+        1,
+        "shallower orphan starting at chain_0 must not be skipped after deep orphan exhausted hop budget"
+    );
+
+    let bdb = db.blocking();
+    let resolved = overlay
+        .resolve_node_paths_batch_cached(&bdb, &node_ids)
+        .unwrap();
+    assert!(
+        resolved[0]
+            .as_deref()
+            .is_some_and(|p| p.starts_with("/DriveHop/TopDir/") && p.ends_with("/LowDir/deep.mkv")),
+        "expected deep_orphan to resolve after missing_top backfill, got {:?}",
+        resolved[0]
+    );
+    assert!(
+        resolved[1]
+            .as_deref()
+            .is_some_and(|p| p.starts_with("/DriveHop/TopDir/") && p.ends_with("/C0/shallow.mkv")),
+        "expected shallow_orphan to resolve after missing_top backfill, got {:?}",
+        resolved[1]
+    );
+}
