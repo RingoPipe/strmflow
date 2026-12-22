@@ -129,53 +129,40 @@ const WINDOWS_ROLLBACK_MAX_ATTEMPTS: usize = 5;
 const WINDOWS_ROLLBACK_RETRY_DELAY: Duration = Duration::from_millis(100);
 
 /// Returns the preferred (and legacy fallback) GitHub Release archive suffixes plus the
-/// extracted binary filename for the current OS/architecture.
-pub fn current_release_asset_spec() -> Option<(&'static [&'static str], &'static str)> {
-    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
-    {
-        Some((
+/// extracted binary filename for the given Rust `std::env::consts::{OS, ARCH}` pair.
+pub fn release_asset_spec_for(
+    os: &str,
+    arch: &str,
+) -> Option<(&'static [&'static str], &'static str)> {
+    match (os, arch) {
+        ("linux", "x86_64") => Some((
             &["-linux-amd64.tar.gz", "-x86_64-unknown-linux-gnu.tar.gz"],
             "strmflow",
-        ))
-    }
-    #[cfg(all(target_os = "linux", target_arch = "aarch64"))]
-    {
-        Some((
+        )),
+        ("linux", "aarch64") => Some((
             &["-linux-arm64.tar.gz", "-aarch64-unknown-linux-gnu.tar.gz"],
             "strmflow",
-        ))
-    }
-    #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
-    {
-        Some((
+        )),
+        ("windows", "x86_64") => Some((
             &["-windows-amd64.zip", "-x86_64-pc-windows-msvc.zip"],
             "strmflow.exe",
-        ))
-    }
-    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
-    {
-        Some((
+        )),
+        ("macos", "aarch64") => Some((
             &["-macos-arm64.tar.gz", "-aarch64-apple-darwin.tar.gz"],
             "strmflow",
-        ))
-    }
-    #[cfg(all(target_os = "macos", target_arch = "x86_64"))]
-    {
-        Some((
+        )),
+        ("macos", "x86_64") => Some((
             &["-macos-amd64.tar.gz", "-x86_64-apple-darwin.tar.gz"],
             "strmflow",
-        ))
+        )),
+        _ => None,
     }
-    #[cfg(not(any(
-        all(target_os = "linux", target_arch = "x86_64"),
-        all(target_os = "linux", target_arch = "aarch64"),
-        all(target_os = "windows", target_arch = "x86_64"),
-        all(target_os = "macos", target_arch = "aarch64"),
-        all(target_os = "macos", target_arch = "x86_64")
-    )))]
-    {
-        None
-    }
+}
+
+/// Returns the preferred (and legacy fallback) GitHub Release archive suffixes plus the
+/// extracted binary filename for the current OS/architecture.
+pub fn current_release_asset_spec() -> Option<(&'static [&'static str], &'static str)> {
+    release_asset_spec_for(std::env::consts::OS, std::env::consts::ARCH)
 }
 
 /// Verifies a precomputed lowercase SHA-256 hex digest against the matching `filename` entry
@@ -184,7 +171,11 @@ pub(crate) fn verify_sha256_hex(sums_text: &str, filename: &str, actual_hex: &st
     let expected = sums_text.lines().find_map(|line| {
         let mut parts = line.split_whitespace();
         let hash = parts.next()?.trim();
-        let name = parts.next()?.trim().trim_start_matches('*');
+        let name = parts
+            .next()?
+            .trim()
+            .trim_start_matches('*')
+            .trim_start_matches("./");
         if name == filename && hash.len() == 64 && hash.chars().all(|c| c.is_ascii_hexdigit()) {
             Some(hash.to_ascii_lowercase())
         } else {
