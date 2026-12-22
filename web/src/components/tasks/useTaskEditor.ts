@@ -125,8 +125,6 @@ export function useTaskEditor({
   const trackedRunsRef = useRef<Map<string, TrackedTaskRun>>(new Map());
   const pollTimersRef = useRef<Map<string, ReturnType<typeof setTimeout>>>(new Map());
   const mountedRef = useRef(true);
-  const callbacksRef = useRef({ triggerJobPoll });
-  callbacksRef.current = { triggerJobPoll };
 
   const clearPollTimer = useCallback((jobId: string) => {
     const timer = pollTimersRef.current.get(jobId);

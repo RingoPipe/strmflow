@@ -571,7 +571,6 @@ export function resetAppDomainsStore(): void {
     reqSeq[key] += 1;
   }
   lastErrorToastAt = {};
-  jobPollTriggerHandler = null;
   configSnapshot = null;
   accountsSnapshot = [];
   poolsSnapshot = [];

@@ -88,8 +88,13 @@ describe('appDomainsStore', () => {
     triggerJobPoll();
     expect(handler).toHaveBeenCalledTimes(1);
 
+    // Session reset must preserve the mounted shell's trigger registration
+    resetAppDomainsStore();
+    triggerJobPoll();
+    expect(handler).toHaveBeenCalledTimes(2);
+
     unregister();
     triggerJobPoll();
-    expect(handler).toHaveBeenCalledTimes(1);
+    expect(handler).toHaveBeenCalledTimes(2);
   });
 });
