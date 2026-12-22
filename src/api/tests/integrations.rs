@@ -44,6 +44,45 @@ fn test_constant_time_eq_and_verify_emby_webhook_secret() {
 }
 
 #[test]
+fn test_emby_delete_exclude_dirs_normalization_and_case_rules() {
+    assert!(is_emby_delete_excluded_with_case(
+        "C:/Media/Keep/movie.strm",
+        r"C:\Media\Keep\",
+        true
+    ));
+    assert!(is_emby_delete_excluded_with_case(
+        "C:/Media/Keep/movie.strm",
+        r"c:\media\keep",
+        true
+    ));
+    assert!(is_emby_delete_excluded_with_case(
+        r"\\?\C:\Media\Keep\movie.strm",
+        r"C:\Media\Keep；D:\Other",
+        true
+    ));
+    assert!(is_emby_delete_excluded_with_case(
+        r"  \\?\C:\Media\Keep\movie.strm  ",
+        r"D:\Other; \\?\C:\Media\Keep ",
+        true
+    ));
+    assert!(is_emby_delete_excluded_with_case(
+        "/Media/Keep/movie.strm",
+        r"\Keep\",
+        false
+    ));
+    assert!(!is_emby_delete_excluded_with_case(
+        "/Media/Keep/movie.strm",
+        "/keep",
+        false
+    ));
+    assert!(!is_emby_delete_excluded_with_case(
+        "C:/Media/Movies/movie.strm",
+        r"C:\Media\Keep; ;",
+        true
+    ));
+}
+
+#[test]
 fn test_collect_canonical_strm_roots_and_confinement() {
     let tmp = tempfile::tempdir().expect("tempdir");
     let default_root = tmp.path().join("default_strm");
