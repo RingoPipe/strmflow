@@ -1415,3 +1415,185 @@ async fn test_archive_token_store_prunes_expired_and_evicts_oldest() {
     assert!(clamped.get_at("a", t0).is_none());
     assert!(clamped.get_at("b", t0).is_some());
 }
+
+#[test]
+fn test_fm_err_maps_timeout_unavailable_and_access_denied() {
+    let (code_denied, body_denied) = fm_err(format!(
+        "{}越界路径",
+        crate::filemanager::ACCESS_DENIED_PREFIX
+    ));
+    assert_eq!(code_denied, StatusCode::FORBIDDEN);
+    assert!(body_denied
+        .0
+        .get("error")
+        .and_then(|v| v.as_str())
+        .is_some_and(crate::filemanager::is_access_denied_error));
+
+    let (code_timeout, body_timeout) = fm_err(format!(
+        "{}本地目录浏览超时",
+        crate::filemanager::BLOCKING_FS_TIMEOUT_PREFIX
+    ));
+    assert_eq!(code_timeout, StatusCode::GATEWAY_TIMEOUT);
+    assert!(body_timeout
+        .0
+        .get("error")
+        .and_then(|v| v.as_str())
+        .is_some_and(crate::filemanager::is_blocking_fs_timeout_error));
+
+    let (code_unavail, body_unavail) = fm_err(format!(
+        "{}队列繁忙",
+        crate::filemanager::BLOCKING_FS_UNAVAILABLE_PREFIX
+    ));
+    assert_eq!(code_unavail, StatusCode::SERVICE_UNAVAILABLE);
+    assert!(body_unavail
+        .0
+        .get("error")
+        .and_then(|v| v.as_str())
+        .is_some_and(crate::filemanager::is_blocking_fs_unavailable_error));
+
+    let (code_bad, _) = fm_err("普通参数错误");
+    assert_eq!(code_bad, StatusCode::BAD_REQUEST);
+}
+
+#[tokio::test]
+async fn test_fm_routes_share_blocking_fs_semaphore_and_keep_sqlite_responsive() {
+    use tower::ServiceExt;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let data_dir = tmp.path().join("data");
+    let media_dir = tmp.path().join("media");
+    let outside_dir = tmp.path().join("outside");
+    std::fs::create_dir_all(&data_dir).unwrap();
+    std::fs::create_dir_all(&media_dir).unwrap();
+    std::fs::create_dir_all(&outside_dir).unwrap();
+    std::fs::write(media_dir.join("movie.mkv"), b"data").unwrap();
+
+    let mut cfg = AppConfig::default();
+    cfg.auth.enabled = false;
+    cfg.logging.log_save_enabled = false;
+    cfg.file_manager_roots.push(FileManagerRoot {
+        id: "r-sem".into(),
+        name: "Media".into(),
+        path: media_dir.to_string_lossy().to_string(),
+    });
+
+    let bounded_sem = Arc::new(tokio::sync::Semaphore::new(1));
+    let mut state = build_test_api_state(&data_dir, &cfg);
+    state.allowed_local_roots = vec![media_dir.clone()];
+    state.coord = state
+        .coord
+        .with_blocking_fs_timeouts(Duration::from_millis(80), Duration::from_millis(160));
+    state.blocking_fs_semaphore = Arc::clone(&bounded_sem);
+    let app = build_router(state);
+
+    let media_q = url::form_urlencoded::byte_serialize(media_dir.to_string_lossy().as_bytes())
+        .collect::<String>();
+    let outside_q = url::form_urlencoded::byte_serialize(outside_dir.to_string_lossy().as_bytes())
+        .collect::<String>();
+
+    let held = Arc::clone(&bounded_sem).acquire_owned().await.unwrap();
+
+    // Saturated blocking_fs_semaphore returns 503 while SQLite routes stay responsive.
+    let list_sat = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri(format!("/api/fm/list?medium=local&path={}", media_q))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(list_sat.status(), StatusCode::SERVICE_UNAVAILABLE);
+    let sat_json = read_json_body(list_sat).await;
+    assert!(sat_json["error"]
+        .as_str()
+        .is_some_and(crate::filemanager::is_blocking_fs_unavailable_error));
+
+    let tasks_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/api/tasks")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(tasks_resp.status(), StatusCode::OK);
+
+    drop(held);
+
+    // Once the permit is released, file manager listing succeeds again.
+    let list_ok = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri(format!("/api/fm/list?medium=local&path={}", media_q))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(list_ok.status(), StatusCode::OK);
+
+    // Confinement 403 Forbidden is preserved for both empty and non-empty search queries.
+    let search_empty_denied = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri(format!(
+                    "/api/fm/search?medium=local&root_path={}&q=",
+                    outside_q
+                ))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(search_empty_denied.status(), StatusCode::FORBIDDEN);
+
+    let search_kw_denied = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri(format!(
+                    "/api/fm/search?medium=local&root_path={}&q=movie",
+                    outside_q
+                ))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(search_kw_denied.status(), StatusCode::FORBIDDEN);
+
+    // Closed semaphore returns 503 for fm_list_media and fm_add_root as well.
+    bounded_sem.close();
+    let media_closed = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/api/fm/media")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(media_closed.status(), StatusCode::SERVICE_UNAVAILABLE);
+
+    let add_root_closed = app
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/fm/roots")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    json!({ "name": "Closed", "path": media_dir.to_string_lossy() }).to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(add_root_closed.status(), StatusCode::SERVICE_UNAVAILABLE);
+}

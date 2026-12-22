@@ -1,3 +1,4 @@
+use super::super::blocking::{run_blocking_fs, BlockingFsTier};
 use super::super::security::{
     collect_allowed_local_roots, path_to_display_slash, resolve_allowed_existing_path_with_roots,
     resolve_allowed_target_path_with_roots,
@@ -219,29 +220,33 @@ async fn validate_sync_local_dirs(
     let mount_root_raw = base_task.local_mount_root.clone();
     let need_local_mount = base_task.meta_download_source == MetaDownloadSource::LocalMount
         && !mount_root_raw.trim().is_empty();
-    let (out_root, validated_mount) = tokio::task::spawn_blocking(move || -> Result<_> {
-        let out_root = resolve_allowed_target_path_with_roots(
-            &coord_init,
-            &out_root_raw.to_string_lossy(),
-            &allowed_roots,
-        )?;
-        let validated_mount = if need_local_mount {
-            let valid_mount = resolve_allowed_existing_path_with_roots(
+    let (out_root, validated_mount) = run_blocking_fs(
+        coord,
+        BlockingFsTier::Interactive,
+        "同步输出目录校验",
+        move || -> Result<_> {
+            let out_root = resolve_allowed_target_path_with_roots(
                 &coord_init,
-                mount_root_raw.trim(),
+                &out_root_raw.to_string_lossy(),
                 &allowed_roots,
             )?;
-            Some(path_to_display_slash(&valid_mount))
-        } else {
-            None
-        };
-        if !dry_run {
-            std::fs::create_dir_all(&out_root)?;
-        }
-        Ok((out_root, validated_mount))
-    })
-    .await
-    .map_err(|e| anyhow!("同步输出目录校验任务异常: {}", e))??;
+            let validated_mount = if need_local_mount {
+                let valid_mount = resolve_allowed_existing_path_with_roots(
+                    &coord_init,
+                    mount_root_raw.trim(),
+                    &allowed_roots,
+                )?;
+                Some(path_to_display_slash(&valid_mount))
+            } else {
+                None
+            };
+            if !dry_run {
+                std::fs::create_dir_all(&out_root)?;
+            }
+            Ok((out_root, validated_mount))
+        },
+    )
+    .await?;
 
     if let Some(valid_mount) = validated_mount {
         base_task.local_mount_root = valid_mount;

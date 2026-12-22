@@ -569,9 +569,7 @@ async fn run_server(args: CliArgs, canonical_exe: Option<PathBuf>) -> Result<Ser
             strmflow::api::SYNC_ALL_INCREMENTAL_CONCURRENCY,
         )),
         workflow_webhook_semaphore: coord.workflow_semaphore(),
-        blocking_fs_semaphore: Arc::new(tokio::sync::Semaphore::new(
-            strmflow::api::BLOCKING_FS_CONCURRENCY,
-        )),
+        blocking_fs_semaphore: coord.blocking_fs_semaphore(),
         shutdown_rx: shutdown_rx.clone(),
     };
 
