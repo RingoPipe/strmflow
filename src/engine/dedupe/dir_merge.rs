@@ -315,6 +315,7 @@ async fn move_secondary_dir_children_live(
             let _permit = permit;
             let child_path = format!("{}/{}", gp, child_name);
             let res = hub
+                .pool()
                 .move_file_parent_pooled(
                     PoolCallCtx {
                         candidates: &w_accts,
@@ -347,6 +348,7 @@ async fn verify_and_trash_secondary_dir(
 ) -> bool {
     match coord
         .gdrive
+        .pool()
         .has_any_live_child_pooled(
             PoolCallCtx {
                 candidates: &pool.read_accts,
@@ -379,6 +381,7 @@ async fn verify_and_trash_secondary_dir(
 
     if let Err(e) = coord
         .gdrive
+        .pool()
         .trash_file_pooled(
             &pool.write_accts,
             &pool.write_pkey,

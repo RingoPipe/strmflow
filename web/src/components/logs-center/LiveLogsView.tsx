@@ -19,7 +19,7 @@ import {
   type DisplayLogEvent,
 } from '../../stores/sseLogStore';
 import { ScrollableRegion } from '../ui/ScrollableRegion';
-import { useConfirm } from '../ui/ConfirmDialog';
+import { useConfirm } from '../ui/confirmContext';
 import { LiveLogsToolbar } from './LiveLogsToolbar';
 import {
   buildLogExportFilename,

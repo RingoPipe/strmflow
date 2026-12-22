@@ -149,7 +149,8 @@ async fn fetch_ancestor_node_cancellable(
     fetch_pid: &str,
     ctrl: Option<&JobControl>,
 ) -> Result<Result<Option<CloudNode>, anyhow::Error>> {
-    let fetch_fut = coord.gdrive.fetch_file_node_by_id(
+    let gdrive_drive = coord.gdrive.drive();
+    let fetch_fut = gdrive_drive.fetch_file_node_by_id(
         watch_acc,
         &drive.drive_id,
         drive.is_team_drive,

@@ -380,6 +380,7 @@ async fn fetch_drive_incremental_changes(
     };
     coord
         .gdrive
+        .drive()
         .fetch_incremental_changes_with_progress(
             watch_acc,
             &drive.drive_id,

@@ -75,7 +75,7 @@ sh scripts/check-conventional-commit.sh --self-test
 
 ### Cross-Platform Build Scripts
 
-Local hook setup works alongside the existing cross-platform build scripts without changing build outputs. Both scripts activate pinned `pnpm@10.12.1` via Corepack and run full CI parity checks (frontend lint, format check, build, test typecheck, and unit tests; docs-drift and commit-validator self-tests; `cargo fmt --all -- --check`, `cargo clippy --all-targets --locked -- -D warnings`, and `cargo test --locked`) before building the release binary:
+Local hook setup works alongside the existing cross-platform build scripts without changing build outputs. Both scripts activate pinned `pnpm@10.12.1` via Corepack and run full CI parity checks (frontend lint, format check, build, test typecheck, and coverage tests; docs-drift, commit-validator, and comment-style validator self-tests; `cargo fmt --all -- --check`, `cargo clippy --all-targets --locked -- -D warnings`, and `cargo test --locked`) before building the release binary:
 
 - **Linux / macOS**: `./build.sh`
 - **Windows (PowerShell)**: `.\build.ps1`
@@ -105,6 +105,7 @@ In **Settings → Branches → Branch protection rules** (or **Rulesets**) for `
 1. Enable **Require status checks to pass before merging**.
 2. Add the required checks (note that GitHub prefixes reusable workflow checks from `.github/workflows/ci.yml` with the caller job name `CI Checks`):
    - `Validate PR Title`
+   - `Check Comment Style`
    - `CI Checks / frontend`
    - `CI Checks / frontend-e2e`
    - `CI Checks / docs-drift`

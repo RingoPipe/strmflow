@@ -172,6 +172,7 @@ async fn finalize_drive_settings_update(
             if !cleared.channel_id.is_empty() && !cleared.resource_id.is_empty() {
                 if let Err(stop_err) = coord
                     .gdrive
+                    .drive()
                     .stop_watch_channel_interactive(
                         &old_acc,
                         &cleared.channel_id,

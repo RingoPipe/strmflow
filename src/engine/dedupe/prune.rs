@@ -137,6 +137,7 @@ async fn prune_empty_dir_layer_live(
         join_set.spawn(async move {
             let _permit = permit;
             let res = match hub
+                .pool()
                 .has_any_live_child_pooled(
                     PoolCallCtx {
                         candidates: &r_accts,
@@ -152,6 +153,7 @@ async fn prune_empty_dir_layer_live(
             {
                 Ok(true) => Err("云端实查存在未同步子项".to_string()),
                 Ok(false) => hub
+                    .pool()
                     .trash_file_pooled(&w_accts, &w_pk, w_strat, w_cd, &drv_id, &did)
                     .await
                     .map_err(|e| format!("回收失败: {}", e)),

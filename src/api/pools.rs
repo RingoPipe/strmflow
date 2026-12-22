@@ -1,5 +1,4 @@
 use super::{err_resp, internal_err, ApiResult, ApiState};
-use crate::gdrive::GoogleDriveHub;
 use crate::models::*;
 use axum::{
     extract::{Path as AxumPath, Query, State},
@@ -60,7 +59,7 @@ async fn list_pools(State(st): State<ApiState>) -> ApiResult<serde_json::Value> 
         })
         .await
         .map_err(internal_err)?;
-    let health = st.coord.gdrive.get_account_health_snapshots(&accts);
+    let health = st.coord.gdrive.pool().get_account_health_snapshots(&accts);
     Ok(Json(json!({
         "pools": pools,
         "health": health,
@@ -232,8 +231,8 @@ async fn test_pool_accounts(
         join_set.spawn(async move {
             let _permit = permit;
             let started = Instant::now();
-            let guard = hub.begin_account_call(&acc.id);
-            let value = match hub.get_access_token(&acc, true).await {
+            let guard = hub.pool().begin_account_call(&acc.id);
+            let value = match hub.auth().get_access_token(&acc, true).await {
                 Ok(_) => {
                     guard.mark_success();
                     json!({
@@ -247,9 +246,10 @@ async fn test_pool_accounts(
                 }
                 Err(e) => {
                     let msg = e.to_string();
-                    let kind = GoogleDriveHub::classify_error(&msg);
+                    let kind = crate::gdrive::classify_error(&msg);
                     guard.mark_error();
-                    hub.record_pool_error(&acc.id, "", kind, pool.cooldown_base_secs, &msg);
+                    hub.pool()
+                        .record_pool_error(&acc.id, "", kind, pool.cooldown_base_secs, &msg);
                     json!({
                         "account_id": acc.id,
                         "name": acc.name,

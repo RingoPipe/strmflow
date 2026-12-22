@@ -170,7 +170,9 @@ async fn import_service_accounts(
 
 async fn list_account_health(State(st): State<ApiState>) -> ApiResult<Vec<AccountHealthSnapshot>> {
     let accts = st.coord.db.list_accounts().await.map_err(internal_err)?;
-    Ok(Json(st.coord.gdrive.get_account_health_snapshots(&accts)))
+    Ok(Json(
+        st.coord.gdrive.pool().get_account_health_snapshots(&accts),
+    ))
 }
 
 async fn reset_single_account_health(
@@ -383,12 +385,14 @@ async fn discover_drives(
     let email = st
         .coord
         .gdrive
+        .auth()
         .fetch_account_email(&acc)
         .await
         .map_err(bad_request_err)?;
     let shared_drives = st
         .coord
         .gdrive
+        .drive()
         .list_accessible_shared_drives(&acc)
         .await
         .map_err(bad_request_err)?;

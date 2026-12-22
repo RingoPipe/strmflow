@@ -1,5 +1,5 @@
 use super::ProvisionJobCtx;
-use crate::gdrive::{GoogleDriveHub, ParsedServiceAccountJson};
+use crate::gdrive::ParsedServiceAccountJson;
 use crate::models::{
     AccountPool, GoogleAccount, GoogleAuthType, PoolScheduleStrategy, SaProvisionRunReport,
     SaProvisionRunReq, SaProvisionStepLog,
@@ -56,6 +56,7 @@ impl SaProvisionService {
         );
         let existing_sas = self
             .gdrive
+            .admin()
             .list_project_service_accounts(&gcp_acc, &project_id)
             .await
             .unwrap_or_default();
@@ -65,7 +66,7 @@ impl SaProvisionService {
         } else {
             req.sa_name_prefix.trim()
         };
-        let planned_ids = GoogleDriveHub::plan_next_sa_ids(prefix, sa_count, &existing_set);
+        let planned_ids = crate::gdrive::plan_next_sa_ids(prefix, sa_count, &existing_set);
 
         self.emit_log(
             "INFO",
@@ -177,7 +178,7 @@ impl SaProvisionService {
         let pid = if !req.project_id.trim().is_empty() {
             req.project_id.trim().to_lowercase()
         } else {
-            let prefix = GoogleDriveHub::sanitize_sa_prefix(&raw_name);
+            let prefix = crate::gdrive::sanitize_sa_prefix(&raw_name);
             let suffix = &Uuid::new_v4().simple().to_string()[..6];
             let mut cand = format!("{}-{}", prefix, suffix);
             if cand.len() > 30 {
@@ -194,6 +195,7 @@ impl SaProvisionService {
             Some(sa_count),
         );
         self.gdrive
+            .admin()
             .create_gcp_project(gcp_acc, &pid, &raw_name)
             .await?;
         report.steps.push(SaProvisionStepLog {
@@ -228,6 +230,7 @@ impl SaProvisionService {
             );
             let enabled = self
                 .gdrive
+                .admin()
                 .is_gcp_service_enabled(gcp_acc, project_id, svc)
                 .await
                 .unwrap_or(false);
@@ -236,6 +239,7 @@ impl SaProvisionService {
             }
             match self
                 .gdrive
+                .admin()
                 .enable_gcp_service(gcp_acc, project_id, svc)
                 .await
             {
@@ -288,6 +292,7 @@ impl SaProvisionService {
 
             match self
                 .gdrive
+                .admin()
                 .create_service_account(gcp_acc, project_id, sa_id, sa_id)
                 .await
             {
@@ -389,7 +394,7 @@ impl SaProvisionService {
             };
 
             let acc = Self::build_provisioned_sa_account(req, project_id, sa_id, &parsed);
-            if let Err(e) = GoogleDriveHub::sign_service_account_jwt(&acc, Utc::now().timestamp()) {
+            if let Err(e) = crate::gdrive::sign_service_account_jwt(&acc, Utc::now().timestamp()) {
                 let msg = format!("验证 SA '{}' JWT 私钥失败: {}", sa_email, e);
                 self.emit_log("WARN", "AutoSA", msg.clone());
                 report.errors.push(msg);
@@ -464,6 +469,7 @@ impl SaProvisionService {
     ) {
         match self
             .gdrive
+            .admin()
             .delete_service_account(gcp_acc, project_id, sa_email)
             .await
         {
@@ -506,6 +512,7 @@ impl SaProvisionService {
     ) -> Result<ParsedServiceAccountJson> {
         let mut key_res = self
             .gdrive
+            .admin()
             .create_service_account_key(gcp_acc, project_id, sa_email)
             .await;
         let Err(ref first_err) = key_res else {
@@ -538,6 +545,7 @@ impl SaProvisionService {
             }
             match self
                 .gdrive
+                .admin()
                 .create_service_account_key(gcp_acc, project_id, sa_email)
                 .await
             {

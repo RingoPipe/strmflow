@@ -3,7 +3,6 @@ mod gcp_iam;
 mod local_records;
 mod org_group;
 
-use crate::gdrive::GoogleDriveHub;
 use crate::job_control::JobControl;
 use crate::models::{AccountPool, GoogleAccount, SaCleanupReport, SaCleanupReq};
 use crate::sa_provision::{SaProvisionJobGuard, SaProvisionService};
@@ -98,7 +97,7 @@ impl SaProvisionService {
 
         let ge_trimmed = req.group_email.trim().to_string();
         let is_free_group =
-            !ge_trimmed.is_empty() && GoogleDriveHub::is_free_google_group_email(&ge_trimmed);
+            !ge_trimmed.is_empty() && crate::gdrive::is_free_google_group_email(&ge_trimmed);
         if is_free_group {
             let _ = self.record_free_group_history(&ge_trimmed).await;
         }
@@ -107,7 +106,7 @@ impl SaProvisionService {
             dry_run: req.dry_run,
             is_free_google_group: is_free_group,
             free_group_manage_url: if is_free_group {
-                GoogleDriveHub::free_google_group_manage_url(&ge_trimmed)
+                crate::gdrive::free_google_group_manage_url(&ge_trimmed)
             } else {
                 String::new()
             },

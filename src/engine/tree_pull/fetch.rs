@@ -56,29 +56,35 @@ pub(super) async fn fetch_drive_tree_pages_controlled(
 
     let pulled = coord
         .gdrive
+        .tree()
         .pull_full_drive_tree_pooled(
             acc,
             &pool_accounts,
-            &pool_key,
-            pool_strategy,
-            pull_plan,
-            cooldown_base,
-            &drive.drive_id,
-            drive.is_team_drive,
-            Some(ctrl),
-            move |page, cnt, cur_workers, is_calibrating| {
-                let phase_msg = format_pull_progress_phase(page, cnt, cur_workers, is_calibrating);
-                hub.update_job_progress(&jid_cb, phase_msg, cnt, prev_total);
-                if page == 1 || page % 25 == 0 {
-                    hub.emit_log(
-                        "INFO",
-                        "TreeSync",
-                        format!("[{}] 已拉取 {} 页（累计 {} 条节点）", dname, page, cnt),
-                    );
-                }
+            crate::gdrive::ShardedPullConfig {
+                pool_key,
+                drive_id: drive.drive_id.clone(),
+                is_team_drive: drive.is_team_drive,
+                strategy: pool_strategy,
+                plan: pull_plan,
+                cooldown_base_secs: cooldown_base,
+                control: Some(ctrl),
             },
-            move |msg| {
-                hub_log.emit_log("INFO", "TreeSync", format!("[{}] {}", dname_log, msg));
+            crate::gdrive::ShardedPullCallbacks {
+                on_progress: move |page, cnt, cur_workers, is_calibrating| {
+                    let phase_msg =
+                        format_pull_progress_phase(page, cnt, cur_workers, is_calibrating);
+                    hub.update_job_progress(&jid_cb, phase_msg, cnt, prev_total);
+                    if page == 1 || page % 25 == 0 {
+                        hub.emit_log(
+                            "INFO",
+                            "TreeSync",
+                            format!("[{}] 已拉取 {} 页（累计 {} 条节点）", dname, page, cnt),
+                        );
+                    }
+                },
+                on_calibration_log: move |msg| {
+                    hub_log.emit_log("INFO", "TreeSync", format!("[{}] {}", dname_log, msg));
+                },
             },
         )
         .await?;

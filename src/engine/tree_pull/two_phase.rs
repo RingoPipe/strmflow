@@ -217,7 +217,8 @@ async fn fetch_window_changes_cancellable(
     token_before: &str,
     active_ctrl: Option<&JobControl>,
 ) -> Option<Result<(String, Vec<DriveChangeEntry>)>> {
-    let window_fetch_fut = coord.gdrive.fetch_incremental_changes(
+    let gdrive_drive = coord.gdrive.drive();
+    let window_fetch_fut = gdrive_drive.fetch_incremental_changes(
         watch_acc,
         &cur_drive_pre.drive_id,
         cur_drive_pre.is_team_drive,

@@ -252,24 +252,26 @@ async fn execute_planned_file_ops(
             let _permit = permit;
             let res = match &op {
                 PlannedFileOp::Trash { node_id, .. } => {
-                    hub.trash_file_pooled(&w_accts, &w_pk, w_strat, w_cd, &did, node_id)
+                    hub.pool()
+                        .trash_file_pooled(&w_accts, &w_pk, w_strat, w_cd, &did, node_id)
                         .await
                 }
                 PlannedFileOp::Rename {
                     node_id, new_name, ..
                 } => {
-                    hub.rename_file_pooled(
-                        PoolCallCtx {
-                            candidates: &w_accts,
-                            pool_key: &w_pk,
-                            strategy: w_strat,
-                            cooldown_base_secs: w_cd,
-                        },
-                        &did,
-                        node_id,
-                        new_name,
-                    )
-                    .await
+                    hub.pool()
+                        .rename_file_pooled(
+                            PoolCallCtx {
+                                candidates: &w_accts,
+                                pool_key: &w_pk,
+                                strategy: w_strat,
+                                cooldown_base_secs: w_cd,
+                            },
+                            &did,
+                            node_id,
+                            new_name,
+                        )
+                        .await
                 }
             };
             let done = dc.fetch_add(1, Ordering::Relaxed) + 1;
