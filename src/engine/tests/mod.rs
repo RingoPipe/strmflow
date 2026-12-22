@@ -15,7 +15,11 @@ use std::path::Path;
 use std::sync::Arc;
 use uuid::Uuid;
 
-pub(super) fn make_test_sa_account(id: &str, project_id: &str, enabled: bool) -> GoogleAccount {
+pub(in crate::engine::tests) fn make_test_sa_account(
+    id: &str,
+    project_id: &str,
+    enabled: bool,
+) -> GoogleAccount {
     GoogleAccount {
         id: id.to_string(),
         name: format!("SA {}", id),
@@ -35,7 +39,11 @@ pub(super) fn make_test_sa_account(id: &str, project_id: &str, enabled: bool) ->
     }
 }
 
-pub(super) fn make_test_meta_task(drive_id: &str, strm_dir: &Path, mount_dir: &Path) -> SyncTask {
+pub(in crate::engine::tests) fn make_test_meta_task(
+    drive_id: &str,
+    strm_dir: &Path,
+    mount_dir: &Path,
+) -> SyncTask {
     SyncTask {
         id: format!("task_{}", Uuid::new_v4().simple()),
         name: "MetaIncTask".into(),
@@ -84,7 +92,10 @@ pub(super) fn make_test_meta_task(drive_id: &str, strm_dir: &Path, mount_dir: &P
     }
 }
 
-pub(super) fn make_test_sa_account_with_token_uri(id: &str, token_uri: String) -> GoogleAccount {
+pub(in crate::engine::tests) fn make_test_sa_account_with_token_uri(
+    id: &str,
+    token_uri: String,
+) -> GoogleAccount {
     let pem = crate::gdrive::test_sa_private_key_pem().to_string();
     GoogleAccount {
         id: id.into(),
@@ -105,7 +116,7 @@ pub(super) fn make_test_sa_account_with_token_uri(id: &str, token_uri: String) -
     }
 }
 
-pub(super) async fn spawn_barrier_http_server(
+pub(in crate::engine::tests) async fn spawn_barrier_http_server(
 ) -> (String, Arc<tokio::sync::Notify>, Arc<tokio::sync::Notify>) {
     use std::sync::atomic::{AtomicBool, Ordering};
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
