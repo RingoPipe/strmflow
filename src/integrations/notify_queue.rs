@@ -922,6 +922,7 @@ mod tests {
 
         let disp = IntegrationDispatcher::new().unwrap();
         let key = EmbyAggregateKey {
+            server_key: String::new(),
             series_key: "sid:series-consensus-1".into(),
             season_number: 2,
         };

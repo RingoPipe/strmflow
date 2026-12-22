@@ -3512,6 +3512,7 @@ mod cover_pipeline_tests {
             None,
             None,
             Some(&opts),
+            None,
         )
         .await;
         assert_eq!(card1.episode_label, "S02 E11");
@@ -3553,6 +3554,7 @@ mod cover_pipeline_tests {
             None,
             None,
             Some(&opts),
+            None,
         )
         .await;
         assert_eq!(card2.resolution, "1080p");
@@ -3583,6 +3585,7 @@ mod cover_pipeline_tests {
             None,
             None,
             Some(&opts),
+            None,
         )
         .await;
         assert_eq!(card3.resolution, "1080p");
@@ -3616,6 +3619,7 @@ mod cover_pipeline_tests {
             None,
             None,
             Some(&opts),
+            None,
         )
         .await;
         assert_eq!(card4.resolution, "");
@@ -3642,6 +3646,7 @@ mod cover_pipeline_tests {
             None,
             None,
             Some(&opts),
+            None,
         )
         .await;
         assert_eq!(card5.resolution, "1080p");
@@ -3674,6 +3679,7 @@ mod cover_pipeline_tests {
             None,
             None,
             Some(&opts),
+            None,
         )
         .await;
         assert_eq!(card6.episode_label, "S01 E11");
