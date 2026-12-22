@@ -814,7 +814,7 @@ describe('App auth gate, SSE connection, logout, and circuit-breaker approvals',
     });
   });
 
-  it('guards logout with confirmLeave when dirty, blocks duplicate clicks, tears down immediately, and invalidates server cookie', async () => {
+  it('guards logout with confirmLeave when dirty, blocks duplicate clicks, closes SSE immediately, and awaits server logout before mounting LoginGate', async () => {
     const user = userEvent.setup();
     window.history.replaceState({}, '', '/');
     const wf = makeWorkflow({ id: 'wf-logout', name: 'Logout Guard Flow' });
@@ -863,30 +863,40 @@ describe('App auth gate, SSE connection, logout, and circuit-breaker approvals',
       0
     );
 
-    // Click logout again, confirm leaving -> tears down shell & SSE before POST /api/auth/logout resolves
+    // Click logout again, confirm leaving -> closes SSE immediately and awaits POST /api/auth/logout before mounting LoginGate
     await user.click(screen.getByRole('button', { name: /退出/ }));
     const confirmLeaveBtn = await screen.findByRole('button', { name: '放弃修改并离开' });
     const activeEsBeforeLogout = MockEventSource.instances[MockEventSource.instances.length - 1];
     await user.click(confirmLeaveBtn);
 
-    expect(
-      await screen.findByRole('heading', { level: 1, name: 'StrmFlow 登录' })
-    ).toBeInTheDocument();
-    expect(screen.queryByLabelText('工作流名称')).not.toBeInTheDocument();
-    expect(activeEsBeforeLogout.closed).toBe(true);
     await waitFor(() => {
       expect(resolveLogout).not.toBeNull();
     });
+    expect(activeEsBeforeLogout.closed).toBe(true);
+    expect(
+      screen.queryByRole('heading', { level: 1, name: 'StrmFlow 登录' })
+    ).not.toBeInTheDocument();
     expect(calls.filter((c) => c.method === 'POST' && c.url === '/api/auth/logout')).toHaveLength(
       1
     );
 
-    // Complete server cookie invalidation
+    // Duplicate logout click while server logout is in flight is ignored
+    fireEvent.click(screen.getByRole('button', { name: /退出/ }));
+    expect(calls.filter((c) => c.method === 'POST' && c.url === '/api/auth/logout')).toHaveLength(
+      1
+    );
+
+    // Complete server cookie invalidation -> resets session state and mounts LoginGate
     await act(async () => {
       resolveLogout!({ ok: true });
       await Promise.resolve();
     });
     resolveLogout = null;
+
+    expect(
+      await screen.findByRole('heading', { level: 1, name: 'StrmFlow 登录' })
+    ).toBeInTheDocument();
+    expect(screen.queryByLabelText('工作流名称')).not.toBeInTheDocument();
 
     // Re-login cleanly and verify rapid duplicate clicks only trigger a single logout call
     await user.type(screen.getByLabelText('密码'), 'pass');
@@ -899,12 +909,12 @@ describe('App auth gate, SSE connection, logout, and circuit-breaker approvals',
     fireEvent.click(freshLogoutBtn);
     fireEvent.click(freshLogoutBtn);
 
-    expect(
-      await screen.findByRole('heading', { level: 1, name: 'StrmFlow 登录' })
-    ).toBeInTheDocument();
     await waitFor(() => {
       expect(resolveLogout).not.toBeNull();
     });
+    expect(
+      screen.queryByRole('heading', { level: 1, name: 'StrmFlow 登录' })
+    ).not.toBeInTheDocument();
     expect(calls.filter((c) => c.method === 'POST' && c.url === '/api/auth/logout')).toHaveLength(
       2
     );
@@ -913,6 +923,155 @@ describe('App auth gate, SSE connection, logout, and circuit-breaker approvals',
       resolveLogout!({ ok: true });
       await Promise.resolve();
     });
+    expect(
+      await screen.findByRole('heading', { level: 1, name: 'StrmFlow 登录' })
+    ).toBeInTheDocument();
+  });
+
+  it('never opens SSE on unauthenticated initial load', async () => {
+    window.history.replaceState({}, '', '/');
+
+    let resolveAuthCheck!: (value: Response) => void;
+    installFetchRouter(
+      buildBootstrapRoutes({
+        'GET /api/config': () =>
+          new Promise<Response>((resolve) => {
+            resolveAuthCheck = resolve;
+          }),
+        'GET /api/overview': () => jsonResponse({ error: 'unauthorized' }, 401),
+      })
+    );
+
+    render(
+      <ConfirmProvider>
+        <App />
+      </ConfirmProvider>
+    );
+
+    expect(
+      await screen.findByRole('heading', { level: 1, name: 'StrmFlow 登录' })
+    ).toBeInTheDocument();
+    expect(MockEventSource.instances).toHaveLength(0);
+
+    await act(async () => {
+      resolveAuthCheck(jsonResponse({ error: 'unauthorized' }, 401));
+      await Promise.resolve();
+    });
+    expect(MockEventSource.instances).toHaveLength(0);
+  });
+
+  it('connects SSE with seeded initial logs in no-auth mode after config loads', async () => {
+    window.history.replaceState({}, '', '/');
+    let resolveNoAuthConfig!: (value: ReturnType<typeof makeConfig>) => void;
+    function SseLogProbe() {
+      const logs = useSseLogs();
+      return <span data-testid="noauth-sse-log-count">{logs.length}</span>;
+    }
+
+    installFetchRouter(
+      buildBootstrapRoutes({
+        'GET /api/config': () =>
+          new Promise<ReturnType<typeof makeConfig>>((resolve) => {
+            resolveNoAuthConfig = resolve;
+          }),
+        'GET /api/logs': () => [
+          {
+            id: 1,
+            timestamp: '2026-01-01T00:00:00Z',
+            level: 'INFO',
+            scope: 'engine',
+            message: 'noauth-initial-log',
+          },
+        ],
+      })
+    );
+
+    render(
+      <ConfirmProvider>
+        <SseLogProbe />
+        <App />
+      </ConfirmProvider>
+    );
+
+    await waitFor(() => {
+      expect(resolveNoAuthConfig).toBeDefined();
+    });
+    expect(MockEventSource.instances).toHaveLength(0);
+
+    resolveNoAuthConfig(
+      makeConfig({ auth: { enabled: false, username: 'admin', password: '', api_token: '' } })
+    );
+
+    expect(await screen.findByRole('heading', { level: 1, name: '仪表盘' })).toBeInTheDocument();
+    expect(screen.getByTestId('noauth-sse-log-count')).toHaveTextContent('1');
+    await waitFor(() => {
+      const activeEs = MockEventSource.instances.find((es) => !es.closed);
+      expect(activeEs).toBeDefined();
+      expect(activeEs?.url).toBe('/api/events');
+    });
+  });
+
+  it('clears pendingServerBuild banner on logout even when server logout rejects', async () => {
+    const user = userEvent.setup();
+    window.history.replaceState({}, '', '/');
+    const wf = makeWorkflow({ id: 'wf-build-banner', name: 'Build Banner Flow' });
+    let buildHeader = 'build-logout-v1';
+
+    const withBuildHeader = (body: unknown) =>
+      new Response(JSON.stringify(body), {
+        status: 200,
+        headers: {
+          'Content-Type': 'application/json',
+          'x-strmflow-build': buildHeader,
+        },
+      });
+
+    installFetchRouter(
+      buildBootstrapRoutes({
+        'GET /api/overview': () => withBuildHeader(makeOverview()),
+        'GET /api/workflows': () => withBuildHeader([wf]),
+        'GET /api/workflows/wf-build-banner/runs': () => withBuildHeader([]),
+        'POST /api/auth/logout': () => jsonResponse({ error: 'network glitch' }, 500),
+        'POST /api/auth/login': () => ({ ok: true, username: 'admin' }),
+      })
+    );
+
+    render(
+      <ConfirmProvider>
+        <App />
+      </ConfirmProvider>
+    );
+
+    expect(await screen.findByRole('heading', { level: 1, name: '仪表盘' })).toBeInTheDocument();
+
+    // Make workflow draft dirty so a server build change sets pendingServerBuild instead of reloading
+    await user.click(screen.getByRole('button', { name: /工作流编排/ }));
+    const nameInput = await screen.findByLabelText('工作流名称', {}, { timeout: 5000 });
+    await user.type(nameInput, ' dirty');
+
+    buildHeader = 'build-logout-v2';
+    await act(async () => {
+      await authApi.getOverview();
+    });
+
+    expect(await screen.findByRole('status', { name: '版本更新提示' })).toBeInTheDocument();
+
+    // Logout confirms leaving, server logout fails with 500, yet client still resets and mounts LoginGate
+    await user.click(screen.getByRole('button', { name: /退出/ }));
+    await user.click(await screen.findByRole('button', { name: '放弃修改并离开' }));
+
+    expect(
+      await screen.findByRole('heading', { level: 1, name: 'StrmFlow 登录' })
+    ).toBeInTheDocument();
+
+    // Re-login must not display the stale version update banner from the previous session
+    await user.type(screen.getByLabelText('密码'), 'pass');
+    await user.click(screen.getByRole('button', { name: '登录' }));
+
+    expect(
+      await screen.findByRole('heading', { level: 1, name: '工作流编排' })
+    ).toBeInTheDocument();
+    expect(screen.queryByRole('status', { name: '版本更新提示' })).not.toBeInTheDocument();
   });
 });
 

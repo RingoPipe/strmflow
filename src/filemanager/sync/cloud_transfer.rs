@@ -1,7 +1,8 @@
 use super::super::security::resolve_allowed_existing_path_with_roots;
 use super::super::types::{FmSyncSelectedReq, FmSyncSelectedResp};
-use crate::engine::SyncCoordinator;
+use crate::engine::{wait_for_shutdown, SyncCoordinator};
 use crate::integrations::RcloneRefreshHint;
+use crate::job_control::JobControl;
 use crate::metadata_transfer::{
     MetaDownloadItem, MetaDownloadOptions, MetaReadPool, MetaUploadItem, MetaUploadOptions,
     MetaWritePool, MetadataTransferPipeline,
@@ -18,18 +19,59 @@ pub(super) struct SyncTransferContext<'a> {
     pub(super) base_task: &'a SyncTask,
 }
 
+struct TransferShutdownGuard {
+    control: Arc<JobControl>,
+    watcher: Option<tokio::task::JoinHandle<()>>,
+}
+
+impl TransferShutdownGuard {
+    fn new(coord: &SyncCoordinator) -> Self {
+        let control = Arc::new(JobControl::new());
+        if coord.is_shutting_down() {
+            control.cancel();
+            return Self {
+                control,
+                watcher: None,
+            };
+        }
+        let mut rx = coord.shutdown_rx();
+        let ctrl_bg = Arc::clone(&control);
+        let watcher = tokio::spawn(async move {
+            wait_for_shutdown(&mut rx).await;
+            ctrl_bg.cancel();
+        });
+        Self {
+            control,
+            watcher: Some(watcher),
+        }
+    }
+
+    fn control_arc(&self) -> Arc<JobControl> {
+        Arc::clone(&self.control)
+    }
+}
+
+impl Drop for TransferShutdownGuard {
+    fn drop(&mut self) {
+        if let Some(handle) = self.watcher.take() {
+            handle.abort();
+        }
+    }
+}
+
 fn build_meta_download_options(
     coord: &SyncCoordinator,
     drive_id: String,
     concurrency: usize,
     allowed_roots: Arc<Vec<PathBuf>>,
+    control: Arc<JobControl>,
 ) -> MetaDownloadOptions {
     let coord_lm = coord.clone();
     let coord_rl = coord.clone();
     MetaDownloadOptions {
         drive_id,
         concurrency,
-        control: None,
+        control: Some(control),
         stream_to_path: true,
         local_mount_resolver: Some(Arc::new(move |raw_src: &Path| {
             resolve_allowed_existing_path_with_roots(
@@ -81,11 +123,13 @@ pub(super) async fn run_pooled_meta_downloads(
         strategy: read_strat,
         cooldown_base_secs: read_cd,
     };
+    let shutdown_guard = TransferShutdownGuard::new(ctx.coord);
     let options = build_meta_download_options(
         ctx.coord,
         ctx.drive.drive_id.clone(),
         desired_conc,
         allowed_roots,
+        shutdown_guard.control_arc(),
     );
     let dl_outcome = ctx
         .pipeline
@@ -132,6 +176,7 @@ pub(super) async fn run_pooled_meta_uploads(
         ctx.base_task.meta_upload_cap,
         pending_ups.len(),
     );
+    let shutdown_guard = TransferShutdownGuard::new(ctx.coord);
     let up_outcome = ctx
         .pipeline
         .upload_batch(
@@ -141,7 +186,7 @@ pub(super) async fn run_pooled_meta_uploads(
                 concurrency: up_conc,
                 use_resumable: true,
                 upsert_node_immediately: true,
-                control: None,
+                control: Some(shutdown_guard.control_arc()),
             },
         )
         .await;
@@ -200,8 +245,17 @@ pub(super) async fn emit_sync_notifications(
 mod tests {
     use super::*;
     use crate::db::Database;
-    use crate::models::RcloneTarget;
-    use axum::{http::StatusCode, routing::post, Router};
+    use crate::gdrive::GoogleDriveHub;
+    use crate::integrations::IntegrationDispatcher;
+    use crate::models::{CloudNode, GoogleAuthType, PoolScheduleStrategy, RcloneTarget};
+    use axum::{
+        http::{header, StatusCode},
+        routing::{get, post, put},
+        Json, Router,
+    };
+    use chrono::Utc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::time::Duration;
 
     #[tokio::test]
     async fn test_emit_sync_notifications_logs_rclone_failures_at_warn() {
@@ -293,5 +347,304 @@ mod tests {
         server.abort();
         coord.shutdown_log_writer().await;
         let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    fn make_test_account(id: &str) -> GoogleAccount {
+        GoogleAccount {
+            id: id.into(),
+            name: id.into(),
+            email: format!("{}@example.com", id),
+            auth_type: GoogleAuthType::OAuth,
+            client_id: "cid".into(),
+            client_secret: "csec".into(),
+            refresh_token: "rt".into(),
+            sa_private_key: String::new(),
+            sa_project_id: String::new(),
+            sa_token_uri: String::new(),
+            oauth_scopes: String::new(),
+            qps_limit: Some(500.0),
+            enabled: true,
+            read_only_lock: false,
+            created_at: Utc::now(),
+        }
+    }
+
+    fn make_test_drive(drive_id: &str, account_id: &str) -> DriveRecord {
+        DriveRecord {
+            drive_id: drive_id.into(),
+            drive_name: "MetaDrive".into(),
+            account_id: account_id.into(),
+            watch_account_id: String::new(),
+            pool_id: String::new(),
+            pull_concurrency_mode: "auto".into(),
+            pull_concurrency: 0,
+            pull_stream_cap: 0,
+            pull_calibrated_at: None,
+            remark: String::new(),
+            is_team_drive: true,
+            start_page_token: String::new(),
+            watch_channel_id: String::new(),
+            watch_resource_id: String::new(),
+            watch_expiration: None,
+            last_full_sync_at: None,
+            last_inc_sync_at: None,
+            total_nodes: 0,
+        }
+    }
+
+    fn empty_sync_resp(output_dir: &Path) -> FmSyncSelectedResp {
+        FmSyncSelectedResp {
+            dry_run: false,
+            output_dir: output_dir.to_string_lossy().to_string(),
+            succeeded: 0,
+            failed: 0,
+            strm_created: 0,
+            strm_updated: 0,
+            meta_downloaded: 0,
+            meta_uploaded: 0,
+            skipped: 0,
+            messages: Vec::new(),
+            errors: Vec::new(),
+        }
+    }
+
+    #[tokio::test]
+    async fn test_run_pooled_meta_downloads_cancels_promptly_on_shutdown() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let db = Database::open(&tmp.path().join("meta_dl_shutdown.db")).unwrap();
+        let acc = make_test_account("acc_mdl");
+        let drive = make_test_drive("drv_mdl", &acc.id);
+        db.upsert_account(&acc).await.unwrap();
+        db.upsert_drive(&drive).await.unwrap();
+
+        let dl_hits = Arc::new(AtomicUsize::new(0));
+        let dl_hits_c = Arc::clone(&dl_hits);
+        let (entered_tx, mut entered_rx) = tokio::sync::watch::channel(false);
+
+        let app = Router::new().route(
+            "/drive/v3/files/:id",
+            get(move || {
+                let hits = Arc::clone(&dl_hits_c);
+                let entered = entered_tx.clone();
+                async move {
+                    hits.fetch_add(1, Ordering::SeqCst);
+                    let _ = entered.send(true);
+                    std::future::pending::<(StatusCode, &'static str)>().await
+                }
+            }),
+        );
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base_url = format!("http://{}", listener.local_addr().unwrap());
+        let srv = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let gdrive = GoogleDriveHub::new_with_base_urls("", 1000.0, &base_url, &base_url).unwrap();
+        gdrive.seed_test_access_token(&acc.id, "tok_mdl");
+        let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
+        let coord = SyncCoordinator::new(
+            db.clone(),
+            gdrive.clone(),
+            IntegrationDispatcher::new().unwrap(),
+        )
+        .with_shutdown_rx(shutdown_rx);
+        let pipeline = MetadataTransferPipeline::new(gdrive, db);
+        let base_task = SyncTask::default();
+        let ctx = SyncTransferContext {
+            coord: &coord,
+            pipeline: &pipeline,
+            drive: &drive,
+            acc: &acc,
+            base_task: &base_task,
+        };
+        let req: FmSyncSelectedReq = serde_json::from_value(serde_json::json!({
+            "drive_id": drive.drive_id,
+            "item_ids": [],
+            "concurrency": 1
+        }))
+        .unwrap();
+
+        let pending_dls: Vec<MetaDownloadItem> = (0..4usize)
+            .map(|i| MetaDownloadItem {
+                node: CloudNode {
+                    id: format!("meta_dl_{}", i),
+                    drive_id: drive.drive_id.clone(),
+                    parent_id: drive.drive_id.clone(),
+                    name: format!("movie_{}.nfo", i),
+                    mime_type: "application/xml".into(),
+                    is_dir: false,
+                    size: 16,
+                    md5_checksum: String::new(),
+                    modified_time: 100,
+                    shortcut_target_id: String::new(),
+                    shortcut_target_mime: String::new(),
+                    trashed: false,
+                },
+                full_cp: format!("/MetaDrive/movie_{}.nfo", i),
+                rel_path: format!("movie_{}.nfo", i),
+                dst: tmp.path().join(format!("movie_{}.nfo", i)),
+                dst_display: format!("movie_{}.nfo", i),
+                local_mount_root: String::new(),
+                use_local_mount: false,
+                is_overwrite: false,
+            })
+            .collect();
+
+        let mut out = empty_sync_resp(tmp.path());
+        let mut events = Vec::new();
+        let dl_fut = run_pooled_meta_downloads(
+            &ctx,
+            &req,
+            Arc::new(Vec::new()),
+            pending_dls,
+            &mut out,
+            &mut events,
+        );
+        tokio::pin!(dl_fut);
+
+        tokio::select! {
+            _ = &mut dl_fut => panic!("download batch should wait before shutdown"),
+            res = entered_rx.wait_for(|&v| v) => {
+                res.unwrap();
+            }
+        }
+        shutdown_tx.send(true).unwrap();
+
+        tokio::time::timeout(Duration::from_secs(5), dl_fut)
+            .await
+            .expect("run_pooled_meta_downloads must cancel promptly on shutdown");
+        assert_eq!(dl_hits.load(Ordering::SeqCst), 1);
+
+        srv.abort();
+        coord.shutdown_log_writer().await;
+    }
+
+    #[tokio::test]
+    async fn test_run_pooled_meta_uploads_cancels_promptly_on_shutdown() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let db = Database::open(&tmp.path().join("meta_ul_shutdown.db")).unwrap();
+        let acc = make_test_account("acc_mul");
+        let drive = make_test_drive("drv_mul", &acc.id);
+        db.upsert_account(&acc).await.unwrap();
+        db.upsert_drive(&drive).await.unwrap();
+
+        let ul_hits = Arc::new(AtomicUsize::new(0));
+        let ul_hits_c = Arc::clone(&ul_hits);
+        let (entered_tx, mut entered_rx) = tokio::sync::watch::channel(false);
+        let (release_tx, release_rx) = tokio::sync::watch::channel(false);
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base_url = format!("http://{}", listener.local_addr().unwrap());
+        let upload_session_url = format!("{}/upload-session", base_url);
+
+        let app = Router::new()
+            .route(
+                "/upload/drive/v3/files",
+                post({
+                    let hits = Arc::clone(&ul_hits_c);
+                    let entered = entered_tx.clone();
+                    let rel_rx = release_rx.clone();
+                    let session_url = upload_session_url.clone();
+                    move || {
+                        let hits = Arc::clone(&hits);
+                        let entered = entered.clone();
+                        let mut rel = rel_rx.clone();
+                        let session_url = session_url.clone();
+                        async move {
+                            hits.fetch_add(1, Ordering::SeqCst);
+                            let _ = entered.send(true);
+                            let _ = rel.wait_for(|&v| v).await;
+                            (StatusCode::OK, [(header::LOCATION, session_url)], "")
+                        }
+                    }
+                }),
+            )
+            .route(
+                "/upload-session",
+                put(|| async {
+                    Json(serde_json::json!({
+                        "id": "up_node_1",
+                        "name": "meta.nfo",
+                        "mimeType": "application/xml",
+                        "parents": ["drv_mul"],
+                        "size": "5",
+                        "modifiedTime": "2026-01-01T00:00:00Z"
+                    }))
+                }),
+            );
+
+        let srv = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let gdrive = GoogleDriveHub::new_with_base_urls("", 1000.0, &base_url, &base_url).unwrap();
+        gdrive.seed_test_access_token(&acc.id, "tok_mul");
+        let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
+        let coord = SyncCoordinator::new(
+            db.clone(),
+            gdrive.clone(),
+            IntegrationDispatcher::new().unwrap(),
+        )
+        .with_shutdown_rx(shutdown_rx);
+        let pipeline = MetadataTransferPipeline::new(gdrive, db);
+        let base_task = SyncTask {
+            meta_upload_streams: 1,
+            meta_upload_cap: 1,
+            ..SyncTask::default()
+        };
+        let ctx = SyncTransferContext {
+            coord: &coord,
+            pipeline: &pipeline,
+            drive: &drive,
+            acc: &acc,
+            base_task: &base_task,
+        };
+        let write_pool = MetaWritePool {
+            accounts: Arc::new(vec![acc.clone()]),
+            pool_key: "pool_mul".into(),
+            strategy: PoolScheduleStrategy::RoundRobin,
+            cooldown_base_secs: 1,
+        };
+
+        let mut pending_ups = Vec::new();
+        for i in 0..4usize {
+            let src = tmp.path().join(format!("up_{}.nfo", i));
+            std::fs::write(&src, b"<nfo/>").unwrap();
+            pending_ups.push(MetaUploadItem {
+                drive_id: drive.drive_id.clone(),
+                parent_id: drive.drive_id.clone(),
+                existing_file_id: None,
+                file_name: format!("up_{}.nfo", i),
+                rel_path: format!("up_{}.nfo", i),
+                src,
+            });
+        }
+
+        let mut out = empty_sync_resp(tmp.path());
+        let ul_fut = run_pooled_meta_uploads(&ctx, &write_pool, pending_ups, &mut out);
+        tokio::pin!(ul_fut);
+
+        tokio::select! {
+            _ = &mut ul_fut => panic!("upload batch should wait before shutdown"),
+            res = entered_rx.wait_for(|&v| v) => {
+                res.unwrap();
+            }
+        }
+        shutdown_tx.send(true).unwrap();
+        // Allow the single in-flight upload to finish so the loop checks JobControl on item 2.
+        release_tx.send(true).unwrap();
+
+        tokio::time::timeout(Duration::from_secs(5), ul_fut)
+            .await
+            .expect("run_pooled_meta_uploads must stop dispatching uploads on shutdown");
+        assert_eq!(
+            ul_hits.load(Ordering::SeqCst),
+            1,
+            "remaining queued uploads must not start after shutdown"
+        );
+
+        srv.abort();
+        coord.shutdown_log_writer().await;
     }
 }

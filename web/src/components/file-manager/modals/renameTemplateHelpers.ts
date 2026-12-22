@@ -7,7 +7,54 @@ export interface EdgeDiffParts {
   suffix: string;
 }
 
-const DIFF_BOUNDARY_DELIMITERS = new Set(['.', '-', '_', ' ', '[', '(', '（', '【']);
+const DIFF_BOUNDARY_DELIMITERS = new Set([
+  '.',
+  '-',
+  '_',
+  ' ',
+  '\u3000',
+  '[',
+  '(',
+  '（',
+  '【',
+  '「',
+  '『',
+  '《',
+  '〈',
+]);
+
+interface GraphemeSegmenter {
+  segment(input: string): Iterable<{ segment: string }>;
+}
+
+type GraphemeSegmenterConstructor = new (
+  locales?: string | string[],
+  options?: { granularity?: 'grapheme' | 'word' | 'sentence' }
+) => GraphemeSegmenter;
+
+type IntlWithSegmenter = typeof Intl & {
+  Segmenter?: GraphemeSegmenterConstructor;
+};
+
+let cachedSegmenterCtor: GraphemeSegmenterConstructor | undefined;
+let cachedSegmenter: GraphemeSegmenter | null = null;
+
+function segmentGraphemes(text: string): string[] {
+  const SegmenterCtor =
+    typeof Intl !== 'undefined' ? (Intl as IntlWithSegmenter).Segmenter : undefined;
+  if (typeof SegmenterCtor === 'function') {
+    if (cachedSegmenterCtor !== SegmenterCtor || cachedSegmenter === null) {
+      cachedSegmenterCtor = SegmenterCtor;
+      cachedSegmenter = new SegmenterCtor(undefined, { granularity: 'grapheme' });
+    }
+    const graphemes: string[] = [];
+    for (const { segment } of cachedSegmenter.segment(text)) {
+      graphemes.push(segment);
+    }
+    return graphemes;
+  }
+  return Array.from(text);
+}
 
 function splitSharedExtension(
   oldText: string,
@@ -38,8 +85,8 @@ export function computeEdgeDiff(oldText: string, newText: string): EdgeDiffParts
     return { prefix: oldText, oldMid: '', newMid: '', suffix: '' };
   }
   const { oldStem, newStem, sharedExt } = splitSharedExtension(oldText, newText);
-  const oldChars = Array.from(oldStem);
-  const newChars = Array.from(newStem);
+  const oldChars = segmentGraphemes(oldStem);
+  const newChars = segmentGraphemes(newStem);
   let prefixLen = 0;
   const minLen = Math.min(oldChars.length, newChars.length);
   while (prefixLen < minLen && oldChars[prefixLen] === newChars[prefixLen]) {

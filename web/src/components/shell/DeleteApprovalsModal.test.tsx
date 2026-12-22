@@ -1,9 +1,13 @@
-import { render, screen, waitFor, within } from '@testing-library/react';
+import { act, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import axe from 'axe-core';
 import { describe, expect, it, vi } from 'vitest';
 import { domainsForCompletedJobs } from '../../hooks/useAppDomains';
-import { pollActiveJobs, resetActiveJobsStore } from '../../stores/activeJobsStore';
+import {
+  pollActiveJobs,
+  resetActiveJobsStore,
+  setActiveJobsSnapshot,
+} from '../../stores/activeJobsStore';
 import { installFetchRouter, jsonResponse, makeApproval } from '../../test/fixtures';
 import { DeleteApprovalsModal } from './DeleteApprovalsModal';
 import { ToastViewport } from './ToastViewport';
@@ -284,6 +288,7 @@ describe('DeleteApprovalsModal', () => {
   });
 
   it('supports selective async download, ignore-all, and mute for oversized_meta batches', async () => {
+    resetActiveJobsStore();
     const user = userEvent.setup();
     const onClose = vi.fn();
     const onRefreshApprovals = vi.fn().mockResolvedValue(undefined);
@@ -301,6 +306,7 @@ describe('DeleteApprovalsModal', () => {
     const oversizedBatch = makeApproval({
       id: 'meta-1',
       kind: 'oversized_meta',
+      task_id: 'task-anime',
       task_name: 'Anime',
       reason: '发现 2 个超过 100 MB 上限的元数据文件（合计 1.50 GB）',
       delete_strm_paths: [],
@@ -356,6 +362,16 @@ describe('DeleteApprovalsModal', () => {
       '已启动「Anime」后台放行拉取超大元数据'
     );
     expect(within(dialog).getByRole('button', { name: '关闭' })).toBeEnabled();
+    expect(within(dialog).getByRole('button', { name: '后台执行中...' })).toBeDisabled();
+    expect(within(dialog).getByRole('button', { name: '全部忽略' })).toBeDisabled();
+    expect(within(dialog).getByRole('button', { name: '不再提醒' })).toBeDisabled();
+
+    act(() => {
+      setActiveJobsSnapshot([]);
+    });
+    await waitFor(() => {
+      expect(within(dialog).getByRole('button', { name: '不再提醒' })).toBeEnabled();
+    });
 
     await user.click(within(dialog).getByRole('button', { name: '不再提醒' }));
     await waitFor(() => {
@@ -363,6 +379,67 @@ describe('DeleteApprovalsModal', () => {
     });
     expect(calls[1].method).toBe('DELETE');
     expect(calls[1].url).toBe('/api/approvals/meta-1?mute=true');
+  });
+
+  it('keeps batch actions disabled while an approval_execute job is active in activeJobsStore', async () => {
+    resetActiveJobsStore();
+    const oversizedBatch = makeApproval({
+      id: 'meta-running',
+      kind: 'oversized_meta',
+      task_id: 'task-running',
+      task_name: 'RunningAnime',
+      reason: '发现 1 个超限元数据',
+      delete_strm_paths: [],
+      delete_folder_paths: [],
+      oversized_meta_items: [
+        {
+          item_key: 'f-run',
+          rel_path: 'Show/run.mka',
+          dst_path: '/E/RunningAnime/Show/run.mka',
+          file_size: 200 * 1024 * 1024,
+          limit_mb: 100,
+        },
+      ],
+    });
+
+    setActiveJobsSnapshot([
+      {
+        id: 'job-running-1',
+        kind: 'approval_execute',
+        target_id: 'task-running',
+        target_name: 'RunningAnime',
+        action_label: '放行拉取超大元数据',
+        phase: '正在流式下载...',
+        processed: 0,
+        total: 1,
+        started_at: '2026-01-01T00:00:00Z',
+        state: 'running',
+      },
+    ]);
+
+    render(
+      <DeleteApprovalsModal
+        open
+        approvals={[oversizedBatch]}
+        onClose={vi.fn()}
+        onRefreshApprovals={vi.fn().mockResolvedValue(undefined)}
+      />
+    );
+
+    const dialog = await screen.findByRole('dialog', { name: '超大元数据待办 (1)' });
+    expect(within(dialog).getByText('后台执行中')).toBeInTheDocument();
+    expect(within(dialog).getByRole('button', { name: '后台执行中...' })).toBeDisabled();
+    expect(within(dialog).getByRole('button', { name: '全部忽略' })).toBeDisabled();
+    expect(within(dialog).getByRole('button', { name: '不再提醒' })).toBeDisabled();
+    expect(within(dialog).getByRole('button', { name: '关闭' })).toBeEnabled();
+
+    act(() => {
+      setActiveJobsSnapshot([]);
+    });
+    await waitFor(() => {
+      expect(within(dialog).getByRole('button', { name: '全部忽略' })).toBeEnabled();
+      expect(within(dialog).getByRole('button', { name: '不再提醒' })).toBeEnabled();
+    });
   });
 
   it('supports select-all toggle and renders mixed batch badges when circuit-breaker and oversized_meta coexist', async () => {
@@ -635,5 +712,254 @@ describe('DeleteApprovalsModal', () => {
       rules: { 'color-contrast': { enabled: false } },
     });
     expect(axeResults.violations).toEqual([]);
+  });
+
+  it('refreshes approvals when footer reject-all fails partway through and clears oversized selection after submit', async () => {
+    resetActiveJobsStore();
+    const user = userEvent.setup();
+    const onClose = vi.fn();
+    const onRefreshApprovals = vi.fn().mockResolvedValue(undefined);
+
+    installFetchRouter({
+      'DELETE /api/approvals/batch-ok': () => ({ ok: true }),
+      'DELETE /api/approvals/batch-fail': () => jsonResponse({ error: '第二批忽略失败' }, 500),
+      'POST /api/approvals/meta-clear/approve/start': () => ({
+        started: true,
+        job_id: 'job-meta-clear',
+        message: '已启动后台拉取',
+      }),
+    });
+
+    const { unmount } = render(
+      <>
+        <ToastViewport />
+        <DeleteApprovalsModal
+          open
+          approvals={[
+            makeApproval({ id: 'batch-ok', task_name: 'Movies Sync' }),
+            makeApproval({ id: 'batch-fail', task_name: 'TV Sync' }),
+          ]}
+          onClose={onClose}
+          onRefreshApprovals={onRefreshApprovals}
+        />
+      </>
+    );
+
+    const dialog = await screen.findByRole('dialog', { name: '防炸库熔断 · 待确认删除 (2)' });
+    await user.click(within(dialog).getByRole('button', { name: '全部忽略' }));
+
+    await waitFor(() => {
+      expect(onRefreshApprovals).toHaveBeenCalledTimes(1);
+    });
+    expect(onClose).not.toHaveBeenCalled();
+    expect(screen.getByTestId('toast-alert-region')).toHaveTextContent('第二批忽略失败');
+    unmount();
+
+    const oversizedBatch = makeApproval({
+      id: 'meta-clear',
+      kind: 'oversized_meta',
+      task_id: 'task-clear',
+      task_name: 'ClearAnime',
+      reason: '发现 1 个超限元数据',
+      delete_strm_paths: [],
+      delete_folder_paths: [],
+      oversized_meta_items: [
+        {
+          item_key: 'f-clear',
+          rel_path: 'Show/clear.mka',
+          dst_path: '/E/ClearAnime/Show/clear.mka',
+          file_size: 120 * 1024 * 1024,
+          limit_mb: 100,
+        },
+      ],
+    });
+
+    render(
+      <>
+        <ToastViewport />
+        <DeleteApprovalsModal
+          open
+          approvals={[oversizedBatch]}
+          onClose={vi.fn()}
+          onRefreshApprovals={vi.fn().mockResolvedValue(undefined)}
+        />
+      </>
+    );
+
+    const metaDialog = await screen.findByRole('dialog', { name: '超大元数据待办 (1)' });
+    const checkbox = within(metaDialog).getByRole('checkbox', { name: /Show\/clear\.mka/ });
+    await user.click(checkbox);
+    expect(checkbox).toBeChecked();
+
+    await user.click(within(metaDialog).getByRole('button', { name: '拉取所选 (1)' }));
+    await waitFor(() => {
+      expect(checkbox).not.toBeChecked();
+    });
+  });
+
+  it('suppresses toast, refresh, and close callbacks across all async handlers when unmounted or session resets mid-flight', async () => {
+    resetActiveJobsStore();
+    const user = userEvent.setup();
+
+    let resolveFooterReject!: (value: { ok: boolean }) => void;
+    let resolveOversizedReject!: (value: { ok: boolean }) => void;
+    let resolveMute!: (value: { ok: boolean }) => void;
+    let resolveApprove!: (value: { strm_deleted: number }) => void;
+    let resolveSingleReject!: (value: { ok: boolean }) => void;
+
+    installFetchRouter({
+      'DELETE /api/approvals/footer-1': () =>
+        new Promise<{ ok: boolean }>((resolve) => {
+          resolveFooterReject = resolve;
+        }),
+      'DELETE /api/approvals/footer-2': () => ({ ok: true }),
+      'DELETE /api/approvals/meta-reject': (req) => {
+        if (req.url.includes('mute=true')) {
+          return new Promise<{ ok: boolean }>((resolve) => {
+            resolveMute = resolve;
+          });
+        }
+        return new Promise<{ ok: boolean }>((resolve) => {
+          resolveOversizedReject = resolve;
+        });
+      },
+      'POST /api/approvals/del-guard/approve': () =>
+        new Promise<{ strm_deleted: number }>((resolve) => {
+          resolveApprove = resolve;
+        }),
+      'DELETE /api/approvals/del-guard': () =>
+        new Promise<{ ok: boolean }>((resolve) => {
+          resolveSingleReject = resolve;
+        }),
+    });
+
+    // Footer reject-all: session reset mid-flight stops loop, skips notify/onClose/onRefreshApprovals
+    const footerClose = vi.fn();
+    const footerRefresh = vi.fn().mockResolvedValue(undefined);
+    const footerView = render(
+      <>
+        <ToastViewport />
+        <DeleteApprovalsModal
+          open
+          approvals={[
+            makeApproval({ id: 'footer-1', task_name: 'Batch 1' }),
+            makeApproval({ id: 'footer-2', task_name: 'Batch 2' }),
+          ]}
+          onClose={footerClose}
+          onRefreshApprovals={footerRefresh}
+        />
+      </>
+    );
+
+    const footerDialog = await screen.findByRole('dialog', {
+      name: '防炸库熔断 · 待确认删除 (2)',
+    });
+    await user.click(within(footerDialog).getByRole('button', { name: '全部忽略' }));
+    resetActiveJobsStore();
+    resolveFooterReject({ ok: true });
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(footerClose).not.toHaveBeenCalled();
+    expect(footerRefresh).not.toHaveBeenCalled();
+    expect(screen.getByTestId('toast-status-region')).toHaveTextContent('');
+    footerView.unmount();
+
+    // Oversized reject-all & mute: unmount mid-flight suppresses callbacks
+    const oversizedBatch = makeApproval({
+      id: 'meta-reject',
+      kind: 'oversized_meta',
+      task_name: 'Meta Guard',
+      reason: '超限',
+      delete_strm_paths: [],
+      delete_folder_paths: [],
+      oversized_meta_items: [],
+    });
+
+    const metaRejectRefresh = vi.fn().mockResolvedValue(undefined);
+    const metaRejectView = render(
+      <>
+        <ToastViewport />
+        <DeleteApprovalsModal
+          open
+          approvals={[oversizedBatch]}
+          onClose={vi.fn()}
+          onRefreshApprovals={metaRejectRefresh}
+        />
+      </>
+    );
+    await user.click(
+      within(await screen.findByRole('dialog')).getByRole('button', { name: '全部忽略' })
+    );
+    metaRejectView.unmount();
+    resolveOversizedReject({ ok: true });
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(metaRejectRefresh).not.toHaveBeenCalled();
+
+    const metaMuteRefresh = vi.fn().mockResolvedValue(undefined);
+    const metaMuteView = render(
+      <>
+        <ToastViewport />
+        <DeleteApprovalsModal
+          open
+          approvals={[oversizedBatch]}
+          onClose={vi.fn()}
+          onRefreshApprovals={metaMuteRefresh}
+        />
+      </>
+    );
+    await user.click(
+      within(await screen.findByRole('dialog')).getByRole('button', { name: '不再提醒' })
+    );
+    resetActiveJobsStore();
+    resolveMute({ ok: true });
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(metaMuteRefresh).not.toHaveBeenCalled();
+    metaMuteView.unmount();
+
+    // Circuit-breaker approve & reject: unmount/session reset mid-flight suppresses callbacks
+    const approveRefresh = vi.fn().mockResolvedValue(undefined);
+    const approveView = render(
+      <>
+        <ToastViewport />
+        <DeleteApprovalsModal
+          open
+          approvals={[makeApproval({ id: 'del-guard', task_name: 'Delete Guard' })]}
+          onClose={vi.fn()}
+          onRefreshApprovals={approveRefresh}
+        />
+      </>
+    );
+    await user.click(
+      within(await screen.findByRole('dialog')).getByRole('button', { name: '放行执行' })
+    );
+    approveView.unmount();
+    resolveApprove({ strm_deleted: 5 });
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(approveRefresh).not.toHaveBeenCalled();
+
+    const singleRejectRefresh = vi.fn().mockResolvedValue(undefined);
+    const singleRejectView = render(
+      <>
+        <ToastViewport />
+        <DeleteApprovalsModal
+          open
+          approvals={[makeApproval({ id: 'del-guard', task_name: 'Delete Guard' })]}
+          onClose={vi.fn()}
+          onRefreshApprovals={singleRejectRefresh}
+        />
+      </>
+    );
+    await user.click(
+      within(await screen.findByRole('dialog')).getByRole('button', { name: '忽略' })
+    );
+    resetActiveJobsStore();
+    resolveSingleReject({ ok: true });
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(singleRejectRefresh).not.toHaveBeenCalled();
+    singleRejectView.unmount();
   });
 });

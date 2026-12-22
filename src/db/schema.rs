@@ -4,7 +4,7 @@ use anyhow::Result;
 use rusqlite::{params, Connection, Transaction, TransactionBehavior};
 use std::collections::HashSet;
 
-pub(super) const SCHEMA_VERSION: i32 = 4;
+pub(super) const SCHEMA_VERSION: i32 = 5;
 
 pub(super) struct SchemaMigration {
     pub(super) version: i32,
@@ -56,8 +56,12 @@ const SCHEMA_MIGRATIONS: &[SchemaMigration] = &[
         apply: Database::backfill_media_activity,
     },
     SchemaMigration {
-        version: SCHEMA_VERSION,
+        version: 4,
         apply: Database::apply_task_delete_events_migration,
+    },
+    SchemaMigration {
+        version: SCHEMA_VERSION,
+        apply: Database::apply_ignored_oversized_meta_migration,
     },
 ];
 
@@ -420,6 +424,19 @@ impl Database {
             );
             CREATE INDEX IF NOT EXISTS idx_task_delete_events_task_recorded
                 ON task_delete_events(task_id, recorded_at);",
+        )?;
+        Ok(())
+    }
+
+    fn apply_ignored_oversized_meta_migration(tx: &Transaction<'_>) -> Result<()> {
+        tx.execute_batch(
+            "CREATE TABLE IF NOT EXISTS ignored_oversized_meta (
+                task_id TEXT NOT NULL,
+                item_key TEXT NOT NULL,
+                file_size INTEGER NOT NULL DEFAULT 0,
+                ignored_at TEXT NOT NULL,
+                PRIMARY KEY (task_id, item_key)
+            );",
         )?;
         Ok(())
     }

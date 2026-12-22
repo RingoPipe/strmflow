@@ -188,10 +188,14 @@ async fn handle_telegram_response(
             if let Some(m) = pending_metric.take() {
                 m.record(classify_reqwest_error(&e));
             }
-            return Err(TelegramSendError::Transient(redact_bot_token(
-                &e.to_string(),
-                token,
-            )));
+            let safe_err = redact_bot_token(&e.without_url().to_string(), token);
+            tracing::warn!(
+                endpoint,
+                status = status.as_u16(),
+                error = %safe_err,
+                "Failed to read Telegram API response body"
+            );
+            return Err(TelegramSendError::Transient(safe_err));
         }
     };
     if status.is_success() {
@@ -268,7 +272,13 @@ async fn post_telegram_message_once(
     let (resp, pending_metric) = send_measured_deferred(IntegrationTarget::Telegram, req)
         .await
         .map_err(|e| {
-            TelegramSendError::Transient(redact_bot_token(&e.without_url().to_string(), token))
+            let safe_err = redact_bot_token(&e.without_url().to_string(), token);
+            tracing::warn!(
+                endpoint = "sendMessage",
+                error = %safe_err,
+                "Telegram API request failed"
+            );
+            TelegramSendError::Transient(safe_err)
         })?;
     handle_telegram_response("sendMessage", resp, pending_metric, token).await
 }
@@ -293,6 +303,13 @@ async fn send_message_with_retry(
                 detail,
             }) => {
                 if attempt >= MAX_RETRY_ATTEMPTS {
+                    tracing::warn!(
+                        endpoint = "sendMessage",
+                        attempts = attempt + 1,
+                        retry_after_secs,
+                        detail = %redact_bot_token(&detail, token),
+                        "Telegram sendMessage exhausted retries after rate limiting"
+                    );
                     return Err(TelegramSendError::RateLimited {
                         retry_after_secs,
                         detail,
@@ -303,6 +320,12 @@ async fn send_message_with_retry(
             }
             Err(TelegramSendError::Transient(detail)) => {
                 if attempt >= MAX_RETRY_ATTEMPTS {
+                    tracing::warn!(
+                        endpoint = "sendMessage",
+                        attempts = attempt + 1,
+                        detail = %redact_bot_token(&detail, token),
+                        "Telegram sendMessage exhausted retries after transient errors"
+                    );
                     return Err(TelegramSendError::Transient(detail));
                 }
                 attempt += 1;
@@ -477,7 +500,13 @@ async fn post_telegram_photo_once(
     let (resp, pending_metric) = send_measured_deferred(IntegrationTarget::Telegram, req)
         .await
         .map_err(|e| {
-            TelegramSendError::Transient(redact_bot_token(&e.without_url().to_string(), token))
+            let safe_err = redact_bot_token(&e.without_url().to_string(), token);
+            tracing::warn!(
+                endpoint = "sendPhoto",
+                error = %safe_err,
+                "Telegram API request failed"
+            );
+            TelegramSendError::Transient(safe_err)
         })?;
     handle_telegram_response("sendPhoto", resp, pending_metric, token).await
 }

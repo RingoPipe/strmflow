@@ -41,7 +41,7 @@ const TOOLBAR_ACTIONS: ToolbarAction[] = [
   {
     key: 'spoiler',
     label: '隐',
-    title: '防剧透遮罩 <tg-spoiler>...</tg-spoiler>',
+    title: '隐藏防剧透遮罩 <tg-spoiler>...</tg-spoiler>',
     wrap: ['<tg-spoiler>', '</tg-spoiler>'],
   },
   {

@@ -580,4 +580,124 @@ describe('useTheme', () => {
     expect(result.current.darkTheme).toBe('carbon-dark');
     expect(result.current.theme).toBe('carbon-dark');
   });
+
+  it('exposes OS-resolved systemTheme in both fixed and system modes', () => {
+    const media = installMatchMediaMock(false);
+    const { result } = renderHook(() => useTheme());
+
+    expect(result.current.mode).toBe('system');
+    expect(result.current.systemTheme).toBe('fog-light');
+
+    act(() => {
+      result.current.setLightTheme('mist-light');
+      result.current.setTheme('carbon-dark');
+    });
+    expect(result.current.mode).toBe('fixed');
+    expect(result.current.theme).toBe('carbon-dark');
+    expect(result.current.systemTheme).toBe('mist-light');
+
+    act(() => {
+      media.dispatchChange(true);
+    });
+    expect(result.current.theme).toBe('carbon-dark');
+    expect(result.current.systemTheme).toBe('carbon-dark');
+  });
+
+  it('seeds remembered light or dark variant from fixedTheme when variant storage keys are absent', () => {
+    installMatchMediaMock(false);
+    localStorage.setItem('strmflow_theme', 'mist-light');
+    const lightHook = renderHook(() => useTheme());
+
+    expect(lightHook.result.current.mode).toBe('fixed');
+    expect(lightHook.result.current.lightTheme).toBe('mist-light');
+    expect(lightHook.result.current.systemTheme).toBe('mist-light');
+
+    act(() => {
+      lightHook.result.current.setMode('system');
+    });
+    expect(lightHook.result.current.mode).toBe('system');
+    expect(lightHook.result.current.theme).toBe('mist-light');
+    expect(localStorage.getItem('strmflow_theme')).toBe('system');
+    expect(localStorage.getItem('strmflow_theme_last_light')).toBe('mist-light');
+    lightHook.unmount();
+
+    const remountedLightHook = renderHook(() => useTheme());
+    expect(remountedLightHook.result.current.mode).toBe('system');
+    expect(remountedLightHook.result.current.lightTheme).toBe('mist-light');
+    expect(remountedLightHook.result.current.theme).toBe('mist-light');
+    remountedLightHook.unmount();
+
+    localStorage.clear();
+    installMatchMediaMock(true);
+    localStorage.setItem('strmflow_theme', 'carbon-dark');
+    const darkHook = renderHook(() => useTheme());
+
+    expect(darkHook.result.current.mode).toBe('fixed');
+    expect(darkHook.result.current.darkTheme).toBe('carbon-dark');
+    expect(darkHook.result.current.systemTheme).toBe('carbon-dark');
+
+    act(() => {
+      darkHook.result.current.setMode('system');
+    });
+    expect(darkHook.result.current.mode).toBe('system');
+    expect(darkHook.result.current.theme).toBe('carbon-dark');
+    expect(localStorage.getItem('strmflow_theme')).toBe('system');
+    expect(localStorage.getItem('strmflow_theme_last_dark')).toBe('carbon-dark');
+    darkHook.unmount();
+
+    const remountedDarkHook = renderHook(() => useTheme());
+    expect(remountedDarkHook.result.current.mode).toBe('system');
+    expect(remountedDarkHook.result.current.darkTheme).toBe('carbon-dark');
+    expect(remountedDarkHook.result.current.theme).toBe('carbon-dark');
+    remountedDarkHook.unmount();
+  });
+
+  it('tracks live OS theme changes via legacy addListener and cleans up via removeListener', () => {
+    let matches = false;
+    const listeners = new Set<(event: MediaQueryListEvent) => void>();
+    const addListener = vi.fn((listener: (event: MediaQueryListEvent) => void) => {
+      listeners.add(listener);
+    });
+    const removeListener = vi.fn((listener: (event: MediaQueryListEvent) => void) => {
+      listeners.delete(listener);
+    });
+
+    Object.defineProperty(window, 'matchMedia', {
+      configurable: true,
+      writable: true,
+      value: vi.fn().mockImplementation((query: string) => ({
+        get matches() {
+          return matches;
+        },
+        media: query,
+        onchange: null,
+        addListener,
+        removeListener,
+      })),
+    });
+
+    const { result, unmount } = renderHook(() => useTheme());
+    expect(result.current.mode).toBe('system');
+    expect(result.current.dark).toBe(false);
+    expect(result.current.theme).toBe('fog-light');
+    expect(addListener).toHaveBeenCalledTimes(1);
+
+    act(() => {
+      matches = true;
+      const event = {
+        matches: true,
+        media: '(prefers-color-scheme: dark)',
+      } as MediaQueryListEvent;
+      for (const listener of listeners) {
+        listener(event);
+      }
+    });
+    expect(result.current.dark).toBe(true);
+    expect(result.current.theme).toBe('soft-graphite');
+    expect(result.current.systemTheme).toBe('soft-graphite');
+
+    unmount();
+    expect(removeListener).toHaveBeenCalledTimes(1);
+    expect(listeners.size).toBe(0);
+  });
 });

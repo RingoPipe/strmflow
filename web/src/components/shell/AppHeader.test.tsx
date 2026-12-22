@@ -66,7 +66,8 @@ describe('AppHeader', () => {
     expect(props.onOpenMobileNav).toHaveBeenCalledTimes(1);
 
     // Light mode shows button to switch to dark mode
-    const themeBtn = screen.getByRole('button', { name: '切换深色主题' });
+    const themeBtn = screen.getByRole('button', { name: /^切深色\s*主题$/ });
+    expect(themeBtn).not.toHaveAttribute('aria-label');
     expect(themeBtn).toHaveTextContent('切深色');
     await user.click(themeBtn);
     expect(props.onToggleDark).toHaveBeenCalledTimes(1);
@@ -113,11 +114,15 @@ describe('AppHeader', () => {
     expect(screen.getByText('5/10')).toBeInTheDocument();
     expect(screen.getByText('3d 4h')).toBeInTheDocument();
 
-    const approvalsBtn = screen.getByRole('button', { name: '待办审批 (4)' });
+    const approvalsBtn = screen.getByRole('button', { name: '待办审批 4' });
+    expect(approvalsBtn).not.toHaveAttribute('aria-label');
+    expect(approvalsBtn.querySelector('svg')).toHaveAttribute('aria-hidden', 'true');
+    expect(screen.getByText('待办审批')).toHaveClass('sr-only', 'sm:not-sr-only');
     await user.click(approvalsBtn);
     expect(props.onOpenApprovalsModal).toHaveBeenCalledTimes(1);
 
-    const themeBtn = screen.getByRole('button', { name: '切换浅色主题' });
+    const themeBtn = screen.getByRole('button', { name: /^切浅色\s*主题$/ });
+    expect(themeBtn).not.toHaveAttribute('aria-label');
     expect(themeBtn).toHaveTextContent('切浅色');
     await user.click(themeBtn);
     expect(props.onToggleDark).toHaveBeenCalledTimes(1);
@@ -302,5 +307,55 @@ describe('AppHeader', () => {
     await user.click(trigger);
     await user.click(screen.getByRole('menuitemradio', { name: /跟随系统/ }));
     expect(onSelectSystemTheme).toHaveBeenCalledTimes(1);
+  });
+
+  it('displays the OS-resolved systemTheme preset beside 跟随系统 in fixed mode and hides the badge when omitted', async () => {
+    const user = userEvent.setup();
+    const { rerender } = renderHeader({
+      theme: 'carbon-dark',
+      themeMode: 'fixed',
+      systemTheme: 'mist-light',
+      dark: true,
+      onSelectTheme: vi.fn(),
+      onSelectSystemTheme: vi.fn(),
+    });
+
+    await user.click(screen.getByRole('button', { name: /^深邃炭\s*，选择主题配色$/ }));
+    const systemItem = screen.getByRole('menuitemradio', { name: /跟随系统/ });
+    expect(systemItem).toHaveTextContent('柔雾白');
+    expect(systemItem).not.toHaveTextContent('深邃炭');
+    expect(systemItem).toHaveAttribute('aria-checked', 'false');
+
+    await user.keyboard('{Escape}');
+
+    rerender(
+      <AppHeader
+        activeNavGroup="STRM 同步"
+        activeNavLabel="同步任务"
+        mobileNavOpen={false}
+        onOpenMobileNav={vi.fn()}
+        mobileMenuBtnRef={createRef<HTMLButtonElement>()}
+        approvalCount={0}
+        onOpenApprovalsModal={vi.fn()}
+        driveCount={3}
+        taskCount={8}
+        dark={true}
+        theme="carbon-dark"
+        themeMode="fixed"
+        onSelectTheme={vi.fn()}
+        onSelectSystemTheme={vi.fn()}
+        onToggleDark={vi.fn()}
+        onOpenCommandPalette={vi.fn()}
+        authEnabled={false}
+        onLogout={vi.fn()}
+      />
+    );
+
+    await user.click(screen.getByRole('button', { name: /^深邃炭\s*，选择主题配色$/ }));
+    const omittedSystemItem = screen.getByRole('menuitemradio', { name: /跟随系统/ });
+    expect(omittedSystemItem).toHaveTextContent('跟随系统');
+    expect(omittedSystemItem).not.toHaveTextContent('深邃炭');
+    expect(omittedSystemItem).not.toHaveTextContent('柔雾白');
+    expect(omittedSystemItem).not.toHaveTextContent('浅灰白');
   });
 });

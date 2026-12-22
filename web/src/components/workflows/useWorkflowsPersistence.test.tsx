@@ -2,6 +2,7 @@ import React from 'react';
 import { act, renderHook, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { describe, expect, it, vi } from 'vitest';
+import { resetActiveJobsStore } from '../../stores/activeJobsStore';
 import { installFetchRouter, jsonResponse, makeWorkflow } from '../../test/fixtures';
 import type { WorkflowDefinition, WorkflowRunRecord } from '../../types';
 import { ConfirmProvider } from '../UiPrimitives';
@@ -1122,5 +1123,249 @@ describe('useWorkflowsPersistence', () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it('suppresses stale callbacks across create, save, rotate, and delete when unmounted or session resets mid-flight', async () => {
+    resetActiveJobsStore();
+    const user = userEvent.setup();
+    const wf = makeWorkflow({ id: 'wf-guard', name: 'Guarded WF' });
+
+    let resolveCreate!: (value: WorkflowDefinition) => void;
+    let resolveSave!: (value: Response) => void;
+    let resolveRotate!: (value: WorkflowDefinition) => void;
+    let resolveDelete!: (value: Response) => void;
+
+    installFetchRouter({
+      'GET /api/workflows': () => [wf],
+      'GET /api/workflows/wf-guard/runs': () => [],
+      'POST /api/workflows': () =>
+        new Promise<WorkflowDefinition>((resolve) => {
+          resolveCreate = resolve;
+        }),
+      'PUT /api/workflows/wf-guard': () =>
+        new Promise<Response>((resolve) => {
+          resolveSave = resolve;
+        }),
+      'POST /api/workflows/wf-guard/rotate-token': () =>
+        new Promise<WorkflowDefinition>((resolve) => {
+          resolveRotate = resolve;
+        }),
+      'DELETE /api/workflows/wf-guard': () =>
+        new Promise<Response>((resolve) => {
+          resolveDelete = resolve;
+        }),
+    });
+
+    // createNewWorkflow: unmount mid-flight suppresses notify & onWorkflowCreated
+    const createNotify = vi.fn();
+    const onWorkflowCreated = vi.fn();
+    const createHook = renderHook(
+      () =>
+        useWorkflowsPersistence({
+          onTriggerJobPoll: vi.fn(),
+          notify: createNotify,
+          onResetSelection: vi.fn(),
+          onWorkflowCreated,
+          onShowRuns: vi.fn(),
+        }),
+      { wrapper }
+    );
+    await waitFor(() => expect(createHook.result.current.activeId).toBe('wf-guard'));
+
+    let createPromise!: Promise<void>;
+    act(() => {
+      createPromise = createHook.result.current.createNewWorkflow({ name: 'New WF' });
+    });
+    createHook.unmount();
+    resolveCreate(makeWorkflow({ id: 'wf-new', name: 'New WF' }));
+    await createPromise;
+    expect(createNotify).not.toHaveBeenCalled();
+    expect(onWorkflowCreated).not.toHaveBeenCalled();
+
+    // saveDraft: session reset mid-flight suppresses error toast
+    const saveNotify = vi.fn();
+    const saveHook = renderHook(
+      () =>
+        useWorkflowsPersistence({
+          onTriggerJobPoll: vi.fn(),
+          notify: saveNotify,
+          onResetSelection: vi.fn(),
+          onWorkflowCreated: vi.fn(),
+          onShowRuns: vi.fn(),
+        }),
+      { wrapper }
+    );
+    await waitFor(() => expect(saveHook.result.current.activeId).toBe('wf-guard'));
+
+    let savePromise!: Promise<boolean>;
+    act(() => {
+      savePromise = saveHook.result.current.saveDraft();
+    });
+    resetActiveJobsStore();
+    let saveOk = true;
+    await act(async () => {
+      resolveSave(jsonResponse({ error: 'stale save error' }, 500));
+      saveOk = await savePromise;
+    });
+    expect(saveOk).toBe(false);
+    expect(saveNotify).not.toHaveBeenCalled();
+    saveHook.unmount();
+
+    // rotateWebhookToken: session reset mid-flight suppresses success toast
+    const rotateNotify = vi.fn();
+    const rotateHook = renderHook(
+      () =>
+        useWorkflowsPersistence({
+          onTriggerJobPoll: vi.fn(),
+          notify: rotateNotify,
+          onResetSelection: vi.fn(),
+          onWorkflowCreated: vi.fn(),
+          onShowRuns: vi.fn(),
+        }),
+      { wrapper }
+    );
+    await waitFor(() => expect(rotateHook.result.current.activeId).toBe('wf-guard'));
+
+    let rotatePromise!: Promise<void>;
+    act(() => {
+      rotatePromise = rotateHook.result.current.rotateWebhookToken();
+    });
+    await user.click(await screen.findByRole('button', { name: '确认重置' }));
+    resetActiveJobsStore();
+    await act(async () => {
+      resolveRotate({ ...wf, webhook_token: 'stale-rotated-token' });
+      await rotatePromise;
+    });
+    expect(rotateNotify).not.toHaveBeenCalled();
+    rotateHook.unmount();
+
+    // deleteCurrentWorkflow: unmount mid-flight suppresses error toast
+    const deleteNotify = vi.fn();
+    const deleteHook = renderHook(
+      () =>
+        useWorkflowsPersistence({
+          onTriggerJobPoll: vi.fn(),
+          notify: deleteNotify,
+          onResetSelection: vi.fn(),
+          onWorkflowCreated: vi.fn(),
+          onShowRuns: vi.fn(),
+        }),
+      { wrapper }
+    );
+    await waitFor(() => expect(deleteHook.result.current.activeId).toBe('wf-guard'));
+
+    let deletePromise!: Promise<void>;
+    act(() => {
+      deletePromise = deleteHook.result.current.deleteCurrentWorkflow();
+    });
+    await user.click(await screen.findByRole('button', { name: '确认删除' }));
+    deleteHook.unmount();
+    resolveDelete(jsonResponse({ error: 'stale delete error' }, 500));
+    await deletePromise;
+    expect(deleteNotify).not.toHaveBeenCalled();
+  });
+
+  it('guards runCurrentWorkflow on unmount/session reset and aborts post-run listWorkflows on unmount', async () => {
+    resetActiveJobsStore();
+    const wf = makeWorkflow({ id: 'wf-run-guard', name: 'Run Guard Flow' });
+    let listWorkflowsCalls = 0;
+    let resolvePostRunList!: (value: WorkflowDefinition[]) => void;
+
+    installFetchRouter({
+      'GET /api/workflows': () => {
+        listWorkflowsCalls += 1;
+        if (listWorkflowsCalls === 1) return [wf];
+        return new Promise<WorkflowDefinition[]>((resolve) => {
+          resolvePostRunList = resolve;
+        });
+      },
+      'GET /api/workflows/wf-run-guard/runs': () => [],
+      'POST /api/workflows/wf-run-guard/run': () =>
+        makeRun({
+          id: 'run-sync-1',
+          workflow_id: 'wf-run-guard',
+          status: 'success',
+          summary: 'ok',
+        }),
+    });
+
+    const notify = vi.fn();
+    const onTriggerJobPoll = vi.fn();
+    const { result, unmount } = renderHook(
+      () =>
+        useWorkflowsPersistence({
+          onTriggerJobPoll,
+          notify,
+          onResetSelection: vi.fn(),
+          onWorkflowCreated: vi.fn(),
+          onShowRuns: vi.fn(),
+        }),
+      { wrapper }
+    );
+
+    await waitFor(() => expect(result.current.activeId).toBe('wf-run-guard'));
+
+    let runPromise!: Promise<void>;
+    act(() => {
+      runPromise = result.current.runCurrentWorkflow();
+    });
+
+    await waitFor(() => {
+      expect(listWorkflowsCalls).toBe(2);
+    });
+
+    const fetchCalls = vi.mocked(globalThis.fetch).mock.calls;
+    const listInit = fetchCalls[fetchCalls.length - 1]?.[1] as RequestInit | undefined;
+    expect(listInit?.signal).toBeDefined();
+    expect(listInit?.signal?.aborted).toBe(false);
+
+    onTriggerJobPoll.mockClear();
+    unmount();
+    expect(listInit?.signal?.aborted).toBe(true);
+
+    resolvePostRunList([wf]);
+    await runPromise;
+    expect(onTriggerJobPoll).not.toHaveBeenCalled();
+
+    // Session reset while POST /run is in flight suppresses toast, job poll, and async run polling
+    let resolveInFlightRun!: (value: WorkflowRunRecord) => void;
+    installFetchRouter({
+      'GET /api/workflows': () => [wf],
+      'GET /api/workflows/wf-run-guard/runs': () => [],
+      'POST /api/workflows/wf-run-guard/run': () =>
+        new Promise<WorkflowRunRecord>((resolve) => {
+          resolveInFlightRun = resolve;
+        }),
+    });
+
+    const staleNotify = vi.fn();
+    const staleJobPoll = vi.fn();
+    const staleHook = renderHook(
+      () =>
+        useWorkflowsPersistence({
+          onTriggerJobPoll: staleJobPoll,
+          notify: staleNotify,
+          onResetSelection: vi.fn(),
+          onWorkflowCreated: vi.fn(),
+          onShowRuns: vi.fn(),
+        }),
+      { wrapper }
+    );
+    await waitFor(() => expect(staleHook.result.current.activeId).toBe('wf-run-guard'));
+
+    let staleRunPromise!: Promise<void>;
+    act(() => {
+      staleRunPromise = staleHook.result.current.runCurrentWorkflow();
+    });
+    resetActiveJobsStore();
+    await act(async () => {
+      resolveInFlightRun(
+        makeRun({ id: 'run-stale-bg', workflow_id: 'wf-run-guard', status: 'running' })
+      );
+      await staleRunPromise;
+    });
+    expect(staleNotify).not.toHaveBeenCalled();
+    expect(staleJobPoll).not.toHaveBeenCalled();
+    staleHook.unmount();
   });
 });

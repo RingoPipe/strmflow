@@ -38,6 +38,12 @@ struct ProvisionJobCtx<'a> {
     ctrl: &'a JobControl,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ChunkKeyOutcome {
+    Completed,
+    DbWriteFailed,
+}
+
 impl SaProvisionService {
     /// Executes the 3-mode Auto SA Provisioner pipeline with gentle anti-abuse throttling,
     /// ActiveJob pause/cancel controls, 600-member Shared Drive safety guard, and automatic post-grant role probe.
@@ -82,31 +88,39 @@ impl SaProvisionService {
         };
 
         // Phase A: Optional GCP SA Generation
-        let created_ids = if req.generate_sas {
+        let (created_ids, phase_a_db_failed) = if req.generate_sas {
             self.provision_phase_a_generate_sas(req, &ctx, &mut report)
                 .await?
         } else {
-            Vec::new()
+            (Vec::new(), false)
         };
 
+        let abort_after_phase_a = report.cancelled || phase_a_db_failed;
+
         // Resolve Target SAs & Target Drives for Authorization
-        let target_accounts = self
-            .resolve_provision_target_sas(req, &created_ids, &mut report)
-            .await?;
-        let all_drives = self.db.list_drives().await?;
-        let target_drives: Vec<DriveRecord> = req
-            .drive_ids
-            .iter()
-            .filter_map(|did| {
-                all_drives
-                    .iter()
-                    .find(|d| d.drive_id == did.trim())
-                    .cloned()
-            })
-            .collect();
+        let target_accounts = if abort_after_phase_a {
+            Vec::new()
+        } else {
+            self.resolve_provision_target_sas(req, &created_ids, &mut report)
+                .await?
+        };
+        let target_drives: Vec<DriveRecord> = if abort_after_phase_a {
+            Vec::new()
+        } else {
+            let all_drives = self.db.list_drives().await?;
+            req.drive_ids
+                .iter()
+                .filter_map(|did| {
+                    all_drives
+                        .iter()
+                        .find(|d| d.drive_id == did.trim())
+                        .cloned()
+                })
+                .collect()
+        };
 
         // Phase B: 3-Mode Shared Drive Authorization
-        let granted_any_drive = if report.cancelled {
+        let granted_any_drive = if abort_after_phase_a {
             false
         } else {
             self.provision_phase_b_authorize(
@@ -122,7 +136,7 @@ impl SaProvisionService {
 
         // Phase C: Auto-Refresh Real Drive Role Cache
         if granted_any_drive
-            && !report.cancelled
+            && !abort_after_phase_a
             && !target_accounts.is_empty()
             && !target_drives.is_empty()
         {
@@ -165,7 +179,7 @@ impl SaProvisionService {
         req: &SaProvisionRunReq,
         ctx: &ProvisionJobCtx<'_>,
         report: &mut SaProvisionRunReport,
-    ) -> Result<Vec<String>> {
+    ) -> Result<(Vec<String>, bool)> {
         let gcp_acc = self
             .db
             .get_account(req.gcp_account_id.trim())
@@ -184,7 +198,7 @@ impl SaProvisionService {
         self.ensure_gcp_project_apis(&gcp_acc, &project_id, sa_count, ctx, report)
             .await;
         if report.cancelled {
-            return Ok(Vec::new());
+            return Ok((Vec::new(), false));
         }
 
         self.update_job_progress(
@@ -219,6 +233,7 @@ impl SaProvisionService {
         );
 
         let mut created_ids: Vec<String> = Vec::new();
+        let mut db_write_failed = false;
         let mut sa_created_cursor = 0usize;
         let mut key_cursor = 0usize;
         for chunk in planned_ids.chunks(SA_PIPELINE_BATCH_SIZE) {
@@ -238,6 +253,16 @@ impl SaProvisionService {
                 )
                 .await;
             if report.cancelled {
+                if !pending_keys.is_empty() {
+                    self.rollback_unpersisted_sas(
+                        &gcp_acc,
+                        &project_id,
+                        &pending_keys,
+                        "任务已取消",
+                        report,
+                    )
+                    .await;
+                }
                 break;
             }
             if pending_keys.is_empty() {
@@ -251,18 +276,23 @@ impl SaProvisionService {
                 gentle_throttle_sleep(750, 250).await;
             }
 
-            self.issue_sa_keys_for_chunk(
-                req,
-                &gcp_acc,
-                &project_id,
-                pending_keys,
-                planned_ids.len(),
-                &mut key_cursor,
-                &mut created_ids,
-                ctx,
-                report,
-            )
-            .await?;
+            let chunk_outcome = self
+                .issue_sa_keys_for_chunk(
+                    req,
+                    &gcp_acc,
+                    &project_id,
+                    pending_keys,
+                    planned_ids.len(),
+                    &mut key_cursor,
+                    &mut created_ids,
+                    ctx,
+                    report,
+                )
+                .await;
+            if chunk_outcome == ChunkKeyOutcome::DbWriteFailed {
+                db_write_failed = true;
+                break;
+            }
             if report.cancelled {
                 break;
             }
@@ -273,7 +303,7 @@ impl SaProvisionService {
                 .await?;
         }
 
-        Ok(created_ids)
+        Ok((created_ids, db_write_failed))
     }
 
     async fn resolve_or_create_gcp_project(
@@ -446,12 +476,20 @@ impl SaProvisionService {
         created_ids: &mut Vec<String>,
         ctx: &ProvisionJobCtx<'_>,
         report: &mut SaProvisionRunReport,
-    ) -> Result<()> {
+    ) -> ChunkKeyOutcome {
         // Stage 2: Issue keys for the chunk with up to 5 exponential-backoff retries
         // on transient IAM 404 propagation / 429 / 5xx errors (~22s coverage).
-        for (sa_id, sa_email) in pending_keys {
+        for (idx, (sa_id, sa_email)) in pending_keys.iter().enumerate() {
             if ctx.ctrl.wait_if_paused_or_cancelled().await {
                 report.cancelled = true;
+                self.rollback_unpersisted_sas(
+                    gcp_acc,
+                    project_id,
+                    &pending_keys[idx..],
+                    "任务已取消",
+                    report,
+                )
+                .await;
                 break;
             }
             *key_cursor += 1;
@@ -466,9 +504,17 @@ impl SaProvisionService {
             );
 
             let key_res = self
-                .create_sa_key_with_retries(gcp_acc, project_id, &sa_id, &sa_email, ctx, report)
+                .create_sa_key_with_retries(gcp_acc, project_id, sa_id, sa_email, ctx, report)
                 .await;
             if report.cancelled {
+                self.rollback_unpersisted_sas(
+                    gcp_acc,
+                    project_id,
+                    &pending_keys[idx..],
+                    "任务已取消",
+                    report,
+                )
+                .await;
                 break;
             }
 
@@ -483,18 +529,52 @@ impl SaProvisionService {
                         ok: false,
                         message: msg,
                     });
+                    self.rollback_unpersisted_sa(
+                        gcp_acc,
+                        project_id,
+                        sa_email,
+                        "签发私钥失败",
+                        report,
+                    )
+                    .await;
                     continue;
                 }
             };
 
-            let acc = Self::build_provisioned_sa_account(req, project_id, &sa_id, &parsed);
+            let acc = Self::build_provisioned_sa_account(req, project_id, sa_id, &parsed);
             if let Err(e) = GoogleDriveHub::sign_service_account_jwt(&acc, Utc::now().timestamp()) {
                 let msg = format!("验证 SA '{}' JWT 私钥失败: {}", sa_email, e);
                 self.emit_log("WARN", "AutoSA", msg.clone());
                 report.errors.push(msg);
+                self.rollback_unpersisted_sa(
+                    gcp_acc,
+                    project_id,
+                    sa_email,
+                    "验证 JWT 私钥失败",
+                    report,
+                )
+                .await;
                 continue;
             }
-            self.db.upsert_account(&acc).await?;
+            if let Err(e) = self.db.upsert_account(&acc).await {
+                let msg = format!("写入本地 SA '{}' 失败: {}", sa_email, e);
+                self.emit_log("WARN", "AutoSA", msg.clone());
+                report.errors.push(msg.clone());
+                report.steps.push(SaProvisionStepLog {
+                    stage: "sa_persist".into(),
+                    ok: false,
+                    message: msg,
+                });
+                self.rollback_unpersisted_sas(
+                    gcp_acc,
+                    project_id,
+                    &pending_keys[idx..],
+                    "写入本地数据库失败",
+                    report,
+                )
+                .await;
+                return ChunkKeyOutcome::DbWriteFailed;
+            }
             self.gdrive.invalidate_account_cache(&acc.id);
             created_ids.push(acc.id.clone());
             report.created_sa_emails.push(acc.email.clone());
@@ -510,7 +590,62 @@ impl SaProvisionService {
             );
             gentle_throttle_sleep(350, 150).await;
         }
-        Ok(())
+        ChunkKeyOutcome::Completed
+    }
+
+    async fn rollback_unpersisted_sas(
+        &self,
+        gcp_acc: &GoogleAccount,
+        project_id: &str,
+        unpersisted: &[(String, String)],
+        reason: &str,
+        report: &mut SaProvisionRunReport,
+    ) {
+        for (_, sa_email) in unpersisted {
+            self.rollback_unpersisted_sa(gcp_acc, project_id, sa_email, reason, report)
+                .await;
+        }
+    }
+
+    async fn rollback_unpersisted_sa(
+        &self,
+        gcp_acc: &GoogleAccount,
+        project_id: &str,
+        sa_email: &str,
+        reason: &str,
+        report: &mut SaProvisionRunReport,
+    ) {
+        match self
+            .gdrive
+            .delete_service_account(gcp_acc, project_id, sa_email)
+            .await
+        {
+            Ok(()) => {
+                let msg = format!(
+                    "已回滚删除未落库的云端 SA '{}'（原因：{}）",
+                    sa_email, reason
+                );
+                self.emit_log("INFO", "AutoSA", msg.clone());
+                report.steps.push(SaProvisionStepLog {
+                    stage: "sa_rollback".into(),
+                    ok: true,
+                    message: msg,
+                });
+            }
+            Err(e) => {
+                let msg = format!(
+                    "回滚删除未落库 SA '{}' 失败（原因：{}）: {}",
+                    sa_email, reason, e
+                );
+                self.emit_log("WARN", "AutoSA", msg.clone());
+                report.errors.push(msg.clone());
+                report.steps.push(SaProvisionStepLog {
+                    stage: "sa_rollback".into(),
+                    ok: false,
+                    message: msg,
+                });
+            }
+        }
     }
 
     async fn create_sa_key_with_retries(

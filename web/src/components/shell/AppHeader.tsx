@@ -64,6 +64,7 @@ interface AppHeaderProps {
   dark: boolean;
   theme?: ThemeId;
   themeMode?: ThemeMode;
+  systemTheme?: ThemeId;
   onSelectTheme?: (theme: ThemeId) => void;
   onSelectSystemTheme?: () => void;
   onToggleDark: () => void;
@@ -86,6 +87,7 @@ export const AppHeader = memo(function AppHeader({
   dark,
   theme,
   themeMode,
+  systemTheme,
   onSelectTheme,
   onSelectSystemTheme,
   onToggleDark,
@@ -98,6 +100,11 @@ export const AppHeader = memo(function AppHeader({
   const activeTheme: ThemeId = theme ?? (dark ? 'soft-graphite' : 'fog-light');
   const activePreset = getThemePreset(activeTheme);
   const isSystemMode = themeMode === 'system';
+  const systemPresetName = systemTheme
+    ? getThemePreset(systemTheme).name
+    : isSystemMode
+      ? activePreset.name
+      : null;
   const menuValue = isSystemMode && onSelectSystemTheme ? 'system' : activeTheme;
 
   return (
@@ -144,12 +151,11 @@ export const AppHeader = memo(function AppHeader({
           {approvalCount > 0 && (
             <button
               type="button"
-              aria-label={`待办审批 (${approvalCount})`}
               onClick={onOpenApprovalsModal}
-              className="inline-flex items-center justify-center gap-1 sm:gap-1.5 min-h-[38px] min-w-[38px] sm:min-h-[44px] sm:min-w-[44px] lg:min-h-0 lg:min-w-0 lg:h-8 rounded-full border border-border-warning bg-surface-warning px-2 sm:px-3 text-xs leading-none font-medium text-ink-warning hover:bg-surface-warning-hover active:scale-[0.98] transition-[background-color,transform] duration-150"
+              className="relative inline-flex items-center justify-center gap-1 sm:gap-1.5 min-h-[38px] min-w-[38px] sm:min-h-[44px] sm:min-w-[44px] lg:min-h-0 lg:min-w-0 lg:h-8 rounded-full border border-border-warning bg-surface-warning px-2 sm:px-3 text-xs leading-none font-medium text-ink-warning hover:bg-surface-warning-hover active:scale-[0.98] transition-[background-color,transform] duration-150"
             >
-              <ShieldAlert className="h-3.5 w-3.5 shrink-0" />
-              <span className="hidden sm:inline">待办审批</span>
+              <ShieldAlert className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+              <span className="sr-only sm:not-sr-only">待办审批</span>{' '}
               <span className="rounded-full bg-surface-warning-solid text-white px-1.5 py-0.5 font-mono text-[10px] leading-none tabular-nums">
                 {approvalCount}
               </span>
@@ -229,7 +235,9 @@ export const AppHeader = memo(function AppHeader({
                         <span className="truncate">跟随系统</span>
                       </span>
                       <span className="flex items-center gap-1.5 shrink-0">
-                        <span className="text-[11px] text-ink-muted">{activePreset.name}</span>
+                        {systemPresetName && (
+                          <span className="text-[11px] text-ink-muted">{systemPresetName}</span>
+                        )}
                         {isSystemMode && (
                           <Check
                             className="h-3.5 w-3.5 text-ink-primary shrink-0"
@@ -277,11 +285,10 @@ export const AppHeader = memo(function AppHeader({
           <button
             type="button"
             onClick={onToggleDark}
-            aria-label={dark ? '切换浅色主题' : '切换深色主题'}
             title={
               dark ? '切换至浅色主题（将固定为浅色预设）' : '切换至深色主题（将固定为深色预设）'
             }
-            className="hidden sm:inline-flex items-center justify-center gap-1.5 min-h-[44px] min-w-[44px] lg:min-h-0 lg:min-w-0 lg:h-8 rounded-lg border border-border-default bg-surface-card hover:bg-surface-subtle hover:border-border-strong px-2.5 text-xs leading-none font-medium text-ink-secondary hover:text-ink-primary active:scale-[0.97] transition-[color,background-color,border-color,transform] duration-150"
+            className="relative hidden sm:inline-flex items-center justify-center gap-1.5 min-h-[44px] min-w-[44px] lg:min-h-0 lg:min-w-0 lg:h-8 rounded-lg border border-border-default bg-surface-card hover:bg-surface-subtle hover:border-border-strong px-2.5 text-xs leading-none font-medium text-ink-secondary hover:text-ink-primary active:scale-[0.97] transition-[color,background-color,border-color,transform] duration-150"
           >
             {dark ? (
               <Sun className="h-3.5 w-3.5 text-amber-400" aria-hidden="true" />
@@ -289,6 +296,7 @@ export const AppHeader = memo(function AppHeader({
               <Moon className="h-3.5 w-3.5 text-ink-muted" aria-hidden="true" />
             )}
             <span className="hidden sm:inline">{dark ? '切浅色' : '切深色'}</span>
+            <span className="sr-only">主题</span>
           </button>
 
           {authEnabled && (

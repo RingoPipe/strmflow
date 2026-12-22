@@ -58,6 +58,66 @@ describe('renameTemplateHelpers', () => {
         suffix: '',
       });
     });
+
+    it('keeps NFD combining marks and Emoji ZWJ sequences intact across diff boundaries', () => {
+      expect(computeEdgeDiff('カ\u3099フェ.mkv', 'カフェ.mkv')).toEqual({
+        prefix: '',
+        oldMid: 'カ\u3099',
+        newMid: 'カ',
+        suffix: 'フェ.mkv',
+      });
+      expect(computeEdgeDiff('👨‍👩‍👧.mkv', '👨‍👩‍👦.mkv')).toEqual({
+        prefix: '',
+        oldMid: '👨‍👩‍👧',
+        newMid: '👨‍👩‍👦',
+        suffix: '.mkv',
+      });
+    });
+
+    it('aligns insertions and deletions cleanly on CJK brackets and fullwidth spaces', () => {
+      expect(computeEdgeDiff('番剧「1080p」.mkv', '番剧「x265」「1080p」.mkv')).toEqual({
+        prefix: '番剧',
+        oldMid: '',
+        newMid: '「x265」',
+        suffix: '「1080p」.mkv',
+      });
+      expect(computeEdgeDiff('番剧『x265』『1080p』.mkv', '番剧『1080p』.mkv')).toEqual({
+        prefix: '番剧',
+        oldMid: '『x265』',
+        newMid: '',
+        suffix: '『1080p』.mkv',
+      });
+      expect(computeEdgeDiff('番剧\u300001.mkv', '番剧\u3000S01\u300001.mkv')).toEqual({
+        prefix: '番剧',
+        oldMid: '',
+        newMid: '\u3000S01',
+        suffix: '\u300001.mkv',
+      });
+    });
+
+    it('falls back to Array.from when Intl.Segmenter is unavailable', () => {
+      const intlObj = Intl as typeof Intl & { Segmenter?: unknown };
+      const originalDescriptor = Object.getOwnPropertyDescriptor(intlObj, 'Segmenter');
+      Object.defineProperty(intlObj, 'Segmenter', {
+        configurable: true,
+        writable: true,
+        value: undefined,
+      });
+      try {
+        expect(computeEdgeDiff('番剧「1080p」.mkv', '番剧「x265」「1080p」.mkv')).toEqual({
+          prefix: '番剧',
+          oldMid: '',
+          newMid: '「x265」',
+          suffix: '「1080p」.mkv',
+        });
+      } finally {
+        if (originalDescriptor) {
+          Object.defineProperty(intlObj, 'Segmenter', originalDescriptor);
+        } else {
+          Reflect.deleteProperty(intlObj, 'Segmenter');
+        }
+      }
+    });
   });
 
   describe('presets and field definitions', () => {

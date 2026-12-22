@@ -1122,6 +1122,23 @@ async fn test_http_async_approval_start_duplicate_and_background_completion() {
     assert_eq!(conflict_resp.status(), StatusCode::CONFLICT);
     drop(claim_guard);
 
+    let empty_sel_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri(format!("/api/approvals/{}/approve/start", batch.id))
+                .header(header::CONTENT_TYPE, "application/json")
+                .header(header::AUTHORIZATION, format!("Bearer {}", token))
+                .body(Body::from(r#"{"selected_keys":[]}"#))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(empty_sel_resp.status(), StatusCode::BAD_REQUEST);
+    assert!(!strm_dir.join("ep1.mka").exists());
+    assert!(db.get_pending_approval(&batch.id).await.unwrap().is_some());
+
     // Start async approval and verify immediate job_id response + background completion
     let start_resp = app
         .oneshot(
