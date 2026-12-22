@@ -2,7 +2,7 @@ import { fireEvent, render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { describe, expect, it, vi } from 'vitest';
 import { makeConfig, makeDrive, makeTask } from '../../../test/fixtures';
-import type { WorkflowNode } from '../../../types';
+import type { WorkflowNode } from '../../../types/workflows';
 import { NodeKindConfigEditor } from '../NodeKindConfigEditor';
 
 function makeNode(kind: string, config: Record<string, unknown> = {}): WorkflowNode {

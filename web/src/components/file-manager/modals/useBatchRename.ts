@@ -4,9 +4,10 @@ import type {
   FmBatchRenameRule,
   FmEntry,
   FmRenameTemplateToken,
-} from '../../../types';
+} from '../../../types/filemanager';
 import { isAbortError } from '../../../api/client';
 import { fileManagerApi } from '../../../api/filemanager';
+import { notify } from '../../../stores/toastStore';
 import { getErrorMessage } from '../../../utils/error';
 import { DEFAULT_TEMPLATE_TOKENS } from './renameTemplateHelpers';
 
@@ -172,14 +173,12 @@ export function useBatchRename({
   items,
   onClose,
   onDone,
-  notify,
 }: {
   medium: string;
   driveId: string;
   items: FmEntry[];
   onClose: () => void;
   onDone: () => void;
-  notify: (type: 'success' | 'error' | 'info', text: string) => void;
 }) {
   const [state, dispatch] = useReducer(batchRenameReducer, initialBatchRenameState);
   const { rule: ruleState, rows, loading, previewErr, executing } = state;

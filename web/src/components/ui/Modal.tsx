@@ -3,7 +3,7 @@ import * as Dialog from '@radix-ui/react-dialog';
 import { X } from 'lucide-react';
 import { useUnsavedChangesGuard } from '../../hooks/useUnsavedChangesGuard';
 import { AlertBanner } from './AlertBanner';
-import { type ConfirmOptions, useOptionalConfirm } from './ConfirmDialog';
+import { type ConfirmOptions, useOptionalConfirm } from './confirmContext';
 
 export interface ModalFooterActions {
   requestClose: () => void;

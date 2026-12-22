@@ -1,7 +1,7 @@
 import { act, renderHook } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
 import { makeDrive, makeTask, makeWorkflow } from '../../test/fixtures';
-import type { WorkflowDefinition } from '../../types';
+import type { WorkflowDefinition } from '../../types/workflows';
 import { useWorkflowGraphActions } from './useWorkflowGraphActions';
 import type { CommitHistoryOptions } from './useWorkflowHistory';
 

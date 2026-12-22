@@ -1,18 +1,12 @@
 import { useEffect, useState } from 'react';
-import type { ActiveJob } from '../../types';
+import type { ActiveJob } from '../../types/common';
 import { authApi } from '../../api/auth';
-import { useConfirm } from '../ui/ConfirmDialog';
+import { triggerJobPoll } from '../../stores/appDomainsStore';
+import { notify } from '../../stores/toastStore';
+import { useConfirm } from '../ui/confirmContext';
 import { getErrorMessage } from '../../utils/error';
 
-export function useDriveJobs({
-  activeJobs,
-  triggerJobPoll,
-  notify,
-}: {
-  activeJobs: ActiveJob[];
-  triggerJobPoll: () => void;
-  notify: (type: 'success' | 'error' | 'info', msg: string) => void;
-}) {
+export function useDriveJobs({ activeJobs }: { activeJobs: ActiveJob[] }) {
   const confirmDialog = useConfirm();
   const [pendingJobs, setPendingJobs] = useState<
     Record<string, { label: string; startedAt: number }>

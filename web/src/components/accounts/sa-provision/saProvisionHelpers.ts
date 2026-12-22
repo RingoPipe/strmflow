@@ -1,4 +1,8 @@
-import type { SaProvisionAuthMode, SaProvisionRunReport, SaProvisionRunReq } from '../../../types';
+import type {
+  SaProvisionAuthMode,
+  SaProvisionRunReport,
+  SaProvisionRunReq,
+} from '../../../types/accounts';
 import type { SaDriveRoleOption } from '../SaAuthModeConfigurator';
 
 export type SaProvisionSourceMode = 'generate' | 'existing_pool';

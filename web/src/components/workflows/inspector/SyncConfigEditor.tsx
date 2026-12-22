@@ -1,4 +1,6 @@
-import type { DriveRecord, SyncTask, WorkflowNode } from '../../../types';
+import type { DriveRecord } from '../../../types/drives';
+import type { SyncTask } from '../../../types/tasks';
+import type { WorkflowNode } from '../../../types/workflows';
 import { FieldInput, FieldSelect, FormField, Switch } from '../../ui/FormControls';
 import { inputCls, selectCls } from '../../ui/styles';
 import { resolveDedupeFlag, resolveTaskSyncMode } from './inspectorHelpers';

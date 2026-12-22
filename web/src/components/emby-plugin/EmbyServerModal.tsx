@@ -1,5 +1,6 @@
 import { useState } from 'react';
-import type { EmbyServerConfig, EmbyTestResult, SyncTask } from '../../types';
+import type { EmbyServerConfig, EmbyTestResult } from '../../types/config';
+import type { SyncTask } from '../../types/tasks';
 import type { ConfigArrayModalState } from '../../hooks/useConfigArrayModal';
 import { FieldInput, FormRow, Switch } from '../ui/FormControls';
 import { Modal } from '../ui/Modal';

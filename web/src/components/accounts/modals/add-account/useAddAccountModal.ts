@@ -1,7 +1,9 @@
 import { useMemo, useState } from 'react';
-import type { OAuthAppDraft } from '../../../../types';
+import type { OAuthAppDraft } from '../../../../types/config';
 import { accountsApi } from '../../../../api/accounts';
 import { useFieldErrors } from '../../../../hooks/useFieldErrors';
+import { refreshAccountsDomain, refreshConfig } from '../../../../stores/appDomainsStore';
+import { notify } from '../../../../stores/toastStore';
 import { getErrorMessage } from '../../../../utils/error';
 import { filterOAuthAccounts } from '../../accountFilters';
 import {
@@ -31,9 +33,6 @@ export function useAddAccountModal({
   onOAuthSessionChange,
   onClearOAuthSession,
   onClose,
-  onRefreshConfig,
-  onRefreshAll,
-  notify,
 }: AddAccountModalProps) {
   const oauthAccounts = useMemo(() => filterOAuthAccounts(accounts), [accounts]);
   const [addTab, setAddTabState] = useState<AddAccountTab>('oauth');
@@ -208,7 +207,7 @@ export function useAddAccountModal({
       syncLiftedSession(submissionDraft, addPerms, nextState, callbackUrlInput);
       window.open(res.url, '_blank', 'noopener,noreferrer');
       notify('info', '已打开 Google 授权窗口');
-      await Promise.all([onRefreshAll(), onRefreshConfig?.()]);
+      await Promise.all([refreshAccountsDomain(), refreshConfig()]);
     } catch (e: unknown) {
       const msg = getErrorMessage(e);
       setSubmitError(msg);
@@ -239,7 +238,7 @@ export function useAddAccountModal({
       onClearOAuthSession?.();
       onClose();
       notify('success', `已绑定账号 ${acc.email || acc.name}`);
-      await onRefreshAll();
+      await refreshAccountsDomain();
     } catch (e: unknown) {
       const msg = getErrorMessage(e);
       setSubmitError(msg);
@@ -266,7 +265,7 @@ export function useAddAccountModal({
       rcloneErrors.clearAll();
       onClose();
       notify('success', `导入账号 ${res.accounts_added} 个，共享盘 ${res.drives_added} 个`);
-      await onRefreshAll();
+      await refreshAccountsDomain();
     } catch (e: unknown) {
       const msg = getErrorMessage(e);
       setSubmitError(msg);
@@ -294,7 +293,7 @@ export function useAddAccountModal({
       await accountsApi.saveAccount(manualAcc);
       onClose();
       notify('success', '账号已保存');
-      await onRefreshAll();
+      await refreshAccountsDomain();
     } catch (e: unknown) {
       const msg = getErrorMessage(e);
       setSubmitError(msg);

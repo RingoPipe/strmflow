@@ -1,6 +1,6 @@
 import React from 'react';
 import { AlertTriangle, RefreshCw } from 'lucide-react';
-import type { ModuleTabKey } from '../../types';
+import type { ModuleTabKey } from '../../types/common';
 import { btnPrimaryCls, btnSecondaryCls } from '../ui/styles';
 
 interface PanelErrorBoundaryProps {

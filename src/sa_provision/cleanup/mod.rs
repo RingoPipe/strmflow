@@ -3,7 +3,6 @@ mod gcp_iam;
 mod local_records;
 mod org_group;
 
-use crate::gdrive::GoogleDriveHub;
 use crate::job_control::JobControl;
 use crate::models::{AccountPool, GoogleAccount, SaCleanupReport, SaCleanupReq};
 use crate::sa_provision::{SaProvisionJobGuard, SaProvisionService};
@@ -15,6 +14,19 @@ use std::time::Instant;
 struct CleanupJobCtx<'a> {
     job_id: &'a str,
     ctrl: Option<&'a Arc<JobControl>>,
+}
+
+struct CleanupTargets<'a> {
+    ge_trimmed: &'a str,
+    is_free_group: bool,
+    is_individual_sa_mode: bool,
+    accounts: &'a [GoogleAccount],
+    emails_lower: &'a HashSet<String>,
+}
+
+struct CleanupRunOutput<'a> {
+    failure_tracker: &'a mut CleanupFailureTracker,
+    report: &'a mut SaCleanupReport,
 }
 
 #[derive(Default)]
@@ -98,7 +110,7 @@ impl SaProvisionService {
 
         let ge_trimmed = req.group_email.trim().to_string();
         let is_free_group =
-            !ge_trimmed.is_empty() && GoogleDriveHub::is_free_google_group_email(&ge_trimmed);
+            !ge_trimmed.is_empty() && crate::gdrive::is_free_google_group_email(&ge_trimmed);
         if is_free_group {
             let _ = self.record_free_group_history(&ge_trimmed).await;
         }
@@ -107,7 +119,7 @@ impl SaProvisionService {
             dry_run: req.dry_run,
             is_free_google_group: is_free_group,
             free_group_manage_url: if is_free_group {
-                GoogleDriveHub::free_google_group_manage_url(&ge_trimmed)
+                crate::gdrive::free_google_group_manage_url(&ge_trimmed)
             } else {
                 String::new()
             },
@@ -131,49 +143,37 @@ impl SaProvisionService {
         };
 
         let mut failure_tracker = CleanupFailureTracker::default();
+        let targets = CleanupTargets {
+            ge_trimmed: &ge_trimmed,
+            is_free_group,
+            is_individual_sa_mode,
+            accounts: &target_sa_accounts,
+            emails_lower: &target_sa_emails_lower,
+        };
+        {
+            let mut out = CleanupRunOutput {
+                failure_tracker: &mut failure_tracker,
+                report: &mut report,
+            };
 
-        // Shared Drive permission revocation
-        if req.revoke_drive_permissions {
-            self.cleanup_stage_1_revoke_drives(
-                req,
-                &ge_trimmed,
-                is_individual_sa_mode,
-                &target_sa_accounts,
-                &target_sa_emails_lower,
-                &ctx,
-                &mut failure_tracker,
-                &mut report,
-            )
-            .await?;
-        }
+            // Shared Drive permission revocation
+            if req.revoke_drive_permissions {
+                self.cleanup_stage_1_revoke_drives(req, &targets, &ctx, &mut out)
+                    .await?;
+            }
 
-        // Org group cleanup
-        let effective_delete_org_group = req.delete_org_group && !is_individual_sa_mode;
-        if !report.cancelled && (req.remove_from_org_group || effective_delete_org_group) {
-            self.cleanup_stage_2_org_group(
-                req,
-                &ge_trimmed,
-                is_free_group,
-                is_individual_sa_mode,
-                target_sa_accounts.len(),
-                &target_sa_emails_lower,
-                &ctx,
-                &mut failure_tracker,
-                &mut report,
-            )
-            .await?;
-        }
+            // Org group cleanup
+            let effective_delete_org_group = req.delete_org_group && !is_individual_sa_mode;
+            if !out.report.cancelled && (req.remove_from_org_group || effective_delete_org_group) {
+                self.cleanup_stage_2_org_group(req, &targets, &ctx, &mut out)
+                    .await?;
+            }
 
-        // GCP cloud SA deletion (keeps GCP project)
-        if !report.cancelled && req.delete_gcp_sas {
-            self.cleanup_stage_3_gcp_sas(
-                req,
-                &target_sa_accounts,
-                &ctx,
-                &mut failure_tracker,
-                &mut report,
-            )
-            .await?;
+            // GCP cloud SA deletion (keeps GCP project)
+            if !out.report.cancelled && req.delete_gcp_sas {
+                self.cleanup_stage_3_gcp_sas(req, &target_sa_accounts, &ctx, &mut out)
+                    .await?;
+            }
         }
 
         // Local StrmFlow record cleanup

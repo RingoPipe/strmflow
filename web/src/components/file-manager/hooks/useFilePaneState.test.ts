@@ -8,7 +8,7 @@ import {
   makeMedium,
   type MockRouteHandler,
 } from '../../../test/fixtures';
-import type { FmEntry, FmListResp } from '../../../types';
+import type { FmEntry, FmListResp } from '../../../types/filemanager';
 import type { FilePaneProps } from '../fileManagerTypes';
 import { compareFmEntries, useFilePaneState } from './useFilePaneState';
 
@@ -46,7 +46,6 @@ function makeProps(overrides: Partial<FilePaneProps> = {}): FilePaneProps {
     isActivePane: true,
     onActivatePane: vi.fn(),
     media: [localMedium],
-    tasks: [],
     initialMediumId: localMedium.id,
     compact: false,
     peerLocation: null,
@@ -57,7 +56,6 @@ function makeProps(overrides: Partial<FilePaneProps> = {}): FilePaneProps {
     onAnyPaneShouldReload: vi.fn(),
     onMediaChanged: vi.fn().mockResolvedValue(undefined),
     onOpenAddRoot: vi.fn(),
-    notify: vi.fn(),
     ...overrides,
   };
 }

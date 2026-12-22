@@ -12,7 +12,8 @@ import {
 import * as Dialog from '@radix-ui/react-dialog';
 import { Database, LogOut, Moon, Sun, X } from 'lucide-react';
 import { authApi } from '../../api/auth';
-import type { ModuleTabKey, UpdateStatusSnapshot } from '../../types';
+import type { ModuleTabKey } from '../../types/common';
+import type { UpdateStatusSnapshot } from '../../types/config';
 import { useOverviewSelector } from '../../stores/overviewStore';
 import { SseStatusBadge } from '../SseStatusBadge';
 import { BrandLogo } from './BrandLogo';

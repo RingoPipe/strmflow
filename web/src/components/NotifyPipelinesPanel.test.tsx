@@ -1,11 +1,13 @@
-import { useState } from 'react';
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { beforeAll, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
+import { authApi } from '../api/auth';
+import { setAppDomainsStateForTest } from '../stores/appDomainsStore';
+import { getToasts } from '../stores/toastStore';
 import { NotifyPipelinesPanel } from './notify-pipelines';
 import { ConfirmProvider } from './ui/ConfirmDialog';
-import type { AppConfig, OutboundWebhookConfig } from '../types';
-import { installFetchRouter, jsonResponse, makeConfig } from '../test/fixtures';
+import type { AppConfig, OutboundWebhookConfig } from '../types/config';
+import { installFetchRouter, jsonResponse, makeConfig, makeOverview } from '../test/fixtures';
 
 function makeWebhook(overrides: Partial<OutboundWebhookConfig> = {}): OutboundWebhookConfig {
   return {
@@ -29,33 +31,30 @@ function makeWebhook(overrides: Partial<OutboundWebhookConfig> = {}): OutboundWe
 function renderNotifyPanel(options?: {
   config?: AppConfig;
   onSaveConfig?: (next: AppConfig) => Promise<void>;
-  notify?: ReturnType<typeof vi.fn>;
 }) {
-  const notify = options?.notify ?? vi.fn();
   const initialConfig = options?.config ?? makeConfig();
   const onSaveConfig = options?.onSaveConfig ?? vi.fn(async () => {});
 
-  function Harness() {
-    const [cfg, setCfg] = useState<AppConfig>(initialConfig);
-    return (
-      <ConfirmProvider>
-        <NotifyPipelinesPanel
-          config={cfg}
-          onSaveConfig={async (next) => {
-            await onSaveConfig(next);
-            setCfg(structuredClone(next));
-          }}
-          notify={notify}
-        />
-      </ConfirmProvider>
-    );
-  }
+  setAppDomainsStateForTest({ config: initialConfig });
+  vi.spyOn(authApi, 'saveConfig').mockImplementation(async (next) => {
+    await onSaveConfig(next);
+    return structuredClone(next);
+  });
+  vi.spyOn(authApi, 'getOverview').mockResolvedValue(makeOverview());
 
-  const view = render(<Harness />);
-  return { ...view, notify, onSaveConfig };
+  const view = render(
+    <ConfirmProvider>
+      <NotifyPipelinesPanel />
+    </ConfirmProvider>
+  );
+  return { ...view, onSaveConfig };
 }
 
 describe('NotifyPipelinesPanel', () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
   beforeAll(async () => {
     await Promise.all([
       import('./notify-pipelines/TelegramChannelTab'),
@@ -69,12 +68,15 @@ describe('NotifyPipelinesPanel', () => {
       'POST /api/test/notify': () => ({ message: 'Telegram 测试消息已送达' }),
     });
 
-    const { notify, onSaveConfig } = renderNotifyPanel();
+    const { onSaveConfig } = renderNotifyPanel();
 
     const saveBtn = screen.getByRole('button', { name: /保存配置/ });
     expect(saveBtn).toBeDisabled();
 
-    await user.type(await screen.findByRole('textbox', { name: /Chat ID/ }), '-100123456');
+    await user.type(
+      await screen.findByRole('textbox', { name: /Chat ID/ }, { timeout: 5000 }),
+      '-100123456'
+    );
     await user.click(screen.getByRole('switch', { name: '增量变更' }));
 
     expect(saveBtn).toBeEnabled();
@@ -87,14 +89,18 @@ describe('NotifyPipelinesPanel', () => {
     expect(calls[0].url).toBe('/api/test/notify');
     expect(calls[0].body.channel).toBe('telegram');
     expect(calls[0].body.config.telegram.chat_id).toBe('-100123456');
-    expect(notify).toHaveBeenCalledWith('success', 'Telegram 测试消息已送达');
+    expect(getToasts()).toContainEqual(
+      expect.objectContaining({ type: 'success', text: 'Telegram 测试消息已送达' })
+    );
 
     // Save config
     await user.click(saveBtn);
     await waitFor(() => {
       expect(onSaveConfig).toHaveBeenCalledTimes(1);
     });
-    expect(notify).toHaveBeenCalledWith('success', '通知配置已保存');
+    expect(getToasts()).toContainEqual(
+      expect.objectContaining({ type: 'success', text: '通知配置已保存' })
+    );
     expect(saveBtn).toBeDisabled();
   });
 
@@ -104,7 +110,7 @@ describe('NotifyPipelinesPanel', () => {
       'POST /api/test/notify': () => jsonResponse({ error: '无效的 Webhook Key' }, 400),
     });
 
-    const { notify } = renderNotifyPanel();
+    renderNotifyPanel();
 
     // Switch to WeChat tab
     await user.click(screen.getByRole('tab', { name: '企业微信' }));
@@ -119,7 +125,9 @@ describe('NotifyPipelinesPanel', () => {
     // Test failure displays error toast
     await user.click(screen.getByRole('button', { name: /测试发送/ }));
     await waitFor(() => {
-      expect(notify).toHaveBeenCalledWith('error', '无效的 Webhook Key');
+      expect(getToasts()).toContainEqual(
+        expect.objectContaining({ type: 'error', text: '无效的 Webhook Key' })
+      );
     });
 
     // Switch to Custom Notify tab
@@ -136,7 +144,7 @@ describe('NotifyPipelinesPanel', () => {
       'POST /api/test/outbound-webhook': () => ({ results: ['200 OK (12ms)'] }),
     });
 
-    const { notify, onSaveConfig } = renderNotifyPanel({
+    const { onSaveConfig } = renderNotifyPanel({
       config: makeConfig({ outbound_webhooks: [] }),
     });
 
@@ -166,12 +174,16 @@ describe('NotifyPipelinesPanel', () => {
     });
     expect(calls[0].url).toBe('/api/test/outbound-webhook');
     expect(calls[0].body.action).toBe('create');
-    expect(notify).toHaveBeenCalledWith('success', '200 OK (12ms)');
+    expect(getToasts()).toContainEqual(
+      expect.objectContaining({ type: 'success', text: '200 OK (12ms)' })
+    );
 
     // Save webhook
     await user.click(within(dialog).getByRole('button', { name: '保存' }));
     await waitFor(() => {
-      expect(notify).toHaveBeenCalledWith('success', '下游 Webhook 已保存');
+      expect(getToasts()).toContainEqual(
+        expect.objectContaining({ type: 'success', text: '下游 Webhook 已保存' })
+      );
     });
     expect(await screen.findByText('Media Hook')).toBeInTheDocument();
 
@@ -239,7 +251,7 @@ describe('NotifyPipelinesPanel', () => {
       outbound_webhooks: [makeWebhook({ id: 'wh-1', name: 'Hook One', enabled: true })],
     });
     const onSaveConfig = vi.fn(async () => {});
-    const { notify } = renderNotifyPanel({ config: initialConfig, onSaveConfig });
+    renderNotifyPanel({ config: initialConfig, onSaveConfig });
 
     // Edit Telegram Chat ID without saving
     const chatIdInput = await screen.findByRole('textbox', { name: /Chat ID/ });
@@ -305,13 +317,14 @@ describe('NotifyPipelinesPanel', () => {
     const failingPanel = renderNotifyPanel({
       config: makeConfig({ outbound_webhooks: [makeWebhook({ name: 'Fail Hook' })] }),
       onSaveConfig,
-      notify,
     });
     const webhookTabs = failingPanel.getAllByRole('tab', { name: /下游业务 Webhook/ });
     await user.click(webhookTabs[webhookTabs.length - 1]);
     await user.click(screen.getByRole('switch', { name: '启用 Webhook Fail Hook' }));
     await waitFor(() => {
-      expect(notify).toHaveBeenCalledWith('error', 'Webhook 保存失败');
+      expect(getToasts()).toContainEqual(
+        expect.objectContaining({ type: 'error', text: 'Webhook 保存失败' })
+      );
     });
   });
 
@@ -329,9 +342,11 @@ describe('NotifyPipelinesPanel', () => {
     const { onSaveConfig } = renderNotifyPanel();
 
     // Switch preset to detailed and open Template Studio modal
-    await user.click(await screen.findByRole('button', { name: /完整详情/ }));
+    await user.click(await screen.findByRole('button', { name: /完整详情/ }, { timeout: 5000 }));
     await user.click(screen.getByRole('button', { name: /打开模板工作台/ }));
-    const tplBox = (await screen.findByLabelText(/HTML 源码/)) as HTMLTextAreaElement;
+    const tplBox = (await screen.findByLabelText(/HTML 源码/, undefined, {
+      timeout: 5000,
+    })) as HTMLTextAreaElement;
     fireEvent.change(tplBox, {
       target: { value: `${tplBox.value}\n<p>custom-marker</p>` },
     });
@@ -383,7 +398,7 @@ describe('NotifyPipelinesPanel', () => {
     await user.click(screen.getByRole('button', { name: '横版' }));
 
     await user.click(screen.getByRole('button', { name: /打开模板工作台/ }));
-    const studio = await screen.findByRole('dialog', { name: '通知模板工作台' });
+    const studio = await screen.findByRole('dialog', { name: '通知模板工作台' }, { timeout: 5000 });
     await user.click(within(studio).getByRole('tab', { name: /底部按钮/ }));
 
     await user.click(within(studio).getByRole('button', { name: /添加一行/ }));
@@ -455,15 +470,17 @@ describe('NotifyPipelinesPanel', () => {
       const [
         { NotifyPipelinesPanel: IsolatedPanel },
         { ConfirmProvider: IsolatedConfirmProvider },
-      ] = await Promise.all([import('./notify-pipelines'), import('./ui/ConfirmDialog')]);
+        { setAppDomainsStateForTest: setIsolatedState },
+      ] = await Promise.all([
+        import('./notify-pipelines'),
+        import('./ui/ConfirmDialog'),
+        import('../stores/appDomainsStore'),
+      ]);
+      setIsolatedState({ config: makeConfig() });
 
       render(
         <IsolatedConfirmProvider>
-          <IsolatedPanel
-            config={makeConfig()}
-            onSaveConfig={vi.fn().mockResolvedValue(undefined)}
-            notify={vi.fn()}
-          />
+          <IsolatedPanel />
         </IsolatedConfirmProvider>
       );
 

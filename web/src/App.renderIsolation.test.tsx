@@ -29,9 +29,7 @@ vi.mock('./components/FileManagerPanel', async (importOriginal) => {
   const { Profiler } = await import('react');
   const RealFileManagerPanel = actual.FileManagerPanel;
   return {
-    FileManagerPanel: function TrackedFileManagerPanel(
-      props: React.ComponentProps<typeof RealFileManagerPanel>
-    ) {
+    FileManagerPanel: function TrackedFileManagerPanel() {
       return (
         <Profiler
           id="file-manager-panel"
@@ -39,7 +37,7 @@ vi.mock('./components/FileManagerPanel', async (importOriginal) => {
             renderCounts.fileManager += 1;
           }}
         >
-          <RealFileManagerPanel {...props} />
+          <RealFileManagerPanel />
         </Profiler>
       );
     },
@@ -75,7 +73,7 @@ import { ConfirmProvider } from './components/ui/ConfirmDialog';
 import { setActiveJobsSnapshot } from './stores/activeJobsStore';
 import { setOverviewSnapshot } from './stores/overviewStore';
 import { dismissToast, notify } from './stores/toastStore';
-import type { ActiveJob } from './types';
+import type { ActiveJob } from './types/common';
 import {
   installFetchRouter,
   makeAccount,

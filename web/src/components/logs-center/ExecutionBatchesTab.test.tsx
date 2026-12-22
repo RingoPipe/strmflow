@@ -2,7 +2,7 @@ import { render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import axe from 'axe-core';
 import { describe, expect, it, vi } from 'vitest';
-import type { SyncExecutionStats } from '../../types';
+import type { SyncExecutionStats } from '../../types/tasks';
 import { ExecutionBatchesTab } from './ExecutionBatchesTab';
 
 function makeStats(overrides: Partial<SyncExecutionStats> = {}): SyncExecutionStats {

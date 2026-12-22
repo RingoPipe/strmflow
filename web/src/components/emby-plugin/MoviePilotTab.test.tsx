@@ -3,7 +3,7 @@ import { render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import axe from 'axe-core';
 import { describe, expect, it, vi } from 'vitest';
-import type { MoviePilotConfig, MpTemplateParseResult } from '../../types';
+import type { MoviePilotConfig, MpTemplateParseResult } from '../../types/config';
 import { MoviePilotTab } from './MoviePilotTab';
 
 const BASE_MP: MoviePilotConfig = {

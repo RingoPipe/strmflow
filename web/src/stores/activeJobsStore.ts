@@ -1,7 +1,7 @@
 import { useSyncExternalStore } from 'react';
 import { authApi } from '../api/auth';
 import { isAbortError, isUnauthorizedError } from '../api/client';
-import type { ActiveJob } from '../types';
+import type { ActiveJob } from '../types/common';
 
 interface TrackedJobSnapshot {
   kind: string;

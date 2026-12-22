@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { accountsApi } from '../../../api/accounts';
 import { useAbortableRequest } from '../../../hooks/useAbortableRequest';
-import type { DriveAdminCheckItem, OrgGroupBrief } from '../../../types';
+import { notify } from '../../../stores/toastStore';
+import type { DriveAdminCheckItem, OrgGroupBrief } from '../../../types/accounts';
 import { getErrorMessage } from '../../../utils/error';
 import {
   buildDriveCheckMap,
@@ -35,26 +36,15 @@ export interface SaAuthModeState {
 
 export function useSaAuthModeState({
   variant,
-  authMode,
-  groupEmail,
-  driveAdminAccountId,
-  selectedDriveIds,
-  onSelectedDriveIdsChange,
+  value,
+  onChange,
   fallbackFreeGroupScanAccountId = '',
   checkPoolId,
-  notify,
 }: Pick<
   SaAuthModeConfiguratorProps,
-  | 'variant'
-  | 'authMode'
-  | 'groupEmail'
-  | 'driveAdminAccountId'
-  | 'selectedDriveIds'
-  | 'onSelectedDriveIdsChange'
-  | 'fallbackFreeGroupScanAccountId'
-  | 'checkPoolId'
-  | 'notify'
+  'variant' | 'value' | 'onChange' | 'fallbackFreeGroupScanAccountId' | 'checkPoolId'
 >): SaAuthModeState {
+  const { authMode, groupEmail, driveAdminAccountId, selectedDriveIds } = value;
   const isWizard = variant === 'wizard';
 
   const [orgGroups, setOrgGroups] = useState<OrgGroupBrief[]>([]);
@@ -161,7 +151,7 @@ export function useSaAuthModeState({
   };
 
   const toggleDrive = (driveId: string) => {
-    onSelectedDriveIdsChange(toggleDriveSelection(selectedDriveIds, driveId));
+    onChange({ selectedDriveIds: toggleDriveSelection(selectedDriveIds, driveId) });
   };
 
   const driveCheckMap = useMemo(() => buildDriveCheckMap(driveChecks), [driveChecks]);

@@ -1,7 +1,7 @@
 import { render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { describe, expect, it, vi } from 'vitest';
-import type { SyncExecutionStats } from '../../types';
+import type { SyncExecutionStats } from '../../types/tasks';
 import { makeTask } from '../../test/fixtures';
 import { ConfirmProvider } from '../ui/ConfirmDialog';
 import { TaskReportModal } from './TaskReportModal';

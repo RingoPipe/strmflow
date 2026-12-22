@@ -1,4 +1,4 @@
-import type { WorkflowNode } from '../../../types';
+import type { WorkflowNode } from '../../../types/workflows';
 import { FieldInput, FieldSelect, FormField } from '../../ui/FormControls';
 import { inputCls, selectCls } from '../../ui/styles';
 import {

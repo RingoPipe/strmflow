@@ -1,11 +1,13 @@
 import type { ReactNode } from 'react';
 import { act, renderHook } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import type { CloudNode } from '../../types';
+import type { CloudNode } from '../../types/drives';
 import { drivesApi } from '../../api/drives';
 import { makeAccount, makeDrive, makePool } from '../../test/fixtures';
 import { ConfirmProvider } from '../ui/ConfirmDialog';
 import { useDriveTree, type UseDriveTreeParams } from './useDriveTree';
+import { registerJobPollTrigger } from '../../stores/appDomainsStore';
+import { getToasts } from '../../stores/toastStore';
 
 function makeNode(overrides: Partial<CloudNode> = {}): CloudNode {
   return {
@@ -30,10 +32,7 @@ function makeParams(overrides: Partial<UseDriveTreeParams> = {}): UseDriveTreePa
     accountDriveRoles: [],
     activeJobs: [],
     jobsFetchedAt: Date.now(),
-    onRefreshAll: vi.fn().mockResolvedValue(undefined),
-    onTriggerJobPoll: vi.fn(),
     onCreateTaskFromFolders: vi.fn(),
-    notify: vi.fn(),
     ...overrides,
   };
 }
@@ -154,10 +153,9 @@ describe('useDriveTree', () => {
       })
       .mockRejectedValueOnce(new Error('拉取目录失败'));
 
-    const notify = vi.fn();
     const drive = makeDrive({ drive_id: 'drv-1', drive_name: 'Media Drive' });
 
-    const { result } = renderHook(() => useDriveTree(makeParams({ notify })), { wrapper });
+    const { result } = renderHook(() => useDriveTree(makeParams()), { wrapper });
 
     // Browse root -> switches to tree tab
     await act(async () => {
@@ -213,13 +211,16 @@ describe('useDriveTree', () => {
       await result.current.browseDrive(drive, 'folder-4k', '4K');
     });
     expect(browseSpy).toHaveBeenCalledTimes(3);
-    expect(notify).toHaveBeenCalledWith('error', '拉取目录失败');
+    expect(getToasts()).toContainEqual(
+      expect.objectContaining({ type: 'error', text: '拉取目录失败' })
+    );
   });
 
   it('wires triggerJobPoll and scheduleJobPoll to onTriggerJobPoll', () => {
     vi.useFakeTimers();
     const onTriggerJobPoll = vi.fn();
-    const { result } = renderHook(() => useDriveTree(makeParams({ onTriggerJobPoll })), {
+    registerJobPollTrigger(onTriggerJobPoll);
+    const { result } = renderHook(() => useDriveTree(makeParams()), {
       wrapper,
     });
 

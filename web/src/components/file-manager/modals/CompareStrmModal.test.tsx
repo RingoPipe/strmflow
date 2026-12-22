@@ -4,8 +4,9 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { fileManagerApi } from '../../../api/filemanager';
 import { ConfirmProvider } from '../../ui/ConfirmDialog';
 import { makeTask } from '../../../test/fixtures';
-import type { FmCompareStrmResp, FmOpResult, FmSyncSelectedResp } from '../../../types';
+import type { FmCompareStrmResp, FmOpResult, FmSyncSelectedResp } from '../../../types/filemanager';
 import { CompareStrmModal } from './CompareStrmModal';
+import { getToasts } from '../../../stores/toastStore';
 
 function makeCompareResp(overrides: Partial<FmCompareStrmResp> = {}): FmCompareStrmResp {
   return {
@@ -67,7 +68,6 @@ describe('CompareStrmModal', () => {
           cloudPath="/Movies"
           tasks={[makeTask({ id: 'other', drive_id: 'drv-2' })]}
           onClose={vi.fn()}
-          notify={vi.fn()}
         />
       </ConfirmProvider>
     );
@@ -106,7 +106,6 @@ describe('CompareStrmModal', () => {
 
   it('auto-compares with drive task, switches tasks, generates missing STRM files, and cleans up orphans', async () => {
     const user = userEvent.setup();
-    const notify = vi.fn();
     const task1 = makeTask({
       id: 't1',
       drive_id: 'drv-1',
@@ -162,7 +161,6 @@ describe('CompareStrmModal', () => {
           cloudPath="/Movies"
           tasks={[task1, task2]}
           onClose={vi.fn()}
-          notify={notify}
         />
       </ConfirmProvider>
     );
@@ -184,7 +182,9 @@ describe('CompareStrmModal', () => {
         notify_emby: true,
       });
     });
-    expect(notify).toHaveBeenCalledWith('success', '已补生成 2 个缺失 STRM');
+    expect(getToasts()).toContainEqual(
+      expect.objectContaining({ type: 'success', text: '已补生成 2 个缺失 STRM' })
+    );
     expect(await screen.findByText('本地 STRM 完整，没有缺失项')).toBeInTheDocument();
 
     // Switch to orphan tab, cancel first, then confirm deletion
@@ -203,7 +203,9 @@ describe('CompareStrmModal', () => {
         item_ids: ['/data/strm/Movies/Stale.strm'],
       });
     });
-    expect(notify).toHaveBeenCalledWith('success', '已清理 1 个孤儿 STRM');
+    expect(getToasts()).toContainEqual(
+      expect.objectContaining({ type: 'success', text: '已清理 1 个孤儿 STRM' })
+    );
     expect(compareSpy).toHaveBeenCalledTimes(3);
 
     // Changing task dropdown updates local directory input
@@ -213,7 +215,6 @@ describe('CompareStrmModal', () => {
 
   it('handles loading state and error notifications for compare, generate, and delete failures', async () => {
     const user = userEvent.setup();
-    const notify = vi.fn();
 
     let rejectCompare!: (err: Error) => void;
     const compareSpy = vi
@@ -242,7 +243,6 @@ describe('CompareStrmModal', () => {
           cloudPath="/Movies"
           tasks={[makeTask({ id: 't1', drive_id: 'drv-1', strm_output_dir: '/data/strm/Movies' })]}
           onClose={vi.fn()}
-          notify={notify}
         />
       </ConfirmProvider>
     );
@@ -299,7 +299,6 @@ describe('CompareStrmModal', () => {
           cloudPath="/番剧"
           tasks={[makeTask({ id: 't1', drive_id: 'drv-1', strm_output_dir: '/data/strm' })]}
           onClose={vi.fn()}
-          notify={vi.fn()}
         />
       </ConfirmProvider>
     );

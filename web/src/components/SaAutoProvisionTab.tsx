@@ -10,13 +10,7 @@ import {
 } from './accounts/sa-provision/useSaAutoProvision';
 
 export { CopySaEmailsBox } from './accounts/CopySaEmailsBox';
-export {
-  GCP_REQUIRED_APIS,
-  GcpApiEnableCard,
-  extractDisabledApiFromError,
-  extractGcpProjectFromClientOrError,
-  isGcpApiDisabledError,
-} from './accounts/GcpApiEnableCard';
+export { GcpApiEnableCard } from './accounts/GcpApiEnableCard';
 
 export type { SaAutoProvisionTabProps };
 
@@ -35,18 +29,13 @@ export function SaAutoProvisionTab(props: SaAutoProvisionTabProps) {
         onOpenAddOAuth={props.onOpenAddOAuth}
       />
 
-      <SaSourceConfigPanel
-        ctrl={ctrl}
-        pools={props.pools}
-        onOpenAddOAuth={props.onOpenAddOAuth}
-        notify={props.notify}
-      />
+      <SaSourceConfigPanel ctrl={ctrl} pools={props.pools} onOpenAddOAuth={props.onOpenAddOAuth} />
 
-      <SaAuthExecutionPanel ctrl={ctrl} notify={props.notify} />
+      <SaAuthExecutionPanel ctrl={ctrl} />
 
       <LiveStatus visuallyHidden message={formatSaProvisionReceiptSummary(ctrl.report)} />
 
-      {ctrl.report && <SaProvisionReceipt report={ctrl.report} notify={props.notify} />}
+      {ctrl.report && <SaProvisionReceipt report={ctrl.report} />}
     </div>
   );
 }

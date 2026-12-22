@@ -2,11 +2,12 @@ import { useState } from 'react';
 import { render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import axe from 'axe-core';
-import { describe, expect, it, vi } from 'vitest';
-import type { AppConfig } from '../../types';
+import { describe, expect, it } from 'vitest';
+import type { AppConfig } from '../../types/config';
 import { installFetchRouter, makeConfig } from '../../test/fixtures';
 import { ConfirmProvider } from '../ui/ConfirmDialog';
 import { LoggingPolicySection } from './LoggingPolicySection';
+import { getToasts } from '../../stores/toastStore';
 
 describe('LoggingPolicySection', () => {
   it('updates logging fields with numeric fallbacks and guards log file cleanup with confirmation', async () => {
@@ -14,7 +15,6 @@ describe('LoggingPolicySection', () => {
     const calls = installFetchRouter({
       'POST /api/logs/clear-files': () => ({ removed_files: 4 }),
     });
-    const notify = vi.fn();
     let latest: AppConfig = makeConfig();
 
     function Harness() {
@@ -22,7 +22,7 @@ describe('LoggingPolicySection', () => {
       latest = draft;
       return (
         <ConfirmProvider>
-          <LoggingPolicySection draft={draft} onChange={setDraft} notify={notify} />
+          <LoggingPolicySection draft={draft} onChange={setDraft} />
         </ConfirmProvider>
       );
     }
@@ -78,7 +78,9 @@ describe('LoggingPolicySection', () => {
     await waitFor(() => {
       expect(calls).toHaveLength(1);
     });
-    expect(notify).toHaveBeenCalledWith('info', '已删除 4 个日志文件');
+    expect(getToasts()).toContainEqual(
+      expect.objectContaining({ type: 'info', text: '已删除 4 个日志文件' })
+    );
 
     const axeResults = await axe.run(container, {
       rules: { 'color-contrast': { enabled: false } },

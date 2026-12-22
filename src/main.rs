@@ -819,40 +819,54 @@ fn should_run_self_uploads_prune(
         .unwrap_or(true)
 }
 
-#[allow(clippy::too_many_arguments)]
-fn schedule_sqlite_maintenance(
-    db: &Database,
-    in_flight: &InFlightJobTracker,
-    scheduled_tasks: &mut tokio::task::JoinSet<()>,
-    now: Instant,
-    last_wal_checkpoint: &mut Option<Instant>,
-    last_self_uploads_prune: &mut Option<Instant>,
+#[derive(Clone, Copy)]
+struct SqliteMaintenanceConfig {
     wal_threshold_bytes: u64,
     wal_interval: Duration,
     wal_timeout: Duration,
     self_uploads_prune_interval: Duration,
     self_uploads_ttl_secs: i64,
+}
+
+struct SqliteMaintenanceState {
+    last_wal_checkpoint: Option<Instant>,
+    last_self_uploads_prune: Option<Instant>,
+}
+
+fn schedule_sqlite_maintenance(
+    db: &Database,
+    in_flight: &InFlightJobTracker,
+    scheduled_tasks: &mut tokio::task::JoinSet<()>,
+    now: Instant,
+    state: &mut SqliteMaintenanceState,
+    cfg: &SqliteMaintenanceConfig,
 ) {
     let wal_bytes = db.wal_size_bytes();
     if should_run_wal_maintenance(
         wal_bytes,
-        *last_wal_checkpoint,
+        state.last_wal_checkpoint,
         now,
-        wal_threshold_bytes,
-        wal_interval,
+        cfg.wal_threshold_bytes,
+        cfg.wal_interval,
     ) {
         let db_bg = db.clone();
+        let wal_timeout = cfg.wal_timeout;
         if in_flight.spawn_if_idle_on("sqlite_wal_checkpoint", scheduled_tasks, async move {
             let _ = db_bg
                 .checkpoint_wal_best_effort("scheduled_maintenance", wal_timeout)
                 .await;
         }) {
-            *last_wal_checkpoint = Some(now);
+            state.last_wal_checkpoint = Some(now);
         }
     }
 
-    if should_run_self_uploads_prune(*last_self_uploads_prune, now, self_uploads_prune_interval) {
+    if should_run_self_uploads_prune(
+        state.last_self_uploads_prune,
+        now,
+        cfg.self_uploads_prune_interval,
+    ) {
         let db_bg = db.clone();
+        let self_uploads_ttl_secs = cfg.self_uploads_ttl_secs;
         if in_flight.spawn_if_idle_on("sqlite_self_uploads_prune", scheduled_tasks, async move {
             match db_bg
                 .prune_expired_self_uploads(self_uploads_ttl_secs)
@@ -871,7 +885,7 @@ fn schedule_sqlite_maintenance(
                 }
             }
         }) {
-            *last_self_uploads_prune = Some(now);
+            state.last_self_uploads_prune = Some(now);
         }
     }
 }
@@ -887,8 +901,17 @@ fn spawn_background_schedulers(
         let mut last_drive_fallback: HashMap<String, Instant> = HashMap::new();
         let mut fired_cron_minutes: HashMap<String, String> = HashMap::new();
         let mut last_log_cleanup_minute: Option<String> = None;
-        let mut last_wal_checkpoint: Option<Instant> = Some(Instant::now());
-        let mut last_self_uploads_prune: Option<Instant> = None;
+        let mut sqlite_maintenance = SqliteMaintenanceState {
+            last_wal_checkpoint: Some(Instant::now()),
+            last_self_uploads_prune: None,
+        };
+        let sqlite_maintenance_cfg = SqliteMaintenanceConfig {
+            wal_threshold_bytes: WAL_MAINTENANCE_THRESHOLD_BYTES,
+            wal_interval: WAL_MAINTENANCE_INTERVAL,
+            wal_timeout: WAL_MAINTENANCE_TIMEOUT,
+            self_uploads_prune_interval: SELF_UPLOADS_PRUNE_INTERVAL,
+            self_uploads_ttl_secs: DEFAULT_SELF_UPLOAD_TTL_SECS,
+        };
         let mut last_update_check: Option<Instant> = None;
         let in_flight = InFlightJobTracker::default();
         let mut scheduled_tasks: tokio::task::JoinSet<()> = tokio::task::JoinSet::new();
@@ -1007,13 +1030,8 @@ fn spawn_background_schedulers(
                 &in_flight,
                 &mut scheduled_tasks,
                 now,
-                &mut last_wal_checkpoint,
-                &mut last_self_uploads_prune,
-                WAL_MAINTENANCE_THRESHOLD_BYTES,
-                WAL_MAINTENANCE_INTERVAL,
-                WAL_MAINTENANCE_TIMEOUT,
-                SELF_UPLOADS_PRUNE_INTERVAL,
-                DEFAULT_SELF_UPLOAD_TTL_SECS,
+                &mut sqlite_maintenance,
+                &sqlite_maintenance_cfg,
             );
 
             // Periodic update check and idle-window auto-update (strictly same-channel).

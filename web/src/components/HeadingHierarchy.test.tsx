@@ -20,6 +20,7 @@ import { AlistTargetsTab } from './storage/AlistTargetsTab';
 import { MountChecksTab } from './storage/MountChecksTab';
 import { RcloneTargetsTab } from './storage/RcloneTargetsTab';
 import { TasksListTable } from './tasks/TasksListTable';
+import { TasksListProvider } from './tasks/list/TasksListProvider';
 import { WorkflowListSidebar } from './workflows/WorkflowListSidebar';
 
 function renderViewShell(title: string, children: React.ReactNode) {
@@ -68,13 +69,7 @@ describe('Heading hierarchy across primary views', () => {
   it('exposes sole h1 and visible h2 on AccountPoolTab', async () => {
     const { container } = renderViewShell(
       '账号授权',
-      <AccountPoolTab
-        accounts={[makeAccount()]}
-        pools={[makePool()]}
-        healthList={[]}
-        onRefreshAll={vi.fn().mockResolvedValue(undefined)}
-        notify={vi.fn()}
-      />
+      <AccountPoolTab accounts={[makeAccount()]} pools={[makePool()]} healthList={[]} />
     );
     await expectValidHeadingHierarchy(container, '账号授权', '号池分组');
   });
@@ -131,30 +126,31 @@ describe('Heading hierarchy across primary views', () => {
           onLogout={vi.fn()}
         />
         <main>
-          <TasksListTable
-            tasks={[makeTask()]}
-            filtered={[makeTask()]}
-            drives={[makeDrive()]}
-            pools={[makePool()]}
-            accounts={[makeAccount()]}
-            activeJobs={[]}
-            debounceSeconds={5}
-            kw=""
-            statusFilter="all"
-            driveFilter="all"
-            runningTaskId=""
-            runningLabel=""
-            onKwChange={vi.fn()}
-            onStatusFilterChange={vi.fn()}
-            onDriveFilterChange={vi.fn()}
-            onCreateNew={vi.fn()}
-            onEditTask={vi.fn()}
-            onCloneTask={vi.fn()}
-            onRunTask={vi.fn()}
-            onRefreshAll={vi.fn().mockResolvedValue(undefined)}
-            onTriggerJobPoll={vi.fn()}
-            notify={vi.fn()}
-          />
+          <TasksListProvider
+            value={{
+              tasks: [makeTask()],
+              filtered: [makeTask()],
+              drives: [makeDrive()],
+              pools: [makePool()],
+              accounts: [makeAccount()],
+              activeJobs: [],
+              kw: '',
+              statusFilter: 'all',
+              driveFilter: 'all',
+              runningTaskId: '',
+              runningLabel: '',
+              syncingAll: false,
+              onKwChange: vi.fn(),
+              onStatusFilterChange: vi.fn(),
+              onDriveFilterChange: vi.fn(),
+              onCreateNew: vi.fn(),
+              onEditTask: vi.fn(),
+              onCloneTask: vi.fn(),
+              onRunTask: vi.fn(),
+            }}
+          >
+            <TasksListTable debounceSeconds={5} />
+          </TasksListProvider>
         </main>
       </ConfirmProvider>
     );

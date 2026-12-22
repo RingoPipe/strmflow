@@ -274,10 +274,10 @@ function subscribe(listener: () => void) {
   };
 }
 
-function getSnapshot(): ToastMsg[] {
+export function getToasts(): ToastMsg[] {
   return toastsSnapshot;
 }
 
 export function useToasts(): ToastMsg[] {
-  return useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
+  return useSyncExternalStore(subscribe, getToasts, getToasts);
 }

@@ -103,6 +103,7 @@ async fn test_resumable_offset_query_401_refreshes_token_and_recovers() {
     std::fs::write(&data_path, b"0123456789abcdef").unwrap();
 
     let node = hub
+        .drive()
         .upload_file_resumable_to_url(
             &acc,
             ResumableUploadRequest {
@@ -113,6 +114,7 @@ async fn test_resumable_offset_query_401_refreshes_token_and_recovers() {
                 file_name: "data.bin",
                 source_path: &data_path,
                 chunk_size: 8,
+                control: None,
             },
         )
         .await
@@ -208,6 +210,7 @@ async fn test_resumable_offset_query_403_rate_limit_honors_retry_after_and_coold
     std::fs::write(&data_path, b"0123456789abcdef").unwrap();
 
     let node = hub
+        .drive()
         .upload_file_resumable_to_url(
             &acc,
             ResumableUploadRequest {
@@ -218,6 +221,7 @@ async fn test_resumable_offset_query_403_rate_limit_honors_retry_after_and_coold
                 file_name: "data.bin",
                 source_path: &data_path,
                 chunk_size: 16,
+                control: None,
             },
         )
         .await
@@ -330,6 +334,7 @@ async fn test_resumable_final_chunk_body_disconnect_and_truncated_json_reconcile
     std::fs::write(&data_path, b"0123456789abcdef").unwrap();
 
     let node_dc = hub
+        .drive()
         .upload_file_resumable_to_url(
             &acc,
             ResumableUploadRequest {
@@ -340,6 +345,7 @@ async fn test_resumable_final_chunk_body_disconnect_and_truncated_json_reconcile
                 file_name: "data.bin",
                 source_path: &data_path,
                 chunk_size: 16,
+                control: None,
             },
         )
         .await
@@ -349,6 +355,7 @@ async fn test_resumable_final_chunk_body_disconnect_and_truncated_json_reconcile
     assert_eq!(disconnect_queries.load(Ordering::SeqCst), 1);
 
     let node_tr = hub
+        .drive()
         .upload_file_resumable_to_url(
             &acc,
             ResumableUploadRequest {
@@ -359,6 +366,7 @@ async fn test_resumable_final_chunk_body_disconnect_and_truncated_json_reconcile
                 file_name: "data.bin",
                 source_path: &data_path,
                 chunk_size: 16,
+                control: None,
             },
         )
         .await
@@ -435,6 +443,7 @@ async fn test_resumable_empty_file_body_disconnect_and_truncated_json_retries() 
     std::fs::write(&empty_path, b"").unwrap();
 
     let node = hub
+        .drive()
         .upload_file_resumable_to_url(
             &acc,
             ResumableUploadRequest {
@@ -445,6 +454,7 @@ async fn test_resumable_empty_file_body_disconnect_and_truncated_json_retries() 
                 file_name: "empty.txt",
                 source_path: &empty_path,
                 chunk_size: 16,
+                control: None,
             },
         )
         .await
@@ -522,6 +532,7 @@ async fn test_resumable_truncated_completion_json_exhaustion_classifies_transien
     std::fs::write(&empty_path, b"").unwrap();
 
     let chunk_err = hub
+        .drive()
         .upload_file_resumable_to_url(
             &acc,
             ResumableUploadRequest {
@@ -532,22 +543,24 @@ async fn test_resumable_truncated_completion_json_exhaustion_classifies_transien
                 file_name: "data.bin",
                 source_path: &data_path,
                 chunk_size: 16,
+                control: None,
             },
         )
         .await
         .expect_err("persistent truncated chunk completion JSON should fail after retries");
     let chunk_msg = format!("{:#}", chunk_err);
     assert!(
-        chunk_msg.contains("truncated completion JSON (unexpected EOF)"),
+        chunk_msg.contains("完成响应 JSON 被截断（意外到达末尾）"),
         "unexpected chunk error: {}",
         chunk_msg
     );
     assert_eq!(
-        GoogleDriveHub::classify_error_for_op(&chunk_msg, true),
+        crate::gdrive::classify_error_for_op(&chunk_msg, true),
         PoolErrorKind::Transient
     );
 
     let empty_err = hub
+        .drive()
         .upload_file_resumable_to_url(
             &acc,
             ResumableUploadRequest {
@@ -558,18 +571,19 @@ async fn test_resumable_truncated_completion_json_exhaustion_classifies_transien
                 file_name: "empty.txt",
                 source_path: &empty_path,
                 chunk_size: 16,
+                control: None,
             },
         )
         .await
         .expect_err("persistent truncated empty-file completion JSON should fail after retries");
     let empty_msg = format!("{:#}", empty_err);
     assert!(
-        empty_msg.contains("truncated completion JSON (unexpected EOF)"),
+        empty_msg.contains("完成响应 JSON 被截断（意外到达末尾）"),
         "unexpected empty-file error: {}",
         empty_msg
     );
     assert_eq!(
-        GoogleDriveHub::classify_error_for_op(&empty_msg, true),
+        crate::gdrive::classify_error_for_op(&empty_msg, true),
         PoolErrorKind::Transient
     );
 }

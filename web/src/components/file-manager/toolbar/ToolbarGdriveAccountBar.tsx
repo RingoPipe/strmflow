@@ -1,5 +1,5 @@
 import { useId, useState } from 'react';
-import type { FmListResp, FmStorageMedium } from '../../../types';
+import type { FmListResp, FmStorageMedium } from '../../../types/filemanager';
 import { CollapsiblePanel, DisclosureChevron } from '../../ui/CollapsiblePanel';
 import { RingGauge } from '../../ui/RingGauge';
 import { resolveGdriveAccountSummary } from './toolbarHelpers';

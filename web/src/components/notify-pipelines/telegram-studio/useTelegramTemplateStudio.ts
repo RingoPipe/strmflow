@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { integrationsApi, type TelegramTemplateDiagnostic } from '../../../api/integrations';
 import { useMediaQuery } from '../../../hooks/useMediaQuery';
-import type { TelegramInlineButtonTemplate } from '../../../types';
+import { notify } from '../../../stores/toastStore';
+import type { TelegramInlineButtonTemplate } from '../../../types/config';
 import type { TelegramPosterStyle } from '../TelegramRichPreview';
 import {
   TELEGRAM_EVENT_SCENARIOS,
@@ -49,7 +50,6 @@ export function useTelegramTemplateStudio(params: UseTelegramTemplateStudioParam
     onApply,
     onSaveAsTemplate,
     onClose,
-    notify,
   } = params;
   const preset = telegramConfig.template_preset || 'compact';
   const eventMeta =
@@ -248,9 +248,9 @@ export function useTelegramTemplateStudio(params: UseTelegramTemplateStudioParam
       setRichDraft(res.rich_html);
       setActiveTab('rich');
       setLastCodeTab('rich');
-      notify?.('success', '已按普通模板重新转译为 Rich Message HTML');
+      notify('success', '已按普通模板重新转译为 Rich Message HTML');
     } catch (e) {
-      notify?.('error', e instanceof Error ? e.message : '转译失败');
+      notify('error', e instanceof Error ? e.message : '转译失败');
     } finally {
       setTranspiling(false);
     }
@@ -275,9 +275,9 @@ export function useTelegramTemplateStudio(params: UseTelegramTemplateStudioParam
           defaultButtons,
         }),
       });
-      notify?.('success', res.message);
+      notify('success', res.message);
     } catch (e) {
-      notify?.('error', e instanceof Error ? e.message : '发送测试消息失败');
+      notify('error', e instanceof Error ? e.message : '发送测试消息失败');
     } finally {
       setTestingScenario('');
     }
@@ -295,12 +295,12 @@ export function useTelegramTemplateStudio(params: UseTelegramTemplateStudioParam
   const handleResetCurrent = () => {
     if (activeTab === 'buttons') {
       setButtonsDraft(cloneInlineButtonRows(defaultButtons));
-      notify?.('info', '已恢复底部按钮默认配置');
+      notify('info', '已恢复底部按钮默认配置');
       return;
     }
     if (activeTab === 'rich') setRichDraft(defaultRich);
     else setStdDraft(defaultStd);
-    notify?.('info', `已恢复「${activeTab === 'rich' ? 'Rich Message' : '普通模板'}」预设默认`);
+    notify('info', `已恢复「${activeTab === 'rich' ? 'Rich Message' : '普通模板'}」预设默认`);
   };
 
   const effectiveEditingTemplate = detachedNew ? null : editingTemplate;
@@ -312,13 +312,13 @@ export function useTelegramTemplateStudio(params: UseTelegramTemplateStudioParam
     setButtonsDraft(cloneInlineButtonRows(defaultButtons));
     setTemplateName(`${eventMeta.label} · 自定义模板`);
     setShowSaveAsBar(true);
-    notify?.('info', '已切换为空白模板骨架，可自由编写并另存为我的模板');
+    notify('info', '已切换为空白模板骨架，可自由编写并另存为我的模板');
   };
 
   const rejectInvalidDraft = (switchTab: boolean): boolean => {
     if (!validation || validation.valid) return false;
     const total = validation.standard_errors.length + validation.rich_errors.length;
-    notify?.('error', `当前模板存在 ${total} 处语法错误，请修正后再保存`);
+    notify('error', `当前模板存在 ${total} 处语法错误，请修正后再保存`);
     if (switchTab) {
       if (validation.rich_errors.length > 0 && activeTab !== 'rich') handleSelectTab('rich');
       else if (validation.standard_errors.length > 0 && activeTab !== 'standard') {

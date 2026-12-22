@@ -1,10 +1,12 @@
 import { useState } from 'react';
-import type { AlistTarget, AppConfig, CloudStatusRule, RcloneTarget, SyncTask } from '../../types';
+import type { AlistTarget, AppConfig, CloudStatusRule, RcloneTarget } from '../../types/config';
+import type { SyncTask } from '../../types/tasks';
 import { integrationsApi } from '../../api/integrations';
 import { useConfigArrayModal } from '../../hooks/useConfigArrayModal';
 import { useConfigDraft } from '../../hooks/useConfigDraft';
 import { useUnsavedChangesGuard } from '../../hooks/useUnsavedChangesGuard';
-import { useConfirm } from '../ui/ConfirmDialog';
+import { notify } from '../../stores/toastStore';
+import { useConfirm } from '../ui/confirmContext';
 import { getErrorMessage } from '../../utils/error';
 import { runMutation } from '../../utils/runMutation';
 import {
@@ -13,7 +15,6 @@ import {
   createDefaultRcloneTarget,
   removeItemAt,
   toggleItemEnabledAt,
-  type StorageNotify,
   type StorageTabKey,
 } from './storageHelpers';
 
@@ -21,10 +22,9 @@ interface UseStoragePanelArgs {
   config: AppConfig;
   tasks?: SyncTask[];
   onSaveConfig: (next: AppConfig) => Promise<void>;
-  notify: StorageNotify;
 }
 
-export function useStoragePanel({ config, tasks = [], onSaveConfig, notify }: UseStoragePanelArgs) {
+export function useStoragePanel({ config, tasks = [], onSaveConfig }: UseStoragePanelArgs) {
   const [tab, setTab] = useState<StorageTabKey>('rclone');
   const confirmDialog = useConfirm();
 

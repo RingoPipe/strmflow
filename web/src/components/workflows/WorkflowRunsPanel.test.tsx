@@ -2,7 +2,7 @@ import { render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import axe from 'axe-core';
 import { describe, expect, it, vi } from 'vitest';
-import type { WorkflowRunRecord } from '../../types';
+import type { WorkflowRunRecord } from '../../types/workflows';
 import { WorkflowRunsPanel } from './WorkflowRunsPanel';
 
 const SAMPLE_RUNS: WorkflowRunRecord[] = [

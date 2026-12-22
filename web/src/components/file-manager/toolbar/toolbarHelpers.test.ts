@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import type { FmListResp } from '../../../types';
+import type { FmListResp } from '../../../types/filemanager';
 import { makeMedium } from '../../../test/fixtures';
 import {
   KIND_FILTER_OPTIONS,

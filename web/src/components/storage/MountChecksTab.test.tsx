@@ -2,7 +2,7 @@ import { render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import axe from 'axe-core';
 import { describe, expect, it, vi } from 'vitest';
-import type { CloudStatusRule } from '../../types';
+import type { CloudStatusRule } from '../../types/config';
 import { MountChecksTab } from './MountChecksTab';
 
 function makeCheck(overrides: Partial<CloudStatusRule> = {}): CloudStatusRule {

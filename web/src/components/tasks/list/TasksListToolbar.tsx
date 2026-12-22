@@ -1,39 +1,26 @@
-import type { DriveRecord, SyncTask } from '../../../types';
 import { FilterSelect, SearchField } from '../../ui/FormControls';
 import { LiveStatus } from '../../ui/Status';
 import { ToggleButton, ToggleButtonGroup } from '../../ui/ToggleButtonGroup';
 import { selectInlineCls } from '../../ui/styles';
 import { buildStatusFilterOptions } from './tasksListHelpers';
-import type { TaskStatusFilter } from './tasksListTypes';
+import { useTasksListContext } from './tasksListContext';
 
-export function TasksListToolbar({
-  tasks,
-  filteredCount,
-  drives,
-  kw,
-  statusFilter,
-  driveFilter,
-  onKwChange,
-  onStatusFilterChange,
-  onDriveFilterChange,
-}: {
-  tasks: SyncTask[];
-  filteredCount?: number;
-  drives: DriveRecord[];
-  kw: string;
-  statusFilter: TaskStatusFilter;
-  driveFilter: string;
-  onKwChange: (value: string) => void;
-  onStatusFilterChange: (value: TaskStatusFilter) => void;
-  onDriveFilterChange: (value: string) => void;
-}) {
+export function TasksListToolbar() {
+  const {
+    tasks,
+    filtered,
+    drives,
+    kw,
+    statusFilter,
+    driveFilter,
+    onKwChange,
+    onStatusFilterChange,
+    onDriveFilterChange,
+  } = useTasksListContext();
+  const filteredCount = filtered.length;
   const statusOptions = buildStatusFilterOptions(tasks);
   const statusMessage =
-    filteredCount === undefined
-      ? ''
-      : filteredCount === 0
-        ? '暂无匹配的同步任务'
-        : `当前显示 ${filteredCount} 个同步任务`;
+    filteredCount === 0 ? '暂无匹配的同步任务' : `当前显示 ${filteredCount} 个同步任务`;
 
   return (
     <div className="relative flex flex-col sm:flex-row sm:flex-wrap sm:items-center justify-between gap-2.5">

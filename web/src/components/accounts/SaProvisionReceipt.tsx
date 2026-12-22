@@ -1,16 +1,10 @@
 import { CheckCircle2, XCircle } from 'lucide-react';
-import type { SaProvisionRunReport } from '../../types';
+import type { SaProvisionRunReport } from '../../types/accounts';
 import { AlertBanner } from '../ui/AlertBanner';
 import { Panel } from '../ui/Layout';
 import { CopySaEmailsBox } from './CopySaEmailsBox';
 
-export function SaProvisionReceipt({
-  report,
-  notify,
-}: {
-  report: SaProvisionRunReport;
-  notify: (type: 'success' | 'error' | 'info', msg: string) => void;
-}) {
+export function SaProvisionReceipt({ report }: { report: SaProvisionRunReport }) {
   return (
     <Panel
       title={
@@ -62,7 +56,6 @@ export function SaProvisionReceipt({
             <CopySaEmailsBox
               emails={report.target_sa_emails}
               groupEmail={report.group_email || undefined}
-              notify={notify}
             />
           </div>
         )}

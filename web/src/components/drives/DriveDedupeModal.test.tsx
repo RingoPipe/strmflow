@@ -2,15 +2,9 @@ import { useState } from 'react';
 import { render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { describe, expect, it, vi } from 'vitest';
-import type {
-  AccountDriveRole,
-  AccountPool,
-  ActiveJob,
-  DriveDedupeOptions,
-  DriveDedupeReport,
-  DriveRecord,
-  GoogleAccount,
-} from '../../types';
+import type { AccountDriveRole, AccountPool, GoogleAccount } from '../../types/accounts';
+import type { ActiveJob } from '../../types/common';
+import type { DriveDedupeOptions, DriveDedupeReport, DriveRecord } from '../../types/drives';
 import { makeAccount, makeDrive, makePool } from '../../test/fixtures';
 import { DEFAULT_DEDUPE_OPTS } from './driveHelpers';
 import * as dedupeWriteAccess from './dedupeWriteAccess';

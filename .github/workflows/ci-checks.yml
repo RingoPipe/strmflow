@@ -3,11 +3,11 @@ name: CI Checks
 on:
   workflow_call:
     inputs:
-      run_windows:
-        description: Whether to run Windows Rust checks
-        type: boolean
+      windows_mode:
+        description: Windows Rust check mode (none, clippy, or full)
+        type: string
         required: false
-        default: true
+        default: full
       run_macos:
         description: Whether to run macOS Rust checks
         type: boolean
@@ -340,12 +340,25 @@ jobs:
 
   rust-check-windows:
     name: rust-check-windows
-    if: ${{ inputs.run_windows }}
+    if: ${{ inputs.windows_mode != 'none' }}
     runs-on: windows-latest
     timeout-minutes: 45
     env:
       CARGO_TERM_COLOR: always
     steps:
+      - name: Validate windows_mode input
+        shell: bash
+        env:
+          WINDOWS_MODE: ${{ inputs.windows_mode }}
+        run: |
+          case "$WINDOWS_MODE" in
+            clippy|full) ;;
+            *)
+              echo "Invalid windows_mode: '$WINDOWS_MODE' (expected 'none', 'clippy', or 'full')" >&2
+              exit 1
+              ;;
+          esac
+
       - name: Checkout repository
         uses: actions/checkout@v7
 
@@ -363,7 +376,12 @@ jobs:
         run: cargo clippy --all-targets --locked -- -D warnings
 
       - name: Run Rust tests
+        if: ${{ inputs.windows_mode == 'full' }}
         run: cargo test --locked
+
+      - name: Build Rust binary
+        if: ${{ inputs.windows_mode == 'full' }}
+        run: cargo build --locked
 
   rust-check-macos:
     name: rust-check-macos

@@ -1,7 +1,7 @@
 import { render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { describe, expect, it, vi } from 'vitest';
-import type { SaCleanupReport, SaProvisionRunReport } from '../../../types';
+import type { SaCleanupReport, SaProvisionRunReport } from '../../../types/accounts';
 import { ConfirmProvider } from '../../ui/ConfirmDialog';
 import {
   installFetchRouter,
@@ -11,6 +11,8 @@ import {
   makePool,
 } from '../../../test/fixtures';
 import { PoolAuthAndCleanupModal } from './PoolAuthAndCleanupModal';
+import * as appDomainsStore from '../../../stores/appDomainsStore';
+import { getToasts } from '../../../stores/toastStore';
 
 function makeProvisionReport(overrides: Partial<SaProvisionRunReport> = {}): SaProvisionRunReport {
   return {
@@ -90,8 +92,9 @@ function renderModal(
   });
 
   const onClose = vi.fn();
-  const onRefreshAll = vi.fn().mockResolvedValue(undefined);
-  const notify = vi.fn();
+  const onRefreshAll = vi
+    .spyOn(appDomainsStore, 'refreshAccountsDomain')
+    .mockResolvedValue(undefined);
 
   const view = render(
     <ConfirmProvider>
@@ -100,14 +103,12 @@ function renderModal(
         accounts={[driveAdmin]}
         drives={[drive]}
         onClose={onClose}
-        onRefreshAll={onRefreshAll}
-        notify={notify}
         {...overrides}
       />
     </ConfirmProvider>
   );
 
-  return { ...view, pool, onClose, onRefreshAll, notify };
+  return { ...view, pool, onClose, onRefreshAll };
 }
 
 describe('PoolAuthAndCleanupModal', () => {
@@ -116,7 +117,7 @@ describe('PoolAuthAndCleanupModal', () => {
     const calls = installFetchRouter({});
 
     // Without org-group capable account -> defaults to direct_sa; no drives -> validation error
-    const { notify, unmount } = renderModal({ drives: [] });
+    const { unmount } = renderModal({ drives: [] });
     expect(screen.getByRole('dialog')).toHaveAttribute('aria-modal', 'true');
     expect(
       screen.getByRole('heading', { name: '号池授权与清理 · 4K 影库并发池' })
@@ -127,16 +128,17 @@ describe('PoolAuthAndCleanupModal', () => {
     );
 
     await user.click(screen.getByRole('button', { name: '执行授权' }));
-    expect(notify).toHaveBeenCalledWith('error', '请至少勾选 1 个目标共享盘');
+    expect(getToasts()).toContainEqual(
+      expect.objectContaining({ type: 'error', text: '请至少勾选 1 个目标共享盘' })
+    );
     expect(calls).toHaveLength(0);
     unmount();
 
     // No drive admin -> validation error
-    const { notify: notifyNoAdmin, unmount: unmount2 } = renderModal({ accounts: [] });
+    const { unmount: unmount2 } = renderModal({ accounts: [] });
     await user.click(screen.getByRole('button', { name: '执行授权' }));
-    expect(notifyNoAdmin).toHaveBeenCalledWith(
-      'error',
-      '直加 SA 模式请选择共享盘管理员 OAuth 账号'
+    expect(getToasts()).toContainEqual(
+      expect.objectContaining({ type: 'error', text: '直加 SA 模式请选择共享盘管理员 OAuth 账号' })
     );
     unmount2();
 
@@ -148,11 +150,13 @@ describe('PoolAuthAndCleanupModal', () => {
       auth_type: 'oauth',
       oauth_scopes: 'https://www.googleapis.com/auth/admin.directory.group',
     });
-    const { notify: notifyOrg } = renderModal({ accounts: [orgAdmin] });
+    renderModal({ accounts: [orgAdmin] });
     await user.click(screen.getByRole('button', { name: '执行授权' }));
-    expect(notifyOrg).toHaveBeenCalledWith(
-      'error',
-      '域名组织群组模式请选择域名群组管理员并填写群组邮箱'
+    expect(getToasts()).toContainEqual(
+      expect.objectContaining({
+        type: 'error',
+        text: '域名组织群组模式请选择域名群组管理员并填写群组邮箱',
+      })
     );
     expect(calls).toHaveLength(0);
   });
@@ -172,7 +176,7 @@ describe('PoolAuthAndCleanupModal', () => {
         });
       },
     });
-    const { notify, onRefreshAll } = renderModal();
+    const { onRefreshAll } = renderModal();
 
     // Run direct_sa grant -> success
     await user.click(screen.getByRole('button', { name: '执行授权' }));
@@ -193,7 +197,9 @@ describe('PoolAuthAndCleanupModal', () => {
         grant_group_to_drives: true,
       },
     });
-    expect(notify).toHaveBeenCalledWith('success', '号池授权操作完成，并已自动刷新权限缓存');
+    expect(getToasts()).toContainEqual(
+      expect.objectContaining({ type: 'success', text: '号池授权操作完成，并已自动刷新权限缓存' })
+    );
     expect(onRefreshAll).toHaveBeenCalledTimes(1);
     expect(
       screen.getByText(/执行结果：群组 \+0 · 网盘权限 \+2 \/ 更新 1 \/ 跳过 0 · 错误 0/)
@@ -208,14 +214,18 @@ describe('PoolAuthAndCleanupModal', () => {
     await waitFor(() => {
       expect(calls).toHaveLength(2);
     });
-    expect(notify).toHaveBeenCalledWith('info', '操作结束，含 1 条告警或错误');
+    expect(getToasts()).toContainEqual(
+      expect.objectContaining({ type: 'info', text: '操作结束，含 1 条告警或错误' })
+    );
     expect(screen.getByRole('button', { name: /复制全部 \(2\)/ })).toBeInTheDocument();
 
     // API error
     modeResponse = 'error';
     await user.click(screen.getByRole('button', { name: '执行授权' }));
     await waitFor(() => {
-      expect(notify).toHaveBeenCalledWith('error', expect.stringContaining('quota exceeded'));
+      expect(getToasts()).toContainEqual(
+        expect.objectContaining({ type: 'error', text: expect.stringContaining('quota exceeded') })
+      );
     });
   });
 
@@ -234,7 +244,7 @@ describe('PoolAuthAndCleanupModal', () => {
         });
       },
     });
-    const { notify, onRefreshAll, onClose } = renderModal({ initialTab: 'grant' });
+    const { onRefreshAll, onClose } = renderModal({ initialTab: 'grant' });
 
     await user.click(screen.getByRole('tab', { name: /安全清理/ }));
     expect(screen.getByRole('tab', { name: /安全清理/ })).toHaveAttribute('aria-selected', 'true');
@@ -245,9 +255,11 @@ describe('PoolAuthAndCleanupModal', () => {
     // Step 1: Dry-Run preview
     await user.click(screen.getByRole('button', { name: /演练预览 \(Dry-Run\)/ }));
     await waitFor(() => {
-      expect(notify).toHaveBeenCalledWith(
-        'info',
-        'Dry-Run 预览完成：共匹配 3 项待清理（尚未改动任何数据）'
+      expect(getToasts()).toContainEqual(
+        expect.objectContaining({
+          type: 'info',
+          text: 'Dry-Run 预览完成：共匹配 3 项待清理（尚未改动任何数据）',
+        })
       );
     });
     expect(screen.getByRole('button', { name: /确认执行清理 \(3\)/ })).toBeEnabled();
@@ -262,7 +274,9 @@ describe('PoolAuthAndCleanupModal', () => {
     });
     expect(calls.filter((c) => c.url === '/api/sa-provision/cleanup')).toHaveLength(2);
     expect(onRefreshAll).toHaveBeenCalledTimes(1);
-    expect(notify).toHaveBeenCalledWith('success', '清理完成：共执行 3 / 3 项');
+    expect(getToasts()).toContainEqual(
+      expect.objectContaining({ type: 'success', text: '清理完成：共执行 3 / 3 项' })
+    );
   });
 
   it('blocks closing while grant request is in flight and closes normally when idle', async () => {

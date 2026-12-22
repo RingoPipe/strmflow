@@ -1,5 +1,5 @@
 import { ExternalLink, Film, ShieldCheck, Trash2 } from 'lucide-react';
-import type { MediaActivityRecord } from '../../types';
+import type { MediaActivityRecord } from '../../types/dashboard';
 import { formatCompactTime } from '../../utils/format';
 import { LiveStatus, SkeletonListRows } from '../ui/Status';
 import { MetaTag, StatusDotLabel } from '../ui/PrecisionPrimitives';

@@ -1,56 +1,39 @@
 import React, { useCallback } from 'react';
 import { Check, X } from 'lucide-react';
-import type { WorkflowNode, WorkflowNodeRun } from '../../../types';
+import type { WorkflowNode, WorkflowNodeRun } from '../../../types/workflows';
 import { getOutputPortOffset, summarizeNodeConfig } from '../../../utils/workflowHelpers';
 import { NODE_H, NODE_W, getNodeMeta, isTriggerNode } from './nodeCatalog';
-import type { WiringState } from './useCanvasViewport';
+import { useWorkflowCanvasContext, type ActiveWire } from './workflowCanvasContext';
 
-export interface ActiveWire {
-  sourceId: string;
-  sourcePort: string;
-}
+export type { ActiveWire };
 
 export const CanvasNodeCard = React.memo(function CanvasNodeCard({
   node,
   isSelected,
   run,
-  driveNameById,
-  taskNameById,
-  pendingConnection,
-  activeWire,
-  suppressNextPortClickRef,
-  nodeRef,
-  onSelectNode,
-  onSelectEdge,
-  onStartDrag,
-  onMoveNode,
-  onDeleteNode,
-  onStartWiring,
-  onClearWiring,
-  onTogglePendingConnection,
-  onCompleteConnection,
-  announce,
 }: {
   node: WorkflowNode;
   isSelected: boolean;
   run?: WorkflowNodeRun;
-  driveNameById: Record<string, string>;
-  taskNameById: Record<string, string>;
-  pendingConnection: { sourceId: string; sourcePort: string } | null;
-  activeWire: ActiveWire | null;
-  suppressNextPortClickRef: React.MutableRefObject<boolean>;
-  nodeRef: (id: string, el: HTMLElement | null) => void;
-  onSelectNode: (id: string | null) => void;
-  onSelectEdge: (id: string | null) => void;
-  onStartDrag: (node: WorkflowNode, clientX: number, clientY: number) => void;
-  onMoveNode: (id: string, x: number, y: number) => void;
-  onDeleteNode: (id: string) => void;
-  onStartWiring: (state: WiringState) => void;
-  onClearWiring: () => void;
-  onTogglePendingConnection: (sourceNode: WorkflowNode, sourcePort: string) => void;
-  onCompleteConnection: (sourceId: string, sourcePort: string, targetNode: WorkflowNode) => boolean;
-  announce: (msg: string) => void;
 }) {
+  const {
+    driveNameById,
+    taskNameById,
+    pendingConnection,
+    activeWire,
+    suppressNextPortClickRef,
+    nodeRef,
+    onSelectNode,
+    onSelectEdge,
+    onStartDrag,
+    onMoveNode,
+    onDeleteNode,
+    onStartWiring,
+    onClearWiring,
+    onTogglePendingConnection,
+    onCompleteConnection,
+    announce,
+  } = useWorkflowCanvasContext();
   const setCardRef = useCallback(
     (el: HTMLElement | null) => {
       nodeRef(node.id, el);

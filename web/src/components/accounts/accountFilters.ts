@@ -1,4 +1,5 @@
-import type { DriveRecord, GoogleAccount } from '../../types';
+import type { GoogleAccount } from '../../types/accounts';
+import type { DriveRecord } from '../../types/drives';
 
 export function isOAuthAccount(acc: GoogleAccount): boolean {
   return (acc.auth_type || 'oauth') === 'oauth';

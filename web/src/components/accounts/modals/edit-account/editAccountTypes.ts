@@ -1,10 +1,10 @@
 import type {
   AccountDriveRole,
   AccountDriveRoleUpdateItem,
-  DriveRecord,
   GoogleAccount,
   GoogleAuthType,
-} from '../../../../types';
+} from '../../../../types/accounts';
+import type { DriveRecord } from '../../../../types/drives';
 import type { DriveScopeChoice } from '../../oauthScopeHelpers';
 
 export type EditAccountBusyAction =
@@ -63,6 +63,4 @@ export interface EditAccountModalProps {
   onReauthSessionChange?: (session: EditReauthSessionState) => void;
   onClearReauthSession?: () => void;
   onClose: () => void;
-  onRefreshAll: () => Promise<void>;
-  notify: (type: 'success' | 'error' | 'info', msg: string) => void;
 }

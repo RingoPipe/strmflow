@@ -768,6 +768,9 @@ fn is_outbound_policy_error(err: &reqwest::Error) -> bool {
         if msg.contains("Outbound request blocked")
             || msg.contains("Outbound URL")
             || msg.contains("Proxy URL")
+            || msg.contains("出站请求已拦截")
+            || msg.contains("出站 URL")
+            || msg.contains("代理 URL")
         {
             return true;
         }

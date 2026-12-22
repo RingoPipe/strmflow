@@ -1,4 +1,4 @@
-import type { SyncTask, TaskFolderMapping } from '../../../types';
+import type { SyncTask, TaskFolderMapping } from '../../../types/tasks';
 import { FormattedPath, MetaTag } from '../../ui/PrecisionPrimitives';
 import { PathDisplay } from '../../ui/PathDisplay';
 import { tableTdCls } from '../../ui/styles';

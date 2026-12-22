@@ -1,10 +1,11 @@
 import type React from 'react';
 import { act, renderHook } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
-import type { FmEntry, FmListResp, FmStorageMedium } from '../../../types';
+import type { FmEntry, FmListResp, FmStorageMedium } from '../../../types/filemanager';
 import { makeFmEntry, makeMedium } from '../../../test/fixtures';
 import type { FmDragPayload } from '../fileManagerTypes';
 import { useDragDropController, type UseDragDropControllerParams } from './useDragDropController';
+import { getToasts } from '../../../stores/toastStore';
 
 const localMedium = makeMedium({
   id: 'local:/data/strm',
@@ -79,7 +80,6 @@ function createDragEvent(
 
 function setupDragDrop(overrides: Partial<UseDragDropControllerParams> = {}) {
   const onActivatePane = vi.fn();
-  const notify = vi.fn();
   const setSelectedIds = vi.fn();
   const anchorIdxRef = { current: null as number | null };
   const onDragPayloadChange = vi.fn();
@@ -88,7 +88,6 @@ function setupDragDrop(overrides: Partial<UseDragDropControllerParams> = {}) {
   const initialProps: UseDragDropControllerParams = {
     paneId: 'left',
     onActivatePane,
-    notify,
     activeMedium: localMedium,
     listing: localListing,
     readOnly: false,
@@ -111,7 +110,6 @@ function setupDragDrop(overrides: Partial<UseDragDropControllerParams> = {}) {
     ...hook,
     initialProps,
     onActivatePane,
-    notify,
     setSelectedIds,
     anchorIdxRef,
     onDragPayloadChange,
@@ -328,8 +326,10 @@ describe('useDragDropController', () => {
       items: [{ id: fileEntry.id, name: 'Dune.mkv', path: fileEntry.path, is_dir: false }],
     };
 
-    const { result, rerender, initialProps, executeTransfer, notify, onDragPayloadChange } =
-      setupDragDrop({ activeMedium: gdriveMedium as FmStorageMedium, dragPayload: payload });
+    const { result, rerender, initialProps, executeTransfer, onDragPayloadChange } = setupDragDrop({
+      activeMedium: gdriveMedium as FmStorageMedium,
+      dragPayload: payload,
+    });
 
     // Valid cross-store drop executes copy
     const dropEv = createDragEvent();
@@ -351,7 +351,9 @@ describe('useDragDropController', () => {
     act(() => {
       result.current.handleDropOnTarget(createDragEvent(), '/Archive', 'gd-folder-1');
     });
-    expect(notify).toHaveBeenCalledWith('error', '目标网盘为只读，无法投放');
+    expect(getToasts()).toContainEqual(
+      expect.objectContaining({ type: 'error', text: '目标网盘为只读，无法投放' })
+    );
     expect(executeTransfer).not.toHaveBeenCalled();
 
     // handleRowDragEnd clears drag payload and highlight

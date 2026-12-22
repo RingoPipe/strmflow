@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { makeDrive, makeTask } from '../../test/fixtures';
-import type { WorkflowEdge, WorkflowNode } from '../../types';
+import type { WorkflowEdge, WorkflowNode } from '../../types/workflows';
 import { WORKFLOW_NODE_CATALOG, isTriggerNode } from './canvas/nodeCatalog';
 import { buildStarterTemplate, uid, type StarterTemplateKey } from './starterTemplates';
 

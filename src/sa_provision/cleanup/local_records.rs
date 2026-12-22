@@ -7,6 +7,11 @@ use crate::sa_provision::SaProvisionService;
 use anyhow::Result;
 use std::collections::HashSet;
 
+struct LocalCleanupSnapshot<'a> {
+    all_pools: &'a [AccountPool],
+    all_drives: &'a [DriveRecord],
+}
+
 impl SaProvisionService {
     pub(super) async fn cleanup_stage_4_local_records(
         &self,
@@ -23,14 +28,16 @@ impl SaProvisionService {
             .await?;
         let target_pid = req.pool_id.trim();
 
+        let snapshot = LocalCleanupSnapshot {
+            all_pools: &all_pools,
+            all_drives: &all_drives,
+        };
         let (retained_blocked, local_delete_failed) = if req.delete_local_sas {
             self.cleanup_local_sa_accounts(
-                target_pid,
-                req.dry_run,
+                req,
                 is_individual_sa_mode,
                 target_sa_accounts,
-                &all_pools,
-                &all_drives,
+                &snapshot,
                 failure_tracker,
                 report,
             )
@@ -117,24 +124,25 @@ impl SaProvisionService {
         Ok(())
     }
 
-    #[allow(clippy::too_many_arguments)]
     async fn cleanup_local_sa_accounts(
         &self,
-        target_pid: &str,
-        dry_run: bool,
+        req: &SaCleanupReq,
         is_individual_sa_mode: bool,
         target_sa_accounts: &[GoogleAccount],
-        all_pools: &[AccountPool],
-        all_drives: &[DriveRecord],
+        snapshot: &LocalCleanupSnapshot<'_>,
         failure_tracker: &CleanupFailureTracker,
         report: &mut SaCleanupReport,
     ) -> (usize, bool) {
-        let other_pool_members: HashSet<String> = all_pools
+        let target_pid = req.pool_id.trim();
+        let dry_run = req.dry_run;
+        let other_pool_members: HashSet<String> = snapshot
+            .all_pools
             .iter()
             .filter(|p| p.id != target_pid)
             .flat_map(|p| p.account_ids.iter().cloned())
             .collect();
-        let primary_drive_accounts: HashSet<String> = all_drives
+        let primary_drive_accounts: HashSet<String> = snapshot
+            .all_drives
             .iter()
             .flat_map(|d| {
                 let mut ids = vec![d.account_id.clone()];
@@ -190,6 +198,7 @@ impl SaProvisionService {
                         if let Some(acc) = target.account.as_ref() {
                             if let Err(err) = self
                                 .gdrive
+                                .drive()
                                 .stop_watch_channel_interactive(
                                     acc,
                                     &target.watch.channel_id,

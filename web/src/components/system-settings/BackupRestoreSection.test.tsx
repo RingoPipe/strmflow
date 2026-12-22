@@ -4,6 +4,7 @@ import axe from 'axe-core';
 import { describe, expect, it, vi } from 'vitest';
 import { makeConfig } from '../../test/fixtures';
 import { TooltipProvider } from '../ui/Tooltip';
+import { getToasts } from '../../stores/toastStore';
 import { BackupRestoreSection } from './BackupRestoreSection';
 
 describe('BackupRestoreSection', () => {
@@ -11,7 +12,6 @@ describe('BackupRestoreSection', () => {
     const user = userEvent.setup();
     const draft = makeConfig();
     const onRestoreConfig = vi.fn(async () => {});
-    const notify = vi.fn();
 
     const origCreate = URL.createObjectURL;
     const origRevoke = URL.revokeObjectURL;
@@ -38,7 +38,7 @@ describe('BackupRestoreSection', () => {
     try {
       const { container } = render(
         <TooltipProvider>
-          <BackupRestoreSection draft={draft} onRestoreConfig={onRestoreConfig} notify={notify} />
+          <BackupRestoreSection draft={draft} onRestoreConfig={onRestoreConfig} />
         </TooltipProvider>
       );
 
@@ -80,18 +80,13 @@ describe('BackupRestoreSection', () => {
   it('restores valid JSON backup, reports malformed JSON, and surfaces restore errors', async () => {
     const user = userEvent.setup();
     const onRestoreConfig = vi.fn(async () => {});
-    const notify = vi.fn();
     const validPayload = makeConfig({
       server: { ...makeConfig().server, public_url: 'https://restored.example.com' },
     });
 
     render(
       <TooltipProvider>
-        <BackupRestoreSection
-          draft={makeConfig()}
-          onRestoreConfig={onRestoreConfig}
-          notify={notify}
-        />
+        <BackupRestoreSection draft={makeConfig()} onRestoreConfig={onRestoreConfig} />
       </TooltipProvider>
     );
 
@@ -105,13 +100,17 @@ describe('BackupRestoreSection', () => {
     await waitFor(() => {
       expect(onRestoreConfig).toHaveBeenCalledWith(validPayload);
     });
-    expect(notify).toHaveBeenCalledWith('success', '配置已恢复');
+    expect(getToasts()).toContainEqual(
+      expect.objectContaining({ type: 'success', text: '配置已恢复' })
+    );
 
     // Malformed JSON upload
     const badFile = new File(['{broken'], 'bad.json', { type: 'application/json' });
     await user.upload(fileInput, badFile);
     await waitFor(() => {
-      expect(notify).toHaveBeenCalledWith('error', expect.any(String));
+      expect(getToasts()).toContainEqual(
+        expect.objectContaining({ type: 'error', text: expect.any(String) })
+      );
     });
     expect(onRestoreConfig).toHaveBeenCalledTimes(1);
 
@@ -122,7 +121,9 @@ describe('BackupRestoreSection', () => {
     });
     await user.upload(fileInput, validFile2);
     await waitFor(() => {
-      expect(notify).toHaveBeenCalledWith('error', '校验失败');
+      expect(getToasts()).toContainEqual(
+        expect.objectContaining({ type: 'error', text: '校验失败' })
+      );
     });
   });
 });

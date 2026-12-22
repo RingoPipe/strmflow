@@ -3,9 +3,9 @@ import { render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import axe from 'axe-core';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { ModuleTabKey } from '../../types';
-import { notify } from '../../stores/toastStore';
-import { makeAccount, makeConfig, makeDrive, makePool, makeTask } from '../../test/fixtures';
+import type { ModuleTabKey } from '../../types/common';
+import { setAppDomainsStateForTest } from '../../stores/appDomainsStore';
+import { makeConfig, makeTask } from '../../test/fixtures';
 import { PanelErrorBoundary } from './PanelErrorBoundary';
 import { ViewSkeleton, WorkspacePanelRouter } from './WorkspacePanelRouter';
 import { createRetryableLazy } from './retryableLazy';
@@ -108,45 +108,20 @@ vi.mock('../system-settings', () => ({
 function makeRouterProps(
   overrides: {
     activeTab?: ModuleTabKey;
-    bootstrap?: Partial<React.ComponentProps<typeof WorkspacePanelRouter>['bootstrap']>;
-    domainData?: Partial<React.ComponentProps<typeof WorkspacePanelRouter>['domainData']>;
     presets?: Partial<React.ComponentProps<typeof WorkspacePanelRouter>['presets']>;
     actions?: Partial<React.ComponentProps<typeof WorkspacePanelRouter>['actions']>;
   } = {}
 ): React.ComponentProps<typeof WorkspacePanelRouter> {
   return {
     activeTab: overrides.activeTab ?? 'dashboard',
-    bootstrap: {
-      config: makeConfig(),
-      error: null,
-      loading: false,
-      onRetry: vi.fn(),
-      ...overrides.bootstrap,
-    },
-    domainData: {
-      accounts: [makeAccount()],
-      pools: [makePool()],
-      accountHealth: [],
-      accountDriveRoles: [],
-      drives: [makeDrive()],
-      tasks: [makeTask()],
-      ...overrides.domainData,
-    },
     presets: {
       taskDraft: makeTask({ id: 'preset-task' }),
       dupDriveId: 'drv-preset',
       ...overrides.presets,
     },
     actions: {
+      onRetryBootstrap: vi.fn(),
       onNavigate: vi.fn(),
-      onSaveConfig: vi.fn().mockResolvedValue(undefined),
-      onRefreshConfig: vi.fn().mockResolvedValue(undefined),
-      onTriggerJobPoll: vi.fn(),
-      onRefreshDashboard: vi.fn().mockResolvedValue(undefined),
-      onRefreshAccounts: vi.fn().mockResolvedValue(undefined),
-      onRefreshDrives: vi.fn().mockResolvedValue(undefined),
-      onRefreshFiles: vi.fn().mockResolvedValue(undefined),
-      onRefreshTasks: vi.fn().mockResolvedValue(undefined),
       onClearPresetDupDriveId: vi.fn(),
       onCreateTaskFromFolders: vi.fn(),
       onClearPresetDraft: vi.fn(),
@@ -160,6 +135,11 @@ describe('WorkspacePanelRouter', () => {
   beforeEach(() => {
     panelState.throwOnTasks = false;
     Object.values(panelCalls).forEach((fn) => fn.mockClear());
+    setAppDomainsStateForTest({
+      config: makeConfig(),
+      bootstrapError: null,
+      bootstrapping: false,
+    });
   });
 
   afterEach(() => {
@@ -168,9 +148,8 @@ describe('WorkspacePanelRouter', () => {
   });
 
   it('renders accessible ViewSkeleton when config is null without bootstrapError', async () => {
-    const { container } = render(
-      <WorkspacePanelRouter {...makeRouterProps({ bootstrap: { config: null, error: null } })} />
-    );
+    setAppDomainsStateForTest({ config: null, bootstrapError: null, bootstrapping: false });
+    const { container } = render(<WorkspacePanelRouter {...makeRouterProps()} />);
 
     const status = screen.getByRole('status', { name: '加载中' });
     expect(status).toHaveAttribute('aria-busy', 'true');
@@ -190,18 +169,14 @@ describe('WorkspacePanelRouter', () => {
   it('renders bootstrap error card with retry button and disabled loading state', async () => {
     const user = userEvent.setup();
     const onRetryBootstrap = vi.fn();
+    setAppDomainsStateForTest({
+      config: null,
+      bootstrapError: '502 Bad Gateway',
+      bootstrapping: false,
+    });
 
-    const { container, rerender } = render(
-      <WorkspacePanelRouter
-        {...makeRouterProps({
-          bootstrap: {
-            config: null,
-            error: '502 Bad Gateway',
-            loading: false,
-            onRetry: onRetryBootstrap,
-          },
-        })}
-      />
+    const { container } = render(
+      <WorkspacePanelRouter {...makeRouterProps({ actions: { onRetryBootstrap } })} />
     );
 
     expect(screen.getByRole('heading', { level: 2, name: '初始化加载失败' })).toBeInTheDocument();
@@ -217,19 +192,12 @@ describe('WorkspacePanelRouter', () => {
     });
     expect(results.violations).toEqual([]);
 
-    rerender(
-      <WorkspacePanelRouter
-        {...makeRouterProps({
-          bootstrap: {
-            config: null,
-            error: '502 Bad Gateway',
-            loading: true,
-            onRetry: onRetryBootstrap,
-          },
-        })}
-      />
-    );
-    expect(screen.getByRole('button', { name: '重试中...' })).toBeDisabled();
+    setAppDomainsStateForTest({
+      config: null,
+      bootstrapError: '502 Bad Gateway',
+      bootstrapping: true,
+    });
+    expect(await screen.findByRole('button', { name: '重试中...' })).toBeDisabled();
   });
 
   it('routes every ModuleTabKey to its lazy panel and forwards expected props', async () => {
@@ -246,150 +214,83 @@ describe('WorkspacePanelRouter', () => {
         testId: 'panel-dashboard',
         spy: panelCalls.dashboard,
         expectedProps: {
-          config: baseProps.bootstrap.config,
-          drives: baseProps.domainData.drives,
-          tasks: baseProps.domainData.tasks,
-          approvals: [],
-          accountHealth: baseProps.domainData.accountHealth,
           onOpenApprovalsModal: undefined,
           onNavigate: baseProps.actions.onNavigate,
-          onRefreshAll: baseProps.actions.onRefreshDashboard,
-          notify,
         },
       },
       {
         tab: 'accounts',
         testId: 'panel-accounts',
         spy: panelCalls.accounts,
-        expectedProps: {
-          config: baseProps.bootstrap.config,
-          accounts: baseProps.domainData.accounts,
-          pools: baseProps.domainData.pools,
-          accountHealth: baseProps.domainData.accountHealth,
-          accountDriveRoles: baseProps.domainData.accountDriveRoles,
-          drives: baseProps.domainData.drives,
-          onTriggerJobPoll: baseProps.actions.onTriggerJobPoll,
-          onRefreshConfig: baseProps.actions.onRefreshConfig,
-          onRefreshAll: baseProps.actions.onRefreshAccounts,
-          notify,
-        },
+        expectedProps: {},
       },
       {
         tab: 'drives',
         testId: 'panel-drives',
         spy: panelCalls.drives,
         expectedProps: {
-          drives: baseProps.domainData.drives,
-          accounts: baseProps.domainData.accounts,
-          pools: baseProps.domainData.pools,
-          accountDriveRoles: baseProps.domainData.accountDriveRoles,
           presetDupDriveId: baseProps.presets.dupDriveId,
           onClearPresetDupDriveId: baseProps.actions.onClearPresetDupDriveId,
-          onRefreshAll: baseProps.actions.onRefreshDrives,
-          onTriggerJobPoll: baseProps.actions.onTriggerJobPoll,
           onCreateTaskFromFolders: baseProps.actions.onCreateTaskFromFolders,
-          notify,
         },
       },
       {
         tab: 'files',
         testId: 'panel-files',
         spy: panelCalls.files,
-        expectedProps: {
-          tasks: baseProps.domainData.tasks,
-          drives: baseProps.domainData.drives,
-          onRefreshConfig: baseProps.actions.onRefreshConfig,
-          onRefreshAll: baseProps.actions.onRefreshFiles,
-          notify,
-        },
+        expectedProps: {},
       },
       {
         tab: 'tasks',
         testId: 'panel-tasks',
         spy: panelCalls.tasks,
         expectedProps: {
-          tasks: baseProps.domainData.tasks,
-          drives: baseProps.domainData.drives,
-          pools: baseProps.domainData.pools,
-          accounts: baseProps.domainData.accounts,
-          config: baseProps.bootstrap.config,
           presetDraft: baseProps.presets.taskDraft,
           onClearPresetDraft: baseProps.actions.onClearPresetDraft,
           onOpenDriveDuplicates: baseProps.actions.onOpenDriveDuplicates,
-          onRefreshAll: baseProps.actions.onRefreshTasks,
-          onTriggerJobPoll: baseProps.actions.onTriggerJobPoll,
-          notify,
         },
       },
       {
         tab: 'workflows',
         testId: 'panel-workflows',
         spy: panelCalls.workflows,
-        expectedProps: {
-          config: baseProps.bootstrap.config,
-          drives: baseProps.domainData.drives,
-          tasks: baseProps.domainData.tasks,
-          onTriggerJobPoll: baseProps.actions.onTriggerJobPoll,
-          notify,
-        },
+        expectedProps: {},
       },
       {
         tab: 'records',
         testId: 'panel-records',
         spy: panelCalls.records,
-        expectedProps: {
-          notify,
-        },
+        expectedProps: {},
       },
       {
         tab: 'storage',
         testId: 'panel-storage',
         spy: panelCalls.storage,
-        expectedProps: {
-          config: baseProps.bootstrap.config,
-          tasks: baseProps.domainData.tasks,
-          onSaveConfig: baseProps.actions.onSaveConfig,
-          notify,
-        },
+        expectedProps: {},
       },
       {
         tab: 'emby',
         testId: 'panel-emby',
         spy: panelCalls.emby,
-        expectedProps: {
-          config: baseProps.bootstrap.config,
-          tasks: baseProps.domainData.tasks,
-          onSaveConfig: baseProps.actions.onSaveConfig,
-          notify,
-        },
+        expectedProps: {},
       },
       {
         tab: 'notify',
         testId: 'panel-notify',
         spy: panelCalls.notify,
-        expectedProps: {
-          config: baseProps.bootstrap.config,
-          onSaveConfig: baseProps.actions.onSaveConfig,
-          notify,
-        },
+        expectedProps: {},
       },
       {
         tab: 'settings',
         testId: 'panel-settings',
         spy: panelCalls.settings,
-        expectedProps: {
-          config: baseProps.bootstrap.config,
-          onSaveConfig: baseProps.actions.onSaveConfig,
-          notify,
-        },
+        expectedProps: {},
       },
       {
         tab: 'logs',
         testId: 'panel-logs',
         spy: panelCalls.logs,
-        expectedProps: {
-          notify,
-        },
+        expectedProps: {},
       },
     ];
 
@@ -522,6 +423,9 @@ describe('WorkspacePanelRouter', () => {
         DashboardPanel: () => <div data-testid="isolated-dashboard">DashboardOK</div>,
       }));
 
+      const { setAppDomainsStateForTest: setFreshState } =
+        await import('../../stores/appDomainsStore');
+      setFreshState({ config: makeConfig(), bootstrapError: null, bootstrapping: false });
       const { WorkspacePanelRouter: FreshRouter } = await import('./WorkspacePanelRouter');
       const baseProps = makeRouterProps();
 

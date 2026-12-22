@@ -1,5 +1,6 @@
 import { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from 'react';
-import type { FmEntry } from '../../../types';
+import type { FmEntry } from '../../../types/filemanager';
+import { useTasks } from '../../../stores/appDomainsStore';
 import { useDragDropController } from './useDragDropController';
 import { useFilePaneActions } from './useFilePaneActions';
 import { useFilePaneKeyboard } from './useFilePaneKeyboard';
@@ -37,7 +38,6 @@ export function useFilePaneState(props: FilePaneProps) {
     isActivePane,
     onActivatePane,
     media,
-    tasks,
     initialMediumId,
     compact,
     peerLocation,
@@ -48,8 +48,8 @@ export function useFilePaneState(props: FilePaneProps) {
     onAnyPaneShouldReload,
     onMediaChanged,
     onOpenAddRoot,
-    notify,
   } = props;
+  const tasks = useTasks();
 
   const [selectedMediumId, setSelectedMediumId] = useState(initialMediumId);
   const activeMedium = useMemo(
@@ -115,7 +115,6 @@ export function useFilePaneState(props: FilePaneProps) {
     kindFilter,
     onLocationChange,
     onMediaChanged,
-    notify,
     onResetSelection,
   });
 
@@ -249,7 +248,6 @@ export function useFilePaneState(props: FilePaneProps) {
     setBusyAction,
     onAnyPaneShouldReload,
     onMediaChanged,
-    notify,
   });
 
   useFilePaneKeyboard({
@@ -272,7 +270,6 @@ export function useFilePaneState(props: FilePaneProps) {
   const dnd = useDragDropController({
     paneId,
     onActivatePane,
-    notify,
     activeMedium,
     listing: loader.listing,
     readOnly,
@@ -318,7 +315,6 @@ export function useFilePaneState(props: FilePaneProps) {
     onAnyPaneShouldReload,
     onMediaChanged,
     onOpenAddRoot,
-    notify,
     selectedMediumId,
     setSelectedMediumId,
     activeMedium,

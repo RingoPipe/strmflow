@@ -1,5 +1,7 @@
 import { FolderPlus, Plus, Trash2, X } from 'lucide-react';
-import type { AppConfig, DriveRecord, SyncTask, TaskFolderMapping } from '../../types';
+import type { AppConfig } from '../../types/config';
+import type { DriveRecord } from '../../types/drives';
+import type { SyncTask, TaskFolderMapping } from '../../types/tasks';
 import { FieldInput, FieldSelect, FormRow } from '../ui/FormControls';
 import { ScrollableTable } from '../ui/ScrollableTable';
 import {

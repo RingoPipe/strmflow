@@ -1,4 +1,4 @@
-import type { AccountAuditResp, CleanupInvalidAccountsResp } from '../../../types';
+import type { AccountAuditResp, CleanupInvalidAccountsResp } from '../../../types/accounts';
 
 export type AccountAuditItem = AccountAuditResp['items'][number];
 
@@ -23,7 +23,6 @@ export interface InvalidAccountAuditModalProps {
   poolName?: string;
   onClose: () => void;
   onCleaned: () => Promise<void>;
-  notify: (type: 'success' | 'error' | 'info', msg: string) => void;
 }
 
 export function auditStatusBadge(status: string): AuditStatusBadge {

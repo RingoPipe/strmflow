@@ -1,10 +1,12 @@
 import { render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import axe from 'axe-core';
-import { describe, expect, it, vi } from 'vitest';
-import type { DashboardMediaResp, SyncExecutionStats } from '../../types';
+import { describe, expect, it } from 'vitest';
+import type { DashboardMediaResp } from '../../types/dashboard';
+import type { SyncExecutionStats } from '../../types/tasks';
 import { installFetchRouter, jsonResponse } from '../../test/fixtures';
 import { ExecutionRecordsView } from './ExecutionRecordsView';
+import { getToasts, clearAllToasts } from '../../stores/toastStore';
 
 function makeStats(overrides: Partial<SyncExecutionStats> = {}): SyncExecutionStats {
   return {
@@ -77,7 +79,6 @@ function makeMediaResp(): DashboardMediaResp {
 describe('ExecutionRecordsView', () => {
   it('loads history and media activities, supports filtering, tab switching, detail modal, and passes axe audit', async () => {
     const user = userEvent.setup();
-    const notify = vi.fn();
     const history: [string, SyncExecutionStats][] = [
       [
         '2026-01-02T12:00:00Z',
@@ -103,7 +104,7 @@ describe('ExecutionRecordsView', () => {
       'GET /api/dashboard/media': () => makeMediaResp(),
     });
 
-    const { container } = render(<ExecutionRecordsView notify={notify} />);
+    const { container } = render(<ExecutionRecordsView />);
 
     // Wait for data to load
     expect(await screen.findByText('Movies/Dune.strm')).toBeInTheDocument();
@@ -156,7 +157,6 @@ describe('ExecutionRecordsView', () => {
   });
 
   it('notifies on history API failure and tolerates media endpoint failure gracefully', async () => {
-    const notify = vi.fn();
     let failHistory = true;
 
     installFetchRouter({
@@ -170,23 +170,24 @@ describe('ExecutionRecordsView', () => {
     });
 
     const user = userEvent.setup();
-    render(<ExecutionRecordsView notify={notify} />);
+    render(<ExecutionRecordsView />);
 
     await waitFor(() => {
-      expect(notify).toHaveBeenCalledWith('error', 'history unavailable');
+      expect(getToasts()).toContainEqual(
+        expect.objectContaining({ type: 'error', text: 'history unavailable' })
+      );
     });
 
     // When history recovers but media still fails, history renders without error toast
     failHistory = false;
-    notify.mockClear();
+    clearAllToasts();
     await user.click(screen.getByRole('button', { name: /刷新/ }));
     expect(await screen.findByRole('button', { name: 'Movies Sync' })).toBeInTheDocument();
-    expect(notify).not.toHaveBeenCalled();
+    expect(getToasts()).toHaveLength(0);
   });
 
   it('renders batch history immediately while media request is pending and requests include_emby=false', async () => {
     const user = userEvent.setup();
-    const notify = vi.fn();
     let resolveMedia!: (value: DashboardMediaResp) => void;
     const mediaPromise = new Promise<DashboardMediaResp>((resolve) => {
       resolveMedia = resolve;
@@ -206,7 +207,7 @@ describe('ExecutionRecordsView', () => {
       'GET /api/dashboard/media?include_emby=false&limit=200': () => mediaPromise,
     });
 
-    const { container } = render(<ExecutionRecordsView notify={notify} />);
+    const { container } = render(<ExecutionRecordsView />);
 
     // Batch history renders and loading spinner stops while media request is still unresolved
     expect(await screen.findByText('Movies/Arrival.strm')).toBeInTheDocument();
@@ -217,7 +218,7 @@ describe('ExecutionRecordsView', () => {
       true
     );
     expect(calls.some((c) => c.url === '/api/dashboard/media')).toBe(false);
-    expect(notify).not.toHaveBeenCalled();
+    expect(getToasts()).toHaveLength(0);
 
     // Media tab populates independently once the media request resolves
     resolveMedia(makeMediaResp());
@@ -228,7 +229,6 @@ describe('ExecutionRecordsView', () => {
 
   it('ignores stale out-of-order responses on rapid refresh and does not notify after unmount', async () => {
     const user = userEvent.setup();
-    const notify = vi.fn();
 
     const historyResolvers: Array<(value: [string, SyncExecutionStats][]) => void> = [];
     const historyRejecters: Array<(err: unknown) => void> = [];
@@ -246,7 +246,7 @@ describe('ExecutionRecordsView', () => {
         }),
     });
 
-    const { unmount } = render(<ExecutionRecordsView notify={notify} />);
+    const { unmount } = render(<ExecutionRecordsView />);
     await waitFor(() => {
       expect(historyResolvers).toHaveLength(1);
       expect(mediaResolvers).toHaveLength(1);
@@ -307,12 +307,11 @@ describe('ExecutionRecordsView', () => {
     unmount();
     historyRejecters[2](new Error('post-unmount failure'));
     await Promise.resolve();
-    expect(notify).not.toHaveBeenCalled();
+    expect(getToasts()).toHaveLength(0);
   });
 
   it('shows initial skeletons while listHistory is pending and preserves rows on manual refresh', async () => {
     const user = userEvent.setup();
-    const notify = vi.fn();
     const historyResolvers: Array<(value: [string, SyncExecutionStats][]) => void> = [];
 
     installFetchRouter({
@@ -323,7 +322,7 @@ describe('ExecutionRecordsView', () => {
       'GET /api/dashboard/media?include_emby=false&limit=200': () => makeMediaResp(),
     });
 
-    const { container } = render(<ExecutionRecordsView notify={notify} />);
+    const { container } = render(<ExecutionRecordsView />);
 
     expect(screen.getAllByRole('status').length).toBeGreaterThanOrEqual(5);
     expect(container.querySelectorAll('.skeleton-shimmer').length).toBeGreaterThan(0);

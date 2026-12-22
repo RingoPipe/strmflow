@@ -2,7 +2,7 @@ import { useState } from 'react';
 import { render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { describe, expect, it, vi } from 'vitest';
-import type { SyncTask, TaskFolderMapping } from '../../types';
+import type { SyncTask, TaskFolderMapping } from '../../types/tasks';
 import { makeConfig, makeDrive, makeTask } from '../../test/fixtures';
 import { TaskDirsTab } from './TaskDirsTab';
 

@@ -1,17 +1,19 @@
-use super::super::{GoogleDriveHub, ParsedServiceAccountJson};
+use super::super::{GdriveAdminClient, ParsedServiceAccountJson};
 use crate::models::GoogleAccount;
 use anyhow::{anyhow, bail, Context, Result};
 use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
 use base64::Engine as _;
 use serde_json::json;
 
-impl GoogleDriveHub {
+impl GdriveAdminClient<'_> {
     pub async fn list_project_service_accounts(
         &self,
         acc: &GoogleAccount,
         project_id: &str,
     ) -> Result<Vec<String>> {
-        let url = self.iam_v1_url(&format!("/projects/{}/serviceAccounts", project_id));
+        let url = self
+            .inner
+            .iam_v1_url(&format!("/projects/{}/serviceAccounts", project_id));
         let mut emails = Vec::new();
         let mut pt = String::new();
         for _ in 0..10 {
@@ -19,7 +21,7 @@ impl GoogleDriveHub {
             if !pt.is_empty() {
                 q.push(("pageToken", pt.clone()));
             }
-            let val = self.get_json_with_retry(acc, &url, &q).await?;
+            let val = self.inner.get_json_with_retry(acc, &url, &q).await?;
             if let Some(arr) = val.get("accounts").and_then(|v| v.as_array()) {
                 for item in arr {
                     if let Some(em) = item.get("email").and_then(|v| v.as_str()) {
@@ -46,14 +48,19 @@ impl GoogleDriveHub {
         account_id: &str,
         display_name: &str,
     ) -> Result<String> {
-        let url = self.iam_v1_url(&format!("/projects/{}/serviceAccounts", project_id));
+        let url = self
+            .inner
+            .iam_v1_url(&format!("/projects/{}/serviceAccounts", project_id));
         let body = json!({
             "accountId": account_id,
             "serviceAccount": {
                 "displayName": display_name,
             }
         });
-        let val = self.post_json_with_retry(acc, &url, &[], &body).await?;
+        let val = self
+            .inner
+            .post_json_with_retry(acc, &url, &[], &body)
+            .await?;
         let email = val
             .get("email")
             .and_then(|v| v.as_str())
@@ -68,7 +75,7 @@ impl GoogleDriveHub {
         project_id: &str,
         sa_email: &str,
     ) -> Result<ParsedServiceAccountJson> {
-        let url = self.iam_v1_url(&format!(
+        let url = self.inner.iam_v1_url(&format!(
             "/projects/{}/serviceAccounts/{}/keys",
             project_id, sa_email
         ));
@@ -76,7 +83,10 @@ impl GoogleDriveHub {
             "privateKeyType": "TYPE_GOOGLE_CREDENTIALS_FILE",
             "keyAlgorithm": "KEY_ALG_RSA_2048",
         });
-        let val = self.post_json_with_retry(acc, &url, &[], &body).await?;
+        let val = self
+            .inner
+            .post_json_with_retry(acc, &url, &[], &body)
+            .await?;
         let b64 = val
             .get("privateKeyData")
             .and_then(|v| v.as_str())
@@ -98,11 +108,13 @@ impl GoogleDriveHub {
     ) -> Result<()> {
         let em = sa_email.trim();
         let pid = project_id.trim();
-        if pid.is_empty() || !Self::is_user_managed_sa_email(em) {
+        if pid.is_empty() || !super::is_user_managed_sa_email(em) {
             bail!("安全拦截：拒绝删除非用户自建的 Service Account（{}）", em);
         }
         let encoded_em: String = url::form_urlencoded::byte_serialize(em.as_bytes()).collect();
-        let url = self.iam_v1_url(&format!("/projects/{}/serviceAccounts/{}", pid, encoded_em));
-        self.delete_generic_with_retry(acc, &url, &[]).await
+        let url = self
+            .inner
+            .iam_v1_url(&format!("/projects/{}/serviceAccounts/{}", pid, encoded_em));
+        self.inner.delete_generic_with_retry(acc, &url, &[]).await
     }
 }

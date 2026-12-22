@@ -1,4 +1,5 @@
-import type { TelegramInlineButtonTemplate, TelegramSavedTemplate } from '../../types';
+import { useMemo } from 'react';
+import type { TelegramInlineButtonTemplate, TelegramSavedTemplate } from '../../types/config';
 import { LazyModalPresence } from '../ui/LazyModalPresence';
 import { createRetryableLazy } from '../shell/retryableLazy';
 import { LazyModalSlot } from '../ui/LazyModalSlot';
@@ -8,7 +9,7 @@ import { TelegramBasicSettingsSection } from './telegram-channel/TelegramBasicSe
 import { TelegramTemplateWorkbenchSection } from './telegram-channel/TelegramTemplateWorkbenchSection';
 import { useTelegramTemplateActions } from './telegram-channel/useTelegramTemplateActions';
 import { normalizeTelegramParseMode } from './telegram-templates/templateEngine';
-import type { NotifyToastFn, TelegramConfig } from './types';
+import type { TelegramConfig } from './types';
 
 const telegramTemplateStudioModalLoader = createRetryableLazy(() =>
   import('./TelegramTemplateStudioModal').then((m) => ({ default: m.TelegramTemplateStudioModal }))
@@ -23,19 +24,80 @@ export function TelegramChannelTab({
   value,
   fieldErrors,
   onChange,
-  notify,
 }: {
   value: TelegramConfig;
   fieldErrors?: Partial<Record<'chat_id', string>>;
   onChange: (next: TelegramConfig) => void;
-  notify?: NotifyToastFn;
 }) {
-  const actions = useTelegramTemplateActions({ value, onChange, notify });
+  const actions = useTelegramTemplateActions({ value, onChange });
   const preset = value.template_preset || 'compact';
   const parseMode = normalizeTelegramParseMode(value.parse_mode);
   const posterStyle: TelegramPosterStyle =
     value.emby_poster_style === 'poster' ? 'poster' : 'backdrop';
   const enableInlineButtons = value.enable_inline_buttons !== false;
+  const customTemplates = value.custom_templates ?? EMPTY_STRING_RECORD;
+  const customRichTemplates = value.custom_rich_templates ?? EMPTY_STRING_RECORD;
+  const customInlineButtons = value.custom_inline_buttons ?? EMPTY_BUTTONS_RECORD;
+  const savedTemplates = value.saved_templates ?? EMPTY_SAVED_TEMPLATES;
+  const activeTemplateIds = value.active_template_ids ?? EMPTY_STRING_RECORD;
+
+  const workbenchState = useMemo(
+    () => ({
+      activeEvent: actions.activeEvent,
+      parseMode,
+      preset,
+      enableInlineButtons,
+      posterStyle,
+      customTemplates,
+      customRichTemplates,
+      customInlineButtons,
+      savedTemplates,
+      activeTemplateIds,
+    }),
+    [
+      actions.activeEvent,
+      parseMode,
+      preset,
+      enableInlineButtons,
+      posterStyle,
+      customTemplates,
+      customRichTemplates,
+      customInlineButtons,
+      savedTemplates,
+      activeTemplateIds,
+    ]
+  );
+
+  const workbenchActions = useMemo(
+    () => ({
+      onSelectEvent: actions.setActiveEvent,
+      onParseModeChange: actions.handleParseModeChange,
+      onPresetChange: actions.handlePresetChange,
+      onPosterStyleChange: actions.handlePosterStyleChange,
+      onOpenStudioForCurrent: actions.openStudioForCurrent,
+      onOpenStudioForBlank: actions.openStudioForBlank,
+      onOpenStudioForTemplate: actions.openStudioForTemplate,
+      onApplySavedTemplate: actions.handleApplySavedTemplate,
+      onDuplicateSavedTemplate: actions.handleDuplicateSavedTemplate,
+      onDeleteSavedTemplate: actions.handleDeleteSavedTemplate,
+      onResetEventTemplates: actions.handleResetEventTemplates,
+      onCopyToken: actions.handleCopyToken,
+    }),
+    [
+      actions.setActiveEvent,
+      actions.handleParseModeChange,
+      actions.handlePresetChange,
+      actions.handlePosterStyleChange,
+      actions.openStudioForCurrent,
+      actions.openStudioForBlank,
+      actions.openStudioForTemplate,
+      actions.handleApplySavedTemplate,
+      actions.handleDuplicateSavedTemplate,
+      actions.handleDeleteSavedTemplate,
+      actions.handleResetEventTemplates,
+      actions.handleCopyToken,
+    ]
+  );
 
   return (
     <div className="space-y-4">
@@ -54,30 +116,7 @@ export function TelegramChannelTab({
         onPatch={actions.patchConfig}
       />
 
-      <TelegramTemplateWorkbenchSection
-        activeEvent={actions.activeEvent}
-        parseMode={parseMode}
-        preset={preset}
-        enableInlineButtons={enableInlineButtons}
-        posterStyle={posterStyle}
-        customTemplates={value.custom_templates ?? EMPTY_STRING_RECORD}
-        customRichTemplates={value.custom_rich_templates ?? EMPTY_STRING_RECORD}
-        customInlineButtons={value.custom_inline_buttons ?? EMPTY_BUTTONS_RECORD}
-        savedTemplates={value.saved_templates ?? EMPTY_SAVED_TEMPLATES}
-        activeTemplateIds={value.active_template_ids ?? EMPTY_STRING_RECORD}
-        onSelectEvent={actions.setActiveEvent}
-        onParseModeChange={actions.handleParseModeChange}
-        onPresetChange={actions.handlePresetChange}
-        onPosterStyleChange={actions.handlePosterStyleChange}
-        onOpenStudioForCurrent={actions.openStudioForCurrent}
-        onOpenStudioForBlank={actions.openStudioForBlank}
-        onOpenStudioForTemplate={actions.openStudioForTemplate}
-        onApplySavedTemplate={actions.handleApplySavedTemplate}
-        onDuplicateSavedTemplate={actions.handleDuplicateSavedTemplate}
-        onDeleteSavedTemplate={actions.handleDeleteSavedTemplate}
-        onResetEventTemplates={actions.handleResetEventTemplates}
-        onCopyToken={actions.handleCopyToken}
-      />
+      <TelegramTemplateWorkbenchSection state={workbenchState} actions={workbenchActions} />
 
       <TelegramAdvancedRoutingSection
         apiBaseUrl={value.api_base_url ?? ''}
@@ -113,7 +152,6 @@ export function TelegramChannelTab({
                 onApply={actions.handleApplyStudio}
                 onSaveAsTemplate={actions.handleSaveAsTemplate}
                 onClose={actions.closeStudio}
-                notify={notify}
               />
             )}
           />

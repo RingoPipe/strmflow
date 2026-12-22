@@ -1,5 +1,6 @@
 import { ExternalLink } from 'lucide-react';
-import type { GoogleAccount, OAuthAppDraft } from '../../../../types';
+import type { GoogleAccount } from '../../../../types/accounts';
+import type { OAuthAppDraft } from '../../../../types/config';
 import { CopyButton } from '../../../ui/CopyButton';
 import { FieldInput, FieldSelect, FormRow } from '../../../ui/FormControls';
 import { SecretInput } from '../../../ui/SecretInput';

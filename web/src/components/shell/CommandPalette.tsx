@@ -1,7 +1,7 @@
 import { type RefObject, useEffect, useId, useMemo, useRef, useState } from 'react';
 import * as Dialog from '@radix-ui/react-dialog';
 import { Monitor, Palette, Search, ShieldAlert } from 'lucide-react';
-import type { ModuleTabKey } from '../../types';
+import type { ModuleTabKey } from '../../types/common';
 import { THEME_PRESETS, type ThemeId, type ThemeMode } from '../../hooks/useTheme';
 import { MetaTag } from '../ui/PrecisionPrimitives';
 import { buildNavGroups } from './navConfig';

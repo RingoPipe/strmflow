@@ -1,7 +1,6 @@
 mod authorize;
 mod gcp_setup;
 
-use crate::gdrive::GoogleDriveHub;
 use crate::job_control::JobControl;
 use crate::models::{
     DriveRecord, GoogleAccount, SaProvisionRunReport, SaProvisionRunReq, SaProvisionStepLog,
@@ -40,7 +39,7 @@ impl SaProvisionService {
         let t0 = Instant::now();
         let auth_mode = resolve_provision_auth_mode(req)?;
         let norm_role = normalize_drive_perm_role(&req.drive_role);
-        if GoogleDriveHub::is_free_google_group_email(req.group_email.trim()) {
+        if crate::gdrive::is_free_google_group_email(req.group_email.trim()) {
             let _ = self.record_free_group_history(req.group_email.trim()).await;
         }
 

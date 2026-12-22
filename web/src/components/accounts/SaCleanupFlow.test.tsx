@@ -4,8 +4,9 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { accountsApi } from '../../api/accounts';
 import { ConfirmProvider } from '../ui/ConfirmDialog';
 import { SaCleanupFlow } from './SaCleanupFlow';
+import { getToasts } from '../../stores/toastStore';
 import { makeAccount, makeDrive, makePool } from '../../test/fixtures';
-import type { SaCleanupReport } from '../../types';
+import type { SaCleanupReport } from '../../types/accounts';
 
 function makeCleanupReport(overrides: Partial<SaCleanupReport> = {}): SaCleanupReport {
   return {
@@ -77,7 +78,6 @@ afterEach(() => {
 describe('SaCleanupFlow error handling and scroll timer cleanup', () => {
   it('surfaces api.listFreeGroups rejection via notify and inline warning', async () => {
     const user = userEvent.setup();
-    const notify = vi.fn();
     vi.spyOn(accountsApi, 'listFreeGroups').mockRejectedValueOnce(
       new Error('Free group API unavailable')
     );
@@ -91,13 +91,14 @@ describe('SaCleanupFlow error handling and scroll timer cleanup', () => {
           pools={[pool]}
           drives={[sharedDrive]}
           onCleaned={vi.fn().mockResolvedValue(undefined)}
-          notify={notify}
         />
       </ConfirmProvider>
     );
 
     await waitFor(() => {
-      expect(notify).toHaveBeenCalledWith('error', 'Free group API unavailable');
+      expect(getToasts()).toContainEqual(
+        expect.objectContaining({ type: 'error', text: 'Free group API unavailable' })
+      );
     });
 
     // Enable stage 2 to verify inline warning is visible
@@ -106,7 +107,6 @@ describe('SaCleanupFlow error handling and scroll timer cleanup', () => {
   });
 
   it('ignores stale api.listFreeGroups rejections after unmount', async () => {
-    const notify = vi.fn();
     let rejectPending!: (reason?: unknown) => void;
     vi.spyOn(accountsApi, 'listFreeGroups').mockImplementationOnce(
       () =>
@@ -124,7 +124,6 @@ describe('SaCleanupFlow error handling and scroll timer cleanup', () => {
           pools={[pool]}
           drives={[sharedDrive]}
           onCleaned={vi.fn().mockResolvedValue(undefined)}
-          notify={notify}
         />
       </ConfirmProvider>
     );
@@ -136,12 +135,11 @@ describe('SaCleanupFlow error handling and scroll timer cleanup', () => {
       await Promise.resolve();
     });
 
-    expect(notify).not.toHaveBeenCalled();
+    expect(getToasts()).toHaveLength(0);
   });
 
   it('cancels the 60ms scroll timeout on unmount after runPoolCleanup', async () => {
     vi.useFakeTimers();
-    const notify = vi.fn();
     vi.spyOn(accountsApi, 'cleanupSaProvision').mockResolvedValueOnce(makeCleanupReport());
     const clearTimeoutSpy = vi.spyOn(window, 'clearTimeout');
     const scrollIntoViewSpy = vi.fn();
@@ -157,7 +155,6 @@ describe('SaCleanupFlow error handling and scroll timer cleanup', () => {
             accounts={[adminAccount, saAccount]}
             drives={[sharedDrive]}
             onCleaned={vi.fn().mockResolvedValue(undefined)}
-            notify={notify}
           />
         </ConfirmProvider>
       );
@@ -181,7 +178,6 @@ describe('SaCleanupFlow error handling and scroll timer cleanup', () => {
   });
 
   it('does not throw when scrollIntoView is missing on the result element', async () => {
-    const notify = vi.fn();
     vi.spyOn(accountsApi, 'cleanupSaProvision').mockResolvedValueOnce(makeCleanupReport());
     const originalScrollIntoView = Element.prototype.scrollIntoView;
     // Simulate jsdom/environments where scrollIntoView is undefined
@@ -197,7 +193,6 @@ describe('SaCleanupFlow error handling and scroll timer cleanup', () => {
             accounts={[adminAccount, saAccount]}
             drives={[sharedDrive]}
             onCleaned={vi.fn().mockResolvedValue(undefined)}
-            notify={notify}
           />
         </ConfirmProvider>
       );
@@ -207,7 +202,9 @@ describe('SaCleanupFlow error handling and scroll timer cleanup', () => {
 
       // Wait past 60ms; guard should prevent TypeError
       await new Promise((r) => setTimeout(r, 90));
-      expect(notify).toHaveBeenCalledWith('info', expect.stringContaining('Dry-Run 预览完成'));
+      expect(getToasts()).toContainEqual(
+        expect.objectContaining({ type: 'info', text: expect.stringContaining('Dry-Run 预览完成') })
+      );
     } finally {
       Element.prototype.scrollIntoView = originalScrollIntoView;
     }

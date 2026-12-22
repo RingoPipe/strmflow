@@ -1,5 +1,7 @@
 import { FolderSync, Loader2, Play } from 'lucide-react';
-import type { FmEntry, MetaConflictPolicy, MetaDownloadSource, SyncTask } from '../../../types';
+import type { MetaConflictPolicy, MetaDownloadSource } from '../../../types/config';
+import type { FmEntry } from '../../../types/filemanager';
+import type { SyncTask } from '../../../types/tasks';
 import { FieldInput, FieldSelect, FormField } from '../../ui/FormControls';
 import { Modal } from '../../ui/Modal';
 import { ToggleButton, ToggleButtonGroup } from '../../ui/ToggleButtonGroup';
@@ -15,7 +17,6 @@ export function SyncCloudModal({
   defaultOutputDir,
   onClose,
   onDone,
-  notify,
 }: {
   open?: boolean;
   driveId: string;
@@ -24,7 +25,6 @@ export function SyncCloudModal({
   defaultOutputDir?: string;
   onClose: () => void;
   onDone?: () => void;
-  notify: (type: 'success' | 'error' | 'info', text: string) => void;
 }) {
   const {
     driveTasks,
@@ -41,7 +41,6 @@ export function SyncCloudModal({
     tasks,
     defaultOutputDir,
     onDone,
-    notify,
   });
 
   const presetCards: { key: SyncPresetKey; title: string; desc: string; disabled?: boolean }[] = [

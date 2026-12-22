@@ -1,7 +1,7 @@
 import { act, renderHook } from '@testing-library/react';
 import { describe, expect, it } from 'vitest';
 import { makeAccount, makePool } from '../../test/fixtures';
-import type { AccountPool, GoogleAccount } from '../../types';
+import type { AccountPool, GoogleAccount } from '../../types/accounts';
 import { useAccountListState } from './useAccountListState';
 
 function makeSa(index: number, overrides: Partial<GoogleAccount> = {}): GoogleAccount {

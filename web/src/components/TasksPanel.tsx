@@ -1,18 +1,23 @@
-import { useState } from 'react';
-import type {
-  AccountPool,
-  ActiveJob,
-  AppConfig,
-  DriveRecord,
-  GoogleAccount,
-  SyncTask,
-} from '../types';
+import { useCallback, useMemo, useState } from 'react';
+import type { ActiveJob } from '../types/common';
+import type { AppConfig } from '../types/config';
+import type { SyncTask } from '../types/tasks';
 import { integrationsApi } from '../api/integrations';
 import { useActiveJobs } from '../stores/activeJobsStore';
+import {
+  refreshTasksDomain,
+  triggerJobPoll,
+  useAccountsDomain,
+  useAppConfig,
+  useDrives,
+  useTasks,
+} from '../stores/appDomainsStore';
+import { notify } from '../stores/toastStore';
 import { getErrorMessage } from '../utils/error';
 import { LazyModalPresence } from './ui/LazyModalPresence';
 import { createRetryableLazy } from './shell/retryableLazy';
 import { TasksListTable } from './tasks/TasksListTable';
+import { TasksListProvider } from './tasks/list/TasksListProvider';
 import { useTaskEditor } from './tasks/useTaskEditor';
 import { LazyModalSlot } from './ui/LazyModalSlot';
 
@@ -26,35 +31,29 @@ const taskDirPickerModalLoader = createRetryableLazy(() =>
   import('./tasks/TaskDirPickerModal').then((m) => ({ default: m.TaskDirPickerModal }))
 );
 
-export { createEmptyTask } from '../utils/taskHelpers';
+interface TasksPanelProps {
+  activeJobs?: ActiveJob[];
+  presetDraft: SyncTask | null;
+  onClearPresetDraft: () => void;
+  onOpenDriveDuplicates: (driveId: string) => void;
+}
 
-export function TasksPanel({
-  tasks,
-  drives,
-  pools = [],
-  accounts = [],
+export function TasksPanel(props: TasksPanelProps) {
+  const config = useAppConfig();
+  if (!config) return null;
+  return <TasksPanelContent {...props} config={config} />;
+}
+
+function TasksPanelContent({
   config,
   activeJobs: activeJobsProp,
   presetDraft,
   onClearPresetDraft,
   onOpenDriveDuplicates,
-  onRefreshAll,
-  onTriggerJobPoll,
-  notify,
-}: {
-  tasks: SyncTask[];
-  drives: DriveRecord[];
-  pools?: AccountPool[];
-  accounts?: GoogleAccount[];
-  config: AppConfig;
-  activeJobs?: ActiveJob[];
-  presetDraft: SyncTask | null;
-  onClearPresetDraft: () => void;
-  onOpenDriveDuplicates: (driveId: string) => void;
-  onRefreshAll: () => Promise<void>;
-  onTriggerJobPoll: () => void;
-  notify: (type: 'success' | 'error' | 'info', msg: string) => void;
-}) {
+}: TasksPanelProps & { config: AppConfig }) {
+  const tasks = useTasks();
+  const drives = useDrives();
+  const { accounts, pools } = useAccountsDomain();
   const storeActiveJobs = useActiveJobs();
   const activeJobs = activeJobsProp ?? storeActiveJobs;
   const [syncingAll, setSyncingAll] = useState(false);
@@ -65,53 +64,54 @@ export function TasksPanel({
     activeJobs,
     presetDraft,
     onClearPresetDraft,
-    onRefreshAll,
-    onTriggerJobPoll,
-    notify,
   });
 
-  const handleSyncAllIncremental = async () => {
+  const handleSyncAllIncremental = useCallback(async () => {
     setSyncingAll(true);
     try {
       const res = await integrationsApi.actionSyncAllIncremental();
       notify('success', res.message);
-      editor.triggerJobPoll();
-      void onRefreshAll();
+      triggerJobPoll();
+      void refreshTasksDomain();
     } catch (e: unknown) {
       notify('error', getErrorMessage(e));
     } finally {
       setSyncingAll(false);
     }
-  };
+  }, []);
+
+  const tasksListValue = useMemo(
+    () => ({
+      tasks,
+      filtered: editor.filtered,
+      drives,
+      pools,
+      accounts,
+      activeJobs,
+      kw: editor.kw,
+      statusFilter: editor.statusFilter,
+      driveFilter: editor.driveFilter,
+      runningTaskId: editor.runningTaskId,
+      runningLabel: editor.runningLabel,
+      syncingAll,
+      onKwChange: editor.setKw,
+      onStatusFilterChange: editor.setStatusFilter,
+      onDriveFilterChange: editor.setDriveFilter,
+      onCreateNew: editor.openCreateTask,
+      onSyncAllIncremental: () => void handleSyncAllIncremental(),
+      onEditTask: editor.openEditTask,
+      onCloneTask: editor.openCloneTask,
+      onRunTask: (task: SyncTask, mode: Parameters<typeof editor.runTask>[1], dryRun: boolean) =>
+        void editor.runTask(task, mode, dryRun),
+    }),
+    [tasks, drives, pools, accounts, activeJobs, editor, syncingAll, handleSyncAllIncremental]
+  );
 
   return (
     <div className="space-y-5">
-      <TasksListTable
-        tasks={tasks}
-        filtered={editor.filtered}
-        drives={drives}
-        pools={pools}
-        accounts={accounts}
-        activeJobs={activeJobs}
-        debounceSeconds={config.server.debounce_seconds}
-        kw={editor.kw}
-        statusFilter={editor.statusFilter}
-        driveFilter={editor.driveFilter}
-        runningTaskId={editor.runningTaskId}
-        runningLabel={editor.runningLabel}
-        onKwChange={editor.setKw}
-        onStatusFilterChange={editor.setStatusFilter}
-        onDriveFilterChange={editor.setDriveFilter}
-        onCreateNew={editor.openCreateTask}
-        onSyncAllIncremental={() => void handleSyncAllIncremental()}
-        syncingAll={syncingAll}
-        onEditTask={editor.openEditTask}
-        onCloneTask={editor.openCloneTask}
-        onRunTask={(task, mode, dryRun) => void editor.runTask(task, mode, dryRun)}
-        onRefreshAll={onRefreshAll}
-        onTriggerJobPoll={editor.triggerJobPoll}
-        notify={notify}
-      />
+      <TasksListProvider value={tasksListValue}>
+        <TasksListTable debounceSeconds={config.server.debounce_seconds} />
+      </TasksListProvider>
 
       <LazyModalPresence data={editor.report}>
         {(report, open) => (
@@ -191,7 +191,6 @@ export function TasksPanel({
                 driveName={picker.driveName}
                 onConfirm={editor.confirmPickedDirs}
                 onClose={() => editor.setPickerDriveId(null)}
-                notify={notify}
               />
             )}
           />

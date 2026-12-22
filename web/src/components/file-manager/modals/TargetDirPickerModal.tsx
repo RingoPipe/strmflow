@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ChevronRight, Folder, Loader2 } from 'lucide-react';
-import type { FmListResp, FmStorageMedium } from '../../../types';
+import type { FmListResp, FmStorageMedium } from '../../../types/filemanager';
 import { fileManagerApi } from '../../../api/filemanager';
 import { useAbortableRequest } from '../../../hooks/useAbortableRequest';
 import { AlertBanner } from '../../ui/AlertBanner';

@@ -1,11 +1,11 @@
 import { useEffect, useRef, useState } from 'react';
-import type { ActiveJob } from '../../types';
+import { triggerJobPoll } from '../../stores/appDomainsStore';
+import type { ActiveJob } from '../../types/common';
 
 interface UseActiveJobPollingOptions {
   enabled: boolean;
   activeJobs: ActiveJob[];
   matchJob: (jobs: ActiveJob[]) => ActiveJob | null | undefined;
-  onTriggerJobPoll?: () => void;
   trackElapsed?: boolean;
   pollImmediately?: boolean;
   preserveLastHit?: boolean;
@@ -15,7 +15,6 @@ export function useActiveJobPolling({
   enabled,
   activeJobs,
   matchJob,
-  onTriggerJobPoll,
   trackElapsed = false,
   pollImmediately = true,
   preserveLastHit = false,
@@ -27,8 +26,6 @@ export function useActiveJobPolling({
   const [elapsedSec, setElapsedSec] = useState(0);
   const matchJobRef = useRef(matchJob);
   matchJobRef.current = matchJob;
-  const onTriggerJobPollRef = useRef(onTriggerJobPoll);
-  onTriggerJobPollRef.current = onTriggerJobPoll;
 
   useEffect(() => {
     if (!enabled) {
@@ -37,7 +34,7 @@ export function useActiveJobPolling({
     }
 
     if (pollImmediately) {
-      onTriggerJobPollRef.current?.();
+      triggerJobPoll();
     }
 
     if (!trackElapsed) {

@@ -520,7 +520,7 @@ async fn test_outbound_redirect_policy_blocks_ssrf_hops_and_enforces_max_hops() 
         .await
         .unwrap_err();
     assert!(
-        err_imds.is_redirect() || err_imds.to_string().contains("disallowed"),
+        err_imds.is_redirect() || err_imds.to_string().contains("禁止访问"),
         "expected redirect to IMDS to be blocked, got: {}",
         err_imds
     );
@@ -532,7 +532,7 @@ async fn test_outbound_redirect_policy_blocks_ssrf_hops_and_enforces_max_hops() 
         .await
         .unwrap_err();
     assert!(
-        err_meta_host.is_redirect() || err_meta_host.to_string().contains("disallowed"),
+        err_meta_host.is_redirect() || err_meta_host.to_string().contains("禁止访问"),
         "expected redirect to metadata.google.internal to be blocked, got: {}",
         err_meta_host
     );
@@ -541,7 +541,7 @@ async fn test_outbound_redirect_policy_blocks_ssrf_hops_and_enforces_max_hops() 
     match client.get(format!("{}/to-file", base)).send().await {
         Err(err_file) => {
             assert!(
-                err_file.is_redirect() || err_file.to_string().contains("scheme"),
+                err_file.is_redirect() || err_file.to_string().contains("协议"),
                 "expected redirect to file:// to be blocked, got: {}",
                 err_file
             );
@@ -568,7 +568,7 @@ async fn test_outbound_redirect_policy_blocks_ssrf_hops_and_enforces_max_hops() 
         .await
         .unwrap_err();
     assert!(
-        err_private.is_redirect() || err_private.to_string().contains("disallowed"),
+        err_private.is_redirect() || err_private.to_string().contains("禁止访问"),
         "expected redirect to private IP in strict mode to be blocked, got: {}",
         err_private
     );
@@ -589,10 +589,7 @@ async fn test_outbound_redirect_policy_blocks_ssrf_hops_and_enforces_max_hops() 
         .await
         .unwrap_err();
     assert!(
-        too_many_hops.is_redirect()
-            || too_many_hops
-                .to_string()
-                .contains("exceeded maximum redirect hops"),
+        too_many_hops.is_redirect() || too_many_hops.to_string().contains("重定向次数超过上限"),
         "expected redirect chain reaching MAX_REDIRECT_HOPS to fail, got: {}",
         too_many_hops
     );
@@ -1031,11 +1028,7 @@ async fn test_workflow_error_propagation_stop_vs_continue_and_ssrf_http_node() {
     let ssrf_run = find_node_run(&stop_rec, "ssrf_req");
     assert_eq!(ssrf_run.status, "failed");
     assert!(
-        ssrf_run
-            .error
-            .as_deref()
-            .unwrap_or("")
-            .contains("disallowed"),
+        ssrf_run.error.as_deref().unwrap_or("").contains("禁止访问"),
         "expected SSRF block message, got: {:?}",
         ssrf_run.error
     );

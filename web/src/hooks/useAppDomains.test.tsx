@@ -16,7 +16,7 @@ import {
   makeTask,
 } from '../test/fixtures';
 import { fetchMock } from '../test/setup';
-import type { RealtimeLogEvent } from '../types';
+import type { RealtimeLogEvent } from '../types/logs';
 import { type BootstrapResult, domainsForCompletedJobs, useAppDomains } from './useAppDomains';
 
 describe('domainsForCompletedJobs', () => {

@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import type { DashboardMediaResp, MediaActivityRecord, SyncExecutionStats } from '../../types';
+import type { DashboardMediaResp, MediaActivityRecord } from '../../types/dashboard';
+import type { SyncExecutionStats } from '../../types/tasks';
 import type { DisplayLogEvent } from '../../stores/sseLogStore';
 import {
   EXECUTION_MODE_BADGE_MAP,

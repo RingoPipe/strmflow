@@ -1248,13 +1248,85 @@ mod unix_impl {
             .to_string())
     }
 
+    const STALE_CREATED_HELPER_GRACE_SECS: i64 = 30;
+
+    async fn wait_shutdown_signal(shutdown_rx: &mut Option<tokio::sync::watch::Receiver<bool>>) {
+        match shutdown_rx.as_mut() {
+            Some(rx) => {
+                if *rx.borrow() {
+                    return;
+                }
+                loop {
+                    if rx.changed().await.is_err() {
+                        std::future::pending::<()>().await;
+                    }
+                    if *rx.borrow() {
+                        return;
+                    }
+                }
+            }
+            None => std::future::pending::<()>().await,
+        }
+    }
+
+    struct UnstartedHelperGuard {
+        socket_path: String,
+        helper_id: String,
+        armed: bool,
+    }
+
+    impl UnstartedHelperGuard {
+        fn new(socket_path: &str, helper_id: String) -> Self {
+            Self {
+                socket_path: socket_path.to_string(),
+                helper_id,
+                armed: true,
+            }
+        }
+
+        fn disarm(&mut self) {
+            self.armed = false;
+        }
+    }
+
+    impl Drop for UnstartedHelperGuard {
+        fn drop(&mut self) {
+            if !self.armed {
+                return;
+            }
+            let socket_path = std::mem::take(&mut self.socket_path);
+            let helper_id = std::mem::take(&mut self.helper_id);
+            if let Ok(handle) = tokio::runtime::Handle::try_current() {
+                handle.spawn(async move {
+                    let encoded = percent_encoding::utf8_percent_encode(
+                        &helper_id,
+                        percent_encoding::NON_ALPHANUMERIC,
+                    );
+                    let _ = docker_request(
+                        &socket_path,
+                        "DELETE",
+                        &format!("/containers/{}?force=true", encoded),
+                        None,
+                        Duration::from_secs(10),
+                    )
+                    .await;
+                });
+            }
+        }
+    }
+
     pub async fn trigger_docker_socket_self_update(
         socket_path: &str,
         runtime: &DockerRuntimeInfo,
         target_image: &str,
     ) -> Result<DockerSelfUpdateOutcome> {
-        let (outcome, _) =
-            trigger_docker_socket_self_update_tracked(socket_path, runtime, target_image).await?;
+        let (outcome, _) = trigger_docker_socket_self_update_tracked_with_cancel(
+            socket_path,
+            runtime,
+            target_image,
+            None,
+        )
+        .await?;
         Ok(outcome)
     }
 
@@ -1298,7 +1370,9 @@ mod unix_impl {
             return Ok(());
         };
 
+        let now_secs = chrono::Utc::now().timestamp();
         let mut exited_helpers: Vec<(i64, String)> = Vec::new();
+        let mut stale_created_helpers: Vec<String> = Vec::new();
         for item in &items {
             let is_helper = item
                 .get("Names")
@@ -1319,15 +1393,24 @@ mod unix_impl {
                 .unwrap_or("")
                 .trim()
                 .to_ascii_lowercase();
+            let helper_id = item
+                .get("Id")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+            let created = item.get("Created").and_then(Value::as_i64).unwrap_or(0);
             if matches!(state.as_str(), "exited" | "dead") {
-                if let Some(stale_id) = item
-                    .get("Id")
-                    .and_then(Value::as_str)
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                {
-                    let created = item.get("Created").and_then(Value::as_i64).unwrap_or(0);
+                if let Some(stale_id) = helper_id {
                     exited_helpers.push((created, stale_id.to_string()));
+                }
+            } else if state == "created" {
+                let is_fresh = created > 0
+                    && now_secs.saturating_sub(created) < STALE_CREATED_HELPER_GRACE_SECS;
+                if is_fresh {
+                    bail!("上一次自更新助手仍在收尾健康检查，请等待约 15-30 秒后再触发");
+                }
+                if let Some(stale_id) = helper_id {
+                    stale_created_helpers.push(stale_id.to_string());
                 }
             } else if state != "removing" {
                 bail!("上一次自更新助手仍在收尾健康检查，请等待约 15-30 秒后再触发");
@@ -1336,7 +1419,13 @@ mod unix_impl {
 
         // Retain the newest exited helper containers for post-mortem `docker logs` inspection.
         exited_helpers.sort_by_key(|a| std::cmp::Reverse(a.0));
-        for (_, stale_id) in exited_helpers.into_iter().skip(MAX_RETAINED_EXITED_HELPERS) {
+        let to_prune = stale_created_helpers.into_iter().chain(
+            exited_helpers
+                .into_iter()
+                .skip(MAX_RETAINED_EXITED_HELPERS)
+                .map(|(_, stale_id)| stale_id),
+        );
+        for stale_id in to_prune {
             let encoded_stale_id = percent_encoding::utf8_percent_encode(
                 &stale_id,
                 percent_encoding::NON_ALPHANUMERIC,
@@ -1356,7 +1445,7 @@ mod unix_impl {
                         stage = "prune_exited_helpers",
                         helper_id = %stale_id,
                         status = del_st,
-                        "Pruned old exited updater helper container"
+                        "Pruned stale updater helper container"
                     );
                 }
                 Ok((del_st, del_body)) => {
@@ -1366,7 +1455,7 @@ mod unix_impl {
                         helper_id = %stale_id,
                         status = del_st,
                         body = %String::from_utf8_lossy(&del_body).trim(),
-                        "Failed to prune old exited updater helper container; continuing self-update"
+                        "Failed to prune stale updater helper container; continuing self-update"
                     );
                 }
                 Err(err) => {
@@ -1375,7 +1464,7 @@ mod unix_impl {
                         stage = "prune_exited_helpers",
                         helper_id = %stale_id,
                         error = %err,
-                        "Failed to request pruning of old exited updater helper container; continuing self-update"
+                        "Failed to request pruning of stale updater helper container; continuing self-update"
                     );
                 }
             }
@@ -1383,13 +1472,23 @@ mod unix_impl {
         Ok(())
     }
 
-    pub(crate) async fn trigger_docker_socket_self_update_tracked(
+    pub(crate) async fn trigger_docker_socket_self_update_tracked_with_cancel(
         socket_path: &str,
         runtime: &DockerRuntimeInfo,
         target_image: &str,
+        mut shutdown_rx: Option<tokio::sync::watch::Receiver<bool>>,
     ) -> Result<(DockerSelfUpdateOutcome, Option<String>)> {
+        if shutdown_rx.as_ref().is_some_and(|rx| *rx.borrow()) {
+            bail!("服务正在关闭，已取消 Docker 自更新");
+        }
         let started = std::time::Instant::now();
-        let pulled_image_id = pull_image(socket_path, target_image).await?;
+        let pulled_image_id = tokio::select! {
+            biased;
+            _ = wait_shutdown_signal(&mut shutdown_rx) => {
+                bail!("服务正在关闭，已取消 Docker 自更新");
+            }
+            res = pull_image(socket_path, target_image) => res?,
+        };
         if !pulled_image_id.is_empty()
             && pulled_image_id == runtime.current_image_id
             && target_image == runtime.current_image
@@ -1404,20 +1503,31 @@ mod unix_impl {
             return Ok((DockerSelfUpdateOutcome::AlreadyCurrentImage, None));
         }
 
-        guard_and_prune_helper_containers(socket_path).await?;
+        tokio::select! {
+            biased;
+            _ = wait_shutdown_signal(&mut shutdown_rx) => {
+                bail!("服务正在关闭，已取消 Docker 自更新");
+            }
+            res = guard_and_prune_helper_containers(socket_path) => res?,
+        }
 
         let helper_name = format!("strmflow-updater-{}", uuid::Uuid::new_v4().simple());
         let helper_payload = build_helper_container_payload(runtime, target_image);
 
         let create_path = format!("/containers/create?name={}", helper_name);
-        let (create_st, create_body) = docker_request(
-            socket_path,
-            "POST",
-            &create_path,
-            Some(&helper_payload),
-            Duration::from_secs(60),
-        )
-        .await?;
+        let (create_st, create_body) = tokio::select! {
+            biased;
+            _ = wait_shutdown_signal(&mut shutdown_rx) => {
+                bail!("服务正在关闭，已取消 Docker 自更新");
+            }
+            res = docker_request(
+                socket_path,
+                "POST",
+                &create_path,
+                Some(&helper_payload),
+                Duration::from_secs(60),
+            ) => res?,
+        };
         if !(200..300).contains(&create_st) {
             tracing::warn!(
                 component = "docker_updater",
@@ -1439,17 +1549,35 @@ mod unix_impl {
             .and_then(Value::as_str)
             .ok_or_else(|| anyhow!("Docker 创建辅助容器未返回 Id"))?
             .to_string();
+        let mut helper_guard = UnstartedHelperGuard::new(socket_path, helper_id.clone());
 
-        let start_res = docker_request(
-            socket_path,
-            "POST",
-            &format!("/containers/{}/start", helper_id),
-            None,
-            Duration::from_secs(30),
-        )
-        .await;
+        let start_path = format!("/containers/{}/start", helper_id);
+        let start_res = tokio::select! {
+            biased;
+            _ = wait_shutdown_signal(&mut shutdown_rx) => {
+                let _ = docker_request(
+                    socket_path,
+                    "DELETE",
+                    &format!("/containers/{}?force=true", helper_id),
+                    None,
+                    Duration::from_secs(10),
+                )
+                .await;
+                helper_guard.disarm();
+                bail!("服务正在关闭，已取消 Docker 自更新");
+            }
+            res = docker_request(
+                socket_path,
+                "POST",
+                &start_path,
+                None,
+                Duration::from_secs(30),
+            ) => res,
+        };
         match start_res {
-            Ok((start_st, _)) if (200..300).contains(&start_st) => {}
+            Ok((start_st, _)) if (200..300).contains(&start_st) => {
+                helper_guard.disarm();
+            }
             Ok((start_st, start_body)) => {
                 tracing::warn!(
                     component = "docker_updater",
@@ -1468,6 +1596,7 @@ mod unix_impl {
                     Duration::from_secs(10),
                 )
                 .await;
+                helper_guard.disarm();
                 bail!(
                     "启动自更新辅助容器失败 (HTTP {}): {}",
                     start_st,
@@ -1492,6 +1621,7 @@ mod unix_impl {
                     Duration::from_secs(10),
                 )
                 .await;
+                helper_guard.disarm();
                 return Err(err).context("启动自更新辅助容器请求失败");
             }
         }
@@ -2705,17 +2835,25 @@ mod unix_impl {
     }
 
     pub async fn trigger_docker_socket_self_update(
-        _socket_path: &str,
-        _runtime: &DockerRuntimeInfo,
-        _target_image: &str,
+        socket_path: &str,
+        runtime: &DockerRuntimeInfo,
+        target_image: &str,
     ) -> Result<DockerSelfUpdateOutcome> {
-        bail!("当前平台不支持 Docker Unix Socket 自更新")
+        let (outcome, _) = trigger_docker_socket_self_update_tracked_with_cancel(
+            socket_path,
+            runtime,
+            target_image,
+            None,
+        )
+        .await?;
+        Ok(outcome)
     }
 
-    pub(crate) async fn trigger_docker_socket_self_update_tracked(
+    pub(crate) async fn trigger_docker_socket_self_update_tracked_with_cancel(
         _socket_path: &str,
         _runtime: &DockerRuntimeInfo,
         _target_image: &str,
+        _shutdown_rx: Option<tokio::sync::watch::Receiver<bool>>,
     ) -> Result<(DockerSelfUpdateOutcome, Option<String>)> {
         bail!("当前平台不支持 Docker Unix Socket 自更新")
     }
@@ -2742,7 +2880,7 @@ pub use unix_impl::{
 };
 
 pub(crate) use unix_impl::{
-    inspect_helper_container_exited, trigger_docker_socket_self_update_tracked,
+    inspect_helper_container_exited, trigger_docker_socket_self_update_tracked_with_cancel,
 };
 
 #[cfg(all(unix, test))]

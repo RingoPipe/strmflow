@@ -1,9 +1,22 @@
 import { act, renderHook, waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { accountsApi } from '../../../api/accounts';
-import type { DriveAdminCheckItem, OrgGroupBrief } from '../../../types';
+import { getToasts } from '../../../stores/toastStore';
+import type { DriveAdminCheckItem, OrgGroupBrief } from '../../../types/accounts';
 import { useSaAuthModeState } from './useSaAuthModeState';
-import type { FreeGroupCandidate } from './types';
+import type { FreeGroupCandidate, SaAuthFormValue } from './types';
+
+function makeFormValue(overrides: Partial<SaAuthFormValue> = {}): SaAuthFormValue {
+  return {
+    authMode: 'org_group',
+    orgGroupAccountId: '',
+    groupEmail: '',
+    driveAdminAccountId: '',
+    driveRole: 'reader',
+    selectedDriveIds: [],
+    ...overrides,
+  };
+}
 
 function createDeferred<T>() {
   let resolve!: (value: T) => void;
@@ -37,7 +50,6 @@ afterEach(() => {
 
 describe('useSaAuthModeState', () => {
   it('loads org groups, handles empty/non-empty/error responses, and clears org groups', async () => {
-    const notify = vi.fn();
     const listOrgSpy = vi
       .spyOn(accountsApi, 'listOrgGroups')
       .mockResolvedValueOnce([{ email: 'sa@example.com', name: 'SA', direct_members_count: 5 }])
@@ -47,12 +59,8 @@ describe('useSaAuthModeState', () => {
     const { result } = renderHook(() =>
       useSaAuthModeState({
         variant: 'pool_modal',
-        authMode: 'org_group',
-        groupEmail: '',
-        driveAdminAccountId: '',
-        selectedDriveIds: [],
-        onSelectedDriveIdsChange: vi.fn(),
-        notify,
+        value: makeFormValue({ authMode: 'org_group' }),
+        onChange: vi.fn(),
       })
     );
 
@@ -63,14 +71,19 @@ describe('useSaAuthModeState', () => {
       await result.current.handleLoadOrgGroups('');
     });
     expect(listOrgSpy).not.toHaveBeenCalled();
-    expect(notify).toHaveBeenCalledWith('error', '请先选择域名群组管理员账号');
+    expect(getToasts()).toContainEqual(
+      expect.objectContaining({ type: 'error', text: '请先选择域名群组管理员账号' })
+    );
 
     // Non-empty result
     await act(async () => {
       await result.current.handleLoadOrgGroups('acc-org');
     });
     expect(result.current.orgGroups).toHaveLength(1);
-    expect(notify).toHaveBeenLastCalledWith('success', '已读取 1 个域名群组');
+    expect(getToasts()[getToasts().length - 1]).toMatchObject({
+      type: 'success',
+      text: '已读取 1 个域名群组',
+    });
 
     // Clear org groups
     act(() => {
@@ -82,21 +95,23 @@ describe('useSaAuthModeState', () => {
     await act(async () => {
       await result.current.handleLoadOrgGroups('acc-org');
     });
-    expect(notify).toHaveBeenLastCalledWith(
-      'info',
-      '该域名下暂未查询到现有群组（可在批量授权模式一中直接自动创建）'
-    );
+    expect(getToasts()[getToasts().length - 1]).toMatchObject({
+      type: 'info',
+      text: '该域名下暂未查询到现有群组（可在批量授权模式一中直接自动创建）',
+    });
 
     // API rejection
     await act(async () => {
       await result.current.handleLoadOrgGroups('acc-org');
     });
-    expect(notify).toHaveBeenLastCalledWith('error', '403 forbidden');
+    expect(getToasts()[getToasts().length - 1]).toMatchObject({
+      type: 'error',
+      text: '403 forbidden',
+    });
     expect(result.current.loadingOrgGroups).toBe(false);
   });
 
   it('auto-loads free groups only in wizard free_group mode and emits toasts only when showToast is true', async () => {
-    const notify = vi.fn();
     const listFreeSpy = vi
       .spyOn(accountsApi, 'listFreeGroups')
       .mockResolvedValueOnce([
@@ -113,13 +128,13 @@ describe('useSaAuthModeState', () => {
     const { result } = renderHook(() =>
       useSaAuthModeState({
         variant: 'wizard',
-        authMode: 'free_group',
-        groupEmail: 'media@googlegroups.com',
-        driveAdminAccountId: '',
-        selectedDriveIds: ['drv-1'],
-        onSelectedDriveIdsChange: vi.fn(),
+        value: makeFormValue({
+          authMode: 'free_group',
+          groupEmail: 'media@googlegroups.com',
+          selectedDriveIds: ['drv-1'],
+        }),
+        onChange: vi.fn(),
         fallbackFreeGroupScanAccountId: 'acc-fallback',
-        notify,
       })
     );
 
@@ -132,28 +147,30 @@ describe('useSaAuthModeState', () => {
       expect(result.current.freeGroups).toHaveLength(1);
     });
     // Auto-load has showToast=false
-    expect(notify).not.toHaveBeenCalled();
+    expect(getToasts()).toHaveLength(0);
 
     // Manual scan with empty result emits info toast
     await act(async () => {
       await result.current.handleLoadFreeGroups('acc-fallback', true);
     });
-    expect(notify).toHaveBeenCalledWith(
-      'info',
-      expect.stringContaining('暂未在已录入共享盘权限或本地历史中发现')
-    );
+    expect(getToasts()[getToasts().length - 1]).toMatchObject({
+      type: 'info',
+      text: expect.stringContaining('暂未在已录入共享盘权限或本地历史中发现'),
+    });
 
     // Manual scan error emits error toast
     await act(async () => {
       await result.current.handleLoadFreeGroups('acc-fallback', true);
     });
-    expect(notify).toHaveBeenLastCalledWith('error', 'scan failed');
+    expect(getToasts()[getToasts().length - 1]).toMatchObject({
+      type: 'error',
+      text: 'scan failed',
+    });
     expect(result.current.loadingFreeGroups).toBe(false);
   });
 
   it('checks drives, maps results by drive_id, clears checks, and toggles drive selection', async () => {
-    const notify = vi.fn();
-    const onSelectedDriveIdsChange = vi.fn();
+    const onChange = vi.fn();
     const checkSpy = vi
       .spyOn(accountsApi, 'checkSaProvisionDrives')
       .mockResolvedValueOnce([makeDriveCheck({ drive_id: 'drv-1', total_members: 200 })])
@@ -163,13 +180,13 @@ describe('useSaAuthModeState', () => {
       ({ driveAdminAccountId }: { driveAdminAccountId: string }) =>
         useSaAuthModeState({
           variant: 'wizard',
-          authMode: 'direct_sa',
-          groupEmail: '',
-          driveAdminAccountId,
-          selectedDriveIds: ['drv-1'],
-          onSelectedDriveIdsChange,
+          value: makeFormValue({
+            authMode: 'direct_sa',
+            driveAdminAccountId,
+            selectedDriveIds: ['drv-1'],
+          }),
+          onChange,
           checkPoolId: 'pool-9',
-          notify,
         }),
       { initialProps: { driveAdminAccountId: '' } }
     );
@@ -179,13 +196,16 @@ describe('useSaAuthModeState', () => {
       await result.current.handleCheckDrives();
     });
     expect(checkSpy).not.toHaveBeenCalled();
-    expect(notify).toHaveBeenCalledWith('error', '请先选择共享盘管理员 OAuth 账号后再执行水位预检');
+    expect(getToasts()[getToasts().length - 1]).toMatchObject({
+      type: 'error',
+      text: '请先选择共享盘管理员 OAuth 账号后再执行水位预检',
+    });
 
-    // Toggle drive delegates to onSelectedDriveIdsChange
+    // Toggle drive delegates to onChange
     act(() => {
       result.current.toggleDrive('drv-2');
     });
-    expect(onSelectedDriveIdsChange).toHaveBeenCalledWith(['drv-1', 'drv-2']);
+    expect(onChange).toHaveBeenCalledWith({ selectedDriveIds: ['drv-1', 'drv-2'] });
 
     // With drive admin set, executes check and populates driveCheckMap
     rerender({ driveAdminAccountId: 'acc-drive' });
@@ -202,10 +222,10 @@ describe('useSaAuthModeState', () => {
       { signal: expect.any(AbortSignal) }
     );
     expect(result.current.driveCheckMap.get('drv-1')?.total_members).toBe(200);
-    expect(notify).toHaveBeenLastCalledWith(
-      'success',
-      '已完成 1 个共享盘的管理权限与 600 成员水位预检'
-    );
+    expect(getToasts()[getToasts().length - 1]).toMatchObject({
+      type: 'success',
+      text: '已完成 1 个共享盘的管理权限与 600 成员水位预检',
+    });
 
     act(() => {
       result.current.clearDriveChecks();
@@ -216,12 +236,14 @@ describe('useSaAuthModeState', () => {
     await act(async () => {
       await result.current.handleCheckDrives();
     });
-    expect(notify).toHaveBeenLastCalledWith('error', 'drive check error');
+    expect(getToasts()[getToasts().length - 1]).toMatchObject({
+      type: 'error',
+      text: 'drive check error',
+    });
     expect(result.current.checkingDrives).toBe(false);
   });
 
   it('aborts in-flight org group requests on clearOrgGroups or out-of-order account switches', async () => {
-    const notify = vi.fn();
     const first = createDeferred<OrgGroupBrief[]>();
     const second = createDeferred<OrgGroupBrief[]>();
     const signals: (AbortSignal | undefined)[] = [];
@@ -234,12 +256,8 @@ describe('useSaAuthModeState', () => {
     const { result } = renderHook(() =>
       useSaAuthModeState({
         variant: 'pool_modal',
-        authMode: 'org_group',
-        groupEmail: '',
-        driveAdminAccountId: '',
-        selectedDriveIds: [],
-        onSelectedDriveIdsChange: vi.fn(),
-        notify,
+        value: makeFormValue({ authMode: 'org_group' }),
+        onChange: vi.fn(),
       })
     );
 
@@ -279,12 +297,11 @@ describe('useSaAuthModeState', () => {
     expect(result.current.orgGroups).toEqual([
       { email: 'new@example.com', name: 'New', direct_members_count: 2 },
     ]);
-    expect(notify).toHaveBeenCalledTimes(1);
-    expect(notify).toHaveBeenCalledWith('success', '已读取 1 个域名群组');
+    expect(getToasts()).toHaveLength(1);
+    expect(getToasts()[0]).toMatchObject({ type: 'success', text: '已读取 1 个域名群组' });
   });
 
   it('aborts in-flight free-group scans on admin/mode change and unmount', async () => {
-    const notify = vi.fn();
     const first = createDeferred<FreeGroupCandidate[]>();
     const second = createDeferred<FreeGroupCandidate[]>();
     const third = createDeferred<FreeGroupCandidate[]>();
@@ -307,12 +324,8 @@ describe('useSaAuthModeState', () => {
       }) =>
         useSaAuthModeState({
           variant: 'wizard',
-          authMode,
-          groupEmail: '',
-          driveAdminAccountId,
-          selectedDriveIds: [],
-          onSelectedDriveIdsChange: vi.fn(),
-          notify,
+          value: makeFormValue({ authMode, driveAdminAccountId }),
+          onChange: vi.fn(),
         }),
       {
         initialProps: {
@@ -377,11 +390,10 @@ describe('useSaAuthModeState', () => {
       third.reject(new Error('late scan failure'));
       await manualReq;
     });
-    expect(notify).not.toHaveBeenCalled();
+    expect(getToasts()).toHaveLength(0);
   });
 
   it('aborts in-flight drive checks on clearDriveChecks and unmount', async () => {
-    const notify = vi.fn();
     const first = createDeferred<DriveAdminCheckItem[]>();
     const second = createDeferred<DriveAdminCheckItem[]>();
     const signals: (AbortSignal | undefined)[] = [];
@@ -394,12 +406,12 @@ describe('useSaAuthModeState', () => {
     const { result, unmount } = renderHook(() =>
       useSaAuthModeState({
         variant: 'wizard',
-        authMode: 'direct_sa',
-        groupEmail: '',
-        driveAdminAccountId: 'acc-drive',
-        selectedDriveIds: ['drv-1'],
-        onSelectedDriveIdsChange: vi.fn(),
-        notify,
+        value: makeFormValue({
+          authMode: 'direct_sa',
+          driveAdminAccountId: 'acc-drive',
+          selectedDriveIds: ['drv-1'],
+        }),
+        onChange: vi.fn(),
       })
     );
 
@@ -421,7 +433,7 @@ describe('useSaAuthModeState', () => {
       await req1;
     });
     expect(result.current.driveChecks).toEqual([]);
-    expect(notify).not.toHaveBeenCalled();
+    expect(getToasts()).toHaveLength(0);
 
     let req2!: Promise<void>;
     act(() => {
@@ -435,6 +447,6 @@ describe('useSaAuthModeState', () => {
       second.reject(new Error('late drive check error'));
       await req2;
     });
-    expect(notify).not.toHaveBeenCalled();
+    expect(getToasts()).toHaveLength(0);
   });
 });

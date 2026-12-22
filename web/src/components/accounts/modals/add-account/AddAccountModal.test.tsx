@@ -10,25 +10,22 @@ import {
   makeConfig,
 } from '../../../../test/fixtures';
 import { ConfirmProvider } from '../../../ui/ConfirmDialog';
+import * as appDomainsStore from '../../../../stores/appDomainsStore';
+import { getToasts } from '../../../../stores/toastStore';
 import { AddAccountModal } from '../AddAccountModal';
 
 function renderModal(overrides: Partial<React.ComponentProps<typeof AddAccountModal>> = {}) {
   const onClose = vi.fn();
-  const onRefreshAll = vi.fn().mockResolvedValue(undefined);
-  const notify = vi.fn();
+  const onRefreshAll = vi
+    .spyOn(appDomainsStore, 'refreshAccountsDomain')
+    .mockResolvedValue(undefined);
+  vi.spyOn(appDomainsStore, 'refreshConfig').mockResolvedValue(undefined);
 
   const view = render(
-    <AddAccountModal
-      config={makeConfig()}
-      accounts={[]}
-      onClose={onClose}
-      onRefreshAll={onRefreshAll}
-      notify={notify}
-      {...overrides}
-    />
+    <AddAccountModal config={makeConfig()} accounts={[]} onClose={onClose} {...overrides} />
   );
 
-  return { ...view, onClose, onRefreshAll, notify };
+  return { ...view, onClose, onRefreshAll };
 }
 
 describe('AddAccountModal', () => {
@@ -96,13 +93,15 @@ describe('AddAccountModal', () => {
   it('validates empty OAuth scopes and blocks generating authorization URL', async () => {
     const user = userEvent.setup();
     const calls = installFetchRouter({});
-    const { notify } = renderModal();
+    renderModal();
 
     await user.click(screen.getByRole('button', { name: '不申请 Drive' }));
     expect(screen.getByText('请至少选择一项授权权限后再点击生成授权链接。')).toBeInTheDocument();
 
     await user.click(screen.getByRole('button', { name: /打开 Google 授权页/ }));
-    expect(notify).toHaveBeenCalledWith('error', '请至少选择一项 OAuth 授权权限');
+    expect(getToasts()).toContainEqual(
+      expect.objectContaining({ type: 'error', text: '请至少选择一项 OAuth 授权权限' })
+    );
     expect(calls).toHaveLength(0);
     expect(openMock).not.toHaveBeenCalled();
   });
@@ -117,7 +116,7 @@ describe('AddAccountModal', () => {
       'POST /api/oauth/exchange': () =>
         makeAccount({ id: 'acc-2', name: 'Bound Acc', email: 'bound@example.com' }),
     });
-    const { notify, onClose, onRefreshAll } = renderModal();
+    const { onClose, onRefreshAll } = renderModal();
 
     // Fill required OAuth client credentials
     await user.type(screen.getByPlaceholderText('xxx.apps.googleusercontent.com'), 'client-id-123');
@@ -146,12 +145,16 @@ describe('AddAccountModal', () => {
       '_blank',
       'noopener,noreferrer'
     );
-    expect(notify).toHaveBeenCalledWith('info', '已打开 Google 授权窗口');
+    expect(getToasts()).toContainEqual(
+      expect.objectContaining({ type: 'info', text: '已打开 Google 授权窗口' })
+    );
     expect(onRefreshAll).toHaveBeenCalledTimes(1);
 
     // Empty callback URL validation
     await user.click(screen.getByRole('button', { name: '换取 Token' }));
-    expect(notify).toHaveBeenCalledWith('error', '请粘贴回调 URL 或授权码');
+    expect(getToasts()).toContainEqual(
+      expect.objectContaining({ type: 'error', text: '请粘贴回调 URL 或授权码' })
+    );
 
     // Valid callback URL exchange
     await user.type(
@@ -166,7 +169,9 @@ describe('AddAccountModal', () => {
       expect(exCall?.body.state).toBe('xyz');
     });
     expect(onClose).toHaveBeenCalledTimes(1);
-    expect(notify).toHaveBeenCalledWith('success', '已绑定账号 bound@example.com');
+    expect(getToasts()).toContainEqual(
+      expect.objectContaining({ type: 'success', text: '已绑定账号 bound@example.com' })
+    );
     expect(onRefreshAll).toHaveBeenCalledTimes(2);
   });
 
@@ -219,13 +224,15 @@ describe('AddAccountModal', () => {
     const calls = installFetchRouter({
       'POST /api/accounts/import-rclone': () => ({ accounts_added: 1, drives_added: 2 }),
     });
-    const { notify, onClose, onRefreshAll } = renderModal();
+    const { onClose, onRefreshAll } = renderModal();
 
     await user.click(screen.getByRole('tab', { name: '导入 rclone.conf' }));
 
     // Empty validation
     await user.click(screen.getByRole('button', { name: '解析并导入' }));
-    expect(notify).toHaveBeenCalledWith('error', '请粘贴 rclone.conf 内容');
+    expect(getToasts()).toContainEqual(
+      expect.objectContaining({ type: 'error', text: '请粘贴 rclone.conf 内容' })
+    );
     expect(calls).toHaveLength(0);
 
     // Fill conf and toggle both switches off
@@ -245,7 +252,9 @@ describe('AddAccountModal', () => {
       });
     });
     expect(onClose).toHaveBeenCalledTimes(1);
-    expect(notify).toHaveBeenCalledWith('success', '导入账号 1 个，共享盘 2 个');
+    expect(getToasts()).toContainEqual(
+      expect.objectContaining({ type: 'success', text: '导入账号 1 个，共享盘 2 个' })
+    );
     expect(onRefreshAll).toHaveBeenCalledTimes(1);
   });
 
@@ -260,13 +269,15 @@ describe('AddAccountModal', () => {
         return makeAccount({ id: 'acc-manual', name: 'Manual Acc' });
       },
     });
-    const { notify, onClose, onRefreshAll } = renderModal();
+    const { onClose, onRefreshAll } = renderModal();
 
     await user.click(screen.getByRole('tab', { name: '手动录入 Token' }));
 
     // Empty validation
     await user.click(screen.getByRole('button', { name: '保存账号' }));
-    expect(notify).toHaveBeenCalledWith('error', '请填写完整字段');
+    expect(getToasts()).toContainEqual(
+      expect.objectContaining({ type: 'error', text: '请填写完整字段' })
+    );
     expect(calls).toHaveLength(0);
 
     // Fill all required fields and disable readonly lock
@@ -279,9 +290,11 @@ describe('AddAccountModal', () => {
     // First submission fails -> error notification, modal stays open
     await user.click(screen.getByRole('button', { name: '保存账号' }));
     await waitFor(() => {
-      expect(notify).toHaveBeenCalledWith(
-        'error',
-        expect.stringContaining('invalid refresh token')
+      expect(getToasts()).toContainEqual(
+        expect.objectContaining({
+          type: 'error',
+          text: expect.stringContaining('invalid refresh token'),
+        })
       );
     });
     expect(onClose).not.toHaveBeenCalled();
@@ -301,7 +314,9 @@ describe('AddAccountModal', () => {
       });
     });
     expect(onClose).toHaveBeenCalledTimes(1);
-    expect(notify).toHaveBeenCalledWith('success', '账号已保存');
+    expect(getToasts()).toContainEqual(
+      expect.objectContaining({ type: 'success', text: '账号已保存' })
+    );
     expect(onRefreshAll).toHaveBeenCalledTimes(1);
   });
 
@@ -316,15 +331,10 @@ describe('AddAccountModal', () => {
     });
 
     const onClose = vi.fn();
+    vi.spyOn(appDomainsStore, 'refreshAccountsDomain').mockResolvedValue(undefined);
     render(
       <ConfirmProvider>
-        <AddAccountModal
-          config={makeConfig()}
-          accounts={[]}
-          onClose={onClose}
-          onRefreshAll={vi.fn().mockResolvedValue(undefined)}
-          notify={vi.fn()}
-        />
+        <AddAccountModal config={makeConfig()} accounts={[]} onClose={onClose} />
       </ConfirmProvider>
     );
 

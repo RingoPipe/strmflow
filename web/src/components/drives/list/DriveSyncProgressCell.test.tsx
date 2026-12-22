@@ -1,6 +1,6 @@
 import { render, screen } from '@testing-library/react';
 import { describe, expect, it } from 'vitest';
-import type { ActiveJob } from '../../../types';
+import type { ActiveJob } from '../../../types/common';
 import { DriveSyncProgressCell } from './DriveSyncProgressCell';
 
 function makeJob(overrides: Partial<ActiveJob> = {}): ActiveJob {

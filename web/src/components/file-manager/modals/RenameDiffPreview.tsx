@@ -1,6 +1,6 @@
 import { useMemo, useState } from 'react';
 import { Loader2 } from 'lucide-react';
-import type { FmBatchRenamePreviewRow } from '../../../types';
+import type { FmBatchRenamePreviewRow } from '../../../types/filemanager';
 import { ScrollableRegion } from '../../ui/ScrollableRegion';
 import { computeEdgeDiff } from './renameTemplateHelpers';
 

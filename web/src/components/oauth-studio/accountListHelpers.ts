@@ -1,4 +1,5 @@
-import type { AccountHealthSnapshot, AccountPool, DriveRecord, GoogleAccount } from '../../types';
+import type { AccountHealthSnapshot, AccountPool, GoogleAccount } from '../../types/accounts';
+import type { DriveRecord } from '../../types/drives';
 import { isServiceAccount } from '../accounts/accountFilters';
 import type { AccountPageItem, AccountTypeFilter } from './types';
 

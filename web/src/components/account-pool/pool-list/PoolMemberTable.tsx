@@ -1,13 +1,14 @@
 import type {
   AccountDriveRole,
   AccountHealthSnapshot,
-  DriveRecord,
   GoogleAccount,
-} from '../../../types';
+} from '../../../types/accounts';
+import type { DriveRecord } from '../../../types/drives';
 import { MetaTag } from '../../ui/PrecisionPrimitives';
 import { ScrollableTable } from '../../ui/ScrollableTable';
 import { tableTdCls, tableThCls } from '../../ui/styles';
-import { DriveRoleBadge, HealthBadge } from '../poolScalePresets';
+import { DriveRoleBadge } from '../../accounts/DriveRoleBadge';
+import { HealthBadge } from '../HealthBadge';
 
 interface PoolMemberTableProps {
   members: GoogleAccount[];

@@ -10,7 +10,12 @@ import {
 } from 'lucide-react';
 import { authApi } from '../../api/auth';
 import { useAbortableRequest } from '../../hooks/useAbortableRequest';
-import type { AppConfig, UpdateCapability, UpdateConfig, UpdateStatusSnapshot } from '../../types';
+import type {
+  AppConfig,
+  UpdateCapability,
+  UpdateConfig,
+  UpdateStatusSnapshot,
+} from '../../types/config';
 import { copyToClipboard } from '../../utils/clipboard';
 import { getErrorMessage } from '../../utils/error';
 import { AlertBanner } from '../ui/AlertBanner';
@@ -19,13 +24,13 @@ import { FieldInput, FieldSelect, FormRow, Switch } from '../ui/FormControls';
 import { MetaTag } from '../ui/PrecisionPrimitives';
 import { ScrollableRegion } from '../ui/ScrollableRegion';
 import { btnSecondaryCls, btnPrimaryCls, inputCls, selectCls } from '../ui/styles';
+import { notify } from '../../stores/toastStore';
 import { ReleaseNotesMarkdown } from './ReleaseNotesMarkdown';
-import { DEFAULT_UPDATE_CONFIG, type SettingsNotifyFn } from './systemSettingsTypes';
+import { DEFAULT_UPDATE_CONFIG } from './systemSettingsTypes';
 
 interface SystemUpdateSectionProps {
   draft: AppConfig;
   onChange: (next: AppConfig) => void;
-  notify: SettingsNotifyFn;
 }
 
 const CAPABILITY_LABEL: Record<UpdateCapability, string> = {
@@ -35,7 +40,7 @@ const CAPABILITY_LABEL: Record<UpdateCapability, string> = {
   native_binary: '裸机二进制自更新就绪（SHA-256 校验）',
 };
 
-export function SystemUpdateSection({ draft, onChange, notify }: SystemUpdateSectionProps) {
+export function SystemUpdateSection({ draft, onChange }: SystemUpdateSectionProps) {
   const updateCfg = draft.update || DEFAULT_UPDATE_CONFIG;
   const [status, setStatus] = useState<UpdateStatusSnapshot | null>(null);
   const { loading, run: runLoadStatus } = useAbortableRequest({ initialLoading: true });
@@ -79,7 +84,7 @@ export function SystemUpdateSection({ draft, onChange, notify }: SystemUpdateSec
         }
       );
     },
-    [notify, runLoadStatus]
+    [runLoadStatus]
   );
 
   useEffect(() => {
@@ -172,7 +177,7 @@ export function SystemUpdateSection({ draft, onChange, notify }: SystemUpdateSec
         void pollOnce();
       }, 2000);
     },
-    [notify, stopRestartPolling]
+    [stopRestartPolling]
   );
 
   const handleCheck = async () => {

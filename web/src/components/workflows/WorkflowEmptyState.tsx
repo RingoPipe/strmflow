@@ -1,5 +1,7 @@
 import { LayoutTemplate, Plus } from 'lucide-react';
-import type { DriveRecord, SyncTask, WorkflowDefinition } from '../../types';
+import type { DriveRecord } from '../../types/drives';
+import type { SyncTask } from '../../types/tasks';
+import type { WorkflowDefinition } from '../../types/workflows';
 import { btnPrimaryCls, btnSecondaryCls } from '../ui/styles';
 import { buildStarterTemplate } from './starterTemplates';
 

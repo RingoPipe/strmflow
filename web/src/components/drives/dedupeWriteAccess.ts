@@ -1,4 +1,5 @@
-import type { AccountDriveRole, AccountPool, DriveRecord, GoogleAccount } from '../../types';
+import type { AccountDriveRole, AccountPool, GoogleAccount } from '../../types/accounts';
+import type { DriveRecord } from '../../types/drives';
 
 interface PoolWriteSummary {
   writableReady: number;

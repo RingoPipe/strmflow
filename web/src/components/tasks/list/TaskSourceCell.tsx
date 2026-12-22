@@ -1,4 +1,4 @@
-import type { SyncTask } from '../../../types';
+import type { SyncTask } from '../../../types/tasks';
 import { MetaTag } from '../../ui/PrecisionPrimitives';
 import { tableTdCls } from '../../ui/styles';
 import type { TaskRowDerivedState } from './tasksListTypes';

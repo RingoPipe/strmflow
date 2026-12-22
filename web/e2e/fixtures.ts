@@ -3,6 +3,7 @@ import type { Page, Route } from '@playwright/test';
 export interface MockApiOptions {
   authEnabled?: boolean;
   authenticated?: boolean;
+  config?: Record<string, unknown>;
   approvals?: Array<{
     id: string;
     task_id: string;
@@ -147,6 +148,144 @@ export const MOCK_DASHBOARD_MEDIA = {
   generated_at: '2026-01-01T00:00:00Z',
 };
 
+export function buildMockAccount(overrides: Record<string, unknown> = {}) {
+  return {
+    id: 'acc-1',
+    name: '主媒体库 OAuth-01',
+    auth_type: 'oauth',
+    email: 'media.primary@gmail.com',
+    client_id: 'cid-primary.apps.googleusercontent.com',
+    client_secret: '',
+    refresh_token: '',
+    sa_private_key: '',
+    access_token: 'tok-1',
+    token_expiry: 1893456000,
+    qps_limit: null,
+    enabled: true,
+    read_only_lock: false,
+    has_refresh_token: true,
+    has_client_secret: true,
+    has_sa_private_key: false,
+    ...overrides,
+  };
+}
+
+export function buildMockPool(overrides: Record<string, unknown> = {}) {
+  return {
+    id: 'pool-1',
+    name: '主力并发池',
+    description: '媒体库日常拉树调度',
+    account_ids: ['acc-1'],
+    strategy: 'least_loaded',
+    max_concurrency: 4,
+    cooldown_base_secs: 60,
+    ...overrides,
+  };
+}
+
+export function buildMockDrive(overrides: Record<string, unknown> = {}) {
+  return {
+    drive_id: 'drv-media',
+    account_id: 'acc-1',
+    watch_account_id: '',
+    pool_id: '',
+    pull_concurrency_mode: 'auto',
+    pull_concurrency: 0,
+    pull_stream_cap: 0,
+    drive_name: 'Media Shared Drive',
+    remark: 'Movies and TV',
+    is_team_drive: true,
+    start_page_token: '100',
+    watch_channel_id: '',
+    watch_resource_id: '',
+    watch_expiration: 0,
+    total_nodes: 1280,
+    last_full_sync_at: '2026-01-01T01:00:00Z',
+    last_inc_sync_at: '2026-01-01T02:00:00Z',
+    ...overrides,
+  };
+}
+
+export function buildMockEmbyServer(overrides: Record<string, unknown> = {}) {
+  return {
+    id: 'emby-1',
+    name: '主 Emby',
+    enabled: true,
+    host: 'http://127.0.0.1:8096',
+    public_host: 'https://emby.example.com',
+    api_key: 'emby-key-1',
+    time_delay: 2,
+    refresh_on_strm: true,
+    refresh_on_metadata: true,
+    refresh_on_wash: false,
+    path_mappings: [{ from_prefix: '/data/strm', to_prefix: '/mnt/strm' }],
+    ...overrides,
+  };
+}
+
+export function buildMockHistoryEntry(
+  ts: string,
+  overrides: Record<string, unknown> = {}
+): [string, Record<string, unknown>] {
+  return [
+    ts,
+    {
+      task_id: 'task-movies',
+      task_name: 'Movies 4K Sync',
+      mode: 'full_tree',
+      dry_run: false,
+      duration_ms: 1450,
+      strm_created: 5,
+      strm_updated: 1,
+      strm_deleted: 0,
+      folders_fast_deleted: 0,
+      meta_downloaded: 3,
+      meta_uploaded: 0,
+      meta_deleted_or_gc: 0,
+      duplicate_siblings_spared: 0,
+      wash_upgrades_refreshed: 0,
+      circuit_breaker_triggered: false,
+      pending_approval_id: null,
+      sample_actions: ['+ /data/strm/Movies/Dune.strm', '+ /data/strm/Movies/Dune.nfo'],
+      errors: [],
+      ...overrides,
+    },
+  ];
+}
+
+export function buildMockFmEntry(
+  name: string,
+  overrides: Record<string, unknown> = {}
+): {
+  id: string;
+  name: string;
+  path: string;
+  parent_id: string;
+  is_dir: boolean;
+  size: number;
+  modified_time: number;
+  ext: string;
+  media_kind: string;
+} {
+  const isDir = Boolean(overrides.is_dir);
+  const parentPath = (overrides.parent_id as string | undefined) ?? '/data/strm';
+  const fullPath = `${parentPath}/${name}`;
+  const dotIdx = name.lastIndexOf('.');
+  const ext = isDir ? '' : dotIdx > 0 ? name.slice(dotIdx) : '';
+  return {
+    id: fullPath,
+    name,
+    path: fullPath,
+    parent_id: parentPath,
+    is_dir: isDir,
+    size: isDir ? 0 : 1024 * 1024 * 12,
+    modified_time: 1700000000,
+    ext,
+    media_kind: isDir ? 'dir' : ext === '.strm' ? 'strm' : 'video',
+    ...overrides,
+  };
+}
+
 export function fulfillJson(route: Route, body: unknown, status = 200) {
   return route.fulfill({
     status,
@@ -158,6 +297,10 @@ export function fulfillJson(route: Route, body: unknown, status = 200) {
 export async function installMockApi(page: Page, options: MockApiOptions = {}) {
   const authEnabled = options.authEnabled ?? false;
   const approvals = options.approvals ?? [];
+  let currentConfig: Record<string, unknown> = {
+    ...buildMockConfig(authEnabled),
+    ...(options.config ?? {}),
+  };
 
   await page.route('**/api/**', async (route) => {
     const req = route.request();
@@ -187,7 +330,13 @@ export async function installMockApi(page: Page, options: MockApiOptions = {}) {
       return;
     }
     if (pathname === '/api/config') {
-      await fulfillJson(route, buildMockConfig(authEnabled));
+      if (method === 'PUT') {
+        const nextConfig = req.postDataJSON() as Record<string, unknown>;
+        currentConfig = { ...currentConfig, ...nextConfig };
+        await fulfillJson(route, currentConfig);
+        return;
+      }
+      await fulfillJson(route, currentConfig);
       return;
     }
     if (pathname === '/api/dashboard/media') {

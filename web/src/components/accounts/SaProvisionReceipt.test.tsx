@@ -2,9 +2,10 @@ import { render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import axe from 'axe-core';
 import { describe, expect, it, vi } from 'vitest';
-import type { SaProvisionRunReport } from '../../types';
+import type { SaProvisionRunReport } from '../../types/accounts';
 import { SaProvisionReceipt } from './SaProvisionReceipt';
 import { formatSaProvisionReceiptSummary } from './sa-provision/saProvisionHelpers';
+import { getToasts } from '../../stores/toastStore';
 
 function makeReport(overrides: Partial<SaProvisionRunReport> = {}): SaProvisionRunReport {
   return {
@@ -31,7 +32,6 @@ function makeReport(overrides: Partial<SaProvisionRunReport> = {}): SaProvisionR
 describe('SaProvisionReceipt', () => {
   it('renders full receipt details including counts, cancellation, steps, errors, and copy box', async () => {
     const user = userEvent.setup();
-    const notify = vi.fn();
     const report = makeReport({
       created_sa_count: 5,
       target_sa_emails: ['sa-1@proj.iam.gserviceaccount.com', 'sa-2@proj.iam.gserviceaccount.com'],
@@ -50,7 +50,7 @@ describe('SaProvisionReceipt', () => {
       errors: ['sa-2 写入群组超时'],
     });
 
-    render(<SaProvisionReceipt report={report} notify={notify} />);
+    render(<SaProvisionReceipt report={report} />);
 
     expect(screen.getByText('执行回执')).toBeInTheDocument();
     expect(screen.getByText('耗时 12.6s')).toBeInTheDocument();
@@ -71,11 +71,13 @@ describe('SaProvisionReceipt', () => {
     const writeTextSpy = vi.spyOn(navigator.clipboard, 'writeText');
     await user.click(screen.getByRole('button', { name: /复制群组邮箱/ }));
     expect(writeTextSpy).toHaveBeenCalledWith('team-sa@example.com');
-    expect(notify).toHaveBeenCalledWith('success', '已复制 群组邮箱');
+    expect(getToasts()).toContainEqual(
+      expect.objectContaining({ type: 'success', text: '已复制 群组邮箱' })
+    );
   });
 
   it('omits optional badges and sections when report has zero counts and empty lists', () => {
-    render(<SaProvisionReceipt report={makeReport({ duration_ms: 500 })} notify={vi.fn()} />);
+    render(<SaProvisionReceipt report={makeReport({ duration_ms: 500 })} />);
 
     expect(screen.getByText('耗时 0.5s')).toBeInTheDocument();
     expect(screen.getByText('目标 SA 总数：0')).toBeInTheDocument();
@@ -113,7 +115,7 @@ describe('SaProvisionReceipt', () => {
     expect(summary).toContain('网盘权限新增 2、更新 1、跳过 0');
     expect(summary).not.toContain('sa-1 写入失败');
 
-    const { container } = render(<SaProvisionReceipt report={report} notify={vi.fn()} />);
+    const { container } = render(<SaProvisionReceipt report={report} />);
     expect(screen.getByRole('alert')).toHaveTextContent('sa-1 写入失败');
     const results = await axe.run(container, {
       rules: { 'color-contrast': { enabled: false } },

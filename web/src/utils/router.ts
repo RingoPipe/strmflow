@@ -1,4 +1,4 @@
-import type { ModuleTabKey } from '../types';
+import type { ModuleTabKey } from '../types/common';
 
 export const MODULE_TABS: readonly ModuleTabKey[] = [
   'dashboard',

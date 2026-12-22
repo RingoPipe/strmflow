@@ -1,19 +1,19 @@
-import { useState } from 'react';
 import { act, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import axe from 'axe-core';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { authApi } from '../api/auth';
+import { setAppDomainsStateForTest } from '../stores/appDomainsStore';
+import { clearAllToasts, getToasts } from '../stores/toastStore';
 import { SystemSettingsPanel } from './system-settings';
 import { ConfirmProvider } from './ui/ConfirmDialog';
-import type { AppConfig } from '../types';
-import { installFetchRouter, makeConfig } from '../test/fixtures';
+import type { AppConfig } from '../types/config';
+import { installFetchRouter, makeConfig, makeOverview } from '../test/fixtures';
 
 function renderSettings(options?: {
   config?: AppConfig;
   onSaveConfig?: (next: AppConfig, opts?: { restore?: boolean }) => Promise<void>;
-  notify?: ReturnType<typeof vi.fn>;
 }) {
-  const notify = options?.notify ?? vi.fn();
   const initialConfig = options?.config ?? makeConfig();
   const onSaveConfig =
     options?.onSaveConfig ??
@@ -21,24 +21,19 @@ function renderSettings(options?: {
       // default no-op resolved save
     });
 
-  function Harness() {
-    const [cfg, setCfg] = useState<AppConfig>(initialConfig);
-    return (
-      <ConfirmProvider>
-        <SystemSettingsPanel
-          config={cfg}
-          onSaveConfig={async (next, opts) => {
-            await onSaveConfig(next, opts);
-            setCfg(structuredClone(next));
-          }}
-          notify={notify}
-        />
-      </ConfirmProvider>
-    );
-  }
+  setAppDomainsStateForTest({ config: initialConfig });
+  vi.spyOn(authApi, 'saveConfig').mockImplementation(async (next, opts) => {
+    await onSaveConfig(next, opts);
+    return structuredClone(next);
+  });
+  vi.spyOn(authApi, 'getOverview').mockResolvedValue(makeOverview());
 
-  const view = render(<Harness />);
-  return { ...view, notify, onSaveConfig };
+  const view = render(
+    <ConfirmProvider>
+      <SystemSettingsPanel />
+    </ConfirmProvider>
+  );
+  return { ...view, onSaveConfig };
 }
 
 describe('SystemSettingsPanel', () => {
@@ -49,7 +44,7 @@ describe('SystemSettingsPanel', () => {
 
   it('renders auth section, toggles domain restriction, regenerates API token, and saves changes', async () => {
     const user = userEvent.setup();
-    const { notify, onSaveConfig } = renderSettings();
+    const { onSaveConfig } = renderSettings();
 
     // Save button disabled initially
     const saveBtn = screen.getByRole('button', { name: /保存当前设置/ });
@@ -78,13 +73,15 @@ describe('SystemSettingsPanel', () => {
     const saved = (onSaveConfig as ReturnType<typeof vi.fn>).mock.calls[0][0] as AppConfig;
     expect(saved.server.restrict_to_domain).toBe(true);
     expect(saved.auth.api_token.length).toBeGreaterThan(0);
-    expect(notify).toHaveBeenCalledWith('success', '系统设置已保存');
+    expect(getToasts()).toContainEqual(
+      expect.objectContaining({ type: 'success', text: '系统设置已保存' })
+    );
     expect(saveBtn).toBeDisabled();
   });
 
   it('computes live Google Push callback URL and edits default sync rules', async () => {
     const user = userEvent.setup();
-    const { onSaveConfig, notify } = renderSettings();
+    const { onSaveConfig } = renderSettings();
 
     // Switch to Google Push webhook section
     await user.click(screen.getByRole('button', { name: /Google Push 监听/ }));
@@ -115,13 +112,15 @@ describe('SystemSettingsPanel', () => {
     expect(saved.server.public_url).toBe('https://media.example.org///');
     expect(saved.strm_defaults?.default_strm_mode).toBe('local');
     expect(saved.strm_defaults?.default_cloud_link_type).toBe('alist');
-    expect(notify).toHaveBeenCalledWith('success', '系统设置已保存');
+    expect(getToasts()).toContainEqual(
+      expect.objectContaining({ type: 'success', text: '系统设置已保存' })
+    );
   });
 
   it('surfaces error feedback when saving config fails and keeps dirty state', async () => {
     const user = userEvent.setup();
     const failingSave = vi.fn().mockRejectedValue(new Error('保存超时'));
-    const { notify } = renderSettings({ onSaveConfig: failingSave });
+    renderSettings({ onSaveConfig: failingSave });
 
     const adminInput = screen.getByLabelText('管理员账号');
     await user.clear(adminInput);
@@ -131,7 +130,9 @@ describe('SystemSettingsPanel', () => {
     await user.click(within(stickyBar).getByRole('button', { name: /保存当前设置/ }));
 
     await waitFor(() => {
-      expect(notify).toHaveBeenCalledWith('error', '保存超时');
+      expect(getToasts()).toContainEqual(
+        expect.objectContaining({ type: 'error', text: '保存超时' })
+      );
     });
     // Still dirty so user does not lose edits
     expect(screen.getByRole('region', { name: '未保存修改操作栏' })).toBeInTheDocument();
@@ -139,7 +140,7 @@ describe('SystemSettingsPanel', () => {
 
   it('blocks saving when admin username is empty or whitespace and shows an error toast', async () => {
     const user = userEvent.setup();
-    const { notify, onSaveConfig } = renderSettings();
+    const { onSaveConfig } = renderSettings();
 
     const adminInput = screen.getByLabelText('管理员账号');
     expect(adminInput).toBeRequired();
@@ -149,15 +150,19 @@ describe('SystemSettingsPanel', () => {
     await user.click(within(stickyBar).getByRole('button', { name: /保存当前设置/ }));
 
     expect(onSaveConfig).not.toHaveBeenCalled();
-    expect(notify).toHaveBeenCalledWith('error', '管理员账号不能为空');
+    expect(getToasts()).toContainEqual(
+      expect.objectContaining({ type: 'error', text: '管理员账号不能为空' })
+    );
     expect(screen.getByRole('region', { name: '未保存修改操作栏' })).toBeInTheDocument();
 
-    notify.mockClear();
+    clearAllToasts();
     await user.type(adminInput, '   ');
     await user.click(within(stickyBar).getByRole('button', { name: /保存当前设置/ }));
 
     expect(onSaveConfig).not.toHaveBeenCalled();
-    expect(notify).toHaveBeenCalledWith('error', '管理员账号不能为空');
+    expect(getToasts()).toContainEqual(
+      expect.objectContaining({ type: 'error', text: '管理员账号不能为空' })
+    );
     expect(screen.getByRole('region', { name: '未保存修改操作栏' })).toBeInTheDocument();
   });
 
@@ -167,7 +172,7 @@ describe('SystemSettingsPanel', () => {
       'POST /api/logs/clear-files': () => ({ removed_files: 6 }),
     });
 
-    const { notify } = renderSettings();
+    renderSettings();
 
     await user.click(screen.getByRole('button', { name: /日志文件策略/ }));
     const clearBtn = screen.getByRole('button', { name: /立即清理日志文件/ });
@@ -190,12 +195,14 @@ describe('SystemSettingsPanel', () => {
     });
     expect(calls[0].method).toBe('POST');
     expect(calls[0].url).toBe('/api/logs/clear-files');
-    expect(notify).toHaveBeenCalledWith('info', '已删除 6 个日志文件');
+    expect(getToasts()).toContainEqual(
+      expect.objectContaining({ type: 'info', text: '已删除 6 个日志文件' })
+    );
   });
 
   it('reports error when importing malformed JSON backup and triggers download on export', async () => {
     const user = userEvent.setup();
-    const { notify } = renderSettings();
+    renderSettings();
 
     await user.click(screen.getByRole('button', { name: /配置备份与恢复/ }));
 
@@ -246,13 +253,15 @@ describe('SystemSettingsPanel', () => {
     await user.upload(fileInput, badFile);
 
     await waitFor(() => {
-      expect(notify).toHaveBeenCalledWith('error', expect.any(String));
+      expect(getToasts()).toContainEqual(
+        expect.objectContaining({ type: 'error', text: expect.any(String) })
+      );
     });
   });
 
   it('passes restore option only for backup restore and omits it on normal settings save', async () => {
     const user = userEvent.setup();
-    const { onSaveConfig, notify } = renderSettings();
+    const { onSaveConfig } = renderSettings();
 
     // Normal settings save omits restore option
     const adminInput = screen.getByLabelText('管理员账号');
@@ -287,7 +296,9 @@ describe('SystemSettingsPanel', () => {
       restoredCfg,
       { restore: true },
     ]);
-    expect(notify).toHaveBeenCalledWith('success', '配置已恢复');
+    expect(getToasts()).toContainEqual(
+      expect.objectContaining({ type: 'success', text: '配置已恢复' })
+    );
   });
 
   it('previews, discards, and persists brand icon selection in AuthSecuritySection', async () => {

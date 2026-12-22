@@ -4,9 +4,10 @@ import axe from 'axe-core';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { fileManagerApi } from '../../../api/filemanager';
 import { installFetchRouter, makeFmEntry, makeTask } from '../../../test/fixtures';
-import type { FmSyncSelectedResp } from '../../../types';
+import type { FmSyncSelectedResp } from '../../../types/filemanager';
 import { ConfirmProvider } from '../../ui/ConfirmDialog';
 import { SyncCloudModal } from './SyncCloudModal';
+import { getToasts } from '../../../stores/toastStore';
 
 afterEach(() => {
   vi.restoreAllMocks();
@@ -15,7 +16,6 @@ afterEach(() => {
 describe('SyncCloudModal', () => {
   it('filters drive tasks, gates actions on target directory, and updates metadata/advanced controls', async () => {
     const user = userEvent.setup();
-    const notify = vi.fn();
 
     render(
       <SyncCloudModal
@@ -24,7 +24,6 @@ describe('SyncCloudModal', () => {
         tasks={[makeTask({ id: 'other-task', drive_id: 'drv-2', name: 'Other Drive Task' })]}
         defaultOutputDir=""
         onClose={vi.fn()}
-        notify={notify}
       />
     );
 
@@ -91,7 +90,6 @@ describe('SyncCloudModal', () => {
 
   it('submits dry-run and live sync requests, renders results/errors, and handles API errors', async () => {
     const user = userEvent.setup();
-    const notify = vi.fn();
     const onDone = vi.fn();
     const task = makeTask({
       id: 'task-1',
@@ -140,7 +138,6 @@ describe('SyncCloudModal', () => {
         tasks={[task]}
         onClose={vi.fn()}
         onDone={onDone}
-        notify={notify}
       />
     );
 
@@ -164,12 +161,13 @@ describe('SyncCloudModal', () => {
       dry_run: false,
     });
     expect(onDone).toHaveBeenCalledTimes(1);
-    expect(notify).toHaveBeenLastCalledWith('error', '同步完成（存在失败）：成功 1，失败 1');
+    expect(getToasts()[getToasts().length - 1]).toEqual(
+      expect.objectContaining({ type: 'error', text: '同步完成（存在失败）：成功 1，失败 1' })
+    );
   });
 
   it('shows running state while sync is in flight and notifies on rejection', async () => {
     const user = userEvent.setup();
-    const notify = vi.fn();
 
     let rejectSync!: (err: Error) => void;
     vi.spyOn(fileManagerApi, 'fmSync').mockImplementation(
@@ -185,7 +183,6 @@ describe('SyncCloudModal', () => {
         selectedItems={[makeFmEntry({ id: 'gd-1' })]}
         tasks={[makeTask({ id: 'task-1', drive_id: 'drv-1' })]}
         onClose={vi.fn()}
-        notify={notify}
       />
     );
 
@@ -196,7 +193,9 @@ describe('SyncCloudModal', () => {
     rejectSync(new Error('服务不可用'));
 
     await waitFor(() => {
-      expect(notify).toHaveBeenCalledWith('error', '服务不可用');
+      expect(getToasts()).toContainEqual(
+        expect.objectContaining({ type: 'error', text: '服务不可用' })
+      );
       expect(screen.getByRole('button', { name: '关闭' })).toBeInTheDocument();
     });
   });
@@ -210,7 +209,6 @@ describe('SyncCloudModal', () => {
         tasks={[makeTask({ id: 'task-1', drive_id: 'drv-1', name: 'Movies Sync' })]}
         defaultOutputDir="/data/strm/Movies"
         onClose={vi.fn()}
-        notify={vi.fn()}
       />
     );
 
@@ -235,7 +233,6 @@ describe('SyncCloudModal', () => {
           selectedItems={[makeFmEntry({ id: 'gd-1', name: 'Movie.mkv' })]}
           tasks={[makeTask({ id: 'task-1', drive_id: 'drv-1' })]}
           onClose={onCloseClean}
-          notify={vi.fn()}
         />
       </ConfirmProvider>
     );
@@ -262,7 +259,6 @@ describe('SyncCloudModal', () => {
           selectedItems={[makeFmEntry({ id: 'gd-1', name: 'Movie.mkv' })]}
           tasks={[makeTask({ id: 'task-1', drive_id: 'drv-1' })]}
           onClose={onCloseDirty}
-          notify={vi.fn()}
         />
       </ConfirmProvider>
     );

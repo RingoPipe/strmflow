@@ -3,12 +3,14 @@ import type {
   AccountDriveRole,
   AccountHealthSnapshot,
   AccountPool,
-  DriveRecord,
   GoogleAccount,
-} from '../../types';
+} from '../../types/accounts';
+import type { DriveRecord } from '../../types/drives';
 import { accountsApi } from '../../api/accounts';
 import { useAbortableRequest } from '../../hooks/useAbortableRequest';
 import { serializeNormalized } from '../../hooks/useConfigDraft';
+import { refreshAccountsDomain } from '../../stores/appDomainsStore';
+import { notify } from '../../stores/toastStore';
 import type { EditingPoolDraft } from '../accounts/modals/PoolEditorModal';
 import { getErrorMessage } from '../../utils/error';
 
@@ -18,8 +20,6 @@ export interface UseAccountPoolsParams {
   healthList: AccountHealthSnapshot[];
   driveRoles?: AccountDriveRole[];
   drives?: DriveRecord[];
-  onRefreshAll: () => Promise<void>;
-  notify: (type: 'success' | 'error' | 'info', msg: string) => void;
 }
 
 export function useAccountPools({
@@ -28,8 +28,6 @@ export function useAccountPools({
   healthList,
   driveRoles = [],
   drives = [],
-  onRefreshAll,
-  notify,
 }: UseAccountPoolsParams) {
   const healthMap = useMemo(() => {
     const m = new Map<string, AccountHealthSnapshot>();
@@ -197,7 +195,7 @@ export function useAccountPools({
         : '（池内账号记录已保留）';
       notify('info', `已删除号池「${deletingPool.name}」${extra}`);
       setDeletingPool(null);
-      await onRefreshAll();
+      await refreshAccountsDomain();
     } catch (e: unknown) {
       notify('error', getErrorMessage(e, '删除号池失败'));
     } finally {
@@ -254,7 +252,7 @@ export function useAccountPools({
       setEditingPoolState(null);
       setEditingPoolBaselineKey(null);
       setPoolFieldErrors({});
-      await onRefreshAll();
+      await refreshAccountsDomain();
     } catch (e: unknown) {
       notify('error', getErrorMessage(e, '保存号池失败'));
     } finally {
@@ -284,7 +282,7 @@ export function useAccountPools({
         },
       });
       if (res && mountedRef.current && testPoolReqIdRef.current === reqId) {
-        await onRefreshAll();
+        await refreshAccountsDomain();
       }
     } catch (e: unknown) {
       if (mountedRef.current && testPoolReqIdRef.current === reqId) {
@@ -301,7 +299,7 @@ export function useAccountPools({
     try {
       await accountsApi.resetPoolHealth(pool.id);
       notify('info', `已重置「${pool.name}」内全部账号的冷却与异常状态`);
-      await onRefreshAll();
+      await refreshAccountsDomain();
     } catch (e: unknown) {
       notify('error', getErrorMessage(e, '重置失败'));
     }
@@ -331,7 +329,7 @@ export function useAccountPools({
         }
       );
       if (res && mountedRef.current && probeRolesReqIdRef.current === reqId) {
-        await onRefreshAll();
+        await refreshAccountsDomain();
       }
     } catch (e: unknown) {
       if (mountedRef.current && probeRolesReqIdRef.current === reqId) {
@@ -359,7 +357,7 @@ export function useAccountPools({
     accounts,
     pools,
     drives,
-    onRefreshAll,
+    onRefreshAll: refreshAccountsDomain,
     notify,
     healthMap,
     roleMap,

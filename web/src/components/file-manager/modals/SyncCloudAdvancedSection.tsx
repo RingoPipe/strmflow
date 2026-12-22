@@ -1,6 +1,6 @@
 import { useId } from 'react';
 import { ArrowDown, ArrowUp, SlidersHorizontal } from 'lucide-react';
-import type { CloudLinkType, StrmMode } from '../../../types';
+import type { CloudLinkType, StrmMode } from '../../../types/config';
 import { CollapsiblePanel, DisclosureChevron } from '../../ui/CollapsiblePanel';
 import { DisclosureButton } from '../../ui/DisclosureButton';
 import { FieldInput, FieldSelect, FormField } from '../../ui/FormControls';

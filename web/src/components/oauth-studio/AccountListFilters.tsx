@@ -1,5 +1,5 @@
 import { Search, X } from 'lucide-react';
-import type { AccountPool } from '../../types';
+import type { AccountPool } from '../../types/accounts';
 import { FilterSelect } from '../ui/FormControls';
 import { LiveStatus } from '../ui/Status';
 import { ToggleButton, ToggleButtonGroup } from '../ui/ToggleButtonGroup';

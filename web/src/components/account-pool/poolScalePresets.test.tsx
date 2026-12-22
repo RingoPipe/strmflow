@@ -1,9 +1,9 @@
 import { render, screen } from '@testing-library/react';
 import { describe, expect, it } from 'vitest';
-import type { AccountHealthSnapshot, PoolScheduleStrategy } from '../../types';
+import type { AccountHealthSnapshot, PoolScheduleStrategy } from '../../types/accounts';
+import { DriveRoleBadge } from '../accounts/DriveRoleBadge';
+import { HealthBadge } from './HealthBadge';
 import {
-  DriveRoleBadge,
-  HealthBadge,
   POOL_SCALE_PRESETS,
   driveRoleMeta,
   formatNodeScale,

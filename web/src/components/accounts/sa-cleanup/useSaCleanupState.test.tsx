@@ -4,9 +4,12 @@ import userEvent from '@testing-library/user-event';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { accountsApi } from '../../../api/accounts';
 import { makeAccount, makeDrive, makePool } from '../../../test/fixtures';
-import type { ActiveJob, SaCleanupReport } from '../../../types';
+import type { SaCleanupReport } from '../../../types/accounts';
+import type { ActiveJob } from '../../../types/common';
 import { ConfirmProvider } from '../../ui/ConfirmDialog';
 import { useSaCleanupState, type SaCleanupFlowProps } from './useSaCleanupState';
+import { registerJobPollTrigger } from '../../../stores/appDomainsStore';
+import { getToasts } from '../../../stores/toastStore';
 
 function makeCleanupReport(overrides: Partial<SaCleanupReport> = {}): SaCleanupReport {
   return {
@@ -133,7 +136,6 @@ function makePoolProps(overrides: Partial<SaCleanupFlowProps> = {}): SaCleanupFl
     pools: [mainPool, secondPool],
     drives: [boundDrive, unboundDrive, rootDrive, personalDrive],
     onCleaned: vi.fn().mockResolvedValue(undefined),
-    notify: vi.fn(),
     ...overrides,
   };
 }
@@ -146,7 +148,6 @@ function makeDirectProps(overrides: Partial<SaCleanupFlowProps> = {}): SaCleanup
     pools: [mainPool, secondPool],
     drives: [boundDrive, unboundDrive, rootDrive, personalDrive],
     onCleaned: vi.fn().mockResolvedValue(undefined),
-    notify: vi.fn(),
     ...overrides,
   };
 }
@@ -244,8 +245,7 @@ describe('useSaCleanupState', () => {
   });
 
   it('handles handleLoadOrgGroups validation, empty result, success, and errors', async () => {
-    const notify = vi.fn();
-    const props = makePoolProps({ notify });
+    const props = makePoolProps();
     const listOrgSpy = vi.spyOn(accountsApi, 'listOrgGroups');
     const { result } = renderHook(() => useSaCleanupState(props), { wrapper: Wrapper });
 
@@ -253,7 +253,9 @@ describe('useSaCleanupState', () => {
     await act(async () => {
       await result.current.handleLoadOrgGroups('');
     });
-    expect(notify).toHaveBeenCalledWith('error', '请先选择域名群组管理员账号');
+    expect(getToasts()).toContainEqual(
+      expect.objectContaining({ type: 'error', text: '请先选择域名群组管理员账号' })
+    );
     expect(listOrgSpy).not.toHaveBeenCalled();
 
     // Empty list
@@ -263,9 +265,11 @@ describe('useSaCleanupState', () => {
     });
     expect(result.current.orgGroups).toEqual([]);
     expect(result.current.loadingOrgGroups).toBe(false);
-    expect(notify).toHaveBeenCalledWith(
-      'info',
-      '该域名下暂未查询到现有群组（可在批量授权模式一中直接自动创建）'
+    expect(getToasts()).toContainEqual(
+      expect.objectContaining({
+        type: 'info',
+        text: '该域名下暂未查询到现有群组（可在批量授权模式一中直接自动创建）',
+      })
     );
 
     // Non-empty list
@@ -276,7 +280,9 @@ describe('useSaCleanupState', () => {
       await result.current.handleLoadOrgGroups('acc-org');
     });
     expect(result.current.orgGroups).toHaveLength(1);
-    expect(notify).toHaveBeenCalledWith('success', '已读取 1 个域名群组');
+    expect(getToasts()).toContainEqual(
+      expect.objectContaining({ type: 'success', text: '已读取 1 个域名群组' })
+    );
 
     // Error
     listOrgSpy.mockRejectedValueOnce(new Error('Directory API forbidden'));
@@ -284,13 +290,14 @@ describe('useSaCleanupState', () => {
       await result.current.handleLoadOrgGroups('acc-org');
     });
     expect(result.current.loadingOrgGroups).toBe(false);
-    expect(notify).toHaveBeenCalledWith('error', 'Directory API forbidden');
+    expect(getToasts()).toContainEqual(
+      expect.objectContaining({ type: 'error', text: 'Directory API forbidden' })
+    );
   });
 
   it('enforces all pool cleanup stage validation guards before calling API', async () => {
-    const notify = vi.fn();
     const cleanupSpy = vi.spyOn(accountsApi, 'cleanupSaProvision');
-    const props = makePoolProps({ notify });
+    const props = makePoolProps();
     const { result } = renderHook(() => useSaCleanupState(props), { wrapper: Wrapper });
 
     // 1. No stages enabled
@@ -300,7 +307,9 @@ describe('useSaCleanupState', () => {
     await act(async () => {
       await result.current.handlePreview();
     });
-    expect(notify).toHaveBeenLastCalledWith('error', '请至少勾选 1 个清理阶段');
+    expect(getToasts()[getToasts().length - 1]).toEqual(
+      expect.objectContaining({ type: 'error', text: '请至少勾选 1 个清理阶段' })
+    );
 
     // 2. Stage 1 enabled without driveAdminId
     act(() => {
@@ -310,7 +319,9 @@ describe('useSaCleanupState', () => {
     await act(async () => {
       await result.current.handlePreview();
     });
-    expect(notify).toHaveBeenLastCalledWith('error', '共享盘收回：请选择共享盘管理员账号');
+    expect(getToasts()[getToasts().length - 1]).toEqual(
+      expect.objectContaining({ type: 'error', text: '共享盘收回：请选择共享盘管理员账号' })
+    );
 
     // 3. Stage 1 enabled without selectedDriveIds
     act(() => {
@@ -320,7 +331,9 @@ describe('useSaCleanupState', () => {
     await act(async () => {
       await result.current.handlePreview();
     });
-    expect(notify).toHaveBeenLastCalledWith('error', '共享盘收回：请至少勾选 1 个目标共享盘');
+    expect(getToasts()[getToasts().length - 1]).toEqual(
+      expect.objectContaining({ type: 'error', text: '共享盘收回：请至少勾选 1 个目标共享盘' })
+    );
 
     // 4. Stage 2 org group enabled without groupEmail
     act(() => {
@@ -331,9 +344,11 @@ describe('useSaCleanupState', () => {
     await act(async () => {
       await result.current.handlePreview();
     });
-    expect(notify).toHaveBeenLastCalledWith(
-      'error',
-      '域名群组清理：请选择域名群组管理员账号并填写群组邮箱'
+    expect(getToasts()[getToasts().length - 1]).toEqual(
+      expect.objectContaining({
+        type: 'error',
+        text: '域名群组清理：请选择域名群组管理员账号并填写群组邮箱',
+      })
     );
 
     // 5. Stage 3 GCP enabled without gcpAccountId
@@ -345,7 +360,9 @@ describe('useSaCleanupState', () => {
     await act(async () => {
       await result.current.handlePreview();
     });
-    expect(notify).toHaveBeenLastCalledWith('error', 'GCP 云端 SA 清理：请选择 GCP 建号账号');
+    expect(getToasts()[getToasts().length - 1]).toEqual(
+      expect.objectContaining({ type: 'error', text: 'GCP 云端 SA 清理：请选择 GCP 建号账号' })
+    );
 
     // 6. Execute without prior dry-run preview
     act(() => {
@@ -354,14 +371,15 @@ describe('useSaCleanupState', () => {
     await act(async () => {
       await result.current.handleExecute();
     });
-    expect(notify).toHaveBeenLastCalledWith('error', '请先执行 Dry-Run 预览并核对匹配清单');
+    expect(getToasts()[getToasts().length - 1]).toEqual(
+      expect.objectContaining({ type: 'error', text: '请先执行 Dry-Run 预览并核对匹配清单' })
+    );
 
     expect(cleanupSpy).not.toHaveBeenCalled();
   });
 
   it('runs pool dry-run preview, confirmation execute, onCleaned, onPoolDeleted, and busy callbacks', async () => {
     const user = userEvent.setup();
-    const notify = vi.fn();
     const onCleaned = vi.fn().mockResolvedValue(undefined);
     const onPoolDeleted = vi.fn();
     const onBusyChange = vi.fn();
@@ -396,7 +414,7 @@ describe('useSaCleanupState', () => {
       )
       .mockResolvedValueOnce(executeReport);
 
-    const props = makePoolProps({ notify, onCleaned, onPoolDeleted, onBusyChange });
+    const props = makePoolProps({ onCleaned, onPoolDeleted, onBusyChange });
     const { result, unmount } = renderHook(() => useSaCleanupState(props), { wrapper: Wrapper });
 
     act(() => {
@@ -437,9 +455,11 @@ describe('useSaCleanupState', () => {
     });
     expect(result.current.report).toEqual(previewReport);
     expect(result.current.busy).toBe('');
-    expect(notify).toHaveBeenCalledWith(
-      'info',
-      'Dry-Run 预览完成：共匹配 4 项待清理（尚未改动任何数据）'
+    expect(getToasts()).toContainEqual(
+      expect.objectContaining({
+        type: 'info',
+        text: 'Dry-Run 预览完成：共匹配 4 项待清理（尚未改动任何数据）',
+      })
     );
     expect(onBusyChange).toHaveBeenCalledWith(true);
     expect(onBusyChange).toHaveBeenCalledWith(false);
@@ -481,14 +501,15 @@ describe('useSaCleanupState', () => {
     expect(result.current.report).toEqual(executeReport);
     expect(onCleaned).toHaveBeenCalledTimes(1);
     expect(onPoolDeleted).toHaveBeenCalledTimes(1);
-    expect(notify).toHaveBeenCalledWith('success', '清理完成：共执行 4 / 4 项');
+    expect(getToasts()).toContainEqual(
+      expect.objectContaining({ type: 'success', text: '清理完成：共执行 4 / 4 项' })
+    );
 
     unmount();
     expect(onBusyChange).toHaveBeenLastCalledWith(false);
   });
 
   it('suppresses org group flags for free @googlegroups.com emails and reports partial errors on execute', async () => {
-    const notify = vi.fn();
     const cleanupSpy = vi
       .spyOn(accountsApi, 'cleanupSaProvision')
       .mockResolvedValueOnce(makeCleanupReport({ dry_run: true, total_matched: 2 }))
@@ -503,7 +524,7 @@ describe('useSaCleanupState', () => {
       );
 
     const onPoolDeleted = vi.fn();
-    const props = makePoolProps({ notify, onPoolDeleted });
+    const props = makePoolProps({ onPoolDeleted });
     const { result } = renderHook(() => useSaCleanupState(props), { wrapper: Wrapper });
 
     act(() => {
@@ -530,14 +551,15 @@ describe('useSaCleanupState', () => {
       await result.current.handleExecute();
     });
 
-    expect(notify).toHaveBeenCalledWith('info', '清理结束：已执行 1 项，含 1 条告警或错误');
+    expect(getToasts()).toContainEqual(
+      expect.objectContaining({ type: 'info', text: '清理结束：已执行 1 项，含 1 条告警或错误' })
+    );
     expect(onPoolDeleted).not.toHaveBeenCalled();
   });
 
   it('reports pool cleanup API failure and resets busy state', async () => {
-    const notify = vi.fn();
     vi.spyOn(accountsApi, 'cleanupSaProvision').mockRejectedValueOnce(new Error('Drive API 500'));
-    const props = makePoolProps({ notify });
+    const props = makePoolProps();
     const { result } = renderHook(() => useSaCleanupState(props), { wrapper: Wrapper });
 
     await act(async () => {
@@ -546,12 +568,13 @@ describe('useSaCleanupState', () => {
 
     expect(result.current.busy).toBe('');
     expect(result.current.report).toBeNull();
-    expect(notify).toHaveBeenCalledWith('error', 'Drive API 500');
+    expect(getToasts()).toContainEqual(
+      expect.objectContaining({ type: 'error', text: 'Drive API 500' })
+    );
   });
 
   it('handles direct SA preview, confirmation execute, cancellation, and errors', async () => {
     const user = userEvent.setup();
-    const notify = vi.fn();
     const onCleaned = vi.fn().mockResolvedValue(undefined);
     vi.spyOn(accountsApi, 'listFreeGroups').mockResolvedValue([]);
 
@@ -571,7 +594,7 @@ describe('useSaCleanupState', () => {
       .mockRejectedValueOnce(new Error('Preview failed'))
       .mockRejectedValueOnce(new Error('Execute failed'));
 
-    const props = makeDirectProps({ notify, onCleaned });
+    const props = makeDirectProps({ onCleaned });
     const { result } = renderHook(() => useSaCleanupState(props), { wrapper: Wrapper });
 
     // Preview
@@ -616,16 +639,20 @@ describe('useSaCleanupState', () => {
     expect(cleanupSpy).toHaveBeenCalledTimes(2);
     expect(result.current.report).toEqual(executeReport);
     expect(onCleaned).toHaveBeenCalledTimes(1);
-    expect(notify).toHaveBeenCalledWith(
-      'success',
-      '联动清理完成：收回共享盘 2、移出群组 1、删 GCP SA 2、删本地 SA 2'
+    expect(getToasts()).toContainEqual(
+      expect.objectContaining({
+        type: 'success',
+        text: '联动清理完成：收回共享盘 2、移出群组 1、删 GCP SA 2、删本地 SA 2',
+      })
     );
 
     // Preview error
     await act(async () => {
       await result.current.handlePreview();
     });
-    expect(notify).toHaveBeenCalledWith('error', 'Preview failed');
+    expect(getToasts()).toContainEqual(
+      expect.objectContaining({ type: 'error', text: 'Preview failed' })
+    );
     expect(result.current.busy).toBe('');
 
     // Execute error
@@ -637,7 +664,9 @@ describe('useSaCleanupState', () => {
     await act(async () => {
       await execPromise;
     });
-    expect(notify).toHaveBeenCalledWith('error', 'Execute failed');
+    expect(getToasts()).toContainEqual(
+      expect.objectContaining({ type: 'error', text: 'Execute failed' })
+    );
     expect(result.current.busy).toBe('');
   });
 
@@ -652,6 +681,7 @@ describe('useSaCleanupState', () => {
     );
 
     const onTriggerJobPoll = vi.fn();
+    registerJobPollTrigger(onTriggerJobPoll);
     const provisionJob: ActiveJob = {
       id: 'job-1',
       kind: 'sa_provision',
@@ -669,7 +699,6 @@ describe('useSaCleanupState', () => {
         useSaCleanupState(
           makePoolProps({
             activeJobs,
-            onTriggerJobPoll,
           })
         ),
       {
@@ -716,6 +745,7 @@ describe('useSaCleanupState', () => {
     );
 
     const onTriggerJobPoll = vi.fn();
+    registerJobPollTrigger(onTriggerJobPoll);
     const cleanupJob: ActiveJob = {
       id: 'job-2',
       kind: 'sa_cleanup',
@@ -733,7 +763,6 @@ describe('useSaCleanupState', () => {
         useSaCleanupState(
           makeDirectProps({
             activeJobs,
-            onTriggerJobPoll,
           })
         ),
       {
@@ -835,8 +864,7 @@ describe('useSaCleanupState', () => {
       });
     });
 
-    const notify = vi.fn();
-    const { result } = renderHook(() => useSaCleanupState(makePoolProps({ notify })), {
+    const { result } = renderHook(() => useSaCleanupState(makePoolProps()), {
       wrapper: Wrapper,
     });
 
@@ -861,7 +889,7 @@ describe('useSaCleanupState', () => {
     });
 
     expect(result.current.orgGroups).toEqual([]);
-    expect(notify).not.toHaveBeenCalled();
+    expect(getToasts()).toHaveLength(0);
   });
 
   it('reconciles driveAdminId, selectedDriveIds, orgGroupAdminId, and gcpAccountId when props change while preserving valid choices', () => {
@@ -964,12 +992,11 @@ describe('useSaCleanupState', () => {
       );
     }
 
-    const notify = vi.fn();
     const { result, rerender } = renderHook(
       (props: SaCleanupFlowProps) => useSaCleanupState(props),
       {
         wrapper: StrictWrapper,
-        initialProps: makePoolProps({ notify }),
+        initialProps: makePoolProps(),
       }
     );
 
@@ -987,7 +1014,6 @@ describe('useSaCleanupState', () => {
     // Removing the currently selected org group admin cancels the request and clears groups
     rerender(
       makePoolProps({
-        notify,
         accounts: [driveAdmin, gcpAdmin, sa1, sa2],
       })
     );
@@ -1003,7 +1029,7 @@ describe('useSaCleanupState', () => {
     });
 
     expect(result.current.orgGroups).toEqual([]);
-    expect(notify).not.toHaveBeenCalled();
+    expect(getToasts()).toHaveLength(0);
     expect(consoleErrorSpy).not.toHaveBeenCalled();
   });
 });
