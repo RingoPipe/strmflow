@@ -1,3 +1,4 @@
+use super::drive::StreamDownloadRetryPolicy;
 use super::{AccountRuntimeState, GoogleDriveHub, PoolState};
 use crate::models::{CloudNode, GoogleAccount, PoolScheduleStrategy};
 use anyhow::{anyhow, bail, Result};
@@ -694,6 +695,7 @@ impl GoogleDriveHub {
         file_id: &str,
         target: &Path,
     ) -> Result<u64> {
+        let policy = StreamDownloadRetryPolicy::for_pool_size(candidates.len());
         self.execute_pooled(
             candidates,
             PooledCallOptions {
@@ -707,7 +709,10 @@ impl GoogleDriveHub {
                 empty_pool_msg: "号池内无可用账号",
                 download_quota_file_id: Some(file_id),
             },
-            |acc| async move { self.download_file_to_path(&acc, file_id, target).await },
+            |acc| async move {
+                self.download_file_to_path_with_policy(&acc, file_id, target, policy)
+                    .await
+            },
         )
         .await
     }
@@ -744,6 +749,7 @@ impl GoogleDriveHub {
         file_id: &str,
         range_header: Option<&str>,
     ) -> Result<reqwest::Response> {
+        let policy = StreamDownloadRetryPolicy::for_pool_size(candidates.len());
         self.execute_pooled(
             candidates,
             PooledCallOptions {
@@ -758,7 +764,7 @@ impl GoogleDriveHub {
                 download_quota_file_id: Some(file_id),
             },
             |acc| async move {
-                self.download_file_stream_with_range_header(&acc, file_id, range_header)
+                self.download_file_stream_with_policy(&acc, file_id, range_header, policy)
                     .await
             },
         )
