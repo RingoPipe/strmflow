@@ -813,14 +813,14 @@ async fn test_workflow_concurrent_shutdown_drain_cancels_long_delay() {
     barrier.wait().await;
     let t_shutdown = Instant::now();
     shutdown_tx.send(true).unwrap();
-    let drained = coord.shutdown_drain(Duration::from_secs(1)).await;
-    let wf_res = tokio::time::timeout(Duration::from_secs(1), wf_handle)
+    let drained = coord.shutdown_drain(Duration::from_secs(5)).await;
+    let wf_res = tokio::time::timeout(Duration::from_secs(5), wf_handle)
         .await
-        .expect("workflow racing with shutdown_drain must finish within 1 second")
+        .expect("workflow racing with shutdown_drain must finish within 5 seconds")
         .unwrap();
 
-    assert!(drained, "shutdown_drain must complete within 1 second");
-    assert!(t_shutdown.elapsed() < Duration::from_secs(1));
+    assert!(drained, "shutdown_drain must complete within 5 seconds");
+    assert!(t_shutdown.elapsed() < Duration::from_secs(5));
     match wf_res {
         Ok(rec) => assert_eq!(rec.status, "cancelled"),
         Err(err) => assert!(

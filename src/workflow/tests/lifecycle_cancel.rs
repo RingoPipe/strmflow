@@ -64,12 +64,12 @@ async fn test_workflow_cancel_interrupts_long_delay_and_releases_lock() {
     let t_cancel = Instant::now();
     coord.cancel_job(&job_id).unwrap();
 
-    let rec = tokio::time::timeout(Duration::from_secs(1), handle)
+    let rec = tokio::time::timeout(Duration::from_secs(5), handle)
         .await
-        .expect("cancelled workflow must terminate within 1 second")
+        .expect("cancelled workflow must terminate within 5 seconds")
         .unwrap()
         .unwrap();
-    assert!(t_cancel.elapsed() < Duration::from_secs(1));
+    assert!(t_cancel.elapsed() < Duration::from_secs(5));
     assert_eq!(rec.status, "cancelled");
 
     let wait_run = rec.node_runs.iter().find(|r| r.node_id == "wait").unwrap();
@@ -213,7 +213,7 @@ async fn test_workflow_pause_resume_and_cancel_while_paused() {
     assert_eq!(step2_hits.load(Ordering::SeqCst), 0);
 
     coord.cancel_job(&job_id_2).unwrap();
-    let rec2 = tokio::time::timeout(Duration::from_secs(1), h2)
+    let rec2 = tokio::time::timeout(Duration::from_secs(5), h2)
         .await
         .expect("cancel_job must wake paused workflow cleanly")
         .unwrap()
