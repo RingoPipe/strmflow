@@ -1332,8 +1332,11 @@ async fn test_watch_channel_renewal_db_failure_stops_new_channel_and_preserves_o
         "resourceId": "res_new_ok",
         "expiration": renewed_exp.to_string()
     })));
+    // Use a fresh coordinator so the intentional DB-failure backoff window does not
+    // suppress the immediate post-recovery renewal check.
+    let recovery_coord = h.fresh_coordinator();
     let renewed_ok = renew_drive_watch_channel(
-        &h.coord,
+        &recovery_coord,
         "drv_wf",
         "https://public.example.com",
         "/gd-webhook",
