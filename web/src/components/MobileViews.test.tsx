@@ -13,7 +13,7 @@ import {
   makeTask,
 } from '../test/fixtures';
 import type { ActiveJob } from '../types';
-import { ConfirmProvider } from './UiPrimitives';
+import { ConfirmProvider } from './ui/ConfirmDialog';
 import { DrivesListTable } from './drives/list/DrivesListTable';
 import { EmbyServersTable } from './emby-plugin/EmbyServersTable';
 import { FilePaneMobileRow } from './file-manager/FilePaneRow';

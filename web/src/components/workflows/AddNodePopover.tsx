@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { Plus, Search } from 'lucide-react';
-import { btnSecondaryCls } from '../UiPrimitives';
+import { btnSecondaryCls } from '../ui/styles';
 import { WORKFLOW_NODE_CATALOG } from './canvas/nodeCatalog';
 
 const CATEGORIES = ['trigger', 'control', 'core', 'ext'] as const;

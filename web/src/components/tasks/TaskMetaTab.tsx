@@ -9,15 +9,8 @@ import type {
 } from '../../types';
 import { resolveCarrierSummary } from '../../utils/streamCalibration';
 import { StreamPolicyField } from '../stream-policy/StreamPolicyFieldView';
-import {
-  FieldInput,
-  FieldSelect,
-  FormRow,
-  Switch,
-  btnSecondaryCls,
-  inputCls,
-  selectCls,
-} from '../UiPrimitives';
+import { FieldInput, FieldSelect, FormRow, Switch } from '../ui/FormControls';
+import { btnSecondaryCls, inputCls, selectCls } from '../ui/styles';
 
 export function TaskMetaTab({
   editing,

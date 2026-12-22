@@ -3,7 +3,7 @@ import userEvent from '@testing-library/user-event';
 import { describe, expect, it, vi } from 'vitest';
 import type { SyncExecutionStats } from '../../types';
 import { makeTask } from '../../test/fixtures';
-import { ConfirmProvider } from '../UiPrimitives';
+import { ConfirmProvider } from '../ui/ConfirmDialog';
 import { TaskReportModal } from './TaskReportModal';
 
 function makeReport(overrides: Partial<SyncExecutionStats> = {}): SyncExecutionStats {

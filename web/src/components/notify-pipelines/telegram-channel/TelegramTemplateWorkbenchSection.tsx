@@ -2,13 +2,10 @@ import { memo, useEffect, useId, useMemo, useState } from 'react';
 import * as Tabs from '@radix-ui/react-tabs';
 import { Code2, Plus, RotateCcw } from 'lucide-react';
 import type { TelegramInlineButtonTemplate, TelegramSavedTemplate } from '../../../types';
-import {
-  Panel,
-  ScrollableRegion,
-  ToggleButton,
-  ToggleButtonGroup,
-  btnPrimaryCls,
-} from '../../UiPrimitives';
+import { Panel } from '../../ui/Layout';
+import { ScrollableRegion } from '../../ui/ScrollableRegion';
+import { ToggleButton, ToggleButtonGroup } from '../../ui/ToggleButtonGroup';
+import { btnPrimaryCls } from '../../ui/styles';
 import { highlightTelegramTemplate } from '../telegramCodeHighlight';
 import { TelegramRichPreview, type TelegramPosterStyle } from '../TelegramRichPreview';
 import {

@@ -13,20 +13,12 @@ import { useAbortableRequest } from '../../hooks/useAbortableRequest';
 import type { AppConfig, UpdateCapability, UpdateConfig, UpdateStatusSnapshot } from '../../types';
 import { copyToClipboard } from '../../utils/clipboard';
 import { getErrorMessage } from '../../utils/error';
-import {
-  AlertBanner,
-  DisclosureButton,
-  FieldInput,
-  FieldSelect,
-  FormRow,
-  MetaTag,
-  ScrollableRegion,
-  Switch,
-  btnSecondaryCls,
-  btnPrimaryCls,
-  inputCls,
-  selectCls,
-} from '../UiPrimitives';
+import { AlertBanner } from '../ui/AlertBanner';
+import { DisclosureButton } from '../ui/DisclosureButton';
+import { FieldInput, FieldSelect, FormRow, Switch } from '../ui/FormControls';
+import { MetaTag } from '../ui/PrecisionPrimitives';
+import { ScrollableRegion } from '../ui/ScrollableRegion';
+import { btnSecondaryCls, btnPrimaryCls, inputCls, selectCls } from '../ui/styles';
 import { ReleaseNotesMarkdown } from './ReleaseNotesMarkdown';
 import { DEFAULT_UPDATE_CONFIG, type SettingsNotifyFn } from './systemSettingsTypes';
 

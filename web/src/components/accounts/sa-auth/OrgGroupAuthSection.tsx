@@ -1,16 +1,8 @@
 import { Loader2, RefreshCw } from 'lucide-react';
 import type { GoogleAccount, OrgGroupBrief } from '../../../types';
-import {
-  FieldInput,
-  FieldSelect,
-  FormRow,
-  Switch,
-  ToggleButton,
-  ToggleButtonGroup,
-  btnSecondaryCls,
-  inputCls,
-  selectCls,
-} from '../../UiPrimitives';
+import { FieldInput, FieldSelect, FormRow, Switch } from '../../ui/FormControls';
+import { ToggleButton, ToggleButtonGroup } from '../../ui/ToggleButtonGroup';
+import { btnSecondaryCls, inputCls, selectCls } from '../../ui/styles';
 import { formatOAuthAccountOptionLabel } from './saAuthHelpers';
 import type { SaAuthFieldErrors, SaAuthModeVariant } from './types';
 

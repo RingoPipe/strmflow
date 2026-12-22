@@ -3,7 +3,7 @@ import { accountsApi } from '../../../api/accounts';
 import { useAbortableRequest } from '../../../hooks/useAbortableRequest';
 import type { AccountAuditResp, CleanupInvalidAccountsResp } from '../../../types';
 import { getErrorMessage } from '../../../utils/error';
-import { useConfirm } from '../../UiPrimitives';
+import { useConfirm } from '../../ui/ConfirmDialog';
 import {
   buildCleanupConfirmMessage,
   buildCleanupSuccessMessage,

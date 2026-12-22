@@ -15,19 +15,14 @@ import { runMutation } from '../../utils/runMutation';
 import { UnsavedChangesBar } from '../shared/UnsavedChangesBar';
 import { createRetryableLazy } from '../shell/retryableLazy';
 import { LazyChunkBoundary } from '../ui/LazyChunkBoundary';
-import {
-  DeliveryDotMatrix,
-  LazyModalPresence,
-  MetricStrip,
-  MetricStripCell,
-  PageHeader,
-  Skeleton,
-  TabPanel,
-  UnderlineTabs,
-  btnPrimaryCls,
-  btnSecondaryCls,
-  useConfirm,
-} from '../UiPrimitives';
+import { DeliveryDotMatrix } from '../ui/DeliveryDotMatrix';
+import { LazyModalPresence } from '../ui/LazyModalPresence';
+import { MetricStrip, MetricStripCell } from '../ui/PrecisionPrimitives';
+import { PageHeader } from '../ui/PageHeader';
+import { Skeleton } from '../ui/Status';
+import { TabPanel, UnderlineTabs } from '../ui/UnderlineTabs';
+import { btnPrimaryCls, btnSecondaryCls } from '../ui/styles';
+import { useConfirm } from '../ui/ConfirmDialog';
 import { CustomNotifyTab } from './CustomNotifyTab';
 import { OutboundWebhookModal } from './OutboundWebhookModal';
 import { OutboundWebhooksTab } from './OutboundWebhooksTab';

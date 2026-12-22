@@ -1,5 +1,6 @@
 import { Layers, RefreshCw } from 'lucide-react';
-import { Toolbar, btnPrimaryCls, btnSecondaryCls, selectInlineCls } from '../UiPrimitives';
+import { Toolbar } from '../ui/Layout';
+import { btnPrimaryCls, btnSecondaryCls, selectInlineCls } from '../ui/styles';
 import { DuplicatesTable } from './DuplicatesTable';
 import type { DriveTreeController } from './useDriveTree';
 

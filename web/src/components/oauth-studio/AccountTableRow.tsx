@@ -9,15 +9,11 @@ import {
 } from 'lucide-react';
 import type { AccountHealthSnapshot, DriveRecord, GoogleAccount } from '../../types';
 import { HealthBadge } from '../account-pool/poolScalePresets';
-import {
-  Checkbox,
-  CopyButton,
-  IconButton,
-  MetaTag,
-  RowActionMenu,
-  type RowActionItem,
-  tableTdCls,
-} from '../UiPrimitives';
+import { Checkbox } from '../ui/FormControls';
+import { CopyButton } from '../ui/CopyButton';
+import { IconButton } from '../ui/IconButton';
+import { MetaTag, RowActionMenu, type RowActionItem } from '../ui/PrecisionPrimitives';
+import { tableTdCls } from '../ui/styles';
 import { hasGcpScope, hasOrgGroupScope, isServiceAccount } from '../accounts/accountFilters';
 
 interface AccountTableRowProps {

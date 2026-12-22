@@ -1,13 +1,7 @@
 import { Copy, RefreshCw } from 'lucide-react';
-import {
-  FieldInput,
-  FieldTextarea,
-  FormField,
-  IconButton,
-  btnGhostCls,
-  inputCls,
-  textareaCls,
-} from '../../UiPrimitives';
+import { FieldInput, FieldTextarea, FormField } from '../../ui/FormControls';
+import { IconButton } from '../../ui/IconButton';
+import { btnGhostCls, inputCls, textareaCls } from '../../ui/styles';
 
 const INSPECTOR_LABEL_CLS = 'block text-[11px] font-medium text-ink-muted mb-1';
 

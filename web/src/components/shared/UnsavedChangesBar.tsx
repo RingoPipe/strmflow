@@ -1,6 +1,6 @@
 import { AlertTriangle, Save } from 'lucide-react';
 import { useAnimatedPresence } from '../../hooks/useAnimatedPresence';
-import { btnPrimaryCls, btnSecondaryCls } from '../UiPrimitives';
+import { btnPrimaryCls, btnSecondaryCls } from '../ui/styles';
 
 interface UnsavedChangesBarProps {
   dirty: boolean;

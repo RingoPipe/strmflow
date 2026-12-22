@@ -7,7 +7,9 @@ import type {
   DriveRecord,
   GoogleAccount,
 } from '../types';
-import { LazyModalPresence, Toolbar, btnPrimaryCls, btnSecondaryCls } from './UiPrimitives';
+import { LazyModalPresence } from './ui/LazyModalPresence';
+import { Toolbar } from './ui/Layout';
+import { btnPrimaryCls, btnSecondaryCls } from './ui/styles';
 import { PoolListSection } from './account-pool/PoolListSection';
 import { useAccountPools } from './account-pool/useAccountPools';
 import { PoolDeleteModal } from './accounts/modals/PoolDeleteModal';

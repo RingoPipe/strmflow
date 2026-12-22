@@ -3,7 +3,7 @@ import { memo, useId, useRef, useState } from 'react';
 import { Loader2 } from 'lucide-react';
 import { authApi } from '../../api/auth';
 import { getErrorMessage } from '../../utils/error';
-import { btnPrimaryCls, inputCls } from '../UiPrimitives';
+import { btnPrimaryCls, inputCls } from '../ui/styles';
 import { BrandLogo } from './BrandLogo';
 
 interface LoginGateProps {

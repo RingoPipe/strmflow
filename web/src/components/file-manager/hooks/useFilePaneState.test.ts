@@ -1,7 +1,7 @@
 import React from 'react';
 import { act, renderHook, waitFor } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
-import { ConfirmProvider } from '../../UiPrimitives';
+import { ConfirmProvider } from '../../ui/ConfirmDialog';
 import {
   installFetchRouter,
   makeFmEntry,

@@ -2,7 +2,7 @@ import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event';
 import { describe, expect, it, vi } from 'vitest';
 import { LogsCenterPanel } from './LogsCenterPanel';
-import { ConfirmProvider } from './UiPrimitives';
+import { ConfirmProvider } from './ui/ConfirmDialog';
 import { seedSseLogs, syncSseConnection } from '../stores/sseLogStore';
 import { MockEventSource } from '../test/setup';
 import { installFetchRouter } from '../test/fixtures';

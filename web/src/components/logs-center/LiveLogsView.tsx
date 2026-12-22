@@ -18,7 +18,8 @@ import {
   useSseStatus,
   type DisplayLogEvent,
 } from '../../stores/sseLogStore';
-import { ScrollableRegion, useConfirm } from '../UiPrimitives';
+import { ScrollableRegion } from '../ui/ScrollableRegion';
+import { useConfirm } from '../ui/ConfirmDialog';
 import { LiveLogsToolbar } from './LiveLogsToolbar';
 import {
   buildLogExportFilename,

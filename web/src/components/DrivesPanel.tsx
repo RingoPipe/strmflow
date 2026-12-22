@@ -8,15 +8,11 @@ import type {
   GoogleAccount,
   TaskFolderMapping,
 } from '../types';
-import {
-  LazyModalPresence,
-  PageHeader,
-  Skeleton,
-  TabPanel,
-  UnderlineTabs,
-  btnPrimaryCls,
-  btnSecondaryCls,
-} from './UiPrimitives';
+import { LazyModalPresence } from './ui/LazyModalPresence';
+import { PageHeader } from './ui/PageHeader';
+import { Skeleton } from './ui/Status';
+import { TabPanel, UnderlineTabs } from './ui/UnderlineTabs';
+import { btnPrimaryCls, btnSecondaryCls } from './ui/styles';
 import type { AppDomainKey } from '../hooks/useAppDomains';
 import { useActiveJobsState } from '../stores/activeJobsStore';
 import { useSubPageTitle } from '../stores/pageTitleStore';

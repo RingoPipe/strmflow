@@ -1,14 +1,10 @@
 import type { ReactNode } from 'react';
 import { ChevronRight, Folder } from 'lucide-react';
-import {
-  BreadcrumbNav,
-  PathDisplay,
-  ScrollableTable,
-  SkeletonListRows,
-  SkeletonTableRows,
-  btnGhostCls,
-  compactTargetCls,
-} from '../UiPrimitives';
+import { BreadcrumbNav } from '../ui/BreadcrumbNav';
+import { PathDisplay } from '../ui/PathDisplay';
+import { ScrollableTable } from '../ui/ScrollableTable';
+import { SkeletonListRows, SkeletonTableRows } from '../ui/Status';
+import { btnGhostCls, compactTargetCls } from '../ui/styles';
 import type { CloudTreeBreadcrumb } from './useCloudTreeBrowser';
 
 export interface CloudDirTreeNode {

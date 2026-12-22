@@ -1,12 +1,8 @@
 import type { AppConfig } from '../../types';
-import {
-  CopyButton,
-  FieldInput,
-  FormRow,
-  SecretInput,
-  btnSecondaryCls,
-  inputCls,
-} from '../UiPrimitives';
+import { CopyButton } from '../ui/CopyButton';
+import { FieldInput, FormRow } from '../ui/FormControls';
+import { SecretInput } from '../ui/SecretInput';
+import { btnSecondaryCls, inputCls } from '../ui/styles';
 import { buildGdWebhookCallbackUrl, buildStandardOAuthRedirectUri } from './systemSettingsHelpers';
 
 interface WebhookWatchSectionProps {

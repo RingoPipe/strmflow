@@ -6,22 +6,14 @@ import axe from 'axe-core';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { clearAllToasts, notify } from '../stores/toastStore';
 import { ToastViewport } from './shell/ToastViewport';
-import {
-  Checkbox,
-  CopyButton,
-  FloatingActionDock,
-  FormRow,
-  Panel,
-  SearchField,
-  SecretInput,
-  Switch,
-  TabPanel,
-  Toolbar,
-  Tooltip,
-  TooltipProvider,
-  UnderlineTabs,
-  compactTargetCls,
-} from './UiPrimitives';
+import { Checkbox, FormRow, SearchField, Switch } from './ui/FormControls';
+import { CopyButton } from './ui/CopyButton';
+import { FloatingActionDock } from './ui/PrecisionPrimitives';
+import { Panel, Toolbar } from './ui/Layout';
+import { SecretInput } from './ui/SecretInput';
+import { TabPanel, UnderlineTabs } from './ui/UnderlineTabs';
+import { Tooltip, TooltipProvider } from './ui/Tooltip';
+import { compactTargetCls } from './ui/styles';
 
 function ControlledTabsHarness() {
   const [active, setActive] = useState<'one' | 'two' | 'three'>('one');
@@ -51,7 +43,7 @@ function ControlledTabsHarness() {
   );
 }
 
-describe('UiPrimitives ARIA semantics', () => {
+describe('UI primitives ARIA semantics', () => {
   it('renders Panel as a section labelled by an h2 by default and supports configurable headingLevel', async () => {
     const { container } = render(
       <main>
@@ -201,7 +193,7 @@ describe('UiPrimitives ARIA semantics', () => {
   });
 });
 
-describe('UiPrimitives desktop target-size and focus-visible classes', () => {
+describe('UI primitives desktop target-size and focus-visible classes', () => {
   it('enforces 24px desktop minimums, 44px mobile minimums, focus-visible rings, and lg:pr-24 on SecretInput', async () => {
     const user = userEvent.setup();
     const onChange = vi.fn();

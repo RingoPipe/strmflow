@@ -1,6 +1,8 @@
 import { ArrowRight, Loader2, Trash2 } from 'lucide-react';
 import type { AccountPool } from '../../../types';
-import { FieldGroup, Modal, btnDangerCls, btnSecondaryCls } from '../../UiPrimitives';
+import { FieldGroup } from '../../ui/FormControls';
+import { Modal } from '../../ui/Modal';
+import { btnDangerCls, btnSecondaryCls } from '../../ui/styles';
 
 export function PoolDeleteModal({
   open = true,

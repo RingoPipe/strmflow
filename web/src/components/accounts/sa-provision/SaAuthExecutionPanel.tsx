@@ -1,5 +1,6 @@
 import { Loader2, Play } from 'lucide-react';
-import { Panel, btnPrimaryCls } from '../../UiPrimitives';
+import { Panel } from '../../ui/Layout';
+import { btnPrimaryCls } from '../../ui/styles';
 import { SaAuthModeConfigurator } from '../SaAuthModeConfigurator';
 import type { SaAutoProvisionController } from './useSaAutoProvision';
 

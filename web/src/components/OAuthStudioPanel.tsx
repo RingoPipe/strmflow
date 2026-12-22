@@ -1,14 +1,10 @@
 import { useId, useMemo, useState } from 'react';
 import type { GoogleAccount, OAuthAppDraft } from '../types';
 import { Plus, ShieldOff } from 'lucide-react';
-import {
-  PageHeader,
-  Skeleton,
-  TabPanel,
-  UnderlineTabs,
-  btnPrimaryCls,
-  btnSecondaryCls,
-} from './UiPrimitives';
+import { PageHeader } from './ui/PageHeader';
+import { Skeleton } from './ui/Status';
+import { TabPanel, UnderlineTabs } from './ui/UnderlineTabs';
+import { btnPrimaryCls, btnSecondaryCls } from './ui/styles';
 import type { DiscoveredDrivesData } from './accounts/modals/DiscoveredDrivesModal';
 import type { AddOAuthSessionState } from './accounts/modals/add-account/types';
 import type { EditReauthSessionState } from './accounts/modals/edit-account/editAccountTypes';

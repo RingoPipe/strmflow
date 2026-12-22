@@ -22,7 +22,7 @@ import {
   Wrench,
 } from 'lucide-react';
 import { FM_ARCHIVE_FORMATS } from '../../api/filemanager';
-import { PopoverMenuItem } from '../UiPrimitives';
+import { PopoverMenuItem } from '../ui/PopoverMenu';
 import type { ContextMenuState } from './fileManagerTypes';
 import type { FilePaneController } from './hooks/useFilePaneState';
 

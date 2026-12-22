@@ -1,4 +1,4 @@
-import { LazyModalPresence } from '../UiPrimitives';
+import { LazyModalPresence } from '../ui/LazyModalPresence';
 import type {
   AccountDriveRole,
   AccountPool,

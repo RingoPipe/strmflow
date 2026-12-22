@@ -10,7 +10,7 @@ import type {
   MoviePilotTestResult,
 } from '../../types';
 import { installFetchRouter, jsonResponse, makeConfig } from '../../test/fixtures';
-import { ConfirmProvider } from '../UiPrimitives';
+import { ConfirmProvider } from '../ui/ConfirmDialog';
 import { useEmbyPluginState } from './useEmbyPluginState';
 
 function makeServer(overrides: Partial<EmbyServerConfig> = {}): EmbyServerConfig {

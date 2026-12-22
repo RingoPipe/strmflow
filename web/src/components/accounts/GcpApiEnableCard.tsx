@@ -1,11 +1,8 @@
 import { useEffect, useId, useState } from 'react';
 import { AlertTriangle, ExternalLink, Loader2, RefreshCw } from 'lucide-react';
-import {
-  CollapsiblePanel,
-  DisclosureButton,
-  DisclosureChevron,
-  btnPrimaryCls,
-} from '../UiPrimitives';
+import { CollapsiblePanel, DisclosureChevron } from '../ui/CollapsiblePanel';
+import { DisclosureButton } from '../ui/DisclosureButton';
+import { btnPrimaryCls } from '../ui/styles';
 
 export const GCP_REQUIRED_APIS: {
   id: string;

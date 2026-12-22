@@ -1,18 +1,11 @@
 import { useEffect, useState } from 'react';
 import { Download, FlaskConical, Loader2, PlugZap } from 'lucide-react';
 import type { MoviePilotConfig, MpTemplateParseResult } from '../../types';
-import {
-  FieldInput,
-  FieldTextarea,
-  FormRow,
-  MetaTag,
-  Panel,
-  SegmentedControl,
-  Switch,
-  btnDangerToolbarCls,
-  btnSecondaryCls,
-  inputCls,
-} from '../UiPrimitives';
+import { FieldInput, FieldTextarea, FormRow, Switch } from '../ui/FormControls';
+import { MetaTag } from '../ui/PrecisionPrimitives';
+import { Panel } from '../ui/Layout';
+import { SegmentedControl } from '../ui/SegmentedControl';
+import { btnDangerToolbarCls, btnSecondaryCls, inputCls } from '../ui/styles';
 
 const DOT_MOVIE_PRESET =
   '{{title}} ({{year}})/{{title}} ({{year}}) {{videoFormat}}{% if resourceType %}.{{resourceType}}{% endif %}{% if language %}.{{language}}{% endif %}{% if releaseGroup %}.{{releaseGroup}}{% endif %}{{fileExt}}';

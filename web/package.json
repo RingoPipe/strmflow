@@ -11,7 +11,7 @@
     "audit:contrast": "python3 scripts/audit-contrast.py",
     "typecheck": "tsc --noEmit && tsc -p tsconfig.test.json --noEmit",
     "typecheck:test": "tsc -p tsconfig.test.json --noEmit",
-    "lint": "eslint src --max-warnings=49",
+    "lint": "eslint src --max-warnings=34",
     "lint:fix": "eslint src --fix",
     "format": "prettier --write src",
     "format:check": "prettier --check src",

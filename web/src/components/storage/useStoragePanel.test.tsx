@@ -5,7 +5,7 @@ import { describe, expect, it, vi } from 'vitest';
 import type { AlistTarget, AppConfig, CloudStatusRule, RcloneTarget } from '../../types';
 import { ApiError } from '../../api/client';
 import { installFetchRouter, jsonResponse, makeConfig, makeTask } from '../../test/fixtures';
-import { ConfirmProvider } from '../UiPrimitives';
+import { ConfirmProvider } from '../ui/ConfirmDialog';
 import { useStoragePanel } from './useStoragePanel';
 
 function wrapper({ children }: { children: ReactNode }) {

@@ -10,7 +10,8 @@ import {
   Trash2,
 } from 'lucide-react';
 import type { AccountPool } from '../../../types';
-import { RowActionMenu, type RowActionItem, btnGhostCls } from '../../UiPrimitives';
+import { RowActionMenu, type RowActionItem } from '../../ui/PrecisionPrimitives';
+import { btnGhostCls } from '../../ui/styles';
 import { buildEditingPoolDraft } from './poolListHelpers';
 import type { EditingPoolDraft } from '../../accounts/modals/PoolEditorModal';
 

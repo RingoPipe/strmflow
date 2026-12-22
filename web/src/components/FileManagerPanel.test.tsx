@@ -12,7 +12,7 @@ import {
   FILE_NAME_COLLATOR,
   useFilePaneState,
 } from './file-manager/hooks/useFilePaneState';
-import { ConfirmProvider } from './UiPrimitives';
+import { ConfirmProvider } from './ui/ConfirmDialog';
 import { installFetchRouter, makeDrive, makeFmEntry, makeMedium, makeTask } from '../test/fixtures';
 
 describe('FileManagerPanel single rename, delete confirmation, and transfer flows', () => {

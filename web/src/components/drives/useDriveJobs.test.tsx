@@ -4,7 +4,7 @@ import userEvent from '@testing-library/user-event';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { ActiveJob } from '../../types';
 import { authApi } from '../../api/auth';
-import { ConfirmProvider } from '../UiPrimitives';
+import { ConfirmProvider } from '../ui/ConfirmDialog';
 import { useDriveJobs } from './useDriveJobs';
 
 function makeJob(overrides: Partial<ActiveJob> = {}): ActiveJob {

@@ -8,7 +8,9 @@ import type {
 } from '../../../types';
 import { tasksApi } from '../../../api/tasks';
 import { runMutation } from '../../../utils/runMutation';
-import { MetaTag, Switch, tableTdCls } from '../../UiPrimitives';
+import { MetaTag } from '../../ui/PrecisionPrimitives';
+import { Switch } from '../../ui/FormControls';
+import { tableTdCls } from '../../ui/styles';
 import { TaskActionButtons, TaskActionsCell } from './TaskActionsCell';
 import { TaskMappingsCell } from './TaskMappingsCell';
 import { TaskSourceCell } from './TaskSourceCell';

@@ -2,7 +2,7 @@ import { render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { fileManagerApi } from '../../../api/filemanager';
-import { ConfirmProvider } from '../../UiPrimitives';
+import { ConfirmProvider } from '../../ui/ConfirmDialog';
 import { makeTask } from '../../../test/fixtures';
 import type { FmCompareStrmResp, FmOpResult, FmSyncSelectedResp } from '../../../types';
 import { CompareStrmModal } from './CompareStrmModal';

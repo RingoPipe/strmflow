@@ -1,10 +1,7 @@
-import {
-  DisclosureButton,
-  DisclosureChevron,
-  ToggleButton,
-  ToggleButtonGroup,
-  inputCls,
-} from '../UiPrimitives';
+import { DisclosureButton } from '../ui/DisclosureButton';
+import { DisclosureChevron } from '../ui/CollapsiblePanel';
+import { ToggleButton, ToggleButtonGroup } from '../ui/ToggleButtonGroup';
+import { inputCls } from '../ui/styles';
 import { clampCustomStreamCap, parsePositiveStreamInput } from './streamPolicyHelpers';
 
 const segmentWrapCls =
