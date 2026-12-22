@@ -17,7 +17,7 @@
     "format": "prettier --write .",
     "format:check": "prettier --check .",
     "test": "vitest run",
-    "test:coverage": "vitest run --coverage",
+    "test:coverage": "vitest run --coverage && node scripts/check-per-file-coverage.mjs",
     "test:e2e": "playwright test --project=mocked",
     "test:e2e:fullstack": "playwright test --project=fullstack",
     "test:watch": "vitest",
