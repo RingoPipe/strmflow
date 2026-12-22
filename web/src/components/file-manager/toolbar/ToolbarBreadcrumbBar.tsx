@@ -1,6 +1,8 @@
 import React from 'react';
 import { ChevronRight, CornerLeftUp, RefreshCw } from 'lucide-react';
 import type { FmListResp } from '../../../types';
+import { FieldInput } from '../../UiPrimitives';
+import { inputCompactCls } from '../../ui/styles';
 import { buildBreadcrumbTargetKey } from './toolbarHelpers';
 
 interface ToolbarBreadcrumbBarProps {
@@ -71,13 +73,13 @@ export function ToolbarBreadcrumbBar({
             }}
             className="flex items-center gap-1.5 flex-1 min-w-0"
           >
-            <input
+            <FieldInput
               value={pathDraft}
               onChange={(e) => onPathDraftChange(e.target.value)}
               aria-label="输入目录路径"
               autoFocus
               onBlur={() => onEditingPathChange(false)}
-              className="flex-1 h-11 lg:h-7 rounded-md border border-border-default bg-surface-card px-2 text-xs font-mono text-ink-primary focus-visible:border-ink-success"
+              className={`${inputCompactCls} flex-1 font-mono focus-visible:border-ink-success`}
             />
           </form>
         ) : (
