@@ -96,24 +96,42 @@ fn cron_expr_module_has_zero_internal_crate_dependencies() {
 #[test]
 fn logging_production_code_has_no_workflow_dependency() {
     let manifest_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let src = std::fs::read_to_string(manifest_dir.join("src/logging.rs"))
-        .expect("failed to read src/logging.rs");
+    let logging_dir = manifest_dir.join("src/logging");
+    let entries = std::fs::read_dir(&logging_dir).expect("failed to read src/logging directory");
 
-    // Inspect production code before the bottom `#[cfg(test)] mod tests` block.
-    let prod_src = src
-        .split_once("#[cfg(test)]\nmod tests")
-        .map(|(prod, _)| prod)
-        .unwrap_or(&src);
+    let mut checked_files = 0usize;
+    let mut workflow_refs: Vec<(String, usize, String)> = Vec::new();
 
-    let workflow_refs: Vec<(usize, &str)> = prod_src
-        .lines()
-        .enumerate()
-        .filter(|(_, line)| line.contains("crate::workflow"))
-        .map(|(idx, line)| (idx + 1, line))
-        .collect();
+    for entry in entries {
+        let path = entry.expect("failed to read src/logging entry").path();
+        if path.extension().and_then(|ext| ext.to_str()) != Some("rs") {
+            continue;
+        }
+        checked_files += 1;
+        let src = std::fs::read_to_string(&path)
+            .unwrap_or_else(|e| panic!("failed to read {}: {e}", path.display()));
+        let prod_src = src
+            .split_once("#[cfg(test)]\nmod tests")
+            .map(|(prod, _)| prod)
+            .unwrap_or(&src);
+        let rel = path
+            .strip_prefix(manifest_dir)
+            .unwrap_or(&path)
+            .display()
+            .to_string();
+        for (idx, line) in prod_src.lines().enumerate() {
+            if line.contains("crate::workflow") {
+                workflow_refs.push((rel.clone(), idx + 1, line.to_string()));
+            }
+        }
+    }
 
     assert!(
+        checked_files > 0,
+        "expected at least one .rs file in src/logging"
+    );
+    assert!(
         workflow_refs.is_empty(),
-        "src/logging.rs production code must not depend on `crate::workflow`, found: {workflow_refs:?}"
+        "src/logging production code must not depend on `crate::workflow`, found: {workflow_refs:?}"
     );
 }
