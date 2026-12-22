@@ -29,23 +29,52 @@ pub fn is_access_denied_error(msg: &str) -> bool {
 }
 
 const PROTECTED_UNIX_ROOTS: &[&str] = &[
-    "/bin", "/boot", "/dev", "/etc", "/lib", "/lib64", "/proc", "/root", "/run", "/sbin", "/sys",
-    "/usr", "/var",
+    "/bin",
+    "/boot",
+    "/dev",
+    "/etc",
+    "/lib",
+    "/lib64",
+    "/proc",
+    "/root",
+    "/run",
+    "/sbin",
+    "/sys",
+    "/usr",
+    "/var",
+    #[cfg(target_os = "macos")]
+    "/System",
+    #[cfg(target_os = "macos")]
+    "/Library",
 ];
+
+#[cfg(any(test, target_os = "macos"))]
+const ALLOWED_MACOS_VAR_SUBTREE_ROOTS: &[&str] = &["/var/folders", "/private/var/folders"];
+
+#[cfg(any(test, target_os = "macos"))]
+fn is_allowed_macos_temp_path(candidate: &Path) -> bool {
+    ALLOWED_MACOS_VAR_SUBTREE_ROOTS.iter().any(|allowed| {
+        crate::path_utils::path_eq_or_starts_with_case_insensitive(
+            candidate,
+            Path::new(allowed),
+            false,
+        )
+    })
+}
 
 static PROTECTED_UNIX_ROOT_PATHS: OnceLock<Vec<PathBuf>> = OnceLock::new();
 
 fn protected_unix_root_paths() -> &'static [PathBuf] {
     PROTECTED_UNIX_ROOT_PATHS
         .get_or_init(|| {
-            let mut roots = Vec::with_capacity(PROTECTED_UNIX_ROOTS.len() * 2);
+            let mut roots: Vec<PathBuf> = Vec::with_capacity(PROTECTED_UNIX_ROOTS.len() * 2);
             for sys in PROTECTED_UNIX_ROOTS {
                 let sys_p = PathBuf::from(sys);
-                if !roots.contains(&sys_p) {
+                if !roots.iter().any(|existing| path_eq(existing, &sys_p)) {
                     roots.push(sys_p.clone());
                 }
                 if let Ok(canon_sys) = canonicalize_clean(&sys_p) {
-                    if !roots.contains(&canon_sys) {
+                    if !roots.iter().any(|existing| path_eq(existing, &canon_sys)) {
                         roots.push(canon_sys);
                     }
                 }
@@ -204,12 +233,13 @@ pub fn is_protected_system_path_lexical(p: &Path) -> bool {
     if is_protected_windows_path_str(&cs) {
         return true;
     }
-    for sys in PROTECTED_UNIX_ROOTS {
-        if lex.starts_with(Path::new(sys)) {
-            return true;
-        }
+    #[cfg(target_os = "macos")]
+    if is_allowed_macos_temp_path(&lex) {
+        return false;
     }
-    false
+    PROTECTED_UNIX_ROOTS
+        .iter()
+        .any(|sys| path_eq_or_starts_with(&lex, Path::new(sys)))
 }
 
 fn is_protected_candidate_path(candidate: &Path) -> bool {
@@ -221,9 +251,13 @@ fn is_protected_candidate_path(candidate: &Path) -> bool {
     if is_protected_windows_path_str(&cs) {
         return true;
     }
+    #[cfg(target_os = "macos")]
+    if is_allowed_macos_temp_path(candidate) {
+        return false;
+    }
     protected_unix_root_paths()
         .iter()
-        .any(|sys_p| candidate.starts_with(sys_p))
+        .any(|sys_p| path_eq_or_starts_with(candidate, sys_p))
 }
 
 fn is_protected_canonical_path(p: &Path) -> bool {
@@ -377,7 +411,7 @@ fn resolve_operator_allowed_local_bases_for_policy(
         if is_protected_system_path(&canon) || overlaps_data_dir_path(data_dir, &canon) {
             continue;
         }
-        if !bases.contains(&canon) {
+        if !bases.iter().any(|existing| path_eq(existing, &canon)) {
             bases.push(canon);
         }
     }
@@ -619,11 +653,13 @@ fn validate_local_root_inner(
                 trimmed
             );
         }
-        let allowed_by_extra = extra_allowed_exact.is_some_and(|extra| canon == extra);
+        let allowed_by_extra = extra_allowed_exact.is_some_and(|extra| path_eq(&canon, extra));
         if operator_restricted
             && !allowed_by_extra
             && (operator_bases.is_empty()
-                || !operator_bases.iter().any(|base| canon.starts_with(base)))
+                || !operator_bases
+                    .iter()
+                    .any(|base| path_eq_or_starts_with(&canon, base)))
         {
             bail!(
                 "{}目录 '{}' 不在允许的本地根目录白名单 (STRMFLOW_ALLOWED_LOCAL_ROOTS) 范围内",
@@ -656,13 +692,14 @@ fn validate_local_root_inner(
             trimmed
         );
     }
-    let allowed_by_extra = extra_allowed_exact.is_some_and(|extra| resolved == extra);
+    let allowed_by_extra = extra_allowed_exact.is_some_and(|extra| path_eq(&resolved, extra));
     if operator_restricted
         && !allowed_by_extra
         && (operator_bases.is_empty()
-            || !operator_bases
-                .iter()
-                .any(|base| canon_ancestor.starts_with(base) && resolved.starts_with(base)))
+            || !operator_bases.iter().any(|base| {
+                path_eq_or_starts_with(&canon_ancestor, base)
+                    && path_eq_or_starts_with(&resolved, base)
+            }))
     {
         bail!(
             "{}目录 '{}' 不在允许的本地根目录白名单 (STRMFLOW_ALLOWED_LOCAL_ROOTS) 范围内",
@@ -823,7 +860,9 @@ pub fn validate_mount_sign_file_with_policy(
         }
         if operator_restricted
             && (operator_bases.is_empty()
-                || !operator_bases.iter().any(|base| canon.starts_with(base)))
+                || !operator_bases
+                    .iter()
+                    .any(|base| path_eq_or_starts_with(&canon, base)))
         {
             bail!(
                 "{}标志文件路径 '{}' 不在允许的本地根目录白名单 (STRMFLOW_ALLOWED_LOCAL_ROOTS) 范围内",
@@ -853,9 +892,10 @@ pub fn validate_mount_sign_file_with_policy(
     }
     if operator_restricted
         && (operator_bases.is_empty()
-            || !operator_bases
-                .iter()
-                .any(|base| canon_ancestor.starts_with(base) && resolved.starts_with(base)))
+            || !operator_bases.iter().any(|base| {
+                path_eq_or_starts_with(&canon_ancestor, base)
+                    && path_eq_or_starts_with(&resolved, base)
+            }))
     {
         bail!(
             "{}标志文件路径 '{}' 不在允许的本地根目录白名单 (STRMFLOW_ALLOWED_LOCAL_ROOTS) 范围内",
@@ -1070,7 +1110,10 @@ pub(super) fn resolve_allowed_existing_path_with_roots_for_data_dir(
     if is_in_data_dir_path(data_dir, &canon) {
         bail!("{}禁止访问应用数据目录 '{}'", ACCESS_DENIED_PREFIX, trimmed);
     }
-    if !allowed_roots.iter().any(|root| canon.starts_with(root)) {
+    if !allowed_roots
+        .iter()
+        .any(|root| path_eq_or_starts_with(&canon, root))
+    {
         bail!(
             "{}路径 '{}' 不在允许的本地根目录范围内",
             ACCESS_DENIED_PREFIX,
@@ -1100,7 +1143,10 @@ pub(super) fn resolve_allowed_existing_strict_descendant_with_roots_for_data_dir
     let trimmed = raw_path.trim();
     let canon =
         resolve_allowed_existing_path_with_roots_for_data_dir(data_dir, trimmed, allowed_roots)?;
-    if allowed_roots.iter().any(|root| root.starts_with(&canon)) {
+    if allowed_roots
+        .iter()
+        .any(|root| path_eq_or_starts_with(root, &canon))
+    {
         bail!(
             "{}禁止删除、重命名或移动已配置的本地根目录或其祖先目录 '{}'",
             ACCESS_DENIED_PREFIX,
@@ -1173,7 +1219,7 @@ pub(super) fn resolve_allowed_existing_mutation_path_with_roots(
             let entry_path = canon_parent.join(fname);
             if allowed_roots
                 .iter()
-                .any(|root| root.starts_with(&entry_path))
+                .any(|root| path_eq_or_starts_with(root, &entry_path))
             {
                 bail!(
                     "{}禁止删除、重命名或移动已配置的本地根目录或其祖先目录 '{}'",
@@ -2582,6 +2628,123 @@ mod tests {
                 mixed_case_child,
                 std::slice::from_ref(&allowed_media_root),
             ));
+        }
+
+        // On macOS, case-variant APFS paths must enforce data-dir isolation and allow mixed-case roots.
+        #[cfg(target_os = "macos")]
+        {
+            let data_dir = Path::new("/Users/Test/AppData");
+            let case_variant_db = Path::new("/users/test/appdata/strmflow.db");
+            let case_variant_ancestor = Path::new("/users/test");
+            let allowed_media_root = PathBuf::from("/Users/Test/Media");
+            let mixed_case_root = Path::new("/users/test/media");
+            let mixed_case_child = Path::new("/users/test/media/NewShow");
+
+            assert!(is_in_data_dir_lexical(Some(data_dir), case_variant_db));
+            assert!(is_in_data_dir_path(Some(data_dir), case_variant_db));
+            assert!(is_ancestor_of_data_dir_path(
+                Some(data_dir),
+                case_variant_ancestor
+            ));
+            assert!(overlaps_data_dir_path(Some(data_dir), case_variant_db));
+            assert!(overlaps_data_dir_path(
+                Some(data_dir),
+                case_variant_ancestor
+            ));
+
+            let mac_ctx = LocalConfinementContext::new(
+                Some(data_dir),
+                vec![PathBuf::from("/Users/Test"), allowed_media_root.clone()],
+            );
+            assert!(!mac_ctx.is_canonical_path_allowed(case_variant_db));
+            assert!(!mac_ctx.is_canonical_path_allowed(Path::new("/users/test/appdata")));
+            assert!(mac_ctx.is_canonical_path_allowed(mixed_case_root));
+            assert!(mac_ctx.is_canonical_path_allowed(mixed_case_child));
+
+            assert!(!is_path_within_allowed_roots_for_data_dir(
+                Some(data_dir),
+                case_variant_db,
+                &[PathBuf::from("/Users/Test")],
+            ));
+            assert!(is_path_within_allowed_roots_for_data_dir(
+                Some(data_dir),
+                mixed_case_child,
+                std::slice::from_ref(&allowed_media_root),
+            ));
+        }
+    }
+
+    #[test]
+    fn test_macos_temp_dir_carve_out_and_protected_roots() {
+        // Cross-platform verification of macOS temp directory carve-out helper.
+        assert!(is_allowed_macos_temp_path(Path::new(
+            "/var/folders/ab/cd1234/T/strmflow"
+        )));
+        assert!(is_allowed_macos_temp_path(Path::new(
+            "/private/var/folders/ab/cd1234/T/strmflow"
+        )));
+        assert!(is_allowed_macos_temp_path(Path::new(
+            "/Private/Var/Folders/ab/cd1234/T/strmflow"
+        )));
+        assert!(!is_allowed_macos_temp_path(Path::new("/var/folders2/tmp")));
+        assert!(!is_allowed_macos_temp_path(Path::new("/var/root")));
+        assert!(!is_allowed_macos_temp_path(Path::new("/var/db")));
+        assert!(!is_allowed_macos_temp_path(Path::new("/var/run")));
+        assert!(!is_allowed_macos_temp_path(Path::new("/private/var/db")));
+
+        // On macOS, tempfile::tempdir() under /var/folders is allowed while /System, /Library,
+        // and non-temp /var subtrees remain protected (case-insensitively).
+        #[cfg(target_os = "macos")]
+        {
+            let tmp = tempfile::tempdir().expect("create macOS tempdir");
+            assert!(
+                !is_protected_system_path(tmp.path()),
+                "macOS tempdir '{}' must not be treated as a protected system path",
+                tmp.path().display()
+            );
+            assert!(!is_protected_system_path_lexical(tmp.path()));
+            assert!(!is_protected_system_path(Path::new(
+                "/var/folders/xx/yyyy/T/test"
+            )));
+            assert!(!is_protected_system_path(Path::new(
+                "/private/var/folders/xx/yyyy/T/test"
+            )));
+
+            for blocked in [
+                "/System",
+                "/system",
+                "/System/Library/CoreServices",
+                "/Library",
+                "/library",
+                "/Library/Preferences",
+                "/var/root",
+                "/var/db",
+                "/var/run",
+                "/var/folders/../db",
+                "/private/var/db",
+            ] {
+                assert!(
+                    is_protected_system_path(Path::new(blocked)),
+                    "macOS is_protected_system_path must block '{}'",
+                    blocked
+                );
+            }
+            for blocked_lex in [
+                "/System",
+                "/system",
+                "/Library",
+                "/library",
+                "/var/root",
+                "/var/db",
+                "/var/run",
+                "/var/folders/../db",
+            ] {
+                assert!(
+                    is_protected_system_path_lexical(Path::new(blocked_lex)),
+                    "macOS is_protected_system_path_lexical must block '{}'",
+                    blocked_lex
+                );
+            }
         }
     }
 }

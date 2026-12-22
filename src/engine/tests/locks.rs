@@ -142,7 +142,8 @@ async fn test_drive_locks_mutual_exclusion_and_cross_drive_parallelism() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn test_strm_dir_locks_normalization_overlap_mapping_roots_and_cancellation() {
     // 1. Lexical path normalization: `.`, `..`, duplicate `/`, and `\\?\` / `//?/` verbatim prefixes.
-    let expected_media_strm = if cfg!(windows) {
+    let case_insensitive_os = cfg!(any(windows, target_os = "macos"));
+    let expected_media_strm = if case_insensitive_os {
         "/media/strm"
     } else {
         "/Media/strm"
@@ -162,7 +163,7 @@ async fn test_strm_dir_locks_normalization_overlap_mapping_roots_and_cancellatio
     );
     assert_eq!(
         SyncCoordinator::normalize_strm_dir_key(Path::new(r"\\?\C:\Media\strm\sub\..")),
-        if cfg!(windows) {
+        if case_insensitive_os {
             "c:/media/strm"
         } else {
             "C:/Media/strm"
@@ -170,7 +171,7 @@ async fn test_strm_dir_locks_normalization_overlap_mapping_roots_and_cancellatio
     );
     assert_eq!(
         SyncCoordinator::normalize_strm_dir_key(Path::new("//?/C:/Media//strm/")),
-        if cfg!(windows) {
+        if case_insensitive_os {
             "c:/media/strm"
         } else {
             "C:/Media/strm"
@@ -219,7 +220,7 @@ async fn test_strm_dir_locks_normalization_overlap_mapping_roots_and_cancellatio
         IntegrationDispatcher::new().unwrap(),
     );
 
-    // 2. Parent/child overlap serialization + sibling non-overlap concurrency.
+    // Parent/child overlap serialization + sibling non-overlap concurrency.
     let parent_guard = coord
         .try_lock_strm_dir(Path::new("/Media/strm"))
         .expect("initial lock on /Media/strm must succeed");
@@ -240,6 +241,39 @@ async fn test_strm_dir_locks_normalization_overlap_mapping_roots_and_cancellatio
         .expect("disjoint sibling /Media/strm2 must NOT be blocked by /Media/strm");
     drop(sibling_guard);
     drop(parent_guard);
+
+    // Mixed-case APFS/NTFS lock keys serialize on macOS and Windows while staying distinct on Linux.
+    let mixed_case_guard = coord
+        .try_lock_strm_dir(Path::new("/Users/Test/Media"))
+        .expect("initial lock on /Users/Test/Media must succeed");
+    if case_insensitive_os {
+        assert_eq!(
+            SyncCoordinator::normalize_strm_dir_key(Path::new("/Users/Test/Media")),
+            SyncCoordinator::normalize_strm_dir_key(Path::new("/users/test/media"))
+        );
+        assert!(
+            coord
+                .try_lock_strm_dir(Path::new("/users/test/media"))
+                .is_none(),
+            "mixed-case equivalent path must be serialized on case-insensitive OS"
+        );
+        assert!(
+            coord
+                .try_lock_strm_dir(Path::new("/users/test/media/sub"))
+                .is_none(),
+            "mixed-case descendant path must be serialized on case-insensitive OS"
+        );
+    } else {
+        assert_ne!(
+            SyncCoordinator::normalize_strm_dir_key(Path::new("/Users/Test/Media")),
+            SyncCoordinator::normalize_strm_dir_key(Path::new("/users/test/media"))
+        );
+        let lower_guard = coord
+            .try_lock_strm_dir(Path::new("/users/test/media"))
+            .expect("distinct-case path must not collide on case-sensitive Linux");
+        drop(lower_guard);
+    }
+    drop(mixed_case_guard);
 
     let child_guard = coord
         .try_lock_strm_dir(Path::new("/Media/strm/sub"))

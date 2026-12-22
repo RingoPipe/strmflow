@@ -470,11 +470,22 @@ impl UpdateManager {
     }
 
     async fn probe_docker_runtime(&self) -> Option<docker::DockerRuntimeInfo> {
+        self.probe_docker_runtime_if_in_docker(true).await
+    }
+
+    async fn probe_docker_runtime_if_in_docker(
+        &self,
+        in_docker: bool,
+    ) -> Option<docker::DockerRuntimeInfo> {
         #[cfg(test)]
         if let Some(ref override_runtime) = self.test_docker_runtime {
             return override_runtime.clone();
         }
-        docker::probe_docker_runtime(&self.docker_socket_path).await
+        if in_docker {
+            docker::probe_docker_runtime(&self.docker_socket_path).await
+        } else {
+            None
+        }
     }
 
     fn is_running_in_docker(&self) -> bool {
@@ -486,10 +497,11 @@ impl UpdateManager {
     }
 
     async fn detect_capability(&self, cfg: &AppConfig) -> UpdateCapability {
-        let docker_runtime = self.probe_docker_runtime().await;
+        let in_docker = self.is_running_in_docker();
+        let docker_runtime = self.probe_docker_runtime_if_in_docker(in_docker).await;
         if docker_runtime.is_some() {
             UpdateCapability::DockerSocket
-        } else if self.is_running_in_docker() {
+        } else if in_docker {
             if !cfg.update.watchtower_url.trim().is_empty() {
                 UpdateCapability::WatchtowerApi
             } else {
@@ -518,8 +530,18 @@ impl UpdateManager {
         cfg: &AppConfig,
         override_channel: Option<&str>,
     ) -> UpdateStatusSnapshot {
-        let docker_runtime = self.probe_docker_runtime().await;
-        let in_docker = docker_runtime.is_some() || self.is_running_in_docker();
+        self.status_snapshot_with_docker_env(cfg, override_channel, self.is_running_in_docker())
+            .await
+    }
+
+    pub(crate) async fn status_snapshot_with_docker_env(
+        &self,
+        cfg: &AppConfig,
+        override_channel: Option<&str>,
+        in_docker: bool,
+    ) -> UpdateStatusSnapshot {
+        let docker_runtime = self.probe_docker_runtime_if_in_docker(in_docker).await;
+        let in_docker = docker_runtime.is_some() || in_docker;
 
         let runtime_channel = docker_runtime
             .as_ref()
