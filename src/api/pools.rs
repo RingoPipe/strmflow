@@ -208,15 +208,32 @@ async fn test_pool_accounts(
         .ok_or_else(|| err_resp(StatusCode::NOT_FOUND, "号池不存在"))?;
 
     let sem = Arc::new(tokio::sync::Semaphore::new(POOL_ACCOUNT_TEST_CONCURRENCY));
-    let mut tasks = Vec::new();
-    for acc in members {
-        let permit = sem.clone().acquire_owned().await.map_err(internal_err)?;
+    let mut join_set = tokio::task::JoinSet::new();
+    let mut shutdown_rx = st.shutdown_rx.clone();
+    for (idx, acc) in members.into_iter().enumerate() {
+        if st.is_shutting_down() {
+            join_set.abort_all();
+            break;
+        }
+        let permit = tokio::select! {
+            biased;
+            _ = crate::engine::wait_for_shutdown(&mut shutdown_rx) => {
+                join_set.abort_all();
+                break;
+            }
+            permit = sem.clone().acquire_owned() => permit.map_err(internal_err)?,
+        };
+        if st.is_shutting_down() {
+            drop(permit);
+            join_set.abort_all();
+            break;
+        }
         let hub = st.coord.gdrive.clone();
-        tasks.push(tokio::spawn(async move {
+        join_set.spawn(async move {
             let _permit = permit;
             let started = Instant::now();
             let guard = hub.begin_account_call(&acc.id);
-            match hub.get_access_token(&acc, true).await {
+            let value = match hub.get_access_token(&acc, true).await {
                 Ok(_) => {
                     guard.mark_success();
                     json!({
@@ -242,19 +259,41 @@ async fn test_pool_accounts(
                         "message": msg.chars().take(180).collect::<String>(),
                     })
                 }
-            }
-        }));
+            };
+            (idx, value)
+        });
     }
 
-    let mut results = Vec::new();
-    let mut ok_count = 0usize;
-    for t in tasks {
-        if let Ok(v) = t.await {
-            if v.get("ok").and_then(|x| x.as_bool()).unwrap_or(false) {
-                ok_count += 1;
-            }
-            results.push(v);
+    let mut indexed = Vec::with_capacity(join_set.len());
+    loop {
+        if st.is_shutting_down() {
+            join_set.abort_all();
+            break;
         }
+        tokio::select! {
+            biased;
+            _ = crate::engine::wait_for_shutdown(&mut shutdown_rx) => {
+                join_set.abort_all();
+                break;
+            }
+            res = join_set.join_next() => {
+                let Some(res) = res else {
+                    break;
+                };
+                if let Ok(item) = res {
+                    indexed.push(item);
+                }
+            }
+        }
+    }
+    indexed.sort_by_key(|(idx, _)| *idx);
+    let mut results = Vec::with_capacity(indexed.len());
+    let mut ok_count = 0usize;
+    for (_, v) in indexed {
+        if v.get("ok").and_then(|x| x.as_bool()).unwrap_or(false) {
+            ok_count += 1;
+        }
+        results.push(v);
     }
     Ok(Json(json!({
         "pool_id": pool.id,
@@ -324,27 +363,65 @@ async fn probe_pool_drive_roles(
     }
 
     let sem = Arc::new(tokio::sync::Semaphore::new(16));
-    let mut handles = Vec::new();
-    for drv in &target_drives {
+    let mut join_set = tokio::task::JoinSet::new();
+    let mut shutdown_rx = st.shutdown_rx.clone();
+    let mut next_idx = 0usize;
+    'outer: for drv in &target_drives {
         for acc in &members {
-            let permit = sem.clone().acquire_owned().await.map_err(internal_err)?;
+            if st.is_shutting_down() {
+                join_set.abort_all();
+                break 'outer;
+            }
+            let permit = tokio::select! {
+                biased;
+                _ = crate::engine::wait_for_shutdown(&mut shutdown_rx) => {
+                    join_set.abort_all();
+                    break 'outer;
+                }
+                permit = sem.clone().acquire_owned() => permit.map_err(internal_err)?,
+            };
+            if st.is_shutting_down() {
+                drop(permit);
+                join_set.abort_all();
+                break 'outer;
+            }
+            let idx = next_idx;
+            next_idx += 1;
             let hub = st.coord.gdrive.clone();
             let acc_c = acc.clone();
             let did = drv.drive_id.clone();
             let is_td = drv.is_team_drive;
-            handles.push(tokio::spawn(async move {
+            join_set.spawn(async move {
                 let _permit = permit;
-                hub.probe_account_drive_role(&acc_c, &did, is_td).await
-            }));
+                (idx, hub.probe_account_drive_role(&acc_c, &did, is_td).await)
+            });
         }
     }
 
-    let mut roles = Vec::with_capacity(handles.len());
-    for h in handles {
-        if let Ok(r) = h.await {
-            roles.push(r);
+    let mut indexed_roles = Vec::with_capacity(join_set.len());
+    loop {
+        if st.is_shutting_down() {
+            join_set.abort_all();
+            break;
+        }
+        tokio::select! {
+            biased;
+            _ = crate::engine::wait_for_shutdown(&mut shutdown_rx) => {
+                join_set.abort_all();
+                break;
+            }
+            res = join_set.join_next() => {
+                let Some(res) = res else {
+                    break;
+                };
+                if let Ok(item) = res {
+                    indexed_roles.push(item);
+                }
+            }
         }
     }
+    indexed_roles.sort_by_key(|(idx, _)| *idx);
+    let roles: Vec<AccountDriveRole> = indexed_roles.into_iter().map(|(_, r)| r).collect();
     if !roles.is_empty() {
         let _ = st.coord.db.upsert_account_drive_roles_batch(&roles).await;
     }
