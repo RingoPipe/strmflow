@@ -2328,3 +2328,88 @@ async fn test_provision_phase_a_db_write_failure_on_first_sa_skips_phase_b_for_e
 
     let _ = std::fs::remove_dir_all(&tmp_dir);
 }
+
+#[tokio::test]
+async fn test_run_sa_cleanup_totals_and_completion_log_emission() {
+    let (tmp_dir, db, svc, runtime) = new_test_service("strmflow_sa_clean_totals_log");
+
+    db.upsert_account(&make_test_account(
+        "sa_clean_1",
+        "sa_clean_1@demo.iam.gserviceaccount.com",
+        true,
+        "demo",
+    ))
+    .unwrap();
+    db.upsert_account(&make_test_account(
+        "sa_clean_2",
+        "sa_clean_2@demo.iam.gserviceaccount.com",
+        true,
+        "demo",
+    ))
+    .unwrap();
+    db.upsert_pool(&AccountPool {
+        id: "pool_clean_log".into(),
+        name: "CleanupLogPool".into(),
+        description: String::new(),
+        account_ids: vec!["sa_clean_1".into(), "sa_clean_2".into()],
+        strategy: PoolScheduleStrategy::LeastInflight,
+        max_concurrency: 0,
+        cooldown_base_secs: 15,
+        created_at: Utc::now(),
+    })
+    .unwrap();
+
+    // Dry-run computes total_matched without mutating records or emitting completion logs.
+    let mut dry_req = blank_cleanup_req();
+    dry_req.dry_run = true;
+    dry_req.pool_id = "pool_clean_log".into();
+    dry_req.delete_local_sas = true;
+    dry_req.delete_pool = true;
+
+    let dry_report = svc.run_sa_cleanup(&dry_req).await.unwrap();
+    assert!(dry_report.dry_run);
+    assert_eq!(dry_report.local_sas_matched, 2);
+    assert_eq!(dry_report.local_sas_deleted, 0);
+    assert!(dry_report.pool_will_delete);
+    assert!(!dry_report.pool_deleted);
+    assert_eq!(dry_report.total_matched, 3);
+    assert_eq!(dry_report.total_executed, 0);
+    assert!(
+        runtime.logs.lock().is_empty(),
+        "dry-run cleanup must not emit completion logs"
+    );
+    assert!(!svc.has_active_job("sa_cleanup", "pool_clean_log"));
+
+    // Live run deletes both SAs and the pool, updates totals, emits AutoSA SUCCESS log, and releases job guard.
+    let mut live_req = dry_req;
+    live_req.dry_run = false;
+
+    let live_report = svc.run_sa_cleanup(&live_req).await.unwrap();
+    assert!(!live_report.dry_run);
+    assert!(live_report.errors.is_empty());
+    assert_eq!(live_report.local_sas_matched, 2);
+    assert_eq!(live_report.local_sas_deleted, 2);
+    assert!(live_report.pool_will_delete);
+    assert!(live_report.pool_deleted);
+    assert_eq!(live_report.total_matched, 3);
+    assert_eq!(live_report.total_executed, 3);
+    assert!(!svc.has_active_job("sa_cleanup", "pool_clean_log"));
+    assert!(db.get_account("sa_clean_1").unwrap().is_none());
+    assert!(db.get_account("sa_clean_2").unwrap().is_none());
+    assert!(db.get_pool("pool_clean_log").unwrap().is_none());
+
+    let logs = runtime.logs.lock().clone();
+    assert!(
+        logs.iter().any(|(level, scope, msg)| {
+            level == "SUCCESS"
+                && scope == "AutoSA"
+                && msg.contains("全链路清理结束")
+                && msg.contains("本地 SA 删除 2/2 +删池")
+                && msg.contains("错误 0 条")
+        }),
+        "expected AutoSA SUCCESS completion log with totals, got: {:?}",
+        logs
+    );
+
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+}
