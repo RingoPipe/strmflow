@@ -50,7 +50,6 @@ export function MediaActivitiesTab({
 
   return (
     <TabPanel id={panelId} labelledBy={labelledBy} className="relative space-y-4">
-      <LiveStatus visuallyHidden ready={!loading} debounceMs={250} message={statusMessage} />
       <Toolbar
         title="媒体增删动态"
         count={activities.length}
@@ -188,6 +187,7 @@ export function MediaActivitiesTab({
           )}
         </div>
       </div>
+      <LiveStatus visuallyHidden ready={!loading} debounceMs={250} message={statusMessage} />
     </TabPanel>
   );
 }

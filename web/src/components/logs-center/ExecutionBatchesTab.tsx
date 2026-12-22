@@ -120,7 +120,6 @@ export function ExecutionBatchesTab({
 
   return (
     <TabPanel id={panelId} labelledBy={labelledBy} className="relative space-y-4">
-      <LiveStatus visuallyHidden ready={!loading} message={statusMessage} />
       <Toolbar
         title="执行批次记录"
         count={filteredHistory.length}
@@ -385,6 +384,7 @@ export function ExecutionBatchesTab({
           </ScrollableTable>
         )}
       </div>
+      <LiveStatus visuallyHidden ready={!loading} message={statusMessage} />
     </TabPanel>
   );
 }
