@@ -2208,7 +2208,7 @@ mod docker_mock_socket_tests {
                     reqs.lock().unwrap().push((method.clone(), path.clone()));
 
                     if method == "POST" && path == "/containers/helperdrop01/start" {
-                        start_entered.notify_waiters();
+                        start_entered.notify_one();
                         tokio::time::sleep(Duration::from_secs(30)).await;
                         return;
                     }
@@ -2229,7 +2229,7 @@ mod docker_mock_socket_tests {
                             )
                         }
                         ("DELETE", "/containers/helperdrop01?force=true") => {
-                            delete_seen.notify_waiters();
+                            delete_seen.notify_one();
                             (204, Vec::new())
                         }
                         other => panic!("unexpected request: {:?}", other),
@@ -2372,7 +2372,7 @@ mod docker_mock_socket_tests {
                 tokio::spawn(async move {
                     let mut buf = [0u8; 4096];
                     let _ = stream.read(&mut buf).await;
-                    pull_entered.notify_waiters();
+                    pull_entered.notify_one();
                     tokio::time::sleep(Duration::from_secs(30)).await;
                 });
             }

@@ -1435,7 +1435,7 @@ mod tests {
                 let hits = Arc::clone(&hits_srv);
                 async move {
                     hits.fetch_add(1, Ordering::SeqCst);
-                    entered.notify_waiters();
+                    entered.notify_one();
                     tokio::time::sleep(Duration::from_secs(30)).await;
                     (StatusCode::OK, r#"{"id":"late"}"#)
                 }

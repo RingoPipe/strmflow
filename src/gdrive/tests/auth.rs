@@ -340,7 +340,7 @@ async fn test_get_access_token_controlled_aborts_waiting_lock_and_stalled_respon
             let entered = Arc::clone(&entered_srv);
             let release = Arc::clone(&release_srv);
             async move {
-                entered.notify_waiters();
+                entered.notify_one();
                 release.notified().await;
                 axum::Json(serde_json::json!({
                     "access_token": "delayed-token",
@@ -406,7 +406,7 @@ async fn test_get_access_token_controlled_aborts_waiting_lock_and_stalled_respon
     assert!(matches!(res1, ControlledTokenOutcome::Aborted(_)));
     assert!(started1.elapsed() < Duration::from_secs(2));
 
-    release.notify_waiters();
+    release.notify_one();
 }
 
 #[tokio::test]
@@ -428,7 +428,7 @@ async fn test_controlled_patch_post_delete_abort_during_retry_backoff() {
             "/patch",
             patch(move || {
                 h_patch.fetch_add(1, Ordering::SeqCst);
-                n_patch.notify_waiters();
+                n_patch.notify_one();
                 async { (StatusCode::SERVICE_UNAVAILABLE, "unavailable") }
             }),
         )
@@ -436,7 +436,7 @@ async fn test_controlled_patch_post_delete_abort_during_retry_backoff() {
             "/post",
             post(move || {
                 h_post.fetch_add(1, Ordering::SeqCst);
-                n_post.notify_waiters();
+                n_post.notify_one();
                 async { (StatusCode::SERVICE_UNAVAILABLE, "unavailable") }
             }),
         )
@@ -444,7 +444,7 @@ async fn test_controlled_patch_post_delete_abort_during_retry_backoff() {
             "/del",
             delete(move || {
                 h_del.fetch_add(1, Ordering::SeqCst);
-                n_del.notify_waiters();
+                n_del.notify_one();
                 async { (StatusCode::SERVICE_UNAVAILABLE, "unavailable") }
             }),
         );

@@ -1200,8 +1200,13 @@ mod unix_impl {
         runtime: &DockerRuntimeInfo,
         target_image: &str,
     ) -> Result<DockerSelfUpdateOutcome> {
-        let (outcome, _) =
-            trigger_docker_socket_self_update_tracked(socket_path, runtime, target_image).await?;
+        let (outcome, _) = trigger_docker_socket_self_update_tracked_with_cancel(
+            socket_path,
+            runtime,
+            target_image,
+            None,
+        )
+        .await?;
         Ok(outcome)
     }
 
@@ -1345,20 +1350,6 @@ mod unix_impl {
             }
         }
         Ok(())
-    }
-
-    pub(crate) async fn trigger_docker_socket_self_update_tracked(
-        socket_path: &str,
-        runtime: &DockerRuntimeInfo,
-        target_image: &str,
-    ) -> Result<(DockerSelfUpdateOutcome, Option<String>)> {
-        trigger_docker_socket_self_update_tracked_with_cancel(
-            socket_path,
-            runtime,
-            target_image,
-            None,
-        )
-        .await
     }
 
     pub(crate) async fn trigger_docker_socket_self_update_tracked_with_cancel(
@@ -2724,19 +2715,18 @@ mod unix_impl {
     }
 
     pub async fn trigger_docker_socket_self_update(
-        _socket_path: &str,
-        _runtime: &DockerRuntimeInfo,
-        _target_image: &str,
+        socket_path: &str,
+        runtime: &DockerRuntimeInfo,
+        target_image: &str,
     ) -> Result<DockerSelfUpdateOutcome> {
-        bail!("当前平台不支持 Docker Unix Socket 自更新")
-    }
-
-    pub(crate) async fn trigger_docker_socket_self_update_tracked(
-        _socket_path: &str,
-        _runtime: &DockerRuntimeInfo,
-        _target_image: &str,
-    ) -> Result<(DockerSelfUpdateOutcome, Option<String>)> {
-        bail!("当前平台不支持 Docker Unix Socket 自更新")
+        let (outcome, _) = trigger_docker_socket_self_update_tracked_with_cancel(
+            socket_path,
+            runtime,
+            target_image,
+            None,
+        )
+        .await?;
+        Ok(outcome)
     }
 
     pub(crate) async fn trigger_docker_socket_self_update_tracked_with_cancel(

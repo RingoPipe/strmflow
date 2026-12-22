@@ -288,6 +288,14 @@ impl Drop for TempDirGuard {
     }
 }
 
+struct SyncTempDirGuard(PathBuf);
+
+impl Drop for SyncTempDirGuard {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
 #[cfg(test)]
 pub(crate) async fn download_text_with_limit(
     resp: reqwest::Response,
@@ -1163,11 +1171,22 @@ pub async fn apply_native_binary_update_with_cancel(
         return Err(err);
     }
 
+    if shutdown_rx.as_ref().is_some_and(|rx| *rx.borrow()) {
+        let _ = tokio::fs::remove_dir_all(&tmp_dir).await;
+        tmp_dir_guard.disarm();
+        bail!("服务正在关闭，已取消二进制自更新");
+    }
+
+    // Transfer temp-dir cleanup ownership into the blocking task so dropping the outer
+    // future cannot delete tmp_dir concurrently with extraction, smoke test, or swap.
+    let blocking_dir_guard = SyncTempDirGuard(tmp_dir.clone());
+    tmp_dir_guard.disarm();
+
     let binary_name_owned = binary_name.to_string();
     let exe_clone = current_exe.clone();
-    let tmp_dir_for_blocking = tmp_dir.clone();
     let swap_res = tokio::task::spawn_blocking(move || -> Result<()> {
-        let extract_dir = tmp_dir_for_blocking.join("extracted");
+        let _blocking_dir_guard = blocking_dir_guard;
+        let extract_dir = tmp_dir.join("extracted");
         let new_bin = extract_binary_from_archive(&archive_path, &extract_dir, &binary_name_owned)?;
         let version_line = smoke_test_binary(&new_bin)?;
         tracing::info!(
@@ -1183,8 +1202,6 @@ pub async fn apply_native_binary_update_with_cancel(
     .await
     .map_err(|e| anyhow!("二进制替换任务异常中断: {}", e))?;
 
-    let _ = tokio::fs::remove_dir_all(&tmp_dir).await;
-    tmp_dir_guard.disarm();
     if let Err(err) = swap_res {
         tracing::warn!(
             component = "binary_updater",
@@ -1357,6 +1374,24 @@ mod tests {
         );
     }
 
+    #[test]
+    fn test_sync_temp_dir_guard_removes_directory_on_drop() {
+        let root = tempfile::tempdir().unwrap();
+        let work_dir = root.path().join("strmflow-self-update-sync-drop-test");
+        std::fs::create_dir_all(&work_dir).unwrap();
+        std::fs::write(work_dir.join("archive.tar.gz"), b"payload").unwrap();
+
+        {
+            let _guard = SyncTempDirGuard(work_dir.clone());
+            assert!(work_dir.exists());
+        }
+
+        assert!(
+            !work_dir.exists(),
+            "SyncTempDirGuard drop must synchronously clean up temp directory"
+        );
+    }
+
     #[tokio::test]
     async fn test_apply_native_binary_update_with_cancel_aborts_on_shutdown() {
         use axum::body::Body;
@@ -1383,7 +1418,7 @@ mod tests {
                         >(2);
                         tokio::spawn(async move {
                             let _ = tx.send(Ok(axum::body::Bytes::from_static(b"chunk-1"))).await;
-                            notify.notify_waiters();
+                            notify.notify_one();
                             tokio::time::sleep(Duration::from_secs(30)).await;
                             let _ = tx.send(Ok(axum::body::Bytes::from_static(b"chunk-2"))).await;
                         });
