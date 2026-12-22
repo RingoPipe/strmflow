@@ -4,7 +4,6 @@ use parking_lot::Mutex;
 use regex::Regex;
 use std::borrow::Cow;
 use std::collections::HashMap;
-use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::watch;
@@ -85,20 +84,7 @@ pub(super) fn compile_regex_rules(rules: &[RegexMappingRule]) -> Vec<CompiledReg
 /// Normalizes a prefix rule path to forward slashes and strips trailing slashes
 /// while preserving POSIX root `/` and Windows drive roots such as `C:/`.
 fn normalize_prefix(raw: &str) -> String {
-    let norm = raw.trim().replace('\\', "/");
-    if norm.is_empty() {
-        return String::new();
-    }
-    let trimmed = norm.trim_end_matches('/');
-    if trimmed.is_empty() {
-        return "/".to_string();
-    }
-    let bytes = trimmed.as_bytes();
-    if bytes.len() == 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' && norm.ends_with('/')
-    {
-        return format!("{}/", trimmed);
-    }
-    trimmed.to_string()
+    crate::path_utils::norm_slash_path(raw)
 }
 
 fn join_prefix_and_rel(to: &str, rel: &str) -> String {
@@ -513,11 +499,7 @@ pub(super) fn apply_combined_mappings(
 }
 
 pub(super) fn parent_dir_str(path_or_dir: &str) -> String {
-    let norm = path_or_dir.replace('\\', "/");
-    Path::new(&norm)
-        .parent()
-        .map(|p| p.to_string_lossy().replace('\\', "/"))
-        .unwrap_or_else(|| "/".to_string())
+    crate::path_utils::posix_parent_dir(path_or_dir)
 }
 
 pub(super) async fn probe_local_outcome_with_timeout<F>(

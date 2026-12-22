@@ -757,6 +757,19 @@ fn test_prefix_mapping_trailing_slashes_sibling_boundaries_and_windows_roots() {
         "/Anime/ep1.strm"
     );
 
+    // Pure POSIX parent_dir_str behavior regardless of host OS.
+    assert_eq!(
+        super::super::mapping::parent_dir_str("Re:Zero/S01/ep1.mkv"),
+        "Re:Zero/S01"
+    );
+    assert_eq!(super::super::mapping::parent_dir_str("Re:Zero"), "");
+    assert_eq!(super::super::mapping::parent_dir_str("C:foo"), "");
+    assert_eq!(
+        super::super::mapping::parent_dir_str(r"\Media\Anime\ep1.strm"),
+        "/Media/Anime"
+    );
+    assert_eq!(super::super::mapping::parent_dir_str("/"), "/");
+
     // Multi-server reverse mapping prioritizes query server_id, then payload metadata, then longest prefix across enabled servers.
     let mk_srv = |id: &str, name: &str, enabled: bool, rules: Vec<PathRule>| EmbyServerConfig {
         id: id.into(),

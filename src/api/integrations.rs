@@ -688,6 +688,42 @@ fn verify_emby_webhook_secret(configured_secret: &str, provided_token: &str) -> 
     constant_time_eq(provided_token.as_bytes(), expected.as_bytes())
 }
 
+fn is_emby_delete_excluded_with_case(
+    local_p: &str,
+    exclude_dirs: &str,
+    case_insensitive: bool,
+) -> bool {
+    let clean_local = crate::path_utils::strip_windows_verbatim_prefix_str(local_p);
+    let norm_local = crate::path_utils::norm_slash_path_cow(&clean_local);
+    if norm_local.is_empty() {
+        return false;
+    }
+    let local_cmp = if case_insensitive {
+        std::borrow::Cow::Owned(norm_local.to_lowercase())
+    } else {
+        norm_local
+    };
+    exclude_dirs
+        .replace('；', ";")
+        .split(';')
+        .filter_map(|raw| {
+            let clean_kw = crate::path_utils::strip_windows_verbatim_prefix_str(raw);
+            let norm_kw = crate::path_utils::norm_slash_path(&clean_kw);
+            if norm_kw.is_empty() {
+                None
+            } else if case_insensitive {
+                Some(norm_kw.to_lowercase())
+            } else {
+                Some(norm_kw)
+            }
+        })
+        .any(|kw| local_cmp.contains(&kw))
+}
+
+fn is_emby_delete_excluded(local_p: &str, exclude_dirs: &str) -> bool {
+    is_emby_delete_excluded_with_case(local_p, exclude_dirs, cfg!(windows))
+}
+
 #[cfg(test)]
 fn collect_canonical_strm_roots(cfg: &AppConfig, tasks: &[SyncTask]) -> Vec<PathBuf> {
     let mut roots: Vec<PathBuf> = Vec::new();
@@ -978,14 +1014,8 @@ async fn handle_emby_inbound_webhook(
             hints.payload_server_id,
             hints.payload_server_name,
         );
-        let excluded = cfg
-            .emby_webhook
-            .sync_delete_exclude_dirs
-            .replace('；', ";")
-            .split(';')
-            .map(|s| s.trim())
-            .filter(|s| !s.is_empty())
-            .any(|kw| local_p.contains(kw));
+        let excluded =
+            is_emby_delete_excluded(&local_p, &cfg.emby_webhook.sync_delete_exclude_dirs);
         if !excluded {
             let pb = PathBuf::from(&local_p);
             let is_strm_candidate = pb
