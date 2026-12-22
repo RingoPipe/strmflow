@@ -156,6 +156,56 @@ describe('TelegramRichPreview', () => {
     expect(lightFallback).toHaveClass('text-slate-600');
     expect(lightFallback).not.toHaveClass('opacity-60');
   });
+
+  it('uses calibrated off-white text-[#ebecf0] instead of pure text-white on dark preview headings and active toggles', async () => {
+    const user = userEvent.setup();
+    const onPosterStyleChange = vi.fn();
+
+    const { rerender } = render(
+      <TelegramRichPreview
+        htmlText="<h2>暗色预览标题</h2><p>正文内容</p>"
+        parseMode="rich"
+        isEmbyEvent
+        showEmbyButtons={false}
+        posterStyle="backdrop"
+        onPosterStyleChange={onPosterStyleChange}
+      />
+    );
+
+    await user.click(screen.getByRole('button', { name: /切换暗色气泡/ }));
+
+    const heading = screen.getByText('暗色预览标题');
+    expect(heading).toHaveClass('text-[#ebecf0]');
+    expect(heading).not.toHaveClass('text-white');
+
+    const desktopToggle = screen.getByRole('button', { name: /桌面/ });
+    expect(desktopToggle).toHaveClass('text-[#ebecf0]');
+    expect(desktopToggle).not.toHaveClass('text-white');
+
+    const mobileToggle = screen.getByRole('button', { name: /手机/ });
+    await user.click(mobileToggle);
+    expect(mobileToggle).toHaveClass('text-[#ebecf0]');
+    expect(mobileToggle).not.toHaveClass('text-white');
+
+    const backdropToggle = screen.getByRole('button', { name: /横版/ });
+    expect(backdropToggle).toHaveClass('text-[#ebecf0]');
+    expect(backdropToggle).not.toHaveClass('text-white');
+
+    rerender(
+      <TelegramRichPreview
+        htmlText="<h2>暗色预览标题</h2><p>正文内容</p>"
+        parseMode="rich"
+        isEmbyEvent
+        showEmbyButtons={false}
+        posterStyle="poster"
+        onPosterStyleChange={onPosterStyleChange}
+      />
+    );
+
+    const posterToggle = screen.getByRole('button', { name: /竖版/ });
+    expect(posterToggle).toHaveClass('text-[#ebecf0]');
+    expect(posterToggle).not.toHaveClass('text-white');
+  });
 });
 
 describe('highlightTelegramTemplate and btnPrimaryCls contrast tokens', () => {

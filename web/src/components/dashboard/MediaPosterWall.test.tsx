@@ -192,4 +192,30 @@ describe('MediaPosterWall horizontal wheel scroll', () => {
       'false'
     );
   });
+
+  it('uses full-opacity text-ink-muted on fallback poster library labels', () => {
+    const mediaData = makeMediaResp();
+    mediaData.latest_items = [
+      {
+        ...mediaData.latest_items[0],
+        poster_url: '',
+        has_primary_image: false,
+        library_name: 'Anime',
+      },
+    ];
+
+    const { container } = render(
+      <MediaPosterWall
+        mediaData={mediaData}
+        loadingMedia={false}
+        allLibraries={['Anime']}
+        onNavigate={vi.fn()}
+      />
+    );
+
+    const fallbackLabel = screen.getByText('Anime');
+    expect(fallbackLabel).toHaveClass('text-ink-muted');
+    expect(fallbackLabel.className).not.toContain('text-ink-muted/80');
+    expect(container.innerHTML).not.toContain('text-ink-muted/80');
+  });
 });
