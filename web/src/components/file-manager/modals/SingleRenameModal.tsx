@@ -53,23 +53,17 @@ export function SingleRenameModal({
       open={open}
       title="重命名"
       widthCls="max-w-md"
+      dirty={draft !== originalName}
+      busy={busy}
       error={error}
       onClose={() => {
         if (busy) return;
         clearAll();
         onClose();
       }}
-      footer={
+      footer={({ requestClose }) => (
         <>
-          <button
-            type="button"
-            onClick={() => {
-              clearAll();
-              onClose();
-            }}
-            disabled={busy}
-            className={btnSecondaryCls}
-          >
+          <button type="button" onClick={requestClose} disabled={busy} className={btnSecondaryCls}>
             取消
           </button>
           <button
@@ -82,7 +76,7 @@ export function SingleRenameModal({
             确定
           </button>
         </>
-      }
+      )}
     >
       <form ref={formRef} noValidate onSubmit={handleSubmit}>
         <FormField

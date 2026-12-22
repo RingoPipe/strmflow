@@ -1,0 +1,102 @@
+import { act, render, screen, waitFor } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { fileManagerApi } from '../../../api/filemanager';
+import type { FileManagerRoot } from '../../../types';
+import { ConfirmProvider } from '../../UiPrimitives';
+import { AddCustomRootModal } from './AddCustomRootModal';
+
+afterEach(() => {
+  vi.restoreAllMocks();
+});
+
+describe('AddCustomRootModal', () => {
+  it('closes immediately when untouched and confirms dirty close after editing name or path', async () => {
+    const user = userEvent.setup();
+    const onCloseClean = vi.fn();
+
+    const { unmount } = render(
+      <ConfirmProvider>
+        <AddCustomRootModal onClose={onCloseClean} onAdded={vi.fn()} notify={vi.fn()} />
+      </ConfirmProvider>
+    );
+
+    await user.click(screen.getByRole('button', { name: '取消' }));
+    expect(screen.queryByRole('heading', { name: '放弃未保存的修改？' })).not.toBeInTheDocument();
+    expect(onCloseClean).toHaveBeenCalledTimes(1);
+    unmount();
+
+    const onCloseDirty = vi.fn();
+    render(
+      <ConfirmProvider>
+        <AddCustomRootModal onClose={onCloseDirty} onAdded={vi.fn()} notify={vi.fn()} />
+      </ConfirmProvider>
+    );
+
+    const nameInput = screen.getByPlaceholderText('例如：下载目录 / 媒体库');
+    const pathInput = screen.getByPlaceholderText('/Media 或 /data');
+
+    await user.type(nameInput, '动漫库');
+    await user.click(screen.getByRole('button', { name: '取消' }));
+    expect(await screen.findByRole('heading', { name: '放弃未保存的修改？' })).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: '继续编辑' }));
+    expect(onCloseDirty).not.toHaveBeenCalled();
+    expect(nameInput).toHaveValue('动漫库');
+
+    await user.clear(nameInput);
+    await user.clear(pathInput);
+    await user.type(pathInput, '/data/anime');
+
+    await user.keyboard('{Escape}');
+    expect(await screen.findByRole('heading', { name: '放弃未保存的修改？' })).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: '继续编辑' }));
+    expect(pathInput).toHaveValue('/data/anime');
+
+    await user.click(screen.getByRole('button', { name: '关闭弹窗' }));
+    expect(await screen.findByRole('heading', { name: '放弃未保存的修改？' })).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: '放弃修改' }));
+    expect(onCloseDirty).toHaveBeenCalledTimes(1);
+  });
+
+  it('disables header close and footer buttons while saving and closes on success', async () => {
+    const user = userEvent.setup();
+    const onClose = vi.fn();
+    const onAdded = vi.fn();
+    const notify = vi.fn();
+
+    let resolveAdd!: (value: FileManagerRoot) => void;
+    vi.spyOn(fileManagerApi, 'fmAddRoot').mockImplementation(
+      () =>
+        new Promise<FileManagerRoot>((resolve) => {
+          resolveAdd = resolve;
+        })
+    );
+
+    render(
+      <ConfirmProvider>
+        <AddCustomRootModal onClose={onClose} onAdded={onAdded} notify={notify} />
+      </ConfirmProvider>
+    );
+
+    await user.type(screen.getByPlaceholderText('例如：下载目录 / 媒体库'), '下载目录');
+    await user.click(screen.getByRole('button', { name: '添加' }));
+
+    expect(screen.getByRole('button', { name: '关闭弹窗' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: '取消' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: '添加' })).toBeDisabled();
+
+    await user.keyboard('{Escape}');
+    expect(onClose).not.toHaveBeenCalled();
+    expect(screen.queryByRole('heading', { name: '放弃未保存的修改？' })).not.toBeInTheDocument();
+
+    await act(async () => {
+      resolveAdd({ id: 'root-1', name: '下载目录', path: '/Media' });
+      await Promise.resolve();
+    });
+
+    await waitFor(() => {
+      expect(onAdded).toHaveBeenCalledTimes(1);
+      expect(onClose).toHaveBeenCalledTimes(1);
+    });
+  });
+});
