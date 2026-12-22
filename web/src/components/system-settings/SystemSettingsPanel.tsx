@@ -138,7 +138,7 @@ export function SystemSettingsPanel({ config, onSaveConfig, notify }: SystemSett
                   <span
                     aria-hidden="true"
                     title="该分组有未保存的修改"
-                    className="h-2 w-2 rounded-full bg-amber-500 ring-2 ring-amber-500/25 shrink-0"
+                    className="h-2 w-2 rounded-full bg-indicator-warn ring-2 ring-indicator-warn/25 shrink-0"
                   />
                   <span className="sr-only">（有未保存的修改）</span>
                 </>

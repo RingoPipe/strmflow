@@ -113,10 +113,16 @@ describe('Four-theme WCAG 2.2 SC 1.4.11 non-text contrast tokens', () => {
   );
 
   it.each(themeNames)(
-    'meets >= 3:1 contrast for --indicator-* fills vs --surface-subtle in %s',
+    'meets >= 3:1 contrast for --indicator-* fills vs --surface-subtle, --surface-card, and --surface-sidebar in %s',
     (theme) => {
       const tokens = themes[theme];
       const surfaceSubtle = parseRgbTriplet(tokens['--surface-subtle'], '--surface-subtle', theme);
+      const surfaceCard = parseRgbTriplet(tokens['--surface-card'], '--surface-card', theme);
+      const surfaceSidebar = parseRgbTriplet(
+        tokens['--surface-sidebar'],
+        '--surface-sidebar',
+        theme
+      );
       const surfaceWarning = parseRgbTriplet(
         tokens['--surface-warning'],
         '--surface-warning',
@@ -133,6 +139,8 @@ describe('Four-theme WCAG 2.2 SC 1.4.11 non-text contrast tokens', () => {
       ]) {
         const fill = parseRgbTriplet(tokens[tokenName], tokenName, theme);
         expect(contrastRatio(fill, surfaceSubtle)).toBeGreaterThanOrEqual(minExpected);
+        expect(contrastRatio(fill, surfaceCard)).toBeGreaterThanOrEqual(minExpected);
+        expect(contrastRatio(fill, surfaceSidebar)).toBeGreaterThanOrEqual(minExpected);
       }
 
       const warnFill = parseRgbTriplet(tokens['--indicator-warn'], '--indicator-warn', theme);

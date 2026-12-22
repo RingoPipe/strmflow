@@ -152,6 +152,76 @@ const FORBIDDEN_INDICATOR_FILL_CHECKS = [
   },
 ];
 
+const ROUNDED_FULL_REGEX = /\brounded-full\b/;
+
+function collectStaticTextFragments(node, parts) {
+  if (!node) return;
+  if (node.type === 'Literal' && typeof node.value === 'string') {
+    parts.push(node.value);
+    return;
+  }
+  if (node.type === 'TemplateLiteral') {
+    for (const quasi of node.quasis || []) {
+      if (typeof quasi.value?.raw === 'string') {
+        parts.push(quasi.value.raw);
+      }
+    }
+    for (const expr of node.expressions || []) {
+      collectStaticTextFragments(expr, parts);
+    }
+    return;
+  }
+  if (node.type === 'JSXExpressionContainer') {
+    collectStaticTextFragments(node.expression, parts);
+    return;
+  }
+  if (node.type === 'ConditionalExpression') {
+    collectStaticTextFragments(node.consequent, parts);
+    collectStaticTextFragments(node.alternate, parts);
+    return;
+  }
+  if (node.type === 'LogicalExpression' || node.type === 'BinaryExpression') {
+    collectStaticTextFragments(node.left, parts);
+    collectStaticTextFragments(node.right, parts);
+    return;
+  }
+  if (node.type === 'CallExpression') {
+    for (const arg of node.arguments || []) {
+      collectStaticTextFragments(arg, parts);
+    }
+    return;
+  }
+  if (node.type === 'ArrayExpression') {
+    for (const elem of node.elements || []) {
+      collectStaticTextFragments(elem, parts);
+    }
+  }
+}
+
+function isInsideRoundedFullIndicatorClassName(node) {
+  let current = node.parent;
+  while (current) {
+    if (current.type === 'JSXAttribute') {
+      if (current.name?.type !== 'JSXIdentifier' || current.name.name !== 'className') {
+        return false;
+      }
+      const parts = [];
+      collectStaticTextFragments(current.value, parts);
+      return parts.some((part) => ROUNDED_FULL_REGEX.test(part));
+    }
+    if (
+      current.type === 'VariableDeclarator' ||
+      current.type === 'FunctionDeclaration' ||
+      current.type === 'ArrowFunctionExpression' ||
+      current.type === 'Program'
+    ) {
+      return false;
+    }
+    current = current.parent;
+  }
+  return false;
+}
+
 function isInsideIndicatorBarProp(node) {
   let current = node.parent;
   while (current) {
@@ -394,20 +464,24 @@ const strmflowTokensPlugin = {
         type: 'problem',
         docs: {
           description:
-            'Disallow raw bg-emerald-500 and bg-amber-500 fill overrides on ProgressBar and CapsuleBar in favor of semantic tone props or bg-indicator-* tokens',
+            'Disallow raw bg-emerald-500 and bg-amber-500 fill overrides on ProgressBar, CapsuleBar, and rounded-full indicator dots in favor of semantic tone props or bg-indicator-* tokens',
         },
         schema: [],
       },
       create(context) {
         function checkText(node, text) {
-          if (!isInsideIndicatorBarProp(node)) return;
+          const inBarProp = isInsideIndicatorBarProp(node);
+          const inRoundedFullDot = !inBarProp && isInsideRoundedFullIndicatorClassName(node);
+          if (!inBarProp && !inRoundedFullDot) return;
           for (const check of FORBIDDEN_INDICATOR_FILL_CHECKS) {
             check.regex.lastIndex = 0;
             let match;
             while ((match = check.regex.exec(text)) !== null) {
               context.report({
                 node,
-                message: `Avoid raw low-contrast indicator fill "${match[0]}" on ProgressBar/CapsuleBar. Use ${check.replacement} instead.`,
+                message: inBarProp
+                  ? `Avoid raw low-contrast indicator fill "${match[0]}" on ProgressBar/CapsuleBar. Use ${check.replacement} instead.`
+                  : `Avoid raw low-contrast indicator dot fill "${match[0]}" on rounded-full indicators. Use ${check.replacement} instead.`,
               });
             }
           }

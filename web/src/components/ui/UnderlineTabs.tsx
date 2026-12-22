@@ -1,11 +1,13 @@
 import React, { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import * as Tabs from '@radix-ui/react-tabs';
+import { AlertCircle } from 'lucide-react';
 
 export interface UnderlineTabItem<T extends string> {
   key: T;
   label: string;
   count?: number | string;
   hasError?: boolean;
+  errorLabel?: string;
   panelId?: string;
 }
 
@@ -133,10 +135,14 @@ export function UnderlineTabs<T extends string>({
                 </span>
               )}
               {t.hasError && (
-                <span
-                  aria-hidden="true"
-                  className="h-1.5 w-1.5 rounded-full bg-red-500 dark:bg-red-400 shrink-0"
-                />
+                <>
+                  <AlertCircle
+                    aria-hidden="true"
+                    data-testid={`underline-tab-error-icon-${t.key}`}
+                    className="h-3.5 w-3.5 text-indicator-bad shrink-0"
+                  />
+                  <span className="sr-only">（{t.errorLabel?.trim() || '存在错误'}）</span>
+                </>
               )}
               {!indicator.ready && (
                 <span

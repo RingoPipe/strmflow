@@ -15,7 +15,8 @@ import type {
 } from '../telegramTemplateHelpers';
 import type { StudioTab, StudioViewMode } from './useTelegramTemplateStudio';
 
-const TAB_BASE = 'min-h-[26px] rounded-md px-3 py-1 text-xs font-medium transition-colors';
+const TAB_BASE =
+  'inline-flex items-center min-h-[26px] rounded-md px-3 py-1 text-xs font-medium transition-colors';
 
 export function StudioModeBar({
   studioTabsId,
@@ -84,7 +85,16 @@ export function StudioModeBar({
                   ({totalButtonsCount})
                 </span>
               )}
-              {customized && <span className="ml-0.5 text-ink-success">•</span>}
+              {customized && (
+                <>
+                  <span
+                    aria-hidden="true"
+                    data-testid={`studio-tab-customized-${key}`}
+                    className="ml-1.5 inline-block h-1.5 w-1.5 rounded-full bg-indicator-good shrink-0"
+                  />
+                  <span className="sr-only">（已自定义）</span>
+                </>
+              )}
             </Tabs.Trigger>
           ))}
         </Tabs.List>
