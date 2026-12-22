@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import type { FmEntry, FmListResp, FmStorageMedium } from '../../../types';
 import { isAbortError } from '../../../api/client';
 import { fileManagerApi } from '../../../api/filemanager';
+import { notify } from '../../../stores/toastStore';
 import { getErrorMessage } from '../../../utils/error';
 import type { PaneLocation } from '../fileManagerTypes';
 
@@ -11,7 +12,6 @@ export function useFilePaneLoader({
   kindFilter,
   onLocationChange,
   onMediaChanged,
-  notify,
   onResetSelection,
 }: {
   activeMedium: FmStorageMedium | null;
@@ -19,7 +19,6 @@ export function useFilePaneLoader({
   kindFilter: string;
   onLocationChange: (loc: PaneLocation | null) => void;
   onMediaChanged: () => Promise<void>;
-  notify: (type: 'success' | 'error' | 'info', text: string) => void;
   onResetSelection: () => void;
 }) {
   const [listing, setListing] = useState<FmListResp | null>(null);
@@ -176,7 +175,7 @@ export function useFilePaneLoader({
         notify('info', '已通过 Google Drive API 实时同步当前目录');
       }
     },
-    [activeMedium, listing, liveMode, loadDirectory, onMediaChanged, notify]
+    [activeMedium, listing, liveMode, loadDirectory, onMediaChanged]
   );
 
   const handleInitMissingRoot = useCallback(async () => {
@@ -191,7 +190,7 @@ export function useFilePaneLoader({
     } finally {
       setInitializingRoot(false);
     }
-  }, [activeMedium, notify, onMediaChanged]);
+  }, [activeMedium, onMediaChanged]);
 
   const handleGlobalSearch = async (e?: React.FormEvent) => {
     if (e) e.preventDefault();

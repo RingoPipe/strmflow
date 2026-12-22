@@ -7,14 +7,15 @@ import { installFetchRouter } from '../../test/fixtures';
 import { MockEventSource } from '../../test/setup';
 import { ConfirmProvider } from '../ui/ConfirmDialog';
 import { LiveLogsView } from './LiveLogsView';
+import { getToasts } from '../../stores/toastStore';
 
-function renderLiveLogs(notify = vi.fn()) {
+function renderLiveLogs() {
   const view = render(
     <ConfirmProvider>
-      <LiveLogsView notify={notify} />
+      <LiveLogsView />
     </ConfirmProvider>
   );
-  return { ...view, notify };
+  return { ...view };
 }
 
 describe('LiveLogsView', () => {
@@ -136,7 +137,7 @@ describe('LiveLogsView', () => {
       },
     ]);
 
-    const { notify } = renderLiveLogs();
+    renderLiveLogs();
 
     // Copy success
     await user.click(screen.getByRole('button', { name: /复制/ }));
@@ -145,7 +146,9 @@ describe('LiveLogsView', () => {
         expect.stringContaining('[SUCCESS] [sync] sync completed')
       );
     });
-    expect(notify).toHaveBeenCalledWith('success', '已复制 1 条日志');
+    expect(getToasts()).toContainEqual(
+      expect.objectContaining({ type: 'success', text: '已复制 1 条日志' })
+    );
 
     // Copy failure (clipboard rejects and execCommand fallback unavailable)
     writeText.mockRejectedValueOnce(new Error('denied'));
@@ -153,7 +156,9 @@ describe('LiveLogsView', () => {
     document.execCommand = vi.fn(() => false);
     await user.click(screen.getByRole('button', { name: /复制/ }));
     await waitFor(() => {
-      expect(notify).toHaveBeenCalledWith('error', '复制日志失败');
+      expect(getToasts()).toContainEqual(
+        expect.objectContaining({ type: 'error', text: '复制日志失败' })
+      );
     });
     document.execCommand = origExecCommand;
 
@@ -167,7 +172,9 @@ describe('LiveLogsView', () => {
       }),
     });
     await user.click(screen.getByRole('button', { name: /导出 \.log/ }));
-    expect(notify).toHaveBeenCalledWith('error', 'blob error');
+    expect(getToasts()).toContainEqual(
+      expect.objectContaining({ type: 'error', text: 'blob error' })
+    );
     Object.defineProperty(URL, 'createObjectURL', {
       configurable: true,
       writable: true,
@@ -178,7 +185,9 @@ describe('LiveLogsView', () => {
     await user.click(screen.getByRole('button', { name: /清空缓冲/ }));
     await user.click(await screen.findByRole('button', { name: '确认清空' }));
     await waitFor(() => {
-      expect(notify).toHaveBeenCalledWith('success', '已清空运行日志缓冲');
+      expect(getToasts()).toContainEqual(
+        expect.objectContaining({ type: 'success', text: '已清空运行日志缓冲' })
+      );
     });
     expect(calls.some((c) => c.url === '/api/logs/clear-mem')).toBe(true);
     expect(screen.getByText('暂无日志')).toBeInTheDocument();

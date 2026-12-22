@@ -3,6 +3,7 @@ import { FolderUp, Loader2, ShieldCheck } from 'lucide-react';
 import type { AccountPool } from '../../../types';
 import { accountsApi } from '../../../api/accounts';
 import { useFieldErrors } from '../../../hooks/useFieldErrors';
+import { notify } from '../../../stores/toastStore';
 import { FieldInput, FieldTextarea, FormRow, Switch } from '../../ui/FormControls';
 import { Panel } from '../../ui/Layout';
 import { btnPrimaryCls, btnSecondaryCls, inputCls, selectCls, textareaCls } from '../../ui/styles';
@@ -11,11 +12,9 @@ import { getErrorMessage } from '../../../utils/error';
 export function ServiceAccountImportTab({
   pools,
   onImported,
-  notify,
 }: {
   pools: AccountPool[];
   onImported: () => Promise<void>;
-  notify: (type: 'success' | 'error' | 'info', msg: string) => void;
 }) {
   const [saText, setSaText] = useState('');
   const [loadedFileCount, setLoadedFileCount] = useState(0);

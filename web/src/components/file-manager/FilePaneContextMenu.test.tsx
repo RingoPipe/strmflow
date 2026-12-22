@@ -8,6 +8,7 @@ import { makeFmEntry } from '../../test/fixtures';
 import type { ContextMenuState, PaneLocation } from './fileManagerTypes';
 import type { FilePaneController } from './hooks/useFilePaneState';
 import { FilePaneContextMenu } from './FilePaneContextMenu';
+import { FilePaneProvider } from './context/FilePaneProvider';
 
 const fileEntry = makeFmEntry({
   id: 'file-1',
@@ -69,7 +70,11 @@ function createController(overrides: Partial<FilePaneController> = {}): FilePane
 
 describe('FilePaneContextMenu', () => {
   it('renders nothing when ctxMenu has never been opened', () => {
-    render(<FilePaneContextMenu ctrl={createController({ ctxMenu: null })} />);
+    render(
+      <FilePaneProvider ctrl={createController({ ctxMenu: null })}>
+        <FilePaneContextMenu />
+      </FilePaneProvider>
+    );
     expect(screen.queryByRole('menu')).not.toBeInTheDocument();
   });
 
@@ -77,7 +82,11 @@ describe('FilePaneContextMenu', () => {
     const user = userEvent.setup();
     const ctrl = createController();
 
-    render(<FilePaneContextMenu ctrl={ctrl} />);
+    render(
+      <FilePaneProvider ctrl={ctrl}>
+        <FilePaneContextMenu />
+      </FilePaneProvider>
+    );
 
     const menu = await screen.findByRole('menu', { name: '文件操作菜单' });
     const items = within(menu).getAllByRole('menuitem');
@@ -137,7 +146,11 @@ describe('FilePaneContextMenu', () => {
       readOnly: false,
       canTransferToPeer: true,
     });
-    const { rerender } = render(<FilePaneContextMenu ctrl={gdCtrl} />);
+    const { rerender } = render(
+      <FilePaneProvider ctrl={gdCtrl}>
+        <FilePaneContextMenu />
+      </FilePaneProvider>
+    );
 
     let menu = await screen.findByRole('menu', { name: '文件操作菜单' });
     expect(within(menu).getByRole('menuitem', { name: /打开文件夹/ })).toBeInTheDocument();
@@ -157,7 +170,11 @@ describe('FilePaneContextMenu', () => {
       isGdrive: false,
       readOnly: false,
     });
-    rerender(<FilePaneContextMenu ctrl={multiCtrl} />);
+    rerender(
+      <FilePaneProvider ctrl={multiCtrl}>
+        <FilePaneContextMenu />
+      </FilePaneProvider>
+    );
     menu = await screen.findByRole('menu', { name: '文件操作菜单' });
     expect(within(menu).getByText('已选 2 项批量操作')).toBeInTheDocument();
     expect(within(menu).queryByRole('menuitem', { name: /预览 \/ 编辑/ })).not.toBeInTheDocument();
@@ -180,7 +197,11 @@ describe('FilePaneContextMenu', () => {
       readOnly: true,
       canTransferToPeer: true,
     });
-    rerender(<FilePaneContextMenu ctrl={roCtrl} />);
+    rerender(
+      <FilePaneProvider ctrl={roCtrl}>
+        <FilePaneContextMenu />
+      </FilePaneProvider>
+    );
     menu = await screen.findByRole('menu', { name: '文件操作菜单' });
     expect(within(menu).getByRole('menuitem', { name: /复制到\.\.\./ })).toBeInTheDocument();
     expect(within(menu).queryByRole('menuitem', { name: /移动到\.\.\./ })).not.toBeInTheDocument();
@@ -199,7 +220,11 @@ describe('FilePaneContextMenu', () => {
       readOnly: false,
       selectedIds: new Set(['1', '2', '3', '4', '5']),
     });
-    const { rerender } = render(<FilePaneContextMenu ctrl={localCtrl} />);
+    const { rerender } = render(
+      <FilePaneProvider ctrl={localCtrl}>
+        <FilePaneContextMenu />
+      </FilePaneProvider>
+    );
 
     let menu = await screen.findByRole('menu', { name: '目录操作菜单' });
     expect(within(menu).getByRole('menuitem', { name: /取消全选/ })).toBeInTheDocument();
@@ -225,7 +250,11 @@ describe('FilePaneContextMenu', () => {
       readOnly: true,
       selectedIds: new Set(),
     });
-    rerender(<FilePaneContextMenu ctrl={gdBlankCtrl} />);
+    rerender(
+      <FilePaneProvider ctrl={gdBlankCtrl}>
+        <FilePaneContextMenu />
+      </FilePaneProvider>
+    );
     menu = await screen.findByRole('menu', { name: '目录操作菜单' });
     expect(within(menu).getByRole('menuitem', { name: /全选当前列表/ })).toBeInTheDocument();
     expect(within(menu).queryByRole('menuitem', { name: /新建文件夹/ })).not.toBeInTheDocument();
@@ -241,7 +270,11 @@ describe('FilePaneContextMenu', () => {
     const user = userEvent.setup();
     const ctrl = createController();
 
-    render(<FilePaneContextMenu ctrl={ctrl} />);
+    render(
+      <FilePaneProvider ctrl={ctrl}>
+        <FilePaneContextMenu />
+      </FilePaneProvider>
+    );
 
     const menu = await screen.findByRole('menu', { name: '文件操作菜单' });
     const archiveTrigger = within(menu).getByRole('menuitem', { name: /打包下载/ });

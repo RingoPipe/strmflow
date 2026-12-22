@@ -1,23 +1,55 @@
 #[cfg(not(test))]
 use chrono::Utc;
-#[cfg(not(test))]
 use std::time::Duration;
+
+use crate::job_control::JobControl;
 
 pub(crate) use crate::drive_role::normalize_sa_drive_role as normalize_drive_perm_role;
 
+pub(crate) async fn gentle_throttle_sleep_duration(
+    dur: Duration,
+    ctrl: Option<&JobControl>,
+) -> bool {
+    if let Some(ctrl) = ctrl {
+        if ctrl.is_cancelled() {
+            return true;
+        }
+        tokio::select! {
+            biased;
+            _ = ctrl.cancelled() => true,
+            _ = tokio::time::sleep(dur) => ctrl.is_cancelled(),
+        }
+    } else {
+        tokio::time::sleep(dur).await;
+        false
+    }
+}
+
 #[cfg(test)]
-pub(crate) async fn gentle_throttle_sleep(_base_ms: u64, _jitter_ms: u64) {
+pub(crate) async fn gentle_throttle_sleep(
+    _base_ms: u64,
+    _jitter_ms: u64,
+    ctrl: Option<&JobControl>,
+) -> bool {
+    if ctrl.is_some_and(JobControl::is_cancelled) {
+        return true;
+    }
     tokio::task::yield_now().await;
+    ctrl.is_some_and(JobControl::is_cancelled)
 }
 
 #[cfg(not(test))]
-pub(crate) async fn gentle_throttle_sleep(base_ms: u64, jitter_ms: u64) {
+pub(crate) async fn gentle_throttle_sleep(
+    base_ms: u64,
+    jitter_ms: u64,
+    ctrl: Option<&JobControl>,
+) -> bool {
     let jitter = if jitter_ms > 0 {
         (Utc::now().timestamp_subsec_nanos() as u64) % jitter_ms
     } else {
         0
     };
-    tokio::time::sleep(Duration::from_millis(base_ms + jitter)).await;
+    gentle_throttle_sleep_duration(Duration::from_millis(base_ms + jitter), ctrl).await
 }
 
 /// Determines whether a `create_service_account_key` error is transient (such as Google IAM
@@ -77,4 +109,31 @@ pub(crate) fn is_retryable_sa_key_error(err_msg: &str) -> bool {
         || low.contains("max retries exceeded")
         || low.contains("connection")
         || low.contains("reset")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::Arc;
+    use std::time::Instant;
+
+    #[tokio::test]
+    async fn test_gentle_throttle_sleep_duration_exits_promptly_on_cancel() {
+        let ctrl = Arc::new(JobControl::new());
+        let ctrl_cancel = Arc::clone(&ctrl);
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+            ctrl_cancel.cancel();
+        });
+
+        let started = Instant::now();
+        let cancelled =
+            gentle_throttle_sleep_duration(Duration::from_secs(30), Some(ctrl.as_ref())).await;
+        assert!(cancelled, "sleep must report cancellation");
+        assert!(
+            started.elapsed() < Duration::from_secs(2),
+            "cancelled throttle sleep must exit promptly (elapsed {:?})",
+            started.elapsed()
+        );
+    }
 }

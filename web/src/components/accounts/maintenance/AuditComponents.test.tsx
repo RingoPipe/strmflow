@@ -321,7 +321,6 @@ describe('AuditComponents', () => {
           <InvalidAccountAuditModal
             onClose={onClose}
             onCleaned={vi.fn().mockResolvedValue(undefined)}
-            notify={vi.fn()}
           />
         </ConfirmProvider>
       );

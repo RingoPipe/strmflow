@@ -6,6 +6,102 @@ use crate::models::*;
 use chrono::Utc;
 use std::time::Instant;
 
+impl SyncCoordinator {
+    /// Caller MUST hold `self.lock_for_drive(ctx.drive_id)`.
+    async fn reconcile_tree_rebuild_window_locked(
+        &self,
+        ctx: crate::engine::tree_pull::TreeWindowReconcileContext<'_>,
+    ) -> anyhow::Result<(bool, Vec<crate::engine::incremental::PendingTaskDownstream>)> {
+        let applied = if ctx.allow_window_commit {
+            self.commit_deferred_window_changes_cas_locked(
+                ctx.drive_id,
+                ctx.drive_name,
+                ctx.expected_token_before,
+                ctx.deferred_window_changes,
+                None,
+            )
+            .await?
+        } else {
+            false
+        };
+
+        let mut pending_downstream = Vec::new();
+        let mut reconcile_all_ok = true;
+        for t in ctx.healthy_tasks {
+            match Box::pin(self.run_task_full_sync_body_locked(
+                t.clone(),
+                ctx.cfg.clone(),
+                SyncTriggerMode::FullTree,
+                false,
+                DuplicateStrmPolicy::Skip,
+                Some("TreeRebuildReconcile"),
+                true,
+                None,
+                None,
+            ))
+            .await
+            {
+                Ok((rep, pd)) => {
+                    if let Some(pd) = pd {
+                        pending_downstream.push(pd);
+                    }
+                    if rep.strm_created > 0
+                        || rep.strm_deleted > 0
+                        || rep.meta_downloaded > 0
+                        || rep.meta_deleted_or_gc > 0
+                    {
+                        self.emit_log(
+                            "SUCCESS",
+                            "TreeRebuildReconcile",
+                            format!(
+                                "任务 '{}' 建树并发对账完成：+{} / -{} STRM，元数据 +{}/-{}",
+                                rep.task_name,
+                                rep.strm_created,
+                                rep.strm_deleted,
+                                rep.meta_downloaded,
+                                rep.meta_deleted_or_gc
+                            ),
+                        );
+                    }
+                }
+                Err(e) => {
+                    reconcile_all_ok = false;
+                    self.emit_log(
+                        "ERROR",
+                        "TreeRebuildReconcile",
+                        format!("任务 '{}' 建树并发对账失败: {}", t.name, e),
+                    );
+                }
+            }
+        }
+
+        if ctx.allow_window_commit && applied {
+            if let Some(wtok) = ctx.pending_window_token {
+                if reconcile_all_ok {
+                    let drive_id_owned = ctx.drive_id.to_string();
+                    let wtok_owned = wtok.to_string();
+                    self.db
+                        .run_blocking_write(move |db| {
+                            db.refresh_drive_stats_and_token(&drive_id_owned, &wtok_owned)
+                        })
+                        .await?;
+                } else {
+                    self.emit_log(
+                        "WARN",
+                        "TreeRebuildReconcile",
+                        format!(
+                            "网盘 '{}' 建树窗口期部分任务对账失败，暂缓推进游标至 {}，待下轮增量自动补齐",
+                            ctx.drive_name, wtok
+                        ),
+                    );
+                }
+            }
+        }
+
+        Ok((reconcile_all_ok, pending_downstream))
+    }
+}
+
 #[test]
 fn test_apply_window_changes_to_db_handles_create_rename_and_unresolved_delete() {
     let _tmp_dir_guard = tempfile::TempDir::new().unwrap();
@@ -546,31 +642,34 @@ async fn test_tree_rebuild_reconciles_healthy_tasks_even_when_cursor_already_adv
     let _guard = lock.lock().await;
     let (all_ok, _) = coord
         .reconcile_tree_rebuild_window_locked(
-            "drv_rec_adv",
-            "RecAdvDrive",
-            "tok_100",
-            vec![DriveChangeEntry {
-                file_id: "file_stale".into(),
-                removed_or_trashed: false,
-                node: Some(CloudNode {
-                    id: "file_stale".into(),
-                    drive_id: "drv_rec_adv".into(),
-                    parent_id: "dir_movies".into(),
-                    name: "Stale.mkv".into(),
-                    mime_type: "video/x-matroska".into(),
-                    is_dir: false,
-                    size: 1024,
-                    md5_checksum: "md5stale".into(),
-                    modified_time: 1500,
-                    shortcut_target_id: String::new(),
-                    shortcut_target_mime: String::new(),
-                    trashed: false,
-                }),
-            }],
-            Some("tok_150"),
-            vec![task],
-            &cfg,
-            true,
+            crate::engine::tree_pull::TreeWindowReconcileContext {
+                drive_id: "drv_rec_adv",
+                drive_name: "RecAdvDrive",
+                expected_token_before: "tok_100",
+                deferred_window_changes: vec![DriveChangeEntry {
+                    file_id: "file_stale".into(),
+                    removed_or_trashed: false,
+                    node: Some(CloudNode {
+                        id: "file_stale".into(),
+                        drive_id: "drv_rec_adv".into(),
+                        parent_id: "dir_movies".into(),
+                        name: "Stale.mkv".into(),
+                        mime_type: "video/x-matroska".into(),
+                        is_dir: false,
+                        size: 1024,
+                        md5_checksum: "md5stale".into(),
+                        modified_time: 1500,
+                        shortcut_target_id: String::new(),
+                        shortcut_target_mime: String::new(),
+                        trashed: false,
+                    }),
+                }],
+                pending_window_token: Some("tok_150"),
+                healthy_tasks: vec![task],
+                cfg: &cfg,
+                allow_window_commit: true,
+                parent_ctrl: None,
+            },
         )
         .await
         .unwrap();
@@ -794,14 +893,17 @@ async fn test_tree_rebuild_does_not_advance_token_when_task_reconcile_fails() {
     let _guard = lock.lock().await;
     let (all_ok_fail, _) = coord
         .reconcile_tree_rebuild_window_locked(
-            "drv_rec_fail",
-            "RecFailDrive",
-            "tok_100",
-            deferred,
-            Some("tok_150"),
-            vec![failing_task],
-            &cfg,
-            true,
+            crate::engine::tree_pull::TreeWindowReconcileContext {
+                drive_id: "drv_rec_fail",
+                drive_name: "RecFailDrive",
+                expected_token_before: "tok_100",
+                deferred_window_changes: deferred,
+                pending_window_token: Some("tok_150"),
+                healthy_tasks: vec![failing_task],
+                cfg: &cfg,
+                allow_window_commit: true,
+                parent_ctrl: None,
+            },
         )
         .await
         .unwrap();
@@ -821,14 +923,17 @@ async fn test_tree_rebuild_does_not_advance_token_when_task_reconcile_fails() {
     // 2. When all healthy tasks succeed, `start_page_token` advances to `tok_150`.
     let (all_ok_pass, _) = coord
         .reconcile_tree_rebuild_window_locked(
-            "drv_rec_fail",
-            "RecFailDrive",
-            "tok_100",
-            Vec::new(),
-            Some("tok_150"),
-            vec![ok_task],
-            &cfg,
-            true,
+            crate::engine::tree_pull::TreeWindowReconcileContext {
+                drive_id: "drv_rec_fail",
+                drive_name: "RecFailDrive",
+                expected_token_before: "tok_100",
+                deferred_window_changes: Vec::new(),
+                pending_window_token: Some("tok_150"),
+                healthy_tasks: vec![ok_task],
+                cfg: &cfg,
+                allow_window_commit: true,
+                parent_ctrl: None,
+            },
         )
         .await
         .unwrap();
@@ -1208,16 +1313,17 @@ async fn test_reconcile_tree_rebuild_window_no_split_brain_on_failure_and_atomic
 
     // 1. Failing task: neither `gd_nodes` nor `start_page_token` is mutated (ZERO SQLite split-brain).
     let (all_ok_fail, _) = coord
-        .reconcile_tree_rebuild_window(
-            "drv_nosb",
-            "NoSbDrive",
-            "tok_100",
-            deferred.clone(),
-            Some("tok_150"),
-            vec![failing_task],
-            &cfg,
-            true,
-        )
+        .reconcile_tree_rebuild_window(crate::engine::tree_pull::TreeWindowReconcileContext {
+            drive_id: "drv_nosb",
+            drive_name: "NoSbDrive",
+            expected_token_before: "tok_100",
+            deferred_window_changes: deferred.clone(),
+            pending_window_token: Some("tok_150"),
+            healthy_tasks: vec![failing_task],
+            cfg: &cfg,
+            allow_window_commit: true,
+            parent_ctrl: None,
+        })
         .await
         .unwrap();
     assert!(!all_ok_fail);
@@ -1241,16 +1347,17 @@ async fn test_reconcile_tree_rebuild_window_no_split_brain_on_failure_and_atomic
     // 2. Healthy task: reconciles local disk against in-memory overlay, then atomically commits
     //    BOTH `gd_nodes` AND `start_page_token = tok_150` together.
     let (all_ok_pass, _) = coord
-        .reconcile_tree_rebuild_window(
-            "drv_nosb",
-            "NoSbDrive",
-            "tok_100",
-            deferred,
-            Some("tok_150"),
-            vec![ok_task],
-            &cfg,
-            true,
-        )
+        .reconcile_tree_rebuild_window(crate::engine::tree_pull::TreeWindowReconcileContext {
+            drive_id: "drv_nosb",
+            drive_name: "NoSbDrive",
+            expected_token_before: "tok_100",
+            deferred_window_changes: deferred,
+            pending_window_token: Some("tok_150"),
+            healthy_tasks: vec![ok_task],
+            cfg: &cfg,
+            allow_window_commit: true,
+            parent_ctrl: None,
+        })
         .await
         .unwrap();
     assert!(all_ok_pass);

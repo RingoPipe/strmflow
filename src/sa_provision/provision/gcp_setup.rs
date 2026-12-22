@@ -118,10 +118,22 @@ impl SaProvisionService {
             }
 
             // Ensure minimum IAM propagation headroom even for small tail batches.
-            if pending_keys.len() <= 3 {
-                gentle_throttle_sleep(1800, 300).await;
+            let cancelled = if pending_keys.len() <= 3 {
+                gentle_throttle_sleep(1800, 300, Some(ctx.ctrl)).await
             } else {
-                gentle_throttle_sleep(750, 250).await;
+                gentle_throttle_sleep(750, 250, Some(ctx.ctrl)).await
+            };
+            if cancelled {
+                report.cancelled = true;
+                self.rollback_unpersisted_sas(
+                    &gcp_acc,
+                    &project_id,
+                    &pending_keys,
+                    "任务已取消",
+                    report,
+                )
+                .await;
+                break;
             }
 
             let chunk_outcome = self
@@ -298,7 +310,10 @@ impl SaProvisionService {
             {
                 Ok(em) => {
                     pending_keys.push((sa_id.clone(), em));
-                    gentle_throttle_sleep(450, 200).await;
+                    if gentle_throttle_sleep(450, 200, Some(ctx.ctrl)).await {
+                        report.cancelled = true;
+                        break;
+                    }
                 }
                 Err(e) => {
                     let msg = format!("创建 SA '{}' 失败: {}", sa_id, e);
@@ -309,7 +324,10 @@ impl SaProvisionService {
                         ok: false,
                         message: msg,
                     });
-                    gentle_throttle_sleep(1200, 300).await;
+                    if gentle_throttle_sleep(1200, 300, Some(ctx.ctrl)).await {
+                        report.cancelled = true;
+                        break;
+                    }
                 }
             }
         }
@@ -440,7 +458,20 @@ impl SaProvisionService {
                 report.created_sa_count,
                 Some(total_planned),
             );
-            gentle_throttle_sleep(350, 150).await;
+            if gentle_throttle_sleep(350, 150, Some(ctx.ctrl)).await {
+                report.cancelled = true;
+                if idx + 1 < pending_keys.len() {
+                    self.rollback_unpersisted_sas(
+                        gcp_acc,
+                        project_id,
+                        &pending_keys[idx + 1..],
+                        "任务已取消",
+                        report,
+                    )
+                    .await;
+                }
+                break;
+            }
         }
         ChunkKeyOutcome::Completed
     }
@@ -538,7 +569,10 @@ impl SaProvisionService {
                     SA_KEY_RETRY_DELAYS_MS.len()
                 ),
             );
-            gentle_throttle_sleep(delay_ms, 300).await;
+            if gentle_throttle_sleep(delay_ms, 300, Some(ctx.ctrl)).await {
+                report.cancelled = true;
+                break;
+            }
             if ctx.ctrl.wait_if_paused_or_cancelled().await {
                 report.cancelled = true;
                 break;

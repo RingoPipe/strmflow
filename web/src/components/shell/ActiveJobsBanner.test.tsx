@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { ActiveJob } from '../../types';
 import { MODAL_EXIT_DURATION_MS } from '../../hooks/useAnimatedPresence';
 import { setActiveJobsSnapshot } from '../../stores/activeJobsStore';
+import { registerJobPollTrigger } from '../../stores/appDomainsStore';
 import { installFetchRouter, jsonResponse } from '../../test/fixtures';
 import { ConfirmProvider } from '../ui/ConfirmDialog';
 import { ActiveJobsBanner, JobStatusAnnouncer } from './ActiveJobsBanner';
@@ -38,7 +39,7 @@ describe('ActiveJobsBanner and JobStatusAnnouncer', () => {
     render(
       <ConfirmProvider>
         <JobStatusAnnouncer />
-        <ActiveJobsBanner onTriggerJobPoll={vi.fn()} />
+        <ActiveJobsBanner />
       </ConfirmProvider>
     );
 
@@ -88,7 +89,7 @@ describe('ActiveJobsBanner and JobStatusAnnouncer', () => {
     const { container } = render(
       <ConfirmProvider>
         <JobStatusAnnouncer />
-        <ActiveJobsBanner onTriggerJobPoll={vi.fn()} />
+        <ActiveJobsBanner />
       </ConfirmProvider>
     );
 
@@ -118,6 +119,7 @@ describe('ActiveJobsBanner and JobStatusAnnouncer', () => {
   it('handles pause, resume, and error feedback via API and triggers polling', async () => {
     const user = userEvent.setup();
     const onTriggerJobPoll = vi.fn();
+    registerJobPollTrigger(onTriggerJobPoll);
     let failResume = false;
 
     const calls = installFetchRouter({
@@ -131,7 +133,7 @@ describe('ActiveJobsBanner and JobStatusAnnouncer', () => {
     render(
       <ConfirmProvider>
         <ToastViewport />
-        <ActiveJobsBanner onTriggerJobPoll={onTriggerJobPoll} />
+        <ActiveJobsBanner />
       </ConfirmProvider>
     );
 
@@ -165,6 +167,7 @@ describe('ActiveJobsBanner and JobStatusAnnouncer', () => {
   it('confirms before cancelling a job and aborts cancellation when declined', async () => {
     const user = userEvent.setup();
     const onTriggerJobPoll = vi.fn();
+    registerJobPollTrigger(onTriggerJobPoll);
 
     const calls = installFetchRouter({
       'POST /api/jobs/job-1/cancel': () => ({ ok: true }),
@@ -175,7 +178,7 @@ describe('ActiveJobsBanner and JobStatusAnnouncer', () => {
     render(
       <ConfirmProvider>
         <ToastViewport />
-        <ActiveJobsBanner onTriggerJobPoll={onTriggerJobPoll} />
+        <ActiveJobsBanner />
       </ConfirmProvider>
     );
 
@@ -212,7 +215,7 @@ describe('ActiveJobsBanner and JobStatusAnnouncer', () => {
     render(
       <ConfirmProvider>
         <JobStatusAnnouncer />
-        <ActiveJobsBanner onTriggerJobPoll={vi.fn()} />
+        <ActiveJobsBanner />
       </ConfirmProvider>
     );
 
@@ -260,7 +263,7 @@ describe('ActiveJobsBanner and JobStatusAnnouncer', () => {
 
     const { container } = render(
       <ConfirmProvider>
-        <ActiveJobsBanner onTriggerJobPoll={vi.fn()} />
+        <ActiveJobsBanner />
       </ConfirmProvider>
     );
 

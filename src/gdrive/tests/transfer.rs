@@ -497,6 +497,7 @@ async fn test_resumable_upload_401_refresh_offset_recovery_and_308_guards() {
                 file_name: "recover.bin",
                 source_path: &src_path,
                 chunk_size: 32 * 1024,
+                control: None,
             },
         )
         .await
@@ -527,6 +528,7 @@ async fn test_resumable_upload_401_refresh_offset_recovery_and_308_guards() {
                 file_name: "recover.bin",
                 source_path: &src_path,
                 chunk_size: 32 * 1024,
+                control: None,
             },
         )
         .await
@@ -675,6 +677,7 @@ async fn test_resumable_chunked_upload_multi_chunk_empty_and_readonly_guard() {
                 file_name: "large.bin",
                 source_path: &src_path,
                 chunk_size: 32 * 1024,
+                control: None,
             },
         )
         .await
@@ -695,6 +698,7 @@ async fn test_resumable_chunked_upload_multi_chunk_empty_and_readonly_guard() {
                 file_name: "large.bin",
                 source_path: &src_path,
                 chunk_size: 32 * 1024,
+                control: None,
             },
         )
         .await
@@ -728,6 +732,7 @@ async fn test_resumable_chunked_upload_multi_chunk_empty_and_readonly_guard() {
                 file_name: "large.bin",
                 source_path: &src_path,
                 chunk_size: 64 * 1024,
+                control: None,
             },
         )
         .await
@@ -756,6 +761,7 @@ async fn test_resumable_chunked_upload_multi_chunk_empty_and_readonly_guard() {
                 file_name: "empty.txt",
                 source_path: &empty_path,
                 chunk_size: 32 * 1024,
+                control: None,
             },
         )
         .await
@@ -1070,6 +1076,7 @@ async fn test_resumable_upload_honors_retry_after_and_blocks_429_status_query() 
                 file_name: "empty.txt",
                 source_path: &empty_path,
                 chunk_size: 16,
+                control: None,
             },
         )
         .await
@@ -1095,6 +1102,7 @@ async fn test_resumable_upload_honors_retry_after_and_blocks_429_status_query() 
                 file_name: "data.bin",
                 source_path: &data_path,
                 chunk_size: 16,
+                control: None,
             },
         )
         .await
@@ -1122,6 +1130,7 @@ async fn test_resumable_upload_honors_retry_after_and_blocks_429_status_query() 
                 file_name: "data.bin",
                 source_path: &data_path,
                 chunk_size: 16,
+                control: None,
             },
         )
         .await

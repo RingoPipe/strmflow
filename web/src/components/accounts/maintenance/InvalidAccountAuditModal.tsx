@@ -15,7 +15,6 @@ export function InvalidAccountAuditModal({
   poolName = '',
   onClose,
   onCleaned,
-  notify,
 }: InvalidAccountAuditModalProps) {
   const {
     loading,
@@ -36,7 +35,7 @@ export function InvalidAccountAuditModal({
     clearSelection,
     toggleAccountSelection,
     handleExecuteCleanup,
-  } = useInvalidAccountAudit({ poolId, poolName, onCleaned, notify });
+  } = useInvalidAccountAudit({ poolId, poolName, onCleaned });
 
   return (
     <Modal

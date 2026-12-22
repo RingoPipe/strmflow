@@ -1,6 +1,8 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { accountsApi } from '../../../../api/accounts';
 import { useFieldErrors } from '../../../../hooks/useFieldErrors';
+import { refreshAccountsDomain } from '../../../../stores/appDomainsStore';
+import { notify } from '../../../../stores/toastStore';
 import { getErrorMessage } from '../../../../utils/error';
 import {
   filterOAuthAccounts,
@@ -64,8 +66,6 @@ export function useEditAccountForm({
   onReauthSessionChange,
   onClearReauthSession,
   onClose,
-  onRefreshAll,
-  notify,
 }: EditAccountModalProps) {
   const oauthAccounts = useMemo(() => filterOAuthAccounts(accounts), [accounts]);
   const sharedDrives = useMemo(() => filterSharedDrives(drives), [drives]);
@@ -97,8 +97,6 @@ export function useEditAccountForm({
   });
   const onClearReauthSessionRef = useRef(onClearReauthSession);
   onClearReauthSessionRef.current = onClearReauthSession;
-  const onRefreshAllRef = useRef(onRefreshAll);
-  onRefreshAllRef.current = onRefreshAll;
 
   useEffect(() => {
     const prevLive = prevLiveAccountRef.current;
@@ -174,7 +172,7 @@ export function useEditAccountForm({
       return;
     }
     const handleFocus = () => {
-      void onRefreshAllRef.current();
+      void refreshAccountsDomain();
     };
     window.addEventListener('focus', handleFocus);
     return () => window.removeEventListener('focus', handleFocus);
@@ -278,7 +276,7 @@ export function useEditAccountForm({
       await accountsApi.saveAccount(buildSaveAccountPayload(editingAcc));
       onClose();
       notify('success', '账号凭证已更新');
-      await onRefreshAll();
+      await refreshAccountsDomain();
     } catch (e: unknown) {
       const msg = getErrorMessage(e);
       setSubmitError(msg);
@@ -324,7 +322,7 @@ export function useEditAccountForm({
       setEditingAcc(nextState);
       onReauthSessionChange?.(toReauthSession(nextState));
       notify('success', '已保存基础设置并生成重新授权链接，请点击下方链接完成 Google 授权');
-      await onRefreshAll();
+      await refreshAccountsDomain();
     } catch (e: unknown) {
       const msg = getErrorMessage(e, '生成重新授权链接失败');
       setSubmitError(msg);
@@ -357,7 +355,7 @@ export function useEditAccountForm({
       onClearReauthSession?.();
       onClose();
       notify('success', `已原位更新账号「${updated.name}」的授权权限与令牌`);
-      await onRefreshAll();
+      await refreshAccountsDomain();
     } catch (e: unknown) {
       const msg = getErrorMessage(e, '回调换取令牌失败');
       setSubmitError(msg);
@@ -393,7 +391,7 @@ export function useEditAccountForm({
       } else {
         notify('info', `共享盘角色调整完成：成功 ${okCnt}/${totalCnt}，详见下方逐盘结果`);
       }
-      await onRefreshAll();
+      await refreshAccountsDomain();
     } catch (e: unknown) {
       const msg = getErrorMessage(e, '调整共享盘角色失败');
       setSubmitError(msg);

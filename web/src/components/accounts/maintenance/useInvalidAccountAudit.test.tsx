@@ -6,6 +6,7 @@ import type { AccountAuditResp, CleanupInvalidAccountsResp } from '../../../type
 import { ConfirmProvider } from '../../ui/ConfirmDialog';
 import type { AccountAuditItem } from './auditHelpers';
 import { useInvalidAccountAudit } from './useInvalidAccountAudit';
+import { getToasts } from '../../../stores/toastStore';
 
 function createDeferred<T>() {
   let resolve!: (value: T) => void;
@@ -83,12 +84,11 @@ describe('useInvalidAccountAudit', () => {
         })
       );
 
-    const notify = vi.fn();
     const onCleaned = vi.fn().mockResolvedValue(undefined);
 
     const { result, rerender } = renderHook(
       ({ poolId, poolName }: { poolId: string; poolName: string }) =>
-        useInvalidAccountAudit({ poolId, poolName, onCleaned, notify }),
+        useInvalidAccountAudit({ poolId, poolName, onCleaned }),
       {
         initialProps: { poolId: '', poolName: '' },
         wrapper,
@@ -137,7 +137,6 @@ describe('useInvalidAccountAudit', () => {
           poolId: 'pool-1',
           poolName: 'Main Pool',
           onCleaned: vi.fn().mockResolvedValue(undefined),
-          notify: vi.fn(),
         }),
       { wrapper }
     );
@@ -186,7 +185,6 @@ describe('useInvalidAccountAudit', () => {
       new Error('cleanup failed')
     );
 
-    const notify = vi.fn();
     const onCleaned = vi.fn().mockResolvedValue(undefined);
     const { result } = renderHook(
       () =>
@@ -194,7 +192,6 @@ describe('useInvalidAccountAudit', () => {
           poolId: '',
           poolName: '',
           onCleaned,
-          notify,
         }),
       { wrapper }
     );
@@ -210,7 +207,9 @@ describe('useInvalidAccountAudit', () => {
       await result.current.handleExecuteCleanup();
     });
 
-    expect(notify).toHaveBeenCalledWith('error', 'cleanup failed');
+    expect(getToasts()).toContainEqual(
+      expect.objectContaining({ type: 'error', text: 'cleanup failed' })
+    );
     expect(result.current.cleaning).toBe(false);
     expect(onCleaned).not.toHaveBeenCalled();
   });
@@ -225,14 +224,12 @@ describe('useInvalidAccountAudit', () => {
       return signals.length === 1 ? first.promise : second.promise;
     });
 
-    const notify = vi.fn();
     const { result, rerender } = renderHook(
       ({ poolId, poolName }: { poolId: string; poolName: string }) =>
         useInvalidAccountAudit({
           poolId,
           poolName,
           onCleaned: vi.fn().mockResolvedValue(undefined),
-          notify,
         }),
       { initialProps: { poolId: 'pool-a', poolName: 'Pool A' }, wrapper }
     );
@@ -286,7 +283,7 @@ describe('useInvalidAccountAudit', () => {
 
     expect(result.current.audit?.pool_id).toBe('pool-b');
     expect(result.current.selectedIds).toEqual(['dead-b']);
-    expect(notify).not.toHaveBeenCalled();
+    expect(getToasts()).toHaveLength(0);
   });
 
   it('aborts pending audit on unmount and suppresses post-unmount error toasts', async () => {
@@ -297,14 +294,12 @@ describe('useInvalidAccountAudit', () => {
       return pending.promise;
     });
 
-    const notify = vi.fn();
     const { unmount } = renderHook(
       () =>
         useInvalidAccountAudit({
           poolId: 'pool-a',
           poolName: 'Pool A',
           onCleaned: vi.fn().mockResolvedValue(undefined),
-          notify,
         }),
       { wrapper }
     );
@@ -321,7 +316,7 @@ describe('useInvalidAccountAudit', () => {
       pending.reject(new Error('late audit error'));
       await Promise.resolve();
     });
-    expect(notify).not.toHaveBeenCalled();
+    expect(getToasts()).toHaveLength(0);
   });
 
   it('guards handleExecuteCleanup against poolId switches while cleanup is in flight', async () => {
@@ -341,11 +336,10 @@ describe('useInvalidAccountAudit', () => {
       .mockImplementationOnce(() => auditPoolB.promise);
     vi.spyOn(accountsApi, 'cleanupInvalidAccounts').mockReturnValueOnce(cleanupDeferred.promise);
 
-    const notify = vi.fn();
     const onCleaned = vi.fn().mockResolvedValue(undefined);
     const { result, rerender } = renderHook(
       ({ poolId, poolName }: { poolId: string; poolName: string }) =>
-        useInvalidAccountAudit({ poolId, poolName, onCleaned, notify }),
+        useInvalidAccountAudit({ poolId, poolName, onCleaned }),
       { initialProps: { poolId: 'pool-a', poolName: 'Pool A' }, wrapper }
     );
 
@@ -376,7 +370,7 @@ describe('useInvalidAccountAudit', () => {
     });
 
     expect(result.current.cleanRes).toBeNull();
-    expect(notify).not.toHaveBeenCalled();
+    expect(getToasts()).toHaveLength(0);
     expect(onCleaned).not.toHaveBeenCalled();
     expect(auditSpy).toHaveBeenCalledTimes(2);
   });

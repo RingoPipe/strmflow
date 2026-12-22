@@ -29,9 +29,7 @@ vi.mock('./components/FileManagerPanel', async (importOriginal) => {
   const { Profiler } = await import('react');
   const RealFileManagerPanel = actual.FileManagerPanel;
   return {
-    FileManagerPanel: function TrackedFileManagerPanel(
-      props: React.ComponentProps<typeof RealFileManagerPanel>
-    ) {
+    FileManagerPanel: function TrackedFileManagerPanel() {
       return (
         <Profiler
           id="file-manager-panel"
@@ -39,7 +37,7 @@ vi.mock('./components/FileManagerPanel', async (importOriginal) => {
             renderCounts.fileManager += 1;
           }}
         >
-          <RealFileManagerPanel {...props} />
+          <RealFileManagerPanel />
         </Profiler>
       );
     },
