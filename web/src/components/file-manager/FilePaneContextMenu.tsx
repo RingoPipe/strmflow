@@ -1,91 +1,19 @@
-import { useEffect, useRef, type ReactNode } from 'react';
+import { useEffect, useRef } from 'react';
 import * as DropdownMenu from '@radix-ui/react-dropdown-menu';
-import {
-  Archive,
-  ArrowLeftRight,
-  CheckSquare,
-  ChevronRight,
-  ClipboardCopy,
-  Copy,
-  Download,
-  Edit3,
-  Eye,
-  FolderOpen,
-  FolderPlus,
-  FolderSync,
-  GitCompare,
-  MoveRight,
-  Radio,
-  RefreshCw,
-  Trash2,
-  Wand2,
-  Wrench,
-} from 'lucide-react';
-import { FM_ARCHIVE_FORMATS } from '../../api/filemanager';
-import { PopoverMenuItem } from '../ui/PopoverMenu';
 import type { ContextMenuState } from './fileManagerTypes';
+import { useFilePaneSelectionContext } from './context/filePaneContext';
+import { BlankContextMenuItems } from './context-menu/BlankContextMenuItems';
+import { ItemContextMenuItems } from './context-menu/ItemContextMenuItems';
 import {
-  useFilePaneMeta,
-  useFilePaneModalsContext,
-  useFilePaneNavigation,
-  useFilePaneSearch,
-  useFilePaneSelectionContext,
-} from './context/filePaneContext';
-
-const defaultItemCls =
-  'w-full flex items-center gap-2 px-3 py-1.5 cursor-pointer hover:bg-black/[0.05] dark:hover:bg-white/[0.08] focus:bg-black/[0.05] dark:focus:bg-white/[0.08] data-[highlighted]:bg-black/[0.05] dark:data-[highlighted]:bg-white/[0.08] focus-visible:outline-offset-[-2px] text-left';
-
-const defaultItemBetweenCls =
-  'w-full flex items-center justify-between gap-2 px-3 py-1.5 cursor-pointer hover:bg-black/[0.05] dark:hover:bg-white/[0.08] focus:bg-black/[0.05] dark:focus:bg-white/[0.08] data-[highlighted]:bg-black/[0.05] dark:data-[highlighted]:bg-white/[0.08] focus-visible:outline-offset-[-2px] text-left';
-
-const separatorCls = 'my-1 border-t border-border-subtle';
-
-function MenuItem({
-  onSelect,
-  className,
-  children,
-}: {
-  onSelect: () => void;
-  className: string;
-  children: ReactNode;
-}) {
-  return (
-    <DropdownMenu.Item onSelect={onSelect} className={className}>
-      {children}
-    </DropdownMenu.Item>
-  );
-}
+  CONTEXT_MENU_CONTENT_CLS,
+  focusFirstEnabledMenuItem,
+  getContextMenuAnchorStyle,
+  getContextMenuAriaLabel,
+  isContextMenuTriggerTarget,
+} from './context-menu/contextMenuHelpers';
 
 export function FilePaneContextMenu() {
-  const { readOnly, isGdrive, canTransferToPeer, peerLocation } = useFilePaneMeta();
-  const { handleOpenEntry, handleNotifyRefresh, refreshCurrent } = useFilePaneNavigation();
-  const { displayedEntries } = useFilePaneSearch();
-  const {
-    ctxMenu,
-    ctxMenuRef: menuRef,
-    selectedItems,
-    selectedIds,
-    closeContextMenu: onClose,
-    toggleSelectAll,
-  } = useFilePaneSelectionContext();
-  const {
-    busyAction,
-    setShowSyncModal,
-    setTransferAction,
-    handleTransferSelectedTo,
-    handleStartRename,
-    setShowBatchRename,
-    handleCopyPath,
-    handleDelete,
-    handleDownloadDirect,
-    handleDownloadArchive,
-    setMkdirName,
-    setShowMkdir,
-    setShowCompareStrm,
-    setShowLocalOrganize,
-  } = useFilePaneModalsContext();
-  const selectedCount = selectedIds.size;
-  const displayedCount = displayedEntries.length;
+  const { ctxMenu, ctxMenuRef: menuRef, closeContextMenu: onClose } = useFilePaneSelectionContext();
 
   const lastMenuRef = useRef<ContextMenuState | null>(null);
   if (ctxMenu) {
@@ -95,10 +23,7 @@ export function FilePaneContextMenu() {
 
   useEffect(() => {
     if (!ctxMenu) return;
-    const firstItem = menuRef.current?.querySelector<HTMLElement>(
-      '[role="menuitem"]:not([data-disabled])'
-    );
-    (firstItem ?? menuRef.current)?.focus();
+    focusFirstEnabledMenuItem(menuRef.current, true);
   }, [ctxMenu, menuRef]);
 
   if (!activeMenu) return null;
@@ -114,17 +39,7 @@ export function FilePaneContextMenu() {
       }}
     >
       <DropdownMenu.Trigger asChild>
-        <span
-          aria-hidden="true"
-          style={{
-            position: 'fixed',
-            left: activeMenu.x,
-            top: activeMenu.y,
-            width: 1,
-            height: 1,
-            pointerEvents: 'none',
-          }}
-        />
+        <span aria-hidden="true" style={getContextMenuAnchorStyle(activeMenu.x, activeMenu.y)} />
       </DropdownMenu.Trigger>
       <DropdownMenu.Portal>
         <DropdownMenu.Content
@@ -134,14 +49,11 @@ export function FilePaneContextMenu() {
           sideOffset={0}
           collisionPadding={8}
           loop
-          aria-label={activeMenu.kind === 'item' ? '文件操作菜单' : '目录操作菜单'}
+          aria-label={getContextMenuAriaLabel(activeMenu.kind)}
           aria-labelledby={undefined}
           onFocus={(e) => {
             if (e.target === e.currentTarget) {
-              const firstItem = e.currentTarget.querySelector<HTMLElement>(
-                '[role="menuitem"]:not([data-disabled])'
-              );
-              firstItem?.focus();
+              focusFirstEnabledMenuItem(e.currentTarget, false);
             }
           }}
           onCloseAutoFocus={(e) => {
@@ -153,8 +65,7 @@ export function FilePaneContextMenu() {
             onClose(true);
           }}
           onPointerDownOutside={(e) => {
-            const target = e.target as HTMLElement | null;
-            if (target?.closest('[data-ctx-menu-trigger="true"]')) {
+            if (isContextMenuTriggerTarget(e.target)) {
               e.preventDefault();
               return;
             }
@@ -165,334 +76,12 @@ export function FilePaneContextMenu() {
               onClose(false);
             }
           }}
-          className="z-[90] w-52 rounded-xl border border-border-default surface-elevated shadow-popover py-1.5 text-xs text-ink-primary select-none focus:outline-none data-[state=open]:animate-popover-in data-[state=closed]:animate-popover-out"
+          className={CONTEXT_MENU_CONTENT_CLS}
         >
           {activeMenu.kind === 'item' && activeMenu.targetEntry ? (
-            <>
-              {selectedItems.length <= 1 && (
-                <MenuItem
-                  onSelect={() => {
-                    const entry = activeMenu.targetEntry!;
-                    onClose(false);
-                    handleOpenEntry(entry);
-                  }}
-                  className="w-full flex items-center gap-2 px-3 py-1.5 cursor-pointer hover:bg-surface-subtle hover:text-ink-primary focus:bg-surface-subtle focus:text-ink-primary data-[highlighted]:bg-surface-subtle data-[highlighted]:text-ink-primary focus-visible:outline-offset-[-2px] text-left"
-                >
-                  {activeMenu.targetEntry.is_dir ? (
-                    <>
-                      <FolderOpen className="h-3.5 w-3.5" aria-hidden="true" /> 打开文件夹
-                    </>
-                  ) : (
-                    <>
-                      <Eye className="h-3.5 w-3.5" aria-hidden="true" /> 预览 / 编辑
-                    </>
-                  )}
-                </MenuItem>
-              )}
-
-              {selectedItems.length > 1 && (
-                <div className="px-3 py-1 text-[11px] font-semibold text-ink-info">
-                  已选 {selectedItems.length} 项批量操作
-                </div>
-              )}
-
-              {(() => {
-                const targets = selectedItems.length > 0 ? selectedItems : [activeMenu.targetEntry];
-                const canDirect = targets.length <= 5 && targets.every((item) => !item.is_dir);
-                return (
-                  <>
-                    {canDirect && (
-                      <DropdownMenu.Item
-                        disabled={busyAction}
-                        onSelect={() => {
-                          onClose(false);
-                          void handleDownloadDirect(targets);
-                        }}
-                        className={`${defaultItemCls} data-[disabled]:opacity-45 data-[disabled]:cursor-not-allowed`}
-                      >
-                        <Download
-                          className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400"
-                          aria-hidden="true"
-                        />
-                        {targets.length === 1 ? '下载文件' : `直接下载 (${targets.length} 个)`}
-                      </DropdownMenu.Item>
-                    )}
-                    <DropdownMenu.Sub>
-                      <DropdownMenu.SubTrigger
-                        disabled={busyAction}
-                        className={`${defaultItemBetweenCls} data-[disabled]:opacity-45 data-[disabled]:cursor-not-allowed`}
-                      >
-                        <span className="inline-flex items-center gap-2">
-                          <Archive className="h-3.5 w-3.5 text-ink-secondary" aria-hidden="true" />
-                          打包下载
-                        </span>
-                        <ChevronRight className="h-3.5 w-3.5 opacity-60" aria-hidden="true" />
-                      </DropdownMenu.SubTrigger>
-                      <DropdownMenu.Portal>
-                        <DropdownMenu.SubContent
-                          sideOffset={4}
-                          className="z-[95] w-64 rounded-xl border border-border-subtle surface-elevated shadow-popover py-1.5 text-xs text-ink-primary"
-                        >
-                          {FM_ARCHIVE_FORMATS.map((fmt) => (
-                            <PopoverMenuItem
-                              key={fmt.value}
-                              disabled={busyAction}
-                              onSelect={() => {
-                                onClose(false);
-                                void handleDownloadArchive(targets, fmt.value);
-                              }}
-                              className="flex flex-col items-start gap-0.5 px-3 py-1.5 hover:bg-surface-subtle hover:text-ink-primary focus:bg-surface-subtle data-[highlighted]:bg-surface-subtle"
-                            >
-                              <div className="w-full flex items-center justify-between gap-2">
-                                <span className="font-medium">{fmt.label}</span>
-                                <code className="text-[10px] text-ink-muted">{fmt.ext}</code>
-                              </div>
-                              <span className="text-[10.5px] text-ink-muted">{fmt.hint}</span>
-                            </PopoverMenuItem>
-                          ))}
-                        </DropdownMenu.SubContent>
-                      </DropdownMenu.Portal>
-                    </DropdownMenu.Sub>
-                  </>
-                );
-              })()}
-
-              {isGdrive && (
-                <MenuItem
-                  onSelect={() => {
-                    onClose(false);
-                    setShowSyncModal(true);
-                  }}
-                  className="w-full flex items-center gap-2 px-3 py-1.5 cursor-pointer hover:bg-surface-success focus:bg-surface-success data-[highlighted]:bg-surface-success focus-visible:outline-offset-[-2px] text-ink-success text-left font-medium"
-                >
-                  <FolderSync className="h-3.5 w-3.5" aria-hidden="true" /> 同步到本地...
-                </MenuItem>
-              )}
-
-              <DropdownMenu.Separator className={separatorCls} />
-
-              <MenuItem
-                onSelect={() => {
-                  onClose(false);
-                  setTransferAction('copy');
-                }}
-                className={defaultItemCls}
-              >
-                <Copy className="h-3.5 w-3.5" aria-hidden="true" /> 复制到...
-              </MenuItem>
-              {!readOnly && (
-                <MenuItem
-                  onSelect={() => {
-                    onClose(false);
-                    setTransferAction('move');
-                  }}
-                  className={defaultItemCls}
-                >
-                  <MoveRight className="h-3.5 w-3.5" aria-hidden="true" /> 移动到...
-                </MenuItem>
-              )}
-
-              {canTransferToPeer && peerLocation && (
-                <>
-                  <MenuItem
-                    onSelect={() => {
-                      onClose(true);
-                      void handleTransferSelectedTo('copy', {
-                        medium: peerLocation.medium,
-                        drive_id: peerLocation.driveId,
-                        path: peerLocation.path,
-                        folder_id: peerLocation.folderId,
-                      });
-                    }}
-                    className={defaultItemCls}
-                  >
-                    <ArrowLeftRight className="h-3.5 w-3.5 text-emerald-600" aria-hidden="true" />{' '}
-                    复制到对侧栏
-                  </MenuItem>
-                  {!readOnly && (
-                    <MenuItem
-                      onSelect={() => {
-                        onClose(true);
-                        void handleTransferSelectedTo('move', {
-                          medium: peerLocation.medium,
-                          drive_id: peerLocation.driveId,
-                          path: peerLocation.path,
-                          folder_id: peerLocation.folderId,
-                        });
-                      }}
-                      className={defaultItemCls}
-                    >
-                      <MoveRight className="h-3.5 w-3.5 text-ink-secondary" aria-hidden="true" />{' '}
-                      移动到对侧栏
-                    </MenuItem>
-                  )}
-                </>
-              )}
-
-              {!readOnly && (
-                <>
-                  <DropdownMenu.Separator className={separatorCls} />
-                  {selectedItems.length <= 1 && (
-                    <MenuItem
-                      onSelect={() => {
-                        const entry = activeMenu.targetEntry!;
-                        onClose(false);
-                        handleStartRename(entry);
-                      }}
-                      className={defaultItemBetweenCls}
-                    >
-                      <span className="flex items-center gap-2">
-                        <Edit3 className="h-3.5 w-3.5" aria-hidden="true" /> 重命名
-                      </span>
-                      <span className="text-[10px] text-ink-muted">F2</span>
-                    </MenuItem>
-                  )}
-                  <MenuItem
-                    onSelect={() => {
-                      onClose(false);
-                      setShowBatchRename(true);
-                    }}
-                    className={defaultItemCls}
-                  >
-                    <Wand2 className="h-3.5 w-3.5 text-ink-secondary" aria-hidden="true" />{' '}
-                    批量重命名...
-                  </MenuItem>
-                </>
-              )}
-
-              <DropdownMenu.Separator className={separatorCls} />
-
-              {isGdrive ? (
-                <MenuItem
-                  onSelect={() => {
-                    const paths = selectedItems.map((i) => i.path);
-                    onClose(true);
-                    void handleNotifyRefresh(true, false, paths);
-                  }}
-                  className={defaultItemCls}
-                >
-                  <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" /> 刷 Rclone 缓存
-                </MenuItem>
-              ) : (
-                <MenuItem
-                  onSelect={() => {
-                    const paths = selectedItems.map((i) => i.path);
-                    onClose(true);
-                    void handleNotifyRefresh(false, true, paths);
-                  }}
-                  className={defaultItemCls}
-                >
-                  <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" /> 刷 Emby 媒体库
-                </MenuItem>
-              )}
-
-              <MenuItem
-                onSelect={() => {
-                  const p = activeMenu.targetEntry!.path;
-                  onClose(true);
-                  void handleCopyPath(p);
-                }}
-                className={defaultItemCls}
-              >
-                <ClipboardCopy className="h-3.5 w-3.5" aria-hidden="true" /> 复制路径
-              </MenuItem>
-
-              {!readOnly && (
-                <>
-                  <DropdownMenu.Separator className={separatorCls} />
-                  <MenuItem
-                    onSelect={() => {
-                      const batch = [...selectedItems];
-                      onClose(false);
-                      void handleDelete(batch);
-                    }}
-                    className="w-full flex items-center justify-between gap-2 px-3 py-1.5 cursor-pointer hover:bg-surface-danger focus:bg-surface-danger data-[highlighted]:bg-surface-danger focus-visible:outline-focus-ring-danger focus-visible:outline-offset-[-2px] text-ink-danger text-left"
-                  >
-                    <span className="flex items-center gap-2">
-                      <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />{' '}
-                      {isGdrive ? '移入回收站' : '删除'}
-                    </span>
-                    <span className="text-[10px] opacity-70">Del</span>
-                  </MenuItem>
-                </>
-              )}
-            </>
+            <ItemContextMenuItems targetEntry={activeMenu.targetEntry} />
           ) : (
-            /* Blank area context menu */
-            <>
-              <MenuItem
-                onSelect={() => {
-                  onClose(true);
-                  void refreshCurrent(false);
-                }}
-                className={defaultItemCls}
-              >
-                <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" /> 刷新列表
-              </MenuItem>
-              {isGdrive && (
-                <MenuItem
-                  onSelect={() => {
-                    onClose(true);
-                    void refreshCurrent(true);
-                  }}
-                  className={defaultItemCls}
-                >
-                  <Radio className="h-3.5 w-3.5 text-ink-success" aria-hidden="true" /> 实时刷新
-                  (API)
-                </MenuItem>
-              )}
-              {!readOnly && (
-                <MenuItem
-                  onSelect={() => {
-                    onClose(false);
-                    setMkdirName('');
-                    setShowMkdir(true);
-                  }}
-                  className={defaultItemCls}
-                >
-                  <FolderPlus className="h-3.5 w-3.5" aria-hidden="true" /> 新建文件夹
-                </MenuItem>
-              )}
-              <DropdownMenu.Separator className={separatorCls} />
-              <MenuItem
-                onSelect={() => {
-                  onClose(true);
-                  toggleSelectAll();
-                }}
-                className={defaultItemBetweenCls}
-              >
-                <span className="flex items-center gap-2">
-                  <CheckSquare className="h-3.5 w-3.5" aria-hidden="true" />
-                  {selectedCount === displayedCount && displayedCount > 0
-                    ? '取消全选'
-                    : '全选当前列表'}
-                </span>
-                <span className="text-[10px] text-ink-muted">Ctrl+A</span>
-              </MenuItem>
-              <DropdownMenu.Separator className={separatorCls} />
-              {isGdrive ? (
-                <MenuItem
-                  onSelect={() => {
-                    onClose(false);
-                    setShowCompareStrm(true);
-                  }}
-                  className={defaultItemCls}
-                >
-                  <GitCompare className="h-3.5 w-3.5 text-emerald-600" aria-hidden="true" />{' '}
-                  对照本地 STRM
-                </MenuItem>
-              ) : (
-                <MenuItem
-                  onSelect={() => {
-                    onClose(false);
-                    setShowLocalOrganize(true);
-                  }}
-                  className={defaultItemCls}
-                >
-                  <Wrench className="h-3.5 w-3.5 text-amber-600" aria-hidden="true" /> 本地目录整理
-                </MenuItem>
-              )}
-            </>
+            <BlankContextMenuItems />
           )}
         </DropdownMenu.Content>
       </DropdownMenu.Portal>
