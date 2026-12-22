@@ -7,7 +7,9 @@ use crate::metadata_transfer::{
     MetaDownloadItem, MetaDownloadOptions, MetaReadPool, MetaUploadItem, MetaUploadOptions,
     MetaWritePool, MetadataTransferPipeline,
 };
-use crate::models::{AppConfig, DownstreamChangeEvent, DriveRecord, GoogleAccount, SyncTask};
+use crate::models::{
+    AppConfig, CloudNode, DownstreamChangeEvent, DriveRecord, GoogleAccount, SyncTask,
+};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -159,7 +161,7 @@ pub(super) async fn run_pooled_meta_uploads(
     write_pool: &MetaWritePool,
     pending_ups: Vec<MetaUploadItem>,
     out: &mut FmSyncSelectedResp,
-) {
+) -> Vec<CloudNode> {
     if write_pool.accounts.is_empty() {
         for item in pending_ups {
             out.failed += 1;
@@ -168,7 +170,7 @@ pub(super) async fn run_pooled_meta_uploads(
                 item.rel_path
             ));
         }
-        return;
+        return Vec::new();
     }
     let up_conc = SyncCoordinator::resolve_meta_upload_streams(
         ctx.base_task.meta_upload_streams,
@@ -185,22 +187,25 @@ pub(super) async fn run_pooled_meta_uploads(
             MetaUploadOptions {
                 concurrency: up_conc,
                 use_resumable: true,
-                upsert_node_immediately: true,
+                upsert_node_immediately: false,
                 control: Some(shutdown_guard.control_arc()),
             },
         )
         .await;
-    for (rel, _node) in up_outcome.uploaded_items {
+    let mut uploaded_nodes = Vec::with_capacity(up_outcome.uploaded_items.len());
+    for (rel, node) in up_outcome.uploaded_items {
         out.meta_uploaded += 1;
         out.succeeded += 1;
         if out.messages.len() < 150 {
             out.messages.push(format!("[↑回传元数据] {}", rel));
         }
+        uploaded_nodes.push(node);
     }
     for (rel, err) in up_outcome.errors {
         out.failed += 1;
         out.errors.push(format!("{} 回传: {}", rel, err));
     }
+    uploaded_nodes
 }
 
 pub(super) async fn emit_sync_notifications(
