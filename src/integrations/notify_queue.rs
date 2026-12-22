@@ -29,7 +29,7 @@ pub struct DeferredEmbyBatchInput {
     pub server_id_hint: Option<String>,
 }
 
-const MAX_EXTRA_ENRICHMENT_PAYLOADS: usize = 16;
+const MAX_EXTRA_ENRICHMENT_IDS: usize = 16;
 
 struct DeferredEmbyEnrichment {
     payload: serde_json::Value,
@@ -38,7 +38,7 @@ struct DeferredEmbyEnrichment {
     blocking_fs_semaphore: Option<Arc<tokio::sync::Semaphore>>,
     local_cover_timeout: Option<Duration>,
     server_id_hint: Option<String>,
-    extra_payloads: Vec<(serde_json::Value, Option<String>)>,
+    extra_item_ids: Vec<String>,
 }
 
 pub(crate) enum QueuedNotifyJob {
@@ -711,36 +711,23 @@ async fn finalize_flushed_emby_batch(
             }
             batch.specs_consensus.fold(&primary_specs);
 
-            if !ctx.extra_payloads.is_empty() {
-                let extra_cover_opts = super::EmbyCoverFetchOptions {
-                    poster_style: "none",
-                    tmdb_api_key: "",
-                    local_roots: &[],
-                    moviepilot: Some(&batch.cfg.moviepilot),
-                    blocking_fs_semaphore: None,
-                    local_cover_timeout: None,
+            if !ctx.extra_item_ids.is_empty() {
+                let extra_specs = tokio::select! {
+                    biased;
+                    _ = wait_for_any_shutdown(shutdown_rx, flush_rx) => None,
+                    specs = super::emby::fetch_emby_batch_item_specs(
+                        disp,
+                        &batch.cfg.emby_servers,
+                        &ctx.payload,
+                        ctx.server_id_hint.as_deref(),
+                        &ctx.extra_item_ids,
+                        Some(&batch.cfg.moviepilot),
+                    ) => Some(specs),
                 };
-                for (extra_payload, extra_hint) in ctx.extra_payloads {
-                    let extra_enriched = tokio::select! {
-                        biased;
-                        _ = wait_for_any_shutdown(shutdown_rx, flush_rx) => None,
-                        card = disp.enrich_emby_media_card_with_options(
-                            &batch.cfg.emby_servers,
-                            &extra_payload,
-                            None,
-                            None,
-                            Some(&extra_cover_opts),
-                            extra_hint.as_deref(),
-                        ) => Some(card),
-                    };
-                    let Some(extra_card) = extra_enriched else {
-                        break;
-                    };
-                    let extra_specs = specs_from_card(&extra_card);
-                    if extra_card.suppress_path_spec_fallback {
-                        suppressed_spec_refs.push(extra_specs.clone());
+                if let Some(extra_specs) = extra_specs {
+                    for specs in &extra_specs {
+                        batch.specs_consensus.fold(specs);
                     }
-                    batch.specs_consensus.fold(&extra_specs);
                 }
             }
 
@@ -797,7 +784,7 @@ pub(crate) fn enqueue_deferred_emby_media_with_debounce(
         blocking_fs_semaphore: input.blocking_fs_semaphore,
         local_cover_timeout: input.local_cover_timeout,
         server_id_hint: input.server_id_hint,
-        extra_payloads: Vec::new(),
+        extra_item_ids: Vec::new(),
     };
     enqueue_emby_batch_inner(
         dispatcher,
@@ -955,21 +942,18 @@ fn enqueue_emby_batch_inner(
                     }
                     let incoming_needs_enrichment = card.item_path.trim().is_empty();
                     if incoming_needs_enrichment
-                        && existing_enrichment.extra_payloads.len() < MAX_EXTRA_ENRICHMENT_PAYLOADS
+                        && existing_enrichment.extra_item_ids.len() < MAX_EXTRA_ENRICHMENT_IDS
                     {
-                        let incoming_id = payload_item_id(&incoming_enrichment.payload);
-                        let already_queued = incoming_id.is_some_and(|id| {
-                            payload_item_id(&existing_enrichment.payload) == Some(id)
+                        if let Some(id) = payload_item_id(&incoming_enrichment.payload) {
+                            let already_queued = payload_item_id(&existing_enrichment.payload)
+                                == Some(id)
                                 || existing_enrichment
-                                    .extra_payloads
+                                    .extra_item_ids
                                     .iter()
-                                    .any(|(p, _)| payload_item_id(p) == Some(id))
-                        });
-                        if !already_queued {
-                            existing_enrichment.extra_payloads.push((
-                                incoming_enrichment.payload,
-                                incoming_enrichment.server_id_hint,
-                            ));
+                                    .any(|existing_id| existing_id == id);
+                            if !already_queued {
+                                existing_enrichment.extra_item_ids.push(id.to_string());
+                            }
                         }
                     }
                 }
@@ -2073,7 +2057,7 @@ mod tests {
                 blocking_fs_semaphore: None,
                 local_cover_timeout: Some(Duration::from_secs(5)),
                 server_id_hint: None,
-                extra_payloads: Vec::new(),
+                extra_item_ids: Vec::new(),
             }),
         };
 
@@ -2228,36 +2212,54 @@ mod tests {
         assert_eq!(suppressed_base.release_group, "");
         assert!(suppressed_base.suppress_path_spec_fallback);
 
+        let items_calls = Arc::new(AtomicUsize::new(0));
+        let batch_ids_seen = Arc::new(Mutex::new(Vec::<String>::new()));
+        let items_calls_srv = Arc::clone(&items_calls);
+        let batch_ids_srv = Arc::clone(&batch_ids_seen);
+
         let app = Router::new().route(
             "/emby/Items",
-            get(|Query(q): Query<HashMap<String, String>>| async move {
-                let ids = q.get("Ids").cloned().unwrap_or_default();
-                let mut items = Vec::new();
-                if ids.contains("ep-mv-flush") {
-                    items.push(serde_json::json!({
-                        "Id": "ep-mv-flush",
-                        "Type": "Episode",
-                        "MediaSources": [
-                            { "Path": "/mnt/anime/Show S01E01 1080p.WEB-DL.HEVC.LoliHouse.strm" },
-                            { "Path": "/mnt/anime/Show S01E01 1080p.WEB-DL.HEVC.NC-Raws.strm" }
-                        ]
-                    }));
+            get(move |Query(q): Query<HashMap<String, String>>| {
+                let items_calls = Arc::clone(&items_calls_srv);
+                let batch_ids_seen = Arc::clone(&batch_ids_srv);
+                async move {
+                    items_calls.fetch_add(1, Ordering::SeqCst);
+                    let ids = q.get("Ids").cloned().unwrap_or_default();
+                    batch_ids_seen.lock().push(ids.clone());
+                    let mut items = Vec::new();
+                    if ids.contains("ep-mv-flush") {
+                        items.push(serde_json::json!({
+                            "Id": "ep-mv-flush",
+                            "Type": "Episode",
+                            "MediaSources": [
+                                { "Path": "/mnt/anime/Show S01E01 1080p.WEB-DL.HEVC.LoliHouse.strm" },
+                                { "Path": "/mnt/anime/Show S01E01 1080p.WEB-DL.HEVC.NC-Raws.strm" }
+                            ]
+                        }));
+                    }
+                    if ids.contains("ep-pathless-1") {
+                        items.push(serde_json::json!({
+                            "Id": "ep-pathless-1",
+                            "Type": "Episode",
+                            "Path": "/mnt/anime/Show/Season 1/Show S01E01 1080p.WEB-DL.HEVC.LoliHouse.strm"
+                        }));
+                    }
+                    if ids.contains("ep-pathless-2") {
+                        items.push(serde_json::json!({
+                            "Id": "ep-pathless-2",
+                            "Type": "Episode",
+                            "Path": "/mnt/anime/Show/Season 1/Show S01E02 1080p.WEB-DL.HEVC.LoliHouse.strm"
+                        }));
+                    }
+                    if ids.contains("ep-pathless-3") {
+                        items.push(serde_json::json!({
+                            "Id": "ep-pathless-3",
+                            "Type": "Episode",
+                            "Path": "/mnt/anime/Show/Season 1/Show S01E03 1080p.WEB-DL.HEVC.NC-Raws.strm"
+                        }));
+                    }
+                    Json(serde_json::json!({ "Items": items }))
                 }
-                if ids.contains("ep-pathless-1") {
-                    items.push(serde_json::json!({
-                        "Id": "ep-pathless-1",
-                        "Type": "Episode",
-                        "Path": "/mnt/anime/Show/Season 1/Show S01E01 1080p.WEB-DL.HEVC.LoliHouse.strm"
-                    }));
-                }
-                if ids.contains("ep-pathless-2") {
-                    items.push(serde_json::json!({
-                        "Id": "ep-pathless-2",
-                        "Type": "Episode",
-                        "Path": "/mnt/anime/Show/Season 1/Show S01E02 1080p.WEB-DL.HEVC.NC-Raws.strm"
-                    }));
-                }
-                Json(serde_json::json!({ "Items": items }))
             }),
         );
 
@@ -2333,7 +2335,7 @@ mod tests {
                 blocking_fs_semaphore: None,
                 local_cover_timeout: None,
                 server_id_hint: Some("srv-flush-test".into()),
-                extra_payloads: Vec::new(),
+                extra_item_ids: Vec::new(),
             }),
         };
         let mv_key = EmbyAggregateKey {
@@ -2356,8 +2358,9 @@ mod tests {
         assert_eq!(out_mv.release_group, "");
         assert!(out_mv.suppress_path_spec_fallback);
 
-        // Multiple pathless episodes enqueued in the same debounce window must all be retained
-        // and enriched on flush so conflicting groups across E01 and E02 are cleared.
+        // Multiple pathless episodes enqueued in the same debounce window must have their extra
+        // item IDs batch-queried in a single `/emby/Items?Ids=...` call on flush so conflicting
+        // groups across E01-E03 are cleared without N+1 enrichment fanout.
         let mk_pathless_input = |ep: u32, ep_id: &str| {
             let payload = serde_json::json!({
                 "Event": "library.new",
@@ -2392,8 +2395,11 @@ mod tests {
                 server_id_hint: Some("srv-flush-test".into()),
             }
         };
+        items_calls.store(0, Ordering::SeqCst);
+        batch_ids_seen.lock().clear();
         enqueue_deferred_emby_media_with_debounce(&disp, mk_pathless_input(1, "ep-pathless-1"));
         enqueue_deferred_emby_media_with_debounce(&disp, mk_pathless_input(2, "ep-pathless-2"));
+        enqueue_deferred_emby_media_with_debounce(&disp, mk_pathless_input(3, "ep-pathless-3"));
 
         let (pathless_key, pathless_batch) = {
             let mut map = disp.notify_runtime.emby_batches.lock();
@@ -2404,9 +2410,12 @@ mod tests {
             pathless_batch
                 .enrichment
                 .as_ref()
-                .map(|e| e.extra_payloads.len()),
-            Some(1),
-            "second pathless episode payload must be retained"
+                .map(|e| e.extra_item_ids.clone()),
+            Some(vec![
+                "ep-pathless-2".to_string(),
+                "ep-pathless-3".to_string()
+            ]),
+            "extra pathless episode IDs must be retained"
         );
         let (_, _, out_pathless) = finalize_flushed_emby_batch(
             &disp,
@@ -2417,7 +2426,20 @@ mod tests {
             &mut flush_rx,
         )
         .await;
-        assert_eq!(out_pathless.episode_label, "S01 E01-E02");
+        assert_eq!(
+            items_calls.load(Ordering::SeqCst),
+            2,
+            "expected 1 primary enrichment call + 1 batched /emby/Items call for all extra IDs"
+        );
+        assert!(
+            batch_ids_seen
+                .lock()
+                .iter()
+                .any(|ids| ids == "ep-pathless-2,ep-pathless-3"),
+            "expected extra IDs to be queried in a single batched Ids parameter, got: {:?}",
+            batch_ids_seen.lock()
+        );
+        assert_eq!(out_pathless.episode_label, "S01 E01-E03");
         assert_eq!(out_pathless.resolution, "1080p");
         assert_eq!(out_pathless.media_source, "WEB-DL");
         assert_eq!(out_pathless.release_group, "");

@@ -2504,6 +2504,61 @@ pub(super) async fn enrich_emby_media_card(
     .await
 }
 
+pub(super) async fn fetch_emby_batch_item_specs(
+    dispatcher: &IntegrationDispatcher,
+    servers: &[EmbyServerConfig],
+    primary_payload: &serde_json::Value,
+    server_id_hint: Option<&str>,
+    item_ids: &[String],
+    moviepilot: Option<&MoviePilotConfig>,
+) -> Vec<ParsedMediaSpecs> {
+    if item_ids.is_empty() {
+        return Vec::new();
+    }
+    let (Some(srv), _) = resolve_emby_enrichment_target(servers, primary_payload, server_id_hint)
+    else {
+        return Vec::new();
+    };
+    let ids_param = item_ids
+        .iter()
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty())
+        .collect::<Vec<_>>()
+        .join(",");
+    if ids_param.is_empty() {
+        return Vec::new();
+    }
+    let client = EmbyClient::from_server(dispatcher, srv);
+    let Some(body) = client
+        .get_json_opt::<serde_json::Value>(
+            "/emby/Items",
+            &[("Ids", ids_param.as_str()), ("Fields", "Path,MediaSources")],
+            Duration::from_secs(5),
+        )
+        .await
+    else {
+        return Vec::new();
+    };
+    let mp_movie_tpl = moviepilot
+        .map(|m| m.movie_rename_format.as_str())
+        .unwrap_or_default();
+    let mp_tv_tpl = moviepilot
+        .map(|m| m.tv_rename_format.as_str())
+        .unwrap_or_default();
+    let mut specs = Vec::new();
+    if let Some(items) = body.get("Items").and_then(|v| v.as_array()) {
+        for item in items {
+            specs.extend(extract_all_media_specs_from_emby_item(
+                item,
+                "episode",
+                mp_movie_tpl,
+                mp_tv_tpl,
+            ));
+        }
+    }
+    specs
+}
+
 pub(super) async fn enrich_emby_media_card_with_options(
     dispatcher: &IntegrationDispatcher,
     servers: &[EmbyServerConfig],
