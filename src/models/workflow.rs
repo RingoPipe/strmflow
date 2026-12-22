@@ -93,7 +93,7 @@ pub struct WorkflowRunRecord {
     pub workflow_id: String,
     pub workflow_name: String,
     pub trigger_source: String,
-    /// "success" | "failed" | "partial"
+    /// "running" | "success" | "failed" | "partial" | "cancelled" | "interrupted"
     pub status: String,
     pub started_at: DateTime<Utc>,
     pub duration_ms: u128,

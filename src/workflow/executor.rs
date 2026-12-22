@@ -166,6 +166,58 @@ fn skipped_node_run(node: &WorkflowNode, summary: &str) -> WorkflowNodeRun {
     }
 }
 
+fn build_running_record(
+    wf: &WorkflowDefinition,
+    run_id: &str,
+    trigger_source: &str,
+    started_at: chrono::DateTime<Utc>,
+    duration_ms: u128,
+    node_runs: &[WorkflowNodeRun],
+) -> WorkflowRunRecord {
+    let summary = if node_runs.is_empty() {
+        "工作流执行中".to_string()
+    } else {
+        format!("工作流执行中（已完成 {} 个节点）", node_runs.len())
+    };
+    WorkflowRunRecord {
+        id: run_id.to_string(),
+        workflow_id: wf.id.clone(),
+        workflow_name: wf.name.clone(),
+        trigger_source: trigger_source.to_string(),
+        status: "running".to_string(),
+        started_at,
+        duration_ms,
+        node_runs: node_runs.to_vec(),
+        summary,
+    }
+}
+
+async fn checkpoint_run_record(
+    coord: &SyncCoordinator,
+    record: &WorkflowRunRecord,
+    prune_history: bool,
+) {
+    if let Err(err) = coord
+        .db
+        .checkpoint_workflow_run(record, prune_history)
+        .await
+    {
+        tracing::error!(
+            workflow_id = %record.workflow_id,
+            workflow_name = %record.workflow_name,
+            run_id = %record.id,
+            error = %err,
+            "Failed to checkpoint running workflow record"
+        );
+    }
+}
+
+pub struct ReservedWorkflowRun {
+    pub run_id: String,
+    pub started_at: chrono::DateTime<Utc>,
+    pub wf_guard: WorkflowRunGuard,
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn finalize_run_record(
     coord: &SyncCoordinator,
@@ -224,24 +276,22 @@ async fn finalize_run_record(
         node_runs: ordered_runs,
         summary: summary.clone(),
     };
-    let rec_for_db = record.clone();
-    let wf_id = wf.id.clone();
-    let status_for_db = status.clone();
-    let summary_for_db = summary.clone();
+    let last_status = format!("{}: {}", status, summary);
     let persist_res = coord
         .db
-        .run_blocking_write(move |db| {
-            db.append_workflow_run(&rec_for_db)?;
-            if let Some(mut saved_wf) = db.get_workflow(&wf_id)? {
-                saved_wf.last_run_at = Some(Utc::now());
-                saved_wf.last_status = format!("{}: {}", status_for_db, summary_for_db);
-                db.upsert_workflow(&saved_wf)?;
-            }
-            Ok(())
-        })
+        .finalize_workflow_run(&record, Utc::now(), &last_status)
         .await;
     let persist_failed = match persist_res {
-        Ok(()) => false,
+        Ok(true) => false,
+        Ok(false) => {
+            tracing::debug!(
+                workflow_id = %wf.id,
+                workflow_name = %wf.name,
+                run_id = %record.id,
+                "Skipping workflow run finalization because parent workflow was deleted"
+            );
+            false
+        }
         Err(err) => {
             tracing::error!(
                 workflow_id = %wf.id,
@@ -345,6 +395,28 @@ fn handle_join_result(
     }
 }
 
+/// Finalizes a pre-persisted async workflow run record as `cancelled` when shutdown
+/// prevents the spawned task from entering `execute_workflow_inner`.
+pub async fn cancel_prepersisted_run_record(
+    coord: &SyncCoordinator,
+    wf: &WorkflowDefinition,
+    run_id: String,
+    trigger_source: &str,
+    started_at: chrono::DateTime<Utc>,
+) -> WorkflowRunRecord {
+    finalize_run_record(
+        coord,
+        wf,
+        run_id,
+        trigger_source,
+        started_at,
+        0,
+        Vec::new(),
+        true,
+    )
+    .await
+}
+
 /// Executes a workflow DAG using a pre-reserved running guard and authoritative run ID.
 ///
 /// Callers must already hold a permit from `coord.workflow_semaphore()` and a `WorkflowRunGuard`
@@ -358,6 +430,29 @@ pub async fn execute_reserved_workflow(
     run_id: String,
     wf_guard: WorkflowRunGuard,
 ) -> Result<WorkflowRunRecord> {
+    execute_reserved_workflow_with_started_at(
+        coord,
+        wf,
+        trigger_source,
+        entry_node_ids,
+        trigger_payload,
+        ReservedWorkflowRun {
+            run_id,
+            started_at: Utc::now(),
+            wf_guard,
+        },
+    )
+    .await
+}
+
+pub async fn execute_reserved_workflow_with_started_at(
+    coord: &SyncCoordinator,
+    wf: &WorkflowDefinition,
+    trigger_source: &str,
+    entry_node_ids: Vec<String>,
+    trigger_payload: Value,
+    reserved: ReservedWorkflowRun,
+) -> Result<WorkflowRunRecord> {
     execute_workflow_inner(
         coord,
         wf,
@@ -365,8 +460,7 @@ pub async fn execute_reserved_workflow(
         entry_node_ids,
         trigger_payload,
         DEFAULT_WORKFLOW_NODE_CONCURRENCY,
-        run_id,
-        wf_guard,
+        reserved,
     )
     .await
 }
@@ -390,13 +484,15 @@ pub(crate) async fn execute_workflow_with_node_concurrency(
         entry_node_ids,
         trigger_payload,
         max_node_concurrency,
-        Uuid::new_v4().to_string(),
-        wf_guard,
+        ReservedWorkflowRun {
+            run_id: Uuid::new_v4().to_string(),
+            started_at: Utc::now(),
+            wf_guard,
+        },
     )
     .await
 }
 
-#[allow(clippy::too_many_arguments)]
 async fn execute_workflow_inner(
     coord: &SyncCoordinator,
     wf: &WorkflowDefinition,
@@ -404,9 +500,13 @@ async fn execute_workflow_inner(
     entry_node_ids: Vec<String>,
     trigger_payload: Value,
     max_node_concurrency: usize,
-    run_id: String,
-    _wf_guard: WorkflowRunGuard,
+    reserved: ReservedWorkflowRun,
 ) -> Result<WorkflowRunRecord> {
+    let ReservedWorkflowRun {
+        run_id,
+        started_at,
+        wf_guard: _wf_guard,
+    } = reserved;
     validate_workflow_dag(wf)?;
     let Some(job_guard) = coord.try_begin_unique_job(
         "workflow",
@@ -430,11 +530,20 @@ async fn execute_workflow_inner(
         format!("工作流 '{}' 开始执行（来源：{}）", wf.name, trigger_source),
     );
 
-    let started_at = Utc::now();
     let t0 = Instant::now();
     let graph = WorkflowGraph::build(wf, entry_node_ids);
     let total_reachable = graph.reachable.len();
     let mut state = ExecState::new(wf, &graph);
+
+    let initial_rec = build_running_record(
+        wf,
+        &run_id,
+        trigger_source,
+        started_at,
+        0,
+        &state.ordered_runs,
+    );
+    checkpoint_run_record(coord, &initial_rec, true).await;
 
     let node_sem = Arc::new(Semaphore::new(max_node_concurrency.max(1)));
     let mut ready_queue: VecDeque<(WorkflowNode, UpstreamContext)> = VecDeque::new();
@@ -483,6 +592,15 @@ async fn execute_workflow_inner(
                         &mut state,
                         &graph.outgoing,
                     );
+                    let cp = build_running_record(
+                        wf,
+                        &run_id,
+                        trigger_source,
+                        started_at,
+                        t0.elapsed().as_millis(),
+                        &state.ordered_runs,
+                    );
+                    checkpoint_run_record(coord, &cp, false).await;
                 }
             }
             continue;
@@ -555,6 +673,15 @@ async fn execute_workflow_inner(
                     &mut state,
                     &graph.outgoing,
                 );
+                let cp = build_running_record(
+                    wf,
+                    &run_id,
+                    trigger_source,
+                    started_at,
+                    t0.elapsed().as_millis(),
+                    &state.ordered_runs,
+                );
+                checkpoint_run_record(coord, &cp, false).await;
                 if !active_labels.is_empty() {
                     let labels: Vec<&str> = active_labels.values().map(String::as_str).collect();
                     coord.update_job_progress(
@@ -578,6 +705,15 @@ async fn execute_workflow_inner(
                 &mut state,
                 &graph.outgoing,
             );
+            let cp = build_running_record(
+                wf,
+                &run_id,
+                trigger_source,
+                started_at,
+                t0.elapsed().as_millis(),
+                &state.ordered_runs,
+            );
+            checkpoint_run_record(coord, &cp, false).await;
         }
         state.mark_remaining_cancelled_skipped(wf);
     }

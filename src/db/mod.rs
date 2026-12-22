@@ -16,6 +16,7 @@ pub use drives::{
 pub use nodes::{CloudTransferDbBatch, DEFAULT_SELF_UPLOAD_TTL_SECS};
 pub use tasks_logs::OverviewCounts;
 pub(crate) use tasks_logs::EMBY_DELETE_APPROVAL_REASON_PREFIX;
+pub use workflows::WorkflowRecoveryReport;
 
 pub const SQLITE_JOURNAL_SIZE_LIMIT_BYTES: i64 = 64 * 1024 * 1024;
 pub const BULK_WAL_CHECKPOINT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(3);
