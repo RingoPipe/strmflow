@@ -404,12 +404,7 @@ async fn import_service_accounts(
         Ok(())
     })
     .await
-    .map_err(|e| {
-        internal_err(anyhow::anyhow!(
-            "Service Account key validation task failed: {}",
-            e
-        ))
-    })?
+    .map_err(|e| internal_err(anyhow::anyhow!("Service Account 密钥校验任务失败: {}", e)))?
     .map_err(bad_request_err)?;
 
     let pool_id = req.pool_id.trim().to_string();
@@ -654,7 +649,7 @@ async fn discover_drives(
         .get_account(&id)
         .await
         .map_err(internal_err)?
-        .ok_or_else(|| err_resp(StatusCode::NOT_FOUND, "Account not found"))?;
+        .ok_or_else(|| err_resp(StatusCode::NOT_FOUND, "账号不存在"))?;
     let email = st
         .coord
         .gdrive

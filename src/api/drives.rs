@@ -370,7 +370,7 @@ async fn trigger_pull_tree(
         .get_drive(&id)
         .await
         .map_err(internal_err)?
-        .ok_or_else(|| err_resp(StatusCode::NOT_FOUND, "Drive not found"))?;
+        .ok_or_else(|| err_resp(StatusCode::NOT_FOUND, "网盘不存在"))?;
     if q.recalibrate {
         st.coord
             .db
@@ -415,7 +415,7 @@ async fn recalibrate_drive(
         })
         .await
         .map_err(internal_err)?
-        .ok_or_else(|| err_resp(StatusCode::NOT_FOUND, "Drive not found"))?;
+        .ok_or_else(|| err_resp(StatusCode::NOT_FOUND, "网盘不存在"))?;
     st.coord.emit_log(
         "INFO",
         "Drive",
@@ -443,7 +443,7 @@ async fn trigger_drive_incremental(
         .get_drive(&id)
         .await
         .map_err(internal_err)?
-        .ok_or_else(|| err_resp(StatusCode::NOT_FOUND, "Drive not found"))?;
+        .ok_or_else(|| err_resp(StatusCode::NOT_FOUND, "网盘不存在"))?;
     let res = st
         .coord
         .run_drive_incremental_sync(&id, "ManualIncremental", q.dry_run)
@@ -477,7 +477,7 @@ async fn register_drive_watch(
         })
         .await
         .map_err(internal_err)?;
-    let mut drive = drive_opt.ok_or_else(|| err_resp(StatusCode::NOT_FOUND, "Drive not found"))?;
+    let mut drive = drive_opt.ok_or_else(|| err_resp(StatusCode::NOT_FOUND, "网盘不存在"))?;
     let acc = acc_opt.ok_or_else(|| err_resp(StatusCode::NOT_FOUND, "Webhook 通知账号不存在"))?;
 
     if drive.start_page_token.trim().is_empty() || drive.total_nodes <= 0 {
@@ -606,7 +606,7 @@ async fn stop_drive_watch(
         .map_err(internal_err)?;
 
     let (drive, cleared_watch, acc_opt) =
-        cleared_opt.ok_or_else(|| err_resp(StatusCode::NOT_FOUND, "Drive not found"))?;
+        cleared_opt.ok_or_else(|| err_resp(StatusCode::NOT_FOUND, "网盘不存在"))?;
     crate::engine::clear_watch_renewal_throttle(&st.coord, &id);
     if let (Some(cleared), Some(acc)) = (cleared_watch, acc_opt) {
         if !cleared.channel_id.is_empty() && !cleared.resource_id.is_empty() {
@@ -676,7 +676,7 @@ async fn inspect_drive_duplicates(
         })
         .await
         .map_err(internal_err)?
-        .ok_or_else(|| err_resp(StatusCode::NOT_FOUND, "Drive not found"))?;
+        .ok_or_else(|| err_resp(StatusCode::NOT_FOUND, "网盘不存在"))?;
     Ok(Json(summary))
 }
 
@@ -690,7 +690,7 @@ async fn run_drive_dedupe(
         .get_drive(&id)
         .await
         .map_err(internal_err)?
-        .ok_or_else(|| err_resp(StatusCode::NOT_FOUND, "Drive not found"))?;
+        .ok_or_else(|| err_resp(StatusCode::NOT_FOUND, "网盘不存在"))?;
     let report = st
         .coord
         .reconcile_drive_duplicates(&id, &opts)
@@ -709,7 +709,7 @@ async fn start_drive_dedupe(
         .get_drive(&id)
         .await
         .map_err(internal_err)?
-        .ok_or_else(|| err_resp(StatusCode::NOT_FOUND, "Drive not found"))?;
+        .ok_or_else(|| err_resp(StatusCode::NOT_FOUND, "网盘不存在"))?;
     let started = st
         .coord
         .spawn_reconcile_drive_duplicates(&id, opts)
@@ -932,12 +932,10 @@ async fn import_existing_sqlite_tree_impl(
     // Hold a single blocking_fs_semaphore permit across path confinement and the external
     // SQLite scan under a bounded timeout, then release it before awaiting any drive locks.
     let read_res = tokio::time::timeout(fs_timeout, async move {
-        let fs_permit = sem.acquire_owned().await.map_err(|_| {
-            err_resp(
-                StatusCode::SERVICE_UNAVAILABLE,
-                "blocking fs semaphore closed",
-            )
-        })?;
+        let fs_permit = sem
+            .acquire_owned()
+            .await
+            .map_err(|_| err_resp(StatusCode::SERVICE_UNAVAILABLE, "文件系统并发队列已关闭"))?;
         match tokio::task::spawn_blocking(move || -> anyhow::Result<ImportedDriveBatch> {
             let _permit = fs_permit;
             let canonical_path =

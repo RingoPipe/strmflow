@@ -1,4 +1,4 @@
-export function getErrorMessage(err: unknown, fallback = 'Unknown error'): string {
+export function getErrorMessage(err: unknown, fallback = '未知错误'): string {
   if (err instanceof Error) {
     return err.message.trim() ? err.message : fallback;
   }
