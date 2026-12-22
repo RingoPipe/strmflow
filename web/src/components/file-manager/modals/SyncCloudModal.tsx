@@ -5,6 +5,8 @@ import {
   FieldSelect,
   FormField,
   Modal,
+  ToggleButton,
+  ToggleButtonGroup,
   btnPrimaryCls,
   btnSecondaryCls,
   inputCls,
@@ -129,13 +131,16 @@ export function SyncCloudModal({
           <div className="text-xs font-medium text-ink-muted mb-2">
             快速选择同步预设（下方所有参数均可继续微调）
           </div>
-          <div className="grid grid-cols-2 lg:grid-cols-4 gap-2">
+          <ToggleButtonGroup
+            ariaLabel="快速选择同步预设"
+            className="grid grid-cols-2 lg:grid-cols-4 gap-2"
+          >
             {presetCards.map((p) => {
               const active = state.preset === p.key;
               return (
-                <button
+                <ToggleButton
                   key={p.key}
-                  type="button"
+                  pressed={active}
                   disabled={p.disabled}
                   onClick={() => applyPreset(p.key)}
                   className={`rounded-lg border p-2.5 text-left transition-all disabled:opacity-40 disabled:cursor-not-allowed ${
@@ -152,10 +157,10 @@ export function SyncCloudModal({
                     {p.title}
                   </div>
                   <div className="text-[11px] text-ink-muted mt-0.5 leading-snug">{p.desc}</div>
-                </button>
+                </ToggleButton>
               );
             })}
-          </div>
+          </ToggleButtonGroup>
         </div>
 
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 rounded-lg border border-slate-200/80 dark:border-zinc-800 bg-surface-subtle/70 p-3.5">

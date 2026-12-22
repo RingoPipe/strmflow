@@ -60,13 +60,20 @@ describe('SyncCloudModal', () => {
     await user.selectOptions(metaSourceSelect, 'local_mount');
     expect(screen.queryByText('元数据 API 并发数')).not.toBeInTheDocument();
 
+    expect(screen.getByRole('group', { name: '快速选择同步预设' })).toBeInTheDocument();
+
     // Preset '仅同步 STRM' disables metadata sync section
-    await user.click(screen.getByRole('button', { name: /仅同步 STRM/ }));
+    const strmOnlyBtn = screen.getByRole('button', { name: /仅同步 STRM/ });
+    await user.click(strmOnlyBtn);
+    expect(strmOnlyBtn).toHaveAttribute('aria-pressed', 'true');
     expect(screen.getByLabelText('启用元数据同步')).not.toBeChecked();
     expect(screen.queryByText('本地与云端冲突策略')).not.toBeInTheDocument();
 
     // Preset '云端覆盖强刷' re-enables metadata and checks notify Rclone
-    await user.click(screen.getByRole('button', { name: /云端覆盖强刷/ }));
+    const cloudOverwriteBtn = screen.getByRole('button', { name: /云端覆盖强刷/ });
+    await user.click(cloudOverwriteBtn);
+    expect(cloudOverwriteBtn).toHaveAttribute('aria-pressed', 'true');
+    expect(strmOnlyBtn).toHaveAttribute('aria-pressed', 'false');
     expect(screen.getByLabelText('启用元数据同步')).toBeChecked();
     expect(screen.getByLabelText('同步后刷 Rclone')).toBeChecked();
 

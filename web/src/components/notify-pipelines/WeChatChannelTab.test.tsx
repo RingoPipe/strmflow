@@ -65,6 +65,17 @@ describe('WeChatChannelTab', () => {
       filter_words: 'preview',
     });
 
+    const previewGroup = screen.getByRole('group', { name: '企业微信预览场景' });
+    expect(previewGroup).toBeInTheDocument();
+    const embyPreviewBtn = screen.getByRole('button', { name: 'Emby 入库' });
+    const syncPreviewBtn = screen.getByRole('button', { name: '同步播报' });
+    expect(embyPreviewBtn).toHaveAttribute('aria-pressed', 'true');
+    expect(syncPreviewBtn).toHaveAttribute('aria-pressed', 'false');
+
+    await user.click(syncPreviewBtn);
+    expect(embyPreviewBtn).toHaveAttribute('aria-pressed', 'false');
+    expect(syncPreviewBtn).toHaveAttribute('aria-pressed', 'true');
+
     const axeResults = await axe.run(container, {
       rules: { 'color-contrast': { enabled: false } },
     });

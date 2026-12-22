@@ -5,7 +5,14 @@ import type {
   GoogleAccount,
   SaProvisionAuthMode,
 } from '../../../types';
-import { FieldSelect, FormRow, btnSecondaryCls, selectCls } from '../../UiPrimitives';
+import {
+  FieldSelect,
+  FormRow,
+  ToggleButton,
+  ToggleButtonGroup,
+  btnSecondaryCls,
+  selectCls,
+} from '../../UiPrimitives';
 import { DriveCheckStatusBadge } from './DriveCheckStatusBadge';
 import { ManualDriveGrantNotice } from './ManualDriveGrantNotice';
 import {
@@ -178,11 +185,11 @@ export function DriveAuthorizationSection({
       {showDriveRoleAndTargets && (
         <>
           <FormRow label="授予共享盘角色" tip="只读拉树选查看者，去重回传选内容管理员" group>
-            <div className="flex flex-wrap gap-2">
+            <ToggleButtonGroup ariaLabel="授予共享盘角色" className="flex flex-wrap gap-2">
               {WIZARD_DRIVE_ROLE_OPTIONS.map((r) => (
-                <button
+                <ToggleButton
                   key={r.key}
-                  type="button"
+                  pressed={driveRole === r.key}
                   onClick={() => onDriveRoleChange(r.key)}
                   className={`rounded-md border px-2.5 py-1 text-xs font-medium transition-colors ${
                     driveRole === r.key
@@ -191,9 +198,9 @@ export function DriveAuthorizationSection({
                   }`}
                 >
                   {r.label}
-                </button>
+                </ToggleButton>
               ))}
-            </div>
+            </ToggleButtonGroup>
           </FormRow>
 
           <FormRow label="目标共享盘" error={fieldErrors.selectedDriveIds} group>

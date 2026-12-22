@@ -344,6 +344,17 @@ describe('FilePaneToolbar', () => {
       expect(screen.getByLabelText('过滤当前目录')).toBeInTheDocument();
       expect(screen.queryByRole('button', { name: '搜索' })).not.toBeInTheDocument();
 
+      const modeGroup = screen.getByRole('group', { name: '搜索模式' });
+      expect(modeGroup).toBeInTheDocument();
+      expect(screen.getByRole('button', { name: '当前筛选' })).toHaveAttribute(
+        'aria-pressed',
+        'true'
+      );
+      expect(screen.getByRole('button', { name: '全局搜索' })).toHaveAttribute(
+        'aria-pressed',
+        'false'
+      );
+
       await user.click(screen.getByRole('button', { name: '全局搜索' }));
       expect(ctrl.setSearchMode).toHaveBeenCalledWith('global');
 
@@ -356,15 +367,38 @@ describe('FilePaneToolbar', () => {
       });
       rerender(<FilePaneToolbar ctrl={globalCtrl} />);
 
+      expect(screen.getByRole('button', { name: '当前筛选' })).toHaveAttribute(
+        'aria-pressed',
+        'false'
+      );
+      expect(screen.getByRole('button', { name: '全局搜索' })).toHaveAttribute(
+        'aria-pressed',
+        'true'
+      );
       expect(screen.getByLabelText('全局搜索文件')).toBeInTheDocument();
       const submitBtn = screen.getByRole('button', { name: '搜索' });
       expect(submitBtn).toBeEnabled();
+      expect(submitBtn).not.toHaveAttribute('aria-busy');
       fireEvent.submit(submitBtn.closest('form')!);
       expect(globalCtrl.handleGlobalSearch).toHaveBeenCalledTimes(1);
 
+      const searchingCtrl = createMockController({
+        searchMode: 'global',
+        searchInput: 'Inception',
+        searchingGlobal: true,
+      });
+      rerender(<FilePaneToolbar ctrl={searchingCtrl} />);
+
+      const loadingSubmitBtn = screen.getByRole('button', { name: '正在全局搜索' });
+      expect(loadingSubmitBtn).toBeDisabled();
+      expect(loadingSubmitBtn).toHaveAttribute('aria-busy', 'true');
+      const spinner = loadingSubmitBtn.querySelector('svg');
+      expect(spinner).not.toBeNull();
+      expect(spinner).toHaveAttribute('aria-hidden', 'true');
+
       await user.click(screen.getByRole('button', { name: '当前筛选' }));
-      expect(globalCtrl.setSearchMode).toHaveBeenCalledWith('local');
-      expect(globalCtrl.setGlobalResults).toHaveBeenCalledWith(null);
+      expect(searchingCtrl.setSearchMode).toHaveBeenCalledWith('local');
+      expect(searchingCtrl.setGlobalResults).toHaveBeenCalledWith(null);
     });
 
     it('renders global search results banner with reset button and error banner', async () => {

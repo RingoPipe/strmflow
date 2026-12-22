@@ -6,6 +6,8 @@ import {
   FieldSelect,
   FormRow,
   Switch,
+  ToggleButton,
+  ToggleButtonGroup,
   btnPrimaryCls,
   btnSecondaryCls,
   inputCls,
@@ -189,20 +191,25 @@ export function GcpProjectQuotaSection({
       >
         <div className="space-y-2">
           <div className="flex flex-wrap items-center gap-2">
-            {SA_COUNT_PRESETS.map((n) => (
-              <button
-                key={n}
-                type="button"
-                onClick={() => ctrl.setSaCount(n)}
-                className={`rounded-md border px-2.5 py-1 text-xs font-medium transition-colors ${
-                  ctrl.saCount === n
-                    ? 'border-ink-primary bg-surface-subtle text-ink-primary font-semibold'
-                    : 'border-slate-200 dark:border-zinc-700 bg-surface-card text-slate-600 dark:text-zinc-300 hover:border-slate-300'
-                }`}
-              >
-                {n} 个
-              </button>
-            ))}
+            <ToggleButtonGroup
+              ariaLabel="签发数量预设"
+              className="inline-flex flex-wrap items-center gap-2"
+            >
+              {SA_COUNT_PRESETS.map((n) => (
+                <ToggleButton
+                  key={n}
+                  pressed={ctrl.saCount === n}
+                  onClick={() => ctrl.setSaCount(n)}
+                  className={`rounded-md border px-2.5 py-1 text-xs font-medium transition-colors ${
+                    ctrl.saCount === n
+                      ? 'border-ink-primary bg-surface-subtle text-ink-primary font-semibold'
+                      : 'border-slate-200 dark:border-zinc-700 bg-surface-card text-slate-600 dark:text-zinc-300 hover:border-slate-300'
+                  }`}
+                >
+                  {n} 个
+                </ToggleButton>
+              ))}
+            </ToggleButtonGroup>
             <FieldInput
               type="number"
               min={1}

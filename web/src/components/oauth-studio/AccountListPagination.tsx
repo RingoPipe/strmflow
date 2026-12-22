@@ -1,5 +1,4 @@
-import { ChevronLeft, ChevronRight } from 'lucide-react';
-import { FilterSelect } from '../UiPrimitives';
+import { FilterSelect, PaginationNav } from '../UiPrimitives';
 import { ACCOUNT_PAGE_SIZE_OPTIONS } from './accountListHelpers';
 import type { AccountPageItem } from './types';
 
@@ -54,57 +53,13 @@ export function AccountListPagination({
           ))}
         </FilterSelect>
 
-        <div className="inline-flex flex-wrap items-center gap-1">
-          <button
-            type="button"
-            disabled={safePage <= 1}
-            onClick={() => onPageChange((p) => Math.max(1, p - 1))}
-            className="inline-flex h-10 lg:h-7 shrink-0 items-center justify-center gap-1 rounded-md border border-border-default bg-surface-card px-2.5 lg:px-2 text-xs font-medium text-ink-secondary hover:bg-surface-subtle hover:text-ink-primary transition-colors disabled:opacity-40 disabled:pointer-events-none"
-            title="上一页"
-          >
-            <ChevronLeft className="h-3.5 w-3.5" />
-            上一页
-          </button>
-
-          <span className="sm:hidden px-2 font-mono text-xs tabular-nums text-ink-secondary">
-            {safePage} / {totalPages}
-          </span>
-
-          {visiblePageNumbers.map((item, idx) =>
-            item === 'ellipsis' ? (
-              <span
-                key={`el-${idx}`}
-                className="hidden sm:inline px-1.5 text-ink-muted select-none"
-              >
-                …
-              </span>
-            ) : (
-              <button
-                key={item}
-                type="button"
-                onClick={() => onPageChange(item)}
-                className={`hidden sm:inline-flex items-center justify-center h-7 min-w-[28px] rounded-md px-2 font-mono text-xs font-medium tabular-nums transition-colors ${
-                  item === safePage
-                    ? 'bg-surface-accent text-ink-accent'
-                    : 'border border-border-default bg-surface-card text-ink-secondary hover:bg-surface-subtle hover:text-ink-primary'
-                }`}
-              >
-                {item}
-              </button>
-            )
-          )}
-
-          <button
-            type="button"
-            disabled={safePage >= totalPages}
-            onClick={() => onPageChange((p) => Math.min(totalPages, p + 1))}
-            className="inline-flex h-10 lg:h-7 shrink-0 items-center justify-center gap-1 rounded-md border border-border-default bg-surface-card px-2.5 lg:px-2 text-xs font-medium text-ink-secondary hover:bg-surface-subtle hover:text-ink-primary transition-colors disabled:opacity-40 disabled:pointer-events-none"
-            title="下一页"
-          >
-            下一页
-            <ChevronRight className="h-3.5 w-3.5" />
-          </button>
-        </div>
+        <PaginationNav
+          ariaLabel="账号列表分页"
+          currentPage={safePage}
+          totalPages={totalPages}
+          visiblePages={visiblePageNumbers}
+          onPageChange={onPageChange}
+        />
       </div>
     </div>
   );

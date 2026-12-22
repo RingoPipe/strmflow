@@ -1,7 +1,7 @@
 import { memo, useEffect, useMemo, useRef, useState } from 'react';
 import { ExternalLink, Film, Star } from 'lucide-react';
 import type { DashboardMediaResp, ModuleTabKey } from '../../types';
-import { Skeleton, btnSecondaryCls } from '../UiPrimitives';
+import { Skeleton, ToggleButton, ToggleButtonGroup, btnSecondaryCls } from '../UiPrimitives';
 import { filterVisibleWall } from './dashboardHelpers';
 
 interface MediaPosterWallProps {
@@ -94,9 +94,12 @@ export const MediaPosterWall = memo(function MediaPosterWall({
           data-testid="poster-wall-toolbar"
           className="flex flex-wrap items-center justify-between gap-2 min-h-[34px]"
         >
-          <div className="inline-flex flex-wrap items-center rounded-lg border border-border-default bg-surface-subtle p-0.5 text-xs">
-            <button
-              type="button"
+          <ToggleButtonGroup
+            ariaLabel="按媒体库筛选"
+            className="inline-flex flex-wrap items-center rounded-lg border border-border-default bg-surface-subtle p-0.5 text-xs"
+          >
+            <ToggleButton
+              pressed={selectedLib === 'ALL'}
               onClick={() => setSelectedLib('ALL')}
               className={`inline-flex items-center justify-center min-h-[44px] min-w-[44px] lg:min-h-0 lg:min-w-0 rounded-md px-2.5 py-1 font-medium transition-colors duration-150 ${
                 selectedLib === 'ALL'
@@ -105,11 +108,11 @@ export const MediaPosterWall = memo(function MediaPosterWall({
               }`}
             >
               全部
-            </button>
+            </ToggleButton>
             {allLibraries.map((lib) => (
-              <button
+              <ToggleButton
                 key={lib}
-                type="button"
+                pressed={selectedLib === lib}
                 onClick={() => setSelectedLib(lib)}
                 className={`inline-flex items-center justify-center min-h-[44px] min-w-[44px] lg:min-h-0 lg:min-w-0 rounded-md px-2.5 py-1 font-medium transition-colors duration-150 ${
                   selectedLib === lib
@@ -118,9 +121,9 @@ export const MediaPosterWall = memo(function MediaPosterWall({
                 }`}
               >
                 {lib}
-              </button>
+              </ToggleButton>
             ))}
-          </div>
+          </ToggleButtonGroup>
 
           <div className="shrink-0">{expandButton}</div>
         </div>
