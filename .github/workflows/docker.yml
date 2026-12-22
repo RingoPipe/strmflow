@@ -305,9 +305,6 @@ jobs:
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v4
 
-      - name: Set up ORAS
-        uses: oras-project/setup-oras@v1
-
       - name: Log in to GitHub Container Registry
         uses: docker/login-action@v4
         with:
@@ -334,38 +331,22 @@ jobs:
             type=raw,value=dev,enable=${{ github.ref == 'refs/heads/dev' }}
             type=sha,prefix=dev-,format=short,enable=${{ github.ref == 'refs/heads/dev' }}
 
-      - name: Build Docker image archive
-        id: build
+      - name: Build Docker image for smoke test
         uses: docker/build-push-action@v7
         with:
           context: .
           file: ./Dockerfile
           platforms: ${{ matrix.platform }}
+          load: true
+          push: false
           provenance: false
           tags: strmflow:release-test-${{ matrix.arch }}
           labels: ${{ steps.meta.outputs.labels }}
           build-args: |
             STRMFLOW_BUILD_COMMIT=${{ github.sha }}
             STRMFLOW_BUILD_CHANNEL=${{ (github.ref == 'refs/heads/dev' || contains(github.ref_name, '-')) && 'dev' || 'stable' }}
-          outputs: type=docker,dest=/tmp/strmflow-${{ matrix.arch }}.tar
           cache-from: type=gha,scope=docker-${{ matrix.arch }}
           cache-to: type=gha,mode=max,scope=docker-${{ matrix.arch }}
-
-      - name: Load Docker image archive for smoke test
-        shell: bash
-        run: |
-          set -euo pipefail
-          TARGET_TAG="strmflow:release-test-${{ matrix.arch }}"
-          LOAD_OUTPUT="$(docker load -i "/tmp/strmflow-${{ matrix.arch }}.tar")"
-          echo "$LOAD_OUTPUT"
-          if ! docker image inspect "$TARGET_TAG" >/dev/null 2>&1; then
-            LOADED_REF="$(printf '%s\n' "$LOAD_OUTPUT" | sed -n 's/^Loaded image\( ID\)\{0,1\}: //p' | head -n 1)"
-            if [ -z "$LOADED_REF" ]; then
-              echo "Failed to determine loaded Docker image reference." >&2
-              exit 1
-            fi
-            docker tag "$LOADED_REF" "$TARGET_TAG"
-          fi
 
       - name: Smoke test native container (${{ matrix.arch }})
         shell: bash
@@ -466,30 +447,32 @@ jobs:
           fi
           FAILED=0
 
-      - name: Push verified platform image by digest
+      - name: Push platform image by digest
+        id: build
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          file: ./Dockerfile
+          platforms: ${{ matrix.platform }}
+          provenance: false
+          labels: ${{ steps.meta.outputs.labels }}
+          build-args: |
+            STRMFLOW_BUILD_COMMIT=${{ github.sha }}
+            STRMFLOW_BUILD_CHANNEL=${{ (github.ref == 'refs/heads/dev' || contains(github.ref_name, '-')) && 'dev' || 'stable' }}
+          outputs: type=image,name=${{ steps.image.outputs.name }},push-by-digest=true,name-canonical=true,push=true
+          cache-from: type=gha,scope=docker-${{ matrix.arch }}
+
+      - name: Export image digest
         shell: bash
-        env:
-          IMAGE_NAME: ${{ steps.image.outputs.name }}
-          DIGEST: ${{ steps.build.outputs.digest }}
-          OCI_ARCHIVE: /tmp/strmflow-${{ matrix.arch }}.tar
         run: |
           set -euo pipefail
-          OCI_DIR="/tmp/oci-${{ matrix.arch }}"
-          rm -rf "$OCI_DIR"
-          mkdir -p "$OCI_DIR"
-          tar -xf "$OCI_ARCHIVE" -C "$OCI_DIR"
-
-          if [ -z "$DIGEST" ]; then
-            DIGEST="$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["manifests"][0]["digest"])' "${OCI_DIR}/index.json")"
-          fi
-          if [ -z "$DIGEST" ]; then
-            echo "Missing built image digest." >&2
+          digest="${{ steps.build.outputs.digest }}"
+          if [ -z "$digest" ]; then
+            echo "Missing pushed image digest." >&2
             exit 1
           fi
-
-          oras copy --from-oci-layout "${OCI_DIR}@${DIGEST}" "${IMAGE_NAME}@${DIGEST}"
           mkdir -p /tmp/digests
-          touch "/tmp/digests/${DIGEST#sha256:}"
+          touch "/tmp/digests/${digest#sha256:}"
 
       - name: Upload digest artifact
         uses: actions/upload-artifact@v7
