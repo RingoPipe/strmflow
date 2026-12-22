@@ -1708,12 +1708,15 @@ async fn test_dedupe_dry_run_50k_tree_does_not_starve_async_heartbeat() {
     let stop_bg = Arc::clone(&stop);
     let ticks_bg = Arc::clone(&ticks);
     let heartbeat = tokio::spawn(async move {
+        let mut interval = tokio::time::interval(std::time::Duration::from_millis(15));
+        interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        interval.tick().await;
         ready_bg.notify_one();
         loop {
             tokio::select! {
                 biased;
                 _ = stop_bg.notified() => break,
-                _ = tokio::task::yield_now() => {
+                _ = interval.tick() => {
                     ticks_bg.fetch_add(1, Ordering::Relaxed);
                 }
             }

@@ -5,6 +5,7 @@ use anyhow::{anyhow, bail, Result};
 use parking_lot::Mutex;
 use std::collections::HashSet;
 use std::path::Path;
+use std::sync::atomic::AtomicU64;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -18,6 +19,7 @@ pub struct GdrivePoolClient<'a> {
 /// RAII guard tracking inflight count & latency for a single account call.
 pub struct AccountCallGuard {
     pub(in crate::gdrive) pool: Arc<Mutex<PoolState>>,
+    pub(in crate::gdrive) clock_offset_ns: Arc<AtomicU64>,
     pub(in crate::gdrive) account_id: String,
     pub(in crate::gdrive) started_at: Instant,
     pub(in crate::gdrive) completed: bool,
@@ -34,7 +36,7 @@ impl AccountCallGuard {
         st.inflight = st.inflight.saturating_sub(1);
         st.total_requests += 1;
         st.consecutive_failures = 0;
-        let now = Instant::now();
+        let now = super::clock_now(&self.clock_offset_ns);
         if st.cooldown_until.is_some_and(|u| u <= now) {
             st.cooldown_until = None;
         }
@@ -243,33 +245,37 @@ fn extend_cooldown_until(st: &mut AccountRuntimeState, candidate: Instant) {
     });
 }
 
-#[allow(clippy::too_many_arguments)]
+struct PoolSelectRequest<'a> {
+    pool_key: &'a str,
+    strategy: PoolScheduleStrategy,
+    candidates: &'a [GoogleAccount],
+    drive_id: &'a str,
+    exclude_ids: &'a HashSet<String>,
+    require_write: bool,
+}
+
 fn select_candidate_index_locked(
     pool: &mut PoolState,
-    pool_key: &str,
-    strategy: PoolScheduleStrategy,
-    candidates: &[GoogleAccount],
-    drive_id: &str,
-    exclude_ids: &HashSet<String>,
-    require_write: bool,
+    req: &PoolSelectRequest<'_>,
     now: Instant,
 ) -> PoolSelectionOutcome {
-    let eligible: Vec<usize> = candidates
+    let eligible: Vec<usize> = req
+        .candidates
         .iter()
         .enumerate()
-        .filter(|(_, a)| a.enabled && (!require_write || !a.read_only_lock))
-        .filter(|(_, a)| !exclude_ids.contains(&a.id))
+        .filter(|(_, a)| a.enabled && (!req.require_write || !a.read_only_lock))
+        .filter(|(_, a)| !req.exclude_ids.contains(&a.id))
         .filter(|(_, a)| {
             let st = pool.health.get(&a.id);
             let is_dead = st.and_then(|s| s.dead_reason.as_ref()).is_some();
-            let is_read_denied = !drive_id.is_empty()
+            let is_read_denied = !req.drive_id.is_empty()
                 && st
-                    .and_then(|s| s.read_denied_drives.get(drive_id))
+                    .and_then(|s| s.read_denied_drives.get(req.drive_id))
                     .is_some_and(|&until| until > now);
-            let is_write_denied = require_write
-                && !drive_id.is_empty()
+            let is_write_denied = req.require_write
+                && !req.drive_id.is_empty()
                 && st
-                    .and_then(|s| s.write_denied_drives.get(drive_id))
+                    .and_then(|s| s.write_denied_drives.get(req.drive_id))
                     .is_some_and(|&until| until > now);
             !is_dead && !is_read_denied && !is_write_denied
         })
@@ -285,7 +291,7 @@ fn select_candidate_index_locked(
         .copied()
         .filter(|&idx| {
             pool.health
-                .get(&candidates[idx].id)
+                .get(&req.candidates[idx].id)
                 .and_then(|s| s.cooldown_until)
                 .map(|u| u <= now)
                 .unwrap_or(true)
@@ -297,7 +303,7 @@ fn select_candidate_index_locked(
             .iter()
             .filter_map(|&idx| {
                 pool.health
-                    .get(&candidates[idx].id)
+                    .get(&req.candidates[idx].id)
                     .and_then(|s| s.cooldown_until)
             })
             .min()
@@ -305,23 +311,23 @@ fn select_candidate_index_locked(
         return PoolSelectionOutcome::AllCooling { earliest_until };
     }
 
-    let chosen_idx = match strategy {
+    let chosen_idx = match req.strategy {
         PoolScheduleStrategy::Failover => healthy[0],
         PoolScheduleStrategy::RoundRobin => {
-            let cursor = pool.rr_cursors.entry(pool_key.to_string()).or_insert(0);
+            let cursor = pool.rr_cursors.entry(req.pool_key.to_string()).or_insert(0);
             let pos = *cursor % healthy.len();
             *cursor = (*cursor + 1) % healthy.len();
             healthy[pos]
         }
         PoolScheduleStrategy::LeastInflight => {
-            let cursor = pool.rr_cursors.entry(pool_key.to_string()).or_insert(0);
+            let cursor = pool.rr_cursors.entry(req.pool_key.to_string()).or_insert(0);
             let start_off = *cursor % healthy.len();
             *cursor = (*cursor + 1) % healthy.len();
             let mut best_idx = healthy[start_off];
             let mut best_score = (usize::MAX, u64::MAX);
             for i in 0..healthy.len() {
                 let idx = healthy[(start_off + i) % healthy.len()];
-                let st = pool.health.get(&candidates[idx].id);
+                let st = pool.health.get(&req.candidates[idx].id);
                 let inflight = st.map(|s| s.inflight).unwrap_or(0);
                 let lat = st.map(|s| s.avg_latency_ms as u64).unwrap_or(0);
                 let score = (inflight, lat);
@@ -433,6 +439,7 @@ impl GdrivePoolClient<'_> {
         }
         AccountCallGuard {
             pool: self.inner.pool.clone(),
+            clock_offset_ns: self.inner.clock_offset_ns.clone(),
             account_id: account_id.to_string(),
             started_at: Instant::now(),
             completed: false,
@@ -566,18 +573,17 @@ impl GdrivePoolClient<'_> {
         require_write: bool,
     ) -> Option<GoogleAccount> {
         let now = self.inner.now();
+        let req = PoolSelectRequest {
+            pool_key,
+            strategy,
+            candidates,
+            drive_id,
+            exclude_ids,
+            require_write,
+        };
         let outcome = {
             let mut pool = self.inner.pool.lock();
-            select_candidate_index_locked(
-                &mut pool,
-                pool_key,
-                strategy,
-                candidates,
-                drive_id,
-                exclude_ids,
-                require_write,
-                now,
-            )
+            select_candidate_index_locked(&mut pool, &req, now)
         };
         match outcome {
             PoolSelectionOutcome::Ready(idx) => Some(candidates[idx].clone()),
@@ -597,18 +603,17 @@ impl GdrivePoolClient<'_> {
         require_write: bool,
     ) -> PoolBeginOutcome {
         let now = self.inner.now();
+        let req = PoolSelectRequest {
+            pool_key,
+            strategy,
+            candidates,
+            drive_id,
+            exclude_ids,
+            require_write,
+        };
         let idx = {
             let mut pool = self.inner.pool.lock();
-            match select_candidate_index_locked(
-                &mut pool,
-                pool_key,
-                strategy,
-                candidates,
-                drive_id,
-                exclude_ids,
-                require_write,
-                now,
-            ) {
+            match select_candidate_index_locked(&mut pool, &req, now) {
                 PoolSelectionOutcome::Ready(idx) => {
                     let st = pool.health.entry(candidates[idx].id.clone()).or_default();
                     st.inflight += 1;
@@ -622,6 +627,7 @@ impl GdrivePoolClient<'_> {
         };
         let guard = AccountCallGuard {
             pool: self.inner.pool.clone(),
+            clock_offset_ns: self.inner.clock_offset_ns.clone(),
             account_id: candidates[idx].id.clone(),
             started_at: Instant::now(),
             completed: false,
@@ -639,17 +645,16 @@ impl GdrivePoolClient<'_> {
         require_write: bool,
     ) -> PoolSelectionOutcome {
         let now = self.inner.now();
-        let mut pool = self.inner.pool.lock();
-        select_candidate_index_locked(
-            &mut pool,
+        let req = PoolSelectRequest {
             pool_key,
             strategy,
             candidates,
             drive_id,
             exclude_ids,
             require_write,
-            now,
-        )
+        };
+        let mut pool = self.inner.pool.lock();
+        select_candidate_index_locked(&mut pool, &req, now)
     }
 
     pub(in crate::gdrive) async fn execute_pooled<T, F, Fut>(
@@ -696,10 +701,7 @@ impl GdrivePoolClient<'_> {
                     {
                         cooldown_waits += 1;
                         if !remaining.is_zero() {
-                            tokio::time::sleep_until(tokio::time::Instant::from_std(
-                                earliest_until,
-                            ))
-                            .await;
+                            tokio::time::sleep(remaining).await;
                         }
                         continue;
                     }

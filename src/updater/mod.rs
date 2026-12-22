@@ -241,12 +241,23 @@ impl UpdateManager {
     fn now(&self) -> Instant {
         #[cfg(test)]
         {
-            let offset = *self.test_clock_offset.lock();
-            if !offset.is_zero() {
-                return Instant::now() + offset;
-            }
+            Self::now_with_offset(&self.test_clock_offset)
         }
-        Instant::now()
+        #[cfg(not(test))]
+        {
+            Instant::now()
+        }
+    }
+
+    #[cfg(test)]
+    fn now_with_offset(test_clock_offset: &Mutex<Duration>) -> Instant {
+        let offset = *test_clock_offset.lock();
+        let base = Instant::now();
+        if offset.is_zero() {
+            base
+        } else {
+            base.checked_add(offset).unwrap_or(base)
+        }
     }
 
     fn expire_stale_restart_lease(state: &mut ApplyLockState, now: Instant) -> bool {
@@ -287,9 +298,21 @@ impl UpdateManager {
         let last_error = Arc::clone(&self.last_error);
         let socket_path = self.docker_socket_path.clone();
         let poll_interval = self.helper_poll_interval.max(Duration::from_millis(10));
+        #[cfg(test)]
+        let test_clock_offset = Arc::clone(&self.test_clock_offset);
 
         tokio::spawn(async move {
-            while Instant::now() < expires_at {
+            let before_expiry = || {
+                #[cfg(test)]
+                {
+                    Self::now_with_offset(&test_clock_offset) < expires_at
+                }
+                #[cfg(not(test))]
+                {
+                    Instant::now() < expires_at
+                }
+            };
+            while before_expiry() {
                 tokio::time::sleep(poll_interval).await;
                 if *apply_state.lock() != (ApplyLockState::RestartPending { expires_at }) {
                     return;

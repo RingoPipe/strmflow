@@ -4,7 +4,7 @@ use common::{drive_folder_json, drive_video_json, MockResponse, TestHarness};
 use serde_json::json;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 use strmflow::filemanager::{delete_items, list_directory, FmDeleteReq, FmListQuery};
 use strmflow::models::{CloudNode, FileManagerRoot};
 use tokio::sync::Notify;
@@ -41,43 +41,50 @@ fn make_node(
     }
 }
 
-const WINDOWS_SAFE_MAX_GAP_MS: u64 = 2_000;
+const PROBE_INTERVAL: Duration = Duration::from_millis(15);
+const MAX_PROBE_GAP_MS: u64 = 600;
 
-/// Spawns a cooperative yield probe on the current single-worker runtime,
-/// synchronizing startup and shutdown via `Notify` instead of wall-clock sleeps.
-struct CooperativeYieldProbe {
-    ready: Arc<Notify>,
+/// Spawns a 15ms timer probe on the current single-worker runtime,
+/// synchronizing startup, ticks, and shutdown via `Notify` without busy-spinning.
+struct TimerProbe {
     stop: Arc<Notify>,
+    tick_notify: Arc<Notify>,
     ticks: Arc<AtomicUsize>,
     max_gap_ms: Arc<AtomicU64>,
     handle: tokio::task::JoinHandle<()>,
 }
 
-impl CooperativeYieldProbe {
+impl TimerProbe {
     async fn start() -> Self {
         let ready = Arc::new(Notify::new());
         let stop = Arc::new(Notify::new());
+        let tick_notify = Arc::new(Notify::new());
         let ticks = Arc::new(AtomicUsize::new(0));
         let max_gap_ms = Arc::new(AtomicU64::new(0));
 
         let ready_c = Arc::clone(&ready);
         let stop_c = Arc::clone(&stop);
+        let tick_notify_c = Arc::clone(&tick_notify);
         let ticks_c = Arc::clone(&ticks);
         let max_gap_c = Arc::clone(&max_gap_ms);
 
         let handle = tokio::spawn(async move {
+            let mut interval = tokio::time::interval(PROBE_INTERVAL);
+            interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+            interval.tick().await;
             ready_c.notify_one();
             let mut last = Instant::now();
             loop {
                 tokio::select! {
                     biased;
                     _ = stop_c.notified() => break,
-                    _ = tokio::task::yield_now() => {
+                    _ = interval.tick() => {
                         let now = Instant::now();
                         let gap = now.duration_since(last).as_millis() as u64;
                         last = now;
                         ticks_c.fetch_add(1, Ordering::Relaxed);
                         max_gap_c.fetch_max(gap, Ordering::Relaxed);
+                        tick_notify_c.notify_waiters();
                     }
                 }
             }
@@ -85,8 +92,8 @@ impl CooperativeYieldProbe {
 
         ready.notified().await;
         Self {
-            ready,
             stop,
+            tick_notify,
             ticks,
             max_gap_ms,
             handle,
@@ -97,10 +104,26 @@ impl CooperativeYieldProbe {
         self.ticks.load(Ordering::Relaxed)
     }
 
+    async fn wait_for_tick_after(&self, baseline: usize) -> usize {
+        loop {
+            let current = self.ticks.load(Ordering::Relaxed);
+            if current > baseline {
+                return current;
+            }
+            let notified = self.tick_notify.notified();
+            tokio::pin!(notified);
+            notified.as_mut().enable();
+            let current = self.ticks.load(Ordering::Relaxed);
+            if current > baseline {
+                return current;
+            }
+            notified.await;
+        }
+    }
+
     async fn stop(self) -> (usize, u64) {
-        let _ = &self.ready;
         self.stop.notify_one();
-        self.handle.await.expect("cooperative yield probe panicked");
+        self.handle.await.expect("timer probe panicked");
         (
             self.ticks.load(Ordering::Relaxed),
             self.max_gap_ms.load(Ordering::Relaxed),
@@ -135,7 +158,7 @@ async fn list_directory_and_delete_items_do_not_block_single_worker_timer() {
         .unwrap();
     }
 
-    let probe = CooperativeYieldProbe::start().await;
+    let probe = TimerProbe::start().await;
     let ticks_before_list = probe.ticks();
 
     let list_q = FmListQuery {
@@ -148,10 +171,10 @@ async fn list_directory_and_delete_items_do_not_block_single_worker_timer() {
     let listed = list_directory(&h.coord, &list_q).await.unwrap();
     assert_eq!(listed.entries.len(), 300);
 
-    let ticks_after_list = probe.ticks();
+    let ticks_after_list = probe.wait_for_tick_after(ticks_before_list).await;
     assert!(
         ticks_after_list > ticks_before_list,
-        "cooperative worker probe must make progress during list_directory"
+        "Tokio timer probe must make progress during list_directory"
     );
 
     let del_req = FmDeleteReq {
@@ -164,13 +187,14 @@ async fn list_directory_and_delete_items_do_not_block_single_worker_timer() {
     assert_eq!(del_res.failed, 0);
     assert!(!big_dir.exists());
 
+    let _ = probe.wait_for_tick_after(ticks_after_list).await;
     let (ticks_after_delete, observed_max_gap) = probe.stop().await;
     assert!(
         ticks_after_delete > ticks_after_list,
-        "cooperative worker probe must make progress during delete_items"
+        "Tokio timer probe must make progress during delete_items"
     );
     assert!(
-        observed_max_gap < WINDOWS_SAFE_MAX_GAP_MS,
+        observed_max_gap < MAX_PROBE_GAP_MS,
         "Single-worker probe gap too high ({} ms), indicating blocking I/O on worker thread",
         observed_max_gap
     );
@@ -262,7 +286,7 @@ async fn apply_changes_to_task_does_not_block_single_worker_timer() {
         "newStartPageToken": "tok_2"
     })));
 
-    let probe = CooperativeYieldProbe::start().await;
+    let probe = TimerProbe::start().await;
     let ticks_before = probe.ticks();
 
     let results = h
@@ -279,14 +303,15 @@ async fn apply_changes_to_task_does_not_block_single_worker_timer() {
     assert!(!del_nfo.exists());
     assert!(keep_dir.join("KeepShow - S01E02.strm").exists());
 
+    let _ = probe.wait_for_tick_after(ticks_before).await;
     let (ticks_after, observed_max_gap) = probe.stop().await;
 
     assert!(
         ticks_after > ticks_before,
-        "cooperative worker probe must make progress during incremental sync batch"
+        "Tokio timer probe must make progress during incremental sync batch"
     );
     assert!(
-        observed_max_gap < WINDOWS_SAFE_MAX_GAP_MS,
+        observed_max_gap < MAX_PROBE_GAP_MS,
         "Single-worker probe gap too high ({} ms) during apply_changes_to_task",
         observed_max_gap
     );
