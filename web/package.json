@@ -17,7 +17,8 @@
     "format:check": "prettier --check src",
     "test": "vitest run",
     "test:coverage": "vitest run --coverage",
-    "test:e2e": "playwright test",
+    "test:e2e": "playwright test --project=mocked",
+    "test:e2e:fullstack": "playwright test --project=fullstack",
     "test:watch": "vitest",
     "check": "pnpm run typecheck && pnpm run lint && pnpm run format:check && pnpm run test"
   },

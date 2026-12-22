@@ -171,8 +171,8 @@ impl UpdateManager {
         }
     }
 
-    #[cfg(test)]
-    pub(crate) fn with_github_api_base(mut self, base: impl Into<String>) -> Self {
+    #[cfg(any(test, debug_assertions))]
+    pub fn with_github_api_base(mut self, base: impl Into<String>) -> Self {
         self.github_api_base = base.into();
         self
     }
