@@ -2,10 +2,20 @@ import type { ReactNode } from 'react';
 import { act, renderHook, waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { accountsApi } from '../../../api/accounts';
-import type { AccountAuditResp } from '../../../types';
+import type { AccountAuditResp, CleanupInvalidAccountsResp } from '../../../types';
 import { ConfirmProvider } from '../../UiPrimitives';
 import type { AccountAuditItem } from './auditHelpers';
 import { useInvalidAccountAudit } from './useInvalidAccountAudit';
+
+function createDeferred<T>() {
+  let resolve!: (value: T) => void;
+  let reject!: (reason?: unknown) => void;
+  const promise = new Promise<T>((res, rej) => {
+    resolve = res;
+    reject = rej;
+  });
+  return { promise, resolve, reject };
+}
 
 function makeAuditItem(overrides: Partial<AccountAuditItem> = {}): AccountAuditItem {
   return {
@@ -89,7 +99,7 @@ describe('useInvalidAccountAudit', () => {
       expect(result.current.loading).toBe(false);
     });
 
-    expect(auditSpy).toHaveBeenCalledWith('');
+    expect(auditSpy).toHaveBeenCalledWith('', { signal: expect.any(AbortSignal) });
     expect(result.current.filterMode).toBe('all');
     expect(result.current.cleanupMode).toBe('delete_accounts');
     expect(result.current.selectedIds).toEqual([]);
@@ -98,7 +108,7 @@ describe('useInvalidAccountAudit', () => {
     rerender({ poolId: 'pool-2', poolName: 'Pool 2' });
 
     await waitFor(() => {
-      expect(auditSpy).toHaveBeenCalledWith('pool-2');
+      expect(auditSpy).toHaveBeenCalledWith('pool-2', { signal: expect.any(AbortSignal) });
       expect(result.current.loading).toBe(false);
     });
 
@@ -203,5 +213,171 @@ describe('useInvalidAccountAudit', () => {
     expect(notify).toHaveBeenCalledWith('error', 'cleanup failed');
     expect(result.current.cleaning).toBe(false);
     expect(onCleaned).not.toHaveBeenCalled();
+  });
+
+  it('aborts stale pool audit on poolId switch, resets selectedIds, and ignores late responses', async () => {
+    const first = createDeferred<AccountAuditResp>();
+    const second = createDeferred<AccountAuditResp>();
+    const signals: (AbortSignal | undefined)[] = [];
+
+    vi.spyOn(accountsApi, 'auditAccounts').mockImplementation((_poolId, opts) => {
+      signals.push(opts?.signal);
+      return signals.length === 1 ? first.promise : second.promise;
+    });
+
+    const notify = vi.fn();
+    const { result, rerender } = renderHook(
+      ({ poolId, poolName }: { poolId: string; poolName: string }) =>
+        useInvalidAccountAudit({
+          poolId,
+          poolName,
+          onCleaned: vi.fn().mockResolvedValue(undefined),
+          notify,
+        }),
+      { initialProps: { poolId: 'pool-a', poolName: 'Pool A' }, wrapper }
+    );
+
+    await waitFor(() => {
+      expect(signals).toHaveLength(1);
+    });
+    expect(result.current.loading).toBe(true);
+    expect(signals[0]?.aborted).toBe(false);
+
+    rerender({ poolId: 'pool-b', poolName: 'Pool B' });
+    await waitFor(() => {
+      expect(signals).toHaveLength(2);
+    });
+    expect(signals[0]?.aborted).toBe(true);
+    expect(signals[1]?.aborted).toBe(false);
+    expect(result.current.audit).toBeNull();
+    expect(result.current.selectedIds).toEqual([]);
+
+    await act(async () => {
+      second.resolve(
+        makeAuditResp({
+          pool_id: 'pool-b',
+          pool_name: 'Pool B',
+          total: 1,
+          dead_count: 1,
+          items: [makeAuditItem({ account_id: 'dead-b', status: 'dead' })],
+        })
+      );
+      await Promise.resolve();
+    });
+
+    await waitFor(() => {
+      expect(result.current.loading).toBe(false);
+    });
+    expect(result.current.audit?.pool_id).toBe('pool-b');
+    expect(result.current.selectedIds).toEqual(['dead-b']);
+
+    await act(async () => {
+      first.resolve(
+        makeAuditResp({
+          pool_id: 'pool-a',
+          pool_name: 'Pool A',
+          total: 1,
+          dead_count: 1,
+          items: [makeAuditItem({ account_id: 'dead-a', status: 'dead' })],
+        })
+      );
+      await Promise.resolve();
+    });
+
+    expect(result.current.audit?.pool_id).toBe('pool-b');
+    expect(result.current.selectedIds).toEqual(['dead-b']);
+    expect(notify).not.toHaveBeenCalled();
+  });
+
+  it('aborts pending audit on unmount and suppresses post-unmount error toasts', async () => {
+    const pending = createDeferred<AccountAuditResp>();
+    let capturedSignal: AbortSignal | undefined;
+    vi.spyOn(accountsApi, 'auditAccounts').mockImplementation((_poolId, opts) => {
+      capturedSignal = opts?.signal;
+      return pending.promise;
+    });
+
+    const notify = vi.fn();
+    const { unmount } = renderHook(
+      () =>
+        useInvalidAccountAudit({
+          poolId: 'pool-a',
+          poolName: 'Pool A',
+          onCleaned: vi.fn().mockResolvedValue(undefined),
+          notify,
+        }),
+      { wrapper }
+    );
+
+    await waitFor(() => {
+      expect(capturedSignal).toBeDefined();
+    });
+    expect(capturedSignal?.aborted).toBe(false);
+
+    unmount();
+    expect(capturedSignal?.aborted).toBe(true);
+
+    await act(async () => {
+      pending.reject(new Error('late audit error'));
+      await Promise.resolve();
+    });
+    expect(notify).not.toHaveBeenCalled();
+  });
+
+  it('guards handleExecuteCleanup against poolId switches while cleanup is in flight', async () => {
+    const cleanupDeferred = createDeferred<CleanupInvalidAccountsResp>();
+    const auditPoolB = createDeferred<AccountAuditResp>();
+
+    const auditSpy = vi
+      .spyOn(accountsApi, 'auditAccounts')
+      .mockResolvedValueOnce(
+        makeAuditResp({
+          pool_id: 'pool-a',
+          pool_name: 'Pool A',
+          total: 0,
+          dangling_account_ids: ['dangling-a'],
+        })
+      )
+      .mockImplementationOnce(() => auditPoolB.promise);
+    vi.spyOn(accountsApi, 'cleanupInvalidAccounts').mockReturnValueOnce(cleanupDeferred.promise);
+
+    const notify = vi.fn();
+    const onCleaned = vi.fn().mockResolvedValue(undefined);
+    const { result, rerender } = renderHook(
+      ({ poolId, poolName }: { poolId: string; poolName: string }) =>
+        useInvalidAccountAudit({ poolId, poolName, onCleaned, notify }),
+      { initialProps: { poolId: 'pool-a', poolName: 'Pool A' }, wrapper }
+    );
+
+    await waitFor(() => {
+      expect(result.current.loading).toBe(false);
+    });
+
+    let cleanupPromise!: Promise<void>;
+    act(() => {
+      cleanupPromise = result.current.handleExecuteCleanup();
+    });
+    expect(result.current.cleaning).toBe(true);
+
+    rerender({ poolId: 'pool-b', poolName: 'Pool B' });
+    expect(result.current.cleaning).toBe(false);
+    expect(result.current.cleanRes).toBeNull();
+
+    await act(async () => {
+      cleanupDeferred.resolve({
+        ok: true,
+        mode: 'remove_from_pool',
+        deleted_count: 0,
+        removed_from_pool: 0,
+        dangling_pruned: 1,
+        skipped_bound: [],
+      });
+      await cleanupPromise;
+    });
+
+    expect(result.current.cleanRes).toBeNull();
+    expect(notify).not.toHaveBeenCalled();
+    expect(onCleaned).not.toHaveBeenCalled();
+    expect(auditSpy).toHaveBeenCalledTimes(2);
   });
 });

@@ -118,7 +118,9 @@ describe('SaAuthModeConfigurator', () => {
         screen.getByPlaceholderText('填已有或新建的 xxx@googlegroups.com（留空也能生成复制清单）')
       ).toBeInTheDocument();
       await waitFor(() => {
-        expect(accountsApi.listFreeGroups).toHaveBeenCalledWith('');
+        expect(accountsApi.listFreeGroups).toHaveBeenCalledWith('', {
+          signal: expect.any(AbortSignal),
+        });
       });
 
       // Switch to direct_sa: hides manual notice and reveals drive role + target drives
@@ -169,7 +171,9 @@ describe('SaAuthModeConfigurator', () => {
       // Manual scan button uses fallback scan account and emits toast
       await user.click(screen.getByRole('button', { name: '从共享盘反查已有群' }));
       await waitFor(() => {
-        expect(accountsApi.listFreeGroups).toHaveBeenLastCalledWith('acc-drive');
+        expect(accountsApi.listFreeGroups).toHaveBeenLastCalledWith('acc-drive', {
+          signal: expect.any(AbortSignal),
+        });
         expect(notify).toHaveBeenCalledWith(
           'success',
           expect.stringContaining('已读取 1 个已有免费群组')
@@ -228,11 +232,14 @@ describe('SaAuthModeConfigurator', () => {
       await user.click(screen.getByRole('button', { name: '预检共享盘成员水位' }));
 
       await waitFor(() => {
-        expect(accountsApi.checkSaProvisionDrives).toHaveBeenCalledWith({
-          drive_admin_account_id: 'acc-drive',
-          drive_ids: ['drv-1', 'drv-2'],
-          pool_id: 'pool-42',
-        });
+        expect(accountsApi.checkSaProvisionDrives).toHaveBeenCalledWith(
+          {
+            drive_admin_account_id: 'acc-drive',
+            drive_ids: ['drv-1', 'drv-2'],
+            pool_id: 'pool-42',
+          },
+          { signal: expect.any(AbortSignal) }
+        );
       });
 
       expect(await screen.findByText(/· 560\/600/)).toBeInTheDocument();

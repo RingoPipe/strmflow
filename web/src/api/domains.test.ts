@@ -55,6 +55,24 @@ describe('domain API modules', () => {
     });
   });
 
+  it('accountsApi forwards AbortSignal for audit, pool test/probe, and SA drive checks', async () => {
+    installFetchRouter({}, () => ({ ok: true }));
+    const controller = new AbortController();
+
+    await accountsApi.auditAccounts('pool-1', { signal: controller.signal });
+    await accountsApi.testPoolAccounts('pool-1', { signal: controller.signal });
+    await accountsApi.probePoolRoles('pool-1', 'drv-1', { signal: controller.signal });
+    await accountsApi.checkSaProvisionDrives(
+      { drive_admin_account_id: 'acc-1', drive_ids: ['drv-1'] },
+      { signal: controller.signal }
+    );
+
+    expect(fetchMock).toHaveBeenCalledTimes(4);
+    for (const [, init] of fetchMock.mock.calls) {
+      expect((init as RequestInit | undefined)?.signal).toBe(controller.signal);
+    }
+  });
+
   it('drivesApi builds pullTree calibration params, encodes browseTree parentId, and forces startDriveDedupe dry_run=false', async () => {
     const calls = installFetchRouter({}, () => ({ ok: true }));
 
