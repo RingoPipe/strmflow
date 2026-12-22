@@ -1,0 +1,128 @@
+use super::super::matcher::{
+    is_subtitle_file, tracked_read_dir, FOLDER_PUBLIC_FILES, FOLDER_PUBLIC_SUBDIRS,
+};
+use anyhow::Result;
+use regex::Regex;
+use std::collections::HashSet;
+use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
+
+pub(super) fn clean_folder_public_assets_from_entries(
+    folder: &Path,
+    entries: &[(PathBuf, String, bool)],
+    protect_subtitles: bool,
+    clean_empty_folder: bool,
+    dry_run: bool,
+    removed: &mut Vec<PathBuf>,
+    removed_set: &mut HashSet<PathBuf>,
+) -> Result<()> {
+    for (p, fname, is_dir) in entries {
+        if removed_set.contains(p) || (!dry_run && !p.exists()) {
+            continue;
+        }
+        let name_lower = fname.to_lowercase();
+        if *is_dir {
+            if FOLDER_PUBLIC_SUBDIRS.contains(&name_lower.as_str()) {
+                remove_path(p, dry_run)?;
+                if removed_set.insert(p.clone()) {
+                    removed.push(p.clone());
+                }
+            }
+        } else {
+            if protect_subtitles && is_subtitle_file(&name_lower) {
+                continue;
+            }
+            if FOLDER_PUBLIC_FILES.contains(&name_lower.as_str())
+                || name_lower.starts_with("season")
+                || name_lower.ends_with(".nfo")
+                || name_lower.ends_with("-mediainfo.json")
+                || name_lower.ends_with(".bif")
+            {
+                remove_path(p, dry_run)?;
+                if removed_set.insert(p.clone()) {
+                    removed.push(p.clone());
+                }
+            }
+        }
+    }
+
+    if clean_empty_folder && !dry_run && std::fs::remove_dir(folder).is_ok() {
+        let folder_buf = folder.to_path_buf();
+        if removed_set.insert(folder_buf.clone()) {
+            removed.push(folder_buf);
+        }
+    }
+    Ok(())
+}
+
+pub(super) fn clean_folder_public_assets_dedup(
+    folder: &Path,
+    protect_subtitles: bool,
+    clean_empty_folder: bool,
+    dry_run: bool,
+    removed: &mut Vec<PathBuf>,
+    removed_set: &mut HashSet<PathBuf>,
+) -> Result<()> {
+    if !folder.exists() {
+        return Ok(());
+    }
+    let mut entries: Vec<(PathBuf, String, bool)> = Vec::new();
+    for entry in tracked_read_dir(folder)? {
+        let entry = entry?;
+        let p = entry.path();
+        let is_dir = entry.file_type().map(|ft| ft.is_dir()).unwrap_or(false);
+        let fname = entry.file_name().to_string_lossy().to_string();
+        entries.push((p, fname, is_dir));
+    }
+    clean_folder_public_assets_from_entries(
+        folder,
+        &entries,
+        protect_subtitles,
+        clean_empty_folder,
+        dry_run,
+        removed,
+        removed_set,
+    )
+}
+
+pub(in crate::metadata) fn clean_folder_public_assets(
+    folder: &Path,
+    protect_subtitles: bool,
+    clean_empty_folder: bool,
+    dry_run: bool,
+    removed: &mut Vec<PathBuf>,
+) -> Result<()> {
+    let mut removed_set: HashSet<PathBuf> = removed.iter().cloned().collect();
+    clean_folder_public_assets_dedup(
+        folder,
+        protect_subtitles,
+        clean_empty_folder,
+        dry_run,
+        removed,
+        &mut removed_set,
+    )
+}
+
+pub(super) fn parse_season_number(dir: &Path) -> Option<u32> {
+    static S_RE: OnceLock<Regex> = OnceLock::new();
+    let re = S_RE.get_or_init(|| Regex::new(r"(?i)^season\s*(\d+)$|^s(\d+)$").unwrap());
+    let name = dir.file_name()?.to_str()?;
+    let caps = re.captures(name.trim())?;
+    caps.get(1)
+        .or_else(|| caps.get(2))?
+        .as_str()
+        .parse::<u32>()
+        .ok()
+}
+
+pub(super) fn remove_path(p: &Path, dry_run: bool) -> Result<()> {
+    if dry_run || !p.exists() {
+        return Ok(());
+    }
+    if p.is_dir() {
+        std::fs::remove_dir_all(p)?;
+    } else {
+        std::fs::remove_file(p)?;
+    }
+    Ok(())
+}
