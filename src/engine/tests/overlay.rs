@@ -369,14 +369,16 @@ async fn test_incremental_apply_snapshot_isolates_from_concurrent_replace_drive_
     let mut cached_read_pool = None;
     let (stats, _, _, _) = coord
         .apply_changes_to_task_with_pool_snapshot(
-            &task,
-            &acc,
-            &drive,
-            &changes,
+            crate::engine::task_apply::TaskApplyTestReq {
+                task: &task,
+                acc: &acc,
+                drive: &drive,
+                changes: &changes,
+                cfg: &AppConfig::default(),
+                mode_label: "RealtimeWebhook",
+                dry_run: false,
+            },
             &apply_snapshot,
-            &AppConfig::default(),
-            "RealtimeWebhook",
-            false,
             &mut cached_read_pool,
             None,
             None,

@@ -199,14 +199,16 @@ async fn test_apply_changes_to_task_concurrent_meta_downloads_o1_pool_and_orderi
     let t0 = Instant::now();
     let (stats, pd) = coord
         .apply_changes_to_task(
-            &task,
-            &primary_acc,
-            &drive,
-            &changes,
+            crate::engine::task_apply::TaskApplyTestReq {
+                task: &task,
+                acc: &primary_acc,
+                drive: &drive,
+                changes: &changes,
+                cfg: &cfg,
+                mode_label: "inc",
+                dry_run: false,
+            },
             &overlay,
-            &cfg,
-            "inc",
-            false,
         )
         .await
         .unwrap();
@@ -279,28 +281,32 @@ async fn test_apply_changes_to_task_concurrent_meta_downloads_o1_pool_and_orderi
     db.reset_query_stats();
     let (s1, _, _, _) = coord
         .apply_changes_to_task_with_pool(
-            &task,
-            &primary_acc,
-            &drive,
-            &changes,
+            crate::engine::task_apply::TaskApplyTestReq {
+                task: &task,
+                acc: &primary_acc,
+                drive: &drive,
+                changes: &changes,
+                cfg: &cfg,
+                mode_label: "inc",
+                dry_run: false,
+            },
             &overlay_arc,
-            &cfg,
-            "inc",
-            false,
             &mut shared_pool,
         )
         .await
         .unwrap();
     let (s2, _, _, _) = coord
         .apply_changes_to_task_with_pool(
-            &task2,
-            &primary_acc,
-            &drive,
-            &changes,
+            crate::engine::task_apply::TaskApplyTestReq {
+                task: &task2,
+                acc: &primary_acc,
+                drive: &drive,
+                changes: &changes,
+                cfg: &cfg,
+                mode_label: "inc",
+                dry_run: false,
+            },
             &overlay_arc,
-            &cfg,
-            "inc",
-            false,
             &mut shared_pool,
         )
         .await
@@ -413,7 +419,18 @@ async fn test_apply_changes_to_task_dry_run_and_local_mount_metadata() {
     // Dry-run mode increments meta_downloaded without writing to disk or querying pool.
     db.reset_query_stats();
     let (dry_stats, dry_pd) = coord
-        .apply_changes_to_task(&task, &acc, &drive, &changes, &overlay, &cfg, "inc", true)
+        .apply_changes_to_task(
+            crate::engine::task_apply::TaskApplyTestReq {
+                task: &task,
+                acc: &acc,
+                drive: &drive,
+                changes: &changes,
+                cfg: &cfg,
+                mode_label: "inc",
+                dry_run: true,
+            },
+            &overlay,
+        )
         .await
         .unwrap();
     assert_eq!(dry_stats.meta_downloaded, 2);
@@ -424,7 +441,18 @@ async fn test_apply_changes_to_task_dry_run_and_local_mount_metadata() {
     // LocalMount mode copies metadata locally through the shared concurrent runner.
     task.meta_download_source = MetaDownloadSource::LocalMount;
     let (lm_stats, _) = coord
-        .apply_changes_to_task(&task, &acc, &drive, &changes, &overlay, &cfg, "inc", false)
+        .apply_changes_to_task(
+            crate::engine::task_apply::TaskApplyTestReq {
+                task: &task,
+                acc: &acc,
+                drive: &drive,
+                changes: &changes,
+                cfg: &cfg,
+                mode_label: "inc",
+                dry_run: false,
+            },
+            &overlay,
+        )
         .await
         .unwrap();
     assert_eq!(lm_stats.meta_downloaded, 2);
