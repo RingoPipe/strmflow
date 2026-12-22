@@ -1359,8 +1359,7 @@ pub(crate) fn apply_specs_to_card(card: &mut EmbyMediaNotifyCard, specs: ParsedM
 
 struct GroupedEpisodeInfo {
     season: u32,
-    min_ep: u32,
-    max_ep: u32,
+    episodes: Vec<u32>,
     label: String,
 }
 
@@ -1373,8 +1372,7 @@ fn extract_grouped_episode_info(text: &str) -> Option<GroupedEpisodeInfo> {
         .expect("valid episode regex")
     });
     let mut season: Option<u32> = None;
-    let mut min_ep: Option<u32> = None;
-    let mut max_ep: Option<u32> = None;
+    let mut episodes = std::collections::BTreeSet::new();
     for caps in re.captures_iter(text) {
         let Ok(s) = caps[1].parse::<u32>() else {
             continue;
@@ -1391,20 +1389,17 @@ fn extract_grouped_episode_info(text: &str) -> Option<GroupedEpisodeInfo> {
             Some(prev) if prev != s => continue,
             Some(_) => {}
         }
-        min_ep = Some(min_ep.map_or(e1, |prev| prev.min(e1)));
-        max_ep = Some(max_ep.map_or(e2.max(e1), |prev| prev.max(e2).max(e1)));
+        let hi = e2.max(e1).min(e1.saturating_add(100));
+        for ep in e1..=hi {
+            episodes.insert(ep);
+        }
     }
-    match (season, min_ep, max_ep) {
-        (Some(s), Some(lo), Some(hi)) => {
-            let label = if hi > lo {
-                format!("S{:02} E{:02}-E{:02}", s, lo, hi)
-            } else {
-                format!("S{:02} E{:02}", s, lo)
-            };
+    match season {
+        Some(s) if !episodes.is_empty() => {
+            let label = super::notify_queue::format_episode_set(s, &episodes);
             Some(GroupedEpisodeInfo {
                 season: s,
-                min_ep: lo,
-                max_ep: hi,
+                episodes: episodes.into_iter().collect(),
                 label,
             })
         }
@@ -1505,7 +1500,9 @@ pub(crate) fn parse_emby_media_card_from_payload_with_mp(
         }
     }
 
-    if episode_label.is_empty() && (media_kind == "episode" || media_kind == "series") {
+    if (episode_label.is_empty() || (item_type == "Season" && episode_numbers.is_empty()))
+        && (media_kind == "episode" || media_kind == "series")
+    {
         let desc = payload
             .get("Description")
             .and_then(|v| v.as_str())
@@ -1522,9 +1519,7 @@ pub(crate) fn parse_emby_media_card_from_payload_with_mp(
                 season_number = Some(info.season);
             }
             if episode_numbers.is_empty() {
-                for ep in info.min_ep..=info.max_ep.min(info.min_ep.saturating_add(100)) {
-                    episode_numbers.push(ep);
-                }
+                episode_numbers = info.episodes;
             }
         }
     }
@@ -2688,23 +2683,32 @@ pub(super) async fn enrich_emby_media_card_with_options(
         // Emby grouped Series/Season webhooks only carry the folder path and no MediaSources.
         // Drill down to matching child Episodes and apply homogeneous-only consensus:
         // show specs when all matched episodes agree; omit conflicting quality or release_group.
+        let item_type = payload
+            .get("Item")
+            .and_then(|v| v.get("Type"))
+            .and_then(|v| v.as_str())
+            .unwrap_or_default();
         let container_parent_id = if !item_id.is_empty() {
             item_id.as_str()
         } else {
             series_id.as_str()
         };
+        // Never pass a Season item_id to `/emby/Shows/{id}/Episodes`, which expects a Series ID.
         let series_lookup_id = if !series_id.is_empty() {
             series_id.as_str()
-        } else if card.media_kind == "series" {
+        } else if item_type == "Series" {
             item_id.as_str()
         } else {
             ""
         };
-        let should_drill_down = (card.media_kind == "series" || card.item_path.is_empty())
-            && group_consensus.is_none()
-            && cur_specs.resolution.is_empty()
-            && cur_specs.release_group.is_empty()
-            && (!container_parent_id.is_empty() || !series_lookup_id.is_empty());
+        // Always allow drill-down for Series/Season containers even if the folder name contains
+        // a resolution token such as `1080p` or `4K`.
+        let should_drill_down = group_consensus.is_none()
+            && (!container_parent_id.is_empty() || !series_lookup_id.is_empty())
+            && (card.media_kind == "series"
+                || (card.item_path.is_empty()
+                    && cur_specs.resolution.is_empty()
+                    && cur_specs.release_group.is_empty()));
         if should_drill_down {
             let mut consensus = SpecsConsensus::default();
             let mut matched_samples = 0usize;
@@ -2753,7 +2757,19 @@ pub(super) async fn enrich_emby_media_card_with_options(
             }
 
             if matched_samples == 0 && !series_lookup_id.is_empty() {
-                let shows_path = format!("/emby/Shows/{}/Episodes", series_lookup_id);
+                // Keep RFC 3986 unreserved chars (`-`, `_`, `.`, `~`) unencoded for Emby IDs while
+                // percent-encoding path separators, spaces, and reserved delimiters.
+                const EMBY_PATH_SEGMENT_ENCODE_SET: &percent_encoding::AsciiSet =
+                    &percent_encoding::NON_ALPHANUMERIC
+                        .remove(b'-')
+                        .remove(b'_')
+                        .remove(b'.')
+                        .remove(b'~');
+                let encoded_series_id = percent_encoding::utf8_percent_encode(
+                    series_lookup_id,
+                    EMBY_PATH_SEGMENT_ENCODE_SET,
+                );
+                let shows_path = format!("/emby/Shows/{}/Episodes", encoded_series_id);
                 let season_str = card.season_number.map(|s| s.to_string());
                 let mut query: Vec<(&str, &str)> = vec![("Fields", "Path,MediaSources")];
                 if let Some(ref s) = season_str {
@@ -3687,6 +3703,224 @@ mod cover_pipeline_tests {
         assert_eq!(card6.language, "简繁特效");
         assert_eq!(card6.release_group, "Crunchyroll@Nest");
         assert!(!card6.suppress_path_spec_fallback);
+
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn test_emby_season_non_contiguous_drilldown_and_hardening() {
+        use super::*;
+        use axum::{
+            extract::{Query, State},
+            http::Uri,
+            routing::get,
+            Json, Router,
+        };
+        use std::collections::HashMap;
+        use std::sync::Arc;
+        use tokio::sync::Mutex;
+
+        type MockDrilldownState = (Arc<Mutex<Vec<serde_json::Value>>>, Arc<Mutex<Vec<String>>>);
+
+        let mock_episodes: Arc<Mutex<Vec<serde_json::Value>>> = Arc::new(Mutex::new(Vec::new()));
+        let shows_uris: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+        let app = Router::new()
+            .route(
+                "/emby/Items",
+                get(
+                    |State((eps, _)): State<MockDrilldownState>,
+                     Query(q): Query<HashMap<String, String>>| async move {
+                        if q.contains_key("ParentId") {
+                            let list = eps.lock().await.clone();
+                            return Json(serde_json::json!({ "Items": list }));
+                        }
+                        Json(serde_json::json!({ "Items": [] }))
+                    },
+                ),
+            )
+            .route(
+                "/emby/Shows/:series_id/Episodes",
+                get(
+                    |State((_, uris)): State<MockDrilldownState>, uri: Uri| async move {
+                        uris.lock().await.push(uri.path().to_string());
+                        Json(serde_json::json!({
+                            "Items": [{
+                                "Id": "ep-enc-1",
+                                "Type": "Episode",
+                                "ParentIndexNumber": 1,
+                                "IndexNumber": 1,
+                                "Path": "/mnt/anime/Show/Season 1/Show S01E01 1080p.WEB-DL.LoliHouse.strm"
+                            }]
+                        }))
+                    },
+                ),
+            )
+            .with_state((Arc::clone(&mock_episodes), Arc::clone(&shows_uris)));
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let dispatcher = IntegrationDispatcher::new().unwrap();
+        let srv = EmbyServerConfig {
+            id: "emby-season-hardening".into(),
+            name: "MockEmby".into(),
+            enabled: true,
+            host: format!("http://{}", addr),
+            public_host: String::new(),
+            api_key: "secret".into(),
+            time_delay: 1,
+            refresh_on_strm: true,
+            refresh_on_metadata: true,
+            refresh_on_wash: true,
+            sync_subtitles_via_strm_assistant: false,
+            path_mappings: vec![],
+        };
+        let opts = EmbyCoverFetchOptions {
+            poster_style: "none",
+            tmdb_api_key: "",
+            local_roots: &[],
+            moviepilot: None,
+            blocking_fs_semaphore: None,
+            local_cover_timeout: None,
+        };
+
+        // Grouped Season webhook with non-contiguous S01E01 and S01E05 must record [1, 5],
+        // format `S01 E01, E05`, and ignore E03's conflicting specs during drill-down.
+        *mock_episodes.lock().await = vec![
+            serde_json::json!({
+                "Id": "ep-1",
+                "Type": "Episode",
+                "ParentIndexNumber": 1,
+                "IndexNumber": 1,
+                "Path": "/mnt/anime/Show/Season 1/Show S01E01 1080p.WEB-DL.LoliHouse.strm"
+            }),
+            serde_json::json!({
+                "Id": "ep-3",
+                "Type": "Episode",
+                "ParentIndexNumber": 1,
+                "IndexNumber": 3,
+                "Path": "/mnt/anime/Show/Season 1/Show S01E03 2160p.BDRip.NC-Raws.strm"
+            }),
+            serde_json::json!({
+                "Id": "ep-5",
+                "Type": "Episode",
+                "ParentIndexNumber": 1,
+                "IndexNumber": 5,
+                "Path": "/mnt/anime/Show/Season 1/Show S01E05 1080p.WEB-DL.LoliHouse.strm"
+            }),
+        ];
+        let season_payload = serde_json::json!({
+            "Event": "library.new",
+            "Description": "S01E01 - First\nS01E05 - Fifth",
+            "Item": {
+                "Id": "season-100",
+                "SeriesId": "series-100",
+                "Type": "Season",
+                "SeriesName": "葬送的芙莉莲",
+                "IndexNumber": 1,
+                "Path": "/mnt/anime/Show 4K/Season 1"
+            }
+        });
+        let season_card = enrich_emby_media_card_with_options(
+            &dispatcher,
+            std::slice::from_ref(&srv),
+            &season_payload,
+            None,
+            None,
+            Some(&opts),
+            None,
+        )
+        .await;
+        assert_eq!(season_card.episode_numbers, vec![1, 5]);
+        assert_eq!(season_card.episode_label, "S01 E01, E05");
+        assert_eq!(season_card.resolution, "1080p");
+        assert_eq!(season_card.media_source, "WEB-DL");
+        assert_eq!(season_card.release_group, "LoliHouse");
+
+        // Series container whose folder name includes a resolution token still drills down.
+        let series_with_res_folder = serde_json::json!({
+            "Event": "library.new",
+            "Description": "S01E01 - First",
+            "Item": {
+                "Id": "series-res-folder",
+                "Type": "Series",
+                "Name": "Show",
+                "Path": "/mnt/anime/Show 4K"
+            }
+        });
+        let folder_card = enrich_emby_media_card_with_options(
+            &dispatcher,
+            std::slice::from_ref(&srv),
+            &series_with_res_folder,
+            None,
+            None,
+            Some(&opts),
+            None,
+        )
+        .await;
+        assert_eq!(folder_card.resolution, "1080p");
+        assert_eq!(folder_card.release_group, "LoliHouse");
+
+        // Season without SeriesId must NOT fall back to `/emby/Shows/{season_id}/Episodes`.
+        *mock_episodes.lock().await = Vec::new();
+        shows_uris.lock().await.clear();
+        let season_no_series_id = serde_json::json!({
+            "Event": "library.new",
+            "Description": "S01E01 - First",
+            "Item": {
+                "Id": "season-only-id",
+                "Type": "Season",
+                "Name": "Season 1",
+                "IndexNumber": 1,
+                "Path": "/mnt/anime/Show/Season 1"
+            }
+        });
+        let _ = enrich_emby_media_card_with_options(
+            &dispatcher,
+            std::slice::from_ref(&srv),
+            &season_no_series_id,
+            None,
+            None,
+            Some(&opts),
+            None,
+        )
+        .await;
+        assert!(
+            shows_uris.lock().await.is_empty(),
+            "Season item_id must never be sent to /emby/Shows/{{id}}/Episodes"
+        );
+
+        // Series fallback to `/emby/Shows/{id}/Episodes` must percent-encode series_lookup_id.
+        let series_special_id = serde_json::json!({
+            "Event": "library.new",
+            "Description": "S01E01 - First",
+            "Item": {
+                "Id": "series/a b#1",
+                "Type": "Series",
+                "Name": "Show",
+                "Path": "/mnt/anime/Show"
+            }
+        });
+        let encoded_card = enrich_emby_media_card_with_options(
+            &dispatcher,
+            std::slice::from_ref(&srv),
+            &series_special_id,
+            None,
+            None,
+            Some(&opts),
+            None,
+        )
+        .await;
+        let recorded_uris = shows_uris.lock().await.clone();
+        assert_eq!(
+            recorded_uris,
+            vec!["/emby/Shows/series%2Fa%20b%231/Episodes".to_string()]
+        );
+        assert_eq!(encoded_card.resolution, "1080p");
+        assert_eq!(encoded_card.release_group, "LoliHouse");
 
         server.abort();
     }
