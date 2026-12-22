@@ -1,0 +1,118 @@
+use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WeChatChannelConfig {
+    #[serde(default)]
+    pub enabled: bool,
+    #[serde(default = "default_wechat_mode")]
+    pub mode: String, // "app" | "webhook_bot"
+    #[serde(default)]
+    pub corpid: String,
+    #[serde(default)]
+    pub appsecret: String,
+    #[serde(default)]
+    pub agentid: String,
+    #[serde(default = "default_touser")]
+    pub touser: String,
+    #[serde(default = "default_wechat_proxy")]
+    pub proxy_url: String,
+    #[serde(default)]
+    pub bot_webhook_key: String,
+    #[serde(default = "crate::models::default_true")]
+    pub notify_realtime_strm: bool,
+    #[serde(default = "crate::models::default_true")]
+    pub notify_sync_task: bool,
+    #[serde(default = "crate::models::default_true")]
+    pub notify_circuit_breaker: bool,
+    #[serde(default = "crate::models::default_true")]
+    pub notify_emby_event: bool,
+    #[serde(default)]
+    pub filter_words: String,
+    #[serde(default = "default_wechat_msg_type")]
+    pub msg_type: String, // "auto" | "markdown" | "news" | "text"
+    #[serde(default)]
+    pub default_pic_url: String,
+    #[serde(default)]
+    pub default_link_url: String,
+}
+
+fn default_wechat_mode() -> String {
+    "app".to_string()
+}
+
+fn default_wechat_msg_type() -> String {
+    "auto".to_string()
+}
+
+fn default_touser() -> String {
+    "@all".to_string()
+}
+
+fn default_wechat_proxy() -> String {
+    "https://qyapi.weixin.qq.com".to_string()
+}
+
+impl Default for WeChatChannelConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            mode: "app".to_string(),
+            corpid: String::new(),
+            appsecret: String::new(),
+            agentid: String::new(),
+            touser: "@all".to_string(),
+            proxy_url: default_wechat_proxy(),
+            bot_webhook_key: String::new(),
+            notify_realtime_strm: true,
+            notify_sync_task: true,
+            notify_circuit_breaker: true,
+            notify_emby_event: true,
+            filter_words: String::new(),
+            msg_type: default_wechat_msg_type(),
+            default_pic_url: String::new(),
+            default_link_url: String::new(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CustomMessageNotifyConfig {
+    #[serde(default)]
+    pub enabled: bool,
+    #[serde(default = "default_custom_notify_name")]
+    pub name: String,
+    #[serde(default = "default_post_method")]
+    pub method: String,
+    #[serde(default)]
+    pub url: String,
+    #[serde(default)]
+    pub headers: HashMap<String, String>,
+    #[serde(default = "default_msg_template")]
+    pub body_template: String,
+}
+
+fn default_custom_notify_name() -> String {
+    "自定义推送 (Bark / 飞书 / Gotify)".to_string()
+}
+
+fn default_post_method() -> String {
+    "POST".to_string()
+}
+
+fn default_msg_template() -> String {
+    r#"{"title": "{{title}}", "content": "{{content}}"}"#.to_string()
+}
+
+impl Default for CustomMessageNotifyConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            name: default_custom_notify_name(),
+            method: "POST".to_string(),
+            url: String::new(),
+            headers: HashMap::new(),
+            body_template: default_msg_template(),
+        }
+    }
+}
