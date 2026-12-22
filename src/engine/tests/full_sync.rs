@@ -4939,11 +4939,10 @@ async fn test_full_sync_overlapping_mapping_roots_deduplicates_orphans_and_binds
     std::fs::write(&nested_only_meta, "<nested_only/>").unwrap();
 
     // Direct orphan scan check with parent listed before child root.
-    let expected_strms: std::collections::HashSet<PathBuf> =
-        [root_keep.clone(), nested_keep.clone()]
-            .into_iter()
-            .collect();
-    let expected_metas: std::collections::HashSet<PathBuf> = std::collections::HashSet::new();
+    let expected_strms: crate::path_utils::PathLookupSet = [root_keep.clone(), nested_keep.clone()]
+        .into_iter()
+        .collect();
+    let expected_metas = crate::path_utils::PathLookupSet::new();
     let meta_exts: std::collections::HashSet<String> = [".nfo".to_string()].into_iter().collect();
     let ctrl = crate::job_control::JobControl::new();
     let (scan_res, cancelled) = SyncCoordinator::scan_orphan_files_blocking(
