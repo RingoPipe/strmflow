@@ -172,6 +172,104 @@ fn tokenize_rust_without_comments_or_strings(src: &str) -> Vec<Token> {
     tokens
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CfgVal {
+    False,
+    True,
+    Unknown,
+}
+
+fn split_top_level_comma(tokens: &[Token]) -> Vec<&[Token]> {
+    let mut parts = Vec::new();
+    let mut depth = 0usize;
+    let mut start = 0usize;
+    for (idx, tok) in tokens.iter().enumerate() {
+        match tok {
+            Token::LParen | Token::LBracket | Token::LBrace => depth += 1,
+            Token::RParen | Token::RBracket | Token::RBrace => depth = depth.saturating_sub(1),
+            Token::Comma if depth == 0 => {
+                if start < idx {
+                    parts.push(&tokens[start..idx]);
+                }
+                start = idx + 1;
+            }
+            _ => {}
+        }
+    }
+    if start < tokens.len() {
+        parts.push(&tokens[start..]);
+    }
+    parts
+}
+
+/// Evaluates a `#[cfg(...)]` predicate assuming `test = false` and all other predicates are
+/// unknown. Returns `CfgVal::False` iff the item is guaranteed to be excluded in non-test builds.
+fn eval_cfg_without_test(tokens: &[Token]) -> CfgVal {
+    if tokens.is_empty() {
+        return CfgVal::Unknown;
+    }
+    if tokens.len() == 1 {
+        return if tokens[0] == Token::Ident("test".to_string()) {
+            CfgVal::False
+        } else {
+            CfgVal::Unknown
+        };
+    }
+    if let (Some(Token::Ident(op)), Some(Token::LParen), Some(Token::RParen)) =
+        (tokens.first(), tokens.get(1), tokens.last())
+    {
+        let inner = &tokens[2..tokens.len() - 1];
+        match op.as_str() {
+            "not" => match eval_cfg_without_test(inner) {
+                CfgVal::False => CfgVal::True,
+                CfgVal::True => CfgVal::False,
+                CfgVal::Unknown => CfgVal::Unknown,
+            },
+            "all" => {
+                let parts = split_top_level_comma(inner);
+                if parts.is_empty() {
+                    return CfgVal::True;
+                }
+                let mut all_true = true;
+                for part in parts {
+                    match eval_cfg_without_test(part) {
+                        CfgVal::False => return CfgVal::False,
+                        CfgVal::True => {}
+                        CfgVal::Unknown => all_true = false,
+                    }
+                }
+                if all_true {
+                    CfgVal::True
+                } else {
+                    CfgVal::Unknown
+                }
+            }
+            "any" => {
+                let parts = split_top_level_comma(inner);
+                if parts.is_empty() {
+                    return CfgVal::False;
+                }
+                let mut all_false = true;
+                for part in parts {
+                    match eval_cfg_without_test(part) {
+                        CfgVal::True => return CfgVal::True,
+                        CfgVal::False => {}
+                        CfgVal::Unknown => all_false = false,
+                    }
+                }
+                if all_false {
+                    CfgVal::False
+                } else {
+                    CfgVal::Unknown
+                }
+            }
+            _ => CfgVal::Unknown,
+        }
+    } else {
+        CfgVal::Unknown
+    }
+}
+
 fn is_cfg_test_attribute(tokens: &[Token], hash_idx: usize) -> Option<usize> {
     if tokens.get(hash_idx) != Some(&Token::Hash)
         || tokens.get(hash_idx + 1) != Some(&Token::LBracket)
@@ -192,12 +290,13 @@ fn is_cfg_test_attribute(tokens: &[Token], hash_idx: usize) -> Option<usize> {
         return None;
     }
     let attr_slice = &tokens[hash_idx + 2..j - 1];
-    // Match `#[cfg(test)]` (not `#[cfg(not(test))]`)
-    let is_cfg_test = attr_slice.len() == 4
-        && attr_slice[0] == Token::Ident("cfg".to_string())
-        && attr_slice[1] == Token::LParen
-        && attr_slice[2] == Token::Ident("test".to_string())
-        && attr_slice[3] == Token::RParen;
+    // Match `#[cfg(test)]` and composite test-only predicates such as `#[cfg(all(test, unix))]`,
+    // while keeping `#[cfg(not(test))]` and `#[cfg(any(test, unix))]` treated as production.
+    let is_cfg_test = attr_slice.len() >= 4
+        && attr_slice.first() == Some(&Token::Ident("cfg".to_string()))
+        && attr_slice.get(1) == Some(&Token::LParen)
+        && attr_slice.last() == Some(&Token::RParen)
+        && eval_cfg_without_test(&attr_slice[2..attr_slice.len() - 1]) == CfgVal::False;
     if is_cfg_test {
         Some(j)
     } else {
@@ -336,7 +435,12 @@ fn is_test_source_file(rel_path: &Path) -> bool {
         }
     }
     if let Some(file_name) = rel_path.file_name().and_then(|n| n.to_str()) {
-        if file_name == "tests.rs" || file_name.ends_with("_tests.rs") {
+        if file_name == "tests.rs"
+            || file_name == "test_support.rs"
+            || file_name == "test_helpers.rs"
+            || file_name.ends_with("_tests.rs")
+            || (file_name.starts_with("tests_") && file_name.ends_with(".rs"))
+        {
             return true;
         }
     }
@@ -393,28 +497,98 @@ fn build_module_graph(src_dir: &Path) -> BTreeMap<String, BTreeSet<String>> {
     graph
 }
 
-fn find_mutual_cycles(graph: &BTreeMap<String, BTreeSet<String>>) -> Vec<(String, String)> {
-    let mut cycles = Vec::new();
-    for (a, a_deps) in graph {
-        for b in a_deps {
-            if a < b && graph.get(b).is_some_and(|b_deps| b_deps.contains(a)) {
-                cycles.push((a.clone(), b.clone()));
+fn find_dependency_cycles(graph: &BTreeMap<String, BTreeSet<String>>) -> Vec<Vec<String>> {
+    struct TarjanState<'a> {
+        graph: &'a BTreeMap<String, BTreeSet<String>>,
+        index: usize,
+        indices: BTreeMap<&'a str, usize>,
+        lowlink: BTreeMap<&'a str, usize>,
+        on_stack: BTreeSet<&'a str>,
+        stack: Vec<&'a str>,
+        cycles: Vec<Vec<String>>,
+    }
+
+    impl<'a> TarjanState<'a> {
+        fn strongconnect(&mut self, v: &'a str) {
+            self.indices.insert(v, self.index);
+            self.lowlink.insert(v, self.index);
+            self.index += 1;
+            self.stack.push(v);
+            self.on_stack.insert(v);
+
+            if let Some(neighbors) = self.graph.get(v) {
+                for w in neighbors {
+                    let w_str = w.as_str();
+                    if !self.indices.contains_key(w_str) {
+                        self.strongconnect(w_str);
+                        let low_w = self.lowlink[w_str];
+                        let low_v = self.lowlink[v];
+                        self.lowlink.insert(v, low_v.min(low_w));
+                    } else if self.on_stack.contains(w_str) {
+                        let idx_w = self.indices[w_str];
+                        let low_v = self.lowlink[v];
+                        self.lowlink.insert(v, low_v.min(idx_w));
+                    }
+                }
+            }
+
+            if self.lowlink[v] == self.indices[v] {
+                let mut component = Vec::new();
+                while let Some(w) = self.stack.pop() {
+                    self.on_stack.remove(w);
+                    component.push(w.to_string());
+                    if w == v {
+                        break;
+                    }
+                }
+                let is_self_loop =
+                    component.len() == 1 && self.graph.get(v).is_some_and(|deps| deps.contains(v));
+                if component.len() > 1 || is_self_loop {
+                    component.sort();
+                    self.cycles.push(component);
+                }
             }
         }
     }
-    cycles
+
+    let mut nodes: BTreeSet<&str> = BTreeSet::new();
+    for (k, deps) in graph {
+        nodes.insert(k.as_str());
+        for d in deps {
+            nodes.insert(d.as_str());
+        }
+    }
+
+    let mut state = TarjanState {
+        graph,
+        index: 0,
+        indices: BTreeMap::new(),
+        lowlink: BTreeMap::new(),
+        on_stack: BTreeSet::new(),
+        stack: Vec::new(),
+        cycles: Vec::new(),
+    };
+
+    for node in nodes {
+        if !state.indices.contains_key(node) {
+            state.strongconnect(node);
+        }
+    }
+
+    state.cycles.sort();
+    state.cycles
 }
 
 #[test]
-fn test_no_mutual_top_level_module_cycles() {
+fn test_no_top_level_module_cycles() {
     let src_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
     let graph = build_module_graph(&src_dir);
-    let mutual_cycles = find_mutual_cycles(&graph);
+    let cycles = find_dependency_cycles(&graph);
 
     assert!(
-        mutual_cycles.is_empty(),
-        "found mutual dependency cycles between top-level non-test modules: {:?}",
-        mutual_cycles
+        cycles.is_empty(),
+        "found dependency cycles between top-level non-test modules: {:?}",
+        cycles
     );
 
     // Verify all previously cyclic edges remain broken
@@ -463,7 +637,7 @@ fn test_no_mutual_top_level_module_cycles() {
 
 #[test]
 fn test_cycle_detector_catches_synthetic_mutual_cycle_and_ignores_tests_and_comments() {
-    let known: BTreeSet<String> = ["alpha", "beta", "gamma"]
+    let known: BTreeSet<String> = ["alpha", "beta", "gamma", "delta"]
         .into_iter()
         .map(String::from)
         .collect();
@@ -477,6 +651,21 @@ fn test_cycle_detector_catches_synthetic_mutual_cycle_and_ignores_tests_and_comm
         mod tests {
             use crate::gamma::only_in_tests;
         }
+
+        #[cfg(all(test, unix))]
+        mod unix_tests {
+            use crate::gamma::only_in_unix_tests;
+        }
+
+        #[cfg(all(windows, test))]
+        fn windows_test_helper() {
+            let _ = crate::gamma::only_in_windows_tests();
+        }
+
+        #[cfg(not(test))]
+        fn prod_only() {
+            let _ = crate::delta::prod_call();
+        }
     "#;
     let beta_src = r#"
         use crate::{alpha::run, self};
@@ -486,6 +675,7 @@ fn test_cycle_detector_catches_synthetic_mutual_cycle_and_ignores_tests_and_comm
             let _ = crate::alpha::value();
         }
     "#;
+    let delta_src = "";
 
     let mut graph = BTreeMap::new();
     graph.insert(
@@ -500,13 +690,93 @@ fn test_cycle_detector_catches_synthetic_mutual_cycle_and_ignores_tests_and_comm
         "gamma".to_string(),
         extract_crate_deps_from_source(gamma_src, &known),
     );
+    graph.insert(
+        "delta".to_string(),
+        extract_crate_deps_from_source(delta_src, &known),
+    );
 
     assert!(
         !graph["alpha"].contains("gamma"),
-        "comments, string literals, and #[cfg(test)] blocks must be ignored"
+        "comments, string literals, and #[cfg(test)] / #[cfg(all(test, ...))] blocks must be ignored"
+    );
+    assert!(
+        graph["alpha"].contains("delta"),
+        "#[cfg(not(test))] blocks must still be treated as production code"
     );
     assert_eq!(
-        find_mutual_cycles(&graph),
-        vec![("alpha".to_string(), "beta".to_string())]
+        find_dependency_cycles(&graph),
+        vec![vec!["alpha".to_string(), "beta".to_string()]]
     );
+}
+
+#[test]
+fn test_cycle_detector_catches_synthetic_three_node_cycle() {
+    let known: BTreeSet<String> = ["alpha", "beta", "gamma", "leaf"]
+        .into_iter()
+        .map(String::from)
+        .collect();
+
+    let alpha_src = "use crate::beta::step_b; use crate::leaf::util;";
+    let beta_src = "use crate::gamma::step_c;";
+    let gamma_src = "use crate::alpha::step_a;";
+    let leaf_src = "";
+
+    let mut graph = BTreeMap::new();
+    graph.insert(
+        "alpha".to_string(),
+        extract_crate_deps_from_source(alpha_src, &known),
+    );
+    graph.insert(
+        "beta".to_string(),
+        extract_crate_deps_from_source(beta_src, &known),
+    );
+    graph.insert(
+        "gamma".to_string(),
+        extract_crate_deps_from_source(gamma_src, &known),
+    );
+    graph.insert(
+        "leaf".to_string(),
+        extract_crate_deps_from_source(leaf_src, &known),
+    );
+
+    assert_eq!(
+        find_dependency_cycles(&graph),
+        vec![vec![
+            "alpha".to_string(),
+            "beta".to_string(),
+            "gamma".to_string()
+        ]]
+    );
+}
+
+#[test]
+fn test_is_test_source_file_excludes_test_helpers_and_keeps_production() {
+    for test_file in [
+        "api/test_support.rs",
+        "db/test_helpers.rs",
+        "workflow/nodes/tests_drive.rs",
+        "workflow/nodes/tests_integrations.rs",
+        "filemanager/security/tests.rs",
+        "unit_tests/module_cycles.rs",
+        "engine/foo_tests.rs",
+    ] {
+        assert!(
+            is_test_source_file(Path::new(test_file)),
+            "expected '{}' to be excluded as a test-only source file",
+            test_file
+        );
+    }
+
+    for prod_file in [
+        "api/mod.rs",
+        "db/mod.rs",
+        "workflow/nodes/mod.rs",
+        "path_confinement/policy.rs",
+    ] {
+        assert!(
+            !is_test_source_file(Path::new(prod_file)),
+            "expected '{}' to be scanned as a production source file",
+            prod_file
+        );
+    }
 }

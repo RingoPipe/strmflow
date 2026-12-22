@@ -120,7 +120,10 @@ pub fn resolve_allowed_existing_path_with_roots_for_data_dir(
     if is_in_data_dir_path(data_dir, &canon) {
         bail!("{}禁止访问应用数据目录 '{}'", ACCESS_DENIED_PREFIX, trimmed);
     }
-    if !allowed_roots.iter().any(|root| canon.starts_with(root)) {
+    if !allowed_roots
+        .iter()
+        .any(|root| path_eq_or_starts_with(&canon, root))
+    {
         bail!(
             "{}路径 '{}' 不在允许的本地根目录范围内",
             ACCESS_DENIED_PREFIX,
@@ -138,7 +141,10 @@ pub fn resolve_allowed_existing_strict_descendant_with_roots_for_data_dir(
     let trimmed = raw_path.trim();
     let canon =
         resolve_allowed_existing_path_with_roots_for_data_dir(data_dir, trimmed, allowed_roots)?;
-    if allowed_roots.iter().any(|root| root.starts_with(&canon)) {
+    if allowed_roots
+        .iter()
+        .any(|root| path_eq_or_starts_with(root, &canon))
+    {
         bail!(
             "{}禁止删除、重命名或移动已配置的本地根目录或其祖先目录 '{}'",
             ACCESS_DENIED_PREFIX,
@@ -202,7 +208,7 @@ pub fn resolve_allowed_existing_mutation_path_with_roots_for_data_dir(
             let entry_path = canon_parent.join(fname);
             if allowed_roots
                 .iter()
-                .any(|root| root.starts_with(&entry_path))
+                .any(|root| path_eq_or_starts_with(root, &entry_path))
             {
                 bail!(
                     "{}禁止删除、重命名或移动已配置的本地根目录或其祖先目录 '{}'",

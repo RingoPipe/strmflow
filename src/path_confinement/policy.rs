@@ -3,7 +3,7 @@ use super::guard::{
     is_in_data_dir_path, is_protected_system_path, is_protected_system_path_lexical,
     overlaps_data_dir_path, path_to_display_slash, strip_trailing_separators, ACCESS_DENIED_PREFIX,
 };
-use crate::path_utils::to_windows_io_path;
+use crate::path_utils::{path_eq, path_eq_or_starts_with, to_windows_io_path};
 use anyhow::{anyhow, bail, Result};
 use std::ffi::OsString;
 use std::path::{Component, Path, PathBuf};
@@ -80,13 +80,13 @@ pub fn resolve_operator_allowed_local_bases_for_policy(
         let Ok(canon) = canonicalize_clean(Path::new(trimmed)) else {
             continue;
         };
-        if !canon.is_dir() {
+        if !to_windows_io_path(&canon).is_dir() {
             continue;
         }
         if is_protected_system_path(&canon) || overlaps_data_dir_path(data_dir, &canon) {
             continue;
         }
-        if !bases.contains(&canon) {
+        if !bases.iter().any(|b| path_eq(b, &canon)) {
             bases.push(canon);
         }
     }
@@ -158,7 +158,7 @@ pub(super) fn resolve_nonexistent_path_from_ancestor_inner(
             trimmed
         )
     })?;
-    if require_ancestor_dir && !canon_ancestor.is_dir() {
+    if require_ancestor_dir && !to_windows_io_path(&canon_ancestor).is_dir() {
         bail!(
             "父路径 '{}' 不是目录",
             path_to_display_slash(&canon_ancestor)
@@ -219,11 +219,13 @@ fn validate_local_root_with_policy_inner(
                 trimmed
             );
         }
-        let allowed_by_extra = extra_allowed_exact.is_some_and(|extra| canon == extra);
+        let allowed_by_extra = extra_allowed_exact.is_some_and(|extra| path_eq(&canon, extra));
         if operator_restricted
             && !allowed_by_extra
             && (operator_bases.is_empty()
-                || !operator_bases.iter().any(|base| canon.starts_with(base)))
+                || !operator_bases
+                    .iter()
+                    .any(|base| path_eq_or_starts_with(&canon, base)))
         {
             bail!(
                 "{}目录 '{}' 不在允许的本地根目录白名单 (STRMFLOW_ALLOWED_LOCAL_ROOTS) 范围内",
@@ -256,13 +258,14 @@ fn validate_local_root_with_policy_inner(
             trimmed
         );
     }
-    let allowed_by_extra = extra_allowed_exact.is_some_and(|extra| resolved == extra);
+    let allowed_by_extra = extra_allowed_exact.is_some_and(|extra| path_eq(&resolved, extra));
     if operator_restricted
         && !allowed_by_extra
         && (operator_bases.is_empty()
-            || !operator_bases
-                .iter()
-                .any(|base| canon_ancestor.starts_with(base) && resolved.starts_with(base)))
+            || !operator_bases.iter().any(|base| {
+                path_eq_or_starts_with(&canon_ancestor, base)
+                    && path_eq_or_starts_with(&resolved, base)
+            }))
     {
         bail!(
             "{}目录 '{}' 不在允许的本地根目录白名单 (STRMFLOW_ALLOWED_LOCAL_ROOTS) 范围内",
@@ -390,7 +393,9 @@ pub fn validate_mount_sign_file_with_policy(
         }
         if operator_restricted
             && (operator_bases.is_empty()
-                || !operator_bases.iter().any(|base| canon.starts_with(base)))
+                || !operator_bases
+                    .iter()
+                    .any(|base| path_eq_or_starts_with(&canon, base)))
         {
             bail!(
                 "{}标志文件路径 '{}' 不在允许的本地根目录白名单 (STRMFLOW_ALLOWED_LOCAL_ROOTS) 范围内",
@@ -420,9 +425,10 @@ pub fn validate_mount_sign_file_with_policy(
     }
     if operator_restricted
         && (operator_bases.is_empty()
-            || !operator_bases
-                .iter()
-                .any(|base| canon_ancestor.starts_with(base) && resolved.starts_with(base)))
+            || !operator_bases.iter().any(|base| {
+                path_eq_or_starts_with(&canon_ancestor, base)
+                    && path_eq_or_starts_with(&resolved, base)
+            }))
     {
         bail!(
             "{}标志文件路径 '{}' 不在允许的本地根目录白名单 (STRMFLOW_ALLOWED_LOCAL_ROOTS) 范围内",

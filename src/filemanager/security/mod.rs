@@ -66,7 +66,6 @@ pub fn validate_log_dir(coord: &SyncCoordinator, raw_path: &str) -> Result<PathB
     validate_log_dir_with_policy(&policy, raw_path, default_log_dir.as_deref())
 }
 
-#[allow(dead_code)]
 pub fn validate_mount_sign_file(coord: &SyncCoordinator, raw_path: &str) -> Result<PathBuf> {
     let policy = MountSignFilePolicy::from_coordinator(coord);
     validate_mount_sign_file_with_policy(&policy, raw_path)
