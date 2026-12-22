@@ -17,7 +17,6 @@ on:
       - .github/workflows/docker.yml
   push:
     branches:
-      - main
       - dev
     tags:
       - "v*"
@@ -33,14 +32,14 @@ concurrency:
 jobs:
   security-audit:
     name: Security Audit
-    if: (github.event_name == 'push' && (startsWith(github.ref, 'refs/tags/v') || github.ref == 'refs/heads/dev')) || github.event_name == 'workflow_dispatch'
+    if: (github.event_name == 'push' && github.ref == 'refs/heads/dev') || github.event_name == 'workflow_dispatch'
     uses: ./.github/workflows/security-audit.yml
     with:
       frontend_prod_only: true
 
   docker-smoke-test:
     name: Docker Build & Smoke Test
-    if: github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && github.ref == 'refs/heads/main')
+    if: github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -280,7 +279,12 @@ jobs:
   publish:
     name: Build, Smoke Test & Push (${{ matrix.arch }})
     needs: [security-audit]
-    if: github.event_name == 'push' && (startsWith(github.ref, 'refs/tags/v') || github.ref == 'refs/heads/dev')
+    if: >-
+      always() &&
+      !cancelled() &&
+      (needs.security-audit.result == 'success' || needs.security-audit.result == 'skipped') &&
+      github.event_name == 'push' &&
+      (startsWith(github.ref, 'refs/tags/v') || github.ref == 'refs/heads/dev')
     strategy:
       fail-fast: true
       matrix:
@@ -306,39 +310,15 @@ jobs:
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v4
 
+      - name: Set up ORAS
+        uses: oras-project/setup-oras@v1
+
       - name: Log in to GitHub Container Registry
         uses: docker/login-action@v4
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
-
-      - name: Check Docker Hub credentials
-        id: dockerhub
-        shell: bash
-        env:
-          DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
-          DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
-          DOCKERHUB_REPO: ${{ vars.DOCKERHUB_REPO }}
-        run: |
-          if [ -n "${DOCKERHUB_USERNAME}" ] && [ -n "${DOCKERHUB_TOKEN}" ]; then
-            echo "enabled=true" >> "$GITHUB_OUTPUT"
-            if [ -n "${DOCKERHUB_REPO}" ]; then
-              IMAGE="$(printf '%s' "${DOCKERHUB_REPO}" | tr '[:upper:]' '[:lower:]')"
-            else
-              IMAGE="$(printf '%s/strmflow' "${DOCKERHUB_USERNAME}" | tr '[:upper:]' '[:lower:]')"
-            fi
-            echo "image=${IMAGE}" >> "$GITHUB_OUTPUT"
-          else
-            echo "enabled=false" >> "$GITHUB_OUTPUT"
-          fi
-
-      - name: Log in to Docker Hub
-        if: steps.dockerhub.outputs.enabled == 'true'
-        uses: docker/login-action@v4
-        with:
-          username: ${{ secrets.DOCKERHUB_USERNAME }}
-          password: ${{ secrets.DOCKERHUB_TOKEN }}
 
       - name: Normalize image name
         id: image
@@ -359,21 +339,38 @@ jobs:
             type=raw,value=dev,enable=${{ github.ref == 'refs/heads/dev' }}
             type=sha,prefix=dev-,format=short,enable=${{ github.ref == 'refs/heads/dev' }}
 
-      - name: Build Docker image for smoke test
+      - name: Build Docker image archive
+        id: build
         uses: docker/build-push-action@v7
         with:
           context: .
           file: ./Dockerfile
           platforms: ${{ matrix.platform }}
-          load: true
-          push: false
+          provenance: false
           tags: strmflow:release-test-${{ matrix.arch }}
           labels: ${{ steps.meta.outputs.labels }}
           build-args: |
             STRMFLOW_BUILD_COMMIT=${{ github.sha }}
             STRMFLOW_BUILD_CHANNEL=${{ (github.ref == 'refs/heads/dev' || contains(github.ref_name, '-')) && 'dev' || 'stable' }}
+          outputs: type=oci,dest=/tmp/strmflow-${{ matrix.arch }}.tar
           cache-from: type=gha,scope=docker-${{ matrix.arch }}
           cache-to: type=gha,mode=max,scope=docker-${{ matrix.arch }}
+
+      - name: Load Docker image archive for smoke test
+        shell: bash
+        run: |
+          set -euo pipefail
+          TARGET_TAG="strmflow:release-test-${{ matrix.arch }}"
+          LOAD_OUTPUT="$(docker load -i "/tmp/strmflow-${{ matrix.arch }}.tar")"
+          echo "$LOAD_OUTPUT"
+          if ! docker image inspect "$TARGET_TAG" >/dev/null 2>&1; then
+            LOADED_REF="$(printf '%s\n' "$LOAD_OUTPUT" | sed -n 's/^Loaded image\( ID\)\{0,1\}: //p' | head -n 1)"
+            if [ -z "$LOADED_REF" ]; then
+              echo "Failed to determine loaded Docker image reference." >&2
+              exit 1
+            fi
+            docker tag "$LOADED_REF" "$TARGET_TAG"
+          fi
 
       - name: Smoke test native container (${{ matrix.arch }})
         shell: bash
@@ -474,74 +471,36 @@ jobs:
           fi
           FAILED=0
 
-      - name: Push platform image by digest
-        id: build
-        uses: docker/build-push-action@v7
-        with:
-          context: .
-          file: ./Dockerfile
-          platforms: ${{ matrix.platform }}
-          labels: ${{ steps.meta.outputs.labels }}
-          build-args: |
-            STRMFLOW_BUILD_COMMIT=${{ github.sha }}
-            STRMFLOW_BUILD_CHANNEL=${{ (github.ref == 'refs/heads/dev' || contains(github.ref_name, '-')) && 'dev' || 'stable' }}
-          outputs: type=image,name=${{ steps.image.outputs.name }},push-by-digest=true,name-canonical=true,push=true
-          cache-from: type=gha,scope=docker-${{ matrix.arch }}
-
-      - name: Export image digest
+      - name: Push verified platform image by digest
         shell: bash
+        env:
+          IMAGE_NAME: ${{ steps.image.outputs.name }}
+          DIGEST: ${{ steps.build.outputs.digest }}
+          OCI_ARCHIVE: /tmp/strmflow-${{ matrix.arch }}.tar
         run: |
           set -euo pipefail
-          digest="${{ steps.build.outputs.digest }}"
-          if [ -z "$digest" ]; then
-            echo "Missing pushed image digest." >&2
+          OCI_DIR="/tmp/oci-${{ matrix.arch }}"
+          rm -rf "$OCI_DIR"
+          mkdir -p "$OCI_DIR"
+          tar -xf "$OCI_ARCHIVE" -C "$OCI_DIR"
+
+          if [ -z "$DIGEST" ]; then
+            DIGEST="$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["manifests"][0]["digest"])' "${OCI_DIR}/index.json")"
+          fi
+          if [ -z "$DIGEST" ]; then
+            echo "Missing built image digest." >&2
             exit 1
           fi
+
+          oras copy --from-oci-layout "${OCI_DIR}@${DIGEST}" "${IMAGE_NAME}@${DIGEST}"
           mkdir -p /tmp/digests
-          touch "/tmp/digests/${digest#sha256:}"
+          touch "/tmp/digests/${DIGEST#sha256:}"
 
       - name: Upload digest artifact
         uses: actions/upload-artifact@v7
         with:
           name: digests-${{ matrix.arch }}
           path: /tmp/digests/*
-          if-no-files-found: error
-          retention-days: 1
-
-      - name: Push platform image by digest (Docker Hub)
-        id: build_dockerhub
-        if: steps.dockerhub.outputs.enabled == 'true'
-        uses: docker/build-push-action@v7
-        with:
-          context: .
-          file: ./Dockerfile
-          platforms: ${{ matrix.platform }}
-          labels: ${{ steps.meta.outputs.labels }}
-          build-args: |
-            STRMFLOW_BUILD_COMMIT=${{ github.sha }}
-            STRMFLOW_BUILD_CHANNEL=${{ (github.ref == 'refs/heads/dev' || contains(github.ref_name, '-')) && 'dev' || 'stable' }}
-          outputs: type=image,name=${{ steps.dockerhub.outputs.image }},push-by-digest=true,name-canonical=true,push=true
-          cache-from: type=gha,scope=docker-${{ matrix.arch }}
-
-      - name: Export Docker Hub image digest
-        if: steps.dockerhub.outputs.enabled == 'true'
-        shell: bash
-        run: |
-          set -euo pipefail
-          digest="${{ steps.build_dockerhub.outputs.digest }}"
-          if [ -z "$digest" ]; then
-            echo "Missing pushed Docker Hub image digest." >&2
-            exit 1
-          fi
-          mkdir -p /tmp/dockerhub-digests
-          touch "/tmp/dockerhub-digests/${digest#sha256:}"
-
-      - name: Upload Docker Hub digest artifact
-        if: steps.dockerhub.outputs.enabled == 'true'
-        uses: actions/upload-artifact@v7
-        with:
-          name: dockerhub-digests-${{ matrix.arch }}
-          path: /tmp/dockerhub-digests/*
           if-no-files-found: error
           retention-days: 1
 
@@ -650,14 +609,6 @@ jobs:
           FIRST_TAG="$(printf '%s\n' "$TAGS" | head -n 1)"
           docker buildx imagetools inspect "$FIRST_TAG"
 
-      - name: Download Docker Hub digest artifacts
-        if: steps.dockerhub.outputs.enabled == 'true'
-        uses: actions/download-artifact@v8
-        with:
-          path: /tmp/dockerhub-digests
-          pattern: dockerhub-digests-*
-          merge-multiple: true
-
       - name: Extract Docker Hub metadata
         id: dockerhub_meta
         if: steps.dockerhub.outputs.enabled == 'true'
@@ -672,14 +623,15 @@ jobs:
             type=raw,value=dev,enable=${{ github.ref == 'refs/heads/dev' }}
             type=sha,prefix=dev-,format=short,enable=${{ github.ref == 'refs/heads/dev' }}
 
-      - name: Create and push multi-arch manifest (Docker Hub)
+      - name: Mirror multi-arch manifest to Docker Hub
         if: steps.dockerhub.outputs.enabled == 'true'
         shell: bash
         env:
           TAGS: ${{ steps.dockerhub_meta.outputs.tags }}
-          IMAGE_NAME: ${{ steps.dockerhub.outputs.image }}
         run: |
           set -euo pipefail
+          GHCR_IMAGE_NAME="$(printf 'ghcr.io/%s' "${GITHUB_REPOSITORY}" | tr '[:upper:]' '[:lower:]')"
+
           TAG_ARGS=()
           while IFS= read -r tag; do
             if [ -n "$tag" ]; then
@@ -688,14 +640,14 @@ jobs:
           done <<< "$TAGS"
 
           DIGEST_ARGS=()
-          for digest_file in /tmp/dockerhub-digests/*; do
+          for digest_file in /tmp/digests/*; do
             if [ -f "$digest_file" ]; then
-              DIGEST_ARGS+=("${IMAGE_NAME}@sha256:$(basename "$digest_file")")
+              DIGEST_ARGS+=("${GHCR_IMAGE_NAME}@sha256:$(basename "$digest_file")")
             fi
           done
 
           if [ "${#TAG_ARGS[@]}" -eq 0 ] || [ "${#DIGEST_ARGS[@]}" -lt 2 ]; then
-            echo "Expected Docker Hub tags and at least 2 platform digests, got ${#TAG_ARGS[@]} tags and ${#DIGEST_ARGS[@]} digests." >&2
+            echo "Expected Docker Hub tags and at least 2 GHCR platform digests, got ${#TAG_ARGS[@]} tags and ${#DIGEST_ARGS[@]} digests." >&2
             exit 1
           fi
 

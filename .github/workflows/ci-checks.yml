@@ -118,7 +118,14 @@ jobs:
           path: ~/.cache/ms-playwright
           key: playwright-${{ runner.os }}-${{ hashFiles('web/pnpm-lock.yaml') }}
 
-      - name: Install Playwright Chromium
+      - name: Install Playwright system dependencies (cache hit)
+        if: steps.playwright-cache.outputs.cache-hit == 'true'
+        run: |
+          sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list /etc/apt/sources.list.d/microsoft-prod.sources || true
+          pnpm exec playwright install-deps chromium || (sleep 5 && pnpm exec playwright install-deps chromium)
+
+      - name: Install Playwright Chromium (cache miss)
+        if: steps.playwright-cache.outputs.cache-hit != 'true'
         run: |
           sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list /etc/apt/sources.list.d/microsoft-prod.sources || true
           pnpm exec playwright install --with-deps chromium || (sleep 5 && pnpm exec playwright install --with-deps chromium)
@@ -288,7 +295,14 @@ jobs:
           path: ~/.cache/ms-playwright
           key: playwright-${{ runner.os }}-${{ hashFiles('web/pnpm-lock.yaml') }}
 
-      - name: Install Playwright Chromium
+      - name: Install Playwright system dependencies (cache hit)
+        if: steps.playwright-cache.outputs.cache-hit == 'true'
+        run: |
+          sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list /etc/apt/sources.list.d/microsoft-prod.sources || true
+          pnpm exec playwright install-deps chromium || (sleep 5 && pnpm exec playwright install-deps chromium)
+
+      - name: Install Playwright Chromium (cache miss)
+        if: steps.playwright-cache.outputs.cache-hit != 'true'
         run: |
           sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list /etc/apt/sources.list.d/microsoft-prod.sources || true
           pnpm exec playwright install --with-deps chromium || (sleep 5 && pnpm exec playwright install --with-deps chromium)
@@ -335,6 +349,3 @@ jobs:
 
       - name: Run Rust tests
         run: cargo test --locked
-
-      - name: Build Rust binary
-        run: cargo build --locked

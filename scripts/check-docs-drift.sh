@@ -299,10 +299,10 @@ else
   fail ".github/workflows/docker.yml must guard type=semver,pattern={{major}}.{{minor}} with enable=\${{ !contains(github.ref_name, '-') }} in all docker/metadata-action@v6 steps (found $GUARDED_MINOR/$METADATA_STEPS, expected >=3)"
 fi
 
-if [ "$CHANNEL_ARGS" -ge 3 ] && [ "$GUARDED_CHANNEL" -eq "$CHANNEL_ARGS" ]; then
+if [ "$CHANNEL_ARGS" -ge 1 ] && [ "$GUARDED_CHANNEL" -eq "$CHANNEL_ARGS" ]; then
   pass ".github/workflows/docker.yml maps hyphenated pre-release tags to STRMFLOW_BUILD_CHANNEL=dev in all $CHANNEL_ARGS build-args"
 else
-  fail ".github/workflows/docker.yml must set STRMFLOW_BUILD_CHANNEL to dev for hyphenated pre-release tags in all build-args (found $GUARDED_CHANNEL/$CHANNEL_ARGS, expected >=3)"
+  fail ".github/workflows/docker.yml must set STRMFLOW_BUILD_CHANNEL to dev for hyphenated pre-release tags in all build-args (found $GUARDED_CHANNEL/$CHANNEL_ARGS, expected >=1)"
 fi
 
 if [ "$FAILURES" -gt 0 ]; then
