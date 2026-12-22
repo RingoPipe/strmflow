@@ -550,7 +550,7 @@ async fn test_resumable_truncated_completion_json_exhaustion_classifies_transien
         .expect_err("persistent truncated chunk completion JSON should fail after retries");
     let chunk_msg = format!("{:#}", chunk_err);
     assert!(
-        chunk_msg.contains("truncated completion JSON (unexpected EOF)"),
+        chunk_msg.contains("完成响应 JSON 被截断（意外到达末尾）"),
         "unexpected chunk error: {}",
         chunk_msg
     );
@@ -578,7 +578,7 @@ async fn test_resumable_truncated_completion_json_exhaustion_classifies_transien
         .expect_err("persistent truncated empty-file completion JSON should fail after retries");
     let empty_msg = format!("{:#}", empty_err);
     assert!(
-        empty_msg.contains("truncated completion JSON (unexpected EOF)"),
+        empty_msg.contains("完成响应 JSON 被截断（意外到达末尾）"),
         "unexpected empty-file error: {}",
         empty_msg
     );

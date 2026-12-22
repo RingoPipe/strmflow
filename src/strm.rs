@@ -356,10 +356,10 @@ fn resolve_with_existing_ancestor(path: &Path) -> Result<PathBuf> {
 
 fn sanitize_rel_for_windows(raw: &str) -> Result<String> {
     if raw.contains('\0') {
-        bail!("relative path contains NUL byte");
+        bail!("相对路径包含空字符 (NUL)");
     }
     if raw.starts_with('/') || raw.starts_with('\\') {
-        bail!("relative path must not be absolute: '{}'", raw);
+        bail!("相对路径不能为绝对路径：'{}'", raw);
     }
     let normalized: Cow<'_, str> = if raw.contains('\\') {
         Cow::Owned(raw.replace('\\', "/"))
@@ -369,7 +369,7 @@ fn sanitize_rel_for_windows(raw: &str) -> Result<String> {
     let mut out = String::with_capacity(normalized.len());
     for seg in normalized.split('/').filter(|s| !s.is_empty()) {
         if seg == "." || seg == ".." {
-            bail!("relative path contains unsafe segment '{}': '{}'", seg, raw);
+            bail!("相对路径包含不安全片段 '{}'：'{}'", seg, raw);
         }
         if !out.is_empty() {
             out.push('/');
@@ -377,26 +377,26 @@ fn sanitize_rel_for_windows(raw: &str) -> Result<String> {
         out.push_str(&crate::path_utils::sanitize_windows_local_segment(seg));
     }
     if out.is_empty() {
-        bail!("relative path is empty");
+        bail!("相对路径不能为空");
     }
     Ok(out)
 }
 
 fn validate_and_split_rel<'a>(raw: &'a str, normalized: &'a str) -> Result<Vec<&'a str>> {
     if raw.contains('\0') {
-        bail!("relative path contains NUL byte");
+        bail!("相对路径包含空字符 (NUL)");
     }
     if raw.starts_with('/') || raw.starts_with('\\') {
-        bail!("relative path must not be absolute: '{}'", raw);
+        bail!("相对路径不能为绝对路径：'{}'", raw);
     }
     for comp in Path::new(raw).components() {
         match comp {
-            Component::Prefix(_) => bail!("relative path contains prefix component: '{}'", raw),
-            Component::RootDir => bail!("relative path contains root component: '{}'", raw),
+            Component::Prefix(_) => bail!("相对路径包含非法前缀组件：'{}'", raw),
+            Component::RootDir => bail!("相对路径包含根目录组件：'{}'", raw),
             Component::ParentDir => {
-                bail!("relative path contains parent traversal '..': '{}'", raw)
+                bail!("相对路径包含上级目录跳转 '..'：'{}'", raw)
             }
-            Component::CurDir => bail!("relative path contains current-dir '.': '{}'", raw),
+            Component::CurDir => bail!("相对路径包含当前目录组件 '.'：'{}'", raw),
             Component::Normal(_) => {}
         }
     }
@@ -404,23 +404,19 @@ fn validate_and_split_rel<'a>(raw: &'a str, normalized: &'a str) -> Result<Vec<&
     let mut segments: Vec<&'a str> = Vec::new();
     for seg in normalized.split('/').filter(|s| !s.is_empty()) {
         if seg == "." || seg == ".." {
-            bail!("relative path contains unsafe segment '{}': '{}'", seg, raw);
+            bail!("相对路径包含不安全片段 '{}'：'{}'", seg, raw);
         }
         for comp in Path::new(seg).components() {
             match comp {
                 Component::Normal(_) => {}
-                _ => bail!(
-                    "relative path contains invalid component '{}': '{}'",
-                    seg,
-                    raw
-                ),
+                _ => bail!("相对路径包含无效组件 '{}'：'{}'", seg, raw),
             }
         }
         segments.push(seg);
     }
 
     if segments.is_empty() {
-        bail!("relative path is empty");
+        bail!("相对路径不能为空");
     }
     Ok(segments)
 }
@@ -586,14 +582,14 @@ impl ScopedRootValidator {
                                 traversed_symlink = true;
                                 let canon = canonicalize_clean(&cur).map_err(|e| {
                                     anyhow!(
-                                        "path '{}' traverses unresolvable symlink: {}",
+                                        "路径 '{}' 经过无法解析的符号链接：{}",
                                         cur.display(),
                                         e
                                     )
                                 })?;
                                 if !path_strictly_within(&canon, &self.resolved_base) {
                                     bail!(
-                                        "symlink '{}' escapes root '{}'",
+                                        "符号链接 '{}' 越界超出根目录 '{}'",
                                         cur.display(),
                                         self.base.display()
                                     );
@@ -610,7 +606,7 @@ impl ScopedRootValidator {
                                     let canon = canonicalize_clean(&cur)?;
                                     if !path_strictly_within(&canon, &self.resolved_base) {
                                         bail!(
-                                            "resolved path '{}' escapes root '{}'",
+                                            "解析后的路径 '{}' 越界超出根目录 '{}'",
                                             cur.display(),
                                             self.base.display()
                                         );
@@ -636,7 +632,7 @@ impl ScopedRootValidator {
                                     let canon = canonicalize_clean(&cur)?;
                                     if !path_strictly_within(&canon, &self.resolved_base) {
                                         bail!(
-                                            "resolved path '{}' escapes root '{}'",
+                                            "解析后的路径 '{}' 越界超出根目录 '{}'",
                                             cur.display(),
                                             self.base.display()
                                         );
@@ -665,11 +661,7 @@ impl ScopedRootValidator {
                             missing = true;
                         }
                         Err(e) => {
-                            return Err(anyhow!(
-                                "failed to inspect path '{}': {}",
-                                cur.display(),
-                                e
-                            ));
+                            return Err(anyhow!("检查路径 '{}' 失败：{}", cur.display(), e));
                         }
                     }
                 }
@@ -681,7 +673,7 @@ impl ScopedRootValidator {
         candidate.push(leaf);
         if !path_strictly_within(&candidate, &self.base) {
             bail!(
-                "path '{}' escapes root '{}'",
+                "路径 '{}' 越界超出根目录 '{}'",
                 candidate.display(),
                 self.base.display()
             );
@@ -693,14 +685,14 @@ impl ScopedRootValidator {
                 if meta.file_type().is_symlink() {
                     let canon = canonicalize_clean(&candidate).map_err(|e| {
                         anyhow!(
-                            "path '{}' traverses unresolvable symlink: {}",
+                            "路径 '{}' 经过无法解析的符号链接：{}",
                             candidate.display(),
                             e
                         )
                     })?;
                     if !path_strictly_within(&canon, &self.resolved_base) {
                         bail!(
-                            "symlink '{}' escapes root '{}'",
+                            "符号链接 '{}' 越界超出根目录 '{}'",
                             candidate.display(),
                             self.base.display()
                         );
@@ -710,7 +702,7 @@ impl ScopedRootValidator {
                     let canon = canonicalize_clean(&candidate)?;
                     if !path_strictly_within(&canon, &self.resolved_base) {
                         bail!(
-                            "resolved path '{}' escapes root '{}'",
+                            "解析后的路径 '{}' 越界超出根目录 '{}'",
                             candidate.display(),
                             self.base.display()
                         );
@@ -728,11 +720,7 @@ impl ScopedRootValidator {
             }
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
             Err(e) => {
-                return Err(anyhow!(
-                    "failed to inspect path '{}': {}",
-                    candidate.display(),
-                    e
-                ));
+                return Err(anyhow!("检查路径 '{}' 失败：{}", candidate.display(), e));
             }
         }
 
@@ -778,7 +766,7 @@ impl ScopedRootValidator {
         let segments = validate_and_split_rel(prepared.as_ref(), &normalized)?;
         let (leaf, parent_segments) = segments
             .split_last()
-            .ok_or_else(|| anyhow!("relative path is empty"))?;
+            .ok_or_else(|| anyhow!("相对路径不能为空"))?;
         self.validate_segments(parent_segments, OsStr::new(leaf))
     }
 
@@ -806,7 +794,7 @@ impl ScopedRootValidator {
         let segments = validate_and_split_rel(prepared.as_ref(), &normalized)?;
         let (last_seg, parent_segments) = segments
             .split_last()
-            .ok_or_else(|| anyhow!("relative path is empty"))?;
+            .ok_or_else(|| anyhow!("相对路径不能为空"))?;
         let mut strm_leaf = PathBuf::from(last_seg);
         strm_leaf.set_extension("strm");
         self.validate_segments(parent_segments, strm_leaf.as_os_str())

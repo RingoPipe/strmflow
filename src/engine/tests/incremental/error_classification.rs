@@ -310,6 +310,13 @@ fn test_classify_non_retryable_apply_errors_http_and_os() {
         "ShowA/poster.nfo: The system cannot find the file specified. (os error 2)",
         "元数据回传跳过：无可用可写账号",
         "账号 'ro' 已开启只读保护，禁止上传元数据至 Google Drive",
+        "ShowA/poster.nfo: 符号链接 '/strm/ShowA/link' 越界超出根目录 '/strm'",
+        "ShowA/poster.nfo: 解析后的路径 '/strm/ShowA/link/file' 越界超出根目录 '/strm'",
+        "ShowA/poster.nfo: 路径 '/strm/ShowA/bad' 经过无法解析的符号链接：No such file or directory",
+        "ShowA/poster.nfo: 相对路径包含上级目录跳转 '..'：'../escape.mkv'",
+        "ShowA/poster.nfo: 相对路径包含不安全片段 '..'：'ShowA/../escape.mkv'",
+        "ShowA/poster.nfo: 相对路径不能为绝对路径：'/etc/passwd'",
+        "ShowA/poster.nfo: 相对路径不能为空",
     ] {
         assert!(
             is_non_retryable_apply_error(permanent),

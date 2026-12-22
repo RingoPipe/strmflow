@@ -234,6 +234,13 @@ pub fn classify_error_for_op(err_msg: &str, require_write: bool) -> PoolErrorKin
         || low.contains("broken pipe")
         || low.contains("network error")
         || low.contains("error sending request")
+        || low.contains("网络错误")
+        || low.contains("流式下载")
+        || low.contains("意外到达末尾")
+        || low.contains("不完整")
+        || low.contains("超时")
+        || low.contains("连接重置")
+        || low.contains("连接断开")
     {
         return PoolErrorKind::Transient;
     }

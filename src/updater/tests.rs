@@ -3833,7 +3833,7 @@ fn test_build_github_client_enforces_proxy_outbound_policy() {
         let err = build_github_client(&cfg)
             .expect_err(&format!("strict mode should reject proxy {}", proxy));
         assert!(
-            err.to_string().contains("Outbound request blocked"),
+            err.to_string().contains("出站请求已拦截"),
             "unexpected error for proxy {}: {}",
             proxy,
             err
@@ -3844,7 +3844,7 @@ fn test_build_github_client_enforces_proxy_outbound_policy() {
     bad_scheme_cfg.google.proxy_url = "ftp://proxy.example.com:21".to_string();
     let err = build_github_client(&bad_scheme_cfg).expect_err("ftp proxy must be rejected");
     assert!(
-        err.to_string().contains("scheme is not allowed"),
+        err.to_string().contains("不允许的代理 URL 协议"),
         "unexpected scheme error: {}",
         err
     );
@@ -3853,7 +3853,7 @@ fn test_build_github_client_enforces_proxy_outbound_policy() {
     cred_cfg.google.proxy_url = "http://secret_user:secret_pass@127.0.0.1:7890".to_string();
     let err = build_github_client(&cred_cfg).expect_err("loopback proxy with creds must fail");
     let err_msg = err.to_string();
-    assert!(err_msg.contains("Outbound request blocked"));
+    assert!(err_msg.contains("出站请求已拦截"));
     assert!(
         !err_msg.contains("secret_pass") && !err_msg.contains("secret_user"),
         "proxy credentials must not leak into error message: {}",
@@ -3883,7 +3883,7 @@ fn test_build_github_client_enforces_proxy_outbound_policy() {
     allowlisted_meta_cfg.google.proxy_url = "http://169.254.169.254:80".to_string();
     let err =
         build_github_client(&allowlisted_meta_cfg).expect_err("metadata IP must never be allowed");
-    assert!(err.to_string().contains("Outbound request blocked"));
+    assert!(err.to_string().contains("出站请求已拦截"));
 }
 
 #[tokio::test]
@@ -3933,7 +3933,7 @@ async fn test_build_github_client_blocks_dns_loopback_and_disallowed_redirects()
         .expect_err("localhost must be blocked by ValidatingDnsResolver in strict mode");
     let formatted = format_request_error("test request failed", err);
     assert!(
-        formatted.to_string().contains("Outbound request blocked"),
+        formatted.to_string().contains("出站请求已拦截"),
         "expected outbound policy error, got: {}",
         formatted
     );
@@ -3949,7 +3949,7 @@ async fn test_build_github_client_blocks_dns_loopback_and_disallowed_redirects()
         .await
         .expect_err("check_for_updates must reject literal loopback in strict mode");
     assert!(
-        check_err.to_string().contains("Outbound request blocked"),
+        check_err.to_string().contains("出站请求已拦截"),
         "expected outbound policy error from check_for_updates, got: {}",
         check_err
     );
@@ -3974,9 +3974,7 @@ async fn test_build_github_client_blocks_dns_loopback_and_disallowed_redirects()
         .expect_err("redirect to metadata endpoint must be blocked");
     let redir_formatted = format_request_error("redirect test failed", redir_err);
     assert!(
-        redir_formatted
-            .to_string()
-            .contains("Outbound request blocked"),
+        redir_formatted.to_string().contains("出站请求已拦截"),
         "expected outbound policy redirect error, got: {}",
         redir_formatted
     );
@@ -4021,7 +4019,7 @@ async fn test_apply_native_binary_update_validates_download_urls() {
     .await
     .expect_err("loopback checksums_url must be rejected");
     assert!(
-        err.to_string().contains("Outbound request blocked"),
+        err.to_string().contains("出站请求已拦截"),
         "unexpected checksums_url error: {}",
         err
     );
@@ -4037,7 +4035,7 @@ async fn test_apply_native_binary_update_validates_download_urls() {
     .await
     .expect_err("metadata asset_url must be rejected");
     assert!(
-        err.to_string().contains("Outbound request blocked"),
+        err.to_string().contains("出站请求已拦截"),
         "unexpected asset_url error: {}",
         err
     );
@@ -4053,7 +4051,7 @@ async fn test_apply_native_binary_update_validates_download_urls() {
     .await
     .expect_err("non-http scheme must be rejected");
     assert!(
-        err.to_string().contains("scheme is not allowed"),
+        err.to_string().contains("不允许的出站 URL 协议"),
         "unexpected scheme error: {}",
         err
     );
@@ -4996,27 +4994,18 @@ async fn test_trigger_watchtower_update_rejects_empty_and_ssrf_urls() {
     cfg.server.block_private_outbound = true;
     cfg.server.outbound_allowlist.clear();
     for (blocked, expected_fragments) in [
-        (
-            "http://127.0.0.1:8080/v1/update",
-            &["Outbound request blocked"][..],
-        ),
-        (
-            "http://localhost:8080/v1/update",
-            &["Outbound request blocked"][..],
-        ),
-        (
-            "http://10.0.0.5:8080/v1/update",
-            &["Outbound request blocked"][..],
-        ),
+        ("http://127.0.0.1:8080/v1/update", &["出站请求已拦截"][..]),
+        ("http://localhost:8080/v1/update", &["出站请求已拦截"][..]),
+        ("http://10.0.0.5:8080/v1/update", &["出站请求已拦截"][..]),
         (
             "http://192.168.1.10:8080/v1/update",
-            &["Outbound request blocked"][..],
+            &["出站请求已拦截"][..],
         ),
         (
             "http://169.254.169.254/latest/meta-data/",
-            &["Outbound request blocked", "link-local/metadata"][..],
+            &["出站请求已拦截", "链路本地/云元数据"][..],
         ),
-        ("file:///etc/passwd", &["scheme"][..]),
+        ("file:///etc/passwd", &["协议"][..]),
     ] {
         cfg.update.watchtower_url = blocked.to_string();
         let err = trigger_watchtower_update(&cfg)
@@ -5056,8 +5045,7 @@ async fn test_trigger_watchtower_update_rejects_empty_and_ssrf_urls() {
         .contains("调用 Watchtower 更新接口失败"));
     let redirect_chain = format!("{:#}", redirect_err);
     assert!(
-        redirect_chain.contains("Outbound request blocked")
-            && redirect_chain.contains("link-local/metadata"),
+        redirect_chain.contains("出站请求已拦截") && redirect_chain.contains("链路本地/云元数据"),
         "redirect error chain must confirm OutboundPolicy metadata block, got: {}",
         redirect_chain
     );

@@ -664,7 +664,7 @@ impl GoogleDriveHub {
         if !trimmed.is_empty() {
             new_policy
                 .validate_proxy_url(trimmed)
-                .with_context(|| format!("Invalid Google proxy URL: {}", trimmed))?;
+                .with_context(|| format!("无效的 Google 代理地址：{}", trimmed))?;
         }
 
         let proxy_changed = { self.inner.transport.read().proxy_url != trimmed };
@@ -910,9 +910,9 @@ fn build_http_client(
     if !trimmed.is_empty() {
         validation_policy
             .validate_proxy_url(trimmed)
-            .with_context(|| format!("Invalid Google proxy URL: {}", trimmed))?;
-        let proxy = Proxy::all(trimmed)
-            .with_context(|| format!("Invalid Google proxy URL: {}", trimmed))?;
+            .with_context(|| format!("无效的 Google 代理地址：{}", trimmed))?;
+        let proxy =
+            Proxy::all(trimmed).with_context(|| format!("无效的 Google 代理地址：{}", trimmed))?;
         builder = builder.proxy(proxy);
     }
     Ok(builder.build()?)
@@ -936,9 +936,9 @@ fn build_transfer_http_client(
     if !trimmed.is_empty() {
         validation_policy
             .validate_proxy_url(trimmed)
-            .with_context(|| format!("Invalid Google proxy URL: {}", trimmed))?;
-        let proxy = Proxy::all(trimmed)
-            .with_context(|| format!("Invalid Google proxy URL: {}", trimmed))?;
+            .with_context(|| format!("无效的 Google 代理地址：{}", trimmed))?;
+        let proxy =
+            Proxy::all(trimmed).with_context(|| format!("无效的 Google 代理地址：{}", trimmed))?;
         builder = builder.proxy(proxy);
     }
     Ok(builder.build()?)

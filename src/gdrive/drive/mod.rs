@@ -137,7 +137,7 @@ impl GdriveDriveClient<'_> {
                         continue;
                     }
                     return Err(anyhow::Error::new(e)
-                        .context(format!("{} network error", ctx.network_err_prefix)));
+                        .context(format!("{} 发生网络错误", ctx.network_err_prefix)));
                 }
             };
 
@@ -161,9 +161,7 @@ impl GdriveDriveClient<'_> {
                             }
                             continue;
                         }
-                        return Err(
-                            err.context(format!("{} network error", ctx.network_err_prefix))
-                        );
+                        return Err(err.context(format!("{} 发生网络错误", ctx.network_err_prefix)));
                     }
                 }
             }
@@ -259,6 +257,6 @@ impl GdriveDriveClient<'_> {
             }
         }
 
-        bail!("{} max retries exceeded", ctx.network_err_prefix)
+        bail!("{} 超过最大重试次数", ctx.network_err_prefix)
     }
 }

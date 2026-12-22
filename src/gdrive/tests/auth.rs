@@ -251,7 +251,7 @@ async fn test_get_access_token_rejects_disallowed_token_uri_and_redacts_upstream
             .expect_err("disallowed sa_token_uri must be rejected at runtime");
         assert!(
             err.to_string()
-                .contains("Disallowed Service Account token_uri"),
+                .contains("不允许的 Service Account token_uri"),
             "unexpected error for {}: {}",
             disallowed_uri,
             err

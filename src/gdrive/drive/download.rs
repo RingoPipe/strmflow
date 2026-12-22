@@ -163,7 +163,7 @@ impl GdriveDriveClient<'_> {
         let abort_ctx = control.map(|c| RequestAbortCtx::from_control(Some(c)));
         let client = self.inner.get_client();
         let file_url = self.inner.drive_v3_url(&format!("/files/{}", file_id));
-        let network_prefix = format!("Download file {}", file_id);
+        let network_prefix = format!("下载文件 {}", file_id);
         let ctx = TransferRetryCtx {
             method_label: "GET",
             operation: "download_file_bytes",
@@ -464,7 +464,7 @@ impl GdriveDriveClient<'_> {
                         attempt += 1;
                         continue;
                     }
-                    bail!("Download file {} failed ({}): {}", file_id, status, txt);
+                    bail!("下载文件 {} 失败 ({})：{}", file_id, status, txt);
                 }
                 Err(e) => {
                     if attempt + 1 < max_attempts {
@@ -484,8 +484,9 @@ impl GdriveDriveClient<'_> {
                         attempt += 1;
                         continue;
                     }
-                    return Err(anyhow::Error::new(e)
-                        .context(format!("Download file {} network error", file_id)));
+                    return Err(
+                        anyhow::Error::new(e).context(format!("下载文件 {} 发生网络错误", file_id))
+                    );
                 }
             }
         }
@@ -614,10 +615,10 @@ impl GdriveDriveClient<'_> {
                             total_bytes += chunk.len() as u64;
                         }
                         Err(e) => {
-                            stream_err = Some(anyhow::Error::new(e).context(format!(
-                                "Streaming download interrupted for file {}",
-                                file_id
-                            )));
+                            stream_err = Some(
+                                anyhow::Error::new(e)
+                                    .context(format!("流式下载文件 {} 中断", file_id)),
+                            );
                             break;
                         }
                     }
@@ -627,7 +628,7 @@ impl GdriveDriveClient<'_> {
                     if let Some(expected) = expected_len {
                         if total_bytes != expected {
                             stream_err = Some(anyhow!(
-                                "Streaming download incomplete for file {}: received {} of {} bytes (unexpected eof)",
+                                "流式下载文件 {} 不完整：已接收 {}/{} 字节（意外到达末尾）",
                                 file_id,
                                 total_bytes,
                                 expected
@@ -679,9 +680,7 @@ impl GdriveDriveClient<'_> {
                             if abort_ctx.and_then(|ctx| ctx.check_aborted()).is_some() {
                                 return Err(retry_err);
                             }
-                            if range_start.is_some()
-                                && retry_err.to_string().contains("(416")
-                            {
+                            if range_start.is_some() && retry_err.to_string().contains("(416") {
                                 reset_part_writer(&mut writer).await?;
                                 total_bytes = 0;
                                 let fresh_resp = self
@@ -706,7 +705,7 @@ impl GdriveDriveClient<'_> {
                 return Ok(total_bytes);
             }
 
-            bail!("Streaming download interrupted for file {}: max retries exceeded", file_id)
+            bail!("流式下载文件 {} 中断：超过最大重试次数", file_id)
         }
         .await;
 
