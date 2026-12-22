@@ -397,7 +397,7 @@ impl SyncCoordinator {
             None
         };
         if !dry_run {
-            tokio::fs::create_dir_all(&base_strm_root).await?;
+            crate::path_utils::create_dir_all_inheriting_perms_async(&base_strm_root).await?;
         }
 
         let rules = FullSyncRules::from_task(&task);
@@ -1019,9 +1019,11 @@ impl SyncCoordinator {
             let m_strm_root = Self::resolve_mapping_strm_root(base_strm_root, &m.strm_sub_dir);
             if !ctx.dry_run {
                 let root_to_create = m_strm_root.clone();
-                tokio::task::spawn_blocking(move || std::fs::create_dir_all(&root_to_create))
-                    .await
-                    .map_err(|e| anyhow!("创建输出目录任务异常: {}", e))??;
+                tokio::task::spawn_blocking(move || {
+                    crate::path_utils::create_dir_all_inheriting_perms(&root_to_create)
+                })
+                .await
+                .map_err(|e| anyhow!("创建输出目录任务异常: {}", e))??;
             }
             if !state.scanned_roots.iter().any(|(r, _)| r == &m_strm_root) {
                 state
@@ -1392,10 +1394,7 @@ impl SyncCoordinator {
                 }
             }
             if !ctx.dry_run {
-                if let Some(p) = dst_meta.parent() {
-                    std::fs::create_dir_all(p)?;
-                }
-                std::fs::copy(entry.path(), &dst_meta)?;
+                crate::path_utils::atomic_copy_file(entry.path(), &dst_meta, None)?;
             }
             return Ok(true);
         }

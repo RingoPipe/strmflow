@@ -494,7 +494,7 @@ impl GoogleDriveHub {
             .parent()
             .filter(|p| !p.as_os_str().is_empty())
             .unwrap_or_else(|| Path::new("."));
-        tokio::fs::create_dir_all(to_windows_io_path(parent)).await?;
+        crate::path_utils::create_dir_all_inheriting_perms_async(parent).await?;
 
         let part_path = parent.join(compact_download_part_name());
         let io_part_path = to_windows_io_path(&part_path).into_owned();
@@ -592,7 +592,9 @@ impl GoogleDriveHub {
                 }
 
                 writer.flush().await?;
-                drop(writer);
+                let std_file = writer.into_inner().into_std().await;
+                crate::path_utils::sync_file_perms_from_parent(&std_file, parent);
+                drop(std_file);
                 tokio::fs::rename(&io_part_path, &io_target).await?;
                 return Ok(total_bytes);
             }
