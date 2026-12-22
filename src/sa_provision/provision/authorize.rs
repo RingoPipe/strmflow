@@ -8,6 +8,33 @@ use crate::sa_provision::SaProvisionService;
 use anyhow::{anyhow, bail, Result};
 use std::collections::HashMap;
 
+struct GroupDriveGrantSpec<'a> {
+    group_email: &'a str,
+    norm_role: &'a str,
+    group_kind_label: &'a str,
+    progress_prefix: &'a str,
+    progress_verb: &'a str,
+}
+
+struct DirectSaDriveProgress {
+    total_ops: usize,
+    done_ops: usize,
+}
+
+struct DirectSaPermTarget<'a> {
+    drv: &'a DriveRecord,
+    email: &'a str,
+    norm_role: &'a str,
+    existing: Option<&'a DrivePermissionBrief>,
+}
+
+#[derive(Default)]
+struct DriveDirectSaCounters {
+    created: usize,
+    updated: usize,
+    skipped: usize,
+}
+
 impl SaProvisionService {
     pub(super) async fn provision_phase_b_authorize(
         &self,
@@ -99,11 +126,13 @@ impl SaProvisionService {
         self.grant_group_to_drives(
             &admin_acc,
             target_drives,
-            ge,
-            norm_role,
-            "免费群组",
-            "正在将免费群组",
-            "加入网盘",
+            GroupDriveGrantSpec {
+                group_email: ge,
+                norm_role,
+                group_kind_label: "免费群组",
+                progress_prefix: "正在将免费群组",
+                progress_verb: "加入网盘",
+            },
             ctx,
             report,
         )
@@ -186,11 +215,13 @@ impl SaProvisionService {
         self.grant_group_to_drives(
             &admin_acc,
             target_drives,
-            ge,
-            norm_role,
-            "域名群组",
-            "正在将域名群组",
-            "授权到网盘",
+            GroupDriveGrantSpec {
+                group_email: ge,
+                norm_role,
+                group_kind_label: "域名群组",
+                progress_prefix: "正在将域名群组",
+                progress_verb: "授权到网盘",
+            },
             ctx,
             report,
         )
@@ -247,19 +278,21 @@ impl SaProvisionService {
         });
     }
 
-    #[allow(clippy::too_many_arguments)]
     async fn grant_group_to_drives(
         &self,
         admin_acc: &GoogleAccount,
         target_drives: &[DriveRecord],
-        ge: &str,
-        norm_role: &str,
-        group_kind_label: &str,
-        progress_prefix: &str,
-        progress_verb: &str,
+        spec: GroupDriveGrantSpec<'_>,
         ctx: &ProvisionJobCtx<'_>,
         report: &mut SaProvisionRunReport,
     ) -> Result<bool> {
+        let GroupDriveGrantSpec {
+            group_email: ge,
+            norm_role,
+            group_kind_label,
+            progress_prefix,
+            progress_verb,
+        } = spec;
         let mut granted_any = false;
         for (idx, drv) in target_drives.iter().enumerate() {
             if ctx.ctrl.wait_if_paused_or_cancelled().await {
@@ -278,11 +311,13 @@ impl SaProvisionService {
             match self
                 .grant_or_update_drive_entity(
                     admin_acc,
-                    &drv.drive_id,
-                    &drv.drive_name,
-                    "group",
-                    ge,
-                    norm_role,
+                    crate::sa_provision::permissions::DriveEntityGrant {
+                        drive_id: &drv.drive_id,
+                        drive_name: &drv.drive_name,
+                        perm_type: "group",
+                        email: ge,
+                        target_role: norm_role,
+                    },
                     report,
                 )
                 .await
@@ -331,8 +366,10 @@ impl SaProvisionService {
             );
         }
 
-        let total_ops = target_drives.len() * report.target_sa_emails.len();
-        let mut done_ops = 0usize;
+        let mut progress = DirectSaDriveProgress {
+            total_ops: target_drives.len() * report.target_sa_emails.len(),
+            done_ops: 0,
+        };
         let mut granted_any = false;
 
         for drv in target_drives {
@@ -345,8 +382,7 @@ impl SaProvisionService {
                     &admin_acc,
                     drv,
                     norm_role,
-                    total_ops,
-                    &mut done_ops,
+                    &mut progress,
                     ctx,
                     report,
                 )
@@ -358,17 +394,17 @@ impl SaProvisionService {
         Ok(granted_any)
     }
 
-    #[allow(clippy::too_many_arguments)]
     async fn provision_direct_sa_on_drive(
         &self,
         admin_acc: &GoogleAccount,
         drv: &DriveRecord,
         norm_role: &str,
-        total_ops: usize,
-        done_ops: &mut usize,
+        progress: &mut DirectSaDriveProgress,
         ctx: &ProvisionJobCtx<'_>,
         report: &mut SaProvisionRunReport,
     ) -> bool {
+        let total_ops = progress.total_ops;
+        let done_ops = &mut progress.done_ops;
         self.update_job_progress(
             ctx.job_id,
             format!("校验网盘「{}」管理员权限与 600 成员水位...", drv.drive_name),
@@ -447,9 +483,7 @@ impl SaProvisionService {
             return false;
         }
 
-        let mut drv_created = 0usize;
-        let mut drv_updated = 0usize;
-        let mut drv_skipped = 0usize;
+        let mut counters = DriveDirectSaCounters::default();
         let mut granted_any = false;
         let emails = report.target_sa_emails.clone();
 
@@ -472,13 +506,13 @@ impl SaProvisionService {
             if self
                 .apply_direct_sa_permission(
                     admin_acc,
-                    drv,
-                    email,
-                    norm_role,
-                    existing,
-                    &mut drv_created,
-                    &mut drv_updated,
-                    &mut drv_skipped,
+                    DirectSaPermTarget {
+                        drv,
+                        email,
+                        norm_role,
+                        existing,
+                    },
+                    &mut counters,
                     report,
                 )
                 .await
@@ -492,28 +526,28 @@ impl SaProvisionService {
             ok: true,
             message: format!(
                 "网盘「{}」直加完成：新增 {}，更新 {}，已存在跳过 {}",
-                drv.drive_name, drv_created, drv_updated, drv_skipped
+                drv.drive_name, counters.created, counters.updated, counters.skipped
             ),
         });
         granted_any
     }
 
-    #[allow(clippy::too_many_arguments)]
     async fn apply_direct_sa_permission(
         &self,
         admin_acc: &GoogleAccount,
-        drv: &DriveRecord,
-        email: &str,
-        norm_role: &str,
-        existing: Option<&DrivePermissionBrief>,
-        drv_created: &mut usize,
-        drv_updated: &mut usize,
-        drv_skipped: &mut usize,
+        target: DirectSaPermTarget<'_>,
+        counters: &mut DriveDirectSaCounters,
         report: &mut SaProvisionRunReport,
     ) -> bool {
+        let DirectSaPermTarget {
+            drv,
+            email,
+            norm_role,
+            existing,
+        } = target;
         if let Some(ex) = existing {
             if ex.role.eq_ignore_ascii_case(norm_role) {
-                *drv_skipped += 1;
+                counters.skipped += 1;
                 report.drive_perms_skipped += 1;
                 return false;
             }
@@ -524,7 +558,7 @@ impl SaProvisionService {
                 .await
             {
                 Ok(()) => {
-                    *drv_updated += 1;
+                    counters.updated += 1;
                     report.drive_perms_updated += 1;
                     true
                 }
@@ -547,7 +581,7 @@ impl SaProvisionService {
             .await
         {
             Ok(()) => {
-                *drv_created += 1;
+                counters.created += 1;
                 report.drive_perms_created += 1;
                 true
             }

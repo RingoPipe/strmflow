@@ -1,4 +1,4 @@
-use super::{CleanupFailureTracker, CleanupJobCtx};
+use super::{CleanupFailureTracker, CleanupJobCtx, CleanupRunOutput};
 use crate::models::{
     GcpSaCleanupItem, GoogleAccount, SaCleanupReport, SaCleanupReq, SaProvisionStepLog,
 };
@@ -7,16 +7,27 @@ use crate::sa_provision::SaProvisionService;
 use anyhow::{anyhow, bail, Result};
 use std::collections::{HashMap, HashSet};
 
+struct GcpSaDeleteTarget<'a> {
+    pid: &'a str,
+    email: String,
+    exists: bool,
+    dry_run: bool,
+}
+
+struct GcpSaDeleteProgress {
+    total: usize,
+    done: usize,
+}
+
 impl SaProvisionService {
     pub(super) async fn cleanup_stage_3_gcp_sas(
         &self,
         req: &SaCleanupReq,
         target_sa_accounts: &[GoogleAccount],
         ctx: &CleanupJobCtx<'_>,
-        failure_tracker: &mut CleanupFailureTracker,
-        report: &mut SaCleanupReport,
+        out: &mut CleanupRunOutput<'_>,
     ) -> Result<()> {
-        let errors_before = report.errors.len();
+        let errors_before = out.report.errors.len();
         let gcp_acc = self
             .db
             .get_account(req.gcp_account_id.trim())
@@ -26,8 +37,11 @@ impl SaProvisionService {
             bail!("阶段 3（GCP 云端 SA 清理）未找到任何目标 Service Account");
         }
 
-        let by_project =
-            Self::group_user_managed_sas_by_project(target_sa_accounts, failure_tracker, report);
+        let by_project = Self::group_user_managed_sas_by_project(
+            target_sa_accounts,
+            out.failure_tracker,
+            out.report,
+        );
         let mut existing_by_project: HashMap<String, Result<HashSet<String>, String>> =
             HashMap::new();
         for pid in by_project.keys() {
@@ -45,7 +59,7 @@ impl SaProvisionService {
                 }
                 Err(e) => {
                     let emsg = e.to_string();
-                    report
+                    out.report
                         .errors
                         .push(format!("查询 GCP 项目 {} 内 SA 列表失败: {}", pid, emsg));
                     existing_by_project.insert(pid.clone(), Err(emsg));
@@ -53,8 +67,10 @@ impl SaProvisionService {
             }
         }
 
-        let total_gcp_targets: usize = by_project.values().map(|v| v.len()).sum();
-        let mut done_gcp = 0usize;
+        let mut progress = GcpSaDeleteProgress {
+            total: by_project.values().map(|v| v.len()).sum(),
+            done: 0,
+        };
         for (pid, emails) in by_project {
             match existing_by_project.get(&pid) {
                 Some(Ok(cloud_set)) => {
@@ -63,15 +79,15 @@ impl SaProvisionService {
                         if !self
                             .cleanup_delete_single_gcp_sa(
                                 &gcp_acc,
-                                &pid,
-                                em,
-                                exists,
-                                req.dry_run,
-                                total_gcp_targets,
-                                &mut done_gcp,
+                                GcpSaDeleteTarget {
+                                    pid: &pid,
+                                    email: em,
+                                    exists,
+                                    dry_run: req.dry_run,
+                                },
+                                &mut progress,
                                 ctx,
-                                failure_tracker,
-                                report,
+                                out,
                             )
                             .await
                         {
@@ -81,8 +97,8 @@ impl SaProvisionService {
                 }
                 Some(Err(list_err)) => {
                     for em in emails {
-                        failure_tracker.block_email(&em);
-                        report.gcp_sas.push(GcpSaCleanupItem {
+                        out.failure_tracker.block_email(&em);
+                        out.report.gcp_sas.push(GcpSaCleanupItem {
                             project_id: pid.clone(),
                             sa_email: em,
                             exists_in_gcp: true,
@@ -93,8 +109,8 @@ impl SaProvisionService {
                 }
                 None => {
                     for em in emails {
-                        failure_tracker.block_email(&em);
-                        report.gcp_sas.push(GcpSaCleanupItem {
+                        out.failure_tracker.block_email(&em);
+                        out.report.gcp_sas.push(GcpSaCleanupItem {
                             project_id: pid.clone(),
                             sa_email: em,
                             exists_in_gcp: true,
@@ -104,24 +120,24 @@ impl SaProvisionService {
                     }
                 }
             }
-            if report.cancelled {
+            if out.report.cancelled {
                 break;
             }
         }
 
-        let stage_ok = report.errors.len() == errors_before;
-        report.steps.push(SaProvisionStepLog {
+        let stage_ok = out.report.errors.len() == errors_before;
+        out.report.steps.push(SaProvisionStepLog {
             stage: "gcp_sa_delete".into(),
             ok: stage_ok,
             message: if req.dry_run {
                 format!(
                     "GCP 云端 SA 预览：确认云端存在 {} 个待删除 SA（保留 GCP 项目本身不动）",
-                    report.gcp_sas_matched
+                    out.report.gcp_sas_matched
                 )
             } else {
                 format!(
                     "GCP 云端 SA 删除完成：已删除 {} / {} 个（GCP 项目本身已保留）",
-                    report.gcp_sas_deleted, report.gcp_sas_matched
+                    out.report.gcp_sas_deleted, out.report.gcp_sas_matched
                 )
             },
         });
@@ -160,25 +176,25 @@ impl SaProvisionService {
         by_project
     }
 
-    #[allow(clippy::too_many_arguments)]
     async fn cleanup_delete_single_gcp_sa(
         &self,
         gcp_acc: &GoogleAccount,
-        pid: &str,
-        em: String,
-        exists: bool,
-        dry_run: bool,
-        total_gcp_targets: usize,
-        done_gcp: &mut usize,
+        target: GcpSaDeleteTarget<'_>,
+        progress: &mut GcpSaDeleteProgress,
         ctx: &CleanupJobCtx<'_>,
-        failure_tracker: &mut CleanupFailureTracker,
-        report: &mut SaCleanupReport,
+        out: &mut CleanupRunOutput<'_>,
     ) -> bool {
+        let GcpSaDeleteTarget {
+            pid,
+            email: em,
+            exists,
+            dry_run,
+        } = target;
         if exists {
-            report.gcp_sas_matched += 1;
+            out.report.gcp_sas_matched += 1;
         }
         if dry_run || !exists {
-            report.gcp_sas.push(GcpSaCleanupItem {
+            out.report.gcp_sas.push(GcpSaCleanupItem {
                 project_id: pid.to_string(),
                 sa_email: em,
                 exists_in_gcp: exists,
@@ -193,18 +209,18 @@ impl SaProvisionService {
         }
 
         if ctx.is_cancelled().await {
-            report.cancelled = true;
+            out.report.cancelled = true;
             return false;
         }
-        *done_gcp += 1;
+        progress.done += 1;
         ctx.update_progress(
             self,
             format!(
                 "阶段 3 · 删除 GCP 云端 SA ({}/{})：{}",
-                *done_gcp, total_gcp_targets, em
+                progress.done, progress.total, em
             ),
-            *done_gcp,
-            Some(total_gcp_targets),
+            progress.done,
+            Some(progress.total),
         );
         match self
             .gdrive
@@ -213,8 +229,8 @@ impl SaProvisionService {
             .await
         {
             Ok(()) => {
-                report.gcp_sas_deleted += 1;
-                report.gcp_sas.push(GcpSaCleanupItem {
+                out.report.gcp_sas_deleted += 1;
+                out.report.gcp_sas.push(GcpSaCleanupItem {
                     project_id: pid.to_string(),
                     sa_email: em,
                     exists_in_gcp: true,
@@ -223,12 +239,12 @@ impl SaProvisionService {
                 });
             }
             Err(e) => {
-                failure_tracker.block_email(&em);
+                out.failure_tracker.block_email(&em);
                 let emsg = e.to_string();
-                report
+                out.report
                     .errors
                     .push(format!("删除 GCP SA {} 失败: {}", em, emsg));
-                report.gcp_sas.push(GcpSaCleanupItem {
+                out.report.gcp_sas.push(GcpSaCleanupItem {
                     project_id: pid.to_string(),
                     sa_email: em,
                     exists_in_gcp: true,

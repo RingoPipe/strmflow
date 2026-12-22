@@ -20,6 +20,14 @@ enum ChunkKeyOutcome {
     DbWriteFailed,
 }
 
+#[derive(Clone, Copy)]
+struct SaCreationBatchCtx<'a> {
+    gcp_acc: &'a GoogleAccount,
+    project_id: &'a str,
+    total_planned: usize,
+    ctx: &'a ProvisionJobCtx<'a>,
+}
+
 impl SaProvisionService {
     pub(super) async fn provision_phase_a_generate_sas(
         &self,
@@ -80,6 +88,12 @@ impl SaProvisionService {
             ),
         );
 
+        let batch = SaCreationBatchCtx {
+            gcp_acc: &gcp_acc,
+            project_id: &project_id,
+            total_planned: planned_ids.len(),
+            ctx,
+        };
         let mut created_ids: Vec<String> = Vec::new();
         let mut db_write_failed = false;
         let mut sa_created_cursor = 0usize;
@@ -90,15 +104,7 @@ impl SaProvisionService {
                 break;
             }
             let pending_keys = self
-                .create_sa_chunk(
-                    &gcp_acc,
-                    &project_id,
-                    chunk,
-                    planned_ids.len(),
-                    &mut sa_created_cursor,
-                    ctx,
-                    report,
-                )
+                .create_sa_chunk(&batch, chunk, &mut sa_created_cursor, report)
                 .await;
             if report.cancelled {
                 if !pending_keys.is_empty() {
@@ -127,13 +133,10 @@ impl SaProvisionService {
             let chunk_outcome = self
                 .issue_sa_keys_for_chunk(
                     req,
-                    &gcp_acc,
-                    &project_id,
+                    &batch,
                     pending_keys,
-                    planned_ids.len(),
                     &mut key_cursor,
                     &mut created_ids,
-                    ctx,
                     report,
                 )
                 .await;
@@ -260,17 +263,19 @@ impl SaProvisionService {
         }
     }
 
-    #[allow(clippy::too_many_arguments)]
     async fn create_sa_chunk(
         &self,
-        gcp_acc: &GoogleAccount,
-        project_id: &str,
+        batch: &SaCreationBatchCtx<'_>,
         chunk: &[String],
-        total_planned: usize,
         sa_created_cursor: &mut usize,
-        ctx: &ProvisionJobCtx<'_>,
         report: &mut SaProvisionRunReport,
     ) -> Vec<(String, String)> {
+        let SaCreationBatchCtx {
+            gcp_acc,
+            project_id,
+            total_planned,
+            ctx,
+        } = *batch;
         // Create all Service Accounts in this chunk first so Google IAM
         // eventual-consistency propagation completes naturally before key issuance.
         let mut pending_keys: Vec<(String, String)> = Vec::with_capacity(chunk.len());
@@ -316,19 +321,21 @@ impl SaProvisionService {
         pending_keys
     }
 
-    #[allow(clippy::too_many_arguments)]
     async fn issue_sa_keys_for_chunk(
         &self,
         req: &SaProvisionRunReq,
-        gcp_acc: &GoogleAccount,
-        project_id: &str,
+        batch: &SaCreationBatchCtx<'_>,
         pending_keys: Vec<(String, String)>,
-        total_planned: usize,
         key_cursor: &mut usize,
         created_ids: &mut Vec<String>,
-        ctx: &ProvisionJobCtx<'_>,
         report: &mut SaProvisionRunReport,
     ) -> ChunkKeyOutcome {
+        let SaCreationBatchCtx {
+            gcp_acc,
+            project_id,
+            total_planned,
+            ctx,
+        } = *batch;
         // Issue keys for the chunk with up to 5 exponential-backoff retries
         // on transient IAM 404 propagation / 429 / 5xx errors (~22s coverage).
         for (idx, (sa_id, sa_email)) in pending_keys.iter().enumerate() {
