@@ -71,6 +71,9 @@ jobs:
       - name: Typecheck frontend tests
         run: pnpm run typecheck:test
 
+      - name: Typecheck frontend E2E and config files
+        run: pnpm run typecheck:e2e
+
       - name: Run frontend tests with coverage
         run: pnpm run test:coverage
 
@@ -128,7 +131,14 @@ jobs:
           path: ~/.cache/ms-playwright
           key: playwright-${{ runner.os }}-${{ hashFiles('web/pnpm-lock.yaml') }}
 
-      - name: Install Playwright Chromium
+      - name: Install Playwright system dependencies (cache hit)
+        if: steps.playwright-cache.outputs.cache-hit == 'true'
+        run: |
+          sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list /etc/apt/sources.list.d/microsoft-prod.sources || true
+          pnpm exec playwright install-deps chromium || (sleep 5 && pnpm exec playwright install-deps chromium)
+
+      - name: Install Playwright Chromium (cache miss)
+        if: steps.playwright-cache.outputs.cache-hit != 'true'
         run: |
           sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list /etc/apt/sources.list.d/microsoft-prod.sources || true
           pnpm exec playwright install --with-deps chromium || (sleep 5 && pnpm exec playwright install --with-deps chromium)
@@ -156,7 +166,9 @@ jobs:
         uses: actions/checkout@v7
 
       - name: Check documentation and deployment parity
-        run: sh scripts/check-docs-drift.sh
+        run: |
+          sh scripts/check-docs-drift.sh --self-test
+          sh scripts/check-docs-drift.sh
 
       - name: Validate docker-compose.yml
         run: docker compose -f docker-compose.yml config -q
@@ -298,7 +310,14 @@ jobs:
           path: ~/.cache/ms-playwright
           key: playwright-${{ runner.os }}-${{ hashFiles('web/pnpm-lock.yaml') }}
 
-      - name: Install Playwright Chromium
+      - name: Install Playwright system dependencies (cache hit)
+        if: steps.playwright-cache.outputs.cache-hit == 'true'
+        run: |
+          sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list /etc/apt/sources.list.d/microsoft-prod.sources || true
+          pnpm exec playwright install-deps chromium || (sleep 5 && pnpm exec playwright install-deps chromium)
+
+      - name: Install Playwright Chromium (cache miss)
+        if: steps.playwright-cache.outputs.cache-hit != 'true'
         run: |
           sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list /etc/apt/sources.list.d/microsoft-prod.sources || true
           pnpm exec playwright install --with-deps chromium || (sleep 5 && pnpm exec playwright install --with-deps chromium)
@@ -346,9 +365,6 @@ jobs:
       - name: Run Rust tests
         run: cargo test --locked
 
-      - name: Build Rust binary
-        run: cargo build --locked
-
   rust-check-macos:
     name: rust-check-macos
     if: ${{ inputs.run_macos }}
@@ -376,9 +392,6 @@ jobs:
       - name: Run Rust tests
         run: cargo test --locked
 
-      - name: Build Rust binary
-        run: cargo build --locked
-
   rust-check-linux-arm64:
     name: rust-check-linux-arm64
     if: ${{ inputs.run_linux_arm64 }}
@@ -405,6 +418,3 @@ jobs:
 
       - name: Run Rust tests
         run: cargo test --locked
-
-      - name: Build Rust binary
-        run: cargo build --locked

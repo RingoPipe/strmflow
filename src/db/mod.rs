@@ -102,6 +102,8 @@ pub struct DatabaseQueryStats {
     pub get_accounts_by_ids_calls: usize,
     pub get_node_calls: usize,
     pub get_nodes_with_paths_batch_calls: usize,
+    pub list_direct_children_alive_calls: usize,
+    pub list_active_descendants_for_dirs_calls: usize,
     pub upsert_node_calls: usize,
     pub upsert_nodes_batch_calls: usize,
     pub commit_cloud_transfer_batch_calls: usize,
@@ -118,6 +120,8 @@ struct QueryStatsInner {
     get_accounts_by_ids_calls: AtomicUsize,
     get_node_calls: AtomicUsize,
     get_nodes_with_paths_batch_calls: AtomicUsize,
+    list_direct_children_alive_calls: AtomicUsize,
+    list_active_descendants_for_dirs_calls: AtomicUsize,
     upsert_node_calls: AtomicUsize,
     upsert_nodes_batch_calls: AtomicUsize,
     commit_cloud_transfer_batch_calls: AtomicUsize,
@@ -574,6 +578,14 @@ impl Database {
             .store(0, Ordering::Relaxed);
         self.inner
             .query_stats
+            .list_direct_children_alive_calls
+            .store(0, Ordering::Relaxed);
+        self.inner
+            .query_stats
+            .list_active_descendants_for_dirs_calls
+            .store(0, Ordering::Relaxed);
+        self.inner
+            .query_stats
             .upsert_node_calls
             .store(0, Ordering::Relaxed);
         self.inner
@@ -627,6 +639,16 @@ impl Database {
                 .inner
                 .query_stats
                 .get_nodes_with_paths_batch_calls
+                .load(Ordering::Relaxed),
+            list_direct_children_alive_calls: self
+                .inner
+                .query_stats
+                .list_direct_children_alive_calls
+                .load(Ordering::Relaxed),
+            list_active_descendants_for_dirs_calls: self
+                .inner
+                .query_stats
+                .list_active_descendants_for_dirs_calls
                 .load(Ordering::Relaxed),
             upsert_node_calls: self
                 .inner

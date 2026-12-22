@@ -1,5 +1,14 @@
-use super::services::{update_drive_remark_service, DriveUpdateInput};
-use super::{bad_request_err, default_true_fn, err_resp, internal_err, ApiResult, ApiState};
+use super::services::drives::{
+    import_existing_sqlite_tree_service, update_drive_remark_service, DriveUpdateInput,
+    ImportSqliteTreeInput,
+};
+#[cfg(test)]
+use super::services::drives::{resolve_confined_sqlite_import_path, sqlite_sidecar_path};
+use super::services::webhooks::{handle_gd_webhook_service, GdWebhookInput};
+use super::{
+    bad_request_err, default_true_fn, err_resp, internal_err, service_err, webhook_status,
+    ApiResult, ApiState,
+};
 use crate::db::{DriveMetadataUpsert, WatchChannelCas};
 use crate::models::*;
 use axum::{
@@ -9,12 +18,14 @@ use axum::{
     routing::{get, post, put},
     Json, Router,
 };
+#[cfg(test)]
 use chrono::Utc;
 use parking_lot::Mutex;
 use serde::Deserialize;
 use serde_json::json;
-use std::collections::{HashMap, HashSet};
-use std::path::{Path, PathBuf};
+use std::collections::HashMap;
+#[cfg(test)]
+use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::time::Instant;
@@ -43,7 +54,7 @@ pub(super) fn public_router() -> Router<ApiState> {
 
 pub const WEBHOOK_CONFIG_GRACE_WINDOW: Duration = Duration::from_secs(5 * 60);
 pub const WEBHOOK_AUTH_REJECT_LOG_INTERVAL: Duration = Duration::from_secs(60);
-const WEBHOOK_LOG_CHANNEL_ID_MAX_CHARS: usize = 64;
+pub(super) const WEBHOOK_LOG_CHANNEL_ID_MAX_CHARS: usize = 64;
 
 #[derive(Debug, Clone)]
 struct WebhookGraceEntry {
@@ -73,7 +84,7 @@ impl std::fmt::Debug for WebhookGraceState {
     }
 }
 
-fn clamp_log_field(value: &str, max_chars: usize) -> String {
+pub(super) fn clamp_log_field(value: &str, max_chars: usize) -> String {
     let mut chars = value.chars();
     let prefix: String = chars.by_ref().take(max_chars).collect();
     if chars.next().is_some() {
@@ -195,14 +206,14 @@ pub struct DriveDebounceState {
     pub worker_active: bool,
 }
 
-struct DebounceWorkerGuard {
+pub(super) struct DebounceWorkerGuard {
     webhook_debouncer: Arc<Mutex<HashMap<String, DriveDebounceState>>>,
     drive_id: String,
     armed: bool,
 }
 
 impl DebounceWorkerGuard {
-    fn new(
+    pub(super) fn new(
         webhook_debouncer: Arc<Mutex<HashMap<String, DriveDebounceState>>>,
         drive_id: String,
     ) -> Self {
@@ -213,7 +224,7 @@ impl DebounceWorkerGuard {
         }
     }
 
-    fn disarm(&mut self) {
+    pub(super) fn disarm(&mut self) {
         self.armed = false;
     }
 }
@@ -298,7 +309,7 @@ async fn update_drive_remark(
         },
     )
     .await
-    .map_err(|e| e.into_api_error())?;
+    .map_err(service_err)?;
 
     Ok(Json(json!({
         "drive": outcome.drive,
@@ -326,7 +337,11 @@ pub(super) async fn stop_cleared_watch_targets(
         };
         if let Err(err) = coord
             .gdrive
-            .stop_watch_channel(acc, &target.watch.channel_id, &target.watch.resource_id)
+            .stop_watch_channel_interactive(
+                acc,
+                &target.watch.channel_id,
+                &target.watch.resource_id,
+            )
             .await
         {
             tracing::warn!(
@@ -497,7 +512,7 @@ async fn register_drive_watch(
     let reg = st
         .coord
         .gdrive
-        .register_watch_channel(
+        .register_watch_channel_interactive(
             &acc,
             &drive.drive_id,
             drive.is_team_drive,
@@ -531,11 +546,19 @@ async fn register_drive_watch(
         }
         Ok(false) => {
             if !reg.channel_id.is_empty() && !reg.resource_id.is_empty() {
-                let _ = st
+                if let Err(stop_err) = st
                     .coord
                     .gdrive
-                    .stop_watch_channel(&acc, &reg.channel_id, &reg.resource_id)
-                    .await;
+                    .stop_watch_channel_interactive(&acc, &reg.channel_id, &reg.resource_id)
+                    .await
+                {
+                    tracing::warn!(
+                        drive_id = %drive.drive_id,
+                        channel_id = %reg.channel_id,
+                        error = %stop_err,
+                        "Failed to stop orphaned watch channel after CAS conflict"
+                    );
+                }
             }
             return Err(err_resp(
                 StatusCode::CONFLICT,
@@ -544,11 +567,19 @@ async fn register_drive_watch(
         }
         Err(err) => {
             if !reg.channel_id.is_empty() && !reg.resource_id.is_empty() {
-                let _ = st
+                if let Err(stop_err) = st
                     .coord
                     .gdrive
-                    .stop_watch_channel(&acc, &reg.channel_id, &reg.resource_id)
-                    .await;
+                    .stop_watch_channel_interactive(&acc, &reg.channel_id, &reg.resource_id)
+                    .await
+                {
+                    tracing::warn!(
+                        drive_id = %drive.drive_id,
+                        channel_id = %reg.channel_id,
+                        error = %stop_err,
+                        "Failed to stop leaked watch channel after DB persistence error"
+                    );
+                }
             }
             return Err(internal_err(err));
         }
@@ -559,11 +590,19 @@ async fn register_drive_watch(
         && !old_resource_id.is_empty()
         && old_channel_id != drive.watch_channel_id
     {
-        let _ = st
+        if let Err(stop_err) = st
             .coord
             .gdrive
-            .stop_watch_channel(&acc, &old_channel_id, &old_resource_id)
-            .await;
+            .stop_watch_channel_interactive(&acc, &old_channel_id, &old_resource_id)
+            .await
+        {
+            tracing::warn!(
+                drive_id = %drive.drive_id,
+                old_channel_id = %old_channel_id,
+                error = %stop_err,
+                "Failed to stop replaced watch channel after registration"
+            );
+        }
     }
 
     st.coord.emit_log(
@@ -610,11 +649,19 @@ async fn stop_drive_watch(
     crate::engine::clear_watch_renewal_throttle(&st.coord, &id);
     if let (Some(cleared), Some(acc)) = (cleared_watch, acc_opt) {
         if !cleared.channel_id.is_empty() && !cleared.resource_id.is_empty() {
-            let _ = st
+            if let Err(stop_err) = st
                 .coord
                 .gdrive
-                .stop_watch_channel(&acc, &cleared.channel_id, &cleared.resource_id)
-                .await;
+                .stop_watch_channel_interactive(&acc, &cleared.channel_id, &cleared.resource_id)
+                .await
+            {
+                tracing::warn!(
+                    drive_id = %drive.drive_id,
+                    channel_id = %cleared.channel_id,
+                    error = %stop_err,
+                    "Failed to stop Google Drive watch channel"
+                );
+            }
         }
     }
     Ok(Json(drive))
@@ -731,178 +778,6 @@ struct ImportBenchDbReq {
     pub account_id: String,
 }
 
-fn resolve_confined_sqlite_import_path(
-    raw_path: &str,
-    import_root: &Path,
-) -> anyhow::Result<PathBuf> {
-    let trimmed = raw_path.trim();
-    if trimmed.is_empty() {
-        anyhow::bail!("SQLite 路径不能为空");
-    }
-    if trimmed.contains('\0') {
-        anyhow::bail!("SQLite 路径包含非法空字节");
-    }
-
-    let req_path = Path::new(trimmed);
-    if req_path
-        .components()
-        .any(|c| matches!(c, std::path::Component::ParentDir))
-    {
-        anyhow::bail!("SQLite 路径不允许包含相对上级目录遍历 (..)");
-    }
-
-    let canonical_root = crate::path_utils::canonicalize_clean(import_root)
-        .map_err(|e| anyhow::anyhow!("导入根目录不可用: {}", e))?;
-
-    let candidate = if req_path.is_absolute() {
-        req_path.to_path_buf()
-    } else {
-        let mut joined = canonical_root.clone();
-        let mut has_normal = false;
-        for component in req_path.components() {
-            match component {
-                std::path::Component::Normal(seg) => {
-                    joined.push(seg);
-                    has_normal = true;
-                }
-                std::path::Component::CurDir => {}
-                std::path::Component::Prefix(_)
-                | std::path::Component::RootDir
-                | std::path::Component::ParentDir => {
-                    anyhow::bail!("SQLite 相对路径包含非法路径组件");
-                }
-            }
-        }
-        if !has_normal {
-            anyhow::bail!("SQLite 路径不能为空");
-        }
-        joined
-    };
-
-    let sym_meta = std::fs::symlink_metadata(&candidate)
-        .map_err(|_| anyhow::anyhow!("SQLite 快照文件不存在或不可访问"))?;
-    if sym_meta.file_type().is_symlink() || !sym_meta.is_file() {
-        anyhow::bail!("仅允许导入位于允许目录内的普通 SQLite 文件（禁止符号链接或目录）");
-    }
-
-    let canonical_path = crate::path_utils::canonicalize_clean(&candidate)
-        .map_err(|_| anyhow::anyhow!("无法解析 SQLite 快照文件路径"))?;
-    if !crate::path_utils::path_strictly_within(&canonical_path, &canonical_root) {
-        anyhow::bail!("SQLite 快照文件必须位于允许的导入目录内");
-    }
-
-    let meta = std::fs::metadata(&canonical_path)
-        .map_err(|_| anyhow::anyhow!("无法读取 SQLite 快照文件元数据"))?;
-    if !meta.is_file() {
-        anyhow::bail!("SQLite 快照路径不是普通文件");
-    }
-
-    let has_valid_ext = canonical_path
-        .extension()
-        .and_then(|e| e.to_str())
-        .map(|e| {
-            e.eq_ignore_ascii_case("db")
-                || e.eq_ignore_ascii_case("sqlite")
-                || e.eq_ignore_ascii_case("sqlite3")
-        })
-        .unwrap_or(false);
-    if !has_valid_ext {
-        anyhow::bail!("仅支持导入 .db / .sqlite / .sqlite3 后缀的 SQLite 快照文件");
-    }
-
-    Ok(canonical_path)
-}
-
-fn sqlite_sidecar_path(db_path: &Path, suffix: &str) -> std::path::PathBuf {
-    let mut os = db_path.as_os_str().to_os_string();
-    os.push(suffix);
-    std::path::PathBuf::from(os)
-}
-
-fn ensure_external_sqlite_snapshot_checkpointed(db_path: &Path) -> anyhow::Result<()> {
-    let wal_path = sqlite_sidecar_path(db_path, "-wal");
-    let shm_path = sqlite_sidecar_path(db_path, "-shm");
-
-    match std::fs::symlink_metadata(&wal_path) {
-        Ok(meta) => {
-            if meta.file_type().is_symlink() || !meta.is_file() {
-                anyhow::bail!(
-                    "外部 SQLite 快照的 WAL 伴随路径异常（{}）；请先关闭源数据库并清理符号链接或异常伴随文件后再导入",
-                    wal_path
-                        .file_name()
-                        .and_then(|n| n.to_str())
-                        .unwrap_or("-wal")
-                );
-            }
-            if meta.len() > 0 {
-                anyhow::bail!(
-                    "外部 SQLite 快照存在未 checkpoint 的 WAL 文件（{}，{} 字节）；请先对源数据库执行 PRAGMA wal_checkpoint(TRUNCATE) 或正常关闭源数据库后再导入",
-                    wal_path
-                        .file_name()
-                        .and_then(|n| n.to_str())
-                        .unwrap_or("-wal"),
-                    meta.len()
-                );
-            }
-        }
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
-        Err(err) => {
-            anyhow::bail!(
-                "无法检查外部 SQLite 快照的 WAL 伴随文件 ({}): {}",
-                wal_path
-                    .file_name()
-                    .and_then(|n| n.to_str())
-                    .unwrap_or("-wal"),
-                err
-            );
-        }
-    }
-
-    match std::fs::symlink_metadata(&shm_path) {
-        Ok(meta) => {
-            if meta.file_type().is_symlink() || !meta.is_file() {
-                anyhow::bail!(
-                    "外部 SQLite 快照的 SHM 伴随路径异常（{}）；请先关闭源数据库并清理符号链接或异常伴随文件后再导入",
-                    shm_path
-                        .file_name()
-                        .and_then(|n| n.to_str())
-                        .unwrap_or("-shm")
-                );
-            }
-            if meta.len() > 0 {
-                tracing::debug!(
-                    shm_bytes = meta.len(),
-                    "External SQLite snapshot has a sibling -shm file with an empty or absent -wal file; proceeding with read-only import"
-                );
-            }
-        }
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
-        Err(err) => {
-            anyhow::bail!(
-                "无法检查外部 SQLite 快照的 SHM 伴随文件 ({}): {}",
-                shm_path
-                    .file_name()
-                    .and_then(|n| n.to_str())
-                    .unwrap_or("-shm"),
-                err
-            );
-        }
-    }
-
-    Ok(())
-}
-
-fn validate_imported_drive_name(name: &str) -> anyhow::Result<()> {
-    let trimmed = name.trim();
-    if trimmed.is_empty() || matches!(trimmed, "." | "..") || name.chars().any(|c| c.is_control()) {
-        anyhow::bail!(
-            "名称 '{}' 不合法（不能为空、'.'/'..' 或包含 NUL/控制字符）",
-            name
-        );
-    }
-    Ok(())
-}
-
 async fn import_existing_sqlite_tree(
     State(st): State<ApiState>,
     Json(req): Json<ImportBenchDbReq>,
@@ -923,186 +798,24 @@ async fn import_existing_sqlite_tree_impl(
     fs_timeout: Duration,
     #[cfg(test)] on_sqlite_scan: Option<Box<dyn FnOnce() + Send>>,
 ) -> ApiResult<serde_json::Value> {
-    let raw_sqlite_path = req.sqlite_path.clone();
-    let import_root = st.import_root.clone();
-    let account_id = req.account_id.clone();
-    let sem = Arc::clone(&st.blocking_fs_semaphore);
-    type ImportedDriveBatch = (Vec<(DriveRecord, Vec<CloudNode>)>, usize);
+    let outcome = import_existing_sqlite_tree_service(
+        &st.coord,
+        ImportSqliteTreeInput {
+            sqlite_path: req.sqlite_path,
+            account_id: req.account_id,
+            import_root: st.import_root.clone(),
+            blocking_fs_semaphore: Arc::clone(&st.blocking_fs_semaphore),
+            fs_timeout,
+        },
+        #[cfg(test)]
+        on_sqlite_scan,
+    )
+    .await
+    .map_err(service_err)?;
 
-    // Hold a single blocking_fs_semaphore permit across path confinement and the external
-    // SQLite scan under a bounded timeout, then release it before awaiting any drive locks.
-    let read_res = tokio::time::timeout(fs_timeout, async move {
-        let fs_permit = sem
-            .acquire_owned()
-            .await
-            .map_err(|_| err_resp(StatusCode::SERVICE_UNAVAILABLE, "文件系统并发队列已关闭"))?;
-        match tokio::task::spawn_blocking(move || -> anyhow::Result<ImportedDriveBatch> {
-            let _permit = fs_permit;
-            let canonical_path =
-                resolve_confined_sqlite_import_path(&raw_sqlite_path, &import_root)?;
-            ensure_external_sqlite_snapshot_checkpointed(&canonical_path)?;
-
-            // Open strictly read-only without SQLITE_OPEN_CREATE or SQLITE_OPEN_URI.
-            // Imported snapshots must already be checkpointed or in rollback journal mode so
-            // SQLite does not miss uncheckpointed WAL frames or create sidecar files.
-            let src_conn = rusqlite::Connection::open_with_flags(
-                &canonical_path,
-                rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY
-                    | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
-            )?;
-            #[cfg(test)]
-            if let Some(hook) = on_sqlite_scan {
-                hook();
-            }
-
-            let mut d_stmt =
-                src_conn.prepare("SELECT drive_id, drive_name, start_page_token FROM gd_drives")?;
-            let drives: Vec<(String, String, String)> = d_stmt
-                .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
-                .collect::<Result<Vec<_>, _>>()?;
-
-            let mut seen_drive_ids: HashSet<&str> = HashSet::with_capacity(drives.len());
-            let mut prepared: Vec<(DriveRecord, Vec<CloudNode>)> = Vec::with_capacity(drives.len());
-            let mut total_imported = 0usize;
-            for (did, dname, tok) in &drives {
-                if !seen_drive_ids.insert(did.as_str()) {
-                    anyhow::bail!("外部快照包含重复的共享盘 drive_id: {}", did);
-                }
-                validate_imported_drive_name(dname)
-                    .map_err(|e| anyhow::anyhow!("导入的共享盘名称不合法 ({}): {}", did, e))?;
-
-                let mut n_stmt = src_conn.prepare(
-                    "SELECT id, parent_id, name, is_dir, size FROM gd_nodes WHERE drive_id = ?1 AND id != ?1",
-                )?;
-                let nodes: Vec<CloudNode> = n_stmt
-                    .query_map([did], |r| {
-                        let is_dir = r.get::<_, i64>(3)? != 0;
-                        Ok(CloudNode {
-                            id: r.get(0)?,
-                            drive_id: did.clone(),
-                            parent_id: r.get(1)?,
-                            name: r.get(2)?,
-                            mime_type: if is_dir {
-                                "application/vnd.google-apps.folder".into()
-                            } else {
-                                "application/octet-stream".into()
-                            },
-                            is_dir,
-                            size: r.get(4)?,
-                            md5_checksum: String::new(),
-                            modified_time: 0,
-                            shortcut_target_id: String::new(),
-                            shortcut_target_mime: String::new(),
-                            trashed: false,
-                        })
-                    })?
-                    .collect::<Result<Vec<_>, _>>()?;
-
-                for node in &nodes {
-                    validate_imported_drive_name(&node.name).map_err(|e| {
-                        anyhow::anyhow!("导入的节点名称不合法 (id={}): {}", node.id, e)
-                    })?;
-                }
-
-                let rec = DriveRecord {
-                    drive_id: did.clone(),
-                    account_id: account_id.clone(),
-                    watch_account_id: String::new(),
-                    pool_id: String::new(),
-                    pull_concurrency_mode: "auto".into(),
-                    pull_concurrency: 0,
-                    pull_stream_cap: 0,
-                    pull_calibrated_at: None,
-                    drive_name: dname.clone(),
-                    remark: String::new(),
-                    is_team_drive: true,
-                    start_page_token: tok.clone(),
-                    watch_channel_id: String::new(),
-                    watch_resource_id: String::new(),
-                    watch_expiration: None,
-                    total_nodes: nodes.len() as i64,
-                    last_full_sync_at: Some(Utc::now()),
-                    last_inc_sync_at: None,
-                };
-                total_imported += nodes.len();
-                prepared.push((rec, nodes));
-            }
-
-            Ok((prepared, total_imported))
-        })
-        .await
-        {
-            Ok(Ok(batch)) => Ok(batch),
-            Ok(Err(e)) => Err(bad_request_err(e)),
-            Err(join_err) => Err(internal_err(anyhow::anyhow!(
-                "导入外部快照任务异常: {}",
-                join_err
-            ))),
-        }
-    })
-    .await;
-
-    let (mut prepared, total_imported) = match read_res {
-        Ok(Ok(batch)) => batch,
-        Ok(Err(err)) => return Err(err),
-        Err(_) => {
-            return Err(err_resp(
-                StatusCode::GATEWAY_TIMEOUT,
-                format!(
-                    "导入外部 SQLite 快照超时（{}s）",
-                    fs_timeout.as_secs().max(1)
-                ),
-            ));
-        }
-    };
-
-    let drives_imported = prepared.len();
-    if !prepared.is_empty() {
-        // Acquire maintenance_lock_for_drive before lock_for_drive in lexicographical drive_id
-        // order to match SyncCoordinator's lock hierarchy and avoid AB-BA deadlocks.
-        prepared.sort_by(|(a, _), (b, _)| a.drive_id.cmp(&b.drive_id));
-        let mut maintenance_guards = Vec::with_capacity(prepared.len());
-        for (rec, _) in &prepared {
-            maintenance_guards.push(
-                st.coord
-                    .maintenance_lock_for_drive(&rec.drive_id)
-                    .lock_owned()
-                    .await,
-            );
-        }
-        let mut drive_guards = Vec::with_capacity(prepared.len());
-        for (rec, _) in &prepared {
-            drive_guards.push(st.coord.lock_for_drive(&rec.drive_id).lock_owned().await);
-        }
-
-        let write_res = st
-            .coord
-            .db
-            .run_blocking_write(move |db| db.import_drive_trees_atomic(&prepared))
-            .await;
-        drop(drive_guards);
-        drop(maintenance_guards);
-        write_res.map_err(internal_err)?;
-
-        st.coord
-            .db
-            .checkpoint_wal_best_effort(
-                "replace_drive_tree",
-                crate::db::BULK_WAL_CHECKPOINT_TIMEOUT,
-            )
-            .await;
-    }
-    st.coord.emit_log(
-        "SUCCESS",
-        "Import",
-        format!(
-            "已从外部快照导入 {} 个共享盘、共 {} 条目录树节点",
-            drives_imported, total_imported
-        ),
-    );
     Ok(Json(json!({
-        "drives_imported": drives_imported,
-        "nodes_imported": total_imported
+        "drives_imported": outcome.drives_imported,
+        "nodes_imported": outcome.nodes_imported
     })))
 }
 
@@ -1110,9 +823,6 @@ pub(super) async fn handle_gd_webhook(
     State(st): State<ApiState>,
     headers: HeaderMap,
 ) -> impl IntoResponse {
-    if *st.shutdown_rx.borrow() {
-        return StatusCode::SERVICE_UNAVAILABLE;
-    }
     let resource_state = headers
         .get("x-goog-resource-state")
         .and_then(|v| v.to_str().ok())
@@ -1127,230 +837,25 @@ pub(super) async fn handle_gd_webhook(
         .and_then(|v| v.to_str().ok())
         .unwrap_or_default();
 
-    let cfg = match st.coord.db.load_config() {
-        Ok(cfg) => cfg,
-        Err(err) => {
-            tracing::error!(
-                "Google Drive webhook failed to load configuration; rejecting request fail-closed: {}",
-                err
-            );
-            return StatusCode::SERVICE_UNAVAILABLE;
-        }
-    };
-    let expected_secret = cfg.server.gd_webhook_secret.trim();
-    let token_valid = !expected_secret.is_empty()
-        && !channel_token.trim().is_empty()
-        && (constant_time_eq(channel_token.as_bytes(), expected_secret.as_bytes())
-            || st.webhook_grace.lock().matches_grace_secret(channel_token));
-    if !token_valid {
-        let suppressed_opt = st.webhook_grace.lock().should_log_auth_reject();
-        if let Some(suppressed) = suppressed_opt {
-            let clamped_channel_id = clamp_log_field(&channel_id, WEBHOOK_LOG_CHANNEL_ID_MAX_CHARS);
-            tracing::warn!(
-                channel_id = %clamped_channel_id,
-                resource_state = %resource_state,
-                token_present = !channel_token.trim().is_empty(),
-                suppressed = suppressed,
-                "Rejected Google Drive webhook request due to invalid X-Goog-Channel-Token"
-            );
-            let channel_label = if clamped_channel_id.is_empty() {
-                "unknown"
-            } else {
-                &clamped_channel_id
-            };
-            let msg = if suppressed > 0 {
-                format!(
-                    "拒绝了无效的 Google Push 回调请求（X-Goog-Channel-Token 校验失败，channel={}，期间已折叠 {} 次同类告警）",
-                    channel_label, suppressed
-                )
-            } else {
-                format!(
-                    "拒绝了无效的 Google Push 回调请求（X-Goog-Channel-Token 校验失败，channel={}）",
-                    channel_label
-                )
-            };
-            st.coord.emit_log("WARN", "GDWebhook", msg);
-        }
-        return StatusCode::FORBIDDEN;
-    }
-
-    let Ok(Some(drive)) = st.coord.db.find_drive_by_channel(&channel_id).await else {
-        // Silently ignore unknown/expired channels without flooding logs
-        return StatusCode::NO_CONTENT;
-    };
-
-    if resource_state == "sync" {
-        st.coord.emit_log(
-            "INFO",
-            "GDWebhook",
-            format!(
-                "收到网盘 '{}' Google Push 握手确认信号 (channel={})",
-                drive.drive_name, channel_id
-            ),
-        );
-        return StatusCode::OK;
-    }
-
-    {
-        let now = Instant::now();
-        let did = drive.drive_id.clone();
-        let should_spawn = {
-            let mut map = st.webhook_debouncer.lock();
-            if let Some(entry) = map.get_mut(&did) {
-                entry.last_seen = now;
-                entry.dirty = true;
-                if entry.worker_active {
-                    false
-                } else {
-                    entry.first_seen = now;
-                    entry.worker_active = true;
-                    true
-                }
-            } else {
-                map.insert(
-                    did.clone(),
-                    DriveDebounceState {
-                        first_seen: now,
-                        last_seen: now,
-                        dirty: true,
-                        worker_active: true,
-                    },
-                );
-                true
-            }
-        };
-
-        st.coord.emit_log(
-            "DEBUG",
-            "GDWebhook",
-            format!(
-                "收到网盘 '{}' Webhook 推送 (state={}, 队列状态={})",
-                drive.drive_name,
-                resource_state,
-                if should_spawn {
-                    "启动防抖"
-                } else {
-                    "延长防抖窗口"
-                }
-            ),
-        );
-
-        if should_spawn {
-            let st_clone = st.clone();
-            let mut shutdown_rx = st.shutdown_rx.clone();
-            let guard = DebounceWorkerGuard::new(Arc::clone(&st.webhook_debouncer), did.clone());
-            let mut tasks = st.webhook_tasks.lock();
-            crate::metrics::reap_join_set_finished(&mut tasks, "webhook", Some(&st.coord));
-            tasks.spawn(async move {
-                let mut guard = guard;
-                loop {
-                    if *shutdown_rx.borrow() {
-                        break;
-                    }
-                    let idle_secs = match st_clone.coord.db.load_config() {
-                        Ok(cfg_now) => cfg_now.server.debounce_seconds.max(1),
-                        Err(err) => {
-                            tracing::error!(
-                                component = "webhook",
-                                kind = "load_config",
-                                drive_id = %did,
-                                error = %err,
-                                "Webhook worker failed to load config; falling back to default debounce settings"
-                            );
-                            crate::metrics::record_background_error("webhook", "load_config");
-                            st_clone.coord.emit_log(
-                                "ERROR",
-                                "GDWebhook",
-                                format!(
-                                    "Webhook 防抖器加载配置失败 ({})，将使用默认防抖参数: {}",
-                                    did, err
-                                ),
-                            );
-                            ServerConfig::default().debounce_seconds.max(1)
-                        }
-                    };
-                    let idle_target = Duration::from_secs(idle_secs);
-                    let max_wait = Duration::from_secs(idle_secs.saturating_mul(3).clamp(30, 180));
-
-                    let (sleep_dur, should_run) = {
-                        let mut map = st_clone.webhook_debouncer.lock();
-                        let Some(entry) = map.get_mut(&did) else {
-                            guard.disarm();
-                            break;
-                        };
-                        let idle_elapsed = entry.last_seen.elapsed();
-                        let total_elapsed = entry.first_seen.elapsed();
-                        if idle_elapsed >= idle_target || total_elapsed >= max_wait {
-                            entry.dirty = false;
-                            (Duration::ZERO, true)
-                        } else {
-                            let rem_idle = idle_target.saturating_sub(idle_elapsed);
-                            let rem_max = max_wait.saturating_sub(total_elapsed);
-                            (rem_idle.min(rem_max), false)
-                        }
-                    };
-
-                    if !should_run {
-                        let sleep = tokio::time::sleep(sleep_dur.max(Duration::from_millis(100)));
-                        tokio::select! {
-                            _ = sleep => {}
-                            _ = shutdown_rx.wait_for(|&shutting_down| shutting_down) => {
-                                break;
-                            }
-                        }
-                        continue;
-                    }
-
-                    if *shutdown_rx.borrow() {
-                        break;
-                    }
-
-                    let shutdown_ctrl = st_clone.coord.shutdown_linked_control();
-                    if let Err(e) = st_clone
-                        .coord
-                        .run_drive_incremental_sync_with_control(
-                            &did,
-                            "RealtimeWebhook",
-                            false,
-                            Some(shutdown_ctrl.control()),
-                        )
-                        .await
-                    {
-                        if !shutdown_ctrl.control().is_cancelled() {
-                            st_clone.coord.emit_log(
-                                "ERROR",
-                                "GDWebhook",
-                                format!("实时增量同步异常 ({}): {}", did, e),
-                            );
-                        }
-                    }
-
-                    if *shutdown_rx.borrow() {
-                        break;
-                    }
-
-                    let mut map = st_clone.webhook_debouncer.lock();
-                    if let Some(entry) = map.get_mut(&did) {
-                        if entry.dirty {
-                            entry.first_seen = Instant::now();
-                            continue;
-                        }
-                    }
-                    map.remove(&did);
-                    guard.disarm();
-                    break;
-                }
-            });
-        }
-    }
-    StatusCode::OK
+    let outcome = handle_gd_webhook_service(
+        &st,
+        GdWebhookInput {
+            resource_state,
+            channel_id,
+            channel_token,
+        },
+    )
+    .await;
+    webhook_status(outcome)
 }
 
 #[cfg(test)]
+#[allow(clippy::too_many_lines)]
 #[path = "tests/drives.rs"]
 mod tests;
 
 #[cfg(test)]
+#[allow(clippy::too_many_lines)]
 mod import_concurrency_tests {
     use super::*;
     use crate::api::build_router;

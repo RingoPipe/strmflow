@@ -1863,3 +1863,279 @@ fn test_overlay_find_folder_id_by_path_windows_sanitized_fallback() {
         None
     );
 }
+
+fn reference_overlay_subtree_walk(
+    overlay: &StagedTreeOverlay,
+    db: &crate::db::BlockingReadDb,
+    drive_id: &str,
+    root_folder_id: &str,
+) -> std::collections::BTreeSet<(String, String, String, bool, String)> {
+    let mut out = std::collections::BTreeSet::new();
+    let mut queue = std::collections::VecDeque::new();
+    let mut visited_dirs = std::collections::HashSet::new();
+    visited_dirs.insert(root_folder_id.to_string());
+    queue.push_back((root_folder_id.to_string(), String::new()));
+
+    while let Some((dir_id, prefix)) = queue.pop_front() {
+        let mut children: std::collections::HashMap<String, CloudNode> =
+            std::collections::HashMap::new();
+        for db_child in db.list_direct_children_alive(drive_id, &dir_id).unwrap() {
+            if overlay.deleted_id_set.contains(&db_child.id) {
+                continue;
+            }
+            if let Some(ov) = overlay.upserted.get(&db_child.id) {
+                if !ov.trashed && ov.parent_id == dir_id {
+                    children.insert(ov.id.clone(), ov.clone());
+                }
+            } else {
+                children.insert(db_child.id.clone(), db_child);
+            }
+        }
+        for ov in overlay.upserted.values() {
+            if ov.drive_id == drive_id
+                && ov.parent_id == dir_id
+                && !ov.trashed
+                && !overlay.deleted_id_set.contains(&ov.id)
+            {
+                children.insert(ov.id.clone(), ov.clone());
+            }
+        }
+        for child in children.into_values() {
+            let seg = Database::sanitize_drive_segment(&child.name);
+            let rel = if prefix.is_empty() {
+                seg
+            } else {
+                format!("{}/{}", prefix, seg)
+            };
+            if child.is_dir && visited_dirs.insert(child.id.clone()) {
+                queue.push_back((child.id.clone(), rel.clone()));
+            }
+            out.insert((child.id, child.parent_id, child.name, child.is_dir, rel));
+        }
+    }
+    out
+}
+
+#[test]
+fn test_staged_overlay_subtree_parity_against_reference_walk() {
+    let tmp = tempfile::TempDir::new().unwrap();
+    let db = Database::open(&tmp.path().join("ov_parity.db")).unwrap();
+    let bdb = db.blocking();
+    let drive = DriveRecord {
+        drive_id: "drv1".into(),
+        account_id: "a1".into(),
+        watch_account_id: String::new(),
+        pool_id: String::new(),
+        pull_concurrency_mode: "auto".into(),
+        pull_concurrency: 0,
+        pull_stream_cap: 0,
+        pull_calibrated_at: None,
+        drive_name: "gd".into(),
+        remark: String::new(),
+        is_team_drive: true,
+        start_page_token: "tok_1".into(),
+        watch_channel_id: String::new(),
+        watch_resource_id: String::new(),
+        watch_expiration: None,
+        total_nodes: 0,
+        last_full_sync_at: None,
+        last_inc_sync_at: None,
+    };
+    bdb.upsert_drive(&drive).unwrap();
+
+    let mk = |id: &str, parent_id: &str, name: &str, is_dir: bool, trashed: bool| CloudNode {
+        id: id.into(),
+        drive_id: "drv1".into(),
+        parent_id: parent_id.into(),
+        name: name.into(),
+        mime_type: if is_dir {
+            "application/vnd.google-apps.folder".into()
+        } else {
+            "video/x-matroska".into()
+        },
+        is_dir,
+        size: 100,
+        md5_checksum: String::new(),
+        modified_time: 10,
+        shortcut_target_id: String::new(),
+        shortcut_target_mime: String::new(),
+        trashed,
+    };
+
+    bdb.replace_drive_tree(
+        &drive,
+        &[
+            mk("root_a", "drv1", "RootA", true, false),
+            mk("dup_dir_1", "root_a", "Season1", true, false),
+            mk("dup_dir_2", "root_a", "Season1", true, false),
+            mk("f_dup_1", "dup_dir_1", "E01.mkv", false, false),
+            mk("f_dup_2", "dup_dir_2", "E01.mkv", false, false),
+            mk("f_rename", "dup_dir_1", "Old.mkv", false, false),
+            mk("dir_del", "root_a", "DelDir", true, false),
+            mk("f_under_del", "dir_del", "gone.mkv", false, false),
+            mk("f_db_trash", "dup_dir_2", "trashed.mkv", false, true),
+            mk("f_ov_trash", "dup_dir_2", "ov_trash.mkv", false, false),
+            mk("dir_moved_out", "root_a", "Out", true, false),
+            mk("f_moved_out", "dir_moved_out", "out.mkv", false, false),
+            mk("root_b", "drv1", "RootB", true, false),
+            mk("dir_reparented", "root_b", "Reparented", true, false),
+            mk("dir_reparented_sub", "dir_reparented", "Sub", true, false),
+            mk("f_reparented", "dir_reparented_sub", "in.mkv", false, false),
+        ],
+    )
+    .unwrap();
+
+    let mut overlay = StagedTreeOverlay::default();
+    overlay.upsert(mk("f_inserted", "dup_dir_1", "New.mkv", false, false));
+    overlay.upsert(mk("f_rename", "dup_dir_1", "Renamed.mkv", false, false));
+    overlay.upsert(mk("f_ov_trash", "dup_dir_2", "ov_trash.mkv", false, true));
+    overlay.mark_deleted_dir("dir_del".into());
+    overlay.upsert(mk("dir_moved_out", "root_b", "Out", true, false));
+    overlay.upsert(mk("dir_reparented", "dup_dir_2", "Reparented", true, false));
+
+    let to_set = |items: Vec<(CloudNode, String)>| {
+        items
+            .into_iter()
+            .map(|(n, rel)| (n.id, n.parent_id, n.name, n.is_dir, rel))
+            .collect::<std::collections::BTreeSet<_>>()
+    };
+
+    let expected_a = reference_overlay_subtree_walk(&overlay, &bdb, "drv1", "root_a");
+    let expected_b = reference_overlay_subtree_walk(&overlay, &bdb, "drv1", "root_b");
+
+    let actual_a = to_set(
+        overlay
+            .list_subtree_files_with_rel_path(&bdb, "drv1", "root_a")
+            .unwrap(),
+    );
+    assert_eq!(actual_a, expected_a);
+
+    let mut batched = overlay
+        .list_subtrees_files_with_rel_path_batch(
+            &bdb,
+            "drv1",
+            &["root_a".to_string(), "root_b".to_string()],
+        )
+        .unwrap();
+    assert_eq!(to_set(batched.remove("root_a").unwrap()), expected_a);
+    assert_eq!(to_set(batched.remove("root_b").unwrap()), expected_b);
+}
+
+#[test]
+fn test_staged_overlay_subtree_query_count_is_bounded_o1() {
+    let tmp = tempfile::TempDir::new().unwrap();
+    let db = Database::open(&tmp.path().join("ov_o1_queries.db")).unwrap();
+    let bdb = db.blocking();
+    let drive = DriveRecord {
+        drive_id: "drv1".into(),
+        account_id: "a1".into(),
+        watch_account_id: String::new(),
+        pool_id: String::new(),
+        pull_concurrency_mode: "auto".into(),
+        pull_concurrency: 0,
+        pull_stream_cap: 0,
+        pull_calibrated_at: None,
+        drive_name: "Drive".into(),
+        remark: String::new(),
+        is_team_drive: true,
+        start_page_token: "tok_1".into(),
+        watch_channel_id: String::new(),
+        watch_resource_id: String::new(),
+        watch_expiration: None,
+        total_nodes: 0,
+        last_full_sync_at: None,
+        last_inc_sync_at: None,
+    };
+    bdb.upsert_drive(&drive).unwrap();
+
+    let mk = |id: &str, parent_id: &str, name: &str, is_dir: bool| CloudNode {
+        id: id.into(),
+        drive_id: "drv1".into(),
+        parent_id: parent_id.into(),
+        name: name.into(),
+        mime_type: if is_dir {
+            "application/vnd.google-apps.folder".into()
+        } else {
+            "video/x-matroska".into()
+        },
+        is_dir,
+        size: 100,
+        md5_checksum: String::new(),
+        modified_time: 10,
+        shortcut_target_id: String::new(),
+        shortcut_target_mime: String::new(),
+        trashed: false,
+    };
+
+    let mut nodes = vec![
+        mk("root_dir", "drv1", "Root", true),
+        mk("ext_dir", "drv1", "ExtDir", true),
+        mk("ext_file", "ext_dir", "ext.mkv", false),
+    ];
+    let mut dir_paths: Vec<(String, String)> = Vec::new();
+    for i in 0..200usize {
+        let dir_id = format!("dir_{:03}", i);
+        let (parent_id, path) = if i < 20 {
+            ("root_dir".to_string(), format!("/Drive/Root/D{:03}", i))
+        } else {
+            let p_idx = (i - 20) % 20;
+            (
+                format!("dir_{:03}", p_idx),
+                format!("/Drive/Root/D{:03}/D{:03}", p_idx, i),
+            )
+        };
+        nodes.push(mk(&dir_id, &parent_id, &format!("D{:03}", i), true));
+        nodes.push(mk(
+            &format!("file_{:03}", i),
+            &dir_id,
+            &format!("ep_{:03}.mkv", i),
+            false,
+        ));
+        dir_paths.push((dir_id, path));
+    }
+    bdb.replace_drive_tree(&drive, &nodes).unwrap();
+
+    let mut overlay = StagedTreeOverlay::default();
+    db.reset_query_stats();
+    let walked = overlay
+        .list_subtree_files_with_rel_path(&bdb, "drv1", "root_dir")
+        .unwrap();
+    let single_stats = db.query_stats();
+    assert_eq!(walked.len(), 400);
+    assert_eq!(single_stats.list_direct_children_alive_calls, 0);
+    assert_eq!(single_stats.list_active_descendants_for_dirs_calls, 1);
+
+    let changes: Vec<ResolvedCloudChange> = dir_paths
+        .iter()
+        .take(50)
+        .map(|(dir_id, path)| ResolvedCloudChange {
+            file_id: dir_id.clone(),
+            is_dir: true,
+            old_path: None,
+            new_path: Some(path.clone()),
+            old_parent_id: String::new(),
+            old_name: String::new(),
+            old_md5: String::new(),
+            old_size: 0,
+            new_node: None,
+            deleted_subtree_files: 0,
+        })
+        .collect();
+    db.reset_query_stats();
+    let snap = SyncCoordinator::build_incremental_apply_snapshot(&bdb, "drv1", &changes, &overlay);
+    let snap_stats = db.query_stats();
+    assert_eq!(snap.dir_subtrees.len(), 50);
+    assert_eq!(snap_stats.list_direct_children_alive_calls, 0);
+    assert_eq!(snap_stats.list_active_descendants_for_dirs_calls, 1);
+
+    // Reparenting an outside directory into the 200-dir tree adds one batched frontier query
+    overlay.upsert(mk("ext_dir", "dir_000", "ExtDir", true));
+    db.reset_query_stats();
+    let with_reparent = overlay
+        .list_subtree_files_with_rel_path(&bdb, "drv1", "root_dir")
+        .unwrap();
+    let reparent_stats = db.query_stats();
+    assert_eq!(with_reparent.len(), 402);
+    assert_eq!(reparent_stats.list_direct_children_alive_calls, 0);
+    assert_eq!(reparent_stats.list_active_descendants_for_dirs_calls, 2);
+}

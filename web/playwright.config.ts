@@ -5,8 +5,7 @@ const BASE_URL = `http://127.0.0.1:${PORT}`;
 
 const isFullstackOnly = process.argv.some(
   (arg, idx) =>
-    arg === '--project=fullstack' ||
-    (arg === '--project' && process.argv[idx + 1] === 'fullstack')
+    arg === '--project=fullstack' || (arg === '--project' && process.argv[idx + 1] === 'fullstack')
 );
 
 const chromiumLaunchOptions = {

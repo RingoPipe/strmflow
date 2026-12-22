@@ -164,7 +164,9 @@ test.describe('Full-stack STRM incremental sync', () => {
       .poll(
         async () => {
           const histResp = await page.request.get(`${liveEnv.baseUrl}/api/history`);
-          const hist = (await histResp.json()) as Array<[string, { mode: string; added_strm: number }]>;
+          const hist = (await histResp.json()) as Array<
+            [string, { mode: string; added_strm: number }]
+          >;
           return hist.filter(([, stats]) => stats.mode === 'TaskIncremental').length;
         },
         { timeout: 15_000 }

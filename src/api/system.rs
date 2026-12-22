@@ -830,5 +830,6 @@ async fn apply_system_update(
 }
 
 #[cfg(test)]
+#[allow(clippy::too_many_lines)]
 #[path = "tests/system.rs"]
 mod tests;

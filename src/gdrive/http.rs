@@ -189,18 +189,37 @@ pub(in crate::gdrive) fn parse_retry_after_at(
 pub(in crate::gdrive) enum RetryResponseMode {
     /// Expect HTTP 200 OK and strictly parse JSON body.
     StrictJsonOk,
+    /// Expect HTTP 200 OK and strictly parse JSON body without retrying after headers arrive.
+    StrictJsonOkNoBodyRetry,
     /// Accept any 2xx status; genuinely empty body (204 or 0 bytes) falls back to `{}`.
     LenientJsonSuccess,
     /// Accept any 2xx status or HTTP 404 Not Found; drain bounded body and return `{}`.
     EmptyOrNotFoundSuccess,
 }
 
-pub(in crate::gdrive) struct RetryRequestSpec<'a> {
+pub(in crate::gdrive) enum RetryJsonBody<'a> {
+    None,
+    Static(&'a serde_json::Value),
+    PerAttempt(&'a mut (dyn FnMut() -> serde_json::Value + Send)),
+}
+
+pub(in crate::gdrive) struct RetryRequestSpec<'a, 'b> {
     pub method: Method,
     pub url: &'a str,
     pub query: &'a [(&'a str, String)],
-    pub json_body: Option<&'a serde_json::Value>,
+    pub json_body: RetryJsonBody<'b>,
     pub max_attempts: u32,
+    pub retry_transient: bool,
+    pub max_retry_delay: Option<Duration>,
+    pub response_mode: RetryResponseMode,
+    pub exhaust_label: &'a str,
+    pub abort_ctx: Option<RequestAbortCtx<'a>>,
+}
+
+pub(in crate::gdrive) struct UnrestrictedPostOptions<'a> {
+    pub max_attempts: u32,
+    pub retry_transient: bool,
+    pub max_retry_delay: Option<Duration>,
     pub response_mode: RetryResponseMode,
     pub exhaust_label: &'a str,
     pub abort_ctx: Option<RequestAbortCtx<'a>>,
@@ -324,7 +343,7 @@ impl GoogleDriveHub {
     pub(in crate::gdrive) async fn execute_json_request_with_retry(
         &self,
         acc: &GoogleAccount,
-        spec: RetryRequestSpec<'_>,
+        mut spec: RetryRequestSpec<'_, '_>,
     ) -> Result<ControlledJsonOutcome> {
         let client = self.get_client();
         let max_attempts = spec.max_attempts.max(1);
@@ -349,8 +368,15 @@ impl GoogleDriveHub {
                 .request(spec.method.clone(), spec.url)
                 .bearer_auth(&token)
                 .query(spec.query);
-            if let Some(body) = spec.json_body {
-                req_builder = req_builder.json(body);
+            match &mut spec.json_body {
+                RetryJsonBody::None => {}
+                RetryJsonBody::Static(body) => {
+                    req_builder = req_builder.json(body);
+                }
+                RetryJsonBody::PerAttempt(build_body) => {
+                    let body = build_body();
+                    req_builder = req_builder.json(&body);
+                }
             }
             let req_fut = req_builder.send();
             let res = if let Some(ctx) = spec.abort_ctx.filter(|c| c.is_active()) {
@@ -437,6 +463,43 @@ impl GoogleDriveHub {
                                 }
                             }
                         }
+                        RetryResponseMode::StrictJsonOkNoBodyRetry if status == StatusCode::OK => {
+                            let bytes = match read_bounded_bytes(
+                                resp,
+                                MAX_GDRIVE_JSON_RESPONSE_BYTES,
+                                spec.abort_ctx,
+                            )
+                            .await
+                            {
+                                Ok(b) => b,
+                                Err(BoundedBodyError::Aborted(reason)) => {
+                                    return Ok(ControlledJsonOutcome::Aborted(reason));
+                                }
+                                Err(BoundedBodyError::TooLarge { max_bytes, actual }) => {
+                                    bail!(
+                                        "{} {} for {}",
+                                        spec.exhaust_label,
+                                        BoundedBodyError::format_too_large(max_bytes, actual),
+                                        spec.url
+                                    );
+                                }
+                                Err(BoundedBodyError::Transport(e)) => {
+                                    // Never re-send non-idempotent POST requests after 200 headers arrive.
+                                    return Err(anyhow::Error::new(e).context(format!(
+                                        "{} response body read network error for {}",
+                                        spec.exhaust_label, spec.url
+                                    )));
+                                }
+                            };
+                            let val: serde_json::Value = serde_json::from_slice(&bytes)
+                                .with_context(|| {
+                                    format!(
+                                        "{} invalid JSON response for {}",
+                                        spec.exhaust_label, spec.url
+                                    )
+                                })?;
+                            return Ok(ControlledJsonOutcome::Value(val));
+                        }
                         RetryResponseMode::LenientJsonSuccess if status.is_success() => {
                             if status == StatusCode::NO_CONTENT {
                                 if let Err(reason) = drain_and_discard_response(
@@ -517,7 +580,11 @@ impl GoogleDriveHub {
                         Ok(t) => t,
                         Err(reason) => return Ok(ControlledJsonOutcome::Aborted(reason)),
                     };
-                    if status == StatusCode::UNAUTHORIZED && attempt < 2 {
+                    let max_401_attempt = if spec.retry_transient { 2 } else { 1 };
+                    if status == StatusCode::UNAUTHORIZED
+                        && attempt < max_401_attempt
+                        && attempt + 1 < max_attempts
+                    {
                         crate::metrics::record_gdrive_retry(method_label, "401");
                         if let Err(refresh_err) = self.get_access_token(acc, true).await {
                             tracing::warn!(
@@ -543,6 +610,16 @@ impl GoogleDriveHub {
                         if let Some(ra) = retry_after {
                             self.apply_retry_after_cooldown(&acc.id, ra);
                         }
+                        if !spec.retry_transient {
+                            bail!(
+                                "{}",
+                                Self::format_google_api_hard_error(
+                                    spec.url,
+                                    status.as_u16(),
+                                    &err_text
+                                )
+                            );
+                        }
                         let reason = if status == StatusCode::TOO_MANY_REQUESTS {
                             last_retry_label = Some("HTTP 429".to_string());
                             "429"
@@ -556,6 +633,16 @@ impl GoogleDriveHub {
                             let backoff_ms = ((1u64 << attempt.min(5)) * 1000).min(32_000) + jitter;
                             let local_dur = self.compute_backoff_duration(backoff_ms);
                             let dur = Self::compute_rate_limit_delay(local_dur, retry_after);
+                            if spec.max_retry_delay.is_some_and(|cap| dur > cap) {
+                                bail!(
+                                    "{}",
+                                    Self::format_google_api_hard_error(
+                                        spec.url,
+                                        status.as_u16(),
+                                        &err_text
+                                    )
+                                );
+                            }
                             if let Some(reason) =
                                 self.sleep_retry_backoff(dur, spec.abort_ctx).await
                             {
@@ -565,12 +652,25 @@ impl GoogleDriveHub {
                         continue;
                     }
                     if status.is_server_error() {
+                        if !spec.retry_transient {
+                            bail!(
+                                "{}",
+                                Self::format_google_api_hard_error(
+                                    spec.url,
+                                    status.as_u16(),
+                                    &err_text
+                                )
+                            );
+                        }
                         last_retry_label = Some(format!("HTTP {}", status.as_u16()));
                         crate::metrics::record_gdrive_retry(method_label, "5xx");
                         if attempt + 1 < max_attempts {
                             let jitter = rand::thread_rng().gen_range(200..700);
                             let backoff_ms = ((1u64 << attempt.min(4)) * 1000).min(16_000) + jitter;
-                            let dur = self.compute_backoff_duration(backoff_ms);
+                            let mut dur = self.compute_backoff_duration(backoff_ms);
+                            if let Some(cap) = spec.max_retry_delay {
+                                dur = dur.min(cap);
+                            }
                             if let Some(reason) =
                                 self.sleep_retry_backoff(dur, spec.abort_ctx).await
                             {
@@ -592,11 +692,14 @@ impl GoogleDriveHub {
                     );
                 }
                 Err(e) => {
-                    if attempt + 1 >= max_attempts {
+                    if !spec.retry_transient || attempt + 1 >= max_attempts {
                         return Err(e.into());
                     }
                     crate::metrics::record_gdrive_retry(method_label, "network");
-                    let dur = self.compute_backoff_duration(1000 * (attempt as u64 + 1));
+                    let mut dur = self.compute_backoff_duration(1000 * (attempt as u64 + 1));
+                    if let Some(cap) = spec.max_retry_delay {
+                        dur = dur.min(cap);
+                    }
                     if let Some(reason) = self.sleep_retry_backoff(dur, spec.abort_ctx).await {
                         return Ok(ControlledJsonOutcome::Aborted(reason));
                     }
@@ -646,8 +749,10 @@ impl GoogleDriveHub {
                 method: Method::GET,
                 url,
                 query,
-                json_body: None,
+                json_body: RetryJsonBody::None,
                 max_attempts: 7,
+                retry_transient: true,
+                max_retry_delay: None,
                 response_mode: RetryResponseMode::StrictJsonOk,
                 exhaust_label: "Google API",
                 abort_ctx,
@@ -678,8 +783,10 @@ impl GoogleDriveHub {
                     method: Method::PATCH,
                     url,
                     query,
-                    json_body: Some(body),
+                    json_body: RetryJsonBody::Static(body),
                     max_attempts: 7,
+                    retry_transient: true,
+                    max_retry_delay: None,
                     response_mode: RetryResponseMode::LenientJsonSuccess,
                     exhaust_label: "Google Drive PATCH",
                     abort_ctx: None,
@@ -705,6 +812,42 @@ impl GoogleDriveHub {
         Ok(())
     }
 
+    /// Read-lock-exempt POST helper for non-mutating Drive endpoints such as watch subscriptions
+    /// (`/drive/v3/changes/watch` and `/drive/v3/channels/stop`).
+    pub(in crate::gdrive) async fn post_json_unrestricted_with_retry(
+        &self,
+        acc: &GoogleAccount,
+        url: &str,
+        query: &[(&str, String)],
+        json_body: RetryJsonBody<'_>,
+        opts: UnrestrictedPostOptions<'_>,
+    ) -> Result<serde_json::Value> {
+        let exhaust_label = opts.exhaust_label;
+        match self
+            .execute_json_request_with_retry(
+                acc,
+                RetryRequestSpec {
+                    method: Method::POST,
+                    url,
+                    query,
+                    json_body,
+                    max_attempts: opts.max_attempts,
+                    retry_transient: opts.retry_transient,
+                    max_retry_delay: opts.max_retry_delay,
+                    response_mode: opts.response_mode,
+                    exhaust_label,
+                    abort_ctx: opts.abort_ctx,
+                },
+            )
+            .await?
+        {
+            ControlledJsonOutcome::Value(v) => Ok(v),
+            ControlledJsonOutcome::Aborted(_) => {
+                bail!("{} request aborted for {}", exhaust_label, url)
+            }
+        }
+    }
+
     /// Guarded POST helper with rate limiting, 401 refresh, and 429/5xx exponential backoff.
     pub(in crate::gdrive) async fn post_json_with_retry(
         &self,
@@ -721,8 +864,10 @@ impl GoogleDriveHub {
                     method: Method::POST,
                     url,
                     query,
-                    json_body: Some(body),
+                    json_body: RetryJsonBody::Static(body),
                     max_attempts: 7,
+                    retry_transient: true,
+                    max_retry_delay: None,
                     response_mode: RetryResponseMode::LenientJsonSuccess,
                     exhaust_label: "Google API POST",
                     abort_ctx: None,
@@ -752,8 +897,10 @@ impl GoogleDriveHub {
                     method: Method::PATCH,
                     url,
                     query,
-                    json_body: Some(body),
+                    json_body: RetryJsonBody::Static(body),
                     max_attempts: 6,
+                    retry_transient: true,
+                    max_retry_delay: None,
                     response_mode: RetryResponseMode::LenientJsonSuccess,
                     exhaust_label: "Google API PATCH",
                     abort_ctx: None,
@@ -782,8 +929,10 @@ impl GoogleDriveHub {
                     method: Method::DELETE,
                     url,
                     query,
-                    json_body: None,
+                    json_body: RetryJsonBody::None,
                     max_attempts: 6,
+                    retry_transient: true,
+                    max_retry_delay: None,
                     response_mode: RetryResponseMode::EmptyOrNotFoundSuccess,
                     exhaust_label: "Google API DELETE",
                     abort_ctx: None,
