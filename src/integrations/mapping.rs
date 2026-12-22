@@ -585,14 +585,14 @@ pub(super) async fn check_mount_rule_with_timeout(
 pub(super) async fn check_mount_rule_with_policy_and_timeout(
     dispatcher: &IntegrationDispatcher,
     rule: &CloudStatusRule,
-    policy: Option<crate::filemanager::MountSignFilePolicy>,
+    policy: Option<crate::path_confinement::MountSignFilePolicy>,
     local_timeout: Duration,
 ) -> Result<String> {
     let mut checks = Vec::new();
     if !rule.sign_file.trim().is_empty() {
         let sign_file = rule.sign_file.trim();
         if let Some(ref p) = policy {
-            crate::filemanager::validate_mount_sign_file_lexical(p, sign_file)?;
+            crate::path_confinement::validate_mount_sign_file_lexical(p, sign_file)?;
         }
         let sign_file_owned = sign_file.to_string();
         let policy_owned = policy.clone();
@@ -603,14 +603,14 @@ pub(super) async fn check_mount_rule_with_policy_and_timeout(
             local_timeout,
             move || {
                 let target_path = if let Some(ref p) = policy_owned {
-                    match crate::filemanager::validate_mount_sign_file_with_policy(
+                    match crate::path_confinement::validate_mount_sign_file_with_policy(
                         p,
                         &sign_file_owned,
                     ) {
                         Ok(resolved) => resolved,
                         Err(e) => {
                             let msg = e.to_string();
-                            if crate::filemanager::is_access_denied_error(&msg) {
+                            if crate::path_confinement::is_access_denied_error(&msg) {
                                 return LocalProbeOutcome::AccessDenied(msg);
                             }
                             return LocalProbeOutcome::Error(msg);

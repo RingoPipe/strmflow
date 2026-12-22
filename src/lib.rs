@@ -14,6 +14,7 @@ pub mod metadata_transfer;
 pub mod metrics;
 pub mod models;
 pub mod outbound;
+pub mod path_confinement;
 pub mod path_utils;
 pub mod sa_provision;
 pub mod strm;

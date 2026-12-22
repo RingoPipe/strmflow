@@ -1,5 +1,7 @@
 use super::*;
 use crate::models::*;
+use crate::path_confinement::ACCESS_DENIED_PREFIX;
+use anyhow::bail;
 
 fn sample_task(mode: StrmMode, link_type: CloudLinkType) -> SyncTask {
     SyncTask {

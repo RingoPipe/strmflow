@@ -257,15 +257,6 @@ pub fn is_protected_system_path(p: &Path) -> bool {
     is_protected_candidate_path(&lex) || is_protected_candidate_path(&canon)
 }
 
-fn is_in_data_dir_lexical(data_dir: Option<&Path>, p: &Path) -> bool {
-    let Some(data_dir) = data_dir else {
-        return false;
-    };
-    let clean_p = lexical_normalize(&strip_windows_verbatim_prefix(p));
-    let clean_dd = lexical_normalize(&strip_windows_verbatim_prefix(data_dir));
-    !clean_dd.as_os_str().is_empty() && path_eq_or_starts_with(&clean_p, &clean_dd)
-}
-
 fn is_in_data_dir_path(data_dir: Option<&Path>, p: &Path) -> bool {
     let Some(data_dir) = data_dir else {
         return false;
@@ -695,176 +686,9 @@ pub fn validate_log_dir(coord: &SyncCoordinator, raw_path: &str) -> Result<PathB
     validate_local_root_inner(coord, trimmed, false, default_log_dir.as_deref())
 }
 
-/// Snapshot of the mount `sign_file` confinement policy that can be safely moved
-/// into `tokio::task::spawn_blocking` without holding references to `SyncCoordinator`.
-#[derive(Clone, Debug)]
-pub struct MountSignFilePolicy {
-    pub data_dir: Option<PathBuf>,
-    pub raw_data_dir: Option<PathBuf>,
-    pub allowed_local_roots: Vec<PathBuf>,
-}
-
-impl MountSignFilePolicy {
-    pub fn from_coordinator(coord: &SyncCoordinator) -> Self {
-        Self {
-            data_dir: coord.db.data_dir().map(Path::to_path_buf),
-            raw_data_dir: coord.db.raw_data_dir().map(Path::to_path_buf),
-            allowed_local_roots: coord.allowed_local_roots.clone(),
-        }
-    }
-
-    pub fn has_operator_restrictions(&self) -> bool {
-        self.allowed_local_roots
-            .iter()
-            .any(|p| !p.to_string_lossy().trim().is_empty())
-    }
-}
-
-fn has_parent_dir_component(trimmed: &str) -> bool {
-    let normalized = trimmed.replace('\\', "/");
-    Path::new(trimmed)
-        .components()
-        .any(|c| matches!(c, Component::ParentDir))
-        || Path::new(&normalized)
-            .components()
-            .any(|c| matches!(c, Component::ParentDir))
-}
-
-/// Purely lexical mount `sign_file` policy check (zero filesystem I/O).
-/// Always rejects empty/control characters, `..` traversal, protected system paths,
-/// and `--data-dir` paths so it is safe to run on Tokio worker threads even when
-/// FUSE mounts are stalled.
-pub fn validate_mount_sign_file_lexical(
-    policy: &MountSignFilePolicy,
-    raw_path: &str,
-) -> Result<()> {
-    let trimmed = raw_path.trim();
-    if trimmed.is_empty() || trimmed.contains('\0') || trimmed.chars().any(|c| c.is_control()) {
-        bail!("{}标志文件路径不能为空或包含非法字符", ACCESS_DENIED_PREFIX);
-    }
-    if has_parent_dir_component(trimmed) {
-        bail!(
-            "{}标志文件路径 '{}' 包含禁止的父目录遍历组件",
-            ACCESS_DENIED_PREFIX,
-            trimmed
-        );
-    }
-    let path = Path::new(trimmed);
-    if is_protected_system_path_lexical(path) {
-        bail!(
-            "{}禁止将受保护的系统路径 '{}' 用作挂载标志文件",
-            ACCESS_DENIED_PREFIX,
-            trimmed
-        );
-    }
-    if is_in_data_dir_lexical(policy.data_dir.as_deref(), path)
-        || is_in_data_dir_lexical(policy.raw_data_dir.as_deref(), path)
-    {
-        bail!(
-            "{}禁止将应用数据目录路径 '{}' 用作挂载标志文件",
-            ACCESS_DENIED_PREFIX,
-            trimmed
-        );
-    }
-    Ok(())
-}
-
-/// Full filesystem validation for a mount-check `sign_file`, aligned with
-/// `validate_configured_local_root` / `validate_log_dir`:
-/// - Always blocks protected system paths, `--data-dir`, `..` traversal, and escaping/dangling symlinks
-///   (including trailing-slash symlinks on Unix).
-/// - Enforces `STRMFLOW_ALLOWED_LOCAL_ROOTS` (`policy.allowed_local_roots`) when configured.
-/// - Allows non-system, non-data-dir paths when `STRMFLOW_ALLOWED_LOCAL_ROOTS` is unset.
-/// - Permits non-existent target files within the allowed policy so downstream mount probes
-///   report dropped-mount status (HTTP 400).
-///
-/// NOTE: Performs synchronous filesystem metadata/canonicalization calls; async callers
-/// should execute this inside `spawn_blocking` (e.g. via `IntegrationDispatcher::check_mount_rule_with_policy`).
-pub fn validate_mount_sign_file_with_policy(
-    policy: &MountSignFilePolicy,
-    raw_path: &str,
-) -> Result<PathBuf> {
-    validate_mount_sign_file_lexical(policy, raw_path)?;
-    let trimmed = raw_path.trim();
-    let path = Path::new(trimmed);
-
-    let operator_restricted = policy.has_operator_restrictions();
-    let operator_bases = if operator_restricted {
-        resolve_operator_allowed_local_bases_for_policy(
-            policy.data_dir.as_deref(),
-            &policy.allowed_local_roots,
-        )
-    } else {
-        Vec::new()
-    };
-
-    let stripped = strip_trailing_separators(path);
-    if std::fs::symlink_metadata(crate::path_utils::to_windows_io_path(&stripped)).is_ok() {
-        let canon = canonicalize_clean(&stripped).map_err(|_| {
-            anyhow!(
-                "{}符号链接 '{}' 指向无效或越界目标",
-                ACCESS_DENIED_PREFIX,
-                trimmed
-            )
-        })?;
-        if is_protected_system_path(&canon) {
-            bail!(
-                "{}禁止将受保护的系统路径 '{}' 用作挂载标志文件",
-                ACCESS_DENIED_PREFIX,
-                trimmed
-            );
-        }
-        if is_in_data_dir_path(policy.data_dir.as_deref(), &canon) {
-            bail!(
-                "{}禁止将应用数据目录路径 '{}' 用作挂载标志文件",
-                ACCESS_DENIED_PREFIX,
-                trimmed
-            );
-        }
-        if operator_restricted
-            && (operator_bases.is_empty()
-                || !operator_bases.iter().any(|base| canon.starts_with(base)))
-        {
-            bail!(
-                "{}标志文件路径 '{}' 不在允许的本地根目录白名单 (STRMFLOW_ALLOWED_LOCAL_ROOTS) 范围内",
-                ACCESS_DENIED_PREFIX,
-                trimmed
-            );
-        }
-        return Ok(canon);
-    }
-
-    let (canon_ancestor, resolved) = resolve_nonexistent_path_from_ancestor_inner(trimmed, false)?;
-    if is_protected_system_path(&resolved) {
-        bail!(
-            "{}禁止将受保护的系统路径 '{}' 用作挂载标志文件",
-            ACCESS_DENIED_PREFIX,
-            trimmed
-        );
-    }
-    if is_in_data_dir_path(policy.data_dir.as_deref(), &canon_ancestor)
-        || is_in_data_dir_path(policy.data_dir.as_deref(), &resolved)
-    {
-        bail!(
-            "{}禁止将应用数据目录路径 '{}' 用作挂载标志文件",
-            ACCESS_DENIED_PREFIX,
-            trimmed
-        );
-    }
-    if operator_restricted
-        && (operator_bases.is_empty()
-            || !operator_bases
-                .iter()
-                .any(|base| canon_ancestor.starts_with(base) && resolved.starts_with(base)))
-    {
-        bail!(
-            "{}标志文件路径 '{}' 不在允许的本地根目录白名单 (STRMFLOW_ALLOWED_LOCAL_ROOTS) 范围内",
-            ACCESS_DENIED_PREFIX,
-            trimmed
-        );
-    }
-    Ok(resolved)
-}
+pub use crate::path_confinement::{
+    validate_mount_sign_file_lexical, validate_mount_sign_file_with_policy, MountSignFilePolicy,
+};
 
 #[allow(dead_code)]
 pub fn validate_mount_sign_file(coord: &SyncCoordinator, raw_path: &str) -> Result<PathBuf> {
@@ -1359,7 +1183,7 @@ mod tests {
     use super::*;
     use crate::db::Database;
     use crate::models::*;
-    use crate::path_utils::join_rel_path;
+    use crate::path_confinement::{is_in_data_dir_lexical, join_rel_path};
 
     #[test]
     fn test_protected_system_path_guard() {

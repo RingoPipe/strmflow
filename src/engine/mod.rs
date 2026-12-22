@@ -144,6 +144,25 @@ impl crate::metrics::BackgroundPanicLogSink for SyncCoordinator {
     }
 }
 
+impl crate::path_confinement::LocalConfinementPolicy {
+    pub fn from_coordinator(coord: &SyncCoordinator) -> Self {
+        Self::new(
+            coord.db.data_dir().map(std::path::Path::to_path_buf),
+            coord.allowed_local_roots.clone(),
+        )
+    }
+}
+
+impl crate::path_confinement::MountSignFilePolicy {
+    pub fn from_coordinator(coord: &SyncCoordinator) -> Self {
+        Self::new(
+            coord.db.data_dir().map(std::path::Path::to_path_buf),
+            coord.db.raw_data_dir().map(std::path::Path::to_path_buf),
+            coord.allowed_local_roots.clone(),
+        )
+    }
+}
+
 impl SyncCoordinator {
     pub fn new(db: Database, gdrive: GoogleDriveHub, dispatcher: IntegrationDispatcher) -> Self {
         let (log_tx, _) = broadcast::channel(512);

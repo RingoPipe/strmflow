@@ -130,7 +130,7 @@ pub(super) fn open_daily_log_file(
     date: &str,
     tracker: &DiskLogErrorTracker,
 ) -> Option<OpenLogFile> {
-    let clean_dir = crate::filemanager::strip_trailing_separators(log_dir);
+    let clean_dir = crate::path_confinement::strip_trailing_separators(log_dir);
     if std::fs::symlink_metadata(&clean_dir)
         .map(|m| m.file_type().is_symlink())
         .unwrap_or(false)
