@@ -1,9 +1,13 @@
-import { render, screen, waitFor, within } from '@testing-library/react';
+import { act, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import axe from 'axe-core';
 import { describe, expect, it, vi } from 'vitest';
 import { domainsForCompletedJobs } from '../../hooks/useAppDomains';
-import { pollActiveJobs, resetActiveJobsStore } from '../../stores/activeJobsStore';
+import {
+  pollActiveJobs,
+  resetActiveJobsStore,
+  setActiveJobsSnapshot,
+} from '../../stores/activeJobsStore';
 import { installFetchRouter, jsonResponse, makeApproval } from '../../test/fixtures';
 import { DeleteApprovalsModal } from './DeleteApprovalsModal';
 import { ToastViewport } from './ToastViewport';
@@ -284,6 +288,7 @@ describe('DeleteApprovalsModal', () => {
   });
 
   it('supports selective async download, ignore-all, and mute for oversized_meta batches', async () => {
+    resetActiveJobsStore();
     const user = userEvent.setup();
     const onClose = vi.fn();
     const onRefreshApprovals = vi.fn().mockResolvedValue(undefined);
@@ -301,6 +306,7 @@ describe('DeleteApprovalsModal', () => {
     const oversizedBatch = makeApproval({
       id: 'meta-1',
       kind: 'oversized_meta',
+      task_id: 'task-anime',
       task_name: 'Anime',
       reason: '发现 2 个超过 100 MB 上限的元数据文件（合计 1.50 GB）',
       delete_strm_paths: [],
@@ -356,6 +362,16 @@ describe('DeleteApprovalsModal', () => {
       '已启动「Anime」后台放行拉取超大元数据'
     );
     expect(within(dialog).getByRole('button', { name: '关闭' })).toBeEnabled();
+    expect(within(dialog).getByRole('button', { name: '后台执行中...' })).toBeDisabled();
+    expect(within(dialog).getByRole('button', { name: '全部忽略' })).toBeDisabled();
+    expect(within(dialog).getByRole('button', { name: '不再提醒' })).toBeDisabled();
+
+    act(() => {
+      setActiveJobsSnapshot([]);
+    });
+    await waitFor(() => {
+      expect(within(dialog).getByRole('button', { name: '不再提醒' })).toBeEnabled();
+    });
 
     await user.click(within(dialog).getByRole('button', { name: '不再提醒' }));
     await waitFor(() => {
@@ -363,6 +379,67 @@ describe('DeleteApprovalsModal', () => {
     });
     expect(calls[1].method).toBe('DELETE');
     expect(calls[1].url).toBe('/api/approvals/meta-1?mute=true');
+  });
+
+  it('keeps batch actions disabled while an approval_execute job is active in activeJobsStore', async () => {
+    resetActiveJobsStore();
+    const oversizedBatch = makeApproval({
+      id: 'meta-running',
+      kind: 'oversized_meta',
+      task_id: 'task-running',
+      task_name: 'RunningAnime',
+      reason: '发现 1 个超限元数据',
+      delete_strm_paths: [],
+      delete_folder_paths: [],
+      oversized_meta_items: [
+        {
+          item_key: 'f-run',
+          rel_path: 'Show/run.mka',
+          dst_path: '/E/RunningAnime/Show/run.mka',
+          file_size: 200 * 1024 * 1024,
+          limit_mb: 100,
+        },
+      ],
+    });
+
+    setActiveJobsSnapshot([
+      {
+        id: 'job-running-1',
+        kind: 'approval_execute',
+        target_id: 'task-running',
+        target_name: 'RunningAnime',
+        action_label: '放行拉取超大元数据',
+        phase: '正在流式下载...',
+        processed: 0,
+        total: 1,
+        started_at: '2026-01-01T00:00:00Z',
+        state: 'running',
+      },
+    ]);
+
+    render(
+      <DeleteApprovalsModal
+        open
+        approvals={[oversizedBatch]}
+        onClose={vi.fn()}
+        onRefreshApprovals={vi.fn().mockResolvedValue(undefined)}
+      />
+    );
+
+    const dialog = await screen.findByRole('dialog', { name: '超大元数据待办 (1)' });
+    expect(within(dialog).getByText('后台执行中')).toBeInTheDocument();
+    expect(within(dialog).getByRole('button', { name: '后台执行中...' })).toBeDisabled();
+    expect(within(dialog).getByRole('button', { name: '全部忽略' })).toBeDisabled();
+    expect(within(dialog).getByRole('button', { name: '不再提醒' })).toBeDisabled();
+    expect(within(dialog).getByRole('button', { name: '关闭' })).toBeEnabled();
+
+    act(() => {
+      setActiveJobsSnapshot([]);
+    });
+    await waitFor(() => {
+      expect(within(dialog).getByRole('button', { name: '全部忽略' })).toBeEnabled();
+      expect(within(dialog).getByRole('button', { name: '不再提醒' })).toBeEnabled();
+    });
   });
 
   it('supports select-all toggle and renders mixed batch badges when circuit-breaker and oversized_meta coexist', async () => {

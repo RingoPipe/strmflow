@@ -4313,3 +4313,187 @@ async fn test_approve_pending_batch_blocks_strm_root_alias_folder_delete_and_obs
 
     coord.shutdown_log_writer().await;
 }
+
+#[tokio::test]
+async fn test_reject_pending_batch_preserves_batch_when_ignored_meta_write_fails() {
+    let tmp = tempfile::tempdir().unwrap();
+    let strm_dir = tmp.path().join("strm");
+    let mount_dir = tmp.path().join("mount");
+    std::fs::create_dir_all(&strm_dir).unwrap();
+    std::fs::create_dir_all(&mount_dir).unwrap();
+    let db_path = tmp.path().join("reject_fail.db");
+    let db = Database::open(&db_path).unwrap();
+    let mut task = make_test_meta_task("drv_reject_fail", &strm_dir, &mount_dir);
+    task.id = "task_reject_fail".into();
+    task.oversized_meta_approval_enabled = true;
+    db.upsert_task(&task).await.unwrap();
+
+    let batch = PendingApprovalBatch {
+        id: "batch_reject_fail".into(),
+        kind: ApprovalBatchKind::OversizedMeta,
+        task_id: task.id.clone(),
+        task_name: task.name.clone(),
+        created_at: Utc::now(),
+        reason: "oversized batch".into(),
+        breaker_meta: None,
+        delete_strm_paths: Vec::new(),
+        delete_folder_paths: Vec::new(),
+        delete_meta_paths: Vec::new(),
+        oversized_meta_items: vec![PendingOversizedMetaItem {
+            item_key: "big.mka".into(),
+            drive_id: task.drive_id.clone(),
+            file_id: "f1".into(),
+            rel_path: "big.mka".into(),
+            full_cloud_path: "/big.mka".into(),
+            dst_path: strm_dir.join("big.mka").to_string_lossy().to_string(),
+            local_mount_root: String::new(),
+            use_local_mount: false,
+            file_size: 200 * 1024 * 1024,
+            limit_mb: 100,
+        }],
+    };
+    db.save_pending_approval(&batch).await.unwrap();
+
+    {
+        let raw_conn = rusqlite::Connection::open(&db_path).unwrap();
+        raw_conn
+            .execute_batch("DROP TABLE ignored_oversized_meta;")
+            .unwrap();
+    }
+
+    let coord = SyncCoordinator::new(
+        db.clone(),
+        GoogleDriveHub::new("", 4.0).unwrap(),
+        IntegrationDispatcher::new().unwrap(),
+    );
+    let err = coord
+        .reject_pending_batch(&batch.id, true)
+        .await
+        .expect_err("reject_pending_batch must fail when ignored_oversized_meta write fails");
+    assert!(!err.to_string().is_empty());
+    assert!(
+        db.get_pending_approval(&batch.id).await.unwrap().is_some(),
+        "pending batch must remain intact when record_ignored_oversized_meta fails"
+    );
+    assert!(
+        db.get_task(&task.id)
+            .await
+            .unwrap()
+            .unwrap()
+            .oversized_meta_approval_enabled,
+        "task reminder setting must remain enabled when ignored meta write fails"
+    );
+    coord.shutdown_log_writer().await;
+}
+
+#[tokio::test]
+async fn test_oversized_meta_empty_selected_keys_rejected_and_partial_failure_pruned() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mount_dir = tmp.path().join("mount");
+    let strm_dir = tmp.path().join("strm");
+    std::fs::create_dir_all(&mount_dir).unwrap();
+    std::fs::create_dir_all(&strm_dir).unwrap();
+    std::fs::write(mount_dir.join("ok.mka"), b"ok-payload").unwrap();
+    std::fs::write(mount_dir.join("ignored.mka"), b"ignored-payload").unwrap();
+
+    let db = Database::open(&tmp.path().join("partial_approve.db")).unwrap();
+    let mut task = make_test_meta_task("drv_partial_meta", &strm_dir, &mount_dir);
+    task.id = "task_partial_meta".into();
+    task.meta_download_source = MetaDownloadSource::LocalMount;
+    db.upsert_task(&task).await.unwrap();
+
+    let make_item = |name: &str, size: i64| PendingOversizedMetaItem {
+        item_key: name.into(),
+        drive_id: task.drive_id.clone(),
+        file_id: String::new(),
+        rel_path: name.into(),
+        full_cloud_path: name.into(),
+        dst_path: strm_dir.join(name).to_string_lossy().to_string(),
+        local_mount_root: mount_dir.to_string_lossy().to_string(),
+        use_local_mount: true,
+        file_size: size,
+        limit_mb: 100,
+    };
+
+    let batch = PendingApprovalBatch {
+        id: "batch_partial_meta".into(),
+        kind: ApprovalBatchKind::OversizedMeta,
+        task_id: task.id.clone(),
+        task_name: task.name.clone(),
+        created_at: Utc::now(),
+        reason: "oversized batch".into(),
+        breaker_meta: None,
+        delete_strm_paths: Vec::new(),
+        delete_folder_paths: Vec::new(),
+        delete_meta_paths: Vec::new(),
+        oversized_meta_items: vec![
+            make_item("ok.mka", 150 * 1024 * 1024),
+            make_item("missing.mka", 180 * 1024 * 1024),
+            make_item("ignored.mka", 220 * 1024 * 1024),
+        ],
+    };
+    db.save_pending_approval(&batch).await.unwrap();
+
+    let coord = SyncCoordinator::new(
+        db.clone(),
+        GoogleDriveHub::new("", 4.0).unwrap(),
+        IntegrationDispatcher::new().unwrap(),
+    );
+
+    assert!(coord
+        .approve_pending_batch_with_selection(&batch.id, Some(vec![]))
+        .await
+        .is_err());
+    assert!(coord
+        .spawn_approve_pending_batch_with_selection(&batch.id, Some(vec![]))
+        .await
+        .is_err());
+    assert!(!strm_dir.join("ok.mka").exists());
+    assert!(db.get_pending_approval(&batch.id).await.unwrap().is_some());
+
+    let stats = coord
+        .approve_pending_batch_with_selection(
+            &batch.id,
+            Some(vec!["ok.mka".into(), "missing.mka".into()]),
+        )
+        .await
+        .unwrap();
+    assert_eq!(stats.meta_downloaded, 1);
+    assert_eq!(stats.meta_oversize_skipped, 1);
+    assert!(!stats.errors.is_empty());
+    assert_eq!(stats.sample_actions, vec!["[放行超大元数据] ok.mka"]);
+    assert_eq!(
+        std::fs::read_to_string(strm_dir.join("ok.mka")).unwrap(),
+        "ok-payload"
+    );
+    assert!(!strm_dir.join("ignored.mka").exists());
+    assert_eq!(
+        db.list_ignored_oversized_meta(&task.id)
+            .await
+            .unwrap()
+            .get("ignored.mka"),
+        Some(&(220 * 1024 * 1024))
+    );
+
+    let remaining = db
+        .get_pending_approval(&batch.id)
+        .await
+        .unwrap()
+        .expect("failed item must remain in pending batch");
+    assert_eq!(remaining.oversized_meta_items.len(), 1);
+    assert_eq!(remaining.oversized_meta_items[0].item_key, "missing.mka");
+
+    std::fs::write(mount_dir.join("missing.mka"), b"recovered-payload").unwrap();
+    let retry_stats = coord
+        .approve_pending_batch_with_selection(&batch.id, None)
+        .await
+        .unwrap();
+    assert_eq!(retry_stats.meta_downloaded, 1);
+    assert!(retry_stats.errors.is_empty());
+    assert_eq!(
+        retry_stats.sample_actions,
+        vec!["[放行超大元数据] missing.mka"]
+    );
+    assert!(db.get_pending_approval(&batch.id).await.unwrap().is_none());
+    coord.shutdown_log_writer().await;
+}
