@@ -362,10 +362,13 @@ async fn test_metrics_exposition_covers_all_subsystems_and_naming() {
     crate::metrics::record_gdrive_retry("GET", "429");
     crate::metrics::record_gdrive_retry("POST", "403_rate_limit");
     crate::metrics::record_gdrive_retry("PATCH", "5xx");
+    crate::metrics::record_gdrive_download_size_limit_rejection("content_length");
 
     // 3. Trigger Sync & Workflow metrics
     crate::metrics::record_sync_run("full_tree", "success", 1.25);
     crate::metrics::record_workflow_run("success", 0.42);
+    crate::metrics::record_oversized_meta_skipped("full", "cloud");
+    crate::metrics::record_oversized_meta_action("enqueued");
 
     // 4. Trigger SQLite reader, writer, and pending approval batch gauge
     let _ = state.coord.db.list_drives().await.unwrap();
@@ -383,6 +386,36 @@ async fn test_metrics_exposition_covers_all_subsystems_and_naming() {
         oversized_meta_items: Vec::new(),
     };
     state.coord.db.save_pending_approval(&batch).await.unwrap();
+    let oversized_batch = PendingApprovalBatch {
+        id: "batch-oversized-metrics-test".into(),
+        kind: ApprovalBatchKind::OversizedMeta,
+        task_id: "task-1".into(),
+        task_name: "Task 1".into(),
+        created_at: Utc::now(),
+        reason: "oversized test".into(),
+        breaker_meta: None,
+        delete_strm_paths: vec![],
+        delete_folder_paths: vec![],
+        delete_meta_paths: vec![],
+        oversized_meta_items: vec![PendingOversizedMetaItem {
+            item_key: "big.nfo".into(),
+            drive_id: "drv-1".into(),
+            file_id: "file-1".into(),
+            rel_path: "big.nfo".into(),
+            full_cloud_path: "/big.nfo".into(),
+            dst_path: "/tmp/big.nfo".into(),
+            local_mount_root: String::new(),
+            use_local_mount: false,
+            file_size: 20 * 1024 * 1024,
+            limit_mb: 10,
+        }],
+    };
+    state
+        .coord
+        .db
+        .save_pending_approval(&oversized_batch)
+        .await
+        .unwrap();
 
     // Scrape /metrics (default config requires loopback peer + auth.api_token when metrics_token is unset)
     let mut req_metrics = Request::builder()
@@ -400,11 +433,16 @@ async fn test_metrics_exposition_covers_all_subsystems_and_naming() {
     let (st, _, body) = call_router(state.clone(), req_metrics).await;
     assert_eq!(st, StatusCode::OK);
 
-    // Clean up pending approval batch
+    // Clean up pending approval batches
     let _ = state
         .coord
         .db
         .take_pending_approval("batch-metrics-test")
+        .await;
+    let _ = state
+        .coord
+        .db
+        .take_pending_approval("batch-oversized-metrics-test")
         .await;
 
     // Verify all expected metric families appear in Prometheus output
@@ -416,11 +454,15 @@ async fn test_metrics_exposition_covers_all_subsystems_and_naming() {
         "strmflow_gdrive_rate_slot_wait_seconds_bucket",
         "strmflow_gdrive_retries_total",
         "strmflow_gdrive_pool_errors_total",
+        "strmflow_gdrive_download_size_limit_rejections_total",
         "strmflow_sync_runs_total",
         "strmflow_sync_duration_seconds_bucket",
         "strmflow_workflow_runs_total",
         "strmflow_workflow_duration_seconds_bucket",
         "strmflow_pending_approval_batches",
+        "strmflow_pending_oversized_meta_batches",
+        "strmflow_oversized_meta_skipped_total",
+        "strmflow_oversized_meta_actions_total",
         "strmflow_sqlite_reader_wait_seconds_bucket",
         "strmflow_sqlite_active_readers",
         "strmflow_sqlite_writer_wait_seconds_bucket",

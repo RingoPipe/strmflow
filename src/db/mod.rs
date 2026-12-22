@@ -372,10 +372,7 @@ impl Database {
             Some(_) => unreachable!("initial_config_override is only used in tests"),
             None => Self::load_or_init_config_on_conn(&writer)?,
         };
-        let initial_pending_approvals: i64 = writer
-            .query_row("SELECT COUNT(*) FROM pending_approvals", [], |r| r.get(0))
-            .unwrap_or(0);
-        crate::metrics::set_pending_approval_batches(initial_pending_approvals.max(0) as usize);
+        tasks_logs::refresh_pending_approval_metrics_on_conn(&writer);
 
         let mut reader_conns = Vec::with_capacity(READER_POOL_SIZE);
         for _ in 0..READER_POOL_SIZE {
