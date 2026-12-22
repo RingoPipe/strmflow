@@ -2,7 +2,9 @@ import { act, renderHook } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { accountsApi } from '../../../api/accounts';
 import { makeAccount, makeDrive, makePool } from '../../../test/fixtures';
-import type { GcpProjectBrief, SaProvisionRunReport } from '../../../types';
+import type { GcpProjectBrief, SaProvisionRunReport } from '../../../types/accounts';
+import * as appDomainsStore from '../../../stores/appDomainsStore';
+import { getToasts } from '../../../stores/toastStore';
 import { useSaAutoProvision, type SaAutoProvisionTabProps } from './useSaAutoProvision';
 
 const gcpAccount = makeAccount({
@@ -78,8 +80,6 @@ function makeHookProps(overrides: Partial<SaAutoProvisionTabProps> = {}): SaAuto
     pools: [pool1, pool2],
     drives: [teamDrive, personalDrive],
     onOpenAddOAuth: vi.fn(),
-    onRefreshAll: vi.fn().mockResolvedValue(undefined),
-    notify: vi.fn(),
     ...overrides,
   };
 }
@@ -157,7 +157,9 @@ describe('useSaAutoProvision', () => {
     expect(listSpy).toHaveBeenCalledWith('acc-gcp', '', { signal: expect.any(AbortSignal) });
     expect(result.current.projectId).toBe('proj-a');
     expect(result.current.projectedProjectSas).toBe(35);
-    expect(props.notify).toHaveBeenCalledWith('success', '已读取 2 个活跃 GCP 项目');
+    expect(getToasts()).toContainEqual(
+      expect.objectContaining({ type: 'success', text: '已读取 2 个活跃 GCP 项目' })
+    );
 
     // Selecting proj-b (existing_sa_count == null) triggers lazy inspection
     await act(async () => {
@@ -194,7 +196,9 @@ describe('useSaAutoProvision', () => {
     await act(async () => {
       await result.current.handleLoadProjects();
     });
-    expect(props.notify).toHaveBeenCalledWith('error', '请先选择一个 GCP OAuth 账号');
+    expect(getToasts()).toContainEqual(
+      expect.objectContaining({ type: 'error', text: '请先选择一个 GCP OAuth 账号' })
+    );
 
     vi.spyOn(accountsApi, 'listGcpProjects').mockRejectedValueOnce(
       new Error('SERVICE_DISABLED: Cloud Resource Manager API has not been used in project 123')
@@ -209,9 +213,11 @@ describe('useSaAutoProvision', () => {
 
     expect(result.current.gcpApiError).toContain('SERVICE_DISABLED');
     expect(result.current.loadingProjects).toBe(false);
-    expect(props.notify).toHaveBeenLastCalledWith(
-      'error',
-      'SERVICE_DISABLED: Cloud Resource Manager API has not been used in project 123'
+    expect(getToasts()[getToasts().length - 1]).toEqual(
+      expect.objectContaining({
+        type: 'error',
+        text: 'SERVICE_DISABLED: Cloud Resource Manager API has not been used in project 123',
+      })
     );
   });
 
@@ -249,12 +255,17 @@ describe('useSaAutoProvision', () => {
     await act(async () => {
       await result.current.handleLoadExistingPoolEmails('pool-2');
     });
-    expect(props.notify).toHaveBeenCalledWith('error', 'pool not found');
+    expect(getToasts()).toContainEqual(
+      expect.objectContaining({ type: 'error', text: 'pool not found' })
+    );
     expect(result.current.loadingPoolEmails).toBe(false);
   });
 
   it('validates before running, executes runSaProvision, refreshes, and handles report warnings/errors', async () => {
     const props = makeHookProps();
+    const refreshSpy = vi
+      .spyOn(appDomainsStore, 'refreshAccountsDomain')
+      .mockResolvedValue(undefined);
     const runSpy = vi.spyOn(accountsApi, 'runSaProvision');
     const { result } = renderHook(() => useSaAutoProvision(props));
 
@@ -263,9 +274,11 @@ describe('useSaAutoProvision', () => {
       await result.current.handleRun();
     });
     expect(runSpy).not.toHaveBeenCalled();
-    expect(props.notify).toHaveBeenCalledWith(
-      'error',
-      '请先读取并选择一个 GCP 项目，或勾选「新建 GCP 项目」'
+    expect(getToasts()).toContainEqual(
+      expect.objectContaining({
+        type: 'error',
+        text: '请先读取并选择一个 GCP 项目，或勾选「新建 GCP 项目」',
+      })
     );
 
     // Valid run with zero errors
@@ -280,8 +293,10 @@ describe('useSaAutoProvision', () => {
 
     expect(runSpy).toHaveBeenCalledTimes(1);
     expect(result.current.report?.created_sa_count).toBe(20);
-    expect(props.onRefreshAll).toHaveBeenCalledTimes(1);
-    expect(props.notify).toHaveBeenLastCalledWith('success', '全自动 SA 签发/授权流程执行完成');
+    expect(refreshSpy).toHaveBeenCalledTimes(1);
+    expect(getToasts()[getToasts().length - 1]).toEqual(
+      expect.objectContaining({ type: 'success', text: '全自动 SA 签发/授权流程执行完成' })
+    );
     expect(result.current.running).toBe(false);
 
     // Valid run with partial report errors including SERVICE_DISABLED
@@ -296,9 +311,11 @@ describe('useSaAutoProvision', () => {
     });
 
     expect(result.current.gcpApiError).toContain('SERVICE_DISABLED');
-    expect(props.notify).toHaveBeenLastCalledWith(
-      'info',
-      '任务已结束，共 1 条告警或错误，请查看下方回执'
+    expect(getToasts()[getToasts().length - 1]).toEqual(
+      expect.objectContaining({
+        type: 'info',
+        text: '任务已结束，共 1 条告警或错误，请查看下方回执',
+      })
     );
 
     // Rejected runSaProvision
@@ -308,7 +325,9 @@ describe('useSaAutoProvision', () => {
     });
 
     expect(result.current.gcpApiError).toBe('has not been used in project 999');
-    expect(props.notify).toHaveBeenLastCalledWith('error', 'has not been used in project 999');
+    expect(getToasts()[getToasts().length - 1]).toEqual(
+      expect.objectContaining({ type: 'error', text: 'has not been used in project 999' })
+    );
     expect(result.current.running).toBe(false);
   });
 
@@ -368,7 +387,7 @@ describe('useSaAutoProvision', () => {
 
     expect(result.current.projects).toEqual([]);
     expect(result.current.projectId).toBe('');
-    expect(props.notify).not.toHaveBeenCalled();
+    expect(getToasts()).toHaveLength(0);
 
     let loadPoolPromise!: Promise<void>;
     act(() => {
@@ -395,6 +414,6 @@ describe('useSaAutoProvision', () => {
     });
 
     expect(result.current.poolEmailsPreview).toBeNull();
-    expect(props.notify).not.toHaveBeenCalled();
+    expect(getToasts()).toHaveLength(0);
   });
 });

@@ -175,14 +175,14 @@ impl ScopedRootValidator {
                                 traversed_symlink = true;
                                 let canon = canonicalize_clean(&cur).map_err(|e| {
                                     anyhow!(
-                                        "path '{}' traverses unresolvable symlink: {}",
+                                        "路径 '{}' 经过无法解析的符号链接：{}",
                                         cur.display(),
                                         e
                                     )
                                 })?;
                                 if !path_strictly_within(&canon, &self.resolved_base) {
                                     bail!(
-                                        "symlink '{}' escapes root '{}'",
+                                        "符号链接 '{}' 越界超出根目录 '{}'",
                                         cur.display(),
                                         self.base.display()
                                     );
@@ -199,7 +199,7 @@ impl ScopedRootValidator {
                                     let canon = canonicalize_clean(&cur)?;
                                     if !path_strictly_within(&canon, &self.resolved_base) {
                                         bail!(
-                                            "resolved path '{}' escapes root '{}'",
+                                            "解析后的路径 '{}' 越界超出根目录 '{}'",
                                             cur.display(),
                                             self.base.display()
                                         );
@@ -225,7 +225,7 @@ impl ScopedRootValidator {
                                     let canon = canonicalize_clean(&cur)?;
                                     if !path_strictly_within(&canon, &self.resolved_base) {
                                         bail!(
-                                            "resolved path '{}' escapes root '{}'",
+                                            "解析后的路径 '{}' 越界超出根目录 '{}'",
                                             cur.display(),
                                             self.base.display()
                                         );
@@ -254,11 +254,7 @@ impl ScopedRootValidator {
                             missing = true;
                         }
                         Err(e) => {
-                            return Err(anyhow!(
-                                "failed to inspect path '{}': {}",
-                                cur.display(),
-                                e
-                            ));
+                            return Err(anyhow!("检查路径 '{}' 失败：{}", cur.display(), e));
                         }
                     }
                 }
@@ -270,7 +266,7 @@ impl ScopedRootValidator {
         candidate.push(leaf);
         if !path_strictly_within(&candidate, &self.base) {
             bail!(
-                "path '{}' escapes root '{}'",
+                "路径 '{}' 越界超出根目录 '{}'",
                 candidate.display(),
                 self.base.display()
             );
@@ -282,14 +278,14 @@ impl ScopedRootValidator {
                 if meta.file_type().is_symlink() {
                     let canon = canonicalize_clean(&candidate).map_err(|e| {
                         anyhow!(
-                            "path '{}' traverses unresolvable symlink: {}",
+                            "路径 '{}' 经过无法解析的符号链接：{}",
                             candidate.display(),
                             e
                         )
                     })?;
                     if !path_strictly_within(&canon, &self.resolved_base) {
                         bail!(
-                            "symlink '{}' escapes root '{}'",
+                            "符号链接 '{}' 越界超出根目录 '{}'",
                             candidate.display(),
                             self.base.display()
                         );
@@ -299,7 +295,7 @@ impl ScopedRootValidator {
                     let canon = canonicalize_clean(&candidate)?;
                     if !path_strictly_within(&canon, &self.resolved_base) {
                         bail!(
-                            "resolved path '{}' escapes root '{}'",
+                            "解析后的路径 '{}' 越界超出根目录 '{}'",
                             candidate.display(),
                             self.base.display()
                         );
@@ -317,11 +313,7 @@ impl ScopedRootValidator {
             }
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
             Err(e) => {
-                return Err(anyhow!(
-                    "failed to inspect path '{}': {}",
-                    candidate.display(),
-                    e
-                ));
+                return Err(anyhow!("检查路径 '{}' 失败：{}", candidate.display(), e));
             }
         }
 
@@ -367,7 +359,7 @@ impl ScopedRootValidator {
         let segments = validate_and_split_rel(prepared.as_ref(), &normalized)?;
         let (leaf, parent_segments) = segments
             .split_last()
-            .ok_or_else(|| anyhow!("relative path is empty"))?;
+            .ok_or_else(|| anyhow!("相对路径不能为空"))?;
         self.validate_segments(parent_segments, OsStr::new(leaf))
     }
 
@@ -395,7 +387,7 @@ impl ScopedRootValidator {
         let segments = validate_and_split_rel(prepared.as_ref(), &normalized)?;
         let (last_seg, parent_segments) = segments
             .split_last()
-            .ok_or_else(|| anyhow!("relative path is empty"))?;
+            .ok_or_else(|| anyhow!("相对路径不能为空"))?;
         let mut strm_leaf = PathBuf::from(last_seg);
         strm_leaf.set_extension("strm");
         self.validate_segments(parent_segments, strm_leaf.as_os_str())

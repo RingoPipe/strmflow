@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import type { AccountDriveRole, GoogleAccount } from '../../../../types';
+import type { AccountDriveRole, GoogleAccount } from '../../../../types/accounts';
 import {
   buildDriveRoleMap,
   buildEditReauthDraft,

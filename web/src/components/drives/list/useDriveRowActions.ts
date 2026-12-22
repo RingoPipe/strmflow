@@ -1,8 +1,8 @@
 import { drivesApi } from '../../../api/drives';
-import type { DriveRecord } from '../../../types';
+import type { DriveRecord } from '../../../types/drives';
 import { getErrorMessage } from '../../../utils/error';
 import { runMutation } from '../../../utils/runMutation';
-import { useConfirm } from '../../ui/ConfirmDialog';
+import { useConfirm } from '../../ui/confirmContext';
 import type { DriveTreeController } from '../useDriveTree';
 import type { DriveRowActionHandlers } from './driveListTypes';
 

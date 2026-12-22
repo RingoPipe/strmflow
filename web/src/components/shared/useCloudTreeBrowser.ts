@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import type { CloudNode } from '../../types';
+import type { CloudNode } from '../../types/drives';
 import { isAbortError } from '../../api/client';
 import { drivesApi } from '../../api/drives';
 

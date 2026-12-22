@@ -1,6 +1,6 @@
 import { useId, useState } from 'react';
 import { Plus, Save, Send } from 'lucide-react';
-import type { OutboundWebhookConfig } from '../../types';
+import type { AppConfig, OutboundWebhookConfig } from '../../types/config';
 import { integrationsApi } from '../../api/integrations';
 import { useConfigArrayModal } from '../../hooks/useConfigArrayModal';
 import { useConfigDraft } from '../../hooks/useConfigDraft';
@@ -10,7 +10,9 @@ import {
   useFieldErrors,
 } from '../../hooks/useFieldErrors';
 import { useUnsavedChangesGuard } from '../../hooks/useUnsavedChangesGuard';
+import { saveAppConfig, useAppConfig } from '../../stores/appDomainsStore';
 import { useSubPageTitle } from '../../stores/pageTitleStore';
+import { notify } from '../../stores/toastStore';
 import { runMutation } from '../../utils/runMutation';
 import { UnsavedChangesBar } from '../shared/UnsavedChangesBar';
 import { createRetryableLazy } from '../shell/retryableLazy';
@@ -22,19 +24,28 @@ import { PageHeader } from '../ui/PageHeader';
 import { Skeleton } from '../ui/Status';
 import { TabPanel, UnderlineTabs } from '../ui/UnderlineTabs';
 import { btnPrimaryCls, btnSecondaryCls } from '../ui/styles';
-import { useConfirm } from '../ui/ConfirmDialog';
+import { useConfirm } from '../ui/confirmContext';
 import { CustomNotifyTab } from './CustomNotifyTab';
 import { OutboundWebhookModal } from './OutboundWebhookModal';
 import { OutboundWebhooksTab } from './OutboundWebhooksTab';
 import { WeChatChannelTab } from './WeChatChannelTab';
 import { createDefaultOutboundWebhook, removeWebhookAt, toggleWebhookEnabledAt } from './helpers';
-import type { NotifyChannel, NotifyPipelinesPanelProps, NotifyTab } from './types';
+import type { NotifyChannel, NotifyTab } from './types';
 
 const telegramChannelTabLoader = createRetryableLazy(() =>
   import('./TelegramChannelTab').then((m) => ({ default: m.TelegramChannelTab }))
 );
 
-export function NotifyPipelinesPanel({ config, onSaveConfig, notify }: NotifyPipelinesPanelProps) {
+export function NotifyPipelinesPanel() {
+  const config = useAppConfig();
+  if (!config) return null;
+  return <NotifyPipelinesPanelContent config={config} />;
+}
+
+function NotifyPipelinesPanelContent({ config }: { config: AppConfig }) {
+  const onSaveConfig = async (next: AppConfig) => {
+    await saveAppConfig(next);
+  };
   const [tab, setTab] = useState<NotifyTab>('telegram');
   const confirmDialog = useConfirm();
   const {
@@ -325,7 +336,6 @@ export function NotifyPipelinesPanel({ config, onSaveConfig, notify }: NotifyPip
                   }
                   setChannelDraft((prev) => ({ ...prev, telegram }));
                 }}
-                notify={notify}
               />
             )}
           />
@@ -436,7 +446,6 @@ export function NotifyPipelinesPanel({ config, onSaveConfig, notify }: NotifyPip
             onChange={setEditWh}
             onSave={saveWebhookModal}
             onClose={() => setEditWh(null)}
-            notify={notify}
           />
         )}
       </LazyModalPresence>

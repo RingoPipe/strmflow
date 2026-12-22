@@ -246,7 +246,7 @@ async fn dns_rebinding_is_blocked_at_resolution_time_before_connecting() {
     let meta_err = meta_client.get(meta_url).send().await.unwrap_err();
     assert!(meta_calls.load(Ordering::SeqCst) >= 1);
     assert!(
-        meta_err.is_connect() || meta_err.to_string().contains("disallowed"),
+        meta_err.is_connect() || meta_err.to_string().contains("禁止访问"),
         "unexpected metadata rebind error: {}",
         meta_err
     );
@@ -285,7 +285,7 @@ async fn dns_rebinding_is_blocked_at_resolution_time_before_connecting() {
         "local listener must receive zero connections when DNS rebinds to loopback in strict mode"
     );
     assert!(
-        err.is_connect() || err.to_string().contains("disallowed"),
+        err.is_connect() || err.to_string().contains("禁止访问"),
         "unexpected error: {}",
         err
     );

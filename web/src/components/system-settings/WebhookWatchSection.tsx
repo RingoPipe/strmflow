@@ -1,4 +1,4 @@
-import type { AppConfig } from '../../types';
+import type { AppConfig } from '../../types/config';
 import { CopyButton } from '../ui/CopyButton';
 import { FieldInput, FormRow } from '../ui/FormControls';
 import { SecretInput } from '../ui/SecretInput';

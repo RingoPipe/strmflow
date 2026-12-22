@@ -1,4 +1,5 @@
-import type { RcloneTarget, RegexMappingRule } from '../../types';
+import type { RegexMappingRule } from '../../types/common';
+import type { RcloneTarget } from '../../types/config';
 import type { ConfigArrayModalState } from '../../hooks/useConfigArrayModal';
 import { FieldInput, FieldSelect, FormRow, Switch } from '../ui/FormControls';
 import { Modal } from '../ui/Modal';

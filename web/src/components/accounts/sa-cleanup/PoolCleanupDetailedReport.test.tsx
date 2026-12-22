@@ -1,7 +1,7 @@
 import React from 'react';
 import { render, screen, within } from '@testing-library/react';
 import { describe, expect, it } from 'vitest';
-import type { SaCleanupReport } from '../../../types';
+import type { SaCleanupReport } from '../../../types/accounts';
 import { PoolCleanupDetailedReport } from './PoolCleanupDetailedReport';
 
 function makeReport(overrides: Partial<SaCleanupReport> = {}): SaCleanupReport {

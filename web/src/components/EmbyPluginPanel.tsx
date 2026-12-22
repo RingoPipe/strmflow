@@ -1,5 +1,7 @@
 import { useId } from 'react';
 import { Plus, Save } from 'lucide-react';
+import type { AppConfig } from '../types/config';
+import { saveAppConfig, useAppConfig, useTasks } from '../stores/appDomainsStore';
 import { useSubPageTitle } from '../stores/pageTitleStore';
 import { UnsavedChangesBar } from './shared/UnsavedChangesBar';
 import { LazyModalPresence } from './ui/LazyModalPresence';
@@ -11,11 +13,20 @@ import { EmbyServerModal } from './emby-plugin/EmbyServerModal';
 import { EmbyServersTable } from './emby-plugin/EmbyServersTable';
 import { EmbyWebhookTab } from './emby-plugin/EmbyWebhookTab';
 import { MoviePilotTab } from './emby-plugin/MoviePilotTab';
-import type { EmbyPluginPanelProps } from './emby-plugin/embyPluginTypes';
 import { useEmbyPluginState } from './emby-plugin/useEmbyPluginState';
 
-export function EmbyPluginPanel({ config, tasks, onSaveConfig, notify }: EmbyPluginPanelProps) {
-  const state = useEmbyPluginState({ config, onSaveConfig, notify });
+export function EmbyPluginPanel() {
+  const config = useAppConfig();
+  if (!config) return null;
+  return <EmbyPluginPanelContent config={config} />;
+}
+
+function EmbyPluginPanelContent({ config }: { config: AppConfig }) {
+  const tasks = useTasks();
+  const handleSaveConfig = async (next: AppConfig) => {
+    await saveAppConfig(next);
+  };
+  const state = useEmbyPluginState({ config, onSaveConfig: handleSaveConfig });
   const tabsPrefix = useId();
   const tabLabels: Record<string, string> = {
     servers: '服务器列表',
@@ -91,22 +102,26 @@ export function EmbyPluginPanel({ config, tasks, onSaveConfig, notify }: EmbyPlu
         {state.tab === 'refresh' && (
           <EmbyForceRefreshTab
             servers={config.emby_servers}
-            forceServerId={state.forceServerId}
-            forcePath={state.forcePath}
-            forcePathError={state.forcePathError}
-            replaceAllMeta={state.replaceAllMeta}
-            replaceAllImages={state.replaceAllImages}
-            syncExternalSubtitles={state.syncExternalSubtitles}
-            extractMissingMediaInfo={state.extractMissingMediaInfo}
+            form={{
+              forceServerId: state.forceServerId,
+              forcePath: state.forcePath,
+              forcePathError: state.forcePathError,
+              replaceAllMeta: state.replaceAllMeta,
+              replaceAllImages: state.replaceAllImages,
+              syncExternalSubtitles: state.syncExternalSubtitles,
+              extractMissingMediaInfo: state.extractMissingMediaInfo,
+            }}
             forcing={state.forcing}
             forceLogs={state.forceLogs}
-            onChangeServerId={state.setForceServerId}
-            onChangePath={state.setForcePath}
-            onChangeReplaceAllMeta={state.setReplaceAllMeta}
-            onChangeReplaceAllImages={state.setReplaceAllImages}
-            onChangeSyncExternalSubtitles={state.setSyncExternalSubtitles}
-            onChangeExtractMissingMediaInfo={state.setExtractMissingMediaInfo}
-            onForceRefresh={state.runForceRefresh}
+            actions={{
+              onChangeServerId: state.setForceServerId,
+              onChangePath: state.setForcePath,
+              onChangeReplaceAllMeta: state.setReplaceAllMeta,
+              onChangeReplaceAllImages: state.setReplaceAllImages,
+              onChangeSyncExternalSubtitles: state.setSyncExternalSubtitles,
+              onChangeExtractMissingMediaInfo: state.setExtractMissingMediaInfo,
+              onForceRefresh: state.runForceRefresh,
+            }}
           />
         )}
 

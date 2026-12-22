@@ -1508,6 +1508,7 @@ async fn metadata_transfer_upload_batch_empty_cancel_missing_file_and_empty_pool
                 file_name: "poster.nfo".into(),
                 rel_path: "Show/poster.nfo".into(),
                 src: tmp.path().join("missing.nfo"),
+                preloaded_bytes: None,
             }],
             &write_pool,
             MetaUploadOptions {
@@ -1532,6 +1533,7 @@ async fn metadata_transfer_upload_batch_empty_cancel_missing_file_and_empty_pool
                 file_name: "missing.nfo".into(),
                 rel_path: "Show/missing.nfo".into(),
                 src: tmp.path().join("does_not_exist.nfo"),
+                preloaded_bytes: None,
             }],
             &write_pool,
             MetaUploadOptions {
@@ -1559,6 +1561,7 @@ async fn metadata_transfer_upload_batch_empty_cancel_missing_file_and_empty_pool
                 file_name: "existing.nfo".into(),
                 rel_path: "Show/existing.nfo".into(),
                 src: existing,
+                preloaded_bytes: None,
             }],
             &write_pool,
             MetaUploadOptions {

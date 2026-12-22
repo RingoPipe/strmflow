@@ -150,6 +150,7 @@ pub struct UpdateManager {
     apply_state: Arc<Mutex<ApplyLockState>>,
     restart_lease: Duration,
     helper_poll_interval: Duration,
+    shutdown_rx: RwLock<Option<tokio::sync::watch::Receiver<bool>>>,
     #[cfg(test)]
     test_in_docker: Option<bool>,
     #[cfg(test)]
@@ -186,6 +187,7 @@ impl UpdateManager {
             apply_state: Arc::new(Mutex::new(ApplyLockState::Idle)),
             restart_lease: DEFAULT_RESTART_LEASE,
             helper_poll_interval: DEFAULT_HELPER_POLL_INTERVAL,
+            shutdown_rx: RwLock::new(None),
             #[cfg(test)]
             test_in_docker: None,
             #[cfg(test)]
@@ -193,6 +195,19 @@ impl UpdateManager {
             #[cfg(test)]
             test_native_apply_result: None,
         }
+    }
+
+    pub fn with_shutdown_rx(self, shutdown_rx: tokio::sync::watch::Receiver<bool>) -> Self {
+        *self.shutdown_rx.write() = Some(shutdown_rx);
+        self
+    }
+
+    pub fn set_shutdown_rx(&self, shutdown_rx: tokio::sync::watch::Receiver<bool>) {
+        *self.shutdown_rx.write() = Some(shutdown_rx);
+    }
+
+    fn current_shutdown_rx(&self) -> Option<tokio::sync::watch::Receiver<bool>> {
+        self.shutdown_rx.read().clone()
     }
 
     #[cfg(any(test, debug_assertions))]
@@ -278,10 +293,27 @@ impl UpdateManager {
         let last_error = Arc::clone(&self.last_error);
         let socket_path = self.docker_socket_path.clone();
         let poll_interval = self.helper_poll_interval.max(Duration::from_millis(10));
+        let mut shutdown_rx = self.current_shutdown_rx();
 
         tokio::spawn(async move {
             while Instant::now() < expires_at {
-                tokio::time::sleep(poll_interval).await;
+                if shutdown_rx.as_ref().is_some_and(|rx| *rx.borrow()) {
+                    return;
+                }
+                if let Some(rx) = shutdown_rx.as_mut() {
+                    tokio::select! {
+                        biased;
+                        res = rx.changed() => {
+                            if res.is_err() || *rx.borrow() {
+                                return;
+                            }
+                            continue;
+                        }
+                        _ = tokio::time::sleep(poll_interval) => {}
+                    }
+                } else {
+                    tokio::time::sleep(poll_interval).await;
+                }
                 if *apply_state.lock() != (ApplyLockState::RestartPending { expires_at }) {
                     return;
                 }
@@ -728,13 +760,15 @@ impl UpdateManager {
                     .target_image
                     .clone()
                     .unwrap_or_else(|| runtime.current_image.clone());
-                let (outcome, helper_id) = docker::trigger_docker_socket_self_update_tracked(
-                    &self.docker_socket_path,
-                    &runtime,
-                    &target_image,
-                )
-                .await
-                .map_err(fail_error)?;
+                let (outcome, helper_id) =
+                    docker::trigger_docker_socket_self_update_tracked_with_cancel(
+                        &self.docker_socket_path,
+                        &runtime,
+                        &target_image,
+                        self.current_shutdown_rx(),
+                    )
+                    .await
+                    .map_err(fail_error)?;
                 Ok((
                     build_docker_socket_apply_result(
                         outcome,
@@ -800,31 +834,38 @@ impl UpdateManager {
                 );
                 let client =
                     build_binary_download_client_with_policy(cfg, policy.clone()).map_err(fail_error)?;
+                let shutdown_rx = self.current_shutdown_rx();
                 let msg = {
                     #[cfg(test)]
                     if let Some(ref stub_msg) = self.test_native_apply_result {
                         stub_msg.clone()
                     } else {
-                        binary::apply_native_binary_update(
+                        binary::apply_native_binary_update_with_cancel(
                             &client,
                             &policy,
-                            asset_name,
-                            asset_url,
-                            checksums_url,
-                            binary_name,
+                            binary::BinaryUpdateSpec {
+                                asset_name,
+                                asset_url,
+                                checksums_url,
+                                binary_name,
+                            },
+                            shutdown_rx,
                         )
                         .await
                         .map_err(fail_error)?
                     }
                     #[cfg(not(test))]
                     {
-                        binary::apply_native_binary_update(
+                        binary::apply_native_binary_update_with_cancel(
                             &client,
                             &policy,
-                            asset_name,
-                            asset_url,
-                            checksums_url,
-                            binary_name,
+                            binary::BinaryUpdateSpec {
+                                asset_name,
+                                asset_url,
+                                checksums_url,
+                                binary_name,
+                            },
+                            shutdown_rx,
                         )
                         .await
                         .map_err(fail_error)?

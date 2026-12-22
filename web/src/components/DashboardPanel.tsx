@@ -1,13 +1,13 @@
 import { useMemo } from 'react';
-import type {
-  AccountHealthSnapshot,
-  AppConfig,
-  PendingApprovalBatch,
-  DriveRecord,
-  ModuleTabKey,
-  OverviewResp,
-  SyncTask,
-} from '../types';
+import type { ModuleTabKey } from '../types/common';
+import type { OverviewResp } from '../types/dashboard';
+import {
+  useAccountsDomain,
+  useAppConfig,
+  useApprovals,
+  useDrives,
+  useTasks,
+} from '../stores/appDomainsStore';
 import { useOverview } from '../stores/overviewStore';
 import { PageHeader } from './ui/PageHeader';
 import { DashboardKpiGrid } from './dashboard/DashboardKpiGrid';
@@ -16,41 +16,36 @@ import { MediaPosterWall } from './dashboard/MediaPosterWall';
 import { computeMediaMetrics, countActiveIntegrations } from './dashboard/dashboardHelpers';
 import { useDashboardMedia } from './dashboard/useDashboardMedia';
 
-const EMPTY_APPROVALS: PendingApprovalBatch[] = [];
-const EMPTY_ACCOUNT_HEALTH: AccountHealthSnapshot[] = [];
-
 interface DashboardPanelProps {
   overview?: OverviewResp | null;
-  config: AppConfig;
-  drives: DriveRecord[];
-  tasks: SyncTask[];
-  approvals?: PendingApprovalBatch[];
-  accountHealth?: AccountHealthSnapshot[];
   onOpenApprovalsModal?: () => void;
   onNavigate: (tab: ModuleTabKey) => void;
-  onRefreshAll: () => Promise<void>;
-  notify: (type: 'success' | 'error' | 'info', msg: string) => void;
 }
 
 export function DashboardPanel({
   overview: overviewProp,
-  config,
-  drives,
-  tasks,
-  approvals = EMPTY_APPROVALS,
-  accountHealth = EMPTY_ACCOUNT_HEALTH,
   onOpenApprovalsModal,
   onNavigate,
 }: DashboardPanelProps) {
   const storeOverview = useOverview();
   const overview = overviewProp !== undefined ? overviewProp : storeOverview;
+  const config = useAppConfig();
+  const drives = useDrives();
+  const tasks = useTasks();
+  const approvals = useApprovals();
+  const { accountHealth } = useAccountsDomain();
   const { mediaData, loadingMedia } = useDashboardMedia();
 
   const { totalSeries, totalEpisodes, totalMovies, allLibraries } = useMemo(
     () => computeMediaMetrics(mediaData),
     [mediaData]
   );
-  const activeIntegrations = useMemo(() => countActiveIntegrations(config), [config]);
+  const activeIntegrations = useMemo(
+    () => (config ? countActiveIntegrations(config) : 0),
+    [config]
+  );
+
+  if (!config) return null;
 
   return (
     <div className="space-y-7 pb-6 sm:pb-8">

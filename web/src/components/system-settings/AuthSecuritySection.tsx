@@ -1,5 +1,5 @@
 import { Check, Monitor, Moon, Sun } from 'lucide-react';
-import type { AppConfig } from '../../types';
+import type { AppConfig } from '../../types/config';
 import {
   DARK_THEME_PRESETS,
   LIGHT_THEME_PRESETS,

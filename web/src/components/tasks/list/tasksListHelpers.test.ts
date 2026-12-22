@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import type { ActiveJob } from '../../../types';
+import type { ActiveJob } from '../../../types/common';
 import { makeAccount, makeDrive, makePool, makeTask } from '../../../test/fixtures';
 import {
   buildStatusFilterOptions,

@@ -1,12 +1,12 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import type { FmEntry, FmListResp, FmStorageMedium } from '../../../types';
+import type { FmEntry, FmListResp, FmStorageMedium } from '../../../types/filemanager';
+import { notify } from '../../../stores/toastStore';
 import { resolveDropAction } from '../fileManagerTypes';
 import type { FmDragPayload } from '../fileManagerTypes';
 
 export interface UseDragDropControllerParams {
   paneId: string;
   onActivatePane: () => void;
-  notify: (type: 'success' | 'error' | 'info', text: string) => void;
   activeMedium: FmStorageMedium | null;
   listing: FmListResp | null;
   readOnly: boolean;
@@ -27,7 +27,6 @@ export interface UseDragDropControllerParams {
 export function useDragDropController({
   paneId,
   onActivatePane,
-  notify,
   activeMedium,
   listing,
   readOnly,
@@ -223,7 +222,7 @@ export function useDragDropController({
         }
       );
     },
-    [activeMedium, canDropOntoTarget, executeTransfer, notify, onDragPayloadChange]
+    [activeMedium, canDropOntoTarget, executeTransfer, onDragPayloadChange]
   );
 
   return {

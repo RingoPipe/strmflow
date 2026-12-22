@@ -3,10 +3,12 @@ import { render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { accountsApi } from '../../../api/accounts';
+import { getToasts } from '../../../stores/toastStore';
 import { makeAccount, makeDrive } from '../../../test/fixtures';
-import type { SaProvisionAuthMode } from '../../../types';
+import type { SaProvisionAuthMode } from '../../../types/accounts';
 import {
   SaAuthModeConfigurator,
+  type SaAuthFormValue,
   type SaAuthModeConfiguratorProps,
   type SaDriveRoleOption,
 } from '../SaAuthModeConfigurator';
@@ -42,7 +44,6 @@ interface HarnessProps {
   drives?: SaAuthModeConfiguratorProps['teamDrives'];
   fallbackFreeGroupScanAccountId?: string;
   checkPoolId?: string;
-  notify?: SaAuthModeConfiguratorProps['notify'];
 }
 
 function ConfiguratorHarness({
@@ -56,41 +57,27 @@ function ConfiguratorHarness({
   drives = teamDrives,
   fallbackFreeGroupScanAccountId = '',
   checkPoolId,
-  notify = vi.fn(),
 }: HarnessProps) {
-  const [authMode, setAuthMode] = useState<SaProvisionAuthMode>(initialAuthMode);
-  const [orgGroupAccountId, setOrgGroupAccountId] = useState(initialOrgGroupAccountId);
-  const [groupEmail, setGroupEmail] = useState(initialGroupEmail);
-  const [groupName, setGroupName] = useState('StrmFlow SA Pool');
-  const [createGroupIfMissing, setCreateGroupIfMissing] = useState(true);
-  const [driveAdminAccountId, setDriveAdminAccountId] = useState(initialDriveAdminAccountId);
-  const [driveRole, setDriveRole] = useState<SaDriveRoleOption>(initialDriveRole);
-  const [selectedDriveIds, setSelectedDriveIds] = useState<string[]>(initialSelectedDriveIds);
+  const [value, setValue] = useState<SaAuthFormValue>({
+    authMode: initialAuthMode,
+    orgGroupAccountId: initialOrgGroupAccountId,
+    groupEmail: initialGroupEmail,
+    groupName: 'StrmFlow SA Pool',
+    createGroupIfMissing: true,
+    driveAdminAccountId: initialDriveAdminAccountId,
+    driveRole: initialDriveRole,
+    selectedDriveIds: initialSelectedDriveIds,
+  });
 
   return (
     <SaAuthModeConfigurator
       variant={variant}
       oauthAccounts={[orgAdminAccount, driveAdminAccount]}
       teamDrives={drives}
-      authMode={authMode}
-      onAuthModeChange={setAuthMode}
-      orgGroupAccountId={orgGroupAccountId}
-      onOrgGroupAccountIdChange={setOrgGroupAccountId}
-      groupEmail={groupEmail}
-      onGroupEmailChange={setGroupEmail}
-      groupName={groupName}
-      onGroupNameChange={setGroupName}
-      createGroupIfMissing={createGroupIfMissing}
-      onCreateGroupIfMissingChange={setCreateGroupIfMissing}
-      driveAdminAccountId={driveAdminAccountId}
-      onDriveAdminAccountIdChange={setDriveAdminAccountId}
-      driveRole={driveRole}
-      onDriveRoleChange={setDriveRole}
-      selectedDriveIds={selectedDriveIds}
-      onSelectedDriveIdsChange={setSelectedDriveIds}
+      value={value}
+      onChange={(patch) => setValue((prev) => ({ ...prev, ...patch }))}
       fallbackFreeGroupScanAccountId={fallbackFreeGroupScanAccountId}
       checkPoolId={checkPoolId}
-      notify={notify}
     />
   );
 }
@@ -137,7 +124,6 @@ describe('SaAuthModeConfigurator', () => {
 
     it('updates Google Groups external link and applies clicked free group chip', async () => {
       const user = userEvent.setup();
-      const notify = vi.fn();
       vi.spyOn(accountsApi, 'listFreeGroups').mockResolvedValue([
         {
           email: 'media-sa@googlegroups.com',
@@ -152,7 +138,6 @@ describe('SaAuthModeConfigurator', () => {
           variant="wizard"
           initialAuthMode="free_group"
           fallbackFreeGroupScanAccountId="acc-drive"
-          notify={notify}
         />
       );
 
@@ -174,16 +159,17 @@ describe('SaAuthModeConfigurator', () => {
         expect(accountsApi.listFreeGroups).toHaveBeenLastCalledWith('acc-drive', {
           signal: expect.any(AbortSignal),
         });
-        expect(notify).toHaveBeenCalledWith(
-          'success',
-          expect.stringContaining('已读取 1 个已有免费群组')
+        expect(getToasts()).toContainEqual(
+          expect.objectContaining({
+            type: 'success',
+            text: expect.stringContaining('已读取 1 个已有免费群组'),
+          })
         );
       });
     });
 
     it('runs 600-member capacity pre-check, renders badges, toggles drives, and clears checks on admin change', async () => {
       const user = userEvent.setup();
-      const notify = vi.fn();
       vi.spyOn(accountsApi, 'checkSaProvisionDrives').mockResolvedValueOnce([
         {
           drive_id: 'drv-1',
@@ -218,7 +204,6 @@ describe('SaAuthModeConfigurator', () => {
           initialDriveAdminAccountId="acc-drive"
           initialSelectedDriveIds={['drv-1']}
           checkPoolId="pool-42"
-          notify={notify}
         />
       );
 
@@ -245,9 +230,11 @@ describe('SaAuthModeConfigurator', () => {
       expect(await screen.findByText(/· 560\/600/)).toBeInTheDocument();
       expect(screen.getByText('非管理员')).toBeInTheDocument();
       expect(screen.getByText(/剩 40 名额/)).toBeInTheDocument();
-      expect(notify).toHaveBeenCalledWith(
-        'success',
-        '已完成 2 个共享盘的管理权限与 600 成员水位预检'
+      expect(getToasts()).toContainEqual(
+        expect.objectContaining({
+          type: 'success',
+          text: '已完成 2 个共享盘的管理权限与 600 成员水位预检',
+        })
       );
 
       // Changing drive admin clears previous pre-check badges
@@ -265,7 +252,6 @@ describe('SaAuthModeConfigurator', () => {
   describe('pool_modal variant', () => {
     it('loads existing org groups, applies selected chip, and clears chips when admin changes', async () => {
       const user = userEvent.setup();
-      const notify = vi.fn();
       vi.spyOn(accountsApi, 'listOrgGroups').mockResolvedValueOnce([
         { email: 'sa-a@example.com', name: 'SA A', direct_members_count: 12 },
         { email: 'sa-b@example.com', name: 'SA B', direct_members_count: 0 },
@@ -276,7 +262,6 @@ describe('SaAuthModeConfigurator', () => {
           variant="pool_modal"
           initialAuthMode="org_group"
           initialOrgGroupAccountId="acc-org"
-          notify={notify}
         />
       );
 
@@ -287,7 +272,9 @@ describe('SaAuthModeConfigurator', () => {
       expect(screen.getByPlaceholderText('sa-pool@your-domain.com')).toHaveValue(
         'sa-a@example.com'
       );
-      expect(notify).toHaveBeenCalledWith('success', '已读取 2 个域名群组');
+      expect(getToasts()).toContainEqual(
+        expect.objectContaining({ type: 'success', text: '已读取 2 个域名群组' })
+      );
 
       // Switching org admin account clears loaded chips
       const selects = screen.getAllByRole('combobox');
@@ -299,7 +286,6 @@ describe('SaAuthModeConfigurator', () => {
 
     it('surfaces api.listOrgGroups errors via notify and supports switching between the 3 pool_modal modes', async () => {
       const user = userEvent.setup();
-      const notify = vi.fn();
       vi.spyOn(accountsApi, 'listOrgGroups').mockRejectedValueOnce(new Error('Directory API 403'));
 
       render(
@@ -307,13 +293,14 @@ describe('SaAuthModeConfigurator', () => {
           variant="pool_modal"
           initialAuthMode="org_group"
           initialOrgGroupAccountId="acc-org"
-          notify={notify}
         />
       );
 
       await user.click(screen.getByRole('button', { name: '读取已有群组' }));
       await waitFor(() => {
-        expect(notify).toHaveBeenCalledWith('error', 'Directory API 403');
+        expect(getToasts()).toContainEqual(
+          expect.objectContaining({ type: 'error', text: 'Directory API 403' })
+        );
       });
 
       // Switch to free_group mode

@@ -1,4 +1,5 @@
-import type { AppConfig, GoogleAccount, OAuthAppDraft } from '../../../../types';
+import type { GoogleAccount } from '../../../../types/accounts';
+import type { AppConfig, OAuthAppDraft } from '../../../../types/config';
 import type { OAuthPermSelection } from '../../oauthScopeHelpers';
 
 export type AddAccountTab = 'oauth' | 'rclone' | 'manual';
@@ -32,7 +33,4 @@ export interface AddAccountModalProps {
   onOAuthSessionChange?: (session: AddOAuthSessionState) => void;
   onClearOAuthSession?: () => void;
   onClose: () => void;
-  onRefreshConfig?: () => Promise<void>;
-  onRefreshAll: () => Promise<void>;
-  notify: (type: 'success' | 'error' | 'info', msg: string) => void;
 }

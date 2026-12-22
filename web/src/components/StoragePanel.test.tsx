@@ -1,11 +1,20 @@
-import { useState } from 'react';
 import { render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { authApi } from '../api/auth';
+import { setAppDomainsStateForTest } from '../stores/appDomainsStore';
+import { getToasts } from '../stores/toastStore';
 import { StoragePanel } from './StoragePanel';
 import { ConfirmProvider } from './ui/ConfirmDialog';
-import type { AlistTarget, AppConfig, CloudStatusRule, RcloneTarget, SyncTask } from '../types';
-import { installFetchRouter, jsonResponse, makeConfig, makeTask } from '../test/fixtures';
+import type { AlistTarget, AppConfig, CloudStatusRule, RcloneTarget } from '../types/config';
+import type { SyncTask } from '../types/tasks';
+import {
+  installFetchRouter,
+  jsonResponse,
+  makeConfig,
+  makeOverview,
+  makeTask,
+} from '../test/fixtures';
 
 function makeRclone(overrides: Partial<RcloneTarget> = {}): RcloneTarget {
   return {
@@ -53,42 +62,37 @@ function renderStoragePanel(options?: {
   config?: AppConfig;
   tasks?: SyncTask[];
   onSaveConfig?: (next: AppConfig) => Promise<void>;
-  notify?: ReturnType<typeof vi.fn>;
 }) {
-  const notify = options?.notify ?? vi.fn();
   const initialConfig = options?.config ?? makeConfig();
   const tasks = options?.tasks ?? [];
   const onSaveConfig = options?.onSaveConfig ?? vi.fn(async () => {});
 
-  function Harness() {
-    const [cfg, setCfg] = useState<AppConfig>(initialConfig);
-    return (
-      <ConfirmProvider>
-        <StoragePanel
-          config={cfg}
-          tasks={tasks}
-          onSaveConfig={async (next) => {
-            await onSaveConfig(next);
-            setCfg(structuredClone(next));
-          }}
-          notify={notify}
-        />
-      </ConfirmProvider>
-    );
-  }
+  setAppDomainsStateForTest({ config: initialConfig, tasks });
+  vi.spyOn(authApi, 'saveConfig').mockImplementation(async (next) => {
+    await onSaveConfig(next);
+    return structuredClone(next);
+  });
+  vi.spyOn(authApi, 'getOverview').mockResolvedValue(makeOverview());
 
-  const view = render(<Harness />);
-  return { ...view, notify, onSaveConfig };
+  const view = render(
+    <ConfirmProvider>
+      <StoragePanel />
+    </ConfirmProvider>
+  );
+  return { ...view, onSaveConfig };
 }
 
 describe('StoragePanel', () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
   it('manages Rclone targets: empty state, create/edit with clear_password, test connection, and confirmed delete', async () => {
     const user = userEvent.setup();
     const calls = installFetchRouter({
       'POST /api/test/rclone': () => ({ message: 'Rclone RC 连接正常' }),
     });
 
-    const { notify, onSaveConfig } = renderStoragePanel({
+    const { onSaveConfig } = renderStoragePanel({
       config: makeConfig({ rclone_targets: [] }),
     });
 
@@ -107,12 +111,16 @@ describe('StoragePanel', () => {
       expect(calls).toHaveLength(1);
     });
     expect(calls[0].url).toBe('/api/test/rclone');
-    expect(notify).toHaveBeenCalledWith('success', 'Rclone RC 连接正常');
+    expect(getToasts()).toContainEqual(
+      expect.objectContaining({ type: 'success', text: 'Rclone RC 连接正常' })
+    );
 
     // Save new Rclone instance
     await user.click(within(addDialog).getByRole('button', { name: '保存' }));
     await waitFor(() => {
-      expect(notify).toHaveBeenCalledWith('success', 'Rclone 实例已保存');
+      expect(getToasts()).toContainEqual(
+        expect.objectContaining({ type: 'success', text: 'Rclone 实例已保存' })
+      );
     });
     expect(await screen.findByText('Edge Rclone')).toBeInTheDocument();
 
@@ -152,7 +160,7 @@ describe('StoragePanel', () => {
       }),
     });
 
-    const { notify, onSaveConfig } = renderStoragePanel();
+    const { onSaveConfig } = renderStoragePanel();
 
     await user.click(screen.getByRole('tab', { name: /Rclone 全局正则映射/ }));
 
@@ -176,7 +184,9 @@ describe('StoragePanel', () => {
     await waitFor(() => {
       expect(onSaveConfig).toHaveBeenCalledTimes(1);
     });
-    expect(notify).toHaveBeenCalledWith('success', '共享正则已保存');
+    expect(getToasts()).toContainEqual(
+      expect.objectContaining({ type: 'success', text: '共享正则已保存' })
+    );
     expect(saveBtn).toBeDisabled();
   });
 
@@ -186,7 +196,7 @@ describe('StoragePanel', () => {
       'POST /api/test/alist': () => jsonResponse({ error: 'Alist Token 无效' }, 400),
     });
 
-    const { notify, onSaveConfig } = renderStoragePanel({
+    const { onSaveConfig } = renderStoragePanel({
       config: makeConfig({ alist_targets: [makeAlist()] }),
     });
 
@@ -196,7 +206,9 @@ describe('StoragePanel', () => {
     // Test connection error feedback
     await user.click(screen.getByRole('button', { name: '测试' }));
     await waitFor(() => {
-      expect(notify).toHaveBeenCalledWith('error', 'Alist Token 无效');
+      expect(getToasts()).toContainEqual(
+        expect.objectContaining({ type: 'error', text: 'Alist Token 无效' })
+      );
     });
 
     // Toggle Alist switch via accessible aria-label
@@ -221,7 +233,7 @@ describe('StoragePanel', () => {
       'POST /api/test/mount-check': () => ({ message: '挂载探活通过' }),
     });
 
-    const { notify, onSaveConfig } = renderStoragePanel({
+    const { onSaveConfig } = renderStoragePanel({
       config: makeConfig({ mount_checks: [] }),
     });
 
@@ -238,7 +250,9 @@ describe('StoragePanel', () => {
     await user.click(within(dialog).getByRole('button', { name: '保存' }));
 
     await waitFor(() => {
-      expect(notify).toHaveBeenCalledWith('success', '掉盘检测规则已保存');
+      expect(getToasts()).toContainEqual(
+        expect.objectContaining({ type: 'success', text: '掉盘检测规则已保存' })
+      );
     });
     expect(await screen.findByText('Primary Mount')).toBeInTheDocument();
 
@@ -248,7 +262,9 @@ describe('StoragePanel', () => {
       expect(calls).toHaveLength(1);
     });
     expect(calls[0].url).toBe('/api/test/mount-check');
-    expect(notify).toHaveBeenCalledWith('success', '挂载探活通过');
+    expect(getToasts()).toContainEqual(
+      expect.objectContaining({ type: 'success', text: '挂载探活通过' })
+    );
 
     // Toggle switch and delete
     await user.click(screen.getByRole('switch', { name: '启用掉盘检测 Primary Mount' }));
@@ -289,7 +305,7 @@ describe('StoragePanel', () => {
 
   it('blocks deleting bound mount-check rules and confirms before disabling bound rules', async () => {
     const user = userEvent.setup();
-    const { notify, onSaveConfig } = renderStoragePanel({
+    const { onSaveConfig } = renderStoragePanel({
       config: makeConfig({ mount_checks: [makeMountCheck({ id: 'mnt-1', name: 'GD Guard' })] }),
       tasks: [makeTask({ id: 'task-1', name: '4K 电影同步', mount_check_group_id: 'mnt-1' })],
     });
@@ -298,7 +314,9 @@ describe('StoragePanel', () => {
 
     // Delete is blocked and shows bound task name without saving.
     await user.click(screen.getByRole('button', { name: '删除掉盘检测 GD Guard' }));
-    expect(notify).toHaveBeenCalledWith('error', expect.stringContaining('4K 电影同步'));
+    expect(getToasts()).toContainEqual(
+      expect.objectContaining({ type: 'error', text: expect.stringContaining('4K 电影同步') })
+    );
     expect(onSaveConfig).not.toHaveBeenCalled();
 
     // Disabling opens confirmation listing affected tasks.

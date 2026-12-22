@@ -362,7 +362,11 @@ async fn test_pool_accounts_drop_and_shutdown_abort_probes_and_stop_health_mutat
         hits_after_drop,
         account_count
     );
-    let health = state.coord.gdrive.get_account_health_snapshots(&accounts);
+    let health = state
+        .coord
+        .gdrive
+        .pool()
+        .get_account_health_snapshots(&accounts);
     assert!(
         health
             .iter()

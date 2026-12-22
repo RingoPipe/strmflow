@@ -1,18 +1,17 @@
 import { Trash2 } from 'lucide-react';
-import type { AppConfig } from '../../types';
+import type { AppConfig } from '../../types/config';
 import { logsApi } from '../../api/logs';
 import { FieldInput, FieldSelect, FormRow, Switch } from '../ui/FormControls';
 import { btnDangerCls, inputCls, selectCls } from '../ui/styles';
-import { useConfirm } from '../ui/ConfirmDialog';
-import type { SettingsNotifyFn } from './systemSettingsTypes';
+import { notify } from '../../stores/toastStore';
+import { useConfirm } from '../ui/confirmContext';
 
 interface LoggingPolicySectionProps {
   draft: AppConfig;
   onChange: (next: AppConfig) => void;
-  notify: SettingsNotifyFn;
 }
 
-export function LoggingPolicySection({ draft, onChange, notify }: LoggingPolicySectionProps) {
+export function LoggingPolicySection({ draft, onChange }: LoggingPolicySectionProps) {
   const confirmDialog = useConfirm();
 
   return (

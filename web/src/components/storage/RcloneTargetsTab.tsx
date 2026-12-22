@@ -1,5 +1,5 @@
 import { Trash2 } from 'lucide-react';
-import type { RcloneTarget } from '../../types';
+import type { RcloneTarget } from '../../types/config';
 import { useIsMobile } from '../../hooks/useMediaQuery';
 import { Panel } from '../ui/Layout';
 import { ScrollableTable } from '../ui/ScrollableTable';

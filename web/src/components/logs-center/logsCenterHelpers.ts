@@ -1,4 +1,5 @@
-import type { DashboardMediaResp, MediaActivityRecord, SyncExecutionStats } from '../../types';
+import type { DashboardMediaResp, MediaActivityRecord } from '../../types/dashboard';
+import type { SyncExecutionStats } from '../../types/tasks';
 import type { DisplayLogEvent } from '../../stores/sseLogStore';
 import type { ExecutionSummaryStats, MediaKindFilter } from './logsCenterTypes';
 

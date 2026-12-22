@@ -1,5 +1,7 @@
 import { useMemo } from 'react';
-import type { AccountPool, ActiveJob, DriveRecord, GoogleAccount } from '../../../types';
+import type { AccountPool, GoogleAccount } from '../../../types/accounts';
+import type { ActiveJob } from '../../../types/common';
+import type { DriveRecord } from '../../../types/drives';
 import { useIsMobile } from '../../../hooks/useMediaQuery';
 import { buildCarrierLookupIndex } from '../../../utils/streamCalibration';
 import { Panel } from '../../ui/Layout';

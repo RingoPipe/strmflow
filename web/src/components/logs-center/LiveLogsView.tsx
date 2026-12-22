@@ -18,8 +18,9 @@ import {
   useSseStatus,
   type DisplayLogEvent,
 } from '../../stores/sseLogStore';
+import { notify } from '../../stores/toastStore';
 import { ScrollableRegion } from '../ui/ScrollableRegion';
-import { useConfirm } from '../ui/ConfirmDialog';
+import { useConfirm } from '../ui/confirmContext';
 import { LiveLogsToolbar } from './LiveLogsToolbar';
 import {
   buildLogExportFilename,
@@ -27,9 +28,8 @@ import {
   formatPlainLogLine,
   logLevelBadgeClass,
 } from './logsCenterHelpers';
-import type { LogsNotifyFn } from './logsCenterTypes';
 
-export function LiveLogsView({ notify }: { notify: LogsNotifyFn }) {
+export function LiveLogsView() {
   const logStreamHeadingId = useId();
   const confirm = useConfirm();
   const logs = useSseLogs();
@@ -71,41 +71,35 @@ export function LiveLogsView({ notify }: { notify: LogsNotifyFn }) {
     };
   }, []);
 
-  const handleChangeRuntimeLogLevel = useCallback(
-    async (nextLevel: string) => {
-      if (logLevelBusyRef.current) return;
-      logLevelBusyRef.current = true;
-      setLogLevelBusy(true);
-      logLevelFetchAbortRef.current?.abort();
-      logLevelFetchAbortRef.current = null;
-      try {
-        const res = await logsApi.setLogLevel(nextLevel);
-        if (!mountedRef.current) return;
-        setLogLevelStatus(res);
-        if (res.overridden) {
-          notify(
-            'info',
-            `当前日志级别由启动参数锁定 (${res.effective_level})，已保存配置但暂未生效`
-          );
-        } else {
-          notify(
-            'success',
-            nextLevel === 'debug' ? '已开启 Debug 调试日志模式' : '已切换为标准 info 日志模式'
-          );
-        }
-      } catch (e: unknown) {
-        if (mountedRef.current) {
-          notify('error', getErrorMessage(e, '切换日志级别失败'));
-        }
-      } finally {
-        logLevelBusyRef.current = false;
-        if (mountedRef.current) {
-          setLogLevelBusy(false);
-        }
+  const handleChangeRuntimeLogLevel = useCallback(async (nextLevel: string) => {
+    if (logLevelBusyRef.current) return;
+    logLevelBusyRef.current = true;
+    setLogLevelBusy(true);
+    logLevelFetchAbortRef.current?.abort();
+    logLevelFetchAbortRef.current = null;
+    try {
+      const res = await logsApi.setLogLevel(nextLevel);
+      if (!mountedRef.current) return;
+      setLogLevelStatus(res);
+      if (res.overridden) {
+        notify('info', `当前日志级别由启动参数锁定 (${res.effective_level})，已保存配置但暂未生效`);
+      } else {
+        notify(
+          'success',
+          nextLevel === 'debug' ? '已开启 Debug 调试日志模式' : '已切换为标准 info 日志模式'
+        );
       }
-    },
-    [notify]
-  );
+    } catch (e: unknown) {
+      if (mountedRef.current) {
+        notify('error', getErrorMessage(e, '切换日志级别失败'));
+      }
+    } finally {
+      logLevelBusyRef.current = false;
+      if (mountedRef.current) {
+        setLogLevelBusy(false);
+      }
+    }
+  }, []);
 
   useEffect(() => {
     if (!paused) setFrozen(logs);
@@ -264,26 +258,30 @@ export function LiveLogsView({ notify }: { notify: LogsNotifyFn }) {
   return (
     <div className="flex flex-1 min-h-0 flex-col gap-3">
       <LiveLogsToolbar
-        count={filteredLogs.length}
-        level={level}
-        keyword={kw}
-        newestFirst={newestFirst}
-        autoScrollLock={autoScrollLock}
-        paused={paused}
-        pausedDelta={pausedDelta}
-        sseStatus={sseStatus}
-        logLevelStatus={logLevelStatus}
-        logLevelBusy={logLevelBusy}
-        onChangeRuntimeLogLevel={(lvl) => void handleChangeRuntimeLogLevel(lvl)}
-        onReconnect={reconnectSse}
-        onLevelChange={setLevel}
-        onKeywordChange={setKw}
-        onToggleSortOrder={handleToggleSortOrder}
-        onToggleAutoScrollLock={handleToggleAutoScrollLock}
-        onTogglePause={handleTogglePause}
-        onCopyVisible={() => void handleCopyVisible()}
-        onExportLogs={handleExportLogs}
-        onClearBuffer={() => void handleClearBuffer()}
+        state={{
+          count: filteredLogs.length,
+          level,
+          keyword: kw,
+          newestFirst,
+          autoScrollLock,
+          paused,
+          pausedDelta,
+          sseStatus,
+          logLevelStatus,
+          logLevelBusy,
+        }}
+        actions={{
+          onChangeRuntimeLogLevel: (lvl) => void handleChangeRuntimeLogLevel(lvl),
+          onReconnect: reconnectSse,
+          onLevelChange: setLevel,
+          onKeywordChange: setKw,
+          onToggleSortOrder: handleToggleSortOrder,
+          onToggleAutoScrollLock: handleToggleAutoScrollLock,
+          onTogglePause: handleTogglePause,
+          onCopyVisible: () => void handleCopyVisible(),
+          onExportLogs: handleExportLogs,
+          onClearBuffer: () => void handleClearBuffer(),
+        }}
       />
 
       {sseStatus === 'disconnected' && (

@@ -623,6 +623,7 @@ mod tests {
                 file_name: format!("up_{}.nfo", i),
                 rel_path: format!("up_{}.nfo", i),
                 src,
+                preloaded_bytes: None,
             });
         }
 

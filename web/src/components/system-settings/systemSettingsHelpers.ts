@@ -1,4 +1,4 @@
-import type { AppConfig } from '../../types';
+import type { AppConfig } from '../../types/config';
 import { serializeNormalized } from '../../hooks/useConfigDraft';
 import { normalizeBrandIcon } from '../shell/brandIcons';
 import {

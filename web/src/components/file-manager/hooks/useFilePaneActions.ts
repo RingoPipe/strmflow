@@ -1,7 +1,8 @@
 import React, { useCallback, useEffect, useRef } from 'react';
-import type { FmEntry, FmListResp, FmStorageMedium } from '../../../types';
+import type { FmEntry, FmListResp, FmStorageMedium } from '../../../types/filemanager';
 import { fileManagerApi, type FmArchiveFormat } from '../../../api/filemanager';
-import { useConfirm } from '../../ui/ConfirmDialog';
+import { notify } from '../../../stores/toastStore';
+import { useConfirm } from '../../ui/confirmContext';
 import { getErrorMessage } from '../../../utils/error';
 import { copyToClipboard } from '../../../utils/clipboard';
 
@@ -22,7 +23,6 @@ export function useFilePaneActions({
   setBusyAction,
   onAnyPaneShouldReload,
   onMediaChanged,
-  notify,
 }: {
   activeMedium: FmStorageMedium | null;
   listing: FmListResp | null;
@@ -40,7 +40,6 @@ export function useFilePaneActions({
   setBusyAction: React.Dispatch<React.SetStateAction<boolean>>;
   onAnyPaneShouldReload: () => void;
   onMediaChanged: () => Promise<void>;
-  notify: (type: 'success' | 'error' | 'info', text: string) => void;
 }) {
   const confirmDialog = useConfirm();
   const downloadTimersRef = useRef<number[]>([]);
@@ -146,7 +145,7 @@ export function useFilePaneActions({
         setBusyAction(false);
       }
     },
-    [activeMedium, confirmDialog, notify, onAnyPaneShouldReload, setBusyAction]
+    [activeMedium, confirmDialog, onAnyPaneShouldReload, setBusyAction]
   );
 
   const executeTransfer = useCallback(
@@ -186,7 +185,7 @@ export function useFilePaneActions({
         setBusyAction(false);
       }
     },
-    [notify, onAnyPaneShouldReload, setBusyAction]
+    [onAnyPaneShouldReload, setBusyAction]
   );
 
   const handleTransferSelectedTo = async (
@@ -284,7 +283,7 @@ export function useFilePaneActions({
         setBusyAction(false);
       }
     },
-    [activeMedium, notify, setBusyAction]
+    [activeMedium, setBusyAction]
   );
 
   const handleDownloadDirect = useCallback(
@@ -320,7 +319,7 @@ export function useFilePaneActions({
       });
       notify('info', `已发起 ${items.length} 个文件的直接下载`);
     },
-    [activeMedium, handleDownloadArchive, notify]
+    [activeMedium, handleDownloadArchive]
   );
 
   const handleCopyPath = async (text: string) => {

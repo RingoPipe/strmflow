@@ -8,7 +8,7 @@ use crate::db::{BlockingReadDb, Database};
 use crate::job_control::JobControl;
 use crate::metadata::*;
 use crate::metadata_transfer::{
-    MetaUploadItem, MetaUploadOptions, MetaWritePool, MetadataTransferPipeline,
+    MetaUploadItem, MetaUploadOptions, MetaWritePool, MetadataTransferPipeline, UploadPreloadBudget,
 };
 use crate::models::*;
 use crate::path_utils::{norm_slash_path, PathLookupSet};
@@ -137,6 +137,7 @@ struct FullSyncRunState {
     pending_oversized_meta: Vec<PendingOversizedMetaItem>,
     pending_overwrite_meta_ups: Vec<MetaUploadItem>,
     pending_local_meta_ups: Vec<MetaUploadItem>,
+    upload_preload_budget: UploadPreloadBudget,
 }
 
 struct FullLocalScanOutcome {
@@ -180,6 +181,7 @@ struct FullTreeReconcileOutcome {
     pending_meta_dls: Vec<PendingMetaDl>,
     pending_oversized_meta: Vec<PendingOversizedMetaItem>,
     pending_meta_ups: Vec<MetaUploadItem>,
+    upload_preload_budget: UploadPreloadBudget,
 }
 
 pub(super) struct LocalOnlyMetaItem {
@@ -366,6 +368,7 @@ impl SyncCoordinator {
             pending_oversized_meta: Vec::new(),
             pending_overwrite_meta_ups: Vec::new(),
             pending_local_meta_ups: Vec::new(),
+            upload_preload_budget: UploadPreloadBudget::default_caps(),
         };
         if let Some(notice) = pre_sync_tree_notice {
             state.stats.sample_actions.push(notice);
@@ -441,6 +444,8 @@ impl SyncCoordinator {
             !state.pending_meta_dls.is_empty() || !state.pending_overwrite_meta_ups.is_empty();
         let mut released_fs_guard = false;
         if has_deferred_meta_transfers && !dry_run && !state.was_cancelled {
+            Self::snapshot_pending_meta_dl_parents(&mut state.pending_meta_dls).await?;
+
             // Release `strm_dir_locks` before slow mapping metadata transfers, and execute them
             // before orphan cleanup so cancelling mid-transfer skips orphan deletion and circuit breaker.
             released_fs_guard = fs_guard.take().is_some();
@@ -1504,6 +1509,7 @@ impl SyncCoordinator {
         };
         let exp_strms_bg = std::mem::take(&mut state.expected_strm_paths);
         let exp_metas_bg = std::mem::take(&mut state.expected_meta_paths);
+        let upload_preload_budget = state.upload_preload_budget;
 
         let (reconcile, folder_id_entries) = tokio::task::spawn_blocking(move || {
             let dup_index = Self::build_subtree_duplicate_index(&preloaded.items);
@@ -1515,6 +1521,7 @@ impl SyncCoordinator {
                 dup_index,
                 exp_strms_bg,
                 exp_metas_bg,
+                upload_preload_budget,
             )?;
             Ok::<_, anyhow::Error>((outcome, folder_id_entries))
         })
@@ -1559,6 +1566,7 @@ impl SyncCoordinator {
         state
             .pending_overwrite_meta_ups
             .extend(reconcile.pending_meta_ups);
+        state.upload_preload_budget = reconcile.upload_preload_budget;
         Ok(())
     }
 
@@ -1568,6 +1576,7 @@ impl SyncCoordinator {
         dup_index: SubtreeDuplicateIndex,
         exp_strms: PathLookupSet,
         exp_metas: PathLookupSet,
+        upload_preload_budget: UploadPreloadBudget,
     ) -> Result<FullTreeReconcileOutcome> {
         let subtree_total = subtree_items.len();
         let mut strm_validator = ScopedRootValidator::new(&ctx.m_strm_root)?;
@@ -1589,6 +1598,7 @@ impl SyncCoordinator {
             pending_meta_dls: Vec::new(),
             pending_oversized_meta: Vec::new(),
             pending_meta_ups: Vec::new(),
+            upload_preload_budget,
         };
 
         for (idx, (node, rel_path)) in subtree_items.into_iter().enumerate() {
@@ -1835,6 +1845,7 @@ impl SyncCoordinator {
                         local_mount_root: ctx.scoped_task.local_mount_root.clone(),
                         use_local_mount,
                         is_overwrite: dec == AliveMetaDecision::OverwriteLocalFromCloud,
+                        require_existing_parent: false,
                     });
                 }
             }
@@ -1842,6 +1853,7 @@ impl SyncCoordinator {
                 if ctx.dry_run {
                     out.meta_uploaded += 1;
                 } else {
+                    let preloaded_bytes = out.upload_preload_budget.try_preload_file(&dst_meta);
                     out.pending_meta_ups.push(MetaUploadItem {
                         drive_id: node.drive_id.clone(),
                         parent_id: node.parent_id.clone(),
@@ -1849,6 +1861,7 @@ impl SyncCoordinator {
                         file_name: node.name.clone(),
                         rel_path,
                         src: dst_meta,
+                        preloaded_bytes,
                     });
                 }
             }
@@ -2358,6 +2371,7 @@ impl SyncCoordinator {
                             file_name: fname,
                             rel_path: item.rel_path,
                             src: item.local_path,
+                            preloaded_bytes: None,
                         });
                     }
                 }
@@ -2399,7 +2413,29 @@ impl SyncCoordinator {
         }
 
         if !state.was_cancelled && !pending_local_uploads.is_empty() {
-            state.pending_local_meta_ups.extend(pending_local_uploads);
+            // Snapshot local upload bytes while `strm_dir_locks` is still held so unlocked HTTP
+            // uploads do not race with concurrent local mutations. Enforce per-file and batch
+            // byte caps so large metadata files fall back to on-demand reads without OOM risk.
+            let ctrl = Arc::clone(ctx.task_ctrl);
+            let mut preload_budget = UploadPreloadBudget::default_caps();
+            let (preloaded_uploads, cancelled) = tokio::task::spawn_blocking(move || {
+                let mut cancelled = false;
+                for item in &mut pending_local_uploads {
+                    if ctrl.is_cancelled() {
+                        cancelled = true;
+                        break;
+                    }
+                    item.preloaded_bytes = preload_budget.try_preload_file(&item.src);
+                }
+                (pending_local_uploads, cancelled)
+            })
+            .await
+            .map_err(|e| anyhow!("预读本地元数据任务异常: {}", e))?;
+            if cancelled {
+                state.was_cancelled = true;
+            } else {
+                state.pending_local_meta_ups.extend(preloaded_uploads);
+            }
         }
         Ok(())
     }
@@ -2724,6 +2760,7 @@ mod tests {
             pending_oversized_meta: Vec::new(),
             pending_overwrite_meta_ups: Vec::new(),
             pending_local_meta_ups: Vec::new(),
+            upload_preload_budget: UploadPreloadBudget::default_caps(),
         }
     }
 
@@ -3336,5 +3373,166 @@ mod tests {
             assert!(res.stale_strms.is_empty());
             assert!(res.local_only_metas.is_empty());
         }
+    }
+
+    #[tokio::test]
+    async fn test_reconcile_local_only_metadata_preload_budget_and_cancellation() {
+        let tmp = tempfile::tempdir().unwrap();
+        let db = Database::open(&tmp.path().join("test.db")).unwrap();
+        let gdrive = GoogleDriveHub::new("", 4.0).unwrap();
+        let dispatcher = IntegrationDispatcher::new().unwrap();
+        let coord = SyncCoordinator::new(db, gdrive, dispatcher);
+
+        let root = tmp.path().join("strm_root");
+        std::fs::create_dir_all(&root).unwrap();
+        let small_nfo = root.join("small.nfo");
+        std::fs::write(&small_nfo, b"<movie>ok</movie>").unwrap();
+        let large_sup = root.join("large.sup");
+        let f = std::fs::File::create(&large_sup).unwrap();
+        f.set_len((crate::metadata_transfer::UPLOAD_PRELOAD_MAX_FILE_BYTES + 1024) as u64)
+            .unwrap();
+        drop(f);
+
+        let mut task = make_orphan_test_task(&root);
+        task.local_only_policy = MetaLocalOnlyPolicy::UploadToCloud;
+        task.upload_meta_whitelist = ".nfo;.sup".into();
+        let rules = FullSyncRules::from_task(&task);
+        let snapshot = FullSyncSnapshot {
+            maybe_drive: Some(DriveRecord {
+                drive_id: "drv_1".into(),
+                account_id: "acc_1".into(),
+                watch_account_id: String::new(),
+                pool_id: String::new(),
+                pull_concurrency_mode: "auto".into(),
+                pull_concurrency: 0,
+                pull_stream_cap: 0,
+                pull_calibrated_at: None,
+                drive_name: "MediaDrive".into(),
+                remark: String::new(),
+                is_team_drive: true,
+                start_page_token: "1".into(),
+                watch_channel_id: String::new(),
+                watch_resource_id: String::new(),
+                watch_expiration: None,
+                total_nodes: 1,
+                last_full_sync_at: None,
+                last_inc_sync_at: None,
+            }),
+            maybe_acc: Some(GoogleAccount {
+                id: "acc_1".into(),
+                name: "TestAcc".into(),
+                email: "test@example.com".into(),
+                auth_type: GoogleAuthType::OAuth,
+                client_id: String::new(),
+                client_secret: String::new(),
+                refresh_token: String::new(),
+                sa_private_key: String::new(),
+                sa_project_id: String::new(),
+                sa_token_uri: String::new(),
+                qps_limit: None,
+                enabled: true,
+                read_only_lock: false,
+                oauth_scopes: String::new(),
+                created_at: Utc::now(),
+            }),
+            snapshot_start_page_token: None,
+            preloaded_subtrees: Vec::new(),
+        };
+
+        let make_local_items = || {
+            vec![
+                LocalOnlyMetaItem {
+                    local_path: small_nfo.clone(),
+                    rel_path: "small.nfo".into(),
+                    ext: ".nfo".into(),
+                    cloud_path: "/MediaDrive".into(),
+                },
+                LocalOnlyMetaItem {
+                    local_path: large_sup.clone(),
+                    rel_path: "large.sup".into(),
+                    ext: ".sup".into(),
+                    cloud_path: "/MediaDrive".into(),
+                },
+            ]
+        };
+
+        // Small file is preloaded; oversized .sup exceeds per-file cap and falls back to None.
+        let ctrl = Arc::new(JobControl::new());
+        let ctx = FullSyncRunCtx {
+            mode: SyncTriggerMode::FullTree,
+            mode_label: "full_tree",
+            friendly_action: "test",
+            dry_run: false,
+            duplicate_policy: DuplicateStrmPolicy::Skip,
+            skip_empty_history: true,
+            drive_lock_held: false,
+            rules: &rules,
+            task_job_id: "job_1",
+            task_ctrl: &ctrl,
+        };
+        let mut state = make_run_state(&root, PathLookupSet::new(), PathLookupSet::new());
+        state
+            .folder_id_cache
+            .insert("/MediaDrive".into(), Some("folder_root".into()));
+        let mut pending_approval = None;
+        coord
+            .reconcile_local_only_metadata(
+                &task,
+                &ctx,
+                &snapshot,
+                make_local_items(),
+                &mut pending_approval,
+                &mut state,
+            )
+            .await
+            .unwrap();
+
+        assert!(!state.was_cancelled);
+        assert_eq!(state.pending_local_meta_ups.len(), 2);
+        let small_up = state
+            .pending_local_meta_ups
+            .iter()
+            .find(|u| u.rel_path == "small.nfo")
+            .unwrap();
+        assert_eq!(
+            small_up.preloaded_bytes.as_deref(),
+            Some(b"<movie>ok</movie>".as_slice())
+        );
+        let large_up = state
+            .pending_local_meta_ups
+            .iter()
+            .find(|u| u.rel_path == "large.sup")
+            .unwrap();
+        assert!(
+            large_up.preloaded_bytes.is_none(),
+            "oversized upload file should fall back to preloaded_bytes: None"
+        );
+
+        // Pre-cancelled JobControl aborts inside the preload loop without queuing uploads.
+        let cancelled_ctrl = Arc::new(JobControl::new());
+        cancelled_ctrl.cancel();
+        let cancelled_ctx = FullSyncRunCtx {
+            task_ctrl: &cancelled_ctrl,
+            ..ctx
+        };
+        let mut cancelled_state = make_run_state(&root, PathLookupSet::new(), PathLookupSet::new());
+        cancelled_state
+            .folder_id_cache
+            .insert("/MediaDrive".into(), Some("folder_root".into()));
+        let mut cancelled_approval = None;
+        coord
+            .reconcile_local_only_metadata(
+                &task,
+                &cancelled_ctx,
+                &snapshot,
+                make_local_items(),
+                &mut cancelled_approval,
+                &mut cancelled_state,
+            )
+            .await
+            .unwrap();
+
+        assert!(cancelled_state.was_cancelled);
+        assert!(cancelled_state.pending_local_meta_ups.is_empty());
     }
 }

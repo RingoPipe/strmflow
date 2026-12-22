@@ -4,7 +4,7 @@ import userEvent from '@testing-library/user-event';
 import axe from 'axe-core';
 import { describe, expect, it, vi } from 'vitest';
 import type { ConfigArrayModalState } from '../../hooks/useConfigArrayModal';
-import type { AlistTarget } from '../../types';
+import type { AlistTarget } from '../../types/config';
 import { AlistTargetModal } from './AlistTargetModal';
 
 function makeAlist(overrides: Partial<AlistTarget> = {}): AlistTarget {

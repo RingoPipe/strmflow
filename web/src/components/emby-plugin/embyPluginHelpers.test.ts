@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import type { EmbyServerConfig } from '../../types';
+import type { EmbyServerConfig } from '../../types/config';
 import { makeTask } from '../../test/fixtures';
 import {
   HIDDEN_WEBHOOK_TOKEN_PLACEHOLDER,

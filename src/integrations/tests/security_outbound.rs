@@ -267,7 +267,7 @@ async fn test_redirect_validates_every_hop_allows_safe_redirects_and_blocks_disa
         .await
         .unwrap_err();
     assert!(
-        ssrf_err.to_string().contains("disallowed") || ssrf_err.to_string().contains("redirect"),
+        ssrf_err.to_string().contains("禁止访问") || ssrf_err.to_string().contains("redirect"),
         "unexpected ssrf redirect error: {}",
         ssrf_err
     );
@@ -286,7 +286,7 @@ async fn test_redirect_validates_every_hop_allows_safe_redirects_and_blocks_disa
         .await
         .unwrap_err();
     assert!(
-        loop_err.to_string().contains("maximum redirect hops")
+        loop_err.to_string().contains("重定向次数超过上限")
             || loop_err.to_string().contains("redirect"),
         "unexpected loop redirect error: {}",
         loop_err

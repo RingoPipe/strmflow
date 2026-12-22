@@ -1,9 +1,10 @@
 import { useRef } from 'react';
 import { Loader2, Pause, Play, Square } from 'lucide-react';
-import type { ActiveJob, DriveRecord } from '../../types';
+import type { ActiveJob } from '../../types/common';
+import type { DriveRecord } from '../../types/drives';
 import { useAnimatedPresence } from '../../hooks/useAnimatedPresence';
 import { ProgressBar } from '../ui/ProgressBar';
-import { DriveJobClock } from './driveHelpers';
+import { DriveJobClock } from './DriveJobClock';
 
 export function DriveActiveJobsBanner({
   drives,

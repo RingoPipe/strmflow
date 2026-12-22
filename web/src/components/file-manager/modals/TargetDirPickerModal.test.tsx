@@ -3,7 +3,7 @@ import userEvent from '@testing-library/user-event';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { fileManagerApi } from '../../../api/filemanager';
 import { makeFmEntry, makeMedium } from '../../../test/fixtures';
-import type { FmListResp, FmStorageMedium } from '../../../types';
+import type { FmListResp, FmStorageMedium } from '../../../types/filemanager';
 import { TargetDirPickerModal } from './TargetDirPickerModal';
 
 const MEDIA: FmStorageMedium[] = [

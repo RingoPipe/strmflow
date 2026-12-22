@@ -57,10 +57,10 @@ pub(super) fn resolve_with_existing_ancestor(path: &Path) -> Result<PathBuf> {
 
 pub(super) fn sanitize_rel_for_windows(raw: &str) -> Result<String> {
     if raw.contains('\0') {
-        bail!("relative path contains NUL byte");
+        bail!("相对路径包含空字符 (NUL)");
     }
     if raw.starts_with('/') || raw.starts_with('\\') {
-        bail!("relative path must not be absolute: '{}'", raw);
+        bail!("相对路径不能为绝对路径：'{}'", raw);
     }
     let normalized: Cow<'_, str> = if raw.contains('\\') {
         Cow::Owned(raw.replace('\\', "/"))
@@ -70,7 +70,7 @@ pub(super) fn sanitize_rel_for_windows(raw: &str) -> Result<String> {
     let mut out = String::with_capacity(normalized.len());
     for seg in normalized.split('/').filter(|s| !s.is_empty()) {
         if seg == "." || seg == ".." {
-            bail!("relative path contains unsafe segment '{}': '{}'", seg, raw);
+            bail!("相对路径包含不安全片段 '{}'：'{}'", seg, raw);
         }
         if !out.is_empty() {
             out.push('/');
@@ -78,7 +78,7 @@ pub(super) fn sanitize_rel_for_windows(raw: &str) -> Result<String> {
         out.push_str(&sanitize_windows_local_segment(seg));
     }
     if out.is_empty() {
-        bail!("relative path is empty");
+        bail!("相对路径不能为空");
     }
     Ok(out)
 }
@@ -88,19 +88,19 @@ pub(super) fn validate_and_split_rel<'a>(
     normalized: &'a str,
 ) -> Result<Vec<&'a str>> {
     if raw.contains('\0') {
-        bail!("relative path contains NUL byte");
+        bail!("相对路径包含空字符 (NUL)");
     }
     if raw.starts_with('/') || raw.starts_with('\\') {
-        bail!("relative path must not be absolute: '{}'", raw);
+        bail!("相对路径不能为绝对路径：'{}'", raw);
     }
     for comp in Path::new(raw).components() {
         match comp {
-            Component::Prefix(_) => bail!("relative path contains prefix component: '{}'", raw),
-            Component::RootDir => bail!("relative path contains root component: '{}'", raw),
+            Component::Prefix(_) => bail!("相对路径包含非法前缀组件：'{}'", raw),
+            Component::RootDir => bail!("相对路径包含根目录组件：'{}'", raw),
             Component::ParentDir => {
-                bail!("relative path contains parent traversal '..': '{}'", raw)
+                bail!("相对路径包含上级目录跳转 '..'：'{}'", raw)
             }
-            Component::CurDir => bail!("relative path contains current-dir '.': '{}'", raw),
+            Component::CurDir => bail!("相对路径包含当前目录组件 '.'：'{}'", raw),
             Component::Normal(_) => {}
         }
     }
@@ -108,23 +108,19 @@ pub(super) fn validate_and_split_rel<'a>(
     let mut segments: Vec<&'a str> = Vec::new();
     for seg in normalized.split('/').filter(|s| !s.is_empty()) {
         if seg == "." || seg == ".." {
-            bail!("relative path contains unsafe segment '{}': '{}'", seg, raw);
+            bail!("相对路径包含不安全片段 '{}'：'{}'", seg, raw);
         }
         for comp in Path::new(seg).components() {
             match comp {
                 Component::Normal(_) => {}
-                _ => bail!(
-                    "relative path contains invalid component '{}': '{}'",
-                    seg,
-                    raw
-                ),
+                _ => bail!("相对路径包含无效组件 '{}'：'{}'", seg, raw),
             }
         }
         segments.push(seg);
     }
 
     if segments.is_empty() {
-        bail!("relative path is empty");
+        bail!("相对路径不能为空");
     }
     Ok(segments)
 }

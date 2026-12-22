@@ -3,7 +3,7 @@ import { render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import axe from 'axe-core';
 import { describe, expect, it } from 'vitest';
-import type { StrmDefaultsConfig } from '../../types';
+import type { StrmDefaultsConfig } from '../../types/config';
 import { DEFAULT_STRM_DEFS } from './systemSettingsTypes';
 import { SyncDefaultsSection } from './SyncDefaultsSection';
 

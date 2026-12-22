@@ -1,14 +1,15 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
+import type { ActiveJob } from '../../types/common';
 import type {
-  ActiveJob,
   DriveDedupeOptions,
   DriveDedupeReport,
   DriveDuplicatesSummary,
-} from '../../types';
+} from '../../types/drives';
 import { isAbortError } from '../../api/client';
 import { drivesApi } from '../../api/drives';
-import type { AppDomainKey } from '../../hooks/useAppDomains';
-import { useConfirm } from '../ui/ConfirmDialog';
+import { refreshDrivesDomain, triggerJobPoll } from '../../stores/appDomainsStore';
+import { notify } from '../../stores/toastStore';
+import { useConfirm } from '../ui/confirmContext';
 import { DEFAULT_DEDUPE_OPTS } from './driveHelpers';
 import { getErrorMessage } from '../../utils/error';
 
@@ -18,18 +19,12 @@ export function useDriveDedupe({
   presetDupDriveId,
   onClearPresetDupDriveId,
   onSwitchToDuplicatesTab,
-  onRefreshAll,
-  triggerJobPoll,
-  notify,
 }: {
   initialDriveId: string;
   activeJobs: ActiveJob[];
   presetDupDriveId?: string;
   onClearPresetDupDriveId?: () => void;
   onSwitchToDuplicatesTab: () => void;
-  onRefreshAll: (extraDomains?: AppDomainKey[]) => Promise<void>;
-  triggerJobPoll: () => void;
-  notify: (type: 'success' | 'error' | 'info', msg: string) => void;
 }) {
   const confirmDialog = useConfirm();
   const [dupDriveId, setDupDriveId] = useState<string>(initialDriveId);
@@ -92,7 +87,7 @@ export function useDriveDedupe({
     }
     prevDedupeTargetsRef.current = curr;
     if (finished.length > 0) {
-      void onRefreshAll();
+      void refreshDrivesDomain();
       if (dupDriveId && finished.includes(dupDriveId)) {
         void loadDuplicates(dupDriveId);
       }

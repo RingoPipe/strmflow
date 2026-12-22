@@ -2,7 +2,7 @@ import { fireEvent, render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import axe from 'axe-core';
 import { describe, expect, it, vi } from 'vitest';
-import type { DashboardMediaResp, MediaActivityRecord } from '../../types';
+import type { DashboardMediaResp, MediaActivityRecord } from '../../types/dashboard';
 import { MediaActivitySection } from './MediaActivitySection';
 
 function makeRecord(overrides: Partial<MediaActivityRecord> = {}): MediaActivityRecord {

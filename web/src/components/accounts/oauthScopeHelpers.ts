@@ -1,4 +1,5 @@
-import type { GoogleAccount, OAuthAppDraft } from '../../types';
+import type { GoogleAccount } from '../../types/accounts';
+import type { OAuthAppDraft } from '../../types/config';
 
 export type DriveScopeChoice = 'readonly' | 'readwrite' | 'none';
 

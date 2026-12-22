@@ -1,4 +1,4 @@
-import type { FmRenameTemplateToken } from '../../../types';
+import type { FmRenameTemplateToken } from '../../../types/filemanager';
 
 export interface EdgeDiffParts {
   prefix: string;

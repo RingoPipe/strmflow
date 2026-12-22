@@ -1,4 +1,4 @@
-import type { WorkflowEdge, WorkflowNode } from '../../../types';
+import type { WorkflowEdge, WorkflowNode } from '../../../types/workflows';
 import { isTriggerNode } from '../canvas/nodeCatalog';
 
 interface CronPreset {

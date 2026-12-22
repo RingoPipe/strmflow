@@ -1,6 +1,6 @@
 import { renderHook } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
-import type { FmEntry } from '../../../types';
+import type { FmEntry } from '../../../types/filemanager';
 import { makeFmEntry } from '../../../test/fixtures';
 import type { ContextMenuState } from '../fileManagerTypes';
 import { useFilePaneKeyboard } from './useFilePaneKeyboard';

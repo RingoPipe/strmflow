@@ -1,8 +1,8 @@
 import { Loader2 } from 'lucide-react';
-import type { ActiveJob } from '../../../types';
+import type { ActiveJob } from '../../../types/common';
 import { ProgressBar } from '../../ui/ProgressBar';
 import { tableTdCls } from '../../ui/styles';
-import { DriveJobClock } from '../driveHelpers';
+import { DriveJobClock } from '../DriveJobClock';
 import type { DriveJobProgress, PendingDriveJob } from './driveListTypes';
 
 export function DriveSyncProgressContent({

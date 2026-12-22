@@ -1,5 +1,5 @@
 import { Trash2 } from 'lucide-react';
-import type { EmbyServerConfig } from '../../types';
+import type { EmbyServerConfig } from '../../types/config';
 import { useIsMobile } from '../../hooks/useMediaQuery';
 import { MetaTag } from '../ui/PrecisionPrimitives';
 import { Panel } from '../ui/Layout';

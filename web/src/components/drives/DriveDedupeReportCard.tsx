@@ -1,4 +1,4 @@
-import type { DriveDedupeReport } from '../../types';
+import type { DriveDedupeReport } from '../../types/drives';
 import { AlertBanner } from '../ui/AlertBanner';
 import { ScrollableRegion } from '../ui/ScrollableRegion';
 import { ScrollableTable } from '../ui/ScrollableTable';

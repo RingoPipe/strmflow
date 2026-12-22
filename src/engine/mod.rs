@@ -1,5 +1,4 @@
 mod dedupe;
-mod dedupe_exec;
 mod emby_delete;
 mod full_sync;
 mod full_sync_exec;
@@ -233,6 +232,7 @@ impl SyncCoordinator {
 
     #[cfg(any(test, debug_assertions))]
     pub fn with_updater(mut self, updater: crate::updater::UpdateManager) -> Self {
+        updater.set_shutdown_rx(self.shutdown_rx.clone());
         self.updater = Arc::new(updater);
         self
     }
@@ -287,6 +287,7 @@ impl SyncCoordinator {
     pub fn with_shutdown_rx(mut self, shutdown_rx: tokio::sync::watch::Receiver<bool>) -> Self {
         self._default_shutdown_tx = None;
         self.dispatcher.set_shutdown_rx(shutdown_rx.clone());
+        self.updater.set_shutdown_rx(shutdown_rx.clone());
         self.shutdown_rx = shutdown_rx;
         self
     }

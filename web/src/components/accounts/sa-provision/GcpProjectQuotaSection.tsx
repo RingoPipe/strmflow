@@ -1,5 +1,5 @@
 import { AlertTriangle, Check, Loader2, RefreshCw } from 'lucide-react';
-import type { AccountPool } from '../../../types';
+import type { AccountPool } from '../../../types/accounts';
 import { AlertBanner } from '../../ui/AlertBanner';
 import { FieldInput, FieldSelect, FormRow, Switch } from '../../ui/FormControls';
 import { ToggleButton, ToggleButtonGroup } from '../../ui/ToggleButtonGroup';

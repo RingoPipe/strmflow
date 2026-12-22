@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import type { WorkflowEdge, WorkflowNode } from '../types';
+import type { WorkflowEdge, WorkflowNode } from '../types/workflows';
 import {
   NODE_H,
   NODE_W,

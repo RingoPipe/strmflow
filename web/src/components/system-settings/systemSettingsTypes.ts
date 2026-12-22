@@ -1,15 +1,7 @@
-import type { AppConfig, StrmDefaultsConfig, UpdateConfig } from '../../types';
+import type { StrmDefaultsConfig, UpdateConfig } from '../../types/config';
 
 export type SettingsSection =
   'auth' | 'network' | 'webhook' | 'defaults' | 'logging' | 'update' | 'backup';
-
-export type SettingsNotifyFn = (type: 'success' | 'error' | 'info', msg: string) => void;
-
-export interface SystemSettingsPanelProps {
-  config: AppConfig;
-  onSaveConfig: (next: AppConfig, opts?: { restore?: boolean }) => Promise<void>;
-  notify: SettingsNotifyFn;
-}
 
 export interface SettingsSectionItem {
   key: SettingsSection;

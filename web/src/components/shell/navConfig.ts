@@ -13,7 +13,7 @@ import {
   Tv,
   Workflow,
 } from 'lucide-react';
-import type { ModuleTabKey } from '../../types';
+import type { ModuleTabKey } from '../../types/common';
 
 export const MODULE_TAB_LABELS: Record<ModuleTabKey, string> = {
   dashboard: '仪表盘',

@@ -3,7 +3,8 @@ import { render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { describe, expect, it, vi } from 'vitest';
 import { makeAccount, makeDrive, makePool } from '../../../test/fixtures';
-import type { ActiveJob, SaCleanupReport } from '../../../types';
+import type { SaCleanupReport } from '../../../types/accounts';
+import type { ActiveJob } from '../../../types/common';
 import { PoolCleanupView } from './PoolCleanupView';
 import type { SaCleanupController } from './useSaCleanupState';
 

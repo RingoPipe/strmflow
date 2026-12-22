@@ -1,7 +1,7 @@
 import React from 'react';
 import { act, render, renderHook } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
-import type { WorkflowNode } from '../../../types';
+import type { WorkflowNode } from '../../../types/workflows';
 import { useCanvasViewport } from './useCanvasViewport';
 
 function makeNodes(): WorkflowNode[] {

@@ -1,15 +1,15 @@
 import { useMemo, useReducer, useState } from 'react';
 import type {
   CloudLinkType,
-  FmEntry,
-  FmSyncSelectedResp,
   MetaConflictPolicy,
   MetaDownloadSource,
   StrmMode,
-  SyncTask,
-} from '../../../types';
+} from '../../../types/config';
+import type { FmEntry, FmSyncSelectedResp } from '../../../types/filemanager';
+import type { SyncTask } from '../../../types/tasks';
 import { fileManagerApi } from '../../../api/filemanager';
 import { serializeNormalized } from '../../../hooks/useConfigDraft';
+import { notify } from '../../../stores/toastStore';
 import { getErrorMessage } from '../../../utils/error';
 
 export type SyncPresetKey = 'task' | 'standard' | 'strm_only' | 'force_overwrite';
@@ -197,14 +197,12 @@ export function useSyncCloudModal({
   tasks,
   defaultOutputDir,
   onDone,
-  notify,
 }: {
   driveId: string;
   selectedItems: FmEntry[];
   tasks: SyncTask[];
   defaultOutputDir?: string;
   onDone?: () => void;
-  notify: (type: 'success' | 'error' | 'info', text: string) => void;
 }) {
   const driveTasks = useMemo(() => tasks.filter((t) => t.drive_id === driveId), [tasks, driveId]);
   const initialTask = driveTasks[0] || null;

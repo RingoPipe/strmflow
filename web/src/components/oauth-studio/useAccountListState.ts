@@ -1,5 +1,5 @@
 import { useCallback, useMemo, useState } from 'react';
-import type { AccountPool, GoogleAccount } from '../../types';
+import type { AccountPool, GoogleAccount } from '../../types/accounts';
 import {
   filterOAuthAccounts,
   filterServiceAccounts,

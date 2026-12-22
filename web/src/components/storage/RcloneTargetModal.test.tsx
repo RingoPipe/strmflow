@@ -4,7 +4,7 @@ import userEvent from '@testing-library/user-event';
 import axe from 'axe-core';
 import { describe, expect, it, vi } from 'vitest';
 import type { ConfigArrayModalState } from '../../hooks/useConfigArrayModal';
-import type { RcloneTarget } from '../../types';
+import type { RcloneTarget } from '../../types/config';
 import { RcloneTargetModal } from './RcloneTargetModal';
 
 function makeRclone(overrides: Partial<RcloneTarget> = {}): RcloneTarget {

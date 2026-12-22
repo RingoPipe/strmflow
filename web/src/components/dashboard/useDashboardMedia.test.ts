@@ -1,7 +1,7 @@
 import { act, renderHook, waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { authApi } from '../../api/auth';
-import type { DashboardMediaResp } from '../../types';
+import type { DashboardMediaResp } from '../../types/dashboard';
 import { resetDashboardMediaCache, useDashboardMedia } from './useDashboardMedia';
 
 const SNAPSHOT_1: DashboardMediaResp = {

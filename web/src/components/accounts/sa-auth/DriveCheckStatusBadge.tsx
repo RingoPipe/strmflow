@@ -1,5 +1,5 @@
 import { Check, X } from 'lucide-react';
-import type { DriveAdminCheckItem } from '../../../types';
+import type { DriveAdminCheckItem } from '../../../types/accounts';
 import { getDriveCheckBadgeTone } from './saAuthHelpers';
 
 const TONE_CLASS_MAP = {

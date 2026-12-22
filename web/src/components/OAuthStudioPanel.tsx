@@ -1,5 +1,6 @@
 import { useId, useMemo, useState } from 'react';
-import type { GoogleAccount, OAuthAppDraft } from '../types';
+import type { GoogleAccount } from '../types/accounts';
+import type { OAuthAppDraft } from '../types/config';
 import { Plus, ShieldOff } from 'lucide-react';
 import { PageHeader } from './ui/PageHeader';
 import { Skeleton } from './ui/Status';
@@ -9,6 +10,12 @@ import type { DiscoveredDrivesData } from './accounts/modals/DiscoveredDrivesMod
 import type { AddOAuthSessionState } from './accounts/modals/add-account/types';
 import type { EditReauthSessionState } from './accounts/modals/edit-account/editAccountTypes';
 import { useActiveJobs } from '../stores/activeJobsStore';
+import {
+  refreshAccountsDomain,
+  useAccountsDomain,
+  useAppConfig,
+  useDrives,
+} from '../stores/appDomainsStore';
 import { useSubPageTitle } from '../stores/pageTitleStore';
 import { AccountsListTab } from './oauth-studio/AccountsListTab';
 import { OAuthStudioModals } from './oauth-studio/OAuthStudioModals';
@@ -40,19 +47,10 @@ function TabLoadingFallback() {
   );
 }
 
-export function OAuthStudioPanel({
-  config,
-  accounts,
-  pools,
-  accountHealth,
-  accountDriveRoles = [],
-  drives,
-  activeJobs: activeJobsProp,
-  onTriggerJobPoll,
-  onRefreshConfig,
-  onRefreshAll,
-  notify,
-}: OAuthStudioPanelProps) {
+export function OAuthStudioPanel({ activeJobs: activeJobsProp }: OAuthStudioPanelProps = {}) {
+  const config = useAppConfig();
+  const drives = useDrives();
+  const { accounts, pools, accountHealth, accountDriveRoles } = useAccountsDomain();
   const storeActiveJobs = useActiveJobs();
   const activeJobs = activeJobsProp ?? storeActiveJobs;
   const [sectionTab, setSectionTab] = useState<OAuthStudioSectionTab>('accounts');
@@ -88,6 +86,8 @@ export function OAuthStudioPanel({
     import_sa: '批量导入 SA',
   };
   useSubPageTitle(sectionTabLabels[sectionTab]);
+
+  if (!config) return null;
 
   return (
     <div className="space-y-5 min-w-0 w-full max-w-full">
@@ -155,9 +155,6 @@ export function OAuthStudioPanel({
                 driveRoles={accountDriveRoles}
                 drives={drives}
                 activeJobs={activeJobs}
-                onTriggerJobPoll={onTriggerJobPoll}
-                onRefreshAll={onRefreshAll}
-                notify={notify}
               />
             )}
           />
@@ -181,8 +178,6 @@ export function OAuthStudioPanel({
                   setAddInitialScopeMode(scopeMode);
                   setShowAddModal(true);
                 }}
-                onRefreshAll={onRefreshAll}
-                notify={notify}
               />
             )}
           />
@@ -198,10 +193,9 @@ export function OAuthStudioPanel({
               <ServiceAccountImportTab
                 pools={pools}
                 onImported={async () => {
-                  await onRefreshAll();
+                  await refreshAccountsDomain();
                   setSectionTab('pools');
                 }}
-                notify={notify}
               />
             )}
           />
@@ -223,8 +217,6 @@ export function OAuthStudioPanel({
             onEditAccount={handleOpenEditAccount}
             onOpenDirectCleanup={setDirectCleanupSas}
             onDiscoveredDrives={setDiscovered}
-            onRefreshAll={onRefreshAll}
-            notify={notify}
           />
         )}
       </TabPanel>
@@ -249,7 +241,6 @@ export function OAuthStudioPanel({
           directCleanupSas,
         }}
         actions={{
-          onTriggerJobPoll,
           onCloseDiscovered: () => setDiscovered(null),
           onCloseEdit: () => setEditingAccountId(null),
           onCloseAdd: () => setShowAddModal(false),
@@ -261,11 +252,8 @@ export function OAuthStudioPanel({
           onCloseDirectCleanup: () => setDirectCleanupSas(null),
           onDirectCleanupCompleted: async () => {
             listState.clearSaSelection();
-            await onRefreshAll();
+            await refreshAccountsDomain();
           },
-          onRefreshConfig,
-          onRefreshAll,
-          notify,
         }}
       />
     </div>

@@ -1,29 +1,17 @@
 import { Copy, Edit3, FlaskConical, FolderSearch, RefreshCw, Trash2 } from 'lucide-react';
-import type { SyncTask, SyncTriggerMode } from '../../../types';
+import type { SyncTask } from '../../../types/tasks';
 import { tasksApi } from '../../../api/tasks';
+import { refreshTasksDomain } from '../../../stores/appDomainsStore';
+import { notify } from '../../../stores/toastStore';
 import { runMutation } from '../../../utils/runMutation';
 import { hasLocalMountTarget } from '../../../utils/taskHelpers';
 import { RowActionMenu, type RowActionItem } from '../../ui/PrecisionPrimitives';
 import { btnGhostCls, stickyActionTdCls } from '../../ui/styles';
-import { useConfirm } from '../../ui/ConfirmDialog';
+import { useConfirm } from '../../ui/confirmContext';
+import { useTasksListContext } from './tasksListContext';
 
-export function TaskActionButtons({
-  task,
-  isTaskBusy,
-  onRunTask,
-  onEditTask,
-  onCloneTask,
-  onRefreshAll,
-  notify,
-}: {
-  task: SyncTask;
-  isTaskBusy: boolean;
-  onRunTask: (task: SyncTask, mode: SyncTriggerMode, dryRun: boolean) => void;
-  onEditTask: (task: SyncTask) => void;
-  onCloneTask: (task: SyncTask) => void;
-  onRefreshAll: () => Promise<void>;
-  notify: (type: 'success' | 'error' | 'info', msg: string) => void;
-}) {
+export function TaskActionButtons({ task, isTaskBusy }: { task: SyncTask; isTaskBusy: boolean }) {
+  const { onRunTask, onEditTask, onCloneTask } = useTasksListContext();
   const confirmDialog = useConfirm();
   const hasLocalMount = hasLocalMountTarget(task);
 
@@ -39,7 +27,7 @@ export function TaskActionButtons({
     }
     await runMutation(async () => {
       await tasksApi.deleteTask(task.id);
-      await onRefreshAll();
+      await refreshTasksDomain();
     }, notify);
   };
 
@@ -144,15 +132,7 @@ export function TaskActionButtons({
   );
 }
 
-export function TaskActionsCell(props: {
-  task: SyncTask;
-  isTaskBusy: boolean;
-  onRunTask: (task: SyncTask, mode: SyncTriggerMode, dryRun: boolean) => void;
-  onEditTask: (task: SyncTask) => void;
-  onCloneTask: (task: SyncTask) => void;
-  onRefreshAll: () => Promise<void>;
-  notify: (type: 'success' | 'error' | 'info', msg: string) => void;
-}) {
+export function TaskActionsCell(props: { task: SyncTask; isTaskBusy: boolean }) {
   return (
     <td className={`${stickyActionTdCls} border-b-0`}>
       <TaskActionButtons {...props} />

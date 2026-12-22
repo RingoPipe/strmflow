@@ -1,5 +1,5 @@
 import { AlertTriangle, Check } from 'lucide-react';
-import type { DriveRecord } from '../../../types';
+import type { DriveRecord } from '../../../types/drives';
 import { FilterSelect } from '../../ui/FormControls';
 import { MetaTag } from '../../ui/PrecisionPrimitives';
 import type { RoleBreakdown } from './poolListHelpers';

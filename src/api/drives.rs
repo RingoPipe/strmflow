@@ -337,6 +337,7 @@ pub(super) async fn stop_cleared_watch_targets(
         };
         if let Err(err) = coord
             .gdrive
+            .drive()
             .stop_watch_channel_interactive(
                 acc,
                 &target.watch.channel_id,
@@ -512,6 +513,7 @@ async fn register_drive_watch(
     let reg = st
         .coord
         .gdrive
+        .drive()
         .register_watch_channel_interactive(
             &acc,
             &drive.drive_id,
@@ -549,6 +551,7 @@ async fn register_drive_watch(
                 if let Err(stop_err) = st
                     .coord
                     .gdrive
+                    .drive()
                     .stop_watch_channel_interactive(&acc, &reg.channel_id, &reg.resource_id)
                     .await
                 {
@@ -570,6 +573,7 @@ async fn register_drive_watch(
                 if let Err(stop_err) = st
                     .coord
                     .gdrive
+                    .drive()
                     .stop_watch_channel_interactive(&acc, &reg.channel_id, &reg.resource_id)
                     .await
                 {
@@ -593,6 +597,7 @@ async fn register_drive_watch(
         if let Err(stop_err) = st
             .coord
             .gdrive
+            .drive()
             .stop_watch_channel_interactive(&acc, &old_channel_id, &old_resource_id)
             .await
         {
@@ -652,6 +657,7 @@ async fn stop_drive_watch(
             if let Err(stop_err) = st
                 .coord
                 .gdrive
+                .drive()
                 .stop_watch_channel_interactive(&acc, &cleared.channel_id, &cleared.resource_id)
                 .await
             {

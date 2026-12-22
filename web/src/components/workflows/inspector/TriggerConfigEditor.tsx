@@ -1,5 +1,7 @@
 import { Copy, RefreshCw } from 'lucide-react';
-import type { DriveRecord, SyncTask, WorkflowNode } from '../../../types';
+import type { DriveRecord } from '../../../types/drives';
+import type { SyncTask } from '../../../types/tasks';
+import type { WorkflowNode } from '../../../types/workflows';
 import { FieldInput, FieldSelect, FormField } from '../../ui/FormControls';
 import { IconButton } from '../../ui/IconButton';
 import { btnGhostCls, inputCls, selectCls } from '../../ui/styles';

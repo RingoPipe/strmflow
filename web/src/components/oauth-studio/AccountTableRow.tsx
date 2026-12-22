@@ -7,8 +7,9 @@ import {
   ShieldOff,
   Trash2,
 } from 'lucide-react';
-import type { AccountHealthSnapshot, DriveRecord, GoogleAccount } from '../../types';
-import { HealthBadge } from '../account-pool/poolScalePresets';
+import type { AccountHealthSnapshot, GoogleAccount } from '../../types/accounts';
+import type { DriveRecord } from '../../types/drives';
+import { HealthBadge } from '../account-pool/HealthBadge';
 import { Checkbox } from '../ui/FormControls';
 import { CopyButton } from '../ui/CopyButton';
 import { IconButton } from '../ui/IconButton';

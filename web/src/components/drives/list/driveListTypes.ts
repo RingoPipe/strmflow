@@ -1,4 +1,5 @@
-import type { ActiveJob, DriveRecord } from '../../../types';
+import type { ActiveJob } from '../../../types/common';
+import type { DriveRecord } from '../../../types/drives';
 
 export interface PendingDriveJob {
   label: string;

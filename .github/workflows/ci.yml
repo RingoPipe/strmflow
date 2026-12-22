@@ -24,10 +24,59 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' || github.ref == 'refs/heads/dev' }}
 
 jobs:
+  detect-changes:
+    name: Detect Rust Changes
+    if: github.event_name == 'pull_request' && github.base_ref != 'main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      windows_mode: ${{ steps.filter.outputs.windows_mode }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Check Rust and CI workflow path changes
+        id: filter
+        shell: bash
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          CHANGED="$(
+            git diff --name-only "${BASE_SHA}...${HEAD_SHA}" -- \
+              src \
+              tests \
+              Cargo.toml \
+              Cargo.lock \
+              build.rs \
+              clippy.toml \
+              rust-toolchain.toml \
+              .cargo \
+              vendor \
+              .github/workflows/ci.yml \
+              .github/workflows/ci-checks.yml
+          )"
+          if [ -n "$CHANGED" ]; then
+            echo "Rust/CI paths changed; enabling Windows clippy check:"
+            printf '%s\n' "$CHANGED"
+            echo "windows_mode=clippy" >> "$GITHUB_OUTPUT"
+          else
+            echo "No Rust/CI paths changed; skipping Windows check."
+            echo "windows_mode=none" >> "$GITHUB_OUTPUT"
+          fi
+
   ci-checks:
     name: CI Checks
+    needs: detect-changes
+    if: >-
+      always() &&
+      !cancelled() &&
+      (needs.detect-changes.result == 'success' || needs.detect-changes.result == 'skipped')
     uses: ./.github/workflows/ci-checks.yml
     with:
-      run_windows: ${{ (github.event_name == 'pull_request' && github.base_ref == 'main') || github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch' }}
+      windows_mode: ${{ (github.event_name == 'pull_request' && github.base_ref != 'main') && needs.detect-changes.outputs.windows_mode || 'full' }}
       upload_web_dist: false
       run_coverage: ${{ github.event_name == 'pull_request' || github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch' }}

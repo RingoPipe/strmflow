@@ -1,6 +1,6 @@
 import { memo, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { ChevronDown, ChevronRight } from 'lucide-react';
-import type { CircuitBreakerMeta, PendingApprovalBatch } from '../../types';
+import type { CircuitBreakerMeta } from '../../types/tasks';
 import { tasksApi } from '../../api/tasks';
 import { getErrorMessage } from '../../utils/error';
 import {
@@ -9,6 +9,7 @@ import {
   trackStartedJob,
   useActiveJobsState,
 } from '../../stores/activeJobsStore';
+import { refreshApprovalsDomain, triggerJobPoll, useApprovals } from '../../stores/appDomainsStore';
 import { notify } from '../../stores/toastStore';
 import { DisclosureButton } from '../ui/DisclosureButton';
 import { Modal } from '../ui/Modal';
@@ -16,10 +17,7 @@ import { btnDangerCls, btnPrimaryCls, btnSecondaryCls, inputCls } from '../ui/st
 
 interface DeleteApprovalsModalProps {
   open: boolean;
-  approvals: PendingApprovalBatch[];
   onClose: () => void;
-  onRefreshApprovals: () => Promise<void>;
-  onTriggerJobPoll?: () => void;
 }
 
 function formatByteSize(bytes: number): string {
@@ -205,11 +203,9 @@ function PendingDeletePathsDisclosure({
 
 export const DeleteApprovalsModal = memo(function DeleteApprovalsModal({
   open,
-  approvals,
   onClose,
-  onRefreshApprovals,
-  onTriggerJobPoll,
 }: DeleteApprovalsModalProps) {
+  const approvals = useApprovals();
   const [approvalBusyId, setApprovalBusyId] = useState('');
   const [runningJobByBatch, setRunningJobByBatch] = useState<Record<string, string>>({});
   const [selectedByBatch, setSelectedByBatch] = useState<Record<string, Record<string, boolean>>>(
@@ -339,14 +335,14 @@ export const DeleteApprovalsModal = memo(function DeleteApprovalsModal({
                     }
                     notify('info', `已忽略全部 ${approvals.length} 条待办批次`);
                     onClose();
-                    await onRefreshApprovals();
+                    await refreshApprovalsDomain();
                   } catch (e: unknown) {
                     if (!isActiveSession(sessionEpoch)) {
                       return;
                     }
                     notify('error', getErrorMessage(e));
                     if (rejectedCount > 0) {
-                      await onRefreshApprovals();
+                      await refreshApprovalsDomain();
                     }
                   } finally {
                     if (mountedRef.current) {
@@ -445,7 +441,7 @@ export const DeleteApprovalsModal = memo(function DeleteApprovalsModal({
                               rep.message ||
                                 `已提交后台流式拉取 ${selectedKeys.length} 个超大元数据，可在顶部任务栏查看实时进度`
                             );
-                            onTriggerJobPoll?.();
+                            triggerJobPoll();
                           } catch (e: unknown) {
                             if (!isActiveSession(sessionEpoch)) {
                               return;
@@ -477,7 +473,7 @@ export const DeleteApprovalsModal = memo(function DeleteApprovalsModal({
                               return;
                             }
                             notify('info', '已全部忽略（后续不再对这些文件重复提醒）');
-                            await onRefreshApprovals();
+                            await refreshApprovalsDomain();
                           } catch (e: unknown) {
                             if (!isActiveSession(sessionEpoch)) {
                               return;
@@ -505,7 +501,7 @@ export const DeleteApprovalsModal = memo(function DeleteApprovalsModal({
                               return;
                             }
                             notify('info', `已忽略并关闭任务「${b.task_name}」的超大元数据提醒`);
-                            await onRefreshApprovals();
+                            await refreshApprovalsDomain();
                           } catch (e: unknown) {
                             if (!isActiveSession(sessionEpoch)) {
                               return;
@@ -662,7 +658,7 @@ export const DeleteApprovalsModal = memo(function DeleteApprovalsModal({
                               ? `已放行删除 ${rep.strm_deleted} 个 STRM、${metaDeleted} 个元数据`
                               : `已放行删除 ${rep.strm_deleted} 个 STRM`
                           );
-                          await onRefreshApprovals();
+                          await refreshApprovalsDomain();
                         } catch (e: unknown) {
                           if (!isActiveSession(sessionEpoch)) {
                             return;
@@ -694,7 +690,7 @@ export const DeleteApprovalsModal = memo(function DeleteApprovalsModal({
                             return;
                           }
                           notify('info', '已忽略该批次');
-                          await onRefreshApprovals();
+                          await refreshApprovalsDomain();
                         } catch (e: unknown) {
                           if (!isActiveSession(sessionEpoch)) {
                             return;

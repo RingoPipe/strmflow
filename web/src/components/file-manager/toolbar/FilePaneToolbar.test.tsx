@@ -2,9 +2,10 @@ import { fireEvent, render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import axe from 'axe-core';
 import { describe, expect, it, vi } from 'vitest';
-import type { FmListResp, FmStorageMedium } from '../../../types';
+import type { FmListResp, FmStorageMedium } from '../../../types/filemanager';
 import { makeFmEntry, makeMedium } from '../../../test/fixtures';
 import { FilePaneToolbar } from '../FilePaneToolbar';
+import { FilePaneProvider } from '../context/FilePaneProvider';
 import type { FilePaneController } from '../hooks/useFilePaneState';
 
 function makeListing(overrides: Partial<FmListResp> = {}): FmListResp {
@@ -117,7 +118,11 @@ describe('FilePaneToolbar', () => {
       const user = userEvent.setup();
       const ctrl = createMockController();
 
-      render(<FilePaneToolbar ctrl={ctrl} />);
+      render(
+        <FilePaneProvider ctrl={ctrl}>
+          <FilePaneToolbar />
+        </FilePaneProvider>
+      );
 
       expect(screen.getByText('左窗格')).toBeInTheDocument();
       const select = screen.getByLabelText('选择网盘或目录') as HTMLSelectElement;
@@ -142,7 +147,11 @@ describe('FilePaneToolbar', () => {
       });
       const ctrl = createMockController({ activeMedium: removableMedium });
 
-      render(<FilePaneToolbar ctrl={ctrl} />);
+      render(
+        <FilePaneProvider ctrl={ctrl}>
+          <FilePaneToolbar />
+        </FilePaneProvider>
+      );
 
       const removeBtn = screen.getByRole('button', { name: '移除该自定义快捷目录' });
       await user.click(removeBtn);
@@ -178,7 +187,11 @@ describe('FilePaneToolbar', () => {
         }),
       });
 
-      render(<FilePaneToolbar ctrl={ctrl} />);
+      render(
+        <FilePaneProvider ctrl={ctrl}>
+          <FilePaneToolbar />
+        </FilePaneProvider>
+      );
 
       expect(screen.getByText('只读')).toBeInTheDocument();
       expect(screen.getByText('实时 API')).toBeInTheDocument();
@@ -201,8 +214,12 @@ describe('FilePaneToolbar', () => {
 
       const { container, rerender } = render(
         <div>
-          <FilePaneToolbar ctrl={leftCtrl} />
-          <FilePaneToolbar ctrl={rightCtrl} />
+          <FilePaneProvider ctrl={leftCtrl}>
+            <FilePaneToolbar />
+          </FilePaneProvider>
+          <FilePaneProvider ctrl={rightCtrl}>
+            <FilePaneToolbar />
+          </FilePaneProvider>
         </div>
       );
 
@@ -234,7 +251,11 @@ describe('FilePaneToolbar', () => {
       expect(dualResults.violations).toEqual([]);
 
       const singleCtrl = createMockController({ paneLabel: undefined });
-      rerender(<FilePaneToolbar ctrl={singleCtrl} />);
+      rerender(
+        <FilePaneProvider ctrl={singleCtrl}>
+          <FilePaneToolbar />
+        </FilePaneProvider>
+      );
       expect(screen.getByRole('navigation', { name: '目录路径' })).toBeInTheDocument();
     });
 
@@ -242,7 +263,11 @@ describe('FilePaneToolbar', () => {
       const user = userEvent.setup();
       const ctrl = createMockController();
 
-      render(<FilePaneToolbar ctrl={ctrl} />);
+      render(
+        <FilePaneProvider ctrl={ctrl}>
+          <FilePaneToolbar />
+        </FilePaneProvider>
+      );
 
       await user.click(screen.getByRole('button', { name: '返回上一级' }));
       expect(ctrl.handleGoParent).toHaveBeenCalledTimes(1);
@@ -264,7 +289,11 @@ describe('FilePaneToolbar', () => {
         }),
       });
 
-      render(<FilePaneToolbar ctrl={ctrl} />);
+      render(
+        <FilePaneProvider ctrl={ctrl}>
+          <FilePaneToolbar />
+        </FilePaneProvider>
+      );
       expect(screen.getByRole('button', { name: '返回上一级' })).toBeDisabled();
     });
 
@@ -278,7 +307,11 @@ describe('FilePaneToolbar', () => {
         },
       });
 
-      render(<FilePaneToolbar ctrl={ctrl} />);
+      render(
+        <FilePaneProvider ctrl={ctrl}>
+          <FilePaneToolbar />
+        </FilePaneProvider>
+      );
       const rootCrumb = screen.getByRole('button', { name: '本地 STRM' });
       expect(rootCrumb.className).toContain('ring-2 ring-emerald-500/50');
 
@@ -308,7 +341,11 @@ describe('FilePaneToolbar', () => {
         pathDraft: '/data/strm/Movies',
       });
 
-      const { rerender } = render(<FilePaneToolbar ctrl={ctrl} />);
+      const { rerender } = render(
+        <FilePaneProvider ctrl={ctrl}>
+          <FilePaneToolbar />
+        </FilePaneProvider>
+      );
 
       await user.click(screen.getByRole('button', { name: '跳转路径' }));
       expect(ctrl.setPathDraft).toHaveBeenCalledWith('/data/strm/Movies');
@@ -318,7 +355,11 @@ describe('FilePaneToolbar', () => {
         editingPath: true,
         pathDraft: '  /data/strm/Series  ',
       });
-      rerender(<FilePaneToolbar ctrl={editingCtrl} />);
+      rerender(
+        <FilePaneProvider ctrl={editingCtrl}>
+          <FilePaneToolbar />
+        </FilePaneProvider>
+      );
 
       const pathInput = screen.getByLabelText('输入目录路径');
       fireEvent.submit(pathInput.closest('form')!);
@@ -329,7 +370,11 @@ describe('FilePaneToolbar', () => {
 
       // GDrive hides manual path jump button
       const gdCtrl = createMockController({ isGdrive: true });
-      rerender(<FilePaneToolbar ctrl={gdCtrl} />);
+      rerender(
+        <FilePaneProvider ctrl={gdCtrl}>
+          <FilePaneToolbar />
+        </FilePaneProvider>
+      );
       expect(screen.queryByRole('button', { name: '跳转路径' })).not.toBeInTheDocument();
     });
   });
@@ -339,7 +384,11 @@ describe('FilePaneToolbar', () => {
       const user = userEvent.setup();
       const ctrl = createMockController({ searchMode: 'local', searchInput: '' });
 
-      const { rerender } = render(<FilePaneToolbar ctrl={ctrl} />);
+      const { rerender } = render(
+        <FilePaneProvider ctrl={ctrl}>
+          <FilePaneToolbar />
+        </FilePaneProvider>
+      );
 
       expect(screen.getByLabelText('过滤当前目录')).toBeInTheDocument();
       expect(screen.queryByRole('button', { name: '搜索' })).not.toBeInTheDocument();
@@ -365,7 +414,11 @@ describe('FilePaneToolbar', () => {
         searchMode: 'global',
         searchInput: 'Inception',
       });
-      rerender(<FilePaneToolbar ctrl={globalCtrl} />);
+      rerender(
+        <FilePaneProvider ctrl={globalCtrl}>
+          <FilePaneToolbar />
+        </FilePaneProvider>
+      );
 
       expect(screen.getByRole('button', { name: '当前筛选' })).toHaveAttribute(
         'aria-pressed',
@@ -387,7 +440,11 @@ describe('FilePaneToolbar', () => {
         searchInput: 'Inception',
         searchingGlobal: true,
       });
-      rerender(<FilePaneToolbar ctrl={searchingCtrl} />);
+      rerender(
+        <FilePaneProvider ctrl={searchingCtrl}>
+          <FilePaneToolbar />
+        </FilePaneProvider>
+      );
 
       const loadingSubmitBtn = screen.getByRole('button', { name: '正在全局搜索' });
       expect(loadingSubmitBtn).toBeDisabled();
@@ -412,7 +469,11 @@ describe('FilePaneToolbar', () => {
         error: '目录读取失败',
       });
 
-      render(<FilePaneToolbar ctrl={ctrl} />);
+      render(
+        <FilePaneProvider ctrl={ctrl}>
+          <FilePaneToolbar />
+        </FilePaneProvider>
+      );
 
       const statusBanner = screen.getByRole('status');
       expect(statusBanner).toHaveTextContent('全局搜索「Avatar」找到 1 项（仅展示前 200 项）');
@@ -432,7 +493,11 @@ describe('FilePaneToolbar', () => {
           loading: false,
           entryCounts: { total: 0, folders: 0, files: 0 },
         });
-        const { container, rerender } = render(<FilePaneToolbar ctrl={initialCtrl} />);
+        const { container, rerender } = render(
+          <FilePaneProvider ctrl={initialCtrl}>
+            <FilePaneToolbar />
+          </FilePaneProvider>
+        );
 
         const liveRegion = screen.getByRole('status');
         expect(liveRegion).toHaveAttribute('aria-live', 'polite');
@@ -444,14 +509,22 @@ describe('FilePaneToolbar', () => {
           loading: true,
           entryCounts: { total: 0, folders: 0, files: 0 },
         });
-        rerender(<FilePaneToolbar ctrl={loadingCtrl} />);
+        rerender(
+          <FilePaneProvider ctrl={loadingCtrl}>
+            <FilePaneToolbar />
+          </FilePaneProvider>
+        );
         expect(liveRegion).toHaveTextContent('');
 
         const loadedCtrl = createMockController({
           loading: false,
           entryCounts: { total: 5, folders: 2, files: 3 },
         });
-        rerender(<FilePaneToolbar ctrl={loadedCtrl} />);
+        rerender(
+          <FilePaneProvider ctrl={loadedCtrl}>
+            <FilePaneToolbar />
+          </FilePaneProvider>
+        );
         await vi.advanceTimersByTimeAsync(300);
         expect(liveRegion).toHaveTextContent('');
 
@@ -463,7 +536,11 @@ describe('FilePaneToolbar', () => {
           searchInput: 'Dune',
           entryCounts: { total: 2, folders: 0, files: 2 },
         });
-        rerender(<FilePaneToolbar ctrl={filteredCtrl} />);
+        rerender(
+          <FilePaneProvider ctrl={filteredCtrl}>
+            <FilePaneToolbar />
+          </FilePaneProvider>
+        );
         await vi.advanceTimersByTimeAsync(250);
         expect(liveRegion).toHaveTextContent('当前筛选显示 2 项');
         expect(document.activeElement).toBe(filterInput);
@@ -473,7 +550,11 @@ describe('FilePaneToolbar', () => {
           searchInput: 'Nope',
           entryCounts: { total: 0, folders: 0, files: 0 },
         });
-        rerender(<FilePaneToolbar ctrl={emptyCtrl} />);
+        rerender(
+          <FilePaneProvider ctrl={emptyCtrl}>
+            <FilePaneToolbar />
+          </FilePaneProvider>
+        );
         await vi.advanceTimersByTimeAsync(250);
         expect(liveRegion).toHaveTextContent('当前目录暂无匹配项');
         expect(document.activeElement).toBe(filterInput);
@@ -494,7 +575,11 @@ describe('FilePaneToolbar', () => {
       const user = userEvent.setup();
       const ctrl = createMockController({ isGdrive: false, readOnly: false });
 
-      render(<FilePaneToolbar ctrl={ctrl} />);
+      render(
+        <FilePaneProvider ctrl={ctrl}>
+          <FilePaneToolbar />
+        </FilePaneProvider>
+      );
 
       await user.click(screen.getByRole('button', { name: /新建文件夹/ }));
       expect(ctrl.setMkdirName).toHaveBeenCalledWith('');
@@ -511,7 +596,11 @@ describe('FilePaneToolbar', () => {
       const user = userEvent.setup();
       const ctrl = createMockController({ isGdrive: true, readOnly: true });
 
-      render(<FilePaneToolbar ctrl={ctrl} />);
+      render(
+        <FilePaneProvider ctrl={ctrl}>
+          <FilePaneToolbar />
+        </FilePaneProvider>
+      );
 
       expect(screen.queryByRole('button', { name: /新建文件夹/ })).not.toBeInTheDocument();
 
@@ -529,7 +618,11 @@ describe('FilePaneToolbar', () => {
         busyAction: true,
       });
 
-      render(<FilePaneToolbar ctrl={ctrl} />);
+      render(
+        <FilePaneProvider ctrl={ctrl}>
+          <FilePaneToolbar />
+        </FilePaneProvider>
+      );
 
       expect(screen.getByRole('button', { name: /对照 STRM/ })).toBeDisabled();
       expect(screen.getByRole('button', { name: /刷 Rclone/ })).toBeDisabled();

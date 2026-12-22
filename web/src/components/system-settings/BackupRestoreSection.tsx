@@ -1,23 +1,18 @@
 import React, { useRef } from 'react';
 import { Download, Upload } from 'lucide-react';
-import type { AppConfig } from '../../types';
+import type { AppConfig } from '../../types/config';
 import { FormRow } from '../ui/FormControls';
 import { btnSecondaryCls } from '../ui/styles';
+import { notify } from '../../stores/toastStore';
 import { getErrorMessage } from '../../utils/error';
 import { buildConfigBackupFilename } from './systemSettingsHelpers';
-import type { SettingsNotifyFn } from './systemSettingsTypes';
 
 interface BackupRestoreSectionProps {
   draft: AppConfig;
   onRestoreConfig: (parsed: AppConfig) => Promise<void>;
-  notify: SettingsNotifyFn;
 }
 
-export function BackupRestoreSection({
-  draft,
-  onRestoreConfig,
-  notify,
-}: BackupRestoreSectionProps) {
+export function BackupRestoreSection({ draft, onRestoreConfig }: BackupRestoreSectionProps) {
   const fileRef = useRef<HTMLInputElement | null>(null);
 
   const handleExport = () => {

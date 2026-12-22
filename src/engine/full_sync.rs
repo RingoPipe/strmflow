@@ -14,7 +14,7 @@ use crate::job_control::JobControl;
 use crate::metadata::*;
 use crate::metadata_transfer::{
     CancelOnDrop, MetaDownloadItem, MetaDownloadOptions, MetaReadPool, MetaUploadItem,
-    MetadataTransferPipeline,
+    MetadataTransferPipeline, UploadPreloadBudget,
 };
 use crate::models::*;
 use crate::strm::*;
@@ -300,10 +300,19 @@ fn remove_stage_dir_with_retry(dir: &Path) {
     }
 }
 
+pub(super) struct StagedMetaMove {
+    orig_idx: usize,
+    staged_path: PathBuf,
+    final_dst: PathBuf,
+    rel_path: String,
+    require_existing_parent: bool,
+    event: DownstreamChangeEvent,
+}
+
 pub(super) struct StagedMetaDownloadBatch {
     stage_guard: Option<StageDirGuard>,
     orig_len: usize,
-    ready_moves: Vec<(usize, PathBuf, PathBuf, String, DownstreamChangeEvent)>,
+    ready_moves: Vec<StagedMetaMove>,
     pub(super) errors: Vec<String>,
     pub(super) was_cancelled: bool,
 }
@@ -315,16 +324,82 @@ impl StagedMetaDownloadBatch {
         }
     }
 
+    /// Drops staged moves whose target parent directory was deleted concurrently while
+    /// `strm_dir_locks` was released, and clears `require_existing_parent` on surviving moves so
+    /// subsequent local deletes in the same commit phase (such as `clean_empty_folders`) do not
+    /// prevent committing valid staged metadata.
+    pub(super) async fn prune_concurrently_deleted_parents(&mut self) -> Result<()> {
+        let needs_check = self
+            .ready_moves
+            .iter()
+            .any(|item| item.require_existing_parent);
+        if !needs_check {
+            return Ok(());
+        }
+        let checks: Vec<(bool, Option<PathBuf>)> = self
+            .ready_moves
+            .iter()
+            .map(|item| {
+                (
+                    item.require_existing_parent,
+                    item.final_dst.parent().map(Path::to_path_buf),
+                )
+            })
+            .collect();
+        let keep_flags = tokio::task::spawn_blocking(move || {
+            checks
+                .into_iter()
+                .map(|(require_existing, parent_opt)| {
+                    if !require_existing {
+                        return true;
+                    }
+                    parent_opt.is_none_or(|p| crate::path_utils::to_windows_io_path(&p).is_dir())
+                })
+                .collect::<Vec<bool>>()
+        })
+        .await
+        .map_err(|e| anyhow!("检查暂存元数据目标父目录任务异常: {}", e))?;
+
+        let mut kept = Vec::with_capacity(self.ready_moves.len());
+        for (mut item, keep) in self.ready_moves.drain(..).zip(keep_flags) {
+            if keep {
+                item.require_existing_parent = false;
+                kept.push(item);
+            } else {
+                tracing::info!(
+                    dst = %item.final_dst.display(),
+                    rel_path = %item.rel_path,
+                    "Skipped committing staged metadata because target parent directory was deleted concurrently"
+                );
+            }
+        }
+        self.ready_moves = kept;
+        Ok(())
+    }
+
     #[cfg(test)]
     pub(super) fn new_for_test(
         stage_dir: PathBuf,
         ready_moves: Vec<(usize, PathBuf, PathBuf, String, DownstreamChangeEvent)>,
     ) -> Self {
         let orig_len = ready_moves.len();
+        let moves = ready_moves
+            .into_iter()
+            .map(
+                |(orig_idx, staged_path, final_dst, rel_path, event)| StagedMetaMove {
+                    orig_idx,
+                    staged_path,
+                    final_dst,
+                    rel_path,
+                    require_existing_parent: false,
+                    event,
+                },
+            )
+            .collect();
         Self {
             stage_guard: Some(StageDirGuard::new(stage_dir)),
             orig_len,
-            ready_moves,
+            ready_moves: moves,
             errors: Vec::new(),
             was_cancelled: false,
         }
@@ -389,22 +464,50 @@ impl Drop for StageDirGuard {
     }
 }
 
-fn move_staged_file(src: &Path, dst: &Path, ctrl: Option<&JobControl>) -> Result<()> {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum StagedMoveOutcome {
+    Moved,
+    SkippedDeletedParent,
+}
+
+fn move_staged_file(
+    src: &Path,
+    dst: &Path,
+    require_existing_parent: bool,
+    ctrl: Option<&JobControl>,
+) -> Result<StagedMoveOutcome> {
     if ctrl.is_some_and(JobControl::is_cancelled) {
         bail!("任务已取消");
     }
     if let Some(parent) = dst.parent() {
-        crate::path_utils::create_dir_all_inheriting_perms(parent)?;
+        if require_existing_parent {
+            let io_parent = crate::path_utils::to_windows_io_path(parent);
+            if !io_parent.is_dir() {
+                return Ok(StagedMoveOutcome::SkippedDeletedParent);
+            }
+        } else {
+            crate::path_utils::create_dir_all_inheriting_perms(parent)?;
+        }
         crate::path_utils::sync_file_path_perms_from_parent(src, parent);
     }
     let io_src = crate::path_utils::to_windows_io_path(src);
     let io_dst = crate::path_utils::to_windows_io_path(dst);
     match std::fs::rename(io_src.as_ref(), io_dst.as_ref()) {
-        Ok(()) => Ok(()),
+        Ok(()) => Ok(StagedMoveOutcome::Moved),
         Err(_) => {
+            // Re-check before falling back to `atomic_copy_file` (which creates missing parents)
+            // so a parent directory deleted concurrently between the initial check and rename is
+            // never recreated.
+            if require_existing_parent
+                && dst
+                    .parent()
+                    .is_some_and(|p| !crate::path_utils::to_windows_io_path(p).is_dir())
+            {
+                return Ok(StagedMoveOutcome::SkippedDeletedParent);
+            }
             crate::metadata_transfer::atomic_copy_file(src, dst, ctrl)?;
             let _ = std::fs::remove_file(io_src.as_ref());
-            Ok(())
+            Ok(StagedMoveOutcome::Moved)
         }
     }
 }
@@ -439,6 +542,7 @@ pub(super) struct PendingMetaDl {
     pub(super) local_mount_root: String,
     pub(super) use_local_mount: bool,
     pub(super) is_overwrite: bool,
+    pub(super) require_existing_parent: bool,
 }
 
 pub(super) struct MetaDownloadBatchOutcome {
@@ -1605,6 +1709,7 @@ impl SyncCoordinator {
                     if let Some(acc) = peek_acc {
                         match self
                             .gdrive
+                            .drive()
                             .fetch_incremental_changes_with_progress(
                                 &acc,
                                 &drv.drive_id,
@@ -1972,6 +2077,35 @@ impl SyncCoordinator {
         }
     }
 
+    /// Snapshots whether each pending download's target parent directory exists while
+    /// `strm_dir_locks` is held so staged commits will not recreate folders deleted concurrently
+    /// during unlocked network transfers.
+    pub(super) async fn snapshot_pending_meta_dl_parents(
+        pending_meta_dls: &mut [PendingMetaDl],
+    ) -> Result<()> {
+        if pending_meta_dls.is_empty() {
+            return Ok(());
+        }
+        let parents: Vec<Option<PathBuf>> = pending_meta_dls
+            .iter()
+            .map(|item| item.dst.parent().map(Path::to_path_buf))
+            .collect();
+        let existing_flags = tokio::task::spawn_blocking(move || {
+            parents
+                .into_iter()
+                .map(|parent_opt| {
+                    parent_opt.is_some_and(|p| crate::path_utils::to_windows_io_path(&p).is_dir())
+                })
+                .collect::<Vec<bool>>()
+        })
+        .await
+        .map_err(|e| anyhow!("检查元数据父目录状态任务异常: {}", e))?;
+        for (item, exists) in pending_meta_dls.iter_mut().zip(existing_flags) {
+            item.require_existing_parent = exists;
+        }
+        Ok(())
+    }
+
     /// Downloads metadata files into a per-run same-filesystem staging directory outside
     /// `strm_dir_locks` without mutating any final target paths on disk.
     pub(super) async fn download_meta_to_stage(
@@ -2019,7 +2153,8 @@ impl SyncCoordinator {
 
         let mut seen_dsts: HashSet<PathBuf> = HashSet::with_capacity(orig_len);
         let mut staged_items: Vec<PendingMetaDl> = Vec::with_capacity(orig_len);
-        let mut staged_meta: Vec<(usize, PathBuf, PathBuf, String)> = Vec::with_capacity(orig_len);
+        let mut staged_meta: Vec<(usize, PathBuf, PathBuf, String, bool)> =
+            Vec::with_capacity(orig_len);
         for (orig_idx, mut item) in pending_meta_dls.into_iter().enumerate() {
             if !seen_dsts.insert(item.dst.clone()) {
                 continue;
@@ -2027,9 +2162,16 @@ impl SyncCoordinator {
             let final_dst = item.dst;
             let staged_path = stage_dir.join(format!("{:06}.stage", orig_idx));
             let rel_path = item.rel_path.clone();
+            let require_existing_parent = item.require_existing_parent;
             item.dst = staged_path.clone();
             staged_items.push(item);
-            staged_meta.push((orig_idx, staged_path, final_dst, rel_path));
+            staged_meta.push((
+                orig_idx,
+                staged_path,
+                final_dst,
+                rel_path,
+                require_existing_parent,
+            ));
         }
 
         let mut dl_outcome = self
@@ -2044,9 +2186,8 @@ impl SyncCoordinator {
             )
             .await;
 
-        let mut ready_moves: Vec<(usize, PathBuf, PathBuf, String, DownstreamChangeEvent)> =
-            Vec::new();
-        for (staged_idx, (orig_idx, staged_path, final_dst, rel_path)) in
+        let mut ready_moves: Vec<StagedMetaMove> = Vec::new();
+        for (staged_idx, (orig_idx, staged_path, final_dst, rel_path, require_existing_parent)) in
             staged_meta.into_iter().enumerate()
         {
             if let Some(ev) = dl_outcome
@@ -2054,7 +2195,14 @@ impl SyncCoordinator {
                 .get_mut(staged_idx)
                 .and_then(|slot| slot.take())
             {
-                ready_moves.push((orig_idx, staged_path, final_dst, rel_path, ev));
+                ready_moves.push(StagedMetaMove {
+                    orig_idx,
+                    staged_path,
+                    final_dst,
+                    rel_path,
+                    require_existing_parent,
+                    event: ev,
+                });
             }
         }
 
@@ -2098,25 +2246,33 @@ impl SyncCoordinator {
             let move_results = tokio::task::spawn_blocking(move || {
                 ready_moves
                     .into_iter()
-                    .map(|(orig_idx, staged_path, final_dst, rel_path, mut ev)| {
+                    .map(|mut mv| {
                         let res = move_staged_file(
-                            &staged_path,
-                            &final_dst,
+                            &mv.staged_path,
+                            &mv.final_dst,
+                            mv.require_existing_parent,
                             move_ctrl_blocking.as_deref(),
                         );
-                        ev.local_path = final_dst.to_string_lossy().to_string();
-                        (orig_idx, rel_path, ev, res)
+                        mv.event.local_path = mv.final_dst.to_string_lossy().to_string();
+                        (mv.orig_idx, mv.rel_path, mv.final_dst, mv.event, res)
                     })
                     .collect::<Vec<_>>()
             })
             .await;
             match move_results {
                 Ok(results) => {
-                    for (orig_idx, rel_path, ev, res) in results {
+                    for (orig_idx, rel_path, final_dst, ev, res) in results {
                         match res {
-                            Ok(()) => {
+                            Ok(StagedMoveOutcome::Moved) => {
                                 moved_count += 1;
                                 final_events[orig_idx] = Some(ev);
+                            }
+                            Ok(StagedMoveOutcome::SkippedDeletedParent) => {
+                                tracing::info!(
+                                    dst = %final_dst.display(),
+                                    rel_path = %rel_path,
+                                    "Skipped committing staged metadata because target parent directory was deleted concurrently"
+                                );
                             }
                             Err(e) => {
                                 if move_ctrl.as_ref().is_some_and(|c| c.is_cancelled()) {
@@ -2315,6 +2471,7 @@ impl SyncCoordinator {
         staged_meta_dsts: &mut HashSet<PathBuf>,
         pending_meta_ups: &mut Vec<MetaUploadItem>,
         pending_oversized_meta: &mut Vec<PendingOversizedMetaItem>,
+        upload_preload_budget: &mut UploadPreloadBudget,
     ) -> Option<usize> {
         let task = req.task;
         let node = req.node;
@@ -2334,8 +2491,9 @@ impl SyncCoordinator {
         let planned_delete_files = req.planned_delete_files.to_vec();
         let planned_delete_folders = req.planned_delete_folders.to_vec();
         let planned_delete_strms = req.planned_delete_strms.to_vec();
-        let (dst, dec) =
-            match tokio::task::spawn_blocking(move || -> Result<(PathBuf, AliveMetaDecision)> {
+        let mut preload_budget = *upload_preload_budget;
+        let (dst, dec, preloaded_upload_bytes, updated_budget) = match tokio::task::spawn_blocking(
+            move || -> Result<(PathBuf, AliveMetaDecision, Option<Vec<u8>>, UploadPreloadBudget)> {
                 let dst = Self::join_rel(&strm_root_owned, &rel_path_owned)?;
                 let doomed = planned_delete_files
                     .iter()
@@ -2374,25 +2532,33 @@ impl SyncCoordinator {
                         },
                     )
                 };
-                Ok((dst, dec))
-            })
-            .await
-            {
-                Ok(Ok(pair)) => pair,
-                Ok(Err(e)) => {
-                    tracing::warn!(
-                        rel = %rel_path,
-                        error = %e,
-                        "Skipping unsafe metadata path in incremental sync"
-                    );
-                    stats.errors.push(format!("{}: {}", rel_path, e));
-                    return None;
-                }
-                Err(e) => {
-                    stats.errors.push(format!("{}: {}", rel_path, e));
-                    return None;
-                }
-            };
+                let preloaded_bytes =
+                    if !dry_run && dec == AliveMetaDecision::UploadOverwriteToCloud {
+                        preload_budget.try_preload_file(&dst)
+                    } else {
+                        None
+                    };
+                Ok((dst, dec, preloaded_bytes, preload_budget))
+            },
+        )
+        .await
+        {
+            Ok(Ok(quad)) => quad,
+            Ok(Err(e)) => {
+                tracing::warn!(
+                    rel = %rel_path,
+                    error = %e,
+                    "Skipping unsafe metadata path in incremental sync"
+                );
+                stats.errors.push(format!("{}: {}", rel_path, e));
+                return None;
+            }
+            Err(e) => {
+                stats.errors.push(format!("{}: {}", rel_path, e));
+                return None;
+            }
+        };
+        *upload_preload_budget = updated_budget;
 
         match dec {
             AliveMetaDecision::DownloadFromCloud | AliveMetaDecision::OverwriteLocalFromCloud => {
@@ -2480,6 +2646,7 @@ impl SyncCoordinator {
                     local_mount_root: task.local_mount_root.clone(),
                     use_local_mount,
                     is_overwrite: dec == AliveMetaDecision::OverwriteLocalFromCloud,
+                    require_existing_parent: false,
                 });
                 Some(idx)
             }
@@ -2495,6 +2662,7 @@ impl SyncCoordinator {
                     file_name: node.name.clone(),
                     rel_path: rel_path.to_string(),
                     src: dst,
+                    preloaded_bytes: preloaded_upload_bytes,
                 });
                 None
             }
@@ -2989,6 +3157,7 @@ impl SyncCoordinator {
                 local_mount_root: item.local_mount_root.clone(),
                 use_local_mount: item.use_local_mount,
                 is_overwrite: false,
+                require_existing_parent: false,
             });
             dl_items.push(item);
         }
@@ -3449,6 +3618,28 @@ mod startup_cleanup_tests {
         assert!(hex.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')));
     }
 
+    #[test]
+    fn test_move_staged_file_skips_deleted_parent_without_recreating() {
+        let tmp = tempfile::tempdir().unwrap();
+        let stage_dir = tmp.path().join(".strmflow_stage_test");
+        std::fs::create_dir_all(&stage_dir).unwrap();
+        let staged_src = stage_dir.join("000000.stage");
+        std::fs::write(&staged_src, b"<nfo/>").unwrap();
+
+        let missing_parent = tmp.path().join("DeletedShow");
+        let final_dst = missing_parent.join("show.nfo");
+
+        let outcome = move_staged_file(&staged_src, &final_dst, true, None).unwrap();
+        assert_eq!(outcome, StagedMoveOutcome::SkippedDeletedParent);
+        assert!(!missing_parent.exists());
+        assert!(!final_dst.exists());
+
+        // When `require_existing_parent == false`, missing parents are created and the file moves.
+        let outcome = move_staged_file(&staged_src, &final_dst, false, None).unwrap();
+        assert_eq!(outcome, StagedMoveOutcome::Moved);
+        assert_eq!(std::fs::read(&final_dst).unwrap(), b"<nfo/>");
+    }
+
     #[cfg(windows)]
     #[test]
     fn test_windows_long_path_move_staged_file() {
@@ -3469,12 +3660,33 @@ mod startup_cleanup_tests {
         )
         .unwrap();
 
-        move_staged_file(&staged_src, &final_dst, None).unwrap();
+        move_staged_file(&staged_src, &final_dst, false, None).unwrap();
         assert_eq!(
             std::fs::read(crate::path_utils::to_windows_io_path(&final_dst)).unwrap(),
             b"<nfo/>"
         );
         remove_stage_dir_with_retry(&stage_dir);
         assert!(!crate::path_utils::to_windows_io_path(&stage_dir).exists());
+    }
+
+    #[tokio::test]
+    async fn test_stage_dir_guard_drop_inside_tokio_runtime_cleans_dir_async() {
+        let tmp = tempfile::tempdir().unwrap();
+        let stage_dir = tmp.path().join(compact_meta_stage_dir_name());
+        std::fs::create_dir_all(&stage_dir).unwrap();
+        std::fs::write(stage_dir.join("000001.stage"), b"staged-payload").unwrap();
+
+        {
+            let _guard = StageDirGuard::new(stage_dir.clone());
+        }
+
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(3);
+        while stage_dir.exists() && tokio::time::Instant::now() < deadline {
+            tokio::time::sleep(std::time::Duration::from_millis(15)).await;
+        }
+        assert!(
+            !stage_dir.exists(),
+            "StageDirGuard drop inside Tokio runtime must offload and remove staging dir"
+        );
     }
 }

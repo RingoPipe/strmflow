@@ -1,13 +1,14 @@
 import { memo, useCallback, useRef } from 'react';
 import { Loader2, Pause, Play, Square } from 'lucide-react';
-import type { ActiveJob } from '../../types';
+import type { ActiveJob } from '../../types/common';
 import { authApi } from '../../api/auth';
 import { getErrorMessage } from '../../utils/error';
 import { useActiveJobsState, useJobAnnouncement } from '../../stores/activeJobsStore';
+import { triggerJobPoll } from '../../stores/appDomainsStore';
 import { notify } from '../../stores/toastStore';
 import { useAnimatedPresence } from '../../hooks/useAnimatedPresence';
 import { useJobElapsed } from '../../hooks/useJobElapsed';
-import { useConfirm } from '../ui/ConfirmDialog';
+import { useConfirm } from '../ui/confirmContext';
 
 function JobElapsedSec({ job, fetchedAt }: { job: ActiveJob; fetchedAt: number }) {
   const elapsedSec = useJobElapsed(job, fetchedAt);
@@ -29,13 +30,7 @@ export const JobStatusAnnouncer = memo(function JobStatusAnnouncer() {
   );
 });
 
-interface ActiveJobsBannerProps {
-  onTriggerJobPoll: () => void;
-}
-
-export const ActiveJobsBanner = memo(function ActiveJobsBanner({
-  onTriggerJobPoll,
-}: ActiveJobsBannerProps) {
+export const ActiveJobsBanner = memo(function ActiveJobsBanner() {
   const { activeJobs, jobsFetchedAt } = useActiveJobsState();
   const confirmDialog = useConfirm();
 
@@ -63,12 +58,12 @@ export const ActiveJobsBanner = memo(function ActiveJobsBanner({
           await authApi.cancelJob(job.id);
           notify('info', `正在安全停止「${job.target_name}」...`);
         }
-        onTriggerJobPoll();
+        triggerJobPoll();
       } catch (e: unknown) {
         notify('error', getErrorMessage(e));
       }
     },
-    [confirmDialog, onTriggerJobPoll]
+    [confirmDialog]
   );
 
   const hasActiveJobs = activeJobs.length > 0;

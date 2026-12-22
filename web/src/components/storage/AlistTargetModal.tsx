@@ -1,4 +1,4 @@
-import type { AlistTarget } from '../../types';
+import type { AlistTarget } from '../../types/config';
 import type { ConfigArrayModalState } from '../../hooks/useConfigArrayModal';
 import { FieldInput, FormRow } from '../ui/FormControls';
 import { Modal } from '../ui/Modal';
