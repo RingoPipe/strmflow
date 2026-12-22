@@ -616,17 +616,23 @@ fn strip_one_leading_delimiter(s: &str) -> &str {
     trimmed
 }
 
-fn extract_group_from_residual_tail(residual: &str) -> Option<String> {
+fn extract_group_from_residual_tail(
+    residual: &str,
+    before_residual: Option<&str>,
+) -> Option<String> {
     let after_delim = strip_one_leading_delimiter(residual).trim();
     if after_delim.is_empty() {
         return None;
     }
     // If the residual after the last tech/lang token has a dot (e.g. `60fps.VCB-Studio` or
     // `CR.LoliHouse`), take the final dot segment so unrecognized middle tags don't pollute group.
-    let candidate = match after_delim.rsplit_once('.') {
-        Some((_, tail)) if !tail.trim().is_empty() => tail.trim(),
-        _ => after_delim,
+    let (before_dot, candidate) = match after_delim.rsplit_once('.') {
+        Some((head, tail)) if !tail.trim().is_empty() => (Some(head), tail.trim()),
+        _ => (before_residual, after_delim),
     };
+    if let Some(group) = split_tech_prefix_before_hyphen(candidate, before_dot) {
+        return Some(group.to_string());
+    }
     if is_valid_group_candidate(candidate) {
         Some(candidate.to_string())
     } else {
@@ -657,8 +663,8 @@ fn extract_release_group_from_stem_with_anchor(
         return String::new();
     }
 
-    // 1. Anime fansub prefix (supports joint groups with `&` / `@`): `[NC-Raws]`, `[VCB-Studio]`,
-    //    `[LoliHouse&桜都字幕组]`, `【幻樱字幕组】`
+    // Leading anime fansub bracket prefix (supports joint groups with `&` / `@`), e.g.
+    // `[NC-Raws]`, `[VCB-Studio]`, `[LoliHouse&桜都字幕组]`, `【幻樱字幕组】`.
     let re_bracket = RE_LEADING_BRACKET
         .get_or_init(|| Regex::new(r"^(?:\[([^\[\]]{2,48})\]|【([^【】]{2,48})】)").unwrap());
     if let Some(caps) = re_bracket.captures(trimmed) {
@@ -678,29 +684,38 @@ fn extract_release_group_from_stem_with_anchor(
         return String::new();
     }
 
-    // 2. Span-residual extraction: everything after the last recognized tech/language span (or
-    //    season_episode anchor) minus a single leading delimiter is kept intact, immune to
-    //    internal `-`, `@`, `&`, CJK, or superscripts (`VCB-Studio`, `DBD-Raws`, `Cr@Nest@ADWeb`).
+    // Span-residual extraction: keep everything after the last recognized tech/language span (or
+    // explicitly delimited season_episode anchor) intact so internal `-`, `@`, `&`, CJK, or
+    // superscripts (`VCB-Studio`, `DBD-Raws`, `Cr@Nest@ADWeb`) are preserved.
     let clamped_tech_end = last_tech_or_lang_end.map(|end| end.min(tail_clean.len()));
-    let anchor_end = clamped_tech_end.or_else(|| find_last_season_episode_end(tail_clean));
+    let (anchor_end, has_tech_or_lang_anchor) = match clamped_tech_end {
+        Some(end) => (Some(end), true),
+        None => (find_last_season_episode_end(tail_clean), false),
+    };
     if let Some(end_idx) = anchor_end {
         if end_idx < tail_clean.len() && tail_clean.is_char_boundary(end_idx) {
             let residual = &tail_clean[end_idx..];
-            // Only treat residual as release_group when separated by an explicit delimiter
-            // (`.`, `-`, `_`, or whitespace) so we don't slice mid-word.
-            if residual
-                .chars()
-                .next()
-                .is_some_and(|c| c.is_whitespace() || matches!(c, '.' | '-' | '_'))
-            {
-                if let Some(group) = extract_group_from_residual_tail(residual) {
+            // Without a tech/language anchor, require an explicit non-whitespace delimiter
+            // (`.`, `-`, `_`) immediately after `SxxExx` so episode titles after spaces are not
+            // misclassified as release groups.
+            let has_valid_delim = residual.chars().next().is_some_and(|c| {
+                if has_tech_or_lang_anchor {
+                    c.is_whitespace() || matches!(c, '.' | '-' | '_')
+                } else {
+                    matches!(c, '.' | '-' | '_')
+                }
+            });
+            if has_valid_delim {
+                if let Some(group) =
+                    extract_group_from_residual_tail(residual, Some(&tail_clean[..end_idx]))
+                {
                     return group;
                 }
             }
         }
     }
 
-    // 3. Dot-separated tail fallback (e.g. when the group has a tech prefix in the same segment)
+    // Dot-separated tail fallback when the group has a tech prefix in the same segment.
     if let Some((before_dot, raw_tail)) = tail_clean.rsplit_once('.') {
         let seg = raw_tail.trim();
         if !seg.contains(char::is_whitespace) {
@@ -720,7 +735,7 @@ fn extract_release_group_from_stem_with_anchor(
         }
     }
 
-    // 4. Whitespace / hyphen-separated tail fallback
+    // Whitespace / hyphen-separated tail fallback.
     if let Some(last_tok) = tail_clean.split_whitespace().last() {
         if let Some(after_dash) = last_tok.strip_prefix('-') {
             if is_valid_group_candidate(after_dash) {
@@ -741,13 +756,18 @@ fn extract_release_group_from_stem_with_anchor(
                 .next()
                 .unwrap_or("")
                 .trim();
-            if is_anchor_segment(prev_tok) && is_valid_group_candidate(last_tok) {
+            // Require a tech or language anchor before ` - <group>` so `Show - S01E01 - Title`
+            // does not treat the episode title as a release group.
+            let prev_is_tech_or_lang = !prev_tok.is_empty()
+                && (!parse_specs_from_text(prev_tok, false).is_empty()
+                    || !extract_language_from_text(prev_tok).is_empty());
+            if prev_is_tech_or_lang && is_valid_group_candidate(last_tok) {
                 return last_tok.to_string();
             }
         }
     }
 
-    // 5. Fallback trailing `@Group` when no dot or hyphen anchor matched.
+    // Fallback trailing `@Group` when no dot or hyphen anchor matched.
     let re_at = RE_TRAILING_AT
         .get_or_init(|| Regex::new(r"@([A-Za-z][A-Za-z0-9_-]{1,24})(?:\[[^\]]*\])*$").unwrap());
     if let Some(caps) = re_at.captures(tail_clean) {
@@ -864,7 +884,8 @@ pub(crate) fn parse_specs_from_text(scan: &str, extract_group: bool) -> ParsedMe
     static RE_SOURCE: OnceLock<Regex> = OnceLock::new();
 
     let mut specs = ParsedMediaSpecs::default();
-    if scan.trim().is_empty() {
+    let scan = scan.trim();
+    if scan.is_empty() {
         return specs;
     }
     let mut max_span_end: Option<usize> = None;
@@ -1381,5 +1402,42 @@ mod tests {
         // Missing videoFormat (only S01E01 anchor + group) still extracts full VCB-Studio.
         let s13 = parse_media_specs("药屋少女的呢喃 S03E10.VCB-Studio.mkv");
         assert_eq!(s13.release_group, "VCB-Studio");
+    }
+
+    #[test]
+    fn test_episode_titles_after_se_and_residual_tech_prefixes() {
+        // Space-separated CJK or English episode titles after SxxExx without tech/lang anchors
+        // must not be treated as release groups.
+        assert_eq!(
+            parse_media_specs("葬送的芙莉莲 S01E01 冒险的终点.mkv").release_group,
+            ""
+        );
+        assert_eq!(
+            parse_media_specs("葬送的芙莉莲 - S01E01 - 冒险的终点.mkv").release_group,
+            ""
+        );
+        assert_eq!(
+            parse_media_specs("Breaking Bad S01E01 Pilot.mkv").release_group,
+            ""
+        );
+        assert_eq!(
+            parse_media_specs("Breaking Bad - S01E01 - Pilot.mkv").release_group,
+            ""
+        );
+
+        // Leading whitespace before specs must not skew max_span_end byte offsets.
+        let leading_space = parse_specs_from_text(" 2160p.WEB-DL.WiKi", true);
+        assert_eq!(leading_space.resolution, "2160p");
+        assert_eq!(leading_space.source, "WEB-DL");
+        assert_eq!(leading_space.release_group, "WiKi");
+
+        // Tech prefixes before hyphens inside residual tails are stripped while keeping group hyphens.
+        let proper_group = parse_media_specs("葬送的芙莉莲 S01E01 1080p.PROPER-VCB-Studio.mkv");
+        assert_eq!(proper_group.resolution, "1080p");
+        assert_eq!(proper_group.release_group, "VCB-Studio");
+
+        let lpcm_group = parse_media_specs("葬送的芙莉莲 S01E01 1080p.LPCM-DBD-Raws.mkv");
+        assert_eq!(lpcm_group.resolution, "1080p");
+        assert_eq!(lpcm_group.release_group, "DBD-Raws");
     }
 }

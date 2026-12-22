@@ -609,7 +609,7 @@ fn try_anchor_guided_template(
                     .trim_end_matches(|c: char| c.is_whitespace() || matches!(c, '-' | '.' | '_'))
                     .trim()
                     .to_string();
-                let tail = &stem[full.end()..];
+                let tail = stem[full.end()..].trim();
                 let specs = parse_specs_from_text(tail, true);
                 if !specs.is_empty() {
                     return Some((specs, title, yr.as_str().to_string(), String::new()));
@@ -1039,7 +1039,7 @@ mod tests {
 
     #[test]
     fn test_mp_template_preserves_vcb_studio_across_dot_and_hyphen_templates() {
-        // 1. Dot-style template with VCB-Studio
+        // Dot-style template with VCB-Studio.
         let dot_res = parse_media_specs_with_templates(
             "葬送的芙莉莲 S01E01 1080p.BDRip.简繁内封.VCB-Studio.mkv",
             "episode",
@@ -1052,7 +1052,7 @@ mod tests {
         assert_eq!(dot_res.specs.language, "简繁内封");
         assert_eq!(dot_res.specs.release_group, "VCB-Studio");
 
-        // 2. Classic hyphen template with customization + -releaseGroup must NOT split .VCB-Studio
+        // Classic hyphen template with customization + -releaseGroup must NOT split .VCB-Studio.
         let custom_hyphen_tpl = "{{title}} ({{year}})/Season {{season}}/{{title}} {{season_episode}}{% if videoFormat %} {{videoFormat}}{% endif %}{% if customization %}.{{customization}}{% endif %}{% if releaseGroup %}-{{releaseGroup}}{% endif %}{{fileExt}}";
         let merged_res = parse_media_specs_with_templates(
             "葬送的芙莉莲 S01E01 1080p.VCB-Studio.mkv",
@@ -1063,7 +1063,7 @@ mod tests {
         assert_eq!(merged_res.specs.resolution, "1080p");
         assert_eq!(merged_res.specs.release_group, "VCB-Studio");
 
-        // 3. Extra unmodeled tech tags (.x265.10bit) still match tv_template via anchor-guided layer
+        // Extra unmodeled tech tags (.x265.10bit) still match tv_template via anchor-guided layer.
         let extra_tags_res = parse_media_specs_with_templates(
             "葬送的芙莉莲 S01E01 1080p.x265.10bit.VCB-Studio.mkv",
             "episode",
@@ -1077,7 +1077,7 @@ mod tests {
         assert_eq!(extra_tags_res.specs.bit_depth, "10bit");
         assert_eq!(extra_tags_res.specs.release_group, "VCB-Studio");
 
-        // 4. Missing un-guarded videoFormat in template still matches cleanly
+        // Missing un-guarded videoFormat in template still matches cleanly.
         let missing_res = parse_media_specs_with_templates(
             "药屋少女的呢喃 S03E10.简繁日内封.VCB-Studio.mkv",
             "episode",
@@ -1089,7 +1089,7 @@ mod tests {
         assert_eq!(missing_res.specs.language, "简繁日内封");
         assert_eq!(missing_res.specs.release_group, "VCB-Studio");
 
-        // 5. Unguarded multi-field template with omitted middle fields & hyphenated title/group
+        // Unguarded multi-field template with omitted middle fields & hyphenated title/group.
         let unguarded_tpl = "{{title}} - {{season_episode}} - {{videoFormat}}.{{resourceType}}.{{videoCodec}}.{{audioCodec}}-{{releaseGroup}}{{fileExt}}";
         let omitted_mid = parse_media_specs_with_templates(
             "Re:Zero - Starting Life - S01E01 - 1080p.x265-VCB-Studio.mkv",
@@ -1103,5 +1103,20 @@ mod tests {
         assert_eq!(omitted_mid.specs.resolution, "1080p");
         assert_eq!(omitted_mid.specs.video_codec, "HEVC");
         assert_eq!(omitted_mid.specs.release_group, "VCB-Studio");
+    }
+
+    #[test]
+    fn test_anchor_guided_movie_tail_with_leading_space_preserves_release_group() {
+        let res = try_anchor_guided_template(
+            P_SERVER_MOVIE_TPL,
+            "Interstellar (2014) 2160p.WEB-DL.x265.VCB-Studio",
+        )
+        .expect("anchor-guided movie match");
+        assert_eq!(res.1, "Interstellar");
+        assert_eq!(res.2, "2014");
+        assert_eq!(res.0.resolution, "2160p");
+        assert_eq!(res.0.source, "WEB-DL");
+        assert_eq!(res.0.video_codec, "HEVC");
+        assert_eq!(res.0.release_group, "VCB-Studio");
     }
 }

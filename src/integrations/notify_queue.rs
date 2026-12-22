@@ -29,6 +29,8 @@ pub struct DeferredEmbyBatchInput {
     pub server_id_hint: Option<String>,
 }
 
+const MAX_EXTRA_ENRICHMENT_IDS: usize = 16;
+
 struct DeferredEmbyEnrichment {
     payload: serde_json::Value,
     uploaded_image: Option<(Vec<u8>, &'static str)>,
@@ -36,6 +38,7 @@ struct DeferredEmbyEnrichment {
     blocking_fs_semaphore: Option<Arc<tokio::sync::Semaphore>>,
     local_cover_timeout: Option<Duration>,
     server_id_hint: Option<String>,
+    extra_item_ids: Vec<String>,
 }
 
 pub(crate) enum QueuedNotifyJob {
@@ -319,33 +322,77 @@ pub(crate) fn merge_emby_cards(base: &mut EmbyMediaNotifyCard, incoming: &EmbyMe
     if base.public_link.is_empty() && !incoming.public_link.is_empty() {
         base.public_link = incoming.public_link.clone();
     }
-    if base.resolution.is_empty() && !incoming.resolution.is_empty() {
-        base.resolution = incoming.resolution.clone();
+    if !base.suppress_path_spec_fallback {
+        if base.resolution.is_empty() && !incoming.resolution.is_empty() {
+            base.resolution = incoming.resolution.clone();
+        }
+        if base.media_source.is_empty() && !incoming.media_source.is_empty() {
+            base.media_source = incoming.media_source.clone();
+        }
+        if base.video_codec.is_empty() && !incoming.video_codec.is_empty() {
+            base.video_codec = incoming.video_codec.clone();
+        }
+        if base.hdr_range.is_empty() && !incoming.hdr_range.is_empty() {
+            base.hdr_range = incoming.hdr_range.clone();
+        }
+        if base.bit_depth.is_empty() && !incoming.bit_depth.is_empty() {
+            base.bit_depth = incoming.bit_depth.clone();
+        }
+        if base.audio_codec.is_empty() && !incoming.audio_codec.is_empty() {
+            base.audio_codec = incoming.audio_codec.clone();
+        }
+        if base.release_group.is_empty() && !incoming.release_group.is_empty() {
+            base.release_group = incoming.release_group.clone();
+        }
+        if base.language.is_empty() && !incoming.language.is_empty() {
+            base.language = incoming.language.clone();
+        }
     }
-    if base.media_source.is_empty() && !incoming.media_source.is_empty() {
-        base.media_source = incoming.media_source.clone();
-    }
-    if base.video_codec.is_empty() && !incoming.video_codec.is_empty() {
-        base.video_codec = incoming.video_codec.clone();
-    }
-    if base.hdr_range.is_empty() && !incoming.hdr_range.is_empty() {
-        base.hdr_range = incoming.hdr_range.clone();
-    }
-    if base.bit_depth.is_empty() && !incoming.bit_depth.is_empty() {
-        base.bit_depth = incoming.bit_depth.clone();
-    }
-    if base.audio_codec.is_empty() && !incoming.audio_codec.is_empty() {
-        base.audio_codec = incoming.audio_codec.clone();
-    }
-    if base.release_group.is_empty() && !incoming.release_group.is_empty() {
-        base.release_group = incoming.release_group.clone();
-    }
-    if base.language.is_empty() && !incoming.language.is_empty() {
-        base.language = incoming.language.clone();
+    if incoming.suppress_path_spec_fallback {
+        base.suppress_path_spec_fallback = true;
     }
     if !incoming.timestamp.is_empty() {
         base.timestamp = incoming.timestamp.clone();
     }
+}
+
+fn clear_fields_empty_in(
+    target: &mut crate::models::ParsedMediaSpecs,
+    reference: &crate::models::ParsedMediaSpecs,
+) {
+    if reference.resolution.is_empty() {
+        target.resolution.clear();
+    }
+    if reference.source.is_empty() {
+        target.source.clear();
+    }
+    if reference.video_codec.is_empty() {
+        target.video_codec.clear();
+    }
+    if reference.hdr_range.is_empty() {
+        target.hdr_range.clear();
+    }
+    if reference.bit_depth.is_empty() {
+        target.bit_depth.clear();
+    }
+    if reference.audio_codec.is_empty() {
+        target.audio_codec.clear();
+    }
+    if reference.release_group.is_empty() {
+        target.release_group.clear();
+    }
+    if reference.language.is_empty() {
+        target.language.clear();
+    }
+}
+
+fn payload_item_id(payload: &serde_json::Value) -> Option<&str> {
+    payload
+        .get("Item")
+        .and_then(|v| v.get("Id"))
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
 }
 
 fn ensure_queue_sender(
@@ -657,10 +704,44 @@ async fn finalize_flushed_emby_batch(
                     fallback_image,
                 );
             };
+            let mut suppressed_spec_refs: Vec<crate::models::ParsedMediaSpecs> = Vec::new();
+            let primary_specs = specs_from_card(&enriched);
+            if enriched.suppress_path_spec_fallback {
+                suppressed_spec_refs.push(primary_specs.clone());
+            }
+            batch.specs_consensus.fold(&primary_specs);
+
+            if !ctx.extra_item_ids.is_empty() {
+                let extra_specs = tokio::select! {
+                    biased;
+                    _ = wait_for_any_shutdown(shutdown_rx, flush_rx) => None,
+                    specs = super::emby::fetch_emby_batch_item_specs(
+                        disp,
+                        &batch.cfg.emby_servers,
+                        &ctx.payload,
+                        ctx.server_id_hint.as_deref(),
+                        &ctx.extra_item_ids,
+                        Some(&batch.cfg.moviepilot),
+                    ) => Some(specs),
+                };
+                if let Some(extra_specs) = extra_specs {
+                    for specs in &extra_specs {
+                        batch.specs_consensus.fold(specs);
+                    }
+                }
+            }
+
+            let had_enriched_suppression = !suppressed_spec_refs.is_empty();
             merge_emby_cards(&mut enriched, &batch.card);
-            batch.specs_consensus.fold(&specs_from_card(&enriched));
-            apply_specs_to_card(&mut enriched, batch.specs_consensus.resolved_specs());
-            if batch.specs_consensus.has_any_conflict() {
+            let mut resolved = batch.specs_consensus.resolved_specs();
+            for suppressed_ref in &suppressed_spec_refs {
+                clear_fields_empty_in(&mut resolved, suppressed_ref);
+            }
+            apply_specs_to_card(&mut enriched, resolved);
+            if batch.specs_consensus.has_any_conflict()
+                || had_enriched_suppression
+                || batch.card.suppress_path_spec_fallback
+            {
                 enriched.suppress_path_spec_fallback = true;
             }
             if enriched.year.is_none() && batch.card.year.is_some() {
@@ -703,6 +784,7 @@ pub(crate) fn enqueue_deferred_emby_media_with_debounce(
         blocking_fs_semaphore: input.blocking_fs_semaphore,
         local_cover_timeout: input.local_cover_timeout,
         server_id_hint: input.server_id_hint,
+        extra_item_ids: Vec::new(),
     };
     enqueue_emby_batch_inner(
         dispatcher,
@@ -855,7 +937,24 @@ fn enqueue_emby_batch_inner(
                     if existing_enrichment.server_id_hint.is_none()
                         && incoming_enrichment.server_id_hint.is_some()
                     {
-                        existing_enrichment.server_id_hint = incoming_enrichment.server_id_hint;
+                        existing_enrichment.server_id_hint =
+                            incoming_enrichment.server_id_hint.clone();
+                    }
+                    let incoming_needs_enrichment = card.item_path.trim().is_empty();
+                    if incoming_needs_enrichment
+                        && existing_enrichment.extra_item_ids.len() < MAX_EXTRA_ENRICHMENT_IDS
+                    {
+                        if let Some(id) = payload_item_id(&incoming_enrichment.payload) {
+                            let already_queued = payload_item_id(&existing_enrichment.payload)
+                                == Some(id)
+                                || existing_enrichment
+                                    .extra_item_ids
+                                    .iter()
+                                    .any(|existing_id| existing_id == id);
+                            if !already_queued {
+                                existing_enrichment.extra_item_ids.push(id.to_string());
+                            }
+                        }
                     }
                 }
             }
@@ -1047,7 +1146,7 @@ mod tests {
             season_number: 2,
         };
 
-        // 1. Homogeneous batch: 1080p WEB-DL LoliHouse across E01 + E02 -> preserved
+        // Homogeneous batch: 1080p WEB-DL LoliHouse across E01 + E02 -> preserved.
         let mut c1 = SpecsConsensus::default();
         let card_a = mk_card(1, "1080p", "WEB-DL", "HEVC", "LoliHouse");
         let card_b = mk_card(2, "1080p", "WEB-DL", "HEVC", "LoliHouse");
@@ -1080,7 +1179,7 @@ mod tests {
         assert_eq!(out_same.release_group, "LoliHouse");
         assert!(!out_same.suppress_path_spec_fallback);
 
-        // 2. Mixed release groups, same resolution -> keeps 1080p WEB-DL, omits release_group
+        // Mixed release groups, same resolution -> keeps 1080p WEB-DL, omits release_group.
         let mut c2 = SpecsConsensus::default();
         let card_c = mk_card(1, "1080p", "WEB-DL", "HEVC", "LoliHouse");
         let card_d = mk_card(2, "1080p", "WEB-DL", "HEVC", "NC-Raws");
@@ -1111,7 +1210,7 @@ mod tests {
         assert_eq!(out_diff_grp.release_group, "");
         assert!(out_diff_grp.suppress_path_spec_fallback);
 
-        // 3. Mixed resolutions, same group -> clears all quality fields, preserves release_group
+        // Mixed resolutions, same group -> clears all quality fields, preserves release_group.
         let mut c3 = SpecsConsensus::default();
         let card_e = mk_card(1, "1080p", "WEB-DL", "HEVC", "LoliHouse");
         let card_f = mk_card(2, "2160p", "WEB-DL", "HEVC", "LoliHouse");
@@ -1958,6 +2057,7 @@ mod tests {
                 blocking_fs_semaphore: None,
                 local_cover_timeout: Some(Duration::from_secs(5)),
                 server_id_hint: None,
+                extra_item_ids: Vec::new(),
             }),
         };
 
@@ -2086,5 +2186,339 @@ mod tests {
             "expected abort warning log, got: {}",
             logs
         );
+    }
+
+    #[tokio::test]
+    async fn test_finalize_flushed_emby_batch_preserves_multiversion_suppression_and_extra_pathless_payloads(
+    ) {
+        use axum::{
+            extract::{Path, Query},
+            routing::get,
+            Json,
+        };
+        use std::collections::HashMap;
+
+        // Verify merge_emby_cards never copies incoming specs into cleared suppressed fields.
+        let mut suppressed_base = EmbyMediaNotifyCard {
+            resolution: "1080p".into(),
+            release_group: String::new(),
+            suppress_path_spec_fallback: true,
+            ..Default::default()
+        };
+        let raw_incoming = EmbyMediaNotifyCard {
+            resolution: "1080p".into(),
+            release_group: "LoliHouse".into(),
+            overview: "Synced overview".into(),
+            ..Default::default()
+        };
+        merge_emby_cards(&mut suppressed_base, &raw_incoming);
+        assert_eq!(suppressed_base.overview, "Synced overview");
+        assert_eq!(suppressed_base.release_group, "");
+        assert!(suppressed_base.suppress_path_spec_fallback);
+
+        let items_calls = Arc::new(AtomicUsize::new(0));
+        let batch_ids_seen = Arc::new(Mutex::new(Vec::<String>::new()));
+        let ancestors_ids_seen = Arc::new(Mutex::new(Vec::<String>::new()));
+        let virtual_folders_calls = Arc::new(AtomicUsize::new(0));
+        let mp_recognize_calls = Arc::new(AtomicUsize::new(0));
+        let items_calls_srv = Arc::clone(&items_calls);
+        let batch_ids_srv = Arc::clone(&batch_ids_seen);
+        let ancestors_ids_srv = Arc::clone(&ancestors_ids_seen);
+        let virtual_folders_srv = Arc::clone(&virtual_folders_calls);
+        let mp_recognize_srv = Arc::clone(&mp_recognize_calls);
+
+        let app = Router::new()
+            .route(
+                "/emby/Items",
+                get(move |Query(q): Query<HashMap<String, String>>| {
+                    let items_calls = Arc::clone(&items_calls_srv);
+                    let batch_ids_seen = Arc::clone(&batch_ids_srv);
+                    async move {
+                        items_calls.fetch_add(1, Ordering::SeqCst);
+                        let ids = q.get("Ids").cloned().unwrap_or_default();
+                        batch_ids_seen.lock().push(ids.clone());
+                        let mut items = Vec::new();
+                        if ids.contains("ep-mv-flush") {
+                            items.push(serde_json::json!({
+                                "Id": "ep-mv-flush",
+                                "Type": "Episode",
+                                "MediaSources": [
+                                    { "Path": "/mnt/anime/Show S01E01 1080p.WEB-DL.HEVC.LoliHouse.strm" },
+                                    { "Path": "/mnt/anime/Show S01E01 1080p.WEB-DL.HEVC.NC-Raws.strm" }
+                                ]
+                            }));
+                        }
+                        if ids.contains("ep-pathless-1") {
+                            items.push(serde_json::json!({
+                                "Id": "ep-pathless-1",
+                                "Type": "Episode",
+                                "Path": "/mnt/anime/Show/Season 1/Show S01E01 1080p.WEB-DL.HEVC.LoliHouse.strm"
+                            }));
+                        }
+                        if ids.contains("ep-pathless-2") {
+                            items.push(serde_json::json!({
+                                "Id": "ep-pathless-2",
+                                "Type": "Episode",
+                                "Path": "/mnt/anime/Show/Season 1/Show S01E02 1080p.WEB-DL.HEVC.LoliHouse.strm"
+                            }));
+                        }
+                        if ids.contains("ep-pathless-3") {
+                            items.push(serde_json::json!({
+                                "Id": "ep-pathless-3",
+                                "Type": "Episode",
+                                "Path": "/mnt/anime/Show/Season 1/Show S01E03 1080p.WEB-DL.HEVC.NC-Raws.strm"
+                            }));
+                        }
+                        Json(serde_json::json!({ "Items": items }))
+                    }
+                }),
+            )
+            .route(
+                "/emby/Items/:id/Ancestors",
+                get(move |Path(id): Path<String>| {
+                    let ancestors_ids_seen = Arc::clone(&ancestors_ids_srv);
+                    async move {
+                        ancestors_ids_seen.lock().push(id);
+                        Json(serde_json::json!([{
+                            "Type": "CollectionFolder",
+                            "Name": "Anime"
+                        }]))
+                    }
+                }),
+            )
+            .route(
+                "/emby/Library/VirtualFolders",
+                get(move || {
+                    let virtual_folders_calls = Arc::clone(&virtual_folders_srv);
+                    async move {
+                        virtual_folders_calls.fetch_add(1, Ordering::SeqCst);
+                        Json(serde_json::json!([]))
+                    }
+                }),
+            )
+            .route(
+                "/api/v1/media/recognize",
+                get(move || {
+                    let mp_recognize_calls = Arc::clone(&mp_recognize_srv);
+                    async move {
+                        mp_recognize_calls.fetch_add(1, Ordering::SeqCst);
+                        Json(serde_json::json!({
+                            "meta_info": {},
+                            "media_info": {}
+                        }))
+                    }
+                }),
+            );
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let _server = AbortOnDrop(tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        }));
+
+        let disp = IntegrationDispatcher::new().unwrap();
+        let mut cfg = AppConfig::default();
+        cfg.telegram.emby_aggregate_window_secs = 2;
+        cfg.telegram.emby_poster_style = "none".into();
+        cfg.moviepilot = crate::models::MoviePilotConfig {
+            enabled: true,
+            host: format!("http://{}", addr),
+            api_key: "mp-key".into(),
+            enable_recognize_fallback: true,
+            timeout_seconds: 5,
+            ..Default::default()
+        };
+        cfg.emby_servers = vec![crate::models::EmbyServerConfig {
+            id: "srv-flush-test".into(),
+            name: "MockEmby".into(),
+            enabled: true,
+            host: format!("http://{}", addr),
+            public_host: String::new(),
+            api_key: "secret".into(),
+            time_delay: 1,
+            refresh_on_strm: true,
+            refresh_on_metadata: true,
+            refresh_on_wash: true,
+            sync_subtitles_via_strm_assistant: false,
+            path_mappings: vec![],
+        }];
+
+        // Multi-version conflict detected during flush enrichment must not be overwritten by raw
+        // webhook specs that were folded into batch.card / batch.specs_consensus on enqueue.
+        let mv_payload = serde_json::json!({
+            "Event": "library.new",
+            "Item": {
+                "Id": "ep-mv-flush",
+                "SeriesId": "series-mv-flush",
+                "Type": "Episode",
+                "SeriesName": "Fate strange Fake",
+                "ParentIndexNumber": 1,
+                "IndexNumber": 1,
+                "Path": "/mnt/anime/Show S01E01 1080p.WEB-DL.HEVC.LoliHouse.strm"
+            }
+        });
+        let raw_card = EmbyMediaNotifyCard {
+            media_kind: "episode".into(),
+            title: "Fate strange Fake".into(),
+            episode_label: "S01 E01".into(),
+            series_id: "series-mv-flush".into(),
+            item_id: "ep-mv-flush".into(),
+            season_number: Some(1),
+            episode_numbers: vec![1],
+            item_path: "/mnt/anime/Show S01E01 1080p.WEB-DL.HEVC.LoliHouse.strm".into(),
+            resolution: "1080p".into(),
+            media_source: "WEB-DL".into(),
+            video_codec: "HEVC".into(),
+            release_group: "LoliHouse".into(),
+            ..Default::default()
+        };
+        let mut mv_consensus = SpecsConsensus::default();
+        mv_consensus.fold(&specs_from_card(&raw_card));
+        let mv_batch = PendingEmbyBatch {
+            cfg: cfg.clone(),
+            proxy_client: disp.lan_client.clone(),
+            card: raw_card,
+            specs_consensus: mv_consensus,
+            episodes: BTreeSet::from([1]),
+            first_seen: Instant::now(),
+            deadline: Instant::now(),
+            generation: 1,
+            enrichment: Some(DeferredEmbyEnrichment {
+                payload: mv_payload,
+                uploaded_image: None,
+                db: None,
+                blocking_fs_semaphore: None,
+                local_cover_timeout: None,
+                server_id_hint: Some("srv-flush-test".into()),
+                extra_item_ids: Vec::new(),
+            }),
+        };
+        let mv_key = EmbyAggregateKey {
+            server_key: "srv-flush-test".into(),
+            series_key: "sid:series-mv-flush".into(),
+            season_number: 1,
+        };
+        let (_shutdown_tx, mut shutdown_rx) = watch::channel(false);
+        let (_flush_tx, mut flush_rx) = watch::channel(false);
+        let (_, _, out_mv) = finalize_flushed_emby_batch(
+            &disp,
+            &mv_key,
+            mv_batch,
+            false,
+            &mut shutdown_rx,
+            &mut flush_rx,
+        )
+        .await;
+        assert_eq!(out_mv.resolution, "1080p");
+        assert_eq!(out_mv.release_group, "");
+        assert!(out_mv.suppress_path_spec_fallback);
+
+        // Multiple pathless episodes enqueued in the same debounce window must have their extra
+        // item IDs batch-queried in a single `/emby/Items?Ids=...` call on flush so conflicting
+        // groups across E01-E03 are cleared without N+1 enrichment fanout.
+        let mk_pathless_input = |ep: u32, ep_id: &str| {
+            let payload = serde_json::json!({
+                "Event": "library.new",
+                "Item": {
+                    "Id": ep_id,
+                    "SeriesId": "series-pathless",
+                    "Type": "Episode",
+                    "SeriesName": "葬送的芙莉莲",
+                    "ParentIndexNumber": 1,
+                    "IndexNumber": ep
+                }
+            });
+            let card = EmbyMediaNotifyCard {
+                media_kind: "episode".into(),
+                title: "葬送的芙莉莲".into(),
+                episode_label: format!("S01 E{:02}", ep),
+                series_id: "series-pathless".into(),
+                item_id: ep_id.into(),
+                season_number: Some(1),
+                episode_numbers: vec![ep],
+                ..Default::default()
+            };
+            DeferredEmbyBatchInput {
+                cfg: cfg.clone(),
+                proxy_client: disp.lan_client.clone(),
+                card,
+                payload,
+                uploaded_image: None,
+                db: None,
+                blocking_fs_semaphore: None,
+                local_cover_timeout: None,
+                server_id_hint: Some("srv-flush-test".into()),
+            }
+        };
+        items_calls.store(0, Ordering::SeqCst);
+        batch_ids_seen.lock().clear();
+        ancestors_ids_seen.lock().clear();
+        virtual_folders_calls.store(0, Ordering::SeqCst);
+        mp_recognize_calls.store(0, Ordering::SeqCst);
+        enqueue_deferred_emby_media_with_debounce(&disp, mk_pathless_input(1, "ep-pathless-1"));
+        enqueue_deferred_emby_media_with_debounce(&disp, mk_pathless_input(2, "ep-pathless-2"));
+        enqueue_deferred_emby_media_with_debounce(&disp, mk_pathless_input(3, "ep-pathless-3"));
+
+        let (pathless_key, pathless_batch) = {
+            let mut map = disp.notify_runtime.emby_batches.lock();
+            let entry = map.drain().next().expect("expected pending pathless batch");
+            entry
+        };
+        assert_eq!(
+            pathless_batch
+                .enrichment
+                .as_ref()
+                .map(|e| e.extra_item_ids.clone()),
+            Some(vec![
+                "ep-pathless-2".to_string(),
+                "ep-pathless-3".to_string()
+            ]),
+            "extra pathless episode IDs must be retained"
+        );
+        let (_, _, out_pathless) = finalize_flushed_emby_batch(
+            &disp,
+            &pathless_key,
+            pathless_batch,
+            false,
+            &mut shutdown_rx,
+            &mut flush_rx,
+        )
+        .await;
+        assert_eq!(
+            items_calls.load(Ordering::SeqCst),
+            2,
+            "expected 1 primary enrichment call + 1 batched /emby/Items call for all extra IDs"
+        );
+        assert!(
+            batch_ids_seen
+                .lock()
+                .iter()
+                .any(|ids| ids == "ep-pathless-2,ep-pathless-3"),
+            "expected extra IDs to be queried in a single batched Ids parameter, got: {:?}",
+            batch_ids_seen.lock()
+        );
+        let ancestor_ids = ancestors_ids_seen.lock().clone();
+        assert!(
+            ancestor_ids.len() <= 1
+                && !ancestor_ids
+                    .iter()
+                    .any(|id| id == "ep-pathless-2" || id == "ep-pathless-3"),
+            "extra pathless episodes must not trigger /emby/Items/:id/Ancestors fanout, got: {:?}",
+            ancestor_ids
+        );
+        assert!(
+            virtual_folders_calls.load(Ordering::SeqCst) <= 1,
+            "extra pathless episodes must not trigger /emby/Library/VirtualFolders fanout"
+        );
+        assert!(
+            mp_recognize_calls.load(Ordering::SeqCst) <= 1,
+            "extra pathless episodes must not trigger MoviePilot recognize fanout, got: {}",
+            mp_recognize_calls.load(Ordering::SeqCst)
+        );
+        assert_eq!(out_pathless.episode_label, "S01 E01-E03");
+        assert_eq!(out_pathless.resolution, "1080p");
+        assert_eq!(out_pathless.media_source, "WEB-DL");
+        assert_eq!(out_pathless.release_group, "");
+        assert!(out_pathless.suppress_path_spec_fallback);
     }
 }
