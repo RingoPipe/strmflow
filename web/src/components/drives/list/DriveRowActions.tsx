@@ -78,7 +78,7 @@ export function DriveRowActionButtons({
   ];
 
   return (
-    <div className="inline-flex items-center justify-center gap-1.5">
+    <div className="inline-flex shrink-0 items-center justify-center gap-1.5">
       {activeJob && (activeJob.can_pause || activeJob.can_cancel) ? (
         <>
           {activeJob.can_pause && activeJob.state !== 'cancelling' && (

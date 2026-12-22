@@ -376,7 +376,7 @@ export const DeleteApprovalsModal = memo(function DeleteApprovalsModal({
       {approvals.length === 0 ? (
         <div className="py-8 text-center text-xs text-ink-muted">暂无待处理的审批批次</div>
       ) : (
-        <div className="space-y-3 max-h-[62dvh] overflow-y-auto">
+        <div className="space-y-3 sf-max-h-62vh overflow-y-auto">
           {approvals.map((b) => {
             const batchRunning = runningBatchIds.has(b.id);
             const batchLocked = Boolean(approvalBusyId) || batchRunning;
