@@ -54,7 +54,7 @@ chmod +x ./strmflow
 | *(无)* | `STRMFLOW_BLOCK_PRIVATE_OUTBOUND` | `false`（未设置时跟随配置） | 设为 `true` 时严格拦截出站请求访问私网/LAN/Docker/CGNAT/回环地址（优先级高于配置文件 `server.block_private_outbound`） |
 | *(无)* | `STRMFLOW_OUTBOUND_ALLOWLIST` | *(留空)* | 逗号或分号分隔的受信任出站主机名、域名后缀或 CIDR 列表（与 `server.outbound_allowlist` 合并生效） |
 | *(无)* | `STRMFLOW_ADMIN_PASSWORD` | *(留空，首次启动自动生成随机密码)* | 首次初始化数据库时指定管理员 `admin` 的初始密码；未设置时自动生成高强度随机初始密码并在启动日志中打印一次 |
-| *(无)* | `PUID` | `1000`（仅 Docker 容器） | 容器内运行进程的 UID（非负整数）；降权时会保留容器通过 `group_add` 注入的非零附加组，若挂载的 Docker Socket 为非零 GID 的组可写套接字也会自动加入该 GID（绝不自动加入 GID `0`）。显式设置时若受限挂载（如 NAS、NFS `root_squash`、SMB 或 rootless 卷）导致 `chown` 失败，只要数据目录及现有 SQLite 文件对目标 `PUID:PGID` 可写仍会告警并继续启动，缺少写权限则报权限错误并中止启动；若已挂载的 Docker Socket 对目标 `PUID:PGID` 与附加组不可读写，启动时会输出告警日志。与 `PGID` 均未设置时，挂载目录及已挂载 Docker Socket 均可访问则自动降权为 `1000:1000`，否则保持 `root` 并打印说明以兼容现有权限挂载 |
+| *(无)* | `PUID` | `1000`（仅 Docker 容器） | 容器内运行进程的 UID（非负整数）；`Dockerfile` 预建 `/app/data`、`/app/logs` 与 `/Media` 并归属 `1000:1000`。降权时会保留容器通过 `group_add` 注入的非零附加组，若挂载的 Docker Socket 为非零 GID 的组可写套接字也会自动加入该 GID（绝不自动加入 GID `0`）。显式设置时入口脚本会递归对齐数据目录与 `/app/logs` 属主；若受限挂载（如 NAS、NFS `root_squash`、SMB 或 rootless 卷）导致 `chown` 失败，只要数据目录及现有 SQLite 文件对目标 `PUID:PGID` 可写仍会告警并继续启动，缺少写权限则报权限错误并中止启动；若已挂载的 Docker Socket 对目标 `PUID:PGID` 与附加组不可读写，启动时会输出告警日志。与 `PGID` 均未设置时，数据目录、`/app/logs`、`/Media` 及已挂载 Docker Socket 均可访问则自动降权为 `1000:1000`，否则保持 `root` 并打印说明以兼容现有权限挂载 |
 | *(无)* | `PGID` | `1000`（仅 Docker 容器，若仅设 `PUID` 则跟随 `PUID`） | 容器内运行进程的 GID（非负整数）；与 `PUID` 及容器非零 `group_add` 附加组配合控制容器内文件、Docker Socket 读写权限及启动前的数据目录写权限校验（受限挂载 `chown` 失败时：可写则告警后继续，不可写则报错退出） |
 | *(无)* | `UMASK` | *(留空，跟随容器默认 `022`)* | 可选 3～4 位八进制进程权限掩码（如 `002` 或 `000`）；未设置时保持默认 `022` 以保护 `/app/data` SQLite 数据库，同时媒体输出目录与 `.strm`/元数据文件会自动继承最近已有祖先目录的权限位与非 root 属主（兼容 Emby/Jellyfin 刮削写入） |
 | *(无)* | `STRMFLOW_DOCKER_SOCKET` | `/var/run/docker.sock` | 面板内 Docker 热自更新连接的 Docker Engine Unix Socket 路径（挂载后自动启用面板一键更新与空闲自动更新，失败自动回滚；非 root 运行且配合 `no-new-privileges:true` 时，入口脚本会自动加入该套接字的非零组可写 GID 并保留 `group_add` 附加组，若因权限不足导致 `/_ping` 失败会在启动和探测日志中输出告警） |
@@ -79,6 +79,11 @@ services:
     stop_grace_period: 30s
     security_opt:
       - no-new-privileges:true
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
     # 使用内置 --healthcheck 探针检测 /readyz 就绪端点（无需额外安装 curl）
     healthcheck:
       test: ["CMD", "/usr/local/bin/strmflow", "--healthcheck"]
@@ -119,16 +124,18 @@ services:
       # - /mnt/rclone:/mnt/rclone:rslave
 ```
 
-> **路径对齐建议**：若希望免配 Emby 路径映射，建议让 `StrmFlow` 容器与 `Emby` 容器挂载相同的容器内目标路径（例如均挂载为 `/Media`，并在其下按任务输出到 `/Media/strm/...`）；若路径不同，可在「服务联动 > 媒体服务器 > 编辑服务器 > 路径映射」中添加前缀替换规则。
+> **路径与日志目录说明**：若希望免配 Emby 路径映射，建议让 `StrmFlow` 容器与 `Emby` 容器挂载相同的容器内目标路径（例如均挂载为 `/Media`，并在其下按任务输出到 `/Media/strm/...`）；若路径不同，可在「服务联动 > 媒体服务器 > 编辑服务器 > 路径映射」中添加前缀替换规则。容器标准输出默认通过 `logging` 配置 `json-file` 日志轮转（`max-size: "10m"`、`max-file: "3"`）避免占满磁盘；应用落盘日志目录 `/app/logs` 在镜像构建时预建并归属 `1000:1000`，启动时由 `docker-entrypoint.sh` 校验可写性并在配置 `PUID`/`PGID` 时自动对齐属主。
 
 ### 可观测性与运维端点
 
 - **存活探针 `GET /healthz`**：无需鉴权，进程存活即返回 `200 OK`（`{"status":"ok"}`）。
 - **就绪探针 `GET /readyz`**：无需鉴权，执行非阻塞 SQLite 健康检查；正常返回 `200 OK`（`{"status":"ready"}`），收到 `SIGTERM`/`SIGINT` 进入优雅停机排空期返回 `503`（`{"status":"draining"}`），数据库异常返回 `503`（`{"status":"unready"}`）。Docker 容器使用内置 `strmflow --healthcheck` 自动探测 `/readyz`。
+- **请求链路追踪（`X-Request-Id`）**：所有 HTTP 请求（含 `/healthz`、`/readyz` 与 `/metrics`）均由追踪中间件校验入站 `X-Request-Id`（允许最长 128 字符的 ASCII 字母、数字及 `-` `_` `.` `:`；缺失或非法时自动生成 UUID v4），将其绑定到日志 Span 且不记录原始查询参数，并在响应头中原样回传 `X-Request-Id`。
+- **系统状态与日志健康（`GET /api/system/status`）**：除运行状态 `status`、`db_ok`、`uptime_seconds` 与内存缓冲日志数 `buffered_logs` 外，还暴露异步磁盘日志健康计数 `dropped_log_events`（通道满丢弃事件数）与 `disk_log_write_errors`（落盘 I/O 错误数）。
 - **Prometheus 指标 `GET /metrics`**：输出标准 Prometheus 文本格式（`text/plain; version=0.0.4; charset=utf-8`），默认开启且仅允许回环地址抓取。鉴权优先级为：
   1. 若已配置 `metrics_token`（或 `STRMFLOW_METRICS_TOKEN`），所有抓取请求均须携带 `Authorization: Bearer <metrics_token>`；
   2. 未配置专用令牌但面板鉴权开启时，所有接口（含回环地址）均须携带 `Authorization: Bearer <auth.api_token>`；
-  3. 暴露指标涵盖 HTTP 请求量与耗时（`strmflow_http_*`）、Google Drive API 调用/限流等待/重试/号池错误与内存下载体积超限拒绝（`strmflow_gdrive_*`、`strmflow_gdrive_download_size_limit_rejections_total`）、同步与工作流执行（`strmflow_sync_*`、`strmflow_workflow_*`）、活跃任务、待审批删除批次与超大元数据护栏（`strmflow_active_jobs`、`strmflow_pending_approval_batches`、`strmflow_pending_oversized_meta_batches`、`strmflow_oversized_meta_skipped_total`、`strmflow_oversized_meta_actions_total`）、SQLite 读写等待与 WAL 体积（`strmflow_sqlite_*`）以及进程运行时长（`strmflow_process_uptime_seconds`）。
+  3. 暴露指标涵盖 HTTP 请求量与耗时（`strmflow_http_*`）、Google Drive API 调用/限流等待/重试/号池错误与内存下载体积超限拒绝（`strmflow_gdrive_*`、`strmflow_gdrive_download_size_limit_rejections_total`）、同步与工作流执行（`strmflow_sync_*`、`strmflow_workflow_*`）、后台任务异常与 Push 通道续期（`strmflow_background_*`、`strmflow_watch_renewals_total`）、活跃任务、删除熔断与超大元数据护栏（`strmflow_active_jobs`、`strmflow_pending_approval_batches`、`strmflow_pending_oversized_meta_batches`、`strmflow_circuit_breaker_triggers_total`、`strmflow_oversized_meta_skipped_total`、`strmflow_oversized_meta_actions_total`）、SQLite 读写等待/WAL 体积与反序列化错误（`strmflow_sqlite_*`、`strmflow_db_json_deserialize_errors_total`）、异步磁盘日志健康（`strmflow_log_*`：`strmflow_log_dropped_events_total`、`strmflow_log_write_errors_total`）、下游集成请求（`strmflow_integration_*`）、SSE 实时日志流（`strmflow_sse_*`）、异步通知队列（`strmflow_notify_*`）、应用内自更新（`strmflow_updater_*`）、文件归档流式下载（`strmflow_archive_*`）以及进程运行时长（`strmflow_process_uptime_seconds`）。
 - **优雅停机**：进程收到 `SIGTERM` / `SIGINT` 后会立即切换 `/readyz` 为 `draining`、向活跃同步/工作流任务发送协作取消信号，并等待最多 25 秒完成任务与后台调度排空；容器入口脚本（`docker-entrypoint.sh`）全程通过 `exec` / `exec setpriv` 以 PID 1 启动主进程，确保信号直达。
 
 ---
@@ -283,13 +290,16 @@ services:
 cargo test --locked
 cargo clippy --all-targets --locked
 
-# 前端安装、质量门禁（typecheck / lint / format:check / test）与构建
+# 前端安装、质量门禁（typecheck / lint / format:check / test）、覆盖率与 E2E 测试、构建
 pnpm --dir web install --frozen-lockfile
 pnpm --dir web run check
+pnpm --dir web run test:coverage
 pnpm --dir web run build
+pnpm --dir web run test:e2e
 
-# 文档与部署配置一致性检查
+# 文档与部署配置一致性检查（含自测）
 sh scripts/check-docs-drift.sh
+sh scripts/check-docs-drift.sh --self-test
 ```
 
 提交代码前请启用本地 Conventional Commits 校验钩子，详见 [CONTRIBUTING.md](CONTRIBUTING.md)：
