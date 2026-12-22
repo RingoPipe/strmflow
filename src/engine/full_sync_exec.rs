@@ -110,7 +110,15 @@ pub(super) struct PreloadedSubtree {
 struct FullSyncSnapshot {
     maybe_drive: Option<DriveRecord>,
     maybe_acc: Option<GoogleAccount>,
+    snapshot_start_page_token: Option<String>,
     preloaded_subtrees: Vec<Option<PreloadedSubtree>>,
+}
+
+struct RebuiltExpectedSets {
+    expected_strm_paths: HashSet<PathBuf>,
+    expected_meta_paths: HashSet<PathBuf>,
+    folder_id_entries: HashMap<String, Option<String>>,
+    cancelled: bool,
 }
 
 struct FullSyncRunState {
@@ -174,17 +182,17 @@ struct FullTreeReconcileOutcome {
     pending_meta_ups: Vec<MetaUploadItem>,
 }
 
-struct LocalOnlyMetaItem {
-    local_path: PathBuf,
-    rel_path: String,
-    ext: String,
-    cloud_path: String,
+pub(super) struct LocalOnlyMetaItem {
+    pub(super) local_path: PathBuf,
+    pub(super) rel_path: String,
+    pub(super) ext: String,
+    pub(super) cloud_path: String,
 }
 
-struct OrphanScanResult {
-    expected_strm_count: usize,
-    stale_strms: Vec<(PathBuf, PathBuf)>,
-    local_only_metas: Vec<LocalOnlyMetaItem>,
+pub(super) struct OrphanScanResult {
+    pub(super) expected_strm_count: usize,
+    pub(super) stale_strms: Vec<(PathBuf, PathBuf)>,
+    pub(super) local_only_metas: Vec<LocalOnlyMetaItem>,
 }
 
 struct FullSyncRunCtx<'a> {
@@ -427,43 +435,61 @@ impl SyncCoordinator {
         )
         .await?;
 
-        // Release `strm_dir_locks` before slow mapping metadata transfers, and execute them
-        // before orphan cleanup so cancelling mid-transfer skips orphan deletion and circuit breaker.
-        drop(fs_guard.take());
+        // Keep `strm_dir_locks` held when no mapping metadata transfers are queued so routine
+        // runs enter orphan cleanup without an unnecessary lock release and re-acquisition gap.
+        let has_deferred_meta_transfers =
+            !state.pending_meta_dls.is_empty() || !state.pending_overwrite_meta_ups.is_empty();
+        let mut released_fs_guard = false;
+        if has_deferred_meta_transfers && !dry_run && !state.was_cancelled {
+            // Release `strm_dir_locks` before slow mapping metadata transfers, and execute them
+            // before orphan cleanup so cancelling mid-transfer skips orphan deletion and circuit breaker.
+            released_fs_guard = fs_guard.take().is_some();
 
-        self.execute_deferred_full_sync_mapping_meta_transfers(
-            &task,
-            &run_ctx,
-            &base_strm_root,
-            &task_strm_roots,
-            &snapshot,
-            &mut state,
-        )
-        .await?;
+            self.execute_deferred_full_sync_mapping_meta_transfers(
+                &task,
+                &run_ctx,
+                &base_strm_root,
+                &task_strm_roots,
+                &snapshot,
+                &mut state,
+            )
+            .await?;
+        }
 
         if task_ctrl.is_cancelled() {
             state.was_cancelled = true;
         }
 
-        let mut fs_guard = if !dry_run
-            && !drive_lock_held
-            && !state.was_cancelled
-            && !task_strm_roots.is_empty()
-        {
+        if released_fs_guard && !state.was_cancelled {
             match self
                 .lock_for_strm_dirs_cancellable(&task_strm_roots, Some(&task_ctrl))
                 .await
             {
-                Ok(guard) => Some(guard),
+                Ok(guard) => {
+                    fs_guard = Some(guard);
+                }
                 Err(_) if task_ctrl.is_cancelled() => {
                     state.was_cancelled = true;
-                    None
                 }
                 Err(e) => return Err(e),
             }
-        } else {
-            None
-        };
+        }
+
+        if released_fs_guard
+            && !dry_run
+            && !state.was_cancelled
+            && mode != SyncTriggerMode::FullLocal
+        {
+            self.refresh_expected_sets_if_token_drifted(
+                &task,
+                &run_ctx,
+                &base_strm_root,
+                &mappings,
+                &mut snapshot,
+                &mut state,
+            )
+            .await?;
+        }
 
         let orphans = self
             .scan_orphan_files(&task, &rules, &task_ctrl, &mut state)
@@ -719,6 +745,7 @@ impl SyncCoordinator {
         } else {
             None
         };
+        let mut snapshot_start_page_token = None;
         let mut preloaded_subtrees: Vec<Option<PreloadedSubtree>> =
             Vec::with_capacity(mappings.len());
         if !is_full_local {
@@ -734,6 +761,7 @@ impl SyncCoordinator {
                     drive.drive_name
                 );
             }
+            snapshot_start_page_token = Some(drive.start_page_token.clone());
             let active_overlay = window_overlay.and_then(|(exp_tok, ov)| {
                 if drive.start_page_token == *exp_tok {
                     Some(ov)
@@ -758,7 +786,190 @@ impl SyncCoordinator {
         Ok(FullSyncSnapshot {
             maybe_drive,
             maybe_acc,
+            snapshot_start_page_token,
             preloaded_subtrees,
+        })
+    }
+
+    /// Re-verifies `gd_drives.start_page_token` after re-acquiring `strm_dir_locks` following
+    /// deferred metadata transfers. Preserves strict `strm_dir_locks -> drive_locks` ordering and
+    /// reads only local SQLite state to rebuild expected STRM/metadata sets on token drift.
+    async fn refresh_expected_sets_if_token_drifted(
+        &self,
+        task: &SyncTask,
+        ctx: &FullSyncRunCtx<'_>,
+        base_strm_root: &Path,
+        mappings: &[TaskFolderMapping],
+        snapshot: &mut FullSyncSnapshot,
+        state: &mut FullSyncRunState,
+    ) -> Result<()> {
+        if ctx.drive_lock_held || task.drive_id.is_empty() {
+            return Ok(());
+        }
+        let Some(snapshot_token) = snapshot.snapshot_start_page_token.clone() else {
+            return Ok(());
+        };
+
+        let drive_lock = self.lock_for_drive(&task.drive_id);
+        let refreshed = {
+            let _drive_guard = match lock_mutex_cancellable(&drive_lock, Some(ctx.task_ctrl)).await
+            {
+                Ok(guard) => guard,
+                Err(_) if ctx.task_ctrl.is_cancelled() => {
+                    state.was_cancelled = true;
+                    return Ok(());
+                }
+                Err(e) => return Err(e),
+            };
+            let did = task.drive_id.clone();
+            let snap_tok = snapshot_token.clone();
+            let mappings_owned = mappings.to_vec();
+            self.db
+                .run_blocking(move |db| {
+                    Self::reload_subtrees_on_token_drift_blocking(
+                        &db,
+                        &did,
+                        &snap_tok,
+                        &mappings_owned,
+                    )
+                })
+                .await?
+        };
+
+        let Some((current_drive, reloaded_subtrees)) = refreshed else {
+            return Ok(());
+        };
+
+        let new_token = current_drive.start_page_token.clone();
+        tracing::info!(
+            task_id = %task.id,
+            drive_id = %current_drive.drive_id,
+            snapshot_token = %snapshot_token,
+            current_token = %new_token,
+            "Drive start_page_token drifted during full sync metadata transfer; rebuilding expected path sets from SQLite"
+        );
+
+        let base_root_owned = base_strm_root.to_path_buf();
+        let mappings_owned = mappings.to_vec();
+        let rules_owned = ctx.rules.clone();
+        let skip_bdmv = task.skip_bdmv_fragments;
+        let ctrl_owned = ctx.task_ctrl.clone();
+        let rebuilt = tokio::task::spawn_blocking(move || {
+            Self::rebuild_expected_sets_blocking(
+                &base_root_owned,
+                &mappings_owned,
+                &reloaded_subtrees,
+                &rules_owned,
+                skip_bdmv,
+                &ctrl_owned,
+            )
+        })
+        .await
+        .map_err(|e| anyhow!("重建期望路径集合任务异常: {}", e))??;
+
+        if rebuilt.cancelled {
+            state.was_cancelled = true;
+            return Ok(());
+        }
+
+        state.expected_strm_paths = rebuilt.expected_strm_paths;
+        state.expected_meta_paths = rebuilt.expected_meta_paths;
+        for (cloud_dir, folder_id) in rebuilt.folder_id_entries {
+            state.folder_id_cache.entry(cloud_dir).or_insert(folder_id);
+        }
+        snapshot.snapshot_start_page_token = Some(new_token);
+        snapshot.maybe_drive = Some(current_drive);
+        Ok(())
+    }
+
+    fn reload_subtrees_on_token_drift_blocking(
+        db: &BlockingReadDb,
+        did: &str,
+        snapshot_token: &str,
+        mappings: &[TaskFolderMapping],
+    ) -> Result<Option<(DriveRecord, Vec<PreloadedSubtree>)>> {
+        let Some(current_drive) = db.get_drive(did)? else {
+            return Ok(None);
+        };
+        if current_drive.start_page_token == snapshot_token {
+            return Ok(None);
+        }
+        if current_drive.total_nodes == 0 {
+            bail!(
+                "网盘 '{}' 本地目录树已被清空，已中止孤儿清理以防止误删",
+                current_drive.drive_name
+            );
+        }
+        let mut subtrees = Vec::with_capacity(mappings.len());
+        for m in mappings {
+            let root_folder_id = Self::resolve_mapping_root_folder_id(db, &current_drive, m, None)?;
+            let items =
+                db.list_subtree_files_with_rel_path(&current_drive.drive_id, &root_folder_id)?;
+            subtrees.push(PreloadedSubtree {
+                root_folder_id,
+                items,
+            });
+        }
+        Ok(Some((current_drive, subtrees)))
+    }
+
+    fn rebuild_expected_sets_blocking(
+        base_strm_root: &Path,
+        mappings: &[TaskFolderMapping],
+        subtrees: &[PreloadedSubtree],
+        rules: &FullSyncRules,
+        skip_bdmv_fragments: bool,
+        ctrl: &JobControl,
+    ) -> Result<RebuiltExpectedSets> {
+        let mut expected_strm_paths = HashSet::new();
+        let mut expected_meta_paths = HashSet::new();
+        let mut folder_id_entries: HashMap<String, Option<String>> = HashMap::new();
+        let mut cancelled = false;
+
+        for (m, preloaded) in mappings.iter().zip(subtrees.iter()) {
+            if ctrl.is_cancelled() {
+                cancelled = true;
+                break;
+            }
+            let m_strm_root = Self::resolve_mapping_strm_root(base_strm_root, &m.strm_sub_dir);
+            let mut strm_validator = ScopedRootValidator::new(&m_strm_root)?;
+            Self::populate_folder_id_cache(&mut folder_id_entries, &m.cloud_path, preloaded);
+
+            for (node, rel_path) in &preloaded.items {
+                if ctrl.is_cancelled() {
+                    cancelled = true;
+                    break;
+                }
+                if node.is_dir
+                    || is_excluded_by_keywords(rel_path, &rules.exclude_kws)
+                    || (skip_bdmv_fragments && is_bdmv_or_dvd_fragment(rel_path))
+                {
+                    continue;
+                }
+                let ext = file_ext_lower(&node.name);
+                if rules.strm_exts.contains(&ext) {
+                    if node.size > 0 && node.size < rules.min_bytes {
+                        continue;
+                    }
+                    if let Ok(sp) = strm_validator.target_strm_path(rel_path) {
+                        expected_strm_paths.insert(sp);
+                    }
+                } else if rules.meta_exts.contains(&ext) {
+                    if let Ok(dst_meta) = Self::join_rel(&m_strm_root, rel_path) {
+                        expected_meta_paths.insert(dst_meta);
+                    }
+                }
+            }
+            if cancelled {
+                break;
+            }
+        }
+
+        Ok(RebuiltExpectedSets {
+            expected_strm_paths,
+            expected_meta_paths,
+            folder_id_entries,
+            cancelled,
         })
     }
 
@@ -1768,17 +1979,34 @@ impl SyncCoordinator {
         Ok(scan_result)
     }
 
-    fn scan_orphan_files_blocking(
+    fn normalized_path_depth(norm_key: &str) -> usize {
+        norm_key.split('/').filter(|seg| !seg.is_empty()).count()
+    }
+
+    pub(super) fn scan_orphan_files_blocking(
         roots: &[(PathBuf, String)],
         expected_strms: &HashSet<PathBuf>,
         expected_metas: &HashSet<PathBuf>,
         meta_exts: &HashSet<String>,
         ctrl: &JobControl,
     ) -> (OrphanScanResult, bool) {
+        // Walk deepest mapping roots first and track visited normalized paths so overlapping
+        // parent/child roots record each file once and attribute nested metadata to the deepest root.
+        let mut ordered_roots: Vec<(&PathBuf, &String, usize, usize)> = roots
+            .iter()
+            .map(|(root, cloud_path)| {
+                let norm_key = Self::normalize_strm_dir_key(root);
+                let depth = Self::normalized_path_depth(&norm_key);
+                (root, cloud_path, depth, norm_key.len())
+            })
+            .collect();
+        ordered_roots.sort_by(|a, b| b.2.cmp(&a.2).then_with(|| b.3.cmp(&a.3)));
+
+        let mut visited_files: HashSet<String> = HashSet::new();
         let mut stale_strms: Vec<(PathBuf, PathBuf)> = Vec::new();
         let mut local_only_metas: Vec<LocalOnlyMetaItem> = Vec::new();
         let mut cancelled = false;
-        for (m_strm_root, m_cloud_path) in roots {
+        for (m_strm_root, m_cloud_path, _, _) in ordered_roots {
             if ctrl.is_cancelled() {
                 cancelled = true;
                 break;
@@ -1804,6 +2032,10 @@ impl SyncCoordinator {
                     continue;
                 }
                 let p = entry.path().to_path_buf();
+                let visited_key = Self::normalize_strm_dir_key(&p);
+                if !visited_files.insert(visited_key) {
+                    continue;
+                }
                 let fname = entry.file_name().to_string_lossy();
                 let ext = file_ext_lower(&fname);
                 if ext == ".strm" {

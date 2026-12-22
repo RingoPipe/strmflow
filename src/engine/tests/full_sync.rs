@@ -4501,3 +4501,654 @@ async fn test_oversized_meta_empty_selected_keys_rejected_and_partial_failure_pr
     assert!(db.get_pending_approval(&batch.id).await.unwrap().is_none());
     coord.shutdown_log_writer().await;
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn test_full_sync_refreshes_expected_sets_on_token_drift_during_meta_transfer() {
+    use axum::{
+        extract::State,
+        routing::{get, post},
+        Json, Router,
+    };
+    use serde_json::json;
+
+    #[derive(Clone)]
+    struct DownloadBarrierState {
+        dl_entered_tx: tokio::sync::watch::Sender<bool>,
+        dl_release_rx: tokio::sync::watch::Receiver<bool>,
+    }
+
+    let (dl_entered_tx, mut dl_entered_rx) = tokio::sync::watch::channel(false);
+    let (dl_release_tx, dl_release_rx) = tokio::sync::watch::channel(false);
+
+    let app = Router::new()
+        .route(
+            "/token",
+            post(|| async { Json(json!({ "access_token": "tok_drift", "expires_in": 3600 })) }),
+        )
+        .route(
+            "/drive/v3/files/file_dl_nfo",
+            get(|State(st): State<DownloadBarrierState>| async move {
+                let _ = st.dl_entered_tx.send(true);
+                let mut release_rx = st.dl_release_rx.clone();
+                let _ = release_rx.wait_for(|&released| released).await;
+                "<downloaded_nfo/>"
+            }),
+        )
+        .with_state(DownloadBarrierState {
+            dl_entered_tx,
+            dl_release_rx,
+        });
+
+    struct AbortOnDrop(tokio::task::JoinHandle<()>);
+    impl Drop for AbortOnDrop {
+        fn drop(&mut self) {
+            self.0.abort();
+        }
+    }
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base_url = format!("http://{}", listener.local_addr().unwrap());
+    let _srv = AbortOnDrop(tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    }));
+
+    let tmp_dir = tempfile::tempdir().unwrap();
+    let db = Database::open(&tmp_dir.path().join("token_drift.db")).unwrap();
+    let strm_dir = tmp_dir.path().join("strm_drift");
+    let mount_dir = tmp_dir.path().join("mount");
+    std::fs::create_dir_all(&strm_dir).unwrap();
+    std::fs::create_dir_all(&mount_dir).unwrap();
+
+    // Seed genuine orphans to confirm orphan cleanup still removes truly stale files.
+    let stale_strm = strm_dir.join("Stale.strm");
+    let stale_nfo = strm_dir.join("Stale.nfo");
+    std::fs::write(&stale_strm, "/mnt/Stale.mkv").unwrap();
+    std::fs::write(&stale_nfo, "<stale/>").unwrap();
+
+    let coord = SyncCoordinator::new(
+        db.clone(),
+        GoogleDriveHub::new_with_base_urls("", 100.0, &base_url, &base_url).unwrap(),
+        IntegrationDispatcher::new().unwrap(),
+    );
+    coord
+        .gdrive
+        .set_test_token_uri_override(format!("{}/token", base_url));
+
+    let acc = make_test_sa_account_with_token_uri("acc_drift", format!("{}/token", base_url));
+    db.upsert_account(&acc).await.unwrap();
+
+    let drive = DriveRecord {
+        drive_id: "drv_drift".into(),
+        account_id: acc.id.clone(),
+        watch_account_id: String::new(),
+        pool_id: String::new(),
+        pull_concurrency_mode: "auto".into(),
+        pull_concurrency: 0,
+        pull_stream_cap: 0,
+        pull_calibrated_at: None,
+        drive_name: "DriftDrive".into(),
+        remark: String::new(),
+        is_team_drive: true,
+        start_page_token: "tok_1".into(),
+        watch_channel_id: String::new(),
+        watch_resource_id: String::new(),
+        watch_expiration: None,
+        total_nodes: 3,
+        last_full_sync_at: None,
+        last_inc_sync_at: None,
+    };
+    db.upsert_drive(&drive).await.unwrap();
+    db.replace_drive_tree(
+        &drive,
+        &[
+            CloudNode {
+                id: "dir_movies".into(),
+                drive_id: "drv_drift".into(),
+                parent_id: "drv_drift".into(),
+                name: "Movies".into(),
+                mime_type: "application/vnd.google-apps.folder".into(),
+                is_dir: true,
+                size: 0,
+                md5_checksum: String::new(),
+                modified_time: 100,
+                shortcut_target_id: String::new(),
+                shortcut_target_mime: String::new(),
+                trashed: false,
+            },
+            CloudNode {
+                id: "vid_keep".into(),
+                drive_id: "drv_drift".into(),
+                parent_id: "dir_movies".into(),
+                name: "Keep.mkv".into(),
+                mime_type: "video/x-matroska".into(),
+                is_dir: false,
+                size: 1024 * 1024,
+                md5_checksum: "md5_keep".into(),
+                modified_time: 100,
+                shortcut_target_id: String::new(),
+                shortcut_target_mime: String::new(),
+                trashed: false,
+            },
+            CloudNode {
+                id: "file_dl_nfo".into(),
+                drive_id: "drv_drift".into(),
+                parent_id: "dir_movies".into(),
+                name: "MovieA.nfo".into(),
+                mime_type: "text/xml".into(),
+                is_dir: false,
+                size: 17,
+                md5_checksum: "md5_dl_a".into(),
+                modified_time: 100,
+                shortcut_target_id: String::new(),
+                shortcut_target_mime: String::new(),
+                trashed: false,
+            },
+        ],
+    )
+    .await
+    .unwrap();
+
+    let mut task = make_test_meta_task("drv_drift", &strm_dir, &mount_dir);
+    task.id = "task_drift".into();
+    task.cloud_monitor_path = "/DriftDrive/Movies".into();
+    task.cloud_monitor_folder_id = "dir_movies".into();
+    task.download_missing_meta = true;
+    task.local_only_policy = MetaLocalOnlyPolicy::DeleteLocal;
+    task.circuit_breaker_enabled = false;
+    task.num_threads = 1;
+    db.upsert_task(&task).await.unwrap();
+
+    let coord_bg = coord.clone();
+    let full_handle = tokio::spawn(async move {
+        coord_bg
+            .run_task_full_sync("task_drift", SyncTriggerMode::FullTree, false, false)
+            .await
+    });
+
+    tokio::time::timeout(Duration::from_secs(5), dl_entered_rx.wait_for(|&v| v))
+        .await
+        .expect("full sync must reach deferred metadata download barrier")
+        .unwrap();
+
+    // Simulate a concurrent incremental sync committing new nodes, advancing start_page_token,
+    // and writing the corresponding STRM and metadata files during the transfer lock gap.
+    let new_strm = strm_dir.join("NewEp.strm");
+    let new_nfo = strm_dir.join("NewEp.nfo");
+    {
+        let _inc_fs_guard = coord
+            .lock_for_strm_dir_cancellable(&strm_dir, None)
+            .await
+            .expect("strm_dir_locks must be free during deferred metadata transfer");
+        let drive_lock = coord.lock_for_drive("drv_drift");
+        let _inc_drive_guard = drive_lock.lock().await;
+
+        db.upsert_nodes_batch(&[
+            CloudNode {
+                id: "vid_inc_new".into(),
+                drive_id: "drv_drift".into(),
+                parent_id: "dir_movies".into(),
+                name: "NewEp.mkv".into(),
+                mime_type: "video/x-matroska".into(),
+                is_dir: false,
+                size: 2 * 1024 * 1024,
+                md5_checksum: "md5_inc_vid".into(),
+                modified_time: 200,
+                shortcut_target_id: String::new(),
+                shortcut_target_mime: String::new(),
+                trashed: false,
+            },
+            CloudNode {
+                id: "meta_inc_new".into(),
+                drive_id: "drv_drift".into(),
+                parent_id: "dir_movies".into(),
+                name: "NewEp.nfo".into(),
+                mime_type: "text/xml".into(),
+                is_dir: false,
+                size: 16,
+                md5_checksum: "md5_inc_nfo".into(),
+                modified_time: 200,
+                shortcut_target_id: String::new(),
+                shortcut_target_mime: String::new(),
+                trashed: false,
+            },
+        ])
+        .await
+        .unwrap();
+
+        let mut drifted_drive = db.get_drive("drv_drift").await.unwrap().unwrap();
+        drifted_drive.start_page_token = "tok_2".into();
+        drifted_drive.total_nodes = 5;
+        db.upsert_drive(&drifted_drive).await.unwrap();
+
+        std::fs::write(&new_strm, "/mnt/NewEp.mkv").unwrap();
+        std::fs::write(&new_nfo, "<inc_new_nfo/>").unwrap();
+    }
+
+    let _ = dl_release_tx.send(true);
+    let stats = tokio::time::timeout(Duration::from_secs(5), full_handle)
+        .await
+        .expect("full sync must finish after download barrier release")
+        .unwrap()
+        .unwrap();
+
+    assert!(stats.errors.is_empty(), "errors: {:?}", stats.errors);
+    assert_eq!(stats.meta_downloaded, 1);
+    assert_eq!(stats.strm_deleted, 1);
+    assert_eq!(stats.meta_deleted_or_gc, 1);
+    assert!(
+        new_strm.exists(),
+        "concurrent incremental STRM must be preserved after token-drift refresh"
+    );
+    assert!(
+        new_nfo.exists(),
+        "concurrent incremental metadata must be preserved after token-drift refresh"
+    );
+    assert!(strm_dir.join("Keep.strm").exists());
+    assert!(strm_dir.join("MovieA.nfo").exists());
+    assert!(!stale_strm.exists(), "genuine stale STRM must be deleted");
+    assert!(
+        !stale_nfo.exists(),
+        "genuine local-only metadata must be deleted"
+    );
+    coord.shutdown_log_writer().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn test_full_sync_retains_strm_dir_lock_when_no_deferred_meta_transfers() {
+    let tmp_dir = tempfile::tempdir().unwrap();
+    let db = Database::open(&tmp_dir.path().join("lock_retain.db")).unwrap();
+    let strm_dir = tmp_dir.path().join("strm_retain");
+    let mount_dir = tmp_dir.path().join("mount");
+    std::fs::create_dir_all(&strm_dir).unwrap();
+    std::fs::create_dir_all(&mount_dir).unwrap();
+
+    let keep_strm = strm_dir.join("Keep.strm");
+    let stale_strm = strm_dir.join("Stale.strm");
+    std::fs::write(&stale_strm, "/mnt/Stale.mkv").unwrap();
+
+    let coord = SyncCoordinator::new(
+        db.clone(),
+        GoogleDriveHub::new("", 10.0).unwrap(),
+        IntegrationDispatcher::new().unwrap(),
+    );
+
+    let acc = make_test_sa_account("acc_retain", "proj_retain", true);
+    db.upsert_account(&acc).await.unwrap();
+
+    let drive = DriveRecord {
+        drive_id: "drv_retain".into(),
+        account_id: acc.id.clone(),
+        watch_account_id: String::new(),
+        pool_id: String::new(),
+        pull_concurrency_mode: "auto".into(),
+        pull_concurrency: 0,
+        pull_stream_cap: 0,
+        pull_calibrated_at: None,
+        drive_name: "RetainDrive".into(),
+        remark: String::new(),
+        is_team_drive: true,
+        start_page_token: "tok_retain_1".into(),
+        watch_channel_id: String::new(),
+        watch_resource_id: String::new(),
+        watch_expiration: None,
+        total_nodes: 2,
+        last_full_sync_at: None,
+        last_inc_sync_at: None,
+    };
+    db.upsert_drive(&drive).await.unwrap();
+    db.replace_drive_tree(
+        &drive,
+        &[
+            CloudNode {
+                id: "dir_movies".into(),
+                drive_id: "drv_retain".into(),
+                parent_id: "drv_retain".into(),
+                name: "Movies".into(),
+                mime_type: "application/vnd.google-apps.folder".into(),
+                is_dir: true,
+                size: 0,
+                md5_checksum: String::new(),
+                modified_time: 100,
+                shortcut_target_id: String::new(),
+                shortcut_target_mime: String::new(),
+                trashed: false,
+            },
+            CloudNode {
+                id: "vid_keep".into(),
+                drive_id: "drv_retain".into(),
+                parent_id: "dir_movies".into(),
+                name: "Keep.mkv".into(),
+                mime_type: "video/x-matroska".into(),
+                is_dir: false,
+                size: 1024 * 1024,
+                md5_checksum: "md5_keep".into(),
+                modified_time: 100,
+                shortcut_target_id: String::new(),
+                shortcut_target_mime: String::new(),
+                trashed: false,
+            },
+        ],
+    )
+    .await
+    .unwrap();
+
+    let mut task = make_test_meta_task("drv_retain", &strm_dir, &mount_dir);
+    task.id = "task_retain".into();
+    task.cloud_monitor_path = "/RetainDrive/Movies".into();
+    task.cloud_monitor_folder_id = "dir_movies".into();
+    task.download_missing_meta = false;
+    task.local_only_policy = MetaLocalOnlyPolicy::KeepLocal;
+    task.circuit_breaker_enabled = false;
+    db.upsert_task(&task).await.unwrap();
+
+    // Hold drive_locks so full sync acquires strm_dir_locks first and parks at snapshot load.
+    let cfg = db.load_config().unwrap();
+    let drive_lock = coord.lock_for_drive("drv_retain");
+    let drive_guard = drive_lock.lock_owned().await;
+
+    let coord_sync = coord.clone();
+    let task_sync = task.clone();
+    let sync_handle = tokio::spawn(async move {
+        coord_sync
+            .run_task_full_sync_body_inner(
+                task_sync,
+                cfg,
+                SyncTriggerMode::FullTree,
+                false,
+                DuplicateStrmPolicy::Skip,
+                None,
+                false,
+                None,
+                None,
+                false,
+                None,
+            )
+            .await
+    });
+
+    tokio::time::timeout(Duration::from_secs(2), async {
+        while coord.try_lock_strm_dir(&strm_dir).is_some() {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("full sync must acquire strm_dir_locks before waiting on drive_locks");
+
+    // Park a competing strm_dir_locks waiter before releasing drive_locks. If full sync dropped
+    // strm_dir_locks before orphan cleanup, this waiter could observe the intermediate state.
+    let coord_waiter = coord.clone();
+    let strm_dir_waiter = strm_dir.clone();
+    let keep_strm_waiter = keep_strm.clone();
+    let stale_strm_waiter = stale_strm.clone();
+    let waiter_handle = tokio::spawn(async move {
+        let _guard = coord_waiter
+            .lock_for_strm_dir_cancellable(&strm_dir_waiter, None)
+            .await
+            .unwrap();
+        (keep_strm_waiter.exists(), stale_strm_waiter.exists())
+    });
+
+    tokio::time::sleep(Duration::from_millis(20)).await;
+    drop(drive_guard);
+
+    let (keep_exists_on_acquire, stale_exists_on_acquire) =
+        tokio::time::timeout(Duration::from_secs(5), waiter_handle)
+            .await
+            .expect("competing strm_dir_locks waiter must acquire lock after orphan cleanup")
+            .unwrap();
+    let (stats, _) = tokio::time::timeout(Duration::from_secs(5), sync_handle)
+        .await
+        .expect("full sync must complete")
+        .unwrap()
+        .unwrap();
+
+    assert_eq!(stats.strm_created, 1);
+    assert_eq!(stats.strm_deleted, 1);
+    assert!(
+        keep_exists_on_acquire,
+        "new STRM must already exist when competing waiter acquires strm_dir_locks"
+    );
+    assert!(
+        !stale_exists_on_acquire,
+        "stale STRM must already be deleted before strm_dir_locks is released"
+    );
+    coord.shutdown_log_writer().await;
+}
+
+#[tokio::test]
+async fn test_full_sync_overlapping_mapping_roots_deduplicates_orphans_and_binds_deepest_meta_root()
+{
+    let tmp_dir = tempfile::tempdir().unwrap();
+    let db = Database::open(&tmp_dir.path().join("overlap_roots.db")).unwrap();
+    let cfg = db.load_config().unwrap();
+    let strm_dir = tmp_dir.path().join("strm_overlap");
+    let nested_dir = strm_dir.join("Movies");
+    let mount_dir = tmp_dir.path().join("mount");
+    std::fs::create_dir_all(&nested_dir).unwrap();
+    std::fs::create_dir_all(&mount_dir).unwrap();
+
+    let root_keep = strm_dir.join("RootKeep.strm");
+    let nested_keep = nested_dir.join("NestedKeep.strm");
+    let stale_root = strm_dir.join("StaleRoot.strm");
+    let stale_nested = nested_dir.join("StaleNested.strm");
+    let nested_only_meta = nested_dir.join("NestedOnly.nfo");
+    std::fs::write(&root_keep, "/mnt/RootKeep.mkv").unwrap();
+    std::fs::write(&nested_keep, "/mnt/Movies/NestedKeep.mkv").unwrap();
+    std::fs::write(&stale_root, "/mnt/StaleRoot.mkv").unwrap();
+    std::fs::write(&stale_nested, "/mnt/Movies/StaleNested.mkv").unwrap();
+    std::fs::write(&nested_only_meta, "<nested_only/>").unwrap();
+
+    // Direct orphan scan check with parent listed before child root.
+    let expected_strms: std::collections::HashSet<PathBuf> =
+        [root_keep.clone(), nested_keep.clone()]
+            .into_iter()
+            .collect();
+    let expected_metas: std::collections::HashSet<PathBuf> = std::collections::HashSet::new();
+    let meta_exts: std::collections::HashSet<String> = [".nfo".to_string()].into_iter().collect();
+    let ctrl = crate::job_control::JobControl::new();
+    let (scan_res, cancelled) = SyncCoordinator::scan_orphan_files_blocking(
+        &[
+            (strm_dir.clone(), "/OverlapDrive/Library".to_string()),
+            (
+                nested_dir.clone(),
+                "/OverlapDrive/Library/Movies".to_string(),
+            ),
+        ],
+        &expected_strms,
+        &expected_metas,
+        &meta_exts,
+        &ctrl,
+    );
+    assert!(!cancelled);
+    assert_eq!(scan_res.stale_strms.len(), 2);
+    let nested_stale_hits: Vec<&(PathBuf, PathBuf)> = scan_res
+        .stale_strms
+        .iter()
+        .filter(|(p, _)| p == &stale_nested)
+        .collect();
+    assert_eq!(
+        nested_stale_hits.len(),
+        1,
+        "nested stale STRM must appear exactly once in stale_strms"
+    );
+    assert_eq!(
+        nested_stale_hits[0].1, nested_dir,
+        "nested stale STRM must bind to the deepest matching mapping root"
+    );
+    assert_eq!(
+        scan_res.local_only_metas.len(),
+        1,
+        "nested local-only metadata must appear exactly once"
+    );
+    assert_eq!(scan_res.local_only_metas[0].local_path, nested_only_meta);
+    assert_eq!(
+        scan_res.local_only_metas[0].cloud_path,
+        "/OverlapDrive/Library/Movies"
+    );
+    assert_eq!(scan_res.local_only_metas[0].rel_path, "NestedOnly.nfo");
+
+    // End-to-end full sync check for strm_deleted, downstream events, and delete ledger.
+    let coord = SyncCoordinator::new(
+        db.clone(),
+        GoogleDriveHub::new("", 10.0).unwrap(),
+        IntegrationDispatcher::new().unwrap(),
+    );
+    let acc = make_test_sa_account("acc_overlap", "proj_overlap", true);
+    db.upsert_account(&acc).await.unwrap();
+
+    let drive = DriveRecord {
+        drive_id: "drv_overlap".into(),
+        account_id: acc.id.clone(),
+        watch_account_id: String::new(),
+        pool_id: String::new(),
+        pull_concurrency_mode: "auto".into(),
+        pull_concurrency: 0,
+        pull_stream_cap: 0,
+        pull_calibrated_at: None,
+        drive_name: "OverlapDrive".into(),
+        remark: String::new(),
+        is_team_drive: true,
+        start_page_token: "tok_overlap_1".into(),
+        watch_channel_id: String::new(),
+        watch_resource_id: String::new(),
+        watch_expiration: None,
+        total_nodes: 4,
+        last_full_sync_at: None,
+        last_inc_sync_at: None,
+    };
+    db.upsert_drive(&drive).await.unwrap();
+    db.replace_drive_tree(
+        &drive,
+        &[
+            CloudNode {
+                id: "dir_library".into(),
+                drive_id: "drv_overlap".into(),
+                parent_id: "drv_overlap".into(),
+                name: "Library".into(),
+                mime_type: "application/vnd.google-apps.folder".into(),
+                is_dir: true,
+                size: 0,
+                md5_checksum: String::new(),
+                modified_time: 100,
+                shortcut_target_id: String::new(),
+                shortcut_target_mime: String::new(),
+                trashed: false,
+            },
+            CloudNode {
+                id: "dir_movies".into(),
+                drive_id: "drv_overlap".into(),
+                parent_id: "dir_library".into(),
+                name: "Movies".into(),
+                mime_type: "application/vnd.google-apps.folder".into(),
+                is_dir: true,
+                size: 0,
+                md5_checksum: String::new(),
+                modified_time: 100,
+                shortcut_target_id: String::new(),
+                shortcut_target_mime: String::new(),
+                trashed: false,
+            },
+            CloudNode {
+                id: "vid_root_keep".into(),
+                drive_id: "drv_overlap".into(),
+                parent_id: "dir_library".into(),
+                name: "RootKeep.mkv".into(),
+                mime_type: "video/x-matroska".into(),
+                is_dir: false,
+                size: 1024 * 1024,
+                md5_checksum: "md5_root_keep".into(),
+                modified_time: 100,
+                shortcut_target_id: String::new(),
+                shortcut_target_mime: String::new(),
+                trashed: false,
+            },
+            CloudNode {
+                id: "vid_nested_keep".into(),
+                drive_id: "drv_overlap".into(),
+                parent_id: "dir_movies".into(),
+                name: "NestedKeep.mkv".into(),
+                mime_type: "video/x-matroska".into(),
+                is_dir: false,
+                size: 1024 * 1024,
+                md5_checksum: "md5_nested_keep".into(),
+                modified_time: 100,
+                shortcut_target_id: String::new(),
+                shortcut_target_mime: String::new(),
+                trashed: false,
+            },
+        ],
+    )
+    .await
+    .unwrap();
+
+    let mut task = make_test_meta_task("drv_overlap", &strm_dir, &mount_dir);
+    task.id = "task_overlap".into();
+    task.download_missing_meta = false;
+    task.local_only_policy = MetaLocalOnlyPolicy::KeepLocal;
+    task.circuit_breaker_enabled = false;
+    task.folder_mappings = vec![
+        TaskFolderMapping {
+            cloud_path: "/OverlapDrive/Library".into(),
+            cloud_folder_id: "dir_library".into(),
+            strm_sub_dir: String::new(),
+            local_mount_path: String::new(),
+        },
+        TaskFolderMapping {
+            cloud_path: "/OverlapDrive/Library/Movies".into(),
+            cloud_folder_id: "dir_movies".into(),
+            strm_sub_dir: "Movies".into(),
+            local_mount_path: String::new(),
+        },
+    ];
+    db.upsert_task(&task).await.unwrap();
+
+    let (stats, pending_downstream) = coord
+        .run_task_full_sync_body_inner(
+            task.clone(),
+            cfg,
+            SyncTriggerMode::FullTree,
+            false,
+            DuplicateStrmPolicy::Skip,
+            None,
+            false,
+            None,
+            None,
+            false,
+            None,
+        )
+        .await
+        .unwrap();
+
+    assert_eq!(stats.strm_deleted, 2);
+    assert!(!stale_nested.exists());
+    assert!(!stale_root.exists());
+    assert!(nested_keep.exists());
+    assert!(root_keep.exists());
+    assert!(nested_only_meta.exists());
+
+    let downstream = pending_downstream.expect("downstream events should be emitted for deletes");
+    let delete_events: Vec<&DownstreamChangeEvent> = downstream
+        .downstream_events
+        .iter()
+        .filter(|e| e.action == "delete" && e.media_kind == "strm")
+        .collect();
+    assert_eq!(
+        delete_events.len(),
+        2,
+        "overlapping roots must emit one delete event per stale STRM"
+    );
+    let nested_event_count = delete_events
+        .iter()
+        .filter(|e| e.local_path == stale_nested.to_string_lossy())
+        .count();
+    assert_eq!(
+        nested_event_count, 1,
+        "nested stale STRM must appear once in downstream events"
+    );
+    assert_eq!(
+        coord.recent_task_delete_count(&task.id).await.unwrap(),
+        2,
+        "delete ledger must record 2 unique deletes rather than duplicating nested roots"
+    );
+    coord.shutdown_log_writer().await;
+}
