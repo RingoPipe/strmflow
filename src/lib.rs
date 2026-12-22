@@ -29,3 +29,7 @@ pub fn workflow_internal_event_sink() -> engine::InternalEventSink {
         workflow::dispatch_internal_event(coord, &event_type, drive_id, task_id, payload);
     })
 }
+
+#[cfg(test)]
+#[path = "unit_tests/module_cycles.rs"]
+mod module_cycle_tests;
