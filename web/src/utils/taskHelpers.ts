@@ -66,6 +66,15 @@ function encodeUrlPathPreservingSlashes(path: string): string {
   return leading ? `/${encodedParts.join('/')}` : encodedParts.join('/');
 }
 
+export function hasLocalMountTarget(
+  task: Pick<SyncTask, 'local_mount_root' | 'folder_mappings'>
+): boolean {
+  if (task.local_mount_root?.trim()) {
+    return true;
+  }
+  return (task.folder_mappings ?? []).some((mapping) => Boolean(mapping.local_mount_path?.trim()));
+}
+
 export function previewStrmLine(task: SyncTask): string {
   const sample = 'Show/Season 1/S01E01.mkv';
   const m0 = task.folder_mappings?.[0];
