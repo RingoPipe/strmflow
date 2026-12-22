@@ -121,7 +121,7 @@ export function FilePaneToolbar({ ctrl }: { ctrl: FilePaneController }) {
           searchInput={searchInput}
           searchingGlobal={searchingGlobal}
           kindFilter={kindFilter}
-          filteredCount={entryCounts?.total}
+          filteredCount={listing ? entryCounts?.total : undefined}
           loading={loading}
           hasGlobalResults={Boolean(globalResults)}
           onSelectLocalMode={() => {

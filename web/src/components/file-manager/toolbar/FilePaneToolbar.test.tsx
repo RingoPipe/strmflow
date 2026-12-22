@@ -427,15 +427,24 @@ describe('FilePaneToolbar', () => {
     it('announces local filter entry counts via pre-mounted LiveStatus without moving focus', async () => {
       vi.useFakeTimers();
       try {
-        const ctrl = createMockController({
-          loading: true,
+        const initialCtrl = createMockController({
+          listing: null,
+          loading: false,
           entryCounts: { total: 0, folders: 0, files: 0 },
         });
-        const { container, rerender } = render(<FilePaneToolbar ctrl={ctrl} />);
+        const { container, rerender } = render(<FilePaneToolbar ctrl={initialCtrl} />);
 
         const liveRegion = screen.getByRole('status');
         expect(liveRegion).toHaveAttribute('aria-live', 'polite');
         expect(liveRegion).toHaveAttribute('aria-atomic', 'true');
+        expect(liveRegion).toHaveTextContent('');
+
+        const loadingCtrl = createMockController({
+          listing: null,
+          loading: true,
+          entryCounts: { total: 0, folders: 0, files: 0 },
+        });
+        rerender(<FilePaneToolbar ctrl={loadingCtrl} />);
         expect(liveRegion).toHaveTextContent('');
 
         const loadedCtrl = createMockController({
