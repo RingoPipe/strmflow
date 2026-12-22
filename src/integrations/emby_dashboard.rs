@@ -738,7 +738,7 @@ pub(super) async fn proxy_emby_image_variant(
         ("maxWidth", max_w_str.as_str()),
         ("quality", qual_str.as_str()),
     ];
-    let mut resp = client
+    let (mut resp, mut pending_metric) = client
         .get(&path, &query, Some(Duration::from_secs(10)))
         .await?;
     if !resp.status().is_success() {
@@ -749,11 +749,25 @@ pub(super) async fn proxy_emby_image_variant(
     let mut ctype_headers = resp.headers().get_all(reqwest::header::CONTENT_TYPE).iter();
     let first_ctype = ctype_headers.next();
     if ctype_headers.next().is_some() {
+        if let Some(m) = pending_metric.take() {
+            m.record(IntegrationOutcome::AppError);
+        }
         bail!("Emby 图片返回多个 Content-Type 响应头");
     }
-    let ctype = validate_poster_content_type(first_ctype.and_then(|v| v.to_str().ok()))?;
+    let ctype = match validate_poster_content_type(first_ctype.and_then(|v| v.to_str().ok())) {
+        Ok(ct) => ct,
+        Err(e) => {
+            if let Some(m) = pending_metric.take() {
+                m.record(IntegrationOutcome::AppError);
+            }
+            return Err(e);
+        }
+    };
     if let Some(content_len) = resp.content_length() {
         if content_len > MAX_EMBY_POSTER_BYTES as u64 {
+            if let Some(m) = pending_metric.take() {
+                m.record(IntegrationOutcome::AppError);
+            }
             bail!("Emby 图片响应体过大 ({} bytes)", content_len);
         }
     }
@@ -762,14 +776,34 @@ pub(super) async fn proxy_emby_image_variant(
         .map(|len| (len as usize).min(128 * 1024))
         .unwrap_or(0);
     let mut bytes = Vec::with_capacity(initial_cap);
-    while let Some(chunk) = resp.chunk().await.map_err(|e| e.without_url())? {
-        if bytes.len().saturating_add(chunk.len()) > MAX_EMBY_POSTER_BYTES {
-            bail!("Emby 图片响应体超过大小限制");
+    loop {
+        match resp.chunk().await {
+            Ok(Some(chunk)) => {
+                if bytes.len().saturating_add(chunk.len()) > MAX_EMBY_POSTER_BYTES {
+                    if let Some(m) = pending_metric.take() {
+                        m.record(IntegrationOutcome::AppError);
+                    }
+                    bail!("Emby 图片响应体超过大小限制");
+                }
+                bytes.extend_from_slice(&chunk);
+            }
+            Ok(None) => break,
+            Err(e) => {
+                if let Some(m) = pending_metric.take() {
+                    m.record(classify_reqwest_error(&e));
+                }
+                return Err(e.without_url().into());
+            }
         }
-        bytes.extend_from_slice(&chunk);
     }
     if bytes.is_empty() {
+        if let Some(m) = pending_metric.take() {
+            m.record(IntegrationOutcome::AppError);
+        }
         bail!("Emby {} 返回空图片", clean_variant);
+    }
+    if let Some(m) = pending_metric.take() {
+        m.record(IntegrationOutcome::Success);
     }
     dispatcher
         .poster_cache
@@ -1001,7 +1035,7 @@ async fn proxy_emby_poster_with_options(
     if let Some(t) = clean_tag {
         query.push(("tag", t));
     }
-    let mut resp = client
+    let (mut resp, mut pending_metric) = client
         .get(&path, &query, Some(Duration::from_secs(10)))
         .await?;
     if !resp.status().is_success() {
@@ -1013,12 +1047,26 @@ async fn proxy_emby_poster_with_options(
     let mut ctype_headers = resp.headers().get_all(reqwest::header::CONTENT_TYPE).iter();
     let first_ctype = ctype_headers.next();
     if ctype_headers.next().is_some() {
+        if let Some(m) = pending_metric.take() {
+            m.record(IntegrationOutcome::AppError);
+        }
         bail!("Emby 海报返回多个 Content-Type 响应头");
     }
-    let ctype = validate_poster_content_type(first_ctype.and_then(|v| v.to_str().ok()))?;
+    let ctype = match validate_poster_content_type(first_ctype.and_then(|v| v.to_str().ok())) {
+        Ok(ct) => ct,
+        Err(e) => {
+            if let Some(m) = pending_metric.take() {
+                m.record(IntegrationOutcome::AppError);
+            }
+            return Err(e);
+        }
+    };
 
     if let Some(content_len) = resp.content_length() {
         if content_len > MAX_EMBY_POSTER_BYTES as u64 {
+            if let Some(m) = pending_metric.take() {
+                m.record(IntegrationOutcome::AppError);
+            }
             bail!(
                 "Emby 海报响应体过大 ({} bytes > {} bytes)",
                 content_len,
@@ -1032,17 +1080,37 @@ async fn proxy_emby_poster_with_options(
         .map(|len| (len as usize).min(64 * 1024))
         .unwrap_or(0);
     let mut bytes = Vec::with_capacity(initial_cap);
-    while let Some(chunk) = resp.chunk().await.map_err(|e| e.without_url())? {
-        if bytes.len().saturating_add(chunk.len()) > MAX_EMBY_POSTER_BYTES {
-            bail!(
-                "Emby 海报响应体超过大小限制 ({} bytes)",
-                MAX_EMBY_POSTER_BYTES
-            );
+    loop {
+        match resp.chunk().await {
+            Ok(Some(chunk)) => {
+                if bytes.len().saturating_add(chunk.len()) > MAX_EMBY_POSTER_BYTES {
+                    if let Some(m) = pending_metric.take() {
+                        m.record(IntegrationOutcome::AppError);
+                    }
+                    bail!(
+                        "Emby 海报响应体超过大小限制 ({} bytes)",
+                        MAX_EMBY_POSTER_BYTES
+                    );
+                }
+                bytes.extend_from_slice(&chunk);
+            }
+            Ok(None) => break,
+            Err(e) => {
+                if let Some(m) = pending_metric.take() {
+                    m.record(classify_reqwest_error(&e));
+                }
+                return Err(e.without_url().into());
+            }
         }
-        bytes.extend_from_slice(&chunk);
     }
     if bytes.is_empty() {
+        if let Some(m) = pending_metric.take() {
+            m.record(IntegrationOutcome::AppError);
+        }
         bail!("Emby 海报返回空图片");
+    }
+    if let Some(m) = pending_metric.take() {
+        m.record(IntegrationOutcome::Success);
     }
     dispatcher
         .poster_cache

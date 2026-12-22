@@ -65,7 +65,7 @@ export function DrivesListTable({
           </div>
         )
       ) : (
-        <ScrollableTable label="网盘列表">
+        <ScrollableTable label="网盘列表" hasStickyActionColumn>
           <thead>
             <tr>
               <th scope="col" className={tableThCls}>
