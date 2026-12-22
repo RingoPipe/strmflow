@@ -295,4 +295,74 @@ describe('PreviewEditModal', () => {
     await user.click(screen.getByRole('button', { name: '放弃修改' }));
     expect(onClose).toHaveBeenCalledTimes(1);
   });
+
+  it('aborts in-flight preview requests on item switch or unmount and ignores AbortError', async () => {
+    const signals: Array<AbortSignal | undefined> = [];
+    let rejectFirst!: (err: unknown) => void;
+    let resolveSecond!: (res: FmPreviewResp) => void;
+
+    vi.spyOn(fileManagerApi, 'fmPreview')
+      .mockImplementationOnce((_params, opts) => {
+        signals.push(opts?.signal);
+        return new Promise<FmPreviewResp>((_resolve, reject) => {
+          rejectFirst = reject;
+        });
+      })
+      .mockImplementationOnce((_params, opts) => {
+        signals.push(opts?.signal);
+        return new Promise<FmPreviewResp>((resolve) => {
+          resolveSecond = resolve;
+        });
+      });
+
+    const firstItem = makeFmEntry({ id: 'item-1', name: 'first.nfo', path: '/data/first.nfo' });
+    const secondItem = makeFmEntry({ id: 'item-2', name: 'second.nfo', path: '/data/second.nfo' });
+
+    const { rerender, unmount } = render(
+      <PreviewEditModal
+        medium="local"
+        driveId=""
+        item={firstItem}
+        readOnly={false}
+        onClose={vi.fn()}
+        onSaved={vi.fn()}
+        notify={vi.fn()}
+      />
+    );
+
+    expect(signals[0]?.aborted).toBe(false);
+
+    rerender(
+      <PreviewEditModal
+        medium="local"
+        driveId=""
+        item={secondItem}
+        readOnly={false}
+        onClose={vi.fn()}
+        onSaved={vi.fn()}
+        notify={vi.fn()}
+      />
+    );
+
+    expect(signals[0]?.aborted).toBe(true);
+    expect(signals[1]?.aborted).toBe(false);
+
+    const abortErr = new Error('The operation was aborted.');
+    abortErr.name = 'AbortError';
+    rejectFirst(abortErr);
+
+    resolveSecond(
+      makePreviewResp({
+        name: 'second.nfo',
+        path: '/data/second.nfo',
+        content: '<movie><title>Second</title></movie>',
+      })
+    );
+
+    expect(await screen.findByRole('textbox')).toHaveValue('<movie><title>Second</title></movie>');
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+
+    unmount();
+    expect(signals[1]?.aborted).toBe(true);
+  });
 });

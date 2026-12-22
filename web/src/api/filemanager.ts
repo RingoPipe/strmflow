@@ -132,15 +132,19 @@ export const fileManagerApi = {
       method: 'POST',
       body: JSON.stringify(payload),
     }),
-  fmBatchRenamePreview: (payload: {
-    medium: string;
-    drive_id?: string;
-    items: FmBatchRenameItemInput[];
-    rule: FmBatchRenameRule;
-  }) =>
+  fmBatchRenamePreview: (
+    payload: {
+      medium: string;
+      drive_id?: string;
+      items: FmBatchRenameItemInput[];
+      rule: FmBatchRenameRule;
+    },
+    opts?: ApiRequestOptions
+  ) =>
     req<FmBatchRenamePreviewRow[]>('/api/fm/batch-rename/preview', {
       method: 'POST',
       body: JSON.stringify(payload),
+      signal: opts?.signal,
     }),
   fmBatchRenameExecute: (payload: {
     medium: string;
@@ -244,15 +248,19 @@ export const fileManagerApi = {
       method: 'POST',
       body: JSON.stringify(payload),
     }),
-  fmLocalOrganize: (payload: {
-    root_path: string;
-    dry_run: boolean;
-    clean_empty_dirs: boolean;
-    clean_orphan_metas: boolean;
-    clean_zero_files: boolean;
-  }) =>
+  fmLocalOrganize: (
+    payload: {
+      root_path: string;
+      dry_run: boolean;
+      clean_empty_dirs: boolean;
+      clean_orphan_metas: boolean;
+      clean_zero_files: boolean;
+    },
+    opts?: ApiRequestOptions
+  ) =>
     req<FmLocalOrganizeResp>('/api/fm/local-organize', {
       method: 'POST',
       body: JSON.stringify(payload),
+      signal: opts?.signal,
     }),
 };
