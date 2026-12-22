@@ -65,8 +65,12 @@ describe('systemSettingsHelpers', () => {
       backup: false,
     });
 
+    const legacySslDraft = structuredClone(base);
+    legacySslDraft.server.ssl_enabled = true;
+    expect(computeSectionDirty(base, legacySslDraft).auth).toBe(false);
+
     const authDraft = structuredClone(base);
-    authDraft.server.ssl_enabled = true;
+    authDraft.server.restrict_to_domain = true;
     expect(computeSectionDirty(base, authDraft)).toEqual({
       auth: true,
       network: false,

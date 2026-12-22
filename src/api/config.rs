@@ -709,6 +709,12 @@ pub(super) fn validate_app_config(cfg: &AppConfig) -> Result<(), String> {
         &cfg.server.outbound_allowlist,
     );
     validate_http_url_optional("server.public_url", &cfg.server.public_url)?;
+    if cfg.server.restrict_to_domain && cfg.server.public_url.trim().is_empty() {
+        return Err(
+            "server.public_url must be configured with a valid http(s) host when server.restrict_to_domain is enabled"
+                .to_string(),
+        );
+    }
     validate_oauth_redirect_uri_optional(&cfg.server.oauth_redirect_uri)?;
     validate_proxy_url_optional("google.proxy_url", &cfg.google.proxy_url, &outbound_policy)?;
     validate_strm_base_url_optional(
@@ -1019,6 +1025,7 @@ async fn put_config_with_query(
             &cfg.server.outbound_allowlist,
         )
         .map_err(internal_err)?;
+    st.coord.gdrive.set_list_delay_ms(cfg.google.list_delay_ms);
     st.coord.dispatcher.update_outbound_policy(
         cfg.server.block_private_outbound,
         &cfg.server.outbound_allowlist,
