@@ -545,6 +545,51 @@ describe('useEmbyPluginState', () => {
     expect(result.current.forceServerId).toBe('');
   });
 
+  it('preserves a newer forceServerId selection if switched while deleteServer is in flight', async () => {
+    const user = userEvent.setup();
+    const serverA = makeServer({ id: 'emby-a', name: 'Emby A' });
+    const serverB = makeServer({ id: 'emby-b', name: 'Emby B' });
+    const config = makeConfig({ emby_servers: [serverA, serverB] });
+    let resolveSave!: () => void;
+    const onSaveConfig = vi.fn(
+      () =>
+        new Promise<void>((resolve) => {
+          resolveSave = resolve;
+        })
+    );
+    const notify = vi.fn();
+
+    const { result } = renderHook(() => useEmbyPluginState({ config, onSaveConfig, notify }), {
+      wrapper,
+    });
+
+    act(() => {
+      result.current.setForceServerId('emby-a');
+    });
+    expect(result.current.forceServerId).toBe('emby-a');
+
+    let deletePromise: Promise<void> | undefined;
+    act(() => {
+      deletePromise = result.current.deleteServer(0, serverA);
+    });
+    await user.click(await screen.findByRole('button', { name: '确认删除' }));
+    await waitFor(() => {
+      expect(onSaveConfig).toHaveBeenCalledTimes(1);
+    });
+
+    // Switch target server while deleteServer save is still in flight
+    act(() => {
+      result.current.setForceServerId('emby-b');
+    });
+    expect(result.current.forceServerId).toBe('emby-b');
+
+    await act(async () => {
+      resolveSave();
+      await deletePromise;
+    });
+    expect(result.current.forceServerId).toBe('emby-b');
+  });
+
   it('rejects unsaved server IDs in jumpToForceRefresh, blocks disabled servers, and notifies error on partial_failure', async () => {
     const enabledSrv = makeServer({ id: 'emby-ok', name: 'Emby OK', enabled: true });
     const disabledSrv = makeServer({ id: 'emby-off', name: 'Emby Off', enabled: false });

@@ -213,8 +213,8 @@ export function useEmbyPluginState({
       });
       return true;
     }, notify);
-    if (deleted && rawForceServerId === srv.id) {
-      setForceServerId('');
+    if (deleted) {
+      setForceServerId((cur) => (cur === srv.id ? '' : cur));
     }
   };
 
