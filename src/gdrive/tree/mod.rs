@@ -23,7 +23,6 @@ use std::time::Instant;
 /// Zero-cost borrowed client for full-drive tree pulling and sharded/calibrated tree traversal.
 #[derive(Clone, Copy)]
 pub struct GdriveTreeClient<'a> {
-    #[allow(dead_code)]
     pub(in crate::gdrive) hub: &'a GoogleDriveHub,
 }
 
@@ -64,7 +63,17 @@ pub fn recommended_workers_for_nodes(known_nodes: i64) -> Option<usize> {
     Some(cap)
 }
 
-impl GoogleDriveHub {
+impl GdriveTreeClient<'_> {
+    #[doc(hidden)]
+    pub fn set_calibration_interval(&self, interval: std::time::Duration) {
+        *self.hub.inner.calibration_interval.write() =
+            interval.max(super::MIN_CALIBRATION_INTERVAL);
+    }
+
+    pub fn calibration_interval(&self) -> std::time::Duration {
+        *self.hub.inner.calibration_interval.read()
+    }
+
     /// Returns `Ok(None)` when cancelled by user (caller leaves existing SQLite tree untouched).
     pub async fn pull_full_drive_tree_controlled<F>(
         &self,
@@ -83,6 +92,7 @@ impl GoogleDriveHub {
             }
         }
         let start_token = self
+            .hub
             .inner
             .drive()
             .get_start_page_token(acc, drive_id, is_team_drive)
@@ -118,8 +128,9 @@ impl GoogleDriveHub {
                 q.push(("pageToken", page_token.clone()));
             }
 
-            let files_url = self.inner.drive_v3_url("/files");
+            let files_url = self.hub.inner.drive_v3_url("/files");
             let val = match self
+                .hub
                 .inner
                 .get_json_with_retry_controlled(
                     acc,
@@ -162,6 +173,7 @@ impl GoogleDriveHub {
                 break;
             }
             if self
+                .hub
                 .inner
                 .sleep_list_delay(Some(RequestAbortCtx::from_control(control)))
                 .await
@@ -269,7 +281,7 @@ impl GoogleDriveHub {
 
         let calibrate = config.plan.calibrate;
         let runtime = Arc::new(ShardedPullRuntime::new(
-            self.clone(),
+            self.hub.clone(),
             active_pool,
             shards,
             effective_initial,
@@ -347,7 +359,7 @@ impl GoogleDriveHub {
             if abort_ctx.check_aborted().is_some() {
                 return Ok(None);
             }
-            let (idx, call_guard) = match self.pool().select_and_begin_from_pool(
+            let (idx, call_guard) = match self.hub.pool().select_and_begin_from_pool(
                 &config.pool_key,
                 config.strategy,
                 active_pool,
@@ -358,7 +370,7 @@ impl GoogleDriveHub {
                 PoolBeginOutcome::Ready(idx, call_guard) => (idx, call_guard),
                 PoolBeginOutcome::AllCooling { earliest_until } => {
                     let remaining = earliest_until.saturating_duration_since(Instant::now());
-                    if cooldown_waits == 0 && remaining <= self.inner.max_pool_cooldown_wait() {
+                    if cooldown_waits == 0 && remaining <= self.hub.inner.max_pool_cooldown_wait() {
                         cooldown_waits += 1;
                         if abort_ctx
                             .sleep_until_interruptible(earliest_until)
@@ -381,6 +393,7 @@ impl GoogleDriveHub {
             let cand = &active_pool[idx];
             tried_probe_ids.insert(cand.id.clone());
             match self
+                .hub
                 .inner
                 .drive()
                 .get_start_page_token(cand, &config.drive_id, config.is_team_drive)
@@ -394,7 +407,7 @@ impl GoogleDriveHub {
                     let msg = e.to_string();
                     let kind = super::classify_drive_scoped_error(&msg);
                     call_guard.mark_error();
-                    self.pool().record_pool_error(
+                    self.hub.pool().record_pool_error(
                         &cand.id,
                         &config.drive_id,
                         kind,
@@ -415,9 +428,10 @@ impl GoogleDriveHub {
         if !hit_all_cooling
             && rate_limit_hits < MAX_RATE_LIMIT_FAILOVER_HITS
             && !tried_probe_ids.contains(&primary_acc.id)
-            && !self.pool().is_account_cooling(&primary_acc.id)
+            && !self.hub.pool().is_account_cooling(&primary_acc.id)
         {
             let tok = self
+                .hub
                 .inner
                 .drive()
                 .get_start_page_token(primary_acc, &config.drive_id, config.is_team_drive)
@@ -447,7 +461,7 @@ impl GoogleDriveHub {
             Err(e) => {
                 let msg = e.to_string();
                 if super::classify_error(&msg) == PoolErrorKind::RateLimited {
-                    self.pool().record_pool_error(
+                    self.hub.pool().record_pool_error(
                         &probe_acc.id,
                         drive_id,
                         PoolErrorKind::RateLimited,
@@ -468,7 +482,7 @@ impl GoogleDriveHub {
             Err(e) => {
                 let msg = e.to_string();
                 if super::classify_error(&msg) == PoolErrorKind::RateLimited {
-                    self.pool().record_pool_error(
+                    self.hub.pool().record_pool_error(
                         &probe_acc.id,
                         drive_id,
                         PoolErrorKind::RateLimited,

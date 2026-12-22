@@ -257,6 +257,7 @@ async fn test_shard_peer_abort_preserves_first_err_without_setting_cancelled_fla
     };
     // Sibling shard sees done_flag=true while JobControl is NOT cancelled
     let outcome = hub
+        .tree()
         .pull_single_time_shard(&acc, "drv1", true, &shard, &exec_ctx)
         .await
         .unwrap();
@@ -291,6 +292,7 @@ async fn test_shard_peer_abort_preserves_first_err_without_setting_cancelled_fla
     // When JobControl IS cancelled, pull_single_time_shard must return Cancelled even if done_flag is also set
     ctrl.cancel();
     let cancel_outcome = hub
+        .tree()
         .pull_single_time_shard(&acc, "drv1", true, &shard, &exec_ctx)
         .await
         .unwrap();
@@ -502,6 +504,7 @@ async fn test_single_account_tree_pull_requeues_transient_shard_without_aborting
     hub.seed_test_access_token(&acc.id, "tok");
 
     let res = hub
+        .tree()
         .pull_full_drive_tree_pooled(
             &acc,
             std::slice::from_ref(&acc),
@@ -597,6 +600,7 @@ async fn test_pull_full_drive_tree_enforces_list_delay_and_aborts_interruptibly(
     hub.set_list_delay_ms(120);
     let started = Instant::now();
     let res = hub
+        .tree()
         .pull_full_drive_tree_controlled(&acc, "drv-d", true, None, |_, _| {})
         .await
         .unwrap()
@@ -621,6 +625,7 @@ async fn test_pull_full_drive_tree_enforces_list_delay_and_aborts_interruptibly(
 
     let cancel_started = Instant::now();
     let cancelled = hub
+        .tree()
         .pull_full_drive_tree_controlled(&acc, "drv-d", true, Some(&control), |_, _| {})
         .await
         .unwrap();

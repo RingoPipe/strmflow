@@ -434,6 +434,7 @@ impl SyncCoordinator {
 
         let pulled = self
             .gdrive
+            .tree()
             .pull_full_drive_tree_pooled(
                 acc,
                 &pool_accounts,

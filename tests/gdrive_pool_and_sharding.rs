@@ -1570,6 +1570,7 @@ async fn test_sharded_pooled_pull_end_to_end_with_failover_dedup_and_fallback() 
     };
 
     let result = hub
+        .tree()
         .pull_full_drive_tree_pooled(
             &acc1,
             &[acc1.clone(), acc2.clone()],
@@ -1623,6 +1624,7 @@ async fn test_sharded_pooled_pull_end_to_end_with_failover_dedup_and_fallback() 
     // Personal My Drive (is_team_drive = false) falls back cleanly to single-stream mode.
     *state.fail_token_on_shard.lock() = None;
     let fallback_res = hub
+        .tree()
         .pull_full_drive_tree_pooled(
             &acc2,
             std::slice::from_ref(&acc2),
@@ -1724,28 +1726,29 @@ async fn test_job_control_pause_resume_and_sharded_pull_cancellation_propagation
 
     let pull_child_c = pull_child.clone();
     let pull_handle = tokio::spawn(async move {
-        hub.pull_full_drive_tree_pooled(
-            &acc,
-            std::slice::from_ref(&acc),
-            strmflow::gdrive::ShardedPullConfig {
-                pool_key: "pool_cancel".to_string(),
-                drive_id: "drv_sharded".to_string(),
-                is_team_drive: true,
-                strategy: PoolScheduleStrategy::Failover,
-                plan: PooledPullPlan {
-                    fixed_workers: 2,
-                    max_streams: 4,
-                    calibrate: false,
+        hub.tree()
+            .pull_full_drive_tree_pooled(
+                &acc,
+                std::slice::from_ref(&acc),
+                strmflow::gdrive::ShardedPullConfig {
+                    pool_key: "pool_cancel".to_string(),
+                    drive_id: "drv_sharded".to_string(),
+                    is_team_drive: true,
+                    strategy: PoolScheduleStrategy::Failover,
+                    plan: PooledPullPlan {
+                        fixed_workers: 2,
+                        max_streams: 4,
+                        calibrate: false,
+                    },
+                    cooldown_base_secs: 10,
+                    control: Some(pull_child_c),
                 },
-                cooldown_base_secs: 10,
-                control: Some(pull_child_c),
-            },
-            strmflow::gdrive::ShardedPullCallbacks {
-                on_progress: |_, _, _, _| {},
-                on_calibration_log: |_| {},
-            },
-        )
-        .await
+                strmflow::gdrive::ShardedPullCallbacks {
+                    on_progress: |_, _, _, _| {},
+                    on_calibration_log: |_| {},
+                },
+            )
+            .await
     });
 
     tokio::time::timeout(Duration::from_secs(5), arrived.notified())
@@ -1790,6 +1793,7 @@ async fn test_sharded_incomplete_search_unordered_retry_and_hard_fail() {
     hub.auth().seed_access_token(&acc.id, "tok_inc_retry");
 
     let res = hub
+        .tree()
         .pull_full_drive_tree_pooled(
             &acc,
             std::slice::from_ref(&acc),
@@ -1846,6 +1850,7 @@ async fn test_sharded_incomplete_search_unordered_retry_and_hard_fail() {
         .seed_access_token(&fail_acc.id, "tok_inc_fail");
 
     let err = fail_hub
+        .tree()
         .pull_full_drive_tree_pooled(
             &fail_acc,
             std::slice::from_ref(&fail_acc),
@@ -1928,6 +1933,7 @@ async fn test_sharded_dynamic_bisection_and_non_monotonic_suppression() {
         .seed_access_token(&acc_split.id, "tok_split");
 
     let split_res = split_hub
+        .tree()
         .pull_full_drive_tree_pooled(
             &acc_split,
             std::slice::from_ref(&acc_split),
@@ -1985,6 +1991,7 @@ async fn test_sharded_dynamic_bisection_and_non_monotonic_suppression() {
     nm_hub.auth().seed_access_token(&acc_nm.id, "tok_non_mono");
 
     let nm_res = nm_hub
+        .tree()
         .pull_full_drive_tree_pooled(
             &acc_nm,
             std::slice::from_ref(&acc_nm),
@@ -2049,11 +2056,15 @@ async fn test_shared_drive_live_calibration_scale_up_plateau_lock_and_scale_down
     let (base_url, _server) = spawn_sharded_mock(state).await;
 
     let hub = GoogleDriveHub::new_with_base_urls("", 15.0, &base_url, &base_url).unwrap();
-    assert_eq!(hub.calibration_interval(), Duration::from_secs(4));
-    hub.set_calibration_interval(Duration::ZERO);
-    assert_eq!(hub.calibration_interval(), Duration::from_millis(10));
-    hub.set_calibration_interval(Duration::from_millis(120));
-    assert_eq!(hub.calibration_interval(), Duration::from_millis(120));
+    assert_eq!(hub.tree().calibration_interval(), Duration::from_secs(4));
+    hub.tree().set_calibration_interval(Duration::ZERO);
+    assert_eq!(hub.tree().calibration_interval(), Duration::from_millis(10));
+    hub.tree()
+        .set_calibration_interval(Duration::from_millis(120));
+    assert_eq!(
+        hub.tree().calibration_interval(),
+        Duration::from_millis(120)
+    );
 
     let mut acc = make_oauth_account("acc_cal_plateau", true);
     acc.qps_limit = None;
@@ -2067,6 +2078,7 @@ async fn test_shared_drive_live_calibration_scale_up_plateau_lock_and_scale_down
     let progress_cb = observed_progress.clone();
 
     let res = hub
+        .tree()
         .pull_full_drive_tree_pooled(
             &acc,
             std::slice::from_ref(&acc),
@@ -2149,7 +2161,8 @@ async fn test_shared_drive_live_calibration_rate_limit_backoff_and_lock() {
     let (base_url, _server) = spawn_sharded_mock(state.clone()).await;
 
     let hub = GoogleDriveHub::new_with_base_urls("", 500.0, &base_url, &base_url).unwrap();
-    hub.set_calibration_interval(Duration::from_millis(120));
+    hub.tree()
+        .set_calibration_interval(Duration::from_millis(120));
     hub.set_retry_backoff_ms(0);
 
     let mut acc1 = make_oauth_account("acc_cal_rl_1", true);
@@ -2168,6 +2181,7 @@ async fn test_shared_drive_live_calibration_rate_limit_backoff_and_lock() {
     let progress_cb = observed_progress.clone();
 
     let res = hub
+        .tree()
         .pull_full_drive_tree_pooled(
             &acc1,
             &[acc1.clone(), acc2.clone()],
@@ -2284,6 +2298,7 @@ async fn test_probe_start_page_token_pooled_failover_primary_fallback_and_termin
     hub1.auth().seed_access_token(&p2.id, "tok_p2");
 
     let res1 = hub1
+        .tree()
         .pull_full_drive_tree_pooled(
             &p1,
             &[p1.clone(), p2.clone()],
@@ -2358,6 +2373,7 @@ async fn test_probe_start_page_token_pooled_failover_primary_fallback_and_termin
     hub2.auth().seed_access_token(&pool_b.id, "tok_pool_b");
 
     let res2 = hub2
+        .tree()
         .pull_full_drive_tree_pooled(
             &primary_acc,
             &[pool_a.clone(), pool_b.clone()],
@@ -2429,6 +2445,7 @@ async fn test_probe_start_page_token_pooled_failover_primary_fallback_and_termin
     hub3.auth().seed_access_token(&t2.id, "tok_term_2");
 
     let term_err = hub3
+        .tree()
         .pull_full_drive_tree_pooled(
             &t_primary,
             &[t1.clone(), t2.clone()],
@@ -2498,6 +2515,7 @@ async fn test_pull_full_drive_tree_controlled_expired_cursor_translation_vs_page
         .store(true, Ordering::SeqCst);
     let mut mid_pages = 0usize;
     let mid_err = hub
+        .tree()
         .pull_full_drive_tree_controlled(&acc, "drv_sharded", true, None, |p, _n| {
             mid_pages = p;
         })
@@ -2524,6 +2542,7 @@ async fn test_pull_full_drive_tree_controlled_expired_cursor_translation_vs_page
     state.fail_first_page_http_400.store(true, Ordering::SeqCst);
     let mut first_pages = 0usize;
     let first_err = hub
+        .tree()
         .pull_full_drive_tree_controlled(&acc, "drv_sharded", true, None, |p, _n| {
             first_pages = p;
         })
@@ -2548,6 +2567,7 @@ async fn test_pull_full_drive_tree_controlled_expired_cursor_translation_vs_page
         .fail_first_page_http_400
         .store(false, Ordering::SeqCst);
     let (start_tok, nodes) = hub
+        .tree()
         .pull_full_drive_tree_controlled(&acc, "drv_sharded", true, None, |_, _| {})
         .await
         .expect("healthy multi-page controlled pull should succeed")

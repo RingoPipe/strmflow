@@ -1195,6 +1195,7 @@ async fn test_pull_full_drive_tree_pooled_propagates_shard_init_429_without_fall
     hub.seed_test_access_token(&acc.id, "tok");
 
     let err = hub
+        .tree()
         .pull_full_drive_tree_pooled(
             &acc,
             std::slice::from_ref(&acc),

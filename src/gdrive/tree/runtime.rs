@@ -260,6 +260,7 @@ impl ShardedPullRuntime {
             };
             let res = self
                 .hub
+                .tree()
                 .pull_single_time_shard(acc, &self.drive_id, self.is_team_drive, shard, &exec_ctx)
                 .await;
 
@@ -416,7 +417,7 @@ impl ShardedPullRuntime {
                 if rt.done_flag.load(Ordering::SeqCst) {
                     break;
                 }
-                let tick_interval = rt.hub.calibration_interval();
+                let tick_interval = rt.hub.tree().calibration_interval();
                 let _ = tokio::time::timeout(tick_interval, rt.done_notify.notified()).await;
                 if rt.done_flag.load(Ordering::SeqCst) {
                     break;

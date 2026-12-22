@@ -820,15 +820,6 @@ impl GoogleDriveHub {
     }
 
     #[doc(hidden)]
-    pub fn set_calibration_interval(&self, interval: Duration) {
-        *self.inner.calibration_interval.write() = interval.max(MIN_CALIBRATION_INTERVAL);
-    }
-
-    pub fn calibration_interval(&self) -> Duration {
-        *self.inner.calibration_interval.read()
-    }
-
-    #[doc(hidden)]
     pub fn set_retry_backoff_ms(&self, ms: u64) {
         *self.inner.retry_backoff_override_ms.write() = Some(ms);
     }
