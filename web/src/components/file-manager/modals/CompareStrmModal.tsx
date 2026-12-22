@@ -8,7 +8,7 @@ import { Modal } from '../../ui/Modal';
 import { PathDisplay } from '../../ui/PathDisplay';
 import { TabPanel, UnderlineTabs } from '../../ui/UnderlineTabs';
 import { btnDangerCls, btnPrimaryCls, btnSecondaryCls, inputCls, selectCls } from '../../ui/styles';
-import { useConfirm } from '../../ui/ConfirmDialog';
+import { useConfirm } from '../../ui/confirmContext';
 import { formatBytes } from '../../../utils/format';
 import { getErrorMessage } from '../../../utils/error';
 

@@ -2,8 +2,8 @@ import { useState } from 'react';
 import { act, fireEvent, render, renderHook, screen } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
 import { ConfirmProvider } from '../components/ui/ConfirmDialog';
+import { UnsavedChangesProvider } from './UnsavedChangesProvider';
 import {
-  UnsavedChangesProvider,
   type UnsavedGuardOptions,
   useUnsavedChanges,
   useUnsavedChangesGuard,

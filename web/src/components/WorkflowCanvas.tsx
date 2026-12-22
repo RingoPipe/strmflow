@@ -3,17 +3,10 @@ import type { WorkflowEdge, WorkflowNode, WorkflowNodeRun } from '../types';
 import { CanvasControls } from './workflows/canvas/CanvasControls';
 import { CanvasEdgesLayer } from './workflows/canvas/CanvasEdgesLayer';
 import { CanvasNodeCard } from './workflows/canvas/CanvasNodeCard';
-import {
-  NODE_H,
-  NODE_W,
-  WORKFLOW_NODE_CATALOG,
-  getNodeMeta,
-  isTriggerNode,
-} from './workflows/canvas/nodeCatalog';
+import { isTriggerNode } from './workflows/canvas/nodeCatalog';
 import type { NodeMeta } from './workflows/canvas/nodeCatalog';
 import { useCanvasViewport } from './workflows/canvas/useCanvasViewport';
 
-export { NODE_H, NODE_W, WORKFLOW_NODE_CATALOG, getNodeMeta, isTriggerNode };
 export type { NodeMeta };
 
 export function WorkflowCanvas({
