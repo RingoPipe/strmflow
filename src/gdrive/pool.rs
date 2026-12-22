@@ -142,6 +142,23 @@ pub enum PoolErrorKind {
     Fatal,
 }
 
+impl PoolErrorKind {
+    /// Maps this error kind to its bounded Prometheus `kind` label value.
+    pub const fn as_metric_label(self) -> &'static str {
+        match self {
+            Self::RateLimited => "rate_limited",
+            Self::DailyQuota => "daily_quota",
+            Self::DownloadQuota => "download_quota",
+            Self::AuthDead => "auth_dead",
+            Self::DriveDenied => "drive_denied",
+            Self::WriteDenied => "write_denied",
+            Self::NotFound => "not_found",
+            Self::Transient => "transient",
+            Self::Fatal => "fatal",
+        }
+    }
+}
+
 pub(in crate::gdrive) struct PooledCallOptions<'a> {
     pub pool_key: &'a str,
     pub strategy: PoolScheduleStrategy,
@@ -490,7 +507,7 @@ impl GdrivePoolClient<'_> {
         cooldown_base_secs: u64,
         raw_err: &str,
     ) {
-        crate::metrics::record_gdrive_pool_error(kind);
+        crate::metrics::record_gdrive_pool_error(kind.as_metric_label());
         {
             let denial_ttl = self.drive_denial_ttl();
             let now = self.inner.now();

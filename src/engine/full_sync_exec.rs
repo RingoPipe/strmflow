@@ -290,21 +290,20 @@ impl SyncCoordinator {
     ) -> Result<(SyncExecutionStats, Option<PendingTaskDownstream>)> {
         let t0 = Instant::now();
         let existing_ctrl = existing_job.as_ref().map(|(_, ctrl)| Arc::clone(ctrl));
-        let run_result = self
-            .run_task_full_sync_body_unmetered(FullSyncBodyArgs {
-                task,
-                cfg,
-                mode,
-                dry_run,
-                duplicate_policy,
-                mode_override,
-                skip_empty_history,
-                existing_job,
-                pre_sync_tree_notice,
-                drive_lock_held,
-                window_overlay,
-            })
-            .await;
+        let run_result = Box::pin(self.run_task_full_sync_body_unmetered(FullSyncBodyArgs {
+            task,
+            cfg,
+            mode,
+            dry_run,
+            duplicate_policy,
+            mode_override,
+            skip_empty_history,
+            existing_job,
+            pre_sync_tree_notice,
+            drive_lock_held,
+            window_overlay,
+        }))
+        .await;
 
         record_full_sync_metrics(
             mode,
@@ -1149,7 +1148,8 @@ impl SyncCoordinator {
 
     fn scan_full_local_blocking(mut ctx: LocalScanCtx) -> Result<FullLocalScanOutcome> {
         let mount_root_str = ctx.scoped_task.local_mount_root.trim();
-        crate::filemanager::validate_configured_local_root(&ctx.coord, mount_root_str, true)?;
+        let policy = crate::path_confinement::LocalConfinementPolicy::from_coordinator(&ctx.coord);
+        crate::path_confinement::validate_local_root_with_policy(&policy, mount_root_str, true)?;
         let mut strm_validator = ScopedRootValidator::new(&ctx.m_strm_root)?;
         let mut local_cancelled = false;
         let mut local_strm_created = 0usize;

@@ -1381,7 +1381,9 @@ async fn test_plan_strm_and_metadata_ops_respects_has_writable_account() {
         shortcut_target_mime: String::new(),
         trashed: false,
     };
-    let allowed_roots = Arc::new(vec![crate::path_utils::canonicalize_clean(&out_dir).unwrap()]);
+    let allowed_roots = Arc::new(vec![
+        crate::path_utils::canonicalize_clean(&out_dir).unwrap()
+    ]);
 
     let writable_plan = plan_strm_and_metadata_ops(SyncPlanInput {
         coord: coord.clone(),

@@ -1262,7 +1262,7 @@ impl SyncCoordinator {
             // Keep the guard alive across metric recording because Drop cancels its JobControl.
             task_job_guard = Some(task_job);
 
-            self.run_task_full_sync_core_unmetered(FullSyncCoreArgs {
+            Box::pin(self.run_task_full_sync_core_unmetered(FullSyncCoreArgs {
                 task_id,
                 mode,
                 refresh_cloud_tree_first,
@@ -1271,7 +1271,7 @@ impl SyncCoordinator {
                 mode_override: None,
                 skip_empty_history: false,
                 existing_job: Some(job_ctx),
-            })
+            }))
             .await
         }
         .await;
@@ -1498,18 +1498,17 @@ impl SyncCoordinator {
     ) -> Result<SyncExecutionStats> {
         let t0 = Instant::now();
         let existing_ctrl = existing_job.as_ref().map(|(_, ctrl)| Arc::clone(ctrl));
-        let run_result = self
-            .run_task_full_sync_core_unmetered(FullSyncCoreArgs {
-                task_id,
-                mode,
-                refresh_cloud_tree_first,
-                dry_run,
-                duplicate_policy,
-                mode_override,
-                skip_empty_history,
-                existing_job,
-            })
-            .await;
+        let run_result = Box::pin(self.run_task_full_sync_core_unmetered(FullSyncCoreArgs {
+            task_id,
+            mode,
+            refresh_cloud_tree_first,
+            dry_run,
+            duplicate_policy,
+            mode_override,
+            skip_empty_history,
+            existing_job,
+        }))
+        .await;
 
         record_full_sync_metrics(
             mode,
@@ -1635,15 +1634,14 @@ impl SyncCoordinator {
                             )
                             .await?
                             .ok_or_else(|| anyhow!("全量拉取目录树已手动停止"))?;
-                    } else if let Err(e) = self
-                        .run_drive_incremental_sync_with_job(
-                            &task.drive_id,
-                            "PreTreeSyncCatchup",
-                            false,
-                            Some(&task_job_id),
-                            Some(&task_ctrl),
-                        )
-                        .await
+                    } else if let Err(e) = Box::pin(self.run_drive_incremental_sync_with_job(
+                        &task.drive_id,
+                        "PreTreeSyncCatchup",
+                        false,
+                        Some(&task_job_id),
+                        Some(&task_ctrl),
+                    ))
+                    .await
                     {
                         let es = e.to_string();
                         if es.contains("INCREMENTAL_BACKLOG_OVERFLOW") {
@@ -1840,8 +1838,8 @@ impl SyncCoordinator {
                 };
 
             let drive_id = task.drive_id.clone();
-            let (stats, pending_downstream, was_cancelled) = self
-                .run_task_full_sync_body_unmetered(FullSyncBodyArgs {
+            let (stats, pending_downstream, was_cancelled) = Box::pin(
+                self.run_task_full_sync_body_unmetered(FullSyncBodyArgs {
                     task,
                     cfg: cfg.clone(),
                     mode,
@@ -1855,8 +1853,9 @@ impl SyncCoordinator {
                     window_overlay: trigger_window_overlay
                         .as_ref()
                         .map(|ov| (outcome.token_before.as_str(), ov)),
-                })
-                .await?;
+                }),
+            )
+            .await?;
 
             let mut all_downstream = Vec::new();
             if let Some(pd) = pending_downstream {
@@ -1913,8 +1912,8 @@ impl SyncCoordinator {
             return Ok((stats, was_cancelled));
         }
 
-        let (stats, pending_downstream, was_cancelled) = self
-            .run_task_full_sync_body_unmetered(FullSyncBodyArgs {
+        let (stats, pending_downstream, was_cancelled) =
+            Box::pin(self.run_task_full_sync_body_unmetered(FullSyncBodyArgs {
                 task,
                 cfg,
                 mode,
@@ -1926,7 +1925,7 @@ impl SyncCoordinator {
                 pre_sync_tree_notice,
                 drive_lock_held: false,
                 window_overlay: None,
-            })
+            }))
             .await?;
 
         if let Some(pd) = pending_downstream {
@@ -1952,7 +1951,7 @@ impl SyncCoordinator {
         existing_job: Option<(String, Arc<JobControl>)>,
         pre_sync_tree_notice: Option<String>,
     ) -> Result<(SyncExecutionStats, Option<PendingTaskDownstream>)> {
-        self.run_task_full_sync_body_inner(
+        Box::pin(self.run_task_full_sync_body_inner(
             task,
             cfg,
             mode,
@@ -1964,7 +1963,7 @@ impl SyncCoordinator {
             pre_sync_tree_notice,
             true,
             None,
-        )
+        ))
         .await
     }
 
