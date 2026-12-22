@@ -694,6 +694,7 @@ fn test_fresh_and_legacy_databases_converge_to_schema_version_and_backfill_full_
         "workflows",
         "workflow_runs",
         "gd_account_drive_roles",
+        "task_delete_events",
     ];
     let expected_drive_cols = [
         "remark",
@@ -1382,4 +1383,40 @@ fn test_multi_statement_write_helpers_roll_back_on_injected_failure() {
         conn.execute_batch("DROP TRIGGER test_abort_trim_sync_history;")
             .unwrap();
     }
+}
+
+#[test]
+fn test_v3_database_upgrades_to_v4_with_task_delete_events_table_and_index() {
+    let tmp = TempDir::new().unwrap();
+    let db_path = tmp.path().join("upgrade_v3_to_v4.db");
+    {
+        let db = Database::open(&db_path).unwrap().blocking();
+        let conn = db.inner.writer.lock();
+        conn.execute_batch(
+            "DROP TABLE IF EXISTS task_delete_events;
+             PRAGMA user_version = 3;",
+        )
+        .unwrap();
+        assert_eq!(read_user_version(&conn), 3);
+    }
+
+    let upgraded = Database::open(&db_path).unwrap().blocking();
+    let conn = upgraded.inner.writer.lock();
+    assert_eq!(read_user_version(&conn), SCHEMA_VERSION);
+    let table_exists: i64 = conn
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'task_delete_events')",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(table_exists, 1);
+    let index_exists: i64 = conn
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'index' AND name = 'idx_task_delete_events_task_recorded')",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(index_exists, 1);
 }

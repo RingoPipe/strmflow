@@ -29,7 +29,7 @@ export const DuplicatesTable = memo(function DuplicatesTable({
   );
 
   return (
-    <Panel noPad>
+    <Panel noPad title="同目录重名项" count={groups.length}>
       <ScrollableTable
         label="同目录重名项列表"
         className="h-[calc(100vh-335px)] min-h-[340px] overflow-y-auto"
@@ -75,16 +75,16 @@ export const DuplicatesTable = memo(function DuplicatesTable({
                   : g.conflict_kind === 'file_size_mismatch'
                     ? {
                         label: '大小不同',
-                        cls: 'bg-rose-50 text-rose-700 dark:bg-rose-950/60 dark:text-rose-300',
+                        cls: 'bg-surface-danger text-ink-danger',
                       }
                     : g.conflict_kind === 'file_has_zero_byte'
                       ? {
                           label: '含0B空文件',
-                          cls: 'bg-amber-50 text-amber-700 dark:bg-amber-950/60 dark:text-amber-300',
+                          cls: 'bg-surface-warning text-ink-warning',
                         }
                       : {
                           label: '内容一致',
-                          cls: 'bg-emerald-50 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300',
+                          cls: 'bg-surface-success text-ink-success',
                         };
               const nodes =
                 g.nodes && g.nodes.length > 0

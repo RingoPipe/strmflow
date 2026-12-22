@@ -1,5 +1,7 @@
+import { useRef } from 'react';
 import { Loader2, Pause, Play, Square } from 'lucide-react';
 import type { ActiveJob, DriveRecord } from '../../types';
+import { useAnimatedPresence } from '../../hooks/useAnimatedPresence';
 import { ProgressBar } from '../UiPrimitives';
 import { DriveJobClock } from './driveHelpers';
 
@@ -18,20 +20,55 @@ export function DriveActiveJobsBanner({
   jobsFetchedAt: number;
   controlDriveJob: (job: ActiveJob, action: 'pause' | 'resume' | 'cancel') => Promise<void>;
 }) {
-  if (driveActiveJobs.length === 0 && Object.keys(pendingJobs).length === 0) {
+  const hasJobs = driveActiveJobs.length > 0 || Object.keys(pendingJobs).length > 0;
+  const { mounted, state, onAnimationEnd } = useAnimatedPresence(hasJobs);
+  const lastSnapshotRef = useRef({
+    drives,
+    driveActiveJobs,
+    driveJobById,
+    pendingJobs,
+    jobsFetchedAt,
+  });
+  if (hasJobs) {
+    lastSnapshotRef.current = {
+      drives,
+      driveActiveJobs,
+      driveJobById,
+      pendingJobs,
+      jobsFetchedAt,
+    };
+  }
+
+  if (!mounted) {
     return null;
   }
 
+  const isClosing = state === 'closed';
+  const snapshot = hasJobs
+    ? { drives, driveActiveJobs, driveJobById, pendingJobs, jobsFetchedAt }
+    : lastSnapshotRef.current;
+
   return (
-    <div className="rounded-xl border border-border-default bg-surface-subtle/60 p-3.5 space-y-2.5 animate-tab-enter">
+    <div
+      role="region"
+      aria-label="网盘同步进行中"
+      aria-hidden={isClosing || undefined}
+      data-state={state}
+      onAnimationEnd={onAnimationEnd}
+      className={`rounded-xl border border-border-default bg-surface-subtle/60 p-3.5 space-y-2.5 data-[state=open]:animate-banner-in data-[state=closed]:animate-banner-out ${
+        isClosing ? 'pointer-events-none' : ''
+      }`.trim()}
+    >
       <div className="flex items-center justify-between gap-2 text-xs">
         <div className="flex items-center gap-2 font-semibold text-ink-primary">
           <Loader2 className="h-3.5 w-3.5 animate-spin text-ink-success" />
           <span>
             网盘同步进行中（
             {
-              new Set([...driveActiveJobs.map((j) => j.target_id), ...Object.keys(pendingJobs)])
-                .size
+              new Set([
+                ...snapshot.driveActiveJobs.map((j) => j.target_id),
+                ...Object.keys(snapshot.pendingJobs),
+              ]).size
             }{' '}
             个活跃任务）
           </span>
@@ -42,7 +79,7 @@ export function DriveActiveJobsBanner({
       </div>
 
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-2.5">
-        {driveActiveJobs.map((job) => {
+        {snapshot.driveActiveJobs.map((job) => {
           const isPaused = job.state === 'paused';
           const isCancelling = job.state === 'cancelling';
           const hasTotal = typeof job.total === 'number' && job.total > 0;
@@ -76,7 +113,7 @@ export function DriveActiveJobsBanner({
                 </div>
                 <div className="flex items-center gap-2 shrink-0">
                   <div className="flex items-center gap-1.5 font-mono text-[11px] text-ink-muted">
-                    <DriveJobClock job={job} fetchedAt={jobsFetchedAt} showSpeed />
+                    <DriveJobClock job={job} fetchedAt={snapshot.jobsFetchedAt} showSpeed />
                     {pct !== null && (
                       <span
                         className={`font-semibold ${
@@ -90,6 +127,7 @@ export function DriveActiveJobsBanner({
                   {!isCancelling && job.can_pause && (
                     <button
                       type="button"
+                      disabled={isClosing}
                       onClick={() => void controlDriveJob(job, isPaused ? 'resume' : 'pause')}
                       className="inline-flex items-center gap-1 rounded border border-border-default bg-surface-subtle px-1.5 py-0.5 text-[11px] font-medium text-ink-secondary hover:border-border-strong hover:text-ink-primary transition-colors"
                     >
@@ -107,6 +145,7 @@ export function DriveActiveJobsBanner({
                   {!isCancelling && job.can_cancel && (
                     <button
                       type="button"
+                      disabled={isClosing}
                       onClick={() => void controlDriveJob(job, 'cancel')}
                       className="inline-flex items-center gap-1 rounded border border-border-danger bg-surface-danger px-1.5 py-0.5 text-[11px] font-medium text-ink-danger hover:bg-surface-danger-hover transition-colors"
                     >
@@ -128,23 +167,21 @@ export function DriveActiveJobsBanner({
                 value={pct}
                 valueText={pct !== null ? `${pct}% · ${job.phase}` : job.phase}
                 minFillPercent={4}
+                tone={isPaused ? 'warn' : 'good'}
                 trackClassName={`h-1.5 w-full overflow-hidden rounded-full ${
                   isPaused ? 'bg-surface-warning' : 'bg-surface-subtle'
                 }`}
-                fillClassName={`h-full rounded-full transition-all duration-500 ${
-                  isPaused ? 'bg-amber-500' : 'bg-emerald-500'
-                }`}
-                indeterminateClassName={`h-full w-2/5 rounded-full ${
-                  isPaused ? 'bg-amber-500/90' : 'bg-emerald-500/85 animate-pulse'
-                }`}
+                indeterminateClassName={
+                  isPaused ? 'h-full w-2/5 rounded-full bg-indicator-warn' : undefined
+                }
               />
             </div>
           );
         })}
-        {Object.entries(pendingJobs)
-          .filter(([did]) => !driveJobById.has(did))
+        {Object.entries(snapshot.pendingJobs)
+          .filter(([did]) => !snapshot.driveJobById.has(did))
           .map(([did, info]) => {
-            const drv = drives.find((x) => x.drive_id === did);
+            const drv = snapshot.drives.find((x) => x.drive_id === did);
             return (
               <div
                 key={`pending-${did}`}
@@ -164,7 +201,8 @@ export function DriveActiveJobsBanner({
                   label={`${drv?.drive_name || did} ${info.label}进度`}
                   value={null}
                   valueText="启动中"
-                  indeterminateClassName="h-full w-1/4 rounded-full bg-emerald-500/80 animate-pulse"
+                  tone="good"
+                  indeterminateClassName="h-full w-1/4 rounded-full bg-indicator-good animate-pulse"
                 />
               </div>
             );

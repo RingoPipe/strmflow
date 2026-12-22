@@ -470,6 +470,7 @@ async fn test_approve_pending_batch_waits_for_drive_lock() {
     std::fs::write(&strm_file, "/mnt/media/Movie.mkv").unwrap();
 
     let db = Database::open(&tmp_dir.join("test.db")).unwrap();
+    seed_indexed_approval_drive(&db, "drv_approve_lock", "Drive", "dir_movies", "Movies").await;
     let task = SyncTask {
         id: "task_approve_1".into(),
         name: "ApproveTask".into(),
@@ -525,8 +526,10 @@ async fn test_approve_pending_batch_waits_for_drive_lock() {
         task_name: task.name.clone(),
         created_at: Utc::now(),
         reason: "circuit breaker test".into(),
+        breaker_meta: None,
         delete_strm_paths: vec![strm_file.to_string_lossy().to_string()],
         delete_folder_paths: vec![],
+        delete_meta_paths: vec![],
         oversized_meta_items: Vec::new(),
     };
     db.save_pending_approval(&batch).await.unwrap();
@@ -842,6 +845,9 @@ async fn test_full_sync_releases_drive_lock_for_dedupe_snapshot_and_emby_webhook
         blocking_fs_semaphore: Arc::new(tokio::sync::Semaphore::new(
             crate::api::BLOCKING_FS_CONCURRENCY,
         )),
+        archive_download_semaphore: Arc::new(tokio::sync::Semaphore::new(
+            crate::api::ARCHIVE_DOWNLOAD_CONCURRENCY,
+        )),
         shutdown_rx,
     };
     let app = crate::api::build_router(api_state);
@@ -931,6 +937,7 @@ async fn test_approve_pending_batch_serializes_on_strm_dir_lock_while_keeping_dr
     std::fs::write(&target, "/mount/ToDelete.mkv").unwrap();
 
     let db = Database::open(&tmp_dir.join("test.db")).unwrap();
+    seed_indexed_approval_drive(&db, "drv_appr_fs", "ApprFs", "dir_appr_fs_movies", "Movies").await;
     let task = SyncTask {
         id: "task_appr_fs".into(),
         name: "ApprFsTask".into(),
@@ -985,8 +992,10 @@ async fn test_approve_pending_batch_serializes_on_strm_dir_lock_while_keeping_dr
         task_name: task.name.clone(),
         created_at: Utc::now(),
         reason: "test fs lock".into(),
+        breaker_meta: None,
         delete_strm_paths: vec![target.to_string_lossy().to_string()],
         delete_folder_paths: vec![],
+        delete_meta_paths: vec![],
         oversized_meta_items: Vec::new(),
     };
     db.save_pending_approval(&batch).await.unwrap();
@@ -1151,6 +1160,7 @@ async fn test_approve_pending_batch_rejects_concurrent_duplicate_and_tracks_acti
     std::fs::write(&target, "/mnt/movie.mkv").unwrap();
 
     let db = Database::open(&tmp.path().join("approve_dup.db")).unwrap();
+    seed_indexed_approval_drive(&db, "drv_appr_dup", "MediaDrive", "dir_dup_sub", "Movies").await;
     let coord = SyncCoordinator::new(
         db.clone(),
         GoogleDriveHub::new("", 10.0).unwrap(),
@@ -1166,8 +1176,10 @@ async fn test_approve_pending_batch_rejects_concurrent_duplicate_and_tracks_acti
         task_name: task.name.clone(),
         created_at: Utc::now(),
         reason: "duplicate approval test".into(),
+        breaker_meta: None,
         delete_strm_paths: vec![target.to_string_lossy().to_string()],
         delete_folder_paths: vec![],
+        delete_meta_paths: vec![],
         oversized_meta_items: Vec::new(),
     };
     db.save_pending_approval(&batch).await.unwrap();
@@ -1238,6 +1250,14 @@ async fn test_approve_pending_batch_cancels_cleanly_on_strm_and_drive_locks() {
     std::fs::write(&target, "/mnt/keep_on_cancel.mkv").unwrap();
 
     let db = Database::open(&tmp.path().join("approve_cancel.db")).unwrap();
+    seed_indexed_approval_drive(
+        &db,
+        "drv_appr_cancel",
+        "MediaDrive",
+        "dir_cancel_sub",
+        "Movies",
+    )
+    .await;
     let coord = SyncCoordinator::new(
         db.clone(),
         GoogleDriveHub::new("", 10.0).unwrap(),
@@ -1253,8 +1273,10 @@ async fn test_approve_pending_batch_cancels_cleanly_on_strm_and_drive_locks() {
         task_name: task.name.clone(),
         created_at: Utc::now(),
         reason: "cancel approval test".into(),
+        breaker_meta: None,
         delete_strm_paths: vec![target.to_string_lossy().to_string()],
         delete_folder_paths: vec![],
+        delete_meta_paths: vec![],
         oversized_meta_items: Vec::new(),
     };
     db.save_pending_approval(&batch).await.unwrap();
@@ -2093,6 +2115,266 @@ async fn test_full_sync_circuit_breaker_records_prometheus_metric() {
 }
 
 #[tokio::test]
+async fn test_full_sync_circuit_breaker_preserves_local_metadata_and_approval_deletes_it() {
+    let tmp = tempfile::tempdir().unwrap();
+    let db = Database::open(&tmp.path().join("fs_meta_cb.db")).unwrap();
+    let mut cfg = AppConfig::default();
+    cfg.logging.log_save_enabled = false;
+    db.save_config(&cfg).await.unwrap();
+    let coord = SyncCoordinator::new(
+        db.clone(),
+        GoogleDriveHub::new("", 10.0).unwrap(),
+        IntegrationDispatcher::new().unwrap(),
+    );
+
+    let strm_dir = tmp.path().join("strm");
+    let show_dir = strm_dir.join("Show");
+    std::fs::create_dir_all(&show_dir).unwrap();
+    let stale1 = show_dir.join("stale1.strm");
+    let stale2 = show_dir.join("stale2.strm");
+    let nfo = show_dir.join("stale1.nfo");
+    let poster = show_dir.join("poster.jpg");
+    let sub = show_dir.join("stale1.zh.srt");
+    std::fs::write(&stale1, "/mnt/Show/stale1.mkv").unwrap();
+    std::fs::write(&stale2, "/mnt/Show/stale2.mkv").unwrap();
+    std::fs::write(&nfo, "<movie/>").unwrap();
+    std::fs::write(&poster, b"poster-data").unwrap();
+    std::fs::write(&sub, "1\n00:00:01,000 --> 00:00:02,000\nhi\n").unwrap();
+
+    let acc = make_test_sa_account("acc_fs_meta_cb", "proj_fs_meta_cb", true);
+    db.upsert_account(&acc).await.unwrap();
+    let drive = DriveRecord {
+        drive_id: "drv_fs_meta_cb".into(),
+        account_id: acc.id.clone(),
+        watch_account_id: String::new(),
+        pool_id: String::new(),
+        pull_concurrency_mode: "auto".into(),
+        pull_concurrency: 0,
+        pull_stream_cap: 0,
+        pull_calibrated_at: None,
+        drive_name: "FsMetaCbDrive".into(),
+        remark: String::new(),
+        is_team_drive: true,
+        start_page_token: "1".into(),
+        watch_channel_id: String::new(),
+        watch_resource_id: String::new(),
+        watch_expiration: None,
+        last_full_sync_at: None,
+        last_inc_sync_at: None,
+        total_nodes: 1,
+    };
+    db.upsert_drive(&drive).await.unwrap();
+    db.replace_drive_tree(
+        &drive,
+        &[CloudNode {
+            id: "root_fs_meta_cb".into(),
+            drive_id: "drv_fs_meta_cb".into(),
+            parent_id: "drv_fs_meta_cb".into(),
+            name: "Shows".into(),
+            mime_type: "application/vnd.google-apps.folder".into(),
+            is_dir: true,
+            size: 0,
+            md5_checksum: String::new(),
+            modified_time: 1000,
+            trashed: false,
+            shortcut_target_id: String::new(),
+            shortcut_target_mime: String::new(),
+        }],
+    )
+    .await
+    .unwrap();
+
+    let task = SyncTask {
+        id: "task_fs_meta_cb".into(),
+        name: "FsMetaCbTask".into(),
+        enabled: true,
+        drive_id: "drv_fs_meta_cb".into(),
+        cloud_monitor_path: "/FsMetaCbDrive/Shows".into(),
+        cloud_monitor_folder_id: "root_fs_meta_cb".into(),
+        local_mount_root: tmp.path().to_string_lossy().to_string(),
+        strm_output_dir: strm_dir.to_string_lossy().to_string(),
+        folder_mappings: vec![],
+        mount_check_group_id: String::new(),
+        realtime_webhook_enabled: true,
+        poll_interval_seconds: 0,
+        full_sync_interval_hours: 0,
+        num_threads: 4,
+        meta_download_cap: 0,
+        meta_upload_streams: 0,
+        meta_upload_cap: 0,
+        strm_mode: StrmMode::Local,
+        cloud_link_type: CloudLinkType::Cd2,
+        cloud_base_url: String::new(),
+        cloud_url_suffix: String::new(),
+        strm_strip_prefix: String::new(),
+        strm_exts: ".mkv".into(),
+        min_video_size_mb: 0,
+        exclude_keywords: String::new(),
+        skip_bdmv_fragments: true,
+        force_overwrite_strm: false,
+        download_missing_meta: false,
+        meta_download_source: MetaDownloadSource::DriveApi,
+        meta_exts: ".nfo;.jpg;.srt".into(),
+        max_meta_size_mb: 100,
+        oversized_meta_approval_enabled: true,
+        conflict_policy: MetaConflictPolicy::KeepLocal,
+        local_only_policy: MetaLocalOnlyPolicy::DeleteLocal,
+        upload_meta_whitelist: ".nfo".into(),
+        enable_paired_orphan_gc: false,
+        protect_subtitles_on_delete: true,
+        clean_empty_folders: false,
+        direct_folder_delete_fastpath: false,
+        circuit_breaker_enabled: true,
+        max_delete_count: 1,
+        max_delete_ratio: 0.5,
+        last_run_at: None,
+        last_status: String::new(),
+    };
+    db.upsert_task(&task).await.unwrap();
+
+    let stats = coord
+        .run_task_full_sync_locked(super::super::full_sync::FullSyncLockedReq {
+            task_id: "task_fs_meta_cb",
+            mode: SyncTriggerMode::FullTree,
+            refresh_cloud_tree_first: false,
+            dry_run: false,
+            duplicate_policy: DuplicateStrmPolicy::Skip,
+            mode_override: Some("TreeRebuildReconcile"),
+            skip_empty_history: false,
+        })
+        .await
+        .unwrap();
+
+    assert!(stats.circuit_breaker_triggered);
+    assert_eq!(stats.strm_deleted, 0);
+    assert_eq!(stats.meta_deleted_or_gc, 0);
+    assert!(stale1.exists());
+    assert!(stale2.exists());
+    assert!(
+        nfo.exists(),
+        "local .nfo must be preserved when breaker triggers"
+    );
+    assert!(
+        poster.exists(),
+        "local artwork must be preserved when breaker triggers"
+    );
+    assert!(
+        sub.exists(),
+        "local subtitle must be preserved when breaker triggers"
+    );
+
+    let batch_id = stats
+        .pending_approval_id
+        .expect("pending approval id must be set");
+    let batch = db
+        .get_pending_approval(&batch_id)
+        .await
+        .unwrap()
+        .expect("pending approval batch must exist");
+    assert_eq!(batch.delete_strm_paths.len(), 2);
+    assert_eq!(batch.delete_meta_paths.len(), 3);
+    assert!(batch
+        .delete_meta_paths
+        .contains(&nfo.to_string_lossy().to_string()));
+    assert!(batch
+        .delete_meta_paths
+        .contains(&poster.to_string_lossy().to_string()));
+    assert!(batch
+        .delete_meta_paths
+        .contains(&sub.to_string_lossy().to_string()));
+
+    let approved = coord.approve_pending_batch(&batch_id).await.unwrap();
+    assert_eq!(approved.strm_deleted, 2);
+    assert_eq!(approved.meta_deleted_or_gc, 3);
+    assert!(!stale1.exists());
+    assert!(!stale2.exists());
+    assert!(!nfo.exists());
+    assert!(!poster.exists());
+    assert!(!sub.exists());
+
+    coord.shutdown_log_writer().await;
+}
+
+#[tokio::test]
+async fn test_approve_pending_batch_confines_meta_paths_and_deserializes_legacy_batch() {
+    let legacy_json = serde_json::json!({
+        "id": "legacy-1",
+        "task_id": "t1",
+        "task_name": "Legacy",
+        "created_at": Utc::now().to_rfc3339(),
+        "reason": "legacy",
+        "delete_strm_paths": ["/tmp/a.strm"],
+        "delete_folder_paths": []
+    });
+    let legacy_batch: PendingApprovalBatch = serde_json::from_value(legacy_json)
+        .expect("legacy batch without delete_meta_paths must deserialize");
+    assert!(legacy_batch.delete_meta_paths.is_empty());
+
+    let tmp = tempfile::tempdir().unwrap();
+    let db = Database::open(&tmp.path().join("approve_meta_confine.db")).unwrap();
+    let mut cfg = AppConfig::default();
+    cfg.logging.log_save_enabled = false;
+    db.save_config(&cfg).await.unwrap();
+    let coord = SyncCoordinator::new(
+        db.clone(),
+        GoogleDriveHub::new("", 10.0).unwrap(),
+        IntegrationDispatcher::new().unwrap(),
+    );
+
+    let strm_dir = tmp.path().join("strm");
+    let outside_dir = tmp.path().join("outside");
+    let folder_dir = strm_dir.join("OldShow");
+    std::fs::create_dir_all(&folder_dir).unwrap();
+    std::fs::create_dir_all(&outside_dir).unwrap();
+
+    let strm_file = strm_dir.join("Movie.strm");
+    let folder_strm = folder_dir.join("Ep01.strm");
+    let confined_meta = strm_dir.join("Movie.nfo");
+    let outside_meta = outside_dir.join("secret.nfo");
+    std::fs::write(&strm_file, "/mnt/Movie.mkv").unwrap();
+    std::fs::write(&folder_strm, "/mnt/OldShow/Ep01.mkv").unwrap();
+    std::fs::write(&confined_meta, "<movie/>").unwrap();
+    std::fs::write(&outside_meta, "<secret/>").unwrap();
+
+    let mut task = make_test_meta_task("", &strm_dir, tmp.path());
+    task.id = "t_confine".into();
+    task.name = "ConfineTask".into();
+    task.enable_paired_orphan_gc = false;
+    db.upsert_task(&task).await.unwrap();
+
+    let batch = PendingApprovalBatch {
+        id: "batch_meta_confine".into(),
+        kind: ApprovalBatchKind::DeleteCircuitBreaker,
+        task_id: task.id.clone(),
+        task_name: task.name.clone(),
+        created_at: Utc::now(),
+        reason: "approval meta confinement test".into(),
+        breaker_meta: None,
+        delete_strm_paths: vec![strm_file.to_string_lossy().to_string()],
+        delete_folder_paths: vec![folder_dir.to_string_lossy().to_string()],
+        delete_meta_paths: vec![
+            confined_meta.to_string_lossy().to_string(),
+            outside_meta.to_string_lossy().to_string(),
+        ],
+        oversized_meta_items: Vec::new(),
+    };
+    db.save_pending_approval(&batch).await.unwrap();
+
+    let stats = coord.approve_pending_batch(&batch.id).await.unwrap();
+    assert_eq!(stats.strm_deleted, 2);
+    assert_eq!(stats.meta_deleted_or_gc, 1);
+    assert!(!strm_file.exists());
+    assert!(!folder_dir.exists());
+    assert!(!confined_meta.exists());
+    assert!(
+        outside_meta.exists(),
+        "out-of-root metadata path must never be deleted by approve_pending_batch"
+    );
+
+    coord.shutdown_log_writer().await;
+}
+
+#[tokio::test]
 async fn test_full_sync_commit_preserves_concurrent_task_edit_and_does_not_resurrect_deleted() {
     let tmp = tempfile::TempDir::new().unwrap();
     let db = Database::open(&tmp.path().join("full_sync_scoped_status.db")).unwrap();
@@ -2657,4 +2939,1380 @@ async fn test_full_tree_refresh_and_self_heal_reconcile_sibling_tasks_before_adv
     run_scenario(Scenario::RefreshSiblingMountBroken).await;
     run_scenario(Scenario::BacklogOverflowSelfHeal).await;
     run_scenario(Scenario::Http410SelfHeal).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn test_stage_dir_guard_drop_removes_dir_via_spawn_blocking() {
+    let tmp = tempfile::TempDir::new().unwrap();
+    let stage_dir = tmp.path().join(".strmflow_stage_drop_test");
+    std::fs::create_dir_all(stage_dir.join("nested")).unwrap();
+    std::fs::write(stage_dir.join("nested").join("file.stage"), b"payload").unwrap();
+
+    let guard = super::super::full_sync::StageDirGuard::new(stage_dir.clone());
+    drop(guard);
+
+    tokio::time::timeout(Duration::from_secs(2), async {
+        while stage_dir.exists() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("StageDirGuard::drop must remove staging directory via spawn_blocking");
+    assert!(!stage_dir.exists());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn test_spawn_approve_oversized_meta_background_and_graceful_shutdown() {
+    let tmp = tempfile::TempDir::new().unwrap();
+    let strm_dir = tmp.path().join("strm");
+    let mount_dir = tmp.path().join("mount");
+    std::fs::create_dir_all(&strm_dir).unwrap();
+    std::fs::create_dir_all(&mount_dir).unwrap();
+    std::fs::write(mount_dir.join("big1.mka"), b"audio-track-1").unwrap();
+    std::fs::write(mount_dir.join("big2.mka"), b"audio-track-2").unwrap();
+
+    let db = Database::open(&tmp.path().join("bg_approval.db")).unwrap();
+    let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
+    let coord = SyncCoordinator::new(
+        db.clone(),
+        GoogleDriveHub::new("", 10.0).unwrap(),
+        IntegrationDispatcher::new().unwrap(),
+    )
+    .with_shutdown_rx(shutdown_rx)
+    .with_shutdown_tx(shutdown_tx.clone());
+
+    let mut task = make_test_meta_task("drv_bg_appr", &strm_dir, &mount_dir);
+    task.id = "task_bg_appr".into();
+    task.oversized_meta_approval_enabled = true;
+    db.upsert_task(&task).await.unwrap();
+
+    let make_batch = |id: &str| PendingApprovalBatch {
+        id: id.into(),
+        kind: ApprovalBatchKind::OversizedMeta,
+        task_id: task.id.clone(),
+        task_name: task.name.clone(),
+        created_at: Utc::now(),
+        reason: "oversized meta batch".into(),
+        breaker_meta: None,
+        delete_strm_paths: Vec::new(),
+        delete_folder_paths: Vec::new(),
+        delete_meta_paths: Vec::new(),
+        oversized_meta_items: vec![
+            PendingOversizedMetaItem {
+                item_key: "big1.mka".into(),
+                drive_id: task.drive_id.clone(),
+                file_id: "f1".into(),
+                rel_path: "big1.mka".into(),
+                full_cloud_path: "/big1.mka".into(),
+                dst_path: strm_dir.join("big1.mka").to_string_lossy().to_string(),
+                local_mount_root: mount_dir.to_string_lossy().to_string(),
+                use_local_mount: true,
+                file_size: 200 * 1024 * 1024,
+                limit_mb: 100,
+            },
+            PendingOversizedMetaItem {
+                item_key: "big2.mka".into(),
+                drive_id: task.drive_id.clone(),
+                file_id: "f2".into(),
+                rel_path: "big2.mka".into(),
+                full_cloud_path: "/big2.mka".into(),
+                dst_path: strm_dir.join("big2.mka").to_string_lossy().to_string(),
+                local_mount_root: mount_dir.to_string_lossy().to_string(),
+                use_local_mount: true,
+                file_size: 300 * 1024 * 1024,
+                limit_mb: 100,
+            },
+        ],
+    };
+
+    // Hold strm_dir_locks so the background job parks right before moving staged files,
+    // allowing us to verify duplicate-claim rejection and active job registration.
+    let fs_guard = coord
+        .lock_for_strm_dirs_cancellable(std::slice::from_ref(&strm_dir), None)
+        .await
+        .unwrap();
+    let batch1 = make_batch("batch_bg_ok");
+    db.save_pending_approval(&batch1).await.unwrap();
+
+    let start_resp = coord
+        .spawn_approve_pending_batch_with_selection(&batch1.id, Some(vec!["big1.mka".into()]))
+        .await
+        .expect("background approval should start immediately");
+    assert!(start_resp.started);
+    assert!(!start_resp.job_id.is_empty());
+
+    let dup_err = coord
+        .spawn_approve_pending_batch_with_selection(&batch1.id, Some(vec!["big1.mka".into()]))
+        .await
+        .expect_err("duplicate concurrent background approval must fail");
+    assert!(dup_err
+        .downcast_ref::<super::super::ApprovalBatchInFlightError>()
+        .is_some());
+
+    drop(fs_guard);
+    assert!(coord.drain_background_tasks(Duration::from_secs(5)).await);
+
+    assert_eq!(
+        std::fs::read_to_string(strm_dir.join("big1.mka")).unwrap(),
+        "audio-track-1"
+    );
+    assert!(!strm_dir.join("big2.mka").exists());
+    assert!(db.get_pending_approval(&batch1.id).await.unwrap().is_none());
+    assert_eq!(
+        db.list_ignored_oversized_meta(&task.id)
+            .await
+            .unwrap()
+            .get("big2.mka"),
+        Some(&(300 * 1024 * 1024))
+    );
+
+    // Park a second background approval on strm_dir_locks and verify graceful shutdown
+    // cancels and drains it cleanly without leaking .strmflow_stage_* directories.
+    let fs_guard_2 = coord
+        .lock_for_strm_dirs_cancellable(std::slice::from_ref(&strm_dir), None)
+        .await
+        .unwrap();
+    let batch2 = make_batch("batch_bg_shutdown");
+    db.save_pending_approval(&batch2).await.unwrap();
+
+    let start_resp_2 = coord
+        .spawn_approve_pending_batch_with_selection(&batch2.id, Some(vec!["big2.mka".into()]))
+        .await
+        .expect("second background approval should start");
+    assert!(start_resp_2.started);
+
+    let _ = shutdown_tx.send(true);
+    assert!(
+        coord.shutdown_drain(Duration::from_secs(3)).await,
+        "shutdown_drain must cancel and drain active approval job"
+    );
+    assert!(
+        coord.drain_background_tasks(Duration::from_secs(3)).await,
+        "drain_background_tasks must complete cleanly"
+    );
+    drop(fs_guard_2);
+
+    tokio::time::timeout(Duration::from_secs(2), async {
+        loop {
+            let leaked = std::fs::read_dir(&strm_dir)
+                .unwrap()
+                .filter_map(|e| e.ok())
+                .any(|e| {
+                    e.file_name()
+                        .to_string_lossy()
+                        .starts_with(super::super::full_sync::META_STAGE_DIR_PREFIX)
+                });
+            if !leaked {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("zero .strmflow_stage_* directories should remain after shutdown");
+
+    assert!(
+        db.get_pending_approval(&batch2.id).await.unwrap().is_some(),
+        "cancelled approval batch must remain pending in database"
+    );
+    coord.shutdown_log_writer().await;
+}
+
+#[tokio::test]
+async fn test_full_sync_and_incremental_share_sqlite_delete_ledger_budget() {
+    let tmp = tempfile::tempdir().unwrap();
+    let db = Database::open(&tmp.path().join("shared_budget.db")).unwrap();
+    let mut cfg = AppConfig::default();
+    cfg.logging.log_save_enabled = false;
+    db.save_config(&cfg).await.unwrap();
+    let coord = SyncCoordinator::new(
+        db.clone(),
+        GoogleDriveHub::new("", 10.0).unwrap(),
+        IntegrationDispatcher::new().unwrap(),
+    );
+
+    let strm_dir = tmp.path().join("strm");
+    let mount_dir = tmp.path().join("mount");
+    let show_dir = strm_dir.join("ShowA");
+    std::fs::create_dir_all(&show_dir).unwrap();
+    std::fs::create_dir_all(&mount_dir).unwrap();
+
+    // Create 1 surviving STRM plus 16 local STRMs (10 for incremental delete, 6 for full-sync orphan cleanup)
+    std::fs::write(
+        show_dir.join("Keep01.strm"),
+        "/mnt/SharedDrive/Movies/ShowA/Keep01.mkv",
+    )
+    .unwrap();
+    for i in 1..=16 {
+        std::fs::write(
+            show_dir.join(format!("Ep{:02}.strm", i)),
+            format!("/mnt/SharedDrive/Movies/ShowA/Ep{:02}.mkv", i),
+        )
+        .unwrap();
+    }
+
+    let acc = make_test_sa_account("acc_shared", "proj-shared", true);
+    db.upsert_account(&acc).await.unwrap();
+    let drive = DriveRecord {
+        drive_id: "drv_shared".into(),
+        account_id: acc.id.clone(),
+        watch_account_id: String::new(),
+        pool_id: String::new(),
+        pull_concurrency_mode: "auto".into(),
+        pull_concurrency: 0,
+        pull_stream_cap: 0,
+        pull_calibrated_at: None,
+        drive_name: "SharedDrive".into(),
+        remark: String::new(),
+        is_team_drive: true,
+        start_page_token: "tok_1".into(),
+        watch_channel_id: String::new(),
+        watch_resource_id: String::new(),
+        watch_expiration: None,
+        total_nodes: 3,
+        last_full_sync_at: None,
+        last_inc_sync_at: None,
+    };
+    db.upsert_drive(&drive).await.unwrap();
+    db.replace_drive_tree(
+        &drive,
+        &[
+            CloudNode {
+                id: "dir_movies".into(),
+                drive_id: "drv_shared".into(),
+                parent_id: "drv_shared".into(),
+                name: "Movies".into(),
+                mime_type: "application/vnd.google-apps.folder".into(),
+                is_dir: true,
+                size: 0,
+                md5_checksum: String::new(),
+                modified_time: 100,
+                shortcut_target_id: String::new(),
+                shortcut_target_mime: String::new(),
+                trashed: false,
+            },
+            CloudNode {
+                id: "dir_show".into(),
+                drive_id: "drv_shared".into(),
+                parent_id: "dir_movies".into(),
+                name: "ShowA".into(),
+                mime_type: "application/vnd.google-apps.folder".into(),
+                is_dir: true,
+                size: 0,
+                md5_checksum: String::new(),
+                modified_time: 100,
+                shortcut_target_id: String::new(),
+                shortcut_target_mime: String::new(),
+                trashed: false,
+            },
+            CloudNode {
+                id: "f_keep".into(),
+                drive_id: "drv_shared".into(),
+                parent_id: "dir_show".into(),
+                name: "Keep01.mkv".into(),
+                mime_type: "video/x-matroska".into(),
+                is_dir: false,
+                size: 1024 * 1024 * 100,
+                md5_checksum: "md5_keep".into(),
+                modified_time: 100,
+                shortcut_target_id: String::new(),
+                shortcut_target_mime: String::new(),
+                trashed: false,
+            },
+        ],
+    )
+    .await
+    .unwrap();
+
+    let mut task = make_test_meta_task("drv_shared", &strm_dir, &mount_dir);
+    task.id = "task_shared".into();
+    task.cloud_monitor_path = "/SharedDrive/Movies".into();
+    task.cloud_monitor_folder_id = "dir_movies".into();
+    task.strm_mode = StrmMode::Local;
+    task.local_mount_root = "/mnt".into();
+    task.download_missing_meta = false;
+    task.circuit_breaker_enabled = true;
+    task.max_delete_count = 15;
+    task.max_delete_ratio = 0.99;
+    db.upsert_task(&task).await.unwrap();
+
+    // Incremental sync deletes 10 STRMs and records 10 in SQLite task_delete_events
+    let inc_changes: Vec<ResolvedCloudChange> = (1..=10)
+        .map(|i| ResolvedCloudChange {
+            file_id: format!("ep_{}", i),
+            is_dir: false,
+            old_path: Some(format!("/SharedDrive/Movies/ShowA/Ep{:02}.mkv", i)),
+            new_path: None,
+            old_name: format!("Ep{:02}.mkv", i),
+            old_parent_id: "dir_show".into(),
+            old_md5: String::new(),
+            old_size: 0,
+            new_node: None,
+            deleted_subtree_files: 0,
+        })
+        .collect();
+    let (inc_stats, _) = coord
+        .apply_changes_to_task(
+            &task,
+            &acc,
+            &drive,
+            &inc_changes,
+            &StagedTreeOverlay::default(),
+            &cfg,
+            "inc",
+            false,
+        )
+        .await
+        .unwrap();
+    assert!(!inc_stats.circuit_breaker_triggered);
+    assert_eq!(inc_stats.strm_deleted, 10);
+    assert_eq!(coord.recent_task_delete_count(&task.id).await.unwrap(), 10);
+
+    // Full sync encounters 6 remaining orphan STRMs; 10 + 6 = 16 > 15 must trigger full-sync breaker
+    let full_stats = coord
+        .run_task_full_sync(&task.id, SyncTriggerMode::FullTree, false, false)
+        .await
+        .unwrap();
+    assert!(
+        full_stats.circuit_breaker_triggered,
+        "full sync orphan cleanup must combine SQLite 15-minute ledger with current orphans"
+    );
+    assert_eq!(full_stats.strm_deleted, 0);
+    assert!(show_dir.join("Ep11.strm").exists());
+    assert!(show_dir.join("Ep16.strm").exists());
+    assert_eq!(coord.recent_task_delete_count(&task.id).await.unwrap(), 10);
+
+    // Raise threshold so full sync deletes the 6 orphans and records them into the shared SQLite ledger
+    task.max_delete_count = 20;
+    db.upsert_task(&task).await.unwrap();
+    let full_stats_ok = coord
+        .run_task_full_sync(&task.id, SyncTriggerMode::FullTree, false, false)
+        .await
+        .unwrap();
+    assert!(!full_stats_ok.circuit_breaker_triggered);
+    assert_eq!(full_stats_ok.strm_deleted, 6);
+    assert!(!show_dir.join("Ep11.strm").exists());
+    assert_eq!(coord.recent_task_delete_count(&task.id).await.unwrap(), 16);
+
+    coord.shutdown_log_writer().await;
+}
+
+#[tokio::test]
+async fn test_approve_pending_batch_fails_closed_when_task_missing_or_roots_empty() {
+    let tmp = tempfile::tempdir().unwrap();
+    let db = Database::open(&tmp.path().join("approve_fail_closed.db")).unwrap();
+    let mut cfg = AppConfig::default();
+    cfg.logging.log_save_enabled = false;
+    db.save_config(&cfg).await.unwrap();
+
+    let coord = SyncCoordinator::new(
+        db.clone(),
+        GoogleDriveHub::new("", 10.0).unwrap(),
+        IntegrationDispatcher::new().unwrap(),
+    );
+
+    let strm_dir = tmp.path().join("strm");
+    let show_dir = strm_dir.join("ShowA");
+    std::fs::create_dir_all(&show_dir).unwrap();
+    let strm_file = strm_dir.join("Movie.strm");
+    let folder_strm = show_dir.join("Ep01.strm");
+    std::fs::write(&strm_file, "/mnt/Movie.mkv").unwrap();
+    std::fs::write(&folder_strm, "/mnt/ShowA/Ep01.mkv").unwrap();
+
+    let missing_task_batch = PendingApprovalBatch {
+        id: "batch_missing_task".into(),
+        kind: ApprovalBatchKind::DeleteCircuitBreaker,
+        task_id: "nonexistent_task".into(),
+        task_name: "DeletedTask".into(),
+        created_at: Utc::now(),
+        reason: "orphan batch".into(),
+        breaker_meta: None,
+        delete_strm_paths: vec![strm_file.to_string_lossy().to_string()],
+        delete_folder_paths: vec![show_dir.to_string_lossy().to_string()],
+        delete_meta_paths: vec![],
+        oversized_meta_items: Vec::new(),
+    };
+    db.save_pending_approval(&missing_task_batch).await.unwrap();
+
+    let err = coord
+        .approve_pending_batch(&missing_task_batch.id)
+        .await
+        .expect_err("approve_pending_batch must fail closed when task is missing");
+    assert!(
+        err.to_string().contains("不存在"),
+        "unexpected error for missing task: {}",
+        err
+    );
+    assert!(strm_file.exists(), "missing task must not delete STRM file");
+    assert!(
+        folder_strm.exists(),
+        "missing task must not delete folder subtree"
+    );
+    assert!(db
+        .get_pending_approval(&missing_task_batch.id)
+        .await
+        .unwrap()
+        .is_some());
+
+    let spawn_err = coord
+        .spawn_approve_pending_batch_with_selection(&missing_task_batch.id, None)
+        .await
+        .expect_err("spawn_approve_pending_batch_with_selection must also fail closed");
+    assert!(spawn_err.to_string().contains("不存在"));
+
+    let mut empty_roots_task = make_test_meta_task("", &strm_dir, tmp.path());
+    empty_roots_task.id = "task_empty_roots".into();
+    empty_roots_task.name = "EmptyRootsTask".into();
+    empty_roots_task.strm_output_dir.clear();
+    empty_roots_task.folder_mappings.clear();
+    db.upsert_task(&empty_roots_task).await.unwrap();
+
+    let empty_roots_batch = PendingApprovalBatch {
+        id: "batch_empty_roots".into(),
+        kind: ApprovalBatchKind::DeleteCircuitBreaker,
+        task_id: empty_roots_task.id.clone(),
+        task_name: empty_roots_task.name.clone(),
+        created_at: Utc::now(),
+        reason: "empty roots batch".into(),
+        breaker_meta: None,
+        delete_strm_paths: vec![strm_file.to_string_lossy().to_string()],
+        delete_folder_paths: vec![show_dir.to_string_lossy().to_string()],
+        delete_meta_paths: vec![],
+        oversized_meta_items: Vec::new(),
+    };
+    db.save_pending_approval(&empty_roots_batch).await.unwrap();
+
+    let err_empty = coord
+        .approve_pending_batch(&empty_roots_batch.id)
+        .await
+        .expect_err("approve_pending_batch must fail closed when effective_roots is empty");
+    assert!(
+        err_empty.to_string().contains("STRM 输出目录"),
+        "unexpected error for empty roots: {}",
+        err_empty
+    );
+    assert!(strm_file.exists());
+    assert!(folder_strm.exists());
+    assert!(db
+        .get_pending_approval(&empty_roots_batch.id)
+        .await
+        .unwrap()
+        .is_some());
+
+    coord.shutdown_log_writer().await;
+}
+
+#[tokio::test]
+async fn test_approve_pending_batch_fails_closed_on_unhealthy_mount_check() {
+    let tmp = tempfile::tempdir().unwrap();
+    let db = Database::open(&tmp.path().join("approve_mount_guard.db")).unwrap();
+    let missing_sign_file = tmp.path().join("missing_mount_marker.txt");
+
+    let mut cfg = AppConfig::default();
+    cfg.logging.log_save_enabled = false;
+    cfg.mount_checks.push(CloudStatusRule {
+        id: "mc_fail".into(),
+        name: "BrokenMount".into(),
+        enabled: true,
+        sign_file: missing_sign_file.to_string_lossy().to_string(),
+        sign_file_url: String::new(),
+    });
+    db.save_config(&cfg).await.unwrap();
+
+    let coord = SyncCoordinator::new(
+        db.clone(),
+        GoogleDriveHub::new("", 10.0).unwrap(),
+        IntegrationDispatcher::new().unwrap(),
+    );
+
+    let strm_dir = tmp.path().join("strm");
+    std::fs::create_dir_all(&strm_dir).unwrap();
+    let strm_file = strm_dir.join("Protected.strm");
+    std::fs::write(&strm_file, "/mnt/Protected.mkv").unwrap();
+
+    let mut task = make_test_meta_task("", &strm_dir, tmp.path());
+    task.id = "task_mount_guard".into();
+    task.name = "MountGuardTask".into();
+    task.mount_check_group_id = "mc_fail".into();
+    db.upsert_task(&task).await.unwrap();
+
+    let batch = PendingApprovalBatch {
+        id: "batch_mount_guard".into(),
+        kind: ApprovalBatchKind::DeleteCircuitBreaker,
+        task_id: task.id.clone(),
+        task_name: task.name.clone(),
+        created_at: Utc::now(),
+        reason: "mount drop breaker".into(),
+        breaker_meta: None,
+        delete_strm_paths: vec![strm_file.to_string_lossy().to_string()],
+        delete_folder_paths: vec![],
+        delete_meta_paths: vec![],
+        oversized_meta_items: Vec::new(),
+    };
+    db.save_pending_approval(&batch).await.unwrap();
+
+    let err = coord
+        .approve_pending_batch(&batch.id)
+        .await
+        .expect_err("unhealthy mount check must block approval execution");
+    assert!(
+        err.to_string().contains("掉盘检测"),
+        "unexpected mount guard error: {}",
+        err
+    );
+    assert!(
+        strm_file.exists(),
+        "local STRM file must remain untouched when mount check fails"
+    );
+    assert!(
+        db.get_pending_approval(&batch.id).await.unwrap().is_some(),
+        "pending approval row must remain intact when mount check fails"
+    );
+
+    coord.shutdown_log_writer().await;
+}
+
+#[tokio::test]
+async fn test_approve_pending_batch_skips_restored_items_from_cloud_index() {
+    let tmp = tempfile::tempdir().unwrap();
+    let db = Database::open(&tmp.path().join("approve_cloud_reverify.db")).unwrap();
+    let mut cfg = AppConfig::default();
+    cfg.logging.log_save_enabled = false;
+    db.save_config(&cfg).await.unwrap();
+
+    let coord = SyncCoordinator::new(
+        db.clone(),
+        GoogleDriveHub::new("", 10.0).unwrap(),
+        IntegrationDispatcher::new().unwrap(),
+    );
+
+    let drive = DriveRecord {
+        drive_id: "drv_reverify".into(),
+        account_id: "acc_reverify".into(),
+        watch_account_id: String::new(),
+        pool_id: String::new(),
+        pull_concurrency_mode: "auto".into(),
+        pull_concurrency: 0,
+        pull_stream_cap: 0,
+        pull_calibrated_at: None,
+        drive_name: "ReverifyDrive".into(),
+        remark: String::new(),
+        is_team_drive: true,
+        start_page_token: "100".into(),
+        watch_channel_id: String::new(),
+        watch_resource_id: String::new(),
+        watch_expiration: None,
+        total_nodes: 0,
+        last_full_sync_at: None,
+        last_inc_sync_at: None,
+    };
+    db.upsert_drive(&drive).await.unwrap();
+
+    let nodes = vec![
+        CloudNode {
+            id: "dir_movies".into(),
+            drive_id: drive.drive_id.clone(),
+            parent_id: drive.drive_id.clone(),
+            name: "Movies".into(),
+            mime_type: "application/vnd.google-apps.folder".into(),
+            is_dir: true,
+            size: 0,
+            md5_checksum: String::new(),
+            modified_time: 100,
+            shortcut_target_id: String::new(),
+            shortcut_target_mime: String::new(),
+            trashed: false,
+        },
+        CloudNode {
+            id: "vid_restored".into(),
+            drive_id: drive.drive_id.clone(),
+            parent_id: "dir_movies".into(),
+            name: "RestoredMovie.mkv".into(),
+            mime_type: "video/x-matroska".into(),
+            is_dir: false,
+            size: 50 * 1024 * 1024,
+            md5_checksum: "md5_restored".into(),
+            modified_time: 100,
+            shortcut_target_id: String::new(),
+            shortcut_target_mime: String::new(),
+            trashed: false,
+        },
+        CloudNode {
+            id: "dir_restored_show".into(),
+            drive_id: drive.drive_id.clone(),
+            parent_id: "dir_movies".into(),
+            name: "RestoredShow".into(),
+            mime_type: "application/vnd.google-apps.folder".into(),
+            is_dir: true,
+            size: 0,
+            md5_checksum: String::new(),
+            modified_time: 100,
+            shortcut_target_id: String::new(),
+            shortcut_target_mime: String::new(),
+            trashed: false,
+        },
+        CloudNode {
+            id: "vid_show_ep1".into(),
+            drive_id: drive.drive_id.clone(),
+            parent_id: "dir_restored_show".into(),
+            name: "Ep01.mkv".into(),
+            mime_type: "video/x-matroska".into(),
+            is_dir: false,
+            size: 50 * 1024 * 1024,
+            md5_checksum: "md5_ep1".into(),
+            modified_time: 100,
+            shortcut_target_id: String::new(),
+            shortcut_target_mime: String::new(),
+            trashed: false,
+        },
+    ];
+    db.replace_drive_tree(&drive, &nodes).await.unwrap();
+
+    let strm_dir = tmp.path().join("strm");
+    let restored_show_dir = strm_dir.join("RestoredShow");
+    let absent_show_dir = strm_dir.join("AbsentShow");
+    std::fs::create_dir_all(&restored_show_dir).unwrap();
+    std::fs::create_dir_all(&absent_show_dir).unwrap();
+
+    let restored_strm = strm_dir.join("RestoredMovie.strm");
+    let absent_strm = strm_dir.join("AbsentMovie.strm");
+    let restored_show_ep = restored_show_dir.join("Ep01.strm");
+    let absent_show_ep = absent_show_dir.join("OldEp.strm");
+    std::fs::write(&restored_strm, "/mnt/RestoredMovie.mkv").unwrap();
+    std::fs::write(&absent_strm, "/mnt/AbsentMovie.mkv").unwrap();
+    std::fs::write(&restored_show_ep, "/mnt/RestoredShow/Ep01.mkv").unwrap();
+    std::fs::write(&absent_show_ep, "/mnt/AbsentShow/OldEp.mkv").unwrap();
+
+    let mut task = make_test_meta_task(&drive.drive_id, &strm_dir, tmp.path());
+    task.id = "task_cloud_reverify".into();
+    task.name = "CloudReverifyTask".into();
+    task.cloud_monitor_path = "/ReverifyDrive/Movies".into();
+    task.cloud_monitor_folder_id = "dir_movies".into();
+    task.enable_paired_orphan_gc = false;
+    db.upsert_task(&task).await.unwrap();
+
+    let batch = PendingApprovalBatch {
+        id: "batch_cloud_reverify".into(),
+        kind: ApprovalBatchKind::DeleteCircuitBreaker,
+        task_id: task.id.clone(),
+        task_name: task.name.clone(),
+        created_at: Utc::now(),
+        reason: "stale breaker batch".into(),
+        breaker_meta: None,
+        delete_strm_paths: vec![
+            restored_strm.to_string_lossy().to_string(),
+            absent_strm.to_string_lossy().to_string(),
+        ],
+        delete_folder_paths: vec![
+            restored_show_dir.to_string_lossy().to_string(),
+            absent_show_dir.to_string_lossy().to_string(),
+        ],
+        delete_meta_paths: vec![],
+        oversized_meta_items: Vec::new(),
+    };
+    db.save_pending_approval(&batch).await.unwrap();
+
+    let stats = coord.approve_pending_batch(&batch.id).await.unwrap();
+    assert_eq!(stats.strm_deleted, 2);
+    assert!(
+        restored_strm.exists(),
+        "restored cloud STRM must not be deleted"
+    );
+    assert!(
+        restored_show_ep.exists(),
+        "folder with restored cloud media must not be deleted"
+    );
+    assert!(
+        !absent_strm.exists(),
+        "genuinely absent STRM must be deleted"
+    );
+    assert!(
+        !absent_show_dir.exists(),
+        "genuinely absent folder must be deleted"
+    );
+    assert!(
+        stats
+            .sample_actions
+            .iter()
+            .any(|a| a.contains("跳过已恢复 STRM") && a.contains("RestoredMovie.strm")),
+        "sample_actions must log skipped STRM: {:?}",
+        stats.sample_actions
+    );
+    assert!(
+        stats
+            .sample_actions
+            .iter()
+            .any(|a| a.contains("跳过已恢复目录") && a.contains("RestoredShow")),
+        "sample_actions must log skipped folder: {:?}",
+        stats.sample_actions
+    );
+
+    coord.shutdown_log_writer().await;
+}
+
+#[tokio::test]
+async fn test_approve_pending_batch_skips_restored_items_from_local_mount() {
+    let tmp = tempfile::tempdir().unwrap();
+    let db = Database::open(&tmp.path().join("approve_local_reverify.db")).unwrap();
+    let mut cfg = AppConfig::default();
+    cfg.logging.log_save_enabled = false;
+    db.save_config(&cfg).await.unwrap();
+
+    let coord = SyncCoordinator::new(
+        db.clone(),
+        GoogleDriveHub::new("", 10.0).unwrap(),
+        IntegrationDispatcher::new().unwrap(),
+    );
+
+    let mount_dir = tmp.path().join("mount");
+    let strm_dir = tmp.path().join("strm");
+    std::fs::create_dir_all(mount_dir.join("RestoredDir")).unwrap();
+    std::fs::write(mount_dir.join("RestoredLocal.mkv"), b"video").unwrap();
+    std::fs::write(mount_dir.join("RestoredDir").join("Ep01.mkv"), b"video").unwrap();
+
+    let restored_dir_strm = strm_dir.join("RestoredDir");
+    let absent_dir_strm = strm_dir.join("AbsentDir");
+    std::fs::create_dir_all(&restored_dir_strm).unwrap();
+    std::fs::create_dir_all(&absent_dir_strm).unwrap();
+
+    let restored_strm = strm_dir.join("RestoredLocal.strm");
+    let absent_strm = strm_dir.join("AbsentLocal.strm");
+    let restored_ep = restored_dir_strm.join("Ep01.strm");
+    let absent_ep = absent_dir_strm.join("Old.strm");
+    std::fs::write(&restored_strm, "/mnt/RestoredLocal.mkv").unwrap();
+    std::fs::write(&absent_strm, "/mnt/AbsentLocal.mkv").unwrap();
+    std::fs::write(&restored_ep, "/mnt/RestoredDir/Ep01.mkv").unwrap();
+    std::fs::write(&absent_ep, "/mnt/AbsentDir/Old.mkv").unwrap();
+
+    let mut task = make_test_meta_task("", &strm_dir, &mount_dir);
+    task.id = "task_local_reverify".into();
+    task.name = "LocalReverifyTask".into();
+    task.enable_paired_orphan_gc = false;
+    db.upsert_task(&task).await.unwrap();
+
+    let batch = PendingApprovalBatch {
+        id: "batch_local_reverify".into(),
+        kind: ApprovalBatchKind::DeleteCircuitBreaker,
+        task_id: task.id.clone(),
+        task_name: task.name.clone(),
+        created_at: Utc::now(),
+        reason: "local mount stale batch".into(),
+        breaker_meta: None,
+        delete_strm_paths: vec![
+            restored_strm.to_string_lossy().to_string(),
+            absent_strm.to_string_lossy().to_string(),
+        ],
+        delete_folder_paths: vec![
+            restored_dir_strm.to_string_lossy().to_string(),
+            absent_dir_strm.to_string_lossy().to_string(),
+        ],
+        delete_meta_paths: vec![],
+        oversized_meta_items: Vec::new(),
+    };
+    db.save_pending_approval(&batch).await.unwrap();
+
+    let stats = coord.approve_pending_batch(&batch.id).await.unwrap();
+    assert_eq!(stats.strm_deleted, 2);
+    assert!(restored_strm.exists());
+    assert!(restored_ep.exists());
+    assert!(!absent_strm.exists());
+    assert!(!absent_dir_strm.exists());
+    assert!(stats
+        .sample_actions
+        .iter()
+        .any(|a| a.contains("跳过已恢复 STRM") && a.contains("RestoredLocal.strm")));
+    assert!(stats
+        .sample_actions
+        .iter()
+        .any(|a| a.contains("跳过已恢复目录") && a.contains("RestoredDir")));
+
+    coord.shutdown_log_writer().await;
+}
+
+#[tokio::test]
+async fn test_approve_pending_batch_confines_strm_paths_to_effective_roots() {
+    let tmp = tempfile::tempdir().unwrap();
+    let db = Database::open(&tmp.path().join("approve_strm_confine.db")).unwrap();
+    let mut cfg = AppConfig::default();
+    cfg.logging.log_save_enabled = false;
+    db.save_config(&cfg).await.unwrap();
+
+    let coord = SyncCoordinator::new(
+        db.clone(),
+        GoogleDriveHub::new("", 10.0).unwrap(),
+        IntegrationDispatcher::new().unwrap(),
+    );
+
+    let strm_dir = tmp.path().join("strm");
+    let outside_dir = tmp.path().join("outside");
+    let mount_dir = tmp.path().join("mount");
+    std::fs::create_dir_all(&strm_dir).unwrap();
+    std::fs::create_dir_all(&outside_dir).unwrap();
+    std::fs::create_dir_all(&mount_dir).unwrap();
+
+    let confined_strm = strm_dir.join("Allowed.strm");
+    let outside_strm = outside_dir.join("Outside.strm");
+    let traversal_target = outside_dir.join("Traversal.strm");
+    std::fs::write(&confined_strm, "/mnt/Allowed.mkv").unwrap();
+    std::fs::write(&outside_strm, "/mnt/Outside.mkv").unwrap();
+    std::fs::write(&traversal_target, "/mnt/Traversal.mkv").unwrap();
+
+    let traversal_path = strm_dir.join("..").join("outside").join("Traversal.strm");
+
+    let mut task = make_test_meta_task("", &strm_dir, &mount_dir);
+    task.id = "task_strm_confine".into();
+    task.name = "StrmConfineTask".into();
+    task.enable_paired_orphan_gc = false;
+    db.upsert_task(&task).await.unwrap();
+
+    let batch = PendingApprovalBatch {
+        id: "batch_strm_confine".into(),
+        kind: ApprovalBatchKind::DeleteCircuitBreaker,
+        task_id: task.id.clone(),
+        task_name: task.name.clone(),
+        created_at: Utc::now(),
+        reason: "strm confinement test".into(),
+        breaker_meta: None,
+        delete_strm_paths: vec![
+            confined_strm.to_string_lossy().to_string(),
+            outside_strm.to_string_lossy().to_string(),
+            traversal_path.to_string_lossy().to_string(),
+        ],
+        delete_folder_paths: vec![],
+        delete_meta_paths: vec![],
+        oversized_meta_items: Vec::new(),
+    };
+    db.save_pending_approval(&batch).await.unwrap();
+
+    let stats = coord.approve_pending_batch(&batch.id).await.unwrap();
+    assert_eq!(stats.strm_deleted, 1);
+    assert!(!confined_strm.exists());
+    assert!(
+        outside_strm.exists(),
+        "out-of-root STRM path must never be deleted"
+    );
+    assert!(
+        traversal_target.exists(),
+        "dot-dot traversal STRM path escaping root must never be deleted"
+    );
+
+    coord.shutdown_log_writer().await;
+}
+
+#[tokio::test]
+async fn test_approve_pending_batch_uses_direct_folder_delete_fastpath_flag() {
+    let tmp = tempfile::tempdir().unwrap();
+    let db = Database::open(&tmp.path().join("approve_fastpath_flag.db")).unwrap();
+    let mut cfg = AppConfig::default();
+    cfg.logging.log_save_enabled = false;
+    db.save_config(&cfg).await.unwrap();
+
+    let coord = SyncCoordinator::new(
+        db.clone(),
+        GoogleDriveHub::new("", 10.0).unwrap(),
+        IntegrationDispatcher::new().unwrap(),
+    );
+
+    let mount_dir = tmp.path().join("mount");
+    let strm_dir = tmp.path().join("strm");
+    let folder_no_fastpath = strm_dir.join("ShowSlow");
+    let folder_with_fastpath = strm_dir.join("ShowFast");
+    std::fs::create_dir_all(&mount_dir).unwrap();
+    std::fs::create_dir_all(&folder_no_fastpath).unwrap();
+    std::fs::create_dir_all(&folder_with_fastpath).unwrap();
+    std::fs::write(
+        folder_no_fastpath.join("Ep01.strm"),
+        "/mnt/ShowSlow/Ep01.mkv",
+    )
+    .unwrap();
+    std::fs::write(
+        folder_with_fastpath.join("Ep01.strm"),
+        "/mnt/ShowFast/Ep01.mkv",
+    )
+    .unwrap();
+
+    let mut task = make_test_meta_task("", &strm_dir, &mount_dir);
+    task.id = "task_fastpath_flag".into();
+    task.name = "FastpathFlagTask".into();
+    task.clean_empty_folders = true;
+    task.direct_folder_delete_fastpath = false;
+    db.upsert_task(&task).await.unwrap();
+
+    let batch_slow = PendingApprovalBatch {
+        id: "batch_fastpath_off".into(),
+        kind: ApprovalBatchKind::DeleteCircuitBreaker,
+        task_id: task.id.clone(),
+        task_name: task.name.clone(),
+        created_at: Utc::now(),
+        reason: "fastpath disabled".into(),
+        breaker_meta: None,
+        delete_strm_paths: vec![],
+        delete_folder_paths: vec![folder_no_fastpath.to_string_lossy().to_string()],
+        delete_meta_paths: vec![],
+        oversized_meta_items: Vec::new(),
+    };
+    db.save_pending_approval(&batch_slow).await.unwrap();
+
+    let stats_slow = coord.approve_pending_batch(&batch_slow.id).await.unwrap();
+    assert_eq!(stats_slow.strm_deleted, 1);
+    assert_eq!(
+        stats_slow.folders_fast_deleted, 0,
+        "direct fastpath must not run when task.direct_folder_delete_fastpath is false"
+    );
+
+    task.clean_empty_folders = false;
+    task.direct_folder_delete_fastpath = true;
+    db.upsert_task(&task).await.unwrap();
+
+    let batch_fast = PendingApprovalBatch {
+        id: "batch_fastpath_on".into(),
+        kind: ApprovalBatchKind::DeleteCircuitBreaker,
+        task_id: task.id.clone(),
+        task_name: task.name.clone(),
+        created_at: Utc::now(),
+        reason: "fastpath enabled".into(),
+        breaker_meta: None,
+        delete_strm_paths: vec![],
+        delete_folder_paths: vec![folder_with_fastpath.to_string_lossy().to_string()],
+        delete_meta_paths: vec![],
+        oversized_meta_items: Vec::new(),
+    };
+    db.save_pending_approval(&batch_fast).await.unwrap();
+
+    let stats_fast = coord.approve_pending_batch(&batch_fast.id).await.unwrap();
+    assert_eq!(stats_fast.strm_deleted, 1);
+    assert_eq!(
+        stats_fast.folders_fast_deleted, 1,
+        "direct fastpath must run when task.direct_folder_delete_fastpath is true"
+    );
+    assert!(!folder_with_fastpath.exists());
+
+    coord.shutdown_log_writer().await;
+}
+
+fn make_test_drive_record(drive_id: &str, drive_name: &str, token: &str) -> DriveRecord {
+    DriveRecord {
+        drive_id: drive_id.to_string(),
+        account_id: "acc_appr_helper".to_string(),
+        watch_account_id: String::new(),
+        pool_id: String::new(),
+        pull_concurrency_mode: "auto".into(),
+        pull_concurrency: 0,
+        pull_stream_cap: 0,
+        pull_calibrated_at: None,
+        drive_name: drive_name.to_string(),
+        remark: String::new(),
+        is_team_drive: true,
+        start_page_token: token.to_string(),
+        watch_channel_id: String::new(),
+        watch_resource_id: String::new(),
+        watch_expiration: None,
+        total_nodes: 0,
+        last_full_sync_at: None,
+        last_inc_sync_at: None,
+    }
+}
+
+async fn seed_indexed_approval_drive(
+    db: &Database,
+    drive_id: &str,
+    drive_name: &str,
+    folder_id: &str,
+    folder_name: &str,
+) {
+    let drive = make_test_drive_record(drive_id, drive_name, "tok_appr");
+    db.upsert_drive(&drive).await.unwrap();
+    db.replace_drive_tree(
+        &drive,
+        &[CloudNode {
+            id: folder_id.to_string(),
+            drive_id: drive_id.to_string(),
+            parent_id: drive_id.to_string(),
+            name: folder_name.to_string(),
+            mime_type: "application/vnd.google-apps.folder".to_string(),
+            is_dir: true,
+            size: 0,
+            md5_checksum: String::new(),
+            modified_time: 1_700_000_000,
+            shortcut_target_id: String::new(),
+            shortcut_target_mime: String::new(),
+            trashed: false,
+        }],
+    )
+    .await
+    .unwrap();
+    db.refresh_drive_stats_and_token(drive_id, "tok_appr")
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn test_approve_pending_batch_emby_delete_bypasses_live_snapshot_but_keeps_confinement() {
+    let tmp = tempfile::tempdir().unwrap();
+    let db = Database::open(&tmp.path().join("approve_emby.db")).unwrap();
+    let mut cfg = AppConfig::default();
+    cfg.logging.log_save_enabled = false;
+    db.save_config(&cfg).await.unwrap();
+
+    let drive = make_test_drive_record("drv_emby_appr", "MediaDrive", "tok_emby");
+    db.upsert_drive(&drive).await.unwrap();
+    db.replace_drive_tree(
+        &drive,
+        &[
+            CloudNode {
+                id: "fld_emby_movies".into(),
+                drive_id: "drv_emby_appr".into(),
+                parent_id: "drv_emby_appr".into(),
+                name: "Movies".into(),
+                mime_type: "application/vnd.google-apps.folder".into(),
+                is_dir: true,
+                size: 0,
+                md5_checksum: String::new(),
+                modified_time: 1_700_000_000,
+                shortcut_target_id: String::new(),
+                shortcut_target_mime: String::new(),
+                trashed: false,
+            },
+            CloudNode {
+                id: "vid_still_on_cloud".into(),
+                drive_id: "drv_emby_appr".into(),
+                parent_id: "fld_emby_movies".into(),
+                name: "StillOnCloud.mkv".into(),
+                mime_type: "video/x-matroska".into(),
+                is_dir: false,
+                size: 5_000_000,
+                md5_checksum: String::new(),
+                modified_time: 1_700_000_000,
+                shortcut_target_id: String::new(),
+                shortcut_target_mime: String::new(),
+                trashed: false,
+            },
+        ],
+    )
+    .await
+    .unwrap();
+    db.refresh_drive_stats_and_token("drv_emby_appr", "tok_emby")
+        .await
+        .unwrap();
+
+    let strm_dir = tmp.path().join("strm");
+    let outside_dir = tmp.path().join("outside");
+    std::fs::create_dir_all(&strm_dir).unwrap();
+    std::fs::create_dir_all(&outside_dir).unwrap();
+    let confined_strm = strm_dir.join("StillOnCloud.strm");
+    let outside_strm = outside_dir.join("Outside.strm");
+    std::fs::write(&confined_strm, "/mnt/StillOnCloud.mkv").unwrap();
+    std::fs::write(&outside_strm, "/mnt/Outside.mkv").unwrap();
+
+    let mut task = make_test_meta_task("drv_emby_appr", &strm_dir, tmp.path());
+    task.id = "task_emby_appr".into();
+    task.name = "EmbyApprTask".into();
+    task.cloud_monitor_path = "/MediaDrive/Movies".into();
+    task.enable_paired_orphan_gc = false;
+    db.upsert_task(&task).await.unwrap();
+
+    let batch = PendingApprovalBatch {
+        id: "batch_emby_1".into(),
+        kind: ApprovalBatchKind::DeleteCircuitBreaker,
+        task_id: task.id.clone(),
+        task_name: task.name.clone(),
+        created_at: Utc::now(),
+        reason: format!(
+            "{}超过单次删除上限",
+            crate::db::EMBY_DELETE_APPROVAL_REASON_PREFIX
+        ),
+        breaker_meta: None,
+        delete_strm_paths: vec![
+            confined_strm.to_string_lossy().to_string(),
+            outside_strm.to_string_lossy().to_string(),
+        ],
+        delete_folder_paths: vec![],
+        delete_meta_paths: vec![],
+        oversized_meta_items: Vec::new(),
+    };
+    db.save_pending_approval(&batch).await.unwrap();
+
+    let coord = SyncCoordinator::new(
+        db.clone(),
+        GoogleDriveHub::new("", 10.0).unwrap(),
+        IntegrationDispatcher::new().unwrap(),
+    );
+    let stats = coord.approve_pending_batch(&batch.id).await.unwrap();
+    assert_eq!(
+        stats.strm_deleted, 1,
+        "Emby delete approval must delete confined STRM even when source media still exists on cloud"
+    );
+    assert!(!confined_strm.exists());
+    assert!(
+        outside_strm.exists(),
+        "Emby delete approval must still enforce STRM root confinement"
+    );
+    assert!(db.get_pending_approval(&batch.id).await.unwrap().is_none());
+
+    coord.shutdown_log_writer().await;
+}
+
+#[tokio::test]
+async fn test_approve_pending_batch_fails_closed_on_cloud_and_local_snapshot_gaps() {
+    let tmp = tempfile::tempdir().unwrap();
+    let db = Database::open(&tmp.path().join("approve_snapshot_gaps.db")).unwrap();
+    let mut cfg = AppConfig::default();
+    cfg.logging.log_save_enabled = false;
+    db.save_config(&cfg).await.unwrap();
+
+    let strm_dir = tmp.path().join("strm");
+    std::fs::create_dir_all(&strm_dir).unwrap();
+    let target_strm = strm_dir.join("KeepMe.strm");
+    std::fs::write(&target_strm, "/mnt/KeepMe.mkv").unwrap();
+
+    let coord = SyncCoordinator::new(
+        db.clone(),
+        GoogleDriveHub::new("", 10.0).unwrap(),
+        IntegrationDispatcher::new().unwrap(),
+    );
+
+    // Unindexed cloud drive (total_nodes == 0) must fail closed.
+    let empty_drive = make_test_drive_record("drv_empty_tree", "EmptyDrive", "tok_empty");
+    db.upsert_drive(&empty_drive).await.unwrap();
+    let mut cloud_task = make_test_meta_task("drv_empty_tree", &strm_dir, tmp.path());
+    cloud_task.id = "task_empty_tree".into();
+    cloud_task.cloud_monitor_path = "/EmptyDrive/Movies".into();
+    db.upsert_task(&cloud_task).await.unwrap();
+    let batch_empty_tree = PendingApprovalBatch {
+        id: "batch_empty_tree".into(),
+        kind: ApprovalBatchKind::DeleteCircuitBreaker,
+        task_id: cloud_task.id.clone(),
+        task_name: cloud_task.name.clone(),
+        created_at: Utc::now(),
+        reason: "unindexed drive".into(),
+        breaker_meta: None,
+        delete_strm_paths: vec![target_strm.to_string_lossy().to_string()],
+        delete_folder_paths: vec![],
+        delete_meta_paths: vec![],
+        oversized_meta_items: Vec::new(),
+    };
+    db.save_pending_approval(&batch_empty_tree).await.unwrap();
+    assert!(coord
+        .approve_pending_batch(&batch_empty_tree.id)
+        .await
+        .is_err());
+    assert!(target_strm.exists());
+    assert!(db
+        .get_pending_approval(&batch_empty_tree.id)
+        .await
+        .unwrap()
+        .is_some());
+
+    // Indexed drive with missing mapping folder path must fail closed.
+    seed_indexed_approval_drive(&db, "drv_missing_root", "HasTree", "fld_other", "Other").await;
+    let mut missing_root_task = make_test_meta_task("drv_missing_root", &strm_dir, tmp.path());
+    missing_root_task.id = "task_missing_root".into();
+    missing_root_task.cloud_monitor_path = "/HasTree/NonExistent".into();
+    db.upsert_task(&missing_root_task).await.unwrap();
+    let batch_missing_root = PendingApprovalBatch {
+        id: "batch_missing_root".into(),
+        kind: ApprovalBatchKind::DeleteCircuitBreaker,
+        task_id: missing_root_task.id.clone(),
+        task_name: missing_root_task.name.clone(),
+        created_at: Utc::now(),
+        reason: "missing root".into(),
+        breaker_meta: None,
+        delete_strm_paths: vec![target_strm.to_string_lossy().to_string()],
+        delete_folder_paths: vec![],
+        delete_meta_paths: vec![],
+        oversized_meta_items: Vec::new(),
+    };
+    db.save_pending_approval(&batch_missing_root).await.unwrap();
+    assert!(coord
+        .approve_pending_batch(&batch_missing_root.id)
+        .await
+        .is_err());
+    assert!(target_strm.exists());
+
+    // Local mode with empty local_mount_root must fail closed.
+    let mut empty_mount_task = make_test_meta_task("", &strm_dir, Path::new(""));
+    empty_mount_task.id = "task_empty_mount".into();
+    empty_mount_task.local_mount_root = String::new();
+    db.upsert_task(&empty_mount_task).await.unwrap();
+    let batch_empty_mount = PendingApprovalBatch {
+        id: "batch_empty_mount".into(),
+        kind: ApprovalBatchKind::DeleteCircuitBreaker,
+        task_id: empty_mount_task.id.clone(),
+        task_name: empty_mount_task.name.clone(),
+        created_at: Utc::now(),
+        reason: "empty local mount".into(),
+        breaker_meta: None,
+        delete_strm_paths: vec![target_strm.to_string_lossy().to_string()],
+        delete_folder_paths: vec![],
+        delete_meta_paths: vec![],
+        oversized_meta_items: Vec::new(),
+    };
+    db.save_pending_approval(&batch_empty_mount).await.unwrap();
+    assert!(coord
+        .approve_pending_batch(&batch_empty_mount.id)
+        .await
+        .is_err());
+    assert!(target_strm.exists());
+
+    coord.shutdown_log_writer().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn test_approve_pending_batch_fails_closed_when_task_roots_change_during_lock_wait() {
+    let tmp = tempfile::tempdir().unwrap();
+    let db = Database::open(&tmp.path().join("approve_toctou.db")).unwrap();
+    let mut cfg = AppConfig::default();
+    cfg.logging.log_save_enabled = false;
+    db.save_config(&cfg).await.unwrap();
+
+    let strm_dir_a = tmp.path().join("strm_a");
+    let strm_dir_b = tmp.path().join("strm_b");
+    let mount_dir = tmp.path().join("mount");
+    std::fs::create_dir_all(&strm_dir_a).unwrap();
+    std::fs::create_dir_all(&strm_dir_b).unwrap();
+    std::fs::create_dir_all(&mount_dir).unwrap();
+    let target = strm_dir_a.join("Toctou.strm");
+    std::fs::write(&target, "/mnt/Toctou.mkv").unwrap();
+
+    let mut task = make_test_meta_task("", &strm_dir_a, &mount_dir);
+    task.id = "task_toctou".into();
+    task.name = "ToctouTask".into();
+    db.upsert_task(&task).await.unwrap();
+
+    let batch = PendingApprovalBatch {
+        id: "batch_toctou".into(),
+        kind: ApprovalBatchKind::DeleteCircuitBreaker,
+        task_id: task.id.clone(),
+        task_name: task.name.clone(),
+        created_at: Utc::now(),
+        reason: "toctou test".into(),
+        breaker_meta: None,
+        delete_strm_paths: vec![target.to_string_lossy().to_string()],
+        delete_folder_paths: vec![],
+        delete_meta_paths: vec![],
+        oversized_meta_items: Vec::new(),
+    };
+    db.save_pending_approval(&batch).await.unwrap();
+
+    let coord = SyncCoordinator::new(
+        db.clone(),
+        GoogleDriveHub::new("", 10.0).unwrap(),
+        IntegrationDispatcher::new().unwrap(),
+    );
+
+    let fs_guard = coord
+        .lock_for_strm_dir_cancellable(&strm_dir_a, None)
+        .await
+        .unwrap();
+    let c = coord.clone();
+    let handle = tokio::spawn(async move { c.approve_pending_batch("batch_toctou").await });
+    tokio::time::sleep(Duration::from_millis(60)).await;
+
+    // Edit task's strm_output_dir while approval is waiting on strm_dir_locks.
+    task.strm_output_dir = strm_dir_b.to_string_lossy().to_string();
+    db.upsert_task(&task).await.unwrap();
+    drop(fs_guard);
+
+    let res = tokio::time::timeout(Duration::from_secs(3), handle)
+        .await
+        .expect("approval should finish promptly after lock release")
+        .unwrap();
+    assert!(
+        res.is_err(),
+        "approval must fail closed when task STRM roots change while waiting on lock"
+    );
+    assert!(
+        target.exists(),
+        "target file must not be deleted on TOCTOU mismatch"
+    );
+    assert!(db
+        .get_pending_approval("batch_toctou")
+        .await
+        .unwrap()
+        .is_some());
+
+    coord.shutdown_log_writer().await;
+}
+
+#[tokio::test]
+async fn test_approve_pending_batch_blocks_strm_root_alias_folder_delete_and_obstructed_meta() {
+    let tmp = tempfile::tempdir().unwrap();
+    let db = Database::open(&tmp.path().join("approve_root_alias.db")).unwrap();
+    let mut cfg = AppConfig::default();
+    cfg.logging.log_save_enabled = false;
+    db.save_config(&cfg).await.unwrap();
+
+    let mount_dir = tmp.path().join("mount");
+    let strm_dir = tmp.path().join("strm");
+    let show_dir = strm_dir.join("Show");
+    let safe_strm = strm_dir.join("Safe.strm");
+    std::fs::create_dir_all(&mount_dir).unwrap();
+    std::fs::create_dir_all(&show_dir).unwrap();
+    std::fs::write(&safe_strm, "/mnt/Safe.mkv").unwrap();
+
+    let mut task = make_test_meta_task("", &strm_dir, &mount_dir);
+    task.id = "task_root_alias".into();
+    task.name = "RootAliasTask".into();
+    task.direct_folder_delete_fastpath = true;
+    db.upsert_task(&task).await.unwrap();
+
+    let root_alias = show_dir.join("..");
+    let batch_alias = PendingApprovalBatch {
+        id: "batch_root_alias".into(),
+        kind: ApprovalBatchKind::DeleteCircuitBreaker,
+        task_id: task.id.clone(),
+        task_name: task.name.clone(),
+        created_at: Utc::now(),
+        reason: "root alias guard test".into(),
+        breaker_meta: None,
+        delete_strm_paths: vec![],
+        delete_folder_paths: vec![root_alias.to_string_lossy().to_string()],
+        delete_meta_paths: vec![],
+        oversized_meta_items: Vec::new(),
+    };
+    db.save_pending_approval(&batch_alias).await.unwrap();
+
+    let coord = SyncCoordinator::new(
+        db.clone(),
+        GoogleDriveHub::new("", 10.0).unwrap(),
+        IntegrationDispatcher::new().unwrap(),
+    );
+    let stats = coord.approve_pending_batch(&batch_alias.id).await.unwrap();
+    assert_eq!(stats.folders_fast_deleted, 0);
+    assert!(
+        strm_dir.exists() && safe_strm.exists(),
+        "non-canonical alias of strm_root must never delete strm_root or its contents"
+    );
+
+    // Obstructed metadata delete (directory at a confined .nfo path) must fail and retain row.
+    let obstructed_meta = strm_dir.join("Blocked.nfo");
+    std::fs::create_dir_all(&obstructed_meta).unwrap();
+    let batch_obstructed = PendingApprovalBatch {
+        id: "batch_obstructed_meta".into(),
+        kind: ApprovalBatchKind::DeleteCircuitBreaker,
+        task_id: task.id.clone(),
+        task_name: task.name.clone(),
+        created_at: Utc::now(),
+        reason: "obstructed meta test".into(),
+        breaker_meta: None,
+        delete_strm_paths: vec![],
+        delete_folder_paths: vec![],
+        delete_meta_paths: vec![obstructed_meta.to_string_lossy().to_string()],
+        oversized_meta_items: Vec::new(),
+    };
+    db.save_pending_approval(&batch_obstructed).await.unwrap();
+    assert!(
+        coord
+            .approve_pending_batch(&batch_obstructed.id)
+            .await
+            .is_err(),
+        "obstructed metadata delete must return Err"
+    );
+    assert!(db
+        .get_pending_approval(&batch_obstructed.id)
+        .await
+        .unwrap()
+        .is_some());
+
+    coord.shutdown_log_writer().await;
 }

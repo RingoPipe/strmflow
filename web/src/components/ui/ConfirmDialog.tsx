@@ -2,9 +2,11 @@ import React, { createContext, useCallback, useContext, useEffect, useRef, useSt
 import * as Dialog from '@radix-ui/react-dialog';
 import { AlertTriangle, X } from 'lucide-react';
 import { btnPrimaryCls, btnSecondaryCls } from './styles';
+import { registerSessionResetHandler } from '../../stores/sessionResetRegistry';
 
 export interface ConfirmOptions {
   title?: string;
+  headingLevel?: 'h2' | 'h3' | 'h4';
   message: string;
   confirmLabel?: string;
   cancelLabel?: string;
@@ -14,6 +16,7 @@ export interface ConfirmOptions {
 export function ConfirmDialog({
   open,
   title = '确认操作',
+  headingLevel = 'h2',
   message,
   confirmLabel = '确认',
   cancelLabel = '取消',
@@ -24,6 +27,7 @@ export function ConfirmDialog({
 }: {
   open: boolean;
   title?: string;
+  headingLevel?: 'h2' | 'h3' | 'h4';
   message: string;
   confirmLabel?: string;
   cancelLabel?: string;
@@ -32,6 +36,7 @@ export function ConfirmDialog({
   onCancel: () => void;
   onCloseAutoFocus?: (event: Event) => void;
 }) {
+  const HeadingTag = headingLevel;
   return (
     <Dialog.Root
       open={open}
@@ -40,7 +45,7 @@ export function ConfirmDialog({
       }}
     >
       <Dialog.Portal>
-        <Dialog.Overlay className="fixed inset-0 z-[60] flex items-center justify-center bg-slate-950/50 dark:bg-black/70 backdrop-blur-[2px] p-4 data-[state=open]:animate-modal-overlay-in data-[state=closed]:animate-modal-overlay-out">
+        <Dialog.Overlay className="fixed inset-0 z-[60] flex items-center justify-center bg-surface-scrim/50 dark:bg-surface-scrim/70 backdrop-blur-[2px] p-4 data-[state=open]:animate-modal-overlay-in data-[state=closed]:animate-modal-overlay-out">
           <Dialog.Content
             aria-modal="true"
             onCloseAutoFocus={onCloseAutoFocus}
@@ -60,16 +65,16 @@ export function ConfirmDialog({
                   aria-hidden="true"
                   className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-lg ${
                     danger
-                      ? 'bg-red-50 dark:bg-red-950/60 text-red-600 dark:text-red-400'
+                      ? 'bg-surface-danger text-ink-danger'
                       : 'bg-surface-subtle text-ink-primary'
                   }`}
                 >
                   <AlertTriangle className="h-4 w-4" />
                 </span>
                 <Dialog.Title asChild>
-                  <h3 className="text-sm font-semibold tracking-tight text-slate-900 dark:text-zinc-100 truncate">
+                  <HeadingTag className="text-sm font-semibold tracking-tight text-slate-900 dark:text-zinc-100 truncate">
                     {title}
-                  </h3>
+                  </HeadingTag>
                 </Dialog.Title>
               </div>
               <Dialog.Close asChild>
@@ -134,6 +139,18 @@ export function ConfirmProvider({ children }: { children: React.ReactNode }) {
     if (resolve) resolve(result);
   }, []);
 
+  const dismiss = useCallback(() => {
+    const resolve = resolverRef.current;
+    resolverRef.current = null;
+    triggerRef.current = null;
+    setState(null);
+    if (resolve) resolve(false);
+  }, []);
+
+  useEffect(() => {
+    return registerSessionResetHandler(dismiss);
+  }, [dismiss]);
+
   useEffect(() => {
     return () => {
       if (resolverRef.current) {
@@ -163,6 +180,7 @@ export function ConfirmProvider({ children }: { children: React.ReactNode }) {
       <ConfirmDialog
         open={Boolean(state?.open)}
         title={state?.title}
+        headingLevel={state?.headingLevel}
         message={state?.message ?? ''}
         confirmLabel={state?.confirmLabel}
         cancelLabel={state?.cancelLabel}

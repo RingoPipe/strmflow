@@ -1311,8 +1311,10 @@ async fn test_pending_approval_queue_dedup_ordering_and_take_transitions() {
         task_name: "Task A".to_string(),
         created_at: Utc::now(),
         reason: "circuit breaker count".to_string(),
+        breaker_meta: None,
         delete_strm_paths: vec!["/strm/b.strm".to_string(), "/strm/a.strm".to_string()],
         delete_folder_paths: vec!["/strm/dir2".to_string(), "/strm/dir1".to_string()],
+        delete_meta_paths: Vec::new(),
         oversized_meta_items: Vec::new(),
     };
     db.save_pending_approval(&batch_1)
@@ -1328,8 +1330,10 @@ async fn test_pending_approval_queue_dedup_ordering_and_take_transitions() {
         task_name: "Task A".to_string(),
         created_at: Utc::now(),
         reason: "circuit breaker retry".to_string(),
+        breaker_meta: None,
         delete_strm_paths: vec!["/strm/a.strm".to_string(), "/strm/b.strm".to_string()],
         delete_folder_paths: vec!["/strm/dir1".to_string(), "/strm/dir2".to_string()],
+        delete_meta_paths: Vec::new(),
         oversized_meta_items: Vec::new(),
     };
     db.save_pending_approval(&batch_1_dup)
@@ -1354,8 +1358,10 @@ async fn test_pending_approval_queue_dedup_ordering_and_take_transitions() {
         task_name: "Task B".to_string(),
         created_at: Utc::now(),
         reason: "circuit breaker ratio".to_string(),
+        breaker_meta: None,
         delete_strm_paths: vec!["/strm/a.strm".to_string(), "/strm/b.strm".to_string()],
         delete_folder_paths: vec!["/strm/dir1".to_string(), "/strm/dir2".to_string()],
+        delete_meta_paths: Vec::new(),
         oversized_meta_items: Vec::new(),
     };
     let batch_diff_paths = PendingApprovalBatch {
@@ -1365,8 +1371,10 @@ async fn test_pending_approval_queue_dedup_ordering_and_take_transitions() {
         task_name: "Task A".to_string(),
         created_at: Utc::now(),
         reason: "circuit breaker different set".to_string(),
+        breaker_meta: None,
         delete_strm_paths: vec!["/strm/c.strm".to_string()],
         delete_folder_paths: Vec::new(),
+        delete_meta_paths: Vec::new(),
         oversized_meta_items: Vec::new(),
     };
     db.save_pending_approval(&batch_other_task).await.unwrap();
@@ -1379,6 +1387,61 @@ async fn test_pending_approval_queue_dedup_ordering_and_take_transitions() {
         queue_ids,
         vec!["appr_diff_paths", "appr_other_task", "appr_1_replaced"]
     );
+
+    // Distinct delete_meta_paths for the same task and STRM/folder set must NOT deduplicate,
+    // while identical sorted delete_meta_paths MUST deduplicate.
+    let batch_with_meta_a = PendingApprovalBatch {
+        id: "appr_meta_a".to_string(),
+        kind: ApprovalBatchKind::DeleteCircuitBreaker,
+        task_id: "task_a".to_string(),
+        task_name: "Task A".to_string(),
+        created_at: Utc::now(),
+        reason: "meta set a".to_string(),
+        breaker_meta: None,
+        delete_strm_paths: vec!["/strm/a.strm".to_string(), "/strm/b.strm".to_string()],
+        delete_folder_paths: vec!["/strm/dir1".to_string(), "/strm/dir2".to_string()],
+        delete_meta_paths: vec!["/strm/b.nfo".to_string(), "/strm/a.nfo".to_string()],
+        oversized_meta_items: Vec::new(),
+    };
+    db.save_pending_approval(&batch_with_meta_a).await.unwrap();
+    assert!(
+        db.get_pending_approval("appr_1_replaced")
+            .await
+            .unwrap()
+            .is_some(),
+        "batch with different delete_meta_paths must not evict earlier batch"
+    );
+
+    let batch_with_meta_a_dup = PendingApprovalBatch {
+        id: "appr_meta_a_replaced".to_string(),
+        kind: ApprovalBatchKind::DeleteCircuitBreaker,
+        task_id: "task_a".to_string(),
+        task_name: "Task A".to_string(),
+        created_at: Utc::now(),
+        reason: "meta set a duplicate".to_string(),
+        breaker_meta: None,
+        delete_strm_paths: vec!["/strm/b.strm".to_string(), "/strm/a.strm".to_string()],
+        delete_folder_paths: vec!["/strm/dir2".to_string(), "/strm/dir1".to_string()],
+        delete_meta_paths: vec!["/strm/a.nfo".to_string(), "/strm/b.nfo".to_string()],
+        oversized_meta_items: Vec::new(),
+    };
+    db.save_pending_approval(&batch_with_meta_a_dup)
+        .await
+        .unwrap();
+    assert!(db
+        .get_pending_approval("appr_meta_a")
+        .await
+        .unwrap()
+        .is_none());
+    assert!(db
+        .get_pending_approval("appr_meta_a_replaced")
+        .await
+        .unwrap()
+        .is_some());
+    let _ = db
+        .take_pending_approval("appr_meta_a_replaced")
+        .await
+        .unwrap();
 
     // take_pending_approval consumes a batch exactly once (cannot be double-taken).
     let taken = db

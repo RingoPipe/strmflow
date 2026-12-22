@@ -86,6 +86,7 @@ struct TestOverrides {
     cloud_identity_api_base: Option<String>,
     cloud_resource_manager_api_base: Option<String>,
     service_usage_api_base: Option<String>,
+    rate_limit_cooldown_override: Option<Duration>,
 }
 
 struct HubInner {
@@ -790,6 +791,22 @@ impl GoogleDriveHub {
 
     pub(in crate::gdrive) fn max_pool_cooldown_wait(&self) -> Duration {
         *self.inner.max_pool_cooldown_wait.read()
+    }
+
+    #[cfg(test)]
+    pub(in crate::gdrive) fn set_test_rate_limit_cooldown(&self, dur: Duration) {
+        self.inner
+            .test_overrides
+            .write()
+            .rate_limit_cooldown_override = Some(dur);
+    }
+
+    #[cfg(test)]
+    pub(in crate::gdrive) fn test_rate_limit_cooldown(&self) -> Option<Duration> {
+        self.inner
+            .test_overrides
+            .read()
+            .rate_limit_cooldown_override
     }
 
     #[cfg(test)]

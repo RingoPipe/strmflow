@@ -338,3 +338,529 @@ async fn test_workflow_rclone_refresh_node_runs_targets_in_parallel_when_one_del
 
     let _ = std::fs::remove_dir_all(&tmp_dir);
 }
+
+#[tokio::test]
+async fn test_action_notify_message_delivers_title_and_body_to_telegram() {
+    use axum::{routing::post, Json, Router};
+
+    let last_msg = Arc::new(Mutex::new(Value::Null));
+    let last_rich = Arc::new(Mutex::new(Value::Null));
+
+    let app = Router::new()
+        .route(
+            "/botWF_TG_TOK/sendMessage",
+            post({
+                let out = last_msg.clone();
+                move |Json(body): Json<Value>| async move {
+                    *out.lock().unwrap() = body;
+                    Json(json!({ "ok": true }))
+                }
+            }),
+        )
+        .route(
+            "/botWF_TG_TOK/sendRichMessage",
+            post({
+                let out = last_rich.clone();
+                move |Json(body): Json<Value>| async move {
+                    *out.lock().unwrap() = body;
+                    Json(json!({ "ok": true }))
+                }
+            }),
+        );
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let srv_handle = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+
+    let tmp_dir =
+        std::env::temp_dir().join(format!("strmflow_wf_notify_tg_{}", Uuid::new_v4().simple()));
+    std::fs::create_dir_all(&tmp_dir).unwrap();
+    let db = Database::open(&tmp_dir.join("test.db")).unwrap();
+    let gdrive = GoogleDriveHub::new("", 10.0).unwrap();
+    let dispatcher = IntegrationDispatcher::new()
+        .unwrap()
+        .with_telegram_api_base(format!("http://{}", addr));
+    let coord = SyncCoordinator::new(db, gdrive, dispatcher);
+
+    let ctx = UpstreamContext {
+        ok: true,
+        strm_created: 7,
+        summaries: vec!["同步完成".into()],
+        ..Default::default()
+    };
+    let node = make_test_node(
+        "nt_tg",
+        "notify_message",
+        json!({
+            "title": "[{{workflow_name}}] +{{strm_created}}",
+            "body": "{{summary}}"
+        }),
+    );
+
+    let mut app_cfg = coord.db.load_config().unwrap();
+    app_cfg.telegram.enabled = true;
+    app_cfg.telegram.bot_token = "WF_TG_TOK".into();
+    app_cfg.telegram.chat_id = "-100777".into();
+    app_cfg.telegram.use_google_proxy = false;
+    app_cfg.telegram.notify_sync_task = true;
+    app_cfg
+        .telegram
+        .custom_templates
+        .insert("sync_task".into(), "<b>SYNC {{task_name}}</b>".into());
+    app_cfg.telegram.custom_rich_templates.insert(
+        "sync_task".into(),
+        "<p><b>RICH SYNC {{task_name}}</b></p>".into(),
+    );
+
+    for (parse_mode, is_rich, rich_field) in [
+        ("html", false, ""),
+        ("rich_html", true, "html"),
+        ("markdown", false, ""),
+        ("rich_markdown", true, "markdown"),
+        ("plain", false, ""),
+    ] {
+        app_cfg.telegram.parse_mode = parse_mode.into();
+        coord.db.save_config(&app_cfg).await.unwrap();
+
+        let out = execute_single_node(
+            coord.clone(),
+            "DailyFlow".into(),
+            "Cron".into(),
+            node.clone(),
+            ctx.clone(),
+            Arc::new(JobControl::new()),
+        )
+        .await;
+        assert_eq!(
+            out.run.status, "success",
+            "mode {} failed: {:?}",
+            parse_mode, out.run.error
+        );
+
+        let rendered = if is_rich {
+            last_rich.lock().unwrap()["rich_message"][rich_field]
+                .as_str()
+                .unwrap_or_default()
+                .to_string()
+        } else {
+            last_msg.lock().unwrap()["text"]
+                .as_str()
+                .unwrap_or_default()
+                .to_string()
+        };
+
+        assert!(
+            rendered.contains("DailyFlow") && rendered.contains("7"),
+            "mode {} missing rendered title: {}",
+            parse_mode,
+            rendered
+        );
+        assert!(
+            rendered.contains("同步完成"),
+            "mode {} missing rendered body: {}",
+            parse_mode,
+            rendered
+        );
+    }
+
+    srv_handle.abort();
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+}
+
+fn make_rclone_target(id: &str, name: &str, host: String, endpoint: &str) -> RcloneTarget {
+    RcloneTarget {
+        id: id.into(),
+        name: name.into(),
+        enabled: true,
+        host,
+        endpoint: endpoint.into(),
+        username: String::new(),
+        password: String::new(),
+        clear_password: false,
+        timeout_seconds: 10,
+        wait_sync: true,
+        mappings: vec![],
+        regex_mappings: vec![],
+    }
+}
+
+#[tokio::test]
+async fn test_action_rclone_refresh_propagates_http_500_transport_and_app_errors() {
+    use axum::{http::StatusCode, routing::post, Json, Router};
+
+    let app = Router::new()
+        .route(
+            "/vfs/fail500",
+            post(|| async { (StatusCode::INTERNAL_SERVER_ERROR, "boom") }),
+        )
+        .route(
+            "/vfs/apperr",
+            post(|| async { Json(json!({ "error": "dir missing" })) }),
+        );
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+
+    let dead_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let dead_addr = dead_listener.local_addr().unwrap();
+    drop(dead_listener);
+
+    let (tmp_dir, coord) = make_test_coord("rclone_errors");
+    let ctx = UpstreamContext::default();
+
+    let mut app_cfg = coord.db.load_config().unwrap();
+    app_cfg.rclone_targets = vec![make_rclone_target(
+        "rc_500",
+        "Fail500",
+        format!("http://{}", addr),
+        "/vfs/fail500",
+    )];
+    coord.db.save_config(&app_cfg).await.unwrap();
+
+    let full_500 = execute_single_node(
+        coord.clone(),
+        "WF".into(),
+        "Manual".into(),
+        make_test_node("rc_full_500", "rclone_refresh", json!({})),
+        ctx.clone(),
+        Arc::new(JobControl::new()),
+    )
+    .await;
+    assert_eq!(full_500.run.status, "failed");
+    let full_err = full_500.run.error.as_deref().unwrap_or("");
+    assert!(
+        full_err.contains("Fail500") && full_err.contains("500"),
+        "{full_err}"
+    );
+
+    let path_500 = execute_single_node(
+        coord.clone(),
+        "WF".into(),
+        "Manual".into(),
+        make_test_node(
+            "rc_path_500",
+            "rclone_refresh",
+            json!({"path": "/media/movies"}),
+        ),
+        ctx.clone(),
+        Arc::new(JobControl::new()),
+    )
+    .await;
+    assert_eq!(path_500.run.status, "failed");
+    let path_err = path_500.run.error.as_deref().unwrap_or("");
+    assert!(
+        path_err.contains("Fail500") && path_err.contains("500"),
+        "{path_err}"
+    );
+
+    app_cfg.rclone_targets = vec![make_rclone_target(
+        "rc_app",
+        "AppErrRC",
+        format!("http://{}", addr),
+        "/vfs/apperr",
+    )];
+    coord.db.save_config(&app_cfg).await.unwrap();
+
+    let path_app_err = execute_single_node(
+        coord.clone(),
+        "WF".into(),
+        "Manual".into(),
+        make_test_node(
+            "rc_path_app",
+            "rclone_refresh",
+            json!({"path": "/media/movies"}),
+        ),
+        ctx.clone(),
+        Arc::new(JobControl::new()),
+    )
+    .await;
+    assert_eq!(path_app_err.run.status, "failed");
+    assert!(path_app_err
+        .run
+        .error
+        .as_deref()
+        .unwrap_or("")
+        .contains("应用层错误"));
+
+    app_cfg.rclone_targets = vec![make_rclone_target(
+        "rc_dead",
+        "ConnRefused",
+        format!("http://{}", dead_addr),
+        "/vfs/refresh",
+    )];
+    coord.db.save_config(&app_cfg).await.unwrap();
+
+    let full_refused = execute_single_node(
+        coord.clone(),
+        "WF".into(),
+        "Manual".into(),
+        make_test_node("rc_full_dead", "rclone_refresh", json!({})),
+        ctx.clone(),
+        Arc::new(JobControl::new()),
+    )
+    .await;
+    assert_eq!(full_refused.run.status, "failed");
+    assert!(full_refused
+        .run
+        .error
+        .as_deref()
+        .unwrap_or("")
+        .contains("ConnRefused"));
+
+    let path_refused = execute_single_node(
+        coord.clone(),
+        "WF".into(),
+        "Manual".into(),
+        make_test_node(
+            "rc_path_dead",
+            "rclone_refresh",
+            json!({"path": "/media/movies"}),
+        ),
+        ctx,
+        Arc::new(JobControl::new()),
+    )
+    .await;
+    assert_eq!(path_refused.run.status, "failed");
+    assert!(path_refused
+        .run
+        .error
+        .as_deref()
+        .unwrap_or("")
+        .contains("ConnRefused"));
+
+    server.abort();
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+}
+
+#[tokio::test]
+async fn test_action_rclone_refresh_partial_multi_target_failure_returns_err() {
+    use axum::{http::StatusCode, routing::post, Json, Router};
+
+    let app = Router::new()
+        .route(
+            "/vfs/ok",
+            post(|| async { Json(json!({ "result": { "/": "OK" } })) }),
+        )
+        .route(
+            "/vfs/fail",
+            post(|| async { (StatusCode::INTERNAL_SERVER_ERROR, "fail") }),
+        );
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+
+    let (tmp_dir, coord) = make_test_coord("rclone_partial");
+    let mut app_cfg = coord.db.load_config().unwrap();
+    app_cfg.rclone_targets = vec![
+        make_rclone_target("rc_ok", "GoodRC", format!("http://{}", addr), "/vfs/ok"),
+        make_rclone_target("rc_bad", "BadRC", format!("http://{}", addr), "/vfs/fail"),
+    ];
+    coord.db.save_config(&app_cfg).await.unwrap();
+
+    let full_report = coord
+        .dispatcher
+        .full_refresh_rclone_targets_report(&app_cfg.rclone_targets)
+        .await;
+    assert_eq!(full_report.succeeded, 1);
+    assert_eq!(full_report.failed.len(), 1);
+    assert!(full_report.has_failures());
+    assert_eq!(full_report.logs.len(), 2);
+    assert!(full_report.failed[0].contains("BadRC"));
+
+    let full_node = execute_single_node(
+        coord.clone(),
+        "WF".into(),
+        "Manual".into(),
+        make_test_node("rc_partial_full", "rclone_refresh", json!({})),
+        UpstreamContext::default(),
+        Arc::new(JobControl::new()),
+    )
+    .await;
+    assert_eq!(full_node.run.status, "failed");
+    let err = full_node.run.error.as_deref().unwrap_or("");
+    assert!(err.contains("BadRC"), "{err}");
+    assert!(!err.contains("GoodRC"), "{err}");
+
+    let path_node = execute_single_node(
+        coord.clone(),
+        "WF".into(),
+        "Manual".into(),
+        make_test_node(
+            "rc_partial_path",
+            "rclone_refresh",
+            json!({"path": "/media/tv"}),
+        ),
+        UpstreamContext::default(),
+        Arc::new(JobControl::new()),
+    )
+    .await;
+    assert_eq!(path_node.run.status, "failed");
+    let path_err = path_node.run.error.as_deref().unwrap_or("");
+    assert!(path_err.contains("BadRC"), "{path_err}");
+    assert!(!path_err.contains("GoodRC"), "{path_err}");
+
+    server.abort();
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+}
+
+#[tokio::test]
+async fn test_action_notify_message_propagates_channel_failures_and_partial_broadcast() {
+    use axum::{http::StatusCode, routing::post, Json, Router};
+
+    let app = Router::new()
+        .route(
+            "/botTG_OK/sendMessage",
+            post(|| async { Json(json!({ "ok": true })) }),
+        )
+        .route(
+            "/botTG_429/sendMessage",
+            post(|| async {
+                (
+                    StatusCode::TOO_MANY_REQUESTS,
+                    Json(json!({ "ok": false, "description": "Too Many Requests" })),
+                )
+            }),
+        )
+        .route(
+            "/botTG_RICH/sendRichMessage",
+            post(|| async {
+                (
+                    StatusCode::TOO_MANY_REQUESTS,
+                    Json(json!({ "ok": false, "description": "Too Many Requests" })),
+                )
+            }),
+        )
+        .route(
+            "/cgi-bin/webhook/send",
+            post(|| async { (StatusCode::INTERNAL_SERVER_ERROR, "wechat down") }),
+        )
+        .route(
+            "/custom-fail",
+            post(|| async { (StatusCode::INTERNAL_SERVER_ERROR, "custom down") }),
+        );
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+
+    let tmp_dir = std::env::temp_dir().join(format!(
+        "strmflow_wf_notify_fail_{}",
+        Uuid::new_v4().simple()
+    ));
+    std::fs::create_dir_all(&tmp_dir).unwrap();
+    let db = Database::open(&tmp_dir.join("test.db")).unwrap();
+    let gdrive = GoogleDriveHub::new("", 10.0).unwrap();
+    let dispatcher = IntegrationDispatcher::new()
+        .unwrap()
+        .with_telegram_api_base(format!("http://{}", addr));
+    let coord = SyncCoordinator::new(db, gdrive, dispatcher);
+
+    let mut app_cfg = coord.db.load_config().unwrap();
+    app_cfg.telegram.enabled = true;
+    app_cfg.telegram.bot_token = "TG_429".into();
+    app_cfg.telegram.chat_id = "-1001".into();
+    app_cfg.telegram.notify_sync_task = true;
+    app_cfg.telegram.parse_mode = "plain".into();
+    coord.db.save_config(&app_cfg).await.unwrap();
+
+    let tg_fail = execute_single_node(
+        coord.clone(),
+        "WF".into(),
+        "Manual".into(),
+        make_test_node(
+            "nt_tg_429",
+            "notify_message",
+            json!({"title": "Alert", "body": "Body"}),
+        ),
+        UpstreamContext::default(),
+        Arc::new(JobControl::new()),
+    )
+    .await;
+    assert_eq!(tg_fail.run.status, "failed");
+    assert!(tg_fail
+        .run
+        .error
+        .as_deref()
+        .unwrap_or("")
+        .contains("Telegram 发送失败"));
+
+    app_cfg.telegram.bot_token = "TG_RICH".into();
+    app_cfg.telegram.parse_mode = "rich_html".into();
+    coord.db.save_config(&app_cfg).await.unwrap();
+
+    let tg_rich_429 = execute_single_node(
+        coord.clone(),
+        "WF".into(),
+        "Manual".into(),
+        make_test_node(
+            "nt_tg_rich_429",
+            "notify_message",
+            json!({"title": "Alert", "body": "Body"}),
+        ),
+        UpstreamContext::default(),
+        Arc::new(JobControl::new()),
+    )
+    .await;
+    assert_eq!(tg_rich_429.run.status, "failed");
+    assert!(tg_rich_429
+        .run
+        .error
+        .as_deref()
+        .unwrap_or("")
+        .contains("Telegram 发送失败"));
+
+    app_cfg.telegram.bot_token = "TG_OK".into();
+    app_cfg.telegram.parse_mode = "plain".into();
+    app_cfg.wechat.enabled = true;
+    app_cfg.wechat.notify_sync_task = true;
+    app_cfg.wechat.mode = "webhook_bot".into();
+    app_cfg.wechat.bot_webhook_key = "test-key".into();
+    app_cfg.wechat.proxy_url = format!("http://{}", addr);
+    app_cfg.custom_notify.enabled = true;
+    app_cfg.custom_notify.url = format!("http://{}/custom-fail", addr);
+    coord.db.save_config(&app_cfg).await.unwrap();
+
+    let report = coord
+        .dispatcher
+        .broadcast_notification_report(
+            &app_cfg,
+            &coord.gdrive.get_client(),
+            "sync_task",
+            "Alert",
+            "Body",
+        )
+        .await;
+    assert_eq!(report.succeeded, 1);
+    assert_eq!(report.failed.len(), 2);
+    assert_eq!(report.logs.len(), 3);
+    assert!(report.has_failures());
+
+    let multi_fail = execute_single_node(
+        coord.clone(),
+        "WF".into(),
+        "Manual".into(),
+        make_test_node(
+            "nt_multi",
+            "notify_message",
+            json!({"title": "Alert", "body": "Body"}),
+        ),
+        UpstreamContext::default(),
+        Arc::new(JobControl::new()),
+    )
+    .await;
+    assert_eq!(multi_fail.run.status, "failed");
+    let err = multi_fail.run.error.as_deref().unwrap_or("");
+    assert!(err.contains("企业微信发送失败"), "{err}");
+    assert!(err.contains("自定义通知发送失败"), "{err}");
+    assert!(!err.contains("Telegram 发送失败"), "{err}");
+
+    server.abort();
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+}

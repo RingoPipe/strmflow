@@ -1,6 +1,7 @@
 import { useMemo, useState } from 'react';
 import { Loader2 } from 'lucide-react';
 import type { FmBatchRenamePreviewRow } from '../../../types';
+import { ScrollableRegion } from '../../UiPrimitives';
 import { computeEdgeDiff } from './renameTemplateHelpers';
 
 export function RenameDiffPreview({
@@ -52,7 +53,10 @@ export function RenameDiffPreview({
         </div>
       </div>
 
-      <div className="max-h-72 overflow-y-auto divide-y divide-slate-100 dark:divide-zinc-800/80">
+      <ScrollableRegion
+        label="重命名预览列表"
+        className="max-h-72 overflow-y-auto divide-y divide-slate-100 dark:divide-zinc-800/80"
+      >
         {visibleRows.length === 0 ? (
           <div className="px-3.5 py-6 text-center text-xs text-ink-muted space-y-2">
             <div>{rows.length === 0 ? '暂无预览项' : '当前过滤条件下没有发生名称变更的项目'}</div>
@@ -154,7 +158,7 @@ export function RenameDiffPreview({
             );
           })
         )}
-      </div>
+      </ScrollableRegion>
     </div>
   );
 }

@@ -89,6 +89,37 @@ const initialBatchRenameState: BatchRenameState = {
   executing: false,
 };
 
+function isBatchRenameRuleDirty(rule: BatchRenameRuleState): boolean {
+  const defaults = initialBatchRenameState.rule;
+  if (
+    rule.mode !== defaults.mode ||
+    rule.find !== defaults.find ||
+    rule.replace !== defaults.replace ||
+    rule.useRegex !== defaults.useRegex ||
+    rule.caseSensitive !== defaults.caseSensitive ||
+    rule.includeExt !== defaults.includeExt ||
+    rule.prefix !== defaults.prefix ||
+    rule.suffix !== defaults.suffix ||
+    rule.trimStart !== defaults.trimStart ||
+    rule.trimEnd !== defaults.trimEnd ||
+    rule.title !== defaults.title ||
+    rule.season !== defaults.season ||
+    rule.epOffset !== defaults.epOffset ||
+    rule.epPad !== defaults.epPad ||
+    rule.keepTags !== defaults.keepTags ||
+    rule.episodeTpl !== defaults.episodeTpl ||
+    rule.startNum !== defaults.startNum ||
+    rule.step !== defaults.step ||
+    rule.seqTpl !== defaults.seqTpl
+  ) {
+    return true;
+  }
+  if (Object.values(rule.fieldOverrides).some((value) => value !== '')) {
+    return true;
+  }
+  return JSON.stringify(rule.templateTokens) !== JSON.stringify(defaults.templateTokens);
+}
+
 function batchRenameReducer(state: BatchRenameState, action: BatchRenameAction): BatchRenameState {
   switch (action.type) {
     case 'SET_RULE_FIELD':
@@ -221,6 +252,7 @@ export function useBatchRename({
 
   const conflictCount = rows.filter((r) => Boolean(r.conflict)).length;
   const changedCount = rows.filter((r) => r.changed).length;
+  const isDirty = useMemo(() => isBatchRenameRuleDirty(ruleState), [ruleState]);
 
   const handleExecute = async () => {
     if (executing || loading || Boolean(previewErr) || conflictCount > 0 || changedCount === 0) {
@@ -256,6 +288,7 @@ export function useBatchRename({
     loading,
     previewErr,
     executing,
+    isDirty,
     conflictCount,
     changedCount,
     setRuleField,

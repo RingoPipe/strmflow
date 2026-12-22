@@ -1,4 +1,5 @@
-import { act, renderHook } from '@testing-library/react';
+import { StrictMode } from 'react';
+import { act, render, renderHook, screen } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { broadcastThemeChange, useTheme } from './useTheme';
 
@@ -60,12 +61,17 @@ function installMatchMediaMock(initialMatches: boolean): MockMediaQueryControlle
 describe('useTheme', () => {
   const originalMatchMedia = window.matchMedia;
   let themeColorMeta: HTMLMetaElement;
+  let colorSchemeMeta: HTMLMetaElement;
 
   beforeEach(() => {
     themeColorMeta = document.createElement('meta');
     themeColorMeta.setAttribute('name', 'theme-color');
     themeColorMeta.setAttribute('content', '#fafafa');
     document.head.appendChild(themeColorMeta);
+    colorSchemeMeta = document.createElement('meta');
+    colorSchemeMeta.setAttribute('name', 'color-scheme');
+    colorSchemeMeta.setAttribute('content', 'light dark');
+    document.head.appendChild(colorSchemeMeta);
     installMatchMediaMock(false);
   });
 
@@ -74,7 +80,9 @@ describe('useTheme', () => {
     localStorage.clear();
     document.documentElement.classList.remove('dark');
     document.documentElement.removeAttribute('data-theme');
+    document.documentElement.removeAttribute('data-theme-mode');
     themeColorMeta.remove();
+    colorSchemeMeta.remove();
     Object.defineProperty(window, 'matchMedia', {
       configurable: true,
       writable: true,
@@ -87,10 +95,10 @@ describe('useTheme', () => {
     const { result } = renderHook(() => useTheme());
 
     expect(result.current.dark).toBe(true);
-    expect(result.current.theme).toBe('carbon-dark');
+    expect(result.current.theme).toBe('soft-graphite');
     expect(document.documentElement.classList.contains('dark')).toBe(true);
-    expect(document.documentElement.getAttribute('data-theme')).toBe('carbon-dark');
-    expect(themeColorMeta.getAttribute('content')).toBe('#0a0a0c');
+    expect(document.documentElement.getAttribute('data-theme')).toBe('soft-graphite');
+    expect(themeColorMeta.getAttribute('content')).toBe('#131417');
 
     act(() => {
       result.current.toggleDark();
@@ -144,6 +152,7 @@ describe('useTheme', () => {
       broadcastThemeChange('carbon-dark');
     });
     expect(result.current.theme).toBe('carbon-dark');
+    expect(themeColorMeta.getAttribute('content')).toBe('#0f1013');
   });
 
   it('defaults to dark OS preference when localStorage is empty without writing to storage', () => {
@@ -151,9 +160,9 @@ describe('useTheme', () => {
     const { result } = renderHook(() => useTheme());
 
     expect(result.current.dark).toBe(true);
-    expect(result.current.theme).toBe('carbon-dark');
+    expect(result.current.theme).toBe('soft-graphite');
     expect(document.documentElement.classList.contains('dark')).toBe(true);
-    expect(themeColorMeta.getAttribute('content')).toBe('#0a0a0c');
+    expect(themeColorMeta.getAttribute('content')).toBe('#131417');
     expect(localStorage.getItem('strmflow_theme')).toBeNull();
   });
 
@@ -190,7 +199,7 @@ describe('useTheme', () => {
     });
     expect(result.current.dark).toBe(true);
     expect(document.documentElement.classList.contains('dark')).toBe(true);
-    expect(themeColorMeta.getAttribute('content')).toBe('#0a0a0c');
+    expect(themeColorMeta.getAttribute('content')).toBe('#131417');
     expect(localStorage.getItem('strmflow_theme')).toBeNull();
 
     act(() => {
@@ -204,7 +213,7 @@ describe('useTheme', () => {
       result.current.toggleDark();
     });
     expect(result.current.dark).toBe(true);
-    expect(localStorage.getItem('strmflow_theme')).toBe('carbon-dark');
+    expect(localStorage.getItem('strmflow_theme')).toBe('soft-graphite');
 
     act(() => {
       media.dispatchChange(false);
@@ -224,7 +233,7 @@ describe('useTheme', () => {
       result.current.setDark(true);
     });
     expect(result.current.dark).toBe(true);
-    expect(localStorage.getItem('strmflow_theme')).toBe('carbon-dark');
+    expect(localStorage.getItem('strmflow_theme')).toBe('soft-graphite');
   });
 
   it('falls back safely when localStorage and matchMedia are unavailable or throw', () => {
@@ -317,5 +326,258 @@ describe('useTheme', () => {
         Reflect.deleteProperty(document, 'startViewTransition');
       }
     }
+  });
+
+  it('flushes React DOM updates synchronously inside startViewTransition across concurrent consumers', () => {
+    const originalDescriptor = Object.getOwnPropertyDescriptor(document, 'startViewTransition');
+    const snapshotThemes: Array<{
+      primary: string | null;
+      secondary: string | null;
+      attr: string | null;
+    }> = [];
+
+    const startViewTransition = vi.fn((cb: () => void) => {
+      cb();
+      snapshotThemes.push({
+        primary: screen.getByTestId('theme-primary').textContent,
+        secondary: screen.getByTestId('theme-secondary').textContent,
+        attr: document.documentElement.getAttribute('data-theme'),
+      });
+      return { finished: Promise.resolve() };
+    });
+
+    Object.defineProperty(document, 'startViewTransition', {
+      configurable: true,
+      writable: true,
+      value: startViewTransition,
+    });
+    installMatchMediaMock(false);
+
+    function PrimaryThemeConsumer() {
+      const { theme, toggleDark, setTheme } = useTheme();
+      return (
+        <div>
+          <span data-testid="theme-primary">{theme}</span>
+          <button type="button" onClick={toggleDark}>
+            toggle
+          </button>
+          <button type="button" onClick={() => setTheme('carbon-dark')}>
+            carbon
+          </button>
+        </div>
+      );
+    }
+
+    function SecondaryThemeConsumer() {
+      const { theme } = useTheme();
+      return <span data-testid="theme-secondary">{theme}</span>;
+    }
+
+    try {
+      render(
+        <>
+          <PrimaryThemeConsumer />
+          <SecondaryThemeConsumer />
+        </>
+      );
+
+      expect(screen.getByTestId('theme-primary')).toHaveTextContent('fog-light');
+      expect(screen.getByTestId('theme-secondary')).toHaveTextContent('fog-light');
+
+      act(() => {
+        screen.getByRole('button', { name: 'toggle' }).click();
+      });
+
+      expect(snapshotThemes[0]).toEqual({
+        primary: 'soft-graphite',
+        secondary: 'soft-graphite',
+        attr: 'soft-graphite',
+      });
+
+      act(() => {
+        screen.getByRole('button', { name: 'carbon' }).click();
+      });
+
+      expect(snapshotThemes[1]).toEqual({
+        primary: 'carbon-dark',
+        secondary: 'carbon-dark',
+        attr: 'carbon-dark',
+      });
+    } finally {
+      if (originalDescriptor) {
+        Object.defineProperty(document, 'startViewTransition', originalDescriptor);
+      } else {
+        Reflect.deleteProperty(document, 'startViewTransition');
+      }
+    }
+  });
+
+  it('keeps setDark and toggleDark pure under React StrictMode without duplicate storage or event side effects', () => {
+    installMatchMediaMock(false);
+    const setItemSpy = vi.spyOn(localStorage, 'setItem');
+    const themeEvents: string[] = [];
+    const onThemeChange = (event: Event) => {
+      themeEvents.push((event as CustomEvent<string>).detail);
+    };
+    window.addEventListener('strmflow:theme-change', onThemeChange);
+
+    function StrictThemeControl() {
+      const { theme, toggleDark, setDark } = useTheme();
+      return (
+        <div>
+          <span data-testid="strict-theme">{theme}</span>
+          <button type="button" onClick={toggleDark}>
+            strict-toggle
+          </button>
+          <button type="button" onClick={() => setDark(false)}>
+            strict-light
+          </button>
+        </div>
+      );
+    }
+
+    try {
+      render(
+        <StrictMode>
+          <StrictThemeControl />
+        </StrictMode>
+      );
+
+      setItemSpy.mockClear();
+      themeEvents.length = 0;
+
+      act(() => {
+        screen.getByRole('button', { name: 'strict-toggle' }).click();
+      });
+
+      expect(screen.getByTestId('strict-theme')).toHaveTextContent('soft-graphite');
+      expect(setItemSpy).toHaveBeenCalledTimes(2);
+      expect(setItemSpy).toHaveBeenNthCalledWith(1, 'strmflow_theme', 'soft-graphite');
+      expect(setItemSpy).toHaveBeenNthCalledWith(2, 'strmflow_theme_last_dark', 'soft-graphite');
+      expect(themeEvents).toEqual(['soft-graphite']);
+
+      setItemSpy.mockClear();
+      themeEvents.length = 0;
+
+      act(() => {
+        screen.getByRole('button', { name: 'strict-light' }).click();
+      });
+
+      expect(screen.getByTestId('strict-theme')).toHaveTextContent('fog-light');
+      expect(setItemSpy).toHaveBeenCalledTimes(2);
+      expect(setItemSpy).toHaveBeenNthCalledWith(1, 'strmflow_theme', 'fog-light');
+      expect(setItemSpy).toHaveBeenNthCalledWith(2, 'strmflow_theme_last_light', 'fog-light');
+      expect(themeEvents).toEqual(['fog-light']);
+    } finally {
+      window.removeEventListener('strmflow:theme-change', onThemeChange);
+    }
+  });
+
+  it('supports system mode with custom daytime/nighttime presets, switching back from fixed mode, and color-scheme meta sync', () => {
+    const media = installMatchMediaMock(false);
+    const { result } = renderHook(() => useTheme());
+
+    expect(result.current.mode).toBe('system');
+    expect(result.current.systemDark).toBe(false);
+    expect(result.current.lightTheme).toBe('fog-light');
+    expect(result.current.darkTheme).toBe('soft-graphite');
+    expect(result.current.theme).toBe('fog-light');
+    expect(colorSchemeMeta.getAttribute('content')).toBe('light dark');
+
+    // Configure custom daytime & nighttime presets while in system mode
+    act(() => {
+      result.current.setLightTheme('mist-light');
+    });
+    expect(result.current.mode).toBe('system');
+    expect(result.current.lightTheme).toBe('mist-light');
+    expect(result.current.theme).toBe('mist-light');
+    expect(localStorage.getItem('strmflow_theme_last_light')).toBe('mist-light');
+
+    // Pre-selecting nighttime preset during daytime persists without changing current active light theme
+    act(() => {
+      result.current.setDarkTheme('carbon-dark');
+    });
+    expect(result.current.mode).toBe('system');
+    expect(result.current.darkTheme).toBe('carbon-dark');
+    expect(result.current.theme).toBe('mist-light');
+    expect(localStorage.getItem('strmflow_theme_last_dark')).toBe('carbon-dark');
+
+    // OS switches to dark -> activates custom nighttime preset
+    act(() => {
+      media.dispatchChange(true);
+    });
+    expect(result.current.systemDark).toBe(true);
+    expect(result.current.theme).toBe('carbon-dark');
+    expect(result.current.dark).toBe(true);
+    expect(document.documentElement.getAttribute('data-theme-mode')).toBe('system');
+
+    // Switch to fixed mode -> locks current resolved theme and sets explicit color-scheme
+    act(() => {
+      result.current.setMode('fixed');
+    });
+    expect(result.current.mode).toBe('fixed');
+    expect(result.current.theme).toBe('carbon-dark');
+    expect(localStorage.getItem('strmflow_theme')).toBe('carbon-dark');
+    expect(colorSchemeMeta.getAttribute('content')).toBe('dark');
+
+    // OS switches back to light while fixed -> theme stays locked
+    act(() => {
+      media.dispatchChange(false);
+    });
+    expect(result.current.systemDark).toBe(false);
+    expect(result.current.theme).toBe('carbon-dark');
+
+    // Switch back to system mode -> immediately resolves to custom daytime preset & restores live OS tracking
+    act(() => {
+      result.current.setMode('system');
+    });
+    expect(result.current.mode).toBe('system');
+    expect(result.current.theme).toBe('mist-light');
+    expect(localStorage.getItem('strmflow_theme')).toBe('system');
+    expect(colorSchemeMeta.getAttribute('content')).toBe('light dark');
+
+    act(() => {
+      media.dispatchChange(true);
+    });
+    expect(result.current.theme).toBe('carbon-dark');
+
+    // Changing nighttime preset while OS is dark updates active theme immediately
+    act(() => {
+      result.current.setDarkTheme('soft-graphite');
+    });
+    expect(result.current.theme).toBe('soft-graphite');
+  });
+
+  it('syncs theme preferences across browser tabs via storage events', () => {
+    installMatchMediaMock(true);
+    const { result } = renderHook(() => useTheme());
+    expect(result.current.mode).toBe('system');
+    expect(result.current.theme).toBe('soft-graphite');
+
+    // Unrelated storage keys are ignored
+    act(() => {
+      window.dispatchEvent(new StorageEvent('storage', { key: 'unrelated_key' }));
+    });
+    expect(result.current.theme).toBe('soft-graphite');
+
+    // Another tab switches to a fixed light theme
+    localStorage.setItem('strmflow_theme', 'mist-light');
+    localStorage.setItem('strmflow_theme_last_light', 'mist-light');
+    act(() => {
+      window.dispatchEvent(new StorageEvent('storage', { key: 'strmflow_theme' }));
+    });
+    expect(result.current.mode).toBe('fixed');
+    expect(result.current.theme).toBe('mist-light');
+    expect(colorSchemeMeta.getAttribute('content')).toBe('light');
+
+    // Another tab restores system mode with carbon-dark night preset
+    localStorage.setItem('strmflow_theme', 'system');
+    localStorage.setItem('strmflow_theme_last_dark', 'carbon-dark');
+    act(() => {
+      window.dispatchEvent(new StorageEvent('storage', { key: 'strmflow_theme' }));
+    });
+    expect(result.current.mode).toBe('system');
+    expect(result.current.darkTheme).toBe('carbon-dark');
+    expect(result.current.theme).toBe('carbon-dark');
   });
 });

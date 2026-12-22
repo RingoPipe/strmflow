@@ -19,23 +19,23 @@ export function PoolCleanupDetailedReport({
   const cleanupTdCls =
     'px-3 py-2 text-xs text-slate-800 dark:text-zinc-200 border-b border-slate-100 dark:border-zinc-800/70 align-middle';
   const summaryBadgeCls = allCleanOk
-    ? 'rounded-full border border-emerald-200 dark:border-emerald-800/80 bg-emerald-100/90 dark:bg-emerald-950/60 px-2.5 py-0.5 font-medium text-emerald-800 dark:text-emerald-200'
+    ? 'rounded-full border border-border-success bg-surface-success px-2.5 py-0.5 font-medium text-ink-success'
     : 'rounded-full border border-slate-200 dark:border-zinc-700 bg-white dark:bg-zinc-800 px-2.5 py-0.5 font-medium text-slate-700 dark:text-zinc-200';
   const okPillCls =
-    'inline-flex items-center gap-1 whitespace-nowrap rounded-full bg-emerald-100 dark:bg-emerald-950/70 border border-emerald-200 dark:border-emerald-800 px-2 py-0.5 text-[11px] font-semibold text-emerald-700 dark:text-emerald-300';
+    'inline-flex items-center gap-1 whitespace-nowrap rounded-full bg-surface-success border border-border-success px-2 py-0.5 text-[11px] font-semibold text-ink-success';
   const waitPillCls =
-    'inline-flex items-center whitespace-nowrap rounded-full bg-amber-50 dark:bg-amber-950/50 border border-amber-200 dark:border-amber-800/70 px-2 py-0.5 text-[11px] font-medium text-amber-700 dark:text-amber-300';
+    'inline-flex items-center whitespace-nowrap rounded-full bg-surface-warning border border-border-warning px-2 py-0.5 text-[11px] font-medium text-ink-warning';
   const errPillCls =
-    'inline-flex items-center whitespace-nowrap rounded-full bg-red-100 dark:bg-red-950/70 border border-red-200 dark:border-red-800 px-2 py-0.5 text-[11px] font-medium text-red-700 dark:text-red-300';
+    'inline-flex items-center whitespace-nowrap rounded-full bg-surface-danger border border-border-danger px-2 py-0.5 text-[11px] font-medium text-ink-danger';
 
   return (
     <div
       ref={resultRef}
       className={`rounded-lg border overflow-hidden space-y-3 p-3.5 text-xs ${
         allCleanOk
-          ? 'border-emerald-300 dark:border-emerald-700/80 bg-emerald-50/70 dark:bg-emerald-950/20'
+          ? 'border-border-success bg-surface-success/70'
           : isDone
-            ? 'border-amber-300 dark:border-amber-700/80 bg-amber-50/60 dark:bg-amber-950/20'
+            ? 'border-border-warning bg-surface-warning/70'
             : 'border-slate-200 dark:border-zinc-800 bg-surface-subtle/60'
       }`}
     >

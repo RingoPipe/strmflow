@@ -104,4 +104,50 @@ describe('TelegramChannelTab', () => {
     expect(latest.saved_templates?.length).toBe(1);
     expect(latest.active_template_ids?.realtime_strm).toBeUndefined();
   });
+
+  it('exposes accessible tabs, disclosure, scenario toggles, focusable preview, and restores focus from Studio modal', async () => {
+    const user = userEvent.setup();
+
+    function Harness() {
+      const [value, setValue] = useState<TelegramConfig>(makeConfig().telegram);
+      return <TelegramChannelTab value={value} onChange={setValue} />;
+    }
+
+    render(<Harness />);
+
+    const realtimeTab = screen.getByRole('tab', { name: '实时同步' });
+    const syncTaskTab = screen.getByRole('tab', { name: '全量任务' });
+    expect(realtimeTab).toHaveAttribute('aria-selected', 'true');
+    expect(syncTaskTab).toHaveAttribute('aria-selected', 'false');
+
+    await user.click(syncTaskTab);
+    expect(syncTaskTab).toHaveAttribute('aria-selected', 'true');
+    expect(realtimeTab).toHaveAttribute('aria-selected', 'false');
+
+    const previewCode = screen.getByLabelText(/当前源码速览/);
+    expect(previewCode).toHaveAttribute('tabindex', '0');
+
+    const scenarioGroup = screen.getByRole('group', { name: '预览场景' });
+    const scenarioButtons = scenarioGroup.querySelectorAll('button');
+    expect(scenarioButtons.length).toBeGreaterThan(1);
+    expect(scenarioButtons[0]).toHaveAttribute('aria-pressed', 'true');
+    expect(scenarioButtons[1]).toHaveAttribute('aria-pressed', 'false');
+    await user.click(scenarioButtons[1]);
+    expect(scenarioButtons[1]).toHaveAttribute('aria-pressed', 'true');
+
+    const advancedDisclosure = screen.getByRole('button', { name: /高级发送、防抖聚合与话题路由/ });
+    expect(advancedDisclosure).toHaveAttribute('aria-expanded', 'false');
+    await user.click(advancedDisclosure);
+    expect(advancedDisclosure).toHaveAttribute('aria-expanded', 'true');
+
+    const openStudioBtn = screen.getByRole('button', { name: '打开模板工作台' });
+    await user.click(openStudioBtn);
+    const dialog = await screen.findByRole('dialog', { name: '通知模板工作台' });
+    expect(dialog).toBeInTheDocument();
+    expect(dialog.contains(document.activeElement)).toBe(true);
+
+    await user.keyboard('{Escape}');
+    expect(screen.queryByRole('dialog', { name: '通知模板工作台' })).not.toBeInTheDocument();
+    expect(document.activeElement).toBe(openStudioBtn);
+  });
 });

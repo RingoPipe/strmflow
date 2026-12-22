@@ -5,6 +5,7 @@ export type ToastType = 'success' | 'error' | 'info';
 
 export interface NotifyOptions {
   durationMs?: number;
+  persistent?: boolean;
 }
 
 export interface ToastMsg {
@@ -12,6 +13,8 @@ export interface ToastMsg {
   type: ToastType;
   text: string;
   closing?: boolean;
+  persistent: boolean;
+  repeatCount: number;
   durationMs: number;
   remainingMs: number;
   segmentDurationMs: number;
@@ -44,10 +47,24 @@ function getDefaultDurationMs(type: ToastType): number {
   return type === 'error' ? TOAST_ERROR_AUTO_DISMISS_MS : TOAST_AUTO_DISMISS_MS;
 }
 
-function resolveDurationMs(type: ToastType, options?: NotifyOptions): number {
+function hasPositiveDuration(options?: NotifyOptions): boolean {
   const override = options?.durationMs;
-  if (override !== undefined && Number.isFinite(override) && override > 0) {
-    return override;
+  return override !== undefined && Number.isFinite(override) && override > 0;
+}
+
+function resolvePersistent(type: ToastType, options?: NotifyOptions): boolean {
+  if (options?.persistent !== undefined) {
+    return options.persistent;
+  }
+  if (type === 'error') {
+    return !hasPositiveDuration(options);
+  }
+  return false;
+}
+
+function resolveDurationMs(type: ToastType, options?: NotifyOptions): number {
+  if (hasPositiveDuration(options)) {
+    return options!.durationMs!;
   }
   return getDefaultDurationMs(type);
 }
@@ -117,7 +134,7 @@ export function dismissToast(id: number): void {
 
 export function pauseToast(id: number): void {
   const existing = toastsSnapshot.find((t) => t.id === id);
-  if (!existing || existing.closing || existing.paused) {
+  if (!existing || existing.closing || existing.paused || existing.persistent) {
     return;
   }
 
@@ -135,7 +152,7 @@ export function pauseToast(id: number): void {
 
 export function resumeToast(id: number): void {
   const existing = toastsSnapshot.find((t) => t.id === id);
-  if (!existing || existing.closing || !existing.paused) {
+  if (!existing || existing.closing || !existing.paused || existing.persistent) {
     return;
   }
 
@@ -160,9 +177,34 @@ export function resumeToast(id: number): void {
 }
 
 export function notify(type: ToastType, text: string, options?: NotifyOptions): number {
-  const id = nextToastId++;
+  const persistent = resolvePersistent(type, options);
   const durationMs = resolveDurationMs(type, options);
 
+  if (type === 'error') {
+    const duplicate = toastsSnapshot.find(
+      (t) => t.type === 'error' && !t.closing && t.text === text
+    );
+    if (duplicate) {
+      const nextPersistent = duplicate.persistent || persistent;
+      if (nextPersistent) {
+        clearAutoDismissTimer(duplicate.id);
+      }
+      toastsSnapshot = toastsSnapshot.map((t) =>
+        t.id === duplicate.id
+          ? {
+              ...t,
+              persistent: nextPersistent,
+              paused: nextPersistent ? false : t.paused,
+              repeatCount: t.repeatCount + 1,
+            }
+          : t
+      );
+      emit();
+      return duplicate.id;
+    }
+  }
+
+  const id = nextToastId++;
   const retained = [...toastsSnapshot];
   while (retained.length >= MAX_TOASTS) {
     const nonErrorIndex = retained.findIndex((t) => t.type !== 'error');
@@ -180,6 +222,8 @@ export function notify(type: ToastType, text: string, options?: NotifyOptions): 
       type,
       text,
       closing: false,
+      persistent,
+      repeatCount: 1,
       durationMs,
       remainingMs: durationMs,
       segmentDurationMs: durationMs,
@@ -190,7 +234,9 @@ export function notify(type: ToastType, text: string, options?: NotifyOptions): 
   ];
   emit();
 
-  scheduleAutoDismiss(id, durationMs);
+  if (!persistent) {
+    scheduleAutoDismiss(id, durationMs);
+  }
 
   return id;
 }

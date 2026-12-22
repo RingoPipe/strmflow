@@ -1,12 +1,14 @@
-import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { FilePlus2, Loader2, RefreshCw, Trash2 } from 'lucide-react';
 import type { FmCompareStrmResp, SyncTask } from '../../../types';
 import { fileManagerApi } from '../../../api/filemanager';
+import { useFieldErrors } from '../../../hooks/useFieldErrors';
 import {
   FieldInput,
   FieldSelect,
   FormField,
   Modal,
+  PathDisplay,
   TabPanel,
   UnderlineTabs,
   btnDangerCls,
@@ -37,31 +39,47 @@ export function CompareStrmModal({
   notify: (type: 'success' | 'error' | 'info', text: string) => void;
 }) {
   const confirmDialog = useConfirm();
+  const formRef = useRef<HTMLFormElement | null>(null);
+  const { errors: fieldErrors, validate, clearError } = useFieldErrors<'localDir'>(formRef);
   const driveTasks = useMemo(() => tasks.filter((t) => t.drive_id === driveId), [tasks, driveId]);
   const [taskId, setTaskId] = useState(driveTasks[0]?.id || '');
   const [localDir, setLocalDir] = useState(driveTasks[0]?.strm_output_dir || '');
   const [result, setResult] = useState<FmCompareStrmResp | null>(null);
+  const [submitError, setSubmitError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const [fixing, setFixing] = useState(false);
   const [tab, setTab] = useState<'missing' | 'orphan'>('missing');
   const tabsPrefix = useId();
 
-  const runCompare = useCallback(async () => {
-    setLoading(true);
-    try {
-      const res = await fileManagerApi.fmCompareStrm({
-        drive_id: driveId,
-        folder_id: folderId,
-        task_id: taskId,
-        local_strm_dir: localDir.trim(),
-      });
-      setResult(res);
-    } catch (e: unknown) {
-      notify('error', getErrorMessage(e, '对照失败'));
-    } finally {
-      setLoading(false);
-    }
-  }, [driveId, folderId, localDir, notify, taskId]);
+  const runCompare = useCallback(
+    async (e?: React.FormEvent) => {
+      e?.preventDefault();
+      setSubmitError(null);
+      if (
+        !validate({
+          localDir:
+            !taskId && !localDir.trim() ? '请选择关联同步任务或填写本地 STRM 目录' : undefined,
+        })
+      ) {
+        return;
+      }
+      setLoading(true);
+      try {
+        const res = await fileManagerApi.fmCompareStrm({
+          drive_id: driveId,
+          folder_id: folderId,
+          task_id: taskId,
+          local_strm_dir: localDir.trim(),
+        });
+        setResult(res);
+      } catch (err: unknown) {
+        setSubmitError(getErrorMessage(err, '对照失败'));
+      } finally {
+        setLoading(false);
+      }
+    },
+    [driveId, folderId, localDir, taskId, validate]
+  );
 
   const initialCompareRef = useRef({
     shouldRun: Boolean(taskId || localDir.trim()),
@@ -91,7 +109,7 @@ export function CompareStrmModal({
       notify('success', `已补生成 ${res.succeeded} 个缺失 STRM`);
       await runCompare();
     } catch (e: unknown) {
-      notify('error', getErrorMessage(e, '补生成失败'));
+      setSubmitError(getErrorMessage(e, '补生成失败'));
     } finally {
       setFixing(false);
     }
@@ -117,7 +135,7 @@ export function CompareStrmModal({
       notify('success', `已清理 ${res.succeeded} 个孤儿 STRM`);
       await runCompare();
     } catch (e: unknown) {
-      notify('error', getErrorMessage(e, '清理失败'));
+      setSubmitError(getErrorMessage(e, '清理失败'));
     } finally {
       setFixing(false);
     }
@@ -129,6 +147,7 @@ export function CompareStrmModal({
       title={`网盘 ↔ 本地 STRM 对照 · ${cloudPath}`}
       widthCls="max-w-4xl"
       heightCls="sm:h-[min(660px,84dvh)]"
+      error={submitError}
       onClose={onClose}
       footer={
         <button type="button" onClick={onClose} className={btnSecondaryCls}>
@@ -137,13 +156,20 @@ export function CompareStrmModal({
       }
     >
       <div className="space-y-4">
-        <div className="grid grid-cols-1 sm:grid-cols-[1fr_1fr_auto] gap-2.5 items-end">
+        <form
+          ref={formRef}
+          noValidate
+          onSubmit={(e) => void runCompare(e)}
+          className="grid grid-cols-1 sm:grid-cols-[1fr_1fr_auto] gap-2.5 items-start"
+        >
           <FormField label="关联同步任务">
             <FieldSelect
               value={taskId}
               onChange={(e) => {
                 const nextId = e.target.value;
                 setTaskId(nextId);
+                clearError('localDir');
+                setSubmitError(null);
                 const found = driveTasks.find((t) => t.id === nextId);
                 if (found) setLocalDir(found.strm_output_dir);
               }}
@@ -157,20 +183,19 @@ export function CompareStrmModal({
               ))}
             </FieldSelect>
           </FormField>
-          <FormField label="本地 STRM 目录">
+          <FormField label="本地 STRM 目录" required={!taskId} error={fieldErrors.localDir}>
             <FieldInput
               value={localDir}
-              onChange={(e) => setLocalDir(e.target.value)}
+              onChange={(e) => {
+                clearError('localDir');
+                setSubmitError(null);
+                setLocalDir(e.target.value);
+              }}
               placeholder="/Media/strm/..."
               className={inputCls}
             />
           </FormField>
-          <button
-            type="button"
-            disabled={loading || (!taskId && !localDir.trim())}
-            onClick={() => void runCompare()}
-            className={btnPrimaryCls}
-          >
+          <button type="submit" disabled={loading} className={`${btnPrimaryCls} sm:mt-5`}>
             {loading ? (
               <Loader2 className="h-3.5 w-3.5 animate-spin" />
             ) : (
@@ -178,7 +203,7 @@ export function CompareStrmModal({
             )}
             开始对照
           </button>
-        </div>
+        </form>
 
         {result && (
           <>
@@ -257,9 +282,9 @@ export function CompareStrmModal({
                       key={m.node_id}
                       className="flex items-center justify-between gap-2 px-3.5 py-2 text-xs"
                     >
-                      <span className="truncate font-mono text-slate-700 dark:text-zinc-300">
-                        {m.rel_path}
-                      </span>
+                      <div className="min-w-0 flex-1">
+                        <PathDisplay value={m.rel_path} className="text-ink-primary" />
+                      </div>
                       <span className="font-mono text-ink-muted shrink-0">
                         {formatBytes(m.size)}
                       </span>
@@ -276,9 +301,9 @@ export function CompareStrmModal({
                     key={o.local_path}
                     className="flex items-center justify-between gap-2 px-3.5 py-2 text-xs"
                   >
-                    <span className="truncate font-mono text-slate-700 dark:text-zinc-300">
-                      {o.rel_path}
-                    </span>
+                    <div className="min-w-0 flex-1">
+                      <PathDisplay value={o.rel_path} className="text-ink-primary" />
+                    </div>
                     <span className="text-[11px] text-ink-danger shrink-0">仅本地存在</span>
                   </div>
                 ))

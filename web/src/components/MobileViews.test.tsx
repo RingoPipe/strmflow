@@ -1,10 +1,14 @@
-import { fireEvent, render, screen } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { makeAccount, makeDrive, makeFmEntry, makeTask } from '../test/fixtures';
+import { authApi } from '../api/auth';
+import { makeAccount, makeDrive, makeFmEntry, makeMedium, makeTask } from '../test/fixtures';
+import type { ActiveJob } from '../types';
 import { ConfirmProvider } from './UiPrimitives';
 import { DrivesListTable } from './drives/list/DrivesListTable';
 import { EmbyServersTable } from './emby-plugin/EmbyServersTable';
 import { FilePaneMobileRow } from './file-manager/FilePaneRow';
+import { FilePaneTable } from './file-manager/FilePaneTable';
+import type { FilePaneController } from './file-manager/hooks/useFilePaneState';
 import { ExecutionBatchesTab } from './logs-center/ExecutionBatchesTab';
 import { OutboundWebhooksTab } from './notify-pipelines/OutboundWebhooksTab';
 import { AccountMobileCard } from './oauth-studio/AccountTableRow';
@@ -370,5 +374,301 @@ describe('Mobile responsive card views', () => {
     expect(onWhToggle).toHaveBeenCalledTimes(1);
     expect(onWhEdit).toHaveBeenCalledTimes(1);
     expect(onWhDelete).toHaveBeenCalledTimes(1);
+  });
+
+  it('supports active/cancelling task jobs, error status, and cancel flow on mobile', async () => {
+    const cancelSpy = vi.spyOn(authApi, 'cancelJob').mockResolvedValue({ ok: true });
+    const onTriggerJobPoll = vi.fn();
+    const notify = vi.fn();
+    const account = makeAccount();
+    const drive = makeDrive();
+
+    const runningTask = makeTask({ id: 'task-run', name: 'Running Sync' });
+    const cancellingTask = makeTask({ id: 'task-cancel', name: 'Cancelling Sync' });
+    const erroredTask = makeTask({
+      id: 'task-err',
+      name: 'Failed Sync',
+      last_status: '同步失败：403 Forbidden',
+      last_run_at: '2026-01-02T08:30:00Z',
+    });
+
+    const activeJobs: ActiveJob[] = [
+      {
+        id: 'job-run-1',
+        kind: 'task_sync',
+        target_id: 'task-run',
+        target_name: 'Running Sync',
+        action_label: '全量对齐',
+        phase: '扫描目录 42/100',
+        processed: 42,
+        total: 100,
+        started_at: '2026-01-02T08:00:00Z',
+        state: 'running',
+        can_cancel: true,
+      },
+      {
+        id: 'job-cancel-1',
+        kind: 'task_sync',
+        target_id: 'task-cancel',
+        target_name: 'Cancelling Sync',
+        action_label: '树同步',
+        phase: '等待批次收尾',
+        processed: 80,
+        total: 100,
+        started_at: '2026-01-02T08:00:00Z',
+        state: 'cancelling',
+        can_cancel: true,
+      },
+    ];
+
+    try {
+      render(
+        <ConfirmProvider>
+          <TasksListTable
+            tasks={[runningTask, cancellingTask, erroredTask]}
+            filtered={[runningTask, cancellingTask, erroredTask]}
+            drives={[drive]}
+            pools={[]}
+            accounts={[account]}
+            activeJobs={activeJobs}
+            kw=""
+            statusFilter="all"
+            driveFilter=""
+            runningTaskId=""
+            runningLabel=""
+            onKwChange={vi.fn()}
+            onStatusFilterChange={vi.fn()}
+            onDriveFilterChange={vi.fn()}
+            onCreateNew={vi.fn()}
+            onEditTask={vi.fn()}
+            onCloneTask={vi.fn()}
+            onRunTask={vi.fn()}
+            onRefreshAll={vi.fn().mockResolvedValue(undefined)}
+            onTriggerJobPoll={onTriggerJobPoll}
+            notify={notify}
+          />
+        </ConfirmProvider>
+      );
+
+      const runningCard = screen.getByTestId('task-mobile-card-task-run');
+      expect(within(runningCard).getByText('全量对齐')).toBeInTheDocument();
+      expect(within(runningCard).getByText(/扫描目录 42\/100/)).toBeInTheDocument();
+
+      const cancelBtn = within(runningCard).getByRole('button', { name: /停止/ });
+      expect(cancelBtn.className).toContain('min-h-[44px]');
+      expect(cancelBtn.className).toContain('min-w-[44px]');
+      fireEvent.click(cancelBtn);
+
+      fireEvent.click(await screen.findByRole('button', { name: '确认停止' }));
+      await waitFor(() => {
+        expect(cancelSpy).toHaveBeenCalledWith('job-run-1');
+      });
+      expect(notify).toHaveBeenCalledWith('info', '正在安全停止「Running Sync」...');
+      expect(onTriggerJobPoll).toHaveBeenCalledTimes(1);
+
+      const cancellingCard = screen.getByTestId('task-mobile-card-task-cancel');
+      expect(within(cancellingCard).getByText('停止中')).toBeInTheDocument();
+      expect(within(cancellingCard).getByText(/等待批次收尾/)).toBeInTheDocument();
+      expect(
+        within(cancellingCard).queryByRole('button', { name: /停止/ })
+      ).not.toBeInTheDocument();
+
+      const erroredCard = screen.getByTestId('task-mobile-card-task-err');
+      expect(within(erroredCard).getByText('同步失败：403 Forbidden')).toBeInTheDocument();
+      expect(
+        within(erroredCard).getByText(new Date('2026-01-02T08:30:00Z').toLocaleString())
+      ).toBeInTheDocument();
+    } finally {
+      cancelSpy.mockRestore();
+    }
+  });
+
+  it('renders live active and pending drive sync progress on mobile cards', () => {
+    const account = makeAccount();
+    const activeDrive = makeDrive({ drive_id: 'drv-active', drive_name: 'Active Drive' });
+    const pendingDrive = makeDrive({ drive_id: 'drv-pending', drive_name: 'Pending Drive' });
+    const fetchedAt = Date.now();
+    const activeJob: ActiveJob = {
+      id: 'job-drv-1',
+      kind: 'tree_pull',
+      target_id: 'drv-active',
+      target_name: 'Active Drive',
+      action_label: '全量拉取',
+      phase: '拉取目录树分页 12',
+      processed: 1200,
+      total: 2400,
+      started_at: new Date(fetchedAt - 35_000).toISOString(),
+      elapsed_seconds: 35,
+      state: 'running',
+      can_pause: true,
+      can_cancel: true,
+    };
+
+    render(
+      <DrivesListTable
+        drives={[activeDrive, pendingDrive]}
+        accounts={[account]}
+        pools={[]}
+        driveJobById={new Map([['drv-active', activeJob]])}
+        pendingJobs={{ 'drv-pending': { label: '增量同步', startedAt: fetchedAt } }}
+        jobsFetchedAt={fetchedAt}
+        actions={{
+          onBrowse: vi.fn(),
+          onFullTreePull: vi.fn().mockResolvedValue(undefined),
+          onIncrementalSync: vi.fn().mockResolvedValue(undefined),
+          onToggleWatch: vi.fn().mockResolvedValue(undefined),
+          onLoadDuplicates: vi.fn(),
+          onEditDrive: vi.fn(),
+          onDeleteDrive: vi.fn().mockResolvedValue(undefined),
+          onControlJob: vi.fn().mockResolvedValue(undefined),
+        }}
+      />
+    );
+
+    const activeCard = screen.getByTestId('drive-mobile-card-drv-active');
+    expect(within(activeCard).getByText('1,200')).toBeInTheDocument();
+    expect(within(activeCard).getByText(/~2,400/)).toBeInTheDocument();
+    expect(within(activeCard).getByRole('progressbar')).toHaveAttribute('aria-valuenow', '50');
+    expect(within(activeCard).getByText('拉取目录树分页 12')).toBeInTheDocument();
+    expect(within(activeCard).getByText('00:35')).toBeInTheDocument();
+
+    const pendingCard = screen.getByTestId('drive-mobile-card-drv-pending');
+    expect(within(pendingCard).getByRole('status')).toHaveTextContent('正在启动增量同步...');
+  });
+
+  it('renders all four non-STRM batch change badges on mobile execution cards', () => {
+    render(
+      <ExecutionBatchesTab
+        panelId="p-batch-non-strm"
+        labelledBy="t-batch-non-strm"
+        historyCount={1}
+        filteredHistory={[
+          [
+            '2026-01-03T00:00:00Z',
+            {
+              task_id: 'task-meta',
+              task_name: 'Meta Only Sync',
+              mode: 'incremental_api',
+              dry_run: false,
+              duration_ms: 420,
+              strm_created: 0,
+              strm_updated: 0,
+              strm_deleted: 0,
+              folders_fast_deleted: 2,
+              meta_downloaded: 5,
+              meta_uploaded: 0,
+              meta_deleted_or_gc: 3,
+              duplicate_siblings_spared: 4,
+              wash_upgrades_refreshed: 0,
+              circuit_breaker_triggered: false,
+              pending_approval_id: '',
+              errors: [],
+              sample_actions: [],
+            },
+          ],
+        ]}
+        taskNames={['Meta Only Sync']}
+        taskFilter="ALL"
+        modeFilter="ALL"
+        onlyEffective={false}
+        onTaskFilterChange={vi.fn()}
+        onModeFilterChange={vi.fn()}
+        onOnlyEffectiveChange={vi.fn()}
+        onSelectDetail={vi.fn()}
+      />
+    );
+
+    expect(screen.getByText('整目录×2')).toBeInTheDocument();
+    expect(screen.getByText('元数据 +5')).toBeInTheDocument();
+    expect(screen.getByText('GC 3')).toBeInTheDocument();
+    expect(screen.getByText('同名保护×4')).toBeInTheDocument();
+    expect(screen.queryByText('无变更')).not.toBeInTheDocument();
+  });
+
+  it('virtualizes FilePaneTable mobile rows and supports 44px modified_time sorting', () => {
+    const toggleSort = vi.fn();
+    const entries = Array.from({ length: 120 }, (_, i) =>
+      makeFmEntry({
+        id: `/data/strm/Episode-${i}.mkv`,
+        name: `Episode-${i}.mkv`,
+        path: `/data/strm/Episode-${i}.mkv`,
+        size: (i + 1) * 1024,
+        modified_time: 1700000000 + i * 60,
+      })
+    );
+
+    const ctrl = {
+      paneId: 'left',
+      compact: false,
+      dragPayload: null,
+      searchInput: '',
+      deferredSearchInput: '',
+      activeMedium: makeMedium(),
+      isMissingRoot: false,
+      initializingRoot: false,
+      handleInitMissingRoot: vi.fn().mockResolvedValue(undefined),
+      onOpenAddRoot: vi.fn(),
+      refreshCurrent: vi.fn().mockResolvedValue(undefined),
+      listing: {
+        medium: 'local',
+        drive_id: '',
+        current_path: '/data/strm',
+        current_id: '/data/strm',
+        read_only: false,
+        live: false,
+        breadcrumbs: [{ id: '/data/strm', name: 'strm', path: '/data/strm' }],
+        entries,
+      },
+      loading: false,
+      error: '',
+      selectedIds: new Set<string>(),
+      selectedItems: [],
+      entryCounts: { total: entries.length, folders: 0, files: entries.length },
+      globalResults: null,
+      sortKey: 'name',
+      sortAsc: true,
+      busyAction: false,
+      displayedEntries: entries,
+      kindFilter: 'all',
+      readOnly: false,
+      isGdrive: false,
+      toggleSort,
+      toggleSelectAll: vi.fn(),
+      handleRowSelect: vi.fn(),
+      handleStartRename: vi.fn(),
+      handleOpenEntry: vi.fn(),
+      handleDelete: vi.fn().mockResolvedValue(undefined),
+      handleDownloadDirect: vi.fn().mockResolvedValue(undefined),
+      ctxMenu: null,
+      closeContextMenu: vi.fn(),
+      openRowContextMenu: vi.fn(),
+      openBlankContextMenu: vi.fn(),
+      openRowContextMenuFromElement: vi.fn(),
+      openBlankContextMenuFromElement: vi.fn(),
+      dropHighlight: null,
+      clearDropHighlightForKey: vi.fn(),
+      handleRowDragStart: vi.fn(),
+      handleRowDragEnd: vi.fn(),
+      handleDragOverTarget: vi.fn(),
+      handleDropOnTarget: vi.fn(),
+    } as unknown as FilePaneController;
+
+    const { container } = render(<FilePaneTable ctrl={ctrl} />);
+
+    const renderedRows = container.querySelectorAll('[data-index]');
+    expect(renderedRows.length).toBeGreaterThan(0);
+    expect(renderedRows.length).toBeLessThan(entries.length);
+
+    const nameSortBtn = screen.getByRole('button', { name: '名称' });
+    const sizeSortBtn = screen.getByRole('button', { name: '大小' });
+    const modifiedSortBtn = screen.getByRole('button', { name: '修改时间' });
+
+    for (const btn of [nameSortBtn, sizeSortBtn, modifiedSortBtn]) {
+      expect(btn.className).toContain('min-h-[44px]');
+      expect(btn.className).toContain('min-w-[44px]');
+    }
+
+    fireEvent.click(modifiedSortBtn);
+    expect(toggleSort).toHaveBeenCalledWith('modified_time');
   });
 });

@@ -277,6 +277,7 @@ export interface UpdateCheckInfo {
 }
 
 export interface UpdateStatusSnapshot {
+  boot_id?: string;
   current_version: string;
   current_commit: string;
   current_channel: string;

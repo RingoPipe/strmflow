@@ -34,6 +34,7 @@ pub(crate) struct StagedTreeOverlay {
     pub(crate) upserted: HashMap<String, CloudNode>,
     upserted_by_parent_name: HashMap<(String, String, String), HashSet<String>>,
     pub(super) resolved_paths: HashMap<String, Option<String>>,
+    resolved_children: HashMap<String, Vec<String>>,
     pub(crate) deleted_dir_ids: Vec<String>,
     pub(crate) deleted_file_ids: Vec<String>,
     pub(crate) deleted_id_set: HashSet<String>,
@@ -91,6 +92,7 @@ impl StagedTreeOverlay {
         if !self.resolved_paths.is_empty() {
             if is_dir || prev_was_dir {
                 self.resolved_paths.clear();
+                self.resolved_children.clear();
             } else {
                 self.resolved_paths.remove(&id);
             }
@@ -133,16 +135,16 @@ impl StagedTreeOverlay {
             self.unindex_upserted_node(&old);
         }
         if !self.resolved_paths.is_empty() {
-            match self.resolved_paths.remove(&folder_id) {
-                Some(Some(dir_path)) => {
-                    let prefix = format!("{}/", dir_path);
-                    self.resolved_paths.retain(|_, v| match v {
-                        Some(p) => p != &dir_path && !p.starts_with(&prefix),
-                        None => true,
-                    });
-                }
-                _ => {
-                    self.resolved_paths.clear();
+            if let Some(Some(_)) = self.resolved_paths.remove(&folder_id) {
+                let mut stack = vec![folder_id.clone()];
+                while let Some(cur) = stack.pop() {
+                    if let Some(children) = self.resolved_children.remove(&cur) {
+                        for child_id in children {
+                            if self.resolved_paths.remove(&child_id).is_some() {
+                                stack.push(child_id);
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -216,7 +218,7 @@ impl StagedTreeOverlay {
         if let Some(cached) = self.resolved_paths.get(id) {
             return Ok(cached.clone());
         }
-        let mut chain: Vec<(String, String)> = Vec::new();
+        let mut chain: Vec<(String, String, String)> = Vec::new();
         let mut cur = id.to_string();
         let mut visited = HashSet::new();
         let base_path: Option<String> = loop {
@@ -236,20 +238,25 @@ impl StagedTreeOverlay {
                 self.resolved_paths.insert(node.id, Some(root_path.clone()));
                 break Some(root_path);
             }
-            chain.push((node.id, seg));
-            cur = node.parent_id;
+            let parent_id = node.parent_id;
+            chain.push((node.id, parent_id.clone(), seg));
+            cur = parent_id;
         };
 
         match base_path {
             Some(mut acc) => {
-                for (nid, seg) in chain.into_iter().rev() {
+                for (nid, parent_id, seg) in chain.into_iter().rev() {
                     acc = format!("{}/{}", acc, seg);
-                    self.resolved_paths.insert(nid, Some(acc.clone()));
+                    self.resolved_paths.insert(nid.clone(), Some(acc.clone()));
+                    self.resolved_children
+                        .entry(parent_id)
+                        .or_default()
+                        .push(nid);
                 }
                 Ok(Some(acc))
             }
             None => {
-                for (nid, _) in chain {
+                for (nid, _, _) in chain {
                     self.resolved_paths.insert(nid, None);
                 }
                 Ok(None)
@@ -368,44 +375,80 @@ impl StagedTreeOverlay {
             }
         }
 
+        let mut db_by_parent: HashMap<String, Vec<CloudNode>> = HashMap::new();
+        let mut queried_db_dirs: HashSet<String> = HashSet::new();
+        let mut seen_db_ids: HashSet<String> = HashSet::new();
+        let mut pending_db_query_dirs: Vec<String> = vec![root_folder_id.to_string()];
+
         let mut out = Vec::new();
-        let mut queue: Vec<(String, String)> = vec![(root_folder_id.to_string(), String::new())];
+        let mut frontier: Vec<(String, String)> = vec![(root_folder_id.to_string(), String::new())];
         let mut visited_dirs: HashSet<String> = HashSet::new();
         visited_dirs.insert(root_folder_id.to_string());
 
-        while let Some((dir_id, prefix)) = queue.pop() {
-            let mut children: HashMap<String, CloudNode> = HashMap::new();
-            for db_child in db.list_direct_children_alive(drive_id, &dir_id)? {
-                if self.deleted_id_set.contains(&db_child.id) {
-                    continue;
-                }
-                if let Some(ov) = self.upserted.get(&db_child.id) {
-                    if !ov.trashed && ov.parent_id == dir_id {
-                        children.insert(ov.id.clone(), ov.clone());
+        while !frontier.is_empty() {
+            if !pending_db_query_dirs.is_empty() {
+                let mut to_query = Vec::new();
+                for dir_id in pending_db_query_dirs.drain(..) {
+                    if queried_db_dirs.insert(dir_id.clone()) {
+                        to_query.push(dir_id);
                     }
-                    // Otherwise it was moved to another parent or trashed
-                } else {
-                    children.insert(db_child.id.clone(), db_child);
                 }
-            }
-            if let Some(ov_list) = upserted_by_parent.get(dir_id.as_str()) {
-                for ov in ov_list {
-                    children.insert(ov.id.clone(), (*ov).clone());
+                if !to_query.is_empty() {
+                    for desc in db.list_active_descendants_for_dirs(drive_id, &to_query)? {
+                        if desc.is_dir {
+                            queried_db_dirs.insert(desc.id.clone());
+                        }
+                        if seen_db_ids.insert(desc.id.clone()) {
+                            db_by_parent
+                                .entry(desc.parent_id.clone())
+                                .or_default()
+                                .push(desc);
+                        }
+                    }
                 }
             }
 
-            for child in children.into_values() {
-                let seg = Database::sanitize_drive_segment(&child.name);
-                let rel = if prefix.is_empty() {
-                    seg
-                } else {
-                    format!("{}/{}", prefix, seg)
-                };
-                if child.is_dir && visited_dirs.insert(child.id.clone()) {
-                    queue.push((child.id.clone(), rel.clone()));
+            let mut next_frontier: Vec<(String, String)> = Vec::new();
+            for (dir_id, prefix) in frontier {
+                let mut children: HashMap<String, CloudNode> = HashMap::new();
+                if let Some(db_children) = db_by_parent.remove(&dir_id) {
+                    for db_child in db_children {
+                        if self.deleted_id_set.contains(&db_child.id) {
+                            continue;
+                        }
+                        if let Some(ov) = self.upserted.get(&db_child.id) {
+                            if !ov.trashed && ov.parent_id == dir_id {
+                                children.insert(ov.id.clone(), ov.clone());
+                            }
+                            // Otherwise it was moved to another parent or trashed
+                        } else {
+                            children.insert(db_child.id.clone(), db_child);
+                        }
+                    }
                 }
-                out.push((child, rel));
+                if let Some(ov_list) = upserted_by_parent.get(dir_id.as_str()) {
+                    for ov in ov_list {
+                        children.insert(ov.id.clone(), (*ov).clone());
+                    }
+                }
+
+                for child in children.into_values() {
+                    let seg = Database::sanitize_drive_segment(&child.name);
+                    let rel = if prefix.is_empty() {
+                        seg
+                    } else {
+                        format!("{}/{}", prefix, seg)
+                    };
+                    if child.is_dir && visited_dirs.insert(child.id.clone()) {
+                        if !queried_db_dirs.contains(&child.id) {
+                            pending_db_query_dirs.push(child.id.clone());
+                        }
+                        next_frontier.push((child.id.clone(), rel.clone()));
+                    }
+                    out.push((child, rel));
+                }
             }
+            frontier = next_frontier;
         }
         Ok(out)
     }

@@ -163,6 +163,9 @@ async fn test_api_config_tasks_allowlist_and_unset_roots_policy() {
             WORKFLOW_WEBHOOK_ASYNC_CONCURRENCY,
         )),
         blocking_fs_semaphore: Arc::new(tokio::sync::Semaphore::new(BLOCKING_FS_CONCURRENCY)),
+        archive_download_semaphore: Arc::new(tokio::sync::Semaphore::new(
+            ARCHIVE_DOWNLOAD_CONCURRENCY,
+        )),
         shutdown_rx,
     };
     let app = build_router(state);
@@ -370,6 +373,9 @@ async fn test_api_config_tasks_allowlist_and_unset_roots_policy() {
             WORKFLOW_WEBHOOK_ASYNC_CONCURRENCY,
         )),
         blocking_fs_semaphore: Arc::new(tokio::sync::Semaphore::new(BLOCKING_FS_CONCURRENCY)),
+        archive_download_semaphore: Arc::new(tokio::sync::Semaphore::new(
+            ARCHIVE_DOWNLOAD_CONCURRENCY,
+        )),
         shutdown_rx: shutdown_rx2,
     });
     let listener2 = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -920,6 +926,9 @@ async fn test_put_config_confines_log_dir_and_rejects_unallowed_paths() {
             WORKFLOW_WEBHOOK_ASYNC_CONCURRENCY,
         )),
         blocking_fs_semaphore: Arc::new(tokio::sync::Semaphore::new(BLOCKING_FS_CONCURRENCY)),
+        archive_download_semaphore: Arc::new(tokio::sync::Semaphore::new(
+            ARCHIVE_DOWNLOAD_CONCURRENCY,
+        )),
         shutdown_rx,
     };
 
@@ -1096,6 +1105,9 @@ async fn test_put_config_confines_log_dir_and_rejects_unallowed_paths() {
             WORKFLOW_WEBHOOK_ASYNC_CONCURRENCY,
         )),
         blocking_fs_semaphore: Arc::new(tokio::sync::Semaphore::new(BLOCKING_FS_CONCURRENCY)),
+        archive_download_semaphore: Arc::new(tokio::sync::Semaphore::new(
+            ARCHIVE_DOWNLOAD_CONCURRENCY,
+        )),
         shutdown_rx: rel_rx,
     };
     let mut back_to_default = db_rel.load_config().unwrap();
@@ -2677,4 +2689,46 @@ async fn test_put_config_preserves_file_manager_roots_from_fm_api_and_restore_up
     assert_eq!(after_restore.file_manager_roots[0].id, "fmroot-restored");
 
     state.coord.shutdown_log_writer().await;
+}
+
+#[test]
+fn test_validate_app_config_checks_moviepilot_host_and_timeout_bounds() {
+    let base = AppConfig::default();
+    assert!(validate_app_config(&base).is_ok());
+
+    let mut valid_cfg = base.clone();
+    valid_cfg.moviepilot.host = "HTTPS://mp.example.com:3000/sub".into();
+    valid_cfg.moviepilot.timeout_seconds = 1;
+    assert!(validate_app_config(&valid_cfg).is_ok());
+
+    valid_cfg.moviepilot.timeout_seconds = 15;
+    assert!(validate_app_config(&valid_cfg).is_ok());
+
+    let mut bad_scheme = base.clone();
+    bad_scheme.moviepilot.host = "ftp://mp.example.com:3000".into();
+    let err = validate_app_config(&bad_scheme).unwrap_err();
+    assert!(err.contains("moviepilot.host"), "unexpected err: {}", err);
+
+    let mut missing_host = base.clone();
+    missing_host.moviepilot.host = "http://".into();
+    let err = validate_app_config(&missing_host).unwrap_err();
+    assert!(err.contains("moviepilot.host"), "unexpected err: {}", err);
+
+    let mut zero_timeout = base.clone();
+    zero_timeout.moviepilot.timeout_seconds = 0;
+    let err = validate_app_config(&zero_timeout).unwrap_err();
+    assert!(
+        err.contains("moviepilot.timeout_seconds"),
+        "unexpected err: {}",
+        err
+    );
+
+    let mut high_timeout = base;
+    high_timeout.moviepilot.timeout_seconds = 16;
+    let err = validate_app_config(&high_timeout).unwrap_err();
+    assert!(
+        err.contains("moviepilot.timeout_seconds"),
+        "unexpected err: {}",
+        err
+    );
 }

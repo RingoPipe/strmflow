@@ -83,6 +83,7 @@ export function EmbyPluginPanel({ config, tasks, onSaveConfig, notify }: EmbyPlu
         {state.tab === 'servers' && (
           <EmbyServersTable
             servers={config.emby_servers}
+            testingServerId={state.testingServerId}
             onToggleEnabled={state.toggleServerEnabled}
             onTestServer={state.testServerInline}
             onEditServer={state.openEditServer}
@@ -95,6 +96,7 @@ export function EmbyPluginPanel({ config, tasks, onSaveConfig, notify }: EmbyPlu
             servers={config.emby_servers}
             forceServerId={state.forceServerId}
             forcePath={state.forcePath}
+            forcePathError={state.forcePathError}
             replaceAllMeta={state.replaceAllMeta}
             replaceAllImages={state.replaceAllImages}
             syncExternalSubtitles={state.syncExternalSubtitles}
@@ -115,6 +117,7 @@ export function EmbyPluginPanel({ config, tasks, onSaveConfig, notify }: EmbyPlu
           <EmbyWebhookTab
             webhookCfg={state.webhookCfg}
             webhookUrlInfo={state.webhookUrlInfo}
+            serverWebhookUrls={state.serverWebhookUrls}
             onChangeWebhookCfg={state.setWebhookCfg}
             onResetSecret={state.resetWebhookSecret}
           />
@@ -136,10 +139,11 @@ export function EmbyPluginPanel({ config, tasks, onSaveConfig, notify }: EmbyPlu
       </TabPanel>
 
       <UnsavedChangesBar
-        dirty={state.tab === 'moviepilot' ? state.isMpDirty : state.isWebhookDirty}
-        saving={state.tab === 'moviepilot' ? state.savingMp : state.savingWebhook}
-        onDiscard={state.tab === 'moviepilot' ? state.resetMpDraft : state.resetWebhookDraft}
-        onSave={state.tab === 'moviepilot' ? state.saveMpConfig : state.saveWebhookConfig}
+        dirty={state.hasUnsavedChanges}
+        saving={state.savingUnsavedChanges}
+        message={state.unsavedChangesMessage}
+        onDiscard={state.discardAllDirtyConfigs}
+        onSave={() => void state.saveAllDirtyConfigs()}
         saveLabel="保存配置"
       />
 
@@ -150,6 +154,7 @@ export function EmbyPluginPanel({ config, tasks, onSaveConfig, notify }: EmbyPlu
             editing={editSrv}
             dirty={state.editSrvDirty}
             saving={state.savingServer}
+            testing={state.testingEditingServer}
             fieldErrors={state.serverFieldErrors}
             tasks={tasks}
             testInfo={state.testInfo}

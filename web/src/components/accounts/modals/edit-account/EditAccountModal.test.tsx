@@ -3,7 +3,7 @@ import userEvent from '@testing-library/user-event';
 import axe from 'axe-core';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AccountDriveRole, DriveRecord, GoogleAccount } from '../../../../types';
-import { TooltipProvider } from '../../../UiPrimitives';
+import { ConfirmProvider, TooltipProvider } from '../../../UiPrimitives';
 import { EditAccountModal, type EditAccountModalProps } from '../EditAccountModal';
 
 const {
@@ -488,6 +488,62 @@ describe('EditAccountModal', () => {
       );
     });
     expect(onClearReauthSession).toHaveBeenCalledTimes(1);
+  });
+
+  it('confirms before discarding unsaved edits on Escape or footer Cancel and blocks close while busy', async () => {
+    const user = userEvent.setup();
+    let resolveSave!: (value: unknown) => void;
+    saveAccountMock.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolveSave = resolve;
+        })
+    );
+
+    const onClose = vi.fn();
+    const account = makeAccount();
+    render(
+      <ConfirmProvider>
+        <TooltipProvider>
+          <EditAccountModal
+            account={account}
+            accounts={[account]}
+            drives={[]}
+            accountDriveRoles={[]}
+            onClose={onClose}
+            onRefreshAll={vi.fn().mockResolvedValue(undefined)}
+            notify={vi.fn()}
+          />
+        </TooltipProvider>
+      </ConfirmProvider>
+    );
+
+    const nameInput = screen.getByDisplayValue('主 OAuth 账号');
+    await user.type(nameInput, ' 已编辑');
+
+    await user.keyboard('{Escape}');
+    expect(await screen.findByRole('heading', { name: '放弃未保存的修改？' })).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: '继续编辑' }));
+    expect(onClose).not.toHaveBeenCalled();
+
+    await user.click(screen.getByRole('button', { name: '取消' }));
+    expect(await screen.findByRole('heading', { name: '放弃未保存的修改？' })).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: '继续编辑' }));
+    expect(onClose).not.toHaveBeenCalled();
+
+    await user.click(screen.getByRole('button', { name: '保存修改' }));
+    expect(screen.getByRole('button', { name: '保存中...' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: '取消' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: '关闭弹窗' })).toBeDisabled();
+
+    await user.keyboard('{Escape}');
+    expect(screen.queryByRole('heading', { name: '放弃未保存的修改？' })).not.toBeInTheDocument();
+    expect(onClose).not.toHaveBeenCalled();
+
+    resolveSave({});
+    await waitFor(() => {
+      expect(onClose).toHaveBeenCalledTimes(1);
+    });
   });
 
   it('has no critical or serious accessibility violations', async () => {

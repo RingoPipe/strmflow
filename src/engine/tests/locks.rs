@@ -567,8 +567,10 @@ async fn test_multi_operation_overlapping_strm_roots_stress_under_pause_resume_c
             task_name: child_task.name.clone(),
             created_at: Utc::now(),
             reason: "stress test".into(),
+            breaker_meta: None,
             delete_strm_paths: vec![p.to_string_lossy().to_string()],
             delete_folder_paths: vec![],
+            delete_meta_paths: vec![],
             oversized_meta_items: Vec::new(),
         };
         db.save_pending_approval(&batch).await.unwrap();

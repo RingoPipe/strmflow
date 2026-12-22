@@ -7,9 +7,39 @@ export interface EdgeDiffParts {
   suffix: string;
 }
 
+const DIFF_BOUNDARY_DELIMITERS = new Set(['.', '-', '_', ' ', '[', '(', '（', '【']);
+
+function splitSharedExtension(
+  oldText: string,
+  newText: string
+): { oldStem: string; newStem: string; sharedExt: string } {
+  const oldSlash = Math.max(oldText.lastIndexOf('/'), oldText.lastIndexOf('\\'));
+  const newSlash = Math.max(newText.lastIndexOf('/'), newText.lastIndexOf('\\'));
+  const oldDot = oldText.lastIndexOf('.');
+  const newDot = newText.lastIndexOf('.');
+
+  if (oldDot > oldSlash + 1 && newDot > newSlash + 1) {
+    const oldExt = oldText.slice(oldDot);
+    const newExt = newText.slice(newDot);
+    if (oldExt === newExt && oldExt.length > 1 && !/[\\/\s]/.test(oldExt)) {
+      return {
+        oldStem: oldText.slice(0, oldDot),
+        newStem: newText.slice(0, newDot),
+        sharedExt: oldExt,
+      };
+    }
+  }
+
+  return { oldStem: oldText, newStem: newText, sharedExt: '' };
+}
+
 export function computeEdgeDiff(oldText: string, newText: string): EdgeDiffParts {
-  const oldChars = Array.from(oldText);
-  const newChars = Array.from(newText);
+  if (oldText === newText) {
+    return { prefix: oldText, oldMid: '', newMid: '', suffix: '' };
+  }
+  const { oldStem, newStem, sharedExt } = splitSharedExtension(oldText, newText);
+  const oldChars = Array.from(oldStem);
+  const newChars = Array.from(newStem);
   let prefixLen = 0;
   const minLen = Math.min(oldChars.length, newChars.length);
   while (prefixLen < minLen && oldChars[prefixLen] === newChars[prefixLen]) {
@@ -24,11 +54,35 @@ export function computeEdgeDiff(oldText: string, newText: string): EdgeDiffParts
     suffixLen += 1;
   }
 
+  const oldMidLen = oldChars.length - prefixLen - suffixLen;
+  const newMidLen = newChars.length - prefixLen - suffixLen;
+  if (oldMidLen === 0 && newMidLen > 0) {
+    while (
+      prefixLen > 0 &&
+      oldChars[prefixLen - 1] === newChars[newChars.length - suffixLen - 1] &&
+      DIFF_BOUNDARY_DELIMITERS.has(oldChars[prefixLen - 1])
+    ) {
+      prefixLen -= 1;
+      suffixLen += 1;
+    }
+  } else if (newMidLen === 0 && oldMidLen > 0) {
+    while (
+      prefixLen > 0 &&
+      newChars[prefixLen - 1] === oldChars[oldChars.length - suffixLen - 1] &&
+      DIFF_BOUNDARY_DELIMITERS.has(newChars[prefixLen - 1])
+    ) {
+      prefixLen -= 1;
+      suffixLen += 1;
+    }
+  }
+
+  const stemSuffix = suffixLen > 0 ? oldChars.slice(oldChars.length - suffixLen).join('') : '';
+
   return {
     prefix: oldChars.slice(0, prefixLen).join(''),
     oldMid: oldChars.slice(prefixLen, oldChars.length - suffixLen).join(''),
     newMid: newChars.slice(prefixLen, newChars.length - suffixLen).join(''),
-    suffix: suffixLen > 0 ? oldChars.slice(oldChars.length - suffixLen).join('') : '',
+    suffix: `${stemSuffix}${sharedExt}`,
   };
 }
 

@@ -716,6 +716,10 @@ pub(super) fn validate_app_config(cfg: &AppConfig) -> Result<(), String> {
     validate_http_url_optional("wechat.default_pic_url", &cfg.wechat.default_pic_url)?;
     validate_http_url_optional("wechat.default_link_url", &cfg.wechat.default_link_url)?;
     validate_http_url_optional("custom_notify.url", &cfg.custom_notify.url)?;
+    validate_http_url_optional("moviepilot.host", &cfg.moviepilot.host)?;
+    if !(1..=15).contains(&cfg.moviepilot.timeout_seconds) {
+        return Err("moviepilot.timeout_seconds must be between 1 and 15".to_string());
+    }
 
     for (idx, srv) in cfg.emby_servers.iter().enumerate() {
         validate_http_url_optional(&format!("emby_servers[{}].host", idx), &srv.host)?;

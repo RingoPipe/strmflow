@@ -462,6 +462,9 @@ async fn test_gd_webhook_debouncer_drains_promptly_on_shutdown() {
             WORKFLOW_WEBHOOK_ASYNC_CONCURRENCY,
         )),
         blocking_fs_semaphore: Arc::new(tokio::sync::Semaphore::new(BLOCKING_FS_CONCURRENCY)),
+        archive_download_semaphore: Arc::new(tokio::sync::Semaphore::new(
+            ARCHIVE_DOWNLOAD_CONCURRENCY,
+        )),
         shutdown_rx,
     };
     let mut app = build_router(state);

@@ -2082,3 +2082,988 @@ async fn test_emby_delete_webhook_supports_secondary_server_trailing_slash_and_c
 
     state.coord.shutdown_log_writer().await;
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn test_emby_delete_webhook_guards_locks_subtitles_and_circuit_breaker() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let default_root = tmp.path().join("default_root");
+    let task_base = tmp.path().join("task_base");
+    let mapping_override = tmp.path().join("mapped_anime");
+    std::fs::create_dir_all(default_root.join("Movie")).unwrap();
+    std::fs::create_dir_all(&task_base).unwrap();
+    std::fs::create_dir_all(mapping_override.join("Show")).unwrap();
+
+    let default_strm = default_root.join("Movie").join("Film.strm");
+    let default_nfo = default_root.join("Movie").join("Film.nfo");
+    let default_srt = default_root.join("Movie").join("Film.zh.srt");
+    std::fs::write(&default_strm, "/mnt/Movie/Film.mkv").unwrap();
+    std::fs::write(&default_nfo, "<movie/>").unwrap();
+    std::fs::write(&default_srt, "1\n00:00:01,000 --> 00:00:02,000\nhi\n").unwrap();
+
+    let ep1_strm = mapping_override.join("Show").join("Ep01.strm");
+    let ep1_nfo = mapping_override.join("Show").join("Ep01.nfo");
+    let ep1_srt = mapping_override.join("Show").join("Ep01.zh.srt");
+    let ep2_strm = mapping_override.join("Show").join("Ep02.strm");
+    let ep3_strm = mapping_override.join("Show").join("Ep03.strm");
+    let ep4_strm = mapping_override.join("Show").join("Ep04.strm");
+    std::fs::write(&ep1_strm, "/mnt/Show/Ep01.mkv").unwrap();
+    std::fs::write(&ep1_nfo, "<episodedetails/>").unwrap();
+    std::fs::write(&ep1_srt, "1\n00:00:01,000 --> 00:00:02,000\nsub\n").unwrap();
+    std::fs::write(&ep2_strm, "/mnt/Show/Ep02.mkv").unwrap();
+    std::fs::write(&ep3_strm, "/mnt/Show/Ep03.mkv").unwrap();
+    std::fs::write(&ep4_strm, "/mnt/Show/Ep04.mkv").unwrap();
+
+    let mut cfg = AppConfig::default();
+    cfg.logging.log_save_enabled = false;
+    cfg.strm_defaults.default_strm_output_root = default_root.to_string_lossy().to_string();
+    cfg.emby_webhook.callback_secret = "guard-secret".into();
+    cfg.emby_webhook.sync_delete_enabled = true;
+    cfg.emby_servers.push(EmbyServerConfig {
+        id: "emby-guard".into(),
+        name: "GuardEmby".into(),
+        enabled: true,
+        host: "http://127.0.0.1:8096".into(),
+        public_host: String::new(),
+        api_key: String::new(),
+        time_delay: 1,
+        refresh_on_strm: true,
+        refresh_on_metadata: true,
+        refresh_on_wash: true,
+        sync_subtitles_via_strm_assistant: false,
+        path_mappings: vec![
+            PathRule {
+                from_prefix: default_root.to_string_lossy().to_string(),
+                to_prefix: "/emby_default".into(),
+            },
+            PathRule {
+                from_prefix: mapping_override.to_string_lossy().to_string(),
+                to_prefix: "/emby_mapped".into(),
+            },
+        ],
+    });
+
+    let mut state = build_test_api_state(tmp.path(), &cfg);
+    state.blocking_fs_semaphore = Arc::new(tokio::sync::Semaphore::new(1));
+    let mut task = sample_sync_task("t_emby_guard", &task_base.to_string_lossy());
+    task.folder_mappings = vec![TaskFolderMapping {
+        cloud_path: "/Drive/Anime".into(),
+        cloud_folder_id: "fid_anime".into(),
+        strm_sub_dir: mapping_override.to_string_lossy().to_string(),
+        local_mount_path: String::new(),
+    }];
+    task.enable_paired_orphan_gc = true;
+    task.protect_subtitles_on_delete = true;
+    task.clean_empty_folders = false;
+    task.circuit_breaker_enabled = true;
+    task.max_delete_count = 2;
+    task.max_delete_ratio = 0.9;
+    state.coord.db.upsert_task(&task).await.unwrap();
+
+    // Global default root match must protect subtitles by default.
+    let status_default = send_emby_webhook_request(
+        state.clone(),
+        "/api/webhook/emby?token=guard-secret",
+        json!({
+            "Event": "library.deleted",
+            "Item": { "Name": "Film", "Path": "/emby_default/Movie/Film.strm" }
+        }),
+    )
+    .await;
+    assert_eq!(status_default, StatusCode::OK);
+    assert!(!default_strm.exists());
+    assert!(!default_nfo.exists(), "paired .nfo should be GC'd");
+    assert!(
+        default_srt.exists(),
+        "global default root delete must protect subtitles by default"
+    );
+
+    // Hold strm_dir_locks on the mapped folder root and verify library.deleted waits.
+    let held_guard = state
+        .coord
+        .lock_for_strm_dirs_cancellable(std::slice::from_ref(&mapping_override), None)
+        .await
+        .unwrap();
+    let state_bg = state.clone();
+    let mut ep1_handle = tokio::spawn(async move {
+        send_emby_webhook_request(
+            state_bg,
+            "/api/webhook/emby?token=guard-secret",
+            json!({
+                "Event": "library.deleted",
+                "Item": { "Name": "Ep01", "Path": "/emby_mapped/Show/Ep01.strm" }
+            }),
+        )
+        .await
+    });
+    assert!(
+        tokio::time::timeout(Duration::from_millis(80), &mut ep1_handle)
+            .await
+            .is_err(),
+        "Emby delete webhook must wait while strm_dir_locks is held"
+    );
+    assert!(ep1_strm.exists());
+    // While waiting on strm_dir_locks, the webhook must NOT hold blocking_fs_semaphore.
+    let free_permit = state.blocking_fs_semaphore.try_acquire();
+    assert!(
+        free_permit.is_ok(),
+        "Emby delete webhook must release blocking_fs_semaphore before awaiting strm_dir_locks"
+    );
+    drop(free_permit);
+
+    drop(held_guard);
+    let status1 = tokio::time::timeout(Duration::from_secs(2), ep1_handle)
+        .await
+        .expect("Emby delete webhook must complete once strm_dir_locks is released")
+        .unwrap();
+    assert_eq!(status1, StatusCode::OK);
+    assert!(!ep1_strm.exists());
+    assert!(!ep1_nfo.exists());
+    assert!(
+        ep1_srt.exists(),
+        "matched task with protect_subtitles_on_delete=true must preserve paired subtitle"
+    );
+
+    // Second delete is still within max_delete_count = 2.
+    let status2 = send_emby_webhook_request(
+        state.clone(),
+        "/api/webhook/emby?token=guard-secret",
+        json!({
+            "Event": "library.deleted",
+            "Item": { "Name": "Ep02", "Path": "/emby_mapped/Show/Ep02.strm" }
+        }),
+    )
+    .await;
+    assert_eq!(status2, StatusCode::OK);
+    assert!(!ep2_strm.exists());
+
+    // Third delete in the sliding window exceeds max_delete_count = 2 and must trip breaker.
+    let status3 = send_emby_webhook_request(
+        state.clone(),
+        "/api/webhook/emby?token=guard-secret",
+        json!({
+            "Event": "library.deleted",
+            "Item": { "Name": "Ep03", "Path": "/emby_mapped/Show/Ep03.strm" }
+        }),
+    )
+    .await;
+    assert_eq!(status3, StatusCode::OK);
+    assert!(
+        ep3_strm.exists(),
+        "third Emby delete exceeding task max_delete_count must be halted by circuit breaker"
+    );
+
+    let pending_after_ep3 = state.coord.db.list_pending_approvals().await.unwrap();
+    assert_eq!(pending_after_ep3.len(), 1);
+    let emby_batch_id = pending_after_ep3[0].id.clone();
+
+    // Seed an unrelated sync DeleteCircuitBreaker batch for the same task; Emby coalescing must not overwrite it.
+    let sync_batch = PendingApprovalBatch {
+        id: "sync-batch-keep".into(),
+        kind: ApprovalBatchKind::DeleteCircuitBreaker,
+        task_id: task.id.clone(),
+        task_name: task.name.clone(),
+        created_at: chrono::Utc::now(),
+        reason: "全量同步触发防炸库熔断".into(),
+        breaker_meta: None,
+        delete_strm_paths: vec!["/other/sync_item.strm".into()],
+        delete_folder_paths: Vec::new(),
+        delete_meta_paths: Vec::new(),
+        oversized_meta_items: Vec::new(),
+    };
+    state
+        .coord
+        .db
+        .save_pending_approval(&sync_batch)
+        .await
+        .unwrap();
+
+    // Fourth delete and a duplicate third delete must coalesce into the existing open Emby batch.
+    for (name, path) in [
+        ("Ep04", "/emby_mapped/Show/Ep04.strm"),
+        ("Ep03", "/emby_mapped/Show/Ep03.strm"),
+    ] {
+        let status = send_emby_webhook_request(
+            state.clone(),
+            "/api/webhook/emby?token=guard-secret",
+            json!({
+                "Event": "library.deleted",
+                "Item": { "Name": name, "Path": path }
+            }),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+    }
+    assert!(
+        ep4_strm.exists(),
+        "fourth Emby delete while circuit breaker is tripped must also be halted"
+    );
+
+    let pending = state.coord.db.list_pending_approvals().await.unwrap();
+    assert_eq!(
+        pending.len(),
+        2,
+        "bulk Emby deletes must coalesce into one open Emby batch while keeping sync batch intact"
+    );
+    let emby_batch = pending
+        .iter()
+        .find(|b| b.id == emby_batch_id)
+        .expect("coalesced Emby batch must keep its original ID");
+    assert_eq!(emby_batch.task_id, task.id);
+    assert_eq!(
+        emby_batch.delete_strm_paths,
+        vec![
+            crate::path_utils::canonicalize_clean(&ep3_strm)
+                .unwrap()
+                .to_string_lossy()
+                .to_string(),
+            crate::path_utils::canonicalize_clean(&ep4_strm)
+                .unwrap()
+                .to_string_lossy()
+                .to_string(),
+        ]
+    );
+    assert!(
+        pending.iter().any(|b| b.id == "sync-batch-keep"),
+        "non-Emby circuit-breaker batch for the same task must remain separate"
+    );
+    let has_delete_guard_warn = state
+        .coord
+        .log_ring
+        .lock()
+        .iter()
+        .any(|l| l.level == "WARN" && l.scope == "DeleteGuard");
+    assert!(
+        has_delete_guard_warn,
+        "circuit breaker trip on Emby webhook must emit a DeleteGuard WARN log"
+    );
+
+    state.coord.shutdown_log_writer().await;
+}
+
+#[tokio::test]
+async fn test_emby_debounced_season_drop_defers_enrichment_and_runs_single_pass_on_flush() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let tmp = tempfile::TempDir::new().unwrap();
+    let emby_items_hits = Arc::new(AtomicUsize::new(0));
+    let emby_folders_hits = Arc::new(AtomicUsize::new(0));
+    let mp_hits = Arc::new(AtomicUsize::new(0));
+    let captured_custom = Arc::new(parking_lot::Mutex::new(Vec::<serde_json::Value>::new()));
+    let (delivered_tx, mut delivered_rx) = tokio::sync::watch::channel(false);
+
+    let items_srv = Arc::clone(&emby_items_hits);
+    let folders_srv = Arc::clone(&emby_folders_hits);
+    let mp_srv = Arc::clone(&mp_hits);
+    let custom_srv = Arc::clone(&captured_custom);
+    let done_tx = delivered_tx.clone();
+
+    let mock_router = axum::Router::new()
+        .route(
+            "/emby/Items",
+            axum::routing::get(move || {
+                let hits = Arc::clone(&items_srv);
+                async move {
+                    hits.fetch_add(1, Ordering::SeqCst);
+                    Json(json!({
+                        "Items": [
+                            {
+                                "Id": "series-season-drop",
+                                "Type": "Series",
+                                "Name": "Frieren",
+                                "Overview": "Enriched series overview",
+                                "CommunityRating": 9.2,
+                                "ProductionYear": 2023,
+                                "ProviderIds": { "Tmdb": "209867" }
+                            }
+                        ]
+                    }))
+                }
+            }),
+        )
+        .route(
+            "/emby/Library/SelectableMediaFolders",
+            axum::routing::get(move || {
+                let hits = Arc::clone(&folders_srv);
+                async move {
+                    hits.fetch_add(1, Ordering::SeqCst);
+                    Json(json!([
+                        {
+                            "Name": "AnimeLibrary",
+                            "SubFolders": [{ "Path": "/media/anime" }]
+                        }
+                    ]))
+                }
+            }),
+        )
+        .route(
+            "/api/v1/media/recognize",
+            axum::routing::get(move || {
+                let hits = Arc::clone(&mp_srv);
+                async move {
+                    hits.fetch_add(1, Ordering::SeqCst);
+                    Json(json!({
+                        "meta_info": { "resource_pix": "1080p" },
+                        "media_info": { "tmdb_id": 209867 }
+                    }))
+                }
+            }),
+        )
+        .route(
+            "/notify",
+            axum::routing::post(move |Json(body): Json<serde_json::Value>| {
+                let cap = Arc::clone(&custom_srv);
+                let tx = done_tx.clone();
+                async move {
+                    cap.lock().push(body);
+                    let _ = tx.send(true);
+                    StatusCode::OK
+                }
+            }),
+        );
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let mock_handle = tokio::spawn(async move {
+        let _ = axum::serve(listener, mock_router).await;
+    });
+
+    let mut cfg = AppConfig::default();
+    cfg.emby_webhook.callback_secret = "debounce-secret".into();
+    cfg.emby_webhook.push_library_new_to_notify = true;
+    cfg.telegram.enabled = true;
+    cfg.telegram.notify_emby_event = true;
+    cfg.telegram.emby_aggregate_window_secs = 1;
+    cfg.emby_servers.push(EmbyServerConfig {
+        id: "emby-debounce".into(),
+        name: "MockEmby".into(),
+        enabled: true,
+        host: format!("http://{}", addr),
+        public_host: String::new(),
+        api_key: "emby-key".into(),
+        time_delay: 1,
+        refresh_on_strm: true,
+        refresh_on_metadata: true,
+        refresh_on_wash: true,
+        sync_subtitles_via_strm_assistant: false,
+        path_mappings: vec![],
+    });
+    cfg.moviepilot.enabled = true;
+    cfg.moviepilot.host = format!("http://{}", addr);
+    cfg.moviepilot.enable_recognize_fallback = true;
+    cfg.custom_notify.enabled = true;
+    cfg.custom_notify.name = "MockNotify".into();
+    cfg.custom_notify.url = format!("http://{}/notify", addr);
+    cfg.custom_notify.method = "POST".into();
+    cfg.custom_notify.body_template = r#"{"title":"{{title}}","content":"{{content}}"}"#.into();
+
+    let state = build_test_api_state(tmp.path(), &cfg);
+
+    for (ep, path, provider_ids) in [
+        (1u32, "/media/anime/Frieren/Season 1/S01E01.strm", json!({})),
+        (
+            2u32,
+            "/media/anime/Frieren/Season 1/S01E02.strm",
+            json!({ "Imdb": "tt22248376" }),
+        ),
+        (3u32, "/media/anime/Frieren/Season 1/S01E03.strm", json!({})),
+    ] {
+        let status = send_emby_webhook_request(
+            state.clone(),
+            "/api/webhook/emby?token=debounce-secret",
+            json!({
+                "Event": "library.new",
+                "Item": {
+                    "Id": format!("ep-{}", ep),
+                    "SeriesId": "series-season-drop",
+                    "Type": "Episode",
+                    "Name": format!("Episode {}", ep),
+                    "SeriesName": "Frieren",
+                    "ParentIndexNumber": 1,
+                    "IndexNumber": ep,
+                    "Path": path,
+                    "ProviderIds": provider_ids
+                }
+            }),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+    }
+
+    assert_eq!(
+        emby_items_hits.load(Ordering::SeqCst),
+        0,
+        "debounced webhooks must return HTTP 200 without inline Emby item enrichment"
+    );
+    assert_eq!(
+        emby_folders_hits.load(Ordering::SeqCst),
+        0,
+        "debounced webhooks must return HTTP 200 without inline Emby library lookup"
+    );
+    assert_eq!(
+        mp_hits.load(Ordering::SeqCst),
+        0,
+        "debounced webhooks must return HTTP 200 without inline MoviePilot calls"
+    );
+
+    tokio::time::timeout(Duration::from_secs(5), delivered_rx.wait_for(|&done| done))
+        .await
+        .expect("debounced season batch should flush and deliver notification")
+        .unwrap();
+
+    assert_eq!(
+        emby_items_hits.load(Ordering::SeqCst),
+        1,
+        "flushed season batch must run Emby item enrichment once"
+    );
+    assert_eq!(
+        emby_folders_hits.load(Ordering::SeqCst),
+        1,
+        "flushed season batch must run Emby library lookup once"
+    );
+    assert!(
+        mp_hits.load(Ordering::SeqCst) <= 1,
+        "flushed season batch must run MoviePilot recognize at most once"
+    );
+
+    let payloads = captured_custom.lock().clone();
+    assert_eq!(payloads.len(), 1);
+    let content = payloads[0]["content"].as_str().unwrap_or_default();
+    assert!(
+        content.contains("S01 E01-E03"),
+        "expected merged episode range S01 E01-E03, got: {}",
+        content
+    );
+    assert!(
+        content.contains("9.2/10"),
+        "expected enriched rating, got: {}",
+        content
+    );
+    assert!(
+        content.contains("AnimeLibrary"),
+        "expected enriched library name, got: {}",
+        content
+    );
+    assert!(
+        content.contains("Enriched series overview"),
+        "expected enriched overview, got: {}",
+        content
+    );
+    assert!(
+        content.contains("tt22248376"),
+        "expected episode 2 fallback imdb_id to be preserved via merge_emby_cards, got: {}",
+        content
+    );
+
+    assert!(
+        state
+            .coord
+            .dispatcher
+            .shutdown_drain(Duration::from_secs(2))
+            .await
+    );
+    state.coord.shutdown_log_writer().await;
+    mock_handle.abort();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn test_emby_library_new_multi_server_routing_and_unknown_server_guard() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let tmp = tempfile::tempdir().expect("tempdir");
+
+    let primary_items_hits = Arc::new(AtomicUsize::new(0));
+    let primary_folders_hits = Arc::new(AtomicUsize::new(0));
+    let primary_ancestors_hits = Arc::new(AtomicUsize::new(0));
+    let primary_images_hits = Arc::new(AtomicUsize::new(0));
+
+    let p_items = Arc::clone(&primary_items_hits);
+    let p_folders = Arc::clone(&primary_folders_hits);
+    let p_ancestors = Arc::clone(&primary_ancestors_hits);
+    let p_images = Arc::clone(&primary_images_hits);
+
+    let primary_router = Router::new()
+        .route(
+            "/emby/Items",
+            axum::routing::get(move || {
+                let hits = Arc::clone(&p_items);
+                async move {
+                    hits.fetch_add(1, Ordering::SeqCst);
+                    Json(json!({
+                        "Items": [{
+                            "Id": "item-1",
+                            "Type": "Movie",
+                            "Name": "PrimaryWrongMovie",
+                            "Overview": "Primary overview should not be used",
+                            "CommunityRating": 5.0
+                        }]
+                    }))
+                }
+            }),
+        )
+        .route(
+            "/emby/Library/SelectableMediaFolders",
+            axum::routing::get(move || {
+                let hits = Arc::clone(&p_folders);
+                async move {
+                    hits.fetch_add(1, Ordering::SeqCst);
+                    Json(json!([{ "Name": "PrimaryLibrary", "SubFolders": [{ "Path": "/media/primary" }] }]))
+                }
+            }),
+        )
+        .route(
+            "/emby/Items/:id/Ancestors",
+            axum::routing::get(move || {
+                let hits = Arc::clone(&p_ancestors);
+                async move {
+                    hits.fetch_add(1, Ordering::SeqCst);
+                    Json(json!([{ "Type": "CollectionFolder", "Name": "PrimaryAncestorLib" }]))
+                }
+            }),
+        )
+        .route(
+            "/emby/Items/:id/Images/Backdrop/0",
+            axum::routing::get(move || {
+                let hits = Arc::clone(&p_images);
+                async move {
+                    hits.fetch_add(1, Ordering::SeqCst);
+                    (
+                        [(axum::http::header::CONTENT_TYPE, "image/jpeg")],
+                        b"PRIMARY_COVER".to_vec(),
+                    )
+                }
+            }),
+        );
+
+    let secondary_items_hits = Arc::new(AtomicUsize::new(0));
+    let secondary_folders_hits = Arc::new(AtomicUsize::new(0));
+    let secondary_ancestors_hits = Arc::new(AtomicUsize::new(0));
+    let secondary_images_hits = Arc::new(AtomicUsize::new(0));
+
+    let s_items = Arc::clone(&secondary_items_hits);
+    let s_folders = Arc::clone(&secondary_folders_hits);
+    let s_ancestors = Arc::clone(&secondary_ancestors_hits);
+    let s_images = Arc::clone(&secondary_images_hits);
+
+    let secondary_router = Router::new()
+        .route(
+            "/emby/Items",
+            axum::routing::get(move || {
+                let hits = Arc::clone(&s_items);
+                async move {
+                    hits.fetch_add(1, Ordering::SeqCst);
+                    Json(json!({
+                        "Items": [{
+                            "Id": "sec-movie-1",
+                            "Type": "Movie",
+                            "Name": "SecondaryFilm",
+                            "Overview": "Secondary enriched overview",
+                            "CommunityRating": 8.9,
+                            "ProductionYear": 2025
+                        }]
+                    }))
+                }
+            }),
+        )
+        .route(
+            "/emby/Library/SelectableMediaFolders",
+            axum::routing::get(move || {
+                let hits = Arc::clone(&s_folders);
+                async move {
+                    hits.fetch_add(1, Ordering::SeqCst);
+                    Json(json!([]))
+                }
+            }),
+        )
+        .route(
+            "/emby/Items/:id/Ancestors",
+            axum::routing::get(move || {
+                let hits = Arc::clone(&s_ancestors);
+                async move {
+                    hits.fetch_add(1, Ordering::SeqCst);
+                    Json(json!([{ "Type": "CollectionFolder", "Name": "SecondaryCinema" }]))
+                }
+            }),
+        )
+        .route(
+            "/emby/Items/:id/Images/Backdrop/0",
+            axum::routing::get(move || {
+                let hits = Arc::clone(&s_images);
+                async move {
+                    hits.fetch_add(1, Ordering::SeqCst);
+                    (
+                        [(axum::http::header::CONTENT_TYPE, "image/jpeg")],
+                        b"SECONDARY_COVER".to_vec(),
+                    )
+                }
+            }),
+        );
+
+    let captured_custom = Arc::new(parking_lot::Mutex::new(Vec::<serde_json::Value>::new()));
+    let custom_srv = Arc::clone(&captured_custom);
+    let notify_router = Router::new().route(
+        "/notify",
+        axum::routing::post(move |Json(body): Json<serde_json::Value>| {
+            let cap = Arc::clone(&custom_srv);
+            async move {
+                cap.lock().push(body);
+                StatusCode::OK
+            }
+        }),
+    );
+
+    let primary_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let primary_addr = primary_listener.local_addr().unwrap();
+    let primary_handle = tokio::spawn(async move {
+        let _ = axum::serve(primary_listener, primary_router).await;
+    });
+
+    let secondary_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let secondary_addr = secondary_listener.local_addr().unwrap();
+    let secondary_handle = tokio::spawn(async move {
+        let _ = axum::serve(secondary_listener, secondary_router).await;
+    });
+
+    let notify_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let notify_addr = notify_listener.local_addr().unwrap();
+    let notify_handle = tokio::spawn(async move {
+        let _ = axum::serve(notify_listener, notify_router).await;
+    });
+
+    let mut cfg = AppConfig::default();
+    cfg.logging.log_save_enabled = false;
+    cfg.emby_webhook.callback_secret = "multi-new-secret".into();
+    cfg.emby_webhook.push_library_new_to_notify = true;
+    cfg.telegram.emby_aggregate_window_secs = 0;
+    cfg.emby_servers = vec![
+        EmbyServerConfig {
+            id: "emby-1".into(),
+            name: "PrimaryEmby".into(),
+            enabled: true,
+            host: format!("http://{}", primary_addr),
+            public_host: "https://primary.emby.test".into(),
+            api_key: "primary-key".into(),
+            time_delay: 1,
+            refresh_on_strm: true,
+            refresh_on_metadata: true,
+            refresh_on_wash: true,
+            sync_subtitles_via_strm_assistant: false,
+            path_mappings: vec![PathRule {
+                from_prefix: "/strm/primary/".into(),
+                to_prefix: "/media/primary/".into(),
+            }],
+        },
+        EmbyServerConfig {
+            id: "emby-2".into(),
+            name: "SecondaryEmby".into(),
+            enabled: true,
+            host: format!("http://{}", secondary_addr),
+            public_host: "https://secondary.emby.test".into(),
+            api_key: "secondary-key".into(),
+            time_delay: 1,
+            refresh_on_strm: true,
+            refresh_on_metadata: true,
+            refresh_on_wash: true,
+            sync_subtitles_via_strm_assistant: false,
+            path_mappings: vec![PathRule {
+                from_prefix: "/strm/secondary/".into(),
+                to_prefix: "/media/secondary/".into(),
+            }],
+        },
+    ];
+    cfg.custom_notify.enabled = true;
+    cfg.custom_notify.name = "MultiNotify".into();
+    cfg.custom_notify.url = format!("http://{}/notify", notify_addr);
+    cfg.custom_notify.method = "POST".into();
+    cfg.custom_notify.body_template = r#"{"title":"{{title}}","content":"{{content}}"}"#.into();
+
+    let state = build_test_api_state(tmp.path(), &cfg);
+
+    // Explicit query server_id routes /emby/Items, library lookup, ancestors, cover proxy, and public_host to secondary.
+    let status_qid = send_emby_webhook_request(
+        state.clone(),
+        "/api/webhook/emby?token=multi-new-secret&server_id=emby-2",
+        json!({
+            "Event": "library.new",
+            "Item": {
+                "Id": "sec-movie-1",
+                "Type": "Movie",
+                "Name": "SecondaryFilm",
+                "Path": "/unmapped/SecondaryFilm.strm"
+            }
+        }),
+    )
+    .await;
+    assert_eq!(status_qid, StatusCode::OK);
+
+    // Payload Server.Name without server_id routes enrichment to secondary.
+    let status_name = send_emby_webhook_request(
+        state.clone(),
+        "/api/webhook/emby?token=multi-new-secret",
+        json!({
+            "Event": "library.new",
+            "Server": { "Id": "remote-emby-uuid", "Name": "SecondaryEmby" },
+            "Item": {
+                "Id": "sec-movie-2",
+                "Type": "Movie",
+                "Name": "SecondaryByName",
+                "Path": "/unmapped/SecondaryByName.strm"
+            }
+        }),
+    )
+    .await;
+    assert_eq!(status_name, StatusCode::OK);
+
+    // Longest-prefix path_mappings fallback without server_id or payload server metadata routes to secondary.
+    let status_path = send_emby_webhook_request(
+        state.clone(),
+        "/api/webhook/emby?token=multi-new-secret",
+        json!({
+            "Event": "library.new",
+            "Item": {
+                "Id": "sec-movie-3",
+                "Type": "Movie",
+                "Name": "SecondaryByPath",
+                "Path": "/media/secondary/Movies/SecondaryByPath.strm"
+            }
+        }),
+    )
+    .await;
+    assert_eq!(status_path, StatusCode::OK);
+
+    // Explicit unknown server_id must never query the primary Emby server or emit primary public_host.
+    let status_unknown = send_emby_webhook_request(
+        state.clone(),
+        "/api/webhook/emby?token=multi-new-secret&server_id=unknown-node",
+        json!({
+            "Event": "library.new",
+            "Item": {
+                "Id": "foreign-item-99",
+                "Type": "Movie",
+                "Name": "ForeignFilm",
+                "Path": "/media/primary/ForeignFilm.strm"
+            }
+        }),
+    )
+    .await;
+    assert_eq!(status_unknown, StatusCode::OK);
+
+    assert_eq!(
+        primary_items_hits.load(Ordering::SeqCst),
+        0,
+        "primary Emby /emby/Items must never be queried for secondary or unknown server_id requests"
+    );
+    assert_eq!(
+        primary_folders_hits.load(Ordering::SeqCst),
+        0,
+        "primary Emby library folders must never be queried"
+    );
+    assert_eq!(
+        primary_ancestors_hits.load(Ordering::SeqCst),
+        0,
+        "primary Emby ancestors must never be queried"
+    );
+    assert_eq!(
+        primary_images_hits.load(Ordering::SeqCst),
+        0,
+        "primary Emby cover images must never be queried"
+    );
+
+    assert_eq!(secondary_items_hits.load(Ordering::SeqCst), 3);
+    assert!(secondary_folders_hits.load(Ordering::SeqCst) >= 1);
+    assert_eq!(secondary_ancestors_hits.load(Ordering::SeqCst), 3);
+    assert_eq!(secondary_images_hits.load(Ordering::SeqCst), 3);
+
+    let payloads = captured_custom.lock().clone();
+    assert_eq!(payloads.len(), 4);
+    for (idx, payload) in payloads.iter().take(3).enumerate() {
+        let content = payload["content"].as_str().unwrap_or_default();
+        assert!(
+            content.contains("https://secondary.emby.test"),
+            "notification {} must contain secondary public_host, got: {}",
+            idx,
+            content
+        );
+        assert!(
+            content.contains("SecondaryCinema"),
+            "notification {} must contain secondary library name, got: {}",
+            idx,
+            content
+        );
+        assert!(
+            content.contains("Secondary enriched overview"),
+            "notification {} must contain secondary overview, got: {}",
+            idx,
+            content
+        );
+    }
+
+    let unknown_content = payloads[3]["content"].as_str().unwrap_or_default();
+    assert!(
+        !unknown_content.contains("https://primary.emby.test"),
+        "unknown server_id notification must not emit primary public_host, got: {}",
+        unknown_content
+    );
+    assert!(
+        !unknown_content.contains("Primary overview"),
+        "unknown server_id notification must not include primary metadata, got: {}",
+        unknown_content
+    );
+
+    state.coord.shutdown_log_writer().await;
+    primary_handle.abort();
+    secondary_handle.abort();
+    notify_handle.abort();
+}
+
+#[tokio::test]
+async fn test_emby_library_deleted_ignores_unknown_disabled_and_mismatched_explicit_server_id() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let strm_root_primary = tmp.path().join("strm_primary");
+    let strm_root_secondary = tmp.path().join("strm_secondary");
+    std::fs::create_dir_all(strm_root_primary.join("Anime")).unwrap();
+    std::fs::create_dir_all(strm_root_secondary.join("Movies")).unwrap();
+
+    let primary_mapped_strm = strm_root_primary.join("Anime").join("mapped.strm");
+    let primary_direct_strm = strm_root_primary.join("Anime").join("direct.strm");
+    std::fs::write(&primary_mapped_strm, "/mnt/primary/Anime/mapped.mkv").unwrap();
+    std::fs::write(&primary_direct_strm, "/mnt/primary/Anime/direct.mkv").unwrap();
+
+    let mut cfg = AppConfig::default();
+    cfg.emby_webhook.callback_secret = "delete-guard-secret".into();
+    cfg.emby_webhook.sync_delete_enabled = true;
+    cfg.emby_servers = vec![
+        EmbyServerConfig {
+            id: "emby-primary".into(),
+            name: "PrimaryEmby".into(),
+            enabled: true,
+            host: "http://127.0.0.1:8096".into(),
+            public_host: String::new(),
+            api_key: String::new(),
+            time_delay: 1,
+            refresh_on_strm: true,
+            refresh_on_metadata: true,
+            refresh_on_wash: true,
+            sync_subtitles_via_strm_assistant: false,
+            path_mappings: vec![PathRule {
+                from_prefix: format!("{}/", strm_root_primary.to_string_lossy()),
+                to_prefix: "/media/primary/".into(),
+            }],
+        },
+        EmbyServerConfig {
+            id: "emby-secondary".into(),
+            name: "SecondaryEmby".into(),
+            enabled: true,
+            host: "http://127.0.0.1:8097".into(),
+            public_host: String::new(),
+            api_key: String::new(),
+            time_delay: 1,
+            refresh_on_strm: true,
+            refresh_on_metadata: true,
+            refresh_on_wash: true,
+            sync_subtitles_via_strm_assistant: false,
+            path_mappings: vec![PathRule {
+                from_prefix: format!("{}/", strm_root_secondary.to_string_lossy()),
+                to_prefix: "/media/secondary/".into(),
+            }],
+        },
+        EmbyServerConfig {
+            id: "emby-disabled".into(),
+            name: "DisabledEmby".into(),
+            enabled: false,
+            host: "http://127.0.0.1:8098".into(),
+            public_host: String::new(),
+            api_key: String::new(),
+            time_delay: 1,
+            refresh_on_strm: true,
+            refresh_on_metadata: true,
+            refresh_on_wash: true,
+            sync_subtitles_via_strm_assistant: false,
+            path_mappings: vec![PathRule {
+                from_prefix: format!("{}/", strm_root_primary.to_string_lossy()),
+                to_prefix: "/media/primary/".into(),
+            }],
+        },
+    ];
+
+    let state = build_test_api_state(tmp.path(), &cfg);
+    let task_primary = sample_sync_task("t_pri_guard", &strm_root_primary.to_string_lossy());
+    let task_secondary = sample_sync_task("t_sec_guard", &strm_root_secondary.to_string_lossy());
+    state.coord.db.upsert_task(&task_primary).await.unwrap();
+    state.coord.db.upsert_task(&task_secondary).await.unwrap();
+
+    let direct_path_str = primary_direct_strm.to_string_lossy().replace('\\', "/");
+
+    for (server_id, item_path, label) in [
+        (
+            "unknown-node",
+            "/media/primary/Anime/mapped.strm",
+            "unknown server_id with mapped path",
+        ),
+        (
+            "unknown-node",
+            direct_path_str.as_str(),
+            "unknown server_id with direct STRM-root path",
+        ),
+        (
+            "emby-disabled",
+            "/media/primary/Anime/mapped.strm",
+            "disabled server_id with mapped path",
+        ),
+        (
+            "emby-disabled",
+            direct_path_str.as_str(),
+            "disabled server_id with direct STRM-root path",
+        ),
+        (
+            "emby-secondary",
+            "/media/primary/Anime/mapped.strm",
+            "explicit enabled secondary server_id with primary-only mapped path",
+        ),
+    ] {
+        let uri = format!(
+            "/api/webhook/emby?token=delete-guard-secret&server_id={}",
+            server_id
+        );
+        let status = send_emby_webhook_request(
+            state.clone(),
+            &uri,
+            json!({
+                "Event": "library.deleted",
+                "Item": { "Name": "GuardedItem", "Path": item_path }
+            }),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "failed case: {}", label);
+        assert!(
+            primary_mapped_strm.exists(),
+            "primary mapped .strm must not be deleted for {}",
+            label
+        );
+        assert!(
+            primary_direct_strm.exists(),
+            "primary direct .strm must not be deleted for {}",
+            label
+        );
+    }
+
+    let warn_logs: Vec<String> = state
+        .coord
+        .log_ring
+        .lock()
+        .iter()
+        .filter(|l| l.level == "WARN" && l.scope == "EmbyDeleteSync")
+        .map(|l| l.message.clone())
+        .collect();
+    assert!(
+        warn_logs.iter().any(|m| m.contains("unknown-node")),
+        "expected EmbyDeleteSync WARN log for unknown-node, got: {:?}",
+        warn_logs
+    );
+    assert!(
+        warn_logs.iter().any(|m| m.contains("emby-disabled")),
+        "expected EmbyDeleteSync WARN log for emby-disabled, got: {:?}",
+        warn_logs
+    );
+
+    state.coord.shutdown_log_writer().await;
+}

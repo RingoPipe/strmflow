@@ -18,8 +18,9 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 use strmflow::api::{
-    build_router_with_archive_token_config, ApiState, LoginRateLimiter, BLOCKING_FS_CONCURRENCY,
-    LOGIN_VERIFY_CONCURRENCY, SYNC_ALL_INCREMENTAL_CONCURRENCY, WORKFLOW_WEBHOOK_ASYNC_CONCURRENCY,
+    build_router_with_archive_token_config, ApiState, LoginRateLimiter,
+    ARCHIVE_DOWNLOAD_CONCURRENCY, BLOCKING_FS_CONCURRENCY, LOGIN_VERIFY_CONCURRENCY,
+    SYNC_ALL_INCREMENTAL_CONCURRENCY, WORKFLOW_WEBHOOK_ASYNC_CONCURRENCY,
 };
 use strmflow::models::{hash_password, CloudNode, FileManagerRoot};
 use tempfile::TempDir;
@@ -92,6 +93,9 @@ impl DownloadTestServer {
                 WORKFLOW_WEBHOOK_ASYNC_CONCURRENCY,
             )),
             blocking_fs_semaphore: Arc::new(tokio::sync::Semaphore::new(BLOCKING_FS_CONCURRENCY)),
+            archive_download_semaphore: Arc::new(tokio::sync::Semaphore::new(
+                ARCHIVE_DOWNLOAD_CONCURRENCY,
+            )),
             shutdown_rx,
         };
 

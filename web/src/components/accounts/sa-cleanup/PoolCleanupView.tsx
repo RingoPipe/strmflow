@@ -30,9 +30,8 @@ export function PoolCleanupView({ ctrl }: { ctrl: SaCleanupController }) {
     groupEmail,
     setGroupEmail,
     orgGroupAdminId,
-    setOrgGroupAdminId,
+    handleOrgGroupAdminChange,
     orgGroups,
-    setOrgGroups,
     loadingOrgGroups,
     deleteGcpSas,
     setDeleteGcpSas,
@@ -50,6 +49,7 @@ export function PoolCleanupView({ ctrl }: { ctrl: SaCleanupController }) {
     elapsedSec,
     isFreeGroupEmailInput,
     freeGroupManageUrl,
+    fieldErrors,
     handleLoadOrgGroups,
     handlePreview,
     handleConfirmPoolExecute,
@@ -74,7 +74,7 @@ export function PoolCleanupView({ ctrl }: { ctrl: SaCleanupController }) {
             },
             children: revokeDrive ? (
               <div className="space-y-2.5">
-                <FormRow label="共享盘管理员" required>
+                <FormRow label="共享盘管理员" required error={fieldErrors.driveAdminId}>
                   <FieldSelect
                     value={driveAdminId}
                     onChange={(e) => {
@@ -91,7 +91,7 @@ export function PoolCleanupView({ ctrl }: { ctrl: SaCleanupController }) {
                     ))}
                   </FieldSelect>
                 </FormRow>
-                <FormRow label="目标共享盘" group>
+                <FormRow label="目标共享盘" error={fieldErrors.selectedDriveIds} group>
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
                     {sharedDrives.map((d) => {
                       const checked = selectedDriveIds.includes(d.drive_id);
@@ -126,15 +126,15 @@ export function PoolCleanupView({ ctrl }: { ctrl: SaCleanupController }) {
             title: '群组清理（可选填关联群组邮箱）',
             children: (
               <div className="space-y-2.5">
-                <FormRow label="域名群组管理员" tip="清理域名群组时必填，免费群组可不选">
+                <FormRow
+                  label="域名群组管理员"
+                  error={fieldErrors.orgGroupAdminId}
+                  tip="清理域名群组时必填，免费群组可不选"
+                >
                   <div className="flex gap-2">
                     <FieldSelect
                       value={orgGroupAdminId}
-                      onChange={(e) => {
-                        setOrgGroupAdminId(e.target.value);
-                        setOrgGroups([]);
-                        setReport(null);
-                      }}
+                      onChange={(e) => handleOrgGroupAdminChange(e.target.value)}
                       className={selectCls}
                     >
                       <option value="">-- 可选：域名群组管理员账号 --</option>
@@ -162,6 +162,7 @@ export function PoolCleanupView({ ctrl }: { ctrl: SaCleanupController }) {
 
                 <FormRow
                   label="群组邮箱 (选填)"
+                  error={fieldErrors.groupEmail}
                   tip="将从共享盘移出该群组，域名群可删成员"
                   extra="收回共享盘权限时会一并移出该群组；自有域名群组可在下方勾选移出成员或删除群组。"
                 >
@@ -258,7 +259,7 @@ export function PoolCleanupView({ ctrl }: { ctrl: SaCleanupController }) {
                 <div className="text-[11px] text-ink-muted">
                   云端 SA 删除后本地私钥立即失效，建议同时勾选本地记录清理。
                 </div>
-                <FormRow label="GCP 建号账号" required>
+                <FormRow label="GCP 建号账号" required error={fieldErrors.gcpAccountId}>
                   <FieldSelect
                     value={gcpAccountId}
                     onChange={(e) => {
@@ -322,7 +323,7 @@ export function PoolCleanupView({ ctrl }: { ctrl: SaCleanupController }) {
           {busy === 'preview' ? `正在 Dry-Run 预览 (${elapsedSec}s)...` : '演练预览 (Dry-Run)'}
         </button>
         {report && !report.dry_run && report.errors.length === 0 ? (
-          <span className="inline-flex items-center gap-1.5 h-7 rounded-md border border-emerald-300 dark:border-emerald-700 bg-emerald-50 dark:bg-emerald-950/50 px-3 text-xs font-semibold text-emerald-700 dark:text-emerald-300">
+          <span className="inline-flex items-center gap-1.5 h-7 rounded-md border border-border-success bg-surface-success px-3 text-xs font-semibold text-ink-success">
             <CheckCircle2 className="h-3.5 w-3.5" />
             本次清理已执行完毕 ({report.total_executed}/{report.total_matched})
           </span>
@@ -373,8 +374,9 @@ export function PoolCleanupView({ ctrl }: { ctrl: SaCleanupController }) {
                 label={busy === 'execute' ? '号池全链路清理进度' : '号池清理演练扫描进度'}
                 value={Math.min(100, Math.round((activeJob.processed / activeJob.total) * 100))}
                 valueText={`已完成 ${activeJob.processed} / ${activeJob.total}`}
+                tone="good"
                 trackClassName="h-2 w-full overflow-hidden rounded-full bg-surface-subtle"
-                fillClassName="h-full rounded-full bg-emerald-500 transition-all duration-300"
+                fillClassName="h-full rounded-full bg-indicator-good transition-all duration-300"
               />
               <div className="flex justify-between font-mono text-[10px] text-ink-muted">
                 <span>
@@ -390,8 +392,9 @@ export function PoolCleanupView({ ctrl }: { ctrl: SaCleanupController }) {
               label={busy === 'execute' ? '号池全链路清理进度' : '号池清理演练扫描进度'}
               value={null}
               valueText={activeJob?.phase || (busy === 'execute' ? '正在执行清理' : '正在扫描')}
+              tone="good"
               trackClassName="h-1.5 w-full overflow-hidden rounded-full bg-surface-subtle"
-              indeterminateClassName="h-full w-1/3 rounded-full bg-emerald-500 animate-pulse"
+              indeterminateClassName="h-full w-1/3 rounded-full bg-indicator-good animate-pulse"
             />
           )}
         </div>

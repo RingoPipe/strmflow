@@ -1,7 +1,8 @@
-import { memo, useMemo, useState } from 'react';
-import type { PendingApprovalBatch } from '../../types';
+import { memo, useEffect, useMemo, useRef, useState } from 'react';
+import type { CircuitBreakerMeta, PendingApprovalBatch } from '../../types';
 import { tasksApi } from '../../api/tasks';
 import { getErrorMessage } from '../../utils/error';
+import { getActiveJobsSessionEpoch, trackStartedJob } from '../../stores/activeJobsStore';
 import { notify } from '../../stores/toastStore';
 import { Modal, btnDangerCls, btnPrimaryCls, btnSecondaryCls } from '../UiPrimitives';
 
@@ -10,6 +11,7 @@ interface DeleteApprovalsModalProps {
   approvals: PendingApprovalBatch[];
   onClose: () => void;
   onRefreshApprovals: () => Promise<void>;
+  onTriggerJobPoll?: () => void;
 }
 
 function formatByteSize(bytes: number): string {
@@ -25,16 +27,88 @@ function formatByteSize(bytes: number): string {
   return kb >= 1 ? `${kb.toFixed(0)} KB` : `${safe} B`;
 }
 
+function formatBreakerDisplay(meta: CircuitBreakerMeta): {
+  badge: string;
+  metrics: string[];
+} {
+  const effective = meta.current_net_deletes + meta.recent_net_deletes;
+  const hasWindow = meta.recent_net_deletes > 0 && meta.window_minutes > 0;
+  const badge =
+    meta.rule === 'wipeout'
+      ? '清空保护'
+      : meta.rule === 'ratio'
+        ? hasWindow
+          ? `${meta.window_minutes}m 比例超限`
+          : '比例超限'
+        : hasWindow
+          ? `${meta.window_minutes}m 窗口超限`
+          : '数量超限';
+
+  if (meta.rule === 'wipeout') {
+    const metrics = [
+      hasWindow
+        ? `${meta.window_minutes}m 累计 ${effective} / ${meta.total_existing_strms}`
+        : `拟清空 ${effective} / ${meta.total_existing_strms}`,
+    ];
+    if (hasWindow) {
+      metrics.push(`本次待删 ${meta.current_net_deletes}`, `前序已删 ${meta.recent_net_deletes}`);
+    }
+    return { badge, metrics };
+  }
+
+  if (meta.rule === 'ratio') {
+    const pct =
+      meta.total_existing_strms > 0
+        ? ((effective / meta.total_existing_strms) * 100).toFixed(1)
+        : '0.0';
+    const limitPct = Math.round(meta.threshold_ratio * 100);
+    const primary = hasWindow
+      ? `${meta.window_minutes}m 累计 ${effective} / ${meta.total_existing_strms} (${pct}% > ${limitPct}%)`
+      : `净删 ${effective} / ${meta.total_existing_strms} (${pct}% > ${limitPct}%)`;
+    const metrics = hasWindow
+      ? [primary, `本次待删 ${meta.current_net_deletes}`, `前序已删 ${meta.recent_net_deletes}`]
+      : [primary];
+    return { badge, metrics };
+  }
+
+  const primary = hasWindow
+    ? `${meta.window_minutes}m 累计 ${effective} / ${meta.threshold_count}`
+    : `净删 ${effective} / ${meta.threshold_count}`;
+  const metrics = hasWindow
+    ? [primary, `本次待删 ${meta.current_net_deletes}`, `前序已删 ${meta.recent_net_deletes}`]
+    : [primary];
+  return { badge, metrics };
+}
+
+function formatPendingPathsSummary(folderCount: number, fileCount: number): string {
+  if (folderCount > 0 && fileCount > 0) {
+    return `本次待删路径 (${folderCount} 目录 · ${fileCount} 文件)`;
+  }
+  if (folderCount > 0) {
+    return `本次待删路径 (${folderCount} 目录)`;
+  }
+  return `本次待删路径 (${fileCount})`;
+}
+
 export const DeleteApprovalsModal = memo(function DeleteApprovalsModal({
   open,
   approvals,
   onClose,
   onRefreshApprovals,
+  onTriggerJobPoll,
 }: DeleteApprovalsModalProps) {
   const [approvalBusyId, setApprovalBusyId] = useState('');
   const [selectedByBatch, setSelectedByBatch] = useState<Record<string, Record<string, boolean>>>(
     {}
   );
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   const hasOversized = useMemo(
     () => approvals.some((b) => b.kind === 'oversized_meta'),
@@ -162,28 +236,48 @@ export const DeleteApprovalsModal = memo(function DeleteApprovalsModal({
                         type="button"
                         disabled={Boolean(approvalBusyId) || selectedKeys.length === 0}
                         onClick={async () => {
+                          const sessionEpoch = getActiveJobsSessionEpoch();
                           setApprovalBusyId(b.id);
                           try {
-                            const rep = await tasksApi.approveBatch(b.id, selectedKeys);
+                            const rep = await tasksApi.startApproveBatch(b.id, selectedKeys);
+                            if (
+                              !mountedRef.current ||
+                              getActiveJobsSessionEpoch() !== sessionEpoch
+                            ) {
+                              return;
+                            }
+                            if (rep.started && rep.job_id) {
+                              trackStartedJob({
+                                id: rep.job_id,
+                                kind: 'approval_execute',
+                                targetName: b.task_name,
+                                actionLabel: '放行拉取超大元数据',
+                              });
+                            }
                             notify(
-                              'success',
-                              `已流式拉取 ${rep.meta_downloaded} 个超大元数据${
-                                (rep.meta_oversize_skipped ?? 0) > 0
-                                  ? `，其余 ${rep.meta_oversize_skipped} 个已忽略`
-                                  : ''
-                              }`
+                              'info',
+                              rep.message ||
+                                `已提交后台流式拉取 ${selectedKeys.length} 个超大元数据，可在顶部任务栏查看实时进度`
                             );
-                            await onRefreshApprovals();
+                            onTriggerJobPoll?.();
                           } catch (e: unknown) {
+                            if (
+                              !mountedRef.current ||
+                              getActiveJobsSessionEpoch() !== sessionEpoch
+                            ) {
+                              return;
+                            }
                             notify('error', getErrorMessage(e));
                           } finally {
-                            setApprovalBusyId('');
+                            if (mountedRef.current) {
+                              setApprovalBusyId('');
+                            }
                           }
                         }}
                         className={btnPrimaryCls}
                       >
                         {approvalBusyId === b.id
-                          ? '拉取中...'
+                          ? '提交中...'
                           : `拉取所选 (${selectedKeys.length})`}
                       </button>
                       <button
@@ -288,17 +382,21 @@ export const DeleteApprovalsModal = memo(function DeleteApprovalsModal({
               );
             }
 
+            const folderCount = b.delete_folder_paths.length;
+            const fileCount = b.delete_strm_paths.length + (b.delete_meta_paths?.length ?? 0);
             const allPaths = [
               ...b.delete_folder_paths.map((p) => `[目录] ${p}`),
               ...b.delete_strm_paths.map((p) => `[STRM] ${p}`),
+              ...(b.delete_meta_paths ?? []).map((p) => `[元数据] ${p}`),
             ];
+            const breakerDisplay = b.breaker_meta ? formatBreakerDisplay(b.breaker_meta) : null;
             return (
               <div
                 key={b.id}
                 className="rounded-lg border border-slate-200 dark:border-zinc-800 bg-surface-subtle/70 p-3 space-y-2"
               >
                 <div className="flex flex-wrap items-start justify-between gap-2">
-                  <div>
+                  <div className="min-w-0">
                     <div className="flex flex-wrap items-center gap-1.5">
                       {hasOversized && (
                         <span className="inline-flex items-center rounded border border-border-danger bg-surface-danger px-1.5 py-0.5 text-[10px] font-medium text-ink-danger">
@@ -308,10 +406,30 @@ export const DeleteApprovalsModal = memo(function DeleteApprovalsModal({
                       <span className="text-xs font-semibold text-slate-900 dark:text-zinc-100">
                         {b.task_name}
                       </span>
+                      {breakerDisplay && (
+                        <span className="inline-flex items-center rounded border border-border-warning bg-surface-warning px-1.5 py-0.5 text-[10px] font-medium text-ink-warning">
+                          {breakerDisplay.badge}
+                        </span>
+                      )}
                     </div>
-                    <div className="mt-0.5 text-xs text-amber-700 dark:text-amber-300">
-                      {b.reason}
-                    </div>
+                    {breakerDisplay ? (
+                      <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5 font-mono text-xs tabular-nums text-amber-700 dark:text-amber-300">
+                        {breakerDisplay.metrics.map((seg, idx) => (
+                          <span key={seg} className="inline-flex items-center gap-2">
+                            {idx > 0 && (
+                              <span aria-hidden="true" className="text-ink-subtle">
+                                ·
+                              </span>
+                            )}
+                            <span>{seg}</span>
+                          </span>
+                        ))}
+                      </div>
+                    ) : (
+                      <div className="mt-0.5 text-xs text-amber-700 dark:text-amber-300">
+                        {b.reason}
+                      </div>
+                    )}
                   </div>
                   <div className="flex items-center gap-1.5 shrink-0">
                     <button
@@ -321,7 +439,13 @@ export const DeleteApprovalsModal = memo(function DeleteApprovalsModal({
                         setApprovalBusyId(b.id);
                         try {
                           const rep = await tasksApi.approveBatch(b.id);
-                          notify('success', `已放行删除 ${rep.strm_deleted} 个 STRM`);
+                          const metaDeleted = rep.meta_deleted_or_gc ?? 0;
+                          notify(
+                            'success',
+                            metaDeleted > 0
+                              ? `已放行删除 ${rep.strm_deleted} 个 STRM、${metaDeleted} 个元数据`
+                              : `已放行删除 ${rep.strm_deleted} 个 STRM`
+                          );
                           await onRefreshApprovals();
                         } catch (e: unknown) {
                           notify('error', getErrorMessage(e));
@@ -357,7 +481,7 @@ export const DeleteApprovalsModal = memo(function DeleteApprovalsModal({
                 {allPaths.length > 0 && (
                   <details className="text-[11px] text-ink-muted">
                     <summary className="cursor-pointer hover:text-ink-primary">
-                      查看拟删除路径明细 ({allPaths.length} 项)
+                      {formatPendingPathsSummary(folderCount, fileCount)}
                     </summary>
                     <div className="mt-1.5 max-h-36 overflow-y-auto rounded border border-slate-200 dark:border-zinc-800 bg-white dark:bg-surface-canvas p-2 font-mono text-[11px] space-y-0.5">
                       {allPaths.slice(0, 100).map((p, idx) => (

@@ -52,6 +52,13 @@ export const tasksApi = {
         ? { body: JSON.stringify({ selected_keys: selectedKeys }) }
         : {}),
     }),
+  startApproveBatch: (id: string, selectedKeys?: string[]) =>
+    req<TaskRunStartResponse>(`/api/approvals/${id}/approve/start`, {
+      method: 'POST',
+      ...(selectedKeys !== undefined
+        ? { body: JSON.stringify({ selected_keys: selectedKeys }) }
+        : {}),
+    }),
   rejectBatch: (id: string, opts?: { mute?: boolean }) =>
     req(`/api/approvals/${id}${opts?.mute ? '?mute=true' : ''}`, { method: 'DELETE' }),
 };

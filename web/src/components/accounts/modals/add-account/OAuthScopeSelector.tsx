@@ -1,5 +1,11 @@
 import { useId } from 'react';
-import { FormRow, Switch, ToggleButton, ToggleButtonGroup } from '../../../UiPrimitives';
+import {
+  AlertBanner,
+  FormRow,
+  Switch,
+  ToggleButton,
+  ToggleButtonGroup,
+} from '../../../UiPrimitives';
 import { buildCustomOAuthScopes, type OAuthPermSelection } from '../../oauthScopeHelpers';
 import { DRIVE_SCOPE_OPTIONS } from './addAccountHelpers';
 
@@ -88,9 +94,9 @@ export function OAuthScopeSelector({ perms, onChange }: OAuthScopeSelectorProps)
         </div>
 
         {buildCustomOAuthScopes(perms).length === 0 && (
-          <div className="rounded-md bg-surface-danger px-2.5 py-1.5 text-[11px] text-ink-danger">
+          <AlertBanner variant="danger" compact>
             请至少选择一项授权权限后再点击生成授权链接。
-          </div>
+          </AlertBanner>
         )}
       </div>
     </FormRow>

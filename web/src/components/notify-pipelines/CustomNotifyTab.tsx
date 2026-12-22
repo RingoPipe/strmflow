@@ -14,13 +14,15 @@ import type { CustomNotifyConfig } from './types';
 
 export function CustomNotifyTab({
   value,
+  fieldErrors = {},
   onChange,
 }: {
   value: CustomNotifyConfig;
+  fieldErrors?: Partial<Record<'url', string>>;
   onChange: (next: CustomNotifyConfig) => void;
 }) {
   return (
-    <Panel>
+    <Panel title="自定义 HTTP 通知配置">
       <div className="max-w-2xl space-y-1">
         <FormRow label="启用">
           <div className="pt-1">
@@ -44,7 +46,7 @@ export function CustomNotifyTab({
             <option value="GET">GET</option>
           </FieldSelect>
         </FormRow>
-        <FormRow label="请求 URL" required>
+        <FormRow label="请求 URL" required error={fieldErrors.url}>
           <FieldInput
             value={value.url}
             onChange={(e) => onChange({ ...value, url: e.target.value })}

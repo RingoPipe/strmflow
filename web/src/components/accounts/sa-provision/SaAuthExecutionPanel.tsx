@@ -38,6 +38,7 @@ export function SaAuthExecutionPanel({ ctrl, notify }: SaAuthExecutionPanelProps
               ? ctrl.existingPoolId
               : ctrl.targetPoolId || undefined
           }
+          fieldErrors={ctrl.fieldErrors}
           notify={notify}
         />
 

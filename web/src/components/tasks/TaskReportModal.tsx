@@ -6,7 +6,14 @@ import type {
   SyncTask,
   SyncTriggerMode,
 } from '../../types';
-import { Modal, btnPrimaryCls, btnSecondaryCls, useConfirm } from '../UiPrimitives';
+import {
+  Modal,
+  PathDisplay,
+  ScrollableRegion,
+  btnPrimaryCls,
+  btnSecondaryCls,
+  useConfirm,
+} from '../UiPrimitives';
 
 export function TaskReportModal({
   open = true,
@@ -103,7 +110,7 @@ export function TaskReportModal({
                     onClose();
                     void onRunTask(taskForReport, 'full_tree', false, 'force_generate');
                   }}
-                  className="inline-flex items-center justify-center gap-1.5 min-h-[44px] min-w-[44px] lg:min-h-0 lg:min-w-0 lg:h-8 rounded-md border border-amber-300 dark:border-amber-700 bg-amber-50 dark:bg-amber-950/50 px-3 text-xs font-medium text-amber-800 dark:text-amber-200 hover:bg-amber-100 dark:hover:bg-amber-900/60 transition-colors"
+                  className="inline-flex items-center justify-center gap-1.5 min-h-[44px] min-w-[44px] lg:min-h-0 lg:min-w-0 lg:h-8 rounded-md border border-border-warning bg-surface-warning px-3 text-xs font-medium text-ink-warning hover:bg-surface-warning-hover transition-colors"
                 >
                   忽视警告，强制生成 ({dupSkippedCount})
                 </button>
@@ -139,7 +146,7 @@ export function TaskReportModal({
               key={idx}
               className={`rounded border p-2 ${
                 x.warn
-                  ? 'border-amber-300 dark:border-amber-700 bg-amber-50/70 dark:bg-amber-950/30'
+                  ? 'border-border-warning bg-surface-warning/70'
                   : 'border-slate-200 dark:border-zinc-800'
               }`}
             >
@@ -177,7 +184,10 @@ export function TaskReportModal({
               </span>
             </div>
 
-            <div className="max-h-56 overflow-y-auto divide-y divide-slate-100 dark:divide-zinc-800">
+            <ScrollableRegion
+              label="重名冲突明细"
+              className="max-h-56 overflow-y-auto divide-y divide-slate-100 dark:divide-zinc-800"
+            >
               {groupedConflicts.map((g) => (
                 <div key={g.key} className="px-3 py-2 space-y-1">
                   <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
@@ -187,12 +197,12 @@ export function TaskReportModal({
                           ? `同名文件夹 ×${g.duplicate_count}`
                           : `同名文件 ×${g.duplicate_count}`}
                       </span>
-                      <span
-                        className="font-mono text-[11px] font-medium text-slate-800 dark:text-zinc-200 truncate"
-                        title={g.conflict_target}
-                      >
-                        {g.conflict_target}
-                      </span>
+                      <div className="min-w-0 flex-1">
+                        <PathDisplay
+                          value={g.conflict_target}
+                          className="text-[11px] font-medium text-ink-primary"
+                        />
+                      </div>
                     </div>
                     <span className="text-[11px] text-ink-muted shrink-0">
                       影响 {g.items.length} 个 STRM
@@ -202,11 +212,14 @@ export function TaskReportModal({
                     {g.items.map((item, idx) => (
                       <div
                         key={`${item.rel_path}-${idx}`}
-                        className="flex items-center justify-between gap-2 text-[11px] font-mono text-slate-600 dark:text-zinc-300"
+                        className="flex items-center justify-between gap-2 text-[11px] font-mono text-ink-secondary"
                       >
-                        <span className="truncate" title={item.rel_path}>
-                          {item.rel_path}
-                        </span>
+                        <div className="min-w-0 flex-1">
+                          <PathDisplay
+                            value={item.rel_path}
+                            className="text-[11px] text-ink-secondary"
+                          />
+                        </div>
                         <span className="shrink-0 text-[10px] font-sans text-ink-muted">
                           {item.skipped ? '已跳过' : '已强制生成'}
                         </span>
@@ -215,7 +228,7 @@ export function TaskReportModal({
                   </div>
                 </div>
               ))}
-            </div>
+            </ScrollableRegion>
           </div>
         )}
 
@@ -233,28 +246,31 @@ export function TaskReportModal({
                 {oversizedItems.length} 项明细
               </span>
             </div>
-            <div className="max-h-48 overflow-y-auto divide-y divide-slate-100 dark:divide-zinc-800">
+            <ScrollableRegion
+              label="已跳过超大元数据明细"
+              className="max-h-48 overflow-y-auto divide-y divide-slate-100 dark:divide-zinc-800"
+            >
               {oversizedItems.map((item, idx) => (
                 <div
                   key={`${item.rel_path}-${idx}`}
                   className="flex items-center justify-between gap-2 px-3 py-1.5 text-[11px] font-mono"
                 >
-                  <span
-                    className="truncate text-slate-700 dark:text-zinc-200"
-                    title={item.rel_path}
-                  >
-                    {item.rel_path}
-                  </span>
+                  <div className="min-w-0 flex-1">
+                    <PathDisplay value={item.rel_path} className="text-[11px] text-ink-primary" />
+                  </div>
                   <span className="shrink-0 text-amber-700 dark:text-amber-300 tabular-nums">
                     {formatMetaSize(item.file_size)} / 上限 {item.limit_mb} MB
                   </span>
                 </div>
               ))}
-            </div>
+            </ScrollableRegion>
           </div>
         )}
 
-        <div className="max-h-56 overflow-y-auto rounded-lg border border-border-default bg-surface-terminal p-3 font-mono text-xs text-slate-700 dark:text-zinc-200 space-y-1">
+        <ScrollableRegion
+          label="任务变更样本"
+          className="max-h-56 overflow-y-auto rounded-lg border border-border-default bg-surface-terminal p-3 font-mono text-xs text-slate-700 dark:text-zinc-200 space-y-1"
+        >
           {report.sample_actions.length ? (
             report.sample_actions.map((s, i) => (
               <div
@@ -275,7 +291,7 @@ export function TaskReportModal({
           ) : (
             <div className="text-ink-muted">无变更</div>
           )}
-        </div>
+        </ScrollableRegion>
       </div>
     </Modal>
   );

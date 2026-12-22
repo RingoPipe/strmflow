@@ -4,7 +4,7 @@ use anyhow::Result;
 use rusqlite::{params, Connection, Transaction, TransactionBehavior};
 use std::collections::HashSet;
 
-pub(super) const SCHEMA_VERSION: i32 = 3;
+pub(super) const SCHEMA_VERSION: i32 = 4;
 
 pub(super) struct SchemaMigration {
     pub(super) version: i32,
@@ -52,8 +52,12 @@ const SCHEMA_MIGRATIONS: &[SchemaMigration] = &[
         apply: Database::apply_incremental_column_migrations,
     },
     SchemaMigration {
-        version: SCHEMA_VERSION,
+        version: 3,
         apply: Database::backfill_media_activity,
+    },
+    SchemaMigration {
+        version: SCHEMA_VERSION,
+        apply: Database::apply_task_delete_events_migration,
     },
 ];
 
@@ -312,11 +316,16 @@ impl Database {
             return Ok(());
         }
 
-        let rows: Vec<(String, String)> = {
+        let rows: Vec<(i64, String, String)> = {
             let mut stmt =
-                tx.prepare("SELECT created_at, json FROM sync_history ORDER BY id ASC")?;
-            let mapped =
-                stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?;
+                tx.prepare("SELECT id, created_at, json FROM sync_history ORDER BY id ASC")?;
+            let mapped = stmt.query_map([], |r| {
+                Ok((
+                    r.get::<_, i64>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, String>(2)?,
+                ))
+            })?;
             mapped.collect::<std::result::Result<Vec<_>, _>>()?
         };
 
@@ -333,8 +342,11 @@ impl Database {
         }
 
         let mut pending: Vec<BackfillRow> = Vec::new();
-        for (ts, js) in rows {
-            if let Ok(st) = serde_json::from_str::<SyncExecutionStats>(&js) {
+        for (id, ts, js) in rows {
+            let id_str = id.to_string();
+            if let Some(st) =
+                super::deserialize_json_row::<SyncExecutionStats>("sync_history", &id_str, &js)
+            {
                 if st.dry_run {
                     continue;
                 }
@@ -395,6 +407,20 @@ impl Database {
                 row.meta_gc_count
             ])?;
         }
+        Ok(())
+    }
+
+    fn apply_task_delete_events_migration(tx: &Transaction<'_>) -> Result<()> {
+        tx.execute_batch(
+            "CREATE TABLE IF NOT EXISTS task_delete_events (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                task_id TEXT NOT NULL,
+                net_deletes INTEGER NOT NULL,
+                recorded_at INTEGER NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_task_delete_events_task_recorded
+                ON task_delete_events(task_id, recorded_at);",
+        )?;
         Ok(())
     }
 

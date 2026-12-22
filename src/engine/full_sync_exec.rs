@@ -468,22 +468,34 @@ impl SyncCoordinator {
         let orphans = self
             .scan_orphan_files(&task, &rules, &task_ctrl, &mut state)
             .await?;
-        self.execute_or_guard_orphan_strms(
-            &task,
-            &run_ctx,
-            orphans.expected_strm_count,
-            orphans.stale_strms,
-            &mut state,
-        )
-        .await?;
+        let mut pending_approval = self
+            .execute_or_guard_orphan_strms(
+                &task,
+                &run_ctx,
+                orphans.expected_strm_count,
+                orphans.stale_strms,
+                &mut state,
+            )
+            .await?;
         self.reconcile_local_only_metadata(
             &task,
             &run_ctx,
             &snapshot,
             orphans.local_only_metas,
+            &mut pending_approval,
             &mut state,
         )
         .await?;
+        if let Some((batch, trigger_reason)) = pending_approval {
+            self.persist_full_sync_pending_approval(
+                &task,
+                &run_ctx,
+                batch,
+                trigger_reason,
+                &mut state,
+            )
+            .await?;
+        }
 
         // Release `strm_dir_locks` before uploading local-only metadata.
         drop(fs_guard.take());
@@ -876,7 +888,7 @@ impl SyncCoordinator {
             cur_scanned: state.scanned_entries_total,
             cur_last_report: state.last_progress_report,
             base_strm_created: state.stats.strm_created,
-            sample_room: 40usize.saturating_sub(state.stats.sample_actions.len()),
+            sample_room: super::MAX_SAMPLE_ACTIONS.saturating_sub(state.stats.sample_actions.len()),
         };
 
         let scan_res =
@@ -1015,7 +1027,12 @@ impl SyncCoordinator {
                             file_size: fsize,
                         });
                     }
-                    StrmWriteOutcome::Updated => local_strm_updated += 1,
+                    StrmWriteOutcome::Updated => {
+                        local_strm_updated += 1;
+                        if local_sample_actions.len() < ctx.sample_room {
+                            local_sample_actions.push(format!("[~STRM] {}", rel_path));
+                        }
+                    }
                     StrmWriteOutcome::Unchanged => {}
                 }
             } else if ctx.rules.meta_exts.contains(&ext) {
@@ -1113,6 +1130,18 @@ impl SyncCoordinator {
         ) {
             if let Some(max_bytes) = ctx.rules.max_meta_bytes {
                 if fsize > max_bytes {
+                    if !ctx.dry_run {
+                        crate::metrics::record_oversized_meta_skipped("full", "local_mount");
+                        tracing::warn!(
+                            task_id = %ctx.scoped_task.id,
+                            rel_path = %rel_path,
+                            file_size = fsize,
+                            limit_mb = ctx.scoped_task.max_meta_size_mb,
+                            mode = "full",
+                            source = "local_mount",
+                            "Skipped oversized metadata file"
+                        );
+                    }
                     *meta_oversize_skipped += 1;
                     if oversized_meta_items.len() < 200 {
                         oversized_meta_items.push(OversizedMetaSummary {
@@ -1256,7 +1285,7 @@ impl SyncCoordinator {
             dry_run: ctx.dry_run,
             duplicate_policy: ctx.duplicate_policy,
             base_strm_created: state.stats.strm_created,
-            sample_room: 40usize.saturating_sub(state.stats.sample_actions.len()),
+            sample_room: super::MAX_SAMPLE_ACTIONS.saturating_sub(state.stats.sample_actions.len()),
             conflict_room: 200usize.saturating_sub(state.stats.duplicate_conflicts.len()),
         };
         let exp_strms_bg = std::mem::take(&mut state.expected_strm_paths);
@@ -1416,7 +1445,12 @@ impl SyncCoordinator {
                             file_size: node.size,
                         });
                     }
-                    StrmWriteOutcome::Updated => out.strm_updated += 1,
+                    StrmWriteOutcome::Updated => {
+                        out.strm_updated += 1;
+                        if out.sample_actions.len() < ctx.sample_room {
+                            out.sample_actions.push(format!("[~STRM] {}", rel_path));
+                        }
+                    }
                     StrmWriteOutcome::Unchanged => {}
                 }
             } else if ctx.rules.meta_exts.contains(&ext) {
@@ -1510,6 +1544,27 @@ impl SyncCoordinator {
             AliveMetaDecision::DownloadFromCloud | AliveMetaDecision::OverwriteLocalFromCloud => {
                 if let Some(max_bytes) = ctx.rules.max_meta_bytes {
                     if node.size > max_bytes {
+                        let use_local_mount = ctx.scoped_task.meta_download_source
+                            == MetaDownloadSource::LocalMount
+                            && !ctx.scoped_task.local_mount_root.trim().is_empty();
+                        if !ctx.dry_run {
+                            let source = if use_local_mount {
+                                "local_mount"
+                            } else {
+                                "cloud"
+                            };
+                            crate::metrics::record_oversized_meta_skipped("full", source);
+                            tracing::warn!(
+                                task_id = %ctx.scoped_task.id,
+                                rel_path = %rel_path,
+                                file_id = %node.id,
+                                file_size = node.size,
+                                limit_mb = ctx.scoped_task.max_meta_size_mb,
+                                mode = "full",
+                                source = source,
+                                "Skipped oversized metadata file"
+                            );
+                        }
                         out.meta_oversize_skipped += 1;
                         if out.oversized_meta_items.len() < 200 {
                             out.oversized_meta_items.push(OversizedMetaSummary {
@@ -1529,9 +1584,6 @@ impl SyncCoordinator {
                             && ctx.scoped_task.oversized_meta_approval_enabled
                             && out.pending_oversized_meta.len() < 200
                         {
-                            let use_local_mount = ctx.scoped_task.meta_download_source
-                                == MetaDownloadSource::LocalMount
-                                && !ctx.scoped_task.local_mount_root.trim().is_empty();
                             out.pending_oversized_meta.push(PendingOversizedMetaItem {
                                 item_key: if !node.id.is_empty() {
                                     node.id.clone()
@@ -1640,7 +1692,7 @@ impl SyncCoordinator {
         let mut uploaded_nodes = Vec::with_capacity(up_outcome.uploaded_items.len());
         for (rel_s, up_node) in up_outcome.uploaded_items {
             stats.meta_uploaded += 1;
-            if cfg.record_sample_actions && stats.sample_actions.len() < 40 {
+            if cfg.record_sample_actions && stats.sample_actions.len() < super::MAX_SAMPLE_ACTIONS {
                 stats.sample_actions.push(format!("[上传元数据] {}", rel_s));
             }
             uploaded_nodes.push(up_node);
@@ -1802,20 +1854,22 @@ impl SyncCoordinator {
         expected_strm_count: usize,
         stale_strms: Vec<(PathBuf, PathBuf)>,
         state: &mut FullSyncRunState,
-    ) -> Result<()> {
+    ) -> Result<Option<(PendingApprovalBatch, crate::engine::CircuitBreakerReason)>> {
         let dry_run = ctx.dry_run;
-        let drive_lock_held = ctx.drive_lock_held;
-        let task_ctrl = ctx.task_ctrl;
-        let total_existing = expected_strm_count + stale_strms.len();
-        let cb_reason = if dry_run || state.was_cancelled {
+        let current_net_deletes = stale_strms.len().saturating_sub(state.stats.strm_created);
+        let cb_reason = if dry_run || state.was_cancelled || current_net_deletes == 0 {
             None
         } else {
-            Self::should_trigger_circuit_breaker(
+            let recent_net_deletes = self.recent_task_delete_count(&task.id).await?;
+            let total_existing =
+                (expected_strm_count + stale_strms.len()).saturating_add(recent_net_deletes);
+            Self::evaluate_circuit_breaker_with_window(
                 task.circuit_breaker_enabled,
                 task.max_delete_count,
                 task.max_delete_ratio,
-                stale_strms.len(),
-                state.stats.strm_created,
+                current_net_deletes,
+                recent_net_deletes,
+                super::INCREMENTAL_DELETE_WINDOW_MINS,
                 total_existing,
             )
         };
@@ -1828,40 +1882,29 @@ impl SyncCoordinator {
                 task_name: task.name.clone(),
                 created_at: Utc::now(),
                 reason: trigger.message,
+                breaker_meta: Some(trigger.meta),
                 delete_strm_paths: stale_strms
                     .iter()
                     .map(|(p, _)| p.to_string_lossy().to_string())
                     .collect(),
                 delete_folder_paths: Vec::new(),
+                delete_meta_paths: Vec::new(),
                 oversized_meta_items: Vec::new(),
             };
-            if !task.drive_id.is_empty() && !drive_lock_held {
-                let lock = self.lock_for_drive(&task.drive_id);
-                let _guard = lock_mutex_cancellable(&lock, Some(task_ctrl)).await?;
-                self.db.save_pending_approval(&batch).await?;
-            } else {
-                self.db.save_pending_approval(&batch).await?;
-            }
             state.stats.circuit_breaker_triggered = true;
-            crate::metrics::record_circuit_breaker_trigger("full_sync", trigger.reason.as_str());
-            state.stats.pending_approval_id = Some(batch.id);
-            self.emit_log("WARN", "DeleteGuard", &batch.reason);
-            state.extra_broadcasts.push(PendingBroadcast {
-                event_kind: "circuit_breaker".into(),
-                title: "StrmFlow 全量同步删除阈值告警".into(),
-                body: batch.reason.clone(),
-            });
-            return Ok(());
+            state.stats.pending_approval_id = Some(batch.id.clone());
+            return Ok(Some((batch, trigger.reason)));
         }
 
         if stale_strms.is_empty() {
-            return Ok(());
+            return Ok(None);
         }
 
         let enable_gc = task.enable_paired_orphan_gc;
         let protect_subs = task.protect_subtitles_on_delete;
         let clean_empty = task.clean_empty_folders;
-        let sample_room = 40usize.saturating_sub(state.stats.sample_actions.len());
+        let sample_room =
+            super::MAX_SAMPLE_ACTIONS.saturating_sub(state.stats.sample_actions.len());
         let (deleted_cnt, gc_cnt, sample_actions, del_events) =
             tokio::task::spawn_blocking(move || {
                 let mut del_cnt = 0usize;
@@ -1912,6 +1955,37 @@ impl SyncCoordinator {
         state.stats.meta_deleted_or_gc += gc_cnt;
         state.stats.sample_actions.extend(sample_actions);
         state.downstream_events.extend(del_events);
+        if !dry_run {
+            let actual_net_deletes = deleted_cnt.saturating_sub(state.stats.strm_created);
+            self.record_task_deletes(&task.id, actual_net_deletes)
+                .await?;
+        }
+        Ok(None)
+    }
+
+    async fn persist_full_sync_pending_approval(
+        &self,
+        task: &SyncTask,
+        ctx: &FullSyncRunCtx<'_>,
+        batch: PendingApprovalBatch,
+        trigger_reason: crate::engine::CircuitBreakerReason,
+        state: &mut FullSyncRunState,
+    ) -> Result<()> {
+        if !task.drive_id.is_empty() && !ctx.drive_lock_held {
+            let lock = self.lock_for_drive(&task.drive_id);
+            let _guard = lock_mutex_cancellable(&lock, Some(ctx.task_ctrl)).await?;
+            self.db.save_pending_approval(&batch).await?;
+        } else {
+            self.db.save_pending_approval(&batch).await?;
+        }
+        crate::metrics::record_circuit_breaker_trigger("full_sync", trigger_reason.as_str());
+        state.stats.pending_approval_id = Some(batch.id);
+        self.emit_log("WARN", "DeleteGuard", &batch.reason);
+        state.extra_broadcasts.push(PendingBroadcast {
+            event_kind: "circuit_breaker".into(),
+            title: "StrmFlow 全量同步删除阈值告警".into(),
+            body: batch.reason.clone(),
+        });
         Ok(())
     }
 
@@ -1941,6 +2015,7 @@ impl SyncCoordinator {
         ctx: &FullSyncRunCtx<'_>,
         snapshot: &FullSyncSnapshot,
         local_only_metas: Vec<LocalOnlyMetaItem>,
+        pending_approval: &mut Option<(PendingApprovalBatch, crate::engine::CircuitBreakerReason)>,
         state: &mut FullSyncRunState,
     ) -> Result<()> {
         let mut pending_local_uploads: Vec<MetaUploadItem> = Vec::new();
@@ -2029,7 +2104,7 @@ impl SyncCoordinator {
                     };
                     if ctx.dry_run {
                         state.stats.meta_uploaded += 1;
-                        if state.stats.sample_actions.len() < 40 {
+                        if state.stats.sample_actions.len() < super::MAX_SAMPLE_ACTIONS {
                             state
                                 .stats
                                 .sample_actions
@@ -2055,26 +2130,37 @@ impl SyncCoordinator {
         }
 
         if !local_metas_to_delete.is_empty() {
-            let sample_room = 40usize.saturating_sub(state.stats.sample_actions.len());
-            let dry_run = ctx.dry_run;
-            let (deleted_cnt, samples) = tokio::task::spawn_blocking(move || {
-                let mut cnt = 0usize;
-                let mut samples = Vec::new();
-                for (lp, rel_s) in local_metas_to_delete {
-                    if !dry_run {
-                        let _ = std::fs::remove_file(&lp);
-                    }
-                    cnt += 1;
-                    if samples.len() < sample_room {
-                        samples.push(format!("[-多余元数据] {}", rel_s));
-                    }
+            if state.stats.circuit_breaker_triggered {
+                if let Some((ref mut batch, _)) = pending_approval {
+                    batch.delete_meta_paths.extend(
+                        local_metas_to_delete
+                            .into_iter()
+                            .map(|(lp, _)| lp.to_string_lossy().to_string()),
+                    );
                 }
-                (cnt, samples)
-            })
-            .await
-            .map_err(|e| anyhow!("清理多余元数据任务异常: {}", e))?;
-            state.stats.meta_deleted_or_gc += deleted_cnt;
-            state.stats.sample_actions.extend(samples);
+            } else {
+                let sample_room =
+                    super::MAX_SAMPLE_ACTIONS.saturating_sub(state.stats.sample_actions.len());
+                let dry_run = ctx.dry_run;
+                let (deleted_cnt, samples) = tokio::task::spawn_blocking(move || {
+                    let mut cnt = 0usize;
+                    let mut samples = Vec::new();
+                    for (lp, rel_s) in local_metas_to_delete {
+                        if !dry_run {
+                            let _ = std::fs::remove_file(&lp);
+                        }
+                        cnt += 1;
+                        if samples.len() < sample_room {
+                            samples.push(format!("[-多余元数据] {}", rel_s));
+                        }
+                    }
+                    (cnt, samples)
+                })
+                .await
+                .map_err(|e| anyhow!("清理多余元数据任务异常: {}", e))?;
+                state.stats.meta_deleted_or_gc += deleted_cnt;
+                state.stats.sample_actions.extend(samples);
+            }
         }
 
         if !state.was_cancelled && !pending_local_uploads.is_empty() {
@@ -2110,6 +2196,13 @@ impl SyncCoordinator {
         let stats = state.stats;
         if !ctx.dry_run && stats.meta_oversize_skipped > 0 && !task.oversized_meta_approval_enabled
         {
+            crate::metrics::record_oversized_meta_action("silent_ignored");
+            tracing::info!(
+                task_id = %task.id,
+                skipped = stats.meta_oversize_skipped,
+                limit_mb = task.max_meta_size_mb,
+                "Silently ignored oversized metadata files because approval reminders are disabled"
+            );
             self.emit_log(
                 "INFO",
                 "OversizedMetaGuard",
@@ -2602,5 +2695,146 @@ mod tests {
         assert!(db.list_pending_approvals().await.unwrap().is_empty());
         let updated_task = db.get_task(&task.id).await.unwrap().unwrap();
         assert!(!updated_task.oversized_meta_approval_enabled);
+    }
+
+    #[tokio::test]
+    async fn test_reject_pending_batch_returns_conflict_while_claimed() {
+        let tmp = tempfile::tempdir().unwrap();
+        let data_dir = tmp.path().join("data");
+        let strm_root = tmp.path().join("strm");
+        std::fs::create_dir_all(&data_dir).unwrap();
+        std::fs::create_dir_all(&strm_root).unwrap();
+
+        let db = Database::open(&data_dir.join("test.db")).unwrap();
+        let gdrive = GoogleDriveHub::new("", 4.0).unwrap();
+        let dispatcher = IntegrationDispatcher::new().unwrap();
+        let coord = SyncCoordinator::new(db.clone(), gdrive, dispatcher)
+            .with_allowed_local_roots(vec![strm_root.clone()]);
+
+        let mut task = make_orphan_test_task(&strm_root);
+        task.id = "task-oversize-conflict".into();
+        task.name = "Oversized Conflict Test".into();
+        task.oversized_meta_approval_enabled = true;
+        db.upsert_task(&task).await.unwrap();
+
+        let oversized_batch = PendingApprovalBatch {
+            id: "batch-oversized-conflict".into(),
+            kind: ApprovalBatchKind::OversizedMeta,
+            task_id: task.id.clone(),
+            task_name: task.name.clone(),
+            created_at: Utc::now(),
+            reason: "oversized meta awaiting approval".into(),
+            breaker_meta: None,
+            delete_strm_paths: Vec::new(),
+            delete_folder_paths: Vec::new(),
+            delete_meta_paths: Vec::new(),
+            oversized_meta_items: vec![PendingOversizedMetaItem {
+                item_key: "big.nfo".into(),
+                drive_id: task.drive_id.clone(),
+                file_id: "file-big-1".into(),
+                rel_path: "big.nfo".into(),
+                full_cloud_path: "/big.nfo".into(),
+                dst_path: strm_root.join("big.nfo").to_string_lossy().to_string(),
+                local_mount_root: String::new(),
+                use_local_mount: false,
+                file_size: 2 * 1024 * 1024,
+                limit_mb: 1,
+            }],
+        };
+        db.save_pending_approval(&oversized_batch).await.unwrap();
+
+        let delete_batch = PendingApprovalBatch {
+            id: "batch-delete-conflict".into(),
+            kind: ApprovalBatchKind::DeleteCircuitBreaker,
+            task_id: task.id.clone(),
+            task_name: task.name.clone(),
+            created_at: Utc::now(),
+            reason: "delete circuit breaker awaiting approval".into(),
+            breaker_meta: None,
+            delete_strm_paths: vec![strm_root.join("movie.strm").to_string_lossy().to_string()],
+            delete_folder_paths: Vec::new(),
+            delete_meta_paths: Vec::new(),
+            oversized_meta_items: Vec::new(),
+        };
+        db.save_pending_approval(&delete_batch).await.unwrap();
+
+        let oversized_guard = coord
+            .try_claim_pending_approval(&oversized_batch.id)
+            .expect("claim guard for oversized batch");
+        let delete_guard = coord
+            .try_claim_pending_approval(&delete_batch.id)
+            .expect("claim guard for delete batch");
+
+        let oversized_err = coord
+            .reject_pending_batch(&oversized_batch.id, true)
+            .await
+            .expect_err("rejecting claimed oversized batch must fail");
+        assert_eq!(
+            oversized_err.downcast_ref::<crate::engine::ApprovalBatchInFlightError>(),
+            Some(&crate::engine::ApprovalBatchInFlightError::new(
+                &oversized_batch.id
+            ))
+        );
+
+        let delete_err = coord
+            .reject_pending_batch(&delete_batch.id, false)
+            .await
+            .expect_err("rejecting claimed delete batch must fail");
+        assert_eq!(
+            delete_err.downcast_ref::<crate::engine::ApprovalBatchInFlightError>(),
+            Some(&crate::engine::ApprovalBatchInFlightError::new(
+                &delete_batch.id
+            ))
+        );
+
+        assert!(db
+            .get_pending_approval(&oversized_batch.id)
+            .await
+            .unwrap()
+            .is_some());
+        assert!(db
+            .get_pending_approval(&delete_batch.id)
+            .await
+            .unwrap()
+            .is_some());
+        assert!(db
+            .list_ignored_oversized_meta(&task.id)
+            .await
+            .unwrap()
+            .is_empty());
+        assert!(
+            db.get_task(&task.id)
+                .await
+                .unwrap()
+                .unwrap()
+                .oversized_meta_approval_enabled
+        );
+
+        drop(oversized_guard);
+        drop(delete_guard);
+
+        coord
+            .reject_pending_batch(&oversized_batch.id, true)
+            .await
+            .unwrap();
+        coord
+            .reject_pending_batch(&delete_batch.id, false)
+            .await
+            .unwrap();
+        assert!(db.list_pending_approvals().await.unwrap().is_empty());
+        assert_eq!(
+            db.list_ignored_oversized_meta(&task.id)
+                .await
+                .unwrap()
+                .get("big.nfo"),
+            Some(&(2 * 1024 * 1024))
+        );
+        assert!(
+            !db.get_task(&task.id)
+                .await
+                .unwrap()
+                .unwrap()
+                .oversized_meta_approval_enabled
+        );
     }
 }

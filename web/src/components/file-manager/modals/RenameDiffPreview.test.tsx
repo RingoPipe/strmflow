@@ -4,6 +4,69 @@ import axe from 'axe-core';
 import { describe, expect, it } from 'vitest';
 import type { FmBatchRenamePreviewRow } from '../../../types';
 import { RenameDiffPreview } from './RenameDiffPreview';
+import { computeEdgeDiff } from './renameTemplateHelpers';
+
+describe('computeEdgeDiff', () => {
+  it('keeps shared file extensions intact when appending dotted tags before the extension', () => {
+    expect(
+      computeEdgeDiff(
+        '世界尽头的圣骑士 S01E01 1080p.mkv',
+        '世界尽头的圣骑士 S01E01 1080p.x265.7³ACG.mkv'
+      )
+    ).toEqual({
+      prefix: '世界尽头的圣骑士 S01E01 1080p',
+      oldMid: '',
+      newMid: '.x265.7³ACG',
+      suffix: '.mkv',
+    });
+  });
+
+  it('aligns pure mid-stem insertions and deletions to leading delimiters', () => {
+    expect(computeEdgeDiff('Show S01E01.1080p.mkv', 'Show S01E01.x265.1080p.mkv')).toEqual({
+      prefix: 'Show S01E01',
+      oldMid: '',
+      newMid: '.x265',
+      suffix: '.1080p.mkv',
+    });
+
+    expect(computeEdgeDiff('Show S01E01.x265.1080p.mkv', 'Show S01E01.1080p.mkv')).toEqual({
+      prefix: 'Show S01E01',
+      oldMid: '.x265',
+      newMid: '',
+      suffix: '.1080p.mkv',
+    });
+
+    expect(computeEdgeDiff('Show [1080p].mkv', 'Show [x265][1080p].mkv')).toEqual({
+      prefix: 'Show ',
+      oldMid: '',
+      newMid: '[x265]',
+      suffix: '[1080p].mkv',
+    });
+
+    expect(computeEdgeDiff('Show - 1080p.mkv', 'Show - S01E01 - 1080p.mkv')).toEqual({
+      prefix: 'Show',
+      oldMid: '',
+      newMid: ' - S01E01',
+      suffix: ' - 1080p.mkv',
+    });
+  });
+
+  it('diffs extension changes and dotfiles without misclassifying them as shared extensions', () => {
+    expect(computeEdgeDiff('Movie.mkv', 'Movie.mp4')).toEqual({
+      prefix: 'Movie.m',
+      oldMid: 'kv',
+      newMid: 'p4',
+      suffix: '',
+    });
+
+    expect(computeEdgeDiff('.env', '.env.local')).toEqual({
+      prefix: '.env',
+      oldMid: '',
+      newMid: '.local',
+      suffix: '',
+    });
+  });
+});
 
 describe('RenameDiffPreview', () => {
   it('renders empty state when there are no preview rows', () => {
@@ -106,5 +169,22 @@ describe('RenameDiffPreview', () => {
     expect(screen.getAllByText('a.mkv').length).toBeGreaterThan(0);
     expect(screen.getAllByText('b.mkv').length).toBeGreaterThan(0);
     expect(screen.queryByRole('checkbox', { name: /仅看变更/ })).not.toBeInTheDocument();
+  });
+
+  it('highlights the leading dot of an inserted suffix tag instead of the extension dot', () => {
+    const rows: FmBatchRenamePreviewRow[] = [
+      {
+        id: '1',
+        old_name: '世界尽头的圣骑士 S01E01 1080p.mkv',
+        new_name: '世界尽头的圣骑士 S01E01 1080p.x265.7³ACG.mkv',
+        changed: true,
+        conflict: null,
+      },
+    ];
+
+    render(<RenameDiffPreview rows={rows} loading={false} />);
+    const insertedSpan = screen.getByText('.x265.7³ACG');
+    expect(insertedSpan.className).toContain('bg-emerald-500/15');
+    expect(screen.getAllByText('.mkv')).toHaveLength(2);
   });
 });

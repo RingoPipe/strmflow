@@ -1,3 +1,4 @@
+use super::emby::{apply_specs_to_card, specs_from_card, SpecsConsensus};
 use super::notifications::{
     broadcast_emby_media_notification, broadcast_notification, broadcast_sync_notification,
     EmbyMediaNotifyCard,
@@ -7,13 +8,35 @@ use crate::models::{AppConfig, DownstreamChangeEvent, SyncExecutionStats};
 use parking_lot::{Mutex, RwLock};
 use reqwest::Client;
 use std::collections::{BTreeSet, HashMap};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::sync::{mpsc, watch};
 
 const NOTIFY_QUEUE_CAPACITY: usize = 512;
 const AGGREGATOR_MAX_WAIT: Duration = Duration::from_secs(45);
+const MAX_CONCURRENT_EMBY_BATCH_ENRICHMENTS: usize = 4;
+
+pub struct DeferredEmbyBatchInput {
+    pub cfg: AppConfig,
+    pub proxy_client: Client,
+    pub card: EmbyMediaNotifyCard,
+    pub payload: serde_json::Value,
+    pub uploaded_image: Option<(Vec<u8>, &'static str)>,
+    pub db: Option<crate::db::Database>,
+    pub blocking_fs_semaphore: Option<Arc<tokio::sync::Semaphore>>,
+    pub local_cover_timeout: Option<Duration>,
+    pub server_id_hint: Option<String>,
+}
+
+struct DeferredEmbyEnrichment {
+    payload: serde_json::Value,
+    uploaded_image: Option<(Vec<u8>, &'static str)>,
+    db: Option<crate::db::Database>,
+    blocking_fs_semaphore: Option<Arc<tokio::sync::Semaphore>>,
+    local_cover_timeout: Option<Duration>,
+    server_id_hint: Option<String>,
+}
 
 pub(crate) enum QueuedNotifyJob {
     Generic {
@@ -40,6 +63,7 @@ pub(crate) enum QueuedNotifyJob {
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 struct EmbyAggregateKey {
+    server_key: String,
     series_key: String,
     season_number: u32,
 }
@@ -48,10 +72,12 @@ struct PendingEmbyBatch {
     cfg: AppConfig,
     proxy_client: Client,
     card: EmbyMediaNotifyCard,
+    specs_consensus: SpecsConsensus,
     episodes: BTreeSet<u32>,
     first_seen: Instant,
     deadline: Instant,
     generation: u64,
+    enrichment: Option<DeferredEmbyEnrichment>,
 }
 
 struct NotifyWorkerState {
@@ -64,8 +90,10 @@ pub(crate) struct NotifyRuntime {
     worker: Mutex<NotifyWorkerState>,
     queue_depth: Arc<AtomicUsize>,
     queue_capacity: usize,
+    next_batch_seq: AtomicU64,
     emby_batches: Arc<Mutex<HashMap<EmbyAggregateKey, PendingEmbyBatch>>>,
     debounce_tasks: Mutex<tokio::task::JoinSet<()>>,
+    enrichment_semaphore: Arc<tokio::sync::Semaphore>,
     flush_tx: watch::Sender<bool>,
     shutdown_rx: RwLock<watch::Receiver<bool>>,
     _default_shutdown_tx: Mutex<Option<watch::Sender<bool>>>,
@@ -102,8 +130,12 @@ impl NotifyRuntime {
             }),
             queue_depth: Arc::new(AtomicUsize::new(0)),
             queue_capacity,
+            next_batch_seq: AtomicU64::new(1),
             emby_batches: Arc::new(Mutex::new(HashMap::new())),
             debounce_tasks: Mutex::new(tokio::task::JoinSet::new()),
+            enrichment_semaphore: Arc::new(tokio::sync::Semaphore::new(
+                MAX_CONCURRENT_EMBY_BATCH_ENRICHMENTS,
+            )),
             flush_tx,
             shutdown_rx: RwLock::new(shutdown_rx),
             _default_shutdown_tx: Mutex::new(Some(default_shutdown_tx)),
@@ -133,9 +165,21 @@ impl NotifyRuntime {
             map.drain().collect()
         };
         for (key, mut batch) in pending_batches {
+            if batch.card.poster_bytes.is_none() {
+                if let Some((bytes, ctype)) = batch.enrichment.and_then(|e| e.uploaded_image) {
+                    if !bytes.is_empty() {
+                        batch.card.poster_bytes = Some(bytes);
+                        batch.card.poster_content_type = Some(ctype);
+                    }
+                }
+            }
             if !batch.episodes.is_empty() {
                 batch.card.episode_label = format_episode_set(key.season_number, &batch.episodes);
                 batch.card.episode_numbers = batch.episodes.into_iter().collect();
+            }
+            apply_specs_to_card(&mut batch.card, batch.specs_consensus.resolved_specs());
+            if batch.specs_consensus.has_any_conflict() {
+                batch.card.suppress_path_spec_fallback = true;
             }
             enqueue_notify_job(
                 dispatcher,
@@ -156,7 +200,7 @@ impl NotifyRuntime {
         let deadline = tokio::time::Instant::now() + timeout;
 
         // Wake any sleeping debounce timers and flush buffered batches before closing queue_tx.
-        let _ = self.flush_tx.send(true);
+        self.flush_tx.send_replace(true);
         Self::flush_pending_emby_batches(dispatcher);
 
         let mut pending_timers = std::mem::take(&mut *self.debounce_tasks.lock());
@@ -405,7 +449,7 @@ pub(crate) fn enqueue_notify_job(dispatcher: &IntegrationDispatcher, job: Queued
     };
 }
 
-fn emby_aggregate_key(card: &EmbyMediaNotifyCard) -> Option<EmbyAggregateKey> {
+fn emby_aggregate_key(card: &EmbyMediaNotifyCard, server_key: String) -> Option<EmbyAggregateKey> {
     if card.media_kind != "episode" {
         return None;
     }
@@ -423,9 +467,112 @@ fn emby_aggregate_key(card: &EmbyMediaNotifyCard) -> Option<EmbyAggregateKey> {
         return None;
     };
     Some(EmbyAggregateKey {
+        server_key,
         series_key,
         season_number: season,
     })
+}
+
+pub(crate) async fn resolve_emby_local_roots(
+    db: Option<&crate::db::Database>,
+    cfg: &AppConfig,
+) -> Vec<String> {
+    let mut local_roots: Vec<String> = match db {
+        Some(db) => db
+            .list_tasks()
+            .await
+            .unwrap_or_default()
+            .into_iter()
+            .map(|t| t.strm_output_dir.trim().to_string())
+            .filter(|d| !d.is_empty())
+            .collect(),
+        None => Vec::new(),
+    };
+    let default_root = cfg.strm_defaults.default_strm_output_root.trim();
+    if !default_root.is_empty() && !local_roots.iter().any(|r| r == default_root) {
+        local_roots.push(default_root.to_string());
+    }
+    local_roots.sort();
+    local_roots.dedup();
+    local_roots
+}
+
+async fn finalize_flushed_emby_batch(
+    disp: &IntegrationDispatcher,
+    key: &EmbyAggregateKey,
+    mut batch: PendingEmbyBatch,
+    shutdown_triggered: bool,
+) -> (AppConfig, Client, EmbyMediaNotifyCard) {
+    let mut final_card = if let Some(ctx) = batch.enrichment.take() {
+        if shutdown_triggered || disp.notify_runtime.is_shutting_down() {
+            if batch.card.poster_bytes.is_none() {
+                if let Some((bytes, ctype)) = ctx.uploaded_image {
+                    if !bytes.is_empty() {
+                        batch.card.poster_bytes = Some(bytes);
+                        batch.card.poster_content_type = Some(ctype);
+                    }
+                }
+            }
+            apply_specs_to_card(&mut batch.card, batch.specs_consensus.resolved_specs());
+            if batch.specs_consensus.has_any_conflict() {
+                batch.card.suppress_path_spec_fallback = true;
+            }
+            batch.card
+        } else {
+            let _permit = disp
+                .notify_runtime
+                .enrichment_semaphore
+                .acquire()
+                .await
+                .ok();
+            let local_roots = resolve_emby_local_roots(ctx.db.as_ref(), &batch.cfg).await;
+            let cover_opts = super::EmbyCoverFetchOptions {
+                poster_style: &batch.cfg.telegram.emby_poster_style,
+                tmdb_api_key: &batch.cfg.telegram.tmdb_api_key,
+                local_roots: &local_roots,
+                moviepilot: Some(&batch.cfg.moviepilot),
+                blocking_fs_semaphore: ctx.blocking_fs_semaphore,
+                local_cover_timeout: ctx.local_cover_timeout,
+            };
+            let http_cli = if batch.cfg.telegram.use_google_proxy {
+                batch.proxy_client.clone()
+            } else {
+                disp.lan_client.clone()
+            };
+            let mut enriched = disp
+                .enrich_emby_media_card_with_options(
+                    &batch.cfg.emby_servers,
+                    &ctx.payload,
+                    ctx.uploaded_image,
+                    Some(&http_cli),
+                    Some(&cover_opts),
+                    ctx.server_id_hint.as_deref(),
+                )
+                .await;
+            merge_emby_cards(&mut enriched, &batch.card);
+            batch.specs_consensus.fold(&specs_from_card(&enriched));
+            apply_specs_to_card(&mut enriched, batch.specs_consensus.resolved_specs());
+            if batch.specs_consensus.has_any_conflict() {
+                enriched.suppress_path_spec_fallback = true;
+            }
+            if enriched.year.is_none() && batch.card.year.is_some() {
+                enriched.year = batch.card.year;
+            }
+            enriched
+        }
+    } else {
+        apply_specs_to_card(&mut batch.card, batch.specs_consensus.resolved_specs());
+        if batch.specs_consensus.has_any_conflict() {
+            batch.card.suppress_path_spec_fallback = true;
+        }
+        batch.card
+    };
+
+    if !batch.episodes.is_empty() {
+        final_card.episode_label = format_episode_set(key.season_number, &batch.episodes);
+        final_card.episode_numbers = batch.episodes.into_iter().collect();
+    }
+    (batch.cfg, batch.proxy_client, final_card)
 }
 
 pub(crate) fn enqueue_emby_media_with_debounce(
@@ -433,6 +580,43 @@ pub(crate) fn enqueue_emby_media_with_debounce(
     cfg: AppConfig,
     proxy_client: Client,
     card: EmbyMediaNotifyCard,
+) {
+    let server_key = card.public_link.trim().to_ascii_lowercase();
+    enqueue_emby_batch_inner(dispatcher, cfg, proxy_client, card, server_key, None);
+}
+
+pub(crate) fn enqueue_deferred_emby_media_with_debounce(
+    dispatcher: &IntegrationDispatcher,
+    input: DeferredEmbyBatchInput,
+) {
+    let hints =
+        super::extract_emby_webhook_server_hints(&input.payload, input.server_id_hint.as_deref());
+    let server_key = super::resolve_emby_aggregate_server_key(&input.cfg.emby_servers, hints);
+    let enrichment = DeferredEmbyEnrichment {
+        payload: input.payload,
+        uploaded_image: input.uploaded_image,
+        db: input.db,
+        blocking_fs_semaphore: input.blocking_fs_semaphore,
+        local_cover_timeout: input.local_cover_timeout,
+        server_id_hint: input.server_id_hint,
+    };
+    enqueue_emby_batch_inner(
+        dispatcher,
+        input.cfg,
+        input.proxy_client,
+        input.card,
+        server_key,
+        Some(enrichment),
+    );
+}
+
+fn enqueue_emby_batch_inner(
+    dispatcher: &IntegrationDispatcher,
+    cfg: AppConfig,
+    proxy_client: Client,
+    mut card: EmbyMediaNotifyCard,
+    server_key: String,
+    enrichment: Option<DeferredEmbyEnrichment>,
 ) {
     if dispatcher.notify_runtime.is_closed() {
         crate::metrics::record_notify_dropped("queue_closed");
@@ -442,9 +626,17 @@ pub(crate) fn enqueue_emby_media_with_debounce(
 
     let window_secs = cfg.telegram.emby_aggregate_window_secs.min(30);
     let Some(key) = (window_secs > 0)
-        .then(|| emby_aggregate_key(&card))
+        .then(|| emby_aggregate_key(&card, server_key))
         .flatten()
     else {
+        if card.poster_bytes.is_none() {
+            if let Some((bytes, ctype)) = enrichment.and_then(|e| e.uploaded_image) {
+                if !bytes.is_empty() {
+                    card.poster_bytes = Some(bytes);
+                    card.poster_content_type = Some(ctype);
+                }
+            }
+        }
         enqueue_notify_job(
             dispatcher,
             QueuedNotifyJob::EmbyMedia {
@@ -465,6 +657,25 @@ pub(crate) fn enqueue_emby_media_with_debounce(
         };
         let card_to_send = if let Some(ref mut existing) = batch {
             merge_emby_cards(&mut existing.card, &card);
+            existing.specs_consensus.fold(&specs_from_card(&card));
+            apply_specs_to_card(
+                &mut existing.card,
+                existing.specs_consensus.resolved_specs(),
+            );
+            if existing.specs_consensus.has_any_conflict() {
+                existing.card.suppress_path_spec_fallback = true;
+            }
+            if existing.card.poster_bytes.is_none() {
+                if let Some((bytes, ctype)) = enrichment
+                    .and_then(|e| e.uploaded_image)
+                    .or_else(|| existing.enrichment.take().and_then(|e| e.uploaded_image))
+                {
+                    if !bytes.is_empty() {
+                        existing.card.poster_bytes = Some(bytes);
+                        existing.card.poster_content_type = Some(ctype);
+                    }
+                }
+            }
             for &ep in &card.episode_numbers {
                 existing.episodes.insert(ep);
             }
@@ -475,6 +686,14 @@ pub(crate) fn enqueue_emby_media_with_debounce(
             }
             existing.card.clone()
         } else {
+            if card.poster_bytes.is_none() {
+                if let Some((bytes, ctype)) = enrichment.and_then(|e| e.uploaded_image) {
+                    if !bytes.is_empty() {
+                        card.poster_bytes = Some(bytes);
+                        card.poster_content_type = Some(ctype);
+                    }
+                }
+            }
             card
         };
         enqueue_notify_job(
@@ -496,18 +715,54 @@ pub(crate) fn enqueue_emby_media_with_debounce(
             cfg: cfg.clone(),
             proxy_client: proxy_client.clone(),
             card: card.clone(),
+            specs_consensus: SpecsConsensus::default(),
             episodes: BTreeSet::new(),
             first_seen: now,
             deadline: now + window,
             generation: 0,
+            enrichment: None,
         });
         entry.cfg = cfg;
         entry.proxy_client = proxy_client;
         merge_emby_cards(&mut entry.card, &card);
+        entry.specs_consensus.fold(&specs_from_card(&card));
+        apply_specs_to_card(&mut entry.card, entry.specs_consensus.resolved_specs());
+        if entry.specs_consensus.has_any_conflict() {
+            entry.card.suppress_path_spec_fallback = true;
+        }
+        if let Some(incoming_enrichment) = enrichment {
+            match entry.enrichment.as_mut() {
+                None => entry.enrichment = Some(incoming_enrichment),
+                Some(existing_enrichment) => {
+                    if existing_enrichment.uploaded_image.is_none()
+                        && incoming_enrichment.uploaded_image.is_some()
+                    {
+                        existing_enrichment.uploaded_image = incoming_enrichment.uploaded_image;
+                    }
+                    if existing_enrichment.db.is_none() && incoming_enrichment.db.is_some() {
+                        existing_enrichment.db = incoming_enrichment.db;
+                    }
+                    if existing_enrichment.blocking_fs_semaphore.is_none()
+                        && incoming_enrichment.blocking_fs_semaphore.is_some()
+                    {
+                        existing_enrichment.blocking_fs_semaphore =
+                            incoming_enrichment.blocking_fs_semaphore;
+                    }
+                    if existing_enrichment.server_id_hint.is_none()
+                        && incoming_enrichment.server_id_hint.is_some()
+                    {
+                        existing_enrichment.server_id_hint = incoming_enrichment.server_id_hint;
+                    }
+                }
+            }
+        }
         for &ep in &card.episode_numbers {
             entry.episodes.insert(ep);
         }
-        entry.generation = entry.generation.wrapping_add(1);
+        entry.generation = dispatcher
+            .notify_runtime
+            .next_batch_seq
+            .fetch_add(1, Ordering::Relaxed);
         let max_deadline = entry.first_seen + AGGREGATOR_MAX_WAIT;
         entry.deadline = (now + window).min(max_deadline);
         let wait = entry.deadline.saturating_duration_since(now);
@@ -546,17 +801,15 @@ pub(crate) fn enqueue_emby_media_with_debounce(
                 None
             }
         };
-        if let Some(mut batch) = ready {
-            if !batch.episodes.is_empty() {
-                batch.card.episode_label = format_episode_set(key.season_number, &batch.episodes);
-                batch.card.episode_numbers = batch.episodes.into_iter().collect();
-            }
+        if let Some(batch) = ready {
+            let (cfg, proxy_client, card) =
+                finalize_flushed_emby_batch(&disp, &key, batch, shutdown_triggered).await;
             enqueue_notify_job(
                 &disp,
                 QueuedNotifyJob::EmbyMedia {
-                    cfg: batch.cfg,
-                    proxy_client: batch.proxy_client,
-                    card: Box::new(batch.card),
+                    cfg,
+                    proxy_client,
+                    card: Box::new(card),
                 },
             );
         }
@@ -652,7 +905,113 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn test_emby_debounce_batch_consensus_keeps_homogeneous_and_omits_conflicting_specs() {
+        let mut cfg = AppConfig::default();
+        cfg.telegram.enabled = true;
+        cfg.telegram.notify_emby_event = true;
+        cfg.telegram.emby_aggregate_window_secs = 2;
+
+        let mk_card = |ep: u32, res: &str, src: &str, codec: &str, grp: &str| EmbyMediaNotifyCard {
+            media_kind: "episode".into(),
+            title: "冰剑的魔术师".into(),
+            episode_label: format!("S02 E{:02}", ep),
+            series_id: "series-consensus-1".into(),
+            season_number: Some(2),
+            episode_numbers: vec![ep],
+            resolution: res.into(),
+            media_source: src.into(),
+            video_codec: codec.into(),
+            release_group: grp.into(),
+            ..Default::default()
+        };
+
+        let disp = IntegrationDispatcher::new().unwrap();
+        let key = EmbyAggregateKey {
+            server_key: String::new(),
+            series_key: "sid:series-consensus-1".into(),
+            season_number: 2,
+        };
+
+        // 1. Homogeneous batch: 1080p WEB-DL LoliHouse across E01 + E02 -> preserved
+        let mut c1 = SpecsConsensus::default();
+        let card_a = mk_card(1, "1080p", "WEB-DL", "HEVC", "LoliHouse");
+        let card_b = mk_card(2, "1080p", "WEB-DL", "HEVC", "LoliHouse");
+        c1.fold(&specs_from_card(&card_a));
+        c1.fold(&specs_from_card(&card_b));
+        let batch_same = PendingEmbyBatch {
+            cfg: cfg.clone(),
+            proxy_client: disp.lan_client.clone(),
+            card: card_a,
+            specs_consensus: c1,
+            episodes: BTreeSet::from([1, 2]),
+            first_seen: Instant::now(),
+            deadline: Instant::now(),
+            generation: 1,
+            enrichment: None,
+        };
+        let (_, _, out_same) = finalize_flushed_emby_batch(&disp, &key, batch_same, false).await;
+        assert_eq!(out_same.episode_label, "S02 E01-E02");
+        assert_eq!(out_same.resolution, "1080p");
+        assert_eq!(out_same.media_source, "WEB-DL");
+        assert_eq!(out_same.video_codec, "HEVC");
+        assert_eq!(out_same.release_group, "LoliHouse");
+        assert!(!out_same.suppress_path_spec_fallback);
+
+        // 2. Mixed release groups, same resolution -> keeps 1080p WEB-DL, omits release_group
+        let mut c2 = SpecsConsensus::default();
+        let card_c = mk_card(1, "1080p", "WEB-DL", "HEVC", "LoliHouse");
+        let card_d = mk_card(2, "1080p", "WEB-DL", "HEVC", "NC-Raws");
+        c2.fold(&specs_from_card(&card_c));
+        c2.fold(&specs_from_card(&card_d));
+        let batch_diff_grp = PendingEmbyBatch {
+            cfg: cfg.clone(),
+            proxy_client: disp.lan_client.clone(),
+            card: card_c,
+            specs_consensus: c2,
+            episodes: BTreeSet::from([1, 2]),
+            first_seen: Instant::now(),
+            deadline: Instant::now(),
+            generation: 1,
+            enrichment: None,
+        };
+        let (_, _, out_diff_grp) =
+            finalize_flushed_emby_batch(&disp, &key, batch_diff_grp, false).await;
+        assert_eq!(out_diff_grp.resolution, "1080p");
+        assert_eq!(out_diff_grp.media_source, "WEB-DL");
+        assert_eq!(out_diff_grp.release_group, "");
+        assert!(out_diff_grp.suppress_path_spec_fallback);
+
+        // 3. Mixed resolutions, same group -> clears all quality fields, preserves release_group
+        let mut c3 = SpecsConsensus::default();
+        let card_e = mk_card(1, "1080p", "WEB-DL", "HEVC", "LoliHouse");
+        let card_f = mk_card(2, "2160p", "WEB-DL", "HEVC", "LoliHouse");
+        c3.fold(&specs_from_card(&card_e));
+        c3.fold(&specs_from_card(&card_f));
+        let batch_diff_res = PendingEmbyBatch {
+            cfg,
+            proxy_client: disp.lan_client.clone(),
+            card: card_e,
+            specs_consensus: c3,
+            episodes: BTreeSet::from([1, 2]),
+            first_seen: Instant::now(),
+            deadline: Instant::now(),
+            generation: 1,
+            enrichment: None,
+        };
+        let (_, _, out_diff_res) =
+            finalize_flushed_emby_batch(&disp, &key, batch_diff_res, false).await;
+        assert_eq!(out_diff_res.resolution, "");
+        assert_eq!(out_diff_res.media_source, "");
+        assert_eq!(out_diff_res.video_codec, "");
+        assert_eq!(out_diff_res.release_group, "LoliHouse");
+        assert!(out_diff_res.suppress_path_spec_fallback);
+    }
+
+    static NOTIFY_QUEUE_TEST_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+    #[tokio::test]
     async fn test_closing_notify_runtime_drops_last_sender_and_worker_exits_cleanly() {
+        let _test_guard = NOTIFY_QUEUE_TEST_LOCK.lock().await;
         let handle =
             crate::metrics::install_prometheus_recorder().expect("install prometheus recorder");
         let (first_entered_tx, mut first_entered_rx) = watch::channel(false);
@@ -848,6 +1207,7 @@ mod tests {
 
     #[tokio::test]
     async fn test_notify_queue_overflow_records_metrics_and_accurate_warning() {
+        let _test_guard = NOTIFY_QUEUE_TEST_LOCK.lock().await;
         let handle =
             crate::metrics::install_prometheus_recorder().expect("install prometheus recorder");
         let (first_entered_tx, mut first_entered_rx) = watch::channel(false);
@@ -969,6 +1329,7 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn test_notify_queue_depth_never_underflows_under_concurrent_send_and_recv() {
+        let _test_guard = NOTIFY_QUEUE_TEST_LOCK.lock().await;
         let dispatcher = IntegrationDispatcher::new()
             .unwrap()
             .with_notify_queue_capacity(64);
@@ -1010,5 +1371,193 @@ mod tests {
                 .load(Ordering::Acquire),
             0
         );
+    }
+
+    #[tokio::test]
+    async fn test_debounced_emby_batches_are_isolated_by_source_server() {
+        let _test_guard = NOTIFY_QUEUE_TEST_LOCK.lock().await;
+        let received_bodies = Arc::new(Mutex::new(Vec::<String>::new()));
+        let received_srv = Arc::clone(&received_bodies);
+        let (count_tx, mut count_rx) = watch::channel(0usize);
+
+        let app = Router::new().route(
+            "/notify",
+            post(move |body: String| {
+                let bodies = Arc::clone(&received_srv);
+                let tx = count_tx.clone();
+                async move {
+                    let len = {
+                        let mut guard = bodies.lock();
+                        guard.push(body);
+                        guard.len()
+                    };
+                    let _ = tx.send(len);
+                    StatusCode::OK
+                }
+            }),
+        );
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let _server = AbortOnDrop(tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        }));
+
+        let (shutdown_tx, shutdown_rx) = watch::channel(false);
+        let dispatcher = IntegrationDispatcher::new()
+            .unwrap()
+            .with_shutdown_rx(shutdown_rx);
+        let mut cfg = custom_notify_config(format!("http://{}/notify", addr), 30);
+        cfg.emby_servers = vec![
+            crate::models::EmbyServerConfig {
+                id: "emby-1".into(),
+                name: "Primary".into(),
+                enabled: true,
+                host: "http://127.0.0.1:8096".into(),
+                public_host: "https://primary.example.com".into(),
+                api_key: "key-1".into(),
+                time_delay: 1,
+                refresh_on_strm: true,
+                refresh_on_metadata: true,
+                refresh_on_wash: true,
+                sync_subtitles_via_strm_assistant: false,
+                path_mappings: vec![],
+            },
+            crate::models::EmbyServerConfig {
+                id: "emby-2".into(),
+                name: "Secondary".into(),
+                enabled: true,
+                host: "http://127.0.0.1:8097".into(),
+                public_host: "https://secondary.example.com".into(),
+                api_key: "key-2".into(),
+                time_delay: 1,
+                refresh_on_strm: true,
+                refresh_on_metadata: true,
+                refresh_on_wash: true,
+                sync_subtitles_via_strm_assistant: false,
+                path_mappings: vec![],
+            },
+        ];
+
+        for (server_id, public_link, ep) in [
+            ("emby-1", "https://primary.example.com", 1u32),
+            ("emby-2", "https://secondary.example.com", 2u32),
+        ] {
+            let card = EmbyMediaNotifyCard {
+                media_kind: "episode".to_string(),
+                title: "Shared Show".to_string(),
+                series_id: "series-99".to_string(),
+                season_number: Some(1),
+                episode_numbers: vec![ep],
+                public_link: public_link.to_string(),
+                ..Default::default()
+            };
+            dispatcher.enqueue_deferred_emby_media_notification(DeferredEmbyBatchInput {
+                cfg: cfg.clone(),
+                proxy_client: dispatcher.lan_client.clone(),
+                card,
+                payload: serde_json::json!({
+                    "Event": "library.new",
+                    "Item": {
+                        "Id": format!("ep-{}", ep),
+                        "SeriesId": "series-99",
+                        "Type": "Episode",
+                        "Name": format!("Episode {}", ep),
+                        "SeriesName": "Shared Show",
+                        "ParentIndexNumber": 1,
+                        "IndexNumber": ep
+                    }
+                }),
+                uploaded_image: None,
+                db: None,
+                blocking_fs_semaphore: None,
+                local_cover_timeout: None,
+                server_id_hint: Some(server_id.to_string()),
+            });
+        }
+
+        shutdown_tx.send(true).unwrap();
+
+        tokio::time::timeout(Duration::from_secs(2), count_rx.wait_for(|&c| c >= 2))
+            .await
+            .expect("both server-scoped debounce batches must flush separately")
+            .unwrap();
+
+        assert!(dispatcher.shutdown_drain(Duration::from_secs(2)).await);
+        let bodies = received_bodies.lock().clone();
+        assert_eq!(
+            bodies.len(),
+            2,
+            "simultaneous episodes from two Emby servers must not merge into one batch"
+        );
+        assert!(
+            bodies
+                .iter()
+                .any(|b| b.contains("S01 E01") && b.contains("https://primary.example.com")),
+            "expected primary server batch with S01 E01 and primary public_host, got: {:?}",
+            bodies
+        );
+        assert!(
+            bodies
+                .iter()
+                .any(|b| b.contains("S01 E02") && b.contains("https://secondary.example.com")),
+            "expected secondary server batch with S01 E02 and secondary public_host, got: {:?}",
+            bodies
+        );
+    }
+
+    #[tokio::test]
+    async fn test_emby_debounce_uses_monotonic_sequence_tokens_across_recreated_batches() {
+        let _test_guard = NOTIFY_QUEUE_TEST_LOCK.lock().await;
+        let dispatcher = IntegrationDispatcher::new().unwrap();
+        let mut cfg = AppConfig::default();
+        cfg.telegram.emby_aggregate_window_secs = 30;
+
+        let card1 = EmbyMediaNotifyCard {
+            media_kind: "episode".to_string(),
+            title: "Seq Series".to_string(),
+            series_id: "seq-series-1".to_string(),
+            season_number: Some(1),
+            episode_numbers: vec![1],
+            ..Default::default()
+        };
+        let key = emby_aggregate_key(&card1, String::new()).expect("aggregate key");
+
+        dispatcher.enqueue_emby_media_notification(
+            cfg.clone(),
+            dispatcher.lan_client.clone(),
+            card1.clone(),
+        );
+        let first_seq = dispatcher
+            .notify_runtime
+            .emby_batches
+            .lock()
+            .get(&key)
+            .expect("first batch")
+            .generation;
+
+        // Simulate the first batch being flushed before a new batch arrives for the same key.
+        dispatcher.notify_runtime.emby_batches.lock().remove(&key);
+
+        let card2 = EmbyMediaNotifyCard {
+            episode_numbers: vec![2],
+            ..card1
+        };
+        dispatcher.enqueue_emby_media_notification(cfg, dispatcher.lan_client.clone(), card2);
+        let second_seq = dispatcher
+            .notify_runtime
+            .emby_batches
+            .lock()
+            .get(&key)
+            .expect("second batch")
+            .generation;
+
+        assert!(
+            second_seq > first_seq,
+            "re-created batch sequence ({}) must be strictly greater than previous ({})",
+            second_seq,
+            first_seq
+        );
+        assert!(dispatcher.shutdown_drain(Duration::from_secs(2)).await);
     }
 }

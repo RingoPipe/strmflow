@@ -10,7 +10,7 @@ import {
   selectCls,
 } from '../../UiPrimitives';
 import { formatOAuthAccountOptionLabel } from './saAuthHelpers';
-import type { SaAuthModeVariant } from './types';
+import type { SaAuthFieldErrors, SaAuthModeVariant } from './types';
 
 interface OrgGroupAuthSectionProps {
   variant: SaAuthModeVariant;
@@ -28,6 +28,7 @@ interface OrgGroupAuthSectionProps {
   loadingOrgGroups: boolean;
   onClearOrgGroups: () => void;
   onLoadOrgGroups: (accountId: string) => Promise<void>;
+  fieldErrors?: SaAuthFieldErrors;
 }
 
 export function OrgGroupAuthSection({
@@ -46,11 +47,12 @@ export function OrgGroupAuthSection({
   loadingOrgGroups,
   onClearOrgGroups,
   onLoadOrgGroups,
+  fieldErrors = {},
 }: OrgGroupAuthSectionProps) {
   if (variant === 'pool_modal') {
     return (
       <>
-        <FormRow label="域名群组管理员" required>
+        <FormRow label="域名群组管理员" required error={fieldErrors.orgGroupAccountId}>
           <div className="flex gap-2">
             <FieldSelect
               value={orgGroupAccountId}
@@ -85,6 +87,7 @@ export function OrgGroupAuthSection({
         <FormRow
           label="组织群组邮箱"
           required
+          error={fieldErrors.groupEmail}
           tip="填写新建或已有域名群组邮箱（若不存在将自动创建）"
         >
           <div className="space-y-1.5">
@@ -121,7 +124,12 @@ export function OrgGroupAuthSection({
 
   return (
     <div className="rounded-lg border border-slate-200/80 dark:border-zinc-800 p-3.5 space-y-1 bg-surface-subtle/40">
-      <FormRow label="域名群组管理员 (C)" required tip="需含 Workspace 群组管理权限">
+      <FormRow
+        label="域名群组管理员 (C)"
+        required
+        error={fieldErrors.orgGroupAccountId}
+        tip="需含 Workspace 群组管理权限"
+      >
         <FieldSelect
           value={orgGroupAccountId}
           onChange={(e) => onOrgGroupAccountIdChange(e.target.value)}
@@ -138,6 +146,7 @@ export function OrgGroupAuthSection({
       <FormRow
         label="目标组织群组邮箱"
         required
+        error={fieldErrors.groupEmail}
         tip="需在后台允许外部成员加入"
         extra="示例：sa-pool@your-domain.com，需在后台允许外部成员。"
         group
@@ -145,6 +154,7 @@ export function OrgGroupAuthSection({
         <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
           <input
             aria-label="目标组织群组邮箱"
+            aria-invalid={fieldErrors.groupEmail ? true : undefined}
             value={groupEmail}
             onChange={(e) => onGroupEmailChange(e.target.value)}
             placeholder="sa-pool@your-domain.com"

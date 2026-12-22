@@ -470,4 +470,65 @@ describe('DrivesPanel', () => {
       expect(notify).toHaveBeenCalledWith('error', '扫描失败');
     });
   });
+
+  it('resets AddDriveModal and ImportBenchDbModal fields on reopen after discard or submit', async () => {
+    const user = userEvent.setup();
+    installFetchRouter({
+      'POST /api/drives': (req) => ({ ...makeDrive(), ...req.body }),
+      'POST /api/drives/import-bench-db': () => ({ drives_imported: 1, nodes_imported: 10 }),
+    });
+
+    const accounts = [
+      makeAccount({ id: 'acc-1', name: 'Primary OAuth' }),
+      makeAccount({ id: 'acc-2', name: 'Secondary OAuth' }),
+    ];
+
+    renderPanel({ drives: [], accounts });
+
+    await user.click(screen.getByRole('button', { name: /添加网盘/ }));
+    const addDialog1 = await screen.findByRole('dialog', { name: '手动添加网盘' });
+    await user.selectOptions(
+      within(addDialog1).getByRole('combobox', { name: /授权账号/ }),
+      'acc-2'
+    );
+    await user.type(within(addDialog1).getByRole('textbox', { name: /Drive ID/ }), '0ADiscardMe');
+    await user.type(within(addDialog1).getByRole('textbox', { name: /显示名称/ }), 'Temporary');
+    await user.click(within(addDialog1).getByRole('button', { name: '取消' }));
+    await user.click(await screen.findByRole('button', { name: '放弃修改' }));
+    expect(screen.queryByRole('dialog', { name: '手动添加网盘' })).not.toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: /添加网盘/ }));
+    const addDialog2 = await screen.findByRole('dialog', { name: '手动添加网盘' });
+    expect(within(addDialog2).getByRole('combobox', { name: /授权账号/ })).toHaveValue('acc-1');
+    expect(within(addDialog2).getByRole('textbox', { name: /Drive ID/ })).toHaveValue('');
+    expect(within(addDialog2).getByRole('textbox', { name: /显示名称/ })).toHaveValue('');
+
+    await user.type(within(addDialog2).getByRole('textbox', { name: /Drive ID/ }), '0ASavedDrive');
+    await user.type(within(addDialog2).getByRole('textbox', { name: /显示名称/ }), 'Saved');
+    await user.click(within(addDialog2).getByRole('button', { name: '确定' }));
+    await waitFor(() => {
+      expect(screen.queryByRole('dialog', { name: '手动添加网盘' })).not.toBeInTheDocument();
+    });
+
+    await user.click(screen.getByRole('button', { name: /添加网盘/ }));
+    const addDialog3 = await screen.findByRole('dialog', { name: '手动添加网盘' });
+    expect(within(addDialog3).getByRole('textbox', { name: /Drive ID/ })).toHaveValue('');
+    expect(within(addDialog3).getByRole('textbox', { name: /显示名称/ })).toHaveValue('');
+    await user.keyboard('{Escape}');
+
+    await user.click(screen.getByRole('button', { name: /导入快照/ }));
+    const importDialog1 = await screen.findByRole('dialog', { name: '导入外部 SQLite 目录树快照' });
+    await user.type(within(importDialog1).getByLabelText(/SQLite 路径/), '/tmp/old.db');
+    await user.selectOptions(within(importDialog1).getByLabelText(/绑定账号/), 'acc-2');
+    await user.keyboard('{Escape}');
+    await user.click(await screen.findByRole('button', { name: '放弃修改' }));
+    expect(
+      screen.queryByRole('dialog', { name: '导入外部 SQLite 目录树快照' })
+    ).not.toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: /导入快照/ }));
+    const importDialog2 = await screen.findByRole('dialog', { name: '导入外部 SQLite 目录树快照' });
+    expect(within(importDialog2).getByLabelText(/SQLite 路径/)).toHaveValue('');
+    expect(within(importDialog2).getByLabelText(/绑定账号/)).toHaveValue('acc-1');
+  });
 });
