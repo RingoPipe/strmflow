@@ -90,7 +90,15 @@ export function App() {
 
 function AppShell() {
   const { hasUnsavedChanges, confirmLeave } = useUnsavedChanges();
-  const { dark, theme, mode, setTheme, setMode, toggleDark: handleToggleDark } = useTheme();
+  const {
+    dark,
+    theme,
+    mode,
+    systemTheme,
+    setTheme,
+    setMode,
+    toggleDark: handleToggleDark,
+  } = useTheme();
   const handleSelectSystemTheme = useCallback(() => setMode('system'), [setMode]);
 
   const [activeTab, setActiveTab] = useState<ModuleTabKey>(() => getInitialTab());
@@ -613,6 +621,7 @@ function AppShell() {
           dark={dark}
           theme={theme}
           themeMode={mode}
+          systemTheme={systemTheme}
           onSelectTheme={setTheme}
           onSelectSystemTheme={handleSelectSystemTheme}
           onToggleDark={handleToggleDark}

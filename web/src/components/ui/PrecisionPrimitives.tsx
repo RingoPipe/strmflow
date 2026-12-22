@@ -535,7 +535,7 @@ export function FloatingActionDock({
     }
   }, [isClosing]);
 
-  if (!mounted) return null;
+  if (!mounted || typeof document === 'undefined' || !document.body) return null;
 
   const renderedChildren = visible ? children : lastChildrenRef.current;
 

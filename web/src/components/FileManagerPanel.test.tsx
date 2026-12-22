@@ -1008,4 +1008,106 @@ describe('FilePaneTable virtualization and memoized counts', () => {
     expect(screen.getByRole('button', { name: 'unrelated-tick-2' })).toBeInTheDocument();
     expect(panelRenderReads).toBe(baselineReads);
   });
+
+  it('renders only one visible FloatingActionDock for the active pane in dual-pane mode and switches on pane focus', async () => {
+    const user = userEvent.setup();
+    const notify = vi.fn();
+
+    const localMedium = makeMedium({
+      id: 'local:/data/strm',
+      medium: 'local',
+      group: 'local',
+      drive_id: '',
+      label: '本地 STRM',
+      subtitle: '/data/strm',
+      root_path: '/data/strm',
+    });
+    const gdMedium = makeMedium({
+      id: 'gdrive:drv-1',
+      medium: 'gdrive',
+      group: 'gdrive',
+      drive_id: 'drv-1',
+      label: 'Media Drive',
+      subtitle: 'Media Drive',
+      root_path: '/',
+    });
+
+    const leftEntry = makeFmEntry({
+      id: 'gd-file-1',
+      name: 'LeftMovie.mkv',
+      path: '/LeftMovie.mkv',
+    });
+    const rightEntryA = makeFmEntry({
+      id: 'local-file-1',
+      name: 'RightShow01.strm',
+      path: '/data/strm/RightShow01.strm',
+    });
+    const rightEntryB = makeFmEntry({
+      id: 'local-file-2',
+      name: 'RightShow02.strm',
+      path: '/data/strm/RightShow02.strm',
+    });
+
+    installFetchRouter({
+      'GET /api/fm/media': () => [gdMedium, localMedium],
+      'GET /api/fm/list': (req) => {
+        if (req.url.includes('medium=gdrive')) {
+          return {
+            medium: 'gdrive',
+            drive_id: 'drv-1',
+            current_path: '/',
+            current_id: 'drv-1',
+            source: 'tree',
+            read_only: false,
+            breadcrumbs: [{ name: 'Media Drive', path: '/', id: 'drv-1' }],
+            entries: [leftEntry],
+          };
+        }
+        return {
+          medium: 'local',
+          drive_id: '',
+          current_path: '/data/strm',
+          current_id: '/data/strm',
+          source: 'local',
+          read_only: false,
+          breadcrumbs: [{ name: '本地 STRM', path: '/data/strm', id: '/data/strm' }],
+          entries: [rightEntryA, rightEntryB],
+        };
+      },
+    });
+
+    render(
+      <ConfirmProvider>
+        <FileManagerPanel tasks={[makeTask()]} drives={[makeDrive()]} notify={notify} />
+      </ConfirmProvider>
+    );
+
+    expect(await screen.findByText('LeftMovie.mkv')).toBeInTheDocument();
+
+    // Switch to dual-pane mode
+    await user.click(screen.getByRole('button', { name: /双栏分屏/ }));
+    expect(await screen.findByText('RightShow01.strm')).toBeInTheDocument();
+
+    // Select 1 item in left pane -> only left pane dock is visible
+    await user.click(screen.getByRole('checkbox', { name: '选择 LeftMovie.mkv' }));
+    let docks = screen.getAllByRole('region', { name: /已选文件批量操作/ });
+    expect(docks).toHaveLength(1);
+    expect(docks[0]).toHaveAttribute('aria-label', '左侧已选文件批量操作');
+    expect(docks[0]).toHaveTextContent('已选 1 项');
+
+    // Select 2 items in right pane -> right pane becomes active, only right pane dock is visible
+    await user.click(screen.getByRole('checkbox', { name: '选择 RightShow01.strm' }));
+    await user.click(screen.getByRole('checkbox', { name: '选择 RightShow02.strm' }));
+    docks = screen.getAllByRole('region', { name: /已选文件批量操作/ });
+    expect(docks).toHaveLength(1);
+    expect(docks[0]).toHaveAttribute('aria-label', '右侧已选文件批量操作');
+    expect(docks[0]).toHaveTextContent('已选 2 项');
+
+    // Activate left pane again -> dock switches back to left pane selection
+    await user.click(screen.getByText('LeftMovie.mkv'));
+    docks = screen.getAllByRole('region', { name: /已选文件批量操作/ });
+    expect(docks).toHaveLength(1);
+    expect(docks[0]).toHaveAttribute('aria-label', '左侧已选文件批量操作');
+    expect(docks[0]).toHaveTextContent('已选 1 项');
+  });
 });
