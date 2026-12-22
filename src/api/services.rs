@@ -648,7 +648,7 @@ pub(super) async fn update_drive_remark_service(
         .run_blocking_write(
             move |db| -> anyhow::Result<Result<PreparedDriveSettingsUpdate, ServiceError>> {
                 let Some(current) = db.get_drive(&id_owned)? else {
-                    return Ok(Err(ServiceError::NotFound("Drive not found".to_string())));
+                    return Ok(Err(ServiceError::NotFound("网盘不存在".to_string())));
                 };
 
                 let mut new_acc_name: Option<String> = None;
@@ -697,7 +697,7 @@ pub(super) async fn update_drive_remark_service(
                     remark: req.remark,
                 };
                 let Some(outcome) = db.update_drive_settings(&id_owned, &settings)? else {
-                    return Ok(Err(ServiceError::NotFound("Drive not found".to_string())));
+                    return Ok(Err(ServiceError::NotFound("网盘不存在".to_string())));
                 };
 
                 let (old_watch_acc, new_eff_watch_label) =

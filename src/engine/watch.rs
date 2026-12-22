@@ -507,7 +507,7 @@ async fn try_renew_drive_watch_channel_inner(
                 "WatchRenew",
                 format!("网盘 '{}' 不存在，无法续期 Webhook 通道", drive_id),
             );
-            return Err(anyhow!("drive '{}' not found", drive_id));
+            return Err(anyhow!("网盘 '{}' 不存在", drive_id));
         }
         LoadedWatchTarget::MissingAccount { drive, account_id } => {
             if !mode.matches_target(&drive, fresh_now_ms) {
@@ -550,9 +550,9 @@ async fn try_renew_drive_watch_channel_inner(
                 ),
             );
             return Err(anyhow!(
-                "watch account '{}' for drive '{}' not found",
-                account_id,
-                drive_id
+                "网盘 '{}' 绑定的 Watch 账号 '{}' 不存在",
+                drive_id,
+                account_id
             ));
         }
     };
@@ -594,7 +594,7 @@ async fn try_renew_drive_watch_channel_inner(
             ),
         );
         return Err(anyhow!(
-            "drive '{}' has empty start_page_token",
+            "网盘 '{}' 缺少有效变更游标 (start_page_token)",
             fresh_drive.drive_id
         ));
     }

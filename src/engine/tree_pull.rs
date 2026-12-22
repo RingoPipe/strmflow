@@ -54,7 +54,7 @@ impl SyncCoordinator {
             .db
             .get_drive(drive_id)
             .await?
-            .ok_or_else(|| anyhow!("Drive '{}' not found", drive_id))?;
+            .ok_or_else(|| anyhow!("网盘 '{}' 不存在", drive_id))?;
         self.update_job_metadata(job_guard.id(), &drive.drive_name, init_phase);
         let coord = self.clone();
         let did = drive.drive_id.clone();
@@ -108,7 +108,7 @@ impl SyncCoordinator {
             .db
             .get_drive(drive_id)
             .await?
-            .ok_or_else(|| anyhow!("Drive '{}' not found", drive_id))?;
+            .ok_or_else(|| anyhow!("网盘 '{}' 不存在", drive_id))?;
         let had_prior_token = !drive.start_page_token.trim().is_empty();
 
         let Some(outcome) = self
@@ -565,10 +565,10 @@ impl SyncCoordinator {
             .run_blocking(move |db| {
                 let drive = db
                     .get_drive(&drive_id_owned)?
-                    .ok_or_else(|| anyhow!("Drive '{}' not found", drive_id_owned))?;
+                    .ok_or_else(|| anyhow!("网盘 '{}' 不存在", drive_id_owned))?;
                 let acc = db
                     .get_account(&drive.account_id)?
-                    .ok_or_else(|| anyhow!("Google account '{}' not found", drive.account_id))?;
+                    .ok_or_else(|| anyhow!("Google 账号 '{}' 不存在", drive.account_id))?;
                 Ok((drive, acc))
             })
             .await?;
@@ -612,11 +612,11 @@ impl SyncCoordinator {
             let (cur_drive_pre, watch_acc) = self
                 .db
                 .run_blocking(move |db| {
-                    let cur_drive_pre = db.get_drive(&drive_id_pre)?.ok_or_else(|| {
-                        anyhow!("Drive '{}' was deleted during full-tree pull", drive_id_pre)
-                    })?;
+                    let cur_drive_pre = db
+                        .get_drive(&drive_id_pre)?
+                        .ok_or_else(|| anyhow!("全量拉取期间网盘 '{}' 已被删除", drive_id_pre))?;
                     let cur_acc = db.get_account(&cur_drive_pre.account_id)?.ok_or_else(|| {
-                        anyhow!("Google account '{}' not found", cur_drive_pre.account_id)
+                        anyhow!("Google 账号 '{}' 不存在", cur_drive_pre.account_id)
                     })?;
                     let watch_acc =
                         if cur_drive_pre.effective_watch_account_id() != cur_drive_pre.account_id {
@@ -673,10 +673,11 @@ impl SyncCoordinator {
 
             // Re-fetch DriveRecord under `drive_locks` in case it was edited, deleted, or advanced
             // by a concurrent incremental sync during Phase 1a/1b.
-            let mut latest_drive =
-                self.db.get_drive(drive_id).await?.ok_or_else(|| {
-                    anyhow!("Drive '{}' was deleted during full-tree pull", drive_id)
-                })?;
+            let mut latest_drive = self
+                .db
+                .get_drive(drive_id)
+                .await?
+                .ok_or_else(|| anyhow!("全量拉取期间网盘 '{}' 已被删除", drive_id))?;
 
             let changed_during_1b = latest_drive.start_page_token != token_before_1b;
             if changed_during_1b && attempt + 1 < MAX_WINDOW_ATTEMPTS {
@@ -821,12 +822,11 @@ impl SyncCoordinator {
         let mut pending_window_token: Option<String> = None;
         let mut deferred_window_changes: Vec<DriveChangeEntry> = Vec::new();
 
-        let cur_drive = self.db.get_drive(&drive.drive_id).await?.ok_or_else(|| {
-            anyhow!(
-                "Drive '{}' was deleted during window catchup",
-                drive.drive_id
-            )
-        })?;
+        let cur_drive = self
+            .db
+            .get_drive(&drive.drive_id)
+            .await?
+            .ok_or_else(|| anyhow!("增量追赶期间网盘 '{}' 已被删除", drive.drive_id))?;
 
         if cur_drive.start_page_token != token_before {
             self.emit_log(
@@ -911,7 +911,7 @@ impl SyncCoordinator {
             .db
             .get_drive(&drive.drive_id)
             .await?
-            .ok_or_else(|| anyhow!("Drive missing after save"))?;
+            .ok_or_else(|| anyhow!("保存后未找到网盘记录"))?;
 
         self.emit_log(
             "SUCCESS",
