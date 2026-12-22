@@ -739,7 +739,7 @@ pub(super) fn build_wechat_emby_payload_with_mp(
         release_group: card.release_group.trim().to_string(),
         language: card.language.trim().to_string(),
     };
-    if !card.item_path.trim().is_empty() {
+    if !card.suppress_path_spec_fallback && !card.item_path.trim().is_empty() {
         let parsed = match mp {
             Some(cfg) => {
                 crate::models::parse_media_specs_with_templates(

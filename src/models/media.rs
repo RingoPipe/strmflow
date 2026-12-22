@@ -760,6 +760,14 @@ fn extract_release_group_from_stem_with_anchor(
     String::new()
 }
 
+const CJK_SUBTITLE_LANG_PATTERN: &str = concat!(
+    r"(?:",
+    r"(?:内封|内嵌|外挂)(?:简繁日|简繁英|简繁|简日|繁日|简英|繁英|中英|中日|国粤|国日|国语|粤语|简中|繁中|简体|繁体|双语|中字)(?:双语|双字|多语|特效|官字|软字幕|硬字幕|字幕){0,2}",
+    r"|",
+    r"(?:简繁日|简繁英|简繁|简日|繁日|简英|繁英|中英|中日|国粤|国日|国语|粤语|简中|繁中|简体|繁体|中字)(?:双语|双字|多语|特效|官字|内封|内嵌|外挂|软字幕|硬字幕|字幕){0,3}",
+    r")",
+);
+
 fn extract_language_with_span(scan: &str) -> (String, Option<usize>) {
     static RE_CJK_LANG: OnceLock<Regex> = OnceLock::new();
     static RE_BRACKET_SEG: OnceLock<Regex> = OnceLock::new();
@@ -768,13 +776,8 @@ fn extract_language_with_span(scan: &str) -> (String, Option<usize>) {
         return (String::new(), None);
     }
 
-    // Prefer explicit CJK subtitle/language tags like `简繁日内封`, `简日双语内封`, `内封简繁`, `中英双字`, `国粤双语`
-    let re_cjk = RE_CJK_LANG.get_or_init(|| {
-        Regex::new(
-            r"(?:(?:内封|内嵌|外挂)(?:简繁日|简繁英|简繁|简日|繁日|简英|繁英|中英|中日|国粤|国日|国语|粤语|简中|繁中|简体|繁体|双语|中字)|(?:简繁日|简繁英|简繁|简日|繁日|简英|繁英|中英|中日|国粤|国日|国语|粤语|简中|繁中|简体|繁体|中字)(?:双语|双字|多语|内封|内嵌|外挂|软字幕|硬字幕|字幕){0,2})",
-        )
-        .unwrap()
-    });
+    // Prefer explicit CJK subtitle/language tags like `简繁日内封`, `简繁特效`, `简日双语内封`, `内封简繁特效`, `中英双字`, `国粤双语`
+    let re_cjk = RE_CJK_LANG.get_or_init(|| Regex::new(CJK_SUBTITLE_LANG_PATTERN).unwrap());
     if let Some(m) = re_cjk.find(scan) {
         return (m.as_str().to_string(), Some(m.end()));
     }
@@ -1315,6 +1318,21 @@ mod tests {
         let s3 = parse_media_specs("我的英雄学院 S00E13 1080p.简繁内封.DBD-Raws.mkv");
         assert_eq!(s3.language, "简繁内封");
         assert_eq!(s3.release_group, "DBD-Raws");
+
+        let s3_eff = parse_media_specs(
+            "被流放的开挂魔术师讴歌随心所欲第二人生 S01E11 1080p.简繁特效.Crunchyroll@Nest.mkv",
+        );
+        assert_eq!(s3_eff.resolution, "1080p");
+        assert_eq!(s3_eff.language, "简繁特效");
+        assert_eq!(s3_eff.release_group, "Crunchyroll@Nest");
+
+        let s3_eff_in = parse_media_specs("动漫 S01E02 1080p.简繁特效内封.LoliHouse.mkv");
+        assert_eq!(s3_eff_in.language, "简繁特效内封");
+        assert_eq!(s3_eff_in.release_group, "LoliHouse");
+
+        let s3_prefix_eff = parse_media_specs("动漫 S01E03 1080p.内封简繁特效.VCB-Studio.mkv");
+        assert_eq!(s3_prefix_eff.language, "内封简繁特效");
+        assert_eq!(s3_prefix_eff.release_group, "VCB-Studio");
 
         let s4 =
             parse_media_specs("[VCB-Studio] Sousou no Frieren [01][Ma10p_1080p][x265_2flac].mkv");

@@ -1204,11 +1204,173 @@ fn provider_id_ci(item: &serde_json::Value, wanted: &str) -> String {
         .to_string()
 }
 
-fn extract_grouped_episode_label(text: &str) -> String {
+#[derive(Debug, Clone, Default)]
+pub(crate) struct SpecsConsensus {
+    specs: ParsedMediaSpecs,
+    resolution_conflict: bool,
+    source_conflict: bool,
+    video_codec_conflict: bool,
+    hdr_range_conflict: bool,
+    bit_depth_conflict: bool,
+    audio_codec_conflict: bool,
+    release_group_conflict: bool,
+    language_conflict: bool,
+}
+
+impl SpecsConsensus {
+    fn fold_field(slot: &mut String, conflict: &mut bool, incoming: &str) {
+        let val = incoming.trim();
+        if val.is_empty() || *conflict {
+            return;
+        }
+        if slot.is_empty() {
+            *slot = val.to_string();
+        } else if !slot.eq_ignore_ascii_case(val) {
+            slot.clear();
+            *conflict = true;
+        }
+    }
+
+    pub(crate) fn fold(&mut self, incoming: &ParsedMediaSpecs) {
+        Self::fold_field(
+            &mut self.specs.resolution,
+            &mut self.resolution_conflict,
+            &incoming.resolution,
+        );
+        Self::fold_field(
+            &mut self.specs.source,
+            &mut self.source_conflict,
+            &incoming.source,
+        );
+        Self::fold_field(
+            &mut self.specs.video_codec,
+            &mut self.video_codec_conflict,
+            &incoming.video_codec,
+        );
+        Self::fold_field(
+            &mut self.specs.hdr_range,
+            &mut self.hdr_range_conflict,
+            &incoming.hdr_range,
+        );
+        Self::fold_field(
+            &mut self.specs.bit_depth,
+            &mut self.bit_depth_conflict,
+            &incoming.bit_depth,
+        );
+        Self::fold_field(
+            &mut self.specs.audio_codec,
+            &mut self.audio_codec_conflict,
+            &incoming.audio_codec,
+        );
+        Self::fold_field(
+            &mut self.specs.release_group,
+            &mut self.release_group_conflict,
+            &incoming.release_group,
+        );
+        Self::fold_field(
+            &mut self.specs.language,
+            &mut self.language_conflict,
+            &incoming.language,
+        );
+    }
+
+    pub(crate) fn resolved_specs(&self) -> ParsedMediaSpecs {
+        let mut out = self.specs.clone();
+        self.apply_conflicts_to(&mut out);
+        out
+    }
+
+    pub(crate) fn apply_conflicts_to(&self, specs: &mut ParsedMediaSpecs) {
+        if self.resolution_conflict {
+            specs.resolution.clear();
+            specs.source.clear();
+            specs.video_codec.clear();
+            specs.hdr_range.clear();
+            specs.bit_depth.clear();
+            specs.audio_codec.clear();
+        } else {
+            if self.source_conflict {
+                specs.source.clear();
+            }
+            if self.video_codec_conflict {
+                specs.video_codec.clear();
+            }
+            if self.hdr_range_conflict {
+                specs.hdr_range.clear();
+            }
+            if self.bit_depth_conflict {
+                specs.bit_depth.clear();
+            }
+            if self.audio_codec_conflict {
+                specs.audio_codec.clear();
+            }
+        }
+        if self.release_group_conflict {
+            specs.release_group.clear();
+        }
+        if self.language_conflict {
+            specs.language.clear();
+        }
+    }
+
+    pub(crate) fn has_resolution_conflict(&self) -> bool {
+        self.resolution_conflict
+    }
+
+    pub(crate) fn has_release_group_conflict(&self) -> bool {
+        self.release_group_conflict
+    }
+
+    pub(crate) fn has_any_conflict(&self) -> bool {
+        self.resolution_conflict
+            || self.source_conflict
+            || self.video_codec_conflict
+            || self.hdr_range_conflict
+            || self.bit_depth_conflict
+            || self.audio_codec_conflict
+            || self.release_group_conflict
+            || self.language_conflict
+    }
+}
+
+pub(crate) fn specs_from_card(card: &EmbyMediaNotifyCard) -> ParsedMediaSpecs {
+    ParsedMediaSpecs {
+        resolution: card.resolution.clone(),
+        source: card.media_source.clone(),
+        video_codec: card.video_codec.clone(),
+        hdr_range: card.hdr_range.clone(),
+        bit_depth: card.bit_depth.clone(),
+        audio_codec: card.audio_codec.clone(),
+        release_group: card.release_group.clone(),
+        language: card.language.clone(),
+    }
+}
+
+pub(crate) fn apply_specs_to_card(card: &mut EmbyMediaNotifyCard, specs: ParsedMediaSpecs) {
+    card.resolution = specs.resolution;
+    card.media_source = specs.source;
+    card.video_codec = specs.video_codec;
+    card.hdr_range = specs.hdr_range;
+    card.bit_depth = specs.bit_depth;
+    card.audio_codec = specs.audio_codec;
+    card.release_group = specs.release_group;
+    card.language = specs.language;
+}
+
+struct GroupedEpisodeInfo {
+    season: u32,
+    min_ep: u32,
+    max_ep: u32,
+    label: String,
+}
+
+fn extract_grouped_episode_info(text: &str) -> Option<GroupedEpisodeInfo> {
     static EP_RE: OnceLock<Regex> = OnceLock::new();
     let re = EP_RE.get_or_init(|| {
-        Regex::new(r"(?i)\bS(\d{1,2})\s*E(\d{1,4})(?:\s*[-~]\s*E?(\d{1,4}))?\b")
-            .expect("valid episode regex")
+        Regex::new(
+            r"(?i)\bS(\d{1,2})\s*,?\s*(?:E|Ep\.?\s*)(\d{1,4})(?:\s*[-~]\s*(?:E|Ep\.?\s*)?(\d{1,4}))?\b",
+        )
+        .expect("valid episode regex")
     });
     let mut season: Option<u32> = None;
     let mut min_ep: Option<u32> = None;
@@ -1233,9 +1395,20 @@ fn extract_grouped_episode_label(text: &str) -> String {
         max_ep = Some(max_ep.map_or(e2.max(e1), |prev| prev.max(e2).max(e1)));
     }
     match (season, min_ep, max_ep) {
-        (Some(s), Some(lo), Some(hi)) if hi > lo => format!("S{:02} E{:02}-E{:02}", s, lo, hi),
-        (Some(s), Some(ep), _) => format!("S{:02} E{:02}", s, ep),
-        _ => String::new(),
+        (Some(s), Some(lo), Some(hi)) => {
+            let label = if hi > lo {
+                format!("S{:02} E{:02}-E{:02}", s, lo, hi)
+            } else {
+                format!("S{:02} E{:02}", s, lo)
+            };
+            Some(GroupedEpisodeInfo {
+                season: s,
+                min_ep: lo,
+                max_ep: hi,
+                label,
+            })
+        }
+        _ => None,
     }
 }
 
@@ -1317,6 +1490,21 @@ pub(crate) fn parse_emby_media_card_from_payload_with_mp(
         String::new()
     };
 
+    let mut season_number = if item_type == "Season" {
+        ep_idx.or(parent_idx)
+    } else {
+        parent_idx
+    };
+    let mut episode_numbers = Vec::new();
+    if media_kind == "episode" {
+        if let Some(lo) = ep_idx {
+            let hi = ep_end.filter(|&e| e > lo).unwrap_or(lo);
+            for ep in lo..=hi.min(lo.saturating_add(100)) {
+                episode_numbers.push(ep);
+            }
+        }
+    }
+
     if episode_label.is_empty() && (media_kind == "episode" || media_kind == "series") {
         let desc = payload
             .get("Description")
@@ -1326,9 +1514,18 @@ pub(crate) fn parse_emby_media_card_from_payload_with_mp(
             .get("Title")
             .and_then(|v| v.as_str())
             .unwrap_or_default();
-        episode_label = extract_grouped_episode_label(desc);
-        if episode_label.is_empty() {
-            episode_label = extract_grouped_episode_label(webhook_title);
+        if let Some(info) = extract_grouped_episode_info(desc)
+            .or_else(|| extract_grouped_episode_info(webhook_title))
+        {
+            episode_label = info.label;
+            if season_number.is_none() {
+                season_number = Some(info.season);
+            }
+            if episode_numbers.is_empty() {
+                for ep in info.min_ep..=info.max_ep.min(info.min_ep.saturating_add(100)) {
+                    episode_numbers.push(ep);
+                }
+            }
         }
     }
 
@@ -1369,16 +1566,6 @@ pub(crate) fn parse_emby_media_card_from_payload_with_mp(
         Some((bytes, ctype)) if !bytes.is_empty() => (Some(bytes), Some(ctype)),
         _ => (None, None),
     };
-
-    let mut episode_numbers = Vec::new();
-    if media_kind == "episode" {
-        if let Some(lo) = ep_idx {
-            let hi = ep_end.filter(|&e| e > lo).unwrap_or(lo);
-            for ep in lo..=hi.min(lo.saturating_add(100)) {
-                episode_numbers.push(ep);
-            }
-        }
-    }
 
     let raw_lib_name = payload
         .get("LibraryName")
@@ -1425,7 +1612,7 @@ pub(crate) fn parse_emby_media_card_from_payload_with_mp(
         timestamp: Local::now().format("%Y-%m-%d %H:%M:%S").to_string(),
         item_id: item_id.clone(),
         series_id: series_id.clone(),
-        season_number: parent_idx,
+        season_number,
         episode_numbers,
         resolution: specs.resolution,
         media_source: specs.source,
@@ -1435,6 +1622,7 @@ pub(crate) fn parse_emby_media_card_from_payload_with_mp(
         audio_codec: specs.audio_codec,
         release_group: specs.release_group,
         language: specs.language,
+        suppress_path_spec_fallback: false,
         poster_bytes,
         poster_content_type,
     };
@@ -1442,7 +1630,6 @@ pub(crate) fn parse_emby_media_card_from_payload_with_mp(
 }
 
 fn extract_media_specs_from_emby_item(item: &serde_json::Value) -> ParsedMediaSpecs {
-    let mut specs = ParsedMediaSpecs::default();
     let streams = item
         .get("MediaSources")
         .and_then(|v| v.as_array())
@@ -1450,9 +1637,109 @@ fn extract_media_specs_from_emby_item(item: &serde_json::Value) -> ParsedMediaSp
         .and_then(|src| src.get("MediaStreams"))
         .or_else(|| item.get("MediaStreams"))
         .and_then(|v| v.as_array());
-    let Some(streams) = streams else {
-        return specs;
+    match streams {
+        Some(streams) => extract_media_specs_from_streams(streams),
+        None => ParsedMediaSpecs::default(),
+    }
+}
+
+fn extract_all_media_specs_from_emby_item(
+    item: &serde_json::Value,
+    media_kind: &str,
+    mp_movie_tpl: &str,
+    mp_tv_tpl: &str,
+) -> Vec<ParsedMediaSpecs> {
+    let item_path = item
+        .get("Path")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .unwrap_or_default();
+    let parse_path = |path: &str| {
+        if path.is_empty() {
+            ParsedMediaSpecs::default()
+        } else {
+            parse_media_specs_with_templates(path, media_kind, mp_movie_tpl, mp_tv_tpl).specs
+        }
     };
+
+    if let Some(sources) = item.get("MediaSources").and_then(|v| v.as_array()) {
+        if !sources.is_empty() {
+            let mut list = Vec::with_capacity(sources.len());
+            for src in sources {
+                let mut specs = src
+                    .get("MediaStreams")
+                    .and_then(|v| v.as_array())
+                    .map(|s| extract_media_specs_from_streams(s))
+                    .unwrap_or_default();
+                let src_path = src
+                    .get("Path")
+                    .and_then(|v| v.as_str())
+                    .map(str::trim)
+                    .filter(|p| !p.is_empty())
+                    .unwrap_or(item_path);
+                specs.merge_fallback(parse_path(src_path));
+                list.push(specs);
+            }
+            return list;
+        }
+    }
+
+    let mut specs = item
+        .get("MediaStreams")
+        .and_then(|v| v.as_array())
+        .map(|s| extract_media_specs_from_streams(s))
+        .unwrap_or_default();
+    specs.merge_fallback(parse_path(item_path));
+    if specs.resolution.is_empty()
+        && specs.source.is_empty()
+        && specs.video_codec.is_empty()
+        && specs.hdr_range.is_empty()
+        && specs.bit_depth.is_empty()
+        && specs.audio_codec.is_empty()
+        && specs.release_group.is_empty()
+        && specs.language.is_empty()
+    {
+        Vec::new()
+    } else {
+        vec![specs]
+    }
+}
+
+fn episode_matches_target(
+    ep: &serde_json::Value,
+    target_season: Option<u32>,
+    target_episodes: &[u32],
+) -> bool {
+    if let Some(want_season) = target_season {
+        let ep_season = ep
+            .get("ParentIndexNumber")
+            .and_then(|v| v.as_u64())
+            .and_then(|n| u32::try_from(n).ok());
+        if ep_season != Some(want_season) {
+            return false;
+        }
+    }
+    if target_episodes.is_empty() {
+        return true;
+    }
+    let Some(lo) = ep
+        .get("IndexNumber")
+        .and_then(|v| v.as_u64())
+        .and_then(|n| u32::try_from(n).ok())
+    else {
+        return false;
+    };
+    let hi = ep
+        .get("IndexNumberEnd")
+        .and_then(|v| v.as_u64())
+        .and_then(|n| u32::try_from(n).ok())
+        .filter(|&end| end > lo)
+        .unwrap_or(lo);
+    target_episodes.iter().any(|&want| want >= lo && want <= hi)
+}
+
+fn extract_media_specs_from_streams(streams: &[serde_json::Value]) -> ParsedMediaSpecs {
+    let mut specs = ParsedMediaSpecs::default();
     for st in streams {
         let st_type = st.get("Type").and_then(|v| v.as_str()).unwrap_or_default();
         if st_type.eq_ignore_ascii_case("Video") && specs.video_codec.is_empty() {
@@ -2243,6 +2530,8 @@ pub(super) async fn enrich_emby_media_card_with_options(
         cur_specs.merge_fallback(tpl_parsed.specs);
     }
 
+    let mut group_consensus: Option<SpecsConsensus> = None;
+
     if let Some(srv) = srv_opt {
         let client = EmbyClient::from_server(dispatcher, srv);
 
@@ -2350,34 +2639,146 @@ pub(super) async fn enrich_emby_media_card_with_options(
                                 card.item_path = trimmed_p.to_string();
                             }
                         }
-                        let mut fetched_specs = extract_media_specs_from_emby_item(mit);
-                        if !card.item_path.is_empty() {
-                            let tpl_res = parse_media_specs_with_templates(
-                                &card.item_path,
-                                &card.media_kind,
-                                mp_movie_tpl,
-                                mp_tv_tpl,
-                            );
-                            fetched_specs.merge_fallback(tpl_res.specs);
+                        let fetched_variants = extract_all_media_specs_from_emby_item(
+                            mit,
+                            &card.media_kind,
+                            mp_movie_tpl,
+                            mp_tv_tpl,
+                        );
+                        if fetched_variants.len() > 1 {
+                            let mut consensus = SpecsConsensus::default();
+                            for variant in &fetched_variants {
+                                consensus.fold(variant);
+                            }
+                            cur_specs = consensus.resolved_specs();
+                            group_consensus = Some(consensus);
+                        } else {
+                            let mut fetched_specs = extract_media_specs_from_emby_item(mit);
+                            if !card.item_path.is_empty() {
+                                let tpl_res = parse_media_specs_with_templates(
+                                    &card.item_path,
+                                    &card.media_kind,
+                                    mp_movie_tpl,
+                                    mp_tv_tpl,
+                                );
+                                fetched_specs.merge_fallback(tpl_res.specs);
+                            }
+                            // Prefer real Emby MediaStreams for video/audio codecs while keeping parsed group/source.
+                            let prev_group = cur_specs.release_group.clone();
+                            let prev_source = cur_specs.source.clone();
+                            let prev_lang = cur_specs.language.clone();
+                            let mut merged = fetched_specs;
+                            if !prev_group.is_empty() && merged.release_group.is_empty() {
+                                merged.release_group = prev_group;
+                            }
+                            if !prev_source.is_empty() && merged.source.is_empty() {
+                                merged.source = prev_source;
+                            }
+                            if !prev_lang.is_empty() {
+                                merged.language = prev_lang;
+                            }
+                            merged.merge_fallback(cur_specs);
+                            cur_specs = merged;
                         }
-                        // Prefer real Emby MediaStreams for video/audio codecs while keeping parsed group/source.
-                        let prev_group = cur_specs.release_group.clone();
-                        let prev_source = cur_specs.source.clone();
-                        let prev_lang = cur_specs.language.clone();
-                        let mut merged = fetched_specs;
-                        if !prev_group.is_empty() && merged.release_group.is_empty() {
-                            merged.release_group = prev_group;
-                        }
-                        if !prev_source.is_empty() && merged.source.is_empty() {
-                            merged.source = prev_source;
-                        }
-                        if !prev_lang.is_empty() {
-                            merged.language = prev_lang;
-                        }
-                        merged.merge_fallback(cur_specs);
-                        cur_specs = merged;
                     }
                 }
+            }
+        }
+
+        // Emby grouped Series/Season webhooks only carry the folder path and no MediaSources.
+        // Drill down to matching child Episodes and apply homogeneous-only consensus:
+        // show specs when all matched episodes agree; omit conflicting quality or release_group.
+        let container_parent_id = if !item_id.is_empty() {
+            item_id.as_str()
+        } else {
+            series_id.as_str()
+        };
+        let series_lookup_id = if !series_id.is_empty() {
+            series_id.as_str()
+        } else if card.media_kind == "series" {
+            item_id.as_str()
+        } else {
+            ""
+        };
+        let should_drill_down = (card.media_kind == "series" || card.item_path.is_empty())
+            && group_consensus.is_none()
+            && cur_specs.resolution.is_empty()
+            && cur_specs.release_group.is_empty()
+            && (!container_parent_id.is_empty() || !series_lookup_id.is_empty());
+        if should_drill_down {
+            let mut consensus = SpecsConsensus::default();
+            let mut matched_samples = 0usize;
+            let fold_episodes = |body: &serde_json::Value,
+                                 consensus: &mut SpecsConsensus|
+             -> usize {
+                let mut count = 0usize;
+                if let Some(episodes) = body.get("Items").and_then(|v| v.as_array()) {
+                    for ep in episodes {
+                        if !episode_matches_target(ep, card.season_number, &card.episode_numbers) {
+                            continue;
+                        }
+                        for variant in extract_all_media_specs_from_emby_item(
+                            ep,
+                            "episode",
+                            mp_movie_tpl,
+                            mp_tv_tpl,
+                        ) {
+                            consensus.fold(&variant);
+                            count += 1;
+                        }
+                    }
+                }
+                count
+            };
+
+            if !container_parent_id.is_empty() && card.media_kind == "series" {
+                if let Some(body) = client
+                    .get_json_opt::<serde_json::Value>(
+                        "/emby/Items",
+                        &[
+                            ("ParentId", container_parent_id),
+                            ("IncludeItemTypes", "Episode"),
+                            ("Recursive", "true"),
+                            ("SortBy", "DateCreated"),
+                            ("SortOrder", "Descending"),
+                            ("Limit", "200"),
+                            ("Fields", "Path,MediaSources"),
+                        ],
+                        Duration::from_secs(5),
+                    )
+                    .await
+                {
+                    matched_samples += fold_episodes(&body, &mut consensus);
+                }
+            }
+
+            if matched_samples == 0 && !series_lookup_id.is_empty() {
+                let shows_path = format!("/emby/Shows/{}/Episodes", series_lookup_id);
+                let season_str = card.season_number.map(|s| s.to_string());
+                let mut query: Vec<(&str, &str)> = vec![("Fields", "Path,MediaSources")];
+                if let Some(ref s) = season_str {
+                    query.push(("Season", s.as_str()));
+                }
+                if let Some(body) = client
+                    .get_json_opt::<serde_json::Value>(&shows_path, &query, Duration::from_secs(5))
+                    .await
+                {
+                    matched_samples += fold_episodes(&body, &mut consensus);
+                }
+            }
+
+            if matched_samples > 0 {
+                cur_specs = consensus.resolved_specs();
+                group_consensus = Some(consensus);
+            } else {
+                tracing::debug!(
+                    media_kind = %card.media_kind,
+                    item_id = %item_id,
+                    series_id = %series_id,
+                    season = ?card.season_number,
+                    episodes = ?card.episode_numbers,
+                    "Emby grouped/pathless episode drill-down found no matching episode specs"
+                );
             }
         }
 
@@ -2399,9 +2800,17 @@ pub(super) async fn enrich_emby_media_card_with_options(
 
     let mut mp_cover_url = String::new();
     if let Some(mp) = mp_cfg {
+        let missing_group = cur_specs.release_group.is_empty()
+            && !group_consensus
+                .as_ref()
+                .is_some_and(SpecsConsensus::has_release_group_conflict);
+        let missing_res = cur_specs.resolution.is_empty()
+            && !group_consensus
+                .as_ref()
+                .is_some_and(SpecsConsensus::has_resolution_conflict);
         let missing_any = card.rating.is_none()
-            || cur_specs.release_group.is_empty()
-            || cur_specs.resolution.is_empty()
+            || missing_group
+            || missing_res
             || card.tmdb_id.is_empty()
             || card.overview.is_empty();
         if mp.enabled && mp.enable_recognize_fallback && missing_any {
@@ -2418,6 +2827,9 @@ pub(super) async fn enrich_emby_media_card_with_options(
                 super::moviepilot::recognize_media_fallback(dispatcher, mp, query_name).await
             {
                 cur_specs.merge_fallback(rec.specs);
+                if let Some(ref consensus) = group_consensus {
+                    consensus.apply_conflicts_to(&mut cur_specs);
+                }
                 if card.rating.is_none() {
                     card.rating = rec.rating;
                 }
@@ -2456,6 +2868,12 @@ pub(super) async fn enrich_emby_media_card_with_options(
     card.audio_codec = cur_specs.audio_codec;
     card.release_group = cur_specs.release_group;
     card.language = cur_specs.language;
+    if group_consensus
+        .as_ref()
+        .is_some_and(SpecsConsensus::has_any_conflict)
+    {
+        card.suppress_path_spec_fallback = true;
+    }
 
     let local_roots_owned: Vec<String> = cover_opts
         .map(|o| o.local_roots.to_vec())
@@ -2931,6 +3349,338 @@ mod cover_pipeline_tests {
             1,
             "concurrent identical remote cover fetches must coalesce via singleflight lock"
         );
+
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn test_grouped_series_webhook_drills_down_with_homogeneous_and_mixed_consensus() {
+        use super::{
+            enrich_emby_media_card_with_options, EmbyCoverFetchOptions, EmbyServerConfig,
+            IntegrationDispatcher,
+        };
+        use axum::{extract::Query, routing::get, Json, Router};
+        use std::collections::HashMap;
+        use std::sync::Arc;
+        use tokio::sync::Mutex;
+
+        let mock_episodes: Arc<Mutex<Vec<serde_json::Value>>> = Arc::new(Mutex::new(Vec::new()));
+        let mock_episodes_route = mock_episodes.clone();
+        let app = Router::new()
+            .route(
+                "/emby/Items",
+                get(move |Query(params): Query<HashMap<String, String>>| {
+                    let episodes_store = mock_episodes_route.clone();
+                    async move {
+                        if params.get("IncludeItemTypes").map(String::as_str) == Some("Episode") {
+                            let items = episodes_store.lock().await.clone();
+                            return Json(serde_json::json!({ "Items": items }));
+                        }
+                        if params.get("Ids").map(String::as_str) == Some("series-100") {
+                            return Json(serde_json::json!({
+                                "Items": [{
+                                    "Id": "series-100",
+                                    "Type": "Series",
+                                    "Name": "冰剑的魔术师将要统一世界",
+                                    "Path": "/mnt2/strm/pilipili/新番连载/冰剑的魔术师将要统一世界 (2023)",
+                                    "CommunityRating": 4.7,
+                                    "ProviderIds": { "Tmdb": "200777" }
+                                }]
+                            }));
+                        }
+                        if params.get("Ids").map(String::as_str) == Some("series-200,ep-mv-1") {
+                            return Json(serde_json::json!({
+                                "Items": [
+                                    {
+                                        "Id": "series-200",
+                                        "Type": "Series",
+                                        "Name": "Fate strange Fake",
+                                        "Path": "/mnt2/strm/Anime/Fate strange Fake (2024)"
+                                    },
+                                    {
+                                        "Id": "ep-mv-1",
+                                        "Type": "Episode",
+                                        "SeriesId": "series-200",
+                                        "Path": "/mnt2/strm/Anime/Fate strange Fake (2024)/Season 1/Fate strange Fake S01E01 1080p.简繁内封.绿茶字幕组.strm",
+                                        "MediaSources": [
+                                            {
+                                                "Path": "/mnt2/strm/Anime/Fate strange Fake (2024)/Season 1/Fate strange Fake S01E01 1080p.简繁内封.绿茶字幕组.strm",
+                                                "MediaStreams": [
+                                                    { "Type": "Video", "Width": 1920, "Height": 1080, "Codec": "hevc" }
+                                                ]
+                                            },
+                                            {
+                                                "Path": "/mnt2/strm/Anime/Fate strange Fake (2024)/Season 1/Fate strange Fake S01E01 1080p.x265.ADE.strm",
+                                                "MediaStreams": [
+                                                    { "Type": "Video", "Width": 1920, "Height": 1080, "Codec": "hevc" }
+                                                ]
+                                            }
+                                        ]
+                                    }
+                                ]
+                            }));
+                        }
+                        Json(serde_json::json!({ "Items": [] }))
+                    }
+                }),
+            )
+            .route(
+                "/emby/Shows/series-fallback/Episodes",
+                get(|| async {
+                    Json(serde_json::json!({
+                        "Items": [{
+                            "Id": "ep-fb-11",
+                            "Type": "Episode",
+                            "ParentIndexNumber": 1,
+                            "IndexNumber": 11,
+                            "Path": "/mnt2/strm/pilipili/新番连载/被流放/Season 1/被流放的开挂魔术师讴歌随心所欲第二人生 S01E11 1080p.简繁特效.Crunchyroll@Nest.strm"
+                        }]
+                    }))
+                }),
+            )
+            .route(
+                "/emby/Library/SelectableMediaFolders",
+                get(|| async {
+                    Json(serde_json::json!([
+                        { "Name": "新番连载", "SubFolders": [{ "Path": "/mnt2/strm/pilipili/新番连载" }] }
+                    ]))
+                }),
+            );
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let dispatcher = IntegrationDispatcher::new().unwrap();
+        let srv = EmbyServerConfig {
+            id: "emby-group-1".into(),
+            name: "MockEmby".into(),
+            enabled: true,
+            host: format!("http://{}", addr),
+            public_host: String::new(),
+            api_key: "secret".into(),
+            time_delay: 1,
+            refresh_on_strm: true,
+            refresh_on_metadata: true,
+            refresh_on_wash: true,
+            sync_subtitles_via_strm_assistant: false,
+            path_mappings: vec![],
+        };
+        let opts = EmbyCoverFetchOptions {
+            poster_style: "none",
+            tmdb_api_key: "",
+            local_roots: &[],
+            moviepilot: None,
+            blocking_fs_semaphore: None,
+            local_cover_timeout: None,
+        };
+
+        // Case 1: Single-episode grouped Series webhook (S02 E11) drills down to episode .strm
+        *mock_episodes.lock().await = vec![
+            serde_json::json!({
+                "Id": "ep-11",
+                "Type": "Episode",
+                "ParentIndexNumber": 2,
+                "IndexNumber": 11,
+                "Path": "/mnt2/strm/pilipili/新番连载/冰剑的魔术师将要统一世界 (2023)/Season 2/冰剑的魔术师将要统一世界 S02E11 1080p.WEB-DL.简繁内封.LoliHouse.strm"
+            }),
+            serde_json::json!({
+                "Id": "ep-10",
+                "Type": "Episode",
+                "ParentIndexNumber": 2,
+                "IndexNumber": 10,
+                "Path": "/mnt2/strm/pilipili/新番连载/冰剑的魔术师将要统一世界 (2023)/Season 2/冰剑的魔术师将要统一世界 S02E10 2160p.BDRip.NC-Raws.strm"
+            }),
+        ];
+        let payload_s02e11 = serde_json::json!({
+            "Event": "library.new",
+            "Title": "冰剑的魔术师将要统一世界: S02E11 已添加",
+            "Description": "S02E11 - 第11集",
+            "Item": {
+                "Id": "series-100",
+                "Type": "Series",
+                "Name": "冰剑的魔术师将要统一世界",
+                "Path": "/mnt2/strm/pilipili/新番连载/冰剑的魔术师将要统一世界 (2023)"
+            }
+        });
+        let card1 = enrich_emby_media_card_with_options(
+            &dispatcher,
+            std::slice::from_ref(&srv),
+            &payload_s02e11,
+            None,
+            None,
+            Some(&opts),
+        )
+        .await;
+        assert_eq!(card1.episode_label, "S02 E11");
+        assert_eq!(card1.resolution, "1080p");
+        assert_eq!(card1.media_source, "WEB-DL");
+        assert_eq!(card1.release_group, "LoliHouse");
+
+        // Case 2: Multi-episode grouped Series webhook (S02 E01-E02), homogeneous -> show both
+        *mock_episodes.lock().await = vec![
+            serde_json::json!({
+                "Id": "ep-1",
+                "Type": "Episode",
+                "ParentIndexNumber": 2,
+                "IndexNumber": 1,
+                "Path": "/mnt2/strm/pilipili/新番连载/冰剑/Season 2/冰剑 S02E01 1080p.WEB-DL.LoliHouse.strm"
+            }),
+            serde_json::json!({
+                "Id": "ep-2",
+                "Type": "Episode",
+                "ParentIndexNumber": 2,
+                "IndexNumber": 2,
+                "Path": "/mnt2/strm/pilipili/新番连载/冰剑/Season 2/冰剑 S02E02 1080p.WEB-DL.LoliHouse.strm"
+            }),
+        ];
+        let payload_s02e01_02 = serde_json::json!({
+            "Event": "library.new",
+            "Description": "S02E01 - Ep1\nS02E02 - Ep2",
+            "Item": {
+                "Id": "series-100",
+                "Type": "Series",
+                "Name": "冰剑的魔术师将要统一世界",
+                "Path": "/mnt2/strm/pilipili/新番连载/冰剑"
+            }
+        });
+        let card2 = enrich_emby_media_card_with_options(
+            &dispatcher,
+            std::slice::from_ref(&srv),
+            &payload_s02e01_02,
+            None,
+            None,
+            Some(&opts),
+        )
+        .await;
+        assert_eq!(card2.resolution, "1080p");
+        assert_eq!(card2.media_source, "WEB-DL");
+        assert_eq!(card2.release_group, "LoliHouse");
+
+        // Case 3: Multi-episode grouped Series webhook, same resolution but different release groups
+        *mock_episodes.lock().await = vec![
+            serde_json::json!({
+                "Id": "ep-1",
+                "Type": "Episode",
+                "ParentIndexNumber": 2,
+                "IndexNumber": 1,
+                "Path": "/mnt2/strm/pilipili/新番连载/冰剑/Season 2/冰剑 S02E01 1080p.WEB-DL.LoliHouse.strm"
+            }),
+            serde_json::json!({
+                "Id": "ep-2",
+                "Type": "Episode",
+                "ParentIndexNumber": 2,
+                "IndexNumber": 2,
+                "Path": "/mnt2/strm/pilipili/新番连载/冰剑/Season 2/冰剑 S02E02 1080p.WEB-DL.NC-Raws.strm"
+            }),
+        ];
+        let card3 = enrich_emby_media_card_with_options(
+            &dispatcher,
+            std::slice::from_ref(&srv),
+            &payload_s02e01_02,
+            None,
+            None,
+            Some(&opts),
+        )
+        .await;
+        assert_eq!(card3.resolution, "1080p");
+        assert_eq!(card3.media_source, "WEB-DL");
+        assert_eq!(
+            card3.release_group, "",
+            "mixed release groups must not be force-displayed"
+        );
+
+        // Case 4: Multi-episode grouped Series webhook, different resolutions & groups -> clear both
+        *mock_episodes.lock().await = vec![
+            serde_json::json!({
+                "Id": "ep-1",
+                "Type": "Episode",
+                "ParentIndexNumber": 2,
+                "IndexNumber": 1,
+                "Path": "/mnt2/strm/pilipili/新番连载/冰剑/Season 2/冰剑 S02E01 1080p.WEB-DL.HEVC.LoliHouse.strm"
+            }),
+            serde_json::json!({
+                "Id": "ep-2",
+                "Type": "Episode",
+                "ParentIndexNumber": 2,
+                "IndexNumber": 2,
+                "Path": "/mnt2/strm/pilipili/新番连载/冰剑/Season 2/冰剑 S02E02 2160p.WEB-DL.HEVC.NC-Raws.strm"
+            }),
+        ];
+        let card4 = enrich_emby_media_card_with_options(
+            &dispatcher,
+            std::slice::from_ref(&srv),
+            &payload_s02e01_02,
+            None,
+            None,
+            Some(&opts),
+        )
+        .await;
+        assert_eq!(card4.resolution, "");
+        assert_eq!(card4.media_source, "");
+        assert_eq!(card4.video_codec, "");
+        assert_eq!(card4.release_group, "");
+
+        // Case 5: Single Episode with multi-version MediaSources (same 1080p HEVC, different groups)
+        let payload_mv = serde_json::json!({
+            "Event": "library.new",
+            "Item": {
+                "Id": "ep-mv-1",
+                "SeriesId": "series-200",
+                "Type": "Episode",
+                "SeriesName": "Fate strange Fake",
+                "ParentIndexNumber": 1,
+                "IndexNumber": 1
+            }
+        });
+        let card5 = enrich_emby_media_card_with_options(
+            &dispatcher,
+            std::slice::from_ref(&srv),
+            &payload_mv,
+            None,
+            None,
+            Some(&opts),
+        )
+        .await;
+        assert_eq!(card5.resolution, "1080p");
+        assert_eq!(card5.video_codec, "HEVC");
+        assert_eq!(
+            card5.release_group, "",
+            "multi-version episode with different groups must hide release_group"
+        );
+        assert!(
+            card5.suppress_path_spec_fallback,
+            "multi-version conflict must set suppress_path_spec_fallback so renderer will not resurrect item_path group"
+        );
+
+        // Case 6: /emby/Items?ParentId returns empty -> falls back to /emby/Shows/{id}/Episodes
+        *mock_episodes.lock().await = Vec::new();
+        let payload_fallback = serde_json::json!({
+            "Event": "library.new",
+            "Description": "S01E11 - 第11集",
+            "Item": {
+                "Id": "series-fallback",
+                "Type": "Series",
+                "Name": "被流放的开挂魔术师讴歌随心所欲第二人生",
+                "Path": "/mnt2/strm/pilipili/新番连载/被流放"
+            }
+        });
+        let card6 = enrich_emby_media_card_with_options(
+            &dispatcher,
+            std::slice::from_ref(&srv),
+            &payload_fallback,
+            None,
+            None,
+            Some(&opts),
+        )
+        .await;
+        assert_eq!(card6.episode_label, "S01 E11");
+        assert_eq!(card6.resolution, "1080p");
+        assert_eq!(card6.language, "简繁特效");
+        assert_eq!(card6.release_group, "Crunchyroll@Nest");
+        assert!(!card6.suppress_path_spec_fallback);
 
         server.abort();
     }

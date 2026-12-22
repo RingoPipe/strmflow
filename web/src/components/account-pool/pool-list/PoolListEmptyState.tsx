@@ -7,7 +7,7 @@ interface PoolListEmptyStateProps {
 
 export function PoolListEmptyState({ onCreatePool }: PoolListEmptyStateProps) {
   return (
-    <Panel>
+    <Panel decorative>
       <div className="py-10 text-center space-y-2">
         <Layers className="h-8 w-8 mx-auto text-ink-subtle" />
         <div className="text-sm font-medium text-slate-700 dark:text-zinc-300">

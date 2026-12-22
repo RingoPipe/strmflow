@@ -29,7 +29,7 @@ export const DuplicatesTable = memo(function DuplicatesTable({
   );
 
   return (
-    <Panel noPad>
+    <Panel noPad title="同目录重名项" count={groups.length}>
       <ScrollableTable
         label="同目录重名项列表"
         className="h-[calc(100vh-335px)] min-h-[340px] overflow-y-auto"

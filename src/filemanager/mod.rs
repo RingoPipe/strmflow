@@ -15,7 +15,7 @@ pub use download::{
 };
 pub use rename::{
     classify_media_kind, compute_batch_rename_preview, execute_batch_rename, preview_batch_rename,
-    rename_item,
+    recover_local_batch_rename_journals, rename_item, RenameJournalRecoveryReport,
 };
 pub use security::{
     canonicalize_clean, collect_allowed_local_roots, has_operator_allowed_local_roots,

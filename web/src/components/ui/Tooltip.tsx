@@ -1,8 +1,7 @@
-import React, { createContext, useContext, useRef, useState } from 'react';
+import React, { useContext, useRef, useState } from 'react';
 import * as RadixTooltip from '@radix-ui/react-tooltip';
 import { HelpCircle } from 'lucide-react';
-
-const HasTooltipProviderContext = createContext(false);
+import { HasTooltipProviderContext } from './tooltipContext';
 
 export function TooltipProvider({
   children,

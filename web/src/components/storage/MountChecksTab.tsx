@@ -29,7 +29,7 @@ export function MountChecksTab({
   const isMobile = useIsMobile();
 
   return (
-    <Panel noPad>
+    <Panel noPad title="掉盘检测规则" count={checks.length}>
       {isMobile ? (
         checks.length === 0 ? (
           <div className="py-10 text-center text-xs text-ink-muted">暂无掉盘检测配置组</div>

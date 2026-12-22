@@ -121,9 +121,12 @@ export const AppHeader = memo(function AppHeader({
             <span aria-hidden="true" className="hidden lg:inline text-ink-subtle/60 shrink-0">
               /
             </span>
-            <h1 className="text-[14.5px] lg:text-[13.5px] font-semibold tracking-[-0.015em] text-ink-primary truncate min-w-0">
+            <span
+              aria-current="page"
+              className="text-[14.5px] lg:text-[13.5px] font-semibold tracking-[-0.015em] text-ink-primary truncate min-w-0"
+            >
               {activeNavLabel}
-            </h1>
+            </span>
             {subTitle && (
               <>
                 <span aria-hidden="true" className="hidden sm:inline text-ink-subtle/60 shrink-0">

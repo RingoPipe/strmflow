@@ -70,6 +70,7 @@ pub struct EmbyMediaNotifyCard {
     pub audio_codec: String,
     pub release_group: String,
     pub language: String,
+    pub suppress_path_spec_fallback: bool,
     pub poster_bytes: Option<Vec<u8>>,
     pub poster_content_type: Option<&'static str>,
 }

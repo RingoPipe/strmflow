@@ -15,6 +15,7 @@ export {
 } from './ui/styles';
 
 export { Toolbar, Panel } from './ui/Layout';
+export type { PanelProps } from './ui/Layout';
 export { PageHeader } from './ui/PageHeader';
 export type { PageHeaderProps } from './ui/PageHeader';
 export {
@@ -61,6 +62,8 @@ export { ProgressBar } from './ui/ProgressBar';
 export type { ProgressBarProps, ProgressBarTone } from './ui/ProgressBar';
 
 export { Tooltip, TooltipProvider } from './ui/Tooltip';
+export { PathDisplay } from './ui/PathDisplay';
+export type { PathDisplayProps } from './ui/PathDisplay';
 
 export {
   PopoverMenu,
