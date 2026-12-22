@@ -53,7 +53,7 @@ describe('UiPrimitives ARIA semantics', () => {
     const { container } = render(
       <main>
         <h1>页面主标题</h1>
-        <Panel title="默认二级标题">
+        <Panel title="默认二级标题" count={12}>
           <p>默认内容</p>
         </Panel>
         <Panel title="三级子标题" headingLevel="h3">
@@ -62,13 +62,14 @@ describe('UiPrimitives ARIA semantics', () => {
         <Panel title="四级子标题" headingLevel="h4">
           <p>四级内容</p>
         </Panel>
-        <Panel>
+        <Panel decorative>
           <p>无标题容器</p>
         </Panel>
       </main>
     );
 
     const h2 = screen.getByRole('heading', { level: 2, name: '默认二级标题' });
+    expect(screen.getByText('12 项')).toBeInTheDocument();
     const defaultSection = screen.getByRole('region', { name: '默认二级标题' });
     expect(defaultSection.tagName).toBe('SECTION');
     expect(defaultSection).toHaveAttribute('aria-labelledby', h2.id);
@@ -81,12 +82,19 @@ describe('UiPrimitives ARIA semantics', () => {
     const h4Section = screen.getByRole('region', { name: '四级子标题' });
     expect(h4Section).toHaveAttribute('aria-labelledby', h4.id);
 
-    // Untitled Panel renders a plain div rather than a region landmark
     expect(screen.getAllByRole('region')).toHaveLength(3);
     expect(screen.getByText('无标题容器').closest('section')).toBeNull();
 
+    const invalidPanelCheck = () => (
+      // @ts-expect-error Panel requires either title or decorative={true}
+      <Panel>
+        <p>missing title</p>
+      </Panel>
+    );
+    expect(typeof invalidPanelCheck).toBe('function');
+
     const results = await axe.run(container, {
-      rules: { 'color-contrast': { enabled: false } },
+      rules: { 'color-contrast': { enabled: false }, 'heading-order': { enabled: true } },
     });
     expect(results.violations).toEqual([]);
   });

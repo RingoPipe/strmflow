@@ -22,7 +22,7 @@ export function CustomNotifyTab({
   onChange: (next: CustomNotifyConfig) => void;
 }) {
   return (
-    <Panel>
+    <Panel title="自定义 HTTP 通知配置">
       <div className="max-w-2xl space-y-1">
         <FormRow label="启用">
           <div className="pt-1">

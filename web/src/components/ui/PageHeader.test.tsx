@@ -16,21 +16,21 @@ describe('PageHeader', () => {
       />
     );
 
-    expect(screen.getByRole('heading', { level: 2, name: '同步任务' })).toBeInTheDocument();
+    expect(screen.getByRole('heading', { level: 1, name: '同步任务' })).toBeInTheDocument();
     expect(screen.getByText('18')).toBeInTheDocument();
     expect(screen.getByText('活跃 4')).toBeInTheDocument();
     expect(screen.getByText('按目录映射同步云盘 STRM')).toBeInTheDocument();
     expect(screen.getByRole('button', { name: '新建任务' })).toBeInTheDocument();
 
     const results = await axe.run(container, {
-      rules: { 'color-contrast': { enabled: false } },
+      rules: { 'color-contrast': { enabled: false }, 'heading-order': { enabled: true } },
     });
     expect(results.violations).toEqual([]);
   });
 
   it('omits optional slots when not provided', () => {
     render(<PageHeader title="仪表盘" />);
-    expect(screen.getByRole('heading', { level: 2, name: '仪表盘' })).toBeInTheDocument();
+    expect(screen.getByRole('heading', { level: 1, name: '仪表盘' })).toBeInTheDocument();
     expect(screen.queryByRole('button')).not.toBeInTheDocument();
   });
 });
