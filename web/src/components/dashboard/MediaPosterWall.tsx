@@ -22,9 +22,12 @@ export const MediaPosterWall = memo(function MediaPosterWall({
   const [posterErrIds, setPosterErrIds] = useState<Record<string, boolean>>({});
   const stripRef = useRef<HTMLDivElement>(null);
 
+  const activeLib =
+    selectedLib === 'ALL' || allLibraries.includes(selectedLib) ? selectedLib : 'ALL';
+
   const visibleWall = useMemo(
-    () => filterVisibleWall(mediaData, selectedLib),
-    [mediaData, selectedLib]
+    () => filterVisibleWall(mediaData, activeLib),
+    [mediaData, activeLib]
   );
   const canExpand = visibleWall.length > 8;
   const isExpanded = wallExpanded && canExpand;
@@ -33,7 +36,7 @@ export const MediaPosterWall = memo(function MediaPosterWall({
     if (stripRef.current) {
       stripRef.current.scrollLeft = 0;
     }
-  }, [selectedLib]);
+  }, [activeLib]);
 
   useEffect(() => {
     const el = stripRef.current;
@@ -51,6 +54,7 @@ export const MediaPosterWall = memo(function MediaPosterWall({
   const expandButton = canExpand ? (
     <button
       type="button"
+      aria-expanded={isExpanded}
       onClick={() => setWallExpanded((v) => !v)}
       className="inline-flex items-center justify-center min-h-[44px] min-w-[44px] lg:min-h-0 lg:min-w-0 lg:h-7 rounded-md border border-border-default bg-surface-card px-2.5 py-1 text-xs font-medium text-ink-secondary hover:bg-surface-subtle hover:text-ink-primary transition-colors tabular-nums shrink-0"
     >
@@ -99,10 +103,10 @@ export const MediaPosterWall = memo(function MediaPosterWall({
             className="inline-flex flex-wrap items-center rounded-lg border border-border-default bg-surface-subtle p-0.5 text-xs"
           >
             <ToggleButton
-              pressed={selectedLib === 'ALL'}
+              pressed={activeLib === 'ALL'}
               onClick={() => setSelectedLib('ALL')}
               className={`inline-flex items-center justify-center min-h-[44px] min-w-[44px] lg:min-h-0 lg:min-w-0 rounded-md px-2.5 py-1 font-medium transition-colors duration-150 ${
-                selectedLib === 'ALL'
+                activeLib === 'ALL'
                   ? 'bg-surface-card dark:bg-surface-elevated text-ink-primary border border-border-default'
                   : 'border border-transparent text-ink-muted hover:text-ink-primary'
               }`}
@@ -112,10 +116,10 @@ export const MediaPosterWall = memo(function MediaPosterWall({
             {allLibraries.map((lib) => (
               <ToggleButton
                 key={lib}
-                pressed={selectedLib === lib}
+                pressed={activeLib === lib}
                 onClick={() => setSelectedLib(lib)}
                 className={`inline-flex items-center justify-center min-h-[44px] min-w-[44px] lg:min-h-0 lg:min-w-0 rounded-md px-2.5 py-1 font-medium transition-colors duration-150 ${
-                  selectedLib === lib
+                  activeLib === lib
                     ? 'bg-surface-card dark:bg-surface-elevated text-ink-primary border border-border-default'
                     : 'border border-transparent text-ink-muted hover:text-ink-primary'
                 }`}

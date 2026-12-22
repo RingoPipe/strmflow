@@ -107,7 +107,7 @@ function ActivityRow({ rec, kind }: { rec: MediaActivityRecord; kind: 'added' | 
           )}
         </div>
         <div
-          className="mt-0.5 flex items-center gap-1.5 text-xs text-ink-muted min-w-0 tabular-nums"
+          className="mt-0.5 flex items-center gap-1.5 text-xs text-ink-muted min-w-0 overflow-hidden tabular-nums"
           title={fullPathLabel}
         >
           {secondaryLabel &&
@@ -116,7 +116,7 @@ function ActivityRow({ rec, kind }: { rec: MediaActivityRecord; kind: 'added' | 
                 type="button"
                 aria-expanded={expanded}
                 onClick={() => setExpanded((v) => !v)}
-                className="truncate text-left hover:text-ink-secondary transition-colors cursor-pointer focus-visible:outline-none focus-visible:underline"
+                className="truncate text-left hover:text-ink-secondary transition-colors cursor-pointer rounded-sm focus-visible:underline"
               >
                 {secondaryLabel}
               </button>
@@ -125,17 +125,21 @@ function ActivityRow({ rec, kind }: { rec: MediaActivityRecord; kind: 'added' | 
             ))}
           {rec.task_name && (
             <>
-              <span aria-hidden="true" className="shrink-0">
-                ·
-              </span>
-              <span className="shrink-0">{rec.task_name}</span>
+              {secondaryLabel && (
+                <span aria-hidden="true" className="shrink-0">
+                  ·
+                </span>
+              )}
+              <span className="min-w-0 truncate">{rec.task_name}</span>
             </>
           )}
           {rec.file_size > 0 && (
             <>
-              <span aria-hidden="true" className="shrink-0">
-                ·
-              </span>
+              {(secondaryLabel || rec.task_name) && (
+                <span aria-hidden="true" className="shrink-0">
+                  ·
+                </span>
+              )}
               <span className="shrink-0">{formatDashboardBytes(rec.file_size)}</span>
             </>
           )}

@@ -88,14 +88,24 @@ describe('logsCenterHelpers', () => {
     );
   });
 
-  it('maps log level badge classes and builds export filenames', () => {
-    expect(logLevelBadgeClass('error')).toContain('rose');
-    expect(logLevelBadgeClass('WARN')).toContain('amber');
-    expect(logLevelBadgeClass('WARNING')).toContain('amber');
-    expect(logLevelBadgeClass('SUCCESS')).toContain('emerald');
-    expect(logLevelBadgeClass('DEBUG')).toContain('zinc');
-    expect(logLevelBadgeClass('TRACE')).toContain('zinc');
-    expect(logLevelBadgeClass('INFO')).toContain('teal');
+  it('maps log level badge classes with standard Tailwind v3 opacity modifiers and builds export filenames', () => {
+    const cases: [string, string, string][] = [
+      ['error', 'bg-rose-500/10', 'dark:bg-rose-400/15'],
+      ['WARN', 'bg-amber-500/15', 'dark:bg-amber-400/15'],
+      ['WARNING', 'bg-amber-500/15', 'dark:bg-amber-400/15'],
+      ['SUCCESS', 'bg-emerald-500/10', 'dark:bg-emerald-400/15'],
+      ['DEBUG', 'bg-slate-500/10', 'dark:bg-zinc-400/15'],
+      ['TRACE', 'bg-slate-400/10', 'dark:bg-zinc-500/15'],
+      ['INFO', 'bg-teal-500/10', 'dark:bg-teal-400/15'],
+    ];
+
+    for (const [level, lightBg, darkBg] of cases) {
+      const cls = logLevelBadgeClass(level);
+      expect(cls).toContain(lightBg);
+      expect(cls).toContain(darkBg);
+      expect(cls).not.toMatch(/\/(?:12|14)\b/);
+    }
+
     expect(buildLogExportFilename(new Date(2026, 0, 2, 3, 4, 5))).toBe(
       'strmflow-logs-20260102-030405.log'
     );
