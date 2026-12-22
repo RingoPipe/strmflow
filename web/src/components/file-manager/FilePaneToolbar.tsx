@@ -35,6 +35,7 @@ export function FilePaneToolbar({ ctrl }: { ctrl: FilePaneController }) {
     setShowCompareStrm,
     setShowLocalOrganize,
     busyAction,
+    entryCounts,
     loadDirectory,
     refreshCurrent,
     handleGlobalSearch,
@@ -120,6 +121,9 @@ export function FilePaneToolbar({ ctrl }: { ctrl: FilePaneController }) {
           searchInput={searchInput}
           searchingGlobal={searchingGlobal}
           kindFilter={kindFilter}
+          filteredCount={entryCounts?.total}
+          loading={loading}
+          hasGlobalResults={Boolean(globalResults)}
           onSelectLocalMode={() => {
             setSearchMode('local');
             setGlobalResults(null);

@@ -423,6 +423,61 @@ describe('FilePaneToolbar', () => {
       expect(ctrl.setSearchInput).toHaveBeenCalledWith('');
       expect(ctrl.setSearchMode).toHaveBeenCalledWith('local');
     });
+
+    it('announces local filter entry counts via pre-mounted LiveStatus without moving focus', async () => {
+      vi.useFakeTimers();
+      try {
+        const ctrl = createMockController({
+          loading: true,
+          entryCounts: { total: 0, folders: 0, files: 0 },
+        });
+        const { container, rerender } = render(<FilePaneToolbar ctrl={ctrl} />);
+
+        const liveRegion = screen.getByRole('status');
+        expect(liveRegion).toHaveAttribute('aria-live', 'polite');
+        expect(liveRegion).toHaveAttribute('aria-atomic', 'true');
+        expect(liveRegion).toHaveTextContent('');
+
+        const loadedCtrl = createMockController({
+          loading: false,
+          entryCounts: { total: 5, folders: 2, files: 3 },
+        });
+        rerender(<FilePaneToolbar ctrl={loadedCtrl} />);
+        await vi.advanceTimersByTimeAsync(300);
+        expect(liveRegion).toHaveTextContent('');
+
+        const filterInput = screen.getByLabelText('过滤当前目录');
+        filterInput.focus();
+
+        const filteredCtrl = createMockController({
+          loading: false,
+          searchInput: 'Dune',
+          entryCounts: { total: 2, folders: 0, files: 2 },
+        });
+        rerender(<FilePaneToolbar ctrl={filteredCtrl} />);
+        await vi.advanceTimersByTimeAsync(250);
+        expect(liveRegion).toHaveTextContent('当前筛选显示 2 项');
+        expect(document.activeElement).toBe(filterInput);
+
+        const emptyCtrl = createMockController({
+          loading: false,
+          searchInput: 'Nope',
+          entryCounts: { total: 0, folders: 0, files: 0 },
+        });
+        rerender(<FilePaneToolbar ctrl={emptyCtrl} />);
+        await vi.advanceTimersByTimeAsync(250);
+        expect(liveRegion).toHaveTextContent('当前目录暂无匹配项');
+        expect(document.activeElement).toBe(filterInput);
+
+        vi.useRealTimers();
+        const results = await axe.run(container, {
+          rules: { 'color-contrast': { enabled: false } },
+        });
+        expect(results.violations).toEqual([]);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
   });
 
   describe('toolbar action buttons', () => {

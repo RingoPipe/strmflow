@@ -135,9 +135,18 @@ describe('RegexRulesEditor', () => {
     const sampleInput = screen.getByLabelText('测试路径');
     expect(sampleInput).toHaveValue('/my-drive/动漫/S01E01.mkv');
 
-    await user.click(screen.getByRole('button', { name: /测试匹配/ }));
+    const statusRegion = screen.getByRole('status');
+    expect(statusRegion).toHaveAttribute('aria-live', 'polite');
+    expect(statusRegion).toHaveAttribute('aria-atomic', 'true');
+    expect(statusRegion).toHaveTextContent('');
+
+    const testBtn = screen.getByRole('button', { name: /测试匹配/ });
+    await user.click(testBtn);
     expect(await screen.findByText('[命中]')).toBeInTheDocument();
     expect(screen.getByText('/gd2/动漫/S01E01.mkv')).toBeInTheDocument();
+    expect(screen.getByRole('status')).toBe(statusRegion);
+    expect(statusRegion).toHaveTextContent('[命中]/gd2/动漫/S01E01.mkv');
+    expect(document.activeElement).toBe(testBtn);
     expect(calls[0].body).toEqual({
       sample_path: '/my-drive/动漫/S01E01.mkv',
       shared_rules: sharedRules,
@@ -147,13 +156,16 @@ describe('RegexRulesEditor', () => {
     mode = 'miss';
     await user.clear(sampleInput);
     await user.type(sampleInput, '/other/file.mkv');
-    await user.click(screen.getByRole('button', { name: /测试匹配/ }));
+    await user.click(testBtn);
     expect(await screen.findByText('[未命中]')).toBeInTheDocument();
     expect(screen.getByText('/other/file.mkv')).toBeInTheDocument();
+    expect(statusRegion).toHaveTextContent('[未命中]/other/file.mkv');
 
     mode = 'error';
-    await user.click(screen.getByRole('button', { name: /测试匹配/ }));
-    expect(await screen.findByText('无效的正则表达式')).toBeInTheDocument();
+    await user.click(testBtn);
+    const alertBanner = await screen.findByRole('alert');
+    expect(alertBanner).toHaveTextContent('无效的正则表达式');
+    expect(statusRegion).not.toHaveTextContent('无效的正则表达式');
 
     // Subsequent successful preview clears the prior error
     mode = 'match';
