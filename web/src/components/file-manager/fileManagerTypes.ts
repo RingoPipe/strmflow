@@ -1,4 +1,4 @@
-import type { FmEntry, FmStorageMedium, SyncTask } from '../../types';
+import type { FmEntry, FmStorageMedium } from '../../types';
 
 export interface PaneLocation {
   mediumId: string;
@@ -37,7 +37,6 @@ export interface FilePaneProps {
   isActivePane: boolean;
   onActivatePane: () => void;
   media: FmStorageMedium[];
-  tasks: SyncTask[];
   initialMediumId: string;
   compact: boolean;
   peerLocation: PaneLocation | null;
@@ -48,5 +47,4 @@ export interface FilePaneProps {
   onAnyPaneShouldReload: () => void;
   onMediaChanged: () => Promise<void>;
   onOpenAddRoot?: () => void;
-  notify: (type: 'success' | 'error' | 'info', text: string) => void;
 }

@@ -3,7 +3,12 @@ import { createRetryableLazy } from '../shell/retryableLazy';
 import { LazyModalSlot } from '../ui/LazyModalSlot';
 import { MkdirModal } from './modals/MkdirModal';
 import { SingleRenameModal } from './modals/SingleRenameModal';
-import type { FilePaneController } from './hooks/useFilePaneState';
+import {
+  useFilePaneMeta,
+  useFilePaneModalsContext,
+  useFilePaneNavigation,
+  useFilePaneSelectionContext,
+} from './context/filePaneContext';
 
 const batchRenameModalLoader = createRetryableLazy(() =>
   import('./modals/BatchRenameModal').then((m) => ({ default: m.BatchRenameModal }))
@@ -24,14 +29,20 @@ const targetDirPickerModalLoader = createRetryableLazy(() =>
   import('./modals/TargetDirPickerModal').then((m) => ({ default: m.TargetDirPickerModal }))
 );
 
-export function FilePaneModals({ ctrl }: { ctrl: FilePaneController }) {
+export function FilePaneModals() {
   const {
     media,
     tasks,
     onAnyPaneShouldReload,
-    notify,
     activeMedium,
-    listing,
+    peerLocation,
+    readOnly,
+    isGdrive,
+    suggestedLocalOutputDir,
+  } = useFilePaneMeta();
+  const { listing } = useFilePaneNavigation();
+  const { selectedItems } = useFilePaneSelectionContext();
+  const {
     showMkdir,
     setShowMkdir,
     mkdirName,
@@ -58,15 +69,10 @@ export function FilePaneModals({ ctrl }: { ctrl: FilePaneController }) {
     setShowCompareStrm,
     showLocalOrganize,
     setShowLocalOrganize,
-    peerLocation,
-    selectedItems,
-    readOnly,
-    isGdrive,
     handleTransferSelectedTo,
     handleMkdir,
     handleSingleRename,
-    suggestedLocalOutputDir,
-  } = ctrl;
+  } = useFilePaneModalsContext();
 
   return (
     <>
@@ -130,7 +136,6 @@ export function FilePaneModals({ ctrl }: { ctrl: FilePaneController }) {
                 readOnly={readOnly}
                 onClose={() => setPreviewTarget(null)}
                 onSaved={onAnyPaneShouldReload}
-                notify={notify}
               />
             )}
           />
@@ -159,7 +164,6 @@ export function FilePaneModals({ ctrl }: { ctrl: FilePaneController }) {
                 items={active.items}
                 onClose={() => setShowBatchRename(false)}
                 onDone={onAnyPaneShouldReload}
-                notify={notify}
               />
             )}
           />
@@ -218,7 +222,6 @@ export function FilePaneModals({ ctrl }: { ctrl: FilePaneController }) {
                 defaultOutputDir={suggestedLocalOutputDir}
                 onClose={() => setShowSyncModal(false)}
                 onDone={onAnyPaneShouldReload}
-                notify={notify}
               />
             )}
           />
@@ -247,7 +250,6 @@ export function FilePaneModals({ ctrl }: { ctrl: FilePaneController }) {
                 cloudPath={active.listing.current_path}
                 tasks={tasks}
                 onClose={() => setShowCompareStrm(false)}
-                notify={notify}
               />
             )}
           />
@@ -270,7 +272,6 @@ export function FilePaneModals({ ctrl }: { ctrl: FilePaneController }) {
                 rootPath={active.listing.current_path}
                 onClose={() => setShowLocalOrganize(false)}
                 onDone={onAnyPaneShouldReload}
-                notify={notify}
               />
             )}
           />

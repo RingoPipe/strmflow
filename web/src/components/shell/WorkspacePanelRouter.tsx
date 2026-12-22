@@ -1,19 +1,7 @@
 import { Suspense, memo, useCallback, useState } from 'react';
 import { AlertCircle, RefreshCw } from 'lucide-react';
-import type {
-  AccountDriveRole,
-  AccountHealthSnapshot,
-  AccountPool,
-  AppConfig,
-  PendingApprovalBatch,
-  DriveRecord,
-  GoogleAccount,
-  ModuleTabKey,
-  SyncTask,
-  TaskFolderMapping,
-} from '../../types';
-import type { AppDomainKey } from '../../hooks/useAppDomains';
-import { notify } from '../../stores/toastStore';
+import type { ModuleTabKey, SyncTask, TaskFolderMapping } from '../../types';
+import { useBootstrapState } from '../../stores/appDomainsStore';
 import { Skeleton } from '../ui/Status';
 import { btnPrimaryCls } from '../ui/styles';
 import { PanelErrorBoundary } from './PanelErrorBoundary';
@@ -113,38 +101,14 @@ export function ViewSkeleton() {
   );
 }
 
-interface WorkspaceBootstrapState {
-  config: AppConfig | null;
-  error: string | null;
-  loading: boolean;
-  onRetry: () => void;
-}
-
-interface WorkspaceDomainData {
-  accounts: GoogleAccount[];
-  pools: AccountPool[];
-  accountHealth: AccountHealthSnapshot[];
-  accountDriveRoles: AccountDriveRole[];
-  drives: DriveRecord[];
-  tasks: SyncTask[];
-  approvals?: PendingApprovalBatch[];
-}
-
 interface WorkspacePresets {
   taskDraft: SyncTask | null;
   dupDriveId: string;
 }
 
 interface WorkspaceRouterActions {
+  onRetryBootstrap: () => void;
   onNavigate: (tab: ModuleTabKey) => void;
-  onSaveConfig: (next: AppConfig, opts?: { restore?: boolean }) => Promise<void>;
-  onRefreshConfig: () => Promise<void>;
-  onTriggerJobPoll: () => void;
-  onRefreshDashboard: () => Promise<void>;
-  onRefreshAccounts: () => Promise<void>;
-  onRefreshDrives: (extra?: AppDomainKey[]) => Promise<void>;
-  onRefreshFiles: () => Promise<void>;
-  onRefreshTasks: () => Promise<void>;
   onClearPresetDupDriveId: () => void;
   onCreateTaskFromFolders: (driveId: string, selectedFolders: TaskFolderMapping[]) => void;
   onClearPresetDraft: () => void;
@@ -154,45 +118,20 @@ interface WorkspaceRouterActions {
 
 interface WorkspacePanelRouterProps {
   activeTab: ModuleTabKey;
-  bootstrap: WorkspaceBootstrapState;
-  domainData: WorkspaceDomainData;
   presets: WorkspacePresets;
   actions: WorkspaceRouterActions;
 }
 
 export const WorkspacePanelRouter = memo(function WorkspacePanelRouter({
   activeTab,
-  bootstrap,
-  domainData,
   presets,
   actions,
 }: WorkspacePanelRouterProps) {
-  const {
-    config,
-    error: bootstrapError,
-    loading: bootstrapping,
-    onRetry: onRetryBootstrap,
-  } = bootstrap;
-  const {
-    accounts,
-    pools,
-    accountHealth,
-    accountDriveRoles,
-    drives,
-    tasks,
-    approvals = [],
-  } = domainData;
+  const { config, error: bootstrapError, loading: bootstrapping } = useBootstrapState();
   const { taskDraft: presetTaskDraft, dupDriveId: presetDupDriveId } = presets;
   const {
+    onRetryBootstrap,
     onNavigate,
-    onSaveConfig,
-    onRefreshConfig,
-    onTriggerJobPoll,
-    onRefreshDashboard,
-    onRefreshAccounts,
-    onRefreshDrives,
-    onRefreshFiles,
-    onRefreshTasks,
     onClearPresetDupDriveId,
     onCreateTaskFromFolders,
     onClearPresetDraft,
@@ -279,103 +218,31 @@ export const WorkspacePanelRouter = memo(function WorkspacePanelRouter({
           className="w-full max-w-full min-w-0 flex-1 min-h-0 flex flex-col animate-view-enter"
         >
           {activeTab === 'dashboard' && (
-            <DashboardPanel
-              config={config}
-              drives={drives}
-              tasks={tasks}
-              approvals={approvals}
-              accountHealth={accountHealth}
-              onOpenApprovalsModal={onOpenApprovalsModal}
-              onNavigate={onNavigate}
-              onRefreshAll={onRefreshDashboard}
-              notify={notify}
-            />
+            <DashboardPanel onOpenApprovalsModal={onOpenApprovalsModal} onNavigate={onNavigate} />
           )}
-          {activeTab === 'accounts' && (
-            <OAuthStudioPanel
-              config={config}
-              accounts={accounts}
-              pools={pools}
-              accountHealth={accountHealth}
-              accountDriveRoles={accountDriveRoles}
-              drives={drives}
-              onTriggerJobPoll={onTriggerJobPoll}
-              onRefreshConfig={onRefreshConfig}
-              onRefreshAll={onRefreshAccounts}
-              notify={notify}
-            />
-          )}
+          {activeTab === 'accounts' && <OAuthStudioPanel />}
           {activeTab === 'drives' && (
             <DrivesPanel
-              drives={drives}
-              accounts={accounts}
-              pools={pools}
-              accountDriveRoles={accountDriveRoles}
               presetDupDriveId={presetDupDriveId}
               onClearPresetDupDriveId={onClearPresetDupDriveId}
-              onRefreshAll={onRefreshDrives}
-              onTriggerJobPoll={onTriggerJobPoll}
               onCreateTaskFromFolders={onCreateTaskFromFolders}
-              notify={notify}
             />
           )}
-          {activeTab === 'files' && (
-            <FileManagerPanel
-              tasks={tasks}
-              drives={drives}
-              onRefreshConfig={onRefreshConfig}
-              onRefreshAll={onRefreshFiles}
-              notify={notify}
-            />
-          )}
+          {activeTab === 'files' && <FileManagerPanel />}
           {activeTab === 'tasks' && (
             <TasksPanel
-              tasks={tasks}
-              drives={drives}
-              pools={pools}
-              accounts={accounts}
-              config={config}
               presetDraft={presetTaskDraft}
               onClearPresetDraft={onClearPresetDraft}
               onOpenDriveDuplicates={onOpenDriveDuplicates}
-              onRefreshAll={onRefreshTasks}
-              onTriggerJobPoll={onTriggerJobPoll}
-              notify={notify}
             />
           )}
-          {activeTab === 'workflows' && (
-            <WorkflowsPanel
-              config={config}
-              drives={drives}
-              tasks={tasks}
-              onTriggerJobPoll={onTriggerJobPoll}
-              notify={notify}
-            />
-          )}
-          {activeTab === 'records' && <ExecutionRecordsView notify={notify} />}
-          {activeTab === 'storage' && (
-            <StoragePanel
-              config={config}
-              tasks={tasks}
-              onSaveConfig={onSaveConfig}
-              notify={notify}
-            />
-          )}
-          {activeTab === 'emby' && (
-            <EmbyPluginPanel
-              config={config}
-              tasks={tasks}
-              onSaveConfig={onSaveConfig}
-              notify={notify}
-            />
-          )}
-          {activeTab === 'notify' && (
-            <NotifyPipelinesPanel config={config} onSaveConfig={onSaveConfig} notify={notify} />
-          )}
-          {activeTab === 'settings' && (
-            <SystemSettingsPanel config={config} onSaveConfig={onSaveConfig} notify={notify} />
-          )}
-          {activeTab === 'logs' && <LiveLogsView notify={notify} />}
+          {activeTab === 'workflows' && <WorkflowsPanel />}
+          {activeTab === 'records' && <ExecutionRecordsView />}
+          {activeTab === 'storage' && <StoragePanel />}
+          {activeTab === 'emby' && <EmbyPluginPanel />}
+          {activeTab === 'notify' && <NotifyPipelinesPanel />}
+          {activeTab === 'settings' && <SystemSettingsPanel />}
+          {activeTab === 'logs' && <LiveLogsView />}
         </div>
       </Suspense>
     </PanelErrorBoundary>

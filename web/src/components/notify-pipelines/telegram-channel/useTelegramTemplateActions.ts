@@ -1,12 +1,13 @@
 import { useCallback, useRef, useState } from 'react';
 import type { TelegramInlineButtonTemplate, TelegramSavedTemplate } from '../../../types';
+import { notify } from '../../../stores/toastStore';
 import { copyToClipboard } from '../../../utils/clipboard';
 import type { TelegramPosterStyle } from '../TelegramRichPreview';
 import type {
   TelegramRenderMode,
   TelegramTemplateEventKey,
 } from '../telegram-templates/templateEngine';
-import type { NotifyToastFn, TelegramConfig } from '../types';
+import type { TelegramConfig } from '../types';
 
 function makeSavedTemplateId(): string {
   return `tpl-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`;
@@ -27,11 +28,9 @@ export interface SaveAsTemplatePayload extends StudioApplyPayload {
 export function useTelegramTemplateActions({
   value,
   onChange,
-  notify,
 }: {
   value: TelegramConfig;
   onChange: (next: TelegramConfig) => void;
-  notify?: NotifyToastFn;
 }) {
   const [activeEvent, setActiveEvent] = useState<TelegramTemplateEventKey>('realtime_strm');
   const [studioOpen, setStudioOpen] = useState(false);
@@ -43,8 +42,6 @@ export function useTelegramTemplateActions({
   valueRef.current = value;
   const onChangeRef = useRef(onChange);
   onChangeRef.current = onChange;
-  const notifyRef = useRef(notify);
-  notifyRef.current = notify;
   const activeEventRef = useRef(activeEvent);
   activeEventRef.current = activeEvent;
 
@@ -155,7 +152,7 @@ export function useTelegramTemplateActions({
         custom_inline_buttons: nextButtons,
         active_template_ids: nextActiveIds,
       });
-      notifyRef.current?.('success', '已更新当前事件模板草稿（点击右上角「保存配置」生效）');
+      notify('success', '已更新当前事件模板草稿（点击右上角「保存配置」生效）');
     },
     [commitConfig]
   );
@@ -194,10 +191,7 @@ export function useTelegramTemplateActions({
         custom_inline_buttons: nextButtons,
         active_template_ids: nextActiveIds,
       });
-      notifyRef.current?.(
-        'success',
-        `已保存并应用自定义模板「${name}」（点击右上角「保存配置」持久化）`
-      );
+      notify('success', `已保存并应用自定义模板「${name}」（点击右上角「保存配置」持久化）`);
     },
     [commitConfig]
   );
@@ -231,7 +225,7 @@ export function useTelegramTemplateActions({
         custom_inline_buttons: nextButtons,
         active_template_ids: { ...(cur.active_template_ids ?? {}), [ev]: tpl.id },
       });
-      notifyRef.current?.('success', `已切换为我的模板「${tpl.name}」`);
+      notify('success', `已切换为我的模板「${tpl.name}」`);
     },
     [commitConfig]
   );
@@ -250,7 +244,7 @@ export function useTelegramTemplateActions({
         ...cur,
         saved_templates: [copyRecord, ...(cur.saved_templates ?? [])],
       });
-      notifyRef.current?.('info', `已复制模板「${copyRecord.name}」`);
+      notify('info', `已复制模板「${copyRecord.name}」`);
     },
     [commitConfig]
   );
@@ -279,7 +273,7 @@ export function useTelegramTemplateActions({
         custom_rich_templates: nextRich,
         custom_inline_buttons: nextButtons,
       });
-      notifyRef.current?.('info', `已删除自定义模板「${tpl.name}」`);
+      notify('info', `已删除自定义模板「${tpl.name}」`);
     },
     [commitConfig]
   );
@@ -302,13 +296,13 @@ export function useTelegramTemplateActions({
       custom_inline_buttons: nextButtons,
       active_template_ids: nextActiveIds,
     });
-    notifyRef.current?.('info', '已恢复当前事件为预设默认模板');
+    notify('info', '已恢复当前事件为预设默认模板');
   }, [commitConfig]);
 
   const handleCopyToken = useCallback(async (token: string) => {
     const ok = await copyToClipboard(token);
     if (ok) {
-      notifyRef.current?.('info', `已复制变量 ${token}`);
+      notify('info', `已复制变量 ${token}`);
     }
   }, []);
 

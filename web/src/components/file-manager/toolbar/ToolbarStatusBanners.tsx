@@ -1,21 +1,10 @@
-import type { FmEntry } from '../../../types';
+import { useFilePaneNavigation, useFilePaneSearch } from '../context/filePaneContext';
 import { formatGlobalSearchSummary } from './toolbarHelpers';
 
-interface ToolbarStatusBannersProps {
-  globalResults: {
-    query: string;
-    truncated: boolean;
-    entries: FmEntry[];
-  } | null;
-  error: string;
-  onExitGlobalSearch: () => void;
-}
+export function ToolbarStatusBanners() {
+  const { error } = useFilePaneNavigation();
+  const { globalResults, setGlobalResults, setSearchInput, setSearchMode } = useFilePaneSearch();
 
-export function ToolbarStatusBanners({
-  globalResults,
-  error,
-  onExitGlobalSearch,
-}: ToolbarStatusBannersProps) {
   return (
     <>
       {globalResults && (
@@ -33,7 +22,11 @@ export function ToolbarStatusBanners({
           </span>
           <button
             type="button"
-            onClick={onExitGlobalSearch}
+            onClick={() => {
+              setGlobalResults(null);
+              setSearchInput('');
+              setSearchMode('local');
+            }}
             className="underline hover:no-underline"
           >
             返回目录浏览

@@ -2176,6 +2176,247 @@ mod docker_mock_socket_tests {
     }
 
     #[tokio::test]
+    async fn test_docker_self_update_future_drop_between_create_and_start_deletes_helper() {
+        let temp_dir = tempfile::tempdir().expect("create tempdir");
+        let socket_path = temp_dir.path().join("drop-between-create-start.sock");
+        let listener = UnixListener::bind(&socket_path).expect("bind unix socket");
+        let sock_str = socket_path.to_string_lossy().to_string();
+        let requests = Arc::new(Mutex::new(Vec::<(String, String)>::new()));
+        let reqs_srv = Arc::clone(&requests);
+        let start_entered = Arc::new(tokio::sync::Notify::new());
+        let start_entered_srv = Arc::clone(&start_entered);
+        let delete_seen = Arc::new(tokio::sync::Notify::new());
+        let delete_seen_srv = Arc::clone(&delete_seen);
+
+        let handle = tokio::spawn(async move {
+            while let Ok((mut stream, _)) = listener.accept().await {
+                let reqs = Arc::clone(&reqs_srv);
+                let start_entered = Arc::clone(&start_entered_srv);
+                let delete_seen = Arc::clone(&delete_seen_srv);
+                tokio::spawn(async move {
+                    let mut buf = [0u8; 4096];
+                    let Ok(n) = stream.read(&mut buf).await else {
+                        return;
+                    };
+                    if n == 0 {
+                        return;
+                    }
+                    let req_text = String::from_utf8_lossy(&buf[..n]);
+                    let mut first = req_text.lines().next().unwrap_or("").split_whitespace();
+                    let method = first.next().unwrap_or("").to_string();
+                    let path = first.next().unwrap_or("").to_string();
+                    reqs.lock().unwrap().push((method.clone(), path.clone()));
+
+                    if method == "POST" && path == "/containers/helperdrop01/start" {
+                        start_entered.notify_one();
+                        tokio::time::sleep(Duration::from_secs(30)).await;
+                        return;
+                    }
+
+                    let (status, body): (u16, Vec<u8>) = match (method.as_str(), path.as_str()) {
+                        ("POST", p) if p.starts_with("/images/create?") => (200, b"{}\n".to_vec()),
+                        ("GET", p) if p.starts_with("/images/") && p.ends_with("/json") => (
+                            200,
+                            serde_json::to_vec(&json!({ "Id": "sha256:newimage_drop" })).unwrap(),
+                        ),
+                        ("GET", "/containers/json?all=1") => (200, b"[]".to_vec()),
+                        ("POST", p)
+                            if p.starts_with("/containers/create?name=strmflow-updater-") =>
+                        {
+                            (
+                                201,
+                                serde_json::to_vec(&json!({ "Id": "helperdrop01" })).unwrap(),
+                            )
+                        }
+                        ("DELETE", "/containers/helperdrop01?force=true") => {
+                            delete_seen.notify_one();
+                            (204, Vec::new())
+                        }
+                        other => panic!("unexpected request: {:?}", other),
+                    };
+                    let resp = if status == 204 {
+                        "HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n".to_string()
+                    } else {
+                        format!(
+                            "HTTP/1.1 {} OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                            status,
+                            body.len()
+                        )
+                    };
+                    let _ = stream.write_all(resp.as_bytes()).await;
+                    if !body.is_empty() {
+                        let _ = stream.write_all(&body).await;
+                    }
+                    let _ = stream.shutdown().await;
+                });
+            }
+        });
+
+        let runtime = docker::DockerRuntimeInfo {
+            container_id: "old_cid_drop".to_string(),
+            container_name: "strmflow".to_string(),
+            current_image: "ghcr.io/ringopipe/strmflow:dev".to_string(),
+            current_image_id: "sha256:currentimage0001".to_string(),
+            host_socket_path: "/var/run/docker.sock".to_string(),
+            compose_project: None,
+        };
+
+        let sock_task = sock_str.clone();
+        let update_task = tokio::spawn(async move {
+            docker::trigger_docker_socket_self_update_tracked_with_cancel(
+                &sock_task,
+                &runtime,
+                "ghcr.io/ringopipe/strmflow:dev",
+                None,
+            )
+            .await
+        });
+
+        tokio::time::timeout(Duration::from_secs(3), start_entered.notified())
+            .await
+            .expect("update must reach /start");
+        update_task.abort();
+        let _ = update_task.await;
+
+        tokio::time::timeout(Duration::from_secs(3), delete_seen.notified())
+            .await
+            .expect("UnstartedHelperGuard drop must issue DELETE for unstarted helper");
+
+        let recorded = requests.lock().unwrap().clone();
+        assert!(
+            recorded
+                .iter()
+                .any(|(m, p)| m == "DELETE" && p == "/containers/helperdrop01?force=true"),
+            "expected DELETE for dropped unstarted helper; recorded={:?}",
+            recorded
+        );
+        handle.abort();
+    }
+
+    #[tokio::test]
+    async fn test_docker_guard_prunes_stale_created_helper_and_allows_update() {
+        let stale_created_ts = chrono::Utc::now().timestamp() - 120;
+        let server = MockDockerServer::start(Arc::new(move |req| {
+            match (req.method.as_str(), req.path.as_str()) {
+                ("POST", p) if p.starts_with("/images/create?") => (200, b"{}\n".to_vec()),
+                ("GET", p) if p.starts_with("/images/") && p.ends_with("/json") => (
+                    200,
+                    serde_json::to_vec(&json!({ "Id": "sha256:newimage_stale_created" })).unwrap(),
+                ),
+                ("GET", "/containers/json?all=1") => (
+                    200,
+                    serde_json::to_vec(&json!([
+                        {
+                            "Id": "helperstalecreated01",
+                            "Names": ["/strmflow-updater-stale01"],
+                            "State": "created",
+                            "Created": stale_created_ts
+                        }
+                    ]))
+                    .unwrap(),
+                ),
+                ("DELETE", "/containers/helperstalecreated01?force=true") => (204, Vec::new()),
+                ("POST", p) if p.starts_with("/containers/create?name=strmflow-updater-") => (
+                    201,
+                    serde_json::to_vec(&json!({ "Id": "helper_fresh_02" })).unwrap(),
+                ),
+                ("POST", "/containers/helper_fresh_02/start") => (204, Vec::new()),
+                other => panic!("unexpected request: {:?}", other),
+            }
+        }))
+        .await;
+
+        let runtime = docker::DockerRuntimeInfo {
+            container_id: "old_cid_stale".to_string(),
+            container_name: "strmflow".to_string(),
+            current_image: "ghcr.io/ringopipe/strmflow:dev".to_string(),
+            current_image_id: "sha256:currentimage0001".to_string(),
+            host_socket_path: "/var/run/docker.sock".to_string(),
+            compose_project: None,
+        };
+
+        let outcome = docker::trigger_docker_socket_self_update(
+            server.socket_path.to_str().unwrap(),
+            &runtime,
+            "ghcr.io/ringopipe/strmflow:dev",
+        )
+        .await
+        .expect("stale created helper must be pruned instead of blocking self-update");
+        assert!(matches!(
+            outcome,
+            docker::DockerSelfUpdateOutcome::Started(_)
+        ));
+
+        let recorded = server.requests.lock().unwrap().clone();
+        assert!(
+            recorded.iter().any(|r| {
+                r.method == "DELETE" && r.path == "/containers/helperstalecreated01?force=true"
+            }),
+            "stale created helper must be deleted; recorded={:?}",
+            recorded
+        );
+    }
+
+    #[tokio::test]
+    async fn test_docker_self_update_cancels_on_shutdown_signal() {
+        let temp_dir = tempfile::tempdir().expect("create tempdir");
+        let socket_path = temp_dir.path().join("shutdown-cancel.sock");
+        let listener = UnixListener::bind(&socket_path).expect("bind unix socket");
+        let sock_str = socket_path.to_string_lossy().to_string();
+        let pull_entered = Arc::new(tokio::sync::Notify::new());
+        let pull_entered_srv = Arc::clone(&pull_entered);
+
+        let handle = tokio::spawn(async move {
+            while let Ok((mut stream, _)) = listener.accept().await {
+                let pull_entered = Arc::clone(&pull_entered_srv);
+                tokio::spawn(async move {
+                    let mut buf = [0u8; 4096];
+                    let _ = stream.read(&mut buf).await;
+                    pull_entered.notify_one();
+                    tokio::time::sleep(Duration::from_secs(30)).await;
+                });
+            }
+        });
+
+        let runtime = docker::DockerRuntimeInfo {
+            container_id: "old_cid_shutdown".to_string(),
+            container_name: "strmflow".to_string(),
+            current_image: "ghcr.io/ringopipe/strmflow:dev".to_string(),
+            current_image_id: "sha256:currentimage0001".to_string(),
+            host_socket_path: "/var/run/docker.sock".to_string(),
+            compose_project: None,
+        };
+
+        let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
+        let pull_entered_c = Arc::clone(&pull_entered);
+        tokio::spawn(async move {
+            pull_entered_c.notified().await;
+            let _ = shutdown_tx.send(true);
+        });
+
+        let started = Instant::now();
+        let err = docker::trigger_docker_socket_self_update_tracked_with_cancel(
+            &sock_str,
+            &runtime,
+            "ghcr.io/ringopipe/strmflow:dev",
+            Some(shutdown_rx),
+        )
+        .await
+        .expect_err("shutdown signal must cancel docker pull");
+        assert!(
+            err.to_string().contains("服务正在关闭"),
+            "unexpected error: {}",
+            err
+        );
+        assert!(
+            started.elapsed() < Duration::from_secs(2),
+            "docker self-update must cancel promptly on shutdown (elapsed {:?})",
+            started.elapsed()
+        );
+        handle.abort();
+    }
+
+    #[tokio::test]
     async fn test_helper_surfaces_rollback_delete_new_container_failure() {
         let server = MockDockerServer::start(Arc::new(|req| {
             match (req.method.as_str(), req.path.as_str()) {

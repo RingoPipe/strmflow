@@ -8,8 +8,9 @@ import type {
   GoogleAccount,
   TaskFolderMapping,
 } from '../../types';
-import type { AppDomainKey } from '../../hooks/useAppDomains';
 import { useJobPollTrigger } from '../../hooks/useJobPollTrigger';
+import { refreshDrivesDomain } from '../../stores/appDomainsStore';
+import { notify } from '../../stores/toastStore';
 import { useCloudTreeBrowser } from '../shared/useCloudTreeBrowser';
 import { useDriveDedupe } from './useDriveDedupe';
 import { useDriveJobs } from './useDriveJobs';
@@ -41,10 +42,7 @@ export interface UseDriveTreeParams {
   jobsFetchedAt: number;
   presetDupDriveId?: string;
   onClearPresetDupDriveId?: () => void;
-  onRefreshAll: (extraDomains?: AppDomainKey[]) => Promise<void>;
-  onTriggerJobPoll: () => void;
   onCreateTaskFromFolders: (driveId: string, selectedFolders: TaskFolderMapping[]) => void;
-  notify: (type: 'success' | 'error' | 'info', msg: string) => void;
 }
 
 export function useDriveTree({
@@ -56,10 +54,7 @@ export function useDriveTree({
   jobsFetchedAt,
   presetDupDriveId,
   onClearPresetDupDriveId,
-  onRefreshAll,
-  onTriggerJobPoll,
   onCreateTaskFromFolders,
-  notify,
 }: UseDriveTreeParams) {
   const [subTab, setSubTab] = useState<'list' | 'tree' | 'duplicates'>('list');
 
@@ -110,8 +105,7 @@ export function useDriveTree({
     resetImportForm();
   };
 
-  const { triggerNow: triggerJobPoll, schedulePoll: scheduleJobPoll } =
-    useJobPollTrigger(onTriggerJobPoll);
+  const { triggerNow: triggerJobPoll, schedulePoll: scheduleJobPoll } = useJobPollTrigger();
 
   const {
     rootId: browserDriveId,
@@ -129,8 +123,6 @@ export function useDriveTree({
 
   const jobs = useDriveJobs({
     activeJobs,
-    triggerJobPoll,
-    notify,
   });
 
   const dedupe = useDriveDedupe({
@@ -139,9 +131,6 @@ export function useDriveTree({
     presetDupDriveId,
     onClearPresetDupDriveId,
     onSwitchToDuplicatesTab: () => setSubTab('duplicates'),
-    onRefreshAll,
-    triggerJobPoll,
-    notify,
   });
 
   const openEditDriveModal = (d: DriveRecord) => {
@@ -190,7 +179,7 @@ export function useDriveTree({
     accountDriveRoles,
     activeJobs,
     jobsFetchedAt,
-    onRefreshAll,
+    onRefreshAll: refreshDrivesDomain,
     triggerJobPoll,
     scheduleJobPoll,
     onCreateTaskFromFolders,

@@ -1,5 +1,8 @@
-use super::drive::StreamDownloadRetryPolicy;
+use super::drive::{
+    MetadataUploadSpec, ResumableUploadSpec, StreamDownloadOptions, StreamDownloadRetryPolicy,
+};
 use super::{AccountHealthSnapshot, AccountRuntimeState, HubInner, PoolState};
+use crate::job_control::JobControl;
 use crate::models::{CloudNode, GoogleAccount, PoolScheduleStrategy};
 use anyhow::{anyhow, bail, Result};
 use parking_lot::Mutex;
@@ -149,6 +152,7 @@ pub(in crate::gdrive) struct PooledCallOptions<'a> {
     pub record_drive_denied: bool,
     pub empty_pool_msg: &'a str,
     pub download_quota_file_id: Option<&'a str>,
+    pub control: Option<&'a JobControl>,
 }
 
 pub fn classify_error(err_msg: &str) -> PoolErrorKind {
@@ -685,6 +689,9 @@ impl GdrivePoolClient<'_> {
         let mut last_err = anyhow!("{}", opts.empty_pool_msg);
 
         while attempts < max_attempts {
+            if opts.control.is_some_and(JobControl::is_cancelled) {
+                return Err(anyhow!("任务已取消"));
+            }
             let (idx, guard) = match self.select_and_begin_from_pool(
                 opts.pool_key,
                 opts.strategy,
@@ -701,7 +708,16 @@ impl GdrivePoolClient<'_> {
                     {
                         cooldown_waits += 1;
                         if !remaining.is_zero() {
-                            tokio::time::sleep(remaining).await;
+                            let sleep_fut = tokio::time::sleep(remaining);
+                            if let Some(ctrl) = opts.control {
+                                tokio::select! {
+                                    biased;
+                                    _ = ctrl.cancelled() => return Err(anyhow!("任务已取消")),
+                                    _ = sleep_fut => {}
+                                }
+                            } else {
+                                sleep_fut.await;
+                            }
                         }
                         continue;
                     }
@@ -725,7 +741,15 @@ impl GdrivePoolClient<'_> {
                         if last_error_kind == Some(PoolErrorKind::Transient) {
                             let backoff = self.inner.compute_backoff_duration(250);
                             if !backoff.is_zero() {
-                                tokio::time::sleep(backoff).await;
+                                if let Some(ctrl) = opts.control {
+                                    tokio::select! {
+                                        biased;
+                                        _ = ctrl.cancelled() => return Err(anyhow!("任务已取消")),
+                                        _ = tokio::time::sleep(backoff) => {}
+                                    }
+                                } else {
+                                    tokio::time::sleep(backoff).await;
+                                }
                             }
                         }
                         continue;
@@ -759,6 +783,10 @@ impl GdrivePoolClient<'_> {
                     return Ok(val);
                 }
                 Err(e) => {
+                    if opts.control.is_some_and(JobControl::is_cancelled) {
+                        drop(guard);
+                        return Err(e);
+                    }
                     let msg = format!("{:#}", e);
                     let kind = classify_error_for_op(&msg, opts.require_writable);
                     last_error_kind = Some(kind);
@@ -836,20 +864,47 @@ impl GdrivePoolClient<'_> {
         drive_id: &str,
         file_id: &str,
     ) -> Result<Vec<u8>> {
-        self.execute_pooled(
-            candidates,
-            PooledCallOptions {
+        self.download_file_bytes_pooled_controlled(
+            PoolCallCtx {
+                candidates,
                 pool_key,
                 strategy,
                 cooldown_base_secs,
+            },
+            drive_id,
+            file_id,
+            None,
+        )
+        .await
+    }
+
+    pub async fn download_file_bytes_pooled_controlled(
+        &self,
+        ctx: PoolCallCtx<'_>,
+        drive_id: &str,
+        file_id: &str,
+        control: Option<&JobControl>,
+    ) -> Result<Vec<u8>> {
+        self.execute_pooled(
+            ctx.candidates,
+            PooledCallOptions {
+                pool_key: ctx.pool_key,
+                strategy: ctx.strategy,
+                cooldown_base_secs: ctx.cooldown_base_secs,
                 drive_id,
                 max_attempt_cap: 5,
                 require_writable: false,
                 record_drive_denied: true,
                 empty_pool_msg: "号池内无可用账号",
                 download_quota_file_id: Some(file_id),
+                control,
             },
-            |acc| async move { self.inner.drive().download_file_bytes(&acc, file_id).await },
+            |acc| async move {
+                self.inner
+                    .drive()
+                    .download_file_bytes_controlled(&acc, file_id, control)
+                    .await
+            },
         )
         .await
     }
@@ -860,6 +915,18 @@ impl GdrivePoolClient<'_> {
         drive_id: &str,
         file_id: &str,
         target: &Path,
+    ) -> Result<u64> {
+        self.download_file_to_path_pooled_controlled(ctx, drive_id, file_id, target, None)
+            .await
+    }
+
+    pub async fn download_file_to_path_pooled_controlled(
+        &self,
+        ctx: PoolCallCtx<'_>,
+        drive_id: &str,
+        file_id: &str,
+        target: &Path,
+        control: Option<&JobControl>,
     ) -> Result<u64> {
         let policy = StreamDownloadRetryPolicy::for_pool_size(ctx.candidates.len());
         self.execute_pooled(
@@ -874,11 +941,21 @@ impl GdrivePoolClient<'_> {
                 record_drive_denied: true,
                 empty_pool_msg: "号池内无可用账号",
                 download_quota_file_id: Some(file_id),
+                control,
             },
             |acc| async move {
                 self.inner
                     .drive()
-                    .download_file_to_path_with_policy(&acc, file_id, target, policy)
+                    .download_file_to_path_with_options(
+                        &acc,
+                        file_id,
+                        target,
+                        StreamDownloadOptions {
+                            range_header: None,
+                            policy,
+                            control,
+                        },
+                    )
                     .await
             },
         )
@@ -928,6 +1005,7 @@ impl GdrivePoolClient<'_> {
                 record_drive_denied: true,
                 empty_pool_msg: "号池内无可用账号",
                 download_quota_file_id: Some(file_id),
+                control: None,
             },
             |acc| async move {
                 self.inner
@@ -958,6 +1036,7 @@ impl GdrivePoolClient<'_> {
                 record_drive_denied: true,
                 empty_pool_msg: "号池内无可用账号",
                 download_quota_file_id: None,
+                control: None,
             },
             |acc| async move {
                 self.inner
@@ -988,6 +1067,7 @@ impl GdrivePoolClient<'_> {
                 record_drive_denied: true,
                 empty_pool_msg: "号池内无可用账号",
                 download_quota_file_id: None,
+                control: None,
             },
             |acc| async move {
                 self.inner
@@ -1020,6 +1100,7 @@ impl GdrivePoolClient<'_> {
                 record_drive_denied: true,
                 empty_pool_msg: "无可用可写账号执行回收操作",
                 download_quota_file_id: None,
+                control: None,
             },
             |acc| async move { self.inner.drive().trash_file(&acc, file_id).await },
         )
@@ -1045,6 +1126,7 @@ impl GdrivePoolClient<'_> {
                 record_drive_denied: true,
                 empty_pool_msg: "无可用可写账号执行改名操作",
                 download_quota_file_id: None,
+                control: None,
             },
             |acc| async move {
                 self.inner
@@ -1076,6 +1158,7 @@ impl GdrivePoolClient<'_> {
                 record_drive_denied: true,
                 empty_pool_msg: "无可用可写账号执行移动操作",
                 download_quota_file_id: None,
+                control: None,
             },
             |acc| async move {
                 self.inner
@@ -1093,30 +1176,43 @@ impl GdrivePoolClient<'_> {
         req: UploadFileRequest<'_>,
         bytes: &[u8],
     ) -> Result<CloudNode> {
+        self.upload_metadata_file_pooled_controlled(
+            ctx,
+            MetadataUploadSpec {
+                drive_id: req.drive_id,
+                parent_id: req.parent_id,
+                existing_file_id: req.existing_file_id,
+                file_name: req.file_name,
+                content: bytes,
+                control: None,
+            },
+        )
+        .await
+    }
+
+    pub async fn upload_metadata_file_pooled_controlled(
+        &self,
+        ctx: PoolCallCtx<'_>,
+        spec: MetadataUploadSpec<'_>,
+    ) -> Result<CloudNode> {
         self.execute_pooled(
             ctx.candidates,
             PooledCallOptions {
                 pool_key: ctx.pool_key,
                 strategy: ctx.strategy,
                 cooldown_base_secs: ctx.cooldown_base_secs,
-                drive_id: req.drive_id,
+                drive_id: spec.drive_id,
                 max_attempt_cap: 5,
                 require_writable: true,
                 record_drive_denied: true,
                 empty_pool_msg: "无可用可写账号执行元数据上传",
                 download_quota_file_id: None,
+                control: spec.control,
             },
             |acc| async move {
                 self.inner
                     .drive()
-                    .upload_metadata_file(
-                        &acc,
-                        req.drive_id,
-                        req.parent_id,
-                        req.existing_file_id,
-                        req.file_name,
-                        bytes,
-                    )
+                    .upload_metadata_file_controlled(&acc, spec)
                     .await
             },
         )
@@ -1129,30 +1225,43 @@ impl GdrivePoolClient<'_> {
         req: UploadFileRequest<'_>,
         source_path: &Path,
     ) -> Result<CloudNode> {
+        self.upload_file_resumable_pooled_controlled(
+            ctx,
+            ResumableUploadSpec {
+                drive_id: req.drive_id,
+                parent_id: req.parent_id,
+                existing_file_id: req.existing_file_id,
+                file_name: req.file_name,
+                source_path,
+                control: None,
+            },
+        )
+        .await
+    }
+
+    pub async fn upload_file_resumable_pooled_controlled(
+        &self,
+        ctx: PoolCallCtx<'_>,
+        spec: ResumableUploadSpec<'_>,
+    ) -> Result<CloudNode> {
         self.execute_pooled(
             ctx.candidates,
             PooledCallOptions {
                 pool_key: ctx.pool_key,
                 strategy: ctx.strategy,
                 cooldown_base_secs: ctx.cooldown_base_secs,
-                drive_id: req.drive_id,
+                drive_id: spec.drive_id,
                 max_attempt_cap: 5,
                 require_writable: true,
                 record_drive_denied: true,
                 empty_pool_msg: "无可用可写账号执行文件上传",
                 download_quota_file_id: None,
+                control: spec.control,
             },
             |acc| async move {
                 self.inner
                     .drive()
-                    .upload_file_resumable(
-                        &acc,
-                        req.drive_id,
-                        req.parent_id,
-                        req.existing_file_id,
-                        req.file_name,
-                        source_path,
-                    )
+                    .upload_file_resumable_controlled(&acc, spec)
                     .await
             },
         )
@@ -1178,6 +1287,7 @@ impl GdrivePoolClient<'_> {
                 record_drive_denied: true,
                 empty_pool_msg: "无可用可写账号执行目录创建操作",
                 download_quota_file_id: None,
+                control: None,
             },
             |acc| async move {
                 self.inner
@@ -1208,6 +1318,7 @@ impl GdrivePoolClient<'_> {
                 record_drive_denied: false,
                 empty_pool_msg: "无可用可写账号执行文件复制操作",
                 download_quota_file_id: None,
+                control: None,
             },
             |acc| async move {
                 self.inner

@@ -14,6 +14,8 @@ import { tasksApi } from '../../api/tasks';
 import { serializeNormalized } from '../../hooks/useConfigDraft';
 import { focusFirstInvalidControl } from '../../hooks/useFieldErrors';
 import { useJobPollTrigger } from '../../hooks/useJobPollTrigger';
+import { refreshTasksDomain } from '../../stores/appDomainsStore';
+import { notify } from '../../stores/toastStore';
 import { createEmptyTask } from '../../utils/taskHelpers';
 import { getErrorMessage } from '../../utils/error';
 import { type TaskEditTab, getEffectiveMappings } from './taskFormHelpers';
@@ -34,9 +36,6 @@ export interface UseTaskEditorParams {
   activeJobs?: ActiveJob[];
   presetDraft: SyncTask | null;
   onClearPresetDraft: () => void;
-  onRefreshAll: () => Promise<void>;
-  onTriggerJobPoll: () => void;
-  notify: (type: 'success' | 'error' | 'info', msg: string) => void;
 }
 
 export type TaskFieldErrors = Partial<
@@ -103,12 +102,8 @@ export function useTaskEditor({
   activeJobs = [],
   presetDraft,
   onClearPresetDraft,
-  onRefreshAll,
-  onTriggerJobPoll,
-  notify,
 }: UseTaskEditorParams) {
-  const { triggerNow: triggerJobPoll, schedulePoll: scheduleJobPoll } =
-    useJobPollTrigger(onTriggerJobPoll);
+  const { triggerNow: triggerJobPoll, schedulePoll: scheduleJobPoll } = useJobPollTrigger();
 
   const [kw, setKw] = useState('');
   const [statusFilter, setStatusFilter] = useState<'all' | 'on' | 'off'>('all');
@@ -130,8 +125,6 @@ export function useTaskEditor({
   const trackedRunsRef = useRef<Map<string, TrackedTaskRun>>(new Map());
   const pollTimersRef = useRef<Map<string, ReturnType<typeof setTimeout>>>(new Map());
   const mountedRef = useRef(true);
-  const callbacksRef = useRef({ onRefreshAll, triggerJobPoll, notify });
-  callbacksRef.current = { onRefreshAll, triggerJobPoll, notify };
 
   const clearPollTimer = useCallback((jobId: string) => {
     const timer = pollTimersRef.current.get(jobId);
@@ -192,16 +185,16 @@ export function useTaskEditor({
             skipParts.push(`跳过超大元数据 ${rep.meta_oversize_skipped}`);
           }
           const skipSuffix = skipParts.length > 0 ? `，${skipParts.join('，')}` : '';
-          callbacksRef.current.notify(
+          notify(
             skipParts.length > 0 ? 'info' : 'success',
             `${current.task.name}: +${rep.strm_created} / -${rep.strm_deleted}${skipSuffix} (${rep.duration_ms}ms)`
           );
         } else if (outcome.status === 'failed') {
-          callbacksRef.current.notify('error', outcome.error || `${current.task.name} 执行失败`);
+          notify('error', outcome.error || `${current.task.name} 执行失败`);
         }
 
-        callbacksRef.current.triggerJobPoll();
-        await callbacksRef.current.onRefreshAll();
+        triggerJobPoll();
+        await refreshTasksDomain();
       } catch {
         if (!mountedRef.current) return;
         const current = trackedRunsRef.current.get(jobId);
@@ -210,10 +203,10 @@ export function useTaskEditor({
           setRunningTaskId((prev) => (prev === current.task.id ? '' : prev));
           setRunningLabel((prev) => (trackedRunsRef.current.size === 0 ? '' : prev));
         }
-        callbacksRef.current.triggerJobPoll();
+        triggerJobPoll();
       }
     },
-    [clearPollTimer]
+    [clearPollTimer, triggerJobPoll]
   );
 
   useEffect(() => {
@@ -417,7 +410,7 @@ export function useTaskEditor({
       setBaselineKey(null);
       setFieldErrors({});
       notify('success', '同步任务已保存');
-      await onRefreshAll();
+      await refreshTasksDomain();
     } catch (e: unknown) {
       notify('error', getErrorMessage(e));
     } finally {

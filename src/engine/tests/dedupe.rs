@@ -286,22 +286,24 @@ async fn test_dedupe_deterministic_primary_tiebreak_and_empty_dir_layer_order() 
         ..Default::default()
     };
     let (rep, _hints) = coord
-        .execute_dedupe_on_nodes(
-            &drive,
-            Arc::new(Vec::new()),
-            String::new(),
-            PoolScheduleStrategy::RoundRobin,
-            0,
-            Arc::new(Vec::new()),
-            String::new(),
-            PoolScheduleStrategy::RoundRobin,
-            0,
-            1,
-            nodes,
-            &opts,
-            None,
-            None,
-        )
+        .execute_dedupe_on_nodes(super::super::dedupe::DedupeExecutionContext {
+            drive: &drive,
+            pool: super::super::dedupe::DedupePoolConfig {
+                read_accts: Arc::new(Vec::new()),
+                read_pkey: String::new(),
+                read_strat: PoolScheduleStrategy::RoundRobin,
+                read_cd: 0,
+                write_accts: Arc::new(Vec::new()),
+                write_pkey: String::new(),
+                write_strat: PoolScheduleStrategy::RoundRobin,
+                write_cd: 0,
+                eff_conc: 1,
+            },
+            nodes_vec: nodes,
+            opts: &opts,
+            control: None,
+            job_id: None,
+        })
         .await
         .unwrap();
 
@@ -645,22 +647,24 @@ async fn test_dedupe_large_tree_50k_nodes_500_dup_groups_linear_scaling() {
     // 10k nodes with 100 duplicate show groups (= 200 merged groups including cascaded Season 1)
     let nodes_10k = build_synthetic_tree(100, 10_000);
     let (rep_10k, _) = coord
-        .execute_dedupe_on_nodes(
-            &drive,
-            Arc::new(Vec::new()),
-            String::new(),
-            PoolScheduleStrategy::RoundRobin,
-            0,
-            Arc::new(Vec::new()),
-            String::new(),
-            PoolScheduleStrategy::RoundRobin,
-            0,
-            1,
-            nodes_10k,
-            &opts,
-            None,
-            None,
-        )
+        .execute_dedupe_on_nodes(super::super::dedupe::DedupeExecutionContext {
+            drive: &drive,
+            pool: super::super::dedupe::DedupePoolConfig {
+                read_accts: Arc::new(Vec::new()),
+                read_pkey: String::new(),
+                read_strat: PoolScheduleStrategy::RoundRobin,
+                read_cd: 0,
+                write_accts: Arc::new(Vec::new()),
+                write_pkey: String::new(),
+                write_strat: PoolScheduleStrategy::RoundRobin,
+                write_cd: 0,
+                eff_conc: 1,
+            },
+            nodes_vec: nodes_10k,
+            opts: &opts,
+            control: None,
+            job_id: None,
+        })
         .await
         .unwrap();
     assert_eq!(rep_10k.dirs_merged, 200);
@@ -670,22 +674,24 @@ async fn test_dedupe_large_tree_50k_nodes_500_dup_groups_linear_scaling() {
     // 50k nodes with 500 duplicate show groups (= 1,000 merged groups including cascaded Season 1)
     let nodes_50k = build_synthetic_tree(500, 50_000);
     let (rep_50k, _) = coord
-        .execute_dedupe_on_nodes(
-            &drive,
-            Arc::new(Vec::new()),
-            String::new(),
-            PoolScheduleStrategy::RoundRobin,
-            0,
-            Arc::new(Vec::new()),
-            String::new(),
-            PoolScheduleStrategy::RoundRobin,
-            0,
-            1,
-            nodes_50k,
-            &opts,
-            None,
-            None,
-        )
+        .execute_dedupe_on_nodes(super::super::dedupe::DedupeExecutionContext {
+            drive: &drive,
+            pool: super::super::dedupe::DedupePoolConfig {
+                read_accts: Arc::new(Vec::new()),
+                read_pkey: String::new(),
+                read_strat: PoolScheduleStrategy::RoundRobin,
+                read_cd: 0,
+                write_accts: Arc::new(Vec::new()),
+                write_pkey: String::new(),
+                write_strat: PoolScheduleStrategy::RoundRobin,
+                write_cd: 0,
+                eff_conc: 1,
+            },
+            nodes_vec: nodes_50k,
+            opts: &opts,
+            control: None,
+            job_id: None,
+        })
         .await
         .unwrap();
     assert_eq!(rep_50k.dirs_merged, 1000);
@@ -988,11 +994,8 @@ async fn test_dedupe_acquire_permit_cancellable_unblocks_when_permits_exhausted(
     let sem_waiter = Arc::clone(&sem);
     let ctrl_waiter = Arc::clone(&ctrl);
     let waiter = tokio::spawn(async move {
-        super::super::dedupe_exec::acquire_permit_cancellable(
-            &sem_waiter,
-            Some(ctrl_waiter.as_ref()),
-        )
-        .await
+        super::super::dedupe::acquire_permit_cancellable(&sem_waiter, Some(ctrl_waiter.as_ref()))
+            .await
     });
 
     tokio::time::sleep(std::time::Duration::from_millis(30)).await;
@@ -1024,11 +1027,8 @@ async fn test_dedupe_acquire_permit_cancellable_pauses_without_holding_permit() 
     let sem_waiter = Arc::clone(&sem);
     let ctrl_waiter = Arc::clone(&ctrl);
     let waiter = tokio::spawn(async move {
-        super::super::dedupe_exec::acquire_permit_cancellable(
-            &sem_waiter,
-            Some(ctrl_waiter.as_ref()),
-        )
-        .await
+        super::super::dedupe::acquire_permit_cancellable(&sem_waiter, Some(ctrl_waiter.as_ref()))
+            .await
     });
 
     tokio::time::sleep(std::time::Duration::from_millis(30)).await;
@@ -1058,11 +1058,8 @@ async fn test_dedupe_acquire_permit_cancellable_pauses_without_holding_permit() 
     let sem_waiter2 = Arc::clone(&sem);
     let ctrl_waiter2 = Arc::clone(&ctrl);
     let waiter2 = tokio::spawn(async move {
-        super::super::dedupe_exec::acquire_permit_cancellable(
-            &sem_waiter2,
-            Some(ctrl_waiter2.as_ref()),
-        )
-        .await
+        super::super::dedupe::acquire_permit_cancellable(&sem_waiter2, Some(ctrl_waiter2.as_ref()))
+            .await
     });
 
     tokio::time::sleep(std::time::Duration::from_millis(30)).await;
@@ -1312,22 +1309,24 @@ async fn test_scoped_dedupe_matches_full_drive_across_all_policies() {
                 .unwrap();
 
             let (full_report, _) = coord
-                .execute_dedupe_on_nodes(
-                    &drive,
-                    Arc::new(vec![acc.clone()]),
-                    String::new(),
-                    PoolScheduleStrategy::LeastInflight,
-                    60,
-                    Arc::new(Vec::new()),
-                    String::new(),
-                    PoolScheduleStrategy::LeastInflight,
-                    60,
-                    1,
-                    all_nodes.clone(),
-                    &opts,
-                    None,
-                    None,
-                )
+                .execute_dedupe_on_nodes(super::super::dedupe::DedupeExecutionContext {
+                    drive: &drive,
+                    pool: super::super::dedupe::DedupePoolConfig {
+                        read_accts: Arc::new(vec![acc.clone()]),
+                        read_pkey: String::new(),
+                        read_strat: PoolScheduleStrategy::LeastInflight,
+                        read_cd: 60,
+                        write_accts: Arc::new(Vec::new()),
+                        write_pkey: String::new(),
+                        write_strat: PoolScheduleStrategy::LeastInflight,
+                        write_cd: 60,
+                        eff_conc: 1,
+                    },
+                    nodes_vec: all_nodes.clone(),
+                    opts: &opts,
+                    control: None,
+                    job_id: None,
+                })
                 .await
                 .unwrap();
 
@@ -1513,22 +1512,24 @@ async fn test_scoped_dedupe_loads_only_target_subtree_from_50k_drive() {
     let full_nodes = db.list_all_drive_nodes("drv_50k").await.unwrap();
     let full_query_ms = t_full_start.elapsed().as_secs_f64() * 1000.0;
     let (full_report, _) = coord
-        .execute_dedupe_on_nodes(
-            &drive,
-            Arc::new(vec![acc.clone()]),
-            String::new(),
-            PoolScheduleStrategy::LeastInflight,
-            60,
-            Arc::new(Vec::new()),
-            String::new(),
-            PoolScheduleStrategy::LeastInflight,
-            60,
-            1,
-            full_nodes.clone(),
-            &opts,
-            None,
-            None,
-        )
+        .execute_dedupe_on_nodes(super::super::dedupe::DedupeExecutionContext {
+            drive: &drive,
+            pool: super::super::dedupe::DedupePoolConfig {
+                read_accts: Arc::new(vec![acc.clone()]),
+                read_pkey: String::new(),
+                read_strat: PoolScheduleStrategy::LeastInflight,
+                read_cd: 60,
+                write_accts: Arc::new(Vec::new()),
+                write_pkey: String::new(),
+                write_strat: PoolScheduleStrategy::LeastInflight,
+                write_cd: 60,
+                eff_conc: 1,
+            },
+            nodes_vec: full_nodes.clone(),
+            opts: &opts,
+            control: None,
+            job_id: None,
+        })
         .await
         .unwrap();
     let full_total_ms = t_full_start.elapsed().as_secs_f64() * 1000.0;
@@ -1728,22 +1729,24 @@ async fn test_dedupe_dry_run_50k_tree_does_not_starve_async_heartbeat() {
     let ticks_before = ticks.load(Ordering::Relaxed);
 
     let (report, _) = coord
-        .execute_dedupe_on_nodes(
-            &drive,
-            Arc::new(vec![acc]),
-            String::new(),
-            PoolScheduleStrategy::LeastInflight,
-            60,
-            Arc::new(Vec::new()),
-            String::new(),
-            PoolScheduleStrategy::LeastInflight,
-            60,
-            1,
-            nodes,
-            &opts,
-            None,
-            None,
-        )
+        .execute_dedupe_on_nodes(super::super::dedupe::DedupeExecutionContext {
+            drive: &drive,
+            pool: super::super::dedupe::DedupePoolConfig {
+                read_accts: Arc::new(vec![acc]),
+                read_pkey: String::new(),
+                read_strat: PoolScheduleStrategy::LeastInflight,
+                read_cd: 60,
+                write_accts: Arc::new(Vec::new()),
+                write_pkey: String::new(),
+                write_strat: PoolScheduleStrategy::LeastInflight,
+                write_cd: 60,
+                eff_conc: 1,
+            },
+            nodes_vec: nodes,
+            opts: &opts,
+            control: None,
+            job_id: None,
+        })
         .await
         .unwrap();
 
@@ -1907,22 +1910,24 @@ async fn test_dedupe_dry_run_respects_linked_job_control_cancellation() {
     parent_ctrl.cancel();
 
     let (report, _) = coord
-        .execute_dedupe_on_nodes(
-            &drive,
-            Arc::new(vec![acc.clone()]),
-            String::new(),
-            PoolScheduleStrategy::LeastInflight,
-            60,
-            Arc::new(Vec::new()),
-            String::new(),
-            PoolScheduleStrategy::LeastInflight,
-            60,
-            1,
-            nodes.clone(),
-            &opts,
-            Some(child_ctrl.as_ref()),
-            None,
-        )
+        .execute_dedupe_on_nodes(super::super::dedupe::DedupeExecutionContext {
+            drive: &drive,
+            pool: super::super::dedupe::DedupePoolConfig {
+                read_accts: Arc::new(vec![acc.clone()]),
+                read_pkey: String::new(),
+                read_strat: PoolScheduleStrategy::LeastInflight,
+                read_cd: 60,
+                write_accts: Arc::new(Vec::new()),
+                write_pkey: String::new(),
+                write_strat: PoolScheduleStrategy::LeastInflight,
+                write_cd: 60,
+                eff_conc: 1,
+            },
+            nodes_vec: nodes.clone(),
+            opts: &opts,
+            control: Some(child_ctrl.as_ref()),
+            job_id: None,
+        })
         .await
         .unwrap();
 
@@ -1947,22 +1952,24 @@ async fn test_dedupe_dry_run_respects_linked_job_control_cancellation() {
     });
 
     let (mid_report, _) = coord
-        .execute_dedupe_on_nodes(
-            &drive,
-            Arc::new(vec![acc]),
-            String::new(),
-            PoolScheduleStrategy::LeastInflight,
-            60,
-            Arc::new(Vec::new()),
-            String::new(),
-            PoolScheduleStrategy::LeastInflight,
-            60,
-            1,
-            nodes,
-            &opts,
-            Some(live_parent.as_ref()),
-            None,
-        )
+        .execute_dedupe_on_nodes(super::super::dedupe::DedupeExecutionContext {
+            drive: &drive,
+            pool: super::super::dedupe::DedupePoolConfig {
+                read_accts: Arc::new(vec![acc]),
+                read_pkey: String::new(),
+                read_strat: PoolScheduleStrategy::LeastInflight,
+                read_cd: 60,
+                write_accts: Arc::new(Vec::new()),
+                write_pkey: String::new(),
+                write_strat: PoolScheduleStrategy::LeastInflight,
+                write_cd: 60,
+                eff_conc: 1,
+            },
+            nodes_vec: nodes,
+            opts: &opts,
+            control: Some(live_parent.as_ref()),
+            job_id: None,
+        })
         .await
         .unwrap();
     canceller.await.unwrap();

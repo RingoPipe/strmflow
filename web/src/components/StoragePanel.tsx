@@ -1,6 +1,6 @@
 import { useId } from 'react';
 import { Plus, RefreshCw, Save } from 'lucide-react';
-import type { AppConfig, SyncTask } from '../types';
+import { saveAppConfig, useAppConfig, useTasks } from '../stores/appDomainsStore';
 import { useSubPageTitle } from '../stores/pageTitleStore';
 import { UnsavedChangesBar } from './shared/UnsavedChangesBar';
 import { LazyModalPresence } from './ui/LazyModalPresence';
@@ -15,19 +15,20 @@ import { RcloneTargetModal } from './storage/RcloneTargetModal';
 import { RcloneTargetsTab } from './storage/RcloneTargetsTab';
 import { SharedRegexTab } from './storage/SharedRegexTab';
 import { useStoragePanel } from './storage/useStoragePanel';
+import type { AppConfig } from '../types';
 
-export function StoragePanel({
-  config,
-  tasks = [],
-  onSaveConfig,
-  notify,
-}: {
-  config: AppConfig;
-  tasks?: SyncTask[];
-  onSaveConfig: (next: AppConfig) => Promise<void>;
-  notify: (type: 'success' | 'error' | 'info', msg: string) => void;
-}) {
-  const ctrl = useStoragePanel({ config, tasks, onSaveConfig, notify });
+export function StoragePanel() {
+  const config = useAppConfig();
+  if (!config) return null;
+  return <StoragePanelContent config={config} />;
+}
+
+function StoragePanelContent({ config }: { config: AppConfig }) {
+  const tasks = useTasks();
+  const handleSaveConfig = async (next: AppConfig) => {
+    await saveAppConfig(next);
+  };
+  const ctrl = useStoragePanel({ config, tasks, onSaveConfig: handleSaveConfig });
   const tabsPrefix = useId();
   const tabLabels: Record<string, string> = {
     rclone: 'Rclone 实例',

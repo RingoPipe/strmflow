@@ -1,20 +1,22 @@
-import { fireEvent, render, screen } from '@testing-library/react';
+import { fireEvent, render, renderHook, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import axe from 'axe-core';
 import { describe, expect, it, vi } from 'vitest';
-import { makeWorkflow } from '../../test/fixtures';
+import { makeConfig, makeWorkflow } from '../../test/fixtures';
 import { WorkflowEditorToolbar } from './WorkflowEditorToolbar';
+import { WorkflowStudioProvider } from './WorkflowStudioProvider';
+import { useWorkflowStudioContext, type WorkflowStudioContextValue } from './workflowStudioContext';
 
-function renderToolbar(
-  overrides: Partial<React.ComponentProps<typeof WorkflowEditorToolbar>> = {}
-) {
-  const props: React.ComponentProps<typeof WorkflowEditorToolbar> = {
+function renderToolbar(overrides: Partial<WorkflowStudioContextValue> = {}) {
+  const props: WorkflowStudioContextValue = {
     draft: makeWorkflow({ name: 'Nightly Pipeline', enabled: true }),
     dirty: false,
     saving: false,
     running: false,
     canUndo: true,
     canRedo: true,
+    leftCollapsed: false,
+    rightCollapsed: false,
     onNameChange: vi.fn(),
     onEnabledChange: vi.fn(),
     onUndo: vi.fn(),
@@ -23,9 +25,39 @@ function renderToolbar(
     onSave: vi.fn(),
     onRun: vi.fn(),
     onDeleteWorkflow: vi.fn(),
+    selectedNode: null,
+    rightMode: 'inspector',
+    runs: [],
+    loadingRuns: false,
+    activeRun: null,
+    config: makeConfig(),
+    drives: [],
+    tasks: [],
+    webhookUrl: '',
+    visibleWebhookToken: '',
+    rotatingToken: false,
+    onSetRightMode: vi.fn(),
+    onRefreshRuns: vi.fn(),
+    onSelectRun: vi.fn(),
+    onSelectNode: vi.fn(),
+    onDescriptionChange: vi.fn(),
+    onCopyWebhook: vi.fn(),
+    onRotateWebhookToken: vi.fn(),
+    onUpdateSelectedNode: vi.fn(),
+    onUpdateSelectedNodeConfig: vi.fn(),
+    onConnectNodes: vi.fn(),
+    onDeleteNode: vi.fn(),
+    onDeleteEdge: vi.fn(),
     ...overrides,
   };
-  return { ...render(<WorkflowEditorToolbar {...props} />), props };
+  return {
+    ...render(
+      <WorkflowStudioProvider value={props}>
+        <WorkflowEditorToolbar />
+      </WorkflowStudioProvider>
+    ),
+    props,
+  };
 }
 
 describe('WorkflowEditorToolbar', () => {
@@ -83,5 +115,16 @@ describe('WorkflowEditorToolbar', () => {
     expect(screen.getByRole('button', { name: '重做' })).toBeDisabled();
     expect(screen.getByRole('button', { name: /保存中/ })).toBeDisabled();
     expect(screen.getByRole('button', { name: /运行中/ })).toBeDisabled();
+  });
+
+  it('throws when useWorkflowStudioContext is called outside WorkflowStudioProvider', () => {
+    const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      expect(() => renderHook(() => useWorkflowStudioContext())).toThrow(
+        'useWorkflowStudioContext must be used within WorkflowStudioProvider'
+      );
+    } finally {
+      errSpy.mockRestore();
+    }
   });
 });

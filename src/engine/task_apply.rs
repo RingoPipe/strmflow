@@ -2428,7 +2428,9 @@ mod tests {
             watch_expiration: None,
             total_nodes: 0,
         };
+        #[cfg_attr(not(unix), allow(unused_mut))]
         let mut expected_count = 2usize;
+        #[cfg_attr(not(unix), allow(unused_mut))]
         let mut changes = vec![
             ResolvedCloudChange {
                 file_id: "f_norm".into(),
