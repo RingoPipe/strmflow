@@ -165,13 +165,10 @@ pub(super) async fn fetch_rename_formats(
             .unwrap_or_default();
         tracing::warn!(
             status = status.as_u16(),
+            body_snippet = %crate::outbound::truncate_body_for_log(&body, 256),
             "MoviePilot rename formats returned non-success status"
         );
-        bail!(
-            "MoviePilot 返回异常状态 HTTP {}：{}",
-            status.as_u16(),
-            body.chars().take(160).collect::<String>()
-        );
+        bail!("MoviePilot 返回异常状态 HTTP {}", status.as_u16());
     }
 
     let json: Value = match read_bounded_json::<Value>(resp, MOVIEPILOT_MAX_RESPONSE_BYTES).await {

@@ -56,4 +56,57 @@ pub struct CliArgs {
     /// Target image reference for `--docker-self-update`
     #[arg(long, hide = true)]
     pub image: Option<String>,
+
+    /// Override Google Drive API base URL (debug builds only, for full-stack E2E testing)
+    #[cfg(debug_assertions)]
+    #[arg(long, hide = true)]
+    pub test_gdrive_api_base: Option<String>,
+
+    /// Override Google OAuth base URL (debug builds only, for full-stack E2E testing)
+    #[cfg(debug_assertions)]
+    #[arg(long, hide = true)]
+    pub test_gdrive_oauth_base: Option<String>,
+
+    /// Override GitHub API base URL (debug builds only, for full-stack E2E testing)
+    #[cfg(debug_assertions)]
+    #[arg(long, hide = true)]
+    pub test_github_api_base: Option<String>,
+}
+
+#[cfg(all(test, debug_assertions))]
+mod tests {
+    use super::CliArgs;
+    use clap::{CommandFactory, Parser};
+
+    #[test]
+    fn debug_test_base_url_flags_parse_and_remain_hidden() {
+        let args = CliArgs::try_parse_from([
+            "strmflow",
+            "--test-gdrive-api-base",
+            "http://127.0.0.1:4100",
+            "--test-gdrive-oauth-base",
+            "http://127.0.0.1:4100",
+            "--test-github-api-base",
+            "http://127.0.0.1:4100",
+        ])
+        .expect("debug test base URL flags should parse");
+
+        assert_eq!(
+            args.test_gdrive_api_base.as_deref(),
+            Some("http://127.0.0.1:4100")
+        );
+        assert_eq!(
+            args.test_gdrive_oauth_base.as_deref(),
+            Some("http://127.0.0.1:4100")
+        );
+        assert_eq!(
+            args.test_github_api_base.as_deref(),
+            Some("http://127.0.0.1:4100")
+        );
+
+        let help = CliArgs::command().render_help().to_string();
+        assert!(!help.contains("test-gdrive-api-base"));
+        assert!(!help.contains("test-gdrive-oauth-base"));
+        assert!(!help.contains("test-github-api-base"));
+    }
 }

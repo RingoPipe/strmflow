@@ -45,7 +45,7 @@ export function FreeGroupAuthSection({
   }
 
   return (
-    <div className="rounded-lg border border-slate-200/80 dark:border-zinc-800 p-3.5 space-y-2 bg-surface-subtle/40">
+    <div className="rounded-lg border border-border-subtle p-3.5 space-y-2 bg-surface-subtle/40">
       <FormRow label="已有 / 新建免费群邮箱 (选填)" tip="填免费群邮箱，或点右侧反查">
         <div className="space-y-2">
           <div className="flex flex-wrap gap-2">

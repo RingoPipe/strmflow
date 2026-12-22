@@ -1153,7 +1153,17 @@ async fn force_refresh_single_server(
                             .unwrap_or_default()
                             .into_iter()
                             .filter_map(|it| {
-                                it.get("Id").and_then(|v| v.as_str()).map(String::from)
+                                let raw = it.get("Id").and_then(|v| v.as_str())?;
+                                let trimmed = raw.trim();
+                                if is_valid_emby_item_id(trimmed) {
+                                    Some(trimmed.to_string())
+                                } else {
+                                    tracing::debug!(
+                                        item_id = %raw,
+                                        "Skipping Emby item refresh for invalid item ID"
+                                    );
+                                    None
+                                }
                             })
                             .collect()
                     }
@@ -2226,14 +2236,18 @@ pub(super) async fn resolve_emby_library_name(client: &EmbyClient<'_>, item_path
     String::new()
 }
 
-async fn resolve_emby_library_name_via_ancestors(client: &EmbyClient<'_>, item_id: &str) -> String {
-    let trimmed = item_id.trim();
-    if trimmed.is_empty()
-        || trimmed.len() > 128
-        || !trimmed
+fn is_valid_emby_item_id(id: &str) -> bool {
+    let trimmed = id.trim();
+    !trimmed.is_empty()
+        && trimmed.len() <= 128
+        && trimmed
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
-    {
+}
+
+async fn resolve_emby_library_name_via_ancestors(client: &EmbyClient<'_>, item_id: &str) -> String {
+    let trimmed = item_id.trim();
+    if !is_valid_emby_item_id(trimmed) {
         return String::new();
     }
     let path = format!("/emby/Items/{}/Ancestors", trimmed);
@@ -2996,29 +3010,29 @@ pub(super) async fn enrich_emby_media_card_with_options(
             }
 
             if matched_samples == 0 && !series_lookup_id.is_empty() {
-                // Keep RFC 3986 unreserved chars (`-`, `_`, `.`, `~`) unencoded for Emby IDs while
-                // percent-encoding path separators, spaces, and reserved delimiters.
-                const EMBY_PATH_SEGMENT_ENCODE_SET: &percent_encoding::AsciiSet =
-                    &percent_encoding::NON_ALPHANUMERIC
-                        .remove(b'-')
-                        .remove(b'_')
-                        .remove(b'.')
-                        .remove(b'~');
-                let encoded_series_id = percent_encoding::utf8_percent_encode(
-                    series_lookup_id,
-                    EMBY_PATH_SEGMENT_ENCODE_SET,
-                );
-                let shows_path = format!("/emby/Shows/{}/Episodes", encoded_series_id);
-                let season_str = card.season_number.map(|s| s.to_string());
-                let mut query: Vec<(&str, &str)> = vec![("Fields", "Path,MediaSources")];
-                if let Some(ref s) = season_str {
-                    query.push(("Season", s.as_str()));
-                }
-                if let Some(body) = client
-                    .get_json_opt::<serde_json::Value>(&shows_path, &query, Duration::from_secs(5))
-                    .await
-                {
-                    matched_samples += fold_episodes(&body, &mut consensus);
+                let trimmed_series_id = series_lookup_id.trim();
+                if is_valid_emby_item_id(trimmed_series_id) {
+                    let shows_path = format!("/emby/Shows/{}/Episodes", trimmed_series_id);
+                    let season_str = card.season_number.map(|s| s.to_string());
+                    let mut query: Vec<(&str, &str)> = vec![("Fields", "Path,MediaSources")];
+                    if let Some(ref s) = season_str {
+                        query.push(("Season", s.as_str()));
+                    }
+                    if let Some(body) = client
+                        .get_json_opt::<serde_json::Value>(
+                            &shows_path,
+                            &query,
+                            Duration::from_secs(5),
+                        )
+                        .await
+                    {
+                        matched_samples += fold_episodes(&body, &mut consensus);
+                    }
+                } else {
+                    tracing::debug!(
+                        series_lookup_id = %series_lookup_id,
+                        "Skipping Emby episode lookup for invalid series ID"
+                    );
                 }
             }
 
@@ -3226,11 +3240,13 @@ pub(super) async fn enrich_emby_media_card_with_options(
                 &[("Primary", 780), ("Backdrop/0", 1280), ("Thumb", 1280)]
             };
             let mut candidate_ids: Vec<&str> = Vec::with_capacity(2);
-            if !primary_id.is_empty() {
-                candidate_ids.push(primary_id);
+            let trimmed_primary = primary_id.trim();
+            if is_valid_emby_item_id(trimmed_primary) {
+                candidate_ids.push(trimmed_primary);
             }
-            if !item_id.is_empty() && item_id.as_str() != primary_id {
-                candidate_ids.push(item_id.as_str());
+            let trimmed_item = item_id.trim();
+            if is_valid_emby_item_id(trimmed_item) && trimmed_item != trimmed_primary {
+                candidate_ids.push(trimmed_item);
             }
             'outer: for &(variant, max_w) in variants {
                 for &candidate_id in &candidate_ids {
@@ -4132,8 +4148,9 @@ mod cover_pipeline_tests {
             "Season item_id must never be sent to /emby/Shows/{{id}}/Episodes"
         );
 
-        // Series fallback to `/emby/Shows/{id}/Episodes` must percent-encode series_lookup_id.
-        let series_special_id = serde_json::json!({
+        // Series fallback to `/emby/Shows/{id}/Episodes` must reject invalid series_lookup_id
+        // without issuing outbound requests, while still allowing valid trimmed IDs.
+        let series_invalid_id = serde_json::json!({
             "Event": "library.new",
             "Description": "S01E01 - First",
             "Item": {
@@ -4143,10 +4160,36 @@ mod cover_pipeline_tests {
                 "Path": "/mnt/anime/Show"
             }
         });
-        let encoded_card = enrich_emby_media_card_with_options(
+        let rejected_card = enrich_emby_media_card_with_options(
             &dispatcher,
             std::slice::from_ref(&srv),
-            &series_special_id,
+            &series_invalid_id,
+            None,
+            None,
+            Some(&opts),
+            None,
+        )
+        .await;
+        assert!(
+            shows_uris.lock().await.is_empty(),
+            "Invalid series_lookup_id must not trigger /emby/Shows/{{id}}/Episodes"
+        );
+        assert!(rejected_card.resolution.is_empty());
+
+        let series_valid_id = serde_json::json!({
+            "Event": "library.new",
+            "Description": "S01E01 - First",
+            "Item": {
+                "Id": " 550e8400-e29b-41d4-a716-446655440000 ",
+                "Type": "Series",
+                "Name": "Show",
+                "Path": "/mnt/anime/Show"
+            }
+        });
+        let valid_card = enrich_emby_media_card_with_options(
+            &dispatcher,
+            std::slice::from_ref(&srv),
+            &series_valid_id,
             None,
             None,
             Some(&opts),
@@ -4156,10 +4199,241 @@ mod cover_pipeline_tests {
         let recorded_uris = shows_uris.lock().await.clone();
         assert_eq!(
             recorded_uris,
-            vec!["/emby/Shows/series%2Fa%20b%231/Episodes".to_string()]
+            vec!["/emby/Shows/550e8400-e29b-41d4-a716-446655440000/Episodes".to_string()]
         );
-        assert_eq!(encoded_card.resolution, "1080p");
-        assert_eq!(encoded_card.release_group, "LoliHouse");
+        assert_eq!(valid_card.resolution, "1080p");
+        assert_eq!(valid_card.release_group, "LoliHouse");
+
+        server.abort();
+    }
+
+    #[test]
+    fn is_valid_emby_item_id_enforces_allowlist() {
+        use super::is_valid_emby_item_id;
+
+        assert!(is_valid_emby_item_id("12345"));
+        assert!(is_valid_emby_item_id(
+            "550e8400-e29b-41d4-a716-446655440000"
+        ));
+        assert!(is_valid_emby_item_id("deadbeef0123456789abcdef"));
+        assert!(is_valid_emby_item_id("series_01-alpha"));
+        assert!(is_valid_emby_item_id(" 12345 "));
+        assert!(is_valid_emby_item_id(&"a".repeat(128)));
+
+        for invalid in [
+            "",
+            "   ",
+            "..",
+            "../System/Info",
+            "series/../other",
+            "series/1",
+            "series\\1",
+            "123?api_key=leak",
+            "123#frag",
+            "series 1",
+            "series\t1",
+            "series\n1",
+            "剧集1",
+        ] {
+            assert!(
+                !is_valid_emby_item_id(invalid),
+                "expected invalid Emby item ID to be rejected: {:?}",
+                invalid
+            );
+        }
+        assert!(!is_valid_emby_item_id(&"a".repeat(129)));
+    }
+
+    #[tokio::test]
+    async fn enrich_emby_media_card_rejects_malformed_series_ids_without_outbound_requests() {
+        use super::*;
+        use axum::extract::State;
+        use axum::http::Uri;
+        use axum::routing::get;
+        use axum::{Json, Router};
+        use tokio::sync::Mutex;
+
+        let unexpected_paths: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+        let app = Router::new()
+            .route(
+                "/emby/Items",
+                get(|| async { Json(serde_json::json!({ "Items": [] })) }),
+            )
+            .fallback(
+                |State(paths): State<Arc<Mutex<Vec<String>>>>, uri: Uri| async move {
+                    paths.lock().await.push(uri.to_string());
+                    Json(serde_json::json!({ "Items": [] }))
+                },
+            )
+            .with_state(Arc::clone(&unexpected_paths));
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let dispatcher = IntegrationDispatcher::new().unwrap();
+        let srv = EmbyServerConfig {
+            id: "emby-validate-series-id".into(),
+            name: "MockEmby".into(),
+            enabled: true,
+            host: format!("http://{}", addr),
+            public_host: String::new(),
+            api_key: "secret".into(),
+            time_delay: 1,
+            refresh_on_strm: true,
+            refresh_on_metadata: true,
+            refresh_on_wash: true,
+            sync_subtitles_via_strm_assistant: false,
+            path_mappings: vec![],
+        };
+        let opts = EmbyCoverFetchOptions {
+            poster_style: "none",
+            tmdb_api_key: "",
+            local_roots: &[],
+            moviepilot: None,
+            blocking_fs_semaphore: None,
+            local_cover_timeout: None,
+        };
+
+        let overlong = "a".repeat(129);
+        let malformed_ids = [
+            "..",
+            "../System/Info",
+            "series/1",
+            "series\\1",
+            "series?foo=1",
+            "series#frag",
+            "series 1",
+            overlong.as_str(),
+        ];
+
+        for bad_id in malformed_ids {
+            let payload = serde_json::json!({
+                "Event": "library.new",
+                "Description": "S01E01 - First",
+                "Item": {
+                    "Id": bad_id,
+                    "SeriesId": bad_id,
+                    "Type": "Series",
+                    "Name": "Show"
+                }
+            });
+            let _ = enrich_emby_media_card_with_options(
+                &dispatcher,
+                std::slice::from_ref(&srv),
+                &payload,
+                None,
+                None,
+                Some(&opts),
+                None,
+            )
+            .await;
+        }
+
+        assert!(
+            unexpected_paths.lock().await.is_empty(),
+            "Malformed series/item IDs must not trigger outbound path-interpolated requests, got: {:?}",
+            *unexpected_paths.lock().await
+        );
+
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn force_refresh_single_server_skips_invalid_item_ids() {
+        use super::*;
+        use axum::extract::State;
+        use axum::http::{StatusCode, Uri};
+        use axum::routing::{get, post};
+        use axum::{Json, Router};
+        use tokio::sync::Mutex;
+
+        let refresh_paths: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+        let overlong = "x".repeat(129);
+        let items_payload = serde_json::json!({
+            "Items": [
+                { "Id": " 12345 " },
+                { "Id": ".." },
+                { "Id": "../System/Info" },
+                { "Id": "bad/id" },
+                { "Id": "bad\\id" },
+                { "Id": "bad?q=1" },
+                { "Id": "bad#frag" },
+                { "Id": "bad id" },
+                { "Id": overlong },
+                { "Id": "a1b2c3d4-5678-90ab-cdef-1234567890ab" }
+            ]
+        });
+
+        let app = Router::new()
+            .route(
+                "/emby/Items",
+                get({
+                    let payload = items_payload.clone();
+                    move || {
+                        let payload = payload.clone();
+                        async move { Json(payload) }
+                    }
+                }),
+            )
+            .fallback(post(
+                |State(paths): State<Arc<Mutex<Vec<String>>>>, uri: Uri| async move {
+                    paths.lock().await.push(uri.path().to_string());
+                    StatusCode::NO_CONTENT
+                },
+            ))
+            .with_state(Arc::clone(&refresh_paths));
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let dispatcher = IntegrationDispatcher::new().unwrap();
+        let srv = EmbyServerConfig {
+            id: "emby-refresh-validate".into(),
+            name: "MockEmby".into(),
+            enabled: true,
+            host: format!("http://{}", addr),
+            public_host: String::new(),
+            api_key: "secret".into(),
+            time_delay: 1,
+            refresh_on_strm: true,
+            refresh_on_metadata: true,
+            refresh_on_wash: true,
+            sync_subtitles_via_strm_assistant: false,
+            path_mappings: vec![],
+        };
+
+        let opts = EmbyManualRefreshOptions {
+            replace_all_metadata: true,
+            replace_all_images: false,
+            sync_external_subtitles: false,
+            extract_missing_media_info: false,
+        };
+        let summary = force_refresh_single_server(
+            &dispatcher,
+            &srv,
+            "/mnt/anime/Show",
+            "/mnt/anime/Show",
+            opts,
+        )
+        .await
+        .expect("refresh should succeed for valid IDs");
+        assert!(summary.contains("12345"));
+        assert!(summary.contains("a1b2c3d4-5678-90ab-cdef-1234567890ab"));
+
+        let recorded = refresh_paths.lock().await.clone();
+        assert_eq!(
+            recorded,
+            vec![
+                "/emby/Items/12345/Refresh".to_string(),
+                "/emby/Items/a1b2c3d4-5678-90ab-cdef-1234567890ab/Refresh".to_string(),
+            ]
+        );
 
         server.abort();
     }

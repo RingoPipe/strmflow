@@ -394,7 +394,8 @@ fn move_staged_file(src: &Path, dst: &Path, ctrl: Option<&JobControl>) -> Result
         bail!("任务已取消");
     }
     if let Some(parent) = dst.parent() {
-        std::fs::create_dir_all(crate::path_utils::to_windows_io_path(parent))?;
+        crate::path_utils::create_dir_all_inheriting_perms(parent)?;
+        crate::path_utils::sync_file_path_perms_from_parent(src, parent);
     }
     let io_src = crate::path_utils::to_windows_io_path(src);
     let io_dst = crate::path_utils::to_windows_io_path(dst);
@@ -1998,9 +1999,7 @@ impl SyncCoordinator {
                 .unwrap_or_else(std::env::temp_dir)
         };
         let stage_dir = stage_parent.join(compact_meta_stage_dir_name());
-        if let Err(e) =
-            tokio::fs::create_dir_all(crate::path_utils::to_windows_io_path(&stage_dir)).await
-        {
+        if let Err(e) = crate::path_utils::create_dir_all_inheriting_perms_async(&stage_dir).await {
             return StagedMetaDownloadBatch {
                 stage_guard: None,
                 orig_len,

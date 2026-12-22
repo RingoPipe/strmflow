@@ -269,7 +269,7 @@ export function CompareStrmModal({
             <TabPanel
               id={`${tabsPrefix}-panel-${tab}`}
               labelledBy={`${tabsPrefix}-tab-${tab}`}
-              className="rounded-lg border border-slate-200 dark:border-zinc-800 max-h-64 overflow-y-auto divide-y divide-slate-100 dark:divide-zinc-800/80"
+              className="rounded-lg border border-border-default max-h-64 overflow-y-auto divide-y divide-border-subtle"
             >
               {tab === 'missing' ? (
                 result.missing_local.length === 0 ? (

@@ -1,6 +1,6 @@
 import { useId } from 'react';
 import { Code2, FolderPlus, RotateCcw, Send } from 'lucide-react';
-import { btnPrimaryCls, btnSecondaryCls } from '../UiPrimitives';
+import { CollapsiblePanel, btnPrimaryCls, btnSecondaryCls } from '../UiPrimitives';
 import { Modal } from '../ui/Modal';
 import { InlineButtonsEditor } from './telegram-studio/InlineButtonsEditor';
 import {
@@ -130,7 +130,9 @@ export function TelegramTemplateStudioModal(props: UseTelegramTemplateStudioPara
             onToggleSyntaxHelp={() => studio.setShowSyntaxHelp((v) => !v)}
           />
 
-          {studio.showSyntaxHelp && <TemplateSyntaxHelp id={syntaxHelpId} />}
+          <CollapsiblePanel open={studio.showSyntaxHelp} id={syntaxHelpId} className="shrink-0">
+            <TemplateSyntaxHelp />
+          </CollapsiblePanel>
 
           {studio.activeTab !== 'buttons' && (
             <TemplateFormattingToolbar

@@ -29,7 +29,7 @@ services:
       - STRMFLOW_LOG_FORMAT=text
       # （可选）首次初始化数据库时指定管理员 admin 初始密码；留空则自动生成随机密码并打印一次
       # - STRMFLOW_ADMIN_PASSWORD=change-me
-      # （可选）启动日志级别覆盖（未设置时跟随 SQLite 日志配置，兜底 info；支持 trace / debug / info / warn / error / quiet）
+      # （可选）启动日志级别覆盖（未设置时跟随 SQLite 日志配置，兜底 info；支持 off / error / warn / quiet / info / debug / trace 及模块级 EnvFilter 语法，如 strmflow=debug 或 info,strmflow::engine=debug）
       # - STRMFLOW_LOG_LEVEL=info
       # （可选）Prometheus /metrics 端点运行时覆盖配置（未设置时跟随系统配置）
       # - STRMFLOW_METRICS_ENABLED=true
@@ -40,9 +40,10 @@ services:
       # - STRMFLOW_OUTBOUND_ALLOWLIST=192.168.1.0/24,emby.local
       # （可选）限制文件管理、同步任务、挂载检测及自定义日志目录可访问的本地根目录白名单（逗号分隔；默认 ./logs 即 /app/logs 始终允许）；留空时仅拦截系统目录与数据目录
       # - STRMFLOW_ALLOWED_LOCAL_ROOTS=/Media,/mnt/rclone
-      # （可选）指定运行进程的 UID/GID（未设置时：挂载目录及已挂载 Docker Socket 可访问则自动降权为 1000:1000，否则保持 root 以兼容现有 root 权限挂载；降权时自动保留非零 group_add 附加组，且若 Docker Socket 为非零 GID 的组可写套接字会自动加入该组，绝不自动加入 GID 0）
+      # （可选）指定运行进程的 UID/GID/UMASK（未设置 PUID/PGID 时：挂载目录及已挂载 Docker Socket 可访问则自动降权为 1000:1000，否则保持 root 以兼容现有 root 权限挂载；降权时自动保留非零 group_add 附加组，且若 Docker Socket 为非零 GID 的组可写套接字会自动加入该组，绝不自动加入 GID 0；未设置 UMASK 时保持默认 022 保护数据库，媒体输出目录/文件会自动继承祖先目录权限与非 root 属主，若媒体根目录本身为 root:root 0755 可按需设 UMASK=002 或 000）
       # - PUID=1000
       # - PGID=1000
+      # - UMASK=002
       # （可选）面板检测更新与容器热自更新运行时覆盖配置（默认自动探测 /var/run/docker.sock 与官方仓库 RingoPipe/strmflow；构建元数据由镜像内置）
       # - STRMFLOW_DOCKER_SOCKET=/var/run/docker.sock
       # - STRMFLOW_UPDATE_REPO=RingoPipe/strmflow

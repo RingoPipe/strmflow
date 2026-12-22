@@ -96,7 +96,7 @@ pub(crate) async fn exec_drive_incremental(
     })
 }
 
-fn parse_dedupe_options(cfg: &Value) -> DriveDedupeOptions {
+pub(super) fn parse_dedupe_options(cfg: &Value) -> DriveDedupeOptions {
     let policy = match cfg
         .get("size_mismatch_policy")
         .and_then(|v| v.as_str())

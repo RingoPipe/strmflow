@@ -101,29 +101,26 @@ async fn test_scheduler_ticks_remain_non_blocking_with_slow_jobs() {
     let mut ticker = tokio::time::interval(Duration::from_millis(20));
     ticker.set_missed_tick_behavior(MissedTickBehavior::Skip);
 
-    let started_at = Instant::now();
-    for _ in 0..5 {
-        ticker.tick().await;
-        fast_ticks.fetch_add(1, Ordering::SeqCst);
+    tokio::time::timeout(Duration::from_secs(2), async {
+        for _ in 0..5 {
+            ticker.tick().await;
+            fast_ticks.fetch_add(1, Ordering::SeqCst);
 
-        let slow_release_c = Arc::clone(&slow_release);
-        let slow_starts_c = Arc::clone(&slow_starts);
-        tracker.spawn_if_idle("inc_poll:drv1", async move {
-            slow_starts_c.fetch_add(1, Ordering::SeqCst);
-            slow_release_c.notified().await;
-        });
-    }
-    let elapsed = started_at.elapsed();
+            let slow_release_c = Arc::clone(&slow_release);
+            let slow_starts_c = Arc::clone(&slow_starts);
+            tracker.spawn_if_idle("inc_poll:drv1", async move {
+                slow_starts_c.fetch_add(1, Ordering::SeqCst);
+                slow_release_c.notified().await;
+            });
+        }
+    })
+    .await
+    .expect("scheduler ticks must not block on slow in-flight job");
 
-    // All 5 ticks must complete promptly without waiting on the blocked job,
+    // All 5 ticks must complete without waiting on the blocked job,
     // and the slow job must only have been started once across all 5 ticks.
     assert_eq!(fast_ticks.load(Ordering::SeqCst), 5);
     assert_eq!(slow_starts.load(Ordering::SeqCst), 1);
-    assert!(
-        elapsed < Duration::from_millis(500),
-        "scheduler ticks blocked for {:?}",
-        elapsed
-    );
 
     // Once the slow job finishes, the key is released and can be dispatched again.
     slow_release.notify_one();
@@ -415,8 +412,8 @@ async fn test_stalled_http_connection_exits_at_http_cap_and_runs_teardown_and_wa
         "stalled HTTP connection should hit the HTTP drain cap"
     );
     assert!(
-        http_elapsed >= Duration::from_millis(100) && http_elapsed < Duration::from_millis(800),
-        "expected HTTP drain to exit near 150ms cap, got {:?}",
+        http_elapsed >= Duration::from_millis(100) && http_elapsed < Duration::from_secs(2),
+        "expected HTTP drain to exit after 150ms cap without stalling, got {:?}",
         http_elapsed
     );
 

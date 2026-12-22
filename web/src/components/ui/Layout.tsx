@@ -1,4 +1,5 @@
 import React, { useId } from 'react';
+import { CollapsiblePanel } from './CollapsiblePanel';
 
 export function Toolbar({
   title,
@@ -60,20 +61,23 @@ export function Panel({
   right,
   children,
   noPad = false,
-  collapsed = false,
+  collapsed,
   className = '',
 }: PanelProps) {
   const headingId = useId();
   const HeadingTag = headingLevel;
   const hasHeader = Boolean(title || right || count !== undefined);
+  const isCollapsible = collapsed !== undefined;
+  const isCollapsed = Boolean(collapsed);
   const containerClass = `w-full rounded-xl border border-border-default surface-card transition-shadow duration-200 ${className}`;
+  const bodyClass = noPad ? `overflow-hidden ${hasHeader ? 'rounded-b-xl' : 'rounded-xl'}` : 'p-5';
 
   const content = (
     <>
       {hasHeader && (
         <div
           className={`flex flex-wrap items-center justify-between gap-2.5 px-4 sm:px-5 py-2.5 ${
-            collapsed ? '' : 'border-b border-border-subtle'
+            isCollapsed ? '' : 'border-b border-border-subtle'
           }`}
         >
           {(title || count !== undefined) && (
@@ -96,12 +100,12 @@ export function Panel({
           {right && <div className="flex flex-wrap items-center gap-2">{right}</div>}
         </div>
       )}
-      {!collapsed && (
-        <div
-          className={noPad ? `overflow-hidden ${hasHeader ? 'rounded-b-xl' : 'rounded-xl'}` : 'p-5'}
-        >
-          {children}
-        </div>
+      {isCollapsible ? (
+        <CollapsiblePanel open={!isCollapsed}>
+          <div className={bodyClass}>{children}</div>
+        </CollapsiblePanel>
+      ) : (
+        <div className={bodyClass}>{children}</div>
       )}
     </>
   );

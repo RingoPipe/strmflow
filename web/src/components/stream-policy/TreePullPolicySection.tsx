@@ -1,5 +1,6 @@
+import { useId } from 'react';
 import { formatPerAccountLoad } from '../../utils/streamCalibration';
-import { FormRow } from '../UiPrimitives';
+import { CollapsiblePanel, FormRow } from '../UiPrimitives';
 import {
   CustomStreamCapSection,
   ManualStreamInput,
@@ -10,7 +11,7 @@ import { computeTreePullPolicy, formatCarrierCaption } from './streamPolicyHelpe
 import type { TreePullStreamPolicyProps } from './streamPolicyTypes';
 
 const inlineActionBtnCls =
-  'h-7 px-2.5 rounded-md border border-slate-300 dark:border-zinc-700 bg-surface-card hover:bg-slate-50 dark:hover:bg-zinc-800 disabled:opacity-50 text-xs font-medium text-slate-700 dark:text-zinc-200 transition-colors shrink-0';
+  'h-7 px-2.5 rounded-md border border-control-border bg-surface-card hover:bg-surface-subtle disabled:opacity-50 text-xs font-medium text-slate-700 dark:text-zinc-200 transition-colors shrink-0';
 
 interface TreePullPolicySectionProps extends TreePullStreamPolicyProps {
   capOpen: boolean;
@@ -55,6 +56,7 @@ export function TreePullPolicySection({
     streamCap,
     calibratedAt,
   });
+  const capPanelId = useId();
 
   return (
     <FormRow label={label} tip={tip} group>
@@ -65,6 +67,7 @@ export function TreePullPolicySection({
           onSelectAuto={() => onModeChange('auto', recommendedManual)}
           onSelectManual={() => onModeChange('manual', recommendedManual)}
           capOpen={capOpen}
+          capControlsId={capPanelId}
           onToggleCap={onToggleCap}
         />
 
@@ -130,17 +133,19 @@ export function TreePullPolicySection({
           />
         )}
 
-        {capOpen && (
-          <CustomStreamCapSection
-            checkboxLabel="自定义流上限"
-            inputAriaLabel="自定义拉取流上限"
-            hasCustomCap={hasCustomCap}
-            streamCap={streamCap}
-            recCap={recCap}
-            hardCap={hardCap}
-            onStreamCapChange={onStreamCapChange}
-          />
-        )}
+        <CollapsiblePanel open={capOpen} id={capPanelId} className="!mt-0">
+          <div className="pt-2">
+            <CustomStreamCapSection
+              checkboxLabel="自定义流上限"
+              inputAriaLabel="自定义拉取流上限"
+              hasCustomCap={hasCustomCap}
+              streamCap={streamCap}
+              recCap={recCap}
+              hardCap={hardCap}
+              onStreamCapChange={onStreamCapChange}
+            />
+          </div>
+        </CollapsiblePanel>
 
         <StreamPolicyWarning text={warningText} />
 

@@ -946,7 +946,7 @@ pub async fn init_local_root(coord: &SyncCoordinator, raw_path: &str) -> Result<
             trimmed
         );
     }
-    tokio::fs::create_dir_all(crate::path_utils::to_windows_io_path(&resolved)).await?;
+    crate::path_utils::create_dir_all_inheriting_perms_async(&resolved).await?;
     Ok(path_to_display_slash(&resolved))
 }
 

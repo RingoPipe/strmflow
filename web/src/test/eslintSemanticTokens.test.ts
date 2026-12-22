@@ -295,3 +295,77 @@ describe('strmflow-tokens/no-hairline-form-control-border ESLint guardrail', () 
     expect(messages).toHaveLength(0);
   });
 });
+
+describe('strmflow-tokens/no-hardcoded-dark-tokens ESLint guardrail', () => {
+  const ruleId = 'strmflow-tokens/no-hardcoded-dark-tokens';
+  const dark = (cls: string) => ['dark', cls].join(':');
+  const scrim = (opacity: number) => ['bg-black', opacity].join('/');
+  const coloredShadow = (token: string) => ['shadow', token].join('-');
+
+  it('flags hardcoded zinc borders, zinc dividers, zinc-800 surfaces/hovers, black scrims, and colored button shadows', async () => {
+    const code = `
+      export function BadDarkTokens() {
+        return (
+          <div className="${scrim(45)}">
+            <div className="border ${dark('border-zinc-800')} ${dark('hover:border-zinc-700')} ${dark('divide-zinc-800/80')}">
+              <span className="${dark('bg-zinc-800')} ${dark('bg-zinc-800/95')}">Badge</span>
+              <button
+                type="button"
+                className="${dark('hover:bg-zinc-800')} ${dark('data-[highlighted]:bg-zinc-800')} ${coloredShadow('red-600/15')}"
+              >
+                Delete
+              </button>
+              <button type="button" className="${coloredShadow('emerald-500/20')}">
+                Save
+              </button>
+            </div>
+          </div>
+        );
+      }
+    `;
+    const messages = await lintSnippet(code, ruleId);
+    expect(messages).toHaveLength(10);
+    expect(messages.map((m) => m.message)).toEqual([
+      expect.stringContaining('bg-surface-scrim'),
+      expect.stringContaining('border-border-default'),
+      expect.stringContaining('border-border-default'),
+      expect.stringContaining('divide-border-subtle'),
+      expect.stringContaining('bg-surface-subtle'),
+      expect.stringContaining('bg-surface-subtle'),
+      expect.stringContaining('bg-surface-subtle'),
+      expect.stringContaining('bg-surface-subtle'),
+      expect.stringContaining('pure-flat'),
+      expect.stringContaining('pure-flat'),
+    ]);
+  });
+
+  it('allows semantic borders, dividers, surfaces, scrims, subtle bracket tints, and pure-flat buttons', async () => {
+    const code = `
+      export function GoodSemanticTokens() {
+        return (
+          <div className="bg-surface-scrim/45 dark:bg-surface-scrim/65">
+            <div className="border border-border-default divide-y divide-border-subtle surface-elevated shadow-modal">
+              <div className="bg-surface-tooltip/95 border border-border-tooltip text-ink-tooltip shadow-popover">
+                Tooltip
+              </div>
+              <button
+                type="button"
+                className="bg-black/[0.045] dark:bg-white/[0.06] hover:bg-black/[0.08] dark:hover:bg-white/[0.1]"
+              >
+                Subtle Tint
+              </button>
+              <button
+                type="button"
+                className="bg-surface-danger-solid hover:bg-surface-danger-solid-hover text-white"
+              >
+                Confirm Delete
+              </button>
+            </div>
+          </div>
+        );
+      }
+    `;
+    const messages = await lintSnippet(code, ruleId);
+    expect(messages).toHaveLength(0);
+  });
+});

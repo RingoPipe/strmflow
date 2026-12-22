@@ -49,6 +49,7 @@ pub(super) async fn mkdir_local(
                 bail!("目标文件夹 '{}' 已存在", name);
             }
             std::fs::create_dir(&target)?;
+            crate::path_utils::sync_dir_perms_from_parent(&target, &parent);
             let full_s = target.to_string_lossy().replace('\\', "/");
             let parent_s = parent.to_string_lossy().replace('\\', "/");
             Ok(FmEntry {
@@ -214,7 +215,7 @@ fn copy_local_recursive_inner(
             bail!("不能将文件夹复制到自身子目录内");
         }
         let res = (|| -> Result<()> {
-            std::fs::create_dir_all(&resolved_dst)?;
+            crate::path_utils::create_dir_all_inheriting_perms(&resolved_dst)?;
             for entry in std::fs::read_dir(&canon_src)? {
                 check_blocking_fs_cancelled(cancel, "本地复制")?;
                 let entry = entry?;

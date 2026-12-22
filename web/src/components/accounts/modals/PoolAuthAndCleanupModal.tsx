@@ -221,7 +221,7 @@ export function PoolAuthAndCleanupModal({
               </div>
 
               {authRunReport && (
-                <div className="space-y-3 rounded-lg border border-slate-200 dark:border-zinc-800 p-3 bg-surface-subtle/50 text-xs">
+                <div className="space-y-3 rounded-lg border border-border-default p-3 bg-surface-subtle/50 text-xs">
                   <div className="font-medium text-slate-800 dark:text-zinc-200">
                     执行结果：群组 +{authRunReport.group_members_added} · 网盘权限 +
                     {authRunReport.drive_perms_created} / 更新 {authRunReport.drive_perms_updated} /

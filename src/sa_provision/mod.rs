@@ -1,3 +1,5 @@
+#![warn(clippy::too_many_lines)]
+
 mod cleanup;
 mod groups;
 pub(crate) mod helpers;
@@ -5,6 +7,7 @@ mod permissions;
 mod provision;
 
 #[cfg(test)]
+#[allow(clippy::too_many_lines)]
 mod tests;
 
 use crate::db::Database;

@@ -1,13 +1,11 @@
 import { useEffect, useId, useState } from 'react';
+import { AlertTriangle, ExternalLink, Loader2, RefreshCw } from 'lucide-react';
 import {
-  AlertTriangle,
-  ChevronDown,
-  ChevronRight,
-  ExternalLink,
-  Loader2,
-  RefreshCw,
-} from 'lucide-react';
-import { DisclosureButton, btnPrimaryCls } from '../UiPrimitives';
+  CollapsiblePanel,
+  DisclosureButton,
+  DisclosureChevron,
+  btnPrimaryCls,
+} from '../UiPrimitives';
 
 export const GCP_REQUIRED_APIS: {
   id: string;
@@ -110,7 +108,7 @@ export function GcpApiEnableCard({
       className={`rounded-lg border px-3.5 py-2.5 text-xs ${
         mode === 'error'
           ? 'border-border-warning bg-surface-warning/80 text-ink-warning'
-          : 'border-slate-200 dark:border-zinc-800 bg-surface-card text-slate-700 dark:text-zinc-200'
+          : 'border-border-default bg-surface-card text-slate-700 dark:text-zinc-200'
       }`}
     >
       <div className="flex items-center justify-between gap-2">
@@ -120,11 +118,7 @@ export function GcpApiEnableCard({
           onClick={() => setExpanded((v) => !v)}
           className="flex items-center gap-1.5 text-left font-medium min-w-0 flex-1 rounded"
         >
-          {expanded ? (
-            <ChevronDown className="h-3.5 w-3.5 shrink-0 text-ink-muted" aria-hidden="true" />
-          ) : (
-            <ChevronRight className="h-3.5 w-3.5 shrink-0 text-ink-muted" aria-hidden="true" />
-          )}
+          <DisclosureChevron expanded={expanded} sizeCls="h-3.5 w-3.5" className="text-ink-muted" />
           {mode === 'error' && (
             <AlertTriangle
               className="h-3.5 w-3.5 shrink-0 text-amber-600 dark:text-amber-400"
@@ -148,11 +142,8 @@ export function GcpApiEnableCard({
         )}
       </div>
 
-      {expanded && (
-        <div
-          id={contentId}
-          className="mt-2.5 pt-2.5 border-t border-slate-200/80 dark:border-zinc-800 space-y-2.5"
-        >
+      <CollapsiblePanel open={expanded} id={contentId}>
+        <div className="mt-2.5 pt-2.5 border-t border-border-subtle space-y-2.5">
           <div className="text-[11px] text-ink-muted leading-relaxed">
             {mode === 'error'
               ? '请先在客户端宿主项目控制台开启下列 API（无需重新 OAuth 授权，开启后约 1 分钟可重试）：'
@@ -183,7 +174,7 @@ export function GcpApiEnableCard({
                         </span>
                       )}
                       {!isFailed && item.optionalForOrg && (
-                        <span className="shrink-0 rounded bg-slate-100 dark:bg-zinc-800 px-1.5 py-0.5 text-[10px] text-ink-muted">
+                        <span className="shrink-0 rounded bg-surface-subtle px-1.5 py-0.5 text-[10px] text-ink-muted">
                           {highlightOrgGroup ? '群组必开' : '群组可选'}
                         </span>
                       )}
@@ -211,7 +202,7 @@ export function GcpApiEnableCard({
             </div>
           )}
         </div>
-      )}
+      </CollapsiblePanel>
     </div>
   );
 }

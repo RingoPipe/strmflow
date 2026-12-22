@@ -524,6 +524,20 @@ async fn run_server(args: CliArgs, canonical_exe: Option<PathBuf>) -> Result<Ser
         ));
     }
 
+    #[cfg(debug_assertions)]
+    let gdrive = GoogleDriveHub::new_with_policy_and_base_urls(
+        &cfg.google.proxy_url,
+        cfg.google.qps_limit,
+        cfg.server.block_private_outbound,
+        &cfg.server.outbound_allowlist,
+        args.test_gdrive_api_base
+            .as_deref()
+            .unwrap_or(strmflow::gdrive::DEFAULT_API_BASE_URL),
+        args.test_gdrive_oauth_base
+            .as_deref()
+            .unwrap_or(strmflow::gdrive::DEFAULT_OAUTH_BASE_URL),
+    )?;
+    #[cfg(not(debug_assertions))]
     let gdrive = GoogleDriveHub::new_with_policy(
         &cfg.google.proxy_url,
         cfg.google.qps_limit,
@@ -543,6 +557,15 @@ async fn run_server(args: CliArgs, canonical_exe: Option<PathBuf>) -> Result<Ser
         .with_internal_event_sink(strmflow::workflow_internal_event_sink())
         .with_shutdown_rx(shutdown_rx.clone())
         .with_shutdown_tx(shutdown_tx.clone());
+    #[cfg(debug_assertions)]
+    if let Some(ref github_api_base) = args.test_github_api_base {
+        let trimmed = github_api_base.trim();
+        if !trimmed.is_empty() {
+            coord = coord.with_updater(
+                strmflow::updater::UpdateManager::new().with_github_api_base(trimmed),
+            );
+        }
+    }
     if let Some(level_override) = startup_log_level_override {
         coord = coord.with_log_level_override(level_override);
     } else {

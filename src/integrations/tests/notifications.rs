@@ -3,7 +3,7 @@ use parking_lot::Mutex;
 use serde_json::json;
 use std::collections::HashMap;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 #[tokio::test]
 async fn test_broadcast_notification_concurrent_and_wechat_token_cache() {
@@ -24,6 +24,8 @@ async fn test_broadcast_notification_concurrent_and_wechat_token_cache() {
     let fail_custom = Arc::new(AtomicBool::new(false));
     let token_seq = Arc::new(AtomicUsize::new(0));
     let short_ttl = Arc::new(AtomicBool::new(false));
+    let barrier_active = Arc::new(AtomicBool::new(true));
+    let barrier = Arc::new(tokio::sync::Barrier::new(3));
 
     let app = Router::new()
         .route(
@@ -31,8 +33,12 @@ async fn test_broadcast_notification_concurrent_and_wechat_token_cache() {
             post({
                 let h = tg_hits.clone();
                 let payload_out = last_tg_payload.clone();
+                let active = barrier_active.clone();
+                let b = barrier.clone();
                 move |Json(body): Json<serde_json::Value>| async move {
-                    tokio::time::sleep(Duration::from_millis(150)).await;
+                    if active.load(Ordering::SeqCst) {
+                        b.wait().await;
+                    }
                     h.fetch_add(1, Ordering::SeqCst);
                     *payload_out.lock() = body;
                     Json(json!({ "ok": true }))
@@ -67,8 +73,12 @@ async fn test_broadcast_notification_concurrent_and_wechat_token_cache() {
             post({
                 let h = wc_send_hits.clone();
                 let exp = expire_next_code.clone();
+                let active = barrier_active.clone();
+                let b = barrier.clone();
                 move |Query(_q): Query<HashMap<String, String>>| async move {
-                    tokio::time::sleep(Duration::from_millis(150)).await;
+                    if active.load(Ordering::SeqCst) {
+                        b.wait().await;
+                    }
                     h.fetch_add(1, Ordering::SeqCst);
                     let code = exp.swap(0, Ordering::SeqCst);
                     if code != 0 {
@@ -84,8 +94,12 @@ async fn test_broadcast_notification_concurrent_and_wechat_token_cache() {
             post({
                 let h = cm_hits.clone();
                 let fail = fail_custom.clone();
+                let active = barrier_active.clone();
+                let b = barrier.clone();
                 move || async move {
-                    tokio::time::sleep(Duration::from_millis(150)).await;
+                    if active.load(Ordering::SeqCst) {
+                        b.wait().await;
+                    }
                     h.fetch_add(1, Ordering::SeqCst);
                     if fail.load(Ordering::SeqCst) {
                         StatusCode::INTERNAL_SERVER_ERROR
@@ -124,18 +138,20 @@ async fn test_broadcast_notification_concurrent_and_wechat_token_cache() {
     cfg.custom_notify.name = "CustomHook".into();
     cfg.custom_notify.url = format!("{}/custom-notify", base_url);
 
-    // 1. All 3 channels overlap concurrently and return in [Telegram, WeChat, Custom] order
-    let t0 = Instant::now();
-    let results = dispatcher
-        .broadcast_notification(&cfg, &dispatcher.lan_client, "sync_task", "Title", "Body")
-        .await;
-    let elapsed = t0.elapsed();
-
-    assert!(
-        elapsed < Duration::from_millis(320),
-        "Telegram + WeChat + Custom (150ms each) must run concurrently (<320ms), took {:?}",
-        elapsed
-    );
+    // All 3 channels must overlap at the barrier and return in [Telegram, WeChat, Custom] order.
+    let results = tokio::time::timeout(
+        Duration::from_secs(5),
+        dispatcher.broadcast_notification(
+            &cfg,
+            &dispatcher.lan_client,
+            "sync_task",
+            "Title",
+            "Body",
+        ),
+    )
+    .await
+    .expect("Telegram + WeChat + Custom must run concurrently");
+    barrier_active.store(false, Ordering::SeqCst);
     assert_eq!(tg_hits.load(Ordering::SeqCst), 1);
     let tg_payload = last_tg_payload.lock().clone();
     assert_eq!(tg_payload["parse_mode"], "HTML");

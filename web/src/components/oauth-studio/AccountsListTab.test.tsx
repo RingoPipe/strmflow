@@ -112,7 +112,9 @@ describe('AccountsListTab', () => {
 
     // Search with no matches, then click reset filters
     await user.type(screen.getByLabelText('搜索备注、邮箱或 GCP 项目'), 'nonexistent');
-    expect(screen.getByText('没有符合当前筛选条件的账号')).toBeInTheDocument();
+    expect(
+      screen.getByText('没有符合当前筛选条件的账号', { selector: 'span' })
+    ).toBeInTheDocument();
     await user.click(screen.getByRole('button', { name: '重置筛选条件' }));
     expect(screen.getByText('Primary OAuth')).toBeInTheDocument();
 

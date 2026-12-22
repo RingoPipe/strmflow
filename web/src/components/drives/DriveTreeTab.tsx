@@ -59,7 +59,7 @@ export function DriveTreeTab({ ctrl }: { ctrl: DriveTreeController }) {
             <CloudTreeBreadcrumbs
               breadcrumbs={breadcrumbs}
               onNavigate={(b) => currentDrive && browseDrive(currentDrive, b.id, b.name)}
-              className="flex flex-wrap items-center gap-1 text-xs bg-surface-card border border-slate-200 dark:border-zinc-800 rounded-md px-3 py-1.5 min-h-[36px] max-w-full"
+              className="flex flex-wrap items-center gap-1 text-xs bg-surface-card border border-border-default rounded-md px-3 py-1.5 min-h-[36px] max-w-full"
             />
           </div>
         }
@@ -111,7 +111,7 @@ export function DriveTreeTab({ ctrl }: { ctrl: DriveTreeController }) {
             const checked = Boolean(selectedMap[item.id]);
             const fullPath = currentPath === '/' ? `/${item.name}` : `${currentPath}/${item.name}`;
             return (
-              <tr key={item.id} className="group/row hover:bg-slate-50 dark:hover:bg-zinc-800/60">
+              <tr key={item.id} className="group/row hover:bg-surface-subtle/60">
                 <td className={`${tableTdCls} !px-1 lg:!px-4 !py-0 lg:!py-3`}>
                   {item.is_dir && (
                     <Checkbox

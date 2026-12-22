@@ -1,6 +1,6 @@
 use super::super::*;
 use serde_json::json;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 #[test]
 fn test_validate_poster_content_type_allowlist() {
@@ -202,6 +202,7 @@ async fn test_fetch_emby_dashboard_snapshot_concurrent_and_deterministic() {
 
     let mut servers = Vec::new();
     let mut handles = Vec::new();
+    let barrier = Arc::new(tokio::sync::Barrier::new(8));
 
     for (idx, (uid, movies, series, episodes, shared_id, unique_title)) in [
         ("uid-1", 10, 5, 50, "s1-shared", "Alpha Show"),
@@ -223,58 +224,68 @@ async fn test_fetch_emby_dashboard_snapshot_concurrent_and_deterministic() {
                 get({
                     let uid_c = uid_s.clone();
                     let name_c = srv_label.clone();
+                    let b = barrier.clone();
                     move || async move {
-                        tokio::time::sleep(Duration::from_millis(100)).await;
+                        b.wait().await;
                         Json(json!({ "Id": uid_c, "ServerName": name_c }))
                     }
                 }),
             )
             .route(
                 "/emby/Items/Counts",
-                get(move || async move {
-                    tokio::time::sleep(Duration::from_millis(100)).await;
-                    Json(json!({
-                        "MovieCount": movies,
-                        "SeriesCount": series,
-                        "EpisodeCount": episodes
-                    }))
+                get({
+                    let b = barrier.clone();
+                    move || async move {
+                        b.wait().await;
+                        Json(json!({
+                            "MovieCount": movies,
+                            "SeriesCount": series,
+                            "EpisodeCount": episodes
+                        }))
+                    }
                 }),
             )
             .route(
                 "/emby/Library/VirtualFolders",
-                get(move || async move {
-                    tokio::time::sleep(Duration::from_millis(100)).await;
-                    Json(json!([{
-                        "Name": format!("Lib-{}", idx + 1),
-                        "ItemId": format!("lib-id-{}", idx + 1),
-                        "Locations": [lib_loc]
-                    }]))
+                get({
+                    let b = barrier.clone();
+                    move || async move {
+                        b.wait().await;
+                        Json(json!([{
+                            "Name": format!("Lib-{}", idx + 1),
+                            "ItemId": format!("lib-id-{}", idx + 1),
+                            "Locations": [lib_loc]
+                        }]))
+                    }
                 }),
             )
             .route(
                 "/emby/Items",
-                get(move || async move {
-                    tokio::time::sleep(Duration::from_millis(100)).await;
-                    Json(json!({
-                        "Items": [
-                            {
-                                "Id": shared_id_s,
-                                "Name": "Shared Movie (2025)",
-                                "Type": "Movie",
-                                "ProductionYear": 2025,
-                                "ImageTags": { "Primary": "tag1" },
-                                "Path": format!("{}/Shared Movie (2025)/movie.strm", lib_loc_items)
-                            },
-                            {
-                                "Id": format!("u-{}", idx + 1),
-                                "Name": unique_title_s,
-                                "Type": "Series",
-                                "ProductionYear": 2026,
-                                "ImageTags": { "Primary": "tag2" },
-                                "Path": format!("{}/{}", lib_loc_items, unique_title_s)
-                            }
-                        ]
-                    }))
+                get({
+                    let b = barrier.clone();
+                    move || async move {
+                        b.wait().await;
+                        Json(json!({
+                            "Items": [
+                                {
+                                    "Id": shared_id_s,
+                                    "Name": "Shared Movie (2025)",
+                                    "Type": "Movie",
+                                    "ProductionYear": 2025,
+                                    "ImageTags": { "Primary": "tag1" },
+                                    "Path": format!("{}/Shared Movie (2025)/movie.strm", lib_loc_items)
+                                },
+                                {
+                                    "Id": format!("u-{}", idx + 1),
+                                    "Name": unique_title_s,
+                                    "Type": "Series",
+                                    "ProductionYear": 2026,
+                                    "ImageTags": { "Primary": "tag2" },
+                                    "Path": format!("{}/{}", lib_loc_items, unique_title_s)
+                                }
+                            ]
+                        }))
+                    }
                 }),
             );
 
@@ -341,20 +352,17 @@ async fn test_fetch_emby_dashboard_snapshot_concurrent_and_deterministic() {
     });
 
     let dispatcher = IntegrationDispatcher::new().unwrap();
-    let t0 = Instant::now();
-    let (summaries, latest_items, title_poster_map) =
-        dispatcher.fetch_emby_dashboard_snapshot(&servers, 10).await;
-    let elapsed = t0.elapsed();
+    let (summaries, latest_items, title_poster_map) = tokio::time::timeout(
+        Duration::from_secs(5),
+        dispatcher.fetch_emby_dashboard_snapshot(&servers, 10),
+    )
+    .await
+    .expect("2 servers x 4 endpoints must run concurrently");
 
     for h in handles {
         h.abort();
     }
 
-    assert!(
-        elapsed < Duration::from_millis(250),
-        "2 servers x 4 endpoints (100ms each) must run concurrently (<250ms), took {:?}",
-        elapsed
-    );
     assert_eq!(summaries.len(), 2, "failing server must be skipped");
     assert_eq!(summaries[0].server_id, "emby-1");
     assert_eq!(summaries[0].movie_count, 10);

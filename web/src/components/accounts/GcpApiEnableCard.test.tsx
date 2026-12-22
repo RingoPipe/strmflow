@@ -48,7 +48,12 @@ describe('GcpApiEnableCard helpers and component', () => {
     render(<GcpApiEnableCard mode="proactive" highlightOrgGroup={false} />);
 
     expect(screen.getByText('宿主 GCP 项目 API 检查')).toBeInTheDocument();
-    expect(screen.queryByText('IAM API')).not.toBeInTheDocument();
+    expect(screen.queryByRole('link', { name: /IAM API/ })).not.toBeInTheDocument();
+    expect(screen.getByText('IAM API').closest('[data-state]')).toHaveAttribute(
+      'data-state',
+      'closed'
+    );
+    expect(screen.getByText('IAM API').closest('[data-state]')).toHaveAttribute('inert');
 
     await user.click(screen.getByRole('button', { name: /宿主 GCP 项目 API 检查/ }));
 
