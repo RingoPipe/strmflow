@@ -385,8 +385,8 @@ impl MetadataTransferPipeline {
         }
 
         while let Some(join_res) = join_set.join_next().await {
-            if let Ok(Some((idx, item, res))) = join_res {
-                match res {
+            match join_res {
+                Ok(Some((idx, item, res))) => match res {
                     Ok(()) => {
                         downloaded += 1;
                         events[idx] = Some(DownstreamChangeEvent {
@@ -404,6 +404,10 @@ impl MetadataTransferPipeline {
                         succeeded_items.push((idx, item));
                     }
                     Err(e) => errors.push((item.rel_path, e.to_string())),
+                },
+                Ok(None) => {}
+                Err(join_err) => {
+                    crate::metrics::record_join_error("metadata_download", join_err, None);
                 }
             }
         }

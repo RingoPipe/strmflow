@@ -1163,12 +1163,29 @@ async fn action_sync_all_incremental(State(st): State<ApiState>) -> ApiResult<se
                 let coord = coord.clone();
                 drive_tasks.spawn(async move {
                     let _permit = permit;
-                    let _ = coord
+                    if let Err(err) = coord
                         .run_drive_incremental_sync(&did, "QuickActionSyncAll", false)
-                        .await;
+                        .await
+                    {
+                        tracing::error!(
+                            component = "sync_all",
+                            kind = "drive_sync",
+                            drive_id = %did,
+                            error = %err,
+                            "Quick action sync-all incremental sync failed"
+                        );
+                        crate::metrics::record_background_error("sync_all", "drive_sync");
+                        coord.emit_log(
+                            "ERROR",
+                            "QuickActionSyncAll",
+                            format!("一键增量同步异常 ({}): {}", did, err),
+                        );
+                    }
                 });
             }
-            while drive_tasks.join_next().await.is_some() {}
+            while let Some(res) = drive_tasks.join_next().await {
+                crate::metrics::record_join_result("sync_all", res, Some(&coord));
+            }
         });
         if !spawned {
             return Err(err_resp(
