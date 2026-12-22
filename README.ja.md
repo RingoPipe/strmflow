@@ -131,6 +131,11 @@ services:
     stop_grace_period: 30s
     security_opt:
       - no-new-privileges:true
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
     ports:
       - "8686:8686"
     environment:
@@ -185,7 +190,11 @@ chmod +x ./strmflow
 # 1. フロントエンドをビルド（pnpm と web/pnpm-lock.yaml を使用）
 cd web && corepack enable && pnpm install --frozen-lockfile && pnpm run build && cd ..
 
-# 2. Rust リリースバイナリをビルド（LTO + 組み込み SQLite）
+# 2. フロントエンドのカバレッジ ＆ E2E テストを実行（CI と同等）
+pnpm --dir web run test:coverage
+pnpm --dir web run test:e2e
+
+# 3. Rust リリースバイナリをビルド（LTO + 組み込み SQLite）
 cargo build --release --locked
 ```
 
@@ -195,9 +204,9 @@ cargo build --release --locked
 
 ## オブザーバビリティ ＆ セキュリティ
 
-- **ヘルスチェック**：`GET /healthz`（Liveness）および `GET /readyz`（SQLite 状態・グレースフルシャットダウン対応）。コンテナでは `strmflow --healthcheck` が標準で動作します。
-- **Prometheus メトリクス**：`GET /metrics`（デフォルトはループバック限定、`STRMFLOW_METRICS_TOKEN` でトークン認証可）。HTTP、Drive API、同期・ワークフロー実行、SQLite WAL サイズを出力します。
-- **セキュリティ設計**：PBKDF2-HMAC-SHA256 ハッシュ、`HttpOnly; SameSite=Lax` Cookie、CSRF 検証、IP 単位のログインレート制限、SSRF アウトバウンド保護（`STRMFLOW_BLOCK_PRIVATE_OUTBOUND`）、非 root コンテナ実行（`PUID`/`PGID`）を備えています。
+- **ヘルスチェック ＆ トレース**：`GET /healthz`（Liveness）および `GET /readyz`（SQLite 状態・グレースフルシャットダウン対応）。コンテナでは `strmflow --healthcheck` が標準で動作し、全レスポンスで `X-Request-Id` を検証・エコーします。`GET /api/system/status` では非同期ディスクログ健全性（`dropped_log_events`、`disk_log_write_errors`）も取得できます。
+- **Prometheus メトリクス**：`GET /metrics`（デフォルトはループバック限定、`STRMFLOW_METRICS_TOKEN` でトークン認証可）。HTTP（`strmflow_http_*`）、Drive API（`strmflow_gdrive_*`）、同期・ワークフロー（`strmflow_sync_*`, `strmflow_workflow_*`）、バックグラウンド・Watch 更新（`strmflow_background_*`, `strmflow_watch_renewals_total`）、非同期ログ（`strmflow_log_*`: `strmflow_log_dropped_events_total`, `strmflow_log_write_errors_total`）、連携（`strmflow_integration_*`）、サーキットブレーカー（`strmflow_circuit_breaker_triggers_total`）、SSE（`strmflow_sse_*`）、通知（`strmflow_notify_*`）、自己更新（`strmflow_updater_*`）、アーカイブ配信（`strmflow_archive_*`）、SQLite WAL サイズ（`strmflow_sqlite_*`）を出力します。
+- **セキュリティ設計**：PBKDF2-HMAC-SHA256 ハッシュ、`HttpOnly; SameSite=Lax` Cookie、CSRF 検証、IP 単位のログインレート制限、SSRF アウトバウンド保護（`STRMFLOW_BLOCK_PRIVATE_OUTBOUND`）、非 root コンテナ実行（`PUID`/`PGID`、`docker-entrypoint.sh` が `/app/data`・`/app/logs`・`/Media` の所有権と書き込み権限を検証して権限降格）を備えています。
 
 ---
 

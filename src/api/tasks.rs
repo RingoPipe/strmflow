@@ -396,5 +396,6 @@ async fn reject_batch(
 }
 
 #[cfg(test)]
+#[allow(clippy::too_many_lines)]
 #[path = "tests/tasks.rs"]
 mod tests;

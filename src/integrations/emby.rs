@@ -2011,19 +2011,21 @@ fn extract_media_specs_from_streams(streams: &[serde_json::Value]) -> ParsedMedi
                 .unwrap_or_default()
                 .to_ascii_lowercase();
             if st_type.eq_ignore_ascii_case("Subtitle") {
-                if title.contains("简")
+                let is_sc = title.contains("简")
                     || title.contains("chs")
                     || title.contains("simplified")
-                    || lang == "zh-cn"
-                {
-                    sub_sc = true;
-                } else if title.contains("繁")
+                    || lang == "zh-cn";
+                let is_tc = title.contains("繁")
                     || title.contains("cht")
                     || title.contains("traditional")
-                    || lang == "zh-tw"
-                {
+                    || lang == "zh-tw";
+                if is_sc {
+                    sub_sc = true;
+                }
+                if is_tc {
                     sub_tc = true;
-                } else if matches!(lang.as_str(), "chi" | "zho" | "zh") {
+                }
+                if !is_sc && !is_tc && matches!(lang.as_str(), "chi" | "zho" | "zh") {
                     sub_sc = true;
                 }
             } else if st_type.eq_ignore_ascii_case("Audio") && audio_lang.is_empty() {
@@ -4436,5 +4438,62 @@ mod cover_pipeline_tests {
         );
 
         server.abort();
+    }
+
+    #[test]
+    fn test_extract_media_specs_detects_combined_simplified_and_traditional_subtitles() {
+        let combined_zh = serde_json::json!({
+            "MediaSources": [{
+                "MediaStreams": [
+                    { "Type": "Subtitle", "Language": "chi", "DisplayTitle": "简繁双语 (ASS)" },
+                    { "Type": "Audio", "Language": "jpn", "Codec": "aac" }
+                ]
+            }]
+        });
+        assert_eq!(
+            super::extract_media_specs_from_emby_item(&combined_zh).language,
+            "简繁字幕"
+        );
+
+        let combined_code = serde_json::json!({
+            "MediaStreams": [
+                { "Type": "Subtitle", "Language": "chi", "DisplayTitle": "CHS&CHT" }
+            ]
+        });
+        assert_eq!(
+            super::extract_media_specs_from_emby_item(&combined_code).language,
+            "简繁字幕"
+        );
+
+        let generic_chi = serde_json::json!({
+            "MediaStreams": [
+                { "Type": "Subtitle", "Language": "chi", "DisplayTitle": "Chinese" }
+            ]
+        });
+        assert_eq!(
+            super::extract_media_specs_from_emby_item(&generic_chi).language,
+            "简中字幕"
+        );
+
+        let traditional_only = serde_json::json!({
+            "MediaStreams": [
+                { "Type": "Subtitle", "Language": "chi", "DisplayTitle": "繁體中文 (CHT)" }
+            ]
+        });
+        assert_eq!(
+            super::extract_media_specs_from_emby_item(&traditional_only).language,
+            "繁中字幕"
+        );
+
+        let audio_fallback = serde_json::json!({
+            "MediaStreams": [
+                { "Type": "Subtitle", "Language": "eng", "DisplayTitle": "English" },
+                { "Type": "Audio", "Language": "jpn", "Codec": "flac" }
+            ]
+        });
+        assert_eq!(
+            super::extract_media_specs_from_emby_item(&audio_fallback).language,
+            "日语"
+        );
     }
 }
