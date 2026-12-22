@@ -108,21 +108,20 @@ impl SyncCoordinator {
     ) -> Result<(SyncExecutionStats, Option<PendingTaskDownstream>)> {
         let t0 = Instant::now();
         let existing_ctrl = existing_job.as_ref().map(|(_, ctrl)| Arc::clone(ctrl));
-        let run_result = self
-            .run_task_full_sync_body_unmetered(FullSyncBodyArgs {
-                task,
-                cfg,
-                mode,
-                dry_run,
-                duplicate_policy,
-                mode_override,
-                skip_empty_history,
-                existing_job,
-                pre_sync_tree_notice,
-                drive_lock_held,
-                window_overlay,
-            })
-            .await;
+        let run_result = Box::pin(self.run_task_full_sync_body_unmetered(FullSyncBodyArgs {
+            task,
+            cfg,
+            mode,
+            dry_run,
+            duplicate_policy,
+            mode_override,
+            skip_empty_history,
+            existing_job,
+            pre_sync_tree_notice,
+            drive_lock_held,
+            window_overlay,
+        }))
+        .await;
 
         record_full_sync_metrics(
             mode,
