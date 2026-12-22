@@ -1,18 +1,9 @@
 import type { RcloneTarget, RegexMappingRule } from '../../types';
 import type { ConfigArrayModalState } from '../../hooks/useConfigArrayModal';
-import {
-  FieldInput,
-  FieldSelect,
-  FormRow,
-  Modal,
-  SecretInput,
-  Switch,
-  btnDangerCls,
-  btnPrimaryCls,
-  btnSecondaryCls,
-  inputCls,
-  selectCls,
-} from '../UiPrimitives';
+import { FieldInput, FieldSelect, FormRow, Switch } from '../ui/FormControls';
+import { Modal } from '../ui/Modal';
+import { SecretInput } from '../ui/SecretInput';
+import { btnDangerCls, btnPrimaryCls, btnSecondaryCls, inputCls, selectCls } from '../ui/styles';
 import { PathRulesEditor, RegexRulesEditor } from '../editors/RuleEditors';
 import {
   DEFAULT_RCLONE_ENDPOINT,

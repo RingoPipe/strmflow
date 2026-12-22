@@ -4,7 +4,7 @@ import { integrationsApi } from '../../api/integrations';
 import { useConfigArrayModal } from '../../hooks/useConfigArrayModal';
 import { useConfigDraft } from '../../hooks/useConfigDraft';
 import { useUnsavedChangesGuard } from '../../hooks/useUnsavedChangesGuard';
-import { useConfirm } from '../UiPrimitives';
+import { useConfirm } from '../ui/ConfirmDialog';
 import { getErrorMessage } from '../../utils/error';
 import { runMutation } from '../../utils/runMutation';
 import {

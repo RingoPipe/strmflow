@@ -3,7 +3,7 @@ import { render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { describe, expect, it, vi } from 'vitest';
 import { StoragePanel } from './StoragePanel';
-import { ConfirmProvider } from './UiPrimitives';
+import { ConfirmProvider } from './ui/ConfirmDialog';
 import type { AlistTarget, AppConfig, CloudStatusRule, RcloneTarget, SyncTask } from '../types';
 import { installFetchRouter, jsonResponse, makeConfig, makeTask } from '../test/fixtures';
 

@@ -10,13 +10,9 @@ import {
   Wand2,
 } from 'lucide-react';
 import { FM_ARCHIVE_FORMATS } from '../../api/filemanager';
-import {
-  FloatingActionDock,
-  PopoverMenu,
-  PopoverMenuItem,
-  btnDangerCls,
-  btnGhostCls,
-} from '../UiPrimitives';
+import { FloatingActionDock } from '../ui/PrecisionPrimitives';
+import { PopoverMenu, PopoverMenuItem } from '../ui/PopoverMenu';
+import { btnDangerCls, btnGhostCls } from '../ui/styles';
 import type { FilePaneController } from './hooks/useFilePaneState';
 
 export function FilePaneSelectionBar({ ctrl }: { ctrl: FilePaneController }) {

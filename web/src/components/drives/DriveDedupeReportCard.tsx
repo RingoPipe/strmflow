@@ -1,5 +1,7 @@
 import type { DriveDedupeReport } from '../../types';
-import { AlertBanner, ScrollableRegion, ScrollableTable } from '../UiPrimitives';
+import { AlertBanner } from '../ui/AlertBanner';
+import { ScrollableRegion } from '../ui/ScrollableRegion';
+import { ScrollableTable } from '../ui/ScrollableTable';
 
 const DEDUPE_ACTION_TAGS: Record<string, { label: string; cls: string }> = {
   merge_dir: { label: '合并目录', cls: 'bg-surface-info text-ink-info' },

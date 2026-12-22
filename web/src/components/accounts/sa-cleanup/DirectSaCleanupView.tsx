@@ -1,6 +1,8 @@
 import { CheckCircle2, ExternalLink, Loader2, ShieldAlert } from 'lucide-react';
 import { CleanupStageList, CleanupStepRows } from '../../CleanupStageList';
-import { CopyButton, ProgressBar, compactTargetCls, inputCls, selectCls } from '../../UiPrimitives';
+import { CopyButton } from '../../ui/CopyButton';
+import { ProgressBar } from '../../ui/ProgressBar';
+import { compactTargetCls, inputCls, selectCls } from '../../ui/styles';
 import type { SaCleanupController } from './useSaCleanupState';
 
 export function DirectSaCleanupView({ ctrl }: { ctrl: SaCleanupController }) {

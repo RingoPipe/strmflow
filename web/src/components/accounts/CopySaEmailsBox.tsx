@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Check, Copy, ExternalLink } from 'lucide-react';
-import { btnSecondaryCls } from '../UiPrimitives';
+import { btnSecondaryCls } from '../ui/styles';
 import { copyToClipboard } from '../../utils/clipboard';
 
 /**

@@ -1,6 +1,7 @@
 import { AlertTriangle, CheckCircle2, Loader2, XCircle } from 'lucide-react';
 import type { WorkflowRunRecord } from '../../types';
-import { SkeletonListRows, ToggleButton, ToggleButtonGroup } from '../UiPrimitives';
+import { SkeletonListRows } from '../ui/Status';
+import { ToggleButton, ToggleButtonGroup } from '../ui/ToggleButtonGroup';
 
 function renderRunStatusIcon(status: WorkflowRunRecord['status']) {
   if (status === 'success') {

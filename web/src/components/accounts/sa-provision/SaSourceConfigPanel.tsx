@@ -1,5 +1,6 @@
 import type { AccountPool } from '../../../types';
-import { Panel, ToggleButton, ToggleButtonGroup } from '../../UiPrimitives';
+import { Panel } from '../../ui/Layout';
+import { ToggleButton, ToggleButtonGroup } from '../../ui/ToggleButtonGroup';
 import { ExistingPoolSourceSection } from './ExistingPoolSourceSection';
 import { GcpProjectQuotaSection } from './GcpProjectQuotaSection';
 import type { SaAutoProvisionController } from './useSaAutoProvision';

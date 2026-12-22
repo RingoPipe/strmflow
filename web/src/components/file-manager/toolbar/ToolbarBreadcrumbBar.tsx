@@ -1,7 +1,8 @@
 import type React from 'react';
 import { CornerLeftUp, RefreshCw } from 'lucide-react';
 import type { FmListResp } from '../../../types';
-import { BreadcrumbNav, FieldInput } from '../../UiPrimitives';
+import { BreadcrumbNav } from '../../ui/BreadcrumbNav';
+import { FieldInput } from '../../ui/FormControls';
 import { inputCompactCls } from '../../ui/styles';
 import { buildBreadcrumbTargetKey } from './toolbarHelpers';
 

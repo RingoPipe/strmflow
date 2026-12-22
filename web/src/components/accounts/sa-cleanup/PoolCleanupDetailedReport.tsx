@@ -2,7 +2,7 @@ import React from 'react';
 import { Check, CheckCircle2 } from 'lucide-react';
 import type { SaCleanupReport } from '../../../types';
 import { CleanupStepRows } from '../../CleanupStageList';
-import { ScrollableTable } from '../../UiPrimitives';
+import { ScrollableTable } from '../../ui/ScrollableTable';
 import { stickyHeaderScrollCls } from '../../ui/styles';
 
 export function PoolCleanupDetailedReport({

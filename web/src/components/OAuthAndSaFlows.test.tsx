@@ -4,7 +4,7 @@ import { beforeAll, describe, expect, it, vi } from 'vitest';
 import { OAuthStudioPanel } from './OAuthStudioPanel';
 import { AccountPoolTab } from './AccountPoolTab';
 import { SaAutoProvisionTab } from './SaAutoProvisionTab';
-import { ConfirmProvider } from './UiPrimitives';
+import { ConfirmProvider } from './ui/ConfirmDialog';
 import { openMock } from '../test/setup';
 import { installFetchRouter, makeAccount, makeConfig, makeDrive, makePool } from '../test/fixtures';
 

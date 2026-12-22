@@ -6,13 +6,11 @@ import { isAbortError } from '../../api/client';
 import { logsApi } from '../../api/logs';
 import { useSubPageTitle } from '../../stores/pageTitleStore';
 import { getErrorMessage } from '../../utils/error';
-import {
-  ActivityPulseStrip,
-  LazyModalPresence,
-  PageHeader,
-  UnderlineTabs,
-  btnSecondaryCls,
-} from '../UiPrimitives';
+import { ActivityPulseStrip } from '../ui/ActivityPulseStrip';
+import { LazyModalPresence } from '../ui/LazyModalPresence';
+import { PageHeader } from '../ui/PageHeader';
+import { UnderlineTabs } from '../ui/UnderlineTabs';
+import { btnSecondaryCls } from '../ui/styles';
 import { createRetryableLazy } from '../shell/retryableLazy';
 import { LazyModalSlot } from '../ui/LazyModalSlot';
 import { ExecutionBatchesTab } from './ExecutionBatchesTab';

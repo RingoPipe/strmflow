@@ -10,7 +10,9 @@ import type {
   SaProvisionAuthMode,
   SaProvisionRunReport,
 } from '../../../types';
-import { Modal, TabPanel, UnderlineTabs, btnPrimaryCls, btnSecondaryCls } from '../../UiPrimitives';
+import { Modal } from '../../ui/Modal';
+import { TabPanel, UnderlineTabs } from '../../ui/UnderlineTabs';
+import { btnPrimaryCls, btnSecondaryCls } from '../../ui/styles';
 import { CopySaEmailsBox } from '../CopySaEmailsBox';
 import { SaAuthModeConfigurator, type SaDriveRoleOption } from '../SaAuthModeConfigurator';
 import { SaCleanupFlow } from '../SaCleanupFlow';

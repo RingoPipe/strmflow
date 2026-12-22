@@ -1,7 +1,8 @@
 import { ChevronDown } from 'lucide-react';
 import type { SyncTask, SyncTriggerMode } from '../../types';
 import { hasLocalMountTarget } from '../../utils/taskHelpers';
-import { btnGhostCls, PopoverMenu, PopoverMenuItem } from '../UiPrimitives';
+import { btnGhostCls } from '../ui/styles';
+import { PopoverMenu, PopoverMenuItem } from '../ui/PopoverMenu';
 
 const dryRunItemCls =
   'w-full text-left px-3 py-1.5 cursor-pointer hover:bg-black/[0.05] dark:hover:bg-white/[0.08] focus:bg-black/[0.05] dark:focus:bg-white/[0.08] data-[highlighted]:bg-black/[0.05] dark:data-[highlighted]:bg-white/[0.08] text-ink-primary focus-visible:outline-offset-[-2px] transition-colors duration-150';

@@ -1,15 +1,10 @@
 import { useMemo, useState } from 'react';
 import type { DriveRecord } from '../../../types';
 import { drivesApi } from '../../../api/drives';
-import {
-  Modal,
-  ScrollableTable,
-  btnPrimaryCls,
-  btnSecondaryCls,
-  tableTdCls,
-  tableThCls,
-  useConfirm,
-} from '../../UiPrimitives';
+import { Modal } from '../../ui/Modal';
+import { ScrollableTable } from '../../ui/ScrollableTable';
+import { btnPrimaryCls, btnSecondaryCls, tableTdCls, tableThCls } from '../../ui/styles';
+import { useConfirm } from '../../ui/ConfirmDialog';
 import { getErrorMessage } from '../../../utils/error';
 
 export interface DiscoveredDrivesData {

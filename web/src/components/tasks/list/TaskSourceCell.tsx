@@ -1,5 +1,6 @@
 import type { SyncTask } from '../../../types';
-import { MetaTag, tableTdCls } from '../../UiPrimitives';
+import { MetaTag } from '../../ui/PrecisionPrimitives';
+import { tableTdCls } from '../../ui/styles';
 import type { TaskRowDerivedState } from './tasksListTypes';
 
 export function TaskSourceCell({

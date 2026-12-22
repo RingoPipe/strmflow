@@ -1,12 +1,6 @@
 import type { DriveRecord, SyncTask, WorkflowNode } from '../../../types';
-import {
-  FieldInput,
-  FieldSelect,
-  FormField,
-  Switch,
-  inputCls,
-  selectCls,
-} from '../../UiPrimitives';
+import { FieldInput, FieldSelect, FormField, Switch } from '../../ui/FormControls';
+import { inputCls, selectCls } from '../../ui/styles';
 import { resolveDedupeFlag, resolveTaskSyncMode } from './inspectorHelpers';
 
 const INSPECTOR_LABEL_CLS = 'block text-[11px] font-medium text-ink-muted mb-1';

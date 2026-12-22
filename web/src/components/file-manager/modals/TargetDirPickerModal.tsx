@@ -3,16 +3,11 @@ import { ChevronRight, Folder, Loader2 } from 'lucide-react';
 import type { FmListResp, FmStorageMedium } from '../../../types';
 import { fileManagerApi } from '../../../api/filemanager';
 import { useAbortableRequest } from '../../../hooks/useAbortableRequest';
-import {
-  AlertBanner,
-  FieldSelect,
-  FormField,
-  Modal,
-  SkeletonListRows,
-  btnPrimaryCls,
-  btnSecondaryCls,
-  selectCls,
-} from '../../UiPrimitives';
+import { AlertBanner } from '../../ui/AlertBanner';
+import { FieldSelect, FormField } from '../../ui/FormControls';
+import { Modal } from '../../ui/Modal';
+import { SkeletonListRows } from '../../ui/Status';
+import { btnPrimaryCls, btnSecondaryCls, selectCls } from '../../ui/styles';
 import { getErrorMessage } from '../../../utils/error';
 
 export function TargetDirPickerModal({

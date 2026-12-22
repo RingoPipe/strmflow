@@ -68,7 +68,8 @@ describe('strmflow-tokens/no-low-contrast-indicator-fill ESLint guardrail', () =
 
   it('flags raw bg-emerald-500 and bg-amber-500 overrides on ProgressBar and CapsuleBar', async () => {
     const code = `
-      import { ProgressBar, CapsuleBar } from './UiPrimitives';
+      import { ProgressBar } from './ui/ProgressBar';
+      import { CapsuleBar } from './ui/CapsuleBar';
       export function SampleIndicators({ paused }: { paused: boolean }) {
         return (
           <div>
@@ -123,7 +124,8 @@ describe('strmflow-tokens/no-low-contrast-indicator-fill ESLint guardrail', () =
 
   it('allows semantic tone props and bg-indicator-* tokens on ProgressBar, CapsuleBar, and rounded-full indicator dots', async () => {
     const code = `
-      import { ProgressBar, CapsuleBar } from './UiPrimitives';
+      import { ProgressBar } from './ui/ProgressBar';
+      import { CapsuleBar } from './ui/CapsuleBar';
       export function ValidIndicators({ paused }: { paused: boolean }) {
         return (
           <div>
@@ -225,7 +227,7 @@ describe('strmflow-tokens/no-hairline-form-control-border ESLint guardrail', () 
         FieldTextarea,
         FilterSelect,
         SearchField,
-      } from './UiPrimitives';
+      } from './ui/FormControls';
       export function BadFormControls({ compact }: { compact: boolean }) {
         return (
           <div>
@@ -270,7 +272,7 @@ describe('strmflow-tokens/no-hairline-form-control-border ESLint guardrail', () 
         FieldTextarea,
         FilterSelect,
         SearchField,
-      } from './UiPrimitives';
+      } from './ui/FormControls';
       export function GoodFormControls() {
         return (
           <div className="rounded-lg border border-border-default bg-surface-card">

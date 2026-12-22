@@ -7,7 +7,7 @@ import { useActiveJobsState, useJobAnnouncement } from '../../stores/activeJobsS
 import { notify } from '../../stores/toastStore';
 import { useAnimatedPresence } from '../../hooks/useAnimatedPresence';
 import { useJobElapsed } from '../../hooks/useJobElapsed';
-import { useConfirm } from '../UiPrimitives';
+import { useConfirm } from '../ui/ConfirmDialog';
 
 function JobElapsedSec({ job, fetchedAt }: { job: ActiveJob; fetchedAt: number }) {
   const elapsedSec = useJobElapsed(job, fetchedAt);

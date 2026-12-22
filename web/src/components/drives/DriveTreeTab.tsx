@@ -1,8 +1,7 @@
 import { File, Folder, FolderPlus } from 'lucide-react';
+import { Checkbox } from '../ui/FormControls';
+import { Panel, Toolbar } from '../ui/Layout';
 import {
-  Checkbox,
-  Panel,
-  Toolbar,
   btnGhostCls,
   btnPrimaryCls,
   selectInlineCls,
@@ -10,7 +9,7 @@ import {
   stickyActionThCls,
   tableTdCls,
   tableThCls,
-} from '../UiPrimitives';
+} from '../ui/styles';
 import { stickyActionScrollCls } from '../ui/styles';
 import { CloudDirTree, CloudTreeBreadcrumbs } from '../shared/CloudDirTree';
 import { formatBytes } from './driveHelpers';

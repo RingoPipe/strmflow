@@ -1,16 +1,10 @@
 import { useId } from 'react';
 import { Loader2, Wand2 } from 'lucide-react';
 import type { FmEntry } from '../../../types';
-import {
-  FieldInput,
-  FormField,
-  Modal,
-  TabPanel,
-  UnderlineTabs,
-  btnPrimaryCls,
-  btnSecondaryCls,
-  inputCls,
-} from '../../UiPrimitives';
+import { FieldInput, FormField } from '../../ui/FormControls';
+import { Modal } from '../../ui/Modal';
+import { TabPanel, UnderlineTabs } from '../../ui/UnderlineTabs';
+import { btnPrimaryCls, btnSecondaryCls, inputCls } from '../../ui/styles';
 import { RenameDiffPreview } from './RenameDiffPreview';
 import { RenameTemplateBuilder } from './RenameTemplateBuilder';
 import { useBatchRename } from './useBatchRename';

@@ -8,7 +8,9 @@ import type {
   WorkflowNode,
   WorkflowRunRecord,
 } from '../../types';
-import { FieldSelect, FormField, TabPanel, btnDangerCls, selectCls } from '../UiPrimitives';
+import { FieldSelect, FormField } from '../ui/FormControls';
+import { TabPanel } from '../ui/UnderlineTabs';
+import { btnDangerCls, selectCls } from '../ui/styles';
 import { isTriggerNode } from './canvas/nodeCatalog';
 import { InspectorHeader } from './inspector/InspectorHeader';
 import { NodeConnectionsSection } from './inspector/NodeConnectionsSection';

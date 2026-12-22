@@ -10,7 +10,8 @@ import {
   RefreshCw,
 } from 'lucide-react';
 import type { TelegramTemplateDiagnostic } from '../../../api/integrations';
-import { PopoverMenu, PopoverMenuItem, ToggleButton, ToggleButtonGroup } from '../../UiPrimitives';
+import { PopoverMenu, PopoverMenuItem } from '../../ui/PopoverMenu';
+import { ToggleButton, ToggleButtonGroup } from '../../ui/ToggleButtonGroup';
 import { highlightTelegramTemplate } from '../telegramCodeHighlight';
 import type { TelegramVariableSpec } from '../telegramTemplateHelpers';
 import { TemplateDiagnosticsBar } from './TemplateDiagnosticsBar';

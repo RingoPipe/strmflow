@@ -4,7 +4,7 @@ import userEvent from '@testing-library/user-event';
 import { beforeAll, describe, expect, it } from 'vitest';
 import { App } from './App';
 import { authApi } from './api/auth';
-import { ConfirmProvider, useConfirm } from './components/UiPrimitives';
+import { ConfirmProvider, useConfirm } from './components/ui/ConfirmDialog';
 import { getPageSubTitle, setPageSubTitle } from './stores/pageTitleStore';
 import { useSseLogs } from './stores/sseLogStore';
 import { notify, useToasts } from './stores/toastStore';

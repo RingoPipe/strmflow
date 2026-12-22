@@ -10,7 +10,7 @@ import type {
   OrgGroupBrief,
   SaCleanupReport,
 } from '../../../types';
-import { useConfirm } from '../../UiPrimitives';
+import { useConfirm } from '../../ui/ConfirmDialog';
 import {
   filterGcpCapableAccounts,
   filterOAuthAccounts,

@@ -3,7 +3,7 @@ import { fireEvent, render, screen, waitFor, within } from '@testing-library/rea
 import userEvent from '@testing-library/user-event';
 import { beforeAll, describe, expect, it, vi } from 'vitest';
 import { NotifyPipelinesPanel } from './notify-pipelines';
-import { ConfirmProvider } from './UiPrimitives';
+import { ConfirmProvider } from './ui/ConfirmDialog';
 import type { AppConfig, OutboundWebhookConfig } from '../types';
 import { installFetchRouter, jsonResponse, makeConfig } from '../test/fixtures';
 
@@ -455,7 +455,7 @@ describe('NotifyPipelinesPanel', () => {
       const [
         { NotifyPipelinesPanel: IsolatedPanel },
         { ConfirmProvider: IsolatedConfirmProvider },
-      ] = await Promise.all([import('./notify-pipelines'), import('./UiPrimitives')]);
+      ] = await Promise.all([import('./notify-pipelines'), import('./ui/ConfirmDialog')]);
 
       render(
         <IsolatedConfirmProvider>

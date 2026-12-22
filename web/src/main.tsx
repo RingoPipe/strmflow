@@ -2,7 +2,8 @@ import React from 'react';
 import ReactDOM from 'react-dom/client';
 import { App } from './App';
 import { ErrorBoundary } from './components/ErrorBoundary';
-import { ConfirmProvider, TooltipProvider } from './components/UiPrimitives';
+import { ConfirmProvider } from './components/ui/ConfirmDialog';
+import { TooltipProvider } from './components/ui/Tooltip';
 import './styles/fonts.css';
 import './index.css';
 

@@ -1,7 +1,7 @@
 import { render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { describe, expect, it, vi } from 'vitest';
-import { ConfirmProvider } from '../../UiPrimitives';
+import { ConfirmProvider } from '../../ui/ConfirmDialog';
 import { installFetchRouter, jsonResponse, makeDrive } from '../../../test/fixtures';
 import { DiscoveredDrivesModal, type DiscoveredDrivesData } from './DiscoveredDrivesModal';
 

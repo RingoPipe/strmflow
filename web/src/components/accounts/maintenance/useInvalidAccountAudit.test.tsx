@@ -3,7 +3,7 @@ import { act, renderHook, waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { accountsApi } from '../../../api/accounts';
 import type { AccountAuditResp, CleanupInvalidAccountsResp } from '../../../types';
-import { ConfirmProvider } from '../../UiPrimitives';
+import { ConfirmProvider } from '../../ui/ConfirmDialog';
 import type { AccountAuditItem } from './auditHelpers';
 import { useInvalidAccountAudit } from './useInvalidAccountAudit';
 

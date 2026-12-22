@@ -1,7 +1,9 @@
 import { useId } from 'react';
 import { LayoutTemplate, Plus } from 'lucide-react';
 import type { DriveRecord, SyncTask, WorkflowDefinition } from '../../types';
-import { SkeletonListRows, StatusDotLabel, btnSecondaryCls } from '../UiPrimitives';
+import { SkeletonListRows } from '../ui/Status';
+import { StatusDotLabel } from '../ui/PrecisionPrimitives';
+import { btnSecondaryCls } from '../ui/styles';
 import { buildStarterTemplate } from './starterTemplates';
 
 export function WorkflowListSidebar({

@@ -1,6 +1,7 @@
 import { useId, useState } from 'react';
 import type { FmListResp, FmStorageMedium } from '../../../types';
-import { CollapsiblePanel, DisclosureChevron, RingGauge } from '../../UiPrimitives';
+import { CollapsiblePanel, DisclosureChevron } from '../../ui/CollapsiblePanel';
+import { RingGauge } from '../../ui/RingGauge';
 import { resolveGdriveAccountSummary } from './toolbarHelpers';
 
 interface ToolbarGdriveAccountBarProps {

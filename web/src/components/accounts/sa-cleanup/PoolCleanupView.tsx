@@ -1,17 +1,9 @@
 import { CheckCircle2, ExternalLink, Loader2, RefreshCw, ShieldOff } from 'lucide-react';
 import { CleanupStageList } from '../../CleanupStageList';
-import {
-  FieldInput,
-  FieldSelect,
-  FormRow,
-  ProgressBar,
-  ToggleButton,
-  ToggleButtonGroup,
-  btnDangerCls,
-  btnSecondaryCls,
-  inputCls,
-  selectCls,
-} from '../../UiPrimitives';
+import { FieldInput, FieldSelect, FormRow } from '../../ui/FormControls';
+import { ProgressBar } from '../../ui/ProgressBar';
+import { ToggleButton, ToggleButtonGroup } from '../../ui/ToggleButtonGroup';
+import { btnDangerCls, btnSecondaryCls, inputCls, selectCls } from '../../ui/styles';
 import { PoolCleanupDetailedReport } from './PoolCleanupDetailedReport';
 import type { SaCleanupController } from './useSaCleanupState';
 

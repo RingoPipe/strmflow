@@ -1,11 +1,8 @@
 import { useId } from 'react';
-import {
-  CollapsiblePanel,
-  DisclosureButton,
-  DisclosureChevron,
-  Toolbar,
-  btnSecondaryCls,
-} from '../../UiPrimitives';
+import { CollapsiblePanel, DisclosureChevron } from '../../ui/CollapsiblePanel';
+import { DisclosureButton } from '../../ui/DisclosureButton';
+import { Toolbar } from '../../ui/Layout';
+import { btnSecondaryCls } from '../../ui/styles';
 import { GcpApiEnableCard } from '../GcpApiEnableCard';
 
 interface SaProvisionToolbarProps {
