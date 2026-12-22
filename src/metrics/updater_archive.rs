@@ -1,0 +1,157 @@
+use metrics::{counter, gauge, histogram};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+/// Normalizes an updater channel string to a strictly bounded label set (`stable` or `dev`).
+pub fn updater_channel_label(channel: &str) -> &'static str {
+    if channel.trim().eq_ignore_ascii_case("dev") {
+        "dev"
+    } else {
+        "stable"
+    }
+}
+
+pub fn record_updater_check(channel: &str, outcome: &'static str, duration: Duration) {
+    let channel_label = updater_channel_label(channel);
+    counter!(
+        "strmflow_updater_checks_total",
+        "channel" => channel_label,
+        "outcome" => outcome
+    )
+    .increment(1);
+    histogram!(
+        "strmflow_updater_check_duration_seconds",
+        "channel" => channel_label,
+        "outcome" => outcome
+    )
+    .record(duration.as_secs_f64());
+}
+
+pub fn record_updater_apply(capability: &'static str, outcome: &'static str, duration: Duration) {
+    counter!(
+        "strmflow_updater_applies_total",
+        "capability" => capability,
+        "outcome" => outcome
+    )
+    .increment(1);
+    histogram!(
+        "strmflow_updater_apply_duration_seconds",
+        "capability" => capability,
+        "outcome" => outcome
+    )
+    .record(duration.as_secs_f64());
+}
+
+pub fn record_updater_restart_lease_expiration() {
+    counter!("strmflow_updater_restart_lease_expirations_total").increment(1);
+}
+
+pub fn inc_archive_downloads_active(format: &'static str) {
+    gauge!("strmflow_archive_downloads_active", "format" => format).increment(1.0);
+}
+
+pub fn dec_archive_downloads_active(format: &'static str) {
+    gauge!("strmflow_archive_downloads_active", "format" => format).decrement(1.0);
+}
+
+pub fn record_archive_download_bytes(format: &'static str, bytes: u64) {
+    if bytes > 0 {
+        counter!("strmflow_archive_download_bytes_total", "format" => format).increment(bytes);
+    }
+}
+
+pub fn record_archive_download_finished(
+    format: &'static str,
+    mode: &'static str,
+    outcome: &'static str,
+    duration: Duration,
+) {
+    counter!(
+        "strmflow_archive_downloads_total",
+        "format" => format,
+        "mode" => mode,
+        "outcome" => outcome
+    )
+    .increment(1);
+    histogram!(
+        "strmflow_archive_download_duration_seconds",
+        "format" => format,
+        "mode" => mode,
+        "outcome" => outcome
+    )
+    .record(duration.as_secs_f64());
+}
+
+/// Shared byte counter for streaming archive producers so chunk senders can update
+/// `strmflow_archive_download_bytes_total` live while keeping an exact total for logging.
+#[derive(Debug, Clone)]
+pub struct ArchiveByteTracker {
+    format: &'static str,
+    bytes_sent: Arc<AtomicU64>,
+}
+
+impl ArchiveByteTracker {
+    pub fn add(&self, bytes: u64) {
+        if bytes > 0 {
+            self.bytes_sent.fetch_add(bytes, Ordering::Relaxed);
+            record_archive_download_bytes(self.format, bytes);
+        }
+    }
+
+    pub fn total_bytes(&self) -> u64 {
+        self.bytes_sent.load(Ordering::Relaxed)
+    }
+}
+
+/// RAII guard for spawned archive producer tasks that keeps `strmflow_archive_downloads_active`
+/// balanced even if the task is aborted or panics before calling `finish`.
+pub struct ArchiveDownloadGuard {
+    format: &'static str,
+    mode: &'static str,
+    started_at: Instant,
+    byte_tracker: ArchiveByteTracker,
+    finished: bool,
+}
+
+impl ArchiveDownloadGuard {
+    pub fn new(format: &'static str, mode: &'static str) -> Self {
+        inc_archive_downloads_active(format);
+        Self {
+            format,
+            mode,
+            started_at: Instant::now(),
+            byte_tracker: ArchiveByteTracker {
+                format,
+                bytes_sent: Arc::new(AtomicU64::new(0)),
+            },
+            finished: false,
+        }
+    }
+
+    pub fn byte_tracker(&self) -> ArchiveByteTracker {
+        self.byte_tracker.clone()
+    }
+
+    pub fn finish(mut self, outcome: &'static str) -> (u64, Duration) {
+        self.finished = true;
+        let elapsed = self.started_at.elapsed();
+        let bytes_sent = self.byte_tracker.total_bytes();
+        record_archive_download_finished(self.format, self.mode, outcome, elapsed);
+        (bytes_sent, elapsed)
+    }
+}
+
+impl Drop for ArchiveDownloadGuard {
+    fn drop(&mut self) {
+        dec_archive_downloads_active(self.format);
+        if !self.finished {
+            record_archive_download_finished(
+                self.format,
+                self.mode,
+                "error",
+                self.started_at.elapsed(),
+            );
+        }
+    }
+}

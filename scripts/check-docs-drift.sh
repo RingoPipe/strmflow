@@ -14,7 +14,7 @@
 #   - .github/workflows/docker.yml excludes hyphenated pre-release tags from :latest,
 #     {{major}}.{{minor}}, and STRMFLOW_BUILD_CHANNEL=stable.
 #   - Docker Compose logging rotation driver & options match USAGE.md and all three READMEs.
-#   - Prometheus strmflow_* metrics from src/metrics.rs and observability tokens
+#   - Prometheus strmflow_* metrics from src/metrics/ and observability tokens
 #     (strmflow_log_*, X-Request-Id, dropped_log_events, disk_log_write_errors) appear in docs.
 #   - /app/logs is documented whenever docker-entrypoint.sh manages /app/logs.
 #   - CI Checks jobs from .github/workflows/ci-checks.yml appear in CONTRIBUTING.md, and
@@ -51,6 +51,7 @@ run_checks() {
 
   SRC_DIR="$ROOT_DIR/src"
   MAIN_RS="$ROOT_DIR/src/main.rs"
+  METRICS_DIR="$ROOT_DIR/src/metrics"
   METRICS_RS="$ROOT_DIR/src/metrics.rs"
   ENTRYPOINT_SH="$ROOT_DIR/docker-entrypoint.sh"
   CARGO_TOML="$ROOT_DIR/Cargo.toml"
@@ -70,9 +71,12 @@ run_checks() {
     fail "Required directory not found: $SRC_DIR"
   fi
 
+  if [ ! -d "$METRICS_DIR" ] && [ ! -f "$METRICS_RS" ]; then
+    fail "Required metrics source not found: $METRICS_DIR or $METRICS_RS"
+  fi
+
   for f in \
     "$MAIN_RS" \
-    "$METRICS_RS" \
     "$ENTRYPOINT_SH" \
     "$CARGO_TOML" \
     "$WEB_PACKAGE_JSON" \
@@ -422,30 +426,54 @@ run_checks() {
     done
   fi
 
-  # Verify every strmflow_* metric registered in src/metrics.rs has its exact name or
+  # Verify every strmflow_* metric registered in src/metrics/ has its exact name or
   # family prefix (strmflow_<family>_*) documented in USAGE.md, and observability tokens
   # appear in USAGE.md and all three READMEs.
-  REGISTERED_METRICS="$(
-    awk '
-      {
-        line = $0
-        if (line ~ /describe_(counter|gauge|histogram)!/) {
-          in_desc = 1
-        }
-        if (in_desc) {
-          if (match(line, /"strmflow_[a-z0-9_]+"/)) {
-            print substr(line, RSTART + 1, RLENGTH - 2)
-            in_desc = 0
-          } else if (line ~ /\);/) {
-            in_desc = 0
+  if [ -d "$METRICS_DIR" ]; then
+    METRICS_LABEL="src/metrics/"
+    REGISTERED_METRICS="$(
+      find "$METRICS_DIR" -type f -name '*.rs' -exec awk '
+        FNR == 1 { in_desc = 0 }
+        {
+          line = $0
+          if (line ~ /describe_(counter|gauge|histogram)!/) {
+            in_desc = 1
+          }
+          if (in_desc) {
+            if (match(line, /"strmflow_[a-z0-9_]+"/)) {
+              print substr(line, RSTART + 1, RLENGTH - 2)
+              in_desc = 0
+            } else if (line ~ /\);/) {
+              in_desc = 0
+            }
           }
         }
-      }
-    ' "$METRICS_RS" | sort -u
-  )"
+      ' {} + | sort -u
+    )"
+  else
+    METRICS_LABEL="src/metrics.rs"
+    REGISTERED_METRICS="$(
+      awk '
+        {
+          line = $0
+          if (line ~ /describe_(counter|gauge|histogram)!/) {
+            in_desc = 1
+          }
+          if (in_desc) {
+            if (match(line, /"strmflow_[a-z0-9_]+"/)) {
+              print substr(line, RSTART + 1, RLENGTH - 2)
+              in_desc = 0
+            } else if (line ~ /\);/) {
+              in_desc = 0
+            }
+          }
+        }
+      ' "$METRICS_RS" | sort -u
+    )"
+  fi
 
   if [ -z "$REGISTERED_METRICS" ]; then
-    fail "No strmflow_* metrics found in src/metrics.rs"
+    fail "No strmflow_* metrics found in $METRICS_LABEL"
   else
     missing_metrics=""
     for metric in $REGISTERED_METRICS; do
@@ -459,7 +487,7 @@ run_checks() {
       fi
     done
     if [ -z "$missing_metrics" ]; then
-      pass "USAGE.md covers all registered strmflow_* metrics from src/metrics.rs"
+      pass "USAGE.md covers all registered strmflow_* metrics from $METRICS_LABEL"
     else
       fail "USAGE.md is missing registered Prometheus metric(s): $missing_metrics"
     fi
@@ -600,7 +628,7 @@ run_checks() {
 
 create_valid_fixture() {
   _dir="$1"
-  mkdir -p "$_dir/src" "$_dir/web" "$_dir/.github/workflows"
+  mkdir -p "$_dir/src/metrics" "$_dir/web" "$_dir/.github/workflows"
 
   cat >"$_dir/Cargo.toml" <<'EOF'
 [package]
@@ -625,7 +653,7 @@ fn main() {
 }
 EOF
 
-  cat >"$_dir/src/metrics.rs" <<'EOF'
+  cat >"$_dir/src/metrics/descriptions.rs" <<'EOF'
 fn register_metric_descriptions() {
     describe_counter!(
         "strmflow_http_requests_total",
@@ -835,10 +863,10 @@ run_self_test() {
   assert_drift_fails "missing test:coverage in README.md" "$tmp_root" "README.md" 'test:coverage' 'test:coverage' || st_failures=$((st_failures + 1))
   assert_drift_fails "missing test:e2e in USAGE.md" "$tmp_root" "USAGE.md" 'test:e2e' 'test:e2e' || st_failures=$((st_failures + 1))
 
-  # Test adding an undocumented Prometheus metric to src/metrics.rs
+  # Test adding an undocumented Prometheus metric to src/metrics/descriptions.rs
   rm -rf "$tmp_root/case"
   cp -R "$tmp_root/valid" "$tmp_root/case"
-  cat >>"$tmp_root/case/src/metrics.rs" <<'EOF'
+  cat >>"$tmp_root/case/src/metrics/descriptions.rs" <<'EOF'
 fn extra() {
     describe_counter!(
         "strmflow_undocumented_events_total",
@@ -848,14 +876,14 @@ fn extra() {
 }
 EOF
   if run_checks "$tmp_root/case" >/dev/null 2>"$tmp_root/err.log"; then
-    printf '[FAIL] Self-test expected drift failure for: undocumented metric in src/metrics.rs\n' >&2
+    printf '[FAIL] Self-test expected drift failure for: undocumented metric in src/metrics/descriptions.rs\n' >&2
     st_failures=$((st_failures + 1))
   elif ! grep -Fq -- 'strmflow_undocumented_events_total' "$tmp_root/err.log"; then
     printf '[FAIL] Self-test failed for unexpected reason on undocumented metric:\n' >&2
     cat "$tmp_root/err.log" >&2
     st_failures=$((st_failures + 1))
   else
-    printf '[OK]   Self-test caught drift: undocumented metric in src/metrics.rs\n'
+    printf '[OK]   Self-test caught drift: undocumented metric in src/metrics/descriptions.rs\n'
   fi
 
   rm -rf "$tmp_root"
