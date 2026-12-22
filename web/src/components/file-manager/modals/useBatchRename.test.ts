@@ -1,6 +1,7 @@
 import { act, renderHook } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { fileManagerApi } from '../../../api/filemanager';
+import { getToasts } from '../../../stores/toastStore';
 import { makeFmEntry } from '../../../test/fixtures';
 import type { FmBatchRenamePreviewRow, FmOpResult } from '../../../types';
 import { useBatchRename } from './useBatchRename';
@@ -53,7 +54,6 @@ describe('useBatchRename', () => {
         items,
         onClose: vi.fn(),
         onDone: vi.fn(),
-        notify: vi.fn(),
       })
     );
 
@@ -188,7 +188,6 @@ describe('useBatchRename', () => {
         items,
         onClose: vi.fn(),
         onDone: vi.fn(),
-        notify: vi.fn(),
       })
     );
 
@@ -246,7 +245,6 @@ describe('useBatchRename', () => {
 
     const onClose = vi.fn();
     const onDone = vi.fn();
-    const notify = vi.fn();
     const items = [makeFmEntry({ id: 'f1' }), makeFmEntry({ id: 'f2' })];
 
     const { result } = renderHook(() =>
@@ -256,7 +254,6 @@ describe('useBatchRename', () => {
         items,
         onClose,
         onDone,
-        notify,
       })
     );
 
@@ -273,7 +270,9 @@ describe('useBatchRename', () => {
       drive_id: 'drv-1',
       items: rows,
     });
-    expect(notify).toHaveBeenLastCalledWith('success', '已批量重命名 2 个项目');
+    expect(getToasts()[getToasts().length - 1]).toEqual(
+      expect.objectContaining({ type: 'success', text: '已批量重命名 2 个项目' })
+    );
     expect(onDone).toHaveBeenCalledTimes(1);
     expect(onClose).toHaveBeenCalledTimes(1);
     expect(result.current.executing).toBe(false);
@@ -282,7 +281,9 @@ describe('useBatchRename', () => {
     await act(async () => {
       await result.current.handleExecute();
     });
-    expect(notify).toHaveBeenLastCalledWith('error', '重命名完成：成功 1，失败 1（权限不足）');
+    expect(getToasts()[getToasts().length - 1]).toEqual(
+      expect.objectContaining({ type: 'error', text: '重命名完成：成功 1，失败 1（权限不足）' })
+    );
     expect(onDone).toHaveBeenCalledTimes(2);
     expect(onClose).toHaveBeenCalledTimes(2);
 
@@ -290,7 +291,9 @@ describe('useBatchRename', () => {
     await act(async () => {
       await result.current.handleExecute();
     });
-    expect(notify).toHaveBeenLastCalledWith('error', '网络断开');
+    expect(getToasts()[getToasts().length - 1]).toEqual(
+      expect.objectContaining({ type: 'error', text: '网络断开' })
+    );
     expect(onDone).toHaveBeenCalledTimes(2);
     expect(onClose).toHaveBeenCalledTimes(2);
     expect(result.current.executing).toBe(false);
@@ -314,7 +317,6 @@ describe('useBatchRename', () => {
         items,
         onClose: vi.fn(),
         onDone: vi.fn(),
-        notify: vi.fn(),
       })
     );
 
@@ -368,7 +370,6 @@ describe('useBatchRename', () => {
           items,
           onClose: vi.fn(),
           onDone: vi.fn(),
-          notify: vi.fn(),
         }),
       { initialProps: { items: initialItems, driveId: 'drv-1' } }
     );
@@ -469,7 +470,6 @@ describe('useBatchRename', () => {
         items,
         onClose: vi.fn(),
         onDone: vi.fn(),
-        notify: vi.fn(),
       })
     );
 
@@ -535,7 +535,6 @@ describe('useBatchRename', () => {
         items,
         onClose: vi.fn(),
         onDone: vi.fn(),
-        notify: vi.fn(),
       })
     );
 
@@ -595,7 +594,6 @@ describe('useBatchRename', () => {
         items,
         onClose: vi.fn(),
         onDone: vi.fn(),
-        notify: vi.fn(),
       })
     );
 

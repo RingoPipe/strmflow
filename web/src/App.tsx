@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import type { AppConfig, ModuleTabKey, SyncTask, TaskFolderMapping } from './types';
+import type { ModuleTabKey, SyncTask, TaskFolderMapping } from './types';
 import { authApi } from './api/auth';
 import {
   reloadForServerBuild,
@@ -22,7 +22,17 @@ import { getHasActiveJobs, pollActiveJobs, resetActiveJobsStore } from './stores
 import { resetOverviewStore } from './stores/overviewStore';
 import { clearAllToasts } from './stores/toastStore';
 import { runSessionResetHandlers } from './stores/sessionResetRegistry';
-import { type AppDomainKey, domainsForCompletedJobs, useAppDomains } from './hooks/useAppDomains';
+import {
+  abortAppDomainRequests,
+  bootstrapAll,
+  domainsForCompletedJobs,
+  refreshDomains,
+  refreshOverview,
+  registerJobPollTrigger,
+  resetAppDomainsStore,
+  useAppConfig,
+  useAppDomainCounts,
+} from './stores/appDomainsStore';
 import { UnsavedChangesProvider } from './hooks/UnsavedChangesProvider';
 import { useUnsavedChanges } from './hooks/useUnsavedChangesGuard';
 import { useMediaQuery } from './hooks/useMediaQuery';
@@ -194,30 +204,20 @@ function AppShell() {
     });
   }, [confirmLeave]);
 
-  const {
-    config,
-    setConfig,
-    accounts,
-    pools,
-    accountHealth,
-    accountDriveRoles,
-    drives,
-    tasks,
-    approvals,
-    bootstrapError,
-    bootstrapping,
-    refreshOverview,
-    refreshConfig,
-    refreshDomains,
-    bootstrapAll,
-    resetDomains,
-  } = useAppDomains();
+  const config = useAppConfig();
+  const { accountCount, driveCount, taskCount, approvalCount } = useAppDomainCounts();
+
+  useEffect(() => {
+    return () => {
+      abortAppDomainRequests();
+    };
+  }, []);
 
   const resetSessionState = useCallback(() => {
     syncSseConnection(false);
     clearSseLogs();
     clearAllToasts();
-    resetDomains();
+    resetAppDomainsStore();
     resetOverviewStore();
     resetActiveJobsStore();
     runSessionResetHandlers();
@@ -227,7 +227,7 @@ function AppShell() {
     setCommandPaletteOpen(false);
     setMobileNavOpen(false);
     setPendingServerBuild(null);
-  }, [resetDomains]);
+  }, []);
 
   const handleUnauthorized = useCallback(() => {
     if (authRequiredRef.current || loggingOutRef.current) return;
@@ -329,7 +329,7 @@ function AppShell() {
       setAuthRequired(false);
     }
     return result;
-  }, [bootstrapAll]);
+  }, []);
 
   useEffect(() => {
     void loadBootstrap();
@@ -339,40 +339,12 @@ function AppShell() {
     void loadBootstrap();
   }, [loadBootstrap]);
 
-  const refreshDashboard = useCallback(
-    () => refreshDomains(['overview', 'drives', 'tasks', 'approvals']),
-    [refreshDomains]
-  );
-  const refreshAccountsDomain = useCallback(
-    () => refreshDomains(['accounts', 'overview', 'drives']),
-    [refreshDomains]
-  );
-  const refreshDrivesDomain = useCallback(
-    (extra: AppDomainKey[] = []) => refreshDomains(['drives', 'overview', ...extra]),
-    [refreshDomains]
-  );
-  const refreshFilesDomain = useCallback(
-    () => refreshDomains(['drives', 'tasks']),
-    [refreshDomains]
-  );
-  const refreshTasksDomain = useCallback(
-    () => refreshDomains(['tasks', 'overview', 'approvals']),
-    [refreshDomains]
-  );
-  const refreshApprovalsDomain = useCallback(
-    () => refreshDomains(['approvals', 'overview', 'tasks']),
-    [refreshDomains]
-  );
-
   const hasConfig = Boolean(config);
   const pollingEnabled = !authRequired && hasConfig && !loggingOut;
 
-  const handleCompletedJobs = useCallback(
-    (completedKinds: string[]) => {
-      void refreshDomains(domainsForCompletedJobs(completedKinds));
-    },
-    [refreshDomains]
-  );
+  const handleCompletedJobs = useCallback((completedKinds: string[]) => {
+    void refreshDomains(domainsForCompletedJobs(completedKinds));
+  }, []);
 
   const handleJobPoll = useCallback(
     (signal: AbortSignal) =>
@@ -397,6 +369,8 @@ function AppShell() {
     onPoll: handleJobPoll,
   });
 
+  useEffect(() => registerJobPollTrigger(triggerJobPoll), [triggerJobPoll]);
+
   useEffect(() => {
     if (pollingEnabled) {
       triggerJobPoll();
@@ -409,15 +383,6 @@ function AppShell() {
       syncSseConnection(false);
     };
   }, [pollingEnabled]);
-
-  const handleSaveConfig = useCallback(
-    async (next: AppConfig, opts?: { restore?: boolean }) => {
-      const saved = await authApi.saveConfig(next, opts);
-      setConfig(saved);
-      await refreshOverview();
-    },
-    [setConfig, refreshOverview]
-  );
 
   const handleLoginSuccess = useCallback(async () => {
     const result = await loadBootstrap();
@@ -499,29 +464,6 @@ function AppShell() {
     [navigateTab]
   );
 
-  const routerBootstrap = useMemo(
-    () => ({
-      config,
-      error: bootstrapError,
-      loading: bootstrapping,
-      onRetry: handleRetryBootstrap,
-    }),
-    [config, bootstrapError, bootstrapping, handleRetryBootstrap]
-  );
-
-  const routerDomainData = useMemo(
-    () => ({
-      accounts,
-      pools,
-      accountHealth,
-      accountDriveRoles,
-      drives,
-      tasks,
-      approvals,
-    }),
-    [accounts, pools, accountHealth, accountDriveRoles, drives, tasks, approvals]
-  );
-
   const routerPresets = useMemo(
     () => ({
       taskDraft: presetTaskDraft,
@@ -532,15 +474,8 @@ function AppShell() {
 
   const routerActions = useMemo(
     () => ({
+      onRetryBootstrap: handleRetryBootstrap,
       onNavigate: navigateTab,
-      onSaveConfig: handleSaveConfig,
-      onRefreshConfig: refreshConfig,
-      onTriggerJobPoll: triggerJobPoll,
-      onRefreshDashboard: refreshDashboard,
-      onRefreshAccounts: refreshAccountsDomain,
-      onRefreshDrives: refreshDrivesDomain,
-      onRefreshFiles: refreshFilesDomain,
-      onRefreshTasks: refreshTasksDomain,
       onClearPresetDupDriveId: handleClearPresetDupDriveId,
       onCreateTaskFromFolders: handleCreateTaskFromFolders,
       onClearPresetDraft: handleClearPresetDraft,
@@ -548,15 +483,8 @@ function AppShell() {
       onOpenApprovalsModal: handleOpenApprovalsModal,
     }),
     [
+      handleRetryBootstrap,
       navigateTab,
-      handleSaveConfig,
-      refreshConfig,
-      triggerJobPoll,
-      refreshDashboard,
-      refreshAccountsDomain,
-      refreshDrivesDomain,
-      refreshFilesDomain,
-      refreshTasksDomain,
       handleClearPresetDupDriveId,
       handleCreateTaskFromFolders,
       handleClearPresetDraft,
@@ -604,10 +532,10 @@ function AppShell() {
         mobileNavOpen={mobileNavOpen}
         onMobileNavOpenChange={setMobileNavOpen}
         mobileMenuBtnRef={mobileMenuBtnRef}
-        accountCount={accounts.length}
-        driveCount={drives.length}
-        taskCount={tasks.length}
-        approvalCount={approvals.length}
+        accountCount={accountCount}
+        driveCount={driveCount}
+        taskCount={taskCount}
+        approvalCount={approvalCount}
         dark={dark}
         onToggleDark={handleToggleDark}
         authEnabled={Boolean(config?.auth.enabled)}
@@ -621,10 +549,10 @@ function AppShell() {
           mobileNavOpen={mobileNavOpen}
           onOpenMobileNav={handleOpenMobileNav}
           mobileMenuBtnRef={mobileMenuBtnRef}
-          approvalCount={approvals.length}
+          approvalCount={approvalCount}
           onOpenApprovalsModal={handleOpenApprovalsModal}
-          driveCount={drives.length}
-          taskCount={tasks.length}
+          driveCount={driveCount}
+          taskCount={taskCount}
           dark={dark}
           theme={theme}
           themeMode={mode}
@@ -644,7 +572,7 @@ function AppShell() {
           onReload={reloadForServerBuild}
         />
 
-        <ActiveJobsBanner onTriggerJobPoll={triggerJobPoll} />
+        <ActiveJobsBanner />
 
         <main
           ref={mainRef}
@@ -655,8 +583,6 @@ function AppShell() {
           <div key={activeTab} className="w-full max-w-full min-w-0 flex-1 min-h-0 flex flex-col">
             <WorkspacePanelRouter
               activeTab={activeTab}
-              bootstrap={routerBootstrap}
-              domainData={routerDomainData}
               presets={routerPresets}
               actions={routerActions}
             />
@@ -673,13 +599,7 @@ function AppShell() {
             contextDescription="当前工作区状态已保留"
             onClose={handleCloseApprovalsModal}
             render={(DeleteApprovalsModal) => (
-              <DeleteApprovalsModal
-                open={open}
-                approvals={approvals}
-                onClose={handleCloseApprovalsModal}
-                onRefreshApprovals={refreshApprovalsDomain}
-                onTriggerJobPoll={triggerJobPoll}
-              />
+              <DeleteApprovalsModal open={open} onClose={handleCloseApprovalsModal} />
             )}
           />
         )}
@@ -700,7 +620,7 @@ function AppShell() {
                 activeTab={activeTab}
                 theme={theme}
                 themeMode={mode}
-                approvalCount={approvals.length}
+                approvalCount={approvalCount}
                 onNavigate={navigateTab}
                 onSelectTheme={setTheme}
                 onSelectSystemTheme={handleSelectSystemTheme}

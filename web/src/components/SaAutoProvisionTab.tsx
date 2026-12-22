@@ -29,18 +29,13 @@ export function SaAutoProvisionTab(props: SaAutoProvisionTabProps) {
         onOpenAddOAuth={props.onOpenAddOAuth}
       />
 
-      <SaSourceConfigPanel
-        ctrl={ctrl}
-        pools={props.pools}
-        onOpenAddOAuth={props.onOpenAddOAuth}
-        notify={props.notify}
-      />
+      <SaSourceConfigPanel ctrl={ctrl} pools={props.pools} onOpenAddOAuth={props.onOpenAddOAuth} />
 
-      <SaAuthExecutionPanel ctrl={ctrl} notify={props.notify} />
+      <SaAuthExecutionPanel ctrl={ctrl} />
 
       <LiveStatus visuallyHidden message={formatSaProvisionReceiptSummary(ctrl.report)} />
 
-      {ctrl.report && <SaProvisionReceipt report={ctrl.report} notify={props.notify} />}
+      {ctrl.report && <SaProvisionReceipt report={ctrl.report} />}
     </div>
   );
 }

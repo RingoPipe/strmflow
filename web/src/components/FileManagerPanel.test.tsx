@@ -13,12 +13,13 @@ import {
   useFilePaneState,
 } from './file-manager/hooks/useFilePaneState';
 import { ConfirmProvider } from './ui/ConfirmDialog';
+import { setAppDomainsStateForTest } from '../stores/appDomainsStore';
+import { getToasts } from '../stores/toastStore';
 import { installFetchRouter, makeDrive, makeFmEntry, makeMedium, makeTask } from '../test/fixtures';
 
 describe('FileManagerPanel single rename, delete confirmation, and transfer flows', () => {
   it('supports single rename, respects delete confirmation gate, and copies/moves selected files across dual panes', async () => {
     const user = userEvent.setup();
-    const notify = vi.fn();
 
     const localMedium = makeMedium({
       id: 'local:/data/strm',
@@ -77,9 +78,10 @@ describe('FileManagerPanel single rename, delete confirmation, and transfer flow
       'POST /api/fm/move': () => ({ succeeded: 1, failed: 0, errors: [] }),
     });
 
+    setAppDomainsStateForTest({ tasks: [makeTask()], drives: [makeDrive()] });
     render(
       <ConfirmProvider>
-        <FileManagerPanel tasks={[makeTask()]} drives={[makeDrive()]} notify={notify} />
+        <FileManagerPanel />
       </ConfirmProvider>
     );
 
@@ -162,7 +164,6 @@ describe('FileManagerPanel single rename, delete confirmation, and transfer flow
 describe('FileManagerModals destructive gates', () => {
   it('BatchRenameModal blocks execution on conflicts and executes when preview is clean', async () => {
     const user = userEvent.setup();
-    const notify = vi.fn();
     const onDone = vi.fn();
     const onClose = vi.fn();
     let returnConflict = true;
@@ -198,7 +199,6 @@ describe('FileManagerModals destructive gates', () => {
         items={[makeFmEntry({ id: 'f1', name: 'ep1.mkv' })]}
         onClose={onClose}
         onDone={onDone}
-        notify={notify}
       />
     );
 
@@ -240,7 +240,6 @@ describe('FileManagerModals destructive gates', () => {
 
   it('CompareStrmModal deletes orphan STRM files only after confirmation', async () => {
     const user = userEvent.setup();
-    const notify = vi.fn();
 
     const calls = installFetchRouter({
       'POST /api/fm/compare-strm': () => ({
@@ -262,7 +261,6 @@ describe('FileManagerModals destructive gates', () => {
             makeTask({ id: 'task-1', drive_id: 'drv-1', strm_output_dir: '/data/strm/Movies' }),
           ]}
           onClose={vi.fn()}
-          notify={notify}
         />
       </ConfirmProvider>
     );
@@ -291,7 +289,6 @@ describe('FileManagerModals destructive gates', () => {
 
   it('LocalOrganizeModal runs dry-run first and gates live cleanup on dry-run findings', async () => {
     const user = userEvent.setup();
-    const notify = vi.fn();
     const onDone = vi.fn();
 
     const calls = installFetchRouter({
@@ -305,9 +302,7 @@ describe('FileManagerModals destructive gates', () => {
       }),
     });
 
-    render(
-      <LocalOrganizeModal rootPath="/data/strm" onClose={vi.fn()} onDone={onDone} notify={notify} />
-    );
+    render(<LocalOrganizeModal rootPath="/data/strm" onClose={vi.fn()} onDone={onDone} />);
 
     // Initial dry-run scan runs automatically
     const cleanBtn = await screen.findByRole('button', { name: /确认清理 \(3\)/ });
@@ -334,7 +329,6 @@ describe('FileManagerModals destructive gates', () => {
 
 describe('FilePaneContextMenu keyboard accessibility and ARIA semantics', () => {
   function setupFileManagerWithEntries() {
-    const notify = vi.fn();
     const localMedium = makeMedium({
       id: 'local:/data/strm',
       medium: 'local',
@@ -364,13 +358,14 @@ describe('FilePaneContextMenu keyboard accessibility and ARIA semantics', () => 
       }),
     });
 
+    setAppDomainsStateForTest({ tasks: [makeTask()], drives: [makeDrive()] });
     render(
       <ConfirmProvider>
-        <FileManagerPanel tasks={[makeTask()]} drives={[makeDrive()]} notify={notify} />
+        <FileManagerPanel />
       </ConfirmProvider>
     );
 
-    return { notify, entryA };
+    return { entryA };
   }
 
   it('opens from per-row More actions button with ARIA roles, supports roving focus, and restores focus on Escape without clearing selection', async () => {
@@ -441,7 +436,7 @@ describe('FilePaneContextMenu keyboard accessibility and ARIA semantics', () => 
       value: { writeText },
     });
 
-    const { notify } = setupFileManagerWithEntries();
+    setupFileManagerWithEntries();
     expect(await screen.findByText('Inception.mkv')).toBeInTheDocument();
 
     const rowCheckbox = screen.getByRole('checkbox', { name: '选择 Inception.mkv' });
@@ -465,7 +460,9 @@ describe('FilePaneContextMenu keyboard accessibility and ARIA semantics', () => 
 
     await waitFor(() => {
       expect(writeText).toHaveBeenCalledWith('/data/strm/Inception.mkv');
-      expect(notify).toHaveBeenCalledWith('info', '已复制路径：/data/strm/Inception.mkv');
+      expect(getToasts()).toContainEqual(
+        expect.objectContaining({ type: 'info', text: '已复制路径：/data/strm/Inception.mkv' })
+      );
     });
     expect(screen.queryByRole('menu')).not.toBeInTheDocument();
     expect(rowCheckbox).toHaveFocus();
@@ -527,7 +524,6 @@ describe('FilePaneContextMenu keyboard accessibility and ARIA semantics', () => 
 describe('FilePaneTable virtualization and memoized counts', () => {
   it('renders bounded DOM rows for 2,100 entries in single and dual-pane modes while preserving counts, Shift-click range selection, and sorting', async () => {
     const user = userEvent.setup();
-    const notify = vi.fn();
 
     const localMedium = makeMedium({
       id: 'local:/data/strm',
@@ -585,9 +581,10 @@ describe('FilePaneTable virtualization and memoized counts', () => {
       }),
     });
 
+    setAppDomainsStateForTest({ tasks: [makeTask()], drives: [makeDrive()] });
     render(
       <ConfirmProvider>
-        <FileManagerPanel tasks={[makeTask()]} drives={[makeDrive()]} notify={notify} />
+        <FileManagerPanel />
       </ConfirmProvider>
     );
 
@@ -694,7 +691,6 @@ describe('FilePaneTable virtualization and memoized counts', () => {
 
   it('mounts fewer than 60 rows for 2,000 entries, updates visible rows on scroll, renders strm targets, and defers local filtering', async () => {
     const user = userEvent.setup();
-    const notify = vi.fn();
     const localMedium = makeMedium({
       id: 'local:/data/strm',
       medium: 'local',
@@ -743,9 +739,10 @@ describe('FilePaneTable virtualization and memoized counts', () => {
       }),
     });
 
+    setAppDomainsStateForTest({ tasks: [makeTask()], drives: [makeDrive()] });
     render(
       <ConfirmProvider>
-        <FileManagerPanel tasks={[makeTask()]} drives={[makeDrive()]} notify={notify} />
+        <FileManagerPanel />
       </ConfirmProvider>
     );
 
@@ -782,7 +779,6 @@ describe('FilePaneTable virtualization and memoized counts', () => {
 
   it('does not re-render unaffected FilePaneRow instances when toggling a single row checkbox', async () => {
     const user = userEvent.setup();
-    const notify = vi.fn();
     const onActivatePane = vi.fn();
     const onLocationChange = vi.fn();
     const onDragPayloadChange = vi.fn();
@@ -829,7 +825,6 @@ describe('FilePaneTable virtualization and memoized counts', () => {
         isActivePane: true,
         onActivatePane,
         media: [localMedium],
-        tasks: [],
         initialMediumId: localMedium.id,
         compact: false,
         peerLocation: null,
@@ -839,7 +834,6 @@ describe('FilePaneTable virtualization and memoized counts', () => {
         onLocationChange,
         onAnyPaneShouldReload,
         onMediaChanged,
-        notify,
       });
 
       const trackedEntries = useMemo(
@@ -944,7 +938,6 @@ describe('FilePaneTable virtualization and memoized counts', () => {
 
   it('memoizes FileManagerPanel against unrelated parent re-renders when tasks and drives are unchanged', async () => {
     const user = userEvent.setup();
-    const notify = vi.fn();
     const tasks = [makeTask()];
     const rawDrives = [makeDrive()];
     let panelRenderReads = 0;
@@ -980,6 +973,7 @@ describe('FilePaneTable virtualization and memoized counts', () => {
       }),
     });
 
+    setAppDomainsStateForTest({ tasks, drives: trackedDrives });
     function ParentHarness() {
       const [tick, setTick] = useState(0);
       return (
@@ -987,7 +981,7 @@ describe('FilePaneTable virtualization and memoized counts', () => {
           <button type="button" onClick={() => setTick((n) => n + 1)}>
             unrelated-tick-{tick}
           </button>
-          <FileManagerPanel tasks={tasks} drives={trackedDrives} notify={notify} />
+          <FileManagerPanel />
         </div>
       );
     }
@@ -1011,7 +1005,6 @@ describe('FilePaneTable virtualization and memoized counts', () => {
 
   it('renders only one visible FloatingActionDock for the active pane in dual-pane mode and switches on pane focus', async () => {
     const user = userEvent.setup();
-    const notify = vi.fn();
 
     const localMedium = makeMedium({
       id: 'local:/data/strm',
@@ -1076,9 +1069,10 @@ describe('FilePaneTable virtualization and memoized counts', () => {
       },
     });
 
+    setAppDomainsStateForTest({ tasks: [makeTask()], drives: [makeDrive()] });
     render(
       <ConfirmProvider>
-        <FileManagerPanel tasks={[makeTask()]} drives={[makeDrive()]} notify={notify} />
+        <FileManagerPanel />
       </ConfirmProvider>
     );
 

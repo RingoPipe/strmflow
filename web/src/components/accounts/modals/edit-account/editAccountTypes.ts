@@ -63,6 +63,4 @@ export interface EditAccountModalProps {
   onReauthSessionChange?: (session: EditReauthSessionState) => void;
   onClearReauthSession?: () => void;
   onClose: () => void;
-  onRefreshAll: () => Promise<void>;
-  notify: (type: 'success' | 'error' | 'info', msg: string) => void;
 }

@@ -1,62 +1,34 @@
-import type React from 'react';
 import { CornerLeftUp, RefreshCw } from 'lucide-react';
-import type { FmListResp } from '../../../types';
 import { BreadcrumbNav } from '../../ui/BreadcrumbNav';
 import { FieldInput } from '../../ui/FormControls';
 import { inputCompactCls } from '../../ui/styles';
+import { useFilePaneDnd, useFilePaneMeta, useFilePaneNavigation } from '../context/filePaneContext';
 import { buildBreadcrumbTargetKey } from './toolbarHelpers';
 
-interface ToolbarBreadcrumbBarProps {
-  paneLabel?: string;
-  isGdrive: boolean;
-  listing: FmListResp | null;
-  loading: boolean;
-  editingPath: boolean;
-  pathDraft: string;
-  dropTargetKey: string | null;
-  onGoParent: () => void;
-  onEditingPathChange: (editing: boolean) => void;
-  onToggleEditingPath: () => void;
-  onPathDraftChange: (value: string) => void;
-  onSubmitPath: (trimmedPath: string) => void;
-  onSelectBreadcrumb: (path: string, folderId: string) => void;
-  onDragOverBreadcrumb: (
-    e: React.DragEvent,
-    targetKey: string,
-    path: string,
-    folderId: string
-  ) => void;
-  onDragLeaveBreadcrumb: (targetKey: string) => void;
-  onDropBreadcrumb: (e: React.DragEvent, path: string, folderId: string) => void;
-  onRefresh: () => void;
-}
+export function ToolbarBreadcrumbBar() {
+  const { paneLabel, isGdrive, activeMedium } = useFilePaneMeta();
+  const {
+    listing,
+    loading,
+    editingPath,
+    setEditingPath,
+    pathDraft,
+    setPathDraft,
+    loadDirectory,
+    refreshCurrent,
+    handleGoParent,
+  } = useFilePaneNavigation();
+  const { dropHighlight, setDropHighlight, handleDragOverTarget, handleDropOnTarget } =
+    useFilePaneDnd();
+  const dropTargetKey = dropHighlight?.targetKey ?? null;
 
-export function ToolbarBreadcrumbBar({
-  paneLabel,
-  isGdrive,
-  listing,
-  loading,
-  editingPath,
-  pathDraft,
-  dropTargetKey,
-  onGoParent,
-  onEditingPathChange,
-  onToggleEditingPath,
-  onPathDraftChange,
-  onSubmitPath,
-  onSelectBreadcrumb,
-  onDragOverBreadcrumb,
-  onDragLeaveBreadcrumb,
-  onDropBreadcrumb,
-  onRefresh,
-}: ToolbarBreadcrumbBarProps) {
   return (
     <div className="flex items-center justify-between gap-2 px-3.5 py-2 border-b border-border-subtle bg-surface-card">
       <div className="flex items-center gap-1.5 min-w-0 flex-1">
         <button
           type="button"
           disabled={!listing || listing.breadcrumbs.length <= 1 || loading}
-          onClick={onGoParent}
+          onClick={handleGoParent}
           title="返回上一级"
           aria-label="返回上一级"
           className="h-11 w-11 lg:h-7 lg:w-7 inline-flex items-center justify-center rounded-md border border-border-default text-ink-secondary hover:bg-surface-subtle hover:text-ink-primary disabled:opacity-40 shrink-0 transition-colors"
@@ -68,20 +40,20 @@ export function ToolbarBreadcrumbBar({
           <form
             onSubmit={(e) => {
               e.preventDefault();
-              onEditingPathChange(false);
+              setEditingPath(false);
               const trimmed = pathDraft.trim();
-              if (trimmed) {
-                onSubmitPath(trimmed);
+              if (trimmed && activeMedium) {
+                void loadDirectory(activeMedium, { path: trimmed });
               }
             }}
             className="flex items-center gap-1.5 flex-1 min-w-0"
           >
             <FieldInput
               value={pathDraft}
-              onChange={(e) => onPathDraftChange(e.target.value)}
+              onChange={(e) => setPathDraft(e.target.value)}
               aria-label="输入目录路径"
               autoFocus
-              onBlur={() => onEditingPathChange(false)}
+              onBlur={() => setEditingPath(false)}
               className={`${inputCompactCls} flex-1 font-mono focus-visible:border-ink-success`}
             />
           </form>
@@ -99,10 +71,15 @@ export function ToolbarBreadcrumbBar({
                 key: `${b.id}-${idx}`,
                 label: b.name,
                 title: b.path,
-                onClick: () => onSelectBreadcrumb(b.path, b.id),
-                onDragOver: (e) => onDragOverBreadcrumb(e, bcKey, b.path, b.id),
-                onDragLeave: () => onDragLeaveBreadcrumb(bcKey),
-                onDrop: (e) => onDropBreadcrumb(e, b.path, b.id),
+                onClick: () => {
+                  if (activeMedium) {
+                    void loadDirectory(activeMedium, { path: b.path, folderId: b.id });
+                  }
+                },
+                onDragOver: (e) => handleDragOverTarget(e, bcKey, b.path, b.id),
+                onDragLeave: () =>
+                  setDropHighlight((cur) => (cur?.targetKey === bcKey ? null : cur)),
+                onDrop: (e) => handleDropOnTarget(e, b.path, b.id),
                 className: `inline-flex items-center justify-center rounded px-2 lg:px-1.5 py-2.5 lg:py-0.5 min-h-[44px] min-w-[44px] lg:min-h-6 lg:min-w-6 truncate max-w-[180px] transition-colors ${
                   isDropOver
                     ? 'ring-2 ring-emerald-500/50 bg-surface-success text-ink-success font-semibold'
@@ -120,7 +97,10 @@ export function ToolbarBreadcrumbBar({
         {!isGdrive && (
           <button
             type="button"
-            onClick={onToggleEditingPath}
+            onClick={() => {
+              setPathDraft(listing?.current_path || '');
+              setEditingPath((v) => !v);
+            }}
             title="手动输入路径跳转"
             className="h-11 lg:h-7 px-2.5 lg:px-2 rounded-md text-xs lg:text-[11px] text-ink-muted hover:text-ink-primary hover:bg-surface-subtle transition-colors"
           >
@@ -130,7 +110,7 @@ export function ToolbarBreadcrumbBar({
         <button
           type="button"
           disabled={loading}
-          onClick={onRefresh}
+          onClick={() => void refreshCurrent(false)}
           title="刷新当前列表"
           aria-label="刷新当前列表"
           className="h-11 w-11 lg:h-7 lg:w-7 inline-flex items-center justify-center rounded-md border border-border-default text-ink-secondary hover:bg-surface-subtle hover:text-ink-primary transition-colors"

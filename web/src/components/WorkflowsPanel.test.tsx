@@ -1,8 +1,10 @@
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { describe, expect, it, vi } from 'vitest';
+import { describe, expect, it } from 'vitest';
 import { WorkflowsPanel } from './workflows';
 import { ConfirmProvider } from './ui/ConfirmDialog';
+import { setAppDomainsStateForTest } from '../stores/appDomainsStore';
+import { getToasts } from '../stores/toastStore';
 import {
   installFetchRouter,
   makeConfig,
@@ -11,10 +13,22 @@ import {
   makeWorkflow,
 } from '../test/fixtures';
 
+function renderWorkflowsPanel() {
+  setAppDomainsStateForTest({
+    config: makeConfig(),
+    drives: [makeDrive()],
+    tasks: [makeTask()],
+  });
+  return render(
+    <ConfirmProvider>
+      <WorkflowsPanel />
+    </ConfirmProvider>
+  );
+}
+
 describe('WorkflowsPanel DAG interactions and trigger editors', () => {
   it('prevents duplicate edges, supports node/edge deletion, auto-layout, cron/webhook updates, and persists via PUT', async () => {
     const user = userEvent.setup();
-    const notify = vi.fn();
     const wf = makeWorkflow({
       id: 'wf-1',
       name: 'Nightly Sync',
@@ -56,24 +70,16 @@ describe('WorkflowsPanel DAG interactions and trigger editors', () => {
       'PUT /api/workflows/wf-1': (req) => req.body,
     });
 
-    render(
-      <ConfirmProvider>
-        <WorkflowsPanel
-          config={makeConfig()}
-          drives={[makeDrive()]}
-          tasks={[makeTask()]}
-          onTriggerJobPoll={vi.fn()}
-          notify={notify}
-        />
-      </ConfirmProvider>
-    );
+    renderWorkflowsPanel();
 
     // Wait for workflow to load and display webhook URL in default inspector
     const webhookCopyBtn = await screen.findByTitle('复制 URL');
     const webhookInput = screen.getByDisplayValue(/\/api\/workflows\/wf-1\/trigger/);
     expect(webhookInput).toBeInTheDocument();
     await user.click(webhookCopyBtn);
-    expect(notify).toHaveBeenCalledWith('success', '已复制 Webhook 触发 URL');
+    expect(getToasts()).toContainEqual(
+      expect.objectContaining({ type: 'success', text: '已复制 Webhook 触发 URL' })
+    );
 
     // Select cron trigger node on canvas
     await user.click(screen.getByText('定时触发'));
@@ -151,17 +157,7 @@ describe('WorkflowsPanel DAG interactions and trigger editors', () => {
       'GET /api/workflows/wf-undo/runs': () => [],
     });
 
-    render(
-      <ConfirmProvider>
-        <WorkflowsPanel
-          config={makeConfig()}
-          drives={[makeDrive()]}
-          tasks={[makeTask()]}
-          onTriggerJobPoll={vi.fn()}
-          notify={vi.fn()}
-        />
-      </ConfirmProvider>
-    );
+    renderWorkflowsPanel();
 
     const undoBtn = await screen.findByRole('button', { name: '撤销' });
     const redoBtn = screen.getByRole('button', { name: '重做' });
@@ -218,17 +214,7 @@ describe('WorkflowsPanel DAG interactions and trigger editors', () => {
       'GET /api/workflows/wf-pop/runs': () => [],
     });
 
-    render(
-      <ConfirmProvider>
-        <WorkflowsPanel
-          config={makeConfig()}
-          drives={[makeDrive()]}
-          tasks={[makeTask()]}
-          onTriggerJobPoll={vi.fn()}
-          notify={vi.fn()}
-        />
-      </ConfirmProvider>
-    );
+    renderWorkflowsPanel();
 
     const trigger = await screen.findByRole('button', { name: /添加节点/ });
     await user.click(trigger);
@@ -309,17 +295,7 @@ describe('WorkflowsPanel DAG interactions and trigger editors', () => {
       'GET /api/workflows/wf-a11y/runs': () => [],
     });
 
-    render(
-      <ConfirmProvider>
-        <WorkflowsPanel
-          config={makeConfig()}
-          drives={[makeDrive()]}
-          tasks={[makeTask()]}
-          onTriggerJobPoll={vi.fn()}
-          notify={vi.fn()}
-        />
-      </ConfirmProvider>
-    );
+    renderWorkflowsPanel();
 
     // Wait for canvas to load
     const deleteNodeBtn = await screen.findByRole('button', { name: '删除节点 条件判断' });
@@ -407,17 +383,7 @@ describe('WorkflowsPanel DAG interactions and trigger editors', () => {
       'GET /api/workflows/wf-b/runs': () => [],
     });
 
-    render(
-      <ConfirmProvider>
-        <WorkflowsPanel
-          config={makeConfig()}
-          drives={[makeDrive()]}
-          tasks={[makeTask()]}
-          onTriggerJobPoll={vi.fn()}
-          notify={vi.fn()}
-        />
-      </ConfirmProvider>
-    );
+    renderWorkflowsPanel();
 
     await screen.findByDisplayValue('Workflow A');
 
@@ -457,17 +423,7 @@ describe('WorkflowsPanel DAG interactions and trigger editors', () => {
       'GET /api/workflows/wf-meta/runs': () => [],
     });
 
-    render(
-      <ConfirmProvider>
-        <WorkflowsPanel
-          config={makeConfig()}
-          drives={[makeDrive()]}
-          tasks={[makeTask()]}
-          onTriggerJobPoll={vi.fn()}
-          notify={vi.fn()}
-        />
-      </ConfirmProvider>
-    );
+    renderWorkflowsPanel();
 
     const nameInput = await screen.findByLabelText('工作流名称');
     const undoBtn = screen.getByRole('button', { name: '撤销' });
@@ -540,17 +496,7 @@ describe('WorkflowsPanel DAG interactions and trigger editors', () => {
       'GET /api/workflows/wf-layout/runs': () => [],
     });
 
-    const { container } = render(
-      <ConfirmProvider>
-        <WorkflowsPanel
-          config={makeConfig()}
-          drives={[makeDrive()]}
-          tasks={[makeTask()]}
-          onTriggerJobPoll={vi.fn()}
-          notify={vi.fn()}
-        />
-      </ConfirmProvider>
-    );
+    const { container } = renderWorkflowsPanel();
 
     await screen.findByDisplayValue('Responsive Flow');
 
@@ -605,17 +551,7 @@ describe('WorkflowsPanel DAG interactions and trigger editors', () => {
       'GET /api/workflows/wf-sidebar/runs': () => [],
     });
 
-    render(
-      <ConfirmProvider>
-        <WorkflowsPanel
-          config={makeConfig()}
-          drives={[makeDrive()]}
-          tasks={[makeTask()]}
-          onTriggerJobPoll={vi.fn()}
-          notify={vi.fn()}
-        />
-      </ConfirmProvider>
-    );
+    renderWorkflowsPanel();
 
     await screen.findByDisplayValue('Sidebar Flow');
 
@@ -675,17 +611,7 @@ describe('WorkflowsPanel DAG interactions and trigger editors', () => {
       },
     });
 
-    render(
-      <ConfirmProvider>
-        <WorkflowsPanel
-          config={makeConfig()}
-          drives={[makeDrive()]}
-          tasks={[makeTask()]}
-          onTriggerJobPoll={vi.fn()}
-          notify={vi.fn()}
-        />
-      </ConfirmProvider>
-    );
+    renderWorkflowsPanel();
 
     await screen.findByDisplayValue('First Flow');
 
@@ -723,17 +649,7 @@ describe('WorkflowsPanel DAG interactions and trigger editors', () => {
         }),
     });
 
-    const { container } = render(
-      <ConfirmProvider>
-        <WorkflowsPanel
-          config={makeConfig()}
-          drives={[makeDrive()]}
-          tasks={[makeTask()]}
-          onTriggerJobPoll={vi.fn()}
-          notify={vi.fn()}
-        />
-      </ConfirmProvider>
-    );
+    const { container } = renderWorkflowsPanel();
 
     const statuses = screen.getAllByRole('status');
     expect(statuses.length).toBeGreaterThanOrEqual(2);
@@ -759,17 +675,7 @@ describe('WorkflowsPanel DAG interactions and trigger editors', () => {
         }),
     });
 
-    render(
-      <ConfirmProvider>
-        <WorkflowsPanel
-          config={makeConfig()}
-          drives={[makeDrive()]}
-          tasks={[makeTask()]}
-          onTriggerJobPoll={vi.fn()}
-          notify={vi.fn()}
-        />
-      </ConfirmProvider>
-    );
+    renderWorkflowsPanel();
 
     await screen.findByDisplayValue('Runs Flow');
     await user.click(screen.getByRole('tab', { name: /运行记录/ }));

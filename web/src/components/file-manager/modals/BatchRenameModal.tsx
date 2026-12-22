@@ -16,7 +16,6 @@ export function BatchRenameModal({
   items,
   onClose,
   onDone,
-  notify,
 }: {
   open?: boolean;
   medium: string;
@@ -24,7 +23,6 @@ export function BatchRenameModal({
   items: FmEntry[];
   onClose: () => void;
   onDone: () => void;
-  notify: (type: 'success' | 'error' | 'info', text: string) => void;
 }) {
   const {
     ruleState,
@@ -37,7 +35,7 @@ export function BatchRenameModal({
     changedCount,
     setRuleField,
     handleExecute,
-  } = useBatchRename({ medium, driveId, items, onClose, onDone, notify });
+  } = useBatchRename({ medium, driveId, items, onClose, onDone });
   const tabsPrefix = useId();
 
   return (

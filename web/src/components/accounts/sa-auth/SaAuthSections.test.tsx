@@ -1,4 +1,4 @@
-import { render, screen } from '@testing-library/react';
+import { render, renderHook, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import axe from 'axe-core';
 import { describe, expect, it, vi } from 'vitest';
@@ -11,7 +11,61 @@ import { DriveCheckStatusBadge } from './DriveCheckStatusBadge';
 import { FreeGroupAuthSection } from './FreeGroupAuthSection';
 import { ManualDriveGrantNotice } from './ManualDriveGrantNotice';
 import { OrgGroupAuthSection } from './OrgGroupAuthSection';
+import { SaAuthProvider } from './SaAuthProvider';
+import { useSaAuthContext, type SaAuthContextValue } from './saAuthContext';
 import { parseFreeGroupEmail } from './saAuthHelpers';
+import type { SaAuthFormValue } from './types';
+import type { SaAuthModeState } from './useSaAuthModeState';
+
+function makeSaAuthCtx(
+  overrides: {
+    variant?: SaAuthContextValue['variant'];
+    value?: Partial<SaAuthFormValue>;
+    onChange?: SaAuthContextValue['onChange'];
+    state?: Partial<SaAuthModeState>;
+  } = {}
+): SaAuthContextValue {
+  const value: SaAuthFormValue = {
+    authMode: 'org_group',
+    orgGroupAccountId: '',
+    groupEmail: '',
+    groupName: 'SA Pool',
+    createGroupIfMissing: true,
+    driveAdminAccountId: '',
+    driveRole: 'reader',
+    selectedDriveIds: [],
+    ...overrides.value,
+  };
+  const variant = overrides.variant ?? 'pool_modal';
+  const state: SaAuthModeState = {
+    isWizard: variant === 'wizard',
+    orgGroups: [],
+    loadingOrgGroups: false,
+    clearOrgGroups: vi.fn(),
+    handleLoadOrgGroups: vi.fn().mockResolvedValue(undefined),
+    freeGroups: [],
+    loadingFreeGroups: false,
+    handleLoadFreeGroups: vi.fn().mockResolvedValue(undefined),
+    driveChecks: [],
+    checkingDrives: false,
+    clearDriveChecks: vi.fn(),
+    handleCheckDrives: vi.fn().mockResolvedValue(undefined),
+    driveCheckMap: new Map(),
+    toggleDrive: vi.fn(),
+    freeGroupInfo: parseFreeGroupEmail(value.groupEmail),
+    scanAdminId: '',
+    ...overrides.state,
+  };
+  return {
+    variant,
+    oauthAccounts: accounts,
+    teamDrives: drives,
+    value,
+    onChange: overrides.onChange ?? vi.fn(),
+    fieldErrors: {},
+    state,
+  };
+}
 
 const accounts = [
   makeAccount({
@@ -54,15 +108,19 @@ describe('SaAuthSections', () => {
   describe('AuthModeSelector', () => {
     it('renders pool_modal mode buttons and wizard accessible radiogroup', async () => {
       const user = userEvent.setup();
-      const onAuthModeChange = vi.fn();
+      const onChange = vi.fn();
 
       const { rerender } = render(
         <TooltipProvider>
-          <AuthModeSelector
-            variant="pool_modal"
-            authMode="org_group"
-            onAuthModeChange={onAuthModeChange}
-          />
+          <SaAuthProvider
+            value={makeSaAuthCtx({
+              variant: 'pool_modal',
+              value: { authMode: 'org_group' },
+              onChange,
+            })}
+          >
+            <AuthModeSelector />
+          </SaAuthProvider>
         </TooltipProvider>
       );
 
@@ -71,15 +129,19 @@ describe('SaAuthSections', () => {
         'text-ink-primary'
       );
       await user.click(screen.getByRole('button', { name: '模式 2 · 免费群组 (@googlegroups)' }));
-      expect(onAuthModeChange).toHaveBeenCalledWith('free_group');
+      expect(onChange).toHaveBeenCalledWith({ authMode: 'free_group' });
 
       rerender(
         <TooltipProvider>
-          <AuthModeSelector
-            variant="wizard"
-            authMode="free_group"
-            onAuthModeChange={onAuthModeChange}
-          />
+          <SaAuthProvider
+            value={makeSaAuthCtx({
+              variant: 'wizard',
+              value: { authMode: 'free_group' },
+              onChange,
+            })}
+          >
+            <AuthModeSelector />
+          </SaAuthProvider>
         </TooltipProvider>
       );
 
@@ -87,7 +149,7 @@ describe('SaAuthSections', () => {
       expect(screen.getByRole('radio', { name: '免费 Google 群组' })).toBeChecked();
 
       await user.click(screen.getByRole('radio', { name: '仅建号不授权' }));
-      expect(onAuthModeChange).toHaveBeenLastCalledWith('generate_only');
+      expect(onChange).toHaveBeenLastCalledWith({ authMode: 'generate_only' });
     });
   });
 
@@ -117,91 +179,102 @@ describe('SaAuthSections', () => {
   describe('OrgGroupAuthSection', () => {
     it('supports pool_modal group loading/chips and wizard group name + Switch', async () => {
       const user = userEvent.setup();
-      const onOrgGroupAccountIdChange = vi.fn();
-      const onGroupEmailChange = vi.fn();
-      const onGroupNameChange = vi.fn();
-      const onCreateGroupIfMissingChange = vi.fn();
+      const onChange = vi.fn();
       const onClearOrgGroups = vi.fn();
       const onLoadOrgGroups = vi.fn().mockResolvedValue(undefined);
 
       const { rerender } = render(
         <TooltipProvider>
-          <OrgGroupAuthSection
-            variant="pool_modal"
-            oauthAccounts={accounts}
-            orgGroupAccountId=""
-            onOrgGroupAccountIdChange={onOrgGroupAccountIdChange}
-            groupEmail=""
-            onGroupEmailChange={onGroupEmailChange}
-            trimmedGroupEmail=""
-            groupName="SA Pool"
-            createGroupIfMissing={true}
-            orgGroups={[{ email: 'sa-a@example.com', name: 'SA A', direct_members_count: 8 }]}
-            loadingOrgGroups={false}
-            onClearOrgGroups={onClearOrgGroups}
-            onLoadOrgGroups={onLoadOrgGroups}
-          />
+          <SaAuthProvider
+            value={makeSaAuthCtx({
+              variant: 'pool_modal',
+              value: {
+                orgGroupAccountId: '',
+                groupEmail: '',
+                groupName: 'SA Pool',
+                createGroupIfMissing: true,
+              },
+              onChange,
+              state: {
+                orgGroups: [{ email: 'sa-a@example.com', name: 'SA A', direct_members_count: 8 }],
+                loadingOrgGroups: false,
+                clearOrgGroups: onClearOrgGroups,
+                handleLoadOrgGroups: onLoadOrgGroups,
+              },
+            })}
+          >
+            <OrgGroupAuthSection />
+          </SaAuthProvider>
         </TooltipProvider>
       );
 
       expect(screen.getByRole('button', { name: '读取已有群组' })).toBeDisabled();
 
       await user.selectOptions(screen.getByRole('combobox'), 'acc-org');
-      expect(onOrgGroupAccountIdChange).toHaveBeenCalledWith('acc-org');
+      expect(onChange).toHaveBeenCalledWith({ orgGroupAccountId: 'acc-org' });
       expect(onClearOrgGroups).toHaveBeenCalledTimes(1);
 
       await user.click(screen.getByRole('button', { name: 'sa-a@example.com (8人)' }));
-      expect(onGroupEmailChange).toHaveBeenCalledWith('sa-a@example.com');
+      expect(onChange).toHaveBeenCalledWith({ groupEmail: 'sa-a@example.com' });
 
       rerender(
         <TooltipProvider>
-          <OrgGroupAuthSection
-            variant="wizard"
-            oauthAccounts={accounts}
-            orgGroupAccountId="acc-org"
-            onOrgGroupAccountIdChange={onOrgGroupAccountIdChange}
-            groupEmail="sa@example.com"
-            onGroupEmailChange={onGroupEmailChange}
-            trimmedGroupEmail="sa@example.com"
-            groupName="SA Pool"
-            onGroupNameChange={onGroupNameChange}
-            createGroupIfMissing={true}
-            onCreateGroupIfMissingChange={onCreateGroupIfMissingChange}
-            orgGroups={[]}
-            loadingOrgGroups={false}
-            onClearOrgGroups={onClearOrgGroups}
-            onLoadOrgGroups={onLoadOrgGroups}
-          />
+          <SaAuthProvider
+            value={makeSaAuthCtx({
+              variant: 'wizard',
+              value: {
+                orgGroupAccountId: 'acc-org',
+                groupEmail: 'sa@example.com',
+                groupName: 'SA Pool',
+                createGroupIfMissing: true,
+              },
+              onChange,
+              state: {
+                orgGroups: [],
+                loadingOrgGroups: false,
+                clearOrgGroups: onClearOrgGroups,
+                handleLoadOrgGroups: onLoadOrgGroups,
+              },
+            })}
+          >
+            <OrgGroupAuthSection />
+          </SaAuthProvider>
         </TooltipProvider>
       );
 
       await user.type(screen.getByPlaceholderText('群组显示名（新建时使用）'), '2');
-      expect(onGroupNameChange).toHaveBeenCalledWith('SA Pool2');
+      expect(onChange).toHaveBeenCalledWith({ groupName: 'SA Pool2' });
 
       const switchBtn = screen.getByRole('switch');
       await user.click(switchBtn);
-      expect(onCreateGroupIfMissingChange).toHaveBeenCalledWith(false);
+      expect(onChange).toHaveBeenCalledWith({ createGroupIfMissing: false });
     });
   });
 
   describe('FreeGroupAuthSection', () => {
     it('renders pool_modal simple input and wizard scan button, external link, and candidate chips', async () => {
       const user = userEvent.setup();
-      const onGroupEmailChange = vi.fn();
+      const onChange = vi.fn();
       const onScanFreeGroups = vi.fn().mockResolvedValue(undefined);
 
       const { rerender } = render(
         <TooltipProvider>
-          <FreeGroupAuthSection
-            variant="pool_modal"
-            groupEmail=""
-            onGroupEmailChange={onGroupEmailChange}
-            freeGroupInfo={parseFreeGroupEmail('')}
-            freeGroups={[]}
-            loadingFreeGroups={false}
-            scanAdminId=""
-            onScanFreeGroups={onScanFreeGroups}
-          />
+          <SaAuthProvider
+            value={makeSaAuthCtx({
+              variant: 'pool_modal',
+              value: { groupEmail: '' },
+              onChange,
+              state: {
+                freeGroupInfo: parseFreeGroupEmail(''),
+                freeGroups: [],
+                loadingFreeGroups: false,
+                scanAdminId: '',
+                handleLoadFreeGroups: onScanFreeGroups,
+              },
+            })}
+          >
+            <FreeGroupAuthSection />
+          </SaAuthProvider>
         </TooltipProvider>
       );
 
@@ -209,23 +282,29 @@ describe('SaAuthSections', () => {
 
       rerender(
         <TooltipProvider>
-          <FreeGroupAuthSection
-            variant="wizard"
-            groupEmail="pool@googlegroups.com"
-            onGroupEmailChange={onGroupEmailChange}
-            freeGroupInfo={parseFreeGroupEmail('pool@googlegroups.com')}
-            freeGroups={[
-              {
-                email: 'pool@googlegroups.com',
-                drive_names: ['Movies HD'],
-                source: 'drive_scan',
-                manage_url: 'https://groups.google.com/g/pool/members',
+          <SaAuthProvider
+            value={makeSaAuthCtx({
+              variant: 'wizard',
+              value: { groupEmail: 'pool@googlegroups.com' },
+              onChange,
+              state: {
+                freeGroupInfo: parseFreeGroupEmail('pool@googlegroups.com'),
+                freeGroups: [
+                  {
+                    email: 'pool@googlegroups.com',
+                    drive_names: ['Movies HD'],
+                    source: 'drive_scan',
+                    manage_url: 'https://groups.google.com/g/pool/members',
+                  },
+                ],
+                loadingFreeGroups: false,
+                scanAdminId: 'acc-drive',
+                handleLoadFreeGroups: onScanFreeGroups,
               },
-            ]}
-            loadingFreeGroups={false}
-            scanAdminId="acc-drive"
-            onScanFreeGroups={onScanFreeGroups}
-          />
+            })}
+          >
+            <FreeGroupAuthSection />
+          </SaAuthProvider>
         </TooltipProvider>
       );
 
@@ -240,29 +319,34 @@ describe('SaAuthSections', () => {
   describe('DriveAuthorizationSection & accessibility', () => {
     it('conditionally reveals role & target drives in pool_modal and wizard variants and passes axe-core', async () => {
       const user = userEvent.setup();
-      const onDriveRoleChange = vi.fn();
+      const onChange = vi.fn();
       const onToggleDrive = vi.fn();
       const onCheckDrives = vi.fn().mockResolvedValue(undefined);
       const onClearDriveChecks = vi.fn();
 
       const { rerender } = render(
         <TooltipProvider>
-          <DriveAuthorizationSection
-            variant="pool_modal"
-            authMode="free_group"
-            oauthAccounts={accounts}
-            teamDrives={drives}
-            driveAdminAccountId=""
-            onDriveAdminAccountIdChange={vi.fn()}
-            driveRole="reader"
-            onDriveRoleChange={onDriveRoleChange}
-            selectedDriveIds={['drv-1']}
-            onToggleDrive={onToggleDrive}
-            driveCheckMap={new Map()}
-            checkingDrives={false}
-            onCheckDrives={onCheckDrives}
-            onClearDriveChecks={onClearDriveChecks}
-          />
+          <SaAuthProvider
+            value={makeSaAuthCtx({
+              variant: 'pool_modal',
+              value: {
+                authMode: 'free_group',
+                driveAdminAccountId: '',
+                driveRole: 'reader',
+                selectedDriveIds: ['drv-1'],
+              },
+              onChange,
+              state: {
+                toggleDrive: onToggleDrive,
+                driveCheckMap: new Map(),
+                checkingDrives: false,
+                handleCheckDrives: onCheckDrives,
+                clearDriveChecks: onClearDriveChecks,
+              },
+            })}
+          >
+            <DriveAuthorizationSection />
+          </SaAuthProvider>
         </TooltipProvider>
       );
 
@@ -277,22 +361,27 @@ describe('SaAuthSections', () => {
         <TooltipProvider>
           <main>
             <h1>共享盘授权</h1>
-            <DriveAuthorizationSection
-              variant="wizard"
-              authMode="direct_sa"
-              oauthAccounts={accounts}
-              teamDrives={drives}
-              driveAdminAccountId="acc-drive"
-              onDriveAdminAccountIdChange={vi.fn()}
-              driveRole="reader"
-              onDriveRoleChange={onDriveRoleChange}
-              selectedDriveIds={['drv-1']}
-              onToggleDrive={onToggleDrive}
-              driveCheckMap={checkMap}
-              checkingDrives={false}
-              onCheckDrives={onCheckDrives}
-              onClearDriveChecks={onClearDriveChecks}
-            />
+            <SaAuthProvider
+              value={makeSaAuthCtx({
+                variant: 'wizard',
+                value: {
+                  authMode: 'direct_sa',
+                  driveAdminAccountId: 'acc-drive',
+                  driveRole: 'reader',
+                  selectedDriveIds: ['drv-1'],
+                },
+                onChange,
+                state: {
+                  toggleDrive: onToggleDrive,
+                  driveCheckMap: checkMap,
+                  checkingDrives: false,
+                  handleCheckDrives: onCheckDrives,
+                  clearDriveChecks: onClearDriveChecks,
+                },
+              })}
+            >
+              <DriveAuthorizationSection />
+            </SaAuthProvider>
           </main>
         </TooltipProvider>
       );
@@ -301,7 +390,7 @@ describe('SaAuthSections', () => {
       await user.click(
         screen.getByRole('button', { name: '内容管理员 (Content Manager · 可去重/回传)' })
       );
-      expect(onDriveRoleChange).toHaveBeenCalledWith('fileOrganizer');
+      expect(onChange).toHaveBeenCalledWith({ driveRole: 'fileOrganizer' });
 
       await user.click(screen.getByLabelText(/TV Series/));
       expect(onToggleDrive).toHaveBeenCalledWith('drv-2');
@@ -313,26 +402,42 @@ describe('SaAuthSections', () => {
 
       rerender(
         <TooltipProvider>
-          <DriveAuthorizationSection
-            variant="wizard"
-            authMode="org_group"
-            oauthAccounts={accounts}
-            teamDrives={drives}
-            driveAdminAccountId=""
-            onDriveAdminAccountIdChange={vi.fn()}
-            driveRole="reader"
-            onDriveRoleChange={onDriveRoleChange}
-            selectedDriveIds={[]}
-            onToggleDrive={onToggleDrive}
-            driveCheckMap={new Map()}
-            checkingDrives={false}
-            onCheckDrives={onCheckDrives}
-            onClearDriveChecks={onClearDriveChecks}
-          />
+          <SaAuthProvider
+            value={makeSaAuthCtx({
+              variant: 'wizard',
+              value: {
+                authMode: 'org_group',
+                driveAdminAccountId: '',
+                driveRole: 'reader',
+                selectedDriveIds: [],
+              },
+              onChange,
+              state: {
+                toggleDrive: onToggleDrive,
+                driveCheckMap: new Map(),
+                checkingDrives: false,
+                handleCheckDrives: onCheckDrives,
+                clearDriveChecks: onClearDriveChecks,
+              },
+            })}
+          >
+            <DriveAuthorizationSection />
+          </SaAuthProvider>
         </TooltipProvider>
       );
 
       expect(screen.getByText(/未选共享盘管理员时跳过自动授权/)).toBeInTheDocument();
     });
+  });
+
+  it('throws when useSaAuthContext is called outside SaAuthProvider', () => {
+    const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      expect(() => renderHook(() => useSaAuthContext())).toThrow(
+        'useSaAuthContext must be used within SaAuthProvider'
+      );
+    } finally {
+      errSpy.mockRestore();
+    }
   });
 });
