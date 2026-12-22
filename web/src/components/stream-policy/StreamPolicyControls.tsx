@@ -1,5 +1,10 @@
-import { ChevronDown, ChevronRight } from 'lucide-react';
-import { DisclosureButton, ToggleButton, ToggleButtonGroup, inputCls } from '../UiPrimitives';
+import {
+  DisclosureButton,
+  DisclosureChevron,
+  ToggleButton,
+  ToggleButtonGroup,
+  inputCls,
+} from '../UiPrimitives';
 import { clampCustomStreamCap, parsePositiveStreamInput } from './streamPolicyHelpers';
 
 const segmentWrapCls =
@@ -20,6 +25,7 @@ interface StreamModeHeaderProps {
   onSelectManual: () => void;
   showCapToggle?: boolean;
   capOpen: boolean;
+  capControlsId?: string;
   onToggleCap: () => void;
 }
 
@@ -31,6 +37,7 @@ export function StreamModeHeader({
   onSelectManual,
   showCapToggle = true,
   capOpen,
+  capControlsId,
   onToggleCap,
 }: StreamModeHeaderProps) {
   return (
@@ -54,15 +61,12 @@ export function StreamModeHeader({
       {showCapToggle && (
         <DisclosureButton
           expanded={capOpen}
+          controlsId={capControlsId}
           onClick={onToggleCap}
           className="inline-flex items-center gap-0.5 rounded text-xs text-ink-muted hover:text-slate-800 dark:hover:text-zinc-200 transition-colors"
         >
           <span>高级上限</span>
-          {capOpen ? (
-            <ChevronDown className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-          ) : (
-            <ChevronRight className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-          )}
+          <DisclosureChevron expanded={capOpen} sizeCls="h-3.5 w-3.5" />
         </DisclosureButton>
       )}
     </div>

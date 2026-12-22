@@ -397,7 +397,7 @@ fn resolve_nonexistent_path_from_ancestor_inner(
     let mut suffix: Vec<OsString> = Vec::new();
     let mut cur = path;
     loop {
-        if std::fs::symlink_metadata(cur).is_ok() {
+        if std::fs::symlink_metadata(crate::path_utils::to_windows_io_path(cur)).is_ok() {
             break;
         }
         let Some(fname) = cur.file_name() else {
@@ -537,7 +537,7 @@ pub fn strip_trailing_separators(p: &Path) -> PathBuf {
 /// so POSIX `lstat()` does not follow a trailing `/` on symlinked directories.
 pub fn is_direct_symlink(p: &Path) -> bool {
     let stripped = strip_trailing_separators(p);
-    std::fs::symlink_metadata(&stripped)
+    std::fs::symlink_metadata(crate::path_utils::to_windows_io_path(&stripped))
         .map(|m| m.file_type().is_symlink())
         .unwrap_or(false)
 }
@@ -599,10 +599,10 @@ fn validate_local_root_inner(
     };
 
     let stripped = strip_trailing_separators(path);
-    if std::fs::symlink_metadata(&stripped).is_ok() {
+    if std::fs::symlink_metadata(crate::path_utils::to_windows_io_path(&stripped)).is_ok() {
         let canon = canonicalize_clean(&stripped)
             .map_err(|_| anyhow!("{}无法解析目录 '{}'", ACCESS_DENIED_PREFIX, trimmed))?;
-        if !canon.is_dir() {
+        if !crate::path_utils::to_windows_io_path(&canon).is_dir() {
             bail!("目录 '{}' 不是文件夹", trimmed);
         }
         if is_protected_system_path(&canon) {
@@ -799,7 +799,7 @@ pub fn validate_mount_sign_file_with_policy(
     };
 
     let stripped = strip_trailing_separators(path);
-    if std::fs::symlink_metadata(&stripped).is_ok() {
+    if std::fs::symlink_metadata(crate::path_utils::to_windows_io_path(&stripped)).is_ok() {
         let canon = canonicalize_clean(&stripped).map_err(|_| {
             anyhow!(
                 "{}符号链接 '{}' 指向无效或越界目标",
@@ -946,7 +946,7 @@ pub async fn init_local_root(coord: &SyncCoordinator, raw_path: &str) -> Result<
             trimmed
         );
     }
-    tokio::fs::create_dir_all(&resolved).await?;
+    crate::path_utils::create_dir_all_inheriting_perms_async(&resolved).await?;
     Ok(path_to_display_slash(&resolved))
 }
 
@@ -1043,7 +1043,7 @@ pub(super) fn resolve_allowed_existing_path_with_roots_for_data_dir(
     let canon = match canonicalize_clean(&stripped) {
         Ok(c) => c,
         Err(_) => {
-            if std::fs::symlink_metadata(&stripped).is_ok() {
+            if std::fs::symlink_metadata(crate::path_utils::to_windows_io_path(&stripped)).is_ok() {
                 bail!(
                     "{}符号链接 '{}' 指向无效或越界目标",
                     ACCESS_DENIED_PREFIX,
@@ -1155,7 +1155,7 @@ pub(super) fn resolve_allowed_existing_mutation_path_with_roots(
         bail!("{}路径不能为空或包含非法字符", ACCESS_DENIED_PREFIX);
     }
     let stripped = strip_trailing_separators(Path::new(trimmed));
-    if let Ok(meta) = std::fs::symlink_metadata(&stripped) {
+    if let Ok(meta) = std::fs::symlink_metadata(crate::path_utils::to_windows_io_path(&stripped)) {
         if meta.file_type().is_symlink() {
             let target_path =
                 resolve_allowed_existing_path_with_roots(coord, trimmed, allowed_roots)?;
@@ -1239,7 +1239,7 @@ pub(super) fn resolve_allowed_target_path_with_roots_for_data_dir(
         bail!("{}路径不能为空或包含非法字符", ACCESS_DENIED_PREFIX);
     }
     let stripped = strip_trailing_separators(Path::new(trimmed));
-    if std::fs::symlink_metadata(&stripped).is_ok() {
+    if std::fs::symlink_metadata(crate::path_utils::to_windows_io_path(&stripped)).is_ok() {
         let canon = canonicalize_clean(&stripped).map_err(|_| {
             anyhow!(
                 "{}符号链接 '{}' 指向无效或越界目标",
@@ -1268,7 +1268,7 @@ pub(super) fn resolve_allowed_target_path_with_roots_for_data_dir(
             trimmed
         );
     }
-    if !canon_ancestor.is_dir() {
+    if !crate::path_utils::to_windows_io_path(&canon_ancestor).is_dir() {
         bail!(
             "父路径 '{}' 不是目录",
             path_to_display_slash(&canon_ancestor)
@@ -1310,7 +1310,7 @@ pub(super) fn check_symlink_confined_for_data_dir(
     p: &Path,
     allowed_roots: &[PathBuf],
 ) -> Result<bool> {
-    let meta = std::fs::symlink_metadata(p)?;
+    let meta = std::fs::symlink_metadata(crate::path_utils::to_windows_io_path(p))?;
     if meta.file_type().is_symlink() {
         let canon = canonicalize_clean(p).map_err(|_| {
             anyhow!(

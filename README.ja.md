@@ -119,7 +119,7 @@ flowchart LR
 
 | チャンネル | タグ | 説明 |
 | :--- | :--- | :--- |
-| **安定版 (Stable)** | `:latest`, `:0.2.0`, `:0.2` | `main` ブランチの正式リリースタグ（本番推奨） |
+| **安定版 (Stable)** | `:latest`, `:0.3.3`, `:0.3` | `main` ブランチの正式リリースタグ（本番推奨） |
 | **テスト版 (Testing)** | `:dev`, `:dev-<sha>` | `dev` ブランチの CI 通過後に自動公開される最新プレビュー |
 
 ```yaml
@@ -164,12 +164,13 @@ docker run -d \
 
 起動後、ブラウザで `http://<サーバーIP>:8686` にアクセスしてください。環境変数の詳細は [USAGE.md](USAGE.md) を参照してください。
 
-### 方法 2: ビルド済み単一バイナリ（Linux / Windows）
+### 方法 2: ビルド済み単一バイナリ（Linux / Windows / macOS）
 
-[GitHub Releases](https://github.com/RingoPipe/strmflow/releases) からアーカイブと `SHA256SUMS.txt` をダウンロードしてそのまま実行できます（フロントエンドと SQLite を内蔵）。
+[GitHub Releases](https://github.com/RingoPipe/strmflow/releases) から対象プラットフォームのアーカイブ（`linux-amd64`, `linux-arm64`, `windows-amd64`, `macos-arm64`, `macos-amd64`）と `SHA256SUMS.txt` をダウンロードしてそのまま実行できます（フロントエンドと SQLite を内蔵）。
 
 ```bash
-# Linux x86_64
+# Linux / macOS
+chmod +x ./strmflow
 ./strmflow --listen 0.0.0.0:8686 --data-dir ./data --log-level info
 ```
 

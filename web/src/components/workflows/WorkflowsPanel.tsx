@@ -1,4 +1,5 @@
 import { useCallback, useMemo, useState } from 'react';
+import { useInert } from '../../hooks/useInert';
 import { copyToClipboard } from '../../utils/clipboard';
 import { PageHeader, Skeleton, SkeletonListRows } from '../UiPrimitives';
 import { WorkflowCanvas } from '../WorkflowCanvas';
@@ -128,6 +129,8 @@ export function WorkflowsPanel({
   const [rightMode, setRightMode] = useState<WorkflowRightMode>('inspector');
   const [leftCollapsed, setLeftCollapsed] = useState(false);
   const [rightCollapsed, setRightCollapsed] = useState(false);
+  const leftSidebarRef = useInert(leftCollapsed);
+  const rightSidebarRef = useInert(rightCollapsed);
 
   const handleResetSelection = useCallback(() => {
     setSelectedNodeId(null);
@@ -223,8 +226,18 @@ export function WorkflowsPanel({
         title="工作流编排"
         description="以事件、定时与 Webhook 驱动的可视化同步与联动流水线"
       />
-      <div className="flex-1 min-h-0 flex flex-col lg:flex-row gap-4">
-        {!leftCollapsed && (
+      <div className="flex-1 min-h-0 flex flex-col lg:flex-row">
+        <div
+          ref={leftSidebarRef}
+          data-testid="workflow-left-sidebar"
+          data-state={leftCollapsed ? 'closed' : 'open'}
+          aria-hidden={leftCollapsed || undefined}
+          className={`shrink-0 overflow-hidden flex flex-col transition-[width,opacity,margin] duration-[220ms] ease-[var(--ease-out-expo)] ${
+            leftCollapsed
+              ? 'h-0 mb-0 lg:h-auto lg:mr-0 lg:w-0 opacity-0 pointer-events-none'
+              : 'w-full mb-4 lg:mb-0 lg:mr-4 lg:w-64 opacity-100'
+          }`}
+        >
           <WorkflowListSidebar
             workflows={workflows}
             activeId={activeId}
@@ -236,7 +249,7 @@ export function WorkflowsPanel({
             onSelectWorkflow={selectWorkflow}
             onCreateWorkflow={createNewWorkflow}
           />
-        )}
+        </div>
 
         {!draft ? (
           loadingWorkflows ? (
@@ -297,7 +310,17 @@ export function WorkflowsPanel({
                 />
               </div>
 
-              {!rightCollapsed && (
+              <div
+                ref={rightSidebarRef}
+                data-testid="workflow-right-sidebar"
+                data-state={rightCollapsed ? 'closed' : 'open'}
+                aria-hidden={rightCollapsed || undefined}
+                className={`flex flex-col xl:shrink-0 xl:min-h-0 xl:overflow-hidden transition-[width,opacity] duration-[220ms] ease-[var(--ease-out-expo)] ${
+                  rightCollapsed
+                    ? 'h-0 overflow-hidden xl:h-auto xl:w-0 opacity-0 pointer-events-none'
+                    : 'w-full xl:w-80 opacity-100'
+                }`}
+              >
                 <WorkflowInspector
                   draft={draft}
                   selectedNode={selectedNode}
@@ -336,7 +359,7 @@ export function WorkflowsPanel({
                   onDeleteNode={deleteNodeById}
                   onDeleteEdge={deleteEdgeById}
                 />
-              )}
+              </div>
             </div>
           </div>
         )}

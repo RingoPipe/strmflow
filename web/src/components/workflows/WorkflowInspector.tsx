@@ -75,7 +75,7 @@ export function WorkflowInspector({
   const tabsPrefix = useId();
 
   return (
-    <div className="w-full xl:w-80 xl:shrink-0 xl:min-h-0 border-t xl:border-t-0 xl:border-l border-border-subtle bg-surface-sidebar flex flex-col xl:overflow-hidden">
+    <div className="w-full xl:w-80 flex-1 xl:shrink-0 xl:min-h-0 border-t xl:border-t-0 xl:border-l border-border-subtle bg-surface-sidebar flex flex-col xl:overflow-hidden">
       <InspectorHeader
         rightMode={rightMode}
         runCount={runs.length}

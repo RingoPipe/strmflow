@@ -1,6 +1,7 @@
 use super::super::{GoogleDriveHub, PoolErrorKind};
 use super::{is_retryable_transfer_status, TRANSFER_MAX_RETRIES};
 use crate::models::GoogleAccount;
+use crate::path_utils::{compact_temp_token, to_windows_io_path};
 use anyhow::{anyhow, bail, Result};
 use futures::StreamExt;
 use std::io::SeekFrom;
@@ -59,13 +60,18 @@ async fn reset_part_writer(writer: &mut BufWriter<tokio::fs::File>) -> Result<()
     Ok(())
 }
 
+fn compact_download_part_name() -> String {
+    format!(".sfd_{}.part", compact_temp_token())
+}
+
 fn remove_part_file_with_retry(path: &Path) {
+    let io_path = to_windows_io_path(path);
     // On Windows, if a task is aborted while `tokio::fs::File::write_all` is
     // still finishing on the blocking pool, an immediate unlink can hit
     // ERROR_SHARING_VIOLATION. Retry briefly off the Tokio worker thread until
     // the file handle is released.
     for attempt in 0..10u32 {
-        match std::fs::remove_file(path) {
+        match std::fs::remove_file(io_path.as_ref()) {
             Ok(()) => return,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return,
             Err(_) if attempt < 9 => {
@@ -105,6 +111,16 @@ impl Drop for PartFileGuard {
 
 impl GoogleDriveHub {
     pub async fn download_file_bytes(&self, acc: &GoogleAccount, file_id: &str) -> Result<Vec<u8>> {
+        self.download_file_bytes_with_limit(acc, file_id, MAX_DOWNLOAD_FILE_BYTES)
+            .await
+    }
+
+    pub(in crate::gdrive) async fn download_file_bytes_with_limit(
+        &self,
+        acc: &GoogleAccount,
+        file_id: &str,
+        max_bytes: usize,
+    ) -> Result<Vec<u8>> {
         let client = self.get_client();
         let file_url = self.drive_v3_url(&format!("/files/{}", file_id));
         let mut refreshed_auth = false;
@@ -199,25 +215,25 @@ impl GoogleDriveHub {
             }
 
             if let Some(len) = resp.content_length() {
-                if len > MAX_DOWNLOAD_FILE_BYTES as u64 {
+                if len > max_bytes as u64 {
                     crate::metrics::record_gdrive_download_size_limit_rejection("content_length");
                     tracing::warn!(
                         file_id = %file_id,
                         content_length = len,
-                        max_bytes = MAX_DOWNLOAD_FILE_BYTES,
+                        max_bytes,
                         stage = "content_length",
                         "Rejected in-memory Google Drive download exceeding size ceiling"
                     );
                     bail!(
                         "文件体积 ({} 字节) 超过内存下载安全上限 ({} MiB)，请改用流式落盘下载",
                         len,
-                        MAX_DOWNLOAD_FILE_BYTES / (1024 * 1024)
+                        max_bytes / (1024 * 1024)
                     );
                 }
             }
             let mut buf = Vec::with_capacity(
                 resp.content_length()
-                    .map(|n| (n as usize).min(MAX_DOWNLOAD_FILE_BYTES))
+                    .map(|n| (n as usize).min(max_bytes))
                     .unwrap_or(0),
             );
             let mut stream = resp.bytes_stream();
@@ -226,18 +242,18 @@ impl GoogleDriveHub {
                 match chunk {
                     Ok(bytes) => {
                         let received_bytes = buf.len().saturating_add(bytes.len());
-                        if received_bytes > MAX_DOWNLOAD_FILE_BYTES {
+                        if received_bytes > max_bytes {
                             crate::metrics::record_gdrive_download_size_limit_rejection("stream");
                             tracing::warn!(
                                 file_id = %file_id,
                                 received_bytes,
-                                max_bytes = MAX_DOWNLOAD_FILE_BYTES,
+                                max_bytes,
                                 stage = "stream",
                                 "Aborted in-memory Google Drive download exceeding size ceiling during stream"
                             );
                             bail!(
                                 "文件下载体积超过内存安全上限 ({} MiB)，已中断以防止内存溢出",
-                                MAX_DOWNLOAD_FILE_BYTES / (1024 * 1024)
+                                max_bytes / (1024 * 1024)
                             );
                         }
                         buf.extend_from_slice(&bytes);
@@ -478,23 +494,16 @@ impl GoogleDriveHub {
             .parent()
             .filter(|p| !p.as_os_str().is_empty())
             .unwrap_or_else(|| Path::new("."));
-        tokio::fs::create_dir_all(parent).await?;
+        crate::path_utils::create_dir_all_inheriting_perms_async(parent).await?;
 
-        let base_name = target
-            .file_name()
-            .map(|n| n.to_string_lossy().to_string())
-            .filter(|s| !s.is_empty())
-            .unwrap_or_else(|| "download".to_string());
-        let part_path = parent.join(format!(
-            ".{}.{}.part",
-            base_name,
-            uuid::Uuid::new_v4().simple()
-        ));
+        let part_path = parent.join(compact_download_part_name());
+        let io_part_path = to_windows_io_path(&part_path).into_owned();
+        let io_target = to_windows_io_path(target).into_owned();
         let mut guard = PartFileGuard::new(part_path.clone());
 
         let max_stream_attempts = policy.max_stream_attempts.max(1);
         let write_result: Result<u64> = async {
-            let file = tokio::fs::File::create(&part_path).await?;
+            let file = tokio::fs::File::create(&io_part_path).await?;
             let mut writer = BufWriter::with_capacity(STREAM_FILE_WRITE_BUF_BYTES, file);
             let mut total_bytes: u64 = 0;
             let mut current_resp = initial_resp;
@@ -583,8 +592,10 @@ impl GoogleDriveHub {
                 }
 
                 writer.flush().await?;
-                drop(writer);
-                tokio::fs::rename(&part_path, target).await?;
+                let std_file = writer.into_inner().into_std().await;
+                crate::path_utils::sync_file_perms_from_parent(&std_file, parent);
+                drop(std_file);
+                tokio::fs::rename(&io_part_path, &io_target).await?;
                 return Ok(total_bytes);
             }
 
@@ -598,10 +609,23 @@ impl GoogleDriveHub {
                 Ok(total_bytes)
             }
             Err(e) => {
-                let _ = tokio::fs::remove_file(&part_path).await;
+                let _ = tokio::fs::remove_file(&io_part_path).await;
                 guard.disarm();
                 Err(e)
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_compact_download_part_name_is_bounded_and_ends_with_part() {
+        let name = compact_download_part_name();
+        assert!(name.starts_with(".sfd_"));
+        assert!(name.ends_with(".part"));
+        assert_eq!(name.len(), 20, "compact .part filename must be 20 chars");
     }
 }

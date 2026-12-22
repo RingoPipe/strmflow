@@ -8,6 +8,7 @@ use super::super::security::{
 };
 use super::super::types::{FmBatchRenameItemInput, FmBatchRenamePreviewRow, FmOpResult};
 use crate::engine::SyncCoordinator;
+use crate::path_utils::{compact_temp_token, to_windows_io_path};
 use anyhow::{anyhow, bail, Result};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
@@ -18,6 +19,10 @@ const RENAME_JOURNAL_DIR_NAME: &str = "rename_journals";
 const RENAME_JOURNAL_FILE_PREFIX: &str = "batch_";
 const RENAME_JOURNAL_FILE_SUFFIX: &str = ".json";
 const LOCAL_RENAME_TMP_PREFIX: &str = ".__sf_tmp_";
+
+fn compact_local_rename_tmp_name() -> String {
+    format!("{}{}", LOCAL_RENAME_TMP_PREFIX, compact_temp_token())
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct LocalRenameJournalEntry {
@@ -66,7 +71,7 @@ fn write_local_rename_journal(data_dir: &Path, items: &[StagedLocalRename]) -> R
 }
 
 fn remove_local_rename_journal(journal_path: &Path) {
-    match std::fs::remove_file(journal_path) {
+    match std::fs::remove_file(to_windows_io_path(journal_path)) {
         Ok(()) => {}
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
         Err(err) => {
@@ -130,7 +135,7 @@ fn validate_journal_entry_for_recovery(
 pub fn recover_local_batch_rename_journals(data_dir: &Path) -> RenameJournalRecoveryReport {
     let mut report = RenameJournalRecoveryReport::default();
     let journal_dir = data_dir.join(RENAME_JOURNAL_DIR_NAME);
-    let rd = match std::fs::read_dir(&journal_dir) {
+    let rd = match std::fs::read_dir(to_windows_io_path(&journal_dir)) {
         Ok(rd) => rd,
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => return report,
         Err(err) => {
@@ -156,7 +161,7 @@ pub fn recover_local_batch_rename_journals(data_dir: &Path) -> RenameJournalReco
             continue;
         }
         let journal_path = entry.path();
-        let raw = match std::fs::read(&journal_path) {
+        let raw = match std::fs::read(to_windows_io_path(&journal_path)) {
             Ok(bytes) => bytes,
             Err(err) => {
                 tracing::warn!(
@@ -195,7 +200,7 @@ pub fn recover_local_batch_rename_journals(data_dir: &Path) -> RenameJournalReco
                 all_resolved = false;
                 continue;
             }
-            match std::fs::symlink_metadata(&item.tmp) {
+            match std::fs::symlink_metadata(to_windows_io_path(&item.tmp)) {
                 Ok(_) => {}
                 Err(err) if err.kind() == std::io::ErrorKind::NotFound => continue,
                 Err(err) => {
@@ -209,7 +214,7 @@ pub fn recover_local_batch_rename_journals(data_dir: &Path) -> RenameJournalReco
                     continue;
                 }
             }
-            match std::fs::symlink_metadata(&item.src) {
+            match std::fs::symlink_metadata(to_windows_io_path(&item.src)) {
                 Ok(_) => {
                     tracing::warn!(
                         tmp = %item.tmp.display(),
@@ -233,7 +238,7 @@ pub fn recover_local_batch_rename_journals(data_dir: &Path) -> RenameJournalReco
                     continue;
                 }
             }
-            match std::fs::rename(&item.tmp, &item.src) {
+            match std::fs::rename(to_windows_io_path(&item.tmp), to_windows_io_path(&item.src)) {
                 Ok(()) => {
                     tracing::info!(
                         tmp = %item.tmp.display(),
@@ -317,10 +322,10 @@ pub(super) async fn rename_local_item(
             if dst == src {
                 return Ok(());
             }
-            if std::fs::symlink_metadata(&dst).is_ok() {
+            if std::fs::symlink_metadata(to_windows_io_path(&dst)).is_ok() {
                 bail!("目标名称 '{}' 已存在", new_name);
             }
-            std::fs::rename(&src, &dst)?;
+            std::fs::rename(to_windows_io_path(&src), to_windows_io_path(&dst))?;
             Ok(())
         },
     )
@@ -353,7 +358,7 @@ pub(super) async fn collect_local_siblings(
             for pid in parent_ids {
                 let p = resolve_allowed_existing_path_with_roots(&coord_c, &pid, &allowed_roots)?;
                 let mut set = HashSet::new();
-                if let Ok(rd) = std::fs::read_dir(&p) {
+                if let Ok(rd) = std::fs::read_dir(to_windows_io_path(&p)) {
                     for ent in rd.flatten() {
                         set.insert(ent.file_name().to_string_lossy().to_string());
                     }
@@ -377,6 +382,7 @@ fn validate_local_batch_items(
         let _ = resolve_allowed_existing_path_with_roots(coord, &row.id, allowed_roots)?;
     }
     let mut validated = Vec::new();
+    let mut used_tmp_names: HashSet<String> = HashSet::new();
     for row in all_items
         .iter()
         .filter(|r| r.changed && r.conflict.is_none())
@@ -394,12 +400,10 @@ fn validate_local_batch_items(
         let parent = src.parent().ok_or_else(|| anyhow!("无法获取父目录"))?;
         let clean_new = validate_single_name(&row.new_name)?;
         let final_dst = resolve_sibling_target_path(coord, parent, &clean_new, allowed_roots)?;
-        let tmp_name = format!(
-            "{}{}_{}",
-            LOCAL_RENAME_TMP_PREFIX,
-            uuid::Uuid::new_v4().simple(),
-            clean_new
-        );
+        let mut tmp_name = compact_local_rename_tmp_name();
+        while !used_tmp_names.insert(tmp_name.clone()) {
+            tmp_name = compact_local_rename_tmp_name();
+        }
         let tmp = resolve_sibling_target_path(coord, parent, &tmp_name, allowed_roots)?;
         validated.push(StagedLocalRename {
             src,
@@ -418,7 +422,7 @@ fn stage_local_temp_renames(
 ) -> Vec<StagedLocalRename> {
     let mut staged = Vec::new();
     for item in validated {
-        match std::fs::rename(&item.src, &item.tmp) {
+        match std::fs::rename(to_windows_io_path(&item.src), to_windows_io_path(&item.tmp)) {
             Ok(_) => staged.push(item),
             Err(e) => {
                 out.failed += 1;
@@ -432,12 +436,12 @@ fn stage_local_temp_renames(
 
 fn record_collision_with_rollback(item: &StagedLocalRename, out: &mut FmOpResult) -> bool {
     out.failed += 1;
-    if std::fs::symlink_metadata(&item.src).is_ok() {
+    if std::fs::symlink_metadata(to_windows_io_path(&item.src)).is_ok() {
         out.errors
             .push(format!("目标已存在，跳过 '{}'", item.new_name));
         return false;
     }
-    match std::fs::rename(&item.tmp, &item.src) {
+    match std::fs::rename(to_windows_io_path(&item.tmp), to_windows_io_path(&item.src)) {
         Ok(_) => {
             out.errors
                 .push(format!("目标已存在，已回滚 '{}'", item.old_name));
@@ -459,12 +463,12 @@ fn record_rename_error_with_rollback(
     out: &mut FmOpResult,
 ) -> bool {
     out.failed += 1;
-    if std::fs::symlink_metadata(&item.src).is_ok() {
+    if std::fs::symlink_metadata(to_windows_io_path(&item.src)).is_ok() {
         out.errors
             .push(format!("{} -> {}: {}", item.old_name, item.new_name, err));
         return false;
     }
-    match std::fs::rename(&item.tmp, &item.src) {
+    match std::fs::rename(to_windows_io_path(&item.tmp), to_windows_io_path(&item.src)) {
         Ok(_) => {
             out.errors.push(format!(
                 "{} -> {}: {}（已回滚至 '{}'）",
@@ -485,13 +489,16 @@ fn record_rename_error_with_rollback(
 fn commit_staged_local_renames(staged: &[StagedLocalRename], out: &mut FmOpResult) -> bool {
     let mut all_resolved = true;
     for item in staged {
-        if std::fs::symlink_metadata(&item.final_dst).is_ok() {
+        if std::fs::symlink_metadata(to_windows_io_path(&item.final_dst)).is_ok() {
             if !record_collision_with_rollback(item, out) {
                 all_resolved = false;
             }
             continue;
         }
-        match std::fs::rename(&item.tmp, &item.final_dst) {
+        match std::fs::rename(
+            to_windows_io_path(&item.tmp),
+            to_windows_io_path(&item.final_dst),
+        ) {
             Ok(_) => {
                 out.succeeded += 1;
                 out.messages
@@ -510,7 +517,7 @@ fn commit_staged_local_renames(staged: &[StagedLocalRename], out: &mut FmOpResul
 fn has_remaining_staged_tmp_entries(staged: &[StagedLocalRename]) -> bool {
     staged.iter().any(|item| {
         !matches!(
-            std::fs::symlink_metadata(&item.tmp),
+            std::fs::symlink_metadata(to_windows_io_path(&item.tmp)),
             Err(err) if err.kind() == std::io::ErrorKind::NotFound
         )
     })
@@ -724,5 +731,56 @@ mod tests {
         assert!(has_remaining_staged_tmp_entries(&staged));
         assert!(tmp_path.exists());
         assert_eq!(out.failed, 1);
+    }
+
+    #[test]
+    fn test_compact_local_rename_tmp_name_format() {
+        let name = compact_local_rename_tmp_name();
+        assert!(name.starts_with(LOCAL_RENAME_TMP_PREFIX));
+        assert_eq!(name.len(), 20, "staged temp name must be 20 chars");
+        let hex = &name[LOCAL_RENAME_TMP_PREFIX.len()..];
+        assert!(hex.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn test_windows_long_path_staged_local_rename_roundtrip() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut deep = tmp.path().to_path_buf();
+        for i in 0..6 {
+            deep.push(format!("rename_dir_{}_{}", i, "r".repeat(42)));
+        }
+        std::fs::create_dir_all(to_windows_io_path(&deep)).unwrap();
+
+        let src_path = deep.join("original_long_episode_name.mkv");
+        let tmp_path = deep.join(compact_local_rename_tmp_name());
+        let final_dst = deep.join("renamed_long_episode_name.mkv");
+        assert!(final_dst.to_string_lossy().encode_utf16().count() > 260);
+        std::fs::write(to_windows_io_path(&src_path), b"EPISODE").unwrap();
+
+        let mut out = FmOpResult {
+            succeeded: 0,
+            failed: 0,
+            messages: Vec::new(),
+            errors: Vec::new(),
+        };
+        let staged = stage_local_temp_renames(
+            vec![StagedLocalRename {
+                src: src_path.clone(),
+                tmp: tmp_path.clone(),
+                final_dst: final_dst.clone(),
+                old_name: "original_long_episode_name.mkv".into(),
+                new_name: "renamed_long_episode_name.mkv".into(),
+            }],
+            &mut out,
+        );
+        assert_eq!(staged.len(), 1);
+        assert!(commit_staged_local_renames(&staged, &mut out));
+        assert_eq!(out.succeeded, 1);
+        assert_eq!(out.failed, 0);
+        assert_eq!(
+            std::fs::read(to_windows_io_path(&final_dst)).unwrap(),
+            b"EPISODE"
+        );
     }
 }

@@ -423,7 +423,7 @@ pub async fn sync_selected_from_cloud(
             BlockingFsTier::Interactive,
             "创建同步输出目录",
             move || -> Result<()> {
-                std::fs::create_dir_all(&out_root_mkdir)?;
+                crate::path_utils::create_dir_all_inheriting_perms(&out_root_mkdir)?;
                 Ok(())
             },
         )

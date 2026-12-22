@@ -579,7 +579,10 @@ describe('WorkflowsPanel DAG interactions and trigger editors', () => {
       'relative'
     );
 
-    const inspectorRoot = editorBody?.lastElementChild;
+    const inspectorWrapper = editorBody?.lastElementChild;
+    expect(inspectorWrapper).toHaveAttribute('data-testid', 'workflow-right-sidebar');
+    expect(inspectorWrapper).toHaveAttribute('data-state', 'open');
+    const inspectorRoot = inspectorWrapper?.firstElementChild;
     expect(inspectorRoot).toHaveClass(
       'w-full',
       'xl:w-80',
@@ -592,6 +595,123 @@ describe('WorkflowsPanel DAG interactions and trigger editors', () => {
     const inspectorBody = inspectorRoot?.lastElementChild;
     expect(inspectorBody).toHaveClass('flex-1', 'xl:overflow-y-auto');
     expect(inspectorBody).not.toHaveClass('overflow-y-auto');
+  });
+
+  it('toggles left and right sidebar collapsed states with inert, aria-hidden, and width classes', async () => {
+    const user = userEvent.setup();
+    const wf = makeWorkflow({ id: 'wf-sidebar', name: 'Sidebar Flow' });
+    installFetchRouter({
+      'GET /api/workflows': () => [wf],
+      'GET /api/workflows/wf-sidebar/runs': () => [],
+    });
+
+    render(
+      <ConfirmProvider>
+        <WorkflowsPanel
+          config={makeConfig()}
+          drives={[makeDrive()]}
+          tasks={[makeTask()]}
+          onTriggerJobPoll={vi.fn()}
+          notify={vi.fn()}
+        />
+      </ConfirmProvider>
+    );
+
+    await screen.findByDisplayValue('Sidebar Flow');
+
+    const leftSidebar = screen.getByTestId('workflow-left-sidebar');
+    const rightSidebar = screen.getByTestId('workflow-right-sidebar');
+
+    expect(leftSidebar).toHaveAttribute('data-state', 'open');
+    expect(leftSidebar).not.toHaveAttribute('aria-hidden');
+    expect(leftSidebar).not.toHaveAttribute('inert');
+    expect(leftSidebar).toHaveClass('lg:w-64', 'opacity-100');
+
+    expect(rightSidebar).toHaveAttribute('data-state', 'open');
+    expect(rightSidebar).not.toHaveAttribute('aria-hidden');
+    expect(rightSidebar).not.toHaveAttribute('inert');
+    expect(rightSidebar).toHaveClass('xl:w-80', 'opacity-100');
+
+    await user.click(screen.getByRole('button', { name: '折叠工作流列表' }));
+    expect(leftSidebar).toHaveAttribute('data-state', 'closed');
+    expect(leftSidebar).toHaveAttribute('aria-hidden', 'true');
+    expect(leftSidebar).toHaveAttribute('inert');
+    expect(leftSidebar).toHaveClass('lg:w-0', 'opacity-0', 'pointer-events-none');
+
+    await user.click(screen.getByRole('button', { name: '折叠右侧配置栏' }));
+    expect(rightSidebar).toHaveAttribute('data-state', 'closed');
+    expect(rightSidebar).toHaveAttribute('aria-hidden', 'true');
+    expect(rightSidebar).toHaveAttribute('inert');
+    expect(rightSidebar).toHaveClass('xl:w-0', 'opacity-0', 'pointer-events-none');
+
+    await user.click(screen.getByRole('button', { name: '展开工作流列表' }));
+    expect(leftSidebar).toHaveAttribute('data-state', 'open');
+    expect(leftSidebar).not.toHaveAttribute('aria-hidden');
+    expect(leftSidebar).not.toHaveAttribute('inert');
+
+    await user.click(screen.getByRole('button', { name: '展开右侧配置栏' }));
+    expect(rightSidebar).toHaveAttribute('data-state', 'open');
+    expect(rightSidebar).not.toHaveAttribute('aria-hidden');
+    expect(rightSidebar).not.toHaveAttribute('inert');
+  });
+
+  it('re-applies inert to a collapsed right sidebar after draft unmounts and remounts', async () => {
+    const user = userEvent.setup();
+    const wf1 = makeWorkflow({ id: 'wf-1', name: 'First Flow' });
+    const wf2 = makeWorkflow({ id: 'wf-2', name: 'Second Flow' });
+    let currentWorkflows = [wf1];
+
+    installFetchRouter({
+      'GET /api/workflows': () => currentWorkflows,
+      'GET /api/workflows/wf-1/runs': () => [],
+      'GET /api/workflows/wf-2/runs': () => [],
+      'DELETE /api/workflows/wf-1': () => {
+        currentWorkflows = [];
+        return { ok: true };
+      },
+      'POST /api/workflows': () => {
+        currentWorkflows = [wf2];
+        return wf2;
+      },
+    });
+
+    render(
+      <ConfirmProvider>
+        <WorkflowsPanel
+          config={makeConfig()}
+          drives={[makeDrive()]}
+          tasks={[makeTask()]}
+          onTriggerJobPoll={vi.fn()}
+          notify={vi.fn()}
+        />
+      </ConfirmProvider>
+    );
+
+    await screen.findByDisplayValue('First Flow');
+
+    await user.click(screen.getByRole('button', { name: '折叠右侧配置栏' }));
+    const initialRight = screen.getByTestId('workflow-right-sidebar');
+    expect(initialRight).toHaveAttribute('data-state', 'closed');
+    expect(initialRight).toHaveAttribute('aria-hidden', 'true');
+    expect(initialRight).toHaveAttribute('inert');
+    expect(initialRight.inert).toBe(true);
+
+    await user.click(screen.getByRole('button', { name: '删除此工作流' }));
+    await user.click(await screen.findByRole('button', { name: '确认删除' }));
+
+    const createBlankBtn = await screen.findByRole('button', { name: /新建空白画布/ });
+    expect(screen.queryByTestId('workflow-right-sidebar')).not.toBeInTheDocument();
+
+    await user.click(createBlankBtn);
+    await screen.findByDisplayValue('Second Flow');
+
+    const remountedRight = screen.getByTestId('workflow-right-sidebar');
+    expect(remountedRight).not.toBe(initialRight);
+    expect(remountedRight).toHaveAttribute('data-state', 'closed');
+    expect(remountedRight).toHaveAttribute('aria-hidden', 'true');
+    expect(remountedRight).toHaveAttribute('inert');
+    expect(remountedRight.inert).toBe(true);
+    expect(remountedRight).toHaveClass('xl:w-0', 'opacity-0', 'pointer-events-none');
   });
 
   it('renders sidebar and workspace skeletons while listWorkflows is pending and shows empty state after empty resolution', async () => {

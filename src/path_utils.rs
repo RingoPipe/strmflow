@@ -45,10 +45,166 @@ pub fn strip_windows_verbatim_prefix(p: &Path) -> PathBuf {
     }
 }
 
+#[cfg(any(windows, test))]
+const WINDOWS_LONG_PATH_THRESHOLD_UTF16: usize = 240;
+
+#[cfg(any(windows, test))]
+fn is_windows_drive_absolute(s: &str) -> bool {
+    let b = s.as_bytes();
+    b.len() >= 3 && b[0].is_ascii_alphabetic() && b[1] == b':' && (b[2] == b'\\' || b[2] == b'/')
+}
+
+#[cfg(any(windows, test))]
+fn normalize_windows_rel_segments(rest: &str) -> Vec<&str> {
+    let mut parts: Vec<&str> = Vec::new();
+    for seg in rest.split(['\\', '/']) {
+        match seg {
+            "" | "." => {}
+            ".." => {
+                parts.pop();
+            }
+            other => parts.push(other),
+        }
+    }
+    parts
+}
+
+#[cfg(any(windows, test))]
+fn normalize_windows_drive_path(raw: &str) -> String {
+    let drive = &raw[..2];
+    let parts = normalize_windows_rel_segments(&raw[3..]);
+    if parts.is_empty() {
+        format!(r"{}\", drive)
+    } else {
+        format!(r"{}\{}", drive, parts.join(r"\"))
+    }
+}
+
+#[cfg(any(windows, test))]
+fn normalize_windows_unc_body(raw_after_prefix: &str) -> Option<String> {
+    let mut iter = raw_after_prefix
+        .split(['\\', '/'])
+        .filter(|s| !s.is_empty());
+    let server = iter.next()?;
+    let share = iter.next()?;
+    let mut parts: Vec<&str> = Vec::new();
+    for seg in iter {
+        match seg {
+            "." => {}
+            ".." => {
+                parts.pop();
+            }
+            other => parts.push(other),
+        }
+    }
+    if parts.is_empty() {
+        Some(format!(r"{}\{}", server, share))
+    } else {
+        Some(format!(r"{}\{}\{}", server, share, parts.join(r"\")))
+    }
+}
+
+#[cfg(any(windows, test))]
+fn format_windows_io_path_str(raw: &str) -> Cow<'_, str> {
+    if raw.is_empty() || raw.starts_with(r"\\.\") || raw.starts_with("//./") {
+        return Cow::Borrowed(raw);
+    }
+
+    if raw
+        .get(..8)
+        .is_some_and(|p| p.eq_ignore_ascii_case(r"\\?\UNC\") || p.eq_ignore_ascii_case("//?/UNC/"))
+    {
+        if let Some(body) = normalize_windows_unc_body(&raw[8..]) {
+            let formatted = format!(r"\\?\UNC\{}", body);
+            return if formatted == raw {
+                Cow::Borrowed(raw)
+            } else {
+                Cow::Owned(formatted)
+            };
+        }
+        return Cow::Borrowed(raw);
+    }
+    if let Some(rest) = raw
+        .strip_prefix(r"\\?\")
+        .or_else(|| raw.strip_prefix("//?/"))
+    {
+        let formatted = if is_windows_drive_absolute(rest) {
+            format!(r"\\?\{}", normalize_windows_drive_path(rest))
+        } else {
+            let parts = normalize_windows_rel_segments(rest);
+            format!(r"\\?\{}", parts.join(r"\"))
+        };
+        return if formatted == raw {
+            Cow::Borrowed(raw)
+        } else {
+            Cow::Owned(formatted)
+        };
+    }
+
+    if is_windows_drive_absolute(raw) {
+        let normalized = normalize_windows_drive_path(raw);
+        if normalized.encode_utf16().count() >= WINDOWS_LONG_PATH_THRESHOLD_UTF16 {
+            return Cow::Owned(format!(r"\\?\{}", normalized));
+        }
+        return Cow::Borrowed(raw);
+    }
+
+    if let Some(rest) = raw.strip_prefix(r"\\").or_else(|| raw.strip_prefix("//")) {
+        if let Some(body) = normalize_windows_unc_body(rest) {
+            if 2 + body.encode_utf16().count() >= WINDOWS_LONG_PATH_THRESHOLD_UTF16 {
+                return Cow::Owned(format!(r"\\?\UNC\{}", body));
+            }
+        }
+        return Cow::Borrowed(raw);
+    }
+
+    Cow::Borrowed(raw)
+}
+
+/// Converts an absolute Windows drive or UNC path at or above 240 UTF-16 code units
+/// (or an existing verbatim path) into a normalized Win32 extended-length path (`\\?\` or
+/// `\\?\UNC\`) for filesystem I/O. Zero-cost pass-through on non-Windows targets.
+pub fn to_windows_io_path(path: &Path) -> Cow<'_, Path> {
+    #[cfg(not(windows))]
+    {
+        Cow::Borrowed(path)
+    }
+    #[cfg(windows)]
+    {
+        let Some(raw) = path.to_str() else {
+            return Cow::Borrowed(path);
+        };
+        if raw.is_empty() || raw.starts_with(r"\\.\") || raw.starts_with("//./") {
+            return Cow::Borrowed(path);
+        }
+        let is_rooted_or_verbatim = raw.starts_with(r"\\?\")
+            || raw.starts_with("//?/")
+            || is_windows_drive_absolute(raw)
+            || raw.starts_with(r"\\")
+            || raw.starts_with("//");
+        if is_rooted_or_verbatim {
+            return match format_windows_io_path_str(raw) {
+                Cow::Borrowed(_) => Cow::Borrowed(path),
+                Cow::Owned(formatted) => Cow::Owned(PathBuf::from(formatted)),
+            };
+        }
+        if let Ok(cwd) = std::env::current_dir() {
+            let joined = strip_windows_verbatim_prefix(&cwd).join(path);
+            if let Some(joined_str) = joined.to_str() {
+                if let Cow::Owned(formatted) = format_windows_io_path_str(joined_str) {
+                    return Cow::Owned(PathBuf::from(formatted));
+                }
+            }
+        }
+        Cow::Borrowed(path)
+    }
+}
+
 /// Canonicalizes `p` and strips any Windows verbatim or device prefix from the result.
 #[allow(clippy::disallowed_methods)]
 pub fn canonicalize_clean(p: &Path) -> std::io::Result<PathBuf> {
-    std::fs::canonicalize(p).map(|c| strip_windows_verbatim_prefix(&c))
+    let io_path = to_windows_io_path(p);
+    std::fs::canonicalize(io_path.as_ref()).map(|c| strip_windows_verbatim_prefix(&c))
 }
 
 /// Compares two OS path components case-insensitively, optionally stripping Windows trailing dots
@@ -704,9 +860,20 @@ impl AncestorPrefixSet {
     }
 }
 
-pub const ATOMIC_TMP_FILE_PREFIX: &str = ".strmflow_meta_";
+pub const ATOMIC_TMP_FILE_PREFIX: &str = ".sfm_";
+pub const LEGACY_ATOMIC_TMP_FILE_PREFIX: &str = ".strmflow_meta_";
 pub const ATOMIC_TMP_FILE_SUFFIX: &str = ".tmp";
 pub(crate) const ATOMIC_COPY_CHUNK_BYTES: usize = 256 * 1024;
+
+/// Generates a compact 10-hex-character lowercase token from a fresh v4 UUID
+/// to keep temporary and staging filenames short on Windows MAX_PATH / NTFS.
+pub fn compact_temp_token() -> String {
+    let bytes = Uuid::new_v4().into_bytes();
+    format!(
+        "{:02x}{:02x}{:02x}{:02x}{:02x}",
+        bytes[0], bytes[1], bytes[2], bytes[3], bytes[4]
+    )
+}
 
 fn non_empty_parent(path: &Path) -> Option<&Path> {
     path.parent().filter(|p| !p.as_os_str().is_empty())
@@ -734,29 +901,31 @@ pub fn unique_sibling_tmp_path(dst: &Path) -> PathBuf {
     parent.join(format!(
         "{}{}{}",
         ATOMIC_TMP_FILE_PREFIX,
-        Uuid::new_v4().simple(),
+        compact_temp_token(),
         ATOMIC_TMP_FILE_SUFFIX
     ))
 }
 
 pub fn replace_file_atomically(tmp_path: &Path, dst: &Path) -> std::io::Result<()> {
-    match std::fs::rename(tmp_path, dst) {
+    let io_tmp = to_windows_io_path(tmp_path);
+    let io_dst = to_windows_io_path(dst);
+    match std::fs::rename(io_tmp.as_ref(), io_dst.as_ref()) {
         Ok(()) => Ok(()),
         Err(first_err) => {
             #[cfg(windows)]
             {
                 let mut last_err = first_err;
                 let retryable = is_windows_retryable_rename_err(&last_err)
-                    || std::fs::symlink_metadata(dst).is_ok();
+                    || std::fs::symlink_metadata(io_dst.as_ref()).is_ok();
                 if retryable {
                     for delay_ms in [10u64, 20, 40, 80, 100] {
                         std::thread::sleep(std::time::Duration::from_millis(delay_ms));
-                        match std::fs::rename(tmp_path, dst) {
+                        match std::fs::rename(io_tmp.as_ref(), io_dst.as_ref()) {
                             Ok(()) => return Ok(()),
                             Err(err) => {
                                 last_err = err;
                                 if !is_windows_retryable_rename_err(&last_err)
-                                    && std::fs::symlink_metadata(dst).is_err()
+                                    && std::fs::symlink_metadata(io_dst.as_ref()).is_err()
                                 {
                                     break;
                                 }
@@ -774,20 +943,182 @@ pub fn replace_file_atomically(tmp_path: &Path, dst: &Path) -> std::io::Result<(
     }
 }
 
+/// Copies inherited Unix permission bits and non-root ownership from `parent` onto a freshly
+/// created directory `dir` (best-effort; non-fatal on non-root or FUSE/SMB/FAT filesystems).
+///
+/// The resulting mode unions `dir`'s current mode (reflecting process `umask`) with `parent`'s
+/// mode so explicit `UMASK` settings and permissive media parents (e.g. `0777`, `0775`, `2775`)
+/// compose cleanly without weakening private directories.
+#[cfg(unix)]
+pub fn sync_dir_perms_from_parent(dir: &Path, parent: &Path) {
+    use std::os::unix::fs::{lchown, MetadataExt, PermissionsExt};
+
+    let Ok(parent_meta) = std::fs::metadata(parent) else {
+        return;
+    };
+    let Ok(dir_meta) = std::fs::symlink_metadata(dir) else {
+        return;
+    };
+    if dir_meta.file_type().is_symlink() || !dir_meta.is_dir() {
+        return;
+    }
+
+    let parent_uid = parent_meta.uid();
+    let parent_gid = parent_meta.gid();
+    if (parent_uid != 0 || parent_gid != 0)
+        && (dir_meta.uid() != parent_uid || dir_meta.gid() != parent_gid)
+    {
+        let _ = lchown(dir, Some(parent_uid), Some(parent_gid));
+    }
+
+    let created_mode = dir_meta.mode() & 0o2777;
+    let inherited_mode = parent_meta.mode() & 0o2777;
+    let target_mode = created_mode | inherited_mode | 0o0700;
+    if target_mode != (dir_meta.mode() & 0o7777) || (inherited_mode & 0o2000) != 0 {
+        let _ = std::fs::set_permissions(dir, std::fs::Permissions::from_mode(target_mode));
+    }
+}
+
+#[cfg(not(unix))]
+pub fn sync_dir_perms_from_parent(_dir: &Path, _parent: &Path) {}
+
+/// Aligns an already-open freshly created file handle's Unix permissions and non-root ownership
+/// with `parent` before atomic rename into place (fd-based, immune to symlink races).
+#[cfg(unix)]
+pub fn sync_file_perms_from_parent(file: &std::fs::File, parent: &Path) {
+    use std::os::unix::fs::{fchown, MetadataExt, PermissionsExt};
+
+    let Ok(parent_meta) = std::fs::metadata(parent) else {
+        return;
+    };
+    let Ok(file_meta) = file.metadata() else {
+        return;
+    };
+
+    let parent_uid = parent_meta.uid();
+    let parent_gid = parent_meta.gid();
+    if (parent_uid != 0 || parent_gid != 0)
+        && (file_meta.uid() != parent_uid || file_meta.gid() != parent_gid)
+    {
+        let _ = fchown(file, Some(parent_uid), Some(parent_gid));
+    }
+
+    let created_mode = file_meta.mode() & 0o0666;
+    let inherited_mode = parent_meta.mode() & 0o0666;
+    let target_mode = created_mode | inherited_mode | 0o0600;
+    if target_mode != (file_meta.mode() & 0o7777) {
+        let _ = file.set_permissions(std::fs::Permissions::from_mode(target_mode));
+    }
+}
+
+#[cfg(not(unix))]
+pub fn sync_file_perms_from_parent(_file: &std::fs::File, _parent: &Path) {}
+
+/// Best-effort alignment of a private staged regular file's Unix permissions and non-root
+/// ownership with `dst_parent` before renaming it into `dst_parent`.
+#[cfg(unix)]
+pub fn sync_file_path_perms_from_parent(file_path: &Path, dst_parent: &Path) {
+    let Ok(meta) = std::fs::symlink_metadata(file_path) else {
+        return;
+    };
+    if meta.file_type().is_symlink() || !meta.is_file() {
+        return;
+    }
+    if let Ok(file) = std::fs::File::open(file_path) {
+        sync_file_perms_from_parent(&file, dst_parent);
+    }
+}
+
+#[cfg(not(unix))]
+pub fn sync_file_path_perms_from_parent(_file_path: &Path, _dst_parent: &Path) {}
+
+/// Creates `path` and any missing parent directories, inheriting the nearest existing ancestor
+/// directory's Unix permission bits (unioned with the process `umask`) and non-root `uid:gid`
+/// onto every newly created directory.
+pub fn create_dir_all_inheriting_perms(path: &Path) -> std::io::Result<()> {
+    #[cfg(not(unix))]
+    {
+        std::fs::create_dir_all(to_windows_io_path(path))
+    }
+    #[cfg(unix)]
+    {
+        if path.as_os_str().is_empty() {
+            return Ok(());
+        }
+        if let Ok(meta) = std::fs::metadata(path) {
+            if meta.is_dir() {
+                return Ok(());
+            }
+            return std::fs::create_dir_all(path);
+        }
+
+        let mut missing: Vec<OsString> = Vec::new();
+        let mut cur = path;
+        let anchor: PathBuf = loop {
+            if cur.as_os_str().is_empty() {
+                break PathBuf::from(".");
+            }
+            if let Ok(meta) = std::fs::metadata(cur) {
+                if meta.is_dir() {
+                    break cur.to_path_buf();
+                }
+                return std::fs::create_dir_all(path);
+            }
+            match (cur.file_name(), cur.parent()) {
+                (Some(name), Some(parent)) => {
+                    missing.push(name.to_os_string());
+                    cur = parent;
+                }
+                _ => return std::fs::create_dir_all(path),
+            }
+        };
+
+        let mut built = anchor.clone();
+        for seg in missing.into_iter().rev() {
+            built.push(&seg);
+            match std::fs::create_dir(&built) {
+                Ok(()) => {
+                    sync_dir_perms_from_parent(&built, &anchor);
+                }
+                Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {
+                    if !std::fs::metadata(&built).is_ok_and(|m| m.is_dir()) {
+                        return Err(err);
+                    }
+                }
+                Err(err) => return Err(err),
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Async wrapper around [`create_dir_all_inheriting_perms`] that avoids blocking Tokio workers.
+pub async fn create_dir_all_inheriting_perms_async(path: &Path) -> std::io::Result<()> {
+    let owned = path.to_path_buf();
+    tokio::task::spawn_blocking(move || create_dir_all_inheriting_perms(&owned))
+        .await
+        .map_err(std::io::Error::other)?
+}
+
 fn atomic_write_file_inner(dst: &Path, bytes: &[u8], sync: bool) -> Result<()> {
-    if let Some(p) = non_empty_parent(dst) {
-        std::fs::create_dir_all(p)?;
+    let parent_dir = non_empty_parent(dst);
+    if let Some(p) = parent_dir {
+        create_dir_all_inheriting_perms(p)?;
     }
     let tmp_path = unique_sibling_tmp_path(dst);
+    let io_tmp = to_windows_io_path(&tmp_path);
     let res = (|| -> std::io::Result<()> {
         let mut file = std::fs::OpenOptions::new()
             .write(true)
             .create_new(true)
-            .open(&tmp_path)?;
+            .open(io_tmp.as_ref())?;
         file.write_all(bytes)?;
         file.flush()?;
         if sync {
             file.sync_all()?;
+        }
+        if let Some(p) = parent_dir {
+            sync_file_perms_from_parent(&file, p);
         }
         drop(file);
         replace_file_atomically(&tmp_path, dst)?;
@@ -797,7 +1128,7 @@ fn atomic_write_file_inner(dst: &Path, bytes: &[u8], sync: bool) -> Result<()> {
         Ok(())
     })();
     if res.is_err() {
-        let _ = std::fs::remove_file(&tmp_path);
+        let _ = std::fs::remove_file(io_tmp.as_ref());
     }
     res?;
     Ok(())
@@ -817,16 +1148,19 @@ pub fn atomic_copy_file(src: &Path, dst: &Path, ctrl: Option<&JobControl>) -> Re
     if ctrl.is_some_and(JobControl::is_cancelled) {
         anyhow::bail!("任务已取消");
     }
-    if let Some(p) = non_empty_parent(dst) {
-        std::fs::create_dir_all(p)?;
+    let parent_dir = non_empty_parent(dst);
+    if let Some(p) = parent_dir {
+        create_dir_all_inheriting_perms(p)?;
     }
     let tmp_path = unique_sibling_tmp_path(dst);
+    let io_src = to_windows_io_path(src);
+    let io_tmp = to_windows_io_path(&tmp_path);
     let res = (|| -> std::io::Result<()> {
-        let mut reader = std::fs::File::open(src)?;
+        let mut reader = std::fs::File::open(io_src.as_ref())?;
         let mut writer = std::fs::OpenOptions::new()
             .write(true)
             .create_new(true)
-            .open(&tmp_path)?;
+            .open(io_tmp.as_ref())?;
         let mut buf = vec![0u8; ATOMIC_COPY_CHUNK_BYTES];
         loop {
             if ctrl.is_some_and(JobControl::is_cancelled) {
@@ -842,6 +1176,9 @@ pub fn atomic_copy_file(src: &Path, dst: &Path, ctrl: Option<&JobControl>) -> Re
             writer.write_all(&buf[..n])?;
         }
         writer.flush()?;
+        if let Some(p) = parent_dir {
+            sync_file_perms_from_parent(&writer, p);
+        }
         drop(writer);
         if ctrl.is_some_and(JobControl::is_cancelled) {
             return Err(std::io::Error::new(
@@ -852,7 +1189,7 @@ pub fn atomic_copy_file(src: &Path, dst: &Path, ctrl: Option<&JobControl>) -> Re
         replace_file_atomically(&tmp_path, dst)
     })();
     if res.is_err() {
-        let _ = std::fs::remove_file(&tmp_path);
+        let _ = std::fs::remove_file(io_tmp.as_ref());
     }
     res?;
     Ok(())
@@ -880,22 +1217,25 @@ where
             "operation cancelled",
         ));
     }
-    if std::fs::symlink_metadata(dst).is_ok() {
+    if std::fs::symlink_metadata(to_windows_io_path(dst)).is_ok() {
         return Err(std::io::Error::new(
             std::io::ErrorKind::AlreadyExists,
             "destination already exists",
         ));
     }
-    if let Some(p) = non_empty_parent(dst) {
-        std::fs::create_dir_all(p)?;
+    let parent_dir = non_empty_parent(dst);
+    if let Some(p) = parent_dir {
+        create_dir_all_inheriting_perms(p)?;
     }
     let tmp_path = unique_sibling_tmp_path(dst);
+    let io_src = to_windows_io_path(src);
+    let io_tmp = to_windows_io_path(&tmp_path);
     let res = (|| -> std::io::Result<()> {
-        let mut reader = std::fs::File::open(src)?;
+        let mut reader = std::fs::File::open(io_src.as_ref())?;
         let mut writer = std::fs::OpenOptions::new()
             .write(true)
             .create_new(true)
-            .open(&tmp_path)?;
+            .open(io_tmp.as_ref())?;
         let mut buf = vec![0u8; ATOMIC_COPY_CHUNK_BYTES];
         loop {
             if is_cancelled() {
@@ -915,6 +1255,9 @@ where
             writer.write_all(&buf[..n])?;
         }
         writer.flush()?;
+        if let Some(p) = parent_dir {
+            sync_file_perms_from_parent(&writer, p);
+        }
         drop(writer);
         if is_cancelled() {
             return Err(std::io::Error::new(
@@ -925,40 +1268,42 @@ where
         promote_temp_file_no_clobber(&tmp_path, dst)
     })();
     if res.is_err() {
-        let _ = std::fs::remove_file(&tmp_path);
+        let _ = std::fs::remove_file(io_tmp.as_ref());
     }
     res
 }
 
 fn promote_temp_file_no_clobber(tmp_path: &Path, dst: &Path) -> std::io::Result<()> {
+    let io_tmp = to_windows_io_path(tmp_path);
+    let io_dst = to_windows_io_path(dst);
     #[cfg(unix)]
     {
-        match std::fs::hard_link(tmp_path, dst) {
+        match std::fs::hard_link(io_tmp.as_ref(), io_dst.as_ref()) {
             Ok(()) => {
-                let _ = std::fs::remove_file(tmp_path);
+                let _ = std::fs::remove_file(io_tmp.as_ref());
                 Ok(())
             }
             Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => Err(err),
             Err(_) => {
-                if std::fs::symlink_metadata(dst).is_ok() {
+                if std::fs::symlink_metadata(io_dst.as_ref()).is_ok() {
                     return Err(std::io::Error::new(
                         std::io::ErrorKind::AlreadyExists,
                         "destination already exists",
                     ));
                 }
-                std::fs::rename(tmp_path, dst)
+                std::fs::rename(io_tmp.as_ref(), io_dst.as_ref())
             }
         }
     }
     #[cfg(not(unix))]
     {
-        if std::fs::symlink_metadata(dst).is_ok() {
+        if std::fs::symlink_metadata(io_dst.as_ref()).is_ok() {
             return Err(std::io::Error::new(
                 std::io::ErrorKind::AlreadyExists,
                 "destination already exists",
             ));
         }
-        std::fs::rename(tmp_path, dst)
+        std::fs::rename(io_tmp.as_ref(), io_dst.as_ref())
     }
 }
 
@@ -1346,6 +1691,158 @@ mod tests {
         let name = tmp.file_name().unwrap().to_string_lossy();
         assert!(name.starts_with(ATOMIC_TMP_FILE_PREFIX));
         assert!(name.ends_with(ATOMIC_TMP_FILE_SUFFIX));
+        assert_eq!(name.len(), 19, "compact temp filename must be 19 chars");
+    }
+
+    #[test]
+    fn test_format_windows_io_path_str_drive_unc_mixed_and_verbatim() {
+        // Short drive and UNC paths below 240 UTF-16 code units stay unchanged.
+        let short_drive = r"C:\Media\Anime\Episode 01.strm";
+        assert!(matches!(
+            format_windows_io_path_str(short_drive),
+            Cow::Borrowed(s) if s == short_drive
+        ));
+        let short_unc = r"\\nas\media\Anime\Episode 01.strm";
+        assert!(matches!(
+            format_windows_io_path_str(short_unc),
+            Cow::Borrowed(s) if s == short_unc
+        ));
+
+        // Drive path at or above 240 UTF-16 code units gets normalized and prefixed with `\\?\`.
+        let deep_seg = "a".repeat(60);
+        let long_drive = format!(
+            "D:/Media/{}/{}/{}/{}/Episode.strm",
+            deep_seg, deep_seg, deep_seg, deep_seg
+        );
+        assert!(long_drive.encode_utf16().count() >= WINDOWS_LONG_PATH_THRESHOLD_UTF16);
+        assert_eq!(
+            format_windows_io_path_str(&long_drive),
+            format!(
+                r"\\?\D:\Media\{}\{}\{}\{}\Episode.strm",
+                deep_seg, deep_seg, deep_seg, deep_seg
+            )
+        );
+
+        // Mixed slashes and `.` / `..` segments are normalized before prepending `\\?\`.
+        let mixed_long = format!(
+            r"D:\Media/{}/./skip\../{}/{}/{}/Ep.strm",
+            deep_seg, deep_seg, deep_seg, deep_seg
+        );
+        assert_eq!(
+            format_windows_io_path_str(&mixed_long),
+            format!(
+                r"\\?\D:\Media\{}\{}\{}\{}\Ep.strm",
+                deep_seg, deep_seg, deep_seg, deep_seg
+            )
+        );
+
+        // UNC path at or above 240 UTF-16 code units converts to `\\?\UNC\server\share\...`.
+        let long_unc = format!(
+            r"\\nas-host\media-share\{}/{}/{}/{}/Show.strm",
+            deep_seg, deep_seg, deep_seg, deep_seg
+        );
+        assert!(long_unc.encode_utf16().count() >= WINDOWS_LONG_PATH_THRESHOLD_UTF16);
+        assert_eq!(
+            format_windows_io_path_str(&long_unc),
+            format!(
+                r"\\?\UNC\nas-host\media-share\{}\{}\{}\{}\Show.strm",
+                deep_seg, deep_seg, deep_seg, deep_seg
+            )
+        );
+
+        let slash_unc = format!(
+            "//nas-host/media-share/{}/{}/{}/{}/Show.strm",
+            deep_seg, deep_seg, deep_seg, deep_seg
+        );
+        assert_eq!(
+            format_windows_io_path_str(&slash_unc),
+            format!(
+                r"\\?\UNC\nas-host\media-share\{}\{}\{}\{}\Show.strm",
+                deep_seg, deep_seg, deep_seg, deep_seg
+            )
+        );
+
+        // Already-verbatim paths preserve their verbatim root and normalize mixed slashes.
+        let verbatim_clean = r"\\?\C:\Short\Path.strm";
+        assert!(matches!(
+            format_windows_io_path_str(verbatim_clean),
+            Cow::Borrowed(s) if s == verbatim_clean
+        ));
+        assert_eq!(
+            format_windows_io_path_str("//?/C:/Short/Sub/../Path.strm"),
+            r"\\?\C:\Short\Path.strm"
+        );
+        assert_eq!(
+            format_windows_io_path_str("//?/unc/nas/share/dir/file.strm"),
+            r"\\?\UNC\nas\share\dir\file.strm"
+        );
+
+        // Win32 device paths and Unix paths are left untouched.
+        assert!(matches!(
+            format_windows_io_path_str(r"\\.\pipe\strmflow"),
+            Cow::Borrowed(r"\\.\pipe\strmflow")
+        ));
+        let unix_long = format!(
+            "/media/{}/{}/{}/{}/ep.strm",
+            deep_seg, deep_seg, deep_seg, deep_seg
+        );
+        assert!(matches!(
+            format_windows_io_path_str(&unix_long),
+            Cow::Borrowed(_)
+        ));
+    }
+
+    #[test]
+    fn test_to_windows_io_path_platform_behavior_and_compact_token() {
+        let token = compact_temp_token();
+        assert_eq!(token.len(), 10);
+        assert!(token
+            .bytes()
+            .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')));
+
+        let deep_seg = "s".repeat(65);
+        let long_drive = PathBuf::from(format!(
+            r"C:\Media\{}\{}\{}\{}\Ep.strm",
+            deep_seg, deep_seg, deep_seg, deep_seg
+        ));
+        #[cfg(not(windows))]
+        assert!(matches!(to_windows_io_path(&long_drive), Cow::Borrowed(_)));
+        #[cfg(windows)]
+        assert!(to_windows_io_path(&long_drive)
+            .to_string_lossy()
+            .starts_with(r"\\?\C:\"));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn test_windows_long_path_atomic_write_copy_and_canonicalize() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut deep = dir.path().to_path_buf();
+        for i in 0..6 {
+            deep.push(format!("segment_{}_{}", i, "x".repeat(42)));
+        }
+        let target = deep.join("episode_long_path_test.nfo");
+        assert!(
+            target.to_string_lossy().encode_utf16().count() > 260,
+            "target path must exceed MAX_PATH: {}",
+            target.display()
+        );
+
+        atomic_write_file(&target, b"<nfo>long-path</nfo>").unwrap();
+        assert_eq!(
+            std::fs::read(to_windows_io_path(&target)).unwrap(),
+            b"<nfo>long-path</nfo>"
+        );
+
+        let canon = canonicalize_clean(&target).unwrap();
+        assert!(!canon.to_string_lossy().starts_with(r"\\?\"));
+
+        let copied = deep.join("episode_long_path_copy.nfo");
+        atomic_copy_file(&target, &copied, None).unwrap();
+        assert_eq!(
+            std::fs::read(to_windows_io_path(&copied)).unwrap(),
+            b"<nfo>long-path</nfo>"
+        );
     }
 
     #[test]
@@ -1557,6 +2054,96 @@ mod tests {
         {
             assert_eq!(sanitize_local_segment("A: Movie"), "A\u{FF1A} Movie");
             assert_eq!(sanitize_local_segment("CON.mkv"), "_CON.mkv");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn test_create_dir_all_and_atomic_io_inherit_ancestor_unix_permissions() {
+        use std::os::unix::fs::{lchown, MetadataExt, PermissionsExt};
+
+        let tmp = tempfile::tempdir().unwrap();
+        let library_777 = tmp.path().join("Anime777");
+        std::fs::create_dir(&library_777).unwrap();
+        std::fs::set_permissions(&library_777, std::fs::Permissions::from_mode(0o777)).unwrap();
+
+        let nested_season = library_777.join("ShowA").join("Season 4");
+        create_dir_all_inheriting_perms(&nested_season).unwrap();
+        assert_eq!(
+            std::fs::metadata(library_777.join("ShowA"))
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777,
+            0o777
+        );
+        assert_eq!(
+            std::fs::metadata(&nested_season)
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777,
+            0o777
+        );
+
+        let strm = nested_season.join("Ep01.strm");
+        atomic_write_file(&strm, b"/Y/Anime/ShowA/Season 4/Ep01.mkv").unwrap();
+        assert_eq!(
+            std::fs::metadata(&strm).unwrap().permissions().mode() & 0o777,
+            0o666
+        );
+
+        let copied = nested_season.join("Ep01.nfo");
+        atomic_copy_file(&strm, &copied, None).unwrap();
+        assert_eq!(
+            std::fs::metadata(&copied).unwrap().permissions().mode() & 0o777,
+            0o666
+        );
+
+        let no_clobber = nested_season.join("Ep01-thumb.jpg");
+        atomic_copy_file_no_clobber(&strm, &no_clobber).unwrap();
+        assert_eq!(
+            std::fs::metadata(&no_clobber).unwrap().permissions().mode() & 0o777,
+            0o666
+        );
+
+        let library_2775 = tmp.path().join("Movies2775");
+        std::fs::create_dir(&library_2775).unwrap();
+        std::fs::set_permissions(&library_2775, std::fs::Permissions::from_mode(0o2775)).unwrap();
+
+        let movie_dir = library_2775.join("Dune (2021)");
+        create_dir_all_inheriting_perms(&movie_dir).unwrap();
+        let movie_mode = std::fs::metadata(&movie_dir).unwrap().permissions().mode();
+        assert_eq!(movie_mode & 0o777, 0o775);
+        assert_eq!(movie_mode & 0o2000, 0o2000);
+
+        let movie_strm = movie_dir.join("Dune.strm");
+        atomic_write_file(&movie_strm, b"/Y/Movies/Dune.mkv").unwrap();
+        assert_eq!(
+            std::fs::metadata(&movie_strm).unwrap().permissions().mode() & 0o777,
+            0o664
+        );
+
+        // When running as root (e.g. Docker PUID=0), newly created dirs and files also inherit
+        // a non-root ancestor's uid:gid so media servers like Emby keep full write access.
+        if std::fs::metadata(&library_777).unwrap().uid() == 0 {
+            let emby_root = tmp.path().join("EmbyOwned");
+            std::fs::create_dir(&emby_root).unwrap();
+            lchown(&emby_root, Some(999), Some(996)).unwrap();
+            std::fs::set_permissions(&emby_root, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+            let child_file = emby_root
+                .join("NewShow")
+                .join("Season 1")
+                .join("S01E01.strm");
+            atomic_write_file(&child_file, b"/Y/NewShow/S01E01.mkv").unwrap();
+
+            let show_meta = std::fs::metadata(emby_root.join("NewShow")).unwrap();
+            assert_eq!((show_meta.uid(), show_meta.gid()), (999, 996));
+            let season_meta = std::fs::metadata(child_file.parent().unwrap()).unwrap();
+            assert_eq!((season_meta.uid(), season_meta.gid()), (999, 996));
+            let file_meta = std::fs::metadata(&child_file).unwrap();
+            assert_eq!((file_meta.uid(), file_meta.gid()), (999, 996));
         }
     }
 }

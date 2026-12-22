@@ -1,8 +1,9 @@
 import { useState } from 'react';
-import { render, screen } from '@testing-library/react';
+import { fireEvent, render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import axe from 'axe-core';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
+import { CollapsiblePanel, DisclosureChevron } from './CollapsiblePanel';
 import { DisclosureButton } from './DisclosureButton';
 import { ProgressBar } from './ProgressBar';
 import { ToggleButton, ToggleButtonGroup } from './ToggleButtonGroup';
@@ -102,5 +103,103 @@ describe('Widget primitives (DisclosureButton, ToggleButtonGroup, ProgressBar)',
       rules: { 'color-contrast': { enabled: false } },
     });
     expect(results.violations).toEqual([]);
+  });
+
+  it('animates CollapsiblePanel with inert, aria-hidden, focus blur, overflow-visible after transition, and rotating DisclosureChevron', async () => {
+    const user = userEvent.setup();
+
+    function CollapsibleHarness() {
+      const [open, setOpen] = useState(false);
+      return (
+        <div>
+          <DisclosureButton
+            expanded={open}
+            controlsId="collapsible-demo"
+            onClick={() => setOpen((v) => !v)}
+          >
+            <span>展开配置</span>
+            <DisclosureChevron expanded={open} />
+          </DisclosureButton>
+          <CollapsiblePanel open={open} id="collapsible-demo">
+            <input aria-label="隐藏输入框" />
+          </CollapsiblePanel>
+        </div>
+      );
+    }
+
+    const { container } = render(<CollapsibleHarness />);
+    const btn = screen.getByRole('button', { name: '展开配置' });
+    const chevron = btn.querySelector('svg');
+    const panel = container.querySelector('#collapsible-demo') as HTMLDivElement;
+    const inner = panel.firstElementChild as HTMLDivElement;
+
+    expect(chevron).toHaveClass('rotate-0');
+    expect(panel).toHaveAttribute('data-state', 'closed');
+    expect(panel).toHaveAttribute('aria-hidden', 'true');
+    expect(panel).toHaveAttribute('inert');
+    expect(panel.inert).toBe(true);
+    expect(panel).toHaveClass('grid-rows-[0fr]', 'opacity-0');
+    expect(inner).toHaveClass('overflow-hidden');
+    expect(screen.queryByRole('textbox', { name: '隐藏输入框' })).not.toBeInTheDocument();
+
+    await user.click(btn);
+    expect(chevron).toHaveClass('rotate-90');
+    expect(panel).toHaveAttribute('data-state', 'open');
+    expect(panel).not.toHaveAttribute('aria-hidden');
+    expect(panel).not.toHaveAttribute('inert');
+    expect(panel.inert).toBe(false);
+    expect(panel).toHaveClass('grid-rows-[1fr]', 'opacity-100');
+
+    fireEvent.transitionEnd(panel);
+    expect(inner).toHaveClass('overflow-visible');
+
+    const input = screen.getByRole('textbox', { name: '隐藏输入框' });
+    input.focus();
+    expect(document.activeElement).toBe(input);
+
+    const results = await axe.run(container, {
+      rules: { 'color-contrast': { enabled: false } },
+    });
+    expect(results.violations).toEqual([]);
+
+    await user.click(btn);
+    expect(panel).toHaveAttribute('data-state', 'closed');
+    expect(panel).toHaveAttribute('aria-hidden', 'true');
+    expect(panel).toHaveAttribute('inert');
+    expect(inner).toHaveClass('overflow-hidden');
+    expect(document.activeElement).not.toBe(input);
+  });
+
+  it('switches CollapsiblePanel to overflow-visible immediately under prefers-reduced-motion: reduce', () => {
+    const originalMatchMedia = window.matchMedia;
+    window.matchMedia = vi.fn().mockReturnValue({
+      matches: true,
+      media: '(prefers-reduced-motion: reduce)',
+      onchange: null,
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+      addListener: vi.fn(),
+      removeListener: vi.fn(),
+      dispatchEvent: vi.fn(),
+    });
+
+    try {
+      const { container, rerender } = render(
+        <CollapsiblePanel open={false} id="rm-panel">
+          <div>内容</div>
+        </CollapsiblePanel>
+      );
+      const panel = container.querySelector('#rm-panel') as HTMLDivElement;
+      expect(panel.firstElementChild).toHaveClass('overflow-hidden');
+
+      rerender(
+        <CollapsiblePanel open={true} id="rm-panel">
+          <div>内容</div>
+        </CollapsiblePanel>
+      );
+      expect(panel.firstElementChild).toHaveClass('overflow-visible');
+    } finally {
+      window.matchMedia = originalMatchMedia;
+    }
   });
 });

@@ -2,6 +2,7 @@ import * as Tabs from '@radix-ui/react-tabs';
 import { FilePlus2, FolderPlus, HelpCircle, RefreshCw } from 'lucide-react';
 import {
   DisclosureButton,
+  DisclosureChevron,
   ToggleButton,
   ToggleButtonGroup,
   btnPrimaryCls,
@@ -135,6 +136,7 @@ export function StudioModeBar({
         >
           <HelpCircle className="h-3.5 w-3.5" aria-hidden="true" />
           语法说明
+          <DisclosureChevron expanded={showSyntaxHelp} sizeCls="h-3.5 w-3.5" />
         </DisclosureButton>
       </div>
     </div>

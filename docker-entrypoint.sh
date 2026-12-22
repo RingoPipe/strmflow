@@ -8,6 +8,21 @@ elif [ "${1#-}" != "$1" ]; then
     set -- /usr/local/bin/strmflow "$@"
 fi
 
+# Optional POSIX umask override (e.g. UMASK=002 or UMASK=000).
+# Left unset by default so /app/data SQLite files keep standard container umask (022),
+# while media output directories/files inherit ancestor permissions automatically.
+if [ -n "${UMASK:-}" ]; then
+    case "$UMASK" in
+        [0-7][0-7][0-7]|[0-7][0-7][0-7][0-7])
+            umask "$UMASK"
+            ;;
+        *)
+            echo "[entrypoint] Error: UMASK must be a 3- or 4-digit octal value (got '${UMASK}')" >&2
+            exit 1
+            ;;
+    esac
+fi
+
 # If already running as a non-root user (e.g. `docker run --user` or `runAsNonRoot`),
 # execute directly without attempting chown or privilege drops.
 if [ "$(id -u)" -ne 0 ]; then

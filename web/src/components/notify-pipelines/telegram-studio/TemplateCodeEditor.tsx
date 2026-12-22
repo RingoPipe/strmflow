@@ -390,7 +390,7 @@ export function TemplateCodeEditor({
   );
 }
 
-export function TemplateSyntaxHelp({ id }: { id: string }) {
+export function TemplateSyntaxHelp({ id }: { id?: string }) {
   return (
     <div
       id={id}
