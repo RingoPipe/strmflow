@@ -131,6 +131,11 @@ services:
     stop_grace_period: 30s
     security_opt:
       - no-new-privileges:true
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
     ports:
       - "8686:8686"
     environment:
@@ -185,7 +190,11 @@ chmod +x ./strmflow
 # 1. Build embedded React frontend (uses pnpm + web/pnpm-lock.yaml)
 cd web && corepack enable && pnpm install --frozen-lockfile && pnpm run build && cd ..
 
-# 2. Build Rust release binary (LTO + bundled SQLite)
+# 2. Run frontend coverage & E2E tests (matching CI)
+pnpm --dir web run test:coverage
+pnpm --dir web run test:e2e
+
+# 3. Build Rust release binary (LTO + bundled SQLite)
 cargo build --release --locked
 ```
 
@@ -195,12 +204,12 @@ Helper scripts are also provided: `./build.sh` (Linux / macOS) and `.\build.ps1`
 
 ## Observability & Security
 
-- **Health & Readiness Probes**: `GET /healthz` (liveness) and `GET /readyz` (SQLite health & graceful shutdown draining); containers run `strmflow --healthcheck` out of the box.
-- **Prometheus Metrics**: `GET /metrics` (loopback-restricted by default, optional `STRMFLOW_METRICS_TOKEN`) covering HTTP, Google Drive API, sync jobs, workflow runs, and SQLite WAL size.
+- **Health, Request Tracing & Status**: `GET /healthz` (liveness) and `GET /readyz` (SQLite health & graceful shutdown draining); containers run `strmflow --healthcheck` out of the box. Every HTTP response validates and echoes `X-Request-Id`, and `GET /api/system/status` reports async disk log health via `dropped_log_events` and `disk_log_write_errors`.
+- **Prometheus Metrics**: `GET /metrics` (loopback-restricted by default, optional `STRMFLOW_METRICS_TOKEN`) covering HTTP (`strmflow_http_*`), Google Drive API (`strmflow_gdrive_*`), sync & workflow runs (`strmflow_sync_*`, `strmflow_workflow_*`), background reliability & watch renewals (`strmflow_background_*`, `strmflow_watch_renewals_total`), async disk logs (`strmflow_log_*`: `strmflow_log_dropped_events_total`, `strmflow_log_write_errors_total`), integrations (`strmflow_integration_*`), circuit breaker (`strmflow_circuit_breaker_triggers_total`), SSE (`strmflow_sse_*`), notifications (`strmflow_notify_*`), self-updater (`strmflow_updater_*`), archive streaming (`strmflow_archive_*`), and SQLite WAL size (`strmflow_sqlite_*`).
 - **Security Hardening**:
   - PBKDF2-HMAC-SHA256 password hashing, `HttpOnly; SameSite=Lax` session cookies, CSRF origin enforcement, and per-IP login rate limiting.
   - Constant-time token verification (`subtle`), redacted secret API responses with origin-bound secret preservation, and outbound SSRF protection (`STRMFLOW_BLOCK_PRIVATE_OUTBOUND` + allowlist).
-  - Non-root container execution (`PUID`/`PGID` privilege drop via `docker-entrypoint.sh`), confined local filesystem root validation, and safe symlink handling.
+  - Non-root container execution (`PUID`/`PGID` privilege drop via `docker-entrypoint.sh`, aligning ownership and checking writability for `/app/data`, `/app/logs`, and `/Media` before dropping privileges), confined local filesystem root validation, and safe symlink handling.
 
 ---
 
