@@ -1,6 +1,8 @@
 import { useMemo, useState } from 'react';
 import type { DriveRecord } from '../../../types';
 import { drivesApi } from '../../../api/drives';
+import { refreshAccountsDomain } from '../../../stores/appDomainsStore';
+import { notify } from '../../../stores/toastStore';
 import { Modal } from '../../ui/Modal';
 import { ScrollableTable } from '../../ui/ScrollableTable';
 import { btnPrimaryCls, btnSecondaryCls, tableTdCls, tableThCls } from '../../ui/styles';
@@ -18,15 +20,11 @@ export function DiscoveredDrivesModal({
   discovered,
   drives,
   onClose,
-  onRefreshAll,
-  notify,
 }: {
   open?: boolean;
   discovered: DiscoveredDrivesData;
   drives: DriveRecord[];
   onClose: () => void;
-  onRefreshAll: () => Promise<void>;
-  notify: (type: 'success' | 'error' | 'info', msg: string) => void;
 }) {
   const confirmDialog = useConfirm();
   const [addingAll, setAddingAll] = useState(false);
@@ -68,7 +66,7 @@ export function DiscoveredDrivesModal({
         notify('error', `批量添加失败（${failed} 个）：${lastError}`);
       }
       try {
-        await onRefreshAll();
+        await refreshAccountsDomain();
       } catch (e: unknown) {
         notify('error', getErrorMessage(e));
       }
@@ -93,7 +91,7 @@ export function DiscoveredDrivesModal({
         drive_name: sd.name,
         is_team_drive: true,
       });
-      await onRefreshAll();
+      await refreshAccountsDomain();
     } catch (e: unknown) {
       notify('error', getErrorMessage(e));
     } finally {
@@ -163,7 +161,7 @@ export function DiscoveredDrivesModal({
                           try {
                             await drivesApi.deleteDrive(sd.id);
                             notify('info', `已移除共享盘「${sd.name}」`);
-                            await onRefreshAll();
+                            await refreshAccountsDomain();
                           } catch (e: unknown) {
                             notify('error', getErrorMessage(e));
                           }

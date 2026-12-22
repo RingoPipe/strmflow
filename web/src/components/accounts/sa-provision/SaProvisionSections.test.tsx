@@ -185,12 +185,7 @@ describe('SaProvisionSections', () => {
 
       const { rerender } = render(
         <TooltipProvider>
-          <SaSourceConfigPanel
-            ctrl={ctrl}
-            pools={pools}
-            onOpenAddOAuth={vi.fn()}
-            notify={vi.fn()}
-          />
+          <SaSourceConfigPanel ctrl={ctrl} pools={pools} onOpenAddOAuth={vi.fn()} />
         </TooltipProvider>
       );
 
@@ -212,12 +207,7 @@ describe('SaProvisionSections', () => {
 
       rerender(
         <TooltipProvider>
-          <SaSourceConfigPanel
-            ctrl={existingCtrl}
-            pools={pools}
-            onOpenAddOAuth={vi.fn()}
-            notify={vi.fn()}
-          />
+          <SaSourceConfigPanel ctrl={existingCtrl} pools={pools} onOpenAddOAuth={vi.fn()} />
         </TooltipProvider>
       );
 
@@ -238,7 +228,6 @@ describe('SaProvisionSections', () => {
             loadingPoolEmails={false}
             onLoadExistingPoolEmails={vi.fn()}
             groupEmail=""
-            notify={vi.fn()}
           />
         </TooltipProvider>
       );
@@ -255,7 +244,6 @@ describe('SaProvisionSections', () => {
             loadingPoolEmails={true}
             onLoadExistingPoolEmails={vi.fn()}
             groupEmail=""
-            notify={vi.fn()}
           />
         </TooltipProvider>
       );
@@ -347,7 +335,7 @@ describe('SaProvisionSections', () => {
         <TooltipProvider>
           <main>
             <h1>SA 自动签发</h1>
-            <SaAuthExecutionPanel ctrl={ctrl} notify={vi.fn()} />
+            <SaAuthExecutionPanel ctrl={ctrl} />
           </main>
         </TooltipProvider>
       );
@@ -371,7 +359,6 @@ describe('SaProvisionSections', () => {
                 running: true,
                 runButtonLabel: '正在温和执行中（可在右上角任务抽屉暂停/停止）...',
               })}
-              notify={vi.fn()}
             />
           </main>
         </TooltipProvider>

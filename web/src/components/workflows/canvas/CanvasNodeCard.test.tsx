@@ -3,11 +3,13 @@ import axe from 'axe-core';
 import { describe, expect, it, vi } from 'vitest';
 import type { WorkflowNode, WorkflowNodeRun } from '../../../types';
 import { CanvasNodeCard } from './CanvasNodeCard';
+import { WorkflowCanvasProvider } from './WorkflowCanvasProvider';
+import type { WorkflowCanvasContextValue } from './workflowCanvasContext';
 import { NODE_H, NODE_W } from './nodeCatalog';
 
-function makeCardProps(
-  overrides: Partial<React.ComponentProps<typeof CanvasNodeCard>> = {}
-): React.ComponentProps<typeof CanvasNodeCard> {
+type CardTestProps = React.ComponentProps<typeof CanvasNodeCard> & WorkflowCanvasContextValue;
+
+function makeCardProps(overrides: Partial<CardTestProps> = {}): CardTestProps {
   const node: WorkflowNode = {
     id: 'n-task',
     kind: 'task_sync',
@@ -41,6 +43,15 @@ function makeCardProps(
   };
 }
 
+function renderCardElement(props: CardTestProps) {
+  const { node, isSelected, run, ...ctx } = props;
+  return (
+    <WorkflowCanvasProvider value={ctx}>
+      <CanvasNodeCard node={node} isSelected={isSelected} run={run} />
+    </WorkflowCanvasProvider>
+  );
+}
+
 describe('CanvasNodeCard', () => {
   it('renders ARIA group, sibling selection button, dimensions, config summary, target-size ports, and keyboard controls with zero axe violations', async () => {
     const props = makeCardProps({
@@ -58,7 +69,7 @@ describe('CanvasNodeCard', () => {
       },
     });
 
-    const { container } = render(<CanvasNodeCard {...props} />);
+    const { container } = render(renderCardElement(props));
 
     const group = screen.getByRole('group', {
       name: '节点：同步电影，执行同步任务，坐标 (200, 120)',
@@ -131,7 +142,7 @@ describe('CanvasNodeCard', () => {
         changed_count: 0,
       },
     });
-    const { rerender } = render(<CanvasNodeCard {...triggerProps} />);
+    const { rerender } = render(renderCardElement(triggerProps));
 
     expect(screen.queryByRole('button', { name: /输入端口/ })).not.toBeInTheDocument();
     expect(screen.getByText('失败')).toBeInTheDocument();
@@ -161,7 +172,7 @@ describe('CanvasNodeCard', () => {
       run: skippedRun,
       pendingConnection: { sourceId: 'n-cond', sourcePort: 'true' },
     });
-    rerender(<CanvasNodeCard {...condProps} />);
+    rerender(renderCardElement(condProps));
 
     const trueBtn = screen.getByRole('button', { name: '从 存在变更 的 True 分支连线' });
     const falseBtn = screen.getByRole('button', { name: '从 存在变更 的 False 分支连线' });
@@ -190,7 +201,7 @@ describe('CanvasNodeCard', () => {
       suppressNextPortClickRef: suppressRef,
     });
 
-    render(<CanvasNodeCard {...props} />);
+    render(renderCardElement(props));
 
     // Suppressed port click does not toggle pending connection
     const outputPort = screen.getByRole('button', { name: '从 同步电影 输出端口连线' });

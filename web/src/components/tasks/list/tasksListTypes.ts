@@ -1,12 +1,4 @@
-import type {
-  AccountPool,
-  ActiveJob,
-  DriveRecord,
-  GoogleAccount,
-  SyncTask,
-  SyncTriggerMode,
-  TaskFolderMapping,
-} from '../../../types';
+import type { AccountPool, ActiveJob, DriveRecord, TaskFolderMapping } from '../../../types';
 import type { CarrierSummary } from '../../../utils/streamCalibration';
 
 export type TaskStatusFilter = 'all' | 'on' | 'off';
@@ -17,29 +9,7 @@ export interface StatusFilterOption {
 }
 
 export interface TasksListTableProps {
-  tasks: SyncTask[];
-  filtered: SyncTask[];
-  drives: DriveRecord[];
-  pools: AccountPool[];
-  accounts: GoogleAccount[];
-  activeJobs: ActiveJob[];
-  kw: string;
-  statusFilter: TaskStatusFilter;
-  driveFilter: string;
-  runningTaskId: string;
-  runningLabel: string;
-  onKwChange: (value: string) => void;
-  onStatusFilterChange: (value: TaskStatusFilter) => void;
-  onDriveFilterChange: (value: string) => void;
-  onCreateNew: () => void;
-  onSyncAllIncremental?: () => void;
-  syncingAll?: boolean;
-  onEditTask: (task: SyncTask) => void;
-  onCloneTask: (task: SyncTask) => void;
-  onRunTask: (task: SyncTask, mode: SyncTriggerMode, dryRun: boolean) => void;
-  onRefreshAll: () => Promise<void>;
-  onTriggerJobPoll: () => void;
-  notify: (type: 'success' | 'error' | 'info', msg: string) => void;
+  debounceSeconds?: number;
 }
 
 export interface TaskRowDerivedState {

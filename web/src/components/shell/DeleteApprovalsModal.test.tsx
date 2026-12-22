@@ -2,7 +2,11 @@ import { act, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import axe from 'axe-core';
 import { describe, expect, it, vi } from 'vitest';
-import { domainsForCompletedJobs } from '../../hooks/useAppDomains';
+import {
+  domainsForCompletedJobs,
+  registerJobPollTrigger,
+  setAppDomainsStateForTest,
+} from '../../stores/appDomainsStore';
 import {
   pollActiveJobs,
   resetActiveJobsStore,
@@ -16,27 +20,13 @@ describe('DeleteApprovalsModal', () => {
   it('renders nothing when closed and shows empty state when open with no pending approvals', async () => {
     const user = userEvent.setup();
     const onClose = vi.fn();
-    const onRefreshApprovals = vi.fn().mockResolvedValue(undefined);
+    setAppDomainsStateForTest({ approvals: [] });
 
-    const { rerender } = render(
-      <DeleteApprovalsModal
-        open={false}
-        approvals={[]}
-        onClose={onClose}
-        onRefreshApprovals={onRefreshApprovals}
-      />
-    );
+    const { rerender } = render(<DeleteApprovalsModal open={false} onClose={onClose} />);
 
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
 
-    rerender(
-      <DeleteApprovalsModal
-        open
-        approvals={[]}
-        onClose={onClose}
-        onRefreshApprovals={onRefreshApprovals}
-      />
-    );
+    rerender(<DeleteApprovalsModal open onClose={onClose} />);
 
     const dialog = await screen.findByRole('dialog', { name: '防炸库熔断 · 待确认删除 (0)' });
     expect(dialog).toHaveAttribute('aria-modal', 'true');
@@ -55,7 +45,6 @@ describe('DeleteApprovalsModal', () => {
   it('lists pending approvals with path details, truncates beyond 100 items, and supports Escape / close button', async () => {
     const user = userEvent.setup();
     const onClose = vi.fn();
-    const onRefreshApprovals = vi.fn().mockResolvedValue(undefined);
 
     const manyStrmPaths = Array.from({ length: 102 }, (_, i) => `/data/strm/Movies/File_${i}.strm`);
     const approval = makeApproval({
@@ -65,15 +54,9 @@ describe('DeleteApprovalsModal', () => {
       delete_folder_paths: ['/data/strm/Movies/OldDir'],
       delete_strm_paths: manyStrmPaths,
     });
+    setAppDomainsStateForTest({ approvals: [approval] });
 
-    render(
-      <DeleteApprovalsModal
-        open
-        approvals={[approval]}
-        onClose={onClose}
-        onRefreshApprovals={onRefreshApprovals}
-      />
-    );
+    render(<DeleteApprovalsModal open onClose={onClose} />);
 
     const dialog = await screen.findByRole('dialog', { name: '防炸库熔断 · 待确认删除 (1)' });
     expect(within(dialog).getByText('Movies Sync')).toBeInTheDocument();
@@ -133,14 +116,8 @@ describe('DeleteApprovalsModal', () => {
       delete_strm_paths: manyStrmPaths,
     });
 
-    render(
-      <DeleteApprovalsModal
-        open
-        approvals={[approval]}
-        onClose={vi.fn()}
-        onRefreshApprovals={vi.fn().mockResolvedValue(undefined)}
-      />
-    );
+    setAppDomainsStateForTest({ approvals: [approval] });
+    render(<DeleteApprovalsModal open onClose={vi.fn()} />);
 
     const dialog = await screen.findByRole('dialog');
     await user.click(within(dialog).getByRole('button', { name: '本次待删路径 (250)' }));
@@ -171,6 +148,10 @@ describe('DeleteApprovalsModal', () => {
         strm_deleted: 2,
         meta_deleted_or_gc: 3,
       }),
+      'GET /api/approvals': () => {
+        onRefreshApprovals();
+        return [];
+      },
     });
 
     const approval = makeApproval({
@@ -185,16 +166,12 @@ describe('DeleteApprovalsModal', () => {
         '/data/strm/Anime/Ep01.zh.srt',
       ],
     });
+    setAppDomainsStateForTest({ approvals: [approval] });
 
     render(
       <>
         <ToastViewport />
-        <DeleteApprovalsModal
-          open
-          approvals={[approval]}
-          onClose={onClose}
-          onRefreshApprovals={onRefreshApprovals}
-        />
+        <DeleteApprovalsModal open onClose={onClose} />
       </>
     );
 
@@ -225,17 +202,19 @@ describe('DeleteApprovalsModal', () => {
 
     const calls = installFetchRouter({
       'POST /api/approvals/batch-1/approve': () => pendingApprove,
+      'GET /api/approvals': () => {
+        onRefreshApprovals();
+        return [];
+      },
+    });
+    setAppDomainsStateForTest({
+      approvals: [makeApproval({ id: 'batch-1', task_name: 'Movies Sync' })],
     });
 
     render(
       <>
         <ToastViewport />
-        <DeleteApprovalsModal
-          open
-          approvals={[makeApproval({ id: 'batch-1', task_name: 'Movies Sync' })]}
-          onClose={onClose}
-          onRefreshApprovals={onRefreshApprovals}
-        />
+        <DeleteApprovalsModal open onClose={onClose} />
       </>
     );
 
@@ -256,7 +235,7 @@ describe('DeleteApprovalsModal', () => {
     await waitFor(() => {
       expect(onRefreshApprovals).toHaveBeenCalledTimes(1);
     });
-    expect(calls).toHaveLength(1);
+    expect(calls.filter((c) => c.method === 'POST')).toHaveLength(1);
     expect(calls[0]).toMatchObject({ method: 'POST', url: '/api/approvals/batch-1/approve' });
     expect(await screen.findByText('已放行删除 15 个 STRM')).toBeInTheDocument();
   });
@@ -274,17 +253,19 @@ describe('DeleteApprovalsModal', () => {
         }
         return { ok: true };
       },
+      'GET /api/approvals': () => {
+        onRefreshApprovals();
+        return [];
+      },
+    });
+    setAppDomainsStateForTest({
+      approvals: [makeApproval({ id: 'batch-1', task_name: 'Movies Sync' })],
     });
 
     render(
       <>
         <ToastViewport />
-        <DeleteApprovalsModal
-          open
-          approvals={[makeApproval({ id: 'batch-1', task_name: 'Movies Sync' })]}
-          onClose={onClose}
-          onRefreshApprovals={onRefreshApprovals}
-        />
+        <DeleteApprovalsModal open onClose={onClose} />
       </>
     );
 
@@ -315,20 +296,22 @@ describe('DeleteApprovalsModal', () => {
     const calls = installFetchRouter({
       'DELETE /api/approvals/batch-1': () => ({ ok: true }),
       'DELETE /api/approvals/batch-2': () => ({ ok: true }),
+      'GET /api/approvals': () => {
+        onRefreshApprovals();
+        return [];
+      },
+    });
+    setAppDomainsStateForTest({
+      approvals: [
+        makeApproval({ id: 'batch-1', task_name: 'Movies Sync' }),
+        makeApproval({ id: 'batch-2', task_name: 'TV Sync' }),
+      ],
     });
 
     render(
       <>
         <ToastViewport />
-        <DeleteApprovalsModal
-          open
-          approvals={[
-            makeApproval({ id: 'batch-1', task_name: 'Movies Sync' }),
-            makeApproval({ id: 'batch-2', task_name: 'TV Sync' }),
-          ]}
-          onClose={onClose}
-          onRefreshApprovals={onRefreshApprovals}
-        />
+        <DeleteApprovalsModal open onClose={onClose} />
       </>
     );
 
@@ -340,7 +323,7 @@ describe('DeleteApprovalsModal', () => {
       expect(onRefreshApprovals).toHaveBeenCalledTimes(1);
     });
 
-    expect(calls.map((c) => `${c.method} ${c.url}`)).toEqual([
+    expect(calls.filter((c) => c.method === 'DELETE').map((c) => `${c.method} ${c.url}`)).toEqual([
       'DELETE /api/approvals/batch-1',
       'DELETE /api/approvals/batch-2',
     ]);
@@ -353,6 +336,7 @@ describe('DeleteApprovalsModal', () => {
     const onClose = vi.fn();
     const onRefreshApprovals = vi.fn().mockResolvedValue(undefined);
     const onTriggerJobPoll = vi.fn();
+    registerJobPollTrigger(onTriggerJobPoll);
 
     const calls = installFetchRouter({
       'POST /api/approvals/meta-1/approve/start': () => ({
@@ -361,6 +345,10 @@ describe('DeleteApprovalsModal', () => {
         message: '已启动「Anime」后台放行拉取超大元数据，可在顶部进度条查看实时进度或随时停止',
       }),
       'DELETE /api/approvals/meta-1': () => ({ ok: true }),
+      'GET /api/approvals': () => {
+        onRefreshApprovals();
+        return [];
+      },
     });
 
     const oversizedBatch = makeApproval({
@@ -389,16 +377,11 @@ describe('DeleteApprovalsModal', () => {
       ],
     });
 
+    setAppDomainsStateForTest({ approvals: [oversizedBatch] });
     render(
       <>
         <ToastViewport />
-        <DeleteApprovalsModal
-          open
-          approvals={[oversizedBatch]}
-          onClose={onClose}
-          onRefreshApprovals={onRefreshApprovals}
-          onTriggerJobPoll={onTriggerJobPoll}
-        />
+        <DeleteApprovalsModal open onClose={onClose} />
       </>
     );
 
@@ -477,14 +460,8 @@ describe('DeleteApprovalsModal', () => {
       },
     ]);
 
-    render(
-      <DeleteApprovalsModal
-        open
-        approvals={[oversizedBatch]}
-        onClose={vi.fn()}
-        onRefreshApprovals={vi.fn().mockResolvedValue(undefined)}
-      />
-    );
+    setAppDomainsStateForTest({ approvals: [oversizedBatch] });
+    render(<DeleteApprovalsModal open onClose={vi.fn()} />);
 
     const dialog = await screen.findByRole('dialog', { name: '超大元数据待办 (1)' });
     expect(within(dialog).getByText('后台执行中')).toBeInTheDocument();
@@ -535,15 +512,11 @@ describe('DeleteApprovalsModal', () => {
       reason: '触发防炸库熔断',
     });
 
+    setAppDomainsStateForTest({ approvals: [oversizedBatch, deleteBatch] });
     render(
       <>
         <ToastViewport />
-        <DeleteApprovalsModal
-          open
-          approvals={[oversizedBatch, deleteBatch]}
-          onClose={vi.fn()}
-          onRefreshApprovals={vi.fn().mockResolvedValue(undefined)}
-        />
+        <DeleteApprovalsModal open onClose={vi.fn()} />
       </>
     );
 
@@ -592,24 +565,21 @@ describe('DeleteApprovalsModal', () => {
       ],
     });
 
+    registerJobPollTrigger(() => {
+      void pollActiveJobs({
+        onCompletedJobs: (kinds) => {
+          if (domainsForCompletedJobs(kinds).includes('approvals')) {
+            void onRefreshApprovals();
+          }
+        },
+      });
+    });
+
+    setAppDomainsStateForTest({ approvals: [oversizedBatch] });
     render(
       <>
         <ToastViewport />
-        <DeleteApprovalsModal
-          open
-          approvals={[oversizedBatch]}
-          onClose={vi.fn()}
-          onRefreshApprovals={onRefreshApprovals}
-          onTriggerJobPoll={() => {
-            void pollActiveJobs({
-              onCompletedJobs: (kinds) => {
-                if (domainsForCompletedJobs(kinds).includes('approvals')) {
-                  void onRefreshApprovals();
-                }
-              },
-            });
-          }}
-        />
+        <DeleteApprovalsModal open onClose={vi.fn()} />
       </>
     );
 
@@ -626,6 +596,7 @@ describe('DeleteApprovalsModal', () => {
     resetActiveJobsStore();
     const user = userEvent.setup();
     const onTriggerJobPoll = vi.fn();
+    registerJobPollTrigger(onTriggerJobPoll);
 
     let resolveStart!: (value: { started: boolean; job_id: string; message: string }) => void;
     const pendingStart = new Promise<{ started: boolean; job_id: string; message: string }>(
@@ -657,16 +628,11 @@ describe('DeleteApprovalsModal', () => {
       ],
     });
 
+    setAppDomainsStateForTest({ approvals: [oversizedBatch] });
     const { unmount } = render(
       <>
         <ToastViewport />
-        <DeleteApprovalsModal
-          open
-          approvals={[oversizedBatch]}
-          onClose={vi.fn()}
-          onRefreshApprovals={vi.fn().mockResolvedValue(undefined)}
-          onTriggerJobPoll={onTriggerJobPoll}
-        />
+        <DeleteApprovalsModal open onClose={vi.fn()} />
       </>
     );
 
@@ -745,14 +711,8 @@ describe('DeleteApprovalsModal', () => {
       }),
     ];
 
-    render(
-      <DeleteApprovalsModal
-        open
-        approvals={approvals}
-        onClose={vi.fn()}
-        onRefreshApprovals={vi.fn().mockResolvedValue(undefined)}
-      />
-    );
+    setAppDomainsStateForTest({ approvals });
+    render(<DeleteApprovalsModal open onClose={vi.fn()} />);
 
     const dialog = await screen.findByRole('dialog', { name: '防炸库熔断 · 待确认删除 (3)' });
     expect(within(dialog).getByText('15m 窗口超限')).toBeInTheDocument();
@@ -788,20 +748,22 @@ describe('DeleteApprovalsModal', () => {
         job_id: 'job-meta-clear',
         message: '已启动后台拉取',
       }),
+      'GET /api/approvals': () => {
+        onRefreshApprovals();
+        return [];
+      },
+    });
+    setAppDomainsStateForTest({
+      approvals: [
+        makeApproval({ id: 'batch-ok', task_name: 'Movies Sync' }),
+        makeApproval({ id: 'batch-fail', task_name: 'TV Sync' }),
+      ],
     });
 
     const { unmount } = render(
       <>
         <ToastViewport />
-        <DeleteApprovalsModal
-          open
-          approvals={[
-            makeApproval({ id: 'batch-ok', task_name: 'Movies Sync' }),
-            makeApproval({ id: 'batch-fail', task_name: 'TV Sync' }),
-          ]}
-          onClose={onClose}
-          onRefreshApprovals={onRefreshApprovals}
-        />
+        <DeleteApprovalsModal open onClose={onClose} />
       </>
     );
 
@@ -834,15 +796,11 @@ describe('DeleteApprovalsModal', () => {
       ],
     });
 
+    setAppDomainsStateForTest({ approvals: [oversizedBatch] });
     render(
       <>
         <ToastViewport />
-        <DeleteApprovalsModal
-          open
-          approvals={[oversizedBatch]}
-          onClose={vi.fn()}
-          onRefreshApprovals={vi.fn().mockResolvedValue(undefined)}
-        />
+        <DeleteApprovalsModal open onClose={vi.fn()} />
       </>
     );
 
@@ -866,6 +824,8 @@ describe('DeleteApprovalsModal', () => {
     let resolveMute!: (value: { ok: boolean }) => void;
     let resolveApprove!: (value: { strm_deleted: number }) => void;
     let resolveSingleReject!: (value: { ok: boolean }) => void;
+
+    let onApprovalsRefresh = vi.fn();
 
     installFetchRouter({
       'DELETE /api/approvals/footer-1': () =>
@@ -891,23 +851,25 @@ describe('DeleteApprovalsModal', () => {
         new Promise<{ ok: boolean }>((resolve) => {
           resolveSingleReject = resolve;
         }),
+      'GET /api/approvals': () => {
+        onApprovalsRefresh();
+        return [];
+      },
     });
 
-    // Footer reject-all: session reset mid-flight stops loop, skips notify/onClose/onRefreshApprovals
+    // Footer reject-all: session reset mid-flight stops loop, skips notify/onClose/refresh
     const footerClose = vi.fn();
-    const footerRefresh = vi.fn().mockResolvedValue(undefined);
+    onApprovalsRefresh = vi.fn();
+    setAppDomainsStateForTest({
+      approvals: [
+        makeApproval({ id: 'footer-1', task_name: 'Batch 1' }),
+        makeApproval({ id: 'footer-2', task_name: 'Batch 2' }),
+      ],
+    });
     const footerView = render(
       <>
         <ToastViewport />
-        <DeleteApprovalsModal
-          open
-          approvals={[
-            makeApproval({ id: 'footer-1', task_name: 'Batch 1' }),
-            makeApproval({ id: 'footer-2', task_name: 'Batch 2' }),
-          ]}
-          onClose={footerClose}
-          onRefreshApprovals={footerRefresh}
-        />
+        <DeleteApprovalsModal open onClose={footerClose} />
       </>
     );
 
@@ -920,7 +882,7 @@ describe('DeleteApprovalsModal', () => {
     await Promise.resolve();
     await Promise.resolve();
     expect(footerClose).not.toHaveBeenCalled();
-    expect(footerRefresh).not.toHaveBeenCalled();
+    expect(onApprovalsRefresh).not.toHaveBeenCalled();
     expect(screen.getByTestId('toast-status-region')).toHaveTextContent('');
     footerView.unmount();
 
@@ -935,16 +897,12 @@ describe('DeleteApprovalsModal', () => {
       oversized_meta_items: [],
     });
 
-    const metaRejectRefresh = vi.fn().mockResolvedValue(undefined);
+    onApprovalsRefresh = vi.fn();
+    setAppDomainsStateForTest({ approvals: [oversizedBatch] });
     const metaRejectView = render(
       <>
         <ToastViewport />
-        <DeleteApprovalsModal
-          open
-          approvals={[oversizedBatch]}
-          onClose={vi.fn()}
-          onRefreshApprovals={metaRejectRefresh}
-        />
+        <DeleteApprovalsModal open onClose={vi.fn()} />
       </>
     );
     await user.click(
@@ -954,18 +912,14 @@ describe('DeleteApprovalsModal', () => {
     resolveOversizedReject({ ok: true });
     await Promise.resolve();
     await Promise.resolve();
-    expect(metaRejectRefresh).not.toHaveBeenCalled();
+    expect(onApprovalsRefresh).not.toHaveBeenCalled();
 
-    const metaMuteRefresh = vi.fn().mockResolvedValue(undefined);
+    onApprovalsRefresh = vi.fn();
+    setAppDomainsStateForTest({ approvals: [oversizedBatch] });
     const metaMuteView = render(
       <>
         <ToastViewport />
-        <DeleteApprovalsModal
-          open
-          approvals={[oversizedBatch]}
-          onClose={vi.fn()}
-          onRefreshApprovals={metaMuteRefresh}
-        />
+        <DeleteApprovalsModal open onClose={vi.fn()} />
       </>
     );
     await user.click(
@@ -975,20 +929,18 @@ describe('DeleteApprovalsModal', () => {
     resolveMute({ ok: true });
     await Promise.resolve();
     await Promise.resolve();
-    expect(metaMuteRefresh).not.toHaveBeenCalled();
+    expect(onApprovalsRefresh).not.toHaveBeenCalled();
     metaMuteView.unmount();
 
     // Circuit-breaker approve & reject: unmount/session reset mid-flight suppresses callbacks
-    const approveRefresh = vi.fn().mockResolvedValue(undefined);
+    onApprovalsRefresh = vi.fn();
+    setAppDomainsStateForTest({
+      approvals: [makeApproval({ id: 'del-guard', task_name: 'Delete Guard' })],
+    });
     const approveView = render(
       <>
         <ToastViewport />
-        <DeleteApprovalsModal
-          open
-          approvals={[makeApproval({ id: 'del-guard', task_name: 'Delete Guard' })]}
-          onClose={vi.fn()}
-          onRefreshApprovals={approveRefresh}
-        />
+        <DeleteApprovalsModal open onClose={vi.fn()} />
       </>
     );
     await user.click(
@@ -998,18 +950,16 @@ describe('DeleteApprovalsModal', () => {
     resolveApprove({ strm_deleted: 5 });
     await Promise.resolve();
     await Promise.resolve();
-    expect(approveRefresh).not.toHaveBeenCalled();
+    expect(onApprovalsRefresh).not.toHaveBeenCalled();
 
-    const singleRejectRefresh = vi.fn().mockResolvedValue(undefined);
+    onApprovalsRefresh = vi.fn();
+    setAppDomainsStateForTest({
+      approvals: [makeApproval({ id: 'del-guard', task_name: 'Delete Guard' })],
+    });
     const singleRejectView = render(
       <>
         <ToastViewport />
-        <DeleteApprovalsModal
-          open
-          approvals={[makeApproval({ id: 'del-guard', task_name: 'Delete Guard' })]}
-          onClose={vi.fn()}
-          onRefreshApprovals={singleRejectRefresh}
-        />
+        <DeleteApprovalsModal open onClose={vi.fn()} />
       </>
     );
     await user.click(
@@ -1019,7 +969,7 @@ describe('DeleteApprovalsModal', () => {
     resolveSingleReject({ ok: true });
     await Promise.resolve();
     await Promise.resolve();
-    expect(singleRejectRefresh).not.toHaveBeenCalled();
+    expect(onApprovalsRefresh).not.toHaveBeenCalled();
     singleRejectView.unmount();
   });
 
@@ -1084,14 +1034,8 @@ describe('DeleteApprovalsModal', () => {
       }),
     ];
 
-    render(
-      <DeleteApprovalsModal
-        open
-        approvals={approvals}
-        onClose={vi.fn()}
-        onRefreshApprovals={vi.fn().mockResolvedValue(undefined)}
-      />
-    );
+    setAppDomainsStateForTest({ approvals });
+    render(<DeleteApprovalsModal open onClose={vi.fn()} />);
 
     const dialog = await screen.findByRole('dialog', { name: '防炸库熔断 · 待确认删除 (4)' });
     const embyBadges = within(dialog).getAllByText('Emby Webhook');

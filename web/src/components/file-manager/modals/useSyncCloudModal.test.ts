@@ -1,6 +1,7 @@
 import { act, renderHook } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { fileManagerApi } from '../../../api/filemanager';
+import { getToasts } from '../../../stores/toastStore';
 import { makeFmEntry, makeTask } from '../../../test/fixtures';
 import type { FmSyncSelectedResp } from '../../../types';
 import { useSyncCloudModal } from './useSyncCloudModal';
@@ -47,7 +48,6 @@ describe('useSyncCloudModal', () => {
         selectedItems: [makeFmEntry({ id: 'node-1' })],
         tasks: [otherTask, matchingTask],
         defaultOutputDir: '/custom/default',
-        notify: vi.fn(),
       })
     );
 
@@ -74,7 +74,6 @@ describe('useSyncCloudModal', () => {
         selectedItems: [makeFmEntry({ id: 'node-1' })],
         tasks: [otherTask],
         defaultOutputDir: '/custom/strm',
-        notify: vi.fn(),
       })
     );
 
@@ -93,7 +92,6 @@ describe('useSyncCloudModal', () => {
         driveId: 'drv-empty',
         selectedItems: [makeFmEntry({ id: 'node-1' })],
         tasks: [],
-        notify: vi.fn(),
       })
     );
     expect(fallbackDefault.current.state.outputDir).toBe('/Media/strm');
@@ -122,7 +120,6 @@ describe('useSyncCloudModal', () => {
         driveId: 'drv-1',
         selectedItems: [makeFmEntry({ id: 'node-1' })],
         tasks: [taskA, taskB],
-        notify: vi.fn(),
       })
     );
 
@@ -226,7 +223,6 @@ describe('useSyncCloudModal', () => {
       .mockRejectedValueOnce(new Error('后端超时'));
 
     const onDone = vi.fn();
-    const notify = vi.fn();
 
     const { result } = renderHook(() =>
       useSyncCloudModal({
@@ -235,7 +231,6 @@ describe('useSyncCloudModal', () => {
         tasks: [],
         defaultOutputDir: '  /data/strm/Custom  ',
         onDone,
-        notify,
       })
     );
 
@@ -258,9 +253,11 @@ describe('useSyncCloudModal', () => {
         concurrency: 1,
       })
     );
-    expect(notify).toHaveBeenLastCalledWith(
-      'info',
-      '预演完成：预计 STRM +3/~1，元数据下载 2/上传 0'
+    expect(getToasts()[getToasts().length - 1]).toEqual(
+      expect.objectContaining({
+        type: 'info',
+        text: '预演完成：预计 STRM +3/~1，元数据下载 2/上传 0',
+      })
     );
     expect(onDone).not.toHaveBeenCalled();
 
@@ -268,21 +265,30 @@ describe('useSyncCloudModal', () => {
     await act(async () => {
       await result.current.runSync(false);
     });
-    expect(notify).toHaveBeenLastCalledWith('success', '同步完成：STRM +3/~1，元数据下载 2/上传 1');
+    expect(getToasts()[getToasts().length - 1]).toEqual(
+      expect.objectContaining({
+        type: 'success',
+        text: '同步完成：STRM +3/~1，元数据下载 2/上传 1',
+      })
+    );
     expect(onDone).toHaveBeenCalledTimes(1);
 
     // 3. Live sync partial failure
     await act(async () => {
       await result.current.runSync(false);
     });
-    expect(notify).toHaveBeenLastCalledWith('error', '同步完成（存在失败）：成功 2，失败 1');
+    expect(getToasts()[getToasts().length - 1]).toEqual(
+      expect.objectContaining({ type: 'error', text: '同步完成（存在失败）：成功 2，失败 1' })
+    );
     expect(onDone).toHaveBeenCalledTimes(2);
 
     // 4. API rejection
     await act(async () => {
       await result.current.runSync(false);
     });
-    expect(notify).toHaveBeenLastCalledWith('error', '后端超时');
+    expect(getToasts()[getToasts().length - 1]).toEqual(
+      expect.objectContaining({ type: 'error', text: '后端超时' })
+    );
     expect(onDone).toHaveBeenCalledTimes(2);
     expect(result.current.state.running).toBe(false);
   });
@@ -303,7 +309,6 @@ describe('useSyncCloudModal', () => {
         driveId: 'drv-1',
         selectedItems: [makeFmEntry({ id: 'n1' })],
         tasks: [taskA, taskB],
-        notify: vi.fn(),
       })
     );
 

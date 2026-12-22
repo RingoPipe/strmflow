@@ -6,7 +6,7 @@ import {
   inlineButtonsEqual,
   type TelegramTemplateEventKey,
 } from '../telegramTemplateHelpers';
-import type { NotifyToastFn, TelegramConfig } from '../types';
+import type { TelegramConfig } from '../types';
 
 export type StudioTab = 'standard' | 'rich' | 'buttons';
 export type StudioViewMode = 'code' | 'split' | 'preview';
@@ -33,7 +33,6 @@ export interface UseTelegramTemplateStudioParams {
     inlineButtons?: TelegramInlineButtonTemplate[][] | null;
   }) => void;
   onClose: () => void;
-  notify?: NotifyToastFn;
 }
 
 export interface StudioDraftSnapshot {

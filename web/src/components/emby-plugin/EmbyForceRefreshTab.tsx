@@ -5,8 +5,7 @@ import { LiveStatus } from '../ui/Status';
 import { Panel } from '../ui/Layout';
 import { btnPrimaryCls, inputCls, selectCls } from '../ui/styles';
 
-interface EmbyForceRefreshTabProps {
-  servers: EmbyServerConfig[];
+export interface EmbyForceRefreshForm {
   forceServerId: string;
   forcePath: string;
   forcePathError?: string;
@@ -14,8 +13,9 @@ interface EmbyForceRefreshTabProps {
   replaceAllImages: boolean;
   syncExternalSubtitles: boolean;
   extractMissingMediaInfo: boolean;
-  forcing: boolean;
-  forceLogs: string[];
+}
+
+export interface EmbyForceRefreshActions {
   onChangeServerId: (value: string) => void;
   onChangePath: (value: string) => void;
   onChangeReplaceAllMeta: (value: boolean) => void;
@@ -25,25 +25,39 @@ interface EmbyForceRefreshTabProps {
   onForceRefresh: () => Promise<void>;
 }
 
+interface EmbyForceRefreshTabProps {
+  servers: EmbyServerConfig[];
+  form: EmbyForceRefreshForm;
+  forcing: boolean;
+  forceLogs: string[];
+  actions: EmbyForceRefreshActions;
+}
+
 export function EmbyForceRefreshTab({
   servers,
-  forceServerId,
-  forcePath,
-  forcePathError,
-  replaceAllMeta,
-  replaceAllImages,
-  syncExternalSubtitles,
-  extractMissingMediaInfo,
+  form,
   forcing,
   forceLogs,
-  onChangeServerId,
-  onChangePath,
-  onChangeReplaceAllMeta,
-  onChangeReplaceAllImages,
-  onChangeSyncExternalSubtitles,
-  onChangeExtractMissingMediaInfo,
-  onForceRefresh,
+  actions,
 }: EmbyForceRefreshTabProps) {
+  const {
+    forceServerId,
+    forcePath,
+    forcePathError,
+    replaceAllMeta,
+    replaceAllImages,
+    syncExternalSubtitles,
+    extractMissingMediaInfo,
+  } = form;
+  const {
+    onChangeServerId,
+    onChangePath,
+    onChangeReplaceAllMeta,
+    onChangeReplaceAllImages,
+    onChangeSyncExternalSubtitles,
+    onChangeExtractMissingMediaInfo,
+    onForceRefresh,
+  } = actions;
   const selectedServer = forceServerId ? servers.find((s) => s.id === forceServerId) : undefined;
   const selectedServerDisabled = Boolean(selectedServer && !selectedServer.enabled);
 

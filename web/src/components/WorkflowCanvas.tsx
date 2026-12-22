@@ -3,6 +3,7 @@ import type { WorkflowEdge, WorkflowNode, WorkflowNodeRun } from '../types';
 import { CanvasControls } from './workflows/canvas/CanvasControls';
 import { CanvasEdgesLayer } from './workflows/canvas/CanvasEdgesLayer';
 import { CanvasNodeCard } from './workflows/canvas/CanvasNodeCard';
+import { WorkflowCanvasProvider } from './workflows/canvas/WorkflowCanvasProvider';
 import {
   NODE_H,
   NODE_W,
@@ -213,6 +214,45 @@ export function WorkflowCanvas({
 
   const pendingSourceNode = pendingConnection ? displayNodeById[pendingConnection.sourceId] : null;
 
+  const canvasContextValue = useMemo(
+    () => ({
+      driveNameById,
+      taskNameById,
+      pendingConnection,
+      activeWire,
+      suppressNextPortClickRef,
+      nodeRef: registerNodeRef,
+      onSelectNode,
+      onSelectEdge,
+      onStartDrag: startNodeDrag,
+      onMoveNode,
+      onDeleteNode: handleDeleteNode,
+      onStartWiring: setWiring,
+      onClearWiring: clearWiring,
+      onTogglePendingConnection: togglePendingConnection,
+      onCompleteConnection: completeConnection,
+      announce,
+    }),
+    [
+      driveNameById,
+      taskNameById,
+      pendingConnection,
+      activeWire,
+      suppressNextPortClickRef,
+      registerNodeRef,
+      onSelectNode,
+      onSelectEdge,
+      startNodeDrag,
+      onMoveNode,
+      handleDeleteNode,
+      setWiring,
+      clearWiring,
+      togglePendingConnection,
+      completeConnection,
+      announce,
+    ]
+  );
+
   return (
     <div
       ref={containerRef}
@@ -344,30 +384,16 @@ export function WorkflowCanvas({
           announce={announce}
         />
 
-        {displayNodes.map((node) => (
-          <CanvasNodeCard
-            key={node.id}
-            node={node}
-            isSelected={selectedNodeId === node.id}
-            run={nodeRunMap[node.id]}
-            driveNameById={driveNameById}
-            taskNameById={taskNameById}
-            pendingConnection={pendingConnection}
-            activeWire={activeWire}
-            suppressNextPortClickRef={suppressNextPortClickRef}
-            nodeRef={registerNodeRef}
-            onSelectNode={onSelectNode}
-            onSelectEdge={onSelectEdge}
-            onStartDrag={startNodeDrag}
-            onMoveNode={onMoveNode}
-            onDeleteNode={handleDeleteNode}
-            onStartWiring={setWiring}
-            onClearWiring={clearWiring}
-            onTogglePendingConnection={togglePendingConnection}
-            onCompleteConnection={completeConnection}
-            announce={announce}
-          />
-        ))}
+        <WorkflowCanvasProvider value={canvasContextValue}>
+          {displayNodes.map((node) => (
+            <CanvasNodeCard
+              key={node.id}
+              node={node}
+              isSelected={selectedNodeId === node.id}
+              run={nodeRunMap[node.id]}
+            />
+          ))}
+        </WorkflowCanvasProvider>
       </div>
     </div>
   );

@@ -6,6 +6,7 @@ import { authApi } from '../../api/auth';
 import { installFetchRouter, makeConfig } from '../../test/fixtures';
 import type { UpdateStatusSnapshot } from '../../types';
 import * as clipboardUtils from '../../utils/clipboard';
+import { getToasts } from '../../stores/toastStore';
 import { SystemUpdateSection } from './SystemUpdateSection';
 
 function makeSnapshot(overrides: Partial<UpdateStatusSnapshot> = {}): UpdateStatusSnapshot {
@@ -91,8 +92,7 @@ describe('SystemUpdateSection', () => {
     });
 
     const onChange = vi.fn();
-    const notify = vi.fn();
-    render(<SystemUpdateSection draft={makeConfig()} onChange={onChange} notify={notify} />);
+    render(<SystemUpdateSection draft={makeConfig()} onChange={onChange} />);
 
     await waitFor(() => {
       expect(screen.getByText(/当前版本 v0\.2\.1/)).toBeInTheDocument();
@@ -114,7 +114,9 @@ describe('SystemUpdateSection', () => {
       const applyCall = calls.find((c) => c.url === '/api/system/update/apply');
       expect(applyCall?.body).toMatchObject({ allow_channel_switch: true });
     });
-    expect(notify).toHaveBeenCalledWith('success', '已触发更新');
+    expect(getToasts()).toContainEqual(
+      expect.objectContaining({ type: 'success', text: '已触发更新' })
+    );
   });
 
   it('notifies with info level when remote image matches current container while CI is building', async () => {
@@ -156,8 +158,7 @@ describe('SystemUpdateSection', () => {
       }),
     });
 
-    const notify = vi.fn();
-    render(<SystemUpdateSection draft={makeConfig()} onChange={vi.fn()} notify={notify} />);
+    render(<SystemUpdateSection draft={makeConfig()} onChange={vi.fn()} />);
 
     await waitFor(() => {
       expect(screen.getByRole('button', { name: /立即更新/ })).toBeInTheDocument();
@@ -165,9 +166,11 @@ describe('SystemUpdateSection', () => {
 
     await user.click(screen.getByRole('button', { name: /立即更新/ }));
     await waitFor(() => {
-      expect(notify).toHaveBeenCalledWith(
-        'info',
-        expect.stringContaining('CI 镜像可能仍在构建发布中')
+      expect(getToasts()).toContainEqual(
+        expect.objectContaining({
+          type: 'info',
+          text: expect.stringContaining('CI 镜像可能仍在构建发布中'),
+        })
       );
     });
   });
@@ -227,9 +230,7 @@ describe('SystemUpdateSection', () => {
       }),
     });
 
-    const { container } = render(
-      <SystemUpdateSection draft={makeConfig()} onChange={vi.fn()} notify={vi.fn()} />
-    );
+    const { container } = render(<SystemUpdateSection draft={makeConfig()} onChange={vi.fn()} />);
 
     // Polite live-region containers are mounted before dynamic banners appear
     const initialStatusRegions = screen.getAllByRole('status');
@@ -315,13 +316,11 @@ describe('SystemUpdateSection', () => {
       });
     });
 
-    const notify = vi.fn();
     const initialDraft = makeConfig();
     const { rerender } = render(
       <SystemUpdateSection
         draft={{ ...initialDraft, update: { ...initialDraft.update!, channel: 'stable' } }}
         onChange={vi.fn()}
-        notify={notify}
       />
     );
 
@@ -332,7 +331,6 @@ describe('SystemUpdateSection', () => {
       <SystemUpdateSection
         draft={{ ...initialDraft, update: { ...initialDraft.update!, channel: 'dev' } }}
         onChange={vi.fn()}
-        notify={notify}
       />
     );
 
@@ -367,7 +365,7 @@ describe('SystemUpdateSection', () => {
 
     expect(screen.getByText(/当前版本 v0\.4\.0-dev/)).toBeInTheDocument();
     expect(screen.queryByText(/0\.1\.0-stale/)).not.toBeInTheDocument();
-    expect(notify).not.toHaveBeenCalledWith('error', expect.anything());
+    expect(getToasts().filter((t) => t.type === 'error')).toHaveLength(0);
   });
 
   it('polls /healthz single-flight without overlap, survives channel switches, and cleans up on unmount', async () => {
@@ -408,13 +406,11 @@ describe('SystemUpdateSection', () => {
       return Promise.reject(new Error(`Unexpected fetch: ${String(input)}`));
     });
 
-    const notify = vi.fn();
     const initialDraft = makeConfig();
     const { rerender, unmount } = render(
       <SystemUpdateSection
         draft={{ ...initialDraft, update: { ...initialDraft.update!, channel: 'stable' } }}
         onChange={vi.fn()}
-        notify={notify}
       />
     );
 
@@ -449,7 +445,6 @@ describe('SystemUpdateSection', () => {
       <SystemUpdateSection
         draft={{ ...initialDraft, update: { ...initialDraft.update!, channel: 'dev' } }}
         onChange={vi.fn()}
-        notify={notify}
       />
     );
     expect(healthzSignals[0]?.aborted).toBe(false);
@@ -487,16 +482,19 @@ describe('SystemUpdateSection', () => {
       .mockResolvedValueOnce(true)
       .mockResolvedValueOnce(false);
 
-    const notify = vi.fn();
-    render(<SystemUpdateSection draft={makeConfig()} onChange={vi.fn()} notify={notify} />);
+    render(<SystemUpdateSection draft={makeConfig()} onChange={vi.fn()} />);
 
     const copyBtn = await screen.findByRole('button', { name: /复制命令/ });
     await user.click(copyBtn);
     expect(copySpy).toHaveBeenCalledWith('docker compose pull && docker compose up -d');
-    expect(notify).toHaveBeenCalledWith('success', '更新命令已复制到剪贴板');
+    expect(getToasts()).toContainEqual(
+      expect.objectContaining({ type: 'success', text: '更新命令已复制到剪贴板' })
+    );
 
     await user.click(copyBtn);
-    expect(notify).toHaveBeenCalledWith('error', '复制失败，请手动选中复制');
+    expect(getToasts()).toContainEqual(
+      expect.objectContaining({ type: 'error', text: '复制失败，请手动选中复制' })
+    );
   });
 
   it('waits for a new boot_id instead of reloading at 12s, disables channel select while restarting, and reloads once boot_id changes', async () => {
@@ -549,7 +547,7 @@ describe('SystemUpdateSection', () => {
         return Promise.reject(new Error(`Unexpected fetch: ${String(input)}`));
       });
 
-      render(<SystemUpdateSection draft={makeConfig()} onChange={vi.fn()} notify={vi.fn()} />);
+      render(<SystemUpdateSection draft={makeConfig()} onChange={vi.fn()} />);
       await act(async () => {
         await Promise.resolve();
       });
@@ -652,7 +650,7 @@ describe('SystemUpdateSection', () => {
         return Promise.reject(new Error(`Unexpected fetch: ${url}`));
       });
 
-      render(<SystemUpdateSection draft={makeConfig()} onChange={vi.fn()} notify={vi.fn()} />);
+      render(<SystemUpdateSection draft={makeConfig()} onChange={vi.fn()} />);
       await act(async () => {
         await Promise.resolve();
       });
@@ -739,8 +737,7 @@ describe('SystemUpdateSection', () => {
         return Promise.reject(new Error(`Unexpected fetch: ${String(input)}`));
       });
 
-      const notify = vi.fn();
-      render(<SystemUpdateSection draft={makeConfig()} onChange={vi.fn()} notify={notify} />);
+      render(<SystemUpdateSection draft={makeConfig()} onChange={vi.fn()} />);
       await act(async () => {
         await Promise.resolve();
       });
@@ -770,7 +767,12 @@ describe('SystemUpdateSection', () => {
       expect(
         screen.queryByText('更新已下发，服务正在重启切换中，恢复健康后页面将自动刷新...')
       ).not.toBeInTheDocument();
-      expect(notify).toHaveBeenCalledWith('info', '等待重启超时，请手动刷新页面确认新版本状态');
+      expect(getToasts()).toContainEqual(
+        expect.objectContaining({
+          type: 'info',
+          text: '等待重启超时，请手动刷新页面确认新版本状态',
+        })
+      );
 
       // Advancing further must not schedule additional /healthz polls after timeout
       await act(async () => {

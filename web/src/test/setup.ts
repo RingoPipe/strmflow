@@ -3,6 +3,7 @@ import { cleanup } from '@testing-library/react';
 import { afterEach, beforeEach, vi } from 'vitest';
 import { clearSseLogs, syncSseConnection } from '../stores/sseLogStore';
 import { resetActiveJobsStore } from '../stores/activeJobsStore';
+import { resetAppDomainsStore } from '../stores/appDomainsStore';
 import { resetOverviewStore } from '../stores/overviewStore';
 import { resetToastStore } from '../stores/toastStore';
 import { resetServerBuildTrackerForTest } from '../api/client';
@@ -199,6 +200,7 @@ beforeEach(() => {
   resetToastStore();
   resetOverviewStore();
   resetActiveJobsStore();
+  resetAppDomainsStore();
 });
 
 afterEach(() => {
@@ -208,6 +210,7 @@ afterEach(() => {
   resetToastStore();
   resetOverviewStore();
   resetActiveJobsStore();
+  resetAppDomainsStore();
   resetServerBuildTrackerForTest();
   memoryLocalStorage.clear();
   memorySessionStorage.clear();
