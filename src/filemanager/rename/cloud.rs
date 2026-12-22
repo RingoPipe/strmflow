@@ -44,6 +44,7 @@ pub(super) async fn rename_cloud_item(
 
     coord
         .gdrive
+        .pool()
         .rename_file_pooled(
             write_pool.call_ctx(),
             &write_pool.drive_id,
@@ -303,6 +304,7 @@ async fn spawn_cloud_rename_tasks(
         guard.join_set.spawn(async move {
             let _permit = permit;
             match gdrive
+                .pool()
                 .rename_file_pooled(pool.call_ctx(), &pool.drive_id, &id, &clean_new)
                 .await
             {

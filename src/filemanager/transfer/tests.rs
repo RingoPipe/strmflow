@@ -2038,6 +2038,7 @@ async fn test_copy_cloud_folder_recursive_403_404_does_not_poison_dst_drive_pool
     // Both healthy dst_drive accounts must NOT have drv_dst in denied_drives.
     let snaps = coord
         .gdrive
+        .pool()
         .get_account_health_snapshots(&[acc_w1.clone(), acc_w2.clone()]);
     for snap in &snaps {
         assert!(
@@ -2052,6 +2053,7 @@ async fn test_copy_cloud_folder_recursive_403_404_does_not_poison_dst_drive_pool
     // Confirm subsequent write operations on dst_drive still succeed with acc_w1 and acc_w2.
     let follow_up = coord
         .gdrive
+        .pool()
         .create_folder_pooled(
             crate::gdrive::PoolCallCtx {
                 candidates: std::slice::from_ref(&acc_w1),
@@ -4373,6 +4375,7 @@ fn assert_fault_health(
 ) {
     let snaps = coord
         .gdrive
+        .pool()
         .get_account_health_snapshots(&[acc_w1.clone(), acc_w2.clone()]);
     let s1 = snaps.iter().find(|s| s.account_id == acc_w1.id).unwrap();
     let s2 = snaps.iter().find(|s| s.account_id == acc_w2.id).unwrap();

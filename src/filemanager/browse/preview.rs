@@ -286,6 +286,7 @@ async fn save_cloud_file_content(
         resolve_drive_writable_pool_or_err(coord, &drive, &acc, false, "编辑云端文件").await?;
     let updated = coord
         .gdrive
+        .pool()
         .upload_metadata_file_pooled(
             crate::gdrive::PoolCallCtx {
                 candidates: &write_pool.accts,

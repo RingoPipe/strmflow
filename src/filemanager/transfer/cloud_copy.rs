@@ -122,6 +122,7 @@ pub(super) async fn create_cloud_folder_levels(
         let make_dir_fut = |(d, mapped_parent): (CloudNode, String)| async move {
             let created = coord
                 .gdrive
+                .pool()
                 .create_folder_pooled(
                     crate::gdrive::PoolCallCtx {
                         candidates: pool.write_accts,
@@ -248,6 +249,7 @@ async fn copy_cloud_folder_files(
     let make_copy_fut = |(f, mapped_parent): (CloudNode, String)| async move {
         coord
             .gdrive
+            .pool()
             .copy_file_pooled(
                 crate::gdrive::PoolCallCtx {
                     candidates: pool.write_accts,
@@ -367,6 +369,7 @@ async fn rollback_partial_folder_copy(
 
     match coord
         .gdrive
+        .pool()
         .trash_file_pooled(
             &trash_accts,
             &pool_key,
@@ -472,6 +475,7 @@ pub(super) async fn copy_cloud_folder_recursive_with_pool(
     };
     let new_root = coord
         .gdrive
+        .pool()
         .create_folder_pooled(
             crate::gdrive::PoolCallCtx {
                 candidates: dir_pool.write_accts,
@@ -628,6 +632,7 @@ async fn copy_top_level_files_pooled(
         .map(|(node, old_p, accts)| async move {
             match coord
                 .gdrive
+                .pool()
                 .copy_file_pooled(
                     crate::gdrive::PoolCallCtx {
                         candidates: &accts,
@@ -683,6 +688,7 @@ async fn trash_copied_sources_pooled(
         .map(|candidate| async move {
             let res = coord
                 .gdrive
+                .pool()
                 .trash_file_pooled(
                     &trash_pool.accts,
                     &trash_pool.pool_key,

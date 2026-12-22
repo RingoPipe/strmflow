@@ -347,7 +347,7 @@ impl GoogleDriveHub {
             if abort_ctx.check_aborted().is_some() {
                 return Ok(None);
             }
-            let (idx, call_guard) = match self.select_and_begin_from_pool(
+            let (idx, call_guard) = match self.pool().select_and_begin_from_pool(
                 &config.pool_key,
                 config.strategy,
                 active_pool,
@@ -394,7 +394,7 @@ impl GoogleDriveHub {
                     let msg = e.to_string();
                     let kind = super::classify_drive_scoped_error(&msg);
                     call_guard.mark_error();
-                    self.record_pool_error(
+                    self.pool().record_pool_error(
                         &cand.id,
                         &config.drive_id,
                         kind,
@@ -415,7 +415,7 @@ impl GoogleDriveHub {
         if !hit_all_cooling
             && rate_limit_hits < MAX_RATE_LIMIT_FAILOVER_HITS
             && !tried_probe_ids.contains(&primary_acc.id)
-            && !self.is_account_cooling(&primary_acc.id)
+            && !self.pool().is_account_cooling(&primary_acc.id)
         {
             let tok = self
                 .inner
@@ -447,7 +447,7 @@ impl GoogleDriveHub {
             Err(e) => {
                 let msg = e.to_string();
                 if super::classify_error(&msg) == PoolErrorKind::RateLimited {
-                    self.record_pool_error(
+                    self.pool().record_pool_error(
                         &probe_acc.id,
                         drive_id,
                         PoolErrorKind::RateLimited,
@@ -468,7 +468,7 @@ impl GoogleDriveHub {
             Err(e) => {
                 let msg = e.to_string();
                 if super::classify_error(&msg) == PoolErrorKind::RateLimited {
-                    self.record_pool_error(
+                    self.pool().record_pool_error(
                         &probe_acc.id,
                         drive_id,
                         PoolErrorKind::RateLimited,

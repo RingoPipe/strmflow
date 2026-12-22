@@ -976,6 +976,7 @@ impl SyncCoordinator {
                 let _permit = permit;
                 let child_path = format!("{}/{}", gp, child_name);
                 let res = hub
+                    .pool()
                     .move_file_parent_pooled(
                         PoolCallCtx {
                             candidates: &w_accts,
@@ -1008,6 +1009,7 @@ impl SyncCoordinator {
     ) -> bool {
         match self
             .gdrive
+            .pool()
             .has_any_live_child_pooled(
                 PoolCallCtx {
                     candidates: &pool.read_accts,
@@ -1040,6 +1042,7 @@ impl SyncCoordinator {
 
         if let Err(e) = self
             .gdrive
+            .pool()
             .trash_file_pooled(
                 &pool.write_accts,
                 &pool.write_pkey,
@@ -1476,24 +1479,26 @@ impl SyncCoordinator {
                 let _permit = permit;
                 let res = match &op {
                     PlannedFileOp::Trash { node_id, .. } => {
-                        hub.trash_file_pooled(&w_accts, &w_pk, w_strat, w_cd, &did, node_id)
+                        hub.pool()
+                            .trash_file_pooled(&w_accts, &w_pk, w_strat, w_cd, &did, node_id)
                             .await
                     }
                     PlannedFileOp::Rename {
                         node_id, new_name, ..
                     } => {
-                        hub.rename_file_pooled(
-                            PoolCallCtx {
-                                candidates: &w_accts,
-                                pool_key: &w_pk,
-                                strategy: w_strat,
-                                cooldown_base_secs: w_cd,
-                            },
-                            &did,
-                            node_id,
-                            new_name,
-                        )
-                        .await
+                        hub.pool()
+                            .rename_file_pooled(
+                                PoolCallCtx {
+                                    candidates: &w_accts,
+                                    pool_key: &w_pk,
+                                    strategy: w_strat,
+                                    cooldown_base_secs: w_cd,
+                                },
+                                &did,
+                                node_id,
+                                new_name,
+                            )
+                            .await
                     }
                 };
                 let done = dc.fetch_add(1, Ordering::Relaxed) + 1;
@@ -1646,6 +1651,7 @@ impl SyncCoordinator {
             join_set.spawn(async move {
                 let _permit = permit;
                 let res = match hub
+                    .pool()
                     .has_any_live_child_pooled(
                         PoolCallCtx {
                             candidates: &r_accts,
@@ -1661,6 +1667,7 @@ impl SyncCoordinator {
                 {
                     Ok(true) => Err("云端实查存在未同步子项".to_string()),
                     Ok(false) => hub
+                        .pool()
                         .trash_file_pooled(&w_accts, &w_pk, w_strat, w_cd, &drv_id, &did)
                         .await
                         .map_err(|e| format!("回收失败: {}", e)),

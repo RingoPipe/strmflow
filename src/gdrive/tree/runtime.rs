@@ -213,7 +213,7 @@ impl ShardedPullRuntime {
             if self.is_stopping() {
                 return false;
             }
-            let (idx, call_guard) = match self.hub.select_and_begin_from_pool(
+            let (idx, call_guard) = match self.hub.pool().select_and_begin_from_pool(
                 &self.pool_key,
                 self.strategy,
                 &self.pool_accounts,
@@ -287,7 +287,7 @@ impl ShardedPullRuntime {
                         rate_limit_hits += 1;
                     }
                     call_guard.mark_error();
-                    self.hub.record_pool_error(
+                    self.hub.pool().record_pool_error(
                         &acc.id,
                         &self.drive_id,
                         kind,
@@ -336,7 +336,7 @@ impl ShardedPullRuntime {
             return None;
         }
         let empty = HashSet::new();
-        match self.hub.peek_pool_selection(
+        match self.hub.pool().peek_pool_selection(
             &self.pool_key,
             self.strategy,
             &self.pool_accounts,

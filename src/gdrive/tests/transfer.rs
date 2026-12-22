@@ -1235,6 +1235,7 @@ async fn test_upload_metadata_file_401_refresh_retries_and_readonly_guard() {
     *state.mode.lock() = "401_refresh".to_string();
     hub.seed_test_access_token(&rw_acc.id, "stale-meta-tok");
     let node = hub
+        .pool()
         .upload_metadata_file_pooled(
             PoolCallCtx {
                 candidates: std::slice::from_ref(&rw_acc),
@@ -1255,6 +1256,7 @@ async fn test_upload_metadata_file_401_refresh_retries_and_readonly_guard() {
     assert_eq!(node.id, "meta-1");
     assert_eq!(state.token_hits.load(Ordering::SeqCst), 1);
     let snap = hub
+        .pool()
         .get_account_health_snapshots(std::slice::from_ref(&rw_acc))
         .pop()
         .unwrap();
@@ -1414,6 +1416,7 @@ async fn test_download_file_bytes_401_refresh_retries_and_size_limit() {
     *state.mode.lock() = "401_refresh".to_string();
     hub.seed_test_access_token(&acc.id, "stale-dl-tok");
     let data = hub
+        .pool()
         .download_file_bytes_pooled(
             std::slice::from_ref(&acc),
             "pool-dl-401",
@@ -1427,6 +1430,7 @@ async fn test_download_file_bytes_401_refresh_retries_and_size_limit() {
     assert_eq!(data, b"subtitle-preview-ok");
     assert_eq!(state.token_hits.load(Ordering::SeqCst), 1);
     let snap = hub
+        .pool()
         .get_account_health_snapshots(std::slice::from_ref(&acc))
         .pop()
         .unwrap();
@@ -1553,7 +1557,8 @@ async fn test_401_transient_oauth_refresh_failure_does_not_poison_auth_dead() {
     hub.set_test_retry_backoff_ms(1);
     hub.set_test_token_uri_override(format!("{}/token", base_url));
     hub.set_test_rate_limit_cooldown(Duration::from_secs(60));
-    hub.set_max_pool_cooldown_wait(Duration::from_millis(50));
+    hub.pool()
+        .set_max_pool_cooldown_wait(Duration::from_millis(50));
 
     let acc_dl = make_sa_account_with_token_uri("oauth-503-dl", true, String::new());
     let acc_up = make_sa_account_with_token_uri("oauth-503-up", false, String::new());
@@ -1561,6 +1566,7 @@ async fn test_401_transient_oauth_refresh_failure_does_not_poison_auth_dead() {
     // HTTP 503 from OAuth token endpoint must classify as Transient, not AuthDead
     hub.seed_test_access_token(&acc_dl.id, "stale-tok");
     let dl_err = hub
+        .pool()
         .download_file_bytes_pooled(
             std::slice::from_ref(&acc_dl),
             "pool-oauth-503-dl",
@@ -1576,6 +1582,7 @@ async fn test_401_transient_oauth_refresh_failure_does_not_poison_auth_dead() {
         PoolErrorKind::Transient
     );
     let dl_snap = hub
+        .pool()
         .get_account_health_snapshots(std::slice::from_ref(&acc_dl))
         .pop()
         .unwrap();
@@ -1584,6 +1591,7 @@ async fn test_401_transient_oauth_refresh_failure_does_not_poison_auth_dead() {
 
     hub.seed_test_access_token(&acc_up.id, "stale-tok");
     let up_err = hub
+        .pool()
         .upload_metadata_file_pooled(
             PoolCallCtx {
                 candidates: std::slice::from_ref(&acc_up),
@@ -1606,6 +1614,7 @@ async fn test_401_transient_oauth_refresh_failure_does_not_poison_auth_dead() {
         PoolErrorKind::Transient
     );
     let up_snap = hub
+        .pool()
         .get_account_health_snapshots(std::slice::from_ref(&acc_up))
         .pop()
         .unwrap();
@@ -1618,6 +1627,7 @@ async fn test_401_transient_oauth_refresh_failure_does_not_poison_auth_dead() {
     let acc_rl = make_sa_account_with_token_uri("oauth-429-dl", true, String::new());
     hub.seed_test_access_token(&acc_rl.id, "stale-tok");
     let rl_err = hub
+        .pool()
         .download_file_bytes_pooled(
             std::slice::from_ref(&acc_rl),
             "pool-oauth-429-dl",
@@ -1633,6 +1643,7 @@ async fn test_401_transient_oauth_refresh_failure_does_not_poison_auth_dead() {
         PoolErrorKind::RateLimited
     );
     let rl_snap = hub
+        .pool()
         .get_account_health_snapshots(std::slice::from_ref(&acc_rl))
         .pop()
         .unwrap();
@@ -1651,6 +1662,7 @@ async fn test_401_transient_oauth_refresh_failure_does_not_poison_auth_dead() {
     let acc_net = make_sa_account_with_token_uri("oauth-net-up", false, String::new());
     hub.seed_test_access_token(&acc_net.id, "stale-tok");
     let net_err = hub
+        .pool()
         .upload_metadata_file_pooled(
             PoolCallCtx {
                 candidates: std::slice::from_ref(&acc_net),
@@ -1673,6 +1685,7 @@ async fn test_401_transient_oauth_refresh_failure_does_not_poison_auth_dead() {
         PoolErrorKind::Transient
     );
     let net_snap = hub
+        .pool()
         .get_account_health_snapshots(std::slice::from_ref(&acc_net))
         .pop()
         .unwrap();
@@ -1686,6 +1699,7 @@ async fn test_401_transient_oauth_refresh_failure_does_not_poison_auth_dead() {
     let acc_dead = make_sa_account_with_token_uri("oauth-400-dl", true, String::new());
     hub.seed_test_access_token(&acc_dead.id, "stale-tok");
     let dead_err = hub
+        .pool()
         .download_file_bytes_pooled(
             std::slice::from_ref(&acc_dead),
             "pool-oauth-400-dl",
@@ -1701,6 +1715,7 @@ async fn test_401_transient_oauth_refresh_failure_does_not_poison_auth_dead() {
         PoolErrorKind::AuthDead
     );
     let dead_snap = hub
+        .pool()
         .get_account_health_snapshots(std::slice::from_ref(&acc_dead))
         .pop()
         .unwrap();

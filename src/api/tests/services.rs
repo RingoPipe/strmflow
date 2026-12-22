@@ -154,7 +154,7 @@ mod audit_cancel_tests {
             hits_after_drop,
             account_count
         );
-        let health = gdrive.get_account_health_snapshots(&accounts);
+        let health = gdrive.pool().get_account_health_snapshots(&accounts);
         assert!(
             health
                 .iter()

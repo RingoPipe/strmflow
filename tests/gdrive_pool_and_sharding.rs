@@ -524,6 +524,7 @@ fn test_pool_scheduling_strategies_inflight_guards_and_cooldown_fallback() {
 
     // Disabled accounts are always skipped; Failover picks first healthy eligible account.
     let p_fo = hub
+        .pool()
         .select_from_pool(
             "pool_fo",
             PoolScheduleStrategy::Failover,
@@ -537,6 +538,7 @@ fn test_pool_scheduling_strategies_inflight_guards_and_cooldown_fallback() {
 
     // require_write=true filters out read_only_lock=true accounts.
     let p_rw = hub
+        .pool()
         .select_from_pool(
             "pool_fo",
             PoolScheduleStrategy::Failover,
@@ -551,6 +553,7 @@ fn test_pool_scheduling_strategies_inflight_guards_and_cooldown_fallback() {
     // Excluding the only writable account returns None for require_write=true.
     let excl_a3: HashSet<String> = ["a3".to_string()].into_iter().collect();
     assert!(hub
+        .pool()
         .select_from_pool(
             "pool_fo",
             PoolScheduleStrategy::Failover,
@@ -564,25 +567,27 @@ fn test_pool_scheduling_strategies_inflight_guards_and_cooldown_fallback() {
     // RoundRobin cycles across a1 -> a2 -> a3 -> a1.
     let rr_seq: Vec<String> = (0..4)
         .map(|_| {
-            hub.select_from_pool(
-                "pool_rr",
-                PoolScheduleStrategy::RoundRobin,
-                &accts,
-                "drv_1",
-                &empty,
-                false,
-            )
-            .unwrap()
-            .id
+            hub.pool()
+                .select_from_pool(
+                    "pool_rr",
+                    PoolScheduleStrategy::RoundRobin,
+                    &accts,
+                    "drv_1",
+                    &empty,
+                    false,
+                )
+                .unwrap()
+                .id
         })
         .collect();
     assert_eq!(rr_seq, vec!["a1", "a2", "a3", "a1"]);
 
     // LeastInflight tracks AccountCallGuard RAII inflight count (including Drop on abort).
     {
-        let g1 = hub.begin_account_call("a1");
-        let g2 = hub.begin_account_call("a2");
+        let g1 = hub.pool().begin_account_call("a1");
+        let g2 = hub.pool().begin_account_call("a2");
         let picked = hub
+            .pool()
             .select_from_pool(
                 "pool_li",
                 PoolScheduleStrategy::LeastInflight,
@@ -594,7 +599,7 @@ fn test_pool_scheduling_strategies_inflight_guards_and_cooldown_fallback() {
             .unwrap();
         assert_eq!(picked.id, "a3");
 
-        let snaps = hub.get_account_health_snapshots(&accts);
+        let snaps = hub.pool().get_account_health_snapshots(&accts);
         let s1 = snaps.iter().find(|s| s.account_id == "a1").unwrap();
         let s_dis = snaps.iter().find(|s| s.account_id == "a_disabled").unwrap();
         assert_eq!(s1.inflight, 1);
@@ -604,7 +609,7 @@ fn test_pool_scheduling_strategies_inflight_guards_and_cooldown_fallback() {
         // g2 is dropped without mark_success/mark_error -> inflight still decrements cleanly.
         drop(g2);
     }
-    let snaps_after = hub.get_account_health_snapshots(&accts);
+    let snaps_after = hub.pool().get_account_health_snapshots(&accts);
     assert_eq!(
         snaps_after
             .iter()
@@ -623,22 +628,23 @@ fn test_pool_scheduling_strategies_inflight_guards_and_cooldown_fallback() {
     );
 
     // When all eligible accounts are cooling down, select_from_pool must not bypass active cooldowns.
-    hub.record_pool_error(
+    hub.pool().record_pool_error(
         "a1",
         "drv_1",
         PoolErrorKind::DailyQuota,
         15,
         "dailyLimitExceeded",
     );
-    hub.record_pool_error("a2", "drv_1", PoolErrorKind::RateLimited, 5, "HTTP 429");
-    hub.record_pool_error(
+    hub.pool()
+        .record_pool_error("a2", "drv_1", PoolErrorKind::RateLimited, 5, "HTTP 429");
+    hub.pool().record_pool_error(
         "a3",
         "drv_1",
         PoolErrorKind::DailyQuota,
         15,
         "dailyLimitExceeded",
     );
-    let selected = hub.select_from_pool(
+    let selected = hub.pool().select_from_pool(
         "pool_cool",
         PoolScheduleStrategy::Failover,
         &accts,
@@ -709,6 +715,7 @@ async fn test_pooled_http_429_401_drive_denied_quota_failover_and_health_reset()
         );
     }
     let data = hub
+        .pool()
         .download_file_bytes_pooled(
             &pool,
             "pool_dl",
@@ -721,7 +728,7 @@ async fn test_pooled_http_429_401_drive_denied_quota_failover_and_health_reset()
         .expect("should fail over from 429 acc1 to acc2");
     assert_eq!(data, b"ok_from_acc2");
 
-    let snaps = hub.get_account_health_snapshots(&pool);
+    let snaps = hub.pool().get_account_health_snapshots(&pool);
     let s1 = snaps.iter().find(|s| s.account_id == "acc1").unwrap();
     let s2 = snaps.iter().find(|s| s.account_id == "acc2").unwrap();
     assert_eq!(s1.status, "cooling");
@@ -747,6 +754,7 @@ async fn test_pooled_http_429_401_drive_denied_quota_failover_and_health_reset()
         );
     }
     let data2 = hub
+        .pool()
         .download_file_bytes_pooled(
             &pool,
             "pool_dl",
@@ -759,7 +767,7 @@ async fn test_pooled_http_429_401_drive_denied_quota_failover_and_health_reset()
         .expect("should fail over from 401 acc2 to acc3");
     assert_eq!(data2, b"ok_from_acc3");
 
-    let snaps2 = hub.get_account_health_snapshots(&pool);
+    let snaps2 = hub.pool().get_account_health_snapshots(&pool);
     let s2_dead = snaps2.iter().find(|s| s.account_id == "acc2").unwrap();
     assert_eq!(s2_dead.status, "dead");
     assert!(s2_dead.dead_reason.is_some());
@@ -768,7 +776,7 @@ async fn test_pooled_http_429_401_drive_denied_quota_failover_and_health_reset()
     hub.reset_accounts_health(&["acc1".to_string(), "acc2".to_string()]);
     hub.auth().seed_access_token("acc1", "tok_acc1");
     hub.auth().seed_access_token("acc2", "tok_acc2");
-    let snaps_reset = hub.get_account_health_snapshots(&pool);
+    let snaps_reset = hub.pool().get_account_health_snapshots(&pool);
     for id in ["acc1", "acc2"] {
         let s = snaps_reset.iter().find(|s| s.account_id == id).unwrap();
         assert_eq!(s.status, "healthy");
@@ -794,6 +802,7 @@ async fn test_pooled_http_429_401_drive_denied_quota_failover_and_health_reset()
         );
     }
     let data3 = hub
+        .pool()
         .download_file_bytes_pooled(
             &pool,
             "pool_dl",
@@ -807,6 +816,7 @@ async fn test_pooled_http_429_401_drive_denied_quota_failover_and_health_reset()
     assert_eq!(data3, b"ok_after_404");
 
     let s1_denied = hub
+        .pool()
         .get_account_health_snapshots(&pool)
         .into_iter()
         .find(|s| s.account_id == "acc1")
@@ -814,29 +824,31 @@ async fn test_pooled_http_429_401_drive_denied_quota_failover_and_health_reset()
     assert_eq!(s1_denied.denied_drives, vec!["drv_a".to_string()]);
     let empty = HashSet::new();
     assert_eq!(
-        hub.select_from_pool(
-            "pool_dl",
-            PoolScheduleStrategy::Failover,
-            &pool,
-            "drv_a",
-            &empty,
-            false
-        )
-        .unwrap()
-        .id,
+        hub.pool()
+            .select_from_pool(
+                "pool_dl",
+                PoolScheduleStrategy::Failover,
+                &pool,
+                "drv_a",
+                &empty,
+                false
+            )
+            .unwrap()
+            .id,
         "acc2"
     );
     assert_eq!(
-        hub.select_from_pool(
-            "pool_dl",
-            PoolScheduleStrategy::Failover,
-            &pool,
-            "drv_b",
-            &empty,
-            false
-        )
-        .unwrap()
-        .id,
+        hub.pool()
+            .select_from_pool(
+                "pool_dl",
+                PoolScheduleStrategy::Failover,
+                &pool,
+                "drv_b",
+                &empty,
+                false
+            )
+            .unwrap()
+            .id,
         "acc1"
     );
 
@@ -863,6 +875,7 @@ async fn test_pooled_http_429_401_drive_denied_quota_failover_and_health_reset()
         );
     }
     let dq_err = hub
+        .pool()
         .download_file_bytes_pooled(
             &pool,
             "pool_dq",
@@ -1598,7 +1611,9 @@ async fn test_sharded_pooled_pull_end_to_end_with_failover_dedup_and_fallback() 
     }
 
     // acc1 was marked denied for drv_sharded after 404, while acc2 succeeded.
-    let snaps = hub.get_account_health_snapshots(&[acc1, acc2.clone()]);
+    let snaps = hub
+        .pool()
+        .get_account_health_snapshots(&[acc1, acc2.clone()]);
     let s1 = snaps.iter().find(|s| s.account_id == "acc1").unwrap();
     let s2 = snaps.iter().find(|s| s.account_id == "acc2").unwrap();
     assert!(s1.denied_drives.contains(&"drv_sharded".to_string()));
@@ -2220,7 +2235,7 @@ async fn test_shared_drive_live_calibration_rate_limit_backoff_and_lock() {
         "expected progress callback to observe target_workers=2 after BackoffAndLock scale-down"
     );
 
-    let snaps = hub.get_account_health_snapshots(&[acc1, acc2]);
+    let snaps = hub.pool().get_account_health_snapshots(&[acc1, acc2]);
     let s1 = snaps
         .iter()
         .find(|s| s.account_id == "acc_cal_rl_1")
@@ -2300,7 +2315,9 @@ async fn test_probe_start_page_token_pooled_failover_primary_fallback_and_termin
         *failover_state.start_token_calls.lock(),
         vec!["tok_p1".to_string(), "tok_p2".to_string()]
     );
-    let snaps1 = hub1.get_account_health_snapshots(&[p1.clone(), p2.clone()]);
+    let snaps1 = hub1
+        .pool()
+        .get_account_health_snapshots(&[p1.clone(), p2.clone()]);
     let snap_p1 = snaps1
         .iter()
         .find(|s| s.account_id == "probe_acc1")
@@ -2376,7 +2393,7 @@ async fn test_probe_start_page_token_pooled_failover_primary_fallback_and_termin
             "tok_primary".to_string()
         ]
     );
-    let snaps2 = hub2.get_account_health_snapshots(&[pool_a, pool_b]);
+    let snaps2 = hub2.pool().get_account_health_snapshots(&[pool_a, pool_b]);
     let snap_a = snaps2
         .iter()
         .find(|s| s.account_id == "probe_pool_a")
@@ -2449,7 +2466,7 @@ async fn test_probe_start_page_token_pooled_failover_primary_fallback_and_termin
             "tok_term_primary".to_string()
         ]
     );
-    let snaps3 = hub3.get_account_health_snapshots(&[t1, t2]);
+    let snaps3 = hub3.pool().get_account_health_snapshots(&[t1, t2]);
     for snap in &snaps3 {
         assert!(snap.total_errors >= 1);
         assert!(snap.denied_drives.contains(&"drv_sharded".to_string()));
@@ -2620,7 +2637,7 @@ async fn test_pooled_write_403_404_isolation_and_ttl_auto_recovery() {
     let (base_url, _server) = spawn_router(app).await;
 
     let hub = GoogleDriveHub::new_with_base_urls("", 500.0, &base_url, &base_url).unwrap();
-    hub.set_drive_denial_ttl(Duration::from_millis(35));
+    hub.pool().set_drive_denial_ttl(Duration::from_millis(35));
 
     let viewer = make_oauth_account("acc_viewer", false);
     let writer = make_oauth_account("acc_writer", false);
@@ -2636,44 +2653,48 @@ async fn test_pooled_write_403_404_isolation_and_ttl_auto_recovery() {
         strategy: PoolScheduleStrategy::Failover,
         cooldown_base_secs: 10,
     };
-    hub.rename_file_pooled(ctx, "d1", "f1", "renamed.mkv")
+    hub.pool()
+        .rename_file_pooled(ctx, "d1", "f1", "renamed.mkv")
         .await
         .expect("write 403 on viewer should fail over to writer");
 
-    let snaps = hub.get_account_health_snapshots(&pool);
+    let snaps = hub.pool().get_account_health_snapshots(&pool);
     let viewer_snap = snaps.iter().find(|s| s.account_id == "acc_viewer").unwrap();
     assert!(
         viewer_snap.denied_drives.is_empty(),
         "write 403 must leave AccountHealthSnapshot::denied_drives empty"
     );
     assert_eq!(
-        hub.select_from_pool(
-            "pool_mixed",
-            PoolScheduleStrategy::Failover,
-            &pool,
-            "d1",
-            &empty,
-            false
-        )
-        .unwrap()
-        .id,
+        hub.pool()
+            .select_from_pool(
+                "pool_mixed",
+                PoolScheduleStrategy::Failover,
+                &pool,
+                "d1",
+                &empty,
+                false
+            )
+            .unwrap()
+            .id,
         "acc_viewer"
     );
     assert_eq!(
-        hub.select_from_pool(
-            "pool_mixed",
-            PoolScheduleStrategy::Failover,
-            &pool,
-            "d1",
-            &empty,
-            true
-        )
-        .unwrap()
-        .id,
+        hub.pool()
+            .select_from_pool(
+                "pool_mixed",
+                PoolScheduleStrategy::Failover,
+                &pool,
+                "d1",
+                &empty,
+                true
+            )
+            .unwrap()
+            .id,
         "acc_writer"
     );
 
     let dl = hub
+        .pool()
         .download_file_bytes_pooled(
             std::slice::from_ref(&viewer),
             "pool_mixed_dl",
@@ -2690,75 +2711,81 @@ async fn test_pooled_write_403_404_isolation_and_ttl_auto_recovery() {
     tokio::time::sleep(Duration::from_millis(55)).await;
     state.viewer_write_restored.store(true, Ordering::SeqCst);
     assert_eq!(
-        hub.select_from_pool(
-            "pool_mixed",
-            PoolScheduleStrategy::Failover,
-            &pool,
-            "d1",
-            &empty,
-            true
-        )
-        .unwrap()
-        .id,
+        hub.pool()
+            .select_from_pool(
+                "pool_mixed",
+                PoolScheduleStrategy::Failover,
+                &pool,
+                "d1",
+                &empty,
+                true
+            )
+            .unwrap()
+            .id,
         "acc_viewer"
     );
-    hub.create_folder_pooled(
-        strmflow::gdrive::PoolCallCtx {
-            candidates: std::slice::from_ref(&viewer),
-            pool_key: "pool_mixed",
-            strategy: PoolScheduleStrategy::Failover,
-            cooldown_base_secs: 10,
-        },
-        "d1",
-        "p0",
-        "Recovered",
-    )
-    .await
-    .expect("viewer write should succeed after TTL expiry and permission restoration");
+    hub.pool()
+        .create_folder_pooled(
+            strmflow::gdrive::PoolCallCtx {
+                candidates: std::slice::from_ref(&viewer),
+                pool_key: "pool_mixed",
+                strategy: PoolScheduleStrategy::Failover,
+                cooldown_base_secs: 10,
+            },
+            "d1",
+            "p0",
+            "Recovered",
+        )
+        .await
+        .expect("viewer write should succeed after TTL expiry and permission restoration");
 
     // Write 404 must not poison either read or write eligibility on d1.
     state.viewer_write_restored.store(false, Ordering::SeqCst);
     *state.viewer_write_status.lock() = StatusCode::NOT_FOUND;
-    hub.trash_file_pooled(
-        std::slice::from_ref(&viewer),
-        "pool_mixed",
-        PoolScheduleStrategy::Failover,
-        10,
-        "d1",
-        "missing_file",
-    )
-    .await
-    .expect_err("write 404 should propagate error");
+    hub.pool()
+        .trash_file_pooled(
+            std::slice::from_ref(&viewer),
+            "pool_mixed",
+            PoolScheduleStrategy::Failover,
+            10,
+            "d1",
+            "missing_file",
+        )
+        .await
+        .expect_err("write 404 should propagate error");
 
     let snap_after_404 = hub
+        .pool()
         .get_account_health_snapshots(std::slice::from_ref(&viewer))
         .pop()
         .unwrap();
     assert!(snap_after_404.denied_drives.is_empty());
     assert_eq!(
-        hub.select_from_pool(
-            "pool_mixed",
-            PoolScheduleStrategy::Failover,
-            std::slice::from_ref(&viewer),
-            "d1",
-            &empty,
-            false
-        )
-        .unwrap()
-        .id,
+        hub.pool()
+            .select_from_pool(
+                "pool_mixed",
+                PoolScheduleStrategy::Failover,
+                std::slice::from_ref(&viewer),
+                "d1",
+                &empty,
+                false
+            )
+            .unwrap()
+            .id,
         "acc_viewer"
     );
     assert_eq!(
-        hub.select_from_pool(
-            "pool_mixed",
-            PoolScheduleStrategy::Failover,
-            std::slice::from_ref(&viewer),
-            "d1",
-            &empty,
-            true
-        )
-        .unwrap()
-        .id,
+        hub.pool()
+            .select_from_pool(
+                "pool_mixed",
+                PoolScheduleStrategy::Failover,
+                std::slice::from_ref(&viewer),
+                "d1",
+                &empty,
+                true
+            )
+            .unwrap()
+            .id,
         "acc_viewer"
     );
 }

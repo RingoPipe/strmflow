@@ -920,7 +920,7 @@ async fn test_account_pool_resolution_healthy_cooled_down_disabled_and_write_rol
 
     // 2. Put acc_cooling into rate-limit cooldown -> select_from_pool and download_cloud_file_bytes
     //    must skip acc_cooling and use acc_healthy.
-    gdrive.record_pool_error(
+    gdrive.pool().record_pool_error(
         "acc_cooling",
         "drv_pool",
         PoolErrorKind::RateLimited,
@@ -928,6 +928,7 @@ async fn test_account_pool_resolution_healthy_cooled_down_disabled_and_write_rol
         "HTTP 429 rateLimitExceeded",
     );
     let picked = gdrive
+        .pool()
         .select_from_pool(
             &pool_key,
             strategy,

@@ -38,6 +38,7 @@ async fn upload_one_local_file(
 ) -> std::result::Result<(PathBuf, String, CloudNode), String> {
     let uploaded = coord
         .gdrive
+        .pool()
         .upload_file_resumable_pooled(
             crate::gdrive::PoolCallCtx {
                 candidates: &target.accts,

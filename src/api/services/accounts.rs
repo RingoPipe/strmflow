@@ -530,7 +530,7 @@ async fn probe_single_account_audit(
     ctx: AuditAccountContext,
 ) -> AccountAuditItem {
     let started = Instant::now();
-    let guard = hub.begin_account_call(&acc.id);
+    let guard = hub.pool().begin_account_call(&acc.id);
     let is_sa = acc.is_service_account();
     let (status, reason) = match hub.auth().get_access_token(&acc, true).await {
         Ok(_) => {
@@ -558,7 +558,7 @@ async fn probe_single_account_audit(
             let msg = e.to_string();
             let kind = crate::gdrive::classify_error(&msg);
             guard.mark_error();
-            hub.record_pool_error(&acc.id, "", kind, 60, &msg);
+            hub.pool().record_pool_error(&acc.id, "", kind, 60, &msg);
             let (st_str, friendly) = classify_audit_token_error(is_sa, &msg);
             (st_str.to_string(), friendly)
         }
