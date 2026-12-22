@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import type {
   EmbyServerConfig,
   EmbyTestResult,
@@ -69,7 +69,16 @@ export function useEmbyPluginState({
   } = useAbortableRequest();
 
   // Force refresh form
-  const [forceServerId, setForceServerId] = useState('');
+  const [rawForceServerId, setForceServerId] = useState('');
+  const forceServerId = useMemo(() => {
+    if (!rawForceServerId) return '';
+    return config.emby_servers.some((s) => s.id === rawForceServerId) ? rawForceServerId : '';
+  }, [config.emby_servers, rawForceServerId]);
+  useEffect(() => {
+    if (rawForceServerId && !config.emby_servers.some((s) => s.id === rawForceServerId)) {
+      setForceServerId('');
+    }
+  }, [config.emby_servers, rawForceServerId]);
   const [forcePath, setForcePathState] = useState('');
   const forceFieldErrors = useFieldErrors<'forcePath'>();
   const setForcePath = (value: string) => {
@@ -197,17 +206,23 @@ export function useEmbyPluginState({
     ) {
       return;
     }
-    await runMutation(
-      () =>
-        onSaveConfig({
-          ...config,
-          emby_servers: config.emby_servers.filter((_, i) => i !== idx),
-        }),
-      notify
-    );
+    const deleted = await runMutation(async () => {
+      await onSaveConfig({
+        ...config,
+        emby_servers: config.emby_servers.filter((_, i) => i !== idx),
+      });
+      return true;
+    }, notify);
+    if (deleted && rawForceServerId === srv.id) {
+      setForceServerId('');
+    }
   };
 
   const jumpToForceRefresh = (serverId: string, location: string) => {
+    if (serverId && !config.emby_servers.some((s) => s.id === serverId)) {
+      notify('error', '请先保存该 Emby 服务器后再跳转强制刷新');
+      return;
+    }
     cancelEditingServerTest();
     setForceServerId(serverId);
     setForcePath(location);
@@ -216,6 +231,13 @@ export function useEmbyPluginState({
   };
 
   const runForceRefresh = async () => {
+    const selectedServer = forceServerId
+      ? config.emby_servers.find((s) => s.id === forceServerId)
+      : undefined;
+    if (selectedServer && !selectedServer.enabled) {
+      notify('error', `服务器「${selectedServer.name}」已禁用，请先启用或切换目标服务器`);
+      return;
+    }
     const pathError = validateForceRefreshPath(forcePath);
     if (
       !forceFieldErrors.validate(() => ({
@@ -236,7 +258,12 @@ export function useEmbyPluginState({
         extract_missing_media_info: extractMissingMediaInfo,
       });
       setForceLogs(res.results);
-      notify('success', '已下发刷新指令');
+      if (res.partial_failure) {
+        const failedCount = res.failed_count ?? 1;
+        notify('error', `部分服务器刷新失败（${failedCount} 台失败），请查看下方日志`);
+      } else {
+        notify('success', '已下发刷新指令');
+      }
     } catch (e: unknown) {
       notify('error', getErrorMessage(e));
     } finally {
