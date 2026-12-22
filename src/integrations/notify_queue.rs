@@ -1357,6 +1357,7 @@ mod tests {
 
     #[tokio::test]
     async fn test_emby_debounce_uses_monotonic_sequence_tokens_across_recreated_batches() {
+        let _test_guard = NOTIFY_QUEUE_TEST_LOCK.lock().await;
         let dispatcher = IntegrationDispatcher::new().unwrap();
         let mut cfg = AppConfig::default();
         cfg.telegram.emby_aggregate_window_secs = 30;
