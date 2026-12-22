@@ -567,7 +567,7 @@ describe('TelegramTemplateStudioModal', () => {
       '删除线 <s>...</s>',
       '行内代码 <code>...</code>',
       '荧光高亮 <mark>...</mark>',
-      '防剧透遮罩 <tg-spoiler>...</tg-spoiler>',
+      '隐藏防剧透遮罩 <tg-spoiler>...</tg-spoiler>',
       '超链接 <a href="...">...</a>',
       '标题 <h3>...</h3>（任意 Telegram 标题级均可使用）',
       '段落 <p>...</p>',

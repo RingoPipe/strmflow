@@ -165,4 +165,36 @@ describe('TaskMetaTab', () => {
     await user.clear(limitInput);
     expect(screen.queryByRole('switch', { name: /超大元数据待办提醒/ })).not.toBeInTheDocument();
   });
+
+  it('shows max_meta_size_mb and oversized_meta_approval_enabled when download_missing_meta is false under cloud_overwrite or newer_wins', async () => {
+    const user = userEvent.setup();
+
+    render(
+      <Harness
+        initialTask={makeTask({
+          download_missing_meta: false,
+          conflict_policy: 'keep_local',
+          max_meta_size_mb: 100,
+          oversized_meta_approval_enabled: true,
+        })}
+      />
+    );
+
+    expect(screen.queryByLabelText(/元数据单文件上限/)).not.toBeInTheDocument();
+    expect(screen.queryByRole('switch', { name: /超大元数据待办提醒/ })).not.toBeInTheDocument();
+
+    const conflictSelect = screen.getByLabelText(/差异冲突处理/, { selector: 'select' });
+    await user.selectOptions(conflictSelect, 'cloud_overwrite');
+    expect(screen.getByLabelText(/元数据单文件上限/, { selector: 'input' })).toBeInTheDocument();
+    expect(screen.getByRole('switch', { name: /超大元数据待办提醒/ })).toBeInTheDocument();
+    expect(screen.queryByRole('group', { name: '元数据下载流' })).not.toBeInTheDocument();
+
+    await user.selectOptions(conflictSelect, 'newer_wins');
+    expect(screen.getByLabelText(/元数据单文件上限/, { selector: 'input' })).toBeInTheDocument();
+    expect(screen.getByRole('switch', { name: /超大元数据待办提醒/ })).toBeInTheDocument();
+
+    await user.selectOptions(conflictSelect, 'local_upload');
+    expect(screen.queryByLabelText(/元数据单文件上限/)).not.toBeInTheDocument();
+    expect(screen.queryByRole('switch', { name: /超大元数据待办提醒/ })).not.toBeInTheDocument();
+  });
 });

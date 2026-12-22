@@ -34,6 +34,9 @@ pub(in crate::api) fn build_test_app() -> (tempfile::TempDir, crate::db::Databas
         )),
         workflow_webhook_semaphore,
         blocking_fs_semaphore,
+        archive_download_semaphore: Arc::new(tokio::sync::Semaphore::new(
+            ARCHIVE_DOWNLOAD_CONCURRENCY,
+        )),
         shutdown_rx,
     };
     let app = build_router(state);
@@ -104,6 +107,9 @@ pub(in crate::api) fn build_test_api_state_with_gdrive_urls(
         )),
         workflow_webhook_semaphore,
         blocking_fs_semaphore,
+        archive_download_semaphore: Arc::new(tokio::sync::Semaphore::new(
+            ARCHIVE_DOWNLOAD_CONCURRENCY,
+        )),
         shutdown_rx,
     }
 }

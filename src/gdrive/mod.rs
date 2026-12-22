@@ -81,6 +81,12 @@ pub(in crate::gdrive) struct PoolState {
 struct TestOverrides {
     drive_api_base: Option<String>,
     token_uri_override: Option<String>,
+    iam_api_base: Option<String>,
+    admin_api_base: Option<String>,
+    cloud_identity_api_base: Option<String>,
+    cloud_resource_manager_api_base: Option<String>,
+    service_usage_api_base: Option<String>,
+    rate_limit_cooldown_override: Option<Duration>,
 }
 
 struct HubInner {
@@ -381,6 +387,64 @@ impl GoogleDriveHub {
         self.api_url(&format!("/drive/v3{}", path))
     }
 
+    pub(in crate::gdrive) fn iam_v1_url(&self, path: &str) -> String {
+        #[cfg(test)]
+        if let Some(base) = self.inner.test_overrides.read().iam_api_base.as_deref() {
+            return format!("{}/v1{}", base.trim_end_matches('/'), path);
+        }
+        format!("https://iam.googleapis.com/v1{}", path)
+    }
+
+    pub(in crate::gdrive) fn admin_directory_v1_url(&self, path: &str) -> String {
+        #[cfg(test)]
+        if let Some(base) = self.inner.test_overrides.read().admin_api_base.as_deref() {
+            return format!("{}/admin/directory/v1{}", base.trim_end_matches('/'), path);
+        }
+        format!("https://admin.googleapis.com/admin/directory/v1{}", path)
+    }
+
+    pub(in crate::gdrive) fn cloud_identity_v1_url(&self, path: &str) -> String {
+        #[cfg(test)]
+        if let Some(base) = self
+            .inner
+            .test_overrides
+            .read()
+            .cloud_identity_api_base
+            .as_deref()
+        {
+            return format!("{}/v1{}", base.trim_end_matches('/'), path);
+        }
+        format!("https://cloudidentity.googleapis.com/v1{}", path)
+    }
+
+    pub(in crate::gdrive) fn cloud_resource_manager_v1_url(&self, path: &str) -> String {
+        #[cfg(test)]
+        if let Some(base) = self
+            .inner
+            .test_overrides
+            .read()
+            .cloud_resource_manager_api_base
+            .as_deref()
+        {
+            return format!("{}/v1{}", base.trim_end_matches('/'), path);
+        }
+        format!("https://cloudresourcemanager.googleapis.com/v1{}", path)
+    }
+
+    pub(in crate::gdrive) fn service_usage_v1_url(&self, path: &str) -> String {
+        #[cfg(test)]
+        if let Some(base) = self
+            .inner
+            .test_overrides
+            .read()
+            .service_usage_api_base
+            .as_deref()
+        {
+            return format!("{}/v1{}", base.trim_end_matches('/'), path);
+        }
+        format!("https://serviceusage.googleapis.com/v1{}", path)
+    }
+
     /// Pre-seeds a cached OAuth access token for an account so integration tests can exercise
     /// Drive HTTP serialization, pagination, and retry paths without external OAuth signing.
     pub fn seed_access_token(&self, account_id: &str, access_token: &str) {
@@ -401,6 +465,34 @@ impl GoogleDriveHub {
     #[cfg(test)]
     pub fn set_test_token_uri_override(&self, token_uri: impl Into<String>) {
         self.inner.test_overrides.write().token_uri_override = Some(token_uri.into());
+    }
+
+    #[cfg(test)]
+    pub fn set_test_iam_api_base(&self, base_url: impl Into<String>) {
+        self.inner.test_overrides.write().iam_api_base = Some(base_url.into());
+    }
+
+    #[cfg(test)]
+    pub fn set_test_admin_api_base(&self, base_url: impl Into<String>) {
+        self.inner.test_overrides.write().admin_api_base = Some(base_url.into());
+    }
+
+    #[cfg(test)]
+    pub fn set_test_cloud_identity_api_base(&self, base_url: impl Into<String>) {
+        self.inner.test_overrides.write().cloud_identity_api_base = Some(base_url.into());
+    }
+
+    #[cfg(test)]
+    pub fn set_test_cloud_resource_manager_api_base(&self, base_url: impl Into<String>) {
+        self.inner
+            .test_overrides
+            .write()
+            .cloud_resource_manager_api_base = Some(base_url.into());
+    }
+
+    #[cfg(test)]
+    pub fn set_test_service_usage_api_base(&self, base_url: impl Into<String>) {
+        self.inner.test_overrides.write().service_usage_api_base = Some(base_url.into());
     }
 
     #[cfg(test)]
@@ -699,6 +791,22 @@ impl GoogleDriveHub {
 
     pub(in crate::gdrive) fn max_pool_cooldown_wait(&self) -> Duration {
         *self.inner.max_pool_cooldown_wait.read()
+    }
+
+    #[cfg(test)]
+    pub(in crate::gdrive) fn set_test_rate_limit_cooldown(&self, dur: Duration) {
+        self.inner
+            .test_overrides
+            .write()
+            .rate_limit_cooldown_override = Some(dur);
+    }
+
+    #[cfg(test)]
+    pub(in crate::gdrive) fn test_rate_limit_cooldown(&self) -> Option<Duration> {
+        self.inner
+            .test_overrides
+            .read()
+            .rate_limit_cooldown_override
     }
 
     #[cfg(test)]

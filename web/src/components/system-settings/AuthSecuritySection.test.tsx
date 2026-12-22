@@ -36,6 +36,7 @@ describe('AuthSecuritySection', () => {
       await user.click(switches[1]);
 
       const usernameInput = screen.getByLabelText('管理员账号');
+      expect(usernameInput).toBeRequired();
       await user.clear(usernameInput);
       await user.type(usernameInput, 'root_admin');
 

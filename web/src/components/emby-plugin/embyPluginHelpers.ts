@@ -1,5 +1,5 @@
 import type { EmbyServerConfig, SyncTask } from '../../types';
-import type { EmbyPathMapping, EmbyWebhookUrlInfo } from './embyPluginTypes';
+import type { EmbyPathMapping, EmbyServerWebhookUrl, EmbyWebhookUrlInfo } from './embyPluginTypes';
 
 export const HIDDEN_WEBHOOK_TOKEN_PLACEHOLDER = '<已隐藏，留空保持不变，点击重置生成新密钥>';
 
@@ -75,15 +75,40 @@ export function formatRefreshTriggers(
 export function buildEmbyWebhookUrl(
   publicUrl: string | undefined,
   origin: string,
-  callbackSecret: string
+  callbackSecret: string,
+  serverId?: string
 ): EmbyWebhookUrlInfo {
   const baseUrl = `${(publicUrl?.trim() || origin).replace(/\/+$/, '')}/api/webhook/emby`;
   const trimmedSecret = callbackSecret.trim();
   const hasVisibleSecret = trimmedSecret.length > 0;
+  const trimmedServerId = serverId?.trim() ?? '';
+  const serverSuffix = trimmedServerId ? `&server_id=${encodeURIComponent(trimmedServerId)}` : '';
   const inboundUrl = hasVisibleSecret
-    ? `${baseUrl}?token=${encodeURIComponent(trimmedSecret)}`
-    : `${baseUrl}?token=${HIDDEN_WEBHOOK_TOKEN_PLACEHOLDER}`;
+    ? `${baseUrl}?token=${encodeURIComponent(trimmedSecret)}${serverSuffix}`
+    : `${baseUrl}?token=${HIDDEN_WEBHOOK_TOKEN_PLACEHOLDER}${serverSuffix}`;
   return { baseUrl, inboundUrl, hasVisibleSecret };
+}
+
+export function buildEmbyServerWebhookUrls(
+  publicUrl: string | undefined,
+  origin: string,
+  callbackSecret: string,
+  servers: Pick<EmbyServerConfig, 'id' | 'name' | 'enabled'>[]
+): EmbyServerWebhookUrl[] {
+  const validServers = servers.filter((srv) => srv.id.trim().length > 0);
+  if (validServers.length < 2) {
+    return [];
+  }
+  return validServers.map((srv) => {
+    const trimmedId = srv.id.trim();
+    const { inboundUrl } = buildEmbyWebhookUrl(publicUrl, origin, callbackSecret, trimmedId);
+    return {
+      serverId: trimmedId,
+      serverName: srv.name.trim() || trimmedId,
+      enabled: srv.enabled,
+      inboundUrl,
+    };
+  });
 }
 
 export function buildTaskPathMapping(

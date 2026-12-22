@@ -2,7 +2,12 @@ import { memo, useEffect, useMemo, useRef, useState } from 'react';
 import type { CircuitBreakerMeta, PendingApprovalBatch } from '../../types';
 import { tasksApi } from '../../api/tasks';
 import { getErrorMessage } from '../../utils/error';
-import { getActiveJobsSessionEpoch, trackStartedJob } from '../../stores/activeJobsStore';
+import {
+  getActiveJobsSessionEpoch,
+  isTrackedJobPending,
+  trackStartedJob,
+  useActiveJobsState,
+} from '../../stores/activeJobsStore';
 import { notify } from '../../stores/toastStore';
 import { Modal, btnDangerCls, btnPrimaryCls, btnSecondaryCls } from '../UiPrimitives';
 
@@ -98,9 +103,11 @@ export const DeleteApprovalsModal = memo(function DeleteApprovalsModal({
   onTriggerJobPoll,
 }: DeleteApprovalsModalProps) {
   const [approvalBusyId, setApprovalBusyId] = useState('');
+  const [runningJobByBatch, setRunningJobByBatch] = useState<Record<string, string>>({});
   const [selectedByBatch, setSelectedByBatch] = useState<Record<string, Record<string, boolean>>>(
     {}
   );
+  const { activeJobs, jobsFetchedAt } = useActiveJobsState();
   const mountedRef = useRef(true);
 
   useEffect(() => {
@@ -109,6 +116,47 @@ export const DeleteApprovalsModal = memo(function DeleteApprovalsModal({
       mountedRef.current = false;
     };
   }, []);
+
+  useEffect(() => {
+    setRunningJobByBatch((prev) => {
+      const entries = Object.entries(prev);
+      if (entries.length === 0) {
+        return prev;
+      }
+      const approvalIds = new Set(approvals.map((b) => b.id));
+      const activeJobIds = new Set(activeJobs.map((j) => j.id));
+      let changed = false;
+      const next: Record<string, string> = {};
+      for (const [batchId, jobId] of entries) {
+        const stillInList = approvalIds.has(batchId);
+        const stillActive = activeJobIds.has(jobId) || isTrackedJobPending(jobId);
+        if (stillInList && stillActive) {
+          next[batchId] = jobId;
+        } else {
+          changed = true;
+        }
+      }
+      return changed ? next : prev;
+    });
+  }, [activeJobs, jobsFetchedAt, approvals]);
+
+  const runningBatchIds = useMemo(() => {
+    const set = new Set<string>();
+    for (const b of approvals) {
+      const trackedJobId = runningJobByBatch[b.id];
+      const hasMatchingActiveJob = activeJobs.some(
+        (j) =>
+          j.kind === 'approval_execute' &&
+          (j.id === trackedJobId || (Boolean(b.task_id) && j.target_id === b.task_id))
+      );
+      if (trackedJobId || hasMatchingActiveJob) {
+        set.add(b.id);
+      }
+    }
+    return set;
+  }, [approvals, activeJobs, runningJobByBatch]);
+
+  const hasAnyRunningApproval = runningBatchIds.size > 0;
 
   const hasOversized = useMemo(
     () => approvals.some((b) => b.kind === 'oversized_meta'),
@@ -163,7 +211,7 @@ export const DeleteApprovalsModal = memo(function DeleteApprovalsModal({
             {approvals.length > 1 && (
               <button
                 type="button"
-                disabled={Boolean(approvalBusyId)}
+                disabled={Boolean(approvalBusyId) || hasAnyRunningApproval}
                 onClick={async () => {
                   setApprovalBusyId('__all__');
                   try {
@@ -201,6 +249,8 @@ export const DeleteApprovalsModal = memo(function DeleteApprovalsModal({
       ) : (
         <div className="space-y-3 max-h-[62dvh] overflow-y-auto">
           {approvals.map((b) => {
+            const batchRunning = runningBatchIds.has(b.id);
+            const batchLocked = Boolean(approvalBusyId) || batchRunning;
             if (b.kind === 'oversized_meta') {
               const items = b.oversized_meta_items || [];
               const selMap = selectedByBatch[b.id] ?? {};
@@ -226,6 +276,11 @@ export const DeleteApprovalsModal = memo(function DeleteApprovalsModal({
                         <span className="text-xs font-semibold text-slate-900 dark:text-zinc-100">
                           {b.task_name}
                         </span>
+                        {batchRunning && (
+                          <span className="inline-flex items-center rounded border border-border-warning bg-surface-warning px-1.5 py-0.5 text-[10px] font-medium text-ink-warning">
+                            后台执行中
+                          </span>
+                        )}
                       </div>
                       <div className="mt-1 text-xs text-amber-700 dark:text-amber-300">
                         {b.reason}
@@ -234,7 +289,7 @@ export const DeleteApprovalsModal = memo(function DeleteApprovalsModal({
                     <div className="flex flex-wrap items-center gap-1.5 shrink-0">
                       <button
                         type="button"
-                        disabled={Boolean(approvalBusyId) || selectedKeys.length === 0}
+                        disabled={batchLocked || selectedKeys.length === 0}
                         onClick={async () => {
                           const sessionEpoch = getActiveJobsSessionEpoch();
                           setApprovalBusyId(b.id);
@@ -253,6 +308,7 @@ export const DeleteApprovalsModal = memo(function DeleteApprovalsModal({
                                 targetName: b.task_name,
                                 actionLabel: '放行拉取超大元数据',
                               });
+                              setRunningJobByBatch((prev) => ({ ...prev, [b.id]: rep.job_id }));
                             }
                             notify(
                               'info',
@@ -278,11 +334,13 @@ export const DeleteApprovalsModal = memo(function DeleteApprovalsModal({
                       >
                         {approvalBusyId === b.id
                           ? '提交中...'
-                          : `拉取所选 (${selectedKeys.length})`}
+                          : batchRunning
+                            ? '后台执行中...'
+                            : `拉取所选 (${selectedKeys.length})`}
                       </button>
                       <button
                         type="button"
-                        disabled={Boolean(approvalBusyId)}
+                        disabled={batchLocked}
                         onClick={async () => {
                           setApprovalBusyId(b.id);
                           try {
@@ -301,7 +359,7 @@ export const DeleteApprovalsModal = memo(function DeleteApprovalsModal({
                       </button>
                       <button
                         type="button"
-                        disabled={Boolean(approvalBusyId)}
+                        disabled={batchLocked}
                         onClick={async () => {
                           setApprovalBusyId(b.id);
                           try {
@@ -327,6 +385,7 @@ export const DeleteApprovalsModal = memo(function DeleteApprovalsModal({
                         <label className="inline-flex items-center gap-1.5 cursor-pointer select-none text-ink-secondary">
                           <input
                             type="checkbox"
+                            disabled={batchLocked}
                             checked={allSelected}
                             onChange={(e) =>
                               setBatchAll(
@@ -358,6 +417,7 @@ export const DeleteApprovalsModal = memo(function DeleteApprovalsModal({
                               <span className="flex items-center gap-2 min-w-0">
                                 <input
                                   type="checkbox"
+                                  disabled={batchLocked}
                                   checked={checked}
                                   onChange={() => toggleItem(b.id, item.item_key)}
                                   className="h-3.5 w-3.5 shrink-0 rounded border-slate-300 dark:border-zinc-700 accent-emerald-600"
@@ -434,7 +494,7 @@ export const DeleteApprovalsModal = memo(function DeleteApprovalsModal({
                   <div className="flex items-center gap-1.5 shrink-0">
                     <button
                       type="button"
-                      disabled={Boolean(approvalBusyId)}
+                      disabled={batchLocked}
                       onClick={async () => {
                         setApprovalBusyId(b.id);
                         try {
@@ -455,11 +515,15 @@ export const DeleteApprovalsModal = memo(function DeleteApprovalsModal({
                       }}
                       className={btnPrimaryCls}
                     >
-                      {approvalBusyId === b.id ? '执行中...' : '放行执行'}
+                      {approvalBusyId === b.id
+                        ? '执行中...'
+                        : batchRunning
+                          ? '后台执行中...'
+                          : '放行执行'}
                     </button>
                     <button
                       type="button"
-                      disabled={Boolean(approvalBusyId)}
+                      disabled={batchLocked}
                       onClick={async () => {
                         setApprovalBusyId(b.id);
                         try {
