@@ -1,6 +1,6 @@
 import { CheckCircle2, ExternalLink, Loader2, ShieldAlert } from 'lucide-react';
 import { CleanupStageList, CleanupStepRows } from '../../CleanupStageList';
-import { CopyButton, ProgressBar, inputCls, selectCls } from '../../UiPrimitives';
+import { CopyButton, ProgressBar, compactTargetCls, inputCls, selectCls } from '../../UiPrimitives';
 import type { SaCleanupController } from './useSaCleanupState';
 
 export function DirectSaCleanupView({ ctrl }: { ctrl: SaCleanupController }) {
@@ -157,7 +157,7 @@ export function DirectSaCleanupView({ ctrl }: { ctrl: SaCleanupController }) {
                           setGroupEmail(g.email);
                           setReport(null);
                         }}
-                        className="rounded border border-border-default bg-surface-subtle px-2 py-0.5 text-[10.5px] text-ink-secondary hover:border-border-strong hover:text-ink-primary"
+                        className={`${compactTargetCls} justify-center rounded border border-border-default bg-surface-subtle px-2 py-0.5 text-[10.5px] text-ink-secondary hover:border-border-strong hover:text-ink-primary`}
                       >
                         {g.email}
                       </button>
