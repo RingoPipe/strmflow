@@ -102,6 +102,52 @@ describe('PrecisionPrimitives', () => {
     expect(results.violations).toEqual([]);
   });
 
+  it('applies column-aware responsive divider classes for columns={2}, columns={3}, and columns={4}', () => {
+    const { container } = render(
+      <div>
+        <MetricStrip columns={2}>
+          <MetricStripCell label="C2-1" value="1" />
+          <MetricStripCell label="C2-2" value="2" />
+        </MetricStrip>
+        <MetricStrip columns={3}>
+          <MetricStripCell label="C3-1" value="1" />
+          <MetricStripCell label="C3-2" value="2" />
+          <MetricStripCell label="C3-3" value="3" />
+        </MetricStrip>
+        <MetricStrip columns={4}>
+          <MetricStripCell label="C4-1" value="1" />
+          <MetricStripCell label="C4-2" value="2" />
+          <MetricStripCell label="C4-3" value="3" />
+          <MetricStripCell label="C4-4" value="4" />
+        </MetricStrip>
+      </div>
+    );
+
+    const strip2 = container.querySelector('[data-columns="2"]') as HTMLElement;
+    const strip3 = container.querySelector('[data-columns="3"]') as HTMLElement;
+    const strip4 = container.querySelector('[data-columns="4"]') as HTMLElement;
+
+    expect(strip2.className).toContain('grid-cols-1 sm:grid-cols-2');
+    expect(strip3.className).toContain('grid-cols-1 sm:grid-cols-3');
+    expect(strip4.className).toContain('grid-cols-2 lg:grid-cols-4');
+
+    const strip2Cell = strip2.firstElementChild as HTMLElement;
+    expect(strip2Cell.className).toContain('max-sm:[&:not(:first-child)]:border-t');
+    expect(strip2Cell.className).toContain('sm:[&:nth-child(even)]:before:content-[""]');
+    expect(strip2Cell.className).not.toContain('max-lg:[&:nth-child(even)]');
+
+    const strip3Cell = strip3.firstElementChild as HTMLElement;
+    expect(strip3Cell.className).toContain('max-sm:[&:not(:first-child)]:border-t');
+    expect(strip3Cell.className).toContain('sm:[&:not(:nth-child(3n+1))]:before:content-[""]');
+    expect(strip3Cell.className).not.toContain('max-lg:[&:nth-child(n+3)]');
+    expect(strip3Cell.className).not.toContain('max-lg:[&:nth-child(even)]');
+
+    const strip4Cell = strip4.firstElementChild as HTMLElement;
+    expect(strip4Cell.className).toContain('max-lg:[&:nth-child(n+3)]:border-t');
+    expect(strip4Cell.className).toContain('max-lg:[&:nth-child(even)]:before:content-[""]');
+    expect(strip4Cell.className).toContain('lg:[&:not(:nth-child(4n+1))]:before:content-[""]');
+  });
+
   it('handles SegmentedControl, FloatingActionDock, and RowActionMenu interactions', async () => {
     const user = userEvent.setup();
     const onSegmentChange = vi.fn();

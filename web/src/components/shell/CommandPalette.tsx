@@ -156,7 +156,7 @@ export function CommandPalette({
     <Dialog.Root open={open} onOpenChange={onOpenChange}>
       <Dialog.Portal>
         <Dialog.Overlay className="fixed inset-0 z-50 bg-black/45 backdrop-blur-[3px] data-[state=open]:animate-modal-overlay-in data-[state=closed]:animate-modal-overlay-out" />
-        <div className="fixed inset-0 z-50 flex items-start justify-center pointer-events-none px-3 pt-[max(3.5rem,calc(10dvh+env(safe-area-inset-top,0px)))]">
+        <div className="fixed inset-0 z-50 flex items-start justify-center pointer-events-none px-3 sf-palette-pt">
           <Dialog.Content
             aria-describedby={undefined}
             onOpenAutoFocus={(event) => {
@@ -227,7 +227,7 @@ export function CommandPalette({
               <kbd className="sf-kbd shrink-0">ESC</kbd>
             </div>
 
-            <div className="max-h-[min(340px,55dvh)] overflow-y-auto p-1.5">
+            <div className="sf-palette-list-max-h overflow-y-auto p-1.5">
               {hasResults && (
                 <div
                   id={listboxId}

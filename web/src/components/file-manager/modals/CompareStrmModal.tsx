@@ -146,7 +146,7 @@ export function CompareStrmModal({
       open={open}
       title={`网盘 ↔ 本地 STRM 对照 · ${cloudPath}`}
       widthCls="max-w-4xl"
-      heightCls="sm:h-[min(660px,84dvh)]"
+      heightCls="sm:sf-modal-h-660"
       error={submitError}
       onClose={onClose}
       footer={
