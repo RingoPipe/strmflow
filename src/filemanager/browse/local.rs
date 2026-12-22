@@ -149,38 +149,75 @@ pub(super) async fn collect_local_storage_media(
 pub(in crate::filemanager) fn build_local_breadcrumbs(dir: &Path) -> Vec<FmBreadcrumb> {
     let mut crumbs = Vec::new();
     let s = path_to_display_slash(dir);
-    if s.starts_with('/') {
-        crumbs.push(FmBreadcrumb {
-            id: "/".into(),
-            name: "/".into(),
-            path: "/".into(),
-        });
-        let mut acc = String::new();
-        for seg in s.split('/').filter(|x| !x.is_empty()) {
-            acc.push('/');
-            acc.push_str(seg);
+    match crate::path_utils::classify_slash_path_root(&s) {
+        crate::path_utils::SlashPathRoot::Unc { root, rest, .. } => {
             crumbs.push(FmBreadcrumb {
-                id: acc.clone(),
-                name: seg.to_string(),
-                path: acc.clone(),
+                id: root.into(),
+                name: root.into(),
+                path: root.into(),
             });
+            let mut acc = root.to_string();
+            for seg in rest.split('/').filter(|x| !x.is_empty()) {
+                acc.push('/');
+                acc.push_str(seg);
+                crumbs.push(FmBreadcrumb {
+                    id: acc.clone(),
+                    name: seg.to_string(),
+                    path: acc.clone(),
+                });
+            }
         }
-        return crumbs;
-    }
-
-    // Windows path like E:/symedia/...
-    let mut acc = String::new();
-    for (i, seg) in s.split('/').filter(|x| !x.is_empty()).enumerate() {
-        if i == 0 {
-            acc = format!("{}/", seg);
-        } else {
-            acc = format!("{}/{}", acc.trim_end_matches('/'), seg);
+        crate::path_utils::SlashPathRoot::Posix { rest } => {
+            crumbs.push(FmBreadcrumb {
+                id: "/".into(),
+                name: "/".into(),
+                path: "/".into(),
+            });
+            let mut acc = String::new();
+            for seg in rest.split('/').filter(|x| !x.is_empty()) {
+                acc.push('/');
+                acc.push_str(seg);
+                crumbs.push(FmBreadcrumb {
+                    id: acc.clone(),
+                    name: seg.to_string(),
+                    path: acc.clone(),
+                });
+            }
         }
-        crumbs.push(FmBreadcrumb {
-            id: acc.clone(),
-            name: seg.to_string(),
-            path: acc.clone(),
-        });
+        crate::path_utils::SlashPathRoot::WindowsDrive { drive, rest } => {
+            let root = format!("{}/", drive);
+            crumbs.push(FmBreadcrumb {
+                id: root.clone(),
+                name: drive.to_string(),
+                path: root,
+            });
+            let mut acc = drive.to_string();
+            for seg in rest.split('/').filter(|x| !x.is_empty()) {
+                acc.push('/');
+                acc.push_str(seg);
+                crumbs.push(FmBreadcrumb {
+                    id: acc.clone(),
+                    name: seg.to_string(),
+                    path: acc.clone(),
+                });
+            }
+        }
+        crate::path_utils::SlashPathRoot::WindowsDriveRelative { .. }
+        | crate::path_utils::SlashPathRoot::Relative { .. } => {
+            let mut acc = String::new();
+            for (i, seg) in s.split('/').filter(|x| !x.is_empty()).enumerate() {
+                if i == 0 {
+                    acc = format!("{}/", seg);
+                } else {
+                    acc = format!("{}/{}", acc.trim_end_matches('/'), seg);
+                }
+                crumbs.push(FmBreadcrumb {
+                    id: acc.clone(),
+                    name: seg.to_string(),
+                    path: acc.clone(),
+                });
+            }
+        }
     }
     crumbs
 }

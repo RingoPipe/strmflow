@@ -1104,7 +1104,7 @@ impl SyncCoordinator {
                 .db
                 .get_task(task_id)
                 .await?
-                .ok_or_else(|| anyhow!("Task '{}' not found", task_id))?;
+                .ok_or_else(|| anyhow!("同步任务 '{}' 不存在", task_id))?;
             let drive_id = task_meta.drive_id.clone();
 
             let friendly_action = if dry_run {
@@ -1415,7 +1415,7 @@ impl SyncCoordinator {
             .db
             .get_task(task_id)
             .await?
-            .ok_or_else(|| anyhow!("Task '{}' not found", task_id))?;
+            .ok_or_else(|| anyhow!("同步任务 '{}' 不存在", task_id))?;
 
         let cfg = self.db.load_config()?;
         if !dry_run {
@@ -2607,18 +2607,15 @@ impl SyncCoordinator {
         batch_id: &str,
         selected_keys: Option<Vec<String>>,
     ) -> Result<SyncExecutionStats> {
-        let _claim_guard = self.try_claim_pending_approval(batch_id).ok_or_else(|| {
-            anyhow!(
-                "Pending approval batch '{}' is already being executed",
-                batch_id
-            )
-        })?;
+        let _claim_guard = self
+            .try_claim_pending_approval(batch_id)
+            .ok_or_else(|| anyhow!("待审批批次 '{}' 正在执行中", batch_id))?;
         let t0 = Instant::now();
         let batch = self
             .db
             .get_pending_approval(batch_id)
             .await?
-            .ok_or_else(|| anyhow!("Pending approval batch '{}' not found", batch_id))?;
+            .ok_or_else(|| anyhow!("待审批批次 '{}' 不存在", batch_id))?;
         if batch.kind == ApprovalBatchKind::OversizedMeta {
             return self
                 .execute_oversized_meta_approval_batch(batch, selected_keys, t0)
@@ -2675,7 +2672,7 @@ impl SyncCoordinator {
             .db
             .get_pending_approval(batch_id)
             .await?
-            .ok_or_else(|| anyhow!("Pending approval batch '{}' not found", batch_id))?;
+            .ok_or_else(|| anyhow!("待审批批次 '{}' 不存在", batch_id))?;
         let cfg = self.db.load_config()?;
         let (live_task, effective_roots) =
             self.resolve_delete_approval_target(&batch, &cfg).await?;

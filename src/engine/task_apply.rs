@@ -1882,7 +1882,7 @@ impl SyncCoordinator {
                 .validated_strm_paths
                 .get_mut(idx)
                 .and_then(Option::take)
-                .unwrap_or_else(|| Err(anyhow!("missing batched STRM path validation result")));
+                .unwrap_or_else(|| Err(anyhow!("缺少批量 STRM 路径校验结果")));
             let strm_path = match strm_res {
                 Ok(p) => p,
                 Err(e) => {

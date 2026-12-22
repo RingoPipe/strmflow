@@ -4,7 +4,7 @@ import { hasLocalMountTarget } from '../../utils/taskHelpers';
 import { btnGhostCls, PopoverMenu, PopoverMenuItem } from '../UiPrimitives';
 
 const dryRunItemCls =
-  'w-full text-left px-3 py-1.5 cursor-pointer hover:bg-slate-100/90 dark:hover:bg-zinc-800 focus:bg-slate-100/90 dark:focus:bg-zinc-800 data-[highlighted]:bg-slate-100/90 dark:data-[highlighted]:bg-zinc-800 text-slate-700 dark:text-zinc-200 focus-visible:outline-offset-[-2px] transition-colors duration-150';
+  'w-full text-left px-3 py-1.5 cursor-pointer hover:bg-black/[0.05] dark:hover:bg-white/[0.08] focus:bg-black/[0.05] dark:focus:bg-white/[0.08] data-[highlighted]:bg-black/[0.05] dark:data-[highlighted]:bg-white/[0.08] text-ink-primary focus-visible:outline-offset-[-2px] transition-colors duration-150';
 
 export function DryRunMenu({
   task,
@@ -26,7 +26,7 @@ export function DryRunMenu({
       align="end"
       sideOffset={4}
       ariaLabel={`${task.name} 演练选项`}
-      className="w-44 rounded-xl border border-slate-200/90 dark:border-zinc-700/90 surface-elevated py-1.5 shadow-popover text-xs"
+      className="w-44 rounded-xl border border-border-default surface-elevated py-1.5 shadow-popover text-xs"
     >
       {task.drive_id && (
         <>

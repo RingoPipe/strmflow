@@ -142,7 +142,7 @@ export function PoolEditorModal({
           tip="所选账号需已加入目标共享盘"
           group
         >
-          <div className="rounded-lg border border-slate-200 dark:border-zinc-800 max-h-56 overflow-y-auto divide-y divide-slate-100 dark:divide-zinc-800/80">
+          <div className="rounded-lg border border-border-default max-h-56 overflow-y-auto divide-y divide-border-subtle">
             {accounts.length === 0 ? (
               <div className="py-6 text-center text-xs text-ink-muted">
                 暂无可选账号，请先添加 OAuth 或批量导入 SA
@@ -154,7 +154,7 @@ export function PoolEditorModal({
                 return (
                   <label
                     key={a.id}
-                    className="flex items-center justify-between gap-2 px-3 py-2 text-xs hover:bg-slate-50 dark:hover:bg-zinc-800/50 cursor-pointer"
+                    className="flex items-center justify-between gap-2 px-3 py-2 text-xs hover:bg-surface-subtle/50 cursor-pointer"
                   >
                     <span className="flex items-center gap-2 min-w-0">
                       <input
@@ -171,7 +171,7 @@ export function PoolEditorModal({
                       </span>
                     </span>
                     <span className="flex items-center gap-1.5 shrink-0">
-                      <span className="rounded bg-slate-100 dark:bg-zinc-800 px-1.5 py-0.5 text-[10px]">
+                      <span className="rounded bg-surface-subtle px-1.5 py-0.5 text-[10px]">
                         {isSa ? 'SA' : 'OAuth'}
                       </span>
                       <span className="text-[10px] text-ink-muted">

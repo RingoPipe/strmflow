@@ -29,7 +29,7 @@ export function SharedDriveRolesSection({
   onApplyDriveRoles,
 }: SharedDriveRolesSectionProps) {
   return (
-    <div className="mt-3 rounded-lg border border-slate-200 dark:border-zinc-800 bg-surface-subtle/70 p-3.5 space-y-2.5">
+    <div className="mt-3 rounded-lg border border-border-default bg-surface-subtle/70 p-3.5 space-y-2.5">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div>
           <div className="text-xs font-semibold text-slate-800 dark:text-zinc-100">
@@ -87,7 +87,7 @@ export function SharedDriveRolesSection({
               className={`flex items-center justify-between gap-2 rounded-md border px-2.5 py-1.5 text-xs cursor-pointer transition-colors ${
                 checked
                   ? 'border-border-strong bg-surface-subtle sf-row-selected'
-                  : 'border-slate-200 dark:border-zinc-800 bg-surface-card hover:border-slate-300 dark:hover:border-zinc-700'
+                  : 'border-border-default bg-surface-card hover:border-border-strong'
               }`}
             >
               <span className="flex items-center gap-2 min-w-0">
@@ -141,7 +141,7 @@ export function SharedDriveRolesSection({
         <div
           role="status"
           aria-live="polite"
-          className="space-y-1 rounded-md border border-slate-200 dark:border-zinc-800 bg-surface-card p-2 text-[11px]"
+          className="space-y-1 rounded-md border border-border-default bg-surface-card p-2 text-[11px]"
         >
           {editingAcc.roleResults.map((r) => (
             <div key={r.drive_id} className="space-y-0.5">

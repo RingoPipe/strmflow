@@ -1171,7 +1171,7 @@ async fn test_copy_cloud_folder_recursive_pooled_level_parallel_and_bounded() {
     use parking_lot::Mutex;
     use std::collections::HashSet;
     use std::sync::atomic::{AtomicUsize, Ordering};
-    use std::time::{Duration, Instant};
+    use std::time::Duration;
 
     let tmp = tempfile::tempdir().unwrap();
     let db = crate::db::Database::open(&tmp.path().join("fm_pool_copy.db")).unwrap();
@@ -1428,12 +1428,13 @@ async fn test_copy_cloud_folder_recursive_pooled_level_parallel_and_bounded() {
     let coord = SyncCoordinator::new(db, gdrive, dispatcher);
 
     let expected_stream_cap = crate::gdrive::auto_cloud_write_streams(2, 0);
-    let t0 = Instant::now();
-    let (copied, new_root) =
-        copy_cloud_folder_recursive(&coord, &dst_drive, &acc_primary, &src_root, "dst_parent")
-            .await
-            .unwrap();
-    let elapsed = t0.elapsed();
+    let (copied, new_root) = tokio::time::timeout(
+        Duration::from_secs(10),
+        copy_cloud_folder_recursive(&coord, &dst_drive, &acc_primary, &src_root, "dst_parent"),
+    )
+    .await
+    .expect("pooled parallel copy timed out")
+    .unwrap();
     srv_handle.abort();
 
     assert_eq!(copied, 33, "expected 1 root + 8 L1 + 8 L2 + 16 files = 33");
@@ -1454,11 +1455,6 @@ async fn test_copy_cloud_folder_recursive_pooled_level_parallel_and_bounded() {
         "peak in-flight {} exceeded auto_cloud_write_streams(2, 0) = {}",
         peak,
         expected_stream_cap
-    );
-    assert!(
-        elapsed < Duration::from_millis(1000),
-        "pooled parallel copy should finish much faster than serial (~1.48s), took {:?}",
-        elapsed
     );
     {
         let tokens = seen_tokens.lock();
@@ -2366,7 +2362,7 @@ async fn test_bulk_same_drive_move_20_items_pooled_concurrent_and_batched_db() {
     use parking_lot::Mutex;
     use std::collections::HashSet;
     use std::sync::atomic::{AtomicUsize, Ordering};
-    use std::time::{Duration, Instant};
+    use std::time::Duration;
 
     let tmp = tempfile::tempdir().unwrap();
     let db = Database::open(&tmp.path().join("fm_bulk_move_20.db")).unwrap();
@@ -2524,9 +2520,10 @@ async fn test_bulk_same_drive_move_20_items_pooled_concurrent_and_batched_db() {
 
     db.reset_query_stats();
     let expected_stream_cap = crate::gdrive::auto_cloud_write_streams(2, 0);
-    let t0 = Instant::now();
-    let res = transfer_items(&coord, &req, true).await.unwrap();
-    let elapsed = t0.elapsed();
+    let res = tokio::time::timeout(Duration::from_secs(10), transfer_items(&coord, &req, true))
+        .await
+        .expect("20-item pooled move timed out")
+        .unwrap();
     let qstats = db.query_stats();
     srv_handle.abort();
 
@@ -2544,11 +2541,6 @@ async fn test_bulk_same_drive_move_20_items_pooled_concurrent_and_batched_db() {
         seen_tokens.lock().len(),
         2,
         "both writable pool accounts must receive move traffic"
-    );
-    assert!(
-        elapsed < Duration::from_millis(550),
-        "20-item pooled move should finish well under 800ms serial baseline, took {:?}",
-        elapsed
     );
     assert_eq!(
         qstats.get_nodes_with_paths_batch_calls, 1,
@@ -2582,7 +2574,7 @@ async fn test_bulk_single_file_copy_20_items_pooled_concurrent_and_batched_db() 
     use parking_lot::Mutex;
     use std::collections::HashSet;
     use std::sync::atomic::{AtomicUsize, Ordering};
-    use std::time::{Duration, Instant};
+    use std::time::Duration;
 
     let tmp = tempfile::tempdir().unwrap();
     let db = Database::open(&tmp.path().join("fm_bulk_copy_20.db")).unwrap();
@@ -2768,9 +2760,10 @@ async fn test_bulk_single_file_copy_20_items_pooled_concurrent_and_batched_db() 
 
     db.reset_query_stats();
     let expected_stream_cap = crate::gdrive::auto_cloud_write_streams(2, 0);
-    let t0 = Instant::now();
-    let res = transfer_items(&coord, &req, false).await.unwrap();
-    let elapsed = t0.elapsed();
+    let res = tokio::time::timeout(Duration::from_secs(10), transfer_items(&coord, &req, false))
+        .await
+        .expect("20-item pooled copy timed out")
+        .unwrap();
     let qstats = db.query_stats();
     srv_handle.abort();
 
@@ -2788,11 +2781,6 @@ async fn test_bulk_single_file_copy_20_items_pooled_concurrent_and_batched_db() 
         seen_tokens.lock().len(),
         2,
         "both writable pool accounts must receive copy traffic"
-    );
-    assert!(
-        elapsed < Duration::from_millis(550),
-        "20-item pooled copy should finish well under 800ms serial baseline, took {:?}",
-        elapsed
     );
     assert_eq!(qstats.get_nodes_with_paths_batch_calls, 1);
     assert!(

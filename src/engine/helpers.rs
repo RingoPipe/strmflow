@@ -251,7 +251,7 @@ impl SyncCoordinator {
             return base_strm_dir.to_path_buf();
         }
         let sub_path = Path::new(sub);
-        if sub_path.is_absolute() || sub.contains(':') {
+        if sub_path.is_absolute() || crate::path_utils::is_absolute_path_str(sub) {
             return sub_path.to_path_buf();
         }
         Self::join_rel(base_strm_dir, sub).unwrap_or_else(|e| {
@@ -273,7 +273,7 @@ impl SyncCoordinator {
             return base_strm_dir.to_path_buf();
         }
         let sub_path = Path::new(sub);
-        if sub_path.is_absolute() || sub.contains(':') {
+        if sub_path.is_absolute() || crate::path_utils::is_absolute_path_str(sub) {
             return sub_path.to_path_buf();
         }
         Self::join_rel_async(base_strm_dir.to_path_buf(), sub.to_string())

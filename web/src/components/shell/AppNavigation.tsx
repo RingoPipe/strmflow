@@ -183,7 +183,7 @@ const SidebarBody = memo(function SidebarBody({
               <button
                 type="button"
                 aria-label="关闭导航菜单"
-                className="inline-flex items-center justify-center h-11 w-11 lg:h-7 lg:w-7 rounded-lg text-ink-muted hover:bg-slate-100 dark:hover:bg-zinc-800 hover:text-ink-primary active:scale-95 transition-colors duration-150"
+                className="inline-flex items-center justify-center h-11 w-11 lg:h-7 lg:w-7 rounded-lg text-ink-muted hover:bg-black/[0.05] dark:hover:bg-white/[0.08] hover:text-ink-primary active:scale-95 transition-colors duration-150"
               >
                 <X className="h-4 w-4" aria-hidden="true" />
               </button>

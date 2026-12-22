@@ -36,10 +36,10 @@ impl SyncCoordinator {
             .run_blocking(move |db| {
                 let drive = db
                     .get_drive(&drive_id_owned)?
-                    .ok_or_else(|| anyhow!("Drive '{}' not found", drive_id_owned))?;
+                    .ok_or_else(|| anyhow!("网盘 '{}' 不存在", drive_id_owned))?;
                 let acc = db
                     .get_account(&drive.account_id)?
-                    .ok_or_else(|| anyhow!("Google account '{}' not found", drive.account_id))?;
+                    .ok_or_else(|| anyhow!("Google 账号 '{}' 不存在", drive.account_id))?;
                 Ok((drive, acc))
             })
             .await?;
@@ -142,10 +142,10 @@ impl SyncCoordinator {
             .run_blocking(move |db| {
                 let drive = db
                     .get_drive(&drive_id_owned)?
-                    .ok_or_else(|| anyhow!("Drive '{}' not found", drive_id_owned))?;
+                    .ok_or_else(|| anyhow!("网盘 '{}' 不存在", drive_id_owned))?;
                 let acc = db
                     .get_account(&drive.account_id)?
-                    .ok_or_else(|| anyhow!("Google account '{}' not found", drive.account_id))?;
+                    .ok_or_else(|| anyhow!("Google 账号 '{}' 不存在", drive.account_id))?;
                 Ok((drive, acc))
             })
             .await?;

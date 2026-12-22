@@ -26,12 +26,12 @@ export function SyncCloudAdvancedSection({
 
   return (
     <>
-      <div className="rounded-lg border border-slate-200/80 dark:border-zinc-800 overflow-hidden">
+      <div className="rounded-lg border border-border-subtle overflow-hidden">
         <DisclosureButton
           expanded={state.showAdvanced}
           controlsId={advancedPanelId}
           onClick={toggleAdvanced}
-          className="w-full flex items-center justify-between px-3.5 py-2.5 bg-surface-subtle/70 text-xs font-medium text-slate-700 dark:text-zinc-300 hover:bg-slate-100/70 dark:hover:bg-zinc-800/70 transition-colors"
+          className="w-full flex items-center justify-between px-3.5 py-2.5 bg-surface-subtle/70 text-xs font-medium text-slate-700 dark:text-zinc-300 hover:bg-surface-subtle/70 transition-colors"
         >
           <span className="inline-flex items-center gap-1.5">
             <SlidersHorizontal className="h-3.5 w-3.5 text-ink-muted" aria-hidden="true" />
@@ -41,7 +41,7 @@ export function SyncCloudAdvancedSection({
         </DisclosureButton>
 
         <CollapsiblePanel open={state.showAdvanced} id={advancedPanelId}>
-          <div className="p-3.5 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3 border-t border-slate-200/80 dark:border-zinc-800">
+          <div className="p-3.5 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3 border-t border-border-subtle">
             <FormField label="STRM 模式">
               <FieldSelect
                 value={state.strmMode}
@@ -140,11 +140,11 @@ export function SyncCloudAdvancedSection({
       </div>
 
       {state.result && (
-        <div className="rounded-lg border border-slate-200 dark:border-zinc-800 overflow-hidden">
+        <div className="rounded-lg border border-border-default overflow-hidden">
           <div
             role="status"
             aria-live="polite"
-            className={`flex flex-wrap items-center justify-between gap-2 px-3.5 py-2 text-xs font-medium border-b border-slate-200 dark:border-zinc-800 ${
+            className={`flex flex-wrap items-center justify-between gap-2 px-3.5 py-2 text-xs font-medium border-b border-border-default ${
               state.result.dry_run
                 ? 'bg-surface-subtle text-ink-primary font-medium'
                 : 'bg-surface-success/70 text-ink-success'
@@ -174,7 +174,7 @@ export function SyncCloudAdvancedSection({
             </span>
           </div>
           {(state.result.messages.length > 0 || state.result.errors.length > 0) && (
-            <div className="max-h-40 overflow-y-auto divide-y divide-slate-100 dark:divide-zinc-800/70 text-[11px] font-mono">
+            <div className="max-h-40 overflow-y-auto divide-y divide-border-subtle text-[11px] font-mono">
               {state.result.errors.map((err, i) => (
                 <div
                   key={`e-${i}`}

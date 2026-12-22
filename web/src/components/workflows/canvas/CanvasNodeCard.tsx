@@ -317,7 +317,7 @@ export const CanvasNodeCard = React.memo(function CanvasNodeCard({
             <span
               aria-hidden="true"
               style={{ top: 'max(0px, calc(var(--port-hit-size) / 2 - 14.2px))' }}
-              className={`relative h-5 w-5 shrink-0 rounded-full border-2 border-white dark:border-zinc-900 bg-surface-success-solid text-[9px] font-bold text-white flex items-center justify-center group-hover/port:scale-125 transition-transform ${
+              className={`relative h-5 w-5 shrink-0 rounded-full border-2 border-surface-card bg-surface-success-solid text-[9px] font-bold text-white flex items-center justify-center group-hover/port:scale-125 transition-transform ${
                 isPendingTrue ? 'scale-125 ring-4 ring-emerald-400/50 animate-pulse' : ''
               }`}
             >
@@ -343,7 +343,7 @@ export const CanvasNodeCard = React.memo(function CanvasNodeCard({
             <span
               aria-hidden="true"
               style={{ top: 'min(0px, calc(15.72px - var(--port-hit-size) / 2))' }}
-              className={`relative h-5 w-5 shrink-0 rounded-full border-2 border-white dark:border-zinc-900 bg-surface-warning-solid text-[9px] font-bold text-white flex items-center justify-center group-hover/port:scale-125 transition-transform ${
+              className={`relative h-5 w-5 shrink-0 rounded-full border-2 border-surface-card bg-surface-warning-solid text-[9px] font-bold text-white flex items-center justify-center group-hover/port:scale-125 transition-transform ${
                 isPendingFalse ? 'scale-125 ring-4 ring-amber-400/50 animate-pulse' : ''
               }`}
             >

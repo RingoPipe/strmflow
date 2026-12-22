@@ -133,7 +133,7 @@ export function BatchRenameModal({
           )}
 
           {ruleState.mode === 'episode' && (
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 rounded-lg bg-surface-subtle/60 border border-slate-200/80 dark:border-zinc-800 p-3.5">
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 rounded-lg bg-surface-subtle/60 border border-border-subtle p-3.5">
               <FormField label="剧名（留空自动提取）" className="sm:col-span-2">
                 <FieldInput
                   value={ruleState.title}
@@ -197,7 +197,7 @@ export function BatchRenameModal({
           )}
 
           {ruleState.mode === 'replace' && (
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 rounded-lg bg-surface-subtle/60 border border-slate-200/80 dark:border-zinc-800 p-3.5">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 rounded-lg bg-surface-subtle/60 border border-border-subtle p-3.5">
               <FormField label="查找内容">
                 <FieldInput
                   value={ruleState.find}
@@ -247,7 +247,7 @@ export function BatchRenameModal({
           )}
 
           {ruleState.mode === 'affix' && (
-            <div className="grid grid-cols-1 sm:grid-cols-4 gap-3 rounded-lg bg-surface-subtle/60 border border-slate-200/80 dark:border-zinc-800 p-3.5">
+            <div className="grid grid-cols-1 sm:grid-cols-4 gap-3 rounded-lg bg-surface-subtle/60 border border-border-subtle p-3.5">
               <FormField label="添加前缀">
                 <FieldInput
                   value={ruleState.prefix}
@@ -284,7 +284,7 @@ export function BatchRenameModal({
           )}
 
           {ruleState.mode === 'sequence' && (
-            <div className="grid grid-cols-1 sm:grid-cols-4 gap-3 rounded-lg bg-surface-subtle/60 border border-slate-200/80 dark:border-zinc-800 p-3.5">
+            <div className="grid grid-cols-1 sm:grid-cols-4 gap-3 rounded-lg bg-surface-subtle/60 border border-border-subtle p-3.5">
               <FormField label="名称前缀 ({title})">
                 <FieldInput
                   value={ruleState.title}

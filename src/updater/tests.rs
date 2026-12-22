@@ -238,6 +238,22 @@ async fn test_update_manager_checks_mock_github_stable_and_dev() {
     assert_eq!(latest_stable.latest_version, "v9.9.9");
     assert!(latest_stable.has_update);
     assert!(latest_stable.checksums_url.is_some());
+    if let Some((suffixes, _)) = binary::current_release_asset_spec() {
+        let preferred = suffixes[0];
+        let expected_name = format!("strmflow-v9.9.9{}", preferred);
+        let expected_url = format!(
+            "https://example.invalid/{}",
+            preferred.trim_start_matches('-')
+        );
+        assert_eq!(
+            latest_stable.binary_asset_name.as_deref(),
+            Some(expected_name.as_str())
+        );
+        assert_eq!(
+            latest_stable.binary_asset_url.as_deref(),
+            Some(expected_url.as_str())
+        );
+    }
 
     let dev = mgr
         .check_for_updates(&cfg, Some("dev"))
@@ -5070,4 +5086,160 @@ async fn test_trigger_watchtower_update_auth_header_and_status_handling() {
         .await
         .expect_err("502 watchtower response must fail");
     assert!(err.to_string().contains("HTTP 502"));
+}
+
+#[test]
+fn test_release_asset_spec_for_all_five_platforms_and_unsupported() {
+    let cases: &[(&str, &str, &[&str], &str)] = &[
+        (
+            "linux",
+            "x86_64",
+            &["-linux-amd64.tar.gz", "-x86_64-unknown-linux-gnu.tar.gz"],
+            "strmflow",
+        ),
+        (
+            "linux",
+            "aarch64",
+            &["-linux-arm64.tar.gz", "-aarch64-unknown-linux-gnu.tar.gz"],
+            "strmflow",
+        ),
+        (
+            "windows",
+            "x86_64",
+            &["-windows-amd64.zip", "-x86_64-pc-windows-msvc.zip"],
+            "strmflow.exe",
+        ),
+        (
+            "macos",
+            "aarch64",
+            &["-macos-arm64.tar.gz", "-aarch64-apple-darwin.tar.gz"],
+            "strmflow",
+        ),
+        (
+            "macos",
+            "x86_64",
+            &["-macos-amd64.tar.gz", "-x86_64-apple-darwin.tar.gz"],
+            "strmflow",
+        ),
+    ];
+
+    for &(os, arch, expected_suffixes, expected_bin) in cases {
+        let (suffixes, bin_name) = binary::release_asset_spec_for(os, arch)
+            .unwrap_or_else(|| panic!("expected asset spec for ({os}, {arch})"));
+        assert_eq!(suffixes, expected_suffixes);
+        assert_eq!(bin_name, expected_bin);
+        assert!(
+            !suffixes[0].contains("unknown"),
+            "preferred suffix for ({os}, {arch}) must not contain raw unknown triple"
+        );
+    }
+
+    assert_eq!(
+        binary::current_release_asset_spec(),
+        binary::release_asset_spec_for(std::env::consts::OS, std::env::consts::ARCH)
+    );
+
+    for &(os, arch) in &[
+        ("windows", "aarch64"),
+        ("freebsd", "x86_64"),
+        ("linux", "riscv64"),
+        ("macos", "arm"),
+    ] {
+        assert_eq!(binary::release_asset_spec_for(os, arch), None);
+    }
+}
+
+#[test]
+fn test_release_asset_spec_prefers_clean_suffix_over_legacy_fallback() {
+    let pick_best = |os: &str, arch: &str, names: &[&str]| -> Option<String> {
+        let (suffixes, _) = binary::release_asset_spec_for(os, arch)?;
+        let mut best_rank: Option<usize> = None;
+        let mut best_name: Option<String> = None;
+        for &name in names {
+            if let Some(rank) = suffixes.iter().position(|suffix| name.ends_with(suffix)) {
+                if best_rank.is_none_or(|best| rank < best) {
+                    best_rank = Some(rank);
+                    best_name = Some(name.to_string());
+                }
+            }
+        }
+        best_name
+    };
+
+    // Preferred clean archive name must win even when legacy target triple appears earlier.
+    assert_eq!(
+        pick_best(
+            "linux",
+            "x86_64",
+            &[
+                "strmflow-v0.3.3-x86_64-unknown-linux-gnu.tar.gz",
+                "strmflow-v0.3.3-linux-amd64.tar.gz",
+            ],
+        )
+        .as_deref(),
+        Some("strmflow-v0.3.3-linux-amd64.tar.gz")
+    );
+    assert_eq!(
+        pick_best(
+            "windows",
+            "x86_64",
+            &[
+                "strmflow-v0.3.3-x86_64-pc-windows-msvc.zip",
+                "strmflow-v0.3.3-windows-amd64.zip",
+            ],
+        )
+        .as_deref(),
+        Some("strmflow-v0.3.3-windows-amd64.zip")
+    );
+    assert_eq!(
+        pick_best(
+            "macos",
+            "aarch64",
+            &[
+                "strmflow-v0.3.3-aarch64-apple-darwin.tar.gz",
+                "strmflow-v0.3.3-macos-arm64.tar.gz",
+            ],
+        )
+        .as_deref(),
+        Some("strmflow-v0.3.3-macos-arm64.tar.gz")
+    );
+
+    // Legacy archive name remains selectable when clean name is absent.
+    assert_eq!(
+        pick_best(
+            "macos",
+            "x86_64",
+            &["strmflow-v0.3.3-x86_64-apple-darwin.tar.gz"],
+        )
+        .as_deref(),
+        Some("strmflow-v0.3.3-x86_64-apple-darwin.tar.gz")
+    );
+}
+
+#[test]
+fn test_sha256_sums_strips_leading_dot_slash_and_binary_marker() {
+    use sha2::Digest;
+
+    let data = b"strmflow-atomic-checksum-test-payload";
+    let mut hasher = sha2::Sha256::new();
+    hasher.update(data);
+    let hex = format!("{:x}", hasher.finalize());
+
+    let filename = "strmflow-v0.3.4-macos-arm64.tar.gz";
+    let dot_slash_sums = format!("{hex}  ./{filename}\n");
+    binary::verify_sha256_sums(&dot_slash_sums, filename, data)
+        .expect("leading ./ prefix in SHA256SUMS.txt should be stripped");
+
+    let binary_dot_slash_sums = format!("{hex} *./{filename}\n");
+    binary::verify_sha256_sums(&binary_dot_slash_sums, filename, data)
+        .expect("leading *./ prefix in SHA256SUMS.txt should be stripped");
+
+    let star_sums = format!("{hex} *{filename}\n");
+    binary::verify_sha256_sums(&star_sums, filename, data)
+        .expect("leading * prefix in SHA256SUMS.txt should be stripped");
+
+    assert!(
+        binary::verify_sha256_sums(&dot_slash_sums, filename, b"corrupted").is_err(),
+        "corrupted payload must still fail verification"
+    );
 }

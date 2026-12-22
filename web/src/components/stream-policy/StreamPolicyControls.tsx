@@ -8,7 +8,7 @@ import {
 import { clampCustomStreamCap, parsePositiveStreamInput } from './streamPolicyHelpers';
 
 const segmentWrapCls =
-  'inline-flex items-center rounded-md border border-slate-200 dark:border-zinc-700 bg-surface-subtle p-0.5';
+  'inline-flex items-center rounded-md border border-border-default bg-surface-subtle p-0.5';
 
 const segmentBtnCls = (active: boolean) =>
   `px-2.5 py-1 rounded text-xs font-medium transition-colors ${

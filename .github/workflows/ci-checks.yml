@@ -164,6 +164,11 @@ jobs:
       - name: Run conventional commit validator self-test
         run: sh scripts/check-conventional-commit.sh --self-test
 
+      - name: Check Rust test timing hygiene
+        run: |
+          sh scripts/check-test-timing-hygiene.sh --self-test
+          sh scripts/check-test-timing-hygiene.sh
+
   rust-fmt:
     name: rust-fmt
     runs-on: ubuntu-latest
@@ -229,6 +234,90 @@ jobs:
 
       - name: Build Rust binary
         run: cargo build --locked
+
+      - name: Upload Linux debug binary artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: strmflow-linux-debug
+          path: target/debug/strmflow
+          retention-days: 1
+          if-no-files-found: error
+
+  fullstack-e2e:
+    name: fullstack-e2e
+    needs: [frontend, rust-check]
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: web
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v6
+        with:
+          version: 10.12.1
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: pnpm
+          cache-dependency-path: web/pnpm-lock.yaml
+
+      - name: Download frontend dist artifact
+        if: ${{ inputs.upload_web_dist }}
+        uses: actions/download-artifact@v8
+        with:
+          name: web-dist
+          path: web/dist
+
+      - name: Download Linux debug binary artifact
+        uses: actions/download-artifact@v8
+        with:
+          name: strmflow-linux-debug
+          path: target/debug
+
+      - name: Mark downloaded Rust binary executable
+        working-directory: .
+        run: chmod +x target/debug/strmflow
+
+      - name: Install frontend dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Build frontend
+        if: ${{ !inputs.upload_web_dist }}
+        run: pnpm run build
+
+      - name: Cache Playwright browsers
+        id: playwright-cache
+        uses: actions/cache@v6
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-${{ runner.os }}-${{ hashFiles('web/pnpm-lock.yaml') }}
+
+      - name: Install Playwright Chromium
+        run: |
+          sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list /etc/apt/sources.list.d/microsoft-prod.sources || true
+          pnpm exec playwright install --with-deps chromium || (sleep 5 && pnpm exec playwright install --with-deps chromium)
+
+      - name: Run full-stack E2E tests
+        env:
+          STRMFLOW_BIN: ../target/debug/strmflow
+        run: pnpm run test:e2e:fullstack
+
+      - name: Upload Playwright full-stack report and traces on failure
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: playwright-fullstack-e2e-artifacts
+          path: |
+            web/playwright-report/
+            web/test-results/
+          retention-days: 7
+          if-no-files-found: ignore
 
   rust-check-windows:
     name: rust-check-windows

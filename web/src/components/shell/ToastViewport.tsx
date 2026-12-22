@@ -44,7 +44,7 @@ function ToastItem({ toast }: { toast: ToastMsg }) {
       ? 'bg-red-100/80 dark:bg-red-900/60 text-red-700 dark:text-red-200'
       : toast.type === 'success'
         ? 'bg-emerald-100/80 dark:bg-emerald-900/60 text-emerald-700 dark:text-emerald-200'
-        : 'bg-slate-100/90 dark:bg-zinc-800/90 text-slate-600 dark:text-zinc-300';
+        : 'bg-surface-subtle text-ink-secondary';
 
   const progressTrackClasses =
     toast.type === 'error'
@@ -81,7 +81,7 @@ function ToastItem({ toast }: { toast: ToastMsg }) {
           ? 'bg-surface-danger/95 border-border-danger text-ink-danger'
           : toast.type === 'success'
             ? 'bg-surface-success/95 border-border-success text-ink-success'
-            : 'bg-surface-elevated/95 border-slate-200/90 dark:border-zinc-700/90 text-slate-800 dark:text-zinc-100'
+            : 'bg-surface-elevated/95 border-border-default text-ink-primary'
       }`}
     >
       {toast.type === 'error' ? (

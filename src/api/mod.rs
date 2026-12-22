@@ -224,8 +224,7 @@ async fn fallback_router(
                     "Fallback router failed to load configuration; rejecting POST request fail-closed: {}",
                     err
                 );
-                return err_resp(StatusCode::SERVICE_UNAVAILABLE, "Configuration unavailable")
-                    .into_response();
+                return err_resp(StatusCode::SERVICE_UNAVAILABLE, "配置不可用").into_response();
             }
         };
         let is_current_webhook_path = path == cfg.server.gd_webhook_path;

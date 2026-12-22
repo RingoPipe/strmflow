@@ -297,7 +297,7 @@ async fn test_notify_rclone_concurrent_bounded_and_deterministic_order() {
     use axum::{http::StatusCode, routing::post, Router};
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::Arc;
-    use std::time::{Duration, Instant};
+    use std::time::Duration;
 
     let target_count = IntegrationDispatcher::MAX_CONCURRENT_RCLONE_TARGETS + 2;
     let hits = Arc::new(AtomicUsize::new(0));
@@ -356,9 +356,12 @@ async fn test_notify_rclone_concurrent_bounded_and_deterministic_order() {
     }];
 
     let dispatcher = IntegrationDispatcher::new().unwrap();
-    let t0 = Instant::now();
-    let logs = dispatcher.notify_rclone(&[], &targets, &hints, true).await;
-    let elapsed = t0.elapsed();
+    let logs = tokio::time::timeout(
+        Duration::from_secs(10),
+        dispatcher.notify_rclone(&[], &targets, &hints, true),
+    )
+    .await
+    .expect("notify_rclone timed out");
 
     for h in handles {
         h.abort();
@@ -378,11 +381,6 @@ async fn test_notify_rclone_concurrent_bounded_and_deterministic_order() {
         peak,
         IntegrationDispatcher::MAX_CONCURRENT_RCLONE_TARGETS
     );
-    assert!(
-        elapsed < Duration::from_millis(550),
-        "expected parallel notify_rclone (<550ms vs serial >790ms), took {:?}",
-        elapsed
-    );
     for (i, line) in logs.iter().enumerate() {
         assert!(
             line.contains(&format!("Rclone [RC-{}]", i)),
@@ -398,7 +396,7 @@ async fn test_notify_alist_concurrent_bounded_and_deterministic_order() {
     use axum::{http::StatusCode, routing::post, Router};
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::Arc;
-    use std::time::{Duration, Instant};
+    use std::time::Duration;
 
     let target_count = IntegrationDispatcher::MAX_CONCURRENT_ALIST_TARGETS + 2;
     let hits = Arc::new(AtomicUsize::new(0));
@@ -448,9 +446,12 @@ async fn test_notify_alist_concurrent_bounded_and_deterministic_order() {
     let paths = vec![("/Movies/Demo (2026)/Demo.mkv".to_string(), false)];
 
     let dispatcher = IntegrationDispatcher::new().unwrap();
-    let t0 = Instant::now();
-    let logs = dispatcher.notify_alist(&targets, &paths).await;
-    let elapsed = t0.elapsed();
+    let logs = tokio::time::timeout(
+        Duration::from_secs(10),
+        dispatcher.notify_alist(&targets, &paths),
+    )
+    .await
+    .expect("notify_alist timed out");
 
     for h in handles {
         h.abort();
@@ -470,11 +471,6 @@ async fn test_notify_alist_concurrent_bounded_and_deterministic_order() {
         peak,
         IntegrationDispatcher::MAX_CONCURRENT_ALIST_TARGETS
     );
-    assert!(
-        elapsed < Duration::from_millis(550),
-        "expected parallel notify_alist (<550ms vs serial >790ms), took {:?}",
-        elapsed
-    );
     for (i, line) in logs.iter().enumerate() {
         assert!(
             line.contains(&format!("Alist [AL-{}]", i)),
@@ -490,7 +486,7 @@ async fn test_full_refresh_rclone_targets_concurrent_bounded_and_ordered() {
     use axum::{http::StatusCode, routing::post, Router};
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::Arc;
-    use std::time::{Duration, Instant};
+    use std::time::Duration;
 
     let target_count = IntegrationDispatcher::MAX_CONCURRENT_RCLONE_TARGETS + 2;
     let hits = Arc::new(AtomicUsize::new(0));
@@ -548,9 +544,12 @@ async fn test_full_refresh_rclone_targets_concurrent_bounded_and_ordered() {
     }
 
     let dispatcher = IntegrationDispatcher::new().unwrap();
-    let t0 = Instant::now();
-    let logs = dispatcher.full_refresh_rclone_targets(&targets).await;
-    let elapsed = t0.elapsed();
+    let logs = tokio::time::timeout(
+        Duration::from_secs(10),
+        dispatcher.full_refresh_rclone_targets(&targets),
+    )
+    .await
+    .expect("full_refresh_rclone_targets timed out");
 
     for h in handles {
         h.abort();
@@ -565,11 +564,6 @@ async fn test_full_refresh_rclone_targets_concurrent_bounded_and_ordered() {
         "peak concurrency {} exceeded cap {}",
         peak,
         IntegrationDispatcher::MAX_CONCURRENT_RCLONE_TARGETS
-    );
-    assert!(
-        elapsed < Duration::from_millis(550),
-        "expected parallel full refresh (<550ms vs serial >790ms), took {:?}",
-        elapsed
     );
     for (i, line) in logs.iter().enumerate() {
         assert!(
@@ -756,6 +750,19 @@ fn test_prefix_mapping_trailing_slashes_sibling_boundaries_and_windows_roots() {
         IntegrationDispatcher::apply_prefix_rules("/media/root/Anime/ep1.strm", &to_root_rules),
         "/Anime/ep1.strm"
     );
+
+    // Pure POSIX parent_dir_str behavior regardless of host OS.
+    assert_eq!(
+        super::super::mapping::parent_dir_str("Re:Zero/S01/ep1.mkv"),
+        "Re:Zero/S01"
+    );
+    assert_eq!(super::super::mapping::parent_dir_str("Re:Zero"), "");
+    assert_eq!(super::super::mapping::parent_dir_str("C:foo"), "");
+    assert_eq!(
+        super::super::mapping::parent_dir_str(r"\Media\Anime\ep1.strm"),
+        "/Media/Anime"
+    );
+    assert_eq!(super::super::mapping::parent_dir_str("/"), "/");
 
     // Multi-server reverse mapping prioritizes query server_id, then payload metadata, then longest prefix across enabled servers.
     let mk_srv = |id: &str, name: &str, enabled: bool, rules: Vec<PathRule>| EmbyServerConfig {

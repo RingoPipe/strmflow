@@ -181,6 +181,36 @@ async fn test_strm_dir_locks_normalization_overlap_mapping_roots_and_cancellatio
         SyncCoordinator::normalize_strm_dir_key(Path::new("//?/UNC/server/share//dir/.")),
         "//server/share/dir"
     );
+    assert_eq!(
+        SyncCoordinator::normalize_strm_dir_key_for_platform(
+            Path::new(r"\\.\C:\Media\strm"),
+            false
+        ),
+        "C:/Media/strm"
+    );
+    assert_eq!(
+        SyncCoordinator::normalize_strm_dir_key_for_platform(Path::new(r"\\.\C:\Media\strm"), true),
+        "c:/media/strm"
+    );
+    assert_eq!(
+        SyncCoordinator::normalize_strm_dir_key_for_platform(
+            Path::new(r"\\.\UNC\server\share\dir"),
+            false
+        ),
+        "//server/share/dir"
+    );
+    assert_eq!(
+        SyncCoordinator::normalize_strm_dir_key_for_platform(Path::new("//Media"), false),
+        "/Media"
+    );
+    assert_eq!(
+        SyncCoordinator::normalize_strm_dir_key_for_platform(Path::new("//Media/strm"), false),
+        "/Media/strm"
+    );
+    assert_eq!(
+        SyncCoordinator::normalize_strm_dir_key_for_platform(Path::new("//Host/Share/Dir"), true),
+        "//host/share/dir"
+    );
 
     let tmp_dir = tempfile::TempDir::new().unwrap();
     let db = Database::open(&tmp_dir.path().join("test.db")).unwrap();

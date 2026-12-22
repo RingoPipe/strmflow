@@ -212,6 +212,12 @@ impl SyncCoordinator {
         coord
     }
 
+    #[cfg(any(test, debug_assertions))]
+    pub fn with_updater(mut self, updater: crate::updater::UpdateManager) -> Self {
+        self.updater = Arc::new(updater);
+        self
+    }
+
     pub fn next_config_commit_seq(&self) -> u64 {
         self.config_commit_seq
             .fetch_add(1, std::sync::atomic::Ordering::AcqRel)
@@ -504,11 +510,7 @@ impl ApprovalBatchInFlightError {
 
 impl std::fmt::Display for ApprovalBatchInFlightError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(
-            f,
-            "Pending approval batch '{}' is already being processed",
-            self.batch_id
-        )
+        write!(f, "待审批批次 '{}' 正在处理中", self.batch_id)
     }
 }
 
@@ -529,7 +531,7 @@ impl ApprovalBatchNotFoundError {
 
 impl std::fmt::Display for ApprovalBatchNotFoundError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "Pending approval batch '{}' not found", self.batch_id)
+        write!(f, "待审批批次 '{}' 不存在", self.batch_id)
     }
 }
 

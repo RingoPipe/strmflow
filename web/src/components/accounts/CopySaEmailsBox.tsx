@@ -98,14 +98,14 @@ export function CopySaEmailsBox({
       </div>
 
       {groupEmail && (
-        <div className="rounded-lg border border-slate-200 dark:border-zinc-800 bg-surface-subtle/70 px-3 py-2 text-xs text-slate-700 dark:text-zinc-200 flex flex-wrap items-center justify-between gap-2">
+        <div className="rounded-lg border border-border-default bg-surface-subtle/70 px-3 py-2 text-xs text-slate-700 dark:text-zinc-200 flex flex-wrap items-center justify-between gap-2">
           <span>
             目标群组邮箱：<span className="font-mono font-semibold">{groupEmail}</span>
           </span>
           <button
             type="button"
             onClick={() => void copyText('group', groupEmail, '群组邮箱')}
-            className="inline-flex items-center gap-1 rounded border border-slate-300 dark:border-zinc-700 bg-surface-card px-2 py-0.5 text-[11px] font-medium text-slate-700 dark:text-zinc-200 hover:bg-slate-50 dark:hover:bg-zinc-800"
+            className="inline-flex items-center gap-1 rounded border border-control-border bg-surface-card px-2 py-0.5 text-[11px] font-medium text-slate-700 dark:text-zinc-200 hover:bg-surface-subtle"
           >
             {copiedKey === 'group' ? (
               <Check className="h-3.5 w-3.5 text-emerald-600" />
@@ -126,7 +126,7 @@ export function CopySaEmailsBox({
           return (
             <div
               key={key}
-              className="rounded-lg border border-slate-200/80 dark:border-zinc-800 bg-surface-subtle/70 p-2.5 space-y-1.5"
+              className="rounded-lg border border-border-subtle bg-surface-subtle/70 p-2.5 space-y-1.5"
             >
               <div className="flex items-center justify-between gap-2">
                 <span className="text-[11px] font-semibold text-slate-700 dark:text-zinc-200">

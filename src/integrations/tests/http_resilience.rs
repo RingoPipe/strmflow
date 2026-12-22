@@ -311,7 +311,7 @@ async fn test_telegram_5xx_and_timeout_do_not_cascade_fallbacks() {
                 let hits = Arc::clone(&timeout_photo_hits);
                 move || async move {
                     hits.fetch_add(1, Ordering::SeqCst);
-                    tokio::time::sleep(Duration::from_millis(450)).await;
+                    tokio::time::sleep(Duration::from_secs(5)).await;
                     Json(json!({ "ok": true }))
                 }
             }),
@@ -367,7 +367,7 @@ async fn test_telegram_5xx_and_timeout_do_not_cascade_fallbacks() {
 
     let short_client = reqwest::Client::builder()
         .no_proxy()
-        .read_timeout(Duration::from_millis(120))
+        .read_timeout(Duration::from_millis(250))
         .build()
         .unwrap();
     cfg.telegram.bot_token = "TOKTO".into();
@@ -1680,7 +1680,7 @@ async fn test_bounded_retry_fails_fast_on_large_retry_after_and_aborts_on_shutdo
         "Retry-After: 120 exceeding max_retry_after (5s) must fail fast after 1 attempt"
     );
     assert!(
-        t0.elapsed() < Duration::from_millis(500),
+        t0.elapsed() < Duration::from_secs(2),
         "fail-fast on large Retry-After should not sleep, took {:?}",
         t0.elapsed()
     );

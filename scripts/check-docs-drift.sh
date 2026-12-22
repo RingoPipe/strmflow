@@ -1,8 +1,9 @@
 #!/bin/sh
 # Zero-dependency POSIX shell verification script for documentation & deployment parity.
 # Verifies:
-#   - Runtime STRMFLOW_* env vars across src/ (excluding compile-time STRMFLOW_UI_DIST)
-#     plus PUID/PGID from docker-entrypoint.sh appear in USAGE.md, docker-compose.yml, and Dockerfile.
+#   - Runtime STRMFLOW_* env vars across src/ (excluding compile-time STRMFLOW_UI_DIST,
+#     STRMFLOW_BUILD_COMMIT, and STRMFLOW_BUILD_CHANNEL) plus PUID/PGID from
+#     docker-entrypoint.sh appear in USAGE.md, docker-compose.yml, and Dockerfile.
 #   - Container volume mount /Media matches across README.md, README.zh-CN.md, README.ja.md,
 #     USAGE.md, docker-compose.yml, and Dockerfile.
 #   - Dockerfile uses pnpm (with web/pnpm-lock.yaml and --frozen-lockfile) instead of npm install.
@@ -75,8 +76,9 @@ if [ "$FAILURES" -gt 0 ]; then
 fi
 
 # Verify runtime STRMFLOW_* env vars across src/ (excluding compile-time
-# STRMFLOW_UI_DIST) and PUID/PGID from docker-entrypoint.sh appear in
-# USAGE.md, docker-compose.yml, and Dockerfile.
+# STRMFLOW_UI_DIST, STRMFLOW_BUILD_COMMIT, and STRMFLOW_BUILD_CHANNEL) and
+# PUID/PGID from docker-entrypoint.sh appear in USAGE.md, docker-compose.yml,
+# and Dockerfile.
 RUNTIME_ENV_VARS="$(
   {
     find "$SRC_DIR" -type f -name '*.rs' -exec awk '
@@ -84,7 +86,7 @@ RUNTIME_ENV_VARS="$(
         line = $0
         while (match(line, /"STRMFLOW_[A-Z0-9_]+"/)) {
           var = substr(line, RSTART + 1, RLENGTH - 2)
-          if (var != "STRMFLOW_UI_DIST") {
+          if (var != "STRMFLOW_UI_DIST" && var != "STRMFLOW_BUILD_COMMIT" && var != "STRMFLOW_BUILD_CHANNEL") {
             print var
           }
           line = substr(line, RSTART + RLENGTH)

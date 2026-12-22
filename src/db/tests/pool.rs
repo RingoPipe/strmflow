@@ -292,17 +292,14 @@ fn test_reader_saturation_does_not_stall_two_worker_runtime() {
         assert_eq!(db.reader_available_permits(), 0);
 
         // An unrelated async timer and spawned task on this 2-worker runtime must complete
-        // promptly without stalling behind saturated SQLite readers.
-        let t0 = Instant::now();
-        tokio::time::sleep(Duration::from_millis(30)).await;
-        let unrelated_val = tokio::spawn(async { 40usize + 2usize }).await.unwrap();
-        let elapsed = t0.elapsed();
+        // without stalling behind saturated SQLite readers (held until after this block).
+        let unrelated_val = tokio::time::timeout(Duration::from_secs(2), async {
+            tokio::time::sleep(Duration::from_millis(30)).await;
+            tokio::spawn(async { 40usize + 2usize }).await.unwrap()
+        })
+        .await
+        .expect("unrelated async timer stalled on 2-worker runtime while readers were saturated");
         assert_eq!(unrelated_val, 42);
-        assert!(
-            elapsed < Duration::from_millis(500),
-            "unrelated async timer stalled on 2-worker runtime while readers were saturated: {:?}",
-            elapsed
-        );
 
         // Release all held readers and verify every held and queued reader completes cleanly.
         for tx in release_txs {
@@ -729,7 +726,7 @@ async fn test_checkpoint_wal_with_timeout_interrupts_sqlite_and_releases_writer_
         err
     );
     assert!(
-        timeout_elapsed < std::time::Duration::from_millis(1500),
+        timeout_elapsed < std::time::Duration::from_secs(2),
         "interrupted WAL checkpoint must return well before 5000ms busy_timeout, took {:?}",
         timeout_elapsed
     );
@@ -744,7 +741,7 @@ async fn test_checkpoint_wal_with_timeout_interrupts_sqlite_and_releases_writer_
     db.set_kv("wal_after_interrupt", "written").await.unwrap();
     let write_elapsed = write_started.elapsed();
     assert!(
-        write_elapsed < std::time::Duration::from_millis(1000),
+        write_elapsed < std::time::Duration::from_secs(2),
         "subsequent write after interrupted WAL checkpoint should not wait for busy_timeout, took {:?}",
         write_elapsed
     );

@@ -205,7 +205,7 @@ export const MediaPosterWall = memo(function MediaPosterWall({
                       <span
                         className={`absolute top-1.5 left-1.5 inline-flex items-center gap-0.5 rounded px-1.5 py-0.5 font-mono text-[10px] font-medium tabular-nums ${
                           hasRealPoster
-                            ? 'bg-black/65 text-white'
+                            ? 'bg-surface-scrim/65 text-white'
                             : 'border border-border-default bg-surface-card/90 text-ink-primary'
                         }`}
                       >
@@ -221,7 +221,7 @@ export const MediaPosterWall = memo(function MediaPosterWall({
                       <span
                         className={`absolute top-1.5 right-1.5 rounded px-1.5 py-0.5 font-mono text-[10px] font-medium tabular-nums ${
                           hasRealPoster
-                            ? 'bg-black/65 text-white'
+                            ? 'bg-surface-scrim/65 text-white'
                             : 'border border-border-default bg-surface-card/90 text-ink-secondary'
                         }`}
                       >

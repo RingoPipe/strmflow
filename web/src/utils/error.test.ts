@@ -8,7 +8,7 @@ describe('getErrorMessage', () => {
   });
 
   it('uses fallback for Error instances with empty or whitespace message', () => {
-    expect(getErrorMessage(new Error(''))).toBe('Unknown error');
+    expect(getErrorMessage(new Error(''))).toBe('未知错误');
     expect(getErrorMessage(new Error('   '), '操作失败')).toBe('操作失败');
   });
 
@@ -34,7 +34,7 @@ describe('getErrorMessage', () => {
   });
 
   it('handles null, undefined, and primitive values', () => {
-    expect(getErrorMessage(null)).toBe('Unknown error');
+    expect(getErrorMessage(null)).toBe('未知错误');
     expect(getErrorMessage(undefined, '未知错误')).toBe('未知错误');
     expect(getErrorMessage(503)).toBe('503');
     expect(getErrorMessage(false)).toBe('false');

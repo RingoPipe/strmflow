@@ -295,6 +295,39 @@ struct StagedLocalRename {
     new_name: String,
 }
 
+fn rename_local_path_pair(
+    src: &Path,
+    dst: &Path,
+    new_name: &str,
+    is_case_only: bool,
+) -> Result<()> {
+    if dst == src {
+        return Ok(());
+    }
+    if is_case_only {
+        let parent = src.parent().ok_or_else(|| anyhow!("无法获取父目录"))?;
+        let mut tmp = parent.join(compact_local_rename_tmp_name());
+        while std::fs::symlink_metadata(to_windows_io_path(&tmp)).is_ok() {
+            tmp = parent.join(compact_local_rename_tmp_name());
+        }
+        std::fs::rename(to_windows_io_path(src), to_windows_io_path(&tmp))?;
+        if std::fs::symlink_metadata(to_windows_io_path(dst)).is_ok() {
+            let _ = std::fs::rename(to_windows_io_path(&tmp), to_windows_io_path(src));
+            bail!("目标名称 '{}' 已存在", new_name);
+        }
+        if let Err(err) = std::fs::rename(to_windows_io_path(&tmp), to_windows_io_path(dst)) {
+            let _ = std::fs::rename(to_windows_io_path(&tmp), to_windows_io_path(src));
+            return Err(err.into());
+        }
+        return Ok(());
+    }
+    if std::fs::symlink_metadata(to_windows_io_path(dst)).is_ok() {
+        bail!("目标名称 '{}' 已存在", new_name);
+    }
+    std::fs::rename(to_windows_io_path(src), to_windows_io_path(dst))?;
+    Ok(())
+}
+
 pub(super) async fn rename_local_item(
     coord: &SyncCoordinator,
     item_id: &str,
@@ -319,14 +352,8 @@ pub(super) async fn rename_local_item(
             }
             let parent = src.parent().ok_or_else(|| anyhow!("无法获取父目录"))?;
             let dst = resolve_sibling_target_path(&coord_c, parent, &new_name, &allowed_roots)?;
-            if dst == src {
-                return Ok(());
-            }
-            if std::fs::symlink_metadata(to_windows_io_path(&dst)).is_ok() {
-                bail!("目标名称 '{}' 已存在", new_name);
-            }
-            std::fs::rename(to_windows_io_path(&src), to_windows_io_path(&dst))?;
-            Ok(())
+            let is_case_only = crate::path_utils::path_eq(&src, &dst);
+            rename_local_path_pair(&src, &dst, &new_name, is_case_only)
         },
     )
     .await
@@ -740,6 +767,36 @@ mod tests {
         assert_eq!(name.len(), 20, "staged temp name must be 20 chars");
         let hex = &name[LOCAL_RENAME_TMP_PREFIX.len()..];
         assert!(hex.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')));
+    }
+
+    #[test]
+    fn test_rename_local_path_pair_case_only_two_step_and_collision_rejection() {
+        let tmp = tempfile::tempdir().unwrap();
+        let src = tmp.path().join("movie.strm");
+        let dst_case = tmp.path().join("Movie.strm");
+        std::fs::write(&src, b"STRM_CONTENT").unwrap();
+
+        // Exact same path is a no-op.
+        rename_local_path_pair(&src, &src, "movie.strm", true).unwrap();
+        assert!(src.exists());
+
+        // Case-only rename executes via two-step temporary rename.
+        rename_local_path_pair(&src, &dst_case, "Movie.strm", true).unwrap();
+        assert!(dst_case.exists());
+        assert_eq!(std::fs::read(&dst_case).unwrap(), b"STRM_CONTENT");
+
+        // Distinct existing target file is still rejected.
+        let other = tmp.path().join("other.strm");
+        std::fs::write(&other, b"OTHER").unwrap();
+        let err = rename_local_path_pair(&dst_case, &other, "other.strm", false).unwrap_err();
+        assert!(err.to_string().contains("已存在"));
+        assert_eq!(std::fs::read(&other).unwrap(), b"OTHER");
+
+        // Case-only branch also rejects an existing distinct destination and rolls back src.
+        let err_case = rename_local_path_pair(&dst_case, &other, "other.strm", true).unwrap_err();
+        assert!(err_case.to_string().contains("已存在"));
+        assert_eq!(std::fs::read(&dst_case).unwrap(), b"STRM_CONTENT");
+        assert_eq!(std::fs::read(&other).unwrap(), b"OTHER");
     }
 
     #[cfg(windows)]

@@ -11,7 +11,7 @@ import { computeTreePullPolicy, formatCarrierCaption } from './streamPolicyHelpe
 import type { TreePullStreamPolicyProps } from './streamPolicyTypes';
 
 const inlineActionBtnCls =
-  'h-7 px-2.5 rounded-md border border-slate-300 dark:border-zinc-700 bg-surface-card hover:bg-slate-50 dark:hover:bg-zinc-800 disabled:opacity-50 text-xs font-medium text-slate-700 dark:text-zinc-200 transition-colors shrink-0';
+  'h-7 px-2.5 rounded-md border border-control-border bg-surface-card hover:bg-surface-subtle disabled:opacity-50 text-xs font-medium text-slate-700 dark:text-zinc-200 transition-colors shrink-0';
 
 interface TreePullPolicySectionProps extends TreePullStreamPolicyProps {
   capOpen: boolean;

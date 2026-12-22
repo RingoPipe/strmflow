@@ -155,7 +155,7 @@ export function CommandPalette({
   return (
     <Dialog.Root open={open} onOpenChange={onOpenChange}>
       <Dialog.Portal>
-        <Dialog.Overlay className="fixed inset-0 z-50 bg-black/45 backdrop-blur-[3px] data-[state=open]:animate-modal-overlay-in data-[state=closed]:animate-modal-overlay-out" />
+        <Dialog.Overlay className="fixed inset-0 z-50 bg-surface-scrim/45 dark:bg-surface-scrim/65 backdrop-blur-[3px] data-[state=open]:animate-modal-overlay-in data-[state=closed]:animate-modal-overlay-out" />
         <div className="fixed inset-0 z-50 flex items-start justify-center pointer-events-none px-3 sf-palette-pt">
           <Dialog.Content
             aria-describedby={undefined}

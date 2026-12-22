@@ -30,6 +30,7 @@
     --surface-danger-hover: 254 226 226;
     --border-danger: 252 165 165;
     --surface-danger-solid: 185 28 28;
+    --surface-danger-solid-hover: 153 27 27;
 
     --ink-warning: 146 64 14;
     --surface-warning: 255 251 235;
@@ -58,6 +59,9 @@
     --workflow-canvas-bg: #f5faf7;
     --surface-terminal: 245 246 248;
     --surface-scrim: 15 23 42;
+    --surface-tooltip: 22 22 24;
+    --ink-tooltip: 244 244 246;
+    --border-tooltip: rgba(255, 255, 255, 0.12);
 
     /* Border contrast scale */
     --border-subtle: rgba(9, 9, 11, 0.055);
@@ -149,6 +153,9 @@
     --skeleton-base: #e7eeea;
     --skeleton-highlight: #f3f7f5;
     --surface-terminal: 241 246 243;
+    --surface-tooltip: 20 24 22;
+    --ink-tooltip: 243 247 245;
+    --border-tooltip: rgba(255, 255, 255, 0.12);
     --indicator-neutral: 102 112 107;
     --focus-ring-color: #141816;
     --workflow-node-border: #76827c;
@@ -182,6 +189,7 @@
     --surface-danger-hover: 78 40 45;
     --border-danger: 118 60 68;
     --surface-danger-solid: 176 56 62;
+    --surface-danger-solid-hover: 196 64 70;
 
     --ink-warning: 240 194 106;
     --surface-warning: 54 42 25;
@@ -210,6 +218,9 @@
     --workflow-canvas-bg: #0d1210;
     --surface-terminal: 12 12 15;
     --surface-scrim: 0 0 0;
+    --surface-tooltip: 56 59 70;
+    --ink-tooltip: 241 242 246;
+    --border-tooltip: rgba(255, 255, 255, 0.14);
 
     /* Crisp hairline borders calibrated for dark surfaces */
     --border-subtle: rgba(255, 255, 255, 0.062);
@@ -266,6 +277,9 @@
     --surface-card: 28 30 35;
     --surface-subtle: 36 39 47;
     --surface-elevated: 46 50 61;
+    --surface-tooltip: 60 65 79;
+    --ink-tooltip: 243 245 249;
+    --border-tooltip: rgba(255, 255, 255, 0.15);
     --ink-primary: 241 243 247;
     --ink-secondary: 182 189 201;
     --ink-muted: 148 156 172;

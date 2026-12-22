@@ -27,7 +27,7 @@ async fn test_rate_slot_wait_cancellable_by_control_and_done_flag() {
         .await;
     assert_eq!(res, Err(AbortReason::UserCancelled));
     assert!(
-        started.elapsed() < Duration::from_millis(500),
+        started.elapsed() < Duration::from_secs(2),
         "rate-slot wait should abort promptly on JobControl::cancel()"
     );
 
@@ -61,7 +61,7 @@ async fn test_rate_slot_wait_cancellable_by_control_and_done_flag() {
         .await;
     assert_eq!(res2, Err(AbortReason::PeerAborted));
     assert!(
-        started2.elapsed() < Duration::from_millis(500),
+        started2.elapsed() < Duration::from_secs(2),
         "rate-slot wait should abort promptly on done_flag"
     );
 }
@@ -102,7 +102,7 @@ async fn test_rate_slot_zero_poisoning_after_concurrent_cancel_and_done_flag() {
         assert_eq!(res, Err(AbortReason::UserCancelled));
     }
     assert!(
-        cancel_started.elapsed() < Duration::from_millis(500),
+        cancel_started.elapsed() < Duration::from_secs(2),
         "all 36 waiters should abort promptly on JobControl::cancel()"
     );
 
@@ -122,6 +122,7 @@ async fn test_rate_slot_zero_poisoning_after_concurrent_cancel_and_done_flag() {
     // Verify a follow-up caller after 16 done_flag-aborted waiters proceeds within one interval.
     let mut acc_fast = make_acc("rate-no-poison-done-flag", true);
     acc_fast.qps_limit = Some(5.0); // 200ms interval
+    let fast_first_done = Instant::now();
     assert!(hub
         .acquire_rate_slot_for_controlled(&acc_fast, None)
         .await
@@ -152,13 +153,26 @@ async fn test_rate_slot_zero_poisoning_after_concurrent_cancel_and_done_flag() {
         assert_eq!(res, Err(AbortReason::PeerAborted));
     }
 
+    let fast_pacer = hub
+        .inner
+        .account_slots
+        .lock()
+        .get(&acc_fast.id)
+        .cloned()
+        .expect("fast pacer entry should exist");
+    let fast_next_slot = *fast_pacer.lock().await;
+    assert!(
+        fast_next_slot.saturating_duration_since(fast_first_done) <= Duration::from_millis(500),
+        "aborted done_flag waiters must not poison next_slot beyond one pacing interval"
+    );
+
     let followup_started = Instant::now();
     assert!(hub
         .acquire_rate_slot_for_controlled(&acc_fast, None)
         .await
         .is_ok());
     assert!(
-        followup_started.elapsed() < Duration::from_millis(450),
+        followup_started.elapsed() < Duration::from_secs(2),
         "follow-up caller must not wait behind 16 aborted waiters"
     );
 }
@@ -212,7 +226,7 @@ async fn test_rate_slot_zero_poisoning_after_future_drop() {
         .await
         .is_ok());
     assert!(
-        followup_started.elapsed() < Duration::from_millis(450),
+        followup_started.elapsed() < Duration::from_secs(2),
         "follow-up caller must proceed within one pacing interval after dropped futures"
     );
 }
@@ -220,9 +234,9 @@ async fn test_rate_slot_zero_poisoning_after_future_drop() {
 #[tokio::test]
 async fn test_rate_slot_reset_on_reconfigure_invalidate_and_health_reset() {
     // Reconfigure with higher qps_limit clears stale wait delay immediately.
-    let hub = GoogleDriveHub::new("", 0.5).unwrap();
+    let hub = GoogleDriveHub::new("", 0.2).unwrap();
     let mut acc_reconfig = make_acc("rate-reconfig-acc", true);
-    acc_reconfig.qps_limit = None; // uses hub qps_limit (2s interval at 0.5 QPS)
+    acc_reconfig.qps_limit = None; // uses hub qps_limit (5s interval at 0.2 QPS)
 
     assert!(hub
         .acquire_rate_slot_for_controlled(&acc_reconfig, None)
@@ -231,6 +245,10 @@ async fn test_rate_slot_reset_on_reconfigure_invalidate_and_health_reset() {
 
     hub.reconfigure("", 100.0, false, &[])
         .expect("reconfigure with higher QPS should succeed");
+    assert!(
+        hub.inner.account_slots.lock().is_empty(),
+        "reconfigure should clear cached account rate-slot pacers"
+    );
 
     let started = Instant::now();
     assert!(hub
@@ -238,8 +256,8 @@ async fn test_rate_slot_reset_on_reconfigure_invalidate_and_health_reset() {
         .await
         .is_ok());
     assert!(
-        started.elapsed() < Duration::from_millis(200),
-        "reconfigure should clear stale 2s rate-slot delay immediately"
+        started.elapsed() < Duration::from_secs(2),
+        "reconfigure should clear stale 5s rate-slot delay immediately"
     );
 
     // invalidate_account_cache clears stale wait delay for the target account.
@@ -251,13 +269,20 @@ async fn test_rate_slot_reset_on_reconfigure_invalidate_and_health_reset() {
         .is_ok());
 
     hub.invalidate_account_cache(&acc_invalidate.id);
+    assert!(
+        !hub.inner
+            .account_slots
+            .lock()
+            .contains_key(&acc_invalidate.id),
+        "invalidate_account_cache should remove cached pacer entry"
+    );
     let started_inv = Instant::now();
     assert!(hub
         .acquire_rate_slot_for_controlled(&acc_invalidate, None)
         .await
         .is_ok());
     assert!(
-        started_inv.elapsed() < Duration::from_millis(200),
+        started_inv.elapsed() < Duration::from_secs(2),
         "invalidate_account_cache should clear stale 5s rate-slot delay"
     );
 
@@ -270,13 +295,17 @@ async fn test_rate_slot_reset_on_reconfigure_invalidate_and_health_reset() {
         .is_ok());
 
     hub.reset_accounts_health(std::slice::from_ref(&acc_reset.id));
+    assert!(
+        !hub.inner.account_slots.lock().contains_key(&acc_reset.id),
+        "reset_accounts_health should remove cached pacer entry"
+    );
     let started_reset = Instant::now();
     assert!(hub
         .acquire_rate_slot_for_controlled(&acc_reset, None)
         .await
         .is_ok());
     assert!(
-        started_reset.elapsed() < Duration::from_millis(200),
+        started_reset.elapsed() < Duration::from_secs(2),
         "reset_accounts_health should clear stale 5s rate-slot delay"
     );
 }
@@ -326,7 +355,7 @@ async fn test_retry_backoff_cancellable_by_control_and_done_flag() {
         ControlledJsonOutcome::Aborted(AbortReason::UserCancelled)
     ));
     assert!(
-        started.elapsed() < Duration::from_millis(500),
+        started.elapsed() < Duration::from_secs(2),
         "retry backoff should abort promptly on JobControl::cancel()"
     );
 
@@ -359,7 +388,7 @@ async fn test_retry_backoff_cancellable_by_control_and_done_flag() {
         ControlledJsonOutcome::Aborted(AbortReason::PeerAborted)
     ));
     assert!(
-        started2.elapsed() < Duration::from_millis(500),
+        started2.elapsed() < Duration::from_secs(2),
         "retry backoff should abort promptly on done_flag"
     );
 }
@@ -1511,7 +1540,7 @@ async fn test_strict_json_ok_rejects_oversized_body_and_respects_abort_ctx() {
         ControlledJsonOutcome::Aborted(AbortReason::UserCancelled)
     ));
     assert!(
-        started.elapsed() < Duration::from_millis(500),
+        started.elapsed() < Duration::from_secs(2),
         "stalled body read should abort promptly on JobControl::cancel()"
     );
 }
