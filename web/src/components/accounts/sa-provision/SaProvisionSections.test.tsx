@@ -366,5 +366,57 @@ describe('SaProvisionSections', () => {
 
       expect(screen.getByRole('button', { name: /正在温和执行中/ })).toBeDisabled();
     });
+
+    it('forwards all auth form patches to controller setters in existing_pool org_group mode', async () => {
+      const user = userEvent.setup();
+      vi.spyOn(accountsApi, 'listFreeGroups').mockResolvedValue([]);
+
+      const ctrl = makeController({
+        sourceMode: 'existing_pool',
+        existingPoolId: 'pool-1',
+        authMode: 'org_group',
+        driveAdminAccountId: 'acc-gcp',
+        selectedDriveIds: ['drv-1'],
+        driveRole: 'reader',
+      });
+
+      render(
+        <TooltipProvider>
+          <SaAuthExecutionPanel ctrl={ctrl} />
+        </TooltipProvider>
+      );
+
+      fireEvent.change(screen.getByRole('combobox', { name: /域名群组管理员/ }), {
+        target: { value: 'acc-gcp' },
+      });
+      expect(ctrl.setOrgGroupAccountId).toHaveBeenCalledWith('acc-gcp');
+
+      fireEvent.change(screen.getByLabelText('目标组织群组邮箱'), {
+        target: { value: 'pool@example.com' },
+      });
+      expect(ctrl.setGroupEmail).toHaveBeenCalledWith('pool@example.com');
+
+      fireEvent.change(screen.getByLabelText('群组显示名'), {
+        target: { value: 'Media SA Pool' },
+      });
+      expect(ctrl.setGroupName).toHaveBeenCalledWith('Media SA Pool');
+
+      await user.click(screen.getByRole('switch', { name: /自动调用 Admin Directory API/ }));
+      expect(ctrl.setCreateGroupIfMissing).toHaveBeenCalledWith(false);
+
+      fireEvent.change(screen.getByRole('combobox', { name: /共享盘管理员/ }), {
+        target: { value: 'acc-legacy' },
+      });
+      expect(ctrl.setDriveAdminAccountId).toHaveBeenCalledWith('acc-legacy');
+
+      await user.click(screen.getByRole('button', { name: /内容管理员/ }));
+      expect(ctrl.setDriveRole).toHaveBeenCalledWith('fileOrganizer');
+
+      await user.click(screen.getByRole('checkbox', { name: /Movies Team/ }));
+      expect(ctrl.setSelectedDriveIds).toHaveBeenCalledWith([]);
+
+      await user.click(screen.getByRole('radio', { name: '仅建号不授权' }));
+      expect(ctrl.setAuthMode).toHaveBeenCalledWith('generate_only');
+    });
   });
 });

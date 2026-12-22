@@ -1,4 +1,4 @@
-import { render, screen } from '@testing-library/react';
+import { render, renderHook, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import axe from 'axe-core';
 import { describe, expect, it, vi } from 'vitest';
@@ -12,7 +12,7 @@ import { FreeGroupAuthSection } from './FreeGroupAuthSection';
 import { ManualDriveGrantNotice } from './ManualDriveGrantNotice';
 import { OrgGroupAuthSection } from './OrgGroupAuthSection';
 import { SaAuthProvider } from './SaAuthProvider';
-import type { SaAuthContextValue } from './saAuthContext';
+import { useSaAuthContext, type SaAuthContextValue } from './saAuthContext';
 import { parseFreeGroupEmail } from './saAuthHelpers';
 import type { SaAuthFormValue } from './types';
 import type { SaAuthModeState } from './useSaAuthModeState';
@@ -428,5 +428,16 @@ describe('SaAuthSections', () => {
 
       expect(screen.getByText(/未选共享盘管理员时跳过自动授权/)).toBeInTheDocument();
     });
+  });
+
+  it('throws when useSaAuthContext is called outside SaAuthProvider', () => {
+    const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      expect(() => renderHook(() => useSaAuthContext())).toThrow(
+        'useSaAuthContext must be used within SaAuthProvider'
+      );
+    } finally {
+      errSpy.mockRestore();
+    }
   });
 });

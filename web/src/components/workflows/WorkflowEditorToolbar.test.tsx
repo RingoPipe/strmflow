@@ -1,11 +1,11 @@
-import { fireEvent, render, screen } from '@testing-library/react';
+import { fireEvent, render, renderHook, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import axe from 'axe-core';
 import { describe, expect, it, vi } from 'vitest';
 import { makeConfig, makeWorkflow } from '../../test/fixtures';
 import { WorkflowEditorToolbar } from './WorkflowEditorToolbar';
 import { WorkflowStudioProvider } from './WorkflowStudioProvider';
-import type { WorkflowStudioContextValue } from './workflowStudioContext';
+import { useWorkflowStudioContext, type WorkflowStudioContextValue } from './workflowStudioContext';
 
 function renderToolbar(overrides: Partial<WorkflowStudioContextValue> = {}) {
   const props: WorkflowStudioContextValue = {
@@ -115,5 +115,16 @@ describe('WorkflowEditorToolbar', () => {
     expect(screen.getByRole('button', { name: '重做' })).toBeDisabled();
     expect(screen.getByRole('button', { name: /保存中/ })).toBeDisabled();
     expect(screen.getByRole('button', { name: /运行中/ })).toBeDisabled();
+  });
+
+  it('throws when useWorkflowStudioContext is called outside WorkflowStudioProvider', () => {
+    const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      expect(() => renderHook(() => useWorkflowStudioContext())).toThrow(
+        'useWorkflowStudioContext must be used within WorkflowStudioProvider'
+      );
+    } finally {
+      errSpy.mockRestore();
+    }
   });
 });

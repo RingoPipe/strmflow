@@ -1,10 +1,10 @@
-import { fireEvent, render, screen } from '@testing-library/react';
+import { fireEvent, render, renderHook, screen } from '@testing-library/react';
 import axe from 'axe-core';
 import { describe, expect, it, vi } from 'vitest';
 import type { WorkflowNode, WorkflowNodeRun } from '../../../types';
 import { CanvasNodeCard } from './CanvasNodeCard';
 import { WorkflowCanvasProvider } from './WorkflowCanvasProvider';
-import type { WorkflowCanvasContextValue } from './workflowCanvasContext';
+import { useWorkflowCanvasContext, type WorkflowCanvasContextValue } from './workflowCanvasContext';
 import { NODE_H, NODE_W } from './nodeCatalog';
 
 type CardTestProps = React.ComponentProps<typeof CanvasNodeCard> & WorkflowCanvasContextValue;
@@ -218,5 +218,16 @@ describe('CanvasNodeCard', () => {
     fireEvent.pointerUp(inputPort);
     expect(props.onCompleteConnection).toHaveBeenCalledTimes(2);
     expect(props.onClearWiring).toHaveBeenCalledTimes(1);
+  });
+
+  it('throws when useWorkflowCanvasContext is called outside WorkflowCanvasProvider', () => {
+    const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      expect(() => renderHook(() => useWorkflowCanvasContext())).toThrow(
+        'useWorkflowCanvasContext must be used within WorkflowCanvasProvider'
+      );
+    } finally {
+      errSpy.mockRestore();
+    }
   });
 });
