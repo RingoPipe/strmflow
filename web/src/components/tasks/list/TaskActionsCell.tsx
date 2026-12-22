@@ -2,6 +2,7 @@ import { Copy, Edit3, FlaskConical, FolderSearch, RefreshCw, Trash2 } from 'luci
 import type { SyncTask, SyncTriggerMode } from '../../../types';
 import { tasksApi } from '../../../api/tasks';
 import { runMutation } from '../../../utils/runMutation';
+import { hasLocalMountTarget } from '../../../utils/taskHelpers';
 import {
   RowActionMenu,
   type RowActionItem,
@@ -28,6 +29,7 @@ export function TaskActionButtons({
   notify: (type: 'success' | 'error' | 'info', msg: string) => void;
 }) {
   const confirmDialog = useConfirm();
+  const hasLocalMount = hasLocalMountTarget(task);
 
   const handleDelete = async () => {
     if (
@@ -71,7 +73,7 @@ export function TaskActionButtons({
           },
         ]
       : []),
-    ...(task.local_mount_root
+    ...(hasLocalMount
       ? [
           ...(task.drive_id
             ? [
@@ -130,7 +132,7 @@ export function TaskActionButtons({
         >
           树同步
         </button>
-      ) : task.local_mount_root ? (
+      ) : hasLocalMount ? (
         <button
           type="button"
           title="直接遍历本地 Rclone 挂载目录执行对账"

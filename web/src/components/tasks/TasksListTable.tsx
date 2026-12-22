@@ -14,6 +14,7 @@ import {
 } from '../UiPrimitives';
 import { stickyActionScrollCls } from '../ui/styles';
 import { useIsMobile } from '../../hooks/useMediaQuery';
+import { hasLocalMountTarget } from '../../utils/taskHelpers';
 import { TaskMobileCard, TaskTableRow } from './list/TaskTableRow';
 import { TasksListToolbar } from './list/TasksListToolbar';
 import { TasksTableEmptyRow } from './list/TasksTableEmptyRow';
@@ -66,7 +67,7 @@ export function TasksListTable({
   const summary = useMemo(() => {
     const enabledCount = tasks.filter((t) => t.enabled).length;
     const activeWatches = drives.filter((d) => Boolean(d.watch_channel_id)).length;
-    const localCount = tasks.filter((t) => Boolean(t.local_mount_root)).length;
+    const localCount = tasks.filter((t) => hasLocalMountTarget(t)).length;
     return { enabledCount, activeWatches, localCount };
   }, [drives, tasks]);
 
