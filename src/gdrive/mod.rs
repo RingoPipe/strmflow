@@ -64,6 +64,13 @@ struct CachedSigningKey {
     signing_key: Arc<SigningKey<Sha256>>,
 }
 
+pub struct PreparedGDriveReconfigure {
+    outbound_policy: OutboundPolicy,
+    proxy_url: String,
+    qps_limit: f64,
+    rebuilt_clients: Option<(Client, Client)>,
+}
+
 struct TransportState {
     proxy_url: String,
     client: Client,
@@ -559,13 +566,13 @@ impl GoogleDriveHub {
         Ok(builder.build()?)
     }
 
-    pub fn reconfigure(
+    pub fn prepare_reconfigure(
         &self,
         proxy_url: &str,
         qps_limit: f64,
         block_private_outbound: bool,
         allowlist: &[String],
-    ) -> Result<()> {
+    ) -> Result<PreparedGDriveReconfigure> {
         let new_policy = OutboundPolicy::from_config_and_env(block_private_outbound, allowlist);
         let trimmed = proxy_url.trim();
         if !trimmed.is_empty() {
@@ -574,10 +581,8 @@ impl GoogleDriveHub {
                 .with_context(|| format!("Invalid Google proxy URL: {}", trimmed))?;
         }
 
-        let _reconfig_guard = self.inner.reconfigure_lock.lock();
         let proxy_changed = { self.inner.transport.read().proxy_url != trimmed };
-
-        let rebuilt = if proxy_changed {
+        let rebuilt_clients = if proxy_changed {
             let client =
                 Self::build_http_client(trimmed, self.inner.outbound_policy.clone(), &new_policy)?;
             let transfer_client = Self::build_transfer_http_client(
@@ -590,17 +595,75 @@ impl GoogleDriveHub {
             None
         };
 
-        *self.inner.outbound_policy.write() = new_policy;
-        if let Some((client, transfer_client)) = rebuilt {
+        Ok(PreparedGDriveReconfigure {
+            outbound_policy: new_policy,
+            proxy_url: trimmed.to_string(),
+            qps_limit,
+            rebuilt_clients,
+        })
+    }
+
+    pub fn apply_reconfigured(&self, prepared: PreparedGDriveReconfigure) {
+        let _reconfig_guard = self.inner.reconfigure_lock.lock();
+        let PreparedGDriveReconfigure {
+            outbound_policy,
+            proxy_url,
+            qps_limit,
+            rebuilt_clients,
+        } = prepared;
+
+        let clients_to_swap = match rebuilt_clients {
+            Some(clients) => Some(clients),
+            None if self.inner.transport.read().proxy_url != proxy_url => {
+                // Handle ABA proxy transitions where live transport changed between prepare and apply.
+                match (
+                    Self::build_http_client(
+                        &proxy_url,
+                        self.inner.outbound_policy.clone(),
+                        &outbound_policy,
+                    ),
+                    Self::build_transfer_http_client(
+                        &proxy_url,
+                        self.inner.outbound_policy.clone(),
+                        &outbound_policy,
+                    ),
+                ) {
+                    (Ok(client), Ok(transfer_client)) => Some((client, transfer_client)),
+                    (Err(err), _) | (_, Err(err)) => {
+                        tracing::warn!(
+                            error = %err,
+                            "Failed to rebuild GoogleDriveHub transport during post-commit apply"
+                        );
+                        None
+                    }
+                }
+            }
+            None => None,
+        };
+
+        *self.inner.outbound_policy.write() = outbound_policy;
+        if let Some((client, transfer_client)) = clients_to_swap {
             let mut transport = self.inner.transport.write();
             transport.client = client;
             transport.transfer_client = transfer_client;
-            transport.proxy_url = trimmed.to_string();
+            transport.proxy_url = proxy_url;
         }
         self.inner
             .qps_limit
             .store(qps_limit.max(0.5).to_bits(), Ordering::Release);
         self.reset_all_account_slots();
+    }
+
+    pub fn reconfigure(
+        &self,
+        proxy_url: &str,
+        qps_limit: f64,
+        block_private_outbound: bool,
+        allowlist: &[String],
+    ) -> Result<()> {
+        let prepared =
+            self.prepare_reconfigure(proxy_url, qps_limit, block_private_outbound, allowlist)?;
+        self.apply_reconfigured(prepared);
         Ok(())
     }
 
@@ -836,6 +899,21 @@ impl GoogleDriveHub {
             .test_overrides
             .read()
             .rate_limit_cooldown_override
+    }
+
+    #[cfg(test)]
+    pub(crate) fn current_proxy_url(&self) -> String {
+        self.inner.transport.read().proxy_url.clone()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn current_qps_limit(&self) -> f64 {
+        f64::from_bits(self.inner.qps_limit.load(Ordering::Acquire))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn current_outbound_policy(&self) -> OutboundPolicy {
+        self.inner.outbound_policy.read().clone()
     }
 
     #[cfg(test)]
